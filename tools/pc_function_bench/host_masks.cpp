@@ -56,4 +56,21 @@ const pcbench::Register key_interval("key_interval", [](Bench& b) {
 const pcbench::Register key_float32("key_float32", [](Bench& b) {
     return [&b] { answer(b, [](uint32_t x, uint32_t, uint32_t) { return decode_quat_float32no(x); }); };
 });
+
+const pcbench::Register clip_bone("clip_bone", [](Bench& b) {
+    return [&b] {
+        const int places = int(b.loose("places")), turns = int(b.loose("turns"));
+        AnimTrack track;
+        for (int n = 0; n < places; ++n)
+            track.pos.push_back({b.number(at("place", 12 * n)), b.number(at("place", 12 * n + 4)), b.number(at("place", 12 * n + 8))});
+        // A single key has no header of 24 bytes in front of it.
+        for (int n = 0, from = turns == 1 ? 0 : 24; n < turns; ++n)
+            track.rot.push_back(decode_quat_float96no(b.number(at("turn", from + 12 * n)), b.number(at("turn", from + 12 * n + 4)), b.number(at("turn", from + 12 * n + 8))));
+        Vec3 place{};
+        Quat turn{0, 0, 0, 1};
+        sample_track(track, b.number("time"), b.number("length"), b.loose("loop") != 0, &place, &turn, AnimBasis::PcRoot);
+        const float out[] = {turn.x, turn.y, turn.z, turn.w, place.x, place.y, place.z, 1.f};
+        for (int k = 0; k < 8; ++k) b.number(at("out", 4 * k)) = out[k];
+    };
+});
 }  // namespace

@@ -3,7 +3,7 @@ import math
 import struct
 from bench import Case, F, bits, real
 from pcfn import Stub
-from cases_anim import SINES, stack, vectors
+from cases_anim import SINES, floor, stack, vectors
 
 CASES = []
 
@@ -155,3 +155,26 @@ CASES.append(Case('clip_carries', 0xD235C0, 0xD23FF0, 'src/core/animtree.cpp:pro
      globals={0x1FFBCA4: 0, 0x1F78AA0: 0x1234, **{0x1F73520 + 4 * k: bits(float(k == 3)) for k in range(4)}}, tables={**SINES, 0x1F659E4: struct.pack('<8f', 0, 0, 0, 1, 0, 0, 0, 1)},
      ignored={'mesh.bIgnoreControllers': 'set during the call, then put back', 'mesh.CachedAtomsTag': 'a count of the poses of the PC', **{f'mesh.RootBoneTranslation+{n}': 'nobody of ours reads it' for n in (0, 4, 8)}, **{f'mesh.RootMotionDelta+{n}': 'our turn goes straight to the pawn' for n in (0, 4, 8, 12)}},
      near={k: 2e-3 if 'Velocity' in k else 1e-5 for k, _ in CARRIED}, note='ours turns the movement by the rotation of the mesh and of the pawn, the PC by the matrix of the mesh', title='the root of a clip in USkeletalMeshComponent::UpdateSkelPose'))
+
+
+# The place and the turn of one bone at a time of its clip: the two keys around it, and what is between them.
+KEYS_OF_CLIP = 5
+
+
+def two_keys(v, r):
+    v['places'], v['turns'] = r.choice([1, KEYS_OF_CLIP]), r.choice([1, KEYS_OF_CLIP])
+    length = real(v['length'])
+    v['time'] = bits(r.choice([r.uniform(0, length), r.uniform(0, length), r.uniform(0, length), length, 0., length * r.randint(0, KEYS_OF_CLIP) / KEYS_OF_CLIP, length * r.randint(0, 4) / 4, length * (1 if v['loop'] else 1.1)]))
+    q = [r.gauss(0, 1) for _ in range(4)]
+    for n in range(KEYS_OF_CLIP):
+        q = [a + r.gauss(0, .3) for a in q] if r.random() < .8 else [r.gauss(0, 1) for _ in range(4)]
+        size = math.sqrt(sum(a * a for a in q)) * (1 if q[3] >= 0 else -1)
+        at = 0 if v['turns'] == 1 else 24
+        v.update({f'turn+{at + 12 * n + 4 * k}': bits(q[k] / size) for k in range(3)})
+
+
+CASES.append(Case('clip_bone', 0xD07B90, 0xD08248, 'src/core/anim.h:sample_track', {}, [F('length', 'f', .1, 4, far=False), F('time', 'f', 0, 4), F('loop', 'i', choices=[0, 1]), F('places', 'i', choices=[1]), F('turns', 'i', choices=[1]), F('zero', 'i', choices=[0]), F('format', 'i', choices=[1])] +
+     [F(f'place+{4 * k}', 'f', -60, 60, far=False) for k in range(3 * KEYS_OF_CLIP)] + [F(f'turn+{4 * k}', 'f', choices=[0]) for k in range(3 * KEYS_OF_CLIP + 6)],
+     [(f'out+{4 * k}', 'f') for k in range(8)], args=['&out', '&place', 'places', '&turn', 'turns', 'zero', 'format', 'length', 'time', 'loop'], host_args=[], this='out', shape=two_keys,
+     blocks={'out': 32, 'place': 12 * KEYS_OF_CLIP, 'turn': 24 + 12 * KEYS_OF_CLIP}, code=[(0xD078A0, 0xD079B2), (0xD06F60, 0xD06FD7), (0x695C40, 0x695D3B)], stubs={0x131172C: Stub('floor', 0, floor, 'd')},
+     scratch={0x1FFCEA0: 28}, globals={0x1FFCEA0 + 4 * k: 0 for k in range(7)}, near={**{f'out+{4 * k}': 3e-4 for k in range(4)}, **{f'out+{4 * k}': 1e-4 for k in (4, 5, 6)}}, title='the place and the turn of a bone between two keys'))
