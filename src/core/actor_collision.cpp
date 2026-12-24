@@ -4047,6 +4047,32 @@ std::vector<Object*> overlapping_actors(World& w, Object* self, Class* base, flo
     return out;
 }
 
+std::vector<RadialHit> radial_hits(World& w, Object* centre, float radius, float amount, float momentum, bool falloff) {
+    std::vector<RadialHit> hits;
+    const Vec3 from = w.get_vec(centre, "Location");
+    for (Object* actor : radius > 0.f ? overlapping_actors(w, centre, nullptr, radius, &from, false) : std::vector<Object*>{}) {
+        // 0x0102c540: the sphere reaches the box of the component.
+        const ActorShape shape = actor_shape(w, actor);
+        const auto outside = [](float at, float middle, float half) {
+            const float low = middle - half, high = middle + half;
+            return at < low ? at - low : at > high ? at - high : 0.f;
+        };
+        const Vec3 gap{outside(from.x, shape.location.x, shape.half_extent.x), outside(from.y, shape.location.y, shape.half_extent.y),
+                       outside(from.z, shape.location.z, shape.half_extent.z)};
+        if (!(radius * radius >= gap.x * gap.x + gap.y * gap.y + gap.z * gap.z)) continue;
+        // Then the origin of the actor counts, not its box.
+        const Vec3 to = w.get_vec(actor, "Location"), d{to.x - from.x, to.y - from.y, to.z - from.z};
+        const double exact = std::sqrt(double(d.x * d.x + d.y * d.y + d.z * d.z));
+        if (double(radius) < exact) continue;
+        const float distance = float(exact), one = 1.f / distance;
+        int32_t damage = int32_t(amount);
+        // The factor is cut to a whole number too: with falloff only an actor at the very centre is hurt.
+        if (falloff) damage *= int32_t(1.f - distance / radius);
+        hits.push_back({actor, damage, {momentum * (one * d.x), momentum * (one * d.y), momentum * (one * d.z)}});
+    }
+    return hits;
+}
+
 namespace {
 
 float dot3(Vec3 a, Vec3 b) { return a.x*b.x + a.y*b.y + a.z*b.z; }

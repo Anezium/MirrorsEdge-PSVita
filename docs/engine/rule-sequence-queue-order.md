@@ -40,7 +40,7 @@ code before this change 64 of the 300 differ. It also compares the order on the 
 result, not one of the PC: nine maps differ with the old code.
 
 ## Limits and reuse
-Not in the random sequences: `SeqAct_Interp`, remote events, random switches. A pause of a waiting delay, then a start, would
+`SeqAct_Interp`, remote events and random switches are in the random sequences since me/sequence-actions. A pause of a waiting delay, then a start, would
 come one tick earlier than before; only later chapters have such links. The rules are those of the engine and fit every UE3 game,
 but the class list was read in this one.
 

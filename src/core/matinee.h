@@ -118,6 +118,8 @@ public:
     // Kismet activation hook. `input` is the SeqAct_Interp input link index:
     // 0 Play, 1 Reverse, 2 Stop, 3 Pause, 4 Change Dir, 5 BlendOut, 6 BlendIn.
     void activate(Object* op, int input);
+    // Mirror's Edge: all the inputs of one update, as MatineeClock::Input.
+    void activate_all(Object* op, unsigned pulses);
     // One world tick. Returns true when the action has completed or stopped
     // (the completion output, if any, has been fired before returning).
     bool update(Object* op, float dt);
@@ -315,6 +317,9 @@ private:
         bool ended = false;   // reached its end, sends its output with the next update
         bool active = false;  // Mirror's Edge: from the first input until its last update
         bool given = false;   // Mirror's Edge: an input came since the last update
+        // Mirror's Edge: Stop or Pause woke the action. It has no scene until its end (0x00e520e0 passes over
+        // 0x00e4f380, which finds the InterpData): nothing moves and no output is sent.
+        bool no_scene = false;
         // Include the initial event position once when playback first advances.
         bool include_initial_position = false;
         std::vector<GroupInst> groups;
@@ -344,7 +349,7 @@ private:
     MatineeClock::Rules rules(const Play& play) const;
     void act(Play& play, MatineeClock::Act how, float to, float dt);
     void store(const Play& play);
-    void give_input(Object* op, Play& play, int input);
+    void give_input(Object* op, Play& play, unsigned pulse);
     bool step(Object* op, Play& play, float dt);
     void bind_cast(Object* op, Play& play);
     void update_tracks(Play* play, float time, float prev, bool jump, bool include_prev = false,
