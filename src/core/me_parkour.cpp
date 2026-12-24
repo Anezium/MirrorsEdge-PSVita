@@ -285,7 +285,8 @@ void get_custom_animation(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
     vm.finish(f);
     auto& w = *vm.world;
     Object* seq = nullptr;
-    if (type < std::size(slots)) {
+    // 0x012b1760 has no answer for a clip of the lower body.
+    if (type < std::size(slots) && type != 5) {
         const bool first = component(w, pawn, "Mesh") == component(w, pawn, "Mesh1p");
         const auto* key = first ? slots[type].first : slots[type].third;
         if (auto* node = key ? w.get_object(pawn, key) : nullptr)
