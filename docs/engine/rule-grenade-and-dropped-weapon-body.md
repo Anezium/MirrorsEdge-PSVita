@@ -51,4 +51,5 @@ On the PC the physics library moves both (`PHYS_RigidBody`, number 10). `SetRBLi
 - A body has no mass, so `AddRadialImpulse` moves it only when it asks for a change of speed.
 - A KActor still needs its shapes (`StaticMesh.BodySetup`), a mass, a wake by a touch, an impulse or a damage, its name in `drives()`, and a
   drawn mesh that follows it.
-- `VisibleCollidingActors` does not test sight in ours, so the blast of a flashbang finds its victims through walls. The PC does test it.
+- The blast of a flashbang does not pass walls: `HurtRadius` takes `CollidingActors` (native 321), and the script then asks `CanSeeByPoints` or `LineOfSightTo`. Test `me_flight_a_flash_does_not_pass_a_wall`: 40 damage in view, 12 with her back turned, 0 behind a wall.
+- `VisibleCollidingActors` (native 312) still has no sight test in ours. The flashbang does not use it.
