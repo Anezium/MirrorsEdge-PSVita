@@ -8,6 +8,7 @@ Escape_Off-R1_Slc_Lgts Escape_R1_LW paced
 Escape_Off-R1_Slc_Lgts Escape_R1_Lgts paced
 Escape_R1_Lgts Escape_R1-R2_Slc paced
 Edge_SL01_Mus Escape_Plaza paced
+Escape_R1-St1_Spt Escape_St1 paced trial
 Escape_St1 Escape_St1-Plaza_Slc paced
 Escape_St1 Escape_St1-Plaza_Spt paced
 Escape_St1 Escape_St1-Plaza_Aud paced

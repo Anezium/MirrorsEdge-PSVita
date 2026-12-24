@@ -10,6 +10,8 @@ namespace amr {
 // Trial switch: a level that comes into view starts no read ahead in its own tick, nor in the one after.
 // reads_after_show.flag, ME_READS_AFTER_SHOW. A read that the game asked for never waits.
 inline bool reads_after_show = std::getenv("ME_READS_AFTER_SHOW") != nullptr;
+// Leave out the rows of stream-ahead.txt that are marked "trial": ahead_trial_off.flag, ME_AHEAD_TRIAL_OFF.
+inline bool ahead_trial_off = std::getenv("ME_AHEAD_TRIAL_OFF") != nullptr;
 constexpr int kReadsAfterShow = 2;
 
 // One gate per chapter, owned by the game thread. Workers return tickets to
