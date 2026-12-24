@@ -418,6 +418,8 @@ void scene_pre_render(Runtime& r, Object* scene) {
     set_scene_flag(scene, r.impl().fields.pre_rendered, true);
 }
 
+}  // namespace
+
 // 0x00c95d10 and 0x00c95f30: every child of the panel goes to one side, or to the middle.
 void align_children(Runtime& r, Object* panel, bool vertical, uint8_t where) {
     const Face first = vertical ? Top : Left, last = vertical ? Bottom : Right;
@@ -452,6 +454,8 @@ void align_children(Runtime& r, Object* panel, bool vertical, uint8_t where) {
         set_position(r, child, b, last, Scale::PixelViewport, true);
     }
 }
+
+namespace {
 
 // UIContainer 0x00e98650, UIComp_AutoAlignment 0x00c98d20
 void container_resolve_face(Runtime& r, Object* panel, Face face) {
