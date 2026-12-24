@@ -882,10 +882,12 @@ private:
     bool lod_selected_ = false;
     uint64_t lod_select_us_ = 0;
     DrawPhaseUs last_draw_phases_{};
-    struct SceneDrawOrder { uint64_t key; uint32_t index; };
+    // `mover` is the state that places the draw, -1 for one that stands still. A body has an entry for each wearer.
+    struct SceneDrawOrder { uint64_t key; uint32_t index; int32_t mover; };
+    struct SceneBlendOrder { float distance; uint32_t index; int32_t mover; };
     std::vector<SceneDrawOrder> opaque_order_;
     std::vector<SceneDrawOrder> masked_order_;
-    std::vector<std::pair<float, size_t>> blended_order_;
+    std::vector<SceneBlendOrder> blended_order_;
 
     MemBlock ui_mem_;
     SceGxmTexture font_texture_{};

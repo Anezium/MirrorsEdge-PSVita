@@ -118,6 +118,16 @@ bool decode(char version, const Level& l, const std::vector<uint8_t>& meta, cons
                 if ((relative ? local[c.first[k]+p] : words[c.first[k]+p] - d.first_vertex) >= d.vertex_count) return false;
         }
     }
+    for (unsigned j = 0; j < l.clusters; ++j) {
+        const auto binding = scene.draws[clusters[j].draw].binding_index;
+        if (binding < 0) continue;
+        auto& b = scene.bindings[size_t(binding)];
+        const bool fresh = !b.boxed();
+        for (int k = 0; k < 3; ++k) {
+            b.lo[k] = fresh ? clusters[j].bounds.lo[k] : std::min(b.lo[k], clusters[j].bounds.lo[k]);
+            b.hi[k] = fresh ? clusters[j].bounds.hi[k] : std::max(b.hi[k], clusters[j].bounds.hi[k]);
+        }
+    }
     const auto start = std::chrono::steady_clock::now();
     BeamSides sides(scene.draws, scene.materials, reinterpret_cast<const SceneVertex*>(vertices));
     for (unsigned j = 0; sides.beams() && j < l.clusters; ++j) {

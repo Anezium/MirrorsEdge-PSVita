@@ -113,6 +113,50 @@ SceneBindingState binding_state(const SceneBinding& b, World& w, const Streaming
                 !flag(c,"HiddenGame");
     return s;
 }
+// Appends a binding for each actor that wears a body of the scene, and tells the bodies where theirs are.
+// Returns the actors whose cooked mesh is not the one they show.
+std::vector<const Object*> add_wearers(std::vector<SceneBinding>& bs, const World& w,
+                                       std::vector<std::pair<uint32_t, uint32_t>>& ranges) {
+    const size_t placed = bs.size();
+    std::vector<const Object*> swapped;
+    ranges.assign(placed, {0, 0});
+    const auto& swaps = w.mesh_swaps();
+    for (const auto& s : swaps) if (s.mesh != s.placed) swapped.push_back(s.actor);
+    std::sort(swapped.begin(), swapped.end());
+    if (swapped.empty()) return swapped;
+    struct Look { const World::MeshSwap* swap; std::string mesh, level; };
+    std::vector<Look> looks;
+    for (const auto& s : swaps)
+        if (s.mesh && s.mesh != s.placed && s.actor->outer)
+            looks.push_back({&s, s.mesh->path(), s.actor->outer->path()});
+    for (size_t i = 0; i < placed && !looks.empty(); ++i) {
+        if (!bs[i].body()) continue;
+        const uint32_t first = uint32_t(bs.size());
+        for (auto it = looks.begin(); it != looks.end();) {
+            if (it->mesh != bs[i].component || it->level != bs[i].level) { ++it; continue; }
+            SceneBinding b;
+            b.actor = it->swap->actor->path();
+            b.component = it->swap->component->path();
+            b.level = it->level;
+            std::memcpy(b.baked_actor, bs[i].baked_actor, sizeof b.baked_actor);
+            bs.push_back(std::move(b));
+            it = looks.erase(it);
+        }
+        ranges[i] = {first, uint32_t(bs.size()) - first};
+    }
+    return swapped;
+}
+SceneBindingState body_state(std::pair<uint32_t, uint32_t> range) {
+    SceneBindingState s;
+    for (int k = 0; k < 4; ++k) s.delta[5*k] = 1.f;
+    s.resolved = true;
+    s.first = range.first;
+    s.count = range.second;
+    return s;
+}
+bool is_swapped(const std::vector<const Object*>& swapped, const Object* actor) {
+    return !swapped.empty() && std::binary_search(swapped.begin(), swapped.end(), actor);
+}
 }
 const char* scene_door_path() {
     return "Chapter1_L1_Doctor_Ins.TheWorld.PersistentLevel.InterpActor_0";
@@ -156,15 +200,20 @@ bool scene_binding_delta(const float b[16], const float live[16], float out[16])
     for(int r=0;r<3;++r) for(int c=0;c<3;++c) inv[12+r] -= inv[4*c+r]*b[12+c];
     scene_matrix_multiply(live, inv, out); return true;
 }
-std::vector<SceneBindingState> sync_scene_bindings(const std::vector<SceneBinding>& bs,
+std::vector<SceneBindingState> sync_scene_bindings(const std::vector<SceneBinding>& scene,
     World& w, const StreamingState* stream) {
+    auto bs = scene;
+    std::vector<std::pair<uint32_t, uint32_t>> ranges;
+    const auto swapped = add_wearers(bs, w, ranges);
     std::vector<SceneBindingState> states(bs.size());
     for(size_t i=0;i<bs.size();++i) {
         const auto& b=bs[i];
+        if (b.body()) { states[i] = body_state(ranges[i]); continue; }
         auto* a = resolve_actor(b, w);
         auto* c = mesh_component(a);
         if (a && c && a->outer && c->path()==b.component && a->outer->path()==b.level)
             states[i] = binding_state(b, w, stream, a, c);
+        if (i < scene.size() && is_swapped(swapped, a)) states[i].visible = false;
     }
     return states;
 }
@@ -172,14 +221,43 @@ std::vector<SceneBindingState> sync_scene_bindings(const std::vector<SceneBindin
 bool mover_bind_slow = std::getenv("ME_MOVER_BIND_SLOW") != nullptr;
 
 SceneBindingPlan::SceneBindingPlan(const std::vector<SceneBinding>& bindings)
-    : bindings_(bindings), targets_(bindings.size()), states_(bindings.size()) {}
+    : bindings_(bindings), targets_(bindings.size()), states_(bindings.size()), placed_(bindings.size()) {
+    for (size_t i = 0; i < placed_; ++i) {
+        if (!bindings_[i].body()) continue;
+        targets_[i].body = true;
+        states_[i] = body_state({0, 0});
+    }
+}
+
+// A mesh change is rare next to the frames, so the wearers are listed anew. Each keeps what is known of it.
+void SceneBindingPlan::follow_swaps(World& w) {
+    std::unordered_map<std::string, Target> known;
+    if (!mover_bind_slow && generation_ == w.generation())
+        for (size_t i = placed_; i < targets_.size(); ++i)
+            if (targets_[i].actor) known.emplace(std::move(bindings_[i].component), std::move(targets_[i]));
+    bindings_.resize(placed_);
+    std::vector<std::pair<uint32_t, uint32_t>> ranges;
+    swapped_ = add_wearers(bindings_, w, ranges);
+    targets_.resize(placed_);
+    targets_.resize(bindings_.size());
+    states_.resize(placed_);
+    states_.resize(bindings_.size());
+    for (size_t i = 0; i < placed_; ++i) if (targets_[i].body) states_[i] = body_state(ranges[i]);
+    for (size_t i = placed_; i < bindings_.size(); ++i) {
+        const auto it = known.find(bindings_[i].component);
+        if (it == known.end()) continue;
+        targets_[i] = std::move(it->second);
+        targets_[i].valid = false;  // the delta counts from the place of its body
+    }
+    swap_revision_ = w.mesh_swap_revision();
+}
 
 void SceneBindingPlan::replace(const std::vector<SceneBinding>& bindings) {
     SceneBindingPlan next(bindings);
     next.questions_ = questions_;
     if (!mover_bind_slow) {
         std::unordered_map<std::string_view, size_t> known;
-        for (size_t i = 0; i < targets_.size(); ++i)
+        for (size_t i = 0; i < placed_; ++i)
             if (!targets_[i].component_path.empty()) known.emplace(bindings_[i].component, i);
         for (size_t i = 0; i < bindings.size(); ++i) {
             const auto& b = next.bindings_[i];
@@ -212,10 +290,16 @@ void SceneBindingPlan::check(World& w, const StreamingState* stream) const {
     if (!binding_check.on) return;
     const auto expected = sync_scene_bindings(bindings_, w, stream);
     ++binding_check.syncs;
+    if (expected.size() != states_.size()) {
+        if (!binding_check.wrong++) std::fprintf(stderr, "ME_CHECK_MOVER_BIND differs: %zu states, not %zu\n",
+                                                 states_.size(), expected.size());
+        return;
+    }
     for (size_t i = 0; i < states_.size(); ++i) {
         const auto &a = states_[i], &b = expected[i];
         ++binding_check.bindings;
-        if (a.visible == b.visible && a.resolved == b.resolved && !std::memcmp(a.delta, b.delta, sizeof a.delta)) continue;
+        if (a.visible == b.visible && a.resolved == b.resolved && a.first == b.first &&
+            a.count == b.count && !std::memcmp(a.delta, b.delta, sizeof a.delta)) continue;
         if (!binding_check.wrong++)
             std::fprintf(stderr, "ME_CHECK_MOVER_BIND differs: %s\n", bindings_[i].component.c_str());
     }
@@ -322,12 +406,17 @@ bool SceneBindingPlan::sync_impl(World& w, const StreamingState* stream, bool bo
     const auto revision = w.linker().binding_revision();
     const bool same_world = generation_ == w.generation();
     const bool reuse = same_world && revision_ == revision;
+    if (swap_revision_ != w.mesh_swap_revision() || (!same_world && (swap_revision_ || !swapped_.empty()))) {
+        if (bound_only) return false;
+        follow_swaps(w);
+    }
     // A target that was bound in this sync, against the packages as they are now.
     const Target* like = nullptr;
     size_t near = 0;
     for (size_t i = 0; i < bindings_.size(); ++i) {
         const auto& b = bindings_[i];
         auto& target = targets_[i];
+        if (target.body) continue;
         if (stream && same_world && target.component_path.empty() &&
             target.miss_revision == actor_rev) {
             continue;
@@ -394,6 +483,7 @@ bool SceneBindingPlan::sync_impl(World& w, const StreamingState* stream, bool bo
         } else {
             target.update(b, a, c, stream, states_[i]);
         }
+        if (i < placed_ && is_swapped(swapped_, a)) states_[i].visible = false;
     }
     generation_ = w.generation();
     revision_ = revision;
