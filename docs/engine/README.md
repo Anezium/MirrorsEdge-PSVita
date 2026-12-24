@@ -166,7 +166,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 237)
+## Behaviour of the original engine (`rule`, 240)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -281,18 +281,21 @@ Inside a kind, what any UE3 game can use comes first.
 | [Height above the floor, steps, ramps and base of a walking pawn](rule-walking-floor-and-steps.md) | engine-in-game-file | host-proven | Tests expected the pawn to stand exactly on the floor. |
 | [Let the player grab a ledge just after a push off an edge](rule-edge-push-grab.md) | engine-in-game-file | host-proven | At the big jump of Flight, a take-off slightly before the end of the roof makes Faith touch the parapet with her feet, slide off it and fall to her death without holding on. |
 | [Name every native tick that an actor needs and the runtime does not have](rule-name-missing-native-ticks.md) | engine-in-game-file | host-proven | The pursuit helicopter of chapter 1 was missing for days, and no test saw it. |
+| [Natives that a lower class declares again, the size of an actor, the physical material of a material](rule-natives-declared-again.md) | engine-in-game-file | proposed | Four calls of a script in the first chapters ended with "native not implemented". |
 | [Never let the colour grade curve go down](rule-grade-curve-never-falls.md) | engine-in-game-file | host-proven | On the roofs of Flight, bright walls and floors showed green, sky blue, turquoise, purple and yellow patches. |
 | [Only the fixed world stands between her and the policeman she disarms](rule-fixed-world-between-disarm.md) | engine-in-game-file | host-proven | A disarm was refused when a pawn, a door or a prop stood on the line between the two. |
 | [Policemen see through what the level marks for them](rule-policeman-sees-through-glass.md) | engine-in-game-file | host-proven | In the Office, policemen lost the player behind clear glass. |
 | [Read material parameters that have no name](rule-unnamed-material-parameter.md) | engine-in-game-file | host-proven | Lamps that are off glowed green-yellow, and lamps that are white were cyan. |
 | [Script that waits for the levels ahead stops the world, in slices](rule-block-while-loading.md) | engine-in-game-file | host-proven | The game closed when the player reached the next zone before its levels. |
 | [Scripted sounds play on every target, go down behind a wall and end with their longest wave](rule-scripted-sounds.md) | engine-in-game-file | host-proven | A helicopter or a radio behind a wall was as loud as in the open. |
+| [Select a pursuit taser position and its fallback destination](rule-pursuit-taser-position.md) | engine-in-game-file | proposed | A pursuit cop asks where to stand to fire a taser (`TdAIManager.FindBestTaserSpot`) and, when there is no such place, for the nearest node (`TdAIController.GetNavpointClosestToPoint`). |
 | [Start bot traversal from the selected reach spec](rule-pursuit-moves.md) | engine-in-game-file | proposed | Pursuers walked off jump nodes or ran into walls. |
 | [Step the player's fall at 60 Hz when the console draws at 30](rule-fall-steps-60hz.md) | engine-in-game-file | host-proven | At the big jump of Flight, Faith fell along the parapet without grabbing it. |
 | [The body of a pawn ticks right after the pawn, and the step of a clip moves her one tick later](rule-pawn-body-before-next-actor.md) | engine-in-game-file | host-proven | - The third shot of a burst pointed 0.26 to 0.29 degrees away from the PC. |
 | [The camera shake, from its action to the eye bone, and the streaming zone action](rule-camera-shake-action.md) | engine-in-game-file | host-proven | A run of Jacknife from its first checkpoint to its end counted two actions that nothing handles: `SeqAct_StreamingZone` at a checkpoint and `SeqAct_TdCameraShake` in a chute. |
 | [The clip of a missed disarm carries her](rule-missed-disarm-carries-her.md) | engine-in-game-file | host-proven | She grabbed at nothing and stayed on the spot. |
 | [The damage around the target of a CauseDamageRadial](rule-radial-damage-action.md) | engine-in-game-file | host-proven | The action did nothing. |
+| [The death of a crowd member, and the state of a film on a screen](rule-crowd-member-death.md) | engine-in-game-file | proposed | `CrowdAgent.TakeDamage` calls `PlayDeath` when the health is gone, and takes the collision away after it. |
 | [The first person view leans when she turns](rule-camera-lean-in-a-turn.md) | engine-in-game-file | host-proven | The view stayed level in every turn. |
 | [The gamma of the picture is the brightness setting of the game](rule-display-gamma.md) | engine-in-game-file | host-proven | The console showed the picture with a gamma of 2.2, a value kept from the other game. |
 | [The levels of a checkpoint are a set](rule-checkpoint-level-set.md) | engine-in-game-file | host-proven | Zone E6 of Subway_p did not cook: `invalid checkpoint level`. |

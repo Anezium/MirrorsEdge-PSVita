@@ -565,7 +565,7 @@ def near_points(v, r):
 
 
 SPOTS = {f'node{n}': c for n, c in enumerate(('NavigationPoint', 'PathNode', 'NavigationPoint', 'CoverSlotMarker'))}
-case('firing_position', 0x11EC190, 0x11EC348, 'src/core/me_ai.cpp:81',
+case('firing_position', 0x11EC190, 0x11EC348, 'src/core/me_ai.cpp:197',
      {'self': 'TdAIController', 'pawn': 'TdBotPawn', 'manager': 'TdAIManager', 'spot': 'NavigationPoint', **SPOTS, 'bot0': 'TdAIController', 'bot1': 'TdAIController'},
      [F('network', 'i', 0, 7), F('self.PathNetworkMask', 'i', choices=[0, 1, 3, 0xFFFFFFFF]), F('manager.PlayerNavigationPoint', 'r:spot', choices=[1] * 9 + [0]), F('self.PathLimits', 'r:spot', choices=[0]),
       F('pawn.bCanFly', 'b'), *axes('pawn.Location', -2000, 2000), F('bot0.GoodFiringPosition', 'r:node0'), F('bot1.GoodFiringPosition', 'r:node1'), F('self.GoodFiringPosition', 'r:node2')] +
@@ -1637,6 +1637,8 @@ import cases_walls  # noqa: E402  the flight of a move against walls
 CASES += cases_walls.CASES
 import cases_pursuit  # noqa: E402  the moves of the pursuit cop
 CASES += cases_pursuit.CASES
+import cases_level  # noqa: E402  what a level or a thing in it asks for
+CASES += cases_level.CASES
 import cases_pawn  # noqa: E402  the functions of the pawn
 CASES += cases_pawn.CASES
 import cases_walk  # noqa: E402  how the pawns move

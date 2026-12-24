@@ -1925,8 +1925,6 @@ void log_trace_gap(Vm& vm, const char* native) {
         log_once(vm, native, "no level collision world is installed");
 }
 
-Object* render_physical_material(World& world, Object* material);
-
 Object* concrete_trace_material(World& w, Object* material) {
     auto* instances = w.linker().find_class("Engine.MaterialInstance");
     std::set<Object*> seen;
@@ -5593,6 +5591,8 @@ void n_GetKynapsePawnTargetLocation(Vm& vm, Frame& f, Object* self, uint8_t* res
     put_vec(result, world.get_vec(self, "Location"));
 }
 
+}  // namespace
+
 Object* render_physical_material(World& world, Object* material) {
     const auto* interface_class = world.linker().find_class("Engine.MaterialInterface");
     const auto* instance_class = world.linker().find_class("Engine.MaterialInstance");
@@ -5615,6 +5615,8 @@ Object* render_physical_material(World& world, Object* material) {
     }
     return nullptr;
 }
+
+namespace {
 
 void n_GetPhysMatFromStaticMesh(Vm& vm, Frame& f, Object*, uint8_t* result) {
     Object* mesh = vm.get_object(f);
@@ -6635,22 +6637,16 @@ void n_CanSeeByPoints(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Rot3 rotation{};
     vm.get_struct(f, &rotation, sizeof rotation);
     vm.finish(f);
-    World& w = W(vm, f);
-    bool seen = false;
-    if (Object* pawn = obj_ref(w, self, "Pawn")) {
-        const Vec3 way = vec_sub(target, view);
-        const float reach = float_on(pawn, "SightRadius", 0.f);
-        if (way.z * way.z + way.y * way.y + way.x * way.x <= reach * reach) {
-            const Vec3 to = me_safe_normal(way);
-            float ahead[3];
-            rot_to_vector(rotation.pitch, rotation.yaw, ahead);
-            if (ahead[1] * to.y + ahead[0] * to.x + ahead[2] * to.z >= float_on(pawn, "PeripheralVision", 0.f)) {
-                auto* geometry = collision_world();
-                seen = !geometry || !geometry->ray_blocked(target, view, nullptr, self, RayPurpose::Visibility);
-            }
-        }
+    if (World& w = W(vm, f); w.linker().profile() == GameProfile::MirrorsEdge) {
+        if (r) put_bool(r, me_can_see_by_points(w, self, view, target, rotation));
+        return;
     }
-    if (r) put_bool(r, seen);
+    auto* geometry = collision_world();
+    const bool blocked = geometry && geometry->ray_blocked(target,view,nullptr,self,RayPurpose::Visibility);
+    if (r) put_bool(r, !blocked);
+    log_once(vm, "Engine.Controller.CanSeeByPoints",
+             "the trace hits the level's world geometry only; nav-mesh fast visibility lines "
+             "are not available in this runtime");
 }
 
 bool reached_destination_test(World& w, Object* self, Object* goal) {

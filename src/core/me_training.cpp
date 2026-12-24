@@ -29,6 +29,75 @@ void remove_from_navigation(Vm& vm, Frame& frame, Object* pickup, uint8_t*) {
         w.set_object(point, "InventoryCache", nullptr);
 }
 
+// ADroppedPickup::AddToNavigation (0x00fa7530) looks for a node that a player reaches within 1200 of the weapon and
+// writes the weapon to its InventoryCache, for the search of a bot for things to pick up. No script and no other
+// function of this game reads InventoryCache, InventoryDist or PickupCache, so the search is not made.
+void add_to_navigation(Vm& vm, Frame& frame, Object*, uint8_t*) { vm.finish(frame); }
+
+// UMaterialInterface::GetPhysicalMaterial (0x00d60620): 0x00e79db0 for a material, 0x00e969e0 for an instance.
+void get_physical_material(Vm& vm, Frame& frame, Object* material, uint8_t* result) {
+    vm.finish(frame);
+    auto* physical = render_physical_material(*vm.world, material);
+    if (result) std::memcpy(result, &physical, sizeof physical);
+}
+
+// The box of the cylinders that collide (0x00b965e0). A pawn of a level takes it too (0x00f36d80), a node of the
+// paths has its own cylinder first (0x00eaa0e0).
+void get_bounding_cylinder(Vm& vm, Frame& frame, Object* self, uint8_t*) {
+    float unused[2]{};
+    Property* prop = nullptr;
+    auto* radius = vm.get_ref(frame, reinterpret_cast<uint8_t*>(&unused[0]), &prop);
+    auto* height = vm.get_ref(frame, reinterpret_cast<uint8_t*>(&unused[1]), &prop);
+    vm.finish(frame);
+    auto& w = *vm.world;
+    auto size = actor_bounding_cylinder(w, self);
+    if (apt::is_a(self, "NavigationPoint"))
+        if (auto* own = w.get_object(self, "CylinderComponent"))
+            size = {w.get_float(own, "CollisionRadius"), w.get_float(own, "CollisionHeight")};
+    if (radius) std::memcpy(radius, &size.radius, sizeof size.radius);
+    if (height) std::memcpy(height, &size.height, sizeof size.height);
+}
+
+// ACrowdAgent::PlayDeath (0x00fbca90). One of the death animations of his spawner, blended in over its ActionBlendTime.
+// He takes no other action afterwards, and stays where he is: the script then takes his collision away.
+void play_crowd_death(Vm& vm, Frame& frame, Object* agent, uint8_t*) {
+    vm.finish(frame);
+    auto& w = *vm.world;
+    auto* spawner = w.get_object(agent, "Spawner");
+    auto* sequence = w.get_object(agent, "ActionSeqNode");
+    auto* blend = w.get_object(agent, "ActionBlendNode");
+    const auto names_of_death = apt::property(spawner, "DeathAnimNames");
+    w.set_byte(agent, "AgentState", 1);
+    if (const int count = names_of_death.array().num; count > 0 && sequence && blend) {
+        const auto name = names_of_death.element(int(core_natives_crt_rand()) % count).as<Name>(PropKind::Name);
+        const float one = 1, none = 0, time = w.get_float(spawner, "ActionBlendTime");
+        const auto arg = [](Function* fn, uint8_t* parms, const char* field, const auto& value) {
+            std::memcpy(parms + fn->find_prop(names().make(field))->offset, &value, sizeof value);
+        };
+        w.event_parms(sequence, "SetAnim", [&](Function* fn, uint8_t* p) { arg(fn, p, "Sequence", name); });
+        w.event_parms(sequence, "PlayAnim", [&](Function* fn, uint8_t* p) { arg(fn, p, "InRate", one), arg(fn, p, "StartTime", none); });
+        w.event_parms(blend, "SetBlendTarget", [&](Function* fn, uint8_t* p) { arg(fn, p, "BlendTarget", one), arg(fn, p, "BlendTime", time); });
+    }
+    w.set_float(agent, "EndActionTime", 3.4e38f);
+    w.set_bool(agent, "bRotateToTargetRot", false);
+}
+
+// UTextureMovie::Play (0x00f3e060), Pause (0x00f3e140) and Stop (0x00f3e200). The film itself is not decoded here: the
+// screens of the levels show no picture. The state is the one of the PC.
+void movie_play(Vm& vm, Frame& frame, Object* movie, uint8_t*) {
+    vm.finish(frame);
+    vm.world->set_bool(movie, "Paused", false);
+    vm.world->set_bool(movie, "Stopped", false);
+}
+void movie_pause(Vm& vm, Frame& frame, Object* movie, uint8_t*) {
+    vm.finish(frame);
+    vm.world->set_bool(movie, "Paused", true);
+}
+void movie_stop(Vm& vm, Frame& frame, Object* movie, uint8_t*) {
+    vm.finish(frame);
+    vm.world->set_bool(movie, "Stopped", true);
+}
+
 void set_lighting_channels(Vm& vm, Frame& frame, Object* component, uint8_t*) {
     auto* channels = vm.world->prop_of(component, "LightingChannels");
     uint32_t mask = 0;
@@ -552,6 +621,14 @@ void me_tick_head_focus(World& w, Object* focus) { head_focus(w, focus); }
 void register_me_gameplay_natives(Vm& vm) {
     sp01::register_bot_natives(vm);
     if (!vm.register_native("Engine.DroppedPickup.RemoveFromNavigation", remove_from_navigation) ||
+        !vm.register_native("Engine.DroppedPickup.AddToNavigation", add_to_navigation) ||
+        !vm.register_native("Engine.MaterialInterface.GetPhysicalMaterial", get_physical_material) ||
+        !vm.register_native("Engine.Actor.GetBoundingCylinder", get_bounding_cylinder) ||
+        !vm.register_native("Engine.Pawn.GetBoundingCylinder", get_bounding_cylinder) ||
+        !vm.register_native("Engine.CrowdAgent.PlayDeath", play_crowd_death) ||
+        !vm.register_native("Engine.TextureMovie.Play", movie_play) ||
+        !vm.register_native("Engine.TextureMovie.Pause", movie_pause) ||
+        !vm.register_native("Engine.TextureMovie.Stop", movie_stop) ||
         !vm.register_native("Engine.PrimitiveComponent.SetLightingChannels", set_lighting_channels) ||
         !vm.register_native("TdGame.TdSkeletalMeshComponent.IsChildBoneOf", is_child_bone_of) ||
         !vm.register_native("TdGame.TdHeadFocusHandler.Tick", tick_head_focus))
