@@ -1,5 +1,7 @@
 #include <cstdio>
 #include <cstring>
+#include <memory>
+#include <unordered_map>
 
 #include "core/config.h"
 #include "core/linker.h"
@@ -23,7 +25,87 @@ std::string line_of(const ui::FieldValue& v) {
     return out + "\t" + std::to_string(int(v.whole_numbers));
 }
 
+// A tree of providers for the bench, where each one says what it is asked.
+struct Asked : ui::Provider {
+    struct One {
+        std::vector<ui::Field> fields;
+        int number = 0;
+    };
+    mutable std::unordered_map<const Object*, One> all;
+    void fields(ui::Runtime&, Object* self, std::vector<ui::Field>& out) const override { out = all[self].fields; }
+    bool get(ui::Runtime&, Object* self, const std::string& field, int32_t index, ui::FieldValue&) const override { return tell("get", self, field, index); }
+    bool set(ui::Runtime&, Object* self, const std::string& field, int32_t index, const ui::FieldValue&) const override { return tell("set", self, field, index); }
+    bool tell(const char* what, Object* self, const std::string& field, int32_t index) const {
+        std::printf("asked\t%s\t%d\t'%s\t%d\n", what, all[self].number, field.c_str(), index);
+        return field.size() % 3 != 0;
+    }
+};
+
 }  // namespace
+
+// The way of a field through a tree of providers, "Alpha;2.Beta:Gamma;1".
+int ui_path_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int count) {
+    Vm vm(linker);
+    vm.register_core_natives();
+    World world(linker, vm);
+    world.set_game_config(config);
+    ui::Runtime runtime(world, vm);
+    std::string error;
+    if (!runtime.bind_layout(&error)) return std::fprintf(stderr, "%s\n", error.c_str()), 1;
+    ui::add_data(runtime);
+    auto made = std::make_unique<Asked>();
+    auto& asked = *made;
+    ui::provider_class("UIDataProvider", std::move(made));
+    const auto dice = [&](uint32_t sides) {
+        seed = seed * 1664525u + 1013904223u;
+        return (seed >> 8) % sides;
+    };
+    static const char* const kNames[] = {"Alpha", "beta", "Gamma", "Alpha_2", "Alpha_02"};
+    static const char* const kParts[] = {"Alpha", "ALPHA", "Beta", "Gamma", "Alpha_2", "Alpha_02", "", "Other"};
+    static const char* const kTails[] = {"", "", "", "", ";0", ";1", ";2", ";-1", ";-2", ";", ";x", ";1x", "; 1", ";1;2"};
+    for (int n = 0; n < count; ++n) {
+        std::printf("round\n");
+        std::vector<Object*> tree;
+        for (int i = 0; i < 7; ++i) {
+            auto* o = vm.new_object(linker.find_class("Engine.UIDataProvider"), nullptr, names().make("P" + std::to_string(i)));
+            asked.all[o].number = i;
+            tree.push_back(o);
+        }
+        for (int i = 6; i >= 0; --i) {
+            const uint8_t access = uint8_t(dice(3));
+            const Property* p = nullptr;
+            auto* at = ui::slot(tree[size_t(i)], "WriteAccessType", &p);
+            if (!at) return std::fprintf(stderr, "no access\n"), 1;
+            *at = access;
+            std::printf("provider\t%d\t%d", i, int(access));
+            for (uint32_t k = dice(5); k; --k) {
+                ui::Field field{kNames[dice(5)], dice(4) ? dice(2) ? ui::FieldType::Provider : ui::FieldType::ProviderCollection : ui::FieldType(dice(5)), {}};
+                std::printf("\t%s,%d,", field.name.c_str(), int(field.type));
+                for (uint32_t c = dice(4); c && i < 6; --c) {
+                    const uint32_t to = uint32_t(i) + 1 + dice(uint32_t(6 - i));
+                    field.providers.push_back(tree[to]);
+                    std::printf(" %u", to);
+                }
+                asked.all[tree[size_t(i)]].fields.push_back(field);
+            }
+            std::printf("\n");
+        }
+        for (int step = 0; step < 60; ++step) {
+            std::string path;
+            for (uint32_t parts = 1 + dice(5); parts; --parts) {
+                path += std::string(kParts[dice(dice(3) ? 6 : 8)]) + kTails[dice(sizeof kTails / sizeof *kTails)];
+                if (parts > 1) path += dice(4) ? "." : ":";
+            }
+            const bool write = dice(2);
+            std::printf("run\t%s\t'%s\n", write ? "set" : "get", path.c_str());
+            ui::FieldValue value;
+            const auto& ops = runtime.store_ops(tree[0]);
+            const bool done = write ? ops.set(runtime, tree[0], path, value) : ops.get(runtime, tree[0], path, value);
+            std::printf("answer\t%d\n", int(done));
+        }
+    }
+    return 0;
+}
 
 int ui_field_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int count) {
     Vm vm(linker);
