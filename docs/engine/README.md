@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 135)
+## Optimisations (`perf`, 136)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -161,6 +161,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Tick only the actors that have work, wake the others from the store](perf-awake-actors.md) | engine-in-game-file | vita-measured | About 540 actors of a level are not static. |
 | [Tick only the animation nodes that have weight](perf-idle-anim-nodes.md) | engine-in-game-file | host-proven | A tick of an AnimTree went through every node, in the order of the PC. |
 | [Cook ordered audio warm plans for chapter zones](perf-zone-audio.md) | game | host-proven | The short E3 replay had no cold audio reads. |
+| [The sounds of the Edge are read before they play, from the plan of the cook](perf-edge-sound-plan.md) | game | host-proven | In the Edge the background of the places, the machines, the radio, a line of a policeman and some of her steps were read from the memory card while they had to sound. |
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
@@ -402,7 +403,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Record audio and snapshot phases in MEFP version 2](format-frame-probe-v2.md) | engine-in-game-file | host-proven | The live frame probe always reported zero audio. |
 | [Separate display cadence and ten nested costs in MEFP version 3](format-frame-probe-v3.md) | engine-in-game-file | host-proven | A long tick can be absorbed by the display queue. |
 
-## Vita constraints (`platform`, 17)
+## Vita constraints (`platform`, 18)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -423,6 +424,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Show frames with three buffers and wait for the GPU, not for the display queue](platform-presentation.md) | engine | vita-measured | Turning on vertical sync made every frame last two vblanks, even when the work took less than one. |
 | [Show the first picture of a start after its two longest ticks](platform-first-picture.md) | engine | host-proven | The first tick after a load is the longest of a start: 146 ms at `Office_AfterCS` (MEASURED on the Vita, trial 12). |
 | [Split the 365 MiB of the Vita between heap, GPU and system](platform-memory-budget.md) | engine | host-proven | A UE3 level fits while it is played but not while it is loaded, and an allocation can fail with 80 MiB free. |
+| [A native that is missing does not end the game of a player](platform-a-missing-native-does-not-end-the-game.md) | engine-in-game-file | host-proven | One call of a native that we do not have closed the program. |
 
 ## Tried or studied, not kept (`rejected`, 13)
 

@@ -53,6 +53,9 @@ Measured on the host (Mac, arm64), same route and seed, before and after:
 
 Not measured on the console.
 
+Test changed: the policemen shoot her down while the test waits, and the restart takes them away. She now has `bGodMode`, set
+before each tick because the level clears it. Nothing that the test asks of the factory changed.
+
 ## Limits and reuse
 The test of `bActive` is for every latent action of the original. Here the other latent actions still keep a second
 input for the end of the first run, except those that were compared with the PC one by one (`Kismet::activate_input`).

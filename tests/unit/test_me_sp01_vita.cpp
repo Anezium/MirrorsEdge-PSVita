@@ -1893,6 +1893,8 @@ TEST(me_sp01_vita_continue_story) {
         CHECK_EQ(session.audio().stats().output.frames_submitted, 800u);
         CHECK(audio->stats().requests > 0);
         CHECK_EQ(audio->stats().errors, 0);
+        // The plan of the cook holds every sound of the zone.
+        CHECK(amrtest::wait_for_reads([&] { return audio->mixer().prefetch_finished(); }));
         const auto planned = [&] { return audio->mixer().encoded_bytes() - audio->mixer().stats().rest_bytes; };
         const auto resident = planned();
         const auto known = audio->cold_waves().size();
@@ -1938,12 +1940,10 @@ TEST(me_sp01_vita_continue_story) {
         CHECK_NEAR(location().y, start.y, 1.f);
         CHECK(story.active_checkpoint() == name);
         CHECK(!session.pending_zone_swap());
-        // Every sound of the checkpoint stays as it was. Only the waves of her
-        // steps are drawn at random and may come in late, 5 to 20 KB each.
         const auto& late = audio->cold_waves();
-        size_t steps = 0;
-        for (size_t i = known; i < late.size(); ++i) steps += late[i].rfind("TdGame|A_Material_Footstep.", 0) == 0;
-        CHECK(planned() >= resident && planned() - resident <= steps * 20000);
+        if (late.size() != known) throw std::runtime_error(std::string(name) + ": read late: " + late.back());
+        // The rest of a long wave that plays takes the room of the last sounds of the plan.
+        CHECK(planned() <= resident);
         CHECK_EQ(audio->stats().errors, 0);
     }
 }
@@ -2339,22 +2339,14 @@ TEST(me_sp01_vita_pt2_probe_and_pause_reload) {
     auto* audio = audio_instance(*session.runtime().vm);
     CHECK(audio && audio->ready());
     if (!audio || !audio->ready()) return;
-    const auto resident = audio->mixer().encoded_bytes();
     CHECK(audio->cold_waves().empty());
-    CHECK(resident > 0);
     CHECK_EQ(audio->stats().requests, 0);
     // A planned wave still on its way counts as read late on a busy machine.
     CHECK(amrtest::wait_for_reads([&] { return audio->mixer().prefetch_finished(); }));
+    const auto resident = audio->mixer().encoded_bytes();
+    CHECK(resident > 0);
     if (!session.finish_pt2_probe(why)) throw std::runtime_error(why);
-    // Only the waves of a step may be read late, all in the tick of the step. Her idle animation makes
-    // three before the restart is there.
-    // The music, the ambience and every other sound were warm.
-    int late_ticks = 0;
-    auto play_tick = [&] {
-        const auto known = audio->cold_waves().size();
-        CHECK(session.tick_pad(pad));
-        late_ticks += audio->cold_waves().size() != known;
-    };
+    auto play_tick = [&] { CHECK(session.tick_pad(pad)); };
     for (int i = 0; i < 120; ++i) play_tick();
     if (!session.load_characters(why) || !session.capture_characters(why)) throw std::runtime_error(why);
     const auto characters = std::filesystem::path(stage) / "scene" / "characters";
@@ -2386,7 +2378,6 @@ TEST(me_sp01_vita_pt2_probe_and_pause_reload) {
         pawn = w.get_object(pc, "Pawn");
     }
     CHECK(w.is_live(pawn) && pawn != before);
-    const int late_before = late_ticks;
     const auto at = w.get_vec(sp01::checkpoint(w, "News_Chopper"), "Location");
     const auto pos = w.get_vec(pawn, "Location");
     CHECK(std::abs(pos.x - at.x) < 1.f && std::abs(pos.y - at.y) < 1.f);
@@ -2396,16 +2387,9 @@ TEST(me_sp01_vita_pt2_probe_and_pause_reload) {
     audio->flush_output();
     CHECK(audio->stats().requests > 0);
     CHECK_EQ(audio->stats().errors, 0);
-    const auto& late = audio->cold_waves();
-    CHECK_EQ(late_ticks, late_before);
-    CHECK(late_ticks <= 3);
-    CHECK(late.size() <= 2 * size_t(late_ticks));
-    for (const auto& key : late) {
-        if (key.rfind("TdGame|A_Material_Footstep.", 0) != 0) throw std::runtime_error("read late: " + key);
-    }
-    // Nothing else came in: a wave of a step is under 8 KB.
-    const auto grown = audio->mixer().encoded_bytes() - audio->mixer().stats().rest_bytes - resident;
-    CHECK(late.empty() ? grown == 0 : grown > 0 && grown < late.size() * 8 * 1024);
+    // The music, the places, the machines, the policemen and her steps were warm, and nothing else came in.
+    for (const auto& key : audio->cold_waves()) throw std::runtime_error("read late: " + key);
+    CHECK(audio->mixer().encoded_bytes() - audio->mixer().stats().rest_bytes <= resident);
     PlayerCameraPOV view;
     if (!session.player_view(view, why)) throw std::runtime_error(why);
     CHECK(w.event_errors().empty());
@@ -5194,7 +5178,10 @@ TEST(me_flight_a_wave_comes_once_while_its_policemen_live) {
     };
     const auto spawn = [&] {
         kismet.activate_input(factory, 0);
-        for (int tick = 0; tick < 30 + 4*11; ++tick) idle_tick(session, tick);  // 11 ticks set up each man
+        for (int tick = 0; tick < 30 + 4*11; ++tick) {  // 11 ticks set up each man
+            w.set_bool(w.local_player()->controller(), "bGodMode", true);  // she stands still in front of them
+            idle_tick(session, tick);
+        }
         return men().size();
     };
     const size_t before = men().size(), wave = 4;
@@ -8085,31 +8072,34 @@ TEST(me_flight_policemen_do_not_stand_like_boxers) {
         std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
         return;
     }
-    core_natives_seed(2);  // over six seeds they stand for 3 to 107 rows, with this one for about 100
-    Sp01VitaSession session;
-    flight_at(session, data, stage, "Chase_SolarPanels");
-    FlightLift game{session};
-    auto& w = game.w;
-    game.corridor();
-    game.enter();
-    const auto squad = game.policemen();
     int standing = 0, boxing = 0;
-    for (int tick = 0; tick < 150; ++tick) {
-        w.set_float(game.pawn(), "Health", 100.f);
-        game.ticks(1);
-        for (auto* bot : squad) {
-            auto* tree = w.is_live(bot) ? animtree_runtime(w, w.get_object(bot, "Mesh")) : nullptr;
-            if (!tree) continue;
-            for (auto* node : tree->nodes()) {
-                if (!apt::is_a(node, "AnimNodeSequence") || tree->node_weight(node) < .5f) continue;
-                const auto clip = w.get_name(node, "AnimSeqName");
-                standing += clip == names().make("Stand");
-                boxing += clip == names().make("StandMeleeIdle");
+    // One squad stands for 3 to 107 rows, the others go on: as many squads as it takes to see enough of them.
+    for (uint32_t seed = 1; seed <= 8 && standing <= 60; ++seed) {
+        core_natives_seed(seed);
+        Sp01VitaSession session;
+        flight_at(session, data, stage, "Chase_SolarPanels");
+        FlightLift game{session};
+        auto& w = game.w;
+        game.corridor();
+        w.set_bool(game.pc, "bGodMode", true);  // or they shoot her down
+        game.enter();
+        const auto squad = game.policemen();
+        for (int tick = 0; tick < 150; ++tick) {
+            game.ticks(1);
+            for (auto* bot : squad) {
+                auto* tree = w.is_live(bot) ? animtree_runtime(w, w.get_object(bot, "Mesh")) : nullptr;
+                if (!tree) continue;
+                for (auto* node : tree->nodes()) {
+                    if (!apt::is_a(node, "AnimNodeSequence") || tree->node_weight(node) < .5f) continue;
+                    const auto clip = w.get_name(node, "AnimSeqName");
+                    standing += clip == names().make("Stand");
+                    boxing += clip == names().make("StandMeleeIdle");
+                }
             }
         }
+        std::printf("    seed %u: standing %d, boxing %d\n", seed, standing, boxing);
     }
-    std::printf("    standing %d, boxing %d\n", standing, boxing);
-    CHECK(standing > 20);
+    CHECK(standing > 60);
     CHECK_EQ(boxing, 0);
 }
 
@@ -8241,7 +8231,6 @@ TEST(me_flight_shared_clips_take_the_grip_of_the_weapon) {
                     std::memcpy(parms + p->offset, &gun, sizeof gun);
         });
         for (int tick = 0; tick < 70; ++tick) {
-            w.set_float(game.pawn(), "Health", 100.f);
             game.ticks(1);
         }
         auto* held = w.get_object(game.pawn(), "Weapon");
@@ -8434,10 +8423,10 @@ TEST(me_flight_policemen_look_at_her) {
         FlightLift game{session};
         auto& w = game.w;
         game.corridor();
+        w.set_bool(game.pc, "bGodMode", true);  // or they shoot her down
         game.enter();
         std::map<Object*, std::pair<Vec3, int>> before;
         for (int tick = 0; tick < 240; ++tick) {
-            w.set_float(game.pawn(), "Health", 100.f);
             // They are seen: nothing is drawn here, and a man out of sight keeps his last pose.
             for (auto* bot : game.policemen()) w.set_float(bot, "LastRenderTime", w.get_float(w.world_info(), "TimeSeconds"));
             game.ticks(1);
@@ -8523,11 +8512,10 @@ TEST(me_flight_policemen_aim_with_their_chest) {
         FlightLift game{session};
         auto& w = game.w;
         game.corridor();
+        w.set_bool(game.pc, "bGodMode", true);  // or they shoot her down
         game.enter();
         for (int tick = 0; tick < 280; ++tick) {
             const size_t at = size_t(tick) % std::size(pc);
-            w.set_float(game.pawn(), "Health", 100.f);
-            // Asked again on each side of the tick: they can shoot her down, and the restart frees them.
             for (auto* bot : game.policemen()) {
                 auto* ai = w.get_object(bot, "Controller");
                 if (!ai) continue;
@@ -9535,15 +9523,26 @@ TEST(me_a_policeman_of_the_plaza_takes_cover_and_leaves_it) {
 
     // She runs at him.
     const size_t before = seen[cop].size();
+    const auto place = me_cover_slot_location(w, w.get_object(w.get_object(w.get_object(cop, "Controller"), "CurrentCover"), "Link"), 0);
+    int bad = -1, left = -1;
     for (int i = 0; i < 110; ++i) {
         const auto to = w.get_vec(cop, "Location"), from = w.get_vec(game.pawn(), "Location");
         const Rot3 view{0, int(std::atan2(to.y - from.y, to.x - from.x)*32768.f/3.14159265f), 0};
         w.set_rot(game.pc, "Rotation", view);
         play(1, true);
+        if (left >= 0) continue;
+        if (seen[cop].size() > before) left = i;
+        const auto her = w.get_vec(game.pawn(), "Location"), v = w.get_vec(game.pawn(), "Velocity");
+        if (bad < 0 && std::hypot(place.x - her.x, place.y - her.y) < std::max(500.f, 1.5f*std::hypot(v.x, v.y))) bad = i;
     }
     CHECK(seen[cop].size() > before);
     const auto& after = seen[cop];
-    if (after.size() > before) CHECK(after[before].away < 700.f);
+    // The place is good while she is farther than 1.5 s of her run (0x012d8a30). He asks every 0.3 s (ClaimCover of the script),
+    // so where she is when he leaves depends on the moment he took it: 748 away at the first tick possible, 580 at the last,
+    // 620 in the recording.
+    std::printf("    the place is bad at tick %d of her run, he leaves at %d\n", bad, left);
+    CHECK(bad >= 0 && left >= bad && left - bad <= 10);
+    if (after.size() > before) CHECK(after[before].away > 500.f && after[before].away < 800.f);
     CHECK(after.back().state.find("Cover") == std::string::npos);
 
     std::printf("    searches %llu, slots %llu, notes %llu in %d ticks\n", (unsigned long long)me_cover_count.searches,

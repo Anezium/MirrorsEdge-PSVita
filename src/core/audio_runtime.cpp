@@ -1760,14 +1760,15 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
                      dz = double(v.source.z) - listener_.z;
         char line[2048];
         std::snprintf(line, sizeof line,
-            "level voice tick=%llu id=%u leaf=%d asset=%s graph=%.9g instance=%.9g class=%.9g base=%.9g "
+            "level voice tick=%llu id=%u leaf=%d asset=%s graph=%.9g instance=%.9g class=%.9g base=%.9g group=%.9g "
             "attenuate=%d spatial=%d radius_min=%.9g radius_max=%.9g db_at_max=%.9g model=%d "
             "distance=%.9g attenuation=%.9g pan=%.9g pan_l=%.9g pan_r=%.9g fade_min=%.9g fade_max=%.9g master=%.9g "
             "frames=%llu rms_l=%.9g rms_r=%.9g peak_l=%.9g peak_r=%.9g",
             static_cast<unsigned long long>(frame_counter_), v.instance, v.leaf, v.asset_key.c_str(),
             double(v.volume), double(instances_.at(v.instance).volume),
             double(sound_class_volume(instances_.at(v.instance).sound_class)), double(v.base_gain * v.velocity_gain),
-            int(v.attenuate), int(v.spatial), double(v.radius_min), double(v.radius_max), double(v.db_at_max), v.distance_model,
+            v.pc_audio ? double(group_gains_[v.group_index]) : 1.0, int(v.attenuate), int(v.spatial),
+            double(v.radius_min), double(v.radius_max), double(v.db_at_max), v.distance_model,
             v.has_source ? std::sqrt(dx*dx+dy*dy+dz*dz) : 0.0, double(distance_gain(v)), double(pan),
             double(left), double(right),
             double(fade_min), double(fade_max), double(master_), static_cast<unsigned long long>(frames),
@@ -3377,47 +3378,12 @@ static Object* resumed_music_track(Linker& lk, World& world) {
 
 void AudioRuntime::preload_optional_cues(std::set<std::string> labels) {
     if (!ready_) return;
-    if (!level_music_checked_)
-        if (auto* cue = resumed_music_track(lk_, world_)) labels.insert(cue_label(cue));
     if (mixer_.bank_) {
-        std::vector<std::string> keys, breath;
-        // Both SP01 zones request Faith's body/cloth set on registration.
-        // Include the SkillRoll and vault notifies in that same worker plan.
-        // A second preload while the plan is live would read them inline.
-        if (labels.count("TdGame.A_Character_Female_01.Body.BodyFall")) {
-            labels.emplace("TdGame.A_Character_Female_01.Body.Roll");
-            labels.emplace("TdGame.A_Character_Effects.Movement.Vault");
-            // Her breath starts with the first tick and follows her speed.
-            for (const char* level : {"Soft", "Medium"})
-                for (const char* length : {"_Short", "_Long"})
-                    for (const char* way : {"_In", "_Out"}) {
-                        const std::string group = std::string("Breath_") + level;
-                        mixer_.bank_->cue("TdGame.A_Character_Female_01." + group + "." + group + length + way, breath);
-                    }
-            labels.emplace("TdGame.A_Material_Footstep.Concrete._02_Female_FootStepWalk");
-        }
-        // Edge_Start fires both of these on the second tick. Include the
-        // initial burst in the roof warm plan, leaving room for checkpoint
-        // variants under the same cap when Continue bypasses the opening.
-        if (!level_music_checked_ && labels.count("Edge_SB01_Mus_.A_M_SP01A.Music.ambience_01")) {
-            mixer_.bank_->cue("Edge_Pt1_CS.A_SP01A_Intro.Intro.Intro_Part_01", keys);
-            mixer_.bank_->cue("Edge_Pt1_CS.A_VO_CS01_CUE.Single.A_VO_CS01B_Faith_Cue", keys);
-        }
+        std::vector<std::string> keys;
         for (const auto& label : labels) {
             if (!mixer_.bank_->cue(label, keys)) world_.note_once("optional audio preload missed " + label);
-            // Landing intensity depends on the approach and fall speed. Keep
-            // all random variants for the same surface warm across the jump.
-            constexpr std::string_view soft = "._08_Female_FootStepLandSoft";
-            const auto at = label.rfind(soft);
-            if (at != label.npos && at + soft.size() == label.size()) {
-                const auto surface = label.substr(0, at);
-                mixer_.bank_->cue(surface + "._09_Female_FootStepLandMedium", keys);
-                mixer_.bank_->cue(surface + "._10_Female_FootStepLandHard", keys);
-            }
         }
-        // A plan over the cap loses its largest wave, the music of the level:
-        // the breath takes only the room that the others leave.
-        warm_bank(std::move(keys), {}, false, breath);
+        warm_bank(std::move(keys), {}, false);
         return;
     }
     // The linker indexes object paths without the cooked package name.
@@ -3520,13 +3486,12 @@ size_t AudioRuntime::release_waves(const std::unordered_set<std::string>& left) 
     return bytes;
 }
 
-bool AudioRuntime::warm_bank(std::vector<std::string> keys, std::set<std::string> required, bool priority,
-                             const std::vector<std::string>& spare) {
+bool AudioRuntime::warm_bank(std::vector<std::string> keys, std::set<std::string> required, bool priority) {
     std::sort(keys.begin(), keys.end());
     keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
     auto& warm = mixer_.warm_;
     retire_warm_plans(warm);
-    std::vector<AudioAsset> plan, last;
+    std::vector<AudioAsset> plan;
     // The feed keeps one copy of a payload, whatever its names.
     const bool share = bool(mixer_.feed_);
     const auto held = share ? mixer_.payloads() : std::unordered_set<uint64_t>{};
@@ -3542,10 +3507,6 @@ bool AudioRuntime::warm_bank(std::vector<std::string> keys, std::set<std::string
             else plan.push_back(planned(*a));
         }
     }
-    for (const auto& key : spare)
-        if (auto* a = warmed(key) ? nullptr : asset_by_key(key); a && !held.count(a->payload()))
-            last.push_back(planned(*a));
-    AudioPrefetch::fill_room(plan, last, mixer_.encoded_bytes(), share);
     if (!AudioPrefetch::plan_bank(plan, required, mixer_.encoded_bytes(), share)) return false;
     return start_warm_plan(std::move(plan), priority);
 }
