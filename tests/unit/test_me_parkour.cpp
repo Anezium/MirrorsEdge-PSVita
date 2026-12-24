@@ -1214,16 +1214,20 @@ TEST(me_parkour_sp00_curb) {
 }
 
 TEST(me_parkour_projects_in_3d_and_returns_segment_units) {
-    const Vec3 samples[]{{0,0,0}, {0,0,0}, {0,0,8}, {6,0,8}};
+    const Vec3 samples[]{{0,0,0}, {0,0,8}, {6,0,8}, {12,0,8}};
     Vec3 p{2,0,3};
-    CHECK(me_closest_spline_point(samples, 4, p, p) == 1.375f);
+    CHECK(me_closest_spline_point(samples, 4, p, p) == .375f);
     CHECK(p.x == 0 && p.z == 3);
-    CHECK(me_closest_spline_point(samples, 4, {3,1,8}, p) == 2.5f);
+    CHECK(me_closest_spline_point(samples, 4, {3,1,8}, p) == 1.5f);
     CHECK(p.x == 3 && p.y == 0 && p.z == 8);
-    CHECK(me_closest_spline_point(samples, 4, {12,0,8}, p) == 3);
-    CHECK(p.x == 6 && p.z == 8);
-    CHECK(me_closest_spline_point(samples, 4, {0,0,1}, p, 2) == 2);
-    CHECK(p.z == 8);
+    // GOG 0x012a9740: past an end the parameter stops there, the point does not.
+    CHECK(me_closest_spline_point(samples, 4, {18,0,8}, p) == 3);
+    CHECK(p.x == 18 && p.z == 8);
+    // From a hint the search only goes on while the samples come nearer: a curve that returns above itself keeps its side.
+    const Vec3 hairpin[]{{0,0,0}, {10,0,0}, {20,0,0}, {30,0,0}, {20,0,4}, {10,0,4}, {0,0,4}};
+    CHECK(me_closest_spline_point(hairpin, 7, {12,0,3}, p) == 4.8f);
+    CHECK(me_closest_spline_point(hairpin, 7, {12,0,3}, p, 1) == 1.2f);
+    CHECK(p.x == 12 && p.z == 0);
     CHECK(me_closest_spline_point(nullptr, 0, {}, p) < 0);
 }
 

@@ -1370,7 +1370,7 @@ enum TickRole : uint16_t {
     TickMelee = 1u << 3, TickNpcProjectile = 1u << 4, TickAliceProjectile = 1u << 5,
     TickPepperProjectile = 1u << 6, TickCamera = 1u << 7, TickTdAI = 1u << 8,
     TickHelicopter = 1u << 9, TickPilot = 1u << 10, TickAnchor = 1u << 11,
-    TickTdAIManager = 1u << 12, TickTdHud = 1u << 13,
+    TickTdAIManager = 1u << 12, TickTdHud = 1u << 13, TickHeliSniper = 1u << 14,
 };
 }
 
@@ -1391,6 +1391,7 @@ uint16_t World::tick_class_roles(const Class* cls) {
         if (base == td_ai_controller_class_) roles |= TickTdAI;
         if (base == helicopter_class_) roles |= TickHelicopter;
         if (base == pilot_class_) roles |= TickPilot;
+        if (base == heli_sniper_class_) roles |= TickHeliSniper;
         if (base == dynamic_anchor_class_) roles |= TickAnchor;
         if (base == td_ai_manager_class_) roles |= TickTdAIManager;
         if (base == td_hud_class_) roles |= TickTdHud;
@@ -1631,6 +1632,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         td_ai_controller_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdAIController") : nullptr;
         helicopter_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdVehicle_Helicopter") : nullptr;
         pilot_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdAI_HeliController") : nullptr;
+        heli_sniper_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdAI_HeliSniper") : nullptr;
         dynamic_anchor_class_ = iterating_me_actors_ ? lk_.find_class("Engine.DynamicAnchor") : nullptr;
         td_ai_manager_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdAIManager") : nullptr;
         td_hud_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdHUD") : nullptr;
@@ -1771,7 +1773,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
             }
             if (!is_live(a)) continue;
             perf::RootZone<perf::RootFocus> root;
-            sp01::tick_bot_focus(*this, a);
+            sp01::tick_bot_focus(*this, a, roles & TickHeliSniper);
         }
         if (roles & TickPilot) me_tick_pilot_sight(*this, a);
         float life = 0.f;

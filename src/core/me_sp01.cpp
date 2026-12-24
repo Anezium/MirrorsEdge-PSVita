@@ -24,6 +24,7 @@
 #include "me_training.h"
 #include "me_matinee.h"
 #include "me_navigation.h"
+#include "me_parkour.h"
 #include "me_bot_motion.h"
 #include "me_ai.h"
 #include "natives_engine.h"
@@ -172,23 +173,20 @@ Object* active_slot_sequence(World& w, Object* slot) {
     return sequence;
 }
 
-// PC 0x0120d170, through TdBotPawn's virtual forwarder. A bot is busy
-// crouching while its full-body custom slot is playing either direction of
-// the crouch transition; it is not a test of the pawn's crouch state itself.
-uint32_t busy_crouching(World& w, Object* pawn) {
+// PC 0x0120d170 and 0x0120d1d0: the custom clip of a slot is playing and is one of two transitions. That is not the
+// state of the pawn itself. `slot` names the nodes without their view.
+uint32_t busy_with(World& w, Object* pawn, const char* slot, const char* one, const char* two) {
     if (!pawn) return 0;
     Object* mesh = w.get_object(pawn, "Mesh");
-    Object* mesh1p = w.get_object(pawn, "Mesh1p");
-    const bool first_person = mesh && mesh == mesh1p;
-    Object* slot = w.get_object(pawn, first_person ? "CustomFullBodyNode1p" : "CustomFullBodyNode3p");
-    Object* sequence = active_slot_sequence(w, slot);
-    uint32_t busy = 0;
-    if (sequence && w.get_bool(sequence, "bPlaying")) {
-        const Name animation = w.get_name(sequence, "AnimSeqName");
-        busy = animation == names().make("CrouchIntoStand") ||
-               animation == names().make("StandIntoCrouch");
-    }
-    return busy;
+    const bool first_person = mesh && mesh == w.get_object(pawn, "Mesh1p");
+    Object* sequence = active_slot_sequence(w, w.get_object(pawn, (std::string(slot) + (first_person ? "1p" : "3p")).c_str()));
+    if (!sequence || !w.get_bool(sequence, "bPlaying")) return 0;
+    const Name animation = w.get_name(sequence, "AnimSeqName");
+    return animation == names().make(one) || animation == names().make(two);
+}
+
+uint32_t busy_crouching(World& w, Object* pawn) {
+    return busy_with(w, pawn, "CustomFullBodyNode", "CrouchIntoStand", "StandIntoCrouch");
 }
 
 void td_bot_is_busy_crouching(Vm& vm, Frame& f, Object* self, uint8_t* result) {
@@ -204,6 +202,60 @@ void td_ai_anim_is_busy_crouching(Vm& vm, Frame& f, Object* self, uint8_t* resul
     auto& w = *vm.world;
     const uint32_t busy = busy_crouching(w, w.get_object(self, "AiPawn"));
     if (result) std::memcpy(result, &busy, sizeof busy);
+}
+
+void td_ai_anim_is_busy_melee(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    if (result) put_bool(result, busy_with(w, w.get_object(self, "AiPawn"), "CustomUpperBodyNode", "StandToMeleeStand", "StandMeleeToStand"));
+}
+
+// 0x0120cfa0
+void td_ai_anim_in_melee_state(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    if (result) put_bool(result, vm.world->get_byte(self, "AnimationState") == 2);
+}
+
+// 0x011e7e70: he stands when his walk is over and his move is a walk or the turn of a standing policeman (0x2d).
+void td_ai_is_moving(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    auto* pawn = w.get_object(self, "myPawn");
+    const auto move = w.get_byte(pawn, "MovementState");
+    if (result) put_bool(result, w.get_byte(pawn, "CurrentWalkingState") != 0 || (move != 1 && move != 0x2d));
+}
+
+// 0x01232fd0
+void td_bot_ignores_move_input(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    if (result) put_bool(result, vm.world->get_bool(self, "bAIIgnoreMoveInput"));
+}
+
+// 0x011eaf30: a wall of shields is wide when it has a man on either side of the first one.
+bool riot_is_wide(World& w, Object* self) {
+    auto* p = w.prop_of(self, "Clients");
+    if (!p || p->pk != PropKind::Array) throw VmError{"unexpected PC array field: Clients"};
+    const auto& clients = *reinterpret_cast<const ScriptArray*>(self->props + p->offset);
+    const auto* at = static_cast<Object* const*>(clients.data);
+    return (clients.num > 3 && at[3]) || (clients.num > 4 && at[4]);
+}
+
+void td_riot_is_wide(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    if (result) put_bool(result, riot_is_wide(*vm.world, self));
+}
+
+// 0x011e8040: the first man of a wide wall looks for a node where the whole wall has room.
+void td_riot_best_anchor(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    auto* pawn = w.get_object(self, "myPawn");
+    auto* cylinder = pawn ? w.get_object(pawn, "CylinderComponent") : nullptr;
+    if (!cylinder || !w.get_bool(self, "IAmShieldMaster") || !riot_is_wide(w, self)) return me_find_bot_anchor(w, self);
+    const float radius = w.get_float(cylinder, "CollisionRadius");
+    w.set_float(cylinder, "CollisionRadius", w.get_float(self, "FormationCollisionRadius"));
+    me_find_bot_anchor(w, self);
+    w.set_float(cylinder, "CollisionRadius", radius);
 }
 
 float average_speed(World& w, Object* pawn, float duration) {
@@ -285,16 +337,18 @@ void td_weapon_loi_notify(Vm& vm, Frame& f, Object*, uint8_t*) {
     vm.finish(f);
 }
 
-// TdPawn.CanDropWeapon's PC exec wrapper only forwards to the virtual at
-// vtable+0x448 whose body is not published. Its TossWeapon caller uses it to
-// pick the drop position: when true the weapon leaves from the hand joint,
-// when false it is left at the pawn's feet. Pawns that die holding a weapon
-// (the only retail death path that reaches TossWeapon, since TossWeapon
-// returns early without a TdWeapon) take the joint branch, so true is the
-// faithful answer for every caller that can reach it.
-void td_pawn_can_drop_weapon(Vm& vm, Frame& f, Object*, uint8_t* result) {
+// 0x012badd0: a weapon leaves the hand only when a box of 30 units beside the pawn is free of the world.
+// TossWeapon leaves it at his feet otherwise.
+void td_pawn_can_drop_weapon(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     vm.finish(f);
-    if (result) put_bool(result, true);
+    auto& w = *vm.world;
+    const auto at = w.get_vec(self, "Location");
+    const auto turn = w.get_rot(self, "Rotation");
+    float x[3], y[3], z[3];
+    rot_axes(turn.pitch, turn.yaw, turn.roll, x, y, z);
+    const Vec3 center{at.x + x[0]*20.f + y[0]*30.f + z[0]*20.f, at.y + x[1]*20.f + y[1]*30.f + z[1]*20.f,
+                      at.z + x[2]*20.f + y[2]*30.f + z[2]*20.f};
+    if (result) put_bool(result, !me_box_meets_world(w, self, center, {30, 30, 30}));
 }
 
 void td_bot_set_anchor(Vm& vm, Frame& f, Object* self, uint8_t*) {
@@ -716,10 +770,26 @@ void turn_bot_aim(World& w, Object* bot, Object* pawn, Vec3 to) {
 // ATdAIController's 011E8FE0, which AController::Tick (00B51950) calls last.
 // An aiming bot wants to face its focus, whatever it is standing on; the
 // pawn's rotation physics then turns it.
-void tick_bot_focus(World& w, Object* bot) {
+void tick_bot_focus(World& w, Object* bot, bool in_helicopter) {
     if (!w.get_object(bot, "Pawn")) return;
     auto* pawn = w.get_object(bot, "myPawn");
     if (!pawn || !w.is_live(pawn)) return;
+    if (in_helicopter) {
+        // ATdAI_HeliSniper 011EB420: he aims straight at her from 50 units above his centre. The helicopter turns
+        // him, so he wants the rotation that he has, legs too.
+        auto* her = w.get_object(bot, "Player");
+        if (!her) return;
+        const auto at = w.get_vec(pawn, "Location"), to = w.get_vec(her, "Location");
+        const float way[3] = {to.x - at.x, to.y - at.y, to.z - (at.z + 50.f)};
+        int32_t aim[3];
+        vector_to_rot(way, aim);
+        w.set_rot(bot, "AimingRotation", {aim[0], aim[1] & 65535, 0});
+        const auto now = w.get_rot(pawn, "Rotation");
+        w.set_rot(pawn, "DesiredRotation", now);
+        write_int(w, pawn, "LegRotation", now.yaw);
+        w.set_rot(bot, "Rotation", now);
+        return;
+    }
     auto* focus = w.get_object(bot, "PawnFocus");
     if (!has_focus(w, focus) || !w.get_bool(bot, "bAllowFocus")) {
         w.set_rot(pawn, "DesiredRotation", w.get_rot(pawn, "Rotation"));
@@ -748,6 +818,7 @@ void register_bot_natives(Vm& vm) {
         {"TdGame.TdAI_HeliSniper.UpdateAnchor", empty_no_parm_native},
         {"TdGame.TdAI_Gunner.UpdateAnchor", empty_no_parm_native},
         {"TdGame.TdAI_Tutorial.UpdateAnchor", empty_no_parm_native},
+        {"TdGame.TdAI_Tutorial.SetBestAnchor", empty_no_parm_native},
         {"TdGame.TdAttackPathNode.PointInside", td_point_inside<false>},
         {"TdGame.TdSniperSpot.PointInside", td_point_inside<true>},
         {"TdGame.TdAIController.SetMoveTarget", td_ai_set_move_target},
@@ -773,6 +844,12 @@ void register_bot_natives(Vm& vm) {
         {"TdGame.TdBotPawn.GetViewpointLocation", td_bot_get_viewpoint_location},
         {"TdGame.TdBotPawn.TdSetRotation", td_bot_td_set_rotation},
         {"TdGame.TdAIAnimationController.IsBusyCrouching", td_ai_anim_is_busy_crouching},
+        {"TdGame.TdAIAnimationController.IsBusyMelee", td_ai_anim_is_busy_melee},
+        {"TdGame.TdAIAnimationController.IsInMeleeState", td_ai_anim_in_melee_state},
+        {"TdGame.TdAIController.IsMoving", td_ai_is_moving},
+        {"TdGame.TdBotPawn.GetIgnoreMoveInput", td_bot_ignores_move_input},
+        {"TdGame.TdAI_Riot.IsWide", td_riot_is_wide},
+        {"TdGame.TdAI_Riot.SetBestAnchor", td_riot_best_anchor},
         {"TdGame.TdBotPawn.UpdateHitReaction", td_bot_update_hit_reaction},
     };
     for (const auto& entry : entries)

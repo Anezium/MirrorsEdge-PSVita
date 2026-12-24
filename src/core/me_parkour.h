@@ -20,6 +20,8 @@ struct PadSample;
 
 Object* me_current_move(World& world, Object* pawn);
 Vec3 me_safe_normal(Vec3 v, bool planar = false);
+// The same with the square of the length from the caller: the order of its sum decides the last bit.
+Vec3 me_normal(Vec3 v, float square);
 // `batch` is the caller's group of sweeps. Its rays join the group, and it comes
 // back as 0 when script ran.
 Vec3 me_check_ledge(World& world, Object* pawn, Vec3 delta, uint64_t* batch = nullptr);
@@ -50,7 +52,10 @@ Vec3 me_vault_velocity(Vec3 remaining, float speed, float vertical, float gravit
                        float dt, bool arc);
 
 // TdMovementVolume uses segment units for projection, normalized time for slope.
-float me_closest_spline_point(const Vec3* points, int count, Vec3 pos, Vec3& closest, int hint = 0);
+float me_closest_spline_point(const Vec3* points, int count, Vec3 pos, Vec3& closest, int hint = -1);
+
+// A box at rest against the world, the movers and the actors that block, never the pawns.
+bool me_box_meets_world(World& w, Object* pawn, Vec3 center, Vec3 extent);
 
 class MeParkourInput {
 public:

@@ -1204,3 +1204,5 @@ import cases_ledges
 import guard_moves  # the moves of the policemen
 import cover_cases
 cover_cases.cases(case, {SINES: SINE_TABLE})
+import cases_td  # noqa: E402  the Td* natives of the pawns, controllers, volumes and nodes
+CASES += cases_td.CASES
