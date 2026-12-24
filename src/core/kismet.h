@@ -44,6 +44,8 @@ class BinkMovieBackend {
 public:
     virtual ~BinkMovieBackend() = default;
     virtual bool start(const std::string& movie_name) = 0;
+    // The same for a film that the player may stop with a button.
+    virtual bool start_skippable(const std::string& movie_name) { return start(movie_name); }
     virtual bool playing() = 0;
     virtual void stop() = 0;
 };

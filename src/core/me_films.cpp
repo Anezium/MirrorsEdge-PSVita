@@ -7,7 +7,6 @@
 #include <fstream>
 #include <sstream>
 
-#include "core/config.h"
 #include "core/me_menus.h"
 #include "core/names.h"
 
@@ -48,8 +47,7 @@ std::vector<MeFilmLine> me_film_lines(const std::string& text) {
     return out;
 }
 
-MeFilms::MeFilms(const ConfigDb& config, const std::string& folder, const std::string& language, MeFilmScreen* screen)
-    : config_(config), folder_(folder), screen_(screen) {
+MeFilms::MeFilms(const std::string& folder, const std::string& language, MeFilmScreen* screen) : folder_(folder), screen_(screen) {
     std::ifstream in(folder + "/films.tsv");
     std::string line;
     std::getline(in, line);
@@ -62,6 +60,21 @@ MeFilms::MeFilms(const ConfigDb& config, const std::string& folder, const std::s
         const double seconds = std::strtod(cell[1].c_str(), nullptr);
         if (seconds > 0.) films_[NameTable::lower(cell[0])] = {NameTable::lower(cell[0]), seconds, cell[2], folder + "/" + cell[4]};
     }
+}
+
+void MeFilms::settings(const ConfigDb& config) {
+    config_ = {};
+    config_.language = config.language;
+    const auto keep = [&](const ConfigFile* from, std::initializer_list<const char*> names) {
+        if (!from) return;
+        ConfigFile file;
+        file.path = from->path, file.name = from->name, file.stem = from->stem;
+        for (const char* name : names)
+            if (const auto* found = from->section(name)) file.sections.push_back(*found);
+        config_.files.push_back(std::move(file));
+    };
+    keep(config.file_for_config("Engine"), {"TdGame.TdGameEngine", "FullScreenMovie", "LoadMovies"});
+    keep(config.localization_file("Subtitles"), {"Subtitles"});
 }
 
 std::string MeFilms::story_film(const std::string& map) const {
@@ -132,12 +145,18 @@ bool MeFilms::released(uint32_t button) {
     return true;
 }
 
-std::string MeFilms::subtitle() const {
+bool MeFilms::installed(const std::string& name) const { return films_.count(NameTable::lower(name)) != 0; }
+
+const MeFilmLine* MeFilms::line() const {
     const auto now = uint32_t(seconds_ * 1000. + .5);
-    if (playing_)
-        for (const auto& line : lines_)
-            if (line.from <= now && now <= line.to) return localize(config_, "Subtitles", line.key, "Subtitles");
-    return {};
+    for (const auto& line : lines_)
+        if (line.from <= now && now <= line.to) return &line;
+    return nullptr;
+}
+
+std::string MeFilms::subtitle() const {
+    const auto* now = line();
+    return now ? localize(config_, "Subtitles", now->key, "Subtitles") : std::string();
 }
 
 }  // namespace amr

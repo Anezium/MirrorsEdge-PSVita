@@ -6,6 +6,7 @@
 
 #include "core/kismet.h"
 #include "core/me_campaign.h"
+#include "core/me_films.h"
 #include "core/me_world.h"
 #include "core/player.h"
 #include "core/ui/base.h"
@@ -16,6 +17,7 @@ namespace amr {
 
 bool me_real_menus = false;
 std::vector<std::string> me_menu_folders;
+MeFilms* me_films = nullptr;
 
 namespace {
 
@@ -29,7 +31,7 @@ const struct { uint32_t bit; const char* key; } kKeys[] = {
     {MeMenuPad::L, "XboxTypeS_LeftShoulder"}, {MeMenuPad::R, "XboxTypeS_RightShoulder"},
     {MeMenuPad::Start, "XboxTypeS_Start"},  {MeMenuPad::Select, "XboxTypeS_Back"}};
 
-// There is no player of films yet: a film is over as soon as it starts (docs/KNOWN_DIVERGENCES.md).
+// Without the films of the converter a film is over as soon as it starts.
 struct FilmsAreOver final : BinkMovieBackend {
     bool start(const std::string&) override { return true; }
     bool playing() override { return false; }
@@ -62,6 +64,7 @@ MeMenuOrder me_menu_order(const std::string& command) {
         if (name == "playcutscenemovie") order.opening_film = true;
         at = end;
     }
+    order.map = map;
     if (map == "tdmainmenu") return order.go = Go::MainMenu, order;
     if (map == kTutorialMap) return order.go = Go::Play, order;
     const auto* chapter = campaign::chapter_for_map(map);
@@ -103,6 +106,7 @@ MeMenus::MeMenus(World& world, Vm& vm, LocalPlayer& player) : world_(world), vm_
 MeMenus::~MeMenus() {
     if (auto* kismet = world_.kismet()) kismet->interface_action = nullptr;
     if (runtime_) ui::forget_save(*runtime_);
+    if (me_films) me_films->stop();
 }
 
 bool MeMenus::start(MeProfile* profile, const std::string& save_dir, std::string& error) {
@@ -111,7 +115,7 @@ bool MeMenus::start(MeProfile* profile, const std::string& save_dir, std::string
     runtime_ = std::make_unique<ui::Runtime>(world_, vm_);
     auto& r = *runtime_;
     r.impl().player = object;
-    r.films = &films_are_over;
+    r.films = me_films ? static_cast<BinkMovieBackend*>(me_films) : &films_are_over;
     r.impl().player_logs_in = true;
     ui::set_save(r, profile, save_dir);
     if (!r.start(&error)) return false;
@@ -171,6 +175,7 @@ void MeMenus::game_button(uint32_t bit) {
 
 void MeMenus::button(uint32_t bit, bool down) {
     const auto* key = std::find_if(std::begin(kKeys), std::end(kKeys), [&](const auto& k) { return k.bit == bit; });
+    if (!down && me_films) me_films->released(bit);  // the scene hears it too: it still thinks that its film plays
     const bool used = runtime_->key(names().make(key->key), down ? ui::KeyEvent::Pressed : ui::KeyEvent::Released, 1.f, 0.f);
     if (down && used) taken_ |= bit;
     if (!down && !used && !(taken_ & bit)) game_button(bit);
@@ -195,7 +200,10 @@ void MeMenus::keys(const MeMenuPad& pad) {
     runtime_->key(names().make("XboxTypeS_LeftY"), ui::KeyEvent::Axis, pad.ly, pad.dt);
 }
 
-void MeMenus::step(float dt) { runtime_->tick(dt); }
+void MeMenus::step(float dt) {
+    if (me_films) me_films->step(dt);
+    runtime_->tick(dt);
+}
 
 MeMenuOrder MeMenus::take_order() {
     using Go = MeMenuOrder::Go;

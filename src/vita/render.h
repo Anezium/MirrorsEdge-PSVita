@@ -125,6 +125,7 @@ public:
     struct MeHudGxmResources me_hud_resources() const;
     // The interface of the player's packages, over the HUD (me_ui_gxm.h). Its programs are made when it asks for them.
     const class MeUiGxm* me_ui = nullptr;
+    const class MeFilmGxm* me_film = nullptr;  // a film, under the two (me_film_gxm.h)
     struct MeUiResources {
         SceGxmContext* context;
         const SceGxmVertexProgram* vertex;

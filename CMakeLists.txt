@@ -299,7 +299,7 @@ if(AMR_VITA)
     if(ME_AUTO_PLAYER)
       target_compile_definitions(me_vita PRIVATE ME_AUTO_PLAYER=1)
     endif()
-    target_sources(me_vita PRIVATE src/vita/me_hud_gxm.cpp src/vita/me_ui_gxm.cpp src/vita/me_menu_draw.cpp src/vita/me_audio_bridge.cpp src/vita/audio_out.cpp)
+    target_sources(me_vita PRIVATE src/vita/me_hud_gxm.cpp src/vita/me_ui_gxm.cpp src/vita/me_menu_draw.cpp src/vita/me_film_gxm.cpp src/vita/me_audio_bridge.cpp src/vita/audio_out.cpp)
     target_sources(me_vita PRIVATE src/vita/alice_file.cpp src/vita/me_characters.cpp)
     target_sources(me_vita PRIVATE src/vita/level_pack.cpp src/vita/level_resident.cpp src/vita/me_sp01_vita.cpp src/vita/texture_pack.cpp
       src/vita/scene_texture_stream.cpp src/vita/probes.cpp src/vita/lock_waits.cpp)
@@ -323,7 +323,7 @@ if(AMR_VITA)
   target_link_libraries(${vita_app} amr_core
     SceDisplay_stub SceCtrl_stub SceSysmodule_stub SceKernelThreadMgr_stub
     SceAppMgr_stub SceIofilemgr_stub SceSysmem_stub SceLibKernel_stub SceGxm_stub
-    SceAudio_stub ScePower_stub m)
+    SceAudio_stub ScePower_stub SceAvPlayer_stub m)
   target_link_libraries(${vita_app} amr_skin ScePerf_stub)
   # Native sceKernel threads still need GCC's emulated TLS. Weak pthread
   # references alone resolve to zero and silently share every thread_local.

@@ -525,12 +525,13 @@ static void film_name(Object* scene, const std::string& name) {
 }
 
 // A film over the whole screen that a scene starts. TdUIScene::StartMovie 0x0129ef20
-void start_film(Runtime& r, Object* scene, const std::string& name, bool block_input) {
+void start_film(Runtime& r, Object* scene, const std::string& name, bool block_input, bool may_skip) {
     auto& w = r.world;
     if (!r.films || w.get_bool(scene, "bCurrentlyPlayingMovie")) return;
     film_name(scene, name);
     w.set_bool(scene, "bCurrentlyPlayingMovie", true);
-    r.films->start(name);  // a film that does not start is over at the next tick
+    if (may_skip) r.films->start_skippable(name);
+    else r.films->start(name);  // a film that does not start is over at the next tick
     if (!block_input) return;
     event_call(r, r.interaction, "BlockUIInput", {true});
     w.set_bool(scene, "bIsBlockingInputDuringMovie", true);

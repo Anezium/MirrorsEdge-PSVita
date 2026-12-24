@@ -29,6 +29,7 @@
 #include "core/card_writer.h"
 #include "core/config.h"
 #include "core/exit_step.h"
+#include "core/me_films.h"
 #include "core/me_hud.h"
 #include "core/me_menus.h"
 #include "core/me_title.h"
@@ -45,6 +46,7 @@
 #include "core/thread_layout.h"
 #include "core/vita_paths.h"
 #include "vita/me_audio_bridge.h"
+#include "vita/me_film_gxm.h"
 #include "vita/me_hud_gxm.h"
 #include "vita/me_menu_draw.h"
 #include "vita/me_pad_replay.h"
@@ -79,6 +81,7 @@ constexpr const char* profile_dir = "ux0:data/me/trial-save";
 constexpr const char* profile_dir = amr::kMeVitaSaveDir;
 #endif
 constexpr const char* root = AMR_VITA_DATA_ROOT;
+constexpr const char* film_folder = AMR_VITA_DATA_ROOT "/films";
 constexpr const char* menu_pack = AMR_VITA_DATA_ROOT "/menus.meup";
 FILE* scene_log = nullptr;
 bool log_inline = false;  // write the log on the thread that prints, as before
@@ -336,9 +339,105 @@ void log_phase(FILE* file, const char* key, uint64_t start) {
     std::fprintf(file, "%s=%.3f\n", key, double(sceKernelGetProcessTimeWide() - start) / 1000.);
 }
 
+void film_log(const char* text) {
+    if (scene_log) report(scene_log, text);
+}
+
+// The films over the whole screen, for the title and for the way into a chapter.
+class FilmShow {
+public:
+    explicit FilmShow(amr::MeHudLanguage language)
+        : language_(language), films(film_folder, language == amr::MeHudLanguage::FRA ? "FRA" : "INT", &screen_) {
+        films.log = [](const std::string& line) { film_log(line.c_str()); };
+    }
+    void attach(amr::vita::Renderer& renderer) { screen_.attach(renderer_ = &renderer); }
+    // Before the renderer goes: the film ends, and all that it took comes back.
+    void detach() {
+        if (!renderer_) return;
+        films.stop();
+        frame(false);
+        screen_.attach(nullptr);
+        renderer_ = nullptr;
+    }
+    // Once a frame, after the step of the films and after Renderer::wait_previous_frame. False: no film plays.
+    bool frame() { return frame(films.playing()); }
+
+private:
+    bool frame(bool on) {
+        if (!on) {
+            if (lines_) renderer_->me_hud = nullptr;
+            renderer_->me_film = nullptr;
+            lines_.reset(), hud_.reset();
+            return false;
+        }
+        if (!hud_) {
+            hud_ = std::make_unique<amr::MeHud>(films.texts(), language_);
+            hud_->set_reticle(amr::MeHudState::Reticle::Off);
+            lines_ = std::make_unique<amr::vita::MeHudGxm>();
+            shown_.clear();
+            if (!lines_->init(*renderer_)) lines_.reset();  // the film plays without its texts
+            else renderer_->me_hud = lines_.get();
+        }
+        screen_.flush();
+        renderer_->me_film = &screen_;
+        const auto* line = films.line();
+        if (const std::string key = line ? line->key : ""; lines_ && key != shown_) {
+            hud_->stop_subtitles();
+            if (line) hud_->caption(key, line->to - line->from + 1);
+            shown_ = key;
+        }
+        if (lines_) lines_->stage(*hud_), lines_->flush();
+        return true;
+    }
+
+    amr::MeHudLanguage language_;
+    amr::vita::Renderer* renderer_ = nullptr;
+    amr::vita::MeFilmGxm screen_{film_log};
+    std::unique_ptr<amr::MeHud> hud_;
+    std::unique_ptr<amr::vita::MeHudGxm> lines_;
+    std::string shown_;
+
+public:
+    amr::MeFilms films;
+};
+
+// The film of the start and the one before a chapter: the place that was left is gone and the next one is not there yet.
+void show_film(FILE* file, FilmShow& show, const std::string& name, amr::vita::LoadingFrame& loading, bool french) {
+    if (!show.films.installed(name)) {
+        report(file, "film " + name + ": not installed, the game goes on without it");
+        return;
+    }
+    scene_log = file;
+    amr::vita::Renderer renderer;
+    renderer.set_presentation(true, 3, 1u);
+    if (renderer.init(960, 544, render_log, &loading)) {
+        show.attach(renderer);
+        if (show.films.play(name, false)) {
+            amr::MeLivePad<SceCtrlData> input;
+            while (show.films.playing()) {
+                SceCtrlData buttons{};
+                input.poll(buttons, [](SceCtrlData* history, int count) { return sceCtrlPeekBufferPositive(0, history, count); });
+                sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DEFAULT);
+                show.films.released(input.released);
+                show.films.step(0.f);
+                renderer.wait_previous_frame();
+                if (show.frame()) renderer.present_me_hud_frame();
+            }
+            report(file, "film " + name + ": over");
+        }
+        renderer.wait_previous_frame();
+        show.detach();
+        renderer.show_loading(loading, french);
+    } else {
+        report(file, "film " + name + ": " + std::string(renderer.error()));
+    }
+    renderer.shutdown();
+    scene_log = nullptr;
+}
+
 // The title and the main menu of the player's packages: the map TdMainMenu runs, its scenes give the order.
 // An empty order leaves the program. False: they cannot start, the caller shows ours.
-bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame& loading, amr::MeMenuOrder& order) {
+bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame& loading, amr::MeMenuOrder& order, FilmShow& show) {
     scene_log = file;
     amr::vita::Renderer renderer;
     amr::vita::MenuDraw draw(menu_pack);
@@ -356,6 +455,8 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
         const auto begin = sceKernelGetProcessTimeWide();
         amr::MeTitle title(root, {std::string(root) + "/menus", std::string(root) + "/plain"},
                            profile.language == amr::MeHudLanguage::INT ? "INT" : "FRA");
+        show.films.settings(title.runtime().config);
+        show.attach(renderer);
         title.start(&profile, profile_dir);
         title.menus().runtime().resize(960.f, 544.f);
         log_phase(file, "real_title_ms", begin);
@@ -374,8 +475,10 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
             pad.dt = std::min(.1f, float(now - last) / 1e6f);
             last = now;
             order = title.frame(pad);
-            draw.stage(order ? nullptr : &title.menus().runtime(), float(now / 1000 % 3600000) / 1000.f);
+            // A film covers the menus: they give their memory back while it plays.
+            draw.stage(order || show.films.playing() ? nullptr : &title.menus().runtime(), float(now / 1000 % 3600000) / 1000.f);
             renderer.wait_previous_frame();
+            show.frame();
             if (!draw.flush(renderer)) throw std::runtime_error(draw.error());
             renderer.present_me_hud_frame();
         }
@@ -387,6 +490,7 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
         why = error.what();
     }
     renderer.wait_previous_frame();
+    show.detach();
     draw.close(renderer);
     if (why.empty()) renderer.show_loading(loading, profile.language == amr::MeHudLanguage::FRA);
     renderer.shutdown();
@@ -1331,6 +1435,8 @@ int main() {
         }
         resume_story = target == Target::Story && !order.checkpoint.empty();
     };
+    FilmShow show(profile.language);
+    amr::me_films = &show.films;
     Target target = direct_story ? Target::Story
                   : direct_sp00 ? Target::SP00Live
                   : direct_qual ? Target::SP00Qual
@@ -1338,6 +1444,8 @@ int main() {
     bool ok = true;
     amr::vita::LoadingFrame loading;
     try {
+        // The only name of StartupMovies in the settings of the game, which are not read yet. Nobody may skip it.
+        if (target == Target::Title && amr::me_real_menus) show_film(file, show, "StartupMovie", loading, profile.language == amr::MeHudLanguage::FRA);
 #ifdef ME_AUTO_PLAYER
         if (route_boot) {
             amr::me_fall_step = 1.f/60;
@@ -1350,7 +1458,7 @@ int main() {
         while (ok && target != Target::Exit) {
             if (target == Target::Title && amr::me_real_menus) {
                 order = {};
-                if (run_real_title(file, profile, loading, order)) obey(target);
+                if (run_real_title(file, profile, loading, order, show)) obey(target);
                 else amr::me_real_menus = false;  // ours, from now on
                 finish_saves(file);
                 continue;
@@ -1377,6 +1485,7 @@ int main() {
                 }
                 continue;
             }
+            if (std::exchange(order.opening_film, false)) show_film(file, show, show.films.story_film(order.map), loading, profile.language == amr::MeHudLanguage::FRA);
             // Direct boot flags bypass the title renderer.
             if (!loading.ready()) {
                 loading.start_us = sceKernelGetProcessTimeWide();

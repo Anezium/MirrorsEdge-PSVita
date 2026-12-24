@@ -453,10 +453,10 @@ void IsMenuLevel(Vm& vm, Frame& f, Object* self, uint8_t* out) {
 // 0x011b5e00
 void StartMovie(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const std::string name = vm.get_str(f);
-    vm.get_bool(f);  // the player may stop this film with a key: for the one who shows it
+    const bool may_skip = vm.get_bool(f);
     const bool block = vm.get_bool(f);
     vm.finish(f);
-    start_film(*running, self, name, block);
+    start_film(*running, self, name, block, may_skip);
 }
 // 0x0129efe0, 0x0129f200
 void StopMovie(Vm& vm, Frame& f, Object* self, uint8_t* out) {

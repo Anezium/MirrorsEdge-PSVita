@@ -6,6 +6,7 @@
 #include "vita/scene_batch.h"
 #include "core/me_beam.h"
 #ifdef ME_VITA
+#include "vita/me_film_gxm.h"
 #include "vita/me_hud_gxm.h"
 #include "vita/me_ui_gxm.h"
 #include "vita/scene_texture_stream.h"
@@ -3832,6 +3833,7 @@ void Renderer::present_me_hud_frame() {
     sceGxmSetVertexStream(context_, 0, clear_vertices_);
     sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, clear_indices_, 6);
     ++draw_calls_;
+    if (me_film) draw_calls_ += me_film->draw_frame(*this);
     if (me_hud) draw_calls_ += me_hud->draw_frame(*this);
     if (me_ui) draw_calls_ += me_ui->draw_frame(*this);
 

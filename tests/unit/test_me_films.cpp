@@ -61,7 +61,8 @@ void run(MeFilms& films, double seconds) {
 TEST(me_films_story_film_has_its_length_and_its_lines) {
     Folder folder;
     const auto db = settings();
-    MeFilms films(db, folder.path.string(), "FRA");
+    MeFilms films(folder.path.string(), "FRA");
+    films.settings(db);
     CHECK(films.story_film("tutorial_p") == "scene_01");
     CHECK(films.play(films.story_film("Tutorial_P"), false) && films.playing());
     CHECK(films.film() && films.film()->file == (folder.path / "a.mp4").string() && films.film()->sound == "MovieVoice");
@@ -81,7 +82,8 @@ TEST(me_films_story_film_has_its_length_and_its_lines) {
 TEST(me_films_loading_film_turns_until_it_is_stopped) {
     Folder folder;
     const auto db = settings();
-    MeFilms films(db, folder.path.string(), "FRA");
+    MeFilms films(folder.path.string(), "FRA");
+    films.settings(db);
     const auto dice = [](int most) { return most - 1; };
     CHECK(films.loading_film("escape_p", dice) == "LoadingFaith02");
     CHECK(films.loading_film("TT_escape_p", dice) == "LoadingRace04");
@@ -99,7 +101,8 @@ TEST(me_films_loading_film_turns_until_it_is_stopped) {
 TEST(me_films_skip_follows_the_program) {
     Folder folder;
     const auto db = settings();
-    MeFilms films(db, folder.path.string(), "FRA");
+    MeFilms films(folder.path.string(), "FRA");
+    films.settings(db);
     CHECK(!films.released(MeMenuPad::Cross));
     films.allow_skip(false);
     CHECK(films.play("scene_01", false));
@@ -117,7 +120,8 @@ TEST(me_films_that_do_not_start_leave_one_line) {
     Folder folder;
     const auto db = settings();
     Screen screen;
-    MeFilms films(db, folder.path.string(), "INT", &screen);
+    MeFilms films(folder.path.string(), "INT", &screen);
+    films.settings(db);
     int lines = 0;
     films.log = [&](const std::string&) { ++lines; };
     CHECK(!films.play("scene_99", false) && lines == 1 && !screen.opened);
@@ -141,7 +145,8 @@ TEST(me_films_of_the_player_have_every_chapter) {
     ConfigDb db;
     std::string error;
     CHECK(load_pc_config(game, "FRA", &db, &error));
-    MeFilms films(db, folder, "FRA");
+    MeFilms films(folder, "FRA");
+    films.settings(db);
     const std::pair<const char*, double> chapters[] = {{"tutorial_p", 76.009}, {"escape_p", 97.631}, {"stormdrain_p", 83.216}, {"cranes_p", 92.659},
         {"subway_p", 100.033}, {"mall_p", 142.042}, {"factory_p", 131.398}, {"boat_p", 22.523}, {"convoy_p", 116.550}, {"scraper_p", 134.434}};
     for (const auto& [map, seconds] : chapters) {

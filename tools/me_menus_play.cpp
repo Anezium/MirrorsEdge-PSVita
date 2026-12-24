@@ -1,5 +1,7 @@
 // Walks through the menus of the player's packages as a player does, without a picture: each step presses a button and
 // says which scene is on top, what has the focus, whether the game stands still and which command came out.
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <functional>
@@ -9,6 +11,7 @@
 
 #include "core/audio_runtime.h"
 #include "core/kismet.h"
+#include "core/me_films.h"
 #include "core/me_sp01.h"
 #include "core/me_title.h"
 #include "core/player.h"
@@ -193,6 +196,22 @@ int main(int argc, char** argv) try {
         std::cout << "save\t" << me_chapter_id(file.current_chapter) << '\t' << file.last_checkpoint_name << '\n';
     };
     int next = 0;  // the first step that nobody did yet
+    // ME_FILMS=<folder of tools/me_cook_films.py>: the films, by their length alone.
+    std::unique_ptr<MeFilms> films;
+    if (const char* folder = std::getenv("ME_FILMS")) {
+        films = std::make_unique<MeFilms>(folder, "FRA");
+        films->log = [](const std::string& line) { std::cout << "log\t" << line << '\n'; };
+    }
+    me_films = films.get();
+    std::string shown;
+    double film_seconds = 0.;
+    const auto film_news = [&](const char* how) {
+        const std::string now = films && films->film() ? films->film()->name : "";
+        if (now != shown && !shown.empty()) std::cout << "film\t" << shown << '\t' << how << '\t' << std::lround(film_seconds) << '\n';
+        if (now != shown && !now.empty()) std::cout << "film\t" << now << "\tstarts\n", film_seconds = 0.;
+        shown = now;
+        film_seconds += pad.dt;
+    };
     const auto play = [&](MeMenus& menus, World& w, const std::function<MeMenuOrder()>& frame) {
         menus.runtime().resize(1280.f, 720.f);
         say(menus, w, "start");
@@ -290,7 +309,7 @@ int main(int argc, char** argv) try {
                     pad.buttons = 0;
                     frames = 2;
                 }
-            while (frames-- > 0 && !order) order = frame();
+            while (frames-- > 0 && !order) order = frame(), film_news("ends");
             say(menus, w, step);
             if (order) {
                 goes_on();
@@ -300,6 +319,19 @@ int main(int argc, char** argv) try {
             }
         }
         return MeMenuOrder{};
+    };
+    // The film before a chapter: the steps go on during it.
+    const auto opening = [&](const MeMenuOrder& order) {
+        if (!films || !order.opening_film || !films->play(films->story_film(order.map), false)) return;
+        film_news("");
+        while (films->playing()) {
+            const std::string step = next < argc ? argv[next] : "";
+            const auto* button = std::find_if(std::begin(kButtons), std::end(kButtons), [&](const auto& b) { return step == b.name; });
+            if (button != std::end(kButtons)) ++next, films->released(button->bit), film_news("skipped");
+            int frames = 1;
+            if (const int asked = std::atoi(step.c_str())) frames = asked, ++next;
+            for (; frames-- > 0 && films->playing(); film_news("ends")) films->step(pad.dt);
+        }
     };
     const auto cut = [](const std::string& list) {
         std::vector<std::string> out;
@@ -311,6 +343,7 @@ int main(int argc, char** argv) try {
     // The three places of the program, each with its own machine, as on the console.
     const auto title = [&](const std::string& root, const std::string& folders) {
         MeTitle place(root, cut(folders), "FRA");
+        if (films) films->settings(place.runtime().config);
         place.start(&profile, save);
         for (const auto& step : place.steps()) std::cout << "startup\t" << step << '\n';
         const auto order = play(place.menus(), place.world(), [&] { return place.frame(pad); });
@@ -386,6 +419,7 @@ int main(int argc, char** argv) try {
         order.go = MeMenuOrder::Go::MainMenu;
         while (order && next < argc) {
             const auto now = std::exchange(order, {});
+            opening(now);
             if (now.go == MeMenuOrder::Go::MainMenu) order = title(data, folders);
             else if (now.go != MeMenuOrder::Go::Play) break;
             else if (now.chapter == MeChapter::SP00) order = training(stage + "/sp00", stage + "/sp00/collision", folders, now.options);

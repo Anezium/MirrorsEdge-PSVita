@@ -8,17 +8,16 @@
 #include <string>
 #include <vector>
 
+#include "core/config.h"
 #include "core/kismet.h"
 
 namespace amr {
-
-struct ConfigDb;
 
 // A film of the folder that tools/me_cook_films.py makes. `films.tsv` holds them.
 struct MeFilm {
     std::string name;  // lower case, "scene_01"
     double seconds = 0.;
-    std::string sound;  // the group whose volume it follows: MovieVoice, MovieEffects; empty without sound. 00ac8140
+    std::string sound;  // MovieVoice, MovieEffects, empty without sound. The settings of the game have no such group: full volume, 00ac6080
     std::string file;  // the film itself, in the language of the player
 };
 struct MeFilmLine {
@@ -40,8 +39,10 @@ public:
 class MeFilms final : public BinkMovieBackend {
 public:
     // `folder` holds films.tsv, the films and their subtitles; `language` is "INT", "FRA"...
-    MeFilms(const ConfigDb& config, const std::string& folder, const std::string& language, MeFilmScreen* screen = nullptr);
+    MeFilms(const std::string& folder, const std::string& language, MeFilmScreen* screen = nullptr);
     ~MeFilms() override { stop(); }
+    // Keeps a copy of the few settings and texts of the game that the films need. Without them a film plays to its end.
+    void settings(const ConfigDb& config);
 
     // The film before a chapter, 011c6040 with the option PlayCutSceneMovie.
     std::string story_film(const std::string& map) const;
@@ -49,6 +50,7 @@ public:
     std::string loading_film(const std::string& map, const std::function<int(int)>& dice) const;
 
     bool start(const std::string& name) override { return play(name, false); }
+    bool start_skippable(const std::string& name) override { return play(name, false, true); }
     // 00ac9f20. False: nothing plays, and the caller goes on. A film that plays keeps the screen.
     bool play(const std::string& name, bool loop, bool may_skip = false);
     bool playing() override { return playing_; }
@@ -61,13 +63,16 @@ public:
 
     double seconds() const { return seconds_; }
     const MeFilm* film() const { return playing_; }
-    // The text to show now, or empty. 00f92080
-    std::string subtitle() const;
+    bool installed(const std::string& name) const;
+    // The line to show now, or null. 00f920d0
+    const MeFilmLine* line() const;
+    std::string subtitle() const;  // its text
+    const ConfigDb& texts() const { return config_; }
 
     std::function<void(const std::string&)> log;
 
 private:
-    const ConfigDb& config_;
+    ConfigDb config_;
     std::string folder_;
     MeFilmScreen* screen_;
     std::map<std::string, MeFilm> films_;
