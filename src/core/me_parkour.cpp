@@ -18,6 +18,7 @@
 #include "actor_collision.h"
 #include "animtree.h"
 #include "audio_runtime.h"
+#include "me_bot_motion.h"
 #include "me_trace.h"
 #include "me_training.h"
 #include "me_zipline.h"
@@ -444,6 +445,11 @@ bool pc_local_trace(World& w, Object* pawn, SweepHit& hit, Vec3 end, Vec3 start,
     hit.time = 1.f;
     hit.actor = nullptr;
     return false;
+}
+
+// The PC's 00C14910: the nearest thing that a line meets.
+bool pc_ray(World& w, Object* source, SweepHit& hit, Vec3 end, Vec3 start, uint32_t flags) {
+    return collision_world() && movement_hit(w, source, start, end, {}, flags | 0x400, hit, true, true, SweepContact::Any);
 }
 
 Object* cylinder_of(World& w, Object* owner) {
@@ -2357,17 +2363,92 @@ static void me_tick_mesh_translation(World& w, Object* pawn, float dt) {
     }
 }
 
+// 004250E0. Too short to have a direction: it stays as it is.
+static Vec3 unit_or_same(Vec3 v) {
+    const float q = (v.x*v.x + v.y*v.y) + v.z*v.z;
+    return q > 1.e-8f ? times(v, pc_inv_sqrt(q)) : v;
+}
+
+// 0120ACC0. A policeman who strikes turns his body toward her, then keeps the direction.
+static void tick_bot_melee(World& w, Object* pawn, Object* move, float dt) {
+    auto* enemy = w.get_object(w.get_object(pawn, "myController"), "myEnemy");
+    const auto attack = apt::property(move, "AttackProperties");
+    const auto number = [&](const char* field) { return attack.field(field).as<float>(PropKind::Float); };
+    const float active = w.get_float(move, "MoveActiveTime"), prediction = number("PredictionTime");
+    const auto body = w.get_rot(pawn, "Rotation");
+    const Vec3 at = w.get_vec(pawn, "Location");
+    // The PC does not expect a policeman without an enemy.
+    if (enemy && prediction > 0.f) {
+        float part = active / prediction;
+        if (active > prediction) {
+            const float over = -1.f;
+            std::memcpy(const_cast<uint8_t*>(attack.field("PredictionTime").data), &over, sizeof over);
+            part = 1.f;
+        }
+        const Vec3 now = w.get_vec(enemy, "Location");
+        Vec3 later = w.get_vec(move, "PredictedEnemyLocation");
+        const Vec3 a = unit_or_same(minus(now, at)), b = unit_or_same(minus(later, at));
+        if (-.7f > (b.z*a.z + b.y*a.y) + b.x*a.x) {
+            later = now;
+            w.set_vec(move, "PredictedEnemyLocation", later);
+        }
+        const Vec3 start = w.get_vec(move, "EnemyStartLocation");
+        const Vec3 way = minus(plus(start, times(minus(later, start), number("PredictionWeight"))), at);
+        auto wanted = body;
+        wanted.yaw = signed_yaw(wrap_add(body.yaw, ue_trunc(float(signed_yaw(wrap_sub(pc_yaw_of(way.x, way.y), body.yaw))) * part)));
+        w.set_rot(move, "WantedRotation", wanted);
+    } else if (enemy && !(prediction > 0.f) && number("RotationSpeed") > 0.f) {
+        const Vec3 way = minus(w.get_vec(enemy, "Location"), at), flat = unit_or_same({way.x, way.y, 0.f});
+        float facing[3];
+        rot_to_vector(body.pitch, body.yaw, facing);
+        // 011F89E0. The angle is in degrees, and the PC takes its cosine as radians.
+        const double limit = double(number("RotationLimitAngle")) * .5;
+        if ((double(facing[0])*flat.x + double(facing[1])*flat.y) + double(facing[2])*flat.z > std::cos(limit)) {
+            const int left = signed_yaw(wrap_sub(pc_yaw_of(way.x, way.y), body.yaw));
+            const int step = std::min(ue_trunc(dt * number("RotationSpeed") * 182.044449f), std::abs(left));
+            auto wanted = body;
+            wanted.yaw += left > 0 ? step : left < 0 ? -step : 0;
+            w.set_rot(move, "WantedRotation", wanted);
+        }
+    }
+    const float hit_from = number("HitDetectionStartTime");
+    if (hit_from >= 0.f && active > hit_from) {
+        bool hit = false;
+        w.event_parms(move, "TestHit", {}, [&](Function* fn, const uint8_t* args) {
+            hit = bool_get(fn->return_prop, args + fn->return_prop->offset);
+        });
+        if (hit) for (const char* event : {"TriggerHitPlayer", "TriggerHit", "OnAfterFirstAnimation"}) w.event(move, event);
+    }
+    const auto wanted = w.get_rot(move, "WantedRotation");
+    w.set_rot(pawn, "Rotation", wanted);
+    if (active > .3f) std::memcpy(pawn->props + w.prop_of(pawn, "LegRotation")->offset, &wanted.yaw, sizeof wanted.yaw);
+}
+
+// 01207800. Half a second before the ground, a policeman who falls prepares his landing.
+static void tick_bot_fall(World& w, Object* pawn, Object* move) {
+    const float speed = w.get_vec(pawn, "Velocity").z;
+    if (w.get_bool(move, "bPrepareLanding") || !(speed < 0.f)) return;
+    Vec3 feet = w.get_vec(pawn, "Location");
+    feet.z -= w.get_float(cylinder_of(w, pawn), "CollisionHeight");
+    SweepHit hit{};
+    if (pc_ray(w, pawn, hit, {feet.x, feet.y, feet.z - 500.f}, feet, 0x20df) &&
+        std::fabs(double(feet.z) - hit.location.z) * (-1. / double(speed)) < .5) w.event(move, "CloseToGround");
+}
+
 void me_tick_bot_move(World& w, Object* pawn, float dt) {
     if (!(dt > 0) || !apt::is_a(pawn, "TdBotPawn")) return;
     if (auto* move = active_move(w, pawn)) {
         // HandlePlayerUnableToMove can put the alignment leg on the
         // partner. Process both channels in the same order as the player.
         if (apt::is_a(move, "TdMove_EnterCover")) enter_cover_pre_move(w, pawn, move, dt);
+        else if (w.get_byte(pawn, "MovementState") != 41 && apt::is_a(move, "TdPhysicsMove")) physics_pre_move(w, pawn, move, dt);
         else tick_precise(w, pawn, move, dt);
         if (w.get_byte(pawn, "Physics") == PHYS_Flying && move == active_move(w, pawn) &&
             w.get_bool(move, "bUsePreciseLocation")) advance_precise_flight(w, pawn, move, dt);
         if (!w.is_live(pawn) || move != active_move(w, pawn)) return;
         if (w.get_byte(pawn, "MovementState") == 45) sp01::tick_bot_turn(w, pawn, move, dt);
+        else if (apt::is_a(move, "TdMove_BotMelee")) tick_bot_melee(w, pawn, move, dt);
+        else if (apt::is_a(move, "TdMove_FallingBot")) tick_bot_fall(w, pawn, move);
         else me_tick_bot_gait(w, pawn, move, dt);
     }
 }
