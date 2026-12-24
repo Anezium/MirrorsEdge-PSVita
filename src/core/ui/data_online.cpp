@@ -1,6 +1,6 @@
 // The online services and the save of the PC, as far as the menus need them.
 // Tp.TpSystem and what it holds run their own scripts. What is behind them on the PC, a network and an account,
-// does not exist here: every question about it gets the answer of a player who is not signed in.
+// does not exist here: every question about it gets the answer of a player with a profile and no account.
 // Ts.TsSystem keeps the profile. The PC writes it into its save container, ours goes to settings.sav, and what
 // profile.sav has a place for (docs/ME_SAVE_UX.md) stays there, so an older save keeps its values.
 #include <algorithm>
@@ -279,6 +279,12 @@ NATIVE(NoForPlayer) {
     vm.finish(f);
     answer(result, false);
 }
+NATIVE(SignedIn) {  // 0x011cdb10: every pad has the profile of this machine, with an account or without
+    NEVER;
+    take<uint8_t>(vm, f);
+    vm.finish(f);
+    answer(result, true);
+}
 NATIVE(TickNothing) {
     NEVER;
     vm.get_float(f);
@@ -369,7 +375,7 @@ void add_online(Runtime& rt) {
         {"Tp.TpSystemHandler.InitializeNative", Nothing}, {"Tp.TpSystemHandler.FinalizeNative", Nothing},
         {"Tp.TpUoPlayer.InitializeNative", Nothing}, {"Tp.TpUoPlayer.ProcessTick", TickNothing},
         {"Tp.TpUoPlayer.ShowLoginUI", NoLogin}, {"Tp.TpUoPlayer.ShowFriendsUI", NoForPlayer},
-        {"Tp.TpUoPlayer.IsSignedIn", NoForPlayer}, {"Tp.TpUoPlayer.SetActiveControllerIdNative", ForgetByte},
+        {"Tp.TpUoPlayer.IsSignedIn", SignedIn}, {"Tp.TpUoPlayer.SetActiveControllerIdNative", ForgetByte},
         {"Tp.TpUoSystem.InitializeNative", Nothing}, {"Tp.TpUoSystem.HasLinkConnection", No},
         {"Tp.TpUoSystem.ProcessTick", TickNothing}, {"Tp.TpUoPlayerEx.ShowContentMarketplaceUI", NoForPlayer},
         {"Tp.TpConnection.IsAuthenticated", No}, {"Tp.TpConnection.IsConnected", No},
