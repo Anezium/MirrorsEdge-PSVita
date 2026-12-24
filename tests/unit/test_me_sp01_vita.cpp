@@ -6472,6 +6472,87 @@ TEST(me_flight_factory_bots_have_a_cooked_body) { check_flight_factory_bodies(fa
 
 TEST(me_flight_gunner_and_shotgun_bots_have_a_cooked_body) { check_flight_factory_bodies(true); }
 
+// A hit turns her view for 23 ticks, to the side it comes from (0x01264410 and 0x012b0d60).
+TEST(me_flight_a_hit_turns_her_view) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Chase");
+    FlightLift game{session};
+    auto& w = game.w;
+    game.ticks(60);
+    auto* manager = w.get_object(w.get_object(game.pc, "myHUD"), "EffectManager");
+    CHECK(manager && w.get_object(manager, "ThePlayerPawn") == game.pawn());
+    auto hit = [&](Vec3 dir, uint8_t kind) {
+        w.event_parms(manager, "DisplayHit", [&](Function* fn, uint8_t* args) {
+            std::memcpy(args + fn->find_prop(names().make("HitDir"))->offset, &dir, sizeof dir);
+            const int damage = 15;
+            std::memcpy(args + fn->find_prop(names().make("Damage"))->offset, &damage, sizeof damage);
+            args[fn->find_prop(names().make("DamageType"))->offset] = kind;
+        });
+    };
+    // Pitch, yaw and roll that the bone of the camera adds to the one of the eye, in degrees.
+    auto turn = [&] {
+        auto* tree = animtree_runtime(w, w.get_object(game.pawn(), "Mesh1p"));
+        Quat e{}, c{};
+        CHECK(tree && tree->bone_transform(names().make("EyeJoint"), 2, nullptr, &e));
+        CHECK(tree->bone_transform(names().make("CameraJoint"), 2, nullptr, &c));
+        const Quat q = quat_normalize(quat_mul({-e.x, -e.y, -e.z, e.w}, c));
+        return std::asin(std::clamp(2.f * (q.y * q.z - q.w * q.x), -1.f, 1.f)) * 57.29578f;
+    };
+    auto clip = [&]() -> std::string {
+        auto* node = w.get_object(game.pawn(), "CustomCameraNode");
+        auto* tree = animtree_runtime_for_object(w, node);
+        auto* seq = w.get_bool(node, "bIsPlayingCustomAnim") ? tree->custom_sequence(node) : nullptr;
+        return seq ? names().str(w.get_name(seq, "AnimSeqName")) : "";
+    };
+    auto facing = [&](float ahead, float right, float up) {
+        float x[3], y[3], z[3];
+        const auto r = w.get_rot(game.pawn(), "Rotation");
+        rot_axes(r.pitch, r.yaw, r.roll, x, y, z);
+        return Vec3{ahead * x[0] + right * y[0] + up * z[0], ahead * x[1] + right * y[1] + up * z[1],
+                    ahead * x[2] + right * y[2] + up * z[2]};
+    };
+    struct Case { const char* clip; Vec3 dir; uint8_t kind; };
+    const Case cases[] = {
+        {"gethitfront", {1, 0, 0}, 0}, {"gethitright", {0, 1, 0}, 0}, {"gethitback", {-1, .2f, 0}, 0},
+        {"gethitleft", {0, -1, 0}, 0}, {"gethittaser", {1, 0, 0}, 1}, {"gethitback", {-1, 0, 0}, 3},
+        {"gethitfront", {.9f, 0, -.3f}, 4}, {"gethitright", {.3f, .05f, -.9f}, 4},
+    };
+    for (const auto& c : cases) {
+        CHECK_EQ(clip(), std::string());
+        hit(facing(c.dir.x, c.dir.y, c.dir.z), c.kind);
+        const std::string now = clip();
+        std::printf("    kind %d, %s:", int(c.kind), now.c_str());
+        CHECK(names().make(now.c_str()) == names().make(c.clip));
+        float most = 0;
+        for (int i = 0; i < 45; ++i) {
+            game.ticks(1);
+            const float roll = turn();
+            if (i < 25) std::printf(" %.2f", double(roll));
+            if (std::fabs(roll) > std::fabs(most)) most = roll;
+        }
+        std::printf("\n");
+        CHECK(std::fabs(most) > 1.f);
+        CHECK_NEAR(turn(), 0.f, .01f);
+    }
+    // The other kinds are for the screen alone, and a second bullet within 0.2 s does not start another clip.
+    for (uint8_t kind : {2, 5, 6, 7}) {
+        hit(facing(1, 0, 0), kind);
+        CHECK_EQ(clip(), std::string());
+    }
+    hit(facing(1, 0, 0), 0);
+    game.ticks(5);
+    hit(facing(-1, 0, 0), 0);
+    CHECK(names().make(clip().c_str()) == names().make("gethitfront"));
+    game.ticks(1);
+    hit(facing(-1, 0, 0), 0);
+    CHECK(names().make(clip().c_str()) == names().make("gethitback"));
+}
+
 // The first wave of the Plaza: where and when each policeman appears. GOG
 // 41238 at a fixed 1/30 s, recorded frame by frame from 01bPlaza_Tunnels.
 // A bot is created hidden and stands still for eleven ticks of setup. Only
