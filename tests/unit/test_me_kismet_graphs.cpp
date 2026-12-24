@@ -481,9 +481,11 @@ TEST(me_kismet_order_of_real_maps) {
             }
         };
         for (size_t i = 0; i < events.size(); ++i) {
+            core_natives_seed(uint32_t(i) + 1);  // the draws of one event do not move those of the next
             k.activate_event(events[i], nullptr, nullptr);
             play(std::to_string(i) + " " + names().str(events[i]->cls->name), 45);
         }
+        core_natives_seed(1);
         for (auto* event : events) k.activate_event(event, nullptr, nullptr);
         play("all", 90);
         std::fclose(out);
