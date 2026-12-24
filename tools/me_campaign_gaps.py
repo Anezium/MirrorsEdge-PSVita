@@ -27,12 +27,23 @@ from me_chapter_table import describe, persistent_maps
 SOURCE = Path(__file__).resolve().parents[1] / "src"
 
 
+def in_prefab(package, export):
+    """A prefab is a pattern of the editor. The level holds its own copies, so what lies inside it is not placed."""
+    while export.outer > 0:
+        export = package.at(export.outer)
+        if package.class_name(export) == "Prefab":
+            return True
+    return False
+
+
 def classes(path):
     """Classes of the objects in one map, and the classes that it only names, such as bots to spawn."""
     package = read_package(path)
-    count = Counter(package.class_name(e) for e in package.exports)
+    count = Counter(package.class_name(e) for e in package.exports if not in_prefab(package, e))
+    patterns = {package.class_name(e) for e in package.exports} - set(count)
     for name in package.imports:
-        count.setdefault(name, 0)
+        if name not in patterns:
+            count.setdefault(name, 0)
     return path.parent.name, count
 
 
