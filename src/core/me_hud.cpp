@@ -44,7 +44,7 @@ std::string unquote(const std::string& text) {
     return text.substr(1, text.size() - 2);
 }
 
-std::string expand(const std::string& text, MeHudLanguage language) {
+std::string expand(const std::string& text, MeHudLanguage language, bool shoulders_swapped) {
     std::string out, previous;
     for (size_t i = 0; i < text.size();) {
         if (text.compare(i, 9, "%SixAxis_") == 0) {
@@ -54,7 +54,7 @@ std::string expand(const std::string& text, MeHudLanguage language) {
         if (text.compare(i, 21, "<StringAliasBindings:") == 0 || text.compare(i, 16, "<StringAliasMap:") == 0) {
             const auto from = text.find(':', i) + 1, end = text.find('>', from);
             if (end != std::string::npos) {
-                auto label = MeHud::button(text.substr(from, end - from), language);
+                auto label = MeHud::button(text.substr(from, end - from), language, shoulders_swapped);
                 // PC ships separate keyboard, mouse and stick tags for one gesture.
                 if (label != previous) out += label;
                 previous = std::move(label);
@@ -71,11 +71,14 @@ std::string expand(const std::string& text, MeHudLanguage language) {
 }
 }  // namespace
 
-std::string MeHud::button(const std::string& key, MeHudLanguage language) {
+std::string MeHud::button(const std::string& key, MeHudLanguage language, bool shoulders_swapped) {
     const bool fr = language == MeHudLanguage::FRA;
     const std::string_view name = key.compare(0, 4, "GBA_") == 0 ? std::string_view(key).substr(4) : key;
-    if (name == "Jump" || name == "SpaceBar" || name == "XboxTypeS_LeftShoulder") return "[L]";
-    if (name == "Crouch" || name == "LeftShift" || name == "XboxTypeS_LeftTrigger") return "[R]";
+    if (name == "Jump" || name == "SpaceBar" || name == "XboxTypeS_LeftShoulder")
+        return shoulders_swapped ? "[R]" : "[L]";
+    if (name == "Crouch" || name == "LeftShift" || name == "XboxTypeS_LeftTrigger")
+        return shoulders_swapped ? "[L]" : "[R]";
+    if (name == "ZoomWeapon") return fr ? "[HAUT]" : "[UP]";
     if (name == "Accept" || name == "Use" || name == "E" || name == "XboxTypeS_A")
         return fr ? "[CROIX]" : "[CROSS]";
     if (name == "Cancel" || name == "LookAt" || name == "LeftAlt" || name == "XboxTypeS_B")
@@ -207,7 +210,7 @@ bool MeHud::refresh_prompt() {
     for (auto* section : {&c.tutorial, &c.legacy, &c.feedback}) {
         if (const auto* key = section->find(prompt_key_)) {
             if (wallrun_hint_ && key == section->find("VJumpGrab")) {
-                const auto jump = button("Jump", state_.language);
+                const auto jump = button("Jump", state_.language, shoulders_swapped_);
                 const auto turn = button("LookBehind", state_.language);
                 state_.prompt = state_.language == MeHudLanguage::FRA
                     ? "Longez le mur à gauche. Appuyez sur " + jump + ", relâchez, puis enchaînez " +
@@ -215,7 +218,7 @@ bool MeHud::refresh_prompt() {
                     : "Run alongside the wall on your left. Tap " + jump + ", then press " +
                           turn + " on the D-pad and tap " + jump + " again.";
             } else {
-                state_.prompt = expand(unquote(key->value), state_.language);
+                state_.prompt = expand(unquote(key->value), state_.language, shoulders_swapped_);
             }
             return true;
         }

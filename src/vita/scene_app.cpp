@@ -757,11 +757,12 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 options.me_audio->set_paused(paused);
                 log_line(log, "%s live pause=%d", live_tag, int(paused));
             }
+            const auto* me = (options.me_sp01 ? options.me_sp01->story().scene.world : options.me_world->world).vm().me_state;
             const auto sample =
 #ifdef ME_AUTO_PLAYER
                 options.route ? options.route->next(*options.me_sp01) :
 #endif
-                live_pad.gameplay(dt, paused, was_paused, hud->profile());
+                live_pad.gameplay(dt, paused, was_paused, hud->profile(), me && me->input && me->input->sticks_swapped());
             perf::TickTimers timers(cost ? &cost->timers : nullptr);
             if (paused) {
                 hud_ms += double(sample.dt) * 1000.;

@@ -60,6 +60,7 @@ struct ConfigFile {
 
 struct ConfigDb {
     std::vector<ConfigFile> files;
+    std::string language;  // of load_pc_config, such as "FRA"
     int sections = 0;
     int keys = 0;
     int comments = 0;  // ';' lines the cooker kept as data
@@ -87,8 +88,15 @@ bool parse_coalesced(const void* data, size_t size, ConfigDb* db, std::string* e
 // A selected translation overlays INT by key, not by replacing whole files.
 bool merge_pc_config(const std::string& path, const std::string& bytes,
                      ConfigDb* db, std::string* err);
+// `language` is a folder of the player's Localization folders: INT, FRA, DEU, JPN...
 bool load_pc_config(const std::string& game_root, const std::string& language,
                     ConfigDb* db, std::string* err);
+
+// The text behind a value of a localisation file, quotes and escapes taken off as the PC does (0113ab20).
+std::string localized_text(const std::string& value);
+// Core.Object.Localize (010e41d0): the text in the chosen language, else in INT, else nothing.
+std::string localize(const ConfigDb& db, const std::string& section, const std::string& key,
+                     const std::string& package);
 
 struct ConfigStats {
     int classes = 0;              // classes with a CDO whose values were visited
@@ -124,5 +132,9 @@ struct ConfigStats {
 // no key it takes the value its superclass's config produced, unless the class
 // itself changed the property's default in its package.
 ConfigStats apply_config(Linker& lk, const ConfigDb& game_ini, const ConfigDb& loc);
+
+// One object whose values have a section of their own, "[SP01a UIDataProvider_TdMaps]" (01110bf8 for the texts).
+// False when the configuration has no such section.
+bool apply_object_config(Linker& lk, const ConfigDb& db, Object* object, const std::string& name);
 
 }  // namespace amr

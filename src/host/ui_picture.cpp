@@ -1,0 +1,251 @@
+#include "host/ui_picture.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <map>
+
+#include "core/texture.h"
+#include "core/ui/widget_objects.h"
+
+namespace amr {
+namespace {
+
+struct Pixels {
+    int w = 0, h = 0;
+    std::vector<uint8_t> rgba;
+    bool clamp = false;  // across
+    std::vector<Pixels> smaller;
+};
+
+Pixels read(Object* object, TextureCacheSet& caches) {
+    Pixels out;
+    TextureData data;
+    if (object->cls && std::string(object->cls->path()).find("Material") != std::string::npos) {
+        std::fprintf(stderr, "material\t%s\tnot drawn\n", object->cls->path().c_str());
+        out.w = -1;
+        return out;
+    }
+    std::string error;
+    if (load_texture(object, caches, 0, &data, &error) && !data.mips.empty() &&
+        decode_texture_mip(data.mips.front(), data.format, &out.rgba, &error)) {
+        out.w = data.mips.front().width;
+        out.h = data.mips.front().height;
+        out.clamp = apt::property(object, "AddressX").as<uint8_t>(PropKind::Byte) == 1;
+        for (size_t i = 1; i < data.mips.size(); ++i) {
+            Pixels p;
+            if (!decode_texture_mip(data.mips[i], data.format, &p.rgba, &error)) break;
+            p.w = data.mips[i].width, p.h = data.mips[i].height;
+            out.smaller.push_back(std::move(p));
+        }
+    } else {
+        std::fprintf(stderr, "texture\t%s\t%s\n", object->path().c_str(), error.c_str());
+    }
+    return out;
+}
+
+// Every picture of the interface is sRGB: no package says otherwise, and that is what a Texture is by default.
+float linear(uint8_t texel) {
+    static const auto table = [] {
+        std::array<float, 256> t{};
+        for (int i = 0; i < 256; ++i) {
+            const float v = float(i) / 255.f;
+            t[size_t(i)] = v <= .04045f ? v / 12.92f : std::pow((v + .055f) / 1.055f, 2.4f);
+        }
+        return t;
+    }();
+    return table[texel];
+}
+// Bilinear, the edge repeated.
+void sample(const Pixels& p, float u, float v, float* out) {
+    const float x = u * float(p.w) - .5f, y = v * float(p.h) - .5f;
+    const int x0 = int(std::floor(x)), y0 = int(std::floor(y));
+    const float fx = x - float(x0), fy = y - float(y0);
+    for (int c = 0; c < 4; ++c) out[c] = 0.f;
+    for (int j = 0; j < 2; ++j)
+        for (int i = 0; i < 2; ++i) {
+            const auto* t = &p.rgba[4 * size_t(std::clamp(y0 + j, 0, p.h - 1) * p.w + std::clamp(x0 + i, 0, p.w - 1))];
+            const float part = (i ? fx : 1.f - fx) * (j ? fy : 1.f - fy);
+            for (int c = 0; c < 4; ++c) out[c] += part * (c < 3 ? linear(t[c]) : float(t[c]) / 255.f);
+        }
+}
+
+// One channel of a mask: repeated, or clamped across, between two of its sizes.
+float mask(const Pixels& p, const float* at, float level, int channel) {
+    const auto one = [&](const Pixels& q) {
+        const float x = at[0] * float(q.w) - .5f, y = at[1] * float(q.h) - .5f;
+        const int x0 = int(std::floor(x)), y0 = int(std::floor(y));
+        const float fx = x - float(x0), fy = y - float(y0);
+        const auto wrap = [](int v, int n) { return (v % n + n) % n; };
+        float out = 0.f;
+        for (int j = 0; j < 2; ++j)
+            for (int i = 0; i < 2; ++i) {
+                const int across = p.clamp ? std::clamp(x0 + i, 0, q.w - 1) : wrap(x0 + i, q.w);
+                const float v = linear(q.rgba[4 * size_t(wrap(y0 + j, q.h) * q.w + across) + size_t(channel)]);
+                out += v * (i ? fx : 1.f - fx) * (j ? fy : 1.f - fy);
+            }
+        return out;
+    };
+    const float top = std::clamp(level, 0.f, float(p.smaller.size()));
+    const int low = int(top);
+    const auto size = [&](int i) -> const Pixels& { return i ? p.smaller[size_t(i - 1)] : p; };
+    const float a = one(size(low));
+    return top > float(low) ? a + (one(size(low + 1)) - a) * (top - float(low)) : a;
+}
+
+// The masks of the columns, by the parameters of the texture nodes of the material.
+struct Masks {
+    Pixels timeline, left, right, shadow;
+    bool ready = false;
+};
+Masks read_masks(const Object* material, TextureCacheSet& caches) {
+    Masks out;
+    while (material && std::string(names().str(material->cls->name)) != "Material")
+        material = apt::property(material, "Parent").object();
+    const auto nodes = apt::property(material, "Expressions");
+    for (int32_t i = 0; nodes.data && i < nodes.array().num; ++i) {
+        auto* texture = nodes.element(i).object() ? apt::property(nodes.element(i).object(), "Texture").object() : nullptr;
+        if (!texture) continue;
+        const std::string name = names().str(texture->name);
+        for (const auto& [key, to] : {std::pair<const char*, Pixels*>{"T_StickMovementTimeline_01", &out.timeline},
+                                      {"T_StickMaskLeft_01", &out.left}, {"T_StickMaskRight_01", &out.right},
+                                      {"T_StickMaskRightShadow_01", &out.shadow}})
+            if (name == key && !to->w) *to = read(const_cast<Object*>(texture), caches);
+    }
+    out.ready = out.timeline.w > 0 && out.left.w > 0 && out.right.w > 0 && out.shadow.w > 0;
+    if (!out.ready) std::fprintf(stderr, "texture\tthe masks of the columns\tnot read\n");
+    return out;
+}
+
+}  // namespace
+
+bool write_ui_picture(const ui::DrawList& list, int width, int height, const std::string& game, const std::string& file) {
+    TextureCacheSet caches(game + "/TdGame/CookedPC", TexturePlatform::GogPC);
+    std::error_code ignored;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(game + "/TdGame/CookedPC/UI", ignored))
+        if (entry.path().extension() == ".upk") caches.add_pc_owner(entry.path().stem().string(), entry.path().string());
+    std::map<const Object*, Pixels> textures;
+    Masks masks;
+    const char* clock = std::getenv("ME_TIME");
+    std::vector<float> image(size_t(width * height) * 3, .25f);
+    for (const auto& q : list.quads) {
+        const Pixels* texture = nullptr;
+        if (q.column >= 0 && !masks.ready) masks = read_masks(q.texture, caches);
+        if (q.texture && q.column < 0) {
+            auto [it, fresh] = textures.try_emplace(q.texture);
+            if (fresh) it->second = read(q.texture, caches);
+            texture = &it->second;
+            if (texture->w < 0) continue;
+        }
+        // The rectangles of the interface are upright. A pixel belongs to one when its middle is inside.
+        const float w = q.x[1] - q.x[0], h = q.y[2] - q.y[0];
+        if (!(w > 0.f) || !(h > 0.f)) continue;
+        const int x0 = std::max(0, int(std::ceil(q.x[0] - .5f))), x1 = std::min(width, int(std::ceil(q.x[1] - .5f)));
+        const int y0 = std::max(0, int(std::ceil(q.y[0] - .5f))), y1 = std::min(height, int(std::ceil(q.y[2] - .5f)));
+        if (q.column >= 0) {
+            if (!masks.ready) continue;
+            const auto frame = ui::column_frame(list.columns[size_t(q.column)], clock ? float(std::atof(clock)) : 0.f);
+            const float line[2] = {frame.timeline, frame.timeline};
+            const float move = ui::column_move(frame, mask(masks.timeline, line, 0.f, 1));
+            for (int y = y0; y < y1; ++y)
+                for (int x = x0; x < x1; ++x) {
+                    float left[2], right[2], next[2], pixel[4];
+                    const float u = q.u0 + (q.u1 - q.u0) * (float(x) + .5f - q.x[0]) / w;
+                    const float v = q.v0 + (q.v1 - q.v0) * (float(y) + .5f - q.y[0]) / h;
+                    ui::column_masks(frame, move, u, v, left, right);
+                    ui::column_masks(frame, move, u + (q.u1 - q.u0) / w, v, next, pixel);
+                    const float level = std::log2(std::max(1e-6f, (next[0] - left[0]) * float(masks.left.w)));
+                    const float under[2] = {right[0] - .5f, right[1]};
+                    ui::column_pixel(frame, v, mask(masks.left, left, level, 0), mask(masks.right, right, level, 1),
+                                     mask(masks.shadow, under, level, 0), pixel);
+                    auto* to = &image[3 * size_t(y * width + x)];
+                    for (int c = 0; c < 3; ++c) to[c] = to[c] * (1.f - pixel[3]) + std::clamp(pixel[c], 0.f, 1.f) * pixel[3];
+                }
+            continue;
+        }
+        for (int y = y0; y < y1; ++y)
+            for (int x = x0; x < x1; ++x) {
+                float t[4] = {1.f, 1.f, 1.f, 1.f};
+                if (texture && texture->w)
+                    sample(*texture, q.u0 + (q.u1 - q.u0) * (float(x) + .5f - q.x[0]) / w,
+                           q.v0 + (q.v1 - q.v0) * (float(y) + .5f - q.y[0]) / h, t);
+                else if (texture)
+                    t[1] = 0.f, t[3] = .5f;
+                const float a = std::clamp(t[3] * q.color[3], 0.f, 1.f);
+                auto* to = &image[3 * size_t(y * width + x)];
+                // 0x01047e30: a picture goes out with the gamma of the display, 2.2, and is mixed as it is then.
+                for (int c = 0; c < 3; ++c)
+                    to[c] = to[c] * (1.f - a) + std::pow(std::clamp(t[c] * q.color[c], 0.f, 1.f), 1.f / 2.2f) * a;
+            }
+    }
+    std::ofstream out(file, std::ios::binary);
+    out << "P6\n" << width << " " << height << "\n255\n";
+    for (const float v : image) out.put(char(uint8_t(std::lround(std::clamp(v, 0.f, 1.f) * 255.f))));
+    return bool(out);
+}
+
+bool write_ui_texts(ui::Runtime& runtime, const std::string& file) {
+    std::ofstream out(file);
+    const auto list = [](auto from, int n) {
+        std::string s = "[";
+        char word[40];
+        for (int i = 0; i < n; ++i) std::snprintf(word, sizeof word, i ? ",%.9g" : "%.9g", double(from[i])), s += word;
+        return s + "]";
+    };
+    const auto text = [](const std::u16string& t) {
+        std::string s = "\"";
+        char word[8];
+        for (const char16_t c : t) std::snprintf(word, sizeof word, "\\u%04x", unsigned(c)), s += word;
+        return s + "\"";
+    };
+    const auto name = [](const Object* o) { return "\"" + (o ? names().str(o->name) : std::string()) + "\""; };
+    for (auto& [object, state] : ui::drawn(runtime).strings) {
+        auto* component = const_cast<Object*>(object);
+        ui::StringPlan p;
+        if (state.waiting || state.source.empty() || !ui::plan_string(runtime, component, p)) continue;
+        const auto& at = p.place;
+        const auto& s = p.style;
+        const float least[] = {at.least_width, at.clamp, s.auto_scale_minimum}, size[] = {state.extent.w, state.extent.h};
+        const int rules[] = {s.clip, s.clip_align, s.auto_scale, at.auto_width, at.resolved, p.whole};
+        out << "{\"widget\":" << name(component->outer) << ",\"font\":" << name(s.font) << ",\"view\":" << list(at.viewport, 2)
+            << ",\"edges\":" << list(at.edges, 4) << ",\"docked\":" << list(at.docked, 4) << ",\"padding\":" << list(at.padding, 2)
+            << ",\"least\":" << list(least, 3) << ",\"rules\":" << list(rules, 6) << ",\"align\":" << list(s.align, 2)
+            << ",\"scale\":" << list(s.text_scale, 2) << ",\"box\":" << list(&state.box.x, 4) << ",\"size\":" << list(size, 2)
+            << ",\"origin\":" << list(&p.box.x, 4) << ",\"shadow\":" << name(p.shadow ? p.shadow_style.font : nullptr)
+            << ",\"parts\":" << list(p.parts, 2) << ",\"under\":" << list(&p.under.x, 2) << ",\"nodes\":[";
+        for (size_t i = 0; i < state.source.size(); ++i) {
+            const auto& n = state.source[i];
+            out << (i ? "," : "") << "{\"font\":" << name(state.looks[i].font) << ",\"spacing\":" << list(n.style.spacing, 2)
+                << ",\"align\":" << list(n.style.align, 2) << ",\"end\":" << int(n.style.clip_align)
+                << ",\"picture\":" << n.picture << ",\"text\":" << text(n.text) << "}";
+        }
+        out << "],\"runs\":[";
+        std::vector<ui::TextRun> runs;
+        ui::place(p.rules, p.box, state.nodes, runs);
+        for (size_t i = 0; i < runs.size(); ++i) {
+            const float corner[] = {runs[i].x, runs[i].y};
+            out << (i ? "," : "") << "{\"at\":" << list(corner, 2) << ",\"text\":" << text(runs[i].node->text) << ",\"glyphs\":[";
+            const auto* font = ui::load_font(runtime, state.looks[size_t(runs[i].node->source)].font);
+            std::vector<ui::Glyph> glyphs;
+            ui::TextMetrics m;
+            m.font = font ? &font->font : nullptr;
+            std::copy_n(runs[i].node->scale, 2, m.scale);
+            std::copy_n(runs[i].node->style.spacing, 2, m.spacing);
+            m.height = p.box.height;
+            if (font && !runs[i].node->picture) ui::draw_text(m, runs[i].x, runs[i].y, runs[i].node->text, p.whole, glyphs);
+            for (size_t k = 0; k < glyphs.size(); ++k) {
+                const float q[] = {glyphs[k].x, glyphs[k].y, glyphs[k].x + glyphs[k].w, glyphs[k].y + glyphs[k].h};
+                out << (k ? "," : "") << list(q, 4);
+            }
+            out << "],\"scale\":" << list(runs[i].node->scale, 2) << "}";
+        }
+        out << "]}\n";
+    }
+    return bool(out);
+}
+
+}  // namespace amr
