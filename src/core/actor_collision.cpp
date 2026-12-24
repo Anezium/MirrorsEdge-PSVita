@@ -4230,6 +4230,64 @@ const BodySet& body_set(World& w, AnimTreeRuntime& tree, Object* asset, Object* 
     return set;
 }
 
+// The triangles of one bone, whose matrix is `bone`. Keeps the earliest contact, before the step back of below.
+bool shoot_bone_triangles(const BoneTriangles& triangles, const Mat4& bone, Vec3 start, Vec3 end, CollisionHit& hit, int* material) {
+    const Vec3 x = column(bone, 0), y = column(bone, 1), z = column(bone, 2), at = column(bone, 3);
+    const auto cross = [](Vec3 a, Vec3 b) { return Vec3{a.y*b.z - a.z*b.y, a.z*b.x - a.x*b.z, a.x*b.y - a.y*b.x}; };
+    const Vec3 yz = cross(y, z), zx = cross(z, x), xy = cross(x, y);
+    const float volume = dot3(x, yz);
+    if (volume == 0.f) return false;
+    const auto local = [&](Vec3 p) {
+        const Vec3 d = vsub(p, at);
+        return Vec3{dot3(d, yz) / volume, dot3(d, zx) / volume, dot3(d, xy) / volume};
+    };
+    float time;
+    Vec3 n;
+    if (!triangles.line_check(local(start), local(end), &time, &n, material) || (hit.hit && time >= hit.time)) return false;
+    // The adjoint keeps the normal across the triangle under any scale, and a mirrored bone turns it round.
+    n = vadd(vadd(vmul(yz, n.x), vmul(zx, n.y)), vmul(xy, n.z));
+    const float square = dot3(n, n);
+    hit = {};
+    hit.hit = true;
+    hit.time = time;
+    hit.normal = square > 1e-8f ? vmul(n, (volume < 0.f ? -1.f : 1.f) / detmath::sqrt(square)) : Vec3{};
+    return true;
+}
+
+// The contact lies a tenth of the way before the triangle, at least .1 and at most 4 units.
+void step_back_from_triangle(CollisionHit& hit, Vec3 start, Vec3 end) {
+    const Vec3 delta = vsub(end, start);
+    hit.time = retail_trace_time(hit.time, detmath::sqrt(dot3(delta, delta)), false, true);
+    hit.location = vadd(start, vmul(delta, hit.time));
+}
+
+// USkeletalMeshComponent::LineCheck (PC 0x00d53060), the part for a mesh that names PerPolyCollisionBones: a shot
+// tests the triangles of those bones. One riot shield is the only such mesh of the campaign.
+void bone_triangle_line_check(World& w, Object* component, Object* mesh, Vec3 start, Vec3 end, CollisionHit& best) {
+    auto* tree = animtree_runtime(w, component);
+    const auto* skeleton = tree ? tree->mesh() : nullptr;
+    const auto named = apt::property(mesh, "PerPolyCollisionBones");
+    AnimTreeRuntime::BoneMatrices pose;
+    if (!skeleton || skeleton->bone_triangles.empty() || !tree->bone_matrices(pose)) return;
+    const int count = std::min(named.array().num, int(skeleton->bone_triangles.size()));
+    CollisionHit found;
+    for (int i = 0; i < count; ++i) {
+        const Name name = named.element(i).as<Name>(PropKind::Name);
+        int index, material;
+        Mat4 bone;
+        if (!tree->find_bone_index(name, &index) || !pose.get(index, bone) ||
+            !shoot_bone_triangles(skeleton->bone_triangles[size_t(i)], bone, start, end, found, &material)) continue;
+        found.bone_name = name;
+        found.material_interface = size_t(material) < skeleton->materials.size() ? skeleton->materials[size_t(material)] : nullptr;
+    }
+    if (!found.hit) return;
+    step_back_from_triangle(found, start, end);
+    if (best.hit && found.time >= best.time) return;
+    found.component = component;
+    found.source = CollisionSource::Synthetic;
+    best = found;
+}
+
 // USkeletalMeshComponent::LineCheck -> UPhysicsAsset::LineCheck. The pawn's
 // movement cylinder does not bound the animated limbs. A hit later than
 // `latest` may stay out, because it changes nothing for the caller.
@@ -4237,8 +4295,12 @@ void skeletal_line_check(World& w, Object* actor, Object* component, const Actor
                          Vec3 start, Vec3 end, float latest, CollisionHit& best) {
     if (!component || !script_shape_enabled(actor, component, {}, &script)) return;
     auto* mesh = w.get_object(component, "SkeletalMesh");
-    if (!mesh || !apt::property(mesh, "bUseSimpleLineCollision").flag() ||
-        (script.complex && apt::property(mesh, "PerPolyCollisionBones").array().num)) return;
+    if (!mesh) return;
+    const bool triangles = apt::property(mesh, "PerPolyCollisionBones").array().num;
+    if (!apt::property(mesh, "bUseSimpleLineCollision").flag() || (script.complex && triangles)) {
+        if (triangles) bone_triangle_line_check(w, component, mesh, start, end, best);
+        return;
+    }
     auto* asset = w.get_object(component, "PhysicsAsset");
     const auto bodies = apt::property(asset, "BodySetup");
     if (!bodies.array().num) return;
@@ -4513,6 +4575,19 @@ bool line_check_actor_shape(World& w, Object* actor, Object* source, const Vec3&
     auto* mesh = w.get_object(actor, "Mesh");
     skeletal_line_check(w, actor, third, *script, start, end, latest, *hit);
     if (mesh != third) skeletal_line_check(w, actor, mesh, *script, start, end, latest, *hit);
+    // What hangs on his body belongs to him (USkeletalMeshComponent::AttachComponent, PC 0x00d24e40), so a shot that
+    // meets the shield of a riot policeman hits him, with the shield as HitComponent.
+    if (third) {
+        const auto hung = apt::property(third, "Attachments");
+        for (int i = 0; i < hung.array().num; ++i) {
+            auto* component = hung.element(i).field("Component").object();
+            if (!component || !script_shape_enabled(actor, component, {}, script) ||
+                !apt::is_a(component, "SkeletalMeshComponent")) continue;
+            auto* shape = w.get_object(component, "SkeletalMesh");
+            if (shape && apt::property(shape, "PerPolyCollisionBones").array().num)
+                skeletal_line_check(w, actor, component, *script, start, end, latest, *hit);
+        }
+    }
     return hit->hit;
 }
 

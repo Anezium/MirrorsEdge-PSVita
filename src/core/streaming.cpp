@@ -447,6 +447,7 @@ bool StreamInstancer::parse_body(Object* o, uint8_t* buf, const Struct* src_cls,
     if (!r.ok()) return false;
     size_t end = r.pos();
     parse_list(o, r.pos(), r, buf, src_cls, src, &end);
+    take_template_name(lk_, o, r);
     return true;
 }
 

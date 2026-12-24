@@ -109,6 +109,23 @@ struct SkelSection {
     uint32_t index_count = 0;
 };
 
+// The triangles of one bone, in the space of the bone, with the tree that the PC cooked over them
+// (UE3's FPerPolyBoneCollisionData). A shot tests them for the bones that PerPolyCollisionBones names.
+struct BoneTriangles {
+    struct Node {
+        Vec3 low, high;
+        uint32_t leaf;
+        uint16_t first, second;  // the two nodes below, or in a leaf: how many triangles, and the first of them
+    };
+    struct Triangle { uint16_t v[3], material; };
+    std::vector<Node> nodes;
+    std::vector<Triangle> triangles;
+    std::vector<Vec3> points;
+    // PC 0x00d51540, 0x00d528d0 and 0x00d50c70: the earliest triangle from `start` to `end`, from either side.
+    // `normal` points away from the side that its order of corners gives.
+    bool line_check(Vec3 start, Vec3 end, float* time, Vec3* normal, int* material) const;
+};
+
 struct SkelMesh {
     std::string name;
     std::vector<SkelBone> bones;
@@ -116,6 +133,7 @@ struct SkelMesh {
     std::vector<uint16_t> indices;
     std::vector<SkelSection> sections;
     std::vector<Object*> materials;
+    std::vector<BoneTriangles> bone_triangles;  // one for each of PerPolyCollisionBones, on the PC
     Vec3 bounds_origin{0, 0, 0};
     Vec3 mesh_origin{0, 0, 0};  // PC component-space offset, before RotOrigin
     int32_t rot_origin[3]{};  // RotOrigin (pitch, yaw, roll), the mesh-to-component rotation
@@ -154,6 +172,10 @@ bool load_skeletal_mesh(Linker& lk, Object* mesh, SkelMesh* out, std::string* er
                         SkelPlatform platform = SkelPlatform::Xenon, uint32_t level = 0);
 // Decode the native skeleton prefix without allocating render geometry.
 bool load_skeletal_bind_pose(Linker& lk, Object* mesh, SkelMesh* out, std::string* error);
+
+// The triangles that a PC mesh keeps after its last level. `pos` as above.
+bool read_bone_triangles(const uint8_t* data, size_t size, size_t pos, std::vector<BoneTriangles>* out,
+                         std::string* error);
 
 // Bind-pose world transform of every bone, in skeleton order.
 void skel_bind_world(const SkelMesh& mesh, std::vector<BoneXform>* out);

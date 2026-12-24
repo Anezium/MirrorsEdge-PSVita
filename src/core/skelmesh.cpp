@@ -4,6 +4,7 @@
 #include "core/skelmesh.h"
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <cstring>
 
@@ -464,8 +465,50 @@ const char* read_pc_level(Reader& r, SkelMesh* mesh) {
     return nullptr;
 }
 
+// After the last level: the number of each bone by its name, then for each bone of PerPolyCollisionBones the nodes
+// of its tree, its triangles and its corners.
+const char* read_pc_bone_triangles(Reader& r, std::vector<BoneTriangles>* out) {
+    pc_skip_array(r, 12);
+    const uint32_t bones = r.u32();
+    if (!r.ok() || bones > 256) return "bad bone triangles";
+    out->resize(bones);
+    for (auto& bone : *out) {
+        const uint32_t node_stride = r.u32(), nodes = r.u32();
+        if (node_stride != 32 || nodes > r.remaining() / 32) return "bad bone tree";
+        bone.nodes.resize(nodes);
+        for (auto& node : bone.nodes) {
+            node.low = pc_vec(r);
+            node.high = pc_vec(r);
+            node.leaf = r.u32();
+            node.first = r.u16();
+            node.second = r.u16();
+        }
+        const uint32_t stride = r.u32(), triangles = r.u32();
+        if (stride != 8 || triangles > r.remaining() / 8) return "bad bone triangles";
+        bone.triangles.resize(triangles);
+        for (auto& t : bone.triangles) {
+            for (auto& v : t.v) v = r.u16();
+            t.material = r.u16();
+        }
+        const uint32_t points = r.u32();
+        if (points > r.remaining() / 12) return "bad bone corners";
+        bone.points.resize(points);
+        for (auto& p : bone.points) p = pc_vec(r);
+        for (const auto& t : bone.triangles)
+            if (t.v[0] >= points || t.v[1] >= points || t.v[2] >= points) return "bad bone corner";
+        // A node leads only to later ones, so the walk ends.
+        for (size_t i = 0; i < nodes; ++i) {
+            const auto& n = bone.nodes[i];
+            if (n.leaf ? size_t(n.first) + n.second > triangles
+                       : n.first <= i || n.second <= i || n.first >= nodes || n.second >= nodes) return "bad bone node";
+        }
+    }
+    return r.ok() ? nullptr : "short bone triangles";
+}
+
 bool read_pc_mesh(const uint8_t* data, size_t size, size_t pos, Package* pkg, Linker* lk,
-                  SkelMesh* out, std::string* error, bool bones_only, uint32_t level) {
+                  SkelMesh* out, std::string* error, bool bones_only, uint32_t level,
+                  std::vector<BoneTriangles>* triangles = nullptr) {
     Reader r(data, size, false);
     r.seek(pos);
     SkelMesh mesh;
@@ -535,6 +578,11 @@ bool read_pc_mesh(const uint8_t* data, size_t size, size_t pos, Package* pkg, Li
     // Levels follow one another. Read each one to find the next; the last stays.
     for (uint32_t i = 0; i <= level; ++i)
         if (const char* what = read_pc_level(r, &mesh)) return fail(what);
+    if (triangles) {
+        for (uint32_t i = level + 1; i < mesh.levels; ++i)
+            if (const char* what = read_pc_level(r, &mesh)) return fail(what);
+        if (const char* what = read_pc_bone_triangles(r, triangles)) return fail(what);
+    }
     return finish();
 }
 
@@ -892,6 +940,117 @@ bool read_skeletal_mesh(const uint8_t* data, size_t size, size_t pos, Package* p
 
 // Retail GetAnimationPose (SPEC-W1-vorpal-slide-and-pose): a mesh with
 // bUseRefBoxBone extracts and locks root motion on the RefBox bone.
+namespace {
+// PC 0x00d51540: where the line enters the box of a node.
+bool enters_node(const BoneTriangles::Node& node, const float* start, const float* along, const float* inverse, float* time) {
+    const float *low = &node.low.x, *high = &node.high.x;
+    float enter[3]{};
+    bool inside = true;
+    for (int k = 0; k < 3; ++k) {
+        float face;
+        if (low[k] > start[k]) {
+            if (along[k] <= 0.f) return false;
+            face = low[k];
+        } else if (start[k] > high[k]) {
+            if (along[k] >= 0.f) return false;
+            face = high[k];
+        } else continue;
+        enter[k] = (face - start[k]) * inverse[k];
+        inside = false;
+    }
+    *time = 0.f;
+    if (inside) return true;
+    *time = std::max(std::max(enter[0], enter[1]), enter[2]);
+    if (*time < 0.f || *time > 1.f) return false;
+    for (int k = 0; k < 3; ++k) {
+        const float at = start[k] + along[k] * *time;
+        if (!(at > low[k] - .1f && at < high[k] + .1f)) return false;
+    }
+    return true;
+}
+}  // namespace
+
+bool BoneTriangles::line_check(Vec3 start, Vec3 end, float* time, Vec3* normal, int* material) const {
+    const Vec3 along{end.x - start.x, end.y - start.y, end.z - start.z};
+    const auto inverse_of = [](float x) { return x == 0.f ? 0.f : 1.f / x; };
+    const Vec3 inverse{inverse_of(along.x), inverse_of(along.y), inverse_of(along.z)};
+    const auto dot = [](const Vec3& a, const Vec3& b) { return a.z * b.z + a.y * b.y + a.x * b.x; };
+    const auto cross = [](const Vec3& a, const Vec3& b) {
+        return Vec3{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+    };
+    const auto minus = [](const Vec3& a, const Vec3& b) { return Vec3{a.x - b.x, a.y - b.y, a.z - b.z}; };
+    float best = FLT_MAX;
+    const auto enters = [&](size_t i, float* at) { return enters_node(nodes[i], &start.x, &along.x, &inverse.x, at); };
+    const auto triangle = [&](const Triangle& t) {
+        const Vec3* corner[] = {&points[t.v[0]], &points[t.v[1]], &points[t.v[2]]};
+        Vec3 n = cross(minus(*corner[1], *corner[2]), minus(*corner[0], *corner[2]));
+        const float square = dot(n, n);
+        if (square != 1.f) {
+            const float scale = square < 1e-8f ? 0.f : 1.f / detmath::sqrt(square);
+            n = {n.x * scale, n.y * scale, n.z * scale};
+        }
+        const float plane = dot(*corner[0], n), from = dot(start, n) - plane, to = dot(end, n) - plane;
+        if (from == to || (from < -.001f && to < -.001f) || (from > .001f && to > .001f)) return;
+        const float at = -(from / (to - from));
+        if (at < 0.f || at >= best) return;
+        const Vec3 place{start.x + along.x * at, start.y + along.y * at, start.z + along.z * at};
+        for (int k = 0; k < 3; ++k) {
+            const Vec3 side = cross(n, minus(*corner[(k + 1) % 3], *corner[k]));
+            if (dot(side, place) - dot(side, *corner[k]) >= .001f) return;
+        }
+        best = at;
+        *normal = n;
+        *material = t.material;
+    };
+    // The nearer of the two nodes first, and a node behind the best triangle not at all.
+    struct { uint16_t node; float at; } todo[64];
+    size_t count = 0;
+    float at;
+    if (nodes.empty() || !enters(0, &at)) return false;
+    todo[count++] = {0, 0.f};
+    while (count) {
+        const auto next = todo[--count];
+        if (next.at >= best) continue;
+        const Node& node = nodes[next.node];
+        if (node.leaf) {
+            for (size_t i = node.second; i < size_t(node.second) + node.first; ++i) triangle(triangles[i]);
+            continue;
+        }
+        float a = 0.f, b = 0.f;
+        const bool first = enters(node.first, &a), second = enters(node.second, &b);
+        if (count + 2 > std::size(todo)) return false;
+        if (first && second && a > b) {
+            todo[count++] = {node.first, a};
+            todo[count++] = {node.second, b};
+        } else {
+            if (second) todo[count++] = {node.second, b};
+            if (first) todo[count++] = {node.first, a};
+        }
+    }
+    if (best >= 1.f) return false;
+    *time = best;
+    return true;
+}
+
+bool read_bone_triangles(const uint8_t* data, size_t size, size_t pos, std::vector<BoneTriangles>* out,
+                         std::string* error) {
+    SkelMesh mesh;
+    out->clear();
+    if (read_pc_mesh(data, size, pos, nullptr, nullptr, &mesh, error, false, 0, out)) return true;
+    out->clear();
+    return false;
+}
+
+// Only a mesh that names such bones has triangles to read. This read uses up no bytes that a closed package kept.
+static void add_bone_triangles(const Object* mesh, SkelMesh* out) {
+    const Property* bones = mesh->cls ? mesh->cls->find_prop(names().make("PerPolyCollisionBones")) : nullptr;
+    if (!bones || bones->pk != PropKind::Array || !mesh->props || !mesh->package->summary().is_me() ||
+        !reinterpret_cast<const ScriptArray*>(mesh->props + bones->offset)->num) return;
+    CookedBody body;
+    if (read_cooked_body_prefix(*mesh->package, size_t(mesh->export_index), SIZE_MAX, &body))
+        read_bone_triangles(body.data, body.size, body.tail, &out->bone_triangles, nullptr);
+}
+
 static void mark_root_motion_bone(const Object* mesh, SkelMesh* out) {
     Property* flag = mesh->cls ? mesh->cls->find_prop(names().make("bUseRefBoxBone")) : nullptr;
     if (flag && flag->pk == PropKind::Bool && mesh->props && bool_get(flag, mesh->props + flag->offset))
@@ -920,6 +1079,7 @@ static bool load_mesh_data(Linker& lk, Object* mesh, SkelMesh* out, std::string*
         prefix.name = std::move(out->name);
         *out = std::move(prefix);
         mark_root_motion_bone(mesh, out);
+        add_bone_triangles(mesh, out);
         if (error) error->clear();
         return true;
     }
@@ -931,6 +1091,7 @@ static bool load_mesh_data(Linker& lk, Object* mesh, SkelMesh* out, std::string*
     if (!read_skeletal_mesh_data(body.data,body.size,body.tail,mesh->package,&lk,out,error,bones_only,platform,level))
         return false;
     mark_root_motion_bone(mesh, out);
+    add_bone_triangles(mesh, out);
     return true;
 }
 
