@@ -157,7 +157,17 @@ class Stub:
         self.name, self.args, self.answer, self.kind = name, args, answer, kind
 
 
+def exact_estimate(value, root):
+    """rcpss and rsqrtss without the reference processor: the exact number, cut to the 12 bits that they give."""
+    x = struct.unpack('<f', struct.pack('<I', value))[0]
+    if not 0 < x < math.inf:
+        raise BenchFailure('an estimate of a number that is not positive needs the reference processor')
+    return struct.unpack('<I', struct.pack('<f', x ** -.5 if root else 1 / x))[0] & 0xFFFFF800
+
+
 class Machine:
+    guessed = False
+
     def __init__(self, layout, image, estimate_dll):
         self.layout, self.image = layout, image
         self.estimate_dll = estimate_dll
@@ -195,8 +205,12 @@ class Machine:
         self.ranges.sort()
         self.range_starts = [a for a, _ in self.ranges]
         if any(c.estimates for c in self.codes):  # only then the reference processor is needed
-            self.estimate = ctypes.CDLL(str(self.estimate_dll)).estimate
-            self.estimate.restype = ctypes.c_uint
+            self.guessed = not self.estimate_dll.exists()
+            if self.guessed:  # good enough where a rounded angle follows, and the table says it
+                self.estimate = lambda v, root: exact_estimate(v, root)
+            else:
+                self.estimate = ctypes.CDLL(str(self.estimate_dll)).estimate
+                self.estimate.restype = ctypes.c_uint
         for c in self.codes:
             for at in c.estimates:
                 uc.hook_add(unicorn.UC_HOOK_CODE, self.on_estimate, begin=at, end=at)

@@ -85,7 +85,7 @@ class F:
 class Case:
     def __init__(self, name, pc, end, ours, objects, inputs, outputs, host=None, args=(), ret=None, refs=None, arrays=None,
                  blocks=None, readable=(), code=(), stubs=None, globals=None, scratch=None, title='', this='self', host_args=None, thresholds=(), shape=None,
-                 note='', outer=None, ignored=None, tables=None, rows=None, elements=None, near=None):
+                 note='', outer=None, ignored=None, tables=None, rows=None, elements=None, near=None, lists=None, turns=()):
         self.__dict__.update({k: v for k, v in locals().items() if k != 'self'})
         self.host, self.refs, self.arrays = host or name, refs or {}, arrays or {}
         # 'A:B' is a class A of the executable, for a class B that only the scripts know.
@@ -96,6 +96,7 @@ class Case:
         self.outer, self.tables = outer or {}, tables or {}  # who owns an object; bytes of a table that the game fills
         self.elements = elements or {}  # array of structures: the name of the structure
         self.ignored = ignored or {}  # field that the PC writes and ours leaves on purpose: the reason, shown in the table
+        self.lists = lists or {}  # an array of the PC side alone: where it is, its block and its count
         self.near = near or {}  # output: the largest difference that is accepted; it is always shown
         self.note = '. '.join([x for x in [note] if x] + [f'not compared: {k} ({v})' for k, v in self.ignored.items()])
 
@@ -119,6 +120,10 @@ class PcSide:
             m.uc.mem_write(at, struct.pack('<Iii', data, count, count))
             m.allow(at, 12)
             self.arrays[key] = data
+        for key, (label, count) in case.lists.items():
+            at, _, _ = self.address(key)
+            m.uc.mem_write(at, struct.pack('<Iii', self.memory[label], count, count))
+            m.allow(at, 12)
         for key, label in case.refs.items():
             at, _, _ = self.address(key)
             m.uc.mem_write(at, struct.pack('<I', m.objects[label]))
@@ -306,6 +311,15 @@ class Result:
     pass
 
 
+def nearer_sign(case, p, o):
+    """A quaternion and its opposite are one rotation. `turns` names the first number of each."""
+    keys = [k for k, _ in case.outputs]
+    for first in case.turns:
+        n = keys.index(first)
+        if sum(real(a) * real(b) for a, b in zip(p[n:n + 4], o[n:n + 4])) < 0:
+            o[n:n + 4] = [v ^ 0x80000000 for v in o[n:n + 4]]
+
+
 def run_case(case, layout, image, count):
     out = Result()
     out.case, t0 = case, time.time()
@@ -319,7 +333,9 @@ def run_case(case, layout, image, count):
     ours = ours.tolist()
     out.rows, out.worst, out.first, out.bad, out.natural_bad, out.natural = len(rows), {}, None, 0, 0, 0
     out.near = {}
+    out.guessed = pc.m.guessed
     for x, p, o in zip(rows, pc_rows, ours):
+        nearer_sign(case, p, o)
         natural = all(f.natural(v) for f, v in zip(case.inputs, x))
         out.natural += natural
         differs = []
@@ -353,6 +369,8 @@ def report(r):
         print(f'  never reached: {a:08x} -> {b:08x}')
     if r.library:
         print(f'  x87 library instructions, computed by the emulator and not by a processor: {" ".join(r.library)}')
+    if r.guessed:
+        print('  ' + GUESSED)
     if c.note:
         print(f'  {c.note}')
     for n in r.notes:
@@ -376,6 +394,7 @@ def near_text(r):
 
 
 LISTED = 12
+GUESSED = 'rcpss and rsqrtss computed with 12 bits, not asked of the reference processor'
 
 
 def largest(r):
@@ -398,7 +417,7 @@ def table_row(r):
     worst = '; '.join(f'{k} {w[1] if w[1] < 1 << 32 else "-"} ulp {w[2]:.6g} on {w[0]} ({w[3]} in range)' for k, w in largest(r))
     return [f'0x{c.pc:08x}', c.title, c.ours, str(r.rows), f'{len(r.reached)}/{len(r.edges)}',
             'differs' if r.bad else 'hidden input' if r.notes else 'near' if r.near else 'same',
-            worst or '0', first_text(r) if r.first else '', '. '.join(x for x in [c.note, *r.notes, *near_text(r)] if x)]
+            worst or '0', first_text(r) if r.first else '', '. '.join(x for x in [c.note, GUESSED * r.guessed, *r.notes, *near_text(r)] if x)]
 
 
 def main():
