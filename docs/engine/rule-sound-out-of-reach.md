@@ -26,6 +26,9 @@ farther than that. Not played.
 ## Proof
 Bench case `sound_near`: a cue with a mixer, a loop and two radii, half of the places within three units of the limit,
 the same bit for bit.
+`me_audio_sp01_sound_interrupts_and_moving_sources` expected a sound at a zero place to go with the actor from anywhere. READ: the exec
+function takes the place of the actor only when the script leaves the parameter out (0x00ef8799), and the reach is asked before the zero is
+read as "the actor" (0x00ef44cf, 0x00ef453a). So a zero that is given is silent far from the origin, and goes with the actor near it.
 
 ## Limits and reuse
 - The PC also bends the way through portal volumes and tests walls when `bCheckSoundOcclusion` is set. No map of the game has

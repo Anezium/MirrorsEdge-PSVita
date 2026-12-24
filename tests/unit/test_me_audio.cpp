@@ -990,8 +990,13 @@ TEST(me_audio_sp01_sound_interrupts_and_moving_sources) {
         return where;
     };
     CHECK(says(position) == "with him");
-    CHECK(says({0, 0, 0}) == "with him");
     CHECK(says({position.x + 1, position.y, position.z}) == "behind");
+    // A zero that the script gives is asked for its reach as it is: only a place left out is his own (0x00EF8799, 0x00EF44CF).
+    CHECK(says({0, 0, 0}) == "silent");
+    position = {100, 0, 0};
+    w.set_vec(pawn, "Location", position);
+    audio->set_listener(position, 0, 0);
+    CHECK(says({0, 0, 0}) == "with him");
     CHECK_EQ(audio->stats().errors, 0);
 }
 
@@ -1019,6 +1024,10 @@ TEST(me_audio_sp01_each_place_has_its_background) {
     auto& w = story.scene.world;
     CHECK(game.pawn && audio && audio->ready());
     if (!game.pawn || !audio || !audio->ready()) return;
+    // The intro hangs her on a helicopter in the first tick (0x00d1d770). This test is about the roof.
+    for (auto* seq : w.kismet()->sequences())
+        for (auto* op : w.kismet()->sequence_objects(seq))
+            if (op && apt::is_a(op, "SeqEvent_RemoteEvent") && w.get_name(op, "EventName") == names().make("IntroCS")) w.set_bool(op, "bEnabled", false);
     std::string why;
     CHECK(story.advance_to_playable_start(why));
     auto* pawn = game.pawn;
