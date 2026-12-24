@@ -114,6 +114,7 @@ public:
         float alpha = 1, age = 0, lifetime = 0, rotation = 0, rotation_rate = 0, blend = 0;
         uint8_t first = 0, second = 0;
         std::array<float, 4> dynamic{};
+        Vec3 mesh_rotation{};
     };
     bool sample(uint32_t component, size_t slot, size_t particle, Sample* out) const;
     bool trail_sample(uint32_t component, size_t slot, size_t index, TrailEdges* out) const;

@@ -168,6 +168,55 @@ TEST(particle_visual_primitive_and_emitter_location) {
     CHECK_NEAR(c.position.z,0,1e-5);
 }
 
+// PC 0x00d6f746: the curve multiplies the speed axis by axis in the space of the speed. The effect is turned by a quarter here.
+TEST(particle_visual_speed_curve_does_not_turn_with_the_effect) {
+    auto p = effect();
+    auto& l = p->slots[0].lods[0];
+    l.local = false;
+    l.modules.push_back(op(Kind::Velocity,vector(8,0,2)));
+    l.modules.push_back(op(Kind::VelocityOverLife,vector(3,.5f,1)));
+    auto at = step();
+    at.pose.axes[0] = {0,1,0};
+    at.pose.axes[1] = {-1,0,0};
+    VisualSimulator s;
+    s.advance({start(p),at});
+    CHECK_NEAR(sample(s).velocity.x,0,1e-5);
+    CHECK_NEAR(sample(s).velocity.y,4,1e-5);
+    CHECK_NEAR(sample(s).velocity.z,2,1e-5);
+}
+
+TEST(particle_visual_size_by_speed_and_rate_by_life) {
+    auto p = effect();
+    auto& mods = p->slots[0].lods[0].modules;
+    mods.push_back(op(Kind::Velocity,vector(3,4,0)));
+    auto speed = op(Kind::SizeSpeed,vector(.1f,.2f,.3f));
+    speed.flag1 = speed.flag3 = true;
+    mods.push_back(speed);
+    mods.push_back(op(Kind::RotationRate,scalar(.5f)));
+    mods.push_back(op(Kind::RotationRateLife,scalar(2)));
+    VisualSimulator s;
+    s.advance({start(p),step()});
+    s.advance({step()});
+    const auto a = sample(s);  // each tick starts again from the size and the rate of the birth
+    CHECK_NEAR(a.size.x,2,1e-5);
+    CHECK_NEAR(a.size.y,8,1e-5);
+    CHECK_NEAR(a.size.z,1.5,1e-5);
+    CHECK_NEAR(a.rotation_rate,6.2831853,1e-5);
+    CHECK_NEAR(a.rotation,3.14159265,1e-5);
+
+    p = effect();
+    auto& l = p->slots[0].lods[0];
+    l.mesh = true;
+    l.visual->mesh_triangles.resize(3);
+    l.modules.push_back(op(Kind::MeshRotationRate,vector(0,0,1)));
+    l.modules.push_back(op(Kind::MeshRotationRateLife,vector(1,1,2)));
+    VisualSimulator pieces;
+    pieces.advance({start(p),step()});
+    CHECK_NEAR(sample(pieces).mesh_rotation.z,1,1e-6);  // birth and tick: twice in the first tick, PC 0x01096b30
+    pieces.advance({step()});
+    CHECK_NEAR(sample(pieces).mesh_rotation.z,1.5,1e-6);
+}
+
 TEST(particle_visual_color_size_rotation) {
     const auto p = effect();
     auto& mods = p->slots[0].lods[0].modules;

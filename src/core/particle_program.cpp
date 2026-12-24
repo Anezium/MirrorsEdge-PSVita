@@ -291,6 +291,12 @@ template<class V> bool appearance(Module& m, const std::string& type, const V& f
         m.flag1 = flag(f, time ? "bEnableX" : "MultiplyX", true);
         m.flag2 = flag(f, time ? "bEnableY" : "MultiplyY", true);
         m.flag3 = flag(f, time ? "bEnableZ" : "MultiplyZ", true);
+    } else if (type == "ParticleModuleSizeMultiplyVelocity") {
+        m.kind = Kind::SizeSpeed;
+        m.value = raw("VelocityMultiplier");
+        m.flag1 = flag(f, "MultiplyX", true);
+        m.flag2 = flag(f, "MultiplyY", true);
+        m.flag3 = flag(f, "MultiplyZ", true);
     } else if (type == "ParticleModuleSizeScale") {
         m.kind = Kind::SizeScale;
         m.value = raw("SizeScale");
@@ -300,6 +306,9 @@ template<class V> bool appearance(Module& m, const std::string& type, const V& f
     } else if (is(type, "ParticleModuleRotationRate")) {
         m.kind = Kind::RotationRate;
         m.value = raw("StartRotationRate");
+    } else if (type == "ParticleModuleRotationRateMultiplyLife" || type == "ParticleModuleMeshRotationRateMultiplyLife") {
+        m.kind = type == "ParticleModuleRotationRateMultiplyLife" ? Kind::RotationRateLife : Kind::MeshRotationRateLife;
+        m.value = raw("LifeMultiplier");
     } else if (is(type, "ParticleModuleMeshRotation")) {
         m.kind = Kind::MeshRotation;
         m.value = raw("StartRotation");
@@ -670,7 +679,8 @@ float Distribution::scalar(float time, Random& rng, const Parameters& params) co
 bool Lod::spatial() const {
     if (trail.render_as_blade) return true;
     for (const Module& m : modules)
-        if (m.kind == Kind::KillHeight || m.kind == Kind::Sibling || m.kind == Kind::Collision) return true;
+        if (m.kind == Kind::KillHeight || m.kind == Kind::Sibling || m.kind == Kind::Collision)
+            return true;
     return false;
 }
 
