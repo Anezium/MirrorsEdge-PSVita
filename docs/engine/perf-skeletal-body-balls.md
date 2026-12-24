@@ -3,7 +3,7 @@ title: Bound a guard's bodies from his hips before posing him
 kind: perf
 scope: engine
 status: host-proven
-commits: [a696d6e8, a0b32d93, fd054897, fbb66554]
+commits: [a696d6e8, a0b32d93, fd054897, fbb66554, 6c3c8e09]
 files: [src/core/actor_collision.h, src/core/actor_collision.cpp, src/core/animtree.h, src/core/animtree.cpp, src/vita/me_main.cpp]
 games: [Mirror's Edge]
 ---

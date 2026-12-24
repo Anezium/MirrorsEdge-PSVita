@@ -11,6 +11,7 @@
 #include "core/me_runtime.h"
 #include "core/me_world.h"
 #include "core/movement.h"
+#include "core/natives_engine.h"
 #include "core/props.h"
 #include "core/ue_math.h"
 #include "test.h"
@@ -261,7 +262,28 @@ void check_ledgewalk(const char* data, const char* alc, int hz) {
     // Verify the obstruction and kDOP pullback on sustained right input.
     play(right, 3*hz - hz/4);
     CHECK_NEAR(pos().x, w.get_vec(short_ledge, "Start").x, .1);
-    CHECK_EQ(pawn_movement_info(pawn).last_wall_triangle, 153913);
+    // The wall is one flat face cut in two, and the pawn's box meets both halves at the same time to the last bit. Which
+    // half is named depends on the order of two equal hits, so either is right. Another wall is not: a ray at the middle
+    // of each half must find the same owner, material and plane, and those of the contact.
+    const auto& wall = pawn_movement_info(pawn);
+    CHECK(wall.last_wall_triangle == 153912 || wall.last_wall_triangle == 153913);
+    SweepHit half[2];
+    for (int i = 0; i < 2; ++i) {
+        const Vec3 middle = i ? Vec3{-8342.667f, -2516.f, 5720.f} : Vec3{-8321.333f, -2516.f, 5848.f};
+        CHECK(movement_collision_for(pos())->line_trace({middle.x, middle.y - 10, middle.z}, {middle.x, middle.y + 10, middle.z},
+                                                        {0, 0, 0}, &half[i]));
+        CHECK_EQ(half[i].triangle, 153912 + i);
+        CHECK(half[i].actor && half[i].actor == wall.last_wall_actor);
+        CHECK(half[i].component && half[i].component == wall.last_wall_component);
+        // A ray gives the face's own side, the contact is turned towards the pawn: same line, not always the same sign.
+        const auto &n = half[i].normal, &c = wall.last_wall_normal;
+        CHECK_NEAR(std::fabs(n.x * c.x + n.y * c.y + n.z * c.z), 1.f, 1e-6f);
+        CHECK(n.x == half[0].normal.x && n.y == half[0].normal.y && n.z == half[0].normal.z);
+    }
+    // It is the hull of an air duct. A hull takes the material of its mesh's body, and this one names none.
+    CHECK(wall.last_wall_actor == w.linker().find("Tutorial_p.TheWorld.PersistentLevel.StaticMeshActor_332"));
+    CHECK(half[0].source == wall.last_wall_source && half[1].source == wall.last_wall_source);
+    CHECK(component_hit_physical_material(w, half[0]) == component_hit_physical_material(w, half[1]));
     CHECK_NEAR(pos().y, -2516.f - 30.f - .1f * 72.f/hz, .01f);
     CHECK(state() == 30 && active() == short_ledge && !pending());
     CHECK(challenge() == 34 && w.get_object(g.game, "LastCheckPoint") != cp);

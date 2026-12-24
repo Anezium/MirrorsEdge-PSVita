@@ -3,7 +3,7 @@ title: Do less in the tick in which a level leaves
 kind: perf
 scope: engine
 status: host-proven
-commits: [1cdfc550]
+commits: [1cdfc550, c0e56b98]
 files: [src/core/linker.cpp, src/core/linker.h, src/core/object_set.h, src/core/kismet.cpp, src/core/kismet.h, src/core/me_nav_octree.cpp, src/core/dead_actors.cpp, src/core/streaming.cpp, src/core/me_sp01.cpp, src/core/me_sp01.h, src/core/audio_runtime.cpp, src/core/audio_runtime.h, src/vita/me_main.cpp]
 games: [Mirror's Edge]
 ---
