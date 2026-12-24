@@ -1488,10 +1488,8 @@ void CollisionGeometry::bind_group_properties(Group& g) {
     g.component_collision = find_prop(g.component, "CollideActors");
     g.block_ray.bind(find_prop(g.component, "BlockZeroExtent"));
     g.block_box.bind(find_prop(g.component, "BlockNonZeroExtent"));
-    if (g.source == uint8_t(CollisionSource::Brush)) {
-        g.actor_block.bind(find_prop(g.actor, "bBlockActors"));
-        g.component_block.bind(find_prop(g.component, "BlockActors"));
-    }
+    g.actor_block.bind(find_prop(g.actor, "bBlockActors"));
+    g.component_block.bind(find_prop(g.component, "BlockActors"));
 }
 
 size_t CollisionGeometry::native_group_size() {
@@ -1528,6 +1526,10 @@ bool CollisionGeometry::trace_group_enabled(const Group& g, uint8_t extent_mask,
     }
     if (only) return g.component == only && !g.replaced_brush && !prop_bool(g.actor, g.actor_deleted, false) &&
                      !has_mesh_replacement(g.component);
+    // AActor::IsBlockedBy (0x00b91db0): a move passes an actor or a component that blocks nobody, also when a script or a
+    // mover takes the flag away for a moment.
+    if (query && query->td_move_extent &&
+        !(g.actor_block.read(g.actor, true) && g.component_block.read(g.component, true))) return false;
     return group_enabled(g, extent_mask == 1) &&
            (!query || query->accepts(g.actor, g.component, source));
 }
