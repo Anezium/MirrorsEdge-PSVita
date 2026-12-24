@@ -199,6 +199,8 @@ class PcSide:
         m, case, uc = self.m, self.case, self.m.uc
         m.restore()
         for va, value in case.globals.items():
+            # A text is the label of a block or of an object: the global points to it.
+            value = (self.memory.get(value) or m.objects[value]) if isinstance(value, str) else value
             uc.mem_write(va, struct.pack('<I', value & 0xFFFFFFFF))
         for at, mask in self.noise.items():
             word = self.rng.getrandbits(32) & ~mask

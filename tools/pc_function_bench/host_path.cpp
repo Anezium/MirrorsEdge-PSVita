@@ -2,11 +2,12 @@
 // copy is then never taken.
 #include "core/actor_collision.h"
 #include "core/me_trace.h"
-#include "host.h"
+#include "terrain.h"
 
 // The floor under him is answered by the case.
 namespace amr::me_trace {
 inline bool given_floor(World&, Object*, Vec3 from, Vec3 to, Vec3 size, uint32_t flags, SweepHit& hit) {
+    if (pcbench::Ground::here()) return pcbench::Ground::sweep(from, to, size, hit);
     auto& b = *pcbench::current;
     const float at[] = {from.x, from.y, from.z, to.x, to.y, to.z, size.x, size.y, size.z};
     for (int k = 0; k < 9; ++k) b.number("ray+" + std::to_string(4 * k)) = at[k];
