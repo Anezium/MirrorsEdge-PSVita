@@ -8319,6 +8319,62 @@ TEST(me_flight_roof_edge_landing) {
     CHECK_NEAR(player.place().z, 13244.9f, .3f);
 }
 
+// The roll of the PC moves her by her walk: she keeps her speed at its end and slides on for 24 units. At "Cops" that
+// brings her into the volume that makes the four policemen perfect shots, 14 units past the end of the roll.
+TEST(me_sp01_a_roll_keeps_its_speed_when_it_ends) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data || !stage) {
+        std::puts("    SKIP: ME_SP01_DATA and ME_SP01_STAGE unset");
+        return;
+    }
+    Sp01VitaSession session;
+    Sp01VitaOptions options;
+    options.root = data;
+    options.stage = stage;
+    options.language = "FRA";
+    std::string why;
+    if (!session.boot(options, why) || !session.start(why) || !session.advance_to_playable_start(why) ||
+        !session.resume_checkpoint("Cops", why))
+        throw std::runtime_error(why);
+    auto& w = session.story().scene.world;
+    auto* pawn = w.get_object(w.local_player()->controller(), "Pawn");
+    PadSample idle;
+    idle.dt = 1.f / 30;
+    bool rolled = false, passed = false;
+    float worst = 0.f;
+    for (int i = 0; i < 90; ++i) {
+        const Vec3 from = w.get_vec(pawn, "Location");
+        const bool rolling = w.get_byte(pawn, "MovementState") == 91;
+        CHECK(session.tick_pad(idle));
+        const Vec3 at = w.get_vec(pawn, "Location"), v = w.get_vec(pawn, "Velocity");
+        if (rolling && w.get_byte(pawn, "MovementState") == 91) {
+            rolled = true;
+            worst = std::max(worst, std::hypot(v.x - (at.x - from.x) * 30.f, v.y - (at.y - from.y) * 30.f));
+        }
+        if (passed || !rolled || std::fabs(at.x + 7930.416f) > .5f) continue;
+        passed = true;  // the first tick of the slide, PC
+        CHECK_NEAR(v.x, -180.923f, 1.f);
+        CHECK_NEAR(v.y, -31.8896f, 1.f);
+    }
+    CHECK(rolled);
+    CHECK(passed);
+    CHECK_NEAR(worst, 0.f, .1f);
+    const Vec3 end = w.get_vec(pawn, "Location");
+    CHECK_NEAR(end.x, -7948.12f, .5f);  // PC
+    CHECK_NEAR(end.y, -4530.47f, .5f);
+    int men = 0, perfect = 0;
+    for (auto* bot : w.actors()) {
+        if (!bot || !w.is_live(bot) || !apt::is_a(bot, "TdAI_PatrolCop") || w.get_object(bot, "Enemy") != pawn) continue;
+        ++men;
+        perfect += w.get_object(bot, "AimBot") == w.get_object(bot, "PerfectAimBot");
+    }
+    std::printf("    Cops: she stops at %.1f %.1f, %d of %d policemen aim perfectly\n", double(end.x), double(end.y), perfect,
+                men);
+    CHECK_EQ(men, 4);
+    CHECK_EQ(perfect, 4);
+}
+
 // The PC opens the map again to resume a checkpoint, so its clock starts at zero. A reload after a death goes on in the
 // same world. At "Cops" she falls 7.8 m at once: the game lets her roll without a button in the first 1.2 s of a world.
 TEST(me_sp01_a_resumed_checkpoint_starts_the_clock_at_zero) {
