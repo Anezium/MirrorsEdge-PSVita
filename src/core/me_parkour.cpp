@@ -2619,6 +2619,7 @@ void me_tick_pawn_special(World& w, Object* pawn, float dt) {
 
 Object* me_current_move(World& w, Object* pawn) { return active_move(w, pawn); }
 Vec3 me_safe_normal(Vec3 v, bool planar) { return planar ? pc_flat_normal(v) : pc_safe_normal(v, false); }
+Vec3 me_safe_normal_zyx(Vec3 v) { return pc_safe_normal(v, true); }
 
 // 012BE0F0 / 012B8A30. Test the center and both shoulders before
 // projecting the requested displacement onto the edge.

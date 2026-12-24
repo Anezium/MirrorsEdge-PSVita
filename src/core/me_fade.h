@@ -40,6 +40,8 @@ float me_death_amount(World& w, Object* hud);
 void me_tick_hud(Vm& vm, Object* hud, float dt);
 // 0x01267670: what is under the crosshair, for the aim help of a gun, the focus and the Runner Vision.
 void me_look_ahead(World& w, Object* hud);
+// ATdDirectionalFlareEmitter::TickSpecial 0x011b3270.
+void me_tick_flare(World& w, Object* flare, Object* camera);
 MeScreenFade me_screen_fade(World& w);
 // True when a SeqAct_TdFadeEffect ends with the fade of the HUD, and not after its own FadeTime.
 bool me_fade_node_follows_hud(World& w, Object* node);

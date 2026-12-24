@@ -1761,6 +1761,35 @@ void me_look_ahead(World& w, Object* hud) {
     see(of_class(w, hit.actor, "Engine.InterpActor") && w.get_bool(hit.actor, "bIsStickyWhenAimedAt") ? hit.actor : nullptr, distance);
 }
 
+void me_tick_flare(World& w, Object* flare, Object* camera) {
+    PlayerCameraPOV view;
+    if (!read_view_target(camera, &view)) return;
+    const auto minus = [](Vec3 a, Vec3 b) { return Vec3{a.x - b.x, a.y - b.y, a.z - b.z}; };
+    const auto rotation = w.get_rot(flare, "Rotation");
+    float d[3];
+    rot_to_vector(rotation.pitch, rotation.yaw, d);
+    const Vec3 at = w.get_vec(flare, "Location"), eye = me_safe_normal_zyx(minus(view.location, at));
+    float facing = (d[1]*eye.y + d[2]*eye.z) + d[0]*eye.x;
+    if (!(facing >= 0.f)) facing = 0.f;
+    if (auto* light = w.get_object(flare, "Light")) {
+        // The light thrown back by the flare, as by a mirror that faces its way.
+        const Vec3 to = me_safe_normal_zyx(minus(w.get_vec(light, "Location"), at));
+        const Vec3 back = me_safe_normal_zyx({(d[0] - to.x) + d[0], (d[1] - to.y) + d[1], (d[2] - to.z) + d[2]});
+        facing = (back.z*eye.z + back.y*eye.y) + back.x*eye.x;
+        if (!(facing >= 0.f)) facing = 0.f;
+    }
+    const int cone = int(w.get_float(flare, "Cone"));
+    double power = 1, base = facing;
+    for (unsigned n = unsigned(std::abs(cone)); n; base *= base) {
+        if (n & 1) power *= base;
+        n >>= 1;
+    }
+    const float scale = float(cone < 0 ? 1 / power : power), size = w.get_float(flare, "MaxScale") * scale;
+    w.set_float(flare, "FlareScale", scale);
+    auto* component = w.get_object(flare, "ParticleSystemComponent");
+    if (component && w.get_float(component, "Scale") != size) w.set_float(component, "Scale", size);
+}
+
 void me_tick_hud(Vm& vm, Object* hud, float dt) {
     auto& w = *vm.world;
     me_look_ahead(w, hud);
