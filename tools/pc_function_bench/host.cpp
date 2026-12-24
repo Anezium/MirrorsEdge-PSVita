@@ -241,9 +241,16 @@ extern "C" bool __wrap__ZN3amr5World5eventEPNS_6ObjectEPKcPFvPNS_8FunctionEPhPKv
     return true;
 }
 extern "C" bool __wrap__ZN3amr5World11event_parmsEPNS_6ObjectEPKcRKSt8functionIFvPNS_8FunctionEPhEERKS5_IFvS7_PKhEEb(
-    World* world, Object* self, const char* name, const std::function<void(Function*, uint8_t*)>&,
+    World* world, Object* self, const char* name, const std::function<void(Function*, uint8_t*)>& before,
     const std::function<void(Function*, const uint8_t*)>& after, bool) {
     pcbench::current->event(name);
+    // An output "given.NAME" is the first byte of the first parameter of the script.
+    if (pcbench::current->given("given." + std::string(name)) && before)
+        if (Function* fn = world->linker().find_function(self->cls, names().make(name))) {
+            std::vector<uint8_t> parms(size_t(std::max(1, fn->props_size)), 0);
+            before(fn, parms.data());
+            if (!fn->own_props.empty()) pcbench::current->loose("given." + std::string(name)) = parms[size_t(fn->own_props.front()->offset)];
+        }
     // An input "answer.NAME" is what the script says: yes or no.
     const uint32_t* answer = pcbench::current->given("answer." + std::string(name));
     Function* fn = answer && after ? world->linker().find_function(self->cls, names().make(name)) : nullptr;

@@ -36,7 +36,10 @@ struct AskedWorld final : CollisionWorld {
         const auto* policy = query ? static_cast<const ActorLineTrace*>(query->context) : nullptr;
         b.loose("trace.flags") = policy ? policy->flags : 0;
         b.loose("trace.any_contact") = contact == SweepContact::Any;
-        if (b.loose("hit") && hit) hit->time = .5f;
+        if (b.loose("hit") && hit) {
+            hit->time = .5f;
+            if (b.given("ground")) hit->location = {start.x, start.y, b.number("ground")};
+        }
         return b.loose("hit");
     }
     const CollisionStats& stats() const override { return none; }
@@ -68,6 +71,20 @@ const pcbench::Register speed("average_speed", [](Bench& b) {
 const pcbench::Register timer("move_timer", [](Bench& b) {
     return [&b] { tick_move_timer(b.world, b.object("self"), b.number("dt")); };
 });
+
+#ifndef BENCH_BEFORE_GUARD_MOVES
+const pcbench::Register melee("melee_turn", [](Bench& b) {
+    return [&b] { tick_bot_melee(b.world, b.object("pawn"), b.object("self"), b.number("dt")); };
+});
+const pcbench::Register fall("falling_bot", [](Bench& b) {
+    auto world = std::make_shared<AskedWorld>(b);
+    set_collision_world(world.get());
+    return [&b, world] {
+        world->asked = 0;
+        tick_bot_fall(b.world, b.object("pawn"), b.object("self"));
+    };
+});
+#endif
 
 // The arithmetic of the engine (ue_math.h).
 const pcbench::Register sines("sine_table", [](Bench& b) {

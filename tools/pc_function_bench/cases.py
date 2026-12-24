@@ -563,3 +563,5 @@ case('nearest_anchor', 0x11EAC10, 0x11EACFF, 'src/core/me_navigation.cpp:581', {
      [(f'ret=' + n, 'b') for n in NODES], title='ATdAIController::GetNearestAnchor', ret='i', host='native:GetNearestAnchor', code=[(0xEAEC30, 0xEAEC99), (0x1239F60, 0x1239F6F), (0x11BDB30, 0x11BDB40)], shape=scattered,
      refs={'self.Pawn': 'pawn', 'self.myPawn': 'pawn', 'level.NavigationPointList': 'near', **{f'{a}.nextNavigationPoint': b for a, b in zip(IN_ROW, IN_ROW[1:]) if b}},
      globals={0x1FFBE5C: 1, 0x1FFBCA4: 0}, stubs={0xB822C0: Stub('the level', 0, lambda m, this, args: m.objects['level']), 0x408930: Stub('is a vehicle', 1, zero)})
+
+import guard_moves  # the moves of the policemen
