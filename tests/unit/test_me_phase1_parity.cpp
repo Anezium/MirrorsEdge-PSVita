@@ -2710,6 +2710,7 @@ TEST(me_parkour_phase3a_walk_hitch_ledge_and_slide) {
         CHECK_NEAR(moved.x,c.along,.001f);
         CHECK_NEAR(moved.y,c.second==&far_edge ? 1.f : 0.f,.001f);
     }
+    w.set_byte(p,"MovementState",1);
     w.set_bool(p,"bAvoidLedges",false);
     w.set_vec(p,"Velocity",{100,10,0});
     w.set_vec(p,"Acceleration",{});
