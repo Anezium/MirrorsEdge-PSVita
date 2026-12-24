@@ -690,14 +690,15 @@ void advance_route(World& w, Object* bot, Object* pawn) {
     w.set_object(bot, "MoveTarget", route.num ? static_cast<Object**>(route.data)[0] : nullptr);
 }
 
-float move_timeout(World& w, Object* bot, Object* pawn, Vec3 point) {
+// 00F2EE30 and 01232E50. The time that he gets for a move.
+float move_timeout(World& w, Object* bot, Object* pawn, Vec3 way) {
     float timeout = .5f;
-    const float speed = w.get_float(pawn, "DesiredSpeed") * w.get_float(pawn, "GroundSpeed");
-    if (speed > 0.f) {
-        const float fraction = w.get_bool(pawn, "bIsCrouched") ? w.get_float(pawn, "CrouchedPct") :
-            w.get_bool(pawn, "bIsWalking") ? w.get_float(pawn, "WalkingPct") : 1.f;
-        const float factor = fraction > 0.f ? std::max(2.f, 1.f / fraction) : 2.f;
-        timeout += distance(w.get_vec(pawn, "Location"), point) * factor / (.6f * speed);
+    if (const float wanted = w.get_float(pawn, "DesiredSpeed"); wanted != 0.f) {
+        const char* part = w.get_bool(pawn, "bIsCrouched") ? "CrouchedPct" : w.get_bool(pawn, "bIsWalking") ? "WalkingPct" : nullptr;
+        const float factor = part ? std::max(2.f, 1.f / w.get_float(pawn, part)) : 2.f;
+        const auto physics = w.get_byte(pawn, "Physics");
+        const float speed = w.get_float(pawn, physics == 4 ? "AirSpeed" : physics == 3 ? "WaterSpeed" : "GroundSpeed");
+        timeout = exact_length(way) * factor / (wanted * speed * .6f) + .5f;
     }
     if (w.get_bool(bot, "bPreparingMove") && w.get_object(bot, "PendingMover")) timeout += 2.f;
     return w.get_bool(pawn, "bIsSlowWalking") ? 2.f * timeout : timeout;
@@ -1167,7 +1168,7 @@ void start_move(Vm& vm, Object* bot, Object* pawn, Object* goal, Vec3 target, Ob
         if (!focus && !goal) w.set_vec(bot, "FocalPoint", target);
     }
     if (strafe && w.get_bool(pawn, "bCanStrafe")) w.set_bool(bot, "bAdvancedTactics", true);
-    const float timeout = toward && apt::is_a(goal, "Pawn") ? 1.2f : move_timeout(w, bot, pawn, target);
+    const float timeout = toward && apt::is_a(goal, "Pawn") ? 1.2f : move_timeout(w, bot, pawn, minus(target, w.get_vec(pawn, "Location")));
     w.set_float(bot, "MoveTimer", timeout);
     auto& sf = vm.state_of(bot);
     sf.latent_id = toward ? 503 : 501;
