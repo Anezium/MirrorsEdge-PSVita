@@ -3,7 +3,7 @@ title: Prepare the next levels only in the room that a frame has left
 kind: perf
 scope: engine
 status: proposed
-commits: [2e448f31, 151c413f, 253f06fc, 24c8a0fa, 1ebb7fca, 64b81471, 08420c88, afaf65bf]
+commits: [2e448f31, 151c413f, 253f06fc, 24c8a0fa, 1ebb7fca, 64b81471, 08420c88, afaf65bf, 5d3a86e1]
 files: [src/core/streaming.h, src/core/streaming.cpp, src/vita/present_timing.h, src/vita/scene_app.cpp, src/vita/scene_app.h, src/vita/me_main.cpp, src/vita/level_resident.h, src/vita/level_resident.cpp, tools/me_console_stream.h, tools/me_host_display.h, tools/me_auto_player.cpp, tools/console_stream_model.py, tools/routes/flight.console-stream.txt, tests/unit/test_me_campaign.cpp, tests/unit/test_frame_probe.cpp, tests/tool/test_console_stream_model.py]
 games: [Mirror's Edge]
 ---
