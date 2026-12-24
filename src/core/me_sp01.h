@@ -130,6 +130,7 @@ private:
     std::unique_ptr<LocalPlayer> player_;
     std::unique_ptr<MeMenus> menus_;
     std::string menu_options_;
+    std::string going_to_;  // the checkpoint that the menus asked for, until the story is there
     std::unique_ptr<MeHud> hud_;
     Class* tutorial_messages_ = nullptr;
     CheckpointObserver checkpoint_observer_;

@@ -1660,8 +1660,11 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
                 if (next && next->can_follow(current)) {
                     select_checkpoint(target);
                     // The handler of the action: SetNewCheckpoint writes the furthest checkpoint, with the counts of
-                    // the player, into the profile. Our own menus save by themselves.
-                    if (menus_) scene.world.call_with_object(target, names().make("OnTdCheckpoint"), op, "OnTdCheckpoint");
+                    // the player, into the profile. Our own menus save by themselves. The PC opens the map at the place
+                    // that was asked for: the ones that we pass on the way there are not reached by the player.
+                    if (active_checkpoint() == going_to_) going_to_.clear();
+                    if (menus_ && going_to_.empty())
+                        scene.world.call_with_object(target, names().make("OnTdCheckpoint"), op, "OnTdCheckpoint");
                 }
             }
         }
@@ -1996,6 +1999,10 @@ void Session::enable_menus(MeProfile* profile, const std::string& save_dir, cons
     if (!menus_->start(profile, save_dir, error)) throw std::runtime_error("menus: " + error);
     state_.scene_client = menus_->runtime().client;
     menu_options_ = options;
+    const std::string key = "?LoadCheckpoint=";
+    const auto at = options.find(key);
+    if (at != std::string::npos) going_to_ = options.substr(at + key.size(), options.find('?', at + 1) - at - key.size());
+    if (!chapter_->checkpoint(going_to_)) going_to_.clear();
 }
 
 GameStartup Session::start() {
@@ -2264,6 +2271,7 @@ bool Session::resume_checkpoint(const std::string& name, std::string& error) {
         error = "Unknown story checkpoint";
         return false;
     }
+    going_to_.clear();
     if (cp->name == active_checkpoint() ||
         (!chapter_->intro_event.empty() && cp->name == chapter_->default_checkpoint)) return true;
     auto& w = scene.world;

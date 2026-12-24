@@ -20,6 +20,8 @@ checkpoint go back to `profile.sav`. The furthest one wins, as CheckpointManager
 
 When a checkpoint is reached, its script runs too (`TdCheckpoint.OnTdCheckpoint`): it is the one that writes the
 profile. We only noted the checkpoint, so nothing that was played with the real menus was kept.
+The PC opens the map at the place that was asked for. We play the start of the chapter unseen and go there after it: the
+checkpoints passed on that way are not told to the script (`going_to_`), or Continue then Quit would move the save back.
 A chapter without a checkpoint in `profile.sav` goes on at its first one. New game empties both places.
 
 ## Why it is safe
@@ -27,8 +29,11 @@ A save made before the real menus is read as it is, and its format does not chan
 
 ## Proof
 MEASURED, tests/test_me_menus_play.py: a save at News_Chopper gives the focus to Continue, which starts there.
+MEASURED, the same tests: Continue at Before_Balance_Walk, Quit, Continue again starts at the same place.
 MEASURED, tools/me_save_check.py: six ways between our own menus and the real ones, on saves made by the script: old to
 new, a chapter without a checkpoint, never played, new to old, played on with the old ones, new game.
 
 ## Limits and reuse
 None known beside the names of the maps, which the table of chapters holds.
+The PC saves only the checkpoints that DefaultGame.ini lists. Our own menus save all of them: a save at one that is not
+listed counts for less than any listed one of its chapter, so playing that chapter again from its start moves it back.
