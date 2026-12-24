@@ -41,14 +41,23 @@ Read in the materials of Startup_INT, in the order of the chain. "Scene" is a re
 | `taser` | the picture is torn by noise, a blue tint and a blue border on top | scene twice, 3 small textures | 1 (electric fence, SP01b) |
 | `melee`, `melee_side` | green and blue taken away from a round part on the side of the blow, so it turns red | scene | 0 and 1 |
 | `fall` | green and blue taken away from the bottom upwards, the picture at .3 | scene | 0 and 1 |
-| `flash` | the whole picture brighter | scene | no |
+| `flash` | the whole picture brighter | scene | 1 (two grenades, see below) |
 | `saturation` | a pale blue picture over the scene, only for the background of a menu | scene | menus |
 
 A bullet and an explosion have no colour effect of their own: they show the blur, the health picture and, for a bullet or a
 taser, a cloud of particles before the eye (0x01262550, not written). The scripts give the kind by the class of the
 damage: bullets of any calibre 0, taser 1, electric shock 2, explosion 3, `Engine.DmgType_Fell` 4, melee and barge 5,
 flash grenade 6 and 7. `TdDmgType_Fell`, the class of the volumes that kill, is none of these and starts nothing.
-Which class occurs in which chapter was read from the imports of the cooked packages.
+Which class occurs in which chapter was read from the imports of the cooked packages. That does not show the flash: its
+damage class belongs to the grenade, `TdProj_FlashbangGrenade` in TdGame.u.
+
+The grenades of chapter 1 (read, never played): `SeqAct_AIThrowGrenade` 5278 and 5279 of Escape_Off-R1_Spt, and two in
+Escape_Off-R1_Slc2, throw a `TdProj_FlashbangGrenade`. Its blast asks for damage twice, which adds up: 50 inside 500
+units, whatever the distance, and 10 that falls to 0 at 1500 units. A victim who does not see the blast in her view but has
+it in line of sight gets .3 of both. The sum goes into `StunDamageLevel` (0 to 100, 10 a second go away) and her health
+loses 1 each time. The effect is kind 6 with the strength `StunDamageLevel` / 100: about .6 near and seen, .18 near and
+not seen, .03 at 1000 units. Each grenade starts from a trigger 1400 (5279) and 1160 (5278) units away from its target,
+after a door has opened, so she is inside 1500 units if she goes on, and inside 500 only if she runs to it.
 
 ## Why it is safe
 Nothing new is drawn and the camera does not change. Two things reach the player: the wait between two jerks of the view
