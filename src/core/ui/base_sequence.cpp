@@ -2,6 +2,7 @@
 #include "core/kismet.h"
 #include "core/ui/base.h"
 #include "core/ui/data.h"
+#include "core/ue_math.h"
 
 #include <algorithm>
 #include <climits>
@@ -158,10 +159,9 @@ void spread(Object* variable, const Object* expected) {
         put("BoolValue", on), put("IntValue", whole), put("FloatValue", number);
     } else if (kind == "SeqVar_Float") {
         const float number = apt::property(variable, "FloatValue").as<float>(PropKind::Float);
-        const bool fits = number >= -2147483648.f && number < 2147483648.f;
         char text[64];
         std::snprintf(text, sizeof text, "%f", double(number));
-        put("BoolValue", int32_t(number != 0)), put("IntValue", fits ? int32_t(number) : INT32_MIN), put_text(text);
+        put("BoolValue", int32_t(number != 0)), put("IntValue", ue_trunc(number)), put_text(text);
     } else {
         return;
     }
