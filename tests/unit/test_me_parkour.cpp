@@ -181,7 +181,7 @@ void check_sp00_arc(int hz, int run_ticks, const char* data, const char* alc, in
 }
 }  // namespace
 
-TEST(me_parkour_sp00_component_reactivates_motion_candidate) {
+TEST(me_parkour_sp00_component_switched_off_keeps_its_owner) {
     const char* data = std::getenv("ME_SP00_DATA");
     const char* alc = std::getenv("ME_SP00_ALC");
     if (!data && !alc) return;
@@ -215,12 +215,13 @@ TEST(me_parkour_sp00_component_reactivates_motion_candidate) {
         frame.code = args;
         frame.code_size = sizeof args;
         native(*runtime.vm, frame, cylinder, nullptr);
-        CHECK(w.get_bool(pawn, "bCollideActors") == enabled);
+        CHECK(w.get_bool(cylinder, "CollideActors") == enabled);
+        CHECK(w.get_bool(pawn, "bCollideActors"));  // PC 0x00d32520 writes the component alone
         const auto& candidates = w.motion_candidates();
-        CHECK((std::find(candidates.begin(), candidates.end(), pawn) != candidates.end()) == enabled);
+        CHECK(std::find(candidates.begin(), candidates.end(), pawn) != candidates.end());
     };
-    toggle(false);  // Populate the snapshot while the owner is excluded.
-    toggle(true);   // No tick, spawn or Kismet activation to refresh it.
+    toggle(false);
+    toggle(true);
 }
 
 TEST(me_parkour_sp00_mesh_offset_recovery) {

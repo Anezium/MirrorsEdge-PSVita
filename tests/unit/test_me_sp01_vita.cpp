@@ -6450,8 +6450,24 @@ TEST(me_flight_player_takes_the_weapon_of_a_dead_officer) {
     for (int i = 0; i < 45; ++i) game.tick();
     auto* dead = game.bot();
     if (!dead) { CHECK(false); return; }
-    lethal_damage(w, dead);
+    // A policeman takes no harm from a blow without an author, and the story keeps this one alive.
+    if (auto* mind = w.get_object(dead, "Controller")) w.set_bool(mind, "bGodMode", false);
+    auto* bullet = w.linker().find_class("TdGame.TdDmgType_Bullet");
+    CHECK(bullet != nullptr);
+    CHECK(w.event_parms(dead, "TakeDamage", [&](Function* fn, uint8_t* args) {
+        const int damage = 10000;
+        const Vec3 at = w.get_vec(dead, "Location");
+        auto* by = w.get_object(game.player(), "Controller");
+        for (auto* p : fn->own_props) {
+            const auto key = names().str(p->name);
+            if (key == "Damage" || key == "DamageAmount") std::memcpy(args + p->offset, &damage, sizeof damage);
+            if (key == "HitLocation") std::memcpy(args + p->offset, &at, sizeof at);
+            if (key == "DamageType") std::memcpy(args + p->offset, &bullet, sizeof bullet);
+            if (key == "InstigatedBy") std::memcpy(args + p->offset, &by, sizeof by);
+        }
+    }));
     const auto *pickup = w.linker().find_class("TdGame.TdPickup"), *officer = w.linker().find_class("TdGame.TdBotPawn");
+    CHECK(apt::property(dead, "Health").as<int>(PropKind::Int) <= 0);
     Object* lying = nullptr;
     for (int i = 0; i < 90; ++i) {
         for (auto* o : w.actors()) {

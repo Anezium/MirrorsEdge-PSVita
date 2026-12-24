@@ -3030,7 +3030,8 @@ void touch_pairs(World& w, Object* pawn, const ActorShape& ps, std::set<Object*>
         const ActorShape os = touch_shape(w, other);
         if (!os.valid()) continue;
         seen.push_back(other);
-        const bool overlap = bodies_touch(w, ps, os);
+        // PC 0x00b93a80: an actor and what it stands on, or is carried by, never touch.
+        const bool overlap = bodies_touch(w, ps, os) && !(by_time && (is_based_on(pawn, other) || is_based_on(other, pawn)));
         if (by_time) {
             if (overlap != (touching.count(other) != 0)) {
                 // The sweep that starts a pair asks the flags of the component. The test that ends it does not.
