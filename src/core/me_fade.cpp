@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <string>
 
 #include "linker.h"
@@ -15,6 +16,7 @@
 
 namespace amr {
 bool white_fades_off = std::getenv("ME_WHITE_FADES_OFF") != nullptr;
+bool death_flat = false;
 
 namespace {
 Object* fading_hud(World& w) {
@@ -23,22 +25,22 @@ Object* fading_hud(World& w) {
     return w.get_object(hud, "FadeEffect") ? hud : nullptr;
 }
 
-// A colour that no script has set stays the one of the material, black.
-void read_color(World& w, Object* instance, float out[3]) {
-    auto* list = w.prop_of(instance, "VectorParameterValues");
+// A parameter that no script has set keeps the value of the material, which is zero for both effects.
+void read_parameter(World& w, Object* instance, const char* values_name, const char* parameter, float* out, int count) {
+    auto* list = w.prop_of(instance, values_name);
     auto* inner = list && list->pk == PropKind::Array ? prop_inner(list) : nullptr;
     auto* row = inner && inner->pk == PropKind::Struct ? prop_struct_type(inner) : nullptr;
     auto* name = row ? row->find_prop(names().make("ParameterName")) : nullptr;
     auto* value = row ? row->find_prop(names().make("ParameterValue")) : nullptr;
-    if (!name || !value || name->pk != PropKind::Name || value->elem_size != 4 * int(sizeof(float))) return;
+    if (!name || !value || name->pk != PropKind::Name || value->elem_size < count * int(sizeof *out)) return;
     ScriptArray values{};
     std::memcpy(&values, instance->props + list->offset, sizeof values);
-    const auto key = names().make("FadeColor");
+    const auto key = names().make(parameter);
     for (int i = 0; values.data && i < values.num; ++i) {
         const auto* at = static_cast<const uint8_t*>(values.data) + size_t(i) * prop_element_stride(inner);
         Name current;
         std::memcpy(&current, at + name->offset, sizeof current);
-        if (current == key) std::memcpy(out, at + value->offset, 3 * sizeof *out);
+        if (current == key) std::memcpy(out, at + value->offset, size_t(count) * sizeof *out);
     }
 }
 }  // namespace
@@ -58,7 +60,13 @@ void MeScreenFade::apply(float rgb[3]) const {
     for (int i = 0; i < 3; ++i) rgb[i] += away[i] * step;
 }
 
-void me_give_fade_effect(World& w, Vm& vm, Object* local_player) {
+void MeScreenFade::death_terms(float out[3]) const {
+    out[0] = 1.f - death;
+    out[1] = 1.f - death * death;
+    out[2] = death * (1.f - death);
+}
+
+void me_give_screen_effects(World& w, Vm& vm, Object* local_player) {
     if (white_fades_off) return;
     auto make = [&](const char* type, Object* outer, const char* name) {
         auto* cls = vm.linker().find_class(type);
@@ -67,21 +75,35 @@ void me_give_fade_effect(World& w, Vm& vm, Object* local_player) {
         return object;
     };
     auto* chain = make("Engine.PostProcessChain", local_player, "FX_PostProcess");
-    auto* effect = make("Engine.MaterialEffect", chain, "FadeInEffect");
-    auto* name = w.prop_of(effect, "EffectName");
     auto* list = w.prop_of(chain, "Effects");
     auto* inner = list && list->pk == PropKind::Array ? prop_inner(list) : nullptr;
-    if (!name || name->pk != PropKind::Name || !inner || inner->pk != PropKind::Object)
-        throw VmError{"unexpected post process chain"};
-    const auto key = names().make("FadeInEffect");
-    std::memcpy(effect->props + name->offset, &key, sizeof key);
+    if (!inner || inner->pk != PropKind::Object) throw VmError{"unexpected post process chain"};
+    const char* const drawn[] = {"DeathEffect", "FadeInEffect"};
+    const int count = int(std::size(drawn));
     ScriptArray effects{};
-    array_resize(effects, 1, prop_element_stride(inner));
-    if (effects.num != 1) throw VmError{"post process chain allocation failed"};
-    std::memcpy(effects.data, &effect, sizeof effect);
+    array_resize(effects, count, prop_element_stride(inner));
+    if (effects.num != count) throw VmError{"post process chain allocation failed"};
     std::memcpy(chain->props + list->offset, &effects, sizeof effects);
-    note_reference(chain, effect);
+    for (int i = 0; i < count; ++i) {
+        auto* effect = make("Engine.MaterialEffect", chain, drawn[i]);
+        auto* name = w.prop_of(effect, "EffectName");
+        if (!name || name->pk != PropKind::Name) throw VmError{"unexpected post process effect"};
+        const auto key = names().make(drawn[i]);
+        std::memcpy(effect->props + name->offset, &key, sizeof key);
+        auto* at = static_cast<uint8_t*>(effects.data) + size_t(i) * prop_element_stride(inner);
+        std::memcpy(at, &effect, sizeof effect);
+        note_reference(chain, effect);
+    }
     w.set_object(local_player, "PlayerPostProcess", chain);
+}
+
+float me_death_amount(World& w, Object* hud) {
+    auto* manager = w.get_object(hud, "EffectManager");
+    if (!w.get_bool(w.get_object(manager, "DeathEffect"), "bShowInGame")) return 0.f;
+    float amount = 0.f;
+    read_parameter(w, w.get_object(manager, "DeathEffectMaterialInstance"), "ScalarParameterValues", "DeathAmount",
+                   &amount, 1);
+    return std::clamp(amount, 0.f, 1.f);
 }
 
 MeScreenFade me_screen_fade(World& w) {
@@ -90,11 +112,14 @@ MeScreenFade me_screen_fade(World& w) {
     // 0x011c6040 plays LoadingSimple.bik, white, over the reload of 0x011c6360.
     if (w.get_bool(w.world_info(), "bReloadScriptLevels")) return {1.f, {1.f, 1.f, 1.f}, true};
     auto* hud = fading_hud(w);
+    fade.death = me_death_amount(w, hud);
     if (!hud || !w.get_bool(w.get_object(hud, "FadeEffect"), "bShowInGame")) return fade;
     // The material has the value of the last tick. A respawn sets only this one.
     const float t = std::clamp(w.get_float(hud, "FadeAmount"), 0.f, 1.f);
     fade.amount = 1.f - t * t * (3.f - 2.f * t);
-    if (fade.amount > 0.f) read_color(w, w.get_object(hud, "FadeEffectMaterialInstance"), fade.color);
+    if (fade.amount > 0.f)
+        read_parameter(w, w.get_object(hud, "FadeEffectMaterialInstance"), "VectorParameterValues", "FadeColor",
+                       fade.color, 3);
     return fade;
 }
 

@@ -498,7 +498,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     std::unique_ptr<amr::vita::VitaRoute> driver;
     if (route_boot) {
         driver = std::make_unique<amr::vita::VitaRoute>(
-            path, window.frames ? window.start : path.front().name, window.frames);
+            path, window.frames ? window.start : path.front().name, window.frames, log_inline);
         driver->observe_actions(session, watch);
     } else if (!watch.markers.empty()) {
         session.story().set_action_observer([&](amr::Object* op, int pin) { watch.action(session, op, pin); });
@@ -775,7 +775,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
         exit_log = file;
         exit_start = sceKernelGetProcessTimeWide();
         amr::exit_step = log_exit_step;
-        amr::begin_exit_step("result table, a file write");
+        amr::begin_exit_step("route");
         driver.reset();
         amr::begin_exit_step("zone reads");
         return passed;
@@ -1001,6 +1001,8 @@ int main() {
         std::fprintf(file, "ME beam_backs=%d\n", amr::vita::beam_backs);
         amr::white_fades_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/white_fades_off.flag", &mode_stat) == 0;
         std::fprintf(file, "ME white_fades_off=%d\n", amr::white_fades_off);
+        amr::death_flat = sceIoGetstat(AMR_VITA_DATA_ROOT "/death_flat.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME death_flat=%d\n", amr::death_flat);
         amr::vm_original_code = sceIoGetstat(AMR_VITA_DATA_ROOT "/vm_original.flag", &mode_stat) == 0;
         std::fprintf(file, "ME vm_original=%d\n", amr::vm_original_code);
         amr::calls_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/calls_slow.flag", &mode_stat) == 0;
@@ -1056,12 +1058,16 @@ int main() {
         std::fprintf(file, "ME nodes_slow=%d\n", amr::nodes_slow);
         amr::old_poses = sceIoGetstat(AMR_VITA_DATA_ROOT "/faith_pose_old.flag", &mode_stat) == 0 ? 7 : 0;
         std::fprintf(file, "ME old_poses=%d faith_pose_old=%d\n", amr::old_poses, amr::old_poses != 0);
-        amr::bot_heads = sceIoGetstat(AMR_VITA_DATA_ROOT "/bot_heads.flag", &mode_stat) == 0;
-        std::fprintf(file, "ME bot_heads=%d\n", amr::bot_heads);
+        amr::bot_heads_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/bot_heads_off.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME bot_heads_off=%d\n", amr::bot_heads_off);
         amr::reach_walk_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/reach_walk_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME reach_walk_slow=%d\n", amr::reach_walk_slow);
         amr::ledge_order_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/ledge_order_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME ledge_order_slow=%d\n", amr::ledge_order_slow);
+        amr::natives_reread = sceIoGetstat(AMR_VITA_DATA_ROOT "/natives_reread.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME natives_reread=%d\n", amr::natives_reread);
+        amr::restore_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/restore_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME restore_slow=%d\n", amr::restore_slow);
         experiments.arm_333 = sceIoGetstat(AMR_VITA_DATA_ROOT "/arm_333.flag", &mode_stat) == 0;
         std::fprintf(file, "ME arm_333=%d\n", experiments.arm_333);
         const bool memory = sceIoGetstat(AMR_VITA_DATA_ROOT "/memory_probe.flag", &mode_stat) == 0;

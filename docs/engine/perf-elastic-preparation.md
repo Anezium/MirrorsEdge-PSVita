@@ -3,8 +3,8 @@ title: Prepare the next levels only in the room that a frame has left
 kind: perf
 scope: engine
 status: proposed
-commits: [2e448f31, 151c413f, 253f06fc, 24c8a0fa, 1ebb7fca, 64b81471]
-files: [src/core/streaming.h, src/core/streaming.cpp, src/vita/present_timing.h, src/vita/scene_app.cpp, src/vita/scene_app.h, src/vita/me_main.cpp, tools/me_console_stream.h, tests/unit/test_me_campaign.cpp, tests/unit/test_frame_probe.cpp]
+commits: [2e448f31, 151c413f, 253f06fc, 24c8a0fa, 1ebb7fca, 64b81471, 08420c88, afaf65bf, 5d3a86e1]
+files: [src/core/streaming.h, src/core/streaming.cpp, src/vita/present_timing.h, src/vita/scene_app.cpp, src/vita/scene_app.h, src/vita/me_main.cpp, src/vita/level_resident.h, src/vita/level_resident.cpp, tools/me_console_stream.h, tools/me_host_display.h, tools/me_auto_player.cpp, tools/console_stream_model.py, tools/routes/flight.console-stream.txt, tests/unit/test_me_campaign.cpp, tests/unit/test_frame_probe.cpp, tests/tool/test_console_stream_model.py]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -115,8 +115,82 @@ Every level up to tick 7,209 appears at the same tick, the seven of `Escape_R1` 
 view as soon as it appears, so a player can see it. The rule is not met and the old one stays the default.
 
 Cause: the visit that transfers `Escape_Plaza_LW` uses up its time before the bind has begun, and the bind waits for the
-next visit, 11 ticks later. The old rule begins it in the same visit. To try next: a requested level always begins its bind
-in the visit that transferred it.
+next visit, 11 ticks later. The old rule begins it in the same visit.
+
+### Repaired: the bind begins in the visit of the transfer
+When the transfer ends without time left, the bind now goes on in the next ticks, as it does when it has begun.
+`me_campaign_bind_begins_in_the_visit_of_the_transfer`: transfer at tick 7, bind at 18 before and at 8 now.
+
+The first version of that repair had a fault, found by `me_flight_paths_are_in_before_the_next_level`: the next level came one
+visit sooner, before the paths of this one were in, and entered 7,985 of them in one tick of 85 ms. Its transfer now waits
+for them, and goes in the tick in which they are in. In the case: 0 late, longest tick 5.1 ms, as without the repair.
+
+### Repaired: a requested level stays in the room that nearly holds its time
+That repair alone made 13 more ticks late at speed 1. The cause is not the bind, which is already cut in steps. A requested level
+got the time of the old rule even when the room was only 1.6 ms shorter, and the earlier work met more of such ticks. Now
+nine tenths of that time in the room is enough. `me_campaign_requested_level_stays_in_a_room_that_nearly_holds_its_time` is
+red without it. Seven tenths was tried and left out: up to 75 ticks later on a slower console.
+
+The console model with both repairs, last level shown, before -> after. The old rule is not changed: 27 of 27 levels are ready
+and shown at the same ticks.
+
+| Start | Speed 1 | 1.3 times slower | 1.5 times slower |
+|---|---|---|---|
+| `Office_AfterCS` | 1,951 -> 1,929 | 1,972 -> 1,964 | 2,183 -> 2,163 |
+| `Chase` | 1,913 -> 1,913 | 1,924 -> 1,913 | 1,924 -> 1,913 |
+| `Chase_SolarPanels` | 2,011 -> 1,995 | 2,172 -> 2,172 | 2,384 -> 2,392 |
+| `Avenue` | 2,603 -> 2,581 | 2,636 -> 2,592 | 2,695 -> 2,698 |
+| Ticks made late by the streaming alone, all four | 128 -> 73 | 1,817 -> 1,710 | 2,909 -> 2,845 |
+
+At speed 1 and 1.3 no level is later than before. At 1.5 three are, by 3 to 8 ticks. The rule stays off.
+Three pairs of launches on the Vita decide.
+
+### What the console model misses: the two readers share the card and the cores
+The model gives each level one fixed time on the reader thread. For `Escape_St1` begun with the scene it expected the level
+ready at tick 146; the Vita had it at 326 and 327 (trial 13). The game thread's own part was not slower: 62 ticks. The read was: 264
+ticks against 57 in the model, for the same 47 ticks of processor time. The display was reading its levels during 86 % of it.
+In the logs of trials 12 and 13, reads with more than 0.2 s of processor time:
+
+| Display reader at work during the read | Reads | Elapsed / processor time, median | Range |
+|---|---:|---:|---:|
+| Less than 5 % | 339 | 1.8 | 1.3 to 5.7 |
+| 30 to 60 % | 18 | 2.9 | 2.7 to 4.9 |
+| More than 60 % | 91 | 4.3 | 2.4 to 7.1 |
+
+So the model was good for a read while the display is idle, and two to four times too fast after a checkpoint or a zone change.
+
+### Repaired: a second speed for each level, used while the display reads
+A read now has a time alone and a share: the part of its work that it does in a frame in which the display reads too. The display
+of the host holds each of its reads for the time that the console needed. `tools/console_stream_model.py` finds both. They were
+fitted on five launches of trial 12 and checked on the logs of trial 13, which it had not seen. Reads of more than 10 ticks:
+
+| Trial 13, not used for the fit | Reads | One time: error in ticks, median, p90 | Two: median, p90 | Longest against the model |
+|---|---:|---:|---:|---:|
+| The display reads for 30 % of it or more | 23 | 110, 151 | 2.8, 10 | 1.05 |
+
+The share is 0.06 to 0.33, and 0.15 for a level without a shared read of its own. Played on the host, the second lift of trial 13:
+
+| Tick, `ahead_trial` on | Vita, two launches | One time | Two |
+|---|---|---:|---:|
+| `Escape_St1` ready | 326, 327 | 146 | 333 |
+| The 21 dates of the window after its start: mean error | | 89 | 63 |
+
+The rest of the error is another: in the last third the Vita is 40 to 100 ticks behind the model, asked dates included.
+That is not explained.
+`me_campaign_model_read_waits_for_the_display_reader`: eight shared ticks at a quarter of the speed end the read six ticks later.
+
+### The comparison of this rule, played again on the repaired model
+Four starts, 19 levels at each speed. "Before" is this rule without the two repairs above. A tick is made late when the streaming
+passes its room by more than 0.5 ms.
+
+| Speed | Ticks made late: old rule, before, now | Levels now, against the old rule | Levels before, against the old rule |
+|---|---|---|---|
+| 1 | 569, 39, 46 | 18 earlier by up to 22 ticks, 1 same, 0 later | 19 same |
+| 1.3 times slower | 1,844, 706, 676 | 15 earlier by up to 44, 4 later by 7 to 9 | 15 same, 4 later by 7 |
+| 1.5 times slower | 3,337, 2,337, 2,264 | 12 earlier by up to 44, 7 later by 19 to 60 | 12 same, 7 later by 20 to 70 |
+
+The picture is the same as on the first model: nothing later at the speed of the Vita, and far fewer late ticks. The levels that are
+later on a slower console are later without the repairs too.
 
 ## Gain
 | Part | Host | Vita |
@@ -127,3 +201,6 @@ in the visit that transferred it.
 The binding of
 the stories, the transfer of the names, the startup of the actors and the clear are single steps of up to 91 ms. They
 start when their turn comes, room or not.
+
+A change of the streaming is judged by every case of streaming, level, flight and campaign (407 on 24 December), never by a part
+chosen by hand. The first version of the bind repair passed 96 chosen cases, and the one that shows its fault was not among them.

@@ -13,6 +13,7 @@
 #include "hull_watch.h"
 #include "me_route_heap.h"
 #include "me_route_draws.h"
+#include "me_route_people.h"
 #include "me_route_aircraft.h"
 #include "me_route_limit.h"
 #include "me_route_cost.h"
@@ -398,12 +399,14 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     HostDisplay display;
     display.open(chapter, stage);
     MappedStreams streams(table_path);
-    const bool capture = streams.wanted() || draws.enabled() || limit.enabled() || aircraft.enabled() || cost.enabled();
+    RoutePeople people(std::getenv("ME_ROUTE_PEOPLE"));
+    const bool capture = people.enabled() || streams.wanted() || draws.enabled() || limit.enabled() || aircraft.enabled() || cost.enabled();
     if (std::getenv("ME_SPLIT_SKIN")) game.characters().skin_layout(SkinLayout::Split);
     if (std::getenv("ME_FULL_MESHES")) game.characters().full_meshes(true);
     if (std::getenv("ME_LEVEL_PACK")) game.characters().keep_weapons(true);  // as the console does when it streams
     if (capture && !game.load_characters(why)) throw std::runtime_error(why);
     draws.prepare(game.characters());
+    people.prepare(game.characters());
     cost.prepare(w);
     // The capture as the console does it, with the time of each part replaced by its cost.
     const bool snapshot = cost.enabled() && std::getenv("ME_ROUTE_COST_SNAPSHOT");
@@ -438,6 +441,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     SkipButton skip;
     if (streams.wanted() || limit.enabled()) streams.open(game.characters());
     ConsoleStream console(std::getenv("ME_STREAM_CONSOLE"));
+    display.read_ticks = console.display();
     // The sounds that were not in memory when the game asked, and the bytes held.
     auto* sounds = std::getenv("ME_ROUTE_SOUNDS") || late_sounds ? audio_instance(*game.runtime().vm) : nullptr;
     size_t cold = 0, most = 0;
@@ -446,11 +450,15 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     bool timed = false;
     // ME_CENSUS=file: every actor near the player, for tools/difference_finder/compare.py.
     std::unique_ptr<Census> census;
-    if (const char* path = std::getenv("ME_CENSUS")) census = std::make_unique<Census>(path,5,20000.f);
+    if (const char* path = std::getenv("ME_CENSUS")) census = std::make_unique<Census>(path,
+            std::getenv("ME_CENSUS_EVERY") ? std::max(1,std::atoi(std::getenv("ME_CENSUS_EVERY"))) : 5,20000.f);
+    // ME_KISMET_TRACE=file: the first script ops with their frame.
+    const char* script_trace = std::getenv("ME_KISMET_TRACE");
     RouteEvents events;
     RouteMen men;
     bool skipping = false;
     for (int frame = 0; ; ++frame) {
+        if (script_trace && w.kismet()) w.kismet()->set_trace(true);
         if (census) {
             PlayerCameraPOV view;
             game.player_view(view,why);
@@ -471,9 +479,10 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         if (frame && capture) {
             if (!(snapshot ? capture_snapshot(frame-1) : game.capture_characters(why))) throw std::runtime_error(why);
             draws.sample(game,frame);
+            people.sample(game,frame);
             streams.skin(game.characters(),frame);
         }
-        console.frame(game.story(), frame);
+        console.frame(game.story(), frame, display.reads());
         if (game.story().awaits_levels()) {  // no game time passes, so the route does not move on
             PadSample idle{};
             idle.dt = 1.f / 30;
@@ -551,6 +560,11 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         for (const auto& line : game.story().streaming->activation_report())
             if (!line.compare(0, 7, "stream ") || !line.compare(0, 7, "unload "))
                 std::fprintf(stderr, "%s\n", line.c_str());
+    if (script_trace && w.kismet())
+        if (std::FILE* f = std::fopen(script_trace, "w")) {
+            for (const auto& [at, line] : w.kismet()->trace_lines()) std::fprintf(f, "%d\t%s\n", at, line.c_str());
+            std::fclose(f);
+        }
     if (w.kismet()) for (const auto& cls : w.kismet()->stops())
         for (const auto& reason : cls.second) std::fprintf(stderr,"stop %d %s %s\n",
             reason.second,cls.first.c_str(),reason.first.c_str());

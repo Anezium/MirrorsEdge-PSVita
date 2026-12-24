@@ -463,6 +463,8 @@ private:
         std::map<uint64_t, std::vector<uint8_t>> ranges;
     };
     std::unique_ptr<StagedAssets> staged_assets_;
+    // Of exports that left and will return from the same file (Linker::HoldNatives).
+    std::unordered_map<size_t, RetainedNativeExport> held_natives_;
     Mode mode_ = Mode::kWhole;
     std::string source_path_;
     FileVersion source_version_{};

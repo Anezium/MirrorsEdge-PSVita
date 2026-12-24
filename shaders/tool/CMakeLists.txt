@@ -33,6 +33,8 @@ vita_create_vpk(amr_shadertool.vpk AMRV00002 eboot.bin VERSION 01.00 NAME "AMR s
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_post_lut_f.cg shaders/grade_post_lut_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_w1_lut_f.cg shaders/grade_w1_lut_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_w1_lut_fade_f.cg shaders/grade_w1_lut_fade_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_w1_lut_death_f.cg shaders/grade_w1_lut_death_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_w1_lut_death_flat_f.cg shaders/grade_w1_lut_death_flat_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_w1_f.cg shaders/grade_w1_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_char_f_nograde.cg shaders/tex_char_f_nograde.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_lit_f_nograde.cg shaders/tex_lit_f_nograde.cg

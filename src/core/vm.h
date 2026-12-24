@@ -85,6 +85,13 @@ struct StateFrame {
     bool ending_state = false;    // suppresses reentrant EndState on this object
     bool state_changed = false;   // set by a completed transition to a named state
     uint32_t epoch = 0;           // bumped when the state code position is replaced
+    // Position in the statement that runs now, already past the calls it has
+    // made; null between statements and once the position has been replaced.
+    const int32_t* running_ip = nullptr;
+    void replaced() {
+        ++epoch;
+        running_ip = nullptr;
+    }
     // Latent action (Sleep, FinishAnim, MoveTo...): polled each tick with the
     // frame time, returns true when it has finished.
     // UE3 exposes the poll opcode to Controller.InLatentExecution.

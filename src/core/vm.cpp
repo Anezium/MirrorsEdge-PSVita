@@ -733,7 +733,7 @@ bool Vm::goto_label(Object* self, Name label) {
             if (at >= 0) {
                 sf.node = static_cast<State*>(s);
                 sf.code_offset = at;
-                ++sf.epoch;
+                sf.replaced();
                 return true;
             }
         }
@@ -741,7 +741,7 @@ bool Vm::goto_label(Object* self, Name label) {
     // A missing label stops state code and clears the old latent action.
     if (sf.code_offset >= 0) {
         sf.code_offset = -1;
-        ++sf.epoch;
+        sf.replaced();
     }
     return false;
 }
@@ -781,7 +781,7 @@ Vm::GotoResult Vm::goto_state_core(Object* self, Name new_state, bool force_even
     sf.state = node;
     sf.node = node;
     sf.code_offset = -1;
-    ++sf.epoch;
+    sf.replaced();
     const bool begin_enabled = state_probes(self, sf, kBeginStateProbe);
     if (force_events || (!new_state.none() && new_state != old_name && begin_enabled)) {
         sf.state_changed = false;
@@ -828,13 +828,15 @@ void Vm::push_state(Object* self, Name state_name, Name label) {
         return;
     }
     fire_state_event(*this, self, "PausedState");
-    sf.stack.push_back({sf.state, sf.node, sf.code_offset});
+    // PC 0x0114eb60 keeps the live code pointer: the state goes on after the
+    // call that pushed, it does not make that call again.
+    sf.stack.push_back({sf.state, sf.node, sf.running_ip ? *sf.running_ip : sf.code_offset});
     sf.enabled_lifecycle_probes = sf.disabled_lifecycle_probes = 0;
     sf.state = target;
     sf.node = target;
     sf.code_offset = -1;
     sf.clear_latent();
-    ++sf.epoch;
+    sf.replaced();
     fire_state_event(*this, self, "PushedState");
     static const Name kBegin = names().make("Begin");
     goto_label(self, label.none() ? kBegin : label);
@@ -858,7 +860,7 @@ void Vm::pop_state(Object* self, bool pop_all) {
         sf.node = top.node;
         sf.code_offset = top.code_offset;
         sf.clear_latent();
-        ++sf.epoch;
+        sf.replaced();
         ++popped;
         fire_state_event(*this, self, "ContinuedState");
     }
@@ -899,13 +901,16 @@ void Vm::process_state(Object* self, float dt) {
         const uint32_t e = sf.epoch;
         Frame* saved = state_frame_;
         state_frame_ = &f;
+        sf.running_ip = &f.ip;
         try {
             step(f, self, discard_);
         } catch (...) {
             state_frame_ = saved;
+            sf.running_ip = nullptr;
             throw;
         }
         state_frame_ = saved;
+        sf.running_ip = nullptr;
         if (sf.epoch != e) {
             if (sf.node != f.node && ++resyncs > 4) return;
             continue;

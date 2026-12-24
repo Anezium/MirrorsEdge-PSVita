@@ -66,7 +66,6 @@ public:
     // Continue the presses of another input without sending them again.
     void take_keys(const MeParkourInput& other) { held_ = other.held_; down_ = other.down_; }
     bool tick(MeWorld& session, const PadSample& sample);
-    static void apply_skill_roll(World& w, Object* pawn);
     // The pawn whose checkpoint touches the next tick may still undo.
     Object* checkpoint_pawn() const { return checkpoint_pawn_; }
 

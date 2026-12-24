@@ -6,8 +6,10 @@ class Vm;
 class World;
 struct Object;
 
-// ME_WHITE_FADES_OFF: a respawn from black, a restart from the menu at once and no fade of the game drawn.
+// ME_WHITE_FADES_OFF: a death and a respawn in black, a restart from the menu at once and no fade of the game drawn.
 extern bool white_fades_off;
+// death_flat.flag: the picture of a death without the part that reads the depth of the scene.
+extern bool death_flat;
 
 // The fade of TdHUD as the last step on the picture, under the HUD and the menus.
 struct MeScreenFade {
@@ -15,17 +17,26 @@ struct MeScreenFade {
     float color[3]{};
     // The picture that hides a reload of the level scripts. It covers the HUD too.
     bool movie = false;
+    // DeathAmount of the effect that darkens the scene before the grade and before this fade. 0: no effect.
+    float death = 0.f;
 
     // FadeInEffect, the material of the PC, on a finished display colour.
     float power() const;
     float gain() const { return 2.5f * amount; }
     void apply(float rgb[3]) const;
+
+    // DeathMaterial on the linear colour of the scene, a = death, x and y from the middle of the screen in widths
+    // and heights: min(1, out[0] + a depth / death_reach) (out[1] - out[2] (x^2 + (1.5 y)^2)).
+    static constexpr float death_reach = 16777215.f / 8500.f;
+    void death_terms(float out[3]) const;
 };
 
-// The PC gives its player the chain Startup_INT.FX_PostProcess. TdHUD looks there for the effect
-// it fades with, and fades nothing without it. The other effects of that chain are not drawn here.
-void me_give_fade_effect(World& w, Vm& vm, Object* local_player);
-// ATdHUD::TickSpecial 0x012679d0, the part that moves the fade.
+// The PC gives its player the chain Startup_INT.FX_PostProcess. The scripts of the HUD look there for the effects
+// they show, and show nothing without them. Only the fade and the death of that chain are drawn here.
+void me_give_screen_effects(World& w, Vm& vm, Object* local_player);
+// DeathAmount of TdHudEffectManager, 0 while the effect does not show.
+float me_death_amount(World& w, Object* hud);
+// ATdHUD::TickSpecial 0x012679d0, the parts that move the fade and the death.
 void me_tick_hud(Vm& vm, Object* hud, float dt);
 MeScreenFade me_screen_fade(World& w);
 // True when a SeqAct_TdFadeEffect ends with the fade of the HUD, and not after its own FadeTime.

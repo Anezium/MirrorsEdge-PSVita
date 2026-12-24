@@ -526,6 +526,8 @@ TEST(me_sp01_td_factory_reuses_pawn_controller_and_inventory) {
     CHECK(before && w.get_object(a, "Anchor") == before && w.get_object(before, "AnchoredPawn") == a);
     CHECK_EQ(read_int_prop(w, a, "LastAnchorNetworkId"), 131078);
     CHECK(spawn(8168, 8415) == a);
+    // At once: the scene has no floor there, and a man who falls can trip and leave the place.
+    CHECK(std::fabs(w.get_vec(a, "Location").x + 19568.f) < 1.f);
     for (int i = 0; i < 3; ++i) CHECK(session.tick(pad));
     auto* after = node(7656);
     CHECK(!w.get_object(before, "AnchoredPawn") && w.get_float(before, "LastAnchoredPawnTime") > 0.f);
@@ -553,7 +555,6 @@ TEST(me_sp01_td_factory_reuses_pawn_controller_and_inventory) {
     CHECK(new_team && new_team != team && new_team == w.get_object(node(8168), "Team"));
     CHECK(w.get_object(new_team, "Leader") == ctrl);
     CHECK_EQ(count(new_team, "Members"), 1);
-    CHECK(std::fabs(w.get_vec(a, "Location").x + 19568.f) < 1.f);
 
     // A scripted controller can release its point without losing the
     // last valid anchor. PreSuperTick must leave it alone until release.
@@ -1318,9 +1319,8 @@ TEST(me_sp01_bot_animation_actions_wait_for_the_cast) {
         stream_factory_floor(s);
         // Use the factories and linked variables in Edge_Pt2_Spt. Both outputs
         // feed the patrol switch. Only Finished feeds the roof switch.
-        // Wait hz + 2 ticks so pc3's post-spawn StandTurn45Left (L = 0.5s exact)
-        // settles at 30 Hz under PC strict raw > len (0x00D02FB0: 15*(1/30) == 0.5).
-        for (int id : {8169, 8157, 8172, 8171, 8164}) CHECK(k.activate_input(pt2(w, id), 0));
+        // The four men of the roof first. Their clips are asked by hand below.
+        CHECK(k.activate_input(pt2(w, 8164), 0));
         ticks(hz + 2 + 4 * kSetup);
         auto* stairs = pt2(w, 8145);
         auto* roof = pt2(w, 8132);
@@ -1337,16 +1337,30 @@ TEST(me_sp01_bot_animation_actions_wait_for_the_cast) {
             if (!w.is_live(p)) throw std::runtime_error("missing SP01 animation target " + std::to_string(variable));
             return p;
         };
+        // The script gives each man of the patrol his clip in the tick he appears in. On the PC the checkpoint "Cops" finds
+        // all four at the places of their clips, away from the places they appear at.
+        for (int id : {8169, 8157, 8172, 8171}) CHECK(k.activate_input(pt2(w, id), 0));
+        auto cast_plays = [&] {
+            for (int i = 0; i < 4; ++i) {
+                auto* pawn = w.get_object(pt2(w, takes[i].variable), "ObjValue");
+                if (!w.is_live(pawn) || w.get_byte(pawn, "MovementState") != 74) return false;
+            }
+            return true;
+        };
+        for (int i = 0; i < hz && !cast_plays(); ++i) ticks(1);
+        CHECK(cast_plays());
         for (const auto& take : takes) {
             auto* op = pt2(w, take.action);
             auto* pawn = actor(take.variable);
-            CHECK(k.activate_input(op, 0));
+            const bool patrol = &take < takes + 4;
+            if (!patrol) CHECK(k.activate_input(op, 0));
             const auto start = w.get_vec(op, "PawnLocation");
             const auto pos = w.get_vec(pawn, "Location");
-            CHECK_NEAR(pos.x, start.x, .01f);
-            CHECK_NEAR(pos.y, start.y, .01f);
+            // The clips of the patrol have played for one tick.
+            CHECK_NEAR(pos.x, start.x, patrol ? 1.f : .01f);
+            CHECK_NEAR(pos.y, start.y, patrol ? 1.f : .01f);
             CHECK_NEAR(pos.z, start.z, .01f);
-            CHECK_EQ(w.get_rot(pawn, "Rotation").yaw, w.get_rot(op, "PawnRotation").yaw);
+            if (!patrol) CHECK_EQ(w.get_rot(pawn, "Rotation").yaw, w.get_rot(op, "PawnRotation").yaw);
         }
         ticks(hz);
         for (const auto& take : takes) {
@@ -1526,6 +1540,34 @@ TEST(me_sp01_bot_idle_turn_tracks_pawn_focus) {
     });
 }
 
+// 01236450. A recording of the PC: at 120 units a second a policeman starts to stop, and he stops with the clip of a run.
+TEST(me_sp01_bot_walks_or_runs_by_his_order) {
+    patrol_case([](World& w, sp01::Session& s, Object*) {
+        CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
+        patrol_ticks(s, 7 + kSetup);
+        auto* pawn = w.get_object(pt2(w, 8521), "ObjValue");
+        if (!pawn) throw std::runtime_error("missing SP01 policeman");
+        const auto state = [&](uint8_t order, bool walking, bool accelerating, float speed) {
+            w.set_byte(pawn, "OverrideWalkingState", order);
+            w.set_bool(pawn, "bIsWalking", walking);
+            w.set_bool(pawn, "bIsAccelerating", accelerating);
+            w.set_float(pawn, "VelocityMagnitude", speed);
+            w.set_vec(pawn, "Velocity", {speed, 0.f, 0.f});
+            CHECK(w.event_parms(pawn, "UpdateWalkingState", {}, {}, true));
+            return int(w.get_byte(pawn, "CurrentWalkingState"));
+        };
+        w.set_float(pawn, "AnimationWalkSpeed", 140.f);
+        for (float speed : {1.f, 120.f, 500.f}) {
+            CHECK_EQ(state(6, false, false, speed), 4);
+            CHECK_EQ(state(6, true, false, speed), 2);
+        }
+        CHECK_EQ(state(6, false, false, .1f), 0);
+        CHECK_EQ(state(6, false, true, 240.f), 2);
+        CHECK_EQ(state(6, true, true, 241.f), 4);
+        CHECK_EQ(state(3, true, false, 0.f), 3);
+    });
+}
+
 TEST(me_sp01_bot_stride_uses_controller_tick) {
     patrol_case([](World& w, sp01::Session& s, Object*) {
         CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
@@ -1689,6 +1731,46 @@ TEST(me_sp01_bot_latent_motion) {
         CHECK(w.get_object(bot, "MoveTarget") == second);
         CHECK(cache.element(0).object() == second);
         CHECK(w.event(bot, "UnoccupyPath"));
+    });
+}
+
+// 011E86C0. A noise reaches a policeman only while he has no enemy, and only from as far as his own threshold (5000) times the
+// root of its loudness. The alertness, 100 for every policeman, plays no part.
+TEST(me_a_policeman_with_an_enemy_hears_nothing) {
+    patrol_case([](World& w, sp01::Session& s, Object* player) {
+        CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
+        patrol_ticks(s, 7 + kSetup);
+        auto* pawn = w.get_object(pt2(w, 8521), "ObjValue");
+        auto* bot = w.get_object(pawn, "Controller");
+        auto* team = bot ? w.get_object(bot, "Team") : nullptr;
+        if (!pawn || !bot || !team || !player) throw std::runtime_error("missing patrol bot");
+        CHECK_EQ(w.get_float(pawn, "HearingThreshold"), 5000.f);
+        w.set_bool(bot, "scriptingActivated", false);
+        w.set_bool(bot, "EnemyVisible", false);
+        const auto at = w.get_vec(pawn, "Location");
+        const auto hears = [&](Object* enemy, float away, float loudness) {
+            w.set_vec(player, "Location", {at.x + away, at.y, at.z});
+            w.set_float(player, "noise1time", -1.f);
+            w.set_float(player, "noise2time", -1.f);
+            w.set_object(bot, "Enemy", enemy);
+            w.set_object(team, "Enemy", enemy);
+            w.set_float(team, "EnemyNotSeenTime", 9.f);
+            CHECK(w.event_parms(player, "MakeNoise", [&](Function* fn, uint8_t* args) {
+                std::memcpy(args + fn->find_prop(names().make("Loudness"))->offset, &loudness, sizeof loudness);
+            }, {}, true));
+            const bool heard = w.get_float(team, "EnemyNotSeenTime") != 9.f;
+            std::printf("    enemy %d, %.0f units, loudness %.2f: %s\n", enemy != nullptr, double(away), double(loudness),
+                        heard ? "heard" : "not heard");
+            return heard;
+        };
+        CHECK(hears(nullptr, 1000.f, 1.f));
+        CHECK(!hears(player, 1000.f, 1.f));
+        CHECK(hears(nullptr, 2400.f, .25f));
+        CHECK(!hears(nullptr, 2600.f, .25f));
+        w.set_bool(bot, "bUsePlayerHearing", true);
+        CHECK(!hears(nullptr, 1000.f, 1.f));
+        w.set_bool(bot, "bUsePlayerHearing", false);
+        CHECK(hears(nullptr, 1000.f, 1.f));
     });
 }
 
@@ -2077,6 +2159,25 @@ Object* flight_action(World& w, const char* type, Object* sequence, Object* targ
 bool impulse(Object* op, int pin) {
     return apt::property(op, "OutputLinks").element(pin).field("bHasImpulse").flag();
 }
+
+// The outputs sent since the last look. An output is sent in the tick of its
+// action, so its impulse is gone after that tick.
+struct SentOutputs {
+    explicit SentOutputs(Kismet& kismet) : k(kismet) { k.set_trace(true); next(); }
+    ~SentOutputs() { k.set_trace(false); }
+    void next() { from = k.trace_lines().size(); }
+    bool has(Object* op, int pin) const {
+        const std::string head = " out " + op->cls->path() + (op->name.none() ? "" : " " + names().str(op->name)) + " [";
+        const std::string tail = " [" + std::to_string(pin) + "] ";
+        const auto& lines = k.trace_lines();
+        for (size_t i = from; i < lines.size(); ++i)
+            if (lines[i].second.find(head) != std::string::npos && lines[i].second.find(tail) != std::string::npos)
+                return true;
+        return false;
+    }
+    Kismet& k;
+    size_t from = 0;
+};
 
 void flight_int(Object* obj, const char* field, int32_t value) {
     auto slot = apt::property(obj, field);
@@ -3123,9 +3224,13 @@ TEST(me_sp01_kismet_ai_edge_stationary_touch) {
     k.notify_touch(volume, game.pawn, true);
     CHECK(impulse(touch, 0));
     CHECK(apt::property(touch, "TouchedList").element(0).object() == game.pawn);
+    // The event still waits for its tick, so it keeps this one for the end of that.
     k.notify_touch(volume, game.pawn, false);
-    CHECK(impulse(touch, 1));
+    CHECK(!impulse(touch, 1));
     CHECK_EQ(apt::property(touch, "TouchedList").array().num, 0);
+    SentOutputs sent(k);
+    k.tick(1.f / 30);
+    CHECK(sent.has(touch, 0) && sent.has(touch, 1));
     CHECK(w.event_errors().empty());
     CHECK(rt.vm->missing_natives().empty());
 }
@@ -3241,9 +3346,12 @@ TEST(me_sp01_kismet_ai_flight_intro) {
         // literal "None" request (which would miss state_.find() and bump requests).
         CHECK_EQ(stream.stats().requests, requests);
         CHECK(audio->kismet_load);
-        k.tick(1.f / 30);
-        CHECK(w.get_bool(multi, "bStatusIsOk"));
-        CHECK(impulse(multi, 0));
+        {
+            SentOutputs sent(k);
+            k.tick(1.f / 30);
+            CHECK(w.get_bool(multi, "bStatusIsOk"));
+            CHECK(sent.has(multi, 0));
+        }
 
         // #2027 is a one-shot. Make it repeatable for the enter/leave pair.
         auto* touch = intro(2027);
@@ -3271,6 +3379,7 @@ TEST(me_sp01_kismet_ai_flight_intro) {
         CHECK_EQ(apt::property(touch, "TouchedList").array().num, 0);
         CHECK(k.touch_check(touch, trigger, projectile, true));
         CHECK(impulse(touch, 0));
+        k.tick(1.f / 30);  // an event that still waits keeps the next one for later
         CHECK(w.get_object(touch, "Originator") == trigger && w.get_object(touch, "Instigator") == pawn);
         CHECK(!k.touch_check(touch, trigger, pawn, true));
         const float activation = w.get_float(touch, "ActivationTime");
@@ -4162,11 +4271,12 @@ TEST(me_sp01_kismet_ai_flight_chase) {
         CHECK(w.event(dummy, "WeaponFired"));
         CHECK(impulse(fire, 1));
         CHECK_NEAR(w.get_float(dummy, "LifeSpan"), 1.f, .001f);
+        SentOutputs sent(k);
         k.tick(1.f / 30);
         CHECK(!w.get_bool(fire, "bActive"));
         CHECK_EQ(read_int_prop(w, fire, "ShotsFired"), 3);
         CHECK(!w.get_bool(bridge(5278), "bActive"));
-        CHECK(impulse(bridge(5278), 0));
+        CHECK(sent.has(bridge(5278), 0));
 
         CHECK(k.activate_input(fire, 0));
         CHECK(w.get_bool(fire, "bActive"));
@@ -4182,15 +4292,17 @@ TEST(me_sp01_kismet_ai_flight_chase) {
         CHECK(k.activate_input(grenade, 0));
         CHECK_EQ(apt::property(grenade, "Targets").array().num, 0);
         CHECK(w.get_object(grenade, "GrenadeTargetArea") == bridge(5924));
+        sent.next();
         k.tick(1.f / 30);
         CHECK(!w.get_bool(grenade, "bActive"));
-        CHECK(impulse(grenade, 0) && !impulse(grenade, 1));
+        CHECK(sent.has(grenade, 0) && !sent.has(grenade, 1));
         w.set_object(bridge(5524), "ObjValue", bot);
         CHECK(k.activate_input(grenade, 0));
         flight_int(bot, "Health", 0);
+        sent.next();
         k.tick(1.f / 30);
         CHECK(!w.get_bool(grenade, "bActive"));
-        CHECK(!impulse(grenade, 0) && impulse(grenade, 1));
+        CHECK(!sent.has(grenade, 0) && sent.has(grenade, 1));
 
         const auto saved = k.checkpoint_capture();
         for (bool restore : {true, false}) {

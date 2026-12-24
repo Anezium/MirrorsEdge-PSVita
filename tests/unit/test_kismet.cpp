@@ -994,8 +994,11 @@ TEST(kismet_names_the_slow_ops_of_a_tick) {
         k.slow_op_us = 0;
         k.tick(1.f / 30.f);
         const auto ops = k.take_slow_ops();
-        CHECK_EQ(int(ops.size()), 1);
-        if (ops.size() == 1) CHECK(ops[0].path == delay->path() && ops[0].input == input);
+        // In the order of the PC a delay is also updated in the tick that starts it.
+        const bool both = !input && lk.profile() == GameProfile::MirrorsEdge;
+        CHECK_EQ(int(ops.size()), both ? 2 : 1);
+        if (!ops.empty()) CHECK(ops[0].path == delay->path() && ops[0].input == input);
+        if (both && ops.size() == 2) CHECK(ops[1].path == delay->path() && ops[1].input == -1);
     }
     k.slow_op_us = 1000000;
     k.tick(1.f / 30.f);
@@ -1029,6 +1032,7 @@ TEST(kismet_parked_output_survives_inactive_ticks_and_vm_pin_write) {
     Builder::input(action, 0, "In");
     Builder::output(event, 0, "Out", {{action, 0}});
     Kismet k(lk, vm, world);
+    k.use_scan_order(true);  // only this order leaves an output waiting between two ticks
     k.register_natives();
     CHECK(k.adopt_sequence(root, nullptr));
     auto tick = [&] { k.tick(1.f / 30.f); };
@@ -1136,6 +1140,7 @@ TEST(kismet_checkpoint_restores_pending_pin_after_schedule_went_idle) {
     Builder::input(action, 0, "In");
     Builder::output(source, 0, "Out", {{action, 0}});
     Kismet k(lk, vm, world);
+    k.use_scan_order(true);  // only this order leaves an output waiting between two ticks
     k.register_natives();
     CHECK(k.adopt_sequence(root, nullptr));
     k.tick(1.f / 30.f);
@@ -1148,6 +1153,110 @@ TEST(kismet_checkpoint_restores_pending_pin_after_schedule_went_idle) {
     k.tick(1.f / 30.f);
     k.tick(1.f / 30.f);
     CHECK_EQ(k.activations(), 2);
+}
+
+// Mirror's Edge runs the chain of an action whole, the last queued first
+// (0x00e11ae0). The objects are listed backwards, so a scan in their order
+// would need one tick for each link.
+TEST(kismet_chain_runs_depth_first_in_one_tick) {
+    Linker lk;
+    InstanceStats inst;
+    if (!load_sequence_classes(lk, inst)) return;
+    if (lk.profile() != GameProfile::MirrorsEdge) return amrtest::skip("needs the packages of Mirror's Edge");
+    Vm vm(lk);
+    vm.register_core_natives();
+    World world(lk, vm);
+    world.register_natives();
+    Builder b{lk, vm, world};
+    auto* root = b.make("Engine.Sequence", nullptr, "ChainRoot");
+    auto* event = b.make("Engine.SeqEvent_RemoteEvent", root, "Event");
+    auto* nested = b.make("Engine.Sequence", root, "Inside");
+    auto* entry = b.make("Engine.SeqEvent_SequenceActivated", nested, "Entry");
+    auto* finish = b.make("Engine.SeqAct_FinishSequence", nested, "Finish");
+    auto* wait = b.make("Engine.SeqAct_Delay", root, "Wait");
+    auto* loop = b.make("Engine.SeqAct_SetBool", root, "Loop");
+    std::vector<Object*> set;
+    for (const char* name : {"SetA", "SetB", "SetC", "SetD", "SetE"})
+        set.push_back(b.make("Engine.SeqAct_SetBool", root, name));
+    CHECK(root && event && nested && entry && finish && wait && loop && set[4]);
+    if (!root || !event || !nested || !entry || !finish || !wait || !loop || !set[4]) return;
+    std::vector<Object*> listed{nested, wait, loop, set[4], set[3], set[2], set[1], set[0], event};
+    for (auto* op : listed) {
+        Builder::add_object(root, "SequenceObjects", op);
+        Builder::set_object(op, "ParentSequence", root);
+    }
+    for (auto* op : {finish, entry}) {
+        Builder::add_object(nested, "SequenceObjects", op);
+        Builder::set_object(op, "ParentSequence", nested);
+    }
+    for (auto* op : {set[0], set[1], set[2], set[3], set[4], loop, wait}) Builder::input(op, 0, "In");
+    Builder::input(nested, 0, "In", entry);
+    Builder::output(entry, 0, "Out", {{finish, 0}});
+    Builder::input(finish, 0, "In");
+    // Event -> A -> B -> C, and Event -> D. E stands behind D with a delay,
+    // behind the nested sequence and behind the wait.
+    Builder::output(event, 0, "Out", {{set[0], 0}, {set[3], 0}});
+    Builder::output(set[0], 0, "Out", {{set[1], 0}});
+    Builder::output(set[1], 0, "Out", {{set[2], 0}});
+    Builder::output(set[3], 0, "Out", {{set[4], 0}}, false, 0.05f);
+    Builder::output(loop, 0, "Out", {{loop, 0}});
+    Builder::output(wait, 0, "Finished", {{set[2], 0}});
+    Builder::output(nested, 0, "Finished", {{set[1], 0}}, false, 5.f);
+    Property* links = Builder::prop(nested, "OutputLinks");
+    Property* linked = prop_struct_type(prop_inner(links))->find_prop(names().make("LinkedOp"));
+    CHECK(linked);
+    if (!linked) return;
+    std::memcpy(static_cast<uint8_t*>(Builder::array(nested, "OutputLinks")->data) + linked->offset, &finish,
+                sizeof finish);
+    Builder::set_float(wait, "Duration", 0.f);
+
+    Kismet k(lk, vm, world);
+    k.register_natives();
+    k.set_trace(true);
+    CHECK(k.adopt_sequence(root, nullptr));
+    k.tick(1.f / 30.f);
+    size_t seen = 0;
+    // The actions that started since the last call, by the end of their name.
+    const auto started = [&] {
+        std::string out;
+        const auto& lines = k.trace_lines();
+        for (; seen < lines.size(); ++seen) {
+            const auto& line = lines[seen].second;
+            if (line.find(" activate ") == std::string::npos) continue;
+            for (const char* name : {"SetA", "SetB", "SetC", "SetD", "SetE", "Finish", "Inside", "Wait", "Loop"})
+                // The class of the action has "SetB" in its name too.
+                if (line.find(" " + std::string(name) + " [") != std::string::npos) (out += out.empty() ? "" : " ") += name;
+        }
+        return out;
+    };
+    const auto tick = [&] {
+        k.tick(1.f / 30.f);
+        return started();
+    };
+    started();
+    // One tick for the chain; the first link and all behind it come first.
+    k.activate_output_link(event, 0);
+    CHECK(tick() == "SetA SetB SetC SetD");
+    CHECK(tick() == "");
+    CHECK(tick() == "SetE");  // 0.05 s after D
+    // A wait does not count down in the tick that starts it (0x00e088e5).
+    k.force_input(wait, 0);
+    CHECK(tick() == "Wait");
+    CHECK(tick() == "SetC");
+    // A sequence runs after the actions of its parent, in the same tick. What
+    // it finishes waits for the parent, but not for the delay of the link.
+    k.force_input(nested, 0);
+    CHECK(tick() == "Inside Finish");
+    CHECK(tick() == "SetB SetC");
+    CHECK(tick() == "");
+    // An action that starts itself stops at the 999 steps of one tick, and
+    // goes on in the next one.
+    const int before = k.activations();
+    k.force_input(loop, 0);
+    k.tick(1.f / 30.f);
+    CHECK_EQ(k.activations() - before, 999);
+    k.tick(1.f / 30.f);
+    CHECK_EQ(k.activations() - before, 2 * 999);
 }
 
 TEST(kismet_event_on_inactive_nested_sequence_fires_its_output) {

@@ -290,6 +290,12 @@ void set_default_collector(Collector mode);
 // install writes these files. Off on the host, which always compares.
 void trust_source_dates(bool on);
 bool source_dates_trusted();
+// A respawn reads the native assets of its script levels again, as before
+// HoldNatives. Host: ME_NATIVES_REREAD.
+extern bool natives_reread;
+// A level with classes that returns gives each object the values of its
+// template property by property, as before the plans. Host: ME_RESTORE_SLOW.
+extern bool restore_slow;
 
 class Linker {
 public:
@@ -402,6 +408,23 @@ public:
         ~SharedPreflight() { if (!--lk_.shared_preflights_) lk_.shared_walk_.reset(); }
         SharedPreflight(const SharedPreflight&) = delete;
         SharedPreflight& operator=(const SharedPreflight&) = delete;
+    private:
+        Linker& lk_;
+    };
+
+    // While one lives, a level that is detached keeps the encoded native assets
+    // (animations, skeletal meshes) that it had retained. The same file gives
+    // them back at its return: the level that returns offers them to the
+    // selection like a read made ahead, and what is not selected goes with the
+    // other candidates. Only encoded file bytes are held, no object.
+    class HoldNatives {
+    public:
+        explicit HoldNatives(Linker& lk) : lk_(lk) { lk_.hold_natives_ = !natives_reread; }
+        ~HoldNatives();
+        HoldNatives(const HoldNatives&) = delete;
+        HoldNatives& operator=(const HoldNatives&) = delete;
+        size_t count() const { return lk_.natives_held_; }
+        uint64_t bytes() const { return lk_.native_bytes_held_; }
     private:
         Linker& lk_;
     };
@@ -593,6 +616,9 @@ private:
     LinkStats stats_;
     uint64_t binding_revision_ = 0;
     int shared_preflights_ = 0;
+    bool hold_natives_ = false;
+    size_t natives_held_ = 0;
+    uint64_t native_bytes_held_ = 0;
     mutable std::shared_ptr<const MetadataWalk> shared_walk_;
     mutable size_t shared_index_ = 0;           // the package it is about, SIZE_MAX: all
     mutable ReferenceCleaner code_layouts_;     // of classes that stay

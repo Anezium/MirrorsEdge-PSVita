@@ -517,32 +517,19 @@ TEST(me_controls_30fps_sp00_intro_and_gap) {
     hold(1);
     CHECK_EQ(w.get_float(game.player_input, "aForward"), 0.f);
 
-    // Run off the lip and drop any lower handhold with R.
-    // The log's -3324 is the eye, not the pawn origin. Let ResetPlayer
+    // Run off the lip. The trim of the far wall is out of her reach (me_fall_death_sp00_first_gap has the numbers of the PC),
+    // so nothing stops the fall. The log's -3324 is the eye, not the pawn origin. Let ResetPlayer
     // restore both rotations once, then ensure idle never resets control.
     hold(1, 128, 167);
-    hold(210, 0);
-    CHECK(location().x > -1500);
-    const auto lip = location();
-    hold(30, 128, 188);
-    hold(30, 0);
-    const auto edge = location();
-    std::printf("    SP00 lip %.1f %.1f edge %.1f %.1f yaw %d\n",
-                lip.x, lip.y, edge.x, edge.y, rotation().yaw);
-    bool fell = false, respawned = false;
-    for (int n = 0; n < 300; ++n) {
-        PadSample pad;
-        pad.dt = 1.f / 30;
-        if (n < 30) pad.lx = 255;
-        if (w.get_byte(game.pawn, "MovementState") == 3) pad.buttons = MeL2;
-        tick(pad);
+    bool fell = false, respawned = false, hung = false;
+    for (int n = 0; n < 500 && !respawned; ++n) {
+        hold(1, fell ? 128 : 0);
         const auto pos = location();
-        if (pos.z < 5600) fell = true;
-        if (fell && std::fabs(pos.x + 3332.3f) < 2 && pos.z > 5840) {
-            respawned = true;
-            break;
-        }
+        hung = hung || w.get_byte(game.pawn, "MovementState") == 3;
+        if (pos.z < 5300) fell = true;
+        respawned = fell && std::fabs(pos.x + 3332.3f) < 2 && pos.z > 5840;
     }
+    CHECK(!hung);
     CHECK(fell && respawned);
     if (!respawned) return;
     // Allow the 0.2 s fallinguncontrolled blend-out to settle after respawn.

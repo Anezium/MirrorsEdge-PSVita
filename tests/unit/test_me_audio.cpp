@@ -523,7 +523,7 @@ TEST(me_audio_sp01_edge_start_stereo_score_and_radio) {
                 }
                 if (line.find("level cue name=") == 0 && line.find("_Merc_Cue ") != line.npos) {
                     CHECK(line.find("_1_1_1_Merc_Cue ") != line.npos);
-                    CHECK_EQ(frame, 1880);
+                    CHECK_EQ(frame, 1878);
                     ++radio;
                 }
                 if (line.find("level voice ") != 0 ||
@@ -551,10 +551,11 @@ TEST(me_audio_sp01_edge_start_stereo_score_and_radio) {
         audio->flush_output();
         audio->set_output_sink({});
         // SeqAct_Interp_8 go, Aud_part2 and Completed (Stop on both actions).
-        CHECK_EQ(first, 2);
-        CHECK_EQ(second, 1397);
-        CHECK_EQ(last, 1895);
-        CHECK_EQ(audible, 1894);
+        // The film starts in the first tick, and gives its end one tick after it stops.
+        CHECK_EQ(first, 0);
+        CHECK_EQ(second, 1395);
+        CHECK_EQ(last, 1894);
+        CHECK_EQ(audible, 1895);
         CHECK_EQ(radio, 1);
         CHECK(story.active_checkpoint() == "After_Intro");
         CHECK_EQ(ring.stats().underrun_grains, 0u);
@@ -725,7 +726,18 @@ TEST(me_audio_sp01_sound_interrupts_and_moving_sources) {
     const float full = (duration + .5f) * .5f;
     auto remaining = [&] { return w.get_float(op, "SoundDuration"); };
     auto count = [&] { return apt::property(op, "ActivateCount").as<int>(PropKind::Int); };
-    auto stopped = [&] { return apt::property(op, "OutputLinks").element(2).field("bHasImpulse").flag(); };
+    // An output is sent in the tick of its action, so the impulse is gone after it.
+    k->set_trace(true);
+    size_t read = k->trace_lines().size();
+    auto stopped = [&] {
+        bool sent = false;
+        for (const auto& lines = k->trace_lines(); read < lines.size(); ++read)
+            sent |= lines[read].second.find(" out ") != std::string::npos &&
+                    lines[read].second.find("SPT_OnewayDoor_Seq") != std::string::npos &&
+                    lines[read].second.find("SeqAct_PlaySound_0 ") != std::string::npos &&
+                    lines[read].second.find("] [2] ") != std::string::npos;
+        return sent;
+    };
     CHECK(k->activate_input(op, 0));
     CHECK_NEAR(remaining(), full, 1.e-4);
     k->tick(.25f);

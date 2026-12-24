@@ -2746,12 +2746,6 @@ MeParkourInput::MeParkourInput(Linker& linker) {
     animtree_retain_native_assets(linker, weapon_clips, "TdMove_Disarm", true);
 }
 
-void MeParkourInput::apply_skill_roll(World& w, Object* pawn) {
-    const auto* tick = ParkourTick::current;
-    if (tick && tick->pawn == pawn && &tick->session.world == &w)
-        tick->input.apply_root_motion(w, pawn);
-}
-
 void MeParkourInput::apply_root_motion(World& w, Object* pawn) {
     const auto state = w.get_byte(pawn, "MovementState");
     const bool turning = (state == 24 || state == 25 || state == 50 || state == 60) &&
@@ -2760,7 +2754,7 @@ void MeParkourInput::apply_root_motion(World& w, Object* pawn) {
     const bool ladder = state == 21 || state == 22;
     const bool balance_fall = state == 29 && w.get_bool(active_move(w, pawn), "bHasFallen");
     const bool corner = state == 3 && w.get_byte(active_move(w, pawn), "CurrentShimmyMove") == 2;
-    if (!turning && !((state == 10 || state == 91 || ladder || corner || balance_fall) &&
+    if (!turning && !((state == 10 || ladder || corner || balance_fall) &&
                       mesh && w.get_byte(mesh, "RootMotionMode") == 3)) {
         last_clip_ = nullptr;
         return;
@@ -2795,7 +2789,7 @@ void MeParkourInput::apply_root_motion(World& w, Object* pawn) {
         const auto v = w.get_vec(mesh, "RootMotionVelocity");
         if (balance_fall && !w.get_bool(node, "bPlaying") && w.get_bool(node, "bCauseActorCeaseRelevant"))
             w.event(node, "OnCeaseRelevant");  // TdMove_Balance schedules GoIntoFalling.
-        if ((state == 91 || balance_fall) && (v.x || v.y || v.z)) return;
+        if (balance_fall && (v.x || v.y || v.z)) return;
         // LadderEnterTop's translation stays in its starting frame as the
         // root turns the pawn through 180 degrees to face the ladder.
         auto yaw = state == 22 ? w.get_rot(w.get_object(move, "Ladder"), "Rotation").yaw + 32768
@@ -2806,7 +2800,7 @@ void MeParkourInput::apply_root_motion(World& w, Object* pawn) {
         const float x = UeMath::get().cos_u(yaw), y = UeMath::get().sin_u(yaw);
         // The fall clips use Faith's mesh RotOrigin (0,-16384,16384): +X is left.
         const float forward = to.z - from.z, right = (corner || balance_fall) ? from.x - to.x : to.x - from.x;
-        const Vec3 delta{x*forward - y*right, y*forward + x*right, state == 91 ? 0.f : from.y - to.y};
+        const Vec3 delta{x*forward - y*right, y*forward + x*right, from.y - to.y};
         const auto pos = w.get_vec(pawn, "Location");
         Vec3 end{pos.x + delta.x, pos.y + delta.y, pos.z + delta.z};
         if (w.get_bool(pawn, "bCollideWorld")) {
@@ -3273,7 +3267,7 @@ bool MeParkourInput::tick(MeWorld& session, const PadSample& sample) {
         return true;
     });
     if (gameplay && pawn && w.is_live(pawn)) {
-        if (w.get_byte(pawn, "MovementState") != 91) apply_root_motion(w, pawn);
+        apply_root_motion(w, pawn);
         // Flying is driven by the traversal move.
         const auto mode = w.get_byte(pawn, "Physics");
         if (mode == PHYS_Flying)

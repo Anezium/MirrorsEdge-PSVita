@@ -2,6 +2,7 @@
 #include "core/particle_source.h"
 #include "automation/report.h"
 #include "automation/stream_watch.h"
+#include "core/engine_clock.h"
 #include "core/kismet.h"
 #include <algorithm>
 #include <cmath>
@@ -181,9 +182,15 @@ inline void census(route::Report& r, Sp01VitaSession& game) {
 inline void record(MeReport& r, Sp01VitaSession& game, const route::View& v, const route::Player& p,
                    bool timed = false) {
     const bool emit = r.begin_frame(v,game.active_zone_index(),p.done() || timed);
+#ifdef ME_VITA
+    const auto start = engine_clock_us();
+#endif
     r.movers(game.story().scene.world,emit);
     if (emit) {
         census(r,game);
+#ifdef ME_VITA
+        r.count_ms = float(engine_clock_us() - start) / 1000;
+#endif
         r.row(v,p,p.done() || timed,timed);
     }
     ++r.frame;

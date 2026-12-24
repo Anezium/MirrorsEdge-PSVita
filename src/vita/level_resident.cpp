@@ -539,9 +539,9 @@ bool Resident::update(const Names& visible, const Names& ahead, const Retire& re
     if (job_) {
         const unsigned level = job_->level;
         const auto need = wanted[level];
-        const bool cancel = stale(level) || !need || (need == Guess && (demand || arrival) && !done_.load());
+        const bool cancel = stale(level) || !need || (need == Guess && (demand || arrival) && !done());
         const bool required = job_->game_owned;
-        if ((cancel || need == Show || demand || done_.load()) && !join(cancel, why)) {
+        if ((cancel || need == Show || demand || done()) && !join(cancel, why)) {
             if (required) return false;
             // A promoted guess gets one fresh required read.
             failed_[level] = need == Guess;

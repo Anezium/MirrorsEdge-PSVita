@@ -291,7 +291,7 @@ void exit_to_roof(LadderRun& t) {
     t.play(80, {}, 1);
     // The following tutorial instruction can acquire its own input lock
     // half a second after landing. Check the climb release before it starts.
-    t.play(12);
+    t.play(10);
     t.released();
     t.play(3);
     t.check_contact("TdTutorialCheckpoint_17");
@@ -772,6 +772,18 @@ void check_groups(MeRuntime& runtime) {
     groups.update(device, 4., gains);
     CHECK_NEAR(gains[index("DialogueRadio")], .45f, .00001);
     CHECK_NEAR(gains[index("DialogueAI")], .7f, .00001);
+    // A checkpoint that is resumed starts the clock at zero. A fade that runs goes on, for the time it had left.
+    CHECK(groups.set_volume(names().make("VO"), 1.f));
+    set("CurrentMode", uint8_t(2));
+    set("SoundModeStartTime", 10.);
+    set("SoundModeEndTime", 12.);
+    groups.update(device, 10., gains);
+    CHECK_NEAR(gains[index("InGameSFX")], 1.f, .00001);
+    groups.update(device, 0., gains);
+    groups.update(device, 1., gains);
+    CHECK_NEAR(gains[index("InGameSFX")], .85f, .00001);
+    groups.update(device, 2., gains);
+    CHECK_NEAR(gains[index("InGameSFX")], .7f, .00001);
 }
 } // namespace
 
@@ -923,10 +935,14 @@ TEST(me_ladder_flight_12037_contact_mix) {
         // -28.280/-28.245 for VO and -29.789/-28.997 for the cistern.
         // Authored VOMain (.9) and OutdoorAmbientProps (1.3) move in
         // opposite directions. A global contact boost would fail here.
-        CHECK_NEAR(db(ladder_power), hz == 30 ? -44.595 : -44.496, .08);
-        CHECK_NEAR(db(dialogue), hz == 30 ? -29.195 : -29.160, .08);
-        CHECK_NEAR(db(cistern), hz == 30 ? -27.948 : -27.442, .08);
-        CHECK_NEAR(db(ladder_power) - db(other), hz == 30 ? -20.808 : -20.806, .10);
+        // The voices and the cistern start one to three ticks earlier since a
+        // chain of script actions runs in one tick (docs/engine/rule-script-chains.md),
+        // so another part of them falls in the window. ME_OLD_KISMET=1 gives the
+        // older -44.551/-44.451, -29.195/-29.160 and -27.948/-27.442.
+        CHECK_NEAR(db(ladder_power), hz == 30 ? -44.455 : -44.846, .08);
+        CHECK_NEAR(db(dialogue), hz == 30 ? -29.017 : -29.036, .08);
+        CHECK_NEAR(db(cistern), hz == 30 ? -27.543 : -26.869, .08);
+        CHECK_NEAR(db(ladder_power) - db(other), hz == 30 ? -21.377 : -21.066, .10);
         check_notify_transform(*runtime.vm, world, game.pawn, *audio, contacts);
         check_groups(runtime);
     }

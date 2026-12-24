@@ -2256,12 +2256,16 @@ bool record_pawn_noise(World& world, Object* pawn, Vec3 location, float loudness
     return true;
 }
 
-bool hears_noise(World& world, Object* listener, Vec3 noise, float loudness) {
+// AController::CanHear (00fa67e0) and the one of the policemen (011e86c0): theirs hears nothing while he has an enemy, and
+// leaves his alertness out.
+bool hears_noise(World& world, Object* controller, Object* listener, Vec3 noise, float loudness) {
+    const bool policeman = controller->is_a(world.linker().find_class("TdGame.TdAIController"));
+    if ((policeman && world.get_object(controller, "Enemy")) || world.get_bool(controller, "bUsePlayerHearing")) return false;
     const Vec3 location = world.get_vec(listener, "Location");
     const float distance = distance_squared(location, noise);
     const float threshold = world.get_float(listener, "HearingThreshold");
-    const float perceived = loudness * threshold * threshold *
-                            std::max(0.f, 1.f + world.get_float(listener, "Alertness"));
+    float perceived = loudness * threshold * threshold;
+    if (!policeman) perceived *= std::max(0.f, 1.f + world.get_float(listener, "Alertness"));
     if (perceived < distance) return false;
     if (!world.get_bool(listener, "bLOSHearing")) return true;
     if (world.get_bool(listener, "bMuffledHearing") && perceived > 4.f * distance) return true;
@@ -2311,7 +2315,7 @@ void n_MakeNoise(Vm& vm, Frame& f, Object* self, uint8_t*) {
     for (auto* controller : listeners) {
         if (!world.is_live(controller) || !vm.is_event_probed(controller, event)) continue;
         auto* listener = world.get_object(controller, "Pawn");
-        if (!listener || listener == instigator || !hears_noise(world, listener, location, loudness)) continue;
+        if (!listener || listener == instigator || !hears_noise(world, controller, listener, location, loudness)) continue;
         world.event_parms(controller, "HearNoise", [&](Function* fn, uint8_t* parms) {
             if (const auto* p = fn->find_prop(names().make("Loudness"))) put_float(parms + p->offset, loudness);
             if (const auto* p = fn->find_prop(names().make("NoiseMaker"))) put_object(parms + p->offset, self);
@@ -6157,12 +6161,14 @@ void me_tick_local_pawn(Vm& vm, Object* pawn, Object* pc) {
     if (!dying) me_check_fall(vm, pawn);
     auto* hud = vm.me_state->hud;
     if (!hud) return;
-    const bool tutorial_fall = w.get_byte(pawn, "MovementState") == me_uncontrolled_fall &&
-        pawn->is_a(vm.linker().find_class("TdGame.TdTutorialPawn"));
-    auto* effects = w.get_object(w.get_object(pc, "myHUD"), "EffectManager");
-    const float speed = w.get_float(effects, "DeathEffectSpeed");
-    hud->update_death(dying || tutorial_fall, w.get_float(w.world_info(), "DeltaSeconds"),
-                      tutorial_fall ? .4f : std::max(1.f, speed));
+    if (white_fades_off) {
+        const bool tutorial_fall = w.get_byte(pawn, "MovementState") == me_uncontrolled_fall &&
+            pawn->is_a(vm.linker().find_class("TdGame.TdTutorialPawn"));
+        hud->update_death(dying || tutorial_fall, w.get_float(w.world_info(), "DeltaSeconds"),
+                          tutorial_fall ? .4f : 1.f);
+    } else {
+        hud->set_dying(dying);
+    }
     hud->set_disarm_window(!hud->state().dying && hud->state().enemy_targeted &&
                            me_disarm_window(w, pc, pawn));
 }

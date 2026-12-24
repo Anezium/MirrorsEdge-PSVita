@@ -149,6 +149,15 @@ struct Sp01LiveNpc {
     Mat4 carry;
 };
 
+// Who gets one of `rows` rows of the renderer, as indices in ascending order. First those who reach
+// the picture, the nearest before the others, then those who have a row already. A row changes hands
+// only for somebody in the picture, and between two of them only when he is a fifth nearer.
+struct RowClaim {
+    bool in_picture = false, holds = false, shown = false;
+    float distance_sq = 0;
+};
+std::vector<size_t> choose_rows(const std::vector<RowClaim>& claims, size_t rows);
+
 // The motion of a rigid body from one place and rotation to another, for points in world space.
 Mat4 rigid_carry(Vec3 from, const Rot3& from_rot, Vec3 to, const Rot3& to_rot);
 
@@ -228,6 +237,14 @@ public:
     int base_mesh(int mesh) const;
     // Owner of a prop row. Its light must be sampled again when this changes.
     const Object* prop_component(size_t slot) const;
+    // What the renderer last took from a row. The light of a row is sampled once, for the man, the
+    // weapon or the prop in it: take_row says when there is another one, and keeps the light when only
+    // the level of detail changes.
+    struct TakenRow {
+        int mesh = -1;
+        const Object* component = nullptr;
+    };
+    bool take_row(size_t slot, TakenRow& taken, bool* keep_light) const;
     // Null when the vertices of this row are already in their place.
     const Mat4* draw_carry(size_t slot) const;
     // Bots and cinematic actors with a mesh that this pack cannot draw, one line each.
@@ -424,6 +441,21 @@ private:
     std::unique_ptr<SkinWorkers> workers_;
     uint64_t revision_ = ~uint64_t(0);
     NpcScan scan_;
+    // Every guard that this pack can draw, when they are more than their rows. The rows of the guards
+    // stand together in live_npcs_.
+    std::vector<Sp01LiveNpc> guards_;
+    size_t first_guard_ = 0, guard_rows_ = 0;
+    struct PictureView {
+        bool camera = false;
+        Frustum frustum{};
+        Vec3 anchor{};
+    } picture_;
+    bool in_frustum(World& w, const Sp01LiveNpc& row, Vec3 at, float distance_sq, const Mat4* frame) const;
+    std::vector<size_t> choose_guards(World& w, std::vector<Sp01LiveNpc>& guards, const std::vector<Sp01LiveNpc>& holders,
+                                      size_t rows) const;
+    RowClaim claim_row(World& w, Sp01LiveNpc& guard, bool holds) const;
+    void share_guard_rows(World& w);
+    const Object* draw_component(size_t slot) const;
     int npc_rescan_frames_ = 0;
     void bind_npcs(World& world, bool force = false);
 };

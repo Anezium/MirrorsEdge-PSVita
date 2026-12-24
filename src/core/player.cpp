@@ -381,7 +381,7 @@ bool LocalPlayer::create(Object* controller, std::string* why) {
         int32_t zero = 0;
         std::memcpy(object_->props + cid->offset, &zero, 4);
     }
-    if (vm_.me_state) me_give_fade_effect(world_, vm_, object_);
+    if (vm_.me_state) me_give_screen_effects(world_, vm_, object_);
     set_object_on(controller, "Player", object_);
     controller_ = controller;
 

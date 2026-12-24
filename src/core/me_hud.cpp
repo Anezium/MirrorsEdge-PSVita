@@ -168,6 +168,11 @@ void MeHud::clear_death() {
     state_.death_fade = blackout_hold_ = 0.f;
 }
 
+void MeHud::set_dying(bool dying) {
+    state_.dying = dying;
+    if (dying) state_.disarm_window = false;
+}
+
 void MeHud::update_death(bool dying, float seconds, float speed) {
     // DisplayDeath initializes DeathAmount to 0.25. Keep the last value
     // across the unpossessed interval and reveal the new pawn gradually.
@@ -175,11 +180,8 @@ void MeHud::update_death(bool dying, float seconds, float speed) {
         blackout_hold_ = std::max(0.f, blackout_hold_ - seconds);
         return;
     }
-    if (dying && !state_.dying) {
-        state_.death_fade = 0.25f;
-        state_.disarm_window = false;
-    }
-    state_.dying = dying;
+    if (dying && !state_.dying) state_.death_fade = 0.25f;
+    set_dying(dying);
     const float step = std::max(0.f, seconds) * (dying ? speed : 3.f);
     state_.death_fade = std::clamp(state_.death_fade + (dying ? step : -step), 0.f, 1.f);
 }

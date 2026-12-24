@@ -72,7 +72,7 @@ console.
 - Not seen on the console yet: the pictures of the fade are computed on the host.
 - The PC sleeps 1.0 s in each respawn. The port does not: its reload is longer than that (6.1 s in the Office on
   23 December 2026), and it stays white for as long as the reload takes.
-- While the player dies, the picture still goes to black before the white. The death effect of the PC is another effect of
-  the same chain. It and the other effects of the chain are still missing (`TdHUD.TickSpecial` in `me_native_gaps.cpp`).
+- The death effect came later, see [its entry](rule-death-goes-dark-in-three-seconds.md). The other effects of the chain are
+  still missing (`TdHUD.TickSpecial` in `me_native_gaps.cpp`).
 - `bUseRealTimeFade` gets game time. Only the blinks use it.
 - To reuse for another UE3 game: give the player the post-process chain first. Scripts that find no effect fail in silence.

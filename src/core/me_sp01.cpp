@@ -94,10 +94,8 @@ void empty_no_parm_native(Vm& vm, Frame& f, Object*, uint8_t*) {
     vm.finish(f);
 }
 
-// TdBotPawn's PC wrappers are byte-identical virtual forwarders to the same
-// implementation pointers used by TdPawn. Reuse the already ported TdPawn
-// bodies through their registered native, rather than duplicating movement
-// object construction or walking-state selection here.
+// The PC wrapper of TdBotPawn.InitMoveObjects is a virtual forwarder to the
+// implementation of TdPawn. Reuse the ported body through its registered native.
 void forward_td_pawn_native(Vm& vm, Frame& f, Object* self, uint8_t* result,
                             const char* base_path) {
     Object* obj = vm.linker().find(base_path, "Function");
@@ -113,8 +111,19 @@ void td_bot_init_move_objects(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     forward_td_pawn_native(vm, f, self, result, "TdGame.TdPawn.InitMoveObjects");
 }
 
-void td_bot_update_walking_state(Vm& vm, Frame& f, Object* self, uint8_t* result) {
-    forward_td_pawn_native(vm, f, self, result, "TdGame.TdPawn.UpdateWalkingState");
+// ATdBotPawn::UpdateWalkingState, 01236450. A policeman walks (2) or runs (4): the speeds of the player do not count, so
+// he runs from his first step and stops with the clip of a run.
+void td_bot_update_walking_state(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    auto state = w.get_byte(self, "OverrideWalkingState");
+    if (state == 6) {  // WAS_None
+        const float speed = w.get_float(self, "VelocityMagnitude");
+        const bool walks = w.get_bool(self, "bIsAccelerating") ? speed <= w.get_float(self, "AnimationWalkSpeed") + 100.f
+                                                               : w.get_bool(self, "bIsWalking");
+        state = !(speed > .1f) ? 0 : walks ? 2 : 4;
+    }
+    w.set_byte(self, "CurrentWalkingState", state);
 }
 
 int32_t read_int(World& w, Object* object, const char* name) {
@@ -246,7 +255,7 @@ void td_bot_update_leaning(Vm& vm, Frame& f, Object* self, uint8_t*) {
         return;
     }
     const float yaw_rate = float(signed_yaw(old_yaw - yaw)) / dt;
-    const float sign = !(0.f > yaw_rate) ? -1.f : 1.f;
+    const float sign = 0.f > yaw_rate ? -1.f : 1.f;
     float magnitude = average_speed(w, self, 0.15f);
     magnitude /= run_speed;
     magnitude /= max_rot;
@@ -1542,6 +1551,7 @@ void Session::stream_changed(const StreamingEvent& change) {
     const auto& name = *disk;
     if (!change.loaded) {
         left_.insert(change.package);
+        ArrivalZone collision(ArrivalPhase::Collision);
         scene.collision.drop(name);
         scene.volumes.drop(name);
         matinee_cast_->drop(name);
@@ -1554,6 +1564,7 @@ void Session::stream_changed(const StreamingEvent& change) {
 
 // The game already stands still for the collection of the levels that left.
 void Session::levels_left() {
+    ArrivalZone zone(ArrivalPhase::Dead);
     auto& w = scene.world;
     const auto start = activation_clock();
     std::vector<Object*> used{input_.checkpoint_pawn()};
@@ -1957,6 +1968,7 @@ bool Session::reload_script_levels(std::string& error) {
     ArrivalTick unload;
     Levels levels;
     std::string kept;
+    std::optional<ArrivalZone> select(std::in_place, ArrivalPhase::Select);
     // level_can_unload has the answers of the preflight in drop_levels.
     std::optional<Linker::SharedPreflight> once(std::in_place, scene.world.linker());
     for (const auto& level : chapter_->sublevels) {
@@ -1971,10 +1983,12 @@ bool Session::reload_script_levels(std::string& error) {
         else kept += " " + level;
     }
     once.reset();
+    select.reset();
     if (!kept.empty()) boot_log(runtime_.data_root, "script levels kept:" + kept);
     if (levels.empty()) return true;
     // An exchange of zones can be under way. It goes on in slices.
     const Streaming::Only only(*streaming, levels);
+    const Linker::HoldNatives natives(scene.world.linker());
     reloading_scripts_ = true;
     const bool dropped = drop_levels(levels, error, true);
     reloading_scripts_ = false;
@@ -1985,8 +1999,14 @@ bool Session::reload_script_levels(std::string& error) {
     if (!load_levels(levels, error)) return false;
     const auto loaded = load.finish();
     const auto line = "script levels reloaded count=" + std::to_string(levels.size());
-    boot_log(runtime_.data_root, line + " drop " + describe(unloaded));
-    boot_log(runtime_.data_root, line + " load " + describe(loaded));
+    const auto part = [&](const char* name, ArrivalPhase phase) {
+        return std::string(" ") + name + "=" + std::to_string(unloaded[phase]);
+    };
+    boot_log(runtime_.data_root, line + " drop " + describe(unloaded) + part("select_us", ArrivalPhase::Select) +
+             part("discard_us", ArrivalPhase::Discard) + part("dead_us", ArrivalPhase::Dead));
+    boot_log(runtime_.data_root, line + " load " + describe(loaded) + " reads=" + std::to_string(loaded.card_reads) +
+             " bytes=" + std::to_string(loaded.card_bytes) + " natives_held=" + std::to_string(natives.count()) +
+             " natives_held_bytes=" + std::to_string(natives.bytes()));
     return true;
 }
 
@@ -2093,6 +2113,8 @@ bool Session::resume_checkpoint(const std::string& name, std::string& error) {
         error = "Unsupported story checkpoint levels";
         return false;
     }
+    // The PC opens the map again here. A reload after a death stays in its world and keeps the time.
+    w.restart_clock();
     streaming->settle_for_restore();
     Levels outgoing;
     for (const auto& level : chapter_->sublevels)
@@ -2140,6 +2162,7 @@ bool Session::advance_to_playable_start(std::string& error) {
     for (int i = 0; i < 120; ++i) {
         if (!tick(pad) || streaming->stats().failed || streaming->stats().tags_failed) break;
         if (active_checkpoint() != chapter_->playable_checkpoint || scene.collision.level(chapter_->intro_level)) continue;
+        w.restart_clock();
         script_levels_fresh_ = true;
         const bool reset = reload_last_checkpoint();
         script_levels_fresh_ = false;

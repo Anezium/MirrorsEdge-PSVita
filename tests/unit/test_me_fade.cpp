@@ -144,7 +144,8 @@ TEST(me_fade_is_under_the_hud_and_over_the_effects_of_the_player) {
     CHECK_EQ(covered.size(), plain.size());
 }
 
-// The dying pose has no fade. Then 0.1 s of PlayerRespawnTime, white for the reload, 1.0 s from white.
+// DeathAmount: 0.25, then 0.25 more per second (0x01262080). Then 0.1 s of PlayerRespawnTime, white for the
+// reload, 1.0 s from white.
 TEST(me_fade_death_opens_from_white) {
     const char *data = story_data(), *stage = flight_stage();
     if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
@@ -155,21 +156,25 @@ TEST(me_fade_death_opens_from_white) {
     auto* victim = story.pawn();
     CHECK(story.w().event(victim, "Suicide"));
     int dying = 0, dead = 0;
-    float overlay = 0;
     MeScreenFade fade = story.tick();
+    const float first = fade.death;
+    CHECK_NEAR(first, .25f, .25f * kStep + 1e-4f);
     for (; !fade.movie && dying + dead < 400; fade = story.tick()) {
         CHECK_EQ(fade.amount, 0.f);
+        CHECK_NEAR(fade.death, std::min(1.f, first + .25f * kStep * float(dying + dead)), 1e-3f);
+        CHECK(story.session.hud()->state().dying);
+        CHECK_EQ(story.session.hud()->state().death_fade, 0.f);
         ++(story.dead() ? dead : dying);
-        overlay = std::max(overlay, story.session.hud()->state().death_fade);
     }
     std::printf("    %d ticks dying, %d dead, then white\n", dying, dead);
     CHECK_NEAR(dead * kStep, .1f, 2 * kStep);
-    CHECK_EQ(overlay, 1.f);
+    CHECK(dying * kStep > 2.5f);
     check_fade(fade, 1, 1);
     CHECK(!story.pawn());
     check_respawn(story);
     CHECK(story.pawn() && story.pawn() != victim);
-    CHECK_EQ(story.session.hud()->state().death_fade, 0.f);
+    CHECK(!story.session.hud()->state().dying);
+    CHECK_EQ(story.tick().death, 0.f);
 }
 
 // TdSPGame.RestartFromLastCheckpoint: 0.5 s to white, then a death.
@@ -190,6 +195,7 @@ TEST(me_fade_menu_restart_goes_through_white) {
     for (; !fade.movie && out < 60; ++out) {
         check_fade(fade, pc_fade_out(out + 1, .5f), 1);
         if (out < 15) CHECK(story.pawn() == before);
+        CHECK(fade.death == 0.f || fade.amount == 1.f);  // the last pass draws one or the other
         fade = story.tick();
     }
     std::printf("    reload %d ticks after the menu\n", out + 1);
@@ -259,8 +265,10 @@ TEST(me_fade_office_skip_cuts_through_white) {
     for (auto it = first; it != full; ++it) check_fade(*it, pc_fade_out(int(it - first) + 1, .2f), 1);
     CHECK_EQ(int(full - first), 5);
     CHECK(back - full <= 2);  // the last step can leave a rounding, and take one tick more
-    // The same play: OnTdFadeEffect 1.12 s after the checkpoint, long after the level is there (0.40 s).
-    CHECK_NEAR((first - seen.begin() - checkpoint) * kStep, 1.119f, 2 * kStep);
+    // The same play: OnTdFadeEffect 1.119 s after the checkpoint, so 0.500 s before the input. The script asks for a
+    // level to leave, then waits 1 s. The PC needs 0.1 s to let the level go, here it is gone in the next tick.
+    CHECK_NEAR((control - (first - seen.begin())) * kStep, 1.619f - 1.119f, 1.1f * kStep);
+    CHECK((first - seen.begin() - checkpoint) * kStep > 1.f && (first - seen.begin() - checkpoint) * kStep < 1.119f + kStep);
     for (auto it = back; it != seen.end(); ++it) check_fade(*it, pc_fade_in(int(it - back) + 1, .2f), 1);
     CHECK_EQ(seen.back().amount, 0.f);
 }
