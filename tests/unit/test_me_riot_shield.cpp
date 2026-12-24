@@ -9,6 +9,7 @@
 #include "core/animtree.h"
 #include "core/instance.h"
 #include "core/kismet.h"
+#include "core/me_training.h"
 #include "core/me_world.h"
 #include "core/natives_engine.h"
 #include "core/particle_image.h"
@@ -44,7 +45,7 @@ TEST(me_bone_triangles_give_the_first_one_on_the_way) {
     CHECK(!bone.line_check({-20, 3, -3}, {-1, 3, -3}, &time, &normal, &material));
 }
 
-// ME_RIOT_PACKAGES names a folder with Core, Engine, GameFramework, Ts, Tp, TdGame, WP_RiotShield and CH_TKY_Cop_Riot.
+// ME_RIOT_PACKAGES names a folder with Core, Engine, GameFramework, Ts, Tp, TdGame, WP_RiotShield, CH_TKY_Cop_Riot and AT_Cop.
 TEST(me_riot_shield_stops_a_shot_from_the_front) {
     const char* folder = std::getenv("ME_RIOT_PACKAGES");
     if (!folder) {
@@ -53,7 +54,7 @@ TEST(me_riot_shield_stops_a_shot_from_the_front) {
     }
     Linker lk;
     std::string error;
-    for (const char* name : {"Core", "Engine", "GameFramework", "Ts", "Tp", "TdGame", "WP_RiotShield", "CH_TKY_Cop_Riot"}) {
+    for (const char* name : {"Core", "Engine", "GameFramework", "Ts", "Tp", "TdGame", "WP_RiotShield", "CH_TKY_Cop_Riot", "AT_Cop"}) {
         auto pkg = Package::load_file(std::string(folder) + "/" + name + ".upk", Package::Mode::kStream, &error);
         if (!pkg) throw std::runtime_error(name + (": " + error));
         lk.add_package(std::move(pkg));
@@ -63,11 +64,13 @@ TEST(me_riot_shield_stops_a_shot_from_the_front) {
     instantiate_all(lk, &instances);
     Vm vm(lk);
     World w(lk, vm);
+    vm.register_core_natives();
     vm.world = &w;
     register_kismet_natives(vm, w);
     w.register_natives();
     register_engine_actor_natives(vm, w);
     register_anim_natives(vm, w);
+    register_me_gameplay_natives(vm);
 
     auto spawn = [&](const char* cls, Vec3 at) {
         auto* type = lk.find_class(cls);
@@ -81,6 +84,8 @@ TEST(me_riot_shield_stops_a_shot_from_the_front) {
     CHECK(body && figure);
     if (!body || !figure) return;
     w.set_object(body, "SkeletalMesh", figure);
+    w.set_object(body, "PhysicsAsset", lk.find("CH_TKY_Cop_Riot.Male3p_Physics"));
+    w.set_object(body, "AnimTreeTemplate", lk.find("AT_Cop.AT_Cop"));
     auto* shield = spawn("TdGame.TdInv_Shield", {0, 0, 0});
     w.set_object(shield, "Instigator", cop);
     w.event(shield, "Activate");
@@ -128,6 +133,54 @@ TEST(me_riot_shield_stops_a_shot_from_the_front) {
     }
     std::fprintf(stderr, "    %zu of %zu shots meet the shield\n", met, tried);
     CHECK(met * 4 >= tried * 3);  // the rest meets an arm or the chest first
+    // The same shots as damage of a person: the script asks for the name of the component that was hit.
+    auto* person = spawn("TdGame.TdPlayerController", {5000, 0, 0});
+    w.set_object(person, "Pawn", player);
+    w.set_object(player, "Controller", person);
+    const auto hurt = [&](const CollisionHit& hit) {
+        const int32_t full = 100;
+        auto* health = cop->props + w.prop_of(cop, "Health")->offset;
+        std::memcpy(health, &full, sizeof full);
+        const int32_t damage = 20;
+        Object* type = lk.find_class("TdGame.TdDmgType_Bullet");
+        CHECK(type && w.event_parms(cop, "TakeDamage", [&](Function* fn, uint8_t* args) {
+            for (auto* p : fn->own_props) {
+                const auto key = names().str(p->name);
+                if (key == "Damage" || key == "DamageAmount") std::memcpy(args + p->offset, &damage, sizeof damage);
+                if (key == "InstigatedBy" || key == "EventInstigator") std::memcpy(args + p->offset, &person, sizeof person);
+                if (key == "DamageType") std::memcpy(args + p->offset, &type, sizeof type);
+                if (key == "HitLocation") std::memcpy(args + p->offset, &hit.location, sizeof hit.location);
+                if (key == "HitInfo") {
+                    const auto* component = p->ref ? static_cast<Struct*>(p->ref)->find_prop(names().make("HitComponent")) : nullptr;
+                    CHECK(component != nullptr);
+                    if (component) std::memcpy(args + p->offset + component->offset, &hit.component, sizeof hit.component);
+                }
+            }
+        }));
+        int32_t left;
+        std::memcpy(&left, health, sizeof left);
+        return full - left;
+    };
+    CollisionHit on_shield, on_body;
+    {
+        const auto& t = bone.triangles[0];
+        const Vec3 a = mat4_point(at, bone.points[t.v[0]]), way{at.m[8], at.m[9], at.m[10]};
+        for (const float side : {-300.f, 300.f})
+            if (!on_shield.component)
+                actor_trace(w, player, {a.x + side * way.x, a.y + side * way.y, a.z + side * way.z}, a, {}, false, &on_shield, &shot);
+    }
+    for (int i = 0; i < 16 && on_body.component != body; ++i) {  // from the side that the shield leaves free
+        const float turn = 3.14159265f * i / 8;
+        on_body = {};
+        actor_trace(w, player, {300 * std::cos(turn), 300 * std::sin(turn), 20}, {0, 0, 20}, {}, false, &on_body, &shot);
+    }
+    CHECK(on_shield.component == plate);
+    CHECK(on_body.actor == cop && on_body.component == body);
+    const int through_shield = hurt(on_shield), into_body = hurt(on_body);
+    std::fprintf(stderr, "    20 of damage: the shield lets %d through, the body takes %d\n", through_shield, into_body);
+    CHECK_EQ(through_shield, 0);
+    CHECK(into_body > 0);
+
     // A shot that asks for no triangles finds no shield: it has no physics asset.
     shot.complex = false;
     CollisionHit simple;

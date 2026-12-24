@@ -37,10 +37,11 @@ its mesh is loaded, not in a shot. **It moves the game, as on the PC: a riot pol
 - MEASURED, function bench `shield_shot` (0x00d53060 with the real triangles of the package): 4000 shots, the same time, place,
   normal, bone and material, bit for bit. 127 of 240 branches: the rest is the cloth and the physics asset. Both sides get the
   same first root, and the inverse of the matrix is computed in double and rounded once. The PC asks D3DX for it.
-- MEASURED, unit case `me_riot_shield_stops_a_shot_from_the_front`: a policeman holds the real shield, and 56 of 56 shots, from
-  both sides, meet it. A shot that asks for no triangles finds no shield.
+- MEASURED, unit case `me_riot_shield_stops_a_shot_from_the_front`: a policeman holds the real shield, and 54 of 56 shots, from
+  both sides, meet it first. The other two meet his body. A shot that asks for no triangles finds no shield.
 - MEASURED, 267 neighbour cases of the player that ran (shots, meshes, weapons, streams): 246 pass, the same 21 fail without this change.
-- READ, not measured: `TakeDamage` then takes the damage away.
+- MEASURED, same case: a shot of a person at the shield and one at the body go to `TakeDamage` with 20 of damage. His health loses 0
+  and 20.
 
 ## Limits and reuse
 - Host only. Not played on the console.
