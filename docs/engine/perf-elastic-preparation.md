@@ -3,7 +3,7 @@ title: Prepare the next levels only in the room that a frame has left
 kind: perf
 scope: engine
 status: proposed
-commits: [2e448f31, 151c413f, 253f06fc, 24c8a0fa, 1ebb7fca, 64b81471]
+commits: [2e448f31, 151c413f, 253f06fc, 24c8a0fa, 1ebb7fca, 64b81471, 08420c88]
 files: [src/core/streaming.h, src/core/streaming.cpp, src/vita/present_timing.h, src/vita/scene_app.cpp, src/vita/scene_app.h, src/vita/me_main.cpp, tools/me_console_stream.h, tests/unit/test_me_campaign.cpp, tests/unit/test_frame_probe.cpp]
 games: [Mirror's Edge]
 ---
@@ -115,8 +115,26 @@ Every level up to tick 7,209 appears at the same tick, the seven of `Escape_R1` 
 view as soon as it appears, so a player can see it. The rule is not met and the old one stays the default.
 
 Cause: the visit that transfers `Escape_Plaza_LW` uses up its time before the bind has begun, and the bind waits for the
-next visit, 11 ticks later. The old rule begins it in the same visit. To try next: a requested level always begins its bind
-in the visit that transferred it.
+next visit, 11 ticks later. The old rule begins it in the same visit.
+
+### Repaired: the bind begins in the visit of the transfer
+When the transfer ends without time left, the bind now goes on in the next ticks, as it does when it has begun.
+`me_campaign_bind_begins_in_the_visit_of_the_transfer`: transfer at tick 7, bind at 18 before and at 8 now.
+
+The console model again, last level shown, this rule before -> after the repair. The old rule is not changed: 27 of 27
+levels are ready and shown at the same ticks.
+
+| Start | Speed 1 | 1.3 times slower | 1.5 times slower |
+|---|---|---|---|
+| `Office_AfterCS` | 1,951 -> 1,929 | 1,972 -> 1,962 | 2,183 -> 2,161 |
+| `Chase` | 1,913 -> 1,913 | 1,924 -> 1,913 | 1,924 -> 1,913 |
+| `Chase_SolarPanels` | 2,011 -> 1,995 | 2,172 -> 2,169 | 2,384 -> 2,387 |
+| `Avenue` | 2,603 -> 2,581 | 2,636 -> 2,592 | 2,695 -> 2,698 |
+| Ticks made late by the streaming alone, all four | 128 -> 141 | 1,817 -> 1,816 | 2,909 -> 2,915 |
+
+Of the 57 rows of levels shown, 53 are 3 to 44 ticks earlier, one is the same and three, all at 1.5, are 3 ticks later. At speed 1
+the streaming alone makes 13 ticks more late, all of them after `Chase_SolarPanels`. That is the price to watch.
+The rule stays off. Three pairs of launches on the Vita decide.
 
 ## Gain
 | Part | Host | Vita |
