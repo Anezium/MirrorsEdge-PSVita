@@ -164,7 +164,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 210)
+## Behaviour of the original engine (`rule`, 213)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -215,9 +215,11 @@ Inside a kind, what any UE3 game can use comes first.
 | [States, focus, navigation and keys of the interface follow the PC](rule-interface-input.md) | engine | host-proven | The scripts of the real menus expect the engine to say which widget has the focus, where a direction leads, and which widget hears a key. |
 | [Static meshes use their simple collision unless the package says no](rule-static-mesh-simple-collision.md) | engine | host-proven | With the wrong choice of shape, a player is stopped by details that the original ignores, or goes through others. |
 | [Text of the interface is measured, cut and placed as on the PC](rule-interface-text.md) | engine | host-proven | The real menus run in our VM. |
+| [The blur of a fast run is drawn, behind a key](rule-speed-blur-picture.md) | engine | host-proven | Above 400 units a second the PC blurs the border of the picture. |
 | [The bones of a mesh do not depend on who asked before](rule-mesh-bones-asked-twice.md) | engine | host-proven | In Jacknife the game stops when Stormdrain_StdP_Spt arrives: "native export is unavailable after package release". |
 | [The chest keeps its own direction when the legs play another clip](rule-chest-in-body-space.md) | engine | host-proven | A body that walks or turns with one clip and holds a gun with another one had its chest, arms and gun turned by its hips. |
 | [The graph of a prefab is a template, only the graph of a level runs](rule-prefab-graph-is-a-template.md) | engine | host-proven | A level package also holds the prefabs it places, each with its own Kismet graph. |
+| [The haze toward the sun is drawn, behind a key](rule-added-light-haze.md) | engine | host-proven | Toward the sun the PC fills the air with light. |
 | [The menus read and write settings, choose chapters and start a game with the operations of the PC](rule-interface-data-actions.md) | engine | host-proven | Eight operations of the menus had no code: the chapter page could not say which chapter it starts, and the sliders of the options could not publish their value. |
 | [The menus start a game with the console commands of the PC](rule-interface-start-commands.md) | engine | host-proven | New Game and the chapter pages ran their scripts to the end, and nothing started. |
 | [The nearly flat top of a hull does not answer for its side](rule-hull-top-is-not-its-side.md) | engine | host-proven | A wall run stopped by itself after a third of a second, at the height where the player should have run on. |
@@ -226,6 +228,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The turn of a clip turns the policeman who plays it](rule-clip-turns-policeman.md) | engine | host-proven | Two of the three guards who come out of the lift of the Office kept the heading of the lift. |
 | [The values of the haze toward the sun and of the blur of speed](rule-haze-and-speed-blur-values.md) | engine | host-proven | The PC adds a light haze toward the sun and blurs the picture at speed. |
 | [Two upright cylinders touch as circles, in the order of the move](rule-round-touch.md) | engine | host-proven | In the Office fight Faith died about half a second later than on the PC. |
+| [What is brighter than white glows, behind a key](rule-added-light-glare.md) | engine | host-proven | Lamps, windows and sunlit walls had hard edges, and thin dark frames in front of them stayed too dark. |
 | [What plays in a level never keeps another level loaded](rule-detach-live-instances.md) | engine | host-proven | Stormdrain, after the sluice valve: `Stormdrain_All_SPT` refused to leave on every tick, 184 times, and the next levels waited behind it. |
 | [Which actors tick, and in which order one actor does its work](rule-actor-tick-filters-and-order.md) | engine | host-proven | Input arrived one frame late, and disabled actors kept running their timers, because the steps of a tick were in the wrong order. |
 | [Which levels are loaded at the start and how volumes select them](rule-streaming-start-set.md) | engine | host-proven | Starting at the map's `PlayerStart` loads the wrong rooms, and some levels never load. |
