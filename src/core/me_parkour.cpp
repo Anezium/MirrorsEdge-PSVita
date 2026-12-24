@@ -1712,7 +1712,8 @@ void aim_precise(World& w, Object* pawn, Object* move, float dt) {
     w.set_vec(pawn, "Acceleration", {});
 }
 
-void advance_precise_flight(World& w, Object* pawn, Object* move, float dt) {
+// `arrived`: the goal of this tick was reached before the physics, which then fly on once with the speed she has.
+void advance_precise_flight(World& w, Object* pawn, Object* move, float dt, bool arrived = false) {
     // ATdPawn::CalcVelocity skips the turning term during a precise move.
     // 0x012b3bbb still applies fluid drag and the full 3D speed limit.
     auto* volume = w.get_object(pawn, "PhysicsVolume");
@@ -1722,6 +1723,7 @@ void advance_precise_flight(World& w, Object* pawn, Object* move, float dt) {
     const float drag = 1.f - (.5f * friction) * dt;
     auto v = w.get_vec(pawn, "Velocity");
     const auto a = w.get_vec(pawn, "Acceleration");
+    if (arrived) v = minus(v, times(times(times(v, dt), .5f * friction), .1f));
     v = {v.x * drag + a.x * dt, v.y * drag + a.y * dt, v.z * drag + a.z * dt};
     const float limit = w.get_float(pawn, "AirSpeed") * me_move_speed_scale(w, pawn, move);
     if (dot3(v, v) > limit * limit) {
@@ -1732,6 +1734,11 @@ void advance_precise_flight(World& w, Object* pawn, Object* move, float dt) {
     const auto pos = w.get_vec(pawn, "Location");
     // APawn::physFlying clears the teleport latch before MoveActor (00F00E06).
     w.set_bool(pawn, "bJustTeleported", false);
+    if (arrived) {
+        move_actor_delta(w, pawn, times(plus(v, zone), dt));
+        w.set_vec(pawn, "Velocity", times(minus(w.get_vec(pawn, "Location"), pos), 1.f / dt));
+        return;
+    }
     const Vec3 next{pos.x + (v.x + zone.x) * dt, pos.y + (v.y + zone.y) * dt,
                     pos.z + (v.z + zone.z) * dt};
     if (w.get_bool(pawn, "bCollideWorld")) {
@@ -3188,6 +3195,8 @@ static void advance_traversal(World& w, Object* pawn, float dt) {
 void me_tick_player_move(World& w, Object* pawn, float dt) {
     if (!w.is_live(pawn)) return;
     const bool mounting = w.get_byte(pawn, "MovementState") == 27;
+    auto* aimed = active_move(w, pawn);
+    if (aimed && !w.get_bool(aimed, "bUsePreciseLocation")) aimed = nullptr;
     tick_move(w, pawn, dt);
     if (w.get_bool(pawn, "bIsPlayingSlideEffect")) {
         const float left = w.get_float(pawn, "SlideEffectUpdateTimer")-dt;
@@ -3203,6 +3212,9 @@ void me_tick_player_move(World& w, Object* pawn, float dt) {
     auto* current = active_move(w, pawn);
     if (current && w.get_bool(current, "bUsePreciseLocation"))
         advance_precise_flight(w, pawn, current, dt);
+    else if (current && current == aimed && !w.get_bool(pawn, "bForceRMVelocity") &&
+             w.get_byte(w.get_object(pawn, "Mesh"), "RootMotionMode") == 2)
+        advance_precise_flight(w, pawn, current, dt, true);
     else if (apt::is_a(current, "TdMove_Grab") && w.get_byte(current, "CurrentShimmyMove") != 2)
         move_actor_delta(w, pawn, times(w.get_vec(pawn, "Velocity"), dt));
     else if (mounting && w.is_live(pawn) && w.get_byte(pawn, "MovementState") == 28) {
