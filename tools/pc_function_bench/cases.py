@@ -2,7 +2,7 @@
 from bench import Case, F, bits, real
 from pcfn import BenchFailure, Stub
 import hulls
-import math, struct
+import math, pathlib, struct
 import unicorn.x86_const as ux
 import cases_moves
 
@@ -179,6 +179,7 @@ case('swan_neck', 0x11B3A00, 0x11B3A57, 'src/core/me_player.cpp:606', {'self': '
      blocks={'ret': 12}, host='native:GetSwanNeckPos', code=[(0x4A0D70, 0x4A0F10)], tables={SINES: SINE_TABLE})
 
 # The collision of the engine: the box branch of the check of one hull. All of it is in the space of the hull.
+HULLS = pathlib.Path(__file__).parents[2] / 'src/core/hull_check.h'
 SHAPES = [(f'{name}+{4 * k}', 'f') for name, most in zip(('points', 'faces', 'edges'), hulls.MOST) for k in range(3 * most)]
 SHAPES += [(f'planes+{4 * k}', 'f') for k in range(3 * hulls.MOST[0])]
 case('box_hull', 0xDD2000, 0xDD2F50, 'src/core/hull_check.cpp:box_hull_check', {},
@@ -186,7 +187,7 @@ case('box_hull', 0xDD2000, 0xDD2F50, 'src/core/hull_check.cpp:box_hull_check', {
      [F(k, t, choices=[0]) for k, t in SHAPES + [(f'{n}+{4 * k}', 'f') for n in ('start', 'end', 'extent') for k in range(3)] +
       [(f'axes+{16 * a + 4 * k}', 'f') for a in range(3) for k in range(3)] + [('hit+32', 'f')]],
      [('ret', 'b'), ('hit+32', 'f'), *[(f'hit+{k}', 'f') for k in (20, 24, 28)], ('hit+68', 'i'), ('hit+72', 'i')],
-     title='FKConvexElem::LineCheck', this='hull', args=['&hit', '&axes', '&end', '&start', '&extent'], ret='b', shape=hulls.sweep,
+     missing='' if HULLS.exists() else 'our check of one hull, src/core/hull_check.h, is on a branch of the speed lanes', title='FKConvexElem::LineCheck', this='hull', args=['&hit', '&axes', '&end', '&start', '&extent'], ret='b', shape=hulls.sweep,
      blocks={'hull': 0x64, 'points': 12 * hulls.MOST[0], 'faces': 12 * hulls.MOST[1], 'edges': 12 * hulls.MOST[2], 'planes': 12 * hulls.MOST[0], 'hit': 0x4C, 'axes': 0x40,
              'start': 12, 'end': 12, 'extent': 12},
      refs={'hull+0': 'points', 'hull+12': 'planes', 'hull+48': 'faces', 'hull+36': 'edges'}, readable=['axes'],
