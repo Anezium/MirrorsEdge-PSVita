@@ -104,6 +104,7 @@ struct MePad {
         if (buttons & me_key::circle) sample.buttons |= MeCircle;
         if (buttons & me_key::square) sample.buttons |= MeSquare;
         if (buttons & me_key::triangle) sample.buttons |= MeTriangle;
+        if (buttons & me_key::up) sample.buttons |= MeUp;
         return sample;
     }
 };

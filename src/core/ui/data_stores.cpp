@@ -7,6 +7,10 @@
 #include <stdexcept>
 
 #include "core/config.h"
+#include "core/me_hud.h"
+#include "core/me_parkour.h"
+#include "core/me_world.h"
+#include "core/player.h"
 #include "core/ui/data.h"
 #include "core/world.h"
 
@@ -148,6 +152,70 @@ class GameAliasMap : public AliasMap {
     }
 };
 
+// 012bb060 and 00c1bba0: the key of the pad that has this command alone or among others, the last binding first.
+// The command may also be bound with "_Gamepad" behind its name.
+std::string pad_key(const Object* input, const std::string& command) {
+    const auto list = apt::property(input, "Bindings");
+    if (command.empty()) return {};
+    for (const char* suffix : {"", "_Gamepad"})
+        for (int32_t i = list.array().num; i-- > 0;) {
+            const auto bound = list.element(i);
+            const std::string key = names().str(bound.field("Name").as<Name>(PropKind::Name));
+            if (!same_text(key.substr(0, 9), "XBoxTypeS")) continue;
+            const std::string all = str_get(bound.field("Command").as<ScriptArray>(PropKind::Str));
+            for (size_t at = 0, end; at <= all.size(); at = end + 1) {
+                end = std::min(all.find('|', at), all.size());
+                const size_t from = all.find_first_not_of(" \t", at), to = all.find_last_not_of(" \t", end - 1);
+                if (from < end && end > at && same_text(all.substr(from, to + 1 - from), command + suffix)) return key;
+            }
+        }
+    return {};
+}
+
+// The button of this console that does the command, where it is not the one of the PlayStation 3. The pad has two
+// shoulders, L and R, and the arrows do what R1, R3 and the time button do there. Empty: the same button.
+std::string own_button(Runtime& rt, const std::string& command) {
+    const bool swapped = rt.vm.me_state && rt.vm.me_state->input && rt.vm.me_state->input->shoulders_swapped();
+    if (same_text(command, "GBA_Jump")) return swapped ? "R" : "L";
+    if (same_text(command, "GBA_Crouch")) return swapped ? "L" : "R";
+    if (same_text(command, "GBA_Fire")) return rt.localize("TdButtonFont", "PS3_X", "TdGameUI");
+    for (const auto& [name, arrow] : {std::pair{"GBA_LookBehind", "GMS_Right"}, {"GBA_ReactionTime", "GMS_Left"},
+                                      {"GBA_ZoomWeapon", "GMS_Up"}})
+        if (same_text(command, name)) return rt.localize("TdGameMappedStrings", arrow, "TdGameUI");
+    return {};
+}
+
+Object* player_input(World& w) {  // 00cb3820, then down to the input of the only player
+    const auto players = apt::property(w.game_engine(), "GamePlayers");
+    auto* player = players.array().num > 0 ? players.element(0).as<Object*>(PropKind::Object) : nullptr;
+    auto* controller = player ? w.get_object(player, "Actor") : nullptr;
+    return controller ? w.get_object(controller, "PlayerInput") : nullptr;
+}
+
+// 01298d50 with 0128ab50 behind it. The PC keeps the answers until ClearBoundKeyCache; here each text asks once.
+class BindingsMap : public AliasMap {
+    std::string alias(Runtime& rt, Object* self, const std::string& field) const override {
+        const auto entries = apt::property(self, "MenuInputMapArray");
+        bool known = false;
+        for (int32_t i = 0; i < entries.array().num && !known; ++i)
+            known = same_text(names().str(entries.element(i).field("FieldName").as<Name>(PropKind::Name)), field);
+        if (!known) return {};
+        const std::string text = bound_text(rt, self, player_input(rt.world), field);
+        const std::string own = text.empty() ? text : own_button(rt, field);
+        return own.empty() ? text : own;
+    }
+};
+
+// Controller types of the options: the scripts call this when they have written the bindings.
+void BindingsChanged(Vm& vm, Frame& f, Object*, uint8_t*) {
+    vm.finish(f);
+    auto* state = vm.me_state;
+    auto* input = vm.world ? player_input(*vm.world) : nullptr;
+    if (!state || !state->input || !input) return;
+    state->input->bind(input);
+    if (state->hud) state->hud->set_shoulders_swapped(state->input->shoulders_swapped());
+}
+
 // 00cb1280...: a scene hands its questions to a provider of named fields.
 class SceneStore : public Provider {
     Object* default_provider(Runtime& rt, Object* self) const override {
@@ -173,6 +241,17 @@ class SceneStore : public Provider {
 };
 
 }  // namespace
+
+std::string bound_text(Runtime& rt, Object* store, const Object* input, const std::string& command) {
+    const std::string key = input ? pad_key(input, command) : std::string();
+    const auto map = apt::property(store, "ControllerMapArray");
+    for (int32_t i = 0; !key.empty() && i < map.array().num; ++i) {
+        const auto entry = map.element(i);
+        if (same_text(names().str(entry.field("KeyName").as<Name>(PropKind::Name)), "GMS_" + key))
+            return rt.localize("TdButtonFont", str_get(entry.field("PS3Mapping").as<ScriptArray>(PropKind::Str)), "TdGameUI");
+    }
+    return {};
+}
 
 // ---- the stores of a client ----
 
@@ -402,6 +481,8 @@ void add_stores(Runtime& rt) {
     provider_class("UIDataStore_Images", std::make_unique<Images>());
     provider_class("UIDataStore_StringAliasMap", std::make_unique<AliasMap>());
     provider_class("UIDataStore_TdStringAliasMap", std::make_unique<GameAliasMap>());
+    provider_class("UIDataStore_TdStringAliasBindingsMap", std::make_unique<BindingsMap>());
+    rt.vm.register_native("TdGame.UIDataStore_TdStringAliasBindingsMap.ClearBoundKeyCache", BindingsChanged);
     provider_class("SceneDataStore", std::make_unique<SceneStore>());
 }
 

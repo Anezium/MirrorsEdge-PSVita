@@ -1,6 +1,5 @@
 #pragma once
 
-#include <array>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -44,7 +43,8 @@ void me_tick_bot_move(World& world, Object* pawn, float dt);
 // ME-only mask; L2 and R2 are logical triggers, not physical Vita key codes.
 enum MeButton : uint32_t {
     MeCross = 1 << 0, MeSquare = 1 << 1, MeCircle = 1 << 2, MeTriangle = 1 << 3,
-    MeL1 = 1 << 4, MeR1 = 1 << 5, MeL2 = 1 << 6, MeR2 = 1 << 7, MeStart = 1 << 8
+    MeL1 = 1 << 4, MeR1 = 1 << 5, MeL2 = 1 << 6, MeR2 = 1 << 7, MeStart = 1 << 8,
+    MeUp = 1 << 9
 };
 
 // Velocity for TdMove's precise flying (0) and arcing (2) vault legs.
@@ -68,13 +68,16 @@ public:
     // Continue the presses of another input without sending them again.
     void take_keys(const MeParkourInput& other) {
         held_ = other.held_; down_ = other.down_;
-        actions_ = other.actions_; sticks_swapped_ = other.sticks_swapped_;
+        shoulders_swapped_ = other.shoulders_swapped_; sticks_swapped_ = other.sticks_swapped_;
     }
-    // Follow the Bindings of a PlayerInput: the controller types of the options write them. Until then, and
-    // with the bindings of the game's own files, every button does what the table in me_parkour.cpp says.
+    // The four controller types of the options, read from the Bindings that they write in the PlayerInput.
+    // A, the game's own files: every button does what the table in me_parkour.cpp says. B: the sticks change
+    // places. C: the game exchanges L1 with R1 and L2 with R2; the console has two shoulders, so Jump and Crouch
+    // change places and the others stay (owner's choice, 24 Dec 2026). D: both.
     void bind(const Object* player_input);
     void bind(const std::function<bool(const char* key, std::string& command)>& command);
     uint32_t actions(uint32_t buttons) const;  // the buttons of that table that do the same
+    bool shoulders_swapped() const { return shoulders_swapped_; }
     bool sticks_swapped() const { return sticks_swapped_; }
     bool tick(MeWorld& session, const PadSample& sample);
     // The pawn whose checkpoint touches the next tick may still undo.
@@ -103,8 +106,7 @@ private:
     float last_time_ = 0;
     uint32_t down_ = 0;  // buttons of the last sample
     uint32_t held_ = 0;  // those whose press was sent and whose release was not
-    std::array<uint16_t, 9> actions_{MeCross, MeSquare, MeCircle, MeTriangle, MeL1, MeR1, MeL2, MeR2, MeStart};
-    bool sticks_swapped_ = false;
+    bool shoulders_swapped_ = false, sticks_swapped_ = false;
 };
 
 void register_me_parkour_natives(World& world, Vm& vm);

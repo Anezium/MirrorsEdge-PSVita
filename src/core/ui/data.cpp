@@ -189,6 +189,12 @@ void add_data(Runtime& rt) {
         {"FindPlayerDataStoreIndex", FindPlayerDataStoreIndex}};
     for (const auto& native : natives)
         rt.vm.register_native(std::string("Engine.DataStoreClient.") + native.name, native.run);
+    // The scripts reach the stores of the menus through this, also when they apply the options.
+    rt.vm.register_native("Engine.UIInteraction.GetDataStoreClient", [](Vm& vm, Frame& f, Object*, uint8_t* result) {
+        vm.finish(f);
+        auto* client = owner() ? owner()->stores : nullptr;
+        if (result) std::memcpy(result, &client, sizeof client);
+    });
 }
 
 }  // namespace amr::ui

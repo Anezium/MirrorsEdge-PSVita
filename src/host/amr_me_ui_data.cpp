@@ -201,6 +201,61 @@ int play_screen(ui::Runtime& rt, Object* controller) {
     return 0;
 }
 
+// BINDS=file: the scripts of the game apply each controller type of the options, and the pad and the names of the
+// buttons follow. Then bindings from the file, one set a line (key=command, tabs), for a comparison with the PC.
+int play_bindings(ui::Runtime& rt, Object* controller, const char* path) {
+    MeParkourInput pad;
+    rt.vm.me_state->input = &pad;
+    auto* input = ui::make(rt, "TdGame.TdPlayerInput", controller);
+    rt.world.set_object(controller, "PlayerInput", input);
+    auto* store = ui::find_store(rt.stores, "StringAliasBindings");
+    auto* players = ui::find_store(rt.stores, "OnlinePlayerData");
+    auto* shown = players ? rt.world.get_object(players, "ProfileProvider") : nullptr;
+    std::ifstream lines(path);
+    if (!store || !shown || !lines) return std::fprintf(stderr, "no store, no profile or no file\n"), 1;
+    std::vector<std::string> commands;
+    const auto map = apt::property(store, "MenuInputMapArray");
+    for (int32_t i = 0; i < map.array().num; ++i)
+        commands.push_back(names().str(map.element(i).field("FieldName").as<Name>(PropKind::Name)));
+    for (int type = 0; type < 4; ++type) {
+        ui::set_setting_number(rt.world.get_object(shown, "Profile"), 401, float(type));
+        const bool ran = rt.world.event(controller, "SetControlBindingsProfileSettings");
+        std::printf("type\t%c\t%d\t%d", 'A' + type, ran, pad.sticks_swapped());
+        for (uint32_t bit = 0; bit < 10; ++bit) std::printf("\t%u", pad.actions(1u << bit));
+        std::printf("\n");
+        for (const auto& command : commands) {
+            ui::FieldValue value;
+            rt.read("<StringAliasBindings:" + command + ">", nullptr, value);
+            std::printf("text\t%c\t%s\t%s\n", 'A' + type, command.c_str(), quoted(value.text).c_str());
+        }
+    }
+    const Property* prop = nullptr;
+    auto& list = *reinterpret_cast<ScriptArray*>(ui::slot(input, "Bindings", &prop));
+    const auto bound = apt::property(input, "Bindings");
+    for (std::string line; std::getline(lines, line);) {
+        std::vector<std::pair<std::string, std::string>> set;
+        for (size_t at = 0, end; at < line.size(); at = end + 1) {
+            end = std::min(line.find('\t', at), line.size());
+            const size_t equal = line.find('=', at);
+            set.emplace_back(line.substr(at, equal - at), line.substr(equal + 1, end - equal - 1));
+        }
+        if (int32_t(set.size()) > list.num) return std::fprintf(stderr, "a set larger than the game's\n"), 1;
+        for (int32_t i = 0; i < list.num; ++i) {
+            const auto entry = bound.element(i);
+            const bool used = i < int32_t(set.size());
+            const Name key = used ? names().make_split(set[i].first) : Name();
+            std::memcpy(const_cast<uint8_t*>(entry.field("Name").data), &key, sizeof key);
+            str_set(*reinterpret_cast<ScriptArray*>(const_cast<uint8_t*>(entry.field("Command").data)), used ? set[i].second : "");
+        }
+        std::printf("set");
+        for (const auto& command : commands)
+            std::printf("\t%s", quoted(ui::bound_text(rt, store, input, command)).c_str());
+        std::printf("\n");
+    }
+    rt.vm.me_state->input = nullptr;
+    return 0;
+}
+
 int play_profile(ui::Runtime& rt, const char* path) {
     const char* tag = std::getenv("STORE");
     auto* type = rt.world.linker().find_class("TdGame.TdProfileSettings");
@@ -461,6 +516,7 @@ int menus(const std::string& folder, const std::string& game, const std::string&
     for (const auto& line : vm.log()) std::fprintf(stderr, "%s\n", line.c_str());
 
     if (std::getenv("SCREEN")) return play_screen(runtime, controller);
+    if (const char* sets = std::getenv("BINDS")) return play_bindings(runtime, controller, sets);
     if (const char* calls = std::getenv("CALLS")) return play_profile(runtime, calls);
     if (only_styles) {
         runtime.skin = linker.find("UI_Skins.UI_Skins_TDUISkins2");

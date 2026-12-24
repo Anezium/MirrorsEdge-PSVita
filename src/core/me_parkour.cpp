@@ -84,6 +84,8 @@ constexpr struct Binding {
     {MeTriangle, "PressedSwitchWeapon", nullptr},
     {MeCircle, "LookAtPress", "LookAtRelease"},
     {MeStart, nullptr, "PauseGame"},
+    // GBA_ZoomWeapon has a press only. The right stick has no click here (owner's choice, 24 Dec 2026).
+    {MeUp, "ZoomWeapon", nullptr},
 };
 
 // TestHit builds TraceHitInfo from the target's third-person mesh. A
@@ -3234,10 +3236,8 @@ void MeParkourInput::update(uint32_t buttons, const Send& send) {
 }
 
 uint32_t MeParkourInput::actions(uint32_t buttons) const {
-    uint32_t out = 0;
-    for (size_t i = 0; i < actions_.size(); ++i)
-        if (buttons & (1u << i)) out |= actions_[i];
-    return out;
+    if (!shoulders_swapped_) return buttons;
+    return (buttons & ~uint32_t(MeL1 | MeL2)) | (buttons & MeL1 ? MeL2 : 0) | (buttons & MeL2 ? MeL1 : 0);
 }
 
 void MeParkourInput::bind(const Object* player_input) {
@@ -3256,23 +3256,9 @@ void MeParkourInput::bind(const Object* player_input) {
 }
 
 void MeParkourInput::bind(const std::function<bool(const char*, std::string&)>& command) {
-    // The key of the game's pad behind each bit of MeButton, and its command in DefaultInput.ini. ReactionTime
-    // and Fire have changed places here, as in the table above.
-    static constexpr struct { const char* key; const char* command; } pad[] = {
-        {"XboxTypeS_A", "GBA_Use"}, {"XboxTypeS_RightTrigger", "GBA_Fire"},
-        {"XboxTypeS_B", "GBA_LookAt"}, {"XboxTypeS_Y", "GBA_SwitchWeapon"},
-        {"XboxTypeS_LeftShoulder", "GBA_Jump"}, {"XboxTypeS_RightShoulder", "GBA_LookBehind"},
-        {"XboxTypeS_LeftTrigger", "GBA_Crouch"}, {"XboxTypeS_X", "GBA_ReactionTime"},
-        {"XboxTypeS_Start", "GBA_Pause"}};
-    static_assert(std::size(pad) == std::tuple_size<decltype(actions_)>::value);
     std::string wanted;
-    for (size_t i = 0; i < std::size(pad); ++i) {
-        if (!command(pad[i].key, wanted)) continue;
-        actions_[i] = 0;
-        for (size_t k = 0; k < std::size(pad); ++k)
-            if (wanted == pad[k].command) actions_[i] = uint16_t(1u << k);
-    }
-    sticks_swapped_ = command("XboxTypeS_LeftX", wanted) && wanted == "GBA_Turn_Gamepad";
+    if (command("XboxTypeS_LeftShoulder", wanted)) shoulders_swapped_ = wanted == "GBA_LookBehind";
+    if (command("XboxTypeS_LeftX", wanted)) sticks_swapped_ = wanted == "GBA_Turn_Gamepad";
 }
 
 static MeParkourInput::Send commands(World& w, Object* controller) {

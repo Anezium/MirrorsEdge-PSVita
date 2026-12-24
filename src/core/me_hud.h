@@ -120,7 +120,13 @@ public:
     // Textured retail path. False means the pack lacks the minimum fonts or
     // sprites and the caller should keep the legacy vector-only overlay.
     bool draw_textured(const MeUiPack& pack, std::vector<MeHudSprite>& out) const;
-    static std::string button(const std::string& action_or_key, MeHudLanguage language);
+    static std::string button(const std::string& action_or_key, MeHudLanguage language, bool shoulders_swapped = false);
+    // The hints name the shoulder that does the action in the controller type of the player.
+    void set_shoulders_swapped(bool swapped) {
+        if (shoulders_swapped_ == swapped) return;
+        shoulders_swapped_ = swapped;
+        refresh_prompt();
+    }
 
     // Optional persistent-profile UX. Binding is non-owning and deliberately
     // opt-in: an unbound HUD keeps the exact legacy menu shape used by the
@@ -156,6 +162,7 @@ private:
     bool checkpoint_available_ = false;
     bool tutorial_progress_dirty_ = false;
     bool wallrun_hint_ = false;
+    bool shoulders_swapped_ = false;
     std::vector<Cue> cues_;
     uint32_t position_ = 0, duration_ = 0;
     float blackout_hold_ = 0.f;

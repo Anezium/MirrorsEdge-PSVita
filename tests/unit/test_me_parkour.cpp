@@ -1385,8 +1385,6 @@ TEST(me_parkour_flush_inside_a_command_leaves_no_key_behind) {
 
 TEST(me_parkour_controller_types_follow_the_bindings) {
     std::map<std::string, std::string> file{
-        {"XboxTypeS_A", "GBA_Use"}, {"XboxTypeS_B", "GBA_LookAt"}, {"XboxTypeS_X", "GBA_ReactionTime"},
-        {"XboxTypeS_Y", "GBA_SwitchWeapon"}, {"XboxTypeS_Start", "GBA_Pause"},
         {"XboxTypeS_LeftShoulder", "GBA_Jump"}, {"XboxTypeS_LeftTrigger", "GBA_Crouch"},
         {"XboxTypeS_RightShoulder", "GBA_LookBehind"}, {"XboxTypeS_RightTrigger", "GBA_Fire"},
         {"XboxTypeS_LeftX", "GBA_Strafe_Gamepad"}, {"XboxTypeS_RightX", "GBA_Turn_Gamepad"}};
@@ -1396,30 +1394,47 @@ TEST(me_parkour_controller_types_follow_the_bindings) {
         out = at->second;
         return true;
     };
+    // What a press and a release of each button send. Start acts on the release.
+    const std::vector<std::pair<uint32_t, std::vector<std::string>>> usual{
+        {MeCross, {"UsePress", "UseRelease"}}, {MeSquare, {"AttackPress", "AttackRelease"}},
+        {MeCircle, {"LookAtPress", "LookAtRelease"}}, {MeTriangle, {"PressedSwitchWeapon"}},
+        {MeL1, {"Jump", "StopJump"}}, {MeR1, {"LookBehind"}}, {MeL2, {"Crouch", "StopCrouch"}},
+        {MeR2, {"AttemptReactionTime"}}, {MeStart, {"PauseGame"}}, {MeUp, {"ZoomWeapon"}}};
     MeParkourInput input;
-    auto same = [&] {
-        for (uint32_t buttons = 0; buttons < 512; ++buttons)
-            if (input.actions(buttons) != buttons) return false;
-        return true;
+    auto check = [&](bool swapped) {
+        for (const auto& [button, expected] : usual) {
+            const uint32_t pressed = !swapped ? button : button == MeL1 ? MeL2 : button == MeL2 ? MeL1 : button;
+            std::vector<std::string> sent;
+            auto send = [&](const char* action) { sent.emplace_back(action); };
+            input.update(input.actions(pressed), send);
+            input.update(input.actions(0), send);
+            CHECK(sent == expected);
+        }
     };
-    CHECK(same() && !input.sticks_swapped());
-    input.bind(command);  // type A, the files as they are: every set of buttons does what it did
-    CHECK(same() && !input.sticks_swapped());
-    std::swap(file["XboxTypeS_LeftX"], file["XboxTypeS_RightX"]);  // type B
-    input.bind(command);
-    CHECK(same() && input.sticks_swapped());
-    std::swap(file["XboxTypeS_LeftShoulder"], file["XboxTypeS_RightShoulder"]);  // type D
-    std::swap(file["XboxTypeS_LeftTrigger"], file["XboxTypeS_RightTrigger"]);
-    input.bind(command);
-    CHECK_EQ(input.actions(MeL1 | MeCross), uint32_t(MeR1 | MeCross));
-    CHECK_EQ(input.actions(MeL2), uint32_t(MeSquare));
-    CHECK_EQ(input.actions(MeR1 | MeSquare), uint32_t(MeL1 | MeL2));
+    check(false);
+    for (int type = 0; type < 4; ++type) {  // A, B the sticks, C the shoulders, D both; each as the script writes it
+        auto bindings = file;
+        if (type & 1) std::swap(bindings["XboxTypeS_LeftX"], bindings["XboxTypeS_RightX"]);
+        if (type & 2) {
+            std::swap(bindings["XboxTypeS_LeftShoulder"], bindings["XboxTypeS_RightShoulder"]);
+            std::swap(bindings["XboxTypeS_LeftTrigger"], bindings["XboxTypeS_RightTrigger"]);
+        }
+        std::swap(file, bindings);
+        input.bind(command);
+        std::swap(file, bindings);
+        CHECK_EQ(input.sticks_swapped(), bool(type & 1));
+        CHECK_EQ(input.shoulders_swapped(), bool(type & 2));
+        check(type & 2);
+        if (!(type & 2))
+            for (uint32_t buttons = 0; buttons < 1024; ++buttons) CHECK_EQ(input.actions(buttons), buttons);
+        CHECK_EQ(input.actions(MeL1 | MeL2 | MeUp), uint32_t(MeL1 | MeL2 | MeUp));
+    }
     MeParkourInput next;
     next.take_keys(input);
-    CHECK(next.sticks_swapped() && next.actions(MeL1) == MeR1);
-    file.clear();  // a bindings list without the pad leaves the last choice of the buttons
+    CHECK(next.sticks_swapped() && next.shoulders_swapped());
+    file.clear();  // a list without the pad leaves the last choice
     input.bind(command);
-    CHECK_EQ(input.actions(MeL1), uint32_t(MeR1));
+    CHECK(input.sticks_swapped() && input.shoulders_swapped());
 }
 
 TEST(me_parkour_combat_edges_use_exported_commands) {

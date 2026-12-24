@@ -74,6 +74,8 @@ int32_t get_int(const Object* object, const char* name, int32_t fallback = 0);
 void set_int(Object* object, const char* name, int32_t value);
 std::string get_text(const Object* object, const char* name);
 void set_text(Object* object, const char* name, const std::string& value);
+// 0128ab50 for a pad of the PlayStation 3: the picture of the button that has this command.
+std::string bound_text(Runtime& rt, Object* store, const Object* input, const std::string& command);
 bool same_text(const std::string& a, const std::string& b);  // letters of any case
 Object* make(Runtime&, const char* type, Object* outer, const char* name = nullptr);
 
