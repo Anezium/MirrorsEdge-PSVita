@@ -6,8 +6,9 @@ namespace amr {
 class World;
 struct Object;
 
-// Trial switch: no spawner makes people. Read at the start: ME_NO_CROWD=1 on the host, no_crowd.flag on the console.
-extern bool crowd_off;
+// Without it no spawner makes people: they are not drawn yet, and people nobody sees would stop shots and cost time.
+// Read at the start: ME_CROWD=1 on the host, crowd.flag on the console. The unit tests set it.
+extern bool crowd_on;
 
 // The path that a member of the crowd follows: from the node `start` to the node `end`.
 // 0x00fbc500: the nearest point to `at` on it.

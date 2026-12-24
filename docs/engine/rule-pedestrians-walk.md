@@ -23,7 +23,9 @@ SetAnimTreeTemplate (0x00d246d0) copies the tree at once. AnimNodeBlend follows 
 AnimNodeBlendBySpeed chooses Stand, Walk or Run by the speed of any actor (0x00ceea50, 0x00ceeb90).
 The box of each pedestrian mesh is read when its level arrives, because the search of the neighbours measures to that box.
 The optional line to the ground repeats the loop of the PC, which reads only its first hit (0x00fbfdf0).
-Trial switch: no_crowd.flag on the console, ME_NO_CROWD=1 on the host. No spawner makes people then.
+Off by default, because people who are not drawn would stop shots and cost time: crowd.flag on the console or
+ME_CROWD=1 on the host switches them on. The unit tests set it. While it is off, the crowd draws no random
+numbers, so the order of the draws is not the one of the PC.
 
 ## Why it is safe
 Only actors of the class CrowdAgent run it. A pedestrian blocks nobody and is stopped by nobody, as on the PC:
@@ -32,7 +34,7 @@ bBlockActors and bCollideWorld are off. Shots hit him (bProjTarget).
 ## Proof
 Function bench: crowd_step, crowd_step_ground, crowd_step_plain, share_order, share_tick, plain_speed_tick, the same bits as the PC.
 Unit test me_sp01_kismet_ai_flight_station_crowd_walks: 32 people at once in the station, 31 walked, 30 looked where they went.
-With the switch the same test finds nobody.
+Without the switch no spawner makes anybody (me_sp01_kismet_ai_flight_no_crowd_by_default).
 Cost on the host: about 2 microseconds for each pedestrian and tick, 60 for the station.
 
 ## Limits and reuse

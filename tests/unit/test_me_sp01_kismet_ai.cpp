@@ -18,6 +18,7 @@
 
 #include "core/actor_collision.h"
 #include "core/animtree.h"
+#include "core/crowd.h"
 #include "core/kismet.h"
 #include "core/me_ai.h"
 #include "core/me_bot_motion.h"
@@ -34,6 +35,9 @@
 #include "vita/me_sp01_vita.h"
 
 using namespace amr;
+
+// The people of the streets are off in the game while nobody draws them. Each case of this program has them.
+static amrtest::EachCase with_crowds([] { crowd_on = true; });
 
 namespace {
 
@@ -5029,5 +5033,17 @@ TEST(me_sp01_kismet_ai_flight_station_crowd_walks) {
         }
         std::printf("    most people %zu, walked %zu, turned to their way %zu\n", most, walked, turned);
         CHECK(most == 32 && walked * 10 >= most * 8 && turned * 10 >= most * 8);
+    });
+}
+
+TEST(me_sp01_kismet_ai_flight_no_crowd_by_default) {
+    crowd_on = false;  // no crowd.flag
+    flight_world(7, [](sp01::Session& session, const GameStartup&) {
+        auto& w = session.scene.world;
+        auto* spawner_class = w.linker().find_class("Engine.SeqAct_CrowdSpawner");
+        for (auto* o : w.linker().objects())
+            if (o && o->cls && o->props && o->is_a(spawner_class)) w.kismet()->activate_input(o, 0);
+        for (int i = 0; i < 60; ++i) w.tick(1.f / 60);
+        CHECK_EQ(live_count(w, "Engine.CrowdAgent"), 0);
     });
 }

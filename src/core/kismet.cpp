@@ -381,7 +381,7 @@ const KClassFields& kismet_class(Class* cls) {
 // existing action dispatch and actor allocation order.
 uint8_t update_kind(Object* op) {
     const auto kind = kismet_class(op->cls).update_kind;
-    if (kind == KindCrowd && crowd_off) return KindOther;
+    if (kind == KindCrowd && !crowd_on) return KindOther;
     if (kind == KindCrowd && op->package) {
         const auto& level = op->package->name();
         if (level.rfind("Edge_", 0) == 0 || level.rfind("Tutorial_", 0) == 0) return KindOther;

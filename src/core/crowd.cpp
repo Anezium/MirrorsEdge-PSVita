@@ -20,7 +20,7 @@
 #include <vector>
 
 namespace amr {
-bool crowd_off = std::getenv("ME_NO_CROWD") != nullptr;
+bool crowd_on = std::getenv("ME_CROWD") != nullptr;
 
 namespace {
 using X = double;  // x87, at 53 bits
