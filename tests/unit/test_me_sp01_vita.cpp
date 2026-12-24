@@ -5436,6 +5436,10 @@ TEST(me_flight_three_passes_keep_nothing) {
             take_zone_swap(session, point.name);
             for (int tick = 0; tick < 30; ++tick) idle_tick(session, tick);
         }
+        // The last breath of a player holds the player for up to 2.4 seconds, longer
+        // than a life of this case. How many are held is chance: let them end.
+        for (int tick = 0; tick < 90; ++tick) idle_tick(session, tick);
+        w.collect_dead_actors();
         after.emplace_back(w, *session.runtime().vm);
         after.back().print("pass " + std::to_string(pass + 1));
     }

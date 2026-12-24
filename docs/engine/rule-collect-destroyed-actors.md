@@ -58,7 +58,8 @@ Host, each test fails without its part of the change:
 - `me_flight_sounds_of_a_collected_actor_end_as_on_the_pc`: a voice of a notify and one of an own component stop, one of
   `PlaySound` goes on, no actor is held. The same three on a living actor go on.
 - `me_flight_ten_deaths_keep_nothing`: the script objects stay at 0.70 MB. They grew to 2.61 MB with the wind.
-- `me_flight_three_passes_keep_nothing`: all checkpoints three times in one session.
+- `me_flight_three_passes_keep_nothing`: all checkpoints three times in one session. It lets 3 seconds pass before it counts: the
+  breath of the last players holds none, one or two of them, 431 objects each, for up to 2.4 seconds. That was chance, no growth.
 
 On the Flight route the objects made by script take 1.0 MB in zone 7 and 6.3 MB in zone 8. They took 24.0 and 35.2 MB.
 The route takes the same path, with the same orders, enemies and doors.
