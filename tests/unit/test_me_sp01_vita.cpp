@@ -8197,6 +8197,18 @@ TEST(me_flight_hands_pass_a_volume_and_find_the_wall) {
         CHECK_NEAR(right.y, 3837.f, .01f);
         CHECK_NEAR(left.z, 12577.f, .1f);
     }
+    // The hands are 28 apart, and up to 15 further out each as her view goes down. Looking up moves nothing.
+    const struct { int pitch; float half; } looks[] = {{0, 14.f}, {-5461, 21.5f}, {-10923, 26.99f}, {8192, 14.f}};
+    for (const auto& look : looks) {
+        w.set_rot(game.pc, "Rotation", {look.pitch, 16384, 0});
+        CHECK(w.call_with_object(pawn, names().make("UpdateAgainstWall"), nullptr, "UpdateAgainstWall"));
+        const auto left = w.get_vec(pawn, "AgainstWallLeftHand"), right = w.get_vec(pawn, "AgainstWallRightHand");
+        std::printf("    pitch %d: hands %.2f %.2f\n", look.pitch, double(left.x), double(right.x));
+        CHECK_NEAR(left.x, 842.f + look.half, .1f);
+        CHECK_NEAR(right.x, 842.f - look.half, .1f);
+        CHECK_NEAR(left.y, 3837.f, .01f);
+        CHECK_NEAR(right.z, 12577.f, .1f);
+    }
 }
 
 // A blink of the PC, tick by tick at 30 images a second (01226E10, 01226630): the upper and the lower lid of a man in the Office.

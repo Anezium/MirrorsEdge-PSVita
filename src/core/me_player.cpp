@@ -943,9 +943,11 @@ void hud_post_process(Vm& vm, Frame& f, Object* hud, uint8_t*) {
 uint8_t wall_contact(World& w, Object* pawn) {
     if (w.get_byte(pawn, "WeaponAnimState") == 3 || read_int(pawn, "Health") < 1 ||
         !w.get_object(pawn, "Controller")) return 0;
-    const auto facing = w.get_rot(pawn, "Rotation");
-    float dir[3];
+    const auto facing = w.get_rot(pawn, "Rotation"), look = w.get_rot(w.get_object(pawn, "Controller"), "Rotation");
+    float dir[3], view[3];
     rot_to_vector(facing.pitch, facing.yaw, dir);
+    rot_to_vector(look.pitch, look.yaw, view);
+    const float apart = std::min(0.f, view[2]) * -15.f;  // as she looks down each hand rests further out
     auto dot = [&](Vec3 v) { return dir[0]*v.x + dir[1]*v.y + dir[2]*v.z; };
     const float reach = std::max(40.f, dot(w.get_vec(pawn, "Velocity")) * .7f * .4f);
     auto origin = w.get_vec(pawn, "Location");
@@ -961,9 +963,8 @@ uint8_t wall_contact(World& w, Object* pawn) {
         if (!me_trace::movement_hit(w, pawn, start, end, {2,2,5}, 0x26c6, hit, true, true, SweepContact::Any, batch, &movers,
                                     batch != 0) || hit.source == CollisionSource::Brush || dot(hit.normal) >= -.5f)
             return false;
-        const float adjust = std::min(0.f, dir[2]) * 15.f;
-        w.set_vec(pawn, field_name, {hit.location.x - dir[0]*adjust, hit.location.y - dir[1]*adjust,
-                                      hit.location.z - dir[2]*adjust});
+        const float out = side > 0.f ? apart : -apart;
+        w.set_vec(pawn, field_name, {hit.location.x - dir[1]*out, hit.location.y + dir[0]*out, hit.location.z});
         normal = hit.normal;
         return true;
     };
