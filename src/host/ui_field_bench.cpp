@@ -386,6 +386,44 @@ int ui_row_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int coun
                 std::printf("special\t%s\t%d\t'%s\n", field.c_str(), int(done), value.text.c_str());
             }
     };
+    // The fields that these stores have beside their lists, and the texts of the current objective.
+    Object* stores[3] = {};
+    const char* const kStores[] = {"TdGame.UIDataStore_TdGameData", "TdGame.UIDataStore_TdUnlocksData", "TdGame.UIDataStore_TdGameObjectivesData"};
+    for (int i = 0; i < 3; ++i) {
+        stores[i] = vm.new_object(linker.find_class(kStores[i]), nullptr, names().make("Store"));
+        ui::provider(stores[i]).initialize(runtime, stores[i]);
+        std::vector<ui::Field> all;
+        ui::provider(stores[i]).fields(runtime, stores[i], all);
+        std::printf("own_fields\t%d", i);
+        for (const auto& one : all)
+            if (one.type != ui::FieldType::ProviderCollection) std::printf("\t%s:%d", one.name.c_str(), int(one.type));
+        std::printf("\n");
+    }
+    std::vector<ui::Field> goals;
+    ui::provider(stores[2]).fields(runtime, stores[2], goals);
+    const auto ask_objectives = [&] {
+        const int32_t current = int32_t(dice(4)) - 1;
+        put_whole(stores[2], "CurrentObjectiveIndex", current);
+        for (const auto& list : goals) {
+            if (list.type != ui::FieldType::ProviderCollection || (list.name != "Objectives" && list.name != "Challenges")) continue;
+            Object* one = current >= 0 && size_t(current) < list.providers.size() ? list.providers[size_t(current)] : nullptr;
+            std::printf("goal\t%s", list.name.c_str());
+            for (const char* name : {"FriendlyName", "Description", "ImagePath"}) {
+                if (!one) break;
+                const std::string text = !std::strcmp(name, "ImagePath") && dice(2) ? "EngineResources.DefaultTexture" : kTexts[dice(5)];
+                str_set(array_at(apt::property(one, name).data), text);
+                std::printf("\t'%s", text.c_str());
+            }
+            std::printf("\n");
+        }
+        for (const char* start : {"CurrentObjective", "CurrentChallenge", "currentobjective", "Other"})
+            for (const char* end : {"FriendlyName", "Description", "Image", "Other", ""}) {
+                const std::string field = std::string(start) + end;
+                ui::FieldValue value;
+                const bool done = ui::provider(stores[2]).get(runtime, stores[2], field, -1, value);
+                std::printf("goal_ask\t%s\t%d\t%d\t'%s\n", field.c_str(), int(done), int(value.image != nullptr), value.text.c_str());
+            }
+    };
     // What a script gets in its UIProviderFieldValue.
     const auto told = [](Function* fn, const uint8_t* parms) {
         int32_t done = 0;
@@ -406,7 +444,7 @@ int ui_row_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int coun
         if (!o) continue;
         auto* type = o->cls;
         const bool stretch = apt::property(o, "StretchNameId").data != nullptr;
-        if (stretch) prepare_races(), run_results();
+        if (stretch) prepare_races(), run_results(), ask_objectives();
         std::printf("row\t%s\n", names().str(type->name).c_str());
         std::vector<std::string> tags;
         for (auto* c = type; c; c = c->super_class()) {
@@ -476,6 +514,19 @@ int ui_row_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int coun
                     if (p->pk == PropKind::Name && name < 2) std::memcpy(parms + p->offset, &names_of[name++], sizeof(Name));
                     else if (p->pk == PropKind::Int && p != fn->return_prop) std::memcpy(parms + p->offset, &row, sizeof row);
             }, told);
+            std::printf("held_text\t%s\t%d\t", tag.c_str(), int(row == place));
+            world.event_parms(store, "GetStringValueFromProviderSet", [&](Function* fn, uint8_t* parms) {
+                const Name names_of[] = {names().make(list->name), names().make(tag)};
+                int name = 0;
+                for (const auto* p : fn->own_props)
+                    if (p->pk == PropKind::Name && name < 2) std::memcpy(parms + p->offset, &names_of[name++], sizeof(Name));
+                    else if (p->pk == PropKind::Int && p != fn->return_prop) std::memcpy(parms + p->offset, &row, sizeof row);
+            }, [](Function* fn, const uint8_t* parms) {
+                int32_t done = 0;
+                std::memcpy(&done, parms + fn->return_prop->offset, sizeof done);
+                for (const auto* p : fn->own_props)
+                    if (p->pk == PropKind::Str) std::printf("%d\t'%s\n", int(done != 0), str_get(apt::Value{p, parms + p->offset}.as<ScriptArray>(PropKind::Str)).c_str());
+            });
         }
     }
     return 0;

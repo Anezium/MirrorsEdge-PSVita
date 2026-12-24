@@ -11,6 +11,7 @@ import pathlib, re, struct, sys
 from bench import Tree
 
 KIND, FIELDS, GET, EXPORT = 'UUIResourceDataProvider', 0xCCDDE0, 0xCB36B0, 0x140
+OWN_FIELDS, GOALS, GOAL_FIELD, FROM_SET_TEXT = (0x1286D70, 0x1288780, 0x12881E0), 'UUIDataStore_TdGameObjectivesData', 0x12883E0, 0x128D460
 SPECIAL, RESULT = 0x12979C0, 'UTdTTResult'
 BEATEN = (2, 4, 8, 0x10, 0x20, 0x40)
 DATAS = ('WorldsBest', 'WorldsMonthlyBest', 'WorldsWeeklyBest', 'FriendsBest', 'TargetTime', 'CurrentTime', 'OldPlayerBest')
@@ -94,8 +95,13 @@ def compare(path):
     pc.answer(0x119FE40, 0, lambda a: 1, 0)
     pc.answer(0x10FC960, 1, lambda a: races[0], 4)
     races = [0]
+    goals, goal_table = {}, pc.new('<110I', *pc.read(pc.table(GOALS), '<110I'))
+    pc.write(goal_table + 0x180, '<I', pc.thunk(2, lambda a: goals.get(pc.names[a[0]], 0), 8))  # compared with the lists
+    for name in ('Objectives', 'Challenges'):
+        pc.name(name)
     texts = {tuple(r[1:4]): r[4] for r in rows if r[0] == 'text'}
     pc.answer(0x10E41D0, 6, lambda a: give(a[0], texts.get((pc.text(a[3]), pc.text(a[1]), pc.text(a[2])), '?')), 0)
+    pc.answer(0xCD1B80, 1, lambda a: 0, 4)  # the lists of a store, compared elsewhere
     pc.answer(0xCB5950, 2, lambda a: 0, 8)  # the way of the class above, compared by paths.py
 
     def track_cell(a):  # field, tag, row, value, -1: a row of a list is compared on its own
@@ -126,6 +132,14 @@ def compare(path):
             pc.write(races[0] + 0xEC, '<III', pc.new('<%dI' % len(times), *times), len(times), len(times))
             continue
         if row[0] == 'text':
+            continue
+        if row[0] == 'goal':
+            at = 0
+            if len(row) > 2:
+                at = pc.alloc(0x100)
+                for place, text in zip((0x6C, 0x78, 0x84), row[2:]):
+                    pc.write(at + place, '<III', *(pc.string(text[1:]) if text[1:] else (0, 0, 0)))
+            goals[row[1]] = at
             continue
         if row[0] == 'result':
             at = 0
@@ -217,6 +231,24 @@ def compare(path):
             mine = [str(int(answer != 0)), str(pc.read(value + 8, '<B')), str(int(pc.read(value + 0x18, '<I') != 0)),
                     "'" + (pc.text(data) if size else '')]
             theirs = row[2:]
+        elif row[0] == 'own_fields':
+            at, o = pc.new('<III', 0, 0, 0), pc.alloc(0x200)
+            pc.call(OWN_FIELDS[int(row[1])], o, at)
+            data, count = pc.read(at, '<II')
+            mine = ['%s:%d' % (pc.names[pc.read(data + 24 * i, '<I')], pc.read(data + 24 * i + 8, '<B')) for i in range(count)]
+            theirs = row[2:]
+        elif row[0] == 'goal_ask':
+            value, o = pc.alloc(0x40), pc.new('<I', goal_table)
+            pc.uc.mem_write(value, bytes(0x40))
+            answer = pc.call(GOAL_FIELD, o, pc.new('<III', *(pc.string(row[1]) if row[1] else (0, 0, 0))), value, -1)
+            data, size, _, image = pc.read(value + 0xC, '<4I')
+            mine, theirs = [str(int(answer != 0)), str(int(image != 0)), "'" + (pc.text(data) if size else '')], row[2:]
+        elif row[0] == 'held_text':
+            there[0] = o if row[2] == '1' else 0
+            at = pc.new('<III', 0, 0, 0)
+            answer = pc.call(FROM_SET_TEXT, store, pc.name('AnyList'), 0, 0 if row[1] in ('', 'None') else pc.name(row[1]), 0, 0, at)
+            data, size = pc.read(at, '<II')
+            mine, theirs = [str(int(answer != 0)), "'" + (pc.text(data) if size else '')], row[3:]
         elif row[0] == 'special':
             value = pc.alloc(0x40)
             pc.uc.mem_write(value, bytes(0x40))

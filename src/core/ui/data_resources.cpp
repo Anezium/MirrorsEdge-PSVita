@@ -360,7 +360,7 @@ class GameData : public Resources {
         Resources::fields(rt, self, out);
         out.push_back({"CurrentMap", FieldType::Property, {}});
         out.push_back({"SkipTitleScreen", FieldType::Property, {}});
-        out.push_back({"CurrentMapForCheckpoints", FieldType::Property, {}});
+        out.push_back({"CurrentMapForCheckpoints", FieldType::Collection, {}});  // a number, and still said to be a list
         out.push_back({"CheckpointsForMap", FieldType::Collection, {}});
     }
     bool get(Runtime& rt, Object* self, const std::string& field, int32_t index, FieldValue& out) const override {  // 01293e10
@@ -441,8 +441,8 @@ int32_t open_levels(Runtime& rt) {
     auto* store = find_store(rt.stores, "OnlinePlayerData");
     auto* shown = store ? rt.world.get_object(store, "ProfileProvider") : nullptr;
     auto* profile = shown ? rt.world.get_object(shown, "Profile") : nullptr;
-    float value = 0.f;
-    return profile && setting_number(profile, 1001, value) ? int32_t(value) : 0;
+    int32_t open = 0;
+    return profile && setting_whole(profile, 1001, open) ? open : 0;
 }
 
 // Lists with another name than the rows that they show.
