@@ -732,6 +732,96 @@ const pcbench::Register blend_pose("blend_pose", [](Bench& b) {
     };
 });
 
+// Two clips under a mask, with one key for each bone and two for the root.
+const pcbench::Register masked_clips("mask_pose", [](Bench& b) {
+    constexpr int kBones = 4;
+    struct Parts {
+        MeshEntry mesh;
+        std::array<AnimSequence, 2> sequences;
+        std::vector<std::unique_ptr<SeqBinding>> clips;
+    };
+    auto tree = std::make_shared<OneNode>(b);
+    auto parts = std::make_shared<Parts>();
+    auto& im = tree->im;
+    parts->mesh.mesh.bones.resize(kBones);
+    for (auto& sequence : parts->sequences) {
+        sequence.tracks.resize(kBones);
+        parts->clips.push_back(std::make_unique<SeqBinding>(sequence));
+        auto& clip = *parts->clips.back();
+        clip.bone_track_offsets = {0};
+        for (int n = 0; n < kBones; ++n) {
+            sequence.tracks[size_t(n)].pos.resize(n ? 1 : 2);
+            sequence.tracks[size_t(n)].rot.resize(1);
+            clip.tracks_of_bone.push_back({n});
+            clip.bone_tracks.push_back(n);
+            clip.bone_track_offsets.push_back(n + 1);
+        }
+    }
+    im.mesh_entry = &parts->mesh;
+    im.kinds = {kind_of(im.nodes[0])};
+    im.child_indices = {{1, 2}, {}, {}};
+    im.node_props.resize(3);
+    im.node_props[0].child2_weight = prop(im.nodes[0], "Child2Weight");
+    im.blends.resize(3);
+    im.has_blend = {0, 0, 0};
+    im.has_sequence = {0, 1, 1};
+    im.node_sequences = {nullptr};
+    im.node_sequence_name.resize(1);
+    im.sequence_entries = {nullptr};
+    im.seq_states.resize(3);
+    im.masks.resize(3);
+    im.masks[0] = std::make_unique<BoneMask>();
+    for (int c = 0; c < 2; ++c) {
+        auto* leaf = b.object("clip" + std::to_string(c));
+        auto& fields = im.node_props[size_t(1 + c)];
+        fields.anim_seq_name = prop(leaf, "AnimSeqName");
+        fields.root_bone_option = prop(leaf, "RootBoneOption");
+        im.nodes.push_back(leaf);
+        im.kinds.push_back(Kind::Sequence);
+        im.node_sequences.push_back(leaf);
+        im.node_sequence_name.push_back(read_name(leaf, fields.anim_seq_name));
+        im.sequence_entries.push_back(parts->clips[size_t(c)].get());
+        auto& state = im.seq_states[size_t(1 + c)];
+        state.prev_time = 0.f, state.time = state.length = 1.f, state.looping = false;
+    }
+    return [&b, tree, parts, &im] {
+        const auto at = [&](const std::string& name, int n) -> float& { return b.number(name + "+" + std::to_string(n)); };
+        for (int c = 0; c < 2; ++c) {
+            for (int n = 0; n < kBones; ++n) {
+                auto& track = parts->sequences[size_t(c)].tracks[size_t(n)];
+                const int key = 128 * c + 32 * n;
+                // A clip keeps the opposite turn, sample_track gives it back.
+                track.rot[0] = {-at("pose", key), -at("pose", key + 4), -at("pose", key + 8), at("pose", key + 12)};
+                if (n) track.pos[0] = {at("pose", key + 16), at("pose", key + 20), at("pose", key + 24)};
+                else track.pos[0] = {}, track.pos[1] = {at("way", 12 * c), at("way", 12 * c + 4), at("way", 12 * c + 8)};
+            }
+        }
+        const auto shares = apt::property(im.nodes[0], "Child2PerBoneWeight");
+        auto& mask = *im.masks[0];
+        mask.weight.resize(kBones);
+        for (int n = 0; n < kBones; ++n) mask.weight[size_t(n)] = shares.element(n).as<float>(PropKind::Float);
+        mask.sort_bones();
+        decltype(AnimCache::planning) memory;
+        memory.masks.assign(3, PoseScratch::unused);
+        PosePlan plan;
+        plan.mesh = plan.reference = &parts->mesh.mesh;
+        PlanWriter writer{&im, true, plan, memory};
+        writer.visit(0, 1.f, writer.acquire(), 0);
+        PoseWork work;
+        BoneXform out[kBones];
+        evaluate_pose(plan, BoneSet::first(kBones), work, out);
+        for (int n = 1; n < kBones; ++n) {
+            const auto& x = out[n];
+            const float values[] = {x.rot.x, x.rot.y, x.rot.z, x.rot.w, x.pos.x, x.pos.y, x.pos.z};
+            for (int k = 0; k < 7; ++k) at("out", 32 * n + 4 * k) = values[k];
+        }
+        const auto& sum = memory.sums.front();
+        b.loose("flag") = sum.weight > 0.f;
+        const float way[] = {sum.delta.x, sum.delta.y, sum.delta.z};
+        for (int k = 0; k < 3; ++k) at("root", 16 + 4 * k) = sum.weight > 0.f ? way[k] / sum.weight : 0.f;
+    };
+});
+
 // A clip of two bones with two keys each, at its start and at its end.
 const pcbench::Register clip_root("clip_root", [](Bench& b) {
     auto tree = std::make_shared<OneNode>(b);
