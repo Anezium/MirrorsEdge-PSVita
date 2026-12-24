@@ -204,7 +204,7 @@ class PcSide:
         m.log = self.log
         args = [values[a] if a in values else m.objects.get(a[1:], self.memory.get(a[1:])) if isinstance(a, str) else a
                 for a in case.args]
-        ret = m.run(m.objects.get(case.this) or self.memory.get(case.this, 0), args, case.ret and ('f' if case.ret == 'f' else 'i'))
+        ret = m.run(m.objects.get(case.this) or self.memory.get(case.this, 0), args, case.ret and (case.ret if case.ret in ('f', 'xmm0') else 'i'))
         for at, mask in self.noise.items():
             now = struct.unpack('<I', uc.mem_read(at, 4))[0]
             if (now ^ before[at]) & ~mask:

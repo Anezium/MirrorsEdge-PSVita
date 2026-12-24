@@ -173,6 +173,10 @@ class Machine:
         for at, size in ((STACK, STACK_SIZE), (HEAP, HEAP_SIZE), (THUNKS, 0x10000), (STOP, 0x1000)):
             uc.mem_map(at, size)
         self.main = Code(im, start, end)
+        if b'\x64\xa1\0\0\0\0' in bytes(uc.mem_read(start, 16)):
+            # It links its handler of exceptions at fs:[0], address 0 here. Any other address near 0 is still an error.
+            uc.mem_map(0, 0x1000)
+            uc.hook_add(unicorn.UC_HOOK_MEM_READ | unicorn.UC_HOOK_MEM_WRITE, self.on_invalid, begin=4, end=0xFFF)
         self.codes = [self.main] + [Code(im, a, b) for a, b in code]
         self.ranges = sorted((c.start, c.end) for c in self.codes)
         self.edges = set().union(*(c.edges for c in self.codes))
@@ -323,7 +327,7 @@ class Machine:
         self.written.clear()
 
     def run(self, this, args, kind):
-        """One call. `args` are 32-bit words, `kind` the return: 'f' (ST0), 'i' (EAX) or None."""
+        """One call. `args` are 32-bit words, `kind` the return: 'f' (ST0), 'xmm0', 'i' (EAX) or None."""
         uc = self.uc
         if self.written:
             raise BenchFailure('restore() was not called after the last run')
@@ -346,8 +350,10 @@ class Machine:
         if uc.reg_read(ux.UC_X86_REG_EIP) != STOP:
             raise BenchFailure('did not come back within 200000 instructions')
         left = uc.reg_read(ux.UC_X86_REG_ESP) - esp - 4 - 4 * len(args)
-        if left:
+        if left and left != -4 * len(args):  # a C function leaves its arguments
             raise BenchFailure(f'the case gives {len(args)} stack words, the function removes {len(args) + left // 4}')
+        if kind == 'xmm0':
+            return uc.reg_read(ux.UC_X86_REG_XMM0) & 0xFFFFFFFF
         if kind == 'f':
             # Read it the way the callers do, through a store of 32 bits.
             uc.mem_write(STOP + 0x100, b'\xd9\x1d' + struct.pack('<I', STOP + 0x200))

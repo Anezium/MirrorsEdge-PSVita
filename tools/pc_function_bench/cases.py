@@ -395,3 +395,67 @@ case('hit_reaction', 0x1236510, 0x123688C, 'src/core/me_sp01.cpp:643',
      host='native:UpdateHitReaction', refs={'self.HitReactionNode': 'node', 'self.HitReactionNode2': 'node2'}, shape=flinch,
      code=[(0x4A0D70, 0x4A0F10), (0x1171B10, 0x1171B73)], note='with our table of sines',
      tables={SINES: OUR_SINES}, stubs={0x1311720: Stub('pow', 0, power, 'x87')})
+
+# The scripted sounds.
+RAMP = [('PlaybackTime', 0, 20), ('AdjustVolumeStartTime', 0, 20), ('AdjustVolumeStopTime', 0, 20)]
+LEVELS = [0, bits(.3), bits(.3), bits(1.), bits(.65), bits(2.5)]
+case('sound_ramp', 0xB65C20, 0xB65D19, 'src/core/scripted_sound.cpp', {'self': 'AudioComponent'},
+     [F(f'self.{k}', 'f', a, b) for k, a, b in RAMP] +
+     [F(f'self.{k}', 'f', choices=LEVELS) for k in ('AdjustVolumeTargetVolume', 'CurrAdjustVolumeTargetVolume')],
+     [('ret', 'f'), ('self.CurrAdjustVolumeTargetVolume', 'f')], title='UAudioComponent, the value of AdjustVolume', ret='f')
+
+
+def line_of_sound(m, this, args):
+    _, source, end, start, flags, _, light = args
+    if flags != 0x2286 or light or end != m.spans_by_label['listener'] or source or start != m.objects['self'] + 0x164:
+        raise BenchFailure(f'another line: {flags:x}')
+    return m.log['values']['clear']
+
+
+def sound_event(m, this, args):
+    m.log['event.OcclusionChanged'] = m.log.get('event.OcclusionChanged', 0) + 1
+    m.log['changed_to'] = args[0]
+
+
+def near_interval(v, r):
+    if r.random() < .3:
+        v['now'] = bits(real(v['self.LastOcclusionCheckTime']) + real(v['self.OcclusionCheckInterval']))
+
+
+case('sound_occlusion', 0xB65860, 0xB659A6, 'src/core/scripted_sound.cpp', {'self': 'AudioComponent', 'cue': 'SoundCue'},
+     [F('now', 'f', 0, 600), F('clear', 'b'), F('self.OcclusionCheckInterval', 'f', choices=[0, bits(.2), bits(1.), bits(2.), bits(-1.)]),
+      F('self.LastOcclusionCheckTime', 'f', 0, 600), F('self.bWasOccluded', 'b'), F('self.Owner', 'r:cue', choices=[0]),
+      F('cue.MaxAudibleDistance', 'f', choices=[bits(524288.), bits(8000.), bits(524287.), 0])],
+     [('self.LastOcclusionCheckTime', 'f'), ('self.bWasOccluded', 'b'), ('event.OcclusionChanged', 'i'), ('changed_to', 'i')],
+     title='UAudioComponent, the test for a wall', args=['&listener'], blocks={'listener': 12}, refs={'self.SoundCue': 'cue'}, shape=near_interval,
+     globals={0x1FFBCA4: 0x3000}, stubs={0xB83190: Stub('the clock', 0, lambda m, t, a: real(m.log['values']['now']), 'f'),
+                                         0xC14910: Stub('a line', 7, line_of_sound), 0xB64E20: Stub('OcclusionChanged', 1, sound_event)})
+
+
+# The list that the walk keeps on the heap: always the same block here.
+def list_add(m, this, args):
+    data, num, size = struct.unpack('<Iii', m.uc.mem_read(this, 12))
+    m.compare(m.spans_by_label['heap'], 256)
+    m.uc.mem_write(this, struct.pack('<Iii', m.spans_by_label['heap'], num + args[0], 64))
+    return num
+
+
+def list_cut(m, this, args):
+    data, num, size = struct.unpack('<Iii', m.uc.mem_read(this, 12))
+    if args[0] != num - args[1]:
+        raise BenchFailure('removes from the middle')
+    m.uc.mem_write(this + 4, struct.pack('<i', num - args[1]))
+
+
+FREE = 0x125C025  # the space after the function, for the way back into the allocator
+SOUNDS = {'cue': 'SoundCue', 'mix': 'SoundNodeMixer', 'delay': 'SoundNodeDelay', **{f'wave{n}': 'SoundNodeWave' for n in range(3)}}
+case('longest_wave', 0x125BE60, 0x125C025, 'src/core/scripted_sound.cpp', SOUNDS,
+     [F('cue.FirstNode', 'r:mix', choices=[1]), F('mix.ChildNodes[0]', 'r:delay'), F('mix.ChildNodes[1]', 'r:wave0'), F('mix.ChildNodes[2]', 'r:wave1'),
+      F('delay.ChildNodes[0]', 'r:wave2'), F('delay.ChildNodes[1]', 'r:wave0')] + [F(f'wave{n}.Duration', 'f', 0, 60, edges=[0]) for n in range(3)] +
+     [F('table+12', 'i', choices=[FREE])],
+     [('ret', 'f')], title='the longest wave of a cue', args=['&mix'], ret='xmm0',
+     arrays={'mix.ChildNodes': 3, 'delay.ChildNodes': 2, **{f'wave{n}.ChildNodes': 0 for n in range(3)}}, blocks={'heap': 256, 'allocator': 4, 'table': 16}, refs={'allocator+0': 'table'},
+     globals={0x1F78AA0: 0x1234, 0x2018708: 0}, stubs={FREE: Stub('free', 1, lambda m, t, a: 0),
+                                         0x404320: Stub('the allocator', 0, lambda m, t, a: m.set_global(0x2018708, m.spans_by_label['allocator'])),
+                                         0x4DF380: path_cast('SoundNodeWave', 'wave0', 'wave1', 'wave2'), 0x40ADC0: Stub('add', 3, list_add),
+                                         0x10DE6C0: Stub('cut', 4, list_cut)})
