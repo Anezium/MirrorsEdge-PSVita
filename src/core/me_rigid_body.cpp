@@ -342,8 +342,11 @@ void MeRigidBodies::write(World& w, Object* component, Entry& entry) {
 }
 
 Vec3 me_radial_impulse(Vec3 origin, float radius, float strength, bool fades, Vec3 centre) {
-    const Vec3 way = sub(centre, mul(origin, .02f));
-    const float far = float(std::sqrt(double(way.x) * way.x + double(way.y) * way.y + double(way.z) * way.z)), units = far * kUnits;
+    // The PC keeps the differences in its wide registers for the length.
+    const Vec3 from = mul(origin, .02f);
+    const double x = double(centre.x) - from.x, y = double(centre.y) - from.y, z = double(centre.z) - from.z;
+    const Vec3 way{float(x), float(y), float(z)};
+    const float far = float(std::sqrt(z * z + y * y + x * x)), units = far * kUnits;
     if (units > radius) return {};
     const float inverse = far != 0 ? 1.f / far : 1.f;
     const float much = fades ? (1.f - units / radius) * (strength * .02f) : strength * .02f;

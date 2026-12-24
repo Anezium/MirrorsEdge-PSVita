@@ -6876,7 +6876,7 @@ void n_AddRadialImpulse(Vm& vm, Frame& f, Object* self, uint8_t*) {
     if (!vm.last_parm_given()) speed = false;
     vm.finish(f);
     auto* body = rigid_body(vm, f, self);
-    if (!body) return;  // as on the PC when the component has no body
+    if (!body || W(vm, f).get_bool(self, "bIgnoreRadialImpulse")) return;
     if (!speed) {
         log_once(vm, "Engine.PrimitiveComponent.AddRadialImpulse", "a body has no mass here, so only a change of speed moves it");
         return;

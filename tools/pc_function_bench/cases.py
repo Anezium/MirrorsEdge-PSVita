@@ -601,6 +601,36 @@ case('zone', 0x12C3E60, 0x12C4647, 'src/core/zone_ambience.cpp',
             DEVICE: Stub('the device', 0, lambda m, t, a: m.spans_by_label['device']), SET_VOLUME: Stub('mix volume', 4, mix_group), SET_FILTER: Stub('mix filter', 4, mix_group),
             0xB6A300: zone_fade('in'), 0xB6FE70: zone_fade('out')})
 
+# What a blast gives to one body. Five addresses that the case never runs stand for the functions of the body, two for those of C.
+GET_BODY = 0xD42E20  # the slot of a StaticMeshComponent
+BODY = {0x74: 0xFE1040, 0x16C: 0xFE10C0, 0xAC: 0xF7F0B0, 0x120: 0xFE1140, 0x15C: 0xFE11C0}
+IS_NAN, IS_FINITE = 0xFE1240, 0xFE12C0
+
+
+def centre_of_mass(m, this, args):
+    m.uc.mem_write(args[0], struct.pack('<3I', *(m.log['values'][f'centre+{4 * k}'] for k in range(3))))
+    return args[0]
+
+
+def give_impulse(m, this, args):
+    if args[1] != (2 if m.log['values']['velocity'] else 1) or args[2] != 1:
+        raise BenchFailure('another kind of push')
+    for k, v in enumerate(vector(m, args[0])):
+        m.log['event.' + 'xyz'[k]] = v
+
+
+case('radial_impulse', 0xD45C80, 0xD45CFB, 'src/core/me_rigid_body.cpp', {'self': 'StaticMeshComponent'},
+     [*axes('origin', -3000, 3000), F('radius', 'f', 0, 8000), F('strength', 'f', -2000, 2000), F('falloff', 'i', choices=[0, 1]), F('velocity', 'b'), F('self.bIgnoreRadialImpulse', 'b', choices=[0]), F('self.StaticMesh', 'r:self', choices=[0]),
+      *axes('centre', -60, 60)],
+     [(f'event.{k}', 'f') for k in 'xyz'], title='UPrimitiveComponent::AddRadialImpulse', args=['&origin', 'radius', 'strength', 'falloff', 'velocity'],
+     host_args=[], blocks={'origin': 12, 'body': 4, 'body_table': 0x180}, readable=['origin', 'body', 'body_table'], refs={'body+0': 'body_table'},
+     words={f'body_table+{k}': v for k, v in BODY.items()}, code=[(0xD44FB0, 0xD450F4), (0xF8C510, 0xF8C549), (0xD42960, 0xD429FB), (0x6BF3F0, 0x6BF404)],
+     globals={0x1A8B694: IS_NAN, 0x1A8B690: IS_FINITE},
+     stubs={GET_BODY: Stub('the body', 2, lambda m, t, a: m.spans_by_label['body']), BODY[0x74]: Stub('it moves', 0, lambda m, t, a: 1),
+            BODY[0x16C]: Stub('it is not held', 1, lambda m, t, a: 0), BODY[0xAC]: Stub('centre of mass', 1, centre_of_mass),
+            BODY[0x120]: Stub('push', 3, give_impulse), BODY[0x15C]: Stub('wake', 1, lambda m, t, a: 0),
+            IS_NAN: Stub('not a number', 0, lambda m, t, a: 0), IS_FINITE: Stub('finite', 0, lambda m, t, a: 1)})
+
 # How far a guard fights, and the times of his bursts. The weapon asks its owner if he chases her.
 ARMED = {'self': 'TdBotPawn', 'weapon': 'TdWeapon', 'owner': 'TdBotPawn', 'bot': 'TdAIController'}
 ARMED_CASTS = {0x11F3660: path_cast('TdBotPawn', 'self', 'owner')}
