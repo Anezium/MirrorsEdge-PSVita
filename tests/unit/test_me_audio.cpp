@@ -1029,6 +1029,7 @@ TEST(me_audio_office_short_loop_gives_the_same_bits) {
         const auto saved = audio_options();
         AudioRuntimeOptions options;
         options.asset_dir = std::string(flight) + "/INT";
+        options.capture = true;
         audio_set_options(options);
         register_audio_natives(vm, w);
         audio_set_options(saved);
@@ -1060,14 +1061,15 @@ TEST(me_audio_office_short_loop_gives_the_same_bits) {
             if (i >= 20 && i - 20 < started.size() && i % 3 == 0 && started[i - 20]) audio->component_fade_out(started[i - 20], .4f, 0);
             if (i >= 60 && i - 60 < started.size() && started[i - 60]) audio->component_stop(started[i - 60]);
             audio->tick(1.f / 30);
-            out.insert(out.end(), audio->mixer().block().begin(), audio->mixer().block().end());
         }
+        audio->flush_output();
+        out = audio->mixer().captured();
         const auto& s = audio->mixer().stats();
         const auto* f = AudioMixer::frames_by_loop;
         std::printf("    %s: %zu cues, %zu samples, at most %d voices, %d voices started, voice frames: usual %llu, vorbis %llu, fading %llu, "
-                    "muffled %llu; silent %llu; errors %d\n", slow ? "old loop" : "short loop", cues.size(), out.size(), s.max_active, s.voices_started,
+                    "muffled %llu; silent %llu; mixer %.0f ms; errors %d\n", slow ? "old loop" : "short loop", cues.size(), out.size(), s.max_active, s.voices_started,
                     (unsigned long long)f[0], (unsigned long long)f[1], (unsigned long long)f[2], (unsigned long long)f[3],
-                    (unsigned long long)s.silent_frames, audio->stats().errors);
+                    (unsigned long long)s.silent_frames, s.mix_cpu_ms, audio->stats().errors);
     };
     std::vector<int16_t> quick, old, again;
     play(false, quick);
