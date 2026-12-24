@@ -9973,17 +9973,18 @@ TEST(me_sp01_a_roll_keeps_its_speed_when_it_ends) {
     CHECK_EQ(perfect, 4);
 }
 
-// A policeman strikes her from 75 units, straight in front, on the roof of the Edge. PC (pc-melee-blow.tsv, 30 Hz):
-// every blow takes 40 health, 20 ticks after his move becomes 17.
-TEST(me_edge_a_blow_from_the_front_hits_as_on_the_pc) {
+// A policeman strikes her from 75 units. PC, straight in front (pc-melee-blow.tsv, 30 Hz): 40 health, 20 ticks after his
+// move becomes 17. When she steps aside during the blow, his turn of 360 degrees a second and his hit angle of 75
+// degrees decide; both were 0 while the loader lost the inherited members. That second blow has no PC recording.
+// ME_TEST_SWITCH=structs_lose_inherited turns the case red. It needs a process of its own: the classes of a session stay.
+TEST(me_edge_a_policemans_blow_hits_as_on_the_pc) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_SP01_STAGE");
     if (!data || !stage) return amrtest::skip("set ME_SP01_DATA and ME_SP01_STAGE");
-    for (const bool faulty : {false, true}) {
 #ifdef AMR_TEST_SWITCHES
-        test_switch::structs_lose_inherited = faulty;
-#else
-        if (faulty) break;
+    if (const char* fault = std::getenv("ME_TEST_SWITCH")) CHECK(test_switch::set(fault));
 #endif
+    struct Blow { int after = -1, health = 0; };
+    const auto strike = [&](float step_aside) {
         Sp01VitaSession session;
         Sp01VitaOptions options;
         options.root = data;
@@ -9995,63 +9996,55 @@ TEST(me_edge_a_blow_from_the_front_hits_as_on_the_pc) {
         FlightLift game{session};
         auto& w = game.w;
         game.ticks(90);
-        std::vector<Object*> men;
-        for (auto* o : w.actors())
-            if (o && w.is_live(o) && apt::is_a(o, "TdBotPawn_PatrolCop") && w.get_object(w.get_object(o, "myController"), "Enemy") == game.pawn())
-                men.push_back(o);
-        if (men.empty()) throw std::runtime_error("no policeman");
-        auto* cop = men.front();
-        for (size_t i = 1; i < men.size(); ++i) w.event(men[i], "Suicide");
-        const auto place = [&](Object* who, Vec3 at, int yaw) {
-            w.set_vec(who, "Location", at);
-            w.set_vec(who, "Velocity", {});
-            w.set_rot(who, "Rotation", {0, yaw, 0});
-            w.set_rot(who, "DesiredRotation", {0, yaw, 0});
-            // The script measures the angle of a blow from the view of the controller.
-            w.set_rot(w.get_object(who, "myController"), "Rotation", {0, yaw, 0});
+        Object* cop = nullptr;
+        for (auto* o : w.actors()) {
+            if (!o || !w.is_live(o) || o->cls->name != names().make("TdBotPawn_PatrolCop")) continue;
+            if (!cop) cop = o;
+            else w.event(o, "Suicide");
+        }
+        if (!cop) throw std::runtime_error("no policeman");
+        // A policeman of a chase pushes her instead (move 84). The one of the recording strikes.
+        w.set_bool(cop, "bChaseAI", false);
+        const auto health = [&]() -> int32_t& {
+            return *reinterpret_cast<int32_t*>(game.pawn()->props + apt::find_property(game.pawn()->cls, "Health")->offset);
         };
-        const auto* health = apt::find_property(game.pawn()->cls, "Health");
-        const auto life = [&] { int32_t v; std::memcpy(&v, game.pawn()->props + health->offset, 4); return v; };
-        game.put({-9135.73f, -2009.96f, 7261.f}, -393);
-        game.ticks(10);
-        const float floor = w.get_vec(game.pawn(), "Location").z;
-        const auto state_now = [&](Object* o) {
-            const auto* f = w.script_state(o);
-            return f && f->state ? names().str(f->state->name) : std::string("none");
+        health() = 100;
+        const auto his = w.get_vec(cop, "Location");
+        const int yaw = w.get_rot(cop, "Rotation").yaw;
+        const auto beside = [&](float degrees) {
+            const double way = (yaw / 32768. + degrees / 180.) * 3.14159265358979;
+            game.put({float(his.x + 75 * std::cos(way)), float(his.y + 75 * std::sin(way)), his.z}, yaw + 32768 + int(degrees * 182.04f));
         };
-        // He decides alone. Only the ticks of his own blows count: he may also shoot.
-        int blows = 0, hits = 0, first = 0, since = -1, before = 0;
-        game.put({-9135.73f, -2009.96f, floor}, -393);
-        place(cop, {-9060.85f, -2014.15f, floor}, 32244);
-        for (int tick = 1, was = -1; tick <= 400 && blows < 3; ++tick) {
+        beside(0.f);
+        int since = -1;
+        for (int tick = 0; tick < 90; ++tick) {
             game.ticks(1);
-            const int now = w.get_byte(cop, "MovementState");
-            const auto a = w.get_vec(cop, "Location"), b = w.get_vec(game.pawn(), "Location");
-            if (now != was) std::printf("    %s tick %d: his move %d, hers %d, distance %.1f, health %d, state %s\n", faulty ? "old reset" : "loader", tick, now,
-                                        game.move(), double(std::hypot(a.x - b.x, a.y - b.y)), life(), state_now(w.get_object(cop, "myController")).c_str());
-            if (now == 17 && was != 17) since = 0, before = life();
-            else if (since >= 0) {
-                ++since;
-                if (life() < before) {
-                    std::printf("    a blow takes %d health after %d ticks\n", before - life(), since);
-                    hits += before - life() == 40;
-                    if (!blows++) first = since;
-                    since = -1;
-                    const int32_t full = 100;
-                    std::memcpy(game.pawn()->props + health->offset, &full, 4);
-                } else if (now != 17) std::printf("    a blow misses\n"), since = -1, ++blows;
+            const bool strikes = w.get_byte(cop, "MovementState") == 17;
+            if (since < 0) {
+                if (strikes) {
+                    since = 0, health() = 100;
+                    auto* move = apt::property(cop, "Moves").element(17).object();
+                    std::printf("    his blow:");
+                    for (const char* f : {"HitAngle", "HitRange", "AttackSpeed", "RotationSpeed", "HitDetectionStartTime", "PredictionTime"})
+                        std::printf(" %s %.2f", f, double(apt::property(move, "AttackProperties").field(f).as<float>(PropKind::Float)));
+                    std::printf("\n");
+                }
+                continue;
             }
-            was = now;
+            ++since;
+            if (health() < 100) return Blow{since, 100 - health()};
+            if (!strikes) return Blow{};
+            if (since == 10 && step_aside) beside(step_aside);
         }
-        if (faulty) CHECK(hits < 3);
-        else {
-            CHECK_EQ(hits, 3);
-            CHECK(std::abs(first - 20) <= 1);
-        }
-    }
-#ifdef AMR_TEST_SWITCHES
-    test_switch::structs_lose_inherited = false;
-#endif
+        return Blow{};
+    };
+    const auto say = [](const char* what, Blow b) { std::printf("    %s: %d health after %d ticks\n", what, b.health, b.after); };
+    const Blow front = strike(0.f), aside = strike(30.f);
+    say("in front", front);
+    say("she steps 30 degrees aside", aside);
+    CHECK_EQ(front.health, 40);
+    CHECK_EQ(front.after, 20);
+    CHECK_EQ(aside.health, 40);
 }
 
 // The PC opens the map again to resume a checkpoint, so its clock starts at zero. A reload after a death goes on in the

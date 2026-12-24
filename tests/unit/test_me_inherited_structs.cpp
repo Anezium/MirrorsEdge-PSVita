@@ -17,6 +17,7 @@
 #include "core/props.h"
 #include "core/particle_source.h"
 #include "core/test_switch.h"
+#include "vita/me_sp01_vita.h"
 #include "test.h"
 
 using namespace amr;
@@ -200,8 +201,50 @@ TEST(me_inherited_struct_members_of_the_game_packages) {
 #endif
 }
 
-// The same members read in the running PC game, class defaults and living objects: ME_STRUCT_LIVE names the table
-// (object, class, struct, member, value). A living object is compared with our defaults of its class.
+// The members read in the running PC game, class defaults and living objects: ME_STRUCT_LIVE names the table (object,
+// class, struct, member, value). A living object is compared with our defaults of its class.
+namespace {
+
+struct Live { size_t rows = 0, absent = 0, different = 0; };
+
+Live compare_live(Linker& lk, const char* table, bool show) {
+    Live out;
+    std::map<std::string, std::pair<size_t, std::string>> groups;
+    std::ifstream file(table);
+    std::string line;
+    std::getline(file, line);
+    while (std::getline(file, line)) {
+        std::istringstream in(line);
+        std::string object, cls, structure, member, value;
+        std::getline(in, object, '\t'), std::getline(in, cls, '\t'), std::getline(in, structure, '\t');
+        std::getline(in, member, '\t'), std::getline(in, value, '\t');
+        const Object* o = nullptr;
+        for (const char* package : {"TdGame", "TdSharedContent", "TdSpContent", "Engine"})
+            if (!o) o = lk.find(std::string(package) + ".Default__" + cls);
+        ++out.rows;
+        const auto v = o ? apt::property(o, structure.c_str()).field(member.c_str()) : apt::Value{};
+        if (!v.property) {
+            ++out.absent;
+            continue;
+        }
+        char* end = nullptr;
+        const double pc = value == "True" ? 1. : value == "False" ? 0. : std::strtod(value.c_str(), &end);
+        const bool words = end && *end;
+        const double ours = v.property->pk == PropKind::Int ? double(v.as<int32_t>(PropKind::Int)) : number(v);
+        if (words ? NameTable::lower(text(v)) == NameTable::lower(value) : std::fabs(ours - pc) <= 1e-4 * std::max(1., std::fabs(pc))) continue;
+        ++out.different;
+        auto& group = groups[cls + "." + structure];
+        ++group.first;
+        group.second += " " + member + "=" + text(v) + "/" + value;
+    }
+    for (const auto& [name, group] : groups)
+        if (show) std::printf("    %s: %zu (ours/PC)%s\n", name.c_str(), group.first, group.second.substr(0, 160).c_str());
+    std::printf("    %zu values, %zu differ, %zu absent\n", out.rows, out.different, out.absent);
+    return out;
+}
+
+}  // namespace
+
 TEST(me_inherited_structs_equal_the_running_pc_game) {
     const char *plain = std::getenv("ME_PLAZA_PLAIN"), *live = std::getenv("ME_STRUCT_LIVE");
     if (!plain || !live) return amrtest::skip("set ME_PLAZA_PLAIN and ME_STRUCT_LIVE");
@@ -213,48 +256,36 @@ TEST(me_inherited_structs_equal_the_running_pc_game) {
         lk.add_package(std::move(pkg));
     }
     CHECK(lk.link());
-    for (const bool faulty : {false, true}) {
+    CHECK(instantiate_all(lk, nullptr));
+    const auto now = compare_live(lk, live, true);
+    CHECK(now.rows > 0);
+    CHECK_EQ(now.different, 0u);
+    CHECK_EQ(now.absent, 0u);
 #ifdef AMR_TEST_SWITCHES
-        test_switch::structs_lose_inherited = faulty;
-#else
-        if (faulty) break;
-#endif
-        CHECK(instantiate_all(lk, nullptr));
-        std::ifstream file(live);
-        size_t rows = 0, absent = 0, different = 0;
-        std::string line;
-        std::getline(file, line);
-        while (std::getline(file, line)) {
-            std::istringstream in(line);
-            std::string object, cls, structure, member, value;
-            std::getline(in, object, '\t'), std::getline(in, cls, '\t'), std::getline(in, structure, '\t');
-            std::getline(in, member, '\t'), std::getline(in, value, '\t');
-            ++rows;
-            const Object* o = nullptr;
-            for (const char* package : {"TdGame", "TdSharedContent", "TdSpContent", "Engine"})
-                if (!o) o = lk.find(std::string(package) + ".Default__" + cls);
-            const auto v = o ? apt::property(o, structure.c_str()).field(member.c_str()) : apt::Value{};
-            if (!v.property) {
-                ++absent;
-                if (!faulty) std::printf("    absent: %s\n", line.c_str());
-                continue;
-            }
-            char* end = nullptr;
-            const double pc = value == "True" ? 1. : value == "False" ? 0. : std::strtod(value.c_str(), &end);
-            const std::string ours = text(v);
-            const bool words = end && *end;
-            const bool same = words ? NameTable::lower(ours) == NameTable::lower(value)
-                : std::fabs((v.property->pk == PropKind::Int ? double(v.as<int32_t>(PropKind::Int)) : number(v)) - pc) <= 1e-4 * std::max(1., std::fabs(pc));
-            if (same) continue;
-            ++different;
-            if (!faulty) std::printf("    %s %s.%s: %s, PC %s\n", object.c_str(), structure.c_str(), member.c_str(), ours.c_str(), value.c_str());
-        }
-        std::printf("    %s: %zu values, %zu differ, %zu absent\n", faulty ? "old reset" : "loader", rows, different, absent);
-        CHECK(rows > 0);
-        if (faulty) CHECK(different > 0);
-        else CHECK(different == 0 && absent == 0);
-    }
-#ifdef AMR_TEST_SWITCHES
+    test_switch::structs_lose_inherited = true;
+    CHECK(instantiate_all(lk, nullptr));
     test_switch::structs_lose_inherited = false;
+    std::printf("    old reset:\n");
+    CHECK(compare_live(lk, live, false).different > 0);
 #endif
+}
+
+// The same in a session of the game, after its settings files have written over the class defaults. ME_TEST_SWITCH puts
+// the old reset back for the whole process.
+TEST(me_inherited_structs_of_a_session_equal_the_pc) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_SP01_STAGE"), *live = std::getenv("ME_STRUCT_LIVE");
+    if (!data || !stage || !live) return amrtest::skip("set ME_SP01_DATA, ME_SP01_STAGE and ME_STRUCT_LIVE");
+#ifdef AMR_TEST_SWITCHES
+    if (const char* fault = std::getenv("ME_TEST_SWITCH")) CHECK(test_switch::set(fault));
+#endif
+    Sp01VitaSession session;
+    Sp01VitaOptions options;
+    options.root = data;
+    options.stage = stage;
+    options.language = "FRA";
+    std::string why;
+    if (!session.boot(options, why) || !session.start(why)) throw std::runtime_error(why);
+    const auto now = compare_live(session.story().scene.world.linker(), live, true);
+    CHECK(now.rows > now.absent);
+    CHECK_EQ(now.different, 0u);
 }
