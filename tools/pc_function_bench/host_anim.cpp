@@ -1,6 +1,7 @@
 // The nodes of the animation trees. The file is included, not linked, to reach its local functions.
 #include "core/animtree.cpp"
 
+#include "core/me_parkour.h"
 #include "host.h"
 
 using namespace amr;
@@ -204,6 +205,16 @@ const pcbench::Register active("set_active_move", [](Bench& b) {
         auto& blend = im.blends[0];
         blend.reset(blend.child_count, read_int(node, tree->fields.active_child));
         b.loose("ret") = runtime->set_active_move(node, int(b.loose("child")), b.loose("force") != 0);
+    };
+});
+
+// What the pawn sets on a clip after its slot has started it. A length of 0 is a clip that did not start.
+const pcbench::Register clip_options("clip_options", [](Bench& b) {
+    return [&b] {
+        const bool started = b.number("length") != 0.f;
+        if (started)
+            me_set_custom_anim_options(b.world, b.object("slot"), b.object("seq"), b.loose("motion") != 0, b.loose("rotation") != 0);
+        b.loose("ret") = started;
     };
 });
 

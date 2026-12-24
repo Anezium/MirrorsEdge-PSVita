@@ -211,6 +211,26 @@ case('set_active_move', 0x1210020, 0x12100AA, 'src/core/animtree.cpp:6556', {'se
      ret='i', args=['child', 'force'], refs={'self.SkelComponent': 'mesh', 'mesh.Owner': 'pawn'}, arrays={'self.Children': 6, 'self.TargetWeight': 6, 'self.BlendWeight': 2, 'self.BlendOutWeight': 2},
      elements={'self.Children': CHILD}, code=[(0xCF13A0, 0xCF147E)], title='UTdAnimNodeBlendList::SetActiveMove')
 
+# A clip of a move has started in a slot: its root options and the two events that it sends to the pawn.
+def start_clip(m, this, args):
+    """Gives the length. The class of the clip is empty like the answer for AnimNodeSequence, so the test of the class says yes."""
+    at = m.objects['seq'] + 0x34
+    m.allow(at, 4)
+    m.uc.mem_write(at, bytes(4))
+    return real(m.log['values']['length'])
+
+
+NOTHING = Stub('the class of a node', 0, lambda *a: 0)
+case('clip_options', 0x12BAA50, 0x12BAB2F, 'src/core/me_parkour.cpp:250', {'self': 'TdPlayerPawn', 'slot': 'TdAnimNodeSlot', 'seq': 'TdAnimNodeSequence'},
+     [F('self.CustomCameraNode', 'r:slot'), F('self.CustomWeaponNode1p', 'r:slot'), F('seq.bDeltaCameraAnimation', 'b', choices=[0]), F('length', 'f', 0, 4), F('motion', 'i', choices=[0, 1]), F('rotation', 'i', choices=[0, 1]), F('slot.CustomChildIndex', 'i', choices=[1]), F('slot.bIsPlayingCustomAnim', 'b', choices=[1]),
+      F('slot.Children[0].Anim', 'i', choices=[0]), F('slot.Children[1].Anim', 'r:seq', choices=[1]), F('seq.bCauseActorCeaseRelevant', 'b'), F('seq.bCauseActorAnimEnd', 'b'), F('zero', 'i', choices=[0])] +
+     [F(f'seq.Root{k}Option[{n}]', 'y', 0, 2) for k in ('Bone', 'Rotation') for n in range(3)],
+     [('ret', 'i'), ('seq.bCauseActorCeaseRelevant', 'b'), ('seq.bCauseActorAnimEnd', 'b'), ('slot.bIsPlayingCustomAnim', 'b')] + [(f'seq.Root{k}Option[{n}]', 'y') for k in ('Bone', 'Rotation') for n in range(3)],
+     ret='i', args=['&slot'] + ['zero'] * 7 + ['motion', 'rotation'], arrays={'slot.Children': 2}, elements={'slot.Children': CHILD},
+     code=[(0xCF3270, 0xCF3293), (0xCF32A0, 0xCF32E4), (0x120DED0, 0x120DEF2), (0xCF31B0, 0xCF326C), (0x121F600, 0x121F634)],
+     stubs={0xCF67A0: Stub('start the clip in the slot', 7, start_clip, 'f'), 0xCF0580: cast(), 0x121D480: cast(), 0xD05FF0: NOTHING, 0xD02660: NOTHING},
+     scratch={0x1FFCE74: 4}, globals={0x1FFCE74: 0}, ignored={'seq.bDeltaCameraAnimation': 'set by the change of the view that follows her clips, me/arms-follow-view'}, title='ATdPawn::PlayCustomAnim in one slot')
+
 
 # The sequences.
 SPEEDS = [F('self.ScalePlayRateBySpeed', 'b'), F('self.InversePlayRate', 'b'), F('self.ScalePlayRateType', 'y', 0, 5), F('self.BaseSpeed', 'f', 0, 700),
