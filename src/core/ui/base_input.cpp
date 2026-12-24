@@ -210,6 +210,8 @@ uint8_t mode_of(Runtime& r, Object* scene) {
     return mode;
 }
 
+}  // namespace
+
 bool scene_input(Runtime& r, Object* scene, InputEvent event) {  // UIScene 23C 0x00c7d350, for a stick 0x00c7d580
     const uint8_t mode = mode_of(r, scene);  // 0x00c55b90
     if (mode == None) return false;
@@ -226,6 +228,8 @@ bool scene_input(Runtime& r, Object* scene, InputEvent event) {  // UIScene 23C 
         event_call(r, scene, "PlayInputKeyNotification", {event});
     return used || mode != MatchingOnly;
 }
+
+namespace {
 
 bool client_input(Runtime& r, const InputEvent& event) {  // GameUISceneClient 144 0x00c278f0, 148 0x00c213e0
     auto& held = input_of(r).held;

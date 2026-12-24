@@ -291,7 +291,8 @@ struct Drive {
     static std::string name(const Object* o) { return names().str(o->cls->name); }
     std::string who(const Object* o) const {  // a widget, or a state of one
         if (const int at = id(o); at >= 0) return std::to_string(at);
-        return std::to_string(id(o->outer)) + "." + name(o);
+        const int owner = o ? id(o->outer) : -1;
+        return owner < 0 ? "?" : std::to_string(owner) + "." + name(o);
     }
     void tree() {
         std::set<const Class*> kinds;
@@ -320,9 +321,31 @@ struct Drive {
             std::printf("default\t%d\t%s", id(o), first ? names().str(first->name).c_str() : "-");
             for (auto* type : objects(o, "DefaultStates")) std::printf("\t%s", type ? names().str(type->name).c_str() : "-");
             std::printf("\n");
-            const auto bound = apt::property(o, "__NotifyActiveStateChanged__Delegate").as<ScriptDelegate>(PropKind::Delegate);
-            if (!bound.function.none())
-                std::printf("bound\t%d\t%d\t%s\n", id(o), id(bound.object ? bound.object : o), names().str(bound.function).c_str());
+            if (widget) {
+                const auto links = apt::property(o, "NavigationTargets");
+                Object* forced[4] = {};
+                std::memcpy(forced, links.field("ForcedNavigationTarget").data, sizeof forced);
+                const auto* refused = links.field("bNullOverride").data;
+                std::printf("forced\t%d", id(o));
+                for (int face = 0; face < 4; ++face) std::printf("\t%d\t%d", id(forced[face]), refused[face]);
+                std::printf("\n");
+            }
+            std::printf("cues\t%d", id(o));
+            for (const char* cue : {"FocusedCue", "NavigateUpCue", "NavigateDownCue", "NavigateLeftCue", "NavigateRightCue", "ClickedCue",
+                                    "MouseEnterCue"})
+                if (const auto field = apt::property(o, cue); field.data && !field.as<Name>(PropKind::Name).none())
+                    std::printf("\t%s\t%s", cue, names().str(field.as<Name>(PropKind::Name)).c_str());
+            std::printf("\n");
+            for (const auto* p : o->cls->all_props) {
+                if (p->pk != PropKind::Delegate) continue;
+                const auto bound = apt::Value{p, o->props + p->offset}.as<ScriptDelegate>(PropKind::Delegate);
+                if (!bound.function.none())
+                    std::printf("bound\t%d\t%s\t%d\t%s\n", id(o), names().str(p->name).c_str(),
+                                id(bound.object ? bound.object : o), names().str(bound.function).c_str());
+            }
+            for (auto* state : objects(o, "InactiveStates"))
+                if (const auto n = apt::property(state, "StateInputActions").array().num)
+                    std::printf("actions\t%d\t%s\t%d\n", id(o), name(state).c_str(), n);
         }
     }
     void show() {
@@ -334,6 +357,39 @@ struct Drive {
             Object* focus[2] = {};
             std::memcpy(focus, apt::property(o, "FocusControls").array().data, sizeof focus);
             std::printf("\tfocus:%d:%d\n", id(focus[0]), id(focus[1]));
+        }
+    }
+    // The player's table of what a key means, as it stands in the configuration.
+    std::vector<Name> aliases(Linker& linker) {
+        std::vector<Name> keys;
+        const auto rows = apt::property(linker.find_class("Engine.UIInputConfiguration")->cdo, "WidgetInputAliases");
+        const auto text = [](const apt::Value& v) { return str_get(*reinterpret_cast<const ScriptArray*>(v.data)); };
+        for (int32_t i = 0; i < rows.array().num; ++i)
+            for (int32_t k = 0; k < rows.element(i).field("WidgetStates").array().num; ++k) {
+                const auto state = rows.element(i).field("WidgetStates").element(k);
+                for (int32_t a = 0; a < state.field("StateInputAliases").array().num; ++a) {
+                    const auto alias = state.field("StateInputAliases").element(a);
+                    std::printf("alias\t%d\t%s\t%d\t%s\t%s", i, text(rows.element(i).field("WidgetClassName")).c_str(), k,
+                                text(state.field("StateClassName")).c_str(),
+                                names().str(alias.field("InputAliasName").as<Name>(PropKind::Name)).c_str());
+                    for (int32_t n = 0; n < alias.field("LinkedInputKeys").array().num; ++n) {
+                        const auto key = alias.field("LinkedInputKeys").element(n);
+                        const auto named = key.field("InputKeyName").as<Name>(PropKind::Name);
+                        std::printf("\t%s:%d", names().str(named).c_str(), key.field("ModifierKeyFlags").as<uint8_t>(PropKind::Byte));
+                        if (std::find(keys.begin(), keys.end(), named) == keys.end()) keys.push_back(named);
+                    }
+                    std::printf("\n");
+                }
+            }
+        return keys;
+    }
+    void listeners(const std::vector<Name>& keys) {
+        for (const auto key : keys) {
+            const auto who = ui::key_listeners(r, list[0], key, 0);
+            if (who.empty()) continue;
+            std::printf("heard\t%s", names().str(key).c_str());
+            for (auto* o : who) std::printf("\t%d", id(o));
+            std::printf("\n");
         }
     }
     void links() {
@@ -359,6 +415,7 @@ int drive(Linker& linker, const std::string& path, uint32_t seed, int count) {
     ui::add_base(runtime);
     runtime.client = vm.new_object(linker.find_class("TdGame.TdGameUISceneClient"), nullptr, names().make("Client"));
     runtime.impl().player = vm.new_object(linker.find_class("Engine.LocalPlayer"), nullptr, names().make("Player"));
+    runtime.interaction = vm.new_object(linker.find_class("Engine.UIInteraction"), nullptr, names().make("Interaction"));
     Drive d{runtime, {}, {}};
     bool telling = false;
     runtime.impl().probe = [&](Object* o, const std::string& what, bool* result) {
@@ -374,6 +431,19 @@ int drive(Linker& linker, const std::string& path, uint32_t seed, int count) {
         if (seed % 2 == 0 && d.id(o) % 3 != 0)
             array_resize(*reinterpret_cast<ScriptArray*>(o->props + apt::find_property(o->cls, "InactiveStates")->offset),
                          d.id(o) % 3 - 1, sizeof(Object*));
+    // The scripts bind these when a page opens. Here chance does, for the functions that no script needs too.
+    const char* const calls[] = {"OnRawInputKey", "OnProcessInputKey", "OnPressed", "OnPressRepeat", "OnPressRelease",
+                                 "OnClicked", "OnDoubleClick", "OnClickNotification"};
+    for (auto* o : d.list)
+        for (const char* call : calls) {
+            const auto field = apt::property(o, (std::string("__") + call + "__Delegate").c_str());
+            seed = seed * 1664525u + 1013904223u;
+            if (!field.data || (seed >> 12) % 6) continue;
+            ScriptDelegate bound{};
+            bound.function = names().make(std::string("Test") + call);
+            std::memcpy(const_cast<uint8_t*>(field.data), &bound, sizeof bound);
+        }
+    const auto keys = d.aliases(linker);
     d.tree();
     for (auto* o : d.list) {
         ui::track_players(runtime, o);
@@ -402,7 +472,7 @@ int drive(Linker& linker, const std::string& path, uint32_t seed, int count) {
     for (int i = 0; i < count; ++i) {
         auto* o = d.list[next(uint32_t(d.list.size()))];
         const auto& ops = runtime.ops(o);
-        const uint32_t what = next(16);
+        const uint32_t what = next(24);
         if (what < 6) {
             auto* type = kinds[next(5)];
             std::printf("do\t%s\t%d\t%s\n", what < 4 ? "activate" : "deactivate", d.id(o), names().str(type->name).c_str());
@@ -419,12 +489,22 @@ int drive(Linker& linker, const std::string& path, uint32_t seed, int count) {
         } else if (what < 14) {
             std::printf("do\tkill_focus\t%d\n", d.id(o));
             std::printf("answer\t%d\n", ops.kill_focus(runtime, o, nullptr, 0));
+        } else if (what >= 16) {
+            ui::InputEvent event;
+            event.key = next(3) ? keys[next(uint32_t(keys.size()))] : names().make("XboxTypeS_A");
+            event.event = ui::KeyEvent(next(4));
+            const int mode = next(5) ? 4 : int(next(6));
+            std::printf("do\tkey\t0\t%s\t%d\t%d\n", names().str(event.key).c_str(), int(event.event), mode);
+            world.set_byte(scene, "SceneInputMode", uint8_t(mode));
+            std::printf("answer\t%d\n", ui::scene_input(runtime, scene, event));
         } else {
             const bool on = next(3) != 0;
             std::printf("do\tenable\t%d\t%d\n", d.id(o), on);
             std::printf("answer\t%d\n", ops.set_enabled(runtime, o, on, 0));
         }
         d.show();
+        d.listeners(keys);
+        std::printf("quiet\n");
         if (i % 16 == 15) {
             std::printf("do\tnavigation\t0\n");
             ui::rebuild_navigation(runtime, scene);

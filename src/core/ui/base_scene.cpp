@@ -361,6 +361,7 @@ Object* Runtime::focused(const Object* container, int32_t player) const {
 
 // UIInteraction.PlayUISound 0x00c30bd0
 void Runtime::sound(Name cue, int32_t player) {
+    if (impl_->probe && impl_->probe(nullptr, "sound " + names().str(cue), nullptr)) return;
     if (!skin || cue.none()) return;
     const auto cues = apt::property(skin, "SoundCues");
     for (int32_t i = 0; i < cues.array().num; ++i)

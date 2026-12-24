@@ -175,6 +175,7 @@ void add_navigation(Runtime& r);
 // ---- keys, base_input.cpp ----
 void state_keys(Runtime& r, Object* o, Object* state, int32_t player, bool on);  // a state comes or goes
 std::vector<Object*> key_listeners(Runtime& r, Object* scene, Name key, int32_t player);
+bool scene_input(Runtime& r, Object* scene, InputEvent event);  // UIScene 23C, true: no scene below may have it
 void forget_input(Runtime& r, Object* scene);
 void update_input(Runtime& r);
 void pass_time(Runtime& r, float dt);

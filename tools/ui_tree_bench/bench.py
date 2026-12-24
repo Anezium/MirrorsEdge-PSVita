@@ -24,6 +24,12 @@ MAKE, REBUILD, ENABLE, SET_FOCUS, FOCUS_CHILD, KILL_FOCUS = 0x1B4, 0x128, 0x12C,
 IS_GAME, ENGINE, IDENTITY = 0x2027FD8, 0x1FF8B20, 0x1F734E0
 ONES = [float(i % 5 == 0) for i in range(16)]  # the matrix that turns nothing
 ANSWER_AT = {'IsStateAllowed': 12, 'ActivateState': 8, 'DeactivateState': 8}
+DELEGATE_ANSWER_AT = {'OnRawInputKey': 32, 'OnProcessInputKey': 40, 'OnClicked': 8}
+SCENE_KEY, HANDLE_KEY, HANDLE_AXIS = 0x23C, 0x200, 0x204  # slots
+MODIFIERS, SOUND, BUILD_ALIASES = (0xC55770, 0xC557B0, 0xC557F0), 0xC553D0, 0xC369F0
+# Their own key functions belong to another part of the port: here they get the one of UIObject.
+OTHERS = ('UUISlider', 'UUITdOptionButton', 'UUIList', 'UUIEditBox', 'UUICheckbox', 'UUIScrollbar', 'UUIScrollFrame',
+          'UUIOptionListBase', 'UTdUITabButton', 'UUIComboBox')
 
 
 class Tree(Pc):
@@ -31,7 +37,7 @@ class Tree(Pc):
         super().__init__()
         data = json.loads(pathlib.Path(TABLE).read_text(encoding='utf-8'))
         self.native, self.types, self.kinds, self.at, self.models = data['classes'], {}, {}, {}, {}
-        self.names, self.calls, self.answers, self.ids = {}, [], 0, {}
+        self.names, self.calls, self.answers, self.ids, self.numbers = {}, [], 0, {}, {}
         for address, name in data['globals'].items():
             if name.startswith('FName_'):
                 self.names[len(self.names) + 1000] = name[6:]
@@ -53,6 +59,10 @@ class Tree(Pc):
         self.answer(FIND_FUNCTION, 3, lambda a: a[0], 12)
         self.answer(ACTIVATE_EVENT, 6, self.event, 24)
         self.answer(RESTYLE, 4, lambda a: self.tell('restyle'), 16)
+        for function in MODIFIERS:
+            self.answer(function, 1, lambda a: 0, 4)
+        self.answer(SOUND, 3, lambda a: self.calls.append(('?', 'sound ' + self.names.get(a[0], 'None'))) or 1, 0)
+        self.mode, self.tables = 4, {}
         self.answer(self.read(table + PROCESS_EVENT, '<I'), 3, self.script, 12)
         self.answer(self.read(table + PROCESS_DELEGATE, '<I'), 5, self.delegate, 20)
 
@@ -76,9 +86,21 @@ class Tree(Pc):
 
     def object(self, kind):
         at = self.alloc(self.native[kind]['size'] + 16)
-        self.write(at, '<I', self.native[kind]['vtable'])
+        self.write(at, '<I', self.table(kind))
         self.write(at + 0x34, '<I', self.type(kind))
         return at
+
+    def table(self, kind):
+        real, above = self.native[kind]['vtable'], kind
+        while above and above not in OTHERS:
+            above = self.native.get(above, {}).get('super')
+        if not above:
+            return real
+        if kind not in self.tables:
+            self.tables[kind] = self.new('<220I', *self.read(real, '<220I'))
+            for slot in (HANDLE_KEY, HANDLE_AXIS):
+                self.write(self.tables[kind] + slot, '<I', self.read(self.native['UUIObject']['vtable'] + slot, '<I'))
+        return self.tables[kind]
 
     def put(self, at, kind, field, form, *v):
         self.write(at + self.offset(kind, field), form, *v)
@@ -102,20 +124,74 @@ class Tree(Pc):
     def event(self, a):
         return self.tell(self.kinds[a[1]][1:])
 
+    def yes(self):
+        self.answers += 1
+        return int((self.answers * 2654435761 & 0xFFFFFFFF) % 11 != 0)
+
     def script(self, a):
         name = self.names.get(a[0], '?%x' % a[0])
         if name in ANSWER_AT:
-            self.answers += 1
-            self.write(a[1] + ANSWER_AT[name], '<I', int((self.answers * 2654435761 & 0xFFFFFFFF) % 11 != 0))
+            self.write(a[1] + ANSWER_AT[name], '<I', self.yes())
         if name != 'CanShowToolTips':  # tool tips are left out of ours: the question changes nothing
             self.tell(name)
         return 0
 
     def delegate(self, a):
         target, function = self.read(a[2], '<II')
-        if function:
+        name = self.names.get(a[0])
+        if name == 'GetSceneInputMode':
+            self.write(a[3], '<B', self.mode)
+        elif function:
+            if name in DELEGATE_ANSWER_AT:
+                self.write(a[3] + DELEGATE_ANSWER_AT[name], '<I', self.yes())
             self.calls.append((self.ids.get(target or self.this(), '?'), self.names[function]))
         return 0
+
+    def learn(self, chain):
+        """Classes of script alone run the functions of the one above them."""
+        for name, above in reversed(list(zip(chain, chain[1:]))):
+            if 'U' + name not in self.native:
+                self.native['U' + name] = {**self.native['U' + above], 'fields': [], 'super': 'U' + above}
+
+    def name(self, text):
+        """A name as the program holds it: an index, and no number behind it."""
+        if not self.numbers:
+            self.numbers = {v.lower(): k for k, v in self.names.items()}
+        if text.lower() not in self.numbers:
+            number = self.numbers[text.lower()] = max(self.names) + 1
+            self.names[number] = text
+        return self.numbers[text.lower()]
+
+    def aliases(self, rows):
+        """The player's table of keys, given to the program's own functions."""
+        rows = [r for r in rows if 'U' + r[1].split('.')[1] in self.native]
+        widgets = {}
+        for index, widget, _, state, alias, *keys in rows:
+            named = b''.join(struct.pack('<IIBxxx', self.name(k.rsplit(':', 1)[0]), 0, int(k.rsplit(':', 1)[1])) for k in keys)
+            entry = struct.pack('<IIIII', self.name(alias), 0, self.new('%ds' % len(named), named) if named else 0, len(keys), len(keys))
+            widgets.setdefault('U' + widget.split('.')[1], {}).setdefault('U' + state.split('.')[1], []).append(entry)
+        table = b''
+        for widget, states in widgets.items():
+            maps = b''
+            for state, entries in states.items():
+                maps += struct.pack('<IIIIIII', 0, 0, 0, self.type(state), self.new('%ds' % (20 * len(entries)), b''.join(entries)), len(entries), len(entries))
+            row = struct.pack('<IIIIIII', 0, 0, 0, self.type(widget), self.new('%ds' % len(maps), maps), len(states), len(states))
+            table += row + bytes(0x94 - len(row))
+        config = self.object('UUIInputConfiguration')
+        self.write(config + 0x3C, '<III', self.new('%ds' % len(table), table), len(widgets), len(widgets))
+        self.put(self.interaction, 'UUIInteraction', 'UIInputConfig', '<I', config)
+        self.call(BUILD_ALIASES, self.interaction)
+
+    def heard(self):
+        """UIScene.InputSubscriptions: the widgets behind each key, for the first player."""
+        data, count = self.read(self.nodes[0] + self.offset('UUIScene', 'InputSubscriptions'), '<II')
+        out = {}
+        for i in range(count):
+            key, _, lists = self.read(data + 0x1C * i, '<III')
+            _, _, widgets, n = self.read(lists, '<IIII')
+            if n:
+                out[self.names[key].lower()] = [self.ids[v] for v in struct.unpack('<%dI' % n, self.uc.mem_read(widgets, 4 * n))]
+        return out
 
     # ---- the tree ----
     def build(self, rows):
@@ -124,7 +200,8 @@ class Tree(Pc):
         self.put(self.interaction, 'UUIInteraction', 'SceneClient', '<I', client)
         for row in rows:
             number, chain, parent = int(row[0]), row[1].split('<'), int(row[2])
-            kind = next('U' + c for c in chain if 'U' + c in self.native)
+            self.learn(chain)
+            kind = 'U' + chain[0]
             at = self.object(kind)
             self.nodes.append(at)
             self.ids[at] = str(number)
@@ -134,6 +211,9 @@ class Tree(Pc):
             self.put(at, kind, 'ZDepth', '<f', float(row[8]))
             self.array(at, kind, 'FocusControls', [0, 0], 8)
             self.array(at, kind, 'FocusPropagation', [0] * 5, 20)
+            provider = self.object('UUIComp_Event')
+            self.write(provider + 0x28, '<I', at)
+            self.put(at, kind, 'EventProvider', '<I', provider)
             if number:
                 scene, owner = self.nodes[0], self.nodes[parent] if parent else 0
                 self.put(at, kind, 'Owner', '<II', owner, scene)
@@ -173,11 +253,9 @@ class Tree(Pc):
         self.put(at, 'UUIScreenObject', 'InitialState', '<I', 0 if first == '-' else self.type('U' + first))
         self.array(at, 'UUIScreenObject', 'DefaultStates', [0 if s == '-' else self.type('U' + s) for s in states])
 
-    def bind(self, widget, target, function):
-        number = next((k for k, v in self.names.items() if v == function), len(self.names) + 1000)
-        self.names[number] = function
-        self.put(self.nodes[widget], 'UUIScreenObject', '__NotifyActiveStateChanged__Delegate', '<III',
-                 self.nodes[target], number, 0)
+    def bind(self, widget, field, target, function):
+        at = self.nodes[widget]
+        self.put(at, self.kinds[self.read(at + 0x34, '<I')], field, '<III', self.nodes[target], self.name(function), 0)
 
     def id(self, at):
         return int(self.ids[at]) if at else -1
@@ -205,6 +283,9 @@ class Tree(Pc):
         slot = lambda n: self.read(self.read(at, '<I') + n, '<I')
         if row[0] in ('activate', 'deactivate'):
             return self.call(ACTIVATE if row[0] == 'activate' else DEACTIVATE, at, self.type('U' + row[2]), 0, 0)
+        if row[0] == 'key':
+            self.mode = int(row[4])
+            return self.call(slot(SCENE_KEY), at, 0, self.name(row[2]), 0, int(row[3]), 0, 0)
         if row[0] == 'first':
             return self.call(FIRST_STATE, at, 0)
         if row[0] == 'make':
@@ -226,15 +307,22 @@ def compare(path):
     # The class defaults of the player's package, as our side printed them.
     states = [r[1:] for r in rows if r[0] == 'state']
     pc.priority = {name: int(priority) for name, _, priority in states}
-    for name, above, _ in states:  # a class of script alone runs the functions of the one above it
-        if 'U' + name not in pc.native:
-            pc.native['U' + name] = {**pc.native['U' + above], 'fields': [], 'super': 'U' + above}
+    for name, above, _ in states:
+        pc.learn([name, above])
     pc.build([r[1:] for r in rows if r[0] == 'node'])
+    pc.aliases([r[1:] for r in rows if r[0] == 'alias'])
     for row in rows:
         if row[0] == 'default':
             pc.defaults(int(row[1]), *row[2:])
+        elif row[0] == 'forced':
+            at = pc.nodes[int(row[1])] + pc.offset('UUIObject', 'NavigationTargets')
+            pc.write(at + 16, '<4I4B', *(pc.nodes[int(v)] if int(v) >= 0 else 0 for v in row[2::2]), *map(int, row[3::2]))
+        elif row[0] == 'cues':
+            at = pc.nodes[int(row[1])]
+            for field, cue in zip(row[2::2], row[3::2]):
+                pc.put(at, pc.kinds[pc.read(at + 0x34, '<I')], field, '<I', pc.name(cue))
         elif row[0] == 'bound':
-            pc.bind(int(row[1]), int(row[2]), row[3])
+            pc.bind(int(row[1]), row[2], int(row[3]), row[4])
     checked, wrong, order = {}, 0, None
     for row in rows:
         kind = row[0]
@@ -244,11 +332,16 @@ def compare(path):
                 print('  the PC calls more:', order, pc.calls[:3])
             order, pc.calls = row[1:], []
             answer = pc.order(order)
+            heard = pc.heard()
             continue
         if kind == 'call':
             mine = ['call', *(pc.calls.pop(0) if pc.calls else ('-', 'nothing'))]
         elif kind == 'answer':
             mine = ['answer', str(int(answer != 0))]
+        elif kind == 'heard':
+            mine = [kind, row[1], *heard.pop(row[1].lower(), ['nobody'])]
+        elif kind == 'quiet':  # and no other key has a widget behind it
+            mine = [kind, *heard]
         elif kind == 'made':
             mine = [kind, row[1], *(pc.kinds[pc.read(at + 0x34, '<I')][1:] for at in pc.items(pc.nodes[int(row[1])], 'InactiveStates'))]
         elif kind in ('is', 'links'):

@@ -120,8 +120,10 @@ void pass_to_children(Runtime& r, Object* o, bool on, int32_t player) {
     }
 }
 
-void set_active_control(Runtime& r, Object* o, Object* control) {  // client 17C
-    if (scene_of(r, o) && r.client) r.world.set_object(r.client, "ActiveControl", control);
+void set_active_control(Runtime& r, Object* o, Object* control) {  // client 17C, 0x00c1eb70
+    if (!scene_of(r, o) || !r.client) return;
+    r.world.set_object(r.client, "ActiveControl", control);
+    if (control) r.sound(r.world.get_name(control, "MouseEnterCue"), 0);
 }
 
 // UIState 124
@@ -139,7 +141,7 @@ void state_entered(Runtime& r, Object* state, Object* o, int32_t player, bool pu
         states[at] = state;
     }
     fire(r, o, player, t.enter, state);
-    state_keys(r, o, state, player, true);
+    if (!state->is_a(t.focused)) state_keys(r, o, state, player, true);  // the focus does it later, 0x00c256b0
     Class* other = state->is_a(t.enabled) ? t.disabled : state->is_a(t.disabled) ? t.enabled : nullptr;
     if (!other) return;
     if (auto* active = active_state(o, other, player)) r.ops(o).deactivate_state(r, o, active, player);
@@ -346,10 +348,12 @@ bool screen_gain_focus(Runtime& r, Object* o, Object* child, int32_t player, boo
             if (auto* deep = focused_control(now, true, player)) now = deep;
         if (now == child) return finish();
     } else {
-        if (!focused && (!child || inactive_state(o, t.focused)) && !activate_class(r, o, t.focused, player))
+        Object* entered = nullptr;
+        if (!focused && (!child || inactive_state(o, t.focused)) && !activate_class(r, o, t.focused, player, &entered))
             return finish();
         gained = true;
         if (parent) r.ops(parent).set_focus(r, parent, o, player);
+        if (entered) state_keys(r, o, entered, player, true);
     }
     put_focus(o, child, player);
     return finish();
