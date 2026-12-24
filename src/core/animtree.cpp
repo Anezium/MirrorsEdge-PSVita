@@ -7279,6 +7279,7 @@ bool AnimTreeRuntime::bone_matrices(BoneMatrices& out, bool sparse, bool still) 
     }
     out.local_to_world = local_to_world;
     out.pose = &impl_->query_pose;
+    out.mesh = impl_->mesh_entry && impl_->mesh_entry->ok ? &impl_->mesh_entry->mesh : nullptr;
     return true;
 }
 

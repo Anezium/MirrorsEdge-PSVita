@@ -337,6 +337,7 @@ public:
     // the next pose evaluation on this runtime.
     struct BoneMatrices {
         std::vector<BoneXform>* pose = nullptr;
+        const SkelMesh* mesh = nullptr;  // the component's own, where `skeleton` is that of the pose
         // Physics asks for a small subset. Shared ancestors are valid only
         // inside this batch, while the evaluated local pose is borrowed.
         const SkelMesh* skeleton = nullptr;

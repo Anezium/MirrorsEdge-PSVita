@@ -4268,7 +4268,7 @@ void bone_triangle_line_check(World& w, Object* component, Object* mesh, Vec3 st
     const auto named = apt::property(mesh, "PerPolyCollisionBones");
     AnimTreeRuntime::BoneMatrices pose;
     if (!tree || !tree->bone_matrices(pose, false, true)) return;  // a shield has no animation tree
-    const auto* skeleton = tree->mesh();  // bone_matrices loads it
+    const auto* skeleton = pose.mesh;
     if (!skeleton || skeleton->bone_triangles.empty()) return;
     const int count = std::min(named.array().num, int(skeleton->bone_triangles.size()));
     CollisionHit found;

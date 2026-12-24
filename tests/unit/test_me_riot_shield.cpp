@@ -95,7 +95,7 @@ TEST(me_riot_shield_stops_a_shot_from_the_front) {
     auto* tree = animtree_runtime(w, plate);
     AnimTreeRuntime::BoneMatrices pose;
     CHECK(tree && tree->bone_matrices(pose, false, true));
-    const auto* mesh = tree ? tree->mesh() : nullptr;
+    const auto* mesh = pose.mesh;
     CHECK(mesh && mesh->bone_triangles.size() == 1);
     if (!mesh || mesh->bone_triangles.size() != 1) return;
     const auto& bone = mesh->bone_triangles[0];
