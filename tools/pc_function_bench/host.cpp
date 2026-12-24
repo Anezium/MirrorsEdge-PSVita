@@ -404,7 +404,7 @@ int main() try {
         std::vector<const Leaf*> which;
         for (const auto& leaf : all) if (leaf.is_reference() == references && !written.count(leaf.name)) which.push_back(&leaf);
         if (!changes(which, 0, rows)) continue;
-        const size_t row = shared->row;
+        const size_t row = std::min(shared->row, rows - 1);  // it may stop before the first row
         std::string seen;
         // Halve the list until single fields are left.
         std::vector<std::vector<const Leaf*>> todo{which};

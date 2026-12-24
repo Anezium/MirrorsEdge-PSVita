@@ -543,7 +543,7 @@ case('zone', 0x12C3E60, 0x12C4647, 'src/core/zone_ambience.cpp',
       *[F(f'self.OutdoorSoundGroupIndexes[{n}]', 'i', choices=[n + 1]) for n in range(3)], F('self.IndoorMixGroupIndex', 'i', choices=[7]),
       F('self.OutdoorMixGroupIndex', 'i', choices=[8]), F('self.ReverbVolumeTimer', 'f', .3, .6), F('self.ReverbVolumePollTime', 'f', choices=[bits(.4)]),
       F('self.OcclusionDuckLevel', 'f', 0, 1, edges=[.15]), F('self.OcclusionDuckFadeTime', 'f', 0, 2, edges=[.6]),
-      F('zone.vType', 'y', 0, 2), F('last.vType', 'y', 0, 2), F('last.bDeleteMe', 'b', choices=[0]), F('sound.SoundCue', 'r:cue'), F('last.AmbientSoundComponent', 'r:old'),
+      F('zone.vType', 'y', 0, 2), F('last.vType', 'y', 0, 2), F('last.bDeleteMe', 'b', choices=[0]), F('zone.Brush', 'r:cue', choices=[0]), F('last.Brush', 'r:cue', choices=[0]), F('sound.SoundCue', 'r:cue'), F('last.AmbientSoundComponent', 'r:old'),
       F('zone.StereoAmbient', 'r:cue'), F('zone.StereoAmbient+4', 'f', 0, 1), F('zone.StereoAmbient+8', 'f', 0, 5), F('last.StereoAmbient+12', 'f', 0, 5)],
      [('self.ReverbVolumeTimer', 'f'), ('self.CurrentReverbVolume=zone', 'b'), ('self.CurrentReverbVolume=last', 'b'), ('sound.SoundCue', 'r:cue')] +
      [('event.' + k, 'i') for k in ('levels', 'in_V', 'in_C', 'out_V', 'out_C')] +

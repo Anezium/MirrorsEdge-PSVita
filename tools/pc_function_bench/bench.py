@@ -159,7 +159,7 @@ class PcSide:
             if n < self.inputs:
                 m.allow(at, size)
         for key, kind in case.outputs:
-            if self.stored(key):
+            if '=' in key and not key.startswith('ret=') or self.stored(key):
                 at, size, _ = self.address(key.split('=')[0])
                 m.compare(at, size)
         self.rng = random.Random(SEED + 1)
@@ -167,7 +167,7 @@ class PcSide:
 
     def stored(self, key):
         """In memory, and not an argument, the return or a record of a call."""
-        return key.split('.')[0].split('[')[0].split('+')[0] in (*self.case.objects, *self.case.blocks)
+        return '=' not in key and key.split('.')[0].split('[')[0].split('+')[0] in (*self.case.objects, *self.case.blocks)
 
     def address(self, key):
         path, _, plus = key.partition('+')
