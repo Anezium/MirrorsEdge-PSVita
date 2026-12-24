@@ -362,6 +362,39 @@ void tick_widgets(Runtime& r, Object* o, float dt) {
         if (auto* child = child_of(r, o, i)) tick_widgets(r, child, dt);
 }
 
+// Slot 228 of the scenes that have their own, after the one of all the scenes of the game.
+void tick_game_scene(Runtime& r, Object* scene, bool top, float dt) {
+    auto& w = r.world;
+    const auto pass = [&](const char* name, float by) {
+        const float now = w.get_float(scene, name) + by;
+        w.set_float(scene, name, now);
+        return now;
+    };
+    if (apt::is_a(scene, "TdUIScene_MainMenu")) event_call(r, scene, "Tick", {dt});  // 0x0129f070
+    if (apt::is_a(scene, "TdUIScene_Start") && top) {  // 0x0129f0a0
+        if (!w.get_bool(scene, "bSkippedfirstTick")) {
+            w.set_bool(scene, "bSkippedfirstTick", true);
+            return;
+        }
+        if (!w.get_bool(scene, "bCurrentlyPlayingMovie") &&
+            pass("TimeElapsed", dt) > w.get_float(scene, "TimeTillAttractMovie") && !w.get_bool(scene, "bBlockAttractMode"))
+            event_call(r, scene, "PlayMovie", {});  // the film of MovieName: no code of ours plays it yet
+        // The scene appears during its second second.
+        if (const float now = pass("TimeElapsedInScene", dt); now > 1.f)
+            w.set_float(scene, "Opacity", now < 2.f ? now - 1.f : 1.f);
+        if (w.get_float(scene, "TimeElapsedInScene") >= w.get_float(scene, "TimeTillStartButton"))
+            event_call(r, w.get_object(scene, "PressStartLabel"), "SetVisibility", {true});
+    }
+    if (apt::is_a(scene, "TdUIScene_SupersMessage") && !interface_active(r, 4)) {  // 0x0126b4f0
+        const float left = pass("Duration", -dt);
+        if (left <= 1.f) w.set_float(scene, "Opacity", std::max(left, 0.f));  // it fades during its last second
+        if (left < 0.f) r.close(scene);
+    }
+    if (apt::is_a(scene, "TdUIScene_TutorialHUDMessage") && w.get_bool(scene, "bAutoClose") && !interface_active(r, 4) &&
+        pass("Duration", -dt) < 0.f)  // 0x0129f530
+        r.close(scene);
+}
+
 void Runtime::tick(float dt) {
     const auto list = apt::property(client, "ActiveScenes").array();
     const std::vector<Object*> scenes(static_cast<Object**>(list.data), static_cast<Object**>(list.data) + list.num);
@@ -379,7 +412,7 @@ void Runtime::tick(float dt) {
         if (game) event_call(*this, scene, "OnPreTick", {dt, top});
         if (scene_active(*this, scene)) update_scene(*this, scene);
         if (game) event_call(*this, scene, "OnPostTick", {dt, top});
-        if (apt::is_a(scene, "TdUIScene_MainMenu")) event_call(*this, scene, "Tick", {dt});  // 0x0129f070
+        if (game) tick_game_scene(*this, scene, top, dt);
     }
     tick_animations(*this, dt);
 }

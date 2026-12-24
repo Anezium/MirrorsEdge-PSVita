@@ -200,6 +200,7 @@ std::vector<Object*> key_listeners(Runtime& r, Object* scene, Name key, int32_t 
 bool scene_input(Runtime& r, Object* scene, InputEvent event);  // UIScene 23C, true: no scene below may have it
 void forget_input(Runtime& r, Object* scene);
 void update_input(Runtime& r);
+void tick_game_scene(Runtime& r, Object* scene, bool top, float dt);  // what some classes of scenes add to their tick
 bool interface_active(Runtime& r, uint32_t flags);  // IsUIActive 0x00c237a0
 void pass_time(Runtime& r, float dt);
 void add_input(Runtime& r);

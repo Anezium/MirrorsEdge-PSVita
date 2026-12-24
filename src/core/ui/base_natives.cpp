@@ -370,6 +370,7 @@ UI_NATIVE(StopMovie) {  // 0x0129efe0
     if (w.get_bool(self, "bIsBlockingInputDuringMovie") && running->impl().player)
         event_call(*running, w.get_object(running->impl().player, "Actor"), "BlockUIInput", {false});
     w.set_bool(self, "bCurrentlyPlayingMovie", false);
+    if (apt::is_a(self, "TdUIScene_Start")) w.set_float(self, "TimeElapsed", 0.f);  // 0x0129f200
     w.set_bool(self, "bIsBlockingInputDuringMovie", false);
 }
 

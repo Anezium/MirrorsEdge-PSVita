@@ -436,6 +436,49 @@ int ui_action_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int c
         }
         std::printf("\ncoming\t%d\n", me_level_on_its_way(world, level));
     }
+    // What some scenes add to their tick.
+    runtime.client = made("TdGame.TdGameUISceneClient");
+    std::string heard;
+    runtime.impl().probe = [&](Object*, const std::string& what, bool*) {
+        if (what == "SetVisibility" || what == "PlayMovie") heard += " " + what;
+        return true;
+    };
+    const char* const scenes[] = {"TdUIScene_Start", "TdUIScene_SupersMessage", "TdUIScene_TutorialHUDMessage", "TdUIScene"};
+    const char* const times[] = {"Opacity", "TimeElapsed", "TimeElapsedInScene", "TimeTillAttractMovie", "TimeTillStartButton", "Duration"};
+    const char* const flags[] = {"bSkippedfirstTick", "bBlockAttractMode", "bCurrentlyPlayingMovie", "bAutoClose"};
+    for (int i = 0; i < count; ++i) {
+        const char* kind = scenes[dice(4)];
+        auto* scene = made((std::string("TdGame.") + kind).c_str());
+        auto* other = made("TdGame.TdUIScene");
+        const bool top = dice(4) != 0;
+        world.set_bool(other, "bPauseGameWhileActive", dice(4) == 0);
+        const auto has = [&](const char* name) { return apt::property(scene, name).data != nullptr; };
+        for (const char* name : times)
+            if (has(name)) world.set_float(scene, name, float(dice(24)) / 8.f);
+        for (const char* name : flags)
+            if (has(name)) world.set_bool(scene, name, dice(3) != 0);
+        if (has("PressStartLabel")) world.set_object(scene, "PressStartLabel", made("Engine.UILabel"));
+        world.set_bool(scene, "bPauseGameWhileActive", dice(5) == 0);
+        const auto told = [&] {
+            for (const char* name : times)
+                if (has(name)) std::printf("\t%s\t%u", name, bits(world.get_float(scene, name)));
+            for (const char* name : flags)
+                if (has(name)) std::printf("\t%s\t%d", name, world.get_bool(scene, name));
+        };
+        objects(runtime.client, "ActiveScenes", top ? std::vector<Object*>{other, scene} : std::vector<Object*>{scene, other});
+        const float dt = float(1 + dice(16)) / 16.f;
+        std::printf("scene\t%s\t%d\t%d\t%d\t%u", kind, top, world.get_bool(scene, "bPauseGameWhileActive"),
+                    world.get_bool(other, "bPauseGameWhileActive"), bits(dt));
+        told();
+        heard.clear();
+        ui::tick_game_scene(runtime, scene, top, dt);
+        bool open = false;
+        const auto left = apt::property(runtime.client, "ActiveScenes").array();
+        for (int32_t k = 0; k < left.num; ++k) open |= static_cast<Object**>(left.data)[k] == scene;
+        std::printf("\nafter\t%d%s", open, heard.c_str());
+        told();
+        std::printf("\n");
+    }
     return 0;
 }
 
