@@ -1,0 +1,54 @@
+---
+title: A thrown grenade and a dropped weapon are moved by one rigid body
+kind: rule
+scope: engine
+status: host-proven
+commits: [3c6cb2e3, 7ceece6c, 4b395524, b9589a8a, 8dd1ddc8]
+files: [src/core/me_rigid_body.cpp, src/core/me_rigid_body.h, src/core/natives_engine.cpp, src/core/world.cpp, tests/unit/test_me_sp01_vita.cpp]
+games: [Mirror's Edge]
+---
+## Problem
+A grenade thrown by a policeman went off in his hand. A dropped weapon hung in the air, at the height of the hand.
+
+## Cause
+On the PC the physics library moves both (`PHYS_RigidBody`, number 10). `SetRBLinearVelocity`, `SetRBAngularVelocity` and
+`SetRBRotation` did nothing in ours, and no code moved an actor of physics 10 that is not a pawn.
+
+## Change
+1. `MeRigidBodies` holds one body for each such actor: shapes, centre of mass, inertia, speed, spin. The scene steps once a frame, after
+   the actors, in steps of at most 0.02 s. The body meets the level through two rays of our own collision: down, and along its speed.
+2. A pickup shows the place of the frame before, a grenade that of the frame: they tick before and after the scene on the PC.
+3. `RigidBodyIsAwake` answers no when the body rests, which lets the script of the pickup go on.
+4. `Controller.CanSeeByPoints` (0x00FA52A0) asks the sight radius and the field of view. The flashbang uses it to know who looks at it.
+5. `PrimitiveComponent.AddRadialImpulse` (0x00D45C80) and `StaticMeshComponent.DisableRBCollisionWithSMC` (0x00D437E0) exist. A blast
+   that reached a prop stopped the script of the prop.
+
+## Why it is safe
+- `drives()` names the two classes that move: `TdProj_Grenade` and `TdPickup`. Any other actor stays as it was.
+- A level without such a body costs one test a frame, a body at rest one more.
+- COMPUTED: a moving body at 30 frames a second asks 4 rays a frame. The time on the console was not measured.
+
+## Proof
+| | Old | New |
+|---|---|---|
+| Grenade of a policeman, distance from the hand to the blast | 0 | 256 units |
+| Life left at the blast (PC, two recordings: 9.2333 s) | 9.233 s | 9.233 s |
+| A blast on the prop of chapter 1 | the script stops | it ends |
+| 0x00FA52A0, 4,000 inputs | not compared | same bits |
+| 0x00D45C80, 4,000 inputs | missing | same bits |
+
+- Two grenades recorded on the PC. The first is within 0.001 unit for its 21 ticks, bounce included. The second is within 0.001 until its
+  bounce, then up to 0.573 off at the blast.
+- The dropped shotgun rests on the ground after 43 ticks, and she picks it up.
+- Cases of the player, against the branch below: 324 cases, none changed, 16 red with both. The two new ones pass.
+
+## Limits and reuse
+- The second grenade loses a little more speed in its bounce on the PC. Cause unknown.
+- The packages of the weapons are not on the console, so a dropped weapon has the box of its drawn mesh instead of its own shapes. Its
+  fall was not compared with the PC. The second body of the Minimi is left out.
+- A body meets the level alone: no other body, no pawn.
+- GUESS: the sound of a bounce is asked above 2 m/s. The PC compares a force with a threshold.
+- A body has no mass, so `AddRadialImpulse` moves it only when it asks for a change of speed.
+- A KActor still needs its shapes (`StaticMesh.BodySetup`), a mass, a wake by a touch, an impulse or a damage, its name in `drives()`, and a
+  drawn mesh that follows it.
+- `VisibleCollidingActors` does not test sight in ours, so the blast of a flashbang finds its victims through walls. The PC does test it.

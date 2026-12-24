@@ -1018,15 +1018,14 @@ void n_PrimitiveSetActorCollision(Vm& vm, Frame& f, Object* self, uint8_t*) {
 }
 
 // UPrimitiveComponent::RigidBodyIsAwake queries the physics body's sim state.
-// No rigid body is ever simulated in this runtime, so nothing is awake; the
-// answer makes TdPickup.CheckForRigidBodySleepState take the same at-rest
-// path retail reaches once a dropped weapon finishes tumbling.
+// TdPickup.CheckForRigidBodySleepState asks it every second. An actor without
+// a body here is at rest.
 void n_RigidBodyIsAwake(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name bone = vm.get_name(f);
     vm.finish(f);
     (void)bone;
-    (void)self;
-    if (r) put_bool(r, false);
+    const auto* body = vm.me_state ? vm.me_state->rigid_bodies.find(self) : nullptr;
+    if (r) put_bool(r, body && !body->asleep);
 }
 
 // UPrimitiveComponent::SetBlockRigidBody (SUB_827AA8F0): stores the flag, then
@@ -6627,11 +6626,8 @@ void n_RouteCacheEmpty(Vm& vm, Frame& f, Object* self, uint8_t*) {
     array_free(*reinterpret_cast<ScriptArray*>(self->props + rc->offset));
 }
 
-// AController::CanSeeByPoints: a point-to-point visibility query used by the
-// AI scripts to test whether the last-seen position is observable from the
-// bot's viewpoint. Retail walks the navigation visibility; this runtime has
-// no nav mesh, so the same world-geometry trace used by LineOfSightTo is the
-// closest faithful test.
+// AController::CanSeeByPoints (00FA52A0): the point is within the sight radius of the pawn, inside its field of view,
+// and nothing of the level is in between.
 void n_CanSeeByPoints(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Vec3 view{}, target{};
     vm.get_struct(f, &view, sizeof view);
@@ -6639,13 +6635,22 @@ void n_CanSeeByPoints(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Rot3 rotation{};
     vm.get_struct(f, &rotation, sizeof rotation);
     vm.finish(f);
-    (void)rotation;
-    auto* geometry = collision_world();
-    const bool blocked = geometry && geometry->ray_blocked(target,view,nullptr,self,RayPurpose::Visibility);
-    if (r) put_bool(r, !blocked);
-    log_once(vm, "Engine.Controller.CanSeeByPoints",
-             "the trace hits the level's world geometry only; nav-mesh fast visibility lines "
-             "are not available in this runtime");
+    World& w = W(vm, f);
+    bool seen = false;
+    if (Object* pawn = obj_ref(w, self, "Pawn")) {
+        const Vec3 way = vec_sub(target, view);
+        const float reach = float_on(pawn, "SightRadius", 0.f);
+        if (way.z * way.z + way.y * way.y + way.x * way.x <= reach * reach) {
+            const Vec3 to = me_safe_normal(way);
+            float ahead[3];
+            rot_to_vector(rotation.pitch, rotation.yaw, ahead);
+            if (ahead[1] * to.y + ahead[0] * to.x + ahead[2] * to.z >= float_on(pawn, "PeripheralVision", 0.f)) {
+                auto* geometry = collision_world();
+                seen = !geometry || !geometry->ray_blocked(target, view, nullptr, self, RayPurpose::Visibility);
+            }
+        }
+    }
+    if (r) put_bool(r, seen);
 }
 
 bool reached_destination_test(World& w, Object* self, Object* goal) {
@@ -6940,32 +6945,79 @@ void n_AddImpulse(Vm& vm, Frame& f, Object*, uint8_t* r) {
     log_once(vm, "Engine.PrimitiveComponent.AddImpulse",
              "no rigid body exists (the engine's GetNxActor is null); the impulse is dropped");
 }
-void n_SetRBLinearVelocity(Vm& vm, Frame& f, Object*, uint8_t* r) {
+MeRigidBodies::Body* rigid_body(Vm& vm, Frame& f, Object* component) {
+    return vm.me_state ? vm.me_state->rigid_bodies.of(W(vm, f), component) : nullptr;
+}
+void change_speed(Vec3& speed, Vec3 value, bool add) {
+    speed = add ? Vec3{speed.x + value.x, speed.y + value.y, speed.z + value.z} : value;
+}
+
+// PrimitiveComponent.AddRadialImpulse (00D45C80).
+void n_AddRadialImpulse(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Vec3 origin{};
+    vm.get_struct(f, &origin, sizeof origin);
+    const float radius = vm.get_float(f), strength = vm.get_float(f);
+    const uint8_t falloff = vm.get_byte(f);
+    bool speed = vm.get_bool(f);
+    if (!vm.last_parm_given()) speed = false;
+    vm.finish(f);
+    auto* body = rigid_body(vm, f, self);
+    if (!body || W(vm, f).get_bool(self, "bIgnoreRadialImpulse")) return;
+    if (!speed) {
+        log_once(vm, "Engine.PrimitiveComponent.AddRadialImpulse", "a body has no mass here, so only a change of speed moves it");
+        return;
+    }
+    change_speed(body->velocity, me_radial_impulse(origin, radius, strength, falloff == 1, body->position), true);
+    body->asleep = false;
+    body->quiet = 0;
+}
+
+// StaticMeshComponent.DisableRBCollisionWithSMC (00D437E0) tells the scene that two bodies pass through each other.
+// Bodies here meet the level alone.
+void n_DisableRBCollisionWithSMC(Vm& vm, Frame& f, Object*, uint8_t*) {
+    (void)vm.get_object(f);
+    (void)vm.get_bool(f);
+    vm.finish(f);
+}
+
+void n_SetRBLinearVelocity(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Vec3 vel{};
     vm.get_struct(f, &vel, sizeof vel);
     bool add = vm.get_bool(f);
     if (!vm.last_parm_given()) add = false;
     vm.finish(f);
     (void)r;
-    (void)vel;
-    (void)add;
+    if (auto* body = rigid_body(vm, f, self)) {
+        change_speed(body->velocity, {vel.x * .02f, vel.y * .02f, vel.z * .02f}, add);
+        body->asleep = false;
+        return;
+    }
     log_once(vm, "Engine.PrimitiveComponent.SetRBLinearVelocity",
              "no rigid body exists; the velocity is dropped");
 }
 
 // UPrimitiveComponent::WakeRigidBody (SUB_827AA688): wakes the named body.
-void n_WakeRigidBody(Vm& vm, Frame& f, Object*, uint8_t* r) {
+void n_WakeRigidBody(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     (void)vm.get_name(f);
     vm.finish(f);
     (void)r;
+    if (auto* body = rigid_body(vm, f, self)) {
+        body->asleep = false;
+        body->quiet = 0;
+        return;
+    }
     log_once(vm, "Engine.PrimitiveComponent.WakeRigidBody",
              "there is no rigid body; the wake (and the named bone) is dropped");
 }
 
 // A component without a PhysX actor has no body to put to sleep.
-void n_PutRigidBodyToSleep(Vm& vm, Frame& f, Object*, uint8_t*) {
+void n_PutRigidBodyToSleep(Vm& vm, Frame& f, Object* self, uint8_t*) {
     (void)vm.get_name(f);
     vm.finish(f);
+    if (auto* body = rigid_body(vm, f, self)) {
+        body->asleep = true;
+        return;
+    }
     log_once(vm, "Engine.PrimitiveComponent.PutRigidBodyToSleep",
              "no rigid body exists (the engine's GetNxActor is null)");
 }
@@ -7135,13 +7187,17 @@ void n_SetCullDistance(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "simulated");
 }
 
-void n_SetRBAngularVelocity(Vm& vm, Frame& f, Object*, uint8_t*) {
+void n_SetRBAngularVelocity(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Vec3 velocity{};
     vm.get_struct(f, &velocity, sizeof velocity);
-    (void)vm.get_bool(f);
+    bool add = vm.get_bool(f);
+    if (!vm.last_parm_given()) add = false;
     vm.finish(f);
-    // Like SetRBLinearVelocity, a runtime without a physics body has no
-    // rigid-body angular velocity to update.
+    // Radians a second. An actor without a physics body has nothing to turn.
+    if (auto* body = rigid_body(vm, f, self)) {
+        change_speed(body->angular, velocity, add);
+        body->asleep = false;
+    }
 }
 
 // These move the non-simulated rigid body, not the component or actor.
@@ -7169,17 +7225,19 @@ void n_ResetInput(Vm& vm, Frame& f, Object* self, uint8_t*) {
         array_resize(*reinterpret_cast<ScriptArray*>(self->props + p->offset), 0, sizeof(Name));
 }
 
-void n_SetRBPosition(Vm& vm, Frame& f, Object*, uint8_t*) {
+void n_SetRBPosition(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Vec3 position{};
     vm.get_struct(f, &position, sizeof position);
     (void)vm.get_name(f);
     vm.finish(f);
+    if (vm.me_state) vm.me_state->rigid_bodies.place(W(vm, f), self, &position, nullptr);
 }
-void n_SetRBRotation(Vm& vm, Frame& f, Object*, uint8_t*) {
+void n_SetRBRotation(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Rot3 rotation{};
     vm.get_struct(f, &rotation, sizeof rotation);
     (void)vm.get_name(f);
     vm.finish(f);
+    if (vm.me_state) vm.me_state->rigid_bodies.place(W(vm, f), self, nullptr, &rotation);
 }
 
 void n_SetIgnoreOwnerHidden(Vm& vm, Frame& f, Object* self, uint8_t* r) {
@@ -8060,6 +8118,8 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.PhysicsAssetInstance.SetNamedRBBoneSprings", n_SetNamedRBBoneSprings),
         NATIVE_CASE("Engine.PlayerController.GetViewTarget", n_GetViewTarget),
         NATIVE_CASE("Engine.PrimitiveComponent.AddImpulse", n_AddImpulse),
+        NATIVE_CASE("Engine.PrimitiveComponent.AddRadialImpulse", n_AddRadialImpulse),
+        NATIVE_CASE("Engine.StaticMeshComponent.DisableRBCollisionWithSMC", n_DisableRBCollisionWithSMC),
         NATIVE_CASE("Engine.PrimitiveComponent.SetCullDistance", n_SetCullDistance),
         NATIVE_CASE("Engine.PrimitiveComponent.SetRBChannel", n_SetRBChannel),
         NATIVE_CASE("Engine.PrimitiveComponent.SetRBCollidesWithChannel",
