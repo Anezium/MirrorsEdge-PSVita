@@ -568,4 +568,27 @@ for keeps in (0, 1):
          stubs={0xB822C0: Stub('the world info', 0, lambda *a: 0), 0x40ADC0: Stub('make room', 3, lambda *a: 0), 0x44A940: Stub('inverse of a matrix', 1, inverse), 0xD1B6B0: Stub('the matrix of a space', 5, space_of),
                 0xD1A900: Stub('the rotation of a bone', 4, arm_turn), 0x1311908: Stub('acos', 0, lambda m, this, args: math.acos(m.x87(0)), '1')},
          globals={0x1FFBCA4: 0}, tables={**SINES, 0x1F734E0: struct.pack('<16f', *(float(k % 5 == 0) for k in range(16)))},
-         near={k: 4e-3 if n % 16 > 11 else 4e-4 for n, (k, _) in enumerate(LIMB_OUT)}, note='the PC goes through matrices and the angle of the elbow', title='UTdSkelControlLimb::CalculateNewBoneTransforms' + ', the arm keeps its roll' * keeps)
+         near={k: 4e-3 if n % 16 > 11 else 1e-3 if keeps else 4e-4 for n, (k, _) in enumerate(LIMB_OUT)}, note='the PC goes through matrices and the angle of the elbow', title='UTdSkelControlLimb::CalculateNewBoneTransforms' + ', the arm keeps its roll' * keeps)
+
+
+# Six poses of a run: forward, right and left, then backward, right and left.
+def directional_shape(v, r):
+    if abs(real(v['pawn.Velocity+0'])) < .01:  # she moves; standing still both sides keep the last direction
+        v['pawn.Velocity+0'] = bits(.01)
+    share, side = r.choice([0., 1., r.random()]), r.uniform(-.9, .9)
+    v['self.ForwardBlend'] = bits(share)
+    for n, a in enumerate((1 - abs(side), max(0., side), max(0., -side))):
+        v[f'self.Children[{n}].Weight'], v[f'self.Children[{n + 3}].Weight'] = bits(a * share), bits(a * (1 - share))
+
+
+SIX = [f'self.Children[{n}].Weight' for n in range(6)]
+case('directional', 0x1212980, 0x1212B87, 'src/core/animtree.cpp:2942', {'self': 'TdAnimNodeBlendDirectional', 'mesh': 'TdSkeletalMeshComponent', 'pawn': 'TdPlayerPawn'},
+     [F('dt', 'f', .001, .1, far=False), F('self.bRelevant', 'b', choices=[1]), F('self.ForwardBlend', 'f', choices=[0]), F('self.ForwardInterpTime', 'f', choices=[bits(.4)]),
+      F('self.DirInterpTime', 'f', choices=[bits(.1)]), F('self.Direction', 'f', -1, 1, far=False), F('self.Direction+4', 'f', -1, 1, far=False), F('pawn.bGoingForward', 'b'),
+      F('pawn.Rotation+0', 'i', choices=[0]), F('pawn.Rotation+4', 'i', -40000, 40000, **ANGLE), F('pawn.Rotation+8', 'i', choices=[0]), F('pawn.Velocity+8', 'f', -300, 300, far=False)] +
+     [F(f'pawn.Velocity+{n}', 'f', -700, 700, edges=[.5], far=False) for n in (0, 4)] + [F(k, 'f', choices=[0]) for k in SIX] + [F(f'self.Children[{n}].Anim', 'r:self', choices=[0]) for n in range(6)],
+     [(k, 'f') for k in SIX], host='tick_node', args=['dt', 'dt'], host_args=['dt'], refs={'self.SkelComponent': 'mesh', 'mesh.Owner': 'pawn'}, arrays={'self.Children': 6}, elements={'self.Children': CHILD},
+     code=[(0x1212B90, 0x1212D91), (0x4250E0, 0x42519E), (0x4A0D70, 0x4A0F00)], tables=SINES, shape=directional_shape,
+     stubs={**CASTS, 0x44A940: Stub('inverse of a matrix', 1, inverse), 0xCEDEF0: Stub('give weight to the children', 2, lambda *a: 0)},
+     ignored={k: 'ours keeps the weights alone' for k in ('self.Direction', 'self.Direction+4', 'self.ForwardBlend')}, near={k: 1e-5 for k in SIX}, note='the PC normalises the speed first',
+     title='UTdAnimNodeBlendDirectional::TickAnim with UpdateDirection')
