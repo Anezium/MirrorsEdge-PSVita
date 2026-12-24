@@ -427,9 +427,12 @@ private:
         static constexpr uint8_t KdopRay = 4;
         static constexpr uint8_t KdopBox = 8;
         static constexpr uint8_t MeshPolicy = 16;
+        // A mesh of the PC without UseSimpleLineCollision, or without UseSimpleBoxCollision: its triangles answer, not its
+        // body (0x00dbaf6d). A marked group has this in the bits above.
+        static constexpr uint8_t RayFaces = 32;
+        static constexpr uint8_t BoxFaces = 64;
         static bool valid_policy(uint8_t bits) {
-            return (bits & ~(Ray | Box | KdopRay | KdopBox | MeshPolicy)) == 0 &&
-                   ((bits & MeshPolicy) || !(bits & (KdopRay | KdopBox)));
+            return bits < 128 && !(bits & ((bits & MeshPolicy) ? RayFaces | BoxFaces : KdopRay | KdopBox));
         }
         uint8_t blocks = 0;
         bool replaced_brush = false;  // Live overlay supersedes an older cached pose.
@@ -439,6 +442,9 @@ private:
                 return (blocks & (ray ? KdopRay : KdopBox)) != 0;
             return (blocks & (ray ? Ray : Box)) != 0;
         }
+        bool by_faces(bool ray) const { return (blocks & (ray ? RayFaces : BoxFaces)) != 0; }
+        // Whether a check that is not complex passes this shape of a PC mesh, because the mesh answers with its other one.
+        bool unused_shape(bool ray) const;
     };
     // 32 bytes. Leaf: `start` is the first order entry, `count` the number of
     // triangles (non-zero). Internal: `count` is 0, `start` is the right child

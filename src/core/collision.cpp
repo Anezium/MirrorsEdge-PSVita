@@ -569,13 +569,6 @@ bool parse_console_collision(Linker& lk, Package& pkg, const BodyTags& tags, Mes
     const int32_t body_idx = bei32(d + p);
     p += 4;
     out->body_setup = lk.resolve(&pkg, body_idx);
-    // sub_82740C68 defaults all three native BOOL properties to one;
-    // sub_8273FD08 registers line/box/rigid at offsets 196/200/204.
-    const RawTag* line = tags.find("UseSimpleLineCollision");
-    const RawTag* box = tags.find("UseSimpleBoxCollision");
-    out->simple_line = !line || !line->has_bool || line->bool_value;
-    out->simple_box = !box || !box->has_bool || box->bool_value;
-
     Bulk kdop_nodes, kdop_tris;
     if (!read_bulk(d, n, p, &kdop_nodes)) return false;
     p = kdop_nodes.end;
@@ -650,6 +643,12 @@ bool parse_static_mesh(Linker& lk, Object* mesh, MeshData* out, bool cache_bound
     if (!parse_body_tags(pkg, size_t(mesh->export_index), mesh, &tags) ||
         !in_range(tags.end, 28, tags.size)) return false;
     if (cache_bounds) CollisionAssetCache::seed_bounds(pkg, size_t(mesh->export_index), tags.data + tags.end);
+    // sub_82740C68 defaults all three native BOOL properties to one, sub_8273FD08 registers line/box/rigid at offsets
+    // 196/200/204. PC: the same defaults at 0x00be3dda.
+    const RawTag* line = tags.find("UseSimpleLineCollision");
+    const RawTag* box = tags.find("UseSimpleBoxCollision");
+    out->simple_line = !line || !line->has_bool || line->bool_value;
+    out->simple_box = !box || !box->has_bool || box->bool_value;
     const bool ok = pkg.summary().is_me() ? parse_pc_collision(lk, pkg, tags, out, material_only)
                                           : parse_console_collision(lk, pkg, tags, out, material_only);
     if (!out->materials.empty()) out->materials[0] = mesh->export_index;
@@ -1533,6 +1532,17 @@ bool CollisionGeometry::group_enabled(const Group& g, bool ray) const {
                (ray ? g.block_ray : g.block_box).read(g.component, true);
     }
     return true;
+}
+
+bool CollisionGeometry::Group::unused_shape(bool ray) const {
+    if ((blocks & MeshPolicy) || !component || !component->package || !component->package->summary().is_me()) return false;
+    switch (CollisionSource(source)) {
+    case CollisionSource::StaticMesh: return !by_faces(ray);
+    case CollisionSource::Convex:
+    case CollisionSource::Box:
+    case CollisionSource::Sphere: return by_faces(ray);
+    default: return false;
+    }
 }
 
 bool CollisionGeometry::trace_group_enabled(const Group& g, uint8_t extent_mask,
@@ -3126,8 +3136,9 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             const auto* component = group.component;
             if (!(group.blocks & Group::MeshPolicy) && component && component->package &&
                 component->package->summary().is_me()) {
-                pc_body = !(query && query->complex);
+                pc_body = !(query && query->complex) && !group.by_faces(ray && !point);
                 if (pc_body) eligible &= ~(1u << uint8_t(CollisionSource::StaticMesh));
+                else if (group.by_faces(ray && !point)) eligible &= 1u << uint8_t(CollisionSource::StaticMesh);
                 if (!eligible) return false;
                 // FaceTriData and the PC kDOP wind opposite to cross(b-a,c-a).
                 // Reflected placements already reverse that winding. This
@@ -3613,8 +3624,7 @@ bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const
             const Group& g = group_data()[t.group];
             if (!trace_group_enabled(g, ray ? 1 : 2, only_component, query)) continue;
             if (!only_component && query && (ray ? query->simple_line : query->simple_box) && !query->complex &&
-                !(g.blocks & Group::MeshPolicy) && CollisionSource(g.source) == CollisionSource::StaticMesh &&
-                g.component && g.component->package && g.component->package->summary().is_me()) continue;
+                g.unused_shape(ray)) continue;
             Vec3 normal{0, 0, 0};
             if (filter_normal || !ray) normal = triangle_normal(t);
             if (normal.z < min_normal_z) continue;
@@ -3674,8 +3684,7 @@ bool CollisionGeometry::point_node(uint32_t node_index, const Vec3& center, cons
             const Group& g = group_data()[t.group];
             if (!group_enabled(g, ray)) continue;
             if (!g.admits(ray, complex) || (filter && !(*filter)(g.actor))) continue;
-            if (!complex && !(g.blocks & Group::MeshPolicy) && CollisionSource(g.source) == CollisionSource::StaticMesh &&
-                g.component && g.component->package && g.component->package->summary().is_me()) continue;
+            if (!complex && g.unused_shape(ray)) continue;
             const Vec3 a = vertex_data()[t.v[0]], b = vertex_data()[t.v[1]], c = vertex_data()[t.v[2]];
             if (!triangle_box_overlap(a, b, c, center, extent)) continue;
             if (out) {
@@ -4507,10 +4516,12 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
         const bool prim_box = blocks_box && (!cooked_flags_mode || data->simple_box);
         // Keep the kDOP for forced-complex queries even when both ordinary
         // checks select BodySetup. The aggregate never answers a complex check.
-        const uint8_t mesh_policy = cooked_flags_mode ? Group::MeshPolicy : 0;
+        const uint8_t mesh_policy = cooked_flags_mode ? Group::MeshPolicy
+            : !mesh->package->summary().is_me() ? 0
+            : (data->simple_line ? 0 : Group::RayFaces) | (data->simple_box ? 0 : Group::BoxFaces);
         const uint8_t mesh_complex = mesh_policy |
-            (mesh_policy && blocks_ray ? Group::KdopRay : 0) |
-            (mesh_policy && blocks_box ? Group::KdopBox : 0);
+            (cooked_flags_mode && blocks_ray ? Group::KdopRay : 0) |
+            (cooked_flags_mode && blocks_box ? Group::KdopBox : 0);
         const bool include_mesh = blocks_ray || blocks_box;
         const bool include_prims = prim_ray || prim_box;
         std::vector<uint32_t> dropped;  // triangles of the mesh that have no area where it stands
