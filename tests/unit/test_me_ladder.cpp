@@ -971,9 +971,10 @@ TEST(me_ladder_flight_12037_contact_mix) {
         CHECK(gains == expected);
         // The power without them, over the audit window: the levels of the build before those rules, the cistern
         // without its 1.3. The sounds draw their wave, volume and pitch from one random stream, so what the opening plays
-        // before moves these numbers. They are those of the build before the rule of 0x00d1d770 with this same start.
-        CHECK_NEAR(db(ladder_own), hz == 30 ? -44.992 : -44.476, .08);
-        CHECK_NEAR(db(cistern_own), hz == 30 ? -29.473 : -28.551, .08);
+        // before moves these numbers. The new draws of loops, choices, oscillators and radii (0x00b7fe50, 0x00b7ef20) moved them:
+        // without those draws and the far-tones filter they are the old ones, -44.992 and -44.476, -29.473 and -28.551.
+        CHECK_NEAR(db(ladder_own), hz == 30 ? -43.533 : -44.731, .08);
+        CHECK_NEAR(db(cistern_own), hz == 30 ? -29.599 : -29.409, .08);
         CHECK_NEAR(db(dialogue), hz == 30 ? -29.017 : -29.036, .08);
         check_notify_transform(*runtime.vm, world, game.pawn, *audio, contacts);
         check_groups(runtime);
