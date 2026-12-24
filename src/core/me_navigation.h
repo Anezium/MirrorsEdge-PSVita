@@ -39,6 +39,9 @@ void me_start_move_toward(Vm& vm, Object* controller, Object* pawn, Object* goal
                           Object* focus, float offset, bool strafe);
 // One tick of a start (42, 43) or a stop (41), before the physics.
 void me_tick_bot_gait(World& w, Object* pawn, Object* move, float dt);
-bool me_bot_reached_destination(World& w, Object* pawn, Object* actor);
+// ANavigationPoint::GetDestination (00EAE440) of a node: the side of it where the next link of his route leaves.
+Vec3 me_corner_destination(World& w, Object* bot, Object* pawn, Object* node);
+// `where`: the place at the actor that he goes to, its location without it.
+bool me_bot_reached_destination(World& w, Object* pawn, Object* actor, const Vec3* where = nullptr);
 bool me_bot_point_reachable(World& w, Object* controller, Vec3 destination);
 }  // namespace amr
