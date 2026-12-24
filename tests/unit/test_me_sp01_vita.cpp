@@ -9788,3 +9788,45 @@ TEST(me_flight_voice_queue_reaches_mixer) {
     CHECK_EQ(history.array().num, 1);
     check_no_script_gap(w);
 }
+
+// The weapon class loads at startup, where its effects are names without a package. The levels bring the templates.
+TEST(me_flight_weapon_effects_find_their_templates) {
+    const char *data, *stage;
+    if (!flight_data(data, stage)) return;
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office_AfterCS");
+    FlightLift game{session};
+    auto& w = game.w;
+    game.ticks(66);
+    auto* gun = w.linker().find_class("TdSharedContent.TdWeapon_Machinegun_FNMinimi");
+    CHECK(gun != nullptr);
+    w.event_parms(game.pawn(), "CreateInventory", [gun](Function* fn, uint8_t* parms) {
+        for (Property* p : fn->own_props)
+            if ((p->prop_flags & CPF_Parm) && !(p->prop_flags & CPF_ReturnParm) && names().str(p->name) == "NewInvClass")
+                std::memcpy(parms + p->offset, &gun, sizeof gun);
+    });
+    game.ticks(70);
+    size_t shell_slots = 0, shells = 0, flash_slots = 0;
+    uint64_t rays = w.particle_life()->collision_rays(), most = 0;
+    for (int i = 0; i < 150; ++i) {
+        w.set_float(game.pawn(), "Health", 100.f);
+        game.ticks(1, MeSquare, false);
+        auto* held = w.get_object(game.pawn(), "Weapon");
+        auto* shell = w.get_object(w.get_object(held, "ShellEjectEmitter"), "ParticleSystemComponent");
+        auto* flash = w.get_object(held, "MuzzleFlashPSC");
+        shell_slots = std::max(shell_slots, w.particle_life()->instance_slots(shell));
+        shells = std::max(shells, w.particle_life()->live_particles(shell));
+        flash_slots = std::max(flash_slots, w.particle_life()->instance_slots(flash));
+        const auto now = w.particle_life()->collision_rays();
+        most = std::max(most, now - rays);
+        rays = now;
+    }
+    // A shell lives 2 s: at this rate of fire about 17 of them are there at once, and each asks one ray in a tick.
+    std::printf("shells: at most %zu alive and %llu rays in a tick, %llu landings heard\n", shells, (unsigned long long)most,
+                (unsigned long long)w.particle_life()->collision_sounds());
+    CHECK(most > 5 && most <= shells);
+    CHECK(w.particle_life()->collision_sounds() > 5);
+    CHECK_EQ(shell_slots, size_t(1));
+    CHECK_EQ(flash_slots, size_t(16));
+    CHECK(shells > 0);
+}

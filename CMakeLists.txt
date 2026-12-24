@@ -194,7 +194,8 @@ endif()
 configure_file(src/core/collision_revision.h.in generated/collision_revision.h @ONLY)
 
 list(APPEND AMR_CORE_SOURCES src/core/level_collision.cpp src/core/particle_image.cpp
-  src/core/particle_program.cpp src/core/particle_life.cpp src/core/particle_visual.cpp)
+  src/core/particle_program.cpp src/core/particle_life.cpp src/core/particle_visual.cpp
+  src/core/particle_collision.cpp)
 list(APPEND AMR_CORE_SOURCES src/core/async_level_loader.cpp)
 list(APPEND AMR_CORE_SOURCES src/core/async_package_loader.cpp src/core/native_retention.cpp)
 

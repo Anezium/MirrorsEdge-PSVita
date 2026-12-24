@@ -1576,6 +1576,8 @@ import cases_nodes  # noqa: E402  nodes, bone controls, sequence actions, sounds
 CASES += cases_nodes.CASES
 import cases_kismet
 CASES += cases_kismet.CASES
+import cases_particles  # noqa: E402  particles that meet the world
+CASES += cases_particles.CASES
 import cases_writer  # noqa: E402  the weapon, the flinch, the scripted sounds, how far a guard fights
 CASES += cases_writer.CASES
 import controller_cases  # the controller of the policemen, the legs of a route, the groups of cover

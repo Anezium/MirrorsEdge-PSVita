@@ -118,6 +118,7 @@ struct Reflected : apt::Value {
     Reflected field(const char* key) const { return apt::Value::field(key); }
     Name name() const { return as<Name>(PropKind::Name); }
     std::string name_key() const { return NameTable::lower(names().str(name())); }
+    std::string object_path() const { return object() ? object()->path() : std::string(); }
     Reflected structure() const { return *this; }
     template<class F> void each(F visit) const {
         for (int i = 0; i < array().num; ++i) visit(Reflected{element(i)});
@@ -342,7 +343,34 @@ template<class V> void module(Lod& lod, const std::string& type, const V& fields
     if (!flag(fields, "bEnabled", true)) return;
     Module m;
     auto raw = [&](const char* name) { return distribution(fields.field(name), visual); };
-    if (is(type, "ParticleModuleLifetime")) {
+    // The clock side follows the particles that meet the world. The length of their ray is their size.
+    if (!visual && (type == "ParticleModuleCollision" || type == "TdParticleModuleCollision")) {
+        m.kind = Kind::Collision;
+        m.collision = std::make_shared<CollisionModule>();
+        auto& c = *m.collision;
+        c.rules = {byte(fields, "CollisionCompletionOption"), flag(fields, "bPawnsDoNotDecrementCount"),
+                   flag(fields, "bOnlyVerticalNormalsDecrementCount"), number(fields, "DirScalar"), number(fields, "VerticalFudgeFactor")};
+        c.damping = raw("DampingFactor");
+        c.damping_rotation = raw("DampingFactorRotation");
+        c.max = raw("MaxCollisions");
+        c.delay = raw("DelayAmount");
+        c.mass = raw("ParticleMass");
+        c.push = flag(fields, "bApplyPhysics");
+        c.drop_detail = flag(fields, "bDropDetail");
+        c.sound = flag(fields, "bPlaySoundOnCollision");
+        c.sound_kind = byte(fields, "ParticleType");
+        c.default_material = fields.field("DefaultImpactMaterial").object_path();
+        lod.collides = true;
+    } else if (!visual && is(type, "ParticleModuleSize")) {
+        m.kind = Kind::Size;
+        m.value = raw("StartSize");
+    } else if (!visual && type == "ParticleModuleSizeMultiplyLife") {
+        m.kind = Kind::SizeLife;
+        m.value = raw("LifeMultiplier");
+        m.flag1 = flag(fields, "MultiplyX", true);
+        m.flag2 = flag(fields, "MultiplyY", true);
+        m.flag3 = flag(fields, "MultiplyZ", true);
+    } else if (is(type, "ParticleModuleLifetime")) {
         m.kind = Kind::Lifetime;
         m.value = raw("Lifetime");
     } else if (type == "ParticleModuleKillHeight") {
@@ -403,7 +431,7 @@ template<class V> void module(Lod& lod, const std::string& type, const V& fields
         static constexpr const char* axis[] = {"Positive_X", "Negative_X", "Positive_Y",
                                                "Negative_Y", "Positive_Z", "Negative_Z"};
         for (unsigned i = 0; i < 6; ++i) if (flag(fields, axis[i], true)) m.axes |= uint8_t(1u << i);
-        if (!sphere && visual) {
+        if (!sphere) {
             m.visual = std::make_shared<VisualModule>();
             m.visual->cylinder_velocity = raw("VelocityScale");
         }
@@ -435,6 +463,14 @@ template<class V> void module(Lod& lod, const std::string& type, const V& fields
         });
     }
     lod.modules.push_back(std::move(m));
+}
+
+// Only a ray asks for the size. Elsewhere it would draw random numbers for nothing.
+void finish_modules(Lod& lod, bool visual) {
+    if (visual || lod.collides) return;
+    lod.modules.erase(std::remove_if(lod.modules.begin(), lod.modules.end(), [](const Module& m) {
+        return m.kind == Kind::Size || m.kind == Kind::SizeLife;
+    }), lod.modules.end());
 }
 
 template<class V> void required(Lod& lod, const V& r) {
@@ -632,7 +668,7 @@ float Distribution::scalar(float time, Random& rng, const Parameters& params) co
 bool Lod::spatial() const {
     if (trail.render_as_blade) return true;
     for (const Module& m : modules)
-        if (m.kind == Kind::KillHeight || m.kind == Kind::Sibling) return true;
+        if (m.kind == Kind::KillHeight || m.kind == Kind::Sibling || m.kind == Kind::Collision) return true;
     return false;
 }
 
@@ -755,6 +791,7 @@ Program decode(const apt::Image& image, uint32_t template_id, bool visual) {
                 if (!visual || lod.visual->sprite || lod.mesh || lod.anim_trail ||
                     lod.trail.render_as_blade) module(lod, type, fields, visual);
             }
+            finish_modules(lod, visual);
         }
     }
     r.u32();
@@ -827,6 +864,7 @@ void Decoder::emitter(const Object* emitter) {
             if (!visual_ || lod.visual->sprite || lod.mesh || lod.anim_trail || lod.trail.render_as_blade)
                 module(lod, apt::type_name(object), ObjectFields{object}, visual_);
         });
+        finish_modules(lod, visual_);
         if (lod.spatial()) full_ = true;
         if (lod.enabled && lod.has_spawn && !lod.anim_trail && !lod.rate.valid()) {
             unknown_ = true;
