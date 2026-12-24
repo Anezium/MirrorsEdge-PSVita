@@ -2299,6 +2299,9 @@ TEST(me_scene_fades_into_her_body_and_out_of_it) {
         std::string worst, worst_during, worst_after;
         Vec3 place{}, eye{};
         int yaw = 0;
+        // Her idle hands sway by a random number. The one of the recording is not known: of the seeds 1 to 8 six stay 0.0232
+        // units from it after the scene, and two 0.1469. In the scene the seed changes nothing.
+        core_natives_seed(2);
         bag_handoff(hz, skip, [&](Sp01VitaSession& session, Object* pawn, int, bool over) {
             auto& w = session.story().scene.world;
             const auto weight_in = [&](const char* mesh) {
@@ -2451,7 +2454,7 @@ TEST(me_scene_fades_into_her_body_and_out_of_it) {
             std::printf("    against the PC: %d ticks, eyes %.4f units and %d of 65536, %d bones, %.4f units in the scene (%s) and %.4f after it (%s)\n",
                         pc_ticks, pc_eye, pc_turn, pc_bones, pc_during, worst_during.c_str(), pc_after, worst_after.c_str());
             CHECK(pc_ticks > 60 && pc_bones > 1000);
-            CHECK(pc_eye < .02f && pc_turn <= 2 && pc_during < .2f && pc_after < .2f);
+            CHECK(pc_eye < .02f && pc_turn <= 2 && pc_during < .2f && pc_after < .05f);
         }
         CHECK_NEAR(before, 0.f, 1e-6f);
         CHECK_EQ(falling, hz / 10 - 1);

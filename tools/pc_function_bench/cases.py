@@ -1267,7 +1267,7 @@ ON_ROUTE = dict(arrays={'bot.RouteCache': 3, 'node0.PathList': 1, 'node1.PathLis
                     0x11EB900: cast_of('node0', 'node2'), 0x11EB8A0: cast_of('spec0'), 0x5960A0: cast_of(*STEPS), 0x12B1760: Stub('no custom animation', 1, zero),
                     0x11090D0: Stub('find a script function', 3, lambda m, this, args: args[0]), 0xB8E5D0: Stub('run it', 3, crouch_event)})
 case('first_of_route', 0x11EAA40, 0x11EAA59, 'src/core/me_path.cpp:route_node', GUARD, [F('count', 'i', choices=[0, 1, 2, 3])], [(f'ret={n}', 'i') for n in STEPS],
-     title='ATdAIController::SetPath, the first node of the route', this='bot', args=[0], host_args=[], **ON_ROUTE)
+     title='ATdAIController::SetPath, the first node of the route', this='bot', ret='i', args=[0], host_args=[], **ON_ROUTE)
 case('skip_node', 0x11EE920, 0x11EE9EE, 'src/core/me_path.cpp:can_skip_node', GUARD, [F('marked', 'b'), *ROUTE_IN], [('ret', 'b')], title='ATdAIController::CanSkipPathNode',
      this='bot', args=['marked'], ret='b', host_args=[], **ON_ROUTE)
 case('drop_node', 0x11EF480, 0x11EF575, 'src/core/me_path.cpp:drop_node', GUARD, [F('count', 'i', choices=[0, 1, 2, 3]), *DROP_IN], DROP_OUT, title='ATdAIController (our name: DropNode), the first node of the route is done',
