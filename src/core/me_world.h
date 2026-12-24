@@ -67,7 +67,6 @@ struct MeNativeState {
     Object* last_movement_trace_actor = nullptr;
     float near_clip = 10.f;
     double hit_flash_time = -1.0;
-    double view_jerk_time = -1.0;  // the last bullet or taser that moved the view
     float bot_turn_delay = 0.f;  // 020563F4: seconds before every bot turns at full speed again
 };
 

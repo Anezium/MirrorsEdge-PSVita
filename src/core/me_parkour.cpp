@@ -14,6 +14,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "me_fade.h"
 #include "me_navigation.h"
 #include "actor_collision.h"
 #include "animtree.h"
@@ -360,46 +361,29 @@ void play_hit_reaction(Vm& vm, Frame& f, Object* pawn, float from, bool taser) {
     play_in_slot(vm, f, pawn, 6, names().make(clip), 1.f, .15f, .15f, false, false, false, false);
 }
 
-// 0x01262930. The part of the direction in her plane is not made a unit again (0x011714a0), so a hit from above or below
-// counts as one from the side.
-float hit_side(World& w, Object* pawn, Vec3 dir) {
-    float x[3], y[3], z[3];
-    const auto r = w.get_rot(pawn, "Rotation");
-    rot_axes(r.pitch, r.yaw, r.roll, x, y, z);
-    const float square = dir.x * dir.x + dir.y * dir.y + dir.z * dir.z;
-    const float unit = square < 1e-8f ? 0.f : 1.f / std::sqrt(square);
-    dir = {dir.x * unit, dir.y * unit, dir.z * unit};
-    const float up = dir.x * z[0] + dir.y * z[1] + dir.z * z[2];
-    dir = {dir.x - up * z[0], dir.y - up * z[1], dir.z - up * z[2]};
-    const float ahead = dir.x * x[0] + dir.y * x[1] + dir.z * x[2];
-    const bool left = dir.x * y[0] + dir.y * y[1] + dir.z * y[2] < 0.f;
-    const float turn = std::acos(std::min(std::fabs(ahead), 1.f)) * (57.29578f / 360.f);
-    if (ahead >= 0.f) return left && turn > 0.f ? 1.f - turn : turn;
-    return left ? .5f + turn : .5f - turn;
-}
-
 void display_hit(Vm& vm, Frame& f, Object* manager, uint8_t*) {
     // Retail TdGame.TdHudEffectManager.DisplayHit(vector HitDir, int Damage, byte DamageType).
     Vec3 hit_dir{};
     vm.get_struct(f, &hit_dir, sizeof hit_dir);
-    vm.get_int(f);  // the strength of the effects on the screen
+    const int damage = vm.get_int(f);
     const uint8_t kind = vm.get_byte(f);
     vm.finish(f);
     if (!vm.me_state || !vm.world) return;
     auto& w = *vm.world;
     // Record the hit impulse timestamp for live HUD blood-vignette telemetry.
     vm.me_state->hit_flash_time = w.time();
-    // 0x01264410: these four kinds move the view, the others only the screen.
-    if (kind != 0 && kind != 1 && kind != 3 && kind != 4) return;
     auto* pawn = w.get_object(manager, "ThePlayerPawn");
     if (!pawn) return;
-    if (kind <= 1) {
-        // SpazzElapse counts down once a frame there. A count of steps that make the time leaves less than this over.
-        auto& last = vm.me_state->view_jerk_time;
-        if (last >= 0.0 && w.time() >= last && w.time() - last < double(w.get_float(manager, "SpazzThrottle")) - 1e-4) return;
-        last = w.time();
-    }
-    play_hit_reaction(vm, f, pawn, kind == 1 ? .5f : hit_side(w, pawn, hit_dir), kind == 1);
+    const float side = me_hit_side(w, pawn, hit_dir);
+    const auto order = me_start_hit(w, manager, damage, kind, side);
+    if (order.black)
+        w.event_parms(manager, "FadeOutHelper", [&](Function* fn, uint8_t* args) {
+            const float seconds = .2f, black[4] = {0.f, 0.f, 0.f, 1.f};
+            if (auto* p = fn->find_prop(names().make("Time"))) std::memcpy(args + p->offset, &seconds, sizeof seconds);
+            if (auto* p = fn->find_prop(names().make("FadeColor"))) std::memcpy(args + p->offset, black, sizeof black);
+            if (auto* p = fn->find_prop(names().make("bRealTime"))) bool_set(p, args + p->offset, true);
+        });
+    if (order.view) play_hit_reaction(vm, f, pawn, order.taser ? .5f : side, order.taser);
 }
 
 float relative_extent(float base, float x, float y);
