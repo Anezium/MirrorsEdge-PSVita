@@ -2126,7 +2126,7 @@ void wall_pre_move(World& w, Object* pawn, Object* move, float dt, bool climb) {
     if (w.get_bool(move, "bHasReachedWall")) {
         const float speed = float(distance_xy(v, {}));
         const auto n = w.get_vec(pawn, "Floor");
-        const auto tangent = pc_flat_normal({n.y,-n.x,0});
+        const auto tangent = pc_flat_normal({n.y - n.z*0.f, n.z*0.f - n.x, n.x*0.f - n.y*0.f});
         const float sign = state == 5 ? 1.f : -1.f;
         w.set_vec(pawn, "Velocity", {sign*(tangent.x*speed), sign*(tangent.y*speed), v.z});
         w.set_float(move, "FrictionModifier", w.get_float(move, "WallRunningHorisontalFriction"));

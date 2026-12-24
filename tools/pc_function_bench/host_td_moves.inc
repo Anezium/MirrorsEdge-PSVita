@@ -18,7 +18,7 @@ struct MoveWorld final : CollisionWorld {
     // The answer depends on the question alone. The same rule is `oracle` in cases_moves.py.
     bool foretell(const Vec3& start, const Vec3& end, const Vec3& extent, uint32_t flags, SweepHit* hit) {
         uint32_t h = b.loose("oracle");
-        const auto mix = [&](uint32_t v) { h = (h ^ (v == 0x80000000u ? 0 : v)) * 0x01000193u + 0x9E3779B9u; h ^= h >> 15; };
+        const auto mix = [&](uint32_t v) { h = (h ^ (v == 0x80000000u ? 0 : (v & 0x7FFFFFFFu) > 0x7F800000u ? 0x7FC00000u : v)) * 0x01000193u + 0x9E3779B9u; h ^= h >> 15; };
         const auto draw = [&] { h = h * 0x0019660Du + 0x3C6EF35Fu; return h >> 16; };
         for (const Vec3* at : {&start, &end, &extent})
             for (float v : {at->x, at->y, at->z}) mix(word(&v, PropKind::Float));
@@ -44,7 +44,7 @@ struct MoveWorld final : CollisionWorld {
         return true;
     }
     bool ask(const std::string& kind, const Vec3& start, const Vec3& end, const Vec3& extent, uint32_t flags, SweepHit* hit) {
-        if (b.loose("oracle")) return foretell(start, end, extent, flags, hit);
+        if (b.loose("oracle.often")) return foretell(start, end, extent, flags, hit);
         const auto n = kind + std::to_string(++b.loose(kind + "s"));
         keep(n + ".start", start);
         keep(n + ".end", end);
@@ -122,9 +122,42 @@ pcbench::Maker native_in_world(const char* name) {
 }
 const pcbench::Register double_jump("native_in_world:CheckDoubleJump", native_in_world("CheckDoubleJump"));
 const pcbench::Register hand_plant("native_in_world:DetectPossibleHandPlant", native_in_world("DetectPossibleHandPlant"));
+// FindWallSide and FindWallForward: a side goes in, the place of the wall comes out.
+pcbench::Maker wall_search(const char* name) {
+    return in_world([name](Bench& b, Object* move, Object*) {
+        auto* fn = b.world.linker().find_function(move->cls, names().make(name));
+        std::vector<uint8_t> parms(size_t(fn->props_size) + 16, 0);
+        const Property* info = nullptr;
+        for (const Property* p : fn->own_props) {
+            if (!(p->prop_flags & CPF_Parm) || p->prop_flags & CPF_ReturnParm) continue;
+            if (p->pk == PropKind::Struct) info = p;
+            else parms[size_t(p->offset)] = uint8_t(b.loose("side"));
+        }
+        auto* type = prop_struct_type(info);
+        const auto field = [&](const char* name) { return type->find_prop(names().make(name)); };
+        const auto each = [&](const std::function<void(uint32_t&, uint8_t*)>& pass) {
+            const char* fields[]{"LedgeLocation", "LedgeNormal", "MoveNormal"};
+            for (int n = 0; n < 3; ++n)
+                for (int k = 0; k < 3; ++k) pass(b.loose("info+" + std::to_string(12 * n + 4 * k)), parms.data() + info->offset + field(fields[n])->offset + 4 * k);
+        };
+        each([](uint32_t& given, uint8_t* at) { std::memcpy(at, &given, 4); });
+        b.vm.call(move, fn, parms.data(), true);
+        each([](uint32_t& got, uint8_t* at) { std::memcpy(&got, at, 4); });
+        const auto* feet = field("FeetExcluded");
+        const auto* hands = field("HandsExcluded");
+        b.loose("info+40") = bool_get(feet, parms.data() + info->offset + feet->offset) | bool_get(hands, parms.data() + info->offset + hands->offset) << 1;
+        b.loose("ret") = parms[size_t(fn->return_prop->offset)];
+    });
+}
+const pcbench::Register wall_side("wall_side", wall_search("FindWallSide"));
+const pcbench::Register wall_forward("wall_forward", wall_search("FindWallForward"));
+const pcbench::Register legs("leg_placement", in_world([](Bench& b, Object* move, Object*) { b.loose("ret") = wall_leg_placement(b.world, move); }));
 const pcbench::Register uncrouch("can_uncrouch", native_in_world("TestCanUnCrouch"));
 const pcbench::Register pre("pre_move", in_world([](Bench& b, Object* move, Object* pawn) { pre_physics_move(b.world, pawn, move, b.number("dt")); }));
 const pcbench::Register post("post_move", in_world([](Bench& b, Object* move, Object* pawn) { post_physics_move(b.world, pawn, move, b.number("dt")); }));
+const pcbench::Register may_climb("can_wall_climb", in_world([](Bench& b, Object* move, Object*) { b.loose("ret") = can_wall_climb(b.world, move); }));
+const pcbench::Register may_grab("can_reach_grab", in_world([](Bench& b, Object* move, Object*) { b.loose("ret") = can_reach_grab(b.world, move); }));
+const pcbench::Register to_ledge("adjust_grab", in_world([](Bench& b, Object* move, Object* pawn) { adjust_grab(b.world, pawn, move); }));
 const pcbench::Register coil("coil", in_world([](Bench& b, Object* move, Object* pawn) {
     pre_physics_move(b.world, pawn, move, b.number("dt"));
     me_advance_coil(b.world, pawn, move, b.number("dt"));

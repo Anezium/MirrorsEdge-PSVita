@@ -17,7 +17,7 @@ EVENTS = {
     'UpdateGrabType': (0x20557C4, 0x11F26B0, 0x11F26F0), 'TriggerDamage': (0x20557AC, 0x11F2760, 0x11F279B),
     'SetPawnRotation': (0x2055754, 0x11F2810, 0x11F2850), 'PerformDoubleJump': (0x205570C, 0x11F2870, 0x11F289E),
     'FoundPossibleHandPlant': (0x20556DC, 0x11F28A0, 0x11F28CE), 'PrepareForForwardImpact': (0x205571C, 0x11F2910, 0x11F293E),
-    'PlayForwardImpact': (0x2055714, 0x11F2940, 0x11F296E), 'SetMove': (0x20555D0, 0, 0),
+    'PlayForwardImpact': (0x2055714, 0x11F2940, 0x11F296E), 'SetMove': (0x20555D0, 0, 0), 'FallingOffWall': (0x2055510, 0x11F36F0, 0x11F371E),
 }
 # The arguments that a case compares, and where a script function finds them.
 ARGUMENTS = {'SetMove': {'NewMove': (0, 'y'), 'bCheckCanDo': (8, 'b')}, 'AbortShimmy': {'bForceVelStop': (0, 'b')}, 'SetPawnRotation': {'RadAngle': (0, 'f')},
@@ -66,7 +66,7 @@ def oracle(given, start, end, extent, flags):
     """An answer that depends on the question alone: two programs that ask in another order still get the same one. The same rule is in host_td_moves.inc."""
     h = given['oracle']
     for v in (*start, *end, *extent, flags):
-        h = ((h ^ (0 if v == 0x80000000 else v)) * 0x01000193 + 0x9E3779B9) & 0xFFFFFFFF
+        h = ((h ^ (0 if v == 0x80000000 else 0x7FC00000 if v & 0x7FFFFFFF > 0x7F800000 else v)) * 0x01000193 + 0x9E3779B9) & 0xFFFFFFFF
         h ^= h >> 15
     def draw():
         nonlocal h
@@ -233,7 +233,7 @@ def also(a, b):
     """Two sets of options in one."""
     out = dict(a)
     for k, v in b.items():
-        out[k] = {**out[k], **v} if isinstance(out.get(k), dict) else [*out[k], *v] if isinstance(out.get(k), list) else v
+        out[k] = {**out[k], **v} if isinstance(out.get(k), dict) else list(dict.fromkeys([*out[k], *v])) if isinstance(out.get(k), list) else v
     return out
 
 
@@ -300,6 +300,7 @@ def moved(m, this, args):
     world, pawn, delta, rotation, flags, hit = this, *args
     at = m.objects['pawn'] + 0xE8
     m.uc.mem_write(at, struct.pack('<3f', *(real(a) + real(b) for a, b in zip(vector(m, at), vector(m, delta)))))
+    m.uc.mem_write(at + 12, m.uc.mem_read(rotation, 12))
     return 1
 
 
@@ -356,3 +357,83 @@ move('slide_tick', 0x11FDDE0, 0x11FDFCE, 'src/core/me_parkour.cpp:1954', 'TdMove
       ('pawn.bCanUnCrouch', 'b'), ('pawn.bCollideWorld', 'b'), *fired('AbortMove'), *asked(1)], 'UTdMove_Slide::TickMove', events=['AbortMove'], host='pre_move',
      **also(UNCROUCH, dict(objects={'controller': 'TdPlayerController', 'first': 'SkelControlSingleBone', 'third': 'SkelControlSingleBone'}, refs={'pawn.SwingControl3p': 'third'}, tables=SINES,
                            code=[CAN_UNCROUCH, (0x11F8640, 0x11F86A1), ROTATION, (0x1172060, 0x117208E), UNIT_AXES], stubs=ABOVE, note=ABOVE_NOTE)))
+
+# The tick of a wall climb and of a wall run.
+WALL = [('self.FrictionModifier', 'f'), *[(f'pawn.Velocity+{4 * k}', 'f') for k in range(3)], *[(f'pawn.Acceleration+{4 * k}', 'f') for k in range(3)]]
+FLOOR = axes('pawn.Floor', -1, 1, choices=[0, bits(1.), bits(-1.), bits(.6), bits(.8), bits(-.6), bits(-.8)])
+move('wall_climb_tick', 0x12071F0, 0x12073B8, 'src/core/me_parkour.cpp:2091', 'TdMove_WallClimb',
+     [DT, *SEARCH, *STANDING, *axes('pawn.MoveLedgeLocation', -600, 600), *axes('pawn.MoveNormal', -1, 1, far=False), F('pawn.Physics', 'y', choices=[12, 12, 12, 2, 1]), *LOW,
+      *[f for f in EDGE if not f.key.startswith('self.PossibleEdge')], *axes('self.PossibleEdgeDestination', -600, 600), F('self.bHasReachedWall', 'b'), F('self.WallClimbingVerticalFriction', 'f', 0, 3), *FLOOR,
+      *QUIET_PHYSICS],
+     [*WALL, ('pawn.MoveLedgeResult', 'i'), *[(f'self.PossibleEdgeDestination+{4 * k}', 'f') for k in range(3)], ('self.bPerformedDoubleJump', 'b'), *FOUND,
+      *fired('SetMove', 'FoundPossibleHandPlant', 'PerformDoubleJump')], 'UTdMove_WallClimb::TickMove', events=['SetMove', 'FoundPossibleHandPlant', 'PerformDoubleJump'], host='pre_move',
+     **also(also(PLANT, BODY), dict(code=[(0x12062C0, 0x12063E9), (0x11F5820, 0x11F5A01)], stubs=ABOVE, note=ABOVE_NOTE)))
+
+
+def physics(m, this, args):
+    m.uc.mem_write(this + 0x68, bytes([args[0]]))
+
+
+move('wall_run_tick', 0x12073C0, 0x12077A2, 'src/core/me_parkour.cpp:2091', 'TdMove_WallRun',
+     [DT, F('pawn.Physics', 'y', choices=[12, 12, 12, 2, 1]), F('pawn.VelocityMagnitude', 'f', 0, 900, edges=[.1]), F('pawn.MovementState', 'y', choices=[4, 5, 4, 5, 1]), F('self.bChangedConstraints', 'b'),
+      F('self.MoveActiveTime', 'f', 0, 1, edges=[.3]), *axes('self.WallNormal', -1, 1), F('self.bHasReachedWall', 'b'), F('self.bStartMovingIntoWall', 'b'), *SPEED, *FLOOR,
+      F('self.WallRunningVelocityStopLimit', 'f', -900, 0), F('self.WallRunningHorisontalFriction', 'f', 0, 3), F('self.WallRunningHorisontalAcceleration', 'f', 0, 1500),
+      F('self.WallRunningHorisontalDeceleration', 'f', 0, 1500), F('self.MaxContraintWorld', 'i', -70000, 70000), F('self.MinContraintWorld', 'i', -70000, 70000), *QUIET_PHYSICS],
+     [*WALL, ('pawn.Physics', 'y'), ('self.MaxContraintWorld', 'i'), ('self.MinContraintWorld', 'i'), ('self.bChangedConstraints', 'b'), *fired('SetMove', 'FallingOffWall')],
+     'UTdMove_WallRun::TickMove', events=['SetMove', 'FallingOffWall'], host='pre_move', code=[ROTATION], stubs={**ABOVE, 'TdPlayerPawn+0x1e0': Stub('setPhysics', 5, physics)}, note=ABOVE_NOTE)
+
+# May she take the wall, may she take the ledge.
+move('can_wall_climb', 0x11F5000, 0x11F5820, 'src/core/me_parkour.cpp:1438', 'TdMove_WallClimb',
+     [F('pawn.Controller', 'r:controller', choices=[0, 1, 1, 1, 1, 1, 1, 1]), F('pawn.MoveActionHint', 'y', choices=[3, 3, 3, 3, 3, 3, 0, 4]), *axes('pawn.Location', -100, 100), *axes('pawn.MoveLedgeLocation', -100, 100),
+      F('self.WallClimbingMaxDistance2D', 'f', 50, 400), F('pawn.MoveLedgeResult', 'i', choices=[2, 2, 1, 0]), F('self.MinWallHeight', 'f', -100, 150), *AIR, *angles('pawn.Rotation'),
+      *axes('pawn.MoveNormal', -1, 1), F('pawn.bCollideWorld', 'b'), F('trace1.hit', 'b', choices=[0, 1, 1, 1, 1]), *SPEED, F('self.WallClimbingVelocityStartLimit', 'f', 0, 700), *angles('controller.Rotation'),
+      F('self.WallClimbingVerticalStartAngle', 'f', 20, 100)],
+     [('ret', 'b'), ('pawn.bCollideWorld', 'b'), *asked(1)], 'UTdMove_WallClimb::vf_128', args=(), ret='b', host='can_wall_climb', world=True,
+     **also(BODY, dict(objects={'controller': 'TdPlayerController'}, tables=SINES, code=[LOCAL_TRACE, (0x1172060, 0x117208E), UNIT_AXES, (0x409430, 0x409456), (0x48DAB0, 0x48DB0D)])))
+REACH = [F('pawn.EvadeTimer', 'f', choices=[0, 0, 0, 0, 0, 0, bits(1.), bits(-1.)]), *axes('pawn.MoveLedgeLocation', -100, 100), *axes('self.GrabDesiredLedgeOffset', -20, 100), F('self.IntoGrabMaxDistance', 'f', 50, 600),
+         F('pawn.MovementState', 'y', choices=[6, 6, 2]), F('self.GrabMinGrabableZNormal', 'f', 0, 1), *axes('pawn.MoveLedgeNormal', -1, 1, choices=[bits(.1), bits(.95), bits(1.)]), F('self.IntoGrabMaxAngle', 'f', 60, 180),
+         F('self.IntoGrabMinInitialAlignSpeed', 'f', -900, 300)]
+NO_VOLUME = {0x11F9BA0: Stub('the volume at a point', 0, lambda m, this, args: 0), 0x11A75B0: Stub('the class APhysicsVolume', 0, lambda m, this, args: 0)}
+AHEAD = dict(code=[(0x1172060, 0x117208E), UNIT_AXES], tables=SINES, stubs=NO_VOLUME)
+move('can_reach_grab', 0x11F9C30, 0x11F9FBA, 'src/core/me_parkour.cpp:1469', 'TdMove_IntoGrab',
+     [*REACH, *axes('pawn.Location', -100, 100), *AIR, *SPEED, *axes('pawn.MoveNormal', -1, 1), *angles('pawn.Rotation')], [('ret', 'b')], 'UTdMove_IntoGrab::vf_128', args=(), ret='b', host='can_reach_grab',
+     note='no volume at the ledge', **also(BODY, AHEAD))
+move('adjust_grab', 0x12063F0, 0x120676A, 'src/core/me_parkour.cpp:1501', 'TdMove_IntoGrab',
+     [*SEARCH, *STANDING, *REACH, *axes('pawn.Location', -100, 100), *AIR, *axes('pawn.MoveNormal', -1, 1), F('pawn.OldMovementState', 'y', choices=[2, 2, 2, 31]), *axes('pawn.MoveLocation', -100, 100),
+      F('self.MinGrabLedgeAdjustDistance', 'f', 0, 50), *axes('self.PreciseLocation', -100, 100)],
+     [('pawn.MoveLedgeResult', 'i'), *[(f'{n}+{4 * k}', 'f') for n in ('pawn.MoveLedgeLocation', 'pawn.MoveLedgeNormal', 'pawn.MoveNormal', 'pawn.MoveLocation', 'self.PreciseLocation') for k in range(3)], *FOUND],
+     'UTdMove_IntoGrab::vf_124', args=(), host='adjust_grab', note='no volume at the ledge', **also(also(PLANT, BODY), also(AHEAD, dict(code=[(0x11F9C30, 0x11F9FBA), (0x11F3C40, 0x11F3F35)]))))
+
+# The walls of a wall run. The world answers by the content of the question.
+INFO = [(f'info+{4 * k}', 'f') for k in range(9)] + [('info+36', 'i'), ('info+40', 'i'), ('ret', 'i'), ('pawn.bCollideWorld', 'b')]
+RUN = [F('info+36', 'i', choices=[0]), F('info+40', 'i', choices=[0]), *walls((5, 7, 8)), *PLACE, *SPEED, *angles('pawn.Rotation'), F('pawn.MaxStepHeight', 'f', 10, 60, far=False), F('self.WallRunningMinWallHeight', 'f', 40, 200, far=False),
+       F('pawn.bIllegalLedgeTimer', 'f', choices=[0, 0, 0, bits(1.)]), *axes('pawn.IllegalLedgeNormal', -1, 1, far=False), F('pawn.bCollideWorld', 'b'), F('body.CollisionHeight', 'f', 40, 100, far=False)]
+SEEK = dict(world=True, tables=SINES, blocks={'info': 44}, readable=['info'], code=[LOCAL_TRACE, (0x11F4050, 0x11F4158), (0x1172060, 0x117208E), UNIT_AXES, (0x409430, 0x409456), (0x4250E0, 0x42519E), (0xB93830, 0xB93870)],
+            stubs={0xB92990: Stub('cast', 0, on_stack)}, **BODY)
+move('wall_side', 0x11F5A10, 0x11F67A2, 'src/core/me_parkour.cpp:1076', 'TdMove_WallRun',
+     [*RUN, F('side', 'y', choices=[4, 5]), F('self.WallRunningStrafeCheckDistance', 'f', 30, 200, far=False), F('self.WallRunningStrafeStartAngle', 'f', 20, 100), F('body.CollisionRadius', 'f', 10, 40, far=False),
+      F('self.WallRunningHorisontalAlignSpeed', 'f', 0, 400), F('self.WallRunningVelocityStartLimit', 'f', 0, 600)],
+     INFO, 'UTdMove_WallRun::vf_130, FindWallSide', args=['side', '&info'], ret='b', host='wall_side', **SEEK)
+move('wall_forward', 0x11F67B0, 0x11F7750, 'src/core/me_parkour.cpp:1076', 'TdMove_WallRun',
+     [*RUN, F('self.WallRunningForwardCheckDistance', 'f', 30, 200, far=False), F('pawn.SpeedMaxBaseVelocity', 'f', 300, 500, far=False), F('self.ContextMoveDistanceMultiplier', 'f', 1, 3),
+      F('pawn.GroundSpeed', 'f', 600, 800, far=False), F('self.WallRunningForwardMinStartAngle', 'f', 0, 40), F('self.WallRunningForwardMaxStartAngle', 'f', 40, 100),
+      F('self.WallRunningMoveToIntoPositionDegreeThreshold', 'f', 0, 100), F('body.CollisionRadius', 'f', choices=[bits(30.)])],
+     [*INFO[:-2], ('ret', 'y'), INFO[-1]], 'UTdMove_WallRun::FindWallForward', args=['&info'], ret='y', host='wall_forward', scratch={0x2056160: 16}, globals={0x205616C: 0}, **SEEK)
+
+# Along a ledge.
+LEGS = [F('self.HangFreeZDistanceCheck', 'f', 0, 120, far=False), F('self.DistanceToWallFromFeet', 'f', 0, 100)]
+FEET = dict(code=[(0x1172060, 0x117208E), UNIT_AXES, LOCAL_TRACE, (0x409430, 0x409456)], tables=SINES)
+move('leg_placement', 0x11F7F40, 0x11F8598, 'src/core/me_parkour.cpp:976', 'TdMove_Grab',
+     [*LEGS, *walls(), F('self.HandPlantExtentCheckWidth', 'f', 4, 30, far=False), *PLACE, *angles('pawn.Rotation'), *axes('pawn.MoveNormal', -1, 1), F('pawn.bCollideWorld', 'b'), *AIR],
+     [('ret', 'y'), ('self.DistanceToWallFromFeet', 'f'), ('pawn.bCollideWorld', 'b')], 'UTdMove_Grab::CheckWallLegPlacement', args=(), ret='y', host='leg_placement', world=True, **also(FEET, BODY))
+SHIMMY = ['AbortShimmy', 'StartShimmyAroundCorner', 'CanShimmyAroundCorner', 'UpdateGrabType']
+move('grab_tick', 0x1207A70, 0x120805E, 'src/core/me_parkour.cpp:1569', 'TdMove_Grab',
+     [DT, *LEGS, *SEARCH, *STANDING, F('self.CurrentShimmyMove', 'y', choices=[0, 1, 0, 1, 0, 2]), F('self.ShimmyVelocity', 'f', -100, 100, edges=[0]), F('self.ShimmyTime', 'f', -.1, 1), F('self.GrabType', 'y', 0, 1),
+      F('self.PreviousGrabType', 'y', 0, 1), *axes('pawn.Location', -600, 600), *AIR, *axes('pawn.MoveNormal', -1, 1), *axes('pawn.MoveLedgeLocation', -600, 600), *axes('pawn.MoveLedgeNormal', -1, 1),
+      F('answer.CanShimmyAroundCorner', 'b'), *axes('self.TargetLocation', -600, 600), F('self.TargetYaw', 'i', -70000, 70000), *axes('self.GrabDesiredLedgeOffset', -20, 100), F('self.RelativeExtent', 'f', 20, 50),
+      F('node.NodeTotalWeight', 'f', 0, 1), *QUIET_PHYSICS],
+     [('self.ShimmyVelocity', 'f'), ('self.ShimmyTime', 'f'), ('self.GrabType', 'y'), ('self.PreviousGrabType', 'y'), ('self.DistanceToWallFromFeet', 'f'),
+      *[(f'{n}+{4 * k}', 'f') for n in ('pawn.Velocity', 'pawn.MoveNormal', 'pawn.MoveLedgeLocation', 'pawn.MoveLedgeNormal', 'self.TargetLocation') for k in range(3)], *FOUND, *fired(*SHIMMY)],
+     'UTdMove_Grab::TickMove', events=SHIMMY, host='pre_move',
+     **also(also(PLANT, BODY), also(FEET, dict(objects={'node': 'TdAnimNodeSlot'}, refs={'self.CustomAnimNode': 'node'}, code=[(0x11F7F40, 0x11F8598), (0x11F7D60, 0x11F7F37), (0xEEDC30, 0xEEDC93)],
+                                              stubs=ABOVE, note=ABOVE_NOTE))))
