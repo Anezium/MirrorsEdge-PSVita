@@ -1,11 +1,14 @@
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "core/kismet.h"
 #include "core/me_sp01.h"
+#include "core/particle_life.h"
 #include "core/ue_math.h"
 #include "test.h"
 
@@ -171,4 +174,54 @@ TEST(me_barge_sp00_shoulder_kick_and_misses) {
     CHECK_EQ(triggers(), 0);
     CHECK(w.get_bool(ray.actor, "bCollideActors"));
     CHECK(progress() < 0);
+}
+
+// The door that Faith breaks open in the Edge: its Matinee switches four sparks on after 0.07 s and the dust after
+// 0.37 s (InterpTrackToggle, 0x00e418b0). They do not start by themselves.
+TEST(me_barge_sp01_door_throws_sparks_and_dust) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data || !stage) {
+        amrtest::skip("SP01 packages and stage unset");
+        return;
+    }
+    const std::string root(stage);
+    const auto levels = sp01::read_levels(root + "/zone0.levels");
+    MeRuntime runtime;
+    sp01::boot(runtime, data, root + "/plain", levels, "FRA");
+    sp01::Session story(runtime);
+    story.prepare(levels, root);
+    auto& w = story.scene.world;
+    const auto game = story.start();
+    CHECK(game.error.empty());
+    const auto part = [&](int id) {
+        for (const auto& package : runtime.linker.packages())
+            if (package->name() == "Edge_Pt2_Spt") return runtime.linker.resolve(package.get(), id);
+        throw std::runtime_error("Edge_Pt2_Spt is not loaded");
+    };
+    auto* door = part(8108);
+    const auto dust = w.get_object(part(3665), "ParticleSystemComponent");
+    std::vector<Object*> sparks;
+    for (int id : {3661, 3660, 3663, 3666}) sparks.push_back(w.get_object(part(id), "ParticleSystemComponent"));
+    PadSample pad{};
+    pad.dt = 1.f / 30;
+    for (int i = 0; i < 4; ++i) CHECK(story.tick(pad));
+    const auto runs = [&](Object* c) { return w.get_bool(c, "bIsActive"); };
+    CHECK(!runs(dust));
+    for (auto* c : sparks) CHECK(c && !runs(c));
+    CHECK(w.kismet()->activate_input(door, 0));
+    size_t most = 0;
+    int first_spark = 0, first_dust = 0;
+    for (int i = 1; i <= 45; ++i) {
+        CHECK(story.tick(pad));
+        size_t live = w.particle_life() ? w.particle_life()->live_particles(dust) : 0;
+        for (auto* c : sparks) live += w.particle_life() ? w.particle_life()->live_particles(c) : 0;
+        most = std::max(most, live);
+        if (!first_spark && std::all_of(sparks.begin(), sparks.end(), runs)) first_spark = i;
+        if (!first_dust && runs(dust)) first_dust = i;
+    }
+    std::printf("door: sparks at tick %d, dust at tick %d, %zu particles at most\n", first_spark, first_dust, most);
+    CHECK_EQ(first_spark, 3);  // the first update past 0.0667 s
+    CHECK_EQ(first_dust, 12);  // the first update past 0.3667 s
+    CHECK(most > 0);
 }

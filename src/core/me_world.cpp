@@ -204,10 +204,11 @@ void tilt_active(Vm& vm, Frame& f, Object*, uint8_t* result) {
     if (result) std::memcpy(result, &active, sizeof active);
 }
 
+// 011b7800 hands the wish to the pad, and one without a motion sensor leaves it. The profile asks for tilt from
+// the start, so this comes on every read of it; IsControllerTiltActive then tells the script no.
 void activate_tilt(Vm& vm, Frame& f, Object*, uint8_t*) {
-    const bool enabled = vm.get_bool(f);
+    vm.get_bool(f);
     vm.finish(f);
-    if (enabled) vm.fail(&f, "tilt activation requested without a motion provider");
 }
 
 void check_view_target(Vm& vm, Frame& f, Object* self, uint8_t*) {
@@ -243,6 +244,37 @@ void set_audio_group_volume(Vm& vm, Frame& f, Object*, uint8_t*) {
     // PC 0x00fa2e30 forwards the group and gain to the current audio device.
     // Updating mixer settings does not make an unconfigured backend ready.
     if (auto* audio = audio_instance(vm)) audio->set_group_volume(names().str(group), gain);
+}
+
+// 00fa96e0. The PC leaves the players after the first of a split screen out; there is one here.
+void set_show_subtitles(Vm& vm, Frame& f, Object* controller, uint8_t*) {
+    const bool wanted = vm.get_bool(f);
+    vm.finish(f);
+    auto* engine = vm.world ? vm.world->game_engine() : nullptr;
+    if (!engine || !vm.world->get_object(controller, "Player")) return;
+    vm.world->set_bool(engine, "bSubtitlesEnabled", wanted && !vm.world->get_bool(engine, "bSubtitlesForcedOff"));
+}
+
+// 00fa44f0
+void showing_subtitles(Vm& vm, Frame& f, Object*, uint8_t* result) {
+    vm.finish(f);
+    auto* engine = vm.world ? vm.world->game_engine() : nullptr;
+    const uint32_t on = engine && vm.world->get_bool(engine, "bSubtitlesEnabled");
+    if (result) std::memcpy(result, &on, sizeof on);
+}
+
+// 011c2a80, factors at 01ac97a0 and 01c8e8ec
+void set_gamma(Vm& vm, Frame& f, Object*, uint8_t*) {
+    const float value = vm.get_float(f);
+    vm.finish(f);
+    state(vm, f).display_gamma = value * 1.5f + 1.25f;
+}
+
+// 011c2ac0, factors at 01b96b04 and 01c97630
+void set_contrast(Vm& vm, Frame& f, Object*, uint8_t*) {
+    const float value = vm.get_float(f);
+    vm.finish(f);
+    state(vm, f).display_contrast = value * 0.6f + 0.7f;
 }
 
 void stop_sounds(Vm& vm, Frame& f, Object* controller, uint8_t*) {
@@ -367,6 +399,10 @@ void register_me_pc_startup_natives(Vm& vm) {
         {"Engine.WorldInfo.GetModifiedPostProcessSettings", modified_post},
         {"TdGame.TdPlayerController.SetNearClippingPlane", set_near_clip},
         {"Engine.PlayerController.SetAudioGroupVolume", set_audio_group_volume},
+        {"Engine.PlayerController.SetShowSubtitles", set_show_subtitles},
+        {"Engine.PlayerController.IsShowingSubtitles", showing_subtitles},
+        {"TdGame.TdPlayerController.SetGamma", set_gamma},
+        {"TdGame.TdPlayerController.SetContrast", set_contrast},
         {"TdGame.TdPlayerController.SetSoundModeNative", set_sound_mode},
         {"TdGame.TdPlayerController.StopSounds", stop_sounds},
         {"Engine.GameEngine.GetOnlineSubsystem", online_subsystem},
@@ -534,46 +570,9 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
     register_engine_actor_natives(*runtime_.vm, world);
     register_anim_natives(*runtime_.vm, world);
     register_audio_natives(*runtime_.vm, world);
-    // Warm compressed leaves before the first jump. Range checks and the
-    // authored random selection still run at playback.
-    if (auto* audio = audio_instance(*runtime_.vm); audio && audio->ready()) {
-        for (const char* path : {"A_Material_Footstep.Concrete._08_Female_FootStepLandSoft",
-                                 "A_Ambience_Wind.Wind.WindHard",
-                                 "A_Ambience_Construction.Hammering.Hammering_02",
-                                 "A_Character_Female_01.Oral_Impact.Hard"}) {
-            if (!audio->preload_cue(lk.find(path, "SoundCue"))) {
-                error = std::string("cannot preload SP00 cue: ") + path;
-                return false;
-            }
-        }
-        // The fall, vent and lower stair routes cross several ambient radii
-        // in one tick. Celeste's dialogue and movement also start together.
-        // Keep partial banks playable if one of these optional cues is absent.
-        for (const char* path : {"A_Ambience_Animals.Dogs.Bark_Distance_02",
-                                 "A_Ambience_Animals.Pigeons.Pigeons",
-                                 "A_Ambience_Construction.JackHammer.JackHammer_03",
-                                 "A_Prop_AC.A_Prop_ACSmallRattle",
-                                 "A_Prop_AC.A_Prop_ACFridgeLiteQuiet",
-                                 "A_Prop_AC.A_Prop_ACAiry",
-                                 "A_Material_Footstep.Concrete._11_Female_FootStepSlide",
-                                 "A_Prop_AirValve.A_Prop_AirValve",
-                                 "A_Prop_Cistern.A_Prop_Cistern",
-                                 "A_Prop_Vend.A_Prop_Vend",
-                                 "A_Prop_AC.A_Prop_FanLarge200",
-                                 "A_VO_SP00_CUE.Single.A_VO_SP00_Hint_4_1_Celeste_Cue",
-                                 "A_VO_SP00_CUE.Single.A_VO_SP00_Hint_4_2_Merc_Cue",
-                                 "A_VO_SP00_CUE.Single.A_VO_SP00_Hint_5_1_Celeste_Cue",
-                                 "A_SP00.Celeste.Animation01",
-                                 "A_SP00.Celeste.Animation02"}) {
-            if (!audio->preload_cue(lk.find(path, "SoundCue")))
-                world.note_once(std::string("SP00 optional audio preload missed ") + path);
-        }
-        // Tutorial_p exports a cue with the same object path. The stairwell
-        // actor points to Tutorial_Art, whose waves have separate cache keys.
-        const char* hum = "Tutorial_Art.A_Prop_ElecHum.A_Prop_ElecHum";
-        if (!audio->preload_cue(audio->find_cue(hum)))
-            world.note_once(std::string("SP00 optional audio preload missed ") + hum);
-    }
+    // The plan of the cook, in its order. Without one a sound is read when it starts.
+    if (auto* audio = audio_instance(*runtime_.vm); audio && audio->ready() && !audio->preload_zone(0))
+        world.note_once("the sound bank has no plan");
     register_me_pc_startup_natives(*runtime_.vm);
     register_me_gameplay_natives(*runtime_.vm);
     register_me_player_natives(*runtime_.vm);
@@ -745,6 +744,7 @@ bool MeWorld::player_view(PlayerCameraPOV& view, std::string& error) {
 
 MeHudLiveTelemetry MeWorld::hud_telemetry() {
     MeHudLiveTelemetry out;
+    out.display_gamma = (runtime_.vm && runtime_.vm->me_state ? *runtime_.vm->me_state : state_).display_gamma;
     LocalPlayer* lp = world.local_player();
     if (!lp) return out;
     out.fade = me_screen_fade(world);

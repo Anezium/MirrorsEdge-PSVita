@@ -7,6 +7,7 @@
 #include "core/me_sp01.h"
 #include "core/movement.h"
 #include "core/natives_engine.h"
+#include "me_opening_locks.h"
 #include "test.h"
 
 using namespace amr;
@@ -92,6 +93,7 @@ void on_sp00(Replay replay, int hz = 30) {
     Walk r{session, w, *runtime.vm, session.start(), 1.f / hz};
     if (!r.game.error.empty() || !r.game.pawn || !r.game.player_controller)
         throw std::runtime_error("SP00 walking startup " + r.game.error);
+    me_keep_tutorial_input(w);
     for (int i = 0; i < 30; ++i) r.tick(128, 128);
     replay(r);
     CHECK(w.event_errors().empty());

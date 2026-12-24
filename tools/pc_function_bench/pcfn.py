@@ -165,10 +165,14 @@ class Code:
 
 
 class Stub:
-    """An answer to a call: `args` is the number of stack words that the callee removes. Kind 'x87': a function of the
-    two numbers on the x87 stack, the last one on top."""
-    def __init__(self, name, args, answer, kind='i'):
-        self.name, self.args, self.answer, self.kind = name, args, answer, kind
+    """An answer to a call: `args` is the number of stack words that the callee removes. `kind`: 'i' in EAX, 'f' or 'd' (64
+    bits) in ST0, 'x87' a function of the two numbers on the x87 stack, the last one on top."""
+    def __init__(self, name, args, answer, kind='i', takes=0):
+        """`takes`: the numbers that it removes from the x87 stack."""
+        self.name, self.args, self.answer, self.kind, self.takes = name, args, answer, kind, takes
+
+
+reference_estimate = None  # the instruction of the reference processor, where bench.py finds its library
 
 
 def exact_estimate(value, root):
@@ -181,6 +185,8 @@ def exact_estimate(value, root):
 
 def our_estimate(value, root):
     """The number that our own code puts in the place of the estimate (pc_inv_sqrt), rounded at each step."""
+    if reference_estimate:  # built for the reference processor, ours takes the real root as the PC does
+        return reference_estimate(value, root)
     x = np.uint32(value).view(np.float32)
     with np.errstate(all='ignore'):
         return int((np.float32(1) / (np.sqrt(x) if root else x)).view(np.uint32))
@@ -228,7 +234,7 @@ class Machine:
                     x, struct.pack('<d', f(*struct.unpack('<2d', uc.mem_read(x, 16))))), begin=thunk + 12, end=thunk + 12)
                 continue
             # 'f' returns a float, 'd' a double. '1' and '2' take one or both numbers of the x87 stack and return a double.
-            load = {'f': b'\xd9\x05', 'd': b'\xdd\x05', '1': b'\xdd\xd8\xdd\x05', '2': b'\xdd\xd8\xdd\xd8\xdd\x05'}.get(stub.kind, b'\xa1')
+            load = b'\xdd\xd8' * stub.takes + {'f': b'\xd9\x05', 'd': b'\xdd\x05', '1': b'\xdd\xd8\xdd\x05', '2': b'\xdd\xd8\xdd\xd8\xdd\x05'}.get(stub.kind, b'\xa1')
             uc.mem_write(thunk, load + struct.pack('<I', answer) + b'\xc2' + struct.pack('<H', stub.args * 4))
             uc.mem_write(address, b'\xe9' + struct.pack('<i', thunk - address - 5))
             self.stubs[thunk] = (stub, answer)

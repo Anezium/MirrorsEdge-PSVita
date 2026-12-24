@@ -314,9 +314,12 @@ bool parse_bool_text(const std::string& text, bool* out) {
 }
 
 std::string text_value(const std::string& text) {
-    std::string out;
-    if (unquote(trim_copy(text), &out)) return out;
-    return trim_copy(text);
+    std::string out, line = trim_copy(text);
+    if (unquote(line, &out)) return out;
+    // The PC takes a line whose last quote is missing. DefaultEngine.ini of Mirror's Edge has one: the class of
+    // the store with the buttons of the menus.
+    if (!line.empty() && line.front() == '"' && unquote(line + '"', &out)) return out;
+    return line;
 }
 
 // UE3 object text: "Path", Path, Class'Path' or Object'Path'.
@@ -560,6 +563,9 @@ bool pc_text(const std::string& bytes, std::string& text) {
             IniReader::append_utf8(text, c >= 128 && c < 160 ? high[c - 128] : c);
     }
     while (!text.empty() && !text.back()) text.pop_back();
+    // A line ends at either sign: Launch.int has carriage returns alone (0113ab20).
+    for (size_t i = 0; i < text.size(); ++i)
+        if (text[i] == '\r' && (i + 1 == text.size() || text[i + 1] != '\n')) text[i] = '\n';
     return text.find('\0') == std::string::npos;
 }
 
@@ -693,17 +699,81 @@ bool load_pc_config(const std::string& game_root, const std::string& language,
         }
         return true;
     };
-    if (!iequals(language, "INT") && !iequals(language, "FRA"))
-        return fail("unsupported PC language: " + language);
+    if (language.size() != 3 || language.find_first_not_of(
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") != std::string::npos)
+        return fail("not a PC language: " + language);
     if (!load("Engine/Config", "base", ".ini") || !load("TdGame/Config", "default", ".ini"))
         return false;
-    for (std::string lang : {"INT", "FRA"}) {
-        for (std::string owner : {"Engine", "TdGame"})
-            if (!load(owner + "/Localization/" + lang, "", "." + lower_copy(lang))) return false;
+    for (std::string lang : {std::string("INT"), language}) {
+        int folders = 0;  // Portuguese has the texts of the game and none of the engine: English ones stay
+        for (std::string owner : {"Engine", "TdGame"}) {
+            const auto folder = owner + "/Localization/" + lang;
+            DIR* dir = opendir((game_root + "/" + folder).c_str());
+            if (!dir) continue;
+            closedir(dir);
+            if (!load(folder, "", "." + lower_copy(lang))) return false;
+            ++folders;
+        }
+        if (folders != 2 && (!folders || iequals(lang, "INT"))) return fail("no texts for " + lang);
         if (iequals(lang, language)) break;
     }
+    merged.language = language;
     *db = std::move(merged);
     return true;
+}
+
+std::string localized_text(const std::string& value) {
+    std::string text;
+    for (size_t at = 0; at < value.size();) {
+        if (value.compare(at, 6, "%GAME%") == 0) { text += "Td"; at += 6; }
+        else text += value[at++];
+    }
+    std::string out;
+    if (text.empty() || text[0] != '"') {  // without quotes three signs only, and only as small letters
+        for (size_t at = 0; at < text.size(); ++at) {
+            const char next = text[at] == '\\' && at + 1 < text.size() ? text[at + 1] : 0;
+            const char sign = next == 'n' ? '\n' : next == 'r' ? '\r' : next == 't' ? '\t' : 0;
+            out += sign ? sign : text[at];
+            at += sign != 0;
+        }
+        return out;
+    }
+    text.erase(0, 1);
+    if (!text.empty() && text.back() == '"') text.pop_back();
+    auto digit = [&](size_t at) {
+        const int c = at < text.size() ? uint8_t(text[at]) : 0;
+        return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10
+             : c >= 'A' && c <= 'F' ? c - 'A' + 10 : 0;
+    };
+    auto step = [&](size_t at) {  // the next letter, however many bytes it has
+        do ++at; while (at < text.size() && (uint8_t(text[at]) & 0xc0) == 0x80);
+        return at;
+    };
+    for (size_t at = 0; at < text.size();) {
+        if (text[at] != '\\') { out += text[at++]; continue; }
+        const char next = at + 1 < text.size() ? text[at + 1] : 0;
+        if (next == '\\' || next == '"') { out += next; at += 2; continue; }
+        // Two hexadecimal digits; what is no digit counts as 0, so "\n" is lost with the letter after it.
+        const size_t low = step(at + 1);
+        if (const int c = digit(at + 1) * 16 + digit(low)) IniReader::append_utf8(out, uint32_t(c));
+        at = step(low);
+    }
+    return out;
+}
+
+std::string localize(const ConfigDb& db, const std::string& section, const std::string& key,
+                     const std::string& package) {
+    const auto* file = db.localization_file(package);
+    const auto* found = file ? file->section(section) : nullptr;
+    if (!found) return {};
+    // The PC finds the last of two lines with the same key.
+    for (auto it = found->keys.rbegin(); it != found->keys.rend(); ++it)
+        if (iequals(it->key, key)) {
+            auto text = localized_text(it->value);
+            const auto note = text.find("###");
+            return note == std::string::npos ? text : text.substr(0, note);
+        }
+    return {};
 }
 
 bool parse_coalesced(const void* data, size_t size, ConfigDb* db, std::string* err) {
@@ -807,16 +877,27 @@ constexpr int kMaxImportDepth = 32;
 
 class Applier {
 public:
-    Applier(Linker& lk, ConfigStats* st, bool localized)
-        : lk_(lk), st_(st), localized_(localized) {}
+    // `keep` is for one object: a text of a list goes into the element that the configuration made.
+    Applier(Linker& lk, ConfigStats* st, bool localized, bool keep = false)
+        : lk_(lk), st_(st), localized_(localized), keep_(keep) {}
 
     // Whether the pass owns this property: config skips localized properties,
     // the localization pass only takes them.
     bool imports(const Property* p) const {
         if (!p) return false;
         const bool loc = (p->prop_flags & CPF_Localized) != 0;
-        if (localized_) return loc;
+        if (localized_) return loc || (keep_ && holds_text(p));
         return (p->prop_flags & CPF_Config) != 0 && !loc;
+    }
+
+    // UProperty 168: a list or a struct with a localised member (01110260).
+    static bool holds_text(const Property* p) {
+        if (p->pk == PropKind::Array) p = prop_inner(p);
+        const auto* type = p && p->pk == PropKind::Struct ? prop_struct_type(p) : nullptr;
+        if (!type) return false;
+        for (const Property* member : type->all_props)
+            if ((member->prop_flags & CPF_Localized) != 0 || holds_text(member)) return true;
+        return false;
     }
 
     bool has_props(const Struct* cls) const {
@@ -841,6 +922,7 @@ private:
     Linker& lk_;
     ConfigStats* st_;
     bool localized_ = false;
+    bool keep_ = false;
     std::string where_;   // "Class.Property" of the value being imported
     std::string text_;    // ... and its text, for the grouped diagnostic
 };
@@ -1094,8 +1176,8 @@ bool Applier::apply_array(const Property* p, const std::string& text, uint8_t* d
             return false;
         }
         uint8_t* d = static_cast<uint8_t*>(a.data) + size_t(index) * size_t(es);
-        if (first) prop_destroy_elem(inner, d);
-        if (inner->pk == PropKind::Struct && first)
+        if (first && !keep_) prop_destroy_elem(inner, d);
+        if (inner->pk == PropKind::Struct && first && !keep_)
             struct_reset_to_defaults(prop_struct_type(inner), d);
         return apply_value(inner, text, d, depth + 1);
     }
@@ -1342,6 +1424,21 @@ void apply_pass(Linker& lk, const ConfigDb& db, bool localized, const std::vecto
 }
 
 }  // namespace
+
+bool apply_object_config(Linker& lk, const ConfigDb& db, Object* object, const std::string& name) {
+    if (!object || !object->cls || !object->props) return false;
+    Class* type = object->cls;
+    const std::string section = name + " " + names().str(type->name);
+    ConfigStats stats;
+    std::set<const Property*> applied;
+    const auto* values = db.file_for_config(names().str(type->config_name));
+    const auto* found = values ? values->section(section) : nullptr;
+    if (found) Applier(lk, &stats, false, true).section(*found, type, object->props, section, &applied);
+    const auto* texts = type->package ? db.localization_file(type->package->name()) : nullptr;
+    if (const auto* text = texts ? texts->section(section) : nullptr)
+        Applier(lk, &stats, true, true).section(*text, type, object->props, section, &applied);
+    return found != nullptr;
+}
 
 ConfigStats apply_config(Linker& lk, const ConfigDb& game_ini, const ConfigDb& loc) {
 #ifndef __vita__

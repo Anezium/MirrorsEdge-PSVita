@@ -385,7 +385,10 @@ TEST(me_audio_sp00_first_course_has_no_cold_wave_variants) {
         const auto saved = audio_options();
         AudioRuntimeOptions options;
         options.asset_dir = std::string(banks) + "/" + lang;
-        options.trace = options.level_trace = true;
+        // The levels need every sample, so the trace turns the reader of the console off. One run has the reader.
+        const bool reader = lang == "INT";
+        options.threaded = options.trace = true;
+        options.level_trace = !reader;
         audio_set_options(options);
         std::string why;
         const bool prepared = session.prepare(alc, why);
@@ -398,13 +401,15 @@ TEST(me_audio_sp00_first_course_has_no_cold_wave_variants) {
         auto* audio = audio_instance(*runtime.vm);
         CHECK(audio && audio->ready());
         if (!audio || !audio->ready()) return;
+        CHECK(amrtest::wait_for_reads([&] { return audio->mixer().prefetch_finished(); }));
         const auto resident = audio->mixer().encoded_bytes();
+        CHECK(resident > 8u << 20 && resident <= AudioPrefetch::kMaxBankWarm);
         CHECK_EQ(audio->stats().requests, 0);
         CHECK_EQ(audio->mixer().stats().voices_started, 0);
         // Use the owning packages observed on the course. Several packages
         // export identically named cues. Revisit all random leaves, including
         // those a single scripted run would miss.
-        for (const char* label : {"Tutorial_LW.A_Ambience_Animals.Dogs.Bark_Distance_02",
+        if (reader) for (const char* label : {"Tutorial_LW.A_Ambience_Animals.Dogs.Bark_Distance_02",
                                   "Tutorial_Spt.A_Ambience_Animals.Pigeons.Pigeons",
                                   "Tutorial_LW.A_Ambience_Construction.JackHammer.JackHammer_03",
                                   "Tutorial_p.A_Prop_AC.A_Prop_ACSmallRattle",
@@ -423,13 +428,24 @@ TEST(me_audio_sp00_first_course_has_no_cold_wave_variants) {
                                   "Tutorial_p.A_SP00.Celeste.Animation02"}) {
             auto* cue = audio->find_cue(label);
             CHECK(cue && audio->preload_cue(cue));
-            if (audio->mixer().encoded_bytes() != resident) std::puts(label);
-            CHECK_EQ(audio->mixer().encoded_bytes(), resident);
+            if (!audio->cold_waves().empty()) throw std::runtime_error(std::string("not in the plan: ") + label);
         }
         CHECK(session.start().error.empty());
         PadSample pad{};
         pad.dt = 1.f / 30;
         for (int i = 0; i < 900; ++i) session.tick_pad(pad);
+        if (reader) {
+            audio->flush_output();
+            // As in the Edge: while long sounds play, their rest takes the room of the end of the plan, the ambience.
+            for (const auto& key : audio->cold_waves()) {
+                AudioAsset late;
+                if (!audio->mixer().bank()->find(key, &late) || late.category != "ambience")
+                    throw std::runtime_error("read late: " + key);
+                std::printf("    read late: %s\n", key.c_str());
+            }
+            CHECK_EQ(audio->stats().game_thread_reads, 0);
+            continue;
+        }
         int radio = 0;
         for (const auto& line : audio->trace_lines()) {
             if (line.find("level cue name=") != 0 || line.find("_Merc_Cue ") == line.npos) continue;
@@ -624,8 +640,11 @@ TEST(me_audio_sp01_radio_delays_parkour_and_door) {
     CHECK(story.tick(pad));
     CHECK(!w.get_bool(delay, "bDelayActive"));
     CHECK(!apt::property(delay, "OutputLinks").element(1).field("bHasImpulse").flag());
+    // A Pause starts a delay that does not run (00e06be0), and its update leaves it waiting with its whole time (00e088d4).
     CHECK(w.kismet()->activate_input(delay, 2));
-    CHECK(!w.get_bool(delay, "bActive"));
+    CHECK(story.tick(pad));
+    CHECK(w.get_bool(delay, "bActive") && !w.get_bool(delay, "bDelayActive"));
+    CHECK_EQ(w.get_float(delay, "RemainingTime"), w.get_float(delay, "Duration"));
     CHECK(w.get_float(next, "Duration") >= 80 && w.get_float(next, "Duration") <= 85);
 
     auto* pawn = w.get_object(game.player_controller, "Pawn");
@@ -685,6 +704,11 @@ TEST(me_audio_sp01_radio_delays_parkour_and_door) {
     for (const char* cue : {"Doors.Door_Barge", "Doors.Door_Hit", "hatch.Squek"})
         CHECK(std::any_of(audio->trace_lines().begin(), audio->trace_lines().end(), [&](const auto& line) {
             return line.find("level cue name=") == 0 && line.find(cue) != line.npos;
+        }));
+    // The sound track of the door has a curve of half the volume (0x00e4ed20).
+    for (const char* cue : {"Doors.Door_Hit", "hatch.Squek"})
+        CHECK(std::any_of(audio->trace_lines().begin(), audio->trace_lines().end(), [&](const auto& line) {
+            return line.find("level cue name=") == 0 && line.find(cue) != line.npos && line.find(" instance=0.5 ") != line.npos;
         }));
     CHECK_EQ(audio->mixer().stats().voice_steals, 0);
     CHECK_EQ(audio->stats().errors, 0);

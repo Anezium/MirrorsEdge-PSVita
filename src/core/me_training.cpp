@@ -205,9 +205,12 @@ void head_focus(World& w, Object* focus) {
     for (const char* key : {"EyeControl", "LeftEyeControl", "RightEyeControl"})
         blend(w.get_object(control, key), looks, .05f, .2f);
     blend(yaw, looks, .2f, .2f);
-    for (const char* key : {"LeftUpEyelidControl", "LeftLowEyelidControl", "RightUpEyelidControl", "RightLowEyelidControl",
-                            "LeftUpEyelidControl2", "LeftLowEyelidControl2", "RightUpEyelidControl2", "RightLowEyelidControl2"})
-        blend(w.get_object(control, key), looks && lids, .2f, .2f);
+    // 012267F0: a head without eyelids keeps the strengths it has.
+    if (w.get_bool(control, "bHasEyelids")) {
+        for (const char* key : {"LeftUpEyelidControl", "LeftLowEyelidControl", "RightUpEyelidControl", "RightLowEyelidControl",
+                                "LeftUpEyelidControl2", "LeftLowEyelidControl2", "RightUpEyelidControl2", "RightLowEyelidControl2"})
+            blend(w.get_object(control, key), looks && lids, .2f, .2f);
+    }
     w.set_bool(control, "bYawActivated", looks);
     blend(w.get_object(control, "HeadOffsetPitchControl"), nods, .2f, .5f);
 }

@@ -37,6 +37,7 @@ match the prompts already displayed by `MeHud` on this base:
 | Square | `MeSquare` | `AttackPress` | `AttackRelease` |
 | Circle | `MeCircle` | `LookAtPress` | `LookAtRelease` |
 | Triangle | `MeTriangle` | `PressedSwitchWeapon` | `ReleasedSwitchWeapon` |
+| D-pad up | `MeUp` | `ZoomWeapon` | - |
 | Start | `MeStart` | - | `PauseGame` |
 
 L2/R2 are logical triggers. A front end with extra triggers can use them

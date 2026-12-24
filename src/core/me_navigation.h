@@ -47,6 +47,8 @@ bool me_controller_sees(World& w, Object* bot, Object* other);
 bool me_usable_anchor(World& w, Object* pawn, Object* node);
 Object* me_node_on_link(World& w, Object* pawn, const std::vector<Object*>& route);
 bool me_bot_clear_way(World& w, Object* pawn, Vec3 to, RouteRays* rays = nullptr);
+// The same from another place than his own.
+bool me_bot_clear_way_from(World& w, Object* pawn, Vec3 from, Vec3 to, RouteRays* rays = nullptr);
 bool me_inside_path_limits(World& w, Object* limits, Vec3 pos);
 void register_me_path_natives(Vm& vm);
 void me_start_move_toward(Vm& vm, Object* controller, Object* pawn, Object* goal,

@@ -523,16 +523,21 @@ bool me_inside_path_limits(World& w, Object* limits, Vec3 pos) {
 
 // 011E91F0. Two rays, one along each side of the pawn.
 bool me_bot_clear_way(World& w, Object* pawn, Vec3 to, RouteRays* rays) {
-    const Vec3 at = w.get_vec(pawn, "Location"), way = minus(to, at);
+    return me_bot_clear_way_from(w, pawn, w.get_vec(pawn, "Location"), to, rays);
+}
+
+bool me_bot_clear_way_from(World& w, Object* pawn, Vec3 at, Vec3 to, RouteRays* rays) {
+    const Vec3 way = minus(to, at);
     const bool keep = rays && rays->batch && std::memcmp(&at, &rays->from, sizeof at) == 0;
     if (keep)
         for (size_t i = 0; i < rays->count; ++i)
             if (std::memcmp(&rays->ways[i].to, &to, sizeof to) == 0) return rays->ways[i].clear;
-    const float length = std::sqrt(dot(way, way)), radius = actor_shape(w, pawn).half_extent.x;
-    const float s = length > 1.e-4f ? radius / length : 0.f;
-    const Vec3 side{way.y * s, -way.x * s, way.z * s};
-    const bool clear = clear_ray(pawn, minus(at, side), minus(to, side), rays) &&
-                       clear_ray(pawn, along(at, side, 1.f), along(to, side, 1.f), rays);
+    const Vec3 u = me_normal(way, (way.z*way.z + way.y*way.y) + way.x*way.x);
+    const float radius = actor_shape(w, pawn).half_extent.x;
+    const Vec3 side{radius * u.y, radius * -u.x, radius * u.z};
+    // The PC looks from the far end back to him, first along his one side and then along the other.
+    const Vec3 near = minus(at, side), far = minus(to, side);
+    const bool clear = clear_ray(pawn, far, near, rays) && clear_ray(pawn, along(far, side, 2.f), along(near, side, 2.f), rays);
     if (keep && rays->count < rays->ways.size()) rays->ways[rays->count++] = {to, clear};
     return clear;
 }

@@ -33,6 +33,26 @@ bool noted_clear_way(World& w, Object* pawn, Vec3 to, RouteRays* rays = nullptr)
 bool noted_sight(World& w, Object* bot, Object* other);
 void noted_anchor(World& w, Object* pawn, Object* node);
 }
+#include "core/natives_engine.h"
+#include "core/player.h"
+namespace amr {
+// Where she looks from, and whether there is a place for him on the node.
+inline PlayerCameraPOV given_view(World&, Object*) {
+    auto& b = *pcbench::current;
+    PlayerCameraPOV view;
+    view.location = {b.number("eye+0"), b.number("eye+4"), b.number("eye+8")};
+    view.rotation = {int32_t(b.loose("look+0")), int32_t(b.loose("look+4")), int32_t(b.loose("look+8"))};
+    return view;
+}
+inline bool given_spot(World&, Object*, Vec3& at) {
+    auto& b = *pcbench::current;
+    if (!b.loose("fits")) return false;
+    at.z += b.number("lift");
+    return true;
+}
+}
+#define me_player_view given_view
+#define actor_test_spot given_spot
 #define movement_hit given_floor
 #define me_nearby_node noted_nearby
 #define me_node_on_link noted_on_link
@@ -40,6 +60,8 @@ void noted_anchor(World& w, Object* pawn, Object* node);
 #define me_controller_sees noted_sight
 #define me_set_bot_anchor noted_anchor
 #include "core/me_path.cpp"
+#undef me_player_view
+#undef actor_test_spot
 #undef movement_hit
 #undef me_nearby_node
 #undef me_node_on_link
@@ -137,6 +159,9 @@ const pcbench::Register drop("drop_node", [](Bench& b) {
 });
 const pcbench::Register landed("landed_nodes", [](Bench& b) {
     return on_route(b, [](Bench&, World& w, Object* bot, Object* self) { drop_landed_nodes(w, bot, self); });
+});
+const pcbench::Register unseen("runs_unseen", [](Bench& b) {
+    return on_route(b, [](Bench& b, World& w, Object* bot, Object* self) { b.loose("ret") = runs_unseen(w, bot, self); });
 });
 const pcbench::Register orders("move_orders", [](Bench& b) {
     return on_route(b, [](Bench& b, World& w, Object* bot, Object* self) {
@@ -325,6 +350,32 @@ const pcbench::Register route("set_route", [](Bench& b) {
         }
         if (cache.data != whole.data) throw std::runtime_error("the route has moved");
         cache.num = whole.num;
+    };
+});
+// As the script asks: through the native, with its offset.
+const pcbench::Register walks("forced_walk_native", [](Bench& b) {
+    auto* bot = b.object("bot");
+    auto* fn = b.world.linker().find_function(bot->cls, names().make("IsForcedToWalkToNextNode"));
+    if (!fn || !fn->return_prop) throw std::runtime_error("no IsForcedToWalkToNextNode");
+    return [&b, bot, fn] {
+        std::vector<uint8_t> parms(size_t(fn->props_size) + 16, 0);
+        std::memcpy(parms.data() + fn->own_props.front()->offset, &b.loose("offset"), 4);
+        b.vm.call(bot, fn, parms.data(), true);
+        b.loose("ret") = bool_get(fn->return_prop, parms.data() + fn->return_prop->offset);
+    };
+});
+const pcbench::Register left("points_left", [](Bench& b) {
+    auto* bot = b.object("self");
+    auto* fn = b.world.linker().find_function(bot->cls, names().make("PointsLeftInPath"));
+    if (!fn || !fn->return_prop) throw std::runtime_error("no PointsLeftInPath");
+    return [&b, bot, fn] {
+        array_resize(object_array(b.world, bot, "RouteCache"), int(b.loose("route+548")), sizeof(Object*));
+        b.world.set_object(bot, "MoveGoal", b.loose("route+1268") ? b.object("goal") : nullptr);
+        std::vector<uint8_t> parms(size_t(fn->props_size) + 16, 0);
+        b.vm.call(bot, fn, parms.data(), true);
+        std::memcpy(&b.loose("ret"), parms.data() + fn->return_prop->offset, 4);
+        b.world.set_object(bot, "MoveGoal", nullptr);  // both fields were the input
+        array_resize(object_array(b.world, bot, "RouteCache"), 0, sizeof(Object*));
     };
 });
 }  // namespace

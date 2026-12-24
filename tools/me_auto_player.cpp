@@ -2,6 +2,7 @@
 #include "automation/me_route.h"
 #include "me_census.h"
 #include "me_route_events.h"
+#include "me_route_jitter.h"
 #include "me_route_men.h"
 #include "me_host_audio.h"
 #include "me_host_display.h"
@@ -410,6 +411,8 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     w.report_native_gaps([](const std::string& gap) { std::fprintf(stderr,"%s\n",gap.c_str()); });
     if (!game.start(why) || (resume && !game.resume_checkpoint(start,why))) throw std::runtime_error(why);
     if (const char* seed = std::getenv("ME_ROUTE_SEED")) core_natives_seed(uint32_t(std::strtoul(seed,nullptr,0)));
+    RouteJitter jitter;
+    if (const auto* first = w.local_player()) jitter.start(w, w.get_object(first->controller(),"Pawn"));
     // It allocates and it computes: not in a run that measures either.
     std::optional<HullWatch> hulls;
     if (!limit.enabled() && !cost.enabled() && !work.enabled() && !std::getenv("ME_ROUTE_HEAP"))
@@ -528,6 +531,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         skip.update(game,input.key);
         auto pad = controls(input);
         if (pc_stick) stick_as_on_pc(pad);
+        pad.buttons = jitter.keys(pad.buttons);
         limit.sample(frame,game.active_zone_index(),v.checkpoint,-1,player.done());
         timed = frames && report.frame >= frames;
         record(report,game,v,player,timed);

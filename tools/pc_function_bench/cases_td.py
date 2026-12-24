@@ -996,3 +996,62 @@ FALLS = {k: RUNNER[k] for k in ('link', 'from', 'to')}
 case('link_speed', 0x123B7F0, 0x123B93E, 'src/core/me_path.cpp:1058', FALLS, FALL, [('ret', 'f'), *out3('place')], title='UTdReachSpec::vf_148, the speed for a fall', this='link', args=['&place'], host_args=[], ret='f', blocks={'place': 12},
      refs={'link.Start': 'from', 'link.End': 'to'}, globals={0x1FFBCA4: 0x3000}, stubs={0xB822D0: RUNNER_STUBS[0xB822D0]}, shape=to_a_link)
 case('link_falls', 0x1239F90, 0x1239F9C, 'src/core/me_path.cpp:1053', {'link': 'TdReachSpec'}, [F('link.reachFlags', 'i', 0, 255)], [('ret', 'b')], title='UTdReachSpec::vf_144, a link that goes down', this='link', args=[0], host_args=[], ret='b')
+
+# What the end of a landing asks: how many points are left, whether he must walk to the next one, how far the way goes on.
+case('points_left', 0x11E7FB0, 0x11E7FC3, 'src/core/me_ai.cpp:td_points_left', {'self': 'TdAIController', 'goal': 'NavigationPoint'}, [F('route+548', 'i', 0, 60, far=False), F('route+1268', 'i', choices=[0, 1])], [('ret', 'i')],
+     title='ATdAIController::PointsLeftInPath', this='route', ret='i', host_args=[], blocks={'route': 1280}, note='route+548 is the count of RouteCache and route+1268 is MoveGoal')
+
+
+def script_corner(v, r):
+    """The legs of three nodes near the limits of the rule: his way to the first, and two corners."""
+    if r.random() < .1:
+        return
+    turn, at = r.uniform(-math.pi, math.pi), [real(v[f'pawn.Location+{n}']) for n in XYZ]
+    first = turn
+    for k in range(3):
+        far = r.choice([r.uniform(3, 60), r.uniform(5, 700), r.choice([300., 350., 400., 450., 500.]) + r.uniform(-25, 25)])
+        at = [at[0] + far * math.cos(turn), at[1] + far * math.sin(turn), at[2] + r.choice([0., r.uniform(-60, 60)])]
+        for n, x in zip(XYZ, at):
+            v[f'node{k}.Location+{n}'] = bits(x)
+            if not k:
+                v[f'bot.Destination+{n}'] = bits(x)
+        turn += r.choice([0., math.acos(r.choice([.7, .5, .2, -.1, -.3, -.5])) * r.choice([1, -1]) + r.uniform(-.05, .05), r.uniform(-math.pi, math.pi)])
+    heading = first + r.choice([0., r.uniform(-.4, .4), r.uniform(-math.pi, math.pi)])
+    v.update({'pawn.DirectionOfMovement+0': bits(math.cos(heading)), 'pawn.DirectionOfMovement+4': bits(math.sin(heading)), 'pawn.DirectionOfMovement+8': 0})
+
+
+for head, tail in (('PathNode', ''), ('TdMoveNode_GrabHeave', '_from_ledge')):
+    KINDS = {'node0': head, 'node1': 'TdMoveNode_Vault', 'node2': 'TdMoveNode_Vault'}
+    case('script_forced_to_walk' + tail, 0x11ED320, 0x11ED909, 'src/core/me_path.cpp:forced_to_walk', {'bot': 'TdAIController', 'pawn': 'TdBotPawn', **KINDS},
+         [F('offset', 'i', choices=[0, 1, 1, 1, 2, 3]), *axes('pawn.Location', -3000, 3000, far=False), *axes('bot.Destination', -3000, 3000, far=False), *[f for k in KINDS for f in axes(f'{k}.Location', -3000, 3000, far=False)],
+          *axes('pawn.DirectionOfMovement', -1, 1, far=False), F('pawn.CurrentWalkingState', 'y', choices=[0, 1, 2, 3, 4, 4]), *[F(f'{k}.bNeedsVelocityToTrigger', 'b', choices=[0, 1, 1, 1]) for k in KINDS], *[F(f'{k}.bForceWalkToStartNode', 'b', choices=[0, 0, 0, 1]) for k, c in KINDS.items() if c.startswith('TdMoveNode')]],
+         [('ret', 'b')], title='ATdAIController::IsForcedToWalkToNextNode, as the script asks', this='bot', args=['offset'], ret='b', host='forced_walk_native', host_args=[], shape=script_corner,
+         refs={'bot.Pawn': 'pawn', 'bot.myPawn': 'pawn', 'pawn.Controller': 'bot', 'pawn.myController': 'bot', **{f'bot.RouteCache[{k}]': f'node{k}' for k in range(3)}}, arrays={'bot.RouteCache': 3}, code=[(0x11E7C00, 0x11E7C9B)],
+         stubs={0x11EB960: is_a('TdMoveNode_GrabHeave', *[k for k, c in KINDS.items() if c == 'TdMoveNode_GrabHeave']), 0x11EB900: is_a('TdMoveNode', *[k for k, c in KINDS.items() if c.startswith('TdMoveNode')])})
+
+
+def placed(m, this, args):
+    m.uc.mem_write(args[0] + 0xE8, bytes(m.uc.mem_read(args[1], 12)))
+    return 1
+
+
+def side_ray(m, this, args):
+    looked(m, this, args)
+    n = m.log['event.traces'] - 1
+    m.uc.mem_write(args[0] + 4, struct.pack('<I', m.objects['wall'] if m.log['values'][f't{n}.hit'] else 0))
+    return 0
+
+
+def short_way(v, r):
+    if r.random() < .06:  # nowhere to go, or exactly one unit
+        step = r.choice([0., 0., 1., -1.])
+        v.update({'start+0': bits(float(r.randint(-900, 900)))})
+        v.update({'end+0': bits(real(v['start+0']) + step), 'end+4': v['start+4'], 'end+8': v['start+8']})
+
+
+SIDES = [f for k in ('t0', 't1') for f in (F(f'{k}.hit', 'b', choices=[0, 0, 1]), F(f'{k}.time', 'f', 0, .9, far=False), *[F(f'{k}.normal+{n}', 'f', -1, 1, far=False) for n in XYZ])]
+case('reachable_from', 0x11E9C00, 0x11E9C7B, 'src/core/me_navigation.cpp:me_bot_clear_way_from', {'self': 'TdAIController', 'pawn': 'TdBotPawn', 'cylinder': 'CylinderComponent', 'wall': 'StaticMeshActor'},
+     [*axes('start', -3000, 3000, far=False), *axes('end', -3000, 3000, far=False), *axes('pawn.Location', -3000, 3000, far=False), F('cylinder.CollisionRadius', 'f', 20, 60, far=False), *SIDES],
+     [('ret', 'b'), ('event.traces', 'i'), *[x for k in ('t0', 't1') for e in ('start', 'end') for x in out3(f'{k}.{e}')], *out3('pawn.Location')], title='ATdAIController::PointReachableFrom', this='self',
+     args=[*[f'{k}+{n}' for k in ('start', 'end') for n in XYZ]], ret='b', host_args=[], shape=short_way, near={f'{k}.{e}+{n}': 5e-4 for k in ('t0', 't1') for e in ('start', 'end') for n in XYZ}, refs={'self.Pawn': 'pawn', 'pawn.CylinderComponent': 'cylinder', 'pawn.CollisionComponent': 'cylinder'}, code=[(0x11E91F0, 0x11E9550)], globals={0x1FFBCA4: 0x3000},
+     stubs={0xC15290: Stub('FarMoveActor', 5, placed), 0xC14910: Stub('SingleLineCheck', 7, side_ray)}, note='the PC puts him at the start and back again; ours asks from there')

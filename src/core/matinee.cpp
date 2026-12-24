@@ -21,14 +21,17 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "actor_collision.h"
+#include "animtree.h"
 #include "audio_runtime.h"
 #include "kismet.h"
 #include "me_matinee.h"
 #include "me_world.h"
 #include "movement.h"
+#include "particle_life.h"
 #include "particle_source.h"
 #include "player.h"
 #include "perf.h"
@@ -54,13 +57,6 @@ struct BaseCheck {
 
 constexpr uint8_t kPhysInterpolating = 7;  // Engine.Actor.EPhysics
 
-Rot3 euler_rotation(Vec3 euler) {
-    // FRotator::Euler stores (Roll, Pitch, Yaw) in degrees.
-    return {int32_t(std::lround(double(euler.y) * 65536.0 / 360.0)),
-            int32_t(std::lround(double(euler.z) * 65536.0 / 360.0)),
-            int32_t(std::lround(double(euler.x) * 65536.0 / 360.0))};
-}
-
 bool same_rotation(Rot3 a, Rot3 b) {
     return a.pitch == b.pitch && a.yaw == b.yaw && a.roll == b.roll;
 }
@@ -85,12 +81,8 @@ struct MoveAxes {
     Vec3 axis(int32_t i) const { return {v[i][0], v[i][1], v[i][2]}; }
 };
 
-// The same turn of an actor when the frame that carries it goes from one to the other.
-Rot3 turned(Rot3 r, const MoveAxes& from, const MoveAxes& to) {
-    const MoveAxes axes(r);
-    const Vec3 x = to.transform(from.inverse_transform(axes.axis(0)));
-    const Vec3 y = to.transform(from.inverse_transform(axes.axis(1)));
-    const Vec3 z = to.transform(from.inverse_transform(axes.axis(2)));
+// The rotation of a matrix with these axes (0x00e3c7a0).
+Rot3 rotation_of(Vec3 x, Vec3 y, Vec3 z) {
     constexpr float units = 65536.f / (2.f * 3.1415926535897932f);
     Rot3 out{ue_round(detmath::atan2(x.z, detmath::sqrt(x.x * x.x + x.y * x.y)) * units),
              ue_round(detmath::atan2(x.y, x.x) * units), 0};
@@ -98,6 +90,13 @@ Rot3 turned(Rot3 r, const MoveAxes& from, const MoveAxes& to) {
     auto along = [&](Vec3 v) { return v.x * side.x + v.y * side.y + v.z * side.z; };
     out.roll = ue_round(detmath::atan2(along(z), along(y)) * units);
     return out;
+}
+
+// The same turn of an actor when the frame that carries it goes from one to the other.
+Rot3 turned(Rot3 r, const MoveAxes& from, const MoveAxes& to) {
+    const MoveAxes axes(r);
+    return rotation_of(to.transform(from.inverse_transform(axes.axis(0))), to.transform(from.inverse_transform(axes.axis(1))),
+                       to.transform(from.inverse_transform(axes.axis(2))));
 }
 
 // Property of a struct/class by name.
@@ -186,7 +185,8 @@ std::vector<Object*> object_array(Property* p, uint8_t* base) {
 // The action fields the per-tick playback reads by name. The class layout is
 // immutable after linking; every value (position, rate, flags) stays live.
 enum MOpField { MoPlayRate, MoPosition, MoBIsPlaying, MoBPaused, MoBReversePlayback,
-                MoFieldCount };
+                MoBLooping, MoBRewindOnPlay, MoBNoResetOnRewind, MoBRewindIfAlreadyPlaying, MoBForceStartPos,
+                MoForceStartPosition, MoFieldCount };
 struct MOpFields {
     Property* fields[MoFieldCount]{};
 };
@@ -216,7 +216,9 @@ const MOpFields& matinee_class(Class* cls) {
     auto it = g_matinee_classes.find(cls);
     if (it == g_matinee_classes.end()) {
         static const char* const field_names[MoFieldCount] = {
-            "PlayRate", "Position", "bIsPlaying", "bPaused", "bReversePlayback"
+            "PlayRate", "Position", "bIsPlaying", "bPaused", "bReversePlayback",
+            "bLooping", "bRewindOnPlay", "bNoResetOnRewind", "bRewindIfAlreadyPlaying", "bForceStartPos",
+            "ForceStartPosition"
         };
         MOpFields fields;
         auto& name_table = names();
@@ -247,6 +249,10 @@ float mget_float(Object* o, MOpField field) {
     if (p && o->props) std::memcpy(&v, o->props + p->offset, 4);
     return v;
 }
+bool mget_bool(Object* o, MOpField field) {
+    Property* p = mprop(o, field);
+    return p && p->pk == PropKind::Bool && o->props && bool_get(p, o->props + p->offset);
+}
 void mset_bool(Object* o, MOpField field, bool v) {
     Property* p = mprop(o, field);
     if (p && p->pk == PropKind::Bool && o->props) bool_set(p, o->props + p->offset, v);
@@ -276,7 +282,7 @@ Name name_at(Object* o, Property* p) {
 // Track classes the per-tick evaluator dispatches on, resolved once per track.
 enum TrackKind : uint8_t {
     TrackOther, TrackMove, TrackFloatProp, TrackVectorProp, TrackColorProp,
-    TrackLinearColorProp, TrackVisibility, TrackEvent
+    TrackLinearColorProp, TrackVisibility, TrackEvent, TrackFocus, TrackToggle
 };
 
 uint8_t track_kind(const std::string& cls) {
@@ -287,6 +293,8 @@ uint8_t track_kind(const std::string& cls) {
     if (cls == "Engine.InterpTrackLinearColorProp") return TrackLinearColorProp;
     if (cls == "Engine.InterpTrackVisibility") return TrackVisibility;
     if (cls == "Engine.InterpTrackEvent") return TrackEvent;
+    if (cls == "TdGame.TdInterpTrackDOFFocusDistance") return TrackFocus;
+    if (cls == "Engine.InterpTrackToggle") return TrackToggle;
     return TrackOther;
 }
 
@@ -752,6 +760,59 @@ void Matinee::set_move_pose(Object* target, const Vec3* loc, const Rot3* rot) {
         move_based_actors(target, old, old_rot);
 }
 
+// The rotation of the way from one place to another (0x00e4163f, 0x0116e670), without a roll.
+Rot3 matinee_look_at(Vec3 from, Vec3 to) {
+    const float way[3]{to.x - from.x, to.y - from.y, to.z - from.z};
+    if (way[0] * way[0] + way[1] * way[1] + way[2] * way[2] < 1e-8f) return {};
+    int32_t r[3];
+    vector_to_rot(way, r);
+    return {r[0], r[1], 0};
+}
+
+// The slerp of the PC (0x0116fc20) between two rotations (0x00e41080): the short way round, at an even speed.
+Rot3 matinee_turn_between(Rot3 a, Rot3 b, float alpha) {
+    // Half a turn has two short ways. The PC takes the one that the last digit of its sine of 180 degrees gives: a
+    // little more than zero (0x0116e630, in double). Ours, from an angle in float, is a little less.
+    const auto quat = [](Rot3 r) {
+        const UeMath& m = UeMath::get();
+        const auto sine = [&](int32_t angle) { return (angle >> 2 & 0x3FFF) == 0x2000 ? 1.2246468e-16f : m.sin_u(angle); };
+        return quat_from_sines({sine(r.pitch), sine(r.yaw), sine(r.roll)},
+                               {sine(r.pitch + 0x4000), sine(r.yaw + 0x4000), sine(r.roll + 0x4000)});
+    };
+    const Quat from = quat(a), to = quat(b);
+    const float dot = from.x * to.x + from.y * to.y + from.z * to.z + from.w * to.w, size = std::min(std::fabs(dot), 1.f);
+    float u = 1.f - alpha, v = alpha;
+    if (size < .9999f) {
+        const float angle = detmath::acos(size), over = 1.f / detmath::sin(angle);
+        u = detmath::sin(u * angle) * over;
+        v = detmath::sin(v * angle) * over;
+    }
+    if (dot < 0.f) v = -v;
+    const Quat q{from.x * u + to.x * v, from.y * u + to.y * v, from.z * u + to.z * v, from.w * u + to.w * v};
+    // The axes of 0x004814e0.
+    const float x = 2.f * q.x, y = 2.f * q.y, z = 2.f * q.z;
+    return rotation_of({1.f - (q.y * y + q.z * z), q.x * y + q.w * z, q.x * z - q.w * y},
+                       {q.x * y - q.w * z, 1.f - (q.x * x + q.z * z), q.y * z + q.w * x},
+                       {q.x * z + q.w * y, q.y * z - q.w * x, 1.f - (q.x * x + q.y * y)});
+}
+
+// A place that a track gives in the frame of its start (0x00e41340). `first` is the key that the start stands for.
+// The PC also puts the whole turns of the key back (0x00e413de): the same rotation, so ours leaves them.
+MatineePlace matinee_place_from_start(const MatineePlace& key, const MatineePlace& start, const MatineePlace& first) {
+    const MoveAxes to(start.rot), from(first.rot);
+    const Vec3 local = from.inverse_transform({key.loc.x - first.loc.x, key.loc.y - first.loc.y, key.loc.z - first.loc.z});
+    MatineePlace out;
+    out.loc = {start.loc.x + to.v[0][0] * local.x + to.v[1][0] * local.y + to.v[2][0] * local.z,
+               start.loc.y + to.v[0][1] * local.x + to.v[1][1] * local.y + to.v[2][1] * local.z,
+               start.loc.z + to.v[0][2] * local.x + to.v[1][2] * local.y + to.v[2][2] * local.z};
+    // Two turns need no matrix: none since the first key, and a start that has a yaw alone.
+    if (same_rotation(key.rot, first.rot)) out.rot = start.rot;
+    else if (same_rotation(first.rot, {}) && ((start.rot.pitch | start.rot.roll) & 0xFFFF) == 0)
+        out.rot = {key.rot.pitch + start.rot.pitch, key.rot.yaw + start.rot.yaw, key.rot.roll + start.rot.roll};
+    else out.rot = turned(key.rot, from, to);
+    return out;
+}
+
 // ---------------------------------------------------------------------------
 // Small helpers shared with the track evaluation
 // ---------------------------------------------------------------------------
@@ -1095,6 +1156,10 @@ void Matinee::init_play(Object* op, Play* play) {
     play->op = op;
     play->data = resolve_data(op);
     play->looping = get_bool(op, "bLooping");
+    if (lk_.profile() == GameProfile::MirrorsEdge) {
+        play->position = mget_float(op, MoPosition);
+        play->reverse = mget_bool(op, MoBReversePlayback);
+    }
     play->length = play->data ? compute_length(play->data) : 0.f;
     if (play->data) bind_group_actors(op, play->data, play);
     for (GroupInst& gi : play->groups) {
@@ -1105,8 +1170,8 @@ void Matinee::init_play(Object* op, Play* play) {
             ti.cls = g->cls ? g->cls->path() : "?";
             ti.kind = track_kind(ti.cls);
             const std::string& cls = ti.cls;
-            if (gi.secondary && cls != "Engine.InterpTrackMove" &&
-                cls != "Engine.InterpTrackAnimControl" && cls != "Engine.InterpTrackVisibility") continue;
+            // The events and the sounds of a group are heard once, whatever its actors.
+            if (gi.secondary && (ti.kind == TrackEvent || (ti.kind == TrackOther && cls != "Engine.InterpTrackAnimControl"))) continue;
             // A track with no keys does nothing on every tick; drop it so a
             // looping Matinee costs no per-frame work (the level's ambient
             // Matinees have empty movement and event tracks).
@@ -1154,6 +1219,9 @@ void Matinee::init_play(Object* op, Play* play) {
                 bind_track_meta(&ti);
                 save_move_reference(&ti, get_float(op, "Position"));
                 gi.tracks.push_back(std::move(ti));
+            } else if (ti.kind == TrackFocus) {  // it drives the display of the player, whoever is in the group
+                bind_track_meta(&ti);
+                gi.tracks.push_back(std::move(ti));
             } else if (cls == "Engine.InterpTrackDirector") {
                 if (gi.director && !play->director && array_count(g, "CutTrack") > 0)
                     play->director = g;
@@ -1191,9 +1259,13 @@ void Matinee::init_play(Object* op, Play* play) {
                      "Matinee: " + cls + " needs the particle system; its keys are counted and dropped");
                 divergences_["particles/PP effects"]++;
             } else if (cls == "Engine.InterpTrackToggle") {
-                note("matinee-toggle",
-                     "Matinee: InterpTrackToggle toggles a system this runtime does not have; its keys "
-                     "are counted and dropped");
+                if (array_count(g, "ToggleTrack") == 0) continue;
+                if (lk_.profile() == GameProfile::MirrorsEdge && world_.get_object(ti.actor, "ParticleSystemComponent")) {
+                    bind_track_meta(&ti);
+                    gi.tracks.push_back(std::move(ti));
+                    continue;
+                }
+                note("matinee-toggle", "Matinee: InterpTrackToggle of an actor without particles is counted and dropped");
                 divergences_["toggle tracks"]++;
             } else {
                 note("matinee-track:" + cls,
@@ -1230,6 +1302,32 @@ void Matinee::save_actor(GroupInst* gi, TrackInst* ti) {
     (void)gi;
 }
 
+Object* Matinee::player_display() const {
+    auto* player = world_.local_player();
+    auto* hud = player ? world_.get_object(player->controller(), "myHUD") : nullptr;
+    return hud && hud->is_a(lk_.find_class("TdGame.TdHUD")) ? hud : nullptr;
+}
+
+// 0x01213e00 and 0x01213e50: from the start of the action to its end the look of the player finds nothing.
+void Matinee::animate_focus(TrackInst* ti, bool on) {
+    ti->saved = on;
+    if (auto* hud = player_display()) world_.set_bool(hud, "bAnimatedFocusDistance", on);
+}
+
+// The rotation that a move track gives at a time (0x00e41080).
+Rot3 Matinee::track_rotation(Object* track, const TrackMeta& m, float time) const {
+    if (!bool_at(track, m.by_quat)) return euler_rotation(eval_curve_vec(m.euler, time, float_at(track, m.ang_tension)));
+    if (!m.euler.valid()) return {};
+    const auto* keys = reinterpret_cast<const ScriptArray*>(m.euler.base + m.euler.points->offset);
+    return matinee_rotation_by_quat(keys->data ? keys->num : 0, time, [&](int32_t i) {
+        const uint8_t* key = static_cast<const uint8_t*>(keys->data) + i * m.euler.stride;
+        MatineeTurnKey out;
+        std::memcpy(&out.time, key + m.euler.in->offset, 4);
+        std::memcpy(&out.euler, key + m.euler.out->offset, sizeof out.euler);
+        return out;
+    });
+}
+
 void Matinee::save_move_reference(TrackInst* ti, float time) const {
     const TrackMeta& m = ti->meta;
     if (ti->kind != TrackMove || byte_at(ti->track, m.move_frame) != 1) return;
@@ -1239,7 +1337,7 @@ void Matinee::save_move_reference(TrackInst* ti, float time) const {
     ti->move_reference_pos = raw ? Vec3{} :
         eval_curve_vec(m.pos, time, float_at(ti->track, m.lin_tension));
     ti->move_reference_rot = raw ? Rot3{} :
-        euler_rotation(eval_curve_vec(m.euler, time, float_at(ti->track, m.ang_tension)));
+        track_rotation(ti->track, m, time);
 }
 
 // Binds the immutable metadata a track evaluation resolves by name. Values
@@ -1266,6 +1364,7 @@ void Matinee::bind_track_meta(TrackInst* ti) const {
         m.lin_tension = prop("LinCurveTension");
         m.ang_tension = prop("AngCurveTension");
         m.look_at_group = prop("LookAtGroupName");
+        m.by_quat = prop("bUseQuatInterpolation");
         m.no_move = prop("bDisableMovement");
         m.lookup = prop("LookupTrack");
         if (m.lookup && m.lookup->pk == PropKind::Struct) {
@@ -1281,6 +1380,7 @@ void Matinee::bind_track_meta(TrackInst* ti) const {
         }
         break;
     }
+    case TrackFocus:
     case TrackFloatProp:
         m.pos = curve(t, "FloatTrack");
         m.curve_tension = prop("CurveTension");
@@ -1320,14 +1420,15 @@ void Matinee::bind_track_meta(TrackInst* ti) const {
         m.fire_jump_fwd = prop("bFireEventsWhenJumpingForwards");
         break;
     }
+    case TrackToggle:
     case TrackVisibility: {
-        m.keys = prop("VisibilityTrack");
+        m.keys = prop(ti->kind == TrackToggle ? "ToggleTrack" : "VisibilityTrack");
         if (m.keys && m.keys->pk == PropKind::Array) {
             Property* in = prop_inner(m.keys);
             m.key_stride = in ? prop_element_stride(in) : 0;
             Struct* ks = struct_of(in);
             m.key_time = ks ? prop_of(ks, "Time") : nullptr;
-            m.key_action = ks ? prop_of(ks, "Action") : nullptr;
+            m.key_action = ks ? prop_of(ks, ti->kind == TrackToggle ? "ToggleAction" : "Action") : nullptr;
         }
         break;
     }
@@ -1368,8 +1469,8 @@ void Matinee::activate(Object* op, int input) {
     Play& play = plays_[op];
     if (!play.initialized) init_play(op, &play);
     const int in = input < 0 ? 0 : input;
+    if (lk_.profile() == GameProfile::MirrorsEdge) return give_input(op, play, 1u << std::min(in, 31));
     const char* what = "play";
-    play.halted = false;
     play.ended = false;
     // A replay after completion re-saves the pose the tracks start from. The
     // actor stands where the action left it, so the key at that position is
@@ -1458,6 +1559,18 @@ void Matinee::activate(Object* op, int input) {
         trace("matinee unknown input " + std::to_string(in) + " " + label(op));
         return;
     }
+    bind_cast(op, play);
+    start_director(play);
+    mset_float(op, MoPosition, play.position);
+    mset_bool(op, MoBIsPlaying, play.playing);
+    mset_bool(op, MoBPaused, play.paused);
+    mset_bool(op, MoBReversePlayback, play.reverse);
+    trace(std::string("matinee ") + what + " " + label(op) + " length " +
+          std::to_string(play.length) + " groups " + std::to_string(play.groups.size()) +
+          (play.looping ? " looping" : ""));
+}
+
+void Matinee::bind_cast(Object* op, Play& play) {
     for (const auto& group : play.groups) {
         if (!group.anim_control || !group.actor) continue;
         auto bound = anim_channels_.find(group.actor);
@@ -1500,14 +1613,135 @@ void Matinee::activate(Object* op, int input) {
             std::memcpy(out.data, sets.data(), sets.size() * sizeof(Object*));
         });
     }
-    start_director(play);
-    mset_float(op, MoPosition, play.position);
-    mset_bool(op, MoBIsPlaying, play.playing);
-    mset_bool(op, MoBPaused, play.paused);
-    mset_bool(op, MoBReversePlayback, play.reverse);
-    trace(std::string("matinee ") + what + " " + label(op) + " length " +
-          std::to_string(play.length) + " groups " + std::to_string(play.groups.size()) +
-          (play.looping ? " looping" : ""));
+}
+
+MatineeClock::Rules Matinee::rules(const Play& play) const {
+    MatineeClock::Rules r;
+    r.looping = mget_bool(play.op, MoBLooping);
+    r.rewind = mget_bool(play.op, MoBRewindOnPlay);
+    r.rebase = mget_bool(play.op, MoBNoResetOnRewind);
+    r.rewind_if_playing = mget_bool(play.op, MoBRewindIfAlreadyPlaying);
+    r.force_start = mget_bool(play.op, MoBForceStartPos);
+    r.start = mget_float(play.op, MoForceStartPosition);
+    r.length = play.length;
+    r.rate = mget_float(play.op, MoPlayRate);
+    return r;
+}
+
+void Matinee::act(Play& play, MatineeClock::Act how, float to, float dt) {
+    if (how != MatineeClock::Act::Rebase) {
+        update_tracks(&play, to, play.position, how == MatineeClock::Act::Jump, false, dt);
+        play.prev_position = play.position;
+        return;
+    }
+    // 0x00e51ca0: the relative moves start again from where their actors stand, with the key at 0.
+    for (GroupInst& gi : play.groups)
+        for (TrackInst& ti : gi.tracks) {
+            if (ti.kind != TrackMove || !ti.actor) continue;
+            const auto physics = ti.saved_physics;
+            const bool hidden = ti.saved_hidden, kept = ti.saved;
+            ti.saved = false;
+            save_actor(nullptr, &ti);
+            if (kept) ti.saved_physics = physics, ti.saved_hidden = hidden;
+            save_move_reference(&ti, to);
+        }
+}
+
+void Matinee::store(const Play& play) {
+    mset_float(play.op, MoPosition, play.position);
+    mset_bool(play.op, MoBIsPlaying, play.playing);
+    mset_bool(play.op, MoBPaused, play.paused);
+    mset_bool(play.op, MoBReversePlayback, play.reverse);
+}
+
+// The first update of an action reads the inputs that activated it once more: a Change Dir
+// that starts an action turns it twice (0x00e52070, then 0x00e522e0).
+void Matinee::activate_all(Object* op, unsigned pulses) {
+    Play& play = plays_[op];
+    if (!play.initialized) init_play(op, &play);
+    give_input(op, play, pulses);
+}
+
+void Matinee::give_input(Object* op, Play& play, unsigned pulse) {
+    static const char* const said[] = {"play", "reverse", "stop", "pause", "change dir"};
+    int input = 0;
+    while (input < 5 && !(pulse >> input & 1)) ++input;
+    if (input > 4) {
+        note("matinee-blend", "Matinee: the PC reads no input after Change Dir (0x00e522e0)");
+        return;
+    }
+    const bool was_playing = play.playing, first = !play.active;
+    const auto move = [&](MatineeClock::Act how, float to) { act(play, how, to, 0.f); };
+    play.position = mget_float(op, MoPosition);
+    play.active = play.given = true;
+    const auto r = rules(play);
+    if (first) {
+        play.no_scene = play.playing || !(pulse & (MatineeClock::Play | MatineeClock::Reverse | MatineeClock::ChangeDir));
+        // 0x00e4f380. The actor stands where the action left it, so the key at that
+        // position is the reference of a relative move, whichever way it now plays.
+        if (!play.no_scene) {
+            for (GroupInst& gi : play.groups)
+                for (TrackInst& ti : gi.tracks) {
+                    if (ti.kind == TrackFocus) {
+                        animate_focus(&ti, true);
+                        continue;
+                    }
+                    if (!ti.saved) {
+                        save_actor(nullptr, &ti);
+                        save_move_reference(&ti, play.position);
+                    }
+                    if (!ti.prop_saved) save_track_property(&ti);
+                }
+            // The groups are ready (0x00e520e8) before Play may rewind (0x00e520fb).
+            bind_cast(op, play);
+        }
+        play.activated(pulse, r, move);
+    }
+    if (play.no_scene) {  // 0x00e3c340 sets no position without a scene
+        const float stays = play.position;
+        play.input(pulse, r, [](MatineeClock::Act, float) {});
+        play.position = stays;
+    } else {
+        play.input(pulse, r, move);
+    }
+    if (play.playing && !was_playing) {
+        ++starts_;
+        play.finished = false;
+        start_director(play);
+    }
+    if (!play.playing) play.director_finished = -1;
+    store(play);
+    trace(std::string("matinee ") + said[input] + " " + label(op) + " at " + std::to_string(play.position) + " length " +
+          std::to_string(play.length) + (play.playing ? play.reverse ? " backward" : " forward" : " still") +
+          (play.paused ? " paused" : "") + (r.looping ? " looping" : ""));
+}
+
+// One update without a new input. True when it is the last one.
+bool Matinee::step(Object* op, Play& play, float dt) {
+    if (!play.playing) {
+        // An input keeps the action for one more update; the one that finds nothing
+        // that plays sends the output and gives the actors back (0x00e44f80).
+        if (std::exchange(play.given, false)) return false;
+        if (!std::exchange(play.active, false)) return true;
+        play.finished = true;
+        if (const int output = play.no_scene ? -1 : play.output(play.length); output >= 0) {
+            ++(output ? reversals_ : completions_);
+            trace(std::string("matinee ") + (output ? "reversed " : "complete ") + label(op));
+            fire_output(&play, output);
+        }
+        terminate(&play, false);
+        return true;
+    }
+    play.given = false;
+    if (play.paused || play.no_scene) return false;
+    const bool round = play.step(dt, rules(play), [&](MatineeClock::Act how, float to) { act(play, how, to, dt); });
+    if (round) ++loops_;
+    if (!play.playing) {
+        if (play.director) play.director_finished = kismet_.frame();
+        if (!play.reverse && engine_events && get_bool(op, "bIsSkippable")) engine_event("matinee_completed", op);
+    }
+    store(play);
+    return false;
 }
 
 bool Matinee::wants_update(Object* op) const {
@@ -1515,7 +1749,7 @@ bool Matinee::wants_update(Object* op) const {
     if (it == plays_.end()) return false;
     const Play& p = it->second;
     if (!p.data) return false;
-    return p.playing || p.paused;
+    return p.active || p.playing || p.paused;
 }
 
 bool Matinee::has_data(Object* op) const {
@@ -1581,10 +1815,8 @@ bool Matinee::update(Object* op, float dt) {
     }
     Play& p = it->second;
     if (!p.data) return true;
+    if (lk_.profile() == GameProfile::MirrorsEdge) return step(op, p, dt);
     if (!p.playing) {
-        // DeActivated (0x00e44f80): an action that ends at its start gives Aborted.
-        if (p.halted && p.position < 1e-4f) fire_output(&p, 1);
-        p.halted = false;
         if (p.ended) {
             p.ended = false;
             fire_output(&p, p.reverse ? 1 : 0);
@@ -1677,6 +1909,11 @@ bool Matinee::update(Object* op, float dt) {
 void Matinee::stop_input(Object* op) {
     auto it = plays_.find(op);
     if (it == plays_.end()) return;
+    if (lk_.profile() == GameProfile::MirrorsEdge) {  // 0x00e39c60
+        it->second.playing = it->second.paused = false;
+        store(it->second);
+        return;
+    }
     stop_play(&it->second, true);
 }
 
@@ -1684,14 +1921,15 @@ void Matinee::stop_input(Object* op) {
 // with its next update, and its actors stay where the rewind put them.
 void Matinee::halt(Object* op) {
     auto it = plays_.find(op);
-    if (it == plays_.end() || !it->second.playing) return;
-    stop_play(&it->second, false);
-    it->second.halted = true;
+    if (it == plays_.end() || !it->second.active) return;
+    give_input(op, it->second, MatineeClock::Stop);
+    it->second.given = false;  // the caller spends the whole update on it
 }
 
 void Matinee::stop_play(Play* play, bool restore) {
     if (!play) return;
     play->director_finished = -1;
+    play->active = false;
     play->playing = false;
     play->paused = false;
     play->finished = true;
@@ -1711,7 +1949,8 @@ void Matinee::terminate(Play* play, bool restore) {
     std::set<Object*> finished;
     for (GroupInst& gi : play->groups) {
         for (TrackInst& ti : gi.tracks) {
-            if (!ti.actor) continue;
+            if (ti.kind == TrackFocus && ti.saved) animate_focus(&ti, false);
+            if (!ti.actor || ti.kind == TrackFocus) continue;
             if (restore && ti.saved) {
                 if (ti.kind == TrackMove) {
                     set_move_pose(ti.actor, &ti.saved_loc, &ti.saved_rot);
@@ -1752,6 +1991,7 @@ void Matinee::detach(Object* op) {
     if (it == plays_.end()) return;
     it->second.playing = false;
     it->second.paused = false;
+    it->second.active = false;
 }
 
 std::vector<Object*> Matinee::ordered_plays() const {
@@ -1830,19 +2070,25 @@ void Matinee::play_sounds(Play* play, float time, float prev, bool include_prev)
         // FaceFX stores times and references as parallel arrays. Do not guess
         // a voice from a localized clip name, or pair a truncated table.
         if (lane.dialogue && keys.array().num != cues.array().num) continue;
+        const bool pc = lk_.profile() == GameProfile::MirrorsEdge;
         for (int i = 0; i < keys.array().num; ++i) {
             const auto key = keys.element(i);
             const float at = key.field(lane.dialogue ? "StartTime" : "Time")
                                 .as<float>(PropKind::Float, INFINITY);
-            if (!(at <= time && (at > prev || (include_prev && at == prev)))) continue;
+            if (pc ? !matinee_sound_due(at, prev, time)
+                   : !(at <= time && (at > prev || (include_prev && at == prev)))) continue;
             auto* cue = lane.dialogue ? cues.element(i).field("FaceFXSoundCue").object()
                                       : key.field("Sound").object();
             if (!apt::is_a(cue, "SoundCue")) continue;
-            const float volume = key.field("Volume").as<float>(PropKind::Float, 1.f);
-            const float pitch = key.field("Pitch").as<float>(PropKind::Float, 1.f);
-            if (!std::isfinite(volume) || !std::isfinite(pitch) || pitch <= 0.f) continue;
+            MatineeSoundLevel level{key.field("Volume").as<float>(PropKind::Float, 1.f), key.field("Pitch").as<float>(PropKind::Float, 1.f)};
+            if (pc && !lane.dialogue) {
+                const auto curve_of = curve(track, "VectorTrack");
+                const bool keyed = curve_of.valid() && reinterpret_cast<const ScriptArray*>(curve_of.base + curve_of.points->offset)->num > 0;
+                level = matinee_sound_level(level, keyed, keyed ? eval_curve_vec(curve_of, time, 0.f) : Vec3{});
+            }
+            if (!std::isfinite(level.volume) || !std::isfinite(level.pitch) || level.pitch <= 0.f) continue;
             audio->stop_director_cue(lane.instance);
-            lane.instance = audio->play_director_cue(cue, volume, pitch, source, track);
+            lane.instance = audio->play_director_cue(cue, level.volume, level.pitch, source, track);
         }
     }
 }
@@ -1900,7 +2146,7 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
     if (perf::on) perf::bump(perf::kMatineeTrack);
     const TrackMeta& m = ti->meta;
     Object* actor = ti->actor;
-    if (!actor && ti->kind != TrackEvent) return;
+    if (!actor && ti->kind != TrackEvent && ti->kind != TrackFocus) return;
     if (bool_at(ti->track, m.disable)) return;
     switch (ti->kind) {
     case TrackMove: {
@@ -1909,7 +2155,6 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
         const uint8_t frame = byte_at(ti->track, m.move_frame);
         const uint8_t rot_mode = byte_at(ti->track, m.rot_mode);
         const float lin_t = float_at(ti->track, m.lin_tension);
-        const float ang_t = float_at(ti->track, m.ang_tension);
         const CurveRef& pos_curve = m.pos;
         const CurveRef& rot_curve = m.euler;
         auto curve_keys = [](const CurveRef& c) {
@@ -1921,42 +2166,15 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
         const bool has_rot = curve_keys(rot_curve) > 0;
         if (!has_pos && !has_rot) return;
         Vec3 loc = has_pos ? eval_curve_vec(pos_curve, time, lin_t) : Vec3{};
-        Vec3 euler = has_rot ? eval_curve_vec(rot_curve, time, ang_t) : Vec3{};
-        Rot3 rot = euler_rotation(euler);
+        Rot3 rot = has_rot ? track_rotation(ti->track, m, time) : Rot3{};
         if (frame == 1) {  // IMF_RelativeToInitial
             Vec3 base = ti->saved ? ti->saved_loc : world_.get_vec(target, "Location");
             Rot3 base_rot = ti->saved ? ti->saved_rot : world_.get_rot(target, "Rotation");
             if (ti->saved) follow_base(*ti, base, base_rot);
-            const Vec3 reference_pos = ti->move_reference_pos;
-            const Rot3 reference_rot = ti->move_reference_rot;
-            const bool unrotated_reference = same_rotation(reference_rot, {});
-            const MoveAxes base_axes(base_rot);
-            const MoveAxes reference_axes(reference_rot);
-            if (has_pos) {
-                const Vec3 delta{loc.x - reference_pos.x, loc.y - reference_pos.y, loc.z - reference_pos.z};
-                const Vec3 local = unrotated_reference ? delta : reference_axes.inverse_transform(delta);
-                // Keep the evaluation order of zero-based movement tracks.
-                loc = {base.x + base_axes.v[0][0] * local.x + base_axes.v[1][0] * local.y + base_axes.v[2][0] * local.z,
-                       base.y + base_axes.v[0][1] * local.x + base_axes.v[1][1] * local.y + base_axes.v[2][1] * local.z,
-                       base.z + base_axes.v[0][2] * local.x + base_axes.v[1][2] * local.y + base_axes.v[2][2] * local.z};
-            }
-            if (has_rot && same_rotation(rot, reference_rot)) {
-                rot = base_rot;
-            } else if (has_rot && unrotated_reference) {
-                // Keep the existing Euler winding for zero-based tracks.
-                rot = Rot3{rot.pitch + base_rot.pitch, rot.yaw + base_rot.yaw,
-                           rot.roll + base_rot.roll};
-            } else if (has_rot) {
-                const MoveAxes key_axes(rot);
-                const Vec3 x = base_axes.transform(reference_axes.inverse_transform(key_axes.axis(0)));
-                const Vec3 y = base_axes.transform(reference_axes.inverse_transform(key_axes.axis(1)));
-                const Vec3 z = base_axes.transform(reference_axes.inverse_transform(key_axes.axis(2)));
-                const float fwd[3]{x.x, x.y, x.z};
-                int32_t direction[3]{};
-                vector_to_rot(fwd, direction);
-                constexpr float kUnits = 65536.f / (2.f * 3.1415926535897932f);
-                rot = {direction[0], direction[1], ue_round(detmath::atan2(-y.z, z.z) * kUnits)};
-            }
+            const MatineePlace first{ti->move_reference_pos, ti->move_reference_rot};
+            const auto place = matinee_place_from_start({loc, has_rot ? rot : first.rot}, {base, base_rot}, first);
+            if (has_pos) loc = place.loc;
+            if (has_rot) rot = place.rot;
         }
         if (rot_mode == 1 && has_pos) {  // IMR_LookAtGroup
             Name ln = name_at(ti->track, m.look_at_group);
@@ -1964,13 +2182,8 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
             if (it != play->group_by_name.end() && it->second >= 0) {
                 Object* look = play->groups[size_t(it->second)].actor;
                 if (look) {
-                    const Vec3 to = actor_loc(look);
-                    float d[3] = {to.x - loc.x, to.y - loc.y, to.z - loc.z};
-                    int32_t r[3] = {0, 0, 0};
-                    vector_to_rot(d, r);
-                    rot.pitch = r[0];
-                    rot.yaw = r[1];
-                    rot.roll = 0;
+                    // The PC reads the place that the actor has before this move (0x00e4163f).
+                    rot = matinee_look_at(actor_loc(actor), actor_loc(look));
                 }
             }
         }
@@ -1985,7 +2198,7 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
             // An inactive relative seek (including SeqAct_Interp.Reset) is
             // not the start of playback. Another action may move this actor
             // before Play, so retain the key, not the pose at seek time.
-            if (frame == 1 && !play->playing && world_.linker().profile() == GameProfile::MirrorsEdge) {
+            if (frame == 1 && !play->active && world_.linker().profile() == GameProfile::MirrorsEdge) {
                 save_move_reference(ti, time);
                 ti->saved = false;
                 break;
@@ -1994,6 +2207,15 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
                 target->props[m.actor_physics->offset] = kPhysInterpolating;
             if (!ti->saved) save_actor(nullptr, ti);
         }
+        break;
+    }
+    case TrackFocus: {  // 0x01214e60
+        float focus = eval_curve(m.pos, time, float_at(ti->track, m.curve_tension));
+        if (!(focus >= .1f)) focus = .1f;
+        world_.event_parms(player_display(), "SetFocusDistance", [&](Function* fn, uint8_t* args) {
+            for (Property* p : fn->own_props)
+                if (p->pk == PropKind::Float) { std::memcpy(args + p->offset, &focus, 4); break; }
+        });
         break;
     }
     case TrackFloatProp:
@@ -2042,6 +2264,20 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
             }
         }
         break;
+    case TrackToggle: {
+        // 0x00e418b0: only when the time goes on. The key that rules is asked again at each update, so particles
+        // that have finished start again as long as the action plays.
+        if (jump || time <= prev || !m.keys || !m.key_time || !m.key_action || m.key_stride <= 0) break;
+        const auto* keys = reinterpret_cast<const ScriptArray*>(ti->track->props + m.keys->offset);
+        const auto at = [&](int32_t i) { return static_cast<const uint8_t*>(keys->data) + size_t(i) * size_t(m.key_stride); };
+        const int32_t rules = matinee_key_before(keys->data ? keys->num : 0, time, [&](int32_t i) {
+            float t;
+            std::memcpy(&t, at(i) + m.key_time->offset, 4);
+            return t;
+        });
+        if (rules >= 0) particle_set_active(vm_, world_.get_object(actor, "ParticleSystemComponent"), at(rules)[m.key_action->offset] == 1);  // ETTA_On
+        break;
+    }
     case TrackVisibility:
     case TrackEvent:
         fire_events(play, gi, ti, time, prev, jump, include_prev);
@@ -2049,6 +2285,15 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
     default:
         break;
     }
+}
+
+// 0x00e41f70. A key on the new position waits for the next update; one at the very end does not.
+bool matinee_event_due(float key, float last, float now, float length, bool reverse, bool jump,
+                       bool forwards, bool backwards, bool jumping) {
+    constexpr float kPast = 1e-4f;
+    if (jump && (!jumping || reverse)) return false;
+    if (reverse) return backwards && key > (now == 0.f ? now - kPast : now) && key <= last;
+    return (forwards || (jumping && jump)) && key >= last && key < (now == length ? now + kPast : now);
 }
 
 void Matinee::fire_events(Play* play, GroupInst* gi, TrackInst* ti, float time, float prev,
@@ -2067,16 +2312,25 @@ void Matinee::fire_events(Play* play, GroupInst* gi, TrackInst* ti, float time, 
         if (!m.keys || !m.key_time || !m.key_name || m.key_stride <= 0) return;
         // InterpTrackEvent admits a seek only during forward playback and
         // only if both authored forward flags are enabled.
-        if (jump && (!forward || (play->playing && play->reverse) ||
+        if (jump && lk_.profile() != GameProfile::MirrorsEdge && (!forward || (play->playing && play->reverse) ||
                      !bool_at(ti->track, m.fire_jump_fwd)))
             return;
         const bool fire_fwd = bool_at(ti->track, m.fire_fwd);
         const bool fire_back = bool_at(ti->track, m.fire_back);
         auto* arr = reinterpret_cast<ScriptArray*>(ti->track->props + m.keys->offset);
+        const bool pc = lk_.profile() == GameProfile::MirrorsEdge;
         for (int32_t i = 0; arr->data && i < arr->num; ++i) {
             const uint8_t* e =
                 static_cast<const uint8_t*>(arr->data) + size_t(i) * size_t(m.key_stride);
             const float t = key_time(e, m.key_time);
+            if (pc) {
+                if (!matinee_event_due(t, prev, time, play->length, play->reverse, jump, fire_fwd, fire_back,
+                                       bool_at(ti->track, m.fire_jump_fwd))) continue;
+                Name n;
+                std::memcpy(&n, e + m.key_name->offset, sizeof n);
+                if (!n.none()) notify_event(play, names().str(n));
+                continue;
+            }
             const bool hit = forward ? ((t > prev || (include_prev && t == prev)) && t <= time)
                                      : ((t < prev || (include_prev && t == prev)) && t >= time);
             if (!hit) continue;
@@ -2140,7 +2394,7 @@ void Matinee::checkpoint_capture(Object* op, CheckpointWriter& w) const {
     const auto& p = it->second;
     w.real(p.position); w.real(p.prev_position);
     w.byte(p.playing | (p.paused << 1) | (p.reverse << 2) | (p.looping << 3) |
-           (p.finished << 4) | (p.include_initial_position << 5) | (p.ended << 6));
+           (p.finished << 4) | (p.include_initial_position << 5) | (p.ended << 6) | (p.no_scene << 7));
     uint32_t count = 0;
     for (const auto& group : p.groups) count += uint32_t(group.tracks.size());
     w.word(count);
@@ -2174,6 +2428,9 @@ void Matinee::checkpoint_restore(Object* op, CheckpointReader& r) {
         if (play->playing) start_director(*play);
         play->include_initial_position = flags & 32;
         play->ended = flags & 64;
+        play->no_scene = flags & 128;
+        play->active = lk_.profile() == GameProfile::MirrorsEdge;  // only what is active is in the save
+        if (play->active) store(*play);
         set_bool(op, "bIsPlaying", play->playing);
         set_bool(op, "bPaused", play->paused);
         for (auto& group : play->groups) for (auto& track : group.tracks)
@@ -2248,7 +2505,7 @@ void Matinee::set_position(Object* op, float position, bool jump) {
     // SeqAct_Interp.Reset rewinds even completed actions with
     // SetPosition(0, false). Treat a backwards seek outside reverse playback
     // as a jump so it cannot re-fire e.g. SP00's time-zero attachment.
-    if (position < p.position && !(p.playing && p.reverse)) jump = true;
+    if (position < p.position && !(p.playing && p.reverse) && lk_.profile() != GameProfile::MirrorsEdge) jump = true;
     update_tracks(&p, position, p.position, jump);
     p.include_initial_position = false;
     p.prev_position = p.position;

@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -55,7 +56,8 @@ void me_prepare_bot_path(World& world, Object* bot, Object* pawn, Object* spec, 
 // ME-only mask; L2 and R2 are logical triggers, not physical Vita key codes.
 enum MeButton : uint32_t {
     MeCross = 1 << 0, MeSquare = 1 << 1, MeCircle = 1 << 2, MeTriangle = 1 << 3,
-    MeL1 = 1 << 4, MeR1 = 1 << 5, MeL2 = 1 << 6, MeR2 = 1 << 7, MeStart = 1 << 8
+    MeL1 = 1 << 4, MeR1 = 1 << 5, MeL2 = 1 << 6, MeR2 = 1 << 7, MeStart = 1 << 8,
+    MeUp = 1 << 9
 };
 
 // Velocity for TdMove's precise flying (0) and arcing (2) vault legs.
@@ -80,7 +82,19 @@ public:
     void flush(const Send& send) { release(~0u, send); }
     void flush(World& w, Object* controller);
     // Continue the presses of another input without sending them again.
-    void take_keys(const MeParkourInput& other) { held_ = other.held_; down_ = other.down_; }
+    void take_keys(const MeParkourInput& other) {
+        held_ = other.held_; down_ = other.down_;
+        shoulders_swapped_ = other.shoulders_swapped_; sticks_swapped_ = other.sticks_swapped_;
+    }
+    // The four controller types of the options, read from the Bindings that they write in the PlayerInput.
+    // A, the game's own files: every button does what the table in me_parkour.cpp says. B: the sticks change
+    // places. C: the game exchanges L1 with R1 and L2 with R2; the console has two shoulders, so Jump and Crouch
+    // change places and the others stay (owner's choice, 24 Dec 2026). D: both.
+    void bind(const Object* player_input);
+    void bind(const std::function<bool(const char* key, std::string& command)>& command);
+    uint32_t actions(uint32_t buttons) const;  // the buttons of that table that do the same
+    bool shoulders_swapped() const { return shoulders_swapped_; }
+    bool sticks_swapped() const { return sticks_swapped_; }
     bool tick(MeWorld& session, const PadSample& sample);
     // True when her clip has just let her go and she flies on with its speed.
     bool move_by_clip(World& w, Object* pawn, float dt);
@@ -114,6 +128,7 @@ private:
     bool carried_ = false;    // the clip moved her in the last tick
     uint32_t down_ = 0;  // buttons of the last sample
     uint32_t held_ = 0;  // those whose press was sent and whose release was not
+    bool shoulders_swapped_ = false, sticks_swapped_ = false;
 };
 
 // What ATdPawn (012baa50) sets on a clip after a slot has started it.

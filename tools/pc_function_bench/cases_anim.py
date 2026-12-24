@@ -1,7 +1,7 @@
 """The nodes of the animation trees. Addresses, field names and thresholds only."""
 import math
 import struct
-from bench import Case, F, bits, our_sines, real
+from bench import Case, F, bits, real
 from pcfn import BenchFailure, Stub
 
 CASES = []
@@ -424,11 +424,6 @@ control_case('shake', 0x1223560, 0x1223765, 'TdSkelControlRandom', [F('seed', 'i
              F('self.bAlwaysSwitchSign', 'b'), F('pawn.WeaponAnimState', 'y', 0, 4)] + SPEED + ARMS,
              TURNED + [(f'self.{k}', 'i') for k in ('CurrentAngle', 'TargetAngle', 'LastSign')] + [('self.TimeToUpdate', 'f')], 'UTdSkelControlRandom::TickSkelControl',
              {'weapon': 'TdWeapon'}, [(0x12B0900, 0x12B0914)], stubs={RAND: Stub('rand', 0, rand)}, globals={RAND_IMPORT: RAND})
-# The arms of Faith: how much they follow her view, and where they point. The move of a slot is a move of hers; 17 and 63 are quicker.
-ARM_MOVES = {f'move{n}': 'TdMove:TdMove_Walking' for n in (0, 1, 2, 17, 63)}
-control_case('arm_strength', 0x1222D50, 0x1222E1B, 'TdSkelControlAim1p', [F('self.AimingType', 'y', choices=[2, 3]), F('pawn.MovementState', 'y', choices=[0, 1, 2, 17, 63]), F('pawn.AgainstWallState', 'y', 0, 4),
-             F('pawn.WeaponAnimState', 'y', 0, 4), F('pawn.CurrentWalkingState', 'y', 0, 5)] + ARMS + [F(f'{m}.AimMode', 'y', 0, 4) for m in ARM_MOVES], [], 'UTdSkelControlAim1p::TickSkelControl',
-             {'weapon': 'TdWeapon', **ARM_MOVES}, [(0x12BA920, 0x12BAA50), (0x11F2D70, 0x11F2D76), (0x12B0900, 0x12B0914)], {f'pawn.Moves[{m[4:]}]': m for m in ARM_MOVES}, {0xF2DFE0: Stub('IsHumanControlled', 0, lambda m, this, args: 1)}, {'pawn.Moves': 64}, given=False)
 EFFECTOR = [(f'self.EffectorLocation+{n}', 'f') for n in (0, 4, 8)]
 control_case('recoil', 0x1222B60, 0x1222BD6, 'TdSkelControlRecoil', [F('self.RecoverDelay', 'f', -.01, .2, far=False), F('self.EffectorLocation+0', 'f', -1, 12),
              F('self.InterpFactor', 'f', 0, 20), F('self.MinInterpValue', 'f', 0, 1)], EFFECTOR[:1] + [('self.RecoverDelay', 'f')], 'UTdSkelControlRecoil::TickSkelControl')
@@ -508,11 +503,6 @@ def offset_shape(v, r):
 
 
 SINES = {0x2028088: struct.pack('<16384f', *(math.sin(i * 2. * math.pi / 16384) for i in range(16384)))}  # as in cases.py
-case('arm_aim', 0x12220C0, 0x12221F4, 'src/core/animtree.cpp:arm_aim', {'self': 'TdSkelControlAim1p', 'pawn': 'TdPlayerPawn', 'pc': 'TdPlayerController', 'neck': 'TdSwanNeck'},
-     [F('self.AimingType', 'y', choices=[2, 3]), F('self.BoneRotation+4', 'i', choices=[0]), F('pawn.Controller', 'r:pc', choices=[1]), F('pawn.SwanNeck1p', 'r:neck', choices=[1])] +
-     [F(f'{a}+{n}', 'i', -70000, 70000, **ANGLE) for a in ('pc.Rotation', 'pawn.Rotation', 'pawn.PlayerCameraRotation') for n in (0, 4, 8)] + [F(f'neck.Translation+{n}', 'f', -40, 40) for n in (0, 4, 8)],
-     [(f'self.BoneRotation+{n}', 'i') for n in (0, 4, 8)] + [(f'self.BoneTranslation+{n}', 'f') for n in (0, 4, 8)], title='UTdSkelControlAim1p::UpdateTransformation', args=['&pawn'], host='arm_aim', host_args=[],
-     code=[(0xEEDC30, 0xEEDC93), (0x11B3A00, 0x11B3A57), (0x4A0D70, 0x4A0F10)], tables={0x2028088: our_sines}, ignored={f'self.{k}': 'ours knows the space of each part' for k in ('BoneRotationSpace', 'BoneTranslationSpace')})
 ATOM = [(f'atoms+{4 * n}', 'f') for n in range(7)]
 case('pose_offset', 0x12104E0, 0x12106D4, 'src/core/pose_plan.h:178', {'self': 'TdAnimNodePoseOffset', 'mesh': 'TdSkeletalMeshComponent', 'skin': 'SkeletalMesh'},
      [F(k, 'f', -30, 30, far=False) for k, _ in ATOM] + [F(f'turn+{4 * n}', 'f', -30, 30, far=False) for n in range(7)] + [F(f'rows+{4 * n}', 'f') for n in range(16)] + [

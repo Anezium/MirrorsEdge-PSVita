@@ -3,6 +3,7 @@
 // VM errors and missing natives. The test is gated on ME_SP01_DATA/STAGE like
 // the other SP01 receipts; without retail data it passes vacuously.
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <random>
@@ -10,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <map>
 #include <stdexcept>
@@ -22,6 +24,7 @@
 #include "core/kismet.h"
 #include "core/me_ai.h"
 #include "core/me_bot_motion.h"
+#include "core/me_campaign.h"
 #include "core/me_navigation.h"
 #include "core/me_path_fields.h"
 #include "core/me_placement.h"
@@ -31,6 +34,7 @@
 #include "core/particle_source.h"
 #include "core/skelmesh.h"
 #include "core/test_switch.h"
+#include "me_opening_locks.h"
 #include "test.h"
 #include "vita/me_sp01_vita.h"
 
@@ -187,8 +191,7 @@ TEST(me_sp01_td_factories_spawn_possessed_bots_and_helicopter) {
     // A live actor is not a working one. Each native tick of the PC game that is missing here is
     // named once, with its address, whether the report starts before or after the first tick.
     const auto& gaps = w.native_gaps();
-    CHECK(gaps.count("TdVehicle_Helicopter.TickSpecial"));
-    CHECK(gaps.at("TdVehicle_Helicopter.TickSpecial").rfind("PC 0122FB80, ", 0) == 0);
+    CHECK(!gaps.count("TdVehicle_Helicopter.TickSpecial"));
     CHECK(!gaps.count("TdPawn.TickSpecial"));
     CHECK(!gaps.count("TdVehicle_Helicopter.moveToward"));
     std::vector<std::string> lines;
@@ -1849,6 +1852,15 @@ TEST(me_sp01_bot_latent_motion) {
         CHECK(w.get_object(bot, "MoveTarget") == second);
         CHECK(cache.element(0).object() == second);
         CHECK(w.event(bot, "UnoccupyPath"));
+        const auto origin = w.get_vec(pawn, "Location");
+        w.set_bool(bot, "bFirstDestination", false);
+        move("TdMoveTo", "NewDestination", point);
+        CHECK_EQ(cache.array().num, 0);
+        CHECK(w.get_bool(bot, "bFirstDestination"));
+        CHECK_NEAR(w.get_vec(bot, "StartingLocation").x, origin.x, .01f);
+        CHECK_NEAR(w.get_vec(bot, "StartingLocation").y, origin.y, .01f);
+        CHECK_NEAR(w.get_vec(bot, "Destination").x, point.x, .01f);
+        CHECK(bot_query<int32_t>(w, bot, "InLatentExecution", 501));
     });
 }
 
@@ -2236,6 +2248,7 @@ TEST(me_sp01_bot_damage_death_and_player_regen) {
     const auto game = session.start();
     CHECK(game.error.empty());
     auto& w = session.scene.world;
+    me_keep_story_input(w);
     auto& k = *w.kismet();
 
     auto* base = w.linker().find_class("Engine.SeqAct_ActorFactory");
@@ -4045,6 +4058,98 @@ TEST(me_sp01_kismet_ai_flight_street_receivers) {
     });
 }
 
+// The barge door (Interp 14206) hears a hit on each side: Play from one, Reverse from the other, and it has no flag
+// that rewinds it. A second hit from the same side leaves it where it stands (0x00e51d70). The game ships the output
+// of the other side disabled, so a hit there does nothing; its Reverse brings the door back from there (0x00e52308).
+TEST(me_flight_barge_door_goes_on_from_where_it_stands) {
+    flight_world(7, [](sp01::Session& session, const GameStartup&) {
+        auto& w = session.scene.world;
+        auto& k = *w.kismet();
+        auto* interp = flight_export(w, "Escape_St1_Spt", 14206);
+        const auto doors = k.linked_object_values(interp, "Bargedoor");
+        CHECK_EQ(doors.size(), 1u);
+        if (doors.size() != 1 || !doors[0]) return;
+        const auto yaw = [&] { return w.get_rot(doors[0], "Rotation").yaw; };
+        const auto hit = [&] { CHECK(k.activate_output_link(flight_export(w, "Escape_St1_Spt", 14638), 0)); };
+        std::vector<int> turns;
+        const auto run = [&] {
+            turns.assign(1, yaw());
+            for (int i = 0; i < 20; ++i) {
+                k.tick(1.f / 30);
+                turns.push_back(yaw());
+            }
+        };
+        const int shut = yaw();
+        hit();
+        run();
+        const auto there = turns;
+        const int open = yaw();
+        std::printf("    door shut %d open %d\n", shut, open);
+        CHECK(std::abs(open - shut) > 8000);
+        CHECK(!w.get_bool(interp, "bActive"));
+        hit();
+        run();
+        for (int at : turns) CHECK(std::abs(at - open) <= 1);
+        CHECK(!w.get_bool(interp, "bActive"));
+        CHECK(!k.activate_output_link(flight_export(w, "Escape_St1_Spt", 14636), 0));
+        run();
+        for (int at : turns) CHECK(std::abs(at - open) <= 1);
+        CHECK(k.activate_input(interp, 1));
+        run();
+        // The way back passes the places of the way there, without a jump.
+        const auto widest = [](const std::vector<int>& at) {
+            int most = 0;
+            for (size_t i = 1; i < at.size(); ++i) most = std::max(most, std::abs(at[i] - at[i - 1]));
+            return most;
+        };
+        CHECK(widest(turns) <= widest(there) + 100);
+        CHECK(std::abs(yaw() - shut) <= 1);
+        CHECK_EQ(w.get_float(interp, "Position"), 0.f);
+        CHECK(!w.get_bool(interp, "bActive"));
+    });
+}
+
+// LevelReset sends Reverse to the doors of the lift (Interp 10578; its twin 10579 holds no door). Shut doors stay shut: the PC goes back
+// from the present place, it does not jump to the end first. Open ones shut in the time of the way back.
+TEST(me_flight_level_reset_leaves_shut_lift_doors_shut) {
+    flight_world(2, [](sp01::Session& session, const GameStartup&) {
+        auto& w = session.scene.world;
+        auto& k = *w.kismet();
+        const auto spt = [&](int id) { return flight_export(w, "Escape_Off_Spt", id); };
+        const int id = 10578, reset = 11075, open = 11091;
+        std::vector<Object*> doors;
+        for (const char* group : {"lowerdoors", "lowerdoors2"})
+            for (auto* door : k.linked_object_values(spt(id), group)) doors.push_back(door);
+        CHECK(doors.size() >= 2);
+        std::vector<Vec3> shut;
+        for (auto* door : doors) shut.push_back(w.get_vec(door, "Location"));
+        const auto away = [&] {
+            float most = 0.f;
+            for (size_t i = 0; i < doors.size(); ++i) {
+                const auto at = w.get_vec(doors[i], "Location");
+                most = std::max(most, std::hypot(at.x - shut[i].x, at.y - shut[i].y, at.z - shut[i].z));
+            }
+            return most;
+        };
+        const auto farthest = [&] {
+            float most = 0.f;
+            for (int i = 0; i < 60; ++i) k.tick(1.f / 30), most = std::max(most, away());
+            return most;
+        };
+        CHECK(k.activate_output_link(spt(reset), 0));
+        CHECK(farthest() < .01f);
+        CHECK(!w.get_bool(spt(id), "bActive"));
+        CHECK(k.activate_output_link(spt(open), 0));
+        farthest();
+        const float gap = away();
+        std::printf("    doors %d open by %.2f\n", id, gap);
+        CHECK(gap > 20.f);
+        CHECK(k.activate_output_link(spt(reset), 0));
+        CHECK(farthest() <= gap + .01f);
+        CHECK(away() < .01f);
+    });
+}
+
 // GOG 0125ae02..0125ae81 updates each associated spawner and consumes
 // one MSVCR80 rand result per non-null entry in SpawnedList order.
 TEST(me_sp01_kismet_ai_flight_street_damping) {
@@ -4945,6 +5050,226 @@ TEST(me_flight_office_prepivot_trigger_overlaps_retail_touch) {
 
 // The pull-up from the first pipes of the Canals runs without collision and leaves her 21 units deep in an air
 // conditioner. She walks on along it. Held there, the chapter ends in its first minute.
+TEST(me_campaign_route_and_movement_queries) {
+    patrol_case([](World& w, sp01::Session&, Object* player) {
+        auto* bot = w.new_subobject(w.linker().find_class("TdGame.TdAI_Pursuit"), player);
+        auto* pawn = w.new_subobject(w.linker().find_class("TdGame.TdBotPawn"), bot);
+        if (!bot || !pawn) throw std::runtime_error("missing pursuit types");
+        w.set_object(bot, "myPawn", pawn);
+        auto query = [&](const char* name) { return bot_query<int>(w, bot, name, 0); };
+        CHECK_EQ(query("HasSpawned"), 0);
+        w.set_object(bot, "MoveGoal", nullptr);
+        CHECK_EQ(query("PointsLeftInPath"), 1);
+        auto& cache = *reinterpret_cast<ScriptArray*>(bot->props + w.prop_of(bot, "RouteCache")->offset);
+        array_resize(cache, 3, sizeof(Object*));
+        CHECK_EQ(query("PointsLeftInPath"), 4);
+        w.set_object(bot, "MoveGoal", player);
+        CHECK_EQ(query("PointsLeftInPath"), 3);
+        for (auto move : {1, 45, 2}) {
+            w.set_byte(pawn, "MovementState", move);
+            w.set_byte(pawn, "CurrentWalkingState", 0);
+            CHECK_EQ(query("IsMoving"), int(move == 2));
+            w.set_byte(pawn, "CurrentWalkingState", 1);
+            CHECK_EQ(query("IsMoving"), 1);
+        }
+    });
+}
+
+TEST(me_campaign_pursuit_reach_from) {
+    patrol_path_case([](World& w, Object* pawn, Object* bot, Object*) {
+        const auto before = w.get_vec(pawn, "Location");
+        const auto radius = w.get_float(w.get_object(pawn, "CylinderComponent"), "CollisionRadius");
+        CHECK(radius > 2.f);
+        const Vec3 from{100, 100, 100};
+        const Vec3 to{300, 100, 100};
+        struct Restore {
+            CollisionWorld* prev = collision_world();
+            ~Restore() { set_collision_world(prev); }
+        } restore;
+        auto test = [&](float offset) {
+            GeometryCollisionWorld scene;
+            scene.geometry.add_box({200, from.y + offset, 100}, {5, 1, 5});
+            scene.geometry.finalize();
+            set_collision_world(&scene);
+            bool reachable = false;
+            CHECK(w.event_parms(bot, "PointReachableFrom", [&](Function* fn, uint8_t* args) {
+                std::memcpy(args + fn->find_prop(names().make("Start"))->offset, &from, sizeof from);
+                std::memcpy(args + fn->find_prop(names().make("End"))->offset, &to, sizeof to);
+            }, [&](Function* fn, const uint8_t* args) {
+                reachable = bool_get(fn->return_prop, args + fn->return_prop->offset);
+            }, true));
+            set_collision_world(restore.prev);
+            return reachable;
+        };
+        CHECK(test(0.f));
+        CHECK(!test(radius));
+        CHECK(!test(-radius));
+        const auto after = w.get_vec(pawn, "Location");
+        CHECK(before.x == after.x && before.y == after.y && before.z == after.z);
+    });
+}
+
+TEST(me_campaign_bot_walk_and_landing) {
+    patrol_path_case([](World& w, Object* pawn, Object* bot, Object*) {
+        auto* landing = w.new_subobject(w.linker().find_class("TdGame.TdMove_BotLanding"), pawn);
+        auto* first = pt2(w, 7717);
+        auto* next = w.new_subobject(w.linker().find_class("TdGame.TdMoveNode"), bot);
+        if (!landing || !next) throw std::runtime_error("missing bot landing fixtures");
+        w.set_object(landing, "PawnOwner", pawn);
+        w.set_vec(pawn, "Location", {});
+        w.set_vec(pawn, "VelocityDir2D", {1, 0, 0});
+        w.set_vec(bot, "Destination", {100, 0, 0});
+        w.set_byte(pawn, "CurrentWalkingState", 0);
+        auto& cache = *reinterpret_cast<ScriptArray*>(bot->props + w.prop_of(bot, "RouteCache")->offset);
+        array_resize(cache, 2, sizeof(Object*));
+        auto** nodes = static_cast<Object**>(cache.data);
+        nodes[0] = first;
+        nodes[1] = next;
+        w.set_vec(first, "Location", {100, 0, 0});
+        w.set_vec(next, "Location", {300, 0, 1000});
+        w.set_bool(next, "bNeedsVelocityToTrigger", true);
+        w.set_bool(next, "bForceWalkToStartNode", false);
+        w.set_bool(next, "bIsSpecialMove", false);
+        auto walk = [&](int offset) { return bot_query<int>(w, bot, "IsForcedToWalkToNextNode", offset); };
+        auto stretch = [&] { return bot_query<float>(w, landing, "CalculateLandingStretch", 0); };
+        CHECK(!walk(2));
+        CHECK(walk(0));
+        CHECK_NEAR(stretch(), 300.f, .01f);
+        w.set_bool(next, "bIsSpecialMove", true);
+        CHECK_NEAR(stretch(), 250.f, .01f);
+        w.set_vec(next, "Location", {300, 0, 0});
+        CHECK(!walk(0));
+        w.set_bool(next, "bForceWalkToStartNode", true);
+        CHECK(walk(0));
+        w.set_vec(bot, "Destination", {500, 0, 0});
+        CHECK(!walk(0));
+        w.set_vec(pawn, "VelocityDir2D", {-1, 0, 0});
+        CHECK_NEAR(stretch(), 1.f, .001f);
+    });
+}
+
+namespace {
+void pursuit_obstacles(const char* chapter, const char* save, bool jumps, int expected) {
+    // Use the same zone and provider list as me_campaign_play. Booting
+    // at zone zero and restoring later changes which pursuers are live.
+    const auto* data = std::getenv("ME_CAMPAIGN_DATA_ROOT");
+    const auto* stage = std::getenv("ME_STORY_STAGE");
+    const auto* table = std::getenv("ME_STORY_TABLE");
+    if (!data || !stage || !table) {
+        std::printf("SKIP: needs campaign data, ME_STORY_STAGE and ME_STORY_TABLE\n");
+        return;
+    }
+    const std::filesystem::path root(stage);
+    std::ifstream input(table);
+    campaign::add_chapters(input);
+    auto* spec = campaign::chapter_for_id(chapter);
+    auto* cp = spec ? spec->checkpoint(save) : nullptr;
+    if (!cp) throw std::runtime_error(std::string("missing checkpoint ") + save);
+    const auto& levels = spec->zones.at(cp->zone);
+    sp01::Levels providers;
+    for (size_t i = 0; i < spec->zones.size(); ++i) {
+        const auto dir = root / NameTable::lower(spec->id) / ("E" + std::to_string(i));
+        providers.push_back(std::filesystem::exists(dir / "collision") ? dir.string() : "");
+    }
+    MeRuntime rt;
+    sp01::boot(rt, data, (root / "plain").string(), levels, "INT");
+    sp01::Session game(rt);
+    game.prepare(levels, root.string(), providers);
+    auto& w = game.scene.world;
+    const auto start = game.start();
+    if (!start.error.empty()) throw std::runtime_error(start.error);
+    std::string why;
+    if (!game.resume_checkpoint(save, why)) throw std::runtime_error(why);
+    struct Crossing {
+        Object *pawn, *spec, *goal;
+        std::vector<Object*> later;  // the nodes of his route after the goal
+        bool started = false, finish = false, fell = false, landed = false;
+        bool beside = false;         // the last tick that his place was taken, he stood beside the goal
+        int placed = 0;              // that tick
+    };
+    std::vector<Crossing> crossings;
+    auto* pursuit = w.linker().find_class("TdSpContent.TdBotPawn_PursuitCop");
+    PadSample pad{};
+    pad.dt = 1.f / 30;
+    for (int frame = 1; frame <= 600; ++frame) {
+        if (!game.tick(pad)) throw std::runtime_error(std::string("play stopped at ") + save);
+        for (auto* pawn : w.actors()) {
+            if (!pawn || !pawn->is_a(pursuit) || !w.is_live(pawn)) continue;
+            auto* bot = w.get_object(pawn, "Controller");
+            if (!bot) continue;
+            auto* spec = w.get_object(bot, "CurrentPath");
+            auto* goal = w.get_object(bot, "MoveTarget");
+            auto* anchor = w.get_object(pawn, "Anchor");
+            const auto state = w.get_byte(pawn, "MovementState");
+            auto* move = apt::property(pawn, "Moves").element(state).object();
+            if (spec && goal && apt::is_a(spec, jumps ? "TdReachSpec_Jump" : "TdReachSpec_Wallrun") &&
+                (!jumps || w.get_bool(spec, "MustJump")) &&
+                std::none_of(crossings.begin(), crossings.end(), [&](const Crossing& c) {
+                    return c.pawn == pawn && c.spec == spec;
+                })) {
+                Crossing c{pawn, spec, goal};
+                const auto route = apt::property(bot, "RouteCache");
+                bool after = false;
+                for (int i = 0; i < route.array().num; ++i) {
+                    auto* node = route.element(i).object();
+                    if (after && node) c.later.push_back(node);
+                    after |= node == goal;
+                }
+                crossings.push_back(c);
+            }
+            for (auto& c : crossings) {
+                if (c.pawn != pawn || c.landed) continue;
+                if (c.spec == spec && goal == c.goal && anchor != c.goal && move &&
+                    apt::is_a(move, jumps ? "TdMove_JumpBot_Base" : "TdMove_WallRunBot")) c.started = true;
+                if (!c.started) continue;
+                if (move && apt::is_a(move, "TdMove_FallingBot")) c.fell = true;
+                if (move && apt::is_a(move, jumps ? "TdMove_BotLanding" : "TdMove_GrabPullUpBot"))
+                    c.finish = true;
+                // The end of a landing can drop two nodes in one tick, the goal of the jump and the next one: the PC asks
+                // twice in the same poll (0x00ef8370, 0x00fa7b00), first for the jump (0x011ef480), then for the landing
+                // (0x011efca0). His anchor is then a later node of the route, and he goes on to another one. In that same
+                // tick 0x01237090 can put a policeman whom she does not see on that later node, hundreds of units away. So
+                // his place is taken on the last tick of the landing, and his anchor on that tick or the next one.
+                const bool on_foot = w.get_byte(pawn, "Physics") == 1;
+                const bool landing = move && apt::is_a(move, "TdMove_BotLanding");
+                if (on_foot && (landing || !jumps)) {
+                    const auto p = w.get_vec(pawn, "Location"), q = w.get_vec(c.goal, "Location");
+                    const auto extent = actor_shape(w, pawn).half_extent;
+                    c.beside = std::abs(p.z - q.z) < extent.z && std::hypot(p.x - q.x, p.y - q.y) < 2 * extent.z;
+                    c.placed = frame;
+                }
+                const bool passed_on = jumps && goal != c.goal &&
+                                       std::find(c.later.begin(), c.later.end(), anchor) != c.later.end();
+                if (c.finish && !c.fell && (anchor == c.goal || passed_on) && on_foot) {
+                    c.landed = c.beside && c.placed >= frame - 1;
+                }
+            }
+        }
+    }
+    int started = 0, passed = 0;
+    for (const auto& c : crossings) {
+        started += c.started;
+        passed += c.landed;
+    }
+    std::printf("%s paths=%zu started=%d passed=%d\n", save, crossings.size(), started, passed);
+    for (const auto& e : w.event_errors()) std::printf("script error: %s (%d)\n", e.first.c_str(), e.second);
+    for (const auto& n : w.vm().missing_natives()) std::printf("missing native: %s\n", n.c_str());
+    CHECK(started >= expected);
+    CHECK(passed >= expected);
+    CHECK(w.event_errors().empty());
+    CHECK(w.vm().missing_natives().empty());
+}
+}  // namespace
+
+TEST(me_campaign_pursuit_jumps) {
+    // Both cops cross three gaps. The second one lands facing away from his next node: without the turn in the run (move 44,
+    // 0x01234440) he takes a wide circle at full speed and falls off the roof before his third jump.
+    pursuit_obstacles("SP06", "Pursuit_chase_end", true, 6);
+}
+TEST(me_campaign_pursuit_wallruns) {
+    pursuit_obstacles("SP08", "combat_2", false, 2);
+}
+
 TEST(me_campaign_walks_out_of_the_unit_beside_the_pipes) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_SP02_STAGE");
     if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_SP02_STAGE"); return; }

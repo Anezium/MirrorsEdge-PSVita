@@ -527,6 +527,38 @@ TEST(me_captions_component_action_arbitration_stop_skip_and_corrupt_fallback) {
     CHECK(text == "Story");
     audio.kismet_stop_sound(op);
     CHECK(text.empty());
+    // PC 0125F060: in another language than English a sign keeps its translation with the subtitles off, a voice does not.
+    ConfigDb french;
+    CHECK(merge_pc_config("TdGame.fra", "[Signs]\nExit=Sortie\n", &french, &why));
+    world.set_bool(engine, "bSubtitlesEnabled", false);
+    world.set_bool(engine, "bSubtitlesForcedOff", true);
+    str_set(prompt, "Sign");
+    CHECK(k.activate_input(trigger, 0) && !k.subtitle());
+    tick();
+    CHECK(text.empty());
+    world.set_game_config(french);
+    CHECK(k.activate_input(trigger, 0));
+    audio.kismet_play_sound(op);
+    tick();
+    CHECK(text == "Sign");
+    // Two signs of the same priority: the first keeps the screen, also when it is asked again.
+    auto* second = make("TdGame.SeqAct_TdTriggerSubtitle", make("Engine.Sequence"));
+    world.set_float(second, "Duration", 5);
+    world.set_float(second, "Priority", .2f);
+    auto& other = *reinterpret_cast<ScriptArray*>(second->props);
+    array_resize(other, 1, line.props_size);
+    str_set(*static_cast<ScriptArray*>(other.data), "Second");
+    CHECK(k.activate_input(second, 0));
+    CHECK(k.activate_input(trigger, 0));
+    tick();
+    CHECK(text == "Sign");
+    k.clear_subtitles();
+    tick();
+    CHECK(text.empty());
+    audio.kismet_stop_sound(op);
+    world.set_game_config(db);
+    world.set_bool(engine, "bSubtitlesEnabled", true);
+    world.set_bool(engine, "bSubtitlesForcedOff", false);
     str_set(prompt, "Invalid");
     world.set_float(trigger, "Priority", std::numeric_limits<float>::quiet_NaN());
     CHECK(k.activate_input(trigger, 0) && !k.subtitle());

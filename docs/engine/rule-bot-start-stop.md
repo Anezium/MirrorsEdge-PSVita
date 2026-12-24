@@ -45,8 +45,8 @@ Five rules of the PC were missing. The first two make the circles.
   ticks 12, 40 and 68; end of the start at ticks 43, 71 and 99 within 0.1 unit, at (5018.56, 63348.56),
   (4575.59, 63539.30) and (5005.71, 63581.98). Without the change no start is ever played: 23 checks fail.
   The first stop ends within 1 unit of the PC along his way, 17 units too far without the rule of the undrawn body.
-- `me_flight_lift_policemen_run_to_the_door_the_player_came_by`: the player follows the path of a recorded human game.
-  The three policemen turn, start and run at 500 to the door. After 7 s they are within 400 units of the PC on the way.
+- `me_flight_lift_policemen_run_as_on_the_pc_first_play` and the two next ones: the three policemen of the lift against
+  three recordings, tick by tick. Limits and numbers in rule-guard-controller.md.
 - `me_sp01_bot_heading_follows_a_set_rotation`: 11 checks fail without the change.
 - Circles, by one program on the rows of the PC and ours: at least 330 degrees without going anywhere, a return trip, or
   a spin, in windows of 5 and 10 s. Policemen concerned per 100 s of life:

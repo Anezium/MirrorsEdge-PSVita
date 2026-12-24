@@ -240,8 +240,11 @@ std::vector<float> float_array(Object* o, const char* name) { return plain_array
 
 Quat quat_from_rot(const Rot3& r) {
     const UeMath& m = UeMath::get();
-    const float sr = m.sin_u(r.roll), sp = m.sin_u(r.pitch), sy = m.sin_u(r.yaw);
-    const float cr = m.cos_u(r.roll), cp = m.cos_u(r.pitch), cy = m.cos_u(r.yaw);
+    return quat_from_sines({m.sin_u(r.pitch), m.sin_u(r.yaw), m.sin_u(r.roll)}, {m.cos_u(r.pitch), m.cos_u(r.yaw), m.cos_u(r.roll)});
+}
+
+Quat quat_from_sines(Vec3 sines, Vec3 cosines) {
+    const float sp = sines.x, sy = sines.y, sr = sines.z, cp = cosines.x, cy = cosines.y, cr = cosines.z;
     // FRotationMatrix columns: X forward, Y right, Z up.
     const float m00 = cp * cy, m01 = sr * sp * cy - cr * sy, m02 = -(cr * sp * cy + sr * sy);
     const float m10 = cp * sy, m11 = sr * sp * sy + cr * cy, m12 = cy * sr - cr * sp * sy;
@@ -1558,6 +1561,9 @@ struct AnimTreeRuntime::Impl {
     } spring_fields;
     TickOffset<PropKind::Float> real_delta;
     ClassField move_aim, lazy_spring;
+    // The classes of move with an answer of their own to GetAimMode.
+    enum class MoveAim : uint8_t { Field, Jump, Ledge, Ladder };
+    struct { const Class* cls = nullptr; MoveAim aim = MoveAim::Field; } move_rule;
     TickBool spring_disabled;
     struct TurnControl {
         Object* object;
@@ -2827,15 +2833,60 @@ T array_value(const ScriptArray* a, int i, T fallback) {
     return value;
 }
 
+// UTdMove::GetAimMode, the slot 0x114 of the class: the field (011f2d70), always both arms in a jump (011f3640). On a
+// ledge (011f2dd0) and on a ladder (011f30e0) the arm on the side of her view is free when she looks over that shoulder.
+int move_aim_mode(AnimTreeRuntime::Impl* im, Object* move, bool view) {
+    using Aim = AnimTreeRuntime::Impl::MoveAim;
+    if (move && im->move_rule.cls != move->cls)
+        im->move_rule = {move->cls, class_is(move, "TdMove_Jump") ? Aim::Jump : class_is(move, "TdMove_Grab") ? Aim::Ledge
+                                  : class_is(move, "TdMove_Climb") ? Aim::Ladder : Aim::Field};
+    const auto rule = move ? im->move_rule.aim : Aim::Field;
+    if (rule == Aim::Jump) return 2;
+    const int mode = read_byte(move, im->move_aim.resolve(move, "AimMode"));
+    if (!view || rule == Aim::Field) return mode;
+    auto& w = *im->world;
+    if (rule == Aim::Ledge && w.get_byte(move, "GrabType") == 1 && !w.get_bool(move, "bSlopedLedge")) return mode;  // 011f2e90
+    auto* controller = w.get_object(im->owner, "Controller");
+    if (!controller) return mode;
+    const float yaw = int16_t(uint32_t(w.get_rot(controller, "Rotation").yaw) - uint32_t(w.get_rot(im->owner, "Rotation").yaw));
+    const float side = rule == Aim::Ledge ? w.get_float(move, "StartTurningAngle") : float(get_int(move, "StartTurningAngle"));
+    return yaw > side ? 1 : yaw < -side ? 0 : mode;
+}
+
 // ATdPawn::GetAimMode (012ba920) for the view: which arms follow it. 0 the left one, 1 the right one, 2 both.
 int td_view_mode(AnimTreeRuntime::Impl* im) {
     Object* pawn = im->owner;
     auto* move = array_object(read_array(pawn, im->owner_moves), int(cached_byte(im, pawn, "MovementState")));
-    const int mode = read_byte(move, im->move_aim.resolve(move, "AimMode"));
+    const int mode = move_aim_mode(im, move, true);
     if (mode != 4) return mode;
     const int arms = read_byte(pawn, im->weapon_state);
     if (arms == 3 || read_byte(pawn, im->walking_state) > 2 || heavy_weapon(im)) return 2;
     return arms == 2 || arms == 4 ? 1 : mode;
+}
+
+// USkelControlBase::TickSkelControl (D13435..D1349B).
+template <class Field> void tick_strength(Object* control, Field strength, Field aim, Field blend, float dt) {
+    const float left = read_float(control, blend);
+    const float target = read_float(control, aim);
+    const float current = read_float(control, strength);
+    if (left > 0.f || current != target) {
+        write_float(control, strength, left <= dt || !left ? target : current + (target - current) / left * dt);
+        write_float(control, blend, left ? std::max(0.f, left - dt) : 0.f);
+    }
+}
+
+// UTdSkelControlAim1p::TickSkelControl (01222D50).
+void tick_arms(AnimTreeRuntime::Impl* im, float dt) {
+    if (im->arm_controls.empty()) return;
+    const auto& fields = im->control_fields;
+    const int mode = td_view_mode(im);
+    const auto move = cached_byte(im, im->owner, "MovementState");
+    for (const auto& arm : im->arm_controls) {
+        const float follows = mode == 2 || mode == (arm.right ? 1 : 0) ? 1.f : 0.f;
+        if (read_float(arm.object, fields.strength) != follows)
+            me_set_control_strength(*im->world, arm.object, follows, move == 17 || move == 63 ? .1f : .5f);
+        tick_strength(arm.object, fields.strength, fields.target, fields.left, dt);
+    }
 }
 
 // How the arms aim in the move of the moment: ATdPawn::GetAimMode (012ba920) without the view, or the move alone.
@@ -2843,7 +2894,7 @@ int td_aim_mode(AnimTreeRuntime::Impl* im, bool move_only) {
     Object* pawn = im->owner;
     const int movement = int(cached_byte(im, pawn, "MovementState"));
     auto* move = array_object(read_array(pawn, im->owner_moves), movement);
-    const int mode = read_byte(move, im->move_aim.resolve(move, "AimMode"));
+    const int mode = move_aim_mode(im, move, false);
     if (move_only || mode != 4) return mode;
     const int wall = read_byte(pawn, im->against_wall), arms = read_byte(pawn, im->weapon_state);
     int hands = arms == 1 || arms == 2 ? 1 : 4;
@@ -5571,33 +5622,32 @@ void head_look(AnimTreeRuntime::Impl* im, HeadLook& out) {
 }
 
 // GOG 012220C0, asked when the pose is made. The neck reaches forward when she looks down, and the arms go with it.
-struct ArmAim {
-    Rot3 turn;
-    Vec3 reach{};  // in the world
+struct ArmOrder {
+    Rot3 turn;  // in the space of the component
+    Vec3 reach{};  // along the axes of the world
 };
-
-ArmAim arm_aim(World& w, Object* pawn, const Rot3& look) {
-    ArmAim out{{int16_t(look.yaw - w.get_rot(pawn, "Rotation").yaw), 0, -look.pitch}};
+ArmOrder arm_order(World& w, Object* pawn, Object* view) {
+    const auto look = w.get_rot(view, "Rotation"), body = w.get_rot(pawn, "Rotation");
+    ArmOrder order{{int16_t(look.yaw - body.yaw), 0, -look.pitch}};
     if (Object* neck = w.get_object(pawn, "SwanNeck1p")) {  // 011B3A00
         const auto reach = w.get_vec(neck, "Translation");
-        float ahead[3];
+        float ahead[3];  // by the sine table, as the PC
         rot_to_vector(0, w.get_rot(pawn, "PlayerCameraRotation").yaw, ahead);
-        out.reach = {ahead[0] * reach.x, ahead[1] * reach.x, -reach.y};
+        order.reach = {ahead[0] * reach.x, ahead[1] * reach.x, -reach.y};
     }
-    return out;
+    return order;
 }
-
 void arm_aims(AnimTreeRuntime::Impl* im, std::vector<BoneAim>& out) {
     out.clear();
     if (im->arm_controls.empty()) return;
     auto& w = *im->world;
     Object* view = w.get_object(im->owner, "Controller");
     if (!view) return;
-    const auto aim = arm_aim(w, im->owner, w.get_rot(view, "Rotation"));
-    const auto turn = quat_from_rot({aim.turn.pitch & ~3, 0, aim.turn.roll & ~3});
+    const auto order = arm_order(w, im->owner, view);
+    const auto turn = quat_from_rot({order.turn.pitch & ~3, 0, order.turn.roll & ~3});
     const auto back = [](const Rot3& r) { const auto q = quat_from_rot(r); return Quat{-q.x, -q.y, -q.z, q.w}; };
     const auto shift = quat_rotate(im->comp_to_mesh, quat_rotate(back(im->component_turn.read(im->component, Rot3{})),
-                                                                 quat_rotate(back(w.get_rot(im->owner, "Rotation")), aim.reach)));
+                                                                 quat_rotate(back(w.get_rot(im->owner, "Rotation")), order.reach)));
     for (const auto& control : im->arm_controls) {
         const float strength = read_float(control.object, im->control_fields.strength);
         if (strength > 1.e-5f) out.push_back({control.bone, turn, shift, strength});
@@ -6332,15 +6382,8 @@ static bool can_release_this_tick(AnimTreeRuntime::Impl* im, float dt) {
 // The controls of the bones, after the nodes. The namespace of the file has no name, the tests include it.
 namespace {
 void me_tick_controls(AnimTreeRuntime::Impl* im, float dt) {
-    auto tick_control = [&](Object* control, auto strength, auto aim, auto blend) {
-        // USkelControlBase::TickSkelControl (D13435..D1349B).
-        const float left = read_float(control, blend);
-        const float target = read_float(control, aim);
-        const float current = read_float(control, strength);
-        if (left > 0.f || current != target) {
-            write_float(control, strength, left <= dt ? target : current + (target - current) / left * dt);
-            write_float(control, blend, std::max(0.f, left - dt));
-        }
+    const auto tick_control = [&](Object* control, auto strength, auto aim, auto blend) {
+        tick_strength(control, strength, aim, blend, dt);
     };
     for (auto* control : {im->swing, im->swing_root})
         if (control) tick_control(control, im->swing_strength, im->swing_target, im->swing_left);
@@ -6366,16 +6409,7 @@ void me_tick_controls(AnimTreeRuntime::Impl* im, float dt) {
     }
     for (const auto& control : im->shift_controls)
         tick_control(control.object, fields.strength, fields.target, fields.left);
-    if (!im->arm_controls.empty()) {  // 01222D50
-        const int mode = td_view_mode(im);
-        const auto move = cached_byte(im, im->owner, "MovementState");
-        for (const auto& arm : im->arm_controls) {
-            const float follows = mode == 2 || mode == (arm.right ? 1 : 0) ? 1.f : 0.f;
-            if (read_float(arm.object, fields.strength) != follows)
-                me_set_control_strength(*im->world, arm.object, follows, move == 17 || move == 63 ? .1f : .5f);
-            tick_control(arm.object, fields.strength, fields.target, fields.left);
-        }
-    }
+    tick_arms(im, dt);
     for (auto* control : {im->head_pitch, im->head_yaw})
         if (control) tick_control(control, fields.strength, fields.target, fields.left);
     for (const auto& eye : im->eye_controls)

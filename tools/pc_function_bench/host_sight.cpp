@@ -35,12 +35,29 @@ const pcbench::Register sight("sight", [](Bench& b) {
         b.loose("ret") = can_see_player(w, b.object("self"), b.object("manager"), b.object("player"), from);
     };
 });
+void look(Bench& b, bool from_a_place) {
+    b.loose("rays") = 0;
+    const Vec3 from{b.number("from+0"), b.number("from+4"), b.number("from+8")};
+    b.loose("ret") = me_line_of_sight(b.world, b.object("self"), b.object("player"), from_a_place ? &from : nullptr);
+}
+const pcbench::Register pilot("pilot_sight", [](Bench& b) { bench = &b; return [&b] { look(b, false); }; });
+const pcbench::Register placed("sight_from_a_place", [](Bench& b) { bench = &b; return [&b] { look(b, true); }; });
 const pcbench::Register tick("bot_sight", [](Bench& b) {
     bench = &b;
     return [&b] {
         b.loose("rays") = 0;
         for (int k = 0; k < 4; ++k) b.loose("wall" + std::to_string(k)) = b.loose("wall");
         me_tick_bot_sight(b.world, b.object("self"));
+    };
+});
+// The script of SeePlayer runs on neither side: both do Enemy = Seen.
+const pcbench::Register pilots("pilot_tick", [](Bench& b) {
+    bench = &b;
+    return [&b] {
+        b.loose("rays") = b.loose("event.SeePlayer") = 0;
+        for (int k = 0; k < 8; ++k) b.loose("wall" + std::to_string(k)) = !b.loose("seen");
+        me_tick_pilot_sight(b.world, b.object("self"));
+        if (b.loose("event.SeePlayer")) b.world.set_object(b.object("self"), "Enemy", b.object("player"));
     };
 });
 const pcbench::Register last("last_seen", [](Bench& b) {

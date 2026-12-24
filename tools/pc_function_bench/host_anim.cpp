@@ -620,15 +620,6 @@ const pcbench::Register control("tick_control", [](Bench& b) {
     };
 });
 
-// Where the arms of Faith point and how far they reach, as the control holds it on the PC.
-const pcbench::Register arms("arm_aim", [](Bench& b) {
-    return [&b] {
-        const auto aim = arm_aim(b.world, b.object("pawn"), b.world.get_rot(b.object("pc"), "Rotation"));
-        b.world.set_rot(b.object("self"), "BoneRotation", aim.turn);
-        b.world.set_vec(b.object("self"), "BoneTranslation", aim.reach);
-    };
-});
-
 // The node that holds the left hand at a weapon.
 const pcbench::Register grip("tick_grip", [](Bench& b) {
     auto tree = std::make_shared<OneNode>(b);
@@ -767,6 +758,47 @@ const pcbench::Register limb("limb", [](Bench& b) {
                 for (int k = 0; k < 4; ++k) number("out", 16 * n + 4 * r + k) = v[k];
             }
         }
+    };
+});
+
+// The arms of Faith in first person: which one follows the view, how much, and where to.
+struct Arms {
+    AnimTreeRuntime::Impl im;
+    explicit Arms(Bench& b) {
+        auto* pawn = b.object("pawn");
+        im.world = &b.world;
+        im.owner = pawn;
+        im.owner_moves = prop(pawn, "Moves");
+        im.owner_weapon = prop(pawn, "MyWeapon");
+        im.walking_state = prop(pawn, "CurrentWalkingState");
+        im.weapon_state = prop(pawn, "WeaponAnimState");
+        im.against_wall = prop(pawn, "AgainstWallState");
+    }
+};
+const pcbench::Register aim_mode("aim_mode", [](Bench& b) {
+    auto arms = std::make_shared<Arms>(b);
+    return [&b, arms] { b.loose("ret") = uint32_t(b.loose("looks") ? td_view_mode(&arms->im) : td_aim_mode(&arms->im, false)); };
+});
+const pcbench::Register arm_strength("arm_strength", [](Bench& b) {
+    auto arms = std::make_shared<Arms>(b);
+    auto& fields = arms->im.control_fields;
+    auto* control = b.object("self");
+    fields.strength = prop(control, "ControlStrength");
+    fields.target = prop(control, "StrengthTarget");
+    fields.left = prop(control, "BlendTimeToGo");
+    return [&b, arms, control] {
+        arms->im.arm_controls = {{control, 1, b.world.get_byte(control, "AimingType") == 2}};
+        tick_arms(&arms->im, b.number("dt"));
+    };
+});
+const pcbench::Register arm_way("arm_way", [](Bench& b) {
+    return [&b] {
+        const auto order = arm_order(b.world, b.object("pawn"), b.object("view"));
+        auto* control = b.object("self");
+        auto turn = b.world.get_rot(control, "BoneRotation");
+        turn.pitch = order.turn.pitch, turn.roll = order.turn.roll;
+        b.world.set_rot(control, "BoneRotation", turn);
+        b.world.set_vec(control, "BoneTranslation", order.reach);
     };
 });
 }  // namespace

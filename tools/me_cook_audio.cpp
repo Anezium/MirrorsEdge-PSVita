@@ -319,8 +319,13 @@ Totals convert(const fs::path& dir, const Linker& lk, AudioInventory& inv, const
     }
     if (options.packed) {
         const auto path = (dir / "audio.vap").string();
-        if (const auto* chapter = levels.empty() ? nullptr : campaign::chapter_for_map(levels.front()))
-            add_zone_plans(lk, *chapter, {levels.begin(), levels.end()}, inv, rows, report);
+        const auto* chapter = campaign::chapter_for_map(levels.at(0));
+        // The tutorial is not in the table of the campaign: one zone with all its levels.
+        // Its score is the loop of the menu, in a package of its own.
+        campaign::ChapterSpec single;
+        single.zones.push_back(levels);
+        single.assets.push_back("A_M_Menu");
+        add_zone_plans(lk, chapter ? *chapter : single, {levels.begin(), levels.end()}, inv, rows, report);
         require(audio_write_bank(path, rows, inv.cues, payload), "cannot write " + path);
         std::string error;
         auto bank = AudioBank::open(path, error);
@@ -759,6 +764,7 @@ uint64_t cook(const Options& options, const std::string& lang, std::ostream& rep
     std::vector<std::string> levels{"TdGame"};
     for (const auto& pkg : lk.packages())
         if (!pkg->name().compare(0, 9, "Tutorial_")) levels.push_back(pkg->name());
+    const campaign::Levels maps(levels.begin() + 1, levels.end());
     // No music group is exported by SP00. Use the game's real menu loop as
     // a separate music probe rather than assigning a track to the tutorial.
     for (const std::string name : {"Tutorial_p_LOC", "Tutorial_Aud_LOC", "A_M_Menu"}) {
@@ -796,7 +802,7 @@ uint64_t cook(const Options& options, const std::string& lang, std::ostream& rep
     report << "cues=" << inv.cue_objects << " with_waves=" << inv.cue_objects - empty
            << " empty=" << empty << " nodes=" << inv.graph_nodes << " empty_slots=" << inv.empty_slots
            << " unresolved=" << inv.graph_missing << '\n';
-    const auto total = convert(dir, lk, inv, options, lang, {}, report);
+    const auto total = convert(dir, lk, inv, options, lang, maps, report);
     report << "SP00+TdGame cues=" << inv.cue_objects - inv.cues_per_package["A_M_Menu"]
            << " waves=" << inv.wave_objects - inv.waves_per_package["A_M_Menu"]
            << " seconds=" << total.sp00_seconds << '\n';
