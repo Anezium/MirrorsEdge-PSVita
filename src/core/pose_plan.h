@@ -347,7 +347,7 @@ struct HeadLook {
 // A plan can wait while a level leaves. animtree_remove_level reads it before that only if it points at
 // something that goes: a new pointer here has to be known to `names_departing` there.
 struct PosePlan {
-    enum class Do : uint8_t { Clip, Mask, Aim, Hide, Bind };
+    enum class Do : uint8_t { Clip, Rest, Mask, Aim, Hide, Bind };  // Rest: the reference pose
     struct Step {
         Do what;
         int16_t into = 0;         // accumulator that receives the result

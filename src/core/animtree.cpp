@@ -4808,6 +4808,12 @@ SeqBinding* clip_of(AnimTreeRuntime::Impl* im, int ni) {
     return entry->tracks_of_bone.empty() ? nullptr : entry;  // empty: from an unloaded AnimSet
 }
 
+// UAnimNodeSequence::GetBoneAtoms (0x00d05080): with weight but without a clip, the node gives the reference pose
+// (0x00cedcb0). A clip that ours cannot read is another thing, and still adds nothing.
+bool rests(AnimTreeRuntime::Impl* im, int ni) {
+    return im->is_me() && im->has_sequence[size_t(ni)] && !sequence_for_node(im, ni);
+}
+
 // 0121BBF0: what a profile changes is the difference between two poses, the one
 // of the clips made for all the weapons and the one of this weapon.
 std::shared_ptr<const PoseOffset> build_weapon_pose(AnimTreeRuntime::Impl* im, const apt::Value& profile) {
@@ -5011,7 +5017,12 @@ void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float we
     const auto& ch = im->child_indices[size_t(ni)];
     if (k == Kind::Sequence || k == Kind::Directional) {
         SeqBinding* entry = clip_of(im, ni);
-        if (!entry) return;
+        if (!entry) {
+            if (!reach && rests(im, ni))
+                for (size_t b = 0; b < im->mesh_entry->mesh.bones.size(); ++b)
+                    acc->add_bone(b, im->reference(b).pos, im->reference(b).rot, weight);
+            return;
+        }
         if (reach) {
             reach->distance += clip_stretch(*entry, im->mesh_entry->mesh, reach->discard_root) +
                                weapon_stretch(weapon_pose_of(im, ni, *entry));
@@ -5587,7 +5598,10 @@ struct PlanWriter {
         const auto& ch = im->child_indices[size_t(ni)];
         if (k == Kind::Sequence || k == Kind::Directional) {
             const auto* entry = clip_of(im, ni);
-            if (!entry) return;
+            if (!entry) {
+                if (rests(im, ni)) step(PosePlan::Do::Rest, into, weight);
+                return;
+            }
             const auto in = clip_inputs(im, ni, *entry);
             auto& leaf = step(PosePlan::Do::Clip, into, weight);
             leaf.index = int16_t(plan.clips.size());

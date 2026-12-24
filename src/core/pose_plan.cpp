@@ -481,6 +481,7 @@ void ask_steps(const PosePlan& plan, const BoneSet& bones, PoseWork& work) {
         wanted = result;
         switch (step.what) {
         case PosePlan::Do::Clip:
+        case PosePlan::Do::Rest:
             break;
         case PosePlan::Do::Mask: {
             auto &a = work.wanted[size_t(step.a)], &b = work.wanted[size_t(step.b)];
@@ -536,6 +537,9 @@ void evaluate_pose(const PosePlan& plan, const BoneSet& bones, PoseWork& work, B
             });
             break;
         }
+        case PosePlan::Do::Rest:
+            wanted.each([&](size_t b) { into.add_bone(b, reference[b].ref.pos, reference[b].ref.rot, step.weight); });
+            break;
         case PosePlan::Do::Mask: {
             mask_pose(*work.poses[size_t(step.a)], *work.poses[size_t(step.b)], *plan.reference, *step.mask, step.child2,
                       wanted, step.weight, into);
