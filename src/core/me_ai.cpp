@@ -837,6 +837,22 @@ void me_take_guard_place(World& w, Object* controller, int before) {
     }
 }
 
+bool me_bot_may_see(World& w, Object* bot, Object* target) {
+    auto *pawn = w.get_object(bot, "Pawn"), *body = w.get_object(bot, "myPawn");
+    if (!target || !pawn || !body) return false;
+    if (target == w.get_object(bot, "Enemy")) return true;
+    w.set_bool(bot, "bLOSflag", !w.get_bool(bot, "bLOSflag"));
+    const auto eye = w.get_vec(body, "ViewPointLocation"), at = w.get_vec(target, "Location");
+    const Vec3 way{at.x - eye.x, at.y - eye.y, at.z - eye.z};
+    const float reach = w.get_float(pawn, "SightRadius");
+    if (way.z*way.z + way.y*way.y + way.x*way.x > reach*reach) return false;
+    const auto to = me_safe_normal(way);
+    const auto turn = w.get_rot(pawn, "Rotation");
+    float ahead[3];
+    rot_to_vector(turn.pitch, turn.yaw, ahead);
+    return ahead[2]*to.z + ahead[1]*to.y + to.x*ahead[0] >= w.get_float(pawn, "PeripheralVision");
+}
+
 void me_tick_bot_sight(World& w, Object* bot) {
     // TdAIController (011EAB60) and TdAIManager (012474B0). The script
     // advances the shared index once per tick, including after a recycle.
@@ -929,6 +945,17 @@ bool in_grenade_area(World& w, Object* area, Object* pawn) {
     for (int i = 0; i < triggers.array().num; ++i)
         if (inside(triggers.element(i).object())) return true;
     return w.get_bool(area, "bForceAIThrow");
+}
+
+// Controller.CanSee (00FA2EB0) of a policeman. TdMove_180TurnInAir asks him about his enemy.
+void td_can_see(Vm& vm, Frame& f, Object* bot, uint8_t* result) {
+    auto* target = vm.get_object(f);
+    vm.finish(f);
+    if (!result) return;
+    auto& w = *vm.world;
+    auto* manager = w.get_object(bot, "AIManager");
+    put_bool(result, manager && me_bot_may_see(w, bot, target) &&
+                     can_see_player(w, bot, manager, target, w.get_vec(w.get_object(bot, "myPawn"), "ViewPointLocation")));
 }
 
 void td_in_grenade_area(Vm& vm, Frame& f, Object* area, uint8_t* result) {
@@ -1037,6 +1064,7 @@ void register_me_ai_natives(Vm& vm) {
     register_me_path_natives(vm);
     const struct { const char* path; NativeFn fn; } entries[] = {
         {"Engine.Controller.PointReachable", td_point_reachable},
+        {"Engine.Controller.CanSee", td_can_see},
         {"TdGame.TdGrenadeTargetArea.IsPawnInArea", td_in_grenade_area},
         {"Engine.Controller.StopLatentExecution", td_stop_latent},
         {"TdGame.TdAIManager.GetBlockingPawn", td_blocking_pawn},

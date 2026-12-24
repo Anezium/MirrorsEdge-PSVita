@@ -807,3 +807,19 @@ case('falling', 0x12C0980, 0x12C2980, 'src/core/movement.cpp:2830',
             0x12BA050: Stub('OffsetMeshXY', 4, lambda m, this, args: 0), 0x11F9620: Stub('is it a material of the game', 0, first_word)},
      near={**{k: 2e-3 for k, _ in out3('self.Location')}, **{k: 2e-2 for k, _ in out3('self.Velocity')}, **{k: 1e-3 for k, _ in out3('self.Acceleration')}, **{k: 1e-2 for i in range(LOOKS) for side in ('start', 'end') for k, _ in out3(f't{i}.{side}')}},
      note='the world answers from the case. No water. What follows the landing and the blow are other functions')
+
+
+# Is she near enough and in front of a policeman: then the lines of sight are asked, a function with its own case.
+def before_him(v, r):
+    turn, reach = r.uniform(-math.pi, math.pi), real(v['pawn.SightRadius'])
+    far = reach * r.choice([r.random(), r.uniform(.98, 1.02), r.uniform(0, 2)])
+    up = r.uniform(-.4, .4)
+    v['pawn.Rotation+4'] = int((turn + r.uniform(-2.2, 2.2)) * 32768 / math.pi) & 0xFFFF
+    v.update({f'her.Location+{n}': bits(real(v[f'pawn.ViewPointLocation+{n}']) + far * x) for n, x in zip(XYZ, (math.cos(up) * math.cos(turn), math.cos(up) * math.sin(turn), math.sin(up)))})
+
+
+case('sight_cone', 0x11E8850, 0x11E8B19, 'src/core/me_ai.cpp:842', {'self': 'TdAIController', 'pawn': 'TdBotPawn', 'her': 'TdPlayerPawn'},
+     [F('self.bLOSflag', 'b'), F('self.Enemy', 'r:her', choices=[0, 0, 0, 1]), F('self.Pawn', 'r:pawn', choices=[1, 1, 1, 0]), *axes('pawn.ViewPointLocation', -5000, 5000, far=False), *axes('her.Location', -5000, 5000, far=False), F('pawn.Rotation', 'i', -9000, 9000, far=False), F('pawn.Rotation+4', 'i', -32768, 32767, far=False),
+      F('pawn.Rotation+8', 'i', choices=[0]), F('pawn.SightRadius', 'f', choices=[bits(9000.), bits(5000.)]), F('pawn.PeripheralVision', 'f', choices=[bits(-.2), bits(-1.), bits(.5)])],
+     [('ret', 'b'), ('self.bLOSflag', 'b')], title='ATdAIController::vf_344, may he see her', args=['&her', 0], host_args=[], ret='b', shape=before_him, refs={'self.myPawn': 'pawn'},
+     code=[(0xFA3850, 0xFA3855), (0xF2E060, 0xF2E063), TURNED, MATRIX, (0x4250E0, 0x42519E)], tables=SINES, stubs={0x11EBAA0: Stub('the lines of sight', 4, lambda m, this, args: 1)}, note='answers whether the lines of sight are asked, 0x011ebaa0')

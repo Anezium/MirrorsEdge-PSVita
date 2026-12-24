@@ -16,6 +16,8 @@ void me_keep_guard_places(World& world, int count);
 void me_take_guard_place(World& world, Object* controller, int before);
 void me_check_bot_fire(World& world, Object* controller);
 // ATdBotPawn::IsCrouching: down, or on his way down or up.
+// 011E8850: is this pawn near enough and in front of him, so that the lines of sight are worth a look.
+bool me_bot_may_see(World& world, Object* controller, Object* target);
 bool me_bot_crouches(World& world, Object* pawn);
 void me_tick_bot_aim(World& world, Object* controller, float dt);
 void me_tick_bot_sight(World& world, Object* controller);

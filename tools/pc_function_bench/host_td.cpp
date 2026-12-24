@@ -125,4 +125,7 @@ Maker leaves(const char* gone) {
 }
 const pcbench::Register leaves_one("team_remove_one", leaves("one")), leaves_two("team_remove_two", leaves("two")),
     leaves_three("team_remove_three", leaves("three"));
+const pcbench::Register cone("sight_cone", [](Bench& b) {
+    return [&b, him = b.object("self"), her = b.object("her")] { b.loose("ret") = me_bot_may_see(b.world, him, her); };
+});
 }  // namespace
