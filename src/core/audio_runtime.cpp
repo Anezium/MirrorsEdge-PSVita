@@ -2446,13 +2446,6 @@ bool AudioRuntime::initialize(const AudioRuntimeOptions& options, std::string* e
     stats_.encoded_bytes = mixer_.stats().encoded_bytes;
     stats_.assets_resident = stats_.assets;
     ready_ = parsed > 0;
-    // Load the standalone training score during preparation, before live
-    // output starts. Reuse the registered bank and its existing byte cap.
-    auto* info = world_.world_info();
-    if (ready_ && mix_ && info && info->package && info->package->name() == "Tutorial_p") {
-        const auto* score = lookup_asset("A_M_Menu", "RAW.A_M_Menu");
-        if (score && score->bytes <= AudioPrefetch::kMaxBankWarm) load_encoded(*score);
-    }
     if (!options.test_cue.empty()) set_test_cue(options.test_cue, options.test_frame);
     test_request_ = options.test_request;
     if (test_request_) test_frame_ = options.test_frame;
@@ -2462,6 +2455,12 @@ bool AudioRuntime::initialize(const AudioRuntimeOptions& options, std::string* e
     if (ready_ && options.threaded && mixer_.bank_ && !sound_inline && !options.level_trace &&
         !mixer_.start_feed(options.wait_for_sound))
         world_.note_once("audio: no read thread; the game reads late sounds");
+    // Without the reader, load the training score during preparation. With it the plan of the zone has it, as a stream.
+    auto* info = world_.world_info();
+    if (ready_ && mix_ && !mixer_.feed_ && info && info->package && info->package->name() == "Tutorial_p") {
+        const auto* score = lookup_asset("A_M_Menu", "RAW.A_M_Menu");
+        if (score && score->bytes <= AudioPrefetch::kMaxBankWarm) load_encoded(*score);
+    }
     if (options.capture) set_capture(true);
     if (!ready_) {
         error_ = "audio-manifest.txt has no wave rows";
