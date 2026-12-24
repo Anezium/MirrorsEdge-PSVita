@@ -5,6 +5,8 @@
 #include "vita/scene_batch.h"
 #include "../../tools/me_host_display.h"
 #include "core/particle_life.h"
+#include "../../src/core/work_counts.h"
+
 #include <algorithm>
 #include <chrono>
 #include <thread>
@@ -2276,14 +2278,22 @@ TEST(me_scene_fades_into_her_body_and_out_of_it) {
     const Name slot_name = names().make("Custom_Canned");
     const auto recorded = read_scene(std::getenv("ME_SCENE_BAG"));
     if (recorded.ticks.empty()) std::printf("    without ME_SCENE_BAG: not compared with the recording of the PC\n");
+    Vec3 stands{};  // where the whole scene leaves her, and her yaw
+    int looks = 0;
     for (const auto& [hz, skip] : {std::pair{30, false}, {60, false}, {30, true}}) {
         float before = 0.f, turn = 0.f, move = 0.f, left = 0.f;
         int rising = 0, full = 0, falling = 0, after = 0, compared = 0, held = 0;
         float off_hand = 0.f;
         int tick = 0, pc_first = -1, pc_ticks = 0, pc_turn = 0, pc_bones = 0;
         float pc_eye = 0.f, pc_during = 0.f, pc_after = 0.f;
+#ifdef AMR_WORK_COUNTS
+        work::Counts counts;
+        struct { int ticks = 0; uint64_t poses = 0, chains = 0, bones = 0; } cost[3];  // before, in and after the scene
+        struct Counting { ~Counting() { work::counts = nullptr; } } counting;
+#endif
         std::string worst;
         Vec3 place{}, eye{};
+        int yaw = 0;
         bag_handoff(hz, skip, [&](Sp01VitaSession& session, Object* pawn, int, bool over) {
             auto& w = session.story().scene.world;
             const auto weight_in = [&](const char* mesh) {
@@ -2294,6 +2304,16 @@ TEST(me_scene_fades_into_her_body_and_out_of_it) {
             std::string why;
             CHECK(session.player_view(view, why));
             const float weight = weight_in("Mesh1p");
+#ifdef AMR_WORK_COUNTS
+            if (work::counts) {
+                auto& part = cost[over && weight <= 0.f ? 2 : weight > 0.f];
+                ++part.ticks;
+                for (auto n : counts.poses) part.poses += n;
+                part.chains += counts.chains, part.bones += counts.bones;
+            }
+            counts = {};
+            work::counts = nullptr;  // not the poses that this test asks for
+#endif
             CHECK_EQ(weight, weight_in("Mesh3p"));
             auto* arms = animtree_runtime(w, w.get_object(pawn, "Mesh1p"));
             auto* clip = apt::property(arms->find_node(slot_name), "Children").element(1).field("Anim").object();
@@ -2356,6 +2376,13 @@ TEST(me_scene_fades_into_her_body_and_out_of_it) {
                 const float gone = 1.f - float(after + 1) * 10.f / float(hz);
                 CHECK_NEAR(weight, std::max(gone, 0.f), 1e-4f);
                 if (!after) left = std::hypot(at.x - place.x, at.y - place.y);
+                if (!after) {
+                    // The gate that a skip opens leads to a SeqAct_Teleport of the level, two units away: the tick before counts.
+                    if (!skip) stands = at, looks = w.get_rot(pawn, "Rotation").yaw & 65535;
+                    std::printf("    the scene left her %.4f units and %d of 65536 from where the whole scene does\n",
+                                std::hypot(place.x - stands.x, place.y - stands.y), std::abs(int16_t(yaw - looks)));
+                    CHECK(std::hypot(place.x - stands.x, place.y - stands.y) < .01f && std::abs(int16_t(yaw - looks)) <= 1);
+                }
                 // Her eyes come down from the scene to where she stands: never more than a share of the way in a tick.
                 if (!skip) CHECK(std::abs(view.location.z - eye.z) < 4.f);
                 falling += weight > 1e-4f;  // six sixtieths of a second leave a rounding
@@ -2400,8 +2427,16 @@ TEST(me_scene_fades_into_her_body_and_out_of_it) {
                     }
                 }
             }
-            before = weight, place = at, eye = view.location;
+            before = weight, place = at, eye = view.location, yaw = w.get_rot(pawn, "Rotation").yaw & 65535;
+#ifdef AMR_WORK_COUNTS
+            work::counts = &counts;
+#endif
         });
+#ifdef AMR_WORK_COUNTS
+        for (const auto& part : cost)
+            if (part.ticks) std::printf("    a tick %s the scene: %.2f whole poses, %.2f parts of one, %.1f bones\n", &part == cost ? "before" : &part == cost + 1 ? "in" : "after",
+                                        double(part.poses) / part.ticks, double(part.chains) / part.ticks, double(part.bones) / part.ticks);
+#endif
         std::printf("    the bag was in her hand for %d ticks, %.4f units off\n", held, off_hand);
         CHECK(held > (skip ? 0 : full - 3) && off_hand < .01f);
         std::printf("    %d Hz%s: rising %d, full %d, falling %d; from the clip %.4f degrees (%s), %.4f units, %d bones; moved %.4f at the end\n", hz,
