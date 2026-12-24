@@ -34,5 +34,8 @@ private:
 };
 
 void me_tick_climb(World& w, Object* pawn, Object* move, float dt);
+// Its two halves: UTdMove_Climb::TickMove (0x0120abe0), true on a fast way down, then the flight of that tick.
+bool me_climb_flies(World& w, Object* pawn, Object* move, float dt);
+void me_climb_flight(World& w, Object* pawn, Object* move, float dt);
 void register_me_ladder_natives(Vm& vm);
 }  // namespace amr

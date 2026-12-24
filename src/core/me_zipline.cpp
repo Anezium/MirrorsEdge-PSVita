@@ -1,5 +1,7 @@
 #include "me_zipline.h"
 
+#include "me_parkour.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -46,20 +48,20 @@ MeZiplineStep me_zipline_step(const Vec3* points, int count, float param, Vec3 h
     return {};
 }
 
-Vec3 me_zipline_flight(const MeZiplineStep& step, float dt, float friction, float air_speed) {
+Vec3 me_zipline_flight(const MeZiplineStep& step, float dt, float friction, float air_speed,
+                       float acceleration, bool precise) {
     // PHYS_Flying applies its turning term and fluid drag separately
     // (0x012b3abd..0x012b3c65). The returned speed is capped in 3D.
     const float f = .5f * friction;
     auto component = [&](float v, float a) {
-        const float turned = v - ((v * dt) * f) * .1f;
+        const float turned = precise ? v : v - ((v * dt) * f) * .1f;
         return turned * (1.f - dt * f) + a * dt;
     };
-    const auto v = step.velocity, a = step.acceleration;
+    const auto v = step.velocity;
+    auto a = step.acceleration;
+    if (!precise && dot(a, a) > acceleration*acceleration) a = scale(me_safe_normal(a), acceleration);  // 0x012b3925
     const Vec3 result{component(v.x, a.x), component(v.y, a.y), component(v.z, a.z)};
-    const float speed2 = dot(result, result);
-    if (speed2 > air_speed*air_speed)
-        return scale(result, air_speed / detmath::sqrt(speed2));
-    return result;
+    return dot(result, result) > air_speed*air_speed ? scale(me_safe_normal(result), air_speed) : result;
 }
 
 }  // namespace amr

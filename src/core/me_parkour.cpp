@@ -1716,27 +1716,9 @@ void aim_precise(World& w, Object* pawn, Object* move, float dt) {
 }
 
 void advance_precise_flight(World& w, Object* pawn, Object* move, float dt) {
-    // ATdPawn::CalcVelocity skips the turning term during a precise move.
-    // 0x012b3bbb still applies fluid drag and the full 3D speed limit.
-    auto* volume = w.get_object(pawn, "PhysicsVolume");
-    if (!volume) volume = w.get_object(w.world_info(), "DefaultPhysicsVolume");
-    const float friction = volume ? w.get_float(volume, "FluidFriction") : .3f;
-    const auto zone = volume ? w.get_vec(volume, "ZoneVelocity") : Vec3{};
-    const float drag = 1.f - (.5f * friction) * dt;
-    auto v = w.get_vec(pawn, "Velocity");
-    const auto a = w.get_vec(pawn, "Acceleration");
-    v = {v.x * drag + a.x * dt, v.y * drag + a.y * dt, v.z * drag + a.z * dt};
-    const float limit = w.get_float(pawn, "AirSpeed") * me_move_speed_scale(w, pawn, move);
-    if (dot3(v, v) > limit * limit) {
-        const float k = limit / detmath::sqrt(dot3(v, v));
-        v = {v.x * k, v.y * k, v.z * k};
-    }
-    w.set_vec(pawn, "Velocity", v);
     const auto pos = w.get_vec(pawn, "Location");
-    // APawn::physFlying clears the teleport latch before MoveActor (00F00E06).
-    w.set_bool(pawn, "bJustTeleported", false);
-    const Vec3 next{pos.x + (v.x + zone.x) * dt, pos.y + (v.y + zone.y) * dt,
-                    pos.z + (v.z + zone.z) * dt};
+    const auto delta = me_flight(w, pawn, move, {w.get_vec(pawn, "Velocity"), w.get_vec(pawn, "Acceleration")}, dt);
+    const Vec3 next{pos.x + delta.x, pos.y + delta.y, pos.z + delta.z};
     if (w.get_bool(pawn, "bCollideWorld")) {
         const auto extent = actor_shape(w, pawn).half_extent;
         SweepHit hit;
@@ -1750,10 +1732,7 @@ void advance_precise_flight(World& w, Object* pawn, Object* move, float dt) {
         }
     }
     w.set_vec(pawn, "Location", next);
-    // 00F01445..14FA writes the up vector on a clear flight and shares
-    // one rounded reciprocal across the three displacement components.
-    w.set_vec(pawn, "Floor", {0.f, 0.f, 1.f});
-    w.set_vec(pawn, "Velocity", times(minus(next, pos), 1.f / dt));
+    me_flown(w, pawn, pos, next, dt);
 }
 
 void tick_move_timer(World& w, Object* move, float dt, bool landing = false) {
@@ -2327,7 +2306,7 @@ bool me_precise_walk_velocity(World& w, Object* pawn, Vec3& velocity, Vec3 acc, 
     if (!w.get_bool(pawn, "bForceRegularVelocity") &&
         (w.get_bool(pawn, "bForceRMVelocity") || (mesh && w.get_byte(mesh, "RootMotionMode") != 2))) return false;
     velocity = plus(velocity, times(acc, dt));
-    const float limit = speed * me_move_speed_scale(w, pawn, move);
+    const float limit = float(speed * me_move_speed_scale(w, pawn, move));
     if (dot3(velocity, velocity) > limit*limit)
         velocity = times(pc_safe_normal(velocity, false), limit);
     return true;
@@ -2540,6 +2519,24 @@ void me_tick_pawn_special(World& w, Object* pawn, float dt) {
 }
 
 Object* me_current_move(World& w, Object* pawn) { return active_move(w, pawn); }
+Object* me_move_at(World& w, Object* pawn, uint8_t state) { return move_at(w, pawn, state); }
+Vec3 me_flight(World& w, Object* pawn, Object* move, const MeZiplineStep& step, float dt) {
+    auto* volume = w.get_object(pawn, "PhysicsVolume");
+    if (!volume) volume = w.get_object(w.world_info(), "DefaultPhysicsVolume");
+    const float friction = volume ? w.get_float(volume, "FluidFriction") : .3f;
+    const auto zone = volume ? w.get_vec(volume, "ZoneVelocity") : Vec3{};
+    const double scale = me_move_speed_scale(w, pawn, move);
+    const auto v = me_zipline_flight(step, dt, friction, float(w.get_float(pawn, "AirSpeed") * scale), float(w.get_float(pawn, "AccelRate") * scale),
+                                     move && w.get_bool(move, "bUsePreciseLocation"));
+    w.set_vec(pawn, "Velocity", v);
+    w.set_bool(pawn, "bJustTeleported", false);  // 0x00f00e06, before MoveActor
+    return {(v.x + zone.x) * dt, (v.y + zone.y) * dt, (v.z + zone.z) * dt};
+}
+void me_flown(World& w, Object* pawn, Vec3 from, Vec3 to, float dt) {
+    // 0x00f01445 writes the up vector after a clear flight and shares one rounded reciprocal.
+    w.set_vec(pawn, "Floor", {0.f, 0.f, 1.f});
+    w.set_vec(pawn, "Velocity", times(minus(to, from), 1.f / dt));
+}
 Vec3 me_safe_normal(Vec3 v, bool planar) { return planar ? pc_flat_normal(v) : pc_safe_normal(v, false); }
 
 // 012BE0F0 / 012B8A30. Test the center and both shoulders before
@@ -3094,13 +3091,7 @@ static void finish_balance(World& w, Object* pawn, Object* move, float dt) {
 // CanDoMove and supplies the volume to the move, including a consumed grip.
 static void fly_zipline(World& w, Object* pawn, Vec3 pos, Vec3 extent,
                         const MeZiplineStep& step, float dt) {
-    auto* region = w.get_object(pawn, "PhysicsVolume");
-    if (!region) region = w.get_object(w.world_info(), "DefaultPhysicsVolume");
-    const float friction = region ? w.get_float(region, "FluidFriction") : .3f;
-    const auto v = me_zipline_flight(step, dt, friction, w.get_float(pawn, "AirSpeed") *
-                                     me_move_speed_scale(w, pawn, active_move(w, pawn)));
-    const auto zone = region ? w.get_vec(region, "ZoneVelocity") : Vec3{};
-    const Vec3 delta{(v.x + zone.x)*dt, (v.y + zone.y)*dt, (v.z + zone.z)*dt};
+    const auto delta = me_flight(w, pawn, active_move(w, pawn), step, dt);
     SweepHit hit;
     const Vec3 end{pos.x + delta.x, pos.y + delta.y, pos.z + delta.z};
     const auto filter = blocking_volume_trace_filter(pawn);
@@ -3111,7 +3102,6 @@ static void fly_zipline(World& w, Object* pawn, Vec3 pos, Vec3 extent,
     if (step.on_cable && w.get_bool(pawn, "bCollideWorld") &&
         collision_world()->sweep_cylinder(pos, end, extent.x, extent.z, &hit, &delta, &query)) {
         w.set_vec(pawn, "Location", hit.location);
-        w.set_vec(pawn, "Velocity", v);
         w.event_parms(pawn, "HitWall", [&](Function* fn, uint8_t* args) {
             auto* normal = fn->find_prop(names().make("HitNormal"));
             auto* wall = fn->find_prop(names().make("Wall"));
@@ -3123,7 +3113,7 @@ static void fly_zipline(World& w, Object* pawn, Vec3 pos, Vec3 extent,
         return;
     }
     w.set_vec(pawn, "Location", end);
-    w.set_vec(pawn, "Velocity", {(end.x-pos.x)/dt, (end.y-pos.y)/dt, (end.z-pos.z)/dt});
+    me_flown(w, pawn, pos, end, dt);
 }
 
 static void advance_traversal(World& w, Object* pawn, float dt) {

@@ -24,6 +24,12 @@ Vec3 me_safe_normal(Vec3 v, bool planar = false);
 // back as 0 when script ran.
 Vec3 me_check_ledge(World& world, Object* pawn, Vec3 delta, uint64_t* batch = nullptr);
 float me_pawn_gravity_z(World& world, Object* pawn);
+Object* me_move_at(World& world, Object* pawn, uint8_t state);  // Pawn.Moves[state]
+struct MeZiplineStep;
+// One tick of APawn::physFlying (0x00f00c30) around the move of the actor. The first gives the pawn the speed of
+// this tick and returns the way to go, the second takes the speed from the way that she went.
+Vec3 me_flight(World& world, Object* pawn, Object* move, const MeZiplineStep& step, float dt);
+void me_flown(World& world, Object* pawn, Vec3 from, Vec3 to, float dt);
 long double me_pawn_gravity_wide(World& world, Object* pawn);  // before the rounding to a float
 bool me_precise_walk_velocity(World& w, Object* pawn, Vec3& velocity, Vec3 acc, float speed, float dt);
 float me_slide_friction(World& world, Object* pawn);

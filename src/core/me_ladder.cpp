@@ -5,7 +5,9 @@
 #include <cstring>
 #include <stdexcept>
 
+#include "me_parkour.h"
 #include "me_world.h"
+#include "me_zipline.h"
 #include "movement.h"
 #include "props.h"
 #include "ue_math.h"
@@ -143,19 +145,30 @@ bool climbs_down_fast(World& w, Object* pawn, Object* move, float dt) {
 }
 }  // namespace
 
-void me_tick_climb(World& w, Object* pawn, Object* move, float dt) {
+bool me_climb_flies(World& w, Object* pawn, Object* move, float dt) {
     // Normal steps use SetPreciseLocation.
-    if (w.get_bool(pawn, "bClimbDownFast") && !w.is_live(w.get_object(move, "Ladder"))) { w.event(move, "LetGo"); return; }
-    if (!climbs_down_fast(w, pawn, move, dt) || w.get_bool(move, "bUsePreciseLocation")) return;
-    const auto pos = w.get_vec(pawn, "Location"), v = w.get_vec(pawn, "Velocity");
-    const Vec3 next{pos.x, pos.y, pos.z + v.z * dt};
+    if (w.get_bool(pawn, "bClimbDownFast") && !w.is_live(w.get_object(move, "Ladder"))) { w.event(move, "LetGo"); return false; }
+    return climbs_down_fast(w, pawn, move, dt) && !w.get_bool(move, "bUsePreciseLocation");
+}
+
+void me_climb_flight(World& w, Object* pawn, Object* move, float dt) {
+    const auto pos = w.get_vec(pawn, "Location");
+    const auto delta = me_flight(w, pawn, move, {w.get_vec(pawn, "Velocity"), w.get_vec(pawn, "Acceleration")}, dt);
+    const Vec3 next{pos.x + delta.x, pos.y + delta.y, pos.z + delta.z};
     const auto extent = actor_shape(w, pawn).half_extent;
     SweepHit hit;
     if (w.get_bool(pawn, "bCollideWorld") &&
         collision_world()->sweep_cylinder(pos, next, extent.x, extent.z, &hit)) {
         w.set_vec(pawn, "Location", hit.location);
         w.event(move, "Landed");
-    } else w.set_vec(pawn, "Location", next);
+        return;
+    }
+    w.set_vec(pawn, "Location", next);
+    me_flown(w, pawn, pos, next, dt);
+}
+
+void me_tick_climb(World& w, Object* pawn, Object* move, float dt) {
+    if (me_climb_flies(w, pawn, move, dt)) me_climb_flight(w, pawn, move, dt);
 }
 
 bool MeLadders::transfer(MeWorld& session, Object* pawn, Object* move, uint8_t hint, Vec3 (&out)[3]) const {
@@ -175,9 +188,14 @@ bool me_transfer_to_ladder(World& w, Object* pawn, Object* move, uint8_t hint, c
     // ledges. Without a lateral stick hint the controller supplies the ray.
     w.set_object(move, "TransferLadder", nullptr);
     if (brushes.empty() || hint == 3) return false;
-    const int yaw = hint ? w.get_rot(pawn, "Rotation").yaw + (hint == 1 ? -16384 : 16384)
-                         : w.get_rot(w.get_object(pawn, "Controller"), "Rotation").yaw;
-    const float x = UeMath::get().cos_u(yaw), y = UeMath::get().sin_u(yaw);
+    // Her own right side or the way of the view, flattened: a view up or down keeps the whole length.
+    const auto facing = w.get_rot(hint ? pawn : w.get_object(pawn, "Controller"), "Rotation");
+    float axes[3][3];
+    rot_axes(facing.pitch, facing.yaw, facing.roll, axes[0], axes[1], axes[2]);
+    const float* side = axes[hint ? 1 : 0];
+    const float sign = hint == 1 ? -1.f : 1.f;
+    const auto way = me_safe_normal({side[0] * sign, side[1] * sign, side[2] * sign}, true);
+    const float x = way.x, y = way.y;
     auto extent = actor_shape(w, pawn).half_extent;
     extent.z = w.get_float(move, "HandPlantExtentCheckHeight");
     const auto pos = w.get_vec(pawn, "Location");
@@ -187,13 +205,14 @@ bool me_transfer_to_ladder(World& w, Object* pawn, Object* move, uint8_t hint, c
     const Vec3 start{pos.x + x*lead, pos.y + y*lead,
                      pos.z + w.get_float(move, "HandPlantCheckHeight") - defaults.z};
     const Vec3 end{start.x + x*range, start.y + y*range, start.z};
-    auto* origin = w.get_byte(pawn, "MovementState") == 21 ? w.get_object(move, "Ladder") : nullptr;
+    auto* origin = w.get_byte(pawn, "MovementState") == 21 ? w.get_object(me_move_at(w, pawn, 21), "Ladder") : nullptr;
+    // 0x01208900 goes through the hits, nearest first, and keeps the last one: the farthest ladder.
     Object* found = nullptr;
-    float best = 1.f;
+    float best = 0.f;
     for (const auto& b : brushes) {
         if (b.volume == origin || !w.is_live(b.volume) || !w.get_bool(b.volume, "bCollideActors")) continue;
         float time = 0.f;
-        if (trace(b, start, end, extent, time) && time <= best) { found = b.volume; best = time; }
+        if (trace(b, start, end, extent, time) && (!found || time > best)) { found = b.volume; best = time; }
     }
     if (!found) return false;
     const Rungs r(w, found);

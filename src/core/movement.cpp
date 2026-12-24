@@ -1823,9 +1823,9 @@ struct TdPhysics {
                 v = {v.x*scale.x, v.y*scale.y, v.z*scale.z};
             }
         } else {
-            const float scale = me_move_speed_scale(w, pawn, current());
-            const float rate = fields->accel_rate(w, pawn)*scale;
-            limit *= scale;
+            const double scale = me_move_speed_scale(w, pawn, current());
+            const float rate = float(fields->accel_rate(w, pawn)*scale);
+            limit = float(limit*scale);
             if (fields->b_force_max_accel(w, pawn) || fields->b_force_max_accel_one_frame(w, pawn)) {
                 w.set_bool(pawn, "bForceMaxAccelOneFrame", false);
                 auto dir = stationary(a) ? v : a;
