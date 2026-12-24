@@ -1067,10 +1067,11 @@ bool walk_toward(World& w, Object* bot, Object* pawn, Vec3 point, Object* goal) 
     if (!w.get_bool(pawn, "bRunPastNode") && state == 1 &&
         (goal ? me_bot_reached_destination(w, pawn, goal, &point) : reached(w, pawn, point, nullptr))) {
         w.set_vec(pawn, "Acceleration", {});
-        if (!adjusting && goal) advance_route(w, bot, pawn);
+        advance_route(w, bot, pawn);  // 01232730, also while he steps aside
         return true;
     }
-    if (state == 1 && !adjusting && goal && pass_node(w, bot, pawn, at, point, away)) return true;
+    // 01238C08..01238C3B ask it for each kind of move, also while he steps aside.
+    if (state == 1 && pass_node(w, bot, pawn, at, point, away)) return true;
     steer(w, bot, pawn, direction(at, aim), dt);
     if (adjusting || !goal || !apt::is_a(goal, "Pawn")) return false;
     return away < actor_shape(w, pawn).half_extent.x + actor_shape(w, goal).half_extent.x +
@@ -1088,8 +1089,18 @@ bool poll_move(World& w, Object* bot, float dt) {
     if (left < 0.f && w.get_byte(pawn, "Physics") != 2) return true;
     if (toward && w.get_bool(bot, "bPreparingMove")) return false;
     if (w.get_bool(bot, "bAdjusting")) {
-        if (!walk_toward(w, bot, pawn, w.get_vec(bot, "AdjustLoc"), nullptr)) return false;
-        w.set_bool(bot, "bAdjusting", false);
+        // 00FA83BC. On the way to a node he also stops stepping aside when his speed leads away from the place at the
+        // side, and he is done when the node itself is reached.
+        const auto side = w.get_vec(bot, "AdjustLoc");
+        w.set_bool(bot, "bAdjusting", !walk_toward(w, bot, pawn, side, nullptr));
+        if (toward && !w.is_live(goal = w.get_object(bot, "MoveTarget"))) return true;
+        if (w.get_bool(bot, "bAdjusting")) {
+            if (!toward || !apt::is_a(goal, "NavigationPoint")) return false;
+            const auto at = w.get_vec(pawn, "Location"), speed = w.get_vec(pawn, "Velocity");
+            if (me_bot_reached(w, pawn, at, w.get_vec(goal, "Location"), goal)) return true;
+            if (!((side.z - at.z) * speed.z + (side.y - at.y) * speed.y + (side.x - at.x) * speed.x < 0.f)) return false;
+            w.set_bool(bot, "bAdjusting", false);
+        }
     }
     const Vec3 target = toward ? destination(w, bot, pawn, goal) : w.get_vec(bot, "Destination");
     if (toward) w.set_vec(bot, "Destination", target);

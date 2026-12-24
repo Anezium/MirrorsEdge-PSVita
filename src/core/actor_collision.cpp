@@ -2973,8 +2973,10 @@ void touch_pairs(World& w, Object* pawn, const ActorShape& ps, std::set<Object*>
         const bool overlap = bodies_touch(w, ps, os);
         if (by_time) {
             if (overlap != (touching.count(other) != 0)) {
-                if (overlap) fresh.push_back({touch_time(ps, pawn_movement_info(pawn).moves, os), other});
-                else gone.push_back(other);
+                if (!overlap) gone.push_back(other);
+                // 00C12050 leaves out a contact whose body blocks the mover (00B91DB0). He gets the bump of the move.
+                else if (!blocks_source(pawn, other, os.component))
+                    fresh.push_back({touch_time(ps, pawn_movement_info(pawn).moves, os), other});
             }
             continue;
         }
