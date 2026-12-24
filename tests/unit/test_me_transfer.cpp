@@ -218,6 +218,49 @@ TEST(me_transfer_grade_order_primary_ramps_headroom_and_cache) {
     CHECK(!lut.rebuild_me(p,2.4f));
 }
 
+// 012d64e0: the levels, saturate(L (1 - a) + color a), the display gamma, the curves.
+TEST(me_transfer_camera_fade_is_in_the_colour_table) {
+    PostLut plain, lut;
+    auto p = edge();
+    p.shadows[0] = .02f;
+    p.highlights[1] = 1.3f;
+    p.midtones[2] = 1.2f;
+    p.slope[1][1] += .1f;
+    plain.build_me(p, 2.2f);
+    lut.build_me(p, 2.2f);
+    const MePostCurve curve(p);
+    const float colors[][3] = {{0,0,0},{1,1,1},{.6f,.2f,0}};
+    float worst = 0;
+    for (const auto& color : colors)
+        for (float a : {.02f,.25f,.5f,.75f,.9f,.97f,1.f}) {
+            lut.fade.amount = a;
+            std::copy_n(color, 3, lut.fade.color);
+            CHECK(lut.rebuild_me(p, 2.2f));
+            CHECK(!lut.rebuild_me(p, 2.2f));
+            // Up to the light that the table holds, far above white without a fade.
+            for (int i = 0; i <= 2000; ++i) {
+                const float light = lut.peak * i / 2000 * (i / 2000.f);
+                const float e = xbox_linear_to_gamma_fast(light / lut.peak);
+                const float in[3] = {e,e,e};
+                float out[3];
+                lut.apply(in, out);
+                for (int k = 0; k < 3; ++k) {
+                    const float x = std::clamp(me_level(p, light, k) * (1 - a) + color[k] * a, 0.f, 1.f);
+                    worst = std::max(worst, std::fabs(out[k] - curve.evaluate(std::pow(std::max(.0001f, x), 1 / 2.2f), k)));
+                }
+            }
+            // A half fade to black leaves a light at twice white as white as before.
+            if (a <= .9f) CHECK(lut.peak * (1 - a) >= PostLut::range(p) * .999f);
+        }
+    std::printf("camera fade: worst %.3f of 255\n", worst * 255);
+    CHECK(worst < 1.f / 255);
+    // Without a fade the table is the one of before, bit for bit.
+    lut.fade = {};
+    CHECK(lut.rebuild_me(p, 2.2f));
+    CHECK_EQ(std::memcmp(lut.data, plain.data, sizeof lut.data), 0);
+    CHECK_EQ(lut.peak, plain.peak);
+}
+
 TEST(me_transfer_directional_planes_vertex_atlas_and_emission) {
     MeLightMap lm;
     lm.directional.resize(1);

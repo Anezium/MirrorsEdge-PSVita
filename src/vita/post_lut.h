@@ -2,6 +2,7 @@
 // mixing and final display exponent remain exact for London. W1Combat has
 // no cross-channel mixing and folds display gamma into the half-float table.
 #pragma once
+#include "core/me_fade.h"
 #include "core/me_post.h"
 #include "vita/pc_post_math.h"
 #include <algorithm>
@@ -76,36 +77,60 @@ public:
     // Above 0: the scene is stored low enough to hold this much light before the exposure, whatever the exposure is. The
     // glare needs it. The table then follows the exposure in steps.
     float room = 0, peak = 1;
+    // The fade of the camera. The PC mixes it between the levels and the display gamma, before anything is cut at white.
+    MeCameraFade fade, faded;  // asked for, and in the table
 
     bool rebuild_me(const MePostSettings& s, float g) {
         if (!(g >= 1 && g <= 4) || !s.valid()) return false;
         const float need = room * camera.exposure();
-        const bool fits = !(room > 0) || (need <= peak && peak <= std::max(range(s), need * 1.12f));
-        if (me_curves && gamma == g && fits && same_grade(s, cached)) {
+        // A light far above white is still white in a half fade. The scene is then stored lower, by as much as the fade
+        // takes: that loses no step, and the material uniforms hold the difference. A sixteenth is dark enough to stop.
+        const bool fades = fade.amount > 0;
+        const float white = range(s) / std::max(1 - fade.amount, 1 / 16.f);
+        const bool fits = !(room > 0) || (need <= peak && peak <= std::max(white, need * 1.12f));
+        const bool same_fade = fade.amount == faded.amount && (!fades || std::equal(fade.color, fade.color + 3, faded.color));
+        if (me_curves && gamma == g && fits && same_fade && same_grade(s, cached)) {
             cached.desaturation = s.desaturation;
             return false;
         }
         // All 633 WorldInfos and 168 campaign volumes have zero desaturation.
         // The separable GXM resolve cannot mix channels (see me_grade).
-        peak = std::max(range(s), need * 1.04f);
+        peak = std::max(white, need * 1.04f);
         // Share the expensive exponent across channels with identical levels.
         const auto same_levels = [&](int k) {
             return s.highlights[k] == s.highlights[0] && s.midtones[k] == s.midtones[0] &&
-                   s.shadows[k] == s.shadows[0];
+                   s.shadows[k] == s.shadows[0] && (!fades || fade.color[k] == fade.color[0]);
         };
         const bool shared[] = {false, same_levels(1), same_levels(2)};
         const MePostCurve curve(s);
-        for (unsigned i = 0; i < size; ++i) {
+        const auto row = [&](unsigned i, float out[3]) {
             const float linear = xbox_gamma_to_linear_fast(float(i) / (size - 1)) * peak;
             float first = 0;
             for (int k = 0; k < 3; ++k) {
-                const float x = shared[k] ? first :
-                    std::pow(std::max(.0001f, me_level(s, linear, k)), 1.f / g);
+                float x = first;
+                if (!shared[k]) {
+                    x = me_level(s, linear, k);
+                    if (fades) x = x * (1 - fade.amount) + fade.color[k] * fade.amount;
+                    x = std::pow(std::max(.0001f, x), 1.f / g);
+                }
                 if (k == 0) first = x;
-                data[i][k] = half(curve.evaluate(x, k));
+                out[k] = curve.evaluate(x, k);
             }
-            data[i][3] = half(1.f);
+        };
+        // A fade makes a new table in each frame: every entry in the dark, every eighth above it.
+        float at[3], next[3];
+        for (unsigned i = 0; i < size;) {
+            const unsigned step = fades && i >= 256 && i + 8 < size ? 8 : 1;
+            if (step == 1 || i == 256) row(i, at);
+            if (step > 1) row(i + step, next);
+            for (unsigned j = 0; j < step; ++j) {
+                for (int k = 0; k < 3; ++k) data[i + j][k] = half(j ? at[k] + (next[k] - at[k]) * (float(j) / float(step)) : at[k]);
+                data[i + j][3] = half(1.f);
+            }
+            if (step > 1) std::copy_n(next, 3, at);
+            i += step;
         }
+        faded = fade;
         cached = s;
         gamma = g;
         me_curves = true;

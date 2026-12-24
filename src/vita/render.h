@@ -180,6 +180,7 @@ public:
 #ifdef ME_VITA
     // The same. Zero costs nothing: the colour pass then keeps its own program.
     void set_screen_fade(const MeScreenFade& fade) { screen_fade_ = fade; }
+    void set_camera_fade(const MeCameraFade& fade) { post_lut_.fade = fade; }  // in the colour table: no pass of its own
     // MeSpeedBlur::amount, by the same rule.
     void set_speed_blur(float amount) { speed_.amount = amount; }
     // True when the console draws them (render_hit.cpp).
