@@ -52,6 +52,8 @@ bool actor_scan_slow = std::getenv("ME_ACTOR_SCAN_SLOW") != nullptr;
 uint64_t touch_index_builds = 0;
 bool check_level_index = std::getenv("ME_CHECK_LEVEL_INDEX") != nullptr;
 bool touch_gates_slow = std::getenv("ME_TOUCH_GATES_SLOW") != nullptr;
+bool trace_lists_slow = std::getenv("ME_TRACE_LISTS_SLOW") != nullptr;
+uint64_t trace_list_visits = 0;
 
 const std::array<float, 7>* retained_actor_brush_bounds(const Object* model) {
     if (!model || !model->package || model->export_index < 0) return nullptr;
@@ -1271,6 +1273,12 @@ struct CylinderPlace {
         return !((a & flag_mask[0]) | (b & flag_mask[1]));
     }
 
+    bool operator==(const CylinderPlace& o) const {
+        return cylinder == o.cylinder && location == o.location && component == o.component && radius == o.radius &&
+               height == o.height && pawn == o.pawn && no_script == o.no_script && flagged == o.flagged &&
+               std::equal(flag_at, flag_at + 2, o.flag_at) && std::equal(flag_mask, flag_mask + 2, o.flag_mask);
+    }
+
     static CylinderPlace of(const CollisionClass& cls, const Object* component) {
         CylinderPlace out;
         out.no_script = cls.types[BlockingVolume];
@@ -1441,6 +1449,9 @@ public:
         CylinderPlace place;
 
         bool enabled() const { return actor->props && (load(actor->props + offset) & mask) != 0; }
+        bool operator==(const BlockGate& o) const {
+            return actor == o.actor && offset == o.offset && mask == o.mask && place == o.place;
+        }
     };
     static const std::vector<BlockGate>* blockers(World& w, bool sweep) {
         auto* index = w.touch_broadphase_.get();
@@ -1469,54 +1480,143 @@ public:
 #endif
             return pawn_sweep ? sweep_ : motion_;
         }
-        motion_.clear();
-        sweep_.clear();
-        block_gates_.clear();
-        sweep_gates_.clear();
-        places_.clear();
-        for (auto* actor : w.actors()) {
-            CylinderPlace place;
-            if (actor && actor->cls && actor->props) {
-                const auto& cls = collision_class(actor->cls);
-                auto* flag = cls.fields[CollideActors];
-                if (flag && flag->pk == PropKind::Bool && !bool_prop(actor, flag))
-                    continue;
-                auto* p = cls.fields[CollisionComponent];
-                auto* component = object_prop(actor, p);
-                if (class_contains(component, StaticMesh)) continue;
-                const auto* block = cls.fields[BlockActors];
-                const bool can_block = block && block->pk == PropKind::Bool;
-                place = CylinderPlace::of(cls, component);
-                if (!cls.types[BlockingVolume] && can_block)
-                    block_gates_.push_back({actor, block->offset, block->bool_mask, place});
-                if (!bool_prop(actor, cls.fields[WorldGeometry]) && !class_contains(component, BrushComp) &&
-                    !is_volume(actor)) {
-                    sweep_.push_back(actor);
-                    if (can_block)
-                        sweep_gates_.push_back({actor, block->offset, block->bool_mask, place});
-                }
+        // Nothing but the list of actors has moved, so each actor keeps the answer that he has.
+        const bool keep = counted && !trace_lists_slow && recorded_ && motion_revision_ != ~uint64_t(0) &&
+                          motion_epoch_ == g_touch_epoch && motion_write_epoch_ == g_collision_stores &&
+                          motion_generation_ == object_generation();
+        if (keep) {
+            follow_actors(w);
+        } else {
+            motion_.clear();
+            sweep_.clear();
+            block_gates_.clear();
+            sweep_gates_.clear();
+            places_.clear();
+            listed_.clear();
+            lists_of_.clear();
+            recorded_ = counted && !trace_lists_slow;
+            for (auto* actor : w.actors()) {
+                const uint8_t in = list_actor(actor);
+                if (recorded_) lists_of_.push_back(in);
             }
-            motion_.push_back(actor);
-            places_.push_back(place);
+            if (recorded_) listed_ = w.actors();
         }
         motion_revision_ = w.actor_list_revision();
         motion_epoch_ = g_touch_epoch;
         motion_write_epoch_ = counted ? settled_stores(w) : g_motion_write_epoch;
         motion_generation_ = object_generation();
+#if ME_HOST_CHECKS
+        if (keep && (check_touch_gates() || check_level_index)) check_motion(w);
+#endif
         return pawn_sweep ? sweep_ : motion_;
     }
 
+    enum : uint8_t { InMotion = 1, InSweep = 2, InBlock = 4, InSweepGates = 8 };
+
+    // Puts one actor at the end of the lists that he belongs to.
+    uint8_t list_actor(Object* actor) {
 #if ME_HOST_CHECKS
-    // The kept lists have to be the ones that a new walk makes.
+        ++trace_list_visits;
+#endif
+        uint8_t in = InMotion;
+        CylinderPlace place;
+        if (actor && actor->cls && actor->props) {
+            const auto& cls = collision_class(actor->cls);
+            auto* flag = cls.fields[CollideActors];
+            if (flag && flag->pk == PropKind::Bool && !bool_prop(actor, flag)) return 0;
+            auto* p = cls.fields[CollisionComponent];
+            auto* component = object_prop(actor, p);
+            if (class_contains(component, StaticMesh)) return 0;
+            const auto* block = cls.fields[BlockActors];
+            const bool can_block = block && block->pk == PropKind::Bool;
+            place = CylinderPlace::of(cls, component);
+            if (!cls.types[BlockingVolume] && can_block) {
+                block_gates_.push_back({actor, block->offset, block->bool_mask, place});
+                in |= InBlock;
+            }
+            if (!bool_prop(actor, cls.fields[WorldGeometry]) && !class_contains(component, BrushComp) &&
+                !is_volume(actor)) {
+                sweep_.push_back(actor);
+                in |= InSweep;
+                if (can_block) {
+                    sweep_gates_.push_back({actor, block->offset, block->bool_mask, place});
+                    in |= InSweepGates;
+                }
+            }
+        }
+        motion_.push_back(actor);
+        places_.push_back(place);
+        return in;
+    }
+
+    // Brings the lists to the actors of now. The head of the list that has not
+    // changed stays where it is. Behind it an actor that was here takes his
+    // records along, and only a new one is looked at.
+    void follow_actors(World& w) {
+        const std::vector<Object*>& now = w.actors();
+        const size_t both = std::min(listed_.size(), now.size());
+        const size_t head = size_t(std::mismatch(now.begin(), now.begin() + std::ptrdiff_t(both), listed_.begin()).first - now.begin());
+        size_t behind[4]{};
+        for (size_t i = head; i < lists_of_.size(); ++i)
+            for (int k = 0; k < 4; ++k) behind[k] += lists_of_[i] >> k & 1;
+        // The records behind the head, taken out in their order.
+        const auto take = [](auto& list, size_t count) {
+            std::decay_t<decltype(list)> tail(list.end() - std::ptrdiff_t(count), list.end());
+            list.resize(list.size() - count);
+            return tail;
+        };
+        const auto motion = take(motion_, behind[0]);
+        const auto places = take(places_, behind[0]);
+        const auto sweep = take(sweep_, behind[1]);
+        const auto block = take(block_gates_, behind[2]);
+        const auto sweep_gates = take(sweep_gates_, behind[3]);
+        const std::vector<Object*> was(listed_.begin() + std::ptrdiff_t(head), listed_.end());
+        const std::vector<uint8_t> lists(lists_of_.begin() + std::ptrdiff_t(head), lists_of_.end());
+        listed_.resize(head);
+        lists_of_.resize(head);
+        size_t at[4]{}, i = 0;
+        const auto pass = [&](bool stays) {
+            const uint8_t in = lists[i++];
+            if (in & InMotion) {
+                if (stays) { motion_.push_back(motion[at[0]]); places_.push_back(places[at[0]]); }
+                ++at[0];
+            }
+            if (in & InSweep) { if (stays) sweep_.push_back(sweep[at[1]]); ++at[1]; }
+            if (in & InBlock) { if (stays) block_gates_.push_back(block[at[2]]); ++at[2]; }
+            if (in & InSweepGates) { if (stays) sweep_gates_.push_back(sweep_gates[at[3]]); ++at[3]; }
+            return in;
+        };
+        // An actor that is not found ahead counts as new, which is right for
+        // any actor and only costs the look. The search is bounded.
+        size_t search = 4096;
+        for (size_t j = head; j < now.size(); ++j) {
+            size_t k = i;
+            while (k < was.size() && was[k] != now[j] && search) ++k, --search;
+            const bool found = k < was.size() && was[k] == now[j];
+            if (found) while (i < k) pass(false);
+            lists_of_.push_back(found ? pass(true) : list_actor(now[j]));
+            listed_.push_back(now[j]);
+        }
+    }
+
+#if ME_HOST_CHECKS
+    // The kept lists and the records of who is in them have to be the ones that
+    // a new walk makes. The next change starts from both.
     void check_motion(World& w) {
         const auto motion = motion_, sweep = sweep_;
+        const auto block = block_gates_, sweep_gates = sweep_gates_;
+        const auto places = places_;
+        const auto listed = listed_;
+        const auto lists_of = lists_of_;
         const auto epoch = motion_write_epoch_;
-        motion_revision_ = ~w.actor_list_revision();
+        motion_revision_ = ~uint64_t(0);
         motion_candidates(w, false);
         motion_write_epoch_ = epoch;
         ++g_touch_gate_audit.lists;
         g_touch_gate_audit.listed += motion.size();
-        if (motion != motion_ || sweep != sweep_) throw std::logic_error("a store changed the actors of a trace unseen");
+        if (motion != motion_ || sweep != sweep_ || places != places_ || block != block_gates_ || sweep_gates != sweep_gates_ ||
+            listed != listed_ || lists_of != lists_of_)
+            throw std::logic_error("a store changed the actors of a trace unseen");
     }
 
 #endif
@@ -1828,6 +1928,9 @@ private:
     std::vector<Object*> motion_, sweep_;
     std::vector<BlockGate> block_gates_, sweep_gates_;
     std::vector<CylinderPlace> places_;
+    std::vector<Object*> listed_;     // the actors that the lists were made from
+    std::vector<uint8_t> lists_of_;   // and the lists that each of them is in
+    bool recorded_ = false;           // the two above belong to the lists
     static constexpr int kMaxWords = 10 + 4 * kPointerWords;
 
     struct Entry {

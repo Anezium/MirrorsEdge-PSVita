@@ -41,6 +41,10 @@ extern bool skel_ball_slow;
 extern bool actor_scan_slow;
 // A/B control: read the flags of every actor at the first touch check of a tick.
 extern bool touch_gates_slow;
+// A/B control: each spawn or destroy makes the actor lists of the traces from nothing.
+extern bool trace_lists_slow;
+// Test hook: actors looked at for those lists. Host only.
+extern uint64_t trace_list_visits;
 // Test hook: how often the touch index was built from nothing. Host only.
 extern uint64_t touch_index_builds;
 // Compares the touch index with one built from nothing after each change. Host only.
