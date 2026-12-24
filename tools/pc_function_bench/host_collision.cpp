@@ -28,7 +28,7 @@ const pcbench::Register volume("volume_trace", [](pcbench::Bench& b) {
     };
 });
 // Which volumes stop a policeman.
-const pcbench::Register volume("ai_volume", [](pcbench::Bench& b) {
+const pcbench::Register ai_volume("ai_volume", [](pcbench::Bench& b) {
     return [&b] {
         CollisionClass cls{};
         cls.types[TdAIPawnBlocking] = true;
