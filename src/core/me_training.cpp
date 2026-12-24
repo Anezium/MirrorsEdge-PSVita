@@ -112,19 +112,29 @@ void head_focus(World& w, Object* focus) {
         static const Name eyes = names().make("EyeJoint"), hand = names().make("RightWeapon");
         int eye = -1, weapon = -1;
         if (chest < 0 || !settings || !tree->find_bone_index(eyes, &eye) || eye < 0) return;
-        // His aim asks for the weapon next. The three bones together cost little more than one.
-        AnimTreeRuntime::BoneMatrices bones;
-        if (!tree->bone_matrices(bones, true)) return;
-        if (tree->find_bone_index(hand, &weapon) && weapon >= 0) bones.prepare({chest, eye, weapon});
-        else bones.prepare({chest, eye});
-        Mat4 breast, sight;
-        if (!bones.get(chest, breast) || !bones.get(eye, sight)) return;
+        const auto turned = w.get_rot(pawn, "Rotation");
+        const float floor = w.get_vec(pawn, "Location").z;
+        auto chest_turn = tree->head_aim().chest_turn;
+        auto eye_height = tree->head_aim().eye_height;
+        // 00D24BF3: a body that nobody has seen for a second keeps its pose, and he looks from that one.
+        if (!tree->head_aim().measured || w.get_bool(w.get_object(pawn, "Mesh3p"), "bUpdateSkelWhenNotRendered") ||
+            w.get_float(pawn, "LastRenderTime") > w.get_float(w.world_info(), "TimeSeconds") - 1.f) {
+            // His aim asks for the weapon next. The three bones together cost little more than one.
+            AnimTreeRuntime::BoneMatrices bones;
+            if (!tree->bone_matrices(bones, true)) return;
+            if (tree->find_bone_index(hand, &weapon) && weapon >= 0) bones.prepare({chest, eye, weapon});
+            else bones.prepare({chest, eye});
+            Mat4 breast, sight;
+            if (!bones.get(chest, breast) || !bones.get(eye, sight)) return;
+            int32_t facing[3];
+            vector_to_rot(&breast.m[8], facing);
+            chest_turn = facing[1] - turned.yaw, eye_height = sight.m[14] - floor;
+        }
         const auto at = w.get_vec(pawn, "Location");
-        const float dir[] = {point.x - at.x, point.y - at.y, point.z - sight.m[14]};
-        int32_t aim[3], facing[3];
+        const float dir[] = {point.x - at.x, point.y - at.y, point.z - floor - eye_height};
+        int32_t aim[3];
         vector_to_rot(dir, aim);
-        vector_to_rot(&breast.m[8], facing);
-        const Rot3 offset{int16_t(aim[0] - w.get_rot(pawn, "Rotation").pitch), int16_t(aim[1] - facing[1]), int16_t(aim[2])};
+        const Rot3 offset{int16_t(aim[0] - turned.pitch), int16_t(aim[1] - turned.yaw - chest_turn), int16_t(aim[2])};
         w.set_rot(focus, "HeadOffset", offset);
         const bool was = yaw && w.get_float(yaw, "StrengthTarget") == 1.f;
         looks = std::fabs(float(offset.yaw) * (360.f / 65536.f)) <
@@ -137,7 +147,8 @@ void head_focus(World& w, Object* focus) {
         const float share = w.get_float(settings, "HeadAimScale");
         const int32_t pitch = std::min(std::max(int32_t(float(offset.pitch) * share), limit("MinPitchLimit")),
                                        limit("MaxPitchLimit"));
-        HeadAim head{pitch, int32_t(float(offset.yaw) * share), limit("MinYawLimit"), limit("MaxYawLimit"), point, {}};
+        HeadAim head{pitch, int32_t(float(offset.yaw) * share), limit("MinYawLimit"), limit("MaxYawLimit"), point, {},
+                     chest_turn, eye_height, true};
         lids = w.get_bool(control, "bHasEyelids") && w.get_bool(control, "bShouldUseEyelidControls");
         if (lids) {
             const auto of = [&](const char* key) { return w.get_float(settings, key); };

@@ -7407,6 +7407,8 @@ TEST(me_flight_policemen_look_at_her) {
         std::map<Object*, std::pair<Vec3, int>> before;
         for (int tick = 0; tick < 240; ++tick) {
             w.set_float(game.pawn(), "Health", 100.f);
+            // They are seen: nothing is drawn here, and a man out of sight keeps his last pose.
+            for (auto* bot : game.policemen()) w.set_float(bot, "LastRenderTime", w.get_float(w.world_info(), "TimeSeconds"));
             game.ticks(1);
             for (auto* bot : game.policemen()) {
                 const auto at = w.get_vec(bot, "Location");

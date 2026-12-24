@@ -328,6 +328,10 @@ struct HeadAim {
     int32_t pitch = 0, yaw = 0, least = 0, most = 0;
     Vec3 target{};
     Lids lids;
+    // The last pose somebody saw: the chest turned from the body, the eyes above its place.
+    int32_t chest_turn = 0;
+    float eye_height = 0.f;
+    bool measured = false;
 };
 struct HeadLook {
     HeadTurn head;
