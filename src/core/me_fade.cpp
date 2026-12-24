@@ -161,6 +161,33 @@ MeScreenFade me_screen_fade(World& w) {
     return fade;
 }
 
+MeCameraFade me_camera_fade(World& w) {
+    MeCameraFade fade;
+    auto* player = w.local_player();
+    auto* camera = player ? w.get_object(player->controller(), "PlayerCamera") : nullptr;
+    if (white_fades_off || !camera || !w.get_bool(camera, "bEnableFading")) return fade;
+    fade.amount = std::clamp(w.get_float(camera, "FadeAmount"), 0.f, 1.f);
+    if (auto* p = w.prop_of(camera, "FadeColor"); p && p->elem_size == 4) {  // B, G, R, A
+        const uint8_t* bytes = camera->props + p->offset;
+        for (int i = 0; i < 3; ++i) fade.color[i] = float(bytes[2 - i]) / 255.f;
+    }
+    return fade;
+}
+
+void me_track_camera_fade(World& w, Object* controller, float at) {
+    auto* camera = controller && !w.get_bool(controller, "bDeleteMe") ? w.get_object(controller, "PlayerCamera") : nullptr;
+    if (!camera || w.get_bool(camera, "bDeleteMe")) return;
+    w.set_bool(camera, "bEnableFading", true);
+    w.set_float(camera, "FadeAmount", std::clamp(at, 0.f, 1.f));
+}
+
+void me_end_camera_fade(World& w, Object* controller, bool persist) {
+    auto* camera = controller && !persist ? w.get_object(controller, "PlayerCamera") : nullptr;
+    if (!camera || w.get_bool(camera, "bDeleteMe")) return;
+    w.set_bool(camera, "bEnableFading", false);
+    w.set_float(camera, "FadeAmount", 0.f);
+}
+
 bool me_fade_nodes_follow_hud(World& w) { return !white_fades_off && fading_hud(w); }
 
 bool me_fade_node_ended(World& w, Object* node) {
