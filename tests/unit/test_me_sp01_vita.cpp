@@ -1,4 +1,5 @@
 #include "lift_tracks.h"
+#include "core/component_time.h"
 #include "core/ai_arrival.h"
 #include "core/template_copy.h"
 #include "tree_text.h"
@@ -151,8 +152,16 @@ void probe_roof(MeWorld& scene, Object* pawn, Vec3 centre, int nx, int ny, int s
     LineTraceQuery query;
     query.filter = filter ? &filter : nullptr;
     query.complex = cooked_collision_flags() && w.get_bool(pawn, "bCollideComplex");
-    query.retail_move_extent = retail_extent_enabled();
-    const float floor_radius = query.retail_move_extent ? radius : radius * .70710678f;
+    // A move of the game: the size of UTdMove, and a contact stands a little before the surface, as on the PC. From the
+    // exact contact a box would begin inside the hull it met.
+    query.retail_move_extent = query.td_move_extent = query.past_end = true;
+    const auto blocked = [&](Vec3 from, Vec3 delta, float height, SweepHit* hit) {
+        const Vec3 to{from.x + delta.x, from.y + delta.y, from.z + delta.z};
+        if (!collision.sweep_cylinder(from, to, radius, height, hit, &delta, &query)) return false;
+        me_trace::component_contact(*hit, from, to, {radius, radius, height});
+        return hit->time < 1.f;
+    };
+    const float floor_radius = radius;
     constexpr Vec3 directions[] = {{12,0,0}, {8,8,0}, {0,12,0}, {-8,8,0},
                                    {-12,0,0}, {-8,-8,0}, {0,-12,0}, {8,-8,0}};
     for (float height : {90.f, 61.f}) {
@@ -160,8 +169,7 @@ void probe_roof(MeWorld& scene, Object* pawn, Vec3 centre, int nx, int ny, int s
         auto check_escape = [&](Vec3 p) {
             SweepHit hit;
             for (const auto& d : directions) {
-                if (!collision.sweep_cylinder(p, {p.x+d.x,p.y+d.y,p.z}, radius, height, &hit, &d, &query)
-                    || hit.time > 0.f) return;
+                if (!blocked(p, d, height, &hit) || hit.time > 0.f) return;
             }
             if (++trapped <= 3)
                 std::printf("    trapped (%.3f %.3f %.3f) h=%.0f triangle=%d depth=%.3f\n",
@@ -194,8 +202,7 @@ void probe_roof(MeWorld& scene, Object* pawn, Vec3 centre, int nx, int ny, int s
             // reachable contacts, unlike a grid of starts inside solid props.
             for (const auto& d : directions) {
                 SweepHit hit;
-                if (!collision.sweep_cylinder(p, {p.x+d.x,p.y+d.y,p.z}, radius, height, &hit, &d, &query))
-                    continue;
+                if (!blocked(p, d, height, &hit)) continue;
                 ++contacts;
                 check_escape(hit.location);
             }
@@ -7973,8 +7980,10 @@ TEST(me_flight_plaza_policemen_start_and_stop_as_on_the_pc) {
         // The second one meets the third on the stairs and passes beside him
         // without losing a tick (01239730). At the contact the PC slips past one
         // tick before ours: -0.056 against a limit of -0.1 (00D33A7D), where a
-        // rounding of his place is worth 0.08. That puts him 12 units aside.
-        {1, 4, 186, 1, 6004.10f, 63559.41f, 4.f, 0, 12.f}};
+        // rounding of his place is worth 0.08. That puts him 12 units aside. A second contact of the same kind follows at
+        // the foot of the stairs: he slides along the tangent, and .04 of a unit in his place decides whether he touches
+        // the other one again and loses seven ticks. With the cylinders to the bit he does.
+        {1, 4, 186, 1, 6004.10f, 63559.41f, 4.f, 7, 12.f}};
     for (const auto& c : pc) {
         const bool there = c.bot < seen.size() && c.change < seen[c.bot].size();
         CHECK(there);
