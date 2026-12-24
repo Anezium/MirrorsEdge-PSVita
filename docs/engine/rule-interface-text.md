@@ -3,8 +3,8 @@ title: Text of the interface is measured, cut and placed as on the PC
 kind: rule
 scope: engine
 status: host-proven
-commits: []
-files: [src/core/ui/widget_text.h, src/core/ui/widget_text.cpp, tools/ui_text_bench]
+commits: [a0b371c0]
+files: [src/core/ui/widget_text.h, src/core/ui/widget_text.cpp, tools/ui_text_bench/bench.py]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -31,3 +31,8 @@ from the player's own localisation files, with the 17 fonts of the player. Resul
 3,056 of 3,056 wrapped, formatted or placed texts and 1,500 of 1,500 measured, clipped or drawn ones are the same.
 44 other texts end the PC program itself (a column narrower than one character, then two line breaks);
 ours goes on with the next word there.
+
+## Limits and reuse
+The word breaks know the punctuation of the first 256 characters only, as many as the fonts of this game have.
+The pieces of markup (names of keys, values of settings) and the shadow are not here: they come with the widgets.
+A game with kerning pairs needs them added to `measure`, `wrap` and `draw_text`.
