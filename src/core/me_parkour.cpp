@@ -297,7 +297,7 @@ void set_custom_anims_blend_out_time(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
             w.set_float(node, "PendingBlendOutTime", seconds);
 }
 
-void play_in_slot(Vm& vm, Frame& f, Object* pawn, uint8_t type, FName name, float rate, float in, float out, bool loop,
+void play_in_slot(Vm& vm, Frame& f, Object* pawn, uint8_t type, Name name, float rate, float in, float out, bool loop,
                   bool override_anim, bool motion, bool rotation) {
     auto& w = *vm.world;
     auto play = [&](const char* key, const char* mesh) {

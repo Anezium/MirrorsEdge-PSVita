@@ -6523,7 +6523,7 @@ TEST(me_flight_a_hit_turns_her_view) {
         {"gethitfront", {.9f, 0, -.3f}, 4}, {"gethitright", {.3f, .05f, -.9f}, 4},
     };
     for (const auto& c : cases) {
-        CHECK_EQ(clip(), std::string());
+        CHECK(clip().empty());
         hit(facing(c.dir.x, c.dir.y, c.dir.z), c.kind);
         const std::string now = clip();
         std::printf("    kind %d, %s:", int(c.kind), now.c_str());
@@ -6542,7 +6542,7 @@ TEST(me_flight_a_hit_turns_her_view) {
     // The other kinds are for the screen alone, and a second bullet within 0.2 s does not start another clip.
     for (uint8_t kind : {2, 5, 6, 7}) {
         hit(facing(1, 0, 0), kind);
-        CHECK_EQ(clip(), std::string());
+        CHECK(clip().empty());
     }
     hit(facing(1, 0, 0), 0);
     game.ticks(5);
