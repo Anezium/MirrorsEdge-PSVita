@@ -14,10 +14,23 @@ constexpr float kWide = 1.333333f;  // 0x01c47194, a little under 4 / 3
 
 bool blank(char16_t c) { return c == u' ' || c == u'\t'; }
 
-// iswpunct of the C library of the PC game (msvcr80), for the 256 characters that the fonts have.
+// iswpunct of the C library of the PC game (msvcr80). Above 0xFF it asks Windows (GetStringTypeW): these are the
+// ranges of its answer, for the characters that one of the fonts has.
 bool punctuation(char16_t c) {
     if (c < 0x80) return c > ' ' && c < 0x7f && !((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'));
-    return (c > 0xA0 && c < 0xC0) || c == 0xD7 || c == 0xF7;
+    if (c < 0x100) return (c > 0xA0 && c < 0xC0) || c == 0xD7 || c == 0xF7;
+    static constexpr char16_t kRanges[][2] = {
+        {0x037E, 0x037E}, {0x0387, 0x0387}, {0x2010, 0x203B}, {0x3001, 0x3002}, {0x300A, 0x300F}, {0x30FB, 0x30FB},
+        {0xFF01, 0xFF0F}, {0xFF1A, 0xFF1B}, {0xFF1F, 0xFF1F}, {0xFF3B, 0xFF3D}, {0xFF5B, 0xFF5B}, {0xFF62, 0xFF65},
+    };
+    for (const auto& range : kRanges)
+        if (c <= range[1]) return c >= range[0];
+    return false;
+}
+
+// The width of a character with the pair that it makes with the next one, in the order of the x87.
+float with_pair(const Font& font, int block, char16_t first, char16_t second, float scale, float w) {
+    return font.pairs.empty() ? w : float(double(font.pair(block, first, second)) * double(scale) + double(w));
 }
 
 // 0x004042e0
@@ -96,6 +109,17 @@ const FontCharacter* Font::find(char16_t c, int block) const {
     return found.texture < textures.size() && textures[found.texture] ? &found : nullptr;
 }
 
+float Font::pair(int block, char16_t first, char16_t second) const {
+    const size_t page = size_t(block / count);
+    if (page + 1 >= pages.size()) return 0.f;
+    const uint32_t key = uint32_t(first) << 16 | second;
+    const auto end = pairs.begin() + pages[page + 1];
+    // The keys are compared as signed numbers.
+    const auto found = std::lower_bound(pairs.begin() + pages[page], end, int32_t(key),
+                                        [](const Pair& a, int32_t b) { return int32_t(a.key) < b; });
+    return found != end && found->key == key ? found->space : 0.f;
+}
+
 Extent default_size(const Font& font, const char16_t* first, float height) {
     const int block = font.block(height);
     auto size = character_size(font, block, first ? *first : u'0', 0.f);
@@ -114,7 +138,7 @@ Extent measure(const TextMetrics& m, std::u16string_view text) {
         const auto one = character_size(pen.font, pen.block, text[i], pen.line);
         float w = one.w * pen.x;
         const char16_t next = at(text, i + 1);
-        if (next && !blank(next)) w += pen.gap;
+        if (next && !blank(next)) w = with_pair(pen.font, pen.block, text[i], next, pen.x, w + pen.gap);
         size.w = w + size.w;
         size.h = larger(size.h, m.spacing[1] * pen.y + one.h * pen.y);
     }
@@ -159,7 +183,7 @@ void wrap(const TextMetrics& m, float left, float right, float x, std::u16string
                 const auto one = character_size(pen.font, pen.block, c, 0.f);
                 last = one.w * pen.x;
                 const char16_t after = at(text, size_t(i) + 1);
-                if (after && !blank(after)) last += pen.gap;
+                if (after && !blank(after)) last = with_pair(pen.font, pen.block, c, after, pen.x, last + pen.gap);
                 reach = last + reach;
                 tall = larger(tall, one.h * pen.y + pen.drop);
                 if (reach > right && !blank(c)) {
@@ -226,7 +250,8 @@ std::u16string clip(const TextMetrics& m, float left, float right, std::u16strin
         float w = one.w * pen.x;
         if (w + width > room) break;
         const char16_t beside = i < 0 ? u'\0' : at(text, size_t(i));
-        if (!blank(keep_end ? c : beside) && i > 0 && i < count) w += pen.gap;
+        if (!blank(keep_end ? c : beside) && i > 0 && i < count)
+            w = with_pair(pen.font, pen.block, text[size_t(i) - 1], text[size_t(i)], pen.x, w + pen.gap);
         width = w + width;
         height = larger(height, one.h * pen.y + pen.drop);
         out.push_back(c);
@@ -495,7 +520,7 @@ void draw_text(const TextMetrics& m, float x, float y, std::u16string_view text,
         out.push_back(glyph);
         const char16_t next = at(text, i + 1);
         float advance = glyph.w;
-        if (next && !blank(next)) advance += gap;
+        if (next && !blank(next)) advance = with_pair(font, block, text[i], next, sx, advance) + gap;
         pen = advance + pen;
     }
 }

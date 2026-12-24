@@ -27,9 +27,9 @@ def h(*v):
 
 
 class Bench:
-    def __init__(self, packages):
+    def __init__(self, packages, language=None):
         pc = self.pc = Pc()
-        self.fonts = reader.read(packages)
+        self.fonts = reader.read(packages, language)
         self.at = [pc.font(v) for v in self.fonts]
         for v, at in zip(self.fonts, self.at):
             slots = pc.read(at + 0x48, '<I')
@@ -174,9 +174,9 @@ class Bench:
         return ' '.join(out)
 
 
-def texts():
+def texts(language=None):
     out = []
-    for lang in ('INT', 'FRA', 'DEU', 'ESN', 'ITA', 'POR'):
+    for lang in [language] if language else ('INT', 'FRA', 'DEU', 'ESN', 'ITA', 'POR'):
         for f in sorted((LOCAL / lang).glob('TdGameUI.*')):
             raw = f.read_bytes()
             s = raw.decode('utf-16' if raw[:2] in (b'\xff\xfe', b'\xfe\xff') else 'cp1252', 'replace')
@@ -184,9 +184,9 @@ def texts():
     return sorted({x for x in out if 0 < len(x) < 700 and '\r' not in x})
 
 
-def cases(count, seed, only, fonts):
+def cases(count, seed, only, fonts, language=None):
     r = random.Random(seed)
-    pool = texts()
+    pool = texts(language)
     marks = " \t\n'-.,!?:é1Aa  \n\u20ac\u0178ß€ "
 
     def text(most=400):
@@ -232,9 +232,10 @@ def main():
     ap.add_argument('--rows', type=int, default=6000)
     ap.add_argument('--seed', type=int, default=20261224)
     ap.add_argument('--only', default='MWCTD')
+    ap.add_argument('--language', help='CHS CHT CZE HUN JPN KOR POL RUS: these have fonts of their own')
     a = ap.parse_args()
-    bench = Bench(pathlib.Path(a.packages))
-    rows = cases(a.rows, a.seed, a.only, bench.fonts)
+    bench = Bench(pathlib.Path(a.packages), a.language)
+    rows = cases(a.rows, a.seed, a.only, bench.fonts, a.language)
     data = '\n'.join([reader.dump(v) for v in bench.fonts] + [bench.line(c) for c in rows]) + '\n'
     got = subprocess.run(os.environ['UI_TEXT_HOST'].split(), input=data.encode(), capture_output=True)
     if got.returncode:

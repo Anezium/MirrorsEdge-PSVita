@@ -4,7 +4,7 @@ The other bench (tools/pc_function_bench) runs one function on named fields. A t
 that the PC allocates itself, so whole groups of functions run here, with the C library answered by us.
 The executable is only read. Nothing here holds its code: addresses, offsets and constants only.
 """
-import pathlib, struct
+import ctypes, pathlib, struct
 import unicorn
 from unicorn import x86_const as ux
 
@@ -70,6 +70,10 @@ class Pc:
     # What the C library of the game takes for punctuation, read in its own table.
     @staticmethod
     def punctuation(c):
+        if c > 0xFF:  # above its own table, msvcr80 asks Windows
+            kind = ctypes.c_uint16()
+            ctypes.windll.kernel32.GetStringTypeW(1, ctypes.byref(ctypes.c_uint16(c)), 1, ctypes.byref(kind))
+            return kind.value & 0x10
         return int(0x20 < c < 0x7F and not chr(c).isalnum() or 0xA0 < c < 0xC0 or c in (0xD7, 0xF7))
 
     def ascii(self, at):
@@ -222,15 +226,26 @@ class Pc:
         self.write(at + 0x48, '<3I', self.new('<%dI' % len(textures), *textures), len(textures), len(textures))
         self.write(at + 0x90, '<Ii', int(v.get('IsRemapped', 0)), v.get('Kerning', 0))
         remap = v.get('CharRemap', {})
-        # TMap: pairs of (hash next, key, value), and the hash of the engine, one bucket is enough.
+        pairs = v['KerningPairs']
+        if pairs:
+            rows = self.alloc(8 * len(pairs))
+            self.uc.mem_write(rows, b''.join(struct.pack('<if', *x) for x in pairs))
+            self.write(at + 0x134, '<3I', rows, len(pairs), len(pairs))
+        starts = v['KerningPairPageStarts']
+        if starts:
+            self.write(at + 0x140, '<3I', self.new('<%di' % len(starts), *starts), len(starts), len(starts))
+        # TMap: rows of key, value and next, and the first row of each bucket.
         if remap:
             rows = list(remap.items())
             pairs = self.alloc(12 * len(rows))
+            buckets = [-1] * 1024
             for i, (a, b) in enumerate(rows):
-                self.write(pairs + 12 * i, '<HHii', a, b, i + 1 if i + 1 < len(rows) else -1, 0)
+                self.write(pairs + 12 * i, '<HHii', a, b, buckets[a & 1023], 0)
+                buckets[a & 1023] = i
             self.write(at + 0x54, '<3I', pairs, len(rows), len(rows))
-            self.write(at + 0x88, '<Ii', self.new('<i', 0), 1)
+            self.write(at + 0x88, '<Ii', self.new('<1024i', *buckets), 1024)
         if table:
             self.write(at + 0x150, '<3I', self.new('<%df' % len(table), *table), len(table), len(table))
         self.call(0xE75F90 if table else 0xE75E40, at)
+        self.call(0xE759A0, at)  # sets bHasKerningPairs, as after a load
         return at

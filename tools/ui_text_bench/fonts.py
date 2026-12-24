@@ -1,8 +1,9 @@
 """Reads the fonts of the interface in the player's packages, apart from our engine. Uses the table reader of UE3-RE."""
-import struct, sys
+import pathlib, struct, sys
 sys.path.insert(0, 'E:/PSVita/UE3-RE')
 from ue3re.scripts import Package
 
+GAME = pathlib.Path('E:/PSVita/Mirrors-Edge/MirrorsEdge-Data/game/TdGame/CookedPC/UI')
 FILES = ('UI_Fonts_Final', 'UI_Fonts_PS3', 'EngineFonts')
 
 
@@ -22,10 +23,13 @@ def number(b, default=0):
     return struct.unpack('<i', b)[0] if b else default
 
 
-def read(folder):
+def read(folder, language=None):
     fonts = []
     for file in FILES:
-        p = Package(folder / f'{file}.upk')
+        path = folder / f'{file}.upk'
+        if language and file == 'UI_Fonts_Final':
+            path = GAME / f'{file}_{language}.upk'
+        p = Package(path)
         for i in range(len(p.exports)):
             if p.kind(i) not in ('Font', 'MultiFont'):
                 continue
@@ -42,6 +46,15 @@ def read(folder):
             n = struct.unpack_from('<i', p.d, end)[0]
             pairs = struct.unpack_from('<%dH' % (2 * n), p.d, end + 4)
             v['CharRemap'] = dict(zip(pairs[::2], pairs[1::2]))
+            # KerningPairs and KerningPairPageStarts follow, up to the last byte of the object.
+            at, stop = end + 4 + 4 * n, p.exports[i][5] + p.exports[i][6]
+            n = struct.unpack_from('<i', p.d, at)[0]
+            v['KerningPairs'] = [struct.unpack_from('<if', p.d, at + 4 + 8 * k) for k in range(n)]
+            at += 4 + 8 * n
+            n = struct.unpack_from('<i', p.d, at)[0]
+            v['KerningPairPageStarts'] = list(struct.unpack_from('<%di' % n, p.d, at + 4))
+            if at + 4 + 4 * n != stop:
+                raise ValueError(f"{v['Name']}: {stop - at - 4 - 4 * n} bytes of the font are not read")
             fonts.append(v)
     return fonts
 
@@ -56,4 +69,7 @@ def dump(v):
     out.append(len(v['Characters']))
     for c in v['Characters']:
         out += [c['StartU'], c['StartV'], c['USize'], c['VSize'], c['VerticalOffset'], c['TextureIndex']]
+    out += [len(v['KerningPairPageStarts']), *v['KerningPairPageStarts'], len(v['KerningPairs'])]
+    for key, space in v['KerningPairs']:
+        out += [key, '%08x' % struct.unpack('<I', struct.pack('<f', space))[0]]
     return ' '.join(map(str, out))

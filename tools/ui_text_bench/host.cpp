@@ -64,6 +64,11 @@ Font read_font(std::istream& in) {
         c.u = int16_t(whole(in)), c.v = int16_t(whole(in)), c.w = int16_t(whole(in)), c.h = int16_t(whole(in));
         c.offset = int16_t(whole(in)), c.texture = uint8_t(whole(in));
     }
+    for (int n = whole(in); n > 0; --n) font.pages.push_back(whole(in));
+    for (int n = whole(in); n > 0; --n) {
+        const int key = whole(in);
+        font.pairs.push_back({uint32_t(key), number(in)});
+    }
     font.prepare();
     return font;
 }

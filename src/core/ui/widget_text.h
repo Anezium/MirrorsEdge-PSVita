@@ -30,6 +30,14 @@ struct Font {
     int count = 0;
     int kerning = 0;
     bool remapped = false;
+    // KerningPairs: the first character in the high half of the key, the second in the low half. Each block has its
+    // own part, sorted, from pages[b] to pages[b + 1].
+    struct Pair {
+        uint32_t key;
+        float space;
+    };
+    std::vector<Pair> pairs;
+    std::vector<int> pages;
 
     void prepare();                                        // 0xE75E40, 0xE75F90
     int resolution(float height) const;                    // 0xE75A50
@@ -38,6 +46,7 @@ struct Font {
     int character(char16_t c) const;                       // its number inside a block
     // Null when the font has nothing to draw for it.
     const FontCharacter* find(char16_t c, int block) const;
+    float pair(int block, char16_t first, char16_t second) const;  // 0xC38D90
 };
 
 struct Extent {
