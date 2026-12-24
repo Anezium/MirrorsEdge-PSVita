@@ -784,6 +784,15 @@ MeHudLiveTelemetry MeWorld::hud_telemetry() {
     LocalPlayer* lp = world.local_player();
     if (!lp) return out;
     out.fade = me_screen_fade(world);
+    PlayerCameraPOV eye;
+    if (speed_blur && lp->camera_pov(&eye)) {
+        auto* info = world.world_info();
+        const float at[3] = {eye.location.x, eye.location.y, eye.location.z};
+        float look[3];
+        rot_to_vector(eye.rotation.pitch, eye.rotation.yaw, look);
+        speed_blur_.step({}, at, look, world.get_float(info, "DeltaSeconds") * world.get_float(info, "TdTimeDilation"));
+        out.speed_blur = speed_blur_.amount({});
+    }
     Object* controller = lp->controller();
     Object* pawn = world.get_object(controller, "Pawn");
     if (!world.is_live(pawn)) return out;

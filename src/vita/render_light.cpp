@@ -7,9 +7,16 @@
 #include <cstring>
 #include <string>
 
+#include "core/me_beam.h"
 #include "vita/render.h"
+#include "vita/speed_mesh.h"
 
 namespace amr { namespace vita {
+namespace {
+struct ScreenVertex { float x, y, z; uint16_t u, v; uint8_t unused[8]; };  // what tex_v reads
+static_assert(sizeof(ScreenVertex) == 24);
+}  // namespace
+
 bool Renderer::create_light_pass(LogFn log) {
     const bool ready = [&] {
         if (!scene_target_ || scene_width_ % SCE_GXM_TILE_SIZEX || scene_height_ % SCE_GXM_TILE_SIZEY) {
@@ -65,7 +72,8 @@ bool Renderer::create_light_pass(LogFn log) {
             {"grade_light_death_f", 1u << Pass::kDeath | 1u << Pass::kDepthTerms, 7 | 1u << Pass::kDepth},
             {"glare_gather_f", 1u << Pass::kEdge, 1u << Pass::kScene | 1u << Pass::kLight | 1u << Pass::kDepth},
             {"glare_across_f", 1u << Pass::kStep, 1u << Pass::kScene},
-            {"glare_down_f", 1u << Pass::kStep, 1u << Pass::kScene | 1u << Pass::kLight}};
+            {"glare_down_f", 1u << Pass::kStep, 1u << Pass::kScene | 1u << Pass::kLight},
+            {"grade_light_speed_f", 0, 7}};
         static const char* const constants[Pass::kConstants] = {"uRay", "uSun", "uDepth", "uDistance", "uAngle",
                                                                 "uLimits", "uColor", "uFade", "uFadeGain", "uDeath",
                                                                 "uDepth", "uEdge", "uStep"};
@@ -73,7 +81,8 @@ bool Renderer::create_light_pass(LogFn log) {
         for (int i = 0; i < Pass::kPrograms; ++i) {
             auto& p = light_.programs[i];
             if (i == Pass::kHaze && !sun_haze) continue;
-            if (i >= Pass::kGather && !bloom) continue;
+            if (i >= Pass::kGather && i <= Pass::kDown && !bloom) continue;
+            if (i == Pass::kGradeSpeed && !speed_.fs) continue;
             if (!load_program(programs[i].name, "app0:shaders", false, &p.fragment, log)) return false;
             const auto find = [&](const char* name) { return sceGxmProgramFindParameterByName(p.fragment.gxm, name); };
             bool whole = true;
@@ -87,7 +96,7 @@ bool Renderer::create_light_pass(LogFn log) {
             }
             if (!whole || sceGxmShaderPatcherCreateFragmentProgram(
                     patcher_, p.fragment.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, SCE_GXM_MULTISAMPLE_NONE, nullptr,
-                    prog_tex_v_.gxm, &p.fs) < 0) {
+                    i == Pass::kGradeSpeed ? speed_.vertex.gxm : prog_tex_v_.gxm, &p.fs) < 0) {
                 if (log) log((std::string("render: no added light, bad program ") + programs[i].name).c_str());
                 return false;
             }
@@ -191,6 +200,90 @@ void Renderer::bind_light_grade(bool fades) {
     sceGxmSetFragmentTexture(context_, p.unit[LightPass::kScene], &scene_texture_);
     sceGxmSetFragmentTexture(context_, p.unit[LightPass::kTable], &light_.table_texture);
     sceGxmSetFragmentTexture(context_, p.unit[LightPass::kLight], &light_.picture[0]);
+}
+
+bool Renderer::create_speed_blur(LogFn log) {
+    const bool ready = [&] {
+        if (!load_program("speed_v", "app0:shaders", true, &speed_.vertex, log) ||
+            !load_program("grade_speed_f", "app0:shaders", false, &speed_.fragment, log)) return false;
+        const auto find = [](const Program& p, const char* name) { return sceGxmProgramFindParameterByName(p.gxm, name); };
+        const auto *scene = find(speed_.fragment, "tex"), *table = find(speed_.fragment, "postLut");
+        const auto *place = find(speed_.vertex, "aPosition"), *texture = find(speed_.vertex, "aTexcoord");
+        speed_.constant = find(speed_.vertex, "uSpeed");
+        if (!scene || !table || !place || !texture || !speed_.constant) return false;
+        SceGxmVertexAttribute inputs[2]{};
+        inputs[0].format = SCE_GXM_ATTRIBUTE_FORMAT_F32;
+        inputs[0].componentCount = 3;
+        inputs[0].regIndex = uint16_t(sceGxmProgramParameterGetResourceIndex(place));
+        inputs[1].offset = offsetof(ScreenVertex, u);
+        inputs[1].format = SCE_GXM_ATTRIBUTE_FORMAT_F16;
+        inputs[1].componentCount = 2;
+        inputs[1].regIndex = uint16_t(sceGxmProgramParameterGetResourceIndex(texture));
+        SceGxmVertexStream stream{};
+        stream.stride = sizeof(ScreenVertex);
+        stream.indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
+        if (sceGxmShaderPatcherCreateVertexProgram(patcher_, speed_.vertex.id, inputs, 2, &stream, 1, &speed_.vs) < 0)
+            return false;
+        speed_.scene = sceGxmProgramParameterGetResourceIndex(scene);
+        speed_.table = sceGxmProgramParameterGetResourceIndex(table);
+        const SpeedMesh mesh;
+        const size_t vertices = mesh.points.size() * sizeof(ScreenVertex);
+        if (!alloc_block(&speed_.mesh, vertices + sizeof mesh.indices, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+                         SCE_GXM_MEMORY_ATTRIB_READ, "me_speed_blur", log)) return false;
+        auto* out = static_cast<ScreenVertex*>(speed_.mesh.base);
+        for (const auto& p : mesh.points) *out++ = {p.x, p.y, p.line, PostLut::half(p.u), PostLut::half(p.v), {}};
+        speed_.indices = reinterpret_cast<uint16_t*>(out);
+        std::memcpy(speed_.indices, mesh.indices.data(), sizeof mesh.indices);
+        if (sceGxmShaderPatcherCreateFragmentProgram(patcher_, speed_.fragment.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+                SCE_GXM_MULTISAMPLE_NONE, nullptr, speed_.vertex.gxm, &speed_.fs) < 0) return false;
+        // The line of a pixel can leave the screen.
+        sceGxmTextureSetUAddrMode(&scene_texture_, SCE_GXM_TEXTURE_ADDR_CLAMP);
+        sceGxmTextureSetVAddrMode(&scene_texture_, SCE_GXM_TEXTURE_ADDR_CLAMP);
+        return true;
+    }();
+    if (!ready) release_speed_blur();
+    if (log) log(ready ? "render: speed blur on" : "render: no speed blur, its program or mesh was refused");
+    return ready;
+}
+
+void Renderer::release_speed_blur() {
+    if (speed_.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, speed_.fs);
+    if (speed_.vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_, speed_.vs);
+    for (auto* program : {&speed_.vertex, &speed_.fragment}) {
+        if (program->id) sceGxmShaderPatcherUnregisterProgram(patcher_, program->id);
+        std::free(program->data);
+    }
+    free_block(&speed_.mesh);
+    speed_ = {};
+}
+
+// After draw_upscale_quad has set the states and the program without blur.
+void Renderer::draw_speed_grade() {
+    sceGxmSetVertexStream(context_, 0, speed_.mesh.base);
+    if (light_.seen) {
+        bind_light_grade(false);
+    } else {
+        sceGxmSetFragmentTexture(context_, post_lut_unit_, &post_lut_texture_);
+        sceGxmSetFragmentTexture(context_, post_texture_unit_, &scene_texture_);
+    }
+    constexpr unsigned middle = 3 * SpeedMesh::steps, ring = 6 * SpeedMesh::steps * SpeedMesh::rings;
+    sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, speed_.indices, middle);
+    const auto& lit = light_.programs[LightPass::kGradeSpeed];
+    sceGxmSetFragmentProgram(context_, light_.seen ? lit.fs : speed_.fs);
+    sceGxmSetVertexProgram(context_, speed_.vs);
+    void* uniforms = nullptr;
+    sceGxmReserveVertexDefaultUniformBuffer(context_, &uniforms);
+    sceGxmSetUniformDataF(uniforms, speed_.constant, 0, 1, &speed_.amount);
+    if (light_.seen) {
+        sceGxmSetFragmentTexture(context_, lit.unit[LightPass::kScene], &scene_texture_);
+        sceGxmSetFragmentTexture(context_, lit.unit[LightPass::kTable], &light_.table_texture);
+        sceGxmSetFragmentTexture(context_, lit.unit[LightPass::kLight], &light_.picture[0]);
+    } else {
+        sceGxmSetFragmentTexture(context_, speed_.table, &post_lut_texture_);
+        sceGxmSetFragmentTexture(context_, speed_.scene, &scene_texture_);
+    }
+    sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, speed_.indices + middle, ring);
+    draw_calls_ += 2;
 }
 }}  // namespace amr::vita
 #endif

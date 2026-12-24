@@ -4,6 +4,7 @@
 #include "core/me_sp01.h"
 #include "vita/added_light.h"
 #include "vita/post_lut.h"
+#include "vita/speed_mesh.h"
 #include "../../tools/me_lightmaps.h"
 #include "../../tools/me_mover_light.h"
 
@@ -492,6 +493,26 @@ TEST(me_transfer_added_light_table_and_exposure) {
     std::vector<uint32_t> scene(32 * 18, 0xff000000u), light(8 * 4, 0xff808080u);
     const float added = (128 / 255.f) * (128 / 255.f);
     CHECK_NEAR((PostLut::SceneSample{scene.data(), 32, 18, light.data(), 8, 4}.luminance(1)), added, .0001f);
+}
+
+TEST(me_transfer_mesh_of_the_speed_blur_covers_the_screen_once) {
+    const SpeedMesh mesh;
+    double area = 0;
+    for (size_t i = 0; i < mesh.indices.size(); i += 3) {
+        const auto &a = mesh.points[mesh.indices[i]], &b = mesh.points[mesh.indices[i + 1]], &c = mesh.points[mesh.indices[i + 2]];
+        const double one = ((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)) / 2;
+        CHECK(one > 0);
+        area += one;
+    }
+    CHECK_NEAR(float(area), 4.f, 1.e-5f);
+    for (const auto& p : mesh.points) {
+        CHECK_EQ(PostLut::unhalf(PostLut::half(p.u)), p.u);
+        CHECK_EQ(PostLut::unhalf(PostLut::half(p.v)), p.v);
+        CHECK(std::abs(p.line) <= .07f);
+    }
+    CHECK_EQ(SpeedMesh::line(.3f, .4f), 0.f);  // still in the middle
+    CHECK_NEAR(SpeedMesh::line(0, 1), .05f, 1.e-6f);
+    CHECK_NEAR(SpeedMesh::line(1, -1), -.07f * .70711f, 1.e-5f);
 }
 
 TEST(me_transfer_room_above_white_for_the_glare) {

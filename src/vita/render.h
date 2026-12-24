@@ -179,6 +179,8 @@ public:
 #ifdef ME_VITA
     // The same. Zero costs nothing: the colour pass then keeps its own program.
     void set_screen_fade(const MeScreenFade& fade) { screen_fade_ = fade; }
+    // MeSpeedBlur::amount, by the same rule.
+    void set_speed_blur(float amount) { speed_.amount = amount; }
 #endif
     void set_lightmap_format(const std::string& format) { lightmap_format_ = format; }
     void set_post_impl(const std::string& impl, const std::string& scene_path) {
@@ -607,7 +609,7 @@ private:
     bool create_death_shader(LogFn log);
     // The light of the air over the finished scene (render_light.cpp). Empty when its key is off.
     struct LightPass {
-        enum Which { kHaze, kGrade, kGradeFade, kGradeDeath, kGather, kAcross, kDown, kPrograms };
+        enum Which { kHaze, kGrade, kGradeFade, kGradeDeath, kGather, kAcross, kDown, kGradeSpeed, kPrograms };
         enum Constant { kRay, kSun, kDepthRange, kDistance, kAngle, kLimits, kColor, kFade, kFadeGain, kDeath, kDepthTerms,
                         kEdge, kStep, kConstants };
         enum Sampler { kScene, kTable, kLight, kDepth, kTextures };
@@ -634,6 +636,22 @@ private:
     void draw_light_picture();
     void draw_light_step(LightPass::Which which);
     void bind_light_grade(bool fades);
+    // The blur of a fast run, in the colour pass. A fade and the picture of a death show without it.
+    struct SpeedBlur {
+        Program vertex, fragment;
+        SceGxmVertexProgram* vs = nullptr;
+        SceGxmFragmentProgram* fs = nullptr;
+        const SceGxmProgramParameter* constant = nullptr;
+        unsigned scene = 0, table = 0;
+        MemBlock mesh;
+        uint16_t* indices = nullptr;
+        float amount = 0;  // of the frame
+        // Under it the longest line is shorter than half a pixel.
+        bool shows() const { return fs && amount > .0075f; }
+    } speed_;
+    bool create_speed_blur(LogFn log);
+    void release_speed_blur();
+    void draw_speed_grade();
     struct HazeShader {
         Program vertex, fragment;
         SceGxmVertexProgram* vs = nullptr;

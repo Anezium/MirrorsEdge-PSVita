@@ -777,6 +777,7 @@ bool Renderer::create_pipelines(LogFn log) {
         if (rc < 0) { error_ = "post fragment patch failed"; return false; }
 #ifdef ME_VITA
         if (independent && table && (!create_fade_shader(log) || !create_death_shader(log))) return false;
+        if (independent && table && speed_blur && scene_target_) create_speed_blur(log);
         if (independent && table && (sun_haze || bloom)) create_light_pass(log);
 #endif
     }
@@ -3581,6 +3582,10 @@ void Renderer::draw_upscale_quad() {
 #ifdef AMR_TEST_SWITCHES
     fades = fades && !test_switch::fade_not_drawn;
 #endif
+    if (speed_.shows() && !fades && !death_.shows(screen_fade_)) {
+        draw_speed_grade();
+        return;
+    }
     if (light_.seen) {
         bind_light_grade(fades);
         sceGxmSetVertexStream(context_, 0, upscale_vertices_);
@@ -4629,6 +4634,7 @@ void Renderer::shutdown() {
         if (death_.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, death_.fs);
         if (death_.fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher_, death_.fragment.id);
         release_light_pass();
+        release_speed_blur();
         if (haze_.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, haze_.fs);
         if (haze_.vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_, haze_.vs);
         for (auto* program : {&haze_.vertex, &haze_.fragment})

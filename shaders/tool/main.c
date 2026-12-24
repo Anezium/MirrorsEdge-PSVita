@@ -146,6 +146,9 @@ int main(void) {
         compile_file("grade_w1_lut_death_f", SHARK_FRAGMENT_SHADER);
         compile_file("grade_w1_lut_death_flat_f", SHARK_FRAGMENT_SHADER);
         compile_file("sun_haze_f", SHARK_FRAGMENT_SHADER);
+        compile_file("speed_v", SHARK_VERTEX_SHADER);
+        compile_file("grade_speed_f", SHARK_FRAGMENT_SHADER);
+        compile_file("grade_light_speed_f", SHARK_FRAGMENT_SHADER);
         compile_file("glare_gather_f", SHARK_FRAGMENT_SHADER);
         compile_file("glare_across_f", SHARK_FRAGMENT_SHADER);
         compile_file("glare_down_f", SHARK_FRAGMENT_SHADER);
