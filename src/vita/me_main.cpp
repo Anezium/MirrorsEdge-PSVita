@@ -1042,8 +1042,9 @@ int main() {
         amr::bsp_triangles = sceIoGetstat(AMR_VITA_DATA_ROOT "/bsp_triangles.flag", &mode_stat) == 0;
         amr::ray_triangles = sceIoGetstat(AMR_VITA_DATA_ROOT "/ray_triangles.flag", &mode_stat) == 0;
         amr::first_contact_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/first_contact_slow.flag", &mode_stat) == 0;
-        std::fprintf(file, "ME bsp_triangles=%d ray_triangles=%d first_contact_slow=%d\n", amr::bsp_triangles, amr::ray_triangles,
-                     amr::first_contact_slow);
+        amr::check_parts_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/check_parts_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME bsp_triangles=%d ray_triangles=%d first_contact_slow=%d check_parts_slow=%d\n", amr::bsp_triangles,
+                     amr::ray_triangles, amr::first_contact_slow, amr::check_parts_slow);
         amr::me_no_hull_push = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_hull_push.flag", &mode_stat) == 0;
         std::fprintf(file, "ME no_hull_push=%d\n", amr::me_no_hull_push);
         amr::travel_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/travel_slow.flag", &mode_stat) == 0;

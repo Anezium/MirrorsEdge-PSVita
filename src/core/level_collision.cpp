@@ -1312,7 +1312,22 @@ CollisionHit LevelCollisionWorld::trace(const Vec3& a,const Vec3& b,const Vec3& 
             if (best.triangle >= 0) best.triangle += int32_t(base);
         }
     };
-    if (all_instanced_ && !visiting_window_ && !only && !(query && query->hits)) {
+    const bool ray = std::fabs(extent.x) + std::fabs(extent.y) + std::fabs(extent.z) < 1e-6f;
+    if (part == LineTraceQuery::Part::Bsp && !check_parts_slow && !only && (ray ? !ray_triangles : contact != SweepContact::Clearance)) {
+        // Only the trees answer (query_instanced), and few levels have theirs near. The margin is that of bsp_box or more.
+        const float more = 1.f + .1f * std::sqrt(line.x * line.x + line.y * line.y + line.z * line.z);
+        const Vec3 reach{extent.x + more, extent.y + more, extent.z + more};
+        const Vec3 lo{std::min(a.x, b.x) - reach.x, std::min(a.y, b.y) - reach.y, std::min(a.z, b.z) - reach.z};
+        const Vec3 hi{std::max(a.x, b.x) + reach.x, std::max(a.y, b.y) + reach.y, std::max(a.z, b.z) + reach.z};
+        size_t base = 0;
+        for (const auto& e : levels_) {
+            if (e.geometry->near_tree(lo, hi)) visit(*e.geometry, base, nullptr, 0);
+            base += e.geometry->triangle_count();
+        }
+        return best;
+    }
+    // A check that takes the first found (first_contact) collects one contact of each thing and orders them itself.
+    if (all_instanced_ && !visiting_window_ && !only && !(query && query->hits && (!query->first_found || check_parts_slow))) {
         const Vec3 d = requested_delta ? *requested_delta : Vec3{b.x-a.x, b.y-a.y, b.z-a.z};
         if (const auto* win = nearby(a, d, extent)) {
             // A live actor filter may perform another trace.
@@ -1342,7 +1357,18 @@ CollisionHit LevelCollisionWorld::trace(const Vec3& a,const Vec3& b,const Vec3& 
                 static thread_local Audit audit;
                 ++audit.casts;
                 // The guard forces full traversal, including levels absent from the window.
-                const auto ref = trace(a,b,extent,only,min_z,cull,contact,requested_delta,query);
+                std::vector<CollisionHit> all;
+                LineTraceQuery again = query ? *query : LineTraceQuery{};
+                if (again.hits) again.hits = &all;
+                const auto ref = trace(a,b,extent,only,min_z,cull,contact,requested_delta,query ? &again : nullptr);
+                if (again.hits) {
+                    const auto& got = *query->hits;
+                    bool same = all.size() == got.size();
+                    for (size_t i = 0; same && i < all.size(); ++i)
+                        same = all[i].component == got[i].component && all[i].time == got[i].time && all[i].source == got[i].source &&
+                               !std::memcmp(&all[i].normal, &got[i].normal, sizeof(Vec3));
+                    if (!same) throw std::logic_error("clipped collision window changed the contacts that were found");
+                }
                 if (ref.hit != best.hit || ref.triangle != best.triangle || ref.mesh_triangle != best.mesh_triangle ||
                     ref.actor != best.actor || ref.component != best.component || ref.source != best.source ||
                     ref.time != best.time || ref.depth != best.depth ||

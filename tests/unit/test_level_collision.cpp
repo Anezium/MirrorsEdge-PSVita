@@ -2139,6 +2139,25 @@ TEST(alc3_line_asks_the_tree_and_the_hull) {
     CHECK(down.hit && down.source == CollisionSource::Bsp && down.normal.z == 1.f);
     CHECK_NEAR(down.time, .66f, 1e-6f);
     CHECK(down.triangle == 2 || down.triangle == 3);
+    // It names the one of the two triangles that lies around the place.
+    int named[2] = {0, 0};
+    for (const Vec3 at : {Vec3{20, 100, 0}, Vec3{180, 20, 0}, Vec3{20, 20, 0}, Vec3{180, 100, 0}, Vec3{150, 110, 0}, Vec3{40, 10, 0}}) {
+        const auto met = loaded.line_trace({at.x, at.y, 66}, {at.x, at.y, -34});
+        CHECK(met.hit && (met.triangle == 2 || met.triangle == 3));
+        if (!met.hit || (met.triangle != 2 && met.triangle != 3)) return;
+        ++named[met.triangle - 2];
+        Vec3 v[3];
+        CHECK(loaded.triangle_vertices(size_t(met.triangle), v));
+        int left = 0, right = 0;
+        for (int k = 0; k < 3; ++k) {
+            const Vec3 &p = v[k], &q = v[(k + 1) % 3];
+            const float side = (q.x - p.x) * (at.y - p.y) - (q.y - p.y) * (at.x - p.x);
+            left += side > 0;
+            right += side < 0;
+        }
+        CHECK(!left || !right);
+    }
+    CHECK(named[0] && named[1]);
     // In the solid it touches at once, whichever way it goes, also when it ends there.
     for (const float to : {-34.f, 66.f, -20.f}) {
         const auto in = loaded.line_trace({100, 64, -10}, {100, 64, to});
@@ -2151,6 +2170,68 @@ TEST(alc3_line_asks_the_tree_and_the_hull) {
     ray_triangles = true;  // the faces alone let the short one go
     CHECK(!loaded.line_trace({100, 64, -10}, {100, 64, -20}).hit);
     ray_triangles = false;
+}
+
+// The two parts of a line check leave out levels whose tree is far and look at the near things only. A level that is asked
+// alone, with nothing left out, must agree.
+TEST(level_collision_parts_of_a_check_miss_nothing) {
+    SolidLevel level;
+    Linker linker;
+    File file;
+    std::string error;
+    CHECK(level.flat.save_level_instanced(file.path, linker, solids_key(), {}, &error, &level.cook));
+    auto loaded = std::make_unique<CollisionGeometry>();
+    CHECK(loaded->load_level_cooked(file.path, linker, solids_key(), {}, &error, 3));
+    const auto& alone = *loaded;
+    LevelCollisionWorld world;
+    CHECK(world.adopt("solids", std::move(loaded)));
+    uint32_t seed = 7;
+    const auto draw = [&](float lo, float hi) {
+        seed = seed * 1664525u + 1013904223u;
+        return lo + (hi - lo) * float(seed >> 8) / 16777216.f;
+    };
+    int trees = 0, late = 0, things = 0;
+    for (int i = 0; i < 20000; ++i) {
+        const Vec3 extent = i % 3 ? Vec3{30, 30, i % 2 ? 90.f : 45.f} : Vec3{};
+        const bool box = i % 4 < 2;
+        const Vec3 near = box ? Vec3{600, 0, 0} : Vec3{100, 64, -16}, size = box ? Vec3{16, 16, 16} : Vec3{100, 64, 16};
+        const int k = int(draw(0, 3));
+        const auto axis = [](auto& v, int n) -> auto& { return n == 0 ? v.x : n == 1 ? v.y : v.z; };
+        Vec3 a, d;
+        for (int n = 0; n < 3; ++n) {
+            const float reach = axis(size, n) + axis(extent, n);
+            axis(a, n) = axis(near, n) + draw(-reach, reach);
+            axis(d, n) = draw(-4, 4);
+        }
+        // Towards one side, and it ends up to a few units before or behind it.
+        const float way = draw(-1, 1) < 0 ? -1.f : 1.f, far = i % 5 ? draw(1, 90) : draw(90, 400);
+        axis(a, k) = axis(near, k) - way * (axis(size, k) + axis(extent, k) + far);
+        axis(d, k) = way * (far + draw(-2, 3));
+        const Vec3 b{a.x + d.x, a.y + d.y, a.z + d.z};
+        const auto same = [](const CollisionHit& p, const CollisionHit& q) {
+            return p.hit == q.hit && (!p.hit || (p.time == q.time && p.triangle == q.triangle && p.source == q.source &&
+                                                 !std::memcmp(&p.normal, &q.normal, sizeof(Vec3))));
+        };
+        LineTraceQuery query;
+        query.past_end = true;
+        query.simple_box = query.simple_line = true;
+        query.part = LineTraceQuery::Part::Bsp;
+        const auto tree = alone.line_trace(a, b, extent, nullptr, -2, false, SweepContact::Any, nullptr, &query);
+        CHECK(same(tree, world.trace(a, b, extent, nullptr, -2, false, SweepContact::Any, nullptr, &query)));
+        trees += tree.hit;
+        late += tree.hit && tree.time >= 1.f;
+        query.part = LineTraceQuery::Part::Things;
+        query.first_found = true;
+        std::vector<CollisionHit> found[2];
+        query.hits = &found[0];
+        const auto thing = alone.line_trace(a, b, extent, nullptr, -2, false, SweepContact::Any, nullptr, &query);
+        query.hits = &found[1];
+        CHECK(same(thing, world.trace(a, b, extent, nullptr, -2, false, SweepContact::Any, nullptr, &query)));
+        CHECK(found[0].size() == found[1].size() && (found[0].empty() || same(found[0][0], found[1][0])));
+        things += thing.hit;
+    }
+    CHECK(trees > 2000 && late > 20 && things > 2000);
+    std::printf("  %d met the tree, %d of them past the end, %d the hull\n", trees, late, things);
 }
 
 TEST(alc3_cook_of_another_version_stops_with_a_clear_line) {

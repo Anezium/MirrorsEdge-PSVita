@@ -6,6 +6,8 @@ namespace amr {
 
 // A/B control: boxes are compared by the raw time of their contacts, and the level BSP is one thing among the others.
 extern bool first_contact_slow;
+// A/B control: the BSP part of a check visits every level, and one that takes the first found has no window of near things.
+extern bool check_parts_slow;
 
 // A component of the PC reports a time that is already pulled back from the surface, by an amount that depends on its kind.
 // The world compares those times.

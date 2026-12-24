@@ -241,6 +241,8 @@ public:
     size_t count_touching(const Vec3& lo, const Vec3& hi, size_t enough) const;
     bool octree_thing(const Object* component, OctreeThing* out) const;
     void read_actor_order(const Linker& lk);
+    // Can a check inside this box reach the level BSP at all.
+    bool near_tree(const Vec3& lo, const Vec3& hi) const;
     bool has_solids() const;  // the cook carries the level BSP and the hulls as the PC asks them
     bool has_terrain_section() const;
     static size_t native_group_size();
@@ -478,6 +480,10 @@ private:
     struct HullSpaces;  // of the fixed things that a pawn came near
     PcHullSpace hull_space(const alc3::Instance& in, const Group& group) const;
     int32_t node_triangle(int32_t node, const Vec3& place) const;
+    // Where the triangles of the BSP nodes lie in the view, by id from bsp_first_ on. Made by the first line that needs it.
+    bool bsp_triangle(uint32_t id, Vec3 out[3]) const;
+    mutable std::vector<uint32_t> bsp_places_;
+    mutable uint32_t bsp_first_ = 0;
     mutable std::unique_ptr<HullSpaces> hull_spaces_;
     uint32_t vertex_index(const Vec3& p);
     uint32_t group_index(Object* actor, Object* component, CollisionSource source,

@@ -1367,6 +1367,7 @@ void CollisionGeometry::clear() {
     instanced_mover_mask_.clear();
     instanced_.reset();
     hull_spaces_.reset();
+    bsp_places_.clear();
     level_relocations_ = 0;
     level_block_.reset();
     level_vertices_ = nullptr; level_triangles_ = nullptr; level_order_ = nullptr;
@@ -2852,6 +2853,12 @@ PcHullSpace CollisionGeometry::hull_space(const alc3::Instance& in, const Group&
 
 bool CollisionGeometry::has_solids() const { return instanced_ && instanced_->solids; }
 
+bool CollisionGeometry::near_tree(const Vec3& lo, const Vec3& hi) const {
+    const auto& tree = instanced_->bsp_box;
+    return instanced_->solids->leaves && lo.x <= tree.hi.x && tree.lo.x <= hi.x && lo.y <= tree.hi.y && tree.lo.y <= hi.y &&
+           lo.z <= tree.hi.z && tree.lo.z <= hi.z;
+}
+
 static Vec3 lowest(const Vec3& a, const Vec3& b) { return {std::min(a.x, b.x), std::min(a.y, b.y), std::min(a.z, b.z)}; }
 static Vec3 highest(const Vec3& a, const Vec3& b) { return {std::max(a.x, b.x), std::max(a.y, b.y), std::max(a.z, b.z)}; }
 
@@ -3693,6 +3700,36 @@ void CollisionGeometry::each_hull(const Vec3& lo, const Vec3& hi, const LineTrac
         if (mover.valid && mover.shared_collision.read(mover.actor, true)) instance(mover.placed);
 }
 
+bool CollisionGeometry::bsp_triangle(uint32_t id, Vec3 out[3]) const {
+    const auto& view = *instanced_;
+    const auto* instances = view.instances;
+    if (bsp_places_.empty()) {
+        uint32_t first = UINT32_MAX, end = 0;
+        for (uint32_t i = 0; i < view.solids->nodes; ++i) {
+            const uint32_t at = view.bsp_nodes[i].triangles & 0xffffff, count = view.bsp_nodes[i].triangles >> 24;
+            if (count) first = std::min(first, at), end = std::max(end, at + count);
+        }
+        if (first >= end) return false;
+        bsp_first_ = first;
+        bsp_places_.assign(end - first, UINT32_MAX);
+        for (const auto* in = instances; in != instances + view.instance_count; ++in) {
+            if (in->groups[uint8_t(CollisionSource::Bsp)] == alc3::kNoGroup) continue;
+            const auto& mesh = view.meshes[in->mesh()];
+            for (uint32_t i = 0; i < mesh.triangles; ++i) {
+                const uint32_t slot = in->first_id + view.triangles[mesh.triangle + i].ordinal - first;
+                if (slot < bsp_places_.size() && bsp_places_[slot] == UINT32_MAX) bsp_places_[slot] = mesh.triangle + i;
+            }
+        }
+    }
+    const uint32_t slot = id - bsp_first_;
+    if (slot >= bsp_places_.size() || bsp_places_[slot] == UINT32_MAX) return false;
+    const auto& in = *(std::upper_bound(instances, instances + view.instance_count, id,
+                                        [](size_t i, const alc3::Instance& inst) { return i < inst.first_id; }) - 1);
+    const auto& mesh = view.meshes[in.mesh()];
+    for (int c = 0; c < 3; ++c) out[c] = in.world(view.vertices[mesh.vertex + view.triangles[bsp_places_[slot]].vertex[c]]);
+    return true;
+}
+
 // The face that a line met on a plane of the BSP: of those that share the plane, the one around the place.
 int32_t CollisionGeometry::node_triangle(int32_t at, const Vec3& place) const {
     const auto& view = *instanced_;
@@ -3703,7 +3740,7 @@ int32_t CollisionGeometry::node_triangle(int32_t at, const Vec3& place) const {
         for (uint32_t i = 0; i < node.triangles >> 24; ++i) {
             const uint32_t id = (node.triangles & 0xffffff) + i;
             Vec3 p[3];
-            if (!triangle_vertices(id, p)) continue;
+            if (!bsp_triangle(id, p)) continue;
             const Vec3 n = normalize(cross(sub(p[1], p[0]), sub(p[2], p[0])));
             float within = 3.4e38f;  // how far inside its nearest edge
             for (int k = 0; k < 3; ++k) {
