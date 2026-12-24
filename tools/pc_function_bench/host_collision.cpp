@@ -28,6 +28,15 @@ const pcbench::Register volume("volume_trace", [](pcbench::Bench& b) {
         b.loose("ret") = td_volume_allows_trace(collision_class(volume->cls), volume, source, b.loose("flags"));
     };
 });
+// What a ray may meet, with the rule that its flags ask for (script_line_trace gives a ray of the scripts the same one).
+const pcbench::Register ray_meets("ray_meets", [](pcbench::Bench& b) {
+    return [&b, self = b.object("self"), pawn = b.object("pawn"), mesh = b.object("mesh")] {
+        const uint32_t flags = b.loose("flags");
+        ActorLineTrace ray{pawn, flags & 0x20 ? ActorTraceTargets::Projectile : flags & 0x40 ? ActorTraceTargets::Blocking : ActorTraceTargets::World,
+                           (flags & 0x8000) != 0, !(flags & 2), (flags & 0x20000) != 0, flags};
+        b.loose("ret") = ray.accepts(self, mesh, CollisionSource::StaticMesh);
+    };
+});
 // Which actor stops which.
 const pcbench::Register blocked_by("blocked_by", [](pcbench::Bench& b) {
     std::vector<Object*> who;
