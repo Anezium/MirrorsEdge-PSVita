@@ -48,7 +48,10 @@ same line over itself stops it.
 
 ## Limits and reuse
 - Cost: a walk over at most 40 slots when a sound starts. Not measured on the console.
-- On the PC an ambient sound starts again when the components of its actor are updated and it does not play (0x00B6A4D0). An
-  emitter that moves could come back this way after the limit stopped it. Here it stays silent. No case was looked for.
+- A sound that the limit stopped stays silent on the PC too, also when she comes near (read, not run). The auto play of an
+  ambient sound (0x00B6A4D0) runs only when the components of its actor are updated: once while its level is added
+  (0x00E8FA30, called by 0x00B848A0 and by the start of the world 0x00B820D0), and again when the actor moves
+  (0x00C12050, 0x00C12F50) or its scale or hidden flag is set (0x00C18A90). No distance is looked at. A placed wind that
+  stands still never gets a second call. An emitter that moves would come back on the PC and stays silent here.
 - A sound that the PC starts without a wave to play counts there until its next update, and never here.
 - The limit applies to Mirror's Edge only.
