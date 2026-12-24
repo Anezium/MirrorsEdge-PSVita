@@ -24,3 +24,4 @@ office_desk	P_SP01.Instances.M_Blinds_01	0.219	not examined
 office_desk	P_SP01.Instances.MI_OfficeCeilingTiles_08	0.202	not examined
 office_desk	P_Office.Computer_01.M_Computer_01	0.182	darker than the PC; specular and reflections are not cooked
 office_desk	P_Office.DeskOffice_01.M_DeskOffice_01	0.177	darker than the PC; specular and reflections are not cooked
+office_lobby	P_SP01.Decals.MD_OfficeGlassStripes	0.323	the lobby floor behind the glass is too dark, 0.321 at the same pixels without the decal. The decal itself is right: its factor was read in the material of the PC on 25 December 2026.
