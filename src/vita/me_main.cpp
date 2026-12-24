@@ -41,6 +41,7 @@
 #include "core/scene_binding.h"
 #include "core/thread_layout.h"
 #include "core/vita_paths.h"
+#include "vita/decal.h"
 #include "vita/me_audio_bridge.h"
 #include "vita/me_hud_gxm.h"
 #include "vita/me_pad_replay.h"
