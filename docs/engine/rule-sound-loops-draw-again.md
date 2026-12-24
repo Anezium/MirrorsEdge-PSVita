@@ -4,7 +4,7 @@ kind: rule
 scope: engine
 status: host-proven
 commits: [d903879c]
-files: [src/core/sound_nodes.cpp, src/core/sound_nodes.h, src/core/audio_data.cpp, src/core/audio_data.h, src/core/audio_runtime.cpp, src/core/audio_runtime.h, tests/unit/test_me_sound_loops.cpp, tests/unit/test_audio_runtime.cpp, tests/unit/test_me_audio.cpp, tools/pc_function_bench/cases_nodes.py, tools/pc_function_bench/host_sound.cpp, CMakeLists.txt]
+files: [src/core/sound_nodes.cpp, src/core/sound_nodes.h, src/core/audio_data.cpp, src/core/audio_data.h, src/core/audio_runtime.cpp, src/core/audio_runtime.h, tests/unit/test_me_sound_loops.cpp, tests/unit/test_audio_runtime.cpp, tests/unit/test_me_audio.cpp, tests/unit/test_me_ladder.cpp, tools/pc_function_bench/cases_nodes.py, tools/pc_function_bench/host_sound.cpp, CMakeLists.txt]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -36,6 +36,10 @@ have ended, every node there starts afresh (`0x00b7fe50`, `0x00b7fd90`). Only pl
   turns, all 6 waves, waits from 3 to 6 s, never the same wave twice in a row.
 - `me_sound_loop_sirens_change_their_tone`: 1 tone before, 3 now, with lengths of 8 kinds.
 - `audio_mixer_next_turn_of_a_loop_is_heard`: ten turns are heard in full, also when the mixer thread is 20 ticks behind.
+- `me_ladder_flight_12037_contact_mix` has new frozen levels for the ladder and the cistern, because the game was right: the
+  sounds before them take other numbers from the one random stream. PC proof: function bench, cases `sound_random`,
+  `sound_oscillator` and `sound_attenuation`. With the new draws and the distance filter switched off in a trial build all six
+  levels are the old ones to 0.001 dB. The filter alone moves the ladder by less than 0.02 dB. The gains and the speech did not move.
 
 ## Gain
 | Case | Host | Vita |
