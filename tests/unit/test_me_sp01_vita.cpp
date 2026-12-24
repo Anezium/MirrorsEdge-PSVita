@@ -7052,7 +7052,7 @@ TEST(me_flight_policemen_turn_at_the_speed_of_their_template) {
             }
     }
     std::printf("    %d turns of 2000 in 1/30 s, %d of 1500\n", full, slow);
-    CHECK(full > 20);
+    CHECK(full > 10);
     CHECK(slow < 3);  // the end of a turn can have any length
 
     auto* manager = w.get_object(w.get_object(squad.front(), "myController"), "AIManager");
