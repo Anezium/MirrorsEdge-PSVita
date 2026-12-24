@@ -3,8 +3,8 @@ title: The body of a fallen policeman stops at walls and railings
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [af381ac4]
-files: [src/core/me_ragdoll.cpp, src/core/me_ragdoll.h, src/core/me_trace.h, tests/unit/test_me_sp01_kismet_ai.cpp]
+commits: [af381ac4, 1c48d720]
+files: [src/core/me_ragdoll.cpp, src/core/me_ragdoll.h, src/core/me_trace.h, src/vita/me_main.cpp, tests/unit/test_me_sp01_kismet_ai.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -24,6 +24,9 @@ from the PhysicsAsset, and PhysX makes contacts with all that stands around them
 - A bar between two parts that belong together pulls their joint open. After .2 s one of them passes the bar.
 - After two seconds on its support the body slows down more and more, so it always comes to rest.
 
+`ragdoll_open.flag` in the data folder of the console gives the old fall back, without the sweeps and without the slow-down.
+`boot.log` prints `ME ragdoll_open=1`. On the host it is `ME_RAGDOLL_OPEN=1`.
+
 The solver is ours and not PhysX. The same place of rest as on the PC is not the aim.
 
 ## Why it is safe
@@ -41,7 +44,12 @@ Unit cases with the retail policeman and his PhysicsAsset, seven speeds from 100
 
 The railing is the plate of `S_H112_Rail_L2u`, 10 units thick and 96 high. READ in the packages: most railing meshes have one such
 plate as their simple collision. With the sweep taken out, wall, parapet and railing are RED (22, 21 and 17 checks), and the open
-roof gives the same falls to the last digit.
+roof gives the same falls to the last digit. `ME_RAGDOLL_OPEN=1` gives the same three REDs with the same counts.
+
+Two bodies of the PC, one each at a wall and at a parapet of the Edge (`reports/ragdoll-pc`). Ours, dropped from the same pawn places
+with the same speeds but from another pose, end 41 and 49 units away from the hips of the PC. At the wall theirs sits with the head on
+the bricks after 4.3 s, ours lies flat beside it after 2.1 s. At the parapet both lie with the head on it, after 2.2 and 2.3 s.
+Nothing was tuned on them.
 
 While it was written, 42 falls were made for each obstacle, from 100 to 700 units a second in steps of 30. Wall and parapet: no part
 passed, all slept. Railing: all slept, in one fall an elbow sat 2 units inside the plate for one tick. The case allows a bone 3 units
@@ -58,6 +66,9 @@ MEASURED on the host in the Edge, two bodies that fall at the same time towards 
 
 COMPUTED for the console at 444 MHz and .7 instructions a clock (a GUESS): .7 ms more on average for two bodies, 4.5 ms more in
 the dearest tick. Not measured on the Vita.
+
+The dearest tick is one of the first six: all 16 parts of a body ask at once, and the first questions build the trace windows. At most
+eight questions a tick was tried. It gave 2.91 M instead of 3.37 M, other falls, and one body that never slept, so it was left out.
 
 ## Limits and reuse
 - Thin bars are open. At the two bars of a catwalk (`S_Catwalksystem_05_Railing*`, 8 by 4 and 2 by 8 units) an arm or a leg passes in 36
