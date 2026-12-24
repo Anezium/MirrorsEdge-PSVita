@@ -4230,35 +4230,61 @@ const BodySet& body_set(World& w, AnimTreeRuntime& tree, Object* asset, Object* 
     return set;
 }
 
-// The triangles of one bone, whose matrix is `bone`. Keeps the earliest contact, before the step back of below.
+// The triangles of one bone, whose matrix is `bone`. Keeps the earliest contact, before the step back of below. The sums
+// stand in the order of the PC (0x00d51ce0, 0x005a5490, 0x00d5354b), so that the last bits agree too.
 bool shoot_bone_triangles(const BoneTriangles& triangles, const Mat4& bone, Vec3 start, Vec3 end, CollisionHit& hit, int* material) {
-    const Vec3 x = column(bone, 0), y = column(bone, 1), z = column(bone, 2), at = column(bone, 3);
-    const auto cross = [](Vec3 a, Vec3 b) { return Vec3{a.y*b.z - a.z*b.y, a.z*b.x - a.x*b.z, a.x*b.y - a.y*b.x}; };
-    const Vec3 yz = cross(y, z), zx = cross(z, x), xy = cross(x, y);
-    const float volume = dot3(x, yz);
-    if (volume == 0.f) return false;
-    const auto local = [&](Vec3 p) {
-        const Vec3 d = vsub(p, at);
-        return Vec3{dot3(d, yz) / volume, dot3(d, zx) / volume, dot3(d, xy) / volume};
-    };
+    const float* m = bone.m;
+    double sides[3][3], volume = 0;
+    for (int r = 0; r < 3; ++r)
+        for (int k = 0; k < 3; ++k) {
+            const float *a = m + 4 * ((r + 1) % 3), *b = m + 4 * ((r + 2) % 3);
+            const int p = (k + 1) % 3, q = (k + 2) % 3;
+            sides[r][k] = double(a[p]) * b[q] - double(a[q]) * b[p];
+        }
+    for (int k = 0; k < 3; ++k) volume += m[k] * sides[0][k];
+    if (volume == 0.) return false;
+    float back[4][3];  // the inverse matrix, rounded once
+    for (int k = 0; k < 3; ++k) {
+        double at = 0;
+        for (int n = 0; n < 3; ++n) {
+            const double turn = sides[k][n] / volume;
+            back[n][k] = float(turn);
+            at += m[12 + n] * turn;
+        }
+        back[3][k] = float(-at);
+    }
+    const auto x = [&](Vec3 p, int k) { return ((back[0][k] * p.x + back[2][k] * p.z) + back[1][k] * p.y) + back[3][k]; };
+    const Vec3 from{x(start, 0), x(start, 1), x(start, 2)};
+    const Vec3 to{x(end, 0), ((back[2][1] * end.z + back[1][1] * end.y) + back[0][1] * end.x) + back[3][1], x(end, 2)};
     float time;
     Vec3 n;
-    if (!triangles.line_check(local(start), local(end), &time, &n, material) || (hit.hit && time >= hit.time)) return false;
+    if (!triangles.line_check(from, to, &time, &n, material) || (hit.hit && time >= hit.time)) return false;
     // The adjoint keeps the normal across the triangle under any scale, and a mirrored bone turns it round.
-    n = vadd(vadd(vmul(yz, n.x), vmul(zx, n.y)), vmul(xy, n.z));
-    const float square = dot3(n, n);
+    const auto across = [&](int k) {
+        const int p = (k + 1) % 3, q = (k + 2) % 3;
+        const auto side = [&](int r) {
+            const float *a = m + 4 * ((r + 1) % 3), *b = m + 4 * ((r + 2) % 3);
+            return a[p] * b[q] - a[q] * b[p];
+        };
+        return (side(2) * n.z + side(1) * n.y) + side(0) * n.x;
+    };
+    n = {across(0), across(1), across(2)};
+    const float square = (n.x * n.x + n.z * n.z) + n.y * n.y;
     hit = {};
     hit.hit = true;
     hit.time = time;
-    hit.normal = square > 1e-8f ? vmul(n, (volume < 0.f ? -1.f : 1.f) / detmath::sqrt(square)) : Vec3{};
+    hit.normal = square > 1e-8f ? vmul(n, refined_inverse_sqrt(square)) : Vec3{};
+    if (volume < 0.) hit.normal = {-0.f - hit.normal.x, -0.f - hit.normal.y, -0.f - hit.normal.z};
     return true;
 }
 
-// The contact lies a tenth of the way before the triangle, at least .1 and at most 4 units.
+// The contact lies a tenth of the way before the triangle, at least .1 and at most 4 units (PC 0x00d53a52).
 void step_back_from_triangle(CollisionHit& hit, Vec3 start, Vec3 end) {
     const Vec3 delta = vsub(end, start);
-    hit.time = retail_trace_time(hit.time, detmath::sqrt(dot3(delta, delta)), false, true);
-    hit.location = vadd(start, vmul(delta, hit.time));
+    const double distance = detmath::sqrt((double(delta.z) * delta.z + double(delta.y) * delta.y) + double(delta.x) * delta.x);
+    const float least = float(double(.1f) / distance), most = float(4. / distance);
+    hit.time = std::clamp(hit.time - std::min(most, std::max(.1f, least)), 0.f, 1.f);
+    hit.location = vadd(vmul(delta, hit.time), start);
 }
 
 // USkeletalMeshComponent::LineCheck (PC 0x00d53060), the part for a mesh that names PerPolyCollisionBones: a shot
