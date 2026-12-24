@@ -38,4 +38,4 @@ Inspect the alice_pose call in Sp01VitaCharacters::capture_props. It depends on 
 
 ## Limits and reuse
 
-Revisit only with a bound over the full interpolation and hierarchy.
+Revisit only with a bound over the full interpolation and hierarchy. [The sphere of the whole clip](perf-prop-clip-bounds.md) is one. Reuse from the placement alone stays rejected.

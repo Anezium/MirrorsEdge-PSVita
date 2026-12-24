@@ -314,6 +314,9 @@ world, script, animation, collision and Kismet phases, and a hash of every actor
 physics. It needs an Apple Silicon host. The touch index then runs as on the console, without its audit.
 `tools/route_cost.py table` prints median, p95 and mean per section, `same` compares two runs tick by tick.
 
+The hash in that table covers only the place, the speed and the physics of the actors. `ME_ROUTE_STATE_HASH=N` writes
+`TABLE.state.tsv`: a hash of `LastRenderTime` of all actors after each tick, and of every property of every object after
+each Nth. The second takes 0.2 s, so use 60 for a whole route.
 `ME_ROUTE_COST_STACKS=FROM:TO` adds the callers of each collision query between two frames and
 `ME_ROUTE_COST_SAMPLES=FROM:TO` a sampling profile of the tick. Build with `-gline-tables-only` to read the
 profile per source line (`lines`). The hooks in `perf.h` do not exist in the console build.
