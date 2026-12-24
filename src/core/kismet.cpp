@@ -1109,11 +1109,8 @@ void Kismet::start_level(Object* level, bool beginning) {
     Object* wi = world_.world_info(); Object* game = wi ? kobject(wi, KGame) : nullptr;
     for (Object* s : added) {
         if (checkpoint_boot_ || kobject(s, KParentSequence)) continue;
-        const bool first = wi && level == wi->outer;
-        if (beginning && first) fire_chapter_loaded(s, wi, game);
-        // 0x00e067b0 refuses an event before the world has begun play. The script that starts the match asks the
-        // events of the first level again.
-        if (!first || !chained()) fire_level_loaded(s, wi, game, beginning);
+        if (beginning && wi && level == wi->outer) fire_chapter_loaded(s, wi, game);
+        fire_level_loaded(s, wi, game, beginning);
     }
 }
 

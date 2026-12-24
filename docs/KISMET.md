@@ -166,7 +166,9 @@ What follows from it:
 - An event queues itself at the bottom, or on top with `bPushTop`. It runs in the next pass of its sequence.
 - `ActivateCount` of an event grows when it is asked, not when it runs, so `MaxTriggerCount` 1 holds against a second touch
   in the same tick. An event that `CheckActivate` repeats at the start of the match does not count twice.
-- No event is taken before the world has begun play (0x00e067b0): the events of the first level wait for the start of the match.
+- No event is taken before the world has begun play (0x00e067b0). The world has begun when its sequences start (0x00b8896b, then
+  0x00e378f0), so the events of the first level are taken there. A script that asks them again at the start of the match is
+  refused by `MaxTriggerCount`. The tutorial has no such script.
 - `SeqAct_Delay` (0x00e088a0) does not count down in the tick that starts it.
 - A film gives its outputs one update after it stops (0x00e522e0, 0x00e44f80).
 
