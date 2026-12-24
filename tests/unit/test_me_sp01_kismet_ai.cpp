@@ -5340,6 +5340,7 @@ TEST(me_sp01_kismet_ai_flight_station_crowd_walks) {
             return found;
         };
         size_t most = 0, walked = 0, turned = 0;
+        crowd_check = {true};  // who is near and which path, with and without what is kept between two ticks
         for (int i = 0; i < 300; ++i) {
             w.tick(1.f / 60);
             const auto now = people();
@@ -5358,6 +5359,9 @@ TEST(me_sp01_kismet_ai_flight_station_crowd_walks) {
             CHECK(at.z == from.z);  // no spawner of the game lays its people on the ground
         }
         std::printf("    most people %zu, walked %zu, turned to their way %zu\n", most, walked, turned);
+        std::printf("    asked twice %llu, different %llu\n", (unsigned long long)crowd_check.asked, (unsigned long long)crowd_check.different);
+        CHECK(crowd_check.asked > 10000 && !crowd_check.different);
+        crowd_check = {};
         CHECK(most == 32 && walked * 10 >= most * 8 && turned * 10 >= most * 8);
     });
 }

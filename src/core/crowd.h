@@ -9,6 +9,11 @@ struct Object;
 // Without it no spawner makes people: they are not drawn yet, and people nobody sees would stop shots and cost time.
 // Read at the start: ME_CROWD=1 on the host, crowd.flag on the console. The unit tests set it.
 extern bool crowd_on;
+// Who is near and which path is the nearest, asked anew each time as the PC does. ME_CROWD_SLOW=1, crowd_slow.flag.
+extern bool crowd_slow;
+// Asks both ways and counts. The unit tests set it.
+struct CrowdCheck { bool on = false; uint64_t asked = 0, different = 0; };
+extern CrowdCheck crowd_check;
 
 // The path that a member of the crowd follows: from the node `start` to the node `end`.
 // 0x00fbc500: the nearest point to `at` on it.

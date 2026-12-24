@@ -21,6 +21,8 @@
 
 namespace amr {
 bool crowd_on = std::getenv("ME_CROWD") != nullptr;
+bool crowd_slow = std::getenv("ME_CROWD_SLOW") != nullptr;
+CrowdCheck crowd_check;
 
 namespace {
 using X = double;  // x87, at 53 bits
@@ -35,7 +37,8 @@ struct AgentRow {
         near_before{type, "bHadNearbyTarget"}, height_known{type, "bTargetZPosInitialized"}, goal{type, "CurrentMoveTargetPos"},
         rise{type, "InterpZTranslation"}, mesh{type, "SkeletalMeshComponent"}, speed_blend{type, "SpeedBlendNode"},
         action_blend{type, "ActionBlendNode"}, action_clip{type, "ActionSeqNode"}, traces{type, "ConformTraceFrameCount"},
-        searches{type, "AwareUpdateFrameCount"}, others{type, "NearbyAgents"}, way{type, "NearestPath"};
+        searches{type, "AwareUpdateFrameCount"}, others{type, "NearbyAgents"}, way{type, "NearestPath"},
+        pivot{type, "PrePivot"}, scale{type, "DrawScale"}, scales{type, "DrawScale3D"};
 };
 
 struct SpawnerRow {
@@ -59,10 +62,50 @@ struct AttractorRow {
         cylinder{type, "CylinderComponent"}, kill_distance{type, "KillDist"}, target{type, "ActionTarget"};
 };
 
+struct MeshRow {
+    explicit MeshRow(Object* o) : type(o ? o->cls : nullptr) {}
+    Class* type;
+    Field mesh{type, "SkeletalMesh"}, shift{type, "Translation"}, turn{type, "Rotation"}, scale{type, "Scale"}, scales{type, "Scale3D"},
+        root_motion{type, "RootMotionMode"};
+};
+
+struct CylinderRow {
+    explicit CylinderRow(Object* o) : type(o ? o->cls : nullptr) {}
+    Class* type;
+    Field radius{type, "CollisionRadius"};
+};
+
+struct ClipRow {
+    explicit ClipRow(Object* o) : type(o ? o->cls : nullptr) {}
+    Class* type;
+    Field root{type, "RootBoneOption"};
+};
+
 struct ClockRow {
     explicit ClockRow(Object* o) : type(o ? o->cls : nullptr) {}
     Class* type;
     Field now{type, "TimeSeconds"};
+};
+
+// How the mesh of a member sits on him: all that his box is made of but his place and his turn.
+struct Pose {
+    Vec3 shift{}, scales{}, pivot{}, own_scales{};
+    Rot3 turn{};
+    float scale = 0.f, own_scale = 0.f;
+};
+// What stays the same from one tick to the next about a member.
+struct Member {
+    Object* component = nullptr;
+    Object* mesh = nullptr;
+    Pose pose;
+    Vec3 centre{}, axes[3]{};  // of the box, before his turn
+    float reach = 0.f;         // no part of the box is farther from him, on any axis
+    float seen = -1.f;         // the time of his own last step
+    CrowdLinks links;
+};
+struct Seat {
+    Object* agent = nullptr;
+    Member* member = nullptr;
 };
 
 struct Rows {
@@ -71,6 +114,12 @@ struct Rows {
     path::Rows<SpawnerRow> spawner{false};
     path::Rows<AttractorRow> attractor{false};
     path::Rows<ClockRow> clock{false};
+    path::Rows<MeshRow> mesh{false};
+    path::Rows<CylinderRow> cylinder{false};
+    path::Rows<ClipRow> clip{false};
+    std::unordered_map<Object*, Member> members;
+    std::unordered_map<Object*, std::vector<Seat>> seats;  // of each spawner, in the order of his list
+    float now = -1.f, before = -1.f;                       // this tick and the last one
 };
 // A new world has new classes.
 Rows& rows() {
@@ -121,9 +170,9 @@ void crowd_play(World& w, Object* node, Name clip) {
     tree->play_anim(node, false, 1.f, true, 0.f, true);
 }
 // The clip of an action moves nothing any more: RBA_Default on three axes, and RMM_Ignore.
-void crowd_free_root(World& w, Object* clip, Object* mesh) {
-    if (auto* p = w.prop_of(clip, "RootBoneOption")) std::memset(clip->props + p->offset, 0, 3);
-    if (mesh) w.set_byte(mesh, "RootMotionMode", 2);
+void crowd_free_root(Object* clip, Object* mesh) {
+    if (const auto& root = rows().clip(clip).root; root.prop) std::memset(clip->props + root.offset, 0, 3);
+    if (mesh) put<uint8_t>(rows().mesh(mesh).root_motion, mesh, 2);
 }
 void crowd_effect(World& w, Object* agent, Vec3 target) {
     w.event_parms(agent, "SpawnActionEffect", [&](Function* f, uint8_t* p) {
@@ -140,13 +189,13 @@ void crowd_move(World& w, Object* agent, Vec3 delta, Rot3 turn) {
 void crowd_turn(World& w, Object* agent, Rot3 turn) { w.set_rot(agent, "Rotation", turn); }
 
 // The box around the mesh of a member, as its component holds it.
-struct Body {
+struct SlowBody {
     Object* mesh = nullptr;
     Vec3 at{}, lo{}, hi{};
     Rot3 turn{};
 };
-const Body& body_of(World& w, Object* agent, const AgentRow& a) {
-    static std::unordered_map<Object*, Body> bodies;
+const SlowBody& slow_body(World& w, Object* agent, const AgentRow& a) {
+    static std::unordered_map<Object*, SlowBody> bodies;
     if (bodies.size() > 256) bodies.clear();
     auto& body = bodies[agent];
     auto* component = value<Object*>(a.mesh, agent);
@@ -169,28 +218,120 @@ const Body& body_of(World& w, Object* agent, const AgentRow& a) {
     return body;
 }
 
-// ActorRadiusCheck (0x0102d620, 0x0102c540): the box of a component comes within the radius, here its square.
-bool crowd_touches(World& w, Object* other, Vec3 at, float most) {
+Pose pose_of(Object* agent, const AgentRow& a, Object* component, const MeshRow& m) {
+    return {value<Vec3>(m.shift, component), value<Vec3>(m.scales, component), value<Vec3>(a.pivot, agent), value<Vec3>(a.scales, agent),
+            value<Rot3>(m.turn, component), value<float>(m.scale, component), value<float>(a.scale, agent)};
+}
+Vec3 plus(Vec3 a, Vec3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+Vec3 minus(Vec3 a, Vec3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+Vec3 scaled(Vec3 p, Vec3 axes, float scale) { return {p.x * axes.x * scale, p.y * axes.y * scale, p.z * axes.z * scale}; }
+
+// A member and the part of his box that his walk does not change. The steps are those of animtree_component_to_world, in
+// the same order, so the box has the same bits. False: he has no mesh, or it hangs on another one.
+bool settle(World& w, Object* agent, const AgentRow& a, Member& m) {
+    auto* component = value<Object*>(a.mesh, agent);
+    if (!component) return m.mesh = nullptr, false;
+    const auto& row = rows().mesh(component);
+    auto* mesh = value<Object*>(row.mesh, component);
+    if (!mesh || w.skeletal_attachment(component).parent) return m.mesh = nullptr, false;
+    const Pose pose = pose_of(agent, a, component, row);
+    if (m.component == component && m.mesh == mesh && !std::memcmp(&m.pose, &pose, sizeof pose)) return true;
+    const auto* box = animtree_mesh_box(w.linker(), mesh);
+    if (!box) return m.mesh = nullptr, false;
+    m.component = component;
+    m.mesh = mesh;
+    m.pose = pose;
+    const auto on_him = quat_from_rot(pose.turn);
+    m.centre = scaled(minus(plus(quat_rotate(on_him, scaled(box->origin, pose.scales, pose.scale)), pose.shift), pose.pivot), pose.own_scales, pose.own_scale);
+    const Vec3 e = box->extent;
+    float longest = std::sqrt(square(m.centre));
+    for (int k = 0; k < 3; ++k) {
+        const Vec3 side{k == 0 ? e.x : 0.f, k == 1 ? e.y : 0.f, k == 2 ? e.z : 0.f};
+        m.axes[k] = scaled(quat_rotate(on_him, scaled(side, pose.scales, pose.scale)), pose.own_scales, pose.own_scale);
+        longest += std::sqrt(square(m.axes[k]));
+    }
+    m.reach = longest * 1.001f + 1.f;  // more than all the roundings
+    return true;
+}
+
+float outside(Vec3 lo, Vec3 at, Vec3 hi) {
+    const auto beyond = [](float low, float x, float high) { return low > x ? x - low : x > high ? x - high : 0.f; };
+    return square({beyond(lo.x, at.x, hi.x), beyond(lo.y, at.y, hi.y), beyond(lo.z, at.z, hi.z)});
+}
+bool slow_touches(World& w, Object* other, Vec3 at, float most) {
     const auto& row = rows().agent(other);
     if (!on(row.collides, other)) return false;
-    const Body& body = body_of(w, other, row);
-    const auto beyond = [](float lo, float x, float hi) { return lo > x ? x - lo : x > hi ? x - hi : 0.f; };
-    return most >= square({beyond(body.lo.x, at.x, body.hi.x), beyond(body.lo.y, at.y, body.hi.y), beyond(body.lo.z, at.z, body.hi.z)});
+    const auto& body = slow_body(w, other, row);
+    return most >= outside(body.lo, at, body.hi);
 }
+
+// ActorRadiusCheck (0x0102d620, 0x0102c540): the box of a component comes within the radius, here its square.
+bool crowd_touches(World& w, Object* other, Member& m, Vec3 at, float most) {
+    const auto& row = rows().agent(other);
+    if (!on(row.collides, other)) return false;
+    if (!settle(w, other, row, m)) return slow_touches(w, other, at, most);
+    const auto turn = quat_from_rot(value<Rot3>(row.rotation, other));
+    const Vec3 centre = plus(quat_rotate(turn, m.centre), value<Vec3>(row.at, other));
+    Vec3 half{};
+    for (const Vec3& side : m.axes) {
+        const Vec3 axis = quat_rotate(turn, side);
+        half = {half.x + std::fabs(axis.x), half.y + std::fabs(axis.y), half.z + std::fabs(axis.z)};
+    }
+    return most >= outside(minus(centre, half), at, plus(centre, half));
+}
+
 // The PC asks the octree of all actors and keeps the members of a crowd, whoever their spawner is. We hold those in the
-// lists of the spawners.
+// lists of the spawners. Each tick all of them ask, and nearly all the others are too far for any turn of their box: his
+// place alone says it. The reach of a member who has not made a step in this tick or the last one is not trusted.
 void crowd_near(World& w, Object* agent, Vec3 at, float radius, std::vector<Object*>& found) {
     auto* kismet = w.kismet();
     if (!kismet) return;
     const float most = radius * radius;
+    auto& all = rows();
     for (auto* spawner : kismet->crowds()) {
-        const auto& list = array(rows().spawner(spawner).members, spawner);
+        const auto& list = array(all.spawner(spawner).members, spawner);
+        if (!list.num) continue;
+        auto& seats = all.seats[spawner];
+        if (seats.size() != size_t(list.num)) seats.resize(size_t(list.num));
         for (int i = 0; i < list.num; ++i) {
             auto* other = static_cast<Object**>(list.data)[i];
-            if (!other || other == agent || !w.is_live(other)) continue;
-            if (crowd_touches(w, other, at, most)) found.push_back(other);
+            if (!other || other == agent) continue;
+            auto& seat = seats[size_t(i)];
+            if (seat.agent != other) seat = {other, &all.members[other]};
+            const Member& m = *seat.member;
+            if (m.mesh && (m.seen == all.now || m.seen == all.before) && other->props) {
+                const auto& row = all.agent(other);
+                const Vec3 there = value<Vec3>(row.at, other);
+                const float reach = m.reach + radius;
+                if ((std::fabs(there.x - at.x) > reach || std::fabs(there.y - at.y) > reach || std::fabs(there.z - at.z) > reach) &&
+                    value<Object*>(row.mesh, other) == m.component) continue;
+            }
+            if (w.is_live(other) && crowd_touches(w, other, *seat.member, at, most)) found.push_back(other);
         }
     }
+}
+void slow_near(World& w, Object* agent, Vec3 at, float radius, std::vector<Object*>& found) {
+    auto* kismet = w.kismet();
+    if (!kismet) return;
+    for (auto* spawner : kismet->crowds()) {
+        const auto& list = array(rows().spawner(spawner).members, spawner);
+        for (int i = 0; i < list.num; ++i)
+            if (auto* other = static_cast<Object**>(list.data)[i]; other && other != agent && w.is_live(other) && slow_touches(w, other, at, radius * radius))
+                found.push_back(other);
+    }
+}
+// He makes a step: what the others may trust about him in this tick and the next.
+Member& crowd_member(World& w, Object* agent, const AgentRow& a) {
+    auto& all = rows();
+    if (const float now = crowd_time(w); now != all.now) {
+        all.before = all.now;
+        all.now = now;
+        if (all.members.size() > 512) all.seats.clear(), all.members.clear();  // most of them have left
+    }
+    auto& m = all.members[agent];
+    settle(w, agent, a, m);
+    m.seen = all.now;
+    return m;
 }
 
 enum class Ground { None, Hit, Kill, Die };
@@ -258,6 +399,7 @@ void start_action(World& w, Object* spawner, const SpawnerRow& s, Object* agent,
 void step(World& w, Object* spawner, Object* agent, float dt) {
     const auto& s = rows().spawner(spawner);
     const auto& a = rows().agent(agent);
+    auto& me = crowd_member(w, agent, a);
     dt = std::min(dt, .033f);
     const Vec3 at = value<Vec3>(a.at, agent);
     float push_x = 0.f, push_y = 0.f;
@@ -268,7 +410,15 @@ void step(World& w, Object* spawner, Object* agent, float dt) {
     others.clear();
     if (searches >= value<int32_t>(s.aware_every, spawner)) {
         put(a.searches, agent, 0);
-        crowd_near(w, agent, at, value<float>(s.aware, spawner), others);
+        const float radius = value<float>(s.aware, spawner);
+        if (crowd_slow) slow_near(w, agent, at, radius, others);
+        else crowd_near(w, agent, at, radius, others);
+        if (crowd_check.on) {
+            std::vector<Object*> again;
+            slow_near(w, agent, at, radius, again);
+            ++crowd_check.asked;
+            crowd_check.different += again != others;
+        }
         if (a.others.prop) {
             auto& list = *reinterpret_cast<ScriptArray*>(agent->props + a.others.offset);
             array_resize(list, int(others.size()), sizeof(Object*));
@@ -277,8 +427,13 @@ void step(World& w, Object* spawner, Object* agent, float dt) {
                 note_reference(agent, others[size_t(i)]);
             }
         }
-        if (a.way.prop)
-            a.way.set_link(w, agent, me_crowd_path(w, at, value<float>(s.path_distance, spawner), static_cast<Class*>(value<Object*>(s.node_class, spawner))));
+        if (a.way.prop) {
+            auto* nodes = static_cast<Class*>(value<Object*>(s.node_class, spawner));
+            const float distance = value<float>(s.path_distance, spawner);
+            auto* way = me_crowd_path(w, at, distance, nodes, crowd_slow ? nullptr : &me.links);
+            if (crowd_check.on) ++crowd_check.asked, crowd_check.different += way != me_crowd_path(w, at, distance, nodes);
+            a.way.set_link(w, agent, way);
+        }
     } else {
         const auto& list = array(a.others, agent);
         for (int i = 0; i < list.num; ++i) others.push_back(static_cast<Object**>(list.data)[i]);
@@ -300,7 +455,7 @@ void step(World& w, Object* spawner, Object* agent, float dt) {
         const X x = there.x - at.x, y = there.y - at.y, z = there.z - at.z;
         const float distance = float(std::sqrt((x * x + y * y) + z * z));
         auto* cylinder = value<Object*>(row.cylinder, o);
-        const float radius = cylinder ? w.get_float(cylinder, "CollisionRadius") : 0.f;
+        const float radius = cylinder ? value<float>(rows().cylinder(cylinder).radius, cylinder) : 0.f;
         if (on(row.kills, o) && value<float>(row.kill_distance, o) > distance) put(a.life, agent, .01f);
         if (radius >= distance) {
             float pull = value<float>(row.attraction, o);
@@ -387,7 +542,7 @@ void step(World& w, Object* spawner, Object* agent, float dt) {
     };
     const auto walk_again = [&] {
         put<uint8_t>(a.state, agent, 0);
-        if (auto* clip = value<Object*>(a.action_clip, agent)) crowd_free_root(w, clip, value<Object*>(a.mesh, agent));
+        if (auto* clip = value<Object*>(a.action_clip, agent)) crowd_free_root(clip, value<Object*>(a.mesh, agent));
     };
     if (near_target && !on(a.near_before, agent) && array(s.target_actions, spawner).num > 0) next_action("TargetActionInterval");
     const float now = crowd_time(w);

@@ -25,7 +25,7 @@ struct CrowdTree {
     }
 };
 inline CrowdTree* crowd_tree(World&, Object*) { static CrowdTree tree; return &tree; }
-inline Object* crowd_path(World&, Vec3, float, Class*) { return current->loose("found") ? current->object("path") : nullptr; }
+inline Object* crowd_path(World&, Vec3, float, Class*, amr::CrowdLinks* = nullptr) { return current->loose("found") ? current->object("path") : nullptr; }
 // The box of a mesh, for the case of the neighbours: the component already holds it, in the axes of the world.
 inline const MeshBox* crowd_box(const Linker&, Object* mesh) {
     static MeshBox box;
@@ -97,15 +97,12 @@ const pcbench::Register step_of("crowd_step", [](Bench& b) {
 });
 const pcbench::Register near_of("crowd_near", [](Bench& b) {
     return [&b] {
-        static int row = 0;
         const Vec3 at{b.number("at+0"), b.number("at+4"), b.number("at+8")};
         const float radius = b.number("radius");
         for (const char* n : {"0", "1", "2"}) {
             auto* other = b.object(std::string("a") + n);
-            const Rot3 before = b.world.get_rot(other, "Rotation");
-            b.world.set_rot(other, "Rotation", {++row, 0, 0});  // he turned: his box is not the one of the last row
-            b.loose(std::string("found.a") + n) = crowd_touches(b.world, other, at, radius * radius);
-            b.world.set_rot(other, "Rotation", before);
+            Member fresh;  // his box is not the one of the last row
+            b.loose(std::string("found.a") + n) = crowd_touches(b.world, other, fresh, at, radius * radius);
         }
     };
 });

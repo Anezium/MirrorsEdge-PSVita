@@ -373,6 +373,7 @@ void enter_octree(World& w, NavOctree& tree) {
     std::vector<Object*> fresh;
     for (auto* n = w.get_object(w.world_info(), "NavigationPointList"); n && !tree.holds(n);
          n = w.get_object(n, "nextNavigationPoint")) fresh.push_back(n);
+    if (fresh.empty()) return;
     path::Rows<AnchorFields> rows{false};
     path::Rows<path::SpecFields> specs{false};
     // A point is the end of many paths. Nothing moves here: measure it once.
@@ -846,19 +847,40 @@ bool me_crowd_path_ends(World& w, Object* path, Vec3& start, Vec3& end) {
 }
 
 // FNavigationOctree of the PC, 0x00fbd450: the nearest link of the crowd within twice the distance.
-Object* me_crowd_path(World& w, Vec3 at, float distance, Class* node_class) {
+Object* me_crowd_path(World& w, Vec3 at, float distance, Class* node_class, CrowdLinks* near) {
     auto* state = w.vm().me_state;
     if (!state || !node_class) return nullptr;
-    enter_octree(w, state->navigation);
+    auto& tree = state->navigation;
+    enter_octree(w, tree);
     Object* best = nullptr;
     float least = 3.4e38f;
-    state->navigation.within(at, distance * 2.f, [&](const NavOctree::Entry& e) {
+    const float reach = distance * 2.f;
+    const auto ask = [&](const NavOctree::Entry& e) {
         Vec3 start, end;
         if (!e.path || !e.node->is_a(node_class) || !w.is_live(e.node) || !me_crowd_path_ends(w, e.path, start, end)) return;
         const Vec3 p = crowd_point(at, start, end);
         const float x = p.x - at.x, y = p.y - at.y, z = p.z - at.z, away = (x * x + z * z) + y * y;
         if (least > away) least = away, best = e.path;
-    });
+    };
+    if (!near) return tree.within(at, reach, ask), best;
+    // Every tick he asks again, and in a tick he makes two or three units. The links a little farther stay the only ones
+    // that can answer until he has walked that far.
+    constexpr float walk = 100.f, margin = 1.f;
+    const auto far = [&](float now, float then) { return std::fabs(now - then) > walk - margin; };
+    if (near->octree != tree.revision() || near->node_class != node_class || near->reach != reach ||
+        far(at.x, near->at.x) || far(at.y, near->at.y) || far(at.z, near->at.z)) {
+        near->octree = tree.revision();
+        near->node_class = node_class;
+        near->at = at;
+        near->reach = reach;
+        near->links.clear();
+        const Vec3 size{reach + walk, reach + walk, reach + walk};
+        tree.visit({minus(at, size), along(at, size, 1.f)}, [&](const NavOctree::Entry& e) { if (e.path) near->links.push_back(e); });
+    }
+    const Vec3 size{reach, reach, reach};
+    const NavOctree::Box around{minus(at, size), along(at, size, 1.f)};
+    for (const auto& e : near->links)
+        if (NavOctree::touch(e.box, around) && NavOctree::inside(e.box, at, reach)) ask(e);
     return best;
 }
 

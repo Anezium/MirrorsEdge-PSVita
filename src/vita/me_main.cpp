@@ -1067,7 +1067,8 @@ int main() {
         amr::particle_order_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/particle_order_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME particle_order_slow=%d\n", amr::particle_order_slow);
         amr::crowd_on = sceIoGetstat(AMR_VITA_DATA_ROOT "/crowd.flag", &mode_stat) == 0;
-        std::fprintf(file, "ME crowd=%d\n", amr::crowd_on);
+        amr::crowd_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/crowd_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME crowd=%d slow=%d\n", amr::crowd_on, amr::crowd_slow);
         amr::template_list_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/template_list_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME template_list_slow=%d\n", amr::template_list_slow);
         amr::nodes_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/nodes_slow.flag", &mode_stat) == 0;
