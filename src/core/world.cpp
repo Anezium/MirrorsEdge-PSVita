@@ -451,6 +451,23 @@ bool World::dispatch_event(Object* o, Function* fn, const char* name,
     return ok;
 }
 
+std::vector<std::string> World::script_errors() const {
+    std::vector<std::string> out;
+    for (const auto& [text, times] : event_errors_) out.push_back(text);
+    for (const auto& path : vm_.missing_natives()) out.push_back("native not implemented: " + path);
+    return out;
+}
+
+std::vector<std::string> World::take_script_errors() {
+    std::vector<std::string> out;
+    if (!vm_.strict())  // else they end the view
+        for (const auto& text : take_native_export_errors()) ++event_errors_[text];
+    if (event_errors_.size() + vm_.missing_natives().size() == told_errors_.size()) return out;
+    for (auto& text : script_errors())
+        if (told_errors_.insert(text).second) out.push_back(std::move(text));
+    return out;
+}
+
 bool World::event_parms(Object* o, const char* name,
                         const std::function<void(Function*, uint8_t*)>& fill,
                         const std::function<void(Function*, const uint8_t*)>& read, bool native_buffer) {
