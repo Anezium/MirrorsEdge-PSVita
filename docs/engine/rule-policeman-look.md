@@ -3,7 +3,7 @@ title: A policeman looks at what he follows, and he blinks
 kind: rule
 scope: game
 status: host-proven
-commits: [570dafc8, 5cdc8c4d, 4d6ab639, 43917ef6]
+commits: [570dafc8, 5cdc8c4d, 4d6ab639, 43917ef6, fb5fbef5]
 files: [src/core/animtree.cpp, src/core/animtree.h, src/core/pose_plan.cpp, src/core/pose_plan.h, src/core/me_training.cpp, src/core/me_player.cpp, src/core/me_world.h, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
@@ -53,6 +53,8 @@ All of it follows the machine code of the PC (GOG addresses).
 - The 67 cases of the movement pass. The cases of the policemen give the same list as before the change.
 
 ## Limits and reuse
+`bot_heads_off.flag` (`ME_BOT_HEADS_OFF`) brings back the angles alone: no control of the head or of the eyes has a pose.
+
 - The PC is at 0.02 degree where we are at 0.12. When she moves, the eyes are one tick behind her, about 0.05. The rest is not explained.
 - The side to which the yaw turns comes from the machine code alone: the men recorded on the PC turn the head too little to tell.
 - One of the men of the PC has eyes up to 11 degrees away in some poses. Not explained.
