@@ -3,7 +3,7 @@ title: A policeman off his nodes goes back to the nearest one while she looks aw
 kind: rule
 scope: game
 status: host-proven
-commits: [82af6c91]
+commits: [82af6c91, cdcc24bd]
 files: [src/core/me_navigation.cpp, src/core/me_navigation.h, src/core/me_sp01.cpp]
 games: [Mirror's Edge]
 ---
@@ -17,7 +17,7 @@ here, and puts him on that node if neither he nor the node is in front of her ey
 tries again. `TdAI_Riot.SetBestAnchor` (0x011e8040), `TdAI_Tutorial.SetBestAnchor` (empty) and `CanBeAnchor` were absent too.
 
 ## Change
-The four natives and the event. `GetNearestAnchor` keeps the nodes he may use, of his own network once he has had a node, nearest in
+The four natives, `TdAI_Riot.IsWide` (0x011eaf30) and the event. `GetNearestAnchor` keeps the nodes he may use, of his own network once he has had a node, nearest in
 3-D, without a limit of distance. The master of a wide shield wall searches with the width of the wall and gets his own back.
 
 ## Why it is safe
