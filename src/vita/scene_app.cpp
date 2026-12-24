@@ -21,6 +21,7 @@
 #include <psp2/kernel/sysmem.h>
 #include "vita/me_level_display.h"
 #include "core/thread_layout.h"
+#include "core/kismet.h"
 #include "core/me_world.h"
 #include "core/perf.h"
 #include "core/spawn_cost.h"
