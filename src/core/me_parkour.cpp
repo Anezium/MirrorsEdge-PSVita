@@ -2521,7 +2521,7 @@ void me_tick_pawn_special(World& w, Object* pawn, float dt) {
     if (w.prop_of(pawn, "ASPollSlots")) sample_speed(w, pawn, dt);
     if (!apt::is_a(pawn, "TdPlayerPawn")) return;
     auto* audio = audio_instance(w.vm());
-    me_tick_zone(w, pawn, dt, audio && audio->ready() ? audio : nullptr);
+    me_tick_zone(w, pawn, dt, audio && audio->ready() ? static_cast<ZoneSounds*>(audio) : nullptr);
     // ATdPlayerPawn 0x012c466f resets a timed modifier only below zero.
     const float left = w.get_float(pawn, "GravityModifierTimer");
     if (left > 0.f) {
