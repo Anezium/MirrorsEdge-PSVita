@@ -307,7 +307,8 @@ enum KUpdateKind : uint8_t {
     KindOther, KindDelay, KindMultiLevelStreaming, KindLevelStreaming,
     KindWaitForLevelsVisible, KindPlaySound, KindInterp, KindCameraFade,
     KindChapterpoint, KindActorFactory, KindAIMoveToActor, KindPlayBink, KindTdFade,
-    KindCrossFadeMusic, KindTdAIPlayAnimation, KindCrowd, KindDummyFire, KindGrenade, KindDelaySwitch
+    KindCrossFadeMusic, KindTdAIPlayAnimation, KindCrowd, KindDummyFire, KindGrenade, KindDelaySwitch,
+    KindForceMips
 };
 
 struct KClassFields {
@@ -367,6 +368,7 @@ const KClassFields& kismet_class(Class* cls) {
         fields.ignores_off = outputs_that_ignore_off(path);
         if (path == "Engine.SeqAct_Delay") fields.update_kind = KindDelay;
         else if (path == "Engine.SeqAct_DelaySwitch") fields.update_kind = KindDelaySwitch;
+        else if (path == "Engine.SeqAct_ForceMaterialMipsResident") fields.update_kind = KindForceMips;
         else if (path == "Engine.SeqAct_MultiLevelStreaming") fields.update_kind = KindMultiLevelStreaming;
         else if (path == "Engine.SeqAct_LevelStreaming") fields.update_kind = KindLevelStreaming;
         else if (path == "Engine.SeqAct_WaitForLevelsVisible") fields.update_kind = KindWaitForLevelsVisible;
@@ -2966,6 +2968,8 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         }
     } else if (cls == "Engine.SeqAct_DelaySwitch" && lk_.profile() == GameProfile::MirrorsEdge) {
         delay_switch_activated(op);
+    } else if (cls == "Engine.SeqAct_ForceMaterialMipsResident" && lk_.profile() == GameProfile::MirrorsEdge) {
+        float_put(kprop(op, KRemainingTime), op->props, world_.get_float(op, "ForceDuration"));
     } else if (cls == "Engine.SeqAct_CauseDamageRadial" && lk_.profile() == GameProfile::MirrorsEdge) {
         radial_damage(op);
     } else if (cls == "Engine.SeqAct_Delay" || cls == "Engine.SeqAct_WaitForLevelsVisible") {
@@ -3851,6 +3855,16 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
     case KindDelaySwitch:
         if (lk_.profile() == GameProfile::MirrorsEdge) {
             *finished = delay_switch_update(op, dt, produced_output);
+            break;
+        }
+        [[fallthrough]];
+    case KindForceMips:
+        if (lk_.profile() == GameProfile::MirrorsEdge) {
+            // 0x00e0bbe0, then 0x00e08420 sends Finished. The textures themselves need nothing here.
+            const float left = kfloat(op, KRemainingTime) - dt;
+            float_put(kprop(op, KRemainingTime), op->props, left);
+            *finished = left <= 0.f;
+            if (*finished) *produced_output = fire_output(op, 0);
             break;
         }
         [[fallthrough]];
