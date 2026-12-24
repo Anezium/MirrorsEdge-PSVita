@@ -20,11 +20,11 @@ empty. The generic tick runs the script of the actor, and the generic `MoveTowar
 `src/core/me_native_gaps.cpp` lists the PC overrides that have no counterpart here: class, function, PC address and
 effect. The first tick of a class looks its parents up. The generic `MoveToward` and an actor that enters a physics mode
 without an integrator report the same way. Each function is named once per world:
-`native gap: TdVehicle_Helicopter.TickSpecial: PC 0122FB80, the dust under the rotor, first on TdVehicle_Helicopter`.
+`native gap: InterpActor.TickSpecial: PC 00E3C010, MoverFinished for a waiting controller, first on InterpActor`.
 The line goes to `boot.log` on the console, to stderr in `me_auto_player` and to a `gap` row in `me_campaign_play`.
 Remove a row with the commit that implements it. When only part of a tick is implemented,
-name the remaining effect. The [pursuit helicopter](rule-pursuit-helicopter.md) now flies, so its
-entry reports dust. Its pilot, air movement and temporary navigation anchor have left the table.
+name the remaining effect. The [pursuit helicopter](rule-pursuit-helicopter.md) now flies and raises its
+dust: it has left the table, with its pilot, air movement and temporary navigation anchor.
 
 ## Why it is safe
 The report writes nothing to the game state. The lookup is in the miss path of the class cache of the tick, once per

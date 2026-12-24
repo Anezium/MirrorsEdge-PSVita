@@ -1000,9 +1000,9 @@ void n_SetHasPhysicsAssetInstance(Vm& vm, Frame& f, Object* self, uint8_t*) {
              "physics assets are not instantiated; the flag is written");
 }
 
-// UPrimitiveComponent::SetActorCollision: this cook's declaration has exactly
-// two bool parameters (no AlwaysCheckCollision). Retail applies the flags to
-// the component and its owner actor.
+// UPrimitiveComponent::SetActorCollision (PC 0x00d32520): this cook's declaration has exactly two bool parameters
+// (no AlwaysCheckCollision). Mirror's Edge writes the flags of the component alone: a weapon thrown away turns off
+// its mesh and the pickup keeps touching with its cylinder.
 void n_PrimitiveSetActorCollision(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const bool collide = vm.get_bool(f);
     const bool block = vm.get_bool(f);
@@ -1010,6 +1010,7 @@ void n_PrimitiveSetActorCollision(Vm& vm, Frame& f, Object* self, uint8_t*) {
     if (!self || !self->props) return;
     set_bool_on(self, "CollideActors", collide);
     set_bool_on(self, "BlockActors", block);
+    if (vm.linker().profile() == GameProfile::MirrorsEdge) return;
     if (Object* owner = W(vm, f).get_object(self, "Owner")) {
         W(vm, f).set_bool(owner, "bCollideActors", collide);
         set_bool_on(owner, "bBlockActors", block);
@@ -2761,6 +2762,14 @@ void n_LensFlareSourceSetTemplate(Vm& vm, Frame& f, Object* self, uint8_t*) {
     world.set_bool(component, "bNeedsReattach", true);
 }
 
+// 00af28a0 -> 00da04d0: the flag, and the render copy of it. Nothing of ours draws a lens flare yet.
+void n_LensFlareSetIsActive(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const bool active = vm.get_bool(f);
+    vm.finish(f);
+    if (self && self->props) W(vm, f).set_bool(self, "bIsActive", active);
+    W(vm, f).note_native_gap("Engine.LensFlareComponent.SetIsActive", "lens flares are not drawn", self ? self->path() : "?");
+}
+
 // 00ad3000 -> 00fc7bb0: change bit 0 of +58, then BeginDeferredReattach
 // (00c169a0) only on a transition.
 void n_ComponentSetEnabled(Vm& vm, Frame& f, Object* self, uint8_t*) {
@@ -3374,6 +3383,17 @@ void n_MountFaceFXAnimSet(Vm& vm, Frame& f, Object*, uint8_t* r) {
     (void)set;
     log_once(vm, "Engine.FaceFXAsset.MountFaceFXAnimSet",
              "FaceFX is not implemented; the animation set is not mounted");
+}
+
+// USkeletalMeshComponent::PlayFaceFXAnim: no face moves here, so nothing starts. The action PlayFaceFXAnim asks for it
+// through the handler of its target, also in the training level.
+void n_PlayFaceFXAnim(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.get_object(f);
+    vm.get_str(f);
+    vm.get_str(f);
+    vm.finish(f);
+    if (r) put_bool(r, false);
+    log_once(vm, "Engine.SkeletalMeshComponent.PlayFaceFXAnim", "PlayFaceFXAnim: FaceFX not implemented, no face animation");
 }
 
 // Only Alice's player-pawn overrides use these cooked effects. The shared
@@ -7340,14 +7360,16 @@ void n_CanBecomeDynamic(Vm& vm, Frame& f, Object* self, uint8_t* result) {
 
 // 011c32e0 tests bit 7 and bits 1/2 or a clear bit 0 at descriptor +60.
 // Reflected bools need not share the retail x86 storage layout.
+bool me_level_on_its_way(World& w, Object* level) {
+    return level && w.get_bool(level, "bShouldBeLoaded") &&
+           (w.get_bool(level, "bHasLoadRequestPending") || w.get_bool(level, "bHasUnloadRequestPending") ||
+            !w.get_bool(level, "bIsVisible"));
+}
 bool me_loading_level(World& w) {
     bool loading = false;
     if (auto* levels = object_array(w.world_info(), "StreamingLevels")) {
         for (int i = 0; i < levels->num && !loading; ++i) {
-            auto* d = object_array_at(*levels, i);
-            loading = d && w.get_bool(d, "bShouldBeLoaded") &&
-                (w.get_bool(d, "bHasLoadRequestPending") || w.get_bool(d, "bHasUnloadRequestPending") ||
-                 !w.get_bool(d, "bIsVisible"));
+            loading = me_level_on_its_way(w, object_array_at(*levels, i));
         }
     }
     if (auto* stream = streaming_instance(); stream && !loading) {
@@ -7737,6 +7759,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         vm.register_native("Engine.CoverLink.AutoAdjustSlot", n_AutoAdjustSlot);
         vm.register_native("Engine.CoverLink.GetSlotMarker", n_GetSlotMarker);
         vm.register_native("Engine.LensFlareSource.SetTemplate", n_LensFlareSourceSetTemplate);
+        vm.register_native("Engine.LensFlareComponent.SetIsActive", n_LensFlareSetIsActive);
         vm.register_native("Engine.LightEnvironmentComponent.SetEnabled", n_ComponentSetEnabled);
         vm.register_native("Engine.LightComponent.SetEnabled", n_ComponentSetEnabled);
         vm.register_native("Engine.LightComponent.SetLightProperties", n_LightSetProperties);
@@ -7908,6 +7931,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("AliceGame.AliceGameEngine.GetAliceKeys", n_GetAliceKeys),
         NATIVE_CASE("AliceGame.AliceGameEngine.GetAliceKeyIndex", n_GetAliceKeyIndex),
         NATIVE_CASE("Engine.FaceFXAsset.MountFaceFXAnimSet", n_MountFaceFXAnimSet),
+        NATIVE_CASE("Engine.SkeletalMeshComponent.PlayFaceFXAnim", n_PlayFaceFXAnim),
         NATIVE_CASE("Engine.Actor.EnableForceTranslucency", n_EnableForceTranslucency),
         NATIVE_CASE("Engine.PrimitiveComponent.EnableForceTranslucency", n_EnableForceTranslucency),
         NATIVE_CASE("AliceGame.AlicePawn.GetCurAbilityCamera", n_GetCurAbilityCamera),

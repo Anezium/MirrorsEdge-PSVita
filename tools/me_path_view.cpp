@@ -112,12 +112,12 @@ std::vector<MePostSettings> grades(const std::string& data, const std::string& p
 struct Finish {
     vita::PostLut lut;
     const MePostSettings& settings;
-    float exposure;
+    float exposure, gamma;
     static float encode(float x) {
         return std::clamp(std::min({x * 1023 / 255, x * 511.5f / 255 + 32 / 255.f, x * 255.75f / 255 + 64 / 255.f,
                                     x * 127.875f / 255 + 128 / 255.f}), 0.f, 1.f);
     }
-    Finish(const MePostSettings& s, const Picture& p) : settings(s) {
+    Finish(const MePostSettings& s, const Picture& p, float g) : settings(s), gamma(g) {
         double sum = 0;
         size_t n = 0;
         for (size_t i = 0; i < p.vertex.size(); ++i) if (p.vertex[i] >= 0) {
@@ -127,7 +127,7 @@ struct Finish {
         const float light = n ? float(sum / n) : .25f;
         const float root = s.bound(std::sqrt(.25f / std::clamp(light, 1.e-7f, 5000.f)));
         exposure = root * root * s.manual;
-        lut.rebuild_me(s, 2.2f);
+        lut.rebuild_me(s, gamma);
     }
     void shown(const float linear[3], float out[3]) const {
         float stored[3];
@@ -135,7 +135,7 @@ struct Finish {
             stored[k] = std::round(encode(std::max(0.f, linear[k]) * exposure / vita::PostLut::range(settings)) * 255) / 255;
         lut.apply(stored, out);
     }
-    void exact(const float linear[3], float out[3]) const { graded(settings, linear, exposure, 2.2f, out); }
+    void exact(const float linear[3], float out[3]) const { graded(settings, linear, exposure, gamma, out); }
     static void graded(const MePostSettings& s, const float linear[3], float exposure, float gamma, float out[3]) {
         float x[3];
         for (int k = 0; k < 3; ++k) x[k] = std::max(0.f, linear[k]) * exposure;
@@ -155,9 +155,10 @@ int run(int argc, char** argv) {
     for (int i = 1; i + 1 < argc; i += 2) arg[argv[i]] = argv[i + 1];
     if (argc % 2 == 0 || !arg.count("--scenes") || !arg.count("--cameras"))
         fail("usage: me_path_view --scenes <chapter dir> --cameras <tsv> [--captures <dir>] [--report <tsv>] "
-             "[--pictures <dir>] [--threads 6] [--data <game data> --plain <dir> --chapter SP01b]");
+             "[--pictures <dir>] [--threads 6] [--data <game data> --plain <dir> --chapter SP01b] [--gamma 2]");
     const auto views = read_views(arg["--cameras"]);
     const int threads = arg.count("--threads") ? std::stoi(arg["--threads"]) : 6;
+    const float screen_gamma = arg.count("--gamma") ? std::stof(arg["--gamma"]) : kMeDisplayGamma;
     const fs::path root = arg["--scenes"], pictures = arg["--pictures"], captures = arg["--captures"];
     if (!pictures.empty()) fs::create_directories(pictures);
     std::ofstream report;
@@ -329,7 +330,7 @@ int run(int argc, char** argv) {
                         return std::sqrt(std::max(0.f, ours.light[i * 3 + k] * v.exposure)); });
                 }
                 if (!grade.empty()) {
-                    const Finish finish(grade[job.view - first], ours);
+                    const Finish finish(grade[job.view - first], ours, screen_gamma);
                     std::vector<float> shown(ours.rgb.size()), exact(ours.rgb.size());
                     double worst = 0;
                     size_t steps = 0;

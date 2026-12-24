@@ -709,13 +709,7 @@ void td_bot_td_set_rotation(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     Rot3 rotation{};
     vm.get_struct(f, &rotation, sizeof rotation);
     vm.finish(f);
-    auto& w = *vm.world;
-    const auto& math = UeMath::get();
-    const float flat = math.cos_u(rotation.pitch);
-    w.set_vec(self, "DirectionOfMovement", {flat * math.cos_u(rotation.yaw), flat * math.sin_u(rotation.yaw),
-                                            math.sin_u(rotation.pitch)});
-    write_int(w, self, "CurrentRotationSpeed", 0);
-    w.set_rot(self, "Rotation", rotation);
+    me_bot_set_rotation(*vm.world, self, rotation);
     const uint32_t applied = 1;
     if (result) std::memcpy(result, &applied, sizeof applied);
 }
@@ -1959,6 +1953,14 @@ MeHudAction Session::press_hud(MeHudKey key) {
     return action;
 }
 
+// LoadMap 0x011c6a70 sends both kinds, in the order of the events of the checkpoint. On a reload
+// TdSPStoryGame.TriggerEventsOnLevelReload does the same.
+static bool checkpoint_event(const Object* ev) {
+    if (!ev || !ev->cls) return false;
+    const auto name = ev->cls->name;
+    return name == names().make("SeqEvt_TdCheckpointActivated") || name == names().make("SeqEvt_TdCheckpointLoaded");
+}
+
 GameStartup Session::start() {
     if (!streaming || player_) throw std::logic_error("expected a prepared story world");
     auto& w = scene.world;
@@ -1981,8 +1983,7 @@ GameStartup Session::start() {
     if (game.error.empty()) state_.runner_vision.start(w, game.player_controller);
     if (game.player_start == start && game.pawn) {
         for (auto* ev : w.kismet()->events())
-            if (ev->cls->name == names().make("SeqEvt_TdCheckpointLoaded") &&
-                w.get_object(ev, "Originator") == start)
+            if (checkpoint_event(ev) && w.get_object(ev, "Originator") == start)
                 w.kismet()->activate_event(ev, start, game.pawn);
     }
     return game;
@@ -2182,9 +2183,8 @@ namespace {
 // sequence. These bits are the pending activations: Kismet only queues
 // delayed inputs when it consumes them on the first sequence tick.
 void clear_checkpoint_impulses(World& w) {
-    const auto loaded = names().make("SeqEvt_TdCheckpointLoaded");
     for (auto* ev : w.kismet()->events()) {
-        if (!ev || ev->package != w.world_info()->package || !ev->cls || ev->cls->name != loaded) continue;
+        if (!ev || ev->package != w.world_info()->package || !checkpoint_event(ev)) continue;
         auto* links = w.prop_of(ev, "OutputLinks");
         auto* inner = links && links->pk == PropKind::Array ? prop_inner(links) : nullptr;
         auto* row = inner && inner->pk == PropKind::Struct ? prop_struct_type(inner) : nullptr;
@@ -2393,6 +2393,14 @@ bool Session::player_view(PlayerCameraPOV& view, std::string& error) const {
     return false;
 }
 }  // namespace amr::sp01
+
+void amr::me_bot_set_rotation(World& w, Object* pawn, Rot3 rotation) {
+    const auto& math = UeMath::get();
+    const float flat = math.cos_u(rotation.pitch);
+    w.set_vec(pawn, "DirectionOfMovement", {flat * math.cos_u(rotation.yaw), flat * math.sin_u(rotation.yaw), math.sin_u(rotation.pitch)});
+    sp01::write_int(w, pawn, "CurrentRotationSpeed", 0);
+    w.set_rot(pawn, "Rotation", rotation);
+}
 
 bool amr::me_bot_busy_crouching(World& w, Object* pawn) { return sp01::busy_crouching(w, pawn) != 0; }
 

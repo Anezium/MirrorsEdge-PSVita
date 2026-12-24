@@ -43,4 +43,4 @@ and the collision.
 
 ## Limits and reuse
 In `test_me_sp01_kismet_ai.cpp` the expected count `swat_ends` went from 4 to 5, because a stopped animation now gives two
-outputs. That test has not run since the change. `SeqAct_TdTutorialCompleted` still differs and belongs to the menus.
+outputs. That test has not run since the change. For `SeqAct_TdTutorialCompleted` see the entry of the story nodes that wait.

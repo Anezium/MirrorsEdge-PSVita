@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -18,6 +19,7 @@
 #include "core/me_trace.h"
 #include "core/movement.h"
 #include "core/ue_math.h"
+#include "me_opening_locks.h"
 #include "test.h"
 
 using namespace amr;
@@ -45,6 +47,7 @@ void check_sp00_arc(int hz, int run_ticks, const char* data, const char* alc, in
     std::string why;
     if (!session.prepare(alc, why)) throw std::runtime_error(why);
     const auto game = session.start();
+    me_keep_tutorial_input(session.world);
     auto* pawn = game.pawn;
     CHECK(game.error.empty() && pawn && game.player_input);
     if (!game.error.empty() || !pawn || !game.player_input) return;
@@ -181,7 +184,7 @@ void check_sp00_arc(int hz, int run_ticks, const char* data, const char* alc, in
 }
 }  // namespace
 
-TEST(me_parkour_sp00_component_reactivates_motion_candidate) {
+TEST(me_parkour_sp00_component_switched_off_keeps_its_owner) {
     const char* data = std::getenv("ME_SP00_DATA");
     const char* alc = std::getenv("ME_SP00_ALC");
     if (!data && !alc) return;
@@ -215,12 +218,13 @@ TEST(me_parkour_sp00_component_reactivates_motion_candidate) {
         frame.code = args;
         frame.code_size = sizeof args;
         native(*runtime.vm, frame, cylinder, nullptr);
-        CHECK(w.get_bool(pawn, "bCollideActors") == enabled);
+        CHECK(w.get_bool(cylinder, "CollideActors") == enabled);
+        CHECK(w.get_bool(pawn, "bCollideActors"));  // PC 0x00d32520 writes the component alone
         const auto& candidates = w.motion_candidates();
-        CHECK((std::find(candidates.begin(), candidates.end(), pawn) != candidates.end()) == enabled);
+        CHECK(std::find(candidates.begin(), candidates.end(), pawn) != candidates.end());
     };
-    toggle(false);  // Populate the snapshot while the owner is excluded.
-    toggle(true);   // No tick, spawn or Kismet activation to refresh it.
+    toggle(false);
+    toggle(true);
 }
 
 TEST(me_parkour_sp00_mesh_offset_recovery) {
@@ -235,6 +239,7 @@ TEST(me_parkour_sp00_mesh_offset_recovery) {
         std::string why;
         if (!session.prepare(alc, why)) throw std::runtime_error(why);
         auto* pawn = session.start().pawn;
+        me_keep_tutorial_input(session.world);
         auto& w = session.world;
         auto* first = apt::property(pawn, "Mesh1p").object();
         auto* third = apt::property(pawn, "Mesh3p").object();
@@ -293,6 +298,7 @@ static void check_coil_boost(const char* data, const char* alc, int hz, bool cei
     std::string why;
     if (!session.prepare(alc, why)) throw std::runtime_error(why);
     const auto game = session.start();
+    me_keep_tutorial_input(session.world);
     auto& w = session.world;
     auto* pawn = game.pawn;
     if (!pawn || !game.error.empty()) throw std::runtime_error("SP00 coil start failed");
@@ -379,6 +385,7 @@ static void check_sp00_air_turn(const char* data, const char* alc, int hz, AirTu
     std::string why;
     if (!session.prepare(alc, why)) throw std::runtime_error(why);
     const auto game = session.start();
+    me_keep_tutorial_input(session.world);
     auto& w = session.world;
     auto* pawn = game.pawn;
     if (!pawn || !game.error.empty()) throw std::runtime_error("SP00 turn start failed");
@@ -480,6 +487,7 @@ static void check_sp00_run_input(const char* data, const char* alc, int hz) {
     std::string why;
     if (!session.prepare(alc, why)) throw std::runtime_error(why);
     const auto game = session.start();
+    me_keep_tutorial_input(session.world);
     auto* pawn = game.pawn;
     auto* pc = game.player_controller;
     if (!game.error.empty() || !pawn || !game.player_input || !pc) throw std::runtime_error("SP00 run start failed");
@@ -581,6 +589,7 @@ static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, 
     std::string why;
     if (!session.prepare(alc, why)) throw std::runtime_error(why);
     const auto game = session.start();
+    me_keep_tutorial_input(session.world);
     auto* pawn = game.pawn;
     if (!game.error.empty() || !pawn || !game.player_input) throw std::runtime_error("SP00 ledge start failed");
     auto& w = session.world;
@@ -785,6 +794,7 @@ TEST(me_parkour_sp00_volume_underside) {
     std::string why;
     if (!session.prepare(alc, why)) throw std::runtime_error(why);
     const auto game = session.start();
+    me_keep_tutorial_input(session.world);
     auto* pawn = game.pawn;
     if (!game.error.empty() || !pawn) throw std::runtime_error("SP00 ledge start failed");
     auto& w = session.world;
@@ -821,6 +831,7 @@ static void check_sp00_gap_press(const char* data, const char* alc, int hz, GapP
     std::string why;
     if (!session.prepare(alc, why)) throw std::runtime_error(why);
     const auto game = session.start();
+    me_keep_tutorial_input(session.world);
     auto* pawn = game.pawn;
     if (!game.error.empty() || !pawn || !game.player_input) throw std::runtime_error("SP00 gap start failed");
     auto& w = session.world;
@@ -971,6 +982,7 @@ static void check_sp00_roof_run(const char* data, const char* alc, int hz, float
     std::string why;
     if (!session.prepare(alc, why)) throw std::runtime_error(why);
     const auto game = session.start();
+    me_keep_tutorial_input(session.world);
     auto* pawn = game.pawn;
     CHECK(game.error.empty() && pawn && game.player_input);
     if (!game.error.empty() || !pawn || !game.player_input) return;
@@ -1081,6 +1093,7 @@ static void check_sp00_traversal(const char* data, const char* alc, int hz, int 
     std::string why;
     if (!session.prepare(alc, why)) throw std::runtime_error(why);
     const auto game = session.start();
+    me_keep_tutorial_input(session.world);
     auto& w = session.world;
     auto* pawn = game.pawn;
     CHECK(game.error.empty() && pawn && game.player_input);
@@ -1185,6 +1198,7 @@ static void check_sp00_curb(const char* data, const char* alc, int hz) {
     std::string why;
     if (!session.prepare(alc, why)) throw std::runtime_error(why);
     const auto game = session.start();
+    me_keep_tutorial_input(session.world);
     auto& w = session.world;
     auto* pawn = game.pawn;
     CHECK(game.error.empty() && pawn && game.player_input);
@@ -1397,6 +1411,60 @@ TEST(me_parkour_flush_inside_a_command_leaves_no_key_behind) {
     CHECK(events == std::vector<std::string>({"Jump", "StopJump", "Crouch", "StopCrouch"}));
 }
 
+TEST(me_parkour_controller_types_follow_the_bindings) {
+    std::map<std::string, std::string> file{
+        {"XboxTypeS_LeftShoulder", "GBA_Jump"}, {"XboxTypeS_LeftTrigger", "GBA_Crouch"},
+        {"XboxTypeS_RightShoulder", "GBA_LookBehind"}, {"XboxTypeS_RightTrigger", "GBA_Fire"},
+        {"XboxTypeS_LeftX", "GBA_Strafe_Gamepad"}, {"XboxTypeS_RightX", "GBA_Turn_Gamepad"}};
+    auto command = [&](const char* key, std::string& out) {
+        const auto at = file.find(key);
+        if (at == file.end()) return false;
+        out = at->second;
+        return true;
+    };
+    // What a press and a release of each button send. Start acts on the release.
+    const std::vector<std::pair<uint32_t, std::vector<std::string>>> usual{
+        {MeCross, {"UsePress", "UseRelease"}}, {MeSquare, {"AttackPress", "AttackRelease"}},
+        {MeCircle, {"LookAtPress", "LookAtRelease"}}, {MeTriangle, {"PressedSwitchWeapon"}},
+        {MeL1, {"Jump", "StopJump"}}, {MeR1, {"LookBehind"}}, {MeL2, {"Crouch", "StopCrouch"}},
+        {MeR2, {"AttemptReactionTime"}}, {MeStart, {"PauseGame"}}, {MeUp, {"ZoomWeapon"}}};
+    MeParkourInput input;
+    auto check = [&](bool swapped) {
+        for (const auto& [button, expected] : usual) {
+            const uint32_t pressed = !swapped ? button : button == MeL1 ? MeL2 : button == MeL2 ? MeL1 : button;
+            std::vector<std::string> sent;
+            auto send = [&](const char* action) { sent.emplace_back(action); };
+            input.update(input.actions(pressed), send);
+            input.update(input.actions(0), send);
+            CHECK(sent == expected);
+        }
+    };
+    check(false);
+    for (int type = 0; type < 4; ++type) {  // A, B the sticks, C the shoulders, D both; each as the script writes it
+        auto bindings = file;
+        if (type & 1) std::swap(bindings["XboxTypeS_LeftX"], bindings["XboxTypeS_RightX"]);
+        if (type & 2) {
+            std::swap(bindings["XboxTypeS_LeftShoulder"], bindings["XboxTypeS_RightShoulder"]);
+            std::swap(bindings["XboxTypeS_LeftTrigger"], bindings["XboxTypeS_RightTrigger"]);
+        }
+        std::swap(file, bindings);
+        input.bind(command);
+        std::swap(file, bindings);
+        CHECK_EQ(input.sticks_swapped(), bool(type & 1));
+        CHECK_EQ(input.shoulders_swapped(), bool(type & 2));
+        check(type & 2);
+        if (!(type & 2))
+            for (uint32_t buttons = 0; buttons < 1024; ++buttons) CHECK_EQ(input.actions(buttons), buttons);
+        CHECK_EQ(input.actions(MeL1 | MeL2 | MeUp), uint32_t(MeL1 | MeL2 | MeUp));
+    }
+    MeParkourInput next;
+    next.take_keys(input);
+    CHECK(next.sticks_swapped() && next.shoulders_swapped());
+    file.clear();  // a list without the pad leaves the last choice
+    input.bind(command);
+    CHECK(input.sticks_swapped() && input.shoulders_swapped());
+}
+
 TEST(me_parkour_combat_edges_use_exported_commands) {
     MeParkourInput input;
     std::vector<std::string> events;
@@ -1427,6 +1495,7 @@ static void check_story_inputs(int hz) {
     CHECK(game.error.empty() && game.pawn && game.player_controller);
     if (!game.error.empty() || !game.pawn || !game.player_controller) return;
     auto& w = session.scene.world;
+    me_keep_story_input(w);
     PadSample pad{};
     pad.dt = 1.f / hz;
     auto& k = *w.kismet();
@@ -1512,6 +1581,7 @@ static void check_story_roof_run(const char* data, const char* stage, int hz) {
     CHECK(game.error.empty() && game.pawn && game.player_controller);
     if (!game.error.empty() || !game.pawn || !game.player_controller) return;
     auto& w = session.scene.world;
+    me_keep_story_input(w);
     const auto start = w.get_vec(game.pawn, "Location");
     auto pos = start;
     bool jumped = false, crouched = false, slid = false;

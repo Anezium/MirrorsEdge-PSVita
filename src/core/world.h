@@ -427,6 +427,7 @@ private:
     Class* td_hud_class_ = nullptr;
     Class* td_weapon_class_ = nullptr;
     Class* td_voice_manager_class_ = nullptr;
+    Class* flare_class_ = nullptr;
     std::vector<Object*> actors_;
     mutable std::unordered_map<const Class*, std::vector<size_t>> actor_class_slots_;
     mutable std::vector<Class*> actor_classes_;  // parallel to actors_, kept in step
@@ -490,6 +491,7 @@ private:
     std::vector<Object*> tick_list_;  // full snapshot for the current iteration
     std::vector<uint64_t> tick_awake_;  // a bit for each slot of it to visit: neither static nor asleep
     std::vector<std::pair<Object*, bool>> tick_moves_;  // what joined or left since, for the next tick
+    std::vector<size_t> tick_late_;  // the slots of the actors that tick after the walk
     size_t tick_holes_ = 0;
     size_t watched_stores_ = 0;
     void rouse(Object* actor);
