@@ -417,6 +417,8 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
             pad.dt = std::min(.1f, float(now - last) / 1e6f);
             last = now;
             order = title.frame(pad);
+            title.menus().give_back();
+            title.menus().take_notes();
             draw.stage(order ? nullptr : &title.menus().runtime(), float(now / 1000 % 3600000) / 1000.f);
             renderer->wait_previous_frame();
             if (!draw.flush(*renderer)) {
@@ -1339,6 +1341,10 @@ int main() {
     }
     const auto chapters = installed_chapters();
     SceIoStat st{};
+    amr::me_menu_room = [] {
+        const auto used = size_t(mallinfo().uordblks);
+        return used < _newlib_heap_size_user ? size_t(_newlib_heap_size_user - used) : size_t(0);
+    };
     amr::me_real_menus = sceIoGetstat(AMR_VITA_DATA_ROOT "/real_menus.flag", &st) == 0;
     amr::me_menu_folders = {std::string(root) + "/menus"};
     log(std::string("real menus: ") + (amr::me_real_menus ? "on" : "off"));

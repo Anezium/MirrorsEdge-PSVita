@@ -4,6 +4,7 @@
 #include <cstring>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <sstream>
 #include <stdexcept>
 #ifdef __GLIBC__
@@ -51,6 +52,8 @@ void say(MeMenus& menus, World& w, const std::string& step) {
             line += text;
         }
     std::cout << line << '\n';
+    for (const auto& note : menus.take_notes()) std::cout << "note\t" << note << '\n';
+    if (menus.take_plain_pause()) std::cout << "plain pause\t\n";
 }
 
 // An event of the scripts, without parameters: event:pawn:Suicide, event:game:RestartFromLastCheckpoint.
@@ -171,7 +174,7 @@ void events(ui::Runtime& r, uint32_t seed, int count) {
     }
 }
 
-// Steps: a button, a number of frames to wait, camera, heap, picture:<file.ppm>, list:<word of a class name> or event:<game, pawn, player>:<name>.
+// Steps: a button, a number of frames to wait, camera, heap, made, room:<bytes>, picture:<file.ppm>, list:<word of a class name> or event:<game, pawn, player>:<name>.
 int main(int argc, char** argv) try {
     if (argc < 5) {
         std::cerr << "usage: me_menus_play title <data> <save> <folder:folder...> [step...]\n"
@@ -194,7 +197,7 @@ int main(int argc, char** argv) try {
     }
     MeMenuPad pad;
     int next = 0;  // the first step that nobody did yet
-    const auto play = [&](MeMenus& menus, World& w, const std::function<MeMenuOrder()>& frame) {
+    const auto play = [&](MeMenus& menus, World& w, const std::function<MeMenuOrder()>& next_frame) {
         menus.runtime().resize(1280.f, 720.f);
         say(menus, w, "start");
         while (next < argc) {
@@ -220,8 +223,24 @@ int main(int argc, char** argv) try {
                 say(menus, w, step);
                 continue;
             }
+            if (step == "made") {  // what the scripts made since the last time and is still there, by class and owner
+                static std::map<std::string, int> before;
+                std::map<std::string, int> now;
+                menus.runtime().vm.for_each_created([&](Object& o) { ++now[names().str(o.cls->name) + " " + std::to_string(o.props_size) + " of " + (o.outer && o.outer->cls ? names().str(o.outer->cls->name) : "-")]; });
+                for (const auto& row : now)
+                    if (row.second != before[row.first]) std::cout << "made\t" << row.first << '\t' << row.second - before[row.first] << '\n';
+                before = std::move(now);
+                std::cout << "log lines\t" << menus.runtime().vm.log().size() << '\n';
+                continue;
+            }
             if (step == "heap") {
                 heap();
+                continue;
+            }
+            if (step.rfind("room:", 0) == 0) {  // the free bytes that the pages find
+                static size_t room;
+                room = size_t(std::atoll(step.c_str() + 5));
+                me_menu_room = [] { return room; };
                 continue;
             }
             if (step == "levels") {  // the levels that somebody waits for
@@ -254,6 +273,11 @@ int main(int argc, char** argv) try {
             }
             int frames = std::atoi(step.c_str());
             MeMenuOrder order;
+            const auto frame = [&] {
+                const auto wanted = next_frame();
+                menus.give_back();
+                return wanted;
+            };
             for (const auto& button : kButtons)
                 if (step == button.name) {
                     pad.buttons = button.bit;

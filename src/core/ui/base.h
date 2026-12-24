@@ -74,6 +74,7 @@ struct Runtime::Impl {
     std::string (*label_text)(Runtime&, Object* widget, const std::string& text) = nullptr;  // given by the data part
     void (*scene_shown)(Runtime&, Object* scene) = nullptr;  // before the first focus, given by the data part
     void (*play)(Runtime&, Object* cue, int32_t player) = nullptr;
+    std::vector<Object*> closed;  // copies of scenes that nobody shows any more, for MeMenus::give_back
     std::vector<std::pair<const char*, NativeFn>> before;  // natives of the game that this replaces, given back at the end
     Object* player = nullptr;      // the Engine.LocalPlayer that the menus belong to
     Class* widget_type = nullptr;  // Engine.UIObject

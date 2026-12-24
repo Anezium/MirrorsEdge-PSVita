@@ -16,11 +16,14 @@ import unittest
 PROGRAM, PACKAGES, FRONT, STAGE = (os.environ.get("ME_MENUS_" + n) for n in ("PROGRAM", "PACKAGES", "FRONT", "STAGE"))
 STORY = "?AllowCPSaving=TRUE?AllowLevelAchievements=TRUE"
 END = "op:SeqAct_TdTutorialCompleted"
+VISIT = "start 20 down 15 cross 40 cross 40 circle 30 circle 30 circle 30 heap "  # the pause, the options, a page of them, back
 WALKS = {  # the place, a save, and what the player does: buttons and numbers of frames
     "new game": ("title", "", "150 cross 90 cross 60 cross 60"),
     "continue": ("title", "SP01a:News_Chopper", "150 cross 90 cross 60"),
     "pause": ("story", "", "60 start 30 circle 30 start 30"),
     "options": ("story", "", "60 start 30 down 20 cross 60 cross 60 down 20 circle 40 circle 40 circle 60 30 start 40"),
+    "twenty visits": ("story", "", "60 " + 20 * VISIT),
+    "no room": ("story", "", "60 room:1000000 start 30 room:6000000 60 start 30"),
     "quit": ("story", "", "60 start 30 up 20 cross 40 cross 40 cross 40"),
     "death": ("story", "", "60 event:pawn:Suicide 60 120 120 120 start 30 circle 30"),
     "last checkpoint": ("story", "", "60 event:game:RestartFromLastCheckpoint 60 120 120 start 30"),
@@ -107,6 +110,19 @@ class Menus(unittest.TestCase):
         self.assertTrue(any(">" in scene for scene, _, _ in seen), seen)
         self.assertIn(("", "-", "runs"), seen[4:])
         self.assertEqual(seen[-1][::2], ("TdSPPause", "paused"))
+
+    def test_twenty_visits_give_everything_back(self):
+        held = [int(r[1]) for r in self.rows("twenty visits") if r[0] == "heap"]
+        self.assertEqual(len(held), 20)
+        self.assertLess(held[-1] - held[1], 40000, held)  # the first visits fill tables that stay
+
+    def test_without_room_the_plain_pause_is_asked_for(self):
+        rows = self.rows("no room")
+        self.assertEqual(sum(r[0] == "plain pause" for r in rows), 1)
+        self.assertEqual(sum(r[0] == "note" and "no room" in r[1] for r in rows), 1)
+        seen = self.scenes("no room")
+        self.assertEqual(seen[3], ("", "-", "runs"))
+        self.assertEqual(seen[-1], ("TdSPPause", "ResumeGameButton", "paused"))  # with room for it
 
     def test_quit_asks_and_goes_to_the_main_menu(self):
         self.assertTrue(any("TdMessageBox" in scene for scene, _, _ in self.scenes("quit")))

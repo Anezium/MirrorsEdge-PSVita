@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <stdexcept>
 
+#include "core/activation_timing.h"
 #include "core/kismet.h"
 #include "core/me_campaign.h"
 #include "core/me_world.h"
@@ -15,11 +16,14 @@
 namespace amr {
 
 bool me_real_menus = false;
+size_t (*me_menu_room)() = nullptr;
 std::vector<std::string> me_menu_folders;
 
 namespace {
 
 constexpr const char* kTutorialMap = "tutorial_p";
+// The pause with a page of its options takes 1.2 MB on the host; the rest is for the game (docs/engine/perf-menu-memory.md).
+constexpr size_t kPauseRoom = 3u << 20;
 
 const struct { uint32_t bit; const char* key; } kKeys[] = {
     {MeMenuPad::Cross, "XboxTypeS_A"},      {MeMenuPad::Circle, "XboxTypeS_B"},
@@ -70,9 +74,10 @@ MeMenuOrder me_menu_order(const std::string& command) {
 }
 
 std::vector<std::string> me_menu_packages(bool title) {
-    std::vector<std::string> names = {"EngineFonts", "DefaultUISkin", "UI_Fonts_Final", "UI_Skins", "TdUIResources", "TdUI"};
-    if (title) names.push_back("TdUI_FrontEnd");
-    names.insert(names.end(), {"TdUI_InGame", "TdUI_InGame_Tutorial", "TdUI_Options", "UI_Fonts_PS3", "UI_Menus"});
+    std::vector<std::string> names = {"EngineFonts", "DefaultUISkin", "UI_Fonts_Final", "UI_Skins", "TdUIResources"};
+    // Every map of the story holds a copy of its pause, and TdGame one of all the options, as the PC program loads them.
+    if (title) names.insert(names.end(), {"TdUI", "TdUI_FrontEnd", "TdUI_InGame", "TdUI_InGame_Tutorial", "TdUI_Options"});
+    names.insert(names.end(), {"UI_Fonts_PS3", "UI_Menus"});
     if (title) names.insert(names.end(), {"TdUI_FrontEnd_TimeTrial", "TdUIResources_CheckpointImages", "TdMenuContent"});
     return names;
 }
@@ -161,6 +166,11 @@ bool MeMenus::paused() const {
 void MeMenus::game_button(uint32_t bit) {
     auto* controller = player_.controller();
     if (!controller) return;
+    if (const size_t room = me_menu_room ? me_menu_room() : SIZE_MAX; room < kPauseRoom && !scene_open()) {
+        plain_pause_ = bit == MeMenuPad::Start;
+        notes_.push_back("no room for the pause: " + std::to_string(room) + " bytes free, needs " + std::to_string(kPauseRoom));
+        return;
+    }
     if (bit == MeMenuPad::Start) world_.event(controller, "PauseGame");
     if (bit == MeMenuPad::Select) {
         world_.event(controller, "SkipCutscene");
@@ -195,6 +205,21 @@ void MeMenus::keys(const MeMenuPad& pad) {
 }
 
 void MeMenus::step(float dt) { runtime_->tick(dt); }
+
+void MeMenus::give_back() {
+    auto& closed = runtime_->impl().closed;
+    if (closed.empty() || !vm_.at_unload_safe_point()) return;
+    const auto begin = activation_clock();
+    ObjectSet leaving(closed.begin(), closed.end());
+    for (auto* scene : closed) runtime_->impl().docking.erase(scene);
+    closed.clear();
+    auto& linker = vm_.linker();
+    const auto removed = world_.detach_level_objects(leaving);
+    linker.clear_departed({}, removed);
+    linker.purge_departed();
+    linker.reclaim(UINT64_MAX);
+    notes_.push_back("scenes given back: " + std::to_string(removed.size()) + " objects us=" + std::to_string(activation_clock() - begin));
+}
 
 MeMenuOrder MeMenus::take_order() {
     using Go = MeMenuOrder::Go;

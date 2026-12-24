@@ -273,6 +273,8 @@ Object* scene_by_tag(Runtime& r, Name tag, Object* player) {
 Object* initialize_scene(Runtime& r, Object* source, Object* player) {
     if (!source) return nullptr;
     auto* scene = source->outer == r.client ? source : copy_scene(r, source);
+    auto& closed = r.impl().closed;
+    closed.erase(std::remove(closed.begin(), closed.end(), scene), closed.end());
     auto& w = r.world;
     if (scene != source) w.set_name(scene, "SceneTag", w.get_name(source, "SceneTag"));
     w.set_object(scene, "PlayerOwner", player);
@@ -336,6 +338,7 @@ bool deactivate_scene(Runtime& r, Object* scene) {
         leave(r, above);
         forget_input(r, above);
         forget_drawn(r, above);
+        r.impl().closed.push_back(above);
     }
     if (depth == 1) scenes_changed(r);
     if (depth == 1 && scenes.num) uncover(r, static_cast<Object**>(scenes.data)[scenes.num - 1], false);
@@ -367,6 +370,7 @@ bool close_disk_scene(Runtime& r) {
         r.world.set_object(r.client, "DiskAccessScene", nullptr);
         leave(r, scene);
         forget_input(r, scene);
+        r.impl().closed.push_back(scene);
         r.impl().pause_due = true;
     }
     return true;

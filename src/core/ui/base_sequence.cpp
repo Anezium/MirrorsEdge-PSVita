@@ -1,6 +1,7 @@
 // The events of the widgets and the operations that hang on them.
 #include "core/kismet.h"
 #include "core/ui/base.h"
+#include "core/ui/text_property.h"
 
 #include <algorithm>
 #include <cstring>
@@ -113,7 +114,7 @@ void read_variables(Object* op) {
         const auto link = links.element(i);
         const auto name = link.field("PropertyName").as<Name>(PropKind::Name);
         if (name.none()) continue;
-        const auto to = apt::property(op, names().str(name).c_str());
+        const auto to = property_named(op, std::string(names().str(name)));
         if (!to.data) continue;
         const std::string text = text_of(link.field("LinkDesc"));
         const bool list = to.property->pk == PropKind::Array;
@@ -163,7 +164,7 @@ void write_variables(Object* op) {
         const auto link = links.element(i);
         const auto name = link.field("PropertyName").as<Name>(PropKind::Name);
         if (name.none()) continue;
-        const auto from = apt::property(op, names().str(name).c_str());
+        const auto from = property_named(op, std::string(names().str(name)));
         if (!from.data) continue;
         const std::string text = text_of(link.field("LinkDesc"));
         const bool list = from.property->pk == PropKind::Array;
@@ -489,7 +490,7 @@ bool event_call(Runtime& r, Object* o, const char* name, const std::vector<Arg>&
 
 bool delegate_call(Runtime& r, Object* o, const char* name, const std::vector<Arg>& args, bool* result) {
     if (result) *result = false;
-    const auto bound = apt::property(o, (std::string("__") + name + "__Delegate").c_str())
+    const auto bound = property_named(o, std::string("__") + name + "__Delegate")
                            .as<ScriptDelegate>(PropKind::Delegate);
     if (bound.function.none()) return false;
     return event_call(r, bound.object ? bound.object : o, names().str(bound.function).c_str(), args, result);

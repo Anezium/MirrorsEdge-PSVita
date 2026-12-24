@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "core/me_save.h"
@@ -34,8 +35,11 @@ struct MeMenuOrder {
 };
 MeMenuOrder me_menu_order(const std::string& command);
 
-// The packages that hold the scenes, to link with the ones of a level.
+// The packages that hold the skin, the fonts and the scenes, to link with the ones of a level. A level has its own scenes,
+// as TdGame has the ones of the options.
 std::vector<std::string> me_menu_packages(bool title);
+// Free bytes for the scenes of a pause, given by the program that has a limit.
+extern size_t (*me_menu_room)();
 // One of them, while they are in use: its pictures and fonts are read when a scene shows them, so its file stays open.
 bool me_menu_package(const std::string& name);
 // Opens them into a linker that is not linked yet, without the ones that are there already.
@@ -64,6 +68,9 @@ public:
     // One frame of the console: the keys, then the step of the world unless paused(), then the step of the scenes.
     void keys(const MeMenuPad& pad);
     void step(float dt);
+    // After step, once nobody draws the frame before: frees the scenes that are closed. The PC program leaves that to its
+    // next collection.
+    void give_back();
     // The buttons that a scene took and that are still down. The game must not see them.
     uint32_t taken() const { return taken_; }
     bool paused() const;
@@ -71,6 +78,10 @@ public:
     bool open(const std::string& scene, std::string& error);  // "TdUI_FrontEnd.TdStartScreen"
     // The last command, once.
     MeMenuOrder take_order();
+    // The pause was asked for and has no room: the program shows its own. Once.
+    bool take_plain_pause() { return std::exchange(plain_pause_, false); }
+    // For the log. Once.
+    std::vector<std::string> take_notes() { return std::exchange(notes_, {}); }
 
     ui::Runtime& runtime() { return *runtime_; }
     Object* store(const char* name) const;  // "TdGameData"
@@ -84,6 +95,8 @@ private:
     LocalPlayer& player_;
     std::unique_ptr<ui::Runtime> runtime_;
     MeMenuOrder order_;
+    std::vector<std::string> notes_;
+    bool plain_pause_ = false;
     uint32_t down_ = 0, taken_ = 0;
     float first_repeat_ = 0.2f, next_repeat_ = 0.1f;
     float held_[16] = {};

@@ -9,6 +9,7 @@
 
 #include "core/config.h"
 #include "core/ui/data.h"
+#include "core/ui/text_property.h"
 #include "core/world.h"
 
 namespace amr::ui {
@@ -85,7 +86,7 @@ public:
     }
     // 00ccd9b0
     bool cell(Runtime&, Object* self, const std::string&, int32_t, Name tag, FieldValue& out) const override {
-        const auto value = apt::property(self, names().str(tag).c_str());
+        const auto value = property_named(self, std::string(names().str(tag)));
         if (!value.data || !shown(value.property)) return false;
         out.type = FieldType::Property;
         out.set = true;
