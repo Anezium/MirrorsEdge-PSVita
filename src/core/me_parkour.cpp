@@ -2746,10 +2746,16 @@ MeParkourInput::MeParkourInput(Linker& linker) {
     animtree_retain_native_assets(linker, weapon_clips, "TdMove_Disarm", true);
 }
 
-void MeParkourInput::apply_skill_roll(World& w, Object* pawn) {
+void MeParkourInput::apply_skill_roll(World& w, Object* pawn, float dt) {
     const auto* tick = ParkourTick::current;
-    if (tick && tick->pawn == pawn && &tick->session.world == &w)
-        tick->input.apply_root_motion(w, pawn);
+    if (!tick || tick->pawn != pawn || &tick->session.world != &w) return;
+    const auto from = w.get_vec(pawn, "Location");
+    tick->input.apply_root_motion(w, pawn);
+    // The walk of the PC moves her, so her speed is the way she made. She keeps it when the roll ends and
+    // slides on; the next tick of the roll does not read it.
+    const auto to = w.get_vec(pawn, "Location");
+    if (dt > 0.f && (to.x != from.x || to.y != from.y))
+        w.set_vec(pawn, "Velocity", {(to.x - from.x) / dt, (to.y - from.y) / dt, 0.f});
 }
 
 void MeParkourInput::apply_root_motion(World& w, Object* pawn) {

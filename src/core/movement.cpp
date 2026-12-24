@@ -3842,7 +3842,7 @@ float tick_pawn(World& w, Object* pawn, float dt, int iterations) {
         // displacement during ProcessRootMotion, before CalcCamera samples
         // Mesh1p.EyeJoint. A post-world move leaves the eye one stride behind.
         if (!iterations && w.is_live(pawn) && fields->movement_state(w, pawn) == 91)
-            MeParkourInput::apply_skill_roll(w, pawn);
+            MeParkourInput::apply_skill_roll(w, pawn, dt);
         if (w.is_live(pawn) && (physics == 1 || physics == 2 || physics == 12 || physics == 13))
             tick_actor_collision(w,pawn);
         return w.is_live(pawn) ? vlen(vsub(fields->location(w, pawn),start)) : 0.f;
