@@ -25,9 +25,12 @@
 #include "core/me_world.h"
 #include "core/natives_engine.h"
 #include "core/package.h"
+#include "core/particle_source.h"
+#include "core/player.h"
 #include "core/vm.h"
 #include "core/world.h"
 #include "test.h"
+#include "vita/me_sp01_vita.h"
 
 using namespace amr;
 
@@ -101,7 +104,9 @@ void one_map(const std::string& map, const std::string& data, const std::string&
                 if (target && world.is_live(target) && rt.vm->find_function(target, handler)) targets.push_back(target);
             if (targets.empty()) continue;
             const size_t from = kismet.trace_lines().size();
-            kismet.activate_input(op, 0);
+            int pin = 0;  // the first input that the author left on
+            while (pin < 2 && apt::property(op, "InputLinks").element(pin).field("bDisabled").flag()) ++pin;
+            kismet.activate_input(op, pin);
             for (auto* target : targets) {
                 ++c.linked;
                 const bool ran = runs(kismet, from, handler_of(op), target) > 0;
@@ -133,4 +138,47 @@ TEST(me_kismet_each_linked_target_runs_its_handler) {
         std::printf("\n");
         CHECK_EQ(c.ran, c.linked);
     }
+}
+
+// These actions reach the player, whom no map holds: the same check with the live pawn of the flight.
+TEST(me_kismet_actions_on_the_player_run_their_handler) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        amrtest::skip("requires ME_SP01_DATA and ME_FLIGHT_STAGE");
+        return;
+    }
+    vita::Sp01VitaSession session;
+    vita::Sp01VitaOptions opt;
+    opt.chapter = "SP01b";
+    opt.language = "FRA";
+    opt.root = data;
+    opt.stage = stage;
+    std::string why;
+    if (!session.boot(opt, why) || !session.start(why) || !session.advance_to_playable_start(why)) throw std::runtime_error(why);
+    auto& w = session.story().scene.world;
+    auto& kismet = *w.kismet();
+    kismet.set_trace(true);
+    auto* pc = w.local_player()->controller();
+    auto* pawn = w.get_object(pc, "Pawn");
+    Object* sequence = nullptr;
+    for (auto* o : w.linker().objects())
+        if (o && o->cls == w.linker().find_class("Engine.Sequence") && o->props && !sequence) sequence = o;
+    CHECK(pawn && sequence);
+    struct Row { const char* type; Object* receiver; };
+    for (const Row& row : {Row{"TdGame.SeqAct_TdDisableReactionTime", pawn}, Row{"TdGame.SeqAct_TdEnableReactionTime", pawn},
+                           Row{"TdGame.SeqAct_TdPauseTimer", pawn}, Row{"TdGame.SeqAct_TdFallOnBack", pawn},
+                           Row{"Engine.SeqAct_ForceFeedback", pc}, Row{"TdGame.SeqAct_TdPlayerFail", pc}}) {
+        auto* op = w.new_subobject(w.linker().find_class(row.type), sequence);
+        w.set_object(op, "ParentSequence", sequence);
+        auto& targets = *reinterpret_cast<ScriptArray*>(op->props + w.prop_of(op, "Targets")->offset);
+        array_resize(targets, 1, sizeof(Object*));
+        std::memcpy(targets.data, &pawn, sizeof pawn);
+        const size_t from = kismet.trace_lines().size();
+        CHECK(kismet.activate_input(op, 0));
+        const auto n = runs(kismet, from, handler_of(op), row.receiver);
+        std::printf("    %s on %s: %zu\n", row.type, row.receiver->cls->path().c_str(), n);
+        CHECK_EQ(n, size_t(1));
+    }
+    for (const auto& e : w.event_errors()) std::printf("    error %s\n", e.first.c_str());
+    CHECK(w.event_errors().empty());
 }
