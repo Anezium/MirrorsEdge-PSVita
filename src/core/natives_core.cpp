@@ -633,6 +633,186 @@ Rot3 normalize_rot(Rot3 r) {
 Mat4 get_mat(Vm& vm, Frame& f) { Mat4 m{}; vm.get_struct(f, &m, sizeof m); return m; }
 Quat4 get_quat(Vm& vm, Frame& f) { Quat4 q{}; vm.get_struct(f, &q, sizeof q); return q; }
 
+NATIVE(VSize2D) {
+    Vec3 a = get_vec(vm, f);
+    vm.finish(f);
+    R_FLOAT(detmath::sqrt(a.x * a.x + a.y * a.y));
+}
+NATIVE(VSizeSq2D) {
+    Vec3 a = get_vec(vm, f);
+    vm.finish(f);
+    R_FLOAT(a.x * a.x + a.y * a.y);
+}
+NATIVE(Acos) {
+    float a = vm.get_float(f);
+    vm.finish(f);
+    R_FLOAT(detmath::acos(a < -1.f ? -1.f : (a > 1.f ? 1.f : a)));
+}
+NATIVE(Asin) {
+    float a = vm.get_float(f);
+    vm.finish(f);
+    R_FLOAT(detmath::asin(a < -1.f ? -1.f : (a > 1.f ? 1.f : a)));
+}
+NATIVE(Atan2) {
+    float a = vm.get_float(f), b = vm.get_float(f);
+    vm.finish(f);
+    R_FLOAT(detmath::atan2(a, b));
+}
+NATIVE(Normalize) {
+    Rot3 a = get_rot(vm, f);
+    vm.finish(f);
+    R_ROT(normalize_rot(a));
+}
+NATIVE(NormalizeRotAxis) {
+    int32_t a = vm.get_int(f);
+    vm.finish(f);
+    int32_t w = a & 0xFFFF;
+    R_INT(w > 32767 ? w - 65536 : w);
+}
+NATIVE(VLerp) {
+    Vec3 a = get_vec(vm, f), b = get_vec(vm, f);
+    float t = vm.get_float(f);
+    vm.finish(f);
+    R_VEC(a + (b - a) * t);
+}
+NATIVE(RLerp) {
+    Rot3 a = get_rot(vm, f), b = get_rot(vm, f);
+    float alpha = vm.get_float(f);
+    bool shortest = vm.get_bool(f);
+    vm.finish(f);
+    Rot3 d{b.pitch - a.pitch, b.yaw - a.yaw, b.roll - a.roll};
+    if (shortest) d = normalize_rot(d);
+    Rot3 o{a.pitch + ue_trunc(float(d.pitch) * alpha), a.yaw + ue_trunc(float(d.yaw) * alpha),
+           a.roll + ue_trunc(float(d.roll) * alpha)};
+    R_ROT(o);
+}
+NATIVE(FInterpTo) {
+    float current = vm.get_float(f), target = vm.get_float(f);
+    float dt = vm.get_float(f), speed = vm.get_float(f);
+    vm.finish(f);
+    if (dt == 0.f) { R_FLOAT(current); return; }
+    const float dist = target - current;
+    if (double(dist) * double(dist) < 1e-8) { R_FLOAT(target); return; }
+    float alpha = dt * speed;
+    if (alpha < 0.f) alpha = 0.f;
+    if (alpha >= 1.f) alpha = 1.f;
+    R_FLOAT(current + alpha * dist);
+}
+NATIVE(FInterpEaseInOut) {
+    float a = vm.get_float(f), b = vm.get_float(f);
+    float alpha = vm.get_float(f), exp = vm.get_float(f);
+    vm.finish(f);
+    float blend;
+    if (alpha < 0.5f) blend = 0.5f * detmath::pow(2.f * alpha, exp);
+    else blend = 1.f - 0.5f * detmath::pow(2.f * (1.f - alpha), exp);
+    R_FLOAT(a + (b - a) * blend);
+}
+NATIVE(FCubicInterp) {
+    float p0 = vm.get_float(f), t0 = vm.get_float(f), p1 = vm.get_float(f);
+    float t1 = vm.get_float(f), a = vm.get_float(f);
+    vm.finish(f);
+    const float a2 = a * a, a3 = a2 * a;
+    R_FLOAT((2.f * a3 - 3.f * a2 + 1.f) * p0 + (a3 - 2.f * a2 + a) * t0 +
+            (-2.f * a3 + 3.f * a2) * p1 + (a3 - a2) * t1);
+}
+NATIVE(RInterpTo) {
+    Rot3 current = get_rot(vm, f), target = get_rot(vm, f);
+    float dt = vm.get_float(f), speed = vm.get_float(f);
+    bool constant = vm.get_bool(f);
+    vm.finish(f);
+    if (dt == 0.f) { R_ROT(current); return; }
+    if (current.pitch == target.pitch && current.yaw == target.yaw && current.roll == target.roll) {
+        R_ROT(current);
+        return;
+    }
+    if (!(speed > 0.f)) { R_ROT(target); return; }
+    const float alpha = dt * speed;
+    Rot3 d = normalize_rot(Rot3{target.pitch - current.pitch, target.yaw - current.yaw,
+                                target.roll - current.roll});
+    if (!constant) {
+        float t = alpha < 0.f ? 0.f : (alpha < 1.f ? alpha : 1.f);
+        int32_t dp = ue_trunc(float(d.pitch) * t);
+        int32_t dy = ue_trunc(float(d.yaw) * t);
+        int32_t dr = ue_trunc(float(d.roll) * t);
+        if (((dp & 0xFFFF) | (dy & 0xFFFF) | (dr & 0xFFFF)) == 0) { R_ROT(target); return; }
+        R_ROT(normalize_rot(Rot3{current.pitch + dp, current.yaw + dy, current.roll + dr}));
+        return;
+    }
+    const int32_t step = ue_trunc(alpha);
+    const int32_t lo = -step;
+    auto clamp_axis = [&](int32_t v) {
+        if (v < lo) return lo;
+        if (v >= step) return step;
+        return v;
+    };
+    R_ROT(normalize_rot(Rot3{current.pitch + clamp_axis(d.pitch),
+                             current.yaw + clamp_axis(d.yaw),
+                             current.roll + clamp_axis(d.roll)}));
+}
+NATIVE(QuatToRotator) {
+    Quat4 q = get_quat(vm, f);
+    vm.finish(f);
+    Mat4 m;
+    mat_from_quat(m, q);
+    const float k = 65536.f / (2.f * 3.1415926535897932f);
+    int32_t pitch = ue_round(detmath::atan2(m.m[0][2], detmath::sqrt(m.m[0][0] * m.m[0][0] +
+                                                               m.m[0][1] * m.m[0][1])) * k);
+    int32_t yaw = ue_round(detmath::atan2(m.m[0][1], m.m[0][0]) * k);
+    Mat4 base;
+    mat_from_rot(base, Rot3{pitch, yaw, 0}, Vec3{0, 0, 0});
+    int32_t roll = ue_round(detmath::atan2(dot3(base.m[1], m.m[2]), dot3(base.m[1], m.m[1])) * k);
+    R_ROT((Rot3{pitch, yaw, roll}));
+}
+NATIVE(QuatRotateVector) {
+    Quat4 q = get_quat(vm, f);
+    Vec3 v = get_vec(vm, f);
+    vm.finish(f);
+    // Assumes a unit quaternion, as the engine's FQuat::RotateVector does.
+    float qv[3] = {q.x, q.y, q.z};
+    float vv[3] = {v.x, v.y, v.z};
+    float cross[3] = {q.y * v.z - q.z * v.y, q.z * v.x - q.x * v.z, q.x * v.y - q.y * v.x};
+    float scale = q.w * q.w - dot3(qv, qv);
+    float along = dot3(qv, vv);
+    R_VEC((Vec3{scale * vv[0] + 2.f * along * qv[0] + 2.f * q.w * cross[0],
+                scale * vv[1] + 2.f * along * qv[1] + 2.f * q.w * cross[1],
+                scale * vv[2] + 2.f * along * qv[2] + 2.f * q.w * cross[2]}));
+}
+NATIVE(MakeRotationMatrix) {
+    Rot3 rot = get_rot(vm, f);
+    vm.finish(f);
+    Mat4 m;
+    mat_from_rot(m, rot, Vec3{0, 0, 0});
+    if (r) std::memcpy(r, &m, sizeof m);
+}
+NATIVE(MakeRotationTranslationMatrix) {
+    Vec3 translation = get_vec(vm, f);
+    Rot3 rot = get_rot(vm, f);
+    vm.finish(f);
+    Mat4 m;
+    mat_from_rot(m, rot, translation);
+    if (r) std::memcpy(r, &m, sizeof m);
+}
+NATIVE(Multiply_MatrixMatrix) {
+    Mat4 a = get_mat(vm, f), b = get_mat(vm, f);
+    vm.finish(f);
+    Mat4 o{};
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j) {
+            float s = 0.f;
+            for (int k = 0; k < 4; ++k) s += a.m[i][k] * b.m[k][j];
+            o.m[i][j] = s;
+        }
+    if (r) std::memcpy(r, &o, sizeof o);
+}
+NATIVE(TransformVector) {
+    Mat4 tm = get_mat(vm, f);
+    Vec3 a = get_vec(vm, f);
+    vm.finish(f);
+    R_VEC((Vec3{a.x * tm.m[0][0] + a.y * tm.m[1][0] + a.z * tm.m[2][0] + tm.m[3][0],
+                a.x * tm.m[0][1] + a.y * tm.m[1][1] + a.z * tm.m[2][1] + tm.m[3][1],
+                a.x * tm.m[0][2] + a.y * tm.m[1][2] + a.z * tm.m[2][2] + tm.m[3][2]}));
+}
+// GOG 41238: 01149bc0 / 01149d00 -> 0044a940 -> D3DXMatrixInverse.
 Vec3 inverse_transform(const Mat4& tm, Vec3 a, float w) {
     PcMatrix in, back;
     static_assert(sizeof in.m == sizeof tm.m);
