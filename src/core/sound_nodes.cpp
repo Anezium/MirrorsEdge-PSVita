@@ -175,12 +175,13 @@ void SoundMixGroups::tick(float seconds, float dilation) {
     }
 }
 
-void SoundLeafNodes::apply(const SoundMixGroups& mix, float played, float dilation, float& volume, float& pitch) const {
+void SoundLeafNodes::apply(const SoundMixGroups& mix, float played, float dilation, float& volume, float& pitch, float& high) const {
     if (no_group) volume = 0.f;
     for (int group : groups) {
         if (size_t(group) >= mix.groups.size()) continue;  // a number of an older list of groups
         pitch = float(mix.pitch(group) * pitch);
         volume = float(mix.volume(group) * volume);
+        high = float(mix.high(group) * high);
     }
     for (size_t i = 0; i < envelopes.size(); ++i) {
         const float level = envelopes[i].at(played, envelope_seconds[i]);

@@ -218,10 +218,11 @@ struct AudioGroups {
     void set_places(float indoor, float outdoor, double now, float seconds, const Gains& gains);
     void update(const Object* device, double now, Gains& gains);
     Gains volume{}, max_distance{};
+    Gains high{};  // what is left of the high tones now: the LowPassAdjuster of the sound mode
 private:
     std::array<Name, 32> groups{};
     std::array<uint8_t, 32> parent{};
-    Gains local{}, start{}, target{};
+    Gains local{}, start{}, target{}, high_start{}, high_target{};
     void inherit();
     bool dirty = false;
     uint8_t mode = 0;

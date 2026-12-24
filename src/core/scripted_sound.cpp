@@ -21,6 +21,25 @@ float VolumeRamp::at(float now) {
     return from > target ? from - moved : from + moved;
 }
 
+void HighRamp::adjust(float now, float seconds, float to) {
+    if (to == level || !(seconds >= 0.f)) return;
+    start = now;
+    stop = now + seconds;
+    target = to;
+}
+
+float HighRamp::at(float now) {
+    if (now > stop) return level = target;
+    const float way = (now - start) / (stop - start);
+    const auto part = [&](float size) {
+        const float moved = way * size;
+        return !(moved >= 0.f) ? 0.f : moved > 1.f ? 1.f : moved;
+    };
+    level = target > level ? level + part(target - level) : level - part(level - target);
+    start = now;
+    return level;
+}
+
 bool SoundOcclusion::due(float now, float max_audible_distance) {
     if (!(interval > 0.f) || !(double(now) - double(checked) > double(interval))) return false;
     if (max_audible_distance == 524288.f) return false;  // heard everywhere

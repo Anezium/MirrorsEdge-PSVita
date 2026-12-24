@@ -284,6 +284,12 @@ def node_case(name, pc, end, cls, inputs, outputs, words=3, objects=None, stubs=
          lists={'sound.SoundNodeOffsetMap': ('pair', 1), 'sound.SoundNodeData': ('data', 0), **(lists or {})}, stubs={**KEPT, **(stubs or {})}, globals={0x1FFBCA4: 0x0F000200, **(globals or {})}, code=[CURVE, (0x1227FE0, 0x122805C), *code], **k)
 
 
+HIGH = [0, bits(.2), bits(.7), bits(1.), bits(.55), bits(3.)]
+case('sound_high', 0xB65D20, 0xB65DE6, 'src/core/scripted_sound.cpp:HighRamp::at', {'self': 'AudioComponent'},
+     [F(f'self.{k}', 'f', 0, 20) for k in ('PlaybackTime', 'AdjustLowPassStartTime', 'AdjustLowPassStopTime')] + [F(f'self.{k}', 'f', choices=HIGH) for k in ('AdjustLowPassTargetLevel', 'CurrAdjustLowPassLevel')],
+     [('ret', 'f'), ('self.CurrAdjustLowPassLevel', 'f'), ('self.AdjustLowPassStartTime', 'f')], title='UAudioComponent, the value of AdjustLowPassFiltering', ret='f')
+
+
 def slower_first(v, r):
     for a, b in (('Min', 'Max'),):
         lo, hi = v[f'self.{a}Speed'], v[f'self.{b}Speed']
@@ -377,9 +383,9 @@ def one_more(m, this, args):
 
 node_case('mix_node', 0x12292A0, 0x1229436, 'TdSoundNodeMixGroup', HEARD + DEVICE_IN + GROUP_NAMES + group_words(0x0C, 0x10, 0x14, 0x18, 0x1C, 0x20) + [F(f'ids+{4 * n}', 'i', 0, 2, far=False) for n in range(2)]
           + [F(f'self.b{k}', 'b', choices=[1]) for k in ('ModulateVolume', 'ModulatePitch', 'ModulateLowPass', 'FirstRun')] + [F('sound.CurrentHighFrequencyGain', 'f', 0, 1, far=False)],
-          SOUND, args=('&device', 0, 0, '&sound', 0), blocks=DEVICE['blocks'], readable=DEVICE['readable'], refs=DEVICE['refs'], lists={**GROUPS['lists'], 'self.MixGroups': ('names', 2), 'self.MixGroupIDs': ('ids', 2)},
+          SOUND + [('sound.CurrentHighFrequencyGain', 'f')], args=('&device', 0, 0, '&sound', 0), blocks=DEVICE['blocks'], readable=DEVICE['readable'], refs=DEVICE['refs'], lists={**GROUPS['lists'], 'self.MixGroups': ('names', 2), 'self.MixGroupIDs': ('ids', 2)},
           stubs={**DEVICE_STUB, 0x40ADC0: Stub('one more number', 3, one_more), 0x410D50: Stub('a cast', 0, two_numbers)}, globals=DEVICE_GLOBAL, code=[(0x11C8850, 0x11C8881), (0x11C8700, 0x11C8717), (0x11C8790, 0x11C87A7), (0x11C8830, 0x11C8847)], shape=named, scratch={'ids': 32},
-          ignored={'self.bFirstRun': 'ours adds the names when the cue is read', **{f'self.MixGroupIDs+{n}': 'the same' for n in (0, 4, 8)}, 'sound.CurrentHighFrequencyGain': 'our mixer has no filter of the high tones'}, title='UTdSoundNodeMixGroup::ParseNodes')
+          ignored={'self.bFirstRun': 'ours adds the names when the cue is read', **{f'self.MixGroupIDs+{n}': 'the same' for n in (0, 4, 8)}}, title='UTdSoundNodeMixGroup::ParseNodes')
 
 
 def list_of_groups(m, this, args):

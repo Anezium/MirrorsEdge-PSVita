@@ -1354,6 +1354,7 @@ uint8_t AudioGroups::index(Name group) const {
 void AudioGroups::load(const Object* device) {
     *this = {};
     local.fill(1.f);
+    for (auto* gains : {&high, &high_start, &high_target}) gains->fill(1.f);
     const auto rows = apt::property(device, "SoundGroups");
     const int count = std::min(int(groups.size()) - 1, rows.array().num);
     for (int i = 1; i <= count; ++i) {
@@ -1403,6 +1404,7 @@ void AudioGroups::set_places(float indoor, float outdoor, double now, float seco
     inherit();
     dirty = true;
     start = gains;
+    high_start = high;
     begin = now;
     end = now + seconds;
 }
@@ -1414,6 +1416,7 @@ void AudioGroups::update(const Object* device, double now, Gains& gains) {
     if (mode != next) {
         mode = next;
         start = gains;
+        high_start = high;
         // These are double-sized native properties in Engine.u.
         const auto clock = [](apt::Value value) {
             double t = 0;
@@ -1432,24 +1435,31 @@ void AudioGroups::update(const Object* device, double now, Gains& gains) {
     if (dirty) {
         dirty = false;
         target = volume;
+        high_target.fill(1.f);
         // 0xb6b260..0xb6b301 applies effects to *named* rows after
         // inheritance, without reapplying a parent's mode to descendants.
         if (mode) {
             const auto effects = apt::property(device, "SoundGroupEffects").element(mode).field("GroupEffect");
             for (int i = 0; i < effects.array().num; ++i) {
                 const auto row = effects.element(i);
-                if (auto slot = index(row.field("GroupName").as<Name>(PropKind::Name)))
+                if (auto slot = index(row.field("GroupName").as<Name>(PropKind::Name))) {
                     target[slot] *= row.field("VolumeAdjuster").as<float>(PropKind::Float, 1.f);
+                    high_target[slot] *= row.field("LowPassAdjuster").as<float>(PropKind::Float, 1.f);
+                }
             }
         }
     }
     // 0xb65130..0xb65222 interpolates previous to target once per update.
     if (end <= begin || now >= end) {
         gains = target;
+        high = high_target;
         begin = end;
     } else {
         const float t = float(std::max(0., (now - begin) / (end - begin)));
-        for (size_t i = 0; i < gains.size(); ++i) gains[i] = start[i] * (1.f - t) + target[i] * t;
+        for (size_t i = 0; i < gains.size(); ++i) {
+            gains[i] = start[i] * (1.f - t) + target[i] * t;
+            high[i] = high_start[i] * (1.f - t) + high_target[i] * t;
+        }
     }
 }
 

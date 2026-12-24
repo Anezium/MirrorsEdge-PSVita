@@ -712,7 +712,7 @@ struct AudioMixer::Output {
     struct Stop { uint32_t id; };
     struct Move { uint32_t id; Vec3 location; int leaf; };
     struct Fade { uint32_t id; float duration, target; bool in; };
-    struct Modulate { uint32_t id; int leaf; float gain, pitch; };
+    struct Modulate { uint32_t id; int leaf; float gain, pitch, high; };
     using Command = std::variant<Start, Stop, Move, Modulate, Fade>;
 
     struct Frame {
@@ -728,7 +728,7 @@ struct AudioMixer::Output {
         std::vector<uint32_t> finished;
         int steals = 0;
         float roll = 0;
-        AudioGroups::Gains group_gains{};
+        AudioGroups::Gains group_gains{}, group_high{};
     };
 
     explicit Output(OutputSink sink, bool levels)
@@ -846,7 +846,7 @@ struct AudioMixer::Output {
             } else if (auto* move = std::get_if<Move>(&command)) {
                 renderer.move_source(move->id, move->location, move->leaf);
             } else if (auto* speed = std::get_if<Modulate>(&command)) {
-                renderer.modulate(speed->id, speed->leaf, speed->gain, speed->pitch);
+                renderer.modulate(speed->id, speed->leaf, speed->gain, speed->pitch, speed->high);
             } else {
                 const auto& fade = std::get<Fade>(command);
                 if (fade.in) renderer.fade_in(fade.id, fade.duration, fade.target);
@@ -855,6 +855,7 @@ struct AudioMixer::Output {
         }
         renderer.stats_.voice_steals = frame.steals;
         renderer.group_gains_ = frame.group_gains;
+        renderer.group_high_ = frame.group_high;
         renderer.set_master_volume(frame.master);
         if (frame.have_listener) renderer.set_listener(frame.listener, frame.yaw, frame.pitch, frame.roll);
         else renderer.clear_listener();
@@ -1066,6 +1067,7 @@ void AudioMixer::clear_capture() {
 
 AudioMixer::AudioMixer() {
     group_gains_.fill(1.f);
+    group_high_.fill(1.f);
     set_sound_class_volume("Default", 1.0f);
 }
 AudioMixer::~AudioMixer() {
@@ -1456,6 +1458,14 @@ void AudioMixer::close_vorbis(Voice& v) {
     if (stats_.vorbis_streams > 0) --stats_.vorbis_streams;
 }
 
+// A filter of one pole, y += step * (x - y), that leaves `high` of a tone of 5 kHz.
+static float low_pass_step(float high, float rate) {
+    const float m = (1.f - std::cos(2.f * float(kPi) * 5000.f / rate)) * high * high;
+    const float rest = 1.f - high * high;
+    if (!(rest > 1e-4f)) return 1.f;
+    return std::min(1.f, (std::sqrt(m * m + 2.f * m * rest) - m) / rest);
+}
+
 void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frames) {
     if (v.finished) return;
     if (!v.asset) {
@@ -1536,6 +1546,12 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
     stats_.voice_frames += frames - start;
     if (silent) stats_.silent_frames += frames - start;
     if (!v.started && start < frames) voice_event(v, Event::Kind::Start);
+    // 010D724F: the PC gives the high tones to the low-pass filter of its sound library, whose level is that at 5 kHz.
+    const float high = v.pc_audio ? clampf(v.high * group_high_[v.group_index], .01f, 1.f) : 1.f;
+    const bool muffled = high < 1.f && !silent;
+    const float pass = muffled ? low_pass_step(high, float(rate_)) : 1.f;
+    bool fresh = muffled && !v.muffled;
+    v.muffled = muffled;
     for (size_t i = start; i < frames; ++i) {
         float l = 0.0f;
         float r = 0.0f;
@@ -1647,6 +1663,11 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
                     r += 0.7071f * s(3);
                 }
             }
+        }
+        if (muffled) {
+            if (fresh) v.low[0] = l, v.low[1] = r, fresh = false;
+            l = v.low[0] += pass * (l - v.low[0]);
+            r = v.low[1] += pass * (r - v.low[1]);
         }
         float env = v.fade_to;
         if (fading) {
@@ -1984,17 +2005,18 @@ void AudioVelocity::apply(float speed, float dt, float& volume, float& pitch) {
     pitch = float(at(min_pitch, max_pitch) * pitch);
 }
 
-void AudioMixer::modulate(uint32_t instance, int leaf, float gain, float pitch) {
+void AudioMixer::modulate(uint32_t instance, int leaf, float gain, float pitch, float high) {
     auto it = instances_.find(instance);
     if (it == instances_.end()) return;
     for (auto& v : it->second.voices) {
         if (v.leaf != leaf) continue;
         const double step = (double(v.asset->info.sample_rate) / double(rate_)) *
                             source_pitch(v.pc_audio, v.pitch * it->second.pitch * pitch);
-        if (v.velocity_gain == gain && v.step == step) return;
+        if (v.velocity_gain == gain && v.step == step && v.high == high) return;
         v.velocity_gain = gain;
+        v.high = high;
         v.step = step;
-        if (output_) output_->commands.emplace_back(Output::Modulate{instance, leaf, gain, pitch});
+        if (output_) output_->commands.emplace_back(Output::Modulate{instance, leaf, gain, pitch, high});
         return;
     }
 }
@@ -2089,7 +2111,7 @@ void AudioMixer::tick_frames(uint32_t frames, bool paused) {
     if (output_) {
         Output::Frame frame{frame_counter_, frames, rate_, master_, listener_,
                             listener_yaw_, listener_pitch_, have_listener_, paused,
-                            std::move(output_->commands), {}, stats_.voice_steals, listener_roll_, group_gains_};
+                            std::move(output_->commands), {}, stats_.voice_steals, listener_roll_, group_gains_, group_high_};
         frame.finished.swap(done_);
         output_->submit(std::move(frame));
         // Level diagnostics print in the original order, before tick events.
@@ -2355,6 +2377,7 @@ bool AudioRuntime::initialize(const AudioRuntimeOptions& options, std::string* e
         const auto* cls = lk_.find_class("Engine.AudioDevice");
         groups_.load(cls ? cls->cdo : nullptr);
         mixer_.group_gains_ = groups_.volume;
+        mixer_.group_high_ = groups_.high;
         mix_groups_.load(cls ? cls->cdo : nullptr);
     }
     mixer_.set_timing(options.timing);
@@ -3141,8 +3164,10 @@ void AudioRuntime::tick(float dt, bool paused) {
     for (uint32_t instance : deferred_finishes_) finish_binding(instance);
     deferred_finishes_.clear();
     make_listener();
-    if (lk_.profile() == GameProfile::MirrorsEdge)
+    if (lk_.profile() == GameProfile::MirrorsEdge) {
         groups_.update(device_object_, world_.time(), mixer_.group_gains_);
+        mixer_.group_high_ = groups_.high;
+    }
     if (!level_music_checked_ && lk_.profile() == GameProfile::MirrorsEdge && world_.world_info()) {
         level_music_checked_ = true;
         start_level_music();
@@ -3232,15 +3257,18 @@ void AudioRuntime::tick(float dt, bool paused) {
                 mixer_.move_source(item.first, at, leaf);
             }
         }
-        float through = 1.f;
+        float through = 1.f, tones = 1.f;
         if (walls) {
             auto& o = b.occlusion;
             if (have_listener_ && o.due(float(world_.time()), b.max_audible_distance) &&
-                o.saw(fast_trace_blocked(world_, live ? b.owner : nullptr, b.location, listener_, {}, false)))
+                o.saw(fast_trace_blocked(world_, live ? b.owner : nullptr, b.location, listener_, {}, false))) {
                 o.volume.adjust(b.played, o.fade, o.occluded ? o.level : 1.f);
+                o.high.adjust(b.played, o.fade, o.occluded ? o.high_level : 1.f);
+            }
             through = o.volume.at(b.played);
+            tones = o.high.at(b.played);
             if (b.speed_paths.empty())
-                for (int leaf = 0; leaf < b.leaves; ++leaf) mixer_.modulate(item.first, leaf, through, 1.f);
+                for (int leaf = 0; leaf < b.leaves; ++leaf) mixer_.modulate(item.first, leaf, through, 1.f, tones);
         }
         // The clock of a sound is that of the player, not of the slow world (00B6F5A9, 00B7020E).
         const float played = b.played;
@@ -3254,13 +3282,13 @@ void AudioRuntime::tick(float dt, bool paused) {
         const auto listener = pawn ? world_.get_vec(pawn, "Velocity") : Vec3{};
         const auto owner = live ? world_.get_vec(b.owner, "Velocity") : Vec3{};
         for (auto& path : b.speed_paths) {
-            float gain = 1.f, pitch = 1.f;
+            float gain = 1.f, pitch = 1.f, high = 1.f;
             for (auto& node : path.nodes) {
                 const float input = live && node.source == 3 ? obj_float(b.owner, "CustomSoundInput", 0.f) : 0.f;
                 node.apply(sound_speed(node.source, owner, listener, input), world_dt, gain, pitch);
             }
-            path.more.apply(mix_groups_, played, dilation, gain, pitch);
-            mixer_.modulate(item.first, path.leaf, gain * through, pitch);
+            path.more.apply(mix_groups_, played, dilation, gain, pitch, high);
+            mixer_.modulate(item.first, path.leaf, gain * through, pitch, high * tones);
         }
     }
     // After the nodes, as 00B70440 does: a sound that lowers others is heard one tick before them.
@@ -3688,6 +3716,7 @@ void AudioRuntime::set_group_volume(const std::string& group, float gain) {
         if (groups_.set_volume(name, master ? std::max(.05f, gain) : gain)) {
             if (master) mixer_.set_master_volume(gain < .05f ? 0.f : 1.f);
             groups_.update(device_object_, world_.time(), mixer_.group_gains_);
+            mixer_.group_high_ = groups_.high;
             return;
         }
     }
@@ -4077,6 +4106,7 @@ void AudioRuntime::kismet_play_sound(Object* op, const std::vector<Vec3>& offset
             b.follow_owner = true;
             b.occlusion.interval = obj_float(op, "OcclusionCheckInterval", 0.f);
             b.occlusion.level = obj_float(op, "OcclusionVolumeDuckLevel", 1.f);
+            b.occlusion.high_level = obj_float(op, "OcclusionFilterDuckLevel", 1.f);
             b.occlusion.fade = obj_float(op, "OcclusionFadeTime", 0.f);
         }
         const float fade = obj_float(op, "FadeInTime", 0.f);

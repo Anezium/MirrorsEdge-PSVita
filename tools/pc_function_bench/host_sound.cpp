@@ -53,17 +53,19 @@ const pcbench::Register sound_envelope("sound_envelope", [](Bench& b) {
         e.attack = b.number("data+4"), e.decay = b.number("data+8"), e.sustain = b.number("data+12"), e.release = b.number("data+16");
         e.fit(b.number("seconds"));
         SoundLeafNodes nodes;
+        float high = 1.f;
         nodes.envelopes = {e};
         nodes.envelope_seconds = {b.number("seconds")};
-        nodes.apply({}, b.world.get_float(b.object("sound"), "PlaybackTime"), 1.f, field(b, "sound", "CurrentVolume"), field(b, "sound", "CurrentPitch"));
+        nodes.apply({}, b.world.get_float(b.object("sound"), "PlaybackTime"), 1.f, field(b, "sound", "CurrentVolume"), field(b, "sound", "CurrentPitch"), high);
         b.number("data+8") = e.decay, b.number("data+12") = e.sustain, b.number("data+16") = e.release;
     };
 });
 const pcbench::Register sound_slow("sound_slow", [](Bench& b) {
     return [&b] {
         SoundLeafNodes nodes;
+        float high = 1.f;
         nodes.slow = {audio_node_info(b.object("self")).slow};
-        nodes.apply({}, 0.f, b.world.get_float(b.object("info"), "TimeDilation"), field(b, "sound", "CurrentVolume"), field(b, "sound", "CurrentPitch"));
+        nodes.apply({}, 0.f, b.world.get_float(b.object("info"), "TimeDilation"), field(b, "sound", "CurrentVolume"), field(b, "sound", "CurrentPitch"), high);
     };
 });
 const pcbench::Register sound_place("sound_place", [](Bench& b) {
@@ -133,13 +135,21 @@ const pcbench::Register mix_fade("mix_fade", [](Bench& b) {
         keep(b, mix);
     };
 });
+const pcbench::Register sound_high("sound_high", [](Bench& b) {
+    return [&b] {
+        auto n = [&](const char* k) -> float& { return field(b, "self", k); };
+        HighRamp ramp{n("AdjustLowPassStartTime"), n("AdjustLowPassStopTime"), n("AdjustLowPassTargetLevel"), n("CurrAdjustLowPassLevel")};
+        b.number("ret") = ramp.at(n("PlaybackTime"));
+        n("AdjustLowPassStartTime") = ramp.start, n("CurrAdjustLowPassLevel") = ramp.level;
+    };
+});
 const pcbench::Register mix_node("mix_node", [](Bench& b) {
     return [&b] {
         const auto mix = groups(b);
         SoundLeafNodes nodes;
         nodes.groups = chosen(b, mix, 2, 2);
         if (nodes.groups.empty()) nodes.no_group = true;
-        nodes.apply(mix, 0.f, 1.f, field(b, "sound", "CurrentVolume"), field(b, "sound", "CurrentPitch"));
+        nodes.apply(mix, 0.f, 1.f, field(b, "sound", "CurrentVolume"), field(b, "sound", "CurrentPitch"), field(b, "sound", "CurrentHighFrequencyGain"));
     };
 });
 const pcbench::Register mix_duck("mix_duck", [](Bench& b) {

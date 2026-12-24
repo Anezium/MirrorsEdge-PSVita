@@ -286,6 +286,8 @@ public:
     void fade(uint32_t instance, float duration, float target_volume);
     void fade_in(uint32_t instance, float duration, float target_volume);
     void adjust_volume(uint32_t instance, float duration, float target_volume);
+    // `high`: what is left of the high tones, 1 for all.
+    void modulate(uint32_t instance, int leaf, float gain, float pitch, float high = 1.f);
     float instance_volume(uint32_t instance) const;
 
     void set_listener(const Vec3& position, float yaw_radians, float pitch_radians, float roll_radians = 0);
@@ -357,6 +359,9 @@ private:
         bool has_source = false;
         float fade_from = 1, fade_to = 1, fade_time = 0, fade_t = 0;
         float base_gain = 1, velocity_gain = 1;
+        float high = 1;           // what is left of the high tones
+        bool muffled = false;     // the filter ran in the last block
+        float low[2] = {};        // its memory
         // IMA block cache: one 512-frame block decoded on demand.
         uint32_t block_index = UINT32_MAX;
         std::vector<int16_t> block;
@@ -423,7 +428,6 @@ private:
     uint64_t (*underruns_)() = nullptr;
     // `leaf` is one wave of the sound, -1 all of them.
     void move_source(uint32_t instance, const Vec3& location, int leaf = -1);
-    void modulate(uint32_t instance, int leaf, float gain, float pitch);
     AudioCaptions captions_;
     std::shared_ptr<AudioBank> bank_;
     std::vector<std::shared_ptr<AudioPrefetch>> warm_;
@@ -455,7 +459,7 @@ private:
     float listener_pitch_ = 0;
     float listener_roll_ = 0;
     Vec3 listener_right_{0, 1, 0};
-    AudioGroups::Gains group_gains_{};
+    AudioGroups::Gains group_gains_{}, group_high_{};
     bool have_listener_ = false;
 };
 

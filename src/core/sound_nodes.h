@@ -96,7 +96,7 @@ struct SoundLeafNodes {
     std::vector<SoundSlowMotion> slow;
     std::optional<SoundPlace> place;
     bool empty() const { return groups.empty() && !no_group && envelopes.empty() && slow.empty() && !place; }
-    void apply(const SoundMixGroups& mix, float played, float dilation, float& volume, float& pitch) const;
+    void apply(const SoundMixGroups& mix, float played, float dilation, float& volume, float& pitch, float& high) const;
 };
 
 // The speed that UTdSoundNodeVelocity reads, 0122BEB9: of the actor, of the listener, of one beside the other, or the number that
