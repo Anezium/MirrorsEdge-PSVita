@@ -163,6 +163,12 @@ const pcbench::Register skip("skip_node", [](Bench& b) {
 const pcbench::Register drop("drop_node", [](Bench& b) {
     return on_route(b, [](Bench&, World& w, Object* bot, Object* self) { drop_node(w, bot, self); });
 });
+const pcbench::Register next_node("next_node", [](Bench& b) {
+    return on_route(b, [](Bench& b, World& w, Object* bot, Object* self) {
+        const Vec3 point{b.number("point+0"), b.number("point+4"), b.number("point+8")};
+        b.loose("ret") = pass_node(w, bot, self, w.get_vec(self, "Location"), point, b.number("away"));
+    });
+});
 const pcbench::Register landed("landed_nodes", [](Bench& b) {
     return on_route(b, [](Bench&, World& w, Object* bot, Object* self) { drop_landed_nodes(w, bot, self); });
 });

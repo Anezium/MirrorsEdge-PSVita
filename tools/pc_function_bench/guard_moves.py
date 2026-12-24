@@ -409,3 +409,38 @@ case('stop_moving', 0x1237BA0, 0x1237D6E, 'src/core/me_path.cpp stop_moving', CA
      [*SCRIPTS_SEEN, ('event.SetMoveDestination', 'i'), *[(f'to.SetMoveDestination+{k}', 'f') for k in (0, 4, 8)], ('event.PreStopMove', 'i')],
      title='ATdBotPawn (our name: StopMoving), the stop at the end of his way', near={k: x for k, x in PLACES.items() if 'Dest' in k}, stubs=CARRY_STUBS,
      code=[(0x12B1730, 0x12B1742), (0x12338F0, 0x1233942), (0x1232490, 0x12324D0)], **{**CARRY, 'shape': about_to_stop})
+
+
+# He lets go of the next place of his route before he reaches it, as early as his look-ahead allows. On his first leg another rule comes first.
+def near_the_next(v, r):
+    """A leg of his route, him beside it, in a run or a walk along it, at a distance near the limits."""
+    a, d = r.uniform(-3.1, 3.1), r.uniform(150, 1500)
+    start = 'bot.StartingLocation' if v['bot.bFirstDestination'] or not v['self.Anchor'] else 'old.Location'
+    away, side = r.choice((99., 101., 399., 401., r.uniform(1, 200), r.uniform(1, 700))), r.choice((0., r.uniform(-60, 60)))
+    x, y = math.cos(a), math.sin(a)
+    here = [real(v[f'self.Location+{4 * k}']) for k in range(3)]
+    end = [here[0] + x * away - y * side, here[1] + y * away + x * side, here[2] - r.choice((0., 0., 40., 149., 151.))]
+    speed, b = r.choice((0., 150., 500., r.uniform(0, 650))), a + r.choice((0., 0., r.uniform(-3.1, 3.1)))
+    for k in range(3):
+        v[f'point+{4 * k}'] = bits(end[k])
+        v[f'{start}+{4 * k}'] = v[f'point+{4 * k}'] if r.random() < .03 else bits(end[k] - (x * d, y * d, 0.)[k])
+        v[f'self.Velocity+{4 * k}'] = bits((math.cos(b) * speed, math.sin(b) * speed, 0.)[k])
+    turn = a + r.choice((0., .4, .5, -.44, r.uniform(-3.1, 3.1)))
+    for place in ('node1.Location', 'bot.MovePoint'):
+        far = r.uniform(100, 900)
+        for k in range(3):
+            v[f'{place}+{4 * k}'] = bits(end[k] + (math.cos(turn) * far, math.sin(turn) * far, 0.)[k])
+    v['self.VelocityMagnitude2D'] = bits(speed)
+    v['away'] = bits(math.dist(here, end))
+
+
+NEXT_IN = [*ROUTE_IN, *DROP_IN, *[F(f'point+{k}', 'f', choices=[0]) for k in (0, 4, 8)], F('away', 'f', choices=[0]), *axes('self.Location', -3000, 3000, far=False), *axes('self.Velocity', 0, 0, far=False),
+           *[x for a in ('old.Location', 'node1.Location', 'bot.StartingLocation', 'bot.MovePoint') for x in axes(a, 0, 0, far=False)], F('self.Anchor', 'r:old', choices=[1, 1, 1, 0]), F('bot.CurrentPath', 'r:spec0'),
+           F('spec0.CollisionRadius', 'i', 30, 200, edges=[100, 101]), F('spec0.reachFlags', 'i', choices=[1, 8, 9]), F('self.MaxLookAhead', 'i', 50, 400), F('self.VelocityMagnitude2D', 'f', choices=[0]),
+           F('self.AnimationRunSpeed', 'f', 350, 600, far=False), F('self.CurrentWalkingState', 'y', choices=[4, 4, 3, 2]), F('bot.bFirstDestination', 'b'), F('bot.bSkipReachableTest', 'b', choices=[0])]
+NEXT = dict(this='self', args=['&point', 'away'], ret='b', host='next_node', host_args=[], blocks={'point': 12}, shape=near_the_next, **{**ON_ROUTE, 'code': [*ON_ROUTE['code'], (0x11E7FD0, 0x11E800E), (0x11E7E40, 0x11E7E6F), (0x4250E0, 0x425196)]})
+NEXT_OUT = [('ret', 'b'), *DROP_OUT, ('bot.bSkipReachableTest', 'b')]
+case('next_node_first', 0x12347C0, 0x12349D6, 'src/core/me_path.cpp pass_node', GUARD, [*NEXT_IN, F('bot.bFirstMoveTowards', 'b', choices=[1]), F('bot.bIsWalkingToNode', 'b', choices=[1])], NEXT_OUT,
+     title='ATdBotPawn (our name: PassFirstNode), the next place of his route on his first leg', note='he walks to a node, which only the rule of 0x01234d10 reads: that one then says no', **NEXT)
+case('next_node', 0x1234D10, 0x1234FD9, 'src/core/me_path.cpp pass_node', GUARD, [*NEXT_IN, F('bot.bFirstMoveTowards', 'b', choices=[0]), few('bot.bIsWalkingToNode', 0, 0, 0, 1)], NEXT_OUT,
+     title='ATdBotPawn (our name: PassNode), the next place of his route', **NEXT)
