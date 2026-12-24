@@ -26,7 +26,7 @@ void fade_red(World& w, Object* weapon, float dt) {
     if (!(left > 0.f) || !(w.get_float(weapon, "LOILastUpdateEffectAmount") > 0.f)) return;
     left -= dt;
     w.set_float(weapon, "LOIDisplayEffectTime", left);
-    if (left <= 0.f) return me_weapon_loi_notify(w, weapon, false);
+    if (!(left > 0.f)) return me_weapon_loi_notify(w, weapon, false);
     const double whole = w.get_float(weapon, "LOIOriginalDisplayEffectTime");
     const float amount = float(1. - std::pow((whole - left) / whole, 3.));
     w.set_float(weapon, "LOILastUpdateEffectAmount", amount);
