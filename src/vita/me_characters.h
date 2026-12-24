@@ -40,6 +40,7 @@ struct MeWeaponPose {
     std::vector<Mat4> palette;
     std::vector<float> normals;
     SkinPalette bones;  // instead of the two above when the mesh has lines
+    float red = 0;  // of the sign that she can take it, me_weapon_red
     Object* capture(World& world, Object* body, bool local, const Mat4& basis, bool refresh = true);
     void prepare(const AliceMesh& mesh);
     Object* component() const { return component_; }
@@ -56,6 +57,8 @@ public:
     bool capture(World& world);
     bool first_person_visible() const { return first_person_visible_; }
     size_t skinned_vertices() const { return skinned_vertices_; }
+    // How red the weapon of a row of `visible` is.
+    float draw_red(size_t row) const { return row && row < visible.size() && visible[row] ? weapons_[row - 1].red : 0.f; }
     bool skin(AliceDrawVertex* arms, AliceDrawVertex* legs, AliceDrawVertex* npc,
               AliceDrawVertex* held = nullptr, AliceDrawVertex* partner_held = nullptr);
     const std::string& weapon_warning() const { return weapon_warning_; }

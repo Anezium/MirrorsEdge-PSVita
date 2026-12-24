@@ -97,6 +97,14 @@ struct MeRunnerLighting {
 };
 MeRunnerLighting me_runner_lighting(const MaterialInfo& info);
 
+// The light that LOI_Strength adds to a weapon: the colour of `texture`, on the coordinates of the
+// diffuse, times `colour`, times the strength between 0 and 1. No texture when the material has none.
+struct MeLoiGlow {
+    Object* texture = nullptr;
+    float colour[3] = {};
+};
+MeLoiGlow me_loi_glow(const MaterialInfo& info);
+
 // Verify the SP00 roof's active static switches, source UV and tile rates
 // before replacing its three samples with one periodic offline composite.
 bool me_roof_inputs(const MaterialInfo& info, Object*& dirt, Object*& mask);

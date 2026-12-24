@@ -2478,6 +2478,36 @@ bool Renderer::bind_added_light(const SceneMaterial& material, int slot, const f
     return true;
 }
 
+// The red of a weapon that she can take. The PC adds it in the material; here the same triangles add it to the
+// picture of the weapon that has just been drawn.
+void Renderer::draw_loi_glow(const NpcMesh& mesh, float amount, const float* wvp) {
+    const auto& kind = added_[2];
+    if (!kind.fs || mesh.loi_glow.empty()) return;
+    sceGxmSetVertexProgram(context_, vertex_program_);
+    sceGxmSetFragmentProgram(context_, kind.fs);
+    sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_DISABLED);
+    sceGxmSetCullMode(context_, SCE_GXM_CULL_CW);
+    for (const auto& section : mesh.sections) {
+        const int row = section.material >= 0 && size_t(section.material) < mesh.loi_glow.size()
+            ? mesh.loi_glow[size_t(section.material)] : -1;
+        void* buffer[2] = {};
+        if (row < 0 || sceGxmReserveVertexDefaultUniformBuffer(context_, &buffer[0]) < 0 || !buffer[0] ||
+            sceGxmReserveFragmentDefaultUniformBuffer(context_, &buffer[1]) < 0 || !buffer[1]) continue;
+        float light[4] = {};
+        for (int k = 0; k < 3; ++k)
+            light[k] = loi_glow_channel(mesh.materials[size_t(row)].flags, k) * amount * exposure_;
+        sceGxmSetUniformDataF(buffer[0], wvp_param_, 0, 16, wvp);
+        sceGxmSetUniformDataF(buffer[1], kind.in[1][LightShaders::kLight], 0, 4, light);
+        sceGxmSetFragmentTexture(context_, kind.sampler,
+                                 &npc_textures_[size_t(mesh.material_texture[size_t(row)])].gxm);
+        sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
+                   mesh.indices + section.first_index, section.index_count);
+        ++draw_calls_;
+    }
+    sceGxmSetVertexProgram(context_, char_light_ ? vertex_program_char_ : vertex_program_);
+    sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_ENABLED);
+}
+
 bool Renderer::create_aircraft_shaders(LogFn log) {
     if (air_.vs && air_.fs[0] && air_.fs[1]) return true;
     if (!load_program("tex_air_v", "app0:shaders", true, &air_.vertex, log) ||
@@ -2684,6 +2714,15 @@ bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
                     break;
                 }
         }
+#ifdef ME_VITA
+        for (size_t mm = 0; mm < mesh.materials.size(); ++mm) {
+            const int row = loi_glow_row(mesh.materials, int(mm));
+            if (row < 0 || nm.material_texture[size_t(row)] < 0) continue;
+            if (!create_light_shaders(log)) return false;
+            nm.loi_glow.resize(mesh.materials.size(), -1);
+            nm.loi_glow[mm] = row;
+        }
+#endif
         npc_meshes_.push_back(std::move(nm));
     }
     for (size_t row = 0; row < npc_instance_capacity_.size(); ++row) {
@@ -2707,6 +2746,7 @@ bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
     if (log) log(line);
     npc_lights_.assign(npc_instance_vertices_.size(), CharacterLight{});
     npc_carry_.assign(npc_instance_vertices_.size(), {});
+    npc_red_.assign(npc_instance_vertices_.size(), 0.f);
     npc_lights_ready_.assign(npc_instance_vertices_.size(), 0);
     return true;
 }
@@ -2737,6 +2777,10 @@ void Renderer::set_npc_carry(size_t instance, const Mat4* carry) {
     if (instance >= npc_carry_.size()) return;
     npc_carry_[instance].first = carry != nullptr;
     if (carry) npc_carry_[instance].second = *carry;
+}
+
+void Renderer::set_npc_red(size_t instance, float amount) {
+    if (instance < npc_red_.size()) npc_red_[instance] = amount;
 }
 
 void Renderer::collect_presents() {
@@ -4496,6 +4540,10 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                     ++draw_calls_;
                 }
             }
+#ifdef ME_VITA
+            if (npc_red_[instance] > 0.f && (!hsr_opaque_ || material_pass == 2))
+                draw_loi_glow(nm, npc_red_[instance], view);
+#endif
         }
         sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
     }
