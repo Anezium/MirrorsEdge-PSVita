@@ -36,7 +36,8 @@ Function bench: crowd_step, crowd_step_ground, crowd_step_plain, crowd_near (0x0
 share_order, share_tick, plain_speed_tick, the same bits as the PC.
 Unit test me_sp01_kismet_ai_flight_station_crowd_walks: 32 people at once in the station, 31 walked, 30 looked where they went.
 Without the switch no spawner makes anybody (me_sp01_kismet_ai_flight_no_crowd_by_default).
-Cost on the host: about 2 microseconds for each pedestrian and tick, 60 for the station.
+Cost, instructions counted on the Mac with every second tick without the walk: station 31 people 0.58 M per tick, start of the
+Flight 37 people 0.60 M, plaza 12 people 0.12 M. With 4.77 ms per million that is 2.8, 2.9 and 0.6 ms on the Vita, COMPUTED.
 
 ## Limits and reuse
 NOT DRAWN: the console draws guards, helicopters and the cast of the cutscenes. It has no picture of a pedestrian, and it
