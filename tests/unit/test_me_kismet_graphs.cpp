@@ -1,7 +1,7 @@
 // Random level sequences for tools/kismet_bench/graphs.py: what our scheduler and our actions do with each of them, so
 // that the PC program can run the same ones. ME_KISMET_GRAPHS=OUT,SEED,COUNT[,WORD...] asks for the file. `flat` leaves
 // out the sequences inside a sequence, `start` the Stop and Pause of a Delay, `once` the links back to an earlier action.
-// `more` adds the DelaySwitch and the CompareFloat. ME_KISMET_MAPS names the map whose actors are the targets.
+// `more` adds the DelaySwitch, the CompareFloat and the ForceMaterialMipsResident. ME_KISMET_MAPS names the map whose actors are the targets.
 #include <algorithm>
 #include <cstdio>
 #include <chrono>
@@ -131,12 +131,13 @@ struct Graphs {
             if (op.type == "SeqAct_Gate") say("AutoCloseCount");
             if (op.type == "SeqCond_Increment") say("IncrementAmount"), say("ValueB");
             if (op.type == "SeqAct_Switch") say("IncrementAmount"), say("bLooping"), say("bAutoDisableLinks"), say("LinkCount");
+            if (op.type == "SeqAct_ForceMaterialMipsResident") say("ForceDuration");
             if (op.type == "SeqCond_CompareFloat") say("ValueA"), say("ValueB");
             if (event) say("MaxTriggerCount"), say("ReTriggerDelay");
         }
         if (event) say("bEnabled"), say("TriggerCount");
         else say("bActive"), say("ActivateCount");
-        if (op.type == "SeqAct_Delay") say("RemainingTime");
+        if (op.type == "SeqAct_Delay" || op.type == "SeqAct_ForceMaterialMipsResident") say("RemainingTime");
         if (op.type == "SeqAct_DelaySwitch") say("CurrentIdx"), say("SwitchDelay"), say("NextLinkTime");
         if (op.type == "SeqAct_Gate") say("bOpen");
         if (op.type == "SeqAct_Switch") say("Indices");
@@ -166,7 +167,10 @@ struct Graphs {
         }
         for (int i = 2 + int(dice(6)); i-- > 0;) add(types[dice(8)], seq);
         if (more) {
-            for (int i = 1 + int(dice(3)); i-- > 0;) add(dice(4) ? "Engine.SeqAct_DelaySwitch" : "Engine.SeqCond_CompareFloat", seq);
+            for (int i = 1 + int(dice(3)); i-- > 0;) {
+                const uint32_t which = dice(6);
+                add(which > 1 ? "Engine.SeqAct_DelaySwitch" : which ? "Engine.SeqCond_CompareFloat" : "Engine.SeqAct_ForceMaterialMipsResident", seq);
+            }
             for (int i = 0; i < 4; ++i) add(i % 2 ? "Engine.SeqVar_Int" : "Engine.SeqVar_Float", seq);
         }
         for (int i = 1 + int(dice(2)); i-- > 0;) add("Engine.SeqVar_Bool", seq);
@@ -217,6 +221,7 @@ struct Graphs {
             put(at(o, "ValueA"), float(dice(4)) / 8.f);
             put(at(o, "ValueB"), float(dice(4)) / 8.f);
         }
+        if (op.type == "SeqAct_ForceMaterialMipsResident") put(at(o, "ForceDuration"), float(dice(8)) / 16.f);
         if (op.type == "SeqAct_Delay") put(at(o, "Duration"), float(dice(8)) / 16.f);
         if (op.type == "SeqAct_Gate") flag(at(o, "bOpen"), dice(2)), put(at(o, "AutoCloseCount"), int32_t(dice(4)));
         if (op.type == "SeqCond_Increment") put(at(o, "ValueB"), int32_t(1 + dice(9))), put(at(o, "IncrementAmount"), int32_t(1));
