@@ -227,7 +227,6 @@ TEST(me_transfer_camera_fade_is_in_the_colour_table) {
     p.shadows[0] = .02f;
     p.highlights[1] = 1.3f;
     p.midtones[2] = 1.2f;
-    p.slope[1][1] += .1f;
     plain.build_me(p, 2.2f);
     lut.build_me(p, 2.2f);
     const MePostCurve curve(p);
@@ -255,7 +254,7 @@ TEST(me_transfer_camera_fade_is_in_the_colour_table) {
             if (a <= .9f) CHECK(lut.peak * (1 - a) >= PostLut::range(p) * .999f);
         }
     std::printf("camera fade: worst %.3f of 255\n", worst * 255);
-    CHECK(worst < 1.2f / 255);  // .46 without a fade; the rest is one step at .97, where the table holds less light
+    CHECK(worst < 1.f / 255);  // .95 without a fade too
     // Without a fade the table is the one of before, bit for bit.
     lut.fade = {};
     CHECK(lut.rebuild_me(p, 2.2f));

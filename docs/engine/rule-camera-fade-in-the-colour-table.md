@@ -30,8 +30,8 @@ At amount 0 the table is the same, bit for bit, and no code of the frame changes
 
 ## Proof
 `me_transfer_camera_fade_is_in_the_colour_table`: three colours, seven amounts and 2001 lights up to the most that the
-table holds, against the formula of the PC: 0.46 of 255 at most up to 90 %, as
-without a fade, and 1.05 at 97 % black. Without a fade: the same bytes.
+table holds, against the formula of the PC: 0.99 of 255 at most, against
+0.95 without a fade. Without a fade: the same bytes.
 
 Cost. GPU: none. CPU: none without a fade. During a fade, one table in each frame: about 740 entries of 4096. The time on the console
 is not measured.
