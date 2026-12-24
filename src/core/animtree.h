@@ -345,6 +345,7 @@ public:
     // the next pose evaluation on this runtime.
     struct BoneMatrices {
         std::vector<BoneXform>* pose = nullptr;
+        const SkelMesh* mesh = nullptr;  // the component's own, where `skeleton` is that of the pose
         // Physics asks for a small subset. Shared ancestors are valid only
         // inside this batch, while the evaluated local pose is borrowed.
         const SkelMesh* skeleton = nullptr;
@@ -356,7 +357,8 @@ public:
         void prepare(const std::vector<int>& bones) const;
         bool get(int32_t index, Mat4& result) const;
     };
-    bool bone_matrices(BoneMatrices& out, bool sparse = false);
+    // `still` also takes a mesh without an animation tree, in its reference pose.
+    bool bone_matrices(BoneMatrices& out, bool sparse = false, bool still = false);
     // Component-space radius of bone origins, negative if unbounded.
     float trace_reach(Object* actor, Object* mesh);
     // The bodies of a physics asset on one skeleton. `reach` is how far the shape

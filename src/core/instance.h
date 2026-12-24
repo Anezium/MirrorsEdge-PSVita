@@ -70,6 +70,10 @@ extern bool parse_slow;  // trial switch: read arrays of plain numbers one value
 int parse_tagged_properties(Linker& lk, Package& pkg, Reader& r, Struct* cls, uint8_t* value,
                             InstanceStats* st);
 
+// The record of a component below a class default object comes before its NetIndex: TemplateOwnerClass, then the name
+// that every copy of the component keeps as TemplateName. `record` stands behind the first of these three numbers.
+void take_template_name(Linker& lk, Object* o, Reader record);
+
 // Builds every instance's property buffer: class default objects super-first,
 // ScriptStruct defaults, then archetypes and level objects. When
 // `after_defaults` is set it runs after the ScriptStruct and class default

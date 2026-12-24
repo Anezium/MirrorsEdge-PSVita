@@ -7550,7 +7550,7 @@ bool AnimTreeRuntime::body_ball(Object* actor, Object* mesh, const Bodies& bodie
     return true;
 }
 
-bool AnimTreeRuntime::bone_matrices(BoneMatrices& out, bool sparse) {
+bool AnimTreeRuntime::bone_matrices(BoneMatrices& out, bool sparse, bool still) {
     out = {};
     if (!impl_->component) return false;
     AnimTreeRuntime* source = this;
@@ -7562,7 +7562,10 @@ bool AnimTreeRuntime::bone_matrices(BoneMatrices& out, bool sparse) {
     if (!source) return false;
     sparse = sparse && source == this && !impl_->world->skeletal_attachment(impl_->component).parent;
     auto* from = source->impl_;
-    if (!init_runtime(from)) return false;
+    if (!init_runtime(from)) {
+        if (!still || !from->mesh_entry || !from->mesh_entry->ok || from->tree_root) return false;
+        take_pose(from);
+    }
     if (from->pose_pending) take_pose(from);
     const auto& skeleton = from->mesh_entry->mesh;
     if (!pose_whole(from) && !from->planned) return false;
@@ -7622,6 +7625,7 @@ bool AnimTreeRuntime::bone_matrices(BoneMatrices& out, bool sparse) {
     }
     out.local_to_world = local_to_world;
     out.pose = &impl_->query_pose;
+    out.mesh = impl_->mesh_entry && impl_->mesh_entry->ok ? &impl_->mesh_entry->mesh : nullptr;
     return true;
 }
 

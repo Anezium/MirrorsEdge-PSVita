@@ -2225,6 +2225,7 @@ bool restore_instance(Linker& lk, Package& image, Object* o, std::vector<Object*
             !stats.bad_array_index && !stats.unsupported_props) {
             if (stats.departing || (base && ((base->lifetime & kHolder) || can_outlive(o, base))))
                 holders.push_back(o);
+            take_template_name(lk, o, body);
             return true;
         }
     }

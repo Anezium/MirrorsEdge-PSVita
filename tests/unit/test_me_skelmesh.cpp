@@ -197,6 +197,21 @@ TEST(me_skel_pc_reads_each_level) {
     CHECK_EQ(light.indices.size(), 6u);
     CHECK_NEAR(detailed.vertices[11].pos.x, 111, 1e-6);
     CHECK_NEAR(light.vertices[5].pos.x, 205, 1e-6);
+    // Behind the last level: the names of the bones, then the triangles that a shot tests.
+    std::vector<BoneTriangles> bones;
+    CHECK(!read_bone_triangles(b.data.data(), b.data.size(), 0, &bones, nullptr));
+    b.u32(2); b.zeros(24);
+    b.u32(1);
+    b.u32(32); b.u32(1); b.zeros(12); b.f32(1); b.f32(2); b.f32(3); b.u32(1); b.u16(1); b.u16(0);
+    b.u32(8); b.u32(1); b.u16(0); b.u16(1); b.u16(2); b.u16(7);
+    b.u32(3); b.zeros(24); b.f32(4); b.f32(5); b.f32(6);
+    CHECK(read_bone_triangles(b.data.data(), b.data.size(), 0, &bones, nullptr));
+    CHECK_EQ(bones.size(), 1u);
+    if (bones.size() == 1) {
+        CHECK_EQ(bones[0].nodes.size(), 1u);
+        CHECK_EQ(bones[0].triangles.at(0).material, 7);
+        CHECK_NEAR(bones[0].points.at(2).y, 5, 1e-6);
+    }
     CHECK_EQ(light.vertices[0].bone[0], 1);
     CHECK_EQ(light.sections.size(), 1u);
     CHECK_EQ(detailed.sections.at(0).material_index, 1);
