@@ -199,3 +199,62 @@ TEST(me_inherited_struct_members_of_the_game_packages) {
     CHECK_EQ(lost, values);
 #endif
 }
+
+// The same members read in the running PC game, class defaults and living objects: ME_STRUCT_LIVE names the table
+// (object, class, struct, member, value). A living object is compared with our defaults of its class.
+TEST(me_inherited_structs_equal_the_running_pc_game) {
+    const char *plain = std::getenv("ME_PLAZA_PLAIN"), *live = std::getenv("ME_STRUCT_LIVE");
+    if (!plain || !live) return amrtest::skip("set ME_PLAZA_PLAIN and ME_STRUCT_LIVE");
+    Linker lk;
+    for (const char* name : {"Core", "Engine", "GameFramework", "Ts", "Tp", "TdGame", "TdSharedContent", "TdSpContent"}) {
+        auto pkg = Package::load_file(std::string(plain) + "/" + name + ".upk", nullptr);
+        CHECK(pkg);
+        if (!pkg) return;
+        lk.add_package(std::move(pkg));
+    }
+    CHECK(lk.link());
+    for (const bool faulty : {false, true}) {
+#ifdef AMR_TEST_SWITCHES
+        test_switch::structs_lose_inherited = faulty;
+#else
+        if (faulty) break;
+#endif
+        CHECK(instantiate_all(lk, nullptr));
+        std::ifstream file(live);
+        size_t rows = 0, absent = 0, different = 0;
+        std::string line;
+        std::getline(file, line);
+        while (std::getline(file, line)) {
+            std::istringstream in(line);
+            std::string object, cls, structure, member, value;
+            std::getline(in, object, '\t'), std::getline(in, cls, '\t'), std::getline(in, structure, '\t');
+            std::getline(in, member, '\t'), std::getline(in, value, '\t');
+            ++rows;
+            const Object* o = nullptr;
+            for (const char* package : {"TdGame", "TdSharedContent", "TdSpContent", "Engine"})
+                if (!o) o = lk.find(std::string(package) + ".Default__" + cls);
+            const auto v = o ? apt::property(o, structure.c_str()).field(member.c_str()) : apt::Value{};
+            if (!v.property) {
+                ++absent;
+                if (!faulty) std::printf("    absent: %s\n", line.c_str());
+                continue;
+            }
+            char* end = nullptr;
+            const double pc = value == "True" ? 1. : value == "False" ? 0. : std::strtod(value.c_str(), &end);
+            const std::string ours = text(v);
+            const bool words = end && *end;
+            const bool same = words ? NameTable::lower(ours) == NameTable::lower(value)
+                : std::fabs((v.property->pk == PropKind::Int ? double(v.as<int32_t>(PropKind::Int)) : number(v)) - pc) <= 1e-4 * std::max(1., std::fabs(pc));
+            if (same) continue;
+            ++different;
+            if (!faulty) std::printf("    %s %s.%s: %s, PC %s\n", object.c_str(), structure.c_str(), member.c_str(), ours.c_str(), value.c_str());
+        }
+        std::printf("    %s: %zu values, %zu differ, %zu absent\n", faulty ? "old reset" : "loader", rows, different, absent);
+        CHECK(rows > 0);
+        if (faulty) CHECK(different > 0);
+        else CHECK(different == 0 && absent == 0);
+    }
+#ifdef AMR_TEST_SWITCHES
+    test_switch::structs_lose_inherited = false;
+#endif
+}
