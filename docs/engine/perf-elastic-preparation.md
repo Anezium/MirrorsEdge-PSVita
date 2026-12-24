@@ -141,6 +141,22 @@ and shown at the same ticks.
 At speed 1 and 1.3 no level is later than before. At 1.5 three are, by 3 to 8 ticks. The rule stays off.
 Three pairs of launches on the Vita decide.
 
+### What the console model misses: the two readers share the card and the cores
+The model gives each level one fixed time on the reader thread. For `Escape_St1` begun with the scene it expected the level
+ready at tick 146; the Vita had it at 326 and 327 (trial 13). The game thread's own part was not slower: 62 ticks. The read was: 264
+ticks against 57 in the model, for the same 47 ticks of processor time. The display was reading its levels during 86 % of it.
+In the logs of trials 12 and 13, reads with more than 0.2 s of processor time:
+
+| Display reader at work during the read | Reads | Elapsed / processor time, median | Range |
+|---|---:|---:|---:|
+| Less than 5 % | 339 | 1.8 | 1.3 to 5.7 |
+| 30 to 60 % | 18 | 2.9 | 2.7 to 4.9 |
+| More than 60 % | 91 | 4.3 | 2.4 to 7.1 |
+
+So the model is good for a read while the display is idle, and two to four times too fast after a checkpoint or a zone change. Two
+rules with the same reads compare well on it. The date of a level begun during a display read does not. To repair: a second time
+for each level, used while the display reads.
+
 ## Gain
 | Part | Host | Vita |
 | --- | --- | --- |
