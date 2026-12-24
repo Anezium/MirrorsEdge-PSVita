@@ -107,8 +107,7 @@ void compare_with_pc(const std::string& tape, const std::set<std::string>& pushi
         float allowed = pushing.count(label) ? kPushSpeed : kSpeed, reach = kDistance;
         for (const auto& w : wider) if (w.label == label && index >= w.from && index <= w.to) { reach = w.distance; allowed = w.speed; }
         const bool same = found != pc.end() && gap(loc, found->second.loc) <= reach && gap(vel, found->second.vel) <= allowed &&
-            physics == found->second.physics && state == found->second.move_state &&
-            turned <= kYaw;
+            physics == found->second.physics && state == found->second.move_state && turned <= kYaw;
         CHECK(same);
         ++compared;
         if (same) {

@@ -1766,7 +1766,7 @@ TEST(me_parkour_phase2a_component_contacts) {
     contact(CollisionSource::Brush, {}, .49375f, 1.f);
     contact(CollisionSource::Convex, {}, .49375f, 1.f);
     contact(CollisionSource::StaticMesh, {}, .475f, 4.f);
-    contact(CollisionSource::Bsp, {}, .5f, .5f);
+    contact(CollisionSource::Bsp, {}, .496875f, .5f);  // 0x00f0c610
     contact(CollisionSource::Bsp, {5, 5, 1}, .49375f, 1.f);
 }
 

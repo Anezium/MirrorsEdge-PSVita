@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <stdexcept>
 
+#include "../../tools/hull_watch.h"
 #include "core/actor_collision.h"
 #include "core/kismet.h"
 #include "core/me_parkour.h"
@@ -154,6 +155,7 @@ TEST(me_walking_refreshes_mover_batch_after_native_hit_wall) {
         const Vec3 p = r.pos();
         w.set_vec(door, "Location", p);
         w.set_bool(door, "bCollideActors", true);
+        w.set_bool(door, "bBlockActors", true);
         scene.geometry.add_box({p.x, p.y, p.z - 97}, {500, 500, 5});
         scene.geometry.add_box({p.x + 37, p.y, p.z}, {5, 500, 500}, door, nullptr, CollisionSource::Box);
         scene.geometry.finalize();
@@ -237,6 +239,18 @@ TEST(me_walking_sp00_a_door_that_opens_pushes_her) {
             return scene.overlaps_component(part, shape.location, shape.half_extent);
         };
         CHECK(!inside());
+        // The body of the leaf answers, as in a move. A small box in its middle touches none of its faces.
+        CHECK(scene.overlaps_component(part, {(low.x + high.x) * .5f, (low.y + high.y) * .5f, (low.z + high.z) * .5f}, {.5f, .5f, .5f}));
+        // The automatic player looks at the world through a watch. It has to give the same answers.
+        if (auto* level = dynamic_cast<LevelCollisionWorld*>(&scene)) {
+            const Vec3 middle{(low.x + high.x) * .5f, (low.y + high.y) * .5f, (low.z + high.z) * .5f};
+            HullWatch watch(*level);
+            const CollisionWorld& seen = watch;
+            Vec3 a, b;
+            CHECK_EQ(seen.component_sweeps(), scene.component_sweeps());
+            CHECK(seen.component_box(part, &a, &b) && a.x == low.x && b.z == high.z);
+            CHECK(seen.overlaps_component(part, middle, {.5f, .5f, .5f}));
+        } else CHECK(false);
         CHECK(w.kismet()->activate_input(open, 0));
         for (int i = 0; i < 24; ++i) {
             r.tick(128, 128);
@@ -298,7 +312,11 @@ TEST(me_walking_sp00_a_mover_that_cannot_push_her_further) {
             }
             caught |= inside();
             r.tick(128, 128);
-            CHECK(r.pos().y > kWall + 30 && r.pos().y < before.y + .5f && std::fabs(r.pos().x - before.x) < .5f);
+            CHECK(r.pos().y > kWall + 30);
+            // A leaf that goes on covers her middle. The line that looks for its side then starts inside the hull, and
+            // the PC pushes her against that line, so also up and along the wall.
+            if (kind == GoesOn && caught) continue;
+            CHECK(r.pos().y < before.y + .5f && std::fabs(r.pos().x - before.x) < .5f);
             CHECK_NEAR(r.pos().z, before.z, 3.2f);  // each floor check may lift her by 2.15
         }
         std::printf("    kind %d: the leaf came %.0f, stopped %d times, she went from %.1f to %.1f before the wall, caught %d\n", int(kind),
@@ -311,6 +329,46 @@ TEST(me_walking_sp00_a_mover_that_cannot_push_her_further) {
         // Without it the leaf goes on through her. She is let go on its other side.
         if (kind == GoesOn) CHECK(came == 180 && !stopped && caught && !inside() && from_wall > 50);
         if (kind == AsksNobody) CHECK(came == 180 && !stopped && caught && !inside() && from_wall == before.y - kWall);
+    });
+}
+
+// MoveActor (0x00c12494): a player whose box begins inside a hull is first put one unit off, against her move and up. Then the
+// move goes on from there. Here the leaf of a door reaches .3 into her box, and she walks at it.
+TEST(me_walking_sp00_a_box_that_begins_in_a_hull_comes_out) {
+    struct Switch { ~Switch() { me_no_hull_push = false; } } back;
+    for (const bool off : {false, true}) on_sp00([&](Walk& r) {
+        me_no_hull_push = off;
+        auto& w = r.w;
+        auto* door = w.linker().find("Tutorial_p.TheWorld.PersistentLevel.InterpActor_4");
+        if (!door) throw std::runtime_error("missing SP00 door");
+        auto* part = w.get_object(door, "CollisionComponent");
+        auto& scene = *collision_world();
+        r.start({-1530, -8383, 5910}, 90);  // in a hall, a wall far behind
+        const Vec3 before = r.pos();
+        w.set_rot(door, "Rotation", {0, w.get_rot(door, "Rotation").yaw + 16384, 0});
+        Vec3 at = w.get_vec(door, "Location"), low, high;
+        w.set_vec(door, "Location", at);
+        actor_refresh_collision_components(door);
+        CHECK(scene.component_box(part, &low, &high));
+        const auto inside = [&] {
+            const auto shape = actor_shape(w, r.game.pawn);
+            return scene.overlaps_component(part, shape.location, shape.half_extent);
+        };
+        at = {at.x + before.x - (low.x + high.x) * .5f, at.y + before.y + 40 - low.y, at.z + before.z - 90 - low.z};
+        const auto put = [&] { w.set_vec(door, "Location", at); actor_refresh_collision_components(door); };
+        for (put(); !inside() && at.y > before.y - 40; put()) at.y -= .0625f;
+        at.y -= .3f;
+        put();
+        CHECK(inside());
+        int stuck = 0;
+        for (int i = 0; i < 12; ++i) {
+            r.tick(128, 0);
+            stuck += inside();
+        }
+        const Vec3 now = r.pos();
+        std::printf("    push %s: %d of 12 ticks inside, moved %.3f %.3f %.3f\n", off ? "off" : "on", stuck, double(now.x - before.x),
+                    double(now.y - before.y), double(now.z - before.z));
+        CHECK_EQ(stuck, off ? 12 : 0);
     });
 }
 

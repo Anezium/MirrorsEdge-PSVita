@@ -49,8 +49,8 @@ struct AskedWorld final : CollisionWorld {
 };
 
 // The function before and after me/plank-floor: with the walking cap of our own as a choice, or without it.
-bool ask(bool (*f)(World&, Object*, Object*, Vec3, Vec3, Vec3, SweepHit*, bool), Bench& b, Vec3 end, Vec3 start, Vec3 extent, bool cap) {
-    return f(b.world, b.object("self"), b.object("pawn"), end, start, extent, nullptr, cap);
+bool ask(bool (*f)(World&, Object*, Object*, Vec3, Vec3, Vec3, SweepHit*, bool, bool), Bench& b, Vec3 end, Vec3 start, Vec3 extent, bool cap) {
+    return f(b.world, b.object("self"), b.object("pawn"), end, start, extent, nullptr, cap, false);
 }
 bool ask(bool (*f)(World&, Object*, Vec3, Vec3, Vec3, SweepHit*), Bench& b, Vec3 end, Vec3 start, Vec3 extent, bool) {
     return f(b.world, b.object("pawn"), end, start, extent, nullptr);

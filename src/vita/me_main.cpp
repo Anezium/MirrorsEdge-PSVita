@@ -18,6 +18,7 @@
 #include "core/cache_hash.h"
 #include "core/ai_arrival.h"
 #include "core/actor_collision.h"
+#include "core/component_time.h"
 #include "core/pose_blocks.h"
 #include "core/matinee.h"
 #include "core/me_navigation.h"
@@ -1047,6 +1048,16 @@ int main() {
         std::fprintf(file, "ME trace_lists_slow=%d\n", amr::trace_lists_slow);
         amr::me_mover_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/mover_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME mover_slow=%d\n", amr::me_mover_slow);
+        amr::hull_triangles = sceIoGetstat(AMR_VITA_DATA_ROOT "/hull_triangles.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME hull_triangles=%d\n", amr::hull_triangles);
+        amr::bsp_triangles = sceIoGetstat(AMR_VITA_DATA_ROOT "/bsp_triangles.flag", &mode_stat) == 0;
+        amr::ray_triangles = sceIoGetstat(AMR_VITA_DATA_ROOT "/ray_triangles.flag", &mode_stat) == 0;
+        amr::first_contact_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/first_contact_slow.flag", &mode_stat) == 0;
+        amr::check_parts_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/check_parts_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME bsp_triangles=%d ray_triangles=%d first_contact_slow=%d check_parts_slow=%d\n", amr::bsp_triangles,
+                     amr::ray_triangles, amr::first_contact_slow, amr::check_parts_slow);
+        amr::me_no_hull_push = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_hull_push.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME no_hull_push=%d\n", amr::me_no_hull_push);
         amr::travel_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/travel_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME travel_slow=%d\n", amr::travel_slow);
         amr::copy_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/copy_slow.flag", &mode_stat) == 0;

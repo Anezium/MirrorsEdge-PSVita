@@ -36,6 +36,7 @@ units and 0.385 units/s of difference on the stairs, 0.033 units on the natural 
 (`reports/pc-oracle-sp00-walking.md`, 2026-12-21). Addresses: 0x012bfa16, 0x012c0110, 0x00c12bf8.
 
 ## Limits and reuse
-Four differences remain: floor normal on the last corner of a plank, a start inside a wall, standing up after a crouch
-(1.15 units), and the speed when leaving a vault. The code found is Mirror's Edge's own pawn. The gap values were not
+Three differences remain: a start inside a wall, standing up after a crouch (1.15 units), and the speed when leaving a
+vault. The floor normal on the last corner of a plank is right since a box meets
+[the hulls of the package](rule-box-meets-hulls-of-the-package.md). The code found is Mirror's Edge's own pawn. The gap values were not
 checked in another game. Do not write tests from the geometry; record the original.

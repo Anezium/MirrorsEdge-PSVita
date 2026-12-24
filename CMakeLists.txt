@@ -93,8 +93,15 @@ set(AMR_CORE_SOURCES
   src/core/live_camera.cpp
   src/core/detmath.cpp
   src/core/movement.cpp
+  src/core/bsp_check.cpp
+  src/core/cylinder_check.cpp
+  src/core/component_time.cpp
+  src/core/find_spot.cpp src/core/octree_order.cpp
+  src/core/hull_check.cpp
+  src/core/pc_placement.cpp
   src/core/collision.cpp
   src/core/collision_instanced.cpp
+  src/core/collision_solids.cpp
   src/core/collision_cook.cpp
   src/core/lz_block.cpp
   src/core/cache_hash.cpp
@@ -257,7 +264,7 @@ if(NOT MSVC)
   endif()
   # The collision parsers must drop the same degenerate triangles on the host
   # and the Vita: no fused multiply-add contraction in the geometry math.
-  set_source_files_properties(src/core/collision.cpp src/core/collision_instanced.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+  set_source_files_properties(src/core/collision.cpp src/core/collision_instanced.cpp src/core/bsp_check.cpp src/core/hull_check.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()
 
 # Render-only workers are also linked by the real-data host proof/benchmark.
@@ -482,6 +489,9 @@ else()
   target_link_libraries(me_parkour_probe PRIVATE amr_core)
   add_executable(pc_oracle_host_trace tools/pc_oracle/host_trace.cpp)
   target_link_libraries(pc_oracle_host_trace PRIVATE amr_core)
+  # The placed meshes and brushes of levels, and our sweeps against them, for tools/pc_function_bench/sweep.
+  add_executable(pc_sweep_host tools/pc_function_bench/sweep/host_scene.cpp)
+  target_link_libraries(pc_sweep_host PRIVATE amr_core)
   # Runs one of our functions on the inputs given to the same function of the PC game (tools/pc_function_bench).
   file(GLOB PC_FUNCTION_HOST CONFIGURE_DEPENDS tools/pc_function_bench/*.cpp)
   add_executable(pc_function_host ${PC_FUNCTION_HOST})
@@ -584,7 +594,7 @@ else()
   add_executable(ui_data_tests EXCLUDE_FROM_ALL tests/unit/test_main.cpp tests/unit/test_ui_data.cpp
     tests/unit/test_config.cpp tests/unit/test_natives_core.cpp tests/unit/test_ui_draw_batches.cpp)
   target_link_libraries(ui_data_tests PRIVATE amr_core)
-  add_executable(amr_unit_tests tests/unit/test_main.cpp tests/unit/test_name_block.cpp tests/unit/test_lock_retry.cpp tests/unit/test_package.cpp
+  add_executable(amr_unit_tests tests/unit/test_main.cpp tests/unit/test_name_block.cpp tests/unit/test_bsp_check.cpp tests/unit/test_hull_check.cpp tests/unit/test_cylinder_check.cpp tests/unit/test_find_spot.cpp tests/unit/test_octree_order.cpp tests/unit/test_lock_retry.cpp tests/unit/test_package.cpp
     tests/unit/test_props.cpp tests/unit/test_vm.cpp tests/unit/test_natives_core.cpp
     tests/unit/test_world_data.cpp tests/unit/test_config.cpp tests/unit/test_ui_data.cpp
     tests/unit/test_ui_draw_batches.cpp tests/unit/test_game.cpp

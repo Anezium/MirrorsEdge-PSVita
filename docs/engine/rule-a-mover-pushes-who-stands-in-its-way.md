@@ -3,7 +3,7 @@ title: A mover pushes who stands in its way
 kind: rule
 scope: engine
 status: host-proven
-commits: [574ea50c]
+commits: [574ea50c, 7e9c30cd, 0e8d9fd6]
 files: [src/core/mover_push.cpp, src/core/mover_push.h, src/core/matinee.cpp, src/core/matinee.h, src/core/movement.cpp, src/core/collision.cpp, src/core/level_collision.cpp, src/core/pc_matrix.h, tools/pc_function_bench/cases_movers.py, tests/unit/test_matinee.cpp, tests/unit/test_me_walking_collision.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
@@ -41,6 +41,14 @@ The children of a mover now move depth first, as on the PC. A child that is caug
 
 A player sees it: doors, shutters, police cars and lift doors move her.
 
+Two faults showed when this met the new clock of a Matinee and the hulls of the movers:
+
+- The clock stops playing before its last step (0x00e51dd0). The push asked for a Matinee that plays, so the last step of
+  a door left her 0.2 units inside the leaf. The push now asks only for a step that takes time.
+- A move did not read `bBlockActors` of a mesh, only that of a brush. `AActor::IsBlockedBy` (0x00b91db0) asks both. The
+  mover that stops blocking for a moment therefore still held her when she had to step up during the push. Triangles hid it,
+  because a box inside a leaf crosses no face.
+
 ## Why it is safe
 A mover that touches no pawn costs one box test per pawn in each tick in which it moves, and changes nothing. MEASURED on
 the Mac with the door of the tutorial: 0.2 microseconds. Seeks, resets and a Matinee that is stopped do
@@ -62,19 +70,18 @@ Unit cases on the data of the game:
   has it.
 - `me_walking_sp00_a_mover_that_cannot_push_her_further`: a leaf closes on her in front of a flat wall. With
   `bStopOnEncroach` it brings her to the wall (30.1 units, her radius is 30) and waits there. Without it the leaf goes on
-  through her and she ends on its other side. With `bNoEncroachCheck` it passes her and moves nobody. She never enters the
+  through her and she ends on its other side, after a throw up along the wall: the line of step 2 starts inside the hull then,
+  and its normal points back along it (0x00dd2060). With `bNoEncroachCheck` it passes her and moves nobody. She never enters the
   wall and loses no health, because every push is a sweep and no script of a mover hurts her. Red when the answer of the
-  script is ignored, when `bNoEncroachCheck` is ignored, and when the push is not a sweep.
+  script is ignored, when `bNoEncroachCheck` is ignored, when the push is not a sweep, and when a move does not read
+  `bBlockActors` of a mesh. The case of the door is red when the last step does not push.
 
 ## Limits and reuse
-- The hull of the mover is asked with the query of `point_check`. Until the collision work on that query is merged it
-  answers from triangles.
-- In a corner with a ledge, a leaf that does not stop can lift her along its face. A slow leaf put there by hand did it by
-  200 units. MEASURED on the host for the doors of the tutorial, The Edge and Flight that push and have `bStopOnEncroach`
-  off, 10 that swing and 16 of lifts, each at its own speed and in the direction in which it really opens: two lift her,
-  and from places where she cannot be. The upper door of Escape_R1-St1_Spt (InterpActor_7) does it from the hall, when she
-  stands in the cabin. The second lift of the Office (Escape_Off_Spt.InterpActor_3) does it from the wall between the
-  cabins.
+- The mover is asked with the query of `point_check`, so its hulls answer
+  ([a box meets the hulls of the package](rule-box-meets-hulls-of-the-package.md)). The case of the door is red with
+  `ME_HULL_TRIANGLES=1`: triangles do not see a small box inside the leaf.
+- In a corner with a ledge, a leaf that does not stop lifted her along its face, up to 200 units in a trial by hand. The
+  push itself is that of the PC, the place was not compared with a recording.
 - Only pawns are pushed. Projectiles and loose objects are not.
 - Pawns are taken in the order of the actor list. The PC takes them in the order of its hash, which shows only when two
   pawns touch the same mover in the same tick.

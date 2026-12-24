@@ -1,3 +1,4 @@
+#include "find_spot.h"
 #include "checkpoint_runtime.h"
 // Engine natives of the first level: actor transforms, collision flags,
 // ownership, bases, the actor iterators and the small WorldInfo/component
@@ -759,72 +760,7 @@ bool find_destination_spot(World& world, Object* actor, Vec3 extent, Vec3& desti
     // FindSpot (0x00c14ea0) inherits bCollideComplex, but the octree
     // calls ShouldTrace with a null source (0x0102ba5f), even for a pawn.
     const auto filter = retail ? blocking_volume_trace_filter(nullptr) : CollisionActorFilter{};
-    LineTraceQuery query;
-    query.complex = complex;
-    query.filter = filter ? &filter : nullptr;
-    const auto blocked = [&](const Vec3& at, const Vec3& size) {
-        return collision->point_check(at, size, nullptr, complex, query.filter);
-    };
-    if (!blocked(destination, extent)) return true;
-    if (extent.x == 0.f && extent.y == 0.f && extent.z == 0.f) return false;
-
-    query.simple_line = query.simple_box = retail && !complex;
-    const auto trace = [&](const Vec3& from, const Vec3& to, const Vec3& size, SweepHit& hit) {
-        if (!collision->line_trace(from, to, size, &hit, nullptr, -2.f, false, SweepContact::Any, &query)) return false;
-        // Component LineCheck pulls every contact back, here as in a walk.
-        if (retail) me_trace::component_contact(hit, from, to, size);
-        return true;
-    };
-    const Vec3 slice{extent.x, extent.y, 1.f};
-    // Fit a full-width slice before attempting nearby half-width samples.
-    const auto fit_slice = [&](Vec3& at) {
-        SweepHit floor;
-        const Vec3 below{at.x, at.y, at.z - 2.f * extent.z};
-        const bool got_floor = trace(at, below, slice, floor);
-        const bool adjust_up = got_floor && floor.time <= 0.5f;
-        const Vec3 start = at;
-        at.z += got_floor ? (1.f - 2.f * floor.time) * extent.z + 1.f : -extent.z;
-        if (!blocked(at, extent)) {
-            if (!adjust_up) {
-                SweepHit ceiling;
-                if (trace(at, {at.x, at.y, at.z + extent.z}, extent, ceiling)) at = ceiling.location;
-            }
-            return true;
-        }
-        if (got_floor) {
-            at.x += floor.normal.x * extent.x;
-            at.y += floor.normal.y * extent.x;
-            if (!blocked(at, extent)) return true;
-        }
-        at = start;
-        return false;
-    };
-    if (!blocked(destination, slice)) return fit_slice(destination);
-
-    const Vec3 origin = destination;
-    const Vec3 half_slice{0.5f * extent.x, 0.5f * extent.y, 1.f};
-    Vec3 sum{};
-    int fits = 0;
-    for (const int x : {-1, 1}) {
-        for (const int y : {-1, 1}) {
-            const Vec3 offset{0.55f * extent.x * x, 0.55f * extent.y * y, 0.f};
-            if (fits == 2 || blocked({origin.x + offset.x, origin.y + offset.y, origin.z}, half_slice))
-                continue;
-            sum.x += offset.x;
-            sum.y += offset.y;
-            ++fits;
-        }
-    }
-    if (!fits) return false;
-    const float weight = fits == 1 ? 2.2f : 1.1f;
-    Vec3 candidate{origin.x + weight * sum.x, origin.y + weight * sum.y, origin.z};
-    SweepHit hit;
-    if (trace(origin, candidate, {}, hit)) return false;
-    if (blocked(candidate, extent) && (blocked(candidate, slice) || !fit_slice(candidate))) return false;
-    const Vec3 toward_center{1.2f * origin.x - 0.2f * candidate.x,
-                             1.2f * origin.y - 0.2f * candidate.y, origin.z};
-    destination = trace(candidate, toward_center, extent, hit) ? hit.location : candidate;
-    return true;
+    return find_spot(*collision, extent, complex, filter ? &filter : nullptr, retail, &destination);
 }
 
 void n_FindSpot(Vm& vm, Frame& f, Object* self, uint8_t* result) {
@@ -4405,10 +4341,15 @@ void colliding_actors_iterator(Vm& vm, Frame& f, Object* self, bool visible_only
     const std::vector<Object*> list =
         w.actors().empty() ? std::vector<Object*>{}
                            : overlapping_actors(w, self, base, radius, &center, visible_only && flag);
+    // Visible: the PC asks for the sight of an actor when the loop comes to it, after the loop's work on the ones before.
+    const bool sight = visible_only && self && w.linker().profile() == GameProfile::MirrorsEdge;
     size_t next = 0;
     vm.iterate(f, [&]() -> bool {
-        if (next >= list.size()) return false;
-        Object* a = list[next++];
+        Object* a = nullptr;
+        do {
+            if (next >= list.size()) return false;
+            a = list[next++];
+        } while (sight && !colliding_actor_in_sight(w, self, a, base, center, flag));
         if (out) std::memcpy(out, &a, sizeof a);
         return true;
     });
@@ -7589,23 +7530,11 @@ bool actor_set_physics(World& w, Object* actor, uint8_t physics, Object* floor_a
     if (w.vm().me_state) me_note_physics_gap(w, actor, physics);
     if (w.linker().profile() == GameProfile::MirrorsEdge && actor->is_a(w.pawn_class()) &&
         !w.get_bool(actor, "bLockBase")) {
-        // SetPhysics (0x00efa9e0) with no explicit floor. FindBase traces
-        // eight units from the collision centre, even for PHYS_None.
-        Object* base = floor_actor;
-        Vec3 normal = floor_normal;
-        if (!base && (physics == PHYS_None || physics == PHYS_Walking || physics == 5 || physics == 8)) {
-            Vec3 start = w.get_vec(actor, "Location");
-            if (auto* component = get_obj_ref(w, actor, "CollisionComponent"))
-                start = vec_add(start, w.get_vec(component, "Translation"));
-            float radius, height;
-            bounding_cylinder(w, actor, &radius, &height);
-            CollisionHit hit;
-            if (trace_geometry(&hit, start, vec_sub(start, {0, 0, 8}), {radius, radius, height})) {
-                base = hit.actor;
-                normal = hit.normal;
-            }
-        }
-        if (w.get_object(actor, "Base") != base) pawn_set_slide_base(w, actor, base, normal);
+        // SetPhysics (0x00efa9e0): a movement that stands on nothing leaves its base, whatever floor was given.
+        const bool stands = physics == PHYS_None || physics == PHYS_Walking || physics == 5 || physics == 8;
+        if (stands && !floor_actor) pawn_find_base(w, actor);
+        else if (w.get_object(actor, "Base") != (stands ? floor_actor : nullptr))
+            pawn_set_slide_base(w, actor, stands ? floor_actor : nullptr, stands ? floor_normal : Vec3{0, 0, 1});
     }
     if (physics == PHYS_Slide && w.get_object(actor, "Base")) {
         w.set_vec(actor, "Floor", {0.f, 0.f, 1.f});
