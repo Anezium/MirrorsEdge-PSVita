@@ -8,6 +8,7 @@
 #include "core/config.h"
 #include "core/game.h"
 #include "core/kismet.h"
+#include "core/matinee.h"
 #include "core/me_parkour.h"
 #include "core/me_training.h"
 #include "core/natives_engine.h"
@@ -81,6 +82,8 @@ void MeTitle::start(MeProfile* profile, const std::string& save_dir) {
     const auto game = start_game(w, vm, "?Name=Player?Game=TdGame.TdMenuGameInfo", player_.get());
     steps_ = game.steps;
     if (!game.error.empty()) throw std::runtime_error("title: " + game.error);
+    // Behind the menus the director tracks of the map hold the camera (0x00e42290).
+    w.kismet()->matinee()->directed_player = player_->controller();
     menus_->login();
 }
 

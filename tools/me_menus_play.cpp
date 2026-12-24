@@ -103,7 +103,7 @@ void picture(MeMenus& menus, const std::string& file) {
     if (!write_ui_picture(list, ui::menu_fade(r), 1280, 720, game ? game : "", file, &r.world.linker())) std::cout << "no picture\n";
 }
 
-// Steps: a button, a number of frames to wait, picture:<file.ppm>, list:<word of a class name> or event:<game, pawn, player>:<name>.
+// Steps: a button, a number of frames to wait, camera, picture:<file.ppm>, list:<word of a class name> or event:<game, pawn, player>:<name>.
 int main(int argc, char** argv) try {
     if (argc < 5) {
         std::cerr << "usage: me_menus_play title <data> <save> <folder:folder...> [step...]\n"
@@ -135,6 +135,13 @@ int main(int argc, char** argv) try {
             }
             if (step.rfind("list:", 0) == 0) {
                 list(w, step.substr(5));
+                continue;
+            }
+            if (step == "camera") {  // where the player looks from: place, yaw, pitch, roll, field of view
+                PlayerCameraPOV view;
+                if (auto* player = w.local_player(); player && player->camera_pov(&view))
+                    std::cout << "camera\t" << view.location.x << ' ' << view.location.y << ' ' << view.location.z << ' ' << view.rotation.yaw << ' '
+                              << view.rotation.pitch << ' ' << view.rotation.roll << ' ' << view.fov << '\n';
                 continue;
             }
             if (step.rfind("event:", 0) == 0) {
