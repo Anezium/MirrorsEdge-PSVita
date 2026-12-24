@@ -962,6 +962,66 @@ bool pass_node(World& w, Object* bot, Object* pawn, Vec3 at, Vec3 point, float a
 Vec3 minus(Vec3 a, Vec3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
 float dot(Vec3 a, Vec3 b) { return (a.z*b.z + a.y*b.y) + a.x*b.x; }
 
+// What a link or a jump node asks of him: the place he leaves the ground from, and the speed for it.
+struct Leap {
+    Vec3 from{};
+    float speed = 0.f;
+};
+
+// 01239F90, 0123B7F0. A link that ends below a drop: with this speed at the edge he lands on its end.
+std::optional<Leap> drop_leap(World& w, Object* start, Object* end) {
+    constexpr int kJump = 8;
+    auto* link = start && apt::is_a(end, "NavigationPoint") ? reach_spec(start, end) : nullptr;
+    if (!link || !apt::is_a(link, "TdReachSpec") || apt::is_a(link, "TdMoveReachSpec") ||
+        !(integer(w, link, "reachFlags") & kJump)) return {};
+    const Vec3 a = w.get_vec(start, "Location"), b = w.get_vec(end, "Location");
+    const float fall = float((double(a.z) - b.z) * -2.);
+    const float time = float(std::sqrt(double(fall) / actor_gravity_z(w, w.world_info())));
+    const double x = double(b.x) - a.x, y = double(b.y) - a.y;
+    const float length = float(std::sqrt(x*x + y*y)), before = w.get_float(link, "DropOffDistance");
+    Vec3 way{float(x), float(y), 0.f};
+    if (length > 1.f) {
+        const float unit = 1.f / length;
+        way = {unit * way.x, way.y * unit, unit * 0.f};
+    }
+    return Leap{{a.x + before * way.x, a.y + way.y * before, before * way.z + a.z}, (length - before) / time};
+}
+
+// 011ECC20 and 011ECE30.
+std::optional<Leap> next_leap(World& w, Object* bot, Object* body) {
+    if (!w.get_bool(body, "bCanDoTakedownMoves") || !object_array(w, bot, "RouteCache").num ||
+        w.get_byte(body, "Physics") != PHYS_Walking) return {};
+    auto* pawn = w.get_object(bot, "Pawn");
+    if (auto* link = w.get_object(bot, "CurrentPath"); link && apt::is_a(link, "TdReachSpec")) {
+        const Vec3 at = w.get_vec(pawn, "Location"), a = w.get_vec(w.get_object(link, "Start"), "Location"),
+                   b = w.get_vec(endpoint(link), "Location");
+        const auto flat = [](Vec3 p, Vec3 q) {
+            const double x = double(p.x) - q.x, y = double(p.y) - q.y;
+            return std::sqrt(x*x + y*y);
+        };
+        if (flat(at, a) - flat(a, b) + w.get_float(link, "DropOffDistance") > 200.) return {};  // over the edge
+    }
+    const auto move = w.get_byte(body, "MovementState");
+    if (move == 20 || move == 42 || move == 43) return {};
+    auto *anchor = w.get_object(pawn, "Anchor"), *target = w.get_object(bot, "MoveTarget");
+    if (anchor && anchor != target)
+        if (auto leap = drop_leap(w, anchor, target)) return leap;
+    auto *head = route_node(w, bot, 0), *next = route_node(w, bot, 1);
+    if (!next) return {};
+    if (auto leap = drop_leap(w, head, next)) return leap;
+    // 01241110: of the moves, only a vault has its speed.
+    if (apt::is_a(head, "TdMoveNode_Vault") && w.get_object(head, "Destination") == next)
+        return Leap{w.get_vec(head, "Location"), w.get_float(head, "ForcedSpeed")};
+    return {};
+}
+
+// 01232570. From one speed to another, slow at both ends.
+float eased_speed(float now, float begin, float end, float from, float to) {
+    const float t = (now - begin) / (end - begin), middle = (to - from) * .5f + from, late = (t - .5f) * 2.f;
+    if (t - .5f >= 0.f) return middle - (to - middle) * (late - 2.f) * late;
+    return (middle - from) * (t * 2.f) * (t * 2.f) + from;
+}
+
 // 011E7C00. A corner too sharp for the length of the leg that follows.
 bool sharp_corner(float cosine, float length) {
     constexpr std::pair<float, float> kSharp[] = {{500.f, -.5f}, {450.f, -.3f}, {400.f, -.1f}, {350.f, .2f}, {300.f, .5f}};
@@ -1341,4 +1401,36 @@ void register_me_path_natives(Vm& vm) {
         if (!vm.register_native(entry.path, entry.fn))
             throw std::runtime_error(std::string("missing PC declaration: ") + entry.path);
 }
+
+// End of 01233C10. He comes to an edge, or to a vault, at the speed that the leap needs.
+void me_force_bot_speed(World& w, Object* pawn) {
+    auto* bot = w.get_object(pawn, "myController");
+    const auto leap = bot ? next_leap(w, bot, pawn) : std::nullopt;
+    if (!leap) {
+        w.set_bool(pawn, "bIsAccelerating", false);
+        return;
+    }
+    const auto plan = apt::property(pawn, "InterpolationInformation");
+    const auto get = [&](const char* key) { return plan.field(key).as<float>(PropKind::Float); };
+    const auto set = [&](const char* key, float value) { std::memcpy(const_cast<uint8_t*>(plan.field(key).data), &value, sizeof value); };
+    const float now = w.get_float(w.world_info(), "TimeSeconds");
+    if (!w.get_bool(pawn, "bIsAccelerating")) {
+        w.set_bool(pawn, "bIsAccelerating", true);
+        const Vec3 at = w.get_vec(pawn, "Location");
+        const float speed = w.get_float(pawn, "VelocityMagnitude2D");
+        const double x = double(leap->from.x) - at.x, y = double(leap->from.y) - at.y;
+        const float time = float(std::sqrt(x*x + y*y) / ((double(leap->speed) + speed) * .5));
+        set("StartTime", now);
+        set("EndTime", float(double(now) + time));
+        set("StartValue", speed);
+        set("EndValue", leap->speed);
+        set("Value", speed);
+    }
+    const float goal = get("EndValue"), value = eased_speed(now, get("StartTime"), get("EndTime"), get("StartValue"), goal);
+    if (std::abs(double(goal) - get("Value")) > std::abs(double(goal) - value)) set("Value", value);
+    const Vec3 way = me_safe_normal(w.get_vec(pawn, "Velocity"));
+    const float speed = get("Value");
+    w.set_vec(pawn, "Velocity", {way.x * speed, way.y * speed, way.z * speed});
+}
+
 }  // namespace amr

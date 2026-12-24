@@ -1897,6 +1897,10 @@ struct TdPhysics {
             w.set_vec(pawn, "RMVelocity", v);
         }
         w.set_vec(pawn, "Velocity", v);
+        if (pawn->is_a(movement_classes(w).bot)) {
+            me_force_bot_speed(w, pawn);
+            v = velocity();
+        }
         return v;
     }
 
