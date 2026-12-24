@@ -46,6 +46,7 @@ kismet.cpp | 1 | same | std::memcpy(static_cast<uint8_t*>(arr->data) + size_t(ar
 kismet.cpp | 1 | same | std::memcpy(static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es), &b, sizeof b);
 kismet.cpp | 1 | null | while (list->num > live) agents[--list->num] = nullptr;
 linker.cpp | 1 | load | prop_copy(p, o->props + p->offset, base->props + p->offset);
+linker.cpp | 1 | load | struct_copy(o->cls, o->props, base->props);  // by the plan of the class
 linker.cpp | 1 | load | struct_copy(type, o->props + p->offset + j * p->elem_size, type->defaults.data());
 live_camera.cpp | 1 | lent | if (out) std::memcpy(out, &actor, sizeof actor);
 live_camera.cpp | 1 | lent | std::memcpy(info + p->offset, &hit.actor, sizeof hit.actor);
