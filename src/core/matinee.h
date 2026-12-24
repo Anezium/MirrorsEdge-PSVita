@@ -4,6 +4,7 @@
 // records the evidence, the supported tracks and the divergences).
 #pragma once
 
+#include <algorithm>
 #include <map>
 #include <set>
 #include <string>
@@ -106,6 +107,43 @@ private:
     void back() { playing = reverse = true, paused = false; }                 // 0x00e52308
     void turn() { reverse = !reverse, playing = true, paused = false; }       // 0x00e39cb0
 };
+
+// Where a move track puts its actor.
+struct MatineePlace {
+    Vec3 loc;
+    Rot3 rot;
+};
+// One key of the rotations of a move track: roll, pitch and yaw in degrees.
+struct MatineeTurnKey {
+    float time;
+    Vec3 euler;
+};
+// FRotator::MakeFromEuler (0x0116f040). The PC cuts, it does not round.
+inline Rot3 euler_rotation(Vec3 euler) {
+    constexpr float units = 65536.f / 360.f;
+    return {int32_t(euler.y * units), int32_t(euler.z * units), int32_t(euler.x * units)};
+}
+Rot3 matinee_look_at(Vec3 from, Vec3 to);
+Rot3 matinee_turn_between(Rot3 a, Rot3 b, float alpha);
+MatineePlace matinee_place_from_start(const MatineePlace& key, const MatineePlace& start, const MatineePlace& first);
+
+// The rotation of a move track with bUseQuatInterpolation (0x00e41080): no curve and no tangents, a turn
+// between the two keys around the time. `key(i)` reads one key.
+template <class Key>
+Rot3 matinee_rotation_by_quat(int32_t count, float time, const Key& key) {
+    if (count <= 0) return {};
+    MatineeTurnKey before = key(0);
+    if (count < 2 || time <= before.time) return euler_rotation(before.euler);
+    for (int32_t i = 1; i < count; ++i) {
+        const MatineeTurnKey after = key(i);
+        if (time < after.time) {
+            const float alpha = (time - before.time) / (after.time - before.time);
+            return matinee_turn_between(euler_rotation(before.euler), euler_rotation(after.euler), std::min(std::max(alpha, 0.f), 1.f));
+        }
+        before = after;
+    }
+    return euler_rotation(before.euler);
+}
 
 bool matinee_event_due(float key, float last, float now, float length, bool reverse, bool jump,
                        bool forwards, bool backwards, bool jumping);
@@ -237,6 +275,7 @@ private:
         Property* lin_tension = nullptr;
         Property* ang_tension = nullptr;
         Property* look_at_group = nullptr;  // LookAtGroupName
+        Property* by_quat = nullptr;        // bUseQuatInterpolation
         Property* no_move = nullptr;        // bDisableMovement
         Property* lookup = nullptr;         // LookupTrack (struct)
         Property* lookup_points = nullptr;  // LookupTrack.Points (array)
@@ -338,6 +377,7 @@ private:
     void start_director(Play& play);
     float compute_length(Object* data) const;
     void save_actor(GroupInst* gi, TrackInst* ti);
+    Rot3 track_rotation(Object* track, const TrackMeta& m, float time) const;
     void save_move_reference(TrackInst* ti, float time) const;
     void save_track_property(TrackInst* ti);
 

@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "actor_collision.h"
+#include "animtree.h"
 #include "audio_runtime.h"
 #include "kismet.h"
 #include "me_matinee.h"
@@ -55,13 +56,6 @@ struct BaseCheck {
 
 constexpr uint8_t kPhysInterpolating = 7;  // Engine.Actor.EPhysics
 
-Rot3 euler_rotation(Vec3 euler) {
-    // FRotator::Euler stores (Roll, Pitch, Yaw) in degrees.
-    return {int32_t(std::lround(double(euler.y) * 65536.0 / 360.0)),
-            int32_t(std::lround(double(euler.z) * 65536.0 / 360.0)),
-            int32_t(std::lround(double(euler.x) * 65536.0 / 360.0))};
-}
-
 bool same_rotation(Rot3 a, Rot3 b) {
     return a.pitch == b.pitch && a.yaw == b.yaw && a.roll == b.roll;
 }
@@ -86,12 +80,8 @@ struct MoveAxes {
     Vec3 axis(int32_t i) const { return {v[i][0], v[i][1], v[i][2]}; }
 };
 
-// The same turn of an actor when the frame that carries it goes from one to the other.
-Rot3 turned(Rot3 r, const MoveAxes& from, const MoveAxes& to) {
-    const MoveAxes axes(r);
-    const Vec3 x = to.transform(from.inverse_transform(axes.axis(0)));
-    const Vec3 y = to.transform(from.inverse_transform(axes.axis(1)));
-    const Vec3 z = to.transform(from.inverse_transform(axes.axis(2)));
+// The rotation of a matrix with these axes (0x00e3c7a0).
+Rot3 rotation_of(Vec3 x, Vec3 y, Vec3 z) {
     constexpr float units = 65536.f / (2.f * 3.1415926535897932f);
     Rot3 out{ue_round(detmath::atan2(x.z, detmath::sqrt(x.x * x.x + x.y * x.y)) * units),
              ue_round(detmath::atan2(x.y, x.x) * units), 0};
@@ -99,6 +89,13 @@ Rot3 turned(Rot3 r, const MoveAxes& from, const MoveAxes& to) {
     auto along = [&](Vec3 v) { return v.x * side.x + v.y * side.y + v.z * side.z; };
     out.roll = ue_round(detmath::atan2(along(z), along(y)) * units);
     return out;
+}
+
+// The same turn of an actor when the frame that carries it goes from one to the other.
+Rot3 turned(Rot3 r, const MoveAxes& from, const MoveAxes& to) {
+    const MoveAxes axes(r);
+    return rotation_of(to.transform(from.inverse_transform(axes.axis(0))), to.transform(from.inverse_transform(axes.axis(1))),
+                       to.transform(from.inverse_transform(axes.axis(2))));
 }
 
 // Property of a struct/class by name.
@@ -760,6 +757,59 @@ void Matinee::set_move_pose(Object* target, const Vec3* loc, const Rot3* rot) {
         move_based_actors(target, old, old_rot);
 }
 
+// The rotation of the way from one place to another (0x00e4163f, 0x0116e670), without a roll.
+Rot3 matinee_look_at(Vec3 from, Vec3 to) {
+    const float way[3]{to.x - from.x, to.y - from.y, to.z - from.z};
+    if (way[0] * way[0] + way[1] * way[1] + way[2] * way[2] < 1e-8f) return {};
+    int32_t r[3];
+    vector_to_rot(way, r);
+    return {r[0], r[1], 0};
+}
+
+// The slerp of the PC (0x0116fc20) between two rotations (0x00e41080): the short way round, at an even speed.
+Rot3 matinee_turn_between(Rot3 a, Rot3 b, float alpha) {
+    // Half a turn has two short ways. The PC takes the one that the last digit of its sine of 180 degrees gives: a
+    // little more than zero (0x0116e630, in double). Ours, from an angle in float, is a little less.
+    const auto quat = [](Rot3 r) {
+        const UeMath& m = UeMath::get();
+        const auto sine = [&](int32_t angle) { return (angle >> 2 & 0x3FFF) == 0x2000 ? 1.2246468e-16f : m.sin_u(angle); };
+        return quat_from_sines({sine(r.pitch), sine(r.yaw), sine(r.roll)},
+                               {sine(r.pitch + 0x4000), sine(r.yaw + 0x4000), sine(r.roll + 0x4000)});
+    };
+    const Quat from = quat(a), to = quat(b);
+    const float dot = from.x * to.x + from.y * to.y + from.z * to.z + from.w * to.w, size = std::min(std::fabs(dot), 1.f);
+    float u = 1.f - alpha, v = alpha;
+    if (size < .9999f) {
+        const float angle = detmath::acos(size), over = 1.f / detmath::sin(angle);
+        u = detmath::sin(u * angle) * over;
+        v = detmath::sin(v * angle) * over;
+    }
+    if (dot < 0.f) v = -v;
+    const Quat q{from.x * u + to.x * v, from.y * u + to.y * v, from.z * u + to.z * v, from.w * u + to.w * v};
+    // The axes of 0x004814e0.
+    const float x = 2.f * q.x, y = 2.f * q.y, z = 2.f * q.z;
+    return rotation_of({1.f - (q.y * y + q.z * z), q.x * y + q.w * z, q.x * z - q.w * y},
+                       {q.x * y - q.w * z, 1.f - (q.x * x + q.z * z), q.y * z + q.w * x},
+                       {q.x * z + q.w * y, q.y * z - q.w * x, 1.f - (q.x * x + q.y * y)});
+}
+
+// A place that a track gives in the frame of its start (0x00e41340). `first` is the key that the start stands for.
+// The PC also puts the whole turns of the key back (0x00e413de): the same rotation, so ours leaves them.
+MatineePlace matinee_place_from_start(const MatineePlace& key, const MatineePlace& start, const MatineePlace& first) {
+    const MoveAxes to(start.rot), from(first.rot);
+    const Vec3 local = from.inverse_transform({key.loc.x - first.loc.x, key.loc.y - first.loc.y, key.loc.z - first.loc.z});
+    MatineePlace out;
+    out.loc = {start.loc.x + to.v[0][0] * local.x + to.v[1][0] * local.y + to.v[2][0] * local.z,
+               start.loc.y + to.v[0][1] * local.x + to.v[1][1] * local.y + to.v[2][1] * local.z,
+               start.loc.z + to.v[0][2] * local.x + to.v[1][2] * local.y + to.v[2][2] * local.z};
+    // Two turns need no matrix: none since the first key, and a start that has a yaw alone.
+    if (same_rotation(key.rot, first.rot)) out.rot = start.rot;
+    else if (same_rotation(first.rot, {}) && ((start.rot.pitch | start.rot.roll) & 0xFFFF) == 0)
+        out.rot = {key.rot.pitch + start.rot.pitch, key.rot.yaw + start.rot.yaw, key.rot.roll + start.rot.roll};
+    else out.rot = turned(key.rot, from, to);
+    return out;
+}
+
 // ---------------------------------------------------------------------------
 // Small helpers shared with the track evaluation
 // ---------------------------------------------------------------------------
@@ -1242,6 +1292,20 @@ void Matinee::save_actor(GroupInst* gi, TrackInst* ti) {
     (void)gi;
 }
 
+// The rotation that a move track gives at a time (0x00e41080).
+Rot3 Matinee::track_rotation(Object* track, const TrackMeta& m, float time) const {
+    if (!bool_at(track, m.by_quat)) return euler_rotation(eval_curve_vec(m.euler, time, float_at(track, m.ang_tension)));
+    if (!m.euler.valid()) return {};
+    const auto* keys = reinterpret_cast<const ScriptArray*>(m.euler.base + m.euler.points->offset);
+    return matinee_rotation_by_quat(keys->data ? keys->num : 0, time, [&](int32_t i) {
+        const uint8_t* key = static_cast<const uint8_t*>(keys->data) + i * m.euler.stride;
+        MatineeTurnKey out;
+        std::memcpy(&out.time, key + m.euler.in->offset, 4);
+        std::memcpy(&out.euler, key + m.euler.out->offset, sizeof out.euler);
+        return out;
+    });
+}
+
 void Matinee::save_move_reference(TrackInst* ti, float time) const {
     const TrackMeta& m = ti->meta;
     if (ti->kind != TrackMove || byte_at(ti->track, m.move_frame) != 1) return;
@@ -1251,7 +1315,7 @@ void Matinee::save_move_reference(TrackInst* ti, float time) const {
     ti->move_reference_pos = raw ? Vec3{} :
         eval_curve_vec(m.pos, time, float_at(ti->track, m.lin_tension));
     ti->move_reference_rot = raw ? Rot3{} :
-        euler_rotation(eval_curve_vec(m.euler, time, float_at(ti->track, m.ang_tension)));
+        track_rotation(ti->track, m, time);
 }
 
 // Binds the immutable metadata a track evaluation resolves by name. Values
@@ -1278,6 +1342,7 @@ void Matinee::bind_track_meta(TrackInst* ti) const {
         m.lin_tension = prop("LinCurveTension");
         m.ang_tension = prop("AngCurveTension");
         m.look_at_group = prop("LookAtGroupName");
+        m.by_quat = prop("bUseQuatInterpolation");
         m.no_move = prop("bDisableMovement");
         m.lookup = prop("LookupTrack");
         if (m.lookup && m.lookup->pk == PropKind::Struct) {
@@ -2057,7 +2122,6 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
         const uint8_t frame = byte_at(ti->track, m.move_frame);
         const uint8_t rot_mode = byte_at(ti->track, m.rot_mode);
         const float lin_t = float_at(ti->track, m.lin_tension);
-        const float ang_t = float_at(ti->track, m.ang_tension);
         const CurveRef& pos_curve = m.pos;
         const CurveRef& rot_curve = m.euler;
         auto curve_keys = [](const CurveRef& c) {
@@ -2069,42 +2133,15 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
         const bool has_rot = curve_keys(rot_curve) > 0;
         if (!has_pos && !has_rot) return;
         Vec3 loc = has_pos ? eval_curve_vec(pos_curve, time, lin_t) : Vec3{};
-        Vec3 euler = has_rot ? eval_curve_vec(rot_curve, time, ang_t) : Vec3{};
-        Rot3 rot = euler_rotation(euler);
+        Rot3 rot = has_rot ? track_rotation(ti->track, m, time) : Rot3{};
         if (frame == 1) {  // IMF_RelativeToInitial
             Vec3 base = ti->saved ? ti->saved_loc : world_.get_vec(target, "Location");
             Rot3 base_rot = ti->saved ? ti->saved_rot : world_.get_rot(target, "Rotation");
             if (ti->saved) follow_base(*ti, base, base_rot);
-            const Vec3 reference_pos = ti->move_reference_pos;
-            const Rot3 reference_rot = ti->move_reference_rot;
-            const bool unrotated_reference = same_rotation(reference_rot, {});
-            const MoveAxes base_axes(base_rot);
-            const MoveAxes reference_axes(reference_rot);
-            if (has_pos) {
-                const Vec3 delta{loc.x - reference_pos.x, loc.y - reference_pos.y, loc.z - reference_pos.z};
-                const Vec3 local = unrotated_reference ? delta : reference_axes.inverse_transform(delta);
-                // Keep the evaluation order of zero-based movement tracks.
-                loc = {base.x + base_axes.v[0][0] * local.x + base_axes.v[1][0] * local.y + base_axes.v[2][0] * local.z,
-                       base.y + base_axes.v[0][1] * local.x + base_axes.v[1][1] * local.y + base_axes.v[2][1] * local.z,
-                       base.z + base_axes.v[0][2] * local.x + base_axes.v[1][2] * local.y + base_axes.v[2][2] * local.z};
-            }
-            if (has_rot && same_rotation(rot, reference_rot)) {
-                rot = base_rot;
-            } else if (has_rot && unrotated_reference) {
-                // Keep the existing Euler winding for zero-based tracks.
-                rot = Rot3{rot.pitch + base_rot.pitch, rot.yaw + base_rot.yaw,
-                           rot.roll + base_rot.roll};
-            } else if (has_rot) {
-                const MoveAxes key_axes(rot);
-                const Vec3 x = base_axes.transform(reference_axes.inverse_transform(key_axes.axis(0)));
-                const Vec3 y = base_axes.transform(reference_axes.inverse_transform(key_axes.axis(1)));
-                const Vec3 z = base_axes.transform(reference_axes.inverse_transform(key_axes.axis(2)));
-                const float fwd[3]{x.x, x.y, x.z};
-                int32_t direction[3]{};
-                vector_to_rot(fwd, direction);
-                constexpr float kUnits = 65536.f / (2.f * 3.1415926535897932f);
-                rot = {direction[0], direction[1], ue_round(detmath::atan2(-y.z, z.z) * kUnits)};
-            }
+            const MatineePlace first{ti->move_reference_pos, ti->move_reference_rot};
+            const auto place = matinee_place_from_start({loc, has_rot ? rot : first.rot}, {base, base_rot}, first);
+            if (has_pos) loc = place.loc;
+            if (has_rot) rot = place.rot;
         }
         if (rot_mode == 1 && has_pos) {  // IMR_LookAtGroup
             Name ln = name_at(ti->track, m.look_at_group);
@@ -2112,13 +2149,8 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
             if (it != play->group_by_name.end() && it->second >= 0) {
                 Object* look = play->groups[size_t(it->second)].actor;
                 if (look) {
-                    const Vec3 to = actor_loc(look);
-                    float d[3] = {to.x - loc.x, to.y - loc.y, to.z - loc.z};
-                    int32_t r[3] = {0, 0, 0};
-                    vector_to_rot(d, r);
-                    rot.pitch = r[0];
-                    rot.yaw = r[1];
-                    rot.roll = 0;
+                    // The PC reads the place that the actor has before this move (0x00e4163f).
+                    rot = matinee_look_at(actor_loc(actor), actor_loc(look));
                 }
             }
         }

@@ -33,6 +33,7 @@
 #include "core/natives_engine.h"
 #include "core/package.h"
 #include "core/props.h"
+#include "core/ue_math.h"
 #include "core/vm.h"
 #include "core/world.h"
 #include "synthetic_package.h"
@@ -370,6 +371,20 @@ struct RetailMovement {
     ~RetailMovement() { set_retail_extent(previous); }
 };
 
+// Core and Engine of the PC game, without a level.
+bool load_retail(Fixture& f) {
+    const auto* root = configured_dir("ME_CAMPAIGN_PLAIN");
+    if (!root) { amrtest::skip("set ME_CAMPAIGN_PLAIN to unpacked game data"); return false; }
+    std::string err;
+    for (auto name : {"Core", "Engine"}) {
+        auto package = Package::load_file(std::string(root) + "/" + name + ".upk", &err);
+        if (!package) throw std::runtime_error(err);
+        f.lk.add_package(std::move(package));
+    }
+    const bool ready = f.load({});
+    CHECK(ready);
+    return ready;
+}
 int32_t get_int(Object* o, const char* n) {
     Property* p = o && o->cls ? o->cls->find_prop(names().make(n)) : nullptr;
     int32_t v = 0;
@@ -614,16 +629,9 @@ TEST(matinee_move_track_follows_unlisted_bases_and_skips_dead_or_skeletal_childr
 }
 
 TEST(matinee_me_carries_walking_pawns_with_a_rotating_and_descending_base) {
-    const auto* root = configured_dir("ME_CAMPAIGN_PLAIN");
-    if (!root) { amrtest::skip("set ME_CAMPAIGN_PLAIN to unpacked game data"); return; }
     Fixture f;
     std::string err;
-    for (auto name : {"Core", "Engine"}) {
-        auto package = Package::load_file(std::string(root) + "/" + name + ".upk", &err);
-        if (!package) throw std::runtime_error(err);
-        f.lk.add_package(std::move(package));
-    }
-    if (!f.load({})) { CHECK(false); return; }
+    if (!load_retail(f)) return;
     CHECK(f.lk.profile() == GameProfile::MirrorsEdge);
     RetailMovement retail;
     auto b = f.builder();
@@ -1040,19 +1048,13 @@ TEST(matinee_me_door_opens_on_a_moving_cabin_and_stays_open) {
     CHECK(near(place.x, 10.f, .01f) && near(place.y, 20.f, .01f) && near(place.z, 5.f, .01f));
 }
 
+
 // Play, Reverse, Stop, Pause and Change Dir of Mirror's Edge act from where the action is (0x00e52070, 0x00e522e0,
 // 0x00e51d70, 0x00e51dd0), and the place of the end chooses the output (0x00e44f80).
 TEST(matinee_me_inputs_go_on_from_the_present_position) {
-    const auto* root = configured_dir("ME_CAMPAIGN_PLAIN");
-    if (!root) { amrtest::skip("set ME_CAMPAIGN_PLAIN to unpacked game data"); return; }
     Fixture f;
     std::string err;
-    for (auto name : {"Core", "Engine"}) {
-        auto package = Package::load_file(std::string(root) + "/" + name + ".upk", &err);
-        if (!package) throw std::runtime_error(err);
-        f.lk.add_package(std::move(package));
-    }
-    if (!f.load({})) { CHECK(false); return; }
+    if (!load_retail(f)) return;
     auto b = f.builder();
     auto& w = *f.world;
     auto& k = *f.kismet;
@@ -1351,6 +1353,96 @@ TEST(matinee_relative_move_rebases_nonzero_position_and_rotation) {
     CHECK(near(middle.y, 200.f, 0.1f));
     CHECK(near(middle.z, 300.f, 0.1f));
     CHECK(near(float(f.world->get_rot(actor, "Rotation").yaw), 24576.f, 2.f));
+}
+
+// The PC (0x00e41080): a track with bUseQuatInterpolation turns the short way between two keys, without their curve.
+TEST(matinee_me_quaternion_track_turns_the_short_way) {
+    Fixture f;
+    if (!load_retail(f)) return;
+    Rig r = make_rig(f, "Actor");
+    Object* actor = f.builder().make("Engine.InterpActor", nullptr, "TurningActor");
+    CHECK(r.interp && r.track && actor);
+    if (!r.interp || !r.track || !actor) return;
+    bind_actor(f, r, actor);
+    std::vector<Builder::Point> pos(2), euler(2);
+    pos[1].t = euler[1].t = 1.f;
+    euler[1].v[2] = -270.f;
+    Builder::vector_curve(r.track, "PosTrack", pos);
+    Builder::vector_curve(r.track, "EulerTrack", euler);
+    Builder::set_bool(r.track, "bUseQuatInterpolation", true);
+    CHECK(f.kismet->adopt_sequence(r.seq, nullptr));
+    CHECK(f.kismet->activate_input(r.interp, 0));
+    f.kismet->tick(0.5f);
+    CHECK(near(float(f.world->get_rot(actor, "Rotation").yaw), 8192.f, 4.f));  // 45 degrees, not -135
+}
+
+// The PC (0x00e413c5) turns the start by the key, with matrices. The fans of the air conditioners lie on their side:
+// their yaw is a turn around their own axle, which must stay where it is.
+TEST(matinee_me_relative_turn_keeps_the_axle_of_a_tilted_fan) {
+    Fixture f;
+    if (!load_retail(f)) return;
+    Rig r = make_rig(f, "Actor");
+    Object* fan = f.builder().make("Engine.InterpActor", nullptr, "TiltedFan");
+    CHECK(r.interp && r.track && fan);
+    if (!r.interp || !r.track || !fan) return;
+    const Rot3 start{-15360, 0, 16392};
+    f.world->set_rot(fan, "Rotation", start);
+    bind_actor(f, r, fan);
+    Builder::set_byte(r.track, "MoveFrame", 1);  // IMF_RelativeToInitial
+    std::vector<Builder::Point> pos(2), euler(2);
+    pos[1].t = euler[1].t = 1.f;
+    euler[1].v[2] = -360.f;
+    Builder::vector_curve(r.track, "PosTrack", pos);
+    Builder::vector_curve(r.track, "EulerTrack", euler);
+    CHECK(f.kismet->adopt_sequence(r.seq, nullptr));
+    CHECK(f.kismet->activate_input(r.interp, 0));
+    float x0[3], y0[3], axle[3], x[3], y[3], z[3];
+    rot_axes(start.pitch, start.yaw, start.roll, x0, y0, axle);
+    f.kismet->tick(0.f);
+    for (int i = 1; i < 4; ++i) {
+        f.kismet->tick(0.25f);
+        const Rot3 now = f.world->get_rot(fan, "Rotation");
+        rot_axes(now.pitch, now.yaw, now.roll, x, y, z);
+        const float s = i == 1 ? -1.f : i == 2 ? 0.f : 1.f, c = i == 2 ? -1.f : 0.f;  // -90, -180, -270 degrees
+        for (int k = 0; k < 3; ++k) {
+            CHECK(near(z[k], axle[k], 2e-3f));
+            CHECK(near(x[k], c * x0[k] + s * y0[k], 2e-3f));
+        }
+    }
+}
+
+// The PC (0x00e4163f) aims a camera from the place that it has before the move of this tick.
+TEST(matinee_me_camera_looks_at_its_group_from_where_it_stood) {
+    Fixture f;
+    if (!load_retail(f)) return;
+    Builder b = f.builder();
+    Rig r = make_rig(f, "Actor");
+    Object* camera = b.make("Engine.CameraActor", nullptr, "Camera");
+    Object* target = b.make("Engine.InterpActor", nullptr, "Target");
+    Object* group = b.make("Engine.InterpGroup", r.data, "TargetGroup");
+    CHECK(r.interp && r.track && camera && target && group);
+    if (!r.interp || !r.track || !camera || !target || !group) return;
+    Builder::set_name(group, "GroupName", "Target");
+    Builder::add_object(r.data, "InterpGroups", group);
+    f.world->set_vec(target, "Location", Vec3{0.f, 100.f, 0.f});
+    bind_actor(f, r, camera);
+    Builder::variable(r.interp, 2, "Target", target);
+    std::vector<Builder::Point> pos(2), euler(2);
+    pos[1].t = euler[1].t = 1.f;
+    pos[1].v[0] = 400.f;
+    Builder::vector_curve(r.track, "PosTrack", pos);
+    Builder::vector_curve(r.track, "EulerTrack", euler);
+    Builder::set_byte(r.track, "RotMode", 1);  // IMR_LookAtGroup
+    Builder::set_name(r.track, "LookAtGroupName", "Target");
+    CHECK(f.kismet->adopt_sequence(r.seq, nullptr));
+    CHECK(f.kismet->activate_input(r.interp, 0));
+    f.kismet->tick(0.f);
+    CHECK(near(float(f.world->get_rot(camera, "Rotation").yaw), 16384.f, 2.f));
+    f.kismet->tick(0.25f);  // from (0, 0, 0), and the camera goes to (100, 0, 0)
+    CHECK(near(f.world->get_vec(camera, "Location").x, 100.f));
+    CHECK(near(float(f.world->get_rot(camera, "Rotation").yaw), 16384.f, 2.f));
+    f.kismet->tick(0.25f);
+    CHECK(near(float(f.world->get_rot(camera, "Rotation").yaw), 24576.f, 2.f));  // from (100, 0, 0)
 }
 
 TEST(matinee_float_property_track) {
