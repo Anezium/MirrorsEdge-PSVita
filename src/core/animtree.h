@@ -237,6 +237,9 @@ void animtree_preload_particle_sockets(Linker& lk, const std::vector<Object*>& o
 // Decode once, sharing the tree cache even if no live component exists yet.
 // The pointer expires when its level or the linker's cache is released.
 const SkelMesh* animtree_cached_mesh(Linker& lk, Object* mesh);
+// The skeleton, frame and materials of a mesh, without its geometry. From the mesh that a tree has decoded, if
+// any: it used up the bytes that a closed package kept. Else as load_skeletal_bind_pose.
+bool animtree_bind_pose(Linker& lk, Object* mesh, SkelMesh* out, std::string* error);
 // A class of the startup packages can name a mesh that only a later level
 // exports. Its default then keeps an empty import. Returns the export once that
 // level is in memory, and `mesh` itself in every other case.

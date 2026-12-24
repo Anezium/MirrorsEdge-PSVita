@@ -7,6 +7,7 @@
 
 #include "core/anim.h"
 #include "core/animtree.h"
+#include "core/me_matinee.h"
 #include "core/me_runtime.h"
 #include "core/props.h"
 #include "core/world.h"
@@ -426,4 +427,63 @@ TEST(me_skel_pc_sp00) {
         CHECK_EQ(whole.vertices.size(), k.vertices);
     }
     std::printf("    skeletons read from closed packages: %zu\n", kept.size());
+}
+
+// A tree uses up the bytes that a closed package kept of a mesh. A Matinee that asks for its bones
+// after that must get the same skeleton as one that asked before.
+TEST(me_matinee_finds_the_bones_after_a_tree) {
+    const auto* root = std::getenv("D");
+    if (!root || !std::filesystem::exists(std::filesystem::path(root) / "plain/Tutorial_p.upk")) {
+        amrtest::skip("set D to the expanded GOG data root");
+        return;
+    }
+    MeRuntime runtime;
+    const auto log = [](const std::string& s) { std::puts(s.c_str()); };
+    const bool booted = runtime.boot(root, "INT", log, MeRuntime::Use::OfflineCook);
+    CHECK(booted);
+    if (!booted) return;
+    auto& lk = runtime.linker;
+    World world(lk, *runtime.vm);
+    std::string error;
+    struct Placed { Object *component, *mesh; MeMatineeActor before; };
+    std::vector<Placed> placed;
+    for (auto* component : lk.objects()) {
+        if (!component || !component->cls || component->flags & RF_ClassDefaultObject || !component->outer ||
+            !component->outer->package || !component->props || !component->outer->props) continue;
+        auto* mesh = me_cast_mesh(component);
+        if (!mesh || !mesh->package || mesh->export_index < 0) continue;
+        Placed p{component, mesh, {}};
+        if (p.before.prepare(world, component->outer, component, {}, error) && p.before.component())
+            placed.push_back(std::move(p));
+    }
+    CHECK(!placed.empty());
+    NativeExportEncoder encoder;
+    for (const auto& p : placed) {
+        auto* package = const_cast<Package*>(p.mesh->package);
+        if (!package->retained_native_export_bytes(size_t(p.mesh->export_index)))
+            CHECK(package->retain_native_export(size_t(p.mesh->export_index), &error, &encoder));
+    }
+    for (const auto& p : placed) if (!p.mesh->package->released()) const_cast<Package*>(p.mesh->package)->release_bytes();
+    for (const auto& p : placed) {
+        const auto* whole = animtree_cached_mesh(lk, p.mesh);  // as a tree does
+        CHECK(whole && !whole->vertices.empty());
+        CHECK_EQ(p.mesh->package->retained_native_export_bytes(size_t(p.mesh->export_index)), 0u);
+        MeMatineeActor after;
+        error.clear();
+        const bool ready = after.prepare(world, p.component->outer, p.component, {}, error);
+        if (!ready) std::printf("    %s: %s\n", p.mesh->path().c_str(), error.c_str());
+        CHECK(ready);
+        const auto &a = p.before.mesh(), &c = after.mesh();
+        CHECK(c.vertices.empty());
+        bool same = ready && a.bones.size() == c.bones.size() && a.materials == c.materials &&
+                    a.root_motion_bone == c.root_motion_bone &&
+                    !std::memcmp(&a.mesh_origin, &c.mesh_origin, sizeof a.mesh_origin) &&
+                    std::equal(a.rot_origin, a.rot_origin + 3, c.rot_origin) &&
+                    p.before.local_pose().size() == after.local_pose().size();
+        for (size_t i = 0; same && i < a.bones.size(); ++i)
+            same = a.bones[i].name == c.bones[i].name && a.bones[i].parent == c.bones[i].parent &&
+                   !std::memcmp(&a.bones[i].ref, &c.bones[i].ref, sizeof a.bones[i].ref);
+        CHECK(same);
+    }
+    std::printf("    placed skeletons asked for after the tree: %zu\n", placed.size());
 }

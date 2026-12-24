@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <map>
 #include <set>
@@ -1677,7 +1678,8 @@ void live(const char* map, const char* point, int hz, int ticks, Restore mode = 
             CHECK(!session.streaming->level_loaded("Stormdrain_All_SPT"));
             CHECK(!session.scene.collision.level("Stormdrain_All_SPT"));
             CHECK(!session.scene.volumes.level("Stormdrain_All_SPT"));
-            CHECK(session.streaming->level_visible("Stormdrain_Std"));
+            for (const auto& level : target)
+                if (level != chapter.persistent) CHECK(session.streaming->level_visible(level));
         }
         if (mode == Restore::Hidden) CHECK(session.streaming->level_visible("Stormdrain_bac"));
         if (chapter.id == "SP01b" && target != levels) CHECK_EQ(session.scene.volumes.size(), 0);
@@ -1792,6 +1794,126 @@ TEST(me_campaign_flight_office) { live("Escape_p", "Office", 60, 60); }
 TEST(me_campaign_resume_office) { live("Escape_p", "Office", 60, 60, Restore::Resume); }
 TEST(me_campaign_resume_rpa_lower) { live("Escape_p", "RPA_Lower", 60, 60, Restore::Resume); }
 TEST(me_campaign_resume_hidden_level) { live("Stormdrain_p", "Canals_checkpoint_1", 60, 60, Restore::Hidden); }
+// The same level, asked for in play as she walks on from the container hall. The request of the map (#1126) also names
+// Stormdrain_StdP_Bac, which stands in no zone and has no walls in this harness.
+TEST(me_campaign_walk_to_gate) {
+    const auto* data = std::getenv("ME_SP01_DATA");
+    const auto* plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    if (!data || !plain || !fs::exists(fs::path(plain) / "Stormdrain_StdP_Spt.upk")) {
+        amrtest::skip("needs ME_SP01_DATA and ME_CAMPAIGN_PLAIN with Stormdrain");
+        return;
+    }
+    const auto& chapter = *chapter_for_map("Stormdrain_p");
+    const auto &from = chapter.zones.at(2), &to = chapter.zones.at(3);
+    Scratch scratch;
+    fs::create_directory(scratch.root / "plain");
+    Levels arriving;
+    for (const auto& name : to) {
+        if (std::find(from.begin(), from.end(), name) != from.end()) continue;
+        arriving.push_back(name);
+        const auto file = name + ".upk";
+        fs::copy_file(fs::path(plain) / file, scratch.root / "plain" / file);
+    }
+    for (const auto* zone : {&from, &to}) {
+        MeRuntime cooker;
+        sp01::boot(cooker, data, plain, *zone, "INT");
+        World world(cooker.linker, *cooker.vm);
+        instance_me_meshes(world);
+        std::string why;
+        if (!world.adopt_levels(*zone, &why)) throw std::runtime_error(why);
+        prepare_collision_cook(world);
+        cook(cooker.linker, zone == &from ? from : arriving, scratch.root / (zone == &from ? "zone0" : "zone2"));
+    }
+    MeRuntime rt;
+    sp01::boot(rt, data, plain, from, "INT");
+    sp01::Session session(rt);
+    session.prepare(from, scratch.root.string());
+    auto& w = session.scene.world;
+    auto& stream = *session.streaming;
+    const auto game = session.start();
+    if (!game.error.empty()) throw std::runtime_error(game.error);
+    PadSample pad;
+    pad.dt = 1.f / 30;
+    for (int i = 0; i < 10; ++i) CHECK(session.tick(pad));
+    for (const auto& name : arriving) CHECK(stream.request(name, true));
+    auto there = [&] {
+        return std::all_of(arriving.begin(), arriving.end(), [&](const std::string& name) { return stream.level_visible(name); });
+    };
+    int waited = 0;
+    for (; waited < 900 && !there(); ++waited) CHECK(session.tick(pad));
+    CHECK(there());
+    int rigs = 0;
+    const auto* cast = rt.vm->me_state->matinee_cast;
+    for (const auto& target : w.kismet()->matinee()->skeletal_targets("Stormdrain_StdP_Spt")) {
+        auto* component = apt::property(target.actor, "SkeletalMeshComponent").object();
+        auto* mesh = me_cast_mesh(component);
+        if (!mesh || !mesh->package || mesh->package->name() == "Stormdrain_StdP_Spt") continue;
+        CHECK(cast->find(component) && !cast->find(component)->local_pose().empty());
+        ++rigs;
+    }
+    CHECK(rigs > 1);
+    for (int i = 0; i < 60; ++i) CHECK(session.tick(pad));
+    std::printf("    %zu levels came after %d ticks, %d rigs on a shared mesh\n", arriving.size(), waited, rigs);
+}
+
+// Two Matinee rigs of this level share a mesh of a startup package. Once that package is closed, the answer must not
+// depend on who asked before: another rig, or an animation tree that has decoded the mesh.
+TEST(me_matinee_shares_a_mesh_of_a_closed_package) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    const std::string name = "Stormdrain_StdP_Spt";
+    if (!data || !plain || !fs::exists(fs::path(plain) / (name + ".upk"))) {
+        amrtest::skip("needs ME_SP01_DATA and ME_CAMPAIGN_PLAIN with Stormdrain");
+        return;
+    }
+    const auto& levels = chapter_for_map("Stormdrain_p")->zones.at(3);
+    MeRuntime rt;
+    sp01::boot(rt, data, plain, levels, "INT");
+    World w(rt.linker, *rt.vm);
+    instance_me_meshes(w);
+    register_kismet_natives(*rt.vm, w);
+    std::string why;
+    CHECK(w.adopt_levels(levels, &why));
+    struct Rig { Object *component, *mesh; std::vector<BoneXform> pose; };
+    std::vector<Rig> rigs;
+    auto ask = [&](const char* when, bool first) {
+        MeMatineeCast cast;
+        std::string error;
+        const bool ready = cast.prepare_level(w, name, error);
+        if (!ready) std::printf("    %s: %s\n", when, error.c_str());
+        CHECK(ready);
+        if (first)
+            for (const auto& target : w.kismet()->matinee()->skeletal_targets(name)) {
+                auto* component = apt::property(target.actor, "SkeletalMeshComponent").object();
+                auto* mesh = me_cast_mesh(component);
+                const auto* rig = cast.find(component);
+                if (rig && mesh->package->name() != name) rigs.push_back({component, mesh, rig->local_pose()});
+            }
+        else for (const auto& known : rigs) {
+            const auto* rig = cast.find(known.component);
+            CHECK(rig && rig->local_pose().size() == known.pose.size() &&
+                  !std::memcmp(rig->local_pose().data(), known.pose.data(), known.pose.size() * sizeof(BoneXform)));
+        }
+    };
+    ask("open", true);
+    CHECK(rigs.size() > 1);
+    std::vector<Object*> meshes;
+    for (const auto& rig : rigs) {
+        CHECK(!rig.pose.empty());
+        if (std::find(meshes.begin(), meshes.end(), rig.mesh) == meshes.end()) meshes.push_back(rig.mesh);
+    }
+    CHECK(meshes.size() < rigs.size());
+    animtree_retain_native_assets(rt.linker, meshes, "test", true);
+    for (auto* mesh : meshes) const_cast<Package*>(mesh->package)->release_bytes();
+    ask("closed", false);
+    ask("closed, a second time", false);
+    for (auto* mesh : meshes) CHECK(animtree_cached_mesh(rt.linker, mesh) != nullptr);
+    ask("after a tree", false);
+    std::printf("    %zu rigs on %zu shared meshes\n", rigs.size(), meshes.size());
+}
+// The Matinee of an arriving level moves policemen whose mesh stands in a startup package, closed since the start.
+// Four ticks: on the sixth a volume asks for Stormdrain_StdP_Bac, and this harness cooks the walls of the zones only.
+TEST(me_campaign_resume_gate) { live("Stormdrain_p", "Gate1", 60, 4, Restore::Resume); }
 TEST(me_campaign_resume_container) { live("Stormdrain_p", "Container", 60, 60, Restore::Resume); }
 TEST(me_campaign_resume_blocked_unload) { live("Stormdrain_p", "Container", 60, 0, Restore::Blocked); }
 TEST(me_campaign_jacknife_canals_30) { live("Stormdrain_p", "Canals", 30, 120); }

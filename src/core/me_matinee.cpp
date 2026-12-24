@@ -224,7 +224,7 @@ bool MeMatineeActor::prepare(World& w, Object* actor, Object* component,
         return false;
     }
     auto* mesh = me_cast_mesh(component);
-    if (!load_skeletal_bind_pose(w.linker(), mesh, &mesh_, &error)) return false;
+    if (!animtree_bind_pose(w.linker(), mesh, &mesh_, &error)) return false;
     if (me_transparent_rig(component, mesh_.materials.size()) && !me_first_person_rig(mesh)) return true;
     component_ = component;
     level_ = actor->package->name();

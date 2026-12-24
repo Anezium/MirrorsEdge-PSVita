@@ -6660,6 +6660,27 @@ const SkelMesh* animtree_cached_mesh(Linker& lk, Object* mesh) {
     return &entry->mesh;
 }
 
+bool animtree_bind_pose(Linker& lk, Object* mesh, SkelMesh* out, std::string* error) {
+    const auto& known = cache(lk).meshes;
+    const auto it = known.find(mesh);
+    if (it == known.end() || !it->second.ok) return load_skeletal_bind_pose(lk, mesh, out, error);
+    const auto& whole = it->second.mesh;
+    *out = {};
+    out->name = whole.name;
+    out->bones = whole.bones;
+    out->materials = whole.materials;
+    out->mesh_origin = whole.mesh_origin;
+    std::copy(std::begin(whole.rot_origin), std::end(whole.rot_origin), out->rot_origin);
+    out->root_motion_bone = whole.root_motion_bone;
+    out->bounds_origin = whole.bounds_origin;
+    out->bounds_extent = whole.bounds_extent;
+    out->bounds_radius = whole.bounds_radius;
+    out->skeletal_depth = whole.skeletal_depth;
+    out->ok = true;
+    if (error) error->clear();
+    return true;
+}
+
 bool animtree_mesh_import(Linker& lk, Object* mesh, Vec3* origin, Rot3* rotation) {
     if (!apt::is_a(mesh, "SkeletalMesh")) return false;
     const auto& skeleton = *particle_socket_skeleton(lk, mesh);
