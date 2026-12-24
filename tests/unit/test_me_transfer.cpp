@@ -287,6 +287,25 @@ TEST(me_transfer_render_owner_never_reads_the_world) {
     CHECK(vertex > 0);
 }
 
+// 0x011c2a80 and the tone mapping pass 0x012d0f70: the profile's brightness is an exponent of the table, nothing per pixel.
+TEST(me_transfer_display_gamma_is_the_setting_of_the_pc) {
+    CHECK_EQ(kMeDisplayGamma, 5 / 10.f * 1.5f + 1.25f);
+    MePostSettings flat;
+    for (int i = 0; i <= MePostSettings::segments; ++i) for (int k = 0; k < 3; ++k) flat.slope[i][k] = 1;
+    for (int brightness = 0; brightness <= 10; ++brightness) {
+        const float gamma = brightness / 10.f * 1.5f + 1.25f;
+        PostLut lut;
+        CHECK(lut.rebuild_me(flat, gamma));
+        CHECK(!lut.rebuild_me(flat, gamma));  // no work while the setting rests
+        for (float stored : {.2f, .5f, .75f, .95f}) {
+            float in[3], out[3];
+            std::fill_n(in, 3, stored);
+            lut.apply(in, out);
+            CHECK_NEAR(out[1], std::pow(xbox_gamma_to_linear_fast(stored), 1.f / gamma), .002f);
+        }
+    }
+}
+
 TEST(me_transfer_retired_frame_meter_and_desaturation) {
     PostLut lut;
     float gain = 0, vertex = 0;
