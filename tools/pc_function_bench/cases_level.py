@@ -2,7 +2,7 @@
 import struct
 from bench import Case, F, bits, real
 from cases_anim import cast
-from cases_moves import axes
+from cases_moves import SINES, axes
 from pcfn import Stub
 from unicorn.x86_const import UC_X86_REG_ESP as ESP
 
@@ -102,7 +102,7 @@ def sees(source):
         n = m.log['rays'] = m.log.get('rays', 0) + 1
         for k, x in enumerate((*struct.unpack('<3I', m.uc.mem_read(start, 12)), *struct.unpack('<3I', m.uc.mem_read(end, 12)))):
             m.log[f'ray{n - 1}+{4 * k}'] = x
-        m.log.update(flags=flags)
+        m.log.update(flags=flags, by_pawn=int(asks == m.objects.get('pawn')))
         assert asks == m.objects[source] and not light and not any(m.uc.mem_read(extent, 12))
         wall = m.log['values'][f'wall{n - 1}']
         m.uc.mem_write(hit + 4, struct.pack('<I', m.objects['wall'] if wall else 0))
@@ -124,7 +124,7 @@ def one_cylinder(m, this, args):
     return args[0]
 
 
-NO_RAY = lambda m: m.log.update(rays=0)
+NO_RAY = lambda m: m.log.update(rays=0, by_pawn=0)
 RAYS = [('rays', 'i'), *[(f'ray{n}+{4 * k}', 'f') for n in range(5) for k in range(6)]]
 for name, me, other in (('line_of_sight_pilot', 'TdAI_HeliController', 'TdPlayerPawn'), ('line_of_sight_player', 'TdPlayerController', 'TdBotPawn'), ('line_of_sight_thing', 'TdPlayerController', 'KActor')):
     human, body = me == 'TdPlayerController', other != 'KActor'
@@ -156,3 +156,55 @@ CASES.append(Case('collision_type', 0xBA8E70, 0xBA8E7F, 'src/core/actor_collisio
     [('self.CollisionType', 'y'), *[(x, 'b') for x in KIND]], title='AActor::SetCollisionType', args=['type'], host='collision_type', host_args=[], shape=no_block_left, arrays={'self.Components': 1}, refs={'self.Components[0]': 'part'},
     code=[(0xBA6E60, 0xBA72C0), (0xBA6D80, 0xBA6E59)], stubs={0xBA4880: Stub('no actor above in the archetypes', 0, lambda *a: 0), 0xB5F1F0: Stub('where the actor is', 1, lambda m, this, args: args[0])}, globals={0x1F78AA0: 0, 0x1FFBEE8: 1}, scratch={0: 4},
     note='type 0, the class defaults, is read only'))
+
+
+def before_him(v, r):
+    """The place at a turn from the look, about the edge of the cone, and near the end of his sight."""
+    import math
+    yaw, pitch = r.uniform(-math.pi, math.pi), r.uniform(-1., 1.)
+    off, far = r.choice((0, .3, .9, 1.5, 3.)) * r.choice((-1, 1)), r.choice((0., .5, 200., 1500., 4999., 5001.))
+    way = (math.cos(yaw) * math.cos(pitch) * far, math.sin(yaw) * math.cos(pitch) * far, math.sin(pitch) * far)
+    v['look+0'], v['look+4'] = int(pitch * 32768 / math.pi) & 0xFFFFFFFF, int((yaw + off) * 32768 / math.pi) & 0xFFFFFFFF
+    for k in range(3):
+        v[f'to+{4 * k}'] = bits(real(v[f'from+{4 * k}']) + way[k])
+
+
+for name, host, walls, out in (('see_by_points', 'see_by_points', [0, 0, 1], [('rays', 'i'), *[(f'ray0+{4 * k}', 'f') for k in range(6)], ('flags', 'i'), ('by_pawn', 'b')]),
+                               ('see_by_points_script', 'native:CanSeeByPoints', [0], [])):  # the native of the script, in a world without a wall
+    CASES.append(Case(name, 0xFA52A0, 0xFA54CE, 'src/core/me_ai.cpp:me_can_see_by_points', {'self': 'TdPlayerController', 'pawn': 'TdPlayerPawn', 'wall': 'Actor'},
+        [*axes('from', -5000, 5000, far=False), *axes('to', -5000, 5000, far=False), *[F(f'look+{4 * k}', 'i', -32768, 32768) for k in range(3)], F('self.Pawn', 'r:pawn', choices=[0, 1, 1, 1, 1, 1, 1, 1]),
+         F('pawn.SightRadius', 'f', choices=[bits(5000.), bits(5000.), bits(1000.)]), F('pawn.PeripheralVision', 'f', choices=[bits(-.4), bits(.2), bits(.7), bits(-1.)]), F('wall0', 'i', choices=walls)],
+        [('ret', 'b'), *out], title='AController::CanSeeByPoints', ret='b',
+        args=[*[f'{a}+{4 * k}' for a in ('from', 'to', 'look') for k in range(3)]], host=host, host_args=[] if host == name else [f'{a}+{4 * k}' for a in ('from', 'to', 'look') for k in range(3)], shape=before_him, code=[(0x1172060, 0x1172130), (0x4A0D70, 0x4A0F10)], tables=SINES,
+        globals={0x1FFBCA4: 0}, setup=NO_RAY, stubs={0xC14910: sees('pawn'), 0x843280: Stub('an empty hit', 0, lambda *a: 0)}))
+
+
+# The same question with a volume between the two places. The PC tells the ray who asks and with which flags, and then its own rule of the
+# volume says whether the volume stops such a ray. A volume for the walks of policemen lets a look through, one against policemen stops a living one.
+def told_ray(m, this, args):
+    m.log.update(rays=1, asks=args[1], flags=args[4])
+    return 1
+
+
+def through_the_volume(rule):
+    def after(m):
+        m.log['seen'] = int(m.log['rays'] and not m.run(m.objects['volume'], [0, m.log['asks'], m.log['flags']], 'i', rule))
+    return after
+
+
+def alive(m, this, args):
+    at, = struct.unpack('<I', m.uc.mem_read(m.uc.reg_read(ESP) + 4, 4))
+    return at if at == m.objects['pawn'] else 0
+
+
+for name, volume, rule, end, more in (
+        ('see_past_a_volume_for_walks', 'TdAIBlockingVolume', 0x122CCB0, 0x122CCF9, {}),
+        ('see_past_a_volume_for_policemen', 'TdAIPawnBlockingVolume', 0x122D1B0, 0x122D268, dict(classes={'pawn': 0x205635C}, stubs={
+            0x408930: Stub('is a policeman', 1, lambda m, this, args: int(this == m.objects['pawn'])), 0x11F3660: Stub('is a TdPawn', 0, alive)}))):
+    policeman = [F('pawn.Health', 'i', choices=[100, 100, 1, 0]), F('pawn.MovementState', 'y', choices=[1, 2, 76, 77]), F('pawn.bIgnoreAIPawnBlockingVolumes', 'b', choices=[0, 0, 1])] if more else []
+    CASES.append(Case(name, 0xFA52A0, 0xFA54CE, 'src/core/me_ai.cpp:me_can_see_by_points', {'self': 'TdAIController', 'pawn': 'TdBotPawn', 'volume': volume},
+        [*axes('from', -5000, 5000, far=False), *axes('to', -5000, 5000, far=False), *[F(f'look+{4 * k}', 'i', -32768, 32768) for k in range(3)], F('self.Pawn', 'r:pawn', choices=[0, 1, 1, 1, 1, 1, 1, 1]),
+         F('pawn.SightRadius', 'f', choices=[bits(5000.)]), F('pawn.PeripheralVision', 'f', choices=[bits(-.4), bits(-1.)]), F('volume.bWorldGeometry', 'b', choices=[1]), *policeman],
+        [('seen', 'b')], title='AController::CanSeeByPoints past a ' + volume, args=[f'{a}+{4 * k}' for a in ('from', 'to', 'look') for k in range(3)], host='see_past_a_volume', host_args=[],
+        shape=before_him, code=[(0x1172060, 0x1172130), (0x4A0D70, 0x4A0F10), (rule, end), (0x1233460, 0x1233479)], tables=SINES, classes=more.get('classes'), globals={0x1FFBCA4: 0, **({0x20563A8: 1} if more else {})},
+        setup=lambda m: m.log.update(rays=0), after=through_the_volume(rule), stubs={0xC14910: Stub('SingleLineCheck', 7, told_ray), 0x843280: Stub('an empty hit', 0, lambda *a: 0), **more.get('stubs', {})}))
