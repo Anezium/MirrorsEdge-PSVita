@@ -11,6 +11,8 @@ extern bool travel_slow;
 // Boot experiment. Test every field of a search on each access, look at every
 // mover on each of its rays and cast the ray of a way again.
 extern bool search_slow;
+// Trial of its cost. The node of a place is the nearest one in sight, as before the walks of the PC.
+extern bool node_walk_off;
 class World;
 class Vm;
 class ObjectSet;

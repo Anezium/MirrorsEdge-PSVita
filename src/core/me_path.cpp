@@ -25,6 +25,7 @@
 namespace amr {
 bool travel_slow = std::getenv("ME_TRAVEL_SLOW") != nullptr;
 bool search_slow = std::getenv("ME_SEARCH_SLOW") != nullptr;
+bool node_walk_off = std::getenv("ME_NODE_WALK_OFF") != nullptr;
 namespace {
 
 using path::reach_spec;

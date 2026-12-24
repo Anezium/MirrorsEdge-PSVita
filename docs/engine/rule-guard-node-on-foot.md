@@ -4,7 +4,7 @@ kind: rule
 scope: game
 status: host-proven
 commits: [3a1b21fd]
-files: [src/core/me_navigation.cpp, src/core/me_navigation.h, src/core/me_path.cpp]
+files: [src/core/me_navigation.cpp, src/core/me_navigation.h, src/core/me_path.cpp, src/core/perf.h, src/vita/me_main.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -39,5 +39,12 @@ range of the game: `start_node` 601, `goal_node_place` 698, `goal_node_pawn` 344
 
 ## Limits and reuse
 Cost: a search away from nodes and links does about one walk, 20 sweeps, with four nodes around (measured on the bench). A pawn that nobody
-can reach costs one walk for each node in sight, 32 at most. The timer `walk` shows it. Not measured on the console, no whole game was played.
+can reach costs one walk for each node in sight, 32 at most. Not measured on the console, no whole game was played.
+
+For the console trial: `node_walk_off.flag` (`ME_NODE_WALK_OFF` on the host) selects the search of before, the nearest node in sight without a
+walk. The rows `node search` and `walk to a place` of the profile count the searches and the walks of the level; the frame timer `walk` gives
+their time.
+
+If the worst case passes 1 ms, a search may be spread over a few frames: the owner accepts that the policemen think less than a second later.
+That rule must be off for a comparison with the PC. It is not written.
 Flying and swimming policemen are not covered.
