@@ -693,3 +693,47 @@ case('eye', 0xD13920, 0xD1433A, 'src/core/pose_plan.cpp:302', {'self': 'TdSkelCo
      globals={0x1FFBCA4: 0}, tables={0x1F734E0: struct.pack('<16f', *(float(k % 5 == 0) for k in range(16)))}, ignored={**{f'self.{k}+{n}': 'for the drawing of the editor' for k in ('BaseLookDir', 'BaseBonePos', 'LimitLookDir') for n in (0, 4, 8)},
               'self.LastCalcTime': 'for the drawing of the editor', 'self.LookAtAlphaTarget': 'always 1 without a limit that switches off', 'self.LookAtAlphaBlendTimeToGo': 'the same'},
      near={k: 1e-3 for k, _ in EYE_OUT}, note='the PC goes through matrices', title='USkelControlLookAt::CalculateNewBoneTransforms with the limit of UTdSkelControlLookAt')
+
+
+# A control turns or moves one bone: 0 a turn in its own space, 1 the head around the axes of the chest, 2 an eyelid, 3 a move
+# in the axes of the actor. Bone 0 is the parent, bone 1 turns, bone 2 is the chest.
+def one_bone_shape(v, r):
+    world = []
+    for n in range(3):
+        q, at = [real(bits(a)) for a in any_turn(r)], [r.uniform(-60, 60) for _ in range(3)]
+        v.update({f'local+{32 * n + 4 * k}': bits(a) for k, a in enumerate(q + at)})
+        own = rows_of(q, at)
+        world.append(product(own, world[0]) if n == 1 else own)
+    v.update({f'bases+{64 * n + 4 * k}': bits(a) for n, m in enumerate(world) for k, a in enumerate(m)})
+    mode = v['mode']
+    v['self.bApplyRotation'] = int(mode < 2)
+    v['self.bApplyTranslation'] = int(mode > 1)
+    v['self.bAddTranslation'] = 1
+    v['self.BoneRotationSpace'], v['self.BoneTranslationSpace'] = (4, 5, 0, 0)[mode], (0, 0, 4, 1)[mode]
+    if mode:
+        v['self.bAddRotation'] = 1
+        v['self.BoneRotation+0'] = v['self.BoneRotation+4'] = 0
+    if mode == 2:
+        v['self.BoneTranslation+0'] = v['self.BoneTranslation+8'] = 0
+
+
+def frame_of(m, this, args):
+    """The matrix from the component to a space: the actor stands as its component here."""
+    import numpy as np
+    v = m.log['values']
+    n = {0: None, 1: None, 4: args[1], 5: 2}[args[2] & 0xFF]
+    own = np.eye(4) if n is None else np.linalg.inv(np.array([real(v[f'bases+{64 * n + 4 * k}']) for k in range(16)]).reshape(4, 4))
+    m.uc.mem_write(args[0], struct.pack('<16f', *own.ravel()))
+    return args[0]
+
+
+STEP = lambda n: F(f'self.BoneRotation+{n}', 'i', choices=[4 * k & 0xFFFFFFFF for k in (0, 1, -1, 100, -100, 1000, -1000, 4096, -4096, 7000, -7000, 8191, -8192, 12345, -12345, 777)])
+case('one_bone', 0x12249B0, 0x12249FE, 'src/core/pose_plan.cpp:227', {'self': 'TdSkelControlHeadAim', 'mesh': 'TdSkeletalMeshComponent', 'pawn': 'TdBotPawn'},
+     [F('mode', 'i', choices=[0, 1, 2, 3])] + [F(f'local+{32 * n + 4 * k}', 'f', choices=[0]) for n in range(3) for k in range(8)] + [F(f'bases+{4 * k}', 'f', choices=[0]) for k in range(48)] +
+     [F(f'self.{k}', 'b') for k in ('bApplyRotation', 'bApplyTranslation', 'bAddRotation', 'bAddTranslation')] + [STEP(0), STEP(4), STEP(8)] + vectors('self.BoneTranslation', -8, 8) +
+     [F(f'self.{k}', 'y', 0, 5) for k in ('BoneRotationSpace', 'BoneTranslationSpace')] + [F(f'self.{k}SpaceBoneName{e}', 'i', choices=[0]) for k in ('Rotation', 'Translation') for e in ('', '+4')] +
+     [F('bone', 'i', choices=[1])], EYE_OUT, args=['bone', '&mesh', '&result'], host_args=[], refs={'mesh.Owner': 'pawn'}, blocks={'result': 12, 'out': 64, 'bases': 192, 'local': 96},
+     lists={'result': ('out', 1), 'mesh.SpaceBases': ('bases', 3)}, shape=one_bone_shape,
+     code=[(0xD134C0, 0xD13856), (0x4465B0, 0x4466D0), (0x4A0D70, 0x4A0F00)],
+     stubs={0x11F3660: Stub('the policeman, with the handler that has the angles', 0, lambda *a: 0), 0x40ADC0: Stub('make room', 3, lambda *a: 0), 0x44A940: Stub('inverse of a matrix', 1, inverse), 0xD1B6B0: Stub('the matrix of a space', 5, frame_of)},
+     tables=SINES, near={k: 1e-4 if n > 11 else 1e-5 for n, (k, _) in enumerate(EYE_OUT)}, note='the PC goes through matrices', title='UTdSkelControlHeadAim::CalculateNewBoneTransforms and USkelControlSingleBone')

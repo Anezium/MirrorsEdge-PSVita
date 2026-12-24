@@ -242,6 +242,42 @@ const pcbench::Register eye("eye", [](Bench& b) {
     };
 });
 
+const pcbench::Register one_bone("one_bone", [](Bench& b) {
+    return [&b] {
+        const auto number = [&](int at) { return b.number("local+" + std::to_string(at)); };
+        auto* c = b.object("self");
+        SkelMesh mesh;
+        mesh.bones.resize(3);
+        BoneXform local[3];
+        for (int n = 0; n < 3; ++n) {
+            mesh.bones[size_t(n)].parent = n == 1 ? 0 : -1;
+            local[n].rot = {number(32 * n), number(32 * n + 4), number(32 * n + 8), number(32 * n + 12)};
+            local[n].pos = {number(32 * n + 16), number(32 * n + 20), number(32 * n + 24)};
+        }
+        const auto turn = b.world.get_rot(c, "BoneRotation");
+        const auto shift = get_vec(c, "BoneTranslation");
+        switch (b.loose("mode")) {
+        case 0: BoneTurn{1, quat_from_rot(turn), 1.f}.apply(local[1]); break;
+        case 1: {
+            HeadTurn head;
+            head.head = 1, head.chest = 2;
+            head.to_world = {0, 0, 0, 1};
+            head.least = head.most = -turn.roll;
+            head.yaw_strength = 1.f;
+            head.apply(mesh, local);
+            break;
+        }
+        default: BoneShift{1, shift, b.loose("mode") == 2, 1.f}.apply(mesh, local);
+        }
+        const auto now = xform_mul(local[0], local[1]);
+        const Vec3 rows[] = {quat_rotate(now.rot, {1, 0, 0}), quat_rotate(now.rot, {0, 1, 0}), quat_rotate(now.rot, {0, 0, 1}), now.pos};
+        for (int r = 0; r < 4; ++r) {
+            const float v[] = {rows[r].x, rows[r].y, rows[r].z, r == 3 ? 1.f : 0.f};
+            for (int k = 0; k < 4; ++k) b.number("out+" + std::to_string(16 * r + 4 * k)) = v[k];
+        }
+    };
+});
+
 // What the pawn sets on a clip after its slot has started it. A length of 0 is a clip that did not start.
 const pcbench::Register clip_options("clip_options", [](Bench& b) {
     return [&b] {
