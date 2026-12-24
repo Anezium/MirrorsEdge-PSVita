@@ -974,7 +974,9 @@ TEST(me_the_newest_controller_comes_first) {
     const std::vector<Object*> newest(minds.rbegin(), minds.rend()), pawns(bodies.rbegin(), bodies.rend());
     CHECK(w.controller_list() == newest);
     CHECK(w.pawn_list() == pawns);
-    auto* manager = map.rt.vm->new_object(lk.find_class("TdGame.TdAIVoiceOverManager"), w.world_info()->outer, names().make("Voices"));
+    auto* manager = w.spawn(lk.find_class("TdGame.TdAIVoiceOverManager"), nullptr, {}, {}, {}, nullptr, &why);
+    CHECK(manager);
+    if (!manager) return;
     w.set_float(manager, "FriendsNearDistance", 1000.f);
     const auto friend_of = [&] {
         Object* found = nullptr;
