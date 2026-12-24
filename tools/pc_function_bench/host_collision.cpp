@@ -78,4 +78,13 @@ const pcbench::Register radial("radial_impulse", [](Bench& b) {
         b.number("event.z") = given.z;
     };
 });
+// The kind of collision of an actor. Ours also marks him for a network game, which the PC leaves to its caller.
+const pcbench::Register type("collision_type", [](pcbench::Bench& b) {
+    return [&b] {
+        auto* actor = b.object("self");
+        const bool dirty = b.world.get_bool(actor, "bNetDirty");
+        set_collision_type(b.world, actor, uint8_t(b.loose("type")));
+        b.world.set_bool(actor, "bNetDirty", dirty);
+    };
+});
 }  // namespace
