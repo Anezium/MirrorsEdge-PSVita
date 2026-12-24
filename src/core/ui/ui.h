@@ -144,6 +144,9 @@ struct WidgetOps {
     void (*value_changed)(Runtime&, Object* self, int32_t player, int32_t flags) = nullptr;              // 218
     void (*render)(Runtime&, Object* self, DrawList& out) = nullptr;                                     // 260
     void (*style_subscribers)(Runtime&, Object* self) = nullptr;                                         // 26C
+    void (*before_docking)(Runtime&, Object* self) = nullptr;                                            // 288, before its faces
+    bool (*focus_end)(Runtime&, Object* self, int32_t player, bool first) = nullptr;                     // 148, 14C
+    Object* (*focus_sender)(Runtime&, Object* self, Object* sender) = nullptr;  // 150, 154, 158: from where the focus leaves
     void (*style_resolved)(Runtime&, Object* self, Object* style, bool changed) = nullptr;               // 270
     bool (*add_docking_node)(Runtime&, Object* self, std::vector<DockingNode>& stack, Face face) = nullptr;  // 28C
     void (*resolve_face)(Runtime&, Object* self, Face face) = nullptr;                                   // 290

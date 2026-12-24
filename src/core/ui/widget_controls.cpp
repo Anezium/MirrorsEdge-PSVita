@@ -249,6 +249,7 @@ void add_widgets(Runtime& r) {
     add_choices(r);
     add_lists(r);
     add_scrollbars(r);
+    add_tabs(r);
 
     r.vm.register_native("Engine.UIComp_DrawImage.SetOpacity", SetOpacity);
     r.vm.register_native("Engine.UIComp_DrawString.SetOpacity", SetOpacity);

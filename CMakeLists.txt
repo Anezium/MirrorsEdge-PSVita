@@ -435,7 +435,7 @@ else()
   add_executable(amr_inspect src/host/amr_inspect.cpp)
   target_link_libraries(amr_inspect amr_core)
   add_executable(amr_me_ui src/host/amr_me_ui.cpp src/host/ui_picture.cpp
-                 src/host/ui_action_bench.cpp src/host/ui_widget_bench.cpp)
+                 src/host/ui_action_bench.cpp src/host/ui_widget_bench.cpp src/host/ui_tab_bench.cpp)
   target_link_libraries(amr_me_ui PRIVATE amr_core)
   add_executable(ui_text_host EXCLUDE_FROM_ALL tools/ui_text_bench/host.cpp)
   target_link_libraries(ui_text_host PRIVATE amr_core)

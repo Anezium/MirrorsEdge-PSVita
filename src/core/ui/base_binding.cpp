@@ -130,6 +130,10 @@ bool set_dock_parameters(Runtime& r, Object* o, Face face, Object* target, Face 
     return set_dock_target(r, o, face, target, target_face) && set_dock_padding(r, o, face, padding, 0, true);
 }
 
+bool dock_to(Runtime& r, Object* o, Face face, Object* target, Face target_face, float padding) {
+    return o && set_dock_target(r, o, face, target, target_face) && set_dock_padding(r, o, face, padding, 0, false);
+}
+
 void add_bindings(Runtime& r) {
     running = &r;
     WidgetOps ops;

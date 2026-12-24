@@ -10,6 +10,7 @@
 #include <map>
 
 #include "core/texture.h"
+#include "core/ui/draw_batches.h"
 #include "core/ui/widget_objects.h"
 
 namespace amr {
@@ -60,8 +61,8 @@ float linear(uint8_t texel) {
     }();
     return table[texel];
 }
-// Bilinear, the edge repeated.
-void sample(const Pixels& p, float u, float v, float* out) {
+// Bilinear, the edge repeated. `raw`: as the console reads the texel, without the step to linear.
+void sample(const Pixels& p, float u, float v, float* out, bool raw = false) {
     const float x = u * float(p.w) - .5f, y = v * float(p.h) - .5f;
     const int x0 = int(std::floor(x)), y0 = int(std::floor(y));
     const float fx = x - float(x0), fy = y - float(y0);
@@ -70,7 +71,7 @@ void sample(const Pixels& p, float u, float v, float* out) {
         for (int i = 0; i < 2; ++i) {
             const auto* t = &p.rgba[4 * size_t(std::clamp(y0 + j, 0, p.h - 1) * p.w + std::clamp(x0 + i, 0, p.w - 1))];
             const float part = (i ? fx : 1.f - fx) * (j ? fy : 1.f - fy);
-            for (int c = 0; c < 4; ++c) out[c] += part * (c < 3 ? linear(t[c]) : float(t[c]) / 255.f);
+            for (int c = 0; c < 4; ++c) out[c] += part * (c < 3 && !raw ? linear(t[c]) : float(t[c]) / 255.f);
         }
 }
 
@@ -132,22 +133,22 @@ bool write_ui_picture(const ui::DrawList& list, int width, int height, const std
     Masks masks;
     const char* clock = std::getenv("ME_TIME");
     std::vector<float> image(size_t(width * height) * 3, .25f);
-    for (const auto& q : list.quads) {
+    const auto draw = [&](const ui::Quad& q, const uint8_t* stored) {  // stored: the colour of the vertices of the console
         const Pixels* texture = nullptr;
         if (q.column >= 0 && !masks.ready) masks = read_masks(q.texture, caches);
         if (q.texture && q.column < 0) {
             auto [it, fresh] = textures.try_emplace(q.texture);
             if (fresh) it->second = read(q.texture, caches);
             texture = &it->second;
-            if (texture->w < 0) continue;
+            if (texture->w < 0) return;
         }
         // The rectangles of the interface are upright. A pixel belongs to one when its middle is inside.
         const float w = q.x[1] - q.x[0], h = q.y[2] - q.y[0];
-        if (!(w > 0.f) || !(h > 0.f)) continue;
+        if (!(w > 0.f) || !(h > 0.f)) return;
         const int x0 = std::max(0, int(std::ceil(q.x[0] - .5f))), x1 = std::min(width, int(std::ceil(q.x[1] - .5f)));
         const int y0 = std::max(0, int(std::ceil(q.y[0] - .5f))), y1 = std::min(height, int(std::ceil(q.y[2] - .5f)));
         if (q.column >= 0) {
-            if (!masks.ready) continue;
+            if (!masks.ready) return;
             const auto frame = ui::column_frame(list.columns[size_t(q.column)], clock ? float(std::atof(clock)) : 0.f);
             const float line[2] = {frame.timeline, frame.timeline};
             const float move = ui::column_move(frame, mask(masks.timeline, line, 0.f, 1));
@@ -165,22 +166,53 @@ bool write_ui_picture(const ui::DrawList& list, int width, int height, const std
                     auto* to = &image[3 * size_t(y * width + x)];
                     for (int c = 0; c < 3; ++c) to[c] = to[c] * (1.f - pixel[3]) + std::clamp(pixel[c], 0.f, 1.f) * pixel[3];
                 }
-            continue;
+            return;
         }
         for (int y = y0; y < y1; ++y)
             for (int x = x0; x < x1; ++x) {
                 float t[4] = {1.f, 1.f, 1.f, 1.f};
                 if (texture && texture->w)
                     sample(*texture, q.u0 + (q.u1 - q.u0) * (float(x) + .5f - q.x[0]) / w,
-                           q.v0 + (q.v1 - q.v0) * (float(y) + .5f - q.y[0]) / h, t);
+                           q.v0 + (q.v1 - q.v0) * (float(y) + .5f - q.y[0]) / h, t, stored != nullptr);
                 else if (texture)
                     t[1] = 0.f, t[3] = .5f;
-                const float a = std::clamp(t[3] * q.color[3], 0.f, 1.f);
                 auto* to = &image[3 * size_t(y * width + x)];
+                if (stored) {  // tex_vc_v and tex_f, mixed in a frame of 8 bits
+                    const float a = t[3] * float(stored[3]) / 255.f;
+                    for (int c = 0; c < 3; ++c)
+                        to[c] = std::round((to[c] * (1.f - a) + t[c] * float(stored[c]) / 255.f * a) * 255.f) / 255.f;
+                    continue;
+                }
+                const float a = std::clamp(t[3] * q.color[3], 0.f, 1.f);
                 // 0x01047e30: a picture goes out with the gamma of the display, 2.2, and is mixed as it is then.
                 for (int c = 0; c < 3; ++c)
                     to[c] = to[c] * (1.f - a) + std::pow(std::clamp(t[c] * q.color[c], 0.f, 1.f), 1.f / 2.2f) * a;
             }
+    };
+    for (const auto& q : list.quads) draw(q, nullptr);
+    if (std::getenv("ME_BATCHES")) {  // the picture again, from what the renderer of the console gets
+        const auto pc = image;
+        std::fill(image.begin(), image.end(), .25f);
+        ui::UiBatches ready;
+        ready.build(list, float(width), float(height));
+        for (const auto& batch : ready.batches)
+            for (uint32_t i = 0; i < batch.quads; ++i) {
+                const auto* v = &ready.vertices[size_t(batch.first + i) * 4];
+                ui::Quad q;
+                q.texture = const_cast<Object*>(batch.texture), q.column = int16_t(batch.column);
+                for (int k = 0; k < 4; ++k) q.x[k] = v[k].x, q.y[k] = v[k].y;
+                q.u0 = v[0].u, q.v0 = v[0].v, q.u1 = v[2].u, q.v1 = v[2].v;
+                draw(q, v->color);
+            }
+        double sum = 0;
+        float most = 0.f;
+        size_t far = 0;
+        for (size_t i = 0; i < image.size(); ++i) {
+            const float d = std::fabs(std::clamp(image[i], 0.f, 1.f) - std::clamp(pc[i], 0.f, 1.f)) * 255.f;
+            sum += d, most = std::max(most, d), far += d > 4.f;
+        }
+        std::fprintf(stderr, "batches\t%zu draws, %zu rectangles\tdifference with the rule of the PC: mean %.3f, most %.1f of 255, %.3f %% over 4\n",
+                     ready.batches.size(), ready.vertices.size() / 4, sum / double(image.size()), most, 100. * double(far) / double(image.size()));
     }
     std::ofstream out(file, std::ios::binary);
     out << "P6\n" << width << " " << height << "\n255\n";

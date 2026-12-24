@@ -100,5 +100,6 @@ void scrollbar_fit(Runtime& r, Object* bar, Object* list, bool wanted, int32_t c
 void add_lists(Runtime& r);    // widget_lists.cpp
 void add_scrollbars(Runtime& r);  // widget_scrollbar.cpp
 void add_choices(Runtime& r);  // widget_choice.cpp: the option button and the slider
+void add_tabs(Runtime& r);     // widget_tabs.cpp
 
 }  // namespace amr::ui
