@@ -626,3 +626,70 @@ case('directional', 0x1212980, 0x1212B87, 'src/core/animtree.cpp:2942', {'self':
      stubs={**CASTS, 0x44A940: Stub('inverse of a matrix', 1, inverse), 0xCEDEF0: Stub('give weight to the children', 2, lambda *a: 0)},
      ignored={k: 'ours keeps the weights alone' for k in ('self.Direction', 'self.Direction+4', 'self.ForwardBlend')}, near={k: 1e-5 for k in SIX}, note='the PC normalises the speed first',
      title='UTdAnimNodeBlendDirectional::TickAnim with UpdateDirection')
+
+
+# An eye of a policeman turns to a place. Bone 0 is the head and bone 1 the eye, `world` is the place of the body.
+def by_matrix(m, at, w=1.):
+    """A place through a matrix by rows."""
+    return [sum(at[k] * m[4 * k + c] for k in range(3)) + w * m[12 + c] for c in range(3)]
+
+
+def eye_shape(v, r):
+    turns = [[real(bits(a)) for a in any_turn(r)] for _ in range(4)]
+    small = [r.gauss(0, .15) for _ in range(3)] + [1.]  # the clip turns the eye a little from its rest
+    size = math.sqrt(sum(a * a for a in small))
+    head, rest, body = turns[0], turns[1], turns[2]
+    a, b = rest, [k / size for k in small]
+    eye = [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+           a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]]
+    places = [[r.uniform(-80, 80) for _ in range(3)], [r.uniform(-8, 8) for _ in range(3)]]
+    for n, (q, at) in enumerate(((head, places[0]), (eye, places[1]))):
+        v.update({f'local+{32 * n + 4 * k}': bits(a) for k, a in enumerate(q + at)})
+    v.update({f'bones+{0x48 + 0xC + 4 * k}': bits(a) for k, a in enumerate(rest + places[1])})
+    world = rows_of(body, [r.uniform(-3000, 3000) for _ in range(3)])
+    space = rows_of([real(v[f'local+{4 * k}']) for k in range(4)], places[0])
+    own = product(rows_of([real(v[f'local+{32 + 4 * k}']) for k in range(4)], places[1]), space)
+    # Half of the places are in front of the eye, the others anywhere.
+    side = -1. if v['self.bInvertLookAtAxis'] else 1.
+    way = by_matrix(product(rows_of(rest, [0, 0, 0]), space), [r.gauss(0, .4), r.gauss(0, .4), side], 0.) if r.random() < .5 else any_turn(r)[:3]
+    far = r.uniform(30, 2000) / max(.01, math.sqrt(sum(k * k for k in way)))
+    goal = [own[12 + k] + far * way[k] for k in range(3)]
+    # The up of the world for our side, which works in the space of the bones.
+    up = [world[4 * c + 2] for c in range(3)]
+    for name, values in (('bases', space + own), ('world', world), ('goal', goal), ('up', up), ('self.TargetLocation', by_matrix(world, goal))):
+        v.update({f'{name}+{4 * k}': bits(a) for k, a in enumerate(values)})
+
+
+def world_of(m, this, args):
+    m.uc.mem_write(args[0], struct.pack('<16I', *(m.log['values'][f'world+{4 * k}'] for k in range(16))))
+    return args[0]
+
+
+def inverse_of(m, this, args):
+    """The matrix of the body is a field that the scripts do not know: it comes from the inputs."""
+    if this == m.objects['mesh'] + 0x70:
+        import numpy as np
+        a = np.array([real(m.log['values'][f'world+{4 * k}']) for k in range(16)]).reshape(4, 4)
+        m.uc.mem_write(args[0], struct.pack('<16f', *np.linalg.inv(a).ravel()))
+        return args[0]
+    return inverse(m, this, args)
+
+
+EYE_OUT = [(f'out+{4 * k}', 'f') for k in range(16)]
+case('eye', 0xD13920, 0xD1433A, 'src/core/pose_plan.cpp:302', {'self': 'TdSkelControlLookAt', 'mesh': 'TdSkeletalMeshComponent', 'skin': 'SkeletalMesh'},
+     [F(f'{n}+{4 * k}', 'f', choices=[0]) for n, count in (('local', 16), ('bases', 32), ('world', 16), ('goal', 3), ('up', 3)) for k in range(count)] +
+     [F(f'bones+{0x48 + 0xC + 4 * k}', 'f', choices=[0]) for k in range(7)] + [F(f'bones+{0x48 + 0x38}', 'i', choices=[0])] + vectors('self.TargetLocation', -60, 60) +
+     [F(f'self.{k}', 'b') for k in ('bInvertLookAtAxis', 'bDefineUpAxis', 'bInvertUpAxis')] + [F(f'self.{k}', 'b', choices=[1]) for k in ('bEnableLimit', 'bLimitBasedOnRefPose', 'bAllowRotationX', 'bAllowRotationY', 'bAllowRotationZ')] +
+     [F(f'self.{k}', 'b', choices=[0]) for k in ('bDisableBeyondLimit', 'bNotifyBeyondLimit')] + [F('self.TargetLocationSpace', 'y', choices=[0]), F('self.LookAtAxis', 'y', choices=[4]), F('self.UpAxis', 'y', choices=[2]),
+      F('self.TargetSpaceBoneName', 'i', choices=[0]), F('self.TargetSpaceBoneName+4', 'i', choices=[0]), F('self.MaxAngle', 'f', choices=[bits(30.)]), F('self.DeadZoneAngle', 'f', choices=[0]), F('self.DeadZoneBehindAngle', 'f', choices=[0]),
+      F('self.LookAtAlpha', 'f', choices=[bits(1.)]), F('self.LookAtAlphaTarget', 'f', choices=[bits(1.)]), F('self.LookAtAlphaBlendTimeToGo', 'f', choices=[0]), F('self.BlendInTime', 'f', choices=[bits(.2)]), F('self.BlendOutTime', 'f', choices=[bits(.2)]),
+      F('self.ControlStrength', 'f', choices=[bits(1.)]), F('eye', 'i', choices=[1])] + [F(f'self.LimitCenterTweak+{n}', 'f', choices=[0]) for n in (0, 4, 8)],
+     EYE_OUT, args=['eye', '&mesh', '&result'], host_args=[], refs={'mesh.SkeletalMesh': 'skin'}, blocks={'result': 12, 'out': 64, 'local': 64, 'bases': 128, 'bones': 0x90, 'info': 0xC40}, readable=['info'],
+     lists={'result': ('out', 1), 'mesh.SpaceBases': ('bases', 2), 'mesh.LocalAtoms': ('local', 2), 'skin.RefSkeleton': ('bones', 2)}, shape=eye_shape,
+     code=[(0x1221B80, 0x12220C0), (0xD10110, 0xD101D2), (0xD101E0, 0xD104DF), (0xD104E0, 0xD10645), (0xD10880, 0xD108C0), (0xD0FD30, 0xD0FD40), (0x116F460, 0x116F6FD), (0x695D40, 0x695E94),
+           (0x116E730, 0x116E96F), (0x4465B0, 0x4466D0), (0x4250E0, 0x42519E), (0x4814E0, 0x481621)],
+     stubs={0xB822C0: Stub('the world info', 0, lambda m, this, args: m.spans_by_label['info']), 0x40ADC0: Stub('make room', 3, lambda *a: 0), 0x44A940: Stub('inverse of a matrix', 1, inverse_of), 0xD1B6B0: Stub('the matrix of a space', 5, world_of),
+            0x13118EA: Stub('asin', 0, lambda m, this, args: math.asin(max(-1., min(1., m.x87(0)))), '1')},
+     globals={0x1FFBCA4: 0}, tables={0x1F734E0: struct.pack('<16f', *(float(k % 5 == 0) for k in range(16)))}, ignored={**{f'self.{k}+{n}': 'for the drawing of the editor' for k in ('BaseLookDir', 'BaseBonePos', 'LimitLookDir') for n in (0, 4, 8)},
+              'self.LastCalcTime': 'for the drawing of the editor', 'self.LookAtAlphaTarget': 'always 1 without a limit that switches off', 'self.LookAtAlphaBlendTimeToGo': 'the same'},
+     near={k: 1e-3 for k, _ in EYE_OUT}, note='the PC goes through matrices', title='USkelControlLookAt::CalculateNewBoneTransforms with the limit of UTdSkelControlLookAt')

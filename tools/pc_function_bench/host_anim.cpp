@@ -208,6 +208,40 @@ const pcbench::Register active("set_active_move", [](Bench& b) {
     };
 });
 
+const pcbench::Register eye("eye", [](Bench& b) {
+    return [&b] {
+        const auto number = [&](const char* name, int n) { return b.number(name + std::string("+") + std::to_string(n)); };
+        const auto vector = [&](const char* name) { return Vec3{number(name, 0), number(name, 4), number(name, 8)}; };
+        auto* c = b.object("self");
+        SkelMesh mesh;
+        mesh.bones.resize(2);
+        mesh.bones[0].parent = -1;
+        mesh.bones[1].parent = 0;
+        const auto place = [&](const char* name, int at) {
+            BoneXform x;
+            x.rot = {number(name, at), number(name, at + 4), number(name, at + 8), number(name, at + 12)};
+            x.pos = {number(name, at + 16), number(name, at + 20), number(name, at + 24)};
+            return x;
+        };
+        mesh.bones[1].ref = place("bones", 0x48 + 0xC);
+        BoneXform local[] = {place("local", 0), place("local", 32)};
+        EyeTurn turn{};
+        turn.bone = 1;
+        turn.target = vector("goal"), turn.up = vector("up");
+        turn.reach = get_float(c, "MaxAngle") * 3.14159265f / 180.f;
+        turn.strength = 1.f;
+        turn.level = get_bool(c, "bDefineUpAxis");
+        turn.axis_flipped = get_bool(c, "bInvertLookAtAxis"), turn.up_flipped = get_bool(c, "bInvertUpAxis");
+        turn.apply(mesh, local);
+        const auto now = xform_mul(local[0], local[1]);
+        const Vec3 rows[] = {quat_rotate(now.rot, {1, 0, 0}), quat_rotate(now.rot, {0, 1, 0}), quat_rotate(now.rot, {0, 0, 1}), now.pos};
+        for (int r = 0; r < 4; ++r) {
+            const float v[] = {rows[r].x, rows[r].y, rows[r].z, r == 3 ? 1.f : 0.f};
+            for (int k = 0; k < 4; ++k) b.number("out+" + std::to_string(16 * r + 4 * k)) = v[k];
+        }
+    };
+});
+
 // What the pawn sets on a clip after its slot has started it. A length of 0 is a clip that did not start.
 const pcbench::Register clip_options("clip_options", [](Bench& b) {
     return [&b] {
