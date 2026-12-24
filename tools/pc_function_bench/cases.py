@@ -76,6 +76,33 @@ def movement_trace(name, note):
 movement_trace('trace_for_blocking', 'known wrong rule (the 30-unit check), the red case of the bench')
 movement_trace('trace_for_blocking_plain', 'the same function called with allow_walking_cap=false')
 
+# The same trace asked by a disarm: a thin box, against the fixed world alone.
+case('trace_between_actors', 0x11F9920, 0x11F9961, 'src/core/me_parkour.cpp:554',
+     {'self': 'TdMove:TdMOVE_Disarm', 'pawn': 'TdPlayerPawn'},
+     [*axes('start', -5000, 5000), *axes('end', -5200, 5200), F('pawn.bCollideWorld', 'b'), F('hit', 'b'), F('component', 'b'),
+      F('new_chunk', 'b')],
+     [(f'trace.{n}+{4 * k}', 'f') for n in ('start', 'end', 'extent') for k in range(3)] +
+     [('trace.flags', 'i'), ('trace.any_contact', 'b'), ('pawn.bCollideWorld', 'b'), ('ret', 'b')],
+     title='UTdMove::MovementTraceForBlockingBetweenActors', ret='b', refs={'self.PawnOwner': 'pawn'},
+     args=[f'{n}+{4 * k}' for n in ('end', 'start') for k in range(3)], code=[(0x11F3F40, 0x11F4047)], blocks={'record': 0x4C},
+     readable=['record'],
+     stubs={0xC10F70: Stub('trace', 7, blocking_trace), 0x11731B0: Stub('free the chunks', 1, lambda m, this, args: 0),
+            OWNER_OF_HIT: Stub('owner of the component', 1, lambda m, this, args: this)},
+     globals={0x20186E0: 0x1000, 0x20186EC: 0x2000, 0x1FFBCA4: 0x3000, 0x1FFA334: 0x4000}, scratch={0x20186E0: 4, 0x1F75CE0: 0x4C})
+
+# What that trace may hit: the filter of each kind of actor, with the flags of the case above.
+# Without an asset: `empty` is what ours looks at to find the asset, the PC looks at the flags alone.
+for kind, cls, at, end, title, empty in (('actor', 'StaticMeshActor', 0xB92180, 0xB921FA, 'AActor', ['mesh.StaticMesh']),
+                                         ('mover', 'InterpActor', 0xB92200, 0xB9225F, 'AInterpActor', ['mesh.StaticMesh', 'self.ReplicatedMesh']),
+                                         ('volume', 'BlockingVolume', 0xB92260, 0xB922D2, 'AVolume', ['mesh.StaticMesh', 'self.Brush']),
+                                         ('kactor', 'KActor', 0xEA0CB0, 0xEA0D0F, 'AKActor', ['mesh.StaticMesh', 'self.ReplicatedMesh'])):
+    case(f'fixed_world_{kind}', at, end, 'src/core/me_parkour.cpp:543',
+         {'self': cls, 'pawn': 'TdPlayerPawn', 'mesh': 'StaticMeshComponent'},
+         [F('flags', 'i', choices=[0x480]), F('mesh.bIsTransparentToPlayerAndAI', 'b'), F('self.bWorldGeometry', 'b'), F('self.bProjTarget', 'b'), F('self.bBlockActors', 'b'),
+          F('self.bCollideActors', 'b'), F('self.bIgnoreForAITraces', 'b'), *[F(k, 'r:mesh', choices=[0]) for k in empty]],
+         [('ret', 'b')], title=f'{title}::ShouldTrace, flags 0x480 only', args=['&mesh', '&pawn', 'flags'], host_args=[], ret='b',
+         host='fixed_world')
+
 case('average_speed', 0x12BA620, 0x12BA829, 'src/core/me_parkour.cpp:774', {'self': 'TdPawn'},
      [F('duration', 'f', 0, 1.5, edges=[.15]), F('self.ASFilterTime', 'f', .5, 2, far=False),
       F('self.ASPollSlots', 'i', choices=[13]), F('self.ASSlotPointer', 'i', 0, 12, far=False)] +
@@ -95,6 +122,17 @@ case('sine_table', 0x116E630, 0x116E665, 'src/core/ue_math.h:23', {}, [], [(f'ta
      title='the sine table of the engine', this='table', blocks={'table': 65536}, rows=1)
 case('vector_to_rot', 0x116E670, 0x116E6CE, 'src/core/ue_math.h:51', {}, axes('v', -1, 1), [(f'rot+{4 * k}', 'i') for k in range(3)],
      title='FVector::Rotation', this='v', blocks={'v': 12, 'rot': 12}, readable=['v'], args=['&rot'], host_args=[])
+
+# Whether a controller sees a point. No level here: the trace of the PC (true: nothing in the way) is answered by hand.
+case('can_see_by_points', 0xFA52A0, 0xFA54CE, 'src/core/natives_engine.cpp:6536', {'self': 'TdAIController', 'pawn': 'TdBotPawn'},
+     [*axes('from', -3000, 3000), *axes('to', -3000, 3000), F('look+0', 'i', -16384, 16384), F('look+4', 'i', -65536, 65536),
+      F('look+8', 'i', choices=[0]), F('pawn.SightRadius', 'f', 0, 8000), F('pawn.PeripheralVision', 'f', -1, 1),
+      F('self.Pawn', 'r:pawn')],
+     [('ret', 'b')], title='AController::CanSeeByPoints', ret='b', host='native:CanSeeByPoints',
+     args=[f'{n}+{4 * k}' for n in ('from', 'to', 'look') for k in range(3)],
+     blocks={'from': 12, 'to': 12, 'look': 12}, code=[(0x1172060, 0x1172100), (0x4A0D70, 0x4A0F10)], tables={SINES: SINE_TABLE},
+     stubs={0xC14910: Stub('nothing in the way', 7, lambda m, this, args: 1), 0x843280: Stub('empty hit', 0, lambda m, this, args: this)},
+     globals={0x1FFBCA4: 0x3000})
 
 # The pawn.
 case('velocity_variables', 0x12B0B20, 0x12B0C99, 'src/core/me_player.cpp:264', {'self': 'TdPawn'}, axes('self.Velocity', -2000, 2000),
@@ -1190,6 +1228,37 @@ for name, who in (('reach_pawn', 'goal'), ('reach_node', 'n1')):
             'code': _k['code'] + [(0x1232810, 0x123282D), (0xF2E0D0, 0xF2E159), (0xB5F780, 0xB5F783)], 'stubs': {**{a: s for a, s in _k['stubs'].items() if a != 0x1232810}, 0xC14910: Stub('the ground', 7, on_the_ground_or_under)},
             'note': 'four nodes and three links on a ground of eight strips; water, ladders and flight are left out, the cost of a link says only if its end is blocked'})
 
+# What a blast gives to one body. Five addresses that the case never runs stand for the functions of the body, two for those of C.
+GET_BODY = 0xD42E20  # the slot of a StaticMeshComponent
+BODY = {0x74: 0xFE1040, 0x16C: 0xFE10C0, 0xAC: 0xF7F0B0, 0x120: 0xFE1140, 0x15C: 0xFE11C0}
+IS_NAN, IS_FINITE = 0xFE1240, 0xFE12C0
+
+
+def centre_of_mass(m, this, args):
+    m.uc.mem_write(args[0], struct.pack('<3I', *(m.log['values'][f'centre+{4 * k}'] for k in range(3))))
+    return args[0]
+
+
+def give_impulse(m, this, args):
+    if args[1] != (2 if m.log['values']['velocity'] else 1) or args[2] != 1:
+        raise BenchFailure('another kind of push')
+    for k, v in enumerate(vector(m, args[0])):
+        m.log['event.' + 'xyz'[k]] = v
+
+
+case('radial_impulse', 0xD45C80, 0xD45CFB, 'src/core/me_rigid_body.cpp', {'self': 'StaticMeshComponent'},
+     [*axes('origin', -3000, 3000), F('radius', 'f', 0, 8000), F('strength', 'f', -2000, 2000), F('falloff', 'i', choices=[0, 1]), F('velocity', 'b'), F('self.bIgnoreRadialImpulse', 'b', choices=[0]), F('self.StaticMesh', 'r:self', choices=[0]),
+      *axes('centre', -60, 60)],
+     [(f'event.{k}', 'f') for k in 'xyz'], title='UPrimitiveComponent::AddRadialImpulse', args=['&origin', 'radius', 'strength', 'falloff', 'velocity'],
+     host_args=[], blocks={'origin': 12, 'body': 4, 'body_table': 0x180}, readable=['origin', 'body', 'body_table'], refs={'body+0': 'body_table'},
+     words={f'body_table+{k}': v for k, v in BODY.items()}, code=[(0xD44FB0, 0xD450F4), (0xF8C510, 0xF8C549), (0xD42960, 0xD429FB), (0x6BF3F0, 0x6BF404)],
+     globals={0x1A8B694: IS_NAN, 0x1A8B690: IS_FINITE},
+     stubs={GET_BODY: Stub('the body', 2, lambda m, t, a: m.spans_by_label['body']), BODY[0x74]: Stub('it moves', 0, lambda m, t, a: 1),
+            BODY[0x16C]: Stub('it is not held', 1, lambda m, t, a: 0), BODY[0xAC]: Stub('centre of mass', 1, centre_of_mass),
+            BODY[0x120]: Stub('push', 3, give_impulse), BODY[0x15C]: Stub('wake', 1, lambda m, t, a: 0),
+            IS_NAN: Stub('not a number', 0, lambda m, t, a: 0), IS_FINITE: Stub('finite', 0, lambda m, t, a: 1)})
+
+
 
 # The orders at the start of the walk of a guard: he stands up, he has landed, he lets nodes go.
 STEPS = [f'node{k}' for k in range(3)]
@@ -1697,3 +1766,61 @@ case('arm_way', 0x12220C0, 0x12221F4, 'src/core/animtree.cpp:arm_aim', {'self': 
       F('self.AimingType', 'y', choices=[2, 3])], [('self.BoneRotation+0', 'i'), ('self.BoneRotation+8', 'i'), *[(f'self.BoneTranslation+{4 * k}', 'f') for k in range(3)]], title='UTdSkelControlAim1p::UpdateTransformation', args=['&pawn'], host_args=[],
      refs={'pawn.Controller': 'view', 'pawn.SwanNeck1p': 'neck'}, code=[(0xEEDC30, 0xEEDC93), (0x11B3A00, 0x11B3A57), (0x4A0D70, 0x4A0F10)], tables={SINES: SINE_TABLE}, near={f'self.BoneTranslation+{4 * k}': 4e-5 for k in range(3)},
      ignored={'self.BoneRotationSpace': 'always the space of the component, as ours', 'self.BoneTranslationSpace': 'always the space of the world, as ours'})
+
+
+# Which actors touch. The box of the first comes from its cylinder, as in the game.
+def reach(v, r):
+    for k in range(3):
+        at = real(v[f'self.Location+{4 * k}'])
+        v[f'other.Location+{4 * k}'] = bits(at + r.uniform(-1, 1) * (420, 420, 200)[k])
+        v[f'cyl.Bounds+{4 * k}'] = v[f'cyl.LocalToWorld+{48 + 4 * k}'] = v[f'self.Location+{4 * k}']
+        v[f'cyl.Bounds+{12 + 4 * k}'] = v['cyl.CollisionHeight' if k == 2 else 'cyl.CollisionRadius']
+        v[f'ring.Bounds+{4 * k}'] = v[f'ring.LocalToWorld+{48 + 4 * k}'] = v[f'other.Location+{4 * k}']
+
+
+def component_cast(name, *labels):
+    def answer(m, this, args):
+        at, = struct.unpack('<I', m.uc.mem_read(m.uc.reg_read(ux.UC_X86_REG_ESP) + 4, 4))
+        return at if at in [m.objects[x] for x in labels] else 0
+    return Stub(f'is a {name}', 0, answer)
+
+
+for name, primary, note in (('touch_pickup', 'mesh', 'the other is a weapon on the ground: its primary component is a mesh without a shape'),
+                            ('touch_cylinder', 'ring', 'the other moves with its cylinder')):
+    case(name, 0xB93A80, 0xB93F01, 'src/core/actor_collision.cpp:2745',
+         {'self': 'TdPlayerPawn', 'other': 'TdPickup', 'cyl': 'CylinderComponent', 'ring': 'CylinderComponent', 'mesh': 'SkeletalMeshComponent'},
+         [*axes('self.Location', -4000, 4000), *axes('other.Location', -4000, 4000), F('cyl.CollisionRadius', 'f', 20, 60, far=False),
+          F('cyl.CollisionHeight', 'f', 30, 100, far=False), F('ring.CollisionRadius', 'f', 20, 300, far=False),
+          F('ring.CollisionHeight', 'f', 20, 100, far=False), F('ring.CollideActors', 'b', choices=[1, 1, 1, 0]),
+          F('ring.BlockNonZeroExtent', 'b', choices=[1, 1, 1, 0]), F('mesh.CollideActors', 'b'), F('mesh.BlockNonZeroExtent', 'b'),
+          F('self.bCollideActors', 'b', choices=[1]), F('other.bCollideActors', 'b', choices=[1, 1, 1, 0]),
+          F('self.Physics', 'y', choices=[1, 2]), F('other.Physics', 'y', choices=[2, 0]), F('self.bStatic', 'b', choices=[0]), F('self.bCollideComplex', 'b', choices=[0]),
+          F('self.Base', 'r:other', choices=[0, 0, 0, 1]), F('other.Base', 'r:self', choices=[0, 0, 0, 1]),
+          F('other.Components[0]', 'r:ring', choices=[1]), F('other.Components[1]', 'r:mesh', choices=[1])] +
+         [F(f'{c}.Bounds+{4 * k}', 'f', -4500, 4500) for c in ('cyl',) for k in range(6)] + [F(f'ring.Bounds+{4 * k}', 'f', -4500, 4500) for k in range(3)] +
+         [F(f'{c}.LocalToWorld+{48 + 4 * k}', 'f', -4500, 4500) for c in ('cyl', 'ring') for k in range(3)],
+         [('ret', 'b')], title='AActor::IsOverlapping', args=['&other', 0, 0], host_args=[], ret='b', shape=reach, host='touch', note=note,
+         refs={'self.CollisionComponent': 'cyl', 'other.CollisionComponent': primary, 'cyl.Owner': 'self', 'ring.Owner': 'other', 'mesh.Owner': 'other'},
+         arrays={'other.Components': 2}, globals={0x1FFBCA4: 0x3000, 0x1FFBF34: 0, 0x1FFBF38: 0, 0x1FFBF3C: 0},
+         code=[(0xB5F760, 0xB5F763), (0xB5F7D0, 0xB5F7D3), (0xB52710, 0xB52730), (0xB900B0, 0xB900CD), (0xB8F170, 0xB8F18B),
+               (0x4B6B70, 0x4B6C10), (0x695AC0, 0x695B70), (0x843280, 0x8432C5), (0xD33260, 0xD3362C)],
+         stubs={0xB822C0: Stub('the WorldInfo', 0, lambda m, this, args: 0), 0xB92990: component_cast('CylinderComponent', 'cyl', 'ring'),
+                0x7DC7B0: component_cast('PrimitiveComponent', 'cyl', 'ring', 'mesh'),
+                0xD502F0: Stub('point against the mesh', 4, lambda m, this, args: 1)})
+
+
+# Script turns the collision of a component on or off. The case plays the two arguments of the call.
+def next_flag(m, this, args):
+    n = m.log['asked'] = m.log.get('asked', 0) + 1
+    m.uc.mem_write(args[1], struct.pack('<I', m.log['values']['collide' if n == 1 else 'block']))
+    return 0
+
+
+case('component_collision', 0xD32520, 0xD325FB, 'src/core/natives_engine.cpp:933', {'self': 'CylinderComponent', 'owner': 'TdPickup'},
+     [F('collide', 'b'), F('block', 'b'), F('self.CollideActors', 'b'), F('self.BlockActors', 'b'), F('owner.bCollideActors', 'b'),
+      F('owner.bBlockActors', 'b')],
+     [('self.CollideActors', 'b'), ('self.BlockActors', 'b'), ('owner.bCollideActors', 'b'), ('owner.bBlockActors', 'b')],
+     title='UPrimitiveComponent::SetActorCollision', args=['&frame', 0], host_args=['collide', 'block'], host='native:SetActorCollision',
+     blocks={'frame': 32, 'code': 8}, readable=['code'], ignored={'frame+12': 'the place in the script'}, refs={'self.Owner': 'owner', 'frame+8': 'self', 'frame+12': 'code'},
+     words={'code+0': 0x00162727}, globals={0x20504E0 + 4 * 0x27: 0xD32600},
+     stubs={0xD32600: Stub('the next argument', 2, next_flag), 0xC169A0: Stub('attach again later', 0, lambda m, this, args: 0)})

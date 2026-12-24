@@ -67,6 +67,23 @@ std::function<void()> movement_trace(Bench& b, bool walking_cap) {
 const pcbench::Register trace("trace_for_blocking", [](Bench& b) { return movement_trace(b, true); });
 const pcbench::Register plain("trace_for_blocking_plain", [](Bench& b) { return movement_trace(b, false); });
 
+const pcbench::Register between("trace_between_actors", [](Bench& b) {
+    auto world = std::make_shared<AskedWorld>(b);
+    set_collision_world(world.get());
+    return [&b, world] {
+        world->asked = 0;
+        SweepHit hit{};
+        b.loose("ret") = trace_fixed_world(b.world, b.object("pawn"), vector(b, "end"), vector(b, "start"), hit);
+    };
+});
+const pcbench::Register fixed_world("fixed_world", [](Bench& b) {
+    return [&b] {
+        const FixedWorldTrace fixed{b.world, b.object("pawn")};
+        b.loose("ret") = FixedWorldTrace::accepts(static_cast<const ActorLineTrace*>(&fixed), b.object("self"), b.object("mesh"),
+                                                  CollisionSource::StaticMesh);
+    };
+});
+
 const pcbench::Register speed("average_speed", [](Bench& b) {
     return [&b] { b.number("ret") = SpeedSamples(b.world, b.object("self")).average(b.number("duration")); };
 });
