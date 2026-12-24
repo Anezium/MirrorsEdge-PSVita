@@ -3,7 +3,7 @@ title: The decals of a level are drawn from the pieces that its package stores
 kind: rule
 scope: engine
 status: host-proven
-commits: [a198cb01, 87b8ab71, 893fd933, 8c0e4180, a7b090d1, 82b5c96d, acccc50d]
+commits: [a198cb01, 87b8ab71, 893fd933, 8c0e4180, a7b090d1, 82b5c96d, acccc50d, 92bb50ea]
 files: [src/core/mesh.cpp, src/vita/decal.h, src/vita/scene_file.h, src/vita/render.cpp, src/vita/me_main.cpp, shaders/tex_decal_f.cg, shaders/tex_decal_bright_f.cg, tools/me_decal_cook.h, tools/me_sp01_cook.cpp, tools/me_cook_scene.cpp, tools/me_diffuse_material.h, tools/scene_lod_cook.h, tools/me_path_view.h]
 games: [Mirror's Edge]
 ---
@@ -28,6 +28,10 @@ The cook read meshes and BSP only. No code looked at a DecalActor.
 - The PC multiplies the light. Our frame holds it on a curve that is near a root above a quarter and straight below. So the root alone
   is right on a light wall and too weak on a dark one: the letters of a sign in the shadow rose by 1.22 in place of 1.5. `tex_decal_f` reads the
   frame, p = frame x root, and writes p x min(1, max(root, 4p)); `tex_decal_bright_f` does the same upwards. No decoding of the curve.
+- Size of the picture: the cook keeps 128 texels on the long side. A line of letters eight times as long as high then had 16 on the short
+  side and strokes of one texel: "Centurian Plaza" was blurred and faded away between the ribs of its beam. Such a picture keeps
+  64 on the short side and 512 at most on the long one, but only if it loses by the usual size (root of the mean square above 0.1).
+  In chapter 1 that is 12 pictures, all with letters or a logo. No stain is larger than before.
 - A corner of a decal locks no corner of the wall in the level-of-detail cook. It lies on the wall, it is no border of it.
 - On by default. `no_decals.flag` on the card switches them off for a measure.
 
@@ -45,6 +49,10 @@ corners 46 of them differed. The cook stops if the stored texture place and the 
   depend a little on the bias. It is the one of the PC, but no PC picture of a far decal was compared.
 - PC pictures of the Office: the logo of the green floor, likeness 0.95 with and 0.86 without. Over 13 views 8 are nearer and
   5 a little further: small signs, and the cameras of the captures are about 30 pixels off.
+- Two signs of the last street against the PC, same eye (24 Dec 2026), mean gap on the pixels of the letters: blue 33 without
+  decals, 20 with; orange 76 and 34. The rest is the wall: its picture is softer and its colours differ a little.
+- Memory of the larger pictures, all in the texture pool of the video memory: 272 KB for the worst two zones held together (E7
+  and E8), 0 in E0, E1, E4, E5 and E6. The pool grows by steps of 256 KB.
 - `me_transfer_decal_is_pulled_as_on_the_pc`, `me_transfer_decal_on_glass_takes_the_place_of_the_glass`.
 - The short form against the exact one (`me_path_view --decals-exact 1`), 16 views of the Office and 2 of street signs: at most 14
   steps of 255 on one channel, on average 0.18 in the worst view, more than 4 steps on 2.4 % of its pixels at most.
