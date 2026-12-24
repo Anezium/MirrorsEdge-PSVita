@@ -10,6 +10,8 @@
 #include "core/audio_runtime.h"
 #include "core/kismet.h"
 #include "core/me_sp01.h"
+#include "core/audio_runtime.h"
+#include "core/me_language.h"
 #include "core/me_title.h"
 #include "core/player.h"
 #include "core/ui/base.h"
@@ -192,12 +194,29 @@ void events(ui::Runtime& r, uint32_t seed, int count) {
     }
 }
 
+// The voices of a language as the console opens them, with the captions of that language: how many of each, and one line.
+void voices(MeTitle& title, const std::string& root, MeHudLanguage language) {
+    const std::string dir = me_voice_dir(root + "/audio", language), code = me_language_code(language);
+    std::cout << "voices\t" << (dir.empty() ? "none" : dir.substr(dir.find_last_of('/') + 1));
+    AudioRuntimeOptions options;
+    options.asset_dir = dir;
+    options.captions = me_captions_path(dir, code);
+    AudioRuntime audio(title.runtime().linker, title.world(), *title.runtime().vm);
+    std::string error;
+    const bool ready = !dir.empty() && audio.initialize(options, &error);
+    AudioCaptions captions;
+    if (!captions.load(options.captions)) captions.load(dir + "/audio.vst");
+    std::cout << '\t' << (ready ? "ready" : "not ready") << '\t' << audio.stats().assets << '\t' << captions.language() << '\t'
+              << (captions.size() && captions.at(0).count() ? captions.at(0).text(0) : "") << '\n';
+}
+
 // Steps: a button, a number of frames to wait, memory, picture:<file.ppm>, list:<word of a class name>, event:<game, pawn,
 // player>:<name>, to:<widget>, which goes down until that one has the focus, playable, which goes to where the pad rules,
 // effects, which reads what the options have done to a chapter, or save, which reads where profile.sav goes on.
 int main(int argc, char** argv) try {
     if (argc < 5) {
         std::cerr << "usage: me_menus_play title <data> <save> <folder:folder...> [step...]\n"
+                     "       me_menus_play start <card> <save> <folder:folder...> <language of the console> [step...]\n"
                      "       me_menus_play story <data> <save> <stage> <folder:folder...> <options> [step...]\n"
                      "       me_menus_play whole <menu packages> <save> <stage> <folder:folder...> [step...]\n"
                      "       me_menus_play training <data> <save> <collision> <folder:folder...> <options> [step...]\n";
@@ -401,6 +420,21 @@ int main(int argc, char** argv) try {
         faults += problems(rt, w);
         return order;
     };
+    if (mode == "start") {  // the start of the console: <card> <save> <folders after those of the card> <language of the console>
+        if (argc < 6) throw std::runtime_error("too few words");
+        const auto start = me_language_start(data, profile.chosen_language.empty() ? load_me_language(save) : profile.chosen_language, std::atoi(argv[5]));
+        auto folders = start.menus;
+        for (const auto& one : cut(argv[4])) folders.push_back(one);
+        const std::string code = me_language_code(start.language);
+        std::cout << "language\t" << code << '\t' << start.card.size() << '\n';
+        setenv("ME_LANGUAGE", code.c_str(), 1);
+        MeTitle place(data, folders, code);
+        place.start(&profile, save);
+        voices(place, data, start.language);
+        next = 6;
+        play(place.menus(), place.world(), [&] { return place.frame(pad); });
+        return problems(place.runtime(), place.world()) ? 1 : 0;
+    }
     if (mode == "title") {
         next = 5;
         title(data, argv[4]);

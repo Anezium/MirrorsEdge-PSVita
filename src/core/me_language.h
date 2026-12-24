@@ -20,11 +20,21 @@ bool me_language_for_code(const std::string& code, MeHudLanguage& out);
 bool me_language_for_console(int value, MeHudLanguage& out);
 
 constexpr const char* kMeLanguagesFile = "languages.txt";
-// What the card of this data root can show. A cook from before the file has French and English. Never empty:
+// What the card of this data root can show: the texts are there, and the fonts of a language with letters of its own.
+// A cook from before the file has French and English. Never empty:
 // without any texts it is English, and the start says itself what is missing.
 std::vector<MeHudLanguage> me_languages_on_card(const std::string& root);
 // The name that the player chose, else the language of the console, else the first one on the card.
 MeHudLanguage me_start_language(const std::vector<MeHudLanguage>& card, const std::string& chosen, int console);
+// All that the start of the program decides, for the console and for the check on the PC.
+struct MeLanguageStart {
+    MeHudLanguage language;
+    std::vector<MeHudLanguage> card;
+    std::vector<std::string> menus;  // the folders of the packages of the menus, the first one wins
+};
+MeLanguageStart me_language_start(const std::string& root, const std::string& chosen, int console);
+// The captions of a language beside the folder of the voices that speak: <dir>/<code>/audio.vst.
+std::string me_captions_path(const std::string& voices, const std::string& code);
 // The folder <dir>/<code> with the voices: of the language, else English, else any one. Empty: none.
 std::string me_voice_dir(const std::string& dir, MeHudLanguage language, const char* file = "audio.vap");
 

@@ -166,13 +166,11 @@ void start_language(FILE* file, amr::MeProfile& profile) {
     int console = -1;
     sceAppUtilInit(&init, &boot);  // again is an error that changes nothing
     if (sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_LANG, &console) < 0) console = -1;
-    const auto card = amr::me_languages_on_card(root);
-    profile.language = amr::me_start_language(card, profile.chosen_language, console);
-    // The languages with letters of their own have a package of fonts in a folder of their own.
-    amr::me_menu_folders = {std::string(root) + "/menus/" + amr::me_language_code(profile.language),
-                            std::string(root) + "/menus"};
+    const auto start = amr::me_language_start(root, profile.chosen_language, console);
+    profile.language = start.language;
+    amr::me_menu_folders = start.menus;
     std::string line;
-    for (const auto language : card) line += std::string(" ") + amr::me_language_code(language);
+    for (const auto language : start.card) line += std::string(" ") + amr::me_language_code(language);
     std::fprintf(file, "language=%s console=%d chosen=%s card=%s\n", amr::me_language_code(profile.language), console,
                  profile.chosen_language.c_str(), line.c_str());
 }

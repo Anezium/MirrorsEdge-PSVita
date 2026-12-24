@@ -1,6 +1,7 @@
 // The ten languages: which one starts, how the save keeps it, and our own texts.
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <set>
 
 #include "core/me_hud.h"
@@ -105,6 +106,8 @@ TEST(me_language_start_never_stops) {
     for (const char* code : {"FRA", "INT", "POL", "CZE"}) put(root.path + "/game/TdGame/Localization/" + code + "/a", "");
     CHECK((me_languages_on_card(root.path) == std::vector<L>{L::FRA, L::INT}));  // a card from before the list
     put(root.path + "/languages.txt", "CZE\r\nRUS POL XXX CZE\nINT");
+    CHECK(me_languages_on_card(root.path) == std::vector<L>{L::INT});  // their letters are not there
+    for (const char* code : {"POL", "CZE"}) put(root.path + "/menus/" + code + "/UI_Fonts_Final.upk", "");
     const auto card = me_languages_on_card(root.path);  // no Russian texts, no language XXX
     CHECK((card == std::vector<L>{L::CZE, L::POL, L::INT}));
     put(root.path + "/languages.txt", "nothing good");
@@ -116,6 +119,17 @@ TEST(me_language_start_never_stops) {
     CHECK(me_start_language(card, "", 2) == L::CZE);      // no French on the card: the first one
     CHECK(me_start_language(card, "???", -1) == L::CZE);
     CHECK(me_start_language({}, "", 0) == L::INT);
+
+    // Each value that the console can give, and some that it cannot: always a language that is there.
+    const std::vector<L> all{L::CZE, L::FRA, L::INT, L::DEU, L::ESN, L::ITA, L::POL, L::RUS, L::HUN, L::POR};
+    const std::map<int, L> known{{1, L::INT}, {18, L::INT}, {2, L::FRA}, {3, L::ESN}, {4, L::DEU}, {5, L::ITA},
+                                 {7, L::POR}, {17, L::POR}, {8, L::RUS}, {16, L::POL}};
+    for (int value = -2; value < 70; ++value) {
+        const auto found = known.find(value);
+        CHECK(me_start_language(all, "", value) == (found == known.end() ? L::CZE : found->second));
+        const auto two = me_start_language({L::INT, L::FRA}, "", value);
+        CHECK(two == (value == 2 ? L::FRA : L::INT));
+    }
 
     const auto voices = root.path + "/audio";
     CHECK(me_voice_dir(voices, L::CZE).empty());

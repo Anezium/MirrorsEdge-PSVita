@@ -68,6 +68,11 @@ bool me_language_for_console(int value, MeHudLanguage& out) {
     }
 }
 
+static bool own_letters(MeHudLanguage language) {
+    using L = MeHudLanguage;
+    return language == L::POL || language == L::RUS || language == L::CZE || language == L::HUN;
+}
+
 std::vector<MeHudLanguage> me_languages_on_card(const std::string& root) {
     std::string list;
     if (auto* file = std::fopen((root + "/" + kMeLanguagesFile).c_str(), "rb")) {
@@ -85,7 +90,8 @@ std::vector<MeHudLanguage> me_languages_on_card(const std::string& root) {
         MeHudLanguage language;
         if (me_language_for_code(list.substr(from, at - from), language) &&
             std::find(out.begin(), out.end(), language) == out.end() &&
-            there(root + "/game/TdGame/Localization/" + me_language_code(language)))
+            there(root + "/game/TdGame/Localization/" + me_language_code(language)) &&
+            (!own_letters(language) || there(root + "/menus/" + me_language_code(language) + "/UI_Fonts_Final.upk")))
             out.push_back(language);
     }
     if (out.empty()) out.push_back(MeHudLanguage::INT);
@@ -98,6 +104,18 @@ MeHudLanguage me_start_language(const std::vector<MeHudLanguage>& card, const st
     if (me_language_for_code(chosen, language) && has(language)) return language;
     if (me_language_for_console(console, language) && has(language)) return language;
     return card.empty() ? MeHudLanguage::INT : card.front();
+}
+
+MeLanguageStart me_language_start(const std::string& root, const std::string& chosen, int console) {
+    MeLanguageStart out;
+    out.card = me_languages_on_card(root);
+    out.language = me_start_language(out.card, chosen, console);
+    out.menus = {root + "/menus/" + me_language_code(out.language), root + "/menus"};
+    return out;
+}
+
+std::string me_captions_path(const std::string& voices, const std::string& code) {
+    return voices.substr(0, voices.find_last_of('/') + 1) + code + "/audio.vst";
 }
 
 std::string me_voice_dir(const std::string& dir, MeHudLanguage language, const char* file) {
