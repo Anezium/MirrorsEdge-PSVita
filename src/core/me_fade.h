@@ -46,6 +46,7 @@ void me_look_ahead(World& w, Object* hud);
 void me_tick_flare(World& w, Object* flare, Object* camera);
 MeScreenFade me_screen_fade(World& w);
 void me_set_material_scalar(Object* instance, Name parameter, float value);
+float me_material_scalar(World& w, Object* instance, const char* parameter);  // 0 when no script has set it
 // The TdHudEffect classes, me_hud_effects.cpp: a hit starts one, each tick moves the ones that run. `direction` is where
 // the blow or the fall came from, for the effects that have a DirectionName.
 void me_start_hud_effect(World& w, Object* effect, float strength, float direction);

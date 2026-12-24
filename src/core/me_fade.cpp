@@ -97,13 +97,16 @@ void me_give_screen_effects(World& w, Vm& vm, Object* local_player) {
     w.set_object(local_player, "PlayerPostProcess", chain);
 }
 
+float me_material_scalar(World& w, Object* instance, const char* parameter) {
+    float value = 0.f;
+    if (instance) read_parameter(w, instance, "ScalarParameterValues", parameter, &value, 1);
+    return value;
+}
+
 float me_death_amount(World& w, Object* hud) {
     auto* manager = w.get_object(hud, "EffectManager");
     if (!w.get_bool(w.get_object(manager, "DeathEffect"), "bShowInGame")) return 0.f;
-    float amount = 0.f;
-    read_parameter(w, w.get_object(manager, "DeathEffectMaterialInstance"), "ScalarParameterValues", "DeathAmount",
-                   &amount, 1);
-    return std::clamp(amount, 0.f, 1.f);
+    return std::clamp(me_material_scalar(w, w.get_object(manager, "DeathEffectMaterialInstance"), "DeathAmount"), 0.f, 1.f);
 }
 
 MeScreenFade me_screen_fade(World& w) {

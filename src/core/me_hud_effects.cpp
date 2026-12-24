@@ -192,23 +192,146 @@ void me_step_saturation_effect(World& w, Object* effect, float dt) {
     if (!(now > 0.f)) w.set_bool(effect, "bIsActive", false);
 }
 
-// The effects in 0x01262030, 0x01264300 and 0x01265490. An effect that the chain does not hold is off.
+namespace {
+bool shown(World& w, Object* effect) { return effect && w.get_bool(effect, "bShowInGame"); }
+void show_effect(World& w, Object* effect, bool visible) {
+    if (effect) w.set_bool(effect, "bShowInGame", visible);
+}
+void set_named(Object* instance, const char* parameter, float value) {
+    if (instance) me_set_material_scalar(instance, names().make(parameter), value);
+}
+
+// 0x01262080: the picture of a death goes to black, and the health with it.
+void step_death(World& w, Object* manager, float dt) {
+    auto* instance = w.get_object(manager, "DeathEffectMaterialInstance");
+    const float amount = w.get_float(manager, "DeathEffectSpeed") * dt + me_material_scalar(w, instance, "DeathAmount");
+    set_named(instance, "DeathAmount", std::min(1.f, amount));
+    if (!w.get_bool(manager, "bEnableHealthEffect")) return;
+    show_effect(w, w.get_object(manager, "HealthEffect"), true);
+    set_named(w.get_object(manager, "HealthEffectMaterialInstance"), "Health", 0.f);
+}
+
+// 0x01261e00: a hit takes the distance out of focus.
+void step_hit_blur(World& w, Object* manager, float dt) {
+    auto* focus = w.get_object(manager, "DOFAndBloomPP");
+    if (!focus) return;
+    const float most = w.get_float(manager, "HitEffectMaxFarBlurAmount"), place = w.get_float(manager, "HitEffectFocusDistance");
+    const auto blur = [&](double value) { w.set_float(focus, "MaxFarBlurAmount", float(value)); };
+    const auto at = [&](double value) { w.set_float(focus, "FocusDistance", float(value)); };
+    const float in = w.get_float(manager, "HitEffectBlurFadeInTimer"), rise = w.get_float(manager, "HitEffectBlurFadeInDuration");
+    if (in > 0.f && rise > 0.f) {
+        const double up = curve(most, w.get_float(manager, "HitEffectBlurFadeInStart"), in / rise);
+        blur(up <= .001f ? double(.001f) : up);
+        const float left = in - dt;
+        w.set_float(manager, "HitEffectBlurFadeInTimer", left);
+        return at(curve(place, w.get_float(manager, "HitEffectFocusDistanceStart"), left / rise));
+    }
+    if (const float left = w.get_float(manager, "HitEffectBlurTimer"); left > 0.f) {
+        blur(most);
+        w.set_float(manager, "HitEffectBlurTimer", left - dt);
+        return at(place);
+    }
+    const float out = w.get_float(manager, "HitEffectBlurFadeOutTimer"), fall = w.get_float(manager, "HitEffectBlurFadeOutDuration");
+    if (!(out > 0.f && fall > 0.f)) return;
+    blur(curve(0.f, most, out / fall));
+    w.set_float(manager, "HitEffectBlurFadeOutTimer", out - dt);
+    auto* cls = w.linker().find_class("Engine.DOFAndBloomEffect");
+    at(curve(w.get_float(cls->cdo, "FocusDistance"), place, (out - dt) / fall));
+}
+
+// 0x01262030.
+void step_impacts(World& w, Object* manager, float dt) {
+    auto* list = w.prop_of(manager, "HudImpactEffects");
+    if (!list || list->pk != PropKind::Array) return;
+    ScriptArray effects{};
+    std::memcpy(&effects, manager->props + list->offset, sizeof effects);
+    for (int i = 0; effects.data && i < effects.num; ++i) {
+        auto* effect = static_cast<Object* const*>(effects.data)[i];
+        if (effect && w.get_bool(effect, "bEnablePPEffect") && w.get_bool(effect, "bIsActive")) me_step_hud_effect(w, effect, dt);
+    }
+}
+
+// 0x01261be0: the colours that she loses with her health, and the wave of a hit on top.
+void step_health(World& w, Object* manager, float dt) {
+    constexpr Envelope health{"PPHealthSaturationSettings", "PPHSSFadeInTimer", "PPHSSFadeInStart", "PPHSSPeakDurationTimer",
+                              "PPHSSFadeOutTimer", "PPHSSTargetStrength", "PPHSSCurrentStrength"};
+    auto* pawn = w.get_object(manager, "ThePlayerPawn");
+    int left = 0;
+    std::memcpy(&left, pawn->props + w.prop_of(pawn, "Health")->offset, sizeof left);
+    show_effect(w, w.get_object(manager, "HealthEffect"), left < 100);
+    if (left >= 100) return;
+    auto* instance = w.get_object(manager, "HealthEffectMaterialInstance");
+    set_named(instance, "Health", float(left) * .01f);
+    const auto s = settings_of(w, manager, health);
+    const float strength = float(step(w, manager, health, s, dt));
+    if (instance) me_set_material_scalar(instance, s.parameter, strength);
+}
+
+// 0x01262ca0: how much time is slowed, and what she aims at.
+void step_reaction_time(World& w, Object* effect, float time_dilation) {
+    if (!w.get_bool(effect, "bEnablePPEffect")) return;
+    const float strength = std::clamp(1.f - time_dilation, 0.f, 1.f);
+    w.set_float(effect, "PPCurrentStrength", strength);
+    auto* pp = w.get_object(effect, "Effect");
+    if (!(strength > 0.f)) {
+        show_effect(w, pp, false);
+        w.set_float(effect, "UsedTargetingDistance", -1.f);
+        return;
+    }
+    float used = w.get_float(effect, "NormalizedTargetingDistance");
+    if (const float before = w.get_float(effect, "UsedTargetingDistance"); !(before < 0.f))
+        used = (used - before) * w.get_float(effect, "TargetingDistanceFilter") + before;
+    w.set_float(effect, "UsedTargetingDistance", used);
+    auto* instance = w.get_object(effect, "MaterialInstance");
+    if (instance) me_set_material_scalar(instance, settings_of(w, effect, plain).parameter, strength);
+    set_named(instance, "FXFScreen_PlayerAimingDistance", used);
+    show_effect(w, pp, true);
+}
+
+// 0x01264300. The focus of the camera is kept while the time is slow, and given back after.
+void step_slow_time(World& w, Object* manager, float dt) {
+    auto* effect = w.get_object(manager, "ReactionTimeEffect");
+    auto* focus = w.get_object(manager, "DOFAndBloomPP");
+    if (!effect) return;
+    const auto give = [&](Object* to, const char* name, Object* from, const char* value) {
+        if (to && from) w.set_float(to, name, w.get_float(from, value));
+    };
+    if (w.get_bool(manager, "bReactionTimeActivated")) {
+        if (!shown(w, w.get_object(effect, "Effect"))) {
+            give(effect, "MaxNearBlurAmountBackUp", focus, "MaxNearBlurAmount");
+            give(effect, "MaxFarBlurAmountBackUp", focus, "MaxFarBlurAmount");
+        }
+        step_reaction_time(w, effect, w.get_float(w.get_object(w.get_object(manager, "ThePlayerPawn"), "WorldInfo"), "TimeDilation"));
+        give(focus, "MaxNearBlurAmount", effect, "DOFMaxNearBlurAmount");
+        give(focus, "MaxFarBlurAmount", effect, "DOFMaxFarBlurAmount");
+        if (focus) w.set_float(focus, "FocusDistance", w.get_float(w.get_object(manager, "TheHUD"), "TargetingMaxDistance") * w.get_float(effect, "UsedTargetingDistance"));
+    } else if (w.get_bool(effect, "bIsActive")) {
+        me_step_hud_effect(w, effect, dt);
+    } else if (auto* pp = w.get_object(effect, "Effect"); shown(w, pp)) {
+        show_effect(w, pp, false);
+        give(focus, "MaxNearBlurAmount", effect, "MaxNearBlurAmountBackUp");
+        give(focus, "MaxFarBlurAmount", effect, "MaxFarBlurAmountBackUp");
+    }
+}
+}  // namespace
+
+// 0x01265490. An effect that the chain does not hold is off. Not here: 0x01262260, which places the sparks of a hit
+// in front of the camera; ours makes no such sparks yet.
 void me_step_hud_effects(World& w, Object* hud, float dt, float real) {
     auto* manager = w.get_object(hud, "EffectManager");
     if (!manager) return;
-    auto runs = [&](Object* effect) { return w.get_bool(effect, "bIsActive") && w.get_bool(effect, "bEnablePPEffect"); };
-    if (auto* list = w.prop_of(manager, "HudImpactEffects"); list && list->pk == PropKind::Array) {
-        ScriptArray effects{};
-        std::memcpy(&effects, manager->props + list->offset, sizeof effects);
-        for (int i = 0; effects.data && i < effects.num; ++i)
-            if (auto* effect = static_cast<Object* const*>(effects.data)[i]; effect && runs(effect))
-                me_step_hud_effect(w, effect, dt);
-    }
-    auto* charge = w.get_object(manager, "ReactionTimeEffect");
-    if (charge && !w.get_bool(manager, "bReactionTimeActivated") && w.get_bool(charge, "bIsActive"))
-        me_step_hud_effect(w, charge, dt);
+    const auto on = [&](const char* name) { return w.get_bool(manager, name); };
+    w.set_float(manager, "SpazzElapse", std::max(0.f, w.get_float(manager, "SpazzElapse") - dt));
+    if (on("bEnableDeathEffect") && shown(w, w.get_object(manager, "DeathEffect"))) step_death(w, manager, dt);
     auto* saturation = w.get_object(manager, "SaturationEffect");
-    if (saturation && w.get_bool(manager, "bEnableSaturationEffect") && runs(saturation))
+    if (saturation && on("bEnableSaturationEffect") && w.get_bool(saturation, "bEnablePPEffect") && w.get_bool(saturation, "bIsActive"))
         me_step_saturation_effect(w, saturation, real);
+    if (!w.get_object(manager, "ThePlayerPawn")) return;
+    if (on("bEnableHitEffect")) {
+        if (on("bEnableHitEffectBlur")) step_hit_blur(w, manager, dt);
+        if (on("bEnableHitEffectPP")) step_impacts(w, manager, dt);
+    }
+    if (on("bEnableHealthEffect")) step_health(w, manager, dt);
+    if (on("bEnableReactionTimeEffect")) step_slow_time(w, manager, dt);
 }
 }  // namespace amr
