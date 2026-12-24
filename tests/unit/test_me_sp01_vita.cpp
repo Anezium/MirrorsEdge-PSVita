@@ -2229,7 +2229,8 @@ TEST(me_sp01_vita_stair_handoff_to_prologue_completion) {
         CHECK(session.pending_zone_swap() == options.continue_to_next);
         CHECK(session.hud()->state().menu == MeHudMenu::Complete);
         CHECK(frame < (skip ? 28 : 69) * hz);
-        CHECK_NEAR(w.get_vec(pawn, "Location").z, 5119.57f, 1.f);
+        // The helicopter carries her at 5119.5698. The PC lets go of her as the film ends and leaves her here (recorded).
+        CHECK_NEAR(w.get_vec(pawn, "Location").z, 5114.4458f, .01f);
         CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
         std::printf("    SP01 %d Hz handoff=%d release=%d helicopter=%d complete=%d skips=%d\n",
                     hz, handoff, released, helicopter, frame, seeks);
