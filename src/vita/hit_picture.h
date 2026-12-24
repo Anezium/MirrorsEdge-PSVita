@@ -1,13 +1,15 @@
 // What a hit does to the finished scene: the blur of the lens, then the full-screen materials of the wound, the blow, the
 // fall and the flash. The PC draws these after the grade, on the colours of the screen. Each of them only takes a part of a
 // pixel away, a part that changes slowly over the screen: a coarse grid of vertices holds it, and the last pass multiplies
-// what comes out of the colour table by it. No GXM here: the host tools use the same numbers.
+// what comes out of the colour table by it. Only the taser moves the picture and adds light: taser_picture.h. No GXM here:
+// the host tools use the same numbers.
 #pragma once
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 
 #include "core/me_fade.h"
+#include "vita/taser_picture.h"
 
 namespace amr { namespace vita {
 // The materials of Startup_INT, M_FX_FullScreenFX_*, on the colours of the screen, after the grade. u and v go from 0 at
@@ -90,8 +92,10 @@ struct HitGrid {
             for (int i : {a, b, b + 1, a, b + 1, a + 1}) *out++ = uint16_t(i);
         }
     }
-    static void fill(const MeHitPicture& hit, Vertex* out) {
+    static void fill(const MeHitPicture& hit, Vertex* out, const TaserPicture* taser = nullptr) {
+        static_assert(TaserPicture::columns == columns && TaserPicture::rows == rows, "one light for each corner");
         const HitMaterials::Once once(hit);
+        const TaserTerms moves = taser ? TaserTerms(hit, *taser) : TaserTerms();
         // The border of a wound is the same in the four quarters of the screen.
         float clear[rows / 2 + 1][columns / 2 + 1];
         for (int y = 0; y <= rows / 2; ++y) for (int x = 0; x <= columns / 2; ++x)
@@ -99,10 +103,14 @@ struct HitGrid {
         for (int y = 0; y <= rows; ++y) for (int x = 0; x <= columns; ++x) {
             const float u = float(x) / columns, v = float(y) / rows;
             float part[3];
-            HitMaterials::left(hit, once, u, v, clear[std::min(y, rows - y)][std::min(x, columns - x)], part);
+            float all = clear[std::min(y, rows - y)][std::min(x, columns - x)];
+            // The border of a wound is under the taser: it moves with the picture.
+            if (taser && hit.health < 1) all = HitMaterials::clear(hit.health, u - u * moves.cloud(*taser, 0, u, v) * moves.mix[0],
+                                                                   v - v * moves.cloud(*taser, 1, u, v) * moves.mix[0]);
+            HitMaterials::left(hit, once, u, v, all, part);
             Vertex to{u * 2 - 1, 1 - v * 2, {}};
             for (int k = 0; k < 3; ++k) to.part[k] = uint8_t(std::min(1.f, part[k]) * 255 + .5f);
-            to.part[3] = 0;
+            to.part[3] = taser ? taser->round[size_t(y) * (columns + 1) + x] : 0;
             *out++ = to;
         }
     }

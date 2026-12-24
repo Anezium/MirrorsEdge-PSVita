@@ -6,8 +6,10 @@
 // texture extraction shares the exact PC mip/LZO path used by the level cookers.
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <set>
@@ -23,6 +25,7 @@
 #include "core/package.h"
 #include "core/stream.h"
 #include "core/texture.h"
+#include "vita/taser_picture.h"
 
 namespace fs = std::filesystem;
 
@@ -566,6 +569,61 @@ bool cook_one_texture(TextureCacheSet& caches, const fs::path& out_dir,
     return true;
 }
 
+// The green of a picture in linear light, one value for each of columns x rows equal parts.
+bool linear_green(const TextureData& tex, int columns, int rows, std::vector<float>* out, std::string* error) {
+    const auto& m = tex.mips.front();
+    std::vector<uint8_t> rgba;
+    if (!decode_texture_mip(m, tex.format, &rgba, error)) return false;
+    if (m.width % columns || m.height % rows) return *error = tex.name + ": size", false;
+    const int w = m.width / columns, h = m.height / rows;
+    out->assign(size_t(columns) * size_t(rows), 0.f);
+    for (int y = 0; y < m.height; ++y) for (int x = 0; x < m.width; ++x) {
+        const float c = float(rgba[(size_t(y) * size_t(m.width) + size_t(x)) * 4 + 1]) / 255.f;
+        (*out)[size_t(y / h) * size_t(columns) + size_t(x / w)] +=
+            (c <= .04045f ? c / 12.92f : std::pow((c + .055f) / 1.055f, 2.4f)) / float(w * h);
+    }
+    return true;
+}
+
+// taser.fx: what the last pass needs of the three pictures of M_FX_FullScreenFX_TaserHit_01 (src/vita/taser_picture.h).
+// The three have no SRGB of their own in the package: they take the one of the class, which is on.
+bool cook_taser(Package& pkg, TextureCacheSet& caches, const fs::path& path, std::string* error) {
+    using vita::TaserPicture;
+    const auto read = [&](const char* name, TextureData* tex) {
+        size_t export_index = 0;
+        if (!find_export(pkg, name, &export_index, "Texture2D")) return *error = std::string("missing ") + name, false;
+        return load_texture_pc_direct(pkg, export_index, caches, 0, tex, error);
+    };
+    const auto byte = [](float v) { return uint8_t(std::lround(std::min(v, 1.f) * 255.f)); };
+    TextureData clouds, round, ramp;
+    std::vector<float> values;
+    TaserPicture out;
+    if (!read("T_FX_Noise_NoiseRandom_01_D", &clouds) || !read("T_FX_Blur_GradientRoundDown_01_D", &round) ||
+        !read("T_FX_RandomRamp_01", &ramp)) return false;
+    if (!linear_green(clouds, TaserPicture::side, TaserPicture::side, &values, error)) return false;
+    for (float v : values) out.noise.push_back(byte(v));
+    if (!linear_green(ramp, 1, TaserPicture::steps, &values, error)) return false;
+    for (size_t i = 0; i < values.size(); ++i) out.ramp[i] = byte(values[i]);
+    // The corners of the grid, between the texels. The border of the picture goes on: the PC would mix the other side in.
+    constexpr int fine = 64;
+    if (!linear_green(round, fine, fine, &values, error)) return false;
+    for (int y = 0; y <= TaserPicture::rows; ++y) for (int x = 0; x <= TaserPicture::columns; ++x) {
+        const float u = std::clamp(float(x) * fine / TaserPicture::columns - .5f, 0.f, fine - 1.f);
+        const float v = std::clamp(float(y) * fine / TaserPicture::rows - .5f, 0.f, fine - 1.f);
+        const int i = std::min(int(u), fine - 2), j = std::min(int(v), fine - 2);
+        const auto at = [&](int a, int b) { return values[size_t(b) * fine + size_t(a)]; };
+        const float top = at(i, j) + (at(i + 1, j) - at(i, j)) * (u - i), low = at(i, j + 1) + (at(i + 1, j + 1) - at(i, j + 1)) * (u - i);
+        const float light = (top + (low - top) * (v - j)) * TaserPicture::round_scale;
+        if (light > 1.f) return *error = "the light of the taser is too strong for its byte", false;
+        out.round[size_t(y * (TaserPicture::columns + 1) + x)] = byte(light);
+    }
+    const auto file = out.write();
+    std::ofstream to(path, std::ios::binary);
+    to.write(reinterpret_cast<const char*>(file.data()), std::streamsize(file.size()));
+    to.close();
+    return to ? true : (*error = "cannot write " + path.string(), false);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -613,6 +671,13 @@ int main(int argc, char** argv) {
     caches.add_pc_owner(ps3_pkg->name(), ps3_pkg->source_path());
     caches.add_pc_owner(resources_pkg->name(), resources_pkg->source_path());
     caches.add_pc_owner(objectives_pkg->name(), objectives_pkg->source_path());
+
+    auto effects_pkg = load_package(cooked / "Effects/FX_TextureGeneric.upk");
+    if (!effects_pkg) return 1;
+    if (!cook_taser(*effects_pkg, caches, out_dir / "taser.fx", &error)) {
+        fail("taser: " + error);
+        return 1;
+    }
 
     std::vector<ParsedFont> parsed_fonts;
     std::vector<TextureJob> jobs;

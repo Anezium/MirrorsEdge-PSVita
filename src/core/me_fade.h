@@ -21,15 +21,15 @@ struct MeHitPicture {
     float near_blur = 0.f;                 // MaxNearBlurAmount: before the focus, while the time is slow
     float health = 1.f;                    // what she has left, 1: whole
     float beat = 0.f;                      // the red of a deep wound, 0 to 1, by the time of the world
-    float taser = 0.f;                     // a taser or an electric fence
+    float taser = 0.f, taser_time = 0.f;   // a taser or an electric fence, and the time that moves its picture
     float melee = 0.f, melee_side = 0.f;   // the side is a part of a full turn: ahead 0, right .25, behind .5, left .75
     float fall = 0.f;
     float flash = 0.f;
     float saturation = 0.f;                // the pale blue picture of ActivateSaturationEffect
 
     bool lens() const { return blur > 0.f || near_blur > 0.f; }
-    // Something that the console draws. The taser and the saturation are not written.
-    bool shown() const { return lens() || health < 1.f || melee > 0.f || fall > 0.f || flash > 0.f; }
+    // Something that the console draws. The saturation is not written.
+    bool shown() const { return lens() || health < 1.f || taser > 0.f || melee > 0.f || fall > 0.f || flash > 0.f; }
 };
 // hit_pictures.flag: draw them. Off, the values are not even read.
 inline bool hit_pictures = false;

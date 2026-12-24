@@ -3,13 +3,26 @@
 #ifdef ME_VITA
 #include <psp2/gxm.h>
 
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
 
+#include "core/vita_paths.h"
 #include "vita/render.h"
 
 namespace amr { namespace vita {
+namespace {
+bool read_taser(TaserPicture& out) {
+    std::FILE* file = std::fopen(AMR_VITA_DATA_ROOT "/ui/taser.fx", "rb");
+    if (!file) return false;
+    std::vector<uint8_t> data(TaserPicture::bytes + 1);
+    data.resize(std::fread(data.data(), 1, data.size(), file));
+    std::fclose(file);
+    return out.read(data);
+}
+}  // namespace
+
 bool Renderer::create_hit_pass(LogFn log) {
     const bool ready = [&] {
         if (!scene_target_ || scene_width_ % SCE_GXM_TILE_SIZEX || scene_height_ % SCE_GXM_TILE_SIZEY) {
@@ -17,8 +30,10 @@ bool Renderer::create_hit_pass(LogFn log) {
             return false;
         }
         constexpr size_t picture = size_t(kLightWidth) * kLightHeight * 4, black = 8 * 8 * 4;
+        if (!read_taser(hit_.taser) && log) log("render: no taser.fx, a taser does not change the picture");
+        const size_t clouds = hit_.taser.noise.size();
         constexpr size_t grid = HitGrid::points * sizeof(HitGrid::Vertex);
-        if (!alloc_block(&hit_.memory, picture * 2 + black, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
+        if (!alloc_block(&hit_.memory, picture * 2 + black + clouds, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
                          SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE, "me_hit_picture", log) ||
             !alloc_block(&hit_.mesh, grid * 2 + HitGrid::corners * sizeof(uint16_t), SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
                          SCE_GXM_MEMORY_ATTRIB_READ, "me_hit_grid", log)) return false;
@@ -50,6 +65,15 @@ bool Renderer::create_hit_pass(LogFn log) {
                 kLightWidth, kLightHeight, kLightWidth, at + picture * i) >= 0;
         }
         texture(hit_.black, at + picture * 2, 8, 8);
+        if (clouds) {
+            std::memcpy(at + picture * 2 + black, hit_.taser.noise.data(), clouds);
+            good = good && sceGxmTextureInitLinear(&hit_.clouds, at + picture * 2 + black, SCE_GXM_TEXTURE_FORMAT_U8_R111,
+                                                   TaserPicture::side, TaserPicture::side, 1) >= 0;
+            sceGxmTextureSetMinFilter(&hit_.clouds, SCE_GXM_TEXTURE_FILTER_LINEAR);
+            sceGxmTextureSetMagFilter(&hit_.clouds, SCE_GXM_TEXTURE_FILTER_LINEAR);
+            sceGxmTextureSetUAddrMode(&hit_.clouds, SCE_GXM_TEXTURE_ADDR_REPEAT);
+            sceGxmTextureSetVAddrMode(&hit_.clouds, SCE_GXM_TEXTURE_ADDR_REPEAT);
+        }
         good = good && sceGxmTextureInitTiled(&hit_.depth, scene_depth_mem_.base, SCE_GXM_TEXTURE_FORMAT_X8U24_SD,
                                               unsigned(scene_width_), unsigned(scene_height_), 1) >= 0;
         if (!good) {
@@ -60,21 +84,30 @@ bool Renderer::create_hit_pass(LogFn log) {
         sceGxmTextureSetMagFilter(&hit_.depth, SCE_GXM_TEXTURE_FILTER_POINT);
 
         const auto find = [](const Program& p, const char* name) { return sceGxmProgramFindParameterByName(p.gxm, name); };
-        if (!load_program("hit_v", "app0:shaders", true, &hit_.vertex, log)) return false;
-        const auto *place = find(hit_.vertex, "aPosition"), *part = find(hit_.vertex, "aPart");
-        if (!place || !part) return false;
-        SceGxmVertexAttribute inputs[2]{};
-        inputs[0].format = SCE_GXM_ATTRIBUTE_FORMAT_F32;
-        inputs[0].componentCount = 2;
-        inputs[0].regIndex = uint16_t(sceGxmProgramParameterGetResourceIndex(place));
-        inputs[1].offset = offsetof(HitGrid::Vertex, part);
-        inputs[1].format = SCE_GXM_ATTRIBUTE_FORMAT_U8N;
-        inputs[1].componentCount = 4;
-        inputs[1].regIndex = uint16_t(sceGxmProgramParameterGetResourceIndex(part));
-        SceGxmVertexStream stream{};
-        stream.stride = sizeof(HitGrid::Vertex);
-        stream.indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
-        if (sceGxmShaderPatcherCreateVertexProgram(patcher_, hit_.vertex.id, inputs, 2, &stream, 1, &hit_.vs) < 0) return false;
+        const auto grid_program = [&](const char* name, Program& vertex, SceGxmVertexProgram** out) {
+            if (!load_program(name, "app0:shaders", true, &vertex, log)) return false;
+            const auto *place = find(vertex, "aPosition"), *part = find(vertex, "aPart");
+            if (!place || !part) return false;
+            SceGxmVertexAttribute inputs[2]{};
+            inputs[0].format = SCE_GXM_ATTRIBUTE_FORMAT_F32;
+            inputs[0].componentCount = 2;
+            inputs[0].regIndex = uint16_t(sceGxmProgramParameterGetResourceIndex(place));
+            inputs[1].offset = offsetof(HitGrid::Vertex, part);
+            inputs[1].format = SCE_GXM_ATTRIBUTE_FORMAT_U8N;
+            inputs[1].componentCount = 4;
+            inputs[1].regIndex = uint16_t(sceGxmProgramParameterGetResourceIndex(part));
+            SceGxmVertexStream stream{};
+            stream.stride = sizeof(HitGrid::Vertex);
+            stream.indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
+            return sceGxmShaderPatcherCreateVertexProgram(patcher_, vertex.id, inputs, 2, &stream, 1, out) >= 0;
+        };
+        if (!grid_program("hit_v", hit_.vertex, &hit_.vs)) return false;
+        if (clouds) {
+            if (!grid_program("hit_taser_v", hit_.taser_vertex, &hit_.taser_vs)) return false;
+            hit_.tile = find(hit_.taser_vertex, "uTile"), hit_.pan = find(hit_.taser_vertex, "uPan");
+            hit_.taser_mix = find(hit_.taser_vertex, "uTaser");
+            if (!hit_.tile || !hit_.pan || !hit_.taser_mix) return false;
+        }
 
         using Pass = HitPass;
         constexpr unsigned graded = 1u << Pass::kMix | 1u << Pass::kGrey, seen = 1u << Pass::kScene | 1u << Pass::kTable | 1u << Pass::kLens;
@@ -84,12 +117,14 @@ bool Renderer::create_hit_pass(LogFn log) {
             {"lens_down_f", 1u << Pass::kStep, 1u << Pass::kScene | 1u << Pass::kSharp | 1u << Pass::kLight},
             {"grade_hit_f", graded, seen},
             {"grade_hit_fade_f", graded | 1u << Pass::kFade | 1u << Pass::kFadeGain, seen},
-            {"grade_hit_death_f", graded | 1u << Pass::kDeath | 1u << Pass::kDepthTerms, seen | 1u << Pass::kDepth}};
+            {"grade_hit_death_f", graded | 1u << Pass::kDeath | 1u << Pass::kDepthTerms, seen | 1u << Pass::kDepth},
+            {"grade_hit_taser_f", graded, seen | 1u << Pass::kClouds}};
         static const char* const constants[Pass::kConstants] = {"uDepth", "uAmount", "uStep", "uMix", "uGrey", "uFade",
                                                                 "uFadeGain", "uDeath"};
-        static const char* const textures[Pass::kTextures] = {"tex", "postLut", "lens", "depth", "scene", "light"};
+        static const char* const textures[Pass::kTextures] = {"tex", "postLut", "lens", "depth", "scene", "light", "clouds"};
         for (int i = 0; i < Pass::kPrograms; ++i) {
             auto& p = hit_.programs[i];
+            if (i == Pass::kGradeTaser && !clouds) continue;
             if (!load_program(programs[i].name, "app0:shaders", false, &p.fragment, log)) return false;
             bool whole = true;
             for (int k = 0; k < Pass::kConstants; ++k)
@@ -102,7 +137,7 @@ bool Renderer::create_hit_pass(LogFn log) {
             }
             if (!whole || sceGxmShaderPatcherCreateFragmentProgram(
                     patcher_, p.fragment.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, SCE_GXM_MULTISAMPLE_NONE, nullptr,
-                    i >= Pass::kGrade ? hit_.vertex.gxm : prog_tex_v_.gxm, &p.fs) < 0) {
+                    i == Pass::kGradeTaser ? hit_.taser_vertex.gxm : i >= Pass::kGrade ? hit_.vertex.gxm : prog_tex_v_.gxm, &p.fs) < 0) {
                 if (log) log((std::string("render: no pictures of a hit, bad program ") + programs[i].name).c_str());
                 return false;
             }
@@ -126,6 +161,9 @@ void Renderer::release_hit_pass() {
     if (hit_.vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_, hit_.vs);
     if (hit_.vertex.id) sceGxmShaderPatcherUnregisterProgram(patcher_, hit_.vertex.id);
     std::free(hit_.vertex.data);
+    if (hit_.taser_vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_, hit_.taser_vs);
+    if (hit_.taser_vertex.id) sceGxmShaderPatcherUnregisterProgram(patcher_, hit_.taser_vertex.id);
+    std::free(hit_.taser_vertex.data);
     if (hit_.target) sceGxmDestroyRenderTarget(hit_.target);
     free_block(&hit_.memory);
     free_block(&hit_.mesh);
@@ -134,6 +172,7 @@ void Renderer::release_hit_pass() {
 
 bool Renderer::set_hit_picture(const MeHitPicture& hit) {
     hit_.now = hit;
+    if (!hit_.taser.ready()) hit_.now.taser = 0;
     return hit_.target != nullptr;
 }
 
@@ -192,16 +231,26 @@ void Renderer::draw_hit_grade(bool fades) {
     const bool dies = !fades && death_.shows(screen_fade_);
     // Two copies: the frame before may still read its own.
     auto* vertices = hit_.vertices[hit_.frame ^= 1];
-    HitGrid::fill(hit_.now, vertices);
-    const auto& p = hit_.programs[fades ? HitPass::kGradeFade : dies ? HitPass::kGradeDeath : HitPass::kGrade];
-    sceGxmSetVertexProgram(context_, hit_.vs);
+    // The fade covers the picture and the death darkens it: a taser is left out there.
+    const bool tased = !fades && !dies && hit_.now.taser > 0;
+    HitGrid::fill(hit_.now, vertices, tased ? &hit_.taser : nullptr);
+    const auto& p = hit_.programs[fades ? HitPass::kGradeFade : dies ? HitPass::kGradeDeath : tased ? HitPass::kGradeTaser : HitPass::kGrade];
+    sceGxmSetVertexProgram(context_, tased ? hit_.taser_vs : hit_.vs);
     sceGxmSetFragmentProgram(context_, p.fs);
     void* uniforms = nullptr;
     sceGxmReserveFragmentDefaultUniformBuffer(context_, &uniforms);
     const HitMix mix(hit_.now);
     sceGxmSetUniformDataF(uniforms, p.constant[HitPass::kMix], 0, 2, mix.mix);
     sceGxmSetUniformDataF(uniforms, p.constant[HitPass::kGrey], 0, 3, mix.grey);
-    if (fades) {
+    if (tased) {
+        const TaserTerms terms(hit_.now, hit_.taser);
+        void* moves = nullptr;
+        sceGxmReserveVertexDefaultUniformBuffer(context_, &moves);
+        sceGxmSetUniformDataF(moves, hit_.tile, 0, 4, TaserTerms::tile);
+        sceGxmSetUniformDataF(moves, hit_.pan, 0, 4, terms.pan);
+        sceGxmSetUniformDataF(moves, hit_.taser_mix, 0, 4, terms.mix);
+        sceGxmSetFragmentTexture(context_, p.unit[HitPass::kClouds], &hit_.clouds);
+    } else if (fades) {
         const auto& c = screen_fade_.color;
         const float color[4] = {c[0], c[1], c[2], screen_fade_.power()}, gain = screen_fade_.gain();
         sceGxmSetUniformDataF(uniforms, p.constant[HitPass::kFade], 0, 4, color);

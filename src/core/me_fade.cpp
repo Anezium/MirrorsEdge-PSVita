@@ -145,6 +145,8 @@ MeHitPicture me_hit_picture(World& w) {
         picture.beat = std::clamp(float(-std::tan(6.283185307179586 * (turns - std::floor(turns)))), 0.f, 1.f);
     }
     read(shown("TaserHitEffect"), "FXFScreen_TaserDamage", picture.taser);
+    // Every movement of the material comes back to its start after 20 seconds.
+    if (picture.taser > 0.f) picture.taser_time = std::fmod(w.get_float(w.world_info(), "TimeSeconds"), 20.f);
     read(shown("MeleeHitEffect"), "FXFScreen_MeleeDamage", picture.melee);
     read(shown("MeleeHitEffect"), "FXFScreen_MeleeHitDirection", picture.melee_side);
     read(shown("FallDamageEffect"), "FXFScreen_FallDamage", picture.fall);
