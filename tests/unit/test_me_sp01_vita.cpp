@@ -9830,3 +9830,38 @@ TEST(me_flight_weapon_effects_find_their_templates) {
     CHECK_EQ(flash_slots, size_t(16));
     CHECK(shells > 0);
 }
+
+// TdMOVE_Disarm.StartMiss plays SnatchFail with root motion: she steps forward with the grab at nothing.
+TEST(me_flight_a_missed_disarm_carries_her_forward) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "after_intro_flight");
+    FlightLift game{session};
+    game.ticks(60);
+    auto& w = game.w;
+    auto* pawn = game.pawn();
+    auto* move = apt::property(pawn, "Moves").element(18).object();
+    CHECK(move != nullptr);
+    if (!move) return;
+    w.set_bool(move, "bForceMiss", true);
+    w.event_parms(pawn, "SetMove", [](Function* fn, uint8_t* args) {
+        for (Property* p : fn->own_props)
+            if ((p->prop_flags & CPF_Parm) && names().str(p->name) == "NewMove") args[p->offset] = 18;
+    });
+    const auto from = w.get_vec(pawn, "Location");
+    const float yaw = w.get_rot(pawn, "Rotation").yaw * (3.14159265f / 32768.f);
+    int missed = 0;
+    float forward = 0, side = 0, up = 0;
+    for (; missed < 90 && game.move() == 18; ++missed) {
+        const auto at = w.get_vec(pawn, "Location");
+        forward = (at.x - from.x) * std::cos(yaw) + (at.y - from.y) * std::sin(yaw);
+        side = (at.y - from.y) * std::cos(yaw) - (at.x - from.x) * std::sin(yaw);
+        up = at.z - from.z;
+        if (missed % 5 == 0) std::printf("    tick %d: %.2f forward, %.2f right, %.2f up\n", missed, double(forward), double(side), double(up));
+        game.ticks(1);
+    }
+    std::printf("    %d ticks: %.2f forward, %.2f right, %.2f up, then state %d\n", missed, double(forward), double(side), double(up), game.move());
+    CHECK(forward > 20.f);
+    CHECK_EQ(game.move(), 1);
+}
