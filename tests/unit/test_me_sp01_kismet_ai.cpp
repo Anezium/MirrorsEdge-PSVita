@@ -2621,7 +2621,7 @@ TEST(me_her_arms_follow_the_view_up_and_down) {
         };
         const auto look = [&](int pitch) { w.set_rot(controller, "Rotation", {pitch, w.get_rot(pawn, "Rotation").yaw, 0}); };
         struct Case { int walk, arms; bool left, right; };
-        for (const Case c : {Case{4, 0, true, true}, Case{0, 3, true, true}, Case{0, 2, true, false}, Case{0, 0, false, false}}) {
+        for (const Case c : {Case{4, 0, true, true}, Case{0, 3, true, true}, Case{0, 2, false, true}, Case{0, 0, false, false}}) {
             w.set_byte(pawn, "CurrentWalkingState", uint8_t(c.walk));
             w.set_byte(pawn, "WeaponAnimState", uint8_t(c.arms));
             look(0);
