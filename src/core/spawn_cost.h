@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdint>
 
+#include "host_checks.h"
 #include "names.h"
 #include "perf.h"
 #endif
@@ -41,7 +42,7 @@ inline SpawnRows spawn_rows;  // of the thread that ticks the world
 
 // The clock of the phases: a host tool can count instructions with it.
 inline uint64_t spawn_clock() {
-#ifndef __vita__
+#if ME_HOST_CHECKS
     if (root_clock) return root_clock();
 #endif
     return bench_now();

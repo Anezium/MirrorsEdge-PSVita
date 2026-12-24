@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <cstdlib>
 
+#include "host_checks.h"
+
 namespace amr {
 
-#if defined(__vita__)
+#if !ME_HOST_CHECKS
 AiArrival ai_arrival = AiArrival::Together;
 #else
 AiArrival ai_arrival = [] {

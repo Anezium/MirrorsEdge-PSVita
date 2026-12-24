@@ -13,6 +13,7 @@
 
 #include "core/card_writer.h"
 #include "core/engine_clock.h"
+#include "core/host_checks.h"
 
 #ifndef __vita__
 #include <fcntl.h>
@@ -29,7 +30,7 @@
 #endif
 
 namespace amr {
-#ifndef __vita__
+#if ME_HOST_CHECKS
 bool (*me_save_step)(const char* step) = nullptr;
 #endif
 namespace {
@@ -273,11 +274,15 @@ bool read_file(const std::string& path, std::vector<uint8_t>& out, std::string& 
 #endif
 }
 
-#ifndef __vita__
-bool step(const char* name) {
+#if ME_HOST_CHECKS
+inline bool under_test() { return me_save_step; }
+inline bool step(const char* name) {
     errno = 0;
     return !me_save_step || me_save_step(name);
 }
+#else
+inline bool under_test() { return false; }
+inline bool step(const char*) { return true; }
 #endif
 
 bool write_file_synced(const std::string& path, const std::vector<uint8_t>& bytes, std::string& error) {
@@ -308,7 +313,7 @@ bool write_file_synced(const std::string& path, const std::vector<uint8_t>& byte
     const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (fd < 0) return fail(error, "open-temp", -errno);
     size_t done = 0;
-    if (me_save_step) {
+    if (under_test()) {
         // Half of the file is there when the card stops.
         if (write(fd, bytes.data(), bytes.size() / 2) > 0) done = bytes.size() / 2;
         if (!step("write-temp")) {
@@ -357,7 +362,7 @@ bool rename_overwrite(const std::string& from, const std::string& to, std::strin
     return true;
 #else
     // The Vita cannot rename over a file: under test the host removes it first too.
-    if (me_save_step) {
+    if (under_test()) {
         if (!step("remove-destination")) return fail(error, "remove-destination", -EIO);
         unlink(to.c_str());
         if (!step(stage)) return fail(error, stage, -EIO);

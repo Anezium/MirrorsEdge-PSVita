@@ -7,6 +7,7 @@
 #include <stdexcept>
 
 #include "departures.h"
+#include "host_checks.h"
 #include "linker.h"
 #include "props.h"
 #include "vm.h"
@@ -14,7 +15,7 @@
 
 namespace amr {
 
-#if defined(__vita__)
+#if !ME_HOST_CHECKS
 bool template_list_slow = false;
 #else
 bool template_list_slow = std::getenv("ME_TEMPLATE_LIST_SLOW") != nullptr;
@@ -180,7 +181,7 @@ struct TemplateCopies::Builder {
 // reference, the order of the objects and the report of what can leave.
 struct TemplateCopies::Check {
     static bool on() {
-#if defined(__vita__)
+#if !ME_HOST_CHECKS
         return false;
 #else
         static const bool wanted = std::getenv("ME_CHECK_TEMPLATE_LIST") != nullptr;

@@ -5,6 +5,8 @@
 #include <iterator>
 #include <string>
 
+#include "core/host_checks.h"
+
 namespace amr {
 
 // Mirror's Edge profile format v1. The enum storage values are part of the
@@ -101,7 +103,7 @@ void save_me_profile_later(const std::string& dir, const MeProfile& profile);
 bool take_me_profile_receipt(MeProfileReceipt& out);
 // False when the card needs longer than the limit.
 bool finish_me_profile_saves(unsigned limit_ms);
-#ifndef __vita__
+#if ME_HOST_CHECKS
 // Called before each step on the card. False fails the step. A test can also end the process.
 extern bool (*me_save_step)(const char* step);
 #endif
