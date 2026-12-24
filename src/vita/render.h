@@ -47,6 +47,9 @@ namespace vita {
 
 using LogFn = void (*)(const char*);
 
+// Trial only, beams_off.flag: leaves out the beams of light, to weigh them on the GPU.
+inline bool beams_off = false;
+
 // The displayed loading buffer outlives GXM during a level change. The
 // next renderer adopts it as its front buffer without a second allocation.
 class LoadingFrame {

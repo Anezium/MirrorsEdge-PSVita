@@ -1073,6 +1073,8 @@ int main() {
         std::fprintf(file, "ME window_slow=%d\n", amr::window_slow);
         amr::vita::zone_commit_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/zone_commit_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME zone_commit_slow=%d\n", amr::vita::zone_commit_slow);
+        amr::vita::beams_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/beams_off.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME beams_off=%d\n", amr::vita::beams_off);
         amr::unload_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/unload_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME unload_slow=%d\n", amr::unload_slow);
         amr::parse_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/parse_slow.flag", &mode_stat) == 0;

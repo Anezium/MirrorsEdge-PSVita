@@ -4185,6 +4185,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                 cur_vp = nullptr; cur_fp = nullptr; cur_vstream = nullptr;
                 continue;
             }
+            if (beams_off && material && material->is_beam()) continue;
             if (material && material->has_added_light()) {
                 const bool moved = !qualification_ && draw.binding_index >= 0;
                 if (bind_added_light(*material, slot, wvp,
