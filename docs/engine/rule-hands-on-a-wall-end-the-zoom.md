@@ -3,7 +3,7 @@ title: Hands on a wall end the zoom
 kind: rule
 scope: game
 status: host-proven
-commits: [0000000]
+commits: [8af89f88]
 files: [src/core/me_player.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
