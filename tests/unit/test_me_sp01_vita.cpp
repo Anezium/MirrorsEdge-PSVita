@@ -5849,6 +5849,8 @@ TEST(me_flight_sounds_of_a_collected_actor_end_as_on_the_pc) {
     if (!audio || !audio->ready()) throw std::runtime_error("Flight mixer");
     auto* cue = audio->find_cue("Escape_Off_Spt.A_SP01B.Arriving_Elevators.Ding");
     if (!cue) throw std::runtime_error("missing cue");
+    // At the player's place: a sound that Actor.PlaySound starts out of reach does not exist (0x00EF4480).
+    const Vec3 here = w.get_vec(w.get_object(w.local_player()->controller(), "Pawn"), "Location");
     uint32_t last = 0;
     audio->set_voice_observer([&](const AudioMixer::Event& e) {
         if (e.kind == AudioMixer::Event::Kind::Start && e.cue.find("Ding") != std::string::npos) last = e.instance;
@@ -5867,8 +5869,12 @@ TEST(me_flight_sounds_of_a_collected_actor_end_as_on_the_pc) {
     };
     const auto play = [&](Object* actor) {
         CHECK(w.event_parms(actor, "PlaySound", [&](Function* fn, uint8_t* parms) {
-            for (auto* prop : fn->all_props)
-                if (prop->pk == PropKind::Object) { std::memcpy(parms + prop->offset, &cue, sizeof cue); return; }
+            bool given = false;
+            for (auto* prop : fn->all_props) {
+                if (prop->pk == PropKind::Object && !given) given = true, std::memcpy(parms + prop->offset, &cue, sizeof cue);
+                if (prop->name == names().make("SoundLocation")) std::memcpy(parms + prop->offset, &here, sizeof here);
+            }
+            CHECK(given);
         }));
         return started();
     };
@@ -5876,7 +5882,11 @@ TEST(me_flight_sounds_of_a_collected_actor_end_as_on_the_pc) {
         CHECK(audio->create_component(actor, cue, true, false, nullptr));
         return started();
     };
-    auto team = [&] { return spawn_actor(w, "Engine.TeamInfo"); };
+    auto team = [&] {
+        auto* actor = spawn_actor(w, "Engine.TeamInfo");
+        w.set_vec(actor, "Location", here);
+        return actor;
+    };
     Object *speaker = team(), *player = team(), *holder = team(), *live = team();
     const auto voice = notify(speaker), loose = play(player), part = own(holder);
     const auto other_voice = notify(live), other_loose = play(live), other_part = own(live);

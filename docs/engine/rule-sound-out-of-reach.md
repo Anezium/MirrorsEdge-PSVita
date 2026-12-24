@@ -29,6 +29,8 @@ the same bit for bit.
 `me_audio_sp01_sound_interrupts_and_moving_sources` expected a sound at a zero place to go with the actor from anywhere. READ: the exec
 function takes the place of the actor only when the script leaves the parameter out (0x00ef8799), and the reach is asked before the zero is
 read as "the actor" (0x00ef44cf, 0x00ef453a). So a zero that is given is silent far from the origin, and goes with the actor near it.
+`me_flight_sounds_of_a_collected_actor_end_as_on_the_pc` played its sounds from actors at the origin, out of reach of the player (0x00ef4480).
+The actors now stand at her place, and every check of the test is as before.
 
 ## Limits and reuse
 - The PC also bends the way through portal volumes and tests walls when `bCheckSoundOcclusion` is set. No map of the game has
