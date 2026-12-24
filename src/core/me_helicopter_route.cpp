@@ -180,8 +180,7 @@ struct Air {
     }
 
     bool clear(Vec3 to, Vec3 from) const {
-        SweepHit hit;
-        return !me_trace::world_ray(pawn, from, to, 0x2286, hit, nullptr);
+        return !me_world_between(pawn, from, to, 0x2286);
     }
     // A free line to a near point. `known` skips the look from the eye (00F35BE0).
     bool near_and_clear(Vec3 to, bool known) const {

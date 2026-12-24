@@ -11,6 +11,7 @@ extern bool travel_slow;
 // Boot experiment. Test every field of a search on each access, look at every
 // mover on each of its rays and cast the ray of a way again.
 extern bool search_slow;
+extern bool sight_points_slow;
 // Trial of its cost. The node of a place is the nearest one in sight, as before the walks of the PC.
 extern bool node_walk_off;
 class World;
@@ -19,6 +20,9 @@ class ObjectSet;
 struct Object;
 struct Vec3;
 struct RouteRays;
+
+// Is the world between two points, for the questions that asked for the nearest hit until 9f229c7f (sight_points_slow).
+bool me_world_between(Object* source, Vec3 from, Vec3 to, uint32_t flags);
 
 // Test hook: the paths that lead to another level's node, and how often their fields were searched by name.
 struct CrossingCount { uint64_t paths = 0, searches = 0; };
