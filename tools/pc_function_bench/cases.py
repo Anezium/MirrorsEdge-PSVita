@@ -346,3 +346,5 @@ import cases_td  # noqa: E402  the Td* natives of the pawns, controllers, volume
 CASES += cases_td.CASES
 import cases_walls  # noqa: E402  the flight of a move against walls
 CASES += cases_walls.CASES
+import cases_pursuit  # noqa: E402  the moves of the pursuit cop
+CASES += cases_pursuit.CASES

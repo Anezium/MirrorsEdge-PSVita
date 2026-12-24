@@ -18,6 +18,7 @@ EVENTS = {
     'SetPawnRotation': (0x2055754, 0x11F2810, 0x11F2850), 'PerformDoubleJump': (0x205570C, 0x11F2870, 0x11F289E),
     'FoundPossibleHandPlant': (0x20556DC, 0x11F28A0, 0x11F28CE), 'PrepareForForwardImpact': (0x205571C, 0x11F2910, 0x11F293E),
     'PlayForwardImpact': (0x2055714, 0x11F2940, 0x11F296E), 'SetMove': (0x20555D0, 0, 0), 'FallingOffWall': (0x2055510, 0x11F36F0, 0x11F371E),
+    'StartAnticipation': (0x205576C, 0x11F2160, 0x11F218E), 'PrepareForGrab': (0x2055724, 0, 0), 'AbortSlide': (0x20556A4, 0, 0),
 }
 # The arguments that a case compares, and where a script function finds them.
 ARGUMENTS = {'SetMove': {'NewMove': (0, 'y'), 'bCheckCanDo': (8, 'b')}, 'AbortShimmy': {'bForceVelStop': (0, 'b')}, 'SetPawnRotation': {'RadAngle': (0, 'f')},
@@ -485,7 +486,7 @@ FLIGHT = [DT, *PLACE, *SPEED, *axes('pawn.Acceleration', -2500, 2500), F('pawn.A
           F('self.SpeedModifier', 'f', .2, 1.5), F('pawn.MovementState', 'y', choices=[2]), F('pawn.bJustTeleported', 'b'), *off('pawn.Controller', 'pawn.Mesh', kind='r:self'), F('pawn.Physics', 'y', choices=[4]), F('pawn.TaserDamageLevel', 'f', 0, 120, edges=[0]), *axes('pawn.Floor', -1, 1), *AIR, *off('pawn.bCollideWorld', 'pawn.bCollideActors', 'pawn.bDeleteMe'),
           *off('pawn.bForceMaxAccelOneFrame', 'pawn.bForceMaxAccel', 'pawn.bForceRMVelocity')]
 FLOWN = [(f'{n}+{4 * k}', 'f') for n in ('pawn.Location', 'pawn.Velocity', 'pawn.Floor') for k in range(3)] + [('pawn.bJustTeleported', 'b')]
-for name, cls, ours, precise in (('climb_flight', 'TdMove_Climb', 'src/core/me_ladder.cpp:150', 0), ('zipline_flight', 'TdMove_ZipLine', 'src/core/me_parkour.cpp:3095', 0), ('precise_flight', 'TdMove_IntoGrab', 'src/core/me_parkour.cpp:1718', 1)):
+for name, cls, ours, precise in (('climb_flight', 'TdMove_Climb', 'src/core/movement.cpp:2918', 0), ('zipline_flight', 'TdMove_ZipLine', 'src/core/movement.cpp:2918', 0), ('precise_flight', 'TdMove_IntoGrab', 'src/core/movement.cpp:2918', 1)):
     move(name, 0xF00C30, 0xF0150C, ours, cls, [*FLIGHT, F('self.bUsePreciseLocation', 'b', choices=[precise])], FLOWN, f'APawn::physFlying, {cls}', args=('dt', 0), this='pawn', host=name, globals={0x1FFBCA4: 0x3000},
          ignored={**{f'pawn.RMVelocity+{4 * k}': 'the speed of a clip, given again before its use' for k in range(3)}, **{f'pawn.Acceleration+{4 * k}': 'given again before each flight' for k in range(3)}}, **also(BODY, dict(objects={'volume': 'PhysicsVolume'}, refs={'pawn.PhysicsVolume': 'volume', 'pawn.Moves[2]': 'self'}, arrays={'pawn.Moves': 3}, stubs=FREE, note='the way is free',
                                        code=[(0x12B3050, 0x12B3E4C), (0x12B4870, 0x12B48B4), (0x11FAAD0, 0x11FAAD4)])))

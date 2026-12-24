@@ -38,7 +38,7 @@ def renamed(fields):
 
 
 BLOWN = [('self.' + n, 'f') for n in (f'{k}+{4 * i}' for k in ('Location', 'Velocity', 'Floor') for i in range(3))]
-CASES = [Case('flight_blows', 0xF00C30, 0xF0150C, 'src/core/movement.cpp:2936', {'self': 'TdPlayerPawn', 'move': 'TdMove:TdMove_Grab', 'cylinder': 'CylinderComponent', 'volume': 'PhysicsVolume'},
+CASES = [Case('flight_blows', 0xF00C30, 0xF0150C, 'src/core/movement.cpp:2918', {'self': 'TdPlayerPawn', 'move': 'TdMove:TdMove_Grab', 'cylinder': 'CylinderComponent', 'volume': 'PhysicsVolume'},
                   [F('dt', 'f', .004, .1, far=False), *axes('self.Location', -3000, 3000, far=False), *axes('self.Velocity', -600, 600, far=False), *renamed([f for f in FLIGHT if f.key != 'dt' and f.key.split('+')[0] not in ('pawn.Location', 'pawn.Velocity', 'pawn.MovementState', 'pawn.bCollideWorld', 'pawn.bCollideActors')]), F('self.bCollideWorld', 'b', choices=[1]), F('self.bCollideActors', 'b', choices=[1]), F('self.MovementState', 'y', choices=[3]),
                    F('move.bUsePreciseLocation', 'b'), *angles('self.Rotation', far=False), F('self.MaxStepHeight', 'f', 20, 40, far=False), F('self.WalkableFloorZ', 'f', .6, .8, far=False),
                    *off(*[f'cylinder.Translation+{4 * k}' for k in range(3)], kind='f'), F('cylinder.CollisionRadius', 'f', 20, 40, far=False), F('cylinder.CollisionHeight', 'f', 40, 95, far=False),

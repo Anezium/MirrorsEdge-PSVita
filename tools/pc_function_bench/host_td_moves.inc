@@ -152,7 +152,8 @@ pcbench::Maker native_in_world(const char* name) {
         if (!fn) throw std::runtime_error(std::string("no script function ") + name);
         std::vector<uint8_t> parms(size_t(fn->props_size) + 16, 0);
         b.vm.call(move, fn, parms.data(), true);
-        if (auto* p = fn->return_prop) b.loose("ret") = p->pk == PropKind::Bool ? bool_get(p, parms.data() + p->offset) : word(parms.data() + p->offset, p->pk);
+        if (auto* p = fn->return_prop; p && p->size() == 12) for (int k = 0; k < 12; k += 4) std::memcpy(&b.loose("ret+" + std::to_string(k)), parms.data() + p->offset + k, 4);
+        else if (p) b.loose("ret") = p->pk == PropKind::Bool ? bool_get(p, parms.data() + p->offset) : word(parms.data() + p->offset, p->pk);
     });
 }
 const pcbench::Register double_jump("native_in_world:CheckDoubleJump", native_in_world("CheckDoubleJump"));
@@ -204,6 +205,8 @@ const pcbench::Register precise_flight("precise_flight", in_world([](Bench& b, O
 const pcbench::Register zip_flight("zipline_flight", in_world([](Bench& b, Object*, Object* pawn) {
     me_fly(b.world, pawn, b.number("dt"));
 }));
+const pcbench::Register landing_place("native_in_world:GetPreciseLandingLocation", native_in_world("GetPreciseLandingLocation"));
+const pcbench::Register bot_tick("bot_tick", in_world([](Bench& b, Object*, Object* pawn) { me_tick_bot_move(b.world, pawn, b.number("dt")); }));
 const pcbench::Register to_pipe("transfer_to_ladder", in_world([](Bench& b, Object* move, Object* pawn) {
     std::vector<MeLadderBrush> brushes;
     for (const char* name : {"pipe0", "pipe1", "pipe2"}) brushes.push_back({b.object(name), nullptr});
