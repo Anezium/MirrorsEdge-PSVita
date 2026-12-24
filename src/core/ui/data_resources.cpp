@@ -41,7 +41,14 @@ std::string text_of(const apt::Value& value) {
     case PropKind::Name: return names().str(value.as<Name>(PropKind::Name));
     case PropKind::Int: return std::to_string(value.as<int32_t>(PropKind::Int));
     case PropKind::Bool: return value.flag() ? "True" : "False";
-    case PropKind::Byte: return std::to_string(int(*value.data));
+    case PropKind::Byte:  // 01156040, which does not know the last name, the _MAX of the list
+        if (const auto* list = value.property->ref; list && list->kind == ObjKind::Enum) {
+            const auto& all = static_cast<const Enum*>(list)->values;
+            return size_t(*value.data) + 1 < all.size() ? names().str(all[*value.data]) : "(INVALID)";
+        }
+        return std::to_string(int(*value.data));
+    case PropKind::Object:  // 0115abd0
+        return value.object() ? names().str(value.object()->cls->name) + "'" + value.object()->path() + "'" : "None";
     case PropKind::Float:
         std::snprintf(out, sizeof out, "%f", double(value.as<float>(PropKind::Float)));
         return out;
@@ -52,7 +59,10 @@ std::string text_of(const apt::Value& value) {
 // One row: its properties by name.
 class Resource : public Provider {
 public:
-    static bool shown(const Property* p) { return p->pk != PropKind::Array && p->pk != PropKind::Delegate; }
+    // 00cb5d40 with the ComplexPropertyTypes that every class of rows has.
+    static bool shown(const Property* p) {
+        return p->pk != PropKind::Struct && p->pk != PropKind::Map && p->pk != PropKind::Array && p->pk != PropKind::Delegate;
+    }
 
     void fields(Runtime&, Object* self, std::vector<Field>& out) const override {  // 00ccdde0
         // The properties of the class itself, then those of the classes above it, down to UIResourceDataProvider.
@@ -75,20 +85,12 @@ public:
         if (!value.data || !shown(value.property)) return false;
         out.type = FieldType::Property;
         out.set = true;
-        if (auto* object = value.object(); object && apt::is_a(object, "Surface")) {
-            out.image = object;
-            return true;
-        }
-        const auto low = value.field("MinValue"), high = value.field("MaxValue");
-        if (low.data && high.data) {  // UIRangeData
-            out.type = FieldType::RangeProperty;
-            out.current = value.field("CurrentValue").as<float>(PropKind::Float);
-            out.minimum = low.as<float>(PropKind::Float);
-            out.maximum = high.as<float>(PropKind::Float);
-            out.nudge = value.field("NudgeValue").as<float>(PropKind::Float);
-            out.whole_numbers = value.field("bIntRange").flag();
-            return true;
-        }
+        if (value.property->pk == PropKind::Object && value.property->ref && value.property->ref->kind == ObjKind::Class)
+            for (auto* type = static_cast<const Class*>(value.property->ref); type; type = type->super_class())
+                if (names().str(type->name) == "Surface") {
+                    out.image = value.object();
+                    return true;
+                }
         out.text = text_of(value);
         return true;
     }
@@ -656,7 +658,7 @@ private:
     bool get(Runtime&, Object* self, const std::string& field, int32_t, FieldValue& out) const override {  // 0128b430
         const auto one = entry(self, field);
         if (!one.data) return false;
-        out.type = FieldType::Collection;
+        out.type = FieldType::Property;
         out.text = text_of(one.field("CurrentValue"));
         out.set = true;
         if (!out.text.empty())
@@ -727,6 +729,18 @@ GAME(ProviderText) {  // 0128d460
     FieldValue value;
     const uint32_t found = data_runtime() && provider(self).cell(*data_runtime(), self, names().str(field), row, tag, value);
     if (found) str_set(*out, value.text);
+    if (r) std::memcpy(r, &found, sizeof found);
+}
+
+GAME(ProviderValue) {  // 01286060
+    const Name field = vm.get_name(f), tag = vm.get_name(f);
+    const int32_t row = vm.get_int(f);
+    alignas(8) uint8_t room[256] = {};
+    auto* out = vm.get_ref(f, room);
+    vm.finish(f);
+    FieldValue value;
+    const uint32_t found = data_runtime() && provider(self).cell(*data_runtime(), self, names().str(field), row, tag, value);
+    if (found) give_value(vm, "TdGame.UIDataStore_TdGameResource.GetValueFromProviderSet", out, value);
     if (r) std::memcpy(r, &found, sizeof found);
 }
 
@@ -901,6 +915,7 @@ void add_resources(Runtime& rt) {
         {"UIDataStore_TdGameData.GetCheckpointImageMarkupFromIndex", CheckpointImage},
         {"UIDataStore_TdGameResource.GetProviderCount", ProviderCount},
         {"UIDataStore_TdGameResource.GetStringValueFromProviderSet", ProviderText},
+        {"UIDataStore_TdGameResource.GetValueFromProviderSet", ProviderValue},
         {"UIDataStore_TdGameObjectivesData.GetNumFinishedObjectives", FinishedCount},
         {"UIDataStore_TdGameObjectivesData.UpdateObjectives", UpdateObjectives},
         {"UIDataStore_TdGameObjectivesData.GetSubObjectives", SubObjectives},

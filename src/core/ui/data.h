@@ -102,6 +102,8 @@ void start_stores(Runtime&, Object* client, Object* player);
 // Runtime::start calls this once its interaction exists: the client, then the stores of the configuration.
 bool start_data(Runtime&, Object* player, std::string* error);
 void stop_data(Runtime&);
+// Into the parameter of this native that is a UIProviderScriptFieldValue.
+void give_value(Vm&, const char* native, uint8_t* out, const FieldValue& value);
 Runtime* data_runtime();  // the one between start_data and stop_data: script natives get none
 
 // Every setting at the value a new player has (011b9780).

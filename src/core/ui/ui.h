@@ -101,6 +101,7 @@ struct StyleValue {
     float text_padding[2] = {}, image_padding[2] = {};  // StylePadding of each
     // UIImageAdjustmentData of the image, across then down. Its ProtectedRegion is zero in every package of the game.
     uint8_t image_adjust[2] = {}, image_align[2] = {};  // EMaterialAdjustmentType, EUIAlignment
+    const Object* data = nullptr;  // the UIStyle_Data that all this comes from
 };
 
 // One textured rectangle, in pixels of the viewport. Drawn in the order of the list.

@@ -19,6 +19,22 @@ struct LoadedFont {
     std::vector<Object*> pages;  // Textures, Texture2D
 };
 
+// UUIStringNodeModifier: what <Styles:>, <Fonts:> and <Color:> change for the rest of a text.
+struct TextLook {
+    struct Group {
+        StyleValue style;
+        std::vector<Object*> fonts;
+    };
+    std::vector<Group> groups;
+    StyleValue now;
+    explicit TextLook(const StyleValue& base) : groups{{base, {}}}, now(base) {}
+    bool open_style(const StyleValue& style);
+    void close_style();
+    void open_font(Object* font);
+    void close_font();
+    bool color(const std::string& field);
+};
+
 // What the PC keeps in the UIString of a component.
 struct StringState {
     std::u16string value;             // with its markup

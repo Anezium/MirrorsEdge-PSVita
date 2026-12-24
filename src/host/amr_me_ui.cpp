@@ -84,6 +84,12 @@ int reach(Linker& linker, const ConfigDb& config, const std::vector<std::string>
                 classes.insert(object->cls);
             }
     }
+    // The stores and their rows: the scripts ask them by name.
+    if (const auto* top = linker.find_class("Engine.UIDataProvider"))
+        for (Object* object : linker.objects())
+            if (object && object->kind == ObjKind::Class)
+                for (auto* c = static_cast<Class*>(object); c; c = c->super_class())
+                    if (c == top) classes.insert(static_cast<Class*>(object));
     // What is always there, whatever the scene.
     for (const char* path : {"TdGame.TdGameUISceneClient", "TdGame.TdUIInteraction", "Engine.DataStoreClient"})
         if (auto* type = linker.find_class(path)) classes.insert(type);
@@ -1199,7 +1205,7 @@ int wires(Linker& linker, const std::vector<std::string>& types) {
 int main(int argc, char** argv) {
     const std::string command = argc > 3 ? argv[2] : "";
     if (command != "reach" && command != "wires" && command != "fields" && !((command == "places" || command == "open" || command == "press") && argc > 5) &&
-        !(command == "drive" && argc > 5) && !((command == "anim" || command == "sequences" || command == "stack" || command == "actions" || command == "widgets" || command == "tabs" || command == "lists" || command == "providers" || command == "race" || command == "paths") &&
+        !(command == "drive" && argc > 5) && !((command == "anim" || command == "sequences" || command == "stack" || command == "actions" || command == "widgets" || command == "tabs" || command == "lists" || command == "providers" || command == "race" || command == "paths" || command == "texts" || command == "rows") &&
           argc > 4)) {
         std::fprintf(stderr, "usage: %s <dir> reach <Package.Scene>...\n"
                              "       %s <dir> places|open <width> <height> <Package.Scene>...\n"
@@ -1258,6 +1264,10 @@ int main(int argc, char** argv) {
         return ui_race_bench(linker, config, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
     if (command == "lists")
         return ui_list_bench(linker, config, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
+    if (command == "texts")
+        return ui_text_store_bench(linker, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
+    if (command == "rows")
+        return ui_row_bench(linker, config, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
     if (command == "paths")
         return ui_path_bench(linker, config, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
     if (command == "providers")

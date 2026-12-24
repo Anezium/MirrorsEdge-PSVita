@@ -17,6 +17,10 @@ int ui_list_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int cou
 int ui_field_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int count);
 // The bar of a time trial, for tools/ui_tree_bench/race.py. ui_race_bench.cpp
 int ui_race_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int count);
+// Random fields of the stores of texts and pictures, for tools/ui_tree_bench/texts.py. ui_field_bench.cpp
+int ui_text_store_bench(Linker& linker, uint32_t seed, int count);
+// The rows of the stores with random values, for tools/ui_tree_bench/rows.py. ui_field_bench.cpp
+int ui_row_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int count);
 // Random paths through random trees of providers, for tools/ui_tree_bench/paths.py. ui_field_bench.cpp
 int ui_path_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int count);
 }  // namespace amr

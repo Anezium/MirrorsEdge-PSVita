@@ -169,57 +169,20 @@ bool string_style(Runtime& r, Object* component, StyleValue& out) {
 
 // ---- the text ----
 
-// UUIStringNodeModifier: what <Styles:>, <Fonts:> and <Color:> change for the rest of the text.
-struct Modifier {
-    struct Group {
-        StyleValue style;
-        std::vector<Object*> fonts;
-    };
-    std::vector<Group> groups;
-    StyleValue now;
-    explicit Modifier(const StyleValue& base) : groups{{base, {}}}, now(base) {}
-
-    bool styles(Runtime& r, const Writer& writer, const std::string& field) {  // 0x00c50ea0
-        if (field == "/") {
-            if (groups.size() > 1) groups.pop_back();
-            now = groups.back().style;
-            if (!groups.back().fonts.empty()) now.font = groups.back().fonts.back();
-            return true;
-        }
-        StyleValue style;
-        if (!style_named(r, writer, field, style)) return false;
-        groups.push_back({style, {}});
-        now = style;
-        return true;
-    }
-    bool fonts(Runtime& r, const std::string& field) {  // 0x00cb5b40
-        auto& stack = groups.back().fonts;
-        if (field == "/") {
-            if (stack.empty()) return true;
-            stack.pop_back();
-            if (stack.empty()) now = groups.back().style;
-            else now.font = stack.back();
-            return true;
-        }
-        auto* font = r.world.linker().find(field);
-        if (!apt::is_a(font, "Font")) return false;
-        if (std::find(stack.begin(), stack.end(), font) == stack.end()) {  // 0x00caa8d0
-            stack.push_back(font);
-            now.font = font;
-        }
-        return true;
-    }
-    bool color(const std::string& field) {  // 0x00cb33c0
-        static const char* const kParts[] = {"R=", "G=", "B=", "A="};
-        for (int i = 0; i < 4; ++i)
-            if (const auto at = field.find(kParts[i]); at != std::string::npos)
-                now.text_color[i] = float(std::atof(field.c_str() + at + 2));
-        return true;
-    }
+struct Modifier : TextLook {
+    using TextLook::TextLook;
     bool apply(Runtime& r, const Writer& writer, const Chunk& chunk) {
         const auto field = narrow(chunk.field);
-        if (chunk.store == u"Styles") return styles(r, writer, field);
-        if (chunk.store == u"Fonts") return fonts(r, field);
+        if (chunk.store == u"Styles") {  // 0x00c50ea0
+            if (field == "/") return close_style(), true;
+            StyleValue style;
+            return style_named(r, writer, field, style) && open_style(style);
+        }
+        if (chunk.store == u"Fonts") {  // 0x00cb5b40
+            if (field == "/") return close_font(), true;
+            auto* font = r.world.linker().find(field);
+            return apt::is_a(font, "Font") && (open_font(font), true);
+        }
         return chunk.store == u"Color" && color(field);
     }
 };
@@ -432,6 +395,39 @@ void draw_line(Runtime& r, const Object* font, const std::string& text, float x,
     m.font = &loaded->font;
     m.height = text_height(r.viewport()[0]);
     draw_glyphs(*loaded, m, x, y, widen(text), whole, color, alpha, out);
+}
+
+bool TextLook::open_style(const StyleValue& style) {  // 0x00ca9ae0
+    if (!style.data) return false;
+    for (size_t i = 1; i < groups.size(); ++i)  // the first is the look of the text itself
+        if (groups[i].style.data == style.data) return false;  // a style that is open already is not opened again
+    groups.push_back({style, {}});
+    now = style;
+    return true;
+}
+void TextLook::close_style() {  // 0x00cabc30
+    if (groups.size() < 2) return;
+    groups.pop_back();
+    now = groups.back().style;
+    if (!groups.back().fonts.empty()) now.font = groups.back().fonts.back();
+}
+void TextLook::open_font(Object* font) {  // 0x00caa8d0
+    auto& stack = groups.back().fonts;
+    if (std::find(stack.begin(), stack.end(), font) != stack.end()) return;
+    stack.push_back(font);
+    now.font = font;
+}
+void TextLook::close_font() {  // 0x00caa940
+    auto& stack = groups.back().fonts;
+    if (stack.empty()) return;
+    stack.pop_back();
+    if (stack.empty()) now = groups.back().style;
+    else now.font = stack.back();
+}
+bool TextLook::color(const std::string& field) {  // 0x00cb33c0
+    static const char* const kParts[] = {"R=", "G=", "B=", "A="};
+    for (int i = 0; i < 4; ++i) number_after(field, kParts[i], now.text_color[i]);
+    return true;
 }
 
 bool told(Runtime& r, Object* component, const std::string& what) {

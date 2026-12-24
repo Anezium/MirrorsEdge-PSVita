@@ -133,6 +133,20 @@ bool remove_field(const Object* self, Name field) {  // 00cc6c60
     return true;
 }
 
+// A UIProviderFieldValue in the memory of the scripts.
+void put_value(const apt::Value& one, const FieldValue& value) {
+    const auto range = one.field("RangeValue"), rows = one.field("ArrayValue"), whole = range.field("bIntRange");
+    *const_cast<uint8_t*>(one.field("PropertyType").data) = uint8_t(value.type);
+    str_set(array_at(one.field("StringValue")), value.text);
+    std::memcpy(const_cast<uint8_t*>(one.field("ImageValue").data), &value.image, sizeof value.image);
+    array_resize(array_at(rows), int32_t(value.rows.size()), sizeof(int32_t));
+    if (!value.rows.empty()) std::memcpy(array_at(rows).data, value.rows.data(), value.rows.size() * sizeof(int32_t));
+    const float parts[] = {value.current, value.minimum, value.maximum, value.nudge};
+    const char* const named[] = {"CurrentValue", "MinValue", "MaxValue", "NudgeValue"};
+    for (int i = 0; i < 4; ++i) std::memcpy(const_cast<uint8_t*>(range.field(named[i]).data), &parts[i], sizeof parts[i]);
+    bool_set(whole.property, const_cast<uint8_t*>(whole.data), value.whole_numbers);
+}
+
 class Dynamic : public Provider {
     void fields(Runtime&, Object* self, std::vector<Field>& out) const override {  // 00cb5e70
         const auto list = apt::property(self, "RuntimeDataFields");
@@ -163,16 +177,7 @@ class Dynamic : public Provider {
     bool set(Runtime&, Object* self, const std::string& field, int32_t, const FieldValue& value) const override {  // 00cbbb80
         const auto one = entry(self, field);
         if (!one.data) return false;
-        const auto range = one.field("RangeValue"), rows = one.field("ArrayValue"), whole = range.field("bIntRange");
-        *const_cast<uint8_t*>(one.field("PropertyType").data) = uint8_t(value.type);
-        str_set(array_at(one.field("StringValue")), value.text);
-        std::memcpy(const_cast<uint8_t*>(one.field("ImageValue").data), &value.image, sizeof value.image);
-        array_resize(array_at(rows), int32_t(value.rows.size()), sizeof(int32_t));
-        if (!value.rows.empty()) std::memcpy(array_at(rows).data, value.rows.data(), value.rows.size() * sizeof(int32_t));
-        const float parts[] = {value.current, value.minimum, value.maximum, value.nudge};
-        const char* const named[] = {"CurrentValue", "MinValue", "MaxValue", "NudgeValue"};
-        for (int i = 0; i < 4; ++i) std::memcpy(const_cast<uint8_t*>(range.field(named[i]).data), &parts[i], sizeof parts[i]);
-        bool_set(whole.property, const_cast<uint8_t*>(whole.data), value.whole_numbers);
+        put_value(one, value);
         return true;
     }
 };
@@ -228,6 +233,20 @@ struct Room {
     ScriptArray* at(Vm& vm, Frame& f) { return reinterpret_cast<ScriptArray*>(vm.get_ref(f, bytes)); }
 };
 
+// 00cb11d0: the value of a field for a script, without the way through other providers.
+FIELDS(GetFieldValueFromScript) {
+    Room text;
+    const auto field = str_get(*text.at(vm, f));
+    alignas(8) uint8_t room[256] = {};
+    auto* out = vm.get_ref(f, room);
+    const int32_t index = int_or(vm, f, -1);
+    vm.finish(f);
+    FieldValue value;
+    auto* rt = data_runtime();
+    const bool done = rt && provider(self).get(*rt, self, field, index, value);
+    if (done) give_value(vm, "Engine.UIDataProvider.GetFieldValueFromScript", out, value);
+    answer(r, done);
+}
 FIELDS(InitializeRuntimeFields) {
     vm.finish(f);
     (void)r;
@@ -422,7 +441,14 @@ FIELDS(FindCollectionValueIndex) {  // 00cc1e80
 
 }  // namespace
 
+void give_value(Vm& vm, const char* native, uint8_t* out, const FieldValue& value) {
+    if (const auto* own = vm.linker().find(native, "Function"))
+        for (const auto* p : static_cast<const Function*>(own)->own_props)
+            if (p->pk == PropKind::Struct) return put_value(apt::Value{p, out}, value);
+}
+
 void add_fields(Runtime& rt) {
+    rt.vm.register_native("Engine.UIDataProvider.GetFieldValueFromScript", GetFieldValueFromScript);
     all_lists(false).clear(), all_lists(true).clear();
     provider_class("UIDynamicFieldProvider", std::make_unique<Dynamic>());
     provider_class("SceneDataStore", std::make_unique<Front>("SceneDataProvider", false));

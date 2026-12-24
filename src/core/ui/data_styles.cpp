@@ -203,6 +203,7 @@ void image_part(const Object* image, StyleValue& out) {
 // 00c50840, always from the start: a part that the style has not is black and without a picture or a font.
 StyleValue combined(Runtime& rt, const Object* data) {
     StyleValue out;
+    out.data = data;
     const bool combo = apt::is_a(data, "UIStyle_Combo");
     const auto* text = combo ? part(rt, data, "TextStyle") : data;
     const auto* image = combo ? part(rt, data, "ImageStyle") : data;

@@ -235,6 +235,8 @@ bool set_dock_parameters(Runtime& r, Object* o, Face face, Object* target, Face 
 bool dock_to(Runtime& r, Object* o, Face face, Object* target, Face target_face, float padding);  // in the unit that the face has
 bool scene_active(Runtime& r, Object* scene);
 void save_values(Runtime& r, Object* scene);  // UIScene.SaveSceneDataValues 0x00c63f50, and the widgets stay subscribed
+// Parse(text, "XL=", number) of the program, 0x010dfa60: small or big letters, at the start of a word. data_stores.cpp
+bool number_after(const std::string& text, const char* key, float& out);
 inline void restyle(Runtime& r, Object* widget) {
     if (r.impl().probe && r.impl().probe(widget, "restyle", nullptr)) return;
     if (r.impl().restyle) r.impl().restyle(r, widget);

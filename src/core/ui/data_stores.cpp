@@ -11,6 +11,7 @@
 #include "core/me_parkour.h"
 #include "core/me_world.h"
 #include "core/player.h"
+#include "core/ui/base.h"
 #include "core/ui/data.h"
 #include "core/world.h"
 
@@ -58,14 +59,14 @@ Object* scene_data(Runtime& rt, Object* scene) {  // 00c5a580
 class Strings : public Provider {
     // 00cc0d00: file.section.key. What is not found gives an empty text, and still counts as an answer.
     bool get(Runtime& rt, Object*, const std::string& field, int32_t, FieldValue& out) const override {
-        const auto first = field.find('.');
-        const auto second = first == std::string::npos ? first : field.find('.', first + 1);
-        if (second == std::string::npos) return false;
-        const auto third = field.find('.', second + 1);
+        std::vector<std::string> parts;  // 010e5f50, which leaves the empty ones out
+        for (size_t at = 0, end; at < field.size(); at = end + 1) {
+            end = std::min(field.find('.', at), field.size());
+            if (end > at) parts.push_back(field.substr(at, end - at));
+        }
+        if (parts.size() < 3) return false;
         out.type = FieldType::Property;
-        out.text = rt.localize(field.substr(first + 1, second - first - 1),
-                               field.substr(second + 1, third == std::string::npos ? third : third - second - 1),
-                               field.substr(0, first));
+        out.text = rt.localize(parts[1], parts[2], parts[0]);
         out.set = true;
         return out.text.compare(0, 2, "<?") != 0;
     }
@@ -84,12 +85,11 @@ class Images : public Provider {
         if (!image || !apt::is_a(image, "Surface")) return false;
         out.type = FieldType::Property;
         out.image = image;
-        auto number = [&](const char* key) {
-            const auto at = field.find(key);
-            return at == std::string::npos ? 0.f : float(std::atof(field.c_str() + at + 3));
-        };
-        out.current = number("XL=");
-        out.maximum = number("YL=");
+        out.current = out.maximum = 0.f;
+        if (cut != std::string::npos && cut + 1 < field.size()) {
+            number_after(field, "XL=", out.current);
+            number_after(field, "YL=", out.maximum);
+        }
         out.set = true;
         return true;
     }
@@ -102,7 +102,8 @@ class Images : public Provider {
 // Engine.UIDataStore_StringAliasMap and the two of the game: the picture of a button by its meaning.
 class AliasMap : public Provider {
 protected:
-    static int32_t find(const Object* self, const std::string& field, const char* set) {  // 00cc2450
+    static int32_t find(const Object* self, const std::string& wanted, const char* set) {  // 00cc2450
+        const std::string field = wanted.empty() ? "None" : wanted;
         const auto list = apt::property(self, "MenuInputMapArray");
         int32_t found = -1;
         for (int32_t i = 0; i < list.array().num; ++i) {
@@ -357,6 +358,19 @@ const Provider& provider(const Object* self) {
 }
 void provider_class(const char* name, std::unique_ptr<Provider> entry) {
     table()[name_key(names().make_split(name))] = std::move(entry);
+}
+
+bool number_after(const std::string& text, const char* key, float& out) {
+    const size_t size = std::strlen(key);
+    const auto small = [](char c) { return c >= 'A' && c <= 'Z' ? char(c + 32) : c; };
+    bool word = false;
+    for (size_t i = 0; i < text.size(); ++i) {  // 010de950
+        size_t n = word ? size : 0;
+        while (!word && n < size && i + n < text.size() && small(text[i + n]) == small(key[n])) ++n;
+        if (!word && n == size) return out = float(std::atof(text.c_str() + i + size)), true;
+        word = (small(text[i]) >= 'a' && small(text[i]) <= 'z') || (text[i] >= '0' && text[i] <= '9');
+    }
+    return false;
 }
 
 bool cut_provider(std::string& markup, std::string& first) {
