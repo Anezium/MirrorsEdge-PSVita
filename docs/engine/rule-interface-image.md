@@ -3,7 +3,7 @@ title: Pictures of the interface are fitted, stretched and faded as on the PC
 kind: rule
 scope: engine
 status: host-proven
-commits: [01b859f5]
+commits: [5e32990b]
 files: [src/core/ui/widget_image.h, src/core/ui/widget_image.cpp, tools/ui_text_bench/image.py]
 games: [Mirror's Edge]
 ---
