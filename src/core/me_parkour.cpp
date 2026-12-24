@@ -573,12 +573,8 @@ void movement_trace(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     const auto state = w.get_byte(pawn, "MovementState");
     const bool upward = end.z > start.z && start.x == end.x && start.y == end.y &&
                         extent.x > 0 && extent.z > 1.f;
-    // 0x011f9787 calls the same local trace as FindWall. A wall jump
-    // needs the mesh's box policy here or decorative trim acts as a ceiling.
-    const auto sweep = [&] {
-        if (state == 12 && upward) return pc_local_trace(w, pawn, hit, end, start, extent, flags);
-        return movement_hit(w, pawn, start, end, extent, flags, hit);
-    };
+    // 0x011f9787 calls the same local trace as FindWall: the simple body of a mesh, and the place pulled back from the contact.
+    const auto sweep = [&] { return pc_local_trace(w, pawn, hit, end, start, extent, flags); };
     uint32_t found = sweep();
     // At 30 Hz the first wall contact can already overlap the side of
     // the cylinder. Wall runs and push-offs need vertical clearance
