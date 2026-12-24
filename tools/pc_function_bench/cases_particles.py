@@ -170,6 +170,14 @@ CASES.append(Case('particle_cylinder', 0xD72370, 0xD72C41, 'src/core/particle_cy
     note='the direction and the numbers of the distributions come from the case'))
 
 
+# The direction in which a particle is born in a sphere or a cylinder, and the random numbers that it takes.
+CHANCE = 0x2027FB0
+CASES.append(Case('particle_direction', 0xD6B830, 0xD6B9BD, 'src/core/particle_cylinder.h:primitive_direction', {'self': 'ParticleModuleLocationPrimitiveSphere'},
+    [F('state', 'i', 0, 2000000000, far=False), *[F(f'self.{sign}_{k}', 'b') for k in 'XYZ' for sign in ('Positive', 'Negative')]],
+    [*[(f'way+{4 * k}', 'f') for k in range(3)], ('state', 'i')], title='UParticleModuleLocationPrimitiveBase::DetermineUnitDirection', args=[0, '&way'], host_args=[], blocks={'way': 12},
+    scratch={CHANCE: 4}, setup=lambda m: m.uc.mem_write(CHANCE, struct.pack('<I', m.log['values']['state'])), after=lambda m: m.log.update(state=struct.unpack('<I', m.uc.mem_read(CHANCE, 4))[0])))
+
+
 # What a module makes of the speed, the size and the turn of a particle. The number of the distribution comes from the case.
 SPRITE_RATE, PIECE_SPIN, PIECE_RATE, PIECE_BASE = 0x4C, 0x88, 0x94, 0xA0
 

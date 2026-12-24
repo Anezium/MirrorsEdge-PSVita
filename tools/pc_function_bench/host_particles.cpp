@@ -99,6 +99,18 @@ const pcbench::Register cylinder("particle_cylinder", [](Bench& b) {
     };
 });
 
+const pcbench::Register direction("particle_direction", [](Bench& b) {
+    return [&b] {
+        auto* self = b.object("self");
+        static constexpr const char* names[] = {"Positive_X", "Negative_X", "Positive_Y", "Negative_Y", "Positive_Z", "Negative_Z"};
+        unsigned axes = 0;
+        for (unsigned i = 0; i < 6; ++i) axes |= unsigned(b.world.get_bool(self, names[i])) << i;
+        Random rng{b.loose("state")};
+        put(b, "way", 0, primitive_direction(axes, rng));
+        b.loose("state") = rng.seed;
+    };
+});
+
 // One particle of one emitter with one module, as the case gives them.
 Distribution constant(Vec3 v) {
     Distribution d;
