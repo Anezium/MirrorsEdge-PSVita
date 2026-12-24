@@ -269,8 +269,11 @@ bool parse_body_tags(const Package& pkg, size_t export_index, const Object* owne
     const auto& ex = pkg.exports()[export_index];
     Reader r;
     if (pkg.released()) {
-        if (!pkg.retained_native_export_bytes(export_index) ||
-            !pkg.read_native_export(export_index, out->owned)) return false;
+        if (!pkg.retained_native_export_bytes(export_index)) {
+            (void)pkg.peek_native_export(export_index, 1, out->owned);  // a test program stops at a second read
+            return false;
+        }
+        if (!pkg.read_native_export(export_index, out->owned)) return false;
         r = Reader(out->owned.data(), out->owned.size(), pkg.summary().big_endian());
     } else {
         r = pkg.export_reader(export_index);

@@ -14,6 +14,9 @@
 #include <cstdio>
 #include <cstring>
 #include <iterator>
+#include <mutex>
+#include <set>
+#include <stdexcept>
 
 namespace amr {
 
@@ -1187,7 +1190,24 @@ Package::Memory Package::memory() const {
     return m;
 }
 
+#ifdef AMR_TEST_SWITCHES
+// Kept bytes that a read has used up, for Package::peek_native_export. Packages die on several threads.
+struct UsedExports {
+    std::mutex lock;
+    std::set<std::pair<const Package*, size_t>> all;
+};
+static UsedExports& used_exports() {
+    static auto& used = *new UsedExports;
+    return used;
+}
+Package::~Package() {
+    auto& used = used_exports();
+    std::lock_guard<std::mutex> guard(used.lock);
+    used.all.erase(used.all.lower_bound({this, 0}), used.all.upper_bound({this, SIZE_MAX}));
+}
+#else
 Package::~Package() = default;
+#endif
 
 Name Package::read_name(Reader& r) const {
     int32_t idx = r.i32();
@@ -1316,6 +1336,14 @@ size_t Package::retained_native_export_bytes(size_t index) const {
 bool Package::peek_native_export(size_t index, size_t size, std::vector<uint8_t>& bytes) const {
     bytes.clear();
     const auto retained = retained_native_exports_.find(index);
+#ifdef AMR_TEST_SWITCHES
+    // The caller would get nothing, and most callers of this read take that for an asset without the data they want.
+    if (retained == retained_native_exports_.end()) {
+        std::lock_guard<std::mutex> guard(used_exports().lock);
+        if (used_exports().all.count({this, index}))
+            throw std::logic_error("a second read of bytes that a closed package kept: " + path_of(int32_t(index) + 1));
+    }
+#endif
     if (retained == retained_native_exports_.end() || retained->second.omitted_prefix ||
         size > size_t(exports_[index].serial_size)) return false;
     const auto& stored = retained->second.bytes;
@@ -1365,6 +1393,12 @@ bool Package::read_native_export(size_t index, std::vector<uint8_t>& bytes,
         if (omitted_prefix) *omitted_prefix = prefix;
         auto stored = std::move(retained->second.bytes);
         retained_native_exports_.erase(retained);
+#ifdef AMR_TEST_SWITCHES
+        {
+            std::lock_guard<std::mutex> guard(used_exports().lock);
+            used_exports().all.emplace(this, index);
+        }
+#endif
         if (stored.size() == size - prefix) {
             bytes = std::move(stored);
             return true;
