@@ -1,6 +1,7 @@
 // Labels, buttons and images: what each class gives to its components, the script functions of those components, and
 // the walk over the scenes that makes the list of what to draw.
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 #include "core/ui/data.h"
@@ -159,13 +160,29 @@ void CosineInterp(Vm& vm, Frame& f, Object*, uint8_t* out) {
 }
 
 // ---- the walk ----
+void push_away(Runtime& r, Object* o, float away, size_t first, DrawList& out) {
+    float size[2];
+    viewport_size(r, o, size);
+    for (size_t i = first; i < out.quads.size(); ++i)
+        for (int k = 0; k < 4; ++k) {
+            auto& q = out.quads[i];
+            q.x[k] = seen(q.x[k], size[0] * .5f, away, size[0]);
+            q.y[k] = seen(q.y[k], size[1] * .5f, away, size[0]);
+        }
+}
 void render_widget(Runtime& r, Object* o, DrawList& out) {  // 0x00c77ed0
-    const float before = out.alpha;
+    const float before = out.alpha, near = out.away;
+    const float depth = r.world.get_float(o, "ZDepth");
     out.alpha = r.world.get_float(o, "Opacity") * before;
+    out.away = near + depth;  // 0x00c745d0, 0x00c39220
     const auto& ops = r.ops(o);
+    const size_t first = out.quads.size();
     if (ops.render) ops.render(r, o, out);
+    if (depth != 0.f)  // its own only: a child has the order of its own ZDepth
+        for (size_t i = first; i < out.quads.size(); ++i) out.quads[i].depth = int16_t(std::ceil(depth));
+    if (out.away != 0.f) push_away(r, o, out.away, first, out);
     if (ops.render_children) ops.render_children(r, o, out);
-    out.alpha = before;
+    out.alpha = before, out.away = near;
 }
 void render_children(Runtime& r, Object* o, DrawList& out) {  // 0x00c79a70
     const auto& list = children_of(r, o);
@@ -212,8 +229,13 @@ void Runtime::draw(DrawList& out) {  // 0x011e6eb0
         if (world.get_bool(scene, "bHidden")) continue;
         const float before = out.alpha;
         out.alpha = world.get_float(scene, "Opacity") * (shades[i] * before);  // 0x00c5f770
+        const auto first = out.quads.size();
         if (const auto& table = ops(scene); table.render_children) table.render_children(*this, scene, out);
         out.alpha = before;
+        // The canvas is emptied after each scene, the deepest rectangles first: 0x00c3c830, 0x00c3bb90.
+        const auto deeper = [](const Quad& a, const Quad& b) { return a.depth > b.depth; };
+        const auto from = out.quads.begin() + std::ptrdiff_t(first);
+        if (!std::is_sorted(from, out.quads.end(), deeper)) std::stable_sort(from, out.quads.end(), deeper);
     }
 }
 

@@ -15,6 +15,14 @@ namespace amr::ui {
 // one of the PC (0x01c1b728), a little under 9 / 16.
 inline float text_height(float width) { return float(double(width) * double(0.56249994f)); }
 
+// Where a point of the canvas is seen when its widget is `away` from it (ZDepth). `middle` is half
+// of the width or of the height for x or y. The canvas is a plane seen under 90 degrees, 0x00c39e20, and the PC counts from the
+// middle of a pixel.
+inline float seen(float at, float middle, float away, float width) {
+    const float scale = width * .5f / (width * .5f + away);
+    return (middle + .5f) * (1.f - scale) + at * scale;
+}
+
 struct FontCharacter {
     int16_t u = 0, v = 0, w = 0, h = 0;
     int16_t offset = 0;    // VerticalOffset
