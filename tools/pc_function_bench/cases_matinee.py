@@ -172,3 +172,72 @@ CASES.append(Case('matinee_move_place', 0xE41340, 0xE41798, 'src/core/matinee.cp
     near={**{f'loc+{n}': 2e-2 for n in (0, 4, 8)}, **{k: 4e-4 for k, _ in TURN}},
     code=MATRICES + [(0xE3CA00, 0xE3CACE), (0xE3C6D0, 0xE3C79F), (0xE3C7A0, 0xE3C9C0), (0x4465B0, 0x446800), (0x116E4D0, 0x116E5C0), (0x116F000, 0x116F040), (0x116F040, 0x116F09F), (0x116E670, 0x116E6CE), (0x4AE050, 0x4AE230)],
     stubs={0xE41080: Stub('the place of the keys', 4, key_place), 0xE3C540: Stub('the group of that name', 2, lambda m, this, args: m.objects['other']), 0x5D95A0: Stub('no controller', 0, lambda *a: 0)}, **TURNED))
+
+
+def the_key(v, r):
+    at = sorted(real(v[f'keys+{16 * n}']) for n in range(3))
+    for n in range(3):
+        v[f'keys+{16 * n}'] = bits(at[n])
+    for a, b in (('time', 'keys+16'), ('inst.LastUpdatePosition', 'keys+16'), ('inst.LastUpdatePosition', 'keys+0'), ('time', 'keys+32')):
+        if r.random() < .15:
+            v[a] = v[b]
+
+
+def new_sound(m, this, args):
+    m.log['event.starts'] = 1
+    return m.objects['sound']
+
+
+def sound_case(name, curve):
+    """A sound track whose curve has `curve` keys."""
+    CASES.append(Case(name, 0xE4ED20, 0xE4F05A, 'src/core/matinee.h:matinee_sound_level',
+        {'self': 'InterpTrackSound', 'inst': 'InterpTrackInstSound', 'at': 'InterpGroupInst', 'group': 'InterpGroup', 'sound': 'AudioComponent', 'engine': 'GameEngine'},
+        [F(f'keys+{16 * n + 4 * k}', 'f', *((0, 3) if k == 0 else (.2, 2)), far=False) for n in range(3) for k in range(3)] + [F(f'keys+{16 * n + 12}', 'i', choices=[n + 1]) for n in range(3)] +
+        [F('time', 'f', 0, 3, edges=[0], far=False), F('jump', 'i', choices=[0, 0, 0, 1]), F('inst.LastUpdatePosition', 'f', 0, 3, edges=[0], far=False), F('inst.PlayAudioComp', 'r:sound', choices=[0]),
+         F('at.GroupActor', 'i', choices=[0]), F('group.Class', 'i', choices=[0]), F('engine.TinyFont', 'i', choices=[0]), F('self.bSuppressSubtitles', 'b', choices=[0]), F('sound.bAllowSpatialization', 'b', choices=[1])] +
+        [F(f'curve+{4 * n}', 'f', 0, 2, far=False) for n in range(4)] * bool(curve),
+        [('event.starts', 'i'), ('sound.VolumeMultiplier', 'f'), ('sound.PitchMultiplier', 'f')], args=['time', '&inst', 'jump'], host_args=[], title='UInterpTrackSound::UpdateTrack', shape=the_key,
+        outer={'inst': 'at', 'self': 'group'}, blocks={'keys': 48, 'curve': 44}, readable=['keys', 'curve'], lists={'self.Sounds': ('keys', 3), 'self.VectorTrack': ('curve', curve)},
+        code=[(0xE3D2D0, 0xE3D360)] + [(0x7B53E0, 0x7B5630)] * bool(curve), globals={0x1FFD68C: 0x3000, 0x1FFBCA4: lambda m: m.objects['engine']}, scratch={},
+        ignored={'inst.LastUpdatePosition': 'ours is the position of the action', 'inst.PlayAudioComp': 'the voice that started', 'sound.SubtitlePriority': 'play_director_cue gives the same number', 'sound.bAllowSpatialization': 'the sound of a director track'},
+        stubs={0xB6B550: Stub('the voice of a cue', 0, new_sound), 0xB6A240: Stub('it plays', 0, lambda *a: 0), 0x408930: Stub('a director group', 1, lambda *a: 0)}))
+
+
+sound_case('matinee_sound', 1)
+sound_case('matinee_sound_no_curve', 0)
+
+
+def toggled(m, this, args):
+    m.log['event.asked'] = 1 + (args[0] != 0)
+    return 0
+
+
+def times_in_order(v, r):
+    at = sorted(real(v[f'keys+{8 * n}']) for n in range(3))
+    for n in range(3):
+        v[f'keys+{8 * n}'] = bits(at[n])
+        if r.random() < .15:
+            v['time'] = v[f'keys+{8 * n}']
+    if r.random() < .15:
+        v['inst.LastUpdatePosition'] = v['time']
+
+
+CASES.append(Case('matinee_toggle', 0xE418B0, 0xE41AE5, 'src/core/matinee.cpp:TrackToggle', {'self': 'InterpTrackToggle', 'inst': 'InterpTrackInstToggle', 'at': 'InterpGroupInst', 'actor': 'Emitter', 'dust': 'ParticleSystemComponent'},
+    [F(f'keys+{8 * n}', 'f', 0, 3, far=False) for n in range(3)] + [F(f'keys+{8 * n + 4}', 'i', choices=[0, 1, 1, 2]) for n in range(3)] +
+    [F('time', 'f', 0, 3, edges=[0], far=False), F('inst.LastUpdatePosition', 'f', 0, 3, edges=[0], far=False), F('jump', 'i', choices=[0, 0, 0, 1]), F('actor.bDeleteMe', 'b', choices=[0]), F('self.bActivateSystemEachUpdate', 'b', choices=[0])],
+    [('event.asked', 'i')], args=['time', '&inst', 'jump'], host_args=[], title='UInterpTrackToggle::UpdateTrack, an emitter', shape=times_in_order, outer={'inst': 'at'}, blocks={'keys': 24}, readable=['keys'],
+    refs={'at.GroupActor': 'actor', 'actor.ParticleSystemComponent': 'dust'}, lists={'self.ToggleTrack': ('keys', 3)}, ignored={'inst.LastUpdatePosition': 'ours is the position of the action'},
+    note='bActivateSystemEachUpdate is off in all 173 tracks of the game',
+    stubs={0x5AFBD0: Stub('it is an emitter', 0, lambda m, this, args: m.objects['actor']), 0xE3DCE0: Stub('no lens flare', 0, lambda *a: 0), 0x4F5730: Stub('no light', 0, lambda *a: 0), 0xD5D320: Stub('SetActive', 1, toggled)}))
+
+
+def switched(value):
+    def stub(m, this, args):
+        m.log['event.switched'] = value
+        return 0
+    return stub
+
+
+CASES.append(Case('particle_set_active', 0xD5D320, 0xD5D352, 'src/core/particle_life.h:particle_change', {'self': 'ParticleSystemComponent'},
+    [F('on', 'i', choices=[0, 1]), *[F(f'self.{k}', 'b') for k in ('bIsActive', 'bWasDeactivated', 'bWasCompleted')]], [('event.switched', 'i')], args=['on'], host_args=[], title='UParticleSystemComponent::SetActive',
+    stubs={0xD5D110: Stub('ActivateSystem', 1, switched(1)), 0xD56480: Stub('DeactivateSystem', 0, switched(2))}))

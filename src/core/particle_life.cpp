@@ -750,16 +750,15 @@ void ParticleLife::deactivate(Object* component) {
     event(rp, "deactivate");
 }
 
+static int change_of(const Object* component, bool active) {
+    return particle_change(active, get_flag(component, "bIsActive"), get_flag(component, "bWasDeactivated"), get_flag(component, "bWasCompleted"));
+}
+
 void ParticleLife::set_active(Object* component, bool active) {
     if (!record(component)) return;
-    const bool on = get_flag(component, "bIsActive");
-    const bool deactivated = get_flag(component, "bWasDeactivated");
-    const bool done = get_flag(component, "bWasCompleted");
-    if (active) {
-        if (!on || deactivated || done) activate(component, false);
-    } else if (on && !deactivated && !done) {
-        deactivate(component);
-    }
+    const int change = change_of(component, active);
+    if (change == 1) activate(component, false);
+    if (change == 2) deactivate(component);
 }
 
 void ParticleLife::set_template(Object* component, Object* system) {
@@ -1917,16 +1916,7 @@ void n_deactivate(Vm& vm, Frame& f, Object* self, uint8_t*) {
 void n_set_active(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const bool now = vm.get_bool(f);
     vm.finish(f);
-    ParticleLife* life = life_of(vm);
-    if (life && life->owns(self)) {
-        life->set_active(self, now);
-        return;
-    }
-    if (!self || !self->props) return;
-    const bool on = get_flag(self, "bIsActive");
-    const bool off = get_flag(self, "bWasDeactivated") || get_flag(self, "bWasCompleted");
-    if (now) { if (!on || off) particle_legacy_activate(self, false); }
-    else if (on && !off) particle_legacy_deactivate(self);
+    particle_set_active(vm, self, now);
 }
 
 void n_set_template(Vm& vm, Frame& f, Object* self, uint8_t*) {
@@ -2042,6 +2032,19 @@ void n_component_set_rotation(Vm& vm, Frame& f, Object* self, uint8_t*) {
 }
 
 } // namespace
+
+// UParticleSystemComponent::SetActive (0x00d5d320).
+void particle_set_active(Vm& vm, Object* component, bool active) {
+    ParticleLife* life = life_of(vm);
+    if (life && life->owns(component)) {
+        life->set_active(component, active);
+        return;
+    }
+    if (!component || !component->props) return;
+    const int change = change_of(component, active);
+    if (change == 1) particle_legacy_activate(component, false);
+    if (change == 2) particle_legacy_deactivate(component);
+}
 
 void register_particle_natives(Vm& vm, World& world) {
     if (vm.world != &world) vm.log().push_back("particle natives bound to a different World than the Vm");

@@ -685,6 +685,11 @@ TEST(me_audio_sp01_radio_delays_parkour_and_door) {
         CHECK(std::any_of(audio->trace_lines().begin(), audio->trace_lines().end(), [&](const auto& line) {
             return line.find("level cue name=") == 0 && line.find(cue) != line.npos;
         }));
+    // The sound track of the door has a curve of half the volume (0x00e4ed20).
+    for (const char* cue : {"Doors.Door_Hit", "hatch.Squek"})
+        CHECK(std::any_of(audio->trace_lines().begin(), audio->trace_lines().end(), [&](const auto& line) {
+            return line.find("level cue name=") == 0 && line.find(cue) != line.npos && line.find(" instance=0.5 ") != line.npos;
+        }));
     CHECK_EQ(audio->mixer().stats().voice_steals, 0);
     CHECK_EQ(audio->stats().errors, 0);
 }

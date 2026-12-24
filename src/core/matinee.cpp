@@ -31,6 +31,7 @@
 #include "me_matinee.h"
 #include "me_world.h"
 #include "movement.h"
+#include "particle_life.h"
 #include "particle_source.h"
 #include "player.h"
 #include "perf.h"
@@ -281,7 +282,7 @@ Name name_at(Object* o, Property* p) {
 // Track classes the per-tick evaluator dispatches on, resolved once per track.
 enum TrackKind : uint8_t {
     TrackOther, TrackMove, TrackFloatProp, TrackVectorProp, TrackColorProp,
-    TrackLinearColorProp, TrackVisibility, TrackEvent
+    TrackLinearColorProp, TrackVisibility, TrackEvent, TrackToggle
 };
 
 uint8_t track_kind(const std::string& cls) {
@@ -292,6 +293,7 @@ uint8_t track_kind(const std::string& cls) {
     if (cls == "Engine.InterpTrackLinearColorProp") return TrackLinearColorProp;
     if (cls == "Engine.InterpTrackVisibility") return TrackVisibility;
     if (cls == "Engine.InterpTrackEvent") return TrackEvent;
+    if (cls == "Engine.InterpTrackToggle") return TrackToggle;
     return TrackOther;
 }
 
@@ -1167,8 +1169,8 @@ void Matinee::init_play(Object* op, Play* play) {
             ti.cls = g->cls ? g->cls->path() : "?";
             ti.kind = track_kind(ti.cls);
             const std::string& cls = ti.cls;
-            if (gi.secondary && cls != "Engine.InterpTrackMove" &&
-                cls != "Engine.InterpTrackAnimControl" && cls != "Engine.InterpTrackVisibility") continue;
+            // The events and the sounds of a group are heard once, whatever its actors.
+            if (gi.secondary && (ti.kind == TrackEvent || (ti.kind == TrackOther && cls != "Engine.InterpTrackAnimControl"))) continue;
             // A track with no keys does nothing on every tick; drop it so a
             // looping Matinee costs no per-frame work (the level's ambient
             // Matinees have empty movement and event tracks).
@@ -1253,9 +1255,13 @@ void Matinee::init_play(Object* op, Play* play) {
                      "Matinee: " + cls + " needs the particle system; its keys are counted and dropped");
                 divergences_["particles/PP effects"]++;
             } else if (cls == "Engine.InterpTrackToggle") {
-                note("matinee-toggle",
-                     "Matinee: InterpTrackToggle toggles a system this runtime does not have; its keys "
-                     "are counted and dropped");
+                if (array_count(g, "ToggleTrack") == 0) continue;
+                if (lk_.profile() == GameProfile::MirrorsEdge && world_.get_object(ti.actor, "ParticleSystemComponent")) {
+                    bind_track_meta(&ti);
+                    gi.tracks.push_back(std::move(ti));
+                    continue;
+                }
+                note("matinee-toggle", "Matinee: InterpTrackToggle of an actor without particles is counted and dropped");
                 divergences_["toggle tracks"]++;
             } else {
                 note("matinee-track:" + cls,
@@ -1397,14 +1403,15 @@ void Matinee::bind_track_meta(TrackInst* ti) const {
         m.fire_jump_fwd = prop("bFireEventsWhenJumpingForwards");
         break;
     }
+    case TrackToggle:
     case TrackVisibility: {
-        m.keys = prop("VisibilityTrack");
+        m.keys = prop(ti->kind == TrackToggle ? "ToggleTrack" : "VisibilityTrack");
         if (m.keys && m.keys->pk == PropKind::Array) {
             Property* in = prop_inner(m.keys);
             m.key_stride = in ? prop_element_stride(in) : 0;
             Struct* ks = struct_of(in);
             m.key_time = ks ? prop_of(ks, "Time") : nullptr;
-            m.key_action = ks ? prop_of(ks, "Action") : nullptr;
+            m.key_action = ks ? prop_of(ks, ti->kind == TrackToggle ? "ToggleAction" : "Action") : nullptr;
         }
         break;
     }
@@ -2041,21 +2048,25 @@ void Matinee::play_sounds(Play* play, float time, float prev, bool include_prev)
         // FaceFX stores times and references as parallel arrays. Do not guess
         // a voice from a localized clip name, or pair a truncated table.
         if (lane.dialogue && keys.array().num != cues.array().num) continue;
+        const bool pc = lk_.profile() == GameProfile::MirrorsEdge;
         for (int i = 0; i < keys.array().num; ++i) {
             const auto key = keys.element(i);
             const float at = key.field(lane.dialogue ? "StartTime" : "Time")
                                 .as<float>(PropKind::Float, INFINITY);
-            // 0x00e4ed20: a key on the new position waits for the next update.
-            if (lk_.profile() == GameProfile::MirrorsEdge ? !(at >= prev && at < time)
-                                                          : !(at <= time && (at > prev || (include_prev && at == prev)))) continue;
+            if (pc ? !matinee_sound_due(at, prev, time)
+                   : !(at <= time && (at > prev || (include_prev && at == prev)))) continue;
             auto* cue = lane.dialogue ? cues.element(i).field("FaceFXSoundCue").object()
                                       : key.field("Sound").object();
             if (!apt::is_a(cue, "SoundCue")) continue;
-            const float volume = key.field("Volume").as<float>(PropKind::Float, 1.f);
-            const float pitch = key.field("Pitch").as<float>(PropKind::Float, 1.f);
-            if (!std::isfinite(volume) || !std::isfinite(pitch) || pitch <= 0.f) continue;
+            MatineeSoundLevel level{key.field("Volume").as<float>(PropKind::Float, 1.f), key.field("Pitch").as<float>(PropKind::Float, 1.f)};
+            if (pc && !lane.dialogue) {
+                const auto curve_of = curve(track, "VectorTrack");
+                const bool keyed = curve_of.valid() && reinterpret_cast<const ScriptArray*>(curve_of.base + curve_of.points->offset)->num > 0;
+                level = matinee_sound_level(level, keyed, keyed ? eval_curve_vec(curve_of, time, 0.f) : Vec3{});
+            }
+            if (!std::isfinite(level.volume) || !std::isfinite(level.pitch) || level.pitch <= 0.f) continue;
             audio->stop_director_cue(lane.instance);
-            lane.instance = audio->play_director_cue(cue, volume, pitch, source, track);
+            lane.instance = audio->play_director_cue(cue, level.volume, level.pitch, source, track);
         }
     }
 }
@@ -2222,6 +2233,20 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
             }
         }
         break;
+    case TrackToggle: {
+        // 0x00e418b0: only when the time goes on. The key that rules is asked again at each update, so particles
+        // that have finished start again as long as the action plays.
+        if (jump || time <= prev || !m.keys || !m.key_time || !m.key_action || m.key_stride <= 0) break;
+        const auto* keys = reinterpret_cast<const ScriptArray*>(ti->track->props + m.keys->offset);
+        const auto at = [&](int32_t i) { return static_cast<const uint8_t*>(keys->data) + size_t(i) * size_t(m.key_stride); };
+        const int32_t rules = matinee_key_before(keys->data ? keys->num : 0, time, [&](int32_t i) {
+            float t;
+            std::memcpy(&t, at(i) + m.key_time->offset, 4);
+            return t;
+        });
+        if (rules >= 0) particle_set_active(vm_, world_.get_object(actor, "ParticleSystemComponent"), at(rules)[m.key_action->offset] == 1);  // ETTA_On
+        break;
+    }
     case TrackVisibility:
     case TrackEvent:
         fire_events(play, gi, ti, time, prev, jump, include_prev);

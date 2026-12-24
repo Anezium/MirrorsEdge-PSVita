@@ -1355,6 +1355,32 @@ TEST(matinee_relative_move_rebases_nonzero_position_and_rotation) {
     CHECK(near(float(f.world->get_rot(actor, "Rotation").yaw), 24576.f, 2.f));
 }
 
+// The PC makes an instance of a group for each of its actors (0x00e4f688): all of them move.
+TEST(matinee_me_every_actor_of_a_group_moves) {
+    Fixture f;
+    if (!load_retail(f)) return;
+    Rig r = make_rig(f, "Actor");
+    Object* first = f.builder().make("Engine.InterpActor", nullptr, "First");
+    Object* second = f.builder().make("Engine.InterpActor", nullptr, "Second");
+    CHECK(r.interp && r.track && first && second);
+    if (!r.interp || !r.track || !first || !second) return;
+    f.world->set_vec(second, "Location", Vec3{0.f, 500.f, 0.f});
+    Builder::variable(r.interp, 1, "Actor", first);
+    Builder::variable(r.interp, 2, "Actor", second);
+    Builder::set_byte(r.track, "MoveFrame", 1);  // IMF_RelativeToInitial
+    std::vector<Builder::Point> pos(2), euler(2);
+    pos[1].t = euler[1].t = 1.f;
+    pos[1].v[0] = 40.f;
+    Builder::vector_curve(r.track, "PosTrack", pos);
+    Builder::vector_curve(r.track, "EulerTrack", euler);
+    CHECK(f.kismet->adopt_sequence(r.seq, nullptr));
+    CHECK(f.kismet->activate_input(r.interp, 0));
+    f.kismet->tick(0.5f);
+    CHECK(near(f.world->get_vec(first, "Location").x, 20.f));
+    CHECK(near(f.world->get_vec(second, "Location").x, 20.f));
+    CHECK(near(f.world->get_vec(second, "Location").y, 500.f));
+}
+
 // The PC (0x00e41080): a track with bUseQuatInterpolation turns the short way between two keys, without their curve.
 TEST(matinee_me_quaternion_track_turns_the_short_way) {
     Fixture f;

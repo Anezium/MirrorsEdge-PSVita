@@ -108,6 +108,25 @@ private:
     void turn() { reverse = !reverse, playing = true, paused = false; }       // 0x00e39cb0
 };
 
+// A key of a sound track plays at the first update that goes past it (0x00e4ed20): a key on the new position waits.
+inline bool matinee_sound_due(float key, float last, float now) { return key >= last && key < now; }
+
+struct MatineeSoundLevel {
+    float volume, pitch;
+};
+// The curve of the track, X for the volume and Y for the pitch, multiplies its keys. A track without one leaves them.
+// The PC reads the curve again at each update. In the game each of the 105 curves has one key, so the start is enough.
+inline MatineeSoundLevel matinee_sound_level(MatineeSoundLevel key, bool curve, Vec3 at) {
+    return curve ? MatineeSoundLevel{key.volume * at.x, key.pitch * at.y} : key;
+}
+
+// The last key before the time, or -1 (0x00e41922). A key on the time itself waits. `at(i)` reads the time of one key.
+template <class At>
+int32_t matinee_key_before(int32_t count, float time, const At& at) {
+    while (--count >= 0 && !(time > at(count))) {}
+    return count;
+}
+
 // Where a move track puts its actor.
 struct MatineePlace {
     Vec3 loc;
