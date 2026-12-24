@@ -2476,6 +2476,7 @@ void tick_pursuit_move(World& w, Object* pawn, Object* move) {
     else if (apt::is_a(move, "TdMove_WallRunBot")) tick_clip_climb(w, pawn, move, false);
     else if (apt::is_a(move, "TdMove_StandGrabHeaveBot")) tick_clip_climb(w, pawn, move, true);
     else if (apt::is_a(move, "TdMove_SlideBot") && bot_slide_ends(w, pawn, move)) w.event(move, "AbortSlide");
+}
 }  // namespace
 
 // AController::MoveToward (0x00fa37c0) calls slot 0x11c of the link that a guard starts. A link with a move prepares the move
@@ -2689,7 +2690,6 @@ void bot_vault_rotation(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     vector_to_rot(forward, target);
     rot.yaw = int16_t(target[1]);
     if (result) std::memcpy(result, &rot, sizeof rot);
-}
 }
 }  // namespace
 
