@@ -185,7 +185,7 @@ class PcSide:
             n = int(index.rstrip(']'))
             if member:
                 for off, size, _, _, name in self.m.layout.structs[self.case.elements[path]]['fields']:
-                    if name == member:
+                    if name.partition(':')[0] == member:
                         return self.arrays[path] + self.stride(path) * n + off, size, 0
                 raise BenchFailure(f'{self.case.elements[path]} has no field {member}')
             if kind == 'FScriptArray':

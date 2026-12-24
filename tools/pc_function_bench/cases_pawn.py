@@ -1,0 +1,145 @@
+"""The functions of the pawn. Addresses, field names and thresholds only."""
+import math
+import struct
+from bench import Case, F, bits, real
+from pcfn import BenchFailure, Stub
+
+CASES = []
+CHILD = 'Engine.AnimNodeBlendBase.AnimBlendChild'
+GROUP = 'Engine.AnimNodeSynch.SynchGroup'
+SINES = {0x2028088: struct.pack('<16384f', *(math.sin(i * 2. * math.pi / 16384) for i in range(16384)))}  # as in cases.py
+STRENGTH = (0xD10650, 0xD106B6)  # USkelControlBase::SetSkelControlStrength
+
+
+def case(*a, **k):
+    CASES.append(Case(*a, **k))
+
+
+def stack(m, n=0):
+    from unicorn import x86_const as ux
+    return struct.unpack('<I', m.uc.mem_read(m.uc.reg_read(ux.UC_X86_REG_ESP) + 4 + 4 * n, 4))[0]
+
+
+def axes(key, lo, hi, **k):
+    return [F(f'{key}+{4 * n}', 'f', lo, hi, **k) for n in range(3)]
+
+
+def label(m, at):
+    return next((k for k, v in m.objects.items() if v == at), None)
+
+
+def count(key, answer=0):
+    """A call that counts itself in the log."""
+    def note(m, this, args):
+        m.log[key] = m.log.get(key, 0) + 1
+        return answer
+    return note
+
+
+# The legs of the third person mesh follow those of the first.
+SHARED = [('SharedMasterRelativePosition', 'f'), ('SharedMasterMoveDelta', 'f')]
+case('sync_legs', 0x12B9F80, 0x12B9FCD, 'src/core/me_player.cpp:117', {'self': 'TdPlayerPawn', 'first': 'AnimNodeSynch', 'third': 'AnimNodeSynch'},
+     [F(f'{n}.Groups[{g}].{k}', t, -2, 2) for n in ('first', 'third') for g in range(3) for k, t in SHARED]
+     + [F(f'third.Groups[{g}].bUseSharedMasterControlNode', 'b') for g in range(3)],
+     [(f'{n}.Groups[{g}].{k}', t) for n in ('first', 'third') for g in range(3) for k, t in SHARED], title='ATdPawn::SyncLegMovement',
+     refs={'self.MasterSync1p': 'first', 'self.MasterSync3p': 'third'}, arrays={'first.Groups': 3, 'third.Groups': 3},
+     elements={'first.Groups': GROUP, 'third.Groups': GROUP}, host='native:SyncLegMovement', host_args=[])
+
+ROOTS = {'first': 'SkelControlSingleBone', 'third': 'SkelControlSingleBone'}
+case('root_offset', 0x12B2430, 0x12B2545, 'src/core/me_player.cpp:157', {'self': 'TdPlayerPawn', **ROOTS},
+     [F('x', 'f', -60, 60, edges=[.1, -.1]), F('y', 'f', -.2, .2, edges=[.1]), F('z', 'f', -.2, .2, edges=[.1]), F('blend', 'f', 0, 2), F('space', 'y', 0, 4),
+      F('self.RootControl1p', 'r:first'), F('self.RootControl3p', 'r:third'),
+      *[F(f'{n}.{k}', 'f', 0, 1) for n in ROOTS for k in ('StrengthTarget', 'BlendTimeToGo', 'ControlStrength')]],
+     [(f'{n}.{k}', 'f') for n in ROOTS for k in ('StrengthTarget', 'BlendTimeToGo', 'ControlStrength', *[f'BoneTranslation+{4 * i}' for i in range(3)])]
+     + [(f'{n}.BoneTranslationSpace', 'y') for n in ROOTS], title='ATdPawn::SetRootOffset', args=['x', 'y', 'z', 'blend', 'space'],
+     host='native:SetRootOffset', code=[STRENGTH])
+
+case('mesh_height', 0x12B1610, 0x12B1654, 'src/core/me_parkour.cpp:247',
+     {'self': 'TdPlayerPawn', 'first': 'TdSkeletalMeshComponent', 'third': 'TdSkeletalMeshComponent'},
+     [F('target', 'f', -120, 20), F('force', 'b'), F('self.TargetMeshTranslationZ', 'f', -120, 20), F('self.Mesh1p', 'r:first'), F('self.Mesh3p', 'r:third', choices=[1]),
+      F('first.Translation+8', 'f', -120, 20), F('third.Translation+8', 'f', -120, 20)],
+     [('self.TargetMeshTranslationZ', 'f'), ('first.Translation+8', 'f'), ('third.Translation+8', 'f')],
+     title='ATdPawn::SetTargetMeshZ with ATdPawn::vf_428', args=['target', 'force'], host='native:SetTargetMeshZ',
+     code=[(0x12BA240, 0x12BA2D2)])
+
+
+def placed(v, r):
+    """LocalToWorld as the component keeps it: the RotOrigin of the rig, whose Y points down, the turn of the mesh, that of the pawn, the place."""
+    v['self.Rotation+4'] &= 0xFFFF
+    yaw, own = (int.from_bytes(v[k].to_bytes(4, 'little'), 'little', signed=True) * math.pi / 32768 for k in ('self.Rotation+4', 'mesh.Rotation+4'))
+    c, s = math.cos(yaw + own), math.sin(yaw + own)
+    rows = [(s, -c, 0, 0), (0, 0, -1, 0), (c, s, 0, 0),
+            [real(v[f'self.Location+{4 * k}']) + (real(v['mesh.Translation+8']) if k == 2 else 0) for k in range(3)] + [1]]
+    for i in range(4):
+        for k in range(4):
+            v[f'mesh.LocalToWorld+{16 * i + 4 * k}'] = bits(rows[i][k])
+
+
+MATRIX = [4 * k for k in range(16)]
+case('leg_matrix', 0x12BA830, 0x12BA8A9, 'src/core/me_parkour.cpp:847', {'self': 'TdBotPawn', 'mesh': 'TdSkeletalMeshComponent'},
+     [F('yaw', 'i', -32768, 32767), F('self.Rotation+4', 'i', 0, 65535), F('mesh.Rotation+4', 'i', choices=[0, -16384 & 0xFFFFFFFF]), *axes('self.Location', -9000, 9000, far=False),
+      F('mesh.Translation+8', 'f', -100, 0, far=False), *[F(k, 'i', choices=[0]) for k in ('mesh.Rotation+0', 'mesh.Rotation+8')],
+      *[F(k, 'f', choices=[0]) for k in ('mesh.Translation+0', 'mesh.Translation+4')], *[F(f'mesh.LocalToWorld+{k}', 'f') for k in MATRIX]],
+     [(f'mesh.LocalToLegRotatedWorld+{k}', 'f') for k in MATRIX], title='ATdPawn::UpdateLegToWorldMatrix', args=['yaw'], host='leg_matrix', host_args=[],
+     refs={'self.Mesh': 'mesh'}, code=[(0x4A0D70, 0x4A0F10), (0x4465B0, 0x446800)], shape=placed, tables=SINES, near={f'mesh.LocalToLegRotatedWorld+{k}': 4e-4 for k in MATRIX[:12]},
+     note='the mesh turns about the vertical alone and stands over the origin of the pawn; ours leaves the turn of the rig out, the bench puts it in. One turn of two is a step of the sine table')
+
+
+def cleared(m, this, args):
+    m.log['cleared'] = 1
+
+
+case('set_physics', 0x12B0CA0, 0x12B0D56, 'src/core/natives_engine.cpp:7463', {'self': 'TdPlayerPawn', 'cylinder': 'CylinderComponent'},
+     [F('to', 'y', 0, 15), F('self.Physics', 'y', 0, 15), F('self.bLockBase', 'b', choices=[1]), F('self.bStatic', 'b', choices=[0]), F('self.bDeleteMe', 'b', choices=[0]), F('self.Location+8', 'f', -9000, 9000), F('cylinder.CollisionHeight', 'f', 0, 100),
+      F('self.bIsWallWalking', 'b'), F('self.NewFloorSmooth', 'f', -9, 9), F('self.EnterFallingHeight', 'f', -9, 9), F('self.AnimLockRefCount', 'y', 0, 9)],
+     [('self.bIsWallWalking', 'b'), ('self.NewFloorSmooth', 'f'), ('self.EnterFallingHeight', 'f'), ('self.AnimLockRefCount', 'y'), ('cleared', 'b')],
+     title='ATdPawn::setPhysics', args=['to', 0, 0, 0, bits(1.)], refs={'self.CylinderComponent': 'cylinder', 'self.CollisionComponent': 'cylinder'},
+     globals={0x20567F8: 0, 0x20567F4: 0}, stubs={0xEF02E0: Stub('ClearTimer', 3, cleared), 0xEFA9E0: Stub('AActor::setPhysics', 5, count('base'))},
+     note='AActor::setPhysics is answered, the base is locked')
+
+case('tick_special', 0x12C4650, 0x12C46A6, 'src/core/me_parkour.cpp:2531', {'self': 'TdPlayerPawn'},
+     [F('dt', 'f', .001, .4, far=False), F('self.bDeleteMe', 'b', choices=[0]), F('self.GravityModifierTimer', 'f', -.1, 1), F('self.GravityModifier', 'f', 0, 2),
+      F('self.Role', 'y', choices=[2]), F('self.Physics', 'y', choices=[1]), F('self.MovementState', 'y', choices=[0]), F('self.ASPollSlots', 'i', choices=[10]),
+      F('self.ASFilterTime', 'f', choices=[bits(1.)]), F('self.ASPollInterval', 'f', choices=[bits(.1)]), F('self.ASSlotPointer', 'i', choices=[0])],
+     [('self.GravityModifierTimer', 'f'), ('self.GravityModifier', 'f')], title='ATdPlayerPawn::TickSpecial', args=['dt'],
+     stubs={0x12BED30: Stub('ATdPawn::TickSpecial', 1, count('base')), 0x12C3E60: Stub('sounds', 1, count('sounds'))},
+     note='the timer of gravity: the tick of the class above and the sounds are answered')
+
+# The nine kinds of custom animation, each with its node for either view.
+SLOTS = [('CustomCannedNode1p', 'CustomCannedNode3p'), ('CustomCannedUpperBodyNode1p', 'CustomCannedUpperBodyNode3p'), ('CustomFullBodyNode1p', 'CustomFullBodyNode3p'),
+         ('CustomFullBodyDirNode1p', 'CustomFullBodyDirNode3p'), ('CustomUpperBodyNode1p', 'CustomUpperBodyNode3p'), ('CustomLowerBodyNode1p', 'CustomLowerBodyNode3p'),
+         ('CustomCameraNode',), ('CustomWeaponNode1p', 'CustomWeaponNode3p'), ('CustomFaceNode',)]
+NODES = {f'n{i}': name for i, name in enumerate(n for pair in SLOTS for n in pair)}
+SEQUENCES = {n: 's' + n[1:] for n in NODES}
+
+
+def the_sequence(m, this, args):
+    n = label(m, this)
+    m.log['asked.' + n] = 1
+    return m.objects['s' + n[1:]]
+
+
+def notified(m, this, args):
+    m.log['event.OnAnimationStopped'] = m.log.get('event.OnAnimationStopped', 0) + 1
+    m.log['told.' + label(m, args[0])] = 1
+
+
+def slot_choice(v, r):
+    v['kind'] = r.randrange(9) if r.random() < .95 else 9
+
+
+STATE = [F(f'self.{name}', f'r:{n}', choices=[0, 1, 1, 1]) for n, name in NODES.items()]
+WEIGHTS = [f'{n}.Children[{k}].Weight' for n in NODES for k in (0, 1)]
+case('stop_custom_anim', 0x12BAB30, 0x12BAD9E, 'src/core/me_player.cpp:744',
+     {'self': 'TdPlayerPawn', 'move': 'TdMove', **{n: 'TdAnimNodeSlot' for n in NODES}, **{s: 'AnimNodeSequence' for s in SEQUENCES.values()}},
+     [F('kind', 'y', 0, 9), F('blend', 'f', 0, 1), *STATE, F('self.MovementState', 'y', choices=[0]), F('move.CurrentCustomAnimName', 'i', 1, 3, far=False),
+      F('move.CurrentCustomAnimName+4', 'i', choices=[0]), *[F(f'{s}.AnimSeqName', 'i', 1, 3, far=False) for s in SEQUENCES.values()],
+      *[F(f'{s}.AnimSeqName+4', 'i', choices=[0]) for s in SEQUENCES.values()], *[F(f'{n}.bIsPlayingCustomAnim', 'b') for n in NODES],
+      *[F(w, 'f', 0, 1) for w in WEIGHTS], *[F(f'{n}.BlendTimeToGo', 'f', 0, 1) for n in NODES], *[F(f'{n}.TargetChildIndex', 'i', choices=[0, 1]) for n in NODES],
+      *[F(f'{n}.CustomChildIndex', 'i', choices=[0, 1, 1, 1]) for n in NODES]],
+     [(f'{n}.bIsPlayingCustomAnim', 'b') for n in NODES] + [(w, 'f') for w in WEIGHTS] + [(f'{n}.TargetWeight[{k}]', 'f') for n in NODES for k in (0, 1)]
+     + [(f'{n}.BlendTimeToGo', 'f') for n in NODES] + [(f'{n}.TargetChildIndex', 'i') for n in NODES] + [('event.OnAnimationStopped', 'i')],
+     title='ATdPawn::StopCustomAnim with UAnimNodeSlot::StopCustomAnim, UAnimNodeSlot::GetCustomAnimNodeSeq', args=['kind', 'blend'], host='native:StopCustomAnim',
+     arrays={'self.Moves': 1, **{f'{n}.Children': 2 for n in NODES}, **{f'{n}.TargetWeight': 2 for n in NODES}}, elements={f'{n}.Children': CHILD for n in NODES},
+     refs={'self.Moves[0]': 'move', **{f'{n}.Children[1].Anim': s for n, s in SEQUENCES.items()}}, code=[(0xCF3180, 0xCF31A5), (0xCF3270, 0xCF3293), (0xCEFF80, 0xCF0036)],
+     stubs={0x12B0600: Stub('OnAnimationStopped', 1, notified), 0xCF0580: Stub('cast', 0, lambda m, this, args: stack(m))}, shape=slot_choice)
