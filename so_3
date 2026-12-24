@@ -1,0 +1,17 @@
+Traceback (most recent call last):
+  File "E:\PSVita\Mirrors-Edge\worktrees\ui-1\tools\ui_tree_bench\stack.py", line 206, in <module>
+    sys.exit(1 if sum(compare(p) for p in sys.argv[1:]) else 0)
+                  ~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "E:\PSVita\Mirrors-Edge\worktrees\ui-1\tools\ui_tree_bench\stack.py", line 206, in <genexpr>
+    sys.exit(1 if sum(compare(p) for p in sys.argv[1:]) else 0)
+                      ~~~~~~~^^^
+  File "E:\PSVita\Mirrors-Edge\worktrees\ui-1\tools\ui_tree_bench\stack.py", line 27, in compare
+    rows = [line.split('\t') for line in pathlib.Path(path).read_text(encoding='utf-8').splitlines()]
+                                         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^
+  File "C:\Python314\Lib\pathlib\__init__.py", line 787, in read_text
+    with self.open(mode='r', encoding=encoding, errors=errors, newline=newline) as f:
+         ~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python314\Lib\pathlib\__init__.py", line 771, in open
+    return io.open(self, mode, buffering, encoding, errors, newline)
+           ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: 'stk_3.txt'

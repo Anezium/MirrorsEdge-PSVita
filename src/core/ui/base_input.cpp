@@ -125,7 +125,8 @@ bool fits(uint8_t mask, uint32_t pressed) {
     return true;
 }
 
-Name meaning(Runtime& r, Object* o, const InputEvent& event) {  // 0x00c79da0
+// 0x00c79da0
+Name meaning(Runtime& r, Object* o, const InputEvent& event) {
     const auto stack = apt::property(o, "StateStack").array();
     for (int32_t i = stack.num - 1; i >= 0; --i) {
         const auto* keys = keys_of(r, o, static_cast<Object**>(stack.data)[i]->cls);
@@ -142,13 +143,15 @@ bool accepts(Runtime& r, Object* scene, int32_t player) {
     return player >= 0 && player < kPlayers && r.world.get_byte(scene, "PlayerInputMask") >> player & 1;
 }
 
-void subscribe(Runtime& r, Object* scene, Name key, Object* widget, int32_t player) {  // UIScene 0x00c7d130
+// UIScene 0x00c7d130
+void subscribe(Runtime& r, Object* scene, Name key, Object* widget, int32_t player) {
     auto& entry = input_of(r).subscribed[scene][id_of(key)];
     if (!accepts(r, scene, player)) return;
     auto& list = entry.widgets[player];
     if (std::find(list.begin(), list.end(), widget) == list.end()) list.insert(list.begin(), widget);
 }
-void unsubscribe(Runtime& r, Object* scene, Name key, Object* widget, int32_t player) {  // UIScene 0x00c6ca30
+// UIScene 0x00c6ca30
+void unsubscribe(Runtime& r, Object* scene, Name key, Object* widget, int32_t player) {
     auto& keys = input_of(r).subscribed[scene];
     const auto entry = keys.find(id_of(key));
     if (entry == keys.end() || !accepts(r, scene, player)) return;
@@ -183,7 +186,8 @@ bool run_actions(Runtime& r, Object* o, const InputEvent& event) {
     return used;
 }
 
-bool offer(Runtime& r, Object* o, const InputEvent& event) {  // 0x00c7cc60
+// 0x00c7cc60
+bool offer(Runtime& r, Object* o, const InputEvent& event) {
     bool used = false;
     if (delegate_call(r, o, "OnRawInputKey", {event}, &used) && used) return true;
     if (run_actions(r, o, event)) return true;
@@ -212,7 +216,8 @@ uint8_t mode_of(Runtime& r, Object* scene) {
 
 }  // namespace
 
-bool scene_input(Runtime& r, Object* scene, InputEvent event) {  // UIScene 23C 0x00c7d350, for a stick 0x00c7d580
+// UIScene 23C 0x00c7d350, for a stick 0x00c7d580
+bool scene_input(Runtime& r, Object* scene, InputEvent event) {
     const uint8_t mode = mode_of(r, scene);  // 0x00c55b90
     if (mode == None) return false;
     if (!accepts(r, scene, event.player)) return mode != MatchingOnly;
@@ -231,7 +236,8 @@ bool scene_input(Runtime& r, Object* scene, InputEvent event) {  // UIScene 23C 
 
 namespace {
 
-bool client_input(Runtime& r, const InputEvent& event) {  // GameUISceneClient 144 0x00c278f0, 148 0x00c213e0
+// GameUISceneClient 144 0x00c278f0, 148 0x00c213e0
+bool client_input(Runtime& r, const InputEvent& event) {
     auto& held = input_of(r).held;
     if (event.event == KeyEvent::Released || event.event == KeyEvent::Repeat)
         if (const auto at = std::find(held.begin(), held.end(), event.key); at != held.end()) {
@@ -263,7 +269,8 @@ Name stick_key(Runtime& r, Name axis, bool positive) {
 bool blocked(Runtime& r) { return apt::property(r.interaction, "BlockUIInputSemaphore").data &&
                                   apt::property(r.interaction, "BlockUIInputSemaphore").as<int32_t>(PropKind::Int); }
 
-bool screen_key(Runtime& r, Object* o, const InputEvent& event) {  // UIScreenObject 200, 0x00c554f0
+// UIScreenObject 200, 0x00c554f0
+bool screen_key(Runtime& r, Object* o, const InputEvent& event) {
     const auto& text = names().str(event.alias);
     const bool now = event.event == KeyEvent::Pressed || event.event == KeyEvent::Repeat;
     if (text == "Consume") return true;
@@ -283,7 +290,8 @@ bool screen_key(Runtime& r, Object* o, const InputEvent& event) {  // UIScreenOb
     return false;
 }
 
-bool screen_axis(Runtime& r, Object* o, const InputEvent& event) {  // UIScreenObject 204, 0x00c55690
+// UIScreenObject 204, 0x00c55690
+bool screen_axis(Runtime& r, Object* o, const InputEvent& event) {
     const auto& text = names().str(event.alias);
     if (text == "Consume") return true;
     const Face face = text == "NavFocusUp" ? Top : text == "NavFocusDown" ? Bottom : text == "NavFocusLeft" ? Left : Right;
@@ -291,7 +299,8 @@ bool screen_axis(Runtime& r, Object* o, const InputEvent& event) {  // UIScreenO
     return navigate(r, o, nullptr, face, event.player);
 }
 
-bool scene_key(Runtime& r, Object* scene, const InputEvent& event) {  // UIScene 200, 0x00c5aae0
+// UIScene 200, 0x00c5aae0
+bool scene_key(Runtime& r, Object* scene, const InputEvent& event) {
     if (event.event == KeyEvent::Released) {
         const auto& text = names().str(event.alias);
         if (text == "CloseScene") return r.close(scene), true;
@@ -300,7 +309,8 @@ bool scene_key(Runtime& r, Object* scene, const InputEvent& event) {  // UIScene
     return screen_key(r, scene, event);
 }
 
-bool button_key(Runtime& r, Object* o, const InputEvent& event) {  // UIButton 200, 0x00c83be0
+// UIButton 200, 0x00c83be0
+bool button_key(Runtime& r, Object* o, const InputEvent& event) {
     const auto& t = r.impl().types;
     if (names().str(event.alias) != "Clicked") return screen_key(r, o, event);
     if (event.event == KeyEvent::Pressed || event.event == KeyEvent::DoubleClick) {
@@ -321,7 +331,8 @@ bool button_key(Runtime& r, Object* o, const InputEvent& event) {  // UIButton 2
     deactivate_class(r, o, t.pressed, event.player);
     return true;
 }
-bool bar_button_key(Runtime& r, Object* o, const InputEvent& event) {  // TdUIButtonBarButton 200, 0x01268660
+// TdUIButtonBarButton 200, 0x01268660
+bool bar_button_key(Runtime& r, Object* o, const InputEvent& event) {
     const bool used = button_key(r, o, event);
     if (used) delegate_call(r, o, "OnClickNotification", {o, event});
     return used;
@@ -395,7 +406,8 @@ void forget_input(Runtime& r, Object* o) {
         if (auto* child = child_of(r, o, i)) forget_input(r, child);
 }
 
-void update_input(Runtime& r) {  // 0x00c2ddc0
+// 0x00c2ddc0
+void update_input(Runtime& r) {
     auto& input = input_of(r);
     const auto scenes = apt::property(r.client, "ActiveScenes").array();
     bool processing = false, flush = scenes.num > 0;

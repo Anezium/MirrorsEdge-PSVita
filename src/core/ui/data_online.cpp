@@ -144,7 +144,8 @@ struct Service {
         std::memcpy(slot(self, property.c_str()), &none, sizeof none);
     }
 
-    void read(uint8_t player, Object* profile) const {  // 01199fe0
+    // 01199fe0
+    void read(uint8_t player, Object* profile) const {
         if (!cache() || *slot(self, "CachedProfileUserNum") != player) {
             auto* fresh = rt.vm.new_object(profile->cls, self, profile->cls->name);
             rt.world.set_object(self, "CachedProfile", fresh);
@@ -174,7 +175,8 @@ struct Service {
         done("OnReadProfileSettingsComplete", Success);  // the values of profile.sav are good in any case
     }
 
-    void write(Object* profile) const {  // 0119a2b0
+    // 0119a2b0
+    void write(Object* profile) const {
         if (ready() && save().profile) {
             *slot(profile, "AsyncState") = Writing;
             append_settings_version(profile);
@@ -188,7 +190,6 @@ struct Service {
     }
 };
 
-#define NATIVE(name) void name(Vm& vm, Frame& f, Object* self, uint8_t* result)
 #define NEVER                 \
     (void)self;               \
     (void)result;             \
@@ -205,7 +206,8 @@ void answer(uint8_t* result, bool yes) {
     if (result) std::memcpy(result, &value, sizeof value);
 }
 
-NATIVE(ReadProfile) {
+// 0x01198c50
+void ReadProfile(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     const auto player = take<uint8_t>(vm, f);
     auto* profile = take<Object*>(vm, f);
@@ -213,7 +215,8 @@ NATIVE(ReadProfile) {
     if (profile) Service{*save().runtime, self}.read(player, profile);
     answer(result, profile != nullptr);
 }
-NATIVE(WriteProfile) {
+// 0x01198b80
+void WriteProfile(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     take<uint8_t>(vm, f);
     auto* profile = take<Object*>(vm, f);
@@ -221,7 +224,8 @@ NATIVE(WriteProfile) {
     if (profile) Service{*save().runtime, self}.write(profile);
     answer(result, true);
 }
-NATIVE(GetLastError) {  // 0119a550: what went wrong last, for the message of the first page. Ours never fails there
+// 0119a550: what went wrong last, for the message of the first page. Ours never fails there
+void GetLastError(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     ScriptArray text;
     auto* to = reinterpret_cast<ScriptArray*>(vm.get_ref(f, reinterpret_cast<uint8_t*>(&text)));
@@ -229,26 +233,30 @@ NATIVE(GetLastError) {  // 0119a550: what went wrong last, for the message of th
     str_set(*to, "");
     if (result) *result = Success;
 }
-NATIVE(CopyProfile) {  // 011999f0
+// 0x01198d20, 011999f0
+void CopyProfile(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     auto* from = take<Object*>(vm, f);
     auto* to = take<Object*>(vm, f);
     vm.finish(f);
     if (from && to) copy_settings(from, to);
 }
-NATIVE(ClearCache) {  // 011985b0
+// 0x011987f0, 011985b0
+void ClearCache(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     vm.finish(f);
     vm.world->set_object(self, "CachedProfile", nullptr);
 }
-NATIVE(NoSaving) {  // 01199650
+// 0x01198830, 01199650
+void NoSaving(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     vm.get_bool(f);
     vm.finish(f);
     vm.world->set_bool(self, "bNoSaving", true);
 }
 // 0119b580. The card is there from the start, and each file is checked when it is read.
-NATIVE(InitializeToC) {
+// 0x01198930
+void InitializeToC(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     const auto player = take<uint8_t>(vm, f);
     vm.get_bool(f);
@@ -260,13 +268,15 @@ NATIVE(InitializeToC) {
     vm.world->set_bool(self, "SystemReady", true);  // 011995c0
     Service{*save().runtime, self}.done("OnInitializeComplete", Success);
 }
-NATIVE(CheckStorage) {
+// 0x011988f0
+void CheckStorage(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     vm.finish(f);
     answer(result, true);
 }
 // Only the ghosts of the time trials go this way.
-NATIVE(ReadSaveData) {
+// 0x01198a10
+void ReadSaveData(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     take<uint8_t>(vm, f);
     vm.get_int(f);
@@ -276,13 +286,15 @@ NATIVE(ReadSaveData) {
     Service{*save().runtime, self}.done("OnReadDataComplete", Failure);
 }
 
-NATIVE(SetFiles) {  // 01198690
+// 01198690
+void SetFiles(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     save().files = vm.get_object(f);
     vm.finish(f);
     if (vm.me_state) vm.me_state->ts_system = save().files;
 }
-NATIVE(GetFiles) {  // 01198700
+// 01198700
+void GetFiles(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     vm.finish(f);
     if (result) std::memcpy(result, &save().files, sizeof(Object*));
@@ -290,55 +302,59 @@ NATIVE(GetFiles) {  // 01198700
 
 // ---- Tp ----
 
-NATIVE(Services) {
+void Services(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     vm.finish(f);
     auto* service = vm.world->get_object(vm.world->game_engine(), "OnlineSubsystem");
     if (result) std::memcpy(result, &service, sizeof service);
 }
 
-NATIVE(Nothing) {
+// 0x00adb4c0, 0x01198740, 0x011988b0
+void Nothing(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     vm.finish(f);
 }
-NATIVE(No) {
+// 0x01199730
+void No(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     vm.finish(f);
     answer(result, false);
 }
-NATIVE(NoForPlayer) {
+void NoForPlayer(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     take<uint8_t>(vm, f);
     vm.finish(f);
     answer(result, false);
 }
-NATIVE(SignedIn) {  // 0x011cdb10: every pad has the profile of this machine, with an account or without
+// 0x011cdb10: every pad has the profile of this machine, with an account or without
+void SignedIn(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     take<uint8_t>(vm, f);
     vm.finish(f);
     answer(result, true);
 }
-NATIVE(TickNothing) {
+// 0x01199590
+void TickNothing(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     vm.get_float(f);
     vm.finish(f);
 }
-NATIVE(ForgetInt) {
+void ForgetInt(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     vm.get_int(f);
     vm.finish(f);
 }
-NATIVE(ForgetByte) {
+void ForgetByte(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     take<uint8_t>(vm, f);
     vm.finish(f);
 }
-NATIVE(ForgetReference) {
+void ForgetReference(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     take<uint8_t>(vm, f);
     vm.finish(f);
 }
-NATIVE(NoLogin) {
+void NoLogin(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     vm.get_bool(f);
     vm.finish(f);

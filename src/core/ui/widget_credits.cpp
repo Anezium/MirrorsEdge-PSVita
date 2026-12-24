@@ -107,7 +107,8 @@ float now(Runtime& r) {
     return info ? r.world.get_float(info, "RealTimeSeconds") : 0.f;
 }
 
-void credits_pre_render(Runtime& r, Object* scene) {  // 0x01278250
+// 0x01278250
+void credits_pre_render(Runtime& r, Object* scene) {
     r.impl().widget_tables["Engine.UIScene"].pre_render(r, scene);
     r.impl().credits.reset();
     credits(r, scene).read();

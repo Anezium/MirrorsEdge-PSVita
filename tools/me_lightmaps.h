@@ -110,11 +110,13 @@ class LightPages {
         size_t binding;
         float emission = 0.f;
     };
-    static constexpr int side = 1024;
+    int side = 1024;
     struct Page {
         struct Row { int y, height, used; };
+        int side;
         std::vector<Row> rows;
-        std::vector<uint32_t> pixels = std::vector<uint32_t>(side * side);
+        std::vector<uint32_t> pixels;
+        explicit Page(int s) : side(s), pixels(size_t(s) * size_t(s)) {}
 
         // A wide chart should not retire the remaining space of a row.
         // Narrower charts later in the height ordering can still use it.
@@ -162,7 +164,12 @@ class LightPages {
 
 public:
     explicit LightPages(const std::filesystem::path& dir) : dir_(dir) {}
-    void limit(int side_of_a_plane) { largest_ = side_of_a_plane; }  // 0: the second level, as for the chapters
+    // 0: the second level, as for the chapters. A page then holds two whole planes across, with their borders; the GPU
+    // reads these pages in rows, so their side is only a multiple of 8.
+    void limit(int side_of_a_plane) {
+        largest_ = side_of_a_plane;
+        if (largest_) side = 2 * largest_ + 16;
+    }
 
     int append(vita::SceneData& scene, const MeLightMap& lm, const std::string& name,
                size_t first_vertex) {
@@ -243,7 +250,7 @@ public:
             int left = 0, top = 0;
             size_t i = 0;
             for (;; ++i) {
-                if (i == pages.size()) pages.emplace_back();
+                if (i == pages.size()) pages.emplace_back(side);
                 if (pages[i].place(chart, left, top)) break;
             }
             auto& page = pages[i];

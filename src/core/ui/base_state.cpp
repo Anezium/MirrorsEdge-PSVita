@@ -49,7 +49,8 @@ int32_t index_in(const ScriptArray& list, const Object* wanted) {
 uint8_t priority_of(Object* state) { return apt::property(state, "StackPriority").as<uint8_t>(PropKind::Byte); }
 uint8_t mask_of(Object* state) { return apt::property(state, "PlayerIndexMask").as<uint8_t>(PropKind::Byte); }
 bool active_for(Object* state, int32_t player) { return mask_of(state) & (1u << (player & 31)); }
-uint8_t own_priority(Object* state) {  // 0x00c2c5b0: the one of the archetype, else of the class
+// 0x00c2c5b0: the one of the archetype, else of the class
+uint8_t own_priority(Object* state) {
     const auto* model = state->archetype ? state->archetype : state->cls->cdo;
     return model ? apt::property(model, "StackPriority").as<uint8_t>(PropKind::Byte) : priority_of(state);
 }
@@ -120,7 +121,8 @@ void pass_to_children(Runtime& r, Object* o, bool on, int32_t player) {
     }
 }
 
-void set_active_control(Runtime& r, Object* o, Object* control) {  // client 17C, 0x00c1eb70
+// client 17C, 0x00c1eb70
+void set_active_control(Runtime& r, Object* o, Object* control) {
     if (!scene_of(r, o) || !r.client) return;
     r.world.set_object(r.client, "ActiveControl", control);
     if (control) r.sound(r.world.get_name(control, "MouseEnterCue"), 0);
@@ -233,16 +235,19 @@ bool leave_active(Runtime& r, Object* state, Object* o, int32_t player) {
     return leave_state(r, state, o, player);
 }
 
-bool screen_activate(Runtime& r, Object* o, Object* state, int32_t player) {  // 0x00c599e0
+// 0x00c599e0
+bool screen_activate(Runtime& r, Object* o, Object* state, int32_t player) {
     if (!state || index_in(apt::property(o, "InactiveStates").array(), state) < 0) return false;
     return state->is_a(r.impl().types.active) ? enter_active(r, state, o, player) : enter_state(r, state, o, player);
 }
-bool screen_deactivate(Runtime& r, Object* o, Object* state, int32_t player) {  // 0x00c59cb0
+// 0x00c59cb0
+bool screen_deactivate(Runtime& r, Object* o, Object* state, int32_t player) {
     if (!state || index_in(apt::property(o, "InactiveStates").array(), state) < 0) return false;
     return state->is_a(r.impl().types.active) ? leave_active(r, state, o, player) : leave_state(r, state, o, player);
 }
 template<bool (*Change)(Runtime&, Object*, Object*, int32_t)>
-bool widget_change(Runtime& r, Object* o, Object* state, int32_t player) {  // 0x00c81fa0, 0x00c820f0
+// 0x00c81fa0, 0x00c820f0
+bool widget_change(Runtime& r, Object* o, Object* state, int32_t player) {
     const auto top = [&] { const auto& s = stack_of(o); return s.num ? static_cast<Object**>(s.data)[s.num - 1] : nullptr; };
     auto* before = top();
     const bool changed = Change(r, o, state, player);
@@ -250,22 +255,26 @@ bool widget_change(Runtime& r, Object* o, Object* state, int32_t player) {  // 0
     return changed;
 }
 
-bool screen_enable(Runtime& r, Object* o, bool on, int32_t player) {  // 0x00c59fd0
+// 0x00c59fd0
+bool screen_enable(Runtime& r, Object* o, bool on, int32_t player) {
     const auto& t = r.impl().types;
     return activate_class(r, o, on ? t.enabled : t.disabled, player);
 }
 
 // ---- focus ----
 
-bool contains(Runtime& r, Object* o, const Object* child) {  // 0x00c59300
+// 0x00c59300
+bool contains(Runtime& r, Object* o, const Object* child) {
     const auto& list = children_of(r, o);
     return child && index_in(list, child) >= 0;
 }
-bool passes_focus(Runtime& r, Object* o, Object* child) {  // 0x00c5a3a0
+// 0x00c5a3a0
+bool passes_focus(Runtime& r, Object* o, Object* child) {
     return child && (contains(r, o, child) || child->is_a(r.impl().types.context_menu));
 }
 
-bool screen_can_focus(Runtime& r, Object* o, int32_t player) {  // 0x00c5f4b0
+// 0x00c5f4b0
+bool screen_can_focus(Runtime& r, Object* o, int32_t player) {
     auto& w = r.world;
     if (w.get_bool(o, "bHidden") || !enabled(r, o, player, true) || player >= kPlayers) return false;
     if (!(w.get_byte(o, "PlayerInputMask") & 1u << (player & 31))) return false;
@@ -274,12 +283,14 @@ bool screen_can_focus(Runtime& r, Object* o, int32_t player) {  // 0x00c5f4b0
         if (auto* child = child_of(r, o, i); child && r.ops(child).can_accept_focus(r, child, player)) return true;
     return false;
 }
-bool widget_can_focus(Runtime& r, Object* o, int32_t player) {  // 0x00c5fe00
+// 0x00c5fe00
+bool widget_can_focus(Runtime& r, Object* o, int32_t player) {
     if (uint32_t(apt::property(o, "PrivateFlags").as<int32_t>(PropKind::Int)) & 4u) return false;
     return screen_can_focus(r, o, player);
 }
 
-bool screen_set_focus(Runtime& r, Object* o, Object* sender, int32_t player) {  // 0x00c74180
+// 0x00c74180
+bool screen_set_focus(Runtime& r, Object* o, Object* sender, int32_t player) {
     if (r.world.get_bool(o, "bHidden")) return false;
     const auto& ops = r.ops(o);
     if (!sender ? ops.can_accept_focus(r, o, player) : sender == parent_of(r, o)) {
@@ -290,7 +301,8 @@ bool screen_set_focus(Runtime& r, Object* o, Object* sender, int32_t player) {  
     return is_widget(r, sender) && passes_focus(r, o, sender) && ops.gain_focus(r, o, sender, player, true);
 }
 
-bool screen_focus_child(Runtime& r, Object* o, Object* child, int32_t player) {  // 0x00c5a400
+// 0x00c5a400
+bool screen_focus_child(Runtime& r, Object* o, Object* child, int32_t player) {
     if (!child) {
         const auto* targets = targets_of(o, player);
         auto* first = targets ? targets->first : nullptr;
@@ -300,7 +312,8 @@ bool screen_focus_child(Runtime& r, Object* o, Object* child, int32_t player) { 
     return child == focused_child(o, player);
 }
 
-bool screen_kill_focus(Runtime& r, Object* o, Object* sender, int32_t player) {  // 0x00c74260
+// 0x00c74260
+bool screen_kill_focus(Runtime& r, Object* o, Object* sender, int32_t player) {
     const auto& ops = r.ops(o);
     if (!sender ? active_state(o, r.impl().types.focused, player) != nullptr : sender == parent_of(r, o)) {
         if (auto* child = focused_child(o, player)) {
@@ -312,14 +325,16 @@ bool screen_kill_focus(Runtime& r, Object* o, Object* sender, int32_t player) { 
     return is_widget(r, sender) && passes_focus(r, o, sender) && ops.lose_focus(r, o, sender, player);
 }
 
-void put_focus(Object* o, Object* child, int32_t player) {  // 0x00c219e0
+// 0x00c219e0
+void put_focus(Object* o, Object* child, int32_t player) {
     if (auto* entry = focus_of(o, player)) {
         entry->focused = child;
         if (child) entry->last = child;
     }
 }
 
-bool screen_gain_focus(Runtime& r, Object* o, Object* child, int32_t player, bool) {  // 0x00c5f100
+// 0x00c5f100
+bool screen_gain_focus(Runtime& r, Object* o, Object* child, int32_t player, bool) {
     const auto& t = r.impl().types;
     if (r.world.get_bool(o, "bNeverFocus")) return false;
     bool lost = true;
@@ -359,7 +374,8 @@ bool screen_gain_focus(Runtime& r, Object* o, Object* child, int32_t player, boo
     return finish();
 }
 
-bool screen_lose_focus(Runtime& r, Object* o, Object* child, int32_t player) {  // 0x00c5f3a0
+// 0x00c5f3a0
+bool screen_lose_focus(Runtime& r, Object* o, Object* child, int32_t player) {
     const auto& t = r.impl().types;
     if (const auto* targets = targets_of(o, player); targets && targets->pending & 1u) return false;
     if ((!child || inactive_state(o, t.focused)) && !deactivate_class(r, o, t.focused, player)) return false;
@@ -370,7 +386,8 @@ bool screen_lose_focus(Runtime& r, Object* o, Object* child, int32_t player) {  
 
 }  // namespace
 
-Object* active_state(Object* o, const Class* type, int32_t player) {  // 0x00c59870
+// 0x00c59870
+Object* active_state(Object* o, const Class* type, int32_t player) {
     const auto& stack = stack_of(o);
     for (int32_t i = 0; i < stack.num; ++i) {
         auto* state = static_cast<Object**>(stack.data)[i];
@@ -379,7 +396,8 @@ Object* active_state(Object* o, const Class* type, int32_t player) {  // 0x00c59
     return nullptr;
 }
 
-Object* current_state(Object* o, int32_t player) {  // 0x00c59810
+// 0x00c59810
+Object* current_state(Object* o, int32_t player) {
     const auto& stack = stack_of(o);
     for (int32_t i = stack.num - 1; i >= 0; --i) {
         auto* state = static_cast<Object**>(stack.data)[i];
@@ -388,7 +406,8 @@ Object* current_state(Object* o, int32_t player) {  // 0x00c59810
     return nullptr;
 }
 
-bool activate_class(Runtime& r, Object* o, const Class* type, int32_t player, Object** which) {  // 0x00c59a40
+// 0x00c59a40
+bool activate_class(Runtime& r, Object* o, const Class* type, int32_t player, Object** which) {
     if (!type) return false;
     for (int32_t i = 0; i < apt::property(o, "InactiveStates").array().num; ++i) {
         auto* state = static_cast<Object**>(apt::property(o, "InactiveStates").array().data)[i];
@@ -399,7 +418,8 @@ bool activate_class(Runtime& r, Object* o, const Class* type, int32_t player, Ob
     return false;
 }
 
-bool deactivate_class(Runtime& r, Object* o, const Class* type, int32_t player, Object** which) {  // 0x00c59d10
+// 0x00c59d10
+bool deactivate_class(Runtime& r, Object* o, const Class* type, int32_t player, Object** which) {
     if (!type) return false;
     for (int32_t i = stack_of(o).num - 1; i >= 0; --i) {
         if (i >= stack_of(o).num) continue;
@@ -411,7 +431,8 @@ bool deactivate_class(Runtime& r, Object* o, const Class* type, int32_t player, 
     return false;
 }
 
-bool enabled(Runtime& r, Object* o, int32_t player, bool owners) {  // 0x00c5a050
+// 0x00c5a050
+bool enabled(Runtime& r, Object* o, int32_t player, bool owners) {
     const auto* type = r.impl().types.enabled;
     if (!active_state(o, type, player)) return false;
     if (owners)
@@ -420,14 +441,16 @@ bool enabled(Runtime& r, Object* o, int32_t player, bool owners) {  // 0x00c5a05
     return true;
 }
 
-Object* focused_control(Object* o, bool deep, int32_t player) {  // 0x00c5a2d0
+// 0x00c5a2d0
+Object* focused_control(Object* o, bool deep, int32_t player) {
     auto* child = focused_child(o, player);
     if (child && deep)
         if (auto* below = focused_control(child, true, player)) return below;
     return child;
 }
 
-Object* last_focused(Object* o, int32_t player) {  // 0x00c5a320, of this widget alone
+// 0x00c5a320, of this widget alone
+Object* last_focused(Object* o, int32_t player) {
     const auto* entry = focus_of(o, player);
     return entry ? entry->last : nullptr;
 }

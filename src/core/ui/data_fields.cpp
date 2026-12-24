@@ -84,7 +84,8 @@ const char* list_name(bool persistent) { return persistent ? "PersistentDataFiel
 ScriptArray& array_at(const apt::Value& value) { return *reinterpret_cast<ScriptArray*>(const_cast<uint8_t*>(value.data)); }
 int32_t stride_of(const apt::Value& list) { return prop_element_stride(prop_inner(list.property)); }
 
-int32_t find_field(const Object* self, Name field, bool persistent) {  // 00cb3750
+// 00cb3750
+int32_t find_field(const Object* self, Name field, bool persistent) {
     const auto list = apt::property(self, list_name(persistent));
     for (int32_t i = 0; i < list.array().num; ++i)
         if (list.element(i).field("PropertyTag").as<Name>(PropKind::Name) == field) return i;
@@ -96,14 +97,16 @@ void empty_list(const apt::Value& list) {
         prop_destroy_elem(prop_inner(list.property), static_cast<uint8_t*>(array.data) + i * stride_of(list));
     array_free(array);
 }
-void start_fields(const Object* self) {  // 00cc1b20
+// 00cc1b20
+void start_fields(const Object* self) {
     const auto from = apt::property(self, "PersistentDataFields"), to = apt::property(self, "RuntimeDataFields");
     if (!from.data || !to.data || to.array().num) return;
     array_resize(array_at(to), from.array().num, stride_of(to));
     for (int32_t i = 0; i < from.array().num; ++i)
         prop_copy_elem(prop_inner(to.property), const_cast<uint8_t*>(to.element(i).data), from.element(i).data);
 }
-bool add_field(const Object* self, Name field, uint8_t type, bool persistent, int32_t* count) {  // 00cbb9e0
+// 00cbb9e0
+bool add_field(const Object* self, Name field, uint8_t type, bool persistent, int32_t* count) {
     if (field.none()) return false;
     bool any = false;
     for (const bool which : {true, false}) {
@@ -119,7 +122,8 @@ bool add_field(const Object* self, Name field, uint8_t type, bool persistent, in
     }
     return any;
 }
-bool remove_field(const Object* self, Name field) {  // 00cc6c60
+// 00cc6c60
+bool remove_field(const Object* self, Name field) {
     const int32_t i = field.none() ? -1 : find_field(self, field, false);
     if (i < 0) return false;
     const auto list = apt::property(self, "RuntimeDataFields");
@@ -148,7 +152,8 @@ void put_value(const apt::Value& one, const FieldValue& value) {
 }
 
 class Dynamic : public Provider {
-    void fields(Runtime&, Object* self, std::vector<Field>& out) const override {  // 00cb5e70
+    // 00cb5e70
+    void fields(Runtime&, Object* self, std::vector<Field>& out) const override {
         const auto list = apt::property(self, "RuntimeDataFields");
         for (int32_t i = 0; i < list.array().num; ++i) {
             const auto one = list.element(i);
@@ -159,7 +164,8 @@ class Dynamic : public Provider {
         if (field.empty()) return {};
         return apt::property(self, "RuntimeDataFields").element(find_field(self, names().make(field), false));
     }
-    bool get(Runtime&, Object* self, const std::string& field, int32_t, FieldValue& out) const override {  // 00cc2350
+    // 00cc2350
+    bool get(Runtime&, Object* self, const std::string& field, int32_t, FieldValue& out) const override {
         const auto one = entry(self, field);
         if (!one.data) return false;
         const auto range = one.field("RangeValue"), rows = one.field("ArrayValue");
@@ -174,7 +180,8 @@ class Dynamic : public Provider {
         out.whole_numbers = range.field("bIntRange").flag();
         return out.set = true;
     }
-    bool set(Runtime&, Object* self, const std::string& field, int32_t, const FieldValue& value) const override {  // 00cbbb80
+    // 00cbbb80
+    bool set(Runtime&, Object* self, const std::string& field, int32_t, const FieldValue& value) const override {
         const auto one = entry(self, field);
         if (!one.data) return false;
         put_value(one, value);
@@ -191,7 +198,8 @@ private:
     const char* data_;
     bool adds_;  // a field nobody knows yet is made when it is written, 00cb34f0
     Object* default_provider(Runtime& rt, Object* self) const override { return rt.world.get_object(self, data_); }
-    void initialize(Runtime& rt, Object* self) const override {  // 00cd7550, 00cd75d0
+    // 00cd7550, 00cd75d0
+    void initialize(Runtime& rt, Object* self) const override {
         auto* data = default_provider(rt, self);
         if (!data) {
             auto* type = rt.world.linker().find_class("Engine.UIDynamicFieldProvider");
@@ -219,7 +227,6 @@ private:
 
 // ---- the natives ----
 
-#define FIELDS(name) void name(Vm& vm, Frame& f, Object* self, uint8_t* r)
 void answer(uint8_t* r, bool yes) {
     const uint32_t value = yes;
     if (r) std::memcpy(r, &value, sizeof value);
@@ -234,7 +241,8 @@ struct Room {
 };
 
 // 00cb11d0: the value of a field for a script, without the way through other providers.
-FIELDS(GetFieldValueFromScript) {
+// 0x00cb11d0
+void GetFieldValueFromScript(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Room text;
     const auto field = str_get(*text.at(vm, f));
     alignas(8) uint8_t room[256] = {};
@@ -247,12 +255,12 @@ FIELDS(GetFieldValueFromScript) {
     if (done || value.set) give_value(vm, "Engine.UIDataProvider.GetFieldValueFromScript", out, names().make_split(field), value);
     answer(r, done);
 }
-FIELDS(InitializeRuntimeFields) {
+void InitializeRuntimeFields(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
     (void)r;
     start_fields(self);
 }
-FIELDS(AddField) {
+void AddField(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f);
     const uint8_t type = vm.get_byte(f);
     const bool persistent = vm.get_bool(f);
@@ -261,18 +269,19 @@ FIELDS(AddField) {
     vm.finish(f);
     answer(r, add_field(self, field, type, persistent, count));
 }
-FIELDS(RemoveField) {
+void RemoveField(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f);
     vm.finish(f);
     answer(r, remove_field(self, field));
 }
-FIELDS(FindFieldIndex) {
+void FindFieldIndex(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f);
     const bool persistent = vm.get_bool(f);
     vm.finish(f);
     if (r) put_int(r, find_field(self, field, persistent));
 }
-FIELDS(ClearFields) {  // 00cc6cc0
+// 00cc6cc0
+void ClearFields(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     bool again = vm.get_bool(f);
     if (!vm.last_parm_given()) again = true;
     vm.finish(f);
@@ -280,7 +289,8 @@ FIELDS(ClearFields) {  // 00cc6cc0
     if (again) start_fields(self);
     answer(r, true);
 }
-FIELDS(GetCollectionValueSchema) {  // 00cd42a0
+// 00cd42a0
+void GetCollectionValueSchema(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f);
     Room room;
     auto* out = room.at(vm, f);
@@ -293,7 +303,8 @@ FIELDS(GetCollectionValueSchema) {  // 00cd42a0
     if (!tags.empty()) std::memcpy(static_cast<Name*>(out->data) + before, tags.data(), tags.size() * sizeof(Name));
     answer(r, !tags.empty());
 }
-FIELDS(GetCollectionValueArray) {  // 00ccb000
+// 00ccb000
+void GetCollectionValueArray(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f);
     Room room;
     auto* out = room.at(vm, f);
@@ -310,7 +321,8 @@ FIELDS(GetCollectionValueArray) {  // 00ccb000
     }
     answer(r, cells_of(self, field, persistent) != nullptr);  // yes for an unknown cell of a known field, with nothing given
 }
-bool clear_texts(const Object* self, Name field, bool persistent, Name tag) {  // 00cd6bd0
+// 00cd6bd0
+bool clear_texts(const Object* self, Name field, bool persistent, Name tag) {
     if (field.none()) return false;
     auto* cells = cells_of(self, field, persistent);
     if (!cells) return true;  // nothing to clear is well too
@@ -319,7 +331,8 @@ bool clear_texts(const Object* self, Name field, bool persistent, Name tag) {  /
     all.erase(std::remove_if(all.begin(), all.end(), [&](const auto& one) { return one.first == field; }), all.end());
     return true;
 }
-FIELDS(SetCollectionValueArray) {  // 00cd6a50
+// 00cd6a50
+void SetCollectionValueArray(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f);
     Room room;
     const auto* in = room.at(vm, f);
@@ -338,7 +351,8 @@ FIELDS(SetCollectionValueArray) {  // 00cd6a50
     cells.make(tag) = std::move(texts);
     answer(r, true);
 }
-FIELDS(InsertCollectionValue) {  // 00cd6c70
+// 00cd6c70
+void InsertCollectionValue(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f);
     Room room;
     const auto text = str_get(*room.at(vm, f));
@@ -352,7 +366,8 @@ FIELDS(InsertCollectionValue) {  // 00cd6c70
         texts.insert(index < 0 || size_t(index) > texts.size() ? texts.end() : texts.begin() + index, text);
     answer(r, true);
 }
-FIELDS(RemoveCollectionValue) {  // 00cc6db0
+// 00cc6db0
+void RemoveCollectionValue(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f);
     Room room;
     const auto text = str_get(*room.at(vm, f));
@@ -372,7 +387,8 @@ std::string* text_at(const Object* self, Name field, int32_t index, bool persist
     auto* texts = texts_of(self, field, tag, persistent);
     return texts && index >= 0 && size_t(index) < texts->size() ? &(*texts)[size_t(index)] : nullptr;
 }
-FIELDS(RemoveCollectionValueByIndex) {  // 00cc1b90
+// 00cc1b90
+void RemoveCollectionValueByIndex(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f);
     const int32_t index = vm.get_int(f);
     const bool persistent = vm.get_bool(f);
@@ -385,7 +401,8 @@ FIELDS(RemoveCollectionValueByIndex) {  // 00cc1b90
     }
     answer(r, there);
 }
-FIELDS(ReplaceCollectionValue) {  // 00cc1c40
+// 00cc1c40
+void ReplaceCollectionValue(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f);
     Room room[2];
     const auto now = str_get(*room[0].at(vm, f)), wanted = str_get(*room[1].at(vm, f));
@@ -397,7 +414,8 @@ FIELDS(ReplaceCollectionValue) {  // 00cc1c40
     if (i >= 0) (*texts)[size_t(i)] = wanted;
     answer(r, i >= 0);
 }
-FIELDS(ReplaceCollectionValueByIndex) {  // 00cc1d00
+// 00cc1d00
+void ReplaceCollectionValueByIndex(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f);
     const int32_t index = vm.get_int(f);
     Room room;
@@ -409,14 +427,15 @@ FIELDS(ReplaceCollectionValueByIndex) {  // 00cc1d00
     if (text) *text = wanted;
     answer(r, text != nullptr);
 }
-FIELDS(ClearCollectionValueArray) {
+void ClearCollectionValueArray(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f);
     const bool persistent = vm.get_bool(f);
     const Name tag = vm.get_name(f);
     vm.finish(f);
     answer(r, clear_texts(self, field, persistent, tag));
 }
-FIELDS(GetCollectionValue) {  // 00cc1dc0
+// 00cc1dc0
+void GetCollectionValue(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f);
     const int32_t index = vm.get_int(f);
     Room room;
@@ -428,7 +447,8 @@ FIELDS(GetCollectionValue) {  // 00cc1dc0
     if (text) str_set(*out, *text);
     answer(r, text != nullptr);
 }
-FIELDS(FindCollectionValueIndex) {  // 00cc1e80
+// 00cc1e80
+void FindCollectionValueIndex(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f);
     Room room;
     const auto text = str_get(*room.at(vm, f));

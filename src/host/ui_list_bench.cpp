@@ -171,6 +171,13 @@ int ui_list_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int cou
             const Name tag = names().make("Col" + std::to_string(c));
             std::memcpy(const_cast<uint8_t*>(schema.element(int32_t(c)).field("CellDataField").data), &tag, sizeof tag);
         }
+        const auto states = apt::property(widget, "InactiveStates");
+        const bool dims = dice(3) != 0;
+        resize(states, dims ? 2 : 1);
+        for (int k = 0; k < states.array().num; ++k) {
+            auto* state = made(k ? "Engine.UIState_Disabled" : "Engine.UIState_Enabled", widget);
+            std::memcpy(const_cast<uint8_t*>(states.element(k).data), &state, sizeof state);
+        }
         const bool sorts = dice(4) != 0;
         auto* sorter = sorts ? made("Engine.UIComp_ListElementSorter", widget) : nullptr;
         world.set_object(widget, "SortComponent", sorter);
@@ -202,8 +209,9 @@ int ui_list_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int cou
             std::printf("%s\t%s\n", name, names().str(bound).c_str());
         }
         mutex[0] = dice(8) == 0, mutex[1] = dice(5) == 0;
-        std::printf("round\t%u\t%u\t%u\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n", columns, wrap, visible, int(any), int(many), int(source),
-                    int(hears), int(shown), int(sorts), first, second, reverse, mutex[0], mutex[1]);
+        std::printf("round\t%u\t%u\t%u\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n", columns, wrap, visible, int(any), int(many), int(source),
+                    int(hears), int(shown), int(sorts), first, second, reverse, mutex[0], mutex[1], int(dims));
+        ui::list_asks_layout(runtime, widget);  // a new list asks: the PC side starts after that
         for (int step = 0; step < 9; ++step) {
             quiet = true;
             if (step == 0 || dice(3) == 0) {
@@ -252,7 +260,7 @@ int ui_list_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int cou
             }
             quiet = true;
             if (answer >= 0) std::printf("answer\t%d\n", answer);
-            std::printf("done\nis\t%d\t%d\t%s\t%s\t%s\n", number(widget, "Index"), number(widget, "TopIndex"), joined(numbers(widget, "Items")).c_str(),
+            std::printf("done\nis\t%d\t%d\t%d\t%s\t%s\t%s\n", int(ui::list_asks_layout(runtime, widget)), number(widget, "Index"), number(widget, "TopIndex"), joined(numbers(widget, "Items")).c_str(),
                         joined(numbers(widget, "SelectedItems")).c_str(), ui::list_looks(runtime, widget).c_str());
             if (sorter)
                 std::printf("sorter\t%d\t%d\t%d\t%d\t%d\n", number(sorter, "InitialSortColumn"), number(sorter, "InitialSecondarySortColumn"),

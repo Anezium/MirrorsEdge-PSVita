@@ -29,6 +29,13 @@ const struct { uint32_t bit; const char* key; } kKeys[] = {
     {MeMenuPad::L, "XboxTypeS_LeftShoulder"}, {MeMenuPad::R, "XboxTypeS_RightShoulder"},
     {MeMenuPad::Start, "XboxTypeS_Start"},  {MeMenuPad::Select, "XboxTypeS_Back"}};
 
+// There is no player of films yet: a film is over as soon as it starts (docs/KNOWN_DIVERGENCES.md).
+struct FilmsAreOver final : BinkMovieBackend {
+    bool start(const std::string&) override { return true; }
+    bool playing() override { return false; }
+    void stop() override {}
+} films_are_over;
+
 }  // namespace
 
 // UEngine::Exec: START and OPEN take an address, a map and its options cut by '?'.
@@ -104,6 +111,7 @@ bool MeMenus::start(MeProfile* profile, const std::string& save_dir, std::string
     runtime_ = std::make_unique<ui::Runtime>(world_, vm_);
     auto& r = *runtime_;
     r.impl().player = object;
+    r.films = &films_are_over;
     ui::set_save(r, profile, save_dir);
     if (!r.start(&error)) return false;
     r.command = [this](const std::string& text) {

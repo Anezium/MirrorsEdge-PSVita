@@ -4,7 +4,8 @@
 
 Open 0x011e66c0, close 0x011e6d70, what a step of time says about the pause 0x011e74f0, and the functions behind them.
 The order of the calls to script with their values, the sounds, the scenes that stay and the keys that are wanted must be
-the same, and so must the start of a game 0x0127f020, 0x0127f220, which closes them all. The scenes have no widget, and are not copied.
+the same, and so must the start of a game 0x0127f020, 0x0127f220, which closes them all. Also the close of all of them 0x011e6da0, and the actions that open and close one,
+0x00e6d290 and 0x00e6d390, and a provider that takes one object and lets it go, 0x00cb13e0 and 0x00cb1470. The scenes have no widget, and are not copied.
 """
 import pathlib, sys
 
@@ -14,7 +15,8 @@ from pc import f32
 OPEN, CLOSE, PAUSE, IS_ACTIVE = 0x154, 0x114, 0x1A0, 0xC237A0
 OUTER_MOST, TRANSIENT, CURSOR = 0x11020D0, 0x1101A90, 0x11E6870
 OPEN_DISK, CLOSE_DISK, DISK = 0x1B8, 0x11E6810, 0x1C4  # a slot, a function, and where the client keeps the scene
-STEP = 0x18C  # a slot of the client
+STEP, CLOSE_ALL = 0x18C, 0x1B0  # slots of the client
+BIND, UNBIND = 0xCB13E0, 0xCB1470
 FLAGS = (1, 2, 4, 0x10, 0x20, 0x40)  # of a scene: ties, positions, navigation, styles, texts, told before the first drawing
 SOUND, FIND_NAME = 0xC30BD0, 0x1117920
 VALUES = {'SceneActivated': 'f', 'OnSceneActivated': 'of', 'OnSceneDeactivated': 'o', 'OnTopSceneChanged': 'o',
@@ -48,6 +50,9 @@ def compare(path):
         pc.array(client, 'UTdGameUISceneClient', 'ActiveScenes', now)
 
     def heard(name, at):
+        if name.startswith('Provider'):
+            pc.calls.append((-1, '%s %d' % (name, who(pc.read(at, '<I')))))
+            return 0
         if name in VALUES or name.startswith('Scene') or name == 'PreventClose':
             given = [pc.read(at + 4 * i, '<I') for i in range(len(VALUES.get(name, '')))]
             text = ''.join(' %d' % (who(v) if k == 'o' else v if k == 'r' else v & 1) for k, v in zip(VALUES.get(name, ''), given))
@@ -114,6 +119,31 @@ def compare(path):
                 if flags & 0x10:
                     pc.write(client + 0x108, '<I', flags & ~0x10)
                     pc.call(pc.read(slots + PAUSE, '<I'), client)
+        elif kind == 'provider':
+            # The class of an object is at 34, the class above it at 3C. The last one is above none of the scenes.
+            provider = pc.object('UUIDynamicDataProvider')
+            types = [0, *(pc.read(scenes[i] + 0x34, '<I') for i in (0, 6)), pc.alloc(0x100)]
+            above = [pc.read(types[2] + 0x3C, '<I')]
+            while above[-1]:
+                above.append(pc.read(above[-1] + 0x3C, '<I'))
+            assert types[1] in above and types[1] != types[2]
+            pc.write(provider + 0x64, '<I', types[int(v[0])])
+        elif kind == 'bind':
+            order, pc.calls, i = (number + 1, *row), [], int(v[0])
+            done = pc.call(UNBIND, provider) if i < -1 else pc.call(BIND, provider, scenes[i] if i >= 0 else 0)
+        elif kind == 'all':
+            order, pc.calls, done = (number + 1, *row), [], True
+            pc.call(pc.read(pc.read(client, '<I') + CLOSE_ALL, '<I'), client)
+        elif kind in ('open_by', 'close_by'):
+            order, pc.calls, done = (number + 1, *row), [], True
+            by = pc.object('UUIAction_OpenScene' if kind == 'open_by' else 'UUIAction_CloseScene')
+            holder, links = pc.object('UUISequence'), pc.alloc(0x58)
+            pc.write(holder + 0x28, '<I', scenes[int(v[0])])
+            pc.write(by + 0x44, '<I', holder)
+            pc.put(by, 'USequenceOp', 'OutputLinks', '<III', links, 2, 2)
+            pc.write(by + 0xE0, '<I', int(v[2]))
+            pc.write(by + 0xE4, '<I', scenes[int(v[0])] if int(v[1]) else 0)
+            pc.call(pc.read(pc.read(by, '<I') + 0x15C, '<I'), by)
         elif kind == 'flags':
             for at, bits in zip(scenes, v):
                 other = pc.read(at + 0x1E4, '<I') & ~sum(FLAGS)
@@ -146,6 +176,11 @@ def compare(path):
                 mine = pc.calls.pop(0) if pc.calls else ('-', 'nothing')
             elif kind == 'done':
                 mine = (int(done), *pc.calls)
+            elif kind == 'bound':
+                mine = [int(done != 0), who(pc.read(provider + 0x68, '<I')), *pc.calls]
+            elif kind == 'by':
+                opened = pc.read(by + 0xE8, '<I') if order[1] == 'open_by' else 0
+                mine = [who(opened), *(pc.read(links + 0x2C * i + 0x18, '<I') & 1 for i in (0, 1)), pc.read(by + 0xD4, '<I'), *pc.calls]
             elif kind == 'disk_is':
                 mine = [who(pc.read(client + DISK, '<I'))]
             elif kind == 'flagged':

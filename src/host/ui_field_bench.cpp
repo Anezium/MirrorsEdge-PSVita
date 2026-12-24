@@ -27,6 +27,10 @@ std::string line_of(const ui::FieldValue& v) {
     return out + "\t" + std::to_string(int(v.whole_numbers));
 }
 
+bool same_words(const std::string& a, const std::string& b) {
+    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) { return std::tolower(uint8_t(x)) == std::tolower(uint8_t(y)); });
+}
+
 // A tree of providers for the bench, where each one says what it is asked.
 struct Asked : ui::Provider {
     struct One {
@@ -118,6 +122,65 @@ int ui_text_store_bench(Linker& linker, uint32_t seed, int count) {
             const auto stores = apt::property(client, "GlobalDataStores");
             std::printf("stores");
             for (int32_t i = 0; i < stores.array().num; ++i) std::printf("\t%s", stores.element(i).object()->cls->path().c_str());
+            std::printf("\n");
+        }
+        // A store that makes its rows from the sections of a file, "<name> <class>".
+        {
+            std::vector<std::string> kTypes = {"TdGame.UIDataProvider_Nothing"}, kEnds = {"", " Nothing"};
+            for (Object* one : linker.objects()) {
+                auto* type = one && one->kind == ObjKind::Class ? static_cast<Class*>(one) : nullptr;
+                bool row = false;
+                for (auto* c = type; c; c = c->super_class()) row |= names().str(c->name) == "UIResourceDataProvider";
+                if (!row || type->config_name.none() || kTypes.size() > 4) continue;
+                const std::string name = names().str(type->name);
+                std::string small = name;
+                for (char& c : small) c = char(std::tolower(uint8_t(c)));
+                kTypes.push_back(type->path());
+                for (const std::string& end : {" " + name, " " + small, name, " " + name + " 2", " " + name}) kEnds.push_back(end);
+            }
+            static const char* const kNames[] = {"Edge", "Flight 2", "Go", "go_12", "Zed_0", "Alpha_7", "B", "", "None"};
+            auto* store = vm.new_object(linker.find_class("Engine.UIDataStore_GameResource"), nullptr, names().make("Rows"));
+            const auto types = apt::property(store, "ElementProviderTypes");
+            array_resize(array_at(types.data), int32_t(dice(5)), prop_element_stride(prop_inner(types.property)));
+            config.files.resize(2);
+            std::printf("kinds");
+            for (int32_t i = 0; i < types.array().num; ++i) {
+                const auto one = types.element(i);
+                const std::string type = pick(kTypes);
+                const Name tag = names().make("Tag" + std::to_string(i));
+                std::memcpy(const_cast<uint8_t*>(one.field("ProviderTag").data), &tag, sizeof tag);
+                str_set(array_at(one.field("ProviderClassName").data), type);
+                auto* found = linker.find_class(type);
+                std::printf("\t%s|%d", type.c_str(), int(found != nullptr));
+                if (!found) continue;
+                const std::string stem = names().str(found->config_name);
+                if (std::none_of(config.files.begin() + 2, config.files.end(), [&](const ConfigFile& f) { return f.stem == stem; })) {
+                    ConfigFile file;
+                    file.stem = stem, file.name = stem + ".ini";
+                    config.files.push_back(file);
+                }
+            }
+            std::printf("\n");
+            std::vector<ConfigSection> sections;
+            for (uint32_t k = dice(16); k; --k) {
+                ConfigSection one;
+                one.name = pick(kNames) + pick(kEnds);
+                const auto same = [&](const ConfigSection& s) { return same_words(s.name, one.name); };
+                if (one.name.empty() || std::any_of(sections.begin(), sections.end(), same)) continue;
+                sections.push_back(one);
+            }
+            for (size_t f = 2; f < config.files.size(); ++f) config.files[f].sections = sections;
+            std::printf("sections");
+            for (const auto& one : sections) std::printf("\t%s", one.name.c_str());
+            std::printf("\n");
+            ui::provider(store).initialize(runtime, store);
+            std::vector<ui::Field> lists;
+            ui::provider(store).fields(runtime, store, lists);
+            std::printf("made");
+            for (const auto& list : lists) {
+                std::printf("\t%s", list.name.c_str());
+                for (const auto* row : list.providers) std::printf("|%s %s", names().str(row->cls->name).c_str(), names().str(row->name).c_str());
+            }
             std::printf("\n");
         }
         for (int step = 0; step < 20; ++step) {
@@ -654,6 +717,9 @@ int ui_field_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int co
         auto* o = world.get_object(store, "RegistryDataProvider");
         auto* scene = vm.new_object(linker.find_class("Engine.SceneDataStore"), nullptr, names().make("Scene"));
         if (!o || !scene) return std::fprintf(stderr, "no provider\n"), 1;
+        ui::provider(scene).initialize(runtime, scene);
+        const auto* own = world.get_object(scene, "SceneDataProvider");
+        std::printf("start\t%s\t%s\n", names().str(o->cls->name).c_str(), own ? names().str(own->cls->name).c_str() : "None");
         world.set_object(scene, "SceneDataProvider", o);
         for (int step = 0; step < 50; ++step) {
             const std::string call = kCalls[dice(sizeof kCalls / sizeof *kCalls)];

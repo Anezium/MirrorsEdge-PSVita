@@ -3832,7 +3832,7 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
         if (op->cls->name == names().make("SeqAct_TdTutorialCompleted")) {
             // 0125eb50: it waits for OnStayInTutorial. 00e07f60 then sends the output that shows the level again.
             *finished = world_.get_bool(op, "bFinished");
-            if (*finished) *produced_output = fire_output(op, 0);
+            if (*finished && world_.get_bool(op, "bAutoActivateOutputLinks")) *produced_output = fire_output(op, 0);
             break;
         }
         if (latent(op)) {

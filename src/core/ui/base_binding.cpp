@@ -27,7 +27,8 @@ bool refresh(Runtime& r, Object* o, int32_t binding) {
     if (const auto& ops = r.ops(o); ops.show_value) ops.show_value(r, o);
     return true;
 }
-void clear(Runtime& r, Object* o) {  // 0x00c82170, 0x00c7eaa0
+// 0x00c82170, 0x00c7eaa0
+void clear(Runtime& r, Object* o) {
     r.unbind(o, source_of(o));
 }
 
@@ -114,7 +115,8 @@ bool set_dock_padding(Runtime& r, Object* o, uint8_t face, float value, uint8_t 
     r.request(o, Runtime::Docking | Runtime::Positions);
     return true;
 }
-void SetDockTarget(Vm& vm, Frame& f, Object* self, uint8_t* out) {  // 0x00adf290
+// 0x00c74ca0, 0x00adf290
+void SetDockTarget(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const uint8_t face = vm.get_byte(f);
     auto* target = vm.get_object(f);
     const uint8_t target_face = vm.get_byte(f);
@@ -122,7 +124,8 @@ void SetDockTarget(Vm& vm, Frame& f, Object* self, uint8_t* out) {  // 0x00adf29
     const bool done = set_dock_target(*running, self, face, target, target_face);
     if (out) put_bool(out, done);
 }
-void SetDockPadding(Vm& vm, Frame& f, Object* self, uint8_t* out) {  // 0x00adf460: what is not given is 0
+// 0x00adf460: what is not given is 0
+void SetDockPadding(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const uint8_t face = vm.get_byte(f);
     const float padding = vm.get_float(f);
     uint8_t scale = vm.get_byte(f);
@@ -133,7 +136,8 @@ void SetDockPadding(Vm& vm, Frame& f, Object* self, uint8_t* out) {  // 0x00adf4
     const bool done = set_dock_padding(*running, self, face, padding, scale, change_scale);
     if (out) put_bool(out, done);
 }
-void SetDockParameters(Vm& vm, Frame& f, Object* self, uint8_t* out) {  // 0x00c56070
+// 0x00c56070
+void SetDockParameters(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const uint8_t face = vm.get_byte(f);
     auto* target = vm.get_object(f);
     const uint8_t target_face = vm.get_byte(f);

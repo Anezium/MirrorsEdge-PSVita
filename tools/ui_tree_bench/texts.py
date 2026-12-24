@@ -80,12 +80,10 @@ def compare(path):
     nothing = pc.thunk(0, lambda a: 0, 0)
     pc.answer(0x10FC960, 1, lambda a: default, 4)
 
-    def tag_of(a):
-        pc.write(a[0], '<II', pc.read(pc.this() + 0x58, '<I'), 0)
-        return a[0]
     store_table = pc.new('<100I', *[nothing] * 100)
     default = pc.new('<I', store_table)
-    pc.write(store_table + 0x158, '<I', pc.thunk(1, tag_of, 4))
+    pc.write(store_table + 0x158, '<I', 0xC46BB0)
+    pc.write(store_table + 0xF4, '<I', pc.thunk(3, lambda a: 0, 12))
     pc.write(store_table + 0x14C, '<I', pc.thunk(1, lambda a: 0, 4))
 
     def make_store(a):
@@ -101,6 +99,26 @@ def compare(path):
                 name, tag = one.split('|')
                 if tag != '-':
                     kinds.setdefault(name, (0x100 + len(kinds), 0 if tag == 'None' else pc.name(tag)))
+    # A store of rows: its list of classes and the names it makes. The file is one table of sections, as the program keeps it.
+    rows_of, made_rows, tables = {}, {}, {'file': 0}
+    pc.answer(0xCBAB00, 1, lambda a: pc.write(a[0], '<III', *pc.string('file')) or a[0], 4)
+    pc.answer(0x42E730, 1, lambda a: pc.write(a[0], '<III', *pc.string(rows_of[pc.this()])) or a[0], 4)
+    pc.answer(0x113C770, 2, lambda a: tables['file'], 8)
+    pc.answer(0x1113310, 1, lambda a: pc.write(a[0], '<III', *pc.string('x')) or a[0], 4)
+
+    def make_row(a):
+        at = pc.new('<I', store_table)
+        made_rows[at] = rows_of[a[0]] + ' ' + pc.names[a[2]].lower()
+        return at
+    pc.answer(0x1110DD0, 10, make_row, 0)
+    pc.write(0x20186FC, '<I', pc.new('<I', pc.new('<16I', *[nothing] * 11, 0x113E450, *[nothing] * 4)))
+    for r in rows:
+        if r[0] == 'kinds':
+            for one in r[1:]:
+                name, there = one.split('|')
+                if there == '1' and name not in kinds:
+                    kinds[name] = (pc.new('<I', store_table), 0)
+                    rows_of[kinds[name][0]] = name.split('.')[1]
     pc.mark()
     checked, wrong, look = 0, 0, 0
     for line, row in enumerate(rows):
@@ -129,9 +147,38 @@ def compare(path):
             data, count = pc.read(client + 0x48, '<II')
             mine = [dict(told)[pc.read(data + 4 * i, '<I')] for i in range(count)]
             theirs = row[1:]
+        elif row[0] == 'kinds':
+            pc.reset()
+            made_rows.clear()
+            o, asked = pc.alloc(0x200), row[1:]
+            pc.uc.mem_write(o, bytes(0x200))
+            pc.write(o, '<I', store_table)
+            pc.write(o + 0x7C, '<III', pc.new('<%dI' % (6 * len(asked)), *[w for i, one in enumerate(asked) for w in (pc.name('Tag%d' % i), 0, *pc.string(one.split('|')[0]), 0)])
+                     if asked else 0, len(asked), len(asked))
+            continue
+        elif row[0] == 'sections':
+            held = b''.join(struct.pack('<III', *pc.string(one)) + bytes(0x48) for one in row[1:])
+            count = len(row) - 1
+            tables['file'] = pc.alloc(0x100)
+            pc.uc.mem_write(tables['file'], bytes(0x100))
+            pc.write(tables['file'], '<III', pc.new('%ds' % len(held), held) if held else 0, count, count)
+            pc.write(tables['file'] + 0x18, '<III', pc.new('<2I', (1 << count) - 1, 0), count, 64)
+            pc.call(0xCCF8B0, o), pc.call(0xCD13D0, o)
+            continue
+        elif row[0] == 'made':
+            at = pc.new('<III', 0, 0, 0)
+            pc.call(0xCD1B80, o, at)
+            data, count = pc.read(at, '<II')
+            mine = []
+            for i in range(count):
+                tag, _, _, held, many = pc.read(data + 24 * i, '<5I')
+                mine.append('|'.join([pc.names[tag]] + [made_rows[pc.read(held + 4 * k, '<I')] for k in range(many)]))
+            theirs = [re.sub(r' (\w+)', lambda m: m[0].lower(), one) for one in row[1:]]
         elif row[0] == 'options':
             pc.reset()
-            o, stored = pc.object(OPTIONS), []
+            o, stored, at = pc.object(OPTIONS), [], pc.new('<II', 0, 0)
+            pc.call(0x128B400, o, at, 0)
+            assert pc.read(at, '<II') == (o, o + 0x78)  # the store is the list of each of its fields
             continue
         elif row[0] == 'option':
             held = [w for text in row[3:] for w in (pc.string(text[1:]) if text[1:] else (0, 0, 0))]
