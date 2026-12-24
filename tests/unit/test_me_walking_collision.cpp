@@ -311,6 +311,46 @@ TEST(me_walking_sp00_a_mover_that_cannot_push_her_further) {
     });
 }
 
+// MoveActor (0x00c12494): a player whose box begins inside a hull is first put one unit off, against her move and up. Then the
+// move goes on from there. Here the leaf of a door reaches .3 into her box, and she walks at it.
+TEST(me_walking_sp00_a_box_that_begins_in_a_hull_comes_out) {
+    struct Switch { ~Switch() { me_no_hull_push = false; } } back;
+    for (const bool off : {false, true}) on_sp00([&](Walk& r) {
+        me_no_hull_push = off;
+        auto& w = r.w;
+        auto* door = w.linker().find("Tutorial_p.TheWorld.PersistentLevel.InterpActor_4");
+        if (!door) throw std::runtime_error("missing SP00 door");
+        auto* part = w.get_object(door, "CollisionComponent");
+        auto& scene = *collision_world();
+        r.start({-1530, -8383, 5910}, 90);  // in a hall, a wall far behind
+        const Vec3 before = r.pos();
+        w.set_rot(door, "Rotation", {0, w.get_rot(door, "Rotation").yaw + 16384, 0});
+        Vec3 at = w.get_vec(door, "Location"), low, high;
+        w.set_vec(door, "Location", at);
+        actor_refresh_collision_components(door);
+        CHECK(scene.component_box(part, &low, &high));
+        const auto inside = [&] {
+            const auto shape = actor_shape(w, r.game.pawn);
+            return scene.overlaps_component(part, shape.location, shape.half_extent);
+        };
+        at = {at.x + before.x - (low.x + high.x) * .5f, at.y + before.y + 40 - low.y, at.z + before.z - 90 - low.z};
+        const auto put = [&] { w.set_vec(door, "Location", at); actor_refresh_collision_components(door); };
+        for (put(); !inside() && at.y > before.y - 40; put()) at.y -= .0625f;
+        at.y -= .3f;
+        put();
+        CHECK(inside());
+        int stuck = 0;
+        for (int i = 0; i < 12; ++i) {
+            r.tick(128, 0);
+            stuck += inside();
+        }
+        const Vec3 now = r.pos();
+        std::printf("    push %s: %d of 12 ticks inside, moved %.3f %.3f %.3f\n", off ? "off" : "on", stuck, double(now.x - before.x),
+                    double(now.y - before.y), double(now.z - before.z));
+        CHECK_EQ(stuck, off ? 12 : 0);
+    });
+}
+
 // The last leg of a vault is as long as the timer of the move. A frame that left a little of that time
 // gave her a tick with no way to go, and the script then turned her whole speed down the wall.
 TEST(me_walking_sp00_a_vault_keeps_its_speed_at_any_frame) {
