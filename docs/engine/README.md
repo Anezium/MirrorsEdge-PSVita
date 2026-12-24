@@ -161,7 +161,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 116)
+## Behaviour of the original engine (`rule`, 119)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -184,6 +184,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A widget takes its font, colours and images from the skin as on the PC](rule-interface-styles.md) | engine | host-proven | Every widget of the real menus names a style of the skin and looks different in each of its states. |
 | [Advance streamed levels after sequence visits](rule-stream-visits.md) | engine | proposed | A group of levels can disappear before the next sequence visit, making a successor run too early. |
 | [An actor is fitted in the world at its spawn point](rule-spawn-in-free-space.md) | engine | host-proven | The officers of Flight E7 had their feet in the ground until their first jump: centre at z 1348.2, 1389.0 on the PC. |
+| [Animations of the interface change opacity and colour as on the PC](rule-interface-animations.md) | engine | host-proven | The logo, the stars of a race and the picture of the pad fade and flash by small animations of the engine. |
 | [Apply PrePivot before actor scale and rotation when placing brushes](rule-brush-prepivot.md) | engine | host-proven | Flight skipped RPA_Lower. |
 | [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md) | engine | host-proven | Actors were started in an order that the original never uses, so an actor could look for another one that was not ready. |
 | [Dispatch callbacks in stable object and activation order](rule-script-order.md) | engine | host-proven | Two runs of the same host executable destroyed different crowd agents first on the same streaming tick. |
@@ -193,6 +194,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [How a Kismet impulse travels, and when delays and nested sequences fire](rule-kismet-impulse-order.md) | engine | host-proven | A prefab sequence fired "NPC Spawned", "NPC Dead" and "tutorial done" at the same moment, and saves did nothing. |
 | [How Matinee reads curves, fires events and gives back actors](rule-matinee-curves-and-events.md) | engine | host-proven | Event keys at time zero fired twice or never, and camera moves drifted from the original. |
 | [How the two games store directional light maps](rule-light-map-encoding.md) | engine | host-proven | Walls in shade received three to six times too much light, while bright walls looked right. |
+| [Interface scenes open, close and run their events with the scripts of the game](rule-interface-scenes.md) | engine | proposed | The menus of the game are scenes of packages with scripts and small sequences. |
 | [Keep the mask of a cutout straight, so that thin wires stay at a distance](rule-cutout-mask-straight-line.md) | engine | host-proven | Grilles, wire meshes, leaves and catwalks lost their thin parts with distance: they broke into dots, then disappeared. |
 | [Labels, buttons and images of the menus make what to draw](rule-interface-widgets.md) | engine | host-proven | The scenes of the PC opened and were laid out, but no widget had a text or a picture, so nothing could be drawn and the widgets that take their size from their text had none. |
 | [Let a box out of a hull by the nearer side](rule-box-leaves-hull-by-nearer-side.md) | engine | host-proven | 1. |
@@ -205,6 +207,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Reverse the triangles of meshes placed with a negative scale](rule-mirrored-mesh-winding.md) | engine | host-proven | Some walls and props were seen from the inside, or disappeared, once hidden faces were removed. |
 | [SeqAct_ChangeCollision writes the flags of the mesh too](rule-change-collision-writes-the-mesh.md) | engine | host-proven | Resuming Jacknife at the checkpoint `construction` dropped the player through a girder, three times in a row. |
 | [Sliders, option buttons and the boxes of widgets follow the PC](rule-interface-values.md) | engine | host-proven | A widget gives a box to each of its pictures and texts, and a slider or an option button changes a value with a key. |
+| [States, focus, navigation and keys of the interface follow the PC](rule-interface-input.md) | engine | host-proven | The scripts of the real menus expect the engine to say which widget has the focus, where a direction leads, and which widget hears a key. |
 | [Static meshes use their simple collision unless the package says no](rule-static-mesh-simple-collision.md) | engine | host-proven | With the wrong choice of shape, a player is stopped by details that the original ignores, or goes through others. |
 | [Text of the interface is measured, cut and placed as on the PC](rule-interface-text.md) | engine | host-proven | The real menus run in our VM. |
 | [The bones of a mesh do not depend on who asked before](rule-mesh-bones-asked-twice.md) | engine | host-proven | In Jacknife the game stops when Stormdrain_StdP_Spt arrives: "native export is unavailable after package release". |

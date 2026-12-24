@@ -3,7 +3,7 @@ title: Widgets of the interface are docked and placed as on the PC
 kind: rule
 scope: engine
 status: host-proven
-commits: [95d5b85b, b474fcac]
+commits: [95d5b85b, b474fcac, 72b1c438]
 files: [src/core/ui/base.h, src/core/ui/base_position.cpp, src/core/ui/runtime.cpp, src/host/amr_me_ui.cpp]
 games: [Mirror's Edge]
 ---
