@@ -115,7 +115,7 @@ natives_engine.cpp | 1 | lent | std::memcpy(info + p->offset, &hit.actor, sizeof
 natives_engine.cpp | 1 | lent | std::memcpy(info + p->offset, &hit.component, sizeof(Object*));
 natives_engine.cpp | 1 | lent | std::memcpy(material_out, &material, sizeof material);
 natives_engine.cpp | 1 | lent | std::memcpy(out + p->offset, &value, sizeof(value));
-natives_engine.cpp | 2 | lent | std::memcpy(out, &a, sizeof a);
+natives_engine.cpp | 3 | lent | std::memcpy(out, &a, sizeof a);
 natives_engine.cpp | 1 | call | std::memcpy(parms + p->offset, &pawn, sizeof pawn);
 natives_engine.cpp | 1 | call | std::memcpy(parms + p->offset, arg, sizeof(Object*));
 natives_engine.cpp | 1 | local | std::memcpy(record.data() + p->offset, &asset, sizeof asset);
