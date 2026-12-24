@@ -40,4 +40,6 @@ It follows the machine code of the PC (GOG addresses).
 
 ## Limits and reuse
 - What the player hears was not compared with a sound recording of the PC, only what is called and when.
+- One of the two plain sounds of chapter 1 is asked at the origin of the world, too far to hear: it names the bone `Hips`, and the
+  body of the rig has a single bone. A missing bone gives the origin on the PC too (0x00D1AA00).
 - **The console has more voices to play in these scenes.** Not measured on it.
