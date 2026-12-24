@@ -203,9 +203,14 @@ bool widget_docking_node(Runtime& r, Object* widget, std::vector<DockingNode>& s
     dock.linking[face] = 1;
     bool ok = true;
     const auto& ops = r.ops(widget);
-    if (auto* target = dock_target(dock, face)) {
-        ok = r.ops(target).add_docking_node(r, target, stack, Face(dock.target_face[face]));
-    } else if (dock.target_face[face] >= kUndocked) {
+    const auto on = Face(dock.target_face[face]);
+    if (auto* target = dock_target(dock, face); target && on >= kUndocked) {
+        // Four labels of the option scenes keep a target with no face. The PC goes on to the target with that
+        // number and reads past its table of marks; the face itself is not docked for all the other functions.
+        ok = false;
+    } else if (target) {
+        ok = r.ops(target).add_docking_node(r, target, stack, on);
+    } else if (on >= kUndocked) {
         const Face other = opposite(face);
         if (face == Right || face == Bottom || dock.target_face[other] < kUndocked)
             ok = ops.add_docking_node(r, widget, stack, other);
