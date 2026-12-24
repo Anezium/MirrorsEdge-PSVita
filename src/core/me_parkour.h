@@ -50,7 +50,10 @@ Vec3 me_vault_velocity(Vec3 remaining, float speed, float vertical, float gravit
                        float dt, bool arc);
 
 // TdMovementVolume uses segment units for projection, normalized time for slope.
-float me_closest_spline_point(const Vec3* points, int count, Vec3 pos, Vec3& closest, int hint = 0);
+float me_closest_spline_point(const Vec3* points, int count, Vec3 pos, Vec3& closest, int hint = -1);
+
+// A box at rest against the world, the movers and the actors that block, never the pawns.
+bool me_box_meets_world(World& w, Object* pawn, Vec3 center, Vec3 extent);
 
 class MeParkourInput {
 public:

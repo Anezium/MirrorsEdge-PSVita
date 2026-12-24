@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -33,6 +34,8 @@ namespace amr {
 bool ledge_order_slow = std::getenv("ME_LEDGE_ORDER_SLOW") != nullptr;
 static void advance_traversal(World& w, Object* pawn, float dt);
 
+// GOG 0x012a9740. The search goes up from the hint and then down from it, each way as long as the samples come nearer.
+// Without a hint (-1) it looks at every sample. The last sample is not a candidate: the choice of the side reaches it.
 float me_closest_spline_point(const Vec3* points, int count, Vec3 pos, Vec3& closest, int hint) {
     if (!points || count < 1) {
         closest = {};
@@ -904,6 +907,7 @@ struct Spline {
 
 // v536 0x012a9580: derivative of the quadratic through Start/Middle/End.
 Vec3 slope(World& w, Object* volume, float t) {
+    t = std::clamp(t, 0.f, 1.f);
     const auto a = w.get_vec(volume, "Start"), b = w.get_vec(volume, "Middle"), c = w.get_vec(volume, "End");
     Vec3 d{(1-t)*(b.x-a.x) + t*(c.x-b.x), (1-t)*(b.y-a.y) + t*(c.y-b.y),
            (1-t)*(b.z-a.z) + t*(c.z-b.z)};
@@ -924,7 +928,8 @@ void closest_on_spline(Vm& vm, Frame& f, Object* volume, uint8_t*) {
     vm.get_struct(f, &pos, sizeof pos);
     auto* out = vm.get_ref(f, reinterpret_cast<uint8_t*>(&point));
     auto* param = vm.get_ref(f, reinterpret_cast<uint8_t*>(&t));
-    const int hint = vm.get_int(f);
+    const int given = vm.get_int(f);
+    const int hint = vm.last_parm_given() ? given : -1;  // the default of 0x011a7400
     vm.finish(f);
     const Spline path(*vm.world, volume);
     t = me_closest_spline_point(path.points, path.count, pos, point, hint);
@@ -2931,38 +2936,14 @@ void MeParkourInput::check_checkpoints(MeWorld& session, Object* pawn) {
 }
 
 namespace {
-// GOG 0x012a9740 searches both sides of the hint. The projected point
-// extends past the end samples even though the segment parameter saturates.
-// Clamping the point here pulls a departing pawn back into the brush.
-float ledge_projection(const Spline& path, Vec3 pos, Vec3& point) {
-    auto distance2 = [&](int i) {
-        const auto p = path.points[i];
-        const float x = p.x-pos.x, y = p.y-pos.y, z = p.z-pos.z;
-        return x*x + y*y + z*z;
-    };
-    int nearest = 0;
-    float best = distance2(0);
-    for (int i = 1; i < path.count; ++i) {
-        const float d = distance2(i);
-        if (d < best) { best = d; nearest = i; }
-    }
-    if (!nearest || (nearest+1 < path.count && distance2(nearest+1) < distance2(nearest-1)))
-        ++nearest;
-    const auto a = path.points[nearest-1], b = path.points[nearest];
-    const float x = b.x-a.x, y = b.y-a.y, z = b.z-a.z;
-    const float len2 = x*x + y*y + z*z;
-    const float t = len2 > 0 ? ((pos.x-a.x)*x + (pos.y-a.y)*y + (pos.z-a.z)*z) / len2 : 0.f;
-    point = {a.x + t*x, a.y + t*y, pos.z};
-    return float(nearest-1) + std::min(std::fabs(t), 1.f);
-}
-
 // TdMove_LedgeWalk pre-physics, GOG 0x0120a530. PlayerLedgeWalking
 // delivers the shimmy actions to HandleMoveAction, including neutral.
 void advance_ledgewalk(World& w, Object* pawn, Object* move, Object* volume,
                        Vec3 pos, Vec3 extent, float dt) {
     const Spline path(w, volume);
     Vec3 point;
-    const float param = ledge_projection(path, pos, point);
+    const float param = me_closest_spline_point(path.points, path.count, pos, point, int(w.get_float(move, "CurrentParamOnCurve")));
+    point.z = pos.z;
     w.set_float(move, "CurrentParamOnCurve", param);
     const auto d = slope(w, volume, param / path.count);
     const float length = detmath::sqrt(d.x*d.x + d.y*d.y);
@@ -3080,7 +3061,7 @@ static void finish_balance(World& w, Object* pawn, Object* move, float dt) {
     const Spline beam(w, volume);
     auto body = actor_shape(w, pawn);
     Vec3 point;
-    const float t = me_closest_spline_point(beam.points, beam.count, body.location, point);
+    const float t = me_closest_spline_point(beam.points, beam.count, body.location, point, int(w.get_float(move, "CurrentParamOnCurve")));
     advance_balance(w, pawn, move, volume, point, t, beam.count, body.location, body.half_extent, dt);
 }
 
