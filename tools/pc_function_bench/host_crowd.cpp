@@ -89,7 +89,7 @@ const pcbench::Register step_of("crowd_step", [](Bench& b) {
         near = {};
         array_resize(near, given.num, sizeof(Object*));
         std::memcpy(near.data, given.data, size_t(given.num) * sizeof(Object*));
-        step(b.world, b.object("self"), agent, b.number("dt"));
+        step(b.world, b.object("self"), agent, b.number("dt"), 1);  // somebody who is seen: each tick
         array_resize(near, 0, sizeof(Object*));
         near = given;
         b.loose("rand") = core_natives_crt_state();
