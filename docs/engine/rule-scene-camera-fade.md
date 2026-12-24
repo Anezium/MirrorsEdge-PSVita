@@ -24,7 +24,7 @@ seconds). A fifth track, in `Edge_Pt2`, asks for 0.002 at most.
   drawing step serves both.
 - The group of a director holds the controller of the player (0x00e4f380). In any other group the track does nothing.
 
-The renderer still has to draw it. The PC mixes the fade inside its tone mapping (constants 0x012d64e0, colour from 0x00b40670), on the linear colour after
+The colour table draws it: `rule-camera-fade-in-the-colour-table`. The PC mixes the fade inside its tone mapping (constants 0x012d64e0, colour from 0x00b40670), on the linear colour after
 the desaturation and before the display gamma and the colour curves: `colour (1 - amount) + FadeColor / 255 amount`. The
 colour has no gamma conversion.
 
@@ -35,7 +35,7 @@ part is our own rule. A scene without a fade track does nothing new.
 ## Proof
 Bench cases `fade_track` and `fade_track_end`: 3000 inputs each, the same bits as the PC program. The value of the curve is
 an input of the first. `me_scene_fades_the_camera_of_the_player` plays the real scene of `Stormdrain_Std`: half at 1.5
-seconds, black from 3 seconds to the end, nothing after it. Not played, and not drawn yet.
+seconds, black from 3 seconds to the end, nothing after it. Not played.
 
 ## Limits and reuse
 Any game with director scenes can use it. The fade of the sound that `SeqAct_CameraFade` can ask for is another thing.

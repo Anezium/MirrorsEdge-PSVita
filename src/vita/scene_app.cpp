@@ -1012,6 +1012,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             hud->set_reaction_ratio(telemetry.reaction_active ? telemetry.reaction_ratio : 0.f);
             hud->set_screen_fade(telemetry.fade);
             renderer.set_screen_fade(telemetry.fade);
+            renderer.set_camera_fade(telemetry.camera_fade);
             renderer.set_speed_blur(telemetry.speed_blur);
             renderer.set_display_gamma(telemetry.display_gamma);  // refuses the 0 of "not said"
             hud->set_enemy_targeted(telemetry.enemy_targeted);
