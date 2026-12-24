@@ -124,13 +124,13 @@ TEST(me_ui_gxm_draws_the_list_from_the_pack) {
     CHECK(gxm.init(f.file) && gxm.flush());
     DrawList list;
     list.quads = {quad(f.textures[0], 0, 0, 10, 10), quad(nullptr, 5, 5, 10, 10), quad(f.textures[2], 100, 0, 10, 10), quad(f.textures[0], 200, 0, 10, 10)};
-    gxm.stage(list, 960, 544, 0, true);
+    gxm.stage(list, {960, 544, 0, true, .5f});
     CHECK(gxm.draws().empty());  // nothing before the frame is retired
-    CHECK(gxm.flush() && gxm.veil() && gxm.draws().size() == 3 && gxm.counts().draws == 4 && gxm.counts().left_out == 0);
+    CHECK(gxm.flush() && gxm.veil() && gxm.fade() == .5f && gxm.draws().size() == 3 && gxm.counts().draws == 4 && gxm.counts().left_out == 0);
     CHECK(shows(gxm, f, 0, 0) && gxm.draws()[0].quads == 2 && gxm.draws()[1].picture == -1 && shows(gxm, f, 2, 2));
     CHECK(gxm.vertices()[4].x == 200 && gxm.vertices()[2].x == 10 && gxm.vertices()[2].u == 1);
     CHECK(gxm.counts().reads == 2 && gxm.counts().video_bytes == MeUiGxm::kSlab && gxm.counts().main_bytes == 0);
-    gxm.stage(list, 960, 544, 0, false);
+    gxm.stage(list, {});
     CHECK(gxm.flush() && gxm.counts().reads == 2 && !gxm.veil());  // read once
     gxm.close();
     CHECK(!gxm.ready() && gxm.counts().video_bytes == 0 && gxm.counts().main_bytes == 0);
@@ -143,11 +143,11 @@ TEST(me_ui_gxm_cuts_what_is_too_long_and_leaves_out_what_has_no_picture) {
     DrawList list;
     for (int i = 0; i < 1300; ++i) list.quads.push_back(quad(f.textures[0], float(i % 90) * 10, float(i / 90) * 10, 9, 9));
     list.quads.push_back(quad(f.made.add("Nobody"), 0, 500, 9, 9));
-    gxm.stage(list, 960, 544, 0, false);
+    gxm.stage(list, {});
     CHECK(gxm.flush() && gxm.draws().size() == 3 && gxm.counts().quads == 1300 && gxm.counts().left_out == 1);
     CHECK(gxm.draws()[1].first == 512 && gxm.draws()[2].first == 1024 && gxm.draws()[2].quads == 276);
     for (int i = 0; i < 400; ++i) list.quads.push_back(quad(f.textures[0], float(i % 90) * 10, 300 + float(i / 90) * 10, 9, 9));
-    gxm.stage(list, 960, 544, 0, false);
+    gxm.stage(list, {});
     CHECK(gxm.flush() && gxm.counts().quads == MeUiGxm::kQuads && gxm.counts().left_out == 1 + 1700 - MeUiGxm::kQuads);
 }
 
@@ -167,7 +167,7 @@ TEST(me_ui_gxm_keeps_to_its_memory_from_page_to_page) {
             wanted.push_back(int(random() % 24));
             list.quads.push_back(quad(f.textures[size_t(wanted.back())], float(i) * 20, 0, 40, 10));  // each on the one before
         }
-        gxm.stage(list, 960, 544, 0, false);
+        gxm.stage(list, {});
         CHECK(gxm.flush() && gxm.counts().left_out == 0);
         size_t quads = 0;
         for (size_t d = 0; d < gxm.draws().size(); ++d) {
@@ -176,7 +176,7 @@ TEST(me_ui_gxm_keeps_to_its_memory_from_page_to_page) {
         }
         CHECK(quads == size_t(count));
         CHECK(gxm.counts().video_bytes <= 2 * MeUiGxm::kSlab && gxm.counts().main_bytes <= (page < 200 ? 0 : MeUiGxm::kSlab));
-        gxm.stage(list, 960, 544, 0, false);  // a page that stays reads nothing, even when it does not fit in video memory
+        gxm.stage(list, {});  // a page that stays reads nothing, even when it does not fit in video memory
         reads = gxm.counts().reads;
         CHECK(gxm.flush() && gxm.counts().reads == reads);
         main_pages += gxm.counts().main_bytes != 0;

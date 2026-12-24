@@ -4,7 +4,7 @@ kind: platform
 scope: engine
 status: host-proven
 commits: [66d1d0fd]
-files: [src/core/ui/picture_pack.h, src/core/ui/picture_pack.cpp, src/vita/me_ui_gxm.h, src/vita/me_ui_gxm.cpp, src/vita/render.cpp, src/vita/render.h, src/core/ui/widget_column.cpp, src/core/ui/base_scene.cpp, tools/me_cook_menus.cpp, shaders/ui_column_f.cg, shaders/ui_veil_f.cg, src/host/ui_picture.cpp, tests/unit/test_me_ui_gxm.cpp]
+files: [src/core/ui/picture_pack.h, src/core/ui/picture_pack.cpp, src/vita/me_ui_gxm.h, src/vita/me_ui_gxm.cpp, src/vita/render.cpp, src/vita/render.h, src/core/ui/widget_column.cpp, src/core/ui/base_scene.cpp, src/core/ui/widget_objects.cpp, tools/me_cook_menus.cpp, shaders/ui_column_f.cg, shaders/ui_veil_f.cg, src/host/ui_picture.cpp, tests/unit/test_me_ui_gxm.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -26,6 +26,9 @@ fonts that change with the scene, the moving columns, and the pale game behind t
   made when the first menu asks for them.
 - The column (M_MainMenuStick_01) and the veil (SaturationFilter) have a small program each. The veil reads the pixel of the frame, so
   there is no copy of the picture. `background_pale` says when it is on (0x011e6c00).
+
+- `menu_fade`: the opacity of the whole interface while a scene comes or goes (TdUIBlurEffect, 0x012ce1d0). `forget_drawn` frees the
+  texts of a scene that closes, and the fonts with the last one: 11, 24, 37, 24, 11 texts while pages open and close.
 
 ## Why it is safe
 Nothing sets `Renderer::me_ui` yet: no memory, no program and no draw is added to the game, and the present menus stay.
@@ -57,4 +60,6 @@ the vertices, and 26 KB for the index of the pack. No figure from the console ye
 Any game of the engine: the pack is keyed by the path of the texture, the list of packages is the only part of this game.
 - `ui_column_f` and `ui_veil_f` are not compiled to GXP: that needs a run of `shaders/tool`. Until then columns and veil are not drawn.
 - Nothing was seen on the console. To watch there: the time of the first page (10 reads, 0.5 MB) and the cost of the two programs.
+- The PC also blurs the menu during the first eighth of a second of that fade. That is left out: it needs a copy of the picture.
+- TdStartScreen gives no rectangle on the host, before and after this work: not looked at yet.
 - The game does not open the scenes yet.

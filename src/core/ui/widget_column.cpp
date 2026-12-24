@@ -66,7 +66,7 @@ ColumnMasks column_textures(const Object* material) {
 ColumnUniforms column_uniforms(const ColumnFrame& f, float move) {
     // The masks repeat down: whole turns are left out, or the GPU would lose the fine steps after some minutes.
     const auto turn = [](float v) { return v - std::floor(v); };
-    ColumnUniforms u{{f.left_edge + move, f.right_edge + move, turn(f.left_down), turn(f.right_down)}, {f.top, f.bottom, f.rest, 0.f}, {}, {}};
+    ColumnUniforms u{{f.left_edge + move, f.right_edge + move, turn(f.left_down), turn(f.right_down)}, {f.top, f.bottom, f.rest, 1.f}, {}, {}};
     std::copy_n(f.select, 3, u.select), std::copy_n(f.stick, 3, u.stick);
     return u;
 }

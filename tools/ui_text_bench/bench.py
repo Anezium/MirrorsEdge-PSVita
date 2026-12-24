@@ -12,7 +12,7 @@ from pc import Pc, f32, real, STRING, WRAPPED_NODE, TEXT_NODE
 LOCAL = pathlib.Path('E:/PSVita/Mirrors-Edge/MirrorsEdge-Data/game/TdGame/Localization')
 WIDTHS = [960, 1280, 640, 1920, 1024, 480, 1366]
 NAMES = {'M': 'measure 0xCAC1F0', 'W': 'wrap 0xCAC9F0', 'C': 'clip 0xCAC530', 'T': 'format 0xCAD8A0, render 0xCAFEA0', 'D': 'draw 0xC3D510',
-         'B': 'box of a widget 0xC92B00, 0xC8FB30', 'A': 'width from the text 0xC931A0', 'S': 'shadow 0x0127BAC0',
+         'B': 'box of a widget 0xC92B00, 0xC8FB30', 'A': 'size from the text 0xC931A0', 'K': 'order of the faces 0xC92790', 'S': 'shadow 0x0127BAC0',
          'O': 'place of a text in its widget 0xC93600'}
 
 
@@ -169,23 +169,36 @@ class Bench:
         pc.write(component, '<I', self.component_table)
         pc.write(component + 0x28, '<I', widget)
         pc.write(component + 0x80, '<I', value)
-        pc.write(component + 0x88, '<f', least)
-        pc.write(component + 0xA0, '<I', auto)
+        pc.write(component + 0x88, '<f', least[0])
+        pc.write(component + 0xA0, '<I', auto & 1)
+        pc.write(component + 0xA4, '<f', least[1])
+        pc.write(component + 0xBC, '<I', auto >> 1)
         # ClampRegion[1]: a part of the widget, from its first edge.
         pc.write(component + 0xD8, '<fBBxxfBBxxBxxxI', clamp, 1, 1, 0., 1, 1, 0, clamp != 0.)
-        pc.write(value + 0xD4, '<f', text)
+        pc.write(value + 0xD4, '<ff', *text)
         self.log = []
         if kind == 'O':
             pc.write(value + 0x40, '<I', 1)
-            pc.write(value + 0xD4, '<ff', *self.size)
             pc.call(0xC93600, component, 0)
             return '%08x %08x %08x %08x' % self.log[0]
         if kind == 'A':
             pc.call(0xC931A0, component, 0)
-            return '%08x' % self.log[0]
+            return ' '.join('%08x' % v for v in self.log)
         box = pc.alloc(0x58)
         ok = pc.call(0xC92B00, component, 0, box)
         return '%08x %08x %08x %08x %08x' % (*pc.read(box, '<4I'), pc.read(box + 0x40, '<I')) if ok else 'not yet'
+
+    def run_faces(self, docked, auto, face):
+        pc = self.pc
+        widget, component, stack = pc.alloc(0x400), pc.alloc(0x200), pc.alloc(12)
+        pc.write(widget, '<I', self.widget_table)
+        pc.write(widget + 0x1F4, '<4B', *(1 if d else 5 for d in docked))
+        pc.write(component + 0x28, '<I', widget)
+        pc.write(component + 0xA0, '<I', auto & 1)
+        pc.write(component + 0xBC, '<I', auto >> 1)
+        ok = pc.call(0xC92790, component, stack, face)
+        data, n = pc.read(stack, '<II')
+        return ' '.join([str(pc.read(data + 8 * i + 4, '<B')) for i in range(n)] + ['ok' if ok else 'circle'])
 
     def one(self, a):
         self.pc.write(a[0], '<3I', *self.pc.string(chr(a[2] & 0xFFFF)))
@@ -211,8 +224,10 @@ class Bench:
         pc.reset()
         self.align = 0, 0
         if kind == 'O':
-            self.align, self.size = a[-2], (a[-3], a[-1])
-            return self.run_place(kind, a[:-2])
+            self.align = a[-1]
+            return self.run_place(kind, a[:-1])
+        if kind == 'K':
+            return self.run_faces(*a)
         if kind in 'BA':
             return self.run_place(kind, a)
         if kind == 'S':
@@ -297,8 +312,10 @@ class Bench:
             return f'S {font} {h(height, *parts)} {whole} {h(*at)}'
         if c[0] in 'BAO':
             _, font, view, edges, pixels, resolved, auto, least, clamp, padding, text = c[:11]
-            more = f' {h(c[12])} {c[11][0]} {c[11][1]}' if c[0] == 'O' else ''
-            return f'{c[0]} {font} {h(*view, *edges)} {" ".join(map(str, pixels))} {resolved} {auto} {h(least, clamp, *padding, text)}' + more
+            more = f' {c[11][0]} {c[11][1]}' if c[0] == 'O' else ''
+            return f'{c[0]} {font} {h(*view, *edges)} {" ".join(map(str, pixels))} {resolved} {auto} {h(*least, clamp, *padding, *text)}' + more
+        if c[0] == 'K':
+            return f'K {" ".join(map(str, c[1]))} {c[2]} {c[3]}'
         """The same case for ours."""
         kind, a = c[0], c[1:]
         if kind != 'T':
@@ -357,12 +374,14 @@ def cases(count, seed, only, fonts, language=None):
             x, y = f(place(width)), f(place(500))
             pixels = [r.randint(0, 1) for _ in range(4)]
             if kind == 'A':
-                pixels[2] = 0
+                pixels[2] = pixels[3] = 0
             c = (kind, font, (float(width), f(tall)), (x, y, f(x + place(700)), f(y + place(300))), pixels,
-                 r.choice([15, 15, 15, r.randint(0, 15)]), 1 if kind == 'A' else r.randint(0, 1), f(r.choice([0., 50., place(400)])),
-                 f(r.choice([0., 0., 1., .7250691652297974, r.uniform(0, 1.2)])), (f(place(40)), f(r.uniform(-5, 30))), f(place(600)))
+                 r.choice([15, 15, 15, r.randint(0, 15)]), 3 if kind == 'A' else r.randint(0, 3), (f(r.choice([0., 50., place(400)])), f(r.choice([0., 30., place(300)]))),
+                 f(r.choice([0., 0., 1., .7250691652297974, r.uniform(0, 1.2)])), (f(place(40)), f(r.uniform(-5, 30))), (f(place(600)), f(1 + place(90))))
             if kind == 'O':
-                c += (r.randint(0, 3), r.randint(0, 3)), f(1 + place(90))
+                c += (r.randint(0, 3), r.randint(0, 3)),
+        elif kind == 'K':
+            c = kind, tuple(r.randint(0, 1) for _ in range(4)), r.randint(0, 3), r.randint(0, 3)
         elif kind == 'M': c = head + (text(),)
         elif kind == 'W':
             left = f(place(width // 2)); right = f(left + r.choice([0., place(600), 5.]))
@@ -385,7 +404,7 @@ def main():
     ap.add_argument('packages')
     ap.add_argument('--rows', type=int, default=6000)
     ap.add_argument('--seed', type=int, default=20261224)
-    ap.add_argument('--only', default='MWCTDBASO')
+    ap.add_argument('--only', default='MWCTDBASOK')
     ap.add_argument('--language', help='CHS CHT CZE HUN JPN KOR POL RUS: these have fonts of their own')
     a = ap.parse_args()
     bench = Bench(pathlib.Path(a.packages), a.language)

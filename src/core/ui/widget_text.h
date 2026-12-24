@@ -136,15 +136,17 @@ struct Glyph {
 // bDisablePixelAligning is set.
 void draw_text(const TextMetrics& m, float x, float y, std::u16string_view text, bool whole, std::vector<Glyph>& out);
 
-// What UIComp_DrawString knows of its widget. No scene of the game sets a height from the text, a padding of the
-// component, a widest size, or a clamp region other than a part of the height: these are not here.
+// What UIComp_DrawString knows of its widget. No scene of the game sets a padding of the component, a widest or a
+// tallest size, or a clamp region other than a part of the height: these are not here.
 struct StringPlace {
     float edges[4] = {};          // left, top, right, bottom of the widget, in pixels
     bool docked[4] = {};           // whether the face hangs on another one
     uint8_t resolved = 0;         // a bit for each face that the scene has resolved
     float viewport[2] = {};
     bool auto_width = false;      // AutoSizeParameters[0]
+    bool auto_height = false;     // AutoSizeParameters[1], the text of a message box
     float least_width = 0.f;
+    float least_height = 0.f;
     float clamp = 0.f;            // the part of the height of ClampRegion[1], 0 when it is off
     const Font* font = nullptr;   // of the style, for the scale of its padding
     float padding[2] = {};        // TextPadding of the style
@@ -153,6 +155,9 @@ struct StringPlace {
 bool string_box(const StringPlace& place, TextBox& box);
 // 0xC931A0. The width that the widget takes for a text of this width.
 float string_width(const StringPlace& place, float text);
+float string_height(const StringPlace& place, float text);
+// 0xC92790. The faces of the widget to lay out before `face`, in order, in `out`. Returns how many.
+int text_faces(const bool* docked, bool auto_width, bool auto_height, int face, int* out);
 
 // 0xC93600. Where the component draws a text of this size: x, y, width, height. `align` is the one of the style, across
 // then down. Always starts from the whole widget, clamped.

@@ -97,15 +97,15 @@ void MeUiGxm::close() {
     timeline_of_ = nullptr;
     staged_ = {};
     staged_columns_.clear();
-    pending_ = staged_veil_ = veil_ = false;
+    view_ = {};
+    pending_ = veil_ = false;
     pack_.close();
 }
 
-void MeUiGxm::stage(const ui::DrawList& list, float width, float height, float seconds, bool veil) {
-    staged_.build(list, width, height);
+void MeUiGxm::stage(const ui::DrawList& list, const View& view) {
+    staged_.build(list, view.width, view.height);
     staged_columns_ = list.columns;
-    seconds_ = seconds;
-    staged_veil_ = veil;
+    view_ = view;
     pending_ = true;
 }
 
@@ -247,7 +247,7 @@ bool MeUiGxm::flush() {
     if (!renderer_->me_ui_resources().retired) return false;
 #endif
     pending_ = false;
-    veil_ = staged_veil_;
+    veil_ = view_.veil, fade_ = view_.fade;
     draws_.clear(), columns_.clear();
     counts_.draws = counts_.quads = counts_.left_out = 0;
     std::fill(used_.begin(), used_.end(), uint8_t(0));
@@ -259,9 +259,10 @@ bool MeUiGxm::flush() {
         if (b.column >= 0) {
             if (size_t(b.column) >= staged_columns_.size()) continue;
             const auto masks = ui::column_textures(b.texture);
-            const auto frame = ui::column_frame(staged_columns_[size_t(b.column)], seconds_);
+            const auto frame = ui::column_frame(staged_columns_[size_t(b.column)], view_.seconds);
             Column c;
             c.uniforms = ui::column_uniforms(frame, ui::column_move(frame, timeline(masks.timeline, frame.timeline)));
+            c.uniforms.field[3] = fade_;
             int i = 0;
             for (const auto* mask : {masks.left, masks.right, masks.shadow}) {
                 if (mask) used_[size_t(c.masks[i] = picture(mask))] = 1;
@@ -329,11 +330,11 @@ int MeUiGxm::draw_frame(const Renderer& renderer) const {
     sceGxmSetFrontDepthFunc(ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
     sceGxmSetFrontDepthWriteEnable(ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
     int draws = veil_ && renderer.draw_me_ui_veil() ? 1 : 0;
-    if (draws_.empty()) return draws;
+    if (draws_.empty() || !(fade_ > 0.f)) return draws;
     sceGxmSetVertexProgram(ctx, r.vertex);
     // The position is read as three floats, the third one being the first of the texture: this line of the matrix drops it.
     const float ortho[16] = {2.f / 960, 0, 0, 0, 0, -2.f / 544, 0, 0, 0, 0, 0, 0, -1, 1, 0, 1};
-    const float white[4] = {1, 1, 1, 1}, never = -1.f, none = 0.f;
+    const float white[4] = {1, 1, 1, fade_}, never = -1.f, none = 0.f;
     void* to = nullptr;
     if (sceGxmReserveVertexDefaultUniformBuffer(ctx, &to) < 0 || !to || sceGxmSetUniformDataF(to, r.wvp, 0, 16, ortho) < 0 ||
         (r.emission && sceGxmSetUniformDataF(to, r.emission, 0, 1, &none) < 0)) return draws;

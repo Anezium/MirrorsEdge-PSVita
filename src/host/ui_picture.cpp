@@ -138,11 +138,12 @@ Pixels read(const vita::MeUiGxm& gxm, const vita::MeUiGxm::Loaded& at) {
 
 }  // namespace
 
-bool write_ui_picture(const ui::DrawList& list, int width, int height, const std::string& game, const std::string& file) {
+bool write_ui_picture(const ui::DrawList& list, float fade, int width, int height, const std::string& game, const std::string& file) {
     TextureCacheSet caches(game + "/TdGame/CookedPC", TexturePlatform::GogPC);
     std::error_code ignored;
     for (const auto& entry : std::filesystem::recursive_directory_iterator(game + "/TdGame/CookedPC/UI", ignored))
         if (entry.path().extension() == ".upk") caches.add_pc_owner(entry.path().stem().string(), entry.path().string());
+    if (const auto base = game + "/TdGame/CookedPC/EngineResources.upk"; std::filesystem::exists(base)) caches.add_pc_owner("EngineResources", base);
     std::map<const Object*, Pixels> textures;
     Masks masks;
     const char* clock = std::getenv("ME_TIME");
@@ -205,7 +206,7 @@ bool write_ui_picture(const ui::DrawList& list, int width, int height, const std
                     const float left = mask(*column->masks[0], l, 0.f, 0), right = mask(*column->masks[1], at, 0.f, 0), shadow = mask(*column->masks[2], under, 0.f, 0);
                     const auto one = [](float f) { return std::clamp(f, 0.f, 1.f); };
                     const float outside = one(one(c.field[0] - v * 512.f) + one(v * 512.f - c.field[1]) + c.field[2]);
-                    const float dark[3] = {.1f, .2f, .4f}, a = left * one(right + shadow);
+                    const float dark[3] = {.1f, .2f, .4f}, a = left * one(right + shadow) * c.field[3];
                     auto* to = &image[3 * size_t(y * width + x)];
                     for (int k = 0; k < 3; ++k) {
                         const float face = c.select[k] + outside * (c.stick[k] - c.select[k]);
@@ -230,6 +231,7 @@ bool write_ui_picture(const ui::DrawList& list, int width, int height, const std
                     const float under[2] = {right[0] - .5f, right[1]};
                     ui::column_pixel(frame, v, mask(masks.left, left, level, 0), mask(masks.right, right, level, 1),
                                      mask(masks.shadow, under, level, 0), pixel);
+                    pixel[3] *= fade;
                     auto* to = &image[3 * size_t(y * width + x)];
                     for (int c = 0; c < 3; ++c) to[c] = to[c] * (1.f - pixel[3]) + std::clamp(pixel[c], 0.f, 1.f) * pixel[3];
                 }
@@ -250,12 +252,12 @@ bool write_ui_picture(const ui::DrawList& list, int width, int height, const std
                     t[1] = 0.f, t[3] = .5f;
                 auto* to = &image[3 * size_t(y * width + x)];
                 if (stored) {  // tex_vc_v and tex_f, mixed in a frame of 8 bits
-                    const float a = t[3] * float(stored[3]) / 255.f;
+                    const float a = t[3] * float(stored[3]) / 255.f * fade;
                     for (int c = 0; c < 3; ++c)
                         to[c] = std::round((to[c] * (1.f - a) + t[c] * float(stored[c]) / 255.f * a) * 255.f) / 255.f;
                     continue;
                 }
-                const float a = std::clamp(t[3] * q.color[3], 0.f, 1.f);
+                const float a = std::clamp(t[3] * q.color[3], 0.f, 1.f) * fade;
                 // 0x01047e30: a picture goes out with the gamma of the display, 2.2, and is mixed as it is then.
                 for (int c = 0; c < 3; ++c)
                     to[c] = to[c] * (1.f - a) + std::pow(std::clamp(t[c] * q.color[c], 0.f, 1.f), 1.f / 2.2f) * a;
@@ -278,7 +280,7 @@ bool write_ui_picture(const ui::DrawList& list, int width, int height, const std
             vita::MeUiGxm gxm;
             if (const char* limit = std::getenv("ME_VIDEO")) gxm.set_video_limit(size_t(std::atol(limit)));
             if (!gxm.init(pack)) return std::fprintf(stderr, "%s\n", gxm.error().c_str()), false;
-            gxm.stage(list, float(width), float(height), clock ? float(std::atof(clock)) : 0.f, std::getenv("ME_VEIL") != nullptr);
+            gxm.stage(list, {float(width), float(height), clock ? float(std::atof(clock)) : 0.f, std::getenv("ME_VEIL") != nullptr, fade});
             if (!gxm.flush()) return std::fprintf(stderr, "the interface was not put in place\n"), false;
             if (gxm.veil()) veil();
             std::vector<Pixels> pictures;
@@ -346,11 +348,11 @@ bool write_ui_texts(ui::Runtime& runtime, const std::string& file) {
         if (state.waiting || state.source.empty() || !ui::plan_string(runtime, component, p)) continue;
         const auto& at = p.place;
         const auto& s = p.style;
-        const float least[] = {at.least_width, at.clamp, s.auto_scale_minimum}, size[] = {state.extent.w, state.extent.h};
-        const int rules[] = {s.clip, s.clip_align, s.auto_scale, at.auto_width, at.resolved, p.whole};
+        const float least[] = {at.least_width, at.least_height, at.clamp, s.auto_scale_minimum}, size[] = {state.extent.w, state.extent.h};
+        const int rules[] = {s.clip, s.clip_align, s.auto_scale, at.auto_width | at.auto_height << 1, at.resolved, p.whole};
         out << "{\"widget\":" << name(component->outer) << ",\"font\":" << name(s.font) << ",\"view\":" << list(at.viewport, 2)
             << ",\"edges\":" << list(at.edges, 4) << ",\"docked\":" << list(at.docked, 4) << ",\"padding\":" << list(at.padding, 2)
-            << ",\"least\":" << list(least, 3) << ",\"rules\":" << list(rules, 6) << ",\"align\":" << list(s.align, 2)
+            << ",\"least\":" << list(least, 4) << ",\"rules\":" << list(rules, 6) << ",\"align\":" << list(s.align, 2)
             << ",\"scale\":" << list(s.text_scale, 2) << ",\"box\":" << list(&state.box.x, 4) << ",\"size\":" << list(size, 2)
             << ",\"origin\":" << list(&p.box.x, 4) << ",\"shadow\":" << name(p.shadow ? p.shadow_style.font : nullptr)
             << ",\"parts\":" << list(p.parts, 2) << ",\"under\":" << list(&p.under.x, 2) << ",\"nodes\":[";

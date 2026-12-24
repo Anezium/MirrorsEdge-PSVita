@@ -68,8 +68,13 @@ public:
     bool ready() const { return vertices_ != nullptr; }
     const std::string& error() const { return error_; }
 
-    // `seconds`: the clock of the renderer, for the columns. `veil`: the game behind the menu turns pale, ui::background_pale.
-    void stage(const ui::DrawList& list, float width, float height, float seconds, bool veil);
+    struct View {
+        float width = 960, height = 544;
+        float seconds = 0;  // the clock of the renderer, for the columns
+        bool veil = false;  // the game behind the menu turns pale: ui::background_pale
+        float fade = 1;     // ui::menu_fade
+    };
+    void stage(const ui::DrawList& list, const View& view);
     bool flush();
     // At most so much video memory for pictures; the rest goes to main memory. 0: as much as there is.
     void set_video_limit(size_t bytes) { video_limit_ = bytes; }
@@ -81,6 +86,7 @@ public:
     const uint8_t* texels(const Loaded& p) const { return slabs_[size_t(p.slab)].base + p.offset; }
     const ui::PicturePack& pack() const { return pack_; }
     bool veil() const { return veil_; }
+    float fade() const { return fade_; }
     const Counts& counts() const { return counts_; }
 
 private:
@@ -101,8 +107,9 @@ private:
 
     ui::UiBatches staged_;
     std::vector<ui::Column> staged_columns_;
-    float seconds_ = 0;
-    bool staged_veil_ = false, pending_ = false, veil_ = false;
+    View view_;
+    bool pending_ = false, veil_ = false;
+    float fade_ = 1;
 
     ui::PicturePack pack_;
     std::vector<Draw> draws_;

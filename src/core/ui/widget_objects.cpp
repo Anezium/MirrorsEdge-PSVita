@@ -241,6 +241,13 @@ struct Parser {
     }
 };
 
+// AutoSizeParameters: across, then down.
+auto auto_size(Object* component, bool down) {
+    auto size = apt::property(component, "AutoSizeParameters");
+    if (down && size.data) size.data += size.property->elem_size;
+    return size;
+}
+
 StringPlace place_of(Runtime& r, Object* component, const StyleValue& style) {
     StringPlace place;
     auto* widget = component->outer;
@@ -251,15 +258,18 @@ StringPlace place_of(Runtime& r, Object* component, const StyleValue& style) {
         place.resolved |= uint8_t((dock.resolved[i] != 0) << i);
     }
     viewport_size(r, widget, place.viewport);
-    const auto size = apt::property(component, "AutoSizeParameters");  // [0]: across
-    place.auto_width = size.field("bAutoSizeEnabled").flag();
-    if (place.auto_width) {
+    for (const bool down : {false, true}) {
+        const auto size = auto_size(component, down);
+        const bool on = size.field("bAutoSizeEnabled").flag();
+        (down ? place.auto_height : place.auto_width) = on;
+        if (!on) continue;
         const auto least = size.field("Extent");
         const float value = least.field("Value").as<float>(PropKind::Float);
         const auto unit = least.field("EvalType").as<uint8_t>(PropKind::Byte);  // EUIExtentEvalType
         auto* base = unit == 1 ? widget : unit == 2 ? parent_of(r, widget) : scene_of(r, widget);  // 0x00c1f490
-        place.least_width = !unit ? value : unit == 4 ? value * place.viewport[0]
-                                                      : value * get_extent(r, base, false, Scale::PixelViewport);
+        (down ? place.least_height : place.least_width) = !unit ? value
+                                                          : unit == 4 ? value * place.viewport[down]
+                                                                      : value * get_extent(r, base, down, Scale::PixelViewport);
     }
     if (auto region = apt::property(component, "ClampRegion"); region.data) {
         region.data += region.property->elem_size;  // [1]: down
@@ -284,18 +294,21 @@ TextRules rules_of(Runtime& r, const StyleValue& style, const float* viewport) {
 }
 
 // 0x00c931a0
-void size_widget(Runtime& r, Object* component, const StringPlace& place, float text) {
-    if (!place.auto_width || (place.docked[Left] && place.docked[Right])) return;
+void size_widget(Runtime& r, Object* component, const StringPlace& place, const Extent& text) {
     auto* widget = component->outer;
     auto* bounds = bounds_of(r, widget);
-    const float width = string_width(place, text);
-    const bool left = !place.docked[Left] && place.docked[Right];
-    const Face face = left ? Left : Right;
-    const float value = left ? bounds[Right] - width : width;
-    change_face(r, widget, value, face, left ? Scale::PixelViewport : Scale::PixelOwner);
-    bounds[face] = left ? value : bounds[Left] + width;
-    position_of(r, widget).invalid[face] = 0;
-    dock_of(r, widget).resolved[face] = 1;
+    const auto set = [&](Face near, Face far, float size) {
+        if (place.docked[near] && place.docked[far]) return;
+        const bool before = !place.docked[near] && place.docked[far];
+        const Face face = before ? near : far;
+        const float value = before ? bounds[far] - size : size;
+        change_face(r, widget, value, face, before ? Scale::PixelViewport : Scale::PixelOwner);
+        bounds[face] = before ? value : bounds[near] + size;
+        position_of(r, widget).invalid[face] = 0;
+        dock_of(r, widget).resolved[face] = 1;
+    };
+    if (place.auto_height) set(Top, Bottom, string_height(place, text.h));
+    if (place.auto_width) set(Left, Right, string_width(place, text.w));
 }
 
 void quad(const Object* texture, float x, float y, float w, float h, const float* uv, const float* color, float alpha,
@@ -443,6 +456,16 @@ Drawn& drawn(Runtime& r) {
     return *one;
 }
 
+void forget_drawn(Runtime& r, Object* scene) {
+    auto& all = drawn(r);
+    for (auto it = all.strings.begin(); it != all.strings.end();) {
+        const Object* o = it->first;
+        while (o && o != scene) o = o->outer;
+        it = o ? all.strings.erase(it) : std::next(it);
+    }
+    if (!apt::property(r.client, "ActiveScenes").array().num && !r.world.get_object(r.client, "DiskAccessScene")) all = {};
+}
+
 // UFont. The tables of the characters are properties, the three that follow them are not: CharRemap, KerningPairs and
 // KerningPairPageStarts.
 const LoadedFont* load_font(Runtime& r, const Object* object) {
@@ -553,7 +576,7 @@ void resolve_text(Runtime& r, Object* component) {
     state.waiting = false;
     state.extent = format(rules_of(r, style, place.viewport), box, state.source, state.nodes);
     state.box = box;
-    size_widget(r, component, place, state.extent.w);
+    size_widget(r, component, place, state.extent);
 }
 
 void set_free_text(StringState& state, const std::string& value) {
@@ -640,8 +663,8 @@ void draw_string(Runtime& r, Object* component, float alpha, DrawList& out) {
     draw_nodes(r, state, plan.box, plan.rules, plan.whole, nullptr, alpha, out);
 }
 
-// The faces that a text needs before it can be laid out. With an automatic width the free side comes after all the
-// others; without one the order is height, then width. False for a circle.
+// The faces that a text needs before it can be laid out (text_faces), then the ones that they hang on. False for a
+// circle.
 bool text_docking(Runtime& r, Object* component, std::vector<DockingNode>& stack, Face face) {
     if (told(r, component, "docking", face)) return true;
     auto* widget = component->outer;
@@ -650,25 +673,13 @@ bool text_docking(Runtime& r, Object* component, std::vector<DockingNode>& stack
     auto& dock = dock_of(r, widget);
     if (dock.linking[face]) return false;  // a circle
     dock.linking[face] = 1;
-    const auto docked = [&](int f) { return dock.target_face[f] < kUndocked; };
-    const Face across = docked(Right) && !docked(Left) ? Right : Left, far_across = across == Left ? Right : Left;
-    const Face down = docked(Bottom) && !docked(Top) ? Bottom : Top, far_down = down == Top ? Bottom : Top;
-    const bool both_across = docked(Left) && docked(Right), both_down = docked(Top) && docked(Bottom);
-    bool ok = true;
-    const auto after = [&](std::initializer_list<Face> faces) {
-        for (const Face f : faces) ok = ok && text_docking(r, component, stack, f);
-    };
-    if (apt::property(component, "AutoSizeParameters").field("bAutoSizeEnabled").flag()) {
-        if (face == far_across && !both_across) after({far_down, down, across});
-        else if (face == far_down && !both_down && !docked(face)) after({down});
-    } else if (face == far_down && !docked(face)) {
-        after({down});
-    } else if (face == down && !docked(face)) {
-        after({far_across});
-    } else if (face == far_across && !both_across && !docked(face)) {
-        after({across});
-    }
-    if (docked(face))
+    bool docked[4], ok = true;
+    for (int i = 0; i < 4; ++i) docked[i] = dock.target_face[i] < kUndocked;
+    int before[3];
+    const int count = text_faces(docked, auto_size(component, false).field("bAutoSizeEnabled").flag(),
+                                 auto_size(component, true).field("bAutoSizeEnabled").flag(), face, before);
+    for (int i = 0; i < count; ++i) ok = ok && text_docking(r, component, stack, Face(before[i]));
+    if (docked[face])
         if (auto* target = dock.target[face] == dock.owner ? nullptr : dock.target[face])
             ok = r.ops(target).add_docking_node(r, target, stack, Face(dock.target_face[face])) && ok;
     stack.push_back({widget, face});

@@ -36,7 +36,7 @@ void column_pixel(const ColumnFrame& frame, float v, float left, float right, fl
 struct ColumnMasks { const Object *timeline = nullptr, *left = nullptr, *right = nullptr, *shadow = nullptr; };
 ColumnMasks column_textures(const Object* material);
 // What shaders/ui_column_f.cg takes, as it is laid out there: the edges of the two masks with the movement in them and how far
-// they went down, the selected field, its colour and the one of the column.
+// they went down, the selected field and the opacity of the whole menu, its colour and the one of the column.
 struct ColumnUniforms { float edges[4], field[4], select[4], stick[4]; };
 ColumnUniforms column_uniforms(const ColumnFrame& frame, float move);
 

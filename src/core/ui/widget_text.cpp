@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <initializer_list>
 #include <limits>
 
 // The PC does this arithmetic with SSE floats, and here and there with the x87 at 53 bits. A step written in
@@ -536,6 +537,14 @@ float clamped(const StringPlace& p, float top, float h) {
     const float size = part == 0.f || part > h ? h : part;
     return room >= size ? size : room;
 }
+
+float at_least(float size, float least) { return double(least) > kSlack && size < least ? least : size; }
+
+// 0x01c4d41c: 9 / 16 of the width, over 768.
+float with_padding(const StringPlace& p, int across, float text) {
+    const float pad = float(double(p.viewport[0]) * double(0.00073242176f) * double(p.padding[across]));
+    return float(double(pad) + double(pad) + double(text));
+}
 }  // namespace
 
 bool string_box(const StringPlace& p, TextBox& box) {
@@ -544,7 +553,10 @@ bool string_box(const StringPlace& p, TextBox& box) {
     // The face that a text gives a size to is the free one: the right one, unless only that one is docked.
     const int side = p.docked[Right] && !p.docked[Left] ? Right : Left;
     const int other = Right - side;
-    if (!resolved(Top) || !resolved(Bottom) || !resolved(side)) return false;
+    const int down = p.docked[Bottom] && !p.docked[Top] ? Bottom : Top, far_down = Top + Bottom - down;
+    const bool both_down = p.docked[Top] && p.docked[Bottom];
+    if (!resolved(down) || !resolved(side)) return false;
+    if ((!p.auto_height || both_down) && !resolved(far_down)) return false;
     if ((!p.auto_width || (p.docked[Left] && p.docked[Right])) && !resolved(other)) return false;
 
     const double scale = resolution_scale(p.font, p.viewport);
@@ -563,7 +575,18 @@ bool string_box(const StringPlace& p, TextBox& box) {
                 w = p.edges[Right];
             }
         }
-        if (double(p.least_width) > kSlack && w < p.least_width) w = p.least_width;
+        w = at_least(w, p.least_width);
+    }
+    if (p.auto_height) {
+        if (!both_down) {
+            if (!p.docked[Bottom]) {
+                h = tall - top;
+            } else {
+                box.y = 0.f;
+                h = p.edges[Bottom];
+            }
+        }
+        h = at_least(h, p.least_height);
     }
     box.w = w - (pad_x + pad_x);
     box.h = box.y + (h - (pad_y + pad_y));
@@ -571,11 +594,34 @@ bool string_box(const StringPlace& p, TextBox& box) {
     return true;
 }
 
-float string_width(const StringPlace& p, float text) {
-    // 0x01c4d41c: 9 / 16 of the width, over 768.
-    const float pad = float(double(p.viewport[0]) * double(0.00073242176f) * double(p.padding[0]));
-    const float w = float(double(pad) + double(pad) + double(text));
-    return double(p.least_width) > kSlack && w < p.least_width ? p.least_width : w;
+float string_width(const StringPlace& p, float text) { return at_least(with_padding(p, 0, text), p.least_width); }
+float string_height(const StringPlace& p, float text) { return at_least(with_padding(p, 1, text), p.least_height); }
+
+int text_faces(const bool* docked, bool auto_width, bool auto_height, int face, int* out) {
+    enum { Left, Top, Right, Bottom };
+    const int across = docked[Right] && !docked[Left] ? Right : Left, far_across = Right - across;
+    const int down = docked[Bottom] && !docked[Top] ? Bottom : Top, far_down = Top + Bottom - down;
+    const bool both_across = docked[Left] && docked[Right], both_down = docked[Top] && docked[Bottom];
+    int n = 0;
+    const auto after = [&](std::initializer_list<int> faces) {
+        for (const int f : faces) out[n++] = f;
+    };
+    if (auto_width && auto_height) {
+        if ((face == far_down && !both_down) || (face == far_across && !both_across)) after({down, across});
+    } else if (auto_width) {
+        if (face == far_across && !both_across) after({far_down, down, across});
+        else if (face == far_down && !both_down && !docked[face]) after({down});
+    } else if (auto_height) {
+        if (face == far_down && !both_down) after({far_across, across, down});
+        else if (face == far_across && !both_across && !docked[face]) after({across});
+    } else if (face == far_down && !docked[face]) {
+        after({down});
+    } else if (face == down && !docked[face]) {
+        after({far_across});
+    } else if (face == far_across && !both_across && !docked[face]) {
+        after({across});
+    }
+    return n;
 }
 
 void string_origin(const StringPlace& p, const uint8_t* align, const float* text, float* out) {

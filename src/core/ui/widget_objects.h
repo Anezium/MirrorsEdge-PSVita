@@ -55,6 +55,7 @@ struct Drawn {
     std::unordered_map<const Object*, LoadedFont> fonts;
 };
 Drawn& drawn(Runtime& r);
+void forget_drawn(Runtime& r, Object* widget);  // the texts of a scene that left; its fonts too when no scene is left
 
 // For a bench: true when it takes the call that a widget makes to its component.
 bool told(Runtime& r, Object* component, const std::string& what);

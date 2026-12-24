@@ -6,7 +6,7 @@ float4 main(float2 vTexcoord : TEXCOORD0,
             uniform sampler2D texRight,
             uniform sampler2D texShadow,
             uniform float4 uEdges,        // left, right, how far each went down
-            uniform float4 uField,        // top, bottom, 1 - opacity
+            uniform float4 uField,        // top, bottom, 1 - opacity; w: what is left of the whole menu
             uniform float4 uSelect,
             uniform float4 uStick)
 {
@@ -19,5 +19,5 @@ float4 main(float2 vTexcoord : TEXCOORD0,
     float v = vTexcoord.y * 512.0f;
     float outside = saturate(saturate(uField.x - v) + saturate(v - uField.y) + uField.z);
     float3 face = lerp(uSelect.rgb, uStick.rgb, outside);
-    return float4(lerp(float3(0.1f, 0.2f, 0.4f), face, right), left * saturate(right + shadow));
+    return float4(lerp(float3(0.1f, 0.2f, 0.4f), face, right), left * saturate(right + shadow) * uField.w);
 }
