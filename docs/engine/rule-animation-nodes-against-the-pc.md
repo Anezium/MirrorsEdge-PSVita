@@ -3,7 +3,7 @@ title: The nodes and bone controls of the animation trees, compared with the PC 
 kind: rule
 scope: game
 status: host-proven
-commits: [cfeff2c6, 3cb072e9, c988345e, 336b28d1, 3d9ca5bb, 6b96d071, 9d9e6074, 9ac3716e]
+commits: [cfeff2c6, 3cb072e9, c988345e, 336b28d1, 3d9ca5bb, 6b96d071, 9d9e6074, 9ac3716e, 34786c56, 64247076, 8cc72e8a]
 files: [src/core/animtree.cpp, src/core/animtree.h, src/core/me_parkour.cpp]
 games: [Mirror's Edge]
 ---
@@ -71,6 +71,21 @@ The other eleven have a limit in their case, and the bench always prints the dif
 | `directional`, `land` | 0.0000003 | the order of the operations |
 | `aim_angles` | one unit of angle in the direction of a cover | the rounding of `vector_to_rot` |
 
+### Three tests that the merge turned red
+Each of them expected what ours did before, not what the PC does. No limit of a check became wider.
+
+| Test | PC | What changed in the test |
+|---|---|---|
+| `me_swing_sp00_vita_pad` | the clip of the catch loses its weight about 0.45 s after she takes the bar. The event of that clip ends a turn that has started before, and she faces the other way at once | R1 at 0.33 s now has a check of its own: the turn ends within 0.2 s, by half a circle. The turn that uses its clip starts after the catch |
+| `me_ladder_sp00_ladder_top_and_descent` | the fast way down draws one of its clips, with chances 0.6, 0.2 and 0.2, or 0.8 and 0.2 on a pipe, 012122a0 | the clip that the node has drawn must have the full weight, not always the first |
+| `me_sp01_vita_rooftop_zipline` | the hard landing ends in the tick in which its clip has no weight left, one tick before the end of the clip | the keys from the second jump on come one tick earlier, with the ticks of the checks. The direction of the vault, the grab and the 70 ticks of the ride are as before |
+
+The slot starts its way out when the clip has no more time than `PendingBlendOutTime`, and takes the first step in the same
+tick, 00cf32f0. So the weight is gone one tick before the clip ends. The case `slot_tick` runs that function with
+`StopCustomAnim`, `SetActiveChild` and `GetTimeLeft` on 4,000 inputs, the same bit for bit.
+
+There is no recording of the PC with a bar or with this zip line route.
+
 ## Limits and reuse
 The bench proves a function for the inputs that it draws. No route of the game has been compared since these changes, and
 nobody has seen them on a screen.
@@ -79,7 +94,8 @@ Not run on the bench, only read: the `InitAnim` functions, the choice of the idl
 Celeste, and three short functions that pass a value or a pose on. Reading is not proof. `bLoopingWithNotify` stays off
 in `clip_pose`.
 
-`clip_options` proves the flag, not the moment when a clip has lost its weight. In states 21, 25, 29 and 60 ours calls the
+`clip_options` proves the flag, and `slot_tick` the tick in which a clip has lost its weight. That the PC sends the event
+in that tick is read, 00d1dcac. In states 21, 25, 29 and 60 ours calls the
 move when the clip stops, and the PC when its weight is gone.
 
 A new node gets its case in `cases_anim.py` and its maker in `host_anim.cpp`. A field that a script can write stays in

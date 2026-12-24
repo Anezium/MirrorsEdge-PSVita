@@ -157,7 +157,18 @@ struct LadderRun {
                 return apt::is_a(node, "TdAnimNodeClimb") && tree->node_weight(node) > .99f &&
                        apt::property(node, "ActiveChildIndex").as<int32_t>(PropKind::Int, -1) == child;
             }));
-            const auto expected = names().make(local || !third ? first : third);
+            auto expected = names().make(local || !third ? first : third);
+            // A fast climb down draws one of its clips (UTdAnimNodeRandom, 012122a0): the one it drew must be seen.
+            for (auto* node : tree->nodes()) {
+                if (!apt::is_a(node, "TdAnimNodeRandom") || !(tree->node_weight(node) > .99f)) continue;
+                const int drawn = apt::property(node, "ActiveChildIndex").as<int32_t>(PropKind::Int, -1);
+                const auto children = apt::property(node, "Children");
+                CHECK(drawn >= 0 && drawn < children.array().num);
+                if (drawn < 0 || drawn >= children.array().num) return;
+                const auto clip = w.get_name(children.element(drawn).field("Anim").object(), "AnimSeqName");
+                CHECK(clip == expected || clip == names().make((std::string(first) + "0" + std::to_string(drawn + 1)).c_str()));
+                expected = clip;
+            }
             CHECK(std::any_of(tree->nodes().begin(), tree->nodes().end(), [&](auto* leaf) {
                 return w.get_name(leaf, "AnimSeqName") == expected && w.get_object(leaf, "AnimSeq") &&
                        tree->node_weight(leaf) > .99f;
