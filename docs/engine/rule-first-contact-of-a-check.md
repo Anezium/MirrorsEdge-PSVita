@@ -3,8 +3,8 @@ title: The first contact: BSP first, then times that are already pulled back
 kind: rule
 scope: engine
 status: host-proven
-commits: [87d74fd8, 30e8041b, b6c14b16]
-files: [src/core/component_time.cpp, src/core/component_time.h, src/core/level_collision.cpp, src/core/octree_order.cpp, src/core/octree_order.h, src/core/me_trace.h, tests/unit/test_octree_order.cpp]
+commits: [87d74fd8, 30e8041b, b6c14b16, 3ae871bd]
+files: [src/core/component_time.cpp, src/core/component_time.h, src/core/level_collision.cpp, src/core/octree_order.cpp, src/core/octree_order.h, src/core/me_trace.h, tests/unit/test_octree_order.cpp, tests/unit/test_level_collision.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -33,6 +33,24 @@ MEASURED, function bench with the PC's own octree, 700 boxes in each of Escape_O
 | a move | 24 / 37 | 12 / 43, all of them things at an equal time |
 | a trace, nearest | not measured alone | 10 / 36, all of them things at an equal time |
 | a trace, any (0x200) | 59 / 69 | 0 / 0 |
+
+### Cost
+Two questions instead of one. Host instructions of collision per tick, seed 1 from the start of Flight to the Plaza (MEASURED):
+
+| Part of the way | Old contacts | Those of the PC, first form | Now |
+|---|---|---|---|
+| all | 414 k | 579 k | 424 k |
+| Office | 59 k | 130 k | 74 k |
+| Office_AfterCS | 1,069 k | 1,345 k | 893 k |
+| Avenue | 786 k | 1,143 k | 919 k |
+| Plaza | 492 k | 652 k | 519 k |
+
+- The part for the BSP asks only the levels whose tree lies near. A check that takes the first found uses the window of near things
+  too. The face of a BSP node comes from a list. Off switch for the first two: `ME_CHECK_PARTS_SLOW=1`, `check_parts_slow.flag`.
+- 57,105 boxes met the test of a hull in 18,540 ticks, 3 a tick, and 9,967 that of a box element. The hulls are not the cost.
+- The old column is another run (18,720 ticks), so she and the policemen do not stand at the same places.
+- COMPUTED at 6.7 ms for a million: .07 ms a frame for all, .9 ms on the Avenue, 1.2 ms less in Office_AfterCS. Not measured on
+  the console.
 
 ## Limits and reuse
 - Equal times: of several things at the same time the PC takes the one that its octree gave last, after a sort that is not stable.
