@@ -171,8 +171,9 @@ Implemented:
   `bDisableMovement`, zero-key tracks dropped, `Physics = PHYS_Interpolating`
   and the saved physics restored on completion.
 - Float, vector, colour and linear-colour property tracks writing
-  `PropertyName` on the group actor (float/byte/int/bool and Vector/FColor/
+  `PropertyName` on each actor of the group or on one of its components (`Component.Property`; float/byte/int/bool and Vector/FColor/
   FLinearColor structs).
+- Material (number and colour) and particle parameter tracks.
 - Event tracks (`EventTrack` keys, forward/backward and jump flags, owning
   action's named output links) and visibility tracks (`bHidden`).
 - For level streaming, the latest active Director with a resolvable camera
