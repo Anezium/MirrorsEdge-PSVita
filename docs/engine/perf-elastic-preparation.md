@@ -201,3 +201,6 @@ later on a slower console are later without the repairs too.
 The binding of
 the stories, the transfer of the names, the startup of the actors and the clear are single steps of up to 91 ms. They
 start when their turn comes, room or not.
+
+A change of the streaming is judged by every case of streaming, level, flight and campaign (407 on 24 December), never by a part
+chosen by hand. The first version of the bind repair passed 96 chosen cases, and the one that shows its fault was not among them.
