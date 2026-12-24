@@ -2,7 +2,7 @@
 title: Read the frame and the bones of a mesh without decoding it
 kind: perf
 scope: engine
-status: host-proven
+status: vita-measured
 commits: [0b9fa631, dea8a0ab]
 files: [src/core/package.cpp, src/core/package.h, src/core/anim.cpp, src/core/anim.h, src/core/skelmesh.cpp, src/core/skelmesh.h, src/core/animtree.cpp, src/core/animtree.h, src/vita/me_main.cpp]
 games: [Mirror's Edge]
@@ -45,7 +45,18 @@ Host: MEASURED, Flight seed 1, two runs each way, instructions of the part of th
 
 The decode does not come back on another tick.
 
-Vita: not measured. COMPUTED: at most 86 ms less on each of the two frames (16 M at 5.4 ms per million). This is an upper estimate. A decode takes many new pages of memory, and the counter of the Mac includes the work of its kernel, about 7,800 instructions per page.
+COMPUTED for the Vita: at most 86 ms less on each of the two frames (16 M at 5.4 ms per million). This is an upper estimate. A decode takes many new pages of memory, and the counter of the Mac includes the work of its kernel, about 7,800 instructions per page.
+
+### Vita, trial 12
+MEASURED, trial 12, run 3, 24 December, 10,260 ticks from the checkpoint `Office_AfterCS`, one launch with
+`mesh_frame_slow.flag` and one without. There is no spread, so read the two frames only.
+
+| First picture of a helicopter | Capture | Picture |
+| --- | --- | --- |
+| frame 2,983 of the window | 67 -> 9 ms | 99 -> 41 ms |
+| frame 9,985 of the window | 62 -> 2 ms | 94 -> 26 ms |
+
+The seven pictures around them take 260 -> 234 ms and 304 -> 233 ms: the time does not come back beside them.
 
 ## Limits and reuse
 
