@@ -1227,3 +1227,5 @@ import cases_writer  # noqa: E402  the weapon, the flinch, the scripted sounds, 
 CASES += cases_writer.CASES
 import controller_cases  # the controller of the policemen, the legs of a route, the groups of cover
 controller_cases.cases(case, {SINES: SINE_TABLE}, CASES)
+import cases_joined  # two repairs at once
+CASES += cases_joined.CASES
