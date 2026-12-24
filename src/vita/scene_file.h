@@ -47,6 +47,8 @@ constexpr uint32_t kSceneDarkBehind = 1u << 2;
 constexpr uint32_t kSceneDecal = 1u << 3;
 // The decal lies on glass. It follows the draws of that glass in the file, and is blended right after them.
 constexpr uint32_t kSceneDecalOnGlass = 1u << 4;
+// The decal can brighten: the frame is multiplied by colour plus alpha, from 0 to 2, and not by the colour.
+constexpr uint32_t kSceneDecalBrightens = 1u << 5;
 
 // Material flags in the scene file.
 enum : uint32_t {

@@ -1026,6 +1026,16 @@ bool Renderer::create_pipelines(LogFn log) {
         }
     }
 
+    SceGxmBlendInfo brightens = modulate;
+    brightens.colorSrc = SCE_GXM_BLEND_FACTOR_DST_COLOR;
+    brightens.colorDst = SCE_GXM_BLEND_FACTOR_SRC_ALPHA;
+    brightens.alphaSrc = SCE_GXM_BLEND_FACTOR_ZERO;
+    brightens.alphaDst = SCE_GXM_BLEND_FACTOR_ONE;
+    rc = sceGxmShaderPatcherCreateFragmentProgram(patcher_, hsr_opaque_ ? hsr_[0].program.id : prog_tex_f_.id,
+        SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, SCE_GXM_MULTISAMPLE_NONE, &brightens, prog_tex_v_.gxm, &fragment_decal_);
+    log_gxm(rc, "CreateFragmentProgram(decal)", log);
+    if (rc < 0) return false;
+
     // Default uniform blocks are reserved per draw from GXM's parameter
     // buffer; these sizes are recorded for the memory accounting only.
     const unsigned int vertex_uniform_size =
@@ -4259,7 +4269,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                 cur_wvp_static = false;
             }
             const int blend_mode = (flags & kMaterialAdditive) ? 2 : (flags & kMaterialModulate) ? 3 : 1;
-            const SceGxmFragmentProgram* fp = material_fragment_program(vertex_light ? 0 : 1, masked, blend_mode);
+            const SceGxmFragmentProgram* fp = draw.flags & kSceneDecalBrightens ? fragment_decal_ :
+                material_fragment_program(vertex_light ? 0 : 1, masked, blend_mode);
             active_hsr_ = hsr_opaque_ && !masked;
             if (fp != cur_fp) {
                 sceGxmSetFragmentProgram(context_, fp);
@@ -4592,6 +4603,7 @@ void Renderer::shutdown() {
     level_allocator_.reset();
 #endif
     if (patcher_) {
+        if (fragment_decal_) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_decal_);
         for (auto& h : hsr_) {
             for (auto* p : h.patched) if (p) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, p);
             if (h.program.id) sceGxmShaderPatcherUnregisterProgram(patcher_, h.program.id);

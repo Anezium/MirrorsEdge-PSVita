@@ -47,6 +47,9 @@ struct BeamFragment {
 };
 using BeamSeen = std::function<void(const BeamFragment&)>;
 
+// Times the pull of the console. A larger one shows the pixels where a decal loses against its own wall.
+inline float decal_pull = 1;
+
 // All levels, as stored: the console filters the stored values and decodes sRGB after it.
 struct Chain {
     struct Level { int w, h; std::vector<float> rgba; };
@@ -276,7 +279,7 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
         else if (m.flags & kMaterialModulate) {
             *blend = '*';
             // The renderer gives these to the frame as they are.
-            if (multiplies_frame(m, d)) for (int k = 0; k < 3; ++k) rgb[k] = encoded[k] * m.loi_color[k];
+            if (multiplies_frame(m, d)) for (int k = 0; k < 3; ++k) rgb[k] = (encoded[k] + (d.flags & kSceneDecalBrightens ? base[3] : 0.f)) * m.loi_color[k];
         }
         else if (m.flags & kMaterialTranslucent) {
             *blend = 'a';
@@ -329,7 +332,7 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
                 if (facing > 0 && (!(m.flags & kMaterialTwoSided) || ((d.flags & kSceneDarkBehind) && !view.beam_backs))) continue;
                 if (w[0] < 0 || w[1] < 0 || w[2] < 0 || depth < 10) continue;
                 const size_t i = size_t(y) * width + x;
-                const float tested = d.flags & kSceneDecal ? decal_distance(depth) : depth;
+                const float tested = d.flags & kSceneDecal ? decal_distance(depth, decal_pull) : depth;
                 if (tested > out.depth[i]) continue;
                 float rgb[3], light[3], alpha;
                 char blend;

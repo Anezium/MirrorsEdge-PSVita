@@ -20,7 +20,9 @@ inline void pull_decal(const float wvp[16], float znear, float out[16]) {
     for (int i = 0; i < 16; ++i) out[i] = wvp[i] + (i % 4 == 2 ? share * wvp[i + 1] : 0.f);
 }
 // The distance that the depth test sees.
-inline float decal_distance(float distance) { return 1 / (1 / distance + kDecalBias / kDecalNear); }
+inline float decal_distance(float distance, float times = 1) {
+    return 1 / (1 / distance + times * kDecalBias / kDecalNear);
+}
 
 // The picture of a decal that multiplies the frame is the square root of its factor, near enough to the
 // curve of the frame. The exposure is in the frame already.

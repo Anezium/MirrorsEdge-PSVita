@@ -433,6 +433,7 @@ struct Cook {
     std::list<RenderMesh> decal_meshes;
     std::ofstream decal_list;
     bool decal = false;  // the material is for a decal
+    std::set<int> brightening;  // materials
     int decal_draws = 0, decals_left = 0;
     size_t decal_triangles = 0;
     float worst_decal_uv = 0;
@@ -798,6 +799,38 @@ struct Cook {
         return true;
     }
 
+    // A picture has no value above one. The part of the factor that all colours share goes to the alpha, up to
+    // one, and the rest to the colour. So "leave the frame alone" stays exact, and the largest factor is two.
+    static void split_factor(TextureData& image, const graph::Vec& peak) {
+        float scale[3];
+        for (int k = 0; k < 3; ++k) scale[k] = std::pow(peak[k], 1 / 2.2f) / 255;
+        for (auto& m : image.mips) {
+            std::vector<uint8_t> rgba, data;
+            std::string why;
+            if (!decode_texture_mip(m, image.format, &rgba, &why)) throw std::runtime_error(why);
+            for (int by = 0; by < (m.height + 3) / 4; ++by) for (int bx = 0; bx < (m.width + 3) / 4; ++bx) {
+                uint8_t rest[16][3], shared[16];
+                for (int i = 0; i < 16; ++i) {
+                    const auto* px = &rgba[(std::min(m.height - 1, by*4 + i/4) * m.width + std::min(m.width - 1, bx*4 + i%4)) * 4];
+                    float f[3];
+                    for (int k = 0; k < 3; ++k) {
+                        f[k] = px[k] * scale[k];
+                        if (std::fabs(f[k] - 1) < .02f) f[k] = 1;  // the rounding of the first picture
+                    }
+                    const float a = std::min({f[0], f[1], f[2], 1.f});
+                    shared[i] = uint8_t(std::lround(255 * a));
+                    for (int k = 0; k < 3; ++k) rest[i][k] = uint8_t(std::lround(255 * std::min(f[k] - a, 1.f)));
+                }
+                data.resize(data.size() + 16);
+                encode_bc3_alpha(shared, &data[data.size() - 16]);
+                encode_bc1_block(rest, &data[data.size() - 8]);
+            }
+            m.data = std::move(data);
+            m.bulk_count = m.bulk_size = int(m.data.size());
+        }
+        image.format = TextureFormat::DXT5;
+    }
+
     // A decal that multiplies the frame. The frame holds a curve near the square root of the light, and so does
     // the picture: it goes to the frame as it is, without light and exposure. See vita/decal.h.
     bool lower_decal(const MaterialInfo& info, const graph::Program& p, const RenderMesh* mesh,
@@ -807,7 +840,15 @@ struct Cook {
             return false;
         }
         auto load = [&](Object* tex) { return source(tex, max_diffuse); };
-        const auto out = graph::bake(p, load, max_diffuse, mesh, first, count);
+        auto out = graph::bake(p, load, max_diffuse, mesh, first, count);
+        const bool brightens = out.valid && std::max({out.peak[0], out.peak[1], out.peak[2]}) > 1.001f;
+        if (brightens) {
+            graph::Vec factor = graph::scalar(1);
+            for (int k = 0; k < 3; ++k) factor[k] = std::max(out.peak[k], 1e-3f);
+            out = graph::bake(p, load, max_diffuse, mesh, first, count, factor);
+            if (out.valid && !out.image.mips.empty()) split_factor(out.image, factor);
+            brightening.insert(int(scene.materials.size()));
+        }
         if (!out.valid || out.image.mips.empty()) {
             rule += " diagnostic=decal-picture";
             return false;
@@ -817,9 +858,10 @@ struct Cook {
         std::fill_n(mat.loi_color, 3, 1.f);
         mat.texture_index = store(out.image, "Graph-" + sha256_hex(texture_digest(out.image)) + ".vtex", info, false);
         rule += " decal-factor";
-        if (std::max({out.peak[0], out.peak[1], out.peak[2]}) > 1.001f) {
-            ++diagnostics;
-            rule += " diagnostic=decal-brighter-than-one";
+        if (brightens) {
+            char text[48];
+            std::snprintf(text, sizeof text, " brightens=%.3g", std::max({out.peak[0], out.peak[1], out.peak[2]}));
+            rule += text;
         }
         return true;
     }
@@ -1325,7 +1367,7 @@ struct Cook {
         emit(level, mesh.vertices, mesh.indices, 0, count, parts.front()->material, nullptr, nullptr, 0, &mesh);
         decal = false;
         auto& draw = scene.draws.back();
-        draw.flags = vita::kSceneDecal | flags;
+        draw.flags = vita::kSceneDecal | flags | (brightening.count(draw.material_index) ? vita::kSceneDecalBrightens : 0);
         draw.binding_index = binding;
         if (scene.materials.at(draw.material_index).flags & vita::kMaterialVertexLight) {
             const auto one = float_to_half(1.f);

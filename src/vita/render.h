@@ -345,6 +345,7 @@ private:
     float exposure_ = 1, vertex_exposure_ = 1;
     bool scene_mips_ = true;
     bool hsr_opaque_ = false, active_hsr_ = false;
+    SceGxmFragmentProgram* fragment_decal_ = nullptr;  // frame * (colour + alpha)
     std::string lightmap_format_ = "rgb9e5";
     std::string grade_mode_ = "fragment";
     float display_gamma_ = 2.2f;
