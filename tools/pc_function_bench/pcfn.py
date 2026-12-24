@@ -195,8 +195,8 @@ class Machine:
         self.stubs = {}
         for n, (address, stub) in enumerate((stubs or {}).items()):
             thunk, answer = THUNKS + n * 32, THUNKS + 0x8000 + n * 8
-            # 'f' returns a float, 'd' a double. '2' takes both numbers of the x87 stack and returns a double.
-            load = {'f': b'\xd9\x05', 'd': b'\xdd\x05', '2': b'\xdd\xd8\xdd\xd8\xdd\x05'}.get(stub.kind, b'\xa1')
+            # 'f' returns a float, 'd' a double. '1' and '2' take one or both numbers of the x87 stack and return a double.
+            load = {'f': b'\xd9\x05', 'd': b'\xdd\x05', '1': b'\xdd\xd8\xdd\x05', '2': b'\xdd\xd8\xdd\xd8\xdd\x05'}.get(stub.kind, b'\xa1')
             uc.mem_write(thunk, load + struct.pack('<I', answer) + b'\xc2' + struct.pack('<H', stub.args * 4))
             uc.mem_write(address, b'\xe9' + struct.pack('<i', thunk - address - 5))
             self.stubs[thunk] = (stub, answer)
@@ -316,7 +316,7 @@ class Machine:
             value = stub.answer(self, uc.reg_read(ux.UC_X86_REG_ECX), args)
         except BenchFailure as e:
             return self.stop(str(e))
-        uc.mem_write(answer, struct.pack({'f': '<f', 'd': '<d', '2': '<d'}.get(stub.kind, '<I'), value or 0))
+        uc.mem_write(answer, struct.pack({'f': '<f', 'd': '<d', '1': '<d', '2': '<d'}.get(stub.kind, '<I'), value or 0))
 
     def on_estimate(self, uc, at, size, _):
         i = next(c.estimates[at] for c in self.codes if at in c.estimates)
