@@ -88,7 +88,7 @@ class F:
 class Case:
     def __init__(self, name, pc, end, ours, objects, inputs, outputs, host=None, args=(), ret=None, refs=None, arrays=None,
                  blocks=None, readable=(), code=(), stubs=None, globals=None, scratch=None, title='', this='self', host_args=None, thresholds=(), shape=None,
-                 note='', outer=None, ignored=None, tables=None, rows=None, near=None, after=None, read_after=(), edges=True):
+                 note='', outer=None, ignored=None, tables=None, rows=None, near=None, after=None, read_after=(), edges=True, classes=None):
         self.__dict__.update({k: v for k, v in locals().items() if k != 'self'})
         self.host, self.refs, self.arrays = host or name, refs or {}, arrays or {}
         # 'A:B' is a class A of the executable, for a class B that only the scripts know.
@@ -98,6 +98,7 @@ class Case:
         self.scratch = scratch or {}  # global memory that the function may write, not compared
         self.outer, self.tables = outer or {}, tables or {}  # who owns an object; bytes of a table that the game fills
         self.ignored = ignored or {}  # field that the PC writes and ours leaves on purpose: the reason, shown in the table
+        self.classes = classes or {}  # object: the global of the PC that holds its class (0: a class nobody asks for)
         self.near = near or {}  # output: the largest difference that is accepted; it is always shown
         self.note = '. '.join([x for x in [note] if x] + [f'not compared: {k} ({v})' for k, v in self.ignored.items()])
 
@@ -135,6 +136,19 @@ class PcSide:
             at, _, _ = self.address(a + '.Outer')
             m.uc.mem_write(at, struct.pack('<I', m.objects[b]))
             m.allow(at, 4)
+        if 0 in case.scratch:  # fs:[0], the list of handlers of a function that owns an array
+            m.uc.mem_map(0, 0x1000)
+            m.allow(0, 4)
+        same = {}
+        for label, va in case.classes.items():
+            at = same.setdefault(va or label, 0) or m.block(0x40, 'class of ' + label)
+            same[va or label] = at
+            m.uc.mem_write(m.objects[label] + 0x34, struct.pack('<I', at))
+            m.allow(m.objects[label] + 0x34, 4)
+            m.allow(at + 0x3C, 4)
+            if va:
+                m.uc.mem_write(va, struct.pack('<I', at))
+                m.allow(va, 4)
         for key in case.ignored:
             at, size, _ = self.address(key)
             m.compare(at, size)
@@ -164,6 +178,7 @@ class PcSide:
                 m.compare(at, size)
         self.rng = random.Random(SEED + 1)
         self.log = {}
+        self.numbers = {0: 0, **{m.objects[k]: n + 1 for n, k in enumerate(sorted(case.objects))}}
 
     def stored(self, key):
         """In memory, and not an argument, the return or a record of a call."""
@@ -227,7 +242,8 @@ class PcSide:
         self.placed = True
         self.log = {'values': values}
         m.log = self.log
-        args = [values[a] if a in values else m.objects.get(a[1:], self.memory.get(a[1:])) if isinstance(a, str) else a
+        # ('flag', 'label'): the object when the flag is set, else None.
+        args = [(m.objects[a[1]] if values[a[0]] else 0) if isinstance(a, tuple) else values[a] if a in values else m.objects.get(a[1:], self.memory.get(a[1:])) if isinstance(a, str) else a
                 for a in case.args]
         ret = m.run(m.objects.get(case.this) or self.memory.get(case.this, 0), args, case.ret and ('f' if case.ret == 'f' else 'i'))
         for at, mask in self.noise.items():
@@ -250,7 +266,7 @@ class PcSide:
                 if kind == 'b':
                     v = v >> bit & 1
                 elif kind[0] == 'r':
-                    v = int(v != 0)
+                    v = self.numbers.get(v, 0xFFFFFFFF)  # which object of the case
             out.append(v & 0xFFFFFFFF)
         return out
 

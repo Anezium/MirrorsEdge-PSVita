@@ -3,6 +3,7 @@
 #include "core/actor_collision.h"
 #include "core/me_trace.h"
 #include "core/vm.h"
+#include "core/world.h"
 
 namespace amr::me_trace {
 bool answered_ray(Object* source, Vec3 from, Vec3 to, uint32_t flags, SweepHit& hit, const Object* target);
@@ -10,7 +11,10 @@ bool answered_ray(Object* source, Vec3 from, Vec3 to, uint32_t flags, SweepHit& 
 namespace amr { inline uint32_t half_draw() { return 0x80000000u; } }
 #define core_natives_random_draw half_draw
 #define world_ray answered_ray
+// The script behind an event does not run.
+#define call_with_object(object, name, argument, text) event(object, text)
 #include "core/me_ai.cpp"
+#undef call_with_object
 #undef world_ray
 #undef core_natives_random_draw
 #include "host.h"
@@ -30,12 +34,29 @@ const pcbench::Register sight("sight", [](Bench& b) {
         b.loose("ret") = can_see_player(w, b.object("self"), b.object("manager"), b.object("player"), from);
     };
 });
+const pcbench::Register tick("bot_sight", [](Bench& b) {
+    bench = &b;
+    return [&b] {
+        b.loose("rays") = 0;
+        for (int k = 0; k < 4; ++k) b.loose("wall" + std::to_string(k)) = b.loose("wall");
+        me_tick_bot_sight(b.world, b.object("self"));
+    };
+});
+const pcbench::Register last("last_seen", [](Bench& b) {
+    bench = &b;
+    return [&b] {
+        b.loose("rays") = 0;
+        me_set_last_seen(b.world, b.object("self"), b.loose("known") ? b.object("enemy") : nullptr,
+                         {b.number("place+0"), b.number("place+4"), b.number("place+8")});
+    };
+});
 }  // namespace
 
-bool amr::me_trace::answered_ray(Object*, Vec3 from, Vec3 to, uint32_t flags, SweepHit&, const Object*) {
+bool amr::me_trace::answered_ray(Object*, Vec3 from, Vec3 to, uint32_t flags, SweepHit& hit, const Object*) {
     const auto n = std::to_string(bench->loose("rays")++);
     const float at[] = {from.x, from.y, from.z, to.x, to.y, to.z};
     for (int k = 0; k < 6; ++k) bench->number("ray" + n + "+" + std::to_string(4 * k)) = at[k];
     bench->loose("flags") = flags;
+    hit.location = {bench->number("floor+0"), bench->number("floor+4"), bench->number("floor+8")};
     return bench->loose("wall" + n) != 0;
 }
