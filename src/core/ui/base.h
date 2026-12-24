@@ -209,6 +209,7 @@ void event_variables(Runtime& r, Object* event);  // what an event writes in its
 std::string time_text(float seconds);  // minutes, seconds and hundredths
 void tick_game_scene(Runtime& r, Object* scene, bool top, float dt);  // what some classes of scenes add to their tick
 bool interface_active(Runtime& r, uint32_t flags);  // IsUIActive 0x00c237a0
+bool background_pale(const Runtime& r);  // the game behind the menu loses its colours: SaturateBackground of the scenes
 void pass_time(Runtime& r, float dt);
 void add_input(Runtime& r);
 

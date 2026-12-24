@@ -172,8 +172,9 @@ void leave(Runtime& r, Object* scene) {  // UIScene 218, 0x00c64460
     delegate_call(r, scene, "OnSceneDeactivated", {scene});
 }
 
+}  // namespace
 // 0x011e6c00: the picture of the game behind the menu loses its colours.
-void set_saturation(Runtime& r) {
+bool background_pale(const Runtime& r) {
     const auto& scenes = list_of(r.client, "ActiveScenes");
     bool on = false;
     if (scenes.num) {
@@ -185,8 +186,10 @@ void set_saturation(Runtime& r) {
         if (list[scenes.num - 1] && mode(list[scenes.num - 1]) != 2)
             for (int32_t i = 0; i < scenes.num && !on; ++i) on = mode(list[i]) == 1;
     }
-    event_call(r, r.client, "ActivateBGSaturation", {on, true});
+    return on;
 }
+namespace {
+void set_saturation(Runtime& r) { event_call(r, r.client, "ActivateBGSaturation", {background_pale(r), true}); }
 
 // GameUISceneClient 188, 0x00c2e410
 void scenes_changed(Runtime& r) {

@@ -12,6 +12,7 @@
 #include "core/texture.h"
 #include "core/ui/draw_batches.h"
 #include "core/ui/widget_objects.h"
+#include "vita/me_ui_gxm.h"
 
 namespace amr {
 namespace {
@@ -20,6 +21,7 @@ struct Pixels {
     int w = 0, h = 0;
     std::vector<uint8_t> rgba;
     bool clamp = false;  // across
+    bool plain = false;  // a mask without its sRGB curve
     std::vector<Pixels> smaller;
 };
 
@@ -86,7 +88,8 @@ float mask(const Pixels& p, const float* at, float level, int channel) {
         for (int j = 0; j < 2; ++j)
             for (int i = 0; i < 2; ++i) {
                 const int across = p.clamp ? std::clamp(x0 + i, 0, q.w - 1) : wrap(x0 + i, q.w);
-                const float v = linear(q.rgba[4 * size_t(wrap(y0 + j, q.h) * q.w + across) + size_t(channel)]);
+                const uint8_t texel = q.rgba[4 * size_t(wrap(y0 + j, q.h) * q.w + across) + size_t(channel)];
+                const float v = p.plain ? float(texel) / 255.f : linear(texel);
                 out += v * (i ? fx : 1.f - fx) * (j ? fy : 1.f - fy);
             }
         return out;
@@ -122,6 +125,17 @@ Masks read_masks(const Object* material, TextureCacheSet& caches) {
     return out;
 }
 
+// A picture as it lies in the memory of the console.
+Pixels read(const vita::MeUiGxm& gxm, const vita::MeUiGxm::Loaded& at) {
+    Pixels out;
+    const auto& p = gxm.pack()[size_t(at.source)];
+    std::string error;
+    if (!ui::picture_rows(p, gxm.texels(at), &out.rgba, &error)) std::fprintf(stderr, "texture\t%s\t%s\n", gxm.pack().name(size_t(at.source)), error.c_str());
+    out.w = p.width, out.h = p.height;
+    out.clamp = p.clamp & 1, out.plain = p.linear;
+    return out;
+}
+
 }  // namespace
 
 bool write_ui_picture(const ui::DrawList& list, int width, int height, const std::string& game, const std::string& file) {
@@ -135,10 +149,36 @@ bool write_ui_picture(const ui::DrawList& list, int width, int height, const std
     const char* shade = std::getenv("ME_GROUND");  // what is behind the page, 0..1
     const float ground = shade ? float(std::atof(shade)) : .25f;
     std::vector<float> image(size_t(width * height) * 3, ground);
-    const auto draw = [&](const ui::Quad& q, const uint8_t* stored) {  // stored: the colour of the vertices of the console
+    const auto clear = [&] {
+        std::fill(image.begin(), image.end(), ground);
+        const char* back = std::getenv("ME_BACK");  // a picture of the game, P6 of the same size
+        if (!back) return;
+        std::ifstream in(back, std::ios::binary);
+        std::string kind;
+        int w = 0, h = 0, most = 0;
+        in >> kind >> w >> h >> most;
+        in.get();
+        std::vector<char> data(image.size());
+        if (kind != "P6" || w != width || h != height || !in.read(data.data(), std::streamsize(data.size()))) std::fprintf(stderr, "ME_BACK cannot be used\n");
+        else for (size_t i = 0; i < data.size(); ++i) image[i] = float(uint8_t(data[i])) / 255.f;
+    };
+    const auto veil = [&] {  // shaders/ui_veil_f.cg
+        const float times[3] = {.3f, .3f, .7f}, plus[3] = {.65f, .7f, 1.f};
+        for (size_t i = 0; i < image.size(); i += 3) {
+            auto* c = &image[i];
+            const float y = c[0] * .426f + c[1] * .974f + c[2] * .482f;
+            for (int k = 0; k < 3; ++k) c[k] = std::round(std::clamp((c[k] + (y - c[k]) * .4f) * times[k] + plus[k], 0.f, 1.f) * 255.f) / 255.f;
+        }
+    };
+    clear();
+    if (std::getenv("ME_VEIL")) veil();
+    // stored: the colour of the vertices of the console; given: its texture; column: its masks and its numbers
+    struct ColumnDraw { const Pixels* masks[3]; const ui::ColumnUniforms* uniforms; };
+    const auto draw = [&](const ui::Quad& q, const uint8_t* stored, const Pixels* given = nullptr, const ColumnDraw* column = nullptr) {
         const Pixels* texture = nullptr;
-        if (q.column >= 0 && !masks.ready) masks = read_masks(q.texture, caches);
-        if (q.texture && q.column < 0) {
+        if (q.column >= 0 && !column && !masks.ready) masks = read_masks(q.texture, caches);
+        if (given) texture = given;
+        else if (q.texture && q.column < 0) {
             auto [it, fresh] = textures.try_emplace(q.texture);
             if (fresh) it->second = read(q.texture, caches);
             texture = &it->second;
@@ -155,6 +195,25 @@ bool write_ui_picture(const ui::DrawList& list, int width, int height, const std
         if (!upright && area == 0.f) return;
         const int x0 = std::max(0, int(std::ceil(*left - .5f))), x1 = std::min(width, int(std::ceil(*right - .5f)));
         const int y0 = std::max(0, int(std::ceil(*top - .5f))), y1 = std::min(height, int(std::ceil(*bottom - .5f)));
+        if (column) {  // shaders/ui_column_f.cg, step by step
+            const auto& c = *column->uniforms;
+            for (int y = y0; y < y1; ++y)
+                for (int x = x0; x < x1; ++x) {
+                    const float u = q.u0 + (q.u1 - q.u0) * (float(x) + .5f - q.x[0]) / w, v = q.v0 + (q.v1 - q.v0) * (float(y) + .5f - q.y[0]) / h;
+                    const float across = u * 40.f, down = v * .15f;
+                    const float l[2] = {across - c.edges[0], down + c.edges[2]}, at[2] = {across - c.edges[1], down + c.edges[3]}, under[2] = {at[0] - .5f, at[1]};
+                    const float left = mask(*column->masks[0], l, 0.f, 0), right = mask(*column->masks[1], at, 0.f, 0), shadow = mask(*column->masks[2], under, 0.f, 0);
+                    const auto one = [](float f) { return std::clamp(f, 0.f, 1.f); };
+                    const float outside = one(one(c.field[0] - v * 512.f) + one(v * 512.f - c.field[1]) + c.field[2]);
+                    const float dark[3] = {.1f, .2f, .4f}, a = left * one(right + shadow);
+                    auto* to = &image[3 * size_t(y * width + x)];
+                    for (int k = 0; k < 3; ++k) {
+                        const float face = c.select[k] + outside * (c.stick[k] - c.select[k]);
+                        to[k] = std::round((to[k] * (1.f - a) + one(dark[k] + right * (face - dark[k])) * a) * 255.f) / 255.f;
+                    }
+                }
+            return;
+        }
         if (q.column >= 0) {
             if (!masks.ready) return;
             const auto frame = ui::column_frame(list.columns[size_t(q.column)], clock ? float(std::atof(clock)) : 0.f);
@@ -205,18 +264,51 @@ bool write_ui_picture(const ui::DrawList& list, int width, int height, const std
     for (const auto& q : list.quads) draw(q, nullptr);
     if (std::getenv("ME_BATCHES")) {  // the picture again, from what the renderer of the console gets
         const auto pc = image;
-        std::fill(image.begin(), image.end(), ground);
+        clear();
         ui::UiBatches ready;
-        ready.build(list, float(width), float(height));
-        for (const auto& batch : ready.batches)
-            for (uint32_t i = 0; i < batch.quads; ++i) {
-                const auto* v = &ready.vertices[size_t(batch.first + i) * 4];
-                ui::Quad q;
-                q.texture = const_cast<Object*>(batch.texture), q.column = int16_t(batch.column);
-                for (int k = 0; k < 4; ++k) q.x[k] = v[k].x, q.y[k] = v[k].y;
-                q.u0 = v[0].u, q.v0 = v[0].v, q.u1 = v[2].u, q.v1 = v[2].v;
-                draw(q, v->color);
+        size_t draws = 0, quads = 0;
+        const auto put = [&](const ui::UiVertex* v, const Object* texture, int column, const Pixels* given, const ColumnDraw* masks_of) {
+            ui::Quad q;
+            q.texture = const_cast<Object*>(texture), q.column = int16_t(column);
+            for (int k = 0; k < 4; ++k) q.x[k] = v[k].x, q.y[k] = v[k].y;
+            q.u0 = v[0].u, q.v0 = v[0].v, q.u1 = v[2].u, q.v1 = v[2].v;
+            draw(q, v->color, given, masks_of);
+        };
+        if (const char* pack = std::getenv("ME_PACK")) {  // all of it: the pack of the converter, the memory and the stream of the console
+            vita::MeUiGxm gxm;
+            if (const char* limit = std::getenv("ME_VIDEO")) gxm.set_video_limit(size_t(std::atol(limit)));
+            if (!gxm.init(pack)) return std::fprintf(stderr, "%s\n", gxm.error().c_str()), false;
+            gxm.stage(list, float(width), float(height), clock ? float(std::atof(clock)) : 0.f, std::getenv("ME_VEIL") != nullptr);
+            if (!gxm.flush()) return std::fprintf(stderr, "the interface was not put in place\n"), false;
+            if (gxm.veil()) veil();
+            std::vector<Pixels> pictures;
+            for (const auto& p : gxm.loaded()) {
+                pictures.push_back(p.slab >= 0 ? read(gxm, p) : Pixels{});
+                std::fprintf(stderr, "picture\t%s\t%d\t%u\n", p.texture->path().c_str(), p.slab, p.source >= 0 ? gxm.pack()[size_t(p.source)].bytes : 0u);
             }
+            static const Pixels white{1, 1, {255, 255, 255, 255}, false, false, {}};
+            for (const auto& d : gxm.draws()) {
+                ColumnDraw masks_of{};
+                if (d.column >= 0) {
+                    const auto& c = gxm.columns()[size_t(d.column)];
+                    for (int i = 0; i < 3; ++i) masks_of.masks[i] = &pictures[size_t(c.masks[i])];
+                    masks_of.uniforms = &c.uniforms;
+                }
+                for (uint32_t i = 0; i < d.quads; ++i)
+                    put(gxm.vertices() + size_t(d.first + i) * 4, nullptr, d.column, d.picture < 0 ? &white : &pictures[size_t(d.picture)],
+                        d.column >= 0 ? &masks_of : nullptr);
+            }
+            const auto& n = gxm.counts();
+            draws = n.draws, quads = n.quads;
+            std::fprintf(stderr, "console\t%zu draws, %zu rectangles, %zu left out, %zu B video, %zu B main, %zu B of vertices, %zu reads of %zu B\n",
+                         n.draws, n.quads, n.left_out, n.video_bytes, n.main_bytes, n.vertex_bytes, n.reads, n.read_bytes);
+        } else {
+            ready.build(list, float(width), float(height));
+            draws = ready.batches.size(), quads = ready.vertices.size() / 4;
+            for (const auto& batch : ready.batches)
+                for (uint32_t i = 0; i < batch.quads; ++i)
+                    put(&ready.vertices[size_t(batch.first + i) * 4], batch.texture, batch.column, nullptr, nullptr);
+        }
         double sum = 0;
         float most = 0.f;
         size_t far = 0;
@@ -225,7 +317,7 @@ bool write_ui_picture(const ui::DrawList& list, int width, int height, const std
             sum += d, most = std::max(most, d), far += d > 4.f;
         }
         std::fprintf(stderr, "batches\t%zu draws, %zu rectangles\tdifference with the rule of the PC: mean %.3f, most %.1f of 255, %.3f %% over 4\n",
-                     ready.batches.size(), ready.vertices.size() / 4, sum / double(image.size()), most, 100. * double(far) / double(image.size()));
+                     draws, quads, sum / double(image.size()), most, 100. * double(far) / double(image.size()));
     }
     std::ofstream out(file, std::ios::binary);
     out << "P6\n" << width << " " << height << "\n255\n";

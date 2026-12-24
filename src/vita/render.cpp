@@ -7,6 +7,7 @@
 #include "core/me_beam.h"
 #ifdef ME_VITA
 #include "vita/me_hud_gxm.h"
+#include "vita/me_ui_gxm.h"
 #include "vita/scene_texture_stream.h"
 #include "vita/texture_pack.h"
 #include <tuple>
@@ -2320,6 +2321,84 @@ bool Renderer::create_fade_shader(LogFn log) {
     return rc >= 0;
 }
 
+// The rectangles of ui::UiVertex with the programs that are there already: tex_vc_v and tex_f, now mixed with the frame.
+// The column and the veil have programs of their own; without them the rest is still drawn.
+bool Renderer::create_me_ui_programs() {
+    auto& ui = me_ui_;
+    if (ui.pictures) return true;
+    if (!create_ui_pipeline(log_) || (!ui.vertex.id && !load_program("tex_vc_v", "app0:shaders", true, &ui.vertex, log_))) return false;
+    const auto find = [](const Program& p, const char* name) { return sceGxmProgramFindParameterByName(p.gxm, name); };
+    ui.wvp = find(ui.vertex, "wvp"), ui.emission = find(ui.vertex, "uEmission");
+    const struct { const char* name; unsigned offset; SceGxmAttributeFormat format; uint8_t count; } inputs[] = {
+        {"aPosition", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 3},  // x, y, and what the matrix of MeUiGxm drops
+        {"aTexcoord", offsetof(ui::UiVertex, u), SCE_GXM_ATTRIBUTE_FORMAT_F32, 2},
+        {"aColor", offsetof(ui::UiVertex, color), SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4}};
+    SceGxmVertexAttribute a[3]{};
+    for (int i = 0; i < 3; ++i) {
+        const auto* p = find(ui.vertex, inputs[i].name);
+        if (!p || !ui.wvp) { error_ = "missing parameter of tex_vc_v"; return false; }
+        a[i].offset = uint16_t(inputs[i].offset), a[i].format = inputs[i].format, a[i].componentCount = inputs[i].count;
+        a[i].regIndex = sceGxmProgramParameterGetResourceIndex(p);
+    }
+    SceGxmVertexStream stream{};
+    stream.stride = sizeof(ui::UiVertex);
+    stream.indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
+    int rc = ui.vs ? 0 : sceGxmShaderPatcherCreateVertexProgram(patcher_, ui.vertex.id, a, 3, &stream, 1, &ui.vs);
+    log_gxm(rc, "CreateVertexProgram(interface)", log_);
+    if (rc < 0) return false;
+    const auto blend = alpha_blend_info();
+    const auto there = [](const char* name) {
+        for (const char* folder : {"app0:shaders/", AMR_VITA_DATA_ROOT "/shaders/"})
+            if (std::FILE* f = std::fopen((std::string(folder) + name + ".gxp").c_str(), "rb")) return std::fclose(f), true;
+        return false;
+    };
+    if (!ui.column_fs && there("ui_column_f") && load_program("ui_column_f", "app0:shaders", false, &ui.column, log_)) {
+        static const char* const values[] = {"uEdges", "uField", "uSelect", "uStick"};
+        static const char* const masks[] = {"tex", "texRight", "texShadow"};
+        bool good = true;
+        for (int i = 0; i < 4; ++i) good &= (ui.values[i] = find(ui.column, values[i])) != nullptr;
+        for (int i = 0; i < 3; ++i) {
+            const auto* p = find(ui.column, masks[i]);
+            good &= p != nullptr;
+            if (p) ui.units[i] = sceGxmProgramParameterGetResourceIndex(p);
+        }
+        rc = !good ? -1 : sceGxmShaderPatcherCreateFragmentProgram(patcher_, ui.column.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+            SCE_GXM_MULTISAMPLE_NONE, &blend, ui.vertex.gxm, &ui.column_fs);
+        log_gxm(rc, "CreateFragmentProgram(ui_column)", log_);
+        if (rc < 0) ui.column_fs = nullptr;
+    }
+    if (!ui.veil_fs && there("ui_veil_f") && load_program("ui_veil_f", "app0:shaders", false, &ui.veil, log_)) {
+        rc = sceGxmShaderPatcherCreateFragmentProgram(patcher_, ui.veil.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_DECLARED,
+            SCE_GXM_MULTISAMPLE_NONE, nullptr, prog_tex_v_.gxm, &ui.veil_fs);
+        log_gxm(rc, "CreateFragmentProgram(ui_veil)", log_);
+        if (rc < 0) ui.veil_fs = nullptr;
+    }
+    rc = sceGxmShaderPatcherCreateFragmentProgram(patcher_, prog_tex_f_.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+        SCE_GXM_MULTISAMPLE_NONE, &blend, ui.vertex.gxm, &ui.pictures);
+    log_gxm(rc, "CreateFragmentProgram(interface)", log_);
+    if (rc < 0) ui.pictures = nullptr;
+    return rc >= 0;
+}
+
+Renderer::MeUiResources Renderer::me_ui_resources() const {
+    const auto& ui = me_ui_;
+    return {context_, ui.vs, ui.pictures, ui.column_fs, ui.wvp, ui.emission, tint_param_, alpha_param_,
+            {ui.values[0], ui.values[1], ui.values[2], ui.values[3]}, &white_texture_, ui_indices_, texture_unit_,
+            {ui.units[0], ui.units[1], ui.units[2]}, finished_frames_ == frame_index_};
+}
+
+bool Renderer::draw_me_ui_veil() const {
+    if (!me_ui_.veil_fs) return false;
+    static const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    void* to = nullptr;
+    sceGxmSetVertexProgram(context_, vertex_program_);
+    sceGxmSetFragmentProgram(context_, me_ui_.veil_fs);
+    return sceGxmReserveVertexDefaultUniformBuffer(context_, &to) >= 0 && to &&
+        sceGxmSetUniformDataF(to, wvp_param_, 0, 16, identity) >= 0 &&
+        sceGxmSetVertexStream(context_, 0, clear_vertices_) >= 0 &&
+        sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, clear_indices_, 6) >= 0;
+}
+
 bool Renderer::create_haze_shader(LogFn log) {
     if (haze_.fs) return true;
     if (!load_program("tex_haze_v", "app0:shaders", true, &haze_.vertex, log) ||
@@ -3706,6 +3785,7 @@ void Renderer::present_me_hud_frame() {
     sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, clear_indices_, 6);
     ++draw_calls_;
     if (me_hud) draw_calls_ += me_hud->draw_frame(*this);
+    if (me_ui) draw_calls_ += me_ui->draw_frame(*this);
 
     rc = sceGxmEndScene(context_, nullptr, nullptr);
     if (rc < 0) {
@@ -4464,7 +4544,10 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     draw_native_ui();
 #ifdef ME_VITA
     if (zone_loading_) draw_loading_banner(zone_loading_);
-    else if (me_hud) draw_calls_ += me_hud->draw_frame(*this);
+    else {
+        if (me_hud) draw_calls_ += me_hud->draw_frame(*this);
+        if (me_ui) draw_calls_ += me_ui->draw_frame(*this);
+    }
 #endif
 
     // Debug overlay: no depth, no culling, point-sampled font atlas.
@@ -4546,6 +4629,11 @@ void Renderer::shutdown() {
         if (eye_shadow_.fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher_, eye_shadow_.fragment.id);
         if (fade_.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fade_.fs);
         if (fade_.fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher_, fade_.fragment.id);
+        for (auto* fs : {me_ui_.pictures, me_ui_.column_fs, me_ui_.veil_fs})
+            if (fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fs);
+        if (me_ui_.vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_, me_ui_.vs);
+        for (auto* program : {&me_ui_.vertex, &me_ui_.column, &me_ui_.veil})
+            if (program->id) sceGxmShaderPatcherUnregisterProgram(patcher_, program->id);
         if (haze_.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, haze_.fs);
         if (haze_.vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_, haze_.vs);
         for (auto* program : {&haze_.vertex, &haze_.fragment})
@@ -4608,6 +4696,8 @@ void Renderer::shutdown() {
     std::free(haze_.vertex.data);
     std::free(haze_.fragment.data);
     haze_ = {};
+    for (auto* program : {&me_ui_.vertex, &me_ui_.column, &me_ui_.veil}) std::free(program->data);
+    me_ui_ = {};
     for (auto& kind : added_) {
         std::free(kind.vertex.data);
         std::free(kind.fragment.data);

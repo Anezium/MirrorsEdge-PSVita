@@ -123,6 +123,21 @@ public:
     // Optional, borrowed display-pass stream. No ownership of HUD resources.
     const class MeHudGxm* me_hud = nullptr;
     struct MeHudGxmResources me_hud_resources() const;
+    // The interface of the player's packages, over the HUD (me_ui_gxm.h). Its programs are made when it asks for them.
+    const class MeUiGxm* me_ui = nullptr;
+    struct MeUiResources {
+        SceGxmContext* context;
+        const SceGxmVertexProgram* vertex;
+        const SceGxmFragmentProgram *pictures, *column;  // column: null without shaders/ui_column_f.gxp
+        const SceGxmProgramParameter *wvp, *emission, *tint, *cutoff, *column_values[4];
+        const SceGxmTexture* white;
+        const uint16_t* indices;
+        unsigned unit, column_units[3];
+        bool retired;
+    };
+    MeUiResources me_ui_resources() const;
+    bool create_me_ui_programs();
+    bool draw_me_ui_veil() const;  // false without shaders/ui_veil_f.gxp
     // Presents a standalone 960x544 Mirror's Edge HUD/title frame without an
     // uploaded 3D scene. Caller retires GPU work and flushes me_hud first.
     void present_me_hud_frame();
@@ -596,6 +611,13 @@ private:
         const SceGxmProgramParameter* gain = nullptr;
     } haze_;
     bool create_haze_shader(LogFn log);
+    struct MeUiShaders {
+        Program vertex, column, veil;
+        SceGxmVertexProgram* vs = nullptr;
+        SceGxmFragmentProgram *pictures = nullptr, *column_fs = nullptr, *veil_fs = nullptr;
+        const SceGxmProgramParameter *wvp = nullptr, *emission = nullptr, *values[4]{};
+        unsigned units[3]{};
+    } me_ui_;
     // Additive light, added to the decoded frame: beams (core/me_beam.h) and baked surfaces.
     struct LightShaders {
         enum Constant { kMatrix, kCamera, kLight, kFade, kScroll, kGain, kConstants };

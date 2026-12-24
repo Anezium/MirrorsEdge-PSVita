@@ -295,7 +295,7 @@ if(AMR_VITA)
     if(ME_AUTO_PLAYER)
       target_compile_definitions(me_vita PRIVATE ME_AUTO_PLAYER=1)
     endif()
-    target_sources(me_vita PRIVATE src/vita/me_hud_gxm.cpp src/vita/me_audio_bridge.cpp src/vita/audio_out.cpp)
+    target_sources(me_vita PRIVATE src/vita/me_hud_gxm.cpp src/vita/me_ui_gxm.cpp src/vita/me_audio_bridge.cpp src/vita/audio_out.cpp)
     target_sources(me_vita PRIVATE src/vita/alice_file.cpp src/vita/me_characters.cpp)
     target_sources(me_vita PRIVATE src/vita/level_pack.cpp src/vita/level_resident.cpp src/vita/me_sp01_vita.cpp src/vita/texture_pack.cpp
       src/vita/scene_texture_stream.cpp src/vita/probes.cpp src/vita/lock_waits.cpp)
@@ -396,6 +396,11 @@ if(AMR_VITA)
             tex_beam_v tex_beam_f tex_beam_noise_v tex_beam_noise_f tex_beam_slow_f tex_beam_noise_slow_f tex_add_f grade_w1_lut_fade_f)
       list(APPEND ME_SURFACE_FILES FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}.gxp shaders/${shader}.gxp)
     endforeach()
+    foreach(shader ui_column_f ui_veil_f)  # the interface draws without them, see shaders/README.md
+      if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}.gxp)
+        list(APPEND ME_SURFACE_FILES FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}.gxp shaders/${shader}.gxp)
+      endif()
+    endforeach()
   endif()
   vita_create_vpk(${vita_app}.vpk ${AMR_VPK_ID} eboot.bin VERSION 01.00 NAME "${AMR_VPK_NAME}"
     ${ME_LIVEAREA_FILES}
@@ -436,7 +441,7 @@ else()
   target_link_libraries(amr_inspect amr_core)
   add_executable(amr_me_ui src/host/amr_me_ui.cpp src/host/ui_picture.cpp
                  src/host/ui_action_bench.cpp src/host/ui_widget_bench.cpp src/host/ui_tab_bench.cpp src/host/ui_list_bench.cpp
-                 src/host/ui_field_bench.cpp src/host/ui_race_bench.cpp)
+                 src/host/ui_field_bench.cpp src/host/ui_race_bench.cpp src/vita/me_ui_gxm.cpp)
   target_link_libraries(amr_me_ui PRIVATE amr_core)
   add_executable(ui_text_host EXCLUDE_FROM_ALL tools/ui_text_bench/host.cpp)
   target_link_libraries(ui_text_host PRIVATE amr_core)
@@ -453,6 +458,8 @@ else()
   target_link_libraries(me_cook_audio PRIVATE amr_core)
   add_executable(me_cook_ui tools/me_cook_ui.cpp)
   target_link_libraries(me_cook_ui PRIVATE amr_core)
+  add_executable(me_cook_menus tools/me_cook_menus.cpp)
+  target_link_libraries(me_cook_menus PRIVATE amr_core)
   add_executable(me_cook_characters tools/me_cook_characters.cpp src/host/vsk_write.cpp)
   target_link_libraries(me_cook_characters PRIVATE amr_skin)
   add_executable(me_cook_scene tools/me_cook_scene.cpp src/vita/scene_file.cpp src/vita/scene_batch.cpp)
@@ -567,7 +574,8 @@ else()
   target_sources(amr_skin_cost PRIVATE src/vita/npc_file.cpp src/vita/npc_light.cpp)
   target_link_libraries(amr_skin_cost amr_skin)
   add_executable(ui_data_tests EXCLUDE_FROM_ALL tests/unit/test_main.cpp tests/unit/test_ui_data.cpp
-    tests/unit/test_config.cpp tests/unit/test_natives_core.cpp tests/unit/test_ui_draw_batches.cpp)
+    tests/unit/test_config.cpp tests/unit/test_natives_core.cpp tests/unit/test_ui_draw_batches.cpp
+    tests/unit/test_me_ui_gxm.cpp src/vita/me_ui_gxm.cpp)
   target_link_libraries(ui_data_tests PRIVATE amr_core)
   add_executable(amr_unit_tests tests/unit/test_main.cpp tests/unit/test_name_block.cpp tests/unit/test_lock_retry.cpp tests/unit/test_package.cpp
     tests/unit/test_props.cpp tests/unit/test_vm.cpp tests/unit/test_natives_core.cpp
@@ -1032,7 +1040,7 @@ else()
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_helicopter.cpp tests/unit/test_me_image_check.cpp tests/unit/test_me_path_view.cpp tests/unit/test_me_strip_door.cpp tests/unit/test_me_wire_mesh.cpp tests/unit/test_me_beam.cpp tests/unit/test_me_material_graph.cpp tests/unit/test_me_scene.cpp tests/unit/test_me_hud.cpp
     tests/unit/test_me_save_hud.cpp tests/unit/test_me_ui_pack.cpp src/vita/scene_batch.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_vita_glue.cpp
-    src/vita/me_hud_gxm.cpp src/vita/me_audio_bridge.cpp)
+    src/vita/me_hud_gxm.cpp src/vita/me_ui_gxm.cpp src/vita/me_audio_bridge.cpp tests/unit/test_me_ui_gxm.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_sp01_vita.cpp src/vita/me_sp01_vita.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_fall_death_1to1.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_fade.cpp)
