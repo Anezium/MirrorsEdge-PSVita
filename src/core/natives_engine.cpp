@@ -3441,6 +3441,17 @@ void n_MountFaceFXAnimSet(Vm& vm, Frame& f, Object*, uint8_t* r) {
              "FaceFX is not implemented; the animation set is not mounted");
 }
 
+// USkeletalMeshComponent::PlayFaceFXAnim: no face moves here, so nothing starts. The action PlayFaceFXAnim asks for it
+// through the handler of its target, also in the training level.
+void n_PlayFaceFXAnim(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.get_object(f);
+    vm.get_str(f);
+    vm.get_str(f);
+    vm.finish(f);
+    if (r) put_bool(r, false);
+    log_once(vm, "Engine.SkeletalMeshComponent.PlayFaceFXAnim", "PlayFaceFXAnim: FaceFX not implemented, no face animation");
+}
+
 // Only Alice's player-pawn overrides use these cooked effects. The shared
 // PlayDeathRagdoll registration address is not the Engine or Kynapse body.
 void n_AlicePlayDeathRagdoll(Vm& vm, Frame& f, Object* self, uint8_t*) {
@@ -7980,6 +7991,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("AliceGame.AliceGameEngine.GetAliceKeys", n_GetAliceKeys),
         NATIVE_CASE("AliceGame.AliceGameEngine.GetAliceKeyIndex", n_GetAliceKeyIndex),
         NATIVE_CASE("Engine.FaceFXAsset.MountFaceFXAnimSet", n_MountFaceFXAnimSet),
+        NATIVE_CASE("Engine.SkeletalMeshComponent.PlayFaceFXAnim", n_PlayFaceFXAnim),
         NATIVE_CASE("Engine.Actor.EnableForceTranslucency", n_EnableForceTranslucency),
         NATIVE_CASE("Engine.PrimitiveComponent.EnableForceTranslucency", n_EnableForceTranslucency),
         NATIVE_CASE("AliceGame.AlicePawn.GetCurAbilityCamera", n_GetCurAbilityCamera),
