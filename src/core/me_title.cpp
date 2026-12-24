@@ -8,7 +8,9 @@
 #include "core/config.h"
 #include "core/game.h"
 #include "core/kismet.h"
+#include "core/natives_engine.h"
 #include "core/player.h"
+#include "core/ui/ui.h"
 
 namespace amr {
 namespace {

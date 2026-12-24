@@ -15,6 +15,7 @@
 #include "kismet.h"
 #include "me_matinee.h"
 #include "me_placement.h"
+#include "ui/ui.h"
 #include "me_runtime.h"
 #include "me_training.h"
 #include "natives_engine.h"

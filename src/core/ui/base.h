@@ -5,6 +5,7 @@
 #include <functional>
 #include <set>
 
+#include "core/config.h"
 #include "core/ui/ui.h"
 #include "core/vm.h"
 #include "core/world.h"
@@ -230,6 +231,8 @@ void tell_pause(Runtime& r);  // the game must stand still, or go on
 Object* initialize_scene(Runtime& r, Object* source, Object* player);
 void activate_scene(Runtime& r, Object* scene);
 bool deactivate_scene(Runtime& r, Object* scene);
+void close_all_scenes(Runtime& r);
+void leave_level(Runtime& r);  // the scripts hear that the game ends here, then no scene is left
 void add_scenes(Runtime& r);
 void add_natives(Runtime& r);
 void add_bindings(Runtime& r);  // base_binding.cpp

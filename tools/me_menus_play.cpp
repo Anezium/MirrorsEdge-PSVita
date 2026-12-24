@@ -9,6 +9,7 @@
 #include "core/me_sp01.h"
 #include "core/me_title.h"
 #include "core/ui/base.h"
+#include "host/ui_picture.h"
 
 namespace {
 using namespace amr;
@@ -51,7 +52,17 @@ const char* go_name(MeMenuOrder::Go go) {
 }
 }  // namespace
 
-// Steps: a button, or a number of frames to wait, or "restart" for the end of the player.
+// The scenes that are open, over a grey ground. ME_GAME is the folder of the PC game, for the textures.
+void picture(MeMenus& menus, const std::string& file) {
+    auto& r = menus.runtime();
+    ui::DrawList list;
+    r.draw(list);
+    const char* game = std::getenv("ME_GAME");
+    std::cout << "picture\t" << file << '\t' << list.quads.size() << " quads\n";
+    if (!write_ui_picture(list, ui::menu_fade(r), 1280, 720, game ? game : "", file)) std::cout << "no picture\n";
+}
+
+// Steps: a button, a number of frames to wait, or picture:<file.ppm>.
 int main(int argc, char** argv) try {
     if (argc < 5) {
         std::cerr << "usage: me_menus_play title <data> <save> <folder:folder...> [step...]\n"
@@ -65,9 +76,14 @@ int main(int argc, char** argv) try {
     load_me_profile(save, profile, error);
     MeMenuPad pad;
     const auto play = [&](MeMenus& menus, World& w, int first, const std::function<MeMenuOrder()>& frame) {
+        menus.runtime().resize(1280.f, 720.f);
         say(menus, w, "start");
         for (int i = first; i < argc; ++i) {
             const std::string step = argv[i];
+            if (step.rfind("picture:", 0) == 0) {
+                picture(menus, step.substr(8));
+                continue;
+            }
             int frames = std::atoi(step.c_str());
             MeMenuOrder order;
             for (const auto& button : kButtons)

@@ -1,4 +1,5 @@
 #include "me_runtime.h"
+#include "me_menus.h"
 #include "me_post.h"
 #include "actor_collision.h"
 #include "particle_source.h"
@@ -210,6 +211,7 @@ bool MeRuntime::boot(const std::string& root, const std::string& language, const
         if (!pkg->summary().is_me()) return fail(std::string(name) + ": expected v536/43 LE");
         linker.add_package(std::move(pkg));
     }
+    if (me_real_menus) add_me_menu_packages(linker, root);
     log("stream tables=" + to_string(linker.packages().size()));
     const auto link_begin = Clock::now();
     const bool linked = linker.link();

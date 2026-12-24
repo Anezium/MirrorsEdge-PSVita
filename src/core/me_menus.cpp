@@ -178,6 +178,10 @@ void MeMenus::keys(const MeMenuPad& pad) {
 
 void MeMenus::step(float dt) { runtime_->tick(dt); }
 
-MeMenuOrder MeMenus::take_order() { return std::exchange(order_, {}); }
+MeMenuOrder MeMenus::take_order() {
+    using Go = MeMenuOrder::Go;
+    if (order_.go == Go::Play || order_.go == Go::MainMenu) ui::leave_level(*runtime_);
+    return std::exchange(order_, {});
+}
 
 }  // namespace amr

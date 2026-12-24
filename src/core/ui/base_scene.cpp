@@ -356,6 +356,21 @@ bool close_disk_scene(Runtime& r) {  // 0x011e6810
     return true;
 }
 
+void close_all_scenes(Runtime& r) {  // 1B0, 0x011e6da0: from the top to the bottom, then the sign of the disk
+    for (int32_t i = apt::property(r.client, "ActiveScenes").array().num - 1; i >= 0; --i) {
+        const auto scenes = apt::property(r.client, "ActiveScenes").array();
+        if (i < scenes.num) r.close(static_cast<Object**>(scenes.data)[i]);
+    }
+    close_disk_scene(r);
+}
+
+// The stores and the scenes hear of it from the scripts (UIInteraction.NotifyGameSessionEnded). Where the PC program
+// calls 1B0 was not read: here it follows the scripts, because the world goes away.
+void leave_level(Runtime& r) {
+    event_call(r, r.interaction, "NotifyGameSessionEnded", {});
+    close_all_scenes(r);
+}
+
 void tell_pause(Runtime& r) {  // 1A0, 0x011e74f0
     auto* disk = r.world.get_object(r.client, "DiskAccessScene");
     const bool loading = disk && apt::is_a(disk, "TdUIScene_LoadIndicator") && r.world.get_bool(disk, "bIsLoadingLevel");
@@ -453,10 +468,10 @@ static void film_name(Object* scene, const std::string& name) {
 // A film over the whole screen that a scene starts. TdUIScene::StartMovie 0x0129ef20
 void start_film(Runtime& r, Object* scene, const std::string& name, bool block_input) {
     auto& w = r.world;
-    if (!r.films || w.get_bool(scene, "bCurrentlyPlayingMovie")) return;
+    if (w.get_bool(scene, "bCurrentlyPlayingMovie")) return;
     film_name(scene, name);
     w.set_bool(scene, "bCurrentlyPlayingMovie", true);
-    r.films->start(name);  // a film that does not start is over at the next tick
+    if (r.films) r.films->start(name);  // a film that does not start is over at the next tick
     if (!block_input) return;
     event_call(r, r.interaction, "BlockUIInput", {true});
     w.set_bool(scene, "bIsBlockingInputDuringMovie", true);
@@ -480,7 +495,7 @@ void tick_game_scene(Runtime& r, Object* scene, bool top, float dt) {
         w.set_float(scene, name, now);
         return now;
     };
-    if (w.get_bool(scene, "bCurrentlyPlayingMovie") && r.films && !r.films->playing()) stop_film(r, scene);  // 0x0129e740
+    if (w.get_bool(scene, "bCurrentlyPlayingMovie") && (!r.films || !r.films->playing())) stop_film(r, scene);  // 0x0129e740
     if (apt::is_a(scene, "TdUIScene_MainMenu")) event_call(r, scene, "Tick", {dt});  // 0x0129f070
     if (apt::is_a(scene, "TdUIScene_Start") && top) {  // 0x0129f0a0
         if (!w.get_bool(scene, "bSkippedfirstTick")) {

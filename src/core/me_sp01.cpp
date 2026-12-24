@@ -21,6 +21,7 @@
 #include "exit_step.h"
 #include "kismet.h"
 #include "me_placement.h"
+#include "ui/ui.h"
 #include "me_training.h"
 #include "me_weapon_tick.h"
 #include "me_matinee.h"
