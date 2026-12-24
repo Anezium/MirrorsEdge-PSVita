@@ -3,7 +3,8 @@
 // out the sequences inside a sequence, `start` the Stop and Pause of a Delay, `once` the links back to an earlier action.
 // `chance` adds the RandomSwitch, the random float of a DelaySwitch and the events at a distance: both sides draw from the
 // same start for each sequence. `more` adds the DelaySwitch, the CompareFloat and the ForceMaterialMipsResident.
-// `scene` adds the Matinee, without tracks: its inputs, its clock and its outputs. ME_KISMET_MAPS names the map whose actors are the targets.
+// `scene` adds the Matinee, without tracks: its inputs, its clock and its outputs. `sound` adds the PlaySound.
+// ME_KISMET_MAPS names the map whose actors are the targets.
 #include <algorithm>
 #include <cstdio>
 #include <chrono>
@@ -55,7 +56,8 @@ struct Graphs {
     MeRuntime& rt;
     World& world;
     uint32_t seed;
-    bool nested, only_start, once, more, chance, scene;
+    bool nested, only_start, once, more, chance, scene, sound;
+    Object* cue = nullptr;
     int graph = 0;
     std::vector<Object*> pool;
     std::set<std::string> told;
@@ -137,6 +139,7 @@ struct Graphs {
             if (action) say("bCallHandler");
             if (op.type == "SeqAct_Delay") say("Duration");
             if (op.type == "SeqAct_Gate") say("AutoCloseCount");
+            if (op.type == "SeqAct_PlaySound") say("ExtraDelay"), s += "\tcue=" + std::to_string(int(at(op.o, "PlaySound").object() != nullptr));
             if (op.type == "SeqCond_Increment") say("IncrementAmount"), say("ValueB");
             if (op.type == "SeqAct_ActivateRemoteEvent" || op.type == "SeqEvent_RemoteEvent") s += "\tEventName=" + names().str(at(op.o, "EventName").as<Name>(PropKind::Name));
             if (op.type == "SeqAct_RandomSwitch") say("bLooping"), say("bAutoDisableLinks");
@@ -153,6 +156,7 @@ struct Graphs {
         if (op.type == "SeqAct_DelaySwitch") say("CurrentIdx"), say("SwitchDelay"), say("NextLinkTime");
         if (op.type == "SeqAct_Interp") say("Position"), say("bIsPlaying"), say("bPaused"), say("bReversePlayback");
         if (op.type == "SeqAct_Gate") say("bOpen");
+        if (op.type == "SeqAct_PlaySound") say("SoundDuration"), say("bStopped");
         if (op.type == "SeqAct_Switch") say("Indices");
         if (op.type == "SeqAct_RandomSwitch") say("AutoDisabledIndices");
         if (op.type == "SeqCond_Increment") say("ValueA");
@@ -179,7 +183,7 @@ struct Graphs {
             for (int i = 1 + int(dice(2)); i-- > 0;) add("Engine.SeqEvent_SequenceActivated", seq);
             for (int i = 1 + int(dice(2)); i-- > 0;) add("Engine.SeqAct_FinishSequence", seq);
         }
-        for (int i = 2 + int(dice(6)); i-- > 0;) add(types[dice(8)], seq);
+        for (int i = 2 + int(dice(6)); i-- > 0;) add(sound && dice(2) ? "Engine.SeqAct_PlaySound" : types[dice(8)], seq);
         if (chance) {
             for (int i = 1 + int(dice(2)); i-- > 0;) add("Engine.SeqAct_RandomSwitch", seq);
             for (int i = int(dice(3)); i-- > 0;) add("Engine.SeqAct_ActivateRemoteEvent", seq);
@@ -237,6 +241,10 @@ struct Graphs {
             inputs = 3;
         } else if (op.type == "SeqAct_Gate") {
             inputs = 4;
+        } else if (op.type == "SeqAct_PlaySound") {
+            inputs = 2, outputs = 3;
+            put(at(o, "ExtraDelay"), float(dice(8)) / 16.f);
+            put(at(o, "PlaySound"), dice(8) ? cue : nullptr);  // a cue without a wave: the extra time is all it has
         } else if (op.type == "SeqCond_Increment") {
             outputs = 5;
         } else if (op.type == "SeqCond_CompareBool") {
@@ -683,7 +691,8 @@ TEST(me_kismet_graphs_for_the_pc_bench) {
     std::FILE* out = std::fopen(words[0].c_str(), "w");
     CHECK(out);
     const auto has = [&](const char* word) { return std::find(words.begin() + 3, words.end(), word) != words.end(); };
-    Graphs graphs{out, map.rt, *map.world, uint32_t(std::strtoul(words[1].c_str(), nullptr, 10)), !has("flat"), has("start"), has("once"), has("more"), has("chance"), has("scene")};
+    Graphs graphs{out, map.rt, *map.world, uint32_t(std::strtoul(words[1].c_str(), nullptr, 10)), !has("flat"), has("start"), has("once"), has("more"), has("chance"), has("scene"), has("sound")};
+    graphs.cue = map.rt.vm->new_object(map.rt.linker.find_class("Engine.SoundCue"), map.world->world_info()->outer, names().make("KG_Cue"));
     graphs.actors();
     for (int n = std::atoi(words[2].c_str()); n-- > 0;) graphs.one();
     std::fclose(out);

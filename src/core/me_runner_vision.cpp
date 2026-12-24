@@ -65,7 +65,8 @@ void MeRunnerVision::start(World& w, Object* controller) {
 }
 
 bool runner_vision_moves(const Object* actor) {
-    return apt::is_a(actor, "KActor") || apt::is_a(actor, "SkeletalMeshActor");
+    // TickSpecial of the three: 00EA0C10, 00D255D0, 00E3C010. The PC copies nothing for another class.
+    return apt::is_a(actor, "KActor") || apt::is_a(actor, "SkeletalMeshActor") || apt::is_a(actor, "InterpActor");
 }
 
 void runner_vision_follow(World& w, Object* actor) {

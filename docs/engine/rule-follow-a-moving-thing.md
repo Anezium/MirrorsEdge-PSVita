@@ -26,7 +26,10 @@ script of the weapon gives one: `TdWeapon.SpawnImpactEffects` passes the actor t
 - The script takes an effect out of the list when it ends, and gives no base for a thing that cannot move.
 
 ## Proof
-Bench cases `help_of_a_crate`, `help_of_a_person` and `smoke_follows`: the same bit for bit. Not played.
+Bench cases `help_of_a_crate`, `help_of_a_person`, `help_of_a_lift` and `smoke_follows`: the same bit for bit. Not played.
+
+The tick of an InterpActor (`0x00e3c010`) also tells a controller that its mover has stopped. No map of the game has a
+LiftCenter and no script outside the engine names WaitForMover, so ours leaves that half out.
 
 ## Limits and reuse
 The pool of the PC also gives spare meshes and materials back. Ours keeps none.

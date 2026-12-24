@@ -818,8 +818,8 @@ TEST(me_audio_sp01_sound_interrupts_and_moving_sources) {
     const auto activations = count();
     CHECK(k->activate_input(op, 1));
     k->tick(.25f);
-    CHECK(!stopped() && !w.get_bool(op, "bActive"));
-    CHECK_EQ(count(), activations);
+    CHECK(stopped() && !w.get_bool(op, "bActive"));  // 0x00e27ea0: a Stop starts an action that has ended
+    CHECK_EQ(count(), activations + 1);
     CHECK(k->activate_input(op, 0));
     CHECK_NEAR(remaining(), full, 1.e-4);
     CHECK(k->activate_input(op, 1));

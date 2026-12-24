@@ -1587,7 +1587,8 @@ bool Kismet::activate_input(Object* op, int input_index) {
                 // supersedes a Stop before the latent update publishes it.
                 if (me && kind == KindPlaySound && input_index <= 1) {
                     if (input_index == 0) populate_variables(op);
-                    td_play_sound_activated(op, input_index);
+                    td_play_sound_activated(op, input_index, false);
+                    a.sound_again = input_index == 0;
                     return true;
                 }
                 if (input_index == 1 && kismet_class(op->cls).update_kind == KindTdAIPlayAnimation &&
@@ -1609,13 +1610,6 @@ bool Kismet::activate_input(Object* op, int input_index) {
             }
     }
 
-    if (me && kind == KindPlaySound && input_index == 1) {
-        // A tail can outlive the latent action. Silence it without a new
-        // activation or a synthetic Stopped pulse.
-        if (auto* audio = audio_instance(vm_)) audio->kismet_stop_sound(op);
-        world_.set_float(op, "SoundDuration", 0.f);
-        return true;
-    }
     populate_variables(op);
     kset_bool(op, KbActive, true);
     if (Property* ac = kprop(op, KActivateCount))
@@ -2008,14 +2002,15 @@ bool copy_music_track(Property* dst_prop, uint8_t* dst, const uint8_t* src, Stru
 
 }  // namespace
 
-void Kismet::td_play_sound_activated(Object* op, int input_index) {
+// 0x00e27ea0 and 0x0125c030 start the action, 0x00e282e0 is its step. A Stop starts an action that has ended too: Out and
+// Stopped follow at once, and the maps chain the next line of a talk on them.
+void Kismet::td_play_sound_activated(Object* op, int input_index, bool starts) {
     if (!op) return;
     if (input_index == 1) {
-        // Stop is edge-triggered. The latent update publishes Stopped on the
-        // following sequence update; the Stop input itself has no impulse.
         kset_bool(op, KbStopped, true);
         world_.set_float(op, "SoundDuration", 0.f);
         if (auto* audio = audio_instance(vm_)) audio->kismet_stop_sound(op);
+        if (starts) fire_output(op, 0);
         return;
     }
 
@@ -2027,7 +2022,7 @@ void Kismet::td_play_sound_activated(Object* op, int input_index) {
     auto* info = world_.world_info();
     const float dilation = info ? world_.get_float(info, "TimeDilation") : 1.f;
     duration = (duration + kfloat(op, KExtraDelay)) * dilation;
-    world_.set_float(op, "SoundDuration", std::max(0.f, duration));
+    if (cue) world_.set_float(op, "SoundDuration", std::max(0.f, duration));
     kset_bool(op, KbStopped, false);
     // Keep the action as the subtitle policy source even for latent subclasses.
     std::vector<Vec3> offsets;
@@ -3074,7 +3069,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                  "update");
     } else if ((cls == "Engine.SeqAct_PlaySound" && lk_.profile() == GameProfile::MirrorsEdge) ||
                cls == "TdGame.SeqAct_TdPlaySound" || cls == "TdGame.SeqAct_TdPlaySoundOnRandomAI") {
-        td_play_sound_activated(op, input_index);
+        td_play_sound_activated(op, input_index, true);
     } else if (cls == "Engine.SeqAct_PlaySound" || cls == "AliceGame.SeqAct_Speak") {
         play_sound();
     } else if (cls == "Engine.SeqAct_CrossFadeMusicTracks") {
@@ -3863,7 +3858,9 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
             *finished = true;
             break;
         }
-        float left = kfloat(op, KSoundDuration) - dt;
+        auto* a = chained() ? running(sequence_of(op), op) : nullptr;
+        const bool again = a && std::exchange(a->sound_again, false);
+        float left = kfloat(op, KSoundDuration) - (again || (a && !kobject(op, KPlaySound)) ? 0.f : dt);
         if (uint8_t* a = kaddr(op, KSoundDuration)) std::memcpy(a, &left, 4);
         if (left <= 0.f) {
             fire_output(op, 1);
@@ -4411,6 +4408,8 @@ void Kismet::give_impulses(Object* op, uint64_t inputs) {
     if (op->is_a(seq_class_) || kind == KindActorFactory || kind == KindCrowd || kind == KindDummyFire ||
         kind == KindPlaySound || kind == KindPlayBink) {
         clear();
+        // Play is asked first. The sound that it starts forgets a Stop of the same step, unless the action starts too.
+        if (kind == KindPlaySound && first == 0 && chained() && (running(sequence_of(op), op) || !kobject(op, KPlaySound))) inputs = 1;
         for (int i = first; i < 64; ++i)
             if (inputs >> i & 1) activate_input(op, i);
         return;
