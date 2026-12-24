@@ -348,6 +348,9 @@ struct Synth {
         // The Touching array's inner property is declared above.
         pawn = eng.add_class("Pawn", actor, {}, {});
         trigger = eng.add_class("Trigger", actor, {}, {});
+        const int32_t td_pawn = eng.add_class("TdPawn", pawn, {{"ActorCylinderComponent", eng.compp}}, {});
+        eng.add_class("TdPlayerPawn", td_pawn, {}, {});
+        eng.add_class("TdBotPawn", td_pawn, {}, {});
         if (bare) {
             eng.add_class("Sized", actor, {{"CollisionRadius", eng.floatp}, {"CollisionHeight", eng.floatp}}, {});
             eng.add_class("StaticMeshComponent", core_obj, {{"StaticMesh", eng.objp}}, {});
@@ -362,6 +365,8 @@ struct Synth {
         cylinder = eng.add_class("CylinderComponent", core_obj,
                                  {{"CollisionRadius", eng.floatp}, {"CollisionHeight", eng.floatp}},
                                  {});
+        eng.add_class("FlaggedCylinder", cylinder,
+                      {{"BlockZeroExtent", eng.boolp}, {"BlockNonZeroExtent", eng.boolp}}, {});
         brush = eng.add_class("BrushComponent", core_obj, {{"Brush", eng.objp}}, {});
         interp_actor = eng.add_class("InterpActor", actor, {}, {});
         kactor = eng.add_class("KActor", actor, {}, {});
@@ -454,8 +459,8 @@ struct Fixture {
             if (a && a->name == wanted) return a;
         return nullptr;
     }
-    Object* component(Object* owner, float radius, float height) {
-        Class* c = lk.find_class("Engine.CylinderComponent");
+    Object* component(Object* owner, float radius, float height, const char* cls = "Engine.CylinderComponent") {
+        Class* c = lk.find_class(cls);
         Object* comp = vm.new_object(c, owner, names().make("TestCylinder"));
         put_float(comp, "CollisionRadius", radius);
         put_float(comp, "CollisionHeight", height);
@@ -1060,6 +1065,99 @@ TEST(actor_blocking_sweep_checks_pawn_flags_only_on_contact) {
     CHECK_EQ(count, before + 2);
     perf::on = saved;
     count = before;
+}
+
+// ATdPawn::ShouldTrace (PC 0x012c3800) and ATdBotPawn's (0x012c3e00): the second, wider cylinder
+// of a pawn stops the sweep of another pawn, and that of a policeman only the player.
+TEST(actor_sweep_meets_the_second_cylinder_of_a_pawn) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto& summary = const_cast<PackageSummary&>(f.lk.packages().front()->summary());
+    summary.version = 536;
+    summary.licensee = 43;
+    std::string why;
+    const auto pawn = [&](const char* cls, const char* name, Vec3 at) {
+        auto* p = f.world->spawn(f.lk.find_class(std::string("Engine.") + cls), nullptr, names().make(name), at, {}, nullptr, &why);
+        CHECK(p != nullptr);
+        if (!p) return p;
+        put_vec(p, "Location", at);
+        put_bool(p, "bCollideActors", true);
+        put_bool(p, "bBlockActors", true);
+        auto* wide = f.component(p, 45.f, 90.f, "Engine.FlaggedCylinder");
+        auto* body = f.component(p, 30.f, 90.f, "Engine.FlaggedCylinder");
+        const auto* slot = p->cls->find_prop(names().make("ActorCylinderComponent"));
+        std::memcpy(p->props + slot->offset, &wide, sizeof wide);
+        put_bool(body, "BlockZeroExtent", true);
+        put_bool(body, "BlockNonZeroExtent", true);
+        put_bool(wide, "BlockNonZeroExtent", true);
+        return p;
+    };
+    auto* faith = pawn("TdPlayerPawn", "Faith", {0, 0, 500});
+    auto* guard = pawn("TdBotPawn", "Guard", {300, 0, 500});
+    auto* other = pawn("TdBotPawn", "OtherGuard", {0, 2000, 500});
+    if (!faith || !guard || !other) return;
+    // The distance between the two middles when the sweep stops, or -1 past the end.
+    const auto stop = [&](Object* mover, Object* target, float side) {
+        const Vec3 to = get_vec(target, "Location");
+        const Vec3 start{to.x - 300, to.y + side, to.z}, end{to.x + 300, to.y + side, to.z};
+        CollisionHit hit;
+        if (!actor_blocking_sweep(*f.world, mover, start, end, 30, 90, &hit, true) || hit.actor != target) return -1.f;
+        const auto* second = f.world->get_object(target, "ActorCylinderComponent");
+        CHECK_EQ(hit.component == second, side != 0 || hit.location.x < to.x - 61);
+        return to.x - hit.location.x;
+    };
+    // A sweep of 600 stops 0.001 of its length early.
+    CHECK_NEAR(stop(faith, guard, 0), 75.6f, 0.01f);
+    CHECK_NEAR(stop(other, faith, 0), 75.6f, 0.01f);
+    CHECK_NEAR(stop(other, guard, 0), 60.6f, 0.01f);
+    // Past the first cylinder and into the second one.
+    CHECK(stop(faith, guard, 70) > 0);
+    CHECK_EQ(stop(other, guard, 70), -1.f);
+    CHECK_EQ(stop(faith, guard, 76), -1.f);
+
+    // Recorded on the PC (reports/needs-copy/pc-free-list.md, 24 Dec 13:50, needs commit 225f78b): she stops at 75.02 from
+    // one who stands still, and at 74.99 to 75.00 in 40 ticks of pushing one who stands 12 lower.
+    const auto push = [&](float drop, int ticks) {
+        const Vec3 to = get_vec(guard, "Location");
+        Vec3 at{to.x - 90, to.y, to.z + drop};
+        for (int tick = 0; tick < ticks; ++tick) {
+            const float left = to.x - at.x;
+            const Vec3 end{at.x + 10, at.y, at.z};
+            CollisionHit hit;
+            if (actor_blocking_sweep(*f.world, faith, at, end, 30, 90, &hit, true)) {
+                CHECK(hit.actor == guard);
+                at.x += 10 * hit.time;
+            } else at = end;
+            if (left < 76) CHECK_NEAR(to.x - at.x, 75.f, .02f);
+        }
+        return to.x - at.x;
+    };
+    CHECK_NEAR(push(0, 3), 75.02f, .02f);
+    CHECK_NEAR(push(12, 40), 75.f, .01f);
+
+    // The same through the trace that the walk and the scripts ask for.
+    const auto trace = [&](Object* source, Vec3 extent) {
+        CollisionHit hit;
+        const ActorLineTrace policy{source, ActorTraceTargets::Blocking};
+        if (!actor_trace(*f.world, source, {0, 0, 500}, {600, 0, 500}, extent, true, &hit, &policy)) return -1.f;
+        const auto all = actor_trace_hits(*f.world, source, {0, 0, 500}, {600, 0, 500}, extent, true, &policy);
+        CHECK(!all.empty() && all.front().time == hit.time);
+        return 300 - hit.location.x;
+    };
+    CHECK_NEAR(trace(faith, {30, 30, 90}), 75.6f, 0.01f);
+    put_vec(faith, "Location", {0, 3000, 500});
+    CHECK_NEAR(trace(other, {30, 30, 90}), 60.6f, 0.01f);
+    // A ray has no use for the second cylinder, its BlockZeroExtent is off.
+    CHECK_NEAR(trace(faith, {}), 30.6f, 0.01f);
+    // Any other actor sweeps past it as well.
+    auto* mover = f.by_name("Blocker");
+    put_bool(mover, "bBlockActors", true);
+    CHECK_NEAR(trace(mover, {30, 30, 90}), 60.6f, 0.01f);
+    // FullBodyRagdoll takes the flag away.
+    put_bool(f.world->get_object(guard, "ActorCylinderComponent"), "BlockNonZeroExtent", false);
+    CHECK_NEAR(stop(faith, guard, 0), 60.6f, 0.01f);
+    CHECK_NEAR(trace(faith, {30, 30, 90}), 60.6f, 0.01f);
 }
 
 TEST(actor_blocking_sweep_stops_the_pawn_move) {

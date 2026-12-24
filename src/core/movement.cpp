@@ -1716,6 +1716,14 @@ struct TdPhysics {
                 w.set_vec(pawn, "RelativeLocation", vsub(h.location, w.get_vec(base, "Location")));
         }
         if (move_trace()) trace_contact("td-move", 0, h, d, velocity());
+        // 00C12CAC..00C12E66: every move that ends at an actor tells him and then the pawn. A brush of the level
+        // has no actor here. The PC gives it the WorldInfo, which is world geometry.
+        if (h.hit && h.actor && h.actor->is_a(w.actor_class()) && !w.get_bool(h.actor, "bWorldGeometry")) {
+            const bool walking = shape.sweep_batch != 0;
+            end_sweeps();
+            retail_move_notify_blocking_hit(w, pawn, h);
+            if (walking && mode() == PHYS_Walking) begin_sweeps();
+        }
         return h;
     }
     SweepHit trace(Vec3 from, Vec3 to, Vec3 box, SweepContact contact = SweepContact::Any,
@@ -1743,8 +1751,8 @@ struct TdPhysics {
         info.last_wall_time = h.time;
         const bool walking = shape.sweep_batch != 0;
         end_sweeps();
-        if (h.actor && h.source == CollisionSource::Synthetic) report_bump(w, pawn, h.actor, h.component, h.normal);
-        else report_wall(w, pawn, h);
+        // 00EFE520: a pawn is no wall. The move itself has sent the bump.
+        if (!h.actor || !h.actor->is_a(w.pawn_class())) report_wall(w, pawn, h);
         if (walking && mode() == PHYS_Walking) begin_sweeps();
     }
 

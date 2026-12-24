@@ -635,3 +635,60 @@ case('firing_state', 0x1236380, 0x1236449, 'src/core/me_player.cpp:1258', ARMED,
       ('self.BurstDelayMin', 'f'), ('self.BurstDelayMax', 'f')],
      title='ATdBotPawn::SetAIFiringState', args=['mood', 'squared'], host='native:SetAIFiringState', shape=armed,
      code=[*RANGES, (0x120C8F0, 0x120C97A)], stubs=ARMED_CASTS)
+
+
+# Which actors touch. The box of the first comes from its cylinder, as in the game.
+def reach(v, r):
+    for k in range(3):
+        at = real(v[f'self.Location+{4 * k}'])
+        v[f'other.Location+{4 * k}'] = bits(at + r.uniform(-1, 1) * (420, 420, 200)[k])
+        v[f'cyl.Bounds+{4 * k}'] = v[f'cyl.LocalToWorld+{48 + 4 * k}'] = v[f'self.Location+{4 * k}']
+        v[f'cyl.Bounds+{12 + 4 * k}'] = v['cyl.CollisionHeight' if k == 2 else 'cyl.CollisionRadius']
+        v[f'ring.Bounds+{4 * k}'] = v[f'ring.LocalToWorld+{48 + 4 * k}'] = v[f'other.Location+{4 * k}']
+
+
+def component_cast(name, *labels):
+    def answer(m, this, args):
+        at, = struct.unpack('<I', m.uc.mem_read(m.uc.reg_read(ux.UC_X86_REG_ESP) + 4, 4))
+        return at if at in [m.objects[x] for x in labels] else 0
+    return Stub(f'is a {name}', 0, answer)
+
+
+for name, primary, note in (('touch_pickup', 'mesh', 'the other is a weapon on the ground: its primary component is a mesh without a shape'),
+                            ('touch_cylinder', 'ring', 'the other moves with its cylinder')):
+    case(name, 0xB93A80, 0xB93F01, 'src/core/actor_collision.cpp:2745',
+         {'self': 'TdPlayerPawn', 'other': 'TdPickup', 'cyl': 'CylinderComponent', 'ring': 'CylinderComponent', 'mesh': 'SkeletalMeshComponent'},
+         [*axes('self.Location', -4000, 4000), *axes('other.Location', -4000, 4000), F('cyl.CollisionRadius', 'f', 20, 60, far=False),
+          F('cyl.CollisionHeight', 'f', 30, 100, far=False), F('ring.CollisionRadius', 'f', 20, 300, far=False),
+          F('ring.CollisionHeight', 'f', 20, 100, far=False), F('ring.CollideActors', 'b', choices=[1, 1, 1, 0]),
+          F('ring.BlockNonZeroExtent', 'b', choices=[1, 1, 1, 0]), F('mesh.CollideActors', 'b'), F('mesh.BlockNonZeroExtent', 'b'),
+          F('self.bCollideActors', 'b', choices=[1]), F('other.bCollideActors', 'b', choices=[1, 1, 1, 0]),
+          F('self.Physics', 'y', choices=[1, 2]), F('other.Physics', 'y', choices=[2, 0]), F('self.bStatic', 'b', choices=[0]),
+          F('other.Components[0]', 'r:ring', choices=[1]), F('other.Components[1]', 'r:mesh', choices=[1])] +
+         [F(f'{c}.Bounds+{4 * k}', 'f', 0, 1) for c in ('cyl',) for k in range(6)] + [F(f'ring.Bounds+{4 * k}', 'f', 0, 1) for k in range(3)] +
+         [F(f'{c}.LocalToWorld+{48 + 4 * k}', 'f', 0, 1) for c in ('cyl', 'ring') for k in range(3)],
+         [('ret', 'b')], title='AActor::IsOverlapping', args=['&other', 0, 0], host_args=[], ret='b', shape=reach, host='touch', note=note,
+         refs={'self.CollisionComponent': 'cyl', 'other.CollisionComponent': primary, 'cyl.Owner': 'self', 'ring.Owner': 'other', 'mesh.Owner': 'other'},
+         arrays={'other.Components': 2}, globals={0x1FFBCA4: 0x3000, 0x1FFBF34: 0, 0x1FFBF38: 0, 0x1FFBF3C: 0},
+         code=[(0xB5F760, 0xB5F763), (0xB5F7D0, 0xB5F7D3), (0xB52710, 0xB52730), (0xB900B0, 0xB900CD), (0xB8F170, 0xB8F18B),
+               (0x4B6B70, 0x4B6C10), (0x695AC0, 0x695B70), (0x843280, 0x8432C5), (0xD33260, 0xD3362B)],
+         stubs={0xB822C0: Stub('the WorldInfo', 0, lambda m, this, args: 0), 0xB92990: component_cast('CylinderComponent', 'cyl', 'ring'),
+                0x7DC7B0: component_cast('PrimitiveComponent', 'cyl', 'ring', 'mesh'),
+                0xD502F0: Stub('point against the mesh', 4, lambda m, this, args: 1)})
+
+
+# Script turns the collision of a component on or off. The case plays the two arguments of the call.
+def next_flag(m, this, args):
+    n = m.log['asked'] = m.log.get('asked', 0) + 1
+    m.uc.mem_write(args[1], struct.pack('<I', m.log['values']['collide' if n == 1 else 'block']))
+    return 0
+
+
+case('component_collision', 0xD32520, 0xD325FB, 'src/core/natives_engine.cpp:933', {'self': 'CylinderComponent', 'owner': 'TdPickup'},
+     [F('collide', 'b'), F('block', 'b'), F('self.CollideActors', 'b'), F('self.BlockActors', 'b'), F('owner.bCollideActors', 'b'),
+      F('owner.bBlockActors', 'b')],
+     [('self.CollideActors', 'b'), ('self.BlockActors', 'b'), ('owner.bCollideActors', 'b'), ('owner.bBlockActors', 'b')],
+     title='UPrimitiveComponent::SetActorCollision', args=['&frame', 0], host_args=['collide', 'block'], host='native:SetActorCollision',
+     blocks={'frame': 32, 'code': 8}, readable=['code'], refs={'self.Owner': 'owner', 'frame+8': 'self', 'frame+12': 'code'},
+     words={'code+0': 0x00162727}, globals={0x20504E0 + 4 * 0x27: 0xD32600},
+     stubs={0xD32600: Stub('the next argument', 2, next_flag), 0xC169A0: Stub('attach again later', 0, lambda m, this, args: 0)})
