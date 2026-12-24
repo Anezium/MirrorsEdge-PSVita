@@ -208,7 +208,7 @@ bool can_see_player(World& w, Object* bot, Object* manager, Object* player, Vec3
         auto target = w.get_vec(manager, "PlayerViewpointLocation");
         target.z += w.get_float(bot, "PlayerLookAtOffsetZ");
         if (clear(target)) return true;
-        if (distance_sq(from, target) > 400.f) return false;
+        if (distance_sq(from, pos) > 400.f) return false;
     } else {
         if (clear(pos)) return true;
         const float d2 = distance_sq(from, pos);
@@ -219,15 +219,15 @@ bool can_see_player(World& w, Object* bot, Object* manager, Object* player, Vec3
         if (d2 > .04f / .00015f) return false;
     }
 
-    // Only at very close range. Test the two corners left after dropping
-    // the nearest and furthest, preserving the original corner order.
-    Vec3 corners[] = {{pos.x+.2f,pos.y-.2f,pos.z}, {pos.x-.2f,pos.y+.2f,pos.z},
-                      {pos.x+.2f,pos.y+.2f,pos.z}, {pos.x-.2f,pos.y-.2f,pos.z}};
+    // Only at very close range: two of four corners. The PC leaves out the nearest and the furthest, but it measures
+    // them from the origin of the level and not from his eyes.
+    const Vec3 corners[] = {{pos.x-.2f,pos.y+.2f,pos.z}, {pos.x+.2f,pos.y+.2f,pos.z},
+                            {pos.x-.2f,pos.y-.2f,pos.z}, {pos.x+.2f,pos.y-.2f,pos.z}};
+    const auto off = [](Vec3 v) { return v.z*v.z + v.y*v.y + v.x*v.x; };
     int near = 0, far = 0;
     for (int i = 1; i < 4; ++i) {
-        const float d = distance_sq(from, corners[i]);
-        if (d < distance_sq(from, corners[near])) near = i;
-        if (d > distance_sq(from, corners[far])) far = i;
+        if (off(corners[i]) > off(corners[far])) far = i;
+        else if (off(corners[i]) < off(corners[near])) near = i;
     }
     for (int i = 0; i < 4; ++i)
         if (i != near && i != far && clear(corners[i])) return true;
