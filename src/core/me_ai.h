@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 
 namespace amr {
 struct Vec3;
@@ -19,10 +20,18 @@ void me_take_guard_place(World& world, Object* controller, int before);
 void me_check_bot_fire(World& world, Object* controller);
 void me_set_last_seen(World& world, Object* manager, Object* enemy, Vec3 place);
 // ATdBotPawn::IsCrouching: down, or on his way down or up.
+// 011E8850: is this pawn near enough and in front of him, so that the lines of sight are worth a look.
+bool me_bot_may_see(World& world, Object* controller, Object* target);
 bool me_bot_crouches(World& world, Object* pawn);
 bool me_bot_busy_crouching(World& world, Object* pawn); // only on his way
 void me_bot_set_rotation(World& world, Object* pawn, Rot3 rotation); // ATdBotPawn::TdSetRotation
 void me_tick_bot_aim(World& world, Object* controller, float dt);
+// AController::CanHear (00FA67E0) and the one of the policemen (011E86C0): theirs hears nothing while he has an enemy, and
+// leaves his alertness out. `clear`: no wall of the level between his eyes and the noise.
+bool me_hears_noise(World& w, Object* controller, Object* listener, Vec3 noise, float loudness,
+                    const std::function<bool(Vec3 eyes)>& clear);
+// ATdAIController::Tick (011E7B30). Without a living pawn the controller does nothing at all: no state, no timer.
+bool me_bot_ticks(World& w, Object* bot);
 void me_tick_bot_sight(World& world, Object* controller);
 void me_tick_pilot_sight(World& world, Object* controller);
 // AController::LineOfSightTo, from his eyes or from a given place.

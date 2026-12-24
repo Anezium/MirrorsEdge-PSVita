@@ -120,6 +120,20 @@ TEST(me_controls_replay_input_and_bounds) {
     std::filesystem::remove(path);
 }
 
+TEST(me_controls_swapped_sticks_keep_the_options_on_the_one_that_looks) {
+    amr::vita::MePad<Reading> pad;
+    MeProfile profile;
+    profile.invert_y = true;
+    profile.look_sensitivity = .5f;
+    pad.input.last.lx = 200, pad.input.last.ly = 40, pad.input.last.rx = 128, pad.input.last.ry = 90;
+    const auto plain = pad.gameplay(.03f, false, false, &profile);
+    std::swap(pad.input.last.lx, pad.input.last.rx);
+    std::swap(pad.input.last.ly, pad.input.last.ry);
+    const auto swapped = pad.gameplay(.03f, false, false, &profile, true);
+    CHECK(plain.lx == 200 && plain.ly == 40 && plain.ry > 128);
+    CHECK(plain.lx == swapped.lx && plain.ly == swapped.ly && plain.rx == swapped.rx && plain.ry == swapped.ry);
+}
+
 TEST(me_controls_history_preserves_quick_release_and_jump_press) {
     using namespace amr::vita;
     MePad<Reading> pad;

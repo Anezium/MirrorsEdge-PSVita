@@ -28,7 +28,7 @@ void enter_octree(World& w, NavOctree& tree);
 // was stripped (Edge_p). The v536 ULevel footer preserves the first and last
 // nodes even then. Its last array contains the cross-level actor references.
 Object* level_list_start(Object* level, const std::vector<Object*>& starts,
-                         const std::unordered_set<Object*>& nodes) {
+                         const std::unordered_set<Object*>& nodes, int32_t* cover_start = nullptr) {
     auto& pkg = *level->package;
     if (level->export_index < 0 || size_t(level->export_index) >= pkg.exports().size()) return nullptr;
     const auto& ex = pkg.exports()[level->export_index];
@@ -40,12 +40,16 @@ Object* level_list_start(Object* level, const std::vector<Object*>& starts,
     for (size_t count = 0; count <= words - 5; ++count) {
         Reader r(footer.data() + (words - 5 - count) * 4, 20, false);
         const int32_t first = r.i32(), last = r.i32();
-        r.skip(8);  // cover list endpoints
+        const int32_t cover = r.i32();
+        r.skip(4);  // the last cover link
         if (r.i32() != int32_t(count) || first <= 0 || last <= 0) continue;
         for (auto* start : starts) {
             if (start->export_index + 1 != first) continue;
             for (auto* end : nodes)
-                if (end->export_index + 1 == last) return start;
+                if (end->export_index + 1 == last) {
+                    if (cover_start) *cover_start = cover;
+                    return start;
+                }
         }
     }
     return nullptr;
@@ -138,6 +142,49 @@ void link_crossings(World& w) {
     });
 }
 
+// PC 00B82C80 puts the cover links of a level before those that are there, with the links of the level in their cooked
+// order. `first` is the export number of the first one in the footer of the level: a cut chain has several starts.
+void link_covers(World& w, Object* level, const std::vector<Object*>& actors, int32_t first) {
+    auto* type = w.linker().find_class("Engine.CoverLink");
+    std::unordered_set<Object*> links, incoming;
+    for (auto* a : actors) {
+        if (!a || !type || a->outer != level || !a->is_a(type) || !w.is_live(a)) continue;
+        links.insert(a);
+        if (auto* next = w.get_object(a, "NextCoverLink")) incoming.insert(next);
+    }
+    if (links.empty()) return;
+    auto* old = w.get_object(w.world_info(), "CoverList");
+    Object *head = nullptr, *tail = nullptr;
+    const auto append = [&](Object* start) {
+        if (!links.count(start)) return;
+        if (tail) w.set_object(tail, "NextCoverLink", start);
+        else head = start;
+        for (auto* p = start; links.erase(p); p = w.get_object(p, "NextCoverLink")) tail = p;
+    };
+    for (const bool footer : {true, false})
+        for (auto* a : actors)
+            if (a && links.count(a) && !incoming.count(a) && (!footer || a->export_index + 1 == first)) append(a);
+    if (!tail) return;
+    w.set_object(tail, "NextCoverLink", old);
+    w.set_object(w.world_info(), "CoverList", head);
+}
+
+// 00B82D20: takes the removed objects out of a list of the world.
+void unlink(World& w, const ObjectSet& removed, const char* list, const char* next_field) {
+    auto* owner = w.world_info();
+    const char* field = list;
+    for (auto* p = w.get_object(owner, field); p;) {
+        auto* next = w.get_object(p, next_field);
+        if (removed.count(p)) {
+            w.set_object(owner, field, next);
+        } else {
+            owner = p;
+            field = next_field;
+        }
+        p = next;
+    }
+}
+
 // 00FA4E70. A controller drops its anchor and its whole route when one of
 // their nodes leaves, and its script goes on as if the move had ended.
 void forget_nodes(World& w, Object* bot, const ObjectSet& removed) {
@@ -181,8 +228,9 @@ void me_link_navigation(World& w, Object* level, const std::vector<Object*>& act
     for (auto* a : actors)
         if (nodes.count(a) && !incoming.count(a)) starts.push_back(a);
     if (starts.empty()) return;
+    int32_t first_cover = 0;
+    auto* head = level_list_start(level, starts, nodes, &first_cover);
     if (starts.size() > 1) {
-        auto* head = level_list_start(level, starts, nodes);
         auto first = std::find(starts.begin(), starts.end(), head);
         if (first != starts.end()) std::iter_swap(starts.begin(), first);
     }
@@ -203,6 +251,7 @@ void me_link_navigation(World& w, Object* level, const std::vector<Object*>& act
     if (tail) {
         w.set_object(tail, "nextNavigationPoint", old);
         w.set_object(w.world_info(), "NavigationPointList", starts.front());
+        link_covers(w, level, actors, first_cover);
         link_crossings(w);
         if (auto* state = w.vm().me_state) enter_octree(w, state->navigation);
     }
@@ -222,18 +271,8 @@ void me_unlink_navigation(World& w, const ObjectSet& removed) {
     });
     // 00B82D20. Unlink before VM reference cleanup would cut the chain
     // shared by the remaining levels. A batch can span several levels.
-    auto* owner = w.world_info();
-    const char* field = "NavigationPointList";
-    for (auto* p = w.get_object(owner, field); p;) {
-        auto* next = w.get_object(p, "nextNavigationPoint");
-        if (removed.count(p)) {
-            w.set_object(owner, field, next);
-        } else {
-            owner = p;
-            field = "nextNavigationPoint";
-        }
-        p = next;
-    }
+    unlink(w, removed, "NavigationPointList", "nextNavigationPoint");
+    unlink(w, removed, "CoverList", "NextCoverLink");
 }
 
 // TdBotPawn::SetAnchor (01232810) saves the full network id before the
@@ -285,6 +324,12 @@ struct AnchorFields : path::Nearby {
         return {links, links && node->props ? node->props + links->offset : nullptr};
     }
 };
+
+bool usable_anchor(World& w, Object* pawn, Object* node, const AnchorFields& row) {
+    if (row.type ? row.never : never_anchor(node)) return false;
+    if (row.type ? row.move : apt::is_a(node, "TdMoveNode")) return row.skippable.flag(w, node);
+    return !row.blocked.flag(w, node) && (!row.flying.flag(w, node) || w.get_bool(pawn, "bCanFly"));
+}
 
 struct Near {
     Object* node;
@@ -410,11 +455,7 @@ struct Around {
     }
 
     // 00EAEC30, and 01239F60 for a move node.
-    bool usable(Object* node, const AnchorFields& row) const {
-        if (row.type ? row.never : never_anchor(node)) return false;
-        if (row.type ? row.move : apt::is_a(node, "TdMoveNode")) return row.skippable.flag(w, node);
-        return !row.blocked.flag(w, node) && (!row.flying.flag(w, node) || w.get_bool(pawn, "bCanFly"));
-    }
+    bool usable(Object* node, const AnchorFields& row) const { return usable_anchor(w, pawn, node, row); }
     bool from_here(Object* node, const AnchorFields& row, bool start) const {
         return start ? !row.destination_only.flag(w, node)
                      : !row.source_only.flag(w, node) && !row.make_source.flag(w, node);
@@ -480,23 +521,28 @@ bool me_inside_path_limits(World& w, Object* limits, Vec3 pos) {
     if (!(radius > 0.f)) return false;
     const float height = w.get_float(limits, "LimitHeight");
     const auto at = w.get_vec(limits, "Location");
-    if (height > 0.f && std::fabs(pos.z - at.z) > height) return false;
-    const float dx = pos.x - at.x, dy = pos.y - at.y;
-    return dx*dx + dy*dy < radius*radius;
+    if (height > 0.f && std::fabs(double(pos.z) - at.z) > height) return false;
+    const double dx = double(pos.x) - at.x, dy = double(pos.y) - at.y;
+    return radius > detmath::sqrt(dx*dx + dy*dy);
 }
 
 // 011E91F0. Two rays, one along each side of the pawn.
 bool me_bot_clear_way(World& w, Object* pawn, Vec3 to, RouteRays* rays) {
-    const Vec3 at = w.get_vec(pawn, "Location"), way = minus(to, at);
+    return me_bot_clear_way_from(w, pawn, w.get_vec(pawn, "Location"), to, rays);
+}
+
+bool me_bot_clear_way_from(World& w, Object* pawn, Vec3 at, Vec3 to, RouteRays* rays) {
+    const Vec3 way = minus(to, at);
     const bool keep = rays && rays->batch && std::memcmp(&at, &rays->from, sizeof at) == 0;
     if (keep)
         for (size_t i = 0; i < rays->count; ++i)
             if (std::memcmp(&rays->ways[i].to, &to, sizeof to) == 0) return rays->ways[i].clear;
-    const float length = std::sqrt(dot(way, way)), radius = actor_shape(w, pawn).half_extent.x;
-    const float s = length > 1.e-4f ? radius / length : 0.f;
-    const Vec3 side{way.y * s, -way.x * s, way.z * s};
-    const bool clear = clear_ray(pawn, minus(at, side), minus(to, side), rays) &&
-                       clear_ray(pawn, along(at, side, 1.f), along(to, side, 1.f), rays);
+    const Vec3 u = me_normal(way, (way.z*way.z + way.y*way.y) + way.x*way.x);
+    const float radius = actor_shape(w, pawn).half_extent.x;
+    const Vec3 side{radius * u.y, radius * -u.x, radius * u.z};
+    // The PC looks from the far end back to him, first along his one side and then along the other.
+    const Vec3 near = minus(at, side), far = minus(to, side);
+    const bool clear = clear_ray(pawn, far, near, rays) && clear_ray(pawn, along(far, side, 2.f), along(near, side, 2.f), rays);
     if (keep && rays->count < rays->ways.size()) rays->ways[rays->count++] = {to, clear};
     return clear;
 }
@@ -536,6 +582,14 @@ bool me_place_taken(World& w, Object* controller, Vec3 place) {
 
 namespace {
 
+// ATdBotPawn::vf_3AC (01232D60). One move of the test: to the end, or to the contact.
+bool probe_step(World& w, Object* pawn, Vec3& pos, Vec3 to, Vec3 size, SweepHit& hit, uint64_t batch, me_trace::WalkBlockers* blockers) {
+    const bool blocked = me_trace::movement_hit(w, pawn, pos, to, size, 0x1020de, hit, false, false, SweepContact::Any, batch,
+                                                blockers, batch && !probe_batch_slow);
+    pos = blocked ? hit.location : to;
+    return blocked;
+}
+
 // APawn::walkReachable (00F38370) and walkMove (00F33350). Every sweep moves a temporary position: a path query must not
 // move the pawn, change Base, or fire Touch. Not here: water, ladders, places that hurt and jumps, which no policeman has.
 class ReachWalk {
@@ -549,14 +603,9 @@ class ReachWalk {
     me_trace::WalkBlockers blockers;
     const uint64_t batch = me_path_slow ? 0 : collision_world()->next_sweep_batch();
 
-    // ATdBotPawn::vf_3AC (01232D60).
     bool sweep(Vec3 by) {
-        const Vec3 to = along(pos, by, 1.f);
-        const bool blocked = me_trace::movement_hit(w, pawn, pos, to, size, 0x1020de, hit, false, false,
-                                                    SweepContact::Any, batch, me_path_slow ? nullptr : &blockers,
-                                                    batch && !probe_batch_slow);
+        const bool blocked = probe_step(w, pawn, pos, along(pos, by, 1.f), size, hit, batch, me_path_slow ? nullptr : &blockers);
         if (!blocked) hit.time = 1.f;
-        pos = blocked ? hit.location : to;
         return blocked;
     }
     bool stands() const { return hit.time < 1.f && !(hit.normal.z < floor_z); }
@@ -747,6 +796,24 @@ bool me_bot_actor_reachable(World& w, Object* pawn, Object* goal) {
     return walks_to(w, pawn, at, goal, false);
 }
 
+// AController::LineOfSightTo from the eyes of his pawn.
+bool me_controller_sees(World& w, Object* bot, Object* other) {
+    auto* pawn = w.get_object(bot, "Pawn");
+    if (!pawn || !w.is_live(pawn)) return false;
+    Vec3 eyes = w.get_vec(pawn, "Location");
+    eyes.z += w.get_float(pawn, "BaseEyeHeight");
+    bool seen = false;
+    w.event_parms(bot, "LineOfSightTo", [&](Function* fn, uint8_t* args) {
+        std::memcpy(args + apt::find_property(fn, "Other")->offset, &other, sizeof other);
+        std::memcpy(args + apt::find_property(fn, "chkLocation")->offset, &eyes, sizeof eyes);
+    }, [&](Function* fn, const uint8_t* args) {
+        seen = bool_get(fn->return_prop, args + fn->return_prop->offset);
+    }, true);
+    return seen;
+}
+
+bool me_usable_anchor(World& w, Object* pawn, Object* node) { return usable_anchor(w, pawn, node, AnchorFields(node)); }
+
 // 00FB2340. The node of a place: the first node he stands on, when he is slow,
 // else the nearer end of a link he stands on, else the nearest node in sight from
 // which, or to which, he can walk. When the goal is a pawn and no node will do, the
@@ -872,10 +939,7 @@ void me_find_bot_anchor(World& w, Object* controller) {
 
 bool me_can_be_anchor(World& w, Object* controller, Object* node) {
     auto* pawn = w.get_object(controller, "Pawn");
-    if (!node || !pawn) return false;
-    if (never_anchor(node)) return false;
-    if (apt::is_a(node, "TdMoveNode")) return w.get_bool(node, "bIsSkippable");
-    return !w.get_bool(node, "bBlocked") && (!w.get_bool(node, "bFlyingPreferred") || w.get_bool(pawn, "bCanFly"));
+    return node && pawn && me_usable_anchor(w, pawn, node);
 }
 
 // 011EAC10. No limit of distance and no line of sight: the script puts him there while she looks away.

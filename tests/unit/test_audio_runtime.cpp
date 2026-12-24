@@ -420,6 +420,29 @@ TEST(audio_capture_and_instance_volume) {
     CHECK(std::fabs(double(mixer.instance_volume(id)) - 0.4) < 1e-5);
 }
 
+// A muffled voice keeps the asked part of a tone of 5 kHz (AL_LOWPASS_GAINHF, 010D724F) and nearly all of a low one.
+TEST(audio_mixer_muffled_voice_loses_its_high_tones) {
+    const auto left = [](double hz, float high) {
+        const uint32_t frames = 48000;
+        std::vector<uint8_t> enc;
+        ima_encode(tone(48000, frames, 1, hz, 9000).data(), frames, 1, &enc);
+        AudioAsset asset = make_asset("P", "tone", 48000, 1, frames);
+        AudioMixer mixer;
+        mixer.add_asset(asset, enc);
+        mixer.set_capture(true);
+        AudioPlan plan;
+        plan.pc_audio = true;
+        plan.leaves.push_back(AudioLeaf{asset.key()});
+        const uint32_t id = mixer.play(plan, "cue", "Default", nullptr, 1.f, 1.f);
+        mixer.modulate(id, 0, .5f, 1.f, high);
+        for (int i = 0; i < 20; ++i) mixer.tick(1.f / 60.f);
+        return rms_of(mixer.captured(), 4000, 20000);
+    };
+    for (float high : {.1f, .3f, .7f}) CHECK(std::fabs(left(5000., high) / left(5000., 1.f) - high) < .01);
+    CHECK(left(300., .3f) / left(300., 1.f) > .95);
+    CHECK(left(300., 1.f) > 1000.);
+}
+
 TEST(audio_mixer_ima_block_boundary_interpolates_next_predictor) {
     // Cursor 511.5 must interpolate +8000 and -8000 to zero.
     std::vector<int16_t> pcm = block_constants({8000, -8000}, 1);

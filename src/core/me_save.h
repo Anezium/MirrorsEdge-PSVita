@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <iterator>
 #include <string>
+#include <vector>
 
 #include "core/host_checks.h"
 
@@ -103,6 +104,14 @@ void save_me_profile_later(const std::string& dir, const MeProfile& profile);
 bool take_me_profile_receipt(MeProfileReceipt& out);
 // False when the card needs longer than the limit.
 bool finish_me_profile_saves(unsigned limit_ms);
+
+// settings.sav, beside profile.sav: the settings of the PC's profile that the 144 bytes have no room for.
+// The content is the business of core/ui/data_online.cpp. Bad: there is a file, but none that can be read.
+enum class MeSettingsFile : uint8_t { None, Good, Bad };
+constexpr const char* kMeSettingsFilename = "settings.sav";
+void save_me_settings_later(const std::string& dir, const std::vector<uint8_t>& content);
+MeSettingsFile load_me_settings(const std::string& dir, std::vector<uint8_t>& content, std::string& error);
+
 #if ME_HOST_CHECKS
 // Called before each step on the card. False fails the step. A test can also end the process.
 extern bool (*me_save_step)(const char* step);

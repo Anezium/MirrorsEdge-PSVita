@@ -26,7 +26,9 @@
 #include "audio_data.h"
 #include "audio_prefetch.h"
 #include "audio_stream.h"
+#include "scripted_sound.h"
 #include "vm.h"
+#include "zone_ambience.h"
 
 namespace amr {
 
@@ -54,6 +56,7 @@ struct AudioLeaf {
     float lpf_radius_min = 0.0f;
     float lpf_radius_max = 0.0f;
     std::vector<AudioVelocity> velocity;
+    SoundLeafNodes nodes;
     bool looping() const { return loop_count == 0 || loop_count > 1; }
 };
 
@@ -117,6 +120,7 @@ struct AudioPlan {
     uint8_t group_index = 0;
     float group_max_distance = 0.f;
     AudioMarker marker;
+    std::vector<SoundDuck> ducks;  // what the cue asks of the other sounds when it starts
     double duration = 0.0;  // longest leaf path, seconds; 0 = infinite/unknown
 };
 
@@ -139,11 +143,17 @@ private:
     uint64_t state_;
 };
 
+// What the nodes of Mirror's Edge ask of the place where a sound starts.
+struct SoundStart {
+    int side = 0;          // vType of the TdReverbVolume there, 0 without one (0122B7D0)
+    float distance = 0.f;  // to the listener (0122AF51)
+};
+
 // Builds the leaf plan of one cue. `used` is the per-cue state for
 // bRandomizeWithoutReplacement (null when not needed); `rng` is consumed in a
 // fixed node order. Returns false only for a malformed node graph.
 bool audio_plan_build(const AudioCueInfo& cue, const AudioAssetLookup& lookup, AudioRandom* rng,
-                      std::vector<uint8_t>* used, AudioPlan* out, std::string* why);
+                      std::vector<uint8_t>* used, AudioPlan* out, std::string* why, SoundStart start = {});
 
 // Component-level 2D playback suppresses both attenuation and panning. A
 // SoundNode's bSpatialize=false alone only suppresses panning.
@@ -276,6 +286,8 @@ public:
     void fade(uint32_t instance, float duration, float target_volume);
     void fade_in(uint32_t instance, float duration, float target_volume);
     void adjust_volume(uint32_t instance, float duration, float target_volume);
+    // `high`: what is left of the high tones, 1 for all.
+    void modulate(uint32_t instance, int leaf, float gain, float pitch, float high = 1.f);
     float instance_volume(uint32_t instance) const;
 
     void set_listener(const Vec3& position, float yaw_radians, float pitch_radians, float roll_radians = 0);
@@ -347,6 +359,9 @@ private:
         bool has_source = false;
         float fade_from = 1, fade_to = 1, fade_time = 0, fade_t = 0;
         float base_gain = 1, velocity_gain = 1;
+        float high = 1;           // what is left of the high tones
+        bool muffled = false;     // the filter ran in the last block
+        float low[2] = {};        // its memory
         // IMA block cache: one 512-frame block decoded on demand.
         uint32_t block_index = UINT32_MAX;
         std::vector<int16_t> block;
@@ -411,8 +426,8 @@ private:
     AudioContactRing* contacts_ = nullptr;
     AudioHeardRing* heard_ = nullptr;
     uint64_t (*underruns_)() = nullptr;
-    void move_source(uint32_t instance, const Vec3& location);
-    void modulate(uint32_t instance, int leaf, float gain, float pitch);
+    // `leaf` is one wave of the sound, -1 all of them.
+    void move_source(uint32_t instance, const Vec3& location, int leaf = -1);
     AudioCaptions captions_;
     std::shared_ptr<AudioBank> bank_;
     std::vector<std::shared_ptr<AudioPrefetch>> warm_;
@@ -444,7 +459,7 @@ private:
     float listener_pitch_ = 0;
     float listener_roll_ = 0;
     Vec3 listener_right_{0, 1, 0};
-    AudioGroups::Gains group_gains_{};
+    AudioGroups::Gains group_gains_{}, group_high_{};
     bool have_listener_ = false;
 };
 
@@ -526,7 +541,17 @@ enum class SoundTie : uint8_t {
     Loose,    // nobody's: the sound goes on without the actor
 };
 
-class AudioRuntime {
+// The cue of TdAnimNotify_CharacterSound (012126c0, 012b5e30), or nothing for a pawn that no player controls. A breath has two
+// cues, in and out, which take turns. The other sounds have one.
+Object* me_character_cue(World& world, Object* owner, Object* notify);
+// The sound of a clip moves with the actor, and does not stay where it began.
+bool me_notify_follows(World& world, Object* notify);
+
+// Who speaks for SeqAct_TdPlaySoundOnRandomAI (01259a60): the first guard that stands between the two distances of the
+// action from the player. `controllers` is WorldInfo.ControllerList: the newest first.
+Object* me_sound_speaker(World& world, Object* op, const std::vector<Object*>& controllers);
+
+class AudioRuntime final : public ZoneSounds {
 public:
     AudioRuntime(Linker& lk, World& world, Vm& vm);
     ~AudioRuntime();
@@ -557,6 +582,12 @@ public:
     void component_fade_in(Object* component, float duration, float target);
     void component_fade_out(Object* component, float duration, float target);
     void component_adjust(Object* component, float duration, float target);
+    // The background sounds of the places.
+    Object* zone_at(Vec3 point) override;
+    Object* component(Object* zone) override;
+    void fade_in(Object* component, float seconds, float level) override;
+    void fade_out(Object* component, float seconds) override;
+    void levels(float indoor, float outdoor, float seconds) override;
     void set_wave_parameter(Object* component, Name name, Object* wave);
     void set_sound_mode(const std::string& mode);
     void set_group_volume(const std::string& group, float gain);
@@ -565,7 +596,8 @@ public:
     // Kismet audio actions: the SeqAct_* classes are engine C++ in the game, so
     // the script bodies are empty; these entries reproduce their Activated
     // behavior and keep the Finished output for the natural end of the sound.
-    void kismet_play_sound(Object* op);
+    // `offsets` are the vectors linked to a scripted sound: it plays once at each, turned with its target.
+    void kismet_play_sound(Object* op, const std::vector<Vec3>& offsets = {});
     void kismet_stop_sound(Object* op);
     std::string checkpoint_music() const;
     void restore_checkpoint_music(Object* cue);
@@ -646,6 +678,7 @@ public:
 private:
     friend bool audio_anim_notify(World&, Object*, Object*, Object*, Object*, int);
     AudioGroups groups_;
+    SoundMixGroups mix_groups_;
     AudioMarker marker_;
     struct CueEntry {
         AudioCueInfo info;
@@ -667,9 +700,18 @@ private:
         struct SpeedPath {
             int leaf;
             std::vector<AudioVelocity> nodes;
+            SoundLeafNodes more;
         };
         std::vector<SpeedPath> speed_paths;
         bool ambient = false;
+        // Of a scripted sound: where it is, the walls, and the time it has played.
+        Vec3 location{};
+        Vec3 beside{};  // UAudioComponent.LocationOffset
+        SoundOcclusion occlusion;
+        float played = 0.f, max_audible_distance = 0.f;
+        int leaves = 0;
+        bool placed = false;  // a leaf is beside its actor
+        void keep_nodes(AudioPlan& plan, const Vec3* at);
     };
     // Speech that nobody heard yet, for take_heard().
     struct Speech { std::string cue, speaker; };
@@ -688,6 +730,7 @@ private:
         uint32_t instance = 0;
         bool ambient_checked = false;
         bool ambient_pending = false;
+        bool leaving = false;  // the background of a place, on its way to silence
         float ambient_radius_sq = 0;
         std::vector<AmbientCycle> cycles;
         std::map<std::string, Object*> wave_parameters;
@@ -695,6 +738,8 @@ private:
         float pitch = 1.0f;
     };
 
+    std::vector<Object*> sound_targets(Object* op, bool* linked) const;
+    void lower_for_speech(Object* cue);
     CueEntry* cue_entry(Object* cue);
     const AudioAsset* lookup_asset(const std::string& package, const std::string& object) const;
     bool load_encoded(const AudioAsset& asset);

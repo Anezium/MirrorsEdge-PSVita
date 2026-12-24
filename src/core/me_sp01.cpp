@@ -13,6 +13,7 @@
 #include <utility>
 
 #include "activation_timing.h"
+#include "step_watch.h"
 #include "actor_collision.h"
 #include "animtree.h"
 #include "audio_runtime.h"
@@ -21,10 +22,13 @@
 #include "kismet.h"
 #include "me_placement.h"
 #include "me_training.h"
+#include "me_weapon_tick.h"
 #include "me_matinee.h"
 #include "me_navigation.h"
+#include "me_parkour.h"
 #include "me_bot_motion.h"
 #include "me_ai.h"
+#include "me_voice.h"
 #include "natives_engine.h"
 #include "particle_life.h"
 #include "particle_source.h"
@@ -108,6 +112,29 @@ void forward_td_pawn_native(Vm& vm, Frame& f, Object* self, uint8_t* result,
 
 void td_bot_init_move_objects(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     forward_td_pawn_native(vm, f, self, result, "TdGame.TdPawn.InitMoveObjects");
+    // The PC gives his body a physics instance when it attaches it. Ours stays empty, me_ragdoll.cpp moves the dead: the
+    // scripts ask if it is there before he flinches from a shot (TdPawn.PlayPhysicsBodyImpact).
+    auto& w = *vm.world;
+    Object* mesh = w.get_object(self, "Mesh3p");
+    if (!mesh || !w.get_bool(mesh, "bHasPhysicsAssetInstance") || w.get_object(mesh, "PhysicsAssetInstance")) return;
+    if (auto* cls = vm.linker().find_class("Engine.PhysicsAssetInstance"))
+        w.set_object(mesh, "PhysicsAssetInstance", vm.new_object(cls, mesh, Name{}));
+}
+
+// What the scripts ask of that instance when he dies. The letters are the kinds of the parameters.
+template<char... Kinds>
+void no_bodies(Vm& vm, Frame& f, Object*, uint8_t*) {
+    const auto skip = [&](char kind) {
+        ScriptArray names{};
+        switch (kind) {
+        case 'b': (void)vm.get_bool(f); break;
+        case 'f': (void)vm.get_float(f); break;
+        case 'o': (void)vm.get_object(f); break;
+        case 'n': (void)vm.get_ref(f, reinterpret_cast<uint8_t*>(&names)); array_free(names); break;
+        }
+    };
+    (skip(Kinds), ...);
+    vm.finish(f);
 }
 
 // ATdBotPawn::UpdateWalkingState, 01236450. A policeman walks (2) or runs (4): the speeds of the player do not count, so
@@ -171,23 +198,20 @@ Object* active_slot_sequence(World& w, Object* slot) {
     return sequence;
 }
 
-// PC 0x0120d170, through TdBotPawn's virtual forwarder. A bot is busy
-// crouching while its full-body custom slot is playing either direction of
-// the crouch transition; it is not a test of the pawn's crouch state itself.
-uint32_t busy_crouching(World& w, Object* pawn) {
+// PC 0x0120d170 and 0x0120d1d0: the custom clip of a slot is playing and is one of two transitions. That is not the
+// state of the pawn itself. `slot` names the nodes without their view.
+uint32_t busy_with(World& w, Object* pawn, const char* slot, const char* one, const char* two) {
     if (!pawn) return 0;
     Object* mesh = w.get_object(pawn, "Mesh");
-    Object* mesh1p = w.get_object(pawn, "Mesh1p");
-    const bool first_person = mesh && mesh == mesh1p;
-    Object* slot = w.get_object(pawn, first_person ? "CustomFullBodyNode1p" : "CustomFullBodyNode3p");
-    Object* sequence = active_slot_sequence(w, slot);
-    uint32_t busy = 0;
-    if (sequence && w.get_bool(sequence, "bPlaying")) {
-        const Name animation = w.get_name(sequence, "AnimSeqName");
-        busy = animation == names().make("CrouchIntoStand") ||
-               animation == names().make("StandIntoCrouch");
-    }
-    return busy;
+    const bool first_person = mesh == w.get_object(pawn, "Mesh1p");
+    Object* sequence = active_slot_sequence(w, w.get_object(pawn, (std::string(slot) + (first_person ? "1p" : "3p")).c_str()));
+    if (!sequence || !w.get_bool(sequence, "bPlaying")) return 0;
+    const Name animation = w.get_name(sequence, "AnimSeqName");
+    return animation == names().make(one) || animation == names().make(two);
+}
+
+uint32_t busy_crouching(World& w, Object* pawn) {
+    return busy_with(w, pawn, "CustomFullBodyNode", "CrouchIntoStand", "StandIntoCrouch");
 }
 
 void td_bot_is_busy_crouching(Vm& vm, Frame& f, Object* self, uint8_t* result) {
@@ -203,6 +227,33 @@ void td_ai_anim_is_busy_crouching(Vm& vm, Frame& f, Object* self, uint8_t* resul
     auto& w = *vm.world;
     const uint32_t busy = busy_crouching(w, w.get_object(self, "AiPawn"));
     if (result) std::memcpy(result, &busy, sizeof busy);
+}
+
+void td_ai_anim_is_busy_melee(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    if (result) put_bool(result, busy_with(w, w.get_object(self, "AiPawn"), "CustomUpperBodyNode", "StandToMeleeStand", "StandMeleeToStand"));
+}
+
+// 0x0120cfa0
+void td_ai_anim_in_melee_state(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    if (result) put_bool(result, vm.world->get_byte(self, "AnimationState") == 2);
+}
+
+// 0x011e7e70: he stands when his walk is over and his move is a walk or the turn of a standing policeman (0x2d).
+void td_ai_is_moving(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    auto* pawn = w.get_object(self, "myPawn");
+    const auto move = w.get_byte(pawn, "MovementState");
+    if (result) put_bool(result, w.get_byte(pawn, "CurrentWalkingState") != 0 || (move != 1 && move != 0x2d));
+}
+
+// 0x01232fd0
+void td_bot_ignores_move_input(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    if (result) put_bool(result, vm.world->get_bool(self, "bAIIgnoreMoveInput"));
 }
 
 float average_speed(World& w, Object* pawn, float duration) {
@@ -276,24 +327,24 @@ void td_ai_set_move_target(Vm& vm, Frame& f, Object* self, uint8_t*) {
     w.set_object(self, "MoveTarget", target);
 }
 
-// TdWeapon.LOINotify's cooked script stub is empty and its retail native body
-// is not published; the notification is incidental to the combat scripts
-// (no caller consumes a result), so it is consumed and dropped.
-void td_weapon_loi_notify(Vm& vm, Frame& f, Object*, uint8_t*) {
-    vm.get_object(f);
+void td_weapon_loi_notify(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const bool on = vm.get_bool(f);
     vm.finish(f);
+    me_weapon_loi_notify(*vm.world, self, on);
 }
 
-// TdPawn.CanDropWeapon's PC exec wrapper only forwards to the virtual at
-// vtable+0x448 whose body is not published. Its TossWeapon caller uses it to
-// pick the drop position: when true the weapon leaves from the hand joint,
-// when false it is left at the pawn's feet. Pawns that die holding a weapon
-// (the only retail death path that reaches TossWeapon, since TossWeapon
-// returns early without a TdWeapon) take the joint branch, so true is the
-// faithful answer for every caller that can reach it.
-void td_pawn_can_drop_weapon(Vm& vm, Frame& f, Object*, uint8_t* result) {
+// 0x012badd0: a weapon leaves the hand only when a box of 30 units beside the pawn is free of the world.
+// TossWeapon leaves it at his feet otherwise.
+void td_pawn_can_drop_weapon(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     vm.finish(f);
-    if (result) put_bool(result, true);
+    auto& w = *vm.world;
+    const auto at = w.get_vec(self, "Location");
+    const auto turn = w.get_rot(self, "Rotation");
+    float x[3], y[3], z[3];
+    rot_axes(turn.pitch, turn.yaw, turn.roll, x, y, z);
+    const Vec3 center{at.x + x[0]*20.f + y[0]*30.f + z[0]*20.f, at.y + x[1]*20.f + y[1]*30.f + z[1]*20.f,
+                      at.z + x[2]*20.f + y[2]*30.f + z[2]*20.f};
+    if (result) put_bool(result, !me_box_meets_world(w, self, center, {30, 30, 30}));
 }
 
 void td_bot_set_anchor(Vm& vm, Frame& f, Object* self, uint8_t*) {
@@ -434,27 +485,6 @@ void td_ai_set_last_seen_location(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.get_struct(f, &place, sizeof place);
     vm.finish(f);
     me_set_last_seen(*vm.world, self, enemy, place);
-}
-
-// 012466E0. The other policemen with a body, nearer than the radius on the flat.
-void td_ai_friends_within_radius2d(Vm& vm, Frame& f, Object* self, uint8_t* result) {
-    Object* controller = vm.get_object(f);
-    Vec3 center{};
-    vm.get_struct(f, &center, sizeof center);
-    const float radius = vm.get_float(f);
-    vm.finish(f);
-    auto& w = *vm.world;
-    int32_t count = 0;
-    const auto bots = apt::property(self, "AIControllers");
-    for (int i = 0, n = bots.array().num; i < n; ++i) {
-        Object* other = bots.element(i).object();
-        Object* pawn = other && other != controller ? w.get_object(other, "Pawn") : nullptr;
-        if (!pawn) continue;
-        const Vec3 at = w.get_vec(pawn, "Location");
-        const float x = at.x - center.x, y = at.y - center.y;
-        if (radius * radius > x*x + y*y) ++count;
-    }
-    if (result) std::memcpy(result, &count, sizeof count);
 }
 
 // T#2238, 011E7E40 tests mask 0x60000. Merely having a MoveTarget
@@ -659,22 +689,62 @@ void td_bot_td_set_rotation(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     if (result) std::memcpy(result, &applied, sizeof applied);
 }
 
-// TdBotPawn::UpdateHitReaction advances the two hit-reaction relay weights
-// the aim-offset nodes consume. Scripts never read the relays; the visible
-// flinch itself is combat animation, which this runtime documents as a
-// boundary. The certain part of the contract is the decay: both relays fall
-// back to zero over the blend-out time once the hit impulse ends.
+// ATdBotPawn::UpdateHitReaction 01236510: a policeman who is shot flinches. The aim of two nodes
+// bends his body: the second goes to the side of the hit, the first follows it. The hit pushes them for the time of the
+// blend in, then they die away.
 void td_bot_update_hit_reaction(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const float dt = vm.get_float(f);
     vm.finish(f);
     auto& w = *vm.world;
-    for (const char* key : {"HitReactionRelay1", "HitReactionRelay2"}) {
-        const float relay = w.get_float(self, key);
-        if (relay == 0.f) continue;
-        float next = relay - dt / 0.6f * (relay > 0.f ? 1.f : -1.f);
-        if ((relay > 0.f) != (next > 0.f)) next = 0.f;
-        w.set_float(self, key, next);
+    const auto aim_of = [&](const char* key) {
+        const auto at = apt::property(w.get_object(self, key), "Aim");
+        return reinterpret_cast<float*>(const_cast<uint8_t*>(at.data));
+    };
+    float* const slow = aim_of("HitReactionNode");
+    float* const quick = aim_of("HitReactionNode2");
+    if (!slow || !quick) return;
+    if (w.get_float(self, "PhysicsHitReactionBlendTimer") > 0.f) {
+        const auto hit = apt::property(self, "LastPhysHitInfo");
+        Vec3 place{}, push{};
+        std::memcpy(&place, hit.field("HitLocation").data, sizeof place);
+        std::memcpy(&push, hit.field("Momentum").data, sizeof push);
+        const Rot3 turned = w.get_rot(self, "Rotation");
+        // The first two axes of rot_axes, with the products in the order of the PC (004A0D70).
+        const auto& m = UeMath::get();
+        const float sp = m.sin_u(turned.pitch), sy = m.sin_u(turned.yaw), sr = m.sin_u(turned.roll);
+        const float cp = m.cos_u(turned.pitch), cy = m.cos_u(turned.yaw), cr = m.cos_u(turned.roll);
+        const float ahead[3] = {cp * cy, cp * sy, sp};
+        const float side[3] = {cy * sp * sr - cr * sy, sy * sp * sr + cr * cy, -(cp * sr)};
+        const auto against = [&](const float* axis) { return axis[2] * -push.z + axis[1] * -push.y + axis[0] * -push.x; };
+        float to[2] = {against(side), against(ahead)};
+        // A hit below his middle bends him the other way.
+        if (w.get_vec(self, "Location").z > place.z - 30.f) to[1] = -to[1];
+        const float scale = w.get_float(self, "PhysicsHitReactionScale");
+        for (int i = 0; i < 2; ++i) {
+            const char* const key = i ? "HitReactionRelay2" : "HitReactionRelay1";
+            const float relay = w.get_float(self, key), next = (to[i] - relay) * (dt * 12.5f) + relay;
+            w.set_float(self, key, next);
+            quick[i] = scale * next;
+            slow[i] += (quick[i] - slow[i]) * (dt * 6.6666665f);
+        }
+        w.set_float(self, "PhysicsHitReactionBlendOut", 1.f);
+        return;
     }
+    const float left = w.get_float(self, "PhysicsHitReactionBlendOut");
+    if (!(left > 0.f)) return;
+    // 01171B10 is an ease in and out, but its second half takes the power of a negative base. With a power of 3 the slow
+    // node changes sides at each tick while it dies. With 1.5 the aim of the quick node is no longer a number until the
+    // next hit. Nothing shows it: in AT_Cop that node (HitReaction2) follows his weapon and does not read its Aim.
+    const float a = 1.f - left;
+    const double base = a < .5f ? a + a : (a - 1.f) + (a - 1.f);
+    const auto ease = [&](double power) { return a < .5f ? .5 * power : -.5 * power + 1.; };
+    const double slows = ease(base * base * base), quicks = ease(base * std::sqrt(base));
+    for (int i = 0; i < 2; ++i) {
+        slow[i] = float(slow[i] - slows * slow[i]);
+        quick[i] = float(quick[i] - quicks * quick[i]);
+    }
+    const float time = w.get_float(self, "PhysicsHitReactionBlendOutTime");
+    w.set_float(self, "PhysicsHitReactionBlendOut", time > 0.f ? left - dt / time : 0.f);
 }
 
 }  // namespace
@@ -706,8 +776,9 @@ void tick_bot_legs(World& w, Object* pawn) {
         if (turned)
             if (auto* p = w.prop_of(clip, "AdjustForLegRotationSpaceHack"); p && p->size() == 64) {
                 const int leg = signed_yaw(read_int(w, pawn, "LegRotation") - yaw);
-                const float s = UeMath::get().sin_u(leg), c = UeMath::get().cos_u(leg);
-                const float m[4][4] = {{c, 0, s, 0}, {0, 1, 0, 0}, {-s, 0, c, 0}, {0, 0, 0, 1}};
+                float m[4][4]{};
+                rot_axes(leg, 0, 0, m[0], m[1], m[2]);
+                m[3][3] = 1.f;
                 std::memcpy(clip->props + p->offset, m, sizeof m);
             }
         w.set_bool(clip, "bUseLegRotationHack2", turned);
@@ -741,10 +812,26 @@ void turn_bot_aim(World& w, Object* bot, Object* pawn, Vec3 to) {
 // ATdAIController's 011E8FE0, which AController::Tick (00B51950) calls last.
 // An aiming bot wants to face its focus, whatever it is standing on; the
 // pawn's rotation physics then turns it.
-void tick_bot_focus(World& w, Object* bot) {
+void tick_bot_focus(World& w, Object* bot, bool in_helicopter) {
     if (!w.get_object(bot, "Pawn")) return;
     auto* pawn = w.get_object(bot, "myPawn");
     if (!pawn || !w.is_live(pawn)) return;
+    if (in_helicopter) {
+        // ATdAI_HeliSniper 011EB420: he aims straight at her from 50 units above his centre. The helicopter turns
+        // him, so he wants the rotation that he has, legs too.
+        auto* her = w.get_object(bot, "Player");
+        if (!her) return;
+        const auto at = w.get_vec(pawn, "Location"), to = w.get_vec(her, "Location");
+        const float way[3] = {to.x - at.x, to.y - at.y, to.z - (at.z + 50.f)};
+        int32_t aim[3];
+        vector_to_rot(way, aim);
+        w.set_rot(bot, "AimingRotation", {aim[0], aim[1] & 65535, 0});
+        const auto now = w.get_rot(pawn, "Rotation");
+        w.set_rot(pawn, "DesiredRotation", now);
+        write_int(w, pawn, "LegRotation", now.yaw);
+        w.set_rot(bot, "Rotation", now);
+        return;
+    }
     auto* focus = w.get_object(bot, "PawnFocus");
     if (!has_focus(w, focus) || !w.get_bool(bot, "bAllowFocus")) {
         w.set_rot(pawn, "DesiredRotation", w.get_rot(pawn, "Rotation"));
@@ -770,7 +857,6 @@ void register_bot_natives(Vm& vm) {
         {"TdGame.TdAIController.SetBestAnchor", td_ai_set_best_anchor},
         {"TdGame.TdAI_Riot.SetBestAnchor", td_riot_set_best_anchor},
         {"TdGame.TdAI_Riot.IsWide", td_riot_is_wide},
-        {"TdGame.TdAI_Tutorial.SetBestAnchor", empty_no_parm_native},
         {"TdGame.TdAIController.GetNearestAnchor", td_ai_get_nearest_anchor},
         {"TdGame.TdAIController.CanBeAnchor", td_ai_can_be_anchor},
         {"TdGame.TdAIController.UpdateAnchor", td_ai_update_anchor},
@@ -778,13 +864,14 @@ void register_bot_natives(Vm& vm) {
         {"TdGame.TdAI_HeliSniper.UpdateAnchor", empty_no_parm_native},
         {"TdGame.TdAI_Gunner.UpdateAnchor", empty_no_parm_native},
         {"TdGame.TdAI_Tutorial.UpdateAnchor", empty_no_parm_native},
+        {"TdGame.TdAI_Tutorial.SetBestAnchor", empty_no_parm_native},
         {"TdGame.TdAttackPathNode.PointInside", td_point_inside<false>},
         {"TdGame.TdSniperSpot.PointInside", td_point_inside<true>},
         {"TdGame.TdAIController.SetMoveTarget", td_ai_set_move_target},
         {"TdGame.TdAIController.IsWalkingToNode", td_ai_is_walking_to_node},
         {"TdGame.TdWeapon.LOINotify", td_weapon_loi_notify},
         {"TdGame.TdPawn.CanDropWeapon", td_pawn_can_drop_weapon},
-        {"TdGame.TdAIManager.GetNumberOfFriendsWithinRadius2D", td_ai_friends_within_radius2d},
+        {"TdGame.TdAIManager.GetNumberOfFriendsWithinRadius2D", me_voice_friends},
         {"TdGame.TdAIManager.SetLastSeenLocation", td_ai_set_last_seen_location},
         {"TdGame.AITeam.AddMember", td_ai_team_member<true>},
         {"TdGame.AITeam.RemoveMember", td_ai_team_member<false>},
@@ -803,7 +890,15 @@ void register_bot_natives(Vm& vm) {
         {"TdGame.TdBotPawn.GetViewpointLocation", td_bot_get_viewpoint_location},
         {"TdGame.TdBotPawn.TdSetRotation", td_bot_td_set_rotation},
         {"TdGame.TdAIAnimationController.IsBusyCrouching", td_ai_anim_is_busy_crouching},
+        {"TdGame.TdAIAnimationController.IsBusyMelee", td_ai_anim_is_busy_melee},
+        {"TdGame.TdAIAnimationController.IsInMeleeState", td_ai_anim_in_melee_state},
+        {"TdGame.TdAIController.IsMoving", td_ai_is_moving},
+        {"TdGame.TdBotPawn.GetIgnoreMoveInput", td_bot_ignores_move_input},
         {"TdGame.TdBotPawn.UpdateHitReaction", td_bot_update_hit_reaction},
+        {"Engine.PhysicsAssetInstance.SetAllBodiesFixed", no_bodies<'b'>},
+        {"Engine.PhysicsAssetInstance.SetAngularDriveScale", no_bodies<'f', 'f', 'f'>},
+        {"Engine.PhysicsAssetInstance.SetAllMotorsAngularDriveStrength", no_bodies<'f', 'f', 'f', 'o'>},
+        {"Engine.PhysicsAssetInstance.SetNamedMotorsAngularPositionDrive", no_bodies<'b', 'b', 'n', 'o', 'b'>},
     };
     for (const auto& entry : entries)
         if (!vm.register_native(entry.path, entry.fn))
@@ -1064,7 +1159,7 @@ bool read_collision(const campaign::ChapterSpec& chapter, MeWorld& scene,
                                       &load.walk, deadline))
             throw std::runtime_error(level + ": " + why);
         if (load.walk.phase != LevelCollisionWalk::Done ||
-            (deadline && activation_clock() >= deadline)) return false;
+            (deadline && step_watch.mark("identity") >= deadline)) return false;
     }
     auto bind = [&](const char* suffix, PrivateCollision* prepared,
                     std::unique_ptr<CollisionGeometry>& destination) {
@@ -1131,12 +1226,12 @@ bool retain_whole = std::getenv("ME_RETAIN_WHOLE") != nullptr;
 void retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates* cache) {
     StoryTemplates scratch;
     StoryRetention work;
-    retain_story_animations(lk, packages, cache ? *cache : scratch, work, [] { return false; });
+    retain_story_animations(lk, packages, cache ? *cache : scratch, work, [](const char*) { return false; });
 }
 
 bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates& templates, StoryRetention& work,
-                             const std::function<bool()>& over) {
-    const auto expired = [&] { return !retain_whole && over(); };
+                             const std::function<bool(const char*)>& over) {
+    const auto expired = [&](const char* what) { return !retain_whole && over(what); };
     const auto* anim_set = lk.find_class("Engine.AnimSet");
     const auto* skel_mesh = lk.find_class("Engine.SkeletalMesh");
     const auto* bot = lk.find_class("TdGame.TdBotPawn");
@@ -1263,15 +1358,16 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
         for (const auto* field : {"AnimationSetCharacter1p", "AnimationSetFemale3p", "AnimationSetMale3p"})
             keep_set(apt::property(o, field).object());
     };
-    if (!std::exchange(work.listed, true) && expired()) return false;
+    if (!std::exchange(work.listed, true) && expired("templates")) return false;
     for (; work.package < lk.packages().size(); ++work.package, work.cursor = 0) {
         if (!packages.empty() && !contains(packages, lk.packages()[work.package]->name())) continue;
         const auto& exports = lk.package_exports(work.package);
         while (work.cursor < exports.size()) {
             scan(exports[work.cursor++]);
-            if (work.cursor % 64 == 0 && expired()) return false;
+            if (work.cursor % 64 == 0 && expired("story objects")) return false;
         }
     }
+    if (!work.kept) step_watch.mark("story objects");
     const auto by = packages.empty() ? std::string("story startup") : packages.front();
     // The animation cache owns decoded entries through respawn. Unload drops
     // them with their exports, so a detached package must run this pass again.
@@ -1281,9 +1377,10 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
         const auto count = std::min<size_t>(packages.empty() ? SIZE_MAX : 4, assets.size() - work.kept);
         animtree_retain_native_assets(lk, {first, first + ptrdiff_t(count)}, by, true);
         work.kept += count;
-        if (expired()) return false;
+        if (expired("clips")) return false;
     }
     if (!roots.empty()) animtree_retain_level_assets(lk, roots, {}, by, true);
+    step_watch.mark("level assets");
     const auto failures = take_native_export_errors();
     if (!failures.empty()) throw std::runtime_error(failures.front());
     return true;
@@ -1495,6 +1592,7 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
             "Edge_Pt1_Spt.A_VO_SP01_1_CUE.Single.A_VO_SP01_1_2_2_Merc_Cue",
             "Edge_Pt1_Aud.A_VO_SP01_1_CUE.Single.A_VO_SP01_1_3_1_Merc_Cue",
             "Edge_Pt1_Aud.A_Ambience_Wind.Wind.WindHard",
+            "Edge_Pt1_Aud.A_Ambience_Volumes.City.08",
             "Edge_Pt1_Aud.A_Ambience_Construction.Hammering.Hammering_01",
             "Edge_Pt1_Aud.A_Ambience_Construction.JackHammer.JackHammer_01",
             "Edge_Pt1_Aud.A_Ambience_Construction.MetalBults.MetalBults_01",
@@ -1648,7 +1746,7 @@ bool Session::prepare_arrivals(const Levels& levels, uint64_t deadline) {
     auto& inherited = work.inherited;
     auto& volumes = work.volumes;
     auto& images = work.images;
-    auto expired = [&] { return deadline && activation_clock() >= deadline; };
+    auto expired = [&](const char* what) { return step_watch.mark(what) >= deadline && deadline; };
     auto* volume = lk.find_class("Engine.Volume");
     for (auto& i = work.package; i < lk.packages().size(); ++i) {
         const auto& name = lk.packages()[i]->name();
@@ -1669,7 +1767,7 @@ bool Session::prepare_arrivals(const Levels& levels, uint64_t deadline) {
                     me_placed_actor(object)) inherited.push_back(object);
                 if (object->is_a(volume)) volumes.push_back(object);
             }
-            if (work.cursor % 64 == 0 && expired()) return false;
+            if (work.cursor % 64 == 0 && expired("actors")) return false;
         }
         work.cursor = 0;
     }
@@ -1678,25 +1776,21 @@ bool Session::prepare_arrivals(const Levels& levels, uint64_t deadline) {
                   [](const Object* a, const Object* b) { return a->id < b->id; });
         instance_me_meshes(w, inherited);
         work.instanced = true;
-        if (expired()) return false;
+        if (expired("meshes")) return false;
     }
     if (!work.retained) {
         // Without a deadline it stops at every point and goes on in this tick.
-        const auto over = [&] { return !deadline || expired(); };
+        const auto over = [&](const char* what) { return expired(what) || !deadline; };
         while (!retain_story_animations(lk, levels, templates_, work.retention, over))
-            if (expired()) return false;
+            if (deadline) return false;
         work.retained = true;
-        if (expired()) return false;
+        if (expired("retention end")) return false;
     }
     // Their actors start all in one tick. Read the particle templates before it.
     if (auto* particles = w.particle_life())
         for (auto& i = work.prepared; i < lk.packages().size(); ++i, work.cursor = 0) {
             if (!contains(levels, lk.packages()[i]->name())) continue;
-            const auto& exports = lk.package_exports(i);
-            while (work.cursor < exports.size()) {
-                particles->prepare(exports[work.cursor++]);
-                if (work.cursor % 16 == 0 && expired()) return false;
-            }
+            if (!particles->prepare(lk.package_exports(i), work.cursor, [&] { return expired("emitter"); })) return false;
         }
     ArrivalZone collision(ArrivalPhase::Collision);
     while (images.size() < levels.size()) {
@@ -1720,7 +1814,7 @@ bool Session::prepare_arrivals(const Levels& levels, uint64_t deadline) {
                     " sample_bytes=" + std::to_string(cost.sample_bytes));
             else streaming->record_publication("stream collision " + name + " bound");
         }
-        if (expired()) return false;
+        if (expired("image")) return false;
     }
     w.capture_volume_model_bounds(volumes);
     for (auto& image : images) {
@@ -1730,6 +1824,7 @@ bool Session::prepare_arrivals(const Levels& levels, uint64_t deadline) {
         image.attach(scene);
     }
     arrival_.reset();
+    step_watch.mark("attach");
     return true;
 }
 

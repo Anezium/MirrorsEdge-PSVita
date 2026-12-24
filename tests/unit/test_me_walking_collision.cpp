@@ -151,7 +151,8 @@ TEST(me_walking_refreshes_mover_batch_after_native_hit_wall) {
         CHECK(r.info().wall_hits > 0);
         CHECK(scene.before.size() >= 2 && !scene.after.empty());
         if (scene.before.size() < 2 || scene.after.empty()) return;
-        CHECK(scene.before.front() != 0 && scene.before.front() == scene.before.back());
+        // The bump of the door runs script too, so the moves after it are another batch.
+        CHECK(scene.before.front() != 0 && scene.before.back() != 0 && scene.before.front() != scene.before.back());
         CHECK(scene.after.front() != 0 && scene.after.front() != scene.before.back());
     });
 }

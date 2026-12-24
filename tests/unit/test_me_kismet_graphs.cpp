@@ -1,0 +1,500 @@
+// Random level sequences for tools/kismet_bench/graphs.py: what our scheduler and our actions do with each of them, so
+// that the PC program can run the same ones. ME_KISMET_GRAPHS=OUT,SEED,COUNT[,WORD...] asks for the file. `flat` leaves
+// out the sequences inside a sequence, `start` the Stop and Pause of a Delay, `once` the links back to an earlier action. ME_KISMET_MAPS names the map whose actors are the targets.
+#include <algorithm>
+#include <cstdio>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "core/actor_collision.h"
+#include "core/animtree.h"
+#include "core/instance.h"
+#include "core/kismet.h"
+#include "core/me_campaign.h"
+#include "core/me_parkour.h"
+#include "core/me_runtime.h"
+#include "core/me_sp01.h"
+#include "core/me_training.h"
+#include "core/me_world.h"
+#include "core/natives_engine.h"
+#include "core/package.h"
+#include "core/particle_source.h"
+#include "core/vm.h"
+#include "core/world.h"
+#include "test.h"
+
+using namespace amr;
+
+namespace {
+
+uint32_t bits(float v) {
+    uint32_t n;
+    std::memcpy(&n, &v, sizeof n);
+    return n;
+}
+
+std::string short_name(const Class* c) { return names().str(c->name); }
+
+struct Graphs {
+    std::FILE* out;
+    MeRuntime& rt;
+    World& world;
+    uint32_t seed;
+    bool nested, only_start, once;
+    int graph = 0;
+    std::vector<Object*> pool;
+    std::set<std::string> told;
+
+    struct Op {
+        Object* o;
+        std::string type;
+        int parent;
+    };
+    std::vector<Op> ops;
+
+    uint32_t dice(uint32_t sides) {
+        seed = seed * 1664525u + 1013904223u;
+        return (seed >> 8) % sides;
+    }
+    void chain(const Class* c) {
+        std::string line;
+        for (const Struct* at = c; at; at = at->super) line += "\t" + names().str(at->name);
+        if (told.insert(line).second) std::fprintf(out, "chain%s\n", line.c_str());
+    }
+    apt::Value at(Object* o, const char* name) { return apt::property(o, name); }
+    apt::Value resize(const apt::Value& list, int32_t n) {
+        array_resize(*reinterpret_cast<ScriptArray*>(const_cast<uint8_t*>(list.data)), n, prop_element_stride(prop_inner(list.property)));
+        return list;
+    }
+    template <class T> void put(const apt::Value& to, T value) {
+        if (!to.data) throw std::runtime_error("a field is missing");
+        std::memcpy(const_cast<uint8_t*>(to.data), &value, sizeof value);
+    }
+    void flag(const apt::Value& to, bool on) {
+        if (!to.data) throw std::runtime_error("a flag is missing");
+        bool_set(to.property, const_cast<uint8_t*>(to.data), on);
+    }
+    void text(const apt::Value& to, const char* s) { str_set(*reinterpret_cast<ScriptArray*>(const_cast<uint8_t*>(to.data)), s); }
+
+    int add(const char* type, int parent) {
+        auto* cls = rt.linker.find_class(type);
+        if (!cls) throw std::runtime_error(type);
+        const int i = int(ops.size());
+        Object* outer = parent < 0 ? nullptr : ops[size_t(parent)].o;
+        auto* o = rt.vm->new_object(cls, outer, names().make("KG" + std::to_string(graph) + "_" + std::to_string(i)));
+        ops.push_back({o, short_name(cls), parent});
+        chain(cls);
+        if (outer) {
+            world.set_object(o, "ParentSequence", outer);
+            const auto list = at(outer, "SequenceObjects");
+            const int32_t n = list.array().num;
+            resize(list, n + 1);
+            put(list.element(n), o);
+        }
+        return i;
+    }
+    std::string value(Object* o, const char* name) {
+        const auto v = at(o, name);
+        if (!v.data) throw std::runtime_error(std::string(name) + " is missing in " + o->cls->path());
+        if (v.property->pk == PropKind::Bool) return std::to_string(int(v.flag()));
+        if (v.property->pk == PropKind::Float) return std::to_string(bits(v.as<float>(PropKind::Float)));
+        if (v.property->pk == PropKind::Array) {
+            std::string s = "[";
+            for (int32_t i = 0; i < v.array().num; ++i) s += (i ? "," : "") + std::to_string(v.element(i).as<int32_t>(PropKind::Int));
+            return s;
+        }
+        return std::to_string(v.as<int32_t>(PropKind::Int));
+    }
+    std::string fields(const Op& op, bool all) {
+        std::string s;
+        const auto say = [&](const char* name) { s += std::string("\t") + name + "=" + value(op.o, name); };
+        const bool action = op.o->is_a(rt.linker.find_class("Engine.SequenceAction"));
+        const bool event = op.o->is_a(rt.linker.find_class("Engine.SequenceEvent"));
+        if (op.type == "Sequence") return all ? "\tbEnabled=1" : s;
+        if (op.type == "SeqVar_Bool") return s = "\tbValue=" + value(op.o, "bValue");
+        if (all) {
+            say("bLatentExecution");
+            say("bAutoActivateOutputLinks");
+            if (action) say("bCallHandler");
+            if (op.type == "SeqAct_Delay") say("Duration");
+            if (op.type == "SeqAct_Gate") say("AutoCloseCount");
+            if (op.type == "SeqCond_Increment") say("IncrementAmount"), say("ValueB");
+            if (op.type == "SeqAct_Switch") say("IncrementAmount"), say("bLooping"), say("bAutoDisableLinks"), say("LinkCount");
+            if (event) say("MaxTriggerCount"), say("ReTriggerDelay");
+        }
+        if (event) say("bEnabled"), say("TriggerCount");
+        else say("bActive"), say("ActivateCount");
+        if (op.type == "SeqAct_Delay") say("RemainingTime");
+        if (op.type == "SeqAct_Gate") say("bOpen");
+        if (op.type == "SeqAct_Switch") say("Indices");
+        if (op.type == "SeqCond_Increment") say("ValueA");
+        return s;
+    }
+    std::string impulses(Object* o) {
+        std::string s;
+        for (const char* list : {"InputLinks", "OutputLinks"}) {
+            for (int32_t i = 0; i < at(o, list).array().num; ++i) {
+                const auto link = at(o, list).element(i);
+                s += std::to_string(int(link.field("bHasImpulse").flag()) + 2 * int(link.field("bDisabled").flag()));
+            }
+            s += ".";
+        }
+        return s;
+    }
+
+    void fill(int seq, int depth) {
+        static const char* const types[] = {"Engine.SeqAct_Toggle", "Engine.SeqAct_Toggle", "Engine.SeqAct_Delay", "Engine.SeqAct_Delay",
+                                            "Engine.SeqAct_Switch", "Engine.SeqAct_Gate", "Engine.SeqCond_Increment", "Engine.SeqCond_CompareBool"};
+        const int events = 1 + int(dice(3));
+        for (int i = 0; i < events; ++i) add("Engine.SeqEvent_RemoteEvent", seq);
+        if (depth) {
+            for (int i = 1 + int(dice(2)); i-- > 0;) add("Engine.SeqEvent_SequenceActivated", seq);
+            for (int i = 1 + int(dice(2)); i-- > 0;) add("Engine.SeqAct_FinishSequence", seq);
+        }
+        for (int i = 2 + int(dice(6)); i-- > 0;) add(types[dice(8)], seq);
+        for (int i = 1 + int(dice(2)); i-- > 0;) add("Engine.SeqVar_Bool", seq);
+        if (nested && depth < 2)
+            for (int i = depth ? int(dice(4) == 0) : int(dice(3)); i-- > 0;) {
+                const int child = add("Engine.Sequence", seq);
+                fill(child, depth + 1);
+            }
+    }
+    std::vector<int> of(int parent, const std::set<std::string>& types) {
+        std::vector<int> found;
+        for (size_t i = 0; i < ops.size(); ++i)
+            if (ops[i].parent == parent && types.count(ops[i].type)) found.push_back(int(i));
+        return found;
+    }
+    float delay() { return dice(6) ? 0.f : float(1 + dice(8)) / 32.f; }
+
+    void set_up(int i) {
+        auto& op = ops[size_t(i)];
+        auto* o = op.o;
+        if (op.type == "SeqVar_Bool") return put(at(o, "bValue"), int32_t(dice(2)));
+        int inputs = 1, outputs = 1 + int(dice(2));
+        if (op.type == "Sequence") {
+            inputs = i ? 1 + int(dice(2)) : 0;
+            outputs = i ? 1 + int(dice(2)) : 0;
+            flag(at(o, "bEnabled"), true);
+        } else if (op.type.rfind("SeqEvent", 0) == 0) {
+            inputs = 0;
+            flag(at(o, "bEnabled"), true);
+            put(at(o, "MaxTriggerCount"), int32_t(op.type == "SeqEvent_SequenceActivated" ? dice(4) : 0));
+            put(at(o, "ReTriggerDelay"), 0.f);
+        } else if (op.type == "SeqAct_Toggle" || op.type == "SeqAct_Delay") {
+            inputs = 3;
+        } else if (op.type == "SeqAct_Gate") {
+            inputs = 4;
+        } else if (op.type == "SeqCond_Increment") {
+            outputs = 5;
+        } else if (op.type == "SeqCond_CompareBool") {
+            outputs = 2;
+        } else if (op.type == "SeqAct_Switch") {
+            outputs = 2 + int(dice(3));
+        }
+        if (op.type == "SeqAct_Delay") put(at(o, "Duration"), float(dice(8)) / 16.f);
+        if (op.type == "SeqAct_Gate") flag(at(o, "bOpen"), dice(2)), put(at(o, "AutoCloseCount"), int32_t(dice(4)));
+        if (op.type == "SeqCond_Increment") put(at(o, "ValueB"), int32_t(1 + dice(9))), put(at(o, "IncrementAmount"), int32_t(1));
+        if (op.type == "SeqAct_Switch") {
+            flag(at(o, "bLooping"), dice(2));
+            flag(at(o, "bAutoDisableLinks"), dice(5) == 0);
+            put(at(o, "IncrementAmount"), int32_t(dice(3)));
+            put(at(o, "LinkCount"), int32_t(outputs));
+            put(resize(at(o, "Indices"), 1).element(0), int32_t(1 + dice(uint32_t(outputs))));
+        }
+        resize(at(o, "VariableLinks"), 0);
+        resize(at(o, "EventLinks"), 0);
+        resize(at(o, "InputLinks"), inputs);
+        resize(at(o, "OutputLinks"), outputs);
+        if (op.type == "SeqAct_Toggle" || op.type == "SeqCond_CompareBool") {
+            const auto link = resize(at(o, "VariableLinks"), 1).element(0);
+            text(link.field("LinkDesc"), "Bool");
+            const auto vars = of(op.parent, {"SeqVar_Bool"});
+            const auto list = resize(link.field("LinkedVariables"), int32_t(dice(uint32_t(vars.size()) + 1)));
+            for (int32_t k = 0; k < list.array().num; ++k) put(list.element(k), ops[size_t(vars[size_t(k)])].o);
+        }
+        if (op.type == "SeqAct_Toggle") {
+            const auto events = of(op.parent, {"SeqEvent_RemoteEvent"});
+            const auto link = resize(at(o, "EventLinks"), 1).element(0);
+            const auto list = resize(link.field("LinkedEvents"), dice(3) == 0);
+            for (int32_t k = 0; k < list.array().num; ++k) put(list.element(k), ops[size_t(events[dice(uint32_t(events.size()))])].o);
+            const auto targets = resize(at(o, "Targets"), pool.empty() ? 0 : int32_t(dice(4)));
+            for (int32_t k = 0; k < targets.array().num; ++k) put(targets.element(k), dice(8) ? pool[dice(uint32_t(pool.size()))] : nullptr);
+        }
+    }
+    void tell(int i) {
+        auto& op = ops[size_t(i)];
+        const auto id = [&](const Object* o) {
+            for (size_t k = 0; k < ops.size(); ++k)
+                if (ops[k].o == o) return int(k);
+            return -1;
+        };
+        std::fprintf(out, "op\t%d\t%s\t%d%s\n", i, op.type.c_str(), op.parent, fields(op, true).c_str());
+        if (op.type == "SeqVar_Bool") return;
+        for (const char* list : {"InputLinks", "OutputLinks"})
+            for (int32_t k = 0; k < at(op.o, list).array().num; ++k) {
+                const auto link = at(op.o, list).element(k);
+                std::fprintf(out, "link\t%d\t%s\t%d\t%u\t%d", i, list, int(link.field("bDisabled").flag()),
+                             bits(link.field("ActivateDelay").as<float>(PropKind::Float)), id(link.field("LinkedOp").object()));
+                if (const auto to = link.field("Links"); to.data)
+                    for (int32_t n = 0; n < to.array().num; ++n)
+                        std::fprintf(out, "\t%d\t%d", id(to.element(n).field("LinkedOp").object()),
+                                     to.element(n).field("InputLinkIdx").as<int32_t>(PropKind::Int));
+                std::fprintf(out, "\n");
+            }
+        const auto row = [&](const char* kind, const apt::Value& list, auto&& number) {
+            std::fprintf(out, "%s\t%d", kind, i);
+            for (int32_t k = 0; k < list.array().num; ++k) std::fprintf(out, "\t%d", number(list.element(k).object()));
+            std::fprintf(out, "\n");
+        };
+        if (at(op.o, "VariableLinks").array().num) row("vars", at(op.o, "VariableLinks").element(0).field("LinkedVariables"), id);
+        if (at(op.o, "EventLinks").array().num) row("events", at(op.o, "EventLinks").element(0).field("LinkedEvents"), id);
+        if (op.type == "SeqAct_Toggle")
+            row("targets", at(op.o, "Targets"), [&](const Object* o) {
+                for (size_t k = 0; k < pool.size(); ++k)
+                    if (pool[k] == o) return int(k);
+                return -1;
+            });
+    }
+
+    // The actors of the map, two of each class, a pawn and its controller, and what the scripts say of their handler.
+    void actors() {
+        std::map<const Class*, int> seen;
+        const auto take = [&](Object* o) {
+            if (o && std::find(pool.begin(), pool.end(), o) == pool.end()) pool.push_back(o);
+        };
+        for (auto* o : world.actors())
+            if (o && o->props && world.is_live(o) && ++seen[o->cls] <= 2 && !o->is_a(rt.linker.find_class("Engine.Info"))) take(o);
+        for (const char* type : {"Engine.PlayerController", "TdGame.TdPlayerPawn", "Engine.Pawn", "Engine.AIController"}) {
+            auto* o = rt.vm->new_object(rt.linker.find_class(type), world.world_info()->outer, names().make(std::string("KGPool_") + short_name(rt.linker.find_class(type))));
+            pool.push_back(o);
+        }
+        const size_t n = pool.size();
+        world.set_object(pool[n - 3], "Controller", pool[n - 4]);
+        world.set_object(pool[n - 4], "Pawn", pool[n - 3]);
+        std::set<const Class*> asked;
+        auto* toggle = rt.linker.find_class("Engine.SeqAct_Toggle");
+        for (size_t i = 0; i < n; ++i) {
+            auto* o = pool[i];
+            chain(o->cls);
+            const auto who = [&](const char* name) {
+                const auto v = at(o, name);
+                if (v.data)
+                    for (size_t k = 0; k < n; ++k)
+                        if (pool[k] == v.object()) return int(k);
+                return -1;
+            };
+            const bool controller = o->is_a(rt.linker.find_class("Engine.Controller"));
+            std::fprintf(out, "pool\t%zu\t%s\t%d\t%d\n", i, short_name(o->cls).c_str(),
+                         controller ? who("Pawn") : o->is_a(world.pawn_class()) ? who("Controller") : -1, int(!world.is_live(o)));
+            if (!asked.insert(o->cls).second) continue;
+            auto* fn = rt.vm->find_function(o, names().make("OnToggle"));
+            if (!fn) continue;
+            int count = 0;
+            const Property* parm = nullptr;
+            for (auto* p : fn->own_props)
+                if (p->prop_flags & CPF_Parm && !count++) parm = p;
+            const auto* cls = parm && parm->pk == PropKind::Object && parm->ref && parm->ref->kind == ObjKind::Class ? static_cast<const Class*>(parm->ref) : nullptr;
+            if (cls) chain(cls);
+            std::fprintf(out, "function\t%s\t%d\t%s\n", short_name(o->cls).c_str(), count, cls ? short_name(cls).c_str() : "-");
+        }
+        (void)toggle;
+    }
+
+    void one() {
+        ++graph;
+        ops.clear();
+        std::fprintf(out, "graph\t%d\n", graph);
+        add("Engine.Sequence", -1);
+        fill(0, 0);
+        for (size_t i = 0; i < ops.size(); ++i) set_up(int(i));
+        for (size_t i = 0; i < ops.size(); ++i) {
+            auto& op = ops[i];
+            if (op.type == "SeqVar_Bool") continue;
+            std::vector<int> next;
+            for (size_t k = 0; k < ops.size(); ++k)
+                if (ops[k].parent == op.parent && (!once || k > i) && at(ops[k].o, "InputLinks").data && at(ops[k].o, "InputLinks").array().num) next.push_back(int(k));
+            const auto inner = of(int(i), {"SeqEvent_SequenceActivated"}), ends = of(int(i), {"SeqAct_FinishSequence"});
+            for (const char* list : {"InputLinks", "OutputLinks"})
+                for (int32_t k = 0; k < at(op.o, list).array().num; ++k) {
+                    const auto link = at(op.o, list).element(k);
+                    flag(link.field("bDisabled"), dice(12) == 0);
+                    put(link.field("ActivateDelay"), delay());
+                    const auto& hooks = list[0] == 'I' ? inner : ends;
+                    if (op.type == "Sequence" && !hooks.empty()) put(link.field("LinkedOp"), ops[size_t(hooks[size_t(k) % hooks.size()])].o);
+                    if (const auto to = link.field("Links"); to.data) {
+                        resize(to, next.empty() ? 0 : int32_t(dice(4) ? 1 + dice(2) : 0));
+                        for (int32_t n = 0; n < to.array().num; ++n) {
+                            auto* target = ops[size_t(next[dice(uint32_t(next.size()))])].o;
+                            put(to.element(n).field("LinkedOp"), target);
+                            put(to.element(n).field("InputLinkIdx"), only_start && short_name(target->cls) == "SeqAct_Delay" ? 0 : int32_t(dice(uint32_t(at(target, "InputLinks").array().num))));
+                        }
+                    }
+                }
+        }
+        for (size_t i = 0; i < ops.size(); ++i) tell(int(i));
+        Kismet k(rt.linker, *rt.vm, world);
+        k.register_natives();
+        k.set_trace(true);
+        std::string why;
+        if (!k.adopt_sequence(ops[0].o, &why)) throw std::runtime_error(why);
+        std::vector<int> events;
+        for (size_t i = 0; i < ops.size(); ++i)
+            if (ops[i].type == "SeqEvent_RemoteEvent") events.push_back(int(i));
+        for (int step = 0; step < 14; ++step) {
+            const_cast<std::vector<std::pair<int, std::string>>&>(k.trace_lines()).clear();  // it holds a limited number
+            for (int n = step % 3 ? int(dice(4) == 0) : 1 + int(dice(3)); n-- > 0;) {
+                const int e = events[dice(uint32_t(events.size()))];
+                std::vector<int> some;
+                const bool all = dice(3) != 0;
+                if (!all) some.push_back(int(dice(uint32_t(at(ops[size_t(e)].o, "OutputLinks").array().num))));
+                std::fprintf(out, "fire\t%d\t%d", e, all ? -1 : some[0]);
+                const bool ran = k.activate_event(ops[size_t(e)].o, nullptr, nullptr, all ? nullptr : &some);
+                std::fprintf(out, "\t%d\n", int(ran));
+            }
+            const float dt = float(1 + dice(6)) / 64.f;
+            k.tick(dt);
+            std::fprintf(out, "tick\t%u\norder", bits(dt));
+            for (const auto& entry : k.trace_lines()) {
+                const auto& t = entry.second;
+                if (const auto h = t.find(" handler "); h != std::string::npos) {
+                    for (size_t p = 0; p < pool.size(); ++p)
+                        if (const auto path = pool[p]->path(); t.size() > path.size() && !t.compare(t.size() - path.size() - 1, std::string::npos, " " + path)) {
+                            std::fprintf(out, "\t>%zu", p);
+                            break;
+                        }
+                } else if (t.find(" activate ") != std::string::npos) {
+                    const auto g = t.find(" KG");
+                    if (g == std::string::npos) continue;
+                    std::fprintf(out, "\t%d", std::atoi(t.c_str() + t.find('_', g) + 1));
+                }
+            }
+            std::fprintf(out, "\n");
+            for (size_t i = 0; i < ops.size(); ++i) {
+                std::fprintf(out, "is\t%zu%s", i, fields(ops[i], false).c_str());
+                if (ops[i].type != "SeqVar_Bool") std::fprintf(out, "\tlinks=%s", impulses(ops[i].o).c_str());
+                std::fprintf(out, "\n");
+            }
+        }
+    }
+};
+
+// One map alone, with the scripts of the game.
+struct Map {
+    MeRuntime rt;
+    std::unique_ptr<World> world;
+    Map(const std::string& map, const std::string& data, const std::string& plain) {
+        std::string why;
+        auto wanted = campaign::chapter_packages(campaign::chapter_for_map("Escape_p")->zones.front());
+        wanted.resize(8);  // the scripts and the start-up package
+        wanted.push_back(map);
+        for (const auto& name : wanted) {
+            auto p = Package::load_file(plain + "/" + name + ".upk", Package::Mode::kStream, &why);
+            if (!p) p = Package::load_file(data + "/plain/" + name + ".upk", Package::Mode::kStream, &why);
+            if (!p) throw std::runtime_error(name + ": " + why);
+            rt.linker.add_package(std::move(p));
+        }
+        rt.linker.link();
+        if (!load_pc_config(data + "/game", "INT", &rt.config, &why)) throw std::runtime_error(why);
+        instantiate_all(rt.linker, &rt.instances, [&] { rt.applied = apply_config(rt.linker, rt.config, rt.config); });
+        (void)take_native_export_errors();  // a map alone misses the meshes and sounds of its neighbours
+        rt.vm = std::make_unique<Vm>(rt.linker);
+        rt.vm->register_core_natives();
+        world = std::make_unique<World>(rt.linker, *rt.vm);
+        rt.vm->world = world.get();
+        if (!world->adopt_levels({map}, &why)) throw std::runtime_error(map + ": " + why);
+        register_kismet_natives(*rt.vm, *world);
+        world->register_natives();
+        register_engine_actor_natives(*rt.vm, *world);
+        register_anim_natives(*rt.vm, *world);
+        register_me_pc_startup_natives(*rt.vm);
+        register_me_gameplay_natives(*rt.vm);
+        register_me_player_natives(*rt.vm);
+        register_me_parkour_natives(*world, *rt.vm);
+    }
+};
+
+}  // namespace
+
+TEST(me_kismet_graphs_for_the_pc_bench) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN"), *wish = std::getenv("ME_KISMET_GRAPHS");
+    if (!data || !plain || !wish) {
+        amrtest::skip("requires ME_SP01_DATA, ME_CAMPAIGN_PLAIN and ME_KISMET_GRAPHS");
+        return;
+    }
+    std::vector<std::string> words;
+    std::istringstream list(wish);
+    for (std::string word; std::getline(list, word, ',');) words.push_back(word);
+    CHECK(words.size() >= 3);
+    const char* maps = std::getenv("ME_KISMET_MAPS");
+    Map map(maps ? maps : "Escape_Off-R1_Spt", data, plain);
+    std::FILE* out = std::fopen(words[0].c_str(), "w");
+    CHECK(out);
+    const auto has = [&](const char* word) { return std::find(words.begin() + 3, words.end(), word) != words.end(); };
+    Graphs graphs{out, map.rt, *map.world, uint32_t(std::strtoul(words[1].c_str(), nullptr, 10)), !has("flat"), has("start"), has("once")};
+    graphs.actors();
+    for (int n = std::atoi(words[2].c_str()); n-- > 0;) graphs.one();
+    std::fclose(out);
+}
+
+// The order of the actions of real maps, to compare two builds: each event alone, then all of them in one tick.
+// ME_KISMET_ORDER names the folder that receives one file for each map of ME_KISMET_MAPS.
+TEST(me_kismet_order_of_real_maps) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN"), *folder = std::getenv("ME_KISMET_ORDER"),
+               *maps = std::getenv("ME_KISMET_MAPS");
+    if (!data || !plain || !folder || !maps) {
+        amrtest::skip("requires ME_SP01_DATA, ME_CAMPAIGN_PLAIN, ME_KISMET_MAPS and ME_KISMET_ORDER");
+        return;
+    }
+    std::istringstream list(maps);
+    for (std::string name; std::getline(list, name, ',');) {
+        Map map(name, data, plain);
+        auto& k = *map.world->kismet();
+        std::string why;
+        if (!k.initialize({name}, &why)) {
+            std::printf("    %s: %s\n", name.c_str(), why.c_str());
+            continue;
+        }
+        std::FILE* out = std::fopen((std::string(folder) + "/" + name + ".txt").c_str(), "w");
+        CHECK(out);
+        std::vector<Object*> events;
+        for (auto* o : map.rt.linker.objects())
+            if (o && o->props && o->package && o->package->name() == name && o->is_a(map.rt.linker.find_class("Engine.SequenceEvent"))) events.push_back(o);
+        k.set_trace(true);
+        auto& lines = const_cast<std::vector<std::pair<int, std::string>>&>(k.trace_lines());
+        double spent = 0;
+        int steps = 0;
+        const auto play = [&](const std::string& what, int ticks) {
+            for (int tick = 0; tick < ticks; ++tick) {
+                const auto began = std::chrono::steady_clock::now();
+                k.tick(1.f / 30.f);
+                spent += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - began).count();
+                ++steps;
+                for (const auto& [frame, text] : lines) {
+                    (void)frame;
+                    if (const auto at = text.find(" activate "); at != std::string::npos)
+                        std::fprintf(out, "%s\t%d\t%s\n", what.c_str(), tick, text.c_str() + at + 10);
+                }
+                lines.clear();
+            }
+        };
+        for (size_t i = 0; i < events.size(); ++i) {
+            core_natives_seed(uint32_t(i) + 1);  // the draws of one event do not move those of the next
+            k.activate_event(events[i], nullptr, nullptr);
+            play(std::to_string(i) + " " + names().str(events[i]->cls->name), 45);
+        }
+        core_natives_seed(1);
+        for (auto* event : events) k.activate_event(event, nullptr, nullptr);
+        play("all", 90);
+        std::fclose(out);
+        std::printf("    %s %zu events, %.2f us for each tick\n", name.c_str(), events.size(), spent / std::max(steps, 1));
+    }
+}

@@ -321,6 +321,8 @@ public:
     // Calls an event by name on an object with up to one argument already
     // written by `fill` into the parameter buffer; missing events are not an
     // error, script errors are logged.
+    // False when the state of the actor turned this event off. `bit` is its place in the probe mask.
+    bool lifecycle_probe(Object* actor, unsigned bit) const;
     bool event(Object* o, const char* name, void (*fill)(Function*, uint8_t*, const void*) = nullptr,
                const void* arg = nullptr);
     // General form for host-driven engine events: `fill` writes every parameter
@@ -365,7 +367,6 @@ private:
     Class* kynapse_world_class_ = nullptr;
     std::unique_ptr<sphinx::WorldService> sphinx_;
     void native_begin(Object* actor);
-    bool lifecycle_probe(Object* actor, unsigned bit) const;
     void set_world_time(float dt);
     uint8_t* field(Object* o, const char* name, PropKind kind);
 
@@ -416,9 +417,13 @@ private:
     Class* td_ai_controller_class_ = nullptr;
     Class* helicopter_class_ = nullptr;
     Class* pilot_class_ = nullptr;
+    Class* heli_sniper_class_ = nullptr;
     Class* dynamic_anchor_class_ = nullptr;
     Class* td_ai_manager_class_ = nullptr;
     Class* td_hud_class_ = nullptr;
+    Class* td_weapon_class_ = nullptr;
+    Class* td_voice_manager_class_ = nullptr;
+    Class* flare_class_ = nullptr;
     std::vector<Object*> actors_;
     mutable std::unordered_map<const Class*, std::vector<size_t>> actor_class_slots_;
     mutable std::vector<Class*> actor_classes_;  // parallel to actors_, kept in step
@@ -492,9 +497,9 @@ private:
     uint64_t tick_revision_ = 0;
     bool tick_dirty_ = true, filter_static_ = false;
     uint32_t skip_zero_stores_ = 0;
-    struct TickClassBinding { const Class* cls = nullptr; uint16_t roles = 0; };
+    struct TickClassBinding { const Class* cls = nullptr; uint32_t roles = 0; };
     std::array<TickClassBinding, 128> tick_class_bindings_{};
-    uint16_t tick_class_roles(const Class* cls);
+    uint32_t tick_class_roles(const Class* cls);
     // The Engine.Actor properties the tick loop and lifetime checks read.
     Property* delete_me_ = nullptr;
     Property* tick_disabled_ = nullptr;

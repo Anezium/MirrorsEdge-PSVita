@@ -37,15 +37,26 @@ Object* me_nearest_anchor(World& w, Object* controller);
 // `goal`: who stands at the point, when it is the end of a route.
 Object* me_nearby_node(World& w, Object* pawn, Vec3 point, bool start, float* away = nullptr,
                        RouteRays* rays = nullptr, Object* goal = nullptr);
+// AController::LineOfSightTo from the eyes of his pawn.
+bool me_controller_sees(World& w, Object* bot, Object* other);
+// ANavigationPoint::IsUsableAnchorFor and its overrides.
+bool me_usable_anchor(World& w, Object* pawn, Object* node);
 Object* me_node_on_link(World& w, Object* pawn, const std::vector<Object*>& route);
 bool me_bot_clear_way(World& w, Object* pawn, Vec3 to, RouteRays* rays = nullptr);
+// The same from another place than his own.
+bool me_bot_clear_way_from(World& w, Object* pawn, Vec3 from, Vec3 to, RouteRays* rays = nullptr);
 bool me_inside_path_limits(World& w, Object* limits, Vec3 pos);
 void register_me_path_natives(Vm& vm);
 void me_start_move_toward(Vm& vm, Object* controller, Object* pawn, Object* goal,
                           Object* focus, float offset, bool strafe);
+// The velocity of a guard who runs to the end of a roof or to a node of a move. `now` is WorldInfo.TimeSeconds.
+Vec3 me_runner_velocity(World& w, Object* pawn, Vec3 velocity, float now, float gravity);
 // One tick of a start (42, 43) or a stop (41), before the physics.
 void me_tick_bot_gait(World& w, Object* pawn, Object* move, float dt);
-bool me_bot_reached_destination(World& w, Object* pawn, Object* actor);
+// ANavigationPoint::GetDestination (00EAE440) of a node: the side of it where the next link of his route leaves.
+Vec3 me_corner_destination(World& w, Object* bot, Object* pawn, Object* node);
+// `where`: the place at the actor that he goes to, its location without it.
+bool me_bot_reached_destination(World& w, Object* pawn, Object* actor, const Vec3* where = nullptr);
 // The same two questions for a policeman who would stand at `at`.
 bool me_bot_reached(World& w, Object* pawn, Vec3 at, Vec3 point, Object* goal);
 bool me_bot_anchor_valid(World& w, Object* pawn, Vec3 at);

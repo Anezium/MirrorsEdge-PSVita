@@ -2586,6 +2586,37 @@ TEST(me_parkour_phase3a_dispatch_and_wall_support) {
     CHECK(!w.is_timer_active(p,names().make("SlideOffLedge"),p));
 }
 
+// ATdPawn::PostBeginPlay (012C34E0): until a second has passed, the average counts the time before she existed as rest.
+TEST(me_parkour_phase3a_speed_history_starts_full) {
+    MeRuntime runtime;
+    std::unique_ptr<MeWorld> session;
+    GameStartup game;
+    if (!boot_sp00(runtime,session,game)) return;
+    auto& w = session->world;
+    std::string why;
+    auto* pawn = w.spawn(game.pawn->cls,nullptr,{},{0,0,30000},{},nullptr,&why);
+    if (!pawn) throw std::runtime_error("no pawn: "+why);
+    const auto& times = *reinterpret_cast<ScriptArray*>(pawn->props+w.prop_of(pawn,"ASTimeData")->offset);
+    const auto& way = *reinterpret_cast<ScriptArray*>(pawn->props+w.prop_of(pawn,"ASDistanceData")->offset);
+    int32_t slots = 0;
+    std::memcpy(&slots,pawn->props+w.prop_of(pawn,"ASPollSlots")->offset,4);
+    CHECK(slots >= 10);
+    CHECK_EQ(times.num,slots);
+    CHECK_EQ(way.num,slots);
+    if (times.num != slots || way.num != slots) return;
+    const float interval = w.get_float(pawn,"ASPollInterval");
+    CHECK_EQ(interval,w.get_float(pawn,"ASFilterTime")/float(slots));
+    for (int i=0;i<slots;++i) {
+        CHECK_EQ(static_cast<float*>(times.data)[i],interval);
+        CHECK_EQ(static_cast<float*>(way.data)[i],0.f);
+    }
+    w.set_vec(pawn,"Velocity",{600,0,0});
+    w.set_bool(pawn,"bGoingForward",true);
+    for (int i=0;i<4;++i) me_tick_pawn_special(w,pawn,interval*.3f);
+    // One slot of 600 units a second among slots of rest.
+    CHECK_NEAR(w.get_float(pawn,"AverageSpeed"),600.f*1.2f/(float(slots)-1+1.2f),.5f);
+}
+
 TEST(me_parkour_phase3a_leg_before_speed) {
     MeRuntime runtime;
     std::unique_ptr<MeWorld> session;
@@ -2597,6 +2628,8 @@ TEST(me_parkour_phase3a_leg_before_speed) {
     w.set_byte(p,"Physics",1);
     w.set_rot(p,"Rotation",{});
     w.set_bool(p,"bGoingForward",true);
+    int32_t slots = 0;
+    std::memcpy(&slots,p->props+w.prop_of(p,"ASPollSlots")->offset,4);
     w.set_float(p,"ASPollInterval",.1f);
     w.set_float(p,"ASPollTimer",0);
     w.set_float(p,"ASDistanceAccum",0);
@@ -2618,7 +2651,8 @@ TEST(me_parkour_phase3a_leg_before_speed) {
     me_tick_pawn_special(w,p,.1f);
     CHECK(w.get_bool(p,"bGoingForward"));
     CHECK_EQ(w.get_float(p,"ASPollTimer"),0.f);
-    CHECK_NEAR(w.get_float(p,"AverageSpeed"),100.f,.001f);
+    // 20 units in this slot of .2 s, and rest in all the others.
+    CHECK_NEAR(w.get_float(p,"AverageSpeed"),20.f/(w.get_float(p,"ASFilterTime")*(1-1/float(slots))+.2f),.01f);
     CHECK_EQ(w.get_float(p,"GravityModifier"),1.f);
 }
 
@@ -2680,6 +2714,37 @@ TEST(me_parkour_phase3a_walk_hitch_ledge_and_slide) {
             CHECK_NEAR(mock.calls[2].start.y,-20.70710677f,.001f);
         }
     }
+    // 0x012b8a30, crouched, one shoulder without ground: the ray for the edge goes along the sum of two unit directions, not
+    // made unit, so it is 1.41 times longer than the diameter.
+    w.set_byte(p,"MovementState",15);
+    w.set_bool(me_current_move(w,p),"bAvoidLedges",true);
+    const SweepHit ground{true,.1f,{},{0,0,1}};
+    mock.calls.clear();
+    mock.push_hit(ground);
+    mock.push_miss();
+    mock.push_hit(ground);
+    mock.push_miss();
+    me_check_ledge(w,p,{1,0,0});
+    CHECK_EQ(mock.calls.size(),size_t(4));
+    if (mock.calls.size()==4) {
+        const float wide = 2*(actor_shape(w,p).half_extent.x-4);
+        CHECK_NEAR(std::fabs(mock.calls[3].start.x-mock.calls[3].end.x),wide,.01f);
+        CHECK_NEAR(std::fabs(mock.calls[3].start.y-mock.calls[3].end.y),wide,.01f);
+    }
+    // Both shoulders without ground: an edge that no ray finds counts as near. Another edge near too: she stops. Far: along
+    // the near one, if a ray found it.
+    const auto at = w.get_vec(p,"Location");
+    const SweepHit near_edge{true,.5f,at,{-1,0,0}}, far_edge{true,.5f,{at.x+100,at.y,at.z},{-1,0,0}};
+    struct Edges { const SweepHit *first, *second; float along; };
+    for (const auto& c : {Edges{&near_edge,nullptr,0}, Edges{nullptr,&near_edge,0}, Edges{nullptr,&far_edge,1}, Edges{&near_edge,&far_edge,0}}) {
+        mock.calls.clear();
+        for (int i=0;i<3;++i) mock.push_miss();
+        for (const auto* h : {c.first,c.second}) if (h) mock.push_hit(*h); else mock.push_miss();
+        const auto moved = me_check_ledge(w,p,{1,1,0});
+        CHECK_NEAR(moved.x,c.along,.001f);
+        CHECK_NEAR(moved.y,c.second==&far_edge ? 1.f : 0.f,.001f);
+    }
+    w.set_byte(p,"MovementState",1);
     w.set_bool(p,"bAvoidLedges",false);
     w.set_vec(p,"Velocity",{100,10,0});
     w.set_vec(p,"Acceleration",{});
@@ -2913,6 +2978,79 @@ TEST(me_parkour_phase3b_ceilings_and_nonplayer_falling) {
         CHECK_NEAR(w.get_vec(p,"Location").x,4.f,.001f);
         CHECK_NEAR(w.get_vec(p,"Velocity").z,0.f,.001f);
     }
+}
+
+namespace {
+struct BumpLog {
+    std::vector<std::pair<Object*, Object*>> calls;  // who was told, whom he met
+    bool consume = false;
+} g_bumps;
+
+template <bool component>
+void log_bump(Vm& vm, Frame& f, Object* self, uint8_t* ret) {
+    auto* other = vm.get_object(f);
+    if (component) vm.get_object(f);
+    Vec3 normal{};
+    vm.get_struct(f, &normal, sizeof normal);
+    vm.finish(f);
+    g_bumps.calls.push_back({self, other});
+    const uint32_t consumed = g_bumps.consume;
+    if (ret) std::memcpy(ret, &consumed, sizeof consumed);
+}
+}  // namespace
+
+// UWorld::MoveActor (PC 0x00c12e27) and APawn::NotifyBump (0x00c103e0): the one who was hit hears of
+// it first, a pawn through his controller, and his own Bump only runs when the controller did not
+// take it. A policeman whom Faith touches gets out of her way from there.
+TEST(me_bump_asks_the_controller_first) {
+    MeRuntime runtime;
+    std::unique_ptr<MeWorld> session;
+    GameStartup game;
+    if (!boot_sp00(runtime,session,game)) return;
+    auto& w = session->world;
+    ScriptedCollisionWorld mock;
+    ScopedCollision guard(&mock);
+    auto* p = game.pawn;
+    auto* bot = runtime.vm->new_object(w.linker().find_class("TdGame.TdBotPawn"),p,names().make("BumpedBot"));
+    auto* mind = runtime.vm->new_object(w.linker().find_class("TdGame.TdAIController"),p,names().make("BumpedMind"));
+    CHECK(bot && mind);
+    if (!bot || !mind) return;
+    w.set_object(bot,"Controller",mind);
+    using Hook = void (*)(Vm&, Frame&, Object*, uint8_t*);
+    for (const auto& [path, hook] : {std::pair<const char*, Hook>{"TdGame.TdAIController.NotifyBump",log_bump<false>},
+                                     {"TdGame.TdPawn.Bump",log_bump<true>}}) {
+        auto* fn = static_cast<Function*>(w.linker().find(path,"Function"));
+        CHECK(fn != nullptr);
+        if (!fn) return;
+        fn->func_flags |= FUNC_Native;
+        fn->script.clear();
+        CHECK(runtime.vm->register_native(path,hook));
+    }
+    using Calls = std::vector<std::pair<Object*, Object*>>;
+    for (const bool consume : {true,false}) {
+        g_bumps = {{},consume};
+        w.set_byte(p,"Physics",2);
+        w.set_bool(p,"bCollideWorld",true);
+        w.set_vec(p,"Location",{0,0,1000});
+        w.set_vec(p,"Velocity",{100,0,0});
+        w.set_vec(p,"Acceleration",{});
+        mock.sweeps.clear();
+        mock.sweeps.push_back({true,{true,.5f,{},{-1,0,0},bot,w.get_object(bot,"CollisionComponent"),
+                                    CollisionSource::Synthetic}});
+        tick_pawn(w,p,.04f);
+        CHECK(g_bumps.calls == (consume ? Calls{{mind,p},{p,bot}} : Calls{{mind,p},{bot,p},{p,bot}}));
+    }
+    // The level is no actor: nobody is told about a wall of brushes.
+    auto* level = p->outer;
+    CHECK(level && !level->is_a(w.actor_class()));
+    g_bumps = {};
+    w.set_byte(p,"Physics",2);
+    w.set_vec(p,"Location",{0,0,1000});
+    w.set_vec(p,"Velocity",{100,0,0});
+    mock.sweeps.clear();
+    mock.sweeps.push_back({true,{true,.5f,{},{-1,0,0},level,nullptr,CollisionSource::Bsp}});
+    tick_pawn(w,p,.04f);
+    CHECK(mock.sweeps.empty() && g_bumps.calls.empty());
 }
 
 TEST(me_parkour_phase3b_forced_floor_rollback_and_retry) {

@@ -37,13 +37,13 @@ bool valid_path(const std::string& path) {
                                   6) == path.size() - 4;
 }
 
-enum class State { Pending, Ready, Invalid, Closed };
+enum class ReadState { Pending, Ready, Invalid, Closed };
 
 struct Entry {
     std::string path, hash;
     uint32_t size = 0;
     std::vector<uint8_t> data;
-    std::atomic<State> state{State::Pending};
+    std::atomic<ReadState> state{ReadState::Pending};
     std::vector<AudioAsset> same;  // the other names of this payload
 
     bool named(const std::string& name) const {
@@ -113,7 +113,7 @@ struct AudioPrefetch::Impl {
         Sha256 hash;
         entry.data.resize(entry.size);
         for (size_t pos = 0; pos < entry.size;) {
-            if (entry.state.load(std::memory_order_acquire) != State::Pending) return false;
+            if (entry.state.load(std::memory_order_acquire) != ReadState::Pending) return false;
             const size_t n = std::min(kReadBlock, entry.size - pos);
             if (std::fread(entry.data.data() + pos, 1, n, file.get()) != n) return false;
             hash.update(entry.data.data() + pos, n);
@@ -125,9 +125,9 @@ struct AudioPrefetch::Impl {
 
     // Only the transition out of Pending/Ready releases a reservation.
     // An Invalid entry has already been charged back by the worker.
-    State close(Entry& e) {
-        const auto old = e.state.exchange(State::Closed, std::memory_order_acq_rel);
-        if (bank && (old == State::Pending || old == State::Ready))
+    ReadState close(Entry& e) {
+        const auto old = e.state.exchange(ReadState::Closed, std::memory_order_acq_rel);
+        if (bank && (old == ReadState::Pending || old == ReadState::Ready))
             reserved.fetch_sub(e.size, std::memory_order_relaxed);
         return old;
     }
@@ -136,7 +136,7 @@ struct AudioPrefetch::Impl {
         const auto start = std::chrono::steady_clock::now();
         for (size_t i = 0; i < count; ++i) {
             Entry& e = entries[i];
-            auto cancelled = [&e] { return e.state.load(std::memory_order_acquire) != State::Pending; };
+            auto cancelled = [&e] { return e.state.load(std::memory_order_acquire) != ReadState::Pending; };
             if (cancelled()) {
                 std::vector<uint8_t>().swap(e.data);
                 continue;
@@ -145,12 +145,12 @@ struct AudioPrefetch::Impl {
             try {
                 ok = bank ? bank->read(assets[i], e.data, cancelled) : read(e);
             } catch (...) { /* Fall back to the original loader. */ }
-            State expected = State::Pending;
+            ReadState expected = ReadState::Pending;
             // Only a successful release transfers ownership of data. If a
             // request arrived during I/O the consumer closed the slot already.
-            if (e.state.compare_exchange_strong(expected, ok ? State::Ready : State::Invalid,
+            if (e.state.compare_exchange_strong(expected, ok ? ReadState::Ready : ReadState::Invalid,
                                                 std::memory_order_release) && ok) continue;
-            if (expected == State::Pending) {
+            if (expected == ReadState::Pending) {
                 if (bank) reserved.fetch_sub(e.size, std::memory_order_relaxed);
                 ++invalid;
             }
@@ -301,7 +301,7 @@ bool AudioPrefetch::contains(const std::string& path) const {
         const auto& e = impl_->entries[i];
         if (!e.named(path)) continue;
         const auto state = e.state.load(std::memory_order_acquire);
-        return state == State::Pending || state == State::Ready;
+        return state == ReadState::Pending || state == ReadState::Ready;
     }
     return false;
 }
@@ -310,7 +310,7 @@ bool AudioPrefetch::take(const std::string& path, uint32_t bytes, std::vector<ui
     for (size_t i = 0; i < impl_->count; ++i) {
         Entry& e = impl_->entries[i];
         if (!e.named(path)) continue;
-        if (impl_->close(e) == State::Ready) {
+        if (impl_->close(e) == ReadState::Ready) {
             if (e.size == bytes) {
                 output = std::move(e.data);
                 ++impl_->hits;
@@ -328,7 +328,7 @@ bool AudioPrefetch::take(const std::string& path, uint32_t bytes, std::vector<ui
 void AudioPrefetch::discard() {
     for (size_t i = 0; i < impl_->count; ++i) {
         Entry& e = impl_->entries[i];
-        if (impl_->close(e) == State::Ready) {
+        if (impl_->close(e) == ReadState::Ready) {
             ++impl_->discarded;
             std::vector<uint8_t>().swap(e.data);
         }
@@ -341,10 +341,10 @@ size_t AudioPrefetch::release(const std::function<bool(const AudioAsset&)>& keep
     for (size_t i = 0; i < impl_->count; ++i) {
         Entry& e = impl_->entries[i];
         const auto state = e.state.load(std::memory_order_acquire);
-        if ((state != State::Pending && state != State::Ready) || keep(impl_->assets[i]) ||
+        if ((state != ReadState::Pending && state != ReadState::Ready) || keep(impl_->assets[i]) ||
             std::any_of(e.same.begin(), e.same.end(), keep)) continue;
         // The worker frees a wave that it is still reading.
-        if (impl_->close(e) == State::Ready) std::vector<uint8_t>().swap(e.data);
+        if (impl_->close(e) == ReadState::Ready) std::vector<uint8_t>().swap(e.data);
         ++impl_->discarded;
         bytes += e.size;
     }

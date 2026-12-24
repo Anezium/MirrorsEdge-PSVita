@@ -1,6 +1,7 @@
 // GOG 41238 player natives. The reflected host layouts are not the PC offsets.
 #include "me_world.h"
 #include "me_ai.h"
+#include "me_cover.h"
 #include "me_matinee.h"
 #include "me_navigation.h"
 #include "me_trace.h"
@@ -303,6 +304,16 @@ float interpolate(const std::vector<CurvePoint>& points, float x) {
     return points.back().out;
 }
 
+// FInterpCurve::Eval (00D4A1D0) on the x87: only the fraction and the result round to a float.
+float interpolate_x87(const std::vector<CurvePoint>& points, float x) {
+    if (x <= points.front().in) return points.front().out;
+    for (size_t i = 1; i < points.size(); ++i) {
+        const auto a = points[i-1], b = points[i];
+        if (x < b.in) return float(a.out + (double(b.out) - a.out) * ((x - a.in) / (b.in - a.in)));
+    }
+    return points.back().out;
+}
+
 // The PC speed curves are linear. AccelCurve_* is transient, so reconstruct
 // it on the private pawn, never on its class default or the shared template.
 struct PawnCurve {
@@ -353,8 +364,11 @@ struct PawnCurve {
         }
         const int samples = speed.points->num * steps;
         for (int i = 0; i <= samples; ++i) {
-            const float t = float(i) * source.back().in / float(samples);
-            inverse.push_back({interpolate(source, t), t});
+            const float t = float(i * double(source.back().in) / samples);
+            const CurvePoint point{interpolate_x87(source, t), t};
+            // FInterpCurve::AddPoint (00DE4980) puts a point before those of the same place.
+            inverse.insert(std::lower_bound(inverse.begin(), inverse.end(), point.in,
+                                            [](const CurvePoint& p, float in) { return p.in < in; }), point);
         }
         array_resize(*points, steps + 1, stride);
         if (points->num != steps + 1) throw VmError{"pawn curve allocation failed"};
@@ -393,7 +407,7 @@ uint8_t equipment_type(World& w, Object* pawn);
 
 Vec3 sprint_acceleration(World& w, Object* pawn, Vec3 dir, int turn, float dt) {
     const Vec3 v = w.get_vec(pawn, "Velocity");
-    const float speed = detmath::sqrt(v.x*v.x + v.y*v.y);
+    const float speed = float(std::sqrt(double(v.x)*v.x + double(v.y)*v.y));
     w.set_float(pawn, "SpeedSprintEnergy", std::max(0.f, speed - w.get_float(pawn, "SpeedMaxBaseVelocity")));
     const bool limited = equipment_type(w, pawn) == 1;
     PawnCurve curve(pawn, limited ? "AccelCurve_HeavyWeapon" : "AccelCurve_LightWeapon");
@@ -422,44 +436,49 @@ Vec3 player_acceleration(World& w, Object* pawn, float forward, float strafe, in
                          float dt, bool sprint) {
     const auto rot = w.get_rot(pawn, "Rotation");
     float x[3], y[3], z[3];
-    rot_axes(rot.pitch, rot.yaw, rot.roll, x, y, z);
+    matrix_axes(rot.pitch, rot.yaw, rot.roll, x, y, z);
     Vec3 direction{forward*x[0] + strafe*y[0], forward*x[1] + strafe*y[1], forward*x[2] + strafe*y[2]};
-    const float size2 = length_squared(direction);
-    Vec3 acc{};
-    if (size2 < 1.e-8f) {
+    direction = me_safe_normal_zyx(direction);
+    const auto nothing = [](float v) { return std::fabs(v) < 1.e-4f; };
+    if (nothing(direction.x) && nothing(direction.y) && nothing(direction.z)) {
         w.set_float(pawn, "SpeedSprintEnergy", 0.f);
-    } else {
-        const float scale = 1.f / detmath::sqrt(size2);
-        direction = {direction.x*scale, direction.y*scale, direction.z*scale};
-        const Vec3 v = w.get_vec(pawn, "Velocity");
-        if (sprint) return sprint_acceleration(w, pawn, direction, turn, dt);
-        auto dot = [](const float* axis, Vec3 v) { return axis[0]*v.x + axis[1]*v.y + axis[2]*v.z; };
-        const float along = dot(x, direction);
-        const float base = w.get_float(pawn, "SpeedMaxBaseVelocity");
-        const float minimum = w.get_float(pawn, "SpeedMinBaseVelocity");
-        float energy = w.get_float(pawn, "SpeedSprintEnergy");
-        if (energy > 0.f) {
-            const auto decay = w.get_float(pawn, "SpeedEnergyDecelerationTime");
-            if (!(decay > 0.f)) throw VmError{"invalid sprint deceleration time"};
-            const float alignment = std::clamp(along, 0.f, .9f);
-            const float loss = 1.f - detmath::pow(alignment, w.get_float(pawn, "SpeedEnergyDecelerationExponent"));
-            energy = std::max(0.f, energy - (w.get_float(pawn, "GroundSpeed") - base) * loss / decay * dt);
-            w.set_float(pawn, "SpeedSprintEnergy", energy);
-        }
-        // Keep the minimum speed in the normalized direction; scale only
-        // the remaining speed by stick deflection. Ground drag is absent in air.
-        const float extra = base - minimum + energy;
-        const float ax = (along*minimum + forward*extra - dot(x, v)) *
-                         w.get_float(pawn, "SpeedWalkVelocityAccelerationFactor");
-        const float ay = (dot(y, direction)*minimum + strafe*extra - dot(y, v)) *
-                         w.get_float(pawn, "SpeedStrafeVelocityAccelerationFactor");
-        const float drag = w.get_byte(pawn, "Physics") == PHYS_Falling ? 0.f : .1f * ground_friction(w, pawn);
-        auto axis = [&](int i, float speed) {
-            return quantize(ax*x[i] + ay*y[i] + drag*speed);
-        };
-        acc = {axis(0, v.x), axis(1, v.y), axis(2, v.z)};
+        return {};
     }
-    return acc;
+    if (sprint) return sprint_acceleration(w, pawn, direction, turn, dt);
+    // 0x012b57f0. The order of the sums and the double of the energy are those of the PC.
+    const Vec3 v = w.get_vec(pawn, "Velocity");
+    auto dot = [](const float* axis, Vec3 v) { return (v.z*axis[2] + v.y*axis[1]) + v.x*axis[0]; };
+    const float along = dot(x, direction);
+    const float base = w.get_float(pawn, "SpeedMaxBaseVelocity");
+    const float minimum = w.get_float(pawn, "SpeedMinBaseVelocity");
+    float energy = w.get_float(pawn, "SpeedSprintEnergy");
+    if (energy > 0.f) {
+        const float alignment = std::clamp(along, 0.f, .9f);
+        const double kept = detmath::pow_double(alignment, w.get_float(pawn, "SpeedEnergyDecelerationExponent"));
+        energy = float(energy - (1. - kept) * (double(w.get_float(pawn, "GroundSpeed")) - base) /
+                                    w.get_float(pawn, "SpeedEnergyDecelerationTime") * dt);
+        if (!(energy >= 0.f)) energy = 0.f;
+        w.set_float(pawn, "SpeedSprintEnergy", energy);
+    }
+    // Keep the minimum speed in the normalized direction; scale only
+    // the remaining speed by stick deflection. Ground drag is absent in air.
+    const float extra = (base - minimum) + energy;
+    const float ax = along*minimum + extra*forward, ay = dot(y, direction)*minimum + extra*strafe;
+    const float vx = dot(x, v), vy = dot(y, v);
+    const float walk = w.get_float(pawn, "SpeedWalkVelocityAccelerationFactor");
+    const float side = w.get_float(pawn, "SpeedStrafeVelocityAccelerationFactor");
+    const bool falls = w.get_byte(pawn, "Physics") == PHYS_Falling;
+    const float friction = falls ? 0.f : ground_friction(w, pawn);
+    const float speed[] = {v.x, v.y, v.z};
+    float acc[3];
+    for (int i = 0; i < 3; ++i) {
+        acc[i] = (y[i]*ay - y[i]*vy)*side + (x[i]*ax - x[i]*vx)*walk;
+        if (!falls) acc[i] += speed[i]*friction*.1f;
+        // The PC rounds the tenths to a float for y and z only.
+        const double tenths = i ? double(acc[i]*10.f) : double(acc[i])*10.;
+        acc[i] = float(std::floor(tenths + .5)) * .1f;
+    }
+    return {acc[0], acc[1], acc[2]};
 }
 
 template<bool sprint>
@@ -733,22 +752,7 @@ constexpr struct { const char* first; const char* third; } custom_slots[] = {
     {nullptr, "CustomFaceNode"},
 };
 
-void stop_all_custom_animations(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
-    const float blend = vm.get_float(f);
-    vm.finish(f);
-    auto& w = *vm.world;
-    for (const auto& slot : custom_slots) {
-        for (const char* key : {slot.first, slot.third}) {
-            auto* node = key ? w.get_object(pawn, key) : nullptr;
-            if (node && w.get_bool(node, "bIsPlayingCustomAnim")) stop_slot(w, node, blend);
-        }
-    }
-}
-
-void stop_custom_anim(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
-    const auto type = vm.get_byte(f);
-    const float blend = vm.get_float(f);
-    vm.finish(f);
+void stop_custom(Vm& vm, Frame& f, Object* pawn, uint8_t type, float blend) {
     auto& w = *vm.world;
     // TdPawn 0x012bab30: stop both views, but notify the current move
     // once, preferring the first-person sequence when both are present.
@@ -768,6 +772,20 @@ void stop_custom_anim(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
             auto* seq = field(fn, "SeqNode", PropKind::Object);
             std::memcpy(args + seq->offset, &sequence, sizeof sequence);
         }, {})) vm.fail(&f, "OnAnimationStopped failed");
+}
+
+void stop_custom_anim(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
+    const auto type = vm.get_byte(f);
+    const float blend = vm.get_float(f);
+    vm.finish(f);
+    stop_custom(vm, f, pawn, type, blend);
+}
+
+// 0x012b2370: StopCustomAnim for each kind in turn, but not for the lower body. The move hears of each one.
+void stop_all_custom_animations(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
+    const float blend = vm.get_float(f);
+    vm.finish(f);
+    for (const uint8_t type : {0, 1, 2, 3, 4, 6, 7, 8}) stop_custom(vm, f, pawn, type, blend);
 }
 
 template<bool Skip>
@@ -947,9 +965,11 @@ void hud_post_process(Vm& vm, Frame& f, Object* hud, uint8_t*) {
 uint8_t wall_contact(World& w, Object* pawn) {
     if (w.get_byte(pawn, "WeaponAnimState") == 3 || read_int(pawn, "Health") < 1 ||
         !w.get_object(pawn, "Controller")) return 0;
-    const auto facing = w.get_rot(pawn, "Rotation");
-    float dir[3];
+    const auto facing = w.get_rot(pawn, "Rotation"), look = w.get_rot(w.get_object(pawn, "Controller"), "Rotation");
+    float dir[3], view[3];
     rot_to_vector(facing.pitch, facing.yaw, dir);
+    rot_to_vector(look.pitch, look.yaw, view);
+    const float apart = std::min(0.f, view[2]) * -15.f;  // as she looks down each hand rests further out
     auto dot = [&](Vec3 v) { return dir[0]*v.x + dir[1]*v.y + dir[2]*v.z; };
     const float reach = std::max(40.f, dot(w.get_vec(pawn, "Velocity")) * .7f * .4f);
     auto origin = w.get_vec(pawn, "Location");
@@ -965,9 +985,8 @@ uint8_t wall_contact(World& w, Object* pawn) {
         if (!me_trace::movement_hit(w, pawn, start, end, {2,2,5}, 0x26c6, hit, true, true, SweepContact::Any, batch, &movers,
                                     batch != 0) || hit.source == CollisionSource::Brush || dot(hit.normal) >= -.5f)
             return false;
-        const float adjust = std::min(0.f, dir[2]) * 15.f;
-        w.set_vec(pawn, field_name, {hit.location.x - dir[0]*adjust, hit.location.y - dir[1]*adjust,
-                                      hit.location.z - dir[2]*adjust});
+        const float out = side > 0.f ? apart : -apart;
+        w.set_vec(pawn, field_name, {hit.location.x - dir[1]*out, hit.location.y + dir[0]*out, hit.location.z});
         normal = hit.normal;
         return true;
     };
@@ -1171,14 +1190,14 @@ void get_player_target(Vm& vm, Frame& f, Object* pc, uint8_t* result) {
 //   0x01236340 ClassifyAIFiringRange, 0x01236380 SetAIFiringState,
 //   0x011ee3e0 TdAIController::PostSuperTick enemy vector maintenance.
 
-Object* bot_weapon(World& w, Object* pawn) {
-    if (Object* weapon = w.get_object(pawn, "MyWeapon")) return weapon;
-    return w.get_object(pawn, "Weapon");
+// The weapon asks the pawn that owns it if he chases her: 011F3660, 0120C890, 0120C8C0, 0120C8F0, 0120C920, 0120C950.
+bool weapon_chases(World& w, Object* weapon) {
+    auto* owner = w.get_object(weapon, "Owner");
+    return owner && owner->is_a(w.linker().find_class("TdGame.TdBotPawn")) && w.get_bool(owner, "bChaseAI");
 }
 
-// 0x0120c890/0x0120c8c0: a weapon owned by a chase-AI bot reads the _CHASE
-// combat values; everyone else reads the base ones.
-float weapon_combat_range(World& w, Object* weapon, bool chase, bool preferred) {
+float weapon_combat_range(World& w, Object* weapon, bool preferred) {
+    const bool chase = weapon_chases(w, weapon);
     if (preferred)
         return w.get_float(weapon, chase ? "CombatRange_Preferred_CHASE" : "CombatRange_Preferred");
     return w.get_float(weapon, chase ? "CombatRange_Max_CHASE" : "CombatRange_Max");
@@ -1192,8 +1211,7 @@ float combat_distance(World& w, Object* pawn, bool preferred, bool internal) {
         return w.get_float(pawn, "TemporaryCombatRange");
     if (w.get_bool(pawn, preferred ? "bForceCombatRange_Preferred" : "bForceCombatRange_Max"))
         return w.get_float(pawn, preferred ? "ForcedCombatRange_Preferred" : "ForcedCombatRange_Max");
-    if (Object* weapon = bot_weapon(w, pawn))
-        return weapon_combat_range(w, weapon, w.get_bool(pawn, "bChaseAI"), preferred);
+    if (Object* weapon = w.get_object(pawn, "MyWeapon")) return weapon_combat_range(w, weapon, preferred);
     return kDefaultCombatDistance;
 }
 
@@ -1225,13 +1243,14 @@ void get_preferred_combat_distance_internal(Vm& vm, Frame& f, Object* pawn, uint
     get_preferred_combat_distance(vm, f, pawn, result, true);
 }
 
-// No forced/temporary minimum exists in the cooked data (there is no
-// CombatRange_Min_CHASE either), so the minimum is the weapon's plain value.
 void get_min_combat_distance(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
     vm.finish(f);
     auto& w = *vm.world;
+    // 0x01236dc0: the least range of the weapon, but never past the distance that he prefers.
     float distance = kDefaultCombatDistance;
-    if (Object* weapon = bot_weapon(w, pawn)) distance = w.get_float(weapon, "CombatRange_Min");
+    Object* weapon = w.get_object(pawn, "Weapon") ? w.get_object(pawn, "MyWeapon") : nullptr;
+    if (w.get_bool(pawn, "bUseTemporaryCombatRange")) distance = w.get_float(pawn, "TemporaryCombatRange");
+    else if (weapon) distance = std::min(w.get_float(weapon, "CombatRange_Min"), combat_distance(w, pawn, true, false));
     if (result) std::memcpy(result, &distance, sizeof distance);
 }
 
@@ -1240,8 +1259,7 @@ void get_min_combat_distance(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
 // Combat(1).
 uint8_t classify_firing_range(World& w, Object* pawn, float distance_squared) {
     float range = kDefaultCombatDistance;
-    if (Object* weapon = bot_weapon(w, pawn))
-        range = weapon_combat_range(w, weapon, w.get_bool(pawn, "bChaseAI"), false);
+    if (Object* weapon = w.get_object(pawn, "MyWeapon")) range = weapon_combat_range(w, weapon, false);
     if (range * range < distance_squared) return 2;
     if (distance_squared < kNearDistanceSquared) return 0;
     return 1;
@@ -1256,35 +1274,35 @@ void classify_ai_firing_range(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
 
 // 0x01236380: only the aimed mood (0) is accepted, and only when something
 // changed. The burst timing tables of the weapon for the new range are
-// copied onto the pawn; the mood is then stored as aimed.
+// copied onto the pawn; the mood is then stored as aimed. A guard without a
+// weapon is judged later: a range stored now would hide the change.
 void set_ai_firing_state(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
     const uint8_t mood = vm.get_byte(f);
     const float distance_squared = vm.get_float(f);
     vm.finish(f);
     auto& w = *vm.world;
-    if (!w.get_object(pawn, "Controller")) return;
+    Object* weapon = w.get_object(pawn, "Weapon") ? w.get_object(pawn, "MyWeapon") : nullptr;
+    if (!weapon) return;
     const uint8_t range = classify_firing_range(w, pawn, distance_squared);
     if (w.get_byte(pawn, "FiringMood") == mood && w.get_byte(pawn, "FiringRange") == range) return;
     if (mood != 0) return;
-    if (Object* weapon = bot_weapon(w, pawn)) {
-        const bool chase = w.get_bool(pawn, "bChaseAI");
-        const char* table = range == 0 ? "AimedBurst_Near" : range == 1 ? "AimedBurst_Mid" : "AimedBurst_Far";
-        std::string name(table);
-        if (chase) name += "_CHASE";
-        auto* burst = field(weapon->cls, name.c_str(), PropKind::Struct);
-        // AIBurstInfo layout: int BurstMin, int BurstMax, float DelayMin,
-        // float DelayMax (16 bytes, PC 0x0120c8f0/920/950 element order).
-        if (burst->elem_size != 16) vm.fail(&f, "unexpected AIBurstInfo layout");
-        const uint8_t* src = weapon->props + burst->offset;
-        auto store = [&](const char* key, int at) {
-            auto* dest = field(pawn->cls, key, at < 8 ? PropKind::Int : PropKind::Float);
-            std::memcpy(pawn->props + dest->offset, src + at, 4);
-        };
-        store("CurrentBurstMin", 0);
-        store("CurrentBurstMax", 4);
-        store("BurstDelayMin", 8);
-        store("BurstDelayMax", 12);
-    }
+    const bool chase = weapon_chases(w, weapon);
+    const char* table = range == 0 ? "AimedBurst_Near" : range == 1 ? "AimedBurst_Mid" : "AimedBurst_Far";
+    std::string name(table);
+    if (chase) name += "_CHASE";
+    auto* burst = field(weapon->cls, name.c_str(), PropKind::Struct);
+    // AIBurstInfo layout: int BurstMin, int BurstMax, float DelayMin,
+    // float DelayMax (16 bytes, PC 0x0120c8f0/920/950 element order).
+    if (burst->elem_size != 16) vm.fail(&f, "unexpected AIBurstInfo layout");
+    const uint8_t* src = weapon->props + burst->offset;
+    auto store = [&](const char* key, int at) {
+        auto* dest = field(pawn->cls, key, at < 8 ? PropKind::Int : PropKind::Float);
+        std::memcpy(pawn->props + dest->offset, src + at, 4);
+    };
+    store("CurrentBurstMin", 0);
+    store("CurrentBurstMax", 4);
+    store("BurstDelayMin", 8);
+    store("BurstDelayMax", 12);
     w.set_byte(pawn, "FiringMood", 0);
     w.set_byte(pawn, "FiringRange", range);
 }
@@ -1504,11 +1522,38 @@ void td_ai_update_combat_distances(Vm& vm, Frame& f, Object* controller, uint8_t
 // 0x011e7e60 forwards to GetMaxCombatDistance of the pawn.
 void td_ai_get_combat_distance(Vm& vm, Frame& f, Object* controller, uint8_t* result) {
     vm.finish(f);
-    Object* pawn = vm.world->get_object(controller, "myPawn");
-    const float distance = pawn ? combat_distance(*vm.world, pawn, false, false) : kDefaultCombatDistance;
+    const float distance = me_bot_combat_distance(*vm.world, controller);
     if (result) std::memcpy(result, &distance, sizeof distance);
 }
 }  // namespace
+
+void me_pawn_begin(World& w, Object* pawn) {
+    // ATdPawn::PostBeginPlay 012C34E0. The history starts as one full window in which nobody moved.
+    for (const char* weapon : {"LightWeapon", "HeavyWeapon"}) {
+        const PawnCurve speed(pawn, (std::string("SpeedCurve_") + weapon).c_str());
+        if (speed.points->num) PawnCurve(pawn, (std::string("AccelCurve_") + weapon).c_str()).derive(speed);
+    }
+    auto* slots = w.prop_of(pawn, "ASPollSlots");
+    int32_t count = 0;
+    std::memcpy(&count, pawn->props + slots->offset, sizeof count);
+    count = std::max(count, 10);
+    std::memcpy(pawn->props + slots->offset, &count, sizeof count);
+    const float window = std::max(w.get_float(pawn, "ASFilterTime"), 1.f), interval = window / float(count);
+    w.set_float(pawn, "ASFilterTime", window);
+    w.set_float(pawn, "ASPollInterval", interval);
+    for (const char* key : {"ASTimeData", "ASDistanceData"}) {
+        auto& a = *reinterpret_cast<ScriptArray*>(pawn->props + w.prop_of(pawn, key)->offset);
+        array_resize(a, 0, sizeof(float));
+        array_resize(a, count, sizeof(float));
+        if (a.num != count) throw VmError{"cannot allocate TdPawn speed history"};
+        std::fill_n(static_cast<float*>(a.data), count, key[2] == 'T' ? interval : 0.f);
+    }
+}
+
+float me_bot_combat_distance(World& w, Object* controller) {
+    Object* pawn = w.get_object(controller, "myPawn");
+    return pawn ? combat_distance(w, pawn, false, false) : kDefaultCombatDistance;
+}
 
 PlayerCameraPOV me_player_view(World& w, Object* controller) {
     PlayerCameraPOV view;
@@ -1528,8 +1573,8 @@ void me_track_player_without_team(World& w, Object* controller) {
     update_enemy_vectors(w, controller, pawn, enemy_tracking_position(w, pawn), enemy_tracking_position(w, enemy));
 }
 
-float me_move_speed_scale(World& w, Object* pawn, Object* move) {
-    return mobility_multiplier(w, pawn) * (move ? w.get_float(move, "SpeedModifier") : 1.f);
+double me_move_speed_scale(World& w, Object* pawn, Object* move) {
+    return double(mobility_multiplier(w, pawn)) * (move ? w.get_float(move, "SpeedModifier") : 1.f);
 }
 
 Vec3 me_walk_velocity(World& w, Object* pawn, Vec3 v, Vec3 acc, Vec3 floor, float ground_speed, float dt,
@@ -1537,7 +1582,7 @@ Vec3 me_walk_velocity(World& w, Object* pawn, Vec3 v, Vec3 acc, Vec3 floor, floa
     Array moves(pawn, "Moves", PropKind::Object);
     const int state = bot ? 1 : w.get_byte(pawn, "MovementState");
     auto* move = moves.values.num > state ? static_cast<Object**>(moves.values.data)[state] : nullptr;
-    const float mobility = me_move_speed_scale(w, pawn, move);
+    const double mobility = me_move_speed_scale(w, pawn, move);
     // ATdBotPawn::CalcVelocity (0x01233c10) consumes the time saved
     // by TdBotPawn.Tick and overrides GroundFriction when walking.
     float friction = 8.f;
@@ -1574,14 +1619,14 @@ Vec3 me_walk_velocity(World& w, Object* pawn, Vec3 v, Vec3 acc, Vec3 floor, floa
     // speed curve. Braking instead uses the normal substepped stop rule.
     const float size2 = acc.x*acc.x + acc.y*acc.y;
     if (size2 > 0.f) {
-        const float rate = mobility * w.get_float(pawn, "AccelRate");
+        const float rate = float(mobility * w.get_float(pawn, "AccelRate"));
         const float force = size2 > rate*rate ? rate / detmath::sqrt(size2) : 1.f;
         v.x = v.x - v.x*friction*dt*.1f + acc.x*force*dt;
         v.y = v.y - v.y*friction*dt*.1f + acc.y*force*dt;
     } else {
         v = brake_walking_velocity(v, dt, friction * w.get_float(pawn, "BrakingFrictionStrength"));
     }
-    const float maximum = ground_speed * mobility;
+    const float maximum = float(ground_speed * mobility);
     const float final2 = v.x*v.x + v.y*v.y;
     if (final2 > maximum*maximum) {
         const float factor = maximum / detmath::sqrt(final2);
@@ -1713,12 +1758,94 @@ void register_me_player_natives(Vm& vm) {
             throw std::runtime_error(std::string("missing player declaration: ") + e.name);
 }
 
+namespace {
+// AController::GetTeamNum 0x00fa45a0, APawn 0x00f2e4c0.
+uint8_t team_number(World& w, Object* pawn) {
+    auto* controller = w.get_object(pawn, "Controller");
+    auto* info = w.get_object(controller ? controller : pawn, "PlayerReplicationInfo");
+    if (!controller && !info)
+        if (auto* vehicle = w.get_object(pawn, "DrivenVehicle")) return team_number(w, vehicle);
+    auto* team = w.get_object(info, "Team");
+    return team ? uint8_t(read_int(team, "TeamIndex")) : 0xff;
+}
+
+bool of_class(World& w, Object* actor, const char* cls) { return actor && actor->is_a(w.linker().find_class(cls)); }
+}  // namespace
+
+void me_look_ahead(World& w, Object* hud) {
+    if (w.get_bool(hud, "bAnimatedFocusDistance")) return;
+    auto* player = w.get_object(hud, "PlayerOwner");
+    auto* pawn = w.get_object(player, "Pawn");
+    w.set_bool(hud, "bCrosshairOnEnemy", false);
+    const auto see = [&](Object* target, float distance) {
+        w.set_object(hud, "TargetingActor", target);
+        w.set_float(hud, "TargetingHitDistance", distance);
+    };
+    PlayerCameraPOV view;
+    SweepHit hit;
+    Vec3 start{};
+    bool found = false;
+    if (pawn && read_view_target(w.get_object(player, "PlayerCamera"), &view) && collision_world()) {
+        float ahead[3];
+        rot_to_vector(view.rotation.pitch, view.rotation.yaw, ahead);
+        const float reach = w.get_float(hud, "TargetingMaxDistance");
+        start = view.location;
+        const Vec3 end{ahead[0]*reach + start.x, ahead[1]*reach + start.y, ahead[2]*reach + start.z};
+        found = me_trace::movement_hit(w, pawn, start, end, {}, 0xa24df, hit, false, true);
+    }
+    if (!found) return see(nullptr, w.get_float(w.linker().find_class("TdGame.TdHUD")->cdo, "TargetingMaxDistance"));
+    w.set_vec(hud, "TargetingHitLocation", hit.location);
+    const double x = double(start.x) - hit.location.x, y = double(start.y) - hit.location.y, z = double(start.z) - hit.location.z;
+    const float distance = float(std::sqrt((z*z + y*y) + x*x));
+    if (hit.actor && w.get_bool(player, "bCanSeeLOI") && w.get_bool(hit.actor, "bLOIObject")) {
+        auto* info = w.get_object(w.world_info(), "GRI");
+        const auto* kept = w.prop_of(info, "GameClass");
+        const auto* game = kept ? *reinterpret_cast<Object* const*>(info->props + kept->offset) : nullptr;
+        if (!game || names().str(game->name) != "TdSPTimeTrialGame") w.event(hit.actor, "ActivateLOI");
+    }
+    if (of_class(w, hit.actor, "Engine.Pawn") && read_int(hit.actor, "Health") > 0) {
+        w.set_bool(hud, "bCrosshairOnEnemy", team_number(w, hit.actor) != team_number(w, pawn));
+        return see(hit.actor, distance);
+    }
+    see(of_class(w, hit.actor, "Engine.InterpActor") && w.get_bool(hit.actor, "bIsStickyWhenAimedAt") ? hit.actor : nullptr, distance);
+}
+
+void me_tick_flare(World& w, Object* flare, Object* camera) {
+    PlayerCameraPOV view;
+    if (!read_view_target(camera, &view)) return;
+    const auto minus = [](Vec3 a, Vec3 b) { return Vec3{a.x - b.x, a.y - b.y, a.z - b.z}; };
+    const auto rotation = w.get_rot(flare, "Rotation");
+    float d[3];
+    rot_to_vector(rotation.pitch, rotation.yaw, d);
+    const Vec3 at = w.get_vec(flare, "Location"), eye = me_safe_normal_zyx(minus(view.location, at));
+    float facing = (d[1]*eye.y + d[2]*eye.z) + d[0]*eye.x;
+    if (!(facing >= 0.f)) facing = 0.f;
+    if (auto* light = w.get_object(flare, "Light")) {
+        // The light thrown back by the flare, as by a mirror that faces its way.
+        const Vec3 to = me_safe_normal_zyx(minus(w.get_vec(light, "Location"), at));
+        const Vec3 back = me_safe_normal_zyx({(d[0] - to.x) + d[0], (d[1] - to.y) + d[1], (d[2] - to.z) + d[2]});
+        facing = (back.z*eye.z + back.y*eye.y) + back.x*eye.x;
+        if (!(facing >= 0.f)) facing = 0.f;
+    }
+    const int cone = int(w.get_float(flare, "Cone"));
+    double power = 1, base = facing;
+    for (unsigned n = unsigned(std::abs(cone)); n; base *= base) {
+        if (n & 1) power *= base;
+        n >>= 1;
+    }
+    const float scale = float(cone < 0 ? 1 / power : power), size = w.get_float(flare, "MaxScale") * scale;
+    w.set_float(flare, "FlareScale", scale);
+    auto* component = w.get_object(flare, "ParticleSystemComponent");
+    if (component && w.get_float(component, "Scale") != size) w.set_float(component, "Scale", size);
+}
+
 void me_set_material_scalar(Object* instance, Name parameter, float value) {
     set_material_scalar(instance, parameter, value);
 }
 
 void me_tick_hud(Vm& vm, Object* hud, float dt) {
     auto& w = *vm.world;
+    me_look_ahead(w, hud);
     if (w.get_bool(w.get_object(w.world_info(), "Game"), "TdPaused")) return;
     // PostRender gives the real time to the PC, one frame late.
     const float real = w.get_float(w.world_info(), "SavedDeltaSeconds");

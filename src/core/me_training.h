@@ -15,7 +15,7 @@ Object* me_melee_target(World& world, Object* controller, float max_distance);
 bool advance_me_training_root(World& world, Object* pawn, Object* node,
                               const AnimSequence& sequence, float previous, float current);
 
-enum class MeActionAnim { Playing, Finished, Aborted };
+enum class MeActionAnim { Playing, Finished, Aborted, Idle };
 void start_me_action_anim(World& world, Object* action, const std::vector<Object*>& targets);
 MeActionAnim update_me_action_anim(World& world, Object* action, bool stop);
 }  // namespace amr

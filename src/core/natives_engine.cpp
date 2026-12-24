@@ -47,11 +47,13 @@
 #include "me_ai.h"
 #include "me_helicopter.h"
 #include "me_native_gaps.h"
+#include "me_ai.h"
 #include "me_navigation.h"
 #include "me_world.h"
 #include "movement.h"
 #include "npc_notifies.h"
 #include "package.h"
+#include "pc_matrix.h"
 #include "player.h"
 #include "ue_math.h"
 #include "vm.h"
@@ -621,11 +623,81 @@ static bool skeletal_base_frame(World& world, Object* base, Object* component,
     return tree && tree->bone_transform(bone, 0, &frame.pos, &frame.rot);
 }
 
+// Rotation of an actor in the frame of its base (0x00b91d10).
+static void set_relative_rotation(World& world, Object* actor, Object* base) {
+    world.set_rot(actor, "RelativeRotation",
+                  pc_rotator(pc_matrix(world.get_rot(actor, "Rotation")) *
+                             transposed(pc_matrix(world.get_rot(base, "Rotation")))));
+}
+
+// APawn::SetBase (0x00b94730) keeps the floor, also when the base stays the same. The player with a locked base
+// (0x012b2550) keeps nothing.
+static void set_pawn_floor(World& world, Object* pawn, const Vec3& floor) {
+    if (!world.get_bool(pawn, "bLockBase")) world.set_vec(pawn, "Floor", floor);
+}
+
+// AActor::SetBase (0x00b94230) of Mirror's Edge.
+static void me_set_actor_base(World& world, Object* actor, Object* base, Object* component, Name bone, bool notify) {
+    if (actor->is_a(world.pawn_class()) && world.get_bool(actor, "bLockBase")) return;
+    for (Object* below = base; below; below = world.get_object(below, "Base"))
+        if (below == actor) return;
+    // What cannot move does not stand on what can.
+    if (base && (world.get_bool(actor, "bStatic") || !world.get_bool(actor, "bMovable")) &&
+        ((!world.get_bool(base, "bStatic") && world.get_bool(base, "bMovable")) || world.get_bool(base, "bDeleteMe")))
+        return;
+    Object* previous = world.get_object(actor, "Base");
+    if (previous == base && obj_ref(world, actor, "BaseSkelComponent") == component &&
+        world.get_name(actor, "BaseBoneName") == bone) return;
+    const auto store_skeleton = [&](Object* with, Name at) {
+        if (const auto* field = class_prop(actor, "BaseSkelComponent")) store_reference(actor, field->offset, with);
+        world.set_name(actor, "BaseBoneName", at);
+    };
+    // The bits of the three events in the probe mask of a state.
+    constexpr unsigned kBaseChange = 18, kAttach = 19, kDetach = 20;
+    // The world itself keeps no list of what stands on it, and hears nothing.
+    if (previous && !world.get_bool(previous, "bWorldGeometry")) {
+        array_remove(previous, "Attached", actor);
+        if (world.lifecycle_probe(previous, kDetach)) world.event(previous, "Detach", fill_first_object_parm, &actor);
+    }
+    world.set_object(actor, "Base", base);
+    store_skeleton(nullptr, {});
+    if (base && !world.get_bool(base, "bWorldGeometry")) {
+        const bool hard = world.get_bool(actor, "bHardAttach");
+        const Vec3 at = world.get_vec(actor, "Location"), from = world.get_vec(base, "Location");
+        if (!hard || world.get_byte(actor, "Role") == 3) {
+            world.set_vec(actor, "RelativeLocation", {at.x - from.x, at.y - from.y, at.z - from.z});
+            set_relative_rotation(world, actor, base);
+        }
+        if (component && !bone.none()) {
+            store_skeleton(component, bone);
+            // Rebase the current world pose onto the NEW
+            // bone before script applies the action's relative offset.
+            BoneXform frame;
+            if (skeletal_base_frame(world, base, component, bone, frame)) {
+                const auto q = quat_normalize(frame.rot);
+                const Quat inverse{-q.x, -q.y, -q.z, q.w};
+                world.set_vec(actor, "RelativeLocation", quat_rotate(inverse, {at.x - frame.pos.x, at.y - frame.pos.y, at.z - frame.pos.z}));
+                world.set_rot(actor, "RelativeRotation",
+                              rot_from_quat(quat_mul(inverse, quat_from_rot(world.get_rot(actor, "Rotation")))));
+            }
+        } else if (hard) {
+            PcMatrix back;
+            back.m[3][0] = -from.x, back.m[3][1] = -from.y, back.m[3][2] = -from.z;
+            const auto local = pc_matrix(world.get_rot(actor, "Rotation"), at) * (back * pc_inverse_rotation(world.get_rot(base, "Rotation")));
+            world.set_vec(actor, "RelativeLocation", {local.m[3][0], local.m[3][1], local.m[3][2]});
+            world.set_rot(actor, "RelativeRotation", pc_rotator(local));
+        }
+        array_add(base, "Attached", actor);
+        if (world.lifecycle_probe(base, kAttach)) world.event(base, "Attach", fill_first_object_parm, &actor);
+    }
+    if (notify && world.lifecycle_probe(actor, kBaseChange)) world.event(actor, "BaseChange");
+}
+
 void set_actor_base(World& world, Object* actor, Object* base, Object* skeletal_component,
                     Name bone, bool notify_actor) {
     if (!world.is_live(actor)) return;
-    const bool me_pawn = world.linker().profile() == GameProfile::MirrorsEdge && actor->is_a(world.pawn_class());
-    if (me_pawn && world.get_bool(actor, "bLockBase")) return;
+    if (world.linker().profile() == GameProfile::MirrorsEdge)
+        return me_set_actor_base(world, actor, base, skeletal_component, bone, notify_actor);
     // AActor::SetBase (GOG 0x00b942dd..0x00b942f8) clears both skeletal
     // references on detach, even if the caller supplied a component or bone.
     if (!base) {
@@ -673,7 +745,7 @@ void n_SetBase(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     // The very next command can turn off the wall before its first sweep.
     if (w.linker().profile() == GameProfile::MirrorsEdge && self &&
         self->is_a(w.linker().find_class("Engine.Pawn")))
-        w.set_vec(self, "Floor", floor);
+        set_pawn_floor(w, self, floor);
     set_actor_base(w, self, new_base, skel, attach, true);
     log_once(vm, "Engine.Actor.SetBase",
              "Base, Attached and skeletal base references are maintained");
@@ -790,7 +862,7 @@ bool far_move_actor(World& world, Object* actor, Vec3 destination, bool no_check
         world.set_bool(actor, "bJustTeleported", true);
         if (!attached_move) {
             if (actor->is_a(world.linker().find_class("Engine.Pawn")))
-                world.set_vec(actor, "Floor", {0.f, 0.f, 1.f});
+                set_pawn_floor(world, actor, {0.f, 0.f, 1.f});
             set_actor_base(world, actor, nullptr, nullptr, Name{}, true);
         }
         if (const auto* children = object_array(actor, "Attached"); children && children->num > 0) {
@@ -2080,18 +2152,9 @@ void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 #endif
 }
 
-// AActor::FastTrace (SUB_826A7C40, native 548): true when the trace is clear.
-void n_FastTrace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
-    Vec3 end{};
-    vm.get_struct(f, &end, sizeof end);
-    Vec3 start{};
-    vm.get_struct(f, &start, sizeof start);
-    if (!f.parm_buffer && !vm.last_parm_given()) start = W(vm, f).get_vec(self, "Location");
-    Vec3 extent{};
-    vm.get_struct(f, &extent, sizeof extent);
-    const bool bullet = vm.get_bool(f);
-    vm.finish(f);
-    World& w = W(vm, f);
+}  // namespace
+
+bool fast_trace_blocked(World& w, Object* self, Vec3 start, Vec3 end, Vec3 extent, bool bullet) {
     auto script = script_line_trace(self, ActorTraceTargets::World, bullet ? TraceBullet : 0);
     auto query = script.geometry_query();
     // Mirror's Edge asks with 0x2286 (00EEFE70), without the bits of the
@@ -2105,7 +2168,23 @@ void n_FastTrace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const bool level = !extent.x && !extent.y && !extent.z
         ? geometry && geometry->ray_blocked(start,end,&query,self,RayPurpose::Obstruction)
         : trace_geometry(&hit,start,end,extent,nullptr,&query);
-    const bool blocked = level || actor_trace(w, self, start, end, extent, false, &hit, &script);
+    return level || actor_trace(w, self, start, end, extent, false, &hit, &script);
+}
+
+namespace {
+
+// AActor::FastTrace (SUB_826A7C40, native 548): true when the trace is clear.
+void n_FastTrace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Vec3 end{};
+    vm.get_struct(f, &end, sizeof end);
+    Vec3 start{};
+    vm.get_struct(f, &start, sizeof start);
+    if (!f.parm_buffer && !vm.last_parm_given()) start = W(vm, f).get_vec(self, "Location");
+    Vec3 extent{};
+    vm.get_struct(f, &extent, sizeof extent);
+    const bool bullet = vm.get_bool(f);
+    vm.finish(f);
+    const bool blocked = fast_trace_blocked(W(vm, f), self, start, end, extent, bullet);
     log_trace_gap(vm, "Engine.Actor.FastTrace");
     if (r) put_bool(r, !blocked);
 }
@@ -2257,32 +2336,21 @@ bool record_pawn_noise(World& world, Object* pawn, Vec3 location, float loudness
     return true;
 }
 
-// AController::CanHear (00fa67e0) and the one of the policemen (011e86c0): theirs hears nothing while he has an enemy, and
-// leaves his alertness out.
 bool hears_noise(World& world, Object* controller, Object* listener, Vec3 noise, float loudness) {
-    const bool policeman = controller->is_a(world.linker().find_class("TdGame.TdAIController"));
-    if ((policeman && world.get_object(controller, "Enemy")) || world.get_bool(controller, "bUsePlayerHearing")) return false;
-    const Vec3 location = world.get_vec(listener, "Location");
-    const float distance = distance_squared(location, noise);
-    const float threshold = world.get_float(listener, "HearingThreshold");
-    float perceived = loudness * threshold * threshold;
-    if (!policeman) perceived *= std::max(0.f, 1.f + world.get_float(listener, "Alertness"));
-    if (perceived < distance) return false;
-    if (!world.get_bool(listener, "bLOSHearing")) return true;
-    if (world.get_bool(listener, "bMuffledHearing") && perceived > 4.f * distance) return true;
-    auto* geometry = collision_world();
-    if (!geometry) return true;
-    // Stock TRACE_Level contains the BSP. Its cooked triangles are owned
-    // by the level object, independently of placed actor collision.
-    auto* level_class = world.linker().find_class("Engine.Level");
-    const CollisionActorFilter bsp = [level_class](const Object* actor) {
-        return actor && actor->is_a(level_class);
-    };
-    const Vec3 eye{location.x, location.y, location.z + world.get_float(listener, "BaseEyeHeight")};
-    CollisionHit hit;
-    LineTraceQuery query;
-    query.filter = &bsp;
-    return !geometry->line_trace(eye, noise, {}, &hit, nullptr, -2.f, false, SweepContact::Any, &query);
+    return me_hears_noise(world, controller, listener, noise, loudness, [&](Vec3 eye) {
+        auto* geometry = collision_world();
+        if (!geometry) return true;
+        // Stock TRACE_Level contains the BSP. Its cooked triangles are owned
+        // by the level object, independently of placed actor collision.
+        auto* level_class = world.linker().find_class("Engine.Level");
+        const CollisionActorFilter bsp = [level_class](const Object* actor) {
+            return actor && actor->is_a(level_class);
+        };
+        CollisionHit hit;
+        LineTraceQuery query;
+        query.filter = &bsp;
+        return !geometry->line_trace(eye, noise, {}, &hit, nullptr, -2.f, false, SweepContact::Any, &query);
+    });
 }
 
 // AActor::MakeNoise uses the instigating pawn's sound history. Each eligible
@@ -2691,6 +2759,14 @@ void n_LensFlareSourceSetTemplate(Vm& vm, Frame& f, Object* self, uint8_t*) {
             world.set_bool(component, "bIsActive", true);
     }
     world.set_bool(component, "bNeedsReattach", true);
+}
+
+// 00af28a0 -> 00da04d0: the flag, and the render copy of it. Nothing of ours draws a lens flare yet.
+void n_LensFlareSetIsActive(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const bool active = vm.get_bool(f);
+    vm.finish(f);
+    if (self && self->props) W(vm, f).set_bool(self, "bIsActive", active);
+    W(vm, f).note_native_gap("Engine.LensFlareComponent.SetIsActive", "lens flares are not drawn", self ? self->path() : "?");
 }
 
 // 00ad3000 -> 00fc7bb0: change bit 0 of +58, then BeginDeferredReattach
@@ -7272,14 +7348,16 @@ void n_CanBecomeDynamic(Vm& vm, Frame& f, Object* self, uint8_t* result) {
 
 // 011c32e0 tests bit 7 and bits 1/2 or a clear bit 0 at descriptor +60.
 // Reflected bools need not share the retail x86 storage layout.
+bool me_level_on_its_way(World& w, Object* level) {
+    return level && w.get_bool(level, "bShouldBeLoaded") &&
+           (w.get_bool(level, "bHasLoadRequestPending") || w.get_bool(level, "bHasUnloadRequestPending") ||
+            !w.get_bool(level, "bIsVisible"));
+}
 bool me_loading_level(World& w) {
     bool loading = false;
     if (auto* levels = object_array(w.world_info(), "StreamingLevels")) {
         for (int i = 0; i < levels->num && !loading; ++i) {
-            auto* d = object_array_at(*levels, i);
-            loading = d && w.get_bool(d, "bShouldBeLoaded") &&
-                (w.get_bool(d, "bHasLoadRequestPending") || w.get_bool(d, "bHasUnloadRequestPending") ||
-                 !w.get_bool(d, "bIsVisible"));
+            loading = me_level_on_its_way(w, object_array_at(*levels, i));
         }
     }
     if (auto* stream = streaming_instance(); stream && !loading) {
@@ -7449,6 +7527,15 @@ Object* component_hit_physical_material(World& world, CollisionHit& hit) {
     return hit.material_interface ? render_physical_material(world, hit.material_interface) : nullptr;
 }
 
+Object* material_without_instances(World& w, Object* material) { return concrete_trace_material(w, material); }
+
+Object* mesh_first_material(World& w, Object* component) {
+    const auto* slots = object_array(component, "Materials");
+    auto* own = slots && slots->num > 0 ? object_array_at(*slots, 0) : nullptr;
+    auto* mesh = own ? nullptr : obj_ref(w, component, "StaticMesh");
+    return mesh ? static_mesh_trace_slot(w.linker(), mesh, 0) : own;
+}
+
 bool actor_checked_far_move(World& w, Object* actor, Vec3 destination) {
     return far_move_actor(w, actor, destination, false, false);
 }
@@ -7458,7 +7545,7 @@ bool pawn_revert_slide_move(World& w, Object* pawn, Vec3 start) {
 }
 
 void pawn_set_slide_base(World& w, Object* pawn, Object* base, Vec3 floor) {
-    w.set_vec(pawn, "Floor", floor);
+    set_pawn_floor(w, pawn, floor);
     set_actor_base(w, pawn, base, nullptr, Name{}, true);
 }
 
@@ -7469,6 +7556,8 @@ bool actor_set_physics(World& w, Object* actor, uint8_t physics) {
 bool actor_set_physics(World& w, Object* actor, uint8_t physics, Object* floor_actor, Vec3 floor_normal) {
     if (!actor || !w.is_live(actor)) return false;
     if (w.linker().profile() == GameProfile::MirrorsEdge && actor->is_a(w.linker().find_class("TdGame.TdPawn"))) {
+        // 012334D0: the pawn of the man in the helicopter never gets any physics.
+        if (physics && actor->is_a(w.linker().find_class("TdGame.TdBotPawnNoPhysics"))) physics = PHYS_None;
         // 012B0CA0 applies these effects even when the base setter returns early.
         if (physics != PHYS_Walking) w.clear_timer(actor, names().make("SlideOffLedge"), actor);
         else if (get_byte(w, actor, "Physics", 0) != PHYS_Walking) {
@@ -7658,6 +7747,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         vm.register_native("Engine.CoverLink.AutoAdjustSlot", n_AutoAdjustSlot);
         vm.register_native("Engine.CoverLink.GetSlotMarker", n_GetSlotMarker);
         vm.register_native("Engine.LensFlareSource.SetTemplate", n_LensFlareSourceSetTemplate);
+        vm.register_native("Engine.LensFlareComponent.SetIsActive", n_LensFlareSetIsActive);
         vm.register_native("Engine.LightEnvironmentComponent.SetEnabled", n_ComponentSetEnabled);
         vm.register_native("Engine.LightComponent.SetEnabled", n_ComponentSetEnabled);
         vm.register_native("Engine.LightComponent.SetLightProperties", n_LightSetProperties);

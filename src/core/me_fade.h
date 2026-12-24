@@ -55,6 +55,10 @@ void me_give_screen_effects(World& w, Vm& vm, Object* local_player);
 float me_death_amount(World& w, Object* hud);
 // ATdHUD::TickSpecial 0x012679d0, the parts that move the fade and the death.
 void me_tick_hud(Vm& vm, Object* hud, float dt);
+// 0x01267670: what is under the crosshair, for the aim help of a gun, the focus and the Runner Vision.
+void me_look_ahead(World& w, Object* hud);
+// ATdDirectionalFlareEmitter::TickSpecial 0x011b3270.
+void me_tick_flare(World& w, Object* flare, Object* camera);
 MeScreenFade me_screen_fade(World& w);
 void me_set_material_scalar(Object* instance, Name parameter, float value);
 // The TdHudEffect classes, me_hud_effects.cpp: a hit starts one, each tick moves the ones that run. `direction` is where
@@ -70,8 +74,10 @@ struct MeHitOrder {
 };
 MeHitOrder me_start_hit(World& w, Object* manager, int damage, uint8_t kind, float side);
 float me_hit_side(World& w, Object* pawn, Vec3 dir);
-// True when a SeqAct_TdFadeEffect ends with the fade of the HUD, and not after its own FadeTime.
-bool me_fade_node_follows_hud(World& w, Object* node);
+// True when each SeqAct_TdFadeEffect ends with the fade of the HUD, and not after its own FadeTime.
+bool me_fade_nodes_follow_hud(World& w);
+// 01258da0: a node without a player or a HUD does not wait.
+bool me_fade_node_ended(World& w, Object* node);
 // The fade of a HUD that starts, for a checkpoint that the PC enters through LoadMap.
 void me_restart_start_fade(World& w);
 

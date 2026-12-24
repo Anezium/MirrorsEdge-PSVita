@@ -1,0 +1,380 @@
+// The online services and the save of the PC, as far as the menus need them.
+// Tp.TpSystem and what it holds run their own scripts. What is behind them on the PC, a network and an account,
+// does not exist here: every question about it gets the answer of a player who is not signed in.
+// Ts.TsSystem keeps the profile. The PC writes it into its save container, ours goes to settings.sav, and what
+// profile.sav has a place for (docs/ME_SAVE_UX.md) stays there, so an older save keeps its values.
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+#include "core/vm.h"
+#include "core/world.h"
+#include "core/me_save.h"
+#include "core/me_world.h"
+#include "core/ui/data.h"
+
+namespace amr::ui {
+namespace {
+
+// Ts.TsSystem.ETsResult, as far as the scripts look at it: nothing but success is told apart.
+enum Result : uint8_t { Success, Failure };
+// Engine.OnlineProfileSettings.EOnlineProfileAsyncState
+enum Async : uint8_t { Idle, Reading, Writing };
+
+struct Save {
+    Runtime* runtime = nullptr;
+    MeProfile* profile = nullptr;
+    std::string dir;
+    Object* files = nullptr;  // the Ts.TsSystem that the scripts chose (020553d0)
+};
+Save& save() {
+    static Save one;
+    return one;
+}
+
+// ---- the values that both files hold ----
+
+enum Setting : int32_t {
+    InvertY = 251, Reticule = 257, MasterVolume = 300, Sensitivity = 400, LastSavedMap = 900,
+    LastSavedCheckpoint = 901, Subtitles = 1000, LevelsOpen = 1001,
+};
+
+// TdPlayerInput.SetRangedSensitivityMultiplier: Lerp(MinSensitivityMultiplier, MaxSensitivityMultiplier, value / 10).
+// Ours is a factor of the usual speed, which is the one of the default value.
+float look_of(World& world, float value, float usual) {
+    const auto* type = world.linker().find_class("TdGame.TdPlayerInput");
+    if (!type || !type->cdo) return 1.f;
+    const float low = apt::property(type->cdo, "MinSensitivityMultiplier").as<float>(PropKind::Float);
+    const float high = apt::property(type->cdo, "MaxSensitivityMultiplier").as<float>(PropKind::Float);
+    auto speed = [&](float v) { return low + (high - low) * (v / 10.f); };
+    return speed(usual) > 0.f ? speed(value) / speed(usual) : 1.f;
+}
+// The default of a setting, whatever the profile holds now.
+float usual(const Object* profile, int32_t id) {
+    float value = 0.f;
+    setting_default(profile, id, value);
+    return value;
+}
+
+// What profile.sav would say for this profile.
+void to_file(World& world, const Object* profile, MeProfile& out) {
+    float value = 0.f;
+    if (setting_number(profile, InvertY, value)) out.invert_y = value == 1.f;
+    if (setting_number(profile, Subtitles, value)) out.subtitles_enabled = value != 0.f;
+    if (setting_number(profile, Reticule, value)) out.reticle = value != 0.f ? MeReticle::Dot : MeReticle::Off;
+    if (setting_number(profile, MasterVolume, value)) out.audio_volume = uint8_t(std::min(10L, std::max(0L, std::lround(value))) * 10);
+    if (setting_number(profile, Sensitivity, value)) {
+        const float look = look_of(world, value, usual(profile, Sensitivity));
+        out.look_sensitivity = std::min(2.f, std::max(.5f, std::round(look * 10.f) / 10.f));  // its steps
+    }
+}
+
+// profile.sav wins where it says something else than this profile: the other menus write only there.
+void from_file(World& world, Object* profile, const MeProfile& file) {
+    MeProfile now = file;
+    to_file(world, profile, now);
+    if (now.invert_y != file.invert_y) set_setting_number(profile, InvertY, file.invert_y ? 1.f : 0.f);
+    if (now.subtitles_enabled != file.subtitles_enabled)
+        set_setting_number(profile, Subtitles, file.subtitles_enabled ? 1.f : 0.f);
+    if (now.reticle != file.reticle) set_setting_number(profile, Reticule, file.reticle == MeReticle::Dot ? 1.f : 0.f);
+    if (now.audio_volume != file.audio_volume)
+        set_setting_number(profile, MasterVolume, float((file.audio_volume + 5) / 10));
+    if (now.look_sensitivity != file.look_sensitivity) {
+        const float middle = usual(profile, Sensitivity);
+        float low = 0.f, high = 0.f, best = middle;
+        if (setting_limits(profile, Sensitivity, low, high)) {
+            for (float v = low; v <= high; v += 1.f)
+                if (std::fabs(look_of(world, v, middle) - file.look_sensitivity) <
+                    std::fabs(look_of(world, best, middle) - file.look_sensitivity)) best = v;
+            set_setting_number(profile, Sensitivity, best);
+        }
+    }
+    // A chapter that was reached is open, and so are those before it: bit n is row n of the maps
+    // (TdProfileSettings.UnlockLevel), the order of kMeChapterIds.
+    float open = 0.f;
+    setting_number(profile, LevelsOpen, open);
+    int32_t bits = int32_t(open);
+    // A save that never played opens nothing, as a fresh profile of the PC: New game opens the first map.
+    const bool played = file.current_chapter != MeChapter::SP00 || !file.last_checkpoint_name.empty() ||
+                        file.sp00_completed || file.total_play_seconds != 0;
+    if (played)
+        for (int32_t i = 0; i <= int32_t(file.current_chapter); ++i) bits |= 1 << i;
+    if (file.sp00_completed) bits |= 1 << int32_t(MeChapter::SP01);
+    if (bits != int32_t(open)) set_setting_number(profile, LevelsOpen, float(bits));
+}
+
+// ---- Ts.TsSystem ----
+
+struct Service {
+    Runtime& rt;
+    Object* self;
+    bool ready() const { return rt.world.get_bool(self, "SystemReady") && !rt.world.get_bool(self, "bNoSaving"); }
+    Object* cache() const { return rt.world.get_object(self, "CachedProfile"); }
+
+    // vf_0F8 with a delegate that is cleared after it.
+    void done(const char* name, uint8_t result) const {
+        const std::string property = std::string("__") + name + "__Delegate";
+        rt.delegate(self, name, {result});
+        const ScriptDelegate none;
+        std::memcpy(slot(self, property.c_str()), &none, sizeof none);
+    }
+
+    void read(uint8_t player, Object* profile) const {  // 01199fe0
+        if (!cache() || *slot(self, "CachedProfileUserNum") != player) {
+            auto* fresh = rt.vm.new_object(profile->cls, self, profile->cls->name);
+            rt.world.set_object(self, "CachedProfile", fresh);
+            profile_defaults(rt.world, fresh);
+            *slot(self, "CachedProfileUserNum") = player;
+        }
+        std::vector<uint8_t> content;
+        std::string error;
+        const auto file = ready() && save().profile ? load_me_settings(save().dir, content, error) : MeSettingsFile::None;
+        if (!ready() || !save().profile) {
+            copy_settings(cache(), profile);
+            return done("OnReadProfileSettingsComplete", Success);
+        }
+        *slot(profile, "AsyncState") = Reading;
+        uint8_t result = Success;
+        profile_defaults(rt.world, profile);
+        if (file == MeSettingsFile::Good && !put_settings(profile, content)) result = Failure;
+        if (file == MeSettingsFile::Bad) result = Failure;
+        if (result == Failure) {
+            rt.vm.log().push_back("settings.sav: " + (error.empty() ? std::string("content") : error));
+            profile_defaults(rt.world, profile);
+        }
+        from_file(rt.world, profile, *save().profile);
+        settings_of_console(profile);
+        copy_settings(profile, cache());
+        *slot(profile, "AsyncState") = Idle;
+        done("OnReadProfileSettingsComplete", Success);  // the values of profile.sav are good in any case
+    }
+
+    void write(Object* profile) const {  // 0119a2b0
+        if (ready() && save().profile) {
+            *slot(profile, "AsyncState") = Writing;
+            append_settings_version(profile);
+            save_me_settings_later(save().dir, take_settings(profile));
+            to_file(rt.world, profile, *save().profile);
+            save_me_profile_later(save().dir, *save().profile);
+            *slot(profile, "AsyncState") = Idle;
+        }
+        if (cache()) copy_settings(profile, cache());
+        done("OnWriteProfileSettingsComplete", Success);
+    }
+};
+
+#define NATIVE(name) void name(Vm& vm, Frame& f, Object* self, uint8_t* result)
+#define NEVER                 \
+    (void)self;               \
+    (void)result;             \
+    if (!save().runtime) vm.fail(&f, "no interface runtime")
+
+template <class T> T take(Vm& vm, Frame& f) {  // any argument, by its bytes
+    alignas(16) uint8_t room[256] = {};
+    T value;
+    std::memcpy(&value, vm.get_ref(f, room), sizeof value);
+    return value;
+}
+void answer(uint8_t* result, bool yes) {
+    const uint32_t value = yes;
+    if (result) std::memcpy(result, &value, sizeof value);
+}
+
+NATIVE(ReadProfile) {
+    NEVER;
+    const auto player = take<uint8_t>(vm, f);
+    auto* profile = take<Object*>(vm, f);
+    vm.finish(f);
+    if (profile) Service{*save().runtime, self}.read(player, profile);
+    answer(result, profile != nullptr);
+}
+NATIVE(WriteProfile) {
+    NEVER;
+    take<uint8_t>(vm, f);
+    auto* profile = take<Object*>(vm, f);
+    vm.finish(f);
+    if (profile) Service{*save().runtime, self}.write(profile);
+    answer(result, true);
+}
+NATIVE(CopyProfile) {  // 011999f0
+    NEVER;
+    auto* from = take<Object*>(vm, f);
+    auto* to = take<Object*>(vm, f);
+    vm.finish(f);
+    if (from && to) copy_settings(from, to);
+}
+NATIVE(ClearCache) {  // 011985b0
+    NEVER;
+    vm.finish(f);
+    vm.world->set_object(self, "CachedProfile", nullptr);
+}
+NATIVE(NoSaving) {  // 01199650
+    NEVER;
+    vm.get_bool(f);
+    vm.finish(f);
+    vm.world->set_bool(self, "bNoSaving", true);
+}
+// 0119b580. The card is there from the start, and each file is checked when it is read.
+NATIVE(InitializeToC) {
+    NEVER;
+    const auto player = take<uint8_t>(vm, f);
+    vm.get_bool(f);
+    const auto complete = take<ScriptDelegate>(vm, f);
+    vm.finish(f);
+    std::memcpy(slot(self, "__OnInitializeComplete__Delegate"), &complete, sizeof complete);
+    vm.world->set_bool(self, "bNoSaving", false);
+    *slot(self, "ActiveControllerId") = player;
+    vm.world->set_bool(self, "SystemReady", true);  // 011995c0
+    Service{*save().runtime, self}.done("OnInitializeComplete", Success);
+}
+NATIVE(CheckStorage) {
+    NEVER;
+    vm.finish(f);
+    answer(result, true);
+}
+// Only the ghosts of the time trials go this way.
+NATIVE(ReadSaveData) {
+    NEVER;
+    take<uint8_t>(vm, f);
+    vm.get_int(f);
+    const auto complete = take<ScriptDelegate>(vm, f);
+    vm.finish(f);
+    std::memcpy(slot(self, "__OnReadDataComplete__Delegate"), &complete, sizeof complete);
+    Service{*save().runtime, self}.done("OnReadDataComplete", Failure);
+}
+
+NATIVE(SetFiles) {  // 01198690
+    NEVER;
+    save().files = vm.get_object(f);
+    vm.finish(f);
+    if (vm.me_state) vm.me_state->ts_system = save().files;
+}
+NATIVE(GetFiles) {  // 01198700
+    NEVER;
+    vm.finish(f);
+    if (result) std::memcpy(result, &save().files, sizeof(Object*));
+}
+
+// ---- Tp ----
+
+NATIVE(Services) {
+    NEVER;
+    vm.finish(f);
+    auto* service = vm.world->get_object(vm.world->game_engine(), "OnlineSubsystem");
+    if (result) std::memcpy(result, &service, sizeof service);
+}
+
+NATIVE(Nothing) {
+    NEVER;
+    vm.finish(f);
+}
+NATIVE(No) {
+    NEVER;
+    vm.finish(f);
+    answer(result, false);
+}
+NATIVE(NoForPlayer) {
+    NEVER;
+    take<uint8_t>(vm, f);
+    vm.finish(f);
+    answer(result, false);
+}
+NATIVE(TickNothing) {
+    NEVER;
+    vm.get_float(f);
+    vm.finish(f);
+}
+NATIVE(ForgetInt) {
+    NEVER;
+    vm.get_int(f);
+    vm.finish(f);
+}
+NATIVE(ForgetByte) {
+    NEVER;
+    take<uint8_t>(vm, f);
+    vm.finish(f);
+}
+NATIVE(ForgetReference) {
+    NEVER;
+    take<uint8_t>(vm, f);
+    vm.finish(f);
+}
+NATIVE(NoLogin) {
+    NEVER;
+    vm.get_bool(f);
+    vm.finish(f);
+    answer(result, false);
+}
+
+}  // namespace
+
+void set_save(Runtime& rt, MeProfile* profile, const std::string& dir) {
+    save().runtime = &rt;
+    save().profile = profile;
+    save().dir = dir;
+}
+void forget_save(Runtime& rt) {
+    if (save().runtime == &rt) save() = {};
+}
+
+bool start_online(Runtime& rt, std::string* error) {
+    if (!save().runtime) save().runtime = &rt;
+    auto* engine = rt.world.game_engine();
+    if (!engine || rt.world.get_object(engine, "OnlineSubsystem")) return engine != nullptr;
+    // DefaultEngine.ini: DefaultOnlineSubsystemName=Tp.TpSystem.
+    auto* service = make(rt, "Tp.TpSystem", engine);
+    if (!service) {
+        if (error) *error = "interface: no class Tp.TpSystem";
+        return false;
+    }
+    rt.world.set_object(engine, "OnlineSubsystem", service);
+    // What the script Tp.TpSystem.Init does, without the first half: twelve native classes that talk to the
+    // servers, and the games, groups and files that only those serve.
+    auto part = [&](const char* property, const char* type, const char* setter) {
+        auto* one = make(rt, type, service);
+        if (!one) return;
+        rt.world.set_object(service, property, one);
+        auto pass = [&](Object* to, const char* function, Object* value) {
+            rt.world.event_parms(to, function, [&](Function* fn, uint8_t* parms) {
+                if (!fn->own_props.empty() && fn->own_props[0]->pk == PropKind::Object)
+                    std::memcpy(parms + fn->own_props[0]->offset, &value, sizeof value);
+            });
+        };
+        pass(one, "Initialize", service);
+        if (setter) pass(service, setter, one);
+    };
+    part("UoSystem", "Tp.TpUoSystem", "SetSystemInterface");
+    part("UoPlayer", "Tp.TpUoPlayer", "SetPlayerInterface");
+    part("UoPlayerEx", "Tp.TpUoPlayerEx", "SetPlayerInterfaceEx");
+    part("UoStats", "Tp.TpUoStats", "SetStatsInterface");
+    part("SaveSystem", "Ts.TsSystem", nullptr);
+    save().files = rt.world.get_object(service, "SaveSystem");
+    if (rt.vm.me_state) rt.vm.me_state->ts_system = save().files;
+    if (auto* files = save().files) rt.world.set_bool(files, "SystemReady", true);
+    return true;
+}
+
+void add_online(Runtime& rt) {
+    static const struct { const char* name; NativeFn run; } natives[] = {
+        {"Ts.TsSystem.ReadProfileSettings", ReadProfile}, {"Ts.TsSystem.WriteProfileSettings", WriteProfile},
+        {"Ts.TsSystem.CopyProfileSettings", CopyProfile}, {"Ts.TsSystem.ClearCachedProfile", ClearCache},
+        {"Ts.TsSystem.SetNoSaving", NoSaving}, {"Ts.TsSystem.InitializeToC", InitializeToC},
+        {"Ts.TsSystem.CheckStorageDevice", CheckStorage}, {"Ts.TsSystem.ReadSaveData", ReadSaveData},
+        {"Ts.TsSystem.Initialize", Nothing}, {"Ts.TsSystem.DisableSystem", Nothing},
+        {"Ts.TsSystem.ProcessTick", TickNothing}, {"Ts.TsSystem.HasPendingSaveTasks", No},
+        {"Ts.TsSystem.SetTsSystem", SetFiles}, {"Ts.TsSystem.GetTsSystem", GetFiles},
+        {"Engine.GameEngine.GetOnlineSubsystem", Services}, {"Tp.TpSystemBase.Get", Services},
+        {"Tp.TpSystemBase.Initialize", ForgetReference}, {"Tp.TpSystemBase.End", Nothing},
+        {"Tp.TpSystemBase.NpEventLoopControl", ForgetInt},
+        {"Tp.TpSystemHandler.InitializeNative", Nothing}, {"Tp.TpSystemHandler.FinalizeNative", Nothing},
+        {"Tp.TpUoPlayer.InitializeNative", Nothing}, {"Tp.TpUoPlayer.ProcessTick", TickNothing},
+        {"Tp.TpUoPlayer.ShowLoginUI", NoLogin}, {"Tp.TpUoPlayer.ShowFriendsUI", NoForPlayer},
+        {"Tp.TpUoPlayer.IsSignedIn", NoForPlayer}, {"Tp.TpUoPlayer.SetActiveControllerIdNative", ForgetByte},
+        {"Tp.TpUoSystem.InitializeNative", Nothing}, {"Tp.TpUoSystem.HasLinkConnection", No},
+        {"Tp.TpUoSystem.ProcessTick", TickNothing}, {"Tp.TpUoPlayerEx.ShowContentMarketplaceUI", NoForPlayer},
+        {"Tp.TpConnection.IsAuthenticated", No}, {"Tp.TpConnection.IsConnected", No},
+        {"Tp.TpConnection.IsLoggedIn", No}};
+    for (const auto& native : natives) rt.vm.register_native(native.name, native.run);
+}
+
+}  // namespace amr::ui

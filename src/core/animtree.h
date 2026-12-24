@@ -89,8 +89,8 @@ struct Object;
 // physics then runs right after root-motion extraction, not in the regular
 // actor tick (reference APawn::performPhysics / ProcessRootMotion).
 bool animtree_drives_pawn_physics(World& world, Object* pawn);
-// A policeman of Mirror's Edge: his meshes tick right after him, before the
-// next actor, and his physics stay in his own tick.
+// Faith and a policeman of Mirror's Edge: the meshes tick right after the pawn, before the
+// next actor, and the physics stay in the pawn's own tick.
 bool animtree_ticks_with_actor(World& world, const Object* pawn);
 
 // Whether an advance from `from` to `to` fires a notify keyed at `key`: keys
@@ -310,6 +310,8 @@ public:
     float time_left(Object* node) const;
     float global_play_rate(Object* node) const;
     bool set_active_child(Object* node, int child_index, float blend_time);
+    // UTdAnimNodeBlendList::SetActiveMove. `force` starts the blend again for the child that is active already.
+    bool set_active_move(Object* node, int child, bool force);
     float play_custom_anim(Object* node, Name anim_name, float rate, float blend_in,
                            float blend_out, bool looping, bool override_anim, float start);
     bool stop_custom_anim(Object* node, float blend_out);

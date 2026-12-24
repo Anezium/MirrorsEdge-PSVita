@@ -208,6 +208,10 @@ private:
 
 class Linker;
 
+// Look for the class World in every package again for each level that arrives, as before:
+// ME_SOURCES_SLOW=1 on the host, sources_slow.flag on the console.
+extern bool sources_slow;
+
 class Package {
     friend struct CollisionAssetCache;
     std::shared_ptr<struct CollisionAssetCache> collision_assets_;
@@ -265,6 +269,9 @@ public:
     const std::vector<Name>& name_map() const { return names_; }
     const std::vector<ImportEntry>& imports() const { return imports_; }
     const std::vector<ExportEntry>& exports() const { return exports_; }
+    // Is this the file of a level: does it hold an object of the class World? The tables stay as they were read, so the
+    // answer is kept. `rows` counts what had to be read for it.
+    bool holds_level(uint64_t* rows = nullptr) const;
     const std::vector<uint8_t>& bytes() const { return bytes_; }
     Mode mode() const { return mode_; }
 
@@ -453,6 +460,7 @@ private:
     mutable std::optional<TagTypeIds> tag_types_;
     std::vector<ImportEntry> imports_;
     std::vector<ExportEntry> exports_;
+    mutable std::optional<bool> holds_level_;
     struct RetainedNativeExport {
         std::vector<uint8_t> bytes;
         size_t omitted_prefix = 0;

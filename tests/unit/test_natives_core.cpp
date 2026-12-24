@@ -877,8 +877,7 @@ TEST(nc_localize) {
     set_s(c, 1, "Key");
     set_s(c, 2, "Package");
     run(w, c);
-    CHECK(get_s(c) == "<?int?Section.Key?>");
-    CHECK(log_has(w, "Localize(Package.Section.Key)"));
+    CHECK(get_s(c).empty());  // no file, no text (010e41d0)
 }
 
 TEST(nc_disabled_engine_natives_log) {

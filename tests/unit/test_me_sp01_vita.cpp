@@ -35,6 +35,7 @@
 #include "core/kismet.h"
 #include "core/level_collision.h"
 #include "core/me_ai.h"
+#include "core/me_cover.h"
 #include "core/me_sp01.h"
 #include "core/me_trace.h"
 #include "core/me_matinee.h"
@@ -1743,35 +1744,38 @@ TEST(me_sp01_vita_rooftop_zipline) {
     // The full After_Intro approach. Only the stick and L change. The inputs
     // from the last roof on come two ticks earlier than first recorded: the
     // PC keeps its speed up the two ramps before it (sp00_rest_starts.tape).
+    // From the second jump on they come one more tick earlier: the hard landing
+    // at 273 ends in the tick in which its clip has no weight left (PC 0x00cf32f0
+    // and 0x00d1dcac), one tick before the end of the clip.
     constexpr int start[] = {10, 31, 47, 60, 70, 77};
     constexpr int turn[] = {1, 1, 1, 24, 41, 55, 64, 72, 76, 128, 77, 128, 77};
     constexpr int end[] = {255, 255, 255, 200, 189, 180};
     int grabbed = -1, riding = 0, entered = -1;
     auto* climb = apt::property(pawn, "Moves").element(6).object();
     const float reach = w.get_float(climb, "WallClimbingMaxDistance2D");
-    for (int i = 0; i < 1117; ++i) {
+    for (int i = 0; i < 1116; ++i) {
         PadSample pad;
         pad.dt = 1.f / 60;
         pad.ly = 0;
         if (i < 6) pad.rx = start[i];
-        if (i >= 799 && i < 812) pad.rx = turn[i - 799];
-        if (i >= 1041 && i < 1047) pad.rx = end[i - 1041];
-        for (int jump : {188, 543, 635, 799, 1023})
+        if (i >= 798 && i < 811) pad.rx = turn[i - 798];
+        if (i >= 1040 && i < 1046) pad.rx = end[i - 1040];
+        for (int jump : {188, 542, 634, 798, 1022})
             if (i >= jump && i < jump + 18) pad.buttons = MeL1;
         const auto before = w.get_vec(pawn, "Location");
         CHECK(session.tick_pad(pad));
         const int move = w.get_byte(pawn, "MovementState");
-        if (i == 551 || i == 635 || i == 803) CHECK_EQ(move, 9);
-        if (i == 801 || i == 802) {
+        if (i == 550 || i == 634 || i == 802) CHECK_EQ(move, 9);
+        if (i == 800 || i == 801) {
             // 012070DC -> 011F5048..6C compares against the pre-step
             // position. The extra three turning samples before wall
             // attachment change the handplant vector used by #14776.
             const auto ledge = w.get_vec(pawn, "MoveLedgeLocation");
             const float dx = before.x - ledge.x, dy = before.y - ledge.y;
-            CHECK_EQ(move, i == 801 ? 11 : 6);
-            CHECK((dx*dx + dy*dy <= reach*reach) == (i == 802));
+            CHECK_EQ(move, i == 800 ? 11 : 6);
+            CHECK((dx*dx + dy*dy <= reach*reach) == (i == 801));
         }
-        if (i == 803) {
+        if (i == 802) {
             auto* vault = apt::property(pawn, "Moves").element(9).object();
             const auto dir = w.get_vec(vault, "MoveDirection");
             CHECK_NEAR(dir.x, -.991710f, .0001f);
@@ -1790,11 +1794,11 @@ TEST(me_sp01_vita_rooftop_zipline) {
         if (move == 28) ++riding;
     }
     // The yaw at wall attachment puts the pawn inside the brush at
-    // 1030. TdMovementVolume #5773 arms it, TdPawn.Tick #6241@130
+    // 1029. TdMovementVolume #5773 arms it, TdPawn.Tick #6241@130
     // invokes #24877 on the next tick, and #13966 permits the jump.
-    CHECK_EQ(entered, 1030);
+    CHECK_EQ(entered, 1029);
     CHECK_EQ(grabbed, entered + 1);
-    CHECK_EQ(riding, 70);  // Move 28 samples through frame 1116, still riding below.
+    CHECK_EQ(riding, 70);  // Move 28 samples through frame 1115, still riding below.
     // PawnUpdate consumes ActiveMovementVolume as soon as the approach
     // starts. Riding continues on the move's cable outside the brush.
     auto* ride = apt::property(pawn, "Moves").element(28).object();
@@ -1811,8 +1815,9 @@ TEST(me_sp01_vita_rooftop_zipline) {
     for (int i = 0; i < 7 * 60 && !landed; ++i) {
         CHECK(session.tick_pad(forward));
         const auto pos = w.get_vec(pawn, "Location");
-        // The cable ends at a wall that leans by .0101. Her box, 30 wide, stops at its face. A narrower one went 8.8 in.
-        if (i == 170) CHECK_NEAR(pos.x, 7045.86f, .2f);
+        // The cable ends at a wall that leans by .0101. Her box, 30 wide, stops at its face at x 7045.86. A narrower one
+        // went 8.8 in. physFlying (0x00f00c30) then spends the rest of that tick along the wall.
+        if (i == 170) CHECK_NEAR(pos.x, 7046.95f, .2f);
         landed = w.get_byte(pawn, "MovementState") == 1 && pos.x < 7500.f && pos.z > 5800.f;
     }
     CHECK(landed && w.get_object(pc, "Pawn") == pawn);
@@ -3227,8 +3232,17 @@ void check_patrol_trace(World& w, Object* player, Object* target, int item, cons
 
     const auto p = w.get_vec(target, "Location");
     const Vec3 approach{p.x + 100, p.y, p.z};
+    // A box of Faith meets his second cylinder first, 45 wide instead of 30. Without its flag, the one he moves with.
+    auto* wide = w.get_object(target, "ActorCylinderComponent");
+    CHECK(wide && w.get_bool(wide, "BlockNonZeroExtent"));
+    CHECK(actor_trace(w, player, approach, p, {3,3,3}, false, &hit, &ray));
+    CHECK(hit.actor == target && hit.component == wide);
+    const float outer = hit.location.x;
+    w.set_bool(wide, "BlockNonZeroExtent", false);
     CHECK(actor_trace(w, player, approach, p, {3,3,3}, false, &hit, &ray));
     CHECK(hit.actor == target && hit.component == w.get_object(target, "CollisionComponent"));
+    CHECK_NEAR(outer - hit.location.x, 15.f, .001f);
+    w.set_bool(wide, "BlockNonZeroExtent", true);
     CHECK(hit.bone_name.none());
     ray.source = target;
     CHECK(!actor_trace(w, target, start, center, {}, false, &hit, &ray) || hit.actor != target);
@@ -3719,7 +3733,7 @@ constexpr LedgeCase ledges[] = {
     {"After_Office", {3505.8f, 2065.3f, 13091.7f}, 16384, LedgePush::Right, true,
      {3310.9f, 2065.0f, 13043.7f}, 13229.45f},
     {"After_Office", {3505.8f, 2065.3f, 13091.7f}, 16384, LedgePush::Up, true,
-     {3505.8f, 2073.0f, 13204.2f}, 13275.19f},
+     {3505.8f, 2073.0f, 13204.2f}, 13267.24f},
     {"After_Office", {3310.9f, 2065.0f, 13043.7f}, 32768, LedgePush::Left, false},
     {"After_Office", {3310.9f, 2065.0f, 13043.7f}, 32768, LedgePush::Right, false},
     {"After_Office", {2720.0f, 1763.0f, 13300.2f}, 49152, LedgePush::Left, false},
@@ -3809,7 +3823,8 @@ LedgeRun ledge_run(Sp01VitaSession& session, const LedgeCase& at, Vec3 stand, in
 }
 
 // Two walls of the vent have a beam inside, under the ledge: a volume at x 3505.8, solid BSP at
-// x 4097.3. The search for a ledge starts in it. PC 41238 goes past to the ledge on top.
+// x 4097.3. The search for a ledge starts in it. PC 41238 goes past to the ledge on top. At x 4097.3, with the stick held,
+// it climbs over it: a plant box without a simple body stands on the ledge and stops no search.
 TEST(me_flight_wall_beams_are_not_ledges) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage_dir = std::getenv("ME_FLIGHT_STAGE");
     if (!data || !stage_dir) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
@@ -3818,13 +3833,14 @@ TEST(me_flight_wall_beams_are_not_ledges) {
         Vec3 from;
         bool climb;     // a jump at the wall, or a fall along it
         float z;        // the PC game's height at the end, hanging or on the floor
+        float over_y = 0, over_z = 0;  // where the PC game puts her on her feet, if she goes over
     };
     constexpr Case cases[] = {
         {"After_Office", {3505.8f, 1900.f, 12813.15f}, true, 13091.7f},
         {"After_Office", {3505.8f, 1850.f, 12813.15f}, true, 13091.7f},
         {"After_Office", {3505.8f, 2065.3f, 13000.2f}, false, 12813.15f},
         {"After_Office", {3505.8f, 2065.3f, 13040.2f}, false, 12813.15f},
-        {"Office_AfterCS", {4097.3f, 1900.f, 12893.45f}, true, 13059.7f},
+        {"Office_AfterCS", {4097.3f, 1900.f, 12893.45f}, true, 13245.15f, 2087.05f, 13243.f},
     };
     std::unique_ptr<Sp01VitaSession> session;
     std::string checkpoint;
@@ -3838,16 +3854,26 @@ TEST(me_flight_wall_beams_are_not_ledges) {
         stage.let_go();
         stage.put(at.from, 16384);
         if (at.climb) stage.tick(25);
-        bool hung = false;
+        bool hung = false, over = false;
+        Vec3 stood{};
         for (int i = 0; i < 60 && !hung; ++i) {
+            const bool vault = stage.state() == 9;
             if (at.climb) stage.tick(1, i >= 4 && i < 16 ? MeL1 : 0, 128, 0);
             else stage.tick(1);
             hung = stage.state() == 3;
+            if (vault && stage.state() == 1) over = true, stood = stage.place();
         }
         std::printf("    %s x %.1f from %.2f: %s at %.2f, PC %.2f\n", at.checkpoint, double(at.from.x),
                     double(at.from.z), hung ? "hangs" : "stands", double(stage.place().z), double(at.z));
-        CHECK_EQ(hung, at.climb);
+        CHECK_EQ(hung, at.climb && !at.over_z);
         CHECK_NEAR(stage.place().z, at.z, .3f);
+        CHECK_EQ(over, at.over_z != 0);
+        if (!over) continue;
+        std::printf("    over at %.2f %.2f, PC %.2f %.2f\n", double(stood.y), double(stood.z), double(at.over_y), double(at.over_z));
+        // Open, not checked: she stands .99 short of the PC. The sweep puts the
+        // wall one float step further (2034.29285), and the script rounds the
+        // 47.9999 units to the end of the climb down to 47, where the PC has 48.
+        CHECK_NEAR(stood.z, at.over_z, .1f);
     }
 }
 
@@ -3880,7 +3906,7 @@ TEST(me_flight_ledge_transfers) {
             CHECK_NEAR(r.to.x, at.to.x, .3f);
             CHECK_NEAR(r.to.y, at.to.y, .3f);
             CHECK_NEAR(r.to.z, at.to.z, .3f);
-            if (at.floor) CHECK_NEAR(r.floor, at.floor, 2.f);
+            if (at.floor) CHECK_NEAR(r.floor, at.floor, .1f);
         }
     }
 }
@@ -6644,6 +6670,79 @@ TEST(me_flight_factory_bots_have_a_cooked_body) { check_flight_factory_bodies(fa
 
 TEST(me_flight_gunner_and_shotgun_bots_have_a_cooked_body) { check_flight_factory_bodies(true); }
 
+// The tick in which a vault reaches its goal still flies on with the speed she has (APawn::physFlying). Without it she
+// stands still there and is 25 units behind for the rest of the run. The end of the vault is the place that MovementTrace
+// (011F9760) gives, one unit above the contact. The places are those of the PC with the
+// same stick at 30 ticks a second.
+TEST(me_flight_a_vault_ends_with_a_last_step) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Chase_SolarPanels");
+    FlightLift game{session};
+    game.ticks(30);
+    game.put({7810.2f, 37994.9f, 3900.15f}, 2376);
+    game.w.set_vec(game.pawn(), "Velocity", {634, 150, 0});
+    auto check = [&](const char* when, int move, Vec3 pc) {
+        const auto at = game.w.get_vec(game.pawn(), "Location");
+        std::printf("    %s: state %d, off by %.2f %.2f %.2f\n", when, game.move(), double(at.x - pc.x), double(at.y - pc.y),
+                    double(at.z - pc.z));
+        CHECK_EQ(game.move(), move);
+        CHECK_NEAR(at.x, pc.x, .2f);
+        CHECK_NEAR(at.y, pc.y, .2f);
+        CHECK_NEAR(at.z, pc.z, .5f);
+    };
+    game.ticks(13, 0, true);
+    game.ticks(3, MeL1, true);
+    check("over the panel", 9, {8149.84f, 38073.64f, 3946.75f});
+    game.ticks(18, 0, true);
+    check("last tick of the vault", 9, {8525.96f, 38160.84f, 3898.62f});
+    game.ticks(1, 0, true);
+    check("first tick after it", 1, {8550.60f, 38166.55f, 3882.16f});
+}
+
+// A jump to the side from a hang is a clip that carries her. The PC moves her by the step her mesh took one tick before
+// (00EFC460): the first tick stands still, and she keeps the speed of the last step when the clip ends. Places of the PC
+// at 60 ticks a second, c011844_left_1.
+TEST(me_flight_a_clip_carries_her_one_tick_later) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "after_intro_flight");
+    FlightLift game{session};
+    auto ticks = [&](int count, uint32_t buttons = 0, bool left = false) {
+        for (int i = 0; i < count; ++i) {
+            PadSample pad{};
+            pad.dt = 1.f / 60;
+            pad.buttons = buttons;
+            if (left) pad.lx = 0;
+            if (!session.tick_pad(pad)) throw std::runtime_error("game stopped");
+        }
+    };
+    game.ticks(30);
+    ticks(4, MeL2);
+    game.put({15544.5f, -5408.7f, 11864.2f}, 16384);
+    game.w.set_float(game.pawn(), "EnterFallingHeight", 11864.2f);
+    ticks(90);
+    struct Row { int tick, move; float y, z; };
+    constexpr Row pc[] = {{0, 10, -5408.998f, 11844.200f}, {1, 10, -5408.461f, 11847.100f}, {2, 10, -5407.924f, 11849.999f},
+        {3, 10, -5407.412f, 11852.882f}, {56, 10, -5378.031f, 12011.731f}, {72, 10, -5362.812f, 12032.607f},
+        {91, 10, -5342.269f, 12030.737f}, {92, 1, -5341.156f, 12030.737f}, {93, 1, -5340.191f, 12029.150f},
+        {97, 1, -5337.457f, 12029.150f}};
+    int now = -1;
+    for (const auto& at : pc) {
+        for (; now < at.tick; ++now) ticks(1, now + 1 < 6 ? MeL1 : 0, now + 1 < 60);
+        const auto p = game.w.get_vec(game.pawn(), "Location");
+        std::printf("    tick %d: state %d, off by %.3f %.3f\n", at.tick, game.move(), double(p.y - at.y), double(p.z - at.z));
+        CHECK_EQ(game.move(), at.move);
+        CHECK_NEAR(p.y, at.y, .1f);
+        CHECK_NEAR(p.z, at.z, .1f);
+    }
+}
+
 // A hit turns her view for 23 ticks, to the side it comes from (0x01264410 and 0x012b0d60).
 TEST(me_flight_a_hit_turns_her_view) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
@@ -7473,6 +7572,9 @@ TEST(me_flight_lift_policemen_run_to_the_door_the_player_came_by) {
     static const struct { float near, far; } seen[2][3] = {{{45801.f, 46447.f}, {46601.f, 46833.f}, {47322.f, 47935.f}},
                                                            {{45308.f, 45947.f}, {46101.f, 46334.f}, {46822.f, 47930.f}}};
     float last[3] = {1e9f, 1e9f, 1e9f}, back = 0.f;
+    // The third starts beside the link to his node, so he aims at the node itself. At the side of the node, where the next
+    // link leaves, he would be 1.3 units further left. From the recording: 8422.70 at 48526.61, 8424.02 at 48518.36.
+    bool passed = false;
     for (int i = 1; i <= 15*30; ++i) {
         walk(i/30.f);
         game.ticks(1);
@@ -7481,6 +7583,10 @@ TEST(me_flight_lift_policemen_run_to_the_door_the_player_came_by) {
         for (int n = 0; n < 3; ++n) {
             const auto at = w.get_vec(squad[n], "Location"), v = w.get_vec(squad[n], "Velocity");
             const float speed = std::hypot(v.x, v.y);
+            if (n == 2 && !passed && at.y < 48524.f) {
+                passed = true;
+                CHECK_NEAR(at.x, 8422.70f + (48526.61f - at.y) * .16f, .3f);
+            }
             if (i >= 7*30 && i <= 9*30) {
                 back = std::max(back, at.y - last[n]);
                 last[n] = std::min(last[n], at.y);
@@ -7491,7 +7597,8 @@ TEST(me_flight_lift_policemen_run_to_the_door_the_player_came_by) {
             std::printf(" | %6.0f %6.0f v%3.0f m%d", double(at.x), double(at.y), double(speed),
                         int(w.get_byte(squad[n], "MovementState")));
             if (second == 7 || second == 8) {
-                CHECK(at.y > seen[second - 7][n].near - 400.f && at.y < seen[second - 7][n].far + 400.f);
+                // The third is in the way of the second for a moment, at another moment than on the PC.
+                CHECK(at.y > seen[second - 7][n].near - 400.f && at.y < seen[second - 7][n].far + (n == 1 ? 450.f : 400.f));
                 if (n < 2) CHECK_NEAR(speed, 500.f, 1.f);
             }
             // On the PC they wait at 45,265 to 45,680, near the door. The play in which the third stops ends before.
@@ -7499,6 +7606,7 @@ TEST(me_flight_lift_policemen_run_to_the_door_the_player_came_by) {
         }
         if (second) std::printf("\n");
     }
+    CHECK(passed);
     CHECK(back < 1.f);  // nobody turns back on his way
     check_no_script_gap(w);
 }
@@ -7628,8 +7736,8 @@ TEST(me_flight_plaza_policemen_start_and_stop_as_on_the_pc) {
         {2, 1, 68, 43, 4872.00f, 63588.00f, .1f, 0}, {2, 2, 99, 1, 5005.71f, 63581.98f, .1f, 0},
         // The stop begins when the clip can end on the goal. Nobody draws him
         // here nor in the recording: he stands one tick, then the clip carries
-        // him towards the player, who is 150 units further left on the PC.
-        {0, 3, 95, 41, 5884.97f, 63359.55f, 1.f, 0}, {0, 4, 126, 1, 6009.82f, 63361.69f, 1.f, 0, 6.f},
+        // him. His way and his stop are the same in ten recordings of ten seeds.
+        {0, 3, 95, 41, 5884.91f, 63360.66f, .1f, 0}, {0, 4, 126, 1, 6009.85f, 63356.91f, .3f, 0},
         // The second one meets the third on the stairs and passes beside him
         // without losing a tick (01239730). At the contact the PC slips past one
         // tick before ours: -0.056 against a limit of -0.1 (00D33A7D), where a
@@ -7977,6 +8085,7 @@ TEST(me_flight_policemen_do_not_stand_like_boxers) {
         std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
         return;
     }
+    core_natives_seed(2);  // over six seeds they stand for 3 to 107 rows, with this one for about 100
     Sp01VitaSession session;
     flight_at(session, data, stage, "Chase_SolarPanels");
     FlightLift game{session};
@@ -8280,6 +8389,18 @@ TEST(me_flight_hands_pass_a_volume_and_find_the_wall) {
         CHECK_NEAR(right.y, 3837.f, .01f);
         CHECK_NEAR(left.z, 12577.f, .1f);
     }
+    // The hands are 28 apart, and up to 15 further out each as her view goes down. Looking up moves nothing.
+    const struct { int pitch; float half; } looks[] = {{0, 14.f}, {-5461, 21.5f}, {-10923, 26.99f}, {8192, 14.f}};
+    for (const auto& look : looks) {
+        w.set_rot(game.pc, "Rotation", {look.pitch, 16384, 0});
+        CHECK(w.call_with_object(pawn, names().make("UpdateAgainstWall"), nullptr, "UpdateAgainstWall"));
+        const auto left = w.get_vec(pawn, "AgainstWallLeftHand"), right = w.get_vec(pawn, "AgainstWallRightHand");
+        std::printf("    pitch %d: hands %.2f %.2f\n", look.pitch, double(left.x), double(right.x));
+        CHECK_NEAR(left.x, 842.f + look.half, .1f);
+        CHECK_NEAR(right.x, 842.f - look.half, .1f);
+        CHECK_NEAR(left.y, 3837.f, .01f);
+        CHECK_NEAR(right.z, 12577.f, .1f);
+    }
 }
 
 // A blink of the PC, tick by tick at 30 images a second (01226E10, 01226630): the upper and the lower lid of a man in the Office.
@@ -8365,6 +8486,19 @@ TEST(me_flight_policemen_look_at_her) {
     CHECK(part(heads, .5f) < .5f);
 }
 
+// How far the springs of an animation tree bend their bones, in degrees.
+float spring_bend(World& w, Object* tree) {
+    int most = 0;
+    const auto lists = apt::property(tree, "SkelControlLists");
+    for (int i = 0; i < lists.array().num; ++i)
+        for (auto* c = lists.element(i).field("ControlHead").object(); c; c = w.get_object(c, "NextControl")) {
+            if (!apt::is_a(c, "TdSkelControlLazySpring") || w.get_float(c, "ControlStrength") <= 0.f) continue;
+            const auto turn = w.get_rot(c, "BoneRotation");
+            for (int angle : {turn.pitch, turn.yaw, turn.roll}) most = std::max(most, std::abs(int(int16_t(angle))));
+        }
+    return float(most) * 360.f / 65536.f;
+}
+
 // A policeman turns his chest, and with it his rifle, to where he aims (01212E30,
 // 00CFA8B0, 012329D0). The angles of the rifle come from the PC, his aim imposed
 // there as it is here. Whether he shoots in this time is random, and the recoil
@@ -8380,7 +8514,7 @@ TEST(me_flight_policemen_aim_with_their_chest) {
     // The recoil of the PC at each 1/30 s of "standfire", from the second: medians of 20 shots.
     const float recoil[] = {5.9f, 3.7f, 2.8f, 3.7f, 5.1f, 7.6f, 7.2f, 5.9f, 7.6f, 7.7f, 6.4f, 4.9f, 3.3f, 2.f,
                             .8f, 0.f, -.7f, -1.2f, -1.5f, -1.6f, -1.6f, -1.6f, -1.4f, -1.2f, -.8f, -.4f, 0.f};
-    int seen[std::size(pc)] = {}, shots = 0;
+    int seen[std::size(pc)] = {}, shots = 0, swinging = 0;
     float worst[2] = {};  // at rest, in the recoil
     for (uint32_t seed = 1; seed <= 6; ++seed) {
         core_natives_seed(seed);
@@ -8423,6 +8557,13 @@ TEST(me_flight_policemen_aim_with_their_chest) {
                 if (!stands || !aims ||
                     std::abs(int16_t(w.get_rot(ai, "AimingRotation").yaw - w.get_rot(bot, "Rotation").yaw)) > 8192)
                     continue;
+                // Nor one whose chest still swings: after a fast turn on the spot the spring of the chest lifts the rifle by up
+                // to 16 degrees for five ticks, and by .3 with the spring off. The men of the PC stood still. The PC has the
+                // same spring: UTdSkelControlLazySpring::TickSkelControl (01223210), "a policeman" in the function bench.
+                if (spring_bend(w, w.get_object(w.get_object(bot, "Mesh"), "Animations")) > 1.f) {
+                    ++swinging;
+                    continue;
+                }
                 // A body turned away from the aim lowers the rifle: 1.8 degrees at 15 on the PC, 4.0 at 30.
                 const float aside = std::abs(int16_t(w.get_rot(ai, "AimingRotation").yaw - w.get_rot(bot, "Rotation").yaw)) * 360.f / 65536.f;
                 float expected = pc[at].rifle - (aside < 15.f ? aside * 1.8f / 15.f : 1.8f + (aside - 15.f) * 2.2f / 15.f);
@@ -8450,12 +8591,13 @@ TEST(me_flight_policemen_aim_with_their_chest) {
             }
         }
     }
-    std::printf("    %d to %d rows per angle, worst %.1f degrees from the PC; %d rows in the recoil, worst %.1f\n",
+    std::printf("    %d to %d rows per angle, worst %.1f degrees from the PC; %d rows in the recoil, worst %.1f; %d rows of a swinging chest\n",
                 *std::min_element(std::begin(seen), std::end(seen)), *std::max_element(std::begin(seen), std::end(seen)),
-                double(worst[0]), shots, double(worst[1]));
+                double(worst[0]), shots, double(worst[1]), swinging);
     CHECK(*std::min_element(std::begin(seen), std::end(seen)) > 60);
     CHECK(shots > 60);
-    CHECK(worst[0] < 4.5f);  // the breathing of the clip moves it by 2 to 4 on the PC
+    CHECK(swinging < 60);
+    CHECK(worst[0] < 3.5f);  // the breathing of the clip moves it by 2 to 4 on the PC
     CHECK(worst[1] < 4.5f);
 }
 
@@ -9322,4 +9464,141 @@ TEST(me_sp01_a_resumed_checkpoint_starts_the_clock_at_zero) {
     CHECK_EQ(seconds(), before);
     CHECK(session.tick_pad(idle));
     CHECK(seconds() > before);
+}
+
+// The first policeman of the Plaza goes to cover, fires from it and leaves it when she comes. The numbers are those of the
+// PC game with the same keys (recordings cover1 to cover3 of 24 Dec 2026): CoverLink_4, slot 0, taken from 1247 away; still
+// there while she stays 1150 away; he leaves with her 620 away.
+TEST(me_a_policeman_of_the_plaza_takes_cover_and_leaves_it) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Plaza");
+    FlightLift game{session};
+    auto& w = game.w;
+    w.set_bool(game.pc, "bGodMode", true);
+    int links = 0;
+    for (auto* link = w.get_object(w.world_info(), "CoverList"); link; link = w.get_object(link, "NextCoverLink")) ++links;
+    CHECK_EQ(links, 63);
+
+    game.ticks(20);
+    auto* gun = w.linker().find_class("TdSharedContent.TdWeapon_Pistol_Colt1911");
+    CHECK(gun);
+    w.event_parms(game.pawn(), "CreateInventory", [gun](Function* fn, uint8_t* parms) {
+        if (auto* p = fn->find_prop(names().make("NewInvClass"))) std::memcpy(parms + p->offset, &gun, sizeof gun);
+    });
+
+    struct Row { int tick; std::string state, link; int slot; float away; };
+    std::map<Object*, std::vector<Row>> seen;
+    const auto watch = [&] {
+        const auto her = w.get_vec(game.pawn(), "Location");
+        for (auto* a : w.actors()) {
+            if (!w.is_live(a) || !apt::is_a(a, "TdBotPawn")) continue;
+            auto* bot = w.get_object(a, "Controller");
+            auto* cover = bot ? w.get_object(bot, "CurrentCover") : nullptr;
+            if (!cover) continue;
+            auto* link = w.get_object(cover, "Link");
+            auto* state = const_cast<Vm&>(w.vm()).state_of(bot).state;
+            const auto at = w.get_vec(a, "Location");
+            Row row{game.now, state ? names().str(state->name) : "", link ? names().str(link->name) : "",
+                    apt::property(cover, "SlotIdx").as<int32_t>(PropKind::Int), std::hypot(at.x - her.x, at.y - her.y)};
+            auto& rows = seen[a];
+            if (!rows.empty() && rows.back().state == row.state && rows.back().link == row.link && rows.back().slot == row.slot) continue;
+            std::printf("    %4d %s %-24s %s/%d at %.0f %.0f, %.0f away\n", row.tick, names().str(a->name).c_str(),
+                        row.state.c_str(), row.link.c_str(), row.slot, double(at.x), double(at.y), double(row.away));
+            rows.push_back(row);
+        }
+    };
+    const auto play = [&](int count, bool forward) {
+        for (int i = 0; i < count; ++i) {
+            game.ticks(1, 0, forward);
+            watch();
+        }
+    };
+    play(30, false);
+    play(270, true);
+    const auto stopped = w.get_vec(game.pawn(), "Location");
+    std::printf("    she stands at %.0f %.0f %.0f\n", double(stopped.x), double(stopped.y), double(stopped.z));
+    play(100, false);
+
+    // Who fires from a cover now?
+    Object* cop = nullptr;
+    for (auto& [a, rows] : seen)
+        if (rows.back().state == "SubAction_FireFromCover") cop = a;
+    CHECK(cop);
+    if (!cop) return;
+    CHECK(seen[cop].back().link == "CoverLink_4");
+    CHECK_EQ(seen[cop].back().slot, 0);
+
+    // She runs at him.
+    const size_t before = seen[cop].size();
+    for (int i = 0; i < 110; ++i) {
+        const auto to = w.get_vec(cop, "Location"), from = w.get_vec(game.pawn(), "Location");
+        const Rot3 view{0, int(std::atan2(to.y - from.y, to.x - from.x)*32768.f/3.14159265f), 0};
+        w.set_rot(game.pc, "Rotation", view);
+        play(1, true);
+    }
+    CHECK(seen[cop].size() > before);
+    const auto& after = seen[cop];
+    if (after.size() > before) CHECK(after[before].away < 700.f);
+    CHECK(after.back().state.find("Cover") == std::string::npos);
+
+    std::printf("    searches %llu, slots %llu, notes %llu in %d ticks\n", (unsigned long long)me_cover_count.searches,
+                (unsigned long long)me_cover_count.slots, (unsigned long long)me_cover_count.qualities, game.now);
+    for (const auto& e : w.event_errors()) std::printf("    event-error %dx %s\n", e.second, e.first.c_str());
+    for (const auto& m : w.vm().missing_natives()) std::printf("    missing-native %s\n", m.c_str());
+    CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+
+    // The Plaza leaves: so do its places.
+    std::string why;
+    if (!session.resume_checkpoint("Start", why)) throw std::runtime_error(why);
+    CHECK(!w.get_object(w.world_info(), "CoverList"));
+}
+
+// Exercise the real TriggerVO -> native tick -> Speak chain with an isolated
+// possessed pawn. Use the short non-radio emotes with no friend requirement.
+TEST(me_flight_voice_queue_reaches_mixer) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "after_intro_flight");
+    auto& w = session.story().scene.world;
+    // No game time passes while the levels of the start arrive.
+    for (int i = 0; i < 6000 && w.time() < 1; ++i) idle_tick(session, i);
+    CHECK(w.time() >= 1);
+    Object* manager = w.get_object(w.get_object(w.world_info(), "Game"), "VoiceOverManager");
+    Object* speaker = w.get_object(w.local_player()->controller(), "Pawn");
+    if (!speaker || !manager) throw std::runtime_error("missing voice manager or speaker");
+    w.set_bool(manager, "bMuted", false);
+    const auto queue = apt::property(manager, "ChatterQueue");
+    const auto history = apt::property(manager, "DebugHistory");
+    const auto submit = [&](uint8_t id) {
+        CHECK(w.event_parms(manager, "TriggerVO", [&](Function* fn, uint8_t* args) {
+            put_object(args + fn->find_prop(names().make("Bot"))->offset, speaker);
+            args[fn->find_prop(names().make("VO"))->offset] = id;
+            put_int(args + fn->find_prop(names().make("answer"))->offset, 33);  // VO_None
+        }));
+    };
+    Voices voices(session);
+    CHECK_EQ(queue.array().num, 0);
+    CHECK_EQ(history.array().num, 0);
+    // Same priority: the later one stands first in the queue and wins. The other waits
+    // for the end of that line, longer than the 0.1 s it lives.
+    submit(10);
+    submit(11);
+    CHECK_EQ(queue.array().num, 2);
+    idle_tick(session, 0);
+    CHECK_EQ(queue.array().num, 1);
+    CHECK_EQ(history.array().num, 1);
+    CHECK_EQ(w.get_byte(manager, "LastVo"), 11);
+    CHECK(w.get_object(manager, "LastSpeaker") == speaker);
+    CHECK(w.get_float(manager, "NextTriggerDelay") > 0);
+    CHECK(voices.has("A_VO_AI_Success_"));
+    for (int i = 1; i <= 4; ++i) idle_tick(session, i);
+    CHECK_EQ(queue.array().num, 0);
+    CHECK_EQ(history.array().num, 1);
+    check_no_script_gap(w);
 }

@@ -123,10 +123,11 @@ TEST(test_me_stuck_playtest2_respawn_and_last_checkpoint) {
         // A neutral stick now grabs the lower lip. Pull back for 100 ms
         // to miss it and keep the fall coincident with ButtonWalkThrough.
         until(434, 0, 255);
-        until(455);
+        // The chain of the script runs to its end in the tick of the touch.
+        until(451);
         CHECK_EQ(r.track(), 0);
         CHECK_EQ(r.lock(), 0);
-        until(456);
+        until(452);
         CHECK_EQ(r.track(), 36);
         CHECK_EQ(r.move(), 2);
         CHECK(r.lock());
@@ -197,13 +198,13 @@ TEST(test_me_stuck_playtest2_slide_crouch_on_trim) {
         p.x += 3;
         r.w.set_vec(r.g.pawn, "Location", p);
         r.hold(96, 0, 0);
-        r.hold(7);
+        r.hold(3);
         CHECK_EQ(r.track(), 0);
         CHECK_EQ(r.lock(), 0);
         r.hold(1);
         CHECK_EQ(r.track(), 36);
         CHECK(r.lock());
-        r.hold(24);
+        r.hold(28);
         // The PC pawn stops at (-3014.69, -7939.00, 5868.19) from the same run.
         CHECK_NEAR(r.pos().x, -3014.7f, 1);
         CHECK_NEAR(r.pos().z, 5868.2f, .5f);
@@ -304,13 +305,16 @@ TEST(test_me_stuck_playtest2_roof_stress) {
         CHECK(r.w.get_bool(r.g.player_controller, "bCinematicMode"));
         CHECK(r.lock());
         const auto intro = r.pos();
-        r.hold(453, MeL1, 0);
+        r.hold(450, MeL1, 0);
         CHECK_EQ(r.move(), 1);
         CHECK_NEAR(r.pos().x, intro.x, 1);
+        CHECK(r.w.get_bool(r.g.player_controller, "bCinematicMode"));
+        // The intro ends and the first lesson takes the stick in one tick: one chain of the script.
         r.hold(1);
         CHECK(!r.w.get_bool(r.g.player_controller, "bCinematicMode"));
-        CHECK_EQ(r.lock(), 0);
-        r.hold(25);
+        CHECK_EQ(r.track(), 36);
+        CHECK_EQ(r.lock(), 1);
+        r.hold(28);
         CHECK_EQ(r.track(), 36);
         // Opening the menu early must not bypass the tutorial lock.
         CHECK(r.session.press_hud(MeHudKey::Select) == MeHudAction::Objectives);

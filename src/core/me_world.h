@@ -31,6 +31,7 @@ void me_tutorial_message_action(World& world, MeHud& hud, Object* op, int input)
 bool me_cutscene_menu(World& world, MeHudKey key, MeHudMenu menu);
 // TdPlayerController.IsLoadingLevel: a wanted level is not visible yet.
 bool me_loading_level(World& world);
+bool me_level_on_its_way(World& world, Object* level);  // the test of one of them
 // The native Tick of TdUIScene_LoadIndicator (GOG 0x0129f3c0). It alone gives
 // the controls back after TdHUD.NotifyDiskAccess(true, 10).
 void me_tick_load_indicator(World& world);
@@ -38,7 +39,9 @@ void me_set_control_strength(World& w, Object* control, float strength, float bl
 void me_walk_off_ledge(World& w, Object* pawn);
 // TdHeadFocusHandler.Tick: the head and the eyes of a policeman.
 void me_tick_head_focus(World& w, Object* focus);
-float me_move_speed_scale(World& w, Object* pawn, Object* move);
+double me_move_speed_scale(World& w, Object* pawn, Object* move);  // unrounded: the PC multiplies it by a speed first
+// What ATdPawn::PostBeginPlay does after the script event.
+void me_pawn_begin(World& w, Object* pawn);
 Vec3 me_walk_velocity(World& w, Object* pawn, Vec3 velocity, Vec3 acceleration,
                       Vec3 floor, float ground_speed, float dt, bool bot);
 bool me_movement_trace_for_blocking(World& w, Object* move, Object* pawn, Vec3 end, Vec3 start,
@@ -68,6 +71,8 @@ struct MeNativeState {
     float near_clip = 10.f;
     double hit_flash_time = -1.0;
     float bot_turn_delay = 0.f;  // 020563F4: seconds before every bot turns at full speed again
+    // Client+44 (SetGamma 011c2a80) and Client+48, zero until the profile is applied. The screen follows the gamma alone.
+    float display_gamma = 0.f, display_contrast = 0.f;
 };
 
 struct MeHudLiveTelemetry {
@@ -78,6 +83,7 @@ struct MeHudLiveTelemetry {
     bool enemy_targeted = false;
     int32_t weapon_ammo = -1;
     MeScreenFade fade;
+    float display_gamma = 0.f;  // 0: the profile has not spoken, the renderer keeps its own
     std::string active_objective_id;
     std::string active_checkpoint;
 };

@@ -5,7 +5,9 @@
 #include <cstring>
 #include <stdexcept>
 
+#include "me_parkour.h"
 #include "me_world.h"
+#include "me_zipline.h"
 #include "movement.h"
 #include "props.h"
 #include "ue_math.h"
@@ -17,7 +19,7 @@ namespace {
 struct Rungs {
     const Vec3* points;
     int count, last;
-    Vec3 offset;
+    Vec3 along, away;
 
     Rungs(World& w, Object* ladder) {
         auto* p = w.prop_of(ladder, "PawnLadderLocations");
@@ -36,13 +38,14 @@ struct Rungs {
         const auto n = w.get_vec(ladder, "WallNormal"), d = w.get_vec(ladder, "MoveDirection");
         const float xy = w.get_float(ladder, type == 1 ? "XYOffsetPipe" : "XYOffsetLadder");
         const float z = w.get_float(ladder, type == 1 ? "ZOffsetPipe" : "ZOffsetLadder");
-        offset = {d.x*z - n.x*xy, d.y*z - n.y*xy, d.z*z - n.z*xy};
+        along = {d.x*z, d.y*z, d.z*z};
+        away = {n.x*xy, n.y*xy, n.z*xy};
     }
 
     Vec3 location(int i) const {
         // 0x012ab3b0 clamps to the whole array even for a pipe.
         const auto p = points[std::clamp(i, 0, count - 1)];
-        return {p.x + offset.x, p.y + offset.y, p.z + offset.z};
+        return {p.x + along.x - away.x, p.y + along.y - away.y, p.z + along.z - away.z};
     }
 
     int closest(float z) const {
@@ -120,41 +123,63 @@ void MeLadders::refresh(MeWorld& session) {
     levels_ = levels;
 }
 
-void me_tick_climb(World& w, Object* pawn, Object* move, float dt) {
-    // UTdMove_Climb 0x0120abe0. Normal steps use SetPreciseLocation.
-    // Fast descent accelerates under half gravity until the player eases
-    // off the stick or the next frame would reach the bottom two steps.
-    if (!w.get_bool(pawn, "bClimbDownFast") || w.get_bool(move, "bUsePreciseLocation")) return;
-    auto* ladder = w.get_object(move, "Ladder");
-    if (!w.is_live(ladder)) { w.event(move, "LetGo"); return; }
-    const auto pos = w.get_vec(pawn, "Location");
+namespace {
+// UTdMove_Climb::TickMove (0x0120abe0), up to the tick of the class above. A fast way down
+// accelerates under half gravity until the player eases off the stick or the next frame would
+// reach the bottom two steps. Otherwise the clip carries her, and without a clip she stands still.
+bool climbs_down_fast(World& w, Object* pawn, Object* move, float dt) {
     auto v = w.get_vec(pawn, "Velocity");
-    v.z += .5f * me_pawn_gravity_z(w, pawn) * dt;
-    w.set_vec(pawn, "Velocity", v);
-    const Vec3 next{pos.x, pos.y, pos.z + v.z * dt};
-    if (w.get_byte(pawn, "MoveActionHint") != 4 || !w.get_bool(pawn, "bMoveActionMax") ||
-        Rungs(w, ladder).closest(next.z) < 2) {
-        w.event(move, "StopClimbDownFast");
-        return;
+    if (!w.get_bool(pawn, "bClimbDownFast")) {
+        if (!w.get_bool(move, "bIsPlayingAnimation")) {
+            v.z = 0.f;
+            w.set_vec(pawn, "Velocity", v);
+        }
+        return false;
     }
-    const auto extent = actor_shape(w, pawn).half_extent;
-    SweepHit hit;
-    if (w.get_bool(pawn, "bCollideWorld") &&
-        collision_world()->sweep_cylinder(pos, next, extent.x, extent.z, &hit)) {
-        w.set_vec(pawn, "Location", hit.location);
-        w.event(move, "Landed");
-    } else w.set_vec(pawn, "Location", next);
+    v.z = float(me_pawn_gravity_wide(w, pawn) * dt * .5f + v.z);
+    w.set_vec(pawn, "Velocity", v);
+    if (w.get_byte(pawn, "MoveActionHint") == 4 && w.get_bool(pawn, "bMoveActionMax") &&
+        Rungs(w, w.get_object(move, "Ladder")).closest(v.z * dt + w.get_vec(pawn, "Location").z) >= 2) return true;
+    w.event(move, "StopClimbDownFast");
+    return false;
+}
+}  // namespace
+
+bool me_climb_flies(World& w, Object* pawn, Object* move, float dt) {
+    // Normal steps use SetPreciseLocation.
+    if (w.get_bool(pawn, "bClimbDownFast") && !w.is_live(w.get_object(move, "Ladder"))) { w.event(move, "LetGo"); return false; }
+    return climbs_down_fast(w, pawn, move, dt) && !w.get_bool(move, "bUsePreciseLocation");
+}
+
+void me_tick_climb(World& w, Object* pawn, Object* move, float dt) {
+    if (me_climb_flies(w, pawn, move, dt)) me_fly(w, pawn, dt);
 }
 
 bool MeLadders::transfer(MeWorld& session, Object* pawn, Object* move, uint8_t hint, Vec3 (&out)[3]) const {
+    auto& w = session.world;
+    const bool found = me_transfer_to_ladder(w, pawn, move, hint, brushes_, [&](const MeLadderBrush& b, const Vec3& start, const Vec3& end, const Vec3& extent, float& time) {
+        const auto hit = session.volumes.trace(start, end, extent, b.component);
+        time = hit.time;
+        return hit.hit;
+    }, out);
+    if (found) w.set_byte(move, "TransferMove", 22);
+    return found;
+}
+
+bool me_transfer_to_ladder(World& w, Object* pawn, Object* move, uint8_t hint, const std::vector<MeLadderBrush>& brushes,
+                           const MeLadderTrace& trace, Vec3 (&out)[3]) {
     // UTdMove_GrabTransfer 0x01208520 searches movement volumes before
     // ledges. Without a lateral stick hint the controller supplies the ray.
-    auto& w = session.world;
     w.set_object(move, "TransferLadder", nullptr);
-    if (brushes_.empty() || hint == 3) return false;
-    const int yaw = hint ? w.get_rot(pawn, "Rotation").yaw + (hint == 1 ? -16384 : 16384)
-                         : w.get_rot(w.get_object(pawn, "Controller"), "Rotation").yaw;
-    const float x = UeMath::get().cos_u(yaw), y = UeMath::get().sin_u(yaw);
+    if (brushes.empty() || hint == 3) return false;
+    // Her own right side or the way of the view, flattened: a view up or down keeps the whole length.
+    const auto facing = w.get_rot(hint ? pawn : w.get_object(pawn, "Controller"), "Rotation");
+    float axes[3][3];
+    rot_axes(facing.pitch, facing.yaw, facing.roll, axes[0], axes[1], axes[2]);
+    const float* side = axes[hint ? 1 : 0];
+    const float sign = hint == 1 ? -1.f : 1.f;
+    const auto way = me_safe_normal({side[0] * sign, side[1] * sign, side[2] * sign}, true);
+    const float x = way.x, y = way.y;
     auto extent = actor_shape(w, pawn).half_extent;
     extent.z = w.get_float(move, "HandPlantExtentCheckHeight");
     const auto pos = w.get_vec(pawn, "Location");
@@ -164,13 +189,14 @@ bool MeLadders::transfer(MeWorld& session, Object* pawn, Object* move, uint8_t h
     const Vec3 start{pos.x + x*lead, pos.y + y*lead,
                      pos.z + w.get_float(move, "HandPlantCheckHeight") - defaults.z};
     const Vec3 end{start.x + x*range, start.y + y*range, start.z};
-    auto* origin = w.get_byte(pawn, "MovementState") == 21 ? w.get_object(move, "Ladder") : nullptr;
+    auto* origin = w.get_byte(pawn, "MovementState") == 21 ? w.get_object(me_move_at(w, pawn, 21), "Ladder") : nullptr;
+    // 0x01208900 goes through the hits, nearest first, and keeps the last one: the farthest ladder.
     Object* found = nullptr;
-    float best = 1.f;
-    for (const auto& b : brushes_) {
+    float best = 0.f;
+    for (const auto& b : brushes) {
         if (b.volume == origin || !w.is_live(b.volume) || !w.get_bool(b.volume, "bCollideActors")) continue;
-        const auto hit = session.volumes.trace(start, end, extent, b.component);
-        if (hit.hit && hit.time <= best) { found = b.volume; best = hit.time; }
+        float time = 0.f;
+        if (trace(b, start, end, extent, time) && (!found || time > best)) { found = b.volume; best = time; }
     }
     if (!found) return false;
     const Rungs r(w, found);
@@ -179,7 +205,6 @@ bool MeLadders::transfer(MeWorld& session, Object* pawn, Object* move, uint8_t h
     out[1] = w.get_vec(found, "WallNormal");
     out[2] = {center.x, center.y, start.z};
     w.set_object(move, "TransferLadder", found);
-    w.set_byte(move, "TransferMove", 22);
     return true;
 }
 }  // namespace amr

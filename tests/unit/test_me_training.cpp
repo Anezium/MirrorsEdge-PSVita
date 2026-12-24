@@ -42,6 +42,22 @@ void check_partner_cylinder(World& w, Object* player, Object* partner) {
         return actor_trace(w, player, {p.x+x0, p.y+y0, p.z}, {p.x+x1, p.y+y1, p.z},
                            extent, true, &hit, &policy);
     };
+    // A sweep of Faith meets his second cylinder first, 45 wide instead of 30 (0x012c3800, 75 units measured on the PC).
+    auto* wide = w.get_object(partner, "ActorCylinderComponent");
+    CHECK(wide && w.get_bool(wide, "BlockNonZeroExtent"));
+    CHECK(trace(0, -90, 0, 90, {5, 30, 1}) && hit.actor == partner && hit.component == wide);
+    CHECK_NEAR(hit.location.y, p.y - 50.18f, .001f);
+    CHECK(trace(0, -90, 0, 90, {30, 5, 1}) && hit.actor == partner && hit.component == wide);
+    CHECK_NEAR(hit.location.y, p.y - 75.18f, .001f);
+    CHECK(trace(-90, 45, 90, 45, {30, 5, 1}) && hit.component == wide);
+    CHECK(!trace(-90, 76, 90, 76, {30, 5, 1}));
+    w.set_bool(wide, "BlockNonZeroExtent", false);
+    struct Restore {
+        World& w;
+        Object* wide;
+        ~Restore() { w.set_bool(wide, "BlockNonZeroExtent", true); }
+    } restore{w, wide};
+    // The cylinder he moves with, alone.
     CHECK(trace(0, -90, 0, 90, {5, 30, 1}) && hit.actor == partner);
     CHECK_NEAR(hit.time, .304555565f, .00001f);
     CHECK_NEAR(hit.location.y, p.y - 35.18f, .001f);

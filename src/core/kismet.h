@@ -48,6 +48,13 @@ public:
     virtual void stop() = 0;
 };
 
+// SeqAct_TdSetTdTimeDilation, 01258d20. Only the speed blur reads WorldInfo.TdTimeDilation (012d4424). The clock of the game
+// is TimeDilation.
+void td_set_blur_time(World& world, Object* info, Object* op);
+
+// The output of SeqCond_TdCaseLanguage for the extension of the language of the game: int, fra...
+int td_language_output(const std::string& language);
+
 class Kismet {
 public:
     Kismet(Linker& lk, Vm& vm, World& world);
@@ -95,6 +102,7 @@ public:
         float start = 0.f, duration = 0.f, priority = 0.f;
         bool manual_wrap = false;
         Object* source = nullptr;
+        bool translation = false;  // shown with the subtitles off as well
     };
     const Subtitle* subtitle() const;
     bool subtitles_forced_off() const;
@@ -159,6 +167,11 @@ public:
     // Send a named Kismet remote from an authored non-Kismet action.
     bool send_remote(Name name, Object* instigator);
     bool find_event(const std::string& event_name, Object** out);
+    // Every remote event of this name in the loaded levels.
+    std::vector<Object*> remote_events(const std::string& event_name) const {
+        const auto it = remote_events_.find(event_name);
+        return it == remote_events_.end() ? std::vector<Object*>() : it->second;
+    }
     // Variables linked to a VariableLink (bWriteable or not), by link desc.
     std::vector<Object*> variables_matching(Object* op, Class* want, const std::string& desc);
     std::vector<Object*> linked_object_values(Object* op, const std::string& desc);
@@ -363,6 +376,7 @@ private:
     bool activate_sequence(Object* seq, Object* entry);
     void run_native_activated(Object* op, int input_index);
     void dispatch_action_handlers(Object* op);
+    void toggle_links(Object* op);
     friend class Matinee;
     std::vector<Object*> target_objs(Object* op);
     void set_client_camera_fade(Object* controller, Object* op, bool enabled);
@@ -396,6 +410,8 @@ private:
     bool td_setup_phase(Object* op, Object* actor, Object* tmpl, bool give_inventory);
     void td_set_ammo_drop(Object* op, Object* pawn);
     void actor_factory_ended(Object* op);
+    bool find_cutscene_actors(Object* op);  // 01259da0
+    bool level_left(Object* op);  // its level is cleaned up, not unloaded yet
     Object* td_factory_team(Object* op);
     Object* take_recycle_bot(Object* op, Class*& template_class);
     Object* factory_create_actor(Object* factory, const Vec3& loc, const Rot3& rot, Object* op,

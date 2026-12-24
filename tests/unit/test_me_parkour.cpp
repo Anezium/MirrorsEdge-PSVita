@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -325,8 +326,12 @@ static void check_coil_boost(const char* data, const char* alc, int hz, bool cei
         GeometryCollisionWorld barrier;
         const auto start = pos();
         const float gap = 2.f;
+        Object* owner = nullptr;
+        for (auto* a : w.actors())
+            if (!owner && a && w.get_bool(a, "bWorldGeometry") && w.get_bool(a, "bCollideActors") && !w.get_bool(a, "bDeleteMe")) owner = a;
+        CHECK(owner);
         barrier.geometry.add_box({start.x, start.y, start.z + actor_shape(w, pawn).half_extent.z + gap + 5},
-                                 {90, 90, 5});
+                                 {90, 90, 5}, owner, nullptr, CollisionSource::Box);
         barrier.geometry.finalize();
         struct Restore {
             CollisionWorld* prev = collision_world();
@@ -335,7 +340,9 @@ static void check_coil_boost(const char* data, const char* alc, int hz, bool cei
         set_collision_world(&barrier);
         const float vz = w.get_vec(pawn, "Velocity").z;
         me_tick_player_move(w, pawn, pad.dt);
-        CHECK(pos().z > start.z && pos().z <= start.z + gap + .001f);
+        // MoveActor (00C12050) stops a tenth of the step before the simple body of a mesh (00DBB00E).
+        std::printf("    ceiling, %d ticks a second: rose %.3f\n", hz, double(pos().z - start.z));
+        CHECK_NEAR(pos().z - start.z, gap - rise * .1f, .002f);
         CHECK_NEAR(w.get_float(move, "HeightBoostLeft"), 60.f - rise * 2, .001f);
         CHECK_NEAR(w.get_vec(pawn, "Velocity").z, vz, .001f);
         return;
@@ -1214,16 +1221,20 @@ TEST(me_parkour_sp00_curb) {
 }
 
 TEST(me_parkour_projects_in_3d_and_returns_segment_units) {
-    const Vec3 samples[]{{0,0,0}, {0,0,0}, {0,0,8}, {6,0,8}};
+    const Vec3 samples[]{{0,0,0}, {0,0,8}, {6,0,8}, {12,0,8}};
     Vec3 p{2,0,3};
-    CHECK(me_closest_spline_point(samples, 4, p, p) == 1.375f);
+    CHECK(me_closest_spline_point(samples, 4, p, p) == .375f);
     CHECK(p.x == 0 && p.z == 3);
-    CHECK(me_closest_spline_point(samples, 4, {3,1,8}, p) == 2.5f);
+    CHECK(me_closest_spline_point(samples, 4, {3,1,8}, p) == 1.5f);
     CHECK(p.x == 3 && p.y == 0 && p.z == 8);
-    CHECK(me_closest_spline_point(samples, 4, {12,0,8}, p) == 3);
-    CHECK(p.x == 6 && p.z == 8);
-    CHECK(me_closest_spline_point(samples, 4, {0,0,1}, p, 2) == 2);
-    CHECK(p.z == 8);
+    // GOG 0x012a9740: past an end the parameter stops there, the point does not.
+    CHECK(me_closest_spline_point(samples, 4, {18,0,8}, p) == 3);
+    CHECK(p.x == 18 && p.z == 8);
+    // From a hint the search only goes on while the samples come nearer: a curve that returns above itself keeps its side.
+    const Vec3 hairpin[]{{0,0,0}, {10,0,0}, {20,0,0}, {30,0,0}, {20,0,4}, {10,0,4}, {0,0,4}};
+    CHECK(me_closest_spline_point(hairpin, 7, {12,0,3}, p) == 4.8f);
+    CHECK(me_closest_spline_point(hairpin, 7, {12,0,3}, p, 1) == 1.2f);
+    CHECK(p.x == 12 && p.z == 0);
     CHECK(me_closest_spline_point(nullptr, 0, {}, p) < 0);
 }
 
@@ -1380,6 +1391,60 @@ TEST(me_parkour_flush_inside_a_command_leaves_no_key_behind) {
     input.update(MeL1 | MeL2, send);
     input.update(0, send);
     CHECK(events == std::vector<std::string>({"Jump", "StopJump", "Crouch", "StopCrouch"}));
+}
+
+TEST(me_parkour_controller_types_follow_the_bindings) {
+    std::map<std::string, std::string> file{
+        {"XboxTypeS_LeftShoulder", "GBA_Jump"}, {"XboxTypeS_LeftTrigger", "GBA_Crouch"},
+        {"XboxTypeS_RightShoulder", "GBA_LookBehind"}, {"XboxTypeS_RightTrigger", "GBA_Fire"},
+        {"XboxTypeS_LeftX", "GBA_Strafe_Gamepad"}, {"XboxTypeS_RightX", "GBA_Turn_Gamepad"}};
+    auto command = [&](const char* key, std::string& out) {
+        const auto at = file.find(key);
+        if (at == file.end()) return false;
+        out = at->second;
+        return true;
+    };
+    // What a press and a release of each button send. Start acts on the release.
+    const std::vector<std::pair<uint32_t, std::vector<std::string>>> usual{
+        {MeCross, {"UsePress", "UseRelease"}}, {MeSquare, {"AttackPress", "AttackRelease"}},
+        {MeCircle, {"LookAtPress", "LookAtRelease"}}, {MeTriangle, {"PressedSwitchWeapon"}},
+        {MeL1, {"Jump", "StopJump"}}, {MeR1, {"LookBehind"}}, {MeL2, {"Crouch", "StopCrouch"}},
+        {MeR2, {"AttemptReactionTime"}}, {MeStart, {"PauseGame"}}, {MeUp, {"ZoomWeapon"}}};
+    MeParkourInput input;
+    auto check = [&](bool swapped) {
+        for (const auto& [button, expected] : usual) {
+            const uint32_t pressed = !swapped ? button : button == MeL1 ? MeL2 : button == MeL2 ? MeL1 : button;
+            std::vector<std::string> sent;
+            auto send = [&](const char* action) { sent.emplace_back(action); };
+            input.update(input.actions(pressed), send);
+            input.update(input.actions(0), send);
+            CHECK(sent == expected);
+        }
+    };
+    check(false);
+    for (int type = 0; type < 4; ++type) {  // A, B the sticks, C the shoulders, D both; each as the script writes it
+        auto bindings = file;
+        if (type & 1) std::swap(bindings["XboxTypeS_LeftX"], bindings["XboxTypeS_RightX"]);
+        if (type & 2) {
+            std::swap(bindings["XboxTypeS_LeftShoulder"], bindings["XboxTypeS_RightShoulder"]);
+            std::swap(bindings["XboxTypeS_LeftTrigger"], bindings["XboxTypeS_RightTrigger"]);
+        }
+        std::swap(file, bindings);
+        input.bind(command);
+        std::swap(file, bindings);
+        CHECK_EQ(input.sticks_swapped(), bool(type & 1));
+        CHECK_EQ(input.shoulders_swapped(), bool(type & 2));
+        check(type & 2);
+        if (!(type & 2))
+            for (uint32_t buttons = 0; buttons < 1024; ++buttons) CHECK_EQ(input.actions(buttons), buttons);
+        CHECK_EQ(input.actions(MeL1 | MeL2 | MeUp), uint32_t(MeL1 | MeL2 | MeUp));
+    }
+    MeParkourInput next;
+    next.take_keys(input);
+    CHECK(next.sticks_swapped() && next.shoulders_swapped());
+    file.clear();  // a list without the pad leaves the last choice
+    input.bind(command);
+    CHECK(input.sticks_swapped() && input.shoulders_swapped());
 }
 
 TEST(me_parkour_combat_edges_use_exported_commands) {

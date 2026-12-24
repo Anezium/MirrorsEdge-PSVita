@@ -669,6 +669,68 @@ TEST(matinee_me_carries_walking_pawns_with_a_rotating_and_descending_base) {
 
 // World reports what joins, leaves or changes its Base, and the index of attached
 // actors moves that one actor. A mover must carry the same actors as with a full pass.
+// Stormdrain and Cranes: a scaffold falls when she steps on it. AActor::SetBase tells the mover, its script tells Kismet.
+TEST(matinee_me_a_pawn_on_a_mover_starts_its_kismet_event) {
+    const auto* root = configured_dir("ME_CAMPAIGN_PLAIN");
+    if (!root) { amrtest::skip("set ME_CAMPAIGN_PLAIN to unpacked game data"); return; }
+    Fixture f;
+    std::string err;
+    for (auto name : {"Core", "Engine"}) {
+        auto package = Package::load_file(std::string(root) + "/" + name + ".upk", &err);
+        if (!package) throw std::runtime_error(err);
+        f.lk.add_package(std::move(package));
+    }
+    if (!f.load({})) { CHECK(false); return; }
+    RetailMovement retail;
+    register_engine_actor_natives(*f.vm, *f.world);
+    register_kismet_natives(*f.vm, *f.world);
+    auto b = f.builder();
+    auto& w = *f.world;
+    auto* plank = b.make("Engine.InterpActor", nullptr, "Plank");
+    auto* crate = b.make("Engine.InterpActor", nullptr, "Crate");
+    auto ride = make_rig(f, "Actor");
+    auto* event = b.make("Engine.SeqEvent_Mover", ride.seq, "OnPlank");
+    CHECK(plank && crate && event);
+    if (!plank || !crate || !event) return;
+    MeNativeState session;
+    f.vm->me_state = &session;
+    struct Leave { Vm& vm; ~Leave() { vm.me_state = nullptr; } } leave{*f.vm};
+    w.adopt_streamed_level(nullptr, {plank, crate});
+    w.set_object(event, "Originator", plank);
+    w.set_bool(event, "bPlayerOnly", false);
+    w.set_float(event, "ReTriggerDelay", 0.f);
+    const int32_t any = 0;
+    std::memcpy(event->props + Builder::prop(event, "MaxTriggerCount")->offset, &any, sizeof any);
+    Builder::add_object(ride.seq, "SequenceObjects", event);
+    CHECK(f.world->kismet()->adopt_sequence(ride.seq, &err));
+    w.begin_play();
+    auto* pawn = b.make("Engine.Pawn", nullptr, "Walker");  // without a game, the script of a pawn that begins removes it
+    CHECK(pawn);
+    if (!pawn) return;
+    const auto times = [&] {
+        int32_t n = 0;
+        std::memcpy(&n, event->props + Builder::prop(event, "TriggerCount")->offset, sizeof n);
+        return n;
+    };
+    const auto stand = [&](Object* on) { pawn_set_slide_base(w, pawn, on, {0, 0, 1}); };
+    CHECK_EQ(times(), 0);
+    stand(plank);
+    CHECK_EQ(times(), 1);
+    stand(plank);  // the same base again says nothing
+    CHECK_EQ(times(), 1);
+    update_actor_base(w, crate, plank);  // a crate is no pawn
+    CHECK_EQ(times(), 1);
+    stand(nullptr);
+    CHECK_EQ(times(), 2);  // the last pawn left: the other output of the same event
+    stand(plank);
+    CHECK_EQ(times(), 3);
+    w.set_vec(plank, "Velocity", {0, 0, 5});
+    stand(nullptr);
+    stand(plank);  // a plank that already moves does not start again
+    CHECK_EQ(times(), 4);
+    CHECK(w.event_errors().empty());
+}
+
 TEST(matinee_me_mover_carries_what_joined_and_leaves_what_left) {
     const auto* root = configured_dir("ME_CAMPAIGN_PLAIN");
     if (!root) { amrtest::skip("set ME_CAMPAIGN_PLAIN to unpacked game data"); return; }
@@ -1038,6 +1100,134 @@ TEST(matinee_me_door_opens_on_a_moving_cabin_and_stays_open) {
     CHECK(near(at.x - from.x, -20.f, .01f) && near(at.y - from.y, 10.f, .01f) && near(at.z - from.z, 5.f, .01f));
     const auto place = w.get_vec(door, "RelativeLocation");
     CHECK(near(place.x, 10.f, .01f) && near(place.y, 20.f, .01f) && near(place.z, 5.f, .01f));
+}
+
+// Play, Reverse, Stop, Pause and Change Dir of Mirror's Edge act from where the action is (0x00e52070, 0x00e522e0,
+// 0x00e51d70, 0x00e51dd0), and the place of the end chooses the output (0x00e44f80).
+TEST(matinee_me_inputs_go_on_from_the_present_position) {
+    const auto* root = configured_dir("ME_CAMPAIGN_PLAIN");
+    if (!root) { amrtest::skip("set ME_CAMPAIGN_PLAIN to unpacked game data"); return; }
+    Fixture f;
+    std::string err;
+    for (auto name : {"Core", "Engine"}) {
+        auto package = Package::load_file(std::string(root) + "/" + name + ".upk", &err);
+        if (!package) throw std::runtime_error(err);
+        f.lk.add_package(std::move(package));
+    }
+    if (!f.load({})) { CHECK(false); return; }
+    auto b = f.builder();
+    auto& w = *f.world;
+    auto& k = *f.kismet;
+    auto* door = b.make("Engine.InterpActor", nullptr, "Door");
+    CHECK(door);
+    if (!door) return;
+    w.adopt_streamed_level(nullptr, {door});
+    w.set_vec(door, "Location", {100, 0, 0});
+    auto rig = make_rig(f, "Actor");
+    bind_actor(f, rig, door);
+    Builder::set_byte(rig.track, "MoveFrame", 1);  // IMF_RelativeToInitial
+    Builder::vector_curve(rig.track, "PosTrack", {{0.f, {0, 0, 0}}, {1.f, {80, 0, 0}}});
+    CHECK(k.adopt_sequence(rig.seq, &err));
+    enum { Play, Reverse, Stop, Pause, Turn };
+    const auto* m = k.matinee();
+    const auto x = [&] { return w.get_vec(door, "Location").x - 100.f; };
+    const auto give = [&](int input, float dt) { CHECK(k.activate_input(rig.interp, input)); k.tick(dt); };
+    const auto on = [&] { return w.get_bool(rig.interp, "bActive"); };
+
+    give(Play, .25f);
+    CHECK(near(x(), 20.f));
+    give(Stop, .25f);  // the door stays, the action ends with the next update and sends nothing
+    CHECK(near(x(), 20.f) && on());
+    k.tick(.25f);
+    CHECK(near(x(), 20.f) && !on());
+    CHECK_EQ(m->completions() + m->reversals(), 0);
+    give(Play, .25f);  // no bRewindOnPlay: it goes on
+    CHECK(near(x(), 40.f));
+    give(Reverse, .125f);  // from here, not from the end
+    CHECK(near(x(), 30.f));
+    give(Play, .125f);  // a Play during a Reverse turns it forward
+    CHECK(near(x(), 40.f));
+    give(Pause, .25f);
+    k.tick(.25f);
+    CHECK(near(x(), 40.f) && on());
+    give(Pause, .125f);
+    CHECK(near(x(), 50.f));
+    give(Pause, .25f);
+    give(Turn, .125f);  // turns and clears the pause
+    CHECK(near(x(), 40.f));
+    give(Turn, .75f);
+    CHECK(near(x(), 80.f));
+    k.tick(.1f);
+    CHECK(!on());
+    CHECK_EQ(m->completions(), 1);
+    give(Play, .25f);  // already at the end
+    k.tick(.1f);
+    CHECK(near(x(), 80.f) && !on());
+    CHECK_EQ(m->completions(), 2);
+    give(Turn, .25f);  // on an action that sleeps the first update turns it once more: forward
+    k.tick(.1f);
+    CHECK(near(x(), 80.f) && !on());
+    CHECK_EQ(m->completions(), 3);
+    give(Reverse, .5f);
+    CHECK(near(x(), 40.f));
+    k.tick(.75f);
+    k.tick(.1f);
+    CHECK(near(x(), 0.f) && !on());
+    CHECK_EQ(m->reversals(), 1);
+    give(Pause, .1f);  // nothing to pause; it wakes up and ends at the start
+    k.tick(.1f);
+    CHECK(!on());
+    CHECK_EQ(m->reversals(), 2);
+
+    w.set_bool(rig.interp, "bRewindOnPlay", true);
+    give(Play, .5f);
+    give(Play, .125f);  // plays already: bRewindOnPlay alone does not count
+    CHECK(near(x(), 50.f));
+    w.set_bool(rig.interp, "bRewindIfAlreadyPlaying", true);
+    give(Play, .25f);
+    CHECK(near(x(), 20.f));
+    w.set_bool(rig.interp, "bNoResetOnRewind", true);
+    give(Play, .25f);  // from where the door stands
+    CHECK(near(x(), 40.f));
+    give(Stop, .1f);
+    k.tick(.1f);
+    CHECK(!on());
+    w.set_bool(rig.interp, "bForceStartPos", true);
+    w.set_float(rig.interp, "ForceStartPosition", .5f);
+    give(Play, 0.f);
+    CHECK_EQ(w.get_float(rig.interp, "Position"), 0.f);  // forced, then rewound by the second reading of the input
+    give(Stop, .1f);
+    k.tick(.1f);
+    w.set_bool(rig.interp, "bRewindIfAlreadyPlaying", false);
+    give(Play, .125f);
+    CHECK_EQ(w.get_float(rig.interp, "Position"), .625f);
+
+    // Reset leaves its Stop on the link: read by the next update, over with the one after.
+    Builder::input(rig.interp, Stop, "Stop");
+    const auto pin = apt::property(rig.interp, "InputLinks").element(Stop).field("bHasImpulse");
+    CHECK(pin.property && pin.data);
+    if (!pin.property || !pin.data) return;
+    bool_set(pin.property, const_cast<uint8_t*>(pin.data), true);
+    k.tick(.1f);
+    CHECK(on());
+    k.tick(.1f);
+    CHECK(!on());
+}
+
+// 0x00e41f70: a key on the new position waits for the next update, one at the very end does not.
+TEST(matinee_me_event_keys_fire_once_on_every_way) {
+    // key, last, now, length, reverse, jump, forwards, backwards, jumping
+    CHECK(matinee_event_due(0.f, 0.f, .1f, 1.f, false, false, true, false, false));
+    CHECK(!matinee_event_due(.1f, 0.f, .1f, 1.f, false, false, true, false, false));
+    CHECK(matinee_event_due(.1f, .1f, .2f, 1.f, false, false, true, false, false));
+    CHECK(matinee_event_due(1.f, .9f, 1.f, 1.f, false, false, true, false, false));
+    CHECK(!matinee_event_due(.5f, 0.f, .9f, 1.f, false, true, true, true, false));
+    CHECK(matinee_event_due(.5f, 0.f, .9f, 1.f, false, true, false, false, true));
+    CHECK(!matinee_event_due(0.f, 1.f, 0.f, 1.f, false, true, true, true, true));
+    CHECK(matinee_event_due(1.f, 1.f, .9f, 1.f, true, false, true, true, false));
+    CHECK(!matinee_event_due(.9f, 1.f, .9f, 1.f, true, false, true, true, false));
+    CHECK(matinee_event_due(0.f, .1f, 0.f, 1.f, true, false, false, true, false));
+    CHECK(!matinee_event_due(0.f, .1f, 0.f, 1.f, true, false, true, false, false));
 }
 
 TEST(matinee_completed_dispatches_set_physics_before_pawn_tick) {
@@ -2387,22 +2577,23 @@ TEST(me_cinematic_cast_flight_office_and_player) {
     const auto* paper = rig(actor("Escape_Off_CS", 404));
     // The paper in the PC game's memory while Faith picks it up: X axis,
     // Z axis and position of its mesh in the world, every five frames.
+    // Its clock was laid on ours by the movement itself; our scene starts where the chain of the script ends.
     const struct { int frame; Vec3 x, z, pos; } paper_pc[] = {
-        {3454, {-0.906f, 0.423f, -0.009f}, {-0.423f, -0.906f, 0.009f}, {3904, 8017.4f, 12832}},
-        {3459, {-0.907f, 0.422f, -0.009f}, {-0.422f, -0.907f, 0.008f}, {3904.1f, 8017.4f, 12832}},
-        {3464, {-0.907f, 0.422f, -0.01f}, {-0.422f, -0.907f, 0.007f}, {3904.1f, 8017.3f, 12832}},
-        {3469, {-0.907f, 0.422f, -0.01f}, {-0.422f, -0.907f, 0.007f}, {3903.9f, 8016.7f, 12832}},
-        {3474, {-0.907f, 0.422f, -0.01f}, {-0.334f, -0.704f, 0.626f}, {3904.2f, 8013.1f, 12832}},
-        {3479, {-0.909f, 0.39f, 0.147f}, {0.144f, -0.037f, 0.989f}, {3903.1f, 8011.5f, 12835}},
-        {3484, {-0.865f, 0.307f, 0.398f}, {0.381f, -0.116f, 0.917f}, {3900.1f, 8009.2f, 12842}},
-        {3489, {-0.524f, 0.412f, 0.746f}, {0.408f, -0.648f, 0.644f}, {3895.7f, 8006.8f, 12849}},
-        {3494, {-0.027f, 0.399f, 0.916f}, {0.797f, -0.545f, 0.261f}, {3889.8f, 8002.8f, 12860}},
-        {3499, {0.379f, 0.504f, 0.776f}, {0.913f, -0.341f, -0.225f}, {3887.5f, 7998.7f, 12868}},
-        {3504, {0.478f, 0.564f, 0.673f}, {0.865f, -0.17f, -0.472f}, {3883.4f, 7994.3f, 12871}},
-        {3509, {0.453f, 0.549f, 0.703f}, {0.849f, -0.023f, -0.528f}, {3879.2f, 7992.2f, 12873}},
-        {3514, {0.423f, 0.56f, 0.712f}, {0.834f, 0.066f, -0.548f}, {3874.9f, 7989.8f, 12874}},
-        {3519, {0.412f, 0.569f, 0.711f}, {0.816f, 0.117f, -0.566f}, {3871.1f, 7986.8f, 12875}},
-        {3524, {0.418f, 0.577f, 0.702f}, {0.792f, 0.147f, -0.592f}, {3867.2f, 7983.4f, 12876}},
+        {3451, {-0.906f, 0.423f, -0.009f}, {-0.423f, -0.906f, 0.009f}, {3904, 8017.4f, 12832}},
+        {3456, {-0.907f, 0.422f, -0.009f}, {-0.422f, -0.907f, 0.008f}, {3904.1f, 8017.4f, 12832}},
+        {3461, {-0.907f, 0.422f, -0.01f}, {-0.422f, -0.907f, 0.007f}, {3904.1f, 8017.3f, 12832}},
+        {3466, {-0.907f, 0.422f, -0.01f}, {-0.422f, -0.907f, 0.007f}, {3903.9f, 8016.7f, 12832}},
+        {3471, {-0.907f, 0.422f, -0.01f}, {-0.334f, -0.704f, 0.626f}, {3904.2f, 8013.1f, 12832}},
+        {3476, {-0.909f, 0.39f, 0.147f}, {0.144f, -0.037f, 0.989f}, {3903.1f, 8011.5f, 12835}},
+        {3481, {-0.865f, 0.307f, 0.398f}, {0.381f, -0.116f, 0.917f}, {3900.1f, 8009.2f, 12842}},
+        {3486, {-0.524f, 0.412f, 0.746f}, {0.408f, -0.648f, 0.644f}, {3895.7f, 8006.8f, 12849}},
+        {3491, {-0.027f, 0.399f, 0.916f}, {0.797f, -0.545f, 0.261f}, {3889.8f, 8002.8f, 12860}},
+        {3496, {0.379f, 0.504f, 0.776f}, {0.913f, -0.341f, -0.225f}, {3887.5f, 7998.7f, 12868}},
+        {3501, {0.478f, 0.564f, 0.673f}, {0.865f, -0.17f, -0.472f}, {3883.4f, 7994.3f, 12871}},
+        {3506, {0.453f, 0.549f, 0.703f}, {0.849f, -0.023f, -0.528f}, {3879.2f, 7992.2f, 12873}},
+        {3511, {0.423f, 0.56f, 0.712f}, {0.834f, 0.066f, -0.548f}, {3874.9f, 7989.8f, 12874}},
+        {3516, {0.412f, 0.569f, 0.711f}, {0.816f, 0.117f, -0.566f}, {3871.1f, 7986.8f, 12875}},
+        {3521, {0.418f, 0.577f, 0.702f}, {0.792f, 0.147f, -0.592f}, {3867.2f, 7983.4f, 12876}},
     };
     size_t paper_checked = 0;
     for (; frame < 4300 && hidden < 0; ++frame) {
@@ -2513,8 +2704,8 @@ TEST(me_cinematic_cast_flight_office_and_player) {
     story.set_action_observer({});
     std::printf("    Office show=%d start=%d hide=%d visible=%d\n", shown, start, hidden, visible);
     CHECK_EQ(shown, 256);
-    CHECK_EQ(start, 283);
-    CHECK_EQ(hidden, 4195);
+    CHECK_EQ(start, 281);
+    CHECK_EQ(hidden, 4192);
     CHECK(moved && camera_moved && w.get_bool(kate, "bHidden"));
     CHECK_EQ(paper_checked, std::size(paper_pc));
     if (cooked) {

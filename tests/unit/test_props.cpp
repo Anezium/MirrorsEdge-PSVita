@@ -586,6 +586,43 @@ TEST(instance_parses_tagged_block) {
     struct_destroy(o->cls, o->props);
 }
 
+// An enum of n names ends with its _MAX value: the PC writes that one, and any above it, as NAME_None.
+TEST(instance_reads_none_as_the_last_value_of_the_enum) {
+    TaggedPackage t;
+    PkgBuilder& b = t.b;
+    const int32_t face = b.add_export(t.enum_cls, 0, 0, "EFace");
+    t.enum_body(face, {"FaceLeft", "FaceTop", "EFace_MAX"});
+    const int32_t thing = b.add_export(0, 0, 0, "Thing");
+    const int32_t docked = b.add_export(t.bytep, 0, thing, "Docked"), free = b.add_export(t.bytep, 0, thing, "Free");
+    const int32_t gone = b.add_export(t.bytep, 0, thing, "Gone"), absent = b.add_export(t.bytep, 0, thing, "Absent");
+    const int32_t inst = b.add_export(thing, 0, 0, "Thing0");
+    t.prop_field(docked, free, 0x1, face);
+    t.prop_field(free, gone, 0x1, face);
+    t.prop_field(gone, absent, 0x1, face);
+    t.prop_field(absent, 0, 0x1, face);
+    t.class_body(thing, 0, docked, 0);
+    Bytes tags;
+    t.tag_byte_enum(tags, "Docked", "EFace", "FaceTop");
+    t.tag_byte_enum(tags, "Free", "EFace", "None");
+    t.tag_byte_enum(tags, "Gone", "EFace", "FaceOfAnOlderBuild");
+    t.object_body(inst, tags);
+    Linker lk;
+    lk.add_package(Package::load("T", b.build(), nullptr));
+    lk.link();
+    InstanceStats st;
+    instantiate_all(lk, &st);
+    Object* o = lk.find("T.Thing0");
+    CHECK(o && o->props);
+    if (!o || !o->props) return;
+    const auto value = [&](const char* name) { return int(o->props[o->cls->find_prop(names().make(name))->offset]); };
+    CHECK_EQ(value("Docked"), 1);
+    CHECK_EQ(value("Free"), 2);
+    CHECK_EQ(value("Gone"), 2);
+    CHECK_EQ(value("Absent"), 0);
+    CHECK_EQ(st.enum_value_missing, 1);  // only the name that is not None is reported
+    struct_destroy(o->cls, o->props);
+}
+
 // Hulls are arrays of immutable structs of floats. They are read in one go,
 // a struct with another member or a short array goes through the slow reader.
 TEST(instance_reads_arrays_of_plain_numbers_like_single_values) {

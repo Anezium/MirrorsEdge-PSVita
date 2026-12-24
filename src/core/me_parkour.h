@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -20,14 +21,26 @@ struct PadSample;
 
 Object* me_current_move(World& world, Object* pawn);
 Vec3 me_safe_normal(Vec3 v, bool planar = false);
+Rot3 me_vector_rotation(Vec3 v);  // FVector::Rotation, 0x0116e670
+// The same with the square of the length from the caller: the order of its sum decides the last bit.
+Vec3 me_normal(Vec3 v, float square);
+Vec3 me_safe_normal_zyx(Vec3 v);  // the length adds z, y, x
+float me_inv_sqrt(float square);
 // `batch` is the caller's group of sweeps. Its rays join the group, and it comes
 // back as 0 when script ran.
 Vec3 me_check_ledge(World& world, Object* pawn, Vec3 delta, uint64_t* batch = nullptr);
 float me_pawn_gravity_z(World& world, Object* pawn);
+Object* me_move_at(World& world, Object* pawn, uint8_t state);  // Pawn.Moves[state]
+struct MeZiplineStep;
+// APawn::physFlying (0x00f00c30). The first gives the pawn the speed of this tick and returns the way to go.
+Vec3 me_flight(World& world, Object* pawn, Object* move, const MeZiplineStep& step, float dt);
+void me_fly(World& world, Object* pawn, float dt);  // the whole tick, with what a wall does to her
+long double me_pawn_gravity_wide(World& world, Object* pawn);  // before the rounding to a float
 bool me_precise_walk_velocity(World& w, Object* pawn, Vec3& velocity, Vec3 acc, float speed, float dt);
 float me_slide_friction(World& world, Object* pawn);
 void me_offset_mesh_xy(World& world, Object* pawn, Vec3 offset, bool world_space);
 void me_tick_pawn_special(World& world, Object* pawn, float dt);
+void me_tick_zipline(World& world, Object* pawn, Object* move, float dt);  // before the flight
 void me_tick_player_move(World& world, Object* pawn, float dt);
 // Longest step of the local player's fall, in seconds; 0 follows the frame.
 // The console sets 1/60: ledge grabs then work as on a PC at 60 Hz. The
@@ -38,11 +51,13 @@ inline float me_fall_step = 0.f;
 inline bool me_edge_push_stops_grab = true;
 void me_advance_coil(World& world, Object* pawn, Object* move, float dt);
 void me_tick_bot_move(World& world, Object* pawn, float dt);
+void me_prepare_bot_path(World& world, Object* bot, Object* pawn, Object* spec, Object* goal);
 
 // ME-only mask; L2 and R2 are logical triggers, not physical Vita key codes.
 enum MeButton : uint32_t {
     MeCross = 1 << 0, MeSquare = 1 << 1, MeCircle = 1 << 2, MeTriangle = 1 << 3,
-    MeL1 = 1 << 4, MeR1 = 1 << 5, MeL2 = 1 << 6, MeR2 = 1 << 7, MeStart = 1 << 8
+    MeL1 = 1 << 4, MeR1 = 1 << 5, MeL2 = 1 << 6, MeR2 = 1 << 7, MeStart = 1 << 8,
+    MeUp = 1 << 9
 };
 
 // Velocity for TdMove's precise flying (0) and arcing (2) vault legs.
@@ -50,7 +65,10 @@ Vec3 me_vault_velocity(Vec3 remaining, float speed, float vertical, float gravit
                        float dt, bool arc);
 
 // TdMovementVolume uses segment units for projection, normalized time for slope.
-float me_closest_spline_point(const Vec3* points, int count, Vec3 pos, Vec3& closest, int hint = 0);
+float me_closest_spline_point(const Vec3* points, int count, Vec3 pos, Vec3& closest, int hint = -1);
+
+// A box at rest against the world, the movers and the actors that block, never the pawns.
+bool me_box_meets_world(World& w, Object* pawn, Vec3 center, Vec3 extent);
 
 class MeParkourInput {
 public:
@@ -64,14 +82,28 @@ public:
     void flush(const Send& send) { release(~0u, send); }
     void flush(World& w, Object* controller);
     // Continue the presses of another input without sending them again.
-    void take_keys(const MeParkourInput& other) { held_ = other.held_; down_ = other.down_; }
+    void take_keys(const MeParkourInput& other) {
+        held_ = other.held_; down_ = other.down_;
+        shoulders_swapped_ = other.shoulders_swapped_; sticks_swapped_ = other.sticks_swapped_;
+    }
+    // The four controller types of the options, read from the Bindings that they write in the PlayerInput.
+    // A, the game's own files: every button does what the table in me_parkour.cpp says. B: the sticks change
+    // places. C: the game exchanges L1 with R1 and L2 with R2; the console has two shoulders, so Jump and Crouch
+    // change places and the others stay (owner's choice, 24 Dec 2026). D: both.
+    void bind(const Object* player_input);
+    void bind(const std::function<bool(const char* key, std::string& command)>& command);
+    uint32_t actions(uint32_t buttons) const;  // the buttons of that table that do the same
+    bool shoulders_swapped() const { return shoulders_swapped_; }
+    bool sticks_swapped() const { return sticks_swapped_; }
     bool tick(MeWorld& session, const PadSample& sample);
+    void move_by_clip(World& w, Object* pawn, float dt);
     // The pawn whose checkpoint touches the next tick may still undo.
     Object* checkpoint_pawn() const { return checkpoint_pawn_; }
 
 private:
     void release(uint32_t buttons, const Send& send);
-    void apply_root_motion(World& w, Object* pawn);
+    // The PC takes the step of a clip when the mesh ticks and moves the pawn by it in her next tick (00EFC460).
+    void take_root_motion(World& w, Object* pawn);
     void check_checkpoints(MeWorld& session, Object* pawn);
     struct CheckpointBrush {
         Object* volume;
@@ -90,9 +122,14 @@ private:
     std::unordered_map<Object*, Clip> roots_;
     Object* last_clip_ = nullptr;
     float last_time_ = 0;
+    Vec3 step_{};             // of the clip in the last tick
+    uint8_t step_state_ = 0;  // MovementState of that tick
     uint32_t down_ = 0;  // buttons of the last sample
     uint32_t held_ = 0;  // those whose press was sent and whose release was not
+    bool shoulders_swapped_ = false, sticks_swapped_ = false;
 };
 
+// What ATdPawn (012baa50) sets on a clip after a slot has started it.
+void me_set_custom_anim_options(World& world, Object* slot, Object* sequence, bool root_motion, bool root_rotation);
 void register_me_parkour_natives(World& world, Vm& vm);
 }  // namespace amr

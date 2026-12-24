@@ -217,7 +217,7 @@ bool decode_profile(const uint8_t* bytes, size_t size, MeProfile& out, std::stri
     return true;
 }
 
-bool read_file(const std::string& path, std::vector<uint8_t>& out, std::string& error) {
+bool read_file(const std::string& path, std::vector<uint8_t>& out, std::string& error, size_t limit = 4096) {
     out.clear();
 #ifdef __vita__
     const auto fd = sceIoOpen(path.c_str(), SCE_O_RDONLY, 0);
@@ -233,7 +233,7 @@ bool read_file(const std::string& path, std::vector<uint8_t>& out, std::string& 
         }
         if (!n) break;
         out.insert(out.end(), buffer.begin(), buffer.begin() + n);
-        if (out.size() > 4096) {
+        if (out.size() > limit) {
             sceIoClose(fd);
             out.clear();
             return malformed(error, "profile read exceeds size limit");
@@ -260,7 +260,7 @@ bool read_file(const std::string& path, std::vector<uint8_t>& out, std::string& 
         }
         if (!n) break;
         out.insert(out.end(), buffer.begin(), buffer.begin() + n);
-        if (out.size() > 4096) {
+        if (out.size() > limit) {
             close(fd);
             out.clear();
             return malformed(error, "profile read exceeds size limit");
@@ -463,20 +463,17 @@ bool ensure_me_save_dir(const std::string& dir, std::string& error) {
 }
 
 namespace {
-bool replace_profile(const std::string& dir, const std::vector<uint8_t>& bytes, std::string& error) {
+// Puts `bytes` at `path`. Only a primary that `valid` accepts may replace the recovery backup.
+bool replace_file(const std::string& dir, const std::string& path, const std::vector<uint8_t>& bytes,
+                  bool (*valid)(const std::string& path), std::string& error) {
     if (!ensure_me_save_dir(dir, error)) return false;
-    const std::string path = me_profile_path(dir);
     const std::string temp = path + ".tmp";
     const std::string backup = path + ".bak";
     if (!write_file_synced(temp, bytes, error)) {
         remove_file(temp);
         return false;
     }
-
-    // Only a complete, valid current primary may replace the recovery backup.
-    MeProfile previous;
-    std::string ignored;
-    if (decode_file(path, previous, ignored) && !copy_file_atomic(path, backup, error)) {
+    if (valid(path) && !copy_file_atomic(path, backup, error)) {
         remove_file(temp);
         return false;
     }
@@ -486,6 +483,40 @@ bool replace_profile(const std::string& dir, const std::vector<uint8_t>& bytes, 
         return false;
     }
     return sync_directory(dir, error);
+}
+
+bool replace_profile(const std::string& dir, const std::vector<uint8_t>& bytes, std::string& error) {
+    return replace_file(dir, me_profile_path(dir), bytes, [](const std::string& path) {
+        MeProfile previous;
+        std::string ignored;
+        return decode_file(path, previous, ignored);
+    }, error);
+}
+
+// settings.sav: "MEST", the version, the size of the content, its CRC-32, the content.
+constexpr uint8_t kSettingsMagic[4] = {'M', 'E', 'S', 'T'};
+constexpr uint32_t kSettingsVersion = 1;
+constexpr size_t kSettingsHeader = 16;
+constexpr size_t kSettingsLimit = 65536;
+
+std::string settings_path(const std::string& dir) {
+    return me_profile_path(dir).substr(0, me_profile_path(dir).size() - std::strlen(kMeProfileFilename)) +
+           kMeSettingsFilename;
+}
+
+bool read_settings(const std::string& path, std::vector<uint8_t>& out, std::string& error, bool* found = nullptr) {
+    std::vector<uint8_t> bytes;
+    if (!read_file(path, bytes, error, kSettingsLimit)) return false;
+    if (found) *found = true;
+    if (bytes.empty()) return malformed(error, "empty settings");
+    if (bytes.size() < kSettingsHeader || std::memcmp(bytes.data(), kSettingsMagic, 4) != 0)
+        return malformed(error, "not a settings file");
+    if (get32(bytes.data() + 4) != kSettingsVersion) return malformed(error, "settings version");
+    if (get32(bytes.data() + 8) != bytes.size() - kSettingsHeader) return malformed(error, "settings size");
+    if (get32(bytes.data() + 12) != crc32(bytes.data() + kSettingsHeader, bytes.size() - kSettingsHeader))
+        return malformed(error, "settings checksum");
+    out.assign(bytes.begin() + ptrdiff_t(kSettingsHeader), bytes.end());
+    return true;
 }
 
 // The saves that a frame asked for. The game thread fills `waiting`, the card thread `ended`.
@@ -583,6 +614,51 @@ std::string describe(const MeProfileReceipt& r) {
            " card_ms=" + std::to_string(r.card_us / 1000) + " tries=" + std::to_string(r.tries) +
            " replaced=" + std::to_string(r.replaced) + " thread=" + std::to_string(int(!me_save_inline)) +
            (r.error.empty() ? "" : " error=" + r.error);
+}
+
+void save_me_settings_later(const std::string& dir, const std::vector<uint8_t>& content) {
+    std::vector<uint8_t> bytes(kSettingsHeader);
+    std::memcpy(bytes.data(), kSettingsMagic, 4);
+    put32(bytes, 4, kSettingsVersion);
+    put32(bytes, 8, uint32_t(content.size()));
+    put32(bytes, 12, crc32(content.data(), content.size()));
+    bytes.insert(bytes.end(), content.begin(), content.end());
+    auto write = [dir, bytes = std::move(bytes)] {
+        MeProfileReceipt receipt;
+        receipt.checkpoint = kMeSettingsFilename;
+#ifdef __vita__
+        sceKernelPowerLock(SCE_KERNEL_POWER_TICK_DEFAULT);
+#endif
+        for (receipt.tries = 1; receipt.tries <= 2 && !receipt.ok; ++receipt.tries) {
+            receipt.error.clear();
+            receipt.ok = replace_file(dir, settings_path(dir), bytes, [](const std::string& path) {
+                std::vector<uint8_t> previous;
+                std::string ignored;
+                return read_settings(path, previous, ignored);
+            }, receipt.error);
+        }
+#ifdef __vita__
+        sceKernelPowerUnlock(SCE_KERNEL_POWER_TICK_DEFAULT);
+#endif
+        if (!receipt.ok) report_save(std::move(receipt));
+    };
+    if (me_save_inline) return write();
+    CardWriter::shared().post(std::move(write));
+}
+
+MeSettingsFile load_me_settings(const std::string& dir, std::vector<uint8_t>& content, std::string& error) {
+    error.clear();
+    content.clear();
+    finish_me_profile_saves(kMeSaveLimitMs);
+    std::string second;
+    bool found = false;
+    if (read_settings(settings_path(dir), content, error, &found) ||
+        read_settings(settings_path(dir) + ".bak", content, second, &found)) {
+        error.clear();
+        return MeSettingsFile::Good;
+    }
+    if (!found) error.clear();
+    return found ? MeSettingsFile::Bad : MeSettingsFile::None;
 }
 
 bool finish_me_profile_saves(unsigned limit_ms) { return CardWriter::shared().wait(limit_ms); }
