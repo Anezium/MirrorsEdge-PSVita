@@ -443,6 +443,89 @@ TEST(audio_mixer_muffled_voice_loses_its_high_tones) {
     CHECK(left(300., 1.f) > 1000.);
 }
 
+// 00B7DD60: between two distances the high tones fall in a straight line, also in a sound that keeps its level. A second node
+// over the wave multiplies, and so does the mix group. The library never gets less than a hundredth (010D71B0).
+TEST(audio_mixer_a_distant_sound_loses_its_high_tones) {
+    const auto left = [](float away, float group, bool two) {
+        const uint32_t frames = 48000;
+        std::vector<uint8_t> enc;
+        ima_encode(tone(48000, frames, 1, 5000., 9000).data(), frames, 1, &enc);
+        AudioAsset asset = make_asset("P", "tone", 48000, 1, frames);
+        AudioMixer mixer;
+        mixer.add_asset(asset, enc);
+        mixer.set_capture(true);
+        AudioPlan plan;
+        plan.pc_audio = true;
+        AudioLeaf leaf{asset.key()};
+        leaf.spatial = leaf.attenuate = false;
+        leaf.low_pass = true;
+        leaf.lpf_radius_min = 400.f;
+        leaf.lpf_radius_max = 4000.f;
+        if (two) leaf.outer.push_back(leaf.falloff());
+        plan.leaves.push_back(leaf);
+        mixer.set_listener({100.f, 200.f, 300.f}, 0.f, 0.f);
+        const Vec3 source{100.f + away, 200.f, 300.f};
+        const uint32_t id = mixer.play(plan, "cue", "Default", &source, 1.f, 1.f);
+        mixer.modulate(id, 0, 1.f, 1.f, group);
+        for (int i = 0; i < 20; ++i) mixer.tick(1.f / 60.f);
+        return rms_of(mixer.captured(), 4000, 20000);
+    };
+    const double near = left(300.f, 1.f, false);
+    CHECK(near > 1000.);
+    CHECK_NEAR(left(1300.f, 1.f, false) / near, .75, .01);
+    CHECK_NEAR(left(3100.f, 1.f, false) / near, .25, .01);
+    CHECK_NEAR(left(1300.f, .4f, false) / near, .3, .01);
+    CHECK_NEAR(left(2200.f, 1.f, true) / near, .25, .01);
+    CHECK_NEAR(left(9000.f, 1.f, false) / near, .01, .003);
+    sound_far_tones_stay = true;
+    CHECK_NEAR(left(3100.f, 1.f, false) / near, 1., 1e-6);
+    sound_far_tones_stay = false;
+}
+
+// The mixer thread can be a few ticks behind the game: the next turn of a loop is heard in full, and so is the end of the last.
+TEST(audio_mixer_next_turn_of_a_loop_is_heard) {
+    for (bool threaded : {false, true}) {
+        const uint32_t frames = 4800;
+        std::vector<uint8_t> enc;
+        ima_encode(tone(48000, frames, 1, 1000., 9000).data(), frames, 1, &enc);
+        AudioAsset asset = make_asset("P", "tone", 48000, 1, frames);
+        AudioMixer mixer;
+        size_t heard = 0;
+        const auto sink = [&](const int16_t* pcm, size_t n) {
+            for (size_t i = 0; i < n; ++i) heard += pcm[2 * i] || pcm[2 * i + 1];
+        };
+        CHECK(mixer.configure_output(threaded, sink));
+        mixer.add_asset(asset, enc);
+        int ended = 0;
+        mixer.set_event_sink([&](const AudioMixer::Event& e) { ended += e.kind == AudioMixer::Event::Kind::Finish && e.leaf >= 0; });
+        AudioPlan plan;
+        plan.pc_audio = true;
+        AudioLeaf leaf{asset.key()};
+        leaf.spatial = leaf.attenuate = false;
+        plan.leaves.push_back(leaf);
+        plan.rounds.push_back({0, leaf});
+        const uint32_t id = mixer.play(plan, "cue", "Default", nullptr, 1.f, 1.f);
+        mixer.hold_output(true);
+        for (int turn = 1, i = 0; i < 200; ++i) {
+            mixer.tick(1.f / 60.f);
+            if (i == 20) mixer.hold_output(false);
+            if (ended == turn && turn < 10) {
+                CHECK(mixer.add(id, plan, {0}));
+                ++turn;
+            }
+        }
+        mixer.flush_output();
+        CHECK_EQ(ended, 10);
+        CHECK(mixer.playing(id));
+        CHECK(heard > 9 * frames && heard < 10 * frames + 100);
+        mixer.fade(id, .05f, 0.f);  // in the silence between two turns
+        CHECK(mixer.add(id, plan, {0}));
+        for (int i = 0; i < 12; ++i) mixer.tick(1.f / 60.f);
+        mixer.flush_output();
+        CHECK(!mixer.playing(id));
+    }
+}
+
 TEST(audio_mixer_ima_block_boundary_interpolates_next_predictor) {
     // Cursor 511.5 must interpolate +8000 and -8000 to zero.
     std::vector<int16_t> pcm = block_constants({8000, -8000}, 1);

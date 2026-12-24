@@ -605,7 +605,7 @@ else()
     tests/unit/test_actor_collision.cpp
     tests/unit/test_gxm_swizzle.cpp
     tests/unit/test_audio.cpp
-    tests/unit/test_me_audio.cpp
+    tests/unit/test_me_audio.cpp tests/unit/test_me_sound_loops.cpp
     tests/unit/test_me_body.cpp
     tests/unit/test_me_inherited_structs.cpp
     tests/unit/test_me_captions.cpp
@@ -921,7 +921,7 @@ else()
 
   # Includes the host port stub and the production SP01 adapter used by
   # the bank tests. Keep focused sanitizer builds independent of the suite.
-  add_executable(test_me_audio EXCLUDE_FROM_ALL tests/unit/test_main.cpp tests/unit/test_me_audio.cpp
+  add_executable(test_me_audio EXCLUDE_FROM_ALL tests/unit/test_main.cpp tests/unit/test_me_audio.cpp tests/unit/test_me_sound_loops.cpp
     tests/unit/test_me_vita_glue.cpp src/vita/me_hud_gxm.cpp src/vita/me_audio_bridge.cpp
     src/vita/me_sp01_vita.cpp src/vita/me_characters.cpp src/vita/scene_file.cpp
     src/vita/camera.cpp src/vita/npc_cull.cpp)

@@ -14,6 +14,7 @@ The executable is read, never launched and never changed. This folder holds addr
 | `host.cpp`, `host_*.cpp` | our side; `host_*.cpp` includes a source file of the runtime to reach its local functions |
 | `selftest.py` | the proof that the bench can go red |
 | `survey.py` | reads a list of functions and says which ones call nothing |
+| `openal_low_pass.py` | the low-pass filter of the sound library of the PC game against that of our mixer |
 
 ## Use
 
