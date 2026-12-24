@@ -159,11 +159,22 @@ void me_tick_climb(World& w, Object* pawn, Object* move, float dt) {
 }
 
 bool MeLadders::transfer(MeWorld& session, Object* pawn, Object* move, uint8_t hint, Vec3 (&out)[3]) const {
+    auto& w = session.world;
+    const bool found = me_transfer_to_ladder(w, pawn, move, hint, brushes_, [&](const MeLadderBrush& b, const Vec3& start, const Vec3& end, const Vec3& extent, float& time) {
+        const auto hit = session.volumes.trace(start, end, extent, b.component);
+        time = hit.time;
+        return hit.hit;
+    }, out);
+    if (found) w.set_byte(move, "TransferMove", 22);
+    return found;
+}
+
+bool me_transfer_to_ladder(World& w, Object* pawn, Object* move, uint8_t hint, const std::vector<MeLadderBrush>& brushes,
+                           const MeLadderTrace& trace, Vec3 (&out)[3]) {
     // UTdMove_GrabTransfer 0x01208520 searches movement volumes before
     // ledges. Without a lateral stick hint the controller supplies the ray.
-    auto& w = session.world;
     w.set_object(move, "TransferLadder", nullptr);
-    if (brushes_.empty() || hint == 3) return false;
+    if (brushes.empty() || hint == 3) return false;
     const int yaw = hint ? w.get_rot(pawn, "Rotation").yaw + (hint == 1 ? -16384 : 16384)
                          : w.get_rot(w.get_object(pawn, "Controller"), "Rotation").yaw;
     const float x = UeMath::get().cos_u(yaw), y = UeMath::get().sin_u(yaw);
@@ -179,10 +190,10 @@ bool MeLadders::transfer(MeWorld& session, Object* pawn, Object* move, uint8_t h
     auto* origin = w.get_byte(pawn, "MovementState") == 21 ? w.get_object(move, "Ladder") : nullptr;
     Object* found = nullptr;
     float best = 1.f;
-    for (const auto& b : brushes_) {
+    for (const auto& b : brushes) {
         if (b.volume == origin || !w.is_live(b.volume) || !w.get_bool(b.volume, "bCollideActors")) continue;
-        const auto hit = session.volumes.trace(start, end, extent, b.component);
-        if (hit.hit && hit.time <= best) { found = b.volume; best = hit.time; }
+        float time = 0.f;
+        if (trace(b, start, end, extent, time) && time <= best) { found = b.volume; best = time; }
     }
     if (!found) return false;
     const Rungs r(w, found);
@@ -191,7 +202,6 @@ bool MeLadders::transfer(MeWorld& session, Object* pawn, Object* move, uint8_t h
     out[1] = w.get_vec(found, "WallNormal");
     out[2] = {center.x, center.y, start.z};
     w.set_object(move, "TransferLadder", found);
-    w.set_byte(move, "TransferMove", 22);
     return true;
 }
 }  // namespace amr

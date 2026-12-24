@@ -398,6 +398,42 @@ move('climb_tick', 0x120ABE0, 0x120ACBA, 'src/core/me_ladder.cpp:123', 'TdMove_C
      [*[(f'pawn.Velocity+{4 * k}', 'f') for k in range(3)], *fired('StopClimbDownFast')], 'UTdMove_Climb::TickMove', events=['StopClimbDownFast'], host='climb_tick',
      **also(PULL, dict(objects={'ladder': 'TdLadderVolume'}, refs={'self.Ladder': 'ladder'}, arrays={'ladder.PawnLadderLocations': 6}, elements={'ladder.PawnLadderLocations': 'Core.Object.Vector'},
                        code=[(0x12A9FE0, 0x12AA073), (0x12AB3B0, 0x12AB49C)], stubs=ABOVE, note=ABOVE_NOTE)))
+
+
+# From a grip to a ladder or a pipe: up to three of them on the way.
+def pipes(m, this, args):
+    """UWorld::MultiLineCheck: the pipes on the way, in the order that the C library's qsort gives the hits (0x10F2DA0), nearest first."""
+    _, end, start, extent, flags, source, light = args
+    m.log['traces'] = 1
+    for name, at in (('end', end), ('start', start), ('extent', extent)):
+        for k, v in enumerate(vector(m, at)):
+            m.log[f'trace1.{name}+{4 * k}'] = v
+    if flags != 8:
+        raise BenchFailure(f'asks for {flags:x}')
+    given, at = m.log['values'], m.spans_by_label['records']
+    found = [(real(given[f'answer{n}.time']), n) for n in range(3) if given[f'answer{n}.hit']]
+    for last in range(len(found) - 1, 0, -1):  # below nine records qsort moves the first of the largest to the end
+        top = max(range(last + 1), key=lambda k: (found[k][0], -k))
+        found[top], found[last] = found[last], found[top]
+    for k, (time, n) in enumerate(found):
+        m.uc.mem_write(at + 0x4C * k, struct.pack('<19I', at + 0x4C * (k + 1) if k + 1 < len(found) else 0, m.objects[f'pipe{n}'], *[0] * 6, bits(time), *[0] * 10))
+    return at if found else 0
+
+
+THREE = range(3)
+PIPE = [f for n in THREE for f in (*axes(f'pipe{n}.Center', -5000, 5000), *axes(f'pipe{n}.WallNormal', -1, 1, far=False), *axes(f'pipe{n}.MoveDirection', -1, 1, far=False), F(f'pipe{n}.LadderType', 'y', 0, 1),
+        *[F(f'pipe{n}.{k}', 'f', 0, 60) for k in ('XYOffsetPipe', 'XYOffsetLadder', 'ZOffsetPipe', 'ZOffsetLadder')], F(f'answer{n}.hit', 'b', choices=[0, 1, 1, 1]), F(f'answer{n}.time', 'f', choices=[bits(v / 8) for v in range(9)]),
+        *[F(f'pipe{n}.PawnLadderLocations[{i}]+{4 * k}', 'f', -5000 if k < 2 else 40 * i - 20, 5000 if k < 2 else 40 * i + 20, far=False) for i in range(6) for k in THREE])]
+move('transfer_to_pipe', 0x1208520, 0x1208A07, 'src/core/me_ladder.cpp:161', 'TdMove_GrabTransfer',
+     [F('self.TransferHint', 'y', choices=[0, 1, 2]), F('pawn.MovementState', 'y', choices=[21, 21, 3]), F('climb.Ladder', 'r:pipe1'), *angles('pawn.Rotation'), *angles('controller.Rotation'), F('pawn.Location+0', 'f', -5000, 5000),
+      F('pawn.Location+4', 'f', -5000, 5000), F('pawn.Location+8', 'f', -20, 260), *AIR, *STANDING, *[F(f'self.{k}', 'f', lo, hi) for k, lo, hi in (('HandPlantExtentCheckHeight', 1, 30), ('HandPlantExtentCheckWidth', 1, 30),
+      ('HandPlantCheckHeight', 0, 200), ('Allowed2DTransferDistance', 50, 400))], *PIPE, *[F(f'pipe{n}.bCollideActors', 'b', choices=[1]) for n in THREE], *off(*[f'pipe{n}.bDeleteMe' for n in THREE])],
+     [('ret', 'b'), ('self.TransferLadder', 'r'), *[(f'out{n}+{4 * k}', 'f') for n in THREE for k in THREE], *[(f'trace1.{n}+{4 * k}', 'f') for n in ('start', 'end', 'extent') for k in THREE]], 'UTdMove_GrabTransfer: the ladder on the way',
+     args=['&out0', '&out1', '&out2'], ret='b', classes={'pawn': 0}, host='transfer_to_ladder', world=True, blocks={'out0': 12, 'out1': 12, 'out2': 12, 'records': 3 * 0x4C}, readable=['records'],
+     **also(dict(objects={'standing': 'TdPawn', 'stand': 'CylinderComponent', **BODY['objects']}, refs={**UNCROUCH['refs'], **BODY['refs']}, globals=UNCROUCH['globals'], stubs=UNCROUCH['stubs']), dict(objects={'controller': 'TdPlayerController', 'climb': 'TdMove_Climb', **{f'pipe{n}': 'TdLadderVolume' for n in THREE}}, refs={'pawn.Controller': 'controller', 'pawn.Moves[21]': 'climb', 'self.Ladder': 'pipe1'},
+                                arrays={'pawn.Moves': 22, **{f'pipe{n}.PawnLadderLocations': 6 for n in THREE}}, elements={f'pipe{n}.PawnLadderLocations': 'Core.Object.Vector' for n in THREE}, tables=SINES,
+                                code=[(0x1172060, 0x117208E), UNIT_AXES, (0xB93830, 0xB93870), (0x11F85A0, 0x11F8638), (0x12AA0E0, 0x12AA10F), (0x12A9FE0, 0x12AA073), (0x12AB3B0, 0x12AB49C)],
+                                stubs={0xC10F70: Stub('MultiLineCheck', 7, pipes), 0xB92990: Stub('cast', 0, on_stack), 0x1206AF0: Stub('cast', 0, on_stack), 0x11F9680: Stub('cast', 0, on_stack)})))
 SLIDE = [DT, F('pawn.Controller', 'r:controller'), F('pawn.Health', 'i', -20, 100), F('pawn.MoveActionHint', 'y', 0, 6), F('self.SlideAbortSpeed', 'f', 0, 400), *SPEED, *angles('controller.Rotation'),
          *angles('pawn.Rotation'), *axes('pawn.Floor', -1, 1), F('pawn.bCanUnCrouch', 'b'), F('pawn.bCollideWorld', 'b'), *PLACE, *STANDING, *hits(1), *QUIET]
 move('slide_tick', 0x11FDDE0, 0x11FDFCE, 'src/core/me_parkour.cpp:1954', 'TdMove_Slide',

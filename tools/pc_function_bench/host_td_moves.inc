@@ -168,4 +168,25 @@ const pcbench::Register coil("coil", in_world([](Bench& b, Object* move, Object*
     me_advance_coil(b.world, pawn, move, b.number("dt"));
 }));
 const pcbench::Register climb("climb_tick", in_world([](Bench& b, Object* move, Object* pawn) { me_tick_climb(b.world, pawn, move, b.number("dt")); }));
+const pcbench::Register to_pipe("transfer_to_ladder", in_world([](Bench& b, Object* move, Object* pawn) {
+    std::vector<MeLadderBrush> brushes;
+    for (const char* name : {"pipe0", "pipe1", "pipe2"}) brushes.push_back({b.object(name), nullptr});
+    Vec3 out[3]{};
+    b.loose("ret") = me_transfer_to_ladder(b.world, pawn, move, b.world.get_byte(move, "TransferHint"), brushes,
+        [&](const MeLadderBrush& at, const Vec3& start, const Vec3& end, const Vec3& extent, float& time) {
+            for (int n = 0; n < 3; ++n) {
+                if (brushes[size_t(n)].volume != at.volume) continue;
+                const std::string key = "answer" + std::to_string(n);
+                if (n == 0 || !b.loose("traces")) {
+                    auto& world = static_cast<MoveWorld&>(*collision_world());
+                    world.keep("trace1.start", start), world.keep("trace1.end", end), world.keep("trace1.extent", extent);
+                }
+                b.loose("traces") = 1;
+                time = b.number(key + ".time");
+                return b.loose(key + ".hit") != 0;
+            }
+            return false;
+        }, out);
+    for (int n = 0; n < 3; ++n) static_cast<MoveWorld&>(*collision_world()).keep("out" + std::to_string(n), out[n]);
+}));
 }  // namespace
