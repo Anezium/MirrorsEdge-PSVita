@@ -166,7 +166,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 218)
+## Behaviour of the original engine (`rule`, 219)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -357,6 +357,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The four controller types of the options and the weapon zoom, on a pad with two shoulders](rule-controller-types.md) | game | host-proven | The option "controller type" changed nothing: the pad used a fixed table. |
 | [The functions of the pawn, compared with the PC program](rule-pawn-functions-against-the-pc.md) | game | host-proven | TdPawn and TdPlayerPawn have a native half on the PC. |
 | [The game knows what is under the crosshair, and guns get their aim help](rule-what-the-crosshair-sees.md) | game | host-proven | `TdHUD.TargetingActor`, `TargetingHitLocation`, `TargetingHitDistance` and `bCrosshairOnEnemy` were never written. |
+| [The gun of a guard is drawn red while she can take it](rule-weapon-red-is-drawn.md) | game | host-proven | On the PC the gun of a policeman turns red during the part of his blow in which Faith can take it. |
 | [The hands take the pose of the weapon in the clips made for all weapons](rule-weapon-pose.md) | game | host-proven | The hands did not close on a shotgun or a machine gun; repaired from the machine code, not compared with a PC recording. |
 | [The hips of a policeman stay over his legs](rule-policeman-hips.md) | game | host-proven | When a policeman starts or stops, his body already looks at the player while his legs still turn. |
 | [The man who shoots from the helicopter of the last chapter](rule-the-man-in-the-helicopter.md) | game | host-proven | Scraper_Heli_Spt has a man who shoots at Faith from a helicopter (template AITemplate_HeliSniper, pawn TdBotPawnNoPhysics). |
