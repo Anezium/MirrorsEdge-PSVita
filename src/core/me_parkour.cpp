@@ -954,22 +954,9 @@ void set_active_move(Vm& vm, Frame& f, Object* node, uint8_t* result) {
     const bool force = vm.get_bool(f);
     vm.finish(f);
     auto& w = *vm.world;
-    auto* active = w.prop_of(node, "ActiveChildIndex");
-    auto* children = w.prop_of(node, "Children");
-    if (!node || node->package || !active || active->pk != PropKind::Int ||
-        !children || children->pk != PropKind::Array) vm.fail(&f, "invalid live TdAnimNodeBlendList");
-    int32_t previous;
-    ScriptArray list;
-    std::memcpy(&previous, node->props + active->offset, sizeof previous);
-    std::memcpy(&list, node->props + children->offset, sizeof list);
-    uint32_t changed = 0;
-    if (index >= 0 && index < list.num && (force || previous != index)) {
-        auto* rt = animtree_runtime_for_object(w, node);
-        if (rt && rt->set_active_child(node, index, force ? 0.f : w.get_float(node, "BlendTime"))) {
-            std::memcpy(node->props + active->offset, &index, sizeof index);
-            changed = 1;
-        }
-    }
+    if (!node || node->package || !w.prop_of(node, "ActiveChildIndex")) vm.fail(&f, "invalid live TdAnimNodeBlendList");
+    auto* rt = animtree_runtime_for_object(w, node);
+    const uint32_t changed = rt && rt->set_active_move(node, index, force);
     if (result) std::memcpy(result, &changed, sizeof changed);
 }
 

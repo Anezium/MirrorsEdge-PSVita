@@ -2443,7 +2443,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
             im->aims.back().from_legs = get_bool(n, "bAimSourceIsLegRotation");
             im->aims.back().speed = get_float(n, "HorizontalInterpolationSpeed");
         }
-        if (turn) im->turns.push_back({int(ni), get_float(n, "ExtendedRegionLimit")});
+        if (turn) im->turns.push_back({int(ni), get_float(n, "ExtendedRegionLimit"), prop(n, "PlayingTurnAnimation")});
         im->base_weights[ni] = w;
         if (im->kinds[ni] == Kind::PerBone) {
             im->masks[ni] = std::make_unique<BoneMask>();
@@ -2986,14 +2986,18 @@ void sync_td_slot_weights(Object* slot, const AnimBlendState& blend, const AnimT
 
 // UTdAnimNodeBlendList::SetActiveMove, 01210020: the longer of the time to enter the child and the time to leave the
 // other one.
+float td_blend_time(const AnimTreeRuntime::Impl::TickProps& fields, Object* node, int child) {
+    return std::max(array_value(read_array(node, fields.blend_in), child, .2f),
+                    array_value(read_array(node, fields.blend_out), read_int(node, fields.active_child), .2f));
+}
+
 void set_td_active(AnimTreeRuntime::Impl* im, size_t ni, int child) {
     const auto& fields = *im->node_props[ni].tick;
     auto* node = im->nodes[ni];
     auto& blend = im->blends[ni];
     const int old = read_int(node, fields.active_child);
     if (child == old || child >= blend.child_count) return;
-    const float seconds = std::max(array_value(read_array(node, fields.blend_in), child, .2f),
-                                   array_value(read_array(node, fields.blend_out), old, .2f));
+    const float seconds = td_blend_time(fields, node, child);
     blend.target = child;
     if (seconds > 0.f) blend.blend_time = blend.blend_left = seconds;
     else blend.reset(blend.child_count, child);
@@ -6547,6 +6551,15 @@ float AnimTreeRuntime::global_play_rate(Object* node) const {
     if (!st) return 0.0f;
     if (impl_->is_me()) return me_global_play_rate(impl_, node_index(impl_, node));
     return st->rate * impl_->global_rate;
+}
+
+bool AnimTreeRuntime::set_active_move(Object* node, int child, bool force) {
+    if (!init_runtime(impl_)) return false;
+    const int ni = node_index(impl_, node);
+    if (ni < 0 || impl_->children[size_t(ni)].empty()) return false;
+    const auto& fields = *impl_->node_props[size_t(ni)].tick;
+    if (!force && read_int(node, fields.active_child) == child) return false;
+    return set_active_child(node, child, td_blend_time(fields, node, child));
 }
 
 bool AnimTreeRuntime::set_active_child(Object* node, int child_index, float blend_time) {
