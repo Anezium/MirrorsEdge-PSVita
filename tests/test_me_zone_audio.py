@@ -33,8 +33,10 @@ class ZoneAudioTest(unittest.TestCase):
             self.assertNotRegex(region, r"\bzone\s*[!=]=\s*[1-9]")
         # The cook knows what plays in a zone: no level names its sounds in the game.
         story = (ROOT / "src/core/me_sp01.cpp").read_text(encoding="utf-8")
-        for source in (session, story, runtime):
+        world = (ROOT / "src/core/me_world.cpp").read_text(encoding="utf-8")
+        for source in (session, story, runtime, world):
             self.assertNotRegex(source, r'(?m)^\s*"[\w-]+\.A_\w+\.[^"]+",$')
+            self.assertNotRegex(source, r'(?m)^\s*"A_\w+\.[^"]+"[,}]')
 
 
 if __name__ == "__main__":
