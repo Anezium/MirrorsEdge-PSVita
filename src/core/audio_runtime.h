@@ -26,6 +26,7 @@
 #include "audio_data.h"
 #include "audio_prefetch.h"
 #include "audio_stream.h"
+#include "scripted_sound.h"
 #include "vm.h"
 
 namespace amr {
@@ -670,6 +671,11 @@ private:
         };
         std::vector<SpeedPath> speed_paths;
         bool ambient = false;
+        // Of a scripted sound: where it is, the walls, and the time it has played.
+        Vec3 location{};
+        SoundOcclusion occlusion;
+        float played = 0.f, max_audible_distance = 0.f;
+        int leaves = 0;
     };
     // Speech that nobody heard yet, for take_heard().
     struct Speech { std::string cue, speaker; };

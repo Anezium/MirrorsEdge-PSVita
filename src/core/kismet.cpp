@@ -35,6 +35,7 @@
 #include "perf.h"
 #include "player.h"
 #include "props.h"
+#include "scripted_sound.h"
 #include "spawn_cost.h"
 #include "streaming.h"
 #include "world.h"
@@ -1937,8 +1938,7 @@ void Kismet::td_play_sound_activated(Object* op, int input_index) {
     // Both v536 actions rebuild their clock from the cue on each Play
     // (0xe28112 and 0x125c520). SoundDuration is only the countdown.
     auto* audio = audio_instance(vm_);
-    float duration = cue ? kfloat(cue, KDuration) : 0.f;
-    if (cue && duration <= 0.f && audio) duration = audio->cue_duration(cue);
+    float duration = cue ? longest_wave(cue) : 0.f;
     auto* info = world_.world_info();
     const float dilation = info ? world_.get_float(info, "TimeDilation") : 1.f;
     duration = (duration + kfloat(op, KExtraDelay)) * dilation;
