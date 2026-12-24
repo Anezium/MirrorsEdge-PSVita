@@ -1,16 +1,19 @@
 // Replays a tape on our engine and writes the recorder's trace format. These
 // rows are never PC data. Usage: pc_oracle_host_trace <tape> <out.csv> [--write-pose]
+// ORACLE_HZ gives the rate, as in the recorder; without it, 30. HOST_CONSOLE=1 steps her fall as the Vita does.
 //
 // `place` and `restore` run the native SetLocation, as the recorder does.
 // --write-pose keeps the shortcut of the unit test harness instead: it writes
 // Location and leaves Base and Floor alone.
 // Needs ME_SP00_DATA and ME_SP00_ALC, like tests/unit/test_me_walking_collision.cpp.
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 #include <string>
 
+#include "core/me_parkour.h"
 #include "core/me_runtime.h"
 #include "tape_replay.h"
 
@@ -33,6 +36,8 @@ int main(int argc, char** argv) try {
                "floor_x,floor_y,floor_z,base,input_forward,input_strafe,ground_speed,n_perform,n_walk,n_fall,n_step,step_dz,physics_dt,pre_x,pre_y,pre_z,post_y,post_z\n", out);
     TapeReplay r{session, session.world};
     r.write_pose = argc > 3 && !std::strcmp(argv[3], "--write-pose");
+    if (const char* hz = std::getenv("ORACLE_HZ")) r.dt = 1.f / std::max(std::atoi(hz), 1);
+    if (std::getenv("HOST_CONSOLE")) me_fall_step = 1.f / 60;
     if (!r.game.error.empty() || !r.game.pawn) throw std::runtime_error("startup " + r.game.error);
     World& w = session.world;
     int locked = -1;
