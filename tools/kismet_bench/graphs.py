@@ -4,7 +4,7 @@ The unit test me_kismet_graphs_for_the_pc_bench writes the sequences and what ou
 sequences are built in the memory of the emulated PC program, with the vtables of its own classes, and its own code gets
 the same events and the same steps of time: the event 0x00e123d0, the sequence 0x00e12300 with its run 0x00e11ae0, the
 queue 0x00e0e530, and the actions: Toggle 0x00e1c7d0, the common part 0x00e12820, Delay, Switch, Gate, Increment, Compare,
-Finish and the sequence inside a sequence. Compared after each step: the order in which actions start, the actors whose
+DelaySwitch, Finish and the sequence inside a sequence. Compared after each step: the order in which actions start, the actors whose
 handler runs, every flag, count, variable, impulse and disabled link.
 
     python graphs.py FILE [...]    (KISMET_BENCH_PC names the folder of ui_tree_bench)
@@ -27,8 +27,10 @@ if 'PC_BENCH_CLASSES' in os.environ:
 FIND_OR_NONE, WORLD, SECONDS, INFO = 0x1109010, 0x1FFBCA4, 0xB83190, 0xB822C0
 FIRE, STEP, ACTIVATED, GONE = 0x18C, 0x158, 0x15C, 0x44  # slots
 FUNCTIONS = {0xE1C7D0: 'Toggle', 0xE12820: 'the common part of an action', 0xE123D0: 'an event', 0xE12300: 'the step of a sequence',
-             0xE11AE0: 'the run of its actions', 0xE0E530: 'the queue', 0xE37C50: 'a sequence starts', 0xE12CA0: 'Finish'}
+             0xE1EBF0: 'DelaySwitch', 0xE1ECD0: 'its clock', 0xE19750: 'CompareFloat', 0xE11AE0: 'the run of its actions', 0xE0E530: 'the queue', 0xE37C50: 'a sequence starts', 0xE12CA0: 'Finish'}
 IN, OUT, VAR, EVENTS = 0x20, 0x2C, 0x40, 0x24  # sizes of a link
+FLOATS = {'RemainingTime', 'SwitchDelay', 'NextLinkTime', 'FloatValue'}
+LINKS = {'vars': [('Bool', 'USeqVar_Bool')], 'delay': [('Delay', 'USeqVar_Float'), ('Active Link', 'USeqVar_Int')]}
 
 
 class Pc(Tree):
@@ -82,7 +84,7 @@ class Pc(Tree):
         if name == 'Indices':
             data, count = self.read(at + self.offset(kind, name), '<II')
             return '[' + ','.join(str(self.read(data + 4 * i, '<i')) for i in range(count))
-        return self.read(at + self.offset(kind, name), '<I' if name == 'RemainingTime' else '<i')
+        return self.read(at + self.offset(kind, name), '<I' if name in FLOATS else '<i')
 
     def set(self, at, kind, name, text):
         if name[0] == 'b' and name[1].isupper() and name != 'bValue':
@@ -138,7 +140,8 @@ def up(pc, kind):
 class Run:
     """One file. A graph that differs goes on from another state, so only its first step that differs counts."""
     KINDS = ('Sequence', 'SeqAct_Toggle', 'SeqAct_Delay', 'SeqAct_Switch', 'SeqAct_Gate', 'SeqCond_Increment', 'SeqCond_CompareBool',
-             'SeqAct_FinishSequence', 'SeqEvent_RemoteEvent', 'SeqEvent_SequenceActivated', 'SeqVar_Bool')
+             'SeqAct_FinishSequence', 'SeqEvent_RemoteEvent', 'SeqEvent_SequenceActivated', 'SeqAct_DelaySwitch',
+             'SeqCond_CompareFloat', 'SeqVar_Bool', 'SeqVar_Int', 'SeqVar_Float')
 
     def __init__(self):
         pc = self.pc = Pc()
@@ -238,12 +241,16 @@ class Run:
             at, name, _ = self.ops[int(v[0])]
             if kind == 'targets':
                 return pc.array(at, name, 'Targets', [self.pool[int(x)][0] if int(x) >= 0 else 0 for x in v[1:]])
-            data = pc.alloc(VAR)
+            if kind == 'index':  # the second link of the row before
+                return self.lists.append((pc.read(at + pc.offset(name, 'VariableLinks'), '<I') + VAR + 4, v[1:]))
+            links = LINKS.get(kind, [])
+            data = pc.alloc(VAR * max(1, len(links)))
             self.lists.append((data + 4, v[1:]))
-            if kind == 'vars':
-                pc.write(data + 16, '<III', *pc.string('Bool'))
-                pc.write(data, '<I', pc.type('USeqVar_Bool'))
-            pc.put(at, name, 'VariableLinks' if kind == 'vars' else 'EventLinks', '<III', data, 1, 1)
+            for i, (what, variable) in enumerate(links):
+                pc.write(data + VAR * i + 16, '<III', *pc.string(what))
+                pc.write(data + VAR * i, '<I', pc.type(variable))
+            count = max(1, len(links))
+            pc.put(at, name, 'VariableLinks' if links else 'EventLinks', '<III', data, count, count)
 
     def play(self, kind, v, line):
         pc, slot = self.pc, lambda at, n: self.pc.read(self.pc.read(at, '<I') + n, '<I')
@@ -282,7 +289,7 @@ class Run:
     def file(self, path):
         for line, row in enumerate(pathlib.Path(path).read_text(encoding='utf-8').splitlines(), 1):
             kind, *v = row.split('\t')
-            if kind in ('chain', 'pool', 'function', 'graph', 'link', 'op', 'targets', 'vars', 'events'):
+            if kind in ('chain', 'pool', 'function', 'graph', 'link', 'op', 'targets', 'vars', 'delay', 'index', 'events'):
                 self.build(kind, v)
             else:
                 if not self.joined:

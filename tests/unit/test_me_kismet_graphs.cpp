@@ -1,6 +1,7 @@
 // Random level sequences for tools/kismet_bench/graphs.py: what our scheduler and our actions do with each of them, so
 // that the PC program can run the same ones. ME_KISMET_GRAPHS=OUT,SEED,COUNT[,WORD...] asks for the file. `flat` leaves
-// out the sequences inside a sequence, `start` the Stop and Pause of a Delay, `once` the links back to an earlier action. ME_KISMET_MAPS names the map whose actors are the targets.
+// out the sequences inside a sequence, `start` the Stop and Pause of a Delay, `once` the links back to an earlier action.
+// `more` adds the DelaySwitch and the CompareFloat. ME_KISMET_MAPS names the map whose actors are the targets.
 #include <algorithm>
 #include <cstdio>
 #include <chrono>
@@ -48,7 +49,7 @@ struct Graphs {
     MeRuntime& rt;
     World& world;
     uint32_t seed;
-    bool nested, only_start, once;
+    bool nested, only_start, once, more;
     int graph = 0;
     std::vector<Object*> pool;
     std::set<std::string> told;
@@ -120,6 +121,8 @@ struct Graphs {
         const bool event = op.o->is_a(rt.linker.find_class("Engine.SequenceEvent"));
         if (op.type == "Sequence") return all ? "\tbEnabled=1" : s;
         if (op.type == "SeqVar_Bool") return s = "\tbValue=" + value(op.o, "bValue");
+        if (op.type == "SeqVar_Int") return s = "\tIntValue=" + value(op.o, "IntValue");
+        if (op.type == "SeqVar_Float") return s = "\tFloatValue=" + value(op.o, "FloatValue");
         if (all) {
             say("bLatentExecution");
             say("bAutoActivateOutputLinks");
@@ -128,11 +131,13 @@ struct Graphs {
             if (op.type == "SeqAct_Gate") say("AutoCloseCount");
             if (op.type == "SeqCond_Increment") say("IncrementAmount"), say("ValueB");
             if (op.type == "SeqAct_Switch") say("IncrementAmount"), say("bLooping"), say("bAutoDisableLinks"), say("LinkCount");
+            if (op.type == "SeqCond_CompareFloat") say("ValueA"), say("ValueB");
             if (event) say("MaxTriggerCount"), say("ReTriggerDelay");
         }
         if (event) say("bEnabled"), say("TriggerCount");
         else say("bActive"), say("ActivateCount");
         if (op.type == "SeqAct_Delay") say("RemainingTime");
+        if (op.type == "SeqAct_DelaySwitch") say("CurrentIdx"), say("SwitchDelay"), say("NextLinkTime");
         if (op.type == "SeqAct_Gate") say("bOpen");
         if (op.type == "SeqAct_Switch") say("Indices");
         if (op.type == "SeqCond_Increment") say("ValueA");
@@ -160,6 +165,10 @@ struct Graphs {
             for (int i = 1 + int(dice(2)); i-- > 0;) add("Engine.SeqAct_FinishSequence", seq);
         }
         for (int i = 2 + int(dice(6)); i-- > 0;) add(types[dice(8)], seq);
+        if (more) {
+            for (int i = 1 + int(dice(3)); i-- > 0;) add(dice(4) ? "Engine.SeqAct_DelaySwitch" : "Engine.SeqCond_CompareFloat", seq);
+            for (int i = 0; i < 4; ++i) add(i % 2 ? "Engine.SeqVar_Int" : "Engine.SeqVar_Float", seq);
+        }
         for (int i = 1 + int(dice(2)); i-- > 0;) add("Engine.SeqVar_Bool", seq);
         if (nested && depth < 2)
             for (int i = depth ? int(dice(4) == 0) : int(dice(3)); i-- > 0;) {
@@ -179,6 +188,8 @@ struct Graphs {
         auto& op = ops[size_t(i)];
         auto* o = op.o;
         if (op.type == "SeqVar_Bool") return put(at(o, "bValue"), int32_t(dice(2)));
+        if (op.type == "SeqVar_Int") return put(at(o, "IntValue"), int32_t(dice(9)));
+        if (op.type == "SeqVar_Float") return put(at(o, "FloatValue"), float(dice(5)) / 32.f);
         int inputs = 1, outputs = 1 + int(dice(2));
         if (op.type == "Sequence") {
             inputs = i ? 1 + int(dice(2)) : 0;
@@ -199,6 +210,12 @@ struct Graphs {
             outputs = 2;
         } else if (op.type == "SeqAct_Switch") {
             outputs = 2 + int(dice(3));
+        } else if (op.type == "SeqAct_DelaySwitch") {
+            outputs = 1 + int(dice(4));
+        } else if (op.type == "SeqCond_CompareFloat") {
+            outputs = 5;
+            put(at(o, "ValueA"), float(dice(4)) / 8.f);
+            put(at(o, "ValueB"), float(dice(4)) / 8.f);
         }
         if (op.type == "SeqAct_Delay") put(at(o, "Duration"), float(dice(8)) / 16.f);
         if (op.type == "SeqAct_Gate") flag(at(o, "bOpen"), dice(2)), put(at(o, "AutoCloseCount"), int32_t(dice(4)));
@@ -221,6 +238,15 @@ struct Graphs {
             const auto list = resize(link.field("LinkedVariables"), int32_t(dice(uint32_t(vars.size()) + 1)));
             for (int32_t k = 0; k < list.array().num; ++k) put(list.element(k), ops[size_t(vars[size_t(k)])].o);
         }
+        if (op.type == "SeqAct_DelaySwitch") {
+            const auto links = resize(at(o, "VariableLinks"), 2);
+            for (int n = 0; n < 2; ++n) {
+                text(links.element(n).field("LinkDesc"), n ? "Active Link" : "Delay");
+                const auto vars = of(op.parent, {n ? "SeqVar_Int" : "SeqVar_Float"});
+                const auto list = resize(links.element(n).field("LinkedVariables"), int32_t(dice(uint32_t(vars.size()) + 1)));
+                for (int32_t k = 0; k < list.array().num; ++k) put(list.element(k), ops[size_t(vars[size_t(k)])].o);
+            }
+        }
         if (op.type == "SeqAct_Toggle") {
             const auto events = of(op.parent, {"SeqEvent_RemoteEvent"});
             const auto link = resize(at(o, "EventLinks"), 1).element(0);
@@ -238,7 +264,7 @@ struct Graphs {
             return -1;
         };
         std::fprintf(out, "op\t%d\t%s\t%d%s\n", i, op.type.c_str(), op.parent, fields(op, true).c_str());
-        if (op.type == "SeqVar_Bool") return;
+        if (op.type.rfind("SeqVar", 0) == 0) return;
         for (const char* list : {"InputLinks", "OutputLinks"})
             for (int32_t k = 0; k < at(op.o, list).array().num; ++k) {
                 const auto link = at(op.o, list).element(k);
@@ -255,7 +281,8 @@ struct Graphs {
             for (int32_t k = 0; k < list.array().num; ++k) std::fprintf(out, "\t%d", number(list.element(k).object()));
             std::fprintf(out, "\n");
         };
-        if (at(op.o, "VariableLinks").array().num) row("vars", at(op.o, "VariableLinks").element(0).field("LinkedVariables"), id);
+        for (int32_t k = 0; k < at(op.o, "VariableLinks").array().num; ++k)
+            row(op.type != "SeqAct_DelaySwitch" ? "vars" : k ? "index" : "delay", at(op.o, "VariableLinks").element(k).field("LinkedVariables"), id);
         if (at(op.o, "EventLinks").array().num) row("events", at(op.o, "EventLinks").element(0).field("LinkedEvents"), id);
         if (op.type == "SeqAct_Toggle")
             row("targets", at(op.o, "Targets"), [&](const Object* o) {
@@ -318,7 +345,7 @@ struct Graphs {
         for (size_t i = 0; i < ops.size(); ++i) set_up(int(i));
         for (size_t i = 0; i < ops.size(); ++i) {
             auto& op = ops[i];
-            if (op.type == "SeqVar_Bool") continue;
+            if (op.type.rfind("SeqVar", 0) == 0) continue;
             std::vector<int> next;
             for (size_t k = 0; k < ops.size(); ++k)
                 if (ops[k].parent == op.parent && (!once || k > i) && at(ops[k].o, "InputLinks").data && at(ops[k].o, "InputLinks").array().num) next.push_back(int(k));
@@ -380,7 +407,7 @@ struct Graphs {
             std::fprintf(out, "\n");
             for (size_t i = 0; i < ops.size(); ++i) {
                 std::fprintf(out, "is\t%zu%s", i, fields(ops[i], false).c_str());
-                if (ops[i].type != "SeqVar_Bool") std::fprintf(out, "\tlinks=%s", impulses(ops[i].o).c_str());
+                if (ops[i].type.rfind("SeqVar", 0) != 0) std::fprintf(out, "\tlinks=%s", impulses(ops[i].o).c_str());
                 std::fprintf(out, "\n");
             }
         }
@@ -439,7 +466,7 @@ TEST(me_kismet_graphs_for_the_pc_bench) {
     std::FILE* out = std::fopen(words[0].c_str(), "w");
     CHECK(out);
     const auto has = [&](const char* word) { return std::find(words.begin() + 3, words.end(), word) != words.end(); };
-    Graphs graphs{out, map.rt, *map.world, uint32_t(std::strtoul(words[1].c_str(), nullptr, 10)), !has("flat"), has("start"), has("once")};
+    Graphs graphs{out, map.rt, *map.world, uint32_t(std::strtoul(words[1].c_str(), nullptr, 10)), !has("flat"), has("start"), has("once"), has("more")};
     graphs.actors();
     for (int n = std::atoi(words[2].c_str()); n-- > 0;) graphs.one();
     std::fclose(out);
