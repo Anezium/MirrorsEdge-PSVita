@@ -6,13 +6,16 @@ A case (cases.py) names the inputs, the outputs and the calls that are answered.
 ours in host.cpp. Both sides get the same bits by the same field names. The comparison is of bits first; the size of a
 difference is in units in the last place (ulp).
 """
-import argparse, functools, itertools, os, pathlib, random, re, struct, subprocess, sys, time
+import argparse, ctypes, functools, itertools, os, pathlib, random, re, struct, subprocess, sys, time
 import numpy as np
 import pcfn
 from pcfn import BenchFailure, Machine, Image, Layout
 
 HERE = pathlib.Path(__file__).resolve().parent
 WORK = pathlib.Path(os.environ.get('PC_BENCH_WORK', HERE.parents[2] / 'pc-function-bench-work'))
+if (WORK / 'estimate.dll').exists():
+    pcfn.reference_estimate = ctypes.CDLL(str(WORK / 'estimate.dll')).estimate
+    pcfn.reference_estimate.restype = ctypes.c_uint
 HOST = os.environ.get('PC_BENCH_HOST', 'wsl -d alice-gates -- /home/gates/pc-function-bench/build/pc_function_host')
 SEED = 20261224
 PRESET = {'f': 0x42F68000, 'i': 0x5A5A5A5A, 'y': 0x5A, 'b': 0, 'r': 0}  # what an output holds before the call
@@ -446,7 +449,7 @@ def run_case(case, layout, image, count, sample=0):
     out.rows, out.worst, out.first, out.bad, out.natural_bad, out.natural = len(rows), {}, None, 0, 0, 0
     out.near = {}
     out.guessed = GUESSED if pc.m.guessed else ''
-    if case.same_estimate and any(c.estimates for c in pc.m.codes):
+    if case.same_estimate and not pcfn.reference_estimate and any(c.estimates for c in pc.m.codes):
         out.guessed = SAME_ESTIMATE
     for x, p, o in zip(rows, pc_rows, ours):
         nearer_sign(case, p, o)
