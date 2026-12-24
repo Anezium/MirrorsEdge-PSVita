@@ -118,6 +118,7 @@ public:
     bool replace_static_mesh(Linker& lk, Object* component);
     void drop(const std::string& level);
     void forget_objects(const ObjectSet& removed);
+    bool component_sweeps() const override;
     bool sweep_cylinder(const Vec3&, const Vec3&, float, float, SweepHit*,
                         const Vec3* requested_delta = nullptr,
                         const LineTraceQuery* query = nullptr) override;
@@ -174,6 +175,7 @@ private:
     bool all_solids_ = false;
     CollisionHit first_contact(const Vec3& a, const Vec3& b, const Vec3& extent, const Object* only, float min_z, bool cull,
                                SweepContact contact, const LineTraceQuery& query) const;
+    size_t first_in_octree(const std::vector<CollisionHit>& hits, const Vec3& a, const Vec3& b, const Vec3& extent) const;
     void clear_windows();
     CollisionStats stats_;
     size_t fallbacks_ = 0;

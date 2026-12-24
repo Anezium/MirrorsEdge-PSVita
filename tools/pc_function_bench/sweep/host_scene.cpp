@@ -202,6 +202,7 @@ struct Levels {
         query.accept = [](const void* bsp, Object* actor, Object*, CollisionSource source) {
             return *static_cast<const bool*>(bsp) ? source == CollisionSource::Bsp : !actor || !class_named(actor, "TdAIPawnBlockingVolume");
         };
+        query.first_found = (row.mode & 0x200u) != 0;
         query.past_end = true;  // component_contact() follows, as in the game
         const bool bsp = row.component == -2;
         query.context = &bsp;
@@ -220,6 +221,26 @@ struct Levels {
         out.source = int(best.source);
         const auto at = std::find(components.begin(), components.end(), best.component);
         if (best.component && at != components.end()) out.component = int32_t(at - components.begin());
+        return out;
+    }
+
+    // A box that stands still. The check of the world looks at everything; for one thing the filter lets only its actor in.
+    Answer stands(const Row& row) {
+        const Object* only = row.component >= 0 ? components.at(size_t(row.component))->outer : nullptr;
+        const CollisionActorFilter filter = [&](const Object* actor) {
+            const bool level = !actor || class_named(actor, "Level");
+            return only ? actor == only : row.component == -2 ? level : level || !class_named(actor, "TdAIPawnBlockingVolume");
+        };
+        CollisionHit hit;
+        Answer out{};
+        out.component = -1;
+        out.hit = world.point_check(row.start, row.extent, &hit, (row.mode & 0x20000u) != 0, &filter);
+        if (!out.hit) return out;
+        out.location = hit.location;
+        out.normal = hit.normal;
+        out.source = int(hit.source);
+        const auto at = std::find(components.begin(), components.end(), hit.component);
+        if (hit.component && at != components.end()) out.component = int32_t(at - components.begin());
         return out;
     }
 };
@@ -310,6 +331,7 @@ int main(int argc, char** argv) try {
         in >> what >> from >> to;
         size_t n = 0;
         if (what == "sweep") n = answer<Row>(from, to, [&](const Row& row) { return ours.ask(row); });
+        else if (what == "point") n = answer<Row>(from, to, [&](const Row& row) { return ours.stands(row); });
         else if (what == "cylinder") n = answer<Round>(from, to, [](const Round& r) {
             Contact c{};
             c.hit = r.point ? cylinder_point_check(r.cylinder, r.start, r.extent, &c.answer) : cylinder_line_check(r.cylinder, r.start, r.end, r.extent, &c.answer);

@@ -575,15 +575,17 @@ void movement_trace(Vm& vm, Frame& f, Object* move, uint8_t* result) {
                         extent.x > 0 && extent.z > 1.f;
     // 0x011f9787 calls the same local trace as FindWall. A wall jump
     // needs the mesh's box policy here or decorative trim acts as a ceiling.
+    // With the sweep of the PC nothing below is needed.
+    const bool as_on_pc = collision_world()->component_sweeps() && (extent.x != 0.f || extent.y != 0.f || extent.z != 0.f);
     const auto sweep = [&] {
-        if (state == 12 && upward) return pc_local_trace(w, pawn, hit, end, start, extent, flags);
+        if (as_on_pc || (state == 12 && upward)) return pc_local_trace(w, pawn, hit, end, start, extent, flags);
         return movement_hit(w, pawn, start, end, extent, flags, hit);
     };
     uint32_t found = sweep();
     // At 30 Hz the first wall contact can already overlap the side of
     // the cylinder. Wall runs and push-offs need vertical clearance
     // from the aligned wall distance, or they see zero headroom.
-    if (found && upward && (state == 4 || state == 5 || state == 12)) {
+    if (found && !as_on_pc && upward && (state == 4 || state == 5 || state == 12)) {
         // At the seam of a slanted panel, a box overlapping the wall
         // can hit a triangle edge a little later with a downward normal.
         // Confirm the same wall at the pawn centre before projecting the

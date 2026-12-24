@@ -96,6 +96,7 @@ set(AMR_CORE_SOURCES
   src/core/bsp_check.cpp
   src/core/cylinder_check.cpp
   src/core/component_time.cpp
+  src/core/octree_order.cpp
   src/core/hull_check.cpp
   src/core/pc_placement.cpp
   src/core/collision.cpp
@@ -571,7 +572,7 @@ else()
   add_executable(amr_skin_cost tools/skin_cost.cpp)
   target_sources(amr_skin_cost PRIVATE src/vita/npc_file.cpp src/vita/npc_light.cpp)
   target_link_libraries(amr_skin_cost amr_skin)
-  add_executable(amr_unit_tests tests/unit/test_main.cpp tests/unit/test_name_block.cpp tests/unit/test_bsp_check.cpp tests/unit/test_hull_check.cpp tests/unit/test_lock_retry.cpp tests/unit/test_package.cpp
+  add_executable(amr_unit_tests tests/unit/test_main.cpp tests/unit/test_name_block.cpp tests/unit/test_bsp_check.cpp tests/unit/test_hull_check.cpp tests/unit/test_cylinder_check.cpp tests/unit/test_lock_retry.cpp tests/unit/test_package.cpp
     tests/unit/test_props.cpp tests/unit/test_vm.cpp tests/unit/test_natives_core.cpp
     tests/unit/test_world_data.cpp tests/unit/test_config.cpp tests/unit/test_game.cpp
     tests/unit/test_player.cpp tests/unit/test_kismet.cpp tests/unit/test_scenario.cpp

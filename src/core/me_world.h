@@ -43,7 +43,7 @@ Vec3 me_walk_velocity(World& w, Object* pawn, Vec3 velocity, Vec3 acceleration,
                       Vec3 floor, float ground_speed, float dt, bool bot);
 bool me_movement_trace_for_blocking(World& w, Object* move, Object* pawn, Vec3 end, Vec3 start,
                                     Vec3 extent, SweepHit* out_hit = nullptr,
-                                    bool allow_walking_cap = true);
+                                    bool allow_walking_cap = true, bool reads_contact = false);
 
 // Unit-disc response for a pair of normalized Vita stick axes.
 std::array<float, 2> me_stick(float x, float y);

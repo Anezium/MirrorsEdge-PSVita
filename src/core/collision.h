@@ -40,6 +40,7 @@ extern bool bsp_triangles;  // A/B control: boxes meet the faces of the level BS
 
 class Linker;
 struct PcHullSpace;
+struct OctreeThing;
 namespace alc3 { struct Cook; struct View; struct Instance; struct ProjectionCache; struct WindowClip; }
 using CollisionActorFilter = std::function<bool(const Object*)>;
 
@@ -121,6 +122,10 @@ struct LineTraceQuery {
     // The PC asks the level BSP first and the other things on what is left of the line (0x00c10f70). A part compares the
     // pulled back times of the components (ComponentTimes).
     enum class Part : uint8_t { All, Bsp, Things } part = Part::All;
+    // TRACE_StopAtFirstHit (0x200): the first contact that is found, not the nearest. The BSP goes before all things, then
+    // the order of the octree counts, and in a mesh the order of its hulls. Only with past_end, and only for a caller that
+    // reads the contact: yes or no is the same.
+    bool first_found = false;
     bool material = false;
     bool retail_kdop = false;
     // TdMove extent checks use simple collision even with two-sided hits.
@@ -231,6 +236,10 @@ public:
                               const std::vector<std::string>& sources, std::string* error,
                               const alc3::Cook* cook = nullptr) const;
     bool is_instanced() const { return bool(instanced_); }
+    // For the order of the octree (octree_order.h): how many placements touch a cell, and what the octree knows of one.
+    size_t count_touching(const Vec3& lo, const Vec3& hi, size_t enough) const;
+    bool octree_thing(const Object* component, OctreeThing* out) const;
+    void read_actor_order(const Linker& lk);
     bool has_solids() const;  // the cook carries the level BSP and the hulls as the PC asks them
     bool has_terrain_section() const;
     static size_t native_group_size();
@@ -363,6 +372,7 @@ private:
     mutable std::vector<uint64_t> mover_batches_;  // the sweep batch that last checked each pose
     void capture_mover(const InstancedMover& mover) const;
     std::vector<uint8_t> instanced_mover_mask_;
+    std::vector<uint16_t> actor_order_;  // of each placement: the place of its actor in ULevel::Actors
     struct MoverWindow {
         uint64_t batch = 0;
         Vec3 lo{}, hi{};

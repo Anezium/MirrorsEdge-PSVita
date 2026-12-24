@@ -75,6 +75,8 @@ public:
         return line_trace(a,b,{},&hit,nullptr,-2.f,false,SweepContact::Any,query) &&
                (!target || hit.actor != target);
     }
+    // True when a box with LineTraceQuery::past_end gets the answer of the PC, bit by bit. Then nothing has to be made up for.
+    virtual bool component_sweeps() const { return false; }
     virtual const CollisionStats& stats() const = 0;
     virtual bool point_check(const Vec3& location, const Vec3& extent, SweepHit* hit,
                              bool complex, const CollisionActorFilter* filter = nullptr) const {

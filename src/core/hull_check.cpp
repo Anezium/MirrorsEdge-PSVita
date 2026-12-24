@@ -121,6 +121,7 @@ HullAnswer box_hull_check(const HullView& hull, const Vec3 (&box_axes)[3], const
 }
 
 bool box_hull_point(const HullView& hull, const Vec3 (&box)[3], const Vec3& at, const Vec3& half, float* depth, Vec3* normal) {
+    *depth = 3.4e38f;
     // 0x00dd3270 and 0x00dd2f50
     const auto overlaps = [&](const Vec3& n) {
         if (1.e-4 > (Extended(n.x) * n.x + Extended(n.y) * n.y) + Extended(n.z) * n.z) return true;

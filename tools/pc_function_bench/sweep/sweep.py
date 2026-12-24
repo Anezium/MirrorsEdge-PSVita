@@ -1,6 +1,6 @@
 """Our sweeps against those of the PC, on the levels of the game.
 
-  sweep.py --host PC_SWEEP_HOST --packages DIR --work DIR --levels A,B [--rows N] [--mode move|trace|ray] [--near X,Y,Z,R]
+  sweep.py --host PC_SWEEP_HOST --packages DIR --work DIR --levels A,B [--rows N] [--mode move|trace|any|ray|point] [--complex] [--near X,Y,Z,R]
            [--only NAME] [--show N] [--expect red|green]
   sweep.py --host ... --packages ... --work ... --levels A --rounds N     N rows against upright cylinders
   sweep.py --host ... --packages ... --work ... --places     the places of PLACES, where the game showed a difference
@@ -18,7 +18,8 @@ ROUND = np.dtype([('center', '<f4', 3), ('radius', '<f4'), ('half', '<f4'), ('po
 CONTACT = np.dtype([('hit', '<i4'), ('time', '<f4'), ('location', '<f4', 3), ('normal', '<f4', 3)])
 TRACE = 0x24CE  # UTdMove's own check 0x011f3f40, when the script asks for the closest
 ANY = 0x26CE  # the same when it does not: the first hull that is met, then the first thing (0x200)
-MODES = {'move': (0, MOVE), 'trace': (TRACE, TRACE), 'any': (ANY, ANY), 'ray': (TRACE, TRACE)}
+POINT = 0x22C6  # UWorld::SinglePointCheck 0x00c13b00
+MODES = {'point': (0, 0), 'move': (0, MOVE), 'trace': (TRACE, TRACE), 'any': (ANY, ANY), 'ray': (TRACE, TRACE)}
 # Boxes at places where a recording of the PC and our game parted.
 PLACES = {
     'after a vault, deep in the roof': ('Escape_R1', 'move', (8550.6, 38166.55, 3882.16), (24.6, 5.8, 0), (30, 30, 90)),
@@ -166,6 +167,16 @@ def compare(pc, ours, length):
     return 'later' if float(ours['time']) > pc.time else 'sooner'
 
 
+def compare_place(pc, ours):
+    if not ours['hit'] and pc is None:
+        return 'same'
+    if pc is None or not ours['hit']:
+        return 'ours alone hits' if pc is None else 'PC alone hits'
+    if f32(*pc.location) == ours['location'].tobytes() and f32(*pc.normal) == ours['normal'].tobytes():
+        return 'same'
+    return 'near' if max(np.abs(np.array(pc.normal) - ours['normal']).max(), np.abs(np.array(pc.location) - ours['location']).max()) < .002 else 'another way out'
+
+
 def thing(scene, n):
     return f"{scene.rows[n]['level']}.{scene.rows[n]['name']}" if n >= 0 else 'BSP'
 
@@ -218,24 +229,60 @@ def rounds(host, pc, count, show, seed):
     got = host.ask(rows, 'cylinder', CONTACT)
     red = 0
     for point, name in ((0, 'a sweep against a cylinder'), (1, 'a point in a cylinder')):
-        bad, hits, mine = 0, 0, np.flatnonzero(rows['point'] == point)
+        bad, wrong, hits, mine = 0, 0, 0, np.flatnonzero(rows['point'] == point)
         for k in mine:
             row = rows[k]
             want = pc.cylinder(row['center'].tobytes(), row['radius'].tobytes(), row['half'].tobytes(), row['start'].tobytes(), row['end'].tobytes(), row['extent'].tobytes(), point)
             hits += want is not None
+            wrong += (want is not None) != bool(got[k]['hit'])
             one = bool(got[k]['hit']), got[k]['location'].tobytes(), got[k]['normal'].tobytes(), b'' if point else got[k]['time'].tobytes()
             if (want is not None) != one[0] or want and one[1:] != (f32(*want.location), f32(*want.normal), b'' if point else f32(want.time)):
                 bad += 1
                 if bad <= show:
                     print('  ', row, '\n     PC  ', want and (want.time, want.location, want.normal), '\n     ours', got[k])
         red += bad
-        print(f'{name}: {len(mine)} rows, the PC hits {hits}; DIFFERENT bits {bad}')
+        print(f'{name}: {len(mine)} rows, the PC hits {hits}; DIFFERENT bits {bad}, {wrong} of them hit or miss')
+    return red
+
+
+def places_checked(host, pc, scene, ids, a, near):
+    """Does a box that stands still touch anything: one component, the BSP, and the check of the world."""
+    r, rows, wants = random.Random(a.seed), [], []
+    for _ in range(a.rows):
+        n, place, _, extent = one(scene, ids, r, 'move', near)
+        flags = POINT | (0x20000 if a.complex else 0)
+        box = place.tobytes(), extent.tobytes()
+        rows += [(k, flags, place, place, extent) for k in (n, -2, -1)]
+        wants += [pc.point(n, *box, flags), pc.solid_point(*box), pc.world_point(*box, flags & ~0x200)]  # with 0x200 it stops at the first; here all that it touches
+    kinds = ['BSP alone' if row[0] == -2 else 'the world' if row[0] == -1 else 'one ' + scene.kind(row[0]) for row in rows]
+    rows = np.array(rows, ROW)
+    got, red = host.ask(rows, 'point'), 0
+    for name in sorted(set(kinds)):
+        count, shown, hits, mine = collections.Counter(), collections.Counter(), 0, [k for k, v in enumerate(kinds) if v == name]
+        for k in mine:
+            want = wants[k]
+            if name == 'the world':  # nobody reads more than yes or no; ours must name one of the PC's things
+                want, all_of = want
+                ours = int(got[k]['component'])
+                say = compare_place(want, got[k]) if want is None or not got[k]['hit'] else 'same' if ours in [h.component for h in all_of] else 'a thing the PC does not touch'
+            else:
+                say = compare_place(want, got[k])
+            hits += want is not None
+            count[say] += 1
+            if say not in ('same', 'near') and shown[say] < a.show:
+                shown[say] += 1
+                print(f"  {say}: row {k} {thing(scene, rows[k]['component']) if rows[k]['component'] >= 0 else ''} place {rows[k]['start'].tolist()} box {rows[k]['extent'].tolist()}")
+                told(scene, want, got[k])
+        differ = sum(count.values()) - count['same'] - count['near']
+        red += differ
+        print(f'point, {name}: {len(mine)} rows, the PC hits {hits}; same bits {count["same"]}, near {count["near"]}, DIFFERENT {differ}: ' +
+              ', '.join(f'{v} {k}' for k, v in count.most_common() if k not in ('same', 'near')))
     return red
 
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument('--host', required=True), p.add_argument('--packages', required=True), p.add_argument('--work', required=True), p.add_argument('--levels'), p.add_argument('--places', action='store_true')
+    p.add_argument('--host', required=True), p.add_argument('--packages', required=True), p.add_argument('--work', required=True), p.add_argument('--levels'), p.add_argument('--places', action='store_true'), p.add_argument('--complex', action='store_true')
     p.add_argument('--rows', type=int, default=2000), p.add_argument('--mode', choices=MODES, default='move'), p.add_argument('--near'), p.add_argument('--only')
     p.add_argument('--rounds', type=int, default=0)
     p.add_argument('--show', type=int, default=0), p.add_argument('--seed', type=int, default=1), p.add_argument('--expect', choices=('red', 'green'))
@@ -256,6 +303,9 @@ def main():
     if near is not None:
         ids = [n for n in ids if n in scene.near(near[:3], near[:3], near[3] + 100)]
     print(f'{len(scene.ids)} things block a box, {len(ids)} chosen')
+    if a.mode == 'point':
+        red = places_checked(host, pc, scene, ids, a, near)
+        sys.exit(0 if not a.expect or (red > 0) == (a.expect == 'red') else 1)
     ours_mode, flags = MODES[a.mode]
     rows, wants = [], []
     for _ in range(a.rows):

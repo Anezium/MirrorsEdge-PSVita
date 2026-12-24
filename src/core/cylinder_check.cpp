@@ -51,7 +51,7 @@ bool cylinder_line_check(const UprightCylinder& c, const Vec3& start, const Vec3
         if (!(-.1f > (move.z * 0.f * (start.z - c.center.z) + move.y * y) + move.x * x)) return false;
         out->time = 0.f;
         out->location = start;
-        out->normal = unit({x, y, 0.f});
+        out->normal = unit({x, y, (start.z - c.center.z) * 0.f});  // -0 below the middle
         return true;
     }
     const float root = b * b - (outside * a) * 4.f;

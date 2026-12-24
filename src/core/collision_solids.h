@@ -22,4 +22,8 @@ struct BspContact {
 // pull-back past the end is a contact too: `late` asks for those, with a time from 1 on.
 BspContact bsp_box(const View& view, const Vec3& start, const Vec3& motion, const Vec3& half, bool late);
 
+// Does a box, or a point when `half` is 0, stand in the solid of the level (UModel::PointCheck 0x00f0ad30). `aside` is where
+// the PC would put it.
+bool bsp_point(const View& view, const Vec3& at, const Vec3& half, Vec3* aside, Vec3* normal);
+
 }  // namespace amr::alc3

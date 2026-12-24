@@ -52,11 +52,28 @@ bool BspClip::plane(const BspPlane& p) {
     return leave > enter;
 }
 
-BspAnswer box_bsp_check(const BspHullView& hull, const Vec3& start, const Vec3& end, const Vec3& half, float limit) {
-    BspClip clip{start, end, half};
-    clip.leave = limit;
+bool BspPlace::plane(const BspPlane& p) {
+    const Vec3& n = p.normal;
+    const float from = ((n.y * at.y + n.z * at.z) + n.x * at.x) - p.w;
+    const float reach = float((std::fabs(Extended(half.y) * n.y) + std::fabs(Extended(half.z) * n.z)) +
+                              std::fabs(Extended(half.x) * n.x));
+    if (from > 0.f && closest > from && reach > from) {
+        closest = from;
+        const float by = reach - from;
+        aside = {at.x + n.x * 1.02f * by, at.y + n.y * 1.02f * by, at.z + n.z * 1.02f * by};
+        normal = n;
+    }
+    return reach > from;
+}
+
+namespace {
+
+// Every plane that a solid is tested with: its own, those of its bounds, and one across the edge of each two that look to
+// opposite sides of an axis (0x00f0bb25..0x00f0c33f, 0x00f0a4f9..0x00f0ad0b). false: `take` found one that parts them.
+template<class Take>
+bool each_plane(const BspHullView& hull, Take&& take) {
     for (uint32_t i = 0; i < hull.plane_count; ++i)
-        if (!clip.plane(hull.planes[i])) return {};
+        if (!take(hull.planes[i])) return false;
     const auto grown = [](float v) { return float(Extended(v) + .1); };
     const Vec3 &low = hull.low, &high = hull.high;
     // The upper sides in x and y are .1 inside the bounds, the other four .1 outside: 0x00f0b758..0x00f0b8d3.
@@ -64,8 +81,7 @@ BspAnswer box_bsp_check(const BspHullView& hull, const Vec3& start, const Vec3& 
                             {{-1, 0, 0}, grown(-low.x)}, {{1, 0, 0}, -grown(-high.x)},
                             {{0, -1, 0}, grown(-low.y)}, {{0, 1, 0}, -grown(-high.y)}};
     for (const auto& p : box)
-        if (!clip.plane(p)) return {};
-    // 0x00f0bb25..0x00f0c33f: across the edge of two planes that look to opposite sides of an axis.
+        if (!take(p)) return false;
     const Vec3 axes[] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
     for (uint32_t i = 1; i < hull.plane_count; ++i)
         for (uint32_t j = 0; j < i; ++j)
@@ -78,10 +94,22 @@ BspAnswer box_bsp_check(const BspHullView& hull, const Vec3& start, const Vec3& 
                 if (!meet(a, b, &at, &along)) continue;
                 Vec3 n = unit(cross(axes[k], along));
                 if (dot(a.normal, n) < 0.f) n = {-n.x, -n.y, -n.z};
-                if (!clip.plane({n, dot(at, n)})) return {};
+                if (!take({n, dot(at, n)})) return false;
             }
-    if (!clip.hit()) return {};
+    return true;
+}
+
+}  // namespace
+
+BspAnswer box_bsp_check(const BspHullView& hull, const Vec3& start, const Vec3& end, const Vec3& half, float limit) {
+    BspClip clip{start, end, half};
+    clip.leave = limit;
+    if (!each_plane(hull, [&](const BspPlane& p) { return clip.plane(p); }) || !clip.hit()) return {};
     return {BspAnswer::Entry, clip.enter, clip.normal};
+}
+
+bool box_bsp_place(const BspHullView& hull, BspPlace* place) {
+    return each_plane(hull, [&](const BspPlane& p) { return place->plane(p); });
 }
 
 float box_bsp_time(float time, float length) {

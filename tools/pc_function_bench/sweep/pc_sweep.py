@@ -268,6 +268,47 @@ class Pc:
                 best = hit
         return best
 
+    def point(self, n, place, extent, flags):
+        """PointCheck of one component: 0x00dbb710 for a mesh, 0x00f0dd30 for a brush. None: the place is free."""
+        at = self.component(n)
+        self.uc.mem_write(HIT, bytes(HIT_WORDS))
+        self.uc.mem_write(HIT + 0x20, f32(1.))
+        self.uc.mem_write(HIT + 0x100, place)
+        self.uc.mem_write(HIT + 0x120, extent)
+        if self.call(0xDBB710 if 'mesh' in self.scene['components'][n] else 0xF0DD30, at, [HIT, HIT + 0x100, HIT + 0x120, flags]):
+            return None
+        return Hit(bytes(self.uc.mem_read(HIT, HIT_WORDS)), n)
+
+    def solid_point(self, place, extent):
+        """UModel::PointCheck 0x00f0ad30, the levels one after the other until one hits (0x00c106e0)."""
+        for n, row in enumerate(self.scene['bsp']):
+            if not row['nodes'][2]:
+                continue
+            self.uc.mem_write(HIT, bytes(HIT_WORDS))
+            self.uc.mem_write(HIT + 0x20, f32(1.))
+            if not self.call(0xF0AD30, self.model(n), [HIT, 0, 0, *struct.unpack('<6I', place + extent)]):
+                return Hit(bytes(self.uc.mem_read(HIT, HIT_WORDS)), -1)
+        return None
+
+    def world_point(self, place, extent, flags):
+        """UWorld::MultiPointCheck 0x00c10d10. Returns what SinglePointCheck 0x00c13b00 takes, the first, and all."""
+        world = self.grown()
+        uc = self.uc
+        uc.mem_write(SMALL + 0xA00, words(self.memory, self.memory + 0x40000))
+        uc.mem_write(HIT + 0x100, place)
+        uc.mem_write(HIT + 0x120, extent)
+        at = self.call(0xC10D10, world, [SMALL + 0xA00, HIT + 0x100, HIT + 0x120, flags])
+        hits = self.chain(at)
+        return (hits[0], hits) if hits else (None, [])
+
+    def chain(self, at):
+        hits = []
+        while at:
+            raw = bytes(self.uc.mem_read(at, HIT_WORDS))
+            at, = struct.unpack_from('<I', raw)
+            hits.append(Hit(raw, self.names.get(struct.unpack_from('<I', raw, 0x30)[0], -1)))
+        return hits
+
     @staticmethod
     def stops_player(row):
         c = row['component']
@@ -299,6 +340,7 @@ class Pc:
             uc.mem_write(SMALL + at, words(*[SMALL + 0x110] * 0x100))
             uc.mem_write(SMALL + at + 0x21C, words(0xDBAEF0))
             uc.mem_write(SMALL + at + 0x178, words(check))
+            uc.mem_write(SMALL + at + 0x174, words(0xDBB710 if at == 0x4000 else 0xF0DD30))
         # GWorld, whose first actor says that the play has begun: what can move goes into one node only.
         world, level, first, tree = self.room(0x200), self.room(0x100), self.room(0x200), self.room(0x200)
         uc.mem_write(0x1FFBCA4, words(world))
@@ -395,11 +437,8 @@ class Pc:
         uc.mem_write(HIT + 0x100, start)
         uc.mem_write(HIT + 0x110, end)
         uc.mem_write(HIT + 0x120, extent)
-        at, hits = self.call(0xC10F70, world, [SMALL + 0xA00, HIT + 0x110, HIT + 0x100, HIT + 0x120, flags, SMALL + 0xA40, 0]), []
-        while at:
-            raw = bytes(uc.mem_read(at, HIT_WORDS))
-            at, = struct.unpack_from('<I', raw)
-            hits.append(Hit(raw, self.names.get(struct.unpack_from('<I', raw, 0x30)[0], -1)))
+        at = self.call(0xC10F70, world, [SMALL + 0xA00, HIT + 0x110, HIT + 0x100, HIT + 0x120, flags, SMALL + 0xA40, 0])
+        hits = self.chain(at)
         return (hits[0], [h for h in hits if h.time == hits[0].time]) if hits else (None, [])
 
 

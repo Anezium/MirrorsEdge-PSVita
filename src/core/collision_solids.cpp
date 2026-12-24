@@ -114,6 +114,21 @@ bool prepare_solids(View& view, size_t& at, size_t end, const uint8_t* image, ui
 
 namespace {
 
+constexpr uint32_t kLeafPlanes = 64;  // 0x00f09cf3: the PC looks at no more
+
+BspHullView leaf_hull(const View& view, const BspLeaf& at, BspPlane (&planes)[kLeafPlanes]) {
+    const uint32_t count = std::min(at.count, kLeafPlanes);
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint16_t reference = view.bsp_planes[at.first + i];
+        planes[i] = view.bsp_nodes[reference & ~kTurned].plane;
+        if (reference & kTurned) {
+            planes[i].normal = {-planes[i].normal.x, -planes[i].normal.y, -planes[i].normal.z};
+            planes[i].w = -planes[i].w;
+        }
+    }
+    return {planes, count, at.box.lo, at.box.hi};
+}
+
 struct BoxWalk {
     const View& view;
     const Vec3 start, end, half;
@@ -128,17 +143,8 @@ struct BoxWalk {
     }
     void hull(const BspLeaf& at) {
         if (apart(sweep, at.box)) return;
-        BspPlane planes[64];
-        const uint32_t count = std::min(at.count, 64u);
-        for (uint32_t i = 0; i < count; ++i) {
-            const uint16_t reference = view.bsp_planes[at.first + i];
-            planes[i] = view.bsp_nodes[reference & ~kTurned].plane;
-            if (reference & kTurned) {
-                planes[i].normal = {-planes[i].normal.x, -planes[i].normal.y, -planes[i].normal.z};
-                planes[i].w = -planes[i].w;
-            }
-        }
-        const auto answer = box_bsp_check({planes, count, at.box.lo, at.box.hi}, start, end, half, limit);
+        BspPlane planes[kLeafPlanes];
+        const auto answer = box_bsp_check(leaf_hull(view, at, planes), start, end, half, limit);
         if (answer.kind != BspAnswer::Entry) return;
         limit = answer.time;
         normal = answer.normal;
@@ -192,6 +198,62 @@ BspContact bsp_box(const View& view, const Vec3& start, const Vec3& motion, cons
         }
     }
     return out;
+}
+
+namespace {
+
+// 0x00f09f20: the front of a node first, and all that the box reaches.
+struct PlaceWalk {
+    const View& view;
+    BspPlace place;
+    bool solid = false;
+
+    void walk(int32_t parent, int32_t at, bool outside) {
+        while (at != -1) {
+            const auto& node = view.bsp_nodes[at];
+            const Vec3 &n = node.plane.normal, &half = place.half;
+            const float from = n.x * place.at.x + n.y * place.at.y + n.z * place.at.z - node.plane.w;
+            const float reach = 1.1f * (std::fabs(n.x * half.x) + std::fabs(n.y * half.y) + std::fabs(n.z * half.z));
+            const bool divides = node.divides();
+            if (from > -reach) walk(at, node.child[1], outside || divides);
+            if (from > reach) return;
+            parent = at;
+            outside = outside && !divides;
+            at = node.child[0];
+        }
+        if (outside || parent < 0) return;
+        const int16_t leaf = view.bsp_nodes[parent].leaf;
+        if (leaf < 0) return;
+        BspPlane planes[kLeafPlanes];
+        solid |= box_bsp_place(leaf_hull(view, view.bsp_leaves[leaf], planes), &place);
+    }
+};
+
+}  // namespace
+
+bool bsp_point(const View& view, const Vec3& at, const Vec3& half, Vec3* aside, Vec3* normal) {
+    if (!view.solids || !view.solids->leaves) return false;
+    const Box& all = view.bsp_box;
+    if (BoxWalk::apart({{at.x - half.x - 1.f, at.y - half.y - 1.f, at.z - half.z - 1.f}, {at.x + half.x + 1.f, at.y + half.y + 1.f, at.z + half.z + 1.f}}, all)) return false;
+    const bool outside = (view.solids->flags & SolidCounts::RootOutside) != 0;
+    *aside = at;
+    *normal = {0, 0, 0};
+    if (half.x == 0.f && half.y == 0.f && half.z == 0.f) {  // 0x00f0ae6b: a point is on one side of every node
+        bool out = outside;
+        for (int32_t i = 0; i != -1;) {
+            const auto& node = view.bsp_nodes[i];
+            const Vec3& n = node.plane.normal;
+            const bool front = ((n.y * at.y + n.z * at.z) + n.x * at.x) - node.plane.w > 0.f;
+            out = front ? out || node.divides() : out && !node.divides();
+            i = node.child[front];
+        }
+        return !out;
+    }
+    PlaceWalk w{view, {at, half}};
+    w.walk(-1, 0, outside);
+    *aside = w.place.aside;
+    *normal = w.place.normal;
+    return w.solid;
 }
 
 }  // namespace amr::alc3

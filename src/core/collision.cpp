@@ -24,6 +24,7 @@
 // query code never touches packages.
 #include "collision.h"
 #include "component_time.h"
+#include "octree_order.h"
 #include "hull_check.h"
 #include "pc_placement.h"
 #include "collision_instanced.h"
@@ -2469,6 +2470,83 @@ bool CollisionGeometry::nearby_instances(const Vec3& center, const Vec3& span, u
     return true;
 }
 
+size_t CollisionGeometry::count_touching(const Vec3& lo, const Vec3& hi, size_t enough) const {
+    size_t count = 0;
+    if (!instanced_ || !instanced_->instance_count) return 0;
+    const auto& view = *instanced_;
+    // The bounds of a component are one unit wider than the thing (0x00be6e9d).
+    const alc3::Box cell{sub(lo, {1, 1, 1}), add(hi, {1, 1, 1})};
+    const auto touches = [&](const alc3::Box& box) {
+        return box.lo.x <= cell.hi.x && box.hi.x >= cell.lo.x && box.lo.y <= cell.hi.y && box.hi.y >= cell.lo.y &&
+               box.lo.z <= cell.hi.z && box.hi.z >= cell.lo.z;
+    };
+    visit_alc3(view.tlas, [](const alc3::Box& box) { return box; }, touches, [&](uint32_t first, uint32_t n) {
+        for (uint32_t i = first; i < first + n; ++i) count += touches(view.instances[view.order[i]].box);
+        return count >= enough;
+    });
+    return count;
+}
+
+bool CollisionGeometry::octree_thing(const Object* component, OctreeThing* out) const {
+    if (!instanced_ || !component) return false;
+    const auto& view = *instanced_;
+    for (uint32_t i = 0; i < view.instance_count; ++i) {
+        const auto& in = view.instances[i];
+        for (const uint32_t id : in.groups) {
+            if (id == alc3::kNoGroup || level_groups_[id].component != component) continue;
+            const auto* mover = instanced_mover(i);
+            const alc3::Box box = mover ? live_instance(*mover).box : in.box;
+            *out = {sub(box.lo, {1, 1, 1}), add(box.hi, {1, 1, 1}), i < actor_order_.size() ? actor_order_[i] : i, mover != nullptr};
+            return true;
+        }
+    }
+    return false;
+}
+
+// ULevel::Actors: the level itself, how many, one reference each. It is the order in which the actors get their components.
+void CollisionGeometry::read_actor_order(const Linker& lk) {
+    actor_order_.clear();
+    if (!instanced_ || !instanced_->solids) return;
+    const Package* package = nullptr;
+    for (uint32_t i = 0; i < stats_.groups && !package; ++i)
+        if (level_groups_[i].actor) package = level_groups_[i].actor->package;
+    if (!package) return;
+    for (size_t i = 0; i < package->exports().size(); ++i) {
+        const Object* level = lk.resolve(package, int32_t(i) + 1);
+        if (!level || !class_named(level, "Level")) continue;
+        BodyTags tags;
+        if (!parse_body_tags(*package, i, level, &tags, false)) return;
+        std::vector<uint8_t> room;
+        const auto part = [&](size_t at, size_t size) -> const uint8_t* {
+            if (in_range(at, size, tags.size)) return tags.data + at;
+            room.resize(size);
+            return package->read_range(uint64_t(package->exports()[i].serial_offset) + at, room.data(), size) ? room.data() : nullptr;
+        };
+        int32_t head[2];
+        const uint8_t* from = part(tags.end, sizeof head);
+        if (!from) return;
+        std::memcpy(head, from, sizeof head);
+        if (head[1] <= 0 || head[1] >= UINT16_MAX || !(from = part(tags.end + sizeof head, size_t(head[1]) * 4))) return;
+        std::vector<std::pair<const Object*, uint16_t>> places;
+        for (int32_t k = 0; k < head[1]; ++k) {
+            int32_t reference;
+            std::memcpy(&reference, from + size_t(k) * 4, 4);
+            if (const Object* actor = lk.resolve(package, reference)) places.emplace_back(actor, uint16_t(k));
+        }
+        std::sort(places.begin(), places.end());
+        actor_order_.assign(instanced_->instance_count, UINT16_MAX);
+        for (uint32_t k = 0; k < instanced_->instance_count; ++k)
+            for (const uint32_t id : instanced_->instances[k].groups) {
+                if (id == alc3::kNoGroup) continue;
+                const Object* actor = level_groups_[id].actor;
+                const auto at = std::lower_bound(places.begin(), places.end(), std::make_pair(actor, uint16_t(0)));
+                if (at != places.end() && at->first == actor) actor_order_[k] = at->second;
+                break;
+            }
+        return;
+    }
+}
+
 bool CollisionGeometry::bind_instanced_movers(uint32_t& index, uint64_t deadline) {
     if (!index) {
         mover_window_.batch = 0;
@@ -2772,6 +2850,9 @@ PcHullSpace CollisionGeometry::hull_space(const alc3::Instance& in, const Group&
 
 bool CollisionGeometry::has_solids() const { return instanced_ && instanced_->solids; }
 
+static Vec3 lowest(const Vec3& a, const Vec3& b) { return {std::min(a.x, b.x), std::min(a.y, b.y), std::min(a.z, b.z)}; }
+static Vec3 highest(const Vec3& a, const Vec3& b) { return {std::max(a.x, b.x), std::max(a.y, b.y), std::max(a.z, b.z)}; }
+
 CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& dir, const Vec3& extent,
                                                 const Object* only, float min_z, bool cull, bool point,
                                                 bool any, SweepContact contact,
@@ -2830,10 +2911,16 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         return slab_test(lo, hi, start, slabs, 1.0f, &near) && (collect || near <= best + 4e-6f);
     };
     // The PC asks the tree of a level, not its faces. A query that wants floors only is ours, so it keeps the faces.
-    const bool by_tree = view.solids && !point && !any && !ray && !only && min_z <= -2.f && contact != SweepContact::Clearance &&
-                         !bsp_triangles;
+    const bool by_tree = view.solids && !only && !bsp_triangles &&
+                         (point || (!any && !ray && min_z <= -2.f && contact != SweepContact::Clearance));
     const Group* tree = by_tree && view.bsp_group != alc3::kNoGroup ? &level_groups_[view.bsp_group] : nullptr;
-    if (tree && part != LineTraceQuery::Part::Things && trace_group_enabled(*tree, block, only, query)) {
+    if (tree && point) {
+        if (trace_group_enabled(*tree, block, only, query)) {
+            Vec3 aside, normal;
+            if (alc3::bsp_point(view, start, extent, &aside, &normal))
+                return {true, 0.f, aside, normal, tree->actor, tree->component, CollisionSource::Bsp, -1};
+        }
+    } else if (tree && part != LineTraceQuery::Part::Things && trace_group_enabled(*tree, block, only, query)) {
         const auto met = alc3::bsp_box(view, start, motion, extent, query && query->past_end);
         if (met.hit) {
             hit = {true, met.time, add(start, mul(dir, met.time)), met.normal, tree->actor, tree->component,
@@ -3007,8 +3094,17 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                 const Vec3 reach{std::fabs(space.axes[0].x) * extent.x + std::fabs(space.axes[1].x) * extent.y + std::fabs(space.axes[2].x) * extent.z + .1f,
                                  std::fabs(space.axes[0].y) * extent.x + std::fabs(space.axes[1].y) * extent.y + std::fabs(space.axes[2].y) * extent.z + .1f,
                                  std::fabs(space.axes[0].z) * extent.x + std::fabs(space.axes[1].z) * extent.y + std::fabs(space.axes[2].z) * extent.z + .1f};
-                HullAnswer first;     // its normal in the world
-                float depth = 3.4e38f;  // of a point check
+                Vec3 low = sub(lowest(from, to), reach), high = add(highest(from, to), reach);
+                if (point) {  // 0x00dd5104..0x00dd51b1: the corners of the box, without the .1 of a move
+                    low = high = space.local(sub(start, extent));
+                    for (int i = 1; i < 8; ++i) {
+                        const Vec3 corner = space.local({start.x + (i & 1 ? extent.x : -extent.x), start.y + (i & 2 ? extent.y : -extent.y),
+                                                         start.z + (i & 4 ? extent.z : -extent.z)});
+                        low = lowest(low, corner);
+                        high = highest(high, corner);
+                    }
+                }
+                HullAnswer first;  // its normal in the world
                 Vec3 aside = start;
                 const alc3::Hull* which = nullptr;
                 // Hulls first when the box moves, box elements first when it stands still: 0x00dd3a30 and 0x00dd4be0.
@@ -3017,15 +3113,17 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                     if (element != (pass == int(!point)) || !(listed & (1u << h->source))) continue;
                     // 0x00dd4071..0x00dd40d5
                     const Vec3 &lo = h->box.lo, &hi = h->box.hi;
-                    if ((element && !space.takes_elements()) || lo.x > std::max(from.x, to.x) + reach.x || std::min(from.x, to.x) - reach.x > hi.x ||
-                        lo.y > std::max(from.y, to.y) + reach.y || std::min(from.y, to.y) - reach.y > hi.y ||
-                        lo.z > std::max(from.z, to.z) + reach.z || std::min(from.z, to.z) - reach.z > hi.z) continue;
+                    if (element && !space.takes_elements()) continue;
+                    if ((!element || !point) && (lo.x > high.x || low.x > hi.x || lo.y > high.y || low.y > hi.y || lo.z > high.z || low.z > hi.z)) continue;
                     const Vec3 *points = view.hull_vectors + h->vectors, *faces = points + h->points, *edges = faces + h->faces;
                     if (element) {
                         const BoxElement box = space.element(points, *faces);
                         if (point) {
-                            if (!box_element_point(box, start, extent, &depth, &first.normal)) continue;
-                            aside = add(start, mul(first.normal, depth));
+                            float depth;
+                            Vec3 n;
+                            if (!box_element_point(box, start, extent, &depth, &n)) continue;
+                            aside = add(start, mul(n, depth));
+                            first.normal = n;
                             which = h;
                         } else {
                             const auto contact = box_element_check(box, start, finish, extent);
@@ -3036,9 +3134,9 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                     } else {
                         const HullView hull{points, h->points, faces, h->faces, edges, h->edges};
                         if (point) {
-                            if (!box_hull_point(hull, space.axes, from, extent, &depth, &first.normal)) continue;
-                            // A hull that shows no shorter way out keeps the normal of the last one, and turns it once more.
-                            const Vec3& n = first.normal;
+                            float depth;
+                            Vec3 n;
+                            if (!box_hull_point(hull, space.axes, from, extent, &depth, &n)) continue;
                             aside = space.world({n.x * depth + from.x, n.y * depth + from.y, n.z * depth + from.z});
                             first.normal = space.world_normal(n);
                             which = h;
@@ -3049,6 +3147,10 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                             first.normal = space.world_normal(contact.normal);
                             which = h;
                         }
+                    }
+                    if (!point && query && query->first_found) {
+                        pass = 2;
+                        break;
                     }
                     if (point && any) { hit.hit = true; return true; }
                 }

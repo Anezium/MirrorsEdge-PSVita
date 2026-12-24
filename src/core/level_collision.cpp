@@ -1,4 +1,5 @@
 #include "component_time.h"
+#include "octree_order.h"
 #include "arrival_timing.h"
 #include "engine_clock.h"
 #include "activation_timing.h"
@@ -887,6 +888,7 @@ bool CollisionGeometry::bind_level_cooked(Linker& lk,
     }
     if (deadline && i != start && activation_clock() >= deadline) return true;
     if (!bind_instanced_movers(progress.instance, deadline)) return true;
+    read_actor_order(lk);
     progress.done = true;
     if(error)error->clear();return true;
 }
@@ -1224,6 +1226,32 @@ const LevelCollisionWorld::TraceWindow* LevelCollisionWorld::nearby(
     return &win;
 }
 
+bool LevelCollisionWorld::component_sweeps() const {
+    return all_solids_ && !first_contact_slow && !hull_triangles && !bsp_triangles;
+}
+
+size_t LevelCollisionWorld::first_in_octree(const std::vector<CollisionHit>& hits, const Vec3& a, const Vec3& b,
+                                            const Vec3& extent) const {
+    std::vector<OctreeThing> things;
+    for (const auto& hit : hits) {
+        // One that no level knows by its placement went in last.
+        const Vec3& p = hit.location;
+        OctreeThing thing{{p.x - extent.x, p.y - extent.y, p.z - extent.z}, {p.x + extent.x, p.y + extent.y, p.z + extent.z}, UINT64_MAX, true};
+        for (size_t i = 0; i < levels_.size(); ++i)
+            if (levels_[i].geometry->octree_thing(hit.component, &thing)) {
+                thing.order |= uint64_t(i) << 32;
+                break;
+            }
+        things.push_back(thing);
+    }
+    return amr::first_in_octree(things, a, b, extent, [&](const Vec3& lo, const Vec3& hi, size_t enough) {
+        size_t count = 0;
+        for (const auto& level : levels_)
+            if ((count += level.geometry->count_touching(lo, hi, enough - count)) >= enough) break;
+        return count;
+    });
+}
+
 // UWorld::MultiLineCheck 0x00c10f70: the BSP of all levels first. What it leaves of the line, and five units, is what the
 // other things are asked. The times of both are those of the whole line.
 CollisionHit LevelCollisionWorld::first_contact(const Vec3& a, const Vec3& b, const Vec3& extent, const Object* only, float min_z,
@@ -1235,13 +1263,20 @@ CollisionHit LevelCollisionWorld::first_contact(const Vec3& a, const Vec3& b, co
     float rest = 1.f;
     if (bsp.hit) {
         me_trace::component_contact(bsp, a, b, extent);
+        if (query.first_found) {  // 0x00c11330
+            bsp.component_time = true;
+            return bsp;
+        }
         rest = rest_of_line(a, bsp);
         end = {a.x + (b.x - a.x) * rest, a.y + (b.y - a.y) * rest, a.z + (b.z - a.z) * rest};
     }
     CollisionHit first;
     if (double(rest) > 1e-8) {
         part.part = LineTraceQuery::Part::Things;
+        std::vector<CollisionHit> hits;
+        if (query.first_found) part.hits = &hits;
         first = trace(a, end, extent, only, min_z, cull, contact, nullptr, &part);
+        if (hits.size() > 1) first = hits[first_in_octree(hits, a, end, extent)];
         if (first.hit) {
             me_trace::component_contact(first, a, end, extent);
             first.time *= rest;
@@ -1257,8 +1292,8 @@ CollisionHit LevelCollisionWorld::trace(const Vec3& a,const Vec3& b,const Vec3& 
                                         SweepContact contact, const Vec3* requested_delta,
                                         const LineTraceQuery* query) const {
     const auto part = query ? query->part : LineTraceQuery::Part::All;
-    if (query && query->past_end && part == LineTraceQuery::Part::All && all_solids_ && !query->hits && min_z <= -2.f &&
-        !first_contact_slow && !hull_triangles && !bsp_triangles && (a.x != b.x || a.y != b.y || a.z != b.z))
+    if (query && query->past_end && part == LineTraceQuery::Part::All && !query->hits && min_z <= -2.f && component_sweeps() &&
+        (a.x != b.x || a.y != b.y || a.z != b.z))
         return first_contact(a, b, extent, only, min_z, cull, contact, *query);
     AMR_COUNT_WORK(++(extent.x || extent.y || extent.z ? n->boxes : n->rays)[int(contact)]);
     perf::RootZone<perf::RootCollision> root;

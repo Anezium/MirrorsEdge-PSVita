@@ -30,6 +30,16 @@ struct BspAnswer {
 // a plane it is moving into counts from the start while its centre is still in front of that plane.
 BspAnswer box_bsp_check(const BspHullView& hull, const Vec3& start, const Vec3& end, const Vec3& half, float limit = 2.f);
 
+// The same solid for a box that stands still (0x00f09f20). The box keeps the side where its middle is closest to a plane of
+// any hull it is tested against, also of one that it does not touch in the end.
+struct BspPlace {
+    const Vec3 &at, &half;
+    Vec3 aside = at, normal{0, 0, 0};
+    float closest = 100000.f;
+    bool plane(const BspPlane& p);  // 0x00f091b0. false: the box is clear of the solid
+};
+bool box_bsp_place(const BspHullView& hull, BspPlace* place);
+
 // What UModel::LineCheck makes of the time of the last hull (0x00f0c8e4). 1 is a miss.
 float box_bsp_time(float time, float length);
 
