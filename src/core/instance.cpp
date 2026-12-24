@@ -787,7 +787,6 @@ void take_template_name(Linker& lk, Object* o, Reader record) {
         (o->flags & RF_ClassDefaultObject) || !o->is_a(lk.find_class("Core.Component"))) return;
     const auto* field = o->cls->find_prop(names().make("TemplateName"));
     if (!field || field->pk != PropKind::Name || !o->props) return;
-    record.skip(4);  // TemplateOwnerClass
     const Name name = o->package->read_name(record);
     if (record.ok()) std::memcpy(o->props + field->offset, &name, sizeof name);
 }

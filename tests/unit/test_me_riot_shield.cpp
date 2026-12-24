@@ -91,6 +91,8 @@ TEST(me_riot_shield_stops_a_shot_from_the_front) {
     CHECK(names().str(w.get_name(plate, "TemplateName")) == "RiotShield");
     CHECK(w.skeletal_attachment(plate).parent == body);
 
+    CHECK(!w.get_bool(plate, "bEnableLineCheckWithBounds"));  // the bounds test of 0x00d50570 is not for this mesh
+    animtree_world_tick(w, 1.f / 30);
     auto* tree = animtree_runtime(w, plate);
     AnimTreeRuntime::BoneMatrices pose;
     CHECK(tree && tree->bone_matrices(pose));

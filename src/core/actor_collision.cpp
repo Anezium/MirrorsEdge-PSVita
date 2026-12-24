@@ -4265,10 +4265,11 @@ void step_back_from_triangle(CollisionHit& hit, Vec3 start, Vec3 end) {
 // tests the triangles of those bones. One riot shield is the only such mesh of the campaign.
 void bone_triangle_line_check(World& w, Object* component, Object* mesh, Vec3 start, Vec3 end, CollisionHit& best) {
     auto* tree = animtree_runtime(w, component);
-    const auto* skeleton = tree ? tree->mesh() : nullptr;
     const auto named = apt::property(mesh, "PerPolyCollisionBones");
     AnimTreeRuntime::BoneMatrices pose;
-    if (!skeleton || skeleton->bone_triangles.empty() || !tree->bone_matrices(pose)) return;
+    if (!tree || !tree->bone_matrices(pose)) return;
+    const auto* skeleton = tree->mesh();  // bone_matrices loads it
+    if (!skeleton || skeleton->bone_triangles.empty()) return;
     const int count = std::min(named.array().num, int(skeleton->bone_triangles.size()));
     CollisionHit found;
     for (int i = 0; i < count; ++i) {
