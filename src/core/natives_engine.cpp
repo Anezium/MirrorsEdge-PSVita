@@ -2761,6 +2761,14 @@ void n_LensFlareSourceSetTemplate(Vm& vm, Frame& f, Object* self, uint8_t*) {
     world.set_bool(component, "bNeedsReattach", true);
 }
 
+// 00af28a0 -> 00da04d0: the flag, and the render copy of it. Nothing of ours draws a lens flare yet.
+void n_LensFlareSetIsActive(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const bool active = vm.get_bool(f);
+    vm.finish(f);
+    if (self && self->props) W(vm, f).set_bool(self, "bIsActive", active);
+    W(vm, f).note_native_gap("Engine.LensFlareComponent.SetIsActive", "lens flares are not drawn", self ? self->path() : "?");
+}
+
 // 00ad3000 -> 00fc7bb0: change bit 0 of +58, then BeginDeferredReattach
 // (00c169a0) only on a transition.
 void n_ComponentSetEnabled(Vm& vm, Frame& f, Object* self, uint8_t*) {
@@ -7739,6 +7747,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         vm.register_native("Engine.CoverLink.AutoAdjustSlot", n_AutoAdjustSlot);
         vm.register_native("Engine.CoverLink.GetSlotMarker", n_GetSlotMarker);
         vm.register_native("Engine.LensFlareSource.SetTemplate", n_LensFlareSourceSetTemplate);
+        vm.register_native("Engine.LensFlareComponent.SetIsActive", n_LensFlareSetIsActive);
         vm.register_native("Engine.LightEnvironmentComponent.SetEnabled", n_ComponentSetEnabled);
         vm.register_native("Engine.LightComponent.SetEnabled", n_ComponentSetEnabled);
         vm.register_native("Engine.LightComponent.SetLightProperties", n_LightSetProperties);
