@@ -878,6 +878,97 @@ TEST(me_audio_sp01_sound_interrupts_and_moving_sources) {
     CHECK_EQ(audio->stats().errors, 0);
 }
 
+// 012C3E60. Every place has its background; from a room the sounds of the street go down to 15 % in 0.6 s.
+TEST(me_audio_sp01_each_place_has_its_background) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data || !stage) {
+        amrtest::skip("SP01 packages and stage unset");
+        return;
+    }
+    const std::string root(stage);
+    const auto levels = sp01::read_levels(root + "/zone0.levels");
+    MeRuntime runtime;
+    sp01::boot(runtime, data, root + "/plain", levels, "INT");
+    sp01::Session story(runtime);
+    const auto saved = audio_options();
+    AudioRuntimeOptions options;
+    options.asset_dir = root + "/audio/INT";
+    audio_set_options(options);
+    story.prepare(levels, root);
+    audio_set_options(saved);
+    auto* audio = audio_instance(*runtime.vm);
+    auto game = story.start();
+    auto& w = story.scene.world;
+    CHECK(game.pawn && audio && audio->ready());
+    if (!game.pawn || !audio || !audio->ready()) return;
+    std::string why;
+    CHECK(story.advance_to_playable_start(why));
+    auto* pawn = game.pawn;
+    const auto current = [&] { return w.get_object(pawn, "CurrentReverbVolume"); };
+    const auto sound = [&](Object* zone) { return zone ? w.get_object(zone, "AmbientSoundComponent") : nullptr; };
+    const auto run = [&](float seconds) {
+        for (float t = 0; t < seconds; t += 1.f / 30) {
+            me_tick_zone(w, pawn, 1.f / 30, audio);
+            audio->tick(1.f / 30);
+        }
+    };
+    PadSample pad{};
+    pad.dt = 1.f / 30;
+    for (int i = 0; i < 30; ++i) CHECK(story.tick(pad));
+    auto* street = current();
+    CHECK(street);  // the level gives this roof the type of a room
+    if (!street) return;
+    CHECK(sound(street) && sound(street)->outer == street && audio->component_is_playing(sound(street)));
+    CHECK(sound(street) != w.get_object(street->cls->cdo, "AmbientSoundComponent"));
+    const auto errors = audio->stats().errors;
+    // From here the player does not move by herself: her place is set and the rule runs alone.
+    std::vector<Object*> rooms;
+    for (size_t next = 0; auto* zone = w.next_actor_of_class(runtime.linker.find_class("TdGame.TdReverbVolume"), &next);)
+        if (zone != street && audio->zone_at(w.get_vec(zone, "Location")) == zone) rooms.push_back(zone);
+    CHECK(rooms.size() >= 5);
+    if (rooms.size() < 2) return;
+    const auto home = w.get_vec(pawn, "Location");
+    auto* before = street;
+    for (auto* room : rooms) {
+        w.set_vec(pawn, "Location", w.get_vec(room, "Location"));
+        run(.5f);
+        CHECK(current() == room && audio->component_is_playing(sound(room)));
+        run(2.2f);  // FadeOutTime 2
+        CHECK(!audio->component_is_playing(sound(before)));
+        before = room;
+    }
+    run(12.f);  // longer than any of these waves: they turn in a loop
+    CHECK(audio->component_is_playing(sound(before)));
+    std::printf("    %d places, most voices at once %d\n", int(rooms.size()), audio->mixer().stats().max_active);
+    // Nowhere, then back within the fade: the PC leaves that place silent.
+    w.set_vec(pawn, "Location", {home.x, home.y, home.z + 500000.f});
+    run(.5f);
+    CHECK(!current());
+    w.set_vec(pawn, "Location", w.get_vec(before, "Location"));
+    run(2.5f);
+    CHECK(current() == before && !audio->component_is_playing(sound(before)));
+    CHECK_EQ(audio->mixer().stats().voice_steals, 0);
+    CHECK_EQ(audio->stats().errors, errors);
+
+    AudioGroups groups;
+    auto* device = runtime.linker.find_class("Engine.AudioDevice")->cdo;
+    groups.load(device);
+    auto gains = groups.volume;
+    const auto gain = [&](const char* name) { return gains[groups.index(names().make(name))]; };
+    const float effects = gain("InGameSFX");
+    groups.set_places(1.f, .15f, 10., .6f, gains);
+    groups.update(device, 10.3, gains);
+    CHECK_NEAR(gain("OutdoorAmbient"), .575f, 1e-4);
+    groups.update(device, 10.7, gains);
+    for (const char* name : {"OutdoorAmbient", "OutdoorAmbientProps", "Helicopter"}) CHECK_NEAR(gain(name), .15f, 1e-5);
+    CHECK_NEAR(gain("IndoorAmbient"), 1.f, 1e-5);
+    CHECK_EQ(gain("InGameSFX"), effects);
+    groups.set_places(1.f, 1.f, 20., .6f, gains);
+    groups.update(device, 21., gains);
+    CHECK_NEAR(gain("OutdoorAmbientProps"), 1.f, 1e-5);
+}
+
 TEST(me_audio_sp01_rooftop_uses_resident_waves_after_intro) {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* stage = std::getenv("ME_SP01_STAGE");
