@@ -660,6 +660,50 @@ const pcbench::Register blend_pose("blend_pose", [](Bench& b) {
     };
 });
 
+// A clip of two bones with two keys each, at its start and at its end.
+const pcbench::Register clip_root("clip_root", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    auto mesh = std::make_shared<MeshEntry>();
+    auto sequence = std::make_shared<AnimSequence>();
+    auto clip = std::make_shared<SeqBinding>(*sequence);
+    auto& im = tree->im;
+    auto* node = b.object("self");
+    mesh->mesh.bones.resize(2);
+    sequence->tracks.resize(2);
+    sequence->pc_keys = true;
+    for (auto& track : sequence->tracks) track.pos.resize(2), track.rot.resize(2);
+    clip->bone_tracks = {0, 1};
+    clip->bone_track_offsets = {0, 1, 2};
+    im.mesh_entry = mesh.get();
+    im.td_player = im.new_poses = true;
+    im.node_props[0].root_bone_option = prop(node, "RootBoneOption");
+    im.node_props[0].root_rotation_option = prop(node, "RootRotationOption");
+    im.node_props[0].root = root_props(node);
+    im.seq_states.resize(1);
+    return [&b, tree, mesh, sequence, clip, &im, node] {
+        const auto place = [&](const char* name, int at, Quat& q, Vec3& p) {
+            float* parts[] = {&q.x, &q.y, &q.z, &q.w, &p.x, &p.y, &p.z};
+            for (int i = 0; i < 7; ++i) *parts[i] = b.number(name + std::string("+") + std::to_string(at + 4 * i));
+        };
+        const char* keys[2][2] = {{"first", "now"}, {"bone", "bone"}};
+        for (int n = 0; n < 2; ++n)
+            for (int k = 0; k < 2; ++k)
+                place(keys[n][k], 0, sequence->tracks[size_t(n)].rot[size_t(k)], sequence->tracks[size_t(n)].pos[size_t(k)]);
+        place("rest", 0xC, mesh->mesh.bones[0].ref.rot, mesh->mesh.bones[0].ref.pos);
+        clip->bone_track_offsets[0] = b.loose("tracks+0") ? 1 : 0;
+        auto& state = im.seq_states[0];
+        state.time = get_float(node, "CurrentTime"), state.length = 2.f, state.looping = false;
+        const auto in = clip_inputs(&im, 0, *clip);
+        auto sampler = in.pose.sampler();
+        for (int n = 0; n < 2; ++n) {
+            const auto x = in.pose.bone(size_t(n), sampler, nullptr);
+            const float s = n ? -1.f : 1.f;  // the same turn: the PC writes the opposite of all four numbers
+            const float parts[] = {s*x.rot.x, s*x.rot.y, s*x.rot.z, s*x.rot.w, x.pos.x, x.pos.y, x.pos.z, 1.f};
+            for (int k = 0; k < 8; ++k) b.number("out+" + std::to_string(32 * n + 4 * k)) = parts[k];
+        }
+    };
+});
+
 // The bones that keep their rest, found by name when the tree starts. Names 100 to 105 are the bones 0 to 5.
 const pcbench::Register rest_names("rest_names", [](Bench& b) {
     auto tree = std::make_shared<OneNode>(b);

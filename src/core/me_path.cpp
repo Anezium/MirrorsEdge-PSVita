@@ -495,6 +495,12 @@ void trim_route(World& w, Object* bot, Object* pawn, RouteRays& rays) {
     me_set_bot_anchor(w, pawn, anchor);
 }
 
+// The first one is the answer of a search: vf_370 of ATdAIController, SetPath (0x011eaa40).
+Object* route_node(World& w, Object* bot, int i) {
+    const auto& route = object_array(w, bot, "RouteCache");
+    return i < route.num ? static_cast<Object**>(route.data)[i] : nullptr;
+}
+
 // ATdAIController::SetRouteCache (011EF6A0). The search left the way back from its last node: here is the way there.
 void set_route(World& w, Object* bot, Object* pawn, Object* end, float start_away, float end_away, RouteRays& rays) {
     w.set_object(bot, "RouteGoal", end);
@@ -726,7 +732,7 @@ Object* find_path(World& w, Object* bot, Object* actor, Vec3 finish, int max_len
         best = search(me_path_slow, [](Object*) {});
     if (!best) return nullptr;
     set_route(w, bot, pawn, best, start_away, end_away, rays);
-    return cache.num ? *static_cast<Object**>(cache.data) : nullptr;  // SetPath (011EAA40)
+    return route_node(w, bot, 0);
 }
 
 template<bool toward>
@@ -1003,11 +1009,6 @@ Vec3 leg_start(World& w, Object* bot, Object* pawn) {
     auto* anchor = w.get_object(pawn, "Anchor");
     return !anchor || w.get_bool(bot, "bFirstDestination") ? w.get_vec(bot, "StartingLocation")
                                                            : w.get_vec(anchor, "Location");
-}
-
-Object* route_node(World& w, Object* bot, int i) {
-    const auto& route = object_array(w, bot, "RouteCache");
-    return i < route.num ? static_cast<Object**>(route.data)[i] : nullptr;
 }
 
 int leg_radius(World& w, Object* bot) {

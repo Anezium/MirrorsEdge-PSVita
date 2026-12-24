@@ -2714,6 +2714,7 @@ TEST(me_cinematic_cast_flight_office_and_player) {
         {3521, {0.418f, 0.577f, 0.702f}, {0.792f, 0.147f, -0.592f}, {3867.2f, 7983.4f, 12876}},
     };
     size_t paper_checked = 0;
+    float paper_far = 0.f;
     for (; frame < 4300 && hidden < 0; ++frame) {
         if (frame == 255) w.set_vec(pawn, "Location", {5888,5696,12416});
         PlayerCameraPOV view;
@@ -2727,8 +2728,12 @@ TEST(me_cinematic_cast_flight_office_and_player) {
             const auto x = quat_rotate(root_bone.rot, {1, 0, 0}), z = quat_rotate(root_bone.rot, {0, 0, 1});
             CHECK_NEAR(x.x, pc_paper.x.x, .02f); CHECK_NEAR(x.y, pc_paper.x.y, .02f); CHECK_NEAR(x.z, pc_paper.x.z, .02f);
             CHECK_NEAR(z.x, pc_paper.z.x, .02f); CHECK_NEAR(z.y, pc_paper.z.y, .02f); CHECK_NEAR(z.z, pc_paper.z.z, .02f);
-            CHECK(std::hypot(root_bone.pos.x-pc_paper.pos.x, root_bone.pos.y-pc_paper.pos.y,
-                             root_bone.pos.z-pc_paper.pos.z) < 2.f);
+            const float far = std::hypot(root_bone.pos.x-pc_paper.pos.x, root_bone.pos.y-pc_paper.pos.y, root_bone.pos.z-pc_paper.pos.z);
+            paper_far = std::max(paper_far, far);
+            CHECK(far < 2.f);
+            // 0x00d1d770: it hangs on the socket of the hands that she sees.
+            auto* sheet = actor("Escape_Off_CS", 404);
+            CHECK(apt::property(sheet, "BaseSkelComponent").object() == apt::property(pawn, "Mesh1p").object());
             ++paper_checked;
         }
         float position = 0;
@@ -2820,6 +2825,7 @@ TEST(me_cinematic_cast_flight_office_and_player) {
         }
     }
     story.set_action_observer({});
+    std::printf("    the paper: %.2f units from the PC at most\n", paper_far);
     std::printf("    Office show=%d start=%d hide=%d visible=%d\n", shown, start, hidden, visible);
     CHECK_EQ(shown, 256);
     CHECK_EQ(start, 281);

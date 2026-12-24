@@ -1479,6 +1479,14 @@ TEST(me_parkour_combat_edges_use_exported_commands) {
                                               "PressedSwitchWeapon", "PressedSwitchWeapon"}));
 }
 
+// The first tick of the chapter starts the intro, which hangs her on a helicopter (0x00d1d770 puts her on its bone). A test of
+// the roof plays without it.
+static void without_intro(World& w) {
+    for (auto* seq : w.kismet()->sequences())
+        for (auto* op : w.kismet()->sequence_objects(seq))
+            if (op && apt::is_a(op, "SeqEvent_RemoteEvent") && w.get_name(op, "EventName") == names().make("IntroCS")) w.set_bool(op, "bEnabled", false);
+}
+
 static void check_story_inputs(int hz) {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* stage = std::getenv("ME_SP01_STAGE");
@@ -1495,6 +1503,7 @@ static void check_story_inputs(int hz) {
     CHECK(game.error.empty() && game.pawn && game.player_controller);
     if (!game.error.empty() || !game.pawn || !game.player_controller) return;
     auto& w = session.scene.world;
+    without_intro(w);
     me_keep_story_input(w);
     PadSample pad{};
     pad.dt = 1.f / hz;
@@ -1581,6 +1590,7 @@ static void check_story_roof_run(const char* data, const char* stage, int hz) {
     CHECK(game.error.empty() && game.pawn && game.player_controller);
     if (!game.error.empty() || !game.pawn || !game.player_controller) return;
     auto& w = session.scene.world;
+    without_intro(w);
     me_keep_story_input(w);
     const auto start = w.get_vec(game.pawn, "Location");
     auto pos = start;
@@ -1616,7 +1626,7 @@ static void check_story_roof_run(const char* data, const char* stage, int hz) {
             CHECK(std::fabs(next.z - pos.z) < 40);
             if (w.get_byte(game.pawn, "Physics") == PHYS_Walking) {
                 landed = i;
-                CHECK_NEAR(-w.get_vec(game.pawn, "Velocity").x, hz == 30 ? 340.1473f : 323.6479f, .01f);
+                CHECK_NEAR(-w.get_vec(game.pawn, "Velocity").x, hz == 30 ? 340.1473f : 323.2951f, .01f);  // from a stand, without the drop that the intro gave her
             }
         }
         pos = next;

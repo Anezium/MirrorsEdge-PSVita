@@ -202,4 +202,30 @@ const pcbench::Register local("local_pawn", [](Bench& b) {
         b.world.set_object(var, "ObjValue", pawn);  // the PC keeps it there
     };
 });
+const pcbench::Register moves("moves_made", [](Bench& b) {
+    const Object* kinds[4] = {};
+    int n = 0;
+    for (const char* name : {"Walking", "Jump", "WallRun"}) kinds[++n] = b.world.linker().find_class(std::string("TdGame.TdMove_") + name);
+    return [&b, first = kinds[1], second = kinds[2], third = kinds[3]] {
+        const Object* kinds[4] = {nullptr, first, second, third};
+        auto* pawn = b.object("self");
+        constexpr int slots = 42;
+        auto& types = *reinterpret_cast<ScriptArray*>(pawn->props + b.world.prop_of(pawn, "MoveClasses")->offset);
+        auto& made = *reinterpret_cast<ScriptArray*>(pawn->props + b.world.prop_of(pawn, "Moves")->offset);
+        array_resize(types, slots, sizeof(Object*));
+        array_resize(made, 0, sizeof(Object*));
+        for (int k = 0; k < slots; ++k) static_cast<const Object**>(types.data)[k] = kinds[b.loose("types+" + std::to_string(4 * k)) & 3];
+        auto* fn = script(b, "InitMoveObjects");
+        std::vector<uint8_t> parms(size_t(fn->props_size) + 8, 0);
+        b.vm.call(pawn, fn, parms.data(), true);
+        auto* const* move = static_cast<Object* const*>(made.data);
+        for (int k = 0; k < slots; ++k) {
+            int same = 0, kind = 0;
+            while (move[same] != move[k]) ++same;
+            for (int c = 1; c < 4; ++c) if (move[k] && move[k]->cls == kinds[c]) kind = c;
+            b.loose("got+" + std::to_string(4 * k)) = move[k] ? uint32_t(kind * 100 + same) : 0;
+            b.loose("whose+" + std::to_string(4 * k)) = move[k] && move[k]->outer == pawn && b.world.get_object(move[k], "PawnOwner") == pawn;
+        }
+    };
+});
 }  // namespace

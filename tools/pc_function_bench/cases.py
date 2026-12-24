@@ -1335,6 +1335,8 @@ ON_ROUTE = dict(arrays={'bot.RouteCache': 3, 'node0.PathList': 1, 'node1.PathLis
              stubs={0x1232810: Stub('take the anchor', 1, take_anchor), 0xEB53D0: Stub('leave the node', 1, leave_node), 0x10DE6C0: Stub('remove', 4, let_go), 0x11E91F0: Stub('a clear way', 1, way_clear),
                     0x11EB900: cast_of('node0', 'node2'), 0x11EB8A0: cast_of('spec0'), 0x5960A0: cast_of(*STEPS), 0x12B1760: Stub('no custom animation', 1, zero),
                     0x11090D0: Stub('find a script function', 3, lambda m, this, args: args[0]), 0xB8E5D0: Stub('run it', 3, crouch_event)})
+case('first_of_route', 0x11EAA40, 0x11EAA59, 'src/core/me_path.cpp:route_node', GUARD, [F('count', 'i', choices=[0, 1, 2, 3])], [(f'ret={n}', 'i') for n in STEPS],
+     title='ATdAIController::SetPath, the first node of the route', this='bot', ret='i', args=[0], host_args=[], **ON_ROUTE)
 case('skip_node', 0x11EE920, 0x11EE9EE, 'src/core/me_path.cpp:can_skip_node', GUARD, [F('marked', 'b'), *ROUTE_IN], [('ret', 'b')], title='ATdAIController::CanSkipPathNode',
      this='bot', args=['marked'], ret='b', host_args=[], **ON_ROUTE)
 case('drop_node', 0x11EF480, 0x11EF575, 'src/core/me_path.cpp:drop_node', GUARD, [F('count', 'i', choices=[0, 1, 2, 3]), *DROP_IN], DROP_OUT, title='ATdAIController (our name: DropNode), the first node of the route is done',
@@ -1639,6 +1641,10 @@ import cases_pursuit  # noqa: E402  the moves of the pursuit cop
 CASES += cases_pursuit.CASES
 import cases_level  # noqa: E402  what a level or a thing in it asks for
 CASES += cases_level.CASES
+import cases_scene  # noqa: E402  Faith's own body in a scene
+CASES += cases_scene.CASES
+import cases_player  # noqa: E402  her controller around a scene and a load
+CASES += cases_player.CASES
 import cases_pawn  # noqa: E402  the functions of the pawn
 CASES += cases_pawn.CASES
 import cases_walk  # noqa: E402  how the pawns move
