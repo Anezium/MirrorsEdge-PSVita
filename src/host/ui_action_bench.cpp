@@ -438,6 +438,49 @@ int ui_action_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int c
         }
         std::printf("\ncoming\t%d\n", me_level_on_its_way(world, level));
     }
+    // What an event writes in its variables.
+    for (int n = 0; n < count; ++n) {
+        number.clear();
+        const char* const events[] = {"Engine.UIEvent", "Engine.UIEvent_OnEnterState", "TdGame.UIEvent_TdOptionChanged"};
+        auto* event = made(events[dice(3)]);
+        const char* const activators[] = {"Engine.UIState_Focused", "Engine.UILabel"};
+        const uint32_t which = dice(3);
+        auto* activator = which < 2 ? made(activators[which]) : nullptr;
+        if (activator) number[activator] = 1;
+        world.set_object(event, "EventActivator", activator);
+        auto* owner = dice(4) ? made("Engine.UILabel") : nullptr;
+        world.set_object(event, "EventOwner", owner);
+        std::printf("owner\t%d\n", owner != nullptr);
+        std::printf("event\t%s\t%s", names().str(event->cls->name).c_str(), activator ? activators[which] + 7 : "-");
+        for (const char* name : {"PlayerIndex", "CurrentIndex", "PreviousIndex"}) {
+            ui::set_number(event, name, int32_t(dice(30)) - 5);
+            std::printf("\t%d", ui::get_int(event, name));
+        }
+        const char* const texts[] = {"Activator", "Player Index", "Gamepad Id", "State", "Old Index", "New Index", "Other"};
+        array_resize(*reinterpret_cast<ScriptArray*>(at(event, "VariableLinks")), 5,
+                     prop_element_stride(prop_inner(apt::property(event, "VariableLinks").property)));
+        std::vector<Object*> variables;
+        for (int32_t i = 0; i < 5; ++i) {
+            const auto link = apt::property(event, "VariableLinks").element(i);
+            const uint32_t text = dice(7);
+            auto* variable = made(dice(6) == 0 ? (text % 3 ? "Engine.SeqVar_Object" : "Engine.SeqVar_Int")
+                                               : (text % 3 ? "Engine.SeqVar_Int" : "Engine.SeqVar_Object"));
+            const Object* type = variable->cls;
+            str_set(*reinterpret_cast<ScriptArray*>(const_cast<uint8_t*>(link.field("LinkDesc").data)), texts[text]);
+            std::memcpy(const_cast<uint8_t*>(link.field("ExpectedType").data), &type, sizeof type);
+            auto& held_by = *reinterpret_cast<ScriptArray*>(const_cast<uint8_t*>(link.field("LinkedVariables").data));
+            array_resize(held_by, 1, sizeof(Object*));
+            static_cast<Object**>(held_by.data)[0] = variable;
+            variables.push_back(variable);
+            std::printf("\t%s\t%s", texts[text], names().str(variable->cls->name).c_str());
+        }
+        ui::event_variables(runtime, event);
+        std::printf("\nheld by");
+        for (auto* variable : variables)
+            if (apt::is_a(variable, "SeqVar_Int")) std::printf("\t%d", ui::get_int(variable, "IntValue"));
+            else std::printf("\t%d", who(world.get_object(variable, "ObjValue")));
+        std::printf("\n");
+    }
     // The times of the time trials, and the films that a scene starts.
     for (int i = 0; i < count; ++i) {
         const float t = float(int32_t(dice(2000000)) - 200000) / float(1 + dice(999));

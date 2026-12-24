@@ -205,6 +205,7 @@ void forget_input(Runtime& r, Object* scene);
 void update_input(Runtime& r);
 void start_film(Runtime& r, Object* scene, const std::string& name, bool block_input);
 void stop_film(Runtime& r, Object* scene);
+void event_variables(Runtime& r, Object* event);  // what an event writes in its variables
 std::string time_text(float seconds);  // minutes, seconds and hundredths
 void tick_game_scene(Runtime& r, Object* scene, bool top, float dt);  // what some classes of scenes add to their tick
 bool interface_active(Runtime& r, uint32_t flags);  // IsUIActive 0x00c237a0

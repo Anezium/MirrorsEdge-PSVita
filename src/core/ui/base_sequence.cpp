@@ -468,6 +468,21 @@ Object* owner_of_sequence(Runtime& r, Object* op) {
     return nullptr;
 }
 
+void event_variables(Runtime& r, Object* event) {  // UIEvent 16C
+    auto* activator = r.world.get_object(event, "EventActivator");
+    const auto number = [&](const char* name) { return apt::property(event, name).as<int32_t>(PropKind::Int); };
+    put_all(event, "Activator", PropKind::Object, activator);  // 0x00e5fee0
+    for (const char* name : {"Player Index", "Gamepad Id"})  // one pad, the one of the player
+        put_all(event, name, PropKind::Int, number("PlayerIndex"));
+    if (activator && r.world.get_object(event, "EventOwner") && event->is_a(r.impl().types.state_event) &&
+        apt::is_a(activator, "UIState"))  // 0x00e60090
+        put_all(event, "State", PropKind::Object, activator);
+    if (apt::is_a(event, "UIEvent_TdOptionChanged")) {  // 0x0126c520
+        put_all(event, "Old Index", PropKind::Int, number("PreviousIndex"));
+        put_all(event, "New Index", PropKind::Int, number("CurrentIndex"));
+    }
+}
+
 // UIEvent 194: 0x00e61070 asks, 0x00e6ca60 runs.
 bool queue_operation(Runtime& r, Object* op) {
     auto* sequence = running_sequence(r, op);
@@ -494,10 +509,7 @@ bool activate_event(Runtime& r, Object* event, int32_t player, Object* owner, Ob
     w.set_bool(event, "bActive", true);
     w.set_float(event, "ActivationTime", now);
     event_call(r, event, "Activated", {});
-    put_all(event, "Activator", PropKind::Object, activator);  // 0x00e5fee0
-    put_all(event, "Player Index", PropKind::Int, player);
-    put_all(event, "Gamepad Id", PropKind::Int, player);
-    if (event->is_a(r.impl().types.state_event)) put_all(event, "State", PropKind::Object, activator);  // 0x00e60090
+    event_variables(r, event);
     raise_all(event);
 
     auto* sequence = running_sequence(r, event);

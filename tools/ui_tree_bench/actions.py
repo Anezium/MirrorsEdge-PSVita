@@ -23,7 +23,7 @@ GAME_SCENE_TICK, COMMAND_LINE, IN_COMMAND_LINE, SCENE_TICK, CLOSE, PLAY_MOVIE = 
 PRINTF, TIME_TEXT, FILM_PLAYER = 0x45E530, 0x12D9AE0, 0x1F978CC
 CREDITS_START, CREDITS_RENDER, SCENE_RENDER, SCENE_PRE_RENDER = 0x1278250, 0x1277A30, 0xC5F770, 0xC5A7D0
 PRINTFS, LOCALIZE, TEXT_SIZE, DRAW_TEXT = (0x43FC60, 0x4507F0, 0x45E530), 0x10E41D0, 0xCAC1F0, 0xC3D510
-FROM_ANSI = 0x412520
+FROM_ANSI, PAD_OF = 0x412520, 0xC30B00
 TO_NUMBER, FIND_TEXT, WORLD, GET_POSITION, GET_BOUNDS = 0x1A8B7CC, 0x1A8B834, 0x1FFBCA4, 0xC73DB0, 0xC54F40
 
 
@@ -351,6 +351,40 @@ def compare(path):
             if printed != [v[1]]:
                 wrong += 1
                 print('  line', number + 1, v, 'PC', printed)
+        elif what == 'owner':
+            event_owner = pc.object('UUILabel') if int(v[0]) else 0
+        elif what == 'event':
+            whole = op, kind
+            event = pc.object('U' + v[0])
+            activator = pc.object('U' + v[1]) if v[1] != '-' else 0
+            pc.put(event, 'UUIEvent', 'EventActivator', '<I', activator)
+            pc.put(event, 'UUIEvent', 'EventOwner', '<I', event_owner)
+            pc.put(event, 'UUIEvent', 'PlayerIndex', '<i', int(v[2]))
+            if v[0].endswith('TdOptionChanged'):
+                pc.put(event, 'U' + v[0], 'CurrentIndex', '<ii', int(v[3]), int(v[4]))
+            held = [(pc.object('U' + x), x) for x in v[6::2]]
+            data = pc.alloc(0x40 * len(held))
+            for i, ((variable, x), text) in enumerate(zip(held, v[5::2])):
+                pc.write(data + 0x40 * i, '<I', pc.type('U' + x))
+                pc.write(data + 0x40 * i + 4, '<III', pc.new('<I', variable), 1, 1)
+                pc.write(data + 0x40 * i + 0x10, '<III', *pc.string(text))
+            pc.put(event, 'USequenceOp', 'VariableLinks', '<III', data, len(held), len(held))
+            pc.answer(PAD_OF, 1, lambda a: a[0], 0)
+            pc.uc.ctl_remove_cache(PAD_OF, PAD_OF + 16)
+            pc.call(pc.read(pc.read(event, '<I') + 0x16C, '<I'), event)
+        elif what == 'held by':
+            mine = []
+            for variable, x in held:
+                op, kind = variable, 'U' + x
+                value = read(*VALUE[x[7:]])[0] if x.endswith('Int') else pc.read(at_of('ObjValue'), '<I')
+                mine.append(str(value if x.endswith('Int') else 1 if value and value == activator else -1))
+            op, kind = whole
+            checked += 1
+            done.add(what)
+            if mine != v:
+                wrong += 1
+                if wrong < 7:
+                    print('  line', number + 1, rows[number - 1], '\n    ours', v, '\n    PC  ', mine)
         elif what == 'credits':
             kind = 'UTdUIScene_TdCredits'
             table = dict(cell.split('=', 1) for cell in v[9:])
