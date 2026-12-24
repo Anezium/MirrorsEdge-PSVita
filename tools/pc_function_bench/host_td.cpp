@@ -70,6 +70,10 @@ const pcbench::Register drop("can_drop_weapon", [](Bench& b) {
         b.loose("ret") = bool_get(fn->return_prop, parms.data() + fn->return_prop->offset);
     };
 });
+const pcbench::Register tick("pawn_tick", [](Bench& b) {
+    auto* self = b.object("self");
+    return [&b, self] { me_tick_pawn_special(b.world, self, b.number("dt")); };
+});
 const pcbench::Register fires("sniper_fires_at_area", [](Bench& b) {
     auto* self = b.object("self");
     return [&b, self] { me_check_bot_fire(b.world, self); };

@@ -2362,7 +2362,7 @@ static void me_tick_mesh_translation(World& w, Object* pawn, float dt) {
     const auto state = w.get_byte(pawn, "MovementState");
     if (state == 1 || state == 15) {
         const auto v = w.get_vec(pawn, "Velocity");
-        step *= std::min(1.f, .01f * detmath::sqrt(v.x*v.x + v.y*v.y));
+        step *= std::min(1.f, float(detmath::sqrt(double(v.x)*v.x + double(v.y)*v.y) * .01f));  // 012BA308, on the x87
     }
     for (const auto* key : {"Mesh1p", "Mesh3p"}) {
         auto* mesh = component(w, pawn, key);

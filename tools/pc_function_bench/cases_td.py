@@ -489,7 +489,9 @@ def looked(m, this, args):
     end, start = words(m, args[2]), words(m, args[3])
     if n <= LOOKS:
         kept(m, f't{n - 1}.end', end), kept(m, f't{n - 1}.start', start), kept(m, f't{n - 1}.extent', words(m, args[5]))
-    canned(m, f't{n - 1}', args[0], [real(bits(a - b)) for a, b in zip(end, start)])
+    way = [real(bits(a - b)) for a, b in zip(end, start)]
+    time = canned(m, f't{n - 1}', args[0], way)
+    m.uc.mem_write(args[0] + 8, struct.pack('<3f', *(real(bits(a + real(bits(d * time)))) for a, d in zip(start, way))))
     return 0
 
 
@@ -575,3 +577,74 @@ for name, pc, end, physics, title in (('wall_run', 0x12BBA30, 0x012bcbf1, 12, 'v
                 0x12B0CA0: Stub('SetPhysics', 5, physics_set), 0xEFE520: Stub('the blow', 5, told('HitWall')), 0xEF9960: Stub('processLanded', 4, told('Landed')), 0x12B0960: Stub('the fall', 2, lambda m, this, args: 0)},
          near={**{k: 5e-4 for k, _ in out3('self.Location')}, **{k: 2e-3 for k, _ in out3('self.Velocity')}, 'self.EnterFallingHeight': 5e-4},
          note='the world answers from the case. CalcVelocity is answered. The script that hears FallingOffWall stops the pawn. The search of a new base in SetPhysics is not part of it')
+
+
+# The tick of a pawn after its move: two timers, the mesh that comes back to its place, the age of the move, the legs
+# and the average speed.
+def leg_angle(m, this, args):
+    """The number of 0x012b0850 is on the x87 stack: its caller wrote it over the argument too."""
+    return math.acos(real(struct.unpack('<I', m.uc.mem_read(m.uc.reg_read(ux.UC_X86_REG_ESP) + 8, 4))[0]))
+
+
+def at_rest(v, r):
+    """A pawn that stands, legs near the body, a mesh near its place: what most ticks see."""
+    for n in XYZ[:2]:
+        if r.random() < .2:
+            v[f'self.Velocity+{n}'] = bits(r.uniform(-15, 15))
+        for mesh in ('one', 'three'):
+            if r.random() < .5:
+                v[f'{mesh}.Translation+{n}'] = bits(r.choice([0, 5e-5, r.uniform(-1, 1)]))
+    if r.random() < .5:
+        v['self.LegRotation'] = v['self.Rotation+4'] + r.randint(-3000, 3000) & 0xFFFFFFFF
+
+
+SAMPLES = 4
+case('pawn_tick', 0x12BED30, 0x12BEF6D, 'src/core/me_parkour.cpp:2516', {'self': 'TdPawn', 'move': 'TdMove', 'one': 'TdSkeletalMeshComponent', 'three': 'TdSkeletalMeshComponent'},
+     [F('dt', 'f', .001, .4, far=False), F('self.EvadeTimer', 'f', -.1, .4), F('self.bIllegalLedgeTimer', 'f', -.1, .4), F('self.MovementState', 'y', choices=[0, 1, 1, 2, 15, 42, 43]), F('self.Physics', 'y', choices=[1, 1, 2]),
+      F('self.bUncontrolledSlide', 'b', choices=[0]), F('self.bDeleteMe', 'b', choices=[0]), *axes('self.Velocity', -700, 700, far=False), F('self.Rotation', 'i', -9000, 9000), F('self.Rotation+4', 'i', -32768, 32767), F('self.Rotation+8', 'i', choices=[0]),
+      F('self.TargetMeshTranslationZ', 'f', -100, 100), *axes('one.Translation', -60, 60), *axes('three.Translation', -60, 60), F('move.Timer', 'f', -.2, .4), F('move.MoveActiveTime', 'f', 0, 5), F('move.bUsePreciseRotation', 'b', choices=[0, 0, 1]),
+      F('self.LegRotationSlowTimer', 'f', -.1, .4), F('self.LegRotation', 'i', -32768, 32767), F('self.GoBackLegAngleLimitMin', 'i', choices=[-16384 & 0xFFFFFFFF]), F('self.GoBackLegAngleLimitMax', 'i', choices=[16384]),
+      F('self.LegAngleLimitFudge', 'i', choices=[2000]), F('self.bGoingForward', 'b'), F('self.AverageSpeed', 'f', 0, 700), F('self.ASPollInterval', 'f', .01, .2, far=False), F('self.ASPollTimer', 'f', 0, .2, far=False),
+      F('self.ASPollSlots', 'i', choices=[SAMPLES]), F('self.ASSlotPointer', 'i', 0, SAMPLES - 1, far=False), F('self.ASDistanceAccum', 'f', 0, 60),
+      *[F(f'self.{k}[{i}]', 'f', .01 if k == 'ASTimeData' else 0, .2 if k == 'ASTimeData' else 80, far=False) for k in ('ASTimeData', 'ASDistanceData') for i in range(SAMPLES)]],
+     [('self.EvadeTimer', 'f'), ('self.bIllegalLedgeTimer', 'f'), *out3('one.Translation'), *out3('three.Translation'), ('move.Timer', 'f'), ('move.MoveActiveTime', 'f'), ('self.LegRotationSlowTimer', 'f'), ('self.LegRotation', 'i'),
+      ('self.bGoingForward', 'b'), ('self.AverageSpeed', 'f'), ('self.ASPollTimer', 'f'), ('self.ASSlotPointer', 'i'), ('self.ASDistanceAccum', 'f'), ('event.OnMoveTimer', 'i'),
+      *[(f'self.{k}[{i}]', 'f') for k in ('ASTimeData', 'ASDistanceData') for i in range(SAMPLES)]],
+     title='ATdPawn::TickSpecial', args=['dt'], arrays={'self.Moves': 44, 'self.ASTimeData': SAMPLES, 'self.ASDistanceData': SAMPLES}, shape=at_rest,
+     refs={**{f'self.Moves[{i}]': 'move' for i in range(44)}, 'self.Mesh1p': 'one', 'self.Mesh3p': 'three', 'move.PawnOwner': 'self'},
+     code=[(0x12BA2E0, 0x12BA614), (0x12BB730, 0x12BBA22), (0x12B0850, 0x12B08F4), (0x11F2CF0, 0x11F2D61), TURNED, MATRIX, (0x4250E0, 0x42519E)], tables=SINES,
+     stubs={0xB52D80: Stub('APawn::TickSpecial', 1, lambda m, this, args: 0), 0x1311908: Stub('acos', 0, leg_angle, '1'), 0x11090D0: Stub('find the event', 3, lambda m, this, args: args[0]), 0x114AB80: Stub('run it', 3, told('OnMoveTimer'))},
+     globals={0x2055704: 0x7300, 0x2055708: 0}, near={'self.LegRotation': 4}, note='bUncontrolledSlide is not set')
+
+
+# The floor under her feet at the edge of a ledge: two lines through each of two diameters, then a box down.
+def edge(v, r):
+    turn, tilt = r.uniform(-math.pi, math.pi), r.choice([0., r.uniform(0, .7), r.uniform(.5, 1.45)])
+    v.update({f'normal+{n}': bits(x) for n, x in zip(XYZ, (math.sin(tilt) * math.cos(turn), math.sin(tilt) * math.sin(turn), math.cos(tilt)))})
+    if r.random() < .8:
+        way = turn + r.choice([0, 0, r.uniform(-3, 3)])
+        size = r.choice([1., r.uniform(1, 600)])
+        v.update({f'direction+{n}': bits(x) for n, x in zip(XYZ, (size * math.cos(way), size * math.sin(way), r.choice([0, r.uniform(-50, 50)])))})
+    elif r.random() < .7:
+        v.update({f'direction+{n}': 0 for n in XYZ})
+    for i in range(5):
+        way, up = r.uniform(-math.pi, math.pi), r.choice([0., r.uniform(-1, 1), r.uniform(-.3, .3)])
+        v.update({f't{i}.normal+{n}': bits(x) for n, x in zip(XYZ, (math.sqrt(1 - up * up) * math.cos(way), math.sqrt(1 - up * up) * math.sin(way), up))})
+        v[f't{i}.time'] = bits(r.choice([0., r.uniform(.3, .6), r.random(), r.random()]))
+        v[f't{i}.hit'] = r.random() < (.6 if i < 4 else .4)
+    v['m0.hit'] = r.random() < .3
+
+
+def contact(k):
+    return F(f'{k}.hit', 'b'), F(f'{k}.time', 'f', 0, 1, far=False), *axes(f'{k}.normal', -1, 1, far=False)
+
+
+case('valid_floor', 0x12B6AC0, 0x12B74DB, 'src/core/movement.cpp:3405', {'self': 'TdPlayerPawn', 'cylinder': 'CylinderComponent'},
+     [*axes('direction', -600, 600, far=False), *axes('normal', -1, 1, far=False), F('slide', 'b', choices=[0, 1, 1]), *axes('self.Location', -3000, 3000, far=False), F('self.Rotation', 'i', -9000, 9000), F('self.Rotation+4', 'i', -32768, 32767),
+      F('self.Rotation+8', 'i', choices=[0]), F('self.MaxStepHeight', 'f', 20, 40, far=False), F('self.WalkableFloorZ', 'f', .6, .8, far=False), F('cylinder.CollisionRadius', 'f', 20, 40, far=False), F('cylinder.CollisionHeight', 'f', 40, 95, far=False),
+      F('self.bCollideWorld', 'b', choices=[1]), F('self.bDeleteMe', 'b', choices=[0]), F('self.EvadeTimer', 'f', choices=[0]), *[f for k in ('t0', 't1', 't2', 't3', 't4', 'm0', 'm1') for f in contact(k)]],
+     [('ret', 'b'), *out3('self.Location'), ('self.EvadeTimer', 'f'), ('event.moves', 'i'), ('event.traces', 'i')],
+     title='ATdPlayerPawn::vf_494, the floor at an edge', args=[*[f'direction+{n}' for n in XYZ], *[f'normal+{n}' for n in XYZ], 'slide'], host_args=[], ret='b', shape=edge,
+     refs={'self.CylinderComponent': 'cylinder', 'self.CollisionComponent': 'cylinder'}, code=[(0x12B5EB0, 0x12B6ABB), TURNED, MATRIX, (0x4250E0, 0x42519E)], tables=SINES, globals={0x1FFBCA4: 0x3000},
+     stubs={0xC12050: Stub('MoveActor', 5, moved), 0xC14910: Stub('SingleLineCheck', 7, looked), 0xB93830: Stub('the box of the pawn', 1, cylinder), 0x12BA050: Stub('OffsetMeshXY', 4, lambda m, this, args: 0)},
+     near={k: 5e-4 for k, _ in out3('self.Location')}, note='the world answers from the case. OffsetMeshXY has its own case')

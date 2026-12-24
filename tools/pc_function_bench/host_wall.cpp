@@ -40,6 +40,9 @@ struct CannedWorld final : CollisionWorld {
         const bool hits = answer(key, hit);
         const float toward = hit->normal.x * (end.x - start.x) + hit->normal.y * (end.y - start.y) + hit->normal.z * (end.z - start.z);
         if (hits && toward > 0) hit->normal = {-hit->normal.x, -hit->normal.y, -hit->normal.z};  // it faces the start
+        if (hits) {
+            hit->location = {start.x + (end.x - start.x) * hit->time, start.y + (end.y - start.y) * hit->time, start.z + (end.z - start.z) * hit->time};
+        }
         return hits;
     }
     const CollisionStats& stats() const override { return none; }
@@ -67,4 +70,16 @@ std::function<void()> wall(Bench& b, uint8_t physics) {
 }
 const pcbench::Register run("wall_run", [](Bench& b) { return wall(b, 12); });
 const pcbench::Register climb("wall_climb", [](Bench& b) { return wall(b, 13); });
+const pcbench::Register floor("valid_floor", [](Bench& b) {
+    auto world = std::make_shared<CannedWorld>(b);
+    set_collision_world(world.get());
+    auto* pawn = b.object("self");
+    return [&b, world, pawn] {
+        world->moves = world->traces = 0;
+        const auto three = [&](const std::string& key) { return Vec3{b.number(key + "+0"), b.number(key + "+4"), b.number(key + "+8")}; };
+        b.loose("ret") = me_check_valid_floor(b.world, pawn, three("direction"), three("normal"), b.loose("slide") != 0);
+        b.loose("event.moves") = uint32_t(world->moves);
+        b.loose("event.traces") = uint32_t(world->traces);
+    };
+});
 }  // namespace

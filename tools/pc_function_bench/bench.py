@@ -346,7 +346,7 @@ def run_case(case, layout, image, count):
             if a == b or kind == 'f' and ulps(a, b) == 0 and real(a) != real(a):
                 continue
             size = ulps(a, b) if kind == 'f' else 1 << 32
-            gap = abs(real(a) - real(b)) if kind == 'f' else abs(a - b)
+            gap = abs(real(a) - real(b)) if kind == 'f' else abs((int(a) - int(b) + (1 << 31)) % (1 << 32) - (1 << 31))
             if key in case.near and gap <= case.near[key]:
                 n, most = out.near.get(key, (0, 0))
                 out.near[key] = n + 1, max(most, gap)
