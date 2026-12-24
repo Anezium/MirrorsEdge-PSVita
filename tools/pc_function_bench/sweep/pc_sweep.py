@@ -301,6 +301,16 @@ class Pc:
         hits = self.chain(at)
         return (hits[0], hits) if hits else (None, [])
 
+    def spot(self, place, extent, complex):
+        """UWorld::FindSpot 0x00c14ea0. Returns whether it found one, and the place it is left with."""
+        world = self.grown()
+        self.crowded = False
+        self.uc.mem_write(0x20186E0, words(self.memory, self.memory + 0x40000, 0x40000, SMALL + 0xA40))  # GMem
+        self.uc.mem_write(HIT + 0x200, extent)
+        self.uc.mem_write(HIT + 0x210, place)
+        found = self.call(0xC14EA0, world, [HIT + 0x200, HIT + 0x210, complex])
+        return bool(found), bytes(self.uc.mem_read(HIT + 0x210, 12))
+
     def chain(self, at):
         hits = []
         while at:

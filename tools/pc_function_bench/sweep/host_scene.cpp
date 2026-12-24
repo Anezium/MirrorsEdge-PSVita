@@ -13,6 +13,7 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "core/find_spot.h"
 #include "core/collision.cpp"
 #include "core/cylinder_check.h"
 #include "core/level_collision.h"
@@ -332,6 +333,13 @@ int main(int argc, char** argv) try {
         size_t n = 0;
         if (what == "sweep") n = answer<Row>(from, to, [&](const Row& row) { return ours.ask(row); });
         else if (what == "point") n = answer<Row>(from, to, [&](const Row& row) { return ours.stands(row); });
+        else if (what == "spot") n = answer<Row>(from, to, [&](const Row& row) {
+            const CollisionActorFilter filter = [](const Object* actor) { return !actor || !class_named(actor, "TdAIPawnBlockingVolume"); };
+            Answer out{};
+            out.location = row.start;
+            out.hit = find_spot(ours.world, row.extent, (row.mode & 0x20000u) != 0, &filter, true, &out.location);
+            return out;
+        });
         else if (what == "cylinder") n = answer<Round>(from, to, [](const Round& r) {
             Contact c{};
             c.hit = r.point ? cylinder_point_check(r.cylinder, r.start, r.extent, &c.answer) : cylinder_line_check(r.cylinder, r.start, r.end, r.extent, &c.answer);

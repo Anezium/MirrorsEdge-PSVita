@@ -47,6 +47,7 @@ bool me_skel_slow = std::getenv("ME_SKEL_SLOW") != nullptr;
 bool skel_ray_slow = std::getenv("ME_SKEL_RAY_SLOW") != nullptr;
 const bool box_touch = std::getenv("ME_BOX_TOUCH") != nullptr;  // the touches of before, to compare
 const bool square_cylinders = std::getenv("ME_SQUARE_CYLINDERS") != nullptr;  // only pawns and scripts met a round one before
+const bool square_destination = std::getenv("ME_SQUARE_DESTINATION") != nullptr;  // a teleport looked at boxes only before
 bool skel_bots_only = std::getenv("ME_SKEL_BOTS_ONLY") != nullptr;
 bool skel_bodies_slow = std::getenv("ME_SKEL_BODIES_SLOW") != nullptr;
 bool skel_ball_slow = std::getenv("ME_SKEL_BALL_SLOW") != nullptr;
@@ -3481,14 +3482,18 @@ bool destination_pair(World& w, Object* actor, Object* other) {
            !is_level_streaming_volume(other);
 }
 
-bool overlaps_destination(const ActorShape& moved, const ActorShape& other) {
+// The answer of AActor::IsOverlapping (00B93A80), which the PC asks of each contact of a teleport: two cylinders as
+// circles, a brush by its hulls, everything else by the boxes.
+bool overlaps_destination(World& w, const ActorShape& moved, Object* actor, const ActorShape& other) {
     const bool point = moved.half_extent.x == 0.f && moved.half_extent.y == 0.f &&
                        moved.half_extent.z == 0.f;
     return other.valid() &&
            trace_flag(other.component, point ? BlockZeroExtent : BlockNonZeroExtent) &&
-           (moved.valid() ? shapes_overlap(moved, other)
+           (moved.valid() ? bodies_touch(w, moved, other)
                           : segment_box(moved.location, moved.location, other.location, other.half_extent,
-                                        nullptr, nullptr));
+                                        nullptr, nullptr)) &&
+           (other.kind != ActorShape::Kind::Bounds || !moved.valid() || square_destination ||
+            w.linker().profile() != GameProfile::MirrorsEdge || brush_hull_overlap(actor, moved, true));
 }
 
 // Stream candidates from the original slot snapshot. Each advance reads live
@@ -3499,7 +3504,7 @@ bool destination_contact(World& w, Object* actor, Object* other, const ActorShap
     auto full = [&] {
         if (!destination_pair(w, actor, other) || (encroach && in_world_geometry(other))) return false;
         candidate = actor_shape(w, other);
-        return overlaps_destination(moved, candidate);
+        return overlaps_destination(w, moved, other, candidate);
     };
     if (teleport_full) return full();
     auto possible = [&] {
@@ -3527,7 +3532,7 @@ bool destination_contact(World& w, Object* actor, Object* other, const ActorShap
     }
     if (is_based_on(other, actor) || is_level_streaming_volume(other)) return false;
     candidate = actor_shape(w, other);
-    return overlaps_destination(moved, candidate);
+    return overlaps_destination(w, moved, other, candidate);
 }
 
 // The snapshot owns actor order. After script, discard the candidate list:
@@ -3564,7 +3569,7 @@ public:
                     for (; cursor < slot; ++cursor) {
                         auto* skipped = actors[cursor];
                         if (destination_pair(w, actor, skipped) && !(encroach && in_world_geometry(skipped)) &&
-                            overlaps_destination(moved, actor_shape(w, skipped)))
+                            overlaps_destination(w, moved, skipped, actor_shape(w, skipped)))
                             throw VmError{"missing destination slot: " + skipped->path()};
                     }
                 }

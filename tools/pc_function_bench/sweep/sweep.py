@@ -1,6 +1,6 @@
 """Our sweeps against those of the PC, on the levels of the game.
 
-  sweep.py --host PC_SWEEP_HOST --packages DIR --work DIR --levels A,B [--rows N] [--mode move|trace|any|ray|point] [--complex] [--near X,Y,Z,R]
+  sweep.py --host PC_SWEEP_HOST --packages DIR --work DIR --levels A,B [--rows N] [--mode move|trace|any|ray|point|spot] [--complex] [--near X,Y,Z,R]
            [--only NAME] [--show N] [--expect red|green]
   sweep.py --host ... --packages ... --work ... --levels A --rounds N     N rows against upright cylinders
   sweep.py --host ... --packages ... --work ... --places     the places of PLACES, where the game showed a difference
@@ -19,7 +19,7 @@ CONTACT = np.dtype([('hit', '<i4'), ('time', '<f4'), ('location', '<f4', 3), ('n
 TRACE = 0x24CE  # UTdMove's own check 0x011f3f40, when the script asks for the closest
 ANY = 0x26CE  # the same when it does not: the first hull that is met, then the first thing (0x200)
 POINT = 0x22C6  # UWorld::SinglePointCheck 0x00c13b00
-MODES = {'point': (0, 0), 'move': (0, MOVE), 'trace': (TRACE, TRACE), 'any': (ANY, ANY), 'ray': (TRACE, TRACE)}
+MODES = {'point': (0, 0), 'spot': (0, 0), 'move': (0, MOVE), 'trace': (TRACE, TRACE), 'any': (ANY, ANY), 'ray': (TRACE, TRACE)}
 # Boxes at places where a recording of the PC and our game parted.
 PLACES = {
     'after a vault, deep in the roof': ('Escape_R1', 'move', (8550.6, 38166.55, 3882.16), (24.6, 5.8, 0), (30, 30, 90)),
@@ -280,6 +280,28 @@ def places_checked(host, pc, scene, ids, a, near):
     return red
 
 
+def spots(host, pc, scene, ids, a, near):
+    """UWorld::FindSpot: a free place near one that is taken, as at a checkpoint or a jump of a script."""
+    r, rows, wants = random.Random(a.seed), [], []
+    for _ in range(a.rows):
+        n, place, _, extent = one(scene, ids, r, 'move', near)
+        rows.append((n, 0x20000 if a.complex else 0, place, place, extent))
+        wants.append(pc.spot(place.tobytes(), extent.tobytes(), int(a.complex)))
+    rows, count, shown = np.array(rows, ROW), collections.Counter(), collections.Counter()
+    got = host.ask(rows, 'spot')
+    for k, (found, at) in enumerate(wants):
+        apart = float(np.abs(np.frombuffer(at, '<f4') - got[k]['location']).max())
+        say = ('PC' if found else 'ours') + ' alone finds one' if found != bool(got[k]['hit']) else 'same' if at == got[k]['location'].tobytes() or not found else 'near' if apart < .001 else 'another place'
+        count[say] += 1
+        if say not in ('same', 'near') and shown[say] < a.show:
+            shown[say] += 1
+            print(f"  {say}: row {k} place {rows[k]['start'].tolist()} box {rows[k]['extent'].tolist()} PC {found} {np.frombuffer(at, '<f4').tolist()} ours {got[k]['hit']} {got[k]['location'].tolist()}")
+    moved = sum(1 for k, (found, at) in enumerate(wants) if found and at != rows[k]['start'].tobytes())
+    print(f'spot: {len(rows)} rows, the PC finds {sum(f for f, _ in wants)}, {moved} of them elsewhere; same bits {count["same"]}, near {count["near"]}, DIFFERENT {len(rows) - count["same"] - count["near"]}: ' +
+          ', '.join(f'{v} {k}' for k, v in count.most_common() if k not in ('same', 'near')))
+    return len(rows) - count['same'] - count['near']
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--host', required=True), p.add_argument('--packages', required=True), p.add_argument('--work', required=True), p.add_argument('--levels'), p.add_argument('--places', action='store_true'), p.add_argument('--complex', action='store_true')
@@ -303,8 +325,8 @@ def main():
     if near is not None:
         ids = [n for n in ids if n in scene.near(near[:3], near[:3], near[3] + 100)]
     print(f'{len(scene.ids)} things block a box, {len(ids)} chosen')
-    if a.mode == 'point':
-        red = places_checked(host, pc, scene, ids, a, near)
+    if a.mode in ('point', 'spot'):
+        red = (places_checked if a.mode == 'point' else spots)(host, pc, scene, ids, a, near)
         sys.exit(0 if not a.expect or (red > 0) == (a.expect == 'red') else 1)
     ours_mode, flags = MODES[a.mode]
     rows, wants = [], []

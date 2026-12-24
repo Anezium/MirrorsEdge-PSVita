@@ -1,3 +1,4 @@
+#include "find_spot.h"
 #include "checkpoint_runtime.h"
 // Engine natives of the first level: actor transforms, collision flags,
 // ownership, bases, the actor iterators and the small WorldInfo/component
@@ -686,73 +687,7 @@ bool find_destination_spot(World& world, Object* actor, Vec3 extent, Vec3& desti
     // FindSpot (0x00c14ea0) inherits bCollideComplex, but the octree
     // calls ShouldTrace with a null source (0x0102ba5f), even for a pawn.
     const auto filter = retail ? blocking_volume_trace_filter(nullptr) : CollisionActorFilter{};
-    LineTraceQuery query;
-    query.complex = complex;
-    query.filter = filter ? &filter : nullptr;
-    const auto blocked = [&](const Vec3& at, const Vec3& size) {
-        return collision->point_check(at, size, nullptr, complex, query.filter);
-    };
-    if (!blocked(destination, extent)) return true;
-    if (extent.x == 0.f && extent.y == 0.f && extent.z == 0.f) return false;
-
-    query.simple_line = query.simple_box = retail && !complex;
-    query.past_end = retail;
-    const auto trace = [&](const Vec3& from, const Vec3& to, const Vec3& size, SweepHit& hit) {
-        if (!collision->line_trace(from, to, size, &hit, nullptr, -2.f, false, SweepContact::Any, &query)) return false;
-        // Component LineCheck pulls every contact back, here as in a walk.
-        if (retail) me_trace::component_contact(hit, from, to, size);
-        return true;
-    };
-    const Vec3 slice{extent.x, extent.y, 1.f};
-    // Fit a full-width slice before attempting nearby half-width samples.
-    const auto fit_slice = [&](Vec3& at) {
-        SweepHit floor;
-        const Vec3 below{at.x, at.y, at.z - 2.f * extent.z};
-        const bool got_floor = trace(at, below, slice, floor);
-        const bool adjust_up = got_floor && floor.time <= 0.5f;
-        const Vec3 start = at;
-        at.z += got_floor ? (1.f - 2.f * floor.time) * extent.z + 1.f : -extent.z;
-        if (!blocked(at, extent)) {
-            if (!adjust_up) {
-                SweepHit ceiling;
-                if (trace(at, {at.x, at.y, at.z + extent.z}, extent, ceiling)) at = ceiling.location;
-            }
-            return true;
-        }
-        if (got_floor) {
-            at.x += floor.normal.x * extent.x;
-            at.y += floor.normal.y * extent.x;
-            if (!blocked(at, extent)) return true;
-        }
-        at = start;
-        return false;
-    };
-    if (!blocked(destination, slice)) return fit_slice(destination);
-
-    const Vec3 origin = destination;
-    const Vec3 half_slice{0.5f * extent.x, 0.5f * extent.y, 1.f};
-    Vec3 sum{};
-    int fits = 0;
-    for (const int x : {-1, 1}) {
-        for (const int y : {-1, 1}) {
-            const Vec3 offset{0.55f * extent.x * x, 0.55f * extent.y * y, 0.f};
-            if (fits == 2 || blocked({origin.x + offset.x, origin.y + offset.y, origin.z}, half_slice))
-                continue;
-            sum.x += offset.x;
-            sum.y += offset.y;
-            ++fits;
-        }
-    }
-    if (!fits) return false;
-    const float weight = fits == 1 ? 2.2f : 1.1f;
-    Vec3 candidate{origin.x + weight * sum.x, origin.y + weight * sum.y, origin.z};
-    SweepHit hit;
-    if (trace(origin, candidate, {}, hit)) return false;
-    if (blocked(candidate, extent) && (blocked(candidate, slice) || !fit_slice(candidate))) return false;
-    const Vec3 toward_center{1.2f * origin.x - 0.2f * candidate.x,
-                             1.2f * origin.y - 0.2f * candidate.y, origin.z};
-    destination = trace(candidate, toward_center, extent, hit) ? hit.location : candidate;
-    return true;
+    return find_spot(*collision, extent, complex, filter ? &filter : nullptr, retail, &destination);
 }
 
 void n_FindSpot(Vm& vm, Frame& f, Object* self, uint8_t* result) {
