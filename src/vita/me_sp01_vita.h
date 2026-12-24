@@ -22,6 +22,7 @@
 #include "vita/me_audio_bridge.h"
 #include "vita/me_aircraft.h"
 #include "vita/me_characters.h"
+#include "vita/me_crowd_draw.h"
 #include "vita/me_mesh_level.h"
 #include "vita/npc_cull.h"
 
@@ -53,7 +54,8 @@ struct Sp01SkinBatch {
     // Both lanes, then the join. `beside` is one job that shares nothing with
     // the skin: the second lane runs it before its first chunk, or the calling
     // lane after its last one when the second lane has not started by then.
-    void run(SkinWorkers& workers, const std::function<void()>* beside = nullptr);
+    // Each lane then takes its part of the people in the street.
+    void run(SkinWorkers& workers, const std::function<void()>* beside = nullptr, MeCrowdDraw* people = nullptr);
 };
 
 // Retain the current scene while a streaming exchange is incomplete.
@@ -299,6 +301,9 @@ public:
     int bot_rig(const std::string& body, const std::string& head) const;
     int helicopter_rig(const std::string& body) const;
 
+    // The people in the street, null without crowd.flag. Give them their vertices before skin_multi().
+    MeCrowdDraw* people() const { return people_.get(); }
+
     AliceMesh upper;
     std::vector<AliceMesh> parts, npcs;
     std::vector<uint8_t> visible;
@@ -435,7 +440,8 @@ private:
     bool first_person_visible_ = false;
     std::vector<BoneXform> next_pose_;
     std::vector<BoneXform> pose_;
-    DrawnPoses drawn_;  // writes to pose_ and to the poses of npc_runtime_
+    std::unique_ptr<MeCrowdDraw> people_;
+    DrawnPoses drawn_;  // writes to pose_, to the poses of npc_runtime_ and to those of people_
     Mat4 placement_;
     std::vector<Mat4> palette_;
     std::vector<float> normals_;

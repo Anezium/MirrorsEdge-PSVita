@@ -1067,6 +1067,7 @@ void cook_crowd(const fs::path& data, const fs::path& output, const std::vector<
     fs::create_directories(output);
     std::map<std::string, std::string> meshes;  // path, file
     std::map<std::string, std::array<float, 2>> clothes;
+    std::map<std::string, std::set<std::string>> worn;  // clothes, the bodies that wear them
     std::set<std::string> textures;
     std::ostringstream report;
     const auto short_name = [](Object* o) { return "crowd-" + NameTable::lower(names().str(o->name)); };
@@ -1155,7 +1156,8 @@ void cook_crowd(const fs::path& data, const fs::path& output, const std::vector<
             }
             meshes.emplace(mesh->path(), file);
         };
-        const auto wear = [&](Object* material) {
+        const auto wear = [&](Object* material, Object* mesh) {
+            if (material && mesh) worn[material->path()].insert(mesh->path());
             if (!material || clothes.count(material->path())) return;
             auto* parent = apt::property(material, "Parent").object();
             if (!parent || parent->path() != "CH_Materials.M_PedsMaterial") throw std::runtime_error(material->path() + ": not the material of the pedestrians");
@@ -1179,11 +1181,16 @@ void cook_crowd(const fs::path& data, const fs::path& output, const std::vector<
             for (int i = 0; i < kinds.array().num; ++i) {
                 body(kinds.element(i).field("FlockMesh").object());
                 const auto materials = kinds.element(i).field("RandomMaterials");
-                for (int k = 0; k < materials.array().num; ++k) wear(materials.element(k).object());
+                for (int k = 0; k < materials.array().num; ++k) wear(materials.element(k).object(), kinds.element(i).field("FlockMesh").object());
             }
             const auto bodies = apt::property(op, "FlockMeshes"), materials = apt::property(op, "RandomMaterials");
             for (int i = 0; i < bodies.array().num; ++i) body(bodies.element(i).object());
-            for (int i = 0; i < materials.array().num; ++i) wear(materials.element(i).object());
+            auto* single = apt::property(op, "FlockMesh").object();
+            body(single);
+            for (int i = 0; i < materials.array().num; ++i) {
+                wear(materials.element(i).object(), single);
+                for (int k = 0; k < bodies.array().num; ++k) wear(materials.element(i).object(), bodies.element(k).object());
+            }
         }
     }
     if (meshes.empty()) throw std::runtime_error("no pedestrian in these zones");
@@ -1191,7 +1198,11 @@ void cook_crowd(const fs::path& data, const fs::path& output, const std::vector<
     list.exceptions(std::ios::badbit | std::ios::failbit);
     list << std::setprecision(9);
     for (const auto& [path, file] : meshes) list << "mesh\t" << path << '\t' << file << '\n';
-    for (const auto& [path, corner] : clothes) list << "clothes\t" << path << '\t' << corner[0] << '\t' << corner[1] << '\n';
+    for (const auto& [path, corner] : clothes) {
+        list << "clothes\t" << path << '\t' << corner[0] << '\t' << corner[1];
+        for (const auto& mesh : worn[path]) list << '\t' << mesh;
+        list << '\n';
+    }
     report << "meshes=" << meshes.size() << " clothes=" << clothes.size() << " bytes=" << bytes << '\n';
     std::ofstream(output / "crowd-report.txt") << report.str();
     std::puts(report.str().c_str());

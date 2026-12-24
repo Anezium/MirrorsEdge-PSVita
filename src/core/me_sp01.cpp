@@ -1,5 +1,6 @@
 #include "arrival_timing.h"
 #include "me_sp01.h"
+#include "crowd.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1350,10 +1351,16 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
             }
         }
         if (crowd && o->is_a(crowd)) {
+            // His box for the walk. The body and its clips only when he is drawn.
+            const auto body = [&](Object* mesh) {
+                animtree_keep_mesh_box(lk, mesh);
+                if (crowd_drawn()) keep_mesh(mesh);
+            };
             const auto kinds = apt::property(o, "RandomAgents");
-            for (int i = 0; i < kinds.array().num; ++i) animtree_keep_mesh_box(lk, kinds.element(i).field("FlockMesh").object());
-            animtree_keep_mesh_box(lk, apt::property(o, "FlockMesh").object());
-            collect(o, "FlockMeshes", [&](Object* mesh) { animtree_keep_mesh_box(lk, mesh); });
+            for (int i = 0; i < kinds.array().num; ++i) body(kinds.element(i).field("FlockMesh").object());
+            body(apt::property(o, "FlockMesh").object());
+            collect(o, "FlockMeshes", body);
+            if (crowd_drawn()) collect(o, "FlockAnimSets", keep_set);
             return;
         }
         if (!o->is_a(bot) && !o->is_a(vehicle) && !o->is_a(weapon) && !o->is_a(factory)) return;

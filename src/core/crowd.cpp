@@ -22,6 +22,7 @@
 namespace amr {
 bool crowd_on = std::getenv("ME_CROWD") != nullptr;
 bool crowd_slow = std::getenv("ME_CROWD_SLOW") != nullptr;
+bool crowd_walk_only = std::getenv("ME_CROWD_WALK_ONLY") != nullptr;
 CrowdCheck crowd_check;
 
 namespace {
@@ -38,7 +39,7 @@ struct AgentRow {
         rise{type, "InterpZTranslation"}, mesh{type, "SkeletalMeshComponent"}, speed_blend{type, "SpeedBlendNode"},
         action_blend{type, "ActionBlendNode"}, action_clip{type, "ActionSeqNode"}, traces{type, "ConformTraceFrameCount"},
         searches{type, "AwareUpdateFrameCount"}, others{type, "NearbyAgents"}, way{type, "NearestPath"},
-        pivot{type, "PrePivot"}, scale{type, "DrawScale"}, scales{type, "DrawScale3D"};
+        pivot{type, "PrePivot"}, scale{type, "DrawScale"}, scales{type, "DrawScale3D"}, hidden{type, "bHidden"};
 };
 
 struct SpawnerRow {
@@ -66,7 +67,7 @@ struct MeshRow {
     explicit MeshRow(Object* o) : type(o ? o->cls : nullptr) {}
     Class* type;
     Field mesh{type, "SkeletalMesh"}, shift{type, "Translation"}, turn{type, "Rotation"}, scale{type, "Scale"}, scales{type, "Scale3D"},
-        root_motion{type, "RootMotionMode"};
+        root_motion{type, "RootMotionMode"}, materials{type, "Materials"}, hidden{type, "HiddenGame"};
 };
 
 struct CylinderRow {
@@ -671,4 +672,28 @@ void me_tick_crowd_agent(World& w, Object* agent, float dt) {
     if (mesh && w.is_live(agent) && value<float>(a.seen, agent) > crowd_time(w) - 1.f)
         if (auto* tree = animtree_runtime(w, mesh)) tree->tick(dt);
 }
+
+void me_crowd_people(World& w, std::vector<CrowdPerson>& out) {
+    out.clear();
+    auto* kismet = w.kismet();
+    if (!kismet) return;
+    for (auto* spawner : kismet->crowds()) {
+        const auto& list = array(rows().spawner(spawner).members, spawner);
+        for (int i = 0; i < list.num; ++i) {
+            auto* agent = static_cast<Object* const*>(list.data)[i];
+            if (!agent || !w.is_live(agent)) continue;
+            const auto& a = rows().agent(agent);
+            auto* component = value<Object*>(a.mesh, agent);
+            if (!component || on(a.hidden, agent) || !w.actor_render_visible(agent)) continue;
+            const auto& m = rows().mesh(component);
+            auto* mesh = value<Object*>(m.mesh, component);
+            if (!mesh || on(m.hidden, component)) continue;
+            const auto& materials = array(m.materials, component);
+            out.push_back({agent, component, mesh, materials.num ? *static_cast<Object* const*>(materials.data) : nullptr,
+                           value<Vec3>(a.at, agent)});
+        }
+    }
+}
+
+void me_crowd_seen(World& w, Object* agent) { put(rows().agent(agent).seen, agent, crowd_time(w)); }
 }  // namespace amr

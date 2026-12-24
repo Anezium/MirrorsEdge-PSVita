@@ -6,9 +6,12 @@ namespace amr {
 class World;
 struct Object;
 
-// Without it no spawner makes people: they are not drawn yet, and people nobody sees would stop shots and cost time.
+// A quality setting: without it no spawner makes people, and they take no memory.
 // Read at the start: ME_CROWD=1 on the host, crowd.flag on the console. The unit tests set it.
 extern bool crowd_on;
+// For a trial: they walk, and nothing of the drawing is loaded or runs. ME_CROWD_WALK_ONLY=1, crowd_walk_only.flag.
+extern bool crowd_walk_only;
+inline bool crowd_drawn() { return crowd_on && !crowd_walk_only; }
 // Who is near and which path is the nearest, asked anew each time as the PC does. ME_CROWD_SLOW=1, crowd_slow.flag.
 extern bool crowd_slow;
 // Asks both ways and counts. The unit tests set it.
@@ -23,4 +26,13 @@ bool crowd_off_path(Vec3 at, Vec3 start, Vec3 end, float distance, Vec3& way);
 
 // ACrowdAgent::performPhysics (0x00fc0240): one step of a pedestrian.
 void me_tick_crowd_agent(World& w, Object* agent, float dt);
+
+// Everybody there is, for the picture.
+struct CrowdPerson {
+    Object *agent, *component, *mesh, *clothes;  // the clothes are the first material of the component
+    Vec3 at;
+};
+void me_crowd_people(World& w, std::vector<CrowdPerson>& out);
+// He is in the picture. His animation runs for a second more, as on the PC.
+void me_crowd_seen(World& w, Object* agent);
 }

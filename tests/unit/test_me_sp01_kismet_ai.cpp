@@ -18,11 +18,13 @@
 #include <string>
 #include <vector>
 
+#include "vita/me_crowd_draw.h"
 #include "core/actor_collision.h"
 #include "core/animtree.h"
 #include "core/crowd.h"
 #include "core/kismet.h"
 #include "core/me_ai.h"
+#include "core/mesh.h"
 #include "core/me_bot_motion.h"
 #include "core/me_campaign.h"
 #include "core/me_navigation.h"
@@ -5375,5 +5377,98 @@ TEST(me_sp01_kismet_ai_flight_no_crowd_by_default) {
             if (o && o->cls && o->props && o->is_a(spawner_class)) w.kismet()->activate_input(o, 0);
         for (int i = 0; i < 60; ++i) w.tick(1.f / 60);
         CHECK_EQ(live_count(w, "Engine.CrowdAgent"), 0);
+    });
+}
+
+// The picture of the station and of the plaza, from the middle of its people. ME_CROWD_CHARACTERS is what
+// me_cook_characters --crowd wrote.
+TEST(me_sp01_kismet_ai_flight_crowd_drawn) {
+    const char* cooked = std::getenv("ME_CROWD_CHARACTERS");
+    if (!cooked) return;
+    crowd_walk_only = false;
+    flight_world(7, [&](sp01::Session& session, const GameStartup&) {
+        auto& w = session.scene.world;
+        auto* type = w.linker().find_class("Engine.SeqAct_CrowdSpawner");
+        for (auto* o : w.linker().objects())
+            if (o && o->cls && o->props && o->is_a(type) && o->package && o->package->name() == "Escape_St1_LW") w.kismet()->activate_input(o, 0);
+        for (int i = 0; i < 120; ++i) w.tick(1.f / 60);
+        vita::MeCrowdDraw street;
+        std::string why;
+        CHECK(street.load(cooked, why));
+        CHECK_EQ(street.meshes().size(), 4u);
+        std::vector<CrowdPerson> all;
+        me_crowd_people(w, all);
+        CHECK(all.size() > 20);
+        const size_t trees = animtree_runtime_count(w);
+        vita::Camera eye;
+        eye.znear = 0.f, eye.zfar = 1000000.f;
+        const auto look = [&](Vec3 at, int yaw) {
+            vita::camera_set_view(eye, at, {0, yaw, 0}, 90.f, 960.f / 544.f);
+            return vita::frustum_from_camera(eye, 960.f / 544.f);
+        };
+        // Nobody is above the clouds: no pose, no draw, and the walk goes on.
+        DrawnPoses bodies;
+        street.capture(w, look({0, 0, 500000.f}, 0), vita::LevelView::from(eye, 544.f), bodies);
+        CHECK(!street.people() && street.groups().empty());
+        CHECK_EQ(animtree_runtime_count(w), trees);
+
+        std::vector<vita::AliceDrawVertex> bank(street.vertex_capacity());
+        std::vector<Vec3> before, after;
+        size_t most = 0, moved = 0, apart = 0, wrong = 0;
+        const Vec3 at = all.front().at;
+        for (int frame = 0; frame < 60; ++frame) {
+            w.tick(1.f / 60);
+            const auto view = look({at.x, at.y, at.z + 60.f}, (frame / 15) * 16384);
+            bodies.settle();
+            street.capture(w, view, vita::LevelView::from(eye, 544.f), bodies);
+            bodies.finish();
+            std::fill(bank.begin(), bank.end(), vita::AliceDrawVertex{});
+            street.begin_skin(bank.data());
+            street.run_lane();
+            CHECK_EQ(street.left_out(), 0u);
+            most = std::max(most, street.people());
+            size_t people = 0, first = 0;
+            for (const auto& g : street.groups()) {
+                CHECK_EQ(g.first_vertex, first);
+                first += g.people * street.meshes()[g.mesh].vertices.size();
+                people += g.people;
+            }
+            CHECK(people == street.people() && first == street.vertices() && first <= bank.size());
+            // Every vertex is near somebody, and his clothes stay inside one square of the picture.
+            me_crowd_people(w, all);
+            for (const auto& g : street.groups()) {
+                const auto& mesh = street.meshes()[g.mesh];
+                for (size_t p = 0; p < g.people; ++p) {
+                    const auto* v = bank.data() + g.first_vertex + p * mesh.vertices.size();
+                    float near = 1e9f;
+                    for (const auto& who : all) near = std::min(near, std::hypot(who.at.x - v->x, who.at.y - v->y));
+                    apart += near > 80.f;
+                    float lo[2] = {9, 9}, hi[2] = {-9, -9};
+                    for (uint32_t k = 0; k < mesh.sections[0].index_count; ++k) {
+                        const auto& c = v[mesh.indices[mesh.sections[0].first_index + k]];
+                        const float uv[] = {half_to_float(c.u), half_to_float(c.v)};
+                        for (int a : {0, 1}) lo[a] = std::min(lo[a], uv[a]), hi[a] = std::max(hi[a], uv[a]);
+                    }
+                    // The light level of the game itself leaves its square.
+                    if (mesh.level == 0) for (int a : {0, 1}) wrong += std::floor(lo[a] * 4 + .02f) != std::floor(hi[a] * 4 - .02f);
+                }
+            }
+        }
+        // The legs of somebody who is seen move against his body.
+        for (const auto& who : all) {
+            auto* tree = animtree_runtime(w, who.component);
+            std::vector<BoneXform> one, two;
+            if (!tree || w.get_float(who.agent, "LastRenderTime") < w.time() - .5) continue;
+            tree->render_bones(&one);
+            w.tick(1.f / 60);
+            tree->render_bones(&two);
+            for (size_t b = 1; b < one.size() && b < two.size(); ++b)
+                if (std::hypot(one[b].pos.x - two[b].pos.x, one[b].pos.y - two[b].pos.y, one[b].pos.z - two[b].pos.z) > .05f) { ++moved; break; }
+            if (moved == 3) break;
+        }
+        std::printf("    most in one picture %zu, vertices %zu, apart %zu, wrong square %zu, moved %zu, memory %zu\n", most, street.vertices(), apart, wrong,
+                    moved, street.bytes());
+        for (const auto& line : street.undrawn()) std::printf("    %s\n", line.c_str());
+        CHECK(most > 5 && !apart && !wrong && moved == 3 && street.undrawn().empty());
     });
 }
