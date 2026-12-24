@@ -163,7 +163,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 113)
+## Behaviour of the original engine (`rule`, 115)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -249,6 +249,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Which cooked scene to draw when levels stay in memory](rule-zone-to-draw.md) | engine-in-game-file | host-proven | Each zone of a chapter has its own cooked scene. |
 | [WorldInfo.SavedDeltaSeconds is the frame before the time dilation](rule-saved-delta-seconds.md) | engine-in-game-file | host-proven | Looking straight down, the player saw the inside of Faith's body. |
 | [A blow throws the player](rule-player-stumble.md) | game | host-proven | A policeman's blow took 25 points and left the player where they stood, held in the stumble for a second. |
+| [A bump is told by the move, and to the controller first](rule-bump-asks-the-controller.md) | game | host-proven | A policeman whom Faith touched did nothing about it. |
 | [A chain of script actions runs to its end in the tick it starts](rule-script-chains.md) | game | host-proven | Doors, lifts, films and arrivals started one to three ticks later than on the PC, one tick for each link of the script. |
 | [A factory sets its policeman up over eleven hidden ticks](rule-factory-bot-setup.md) | game | host-proven | Plaza, end of chapter 1. |
 | [A fresh TdActorFactoryAI spawn resolves the default template to Assault](rule-default-assault.md) | game | host-proven | At 01bPlaza_Tunnels six officers spawned without weapons. |
@@ -279,6 +280,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The hips of a policeman stay over his legs](rule-policeman-hips.md) | game | host-proven | When a policeman starts or stops, his body already looks at the player while his legs still turn. |
 | [The pause menu refuses the restart only while a lift holds the player, not whenever the PC does](rule-menu-restart-refused.md) | game | host-proven | A restart from the menu during the second lift of Flight, while the next level loads, left the player unable to change move: she ran, but could not barge the first door. |
 | [The picture of a death goes dark over three seconds, as the effect of the PC](rule-death-goes-dark-in-three-seconds.md) | game | host-proven | A death took 0.75 s to a black screen, with a red tint. |
+| [The second cylinder of a pawn stops other pawns](rule-second-cylinder-of-a-pawn.md) | game | host-proven | Faith could walk up to 60 units from the middle of a policeman. |
 | [The zip line sweeps the full box of the player](rule-zip-line-sweeps-the-full-box.md) | game | host-proven | At the end of a cable the player hung 8.8 units inside the wall and fell along it from there. |
 
 ## File formats (`format`, 13)
