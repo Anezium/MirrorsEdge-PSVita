@@ -40,6 +40,15 @@ code before this change 64 of the 300 differ. It also compares the order on the 
 result: nine maps differ with the old code. Since me/sequence-maps the same command also runs the sequences of these 94 maps in
 the original program: 11,251,453 values, all equal, so the kept order is the order of the PC within the limits below.
 
+Tests changed because the game was right:
+- `me_flight_plaza_first_wave_spawns_as_on_the_pc` and `me_flight_plaza_policemen_start_and_stop_as_on_the_pc` start a factory
+  by hand, and 27 ticks later the level starts it again. The queue (00e11ae0) then runs the action twice in that tick, so the
+  next man came at tick 27, not 28. The recordings (GOG 41238, 30 Hz) have one start: the tests now close the Spawn input
+  after theirs. All places and ticks of the recordings stay as they were.
+- `me_ladder_flight_12037_contact_mix` moved her 75 ticks after the start of Flight, inside the opening scene of 17 s
+  (`Escape_Intro_Spt` `SeqAct_Interp_8`). `SeqAct_TdDisablePlayerInput_1` locks her input there on the first tick, by the links
+  of the retail level. The test leaves that action out, as the tests of the tutorial and of Edge do.
+
 ## Limits and reuse
 `SeqAct_Interp`, remote events and random switches are in the random sequences since me/sequence-actions. A pause of a waiting delay, then a start, would
 come one tick earlier than before; only later chapters have such links. The rules are those of the engine and fit every UE3 game,
