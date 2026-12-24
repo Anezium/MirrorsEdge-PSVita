@@ -3,7 +3,7 @@ title: A taser tears the picture with two layers of clouds in the last pass
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: []
+commits: [1d045469]
 files: [src/vita/taser_picture.h, src/vita/render_hit.cpp, src/vita/hit_picture.h, src/core/me_fade.cpp, shaders/hit_taser_v.cg, shaders/grade_hit_taser_f.cg, tools/me_cook_ui.cpp, tools/me_path_view.cpp]
 games: [Mirror's Edge]
 ---
@@ -32,7 +32,7 @@ A frame without a taser runs the same programs with the same numbers as before. 
 ## Proof
 - `me_transfer_taser_matches_the_material_of_the_pc`: the file, the ramp, the movement, the shift and the light of one spot.
 - `me_path_view --hit taser=1,time=T --taser taser.fx`, two views of the first zone, four times: 0.3 to 0.4 of 255 from the formula of the PC. The taser itself
-  moves the picture by 17 to 44.
+  moves the picture by 17 to 44. With a wound of half her health: 0.4 and 1.1 (5.4 while the dark border stood still).
 - The clouds at 128 in place of 512 move the shift by 1.05 pixels (rms); the shift is 27 pixels in the mean and moves by 18.
 - Cost, COMPUTED from the compiled programs: 26 instructions and 6 reads, against 18 and 5 for another hit and 13 and 4 without one. 1.2 ms more than another hit,
   2 ms more than no hit, only while the taser shows. 16 KB of video memory.
