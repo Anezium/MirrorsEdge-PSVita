@@ -350,8 +350,10 @@ def here(m, this, args):
     return args[0]
 
 # The action that makes the policemen: one update, the five steps of a setup, the links it opens.
-SCRIPTS = {0x1ff9268: 'SpawnedByKismet', 0x2055b54: 'OnSpawn', 0x2055ac4: 'WaitForKismetCommand', 0x2055ab4: 'UpdateAnimationBaseSpeed', 0x2055a2c: 'SetupTemplate', 0x2055954: 'Initialize', 0x2055a1c: 'SetPawnRunnerVision', 0x2055abc: 'UpdateDifficultyLevel'}
+SCRIPTS = {0x1ff9268: 'SpawnedByKismet', 0x2055b54: 'OnSpawn', 0x2055ac4: 'WaitForKismetCommand', 0x2055ab4: 'UpdateAnimationBaseSpeed', 0x2055a2c: 'SetupTemplate', 0x2055954: 'Initialize', 0x2055a1c: 'SetPawnRunnerVision', 0x2055abc: 'UpdateDifficultyLevel', 0x20554b8: 'Helicopter.AddGunner'}
 OUT_PINS = ('Finished', 'Aborted', 'All Dead', 'Spawned 1', 'Spawned 2')
+FREE = 0x125B964
+REALLOC = 0x125471E  # another hole
 WCSICMP = 0x125BD58  # a hole between two functions, for the comparison of the C library
 
 
@@ -359,17 +361,37 @@ def wide(m, at):
     return bytes(m.uc.mem_read(at, 40)).decode('utf-16le').split('\0')[0]
 
 
-def links_of_factory(m):
-    op, fields = m.objects['op'], m.layout.fields('SeqAct_TdActorFactory')
-    m.said = m.block(256, 'said')
-    for name, block in (('InputLinks', 'pins'), ('OutputLinks', 'outs')):
-        m.uc.mem_write(op + fields[name][0], struct.pack('<3I', m.spans_by_label[block], 5, 5))
+def of_class(m, label, number):
+    """The class of the object, for a test of the class written in the function itself."""
+    m.uc.mem_write(m.objects[label] + 0x34, struct.pack('<I', number))
+    m.allow(m.objects[label] + 0x34, 4)
+
+
+def heap(m):
+    """The memory of the engine: what is given back is left alone."""
+    at = m.block(32, 'heap')
+    m.uc.mem_write(at, struct.pack('<5I', at + 4, 0, 0, 0, FREE))
+    m.allow(at, 20)
+    m.heap = at
+
+
+def links_of_factory(m, outs=OUT_PINS, pins=5):
+    op, fields = m.objects['op'], m.layout.fields(m.kinds['op'])
+    m.said = m.block(320, 'said')
+    heap(m)
+    if m.kinds['op'] == 'SeqAct_TdActorFactory':
+        of_class(m, 'pawn', 0x7770)
+        points, = struct.unpack('<I', m.uc.mem_read(op + fields['SpawnPoints'][0], 4))
+        m.allow(points, 8)  # two, and empty
+    for name, block, count in (('InputLinks', 'pins', pins), ('OutputLinks', 'outs', len(outs))):
+        m.uc.mem_write(op + fields[name][0], struct.pack('<3I', m.spans_by_label[block] if count else 0, count, count))
         m.allow(op + fields[name][0], 12)
-    for i, text in enumerate(OUT_PINS):
+    for i, text in enumerate(outs):
         at = m.said + 40 + 40 * i
         m.uc.mem_write(at, text.encode('utf-16le') + bytes(2))
-        m.uc.mem_write(m.spans_by_label['outs'] + 44 * i, struct.pack('<3I', at, len(text) + 1, len(text) + 1))
-        m.allow(m.spans_by_label['outs'] + 44 * i, 12)
+        m.uc.mem_write(m.spans_by_label['outs'] + 44 * i + 12, struct.pack('<3I', at, len(text) + 1, len(text) + 1))
+        m.allow(m.spans_by_label['outs'] + 44 * i, 44)
+        m.compare(m.spans_by_label['outs'] + 44 * i + 24, 4)  # by `pins_fired`
 
 
 def printed(m, this, args):
@@ -401,8 +423,8 @@ def script_run(m, this, args):
     return 0
 
 
-def pins_fired(m):
-    for i in range(5):
+def pins_fired(m, count=5):
+    for i in range(count):
         m.log[f'fired.{i}'] = m.uc.mem_read(m.spans_by_label['outs'] + 44 * i + 24, 1)[0] & 1
 
 
@@ -412,18 +434,113 @@ def one_pin(v, r):
         v[f'pins+{32 * i + 12}'] = int(i == pin)
 
 
-FLAGS = [f'pawn.{k}' for k in ('bHidden', 'bStasis', 'bCollideWorld', 'bInitializing')]
+FLAGS = [f'pawn.{k}' for k in ('bHidden', 'bStasis', 'bCollideWorld', 'bInitializing', 'SpawnedFromKismet')]
 COUNTS = ('SpawnedCount', 'DeferState', 'DeferIndex', 'LastSpawnIdx')
 case('factory_update', 0x125B640, 0x125B961, 'src/core/kismet.cpp actor_factory_update', {'op': 'SeqAct_TdActorFactory', 'factory': 'TdActorFactoryAI', **PAWN, 'bot': 'TdAIController', 'team': 'AITeam', 'template': 'AITemplate', 'var1': 'SeqVar_Object', 'var2': 'SeqVar_Object'},
      [F('dt', 'f', .001, .1), F('pin', 'i', choices=[0, 0, 0, 1, 2, 3]), *[F(f'pins+{32 * i + 12}', 'i', choices=[0]) for i in range(1, 4)], *[F(f'outs+{44 * i + 24}', 'i', choices=[0, 0, 0, 2]) for i in range(5)], F('op.bEnabled', 'b', choices=[0, 1, 1, 1]), F('op.bIsSpawning', 'b', choices=[0, 1, 1, 1]),
       F('op.Factory', 'r:factory', choices=[0] + [1] * 9), F('op.SpawnedCount', 'i', 0, 4, far=False), F('op.SpawnCount', 'i', 1, 3, far=False), F('op.DeathCount', 'i', 0, 4, far=False), F('op.DeferState', 'i', 0, 5, far=False), F('op.DeferIndex', 'i', 0, 1, far=False), F('op.LastSpawnIdx', 'i', -1, 1, far=False),
       F('op.RemainingDelay', 'f', -1, 3), F('op.SpawnDelay', 'f', 0, 3), F('op.PointSelection', 'y', choices=[0]), F('op.bSeePlayerOnSpawn', 'b', choices=[0]), *[F('op.' + k, 'b') for k in ('SpawnIntoKismetState', 'bUseRunnerVision', 'bChaseAI')], F('answer.SetupTemplate', 'i', choices=[0, 0xFFFFFFFF, 1, 1, 7]), F('factory.bGiveDefaultInventory', 'b'),
-      *[F(f'op.MainWeaponAmmo{a}_{d}', 'i', 0, 90) for a in ('Drop', 'Disarm') for d in ('Easy', 'Medium', 'Hard')], *[F(k, 'b') for k in FLAGS], F('pawn.AnimationWalkSpeed', 'f', 0, 300), F('pawn.AnimationRunSpeed', 'f', 0, 700), F('op.DeferPawn', 'r:pawn', choices=[1]), F('op.DeferTemplate', 'r:template', choices=[1])],
-     [('ret', 'b'), *[('op.' + k, 'i') for k in COUNTS], ('op.RemainingDelay', 'f'), ('op.bEnabled', 'b'), ('op.DeferPawn', 'r:pawn'), ('op.DeferTemplate', 'r:template'), *[(f'fired.{i}', 'i') for i in range(5)], *[('event.' + k, 'i') for k in (*SCRIPTS.values(), 'AddMember')], *[(k, 'b') for k in FLAGS],
-      ('var1.ObjValue', 'r:pawn'), ('var2.ObjValue', 'r:pawn'), *[(f'pawn.{k}', 'f') for k in ('SpeedMaxBaseVelocity', 'GroundSpeed', 'SpeedMinBaseVelocity')]],
-     title='USeqAct_TdActorFactory::UpdateOp', this='op', args=['dt'], host_args=[], ret='b', shape=one_pin, setup=links_of_factory, after=pins_fired, refs={'op.Team': 'team', 'pawn.myController': 'bot', 'pawn.Controller': 'bot'}, arrays={'op.SpawnPoints': 2}, blocks={'pins': 160, 'outs': 220}, readable=['pins'],
-     globals={0x1F78AA0: 0, 0: 0, 0x2020740: 0, 0x1A8B850: WCSICMP, **{k: k for k in SCRIPTS}, **{k + 4: 0 for k in SCRIPTS}}, scratch={0: 4},
+      *[F(f'op.MainWeaponAmmo{a}_{d}', 'i', 0, 90) for a in ('Drop', 'Disarm') for d in ('Easy', 'Medium', 'Hard')], *[F(k, 'b') for k in FLAGS], F('pawn.AnimationWalkSpeed', 'f', 0, 300), F('pawn.AnimationRunSpeed', 'f', 0, 700), F('real.SetMainWeaponAmmoDrop', 'i', choices=[1]), F('pawn.bDeleteMe', 'b', choices=[0]), F('op.DeferPawn', 'r:pawn', choices=[1]), F('op.DeferTemplate', 'r:template', choices=[1])],
+     [('ret', 'b'), *[('op.' + k, 'i') for k in COUNTS], ('op.RemainingDelay', 'f'), ('op.bEnabled', 'b'), ('op.DeferPawn', 'r:pawn'), ('op.DeferTemplate', 'r:template'), *[(f'fired.{i}', 'i') for i in range(5)], *[('event.' + k, 'i') for k in (*(k for k in SCRIPTS.values() if k != 'Helicopter.AddGunner'), 'AddMember')], *[(k, 'b') for k in FLAGS],
+      ('var1.ObjValue', 'r:pawn'), ('var2.ObjValue', 'r:pawn'), *[(f'pawn.{k}', 'f') for k in ('SpeedMaxBaseVelocity', 'GroundSpeed', 'SpeedMinBaseVelocity')],
+      *[(f'pawn.FactoryAmmo{a}_{d}', 'i') for a in ('Drop', 'Disarm') for d in ('Easy', 'Medium', 'Hard')]],
+     title='USeqAct_TdActorFactory::UpdateOp', this='op', args=['dt'], host_args=[], ret='b', shape=one_pin, setup=links_of_factory, after=pins_fired, refs={'op.Team': 'team', 'pawn.myController': 'bot', 'pawn.Controller': 'bot'}, arrays={'op.SpawnPoints': 2}, blocks={'pins': 160, 'outs': 220}, readable=['pins', 'outs'],
+     globals={0x1F78AA0: 0, 0: 0, 0x2020740: 0, 0x205635C: 0x7770, 0x2018708: 0, 0x1A8B850: WCSICMP, **{k: k for k in SCRIPTS}, **{k + 4: 0 for k in SCRIPTS}}, scratch={0: 4},
      code=[(0x125B970, 0x125BD53), (0x12588F0, 0x1258A58), (0x1258690, 0x12588E7), (0x1232830, 0x1232886), (0x12544A0, 0x12544FA), (0x12546D0, 0x125471D), (0x1233740, 0x123377F), (0x1254790, 0x12547BE), (0x1254540, 0x1254580), (0x1254720, 0x125474E), (0xE07800, 0xE0782E)],
      stubs={0x43FC60: Stub('print', 0, printed), 0xE25E30: Stub('the variables of a name', 2, variables_named), 0x11090D0: Stub('find a script', 3, script_found), 0xB8E5D0: Stub('run a script', 3, script_run), 0x114AB80: Stub('run a script', 3, script_run), WCSICMP: Stub('compare', 0, lambda m, this, args: int(wide(m, on_stack(m, 0)).lower() != wide(m, on_stack(m, 1)).lower())),
-            0x4F5580: Stub('free', 0, zero), 0x4036D0: Stub('free', 0, zero), 0x1255000: path_cast('TdActorFactoryAI', 'factory'), 0x122CB10: Stub('AddMember', 1, logged('AddMember').answer), 0x12BB280: Stub('his capsule', 0, zero), 0x119D6C0: Stub('a class', 0, zero), 0x119D6F0: Stub('a class', 0, zero), 0x11F3660: path_cast('TdBotPawn', 'pawn')},
+            FREE: Stub('free', 1, zero), 0x404320: Stub('start the memory', 0, lambda m, this, args: m.set_global(0x2018708, m.heap)), 0x4F5580: Stub('free', 0, zero), 0x4036D0: Stub('free', 0, zero), 0x1255000: path_cast('TdActorFactoryAI', 'factory'), 0x122CB10: Stub('AddMember', 1, logged('AddMember').answer), 0x12BB280: Stub('his capsule', 0, zero), 0x119D6C0: Stub('a class', 0, zero), 0x119D6F0: Stub('a class', 0, zero), 0x11F3660: path_cast('TdBotPawn', 'pawn')},
      note='the points are empty: no man is made here, his setup and his arrival are')
+
+
+# The team of a variable, made when it is read. The name is copied by the string of the engine.
+def team_made(m):
+    team, = struct.unpack('<I', m.uc.mem_read(m.objects['var'] + m.layout.fields('SeqVar_AITeam')['Team'][0], 4))
+    at, = struct.unpack('<I', struct.pack('<I', m.uc.reg_read(ux.UC_X86_REG_EAX)))
+    got = struct.unpack('<I', m.uc.mem_read(at, 4))[0] if at else 0
+    new = got == m.objects['made']
+    m.log.update(got=0 if not got else 2 if new else 1, side=m.uc.mem_read(m.objects['made'] + m.layout.fields('AITeam')['Side'][0], 1)[0] if new else 0,
+                 named=int(new and m.log.get('copied', False)), kept=int(bool(got) and team == got))
+
+
+def name_copied(m, this, args):
+    m.log['copied'] = this == m.objects['made'] + m.layout.fields('AITeam')['TeamName'][0] and args[0] == m.objects['var'] + m.layout.fields('SeqVar_AITeam')['TeamName'][0]
+    return this
+
+
+case('team_var', 0x125BD60, 0x125BE38, 'src/core/kismet.cpp ai_team_of', {'var': 'SeqVar_AITeam', 'team': 'AITeam', 'made': 'AITeam'},
+     [F('var.Side', 'y', 0, 5), F('var.Team', 'r:team', choices=[0, 1]), F('var.ObjValue', 'r:team', choices=[0]), F('team.bDeleteMe', 'b', choices=[0])], [('got', 'i'), ('side', 'i'), ('named', 'i'), ('kept', 'i')],
+     title='USeqVar_AITeam::vf_16C, the object of the variable', this='var', args=[0], host_args=[], after=team_made, globals={0x1FFBCA4: 0x3000},
+     stubs={0xB83130: Stub('the game has begun', 0, lambda m, this, args: 1), 0x119D060: Stub('the class', 0, zero), 0x10FC960: Stub('its default object', 1, zero), 0xC156A0: Stub('make it', 11, lambda m, this, args: m.objects['made']),
+            0x1254FA0: path_cast('AITeam', 'made'), 0x40A540: Stub('copy the name', 1, name_copied)},
+     ignored={'var.Team': 'compared as `got` and `kept`', 'made.Side': 'compared as `side`'})
+
+
+# The template that the factory of the policemen takes. The making of the man after it is another function (00EE55E0).
+def templates_placed(m, this, args):
+    for label, cls, field, key in (('op', 'SeqAct_TdActorFactory', 'BotTemplate', 'of_action'), ('factory', 'TdActorFactoryAI', 'Template', 'of_factory')):
+        n = m.log['values'][key]
+        m.uc.mem_write(m.objects[label] + m.layout.fields(cls)[field][0], struct.pack('<I', 0x7000 + n if n else 0))
+    return m.objects['op']
+
+
+def template_taken(m, this, args):
+    m.log['chosen'] = this - 0x7000
+    return m.objects['template']
+
+
+case('factory_template', 0x124B2B0, 0x124B3B0, 'src/core/kismet.cpp td_factory_template', {'op': 'SeqAct_TdActorFactory', 'factory': 'TdActorFactoryAI', 'template': 'AITemplate', 'pawn': 'TdBotPawn'},
+     [F('of_action', 'i', 0, 3, far=False), F('of_factory', 'i', choices=[0, 0, 1, 2, 3]), F('op.BotTemplate', 'r:template', choices=[0]), F('factory.Template', 'r:template', choices=[0]), F('controller', 'i', 0, 1, far=False), F('body', 'i', 0, 1, far=False)], [('chosen', 'i')],
+     title='UTdActorFactoryAI::CreateActor, the choice of the template', this='factory', args=[0, 0, '&op'], host_args=[], globals={0x2056414: 0x7001, 0x2056418: 0x7002}, after=lambda m: m.log.setdefault('chosen', 0),
+     stubs={0x11A70D0: Stub('is it the action', 0, templates_placed), 0x10FC960: Stub('its default object', 1, template_taken), 0x124B250: path_cast('AITemplate', 'template'),
+            0x124B700: Stub('a class by its name', 1, lambda m, this, args: 0x7100 * m.log['values']['controller' if args[0] == this + 0x3C else 'body']), 0xEE55E0: Stub('make the man', 3, lambda m, this, args: m.objects['pawn']), 0x11F3660: path_cast('TdBotPawn', 'pawn')},
+     ignored={f'factory.{k}': 'read by the making of the man, another function' for k in ('ControllerClass', 'PawnClass', 'LastTemplate')})
+
+
+# A helicopter is made (its base function 00E26F30 runs for real), and the gate of PhysX.
+def crew_named(m, this, args):
+    text = wide(m, args[1])
+    if text == 'Spawned 1':  # the first question of a row: the list is empty again
+        m.uc.mem_write(m.objects['op'] + m.layout.fields('SeqAct_TdHelicopterFactory')['SpawnedChoppers'][0], bytes(12))
+    labels = {'Spawned 1': ['var1'], 'Crew': ['crew1', 'crew2']}.get(text, [])
+    at = m.said + 260 + 8 * (text == 'Crew')
+    cells = [m.objects[k] + m.layout.fields('SeqVar_Object')['ObjValue'][0] for k in labels]
+    m.uc.mem_write(at, struct.pack(f'<{len(cells)}I', *cells))
+    m.allow(at, 8)
+    m.uc.mem_write(args[0], struct.pack('<3I', at if cells else 0, len(cells), len(cells)))
+    return 0
+
+
+def chopper_listed(m):
+    pins_fired(m, 3)
+    at, count = struct.unpack('<Ii', m.uc.mem_read(m.objects['op'] + m.layout.fields('SeqAct_TdHelicopterFactory')['SpawnedChoppers'][0], 8))
+    m.log['listed'] = int(count == 1 and struct.unpack('<I', m.uc.mem_read(at, 4))[0] == m.objects['pawn'])
+    m.log['event.SpawnedByKismet'] = 1  # called by ours here, by the PC just before
+
+
+def chopper_ready(m):
+    links_of_factory(m, ('Finished', 'Aborted', 'Spawned 1'), 0)
+    m.compare(m.objects['op'] + m.layout.fields('SeqAct_TdHelicopterFactory')['SpawnedChoppers'][0], 12)
+    m.uc.mem_write(m.heap + 12, struct.pack('<I', REALLOC))
+    for label in ('gunner', 'gunner2'):
+        of_class(m, label, 0x7770)
+
+
+def room(m, this, args):
+    m.allow(m.said + 280, 4)
+    m.compare(m.said + 280, 4)
+    return m.said + 280
+
+
+case('chopper_made', 0x1258FB0, 0x125916D, 'src/core/kismet.cpp actor_factory_publish', {'op': 'SeqAct_TdHelicopterFactory', 'factory': 'TdActorFactoryHelicopter', 'pawn': 'TdVehicle_Helicopter', 'gunner': 'TdBotPawn', 'gunner2': 'TdBotPawn', 'var1': 'SeqVar_Object', 'crew1': 'SeqVar_Object', 'crew2': 'SeqVar_Object'},
+     [*[F(f'outs+{44 * i + 24}', 'i', choices=[0, 0, 2]) for i in range(3)], F('op.SpawnedCount', 'i', 1, 2, far=False), F('op.SpawnCount', 'i', 1, 2, far=False), F('crew1.ObjValue', 'r:gunner', choices=[0, 1, 1]), F('crew2.ObjValue', 'r:gunner2', choices=[0, 1, 1]), F('gunner.bDeleteMe', 'b', choices=[0]), F('gunner2.bDeleteMe', 'b', choices=[0]), F('var1.ObjValue', 'r:pawn', choices=[0, 1]), F('op.LastSpawnIdx', 'i', choices=[0])],
+     [*[(f'fired.{i}', 'i') for i in range(3)], ('var1.ObjValue', 'r:pawn'), ('listed', 'i'), ('event.Helicopter.AddGunner', 'i'), ('event.SpawnedByKismet', 'i')],
+     title='USeqAct_TdHelicopterFactory::vf_188, a helicopter is made', this='op', args=['&pawn'], host_args=[], setup=chopper_ready, after=chopper_listed, blocks={'outs': 132, 'pins': 4}, readable=['pins', 'outs'], arrays={'op.SpawnedChoppers': 0},
+     globals={0x1F78AA0: 0, 0: 0, 0x2020740: 0, 0x205635C: 0x7770, 0x2018708: 0, 0x1A8B850: WCSICMP, 0x20554B8: 0x20554B8, 0x20554BC: 0}, scratch={0: 4}, code=[(0xE26F30, 0xE270E0)],
+     stubs={0x43FC60: Stub('print', 0, printed), 0xE25E30: Stub('the variables of a name', 2, crew_named), 0x11090D0: Stub('find a script', 3, script_found), 0xB8E5D0: Stub('run a script', 3, script_run), 0x114AB80: Stub('run a script', 3, script_run), WCSICMP: Stub('compare', 0, lambda m, this, args: int(wide(m, on_stack(m, 0)).lower() != wide(m, on_stack(m, 1)).lower())),
+            FREE: Stub('free', 1, zero), REALLOC: Stub('make room', 3, room), 0x10DC290: Stub('how much room', 1, lambda m, this, args: 4), 0x404320: Stub('start the memory', 0, lambda m, this, args: m.set_global(0x2018708, m.heap)), 0x1232210: path_cast('TdVehicle_Helicopter', 'pawn')},
+     ignored={'op.SpawnedChoppers': 'compared as `listed`', 'op.LastSpawnIdx': 'written by the caller on the PC'})
+case('physx_gate', 0x125E6A0, 0x125E6E0, 'src/core/kismet.cpp run_native_activated', {'op': 'SeqAct_TdPhysXGate'},
+     [F('pins+12', 'i', 0, 1, far=False), F('outs+24', 'i', choices=[0, 0, 2]), F('op.bPhysXNotGate', 'b')], [('fired.0', 'i')],
+     title='USeqAct_TdPhysXGate::Activated, without PhysX hardware', this='op', args=[], host_args=[], setup=lambda m: links_of_factory(m, ('Out',), 1), after=lambda m: pins_fired(m, 1), blocks={'pins': 32, 'outs': 44}, readable=['pins', 'outs'], globals={0x1FFA8A8: 0, 0x2020740: 0},
+     ignored={'op.bAutoActivateOutputLinks': 'a note of ours for the scheduler'})
+

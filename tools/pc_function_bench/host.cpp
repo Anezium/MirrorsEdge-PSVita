@@ -240,9 +240,14 @@ extern "C" bool __wrap__ZN3amr5World5eventEPNS_6ObjectEPKcPFvPNS_8FunctionEPhPKv
     pcbench::current->event(name);
     return true;
 }
+extern "C" bool __real__ZN3amr5World11event_parmsEPNS_6ObjectEPKcRKSt8functionIFvPNS_8FunctionEPhEERKS5_IFvS7_PKhEEb(
+    World*, Object*, const char*, const std::function<void(Function*, uint8_t*)>&, const std::function<void(Function*, const uint8_t*)>&, bool);
 extern "C" bool __wrap__ZN3amr5World11event_parmsEPNS_6ObjectEPKcRKSt8functionIFvPNS_8FunctionEPhEERKS5_IFvS7_PKhEEb(
     World* world, Object* self, const char* name, const std::function<void(Function*, uint8_t*)>& before,
-    const std::function<void(Function*, const uint8_t*)>& after, bool) {
+    const std::function<void(Function*, const uint8_t*)>& after, bool noted) {
+    // An input "real.NAME": a native function of ours, which runs.
+    if (pcbench::current->given("real." + std::string(name)))
+        return __real__ZN3amr5World11event_parmsEPNS_6ObjectEPKcRKSt8functionIFvPNS_8FunctionEPhEERKS5_IFvS7_PKhEEb(world, self, name, before, after, noted);
     pcbench::current->event(name);
     // An output "given.NAME" is the first byte of the first parameter of the script.
     if (pcbench::current->given("given." + std::string(name)) && before)
