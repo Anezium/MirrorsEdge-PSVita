@@ -166,7 +166,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 255)
+## Behaviour of the original engine (`rule`, 256)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -218,6 +218,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Keep the mask of a cutout straight, so that thin wires stay at a distance](rule-cutout-mask-straight-line.md) | engine | host-proven | Grilles, wire meshes, leaves and catwalks lost their thin parts with distance: they broke into dots, then disappeared. |
 | [Labels, buttons and images of the menus make what to draw](rule-interface-widgets.md) | engine | host-proven | The scenes of the PC opened and were laid out, but no widget had a text or a picture, so nothing could be drawn and the widgets that take their size from their text had none. |
 | [Let a box out of a hull by the nearer side](rule-box-leaves-hull-by-nearer-side.md) | engine | host-proven | 1. |
+| [Loops over the controllers and the pawns meet the newest first](rule-newest-controller-first.md) | engine | host-proven | A script that takes the first guard that fits took the oldest one, the PC takes the newest: the friend who answers a voice (`TdAIVoiceOverManager.FindFriendWithVoice`) and the shield bearer a team follows (`AITeam.GetShieldMasterAll`). |
 | [Names from two sources are equal without their capitals](rule-names-ignore-capitals.md) | engine | host-proven | The unit group `checkpoint_` stopped with "incompatible SP01 first-person bone 0". |
 | [Normalise a blended normal before the shader can take it for none](rule-short-skin-normal.md) | engine | host-proven | A few vertices of a skinned character were lit from above, whatever the light of the room. |
 | [One call fills every table of a scene, for a whole zone and for streamed levels](rule-streamed-materials.md) | engine | host-proven | Flight, streamed build 462a0b34 on the Vita. |

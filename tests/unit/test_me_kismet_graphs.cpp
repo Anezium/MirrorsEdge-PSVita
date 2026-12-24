@@ -908,6 +908,45 @@ TEST(me_scene_moves_every_actor_of_a_group) {
     }
 }
 
+// A toggle track (0x00e418b0) of a real door that breaks: the sparks are four emitters of one group, and all start.
+TEST(me_scene_switches_every_emitter_of_a_group) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    const std::string name = "Edge_Pt2_Spt";
+    if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/" + name + ".upk")) {
+        amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN with %s", name.c_str());
+        return;
+    }
+    Map map(name, data, plain);
+    auto& w = *map.world;
+    auto& lk = map.rt.linker;
+    w.enable_particle_life({});
+    MeNativeState state;
+    map.rt.vm->me_state = &state;
+    std::string why;
+    CHECK(w.kismet()->initialize({name}, &why));
+    std::vector<Object*> scenes;
+    for (auto* o : lk.objects())
+        if (o && o->props && o->is_a(lk.find_class("Engine.SeqAct_Interp")) && o->path().rfind(name, 0) == 0) scenes.push_back(o);
+    int groups = 0;
+    for (auto* scene : scenes) {
+        const auto cast = me_group_actors(scene);
+        const auto sparks = cast.find("sparks");
+        if (sparks == cast.end() || sparks->second.size() != 4) continue;
+        const auto running = [&] {
+            int n = 0;
+            for (auto* a : sparks->second) n += w.get_bool(w.get_object(a, "ParticleSystemComponent"), "bIsActive");
+            return n;
+        };
+        const int before = running();
+        CHECK(w.kismet()->activate_input(scene, 0));
+        for (int i = 0; i < 6; ++i) w.kismet()->tick(1.f / 30);
+        std::printf("    %s: %d emitters run before, %d after\n", scene->path().c_str(), before, running());
+        CHECK_EQ(running(), 4);
+        ++groups;
+    }
+    CHECK(groups > 0);
+}
+
 // WorldInfo.ControllerList and PawnList of the PC take each newcomer in front (0x00b83040, 0x00b85420) and its loops walk
 // them from there (0x00eef040, 0x00eef2d0), so the newest guard near enough answers for a voice.
 TEST(me_the_newest_controller_comes_first) {
@@ -952,6 +991,7 @@ TEST(me_the_newest_controller_comes_first) {
     w.destroy(minds[1]);
     CHECK(w.controller_list() == std::vector<Object*>({minds[2], minds[0]}));
     CHECK(friend_of() == bodies[0]);
+}
 
 // The real sequences of a map for the same program. ME_KISMET_REAL=OUT, ME_KISMET_MAPS=the map.
 TEST(me_kismet_real_maps_for_the_pc_bench) {
