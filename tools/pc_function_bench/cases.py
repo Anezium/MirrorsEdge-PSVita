@@ -565,3 +565,4 @@ case('nearest_anchor', 0x11EAC10, 0x11EACFF, 'src/core/me_navigation.cpp:581', {
      globals={0x1FFBE5C: 1, 0x1FFBCA4: 0}, stubs={0xB822C0: Stub('the level', 0, lambda m, this, args: m.objects['level']), 0x408930: Stub('is a vehicle', 1, zero)})
 
 import guard_moves  # the moves of the policemen
+import bot_pawn  # the policemen themselves

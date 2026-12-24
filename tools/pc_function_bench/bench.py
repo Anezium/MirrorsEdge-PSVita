@@ -82,10 +82,16 @@ class F:
         return True
 
 
+def reasons(ignored):
+    """Each reason once: the first field that has it, and how many have it."""
+    words = list(ignored.values())
+    return [(v, next(k for k in ignored if ignored[k] == v), words.count(v)) for v in dict.fromkeys(words)]
+
+
 class Case:
     def __init__(self, name, pc, end, ours, objects, inputs, outputs, host=None, args=(), ret=None, refs=None, arrays=None,
                  blocks=None, readable=(), code=(), stubs=None, globals=None, scratch=None, title='', this='self', host_args=None, thresholds=(), shape=None,
-                 note='', outer=None, ignored=None, tables=None, rows=None, near=None):
+                 note='', outer=None, ignored=None, tables=None, rows=None, near=None, after=None, sample=None, setup=None):
         self.__dict__.update({k: v for k, v in locals().items() if k != 'self'})
         self.host, self.refs, self.arrays = host or name, refs or {}, arrays or {}
         # 'A:B' is a class A of the executable, for a class B that only the scripts know.
@@ -96,7 +102,7 @@ class Case:
         self.outer, self.tables = outer or {}, tables or {}  # who owns an object; bytes of a table that the game fills
         self.ignored = ignored or {}  # field that the PC writes and ours leaves on purpose: the reason, shown in the table
         self.near = near or {}  # output: the largest difference that is accepted; it is always shown
-        self.note = '. '.join([x for x in [note] if x] + [f'not compared: {k} ({v})' for k, v in self.ignored.items()])
+        self.note = '. '.join([x for x in [note] if x] + [f'not compared: {k if n == 1 else f"{k} and {n - 1} more"} ({v})' for v, k, n in reasons(self.ignored)])
 
 
 class PcSide:
@@ -106,6 +112,7 @@ class PcSide:
         m = self.m = Machine(layout, image, WORK / 'estimate.dll')
         m.load(case.pc, case.end, case.code, case.stubs)
         self.memory, self.arrays = {}, {}
+        m.kinds = case.objects
         for label, cls in case.objects.items():
             m.object(label, cls)
         for label, size in case.blocks.items():
@@ -126,6 +133,8 @@ class PcSide:
             at, _, _ = self.address(a + '.Outer')
             m.uc.mem_write(at, struct.pack('<I', m.objects[b]))
             m.allow(at, 4)
+        if case.setup:  # what no other word of the case can place, on the side of the PC
+            case.setup(m)
         for key in case.ignored:
             at, size, _ = self.address(key)
             m.compare(at, size)
@@ -134,6 +143,8 @@ class PcSide:
             m.allow(va, len(data))
         for va in case.globals:
             m.allow(va, 4)
+        if 0 in case.scratch:  # fs:[0], the list of handlers of a function that can throw
+            m.uc.mem_map(0, 0x1000)
         for va, size in case.scratch.items():
             m.compare(va, size)
         self.noise = {}
@@ -205,6 +216,8 @@ class PcSide:
         args = [values[a] if a in values else m.objects.get(a[1:], self.memory.get(a[1:])) if isinstance(a, str) else a
                 for a in case.args]
         ret = m.run(m.objects.get(case.this) or self.memory.get(case.this, 0), args, case.ret and ('f' if case.ret == 'f' else 'i'))
+        if case.after:  # reads what the PC function made, into the records
+            case.after(m)
         for at, mask in self.noise.items():
             now = struct.unpack('<I', uc.mem_read(at, 4))[0]
             if (now ^ before[at]) & ~mask:
@@ -252,6 +265,8 @@ def make_rows(case, pc, count):
             if case.inputs[a].far:
                 row[a] = row[b]
         rows.append(row)
+    if case.sample and len(rows) > case.sample:  # many fields: a part of the edges, the same one each time
+        rows = r.sample(rows, case.sample)
     tail = [PRESET[k[0]] for _, k in pc.columns[pc.inputs:]]
     names = [f.key for f in case.inputs]
     if case.shape:

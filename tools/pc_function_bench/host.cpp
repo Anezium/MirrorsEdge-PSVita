@@ -256,7 +256,8 @@ extern "C" bool __wrap__ZN3amr5World11event_parmsEPNS_6ObjectEPKcRKSt8functionIF
     Function* fn = answer && after ? world->linker().find_function(self->cls, names().make(name)) : nullptr;
     if (fn && fn->return_prop) {
         std::vector<uint8_t> parms(size_t(std::max(1, fn->props_size)), 0);
-        bool_set(fn->return_prop, parms.data() + fn->return_prop->offset, *answer);
+        if (fn->return_prop->pk == PropKind::Int) std::memcpy(parms.data() + fn->return_prop->offset, answer, 4);
+        else bool_set(fn->return_prop, parms.data() + fn->return_prop->offset, *answer);
         after(fn, parms.data());
     }
     return true;
