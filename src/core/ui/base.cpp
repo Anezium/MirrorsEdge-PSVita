@@ -51,7 +51,7 @@ bool Runtime::start(std::string* error) {
         return type ? vm.new_object(type, outer, type->name) : nullptr;
     };
     auto* viewport = viewport_of(*this, impl_->player);
-    if (!(interaction = made("Engine.UIInteraction", viewport))) return false;
+    if (!(interaction = made("TdGame.TdUIInteraction", viewport))) return false;
     world.set_object(viewport, "UIController", interaction);
     if (!(client = made("TdGame.TdGameUISceneClient", interaction))) return false;
     world.set_object(interaction, "SceneClient", client);

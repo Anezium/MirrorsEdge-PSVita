@@ -5,10 +5,11 @@
 Get, set and publish a value 0x00e6dc00, 0x00e6d9f0, 0x00e6d580 with the choice of the scene 0x00e617a0 and the save of
 a whole scene 0x00c63f50, the data of a checkpoint and of a map 0x0127fc60, 0x0127fdd0 with the functions of the store
 behind them, and the option button 0x012800b0, 0x01280c80. Then two questions of the scripts: the map of the menus 0x00c31e10 and a level on its
-way 0x0129e780, and what three classes of scenes add to their tick 0x0129f0a0, 0x0126b4f0, 0x0129f530. The variables that feed them, 0x00e0e240 and 0x00e0e300. What they write, ask and raise must be the same.
+way 0x0129e780, and what three classes of scenes add to their tick 0x0129f0a0, 0x0126b4f0, 0x0129f530, the text
+of a time 0x012d9ae0 and the films of a scene 0x0129ef20, 0x0129efe0, 0x0129f200, 0x0129e740. The variables that feed them, 0x00e0e240 and 0x00e0e300. What they write, ask and raise must be the same.
 Left out: the cut of the markup 0x00caaf90 and the markup of a cell, which no package of the game uses.
 """
-import pathlib, sys
+import pathlib, struct, sys
 
 from bench import ENGINE, FIND_FUNCTION, Tree
 
@@ -19,6 +20,8 @@ OUT = 0x2C
 IS_MENU_LEVEL, MENU_MAP, LAST_MAP, IS_STREAMING, WORLD_INFO = 0xC31E10, 0x1FFB0D0, 0x3CC, 0x129E780, 0xB822C0
 GAME_SCENE_TICK, COMMAND_LINE, IN_COMMAND_LINE, SCENE_TICK, CLOSE, PLAY_MOVIE = 0x129EAE0, 0x10DE150, 0x10DF4F0, 0x228, 0x114, 0x270
 
+PRINTF, TIME_TEXT, FILM_PLAYER = 0x45E530, 0x12D9AE0, 0x1F978CC
+
 
 def compare(path):
     rows = [line.split('\t') for line in pathlib.Path(path).read_text(encoding='utf-8').splitlines()]
@@ -26,7 +29,7 @@ def compare(path):
     maps, checked, wrong, order, done, store = [], 0, 0, None, set(), 0
     now = {}
 
-    heard, client = [], 0
+    heard, client, films = [], 0, 0
 
     def field_of(kind, name):
         """Where a field is, and its bit when it is a flag."""
@@ -333,6 +336,59 @@ def compare(path):
             pc.answer(WORLD_INFO, 0, lambda a: info, 0)
             pc.uc.ctl_remove_cache(WORLD_INFO, WORLD_INFO + 16)
             answer = pc.call(IS_STREAMING, 0)
+        elif what == 'time':
+            spare, printed = pc.alloc(16), []
+            pc.answer(PRINTF, 5, lambda a: printed.append(
+                pc.text(a[1]) % tuple(struct.unpack('<3i', struct.pack('<3I', *a[2:5])))) or a[0], 0)
+            pc.uc.ctl_remove_cache(PRINTF, PRINTF + 16)
+            pc.call(TIME_TEXT, 0, spare, struct.unpack('<f', struct.pack('<I', int(v[0])))[0])
+            checked += 1
+            done.add(what)
+            if printed != [v[1]]:
+                wrong += 1
+                print('  line', number + 1, v, 'PC', printed)
+        elif what == 'attract':
+            attract = v[0]
+        elif what == 'films':
+            film_kind = 'UTdUIScene_Start' if int(v[0]) else 'UTdUIScene'
+            film_scene = pc.object(film_kind)
+            if int(v[0]):
+                pc.put(film_scene, film_kind, 'TimeElapsed', '<f', 3.0)
+            if not films:
+                table = pc.new('<20I', *[0] * 20)
+                pc.write(table + 0x18, '<I', pc.thunk(4, lambda a: heard.append('start:' + pc.text(a[1])) or 0, 16))
+                pc.write(table + 0x1C, '<I', pc.thunk(3, lambda a: heard.append('stop') or 0, 12))
+                pc.write(table + 0x2C, '<I', pc.thunk(1, lambda a: now['ended'], 4))
+                films = pc.new('<I', table)
+                table = pc.new('<220I', *pc.read(pc.read(pc.interaction, '<I'), '<220I'))
+                pc.write(table + 0xF4, '<I', pc.thunk(3, lambda a: heard.append(
+                    '%s:%d' % (pc.names[a[0]], pc.read(a[1], '<I'))) or 0, 12))
+                pc.write(pc.interaction, '<I', table)
+            pc.write(FILM_PLAYER, '<I', films if int(v[1]) else 0)
+        elif what == 'film':
+            heard.clear()
+            now['ended'] = 1 - int(v[3])
+            flag, bit = field_of('UTdUIScene', 'bCurrentlyPlayingMovie')
+            table = pc.read(film_scene, '<I')
+            if v[0] == '0':
+                pc.call(pc.read(table + PLAY_MOVIE, '<I'), film_scene, pc.new('<III', *pc.string(v[1][1:])), 1, int(v[2]))
+            elif v[0] == '1':
+                pc.call(pc.read(table + 0x274, '<I'), film_scene)
+            elif pc.read(film_scene + flag, '<I') >> bit & 1:
+                pc.call(pc.read(table + 0x278, '<I'), film_scene)
+        elif what == 'filmed':
+            mine = ["'" + ''.join(' ' + h for h in heard)]
+            for name in ('bCurrentlyPlayingMovie', 'bIsBlockingInputDuringMovie'):
+                place, bit = field_of('UTdUIScene', name)
+                mine.append(str(pc.read(film_scene + place, '<I') >> bit & 1))
+            mine.append(str(pc.read(film_scene + field_of(film_kind, 'TimeElapsed')[0], '<I')) if film_kind.endswith('Start') else '0')
+            mine.append(cut(film_scene + field_of('UTdUIScene', 'CurrentPlayingMovieName')[0]))
+            checked += 1
+            done.add(what)
+            if mine != v:
+                wrong += 1
+                if wrong < 7:
+                    print('  line', number + 1, rows[number - 1], '\n    ours', v, '\n    PC  ', mine)
         elif what == 'scene':
             kind, top, paused, others, dt = 'U' + v[0], int(v[1]), int(v[2]), int(v[3]), int(v[4])
             fields = list(zip(v[5::2], v[6::2]))
@@ -348,8 +404,8 @@ def compare(path):
                 pc.write(client, '<I', table)
                 # A script that the program calls: the look-up of the bench gives back the name itself.
                 pc.answer(FIND_FUNCTION, 3, lambda a: heard.append(pc.names[a[0]]) or a[0], 12)
-                start = pc.native['UTdUIScene_Start']['vtable']
-                pc.answer(pc.read(start + PLAY_MOVIE, '<I'), 3, lambda a: heard.append('PlayMovie') or 0, 12)
+                pc.uc.ctl_remove_cache(FIND_FUNCTION, FIND_FUNCTION + 16)
+                pc.write(FILM_PLAYER, '<I', films)
                 label = pc.object('UUILabel')
             pc.array(client, 'UTdGameUISceneClient', 'ActiveScenes', [other, scene] if top else [scene, other])
             for at, on in ((scene, paused), (other, others)):
@@ -361,6 +417,7 @@ def compare(path):
                 pc.write(scene + place, '<I', int(x) if bit is None else pc.read(scene + place, '<I') & ~(1 << bit) | int(x) << bit)
             if kind.endswith('Start'):
                 pc.put(scene, kind, 'PressStartLabel', '<I', label)
+                pc.put(scene, kind, 'MovieName', '<III', *pc.string(attract))
             heard.clear()
             pc.call(pc.read(pc.read(scene, '<I') + SCENE_TICK, '<I'), scene, dt)
         elif what == 'after':

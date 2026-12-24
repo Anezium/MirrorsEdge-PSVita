@@ -377,14 +377,40 @@ UI_NATIVE(IsMenuLevel) {
     const auto* menu = engine_setting("URL", "LocalMap");
     if (out) put_bool(out, menu && same_map(map, menu->value));
 }
-UI_NATIVE(StopMovie) {  // 0x0129efe0
+UI_NATIVE(StartMovie) {
+    const std::string name = vm.get_str(f);
+    vm.get_bool(f);  // the player may stop this film with a key: for the one who shows it
+    const bool block = vm.get_bool(f);
     vm.finish(f);
-    auto& w = running->world;
-    if (w.get_bool(self, "bIsBlockingInputDuringMovie") && running->impl().player)
-        event_call(*running, w.get_object(running->impl().player, "Actor"), "BlockUIInput", {false});
-    w.set_bool(self, "bCurrentlyPlayingMovie", false);
-    if (apt::is_a(self, "TdUIScene_Start")) w.set_float(self, "TimeElapsed", 0.f);  // 0x0129f200
-    w.set_bool(self, "bIsBlockingInputDuringMovie", false);
+    start_film(*running, self, name, block);
+}
+UI_NATIVE(StopMovie) {
+    vm.finish(f);
+    stop_film(*running, self);
+}
+UI_NATIVE(FormatFloatTime) {
+    const float seconds = vm.get_float(f);
+    vm.finish(f);
+    if (out) put_str(out, time_text(seconds));
+}
+UI_NATIVE(FormatTime) {  // 0x012d9e80
+    const std::string seconds = vm.get_str(f);
+    vm.finish(f);
+    if (out) put_str(out, time_text(float(std::strtod(seconds.c_str(), nullptr))));
+}
+// 0x0129e1b0: a picture of the menus is read whole before it is shown.
+UI_NATIVE(TextureFullyStreamed) {
+    auto* texture = vm.get_object(f);
+    vm.finish(f);
+    if (out) put_bool(out, apt::is_a(texture, "Texture2D"));
+}
+UI_NATIVE(RequestFormattingUpdate) {  // 0x00c62650, 0x00c55ee0, 0x00c7c340
+    vm.finish(f);
+    running->request(self, Runtime::Formatting);
+}
+UI_NATIVE(NoError) {  // Ts.TsSystem.GetLastError 0x0119a550: nothing here fails behind the back of a scene
+    vm.finish(f);
+    if (out) *out = 0;
 }
 
 UI_NATIVE(ActivateLevelEvent) {
@@ -530,7 +556,14 @@ void add_natives(Runtime& r) {
         {"TdGame.TdUIScene.SetAudioDeviceToUse", SetAudioDeviceToUse},
         {"TdGame.TdUIScene.IsStreamingLevels", IsStreamingLevels},
         {"Engine.UIInteraction.IsMenuLevel", IsMenuLevel},
-        {"TdGame.TdUIScene.StopMovie", StopMovie}};
+        {"TdGame.TdUIScene.StartMovie", StartMovie},
+        {"TdGame.TdUIScene.StopMovie", StopMovie},
+        {"TdGame.TdUIScene_Start.StopMovie", StopMovie},
+        {"TdGame.TdUtils.FormatFloatTime", FormatFloatTime},
+        {"TdGame.TdUtils.FormatTime", FormatTime},
+        {"TdGame.TdUIScene.TextureFullyStreamed", TextureFullyStreamed},
+        {"Engine.UIScreenObject.RequestFormattingUpdate", RequestFormattingUpdate},
+        {"Ts.TsSystem.GetLastError", NoError}};
     for (const auto& native : natives) r.vm.register_native(native.path, native.run);
 }
 

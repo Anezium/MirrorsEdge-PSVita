@@ -23,6 +23,7 @@
 #include "core/ui/widget_column.h"
 
 namespace amr {
+class BinkMovieBackend;
 class Vm;
 class World;
 }
@@ -202,6 +203,8 @@ public:
     // What the menus ask of the engine, as the game must run it: "start edge_p?LoadCheckpoint=After_Intro?Game=...",
     // "open takedown_p?LoadSaveGame=1?quiet", "disconnect", "quit".
     std::function<void(const std::string&)> command;
+    // The full-screen player of films, the one of the game; without it no film of the menus starts.
+    BinkMovieBackend* films = nullptr;
 
     // The merged table of a class. The address stays good until the class leaves.
     const WidgetOps& ops(const Object* widget);

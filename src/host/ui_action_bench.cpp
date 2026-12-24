@@ -5,6 +5,7 @@
 #include <map>
 
 #include "core/config.h"
+#include "core/kismet.h"
 #include "core/linker.h"
 #include "core/me_world.h"
 #include "core/ui/base.h"
@@ -436,11 +437,57 @@ int ui_action_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int c
         }
         std::printf("\ncoming\t%d\n", me_level_on_its_way(world, level));
     }
+    // The times of the time trials, and the films that a scene starts.
+    for (int i = 0; i < count; ++i) {
+        const float t = float(int32_t(dice(2000000)) - 200000) / float(1 + dice(999));
+        std::printf("time\t%u\t%s\n", bits(t), ui::time_text(t).c_str());
+    }
+    struct Films : BinkMovieBackend {
+        bool on = false;
+        std::string heard;
+        bool start(const std::string& name) override { return heard += " start:" + name, true; }
+        bool playing() override { return on; }
+        void stop() override { heard += " stop"; }
+    } films;
+    {
+        runtime.interaction = made("TdGame.TdUIInteraction");
+        runtime.impl().probe = [&](Object* o, const std::string& what, bool*) {
+            if (o == runtime.interaction)
+                films.heard += " " + what + (runtime.impl().given && int((*runtime.impl().given)[0].number) ? ":1" : ":0");
+            return true;
+        };
+        for (int i = 0; i < count; ++i) {
+            const bool start_screen = dice(2) != 0;
+            auto* scene = made(start_screen ? "TdGame.TdUIScene_Start" : "TdGame.TdUIScene");
+            if (start_screen) world.set_float(scene, "TimeElapsed", 3.f);
+            runtime.films = dice(6) ? &films : nullptr;
+            std::printf("films\t%d\t%d\n", start_screen, runtime.films != nullptr);
+            for (int step = 0; step < 8; ++step) {
+                const uint32_t what = dice(start_screen ? 2 : 3);
+                const std::string name = text();
+                const bool block = dice(2) != 0;
+                films.on = dice(2) != 0;
+                films.heard.clear();
+                if (what == 0) ui::start_film(runtime, scene, name, block);
+                if (what == 1) ui::stop_film(runtime, scene);
+                if (what == 2) ui::tick_game_scene(runtime, scene, true, 0.f);
+                std::printf("film\t%u\t'%s\t%d\t%d\nfilmed\t'%s\t%d\t%d\t%u\t%s\n", what, name.c_str(), block, films.on,
+                            films.heard.c_str(), world.get_bool(scene, "bCurrentlyPlayingMovie"),
+                            world.get_bool(scene, "bIsBlockingInputDuringMovie"),
+                            start_screen ? bits(world.get_float(scene, "TimeElapsed")) : 0,
+                            str_get(*reinterpret_cast<const ScriptArray*>(apt::property(scene, "CurrentPlayingMovieName").data)).c_str());
+            }
+        }
+    }
+    runtime.films = &films;
+    films.on = true;
+    std::printf("attract\t%s\n",
+                str_get(*reinterpret_cast<const ScriptArray*>(apt::property(made("TdGame.TdUIScene_Start"), "MovieName").data)).c_str());
     // What some scenes add to their tick.
     runtime.client = made("TdGame.TdGameUISceneClient");
     std::string heard;
     runtime.impl().probe = [&](Object*, const std::string& what, bool*) {
-        if (what == "SetVisibility" || what == "PlayMovie") heard += " " + what;
+        if (what == "SetVisibility") heard += " " + what;
         return true;
     };
     const char* const scenes[] = {"TdUIScene_Start", "TdUIScene_SupersMessage", "TdUIScene_TutorialHUDMessage", "TdUIScene"};
@@ -470,12 +517,12 @@ int ui_action_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int c
         std::printf("scene\t%s\t%d\t%d\t%d\t%u", kind, top, world.get_bool(scene, "bPauseGameWhileActive"),
                     world.get_bool(other, "bPauseGameWhileActive"), bits(dt));
         told();
-        heard.clear();
+        heard.clear(), films.heard.clear();
         ui::tick_game_scene(runtime, scene, top, dt);
         bool open = false;
         const auto left = apt::property(runtime.client, "ActiveScenes").array();
         for (int32_t k = 0; k < left.num; ++k) open |= static_cast<Object**>(left.data)[k] == scene;
-        std::printf("\nafter\t%d%s", open, heard.c_str());
+        std::printf("\nafter\t%d%s%s", open, films.heard.c_str(), heard.c_str());
         told();
         std::printf("\n");
     }

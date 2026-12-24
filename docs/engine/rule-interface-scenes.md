@@ -3,7 +3,7 @@ title: Interface scenes open, close and run their events with the scripts of the
 kind: rule
 scope: engine
 status: host-proven
-commits: [f9d5c9b6, ccbee8d8, 25924312, a558402b, c01b2e1f, 06b9d44d, 4f854060, b2c35a39, e5a043e6]
+commits: [f9d5c9b6, ccbee8d8, 25924312, a558402b, c01b2e1f, 06b9d44d, 4f854060, b2c35a39, e5a043e6, 067d31db]
 files: [src/core/ui/base_scene.cpp, src/core/ui/base_sequence.cpp, src/core/ui/base_natives.cpp, src/host/amr_me_ui.cpp, tools/ui_tree_bench/stack.py]
 games: [Mirror's Edge]
 ---
@@ -19,6 +19,9 @@ and uncovers the ones below, and saves its values when it closes. At the next st
 it says to the game whether it must stand still. The events of the widgets run the operations of their
 sequences, with delays and variables. The scenes with work of their own at each step (start, main menu, loading, two
 messages) do it. The scripts find the native functions they call by name.
+The sign of the disk at work has its own place above the stack: it moves and is drawn last and is never the top scene.
+A scene starts and stops a film over the whole screen through the film player of the engine (`Runtime::films`); its keys
+wait meanwhile. The controller of the interface is the class of the game, which holds that wait.
 
 ## Why it is safe
 Nothing calls it yet outside the host tool: the present menus do not change.

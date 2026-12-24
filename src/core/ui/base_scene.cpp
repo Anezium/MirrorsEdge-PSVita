@@ -1,8 +1,10 @@
 // Scenes: made ready, opened on the stack of the client, left.
+#include "core/kismet.h"
 #include "core/me_world.h"
 #include "core/ui/base.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace amr::ui {
@@ -264,7 +266,6 @@ void enter_scene(Runtime& r, Object* scene) {
 }
 
 void activate_scene(Runtime& r, Object* scene) {  // client 194, 0x00c22ee0
-    auto& w = r.world;
     auto& scenes = list_of(r.client, "ActiveScenes");
     if (scenes.num)
         if (auto* top = static_cast<Object**>(scenes.data)[scenes.num - 1]) cover(r, top, scene);
@@ -409,6 +410,43 @@ void tick_widgets(Runtime& r, Object* o, float dt) {
 }
 
 // Slot 228 of the scenes that have their own, after the one of all the scenes of the game.
+std::string time_text(float seconds) {  // 0x012d9ae0
+    const float all = std::fabs(seconds);
+    const int whole = int(all);
+    char text[48];
+    std::snprintf(text, sizeof text, "%02d:%02d:%02d", whole / 60, whole % 60,
+                  int(std::lrint(float((double(all) - whole) * 100.0))));
+    return text;
+}
+
+static void film_name(Object* scene, const std::string& name) {
+    if (const auto field = apt::property(scene, "CurrentPlayingMovieName"); field.data)
+        str_set(*reinterpret_cast<ScriptArray*>(const_cast<uint8_t*>(field.data)), name);
+}
+
+// A film over the whole screen that a scene starts. TdUIScene::StartMovie 0x0129ef20
+void start_film(Runtime& r, Object* scene, const std::string& name, bool block_input) {
+    auto& w = r.world;
+    if (!r.films || w.get_bool(scene, "bCurrentlyPlayingMovie")) return;
+    film_name(scene, name);
+    w.set_bool(scene, "bCurrentlyPlayingMovie", true);
+    r.films->start(name);  // a film that does not start is over at the next tick
+    if (!block_input) return;
+    event_call(r, r.interaction, "BlockUIInput", {true});
+    w.set_bool(scene, "bIsBlockingInputDuringMovie", true);
+}
+
+// 0x0129efe0, and what the start screen adds 0x0129f200
+void stop_film(Runtime& r, Object* scene) {
+    auto& w = r.world;
+    if (r.films) r.films->stop();
+    if (w.get_bool(scene, "bIsBlockingInputDuringMovie")) event_call(r, r.interaction, "BlockUIInput", {false});
+    film_name(scene, "");
+    w.set_bool(scene, "bCurrentlyPlayingMovie", false);
+    w.set_bool(scene, "bIsBlockingInputDuringMovie", false);
+    if (apt::is_a(scene, "TdUIScene_Start")) w.set_float(scene, "TimeElapsed", 0.f);
+}
+
 void tick_game_scene(Runtime& r, Object* scene, bool top, float dt) {
     auto& w = r.world;
     const auto pass = [&](const char* name, float by) {
@@ -416,6 +454,7 @@ void tick_game_scene(Runtime& r, Object* scene, bool top, float dt) {
         w.set_float(scene, name, now);
         return now;
     };
+    if (w.get_bool(scene, "bCurrentlyPlayingMovie") && r.films && !r.films->playing()) stop_film(r, scene);  // 0x0129e740
     if (apt::is_a(scene, "TdUIScene_MainMenu")) event_call(r, scene, "Tick", {dt});  // 0x0129f070
     if (apt::is_a(scene, "TdUIScene_Start") && top) {  // 0x0129f0a0
         if (!w.get_bool(scene, "bSkippedfirstTick")) {
@@ -424,7 +463,7 @@ void tick_game_scene(Runtime& r, Object* scene, bool top, float dt) {
         }
         if (!w.get_bool(scene, "bCurrentlyPlayingMovie") &&
             pass("TimeElapsed", dt) > w.get_float(scene, "TimeTillAttractMovie") && !w.get_bool(scene, "bBlockAttractMode"))
-            event_call(r, scene, "PlayMovie", {});  // the film of MovieName: no code of ours plays it yet
+            start_film(r, scene, str_get(*reinterpret_cast<const ScriptArray*>(apt::property(scene, "MovieName").data)), false);
         // The scene appears during its second second.
         if (const float now = pass("TimeElapsedInScene", dt); now > 1.f)
             w.set_float(scene, "Opacity", now < 2.f ? now - 1.f : 1.f);

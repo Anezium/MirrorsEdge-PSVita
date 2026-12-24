@@ -68,7 +68,7 @@ Function* find_function(const Class* type, Name name) {
     return nullptr;
 }
 
-int reach(Linker& linker, const std::vector<std::string>& scenes) {
+int reach(Linker& linker, const ConfigDb& config, const std::vector<std::string>& scenes) {
     std::map<std::string, size_t> count;
     std::set<Class*> classes;
     for (const auto& path : scenes) {
@@ -84,7 +84,7 @@ int reach(Linker& linker, const std::vector<std::string>& scenes) {
             }
     }
     // What is always there, whatever the scene.
-    for (const char* path : {"TdGame.TdGameUISceneClient", "Engine.UIInteraction", "Engine.DataStoreClient"})
+    for (const char* path : {"TdGame.TdGameUISceneClient", "TdGame.TdUIInteraction", "Engine.DataStoreClient"})
         if (auto* type = linker.find_class(path)) classes.insert(type);
     for (const auto& row : count) std::printf("class\t%s\t%zu\n", row.first.c_str(), row.second);
 
@@ -135,7 +135,25 @@ int reach(Linker& linker, const std::vector<std::string>& scenes) {
     std::map<std::string, std::string> natives, scripts;
     for (const auto& item : seen)
         (item.first->func_flags & FUNC_Native ? natives : scripts)[item.first->path()] = item.second;
-    for (const auto& row : natives) std::printf("native\t%s\t%s\n", row.first.c_str(), row.second.c_str());
+    // Which of them have code of ours, with everything of the menus and of the game in place.
+    Vm vm(linker);
+    vm.register_core_natives();
+    World world(linker, vm);
+    register_engine_actor_natives(vm, world);
+    register_me_player_natives(vm);
+    register_me_pc_startup_natives(vm);
+    world.set_game_config(config);
+    MeNativeState state;
+    vm.me_state = &state;
+    ui::Runtime runtime(world, vm);
+    MeProfile profile = default_me_profile();
+    ui::set_save(runtime, &profile, ".");
+    std::string error;
+    if (!runtime.start(&error)) return std::fprintf(stderr, "%s\n", error.c_str()), 1;
+    for (const auto& row : natives) {
+        const auto* own = static_cast<const Function*>(linker.find(row.first, "Function"));
+        std::printf("native\t%s\t%s\t%s\n", row.first.c_str(), row.second.c_str(), vm.native_of(own) ? "written" : "NOT WRITTEN");
+    }
     for (const auto& row : scripts) std::printf("script\t%s\t%s\n", row.first.c_str(), row.second.c_str());
     for (const auto& name : elsewhere) std::printf("elsewhere\t%s\n", name.c_str());
     return 0;
@@ -479,7 +497,7 @@ int drive(Linker& linker, const std::string& path, uint32_t seed, int count) {
     ui::add_tabs(runtime);
     runtime.client = vm.new_object(linker.find_class("TdGame.TdGameUISceneClient"), nullptr, names().make("Client"));
     runtime.impl().player = vm.new_object(linker.find_class("Engine.LocalPlayer"), nullptr, names().make("Player"));
-    runtime.interaction = vm.new_object(linker.find_class("Engine.UIInteraction"), nullptr, names().make("Interaction"));
+    runtime.interaction = vm.new_object(linker.find_class("TdGame.TdUIInteraction"), nullptr, names().make("Interaction"));
     Drive d{runtime, {}, {}};
     bool telling = false;
     runtime.impl().probe = [&](Object* o, const std::string& what, bool* result) {
@@ -973,7 +991,7 @@ int stack(Linker& linker, uint32_t seed, int count) {
     };
     runtime.client = vm.new_object(linker.find_class("TdGame.TdGameUISceneClient"), nullptr, names().make("Client"));
     runtime.impl().player = vm.new_object(linker.find_class("Engine.LocalPlayer"), nullptr, names().make("Player"));
-    runtime.interaction = vm.new_object(linker.find_class("Engine.UIInteraction"), nullptr, names().make("Interaction"));
+    runtime.interaction = vm.new_object(linker.find_class("TdGame.TdUIInteraction"), nullptr, names().make("Interaction"));
     std::map<const Object*, int> number;
     const auto who = [&](const Object* o) { return o && number.count(o) ? number[o] : -1; };
     runtime.impl().probe = [&](Object* o, const std::string& what, bool* result) {
@@ -1180,8 +1198,6 @@ int main(int argc, char** argv) {
     const auto& stats = linker.stats();
     std::fprintf(stderr, "exports %d, unresolved imports %d, scripts %d of %d\n", stats.exports,
                  stats.imports_unresolved, stats.scripts_ok, stats.scripts);
-    if (command == "reach")
-        return reach(linker, std::vector<std::string>(argv + 3, argv + argc));
     // <dir>/game holds the Config and Localization folders of the PC game.
     ConfigDb config;
     InstanceStats instances;
@@ -1195,6 +1211,8 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "%s\n", instances.errors.empty() ? "instances" : instances.errors.front().c_str());
         return 1;
     }
+    if (command == "reach")
+        return reach(linker, config, std::vector<std::string>(argv + 3, argv + argc));
     if (command == "wires") return wires(linker, std::vector<std::string>(argv + 3, argv + argc));
     if (command == "fields") return fields(linker, argv[3], std::vector<std::string>(argv + 4, argv + argc));
     if (command == "drive")
