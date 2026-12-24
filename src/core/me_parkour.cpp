@@ -200,20 +200,6 @@ void is_ok_to_jump(Vm& vm, Frame& f, Object*, uint8_t* result) {
     if (result) std::memcpy(result, &value, sizeof value);
 }
 
-void display_hit(Vm& vm, Frame& f, Object*, uint8_t*) {
-    // Retail TdGame.TdHudEffectManager.DisplayHit(vector HitDir, int Damage, byte DamageType).
-    Vec3 hit_dir{};
-    vm.get_struct(f, &hit_dir, sizeof hit_dir);
-    const int32_t damage = vm.get_int(f);
-    const uint8_t damage_type = vm.get_byte(f);
-    vm.finish(f);
-    (void)hit_dir;
-    (void)damage;
-    (void)damage_type;
-    // Record the hit impulse timestamp for live HUD blood-vignette telemetry.
-    if (vm.me_state && vm.world) vm.me_state->hit_flash_time = vm.world->time();
-}
-
 void activate_charged(Vm& vm, Frame& f, Object* effect, uint8_t*) {
     vm.finish(f);
     auto& w = *vm.world;
@@ -358,18 +344,8 @@ void set_custom_anims_blend_out_time(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
     if (type == 8 || type == 0) set(1);
 }
 
-void play_custom_anim(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
-    const auto type = vm.get_byte(f);
-    const auto name = vm.get_name(f);
-    const float rate = vm.get_float(f);
-    const float in = vm.get_float(f);
-    const float out = vm.get_float(f);
-    const bool loop = vm.get_bool(f);
-    const bool override_anim = vm.get_bool(f);
-    const bool motion = vm.get_bool(f);
-    const bool rotation = vm.get_bool(f);
-    vm.finish(f);
-    if (type >= std::size(slots)) return;
+void play_in_slot(Vm& vm, Frame& f, Object* pawn, uint8_t type, Name name, float rate, float in, float out, bool loop,
+                  bool override_anim, bool motion, bool rotation) {
     auto& w = *vm.world;
     auto play = [&](const char* key, const char* mesh) {
         if (!key) return;
@@ -396,6 +372,70 @@ void play_custom_anim(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
     play(slots[type].first, "Mesh1p");
     // For the clip of a weapon 0x012b1a40 asks after her first person mesh both times.
     play(slots[type].third, type == 7 ? "Mesh1p" : "Mesh3p");
+}
+
+void play_custom_anim(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
+    const auto type = vm.get_byte(f);
+    const auto name = vm.get_name(f);
+    const float rate = vm.get_float(f);
+    const float in = vm.get_float(f);
+    const float out = vm.get_float(f);
+    const bool loop = vm.get_bool(f);
+    const bool override_anim = vm.get_bool(f);
+    const bool motion = vm.get_bool(f);
+    const bool rotation = vm.get_bool(f);
+    vm.finish(f);
+    if (type >= std::size(slots)) return;
+    play_in_slot(vm, f, pawn, type, name, rate, in, out, loop, override_anim, motion, rotation);
+}
+
+// 0x012b0d60: her view jerks when she is hit. `from` is the side, a full turn is 1: ahead 0, right .25, behind .5, left .75.
+void play_hit_reaction(Vm& vm, Frame& f, Object* pawn, float from, bool taser) {
+    const char* clip = taser ? "gethittaser" : from <= .125f || from >= .875f ? "gethitfront"
+                     : from < .375f ? "gethitright" : from < .625f ? "gethitback" : "gethitleft";
+    play_in_slot(vm, f, pawn, 6, names().make(clip), 1.f, .15f, .15f, false, false, false, false);
+}
+
+// 0x01262930. The part of the direction in her plane is not made a unit again (0x011714a0), so a hit from above or below
+// counts as one from the side.
+float hit_side(World& w, Object* pawn, Vec3 dir) {
+    float x[3], y[3], z[3];
+    const auto r = w.get_rot(pawn, "Rotation");
+    rot_axes(r.pitch, r.yaw, r.roll, x, y, z);
+    const float square = dir.x * dir.x + dir.y * dir.y + dir.z * dir.z;
+    const float unit = square < 1e-8f ? 0.f : 1.f / std::sqrt(square);
+    dir = {dir.x * unit, dir.y * unit, dir.z * unit};
+    const float up = dir.x * z[0] + dir.y * z[1] + dir.z * z[2];
+    dir = {dir.x - up * z[0], dir.y - up * z[1], dir.z - up * z[2]};
+    const float ahead = dir.x * x[0] + dir.y * x[1] + dir.z * x[2];
+    const bool left = dir.x * y[0] + dir.y * y[1] + dir.z * y[2] < 0.f;
+    const float turn = std::acos(std::min(std::fabs(ahead), 1.f)) * (57.29578f / 360.f);
+    if (ahead >= 0.f) return left && turn > 0.f ? 1.f - turn : turn;
+    return left ? .5f + turn : .5f - turn;
+}
+
+void display_hit(Vm& vm, Frame& f, Object* manager, uint8_t*) {
+    // Retail TdGame.TdHudEffectManager.DisplayHit(vector HitDir, int Damage, byte DamageType).
+    Vec3 hit_dir{};
+    vm.get_struct(f, &hit_dir, sizeof hit_dir);
+    vm.get_int(f);  // the strength of the effects on the screen
+    const uint8_t kind = vm.get_byte(f);
+    vm.finish(f);
+    if (!vm.me_state || !vm.world) return;
+    auto& w = *vm.world;
+    // Record the hit impulse timestamp for live HUD blood-vignette telemetry.
+    vm.me_state->hit_flash_time = w.time();
+    // 0x01264410: these four kinds move the view, the others only the screen.
+    if (kind != 0 && kind != 1 && kind != 3 && kind != 4) return;
+    auto* pawn = w.get_object(manager, "ThePlayerPawn");
+    if (!pawn) return;
+    if (kind <= 1) {
+        // SpazzElapse counts down once a frame there. A count of steps that make the time leaves less than this over.
+        auto& last = vm.me_state->view_jerk_time;
+        if (last >= 0.0 && w.time() >= last && w.time() - last < double(w.get_float(manager, "SpazzThrottle")) - 1e-4) return;
+        last = w.time();
+    }
+    play_hit_reaction(vm, f, pawn, kind == 1 ? .5f : hit_side(w, pawn, hit_dir), kind == 1);
 }
 
 float relative_extent(float base, float x, float y);
