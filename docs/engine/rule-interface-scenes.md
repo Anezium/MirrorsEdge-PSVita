@@ -3,7 +3,7 @@ title: Interface scenes open, close and run their events with the scripts of the
 kind: rule
 scope: engine
 status: host-proven
-commits: [f9d5c9b6, ccbee8d8, 25924312, a558402b, c01b2e1f, 06b9d44d]
+commits: [f9d5c9b6, ccbee8d8, 25924312, a558402b, c01b2e1f, 06b9d44d, 046e48f8, bd51293b, 5d8ede9d]
 files: [src/core/ui/base_scene.cpp, src/core/ui/base_sequence.cpp, src/core/ui/base_natives.cpp, src/host/amr_me_ui.cpp, tools/ui_tree_bench/stack.py]
 games: [Mirror's Edge]
 ---
@@ -17,7 +17,8 @@ The premade menus replaced them.
 The client keeps the stack of open scenes, copies a scene when it opens, initialises its widgets, activates it, covers
 and uncovers the ones below, and saves its values when it closes. At the next step of time
 it says to the game whether it must stand still. The events of the widgets run the operations of their
-sequences, with delays and variables. The scripts find the native functions they call by name.
+sequences, with delays and variables. The scenes with work of their own at each step (start, main menu, loading, two
+messages) do it. The scripts find the native functions they call by name.
 
 ## Why it is safe
 Nothing calls it yet outside the host tool: the present menus do not change.
