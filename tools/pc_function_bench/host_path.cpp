@@ -48,7 +48,7 @@ void noted_anchor(World& w, Object* pawn, Object* node);
 #undef me_set_bot_anchor
 
 namespace {
-bool route_case = false;
+bool route_case = false, real_nodes = false;  // `real_nodes`: only the search of the nodes is the real one
 int step_of(const std::function<bool(amr::Object*)>& is) {
     for (int k = 0; k < 3; ++k) if (is(pcbench::current->object("node" + std::to_string(k)))) return k;
     throw std::runtime_error("not a node of the route");
@@ -59,7 +59,7 @@ amr::Object* numbered(const std::string& key) {
 }
 }
 amr::Object* amr::noted_nearby(World& w, Object* pawn, Vec3 point, bool start, float* away, RouteRays* rays, Object* goal) {
-    if (!route_case) return me_nearby_node(w, pawn, point, start, away, rays, goal);
+    if (!route_case || real_nodes) return me_nearby_node(w, pawn, point, start, away, rays, goal);
     const std::string side = start ? "near" : "far";
     pcbench::current->event(side);
     auto* node = numbered(side);
@@ -257,6 +257,38 @@ const pcbench::Register way_there("bot_path", [](Bench& b) {
         for (auto* p = end; p && at < 8; p = w.get_object(p, "previousPath")) through |= uint32_t(index(p) + 1) << 4 * at++;
         b.loose("through") = through;
         w.set_float(b.object("pawn"), "NextPathRadius", 0.f);  // set on the PC by the function that cuts the route
+    };
+});
+// The search of a route with the real search of the nearest nodes: four nodes, n0 to n3 (cases_joined.py).
+const pcbench::Register far_goal("far_goal", [](Bench& b) {
+    return [&b] {
+        auto& w = b.world;
+        auto *bot = b.object("bot"), *self = b.object("self"), *cylinder = w.get_object(self->cls->cdo, "CylinderComponent");
+        for (const char* key : {"CollisionHeight", "CollisionRadius"}) w.set_float(cylinder, key, w.get_float(b.object("tall"), key));
+        const std::vector<uint8_t> kept(bot->props, bot->props + bot->cls->props_size);
+        b.loose("sweeps") = b.loose("rays") = 0;
+        route_case = real_nodes = true;
+        w.set_object(bot, "RouteGoal", nullptr);
+        auto* first = find_path(w, bot, b.loose("aimed") ? b.object("goal") : nullptr, vector(b, "point"), int(b.loose("limit")));
+        route_case = real_nodes = false;
+        auto* end = w.get_object(bot, "RouteGoal");
+        const auto index = [&](Object* o) { for (int n = 0; n < 4; ++n) if (o == b.object("n" + std::to_string(n))) return n; return -2; };
+        const auto held = [&](const char* who, const char* field) { auto* o = w.get_object(b.object(who), field); return o ? uint32_t(index(o) + 1) & 0xFF : 0u; };
+        b.loose("stand") = held("self", "Anchor");
+        b.loose("last") = held("self", "LastAnchor");
+        b.loose("prey_last") = held("goal", "LastAnchor");
+        b.loose("found") = !first ? 0 : end ? 1 : 2 + index(first);
+        const float length = w.get_float(bot, "RouteDist");
+        array_resize(object_array(w, bot, "RouteCache"), 0, sizeof(Object*));
+        std::memcpy(bot->props, kept.data(), kept.size());
+        w.set_float(self, "NextPathRadius", 0.f);  // set on the PC by the function that cuts the route
+        for (int n = 0; n < 4; ++n) w.set_object(b.object("n" + std::to_string(n)), "nextOrdered", nullptr);
+        if (!first || !end) return;
+        b.number("long") = length;
+        uint32_t through = 0;
+        int at = 0;
+        for (auto* p = end; p && at < 8; p = w.get_object(p, "previousPath")) through |= uint32_t(index(p) + 1) << 4 * at++;
+        b.loose("through") = through;
     };
 });
 const pcbench::Register corner("node_destination", [](Bench& b) {
