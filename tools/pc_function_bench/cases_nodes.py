@@ -73,6 +73,31 @@ case('random_start', 0x1214370, 0x1214394, 'src/core/animtree.cpp:choose_next_cl
      code=[(0x12122A0, 0x1212533), *RANDOM_CODE], stubs={**IS_CLIP, **ROOM, **CHANCE['stubs'], 0x12142C0: Stub('InitAnim of the base class', 2, lambda *a: 0)}, args=['&mesh', 0],
      title='UTdAnimNodeRandom::InitAnim', shape=one_child, **RANDOMS)
 
+# One tick of a slot with the clip of a move in it: the way out starts when the clip has no more time than that, and goes one step at once.
+def slot_shape(v, r):
+    n = v['self.TargetChildIndex'] = r.randrange(2)
+    for c in range(2):
+        v[f'self.TargetWeight[{c}]'] = bits(float(c == n))
+    if not real(v['self.BlendTimeToGo']) > 0:  # a blend that is over has its child at 1
+        v['self.BlendTimeToGo'] = 0
+        for c in range(2):
+            v[f'self.Children[{c}].Weight'] = v[f'self.TargetWeight[{c}]']
+    if r.random() < .5:  # near the end of the clip, where the way out starts
+        v['seq.CurrentTime'] = bits(real(v['clip.SequenceLength']) - r.random() * .3)
+
+
+SLOT_OUT = [(x, t) for x, t in (('self.BlendTimeToGo', 'f'), ('self.TargetChildIndex', 'i'), ('self.bIsPlayingCustomAnim', 'b'), ('self.PendingBlendOutTime', 'f'))]
+SLOT_OUT += [(f'self.{k}[{c}]{e}', 'f') for k, e in (('Children', '.Weight'), ('TargetWeight', '')) for c in range(2)]
+case('slot_tick', 0xCF32F0, 0xCF347F, 'src/core/animtree.cpp:me_step_linear_blend', {'self': 'TdAnimNodeSlot', 'mesh': 'TdSkeletalMeshComponent', 'pawn': 'TdPlayerPawn', 'seq': 'TdAnimNodeSequence', 'clip': 'AnimSequence'},
+     [F('dt', 'f', .001, .1, edges=[1 / 60, 1 / 30], far=False), F('self.bIsPlayingCustomAnim', 'b'), F('self.CustomChildIndex', 'i', -1, 1, far=False), F('self.PendingBlendOutTime', 'f', -.3, .6, edges=[-1., 0., .2, .3], far=False),
+      F('self.BlendTimeToGo', 'f', 0, .5, far=False), F('self.TargetChildIndex', 'i', 0, 1, far=False), F('self.Children[0].Weight', 'f', 0, 1, far=False), F('self.Children[1].Weight', 'f', 0, 1, far=False),
+      F('self.TargetWeight[0]', 'f', choices=[0]), F('self.TargetWeight[1]', 'f', choices=[0]), F('self.Children[0].Anim', 'i', choices=[0]), F('self.Children[1].Anim', 'r:seq', choices=[1]),
+      F('self.bRelevant', 'b', choices=[1]), F('seq.AnimSeq', 'r:clip', choices=[1]), F('seq.CurrentTime', 'f', 0, 3, far=False), F('seq.Rate', 'f', -2, 2), F('seq.SynchGroupName+0', 'i', choices=[0]), F('seq.SynchGroupName+4', 'i', choices=[0]),
+      F('clip.SequenceLength', 'f', .1, 3, far=False), F('clip.RateScale', 'f', .5, 2), F('mesh.GlobalAnimRateScale', 'f', .5, 2)],
+     SLOT_OUT, args=['dt', 'dt'], refs={'self.SkelComponent': 'mesh', 'seq.SkelComponent': 'mesh', 'mesh.Owner': 'pawn'}, arrays={'self.Children': 2, 'self.TargetWeight': 2}, elements={'self.Children': CHILD}, host='tick_slot',
+     code=[(0xCF3180, 0xCF31A5), (0xCEFF80, 0xCF0036), (0xD02D30, 0xD02DC8), (0xD045D0, 0xD04676), (0xCEDEF0, 0xCEDF3E)],
+     stubs={0xCF0580: anim.cast(), 0xCEDEA0: Stub('the child gets its weight', 1, lambda *a: 0)}, title='UAnimNodeSlot::TickAnim with StopCustomAnim, SetActiveChild and GetTimeLeft', shape=slot_shape)
+
 # The nodes of a hang, a ledge and a swing, for one whole tick.
 TURN = dict(edges=[0, 16384, -16384, 32768, -32768])
 SET_MOVE = (0x1210020, 0x12100AA)
