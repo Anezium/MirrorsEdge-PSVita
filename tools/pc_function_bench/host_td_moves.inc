@@ -318,3 +318,23 @@ const pcbench::Register balance("balance_tick", in_world([](Bench& b, Object* mo
 const pcbench::Register ledge_walk("ledge_walk_tick", in_world([](Bench& b, Object* move, Object* pawn) { advance_ledgewalk(b.world, pawn, move, b.object("volume"), b.number("dt")); }));
 const pcbench::Register zip("zip_line_tick", in_world([](Bench& b, Object* move, Object* pawn) { me_tick_zipline(b.world, pawn, move, b.number("dt")); }));
 }  // namespace
+
+// A scene gives the weights of one row to the slots that have its name.
+const pcbench::Register scene_weights("scene_weights", [](Bench& b) {
+    return [&b] {
+        float channels[3];
+        for (int k = 0; k < 3; ++k) std::memcpy(&channels[k], &b.loose("channels+" + std::to_string(4 * k)), 4);
+        const uint32_t name[] = {b.loose("rows+0"), b.loose("rows+4")};
+        for (const char* label : {"slot1", "slot2"}) {
+            auto* slot = b.object(label);
+            if (std::memcmp(slot->props + b.world.prop_of(slot, "NodeName")->offset, name, sizeof name)) continue;
+            const auto children = apt::property(slot, "Children");
+            std::vector<float> weights(size_t(children.array().num));
+            me_scene_weights(channels, 3, weights.data(), int(weights.size()));
+            for (size_t i = 0; i < weights.size(); ++i) {
+                const auto weight = children.element(int(i)).field("Weight");
+                std::memcpy(const_cast<uint8_t*>(weight.data), &weights[i], 4);
+            }
+        }
+    };
+});
