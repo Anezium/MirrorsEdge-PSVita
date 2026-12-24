@@ -163,7 +163,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 121)
+## Behaviour of the original engine (`rule`, 128)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -250,15 +250,22 @@ Inside a kind, what any UE3 game can use comes first.
 | [WorldInfo.SavedDeltaSeconds is the frame before the time dilation](rule-saved-delta-seconds.md) | engine-in-game-file | host-proven | Looking straight down, the player saw the inside of Faith's body. |
 | [A blow throws the player](rule-player-stumble.md) | game | host-proven | A policeman's blow took 25 points and left the player where they stood, held in the stumble for a second. |
 | [A chain of script actions runs to its end in the tick it starts](rule-script-chains.md) | game | host-proven | Doors, lifts, films and arrivals started one to three ticks later than on the PC, one tick for each link of the script. |
+| [A colleague who stands on a node holds it, and one metre is near enough](rule-policeman-taken-place.md) | game | host-proven | A policeman sent to a node where a colleague already stood pushed against him until his order timed out. |
 | [A factory sets its policeman up over eleven hidden ticks](rule-factory-bot-setup.md) | game | host-proven | Plaza, end of chapter 1. |
 | [A fresh TdActorFactoryAI spawn resolves the default template to Assault](rule-default-assault.md) | game | host-proven | At 01bPlaza_Tunnels six officers spawned without weapons. |
+| [A policeman follows the line of his leg toward a pawn or a free point too](rule-policeman-leg-line.md) | game | host-proven | A policeman who walked to a pawn or to a free point steered straight at it. |
 | [A policeman has arrived when a colleague stands on the place, and on a slope](rule-guard-has-arrived.md) | game | host-proven | A policeman kept walking against a colleague who already stood on his node, and could miss a node on a slope. |
 | [A policeman is carried by a clip when he starts and stops, and turns before his node](rule-bot-start-stop.md) | game | host-proven | Policemen went round in circles, or turned on the spot, before the lift `Elev_R1-St1` (end of E6) and in the Plaza. |
 | [A policeman keeps the distance of his weapon, updated every tick](rule-combat-distances.md) | game | host-proven | Every policeman wanted to come closer, whatever his weapon and his distance. |
 | [A policeman looks at the corners of her body only when she is within 20 units](rule-guard-sight-close.md) | game | host-proven | The last lines of sight of a policeman, those to the corners of her body, were not the lines the PC draws. |
 | [A policeman looks at what he follows, and he blinks](rule-policeman-look.md) | game | host-proven | The policemen kept the head and the eyes of their clip. |
 | [A policeman off his nodes goes back to the nearest one while she looks away](rule-guard-off-his-nodes.md) | game | host-proven | A policeman pushed off his path network, or landed on a ledge without a node in reach, stood still for good. |
+| [A policeman turns toward her while he strikes, and prepares his landing](rule-policeman-blow-and-fall.md) | game | host-proven | A policeman struck in the direction he had at the start of the blow: she could step aside. |
 | [A policeman walks or runs by his own rule, not by the speeds of the player](rule-policeman-walks-or-runs.md) | game | host-proven | At the first lift the policeman in front fired a second burst 50 ticks after the first, in 7 games of 10. |
+| [A policeman walks to the foot of a jump or a vault that he would reach at a bad angle](rule-policeman-line-up.md) | game | host-proven | On the PC a policeman who comes to a jump or a vault from the side slows to a walk, stops at the node before it and turns to face it. |
+| [A policeman who is about to stop goes on along his speed](rule-policeman-stop-direction.md) | game | host-proven | Between the order to stop and the first step of the clip, a policeman was pushed along the way he wanted to go. |
+| [A policeman who must go back turns round in his run](rule-policeman-turn-running.md) | game | host-proven | A policeman in full run whose next point was behind him curved round to it. |
+| [A policeman who walks into a wall tells his controller](rule-policeman-wall.md) | game | host-proven | A policeman who backed away from her and met a wall kept pushing against it until his order timed out. |
 | [A policeman's route starts where he stands](rule-policeman-route-start.md) | game | host-proven | Policemen went back to a node behind them before they left, and took other nodes than on the PC. |
 | [A pursuit helicopter can change its target between air nodes](rule-pursuit-helicopter.md) | game | host-proven | The pursuit helicopter could stay between the roofs for the rest of the chase after the pilot changed targets. |
 | [A running policeman leans into the curve](rule-policeman-leans-into-the-curve.md) | game | host-proven | A policeman who turned while he ran leaned to the outside of the curve. |

@@ -8,6 +8,12 @@
 
 namespace amr {
 
+// The yaw of FVector::Rotation (0116E670) to the last bit: in doubles until one last float, then to the nearest, halves to even.
+inline int32_t pc_yaw_of(float x, float y) {
+    const float yaw = float(detmath::atan2(double(y), double(x)) * 65535. * .15915494309189535);
+    return int32_t(std::nearbyint(yaw));
+}
+
 // ATdBotPawn updates angular speed at 300 Hz, separately from the forward
 // acceleration, which uses the pawn's whole script tick. The tuning values
 // below come from the live pawn (an AI template can change them).
@@ -57,22 +63,32 @@ struct MeBotTurn {
 
 inline float me_bot_look_ahead(int radius, int max_look_ahead, float speed, float run_speed) {
     const float limit = float(max_look_ahead) + (radius > 100 ? float(radius) : 0.f);
-    return std::max(100.f, limit * speed / run_speed);
+    return std::max(100.f, speed / run_speed * limit);
 }
 
 // ATdBotPawn 012349E0 steers toward a point on the current leg. Only XY
 // affects yaw. Reaching the goal and advancing the route are separate tests.
+// `away` counts when he runs through the goal: the aim then stays as far ahead, beyond it.
 inline Vec3 me_bot_path_aim(Vec3 at, Vec3 start, Vec3 goal, int radius, int max_look_ahead,
-                            float speed, float run_speed) {
-    const float dx = goal.x - start.x, dy = goal.y - start.y;
-    const float length = std::sqrt(dx*dx + dy*dy);
-    if (!(length > .0001f) || !(run_speed > 0.f)) return goal;
-    const float ux = dx / length, uy = dy / length;
-    const float along = (at.x - start.x)*ux + (at.y - start.y)*uy;
+                            float speed, float run_speed, bool through = false, float away = 0.f) {
+    if (!(run_speed > 0.f)) return goal;
+    float ux = goal.x - start.x, uy = goal.y - start.y;
+    const double x = double(goal.x) - start.x;
+    const float length = float(std::sqrt(double(uy)*uy + x*x));
+    if (length != 0.f) {
+        const float inverse = 1.f / length;
+        ux *= inverse;
+        uy *= inverse;
+    }
+    const float along = (at.y - start.y)*uy + (at.x - start.x)*ux;
     const float ahead = me_bot_look_ahead(radius, max_look_ahead, speed, run_speed);
-    if (length - along < ahead) return goal;
-    const float progress = std::min(length, along + ahead);
-    return {start.x + progress*ux, start.y + progress*uy, start.z};
+    if (length - along >= ahead) {
+        const float progress = std::min(length, ahead + along);
+        return {progress*ux + start.x, progress*uy + start.y, start.z};
+    }
+    if (!through) return goal;
+    const float past = ahead - away;
+    return {goal.x + past*ux, goal.y + past*uy, goal.z};
 }
 
 struct MeBotStride {
