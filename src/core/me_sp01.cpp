@@ -1657,8 +1657,12 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
                 auto* target = targets.front();
                 const auto* next = chapter_->checkpoint(str_get(array(target, "CheckpointName", PropKind::Str)));
                 const auto* current = chapter_->checkpoint(active_checkpoint());
-                if (next && next->can_follow(current))
+                if (next && next->can_follow(current)) {
                     select_checkpoint(target);
+                    // The handler of the action: SetNewCheckpoint writes the furthest checkpoint, with the counts of
+                    // the player, into the profile. Our own menus save by themselves.
+                    if (menus_) scene.world.call_with_object(target, names().make("OnTdCheckpoint"), op, "OnTdCheckpoint");
+                }
             }
         }
         tutorial_action(op, pin);
