@@ -835,6 +835,20 @@ int drive(Linker& linker, const std::string& path, uint32_t seed, int count) {
         d.show();
         d.listeners(keys);
         std::printf("quiet\n");
+        // What a script gets that asks one widget, without arguments.
+        auto* asked = d.list[next(uint32_t(d.list.size()))];
+        for (const char* question : {"IsEnabled", "IsFocused"}) {
+            const uint8_t code[] = {EX_Nothing, EX_Nothing, EX_EndFunctionParms};
+            Frame frame;
+            frame.object = asked;
+            frame.code = code;
+            frame.code_size = sizeof code;
+            uint32_t yes = 0;
+            const auto* function = linker.find((std::string("Engine.UIScreenObject.") + question).c_str(), "Function");
+            vm.native_of(static_cast<const Function*>(function))(vm, frame, asked, reinterpret_cast<uint8_t*>(&yes));
+            std::printf("do\task\t%d\t%s\n", d.id(asked), question);
+            std::printf("answer\t%d\n", yes != 0);
+        }
         if (i % 16 == 15) {
             std::printf("do\tnavigation\t0\n");
             ui::rebuild_navigation(runtime, scene);
