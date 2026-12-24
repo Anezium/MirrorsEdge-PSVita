@@ -6,13 +6,14 @@ Silence is a failure. The run stops, with the address, when the function
   - reads an object field, an argument or a global variable that the case did not give,
   - writes a field or a global variable that the case does not compare.
 """
-import bisect, ctypes, json, pathlib, re, struct
+import math, bisect, ctypes, json, os, pathlib, re, struct
 import capstone, unicorn
+import numpy as np
 from capstone import x86 as cx
 from unicorn import x86_const as ux
 
-EXE = pathlib.Path('E:/PSVita/Mirrors-Edge/MirrorsEdge-Data/game/Binaries/MirrorsEdge.exe')
-CLASSES = pathlib.Path('E:/PSVita/UE3-RE/out/mirrorsedge.json')
+EXE = pathlib.Path(os.environ.get('PC_BENCH_EXE', 'E:/PSVita/Mirrors-Edge/MirrorsEdge-Data/game/Binaries/MirrorsEdge.exe'))
+CLASSES = pathlib.Path(os.environ.get('PC_BENCH_CLASSES', 'E:/PSVita/UE3-RE/out/mirrorsedge.json'))
 # _controlfp gave 0x0009001f on every status line of our recordings: 53 bits, to nearest, everything masked.
 X87_CONTROL, MXCSR = 0x027F, 0x1F80
 STACK, STACK_SIZE = 0x20000000, 0x100000
@@ -30,7 +31,7 @@ class Layout:
     """Field names of the PC classes, recovered by UE3-RE."""
     def __init__(self):
         data = json.loads(CLASSES.read_text(encoding='utf-8'))
-        self.classes, self.functions = data['classes'], data['functions']
+        self.classes, self.functions, self.structs = data['classes'], data['functions'], data['structs']
         self.by_name = {k[1:]: k for k in self.classes}
         self.cache = {}
 
@@ -54,6 +55,18 @@ class Layout:
                 key = self.classes[key]['super']
             self.cache[name] = out
         return self.cache[name]
+
+    def struct_fields(self, name):
+        """The fields of a script structure, and its size."""
+        name = name.removeprefix('struct ')
+        if name not in self.structs:
+            raise BenchFailure(f'no PC structure {name}')
+        out = {}
+        for off, size, dim, kind, field in self.structs[name]['fields']:
+            bits = re.findall(r'(\w+):(\d+)', field)
+            for f, b in bits or [(field, 0)]:
+                out[f] = (off, size, 'bool' if bits else kind, int(b))
+        return out, self.structs[name]['size']
 
     def name_at(self, name, offset):
         for f, (off, size, _, bit) in self.fields(name).items():
@@ -97,6 +110,7 @@ class Code:
         self.start, self.end = start, end
         self.edges, self.constants, self.calls = set(), set(), set()
         self.estimates, self.library, self.instructions = {}, set(), {}
+        self.handler = False  # it sets an exception handler, the first word of the thread
         md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32)
         md.detail = True
         raw = image.read(start, end - start)
@@ -109,6 +123,7 @@ class Code:
                     raise BenchFailure(f'cannot read the instruction at {at:08x}')
                 seen[at] = (i.mnemonic, i.size)
                 name = i.mnemonic
+                self.handler |= any(op.type == cx.X86_OP_MEM and op.mem.segment == cx.X86_REG_FS for op in i.operands)
                 for op in i.operands:
                     if op.type == cx.X86_OP_MEM and not op.mem.base and not op.mem.index:
                         va = op.mem.disp & 0xFFFFFFFF
@@ -150,16 +165,35 @@ class Code:
 
 
 class Stub:
-    """An answer to a call: `args` is the number of stack words that the callee removes."""
+    """An answer to a call: `args` is the number of stack words that the callee removes. Kind 'x87': a function of the
+    two numbers on the x87 stack, the last one on top."""
     def __init__(self, name, args, answer, kind='i'):
         self.name, self.args, self.answer, self.kind = name, args, answer, kind
 
 
+def exact_estimate(value, root):
+    """rcpss and rsqrtss without the reference processor: the exact number, cut to the 12 bits that they give."""
+    x = struct.unpack('<f', struct.pack('<I', value))[0]
+    if not 0 < x < math.inf:
+        raise BenchFailure('an estimate of a number that is not positive needs the reference processor')
+    return struct.unpack('<I', struct.pack('<f', x ** -.5 if root else 1 / x))[0] & 0xFFFFF800
+
+
+def our_estimate(value, root):
+    """The number that our own code puts in the place of the estimate (pc_inv_sqrt), rounded at each step."""
+    x = np.uint32(value).view(np.float32)
+    with np.errstate(all='ignore'):
+        return int((np.float32(1) / (np.sqrt(x) if root else x)).view(np.uint32))
+
+
 class Machine:
+    guessed = False
+    thread = False
+    same_estimate = False  # both sides get the same root: the rest of the arithmetic is compared bit for bit
+
     def __init__(self, layout, image, estimate_dll):
         self.layout, self.image = layout, image
-        self.estimate = ctypes.CDLL(str(estimate_dll)).estimate
-        self.estimate.restype = ctypes.c_uint
+        self.estimate_dll = estimate_dll
         self.md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32)
 
     def load(self, start, end, code=(), stubs=None):
@@ -184,7 +218,17 @@ class Machine:
         self.stubs = {}
         for n, (address, stub) in enumerate((stubs or {}).items()):
             thunk, answer = THUNKS + n * 32, THUNKS + 0x8000 + n * 8
-            load = b'\xd9\x05' if stub.kind == 'f' else b'\xa1'
+            if stub.kind == 'x87':  # two doubles from the x87 stack, one back
+                x, y = THUNKS + 0xC000 + n * 24, THUNKS + 0xC008 + n * 24
+                code = b'\xdd\x1d' + struct.pack('<I', y) + b'\xdd\x1d' + struct.pack('<I', x)
+                uc.mem_write(thunk, code + b'\xdd\x05' + struct.pack('<I', x) + b'\xc3')
+                uc.mem_write(address, b'\xe9' + struct.pack('<i', thunk - address - 5))
+                self.ranges.append((address, address + 5))
+                uc.hook_add(unicorn.UC_HOOK_CODE, lambda uc, at, size, _, f=stub.answer, x=x: uc.mem_write(
+                    x, struct.pack('<d', f(*struct.unpack('<2d', uc.mem_read(x, 16))))), begin=thunk + 12, end=thunk + 12)
+                continue
+            # 'f' returns a float, 'd' a double. '1' and '2' take one or both numbers of the x87 stack and return a double.
+            load = {'f': b'\xd9\x05', 'd': b'\xdd\x05', '1': b'\xdd\xd8\xdd\x05', '2': b'\xdd\xd8\xdd\xd8\xdd\x05'}.get(stub.kind, b'\xa1')
             uc.mem_write(thunk, load + struct.pack('<I', answer) + b'\xc2' + struct.pack('<H', stub.args * 4))
             uc.mem_write(address, b'\xe9' + struct.pack('<i', thunk - address - 5))
             self.stubs[thunk] = (stub, answer)
@@ -192,9 +236,20 @@ class Machine:
             uc.hook_add(unicorn.UC_HOOK_CODE, self.on_stub, begin=thunk, end=thunk)
         self.ranges.sort()
         self.range_starts = [a for a, _ in self.ranges]
+        if any(c.estimates for c in self.codes):  # only then the reference processor is needed
+            self.guessed = not self.estimate_dll.exists()
+            if self.same_estimate:
+                self.guessed, self.estimate = False, our_estimate
+            elif self.guessed:  # good enough where a rounded angle follows, and the table says it
+                self.estimate = lambda v, root: exact_estimate(v, root)
+            else:
+                self.estimate = ctypes.CDLL(str(self.estimate_dll)).estimate
+                self.estimate.restype = ctypes.c_uint
         for c in self.codes:
             for at in c.estimates:
                 uc.hook_add(unicorn.UC_HOOK_CODE, self.on_estimate, begin=at, end=at)
+        if any(c.handler for c in self.codes):  # the segment of the thread starts at 0 here
+            self.map_thread()
         uc.hook_add(unicorn.UC_HOOK_BLOCK, self.on_block)
         uc.hook_add(unicorn.UC_HOOK_MEM_READ, self.on_read, begin=HEAP, end=HEAP + HEAP_SIZE - 1)
         uc.hook_add(unicorn.UC_HOOK_MEM_WRITE, self.on_write, begin=HEAP, end=HEAP + HEAP_SIZE - 1)
@@ -210,6 +265,13 @@ class Machine:
         self.spans.append((at, at + size, label, cls))
         self.starts.append(at)
         return at
+
+    def map_thread(self):
+        """The first word of the thread is its list of exception handlers. Any other address near 0 is still an error."""
+        if not self.thread:
+            self.thread = True
+            self.uc.mem_map(0, 0x1000)
+            self.uc.hook_add(unicorn.UC_HOOK_MEM_READ | unicorn.UC_HOOK_MEM_WRITE, self.on_thread, begin=4, end=0xFFF)
 
     def object(self, label, cls):
         info, _ = self.layout.of(cls)
@@ -231,6 +293,13 @@ class Machine:
             if at < b:
                 return f'{label}.{self.layout.name_at(cls, at - a)}' if cls else f'{label}+0x{at - a:x}'
         return f'global {at:08x}'
+
+    def x87(self, n):
+        """The number n of the x87 stack, for a library call that takes its arguments there."""
+        top = self.uc.reg_read(ux.UC_X86_REG_FPSW) >> 11
+        mantissa, exponent = self.uc.reg_read(ux.UC_X86_REG_FP0 + (top + n & 7))
+        value = math.ldexp(mantissa, (exponent & 0x7FFF) - 16383 - 63) if exponent & 0x7FFF != 0x7FFF else math.inf if mantissa == 1 << 63 else math.nan
+        return -value if exponent & 0x8000 else value
 
     def set_global(self, va, value):
         """For a stub that stands for a function that changes a global variable of the case."""
@@ -272,6 +341,9 @@ class Machine:
                 return self.stop(f'writes {self.place(at)}, {size} bytes, which the case does not compare')
             self.written.setdefault(at + k, old[k])
 
+    def on_thread(self, uc, access, at, size, value, user):
+        self.stop(f'touches {at:08x}, a field of no object')
+
     def on_invalid(self, uc, access, at, size, value, user):
         self.stop(f'touches {at:08x}, an address that does not exist')
         return False
@@ -284,7 +356,7 @@ class Machine:
             value = stub.answer(self, uc.reg_read(ux.UC_X86_REG_ECX), args)
         except BenchFailure as e:
             return self.stop(str(e))
-        uc.mem_write(answer, struct.pack('<f' if stub.kind == 'f' else '<I', value or 0))
+        uc.mem_write(answer, struct.pack({'f': '<f', 'd': '<d', '1': '<d', '2': '<d'}.get(stub.kind, '<I'), value or 0))
 
     def on_estimate(self, uc, at, size, _):
         i = next(c.estimates[at] for c in self.codes if at in c.estimates)
@@ -312,10 +384,11 @@ class Machine:
             self.uc.mem_write(at, bytes((b,)))
         self.written.clear()
 
-    def run(self, this, args, kind):
-        """One call. `args` are 32-bit words, `kind` the return: 'f' (ST0), 'i' (EAX) or None."""
+    def run(self, this, args, kind, start=None):
+        """One call. `args` are 32-bit words, `kind` the return: 'f' (ST0), 'xmm0', 'i' (EAX) or None. `start` is another
+        function, of `code`, that runs on what the first one left."""
         uc = self.uc
-        if self.written:
+        if self.written and not start:
             raise BenchFailure('restore() was not called after the last run')
         self.fail = self.last = None
         esp = STACK + STACK_SIZE - 0x1000
@@ -328,7 +401,7 @@ class Machine:
         uc.reg_write(ux.UC_X86_REG_FPCW, X87_CONTROL)
         uc.reg_write(ux.UC_X86_REG_MXCSR, MXCSR)
         try:
-            uc.emu_start(self.main.start, STOP, count=200000)
+            uc.emu_start(start or self.main.start, STOP, count=200000)
         except unicorn.UcError as e:
             self.fail = self.fail or f'{e} (at {uc.reg_read(ux.UC_X86_REG_EIP):08x})'
         if self.fail:
@@ -336,8 +409,10 @@ class Machine:
         if uc.reg_read(ux.UC_X86_REG_EIP) != STOP:
             raise BenchFailure('did not come back within 200000 instructions')
         left = uc.reg_read(ux.UC_X86_REG_ESP) - esp - 4 - 4 * len(args)
-        if left:
+        if left and left != -4 * len(args):  # a C function leaves its arguments
             raise BenchFailure(f'the case gives {len(args)} stack words, the function removes {len(args) + left // 4}')
+        if kind == 'xmm0':
+            return uc.reg_read(ux.UC_X86_REG_XMM0) & 0xFFFFFFFF
         if kind == 'f':
             # Read it the way the callers do, through a store of 32 bits.
             uc.mem_write(STOP + 0x100, b'\xd9\x1d' + struct.pack('<I', STOP + 0x200))

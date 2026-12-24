@@ -6,7 +6,7 @@ A case (cases.py) names the inputs, the outputs and the calls that are answered.
 ours in host.cpp. Both sides get the same bits by the same field names. The comparison is of bits first; the size of a
 difference is in units in the last place (ulp).
 """
-import argparse, itertools, os, pathlib, random, re, struct, subprocess, sys, time
+import argparse, functools, itertools, os, pathlib, random, re, struct, subprocess, sys, time
 import numpy as np
 import pcfn
 from pcfn import BenchFailure, Machine, Image, Layout
@@ -19,7 +19,7 @@ PRESET = {'f': 0x42F68000, 'i': 0x5A5A5A5A, 'y': 0x5A, 'b': 0, 'r': 0}  # what a
 
 
 def preset(key, kind):
-    return 0 if key.startswith('event.') else PRESET[kind[0]]
+    return 0 if key.startswith('event.') or key in ('traces', 'sweeps') else PRESET[kind[0]]
 
 
 def bits(x):
@@ -38,9 +38,12 @@ def around(x):
 
 class F:
     """One input. `lo`..`hi` is what the game can give; the edges go outside it on purpose."""
-    def __init__(self, key, kind='f', lo=0., hi=1., edges=(), choices=None, far=True):
+    def __init__(self, key, kind='f', lo=0., hi=1., edges=(), choices=None, far=True, fixed=None):
         self.key, self.kind, self.lo, self.hi, self.choices = key, kind, lo, hi, choices
         self.given, self.far, self.edges = list(edges), far, []
+        self.fixed = fixed is not None  # the same bits in every row: the data of a level
+        if self.fixed:
+            self.choices = [fixed]
 
     def prepare(self, constants):
         if self.choices is not None:
@@ -85,19 +88,26 @@ class F:
 class Case:
     def __init__(self, name, pc, end, ours, objects, inputs, outputs, host=None, args=(), ret=None, refs=None, arrays=None,
                  blocks=None, readable=(), code=(), stubs=None, globals=None, scratch=None, title='', this='self', host_args=None, thresholds=(), shape=None,
-                 note='', outer=None, ignored=None, tables=None, rows=None, near=None, classes=None, setup=None, sample=0):
+                 note='', outer=None, ignored=None, tables=None, rows=None, elements=None, near=None, lists=None, turns=(), classes=None, same_estimate=False,
+                 setup=None, sample=0, finish=None, read_after=(), edges=True, words=None, pointers=None, then=(), after=None, empty=()):
         self.sample = sample  # a slow case: this many of its inputs, drawn at random
-        self.setup = setup  # called before each run of the PC: writes what the inputs cannot say, an octree
+        self.setup = setup  # called before each run of the PC with the machine: writes what the inputs cannot say, an octree
+        self.after = after  # called after each run of the PC with the machine: turns what it left in memory into records
+        self.finish = finish  # the same with this side of the bench, which knows the arrays
         self.__dict__.update({k: v for k, v in locals().items() if k != 'self'})
         self.host, self.refs, self.arrays = host or name, refs or {}, arrays or {}
         # 'A:B' is a class A of the executable, for a class B that only the scripts know.
         self.objects = {k: v.split(':')[0] for k, v in objects.items()}
         self.host_objects = {k: v.split(':')[-1] for k, v in objects.items()}
         self.blocks, self.stubs, self.globals = blocks or {}, stubs or {}, globals or {}
-        self.scratch = scratch or {}  # global memory that the function may write, not compared
+        self.scratch = scratch or {}  # global memory, or a block, that the function may write, not compared
         self.outer, self.tables = outer or {}, tables or {}  # who owns an object; bytes of a table that the game fills
+        self.elements = elements or {}  # array of structures: the name of the structure
         self.ignored = ignored or {}  # field that the PC writes and ours leaves on purpose: the reason, shown in the table
+        self.lists = lists or {}  # an array of the PC side alone: where it is, its block and its count
         self.classes = classes or {}  # object: the global of the PC that holds its class (0: a class nobody asks for)
+        self.words = words or {}  # a number in the memory of the case, the same on every row
+        self.pointers = pointers or {}  # global that holds the address of a block
         self.near = near or {}  # output: the largest difference that is accepted; it is always shown
         self.note = '. '.join([x for x in [note] if x] + [f'not compared: {k} ({v})' for k, v in self.ignored.items()])
 
@@ -107,30 +117,50 @@ class PcSide:
     def __init__(self, case, layout, image):
         self.case = case
         m = self.m = Machine(layout, image, WORK / 'estimate.dll')
-        m.load(case.pc, case.end, case.code, case.stubs)
-        self.memory, self.arrays = {}, {}
+        m.same_estimate = case.same_estimate
+        # 'Class+0x16c' is the virtual function at that place of the class.
+        virtual = lambda c, at: struct.unpack('<I', image.read(layout.of(c)[0]['vtable'] + int(at, 16), 4))[0]
+        m.load(case.pc, case.end, case.code, {virtual(*k.split('+')) if isinstance(k, str) else k: v for k, v in case.stubs.items()})
+        self.memory, self.arrays, self.rows_of, self.placed = {}, {}, {}, False
         for label, cls in case.objects.items():
             m.object(label, cls)
         for label, size in case.blocks.items():
             at = self.memory[label] = m.spans_by_label[label] = m.block(size, label)
+            if label in case.read_after:  # written by the function, read by `finish` only
+                m.compare(at, size)
             if label in case.readable:
                 m.allow(at, size)
         for key, count in case.arrays.items():
             at, _, _ = self.address(key)
-            data = m.block(4 * count, key) if count else 0
+            stride = self.stride(key)
+            if isinstance(count, tuple):  # an array of structures: (count, structure)
+                count, self.rows_of[key] = count
+                stride = layout.struct_fields(self.rows_of[key])[1]
+            data = m.block(stride * count, key) if count else 0
             m.uc.mem_write(at, struct.pack('<Iii', data, count, count))
             m.allow(at, 12)
             self.arrays[key] = data
+        for key, (label, count) in case.lists.items():
+            at, _, _ = self.address(key)
+            m.uc.mem_write(at, struct.pack('<Iii', self.memory[label], count, count))
+            m.allow(at, 12)
         for key, label in case.refs.items():
             at, _, _ = self.address(key)
             m.uc.mem_write(at, struct.pack('<I', m.objects.get(label) or self.memory[label]))
             m.allow(at, 4)
+        for key, value in case.words.items():
+            at, _, _ = self.address(key)
+            m.uc.mem_write(at, struct.pack('<I', value))
+            m.allow(at, 4)
+        for va, label in case.pointers.items():
+            m.uc.mem_write(va, struct.pack('<I', self.memory[label]))
+            m.allow(va, 4)
         for a, b in case.outer.items():
             at, _, _ = self.address(a + '.Outer')
             m.uc.mem_write(at, struct.pack('<I', m.objects[b]))
             m.allow(at, 4)
         if 0 in case.scratch:  # fs:[0], the list of handlers of a function that owns an array
-            m.uc.mem_map(0, 0x1000)
+            m.map_thread()
             m.allow(0, 4)
         same = {}
         for label, va in case.classes.items():
@@ -142,16 +172,19 @@ class PcSide:
             if va:
                 m.uc.mem_write(va, struct.pack('<I', at))
                 m.allow(va, 4)
+        for key in case.empty:  # 0, and only the PC has it
+            m.allow(self.address(key)[0], 4)
         for key in case.ignored:
             at, size, _ = self.address(key)
             m.compare(at, size)
         for va, data in case.tables.items():
+            data = data() if callable(data) else data
             m.uc.mem_write(va, data)
             m.allow(va, len(data))
         for va in case.globals:
             m.allow(va, 4)
         for va, size in case.scratch.items():
-            m.compare(va, size)
+            m.compare(self.memory.get(va, va), size)
         self.noise = {}
         given = {f.key for f in case.inputs}
         self.columns = [(f.key, f.kind) for f in case.inputs] + [(k, t) for k, t in case.outputs if k not in given and self.stored(k)]
@@ -166,22 +199,41 @@ class PcSide:
             if n < self.inputs:
                 m.allow(at, size)
         for key, kind in case.outputs:
-            if self.stored(key):
-                at, size, _ = self.address(key)
+            if '=' in key and not key.startswith('ret=') or self.stored(key):
+                at, size, _ = self.address(key.split('=')[0])
                 m.compare(at, size)
         self.rng = random.Random(SEED + 1)
         self.log = {}
         self.numbers = {0: 0, **{m.objects[k]: n + 1 for n, k in enumerate(sorted(case.objects))}}
 
+    def stride(self, key):
+        return self.m.layout.structs[self.case.elements[key]]['size'] if key in self.case.elements else 4
+
     def stored(self, key):
         """In memory, and not an argument, the return or a record of a call."""
-        return key[0] == '@' or key.split('.')[0].split('[')[0].split('+')[0] in (*self.case.objects, *self.case.blocks)
+        return key[0] == '@' or '=' not in key and key.split('.')[0].split('[')[0].split('+')[0] in (*self.case.objects, *self.case.blocks)
 
     def address(self, key):
         if key[0] == '@':  # '@020563f4', a global variable of the PC; loose("@020563f4") for ours
             return int(key[1:], 16), 4, 0
+        inner = re.match(r'(\w+\.\w+)(?:\[(\d+)\])?\.(\w+)(?:\+(\d+))?$', key)
+        if inner and (inner[2] is None or inner[1] in self.rows_of):  # a field inside a structure: LABEL.Struct.Field or LABEL.Array[n].Field
+            path, index, field, plus = inner.groups()
+            if index is None:
+                label, _, name = path.partition('.')
+                off, _, kind, _ = self.m.layout.fields(self.case.objects[label])[name]
+                at = self.m.objects[label] + off
+            else:
+                kind = self.rows_of[path]
+                at = self.arrays[path] + int(index) * self.m.layout.struct_fields(kind)[1]
+            fields = self.m.layout.struct_fields(kind)[0]
+            if field not in fields:
+                raise BenchFailure(f'{kind} has no field {field}')
+            off, size, _, bit = fields[field]
+            return at + off + int(plus or 0), 4 if size > 4 else size, bit
         path, _, plus = key.partition('+')
         path, _, index = path.partition('[')
+        index, _, member = index.partition('].')
         if path in self.memory:
             return self.memory[path] + int(plus or 0), 4, 0
         label, _, field = path.partition('.')
@@ -192,8 +244,14 @@ class PcSide:
         off, size, kind, bit = fields[field]
         if index:
             n = int(index.rstrip(']'))
+            if member:
+                for off, size, _, _, name in self.m.layout.structs[self.case.elements[path]]['fields']:
+                    bit = dict(re.findall(r'(\w+):(\d+)', name)).get(member)
+                    if name == member or bit:
+                        return self.arrays[path] + self.stride(path) * n + off, size, int(bit or 0)
+                raise BenchFailure(f'{self.case.elements[path]} has no field {member}')
             if kind == 'FScriptArray':
-                return self.arrays[path] + 4 * n, 4, 0
+                return self.arrays[path] + self.stride(path) * n + int(plus or 0), 4, 0
             return self.m.objects[label] + off + n, 1, 0
         return self.m.objects[label] + off + int(plus or 0), 4 if size > 4 else size, bit
 
@@ -201,6 +259,8 @@ class PcSide:
         m, case, uc = self.m, self.case, self.m.uc
         m.restore()
         for va, value in case.globals.items():
+            if callable(value):
+                continue
             # A text is the label of a block or of an object: the global points to it.
             value = (self.memory.get(value) or m.objects[value]) if isinstance(value, str) else value
             uc.mem_write(va, struct.pack('<I', value & 0xFFFFFFFF))
@@ -208,9 +268,9 @@ class PcSide:
             word = self.rng.getrandbits(32) & ~mask
             uc.mem_write(at, struct.pack('<I', word))
         values = {}
-        for (key, kind), v in zip(self.columns, row):
+        for n, ((key, kind), v) in enumerate(zip(self.columns, row)):
             values[key] = v
-            if key not in self.where:
+            if key not in self.where or self.placed and n < self.inputs and kind != 'b' and case.inputs[n].fixed:
                 continue
             at, size, bit = self.where[key]
             if kind == 'b':
@@ -221,24 +281,38 @@ class PcSide:
             else:
                 uc.mem_write(at, v.to_bytes(4, 'little')[:size])
         before = {at: struct.unpack('<I', uc.mem_read(at, 4))[0] for at in self.noise}
+        self.placed = True
         self.log = {'values': values}
         m.log = self.log
         if case.setup:
             case.setup(m)
+        for va, value in case.globals.items():
+            if callable(value):
+                uc.mem_write(va, struct.pack('<I', value(m) & 0xFFFFFFFF))
         # ('flag', 'label'): the object when the flag is set, else None.
-        args = [(m.objects[a[1]] if values[a[0]] else 0) if isinstance(a, tuple) else values[a] if a in values else m.objects.get(a[1:], self.memory.get(a[1:])) if isinstance(a, str) else a
+        args = [a(m) if callable(a) else (m.objects[a[1]] if values[a[0]] else 0) if isinstance(a, tuple) else values[a] if a in values else m.objects.get(a[1:], self.memory.get(a[1:])) if isinstance(a, str) else a
                 for a in case.args]
-        ret = m.run(m.objects.get(case.this) or self.memory.get(case.this, 0), args, case.ret and ('f' if case.ret == 'f' else 'i'))
+        ret = m.run(m.objects.get(case.this) or self.memory.get(case.this, 0), args, case.ret and (case.ret if case.ret in ('f', 'xmm0') else 'i'))
+        for at in case.then if ret or not case.ret else ():  # what the engine calls on the same object when the answer is yes
+            at, given = at if isinstance(at, tuple) else (at, ())
+            m.run(m.objects[case.this], [self.where[a[1:]][0] for a in given], None, at)
+        if case.after:
+            case.after(m)
         for at, mask in self.noise.items():
             now = struct.unpack('<I', uc.mem_read(at, 4))[0]
             if (now ^ before[at]) & ~mask:
                 raise BenchFailure(f'changes a flag of {m.place(at)} that the case does not name: {(now ^ before[at]) & ~mask:08x}')
+        if case.finish:
+            case.finish(self)
         out = []
         for key, kind in case.outputs:
             if key == 'ret':
-                v = int(ret != 0) if kind == 'b' else ret & 0xFF if kind == 'y' else ret
-            elif key.startswith('ret='):  # which object it gives
+                v = int(ret != 0) if kind == 'b' else ret & 0xFF if kind == 'y' else self.numbers.get(ret, 0xFFFFFFFF) if kind == 'r' else ret
+            elif key.startswith('ret='):  # which object it returns
                 v = int(ret == m.objects[key[4:]])
+            elif '=' in key:  # this field holds this object
+                at, _, _ = self.address(key.split('=')[0])
+                v = int(struct.unpack('<I', uc.mem_read(at, 4))[0] == m.objects[key.split('=')[1]])
             elif not self.stored(key):
                 v = self.log.get(key, preset(key, kind))
             else:
@@ -262,7 +336,7 @@ def make_rows(case, pc, count, sample=0):
     floats = [n for n, f in enumerate(case.inputs) if f.kind == 'f' and f.choices is None]
     rows = []
     for n, f in enumerate(case.inputs):
-        for e in f.edges:
+        for e in f.edges if case.edges and not f.fixed else ():
             for _ in range(3):
                 row = [g.draw(r) for g in case.inputs]
                 row[n] = e
@@ -292,10 +366,10 @@ def make_rows(case, pc, count, sample=0):
 def run_host(case, pc, rows):
     lines = [f'fn {case.host}']
     lines += [f'obj {a} {b}' for a, b in case.host_objects.items()]
-    lines += [f'arr {a} {n}' for a, n in case.arrays.items()]
+    lines += [f'arr {a} {n[0]} watched' if isinstance(n, tuple) else f'arr {a} {n}' for a, n in case.arrays.items()]
     lines += [f'ref {a} {b}' for a, b in case.refs.items() if b not in case.blocks]  # a block belongs to the PC only
     lines += [f'outer {a} {b}' for a, b in case.outer.items()]
-    for a in case.host_args if case.host_args is not None else [a for a in case.args if a != '&ret' and not isinstance(a, int)]:
+    for a in case.host_args if case.host_args is not None else [a for a in case.args if a != '&ret' and not isinstance(a, int) and not callable(a)]:
         lines.append(f'arg {a}')
     lines += [f'in {k} {t}' for k, t in pc.columns]
     lines += [f'out {k} {t}' for k, t in case.outputs]
@@ -306,6 +380,16 @@ def run_host(case, pc, rows):
         raise BenchFailure('host: ' + got.stderr.decode(errors='replace').strip()[-400:])
     notes = [x[5:].strip() for x in got.stderr.decode(errors='replace').splitlines() if x.startswith('note:')]
     return np.frombuffer(got.stdout, dtype='<u4').reshape(len(rows), len(case.outputs)), notes
+
+
+@functools.cache
+def our_sines():
+    """The sine table of our program. The case sine_table compares it with the one of the PC: another case must not find the same difference again."""
+    head = '\n'.join(['fn sine_table', *[f'out table+{4 * i} f' for i in range(16384)], 'rows 1', ''])
+    got = subprocess.run(HOST.split(), input=head.encode(), capture_output=True)
+    if got.returncode or len(got.stdout) != 65536:
+        raise BenchFailure('host: no sine table')
+    return got.stdout
 
 
 def ulps(a, b):
@@ -325,6 +409,15 @@ class Result:
     pass
 
 
+def nearer_sign(case, p, o):
+    """A quaternion and its opposite are one rotation. `turns` names the first number of each."""
+    keys = [k for k, _ in case.outputs]
+    for first in case.turns:
+        n = keys.index(first)
+        if sum(real(a) * real(b) for a, b in zip(p[n:n + 4], o[n:n + 4])) < 0:
+            o[n:n + 4] = [v ^ 0x80000000 for v in o[n:n + 4]]
+
+
 def run_case(case, layout, image, count, sample=0):
     out = Result()
     out.case, t0 = case, time.time()
@@ -338,7 +431,11 @@ def run_case(case, layout, image, count, sample=0):
     ours = ours.tolist()
     out.rows, out.worst, out.first, out.bad, out.natural_bad, out.natural = len(rows), {}, None, 0, 0, 0
     out.near = {}
+    out.guessed = GUESSED if pc.m.guessed else ''
+    if case.same_estimate and any(c.estimates for c in pc.m.codes):
+        out.guessed = SAME_ESTIMATE
     for x, p, o in zip(rows, pc_rows, ours):
+        nearer_sign(case, p, o)
         natural = all(f.natural(v) for f, v in zip(case.inputs, x))
         out.natural += natural
         differs = []
@@ -346,7 +443,7 @@ def run_case(case, layout, image, count, sample=0):
             if a == b or kind == 'f' and ulps(a, b) == 0 and real(a) != real(a):
                 continue
             size = ulps(a, b) if kind == 'f' else 1 << 32
-            gap = abs(real(a) - real(b)) if kind == 'f' else abs(a - b)
+            gap = abs(real(a) - real(b)) if kind == 'f' else abs((int(a) - int(b) + (1 << 31)) % (1 << 32) - (1 << 31))
             if key in case.near and gap <= case.near[key]:
                 n, most = out.near.get(key, (0, 0))
                 out.near[key] = n + 1, max(most, gap)
@@ -372,6 +469,8 @@ def report(r):
         print(f'  never reached: {a:08x} -> {b:08x}')
     if r.library:
         print(f'  x87 library instructions, computed by the emulator and not by a processor: {" ".join(r.library)}')
+    if r.guessed:
+        print('  ' + r.guessed)
     if c.note:
         print(f'  {c.note}')
     for n in r.notes:
@@ -395,6 +494,8 @@ def near_text(r):
 
 
 LISTED = 12
+SAME_ESTIMATE = 'rcpss and rsqrtss give both sides our own rounded root: their real last bits are not compared'
+GUESSED = 'rcpss and rsqrtss computed with 12 bits, not asked of the reference processor'
 
 
 def largest(r):
@@ -405,7 +506,7 @@ def largest(r):
 
 def first_text(r):
     _, row, differs = r.first
-    given = ' '.join(f'{f.key}={show(f.kind, v)}' for f, v in zip(r.case.inputs, row))
+    given = ' '.join(f'{f.key}={show(f.kind, v)}' for f, v in zip(r.case.inputs, row) if not f.fixed)
     return f'{given} => ' + ', '.join(f'{k}: PC {show(t, a)} ours {show(t, b)}' for k, t, a, b in differs[:LISTED])
 
 
@@ -417,7 +518,7 @@ def table_row(r):
     worst = '; '.join(f'{k} {w[1] if w[1] < 1 << 32 else "-"} ulp {w[2]:.6g} on {w[0]} ({w[3]} in range)' for k, w in largest(r))
     return [f'0x{c.pc:08x}', c.title, c.ours, str(r.rows), f'{len(r.reached)}/{len(r.edges)}',
             'differs' if r.bad else 'hidden input' if r.notes else 'near' if r.near else 'same',
-            worst or '0', first_text(r) if r.first else '', '. '.join(x for x in [c.note, *r.notes, *near_text(r)] if x)]
+            worst or '0', first_text(r) if r.first else '', '. '.join(x for x in [c.note, r.guessed, *r.notes, *near_text(r)] if x)]
 
 
 def main():

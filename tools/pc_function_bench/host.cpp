@@ -40,8 +40,6 @@ amr::Object*& level_of(amr::World& w);
 template struct OpenWorld<&amr::World::world_info_>;
 
 namespace pcbench {
-namespace {
-}  // namespace
 Bench* current = nullptr;
 namespace {
 std::set<std::string> fired;  // events that the case does not name
@@ -70,6 +68,7 @@ void Bench::event(const std::string& name) {
     auto it = loose_.find("event." + name);
     if (it == loose_.end()) fired.insert(name);
     else ++it->second;
+    if (on_event) on_event(name);
 }
 
 namespace {
@@ -78,6 +77,7 @@ struct Place {
     const Property* prop = nullptr;
     char kind = 0;
     Object* target = nullptr;
+    bool same = false;  // is it this object?
     uint32_t* word = nullptr;
 
     void put(uint32_t v) const {
@@ -90,6 +90,7 @@ struct Place {
     uint32_t get() const {
         uint32_t v = 0;
         if (word) return *word;
+        if (same) { Object* o; std::memcpy(&o, at, sizeof o); return o == target; }
         if (kind == 'b') return bool_get(prop, at);
         if (kind == 'y') return *at;
         if (kind == 'r') {  // which object of the case, in the order of their names
@@ -103,11 +104,64 @@ struct Place {
         std::memcpy(&v, at, 4);
         return v;
     }
-    size_t size() const { return word ? 0 : kind == 'y' ? 1 : kind == 'r' ? sizeof(Object*) : 4; }
-    uint32_t mask() const { return kind == 'b' ? prop->bool_mask : ~0u; }
+    size_t size() const { return word ? 0 : same ? sizeof(Object*) : kind == 'y' ? 1 : kind == 'r' ? sizeof(Object*) : 4; }
+    uint32_t mask() const { return kind == 'b' && !same ? prop->bool_mask : ~0u; }
 };
 
+// A curve is a structure around its points: the case names the curve alone.
+const Property* points_of(const Property* p, uint8_t*& at) {
+    if (!p || p->pk != PropKind::Struct || !prop_struct_type(p)) return p;
+    const auto* points = prop_struct_type(p)->find_prop(names().make("Points"));
+    if (!points || points->pk != PropKind::Array) return p;
+    at += points->offset;
+    return points;
+}
+
+// Where a word of a structure of the PC is in ours: a reference takes 4 bytes there.
+size_t our_offset(const Struct* type, size_t at) {
+    const auto reference = [](const Property* p) { return p->pk == PropKind::Object || p->pk == PropKind::Component; };
+    if (std::none_of(type->all_props.begin(), type->all_props.end(), reference)) return at;
+    size_t pc = 0;
+    for (const Property* p : type->all_props) {
+        const size_t size = reference(p) ? 4 : size_t(p->size());
+        if (at < pc + size) return size_t(p->offset) + at - pc;
+        pc += size;
+    }
+    throw std::runtime_error("outside the structure");
+}
+
+// A field inside a structure: LABEL.Struct.Field or LABEL.Array[n].Field.
+bool inner_field(Bench& b, const std::string& path, int plus, Place& p) {
+    const auto first = path.find('.'), last = path.rfind('.');
+    if (first == last) return false;
+    const auto bracket = path.find('[');
+    const std::string name = path.substr(first + 1, std::min(bracket, last) - first - 1), field = path.substr(last + 1);
+    auto* object = b.object(path.substr(0, first));
+    const Property* outer = b.world.prop_of(object, name.c_str());
+    if (!outer) throw std::runtime_error("our class has no field " + path);
+    p.at = object->props + outer->offset;
+    if (bracket != std::string::npos) {
+        outer = points_of(outer, p.at);
+        const auto& a = *reinterpret_cast<ScriptArray*>(p.at);
+        const int n = std::stoi(path.substr(bracket + 1));
+        outer = prop_inner(outer);
+        if (n >= a.num) throw std::runtime_error("short array " + path);
+        p.at = static_cast<uint8_t*>(a.data) + n * prop_element_stride(outer);
+    }
+    const auto* type = prop_struct_type(outer);
+    p.prop = type ? type->find_prop(names().make(field.c_str())) : nullptr;
+    if (!p.prop) throw std::runtime_error("our structure has no field " + path);
+    p.at += p.prop->offset + plus;
+    return true;
+}
+
 Place place(Bench& b, const std::string& key, const std::string& kind) {
+    if (const auto is = key.find('='); is != std::string::npos && key.compare(0, 4, "ret=")) {
+        Place p = place(b, key.substr(0, is), "r");
+        p.same = true;
+        p.target = b.object(key.substr(is + 1));
+        return p;
+    }
     const auto plus = key.find('+'), bracket = key.find('['), dot = key.find('.');
     const std::string path = key.substr(0, std::min(plus, bracket)), label = path.substr(0, dot);
     Place p;
@@ -116,11 +170,18 @@ Place place(Bench& b, const std::string& key, const std::string& kind) {
         p.word = &b.loose(key);
         return p;
     }
+    if (inner_field(b, key.substr(0, plus), plus == std::string::npos ? 0 : std::stoi(key.substr(plus + 1)), p)) {
+        if ((p.kind == 'b') != (p.prop->pk == PropKind::Bool) || (p.kind == 'y') != (p.prop->pk == PropKind::Byte))
+            throw std::runtime_error("another kind of field: " + key);
+        if (p.kind == 'r' && kind.size() > 2) p.target = b.object(kind.substr(2));
+        return p;
+    }
     auto* object = b.object(label);
     const std::string name = path.substr(dot + 1);
     p.prop = b.world.prop_of(object, name.c_str());
     if (!p.prop) throw std::runtime_error("our class has no field " + key);
     p.at = object->props + p.prop->offset;
+    if (bracket != std::string::npos) p.prop = points_of(p.prop, p.at);
     auto pk = p.prop->pk;
     if (bracket != std::string::npos) {
         const int n = std::stoi(key.substr(bracket + 1));
@@ -131,7 +192,11 @@ Place place(Bench& b, const std::string& key, const std::string& kind) {
             p.at = static_cast<uint8_t*>(a.data) + n * prop_element_stride(prop_inner(p.prop));
         } else p.at += n * p.prop->elem_size;
     }
-    if (plus != std::string::npos) p.at += std::stoi(key.substr(plus + 1));
+    if (plus != std::string::npos) {
+        const auto n = size_t(std::stoi(key.substr(plus + 1)));
+        const auto* type = pk == PropKind::Struct ? prop_struct_type(p.prop) : nullptr;
+        p.at += type ? our_offset(type, n) : n;
+    }
     if ((p.kind == 'b') != (pk == PropKind::Bool) || (p.kind == 'y') != (pk == PropKind::Byte))
         throw std::runtime_error("another kind of field: " + key);
     if (p.kind == 'r' && kind.size() > 2) p.target = b.object(kind.substr(2));
@@ -235,45 +300,80 @@ std::function<void()> native(Bench& b, const std::string& whole, const std::vect
 }
 
 uint32_t preset(const std::string& key, char kind) {
-    if (key.compare(0, 6, "event.") == 0) return 0;
+    if (key.compare(0, 6, "event.") == 0 || key == "traces" || key == "sweeps") return 0;
     return kind == 'f' ? 0x42F68000u : kind == 'i' ? 0x5A5A5A5Au : kind == 'y' ? 0x5Au : 0u;
 }
 }  // namespace
 }  // namespace pcbench
 
 // The scripts of the events do not run here: on both sides the case compares which events were fired.
-extern "C" bool __wrap__ZN3amr5World5eventEPNS_6ObjectEPKcPFvPNS_8FunctionEPhPKvES9_(
-    World*, Object*, const char* name, void (*)(Function*, uint8_t*, const void*), const void*) {
+#ifdef __APPLE__  // no --wrap there: host_world.cpp holds the rest of the world and leaves these two to us
+#define PC_BENCH_EVENT bool World::event(
+#define PC_BENCH_EVENT_PARMS bool World::event_parms(
+#else
+#define PC_BENCH_EVENT extern "C" bool __wrap__ZN3amr5World5eventEPNS_6ObjectEPKcPFvPNS_8FunctionEPhPKvES9_(World*,
+#define PC_BENCH_EVENT_PARMS extern "C" bool __wrap__ZN3amr5World11event_parmsEPNS_6ObjectEPKcRKSt8functionIFvPNS_8FunctionEPhEERKS5_IFvS7_PKhEEb(World*,
+#endif
+PC_BENCH_EVENT Object*, const char* name, void (*)(Function*, uint8_t*, const void*), const void*) {
     pcbench::current->event(name);
+    if (pcbench::current->seen) pcbench::current->seen(name);
     return true;
 }
-extern "C" bool __wrap__ZN3amr5World11event_parmsEPNS_6ObjectEPKcRKSt8functionIFvPNS_8FunctionEPhEERKS5_IFvS7_PKhEEb(
-    World* world, Object* self, const char* name, const std::function<void(Function*, uint8_t*)>& before,
-    const std::function<void(Function*, const uint8_t*)>& after, bool) {
-    pcbench::current->event(name);
+// The case can answer a script that returns a vector: say.GetBoneLocation+0, +4 and +8.
+PC_BENCH_EVENT_PARMS Object* self, const char* name, const std::function<void(Function*, uint8_t*)>& in,
+    const std::function<void(Function*, const uint8_t*)>& out, bool) {
+    auto& b = *pcbench::current;
+    if (b.heard) b.heard(name, self, in);
     // An output "given.NAME" is the first byte of the first parameter of the script.
-    if (pcbench::current->given("given." + std::string(name)) && before)
-        if (Function* fn = world->linker().find_function(self->cls, names().make(name))) {
+    if (b.has("given." + std::string(name)) && in)
+        if (Function* fn = b.world.linker().find_function(self->cls, names().make(name))) {
             std::vector<uint8_t> parms(size_t(std::max(1, fn->props_size)), 0);
-            before(fn, parms.data());
-            if (!fn->own_props.empty()) pcbench::current->loose("given." + std::string(name)) = parms[size_t(fn->own_props.front()->offset)];
+            in(fn, parms.data());
+            if (!fn->own_props.empty()) b.loose("given." + std::string(name)) = parms[size_t(fn->own_props.front()->offset)];
         }
-    // An input "answer.NAME" is what the script says: yes or no.
-    const uint32_t* answer = pcbench::current->given("answer." + std::string(name));
-    Function* fn = answer && after ? world->linker().find_function(self->cls, names().make(name)) : nullptr;
-    if (fn && fn->return_prop) {
-        std::vector<uint8_t> parms(size_t(std::max(1, fn->props_size)), 0);
-        bool_set(fn->return_prop, parms.data() + fn->return_prop->offset, *answer);
-        after(fn, parms.data());
+    // An input "answer.NAME" is what the script says, yes or no, and the event is counted.
+    if (const uint32_t* said = b.given("answer." + std::string(name))) {
+        b.event(name);
+        Function* fn = out ? b.world.linker().find_function(self->cls, names().make(name)) : nullptr;
+        if (fn && fn->return_prop) {
+            std::vector<uint8_t> parms(size_t(std::max(1, fn->props_size)), 0);
+            bool_set(fn->return_prop, parms.data() + fn->return_prop->offset, *said);
+            out(fn, parms.data());
+        }
+        return true;
     }
+    const std::string answer = std::string("say.") + name + "+";
+    const std::string yes = std::string("say.") + name;  // or one that returns a flag
+    if (!b.has(answer + "0")) {
+        b.event(name);
+        if (!b.has(yes)) {
+            if (b.answer) b.answer(self, name, in, out);
+            return true;
+        }
+    }
+    auto* fn = self ? b.world.linker().find_function(self->cls, names().make(name)) : nullptr;
+    if (b.has(yes)) {
+        if (!fn || !fn->return_prop || fn->return_prop->pk != PropKind::Bool) throw std::runtime_error(std::string("no flag from ") + name);
+        std::vector<uint8_t> parms(size_t(fn->props_size) + 16, 0);
+        bool_set(fn->return_prop, parms.data() + fn->return_prop->offset, b.loose(yes) != 0);
+        if (out) out(fn, parms.data());
+        return true;
+    }
+    if (!fn || !fn->return_prop || fn->return_prop->size() != 12) throw std::runtime_error(std::string("no vector from ") + name);
+    std::vector<uint8_t> parms(size_t(fn->props_size) + 16, 0);
+    if (in) in(fn, parms.data());
+    for (int k = 0; k < 12; k += 4) std::memcpy(parms.data() + fn->return_prop->offset + k, &b.loose(answer + std::to_string(k)), 4);
+    if (out) out(fn, parms.data());
     return true;
 }
 
 int main() try {
     using namespace pcbench;
     // `long double` keeps 53 bits on the console, and the game sets the same on the PC.
-    const uint16_t control = 0x027F;
+    [[maybe_unused]] const uint16_t control = 0x027F;
+#ifdef __x86_64__
     asm volatile("fldcw %0" : : "m"(control));
+#endif
     const char* data = std::getenv("PC_BENCH_DATA");
     MeRuntime runtime;
     if (!runtime.boot(data ? data : "/home/gates/wave1-bundle-stage/legacy/sp00", "INT", [](const auto&) {}))
@@ -297,10 +397,11 @@ int main() try {
     std::vector<std::pair<Place, uint32_t>> fresh;  // records and returns, set again before each row
     std::set<std::string> given_keys;
     size_t rows = 0;
+    std::vector<Leaf> all;
     while (!rows && std::getline(std::cin, line)) {
         std::istringstream text(line);
-        std::string a, c;
-        text >> word >> a >> c;
+        std::string a, c, how;
+        text >> word >> a >> c >> how;
         if (word == "fn") fn = a;
         else if (word == "obj") {
             auto* cls = world.linker().find_class("TdGame." + c);
@@ -311,11 +412,17 @@ int main() try {
         } else if (word == "arr") {
             const auto dot = a.find('.');
             auto* object = b.object(a.substr(0, dot));
-            auto* p = world.prop_of(object, a.substr(dot + 1).c_str());
+            const Property* p = world.prop_of(object, a.substr(dot + 1).c_str());
+            uint8_t* at = p ? object->props + p->offset : nullptr;
+            p = points_of(p, at);
             if (!p || p->pk != PropKind::Array) throw std::runtime_error("no array " + a);
-            auto& array = *reinterpret_cast<ScriptArray*>(object->props + p->offset);
+            auto& array = *reinterpret_cast<ScriptArray*>(at);
             array_resize(array, 0, prop_element_stride(prop_inner(p)));
             array_resize(array, std::stoi(c), prop_element_stride(prop_inner(p)));
+            if (auto* type = prop_struct_type(prop_inner(p)); type && how == "watched")
+                for (int i = 0; i < array.num; ++i)
+                    leaves(type, static_cast<uint8_t*>(array.data) + i * prop_element_stride(prop_inner(p)),
+                           a + "[" + std::to_string(i) + "]", all);
         } else if (word == "ref") place(b, a, "r:" + c).put(1);
         else if (word == "outer") b.object(a)->outer = b.object(c);
         else if (word == "arg") args.push_back(a);
@@ -343,6 +450,7 @@ int main() try {
     const auto run = [&](size_t r, uint32_t* got, const std::function<void()>& ready) {
         for (auto& [p, v] : fresh) p.put(v);
         for (size_t i = 0; i < in.size(); ++i) in[i].put(given[r * in.size() + i]);
+        if (given_keys.count("seed")) core_natives_seed(b.loose("seed"));  // the numbers drawn by chance
         if (ready) ready();
         try {
             call();
@@ -354,7 +462,6 @@ int main() try {
         for (size_t i = 0; i < out.size(); ++i) got[i] = out[i].get();
     };
 
-    std::vector<Leaf> all;
     for (auto& [label, object] : b.objects) leaves(object->cls, object->props, label, all);
     // Take away what the case names.
     std::vector<Place> named = in;
@@ -417,10 +524,27 @@ int main() try {
         waitpid(child, &status, 0);
         return !(WIFEXITED(status) && WEXITSTATUS(status) == 0);
     };
+    // An object that ends the program when it is made says nothing about our function.
+    const auto cannot_be_made = [&](const Leaf* leaf) {
+        const pid_t child = fork();
+        if (!child) {
+            std::fclose(stderr);
+            try { disturb(world, *leaf); } catch (...) { std::_Exit(4); }
+            std::_Exit(0);
+        }
+        int status = 0;
+        waitpid(child, &status, 0);
+        return !(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    };
     for (const bool references : {false, true}) {
         std::vector<const Leaf*> which;
         for (const auto& leaf : all) if (leaf.is_reference() == references && !written.count(leaf.name)) which.push_back(&leaf);
-        if (!changes(which, 0, rows)) continue;
+        bool changed = changes(which, 0, rows);
+        if (changed && references && shared->row == rows) {  // it ended before the first row
+            which.erase(std::remove_if(which.begin(), which.end(), cannot_be_made), which.end());
+            changed = changes(which, 0, rows);
+        }
+        if (!changed) continue;
         const size_t row = std::min(shared->row, rows - 1);  // past the end: an object could not even be put in its place
         std::string seen;
         // Halve the list until single fields are left.

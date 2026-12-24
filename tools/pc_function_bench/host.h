@@ -1,4 +1,9 @@
 #pragma once
+// Functions of the policemen that this branch does not have yet. Their cases are red, "no function". Drop a line when the
+// branch that holds the functions is merged.
+#define BENCH_BEFORE_REPAIRS       // me/bench-repairs
+#define BENCH_BEFORE_NODES         // drop_node, drop_landed_nodes
+#define BENCH_BEFORE_GUARD_MOVES   // me/guard-moves
 #include <functional>
 #include <map>
 #include <string>
@@ -19,7 +24,16 @@ struct Bench {
     // An argument, a return value or the record of a call. The reference stays valid.
     uint32_t& loose(const std::string& key);
     const uint32_t* given(const std::string& key) const;
+    bool has(const std::string& key) const { return given(key) != nullptr; }
     void event(const std::string& name);
+    // For a script function that a case must answer: it gets what ours writes into the arguments and reads from them.
+    using Write = std::function<void(amr::Function*, uint8_t*)>;
+    using Read = std::function<void(amr::Function*, const uint8_t*)>;
+    std::function<void(amr::Object*, const char* name, const Write&, const Read&)> answer;
+    std::function<void(const std::string&)> on_event;  // what a script does when it hears it
+    std::function<void(const char* name)> seen;  // for a script function without arguments: what it does to the case
+    // Optional: sees the parameters of an event. The bench counts it all the same.
+    std::function<void(const std::string& name, amr::Object* self, const Write& fill)> heard;
     float& number(const std::string& key) { return reinterpret_cast<float&>(loose(key)); }
 
 private:

@@ -1202,3 +1202,5 @@ case('under_the_place', 0x1234660, 0x12347B5, 'src/core/me_path.cpp:out_of_reach
 
 import cases_ledges
 import guard_moves  # the moves of the policemen
+import cover_cases
+cover_cases.cases(case, {SINES: SINE_TABLE})

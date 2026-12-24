@@ -43,6 +43,7 @@ const pcbench::Register tick("bot_sight", [](Bench& b) {
         me_tick_bot_sight(b.world, b.object("self"));
     };
 });
+#ifndef BENCH_BEFORE_REPAIRS
 const pcbench::Register last("last_seen", [](Bench& b) {
     bench = &b;
     return [&b] {
@@ -51,6 +52,7 @@ const pcbench::Register last("last_seen", [](Bench& b) {
                          {b.number("place+0"), b.number("place+4"), b.number("place+8")});
     };
 });
+#endif
 const pcbench::Register manager("manager_tick", [](Bench& b) {
     static MeNativeState state;
     b.vm.me_state = &state;
