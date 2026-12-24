@@ -25,6 +25,7 @@ class CheckpointRuntime;
 struct CheckpointSnapshot;
 class LocalPlayer;
 class ParticleLife;
+class TemplateCopies;
 struct ParticleLifeConfig;
 class AnimTreeRuntime;
 class Linker;
@@ -36,6 +37,18 @@ namespace sphinx { class WorldService; }
 // property of the two pointers; the binding is dropped when the linker
 // generation changes.
 bool class_is_a(const Class* cls, const Class* base);
+
+// A/B control: search every Kismet event for those of a destroyed actor. events_slow.flag
+extern bool events_slow;
+// A/B control: read every actor list from end to end for a destroyed actor. leave_slow.flag
+extern bool leave_slow;
+// A/B control: read everything that script made at each collection of destroyed actors. collect_slow.flag
+extern bool collect_slow;
+// Host check (ME_CHECK_DESTROY): read the whole lists as well, and stop at the first difference.
+extern bool destroy_check;
+// Test hook: what the end of actors has read so far.
+struct DestroyReads { uint64_t actors = 0, events = 0, slots = 0, created = 0; };
+extern DestroyReads destroy_reads;
 
 // DW_HOST_TRACE, read once: begin-play rows for tools/dw_compare_routes.py.
 extern const bool host_trace;
@@ -51,7 +64,9 @@ public:
     uint32_t generation() const { return generation_; }
     sphinx::WorldService* sphinx_service() { return sphinx_.get(); }
     Object* new_subobject(Class* cls, Object* owner, Object* model = nullptr, Name name = {});
+    Object* new_subobject_at(Object* model, Object* owner, int32_t outer_at, int32_t owner_at);
     void instance_template_children(Object* instance, Object* model, const Class* child_class = nullptr);
+    TemplateCopies* template_copies() const { return template_copies_.get(); }
     ObjectSet level_unload_candidates(ObjectSet exports) const;
     void associate_spawned_controller(Object* pawn, Object* controller);
 
@@ -170,7 +185,7 @@ public:
     void wake(Object* actor) { if (actor && (actor->lifetime & kAsleep)) rouse(actor); }
     // A store of the engine into field `p` of `owner`. Those of scripts come from Vm::wrote.
     void stored(Object* owner, const Property* p) { if (p->watched) field_stored(owner, p); }
-    void field_stored(Object* owner, const Property* p);
+    void field_stored(Object* owner, const Property* p, bool lent = false);
     // Counts the stores into bSkipTickWhenZeroWeight of any animation node.
     uint32_t skip_zero_stores() const { return skip_zero_stores_; }
     size_t watched_stores() const { return watched_stores_; }
@@ -347,6 +362,7 @@ private:
     friend void register_kismet_natives(Vm&, World&, bool);
     std::unique_ptr<Kismet> kismet_;
     std::unique_ptr<ParticleLife> particle_life_;
+    std::unique_ptr<TemplateCopies> template_copies_;
     void forget_unloaded_objects(const ObjectSet& removed);
     void prune_level_objects(const ObjectSet& removed);
     size_t released_ = 0;  // objects of the release_level that the collection has yet to follow
@@ -368,6 +384,9 @@ private:
     uint32_t live_rearm_mask_ = 0;
     struct LevelRoute { Object* level; std::vector<Object*> actors; };
     std::vector<LevelRoute> level_routes_;
+    std::vector<Object*> ended_;  // made by script, destroyed, waiting for collect_dead_actors
+    void leave_routes(Object* actor);
+    size_t actor_slot(const Object* actor) const;  // actors_.size() when it is not listed
     std::unordered_set<const Object*> invisible_streamed_levels_;
     std::unordered_map<Object*, std::vector<int32_t>> cooked_actor_refs_;
     friend ActorShape actor_shape(World&, Object*);
@@ -473,6 +492,8 @@ private:
     Property* life_span_ = nullptr;
     Property* timers_prop_ = nullptr;
     Property* static_prop_ = nullptr;
+    // What says that an actor cannot be touched: bCollideActors, bWorldGeometry and CollisionComponent.
+    std::array<const Property*, 3> collision_props_{};
     Property* no_delete_prop_ = nullptr;
     SlomoSubmission last_slomo_submission_;
     uint64_t slomo_submissions_ = 0;

@@ -26,6 +26,8 @@
 #include "core/particle_source.h"
 #include "core/perf.h"
 #include "core/props.h"
+#include "core/template_copy.h"
+#include "tree_text.h"
 #include "core/vm.h"
 #include "core/world.h"
 #include "pkg_builder.h"
@@ -1416,6 +1418,91 @@ TEST(actor_collision_template_remaps_shared_components_and_self_references) {
     CHECK(pair[0] != pair[1] && pair[0]->name == child->name && pair[1]->name == sibling->name);
 }
 
+// A list of the steps of a template must give the objects that the walk gives,
+// also after a write to the template that the list does not know.
+TEST(template_list_copies_as_the_walk_and_sees_each_change) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto& w = *f.world;
+    auto* model = f.by_name("ThePawn");
+    auto* child = f.component(model, 12.f, 24.f);
+    auto* later = f.component(model, 7.f, 14.f);
+    // A list is only for objects of a package.
+    child->id = later->id = model->id;
+    auto* outside = f.by_name("WorldInfo_0");
+    CHECK(model->id && outside && outside->id);
+    auto& items = *reinterpret_cast<ScriptArray*>(model->props + w.prop_of(model, "Touching")->offset);
+    const auto hold = [&](std::vector<Object*> refs) {
+        array_resize(items, int(refs.size()), sizeof(Object*));
+        if (!refs.empty()) std::memcpy(items.data, refs.data(), refs.size() * sizeof(Object*));
+    };
+    struct Restore {
+        bool before = template_list_slow;
+        ~Restore() { template_list_slow = before; }
+    } restore;
+    const auto copy = [&](bool slow, Object* first = nullptr) {
+        template_list_slow = slow;
+        auto* made = w.new_subobject(model->cls, nullptr, model);
+        if (first) w.set_object(made, "Base", first);
+        w.instance_template_children(made, model);
+        return test_support::tree_text(made);
+    };
+    const auto used = [&] { return w.template_copies()->used(); };
+    const auto refused = [&] { return w.template_copies()->refused(); };
+
+    hold({child, model, nullptr, outside});
+    const auto plain = copy(true);
+    CHECK(plain.find("CylinderComponent") != std::string::npos);
+    CHECK(copy(false) == plain);  // the first copy walks
+    CHECK_EQ(used(), 0);
+    CHECK(copy(false) == plain && copy(false) == plain);
+    CHECK_EQ(used(), 2);
+    CHECK_EQ(w.template_copies()->lists(), 1);
+
+    // A plain value needs no new list, and arrives.
+    put_float(child, "CollisionRadius", 99.f);
+    CHECK(copy(false) == copy(true));
+    CHECK(copy(false) != plain);
+    CHECK_EQ(used(), 4);
+    CHECK_EQ(refused(), 0);
+
+    // Null, another object, a longer and a shorter array: the copy walks.
+    const std::vector<std::vector<Object*>> writes{{child, model, later, outside}, {child, model, nullptr, later},
+                                                   {child, model, nullptr, outside, nullptr}, {child, model}, {}};
+    size_t walks = 0;
+    for (const auto& refs : writes) {
+        hold(refs);
+        CHECK(copy(false) == copy(true));
+        CHECK_EQ(refused(), ++walks);
+    }
+    hold({child, model, nullptr, outside});
+    CHECK(copy(false) == copy(true));
+    CHECK_EQ(used(), 5);
+
+    // The caller may set the root first. An object of the template is a change.
+    CHECK(copy(false, outside) == copy(true, outside));
+    CHECK_EQ(used(), 6);
+    CHECK(copy(false, later) == copy(true, later));
+    CHECK_EQ(refused(), ++walks);
+
+    // An object made at run time can go, and its address with it: no list.
+    w.template_copies()->forget();
+    later->id = 0;
+    hold({child, later});
+    CHECK(copy(false) == copy(true));
+    CHECK(copy(false) == copy(true));
+    CHECK_EQ(w.template_copies()->lists(), 0);
+    CHECK_EQ(used(), 6);
+
+    // The tree of the gunner has a root without a class.
+    Object bare, instance;
+    bare.id = model->id;
+    template_list_slow = false;
+    for (int i = 0; i < 3; ++i) w.instance_template_children(&instance, &bare);
+    CHECK_EQ(used(), 6);
+}
+
 TEST(actor_collision_append_preserves_class_cursor_and_idle_lifespan) {
     Fixture f;
     CHECK(f.ok);
@@ -2100,7 +2187,13 @@ void reuse_address(Object* reused, Object* fresh) {
 //   Component reuse: a query runs between the unload notifications and the
 //   free, then a new component takes the freed address (needs the linker
 //   generation check).
-void unload_and_reuse(Fixture& f, std::vector<std::string>& log, bool component) {
+//   The component of an actor that stays leaves with the level. His watch
+//   reads the size inside the freed block, and his pointer looks the same
+//   once the next component has the address. In the last case a query runs
+//   between the notifications and the last word before the free.
+enum class Reuse { Actor, Component, Listed, ListedAfterQuery };
+void unload_and_reuse(Fixture& f, std::vector<std::string>& log, Reuse reuse) {
+    const bool listed = reuse == Reuse::Listed || reuse == Reuse::ListedAfterQuery;
     World& w = *f.world;
     Object* pawn = f.by_name("ThePawn");
     Object* trigger = f.by_name("Trigger_0");
@@ -2121,11 +2214,13 @@ void unload_and_reuse(Fixture& f, std::vector<std::string>& log, bool component)
 
     // The notifications of Streaming::unload_level.
     ObjectSet removed{volume};
+    if (listed) removed.insert(comp);
     actor_collision_remove(w, removed);
     w.remove_level(removed);
 
-    if (component) {
-        tick_and_log(f, pawn, log);
+    if (reuse != Reuse::Actor) {
+        if (reuse != Reuse::Listed) tick_and_log(f, pawn, log);
+        if (listed) actor_collision_leave(w, removed);
         // The package unload frees the component and ends the linker
         // generation; the next level's component, four times wider, gets
         // the same address.
@@ -2135,6 +2230,10 @@ void unload_and_reuse(Fixture& f, std::vector<std::string>& log, bool component)
         put_float(wide, "CollisionHeight", 25.f);
         reuse_address(comp, wide);
         Linker ended;
+        if (!listed) {
+            ended.add_package(Package::load("Ended", f.s.level.b.build(), nullptr));
+            ended.link();
+        }
     } else {
         // A trigger of the next level gets the volume's address and the same
         // list position, on top of the pawn.
@@ -2153,13 +2252,160 @@ void unload_and_reuse(Fixture& f, std::vector<std::string>& log, bool component)
 }  // namespace
 
 TEST(touch_broadphase_drops_entries_when_unloaded_addresses_are_reused) {
-    for (bool component : {false, true}) {
-        const auto scenario = [component](Fixture& f, std::vector<std::string>& log) {
-            unload_and_reuse(f, log, component);
+    for (const auto reuse : {Reuse::Actor, Reuse::Component, Reuse::Listed, Reuse::ListedAfterQuery}) {
+        const auto scenario = [reuse](Fixture& f, std::vector<std::string>& log) {
+            unload_and_reuse(f, log, reuse);
         };
         compare_modes(scenario, TouchBroadphaseMode::On);
         compare_modes(scenario);
     }
+}
+
+// Actors of a level leave from the middle of the list. The others keep their
+// entries, and the kept index answers like a new one.
+TEST(touch_broadphase_keeps_the_actors_that_stay) {
+    const auto scenario = [](Fixture& f, std::vector<std::string>& log) {
+        check_level_index = true;
+        World& w = *f.world;
+        Object* pawn = f.by_name("ThePawn");
+        f.component(pawn, 34.f, 78.f);
+        std::vector<Object*> triggers;
+        const auto spawn = [&](float x) {
+            Object* trigger = w.spawn(f.lk.find_class("Engine.Trigger"), nullptr, {}, Vec3{x, 0.f, 78.f}, {}, nullptr, nullptr);
+            CHECK(trigger != nullptr);
+            if (!trigger) return;
+            f.component(trigger, 22.f, 25.f);
+            put_bool(trigger, "bCollideActors", triggers.size() % 3 != 2);
+            triggers.push_back(trigger);
+        };
+        for (int i = 0; i < 9; ++i) spawn(500.f + 40.f * float(i));
+        const auto walk = [&] {
+            for (float x : {0.f, 520.f, 600.f, 700.f, 800.f}) {
+                put_vec(pawn, "Location", Vec3{x, 0.f, 78.f});
+                tick_and_log(f, pawn, log);
+            }
+        };
+        walk();
+        const auto before = touch_index_builds;
+        ObjectSet removed;
+        for (int i : {1, 2, 5}) removed.insert(triggers[size_t(i)]);
+        actor_collision_remove(w, removed);
+        w.remove_level(removed);
+        spawn(660.f);
+        walk();
+        actor_collision_leave(w, removed);
+        spawn(700.f);
+        walk();
+        // One level leaves and another one arrives with no query between them,
+        // then the actors of the first come back at the same addresses.
+        removed = {};
+        for (int i : {3, 6, 7}) removed.insert(triggers[size_t(i)]);
+        actor_collision_remove(w, removed);
+        w.remove_level(removed);
+        actor_collision_leave(w, removed);
+        spawn(620.f);
+        spawn(640.f);
+        walk();
+        w.adopt_streamed_level(nullptr, {triggers[3], triggers[6], triggers[7]});
+        walk();
+        actor_collision_remove(w, removed);
+        w.remove_level(removed);
+        actor_collision_leave(w, removed);
+        w.adopt_streamed_level(nullptr, {triggers[7], triggers[3], triggers[6]});
+        walk();
+        CHECK_EQ(touch_index_builds, before);
+        check_level_index = false;
+    };
+    compare_modes(scenario, TouchBroadphaseMode::On);
+    compare_modes(scenario);
+}
+
+// The box of a model that has gone says nothing about the next model there.
+TEST(touch_broadphase_forgets_the_box_of_a_model_that_leaves) {
+    Fixture f(false, true);
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto& w = *f.world;
+    Object* pawn = f.by_name("ThePawn");
+    Object* volume = f.by_name("TriggerVolume_0");
+    Object* model = f.lk.find("Chapter1_L1_P.TestBrush");
+    auto* component = f.vm.new_object(f.lk.find_class("Engine.BrushComponent"), volume, names().make("Gate"));
+    f.component(pawn, 20.f, 20.f);
+    put_bool(pawn, "bCollideActors", true);
+    put_bool(volume, "bCollideActors", true);
+    put_vec(pawn, "Location", {0.f, 150.f, 0.f});
+    put_float(volume, "DrawScale", 1.f);
+    put_vec(volume, "DrawScale3D", {1.f, 1.f, 1.f});
+    w.set_object(component, "Brush", model);
+    const auto* primary = volume->cls->find_prop(names().make("CollisionComponent"));
+    std::memcpy(volume->props + primary->offset, &component, sizeof component);
+    w.capture_volume_model_bounds(f.lk.objects());
+    w.configure_touch_broadphase(TouchBroadphaseMode::Check);
+    check_level_index = true;
+    actor_refresh_destination_touches(w, pawn);
+    // The whole announcement of a departure. A model of a package stays in memory here.
+    f.vm.free_objects({model});
+    bool same = true;
+    try {
+        actor_refresh_destination_touches(w, pawn);
+    } catch (const std::logic_error& e) {
+        std::printf("    %s\n", e.what());
+        same = false;
+    }
+    CHECK(same);
+    check_level_index = false;
+}
+
+// The bindings of the classes last until a class leaves.
+TEST(collision_classes_stay_until_a_class_leaves) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    for (const bool owns : {false, true}) {
+        Pkg room;
+        if (owns) room.add_class("RoomTrigger", room.imp("Core", "Class", "Object"), {}, {});
+        else room.add_actor_export(room.imp("Engine", "Class", "Trigger"), "RoomTrigger_0");
+        std::vector<Object*> exports;
+        std::string error;
+        CHECK(f.lk.link_package(Package::load("Room", room.b.build(), nullptr), &exports, &error));
+        ObjectSet removed;
+        for (Object* o : exports) if (o) removed.insert(o);
+        CHECK(!removed.empty());
+        const auto objects = object_generation(), classes = class_generation();
+        f.lk.clear_departed({"Room"}, removed);
+        CHECK_EQ(object_generation(), objects + 1);
+        CHECK_EQ(class_generation(), classes + owns);
+    }
+}
+
+// The private linker of an arriving level has given its objects to the live one
+// when it goes. No address of the live world has gone with it.
+TEST(touch_broadphase_stays_when_an_empty_linker_goes) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    f.world->configure_touch_broadphase(TouchBroadphaseMode::On);
+    auto* pawn = f.by_name("ThePawn");
+    f.component(pawn, 34.f, 78.f);
+    std::vector<std::string> log;
+    const auto built_after = [&](bool owner, bool slow) {
+        tick_and_log(f, pawn, log);
+        const auto before = touch_index_builds;
+        {
+            arrival_index_slow = slow;
+            Linker gone;
+            if (owner) {
+                gone.add_package(Package::load("Gone", f.s.level.b.build(), nullptr));
+                gone.link();
+            }
+        }
+        arrival_index_slow = false;
+        tick_and_log(f, pawn, log);
+        return touch_index_builds - before;
+    };
+    CHECK_EQ(built_after(false, false), 0u);
+    CHECK_EQ(built_after(true, false), 1u);  // a cancelled arrival still owns its objects
+    CHECK_EQ(built_after(false, true), 1u);  // the former way
 }
 
 TEST(actor_collision_physics_asset_zero_extent) {

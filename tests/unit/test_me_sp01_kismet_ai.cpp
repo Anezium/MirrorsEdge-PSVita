@@ -3959,9 +3959,15 @@ TEST(me_campaign_walks_out_of_the_unit_beside_the_pipes) {
     opt.audio_checkpoint = "Canals_checkpoint_1";
     std::string why;
     if (!game.boot(opt, why) || !game.start(why)) throw std::runtime_error(why);
+    if (!game.resume_checkpoint(opt.audio_checkpoint, why)) throw std::runtime_error(why);
     auto& w = game.story().scene.world;
+    bool walked = false;
     const auto walk = [&](float x) {
-        if (!game.resume_checkpoint(opt.audio_checkpoint, why)) throw std::runtime_error(why);
+        // Each walk that gets out ends with a deep fall. resume_checkpoint does
+        // nothing for the checkpoint that is active, so she would start the next
+        // one in her landing. Go back the way a player does.
+        if (walked && !game.story().reload_last_checkpoint()) throw std::runtime_error("no way back");
+        walked = true;
         PadSample pad{};
         pad.dt = 1.f / 30;
         const auto run = [&](int frames) {
@@ -3970,6 +3976,7 @@ TEST(me_campaign_walks_out_of_the_unit_beside_the_pipes) {
         };
         run(30);
         auto* player = w.get_object(w.local_player()->controller(), "Pawn");
+        CHECK_EQ(int(w.get_byte(player, "MovementState")), 1);
         w.set_vec(player, "Location", {x, -28931.8f, 399.15f});
         w.set_rot(player, "Rotation", {0, -14578, 0});
         w.set_rot(w.local_player()->controller(), "Rotation", {0, -14578, 0});

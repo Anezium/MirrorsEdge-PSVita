@@ -7,7 +7,9 @@
 #include "player.h"
 #include "props.h"
 
+#include <cstdio>
 #include <functional>
+#include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -38,23 +40,36 @@ World::DeadActors World::collect_dead_actors(const std::vector<Object*>& used, c
         return nullptr;
     };
     const bool listed = lk_.lists_dead_actors();
+    // World::destroy notes every actor that it ends.
+    if (!collect_slow && !destroy_check && ended_.empty()) return out;
     ObjectSet dead;
-    std::unordered_map<Object*, std::vector<Object*>> parts;  // of each destroyed actor, itself included
+    size_t actors = 0;
+    destroy_reads.created += vm_.created();
     vm_.for_each_created([&](Object& o) {
         if (listed && !(o.lifetime & kMayDie)) return;
         if (auto* actor = owner_of(&o)) {
             dead.insert(&o);
-            parts[actor].push_back(&o);
+            actors += actor == &o;
         }
     });
+    if (destroy_check) {
+        ObjectSet noted(ended_.begin(), ended_.end());
+        size_t found = 0;
+        for (Object* o : dead) if (owner_of(o) == o) {
+            ++found;
+            if (!noted.count(o)) throw std::logic_error("ME_CHECK_DESTROY: World::destroy did not see the end of " + o->path());
+        }
+        if (found != noted.size()) throw std::logic_error("ME_CHECK_DESTROY: an actor of the note is no longer there");
+    }
     if (dead.empty()) return out;
+    // Of each destroyed actor, itself included. Mostly nothing is kept, and
+    // then nobody asks.
+    std::unordered_map<Object*, std::vector<Object*>> parts;
+    const auto find_parts = [&] { for (Object* o : dead) parts[owner_of(o)].push_back(o); };
+    if (collect_slow) find_parts();
 
-    // A sound goes on after the end of its actor (0x00b707a0). The collection
-    // stops it: a component of a destroyed actor counts as destroyed through
-    // its Outer (0x010f4350, then 0x00b70790). A sound that ends by itself is
-    // left to finish here and its actor goes at a later collection. A loop,
-    // such as the wind of a dead player, would play and hold it for good.
-    audio_stop_loops(*this, [&](Object* o) { return dead.count(o) != 0; });
+    // A sound goes on after the end of its actor (0x00b707a0) until here.
+    audio_collect_dead(*this, [&](Object* o) { return dead.count(o) != 0; });
 
     std::unordered_set<Object*> kept;
     std::vector<Object*> work;
@@ -65,6 +80,7 @@ World::DeadActors World::collect_dead_actors(const std::vector<Object*>& used, c
         // The whole tree stays: its parts find each other by name and Outer.
         Object* actor = owner_of(o);
         if (!kept.insert(actor).second) return;
+        if (parts.empty()) find_parts();
         for (auto* part : parts.at(actor)) work.push_back(part);
     };
     ReferenceCleaner own;
@@ -119,12 +135,18 @@ World::DeadActors World::collect_dead_actors(const std::vector<Object*>& used, c
     ObjectSet stay, gone;
     for (auto* actor : kept)
         for (auto* part : parts.at(actor)) stay.insert(part);
-    for (Object* o : dead) if (!stay.count(o)) gone.insert(o);
+    const bool all = kept.empty() && !collect_slow;
+    if (!all) for (Object* o : dead) if (!stay.count(o)) gone.insert(o);
+    const ObjectSet& leave = all ? dead : gone;
 
     out.kept = kept.size();
-    out.actors = parts.size() - kept.size();
-    out.objects = gone.size();
-    if (!gone.empty()) vm_.free_objects(gone);
+    out.actors = actors - kept.size();
+    out.objects = leave.size();
+    if (destroy_check)
+        std::fprintf(stderr, "collected f%d dead_actors=%u objects=%u held=%u\n", frame_,
+                     unsigned(out.actors), unsigned(out.objects), unsigned(out.kept));
+    ended_.assign(kept.begin(), kept.end());
+    if (!leave.empty()) vm_.free_objects(leave);
     return out;
 }
 

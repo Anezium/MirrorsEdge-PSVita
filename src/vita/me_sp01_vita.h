@@ -498,6 +498,7 @@ public:
     }
     bool commit_zone_swap(Sp01RenderZone zone, const SceneBindingPlan& plan, std::string& error);
     struct SwapTiming {
+        double sync_ms = 0, weapons_ms = 0, sounds_ms = 0;  // parts of a commit that keeps the audio bank
         double files_ms = 0, validate_ms = 0, shutdown_ms = 0, init_ms = 0, register_ms = 0, bind_ms = 0;
     };
     const SwapTiming& swap_timing() const { return swap_timing_; }

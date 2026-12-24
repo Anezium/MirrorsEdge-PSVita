@@ -291,6 +291,12 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     opt.root = root;
     opt.stage = stage;
     if (resume) opt.audio_checkpoint = start;
+    sound_inline = std::getenv("ME_SOUND_INLINE") != nullptr;
+    // ME_ROUTE_LATE_SOUNDS=N: the mix does not wait for a late sound, as on the console, and no read
+    // begins during every other N ticks. 0: the card always answers.
+    const char* late_sounds = std::getenv("ME_ROUTE_LATE_SOUNDS");
+    const int card_ticks = late_sounds ? std::atoi(late_sounds) : 0;
+    AudioRuntimeOptions::host_waits = !late_sounds;
     Sp01VitaSession game;
     std::string why;
     if (!game.boot(opt,why)) throw std::runtime_error(why);
@@ -354,7 +360,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     if (streams.wanted() || limit.enabled()) streams.open(game.characters());
     ConsoleStream console(std::getenv("ME_STREAM_CONSOLE"));
     // The sounds that were not in memory when the game asked, and the bytes held.
-    auto* sounds = std::getenv("ME_ROUTE_SOUNDS") ? audio_instance(*game.runtime().vm) : nullptr;
+    auto* sounds = std::getenv("ME_ROUTE_SOUNDS") || late_sounds ? audio_instance(*game.runtime().vm) : nullptr;
     size_t cold = 0, most = 0;
     int line = -1, move = -1, health = 0;
     bool timed = false;
@@ -422,6 +428,8 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         }
         if (player.done() || timed) break;
         cost.begin(frame);
+        if (card_ticks && frame%card_ticks == 0 && sounds && sounds->mixer().feed())
+            sounds->mixer().feed()->pause(frame/card_ticks%2 == 0);
         work.begin(w);
         const bool ticked = game.tick_pad(pad);
         if (ticked) work.end(w,frame,game.story().active_checkpoint(),display.enabled ? long(display.draws().size()) : -1);
@@ -449,6 +457,9 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     }
     if (sounds) std::fprintf(stderr,"sounds cold=%zu game_thread=%d held=%zu most=%zu errors=%d\n",cold,
         sounds->stats().game_thread_reads,sounds->mixer().stats().encoded_bytes,most,sounds->stats().errors);
+    if (late_sounds && sounds) sounds->flush_output();  // brings the counts of the mix
+    if (late_sounds && sounds) std::fprintf(stderr,"sounds late=%llu ms=%.0f worst_ms=%.0f\n",
+        static_cast<unsigned long long>(sounds->stats().late_voices),sounds->stats().late_frames/48.,sounds->stats().late_worst/48.);
     if (std::getenv("AMR_TRACE_ARRIVALS"))
         for (const auto& line : game.story().streaming->activation_report())
             if (!line.compare(0, 7, "stream ") || !line.compare(0, 7, "unload "))

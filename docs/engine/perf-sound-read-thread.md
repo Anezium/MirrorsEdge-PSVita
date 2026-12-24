@@ -3,8 +3,8 @@ title: Play a sound without reading it on the game thread
 kind: perf
 scope: engine
 status: host-proven
-commits: [11cefd6f, 0ee77bd7]
-files: [src/core/audio_stream.cpp, src/core/audio_stream.h, src/core/audio_worker_sync.h, src/core/audio_data.cpp, src/core/audio_data.h, src/core/audio_prefetch.cpp, src/core/audio_runtime.cpp, src/core/audio_runtime.h, src/vita/me_sp01_vita.cpp, src/vita/me_sp01_vita.h, src/vita/scene_app.cpp, src/vita/me_main.cpp, tools/me_auto_player.cpp]
+commits: [11cefd6f, 0ee77bd7, 798fbb9f, 12d9697b]
+files: [src/core/audio_stream.cpp, src/core/audio_stream.h, src/core/native_thread.h, src/core/audio_data.cpp, src/core/audio_data.h, src/core/audio_prefetch.cpp, src/core/audio_runtime.cpp, src/core/audio_runtime.h, src/vita/me_sp01_vita.cpp, src/vita/me_sp01_vita.h, src/vita/scene_app.cpp, src/vita/me_main.cpp, tools/me_auto_player.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -52,6 +52,19 @@ buffers, not the world. What the game holds, the warm list and the rings share 1
 - `audio_stream_reads_a_zone_ahead_inside_its_budget`, and the cases of `arriving_zone` in `test_me_sp01_vita.cpp`.
 - The whole Flight route, seeds 1 to 3, with and without the switch: the same state hash on 18,074, 18,011 and 17,962
   ticks (`route_cost.py same`), all three pass.
+- The same route with sounds that come late, as on the Vita (`ME_ROUTE_LATE_SOUNDS=N`: the mix does not wait, and no read
+  begins during every other N ticks). Seeds 1 to 3 give the state hash of the run that waits on 16,658, 16,566 and 16,575
+  ticks, and every run ends:
+
+  | Card silent | Sounds late, seeds 1 / 2 / 3 | Longest wait |
+  | --- | --- | --- |
+  | never | 3 / 1 / 1 | 0.17 s |
+  | 10 ticks of 20 | 37 / 28 / 40 | 1.6 s |
+  | 90 ticks of 180 | 311 / 338 / 330 | 10.3 s |
+
+- The thread and the lock moved to `native_thread.h` without a change of the Vita program: the 34 objects that reach these
+  headers have the same code, data and relocations before and after, names apart (2,213,370 bytes of code, GCC 15.2.0,
+  binutils 2.46.1 on the Mac).
 
 ## Gain
 | Flight route, seed 1 (`ME_ROUTE_SOUNDS=1`) | Host | Vita |
@@ -63,9 +76,10 @@ buffers, not the world. What the game holds, the warm list and the rings share 1
 | Most encoded sound held, rings not counted | 26.1 to 16.8 MB | not measured |
 
 ## Limits and reuse
-`sound_inline.flag` on the Vita, `ME_SOUND_INLINE` on the host, bring back the old path. A sound that is not ready starts
-late, which the PC does not do. The log says how late: `sound_late frame= ms= ticks= start= wave=`, in ticks of 1/30 s.
-`start=0` is a gap in a sound that already played. The host waits for its data instead, so it cannot measure this.
+`sound_inline.flag` on the Vita, `ME_SOUND_INLINE` in the route player and in the sound tests, bring back the old path.
+A sound that is not ready starts late, which the PC does not do. The log says how late: `sound_late frame= ms= ticks= start= wave=`, in ticks of 1/30 s.
+`start=0` is a gap in a sound that already played. The host waits for its data instead, unless `ME_ROUTE_LATE_SOUNDS` is
+set, and a delay on the host says nothing about the card of the Vita.
 
 The first chunk of a wave has no check of its own, the checksum of the bank covers the whole wave. The warm list of an
 arriving zone is up to 16 MiB of reads while its levels are read too. Watch `stream_wait` on the Vita.

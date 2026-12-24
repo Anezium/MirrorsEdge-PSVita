@@ -74,6 +74,7 @@ struct SceneAppOptions {
     bool skin_copy = false;
     bool serial_list = false;  // build the scenery list after the skin
     bool stream_fixed = true;  // the streaming time follows the frame before, else the room of the running one
+    bool stream_wait_flat = false;  // that time does not rise while the game waits for a level
     MeHud* me_hud = nullptr;
     class MeAudioBridge* me_audio = nullptr;
     MeHudAction* me_exit_action = nullptr;

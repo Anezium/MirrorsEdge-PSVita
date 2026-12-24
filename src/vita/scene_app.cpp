@@ -20,9 +20,11 @@
 #ifdef ME_VITA
 #include <psp2/kernel/sysmem.h>
 #include "vita/me_level_display.h"
+#include "core/kismet.h"
 #include "core/thread_layout.h"
 #include "core/me_world.h"
 #include "core/perf.h"
+#include "core/spawn_cost.h"
 #include "vita/frame_pipeline.h"
 #include "vita/frame_probe.h"
 #include "vita/probes.h"
@@ -72,6 +74,18 @@ void log_line(LogFn log, const char* fmt, ...) {
 }
 
 #ifdef ME_VITA
+// How long this thread has run: time without it was spent waiting, or another thread had the core.
+struct ThreadTime {
+    unsigned long long run_us = 0;
+    unsigned preempted = 0, moved = 0;
+    static ThreadTime now() {
+        SceKernelThreadInfo info{};
+        info.size = sizeof info;
+        if (sceKernelGetThreadInfo(sceKernelGetThreadId(), &info) < 0) return {};
+        return {info.runClocks, unsigned(info.threadPreemptCount), unsigned(info.changeCpuCount)};
+    }
+};
+
 bool live_view_me(const SceneAppOptions& options, SceneBindingPlan& plan, Renderer& renderer,
                   Camera& camera, LogFn log, size_t* sp01_last_resolved,
                   FramePipeline* lane = nullptr, FrameRecord* cost = nullptr) {
@@ -321,7 +335,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     uint64_t stream_end = 0, joined_for = 0;
     struct StreamWork { unsigned frame, world, tick, stream, target, units; };
     std::vector<StreamWork> stream_work;
-    struct Need { bool load = false, volume = false; uint64_t since = 0; LevelDemand demand; };
+    std::vector<unsigned> first_rooms;
+    struct Need { bool load = false, volume = false, asked = false; uint64_t since = 0; LevelDemand demand; };
     struct DemandSample { size_t level; unsigned frame; LevelDemand timing; };
     std::vector<DemandSample> demands;
     std::vector<Need> needs;
@@ -360,12 +375,14 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 demands.push_back({i, frame, prev.demand});
             if (!boot && !prev.since && !l.visible && (entered || required)) {
                 prev.since = tick;
+                prev.asked = false;
                 log_line(log, "stream_late frame=%u level=%s reason=%s", frame, l.package.c_str(),
                          entered ? "volume" : checkpoint.c_str());
             }
+            prev.asked |= load || l.pending;
             if (prev.since && (l.visible || (!load && !required && !l.pending))) {
                 log_line(log, "stream_wait frame=%u level=%s wait_ms=%.3f result=%s", frame,
-                         l.package.c_str(), (now_us()-prev.since)/1000., l.visible ? "ready" : "cancelled");
+                         l.package.c_str(), (now_us()-prev.since)/1000., l.visible ? "ready" : prev.asked ? "cancelled" : "not_requested");
                 prev.since = 0;
             }
             prev.load = load;
@@ -381,25 +398,33 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             return false;
         }
         const auto updated = now_us();
+        const auto began = ThreadTime::now();
+        auto assembled = updated, lit = updated, planned = updated, dressed = updated;
         if (resident.generation() != before) {
             SceneData current;
             std::vector<unsigned> textures;
             resident.assemble(current, textures);
+            assembled = now_us();
             restore_me_opacity(current, session.story().scene.world.linker());
+            lit = now_us();
             plan.replace(current.bindings);
+            planned = now_us();
             runner_materials = MeRunnerMaterials(current);
             material_states = MeMaterialStates(current);
+            dressed = now_us();
             if (!renderer.bind_levels(current, textures)) {
                 log_line(log, "stream bind failed: %s", renderer.error());
                 return false;
             }
         }
         const auto bound = now_us();
+        const auto bind_time = ThreadTime::now();
         if (from != zone && !session.commit_zone_swap(zone, plan, why)) {
             log_line(log, "stream validate failed: %s", why.c_str());
             return false;
         }
         const auto committed = now_us();
+        const auto commit_time = ThreadTime::now();
         if (resident.generation() != before || from != zone) {
             log_materials(from);
             renderer.mark_publication(from, zone);
@@ -408,6 +433,18 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             log_line(log, "stream_publish_parts frame=%u update_ms=%.3f bind_ms=%.3f commit_ms=%.3f files_ms=%.3f",
                      frame, (updated-start)/1000., (bound-updated)/1000., (committed-bound)/1000.,
                      from != zone ? session.swap_timing().files_ms : 0.);
+            const auto parts = resident.generation() != before ? renderer.bind_times() : Renderer::BindTimes{};
+            const auto turned = from != zone ? session.swap_timing() : std::decay_t<decltype(session.swap_timing())>{};
+            log_line(log, "stream_publish_bind frame=%u assemble_ms=%.3f opacity_ms=%.3f plan_ms=%.3f looks_ms=%.3f "
+                     "tables_ms=%.3f shaders_ms=%.3f images_ms=%.3f names_ms=%.3f run_ms=%.3f preempted=%u moved=%u",
+                     frame, (assembled-updated)/1000., (lit-assembled)/1000., (planned-lit)/1000.,
+                     (dressed-planned)/1000., (bound-dressed)/1000., parts.shaders_us/1000., parts.images_us/1000.,
+                     parts.tables_us/1000., (bind_time.run_us-began.run_us)/1000.,
+                     bind_time.preempted-began.preempted, bind_time.moved-began.moved);
+            log_line(log, "stream_publish_commit frame=%u sync_ms=%.3f weapons_ms=%.3f sounds_ms=%.3f run_ms=%.3f "
+                     "preempted=%u moved=%u", frame, turned.sync_ms, turned.weapons_ms, turned.sounds_ms,
+                     (commit_time.run_us-bind_time.run_us)/1000., commit_time.preempted-bind_time.preempted,
+                     commit_time.moved-bind_time.moved);
             stream_memory("published");
             const auto& pools = resident.pools();
             log_line(log, "stream_usage frame=%u heap=%u vertex=%u index=%u texture=%u light=%u lod=%u",
@@ -545,6 +582,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         if (!probe.write(options.frame_probe_path, options.scene_path, checkpoint, end))
             log_line(log, "frame probe: cannot write %s", options.frame_probe_path.c_str());
         if (log) record.write([&](const std::string& line) { log(line.c_str()); });
+        perf::spawn_lines([&](const char* line) { log_line(log, "%s", line); });
     };
     perf::RootTick previous_phases{};
     uint64_t tick_us = 0, sync_us = 0, skin_us = 0, draw_us = 0, join_us = 0;
@@ -723,7 +761,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 if (options.me_sp01) {
                     if (perf::root_border) pmu().begin_tick(uint32_t(frames));
                     if (auto& stream = options.me_sp01->story().streaming; streamed && !options.stream_fixed && stream->sliced())
-                        stream->set_tick_end(frame_room.end(tick, present_interval));
+                        stream->set_tick_end(frame_room.end(tick, present_interval), budget.target_us);
                     perf::RootTickScope scope(&phases);
                     if (!options.me_sp01->tick_pad(sample)) return 1;
                     if (perf::root_border) pmu().end_tick();
@@ -774,6 +812,12 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 log_line(log, format, args...);
                 if (cost) cost->logging += uint32_t(now_us() - begin);
             };
+            if (auto* kismet = options.me_sp01 ? options.me_sp01->story().scene.world.kismet() : nullptr) {
+                kismet->slow_op_us = cost ? 10000 : -1;  // for the next tick
+                for (const auto& op : kismet->take_slow_ops())
+                    snapshot_log("slow_op frame=%d own_ms=%.3f %s%d op=%s", frames + 1, op.own_us/1000.,
+                                 op.input < 0 ? "update=" : "input=", std::max(op.input, 0), op.path.c_str());
+            }
             // The game stands still here. The frame before this one gets its
             // GPU times later, so it stays for the next write.
             if (cost && paused && !was_paused && frames) save_probe(probe.count() - 2);
@@ -785,9 +829,15 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     stream_work.push_back({unsigned(frames+1), unsigned(story.scene.world.frame()),
                                            unsigned(simulated-tick), work, story.streaming->slice_time(), story.streaming->slice_units()});
                 stream_end = paused ? 0 : story.streaming->finished_at();
-                if (!paused && options.stream_fixed && story.streaming->sliced()) {
+                // tools/trial_spread.py reads them: a room that never changes is a fault.
+                if (!paused && !options.stream_fixed && story.streaming->sliced() && first_rooms.size() < 100)
+                    first_rooms.push_back(story.streaming->room());
+                if (!paused && story.streaming->sliced()) {
                     budget.sample(unsigned(simulated-tick), work);
-                    story.streaming->set_slice_time(budget.target_us);
+                    if (options.stream_fixed) {
+                        story.streaming->set_slice_time(budget.target_us);
+                        story.streaming->set_wait_rise(options.stream_wait_flat ? 0 : Streaming::kWaitMostUs);
+                    }
                 }
                 if (!publish_levels(frames + 1, tick)) return 1;
             }
@@ -936,8 +986,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 if (auto* prof = hud->profile(); prof && !hud->save_dir().empty() &&
                     prof->last_checkpoint_name != prev_sp01_checkpoint) {
                     prof->last_checkpoint_name = prev_sp01_checkpoint;
-                    std::string save_err;
-                    if (save_me_profile(hud->save_dir(), *prof, save_err)) hud->notify_saved(1200);
+                    save_me_profile_later(hud->save_dir(), *prof);
                 }
             }
             const auto& fade = telemetry.fade;
@@ -953,6 +1002,11 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 std::string none;
                 if (options.me_sp01->player_view(view, none))
                     record.count_effects(device_frame, live_world, view, 960.f / 544);
+            }
+            for (MeProfileReceipt saved; take_me_profile_receipt(saved);) {
+                if (saved.ok) hud->notify_saved(1200);
+                else hud->notify_save_failed(4000, saved.error);
+                snapshot_log("%s", describe(saved).c_str());
             }
             // Each checkpoint, and where a sound gap happens, at most every five seconds.
             const auto sound = audio_out_stats();
@@ -1204,6 +1258,11 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             log_line(log, "stream_demand frame=%u level=%s request_us=%llu ready_us=%llu need_us=%llu margin_ms=%.3f",
                      d.frame, levels[d.level].package.c_str(), (unsigned long long)t.request,
                      (unsigned long long)t.visible, (unsigned long long)t.needed, t.margin()/1000.);
+        }
+        for (size_t i = 0; i < first_rooms.size(); i += 10) {
+            std::string row;
+            for (size_t k = i; k < std::min(i + 10, first_rooms.size()); ++k) row += " " + std::to_string(first_rooms[k]);
+            log_line(log, "stream_room from=%u us=%s", unsigned(i + 1), row.c_str() + 1);
         }
         for (const auto& w : stream_work)
             log_line(log, "stream_tick frame=%u world=%u tick_us=%u streaming_us=%u target_us=%u units=%u",

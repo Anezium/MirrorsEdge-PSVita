@@ -678,7 +678,7 @@ void play_sound(Vm& vm, Frame& f, Object* actor, uint8_t*) {
     auto* cue = vm.get_object(f);
     vm.get_bool(f);  // replication
     vm.get_bool(f);
-    vm.get_bool(f);  // stop with owner
+    const bool stop_with_owner = vm.get_bool(f);
     Vec3 position{};
     vm.get_struct(f, &position, sizeof position);
     const bool use_position = vm.last_parm_given();
@@ -688,7 +688,8 @@ void play_sound(Vm& vm, Frame& f, Object* actor, uint8_t*) {
     vm.get_bool(f);
     vm.finish(f);
     if (auto* audio = audio_instance(vm))
-        audio->actor_play_sound(actor, cue, use_position ? &position : nullptr, use_position, nullptr);
+        audio->actor_play_sound(actor, cue, use_position ? &position : nullptr, use_position, nullptr,
+                                stop_with_owner ? SoundTie::Unknown : SoundTie::Loose);
 }
 
 bool move_actor_delta(World& w, Object* actor, Vec3 delta, const Rot3* rotation = nullptr) {

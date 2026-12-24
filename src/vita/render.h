@@ -206,6 +206,8 @@ public:
     void mark_publication(int from, int to);
     bool open_levels(const std::string& path, size_t video_limit, bool phy_lights);
     bool bind_levels(const SceneData& scene, const std::vector<unsigned>& ids);
+    struct BindTimes { uint64_t shaders_us = 0, images_us = 0, tables_us = 0; };
+    const BindTimes& bind_times() const { return bind_times_; }  // of the last bind_levels
     // Render thread, before draw_frame: what this frame leaves in the record when it is on the screen.
     void set_device_frame(const DeviceRecord::Shown& shown) { device_frame_ = shown; }
     // What the frames since the last call lacked. Call it with no frame in flight.
@@ -699,6 +701,7 @@ private:
     unsigned longest_frame_ = 0;
     std::unique_ptr<levels::Allocator> level_allocator_;
     std::unique_ptr<levels::Resident> levels_;
+    BindTimes bind_times_;
     MeAirlinerTrail airliner_trail_;
     MemBlock airliner_alpha_;
     int airliner_slot_ = -1;
