@@ -97,6 +97,19 @@ bool Runtime::bind_layout(std::string* error) {
         *flag.to = apt::find_property(i.scene_type, flag.name);
         if ((!*flag.to || (*flag.to)->pk != PropKind::Bool) && bad.empty()) bad = flag.name;
     }
+    auto& t = i.types;
+    const struct { const char* path; Class** to; } types[] = {
+        {"Engine.UIState_Enabled", &t.enabled},          {"Engine.UIState_Disabled", &t.disabled},
+        {"Engine.UIState_Focused", &t.focused},          {"Engine.UIState_Active", &t.active},
+        {"Engine.UIState_Pressed", &t.pressed},          {"Engine.UIEvent", &t.event},
+        {"Engine.UIEvent_OnEnterState", &t.enter},       {"Engine.UIEvent_OnLeaveState", &t.leave},
+        {"Engine.UIEvent_Initialized", &t.initialized},  {"Engine.UIEvent_State", &t.state_event},
+        {"Engine.UIStateSequence", &t.state_sequence},   {"Engine.UIAction", &t.action},
+        {"Engine.SequenceAction", &t.sequence_action},   {"Engine.UIContextMenu", &t.context_menu}};
+    for (const auto& type : types) {
+        *type.to = linker.find_class(type.path);
+        if (!*type.to && bad.empty()) bad = type.path;
+    }
     if (!bad.empty()) *error = bad;
     return bad.empty();
 }

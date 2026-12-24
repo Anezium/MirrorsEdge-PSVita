@@ -1,0 +1,500 @@
+// The events of the widgets and the operations that hang on them. Unlike the sequences of a level, these run
+// to their end inside the call that raised the event.
+#include "core/ui/base.h"
+
+#include <algorithm>
+#include <cstring>
+
+namespace amr::ui {
+namespace {
+
+struct Link {  // SequenceOp.SeqOpOutputInputLink
+    Object* op;
+    int32_t input;
+};
+
+apt::Value entry(const Object* op, const char* list, int32_t i) { return apt::property(op, list).element(i); }
+uint8_t* writable(const apt::Value& value) { return const_cast<uint8_t*>(value.data); }
+void set_flag(const apt::Value& value, bool on) {
+    if (value.data && value.property->pk == PropKind::Bool) bool_set(value.property, writable(value), on);
+}
+std::string text_of(const apt::Value& value) {
+    return value.data && value.property->pk == PropKind::Str ? str_get(*reinterpret_cast<const ScriptArray*>(value.data))
+                                                             : std::string();
+}
+
+void append(Object* o, const char* list, Object* value) {
+    auto* property = apt::find_property(o->cls, list);
+    if (!property) return;
+    auto& array = *reinterpret_cast<ScriptArray*>(o->props + property->offset);
+    array_resize(array, array.num + 1, sizeof(Object*));
+    static_cast<Object**>(array.data)[array.num - 1] = value;
+}
+void remove_at(Object* o, const char* list, int32_t at) {
+    auto& array = *reinterpret_cast<ScriptArray*>(o->props + apt::find_property(o->cls, list)->offset);
+    auto** items = static_cast<Object**>(array.data);
+    std::memmove(items + at, items + at + 1, size_t(array.num - at - 1) * sizeof(Object*));
+    array_resize(array, array.num - 1, sizeof(Object*));
+}
+int32_t find_in(Object* o, const char* list, const Object* wanted) {
+    const auto array = apt::property(o, list).array();
+    for (int32_t i = 0; i < array.num; ++i)
+        if (static_cast<Object**>(array.data)[i] == wanted) return i;
+    return -1;
+}
+
+void raise(const Object* op, const char* links, int32_t i, bool always = false) {
+    const auto link = entry(op, links, i);
+    if (always || !link.field("bDisabled").flag()) set_flag(link.field("bHasImpulse"), true);
+}
+void raise_all(const Object* op) {
+    for (int32_t i = 0; i < apt::property(op, "OutputLinks").array().num; ++i) raise(op, "OutputLinks", i);
+}
+
+// ---- variables ----
+
+// The storage of a variable that can hold a value of this kind.
+apt::Value slot(const Object* variable, PropKind kind) {
+    const char* names[2] = {};
+    switch (kind) {
+    case PropKind::Object: names[0] = "ObjValue", names[1] = "ObjectValue"; break;
+    case PropKind::Int: names[0] = "IntValue"; break;
+    case PropKind::Str: names[0] = "StrValue", names[1] = "StringValue"; break;
+    case PropKind::Name: names[0] = "NameValue"; break;
+    case PropKind::Float: names[0] = "FloatValue"; break;
+    default: return {};
+    }
+    for (const char* name : names)
+        if (name)
+            if (const auto value = apt::property(variable, name); value.data && value.property->pk == kind) return value;
+    return {};
+}
+
+// USequenceOp.GetObjectVars and the like: all the variables of the links with this description.
+std::vector<apt::Value> slots(const Object* op, const std::string* text, PropKind kind) {
+    std::vector<apt::Value> out;
+    const auto links = apt::property(op, "VariableLinks");
+    for (int32_t i = 0; i < links.array().num; ++i) {
+        const auto link = links.element(i);
+        if (text && text_of(link.field("LinkDesc")) != *text) continue;
+        const auto variables = link.field("LinkedVariables").array();
+        for (int32_t k = 0; k < variables.num; ++k)
+            if (auto* variable = static_cast<Object**>(variables.data)[k])
+                if (const auto value = slot(variable, kind); value.data) out.push_back(value);
+    }
+    return out;
+}
+
+template<class T>
+void put_all(const Object* op, const char* text, PropKind kind, T value) {
+    const std::string wanted = text;
+    for (const auto& to : slots(op, &wanted, kind)) std::memcpy(writable(to), &value, sizeof value);
+}
+
+bool has_variable(const apt::Value& link) {
+    const auto variables = link.field("LinkedVariables").array();
+    for (int32_t k = 0; k < variables.num; ++k)
+        if (static_cast<Object**>(variables.data)[k]) return true;
+    return false;
+}
+
+void read_variables(Object* op) {  // USequenceOp 154, 0x00e0e240
+    const auto links = apt::property(op, "VariableLinks");
+    for (int32_t i = 0; i < links.array().num; ++i) {
+        const auto link = links.element(i);
+        const auto name = link.field("PropertyName").as<Name>(PropKind::Name);
+        if (name.none() || !has_variable(link)) continue;
+        const auto to = apt::property(op, names().str(name).c_str());
+        if (!to.data) continue;
+        const std::string text = text_of(link.field("LinkDesc"));
+        const bool list = to.property->pk == PropKind::Array;
+        const auto* kind_of = list ? prop_inner(to.property) : to.property;
+        const auto from = slots(op, &text, kind_of->pk);
+        if (list) {
+            auto& array = *reinterpret_cast<ScriptArray*>(writable(to));
+            const int32_t stride = prop_element_stride(kind_of);
+            if (kind_of->pk == PropKind::Str) continue;  // no operation of the interface has a list of texts
+            array_resize(array, int32_t(from.size()), stride);
+            for (size_t k = 0; k < from.size(); ++k)
+                std::memcpy(static_cast<uint8_t*>(array.data) + k * size_t(stride), from[k].data, size_t(stride));
+        } else if (to.property->pk == PropKind::Object) {  // 0x00e264a0: the first object of the right class
+            for (const auto& value : from) {
+                auto* object = value.object();
+                if (!object || (to.property->ref && !object->is_a(static_cast<Class*>(to.property->ref)))) continue;
+                std::memcpy(writable(to), &object, sizeof object);
+                break;
+            }
+        } else if (to.property->pk == PropKind::Int) {  // 0x00e1d370: the sum
+            int32_t sum = 0;
+            for (const auto& value : from) sum += value.as<int32_t>(PropKind::Int);
+            std::memcpy(writable(to), &sum, sizeof sum);
+        } else if (to.property->pk == PropKind::Float) {
+            float sum = 0;
+            for (const auto& value : from) sum += value.as<float>(PropKind::Float);
+            std::memcpy(writable(to), &sum, sizeof sum);
+        } else if (to.property->pk == PropKind::Str) {  // 0x00e1d8a0: one after the other
+            std::string all;
+            for (const auto& value : from) all += text_of(value);
+            str_set(*reinterpret_cast<ScriptArray*>(writable(to)), all);
+        } else if (to.property->pk == PropKind::Name && !from.empty()) {
+            std::memcpy(writable(to), from.back().data, sizeof(Name));
+        }
+    }
+}
+
+void write_variables(Object* op) {  // USequenceOp 150, 0x00e0e300
+    const auto links = apt::property(op, "VariableLinks");
+    for (int32_t i = 0; i < links.array().num; ++i) {
+        const auto link = links.element(i);
+        const auto name = link.field("PropertyName").as<Name>(PropKind::Name);
+        if (name.none() || !has_variable(link)) continue;
+        const auto from = apt::property(op, names().str(name).c_str());
+        if (!from.data) continue;
+        const std::string text = text_of(link.field("LinkDesc"));
+        const bool list = from.property->pk == PropKind::Array;
+        const auto* inner = list ? prop_inner(from.property) : from.property;
+        const auto to = slots(op, &text, inner->pk);
+        const int32_t count = list ? std::min<int32_t>(from.array().num, int32_t(to.size())) : int32_t(to.size());
+        for (int32_t k = 0; k < count; ++k)
+            prop_copy_elem(to[size_t(k)].property, writable(to[size_t(k)]), list ? from.element(k).data : from.data);
+    }
+}
+
+// ---- operations ----
+
+const ActionOps& action_ops(Runtime& r, const Object* op) {
+    auto& i = r.impl();
+    auto& found = i.actions[op->cls];
+    if (found) return *found;
+    found = std::make_unique<ActionOps>();
+    for (auto* type = static_cast<const Class*>(op->cls); type; type = type->super_class())
+        if (const auto it = i.action_tables.find(type->path()); it != i.action_tables.end()) {
+            if (!found->activated) found->activated = it->second.activated;
+            if (!found->update) found->update = it->second.update;
+        }
+    return *found;
+}
+
+// USequenceAction 0x00e12820: OnTdOpenScene for UIAction_TdOpenScene, on each target.
+void call_handler(Runtime& r, Object* op) {
+    if (!r.world.get_bool(op, "bCallHandler")) return;
+    std::string name = names().str(r.world.get_name(op, "HandlerName"));
+    if (r.world.get_name(op, "HandlerName").none()) {
+        const std::string type = names().str(op->cls->name);
+        const size_t at = type.find('_');
+        if (at == std::string::npos) return;
+        name = "On" + type.substr(at + 1);
+        r.world.set_name(op, "HandlerName", names().make(name));
+    }
+    for (int32_t i = 0; i < apt::property(op, "Targets").array().num; ++i)
+        if (auto* target = static_cast<Object**>(apt::property(op, "Targets").array().data)[i])
+            event_call(r, target, name.c_str(), {op});
+}
+
+void action_variables(Object* op) {  // UIAction 16C, 0x00e60160
+    put_all(op, "Player Index", PropKind::Int, apt::property(op, "PlayerIndex").as<int32_t>(PropKind::Int));
+    put_all(op, "Gamepad Id", PropKind::Int, apt::property(op, "GamepadID").as<int32_t>(PropKind::Int));
+}
+
+void action_activated(Runtime& r, Object* op) {  // UIAction 0x00e6ce60
+    if (r.world.get_bool(op, "bAutoTargetOwner") && !apt::property(op, "Targets").array().num)
+        if (auto* owner = owner_of_sequence(r, op)) append(op, "Targets", owner);
+    action_variables(op);
+    call_handler(r, op);
+}
+
+void action_over(Runtime& r, Object* op) {  // UIAction 0x00e6ceb0, SequenceOp 0x00e07f60
+    if (op->is_a(r.impl().types.action) && r.world.get_bool(op, "bAutoTargetOwner")) {
+        const auto targets = apt::property(op, "Targets").array();
+        if (targets.num == 1 && *static_cast<Object**>(targets.data) == owner_of_sequence(r, op)) remove_at(op, "Targets", 0);
+    }
+    if (r.world.get_bool(op, "bAutoActivateOutputLinks")) raise_all(op);
+}
+
+void compare_int(Runtime&, Object* op) {  // SeqCond_CompareInt 0x00e198a0
+    const int32_t a = apt::property(op, "ValueA").as<int32_t>(PropKind::Int);
+    const int32_t b = apt::property(op, "ValueB").as<int32_t>(PropKind::Int);
+    const bool result[] = {a <= b, a > b, a == b, a < b, a >= b};
+    for (int32_t i = 0; i < 5; ++i)
+        if (result[i]) raise(op, "OutputLinks", i, true);
+}
+
+void change_state(Runtime& r, Object* op) {  // UIAction_ActivateState 0x00e6cf90
+    r.world.set_bool(op, "bStateChangeFailed", false);
+    action_activated(r, op);
+    const int32_t player = apt::property(op, "PlayerIndex").as<int32_t>(PropKind::Int);
+    auto* type = static_cast<Class*>(apt::property(op, "StateType").object());
+    auto* state = apt::property(op, "TargetState").object();
+    bool failed = false;
+    if (!r.world.get_bool(op, "bCallHandler"))
+        for (int32_t i = 0; i < apt::property(op, "Targets").array().num; ++i) {
+            auto* target = static_cast<Object**>(apt::property(op, "Targets").array().data)[i];
+            if (!target || !apt::find_property(target->cls, "StateStack")) continue;
+            const bool done = state ? r.ops(target).activate_state(r, target, state, player) ||
+                                          find_in(target, "StateStack", state) >= 0
+                                    : activate_class(r, target, type, player) || active_state(target, type, player);
+            failed |= !done;
+        }
+    r.world.set_bool(op, "bStateChangeFailed", failed);
+    raise(op, "OutputLinks", failed ? 1 : 0);
+}
+
+void set_focus_action(Runtime& r, Object* op) {  // UIAction_SetFocus 0x00e6e4b0
+    action_activated(r, op);
+    const int32_t player = apt::property(op, "PlayerIndex").as<int32_t>(PropKind::Int);
+    for (int32_t i = 0; i < apt::property(op, "Targets").array().num; ++i) {
+        auto* target = static_cast<Object**>(apt::property(op, "Targets").array().data)[i];
+        if (target && apt::find_property(target->cls, "StateStack")) r.ops(target).set_focus(r, target, nullptr, player);
+    }
+}
+
+// ---- running ----
+
+Object* running_sequence(Runtime& r, Object* op) {  // 0x00e6ca60: a sequence of a state runs in the one above it
+    auto* sequence = apt::property(op, "ParentSequence").object();
+    auto* own = sequence;
+    while (sequence && sequence->is_a(r.impl().types.state_sequence))
+        sequence = apt::property(sequence, "ParentSequence").object();
+    return sequence ? sequence : own;
+}
+
+void queue(Object* sequence, Object* op, bool top) {  // USequence.QueueSequenceOp 0x00e0e530
+    if (!op || find_in(sequence, "ActiveSequenceOps", op) >= 0) return;
+    append(sequence, "ActiveSequenceOps", op);
+    if (top) return;
+    const auto list = apt::property(sequence, "ActiveSequenceOps").array();
+    auto** items = static_cast<Object**>(list.data);
+    std::rotate(items, items + list.num - 1, items + list.num);
+}
+
+void receive(Runtime& r, Object* sequence, Object* from, const Link& link) {  // USequenceOp 168
+    const auto input = entry(link.op, "InputLinks", link.input);
+    if (!input.data || input.field("bDisabled").flag()) return;
+    set_flag(input.field("bHasImpulse"), true);
+    const int32_t player = apt::property(from, "PlayerIndex").as<int32_t>(PropKind::Int);
+    if (const auto to = apt::property(link.op, "PlayerIndex"); to.data) std::memcpy(writable(to), &player, sizeof player);
+    if (link.op->is_a(r.impl().types.action))  // 0x00e5e680: one pad, the one of the player
+        if (const auto to = apt::property(link.op, "GamepadID"); to.data) std::memcpy(writable(to), &player, sizeof player);
+    queue(sequence, link.op, true);
+}
+
+void run(Runtime& r, Object* sequence, float dt) {  // USequence.ExecuteActiveOps 0x00e11ae0
+    auto& w = r.world;
+    std::vector<Object*> latent;
+    for (int step = 0; step < 1000; ++step) {
+        const auto active = apt::property(sequence, "ActiveSequenceOps").array();
+        if (!active.num) break;
+        auto* op = static_cast<Object**>(active.data)[active.num - 1];
+        remove_at(sequence, "ActiveSequenceOps", active.num - 1);
+        if (!op) continue;
+        read_variables(op);
+        const auto& ops = action_ops(r, op);
+        if (!w.get_bool(op, "bActive")) {
+            w.set_bool(op, "bActive", true);
+            const int32_t count = apt::property(op, "ActivateCount").as<int32_t>(PropKind::Int) + 1;
+            std::memcpy(writable(apt::property(op, "ActivateCount")), &count, sizeof count);
+            if (ops.activated) ops.activated(r, op);
+            event_call(r, op, "Activated", {});
+        }
+        const bool over = !ops.update || ops.update(r, op, dt);
+        w.set_bool(op, "bActive", !over);
+        std::vector<std::pair<Link, float>> next;
+        if (over) {
+            if (!op->is_a(r.impl().types.event)) action_over(r, op);
+            event_call(r, op, "Deactivated", {});
+            write_variables(op);
+        } else if (w.get_bool(op, "bLatentExecution")) {
+            latent.push_back(op);
+        }
+        const auto outputs = apt::property(op, "OutputLinks");
+        if (over || w.get_bool(op, "bLatentExecution"))
+            for (int32_t i = 0; i < outputs.array().num; ++i) {
+                const auto output = outputs.element(i);
+                if (!output.field("bHasImpulse").flag()) continue;
+                for (int32_t k = 0; k < output.field("Links").array().num; ++k) {
+                    const auto to = output.field("Links").element(k);
+                    const Link link{to.field("LinkedOp").object(), to.field("InputLinkIdx").as<int32_t>(PropKind::Int)};
+                    if (!link.op) continue;
+                    next.push_back({link, output.field("ActivateDelay").as<float>(PropKind::Float) +
+                                              entry(link.op, "InputLinks", link.input).field("ActivateDelay")
+                                                  .as<float>(PropKind::Float)});
+                }
+            }
+        for (int32_t i = 0; i < apt::property(op, "InputLinks").array().num; ++i)
+            set_flag(entry(op, "InputLinks", i).field("bHasImpulse"), false);
+        for (int32_t i = 0; i < outputs.array().num; ++i) set_flag(outputs.element(i).field("bHasImpulse"), false);
+        auto& delayed = r.impl().delayed;
+        for (const auto& item : next)
+            if (item.second > 0.f) {
+                const auto same = std::find_if(delayed.begin(), delayed.end(), [&](const Delayed& d) {
+                    return d.sequence == sequence && d.op == item.first.op && d.input == item.first.input;
+                });
+                if (same != delayed.end()) same->from = op, same->left = item.second;
+                else delayed.push_back({sequence, op, item.first.op, item.first.input, item.second});
+            }
+        for (auto item = next.rbegin(); item != next.rend(); ++item)
+            if (item->second <= 0.f) receive(r, sequence, op, item->first);
+    }
+    for (auto op = latent.rbegin(); op != latent.rend(); ++op)
+        if (w.get_bool(*op, "bActive")) queue(sequence, *op, true);
+}
+
+// The events of a list of operations, without the ones of the sequences inside (USequence.FindSeqObjectsByClass).
+void collect_events(Runtime& r, Object* container, const Class* type, std::vector<Object*>& out) {
+    const auto list = apt::property(container, "SequenceObjects").array();
+    for (int32_t i = 0; i < list.num; ++i)
+        if (auto* o = static_cast<Object**>(list.data)[i]; o && o->is_a(r.impl().types.event) && o->is_a(type))
+            out.push_back(o);
+}
+
+std::vector<Object*> events_of(Runtime& r, Object* o, const Class* type) {
+    std::vector<Object*> out;
+    if (auto* provider = apt::property(o, "EventProvider").object())
+        if (auto* container = apt::property(provider, "EventContainer").object()) collect_events(r, container, type, out);
+    const auto stack = apt::property(o, "StateStack").array();
+    for (int32_t i = 0; i < stack.num; ++i)
+        if (auto* sequence = apt::property(static_cast<Object**>(stack.data)[i], "StateSequence").object())
+            collect_events(r, sequence, type, out);
+    return out;
+}
+
+}  // namespace
+
+void write_args(const Function* fn, uint8_t* parms, const std::vector<Arg>& args) {
+    size_t i = 0;
+    for (auto* field = fn->children; field && i < args.size(); field = field->next) {
+        auto* p = dynamic_cast<Property*>(field);
+        if (!p || !(p->prop_flags & CPF_Parm) || p == fn->return_prop) continue;
+        const auto& arg = args[i++];
+        auto* to = parms + p->offset;
+        switch (p->pk) {
+        case PropKind::Object: case PropKind::Component: case PropKind::Class:
+            std::memcpy(to, &arg.object, sizeof arg.object); break;
+        case PropKind::Int: std::memcpy(to, &arg.number, sizeof arg.number); break;
+        case PropKind::Byte: *to = uint8_t(arg.number); break;
+        case PropKind::Bool: bool_set(p, to, arg.number != 0); break;
+        case PropKind::Name: std::memcpy(to, &arg.name, sizeof arg.name); break;
+        case PropKind::Float: std::memcpy(to, &arg.real, sizeof arg.real); break;
+        default: break;
+        }
+    }
+}
+
+bool event_call(Runtime& r, Object* o, const char* name, const std::vector<Arg>& args, bool* result) {
+    if (result) *result = false;
+    if (!o) return false;
+    return r.world.event_parms(
+        o, name, [&](Function* fn, uint8_t* parms) { write_args(fn, parms, args); },
+        [&](Function* fn, const uint8_t* parms) {
+            if (result && fn->return_prop && fn->return_prop->pk == PropKind::Bool)
+                *result = bool_get(fn->return_prop, parms + fn->return_prop->offset);
+        });
+}
+
+bool delegate_call(Runtime& r, Object* o, const char* name, const std::vector<Arg>& args, bool* result) {
+    if (result) *result = false;
+    const auto bound = apt::property(o, (std::string("__") + name + "__Delegate").c_str())
+                           .as<ScriptDelegate>(PropKind::Delegate);
+    if (bound.function.none()) return false;
+    return event_call(r, bound.object ? bound.object : o, names().str(bound.function).c_str(), args, result);
+}
+
+Object* owner_of_sequence(Runtime& r, Object* op) {
+    for (auto* outer = op ? op->outer : nullptr; outer; outer = outer->outer)
+        if (is_widget(r, outer) || outer->is_a(r.impl().scene_type)) return outer;
+    return nullptr;
+}
+
+// UIEvent 194: 0x00e61070 asks, 0x00e6ca60 runs.
+bool activate_event(Runtime& r, Object* event, int32_t player, Object* owner, Object* activator) {
+    auto& w = r.world;
+    const int32_t count = apt::property(event, "TriggerCount").as<int32_t>(PropKind::Int);
+    const int32_t most = apt::property(event, "MaxTriggerCount").as<int32_t>(PropKind::Int);
+    const float now = float(w.time());
+    const float delay = w.get_float(event, "ReTriggerDelay");
+    if (!owner || (most && count >= most)) return false;
+    if (count && delay != 0.f && now - w.get_float(event, "ActivationTime") <= delay) return false;
+    bool allowed = true;
+    if (delegate_call(r, event, "AllowEventActivation", {player, owner, activator, false}, &allowed) && !allowed) return false;
+    w.set_object(event, "EventOwner", owner);
+    w.set_object(event, "EventActivator", activator);
+    std::memcpy(writable(apt::property(event, "PlayerIndex")), &player, sizeof player);
+    const int32_t next = count + 1;
+    std::memcpy(writable(apt::property(event, "TriggerCount")), &next, sizeof next);
+    w.set_bool(event, "bActive", true);
+    w.set_float(event, "ActivationTime", now);
+    event_call(r, event, "Activated", {});
+    put_all(event, "Activator", PropKind::Object, activator);  // 0x00e5fee0
+    put_all(event, "Player Index", PropKind::Int, player);
+    put_all(event, "Gamepad Id", PropKind::Int, player);
+    if (event->is_a(r.impl().types.state_event)) put_all(event, "State", PropKind::Object, activator);  // 0x00e60090
+    raise_all(event);
+
+    auto* sequence = running_sequence(r, event);
+    if (!sequence) return false;
+    // What was waiting in the sequence comes after this event.
+    std::vector<Object*> waiting;
+    while (const int32_t n = apt::property(sequence, "ActiveSequenceOps").array().num) {
+        waiting.insert(waiting.begin(), static_cast<Object**>(apt::property(sequence, "ActiveSequenceOps").array().data)[n - 1]);
+        remove_at(sequence, "ActiveSequenceOps", n - 1);
+    }
+    queue(sequence, event, false);
+    run(r, sequence, 0.f);
+    for (auto* op : waiting) append(sequence, "ActiveSequenceOps", op);
+    return true;
+}
+
+void fire(Runtime& r, Object* o, int32_t player, const Class* event, Object* activator) {
+    for (auto* found : events_of(r, o, event)) activate_event(r, found, player, o, activator);
+    for (auto* parent = parent_of(r, o); parent; parent = parent_of(r, parent))  // 0x00c5ee40
+        for (auto* found : events_of(r, parent, event))
+            if (r.world.get_bool(found, "bPropagateEvent")) activate_event(r, found, player, o, activator);
+}
+
+bool Runtime::fire(Object* widget, const char* event_class, int32_t player, Object* activator) {
+    const auto* type = vm.linker().find_class(event_class);
+    if (!type) return false;
+    ui::fire(*this, widget, player, type, activator);
+    return true;
+}
+
+// The sequences of a widget hang on the ones of its owner, so that nothing is left without a sequence above.
+void make_events(Runtime& r, Object* o) {
+    auto* provider = apt::property(o, "EventProvider").object();
+    auto* container = provider ? apt::property(provider, "EventContainer").object() : nullptr;
+    if (!container) return;
+    Object* above = nullptr;  // 0x00c99ab0
+    for (auto* parent = parent_of(r, o); parent && !above; parent = parent_of(r, parent))
+        if (auto* its = apt::property(parent, "EventProvider").object()) above = apt::property(its, "EventContainer").object();
+    r.world.set_object(container, "ParentSequence", above);
+    const auto states = apt::property(o, "InactiveStates").array();
+    for (int32_t i = 0; i < states.num; ++i)
+        if (auto* state = static_cast<Object**>(states.data)[i])
+            if (auto* sequence = apt::property(state, "StateSequence").object())
+                r.world.set_object(sequence, "ParentSequence", container);
+}
+
+void tick_sequence(Runtime& r, Object* sequence, float dt) {
+    auto& delayed = r.impl().delayed;
+    std::vector<Delayed> due;
+    for (size_t i = 0; i < delayed.size();) {
+        if (delayed[i].sequence == sequence && (delayed[i].left -= dt) <= 0.f) {
+            due.push_back(delayed[i]);
+            delayed.erase(delayed.begin() + ptrdiff_t(i));
+        } else ++i;
+    }
+    for (const auto& item : due) receive(r, sequence, item.from, {item.op, item.input});
+    run(r, sequence, dt);
+}
+
+void action_class(Runtime& r, const char* path, const ActionOps& ops) { r.impl().action_tables[path] = ops; }
+
+void add_actions(Runtime& r) {
+    action_class(r, "Engine.SequenceAction", {call_handler});
+    action_class(r, "Engine.UIAction", {action_activated});
+    action_class(r, "Engine.SeqCond_CompareInt", {compare_int});
+    action_class(r, "Engine.UIAction_ActivateState", {change_state});
+    action_class(r, "Engine.UIAction_SetFocus", {set_focus_action});
+}
+
+}  // namespace amr::ui
