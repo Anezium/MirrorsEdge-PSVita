@@ -24,6 +24,10 @@ Any script can change `bCollideActors`, so the cache compared every watched flag
 - The list is valid when four numbers match: actor list revision, touch epoch, write epoch, linker
   generation. Otherwise it is rebuilt.
 
+Since 3fe88d0b the profile of Mirror's Edge follows the [counted stores into the marked fields](perf-touch-gates-counted.md)
+instead of `g_motion_write_epoch`, and since 59bf1b9b `object_generation()` instead of the linker generation. The former
+counter stays for `ME_TOUCH_GATES_SLOW` and for Alice.
+
 ## Why it is safe
 Only the exclusions that come from watched properties are cached: `CollideActors`, `bCollideActors`,
 `bWorldGeometry`, `CollisionComponent`. `bBlockActors`, positions and sizes are read live on each query.

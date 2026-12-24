@@ -158,6 +158,7 @@ World::World(Linker& lk, Vm& vm) : ui_(*this), lk_(lk), vm_(vm) {
     life_span_ = pick("LifeSpan", PropKind::Float);
     timers_prop_ = prop("Timers");
     static_prop_ = pick("bStatic", PropKind::Bool);
+    collision_props_ = {prop("bCollideActors"), prop("bWorldGeometry"), prop("CollisionComponent")};
     filter_static_ = lk.profile() == GameProfile::MirrorsEdge;
     no_delete_prop_ = pick("bNoDelete", PropKind::Bool);
     Object* ts = lk.find("Engine.Actor.TimerData", "ScriptStruct");
@@ -392,6 +393,7 @@ void World::set_object(Object* o, const char* n, Object* v) {
         }
         std::memcpy(a, &v, sizeof v);
         note_reference(o, v);
+        stored(o, p);
         if ((n[0] | 32) == 'c' && (n[1] | 32) == 'o') {
             static const uint32_t component = names().make("CollisionComponent").index;
             if (p->name.index == component) actor_collision_note_write();
@@ -1338,6 +1340,7 @@ void World::restore_checkpoint_clock(int frame, double seconds) {
     frame_ = frame;
     time_ = seconds;
     tick_dirty_ = true;  // the fields came back without a report
+    actor_collision_note_store();
     ++skip_zero_stores_;
     set_world_time(0.f);
 }
@@ -1428,10 +1431,12 @@ void World::sleep_tick(size_t slot) {
     tick_list_[slot]->lifetime |= kAsleep;
 }
 
-void World::field_stored(Object* owner, const Property* p) {
+void World::field_stored(Object* owner, const Property* p, bool lent) {
     ++watched_stores_;
     if (p == static_prop_) tick_dirty_ = true;
     else if (p == life_span_ || p == tick_disabled_) wake(owner);
+    else if (std::find(collision_props_.begin(), collision_props_.end(), p) != collision_props_.end())
+        actor_collision_note_store(lent);
     else ++skip_zero_stores_;
 }
 
@@ -2359,11 +2364,13 @@ void World::forget_unloaded_objects(const ObjectSet& removed) {
         }
         clear_camera_preset_references(*this, removed);
         if (kismet_) kismet_->remove_level(removed);
-        actor_collision_forget_objects(removed);
+        actor_collision_forget_objects(*this, removed);
         erase_keys(cooked_actor_refs_, removed);
         erase_keys(volume_model_bounds_, removed);
         forget_streamed_levels(removed);
         prune_level_objects(removed);
+    } else {
+        actor_collision_leave(*this, removed);
     }
     kynapse_remove_objects(removed);
     gfx_forget_objects(removed);

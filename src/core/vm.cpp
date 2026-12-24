@@ -419,7 +419,7 @@ uint8_t* Vm::get_ref(Frame& f, uint8_t* temp, Property** prop_out) {
     skipped_optional_ = false;
     step(f, f.object, temp);
     if (prop_addr) lend(prop_object, prop);
-    if (prop_addr) wrote(prop_object, prop);
+    if (prop_addr) lent(prop_object, prop);
     if (prop_out) *prop_out = prop;
     return prop_addr ? prop_addr : temp;
 }
@@ -451,8 +451,8 @@ void Vm::finish(Frame& f) {
 // --- object helpers -----------------------------------------------------------
 // The VM owns its frames. The object points directly to its frame, with
 // a chain only when multiple VMs share the same linked object graph.
-void Vm::field_written(Object* owner, const Property* p) {
-    if (world) world->field_stored(owner, p);
+void Vm::field_written(Object* owner, const Property* p, bool lent) {
+    if (world) world->field_stored(owner, p, lent);
 }
 
 StateFrame& Vm::state_of(Object* o) {
@@ -1125,7 +1125,7 @@ void Vm::call_function(Frame& caller, Object* self, Function* fn, uint8_t* resul
                 cur = prop_addr ? prop_addr : locals + p->offset;
                 if (prop_addr) lend(prop_object, p);
                 else prop_copy(p, locals + p->offset, t.data());
-                if (prop_addr) wrote(prop_object, prop);
+                if (prop_addr) lent(prop_object, prop);
                 outs.push(p, cur);
             } else {
                 cur = locals + p->offset;
