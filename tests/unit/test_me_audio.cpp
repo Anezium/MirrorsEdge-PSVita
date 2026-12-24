@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "core/audio_limit.h"
 #include "core/audio_data.h"
 #include "core/audio_ring.h"
 #include "core/audio_runtime.h"
@@ -368,6 +369,25 @@ static bool audible_music(const AudioRuntime& audio, const std::string& key) {
     return false;
 }
 
+TEST(me_audio_limit_of_one_sound) {
+    CueVoices voices;
+    // A cry of Faith: one at a time, and one of the last 0.8 s goes on unless two are too many.
+    CHECK_EQ(voices.play(1, 0.f, 1, .8f, 1), 0u);
+    CHECK_EQ(voices.play(2, .1f, 1, .8f, 1), 1u);
+    voices.end(1);
+    // The new one takes the slot of the first, so it is the one that stops.
+    CHECK_EQ(voices.play(3, 2.f, 1, .8f, 1), 3u);
+    voices.end(3);
+    voices.end(2);
+    CHECK_EQ(voices.playing(), 0);
+    // Limit 1 and at most 3: the first stops only after its time.
+    CHECK_EQ(voices.play(4, 3.f, 1, .5f, 3), 0u);
+    CHECK_EQ(voices.play(5, 3.2f, 1, .5f, 3), 0u);
+    CHECK_EQ(voices.play(4, 3.3f, 1, .5f, 3), 0u);  // the same component again: its time starts anew
+    CHECK_EQ(voices.playing(), 2);
+    CHECK_EQ(voices.play(6, 3.75f, 1, .5f, 3), voices.slot(0));
+}
+
 TEST(me_audio_sp00_first_course_has_no_cold_wave_variants) {
     const char* pack = std::getenv("ME_SIM_PERF_PACK");
     const char* alc = std::getenv("ME_SIM_PERF_ALC");
@@ -434,6 +454,18 @@ TEST(me_audio_sp00_first_course_has_no_cold_wave_variants) {
         PadSample pad{};
         pad.dt = 1.f / 30;
         for (int i = 0; i < 900; ++i) session.tick_pad(pad);
+        // The level places the hard wind 24 times. Above 20 at once the sound in the first slot stops (00B7DA60): the first
+        // wind, and then each new one, which gets the slot that is free.
+        std::vector<std::string> stopped;
+        for (const auto& line : audio->trace_lines())
+            if (const auto at = line.find(" limit of cue="); at != line.npos) {
+                stopped.push_back(line.substr(at + 14));
+                std::puts(line.c_str());
+            }
+        CHECK_EQ(stopped.size(), 4u);
+        CHECK_EQ(audio->stats().limited, 4);
+        for (size_t i = 0; i < stopped.size(); ++i)
+            CHECK(stopped[i] == std::string("Tutorial_Aud.A_Ambience_Wind.Wind.WindHard playing=21 ") + (i ? "new" : "first"));
         if (reader) {
             audio->flush_output();
             // As in the Edge: while long sounds play, their rest takes the room of the end of the plan, the ambience.

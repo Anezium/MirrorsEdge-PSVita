@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "audio_data.h"
+#include "audio_limit.h"
 #include "audio_prefetch.h"
 #include "audio_stream.h"
 #include "scripted_sound.h"
@@ -504,6 +505,7 @@ struct AudioRuntimeStats {
     int ambient_started = 0;
     int requests = 0;
     int finishes = 0;
+    int limited = 0;  // stopped by the limit of their cue
     int stops = 0;
     int native_calls = 0;
     uint64_t frames = 0;
@@ -692,6 +694,7 @@ private:
     struct CueEntry {
         AudioCueInfo info;
         std::vector<uint8_t> random_used;
+        CueVoices voices;
         bool captured = false;
     };
     struct Binding {
@@ -768,6 +771,9 @@ private:
     void trace_line(const std::string& line);
     void on_audio_event(const AudioMixer::Event& e);
     void finish_binding(uint32_t instance);
+    static uint64_t voice_key(const Object* component, uint32_t instance);
+    bool count_voice(CueEntry& entry, uint64_t key);
+    void end_voice(Object* cue, Object* component, uint32_t instance);
     void stop_binding(uint32_t instance, bool stopped);
     void apply_action(Object* op, Object* cue, float volume, float pitch, bool spatial,
                       const Vec3* location);
@@ -824,6 +830,7 @@ private:
     bool level_music_checked_ = false;
     uint64_t ambient_actor_revision_ = 0;
     std::vector<Object*> ranged_ambients_;
+    double real_time_ = 0;
     int frame_ = 0;
     AudioMixer::OutputSink sink_;
     CaptionObserver caption_observer_;

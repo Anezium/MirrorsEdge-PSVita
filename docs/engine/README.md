@@ -166,7 +166,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 228)
+## Behaviour of the original engine (`rule`, 229)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -202,6 +202,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Guards who come together are made over their hidden ticks](rule-guards-arrive-in-parts.md) | engine | host-proven | Three factories of the Office fire in one tick. |
 | [How a Kismet impulse travels, and when delays and nested sequences fire](rule-kismet-impulse-order.md) | engine | host-proven | A prefab sequence fired "NPC Spawned", "NPC Dead" and "tutorial done" at the same moment, and saves did nothing. |
 | [How a move track of a Matinee turns its actor](rule-matinee-turns-of-a-mover.md) | engine | host-proven | A vent and a car of Escape turned the wrong way round, up to 179 degrees off. |
+| [How many times one sound may play at once](rule-limit-of-one-sound.md) | engine | host-proven | Cries of Faith, a wire fence or shells on the ground could play over themselves many times. |
 | [How Matinee reads curves, fires events and gives back actors](rule-matinee-curves-and-events.md) | engine | host-proven | Event keys at time zero fired twice or never, and camera moves drifted from the original. |
 | [How the two games store directional light maps](rule-light-map-encoding.md) | engine | host-proven | Walls in shade received three to six times too much light, while bright walls looked right. |
 | [Interface scenes open, close and run their events with the scripts of the game](rule-interface-scenes.md) | engine | host-proven | The menus of the game are scenes of packages with scripts and small sequences. |
