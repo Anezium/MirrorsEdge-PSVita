@@ -176,4 +176,21 @@ struct Program {
 Program decode(const apt::Image& image, uint32_t template_id, bool visual = false);
 Program decode(const Object* system, bool visual = false);
 
+// The same from the objects of a template, one emitter at a time: a template takes longer than a tick has left.
+class Decoder {
+public:
+    Decoder(const Object* system, bool visual);
+    bool step();  // true once the last emitter is read
+    Program take() { return std::move(program_); }
+
+private:
+    void emitter(const Object* emitter);
+
+    const Object* system_;
+    bool visual_, full_ = false, unknown_ = false;
+    int next_ = 0;
+    Program program_;
+    std::string why_;
+};
+
 } // namespace amr::particles

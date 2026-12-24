@@ -1653,11 +1653,7 @@ bool Session::prepare_arrivals(const Levels& levels, uint64_t deadline) {
     if (auto* particles = w.particle_life())
         for (auto& i = work.prepared; i < lk.packages().size(); ++i, work.cursor = 0) {
             if (!contains(levels, lk.packages()[i]->name())) continue;
-            const auto& exports = lk.package_exports(i);
-            while (work.cursor < exports.size()) {
-                particles->prepare(exports[work.cursor++]);
-                if (work.cursor % 16 == 0 && expired("particles")) return false;
-            }
+            if (!particles->prepare(lk.package_exports(i), work.cursor, [&] { return expired("emitter"); })) return false;
         }
     ArrivalZone collision(ArrivalPhase::Collision);
     while (images.size() < levels.size()) {

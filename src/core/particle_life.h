@@ -16,6 +16,7 @@
 #pragma once
 
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_set>
@@ -35,6 +36,9 @@ struct ParticleLifeConfig {
     bool visual = false;
 };
 
+// Read a template at once and look at the clock after 16 objects, as before, not after each emitter:
+// ME_TEMPLATES_TOGETHER=1 on the host, templates_together.flag on the console.
+extern bool templates_together;
 extern bool begin_slow;  // trial switch: read the templates and the class fields while the actors start
 
 // Build the order of the tick from the whole actor list whenever it changes, as before:
@@ -77,9 +81,10 @@ public:
                     float start, float from, float to);
     void detached(Object* component);
     void begin_actor(Object* actor);
-    // Decode the template of a placed component before its actor starts. Nothing
-    // else happens: no record, no random number, no script.
-    void prepare(Object* component);
+    // Decode the templates of the placed components in a list, from `cursor` on, before their actors start. Nothing else
+    // happens: no record, no random number, no script. Stops when `over` says that the time is up: true once all is done.
+    bool prepare(const std::vector<Object*>& objects, size_t& cursor, const std::function<bool()>& over);
+    size_t templates() const;  // decoded and still held
     void actor_destroyed(Object* actor);
     // The actor joined the end of the actor list, or left it. Null for the actors of a level that
     // leaves, after remove() has taken their records.
@@ -103,6 +108,7 @@ public:
     // The tape view of a template: APT1 when the cook is loaded, else the
     // object graph. Cached per template object.
     std::shared_ptr<const particles::Program> program(Object* system);
+    bool read_step(Object* system);  // one emitter of a template that no one read yet; true once program() has it
 
     // Test hooks.
     uint64_t late_templates() const { return late_templates_; }  // decoded while an actor started
