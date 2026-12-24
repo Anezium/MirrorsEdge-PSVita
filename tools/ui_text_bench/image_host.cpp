@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "core/ui/widget_column.h"
 #include "core/ui/widget_image.h"
 #include "core/ui/widget_markup.h"
 #include "core/ui/widget_style.h"
@@ -99,6 +100,21 @@ int main() {
         } else if (kind == "E") {
             const float a = number(), b = number(), t = number();
             put(cosine_blend(a, b, t));
+        } else if (kind == "C") {
+            Column c;
+            for (float* v : {&c.width, &c.movement_offset, &c.movement, &c.left, &c.right, &c.select_top, &c.select_bottom,
+                             &c.select_opacity}) *v = number();
+            for (float& v : c.select) v = number();
+            for (float& v : c.stick) v = number();
+            const ColumnFrame frame = column_frame(c, number());
+            const float u = number(), v = number();
+            const float timeline = number(), right = number(), shadow = number(), left = number();
+            float at[4], pixel[4];
+            column_masks(frame, column_move(frame, timeline), u, v, at, at + 2);
+            column_pixel(frame, v, left, right, shadow, pixel);
+            put(frame.timeline);
+            for (float x : at) put(x);
+            for (float x : pixel) put(x);
         } else if (kind == "K") {
             std::cin >> n[0];
             const auto s = text();

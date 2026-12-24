@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -16,6 +17,8 @@ namespace {
 struct Pixels {
     int w = 0, h = 0;
     std::vector<uint8_t> rgba;
+    bool srgb = false, clamp = false;  // clamped across
+    std::vector<Pixels> smaller;
 };
 
 Pixels read(Object* object, TextureCacheSet& caches) {
@@ -31,6 +34,14 @@ Pixels read(Object* object, TextureCacheSet& caches) {
         decode_texture_mip(data.mips.front(), data.format, &out.rgba, &error)) {
         out.w = data.mips.front().width;
         out.h = data.mips.front().height;
+        out.srgb = data.srgb;
+        out.clamp = apt::property(object, "AddressX").as<uint8_t>(PropKind::Byte) == 1;
+        for (size_t i = 1; i < data.mips.size(); ++i) {
+            Pixels p;
+            if (!decode_texture_mip(data.mips[i], data.format, &p.rgba, &error)) break;
+            p.w = data.mips[i].width, p.h = data.mips[i].height;
+            out.smaller.push_back(std::move(p));
+        }
     } else {
         std::fprintf(stderr, "texture\t%s\t%s\n", object->path().c_str(), error.c_str());
     }
@@ -51,6 +62,54 @@ void sample(const Pixels& p, float u, float v, float* out) {
         }
 }
 
+// One channel of a mask: repeated, or clamped across, between two of its sizes, in linear light when it is sRGB.
+float mask(const Pixels& p, const float* at, float level, int channel) {
+    const auto one = [&](const Pixels& q) {
+        const float x = at[0] * float(q.w) - .5f, y = at[1] * float(q.h) - .5f;
+        const int x0 = int(std::floor(x)), y0 = int(std::floor(y));
+        const float fx = x - float(x0), fy = y - float(y0);
+        const auto wrap = [](int v, int n) { return (v % n + n) % n; };
+        float out = 0.f;
+        for (int j = 0; j < 2; ++j)
+            for (int i = 0; i < 2; ++i) {
+                const int across = p.clamp ? std::clamp(x0 + i, 0, q.w - 1) : wrap(x0 + i, q.w);
+                float v = float(q.rgba[4 * size_t(wrap(y0 + j, q.h) * q.w + across) + size_t(channel)]) / 255.f;
+                if (p.srgb) v = v <= .04045f ? v / 12.92f : std::pow((v + .055f) / 1.055f, 2.4f);
+                out += v * (i ? fx : 1.f - fx) * (j ? fy : 1.f - fy);
+            }
+        return out;
+    };
+    const float top = std::clamp(level, 0.f, float(p.smaller.size()));
+    const int low = int(top);
+    const auto size = [&](int i) -> const Pixels& { return i ? p.smaller[size_t(i - 1)] : p; };
+    const float a = one(size(low));
+    return top > float(low) ? a + (one(size(low + 1)) - a) * (top - float(low)) : a;
+}
+
+// The masks of the columns, by the parameters of the texture nodes of the material.
+struct Masks {
+    Pixels timeline, left, right, shadow;
+    bool ready = false;
+};
+Masks read_masks(const Object* material, TextureCacheSet& caches) {
+    Masks out;
+    while (material && std::string(names().str(material->cls->name)) != "Material")
+        material = apt::property(material, "Parent").object();
+    const auto nodes = apt::property(material, "Expressions");
+    for (int32_t i = 0; nodes.data && i < nodes.array().num; ++i) {
+        auto* texture = nodes.element(i).object() ? apt::property(nodes.element(i).object(), "Texture").object() : nullptr;
+        if (!texture) continue;
+        const std::string name = names().str(texture->name);
+        for (const auto& [key, to] : {std::pair<const char*, Pixels*>{"T_StickMovementTimeline_01", &out.timeline},
+                                      {"T_StickMaskLeft_01", &out.left}, {"T_StickMaskRight_01", &out.right},
+                                      {"T_StickMaskRightShadow_01", &out.shadow}})
+            if (name == key && !to->w) *to = read(const_cast<Object*>(texture), caches);
+    }
+    out.ready = out.timeline.w > 0 && out.left.w > 0 && out.right.w > 0 && out.shadow.w > 0;
+    if (!out.ready) std::fprintf(stderr, "texture\tthe masks of the columns\tnot read\n");
+    return out;
+}
+
 }  // namespace
 
 bool write_ui_picture(const ui::DrawList& list, int width, int height, const std::string& game, const std::string& file) {
@@ -59,10 +118,13 @@ bool write_ui_picture(const ui::DrawList& list, int width, int height, const std
     for (const auto& entry : std::filesystem::recursive_directory_iterator(game + "/TdGame/CookedPC/UI", ignored))
         if (entry.path().extension() == ".upk") caches.add_pc_owner(entry.path().stem().string(), entry.path().string());
     std::map<const Object*, Pixels> textures;
+    Masks masks;
+    const char* clock = std::getenv("ME_TIME");
     std::vector<float> image(size_t(width * height) * 3, .25f);
     for (const auto& q : list.quads) {
         const Pixels* texture = nullptr;
-        if (q.texture) {
+        if (q.column >= 0 && !masks.ready) masks = read_masks(q.texture, caches);
+        if (q.texture && q.column < 0) {
             auto [it, fresh] = textures.try_emplace(q.texture);
             if (fresh) it->second = read(q.texture, caches);
             texture = &it->second;
@@ -73,6 +135,27 @@ bool write_ui_picture(const ui::DrawList& list, int width, int height, const std
         if (!(w > 0.f) || !(h > 0.f)) continue;
         const int x0 = std::max(0, int(std::ceil(q.x[0] - .5f))), x1 = std::min(width, int(std::ceil(q.x[1] - .5f)));
         const int y0 = std::max(0, int(std::ceil(q.y[0] - .5f))), y1 = std::min(height, int(std::ceil(q.y[2] - .5f)));
+        if (q.column >= 0) {
+            if (!masks.ready) continue;
+            const auto frame = ui::column_frame(list.columns[size_t(q.column)], clock ? float(std::atof(clock)) : 0.f);
+            const float line[2] = {frame.timeline, frame.timeline};
+            const float move = ui::column_move(frame, mask(masks.timeline, line, 0.f, 1));
+            for (int y = y0; y < y1; ++y)
+                for (int x = x0; x < x1; ++x) {
+                    float left[2], right[2], next[2], pixel[4];
+                    const float u = q.u0 + (q.u1 - q.u0) * (float(x) + .5f - q.x[0]) / w;
+                    const float v = q.v0 + (q.v1 - q.v0) * (float(y) + .5f - q.y[0]) / h;
+                    ui::column_masks(frame, move, u, v, left, right);
+                    ui::column_masks(frame, move, u + (q.u1 - q.u0) / w, v, next, pixel);
+                    const float level = std::log2(std::max(1e-6f, (next[0] - left[0]) * float(masks.left.w)));
+                    const float under[2] = {right[0] - .5f, right[1]};
+                    ui::column_pixel(frame, v, mask(masks.left, left, level, 0), mask(masks.right, right, level, 1),
+                                     mask(masks.shadow, under, level, 0), pixel);
+                    auto* to = &image[3 * size_t(y * width + x)];
+                    for (int c = 0; c < 3; ++c) to[c] = to[c] * (1.f - pixel[3]) + std::clamp(pixel[c], 0.f, 1.f) * pixel[3];
+                }
+            continue;
+        }
         for (int y = y0; y < y1; ++y)
             for (int x = x0; x < x1; ++x) {
                 float t[4] = {1.f, 1.f, 1.f, 1.f};

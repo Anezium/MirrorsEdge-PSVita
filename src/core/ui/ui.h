@@ -19,6 +19,7 @@
 #include "core/objects.h"
 #include "core/particle_source.h"
 #include "core/props.h"
+#include "core/ui/widget_column.h"
 
 namespace amr {
 class Vm;
@@ -107,11 +108,13 @@ struct Quad {
     float u0, v0, u1, v1;
     float color[4];             // linear, alpha included
     uint8_t blend = 0;          // EBlendMode
+    int16_t column = -1;        // the column of a menu: `texture` is its material, its numbers are in DrawList.columns
 };
 struct DrawList {
     std::vector<Quad> quads;
+    std::vector<Column> columns;
     float alpha = 1.f;  // of the widget that draws now, with the ones of its owners
-    void clear() { quads.clear(); }
+    void clear() { quads.clear(), columns.clear(); }
 };
 
 // UIScreenObject, UIObject and UIScene. `self` is always the widget or the scene.

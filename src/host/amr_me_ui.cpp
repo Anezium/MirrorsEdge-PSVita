@@ -11,7 +11,7 @@
 //   amr_me_ui <dir> drive <Package.Scene> <seed> <orders>
 // writes random orders to the widgets and what they did, for tools/ui_tree_bench.
 // With ME_PICTURE=<file.ppm> it draws them too, and lists every quad. ME_GAME is then the folder of the PC game,
-// ME_FRAMES the number of updates before the keys, and again before the drawing.
+// ME_TIME the clock of the renderer in seconds, ME_FRAMES the number of updates before the keys, and again before the drawing.
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -26,6 +26,7 @@
 #include "core/instance.h"
 #include "core/linker.h"
 #include "core/me_save.h"
+#include "core/me_world.h"
 #include "core/natives_engine.h"
 #include "core/script.h"
 #include "core/ui/base.h"
@@ -208,6 +209,8 @@ int open(Linker& linker, const ConfigDb& config, float width, float height, cons
     World world(linker, vm);
     register_engine_actor_natives(vm, world);
     world.set_game_config(config);
+    MeNativeState state;  // the materials that the scripts make keep their parameters
+    vm.me_state = &state;
     ui::Runtime runtime(world, vm);
     auto made = [&](const char* path) { return vm.new_object(linker.find_class(path), nullptr, names().make(path)); };
     auto* player = made("Engine.LocalPlayer");

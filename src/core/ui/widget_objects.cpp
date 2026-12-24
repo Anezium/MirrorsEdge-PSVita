@@ -58,6 +58,51 @@ bool picture_size(const Object* picture, float* size) {
     return size[0] > 0.f && size[1] > 0.f;
 }
 
+// The value of a parameter: the one of the instance, or of the first of its parents that has one, or the one that the
+// material was made with.
+void parameter(const Object* material, const char* list, const char* expression, const char* name, float* to, int count) {
+    const auto key = names().make(name);
+    const auto take = [&](apt::Value value) {
+        if (value.data) std::memcpy(to, value.data, size_t(count) * sizeof *to);
+    };
+    for (int depth = 0; material && depth < 8; ++depth) {
+        const auto rows = apt::property(material, list);
+        for (int32_t i = 0; rows.data && i < rows.array().num; ++i)
+            if (rows.element(i).field("ParameterName").as<Name>(PropKind::Name) == key) return take(rows.element(i).field("ParameterValue"));
+        if (const auto nodes = apt::property(material, "Expressions"); nodes.data) {
+            for (int32_t i = 0; i < nodes.array().num; ++i) {
+                const auto* node = nodes.element(i).object();
+                if (node && apt::is_a(node, expression) && apt::property(node, "ParameterName").as<Name>(PropKind::Name) == key)
+                    return take(apt::property(node, "DefaultValue"));
+            }
+            return;
+        }
+        material = apt::property(material, "Parent").object();
+    }
+}
+bool read_column(const Object* picture, Column& c) {
+    if (!apt::is_a(picture, "MaterialInstance")) return false;
+    const Object* top = picture;
+    for (int depth = 0; top && depth < 8 && apt::is_a(top, "MaterialInstance"); ++depth)
+        top = apt::property(top, "Parent").object();
+    static const auto kColumn = names().make("M_MainMenuStick_01");
+    if (!top || top->name != kColumn) return false;
+    const auto number = [&](const char* name, float& to) {
+        parameter(picture, "ScalarParameterValues", "MaterialExpressionScalarParameter", name, &to, 1);
+    };
+    number("StickWidth", c.width);
+    number("MovementOffset", c.movement_offset);
+    number("MovementAmount", c.movement);
+    number("LeftSideOffset", c.left);
+    number("RightSideOffset", c.right);
+    number("SelectTop", c.select_top);
+    number("SelectBottom", c.select_bottom);
+    number("SelectOpacity", c.select_opacity);
+    parameter(picture, "VectorParameterValues", "MaterialExpressionVectorParameter", "SelectColor", c.select, 3);
+    parameter(picture, "VectorParameterValues", "MaterialExpressionVectorParameter", "StickColor", c.stick, 3);
+    return true;
+}
+
 // UIComp_DrawComponents, 0x00c8f4b0: true when the component has a fade, `alpha` is then its opacity now.
 bool run_fade(Runtime& r, Object* component, float* alpha) {
     const auto* kind = need(component, "FadeType");
@@ -575,9 +620,12 @@ void draw_image(Runtime& r, Object* component, const ImageBox& place, float alph
     if (!picture_size(picture, size)) size[0] = size[1] = 1.f;
     std::vector<Tile> tiles;
     image_tiles(size, mine, look, box, tiles);
+    int16_t column = -1;
+    if (Column c; read_column(picture, c)) column = int16_t(out.columns.size()), out.columns.push_back(c);
     for (const auto& t : tiles) {
         const float uv[4] = {t.u, t.v, t.u + t.ul, t.v + t.vl};
         quad(picture, t.x, t.y, t.w, t.h, uv, style.image_color, alpha, out);
+        out.quads.back().column = column;
     }
 }
 
