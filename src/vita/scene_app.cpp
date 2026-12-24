@@ -385,7 +385,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             prev.volume = l.volume_visible;
         }
         const bool changed = display.sample(*flight, session, resident);
-        if (!changed && !resident.completed()) return true;
+        const bool waited = resident.wait_ended();
+        if (!changed && !waited && !resident.completed()) return true;
         const auto start = now_us();
         const auto before = resident.generation();
         if (!resident.update(display.visible, display.ahead, [&] { renderer.wait_previous_frame(); },

@@ -578,7 +578,10 @@ bool Resident::update(const Names& visible, const Names& ahead, const Retire& re
             c.visible = true;
             if (changing && dir_.levels[i].vertices.bytes) visible_.push_back(&c);
         }
-        if (changing) ++generation_;
+        if (changing) {
+            ++generation_;
+            if (reads_after_show) show_wait_ = kReadsAfterShow;
+        }
     }
     if (!job_) {
         for (unsigned i = 0; i < wanted.size(); ++i) {
@@ -587,7 +590,7 @@ bool Resident::update(const Names& visible, const Names& ahead, const Retire& re
             if (job_) break;
         }
     }
-    if (!job_) {
+    if (!job_ && !show_wait_) {
         for (unsigned i = 0; i < wanted.size(); ++i) {
             if (wanted[i] != Guess || chunks_[i] || failed_[i]) continue;
             std::string deferred;

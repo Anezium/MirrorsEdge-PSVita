@@ -1212,6 +1212,7 @@ void Streaming::prepare_ahead() {
             levels[hint.target].package.c_str()));
         const bool begun = std::any_of(ahead_.begin(), ahead_.end(),
                                        [&](const auto& job) { return job->index == hint.target; });
+        if (reads_after_show && here && !begun && frame_ - hint.since < kReadsAfterShow) continue;
         if (here && (begun || !hint.attempted)) expect(hint.target, false, hint.paced);
     }
     for (size_t at = ahead_.size(); at-- > 0;) {
