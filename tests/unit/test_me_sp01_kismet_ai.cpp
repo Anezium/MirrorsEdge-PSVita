@@ -593,7 +593,7 @@ TEST(me_sp01_td_factory_reuses_pawn_controller_and_inventory) {
     CHECK_EQ(read_int_prop(w, node(8168), "DeathCount"), 0);
 
     // Check membership and succession through the same natives used by
-    // the factories. A duplicate add must not change the order.
+    // the factories.
     auto* second = w.get_object(b, "Controller");
     auto* third = w.get_object(replacement, "Controller");
     CHECK(second && third);
@@ -603,9 +603,12 @@ TEST(me_sp01_td_factory_reuses_pawn_controller_and_inventory) {
     };
     change("AddMember", second);
     change("AddMember", third);
-    change("AddMember", second);
     CHECK_EQ(count(new_team, "Members"), 3);
+    // A second add tells him again (0x0122cb10), and OnNewTeam of the script first takes him out of the team he has.
+    change("AddMember", second);
+    CHECK_EQ(count(new_team, "Members"), 2);
     change("RemoveMember", second);
+    CHECK_EQ(count(new_team, "Members"), 2);
     CHECK(w.get_object(new_team, "Leader") == ctrl);
     change("RemoveMember", ctrl);
     CHECK(w.get_object(new_team, "Leader") == third);
@@ -1998,6 +2001,8 @@ TEST(me_sp01_bot_directed_routes_and_usage) {
         w.set_vec(pawn, "Velocity", {});
         w.set_object(bot, "PathLimits", nullptr);
         // Compare every write for successful, failed and trivial searches.
+        float last_cost = w.get_float(bot, "RouteDist");
+        auto* last_goal = w.get_object(bot, "RouteGoal");
         for (auto r : routes) {
             auto* start = pt2(w, r.start);
             auto* goal = pt2(w, r.end);
@@ -2023,9 +2028,11 @@ TEST(me_sp01_bot_directed_routes_and_usage) {
                         w.get_float(bot, "RouteDist"), w.get_float(pawn, "NextPathRadius"));
             CHECK(first == (r.first ? pt2(w, r.first) : nullptr));
             CHECK_EQ(cache.array().num, r.hops);
-            CHECK_NEAR(w.get_float(bot, "RouteDist"), r.cost, .01);
+            // A search that fails leaves both as they were: only 0x011ef6a0, for a route found, writes them.
+            if (r.hops) last_cost = r.cost, last_goal = goal;
+            CHECK_NEAR(w.get_float(bot, "RouteDist"), last_cost, .01);
             CHECK_NEAR(w.get_float(pawn, "NextPathRadius"), r.radius, .01);
-            CHECK(w.get_object(bot, "RouteGoal") == (r.hops ? goal : nullptr));
+            CHECK(w.get_object(bot, "RouteGoal") == last_goal);
             if (!first || !r.hops) continue;
             CHECK(cache.element(0).object() == first);
             CHECK(cache.element(r.hops - 1).object() == goal);

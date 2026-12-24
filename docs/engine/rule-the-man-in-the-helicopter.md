@@ -31,5 +31,9 @@ physics the same bit for bit. NOT PROVEN: the scene itself, nobody has played it
 ## Gain
 None in time.
 
+Older test changed: the respawn loop of `tests/unit/test_me_respawn_reload.cpp` waits 900 ticks and not 600. On the soft mat she
+survives the fall of 2,500 and only the gunner can kill her; he does at tick 538 (441 before the policemen and the gunner followed the
+functions of the PC). MEASURED on the host. There is no recording of this place: how long the PC takes is not known.
+
 ## Limits and reuse
 What the base of an actor does when its physics changes is not part of the case.

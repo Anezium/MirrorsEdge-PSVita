@@ -14,10 +14,14 @@
 #include "core/vm.h"
 #include "core/world.h"
 #include "pkg_builder.h"
+#include "suite_fixture.h"
 #include "test.h"
 
 using namespace amr;
 using namespace amrtest;
+
+// The random numbers of the scripts go on from one case to the next: every case of the program starts with the same ones.
+static const EachCase same_numbers([] { core_natives_seed(0x12345678u); });
 
 namespace {
 
