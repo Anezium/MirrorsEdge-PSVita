@@ -168,6 +168,9 @@ void start_language(FILE* file, amr::MeProfile& profile) {
     if (sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_LANG, &console) < 0) console = -1;
     const auto card = amr::me_languages_on_card(root);
     profile.language = amr::me_start_language(card, profile.chosen_language, console);
+    // The languages with letters of their own have a package of fonts in a folder of their own.
+    amr::me_menu_folders = {std::string(root) + "/menus/" + amr::me_language_code(profile.language),
+                            std::string(root) + "/menus"};
     std::string line;
     for (const auto language : card) line += std::string(" ") + amr::me_language_code(language);
     std::fprintf(file, "language=%s console=%d chosen=%s card=%s\n", amr::me_language_code(profile.language), console,
@@ -360,7 +363,7 @@ void log_phase(FILE* file, const char* key, uint64_t start) {
 bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame& loading, amr::MeMenuOrder& order) {
     scene_log = file;
     amr::vita::Renderer renderer;
-    amr::vita::MenuDraw draw(menu_pack);
+    amr::vita::MenuDraw draw(menu_pack, amr::me_language_code(profile.language));
     const auto leave = [&](const std::string& why) {
         if (!why.empty()) report(file, "Real title: " + why);
         scene_log = nullptr;
@@ -373,7 +376,8 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
     std::string why;
     try {
         const auto begin = sceKernelGetProcessTimeWide();
-        amr::MeTitle title(root, {std::string(root) + "/menus", std::string(root) + "/plain"},
+        amr::MeTitle title(root, {std::string(root) + "/menus/" + amr::me_language_code(profile.language),
+                            std::string(root) + "/menus", std::string(root) + "/plain"},
                            amr::me_language_code(profile.language));
         title.start(&profile, profile_dir);
         title.menus().runtime().resize(960.f, 544.f);
@@ -951,6 +955,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
         session = std::make_unique<amr::MeWorld>(runtime);
         session->world.filter_static_ticks(!experiments.tick_all);
         const auto voices = amr::me_voice_dir(std::string(root) + "/audio", profile.language);
+        audio.set_captions(amr::me_language_code(profile.language));
         if (voices.empty() || !audio.init(voices)) {
             report(file, "SP00 audio open failed: " + std::to_string(audio.stats().output.open_error));
             return false;
@@ -1304,7 +1309,6 @@ int main() {
     const auto chapters = installed_chapters();
     SceIoStat st{};
     amr::me_real_menus = sceIoGetstat(AMR_VITA_DATA_ROOT "/real_menus.flag", &st) == 0;
-    amr::me_menu_folders = {std::string(root) + "/menus"};
     log(std::string("real menus: ") + (amr::me_real_menus ? "on" : "off"));
     // The last chapter with a live.flag starts at once.
     auto chapter = amr::MeChapter::SP00;

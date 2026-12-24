@@ -1742,7 +1742,7 @@ std::string audio_caption_utf8(const std::string& text) {
 }
 
 bool audio_write_captions(const std::string& path, const std::string& language,
-                          const std::vector<AudioWaveInfo>& waves) {
+                          const std::vector<AudioWaveInfo>& waves, bool utf8) {
     if (!caption_language(language)) return false;
     std::map<std::string, const AudioWaveInfo*> order;
     for (const auto& w : waves) {
@@ -1786,7 +1786,7 @@ bool audio_write_captions(const std::string& path, const std::string& language,
             std::memcpy(&bits, &cue.time, sizeof bits);
             put(at, bits);
             put(at + 4, bytes.size() - base);
-            append(audio_caption_utf8(cue.text));
+            append(utf8 ? cue.text : audio_caption_utf8(cue.text));
             at += 8;
         }
         if (bytes.size() > max_index) return false;

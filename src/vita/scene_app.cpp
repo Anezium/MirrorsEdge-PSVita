@@ -291,7 +291,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     MeCharacters cast;
     auto* hud = options.me_hud;
     auto* menus = options.me_sp01 ? options.me_sp01->story().menus() : options.me_world ? options.me_world->menus() : nullptr;
-    MenuDraw menu_draw(options.me_menu_pack);
+    MenuDraw menu_draw(options.me_menu_pack, hud ? me_language_code(hud->state().language) : "");
     static_assert(me_key::l == SCE_CTRL_LTRIGGER && me_key::r == SCE_CTRL_RTRIGGER &&
                   me_key::start == SCE_CTRL_START && me_key::select == SCE_CTRL_SELECT &&
                   me_key::all == (SCE_CTRL_START | SCE_CTRL_SELECT | SCE_CTRL_UP | SCE_CTRL_RIGHT |

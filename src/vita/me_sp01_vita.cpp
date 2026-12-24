@@ -1719,6 +1719,7 @@ bool Sp01VitaSession::boot(const Sp01VitaOptions& options, std::string& error) {
         if (!read_me_post(runtime_.linker, chapter_->persistent, post_, error)) return false;
         story_ = std::make_unique<sp01::Session>(runtime_);
         audio_.set_heard(options.heard);
+        audio_.set_captions(options.language);
         if (!audio_.init(zone_audio_dir(0))) {
             error = "SP01 audio open failed: " + std::to_string(audio_.stats().output.open_error);
             return false;

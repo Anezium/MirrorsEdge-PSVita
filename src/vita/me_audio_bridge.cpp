@@ -97,6 +97,7 @@ bool MeAudioBridge::init(const std::string& bank_dir, void (*log)(const char*), 
     if (port_owner || bank_dir.empty() || audio_instance()) return false;
     AudioRuntimeOptions options;
     options.asset_dir = bank_dir;
+    if (!captions_.empty()) options.captions = bank_dir.substr(0, bank_dir.find_last_of('/') + 1) + captions_ + "/audio.vst";
     options.threaded = true;
     options.timing = false;
     options.contacts = contacts;

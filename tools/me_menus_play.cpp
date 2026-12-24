@@ -12,6 +12,7 @@
 #include "core/player.h"
 #include "core/ui/base.h"
 #include "host/ui_picture.h"
+#include "vita/me_ui_gxm.h"
 #include "me_settings_effects.h"
 
 namespace {
@@ -90,6 +91,31 @@ const char* go_name(MeMenuOrder::Go go) {
 }
 }  // namespace
 
+// What the open scenes hold in video memory on the console, with the pack ME_PICTURES of me_cook_menus.
+void memory(MeMenus& menus) {
+    const char* pack = std::getenv("ME_PICTURES");
+    const char* language = std::getenv("ME_LANGUAGE");
+    ui::DrawList list;
+    menus.runtime().draw(list);
+    vita::MeUiGxm gxm;
+    if (language) gxm.set_language(language);
+    if (!pack || !gxm.init(pack)) return void(std::cout << "memory\tno pack " << gxm.error() << '\n');
+    gxm.stage(list, {});
+    gxm.flush();
+    size_t letters = 0, pages = 0, all = 0, missing = 0;
+    for (const auto& p : gxm.loaded()) {
+        if (p.source < 0) {
+            ++missing;
+            continue;
+        }
+        const auto bytes = gxm.pack()[size_t(p.source)].bytes;
+        all += bytes;
+        if (std::string(gxm.pack().name(size_t(p.source))).find("UI_Fonts_Final.") != std::string::npos) letters += bytes, ++pages;
+    }
+    std::cout << "memory\tletters " << letters << " in " << pages << " pages\tall " << all << "\theld " << gxm.counts().video_bytes
+              << "\twithout picture " << missing << '\n';
+}
+
 // The scenes that are open, over a grey ground. ME_GAME is the folder of the PC game, for the textures.
 void picture(MeMenus& menus, const std::string& file) {
     auto& r = menus.runtime();
@@ -104,7 +130,7 @@ void picture(MeMenus& menus, const std::string& file) {
     if (!write_ui_picture(list, ui::menu_fade(r), 1280, 720, game ? game : "", file, &r.world.linker())) std::cout << "no picture\n";
 }
 
-// Steps: a button, a number of frames to wait, picture:<file.ppm>, list:<word of a class name>, event:<game, pawn,
+// Steps: a button, a number of frames to wait, memory, picture:<file.ppm>, list:<word of a class name>, event:<game, pawn,
 // player>:<name>, to:<widget>, which goes down until that one has the focus, playable, which goes to where the pad rules,
 // effects, which reads what the options have done to a chapter, or save, which reads where profile.sav goes on.
 int main(int argc, char** argv) try {
@@ -138,6 +164,10 @@ int main(int argc, char** argv) try {
         say(menus, w, "start");
         for (int i = first; i < argc; ++i) {
             const std::string step = argv[i];
+            if (step == "memory") {
+                memory(menus);
+                continue;
+            }
             if (step.rfind("picture:", 0) == 0) {
                 picture(menus, step.substr(8));
                 continue;
@@ -216,8 +246,10 @@ int main(int argc, char** argv) try {
         for (std::string one; std::getline(in, one, ':');) out.push_back(one);
         return out;
     };
+    const char* asked = std::getenv("ME_LANGUAGE");
+    const std::string language = asked ? asked : "FRA";
     if (mode == "title") {
-        MeTitle title(data, cut(argv[4]), "FRA");
+        MeTitle title(data, cut(argv[4]), language);
         title.start(&profile, save);
         for (const auto& step : title.steps()) std::cout << "startup\t" << step << '\n';
         play(title.menus(), title.world(), 5, [&] { return title.frame(pad); });
@@ -228,7 +260,7 @@ int main(int argc, char** argv) try {
         me_real_menus = true;
         me_menu_folders = cut(argv[5]);
         MeRuntime rt;
-        if (!rt.boot(data, "FRA", [](const std::string& line) { std::cerr << line << '\n'; }, MeRuntime::Use::PrepareWorld)) return 1;
+        if (!rt.boot(data, language, [](const std::string& line) { std::cerr << line << '\n'; }, MeRuntime::Use::PrepareWorld)) return 1;
         MeWorld session(rt);
         if (!session.prepare(argv[4], error)) throw std::runtime_error(error);
         session.enable_menus(&profile, save, argv[6]);
@@ -250,7 +282,7 @@ int main(int argc, char** argv) try {
     const auto levels = sp01::read_levels(stage + "/zone0.levels");
     MeRuntime rt;
     me_menu_folders = cut(argv[5]);
-    sp01::boot(rt, data, stage + "/plain", levels, "FRA");
+    sp01::boot(rt, data, stage + "/plain", levels, language);
     sp01::Session session(rt);
     session.prepare(levels, stage);
     if (std::getenv("ME_NO_MENUS")) return session.start().error.empty() ? 0 : 1;
