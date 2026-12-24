@@ -3869,7 +3869,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         }
 #ifdef ME_VITA
         prepare_light(camera, new_colours);
-        prepare_hit(camera, new_colours);
+        prepare_hit(camera);
 #endif
     }
     draw_calls_ = 0;

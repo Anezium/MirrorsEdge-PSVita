@@ -669,23 +669,20 @@ private:
         } programs[kPrograms];
         Program vertex;
         SceGxmVertexProgram* vs = nullptr;
-        const SceGxmProgramParameter* row = nullptr;
-        MemBlock memory, mesh;  // two small pictures, the table and a black texture; the grid of two frames
+        MemBlock memory, mesh;  // two small pictures and a black texture; the grid of two frames
         HitGrid::Vertex* vertices[2]{};
         uint16_t* indices = nullptr;
-        uint32_t* table_pixels = nullptr;
-        std::unique_ptr<HitTable> table;
         SceGxmRenderTarget* target = nullptr;
         SceGxmColorSurface surface[2]{};
-        SceGxmTexture picture[2]{}, table_texture{}, black{}, depth{};
+        SceGxmTexture picture[2]{}, black{}, depth{};
         LensTerms lens;
         MeHitPicture now;
         int frame = 0;
-        bool seen = false, stale = true;  // as in LightPass
+        bool seen = false;
     } hit_;
     bool create_hit_pass(LogFn log);
     void release_hit_pass();
-    void prepare_hit(const Camera& camera, bool new_colours);
+    void prepare_hit(const Camera& camera);
     void draw_hit_lens();
     void draw_hit_step(HitPass::Which which);
     void draw_hit_grade(bool fades);

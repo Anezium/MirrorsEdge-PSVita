@@ -1,21 +1,16 @@
 // What a hit does to the finished scene: the blur of the lens, then the full-screen materials of the wound, the blow, the
-// fall and the flash. Each of them only takes a part of the light of a pixel away, a part that changes slowly over the
-// screen: a coarse grid of vertices holds it, and the colour table of the last pass has it as its second side. The
-// contrast of a wound is in it too, so it can be a little above 1. No GXM here: the host tools use the same numbers.
+// fall and the flash. The PC draws these after the grade, on the colours of the screen. Each of them only takes a part of a
+// pixel away, a part that changes slowly over the screen: a coarse grid of vertices holds it, and the last pass multiplies
+// what comes out of the colour table by it. No GXM here: the host tools use the same numbers.
 #pragma once
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstdint>
-#include <memory>
 
 #include "core/me_fade.h"
-#include "vita/added_light.h"
-#include "vita/lightmap_math.h"
-#include "vita/post_lut.h"
 
 namespace amr { namespace vita {
-// The materials of Startup_INT, M_FX_FullScreenFX_*, on the light of the scene before the exposure. u and v go from 0 at
+// The materials of Startup_INT, M_FX_FullScreenFX_*, on the colours of the screen, after the grade. u and v go from 0 at
 // the top left to 1.
 struct HitMaterials {
     static constexpr float pivot = .05f;  // the grey that the contrast of a wound does not move
@@ -27,24 +22,32 @@ struct HitMaterials {
     static float contrast(float health) { return 1 + (1 - health) * .25f; }
     static float grey(float health) { return std::clamp(1 - health, 0.f, .85f); }
 
-    // The part of the light that stays, for each channel. The square of the scene in the dark border of a light wound is
-    // left out: at most .02 of the light.
+    // The part of the colour that stays, for each channel. The square of the scene in the dark border of a light wound is
+    // left out: at most .02 of the colour.
+    struct Once {  // the same for the whole screen
+        float across, down, side, dark;
+        explicit Once(const MeHitPicture& hit) : across(.5f * std::sin(6.28318531f * hit.melee_side) + .5f),
+            down(.5f * std::cos(6.28318531f * hit.melee_side) - .5f), side(std::clamp(3 * hit.melee, 0.f, .95f)),
+            dark(.2f + .8f * hit.fall * std::sqrt(hit.fall)) {}
+    };
     static void left(const MeHitPicture& hit, float u, float v, float out[3]) {
+        left(hit, Once(hit), u, v, clear(hit.health, u, v), out);
+    }
+    static void left(const MeHitPicture& hit, const Once& once, float u, float v, float all, float out[3]) {
         out[0] = out[1] = out[2] = 1;
         if (hit.health < 1) {
-            const float all = clear(hit.health, u, v), red = hit.beat * (1 - all);
+            const float red = hit.beat * (1 - all);
             for (int k = 0; k < 3; ++k) out[k] = all;
             if (hit.health <= .4f) out[0] += (1 - all) * red * red;
         }
         if (hit.melee > 0) {
-            const float turn = 6.28318531f * hit.melee_side;
-            const float x = .5f * (.9f * u - .5f * std::sin(turn) - .5f), y = .5f * (.9f * v + .5f * std::cos(turn) - .5f);
-            const float t = std::pow((1 - std::sqrt(x * x + y * y)) * std::clamp(3 * hit.melee, 0.f, .95f), .75f);
-            out[1] *= 1 - t * t, out[2] *= 1 - t * t;
+            const float x = .5f * (.9f * u - once.across), y = .5f * (.9f * v + once.down);
+            const float t = (1 - std::sqrt(x * x + y * y)) * once.side, stays = 1 - t * std::sqrt(t);
+            out[1] *= stays, out[2] *= stays;
         }
         if (hit.fall > 0) {
             const float k = std::clamp(5 * hit.fall, 0.f, 1.f);
-            const float up = .2f + .8f * std::pow(hit.fall, 1.5f) + .6f * v;
+            const float up = once.dark + .6f * v;
             const float other = std::max(0.f, 1 - k + .3f * k * (1 - 5 * std::clamp(k * up * up, 0.f, 1.f)));
             out[0] *= 1 - .7f * k, out[1] *= other, out[2] *= other;
         }
@@ -76,11 +79,10 @@ struct HitMaterials {
     }
 };
 
-// The screen as a grid. A corner holds the row of the table for what stays of the light, in quarters of a row.
+// The screen as a grid. A corner holds what stays of the colour.
 struct HitGrid {
-    static constexpr int columns = 16, rows = 8, points = (columns + 1) * (rows + 1), corners = columns * rows * 6;
-    struct Vertex { float x, y; uint8_t row[4]; };
-    static constexpr int whole = 56, last = 63;  // the rows for all of the light and for the most, 1.27 times it
+    static constexpr int columns = 32, rows = 16, points = (columns + 1) * (rows + 1), corners = columns * rows * 6;
+    struct Vertex { float x, y; uint8_t part[4]; };
 
     static void indices(uint16_t* out) {
         for (int y = 0; y < rows; ++y) for (int x = 0; x < columns; ++x) {
@@ -88,55 +90,37 @@ struct HitGrid {
             for (int i : {a, b, b + 1, a, b + 1, a + 1}) *out++ = uint16_t(i);
         }
     }
-    // `death`: MeScreenFade::death_terms, or null. Its part that follows the depth is the work of the shader.
-    static void fill(const MeHitPicture& hit, const float* death, Vertex* out) {
+    static void fill(const MeHitPicture& hit, Vertex* out) {
+        const HitMaterials::Once once(hit);
+        // The border of a wound is the same in the four quarters of the screen.
+        float clear[rows / 2 + 1][columns / 2 + 1];
+        for (int y = 0; y <= rows / 2; ++y) for (int x = 0; x <= columns / 2; ++x)
+            clear[y][x] = hit.health < 1 ? HitMaterials::clear(hit.health, float(x) / columns, float(y) / rows) : 1;
         for (int y = 0; y <= rows; ++y) for (int x = 0; x <= columns; ++x) {
             const float u = float(x) / columns, v = float(y) / rows;
             float part[3];
-            HitMaterials::left(hit, u, v, part);
-            const float more = hit.health < 1 ? HitMaterials::contrast(hit.health) : 1;
-            const float a = u - .5f, b = (v - .5f) * 1.5f, dead = death ? std::max(0.f, death[1] - death[2] * (a * a + b * b)) : 1;
+            HitMaterials::left(hit, once, u, v, clear[std::min(y, rows - y)][std::min(x, columns - x)], part);
             Vertex to{u * 2 - 1, 1 - v * 2, {}};
-            for (int k = 0; k < 3; ++k) to.row[k] = uint8_t(std::min(float(last), std::sqrt(part[k] * dead * more) * whole) * 4 + .5f);
-            to.row[3] = 0;
+            for (int k = 0; k < 3; ++k) to.part[k] = uint8_t(std::min(1.f, part[k]) * 255 + .5f);
+            to.part[3] = 0;
             *out++ = to;
         }
     }
 };
 
-// What the last pass does to the stored colour before the table: scale, offset and limit of each channel, and what the
-// grey of the picture adds to all three. These two act on the curve of the scene, not on its light: near enough, and it
-// costs two instructions.
+// What the last pass does to a colour that comes out of the table, before the part of the grid: scale and offset of each
+// channel, and what the grey of the picture adds to all three.
 struct HitMix {
-    float mix[3], grey[3];
+    float mix[2], grey[3];
 
-    // `gain`: from linear light to the stored scene.
-    HitMix(const MeHitPicture& hit, float gain) {
-        float scale = 1, offset = 0;
-        if (hit.health < 1) {
-            // The contrast is a factor, which the grid has, and a part to take away before it. That one is the line through
-            // the true result for a dark and for a bright pixel.
-            const float much = HitMaterials::contrast(hit.health), fixed = HitMaterials::pivot * gain * (1 / much - 1);
-            const auto real = [&](float stored) {
-                return xbox_linear_to_gamma_fast(std::max(0.f, xbox_gamma_to_linear_fast(stored) + fixed));
-            };
-            constexpr float dark = .2f, bright = .7f;
-            scale = (real(bright) - real(dark)) / (bright - dark);
-            offset = real(dark) - scale * dark;
-        }
-        if (hit.flash > 0) {
-            const float more = 1 / xbox_linear_to_gamma_fast(1 / HitMaterials::flash(hit.flash));
-            scale *= more, offset *= more;
-        }
-        const bool capped = hit.flash > 0 || hit.fall > 0;
+    explicit HitMix(const MeHitPicture& hit) {
+        const float much = hit.health < 1 ? HitMaterials::contrast(hit.health) : 1;
         const float pale = hit.health < 1 ? HitMaterials::grey(hit.health) : 0;
-        // The middle of the first and of the last column of the table.
-        constexpr float side = float(LightTable::columns - 1) / LightTable::columns, half = .5f / LightTable::columns;
-        mix[0] = scale * (1 - pale) * side;
-        mix[1] = offset * side + half;
-        mix[2] = (capped ? std::min(1.f, xbox_linear_to_gamma_fast(gain)) : 1.f) * side + half;
+        const float gain = hit.flash > 0 ? HitMaterials::flash(hit.flash) : 1;
+        mix[0] = much * (1 - pale) * gain;
+        mix[1] = HitMaterials::pivot * (1 - much) * gain;
         const float weight[3] = {.3f, .59f, .11f};
-        for (int k = 0; k < 3; ++k) grey[k] = weight[k] * pale * scale * side;
+        for (int k = 0; k < 3; ++k) grey[k] = weight[k] * much * pale * gain;
     }
 };
 
@@ -160,26 +144,4 @@ struct LensTerms {
     }
 };
 
-// The colour table with the part of the light that stays as its second side, a square root.
-class HitTable {
-public:
-    static constexpr int columns = LightTable::columns, rows = LightTable::rows;
-    static constexpr size_t bytes = LightTable::bytes;
-    static_assert(rows == HitGrid::last + 1);
-    static constexpr float row_scale = 255.f / 4 / rows;  // from a corner of the grid, as a byte of 0 to 1, to the texture
-
-    HitTable() : place_(std::make_unique<std::array<uint16_t, size_t(columns) * rows>>()) {
-        for (int y = 0; y < rows; ++y) for (int x = 0; x < columns; ++x) {
-            const float root = float(y) / HitGrid::whole, stored = float(x) / (columns - 1);
-            const float light = xbox_gamma_to_linear_fast(stored) * root * root;
-            // All of it left: the same place, whatever the two curves do.
-            const float place = y == HitGrid::whole ? stored : std::clamp(xbox_linear_to_gamma_fast(light), 0.f, 1.f);
-            (*place_)[size_t(y) * columns + x] = uint16_t(place * (PostLut::size - 1) + .5f);
-        }
-    }
-    void build(const PostLut& lut, uint32_t* out) const { LightTable::colours(lut, place_->data(), place_->size(), out); }
-
-private:
-    std::unique_ptr<std::array<uint16_t, size_t(columns) * rows>> place_;
-};
 }}  // namespace amr::vita

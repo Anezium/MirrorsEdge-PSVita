@@ -543,26 +543,15 @@ TEST(me_transfer_room_above_white_for_the_glare) {
 } // namespace
 
 TEST(me_transfer_hit_pictures_match_the_materials_of_the_pc) {
-    MePost post;
-    PostLut lut;
-    lut.build_me(post, 2.f);
-    static const HitTable maker;
-    std::vector<uint32_t> table(size_t(HitTable::columns) * HitTable::rows);
-    maker.build(lut, table.data());
-    const float gain = 1 / lut.peak;
-    // One corner of the grid through the numbers of grade_hit_f.
-    const auto shown = [&](const MeHitPicture& hit, int column, int row, const float light[3], float out[3]) {
-        const HitMix mix(hit, gain);
+    // One corner of the grid through the numbers of grade_hit_f, on a colour of the screen.
+    const auto shown = [&](const MeHitPicture& hit, int column, int row, const float c[3], float out[3]) {
+        const HitMix mix(hit);
         std::vector<HitGrid::Vertex> grid(HitGrid::points);
-        HitGrid::fill(hit, nullptr, grid.data());
-        float c[3];
-        for (int k = 0; k < 3; ++k) c[k] = xbox_linear_to_gamma_fast(light[k] * gain);
+        HitGrid::fill(hit, grid.data());
         const float pale = c[0] * mix.grey[0] + c[1] * mix.grey[1] + c[2] * mix.grey[2] + mix.mix[1];
-        for (int k = 0; k < 3; ++k) {
-            const float place = std::min(c[k] * mix.mix[0] + pale, mix.mix[2]);
-            out[k] = LightTable::read(table.data(), (place * HitTable::columns - .5f) / (HitTable::columns - 1),
-                                      grid[size_t(row) * (HitGrid::columns + 1) + column].row[k] / 4.f / HitGrid::last, k);
-        }
+        for (int k = 0; k < 3; ++k)
+            out[k] = std::clamp((c[k] * mix.mix[0] + pale) *
+                                grid[size_t(row) * (HitGrid::columns + 1) + column].part[k] / 255.f, 0.f, 1.f);
     };
     MeHitPicture none, wound, deep, blow, fall, flash;
     CHECK(!none.shown() && !none.lens());
@@ -571,18 +560,26 @@ TEST(me_transfer_hit_pictures_match_the_materials_of_the_pc) {
     for (const auto* hit : {&none, &wound, &deep, &blow, &fall, &flash}) {
         for (int row = 0; row <= HitGrid::rows; ++row) for (int column = 0; column <= HitGrid::columns; ++column)
             for (float grey : {.002f, .02f, .1f, .3f, .7f}) {
-                const float light[3] = {grey * 1.1f, grey, grey * .9f};
+                const float colour[3] = {grey * 1.1f, grey, grey * .9f};
                 float ours[3], pc[3];
-                shown(*hit, column, row, light, ours);
-                std::copy_n(light, 3, pc);
+                shown(*hit, column, row, colour, ours);
+                std::copy_n(colour, 3, pc);
                 HitMaterials::apply(*hit, float(column) / HitGrid::columns, float(row) / HitGrid::rows, pc);
-                float stored[3];
-                for (int k = 0; k < 3; ++k) stored[k] = xbox_linear_to_gamma_fast(std::min(1.f, pc[k] * gain));
-                lut.apply(stored, pc);
-                for (int k = 0; k < 3; ++k) worst = std::max(worst, std::abs(ours[k] - pc[k]) * (hit == &none ? 4 : 1));
+                for (int k = 0; k < 3; ++k) worst = std::max(worst, std::abs(ours[k] - std::clamp(pc[k], 0.f, 1.f)));
             }
     }
-    CHECK(worst < 12.f / 255);
+    CHECK(worst < 6.f / 255);
+    // The PC game at the first roof, whole and wounded to 30 of 100: even spots of its two pictures, by their pixel.
+    MeHitPicture low;
+    low.health = .3f;
+    const float spots[][8] = {{280, 80, 27.7f, 21.9f, 64.1f, 16.3f, 15.3f, 23.2f}, {900, 680, 30.3f, 33.7f, 107.8f, 22.1f, 22.7f, 36.4f},
+                              {120, 80, 21.2f, 18.6f, 60.7f, 9.f, 8.9f, 14.f}, {200, 680, 30.f, 31.2f, 100.2f, 14.8f, 15.f, 23.9f},
+                              {520, 620, 48.7f, 53.7f, 156.9f, 48.5f, 49.7f, 76.1f}, {480, 660, 30.f, 33.4f, 105.9f, 25.8f, 26.4f, 42.3f}};
+    for (const auto& s : spots) {
+        float c[3] = {s[2] / 255, s[3] / 255, s[4] / 255};
+        HitMaterials::apply(low, (s[0] + .5f) / 1280, (s[1] + .5f) / 720, c);
+        for (int k = 0; k < 3; ++k) CHECK_NEAR(c[k] * 255, s[5 + k], 1.5f);
+    }
     // The side of the blow: from the right, the right of the picture loses its green.
     float left[3], right[3];
     HitMaterials::left(blow, .1f, .5f, left);
@@ -601,7 +598,7 @@ TEST(me_transfer_hit_pictures_match_the_materials_of_the_pc) {
     std::vector<uint16_t> corners(HitGrid::corners);
     HitGrid::indices(corners.data());
     std::vector<HitGrid::Vertex> grid(HitGrid::points);
-    HitGrid::fill(none, nullptr, grid.data());
+    HitGrid::fill(none, grid.data());
     double area = 0;
     for (size_t i = 0; i < corners.size(); i += 3) {
         const auto &a = grid[corners[i]], &b = grid[corners[i + 1]], &c = grid[corners[i + 2]];
