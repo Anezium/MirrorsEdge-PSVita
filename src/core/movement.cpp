@@ -2137,7 +2137,7 @@ struct TdPhysics {
             auto candidate = delta;
             if (side_allowed && h.normal.z < walkable && may_sidestep(h) &&
                 side_probe(tangent,candidate,h,w.get_bool(current(),"bUseCustomCollision"),false)) break;
-            hit_wall(h);
+            step_wall(h);
             if (mode() == PHYS_Falling) return;
             const auto n = me_safe_normal(h.normal,true);
             auto along = vmul(vsub(delta,vmul(n,vdot(n,delta))),1-h.time);
@@ -2154,7 +2154,7 @@ struct TdPhysics {
                     const auto lateral = me_safe_normal(vsub(along,vmul(h.normal,vdot(along,h.normal))),true);
                     if (side_probe(vmul(lateral,-1),along,h,false,true)) break;
                 }
-                hit_wall(h);
+                step_wall(h);
                 if (mode() == PHYS_Falling) return;
                 const auto rest = vmul(along,1-h.time);
                 const auto adjusted = alignment <= 0 ? slide_between(rest,n,second) : slide_on(rest,second);
@@ -2737,39 +2737,60 @@ struct TdPhysics {
         return vdot(desired,along)<0 ? Vec3{} : along;
     }
 
-    void fall_wall(const SweepHit& hit) {
-        // 00EFE520, falling path. The two actual +3BC implementations
-        // (01CEC270 and 01CF1BB8) both return false at 00B97720.
+    // 00EFE520, for a wall that is no pawn: the controller learns of it before the pawn does. True when the pawn must not.
+    // A policeman never crouches for a wall (bCanCrouch) and never steps around it (bAdjustFromWalls), so those two parts of
+    // the function are left out.
+    bool controller_takes_wall(const SweepHit& hit) {
         auto* c = controller();
-        if (!hit.actor || hit.actor->is_a(w.pawn_class())) return;
-        if (c && !w.get_bool(pawn,"bDirectHitWall")) {
-            const auto a = w.get_vec(pawn,"Acceleration");
-            if (a.x==0 && a.y==0 && a.z==0) return;
-            auto dir = velocity();
-            if (auto* p = w.get_object(c,"Pawn")) {
-                dir = c->is_a(movement_classes(w).controller)
-                    ? w.get_vec(p,"Velocity") : vsub(w.get_vec(c,"Destination"),w.get_vec(p,"Location"));
-            }
-            const auto fill = [&](Function* fn,uint8_t* args) {
-                fill_vec_parm(fn,args,"HitNormal",hit.normal);
-                fill_object_parm(fn,args,"Wall",hit.actor);
-            };
-            const bool glancing = vdot(me_safe_normal(dir),hit.normal)>w.get_float(c,"MinHitWall");
-            if (!glancing) {
-                bool consumed = false;
-                w.event_parms(c,"NotifyHitWall",fill,[&](Function* fn,const uint8_t* args) {
-                    if (auto* p = fn->return_prop) consumed = bool_get(p,args+p->offset);
-                });
-                if (consumed) return;
-            }
-            c = controller();
-            if (mode()==2 && w.get_bool(c,"bNotifyFallingHitWall")) {
+        if (!c || w.get_bool(pawn,"bDirectHitWall")) return false;
+        const auto a = w.get_vec(pawn,"Acceleration");
+        if (a.x==0 && a.y==0 && a.z==0) return true;
+        auto dir = velocity();
+        if (auto* p = w.get_object(c,"Pawn")) {
+            dir = c->is_a(movement_classes(w).controller)
+                ? w.get_vec(p,"Velocity") : vsub(w.get_vec(c,"Destination"),w.get_vec(p,"Location"));
+        }
+        const bool walking = mode()==PHYS_Walking;
+        const auto normal = walking ? me_safe_normal(hit.normal,true) : hit.normal;
+        const auto fill = [&](Function* fn,uint8_t* args) {
+            fill_vec_parm(fn,args,"HitNormal",normal);
+            fill_object_parm(fn,args,"Wall",hit.actor);
+        };
+        const bool glancing = vdot(me_safe_normal(dir,walking),normal)>w.get_float(c,"MinHitWall");
+        if (!glancing) {
+            bool consumed = false;
+            w.event_parms(c,"NotifyHitWall",fill,[&](Function* fn,const uint8_t* args) {
+                if (auto* p = fn->return_prop) consumed = bool_get(p,args+p->offset);
+            });
+            if (consumed || !w.is_live(pawn)) return true;
+        }
+        c = controller();
+        if (mode()==2) {
+            if (c && w.get_bool(c,"bNotifyFallingHitWall")) {
                 const auto old = velocity();
                 w.event_parms(c,"NotifyFallingHitWall",fill);
                 const auto v = velocity();
                 if (old.x!=v.x || old.y!=v.y || old.z!=v.z) w.set_bool(pawn,"bJustTeleported",true);
             }
-            if (glancing) return;
+        } else if (!glancing) {
+            move({0,0,-max_step_height(w,pawn)});  // 00EFEF3E: down from the step that met the wall
+        }
+        return glancing;
+    }
+
+    void fall_wall(const SweepHit& hit) {
+        if (!hit.actor || hit.actor->is_a(w.pawn_class())) return;
+        if (!controller_takes_wall(hit)) hit_wall(hit);
+    }
+
+    // A wall met by a step of the walk.
+    void step_wall(const SweepHit& hit) {
+        if (hit.actor && !hit.actor->is_a(w.pawn_class())) {
+            const bool batch = shape.sweep_batch != 0;
+            end_sweeps();
+            const bool taken = controller_takes_wall(hit);
+            if (batch && w.is_live(pawn) && mode()==PHYS_Walking) begin_sweeps();
+            if (taken) return;
         }
         hit_wall(hit);
     }
