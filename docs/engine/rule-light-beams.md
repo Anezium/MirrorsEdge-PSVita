@@ -3,8 +3,8 @@ title: Compute beams of light per pixel and add them to the decoded frame
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [85b834f5]
-files: [src/core/me_beam.h, tools/me_beam_material.h, tools/me_diffuse_material.h, tools/me_sp01_cook.cpp, src/vita/render.cpp, shaders/tex_beam_f.cg, shaders/tex_beam_noise_f.cg, shaders/tex_add_f.cg]
+commits: [85b834f5, 7c4a4a93, bccd8e2c, c1eaef49, 7845c880, 6c2c9825]
+files: [src/core/me_beam.h, tools/me_beam_material.h, tools/me_diffuse_material.h, tools/me_sp01_cook.cpp, src/vita/render.cpp, src/vita/beam_sides.h, src/vita/level_resident.cpp, shaders/tex_beam_f.cg, shaders/tex_beam_noise_v.cg, shaders/tex_beam_noise_f.cg, shaders/tex_add_f.cg, tools/me_beam_half.h, tools/me_beam_cost.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -41,6 +41,44 @@ A program can read the frame only if it is compiled with `shark_init` (compiler 
 `__nativecolor` with a `__regformat` output and a `FRAGCOLOR` input, and is created with
 `SCE_GXM_OUTPUT_REGISTER_FORMAT_DECLARED` and no blend info.
 
+### Cost of the pixels
+In the corridor of the Office (ticks 434 to 474) two shafts cover 1.3 screens, in up to four layers. On the console 40
+pictures in a row were late there, with a fragment time of 33 to 44 ms against 24 without beams. The programs read the
+frame because the PC adds linear light and the frame holds encoded colour. The best fixed blend is 2.5 to 6.7 steps
+away on average, so the read stays and the work around it shrinks:
+
+- **Backs.** A shaft gives light only where its normal is less than 60 degrees from the eye. Its material shows both
+  sides, so half of its pixels ran for nothing. One side cannot be the rule: the mesh of zone E0 is stretched and has
+  light on its back. `me::beam::dark_behind` is a bound over all pixels of a triangle and all eyes behind it; it takes the
+  packed corners with their rounding. `vita/beam_sides.h` asks it for every triangle of every level of detail when a
+  level is read. One doubt, or an actor that can move the mesh, and the draw keeps both sides. Cones have light on both.
+- **Early return.** A shaft leaves beyond 60 degrees, a cone where its texture is dark. In the final programs a `discard`
+  costs two instructions more than a `return` of the frame colour.
+- **Fewer instructions.** Shafts have a vertex program of their own for all that is linear over a triangle. The noise
+  is read at interpolated coordinates, so no read depends on the program. The light, the decode and the curve use
+  16 bits. The value goes to a byte without a range check, so the program clamps it to 255 first.
+
+COMPUTED from the compiled programs (`tools/gxp_cost.py`, and the place of the branch), not a time:
+
+| Program | Before | Now, lit pixel | Now, pixel without light |
+|---|---:|---:|---:|
+| shaft, card | 74, two dependent reads | 50, two prefetched reads | 13 |
+| cone | 56, two dependent reads | 62, the same reads | 21 |
+
+COMPUTED screens x instructions of all beams (`me_beam_cost`, half resolution):
+
+| Place | Before | Backs | + return | + short program | + cones |
+|---|---:|---:|---:|---:|---:|
+| Office, ticks 434 to 474, mean | 96.7 | 45.4 | 39.0 | 24.6 | 24.6 (-75 %) |
+| Office, ticks 780 to 920, mean | 47.2 | 44.2 | 24.5 | 16.1 | 16.1 (-66 %) |
+| 416 cameras along Flight, mean | 4.75 | | | | 2.40 (-49 %) |
+
+Three of the four shafts of the Office pass the test of the backs. The fourth misses it by the rounding of its normals.
+
+Console switches, both in the log: `beam_slow.flag` loads the first programs and draws both sides; `beam_backs.flag` only
+draws both sides, with the present programs. The `stream_chunk` line gives `beams`, `dark_behind` and `sides_us`, the time of
+the test on the reader thread. It takes 0.1 to 0.25 ms for a whole zone on a Mac.
+
 ## Why it is safe
 Only additive materials change. The vertex keeps its 24 bytes and its position; the last twelve bytes, light map UVs in
 other draws, hold the frame and the room. Batching and levels of detail copy them as they are. **Any other level format
@@ -66,10 +104,28 @@ cameras (E0). Mean distance, 0 to 1:
 `i02` and `i13` are .008 and .015 further away: there the old haze hid a surface that is too dark. The measured room
 against the exact depth of the same picture: a mean of .0005 to .005 in the corridors, .032 at the worst camera (`i14`).
 
+The cheaper programs, against the first ones, on the 8-bit frame:
+
+| Comparison | Values | Differ | Mean, steps | Most |
+|---|---:|---:|---:|---:|
+| text of the shaders, run on a processor with 16-bit floats, early return only | 3.6 M | 0 | 0 | 0 |
+| the same, cones | 1.2 M | 0 | 0 | 0 |
+| the same, short shaft program | 3.6 M | 3.9 % | .039 | 1 |
+| Office, 143 cameras, all layers and dark backs left out, rounded to nearest | 8.6 M | 3.8 % | .038 | 2 |
+| the same, rounded to zero | 8.6 M | 7.8 % | .079 | 2 |
+| Flight, 416 cameras, worst zone (E4), rounded to zero | 64 k | 19 % | .20 | 2 |
+| darkest quarter of the frame, Office | 1.1 M | | .006 to .044 | 2 |
+
+One pass over the frame moves a value by one step at most; two steps need several layers and are .03 to .1 % of the values
+of the Office. The rounding of the GPU is not documented, so the host model has both. Two more noise times give the same.
+`me_beam_is_called_dark_behind_only_when_no_eye_there_sees_light` tries 1,500 eyes behind each of 800 triangles that pass
+the test: no light. Half of the 2,200 refused triangles do have light there.
+
 ## Limits and reuse
 - Doors and lifts do not shorten a beam, and a room is a box: an open door in it gives an error of up to .2 on a few
   pixels.
 - A cone that goes through a wall is not drawn in the room behind.
 - The light that a lit additive glass reflects is left out (`additive-reflected-light-dropped`).
 - The long shafts of the office are not visible from the path of the player, so their pictures are not compared.
-- Not measured on a console yet.
+- The gain is not measured on a console yet. `sides_us` neither.
+- A zone that is loaded without the level pack draws both sides of its shafts.

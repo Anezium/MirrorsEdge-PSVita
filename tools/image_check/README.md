@@ -87,3 +87,13 @@ far the pixels under additive light are from the PC, and how far measured rooms 
 
 Exit code 1 means a level of detail changed a colour. Differences from the PC never fail the run: a surface in another
 place, a sign or a screen that is not cooked, bloom and blur count as well.
+
+## What the beams of light cost
+
+`me_beam_cost` takes the same geometry and counts the pixels of every beam: screens, layers, pixels without light and
+their reason. It also puts the beams on the 8-bit frame twice, with the first programs and with the present ones, and
+gives the difference in steps. A run with `ME_ROUTE_TICKS=1` writes the cameras.
+
+    me_beam_cost --scenes <chapter dir> --cameras TABLE.cameras.tsv [--threads 1] [--seconds 0] [--backs 1]
+
+It counts pixels. It says nothing about the time of the console.
