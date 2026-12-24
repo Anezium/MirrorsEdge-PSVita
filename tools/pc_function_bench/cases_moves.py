@@ -21,7 +21,7 @@ EVENTS = {
 }
 # The arguments that a case compares, and where a script function finds them.
 ARGUMENTS = {'SetMove': {'NewMove': (0, 'y'), 'bCheckCanDo': (8, 'b')}, 'AbortShimmy': {'bForceVelStop': (0, 'b')}, 'SetPawnRotation': {'RadAngle': (0, 'f')},
-             'StartShimmyAroundCorner': {'ShimmyAction': (0, 'y')}, 'CanShimmyAroundCorner': {'ShimmyAction': (0, 'y')}, 'UpdateGrabType': {'bMovingLeft': (0, 'b')}, 'TriggerDamage': {'Victim': (0, 'r')}}
+             'StartShimmyAroundCorner': {'ShimmyAction': (0, 'y')}, 'CanShimmyAroundCorner': {'ShimmyAction': (0, 'y')}, 'UpdateGrabType': {'bMovingLeft': (0, 'b')}, 'TriggerDamage': {'TracePawn': (0, 'r')}}
 ANSWERS = {'CanShimmyAroundCorner': 4}
 BASE, PHYSICS_BASE = 0x11FCE10, 0x1206DF0  # UTdMove::TickMove and UTdPhysicsMove::TickMove
 LOCAL_TRACE, BLOCKING_TRACE, CAN_UNCROUCH = (0x11F3F40, 0x11F4047), (0x11F97E0, 0x11F9857), (0x11FA8D0, 0x11FA9CF)
