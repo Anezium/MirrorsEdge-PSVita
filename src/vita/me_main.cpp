@@ -1079,7 +1079,9 @@ int main() {
         std::fprintf(file, "ME zone_commit_slow=%d\n", amr::vita::zone_commit_slow);
         if (sceIoGetstat(AMR_VITA_DATA_ROOT "/ai_arrival_1.flag", &mode_stat) == 0) amr::ai_arrival = amr::AiArrival::OnePerTick;
         if (sceIoGetstat(AMR_VITA_DATA_ROOT "/ai_arrival_2.flag", &mode_stat) == 0) amr::ai_arrival = amr::AiArrival::Stages;
-        std::fprintf(file, "ME ai_arrival=%d\n", int(amr::ai_arrival));
+        // The trial tool asks for each flag by its name.
+        std::fprintf(file, "ME ai_arrival=%d ai_arrival_1=%d ai_arrival_2=%d\n", int(amr::ai_arrival),
+                     amr::ai_arrival == amr::AiArrival::OnePerTick, amr::ai_arrival == amr::AiArrival::Stages);
         amr::unload_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/unload_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME unload_slow=%d\n", amr::unload_slow);
         amr::parse_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/parse_slow.flag", &mode_stat) == 0;

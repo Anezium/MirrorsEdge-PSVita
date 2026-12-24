@@ -6,7 +6,7 @@
 Every arm is the same window played at least twice. Beside each difference from the first arm stands the
 spread: how far apart the identical runs of one arm are, the larger of the two arms. A difference below
 twice the spread is "not proven". Then the single frames of each run: the worst second, the time under
-20 FPS and the longest frame, which a median and a p90 do not show. Last, the late frames alone: their share,
+20 FPS, the longest frame and the time held at 30, which a median and a p90 do not show. Last, the late frames alone: their share,
 what was the longest in them, and the mean of each own part of the tick there.
 """
 import argparse
@@ -66,6 +66,21 @@ def singles(rows):
 
 
 def held(rows):
+    """Percent of the play time in seconds of 29 pictures or more. Every picture ends one second of play."""
+    times = [r["interval"] for r in rows]
+    first = total = all_time = good = 0
+    for i, t in enumerate(times):
+        total += t
+        while total - times[first] >= 1e6:
+            total -= times[first]
+            first += 1
+        if total >= 1e6:
+            all_time += t
+            good += t * (i + 1 - first >= 29)
+    return 100 * good / all_time if all_time else None
+
+
+def spare(rows):
     """Percent of the frames at the 30 FPS cap whose tick was done early: a shorter tick shows nothing there."""
     return 100 * sum(r["interval"] <= CAP and r["join"] >= WAIT for r in rows) / len(rows)
 
@@ -148,13 +163,17 @@ def main():
             print(f"  {field:14s}" + " ".join(
                 f"{v:8.2f}{c:+8.2f}{s:8.2f} {'' if ok else 'not proven':12s}" for v, c, s, ok in cells).rstrip())
     print(f"{'single frames':16s}{'worst second':>14s}{'under 20 FPS':>14s}{'longest':>10s}{'mean FPS':>10s}"
-          f"{'held at 30':>12s}")
+          f"{'held at 30':>12s}{'time to spare':>15s}")
     for name, runs in arms:
         for i, rows in enumerate(runs, 1):
             worst, slow, longest = singles(rows)
             fps = 1e6 * len(rows) / sum(r["interval"] for r in rows)
             shown = "-" if worst is None else f"{worst:.1f} FPS"
-            print(f"{name + ' ' + str(i):16s}{shown:>14s}{slow:12.1f} %{longest:7.0f} ms{fps:10.2f}{held(rows):10.1f} %")
+            hold = held(rows)
+            hold = "-" if hold is None else f"{hold:.1f} %"
+            print(f"{name + ' ' + str(i):16s}{shown:>14s}{slow:12.1f} %{longest:7.0f} ms{fps:10.2f}{hold:>12s}{spare(rows):13.1f} %")
+    print("held at 30: share of play time in seconds with 29 pictures or more. time to spare: share of pictures at the"
+          " cap whose tick was done early")
     print(f"{'late frames':16s}{'share':>8s}{'tick':>9s}{'render':>9s}{'GPU':>9s}  longest, then the own parts in ms")
     for name, runs in arms:
         for i, rows in enumerate(runs, 1):

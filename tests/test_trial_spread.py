@@ -32,9 +32,18 @@ class SpreadTest(unittest.TestCase):
         self.assertEqual(longest, 100)
         self.assertIsNone(trial_spread.singles(run(1, [40000] * 5))[0])
 
-    def test_held_frames_wait_at_the_cap(self):
+    def test_held_time_is_in_seconds_of_29_pictures(self):
+        self.assertEqual(trial_spread.held(run(1, [33333] * 100)), 100)
+        # One picture of 200 ms spoils itself and the 27 after it: the 28th makes 29 pictures with it in one second.
+        times = [33333] * 60 + [200000] + [33333] * 60
+        first = 30  # the first second of play ends in picture 31
+        self.assertAlmostEqual(trial_spread.held(run(1, times)),
+                               100 * (1 - (200000 + 27 * 33333) / sum(times[first:])), delta=.01)
+        self.assertIsNone(trial_spread.held(run(1, [33333] * 5)))
+
+    def test_spare_frames_wait_at_the_cap(self):
         rows = [dict(interval=i, join=j) for i, j in ((33400, 5000), (33400, 100), (28000, 2000), (45000, 5000))]
-        self.assertEqual(trial_spread.held(rows), 50)
+        self.assertEqual(trial_spread.spare(rows), 50)
 
     def test_a_late_frame_waits_for_its_own_tick_or_for_the_frame_before(self):
         def frame(interval, tick, draw=5000, gpu=9000):
