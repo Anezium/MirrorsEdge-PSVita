@@ -372,6 +372,13 @@ void enter_octree(World& w, NavOctree& tree) {
     }
 }
 
+// 00EAEC30, and 01239F60 for a move node.
+bool usable_anchor(World& w, Object* node, Object* pawn, const AnchorFields& row) {
+    if (row.type ? row.never : never_anchor(node)) return false;
+    if (row.type ? row.move : apt::is_a(node, "TdMoveNode")) return row.skippable.flag(w, node);
+    return !row.blocked.flag(w, node) && (!row.flying.flag(w, node) || w.get_bool(pawn, "bCanFly"));
+}
+
 // What the octree holds around a pawn, in its order.
 struct Around {
     World& w;
@@ -392,12 +399,7 @@ struct Around {
         });
     }
 
-    // 00EAEC30, and 01239F60 for a move node.
-    bool usable(Object* node, const AnchorFields& row) const {
-        if (row.type ? row.never : never_anchor(node)) return false;
-        if (row.type ? row.move : apt::is_a(node, "TdMoveNode")) return row.skippable.flag(w, node);
-        return !row.blocked.flag(w, node) && (!row.flying.flag(w, node) || w.get_bool(pawn, "bCanFly"));
-    }
+    bool usable(Object* node, const AnchorFields& row) const { return usable_anchor(w, node, pawn, row); }
     bool from_here(Object* node, const AnchorFields& row, bool start) const {
         return start ? !row.destination_only.flag(w, node)
                      : !row.source_only.flag(w, node) && !row.make_source.flag(w, node);
@@ -566,7 +568,59 @@ Object* me_nearby_node(World& w, Object* pawn, Vec3 loc, bool start, float* away
 void me_find_bot_anchor(World& w, Object* controller) {
     auto* pawn = w.get_object(controller, "Pawn");
     if (!w.is_live(pawn)) return;
-    me_set_bot_anchor(w, pawn, me_nearby_node(w, pawn, w.get_vec(pawn, "Location"), true));
+    // 011E8040: the leader of a wide wall of shields looks with the size of the wall.
+    Object* shape = nullptr;
+    if (apt::is_a(controller, "TdAI_Riot") && w.get_bool(controller, "IAmShieldMaster") && me_wall_is_wide(controller))
+        shape = w.get_object(w.get_object(controller, "myPawn"), "CylinderComponent");
+    const float radius = w.get_float(shape, "CollisionRadius");
+    if (shape) w.set_float(shape, "CollisionRadius", w.get_float(controller, "FormationCollisionRadius"));
+    auto* node = me_nearby_node(w, pawn, w.get_vec(pawn, "Location"), true);
+    if (shape) w.set_float(shape, "CollisionRadius", radius);
+    me_set_bot_anchor(w, pawn, node);
+}
+
+// TdAI_Riot::IsWide (011EAF30): somebody holds the fourth or the fifth place.
+bool me_wall_is_wide(Object* controller) {
+    const auto clients = apt::property(controller, "Clients");
+    if (!clients) return false;
+    const int count = clients.array().num;
+    return (count > 3 && clients.element(3).object()) || (count > 4 && clients.element(4).object());
+}
+
+// TdAIController::UpdateAnchor (011E7EC0).
+void me_update_bot_anchor(World& w, Object* controller) {
+    if (w.get_bool(controller, "scriptingActivated")) return;
+    w.event(controller, "SetBestAnchor");
+    auto* pawn = w.get_object(controller, "Pawn");
+    if (!pawn || w.get_object(pawn, "Anchor")) return;
+    if (w.get_byte(w.get_object(controller, "myPawn"), "MovementState") == 1) w.event(controller, "NoReachableAnchor");
+}
+
+// TdAIController::GetNearestAnchor (011EAC10): the nearest usable node of the
+// level in a straight line, in the network where the pawn stood last.
+Object* me_nearest_anchor(World& w, Object* controller) {
+    auto* pawn = w.get_object(controller, "Pawn");
+    if (!pawn) return nullptr;
+    const auto number = [](Object* o, const char* name) { return apt::property(o, name).as<int32_t>(PropKind::Int); };
+    const int32_t mask = number(controller, "PathNetworkMask");
+    const int32_t network = number(w.get_object(controller, "myPawn"), "LastAnchorNetworkId");
+    const Vec3 at = w.get_vec(pawn, "Location");
+    path::Rows<AnchorFields> rows{me_path_slow};
+    Object* best = nullptr;
+    float nearest = 0.f;
+    for (auto* node = w.get_object(w.world_info(), "NavigationPointList"); node;) {
+        const auto& row = rows(node);
+        if (usable_anchor(w, node, pawn, row) && (!network || (number(node, "NetworkID") & mask) == (mask & network))) {
+            const Vec3 d = minus(row.position.location(w, node), at);
+            const float distance = (d.x*d.x + d.z*d.z) + d.y*d.y;
+            if (!best || nearest > distance) {
+                best = node;
+                nearest = distance;
+            }
+        }
+        node = row.next.link(w, node);
+    }
+    return best;
 }
 
 namespace {

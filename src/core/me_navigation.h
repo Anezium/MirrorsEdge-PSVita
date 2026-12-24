@@ -29,6 +29,9 @@ void me_unlink_navigation(World& w, const ObjectSet& removed);
 
 void me_set_bot_anchor(World& w, Object* pawn, Object* node);
 void me_find_bot_anchor(World& w, Object* controller);
+void me_update_bot_anchor(World& w, Object* controller);
+Object* me_nearest_anchor(World& w, Object* controller);
+bool me_wall_is_wide(Object* controller);
 Object* me_nearby_node(World& w, Object* pawn, Vec3 point, bool start, float* away = nullptr,
                        RouteRays* rays = nullptr);
 Object* me_node_on_link(World& w, Object* pawn, const std::vector<Object*>& route);
