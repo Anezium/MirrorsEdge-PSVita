@@ -17,6 +17,7 @@ void me_keep_guard_places(World& world, int count);
 // The guard who came last takes the empty place that has `before` others in front.
 void me_take_guard_place(World& world, Object* controller, int before);
 void me_check_bot_fire(World& world, Object* controller);
+void me_set_last_seen(World& world, Object* manager, Object* enemy, Vec3 place);
 // ATdBotPawn::IsCrouching: down, or on his way down or up.
 bool me_bot_crouches(World& world, Object* pawn);
 void me_tick_bot_aim(World& world, Object* controller, float dt);

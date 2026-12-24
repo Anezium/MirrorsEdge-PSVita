@@ -163,7 +163,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 115)
+## Behaviour of the original engine (`rule`, 123)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -252,9 +252,12 @@ Inside a kind, what any UE3 game can use comes first.
 | [A chain of script actions runs to its end in the tick it starts](rule-script-chains.md) | game | host-proven | Doors, lifts, films and arrivals started one to three ticks later than on the PC, one tick for each link of the script. |
 | [A factory sets its policeman up over eleven hidden ticks](rule-factory-bot-setup.md) | game | host-proven | Plaza, end of chapter 1. |
 | [A fresh TdActorFactoryAI spawn resolves the default template to Assault](rule-default-assault.md) | game | host-proven | At 01bPlaza_Tunnels six officers spawned without weapons. |
+| [A policeman has arrived when a colleague stands on the place, and on a slope](rule-guard-has-arrived.md) | game | host-proven | A policeman kept walking against a colleague who already stood on his node, and could miss a node on a slope. |
 | [A policeman is carried by a clip when he starts and stops, and turns before his node](rule-bot-start-stop.md) | game | host-proven | Policemen went round in circles, or turned on the spot, before the lift `Elev_R1-St1` (end of E6) and in the Plaza. |
 | [A policeman keeps the distance of his weapon, updated every tick](rule-combat-distances.md) | game | host-proven | Every policeman wanted to come closer, whatever his weapon and his distance. |
+| [A policeman looks at the corners of her body only when she is within 20 units](rule-guard-sight-close.md) | game | host-proven | The last lines of sight of a policeman, those to the corners of her body, were not the lines the PC draws. |
 | [A policeman looks at what he follows, and he blinks](rule-policeman-look.md) | game | host-proven | The policemen kept the head and the eyes of their clip. |
+| [A policeman off his nodes goes back to the nearest one while she looks away](rule-guard-off-his-nodes.md) | game | host-proven | A policeman pushed off his path network, or landed on a ledge without a node in reach, stood still for good. |
 | [A policeman walks or runs by his own rule, not by the speeds of the player](rule-policeman-walks-or-runs.md) | game | host-proven | At the first lift the policeman in front fired a second burst 50 ticks after the first, in 7 games of 10. |
 | [A policeman's route starts where he stands](rule-policeman-route-start.md) | game | host-proven | Policemen went back to a node behind them before they left, and took other nodes than on the PC. |
 | [A pursuit helicopter can change its target between air nodes](rule-pursuit-helicopter.md) | game | host-proven | The pursuit helicopter could stay between the roofs for the rest of the chase after the pilot changed targets. |
@@ -269,19 +272,24 @@ Inside a kind, what any UE3 game can use comes first.
 | [Release jump once the player clears the Avenue rail](rule-flight-rail-approach.md) | game | host-proven | After a checkpoint reload at frame 8469 in Flight, the automated player timed out on the way to the Avenue door. |
 | [Start a released body at the last completed animation pose](rule-body-release-pose.md) | game | host-proven | The first physical pose of an unseen bot could depend on an unrelated bone query. |
 | [Street officers receive their action impulses and crowd spawners update live agents](rule-street-actions.md) | game | host-proven | The continuous Flight route reached Plaza with six missing action reports after Avenue. |
+| [Suppression fire on the move, and a colleague in the line of fire](rule-guards-suppression-and-colleagues.md) | game | host-proven | Two small rules of the guns of the policemen were not those of the PC. |
 | [The actions of a leaving level end the policemen they made](rule-actions-clean-up-their-level.md) | game | host-proven | Policemen stayed alive when the level that had made them left. |
 | [The aim of a policeman closes in on the player he sees](rule-policeman-aim.md) | game | host-proven | No bullet of an ordinary policeman could hurt the player, in any chapter. |
 | [The arms stay behind a turn of the view, and sway](rule-arm-springs.md) | game | host-proven | Faith's arms and her weapon were glued to the view. |
+| [The breath of a clip goes in and out by its own flag](rule-breath-in-out.md) | game | host-proven | A clip with breaths takes one cue of a pair, in or out. |
 | [The breath of the player follows the speed](rule-breath-follows-speed.md) | game | host-proven | Faith did not breathe, at rest or in a run. |
 | [The clips of a scene call their steps, breath and blows](rule-scene-clip-events.md) | game | host-proven | The scenes played with the engine had their music and their voices, but not the sounds of their clips: no steps, no breath and no rustle of clothes of the player, no steps and no blows of the men. |
 | [The controller of a policeman stops with him, cuts his corners and remembers his route as on the PC](rule-guard-controller.md) | game | host-proven | The functions of `TdAIController` and `TdAIAnimationController` that the PC calls in chapters 0 and 1 had no comparison with the PC. |
 | [The fades of the HUD are drawn in the final colour pass, and a respawn opens from white](rule-hud-fades-in-the-colour-pass.md) | game | host-proven | The PC opens a respawn, a chapter and many cuts from white. |
 | [The hands take the pose of the weapon in the clips made for all weapons](rule-weapon-pose.md) | game | host-proven | The hands did not close on a shotgun or a machine gun; repaired from the machine code, not compared with a PC recording. |
 | [The hips of a policeman stay over his legs](rule-policeman-hips.md) | game | host-proven | When a policeman starts or stops, his body already looks at the player while his legs still turn. |
+| [The node of a place is one from which a policeman can walk](rule-guard-node-on-foot.md) | game | host-proven | A path search begins and ends at the node near a place. |
 | [The pause menu refuses the restart only while a lift holds the player, not whenever the PC does](rule-menu-restart-refused.md) | game | host-proven | A restart from the menu during the second lift of Flight, while the next level loads, left the player unable to change move: she ran, but could not barge the first door. |
 | [The picture of a death goes dark over three seconds, as the effect of the PC](rule-death-goes-dark-in-three-seconds.md) | game | host-proven | A death took 0.75 s to a black screen, with a red tint. |
 | [The policemen take cover](rule-guards-take-cover.md) | game | host-proven | On PC a policeman goes to cover when Faith holds a weapon, or when he is under fire, and she is far enough. |
+| [The squad looks for her on the ground, not at a place in the air](rule-guards-last-seen-place.md) | game | host-proven | Policemen who noticed, heard or touched her while she jumped, climbed or crossed an obstacle ran to her place in the air. |
 | [The zip line sweeps the full box of the player](rule-zip-line-sweeps-the-full-box.md) | game | host-proven | At the end of a cable the player hung 8.8 units inside the wall and fell along it from there. |
+| [What a link costs a policeman who looks for a way](rule-link-cost-guards.md) | game | host-proven | A policeman could choose another way than on the PC when floors, cover or colleagues count. |
 
 ## File formats (`format`, 13)
 

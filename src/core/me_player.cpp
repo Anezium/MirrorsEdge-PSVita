@@ -1483,15 +1483,7 @@ void td_ai_post_super_tick(Vm& vm, Frame& f, Object* controller, uint8_t*) {
         }
         if (auto* mine = w.get_object(controller, "myEnemy"); mine && w.get_byte(mine, "MovementState") == 1) {
             if (w.get_bool(controller, "EnemyVisible")) w.set_vec(controller, "LastActuallySeenLocation", eye);
-            // SetLastSeenLocation 0x01248940: once per tick for the whole squad.
-            if (now > w.get_float(manager, "LSLTimeStamp")) {
-                w.set_object(manager, "Enemy", mine);
-                if (w.get_byte(mine, "Physics") == 1)
-                    w.set_vec(manager, "LastSeenLocation", w.get_vec(mine, "Location"));
-                w.set_vec(manager, "LastSeenHeadLocation", eye);
-                w.set_bool(manager, "CheckedLastSeenLocation", false);
-                w.set_float(manager, "LSLTimeStamp", now);
-            }
+            me_set_last_seen(w, manager, mine, {});
         }
     }
 

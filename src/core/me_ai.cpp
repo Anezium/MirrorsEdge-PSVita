@@ -6,6 +6,7 @@
 #include "linker.h"
 #include "me_cover.h"
 #include "me_navigation.h"
+#include "me_path_fields.h"
 #include "me_trace.h"
 #include "me_world.h"
 #include "movement.h"
@@ -209,7 +210,7 @@ bool can_see_player(World& w, Object* bot, Object* manager, Object* player, Vec3
         auto target = w.get_vec(manager, "PlayerViewpointLocation");
         target.z += w.get_float(bot, "PlayerLookAtOffsetZ");
         if (clear(target)) return true;
-        if (distance_sq(from, target) > 400.f) return false;
+        if (distance_sq(from, pos) > 400.f) return false;
     } else {
         if (clear(pos)) return true;
         const float d2 = distance_sq(from, pos);
@@ -220,15 +221,15 @@ bool can_see_player(World& w, Object* bot, Object* manager, Object* player, Vec3
         if (d2 > .04f / .00015f) return false;
     }
 
-    // Only at very close range. Test the two corners left after dropping
-    // the nearest and furthest, preserving the original corner order.
-    Vec3 corners[] = {{pos.x+.2f,pos.y-.2f,pos.z}, {pos.x-.2f,pos.y+.2f,pos.z},
-                      {pos.x+.2f,pos.y+.2f,pos.z}, {pos.x-.2f,pos.y-.2f,pos.z}};
+    // Only at very close range: two of four corners. The PC leaves out the nearest and the furthest, but it measures
+    // them from the origin of the level and not from his eyes.
+    const Vec3 corners[] = {{pos.x-.2f,pos.y+.2f,pos.z}, {pos.x+.2f,pos.y+.2f,pos.z},
+                            {pos.x-.2f,pos.y-.2f,pos.z}, {pos.x+.2f,pos.y-.2f,pos.z}};
+    const auto off = [](Vec3 v) { return v.z*v.z + v.y*v.y + v.x*v.x; };
     int near = 0, far = 0;
     for (int i = 1; i < 4; ++i) {
-        const float d = distance_sq(from, corners[i]);
-        if (d < distance_sq(from, corners[near])) near = i;
-        if (d > distance_sq(from, corners[far])) far = i;
+        if (off(corners[i]) > off(corners[far])) far = i;
+        else if (off(corners[i]) < off(corners[near])) near = i;
     }
     for (int i = 0; i < 4; ++i)
         if (i != near && i != far && clear(corners[i])) return true;
@@ -263,7 +264,11 @@ bool suppression(World& w, Object* bot, const FireReads* fields) {
     const auto last = fields->last_actually_seen_location(w, bot);
     if (distance_sq(last, {}) == 0.f) return false;
     const float age = w.get_float(w.world_info(), "TimeSeconds") - fields->enemy_not_visible_time_stamp(w, bot);
-    return age > .6f && age < w.get_float(fields->my_template(w, bot), "SuppressionTime");
+    if (!(age > .6f && age < w.get_float(fields->my_template(w, bot), "SuppressionTime"))) return false;
+    // On his way (MoveTo 501, MoveToward 503, 0 for one that an unload marked) he does it at a walk only.
+    const auto* state = w.vm().current_state_frame(bot);
+    const bool moving = state && state->latent && (!state->latent_id || state->latent_id == 501 || state->latent_id == 503);
+    return !moving || w.get_byte(fields->my_pawn(w, bot), "CurrentWalkingState") == 2;
 }
 
 void td_suppression(Vm& vm, Frame& f, Object* self, uint8_t* result) {
@@ -289,11 +294,15 @@ Object* blocking_pawn(World& w, Object* manager, Object* bot, bool crouch, bool 
     const float margin = float(int_field(bot, "MaxDistFromLineToBlock"));
     for (int i = 0; i < count; ++i) {
         auto* other = peers.element(i).object();
-        if (!other || other == bot) continue;
+        if (!other || other == bot || !w.get_object(other, "Pawn")) continue;
         auto* ally = w.get_object(other, "myPawn");
         if (!ally || int_field(ally, "Health") <= 0) continue;
+        // He fires past a riot policeman at his side.
+        if (apt::is_a(other, "TdAI_Riot") &&
+            distance_sq(w.get_vec(ally, "Location"), w.get_vec(pawn, "Location")) < 200.f*200.f) continue;
         const auto head = w.get_vec(ally, "ViewPointLocation");
         Vec3 offset{head.x - eye.x, head.y - eye.y, head.z - eye.z};
+        Vec3 height{};  // the last one that is in his way
         float gap = std::numeric_limits<float>::max();
         for (int j = 0; j < 2; ++j, offset.z -= 50.f) {
             const float d2 = distance_sq(offset, {});
@@ -302,10 +311,11 @@ Object* blocking_pawn(World& w, Object* manager, Object* bot, bool crouch, bool 
             const Vec3 lateral{offset.x - projection*ray.x, offset.y - projection*ray.y,
                                offset.z - projection*ray.z};
             gap = std::min(gap, std::sqrt(distance_sq(lateral, {})));
+            height = offset;
         }
         if (gap < margin + std::min(1.f, gap/3000.f)*w.get_float(bot, "CurrentAimDispersion")) {
             if (update_dir && !w.get_byte(bot, "LineOfFireMoveDir")) {
-                const float side = -ray.y*offset.x + ray.x*offset.y + ray.z*(offset.z + 100.f);
+                const float side = -ray.y*height.x + ray.x*height.y + ray.z*height.z;
                 w.set_byte(bot, "LineOfFireMoveDir", side >= 0.f ? 1 : 2);
             }
             return ally;
@@ -614,6 +624,114 @@ void me_take_guard_place(World& w, Object* controller, int before) {
     }
 }
 
+namespace {
+Vec3 unit(Vec3 v) {
+    const float sq = v.x*v.x + v.y*v.y + v.z*v.z;
+    if (sq < 1.e-8f) return {};
+    const float s = 1.f / std::sqrt(sq);
+    return {v.x * s, v.y * s, v.z * s};
+}
+
+// The three places the squad remembers and what it knows of them.
+struct LastSeen {
+    World& w;
+    Object *manager, *enemy;
+
+    Vec3 at(const char* name) const { return w.get_vec(manager, name); }
+    bool is(const char* name) const { return w.get_bool(manager, name); }
+    void set(const char* name, bool v) const { w.set_bool(manager, name, v); }
+
+    // 012468D0. While she hangs, climbs or crosses something, her own place is no place to run to.
+    bool on_her_way() const {
+        switch (w.get_byte(enemy, "MovementState")) {
+        case 3: case 6: case 7: case 8: case 9: case 10: case 13: case 14: case 21: case 22: case 28: case 29: case 30:
+        case 31: case 37: case 47: case 49: case 50: case 51: case 52: case 73: case 81: return true;
+        default: return false;
+        }
+    }
+    void seen(Vec3 place) const {  // 01246AB0
+        const Vec3 last = at("LastSeenLocation"), old = at("OldLastSeenLocation");
+        if (distance_sq(old, last) > 10000.f) {
+            w.set_vec(manager, "ReallyOldLastSeenLocation", old);
+            w.set_vec(manager, "OldLastSeenLocation", last);
+        }
+        set("bLastSeenLocationHasBeenRestored", false);
+        set("bPredictedLastSeenLocationHasBeenSet", false);
+        set("bHaveTriedToPredict", false);
+        w.set_vec(manager, "LastSeenLocation", place);
+    }
+    void restore(Vec3 place) const {  // 01246B80
+        set("bLastSeenLocationHasBeenRestored", true);
+        const Vec3 old = at("OldLastSeenLocation");
+        w.set_vec(manager, "LastSeenLocation",
+                  distance_sq(old, place) < 4900.f ? at("ReallyOldLastSeenLocation") : old);
+    }
+    // 012481F0. The end of the nearest move she is heading for, within 700.
+    void predict() const {
+        set("bHaveTriedToPredict", true);
+        const Vec3 from = w.get_vec(enemy, "Location"), v = w.get_vec(enemy, "Velocity");
+        Vec3 heading = unit({v.x, v.y, 0.f});
+        if (heading.x == 0.f && heading.y == 0.f) {
+            const auto look = w.get_rot(enemy, "Rotation");
+            float ahead[3];
+            rot_to_vector(look.pitch, look.yaw, ahead);
+            heading = {ahead[0], ahead[1], ahead[2]};
+        }
+        float best = 1.e8f;
+        for (auto* node = w.get_object(w.world_info(), "NavigationPointList"); node;
+             node = w.get_object(node, "nextNavigationPoint")) {
+            const Vec3 at = w.get_vec(node, "Location");
+            const float away = distance_sq(from, at);
+            if (!(best > away) || away > 1000.f * 1000.f || !apt::is_a(node, "TdMoveNode")) continue;
+            const Vec3 half = actor_shape(w, node).half_extent;
+            const auto out = [](float d, float size) { d = std::max(0.f, std::fabs(d) - size); return d * d; };
+            if (out(from.x - at.x, half.x) + out(from.y - at.y, half.y) + out(from.z - at.z, half.z) > 700.f * 700.f)
+                continue;
+            auto* spec = path::reach_spec(node, w.get_object(node, "Destination"));
+            if (!spec || !apt::is_a(spec, "TdMoveReachSpec")) continue;
+            const Vec3 a = w.get_vec(w.get_object(spec, "Start"), "Location"), b = w.get_vec(path::endpoint(spec), "Location");
+            const Vec3 way = unit({b.x - a.x, b.y - a.y, 0.f});
+            if (!(way.x * heading.x + way.y * heading.y > .8f)) continue;
+            w.set_vec(manager, "LastSeenLocation", b);
+            set("bPredictedLastSeenLocationHasBeenSet", true);
+            best = away;
+        }
+    }
+    void in_the_air() const {
+        const Vec3 at = w.get_vec(enemy, "Location");
+        if (w.get_vec(enemy, "Velocity").z == 0.f) return;
+        SweepHit floor;
+        if (me_trace::world_ray(enemy, at, {at.x, at.y, at.z - 350.f}, 0x2286, floor, nullptr))
+            seen({floor.location.x, floor.location.y, floor.location.z + 80.f});
+        else if (!is("bHaveTriedToPredict")) predict();
+        else if (!is("bPredictedLastSeenLocationHasBeenSet") && !is("bLastSeenLocationHasBeenRestored")) restore(at);
+    }
+};
+}  // namespace
+
+// 01248940. Where the squad looks for her: once in a tick for all of them, and never a place in the air.
+void me_set_last_seen(World& w, Object* manager, Object* enemy, Vec3 place) {
+    const float now = w.get_float(w.world_info(), "TimeSeconds");
+    if (w.get_float(manager, "LSLTimeStamp") >= now) return;
+    const LastSeen last{w, manager, enemy};
+    if (!enemy) {
+        w.set_vec(manager, "LastSeenHeadLocation", place);
+        last.seen(place);
+    } else {
+        w.set_object(manager, "Enemy", enemy);
+        if (last.on_her_way()) {
+            if (!last.is("bHaveTriedToPredict")) last.predict();
+        } else if (w.get_byte(enemy, "Physics") == 1) {
+            last.seen(w.get_vec(enemy, "Location"));
+        } else {
+            last.in_the_air();
+        }
+        w.set_vec(manager, "LastSeenHeadLocation", w.get_vec(manager, "PlayerViewpointLocation"));
+    }
+    w.set_bool(manager, "CheckedLastSeenLocation", false);
+    w.set_float(manager, "LSLTimeStamp", now);
+}
+
 void me_tick_bot_sight(World& w, Object* bot) {
     // TdAIController (011EAB60) and TdAIManager (012474B0). The script
     // advances the shared index once per tick, including after a recycle.
@@ -625,8 +743,13 @@ void me_tick_bot_sight(World& w, Object* bot) {
     const auto bots = apt::property(manager, "AIControllers");
     const int count = bots.array().num;
     if (count <= 0) return;
-    const int index = int_field(manager, "UpdateVisibilityIndex");
-    if (bots.element(index >= 0 && index < count ? index : count - 1).object() != bot) return;
+    int index = int_field(manager, "UpdateVisibilityIndex");
+    if (index < 0 || index >= count) {
+        index = count - 1;
+        if (auto* p = w.prop_of(manager, "UpdateVisibilityIndex"); p && p->pk == PropKind::Int)
+            std::memcpy(manager->props + p->offset, &index, sizeof index);
+    }
+    if (bots.element(index).object() != bot) return;
     if (can_see_player(w, bot, manager, player, w.get_vec(pawn, "ViewPointLocation"))) {
         const auto event = names().make("SeePlayer");
         if (w.vm().is_event_probed(bot, event))

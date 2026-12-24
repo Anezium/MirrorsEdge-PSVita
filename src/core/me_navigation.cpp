@@ -431,6 +431,23 @@ struct Around {
         });
     }
 
+    // 00EAA8A0: every entry whose box comes within this distance, in the order of the octree.
+    std::vector<NavOctree::Entry> within(float radius) {
+        std::vector<NavOctree::Entry> out;
+        auto* state = w.vm().me_state;
+        NavOctree own;
+        auto& tree = state ? state->navigation : own;
+        enter_octree(w, tree);
+        const Vec3 all{radius, radius, radius};
+        tree.visit({minus(at, all), along(at, all, 1.f)}, [&](const NavOctree::Entry& e) {
+            const auto beyond = [](float low, float x, float high) { return std::max({low - x, 0.f, x - high}); };
+            const Vec3 d{beyond(e.box.lo.x, at.x, e.box.hi.x), beyond(e.box.lo.y, at.y, e.box.hi.y),
+                         beyond(e.box.lo.z, at.z, e.box.hi.z)};
+            if (dot(d, d) <= radius * radius && w.is_live(e.node)) out.push_back(e);
+        });
+        return out;
+    }
+
     // 00EAEC30, and 01239F60 for a move node.
     bool usable(Object* node, const AnchorFields& row) const {
         if (row.type ? row.never : never_anchor(node)) return false;
@@ -440,6 +457,12 @@ struct Around {
     bool from_here(Object* node, const AnchorFields& row, bool start) const {
         return start ? !row.destination_only.flag(w, node)
                      : !row.source_only.flag(w, node) && !row.make_source.flag(w, node);
+    }
+
+    // UReachSpec::supports (00F2E610).
+    bool carries(Object* spec, const path::SpecFields& edge, Vec3 size, int flags, int fall) const {
+        return edge.radius.number(w, spec) >= int(size.x) && edge.height.number(w, spec) >= int(size.z) &&
+               !(edge.flags.number(w, spec) & ~flags) && edge.landing.number(w, spec) <= fall;
     }
 
     // 00FA0820, the exact test of a path: the pawn against the slab along
@@ -530,11 +553,186 @@ Object* me_node_on_link(World& w, Object* pawn, const std::vector<Object*>& rout
     return found;
 }
 
+namespace {
+float planar_sq(Vec3 a, Vec3 b) {
+    const float x = b.x - a.x, y = b.y - a.y;
+    return x*x + y*y;
+}
+}  // namespace
+
+// 01247790. Another policeman who stands still there: near is near enough.
+bool me_place_taken(World& w, Object* controller, Vec3 place) {
+    const auto bots = apt::property(w.get_object(controller, "AIManager"), "AIControllers");
+    for (int i = 0, n = bots.array().num; i < n; ++i) {
+        auto* other = bots.element(i).object();
+        if (!other || other == controller) continue;
+        auto *bot = w.get_object(other, "myPawn"), *body = w.get_object(other, "Pawn");
+        if (bot && body && w.get_float(bot, "VelocityMagnitude2D") == 0.f &&
+            planar_sq(w.get_vec(body, "Location"), place) < 50.f * 50.f) return true;
+    }
+    return false;
+}
+
+namespace {
+
+// APawn::walkReachable (00F38370) and walkMove (00F33350). Every sweep moves a temporary position: a path query must not
+// move the pawn, change Base, or fire Touch. Not here: water, ladders, places that hurt and jumps, which no policeman has.
+class ReachWalk {
+    enum class Move { Blocked, Good, Fell, Goal };
+    World& w;
+    Object *pawn, *goal;
+    Vec3 pos, size;
+    const float step, floor_z;
+    SweepHit hit;
+    // No script or motion between these probes. A later call gets a new batch.
+    me_trace::WalkBlockers blockers;
+    const uint64_t batch = me_path_slow ? 0 : collision_world()->next_sweep_batch();
+
+    // ATdBotPawn::vf_3AC (01232D60).
+    bool sweep(Vec3 by) {
+        const Vec3 to = along(pos, by, 1.f);
+        const bool blocked = me_trace::movement_hit(w, pawn, pos, to, size, 0x1020de, hit, false, false,
+                                                    SweepContact::Any, batch, me_path_slow ? nullptr : &blockers,
+                                                    batch && !probe_batch_slow);
+        if (!blocked) hit.time = 1.f;
+        pos = blocked ? hit.location : to;
+        return blocked;
+    }
+    bool stands() const { return hit.time < 1.f && !(hit.normal.z < floor_z); }
+    Move move(Vec3 by, float least) {
+        const Vec3 from = pos;
+        if (sweep(by) && hit.time < 1.f) {
+            const float rest = 1.f - hit.time;
+            sweep({0.f, 0.f, step});
+            sweep({by.x * rest, by.y * rest, by.z * rest});
+            if (sweep({0.f, 0.f, -step}) && hit.time < 1.f && hit.normal.z < floor_z) {
+                pos = from;
+                return Move::Blocked;
+            }
+        }
+        sweep({0.f, 0.f, -(step + 2.f)});
+        if (!stands()) {
+            pos = from;
+            return Move::Fell;
+        }
+        const Vec3 d = minus(pos, from);
+        return least * least > dot(d, d) ? Move::Blocked : Move::Good;
+    }
+
+public:
+    ReachWalk(World& world, Object* who, Vec3 from, Object* to)
+        : w(world), pawn(who), goal(to), pos(from), step(w.get_float(who, "MaxStepHeight")),
+          floor_z(w.get_float(who, "WalkableFloorZ")) {
+        // Someone who can crouch may go everywhere crouched. Else the size of his class, not the one of now.
+        if (w.get_bool(pawn, "bCanCrouch")) {
+            const float r = w.get_float(pawn, "CrouchRadius");
+            size = {r, r, w.get_float(pawn, "CrouchHeight")};
+        } else {
+            auto* shape = w.get_object(pawn->cls->cdo, "CylinderComponent");
+            const float r = w.get_float(shape, "CollisionRadius");
+            size = {r, r, w.get_float(shape, "CollisionHeight")};
+        }
+    }
+    bool to(Vec3 point) {
+        perf::FrameTimer timer(&perf::FrameTimers::walk);
+        perf::Zone zone(perf::kReachWalk);
+        if (size.x <= 0.f || size.z <= 0.f || step <= 0.f) return false;
+        sweep({0.f, 0.f, -(.5f * size.z + step + 4.f)});
+        float stride = size.x;
+        for (int left = 100; left >= -1; --left) {
+            if (me_bot_reached(w, pawn, pos, point, goal)) return true;
+            const Vec3 from = pos;
+            const float x = point.x - pos.x, y = point.y - pos.y, xy = x*x + y*y;
+            const bool last = stride * stride > xy;
+            const float t = last ? 1.f : stride / std::sqrt(xy);
+            const auto result = move({x * t, y * t, 0.f}, last ? 8.2f : 4.1f);
+            if (result == Move::Fell && stride > step) {
+                pos = from;
+                stride = step;
+            } else if (result != Move::Good) {
+                return false;
+            }
+        }
+        return false;
+    }
+};
+
+// ATdBotPawn::pointReachable (012355E0), for a policeman who stands at `at`.
+bool point_reachable(World& w, Object* pawn, Vec3 at, Vec3 destination, bool in_sight) {
+    // Unsupported destinations are rejected before the eye ray and the more expensive walk.
+    const float d2 = planar_sq(at, destination);
+    if (d2 > w.get_float(pawn, "CMaxPathDistSq")) return false;
+    const float scale = d2 > 1.e-8f ? 20.f / std::sqrt(d2) : 0.f;
+    const Vec3 beyond{destination.x + scale*(destination.x-at.x),
+                      destination.y + scale*(destination.y-at.y), destination.z};
+    if (!me_trace::world_blocks(pawn, beyond, {beyond.x, beyond.y, beyond.z - 150.f}, 0x2286, RayPurpose::Ground))
+        return false;
+    if (!in_sight) {
+        const Vec3 eye{at.x, at.y, at.z + w.get_float(pawn, "BaseEyeHeight")};
+        if (me_trace::world_blocks(pawn, eye, destination, 0x102286, RayPurpose::Reach)) return false;
+    }
+    actor_test_spot(w, pawn, destination);
+    return ReachWalk(w, pawn, at, nullptr).to(destination);
+}
+
+// The end of ATdBotPawn::actorReachable (01237D70), for a policeman who stands at `at` and sees the goal.
+bool walks_to(World& w, Object* pawn, Vec3 at, Object* goal) {
+    Vec3 to = w.get_vec(goal, "Location");
+    if (planar_sq(at, to) > 1200.f * 1200.f) return false;
+    const Vec3 mine = actor_shape(w, pawn).half_extent, its = actor_shape(w, goal).half_extent;
+    if (apt::is_a(goal, "Pawn")) {
+        const float near = std::min(w.get_float(pawn, "MeleeRange"), 1.5f * mine.x) + mine.x + its.x;
+        const Vec3 d = minus(to, at);
+        if (near * near >= dot(d, d)) return true;
+    }
+    if (mine.x > its.x || mine.z > its.z) actor_test_spot(w, pawn, to);
+    return ReachWalk(w, pawn, at, goal).to(to);
+}
+}  // namespace
+
+bool me_bot_point_reachable(World& w, Object* controller, Vec3 destination) {
+    auto* pawn = w.get_object(controller, "Pawn");
+    if (!pawn || !w.is_live(pawn) || !collision_world()) return false;
+    return point_reachable(w, pawn, w.get_vec(pawn, "Location"), destination, false);
+}
+
+namespace {
+// ATdBotPawn::vf_3C0 (01235AAA). For these the PC only looks, it does not walk: a pawn in the air, or a player who
+// still stands where his own last search failed.
+bool only_in_sight(World& w, Object* goal) {
+    if (!goal || !apt::is_a(goal, "Pawn")) return false;
+    if (w.get_byte(goal, "Physics") == 2) return true;
+    auto* player = w.get_object(goal, "Controller");
+    if (!player || !apt::is_a(player, "PlayerController")) return false;
+    const Vec3 d = minus(w.get_vec(goal, "Location"), w.get_vec(player, "FailedPathStart"));
+    return d.x == 0.f && d.y == 0.f && d.z == 0.f;
+}
+
+// 00FB0720 for a goal that is an actor: actorReachable of a policeman who would stand at the node. His own anchor
+// counts first, when it is still good from there and the goal stands on one of its links.
+bool goal_on_anchor(World& w, Object* pawn, Vec3 at, Object* goal, Vec3 loc) {
+    if (!me_bot_anchor_valid(w, pawn, at)) return false;
+    auto* anchor = w.get_object(pawn, "Anchor");
+    const auto size = actor_shape(w, pawn).half_extent;
+    const int flags = path::capabilities(w, pawn), fall = path::fall_speed(w, pawn);
+    bool on = false;
+    Around tree(w, goal, loc);
+    tree.links([&](const Near& from, Object* spec, const path::SpecFields& edge, Object* to, Vec3, Vec3) {
+        const auto& end = tree.rows(to);
+        on = from.node == anchor && !end.special.flag(w, to) && !end.blocked.flag(w, to) &&
+             tree.carries(spec, edge, size, flags, fall);
+        return on;
+    });
+    return on;
+}
+}  // namespace
+
 // 00FB2340. The node of a place: the first node he stands on, when he is slow,
-// else the nearer end of a link he stands on, else the nearest node in sight. A
-// sight line alone is insufficient to jump the actor across a gap, so
-// acquisition changes only the anchor and never the pawn transform.
-Object* me_nearby_node(World& w, Object* pawn, Vec3 loc, bool start, float* away, RouteRays* rays) {
+// else the nearer end of a link he stands on, else the nearest node in sight from
+// which, or to which, he can walk. When the goal is a pawn and no node will do, the
+// nearest one in sight. Acquisition changes only the anchor, never the pawn transform.
+Object* me_nearby_node(World& w, Object* pawn, Vec3 loc, bool start, float* away, RouteRays* rays, Object* goal) {
+    perf::Zone zone(perf::kNodeSearch);
     Around tree(w, pawn, loc);
     const auto v = w.get_vec(pawn, "Velocity");
     if (away) *away = 0.f;
@@ -548,8 +746,7 @@ Object* me_nearby_node(World& w, Object* pawn, Vec3 loc, bool start, float* away
     tree.links([&](const Near& from, Object* spec, const path::SpecFields& edge, Object* to, Vec3 end, Vec3 foot) {
         const auto& row = tree.rows(to);
         if (row.special.flag(w, to) || row.destination_only.flag(w, to) ||
-            edge.radius.number(w, spec) < int(tree.half.x) || edge.height.number(w, spec) < int(tree.half.z) ||
-            (edge.flags.number(w, spec) & ~flags) || edge.landing.number(w, spec) > fall) return false;
+            !tree.carries(spec, edge, tree.half, flags, fall)) return false;
         auto offer = [&](Object* node, const AnchorFields& fields, float d2) {
             if (!(closest > d2) || (start && !fields.paths(node).array().num) || !clear_ray(pawn, loc, foot, rays)) return;
             best = node;
@@ -574,11 +771,14 @@ Object* me_nearby_node(World& w, Object* pawn, Vec3 loc, bool start, float* away
     struct Candidate { Near point; int distance_sq; };
     std::array<Candidate, 32> nearest;
     size_t count = 0;
-    for (auto* node = w.get_object(w.world_info(), "NavigationPointList"); node;) {
+    const auto around = tree.within(1200.f);
+    for (const auto& e : around) {
+        if (e.path) continue;
+        auto* node = e.node;
         const auto& row = tree.rows(node);
         const Vec3 to = row.position.location(w, node), d = minus(to, loc);
         const float d2 = dot(d, d);
-        if (d2 <= 1200.f * 1200.f && w.is_live(node) && tree.usable(node, row) && tree.from_here(node, row, start)) {
+        if (tree.usable(node, row) && tree.from_here(node, row, start)) {
             const auto dist = int(d2);
             size_t i = count;
             while (i && dist < nearest[i - 1].distance_sq) {
@@ -590,14 +790,56 @@ Object* me_nearby_node(World& w, Object* pawn, Vec3 loc, bool start, float* away
                 if (count < nearest.size()) ++count;
             }
         }
-        node = row.next.link(w, node);
     }
-    // 00FB0540 tries the centre ray, then a ray between the two tops.
+    if (!count) return nullptr;
+    const auto found = [&](Object* node, float d2) {
+        if (away) *away = std::sqrt(d2);
+        return node;
+    };
+    // Who flies has another test, not written: he takes a node in sight.
+    const bool look = w.get_byte(pawn, "Physics") == 4 || (!start && only_in_sight(w, goal));
+    const bool near_enough = !start && goal && (apt::is_a(goal, "Pawn") || w.get_byte(goal, "Physics") == 2);
+    const bool flies = !start && goal && w.get_byte(goal, "Physics") == 4 && !w.get_bool(pawn, "bCanFly");
+    // 00FB0540 and 00FB0720 try the centre ray, then a ray between the two tops. A place has no height.
+    const float tall = start ? tree.half.z : goal ? actor_shape(w, goal).half_extent.z : 0.f;
+    const Near* seen = nullptr;
     for (size_t i = 0; i < count; ++i) {
         const auto& n = nearest[i].point;
-        if (!clear_to_node(pawn, loc, n.at, tree.half.z, actor_shape(w, n.node).half_extent.z, rays)) continue;
-        if (away) *away = std::sqrt(n.distance_sq);
-        return n.node;
+        const float height = actor_shape(w, n.node).half_extent.z;
+        if (!start && apt::is_a(n.node, "CoverSlotMarker")) continue;
+        if (!clear_to_node(pawn, loc, n.at, tall, height, rays)) continue;
+        if (look || node_walk_off) return found(n.node, n.distance_sq);
+        // He would stand with his feet at the feet of the node.
+        const Vec3 at{n.at.x, n.at.y, n.at.z + tree.half.z - height};
+        if (start ? me_bot_reached(w, pawn, loc, n.at, n.node) || walks_to(w, pawn, loc, n.node)
+            : goal ? !flies && (goal_on_anchor(w, pawn, at, goal, loc) || walks_to(w, pawn, at, goal))
+                   : point_reachable(w, pawn, at, loc, true)) return found(n.node, n.distance_sq);
+        if (near_enough && !seen) seen = &n;
+    }
+    if (seen || look || node_walk_off) return seen ? found(seen->node, seen->distance_sq) : nullptr;
+    // The links near the place, when it lies between their two ends.
+    for (const auto& e : around) {
+        if (!e.path) continue;
+        const auto& edge = tree.specs(e.path);
+        auto* to = edge.target(e.path);
+        if (!to || tree.rows(to).special.flag(w, to) || !tree.carries(e.path, edge, tree.half, flags, fall)) continue;
+        const Vec3 a = w.get_vec(e.node, "Location"), b = w.get_vec(to, "Location");
+        const Vec3 way = minus(b, a), from_a = minus(loc, a), to_b = minus(b, loc);
+        const float length = std::sqrt(dot(way, way));
+        if (!(length > 1.e-4f)) continue;
+        const Vec3 dir{way.x / length, way.y / length, way.z / length};
+        if (!(dot(from_a, dir) > 0.f) || !(dot(to_b, dir) > 0.f)) continue;
+        const Vec3 point = along(a, dir, dot(from_a, dir));
+        const float da = dot(from_a, from_a), db = dot(to_b, to_b);
+        const bool leaves = !start || tree.rows(to).paths(to).array().num;
+        // The PC makes an anchor on the link, that leads to its two ends: the nearer one here.
+        if (point_reachable(w, pawn, loc, point, false)) return db < da && leaves ? found(to, db) : found(e.node, da);
+        // The ends nearer than this had their turn above.
+        const auto walks = [&](Object* node, Vec3 at, float d2) {
+            return d2 > 1200.f * 1200.f && clear_ray(pawn, at, loc, rays) && ReachWalk(w, pawn, loc, node).to(at);
+        };
+        if (walks(e.node, a, da)) return found(e.node, da);
+        if (walks(to, b, db) && leaves) return found(to, db);
     }
     return nullptr;
 }
@@ -608,89 +850,34 @@ void me_find_bot_anchor(World& w, Object* controller) {
     me_set_bot_anchor(w, pawn, me_nearby_node(w, pawn, w.get_vec(pawn, "Location"), true));
 }
 
-namespace {
-float planar_sq(Vec3 a, Vec3 b) {
-    const float x = b.x - a.x, y = b.y - a.y;
-    return x*x + y*y;
-}
-
-// Walking branch of pointReachable. Keep every sweep on a temporary
-// position. A path query must not move the pawn, change Base, or fire Touch.
-bool can_walk_to(World& w, Object* controller, Object* pawn, Vec3 goal) {
-    perf::FrameTimer timer(&perf::FrameTimers::walk);
-    const Vec3 size = actor_shape(w, pawn).half_extent;
-    const float step = w.get_float(pawn, "MaxStepHeight");
-    const float floor_z = w.get_float(pawn, "WalkableFloorZ");
-    if (size.x <= 0.f || size.z <= 0.f || step <= 0.f) return false;
-    Vec3 pos = w.get_vec(pawn, "Location");
-    SweepHit hit;
-    // No script or motion between these probes. A later call gets a new batch.
-    me_trace::WalkBlockers blockers;
-    const uint64_t batch = me_path_slow ? 0 : collision_world()->next_sweep_batch();
-    auto sweep = [&](Vec3 to) {
-        const bool blocked = me_trace::movement_hit(w, pawn, pos, to, size, 0x1020de, hit, false, false,
-                                                    SweepContact::Any, batch, me_path_slow ? nullptr : &blockers,
-                                                    batch && !probe_batch_slow);
-        pos = blocked ? hit.location : to;
-        return blocked;
-    };
-    auto vertical = [&](float dz) { return sweep({pos.x, pos.y, pos.z + dz}); };
-    vertical(-(.5f * size.z + step + 4.f));
-    float stride = size.x;
-    for (int i = 0; i < 100; ++i) {
-        const float xy2 = planar_sq(pos, goal);
-        if (xy2 <= size.x*size.x && std::fabs(goal.z - pos.z) <= size.z) return true;
-        if (xy2 < 100.f * 100.f) {
-            auto* manager = w.get_object(controller, "AIManager");
-            const auto peers = apt::property(manager, "AIControllers");
-            for (int j = 0; j < peers.array().num; ++j) {
-                auto* peer = peers.element(j).object();
-                if (!peer || peer == controller || !w.get_bool(peer, "bIsImmobile")) continue;
-                if (auto* other = w.get_object(peer, "Pawn"))
-                    if (planar_sq(w.get_vec(other, "Location"), goal) < 50.f * 50.f) return true;
-            }
-        }
-        if (xy2 <= .0001f) return false;
-        const Vec3 start = pos;
-        const bool last = xy2 < stride * stride;
-        const float t = last ? 1.f : stride / std::sqrt(xy2);
-        Vec3 next{pos.x + (goal.x-pos.x)*t, pos.y + (goal.y-pos.y)*t, pos.z};
-        if (sweep(next)) {
-            vertical(step);
-            sweep({next.x, next.y, pos.z});
-            if (!vertical(-step) || hit.normal.z < floor_z) {
-                if (!vertical(-(step + 2.f)) || hit.normal.z < floor_z) return false;
-            }
-        } else if (!vertical(-(step + 2.f)) || hit.normal.z < floor_z) {
-            if (!(stride > step)) return false;
-            pos = start;
-            stride = step;
-            continue;
-        }
-        const float dz = start.z - pos.z;
-        const float min_step = last ? 8.2f : 4.1f;
-        if (planar_sq(pos, start) + dz*dz < min_step*min_step) return false;
-    }
-    return false;
-}
-}  // namespace
-
-bool me_bot_point_reachable(World& w, Object* controller, Vec3 destination) {
+bool me_can_be_anchor(World& w, Object* controller, Object* node) {
     auto* pawn = w.get_object(controller, "Pawn");
-    if (!pawn || !w.is_live(pawn) || !collision_world()) return false;
-    // TdBotPawn (012355E0) rejects unsupported destinations before testing
-    // the eye ray and starting the more expensive walking simulation.
-    const auto at = w.get_vec(pawn, "Location");
-    const float d2 = planar_sq(at, destination);
-    if (d2 > w.get_float(pawn, "CMaxPathDistSq")) return false;
-    const float scale = d2 > 1.e-8f ? 20.f / std::sqrt(d2) : 0.f;
-    const Vec3 beyond{destination.x + scale*(destination.x-at.x),
-                      destination.y + scale*(destination.y-at.y), destination.z};
-    if (!me_trace::world_blocks(pawn, beyond, {beyond.x, beyond.y, beyond.z - 150.f}, 0x2286, RayPurpose::Ground))
-        return false;
-    const Vec3 eye{at.x, at.y, at.z + w.get_float(pawn, "BaseEyeHeight")};
-    if (me_trace::world_blocks(pawn, eye, destination, 0x102286, RayPurpose::Reach)) return false;
-    actor_test_spot(w, pawn, destination);
-    return can_walk_to(w, controller, pawn, destination);
+    if (!node || !pawn) return false;
+    if (never_anchor(node)) return false;
+    if (apt::is_a(node, "TdMoveNode")) return w.get_bool(node, "bIsSkippable");
+    return !w.get_bool(node, "bBlocked") && (!w.get_bool(node, "bFlyingPreferred") || w.get_bool(pawn, "bCanFly"));
+}
+
+// 011EAC10. No limit of distance and no line of sight: the script puts him there while she looks away.
+Object* me_nearest_anchor(World& w, Object* controller) {
+    auto* pawn = w.get_object(controller, "Pawn");
+    auto* bot = w.get_object(controller, "myPawn");
+    if (!pawn || !bot) return nullptr;
+    const Vec3 at = w.get_vec(pawn, "Location");
+    const auto number = [](Object* o, const char* name) { return apt::property(o, name).as<int32_t>(PropKind::Int); };
+    const int32_t last = number(bot, "LastAnchorNetworkId"), mask = number(controller, "PathNetworkMask");
+    Object* best = nullptr;
+    float nearest = 0.f;
+    for (auto* node = w.get_object(w.world_info(), "NavigationPointList"); node;
+         node = w.get_object(node, "nextNavigationPoint")) {
+        if (!me_can_be_anchor(w, controller, node)) continue;
+        if (last && (number(node, "NetworkID") & mask) != (last & mask)) continue;
+        const Vec3 d = minus(w.get_vec(node, "Location"), at);
+        const float d2 = d.x*d.x + d.z*d.z + d.y*d.y;
+        if (best && !(nearest > d2)) continue;
+        best = node;
+        nearest = d2;
+    }
+    return best;
 }
 }  // namespace amr

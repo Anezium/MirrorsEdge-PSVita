@@ -3498,9 +3498,9 @@ bool audio_anim_notify(World& world, Object* owner, Object* component, Object* n
         const int pairs = world.get_byte(owner, "NoOfBreathingSounds");
         int index = trigger + pairs;
         if (trigger < pairs) {
-            const bool alternate = world.get_bool(owner, "bAlternateSound");
-            index = 2 * trigger + !alternate;
-            world.set_bool(owner, "bAlternateSound", !alternate);
+            const bool inhaling = world.get_bool(owner, "bCharacterInhaling");
+            index = 2 * trigger + !inhaling;
+            world.set_bool(owner, "bCharacterInhaling", !inhaling);
         }
         cue = apt::property(owner, "CharacterSoundCues").element(index).object();
     } else {

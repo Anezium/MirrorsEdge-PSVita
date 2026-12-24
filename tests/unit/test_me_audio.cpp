@@ -644,7 +644,7 @@ TEST(me_audio_sp01_radio_delays_parkour_and_door) {
     mark("AnimSequence_128.AnimNotify_Footstep_65", "_02_Female_FootStepWalk");
     mark("AnimSequence_163.AnimNotify_Sound_2", "A_Character_Effects.Movement.Vault");
     // The breath of the clips has already used the pair, any number of times.
-    w.set_bool(pawn, "bAlternateSound", false);
+    w.set_bool(pawn, "bCharacterInhaling", false);
     mark("AnimSequence_128.TdAnimNotify_CharacterSound_48", "Breath_Medium_Short_Out");
     mark("AnimSequence_128.TdAnimNotify_CharacterSound_48", "Breath_Medium_Short_In");
     mark("AnimSequence_128.TdAnimNotify_CharacterSound_49", "A_Character_Female_01.Cloth.Run");
@@ -658,11 +658,11 @@ TEST(me_audio_sp01_radio_delays_parkour_and_door) {
     CHECK(ai && ai->cdo);
     if (!ai || !ai->cdo) return;
     auto* controller = w.get_object(pawn, "Controller");
-    const bool alternate = w.get_bool(pawn, "bAlternateSound");
+    const bool inhaling = w.get_bool(pawn, "bCharacterInhaling");
     const auto requests = audio->stats().requests;
     w.set_object(pawn, "Controller", ai->cdo);
     CHECK(audio_anim_notify(w, pawn, mesh, breath, nullptr));
-    CHECK_EQ(w.get_bool(pawn, "bAlternateSound"), alternate);
+    CHECK_EQ(w.get_bool(pawn, "bCharacterInhaling"), inhaling);
     CHECK_EQ(audio->stats().requests, requests);
     w.set_object(pawn, "Controller", controller);
     w.set_bool(pawn, "bDeleteMe", true);
@@ -671,7 +671,7 @@ TEST(me_audio_sp01_radio_delays_parkour_and_door) {
     CHECK(audio_anim_notify(w, pawn, mesh, vault, nullptr));
     CHECK(audio_anim_notify(w, nullptr, mesh, vault, nullptr));
     w.set_bool(pawn, "bDeleteMe", false);
-    CHECK_EQ(w.get_bool(pawn, "bAlternateSound"), alternate);
+    CHECK_EQ(w.get_bool(pawn, "bCharacterInhaling"), inhaling);
     CHECK_EQ(audio->stats().requests, requests);
 
     const std::string door = "Edge_Pt1-Pt2_Slc.TheWorld.PersistentLevel.Main_Sequence.Prefabs.SPT_OnewayDoor_Seq.";
