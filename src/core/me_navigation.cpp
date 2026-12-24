@@ -582,7 +582,7 @@ void me_find_bot_anchor(World& w, Object* controller) {
 // TdAI_Riot::IsWide (011EAF30): somebody holds the fourth or the fifth place.
 bool me_wall_is_wide(Object* controller) {
     const auto clients = apt::property(controller, "Clients");
-    if (!clients) return false;
+    if (!clients.data) return false;
     const int count = clients.array().num;
     return (count > 3 && clients.element(3).object()) || (count > 4 && clients.element(4).object());
 }
