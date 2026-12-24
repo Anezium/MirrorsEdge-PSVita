@@ -206,7 +206,7 @@ target_sources(amr_core PRIVATE src/core/me_runtime.cpp src/core/me_world.cpp sr
   src/core/me_path.cpp src/core/me_ai.cpp src/core/me_ragdoll.cpp src/core/me_helicopter.cpp
   src/core/me_helicopter_route.cpp
   src/core/me_fade.cpp src/core/me_hud.cpp src/core/me_ui_pack.cpp src/core/me_save.cpp src/core/card_writer.cpp src/core/me_parkour.cpp
-  src/core/me_campaign.cpp src/core/me_sp01.cpp)
+  src/core/me_campaign.cpp src/core/me_sp01.cpp src/core/ui/widget_text.cpp)
 target_sources(amr_core PRIVATE src/core/me_ladder.cpp)
 target_sources(amr_core PRIVATE src/core/me_swing.cpp src/core/me_zipline.cpp)
 if(NOT AMR_VITA)
@@ -433,6 +433,8 @@ else()
   target_link_libraries(amr_inspect amr_core)
   add_executable(amr_me_ui src/host/amr_me_ui.cpp)
   target_link_libraries(amr_me_ui PRIVATE amr_core)
+  add_executable(ui_text_host EXCLUDE_FROM_ALL tools/ui_text_bench/host.cpp)
+  target_link_libraries(ui_text_host PRIVATE amr_core)
   add_executable(me_smoke src/host/me_smoke.cpp)
   add_executable(me_boot tools/me_boot.cpp)
   target_link_libraries(me_boot PRIVATE amr_core)
