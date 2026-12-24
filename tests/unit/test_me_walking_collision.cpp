@@ -6,6 +6,7 @@
 #include "core/actor_collision.h"
 #include "core/kismet.h"
 #include "core/me_sp01.h"
+#include "core/mover_push.h"
 #include "core/movement.h"
 #include "core/natives_engine.h"
 #include "test.h"
@@ -224,6 +225,68 @@ TEST(me_walking_sp00_a_door_that_opens_pushes_her) {
         // It rests now, so a jump off it gets no speed.
         const Vec3 speed = w.get_vec(door, "Velocity");
         CHECK(speed.x == 0 && speed.y == 0 && speed.z == 0);
+    });
+}
+
+// What the PC does with a mover that cannot push her any further (0x00c12f50 and InterpActor.EncroachingOn).
+// With bStopOnEncroach the mover stays where it is. Any other goes on through her, and none hurts her. With
+// bNoEncroachCheck nobody is asked and nobody is moved. The pushes are sweeps, so she never enters the wall.
+TEST(me_walking_sp00_a_mover_that_cannot_push_her_further) {
+    enum Kind { Stops, GoesOn, AsksNobody };
+    for (Kind kind : {Stops, GoesOn, AsksNobody}) on_sp00([&](Walk& r) {
+        auto& w = r.w;
+        auto* door = w.linker().find("Tutorial_p.TheWorld.PersistentLevel.InterpActor_4");
+        if (!door) throw std::runtime_error("missing SP00 door");
+        auto* part = w.get_object(door, "CollisionComponent");
+        auto& scene = *collision_world();
+        // A flat wall of a hall, 60 units behind her.
+        constexpr float kWall = -8443;
+        r.start({-1530, kWall + 60, 5910}, 0);
+        const Vec3 before = r.pos();
+        w.set_bool(door, "bStopOnEncroach", kind == Stops);
+        w.set_bool(door, "bNoEncroachCheck", kind == AsksNobody);
+        // The leaf stands across her way out, 40 units from her, and closes on the wall.
+        const Rot3 turn{0, w.get_rot(door, "Rotation").yaw + 16384, 0};
+        w.set_rot(door, "Rotation", turn);
+        auto put = [&](Vec3 at) { w.set_vec(door, "Location", at); actor_refresh_collision_components(door); };
+        Vec3 at = w.get_vec(door, "Location"), low, high;
+        put(at);
+        CHECK(scene.component_box(part, &low, &high));
+        at = {at.x + before.x - (low.x + high.x) * .5f, at.y + before.y + 70 - low.y, at.z + before.z - 90 - low.z};
+        put(at);
+        const float start = at.y;
+        const float health = w.get_float(r.game.pawn, "Health");
+        w.set_vec(door, "Velocity", {0, -180, 0});
+        const auto inside = [&] {
+            const auto shape = actor_shape(w, r.game.pawn);
+            return scene.overlaps_component(part, shape.location, shape.half_extent);
+        };
+        CHECK(!inside());
+        bool caught = false;
+        int stopped = 0;
+        for (int i = 0; i < 30; ++i) {
+            const Vec3 old = at;
+            at.y -= 6;
+            put(at);
+            if (mover_check_encroachment(w, door, old, turn)) {
+                put(at = old);
+                ++stopped;
+            }
+            caught |= inside();
+            r.tick(128, 128);
+            CHECK(r.pos().y > kWall + 30 && r.pos().y < before.y + .5f && std::fabs(r.pos().x - before.x) < .5f);
+            CHECK_NEAR(r.pos().z, before.z, 3.2f);  // each floor check may lift her by 2.15
+        }
+        std::printf("    kind %d: the leaf came %.0f, stopped %d times, she went from %.1f to %.1f before the wall, caught %d\n", int(kind),
+                    double(start - at.y), stopped, double(before.y - kWall), double(r.pos().y - kWall), caught);
+        CHECK(w.get_float(r.game.pawn, "Health") == health);
+        CHECK_EQ(w.get_byte(r.game.pawn, "MovementState"), 1);
+        const float came = start - at.y, from_wall = r.pos().y - kWall;
+        // InterpActor.EncroachingOn answers with bStopOnEncroach: the leaf waits with her between it and the wall.
+        if (kind == Stops) CHECK(came == 78 && stopped == 17 && !caught && from_wall < 30.2f);
+        // Without it the leaf goes on through her. She is let go on its other side.
+        if (kind == GoesOn) CHECK(came == 180 && !stopped && caught && !inside() && from_wall > 50);
+        if (kind == AsksNobody) CHECK(came == 180 && !stopped && caught && !inside() && from_wall == before.y - kWall);
     });
 }
 

@@ -60,10 +60,17 @@ Unit cases on the data of the game:
   first hit, a fault that the boxes did not show.
 - `me_flight_a_jump_in_the_second_lift_has_the_speed_of_the_lift`: the speed of the lift is its way in each tick, and a jump
   has it.
+- `me_walking_sp00_a_mover_that_cannot_push_her_further`: a leaf closes on her in front of a flat wall. With
+  `bStopOnEncroach` it brings her to the wall (30.1 units, her radius is 30) and waits there. Without it the leaf goes on
+  through her and she ends on its other side. With `bNoEncroachCheck` it passes her and moves nobody. She never enters the
+  wall and loses no health, because every push is a sweep and no script of a mover hurts her. Red when the answer of the
+  script is ignored, when `bNoEncroachCheck` is ignored, and when the push is not a sweep.
 
 ## Limits and reuse
 - The hull of the mover is asked with the query of `point_check`. Until the collision work on that query is merged it
   answers from triangles.
+- In a corner with a ledge, a leaf that does not stop lifted her along its face, up to 200 units in a trial by hand. The
+  push itself is that of the PC, the place was not compared with a recording.
 - Only pawns are pushed. Projectiles and loose objects are not.
 - Pawns are taken in the order of the actor list. The PC takes them in the order of its hash, which shows only when two
   pawns touch the same mover in the same tick.
