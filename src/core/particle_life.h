@@ -193,6 +193,13 @@ private:
 // Read the immutable component-space geometry already baked into the notify.
 particles::TrailSamples load_anim_trail_samples(const Object* notify, float duration);
 
+// What SetActive asks of a particle component (0x00d5d320): 1 to activate it, 2 to deactivate it, 0 nothing.
+inline int particle_change(bool wanted, bool active, bool deactivated, bool completed) {
+    const bool runs = active && !deactivated && !completed;
+    return wanted == runs ? 0 : wanted ? 1 : 2;
+}
+void particle_set_active(Vm& vm, Object* component, bool active);
+
 // Binds the particle natives to this world's ParticleLife. Call after
 // register_engine_actor_natives and before the VM fast paths are configured.
 void register_particle_natives(Vm& vm, World& world);

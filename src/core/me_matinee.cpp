@@ -61,13 +61,13 @@ MeGroupActors me_group_actors(Object* op) {
             if (!apt::is_a(actor, "Actor")) continue;
             auto& actors = groups[desc];
             if (std::find(actors.begin(), actors.end(), actor) != actors.end()) continue;
-            // Keep the original first actor for non-skeletal groups. Player
+            // A group has one instance for each of its actors (0x00e4f688). Player
             // variables resolve separately at activation and never replace a rig.
             if (actors.empty()) actors.push_back(actor);
             else if (apt::is_a(actor, "SkeletalMeshActor") && !apt::is_a(actors.front(), "SkeletalMeshActor"))
                 actors.front() = actor;
             else if (apt::is_a(actor, "SkeletalMeshActorMAT")) actors.insert(actors.begin(), actor);
-            else if (apt::is_a(actor, "SkeletalMeshActor")) actors.push_back(actor);
+            else if (apt::is_a(actor, "SkeletalMeshActor") || !apt::is_a(actors.front(), "SkeletalMeshActor")) actors.push_back(actor);
         }
     }
     return groups;
