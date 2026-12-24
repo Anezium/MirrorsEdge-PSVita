@@ -6157,12 +6157,14 @@ void me_tick_local_pawn(Vm& vm, Object* pawn, Object* pc) {
     if (!dying) me_check_fall(vm, pawn);
     auto* hud = vm.me_state->hud;
     if (!hud) return;
-    const bool tutorial_fall = w.get_byte(pawn, "MovementState") == me_uncontrolled_fall &&
-        pawn->is_a(vm.linker().find_class("TdGame.TdTutorialPawn"));
-    auto* effects = w.get_object(w.get_object(pc, "myHUD"), "EffectManager");
-    const float speed = w.get_float(effects, "DeathEffectSpeed");
-    hud->update_death(dying || tutorial_fall, w.get_float(w.world_info(), "DeltaSeconds"),
-                      tutorial_fall ? .4f : std::max(1.f, speed));
+    if (white_fades_off) {
+        const bool tutorial_fall = w.get_byte(pawn, "MovementState") == me_uncontrolled_fall &&
+            pawn->is_a(vm.linker().find_class("TdGame.TdTutorialPawn"));
+        hud->update_death(dying || tutorial_fall, w.get_float(w.world_info(), "DeltaSeconds"),
+                          tutorial_fall ? .4f : 1.f);
+    } else {
+        hud->set_dying(dying);
+    }
     hud->set_disarm_window(!hud->state().dying && hud->state().enemy_targeted &&
                            me_disarm_window(w, pc, pawn));
 }

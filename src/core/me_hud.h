@@ -98,6 +98,9 @@ public:
     void set_checkpoint_available(bool value) { checkpoint_available_ = value; refresh_menu(); }
     void set_health_ratio(float value);
     void set_hit_flash(float value);
+    // No reticle and no disarm sign. The picture of a death is an effect of the game (core/me_fade.h).
+    void set_dying(bool dying);
+    // The black overlay of ME_WHITE_FADES_OFF.
     void update_death(bool dying, float seconds, float speed);
     void checkpoint_blackout();
     // UnDisplayDeath of a respawn: the fade of the game opens the picture.

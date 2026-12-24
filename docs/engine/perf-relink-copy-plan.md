@@ -3,7 +3,7 @@ title: Fill the objects of a returning level by the copy plan of their class
 kind: perf
 scope: engine
 status: host-proven
-commits: [05008180]
+commits: [6f4023e4]
 files: [src/core/linker.cpp, src/core/linker.h, src/vita/me_main.cpp, tests/unit/test_me_respawn_reload.cpp]
 games: [Mirror's Edge]
 ---

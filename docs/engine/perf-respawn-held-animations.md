@@ -3,7 +3,7 @@ title: Hold the encoded animations of a level across its reload
 kind: perf
 scope: engine
 status: host-proven
-commits: [07ad7949]
+commits: [9e31d82f, 309ae2c0]
 files: [src/core/linker.h, src/core/linker.cpp, src/core/package.h, src/core/package.cpp, src/core/me_sp01.cpp, src/vita/me_main.cpp, tests/unit/test_me_respawn_reload.cpp]
 games: [Mirror's Edge]
 ---

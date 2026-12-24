@@ -1001,6 +1001,8 @@ int main() {
         std::fprintf(file, "ME beam_backs=%d\n", amr::vita::beam_backs);
         amr::white_fades_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/white_fades_off.flag", &mode_stat) == 0;
         std::fprintf(file, "ME white_fades_off=%d\n", amr::white_fades_off);
+        amr::death_flat = sceIoGetstat(AMR_VITA_DATA_ROOT "/death_flat.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME death_flat=%d\n", amr::death_flat);
         amr::vm_original_code = sceIoGetstat(AMR_VITA_DATA_ROOT "/vm_original.flag", &mode_stat) == 0;
         std::fprintf(file, "ME vm_original=%d\n", amr::vm_original_code);
         amr::calls_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/calls_slow.flag", &mode_stat) == 0;
