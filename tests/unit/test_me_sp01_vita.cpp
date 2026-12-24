@@ -3526,6 +3526,31 @@ TEST(me_flight_bot_throws_a_grenade_and_the_game_goes_on) {
     check_no_script_gap(w);
 }
 
+// A vehicle ticks after its pilot (TG_PostAsyncWork): on its first tick it already has a target and flies to it. It
+// steered to the middle of the world for one tick, and its whole flight was another one.
+TEST(me_flight_helicopter_ticks_after_its_pilot) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) return;
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Chase_SoftLanding");
+    auto& w = session.story().scene.world;
+    Object* heli = nullptr;
+    for (int tick = 0; tick < 300 && !heli; ++tick) {
+        idle_tick(session, tick);
+        for (auto* actor : w.actors())
+            if (w.is_live(actor) && apt::is_a(actor, "TdVehicle_Helicopter")) heli = actor;
+    }
+    CHECK(heli);
+    if (!heli) return;
+    const auto at = w.get_vec(heli, "Location"), to = w.get_vec(heli, "WantedPosition"), push = w.get_vec(heli, "Acceleration");
+    const Vec3 way{to.x - at.x, to.y - at.y, to.z - at.z};
+    const auto size = [](Vec3 v) { return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); };
+    std::printf("    first push %.3f %.3f %.3f, wanted place %.0f units away\n", double(push.x), double(push.y), double(push.z), double(size(way)));
+    CHECK(size(push) > 1.f);
+    CHECK((push.x * way.x + push.y * way.y + push.z * way.z) / (size(push) * size(way)) > .999f);
+}
+
 // The clip of the roll moves her by her walk, as on the PC: she goes up a kerb of eight units in the middle of the roll,
 // and has the speed of the clip in every tick of it. A person rolled here on the PC, at 62 pictures a second.
 TEST(me_flight_a_roll_goes_over_a_kerb) {
