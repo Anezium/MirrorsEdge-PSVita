@@ -79,6 +79,18 @@ struct MoveWorld final : CollisionWorld {
     bool line_trace(const Vec3& start, const Vec3& end, const Vec3& extent, SweepHit* hit, const Object*, float, bool,
                     SweepContact, const LineTraceQuery* query) override {
         const auto* policy = query ? static_cast<const ActorLineTrace*>(query->context) : nullptr;
+        if (query && query->hits && b.objects.count("thing0"))  // the chain of `on_the_way` in cases_moves.py
+            for (int n = 0; n < 3; ++n) {
+                const std::string key = "answer" + std::to_string(n);
+                if (!b.loose(key + ".hit")) continue;
+                SweepHit h;
+                h.hit = true;
+                h.time = float(n);
+                h.location = vector(b, key + ".location");
+                h.normal = vector(b, key + ".normal");
+                h.actor = b.object("thing" + std::to_string(n));
+                query->hits->push_back(h);
+            }
         return ask("trace", start, end, extent, policy ? policy->flags : 0, hit);
     }
     bool point_check(const Vec3& at, const Vec3& extent, SweepHit*, bool, const CollisionActorFilter*) const override {
@@ -203,5 +215,37 @@ const pcbench::Register to_pipe("transfer_to_ladder", in_world([](Bench& b, Obje
             return false;
         }, out);
     for (int n = 0; n < 3; ++n) static_cast<MoveWorld&>(*collision_world()).keep("out" + std::to_string(n), out[n]);
+}));
+const pcbench::Register barge_list("barge_targets", in_world([](Bench& b, Object* move, Object*) {
+    auto* fn = b.world.linker().find_function(move->cls, names().make("FindAdditionalTargets"));
+    std::vector<uint8_t> parms(size_t(fn->props_size) + 16, 0);
+    const Property* list = nullptr;
+    int place = 0;
+    for (const Property* p : fn->own_props) {
+        if (!(p->prop_flags & CPF_Parm)) continue;
+        auto* at = parms.data() + p->offset;
+        if (p->pk == PropKind::Array) list = p;
+        else if (p->pk == PropKind::Struct) { const Vec3 v = vector(b, place++ ? "end" : "start"); std::memcpy(at, &v, sizeof v); }
+        else { auto* besides = b.loose("besides") ? b.object("thing1") : nullptr; std::memcpy(at, &besides, sizeof besides); }
+    }
+    b.vm.call(move, fn, parms.data(), true);
+    ScriptArray found;
+    std::memcpy(&found, parms.data() + list->offset, sizeof found);
+    b.loose("list+4") = uint32_t(found.num);
+    auto* type = prop_struct_type(prop_inner(list));
+    for (int n = 0; n < found.num && n < 3; ++n) {
+        const auto* row = static_cast<const uint8_t*>(found.data) + size_t(n) * prop_element_stride(prop_inner(list));
+        const std::string key = "rows+";
+        Object* actor = nullptr;
+        std::memcpy(&actor, row + type->find_prop(names().make("BargeActor"))->offset, sizeof actor);
+        uint32_t number = 0;
+        for (const auto& [label, object] : b.objects) if (++number; object == actor) b.loose(key + std::to_string(32 * n)) = number;
+        std::memcpy(&actor, row + type->find_prop(names().make("HitPhysMaterial"))->offset, sizeof actor);
+        b.loose(key + std::to_string(32 * n + 28)) = actor != nullptr;
+        for (int k = 0; k < 3; ++k) {
+            std::memcpy(&b.loose(key + std::to_string(32 * n + 4 + 4 * k)), row + type->find_prop(names().make("HitNormal"))->offset + 4 * k, 4);
+            std::memcpy(&b.loose(key + std::to_string(32 * n + 16 + 4 * k)), row + type->find_prop(names().make("HitLocation"))->offset + 4 * k, 4);
+        }
+    }
 }));
 }  // namespace

@@ -156,9 +156,7 @@ void barge_targets(Vm& vm, Frame& f, Object* move, uint8_t*) {
         if (targets.num != index + 1) vm.fail(&f, "BargeHitInfo allocation failed");
         std::memcpy(out, &targets, sizeof targets);
         auto* row = static_cast<uint8_t*>(targets.data) + size_t(index) * stride;
-        const float xy = hit.normal.x * hit.normal.x + hit.normal.y * hit.normal.y;
-        const float scale = xy < 1.e-8f ? 0.f : 1.f / detmath::sqrt(xy);
-        const Vec3 direction{hit.normal.x * scale, hit.normal.y * scale, 0.f};
+        const auto direction = me_safe_normal(hit.normal, true);
         std::memcpy(row + actor->offset, &hit.actor, sizeof hit.actor);
         std::memcpy(row + normal->offset, &direction, sizeof direction);
         std::memcpy(row + location->offset, &hit.location, sizeof hit.location);

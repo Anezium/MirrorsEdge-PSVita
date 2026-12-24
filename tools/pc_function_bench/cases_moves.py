@@ -486,7 +486,7 @@ FLIGHT = [DT, *PLACE, *SPEED, *axes('pawn.Acceleration', -2500, 2500), F('pawn.A
           *off('pawn.bForceMaxAccelOneFrame', 'pawn.bForceMaxAccel', 'pawn.bForceRMVelocity')]
 FLOWN = [(f'{n}+{4 * k}', 'f') for n in ('pawn.Location', 'pawn.Velocity', 'pawn.Floor') for k in range(3)] + [('pawn.bJustTeleported', 'b')]
 for name, cls, ours, precise in (('climb_flight', 'TdMove_Climb', 'src/core/me_ladder.cpp:150', 0), ('zipline_flight', 'TdMove_ZipLine', 'src/core/me_parkour.cpp:3095', 0), ('precise_flight', 'TdMove_IntoGrab', 'src/core/me_parkour.cpp:1718', 1)):
-    move(name, 0xF00C30, 0xF0150C, ours, cls, [*FLIGHT, F('self.bUsePreciseLocation', 'b', choices=[precise])], FLOWN, 'APawn::physFlying', args=('dt', 0), this='pawn', host=name, globals={0x1FFBCA4: 0x3000},
+    move(name, 0xF00C30, 0xF0150C, ours, cls, [*FLIGHT, F('self.bUsePreciseLocation', 'b', choices=[precise])], FLOWN, f'APawn::physFlying, {cls}', args=('dt', 0), this='pawn', host=name, globals={0x1FFBCA4: 0x3000},
          ignored={**{f'pawn.RMVelocity+{4 * k}': 'the speed of a clip, given again before its use' for k in range(3)}, **{f'pawn.Acceleration+{4 * k}': 'given again before each flight' for k in range(3)}}, **also(BODY, dict(objects={'volume': 'PhysicsVolume'}, refs={'pawn.PhysicsVolume': 'volume', 'pawn.Moves[2]': 'self'}, arrays={'pawn.Moves': 3}, stubs=FREE, note='the way is free',
                                        code=[(0x12B3050, 0x12B3E4C), (0x12B4870, 0x12B48B4), (0x11FAAD0, 0x11FAAD4)])))
 
@@ -628,3 +628,36 @@ move('move_tick', BASE, 0x11FDDC9, 'src/core/me_parkour.cpp:1646', 'TdMove',
      note='UWorld::MoveActor, which turns the pawn here, is another function',
      **also(also(BODY, PULL), dict(objects={'controller': 'TdPlayerController'}, stubs={**FREE, 0xB92990: Stub('cast', 0, on_stack)},
                                    code=[(0x409400, 0x409426), (0x409430, 0x409456), (0xEEDC10, 0xEEDC26), (0xB93830, 0xB93870), BLOCKING_TRACE, LOCAL_TRACE])))
+
+
+# Who else a barge hits. The world answers with up to three things on the way.
+def on_the_way(m, this, args):
+    """UWorld::MultiLineCheck: a chain of hits."""
+    _, end, start, extent, flags, source, light = args
+    m.log['traces'] = 1
+    m.log['trace1.flags'] = flags
+    for name, at in (('end', end), ('start', start), ('extent', extent)):
+        for k, v in enumerate(vector(m, at)):
+            m.log[f'trace1.{name}+{4 * k}'] = v
+    given, at = m.log['values'], m.spans_by_label['records']
+    found = [n for n in range(3) if given[f'answer{n}.hit']]
+    for k, n in enumerate(found):
+        write = [at + 0x4C * (k + 1) if k + 1 < len(found) else 0, m.objects[f'thing{n}'], *(given[f'answer{n}.{w}+{4 * j}'] for w in ('location', 'normal') for j in range(3))]
+        m.uc.mem_write(at + 0x4C * k, struct.pack('<19I', *write, *[0] * 11))
+    return at if found else 0
+
+
+def grow(m, this, args):
+    """FArray::Add on the list of the case, that has room."""
+    count = struct.unpack('<I', m.uc.mem_read(this + 4, 4))[0]
+    m.uc.mem_write(this + 4, struct.pack('<I', count + args[0]))
+    return count
+
+
+THINGS = range(3)
+move('barge_targets', 0x11FA370, 0x11FA564, 'src/core/me_parkour.cpp:117', 'TdMove_Barge',
+     [*axes('start', -5000, 5000), *axes('end', -5000, 5000), F('besides', 'b'), F('list+4', 'i', choices=[0]), *[f for n in THINGS for f in (F(f'answer{n}.hit', 'b', choices=[0, 1, 1]), F(f'thing{n}.bInteractable', 'b', choices=[0, 1, 1]),
+      *axes(f'answer{n}.location', -5000, 5000), *axes(f'answer{n}.normal', -1, 1, far=False, edges=[0, bits(1.)]))]],
+     [('list+4', 'i'), *[(f'rows+{0x20 * n + 4 * k}', 'f' if 0 < k < 7 else 'i' if k else 'r') for n in THINGS for k in range(8)], *asked(1)], 'UTdMove_Barge::FindAdditionalTargets',
+     args=[*[f'{w}+{4 * k}' for w in ('start', 'end') for k in range(3)], ('besides', 'thing1'), '&list'], host='barge_targets', world=True, objects={f'thing{n}': 'KActor' for n in THINGS},
+     blocks={'list': 12, 'rows': 0x60, 'records': 3 * 0x4C}, readable=['records', 'rows'], lists={'list': ('rows', 0)}, stubs={0xC10F70: Stub('MultiLineCheck', 7, on_the_way), 0x40ADC0: Stub('FArray::Add', 3, grow)})
