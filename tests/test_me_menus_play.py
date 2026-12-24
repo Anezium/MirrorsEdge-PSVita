@@ -27,6 +27,7 @@ WALKS = {  # the place, a save, and what the player does: buttons and numbers of
     "fifty visits": ("story", "", "60 " + 50 * VISIT),
     "no room": ("story", "", "60 room:1000000 start 30 room:6000000 60 start 30"),
     "volume thrown away": ("story", "", f"{SOFTER} circle 60 cross 60 circle 40"),
+    "bag": ("story", "", "10 playable 30 bags op:SeqAct_TdRegisterStat 30 bags", "10 bags"),
     "volume kept": ("story", "", f"{SOFTER} cross 60 circle 40", f"{SOFTER} circle 60 cross 60"),  # then a second program
     "quit": ("story", "", "60 start 30 up 20 cross 40 cross 40 cross 40"),
     "death": ("story", "", "60 event:pawn:Suicide 60 120 120 120 start 30 circle 30"),
@@ -160,6 +161,12 @@ class Menus(unittest.TestCase):
     def test_a_volume_that_was_kept_is_there_in_the_next_program(self):
         heard = self.music("volume kept")
         self.assertEqual((heard[0], heard[-1]), ("0.3", "0.4"))
+
+    def test_a_hidden_bag_that_was_found_is_there_in_the_next_program(self):
+        run, rows, _ = runs["bag"]
+        self.assertEqual(run.returncode, 0, run.stderr[-2000:])
+        first = next(r for r in rows if r[0] == "bags")[1]
+        self.assertRegex(first, r"^\d+ $")
 
     def test_quit_asks_and_goes_to_the_main_menu(self):
         self.assertTrue(any("TdMessageBox" in scene for scene, _, _ in self.scenes("quit")))

@@ -71,6 +71,25 @@ void call(World& w, const std::string& who, const std::string& event) {
     if (!object || !w.event(object, event.c_str())) std::cout << "no event\t" << who << '\t' << event << '\n';
 }
 
+// The hidden bags that the profile of the player holds, by their numbers, as the scripts answer.
+void bags(World& w) {
+    auto* player = w.local_player();
+    Object* profile = nullptr;
+    const auto result = [](Function* f, const uint8_t* parms, auto& out) {
+        if (auto* p = f->return_prop) std::memcpy(&out, parms + p->offset, sizeof out);
+    };
+    if (player) w.event_parms(player->controller(), "GetProfileSettings", [](Function*, uint8_t*) {}, [&](Function* f, const uint8_t* p) { result(f, p, profile); });
+    std::cout << "bags\t" << (profile ? "" : "no profile");
+    for (int32_t i = 0; profile && i < 32; ++i) {
+        uint32_t found = 0;
+        w.event_parms(profile, "IsHiddenBagFound", [&](Function* f, uint8_t* parms) {
+            if (auto* p = f->find_prop(names().make("BagIndex"))) std::memcpy(parms + p->offset, &i, sizeof i);
+        }, [&](Function* f, const uint8_t* p) { result(f, p, found); });
+        if (found) std::cout << i << ' ';
+    }
+    std::cout << '\n';
+}
+
 // The objects of the classes with this word in their name, and what refers to them in a sequence.
 void list(World& w, const std::string& word) {
     for (const auto* o : w.linker().objects()) {
@@ -228,7 +247,7 @@ void voices(MeTitle& title, const std::string& root, MeHudLanguage language) {
     std::cout << '\n';
 }
 
-// Steps: a button, a number of frames to wait, memory, camera, heap, made, room:<bytes>, picture:<file.ppm>, list:<word of a class
+// Steps: a button, a number of frames to wait, memory, camera, heap, made, bags, room:<bytes>, picture:<file.ppm>, list:<word of a class
 // name>, event:<game, pawn, player>:<name>, to:<widget>, which goes down until that one has the focus, playable, which goes to
 // where the pad rules, effects, which reads what the options have done to a chapter, or save, which reads where profile.sav goes on.
 int main(int argc, char** argv) try {
@@ -362,6 +381,10 @@ int main(int argc, char** argv) try {
                 static size_t room;
                 room = size_t(std::atoll(step.c_str() + 5));
                 me_menu_room = [] { return room; };
+                continue;
+            }
+            if (step == "bags") {
+                bags(w);
                 continue;
             }
             if (step == "kismet") {  // what the level's script did since the last time this was asked
