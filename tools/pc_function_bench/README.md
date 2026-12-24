@@ -26,11 +26,39 @@ The executable is read, never launched and never changed. This folder holds addr
 
 `PC_BENCH_DATA` names the packages of the game for the host program. The field offsets come from UE3-RE.
 
+## A new case in five steps
+
+1. Read the PC function whole: its end, the fields it reads and writes, the functions and the globals it uses.
+2. Write a `case(name, first, end, 'file:function', objects, inputs, outputs, ...)` in `cases.py`. An input is
+   `F('object.Field', kind, low, high)`, or `choices=[...]`: whole numbers are unsigned, floats are `bits(x)`.
+   A call that decides something runs for real (`code`); a call that asks the world is answered (`stubs`).
+3. Reach our function: `host='native:Name'` for a native of the scripts, else a `pcbench::Register` in a `host_*.cpp`.
+   To answer the same calls on our side, define a macro before the `#include` of the source file, as `host_sight.cpp` does.
+4. Run it with `--sample 500` until nothing stops it. Read the branches that were never reached, and shape the inputs
+   (`shape`) until the ones that matter are. A round number of rows that agree says little when the branch is not there.
+5. Run it whole with `--tsv`, then once against the old or a broken code: a case that was never red proves nothing.
+
+Less common needs, each with a case to copy:
+
+| Need | Word | See |
+|---|---|---|
+| memory that inputs cannot say, such as an octree | `setup` | `goal_node_pawn` |
+| the same map of nodes for another function | `MAPS` | `reach_pawn` |
+| an answer in ST0, of 32 or 64 bits, that pops numbers | `Stub(..., 'f' or 'd', takes)` | `helicopter_flight` |
+| a global variable as input or output | `'@address'` | `manager_tick` |
+| an event of the scripts that must fire | output `'event.Name'` | `bot_sight` |
+| a slow case | `sample` | |
+| a small difference that is accepted, always shown | `near` | `helicopter_flight` |
+| a write that ours leaves out on purpose, with the reason | `ignored` | `aim_tick` |
+
 ## What stops a run
 
 The case fails, with the address or the field, when the PC function enters code that is neither allowed (`code`) nor
 answered (`stubs`), reads a field, an argument or a global variable that the case did not give, or writes one that the
 case does not compare. The flags that share a word with a named flag get random values, and must not change.
+
+Our side is watched too. The case is red when ours writes a field or fires an event that the case does not name, or when
+its result changes with a field that the case does not name (all rows run again with other values in those fields).
 
 ## The arithmetic
 
@@ -39,7 +67,6 @@ of the real processor, the Ryzen 7 5800X of the recordings.
 
 ## What it does not prove
 
-- Our side is not watched: a field that ours reads and the case does not name keeps its default, in silence.
 - `fsin`, `fcos` and the other x87 library instructions are computed by the emulator. The report names them.
 - A choice made without a branch (`setcc`, `cmov`, `sbb`) is not in the count of branches.
 - A stub is our idea of the other function. The function behind it needs its own case.
