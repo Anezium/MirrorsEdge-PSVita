@@ -25,7 +25,8 @@ if [ -n "${COOK_AUDIO:-}" ]; then for l in FRA INT; do room; rm -rf $O/sp01b/aud
  ( $H/me_cook_audio "$C" "$S/audio-$l" --plain "$S/audio-plain" --loc "$S/audio-plain" --chapter sp01b --sets all --format vap --lang $l >audio-$l.log 2>&1
    mv audio-$l/$l $O/sp01b/audio/$l; echo audio-$l-ok ) & pids+=($!); done; fi
 # the pictures of the menus, from the player's packages of the interface; the scenes and their scripts are read as they are
-room; ( rm -rf menus; mkdir menus; ln -s $C/plain/*.upk menus/; python3 "$SRC/tools/me_unpack.py" -o "$S/menus" $(ls $C/game/TdGame/CookedPC/{UI/*,EngineFonts,EngineResources}.upk | grep -vE "_(CHS|CHT|CZE|HUN|JPN|KOR|POL|RUS)")
+room; ( rm -rf menus; mkdir menus; python3 "$SRC/tools/me_unpack.py" -o "$S/menus" $(ls $C/game/TdGame/CookedPC/{UI/*,EngineFonts,EngineResources}.upk | grep -vE "_(CHS|CHT|CZE|HUN|JPN|KOR|POL|RUS)") $C/game/TdGame/CookedPC/{IpDrv,Fp,TdMenuContent}.u
+  for f in $C/plain/*.upk; do [ -e menus/${f##*/} ] || ln -s $f menus/; done  # last: never written through
   $L/me_cook_menus "$S/menus" "$C/game" "$O/menus.meup"
   # what me_menu_packages and MeTitle open (src/core/me_menus.cpp, me_title.cpp), beside the packages in plain
   python3 "$SRC/tools/me_unpack.py" -o "$S/menus" "$C/game/TdGame/CookedPC/Maps/Menu/TdMainMenu.me1"; mkdir -p $O/menus

@@ -45,7 +45,8 @@ class Summary:
 
 @functools.lru_cache(maxsize=1)
 def decoder():
-    path = ctypes.util.find_library("lzo2")
+    # the python3 of macOS does not look where Homebrew puts its libraries
+    path = ctypes.util.find_library("lzo2") or next(filter(os.path.exists, ["/opt/homebrew/lib/liblzo2.dylib"]), None)
     if not path:
         raise RuntimeError("Install liblzo2 (Ubuntu: liblzo2-2)")
     decode = ct.CDLL(path).lzo1x_decompress_safe
