@@ -34,6 +34,14 @@ struct MeSpeedBlurSettings {
     bool forced = false;
     float forced_way[3]{}, forced_amount = 0;
 };
+// The gamma of the picture. Mirror's Edge: SetGamma 0x011c2a80 makes 1.25 + 1.5 * Brightness / 10, and the profile
+// starts with Brightness 5. The other game keeps 2.2.
+constexpr float kMeDisplayGamma = 2.f;
+#ifdef ME_VITA
+constexpr float kDisplayGamma = kMeDisplayGamma;
+#else
+constexpr float kDisplayGamma = 2.2f;
+#endif
 
 struct MePostSettings {
     static constexpr int segments = 15;

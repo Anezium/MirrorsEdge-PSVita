@@ -3,8 +3,8 @@ title: The nodes and bone controls of the animation trees, compared with the PC 
 kind: rule
 scope: game
 status: host-proven
-commits: [cfeff2c6, 3cb072e9, c988345e, 336b28d1, 3d9ca5bb, 6b96d071, 9d9e6074, 9ac3716e]
-files: [src/core/animtree.cpp, src/core/animtree.h, src/core/me_parkour.cpp]
+commits: [cfeff2c6, 3cb072e9, c988345e, 336b28d1, 3d9ca5bb, 6b96d071, 9d9e6074, 9ac3716e, 34786c56, 64247076, 8cc72e8a, a665ef3a]
+files: [tests/unit/test_me_pc_oracle.cpp, src/core/animtree.cpp, src/core/animtree.h, src/core/me_parkour.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -48,7 +48,8 @@ Four more differences are too small to notice, or need an unusual state:
 - A lazy spring and its strength stand still while the pawn has no controller, 01223210.
 - The place of the hand on a wall was up to 0.07 units wrong far from the middle of the level. The axes are now turned as
   directions, and the error is 0.003.
-- `LegRotation` keeps 16 bits, 01214b80.
+- `LegRotation` keeps 16 bits, 01214b80. So it can be a whole turn away from the rotation of the body, and
+  `me_faith_steps_when_she_turns_on_the_spot` compares the two within one turn. Proven by the function, not by a recording.
 - The lean and the smoothed aim stop within 0.01 of the target, as `FInterpTo` does, 01171a70.
 
 ## Why it is safe
@@ -71,6 +72,33 @@ The other eleven have a limit in their case, and the bench always prints the dif
 | `directional`, `land` | 0.0000003 | the order of the operations |
 | `aim_angles` | one unit of angle in the direction of a cover | the rounding of `vector_to_rot` |
 
+### Three tests that the merge turned red
+Each of them expected what ours did before, not what the PC does. No limit of a check became wider.
+
+| Test | PC | What changed in the test |
+|---|---|---|
+| `me_swing_sp00_vita_pad` | a turn waits for the bottom of the swing and then plays its clip. If the clip of the catch loses its weight during that wait, its event ends the turn, and she faces the other way at once | R1 at 0.33 s now has a check of its own: the turn ends within 0.2 s, by half a circle. The turn that uses its clip starts after the catch |
+| `me_ladder_sp00_ladder_top_and_descent` | the fast way down draws one of its clips, with chances 0.6, 0.2 and 0.2, or 0.8 and 0.2 on a pipe, 012122a0 | the clip that the node has drawn must have the full weight, not always the first |
+| `me_sp01_vita_rooftop_zipline` | the hard landing ends in the tick in which its clip has no weight left, one tick before the end of the clip | the keys from the second jump on come one tick earlier, with the ticks of the checks. The direction of the vault, the grab and the 70 ticks of the ride are as before |
+
+The slot starts its way out when the clip has no more time than `PendingBlendOutTime`, and takes the first step in the same
+tick, 00cf32f0. So the weight is gone one tick before the clip ends. The case `slot_tick` runs that function with
+`StopCustomAnim`, `SetActiveChild` and `GetTimeLeft` on 4,000 inputs, the same bit for bit.
+
+The PC has played the bar. `me_pc_oracle_sp00_bar_turn` plays the same tape on ours, 490 ticks:
+
+| R1 after the catch | PC and ours |
+|---|---|
+| 0.3 s, just before the bottom | the clip of the turn at the next tick |
+| 0.4 s, after the bottom, the clip of the catch at 0.17 | around at the next tick, the one in which the clip of the catch has no weight on the arms, `Mesh1p`. No clip |
+| 0.5 and 0.6 s, the clip of the catch is gone | nothing until she comes back through the bottom at 1.43 s, then the clip |
+
+So no time decides, and no phase alone: the event does. Without the event the test is red. Place and speed are the same
+to 0.001 units. The yaw is up to 33 of 65536 away near the end of the clip, and exact again after it. The reason of that
+drift is not known.
+
+There is no recording of the PC on this zip line route.
+
 ## Limits and reuse
 The bench proves a function for the inputs that it draws. No route of the game has been compared since these changes, and
 nobody has seen them on a screen.
@@ -79,7 +107,8 @@ Not run on the bench, only read: the `InitAnim` functions, the choice of the idl
 Celeste, and three short functions that pass a value or a pose on. Reading is not proof. `bLoopingWithNotify` stays off
 in `clip_pose`.
 
-`clip_options` proves the flag, not the moment when a clip has lost its weight. In states 21, 25, 29 and 60 ours calls the
+`clip_options` proves the flag, and `slot_tick` the tick in which a clip has lost its weight. That the PC sends the event
+in that tick is read, 00d1dcac, and measured on the bar. In states 21, 25, 29 and 60 ours calls the
 move when the clip stops, and the PC when its weight is gone.
 
 A new node gets its case in `cases_anim.py` and its maker in `host_anim.cpp`. A field that a script can write stays in

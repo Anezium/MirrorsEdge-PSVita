@@ -305,9 +305,37 @@ struct TutorialTrial {
         return move() == 60;
     }
 
-    void turn_and_drop() {
+    // The clip of the catch, while it has weight.
+    bool catching() {
+        auto* clip = w.get_object(swing(), "CurrentCustomAnimNode");
+        return clip && w.get_name(clip, "AnimSeqName") == names().make("SwingHardStart") && w.get_bool(clip, "bRelevant");
+    }
+
+    // PC: each custom clip tells the move when its weight is gone (012baa50, 0121f600, 00d1dcae), and that event ends a turn.
+    // So a turn asked for while the catch still blends out is over with the catch, unless she comes through the bottom before
+    // that and starts the clip of the turn. The PC did both on this bar, me_pc_oracle_sp00_bar_turn.
+    void turn_during_the_catch() {
         if (!grab(128)) return;
         hold(hz / 3, 0, 0);
+        CHECK(catching());
+        const auto yaw = w.get_rot(pawn(), "Rotation").yaw;
+        const auto initial = w.get_vec(swing(), "SwingDirection");
+        hold(1, MeR1);
+        bool rotating = false;
+        for (int i = 0; i < hz / 5 && w.get_bool(swing(), "bIsTurning"); ++i) {
+            hold(1);
+            rotating |= w.get_bool(pawn(), "bIsUsingRootRotation");
+        }
+        CHECK(!rotating && !catching() && !w.get_bool(swing(), "bIsTurning"));
+        CHECK_NEAR(w.get_vec(swing(), "SwingDirection").y, -initial.y, .01);
+        for (auto* actor : {pawn(), g.player_controller})
+            CHECK_NEAR(std::abs(int16_t(w.get_rot(actor, "Rotation").yaw - yaw)), 32768, 2);
+    }
+
+    void turn_and_drop() {
+        if (!grab(128)) return;
+        hold(hz / 2, 0, 0);
+        CHECK(!catching());
         CHECK(!w.get_bool(swing(), "bIsInterpolatingInto"));
         CHECK_EQ(w.get_byte(pawn(), "MoveActionHint"), 3);
         const auto yaw = w.get_rot(pawn(), "Rotation").yaw;
@@ -752,6 +780,8 @@ TEST(me_swing_sp00_first_person_bar_pivot) {
 
 TEST(me_swing_sp00_vita_pad) {
     play_tutorial([](TutorialTrial& test, int hz, World& world) {
+        test.start();
+        test.turn_during_the_catch();
         test.start();
         test.turn_and_drop();
         test.release(0, .42f);

@@ -144,6 +144,9 @@ struct WidgetOps {
     void (*value_changed)(Runtime&, Object* self, int32_t player, int32_t flags) = nullptr;              // 218
     void (*render)(Runtime&, Object* self, DrawList& out) = nullptr;                                     // 260
     void (*style_subscribers)(Runtime&, Object* self) = nullptr;                                         // 26C
+    void (*before_docking)(Runtime&, Object* self) = nullptr;                                            // 288, before its faces
+    bool (*focus_end)(Runtime&, Object* self, int32_t player, bool first) = nullptr;                     // 148, 14C
+    Object* (*focus_sender)(Runtime&, Object* self, Object* sender) = nullptr;  // 150, 154, 158: from where the focus leaves
     void (*style_resolved)(Runtime&, Object* self, Object* style, bool changed) = nullptr;               // 270
     bool (*add_docking_node)(Runtime&, Object* self, std::vector<DockingNode>& stack, Face face) = nullptr;  // 28C
     void (*resolve_face)(Runtime&, Object* self, Face face) = nullptr;                                   // 290
@@ -166,6 +169,8 @@ struct StoreOps {
     bool (*rows)(Runtime&, Object* self, const std::string& field, std::vector<int32_t>& out) = nullptr;
     bool (*cell)(Runtime&, Object* self, const std::string& field, int32_t row, Name tag, FieldValue& out) = nullptr;
     bool (*enabled)(Runtime&, Object* self, const std::string& field, int32_t row) = nullptr;  // can this row be chosen
+    // 0x14 of its elements: this list is in an order of the store, not in the one of its columns.
+    bool (*sorts)(Runtime&, Object* self, const std::string& field) = nullptr;
     void (*registered)(Runtime&, Object* self, Object* player) = nullptr;                                // 14C
     void (*unregistered)(Runtime&, Object* self, Object* player) = nullptr;                              // 150
     bool (*save)(Runtime&, Object* self) = nullptr;

@@ -193,6 +193,62 @@ const pcbench::Register sequence("tick_sequence", [](Bench& b) {
     };
 });
 
+// One tick of a slot, with the clip of its second child.
+const pcbench::Register slot("tick_slot", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    auto& im = tree->im;
+    auto* node = b.object("self");
+    auto* seq = b.object("seq");
+    auto* mesh = b.object("mesh");
+    auto fields = std::make_shared<AnimTreeRuntime::Impl::TickProps>(seq);
+    im.component = mesh;
+    im.nodes = {node, seq};
+    im.kinds = {Kind::Slot, Kind::Sequence};
+    im.selector_kinds = {selector_kind_of(node), selector_kind_of(seq)};
+    im.child_indices = {{-1, 1}, {}};
+    im.node_props.resize(2);
+    im.node_props[1].tick = fields.get();
+    im.node_props[1].clip = new AnimTreeRuntime::Impl::ClipProps(b.object("clip"));
+    im.node_props[1].anim_seq_name = prop(seq, "AnimSeqName");
+    im.node_sequence_name = {{}, read_name(seq, im.node_props[1].anim_seq_name)};
+    im.has_sequence = {0, 1};
+    im.blends.resize(2);
+    im.has_blend = {1, 0};
+    im.seq_states.resize(2);
+    im.sequence_entries.resize(2);
+    im.root_index = 0;
+    im.tick_order = {{node, &tree->fields, 0}};
+    im.tick_place = {0, 0};
+    im.node_just_became_relevant = {0, 0};
+    im.node_tick_tag = {0, 0};
+    im.weight_acc = im.tick_weights = {0.f, 0.f};
+    im.global_scale = prop(mesh, "GlobalAnimRateScale");
+    im.tick_tag = prop(mesh, "TickTag");
+    im.pause_anims = prop(mesh, "bPauseAnims");
+    im.visit_all();
+    return [&b, tree, fields, node, seq, mesh] {
+        auto& im = tree->im;
+        const auto& f = tree->fields;
+        im.node_sequences = {nullptr, read_object(seq, prop(seq, "AnimSeq"))};
+        auto& blend = im.blends[0];
+        blend.reset(2, 0);
+        blend.target = read_int(node, f.target_child);
+        blend.blend_left = blend.blend_time = read_float(node, f.blend_left);
+        const auto* children = read_array(node, f.children);
+        const int stride = prop_element_stride(prop_inner(f.children));
+        for (int c = 0; c < 2; ++c)
+            std::memcpy(&blend.weight[size_t(c)], static_cast<uint8_t*>(children->data) + c * stride + f.child_weight->offset, 4);
+        im.node_relevant = {1, 1};
+        // The walk writes these on the PC too, around the function that is compared.
+        const float weight = read_float(node, f.weight);
+        const int tag = read_int(node, f.tag), tick = read_int(mesh, im.tick_tag);
+        me_tick_anim_nodes(&im, b.number("dt"));
+        write_float(node, f.weight, weight);
+        write_int(node, f.tag, tag);
+        write_int(mesh, im.tick_tag, tick);
+    };
+});
+
 // The aim of an UAnimNodeAimOffset. Ours keeps it beside the node, here it goes back into the fields of the PC.
 const pcbench::Register aim("tick_aim", [](Bench& b) {
     auto tree = std::make_shared<OneNode>(b);
@@ -645,6 +701,47 @@ const pcbench::Register limb("limb", [](Bench& b) {
                 for (int k = 0; k < 4; ++k) number("out", 16 * n + 4 * r + k) = v[k];
             }
         }
+    };
+});
+
+// The arms of Faith in first person: which one follows the view, how much, and where to.
+struct Arms {
+    AnimTreeRuntime::Impl im;
+    explicit Arms(Bench& b) {
+        auto* pawn = b.object("pawn");
+        im.world = &b.world;
+        im.owner = pawn;
+        im.owner_moves = prop(pawn, "Moves");
+        im.owner_weapon = prop(pawn, "MyWeapon");
+        im.walking_state = prop(pawn, "CurrentWalkingState");
+        im.weapon_state = prop(pawn, "WeaponAnimState");
+        im.against_wall = prop(pawn, "AgainstWallState");
+    }
+};
+const pcbench::Register aim_mode("aim_mode", [](Bench& b) {
+    auto arms = std::make_shared<Arms>(b);
+    return [&b, arms] { b.loose("ret") = uint32_t(b.loose("looks") ? td_view_mode(&arms->im) : td_aim_mode(&arms->im, false)); };
+});
+const pcbench::Register arm_strength("arm_strength", [](Bench& b) {
+    auto arms = std::make_shared<Arms>(b);
+    auto& fields = arms->im.control_fields;
+    auto* control = b.object("self");
+    fields.strength = prop(control, "ControlStrength");
+    fields.target = prop(control, "StrengthTarget");
+    fields.left = prop(control, "BlendTimeToGo");
+    return [&b, arms, control] {
+        arms->im.arm_controls = {{control, 1, b.world.get_byte(control, "AimingType") == 2}};
+        tick_arms(&arms->im, b.number("dt"));
+    };
+});
+const pcbench::Register arm_way("arm_way", [](Bench& b) {
+    return [&b] {
+        const auto order = arm_order(b.world, b.object("pawn"), b.object("view"));
+        auto* control = b.object("self");
+        auto turn = b.world.get_rot(control, "BoneRotation");
+        turn.pitch = order.turn.pitch, turn.roll = order.turn.roll;
+        b.world.set_rot(control, "BoneRotation", turn);
+        b.world.set_vec(control, "BoneTranslation", order.reach);
     };
 });
 }  // namespace

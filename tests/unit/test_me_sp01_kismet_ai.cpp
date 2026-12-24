@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <map>
 #include <stdexcept>
@@ -22,6 +23,7 @@
 #include "core/kismet.h"
 #include "core/me_ai.h"
 #include "core/me_bot_motion.h"
+#include "core/me_campaign.h"
 #include "core/me_navigation.h"
 #include "core/me_path_fields.h"
 #include "core/me_placement.h"
@@ -1843,6 +1845,15 @@ TEST(me_sp01_bot_latent_motion) {
         CHECK(w.get_object(bot, "MoveTarget") == second);
         CHECK(cache.element(0).object() == second);
         CHECK(w.event(bot, "UnoccupyPath"));
+        const auto origin = w.get_vec(pawn, "Location");
+        w.set_bool(bot, "bFirstDestination", false);
+        move("TdMoveTo", "NewDestination", point);
+        CHECK_EQ(cache.array().num, 0);
+        CHECK(w.get_bool(bot, "bFirstDestination"));
+        CHECK_NEAR(w.get_vec(bot, "StartingLocation").x, origin.x, .01f);
+        CHECK_NEAR(w.get_vec(bot, "StartingLocation").y, origin.y, .01f);
+        CHECK_NEAR(w.get_vec(bot, "Destination").x, point.x, .01f);
+        CHECK(bot_query<int32_t>(w, bot, "InLatentExecution", 501));
     });
 }
 
@@ -3254,7 +3265,8 @@ TEST(me_faith_steps_when_she_turns_on_the_spot) {
         // A view to one side turns her hips a little, so it stays the same until she is over her legs again.
         const auto look = [&](int32_t yaw) { w.set_rot(controller, "Rotation", {0, yaw, 0}); };
         const auto put_legs = [&](int32_t yaw) { std::memcpy(pawn->props + w.prop_of(pawn, "LegRotation")->offset, &yaw, 4); };
-        const auto legs = [&] { return read_int_prop(w, pawn, "LegRotation"); };
+        // The PC keeps the angle of the legs within one turn, so it may be a whole turn away from the body.
+        const auto legs = [&] { return body.yaw + int16_t(read_int_prop(w, pawn, "LegRotation") - body.yaw); };
         const auto hips = [&] {  // how far they turned, in degrees
             Quat q{};
             CHECK(tree->bone_transform(names().make("Hips"), 0, nullptr, &q));
@@ -5026,6 +5038,200 @@ TEST(me_flight_office_prepivot_trigger_overlaps_retail_touch) {
 
 // The pull-up from the first pipes of the Canals runs without collision and leaves her 21 units deep in an air
 // conditioner. She walks on along it. Held there, the chapter ends in its first minute.
+TEST(me_campaign_route_and_movement_queries) {
+    patrol_case([](World& w, sp01::Session&, Object* player) {
+        auto* bot = w.new_subobject(w.linker().find_class("TdGame.TdAI_Pursuit"), player);
+        auto* pawn = w.new_subobject(w.linker().find_class("TdGame.TdBotPawn"), bot);
+        if (!bot || !pawn) throw std::runtime_error("missing pursuit types");
+        w.set_object(bot, "myPawn", pawn);
+        auto query = [&](const char* name) { return bot_query<int>(w, bot, name, 0); };
+        CHECK_EQ(query("HasSpawned"), 0);
+        w.set_object(bot, "MoveGoal", nullptr);
+        CHECK_EQ(query("PointsLeftInPath"), 1);
+        auto& cache = *reinterpret_cast<ScriptArray*>(bot->props + w.prop_of(bot, "RouteCache")->offset);
+        array_resize(cache, 3, sizeof(Object*));
+        CHECK_EQ(query("PointsLeftInPath"), 4);
+        w.set_object(bot, "MoveGoal", player);
+        CHECK_EQ(query("PointsLeftInPath"), 3);
+        for (auto move : {1, 45, 2}) {
+            w.set_byte(pawn, "MovementState", move);
+            w.set_byte(pawn, "CurrentWalkingState", 0);
+            CHECK_EQ(query("IsMoving"), int(move == 2));
+            w.set_byte(pawn, "CurrentWalkingState", 1);
+            CHECK_EQ(query("IsMoving"), 1);
+        }
+    });
+}
+
+TEST(me_campaign_pursuit_reach_from) {
+    patrol_path_case([](World& w, Object* pawn, Object* bot, Object*) {
+        const auto before = w.get_vec(pawn, "Location");
+        const auto radius = w.get_float(w.get_object(pawn, "CylinderComponent"), "CollisionRadius");
+        CHECK(radius > 2.f);
+        const Vec3 from{100, 100, 100};
+        const Vec3 to{300, 100, 100};
+        struct Restore {
+            CollisionWorld* prev = collision_world();
+            ~Restore() { set_collision_world(prev); }
+        } restore;
+        auto test = [&](float offset) {
+            GeometryCollisionWorld scene;
+            scene.geometry.add_box({200, from.y + offset, 100}, {5, 1, 5});
+            scene.geometry.finalize();
+            set_collision_world(&scene);
+            bool reachable = false;
+            CHECK(w.event_parms(bot, "PointReachableFrom", [&](Function* fn, uint8_t* args) {
+                std::memcpy(args + fn->find_prop(names().make("Start"))->offset, &from, sizeof from);
+                std::memcpy(args + fn->find_prop(names().make("End"))->offset, &to, sizeof to);
+            }, [&](Function* fn, const uint8_t* args) {
+                reachable = bool_get(fn->return_prop, args + fn->return_prop->offset);
+            }, true));
+            set_collision_world(restore.prev);
+            return reachable;
+        };
+        CHECK(test(0.f));
+        CHECK(!test(radius));
+        CHECK(!test(-radius));
+        const auto after = w.get_vec(pawn, "Location");
+        CHECK(before.x == after.x && before.y == after.y && before.z == after.z);
+    });
+}
+
+TEST(me_campaign_bot_walk_and_landing) {
+    patrol_path_case([](World& w, Object* pawn, Object* bot, Object*) {
+        auto* landing = w.new_subobject(w.linker().find_class("TdGame.TdMove_BotLanding"), pawn);
+        auto* first = pt2(w, 7717);
+        auto* next = w.new_subobject(w.linker().find_class("TdGame.TdMoveNode"), bot);
+        if (!landing || !next) throw std::runtime_error("missing bot landing fixtures");
+        w.set_object(landing, "PawnOwner", pawn);
+        w.set_vec(pawn, "Location", {});
+        w.set_vec(pawn, "VelocityDir2D", {1, 0, 0});
+        w.set_vec(bot, "Destination", {100, 0, 0});
+        w.set_byte(pawn, "CurrentWalkingState", 0);
+        auto& cache = *reinterpret_cast<ScriptArray*>(bot->props + w.prop_of(bot, "RouteCache")->offset);
+        array_resize(cache, 2, sizeof(Object*));
+        auto** nodes = static_cast<Object**>(cache.data);
+        nodes[0] = first;
+        nodes[1] = next;
+        w.set_vec(first, "Location", {100, 0, 0});
+        w.set_vec(next, "Location", {300, 0, 1000});
+        w.set_bool(next, "bNeedsVelocityToTrigger", true);
+        w.set_bool(next, "bForceWalkToStartNode", false);
+        w.set_bool(next, "bIsSpecialMove", false);
+        auto walk = [&](int offset) { return bot_query<int>(w, bot, "IsForcedToWalkToNextNode", offset); };
+        auto stretch = [&] { return bot_query<float>(w, landing, "CalculateLandingStretch", 0); };
+        CHECK(!walk(2));
+        CHECK(walk(0));
+        CHECK_NEAR(stretch(), 300.f, .01f);
+        w.set_bool(next, "bIsSpecialMove", true);
+        CHECK_NEAR(stretch(), 250.f, .01f);
+        w.set_vec(next, "Location", {300, 0, 0});
+        CHECK(!walk(0));
+        w.set_bool(next, "bForceWalkToStartNode", true);
+        CHECK(walk(0));
+        w.set_vec(bot, "Destination", {500, 0, 0});
+        CHECK(!walk(0));
+        w.set_vec(pawn, "VelocityDir2D", {-1, 0, 0});
+        CHECK_NEAR(stretch(), 1.f, .001f);
+    });
+}
+
+namespace {
+void pursuit_obstacles(const char* chapter, const char* save, bool jumps, int expected) {
+    // Use the same zone and provider list as me_campaign_play. Booting
+    // at zone zero and restoring later changes which pursuers are live.
+    const auto* data = std::getenv("ME_CAMPAIGN_DATA_ROOT");
+    const auto* stage = std::getenv("ME_STORY_STAGE");
+    const auto* table = std::getenv("ME_STORY_TABLE");
+    if (!data || !stage || !table) {
+        std::printf("SKIP: needs campaign data, ME_STORY_STAGE and ME_STORY_TABLE\n");
+        return;
+    }
+    const std::filesystem::path root(stage);
+    std::ifstream input(table);
+    campaign::add_chapters(input);
+    auto* spec = campaign::chapter_for_id(chapter);
+    auto* cp = spec ? spec->checkpoint(save) : nullptr;
+    if (!cp) throw std::runtime_error(std::string("missing checkpoint ") + save);
+    const auto& levels = spec->zones.at(cp->zone);
+    sp01::Levels providers;
+    for (size_t i = 0; i < spec->zones.size(); ++i) {
+        const auto dir = root / NameTable::lower(spec->id) / ("E" + std::to_string(i));
+        providers.push_back(std::filesystem::exists(dir / "collision") ? dir.string() : "");
+    }
+    MeRuntime rt;
+    sp01::boot(rt, data, (root / "plain").string(), levels, "INT");
+    sp01::Session game(rt);
+    game.prepare(levels, root.string(), providers);
+    auto& w = game.scene.world;
+    const auto start = game.start();
+    if (!start.error.empty()) throw std::runtime_error(start.error);
+    std::string why;
+    if (!game.resume_checkpoint(save, why)) throw std::runtime_error(why);
+    struct Crossing {
+        Object *pawn, *spec, *goal;
+        bool started = false, finish = false, fell = false, landed = false;
+    };
+    std::vector<Crossing> crossings;
+    auto* pursuit = w.linker().find_class("TdSpContent.TdBotPawn_PursuitCop");
+    PadSample pad{};
+    pad.dt = 1.f / 30;
+    for (int frame = 1; frame <= 600; ++frame) {
+        if (!game.tick(pad)) throw std::runtime_error(std::string("play stopped at ") + save);
+        for (auto* pawn : w.actors()) {
+            if (!pawn || !pawn->is_a(pursuit) || !w.is_live(pawn)) continue;
+            auto* bot = w.get_object(pawn, "Controller");
+            if (!bot) continue;
+            auto* spec = w.get_object(bot, "CurrentPath");
+            auto* goal = w.get_object(bot, "MoveTarget");
+            auto* anchor = w.get_object(pawn, "Anchor");
+            const auto state = w.get_byte(pawn, "MovementState");
+            auto* move = apt::property(pawn, "Moves").element(state).object();
+            if (spec && goal && apt::is_a(spec, jumps ? "TdReachSpec_Jump" : "TdReachSpec_Wallrun") &&
+                (!jumps || w.get_bool(spec, "MustJump")) &&
+                std::none_of(crossings.begin(), crossings.end(), [&](const Crossing& c) {
+                    return c.pawn == pawn && c.spec == spec;
+                })) crossings.push_back({pawn, spec, goal});
+            for (auto& c : crossings) {
+                if (c.pawn != pawn || c.landed) continue;
+                if (c.spec == spec && goal == c.goal && anchor != c.goal && move &&
+                    apt::is_a(move, jumps ? "TdMove_JumpBot_Base" : "TdMove_WallRunBot")) c.started = true;
+                if (!c.started) continue;
+                if (move && apt::is_a(move, "TdMove_FallingBot")) c.fell = true;
+                if (move && apt::is_a(move, jumps ? "TdMove_BotLanding" : "TdMove_GrabPullUpBot"))
+                    c.finish = true;
+                if (c.finish && !c.fell && anchor == c.goal && w.get_byte(pawn, "Physics") == 1) {
+                    const auto p = w.get_vec(pawn, "Location"), q = w.get_vec(c.goal, "Location");
+                    const auto extent = actor_shape(w, pawn).half_extent;
+                    c.landed = std::abs(p.z - q.z) < extent.z && std::hypot(p.x - q.x, p.y - q.y) < 2 * extent.z;
+                }
+            }
+        }
+    }
+    int started = 0, passed = 0;
+    for (const auto& c : crossings) {
+        started += c.started;
+        passed += c.landed;
+    }
+    std::printf("%s paths=%zu started=%d passed=%d\n", save, crossings.size(), started, passed);
+    for (const auto& e : w.event_errors()) std::printf("script error: %s (%d)\n", e.first.c_str(), e.second);
+    for (const auto& n : w.vm().missing_natives()) std::printf("missing native: %s\n", n.c_str());
+    CHECK(started >= expected);
+    CHECK(passed >= expected);
+    CHECK(w.event_errors().empty());
+    CHECK(w.vm().missing_natives().empty());
+}
+}  // namespace
+
+TEST(me_campaign_pursuit_jumps) {
+    // Both cops cross three gaps. The second one lands facing away from his next node: without the turn in the run (move 44,
+    // 0x01234440) he takes a wide circle at full speed and falls off the roof before his third jump.
+    pursuit_obstacles("SP06", "Pursuit_chase_end", true, 6);
+}
+TEST(me_campaign_pursuit_wallruns) {
+    pursuit_obstacles("SP08", "combat_2", false, 2);
+}
+
 TEST(me_campaign_walks_out_of_the_unit_beside_the_pipes) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_SP02_STAGE");
     if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_SP02_STAGE"); return; }

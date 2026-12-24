@@ -16,6 +16,7 @@
 #include <string>
 
 #include "me_navigation.h"
+#include "me_path_fields.h"
 #include "actor_collision.h"
 #include "animtree.h"
 #include "audio_runtime.h"

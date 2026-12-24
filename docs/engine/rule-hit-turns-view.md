@@ -30,9 +30,11 @@ games: [Mirror's Edge]
   Our clip gives 1.32, 4.20, 6.63, 8.41, 8.49, 7.32, 6.25 ... -1.73: the same curve with the constant 0.09 of her rest pose, within
   0.1 degree after the first four ticks.
 - `me_flight_a_hit_turns_her_view`: red on the parent branch (no clip, no turn), green here.
+- Replay of the pistol recording with me/bot-pawn, me/root-motion-order and me/arms-follow-view: the hits of the PC at their
+  ticks (172, 202, 241, 267, 319, 327, 357), our policemen's own hits left out. The eight shots leave within 0.0001 degree of
+  the PC; three were 8.40, 1.23 and 5.58 degrees off without the hits. Her view stays within 0.07 degree over 400 ticks.
 
 ## Limits and reuse
-- The hits were not replayed in our engine at the ticks of the recording: the policemen shoot at random. The curve is compared,
-  not a whole fight.
-- Front, left, right and the taser follow the machine code. The recording shows the clip of the back only.
+- The side of each hit in the replay was read from the curve of the recording, not from the place of the man who shot.
+- Front, left and the taser follow the machine code. The recording shows the clips of the back and of the right.
 - Seen in a recording while she hangs from a ledge too; not replayed.
