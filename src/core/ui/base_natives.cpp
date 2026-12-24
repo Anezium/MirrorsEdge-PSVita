@@ -336,6 +336,17 @@ void RequestInputProcessingUpdate(Vm& vm, Frame& f, Object* self, uint8_t* out) 
     running->impl().input_due = true;
 }
 
+// 0x00c54580. Its scene is only asked when there is no scene client.
+void GetCursorPosition(Vm& vm, Frame& f, Object* self, uint8_t* out) {
+    int32_t spare[2] = {};
+    auto* x = reinterpret_cast<int32_t*>(vm.get_ref(f, reinterpret_cast<uint8_t*>(&spare[0])));
+    auto* y = reinterpret_cast<int32_t*>(vm.get_ref(f, reinterpret_cast<uint8_t*>(&spare[1])));
+    vm.get_object(f);
+    vm.finish(f);
+    const bool known = cursor_position(*running, *x, *y);
+    if (out) put_bool(out, known);
+}
+
 void GetSceneClient(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.finish(f);
     if (out) put_object(out, running->client);
@@ -657,6 +668,7 @@ void add_natives(Runtime& r) {
         {"Engine.GameUISceneClient.RequestCursorRenderUpdate", Nothing},
         {"Engine.GameUISceneClient.RequestInputProcessingUpdate", RequestInputProcessingUpdate},
         {"Engine.UIRoot.GetSceneClient", GetSceneClient},
+        {"Engine.UIRoot.GetCursorPosition", GetCursorPosition},
         {"Engine.UIRoot.GetCurrentUIController", GetCurrentUIController},
         {"Engine.UIInteraction.GetPlayerIndex", PlayerIndexOfPad},
         {"Engine.UIInteraction.GetPlayerControllerId", PlayerIndexOfPad},
