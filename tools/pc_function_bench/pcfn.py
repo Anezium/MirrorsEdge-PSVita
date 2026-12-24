@@ -151,8 +151,9 @@ class Code:
 
 class Stub:
     """An answer to a call: `args` is the number of stack words that the callee removes."""
-    def __init__(self, name, args, answer, kind='i'):
-        self.name, self.args, self.answer, self.kind = name, args, answer, kind
+    def __init__(self, name, args, answer, kind='i', takes=0):
+        """`kind`: 'i' in EAX, 'f' or 'd' (64 bits) in ST0. `takes`: the numbers that it removes from the x87 stack."""
+        self.name, self.args, self.answer, self.kind, self.takes = name, args, answer, kind, takes
 
 
 class Machine:
@@ -184,7 +185,7 @@ class Machine:
         self.stubs = {}
         for n, (address, stub) in enumerate((stubs or {}).items()):
             thunk, answer = THUNKS + n * 32, THUNKS + 0x8000 + n * 8
-            load = b'\xd9\x05' if stub.kind == 'f' else b'\xa1'
+            load = b'\xdd\xd8' * stub.takes + {'f': b'\xd9\x05', 'd': b'\xdd\x05'}.get(stub.kind, b'\xa1')
             uc.mem_write(thunk, load + struct.pack('<I', answer) + b'\xc2' + struct.pack('<H', stub.args * 4))
             uc.mem_write(address, b'\xe9' + struct.pack('<i', thunk - address - 5))
             self.stubs[thunk] = (stub, answer)
@@ -284,7 +285,7 @@ class Machine:
             value = stub.answer(self, uc.reg_read(ux.UC_X86_REG_ECX), args)
         except BenchFailure as e:
             return self.stop(str(e))
-        uc.mem_write(answer, struct.pack('<f' if stub.kind == 'f' else '<I', value or 0))
+        uc.mem_write(answer, struct.pack('<' + (stub.kind if stub.kind in 'fd' else 'I'), value or 0))
 
     def on_estimate(self, uc, at, size, _):
         i = next(c.estimates[at] for c in self.codes if at in c.estimates)

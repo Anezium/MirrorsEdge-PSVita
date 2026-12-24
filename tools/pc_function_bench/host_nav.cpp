@@ -17,6 +17,7 @@ bool ground_ray(Object*, Vec3 from, Vec3 to, uint32_t, RayPurpose, Rest&&...) { 
 namespace amr {
 // There is always room at the place: the search for a free spot is another function.
 inline bool room_there(World&, Object*, Vec3&) { return true; }
+inline bool end_blocked(World& w, Object*, Object*, Object* goal) { return w.get_bool(goal, "bBlocked"); }
 struct NoGeometry { uint64_t next_sweep_batch() { return 0; } uint64_t next_probe_batch() { return 0; } };
 inline NoGeometry* no_geometry() { static NoGeometry none; return &none; }
 }
@@ -24,7 +25,9 @@ inline NoGeometry* no_geometry() { static NoGeometry none; return &none; }
 #define world_blocks ground_ray
 #define actor_test_spot room_there
 #define collision_world no_geometry
+#define me_link_closed end_blocked
 #include "core/me_navigation.cpp"
+#undef me_link_closed
 #undef collision_world
 #undef actor_test_spot
 #undef world_blocks
@@ -56,6 +59,16 @@ const pcbench::Register reachable("point_reachable", [](Bench& b) {
         b.loose("ret") = point_reachable(b.world, b.object("self"), b.world.get_vec(b.object("self"), "Location"), place(b, "point"), b.loose("seen"));
     };
 });
+template<bool node>
+std::function<void()> reaches(Bench& b) {
+    return [&b] {
+        b.loose("sweeps") = b.loose("rays") = 0;
+        standing_size(b);
+        b.loose("ret") = me_bot_actor_reachable(b.world, b.object("self"), b.object(node ? "n1" : "goal"));
+    };
+}
+const pcbench::Register reach_pawn("reach_pawn", reaches<false>);
+const pcbench::Register reach_node("reach_node", reaches<true>);
 const pcbench::Register nearby("nearby_node", [](Bench& b) {
     return [&b] {
         b.loose("sweeps") = b.loose("rays") = 0;
