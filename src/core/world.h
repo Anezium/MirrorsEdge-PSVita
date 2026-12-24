@@ -321,6 +321,8 @@ public:
     // Calls an event by name on an object with up to one argument already
     // written by `fill` into the parameter buffer; missing events are not an
     // error, script errors are logged.
+    // False when the state of the actor turned this event off. `bit` is its place in the probe mask.
+    bool lifecycle_probe(Object* actor, unsigned bit) const;
     bool event(Object* o, const char* name, void (*fill)(Function*, uint8_t*, const void*) = nullptr,
                const void* arg = nullptr);
     // General form for host-driven engine events: `fill` writes every parameter
@@ -365,7 +367,6 @@ private:
     Class* kynapse_world_class_ = nullptr;
     std::unique_ptr<sphinx::WorldService> sphinx_;
     void native_begin(Object* actor);
-    bool lifecycle_probe(Object* actor, unsigned bit) const;
     void set_world_time(float dt);
     uint8_t* field(Object* o, const char* name, PropKind kind);
 

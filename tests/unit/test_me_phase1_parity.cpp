@@ -2915,6 +2915,79 @@ TEST(me_parkour_phase3b_ceilings_and_nonplayer_falling) {
     }
 }
 
+namespace {
+struct BumpLog {
+    std::vector<std::pair<Object*, Object*>> calls;  // who was told, whom he met
+    bool consume = false;
+} g_bumps;
+
+template <bool component>
+void log_bump(Vm& vm, Frame& f, Object* self, uint8_t* ret) {
+    auto* other = vm.get_object(f);
+    if (component) vm.get_object(f);
+    Vec3 normal{};
+    vm.get_struct(f, &normal, sizeof normal);
+    vm.finish(f);
+    g_bumps.calls.push_back({self, other});
+    const uint32_t consumed = g_bumps.consume;
+    if (ret) std::memcpy(ret, &consumed, sizeof consumed);
+}
+}  // namespace
+
+// UWorld::MoveActor (PC 0x00c12e27) and APawn::NotifyBump (0x00c103e0): the one who was hit hears of
+// it first, a pawn through his controller, and his own Bump only runs when the controller did not
+// take it. A policeman whom Faith touches gets out of her way from there.
+TEST(me_bump_asks_the_controller_first) {
+    MeRuntime runtime;
+    std::unique_ptr<MeWorld> session;
+    GameStartup game;
+    if (!boot_sp00(runtime,session,game)) return;
+    auto& w = session->world;
+    ScriptedCollisionWorld mock;
+    ScopedCollision guard(&mock);
+    auto* p = game.pawn;
+    auto* bot = runtime.vm->new_object(w.linker().find_class("TdGame.TdBotPawn"),p,names().make("BumpedBot"));
+    auto* mind = runtime.vm->new_object(w.linker().find_class("TdGame.TdAIController"),p,names().make("BumpedMind"));
+    CHECK(bot && mind);
+    if (!bot || !mind) return;
+    w.set_object(bot,"Controller",mind);
+    using Hook = void (*)(Vm&, Frame&, Object*, uint8_t*);
+    for (const auto& [path, hook] : {std::pair<const char*, Hook>{"TdGame.TdAIController.NotifyBump",log_bump<false>},
+                                     {"TdGame.TdPawn.Bump",log_bump<true>}}) {
+        auto* fn = static_cast<Function*>(w.linker().find(path,"Function"));
+        CHECK(fn != nullptr);
+        if (!fn) return;
+        fn->func_flags |= FUNC_Native;
+        fn->script.clear();
+        CHECK(runtime.vm->register_native(path,hook));
+    }
+    using Calls = std::vector<std::pair<Object*, Object*>>;
+    for (const bool consume : {true,false}) {
+        g_bumps = {{},consume};
+        w.set_byte(p,"Physics",2);
+        w.set_bool(p,"bCollideWorld",true);
+        w.set_vec(p,"Location",{0,0,1000});
+        w.set_vec(p,"Velocity",{100,0,0});
+        w.set_vec(p,"Acceleration",{});
+        mock.sweeps.clear();
+        mock.sweeps.push_back({true,{true,.5f,{},{-1,0,0},bot,w.get_object(bot,"CollisionComponent"),
+                                    CollisionSource::Synthetic}});
+        tick_pawn(w,p,.04f);
+        CHECK(g_bumps.calls == (consume ? Calls{{mind,p},{p,bot}} : Calls{{mind,p},{bot,p},{p,bot}}));
+    }
+    // The level is no actor: nobody is told about a wall of brushes.
+    auto* level = p->outer;
+    CHECK(level && !level->is_a(w.actor_class()));
+    g_bumps = {};
+    w.set_byte(p,"Physics",2);
+    w.set_vec(p,"Location",{0,0,1000});
+    w.set_vec(p,"Velocity",{100,0,0});
+    mock.sweeps.clear();
+    mock.sweeps.push_back({true,{true,.5f,{},{-1,0,0},level,nullptr,CollisionSource::Bsp}});
+    tick_pawn(w,p,.04f);
+    CHECK(mock.sweeps.empty() && g_bumps.calls.empty());
+}
+
 TEST(me_parkour_phase3b_forced_floor_rollback_and_retry) {
     MeRuntime runtime;
     std::unique_ptr<MeWorld> session;

@@ -164,7 +164,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 127)
+## Behaviour of the original engine (`rule`, 135)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -251,6 +251,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Which cooked scene to draw when levels stay in memory](rule-zone-to-draw.md) | engine-in-game-file | host-proven | Each zone of a chapter has its own cooked scene. |
 | [WorldInfo.SavedDeltaSeconds is the frame before the time dilation](rule-saved-delta-seconds.md) | engine-in-game-file | host-proven | Looking straight down, the player saw the inside of Faith's body. |
 | [A blow throws the player](rule-player-stumble.md) | game | host-proven | A policeman's blow took 25 points and left the player where they stood, held in the stumble for a second. |
+| [A bump is told by the move, and to the controller first](rule-bump-asks-the-controller.md) | game | host-proven | A policeman whom Faith touched did nothing about it. |
 | [A chain of script actions runs to its end in the tick it starts](rule-script-chains.md) | game | host-proven | Doors, lifts, films and arrivals started one to three ticks later than on the PC, one tick for each link of the script. |
 | [A factory sets its policeman up over eleven hidden ticks](rule-factory-bot-setup.md) | game | host-proven | Plaza, end of chapter 1. |
 | [A fresh TdActorFactoryAI spawn resolves the default template to Assault](rule-default-assault.md) | game | host-proven | At 01bPlaza_Tunnels six officers spawned without weapons. |
@@ -279,6 +280,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Seven natives of the policemen that ours did not have](rule-natives-of-riot-and-snipers.md) | game | host-proven | The scripts of the riot squad, of the snipers and of the melee call natives that ours did not register. |
 | [Start a released body at the last completed animation pose](rule-body-release-pose.md) | game | host-proven | The first physical pose of an unseen bot could depend on an unrelated bone query. |
 | [Street officers receive their action impulses and crowd spawners update live agents](rule-street-actions.md) | game | host-proven | The continuous Flight route reached Plaza with six missing action reports after Avenue. |
+| [The acceleration that the stick asks for in a walk](rule-acceleration-of-the-walk.md) | game | host-proven | On one input in eleven the acceleration or the rest of the sprint energy was not the one of the PC. |
 | [The actions of a leaving level end the policemen they made](rule-actions-clean-up-their-level.md) | game | host-proven | Policemen stayed alive when the level that had made them left. |
 | [The aim of a policeman closes in on the player he sees](rule-policeman-aim.md) | game | host-proven | No bullet of an ordinary policeman could hurt the player, in any chapter. |
 | [The arms stay behind a turn of the view, and sway](rule-arm-springs.md) | game | host-proven | Faith's arms and her weapon were glued to the view. |
@@ -286,14 +288,20 @@ Inside a kind, what any UE3 game can use comes first.
 | [The clips of a scene call their steps, breath and blows](rule-scene-clip-events.md) | game | host-proven | The scenes played with the engine had their music and their voices, but not the sounds of their clips: no steps, no breath and no rustle of clothes of the player, no steps and no blows of the men. |
 | [The closest point of a movement volume starts from where the move is](rule-closest-sample-of-a-spline.md) | game | host-proven | On 2601 of 4000 inputs `FindClosestPointOnDSpline` gave another point than the PC, up to 3565 units away, and `GetSlopeOnSpline` differed on 3073. |
 | [The fades of the HUD are drawn in the final colour pass, and a respawn opens from white](rule-hud-fades-in-the-colour-pass.md) | game | host-proven | The PC opens a respawn, a chapter and many cuts from white. |
+| [The functions of the pawn, compared with the PC program](rule-pawn-functions-against-the-pc.md) | game | host-proven | TdPawn and TdPlayerPawn have a native half on the PC. |
 | [The hands take the pose of the weapon in the clips made for all weapons](rule-weapon-pose.md) | game | host-proven | The hands did not close on a shotgun or a machine gun; repaired from the machine code, not compared with a PC recording. |
 | [The hips of a policeman stay over his legs](rule-policeman-hips.md) | game | host-proven | When a policeman starts or stops, his body already looks at the player while his legs still turn. |
 | [The man who shoots from the helicopter of the last chapter](rule-the-man-in-the-helicopter.md) | game | host-proven | Scraper_Heli_Spt has a man who shoots at Faith from a helicopter (template AITemplate_HeliSniper, pawn TdBotPawnNoPhysics). |
 | [The pause menu refuses the restart only while a lift holds the player, not whenever the PC does](rule-menu-restart-refused.md) | game | host-proven | A restart from the menu during the second lift of Flight, while the next level loads, left the player unable to change move: she ran, but could not barge the first door. |
 | [The picture of a death goes dark over three seconds, as the effect of the PC](rule-death-goes-dark-in-three-seconds.md) | game | host-proven | A death took 0.75 s to a black screen, with a red tint. |
 | [The pursuit cop runs on after a jump, climbs with his clip and ends his slide](rule-pursuit-cop-moves.md) | game | host-proven | The pursuit cop has moves that no other guard has. |
+| [The second cylinder of a pawn stops other pawns](rule-second-cylinder-of-a-pawn.md) | game | host-proven | Faith could walk up to 60 units from the middle of a policeman. |
+| [The speed of a step rounds its limit and its rate once](rule-speed-of-a-step-rounds-once.md) | game | host-proven | With the same acceleration, speed and friction, the speed that ours gave to a pawn was not the number of the PC. |
 | [The steps of a run along a wall](rule-steps-of-a-wall-run.md) | game | host-proven | In a long frame Faith ran along a wall for one step more than on the PC. |
+| [The walk of one tick, piece by piece](rule-walk-of-a-tick.md) | game | host-proven | The walk splits a tick into pieces of 0.05 s and looks for the floor after each. |
 | [The zip line sweeps the full box of the player](rule-zip-line-sweeps-the-full-box.md) | game | host-proven | At the end of a cable the player hung 8.8 units inside the wall and fell along it from there. |
+| [What a pawn does at an obstacle in her walk](rule-step-over-an-obstacle.md) | game | host-proven | A pawn who walks against something tries to step on it, to pass beside it, or to slide along it. |
+| [What an actor stands on hears it](rule-base-tells-its-script.md) | game | host-proven | A scaffold that falls when she steps on it stayed where it was. |
 | [Where Faith stops at the edge of a roof](rule-stop-at-the-edge-of-a-roof.md) | game | host-proven | When Faith walks slowly to an edge, three probes look for the floor in front of her and on both sides. |
 
 ## File formats (`format`, 13)

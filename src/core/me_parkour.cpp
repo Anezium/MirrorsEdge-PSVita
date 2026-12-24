@@ -310,7 +310,8 @@ void get_custom_animation(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
     vm.finish(f);
     auto& w = *vm.world;
     Object* seq = nullptr;
-    if (type < std::size(slots)) {
+    // 0x012b1760 has no answer for a clip of the lower body.
+    if (type < std::size(slots) && type != 5) {
         const bool first = component(w, pawn, "Mesh") == component(w, pawn, "Mesh1p");
         const auto* key = first ? slots[type].first : slots[type].third;
         if (auto* node = key ? w.get_object(pawn, key) : nullptr)
@@ -386,7 +387,8 @@ void play_custom_anim(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
         w.set_bool(node, "bIsPlayingCustomAnim", true);
     };
     play(slots[type].first, "Mesh1p");
-    play(slots[type].third, "Mesh3p");
+    // For the clip of a weapon 0x012b1a40 asks after her first person mesh both times.
+    play(slots[type].third, type == 7 ? "Mesh1p" : "Mesh3p");
 }
 
 float relative_extent(float base, float x, float y);
@@ -2685,6 +2687,7 @@ Vec3 me_flight(World& w, Object* pawn, Object* move, const MeZiplineStep& step, 
 }
 Vec3 me_normal(Vec3 v, float square) { return pc_normal(v, square); }
 Vec3 me_safe_normal(Vec3 v, bool planar) { return planar ? pc_flat_normal(v) : pc_safe_normal(v, false); }
+Vec3 me_safe_normal_zyx(Vec3 v) { return pc_safe_normal(v, true); }
 
 // 012BE0F0 / 012B8A30. Test the center and both shoulders before
 // projecting the requested displacement onto the edge.

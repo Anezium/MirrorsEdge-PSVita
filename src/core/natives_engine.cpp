@@ -51,6 +51,7 @@
 #include "movement.h"
 #include "npc_notifies.h"
 #include "package.h"
+#include "pc_matrix.h"
 #include "player.h"
 #include "ue_math.h"
 #include "vm.h"
@@ -620,11 +621,81 @@ static bool skeletal_base_frame(World& world, Object* base, Object* component,
     return tree && tree->bone_transform(bone, 0, &frame.pos, &frame.rot);
 }
 
+// Rotation of an actor in the frame of its base (0x00b91d10).
+static void set_relative_rotation(World& world, Object* actor, Object* base) {
+    world.set_rot(actor, "RelativeRotation",
+                  pc_rotator(pc_matrix(world.get_rot(actor, "Rotation")) *
+                             transposed(pc_matrix(world.get_rot(base, "Rotation")))));
+}
+
+// APawn::SetBase (0x00b94730) keeps the floor, also when the base stays the same. The player with a locked base
+// (0x012b2550) keeps nothing.
+static void set_pawn_floor(World& world, Object* pawn, const Vec3& floor) {
+    if (!world.get_bool(pawn, "bLockBase")) world.set_vec(pawn, "Floor", floor);
+}
+
+// AActor::SetBase (0x00b94230) of Mirror's Edge.
+static void me_set_actor_base(World& world, Object* actor, Object* base, Object* component, Name bone, bool notify) {
+    if (actor->is_a(world.pawn_class()) && world.get_bool(actor, "bLockBase")) return;
+    for (Object* below = base; below; below = world.get_object(below, "Base"))
+        if (below == actor) return;
+    // What cannot move does not stand on what can.
+    if (base && (world.get_bool(actor, "bStatic") || !world.get_bool(actor, "bMovable")) &&
+        ((!world.get_bool(base, "bStatic") && world.get_bool(base, "bMovable")) || world.get_bool(base, "bDeleteMe")))
+        return;
+    Object* previous = world.get_object(actor, "Base");
+    if (previous == base && obj_ref(world, actor, "BaseSkelComponent") == component &&
+        world.get_name(actor, "BaseBoneName") == bone) return;
+    const auto store_skeleton = [&](Object* with, Name at) {
+        if (const auto* field = class_prop(actor, "BaseSkelComponent")) store_reference(actor, field->offset, with);
+        world.set_name(actor, "BaseBoneName", at);
+    };
+    // The bits of the three events in the probe mask of a state.
+    constexpr unsigned kBaseChange = 18, kAttach = 19, kDetach = 20;
+    // The world itself keeps no list of what stands on it, and hears nothing.
+    if (previous && !world.get_bool(previous, "bWorldGeometry")) {
+        array_remove(previous, "Attached", actor);
+        if (world.lifecycle_probe(previous, kDetach)) world.event(previous, "Detach", fill_first_object_parm, &actor);
+    }
+    world.set_object(actor, "Base", base);
+    store_skeleton(nullptr, {});
+    if (base && !world.get_bool(base, "bWorldGeometry")) {
+        const bool hard = world.get_bool(actor, "bHardAttach");
+        const Vec3 at = world.get_vec(actor, "Location"), from = world.get_vec(base, "Location");
+        if (!hard || world.get_byte(actor, "Role") == 3) {
+            world.set_vec(actor, "RelativeLocation", {at.x - from.x, at.y - from.y, at.z - from.z});
+            set_relative_rotation(world, actor, base);
+        }
+        if (component && !bone.none()) {
+            store_skeleton(component, bone);
+            // Rebase the current world pose onto the NEW
+            // bone before script applies the action's relative offset.
+            BoneXform frame;
+            if (skeletal_base_frame(world, base, component, bone, frame)) {
+                const auto q = quat_normalize(frame.rot);
+                const Quat inverse{-q.x, -q.y, -q.z, q.w};
+                world.set_vec(actor, "RelativeLocation", quat_rotate(inverse, {at.x - frame.pos.x, at.y - frame.pos.y, at.z - frame.pos.z}));
+                world.set_rot(actor, "RelativeRotation",
+                              rot_from_quat(quat_mul(inverse, quat_from_rot(world.get_rot(actor, "Rotation")))));
+            }
+        } else if (hard) {
+            PcMatrix back;
+            back.m[3][0] = -from.x, back.m[3][1] = -from.y, back.m[3][2] = -from.z;
+            const auto local = pc_matrix(world.get_rot(actor, "Rotation"), at) * (back * pc_inverse_rotation(world.get_rot(base, "Rotation")));
+            world.set_vec(actor, "RelativeLocation", {local.m[3][0], local.m[3][1], local.m[3][2]});
+            world.set_rot(actor, "RelativeRotation", pc_rotator(local));
+        }
+        array_add(base, "Attached", actor);
+        if (world.lifecycle_probe(base, kAttach)) world.event(base, "Attach", fill_first_object_parm, &actor);
+    }
+    if (notify && world.lifecycle_probe(actor, kBaseChange)) world.event(actor, "BaseChange");
+}
+
 void set_actor_base(World& world, Object* actor, Object* base, Object* skeletal_component,
                     Name bone, bool notify_actor) {
     if (!world.is_live(actor)) return;
-    const bool me_pawn = world.linker().profile() == GameProfile::MirrorsEdge && actor->is_a(world.pawn_class());
-    if (me_pawn && world.get_bool(actor, "bLockBase")) return;
+    if (world.linker().profile() == GameProfile::MirrorsEdge)
+        return me_set_actor_base(world, actor, base, skeletal_component, bone, notify_actor);
     // AActor::SetBase (GOG 0x00b942dd..0x00b942f8) clears both skeletal
     // references on detach, even if the caller supplied a component or bone.
     if (!base) {
@@ -672,7 +743,7 @@ void n_SetBase(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     // The very next command can turn off the wall before its first sweep.
     if (w.linker().profile() == GameProfile::MirrorsEdge && self &&
         self->is_a(w.linker().find_class("Engine.Pawn")))
-        w.set_vec(self, "Floor", floor);
+        set_pawn_floor(w, self, floor);
     set_actor_base(w, self, new_base, skel, attach, true);
     log_once(vm, "Engine.Actor.SetBase",
              "Base, Attached and skeletal base references are maintained");
@@ -789,7 +860,7 @@ bool far_move_actor(World& world, Object* actor, Vec3 destination, bool no_check
         world.set_bool(actor, "bJustTeleported", true);
         if (!attached_move) {
             if (actor->is_a(world.linker().find_class("Engine.Pawn")))
-                world.set_vec(actor, "Floor", {0.f, 0.f, 1.f});
+                set_pawn_floor(world, actor, {0.f, 0.f, 1.f});
             set_actor_base(world, actor, nullptr, nullptr, Name{}, true);
         }
         if (const auto* children = object_array(actor, "Attached"); children && children->num > 0) {
@@ -7461,7 +7532,7 @@ bool pawn_revert_slide_move(World& w, Object* pawn, Vec3 start) {
 }
 
 void pawn_set_slide_base(World& w, Object* pawn, Object* base, Vec3 floor) {
-    w.set_vec(pawn, "Floor", floor);
+    set_pawn_floor(w, pawn, floor);
     set_actor_base(w, pawn, base, nullptr, Name{}, true);
 }
 

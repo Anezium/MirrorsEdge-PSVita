@@ -1,5 +1,8 @@
 // The moves of the player. The file is included, not linked, to reach its local functions.
+#include "host_slots.h"
+#define animtree_runtime_for_object pcbench::SlotTree::find
 #include "core/me_parkour.cpp"
+#undef animtree_runtime_for_object
 
 #include "core/actor_collision.h"
 #include "core/ue_math.h"
@@ -85,6 +88,39 @@ const pcbench::Register fall("falling_bot", [](Bench& b) {
     };
 });
 #endif
+// The ground that the look for a soft landing finds, or none.
+struct SoftGround final : CollisionWorld {
+    Bench& b;
+    CollisionStats none{};
+    explicit SoftGround(Bench& bench) : b(bench) {}
+    bool sweep_cylinder(const Vec3&, const Vec3&, float, float, SweepHit*, const Vec3*, const LineTraceQuery*) override {
+        throw std::runtime_error("a sweep in the place of a trace");
+    }
+    bool line_trace(const Vec3&, const Vec3&, const Vec3&, SweepHit* hit, const Object*, float, bool, SweepContact,
+                    const LineTraceQuery*) override {
+        if (!b.loose("hit")) return false;
+        *hit = {true, .5f, {0, 0, b.number("hit_z")}, {0, 0, 1}};
+        hit->producer_phys_material = b.object("ground");
+        return true;
+    }
+    const CollisionStats& stats() const override { return none; }
+};
+// Keeps the move that is asked for.
+void keep_moves(Bench& b) {
+    b.answer = [&b](Object* object, const char* name, const Bench::Write& write, const Bench::Read&) {
+        if (std::strcmp(name, "SetMove")) return;
+        auto* fn = b.world.linker().find_function(object->cls, names().make(name));
+        std::vector<uint8_t> parms(size_t(fn->props_size) + 16, 0);
+        write(fn, parms.data());
+        b.loose("asked") = parms[fn->find_prop(names().make("NewMove"))->offset];
+    };
+}
+const pcbench::Register physics_move("physics_move", [](Bench& b) {
+    auto world = std::make_shared<SoftGround>(b);
+    set_collision_world(world.get());
+    keep_moves(b);
+    return [&b, world] { physics_pre_move(b.world, b.object("pawn"), b.object("self"), b.number("dt")); };
+});
 
 // The arithmetic of the engine (ue_math.h).
 const pcbench::Register sines("sine_table", [](Bench& b) {

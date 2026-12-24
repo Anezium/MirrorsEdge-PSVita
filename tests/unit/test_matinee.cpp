@@ -669,6 +669,68 @@ TEST(matinee_me_carries_walking_pawns_with_a_rotating_and_descending_base) {
 
 // World reports what joins, leaves or changes its Base, and the index of attached
 // actors moves that one actor. A mover must carry the same actors as with a full pass.
+// Stormdrain and Cranes: a scaffold falls when she steps on it. AActor::SetBase tells the mover, its script tells Kismet.
+TEST(matinee_me_a_pawn_on_a_mover_starts_its_kismet_event) {
+    const auto* root = configured_dir("ME_CAMPAIGN_PLAIN");
+    if (!root) { amrtest::skip("set ME_CAMPAIGN_PLAIN to unpacked game data"); return; }
+    Fixture f;
+    std::string err;
+    for (auto name : {"Core", "Engine"}) {
+        auto package = Package::load_file(std::string(root) + "/" + name + ".upk", &err);
+        if (!package) throw std::runtime_error(err);
+        f.lk.add_package(std::move(package));
+    }
+    if (!f.load({})) { CHECK(false); return; }
+    RetailMovement retail;
+    register_engine_actor_natives(*f.vm, *f.world);
+    register_kismet_natives(*f.vm, *f.world);
+    auto b = f.builder();
+    auto& w = *f.world;
+    auto* plank = b.make("Engine.InterpActor", nullptr, "Plank");
+    auto* crate = b.make("Engine.InterpActor", nullptr, "Crate");
+    auto ride = make_rig(f, "Actor");
+    auto* event = b.make("Engine.SeqEvent_Mover", ride.seq, "OnPlank");
+    CHECK(plank && crate && event);
+    if (!plank || !crate || !event) return;
+    MeNativeState session;
+    f.vm->me_state = &session;
+    struct Leave { Vm& vm; ~Leave() { vm.me_state = nullptr; } } leave{*f.vm};
+    w.adopt_streamed_level(nullptr, {plank, crate});
+    w.set_object(event, "Originator", plank);
+    w.set_bool(event, "bPlayerOnly", false);
+    w.set_float(event, "ReTriggerDelay", 0.f);
+    const int32_t any = 0;
+    std::memcpy(event->props + Builder::prop(event, "MaxTriggerCount")->offset, &any, sizeof any);
+    Builder::add_object(ride.seq, "SequenceObjects", event);
+    CHECK(f.world->kismet()->adopt_sequence(ride.seq, &err));
+    w.begin_play();
+    auto* pawn = b.make("Engine.Pawn", nullptr, "Walker");  // without a game, the script of a pawn that begins removes it
+    CHECK(pawn);
+    if (!pawn) return;
+    const auto times = [&] {
+        int32_t n = 0;
+        std::memcpy(&n, event->props + Builder::prop(event, "TriggerCount")->offset, sizeof n);
+        return n;
+    };
+    const auto stand = [&](Object* on) { pawn_set_slide_base(w, pawn, on, {0, 0, 1}); };
+    CHECK_EQ(times(), 0);
+    stand(plank);
+    CHECK_EQ(times(), 1);
+    stand(plank);  // the same base again says nothing
+    CHECK_EQ(times(), 1);
+    update_actor_base(w, crate, plank);  // a crate is no pawn
+    CHECK_EQ(times(), 1);
+    stand(nullptr);
+    CHECK_EQ(times(), 2);  // the last pawn left: the other output of the same event
+    stand(plank);
+    CHECK_EQ(times(), 3);
+    w.set_vec(plank, "Velocity", {0, 0, 5});
+    stand(nullptr);
+    stand(plank);  // a plank that already moves does not start again
+    CHECK_EQ(times(), 4);
+    CHECK(w.event_errors().empty());
+}
+
 TEST(matinee_me_mover_carries_what_joined_and_leaves_what_left) {
     const auto* root = configured_dir("ME_CAMPAIGN_PLAIN");
     if (!root) { amrtest::skip("set ME_CAMPAIGN_PLAIN to unpacked game data"); return; }
