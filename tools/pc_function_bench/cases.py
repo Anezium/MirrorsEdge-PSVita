@@ -1491,6 +1491,7 @@ hud_case('hud_step_saturation', 0x1263760, 0x1263898, 'UTdHudEffect_Saturation::
 import cases_ledges
 import guard_moves  # the moves of the policemen
 import bot_pawn  # the policemen themselves
+import cases_light  # noqa: E402  the haze, the blur of speed, one tick of the HUD effects
 import cover_cases
 cover_cases.cases(case, {SINES: SINE_TABLE})
 import cases_td  # noqa: E402  the Td* natives of the pawns, controllers, volumes and nodes
