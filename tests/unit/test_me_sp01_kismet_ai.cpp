@@ -31,6 +31,7 @@
 #include "core/me_sp01.h"
 #include "core/movement.h"
 #include "core/particle_source.h"
+#include "core/script.h"
 #include "core/skelmesh.h"
 #include "core/test_switch.h"
 #include "me_opening_locks.h"
@@ -1058,6 +1059,110 @@ TEST(me_sp01_bot_finds_the_policeman_in_his_way) {
         auto eyes = [&](bool crouched) { return bot_query<Vec3>(w, pawn, "GetViewpointLocation", int32_t(crouched)); };
         CHECK_NEAR(eyes(false).z, at.z + 50.f, .01f);
         CHECK_NEAR(eyes(true).z, at.z - 5.f, .01f);
+    });
+}
+
+// foreach VisibleCollidingActors(class'Pawn', A, 2000, Loc): the loop leaves out who stands behind something and goes
+// on to the next. The same loop of CollidingActors keeps them.
+static std::vector<Object*> loop_seen;
+static const uint8_t* loop_actor;
+
+static std::vector<Object*> pawns_of_loop(World& w, Object* self, const char* name, Vec3 from) {
+    auto& vm = const_cast<Vm&>(w.vm());
+    auto* fn = vm.find_function(self, names().make(name));
+    auto* body = vm.find_function(self, names().make("FlushPersistentDebugLines"));
+    if (!fn || !vm.native_of(fn) || !body) throw std::runtime_error("no loop");
+    auto* out = fn->find_prop(names().make("Actor"));
+    std::vector<uint8_t> code, locals(size_t(fn->props_size) + 16);
+    const auto raw = [&](const auto& x) {
+        const auto at = code.size();
+        code.resize(at + sizeof x);
+        std::memcpy(code.data() + at, &x, sizeof x);
+    };
+    const auto ref = [&](uint8_t token, Object* o) {
+        code.push_back(token);
+        const auto at = code.size();
+        code.resize(at + script_ptr_size(fn));
+        std::memcpy(code.data() + at, &o->id, sizeof o->id);
+    };
+    ref(EX_ObjectConst, w.linker().find_class("Engine.Pawn"));
+    ref(EX_LocalVariable, out);
+    code.push_back(EX_FloatConst);
+    raw(2000.f);
+    code.push_back(EX_VectorConst);
+    raw(from);
+    code.push_back(EX_EndFunctionParms);
+    const auto hole = code.size();
+    raw(uint16_t(0));
+    ref(EX_FinalFunction, body);
+    code.push_back(EX_EndFunctionParms);
+    code.push_back(EX_IteratorNext);
+    const auto end = uint16_t(code.size());
+    std::memcpy(code.data() + hole, &end, sizeof end);
+    code.push_back(EX_IteratorPop);
+    Frame frame{};
+    frame.node = fn;
+    frame.object = self;
+    frame.code = code.data();
+    frame.code_size = int32_t(code.size());
+    frame.locals = locals.data();
+    loop_seen.clear();
+    loop_actor = locals.data() + out->offset;
+    vm.native_of(fn)(vm, frame, self, nullptr);
+    return loop_seen;
+}
+
+TEST(me_sp01_visible_actors_loop_leaves_out_who_is_hidden) {
+    patrol_case([](World& w, sp01::Session& s, Object* player) {
+        CHECK(w.kismet()->activate_input(pt2(w, 8162), 0));
+        patrol_ticks(s, 12 + 2 * kSetup);
+        auto* guard = w.get_object(pt2(w, 8449), "ObjValue");
+        CHECK(guard && player);
+        if (!guard || !player) return;
+        CHECK(const_cast<Vm&>(w.vm()).register_native("Engine.Actor.FlushPersistentDebugLines", [](Vm& vm, Frame& f, Object*, uint8_t*) {
+            vm.finish(f);
+            Object* a = nullptr;
+            std::memcpy(&a, loop_actor, sizeof a);
+            loop_seen.push_back(a);
+        }));
+        Object* owner = nullptr;
+        for (auto* a : w.actors())
+            if (a && w.is_live(a) && w.get_bool(a, "bWorldGeometry") && w.get_bool(a, "bCollideActors")) { owner = a; break; }
+        if (!owner) throw std::runtime_error("missing world geometry owner");
+        // A small plate above the first that the loop gives hides him alone, and the loop goes on.
+        const auto around = pawns_of_loop(w, player, "CollidingActors", w.get_vec(guard, "Location"));
+        CHECK(around.size() > 1);
+        if (around.size() < 2) return;
+        guard = around.front();
+        const auto place = w.get_vec(guard, "Location");
+        const Vec3 from{place.x, place.y, place.z + 300.f};
+        const auto has = [&](const std::vector<Object*>& all) { return std::count(all.begin(), all.end(), guard); };
+        struct Restore {
+            CollisionWorld* prev = collision_world();
+            ~Restore() { set_collision_world(prev); }
+        } restore;
+        GeometryCollisionWorld open, wall;
+        open.geometry.finalize();
+        wall.geometry.add_box({place.x, place.y, place.z + 150.f}, {10, 10, 5}, owner, nullptr, CollisionSource::StaticMesh);
+        wall.geometry.finalize();
+        set_collision_world(&open);
+        const auto all = pawns_of_loop(w, player, "CollidingActors", from);
+        const auto clear = pawns_of_loop(w, player, "VisibleCollidingActors", from);
+        std::printf("    pawns around: %zu, seen without a wall: %zu\n", all.size(), clear.size());
+        CHECK_EQ(has(all), 1);
+        CHECK(all.size() > 1 && all.front() == guard);
+        CHECK(clear == all);
+        set_collision_world(&wall);
+        CHECK(pawns_of_loop(w, player, "CollidingActors", from) == all);
+        auto rest = all;
+        rest.erase(std::remove_if(rest.begin(), rest.end(), [&](Object* a) {
+            return !colliding_actor_in_sight(w, player, a, nullptr, from, false);
+        }), rest.end());
+        const auto seen = pawns_of_loop(w, player, "VisibleCollidingActors", from);
+        std::printf("    behind the wall: %zu\n", all.size() - seen.size());
+        CHECK_EQ(has(seen), 0);
+        CHECK(!seen.empty());
+        CHECK(seen == rest);
     });
 }
 

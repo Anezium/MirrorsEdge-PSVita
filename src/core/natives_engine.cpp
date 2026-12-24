@@ -4405,10 +4405,15 @@ void colliding_actors_iterator(Vm& vm, Frame& f, Object* self, bool visible_only
     const std::vector<Object*> list =
         w.actors().empty() ? std::vector<Object*>{}
                            : overlapping_actors(w, self, base, radius, &center, visible_only && flag);
+    // Visible: the PC asks for the sight of an actor when the loop comes to it, after the loop's work on the ones before.
+    const bool sight = visible_only && self && w.linker().profile() == GameProfile::MirrorsEdge;
     size_t next = 0;
     vm.iterate(f, [&]() -> bool {
-        if (next >= list.size()) return false;
-        Object* a = list[next++];
+        Object* a = nullptr;
+        do {
+            if (next >= list.size()) return false;
+            a = list[next++];
+        } while (sight && !colliding_actor_in_sight(w, self, a, base, center, flag));
         if (out) std::memcpy(out, &a, sizeof a);
         return true;
     });

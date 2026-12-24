@@ -9801,6 +9801,8 @@ TEST(me_flight_voice_queue_reaches_mixer) {
     CHECK_EQ(queue.array().num, 0);
     CHECK_EQ(history.array().num, 1);
     check_no_script_gap(w);
+}
+
 // Where her body ends a climb above the ledge of Office_AfterCS, a volume that stops only policemen overlaps her.
 // The PC finds a floor under her there: normal (0, 0, 1). The volume's side would read as a steep slope and
 // leave her first braking tick 0.4 of its friction.

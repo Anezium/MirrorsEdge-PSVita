@@ -41,7 +41,7 @@ simulate. The log lines are also listed in `docs/KNOWN_DIVERGENCES.md`.
 | Engine.Actor.GetALocalPlayerController | SUB_8258BDB8 | returns the first controller whose `Player` is set | partial: no player/game viewport |
 | Engine.Actor.OverlappingActors | SUB_826AAE10 | iterator over `bCollideActors` actors whose primitive overlaps the actor, or a box of `Radius` at `Loc`; `BaseClass`, `bIgnoreHidden` filtered | partial: the radius test uses the actors' collision boxes, not the engine's cylinder hash |
 | Engine.Actor.CollidingActors | SUB_826AA910 | iterator over the actors inside `Radius` of `Loc`, BaseClass filtered | partial: `bUseOverlapCheck`, `InterfaceClass` and `HitInfo` are read and not used |
-| Engine.Actor.VisibleCollidingActors | SUB_826AA210 | as CollidingActors | partial, as above |
+| Engine.Actor.VisibleCollidingActors | SUB_826AA210 | as CollidingActors; in Mirror's Edge only those that nothing of the world and no mover hides from `Loc` | partial, as above |
 | Engine.Actor.FindEventsOfClass | script body | answered from the Kismet registry (class, enabled, `MaxTriggerCount`, `Originator`) because the cooked array filter finds nothing in the instance `GeneratedEvents`; the native replaces the script body | complete for the events the runtime registers |
 | Engine.WorldInfo.GetLocalPlayerPawn | SUB_82586310 | the `Pawn` of the first controller whose `Player` is set | complete for one local player |
 | Engine.Pawn.IsAliveAndWell | SUB_825746A8 | `Health > 0` (float, int or byte property; AlicePawn's `Health` is the int 10000) and the actor is live | complete |

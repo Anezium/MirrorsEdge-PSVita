@@ -2694,12 +2694,12 @@ bool is_cylinder(const Object* component) {
     return component && component->cls && collision_class(component->cls).types[CylinderComp];
 }
 
-BoundingCylinder actor_bounding_cylinder(World& w, Object* actor) {
-    Vec3 low, high;
+// The box around the cylinders of the actor that collide, with the actor at `place`.
+static bool colliding_cylinders(World& w, Object* actor, Vec3 place, Vec3& low, Vec3& high) {
     bool any = false;
     const auto grow = [&](Object* part) {
         if (!is_cylinder(part) || !w.get_bool(part, "CollideActors")) return;
-        const auto at = w.get_vec(part, "Translation");
+        const auto at = vadd(place, w.get_vec(part, "Translation"));
         const float r = w.get_float(part, "CollisionRadius"), h = w.get_float(part, "CollisionHeight");
         const Vec3 a{at.x - r, at.y - r, at.z - h}, b{at.x + r, at.y + r, at.z + h};
         low = any ? Vec3{std::min(low.x, a.x), std::min(low.y, a.y), std::min(low.z, a.z)} : a;
@@ -2710,7 +2710,12 @@ BoundingCylinder actor_bounding_cylinder(World& w, Object* actor) {
         const auto& parts = *reinterpret_cast<const ScriptArray*>(actor->props + p->offset);
         for (int32_t i = 0; i < parts.num; ++i) grow(static_cast<Object**>(parts.data)[i]);
     }
-    if (!any) {
+    return any;
+}
+
+BoundingCylinder actor_bounding_cylinder(World& w, Object* actor) {
+    Vec3 low, high;
+    if (!colliding_cylinders(w, actor, {}, low, high)) {
         const auto e = actor_shape(w, actor).half_extent;
         low = {-e.x, -e.y, -e.z}, high = e;
     }
@@ -4076,6 +4081,18 @@ std::vector<RadialHit> radial_hits(World& w, Object* centre, float radius, float
         hits.push_back({actor, damage, {momentum * (one * d.x), momentum * (one * d.y), momentum * (one * d.z)}});
     }
     return hits;
+}
+
+bool colliding_actor_in_sight(World& w, Object* self, Object* actor, const Class* base, Vec3 from, bool ignore_hidden) {
+    if (actor == self || !w.is_live(actor) || !bool_prop(actor, CollideActors) || (base && !actor->is_a(base)) ||
+        (ignore_hidden && bool_prop(actor, Hidden))) return false;
+    Vec3 low, high, middle;
+    if (colliding_cylinders(w, actor, w.get_vec(actor, "Location"), low, high))
+        middle = {(high.x + low.x) * .5f, (high.y + low.y) * .5f, (high.z + low.z) * .5f};
+    else
+        middle = actor_shape(w, actor).location;
+    SweepHit hit;
+    return !me_trace::world_or_mover_ray(w, self, from, middle, 0x2086, hit) || hit.actor == actor;
 }
 
 namespace {
