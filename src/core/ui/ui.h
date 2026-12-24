@@ -21,6 +21,7 @@
 #include "core/props.h"
 
 namespace amr {
+class Vm;
 class World;
 }
 
@@ -120,8 +121,9 @@ struct WidgetOps {
     bool (*set_focus_to_child)(Runtime&, Object* self, Object* child, int32_t player) = nullptr;         // 164
     bool (*kill_focus)(Runtime&, Object* self, Object* sender, int32_t player) = nullptr;                // 168
     void (*skin_changed)(Runtime&, Object* self) = nullptr;                                              // 1AC
-    void (*initialize)(Runtime&, Object* self, Object* scene, Object* owner) = nullptr;                  // 1B0
+    void (*initialize)(Runtime&, Object* self, Object* scene, Object* owner) = nullptr;                  // 120
     void (*auto_navigation)(Runtime&, Object* self) = nullptr;                                           // 1CC
+    void (*position_changed)(Runtime&, Object* self) = nullptr;                                          // 1D8
     void (*refresh_formatting)(Runtime&, Object* self) = nullptr;                                        // 1DC
     void (*resolution_changed)(Runtime&, Object* self, const float* before, const float* now) = nullptr; // 1E0
     void (*invalidate_position)(Runtime&, Object* self, Face face) = nullptr;                            // 1E8
@@ -143,7 +145,7 @@ struct WidgetOps {
     bool (*save_value)(Runtime&, Object* self, int32_t binding) = nullptr;
     void (*bound_stores)(Runtime&, Object* self, std::vector<Object*>& out) = nullptr;
     // The keys that the class understands, for the lookup of the input aliases. Names of the DefaultUI and
-    // BaseUI configuration: Clicked, NextControl, NavFocusUp...
+    // BaseUI configuration: Clicked, NextControl, NavFocusUp... Each class adds its own after the super's: 1B0
     void (*action_names)(Runtime&, Object* self, std::vector<Name>& out) = nullptr;
 };
 
@@ -166,7 +168,7 @@ void store_class(Runtime&, const char* path, const StoreOps& ops);
 // Lives while a menu needs it. Without one there is no object, no package and no work in a tick.
 class Runtime {
 public:
-    explicit Runtime(World& world);
+    Runtime(World& world, Vm& vm);
     ~Runtime();
     Runtime(const Runtime&) = delete;
     Runtime& operator=(const Runtime&) = delete;
@@ -176,6 +178,7 @@ public:
     bool start(std::string* error);
 
     World& world;
+    Vm& vm;
     Object* interaction = nullptr;  // Engine.UIInteraction
     Object* client = nullptr;       // TdGame.TdGameUISceneClient
     Object* stores = nullptr;       // Engine.DataStoreClient
@@ -207,6 +210,8 @@ public:
     bool key(Name key, KeyEvent event, float amount, float dt);  // true: a scene used it, the game must not
     void tick(float dt);
     void resize(float width, float height);
+    // A copy of the scene with every position resolved, and nothing else run. For tests and tools.
+    Object* place(Object* source, float width, float height);
     void draw(DrawList& out);
 
     // ---- data ----
@@ -222,8 +227,11 @@ public:
     bool style(Object* widget, const uint8_t* reference, StyleValue& out);
     std::string localize(const std::string& section, const std::string& key, const std::string& package);
 
+    struct Impl;  // base.h
+    Impl& impl() { return *impl_; }
+    bool bind_layout(std::string* error);  // the first step of start: the layouts against the linked classes
+
 private:
-    struct Impl;
     std::unique_ptr<Impl> impl_;
     float viewport_[2] = {960.f, 544.f};
 };

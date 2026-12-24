@@ -2,16 +2,26 @@
 //   amr_me_ui <dir> reach <Package.Scene>...
 // lists the classes of the objects of these scenes, every script function that
 // can run in them, and every native function that these scripts can call.
+//   amr_me_ui <dir> places <width> <height> <Package.Scene>...
+// resolves the position of every widget. At 1280 720 it compares them with the
+// ones that the editor of the PC game left in the packages.
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <set>
 #include <string>
 #include <vector>
 
+#include "core/config.h"
+#include "core/instance.h"
 #include "core/linker.h"
 #include "core/script.h"
+#include "core/ui/base.h"
+#include "core/vm.h"
+#include "core/world.h"
 
 using namespace amr;
 
@@ -107,11 +117,68 @@ int reach(Linker& linker, const std::vector<std::string>& scenes) {
     return 0;
 }
 
+// The copy has the children of its source in the same order.
+void compare(ui::Runtime& r, Object* source, Object* copy, bool reference, int& widgets, int& faces, int& wrong) {
+    for (int32_t i = 0; i < ui::children_of(r, copy).num; ++i) {
+        auto* child = ui::child_of(r, copy, i);
+        auto* from = ui::child_of(r, source, i);
+        if (!child || !from) continue;
+        const float* now = r.edges(child);
+        // RenderBounds is not saved, but a docked face leaves its pixels in Position.
+        const auto& saved = ui::position_of(r, from);
+        const float* then = saved.value;
+        bool same = true;
+        for (int face = 0; face < ui::FaceCount; ++face)
+            if (saved.scale[face] == ui::Scale::PixelViewport) {
+                ++faces;
+                same &= std::fabs(now[face] - then[face]) <= 0.01f;
+            }
+        ++widgets;
+        if (reference && !same) ++wrong;
+        if (!reference || !same)
+            std::printf("%s\t%s\t%s\t%g %g %g %g\t%g %g %g %g\n", same || !reference ? "" : "DIFFERENT",
+                        apt::type_name(child).c_str(), child->path().c_str(), now[0], now[1], now[2], now[3],
+                        then[0], then[1], then[2], then[3]);
+        compare(r, from, child, reference, widgets, faces, wrong);
+    }
+}
+
+int places(Linker& linker, float width, float height, const std::vector<std::string>& scenes) {
+    Vm vm(linker);
+    vm.register_core_natives();
+    World world(linker, vm);
+    ui::Runtime runtime(world, vm);
+    std::string error;
+    if (!runtime.bind_layout(&error)) {
+        std::fprintf(stderr, "%s\n", error.c_str());
+        return 1;
+    }
+    ui::add_positions(runtime);
+    runtime.client = vm.new_object(linker.find_class("TdGame.TdGameUISceneClient"), nullptr, names().make("Client"));
+    const bool reference = width == 1280.f && height == 720.f;
+    int widgets = 0, faces = 0, wrong = 0;
+    for (const auto& path : scenes) {
+        auto* source = linker.find(path);
+        if (!source) {
+            std::fprintf(stderr, "no scene %s\n", path.c_str());
+            return 1;
+        }
+        auto* scene = runtime.place(source, width, height);
+        const int before = widgets, bad = wrong;
+        compare(runtime, source, scene, reference, widgets, faces, wrong);
+        std::printf("scene\t%s\t%d widgets\t%d different\n", path.c_str(), widgets - before, wrong - bad);
+    }
+    std::printf("all\t%d widgets\t%d faces\t%d different\n", widgets, faces, wrong);
+    return wrong ? 1 : 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 4 || std::strcmp(argv[2], "reach")) {
-        std::fprintf(stderr, "usage: %s <dir> reach <Package.Scene>...\n", argv[0]);
+    const std::string command = argc > 3 ? argv[2] : "";
+    if (command != "reach" && !(command == "places" && argc > 5)) {
+        std::fprintf(stderr, "usage: %s <dir> reach <Package.Scene>...\n"
+                             "       %s <dir> places <width> <height> <Package.Scene>...\n", argv[0], argv[0]);
         return 2;
     }
     Linker linker;
@@ -133,5 +200,21 @@ int main(int argc, char** argv) {
     const auto& stats = linker.stats();
     std::fprintf(stderr, "exports %d, unresolved imports %d, scripts %d of %d\n", stats.exports,
                  stats.imports_unresolved, stats.scripts_ok, stats.scripts);
-    return reach(linker, std::vector<std::string>(argv + 3, argv + argc));
+    if (command == "reach")
+        return reach(linker, std::vector<std::string>(argv + 3, argv + argc));
+    // <dir>/game holds the Config and Localization folders of the PC game.
+    ConfigDb config;
+    InstanceStats instances;
+    std::string error;
+    const char* language = std::getenv("ME_LANGUAGE");
+    if (!load_pc_config(std::string(argv[1]) + "/game", language ? language : "FRA", &config, &error)) {
+        std::fprintf(stderr, "%s\n", error.c_str());
+        return 1;
+    }
+    if (!instantiate_all(linker, &instances, [&] { apply_config(linker, config, config); }) || instances.failures) {
+        std::fprintf(stderr, "%s\n", instances.errors.empty() ? "instances" : instances.errors.front().c_str());
+        return 1;
+    }
+    return places(linker, std::strtof(argv[3], nullptr), std::strtof(argv[4], nullptr),
+                  std::vector<std::string>(argv + 5, argv + argc));
 }
