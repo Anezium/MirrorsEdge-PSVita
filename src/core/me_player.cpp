@@ -941,17 +941,6 @@ void step_hud_fade(Vm& vm, Object* hud, float dt, float real) {
     set_material_scalar(instance, names().make("FadeInAmount"), t*t*(3.f - 2.f*t));
 }
 
-// TdHudEffectManager, 0x01265490 and 0x01262080: the picture of a death goes to black in 3 s.
-void step_death_effect(World& w, Object* hud, float dt) {
-    const float amount = me_death_amount(w, hud);
-    auto* manager = w.get_object(hud, "EffectManager");
-    if (amount <= 0.f || !w.get_bool(manager, "bFadeInDeathEffect")) return;
-    auto* instance = w.get_object(manager, "DeathEffectMaterialInstance");
-    if (!instance || instance->package) throw VmError{"missing private death material"};
-    set_material_scalar(instance, names().make("DeathAmount"),
-                        std::min(1.f, amount + w.get_float(manager, "DeathEffectSpeed") * dt));
-}
-
 void hud_post_process(Vm& vm, Frame& f, Object* hud, uint8_t*) {
     const float dt = vm.get_float(f);
     const float real = vm.get_float(f);
@@ -1850,7 +1839,6 @@ void me_tick_hud(Vm& vm, Object* hud, float dt) {
     // PostRender gives the real time to the PC, one frame late.
     const float real = w.get_float(w.world_info(), "SavedDeltaSeconds");
     step_hud_fade(vm, hud, dt, real);
-    step_death_effect(w, hud, dt);
     me_step_hud_effects(w, hud, dt, real);
 }
 }  // namespace amr
