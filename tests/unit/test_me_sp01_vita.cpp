@@ -6644,8 +6644,10 @@ TEST(me_flight_lift_policemen_run_to_the_door_the_player_came_by) {
     std::printf("    %zu policemen after %d ticks\n", squad.size(), tick);
     CHECK_EQ(squad.size(), 3u);
     if (squad.size() != 3) return;
-    // Their places on the PC 7 and 8 s after they appear: 500 units/s, all three.
-    static const float seen[2][3] = {{46439.f, 46601.f, 47322.f}, {45939.f, 46101.f, 46822.f}};
+    // Their places on the PC 7 and 8 s after they appear, in two plays. The two in front run at 500 units/s. The third
+    // runs too in one play, and in the other he has stopped at 47,930 to let them pass.
+    static const struct { float near, far; } seen[2][3] = {{{45801.f, 46447.f}, {46601.f, 46833.f}, {47322.f, 47935.f}},
+                                                           {{45308.f, 45947.f}, {46101.f, 46334.f}, {46822.f, 47930.f}}};
     float last[3] = {1e9f, 1e9f, 1e9f}, back = 0.f;
     for (int i = 1; i <= 15*30; ++i) {
         walk(i/30.f);
@@ -6665,11 +6667,11 @@ TEST(me_flight_lift_policemen_run_to_the_door_the_player_came_by) {
             std::printf(" | %6.0f %6.0f v%3.0f m%d", double(at.x), double(at.y), double(speed),
                         int(w.get_byte(squad[n], "MovementState")));
             if (second == 7 || second == 8) {
-                CHECK_NEAR(at.y, seen[second - 7][n], 400.f);
-                CHECK_NEAR(speed, 500.f, 1.f);
+                CHECK(at.y > seen[second - 7][n].near - 400.f && at.y < seen[second - 7][n].far + 400.f);
+                if (n < 2) CHECK_NEAR(speed, 500.f, 1.f);
             }
-            // On the PC they wait at 45,265 to 45,680, near the door.
-            if (second == 15) CHECK(at.y < 46000.f);
+            // On the PC they wait at 45,265 to 45,680, near the door. The play in which the third stops ends before.
+            if (second == 15 && n < 2) CHECK(at.y < 46000.f);
         }
         if (second) std::printf("\n");
     }
@@ -6678,9 +6680,9 @@ TEST(me_flight_lift_policemen_run_to_the_door_the_player_came_by) {
 }
 
 // The player runs straight at the lift. A burst starts wide of him and closes in
-// on him: on the PC (five recordings, 30 Hz) the first bullet hurts 123 to 148
-// ticks after the policemen appear, the second one 3 to 6 ticks later, 17 points
-// each, and he is dead after 228 to 273. A blow takes 25.
+// on him: on the PC (ten recordings, 30 Hz) the first bullet hurts 123 to 148
+// ticks after the policemen appear, the second one 3 to 6 ticks later but once, 17
+// points each, and he is dead after 154 to 274. A blow takes 25.
 TEST(me_flight_lift_policemen_shoot_the_player_down) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
     if (!data || !stage) {
@@ -6720,7 +6722,7 @@ TEST(me_flight_lift_policemen_shoot_the_player_down) {
     if (bullets.size() < 3) return;
     CHECK(bullets[0] >= 98 && bullets[0] <= 173);  // the PC, 25 ticks wider on each side
     CHECK(bullets[1] - bullets[0] <= 6);
-    CHECK(dead >= 160 && dead <= 298);
+    CHECK(dead >= 129 && dead <= 299);
     check_no_script_gap(w);
 }
 
