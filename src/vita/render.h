@@ -11,6 +11,9 @@
 #include "core/me_fade.h"
 #include "vita/post_lut.h"
 #include "vita/contact_shadow.h"
+#ifdef ME_VITA
+#include "vita/added_light.h"
+#endif
 
 #include <cstddef>
 #include <cstdint>
@@ -164,6 +167,9 @@ public:
         me_post_enabled_ = true;
         grade_mode_ = "post";
         post_impl_ = "lut";
+#ifdef ME_VITA
+        post_lut_.room = bloom ? kGlareRoom : 0.f;
+#endif
         post_lut_.build_me(post, display_gamma_, exposure_, vertex_exposure_);
     }
     // Simulation thread only, after the previous frame job has joined.
@@ -599,6 +605,35 @@ private:
     MeScreenFade screen_fade_;
     bool create_fade_shader(LogFn log);
     bool create_death_shader(LogFn log);
+    // The light of the air over the finished scene (render_light.cpp). Empty when its key is off.
+    struct LightPass {
+        enum Which { kHaze, kGrade, kGradeFade, kGradeDeath, kGather, kAcross, kDown, kPrograms };
+        enum Constant { kRay, kSun, kDepthRange, kDistance, kAngle, kLimits, kColor, kFade, kFadeGain, kDeath, kDepthTerms,
+                        kEdge, kStep, kConstants };
+        enum Sampler { kScene, kTable, kLight, kDepth, kTextures };
+        struct FinalProgram {
+            Program fragment;
+            SceGxmFragmentProgram* fs = nullptr;
+            const SceGxmProgramParameter* constant[kConstants]{};
+            unsigned unit[kTextures]{};
+        } programs[kPrograms];
+        MemBlock memory;  // the picture, the table, a black texture, and for the glare two more pictures
+        uint32_t* table_pixels = nullptr;
+        std::unique_ptr<LightTable> table;
+        SceGxmRenderTarget* target = nullptr;
+        // 0: the light to add. With the glare, 1: the glare between its two ways, 2: the haze alone.
+        SceGxmColorSurface surface[3]{};
+        SceGxmTexture picture[3]{}, table_texture{}, black{}, depth{};
+        SunHazeTerms haze;
+        GlareTerms glare;
+        bool seen = false, stale = true;  // seen: in the frame that is drawn, before prepare_light the one before
+    } light_;
+    bool create_light_pass(LogFn log);
+    void release_light_pass();
+    void prepare_light(const Camera& camera, bool new_colours);
+    void draw_light_picture();
+    void draw_light_step(LightPass::Which which);
+    void bind_light_grade(bool fades);
     struct HazeShader {
         Program vertex, fragment;
         SceGxmVertexProgram* vs = nullptr;

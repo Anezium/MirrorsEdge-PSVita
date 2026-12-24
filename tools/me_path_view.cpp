@@ -1,6 +1,6 @@
 // Usage: me_path_view --scenes <chapter dir> --cameras <tsv> [--captures <dir>]
 //                     [--report <tsv>] [--pictures <dir>] [--threads 6]
-//                     [--data <game data> --plain <dir> --chapter SP01b [--haze 1]]
+//                     [--data <game data> --plain <dir> --chapter SP01b [--haze 1] [--bloom 1]]
 //
 // Follows a camera path through cooked scenes with the geometry the console
 // draws (tools/image_check/README.md, "A camera that moves"). Every step is
@@ -162,27 +162,90 @@ void add_haze(const MeHaze& haze, const View& v, Picture& p) {
     }
 }
 
-// The haze as the console makes it: 8-bit scene, small picture of light, colour table with two sides.
-std::vector<float> console_picture(const MePostSettings& s, const View& v, const Picture& scene) {
+// One way of the blur of the glare, over a picture of 8 bits.
+std::vector<float> glare_blur(const std::vector<float>& from, const float step[2]) {
+    using namespace vita;
+    std::vector<float> to(from.size());
+    for (int y = 0; y < kLightHeight; ++y) for (int x = 0; x < kLightWidth; ++x) for (int k = 0; k < 3; ++k) {
+        const auto read = [&](float side) {
+            const float fx = std::clamp(x + side * step[0] * kLightWidth, 0.f, kLightWidth - 1.001f);
+            const float fy = std::clamp(y + side * step[1] * kLightHeight, 0.f, kLightHeight - 1.001f);
+            const int x0 = int(fx), y0 = int(fy);
+            const auto at = [&](int a, int b) { return from[(size_t(b) * kLightWidth + a) * 3 + k]; };
+            const float up = at(x0, y0) + (at(x0 + 1, y0) - at(x0, y0)) * (fx - x0);
+            const float low = at(x0, y0 + 1) + (at(x0 + 1, y0 + 1) - at(x0, y0 + 1)) * (fx - x0);
+            return up + (low - up) * (fy - y0);
+        };
+        float sum = 0;
+        for (int i = 0; i < 2; ++i) sum += (read(GlareTerms::place[i]) + read(-GlareTerms::place[i])) * GlareTerms::weight[i];
+        to[(size_t(y) * kLightWidth + x) * 3 + k] = sum;
+    }
+    return to;
+}
+
+// The light of the air as the console makes it: 8-bit scene, small picture of light, colour table with two sides.
+// `made`: draws a view. The layers of the frame are blended as the frame stores them, so it needs that exposure.
+template <class Draw>
+std::vector<float> console_picture(const MePostSettings& s, const View& v, const Draw& made, bool hazy, bool glows) {
     using namespace vita;
     static const LightTable maker;
     PostLut lut;
-    lut.rebuild_me(s, v.gamma);
+    // The renderer takes the exposure from its own camera; here it is the exposure of the capture.
+    MePost fixed;
+    static_cast<MePostSettings&>(fixed) = s;
+    fixed.low = fixed.high = std::sqrt(v.exposure);
+    fixed.manual = 1;
+    if (glows) lut.room = kGlareRoom;
+    lut.build_me(fixed, v.gamma);
     std::vector<uint32_t> table(size_t(LightTable::columns) * LightTable::rows);
     maker.build(lut, table.data());
     Camera camera{v.eye[0], v.eye[1], v.eye[2], v.yaw, v.pitch};
     camera.fov_y = 2 * std::atan(std::tan(v.fov * 3.14159265f / 360) * kHeight / kWidth);
     camera.zfar = 1000000;
-    const float gain = v.exposure / PostLut::range(s);
+    if (std::abs(lut.camera.exposure() - v.exposure) > .001f) fail("exposure of the table");
+    const float gain = v.exposure / lut.peak;
+    auto stored = v;
+    stored.exposure = gain;
+    const Picture scene = made(stored);
     const SunHazeTerms haze(s.haze, camera, float(kWidth) / kHeight, gain);
-    std::vector<float> light(size_t(kLightWidth) * kLightHeight * 3), out(scene.rgb.size());
-    if (haze.seen) for (int y = 0; y < kLightHeight; ++y) for (int x = 0; x < kLightWidth; ++x) {
+    std::vector<float> light(size_t(kLightWidth) * kLightHeight * 3), glare(light.size()), out(scene.rgb.size());
+    const GlareTerms terms(gain, camera.znear, camera.zfar, kWidth, kHeight);
+    const auto stored_at = [&](size_t i, int k) {
+        return std::round(xbox_linear_to_gamma_fast(std::max(0.f, scene.rgb[i * 3 + k]) * gain) * 255) / 255;
+    };
+    const auto bytes = [](std::vector<float> x) {
+        for (float& f : x) f = std::round(std::clamp(f, 0.f, 1.f) * 255) / 255;
+        return x;
+    };
+    if (hazy && haze.seen) for (int y = 0; y < kLightHeight; ++y) for (int x = 0; x < kLightWidth; ++x) {
         const float a = (x + .5f) / kLightWidth, b = (y + .5f) / kLightHeight;
         const size_t i = size_t(b * kHeight) * kWidth + size_t(a * kWidth);
         float* to = &light[(size_t(y) * kLightWidth + x) * 3];
         haze.pixel(a, b, std::min(scene.depth[i], camera.zfar), to);
-        for (int k = 0; k < 3; ++k) to[k] = std::round(to[k] * 255) / 255;
     }
+    light = bytes(light);
+    if (glows) {
+        for (int y = 0; y < kLightHeight; ++y) for (int x = 0; x < kLightWidth; ++x) {
+            const int cx = (2 * x + 1) * kWidth / (2 * kLightWidth), cy = (2 * y + 1) * kHeight / (2 * kLightHeight);
+            const float z = scene.depth[size_t(cy) * kWidth + cx] < kGlareReach ? 1.f : 0.f;
+            float* to = &glare[(size_t(y) * kLightWidth + x) * 3];
+            const float* haze_light = &light[(size_t(y) * kLightWidth + x) * 3];
+            // Four reads, each the middle of four pixels.
+            for (int dy : {-2, 0}) for (int dx : {-2, 0}) {
+                float c[3]{};
+                for (int k = 0; k < 3; ++k) for (int n = 0; n < 4; ++n) {
+                    const int px = std::clamp(cx + dx + (n & 1), 0, kWidth - 1), py = std::clamp(cy + dy + (n >> 1), 0, kHeight - 1);
+                    c[k] += stored_at(size_t(py) * kWidth + px, k) / 4;
+                }
+                for (int k = 0; k < 3; ++k) c[k] = c[k] * c[k] + haze_light[k] * haze_light[k];
+                if (std::max({c[0], c[1], c[2]}) >= terms.edge[2]) for (int k = 0; k < 3; ++k) to[k] += c[k] * z / 4;
+            }
+        }
+        const float down[2] = {terms.down[0], terms.down[1]};
+        glare = glare_blur(bytes(glare_blur(bytes(glare), terms.across)), down);
+    }
+    for (size_t i = 0; i < light.size(); ++i) light[i] = std::sqrt(light[i] * light[i] + glare[i] * kGlareScale);
+    light = bytes(light);
     for (int y = 0; y < kHeight; ++y) for (int x = 0; x < kWidth; ++x) {
         const float fx = std::clamp((x + .5f) / kWidth * kLightWidth - .5f, 0.f, kLightWidth - 1.001f);
         const float fy = std::clamp((y + .5f) / kHeight * kLightHeight - .5f, 0.f, kLightHeight - 1.001f);
@@ -192,8 +255,7 @@ std::vector<float> console_picture(const MePostSettings& s, const View& v, const
             const auto at = [&](int a, int b) { return light[(size_t(b) * kLightWidth + a) * 3 + k]; };
             const float up = at(x0, y0) + (at(x0 + 1, y0) - at(x0, y0)) * (fx - x0);
             const float low = at(x0, y0 + 1) + (at(x0 + 1, y0 + 1) - at(x0, y0 + 1)) * (fx - x0);
-            const float stored = std::round(xbox_linear_to_gamma_fast(std::max(0.f, scene.rgb[i * 3 + k]) * gain) * 255) / 255;
-            out[i * 3 + k] = LightTable::read(table.data(), stored, up + (low - up) * (fy - y0), k);
+            out[i * 3 + k] = LightTable::read(table.data(), stored_at(i, k), up + (low - up) * (fy - y0), k);
         }
     }
     return out;
@@ -215,7 +277,7 @@ int run(int argc, char** argv) {
     const auto views = read_views(arg["--cameras"]);
     const int threads = arg.count("--threads") ? std::stoi(arg["--threads"]) : 6;
     const float screen_gamma = arg.count("--gamma") ? std::stof(arg["--gamma"]) : kMeDisplayGamma;
-    const bool hazy = arg.count("--haze") && arg["--haze"] != "0";
+    const bool hazy = arg.count("--haze") && arg["--haze"] != "0", glows = arg.count("--bloom") && arg["--bloom"] != "0";
     const fs::path root = arg["--scenes"], pictures = arg["--pictures"], captures = arg["--captures"];
     if (!pictures.empty()) fs::create_directories(pictures);
     std::ofstream report;
@@ -384,8 +446,9 @@ int run(int argc, char** argv) {
                                  : scene.lightmaps[source.lightmap_index].name) << '\t' << b << '\n';
                     }
                 }
-                if (!pictures.empty() && hazy && !grade.empty()) {
-                    const auto shown = console_picture(grade[job.view - first], v, draw(scene, job.geometry, texture, v, kWidth, kHeight));
+                if (!pictures.empty() && (hazy || glows) && !grade.empty()) {
+                    const auto shown = console_picture(grade[job.view - first], v,
+                        [&](const View& view) { return draw(scene, job.geometry, texture, view, kWidth, kHeight); }, hazy, glows);
                     write_ppm(pictures / (v.name + ".console.ppm"), [&](size_t i, int k) { return shown[i * 3 + k]; });
                 }
                 if (!pictures.empty()) {

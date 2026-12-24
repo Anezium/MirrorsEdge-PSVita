@@ -2,6 +2,7 @@
 #include <limits>
 #include "test.h"
 #include "core/me_sp01.h"
+#include "vita/added_light.h"
 #include "vita/post_lut.h"
 #include "../../tools/me_lightmaps.h"
 #include "../../tools/me_mover_light.h"
@@ -432,6 +433,87 @@ TEST(me_transfer_retail_world_and_camera) {
             CHECK_NEAR(lut.camera.settings().low,.8f,.00001f);
             CHECK_NEAR(lut.camera.settings().slope[0][0],.75327f,.00001f);
         }
+    }
+}
+
+TEST(me_transfer_added_light_matches_the_formula_of_the_haze) {
+    MeHaze haze;
+    haze.on = true;
+    haze.sun[0] = 200000, haze.sun[1] = 30000, haze.sun[2] = 90000;
+    haze.color[0] = 1, haze.color[1] = .8f, haze.color[2] = .5f;
+    haze.angle_curve = 3, haze.angle_start = .2f, haze.angle_high = .9f;
+    haze.distance_curve = .6f, haze.distance_divider = 20000;
+    haze.close_high = .5f, haze.far_high = 2, haze.far_distance = 60000, haze.multiplier = .3f;
+    Camera camera{100, -200, 300, .15f, .4f};
+    camera.fov_y = 1;
+    camera.zfar = 1000000;
+    const float aspect = 960.f / 544, gain = .7f;
+    const SunHazeTerms terms(haze, camera, aspect, gain);
+    CHECK(terms.seen);
+    const float eye[3] = {camera.x, camera.y, camera.z};
+    float sun[3];
+    haze.toward_sun(eye, sun);
+    const auto axes = camera_axes(camera);
+    for (float u : {.02f, .5f, .9f}) for (float v : {.1f, .6f}) for (float along : {50.f, 9000.f, 1000000.f}) {
+        const float x = (2 * u - 1) * std::tan(.5f) * aspect, y = (1 - 2 * v) * std::tan(.5f), length = std::sqrt(x*x + y*y + 1);
+        const float ray[3] = {axes.forward.x + axes.right.x * x + axes.up.x * y, axes.forward.y + axes.right.y * x + axes.up.y * y,
+                              axes.forward.z + axes.right.z * x + axes.up.z * y};
+        float want[3], got[3];
+        haze.light((ray[0] * sun[0] + ray[1] * sun[1] + ray[2] * sun[2]) / length, along * length, want);
+        terms.pixel(u, v, along, got);
+        for (int k = 0; k < 3; ++k) CHECK_NEAR(got[k] * got[k], std::clamp(want[k] * gain, 0.f, 1.f), .0005f);
+        // The shader finds the depth again from the buffer value of the scene.
+        const float z = terms.depth[0] - terms.depth[1] / along;
+        CHECK(z <= 1.f);
+    }
+    // Nothing is seen with the sun behind, or without the switch of the level.
+    camera.yaw += 3.14159f;
+    camera.pitch = -.4f;
+    CHECK(!SunHazeTerms(haze, camera, aspect, gain).seen);
+    haze.on = false;
+    CHECK(!SunHazeTerms(haze, camera, aspect, gain).seen);
+}
+
+TEST(me_transfer_added_light_table_and_exposure) {
+    PostLut lut;
+    CHECK(lut.rebuild_me(edge(), 2.f));
+    std::vector<uint32_t> table(size_t(LightTable::columns) * LightTable::rows);
+    LightTable().build(lut, table.data());
+    for (int i = 0; i < 256; ++i) {
+        const float stored = i / 255.f, in[3] = {stored, stored, stored};
+        float plain[3], sum[3];
+        lut.apply(in, plain);
+        CHECK_NEAR(LightTable::read(table.data(), stored, 0, 1), plain[1], 1.f / 255);  // no light: the same colour
+        const float more = xbox_linear_to_gamma_fast(xbox_gamma_to_linear_fast(stored) + .25f * .25f);
+        const float lit[3] = {more, more, more};
+        lut.apply(lit, sum);
+        CHECK_NEAR(LightTable::read(table.data(), stored, .25f, 1), sum[1], 2.f / 255);
+    }
+    std::vector<uint32_t> scene(32 * 18, 0xff000000u), light(8 * 4, 0xff808080u);
+    const float added = (128 / 255.f) * (128 / 255.f);
+    CHECK_NEAR((PostLut::SceneSample{scene.data(), 32, 18, light.data(), 8, 4}.luminance(1)), added, .0001f);
+}
+
+TEST(me_transfer_room_above_white_for_the_glare) {
+    PostLut plain, roomy;
+    float gain = 0, more = 0, vertex = 0;
+    auto post = edge();
+    post.manual = 1;
+    roomy.room = kGlareRoom;
+    plain.build_me(post, 2.f, gain, vertex);
+    roomy.build_me(post, 2.f, more, vertex);
+    const float exposure = roomy.camera.exposure();
+    CHECK_NEAR(gain, exposure, 1.e-6f);
+    CHECK(more * kGlareRoom <= 1.0001f);  // the stored scene goes past white before the exposure
+    CHECK(GlareTerms(more, 1, 100000).edge[2] < 1);
+    // The picture is the same colour, only stored lower.
+    for (float linear : {.02f, .2f, .5f, .9f}) {
+        float in[3], a[3], b[3];
+        std::fill_n(in, 3, xbox_linear_to_gamma_fast(linear * gain));
+        plain.apply(in, a);
+        std::fill_n(in, 3, xbox_linear_to_gamma_fast(linear * more));
+        roomy.apply(in, b);
+        CHECK_NEAR(a[1], b[1], .006f);
     }
 }
 } // namespace

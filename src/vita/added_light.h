@@ -14,8 +14,9 @@
 #include "vita/post_lut.h"
 
 namespace amr { namespace vita {
-// sun_haze.flag: draw the haze toward the sun. Off, nothing of this file runs and no memory is taken.
-inline bool sun_haze = false;
+// sun_haze.flag: draw the haze toward the sun. bloom.flag: draw the glare around what is brighter than white. With both
+// off, nothing of this file runs and no memory is taken.
+inline bool sun_haze = false, bloom = false;
 
 // The picture stores the square root of the light, in the units of the stored scene: 1 is as far as the table goes.
 constexpr int kLightWidth = 240, kLightHeight = 136;
@@ -25,6 +26,7 @@ struct SunHazeTerms {
     float ray[4], sun[3], depth[2], distance[2], angle[4], limits[4], color[4];
     bool seen = false;
 
+    SunHazeTerms() = default;
     // `gain`: from linear light to the stored scene. `aspect`: width over height.
     SunHazeTerms(const MeHaze& haze, const Camera& camera, float aspect, float gain) {
         if (!haze.shown()) return;
@@ -66,6 +68,30 @@ struct SunHazeTerms {
     }
 };
 
+// The glare, DOFAndBloomEffect of FX_PostProcess: a pixel with a channel above 1 before the exposure and nearer than
+// 60,000 units, the haze included, adds .15 of its light around it. That effect has bUseWorldSettings off, so no map changes the numbers. It
+// blurs with exp(-i^2 / 8) in a picture of a quarter of 1280x720, so 1.5 texels here.
+constexpr float kGlareScale = .15f, kGlareReach = 60000.f;
+constexpr float kGlareRoom = 1.06f;  // the stored scene must reach this, or nothing in it is above white
+struct GlareTerms {
+    // Seven texels of the blur in four bilinear reads: places and weights, as in the shaders.
+    static constexpr float place[2] = {.6156f, 2.2476f}, weight[2] = {.3521f, .1479f};
+    float edge[4]{};    // glare_gather_f: one pixel of the scene, the square of white, the furthest value of the depth
+    float across[2]{};  // glare_across_f
+    float down[3]{};    // glare_down_f, with the scale
+
+    GlareTerms() = default;
+    GlareTerms(float gain, float znear, float zfar, int width = 960, int height = 544) {
+        edge[0] = 1.f / width, edge[1] = 1.f / height;
+        const float white = xbox_linear_to_gamma_fast(gain) + .5f / 255;  // above 1, not at 1
+        edge[2] = white * white;
+        const float span = zfar / (zfar - znear);
+        edge[3] = std::min(.999999f, span - span * znear / kGlareReach);  // the sky, at 1, never glows
+        across[0] = 1.f / kLightWidth;
+        down[1] = 1.f / kLightHeight, down[2] = kGlareScale;
+    }
+};
+
 // The colour table of the last pass with the added light as its second side.
 class LightTable {
 public:
@@ -75,8 +101,11 @@ public:
     LightTable() : place_(std::make_unique<std::array<uint16_t, size_t(columns) * rows>>()) {
         for (int y = 0; y < rows; ++y) for (int x = 0; x < columns; ++x) {
             const float root = float(y) / (rows - 1);
-            const float sum = xbox_gamma_to_linear_fast(float(x) / (columns - 1)) + root * root;
-            (*place_)[size_t(y) * columns + x] = uint16_t(xbox_linear_to_gamma_fast(sum) * (PostLut::size - 1) + .5f);
+            // The two curves are not the exact inverse of each other: without light the place must not move.
+            const float stored = float(x) / (columns - 1), linear = xbox_gamma_to_linear_fast(stored);
+            const float moved = xbox_linear_to_gamma_fast(linear + root * root) - xbox_linear_to_gamma_fast(linear);
+            const float place = std::min(1.f, stored + moved);
+            (*place_)[size_t(y) * columns + x] = uint16_t(place * (PostLut::size - 1) + .5f);
         }
     }
     // A8B8G8R8, red in the lowest byte.
