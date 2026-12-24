@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <stdexcept>
 
+#include "../../tools/hull_watch.h"
 #include "core/actor_collision.h"
 #include "core/kismet.h"
 #include "core/me_parkour.h"
@@ -237,6 +238,17 @@ TEST(me_walking_sp00_a_door_that_opens_pushes_her) {
             return scene.overlaps_component(part, shape.location, shape.half_extent);
         };
         CHECK(!inside());
+        // The automatic player looks at the world through a watch. It has to give the same answers.
+        if (auto* level = dynamic_cast<LevelCollisionWorld*>(&scene)) {
+            const Vec3 middle{(low.x + high.x) * .5f, (low.y + high.y) * .5f, (low.z + high.z) * .5f};
+            const Vec3 whole{(high.x - low.x) * .5f, (high.y - low.y) * .5f, (high.z - low.z) * .5f};
+            CHECK(scene.overlaps_component(part, middle, whole));
+            HullWatch watch(*level);
+            const CollisionWorld& seen = watch;
+            Vec3 a, b;
+            CHECK(seen.component_box(part, &a, &b) && a.x == low.x && b.z == high.z);
+            CHECK(seen.overlaps_component(part, middle, whole));
+        } else CHECK(false);
         CHECK(w.kismet()->activate_input(open, 0));
         for (int i = 0; i < 24; ++i) {
             r.tick(128, 128);

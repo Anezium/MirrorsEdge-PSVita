@@ -48,6 +48,11 @@ public:
                      const CollisionActorFilter* filter) const override {
         return world_.point_check(at, extent, hit, complex, filter);
     }
+    // What the base class answers with "no" by itself has to be passed on, or the watched run follows other rules than the game.
+    bool component_box(const Object* component, Vec3* low, Vec3* high) const override { return world_.component_box(component, low, high); }
+    bool overlaps_component(const Object* component, const Vec3& at, const Vec3& extent) const override {
+        return world_.overlaps_component(component, at, extent);
+    }
     const CollisionStats& stats() const override { return world_.stats(); }
     bool contains(const Vec3& p, float margin) const override { return world_.contains(p, margin); }
 
