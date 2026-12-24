@@ -471,8 +471,6 @@ bool in_playback(World& w, Object* ai) {
 }
 
 bool start_patrol_animation(World& w, Object* action, Object* pawn) {
-    auto* ai = w.get_object(pawn, "myController");
-    if (!w.is_live(ai) || w.get_object(ai, "myPawn") != pawn) return false;
     auto* mesh = w.get_object(pawn, "Mesh");
     auto* sets = w.prop_of(mesh, "AnimSets");
     if (!sets || sets->pk != PropKind::Array || !prop_inner(sets) ||
@@ -488,6 +486,8 @@ bool start_patrol_animation(World& w, Object* action, Object* pawn) {
         note_reference(mesh, set);
     }
     if (!place_animation_pawn(w, action, pawn)) return false;
+    auto* ai = w.get_object(pawn, "myController");  // 012595ab: a guard without a mind still gets its place
+    if (!w.is_live(ai) || w.get_object(ai, "myPawn") != pawn) return false;
     if (w.get_bool(action, "bDisableCollision")) bot_animation_collision(w, pawn, false);
     // OnStartCustomAnimation enters the controller state. Its script
     // decides whether to interrupt another action and when to leave move 74.

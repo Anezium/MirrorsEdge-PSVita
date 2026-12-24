@@ -10,7 +10,9 @@
 #define private public
 #include "core/kismet.h"
 #undef private
+#include "core/me_fade.h"
 #include "core/me_parkour.h"
+#include "core/me_training.h"
 #include "host.h"
 
 namespace pcbench {
@@ -88,6 +90,11 @@ struct Action {
         array_resize(vars, int(list.size()), sizeof(Object*));
         if (!list.empty()) std::memcpy(vars.data, list.data(), list.size() * sizeof(Object*));
     }
+    int inputs() {
+        int stride;
+        Struct* type;
+        return array(op, "InputLinks", &stride, &type).num;
+    }
     int input() {
         int stride;
         Struct* type;
@@ -104,6 +111,7 @@ const Register x1("action", [](Bench& b) {
     auto a = std::make_shared<Action>(b);
     return [a] {
         a->link();
+        if (a->b.given("seed")) core_natives_seed(a->b.loose("seed"));
         a->kismet.run_native_activated(a->op, a->input());
     };
 });
@@ -131,6 +139,84 @@ const Register x4("update_targets", [](Bench& b) {
         bool finished = false, output = false;
         a->kismet.run_native_update(a->op, a->input(), 1.f / 30, &finished, &output, false);
         a->b.loose("ret") = finished;
+    };
+});
+// One update of a running action with what the end of it does. The case gives the flags that Activated left.
+const Register x5("step", [](Bench& b) {
+    auto a = std::make_shared<Action>(b);
+    return [a] {
+        Kismet::ActiveOp running;
+        running.op = a->op;
+        running.input = 0;
+        running.started = true;
+        bool output = false;
+        a->b.loose("ret") = a->kismet.step_active(running, 1.f / 30, &output);
+    };
+});
+const Register x8("fade_step", [](Bench& b) {
+    return [&b] { b.loose("ret") = me_fade_node_ended(b.world, b.object("self")); };
+});
+// The end of a level whose only sequence holds the object.
+const Register x9("level_leaves", [](Bench& b) {
+    auto a = std::make_shared<Action>(b);
+    return [a] {
+        auto* seq = a->b.object("seq");
+        for (const auto& [owner, name] : {std::pair("self", "SpawnedChoppers"), std::pair("team", "Members")}) {  // the row before emptied it
+            int stride;
+            Struct* type;
+            const auto at = a->b.objects.find(owner);
+            if (at != a->b.objects.end() && a->b.world.prop_of(at->second, name)) a->array(at->second, name, &stride, &type).num = 3;
+        }
+        a->kismet.roots_ = {seq};
+        a->kismet.objects_of_[seq] = {};
+        a->kismet.objects_of_[seq].append(a->op);
+        const std::map<std::string, Object*> all = a->b.objects;
+        a->kismet.clean_up_level(seq->outer);
+        for (const auto& [label, object] : all) 
+            if (!a->b.world.is_live(object)) a->b.loose("gone." + label) = 1;
+    };
+});
+const Register x10("factory_ends", [](Bench& b) {
+    auto a = std::make_shared<Action>(b);
+    return [a] { a->kismet.actor_factory_ended(a->op); };
+});
+const Register x11("everyone_died", [](Bench& b) {
+    auto a = std::make_shared<Action>(b);
+    return [a] { a->kismet.activate_output_link(a->op, 2); };
+});
+const Register x12("cutscene_actors", [](Bench& b) {
+    auto a = std::make_shared<Action>(b);
+    return [a] {
+        a->link();
+        a->kismet.find_cutscene_actors(a->op);
+    };
+});
+const Register x13("case_language", [](Bench& b) {
+    auto a = std::make_shared<Action>(b);
+    return [a] {
+        static const char* const names[] = {"int", "fra", "deu", "esn", "ita"};
+        a->kismet.fire_output(a->op, td_language_output(names[a->b.loose("language")]));
+    };
+});
+const Register x14("animation_starts", [](Bench& b) {
+    auto a = std::make_shared<Action>(b);
+    return [a] { start_me_action_anim(a->b.world, a->op, {a->b.object("bot")}); };
+});
+// The start of an action by its input, with the scripts that belong to it.
+const Register x6("start", [](Bench& b) {
+    auto a = std::make_shared<Action>(b);
+    return [a] {
+        a->link();
+        a->kismet.active_ops_.clear();
+        a->kismet.activate_input(a->op, a->input() % a->inputs());
+    };
+});
+const Register x7("start_targets", [](Bench& b) {
+    auto a = std::make_shared<Action>(b);
+    return [a] {
+        a->link_targets();
+        a->kismet.active_ops_.clear();
+        a->kismet.activate_input(a->op, a->input() % a->inputs());
     };
 });
 }  // namespace

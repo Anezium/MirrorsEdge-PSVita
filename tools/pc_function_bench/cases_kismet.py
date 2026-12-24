@@ -180,3 +180,121 @@ CASES.append(Case('speaker', 0x1259A60, 0x1259C53, 'src/core/audio_runtime.cpp:m
     stubs={0xB822C0: Stub('GetWorldInfo', 0, lambda m, *a: m.objects['info']), 0xE06650: Stub('USequenceObject::GetWorldInfo', 0, lambda m, *a: m.objects['info']),
            0xBA4980: Stub('the player of a controller', 0, lambda m, this, args: this), 0xB5F780: Stub('the player of a guard', 0, lambda *a: 0), 0x10DC290: Stub('room for an array', 1, lambda *a: 8),
            0x404330: Stub('more room', 3, lambda m, *a: m.spans_by_label['room']), 0x404320: Stub('give memory back', 1, lambda *a: 0)}))
+
+
+def rand(m, this, args):
+    seed = m.log['rand'] = (m.log.get('rand', m.log['values']['seed']) * 214013 + 2531011) & 0xFFFFFFFF
+    return seed >> 16 & 32767
+
+
+CROWD = ['walker0', 'walker1', 'walker2']
+action('crowd_damping', 0x125AD60, 0x125AEE2, 'SeqAct_TdSetCrowdVelDamping', 'USeqAct_TdSetCrowdVelDamping::Activated', {'Target': [[1, 6, 6, 6], [0, 0, 6]]}, ['other'],
+       [F('seed', 'i', 0, 2000000000), F('self.MinDamping', 'f', 0, 1), F('self.MaxDamping', 'f', 0, 2), F('other.Spawner', 'r:spawner', choices=[1, 1, 1, 0]),
+        *[F(f'spawner.SpawnedList[{n}]', f'r:{x}', choices=[1, 1, 0]) for n, x in enumerate(CROWD)]],
+       [('spawner.MinVelDamping', 'f'), ('spawner.MaxVelDamping', 'f'), *[(f'{x}.VelDamping', 'f') for x in CROWD]], pins=1, arrays={'spawner.SpawnedList': 3},
+       more={'other': 'CrowdAgent', 'spawner': 'SeqAct_CrowdSpawner', **{x: 'CrowdAgent' for x in CROWD}}, stubs={0xFBE4A0: is_one_of('other'), 0x131173E: Stub('rand', 0, rand)}, globals={0x1A8B7C8: 0x131173E})
+ENDS = dict(outs=1, pins=1, ret='i', args=[0], then=[0xE07F60], host='step')
+ALONE = F('self.ParentSequence', 'r:seq', choices=[1])
+STATE = [F('self.bLatentExecution', 'b', choices=[1]), F('self.bActive', 'b', choices=[0]), F('self.ActivateCount', 'i', choices=[0])]  # of the engine
+AUTO = F('self.bAutoActivateOutputLinks', 'b', choices=[1])
+action('used_step', 0x1254E00, 0x1254E0E, 'SeqEvent_TdUsed', 'USeqEvent_TdUsed::UpdateOp', {}, [], [F('self.bInteract', 'b')], [('ret', 'b')], outs=0, pins=0, ret='i', args=[0], host='step')
+CASES.append(Case('fade_step', 0x1258DA0, 0x1258DE8, 'src/core/me_fade.cpp:me_fade_node_ended', {'self': 'SeqAct_TdFadeEffect', 'pawn': 'TdPlayerPawn', 'hud': 'TdHUD'},
+    [F('self.PlayerPawn', 'r:pawn', choices=[1, 1, 0]), F('self.TargetDisplay', 'r:hud', choices=[1, 1, 0]), F('self.bFadeCompleted', 'b'), F('self.OutputLinks[0].bHasImpulse', 'b'), F('self.OutputLinks[0].bDisabled', 'b', choices=[1])],
+    [('ret', 'b')], title='USeqAct_TdFadeEffect::UpdateOp', args=[0], ret='i', host_args=[], arrays={'self.OutputLinks': 1}, elements={'self.OutputLinks': OUT}))
+action('tutorial_message', 0x125EC40, 0x125EC8F, 'SeqAct_TdTutorialMessage', 'USeqAct_TdTutorialMessage::UpdateOp', {}, [], [F('info.Pauser', 'r:rep', choices=[0]), F('self.bAutoActivateOutputLinks', 'b', choices=[0]), *STATE], [('ret', 'b')],
+       more={'info': 'WorldInfo', 'rep': 'PlayerReplicationInfo', 'seq': 'Sequence'}, stubs={0xB822C0: Stub('GetWorldInfo', 0, lambda m, *a: m.objects['info']), FIND: Stub('find', 3, lambda *a: 1), RUN: Stub('BeginShowTutorialMessage', 3, lambda *a: 0)},
+       globals={0x1FFBCA4: 0, 0x2055B4C: 0, 0x2055B50: 0}, code=[(0xE07F60, 0xE07FC0)], note='outputs only: the HUD of the port shows the message when the action starts', **ENDS)
+action('throw_grenade', 0x1254EC0, 0x1254F04, 'SeqAct_AIThrowGrenade', 'USeqAct_AIThrowGrenade::Activated', {}, ['bot'],
+       [F('self.GrenadeTargetArea', 'r:area', choices=[1, 1, 0]), ALONE, AUTO, *STATE], [], {0x2055A94: ('ThrowGrenade', [], 0)}, pins=1,
+       arrays={'self.Targets': 0}, more={'area': 'TdGrenadeTargetArea', 'seq': 'Sequence'}, host='start_targets')
+
+
+# What a level takes with it. The PC destroys an actor through 00c14120; a guard that goes leaves the list of the team.
+def destroy(m, this, args):
+    actor = args[0]
+    label = next((k for k, v in m.objects.items() if v == actor), None)
+    if not actor:
+        return 1
+    m.log[f'gone.{label}'] = 1
+    if label in ('guard0', 'guard1', 'guard2') and 'team' in m.objects:
+        at, count, room = struct.unpack('<3i', m.uc.mem_read(m.objects['team'] + 0x1C8, 12))
+        mine = m.objects['mind' + label[-1]]
+        left = [x for x in struct.unpack(f'<{count}I', m.uc.mem_read(at & 0xFFFFFFFF, 4 * count)) if x != mine] if count else []
+        m.uc.mem_write(at & 0xFFFFFFFF, struct.pack(f'<{len(left)}I', *left))
+        m.uc.mem_write(m.objects['team'] + 0x1CC, struct.pack('<i', len(left)))
+    return 1
+
+
+def drop_list(m, this, args):  # FArray::Remove of an array of pointers
+    at, count, room = struct.unpack('<Iii', m.uc.mem_read(this, 12))
+    rows = list(struct.unpack(f'<{count}I', m.uc.mem_read(at, 4 * count)))
+    del rows[args[0]:args[0] + args[1]]
+    m.uc.mem_write(at, struct.pack(f'<{len(rows)}I', *rows))
+    m.uc.mem_write(this + 4, struct.pack('<i', len(rows)))
+    return 0
+
+
+def refill(owner, offset, labels):
+    """The list as it was, for the next row: the stubs wrote it behind the back of the machine."""
+    def after(m):
+        at = struct.unpack('<I', m.uc.mem_read(m.objects[owner] + offset, 4))[0]
+        m.uc.mem_write(m.objects[owner] + offset + 4, struct.pack('<i', 3))
+        if owner == 'team':
+            m.uc.mem_write(at, struct.pack('<3I', *(m.objects[x] for x in labels)))
+    return after
+
+
+GONE = ('bDeleteMe', 'bStatic', 'bNoDelete')
+GUARDS = ['guard0', 'guard1', 'guard2']
+TEAM = {'team': 'AITeam', **{x: 'TdBotPawn' for x in GUARDS}, **{f'mind{n}': 'TdAIController' for n in range(3)}}
+LEAVES = {0xC14120: Stub('UWorld::DestroyActor', 3, destroy)}
+for name, pc, end, cls, title in (('factory_leaves', 0x1254E30, 0x1254E64, 'SeqAct_TdActorFactory', 'USeqAct_TdActorFactory::CleanUp (vf_14C)'), ('team_leaves', 0x1254E70, 0x1254E9A, 'SeqVar_AITeam', 'USeqVar_AITeam::CleanUp (vf_14C)')):
+    CASES.append(Case(name, pc, end, 'src/core/kismet.cpp:clean_up_level', {'self': cls, 'seq': 'Sequence', 'info': 'WorldInfo', **TEAM},
+        [F('self.Team', 'r:team', choices=[1, 1, 1, 0]), *[F(f'team.Members[{n}]', f'r:mind{n}', choices=[1]) for n in range(3)], *[F(f'mind{n}.Pawn', f'r:{x}', choices=[1]) for n, x in enumerate(GUARDS)],
+         *[F(f'{x}.{k}', 'b', choices=[0]) for x in ('team', *GUARDS) for k in GONE], *[F(f'mind{n}.bDeleteMe', 'b', choices=[0]) for n in range(3)], *([F('self.DeferState', 'i', choices=[0])] if 'Factory' in cls else [])],
+        [(f'gone.{x}', 'i') for x in ('team', *GUARDS)] + ([('self.Team', 'r:team')] if 'Factory' in cls else []), title=title, args=[], host_args=[], host='level_leaves', outer={'seq': 'info'}, arrays={'team.Members': 3}, after=refill('team', 0x1C8, ['mind0', 'mind1', 'mind2']),
+        stubs=LEAVES, code=[(0x122C4B0, 0x122C4F2)], globals={0x1FFBCA4: 0}, scratch={}))
+CASES.append(Case('choppers_leave', 0x1259170, 0x12591E6, 'src/core/kismet.cpp:clean_up_level', {'self': 'SeqAct_TdHelicopterFactory', 'seq': 'Sequence', 'info': 'WorldInfo', **{x: 'TdVehicle_Helicopter' for x in GUARDS}},
+    [F(f'self.SpawnedChoppers[{n}]', f'r:{x}', choices=[1, 1, 1, 0]) for n, x in enumerate(GUARDS)] + [F(f'{x}.{k}', 'b', choices=[0]) for x in GUARDS for k in GONE], [(f'gone.{x}', 'i') for x in GUARDS], title='USeqAct_TdHelicopterFactory::CleanUp (vf_14C)', args=[], host_args=[],
+    host='level_leaves', outer={'seq': 'info'}, arrays={'self.SpawnedChoppers': 3}, after=refill('self', 0x11C, ()), stubs={**LEAVES, 0x10DE6C0: Stub('FArray::Remove', 4, drop_list)}, globals={0x1FFBCA4: 0}))
+
+
+action('factory_ends', 0x1254E10, 0x1254E28, 'SeqAct_TdActorFactory', 'USeqAct_TdActorFactory::DeActivated', {}, [], [F('self.bIsSpawning', 'b'), F('self.SpawnedCount', 'i', 0, 9), F('self.DeathCount', 'i', 0, 9)],
+       [('self.bIsSpawning', 'b'), ('self.SpawnedCount', 'i'), ('self.DeathCount', 'i')], pins=0, host='factory_ends', code=[(0xE06BA0, 0xE06BA8)])
+action('everyone_died', 0x1258A60, 0x1258A86, 'SeqAct_TdActorFactory', 'USeqAct_TdActorFactory::EveryoneDied', {}, [], pins=0, outs=3, host='everyone_died')
+action('cutscene_actors', 0x1259DA0, 0x1259ED4, 'SeqAct_TdIntoCutscene', 'USeqAct_TdIntoCutscene::Activated', {'Destination': [[1, 3, 6, 6], [0, 2, 6]], 'Target': [PLAYER, NONE]}, ['pawn', 'pc', 'other'],
+       [F(f'{x}.bDeleteMe', 'b', choices=[0]) for x in ('pawn', 'pc', 'other')], [('self.DestinationActor', 'r:other'), ('self.PlayerPawn', 'r:pawn')], pins=0, host='cutscene_actors', stubs={0x42DB40: is_one_of('pawn', 'pc', 'other'), 0x404330: Stub('empty an array', 3, lambda *a: 0)})
+LANGUAGES = ['int', 'fra', 'deu', 'esn', 'ita']
+
+
+def same_text(m, this, args):
+    a, b = struct.unpack('<2I', m.uc.mem_read(m.uc.reg_read(ESP) + 4, 8))
+    return int(LANGUAGES[a - 0x7000] != {0x1D0DAEC: 'int', 0x1D0DAF4: 'fra'}[b])
+
+
+action('case_language', 0x1258DF0, 0x1258E72, 'SeqCond_TdCaseLanguage', 'USeqCond_TdCaseLanguage::Activated', {}, [], [F('language', 'i', choices=[0, 1, 2, 3, 4])], pins=0, outs=3, host='case_language',
+       stubs={0x1101AD0: Stub('the language of the game', 0, lambda m, *a: 0x7000 + m.log['values']['language']), 0x1311750: Stub('compare texts', 0, same_text)}, globals={0x1A8B850: 0x1311750})
+STARTS = ['PlayRate', 'BlendInTime', 'BlendOutTime', 'bUseRootMotion', 'bUseRootRotation', 'bLoopAnimation', 'FinalAnimationState', 'OverrideAll']
+
+
+def starts(m, this, args):
+    for name, v in zip(STARTS, args[2:]):
+        m.log[f'event.OnStartCustomAnimation.{name}'] = v
+    m.log['event.OnStartCustomAnimation'] = m.log.get('event.OnStartCustomAnimation', 0) + 1
+    return 0
+
+
+def turned(m, this, args):  # UWorld::MoveActor without a move: the new rotation is taken
+    m.uc.mem_write(args[0] + 0xF4, bytes(m.uc.mem_read(args[2], 12)))
+    return 1
+
+
+TURN = [f'{f}+{4 * n}' for f in ('Rotation', 'DesiredRotation') for n in range(3)]
+action('animation_starts', 0x1259360, 0x12596C1, 'SeqAct_TdAIPlayAnimation', 'USeqAct_TdAIPlayAnimation::Activated, the start of the guards', {}, ['bot', 'ctrl'],
+       [F('bot.myController', 'r:ctrl', choices=[1, 1, 1, 0]), *MIND[1:], F('ctrl.myPawn', 'r:bot', choices=[1]), F('self.Targets[0]', 'r:bot', choices=[1]), F('bot.Mesh', 'r:mesh', choices=[1]),
+        *[F(f'self.AnimationName+{n}', 'i', choices=[0]) for n in (0, 4)], F('self.PlayRate', 'f', .1, 3), F('self.BlendInTime', 'f', 0, 1), F('self.BlendOutTime', 'f', 0, 1), F('self.FinalAnimationState', 'y', 0, 5),
+        *[F(f'self.{k}', 'b') for k in ('bUseRootMotion', 'bUseRootRotation', 'bLoopAnimation', 'bOverrideRotation', 'bForcePlay', 'bStartedAnimation', 'bStoppedAnimation')],
+        *[F(f'self.{k}', 'b', choices=[0]) for k in ('bDisableCollision', 'bOverridePosition')], *[F(f'self.PawnRotation+{4 * n}', 'i', -32768, 65535) for n in range(3)], *[F(f'bot.{k}', 'i', -32768, 65535) for k in (*TURN, 'LegRotation')]],
+       [('self.bStartedAnimation', 'b'), ('self.bStoppedAnimation', 'b'), *[(f'bot.{k}', 'i') for k in (*TURN, 'LegRotation')], ('event.OnStartCustomAnimation', 'i'),
+        *[(f'event.OnStartCustomAnimation.{k}', 'i') for k in STARTS]], pins=0, arrays={'self.Targets': 1, 'self.AdditionalAnimSets': 0}, more={'mesh': 'TdSkeletalMeshComponent'}, host='animation_starts', ours='src/core/me_training.cpp:start_me_action_anim',
+       stubs={0xD18FA0: Stub('update the animations', 0, lambda *a: 0), 0xC12050: Stub('UWorld::MoveActor', 5, turned), 0x12553D0: Stub('OnStartCustomAnimation', 10, starts)}, note='not compared: a new place and the collision of the guard', blocks=IS_BOT['blocks'], lists=IS_BOT['lists'], globals={**IS_BOT['globals'], 0x1FFBCA4: 0})

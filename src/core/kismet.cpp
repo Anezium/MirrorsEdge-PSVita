@@ -1604,15 +1604,7 @@ bool Kismet::activate_input(Object* op, int input_index) {
     }
     // 01259da0 runs before the cooked Activated reads Moves[93].
     if (into_cutscene_class_ && op->cls == into_cutscene_class_) {
-        auto destinations = linked_object_values(op, "Destination");
-        auto targets = linked_object_values(op, "Target");
-        Object* destination = destinations.empty() ? nullptr : destinations.front();
-        Object* pawn = targets.empty() ? nullptr : targets.front();
-        if (!has_class(pawn, lk_.find_class("TdGame.TdPlayerPawn")) || !world_.is_live(pawn)) pawn = nullptr;
-        if (!has_class(destination, world_.actor_class()) || !world_.is_live(destination)) destination = nullptr;
-        world_.set_object(op, "DestinationActor", destination);
-        world_.set_object(op, "PlayerPawn", pawn);
-        if (!destination || !pawn) {
+        if (!find_cutscene_actors(op)) {
             if (input) bool_put(n_.il_impulse, input, false);
             kset_bool(op, KbActive, false);
             return false;
@@ -1643,7 +1635,7 @@ bool Kismet::activate_input(Object* op, int input_index) {
         a.activated_frame = frame_;
         a.grenade_targeted = kind == KindGrenade && apt::property(op, "Targets").array().num > 0;
         // Without a HUD that fades, nothing calls the delegate of the node.
-        if (kismet_class(op->cls).update_kind == KindTdFade && !me_fade_node_follows_hud(world_, op))
+        if (kismet_class(op->cls).update_kind == KindTdFade && !me_fade_nodes_follow_hud(world_))
             a.delay = kfloat(op, KFadeTime);
         if (kismet_class(op->cls).update_kind == KindTdAIPlayAnimation && input_index == 0) {
             const auto pawns = target_objs(op);
@@ -2175,6 +2167,21 @@ void Kismet::trigger_subtitle(Object* op) {
 
 // GOG 0125ad60. Each linked agent selects a spawner. Keep repeated links
 // and list order because the shared random stream advances for each member.
+// 01258df0.
+int td_language_output(const std::string& language) { return language == "int" ? 0 : language == "fra" ? 1 : 2; }
+
+bool Kismet::find_cutscene_actors(Object* op) {
+    auto destinations = linked_object_values(op, "Destination");
+    auto targets = linked_object_values(op, "Target");
+    Object* destination = destinations.empty() ? nullptr : destinations.front();
+    Object* pawn = targets.empty() ? nullptr : targets.front();
+    if (!has_class(pawn, lk_.find_class("TdGame.TdPlayerPawn")) || !world_.is_live(pawn)) pawn = nullptr;
+    if (!has_class(destination, world_.actor_class()) || !world_.is_live(destination)) destination = nullptr;
+    world_.set_object(op, "DestinationActor", destination);
+    world_.set_object(op, "PlayerPawn", pawn);
+    return destination && pawn;
+}
+
 static void td_set_crowd_damping(World& w, Object* op, const std::vector<Object*>& targets) {
     auto* agent_class = w.linker().find_class("Engine.CrowdAgent");
     const float lo = w.get_float(op, "MinDamping");
@@ -2288,7 +2295,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         const auto* file = db ? db->localization_file("TdGame") : nullptr;
         const auto lang = file ? NameTable::lower(file->name.substr(file->name.rfind('.') + 1)) : "int";
         kset_bool(op, KbAutoActivateOutputLinks, false);
-        fire_output(op, lang == "int" ? 0 : lang == "fra" ? 1 : 2);
+        fire_output(op, td_language_output(lang));
         return;
     }
     if (lk_.profile() == GameProfile::MirrorsEdge && cls == "Engine.SeqAct_SetMatInstScalarParam") {
@@ -3711,8 +3718,8 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
     case KindTdFade:
         // 0x01258da0 waits for bFadeCompleted, which the HUD sets through FadeCompleted at the end of the
         // fade, or as soon as another fade takes its place.
-        if (me_fade_node_follows_hud(world_, op)) {
-            if (!world_.get_bool(op, "bFadeCompleted")) break;
+        if (me_fade_nodes_follow_hud(world_)) {
+            if (!me_fade_node_ended(world_, op)) break;
         } else world_.event(op, "FadeCompleted");
         *produced_output = activate_named_output_link(op, "Completed");
         *finished = true;

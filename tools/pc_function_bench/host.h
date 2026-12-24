@@ -18,6 +18,7 @@ struct Bench {
     amr::Object* object(const std::string& label) const;
     // An argument, a return value or the record of a call. The reference stays valid.
     uint32_t& loose(const std::string& key);
+    bool given(const std::string& key) const { return loose_.count(key) != 0; }
     void event(const std::string& name);
     // For a script function that a case must answer: it gets what ours writes into the arguments and reads from them.
     using Write = std::function<void(amr::Function*, uint8_t*)>;
