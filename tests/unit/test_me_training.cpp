@@ -34,6 +34,8 @@ struct AudioScope {
 void check_partner_cylinder(World& w, Object* player, Object* partner) {
     // PC UCylinderComponent::LineCheck, 0x00d33630. Extent.Y only
     // affects rejection against the bounds. Extent.X adds to the radius.
+    // Her sweep meets the second cylinder of a pawn first (radius 45, ATdPawn::ShouldTrace 0x012c3800), 15 units
+    // before the one he moves with (30). On the PC she stops at 75 units from a policeman, 30 + 45.
     const auto p = w.get_vec(partner, "Location");
     ActorLineTrace policy{player, ActorTraceTargets::Blocking};
     policy.flags = 0x22ce;
@@ -59,12 +61,12 @@ void check_partner_cylinder(World& w, Object* player, Object* partner) {
     } restore{w, wide};
     // The cylinder he moves with, alone.
     CHECK(trace(0, -90, 0, 90, {5, 30, 1}) && hit.actor == partner);
-    CHECK_NEAR(hit.time, .304555565f, .00001f);
-    CHECK_NEAR(hit.location.y, p.y - 35.18f, .001f);
+    CHECK_NEAR(hit.time, .221222222f, .00001f);
+    CHECK_NEAR(hit.location.y, p.y - 50.18f, .001f);
     CHECK(trace(0, -90, 0, 90, {30, 5, 1}) && hit.actor == partner);
-    CHECK_NEAR(hit.time, .165666670f, .00001f);
-    CHECK_NEAR(hit.location.y, p.y - 60.18f, .001f);
-    CHECK(!trace(-90, 45, 90, 45, {30, 5, 1}));
+    CHECK_NEAR(hit.time, .0823333338f, .00001f);
+    CHECK_NEAR(hit.location.y, p.y - 75.18f, .001f);
+    CHECK(!trace(-90, 60, 90, 60, {30, 5, 1}));
     CHECK(trace(15, 0, 11, 0, {10, 10, 1}) && hit.actor == partner);
     CHECK_EQ(hit.time, 0.f);
     CHECK_NEAR(hit.normal.x, 1.f, .0001f);
