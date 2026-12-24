@@ -1,5 +1,6 @@
 #include "core/me_title.h"
 
+#include <cstdio>
 #include <stdexcept>
 
 #include "core/actor_collision.h"
@@ -17,9 +18,18 @@
 namespace amr {
 namespace {
 constexpr const char* kMap = "TdMainMenu";
+
+// The choice of each mesh between its triangles and its simple shapes, written in the file and read back. The floor,
+// UI_City.S_CityBaseWater_01, turns UseSimpleBoxCollision off and has no simple shape.
+struct MeshChoice {
+    const bool before = cooked_collision_flags();
+    MeshChoice() { set_cooked_collision_flags(true); }
+    ~MeshChoice() { set_cooked_collision_flags(before); }
+};
 }
 
-MeTitle::MeTitle(const std::string& data, const std::vector<std::string>& folders, const std::string& language) {
+MeTitle::MeTitle(const std::string& data, const std::vector<std::string>& folders, const std::string& language)
+    : folders_(folders) {
     auto& lk = runtime_.linker;
     std::string why;
     runtime_.data_root = data;
@@ -51,15 +61,56 @@ MeTitle::~MeTitle() {
     if (runtime_.vm && runtime_.vm->me_state == &state_) runtime_.vm->me_state = nullptr;
 }
 
+void MeTitle::cook_collision(const std::string& data, const std::vector<std::string>& folders, const std::string& out) {
+    MeTitle title(data, folders, "INT");
+    auto& lk = title.runtime_.linker;
+    World placements(lk, *title.runtime_.vm);
+    instance_me_meshes(placements, lk.objects());
+    LevelCollisionSourceHashes hashes;
+    LevelCollisionIdentity id;
+    std::string why;
+    const auto file = out + "/" + kMap + ".alc";
+    CollisionGeometry built, stored;
+    const MeshChoice choice;
+    if (!level_collision_identity(lk, kMap, "", &id, &why, &hashes, 3) ||
+        !built.cook_level_instanced(file, lk, kMap, id.key, id.sources, &why) ||
+        !stored.load_level_cooked(file, lk, id.key, id.sources, &why, 3) || !built.same_triangles(stored, &why))
+        throw std::runtime_error(file + ": " + why);
+    if (built.stats().bad_exports || built.stats().missing_meshes) throw std::runtime_error(file + ": incomplete collision");
+}
+
+// The image of the converter, as for the chapters: only that path knows the winding of the faces of the PC meshes and
+// their simple bodies. alc3.sources beside it saves the full read of the packages.
+void MeTitle::load_collision() {
+    auto& lk = runtime_.linker;
+    const MeshChoice choice;
+    std::string why = "no file";
+    for (const auto& folder : folders_) {
+        const auto file = folder + "/" + kMap + ".alc";
+        FileVersion there{};
+        if (!file_version(file, there)) continue;
+        LevelCollisionSourceHashes hashes;
+        hashes.open_samples(folder + "/alc3.sources");
+        LevelCollisionIdentity id;
+        auto image = std::make_unique<CollisionGeometry>();
+        if (level_collision_identity(lk, kMap, "", &id, &why, &hashes, 3) &&
+            image->load_level_cooked(file, lk, id.key, id.sources, &why, 3) && collision_.adopt(kMap, std::move(image)))
+            return;
+        break;
+    }
+    // The menus need no floor: the player stays out of sight. They open without it, and the line says so.
+    std::printf("title: no collision (%s)\n", why.c_str());
+}
+
 void MeTitle::start(MeProfile* profile, const std::string& save_dir) {
     auto& vm = *runtime_.vm;
     std::string error;
     world_ = std::make_unique<World>(runtime_.linker, vm);
     auto& w = *world_;
     w.set_game_config(runtime_.config);
+    instance_me_meshes(w, runtime_.linker.objects());
+    load_collision();
     if (!w.adopt_levels({kMap}, &error)) throw std::runtime_error(error);
-    collision_.cache_disabled = true;
-    if (!collision_.add(runtime_.linker, kMap, &error)) throw std::runtime_error(error);
     actor_collision_reset();
     actor_collision_bind(runtime_.linker);
     set_collision_world(&collision_);

@@ -30,7 +30,9 @@ room; ( rm -rf menus; mkdir menus; ln -s $C/plain/*.upk menus/; python3 "$SRC/to
   # what me_menu_packages and MeTitle open (src/core/me_menus.cpp, me_title.cpp), beside the packages in plain
   python3 "$SRC/tools/me_unpack.py" -o "$S/menus" "$C/game/TdGame/CookedPC/Maps/Menu/TdMainMenu.me1"; mkdir -p $O/menus
   for n in EngineFonts DefaultUISkin UI_Fonts_Final UI_Skins TdUIResources TdUI TdUI_FrontEnd TdUI_InGame TdUI_InGame_Tutorial TdUI_Options UI_Fonts_PS3 UI_Menus \
-    TdUI_FrontEnd_TimeTrial TdUIResources_CheckpointImages TdMenuContent TdMainMenu IpDrv Fp; do cp -L menus/$n.upk $O/menus/; done ) >menus.log 2>&1 & pids+=($!)
+    TdUI_FrontEnd_TimeTrial TdUIResources_CheckpointImages TdMenuContent TdMainMenu IpDrv Fp; do cp -L menus/$n.upk $O/menus/; done
+  # the floor of the title map, with the samples that spare the console a full read of the packages
+  rm -f title.sources; ME_ALC_SEED_OUT=$S/title.sources $H/me_cook_collision title "$C" "$O/menus:$C/plain" "$O/menus" && cp title.sources $O/menus/alc3.sources ) >menus.log 2>&1 & pids+=($!)
 room; ( $L/me_sp01_cook "$T" "$G" --chapter sp01b --set E0 --shared-textures --only boot,collision,scene >zone0.log 2>&1; echo zone0-ok ) & pids+=($!)
 rc=0; for p in "${pids[@]}"; do wait "$p" || rc=1; done; [ "$rc" = 0 ] || exit 1; pids=()
 # each zone cooks in its own input directory, because the cooks write their light planes there

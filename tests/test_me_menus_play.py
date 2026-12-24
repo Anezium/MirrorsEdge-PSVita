@@ -3,7 +3,7 @@
 It needs the player's files, so it is skipped without them:
   ME_MENUS_PROGRAM   the built me_menus_play
   ME_MENUS_PACKAGES  a folder with the expanded menu packages, also the data root of the title
-  ME_MENUS_FRONT     a folder with TdMainMenu.upk
+  ME_MENUS_FRONT     a folder with TdMainMenu.upk and, from `me_cook_collision title`, its TdMainMenu.alc
   ME_MENUS_STAGE     the data of the prologue with its collision `sp01_z0`, and the training in `sp00` with `collision`
   ME_GAME            the folder of the game
 """
@@ -19,6 +19,7 @@ END = "op:SeqAct_TdTutorialCompleted"
 SOFTER = "60 start 30 down 20 cross 60 down 20 down 20 cross 60 down 20 left 20"  # the music, one step down
 WALKS = {  # the place, a save, and what the player does: buttons and numbers of frames
     "new game": ("title", "", "150 cross 90 cross 60 cross 60"),
+    "title floor": ("title", "", "30 300"),
     "continue": ("title", "SP01a:News_Chopper", "150 cross 90 cross 60"),
     "pause": ("story", "", "60 start 30 circle 30 start 30"),
     "options": ("story", "", "60 start 30 down 20 cross 60 cross 60 down 20 circle 40 circle 40 circle 60 30 start 40"),
@@ -101,6 +102,10 @@ class Menus(unittest.TestCase):
         go, chapter, _, options = self.order("new game")
         self.assertEqual((go, chapter), ("play", "SP00"))
         self.assertIn("Game=TdGame.TdSPTutorialGame", options)
+
+    def test_the_player_of_the_title_stands_on_its_floor(self):
+        """MEASURED on the PC: she falls from 420.8, stands before tick 25 and stays at (-79.898, -467.835, 96.617)."""
+        self.assertEqual([r[4] for r in self.rows("title floor")[-2:]], ["at -80 -468 97 health 100"] * 2)
 
     def test_continue_starts_at_the_saved_checkpoint(self):
         self.assertIn(("tdstart>TdMainMenu", "LoadGameButton", "runs"), self.scenes("continue"))

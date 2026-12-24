@@ -4,7 +4,7 @@ kind: rule
 scope: engine
 status: host-proven
 commits: [c7d582a7, 35cd84cd, ae5212a1]
-files: [src/core/collision.cpp, src/core/level_collision.cpp, src/core/natives_engine.cpp]
+files: [src/core/collision.cpp, src/core/level_collision.cpp, src/core/natives_engine.cpp, src/core/me_title.cpp, tools/me_cook_collision.cpp]
 games: [Alice, Mirror's Edge]
 ---
 ## Problem
@@ -21,7 +21,10 @@ They are written in the package only when they differ from the default, and **th
 - `Actor.FastTrace` of the scripts follows the rule in Mirror's Edge. It asks with 0x2286 (0x00eefe70): no bit forces
   the triangles, unless the trace is one of a bullet (0x20000). Before, both shapes answered.
 
-For Mirror's Edge the choice is stored in the cooked file. Alice keeps the older behaviour, both shapes together
+For Mirror's Edge the cooked files of the chapters do not hold the choice: the reader takes the default, true, for every
+mesh. The file of the title map holds it (`MeTitle::cook_collision`), because its floor turns `UseSimpleBoxCollision` off
+and has no simple shape. The two tags were not read from PC packages before, and the triangles of a marked PC file were
+taken with the wrong winding when back faces are ignored: both are corrected. Alice keeps the older behaviour, both shapes together
 (see [the rejected source](rejected-cooked-flags-collision.md)).
 
 ## Why it is safe
@@ -37,7 +40,15 @@ freezes him. `me_flight_plaza_policemen_start_and_stop_as_on_the_pc` checks the 
 (5735.07, 63527.63). Closest approach of this policeman to the player, five seeds: PC 6283, before 119 to 700, after
 6280.
 
+Title map: MEASURED on the PC, the player falls from z 420.796 at tick 5 and stands at (-79.898, -467.835, 96.617) before
+tick 25. Before, ours fell without end (z -34360 after 300 ticks). Now she lands at tick 20 at (-79.898, -467.835, 96.617).
+`test_the_player_of_the_title_stands_on_its_floor` keeps it. Not seen on the console.
+
 ## Limits and reuse
+Meshes that stop a body and turn the simple box off are ignored by the files of the chapters. COUNTED with
+`AMR_COLLISION_CENSUS`: 0 of 2411 placements in the training; 1 of 4418 in the prologue, on an actor that does not
+collide. The chapters 2 to 9 are not counted.
+
 `Actor.Trace` and the sight tests of the policemen still ask for both shapes: not compared with the PC yet.
 
 Same rule found in two games three years apart, so expect it everywhere. Queries that force complex collision are not
