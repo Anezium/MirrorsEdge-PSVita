@@ -3,7 +3,7 @@ title: Continue and the chapters of the menus read the furthest checkpoint of th
 kind: rule
 scope: game
 status: host-proven
-commits: [7b62d929, 275a61ef]
+commits: [7b62d929, 275a61ef, 1434bc71]
 files: [src/core/ui/data_online.cpp, src/core/ui/data_profile.cpp, src/core/me_menus.cpp, src/core/me_sp01.cpp]
 games: [Mirror's Edge]
 ---

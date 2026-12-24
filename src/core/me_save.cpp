@@ -107,7 +107,7 @@ bool malformed(std::string& error, const char* detail) {
 
 bool validate_profile(const MeProfile& p, std::string& error) {
     if ((p.perf_mode != MePerfMode::Performance60 && p.perf_mode != MePerfMode::Quality30) ||
-        (p.language != MeHudLanguage::FRA && p.language != MeHudLanguage::INT) ||
+        int(p.language) >= kMeLanguages ||
         (p.reticle != MeReticle::Off && p.reticle != MeReticle::Dot) ||
         uint8_t(p.current_chapter) > uint8_t(MeChapter::SP09))
         return malformed(error, "bad enum value");
@@ -135,7 +135,7 @@ std::vector<uint8_t> encode_profile(const MeProfile& p) {
     put32(out, 8, uint32_t(out.size()));
     auto* payload = out.data() + header_bytes;
     payload[0] = uint8_t(p.perf_mode);
-    payload[1] = uint8_t(p.language);
+    payload[1] = uint8_t(p.language == MeHudLanguage::FRA ? MeHudLanguage::FRA : MeHudLanguage::INT);
     payload[2] = uint8_t(std::lround(p.look_sensitivity * 10.0f));
     payload[3] = uint8_t((p.invert_y ? flag_invert_y : 0) |
                          (p.subtitles_enabled ? flag_subtitles : 0) |
@@ -659,6 +659,20 @@ MeSettingsFile load_me_settings(const std::string& dir, std::vector<uint8_t>& co
     }
     if (!found) error.clear();
     return found ? MeSettingsFile::Bad : MeSettingsFile::None;
+}
+
+std::string load_me_language(const std::string& dir) {
+    std::vector<uint8_t> content;
+    std::string error;
+    return load_me_settings(dir, content, error) == MeSettingsFile::Good ? settings_language(content) : std::string();
+}
+
+void save_me_language(const std::string& dir, const std::string& code) {
+    std::vector<uint8_t> content;
+    std::string error;
+    if (load_me_settings(dir, content, error) != MeSettingsFile::Good) content.clear();
+    set_settings_language(content, code);
+    if (!content.empty()) save_me_settings_later(dir, content);
 }
 
 bool finish_me_profile_saves(unsigned limit_ms) { return CardWriter::shared().wait(limit_ms); }

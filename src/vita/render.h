@@ -94,7 +94,7 @@ public:
     Renderer& operator=(const Renderer&) = delete;
 
     bool init(int width, int height, LogFn log, LoadingFrame* frame = nullptr);
-    void show_loading(LoadingFrame& frame, bool french);
+    void show_loading(LoadingFrame& frame, const char* word);  // of me_loading_banner
     // render.cfg `render_scale`: below 1.0 the 3D scene is drawn into a smaller
     // colour+depth target and upscaled once to the display; the overlay text
     // stays at the display resolution. Must be called before init(); 1.0 keeps
@@ -142,9 +142,7 @@ public:
     // Presents a standalone 960x544 Mirror's Edge HUD/title frame without an
     // uploaded 3D scene. Caller retires GPU work and flushes me_hud first.
     void present_me_hud_frame();
-    void set_zone_loading(bool visible, bool french) {
-        zone_loading_ = visible ? (french ? "CHARGEMENT..." : "LOADING...") : nullptr;
-    }
+    void set_zone_loading(const char* word) { zone_loading_ = word; }  // null: no picture
 #endif
     const GpuTiming& gpu_timing() const { return gpu_timing_; }
     double display_wait_ms() const { return display_wait_ms_; }

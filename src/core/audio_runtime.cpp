@@ -2391,7 +2391,8 @@ bool AudioRuntime::initialize(const AudioRuntimeOptions& options, std::string* e
         return false;
     }
     // Optional on both VAP1 and loose installations. Never open it on a worker.
-    mixer_.load_captions(options.asset_dir + "/audio.vst");
+    if (options.captions.empty() || !mixer_.load_captions(options.captions))
+        mixer_.load_captions(options.asset_dir + "/audio.vst");
     int parsed = 0;
     mixer_.bank_ = AudioBank::open(options.asset_dir + "/audio.vap", error_);
     if (mixer_.bank_) {

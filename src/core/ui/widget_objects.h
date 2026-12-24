@@ -57,6 +57,7 @@ struct StringState {
 struct Drawn {
     std::unordered_map<const Object*, StringState> strings;
     std::unordered_map<const Object*, LoadedFont> fonts;
+    std::unordered_map<const Object*, const Object*> own_fonts;  // the one that stands for a copy in another package
 };
 Drawn& drawn(Runtime& r);
 void forget_drawn(Runtime& r, Object* widget);  // the texts of a scene that left; its fonts too when no scene is left

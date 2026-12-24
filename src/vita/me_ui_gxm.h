@@ -64,6 +64,7 @@ public:
 #else
     bool init(const std::string& pack);
 #endif
+    void set_language(const std::string& code) { pack_.set_language(code); }  // before init
     void close();
     bool ready() const { return vertices_ != nullptr; }
     const std::string& error() const { return error_; }

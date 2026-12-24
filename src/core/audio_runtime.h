@@ -469,6 +469,7 @@ private:
 
 struct AudioRuntimeOptions {
     std::string asset_dir;    // directory holding audio-manifest.txt
+    std::string captions;     // the audio.vst of another language than the voices; else the one of asset_dir
     uint32_t seed = 0x51ED2701u;
     int max_voices = 32;
     bool trace = false;

@@ -13,10 +13,12 @@
 #include "core/kismet.h"
 #include "core/me_films.h"
 #include "core/me_sp01.h"
+#include "core/me_language.h"
 #include "core/me_title.h"
 #include "core/player.h"
 #include "core/ui/base.h"
 #include "host/ui_picture.h"
+#include "vita/me_ui_gxm.h"
 #include "me_settings_effects.h"
 
 namespace {
@@ -96,6 +98,35 @@ const char* go_name(MeMenuOrder::Go go) {
 }
 }  // namespace
 
+// What the open scenes hold in video memory on the console, with the pack ME_PICTURES of me_cook_menus.
+void memory(MeMenus& menus) {
+    const char* pack = std::getenv("ME_PICTURES");
+    const char* language = std::getenv("ME_LANGUAGE");
+    ui::DrawList list;
+    menus.runtime().draw(list);
+    vita::MeUiGxm gxm;
+    if (language) gxm.set_language(language);
+    if (!pack || !gxm.init(pack)) return void(std::cout << "memory\tno pack " << gxm.error() << '\n');
+    gxm.stage(list, {});
+    gxm.flush();
+    size_t letters = 0, pages = 0, all = 0, missing = 0, strangers = 0;
+    for (const auto& p : gxm.loaded()) {
+        if (p.source < 0) {
+            ++missing;
+            continue;
+        }
+        const auto bytes = gxm.pack()[size_t(p.source)].bytes;
+        all += bytes;
+        if (std::string(gxm.pack().name(size_t(p.source))).find("UI_Fonts_Final.") != std::string::npos) {
+            letters += bytes, ++pages;
+            // TdGame holds western letters under the same names: a language with its own must not show them.
+            strangers += !p.texture->package || p.texture->package->name() != "UI_Fonts_Final";
+        }
+    }
+    std::cout << "memory\tletters " << letters << " in " << pages << " pages\tall " << all << "\theld " << gxm.counts().video_bytes
+              << "\twithout picture " << missing << "\tof another package " << strangers << '\n';
+}
+
 // The scenes that are open, over a grey ground. ME_GAME is the folder of the PC game, for the textures.
 void picture(MeMenus& menus, const std::string& file) {
     auto& r = menus.runtime();
@@ -165,12 +196,31 @@ void events(ui::Runtime& r, uint32_t seed, int count) {
     }
 }
 
-// Steps: a button, a number of frames to wait, picture:<file.ppm>, list:<word of a class name>, event:<game, pawn,
+// The voices of a language as the console opens them, with the captions of that language: how many of each, and one line.
+void voices(MeTitle& title, const std::string& root, MeHudLanguage language) {
+    const std::string dir = me_voice_dir(root + "/audio", language), code = me_language_code(language);
+    std::cout << "voices\t" << (dir.empty() ? "none" : dir.substr(dir.find_last_of('/') + 1));
+    AudioRuntimeOptions options;
+    options.asset_dir = dir;
+    options.captions = me_captions_path(dir, code);
+    AudioRuntime audio(title.runtime().linker, title.world(), *title.runtime().vm);
+    std::string error;
+    const bool ready = !dir.empty() && audio.initialize(options, &error);
+    AudioCaptions captions;
+    if (!captions.load(options.captions)) captions.load(dir + "/audio.vst");
+    std::cout << '\t' << (ready ? "ready" : "not ready") << '\t' << audio.stats().assets << '\t' << captions.language() << '\t';
+    if (captions.size())
+        for (uint32_t i = 0; i < captions.at(0).count(); ++i) std::cout << captions.at(0).text(i) << ' ';
+    std::cout << '\n';
+}
+
+// Steps: a button, a number of frames to wait, memory, picture:<file.ppm>, list:<word of a class name>, event:<game, pawn,
 // player>:<name>, to:<widget>, which goes down until that one has the focus, playable, which goes to where the pad rules,
 // effects, which reads what the options have done to a chapter, or save, which reads where profile.sav goes on.
 int main(int argc, char** argv) try {
     if (argc < 5) {
         std::cerr << "usage: me_menus_play title <data> <save> <folder:folder...> [step...]\n"
+                     "       me_menus_play start <card> <save> <folder:folder...> <language of the console> [step...]\n"
                      "       me_menus_play story <data> <save> <stage> <folder:folder...> <options> [step...]\n"
                      "       me_menus_play whole <menu packages> <save> <stage> <folder:folder...> [step...]\n"
                      "       me_menus_play training <data> <save> <collision> <folder:folder...> <options> [step...]\n";
@@ -220,6 +270,10 @@ int main(int argc, char** argv) try {
         size_t told = 0;
         while (next < argc) {
             const std::string step = argv[next++];
+            if (step == "memory") {
+                memory(menus);
+                continue;
+            }
             if (step.rfind("picture:", 0) == 0) {
                 picture(menus, step.substr(8));
                 continue;
@@ -339,10 +393,12 @@ int main(int argc, char** argv) try {
         for (std::string one; std::getline(in, one, ':');) out.push_back(one);
         return out;
     };
+    const char* asked = std::getenv("ME_LANGUAGE");
+    const std::string language = asked ? asked : "FRA";
     int faults = 0;
     // The three places of the program, each with its own machine, as on the console.
     const auto title = [&](const std::string& root, const std::string& folders) {
-        MeTitle place(root, cut(folders), "FRA");
+        MeTitle place(root, cut(folders), language);
         if (films) films->settings(place.runtime().config);
         place.start(&profile, save);
         for (const auto& step : place.steps()) std::cout << "startup\t" << step << '\n';
@@ -354,7 +410,7 @@ int main(int argc, char** argv) try {
         me_real_menus = true;
         me_menu_folders = cut(folders);
         MeRuntime rt;
-        if (!rt.boot(root, "FRA", [](const std::string& line) { std::cerr << line << '\n'; }, MeRuntime::Use::PrepareWorld))
+        if (!rt.boot(root, language, [](const std::string& line) { std::cerr << line << '\n'; }, MeRuntime::Use::PrepareWorld))
             throw std::runtime_error("training: no boot");
         MeWorld session(rt);
         if (!session.prepare(collision, error)) throw std::runtime_error(error);
@@ -379,7 +435,7 @@ int main(int argc, char** argv) try {
         const auto levels = sp01::read_levels(stage + "/zone0.levels");
         MeRuntime rt;
         me_menu_folders = cut(folders);
-        sp01::boot(rt, root, stage + "/plain", levels, "FRA");
+        sp01::boot(rt, root, stage + "/plain", levels, language);
         sp01::Session session(rt);
         session.prepare(levels, stage);
         if (me_real_menus) session.enable_menus(&profile, save, options);
@@ -406,6 +462,22 @@ int main(int argc, char** argv) try {
         effects = playable = nullptr;
         return order;
     };
+    if (mode == "start") {  // the start of the console: <card> <save> <folders after those of the card> <language of the console>
+        if (argc < 6) throw std::runtime_error("too few words");
+        const auto start = me_language_start(data, profile.chosen_language.empty() ? load_me_language(save) : profile.chosen_language, std::atoi(argv[5]));
+        auto folders = start.menus;
+        for (const auto& one : cut(argv[4])) folders.push_back(one);
+        const std::string code = me_language_code(start.language);
+        std::cout << "language\t" << code << '\t' << start.card.size() << '\n';
+        setenv("ME_LANGUAGE", code.c_str(), 1);
+        MeTitle place(data, folders, code);
+        place.start(&profile, save);
+        voices(place, data, start.language);
+        std::cout << "missing\t" << me_missing_voices(data, "SP00", start.language) << '\n';
+        next = 6;
+        play(place.menus(), place.world(), [&] { return place.frame(pad); });
+        return problems(place.runtime(), place.world()) ? 1 : 0;
+    }
     if (mode == "title") {
         next = 5;
         title(data, argv[4]);
