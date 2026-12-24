@@ -120,7 +120,7 @@ class PcSide:
             self.arrays[key] = data
         for key, label in case.refs.items():
             at, _, _ = self.address(key)
-            m.uc.mem_write(at, struct.pack('<I', m.objects[label]))
+            m.uc.mem_write(at, struct.pack('<I', m.objects.get(label) or self.memory[label]))
             m.allow(at, 4)
         for a, b in case.outer.items():
             at, _, _ = self.address(a + '.Outer')
@@ -318,7 +318,7 @@ def run_case(case, layout, image, count):
                 continue
             size = ulps(a, b) if kind == 'f' else 1 << 32
             gap = abs(real(a) - real(b)) if kind == 'f' else abs(a - b)
-            if gap <= case.near.get(key, 0):
+            if key in case.near and gap <= case.near[key]:
                 n, most = out.near.get(key, (0, 0))
                 out.near[key] = n + 1, max(most, gap)
                 continue
