@@ -116,5 +116,6 @@ private:
     MeParkourInput input_;
     std::unique_ptr<MeHud> hud_;
     std::unique_ptr<MeMatineeCast> matinee_cast_;
+    bool previous_extent_;
 };
 }  // namespace amr

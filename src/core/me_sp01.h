@@ -110,7 +110,6 @@ private:
     const campaign::ChapterSpec* chapter_ = nullptr;
     const campaign::Destination* completion_ = nullptr;
     std::string initial_checkpoint_;
-    bool previous_extent_;
     std::string root_;
     Levels zone_roots_;
     LevelCollisionSourceHashes hashes_;

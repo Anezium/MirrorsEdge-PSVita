@@ -145,8 +145,6 @@ bool uses_stock_action_handler(const Object* op, GameProfile profile) {
         cls == "TdGame.SeqAct_TdSetPathLimits" ||
         cls == "TdGame.SeqAct_TdGiveFullReactionEnergy")
         return true;
-    if ((cls == "Engine.SeqAct_AttachToActor" || cls == "Engine.SeqAct_Teleport") &&
-        op->package && op->package->name() == "Tutorial_p") return true;
     if (cls == "AliceGame.SeqAct_ForceResetCamera" ||
         cls == "AliceGame.SeqAct_UpgradeHealth" ||
         cls == "AliceGame.SeqAct_JumpPadGrowing") return true;

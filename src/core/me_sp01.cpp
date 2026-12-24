@@ -1104,7 +1104,7 @@ Levels restore_levels(World& world, Object* start) {
 }
 
 Session::Session(MeRuntime& runtime)
-    : scene(runtime), runtime_(runtime), previous_extent_(retail_extent_enabled()) {}
+    : scene(runtime), runtime_(runtime) {}
 
 Session::~Session() {
     // Flush legacy unseeded Pt2 additions once, outside the activation tick.
@@ -1120,7 +1120,6 @@ Session::~Session() {
     player_.reset();
     streaming.reset();
     begin_exit_step("session members and world");
-    set_retail_extent(previous_extent_);
     if (runtime_.vm->me_state == &state_) runtime_.vm->me_state = nullptr;
 }
 
@@ -1423,7 +1422,6 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
         throw std::invalid_argument("chapter zone directory count");
     zone_roots_ = std::move(zone_roots);
     const auto begin = activation_clock();
-    set_retail_extent(true);  // one-based SeqAct_Switch indices, not legacy replay slots
     std::string why;
     instance_me_meshes(w);
     if (!w.adopt_levels(levels, &why)) throw std::runtime_error(why);
