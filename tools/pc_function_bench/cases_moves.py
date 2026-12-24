@@ -510,3 +510,29 @@ move('grab_tick', 0x1207A70, 0x120805E, 'src/core/me_parkour.cpp:1569', 'TdMove_
      'UTdMove_Grab::TickMove', events=SHIMMY, shape=scene, host='pre_move',
      **also(also(PLANT, BODY), also(FEET, dict(objects={'node': 'TdAnimNodeSlot'}, refs={'self.CustomAnimNode': 'node'}, code=[(0x11F7F40, 0x11F8598), (0x11F7D60, 0x11F7F37), (0xEEDC30, 0xEEDC93)],
                                               stubs=ABOVE, note=ABOVE_NOTE))))
+
+
+# The tick of every move: to a place and a heading that the script gave.
+def arrives(values, r):
+    """Every other row is close to its goal, where the ways to arrive part."""
+    if r.random() < .5:
+        return
+    far = r.choice([1., 3., 30., 200.])
+    for k in range(3):
+        values[f'self.PreciseLocation+{4 * k}'] = bits(real(values[f'pawn.Location+{4 * k}']) + r.uniform(-far, far))
+
+
+FLAGS = ['bUsePreciseLocation', 'bUsePreciseRotation', 'bReachedPreciseLocation', 'bReachedPreciseRotation', 'bDelayRotationAndLocationCallback']
+ARRIVED = ['FailedToReachPreciseLocation', 'ReachedPreciseLocation', 'ReachedPreciseRotation', 'ReachedPreciseLocationAndRotation']
+move('move_tick', BASE, 0x11FDDC9, 'src/core/me_parkour.cpp:1646', 'TdMove',
+     [DT, F('self.bUsePreciseLocation', 'b', choices=[0, 1, 1, 1]), F('self.bUsePreciseRotation', 'b'), F('self.bReachedPreciseLocation', 'b', choices=[0, 0, 0, 1]), F('self.bReachedPreciseRotation', 'b', choices=[0, 0, 0, 1]),
+      F('self.bDelayRotationAndLocationCallback', 'b'), F('self.bDisableControllerFacingPawnYawRotation', 'b'), F('self.PreciseLocationInterpMode', 'y', 0, 5), *axes('self.PreciseLocation', -500, 500),
+      F('self.PreciseLocationSpeed', 'f', 0, 1200), *angles('self.PreciseRotation'), F('self.PreciseRotationInterpolationTime', 'f', 0, 1), *axes('pawn.Location', -500, 500), *SPEED, *axes('pawn.Acceleration', -900, 900),
+      *angles('pawn.Rotation'), *angles('pawn.DesiredRotation'), F('pawn.Controller', 'r:controller'), *angles('controller.Rotation'), *GRAVITY, *AIR, *off('pawn.bDeleteMe', 'pawn.bCollideActors'),
+      F('pawn.bCollideWorld', 'b'), *hits(1)],
+     [*[(f'self.{f}', 'b') for f in FLAGS], ('self.PreciseRotationInterpolationTime', 'f'), *[(f'pawn.{n}+{4 * k}', 'f') for n in ('Velocity', 'Acceleration', 'Location') for k in range(3)],
+      *[(f'{n}.Rotation+{4 * k}', 'i') for n in ('pawn', 'controller') for k in range(3)], *[(f'pawn.DesiredRotation+{4 * k}', 'i') for k in range(3)], ('pawn.bCollideWorld', 'b'), *fired(*ARRIVED), *asked(1)],
+     'UTdMove::TickMove', events=ARRIVED, host='pre_move', world=True, shape=arrives,
+     note='UWorld::MoveActor, which turns the pawn here, is another function',
+     **also(also(BODY, PULL), dict(objects={'controller': 'TdPlayerController'}, stubs={**FREE, 0xB92990: Stub('cast', 0, on_stack)},
+                                   code=[(0x409400, 0x409426), (0x409430, 0x409456), (0xEEDC10, 0xEEDC26), (0xB93830, 0xB93870), BLOCKING_TRACE, LOCAL_TRACE])))

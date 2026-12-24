@@ -1683,7 +1683,7 @@ void aim_precise(World& w, Object* pawn, Object* move, float dt) {
                 extent = {r, r, w.get_float(c, "CollisionHeight")};
             }
             if (!me_movement_trace_for_blocking(w, move, pawn, end, pos, extent, nullptr, false)) {
-                v.z = float(Extended(v.z)-Extended(me_pawn_gravity_z(w, pawn))*dt);
+                v.z = float(Extended(v.z)-Extended(me_pawn_gravity_wide(w, pawn))*dt);
                 w.set_vec(pawn, "Velocity", v);
                 return;
             }
@@ -1694,7 +1694,7 @@ void aim_precise(World& w, Object* pawn, Object* move, float dt) {
         w.event(move, "FailedToReachPreciseLocation");
         return;
     }
-    const Extended gravity = std::fabs(Extended(me_pawn_gravity_z(w, pawn)));
+    const Extended gravity = std::fabs(Extended(me_pawn_gravity_wide(w, pawn)));
     const float g = float(gravity);
     if (mode == 2) {
         if (h >= 0) {
