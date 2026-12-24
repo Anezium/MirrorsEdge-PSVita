@@ -3,7 +3,7 @@ title: The sounds of the Edge are read before they play, from the plan of the co
 kind: perf
 scope: game
 status: host-proven
-commits: []
+commits: [1b5af963]
 files: [tools/me_cook_audio.cpp, tools/deploy/recipes/cook.sh, src/vita/me_sp01_vita.cpp, src/core/me_sp01.cpp, src/core/audio_runtime.cpp, src/core/audio_prefetch.cpp, tests/unit/test_me_sp01_vita.cpp, tests/unit/test_me_audio.cpp, tests/test_me_zone_audio.py]
 games: [Mirror's Edge]
 ---
