@@ -67,6 +67,60 @@ public:
     }
 };
 
+// ME_ROUTE_WRONG=WHAT:TICK plays a game that is wrong on purpose from the first tick with a living guard after TICK, to
+// show that a check sees it: his controller has waited 1 ms more for its first timer (timer), his weapon holds one more
+// round (weapon), his controller has him as its enemy (enemy), or it misses that tick (skip).
+class WrongGame {
+    char what[16] = "";
+    int tick = -1;
+    Object* skipped = nullptr;
+    static int32_t* number(World& w, Object* o, const char* name) {
+        const auto* p = o ? w.prop_of(o,name) : nullptr;
+        return p && p->pk == PropKind::Int ? reinterpret_cast<int32_t*>(o->props + p->offset) : nullptr;
+    }
+    static float* first_timer(World& w, Object* actor) {
+        auto* list = w.prop_of(actor,"Timers");
+        auto* type = list ? prop_struct_type(prop_inner(list)) : nullptr;
+        auto* count = type ? type->find_prop(names().make("Count")) : nullptr;
+        const auto* items = list ? reinterpret_cast<const ScriptArray*>(actor->props + list->offset) : nullptr;
+        return count && items->num ? reinterpret_cast<float*>(static_cast<uint8_t*>(items->data) + count->offset) : nullptr;
+    }
+    static Object* guard(World& w, bool timer) {
+        const auto* type = w.linker().find_class("TdGame.TdAIController");
+        for (auto* a : w.actors()) {
+            if (!type || !a || a->id || !a->props || !a->is_a(type) || !w.is_live(a)) continue;
+            auto* pawn = w.get_object(a,"Pawn");
+            const auto* health = pawn && w.is_live(pawn) ? number(w,pawn,"Health") : nullptr;
+            if (!health || *health <= 0 || !number(w,w.get_object(pawn,"Weapon"),"AmmoCount")) continue;
+            if (!timer || first_timer(w,a)) return a;
+        }
+        return nullptr;
+    }
+    bool is(const char* name) const { return !std::strcmp(what,name); }
+public:
+    WrongGame() {
+        const char* asked = std::getenv("ME_ROUTE_WRONG");
+        if (asked && (std::sscanf(asked,"%15[a-z]:%d",what,&tick) != 2 || !(is("timer") || is("weapon") || is("enemy") || is("skip"))))
+            throw std::runtime_error("ME_ROUTE_WRONG is timer, weapon, enemy or skip, then :TICK");
+    }
+    void before(World& w, int frame) {
+        if (tick < 0 || frame < tick || !is("skip")) return;
+        if ((skipped = guard(w,false))) w.set_bool(skipped,"bTickIsDisabled",true);
+    }
+    void after(World& w, int frame) {
+        if (tick < 0 || frame < tick) return;
+        auto* a = is("skip") ? skipped : guard(w,is("timer"));
+        if (!a) return;
+        auto* pawn = w.get_object(a,"Pawn");
+        if (is("skip")) w.set_bool(a,"bTickIsDisabled",false);
+        else if (is("timer")) *first_timer(w,a) += 0.001f;
+        else if (is("weapon")) ++*number(w,w.get_object(pawn,"Weapon"),"AmmoCount");
+        else w.set_object(a,"Enemy",pawn);
+        std::fprintf(stderr,"wrong on purpose: %s of %s at tick %d\n",what,a->path().c_str(),frame);
+        tick = -1;
+    }
+};
+
 // ME_SKIN_HASH=1 writes a hash of all skinned vertices of each frame beside the
 // table. ME_SKIN_THREAD=1 skins as the console does, on a second thread during
 // the next tick, and starts late on some frames: the file must stay the same.
@@ -288,6 +342,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     RouteCost cost(table_path);
     RouteWork work(table_path);
     StateTable states(table_path);
+    WrongGame wrong;
     me_fall_step = 1.f/60;
     me_edge_push_stops_grab = false;
     Sp01VitaOptions opt;
@@ -437,11 +492,13 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         if (card_ticks && frame%card_ticks == 0 && sounds && sounds->mixer().feed())
             sounds->mixer().feed()->pause(frame/card_ticks%2 == 0);
         work.begin(w);
+        wrong.before(w,frame);
         const bool ticked = game.tick_pad(pad);
         if (ticked) work.end(w,frame,game.story().active_checkpoint(),display.enabled ? long(display.draws().size()) : -1);
         events.after(w,frame);
         if (ticked) device.tick(game,frame);
         if (ticked) cost.end(w,frame,game.active_zone_index(),game.story().active_checkpoint());
+        if (ticked) wrong.after(w,frame);
         if (ticked) states.row(w,frame);
         if (sounds) {
             most = std::max(most, sounds->mixer().encoded_bytes());
