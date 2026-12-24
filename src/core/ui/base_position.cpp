@@ -381,9 +381,9 @@ void widget_resolution_changed(Runtime& r, Object* o, const float* before, const
         if (percent(position.scale[last])) {
             see(before);
             const float extent = raw_extent(r, o, vertical, Scale::PixelOwner, false);
-            const float ratio = before[!vertical] / now[!vertical];
+            const double ratio = double(before[!vertical]) / double(now[!vertical]);  // rounded once, at the end
             see(now);
-            change_value(r, o, extent / ratio, last, Scale::PixelOwner);
+            change_value(r, o, float(double(extent) / ratio), last, Scale::PixelOwner);
         }
     }
     r.ops(o).position_changed(r, o);  // 0x00c7d770, after the matrix of the rotation

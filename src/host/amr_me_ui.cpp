@@ -859,6 +859,42 @@ int drive(Linker& linker, const std::string& path, uint32_t seed, int count) {
             d.ties({o}, "ties");
         }
     }
+    // Another size of the screen: random places in random units, one widget told, and the places of all of them after it.
+    const auto places = [&](const char* tag) {
+        for (auto* o : d.list) {
+            const auto& at = ui::position_of(runtime, o);
+            std::printf("%s\t%d", tag, d.id(o));
+            for (int face = 0; face < 4; ++face) {
+                uint32_t bits;
+                std::memcpy(&bits, &at.value[face], sizeof bits);
+                std::printf("\t%u %d %d", bits, int(at.scale[face]), at.invalid[face] != 0);
+            }
+            std::printf("\t%d\t%u\n", at.aspect, ui::is_widget(runtime, o) ? ui::dock_of(runtime, o).locks & 3u : 0u);
+        }
+    };
+    for (int i = 0; i < count / 4; ++i) {
+        for (auto* o : d.list) {
+            auto& at = ui::position_of(runtime, o);
+            for (int face = 0; face < 4; ++face) {
+                at.scale[face] = ui::is_widget(runtime, o) ? ui::Scale(1 + next(6)) : ui::Scale::PixelViewport;
+                const bool part = at.scale[face] >= ui::Scale::PercentViewport;
+                at.value[face] = ui::is_widget(runtime, o) ? float(1 + next(1000)) / (part ? 1000.f : 2.f) + (face < 2 ? 0.f : part ? 1.f : 500.f)
+                                                           : face < 2 ? 0.f : runtime.viewport()[face - 2];
+                at.invalid[face] = 0;
+            }
+            at.aspect = uint8_t(next(3));
+            if (ui::is_widget(runtime, o)) ui::dock_of(runtime, o).locks = next(4);
+        }
+        places("place");
+        const float sizes[][2] = {{1280.f, 720.f}, {960.f, 544.f}, {1024.f, 768.f}, {1920.f, 1080.f}};
+        const auto* before = sizes[next(4)];
+        const auto* now = sizes[next(4)];
+        auto* o = widgets[next(uint32_t(widgets.size()))];
+        std::memcpy(scene->props + runtime.impl().fields.viewport, now, 2 * sizeof(float));
+        std::printf("do\tsize\t%d\t%.9g\t%.9g\t%.9g\t%.9g\n", d.id(o), before[0], before[1], now[0], now[1]);
+        runtime.ops(o).resolution_changed(runtime, o, before, now);
+        places("placed");
+    }
     telling = false;
     ui::InputEvent out;
     out.alias = names().make("CloseScene");

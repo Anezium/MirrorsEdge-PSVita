@@ -27,6 +27,7 @@ ONES = [float(i % 5 == 0) for i in range(16)]  # the matrix that turns nothing
 ANSWER_AT = {'IsStateAllowed': 12, 'ActivateState': 8, 'DeactivateState': 8}
 DELEGATE_ANSWER_AT = {'OnRawInputKey': 32, 'OnProcessInputKey': 40, 'OnClicked': 8, 'IsActivationAllowed': 8}
 SCENE_KEY, HANDLE_KEY, HANDLE_AXIS = 0x23C, 0x200, 0x204  # slots
+RESIZED = 0x1E0  # a slot
 INITIALIZE, STYLES, EVENT_INITIALIZED = 0x120, 0x26C, 0x1FFC978  # two slots, and where the program keeps the class
 # Script variables for widgets, twice; the store and the menu of a scene; the turn of a widget; its events; its tool tip.
 PARTS = ((0x129D680, 1, 0), (0x129F5A0, 1, 0), (0xC5A580, 1, 0), (0xC82950, 1, 0), (0xC5ABC0, 1, 0), (0xC9F3F0, 1, 4), (0xC54E10, 1, 4))
@@ -400,6 +401,10 @@ class Tree(Pc):
             self.write(flags, '<I', self.read(flags, '<I') & ~3)
             return self.call(TIE, at, face, self.nodes[to] if to >= 0 else 0, target_face) and \
                 self.call(slot(PADDING), at, face, f32(padding), scale, change)
+        if row[0] == 'size':
+            before, now = self.new('<ff', *map(float, row[2:4])), self.new('<ff', *map(float, row[4:6]))
+            self.put(self.nodes[0], 'UUIScene', 'CurrentViewportSize', '<ff', *map(float, row[4:6]))
+            return self.call(slot(RESIZED), at, before, now)
         if row[0] == 'act':
             return self.act(*row[2:])
         if row[0] == 'tab':
@@ -471,6 +476,18 @@ class Tree(Pc):
         to, padding, scale, face = (self.read(at + n, form) for n, form in ((4, '<4I'), (0x14, '<4f'), (0x24, '<4B'), (0x2C, '<4B')))
         return ['%s %d %.9g %d' % ('0' if t == own else self.id(t), f, p, s) for t, f, p, s in zip(to, face, padding, scale)]
 
+    def place(self, number, *faces):
+        """The place of a widget as it was written: written with the one of ours, or read."""
+        at = self.nodes[number] + self.offset('UUIScreenObject', 'Position')
+        if faces:
+            value, scale, invalid = zip(*(map(int, v.split()) for v in faces[:4]))
+            self.write(at, '<4I4B4BB', *value, *scale, *invalid, int(faces[4]))
+            if number:
+                self.write(self.nodes[number] + self.offset('UUIObject', 'DockTargets') + 0x28, '<I', int(faces[5]))
+        v = self.read(at, '<4I4B4BB')
+        locks = self.read(self.nodes[number] + self.offset('UUIObject', 'DockTargets') + 0x28, '<I') & 3 if number else 0
+        return ['%d %d %d' % (v[i], v[4 + i], v[8 + i] != 0) for i in range(4)] + [str(v[12]), str(locks)]
+
 
 def compare(path):
     rows = [line.split('\t') for line in pathlib.Path(path).read_text(encoding='utf-8').splitlines()]
@@ -505,6 +522,8 @@ def compare(path):
         kind = row[0]
         if kind == 'viewport':
             pc.ready(float(row[1]), float(row[2]))
+        elif kind == 'place':
+            pc.place(int(row[1]), *row[2:])
         elif kind == 'tied':
             pc.ties(int(row[1]), *row[2:])
         if kind == 'do':
@@ -521,6 +540,8 @@ def compare(path):
             mine = ['answer', str(int(answer != 0))]
         elif kind == 'ties':
             mine = [kind, row[1], *pc.ties(int(row[1]))]
+        elif kind == 'placed':
+            mine = [kind, row[1], *pc.place(int(row[1]))]
         elif kind == 'asked':
             flags = pc.read(pc.nodes[0] + pc.offset('UUIScene', 'bUpdateDockingStack'), '<I')
             mine = [kind, str(flags & 1), str(flags >> 1 & 1)]
