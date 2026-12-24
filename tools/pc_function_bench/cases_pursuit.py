@@ -22,12 +22,19 @@ def bot(name, pc, end, line, cls, inputs, outputs, title, **k):
     del mv.CASES[before:]
 
 
+# Half of the inputs stand within one part in five hundred of the moment at which the rule turns.
+def near_the_place(v, r):
+    height = r.uniform(-50, 900)
+    if r.random() < .5: height = -real(v['pawn.Velocity+8']) * real(v['self.AnticipationTime']) * r.uniform(.998, 1.002)
+    v.update({'pawn.Location+8': bits(real(v['self.PreciseLocation+8']) + height)})
+
+
 CASES = []
 for name, pc, end, line, cls, where, flag in (('bot_jump_tick', 0x1207970, 0x12079F0, 2471, 'TdMove_BotJump', 0x11F2160, True),
                                               ('bot_leap_tick', 0x12079F0, 0x1207A6B, 2471, 'TdMove_JumpBot_Base', 0x11F2200, False)):
     bot(name, pc, end, line, cls,
         [STEP, *HIS, F('self.bAnticipating', 'b'), *([F('self.bDoAnticipation', 'b')] if flag else []), F('self.AnticipationTime', 'f', 0, 1.5), *axes('self.PreciseLocation', -5000, 5000), *PLACE, *SPEED, *QUIET_PHYSICS],
-        fired('StartAnticipation'), f'U{cls}::TickMove', events=['StartAnticipation'], code=[(where, where + 0x2E)], shape=lambda v, r: v.update({'pawn.Location+8': bits(real(v['self.PreciseLocation+8']) + r.uniform(-50, 900))}), **TICK)
+        fired('StartAnticipation'), f'U{cls}::TickMove', events=['StartAnticipation'], code=[(where, where + 0x2E)], shape=near_the_place, **TICK)
 
 for name, pc, end, line, cls, empty in (('bot_jump_place', 0x11F7A50, 0x11F7BBE, 2363, 'TdMove_BotJump', 0), ('bot_leap_place', 0x11F7BC0, 0x11F7D59, 2363, 'TdMove_JumpBot_Base', 1)):
     bot(name, pc, end, line, cls, [*PLACE, *axes('node.Location', -5000, 5000), F('bot.MoveTarget', 'r:node', choices=[0, 1, 1, 1, 1] if empty else [1]), F('pawn.bCollideWorld', 'b'), *AIR, *hits(1)],
@@ -83,12 +90,13 @@ def in_the_clip(values, r):
 
 def far(m, this, args):
     m.uc.mem_write(this + 0xE8, struct.pack('<3I', *args))
+    m.uc.mem_write(this + m.layout.fields('TdBotPawn')['Floor'][0], struct.pack('<3f', 0, 0, 1))  # SetBase of nothing, 0x00c1549c in FarMoveActor
     return 1
 
 
 ROSE = [*[(f'pawn.Location+{4 * k}', 'f') for k in range(3)], *SPED]
 HOLD = also(BODY, dict(objects={'info': 'WorldInfo'}, refs={'pawn.WorldInfo': 'info'}))
-bot('bot_wall_run_tick', 0x120BC00, 0x120BD67, 2432, 'TdMove_WallRunBot', [*CLIP, *mv.SHAPE], ROSE, 'UTdMove_WallRunBot::TickMove', shape=in_the_clip, ignored={'pawn.Floor+8': 'written by the FarMoveActor of ours, which is another function'},
+bot('bot_wall_run_tick', 0x120BC00, 0x120BD67, 2432, 'TdMove_WallRunBot', [*CLIP, *mv.SHAPE, *axes('pawn.Floor', -1, 1)], [*ROSE, *[(f'pawn.Floor+{4 * k}', 'f') for k in range(3)]], 'UTdMove_WallRunBot::TickMove', shape=in_the_clip,
     **also(also(TICK, HOLD), dict(stubs={0xEEDBF0: Stub('AActor::SetLocation', 3, far)})))
 bot('bot_heave_tick', 0x120BD80, 0x120BF63, 2432, 'TdMove_StandGrabHeaveBot', [*CLIP, *mv.SHAPE], ROSE, 'UTdMove_StandGrabHeaveBot::TickMove', shape=in_the_clip,
     globals={0x1FFBCA4: 0x3000}, **also(also(TICK, HOLD), dict(stubs=FREE)))
