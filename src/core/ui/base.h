@@ -188,6 +188,7 @@ void write_variables(Object* op);  // 150, 0x00e0e300: after it
 const ActionOps& action_ops(Runtime& r, const Object* op);
 void action_activated(Runtime& r, Object* op);  // what every operation of the interface does first
 void raise_output(Object* op, int32_t i);
+bool cursor_position(Runtime& r, int32_t& x, int32_t& y);  // UIRoot.GetCursorPosition
 uint32_t level_action(Runtime& r, Object* op);  // for Kismet::interface_action
 
 // ---- animations, base_animation.cpp ----

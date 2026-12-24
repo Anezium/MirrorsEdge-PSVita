@@ -1310,6 +1310,12 @@ int stack(Linker& linker, uint32_t seed, int count) {
         world.set_object(runtime.client, "DiskAccessScene", nullptr);
         std::vector<Object*> scenes;
         std::printf("round\n");
+        auto* cursor = reinterpret_cast<int32_t*>(const_cast<uint8_t*>(apt::property(runtime.client, "MousePosition").data));
+        cursor[0] = int32_t(dice(4000)) - 1000, cursor[1] = int32_t(dice(4000)) - 1000;
+        std::printf("cursor\t%d\t%d\n", cursor[0], cursor[1]);
+        int32_t at[2] = {};
+        const bool known = ui::cursor_position(runtime, at[0], at[1]);
+        std::printf("cursor_is\t%d\t%d\t%d\n", known, at[0], at[1]);
         for (int i = 0; i < 8; ++i) {  // the last two for the place beside the stack
             auto* scene = vm.new_object(linker.find_class(i == 6 ? "TdGame.TdUIScene_LoadIndicator" : "TdGame.TdUIScene"), runtime.client,
                                         names().make("Scene"));

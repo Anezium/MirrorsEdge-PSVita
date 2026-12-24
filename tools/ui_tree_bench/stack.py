@@ -5,7 +5,8 @@
 Open 0x011e66c0, close 0x011e6d70, what a step of time says about the pause 0x011e74f0, and the functions behind them.
 The order of the calls to script with their values, the sounds, the scenes that stay and the keys that are wanted must be
 the same, and so must the start of a game 0x0127f020, 0x0127f220, which closes them all. Also the close of all of them 0x011e6da0, and the actions that open and close one,
-0x00e6d290 and 0x00e6d390, and a provider that takes one object and lets it go, 0x00cb13e0 and 0x00cb1470. The scenes have no widget, and are not copied.
+0x00e6d290 and 0x00e6d390, and a provider that takes one object and lets it go, 0x00cb13e0 and 0x00cb1470, and
+where the cursor is, 0x00c54330. The scenes have no widget, and are not copied.
 """
 import pathlib, sys
 
@@ -17,6 +18,7 @@ OUTER_MOST, TRANSIENT, CURSOR = 0x11020D0, 0x1101A90, 0x11E6870
 OPEN_DISK, CLOSE_DISK, DISK = 0x1B8, 0x11E6810, 0x1C4  # a slot, a function, and where the client keeps the scene
 STEP, CLOSE_ALL = 0x18C, 0x1B0  # slots of the client
 BIND, UNBIND = 0xCB13E0, 0xCB1470
+CURSOR_AT = 0xC54330
 FLAGS = (1, 2, 4, 0x10, 0x20, 0x40)  # of a scene: ties, positions, navigation, styles, texts, told before the first drawing
 SOUND, FIND_NAME = 0xC30BD0, 0x1117920
 VALUES = {'SceneActivated': 'f', 'OnSceneActivated': 'of', 'OnSceneDeactivated': 'o', 'OnTopSceneChanged': 'o',
@@ -85,6 +87,10 @@ def compare(path):
             pc.put(client, 'UGameUISceneClient', 'ActiveScenes', '<III', 0, 0, 0)
             pc.write(client + 0x108, '<I', pc.read(client + 0x108, '<I') & ~0x10)
             pc.write(client + DISK, '<I', 0)
+        elif kind == 'cursor':
+            order, places = (number + 1, *row), pc.new('<II', 0, 0)
+            pc.put(client, 'UUISceneClient', 'MousePosition', '<ii', *map(int, v))
+            done = pc.call(CURSOR_AT, 0, places, places + 4, 0)
         elif kind == 'scene':
             at = pc.object('UTdUIScene' if v[11] == '-1' else 'UTdUIScene_LoadIndicator')
             if v[11] != '-1':
@@ -178,6 +184,8 @@ def compare(path):
                 mine = (int(done), *pc.calls)
             elif kind == 'bound':
                 mine = [int(done != 0), who(pc.read(provider + 0x68, '<I')), *pc.calls]
+            elif kind == 'cursor_is':
+                mine = [done, *pc.read(places, '<ii')]
             elif kind == 'by':
                 opened = pc.read(by + 0xE8, '<I') if order[1] == 'open_by' else 0
                 mine = [who(opened), *(pc.read(links + 0x2C * i + 0x18, '<I') & 1 for i in (0, 1)), pc.read(by + 0xD4, '<I'), *pc.calls]

@@ -624,7 +624,6 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     // The options of the address that the menus gave: they are for the game mode.
     if (amr::me_real_menus) session.story().enable_menus(&profile, profile_dir, order.options);
     order = {};
-    if (resume || checkpoint_replay) session.story().resumes_at(checkpoint);
     if (!session.start(why)) {
         report(file, "SP01 start failed: " + why);
         return false;

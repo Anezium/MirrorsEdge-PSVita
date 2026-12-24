@@ -247,6 +247,7 @@ int main(int argc, char** argv) try {
         say(menus, w, "start");
         if (auto* audio = audio_instance())
             audio->on_group_volume = [](const std::string& group, float gain) { std::cout << "volume\t" << group << '\t' << gain << '\n'; };
+        size_t told = 0;
         while (next < argc) {
             const std::string step = argv[next++];
             if (step == "memory") {
@@ -295,6 +296,14 @@ int main(int argc, char** argv) try {
                 const auto at = step.find(':', 6);
                 call(w, step.substr(6, at - 6), step.substr(at + 1));
                 say(menus, w, step);
+                continue;
+            }
+            if (step == "kismet") {  // what the level's script did since the last time this was asked
+                auto* graph = w.kismet();
+                const auto& lines = graph->trace_lines();
+                for (size_t i = graph->trace_enabled() ? told : lines.size(); i < lines.size(); ++i) std::cout << "kismet\t" << lines[i].second << '\n';
+                told = lines.size();
+                graph->set_trace(true);
                 continue;
             }
             if (step == "levels") {  // the levels that somebody waits for
@@ -396,7 +405,6 @@ int main(int argc, char** argv) try {
         sp01::Session session(rt);
         session.prepare(levels, stage);
         if (me_real_menus) session.enable_menus(&profile, save, options);
-        session.resumes_at(checkpoint);
         const auto game = session.start();
         if (!game.error.empty()) throw std::runtime_error(game.error);
         if (!me_real_menus) return MeMenuOrder{};
@@ -416,8 +424,8 @@ int main(int argc, char** argv) try {
             menus.step(pad.dt);
             return menus.take_order();
         });
-        playable = effects = nullptr;
         faults += problems(rt, w);
+        effects = playable = nullptr;
         return order;
     };
     if (mode == "start") {  // the start of the console: <card> <save> <folders after those of the card> <language of the console>
