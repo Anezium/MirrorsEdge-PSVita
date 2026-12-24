@@ -90,14 +90,15 @@ case('trace_between_actors', 0x11F9920, 0x11F9961, 'src/core/me_parkour.cpp:554'
      globals={0x20186E0: 0x1000, 0x20186EC: 0x2000, 0x1FFBCA4: 0x3000, 0x1FFA334: 0x4000}, scratch={0x20186E0: 4, 0x1F75CE0: 0x4C})
 
 # What that trace may hit: the filter of each kind of actor, with the flags of the case above.
-for kind, cls, at, end, title in (('actor', 'StaticMeshActor', 0xB92180, 0xB921F8, 'AActor'),
-                                  ('mover', 'InterpActor', 0xB92200, 0xB9225E, 'AInterpActor'),
-                                  ('volume', 'BlockingVolume', 0xB92260, 0xB922D2, 'AVolume'),
-                                  ('kactor', 'KActor', 0xEA0CB0, 0xEA0D0F, 'AKActor')):
+# Without an asset: `empty` is what ours looks at to find the asset, the PC looks at the flags alone.
+for kind, cls, at, end, title, empty in (('actor', 'StaticMeshActor', 0xB92180, 0xB921FA, 'AActor', ['mesh.StaticMesh']),
+                                         ('mover', 'InterpActor', 0xB92200, 0xB9225F, 'AInterpActor', ['mesh.StaticMesh', 'self.ReplicatedMesh']),
+                                         ('volume', 'BlockingVolume', 0xB92260, 0xB922D2, 'AVolume', ['mesh.StaticMesh', 'self.Brush']),
+                                         ('kactor', 'KActor', 0xEA0CB0, 0xEA0D0F, 'AKActor', ['mesh.StaticMesh', 'self.ReplicatedMesh'])):
     case(f'fixed_world_{kind}', at, end, 'src/core/me_parkour.cpp:543',
          {'self': cls, 'pawn': 'TdPlayerPawn', 'mesh': 'StaticMeshComponent'},
-         [F('flags', 'i', choices=[0x480]), F('self.bWorldGeometry', 'b'), F('self.bProjTarget', 'b'), F('self.bBlockActors', 'b'),
-          F('self.bCollideActors', 'b'), F('self.bIgnoreForAITraces', 'b')],
+         [F('flags', 'i', choices=[0x480]), F('mesh.bIsTransparentToPlayerAndAI', 'b'), F('self.bWorldGeometry', 'b'), F('self.bProjTarget', 'b'), F('self.bBlockActors', 'b'),
+          F('self.bCollideActors', 'b'), F('self.bIgnoreForAITraces', 'b'), *[F(k, 'r:mesh', choices=[0]) for k in empty]],
          [('ret', 'b')], title=f'{title}::ShouldTrace, flags 0x480 only', args=['&mesh', '&pawn', 'flags'], host_args=[], ret='b',
          host='fixed_world')
 
@@ -663,7 +664,8 @@ for name, primary, note in (('touch_pickup', 'mesh', 'the other is a weapon on t
           F('ring.CollisionHeight', 'f', 20, 100, far=False), F('ring.CollideActors', 'b', choices=[1, 1, 1, 0]),
           F('ring.BlockNonZeroExtent', 'b', choices=[1, 1, 1, 0]), F('mesh.CollideActors', 'b'), F('mesh.BlockNonZeroExtent', 'b'),
           F('self.bCollideActors', 'b', choices=[1]), F('other.bCollideActors', 'b', choices=[1, 1, 1, 0]),
-          F('self.Physics', 'y', choices=[1, 2]), F('other.Physics', 'y', choices=[2, 0]), F('self.bStatic', 'b', choices=[0]),
+          F('self.Physics', 'y', choices=[1, 2]), F('other.Physics', 'y', choices=[2, 0]), F('self.bStatic', 'b', choices=[0]), F('self.bCollideComplex', 'b', choices=[0]),
+          F('self.Base', 'r:other', choices=[0, 0, 0, 1]), F('other.Base', 'r:self', choices=[0, 0, 0, 1]),
           F('other.Components[0]', 'r:ring', choices=[1]), F('other.Components[1]', 'r:mesh', choices=[1])] +
          [F(f'{c}.Bounds+{4 * k}', 'f', 0, 1) for c in ('cyl',) for k in range(6)] + [F(f'ring.Bounds+{4 * k}', 'f', 0, 1) for k in range(3)] +
          [F(f'{c}.LocalToWorld+{48 + 4 * k}', 'f', 0, 1) for c in ('cyl', 'ring') for k in range(3)],
@@ -671,7 +673,7 @@ for name, primary, note in (('touch_pickup', 'mesh', 'the other is a weapon on t
          refs={'self.CollisionComponent': 'cyl', 'other.CollisionComponent': primary, 'cyl.Owner': 'self', 'ring.Owner': 'other', 'mesh.Owner': 'other'},
          arrays={'other.Components': 2}, globals={0x1FFBCA4: 0x3000, 0x1FFBF34: 0, 0x1FFBF38: 0, 0x1FFBF3C: 0},
          code=[(0xB5F760, 0xB5F763), (0xB5F7D0, 0xB5F7D3), (0xB52710, 0xB52730), (0xB900B0, 0xB900CD), (0xB8F170, 0xB8F18B),
-               (0x4B6B70, 0x4B6C10), (0x695AC0, 0x695B70), (0x843280, 0x8432C5), (0xD33260, 0xD3362B)],
+               (0x4B6B70, 0x4B6C10), (0x695AC0, 0x695B70), (0x843280, 0x8432C5), (0xD33260, 0xD3362C)],
          stubs={0xB822C0: Stub('the WorldInfo', 0, lambda m, this, args: 0), 0xB92990: component_cast('CylinderComponent', 'cyl', 'ring'),
                 0x7DC7B0: component_cast('PrimitiveComponent', 'cyl', 'ring', 'mesh'),
                 0xD502F0: Stub('point against the mesh', 4, lambda m, this, args: 1)})
@@ -689,6 +691,6 @@ case('component_collision', 0xD32520, 0xD325FB, 'src/core/natives_engine.cpp:933
       F('owner.bBlockActors', 'b')],
      [('self.CollideActors', 'b'), ('self.BlockActors', 'b'), ('owner.bCollideActors', 'b'), ('owner.bBlockActors', 'b')],
      title='UPrimitiveComponent::SetActorCollision', args=['&frame', 0], host_args=['collide', 'block'], host='native:SetActorCollision',
-     blocks={'frame': 32, 'code': 8}, readable=['code'], refs={'self.Owner': 'owner', 'frame+8': 'self', 'frame+12': 'code'},
+     blocks={'frame': 32, 'code': 8}, readable=['code'], ignored={'frame+12': 'the place in the script'}, refs={'self.Owner': 'owner', 'frame+8': 'self', 'frame+12': 'code'},
      words={'code+0': 0x00162727}, globals={0x20504E0 + 4 * 0x27: 0xD32600},
      stubs={0xD32600: Stub('the next argument', 2, next_flag), 0xC169A0: Stub('attach again later', 0, lambda m, this, args: 0)})
