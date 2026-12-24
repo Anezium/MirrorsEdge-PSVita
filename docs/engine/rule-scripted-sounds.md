@@ -3,7 +3,7 @@ title: Scripted sounds play on every target, go down behind a wall and end with 
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [bfaccf5a]
+commits: [bfaccf5a, 3fa70189]
 files: [src/core/scripted_sound.cpp, src/core/scripted_sound.h, src/core/audio_runtime.cpp, src/core/audio_runtime.h, src/core/kismet.cpp, src/core/natives_engine.cpp, src/core/natives_engine.h, CMakeLists.txt, tests/unit/test_me_audio.cpp]
 games: [Mirror's Edge]
 ---
