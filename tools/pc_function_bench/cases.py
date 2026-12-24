@@ -1528,7 +1528,7 @@ AIMS = [F('pawn.MovementState', 'y', choices=[0, 0, 1, 2, 2, 3, 3, 17, 47, 63]),
 ARMS = dict(objects={'pawn': 'TdPlayerPawn', 'view': 'TdPlayerController', 'weapon': 'TdWeapon', **MOVES}, arrays={'pawn.Moves': 64},
             refs={'pawn.Controller': 'view', **{f'pawn.Moves[{n}]': k for n, k in MOVE_AT.items()}, **{f'{k}.PawnOwner': 'pawn' for k in MOVES}})
 ARM_CODE = [(0xBA4980, 0xBA4983), (0xF2DFE0, 0xF2E006), (0x11F2D70, 0x11F2D76), (0x11F3640, 0x11F3645), (0x11F2DD0, 0x11F2E82), (0x11F2E90, 0x11F2EA9), (0x11F30E0, 0x11F316D), (0xEEDC30, 0xEEDC93)]
-case('aim_mode', 0x12BA920, 0x12BAA50, 'src/core/animtree.cpp:td_view_mode', ARMS['objects'], [F('looks', 'b'), *AIMS], [('ret', 'y')], title='ATdPawn::GetAimMode, which arms aim', args=['looks'], ret='y', this='pawn', host_args=[],
+case('aim_of_view', 0x12BA920, 0x12BAA50, 'src/core/animtree.cpp:td_view_mode', ARMS['objects'], [F('looks', 'b'), *AIMS], [('ret', 'y')], host='aim_mode', title='ATdPawn::GetAimMode, which arms aim', args=['looks'], ret='y', this='pawn', host_args=[],
      arrays=ARMS['arrays'], refs=ARMS['refs'], code=ARM_CODE, note='with the answers of the moves: 0x011f2d70, 0x011f3640 (a jump), 0x011f2dd0 (a ledge), 0x011f30e0 (a ladder)')
 case('arm_strength', 0x1222D50, 0x1222E1B, 'src/core/animtree.cpp:tick_arms', {'self': 'TdSkelControlAim1p', 'mesh': 'TdSkeletalMeshComponent', **ARMS['objects']},
      [F('dt', 'f', 0, .07), *AIMS, F('self.AimingType', 'y', choices=[2, 3]), F('self.bSetStrengthFromAnimNode', 'b', choices=[0]), F('self.ControlStrength', 'f', 0, 1, edges=[0, 1]), F('self.StrengthTarget', 'f', choices=[0, bits(1.)]),
