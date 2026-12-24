@@ -159,6 +159,11 @@ public:
     }
 };
 
+class TimeTrials : public Resources {
+public:
+    bool sorts(const std::string& field) const override { return !same_text(field, "TdLevelRaceStretches"); }  // 01297960
+};
+
 // ---- the maps of the story ----
 
 const apt::Value checkpoint(const Object* store, int32_t map, int32_t index) {
@@ -680,6 +685,7 @@ void add_resources(Runtime& rt) {
     provider_class("UIResourceDataProvider", std::make_unique<Resource>());
     provider_class("UIDataStore_GameResource", std::make_unique<Resources>());
     provider_class("UIDataStore_TdGameData", std::make_unique<GameData>());
+    provider_class("UIDataStore_TdTimeTrialData", std::make_unique<TimeTrials>());
     provider_class("UIDataStore_TdStringList", std::make_unique<StringList>());
     provider_class("UIDataStore_TdUnlocksData", std::make_unique<Unlocks>());
     provider_class("UIDataStore_TdGameObjectivesData", std::make_unique<Objectives>());

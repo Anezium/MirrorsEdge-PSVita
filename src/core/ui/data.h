@@ -54,6 +54,7 @@ public:
         return int32_t(all.size());
     }
     virtual bool enabled(Runtime&, Object* self, const std::string& field, int32_t row) const { return true; } // E 14
+    virtual bool sorts(const std::string& field) const { return false; }
     virtual bool cell(Runtime&, Object* self, const std::string& field, int32_t row, Name tag, FieldValue& out) const {
         return false;                                                                                          // C 10
     }

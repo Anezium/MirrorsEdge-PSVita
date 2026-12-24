@@ -11,14 +11,17 @@
 //   amr_me_ui <dir> drive <Package.Scene> <seed> <orders>
 // writes random orders to the widgets and what they did, for tools/ui_tree_bench.
 //   amr_me_ui <dir> widgets <seed> <count>
-// calls the functions of random widgets and lists what they ask, for tools/ui_tree_bench/widgets.py.
+//   amr_me_ui <dir> tabs <seed> <count>
+// call the functions of random widgets, or of random tab controls, and list what they ask, for tools/ui_tree_bench/widgets.py and tabs.py.
 // With ME_PICTURE=<file.ppm> it draws them too, and lists every quad. ME_GAME is then the folder of the PC game,
+// ME_BATCHES draws the picture from the list of draws of the console and gives the difference,
 // ME_TIME the clock of the renderer in seconds, ME_FRAMES the number of updates before the keys, and again before the drawing.
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <map>
 #include <set>
 #include <string>
@@ -48,6 +51,7 @@ const char* const kInterface[] = {"EngineFonts", "DefaultUISkin", "UI_Fonts_Fina
                                   "TdUI_FrontEnd",
                                   "TdUI_InGame", "TdUI_InGame_Tutorial", "TdUI_Options",
                                   "TdUI_FrontEnd_TimeTrial", "TdUIResources_CheckpointImages", "TdMenuContent"};
+const char* const kIfThere[] = {"TdUI_FrontEnd_LevelRace", "TdUI_InGame_LevelRace", "TdUI_InGame_TimeTrial"};
 
 bool under(const Object* object, const Object* top) {
     for (; object; object = object->outer)
@@ -1013,6 +1017,8 @@ int main(int argc, char** argv) {
         if (!load(name)) return 1;
     for (const char* name : kInterface)
         if (!load(name)) return 1;
+    for (const char* name : kIfThere)
+        if (std::ifstream(std::string(argv[1]) + "/" + name + ".upk").good() && !load(name)) return 1;
     linker.link();
     const auto& stats = linker.stats();
     std::fprintf(stderr, "exports %d, unresolved imports %d, scripts %d of %d\n", stats.exports,
@@ -1040,6 +1046,8 @@ int main(int argc, char** argv) {
         return ui_action_bench(linker, config, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
     if (command == "widgets")
         return ui_widget_bench(linker, config, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
+    if (command == "tabs")
+        return ui_tab_bench(linker, config, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
     if (command == "sequences")
         return sequences(linker, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
     if (command == "anim") return animate(linker, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));

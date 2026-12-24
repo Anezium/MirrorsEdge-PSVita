@@ -12,7 +12,7 @@ from unicorn import x86_const as ux
 LIST, PRESENTER, SORTER = 29670840, 29677568, 29675584
 NAMES = {'L': 'columns 0xC94570, 0xC873D0, rows 0xC876E0, 0xC98650, 0xC94BB0, visible 0xC906F0, choice 0xC8B620, 0xC89A70, '
               'top 0xC89750, keys 0xC89800, draw 0xC98790, 0xC98A10, 0xC950D0',
-         'S': 'sort 0xC9D7C0, 0xC9A630, 0xC95980, 0xC9CD40', 'B': 'scroll bar 0xC76180, 0xC760C0, 0xC76310, 0xC789C0'}
+         'S': 'sort 0xC9D7C0, 0xC9A630, 0xC95980, 0xC9CD40', 'T': 'sort of the time trials 0x1293A90, 0x12877F0', 'R': 'choice after a sort 0xC89E20', 'B': 'scroll bar 0xC76180, 0xC760C0, 0xC76310, 0xC789C0'}
 
 
 def bits(v):
@@ -44,7 +44,8 @@ class Bench:
         self.method(0x11090D0, 3, lambda t, a: 7)
         self.lists = self.table(LIST, 0x320, {0x0F4: (3, self.on_script), 0x1DC: (0, lambda t, a: 0), 0x190: (4, lambda t, a: 0),
                                               0x300: (2, lambda t, a: 0), 0x2AC: (1, lambda t, a: -1), 0x308: (0, lambda t, a: 0),
-                                              0x17C: (0, lambda t, a: 0)})
+                                              0x17C: (0, lambda t, a: self.scene)})
+        self.scene = 0
         self.presenters = self.table(PRESENTER, 0x180, {0x140: (0, lambda t, a: 0)})
         self.overlays = self.table(None, 0x200, {0x11C: (2, self.on_overlay)})
         # A scroll bar: the place of each of its parts, on the x87 stack.
@@ -217,6 +218,51 @@ class Bench:
         assert pc.call(0xC9D7C0, sorter, exact) == 1
         return ' '.join(str(pc.read(items + 0x24 * i + 0x10, '<I')) for i in range(len(rows)))
 
+    def run_stretches(self, rows):
+        pc, self.texts = self.pc, {}
+        items = pc.alloc(0x24 * len(rows))
+        for i, row in enumerate(rows):
+            texts = pc.alloc(0x8C * 2)
+            for k, one in enumerate(row):
+                string = pc.alloc(16)
+                self.texts[string] = one
+                pc.write(texts + 0x8C * k + 8, '<I', string)
+            pc.write(items + 0x24 * i + 0x10, '<4I', i, texts, 2, 2)
+        pc.call(0x1293A90, 0, items, len(rows))
+        return ' '.join(str(pc.read(items + 0x24 * i + 0x10, '<I')) for i in range(len(rows)))
+
+    def run_sorted(self, c):
+        pc = self.pc
+        shown, any_, index, top, visible, enabled, order, chosen = c
+        m = len(order)
+        self.log, self.enabled, self.rows = [], enabled, m
+        o, p = pc.alloc(0x700), pc.alloc(0x200)
+        self.scene = pc.alloc(0x400) if shown is not None else 0
+        if shown:
+            pc.write(self.scene + 0x1E4, '<I', 0x40)
+        self.items, numbers = pc.alloc(0x24 * m), pc.alloc(4 * m + 4)
+        for i, one in enumerate(order):
+            pc.write(numbers + 4 * i, '<I', 100 + i)
+            pc.write(self.items + 0x24 * i + 0x10, '<4I', 100 + one, pc.alloc(0x8C), 1, 1)
+            pc.write(self.items + 0x24 * i + 0x20, '<B', 2 if 100 + one in chosen else 0)
+        picks = pc.alloc(4 * len(chosen) + 4)
+        for i, one in enumerate(chosen):
+            pc.write(picks + 4 * i, '<I', one)
+        pc.write(o, '<I', self.lists)
+        pc.write(o + 0x418, '<5i4BI', index, top, visible, 1, 4, 0, 0, 2, 0, 8 if any_ else 0)
+        pc.write(o + 0x5FC, '<6I', numbers, m, m, picks, len(chosen), len(chosen))
+        pc.write(o + 0x618, '<I', p)
+        pc.write(p, '<I', self.presenters)
+        pc.write(p + 0x28, '<I', o)
+        pc.write(p + 0x58, '<3I', self.items, m, m)
+        pc.call(0xC89E20, o)
+        self.scene = 0
+        at, count = pc.read(o + 0x5FC, '<2I')
+        chosen = pc.read(o + 0x608, '<2I')
+        return ('%d %d ' % pc.read(o + 0x418, '<2i') + ''.join(str(pc.read(self.items + 0x24 * i + 0x20, '<B')) for i in range(m)) +
+                ''.join(',%d' % pc.read(chosen[0] + 4 * i, '<i') for i in range(chosen[1])) +
+                ''.join(' %d' % pc.read(at + 4 * i, '<i') for i in range(count)))
+
     def run_bar(self, c):
         pc = self.pc
         start, end, part, least, place, bar = c
@@ -298,6 +344,27 @@ def sort_line(c):
     return 'S %d %d %d %d %d %d ' % (primary, secondary, *reverse, exact, len(rows)) + ' '.join(token(t) for row in rows for t in row)
 
 
+def stretch_case(r):
+    return [(r.choice(('one', 'two')), r.choice(('', 'A', 'B', 'b', 'BB', 'AB'))) for _ in range(r.randrange(1, 40))]
+
+
+def stretch_line(rows):
+    return 'T %d ' % len(rows) + ' '.join(token(t) for row in rows for t in row)
+
+
+def sorted_case(r):
+    m = r.randrange(1, 14)
+    order = r.sample(range(m), m)
+    chosen = r.sample(range(100, 102 + m), r.randrange(0, 4) if m > 2 else 1)
+    return (r.choice((None, 0, 1, 1)), r.randrange(2), r.randrange(-1, m), r.randrange(-1, m), r.randrange(0, 7),
+            [int(r.random() < 0.8) for _ in range(m)], order, chosen)
+
+
+def sorted_line(c):
+    shown, any_, index, top, visible, enabled, order, chosen = c
+    return 'R ' + ' '.join(map(str, (shown or 0, any_, index, top, visible, len(order), *enabled, *order, len(chosen), *chosen)))
+
+
 def bar_case(r):
     start = number(r, 400)
     return (start, number(r, 700), number(r, 1), number(r, 60), number(r, 1), number(r, 300))
@@ -309,15 +376,15 @@ def main():
     ap.add_argument('--seed', type=int, default=1)
     a = ap.parse_args()
     r, bench = random.Random(a.seed), Bench()
-    cases = [(k, make(r)) for k, make in (('L', list_case), ('S', sort_case), ('B', bar_case)) for _ in range(a.rows)]
-    lines = [{'L': list_line, 'S': sort_line, 'B': lambda c: 'B ' + ' '.join(map(bits, c))}[k](c) for k, c in cases]
+    cases = [(k, make(r)) for k, make in (('L', list_case), ('S', sort_case), ('T', stretch_case), ('R', sorted_case), ('B', bar_case)) for _ in range(a.rows)]
+    lines = [{'L': list_line, 'S': sort_line, 'T': stretch_line, 'R': sorted_line, 'B': lambda c: 'B ' + ' '.join(map(bits, c))}[k](c) for k, c in cases]
     done = subprocess.run(os.environ['UI_LIST_HOST'].split(), input='\n'.join(lines) + '\n', capture_output=True, text=True, check=True)
     ours = done.stdout.splitlines()
     wrong = {}
     for i, ((kind, c), mine) in enumerate(zip(cases, ours)):
         bench.pc.reset()
         try:
-            theirs = {'L': bench.run_list, 'S': bench.run_sort, 'B': bench.run_bar}[kind](c)
+            theirs = {'L': bench.run_list, 'S': bench.run_sort, 'T': bench.run_stretches, 'R': bench.run_sorted, 'B': bench.run_bar}[kind](c)
         except (RuntimeError, ValueError) as e:
             theirs = 'PC: %s' % e
         mine = re.sub(r'\bo\d+ ', 'o ', mine)
