@@ -67,8 +67,9 @@ Unit cases on the data of the game:
   script is ignored, when `bNoEncroachCheck` is ignored, and when the push is not a sweep.
 
 ## Limits and reuse
-- The hull of the mover is asked with the query of `point_check`. Until the collision work on that query is merged it
-  answers from triangles.
+- The mover is asked with the query of `point_check`, so its hulls answer
+  ([a box meets the hulls of the package](rule-box-meets-hulls-of-the-package.md)). The case of the door is red with
+  `ME_HULL_TRIANGLES=1`: triangles do not see a small box inside the leaf.
 - In a corner with a ledge, a leaf that does not stop lifted her along its face, up to 200 units in a trial by hand. The
   push itself is that of the PC, the place was not compared with a recording.
 - Only pawns are pushed. Projectiles and loose objects are not.

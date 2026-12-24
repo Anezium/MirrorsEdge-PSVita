@@ -216,6 +216,8 @@ TEST(me_walking_sp00_a_door_that_opens_pushes_her) {
             return scene.overlaps_component(part, shape.location, shape.half_extent);
         };
         CHECK(!inside());
+        // The body of the leaf answers, as in a move. A small box in its middle touches none of its faces.
+        CHECK(scene.overlaps_component(part, {(low.x + high.x) * .5f, (low.y + high.y) * .5f, (low.z + high.z) * .5f}, {.5f, .5f, .5f}));
         CHECK(w.kismet()->activate_input(open, 0));
         for (int i = 0; i < 24; ++i) {
             r.tick(128, 128);
