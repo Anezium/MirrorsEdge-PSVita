@@ -4,6 +4,7 @@
 #include "me_helicopter.h"
 #include "me_ai.h"
 #include "me_navigation.h"
+#include "me_trace.h"
 #include "me_path_fields.h"
 #include "me_bot_motion.h"
 
@@ -275,34 +276,37 @@ struct Travel {
 
 // APawn::ReachedPoint (00F31800) passes a null goal into +334.
 // 012368F0 only adds DestinationOffset when a goal actor is present.
+Object* standing_shape(World& w, Class* cls) { return w.get_object(cls ? cls->cdo : nullptr, "CylinderComponent"); }
+
+// ATdBotPawn::vf_3A4 (012368F0), without the margins, which only the search uses.
 bool reached(World& w, Object* pawn, Vec3 point, Object* goal) {
     const auto at = w.get_vec(pawn, "Location");
     const auto size = actor_shape(w, pawn).half_extent;
     const auto target = goal && apt::is_a(goal, "Pawn") ? actor_shape(w, goal).half_extent : Vec3{};
     const float tolerance = size.x + target.x + (goal ? w.get_float(pawn, "DestinationOffset") : 0.f);
-    const auto xy = distance_xy(at, point);
-    if (xy > tolerance) {
-        if (xy >= 100.f) return false;
-        auto* bot = w.get_object(pawn, "Controller");
-        const auto bots = apt::property(w.get_object(bot, "AIManager"), "AIControllers");
-        bool occupied = false;
-        for (int i = 0, n = bots.array().num; i < n; ++i) {
-            auto* other = bots.element(i).object();
-            if (!other || other == bot || !w.get_bool(other, "bIsImmobile")) continue;
-            auto* peer = w.get_object(other, "Pawn");
-            if (peer && distance_xy(w.get_vec(peer, "Location"), point) < 50.f) {
-                occupied = true;
-                break;
-            }
-        }
-        if (!occupied) return false;
+    const float x = point.x - at.x, y = point.y - at.y, xy = x*x + y*y;
+    if (!(xy < 100.f * 100.f && me_place_taken(w, w.get_object(pawn, "Controller"), point)) && xy > tolerance * tolerance)
+        return false;
+    const float height = std::max(size.z, w.get_float(standing_shape(w, pawn->cls), "CollisionHeight"));
+    const float up = 2.f*height + target.z - size.z, down = size.z + target.z;
+    float z = point.z - at.z;
+    if (z > 0.f ? !(z > up) : !(-z > down)) return true;
+    if (z > 0.f ? z > 2.f*up : -z > 2.f*down) return false;
+    // On a slope the middle of a wide body is higher than the ground under it, and a node may be wider than he is.
+    SweepHit under;
+    if (z < 0.f && size.x > size.z) {
+        if (!me_trace::movement_hit(w, pawn, at, {at.x, at.y, at.z - size.z}, {size.z, size.z, size.z}, 0x2086, under))
+            return false;
+        z = point.z - under.location.z;
+    } else if (!me_trace::movement_hit(w, pawn, at, {at.x, at.y, at.z - 6.f}, size, 0x2086, under) ||
+               !(under.normal.z < .95f) || under.normal.z < w.get_float(pawn, "WalkableFloorZ")) {
+        return false;
     }
-    const auto* cls = pawn->cls;
-    auto* def = cls ? cls->cdo : nullptr;
-    auto* cylinder = w.get_object(def, "CollisionCylinder");
-    const float height = std::max(size.z, w.get_float(cylinder, "CollisionHeight"));
-    return point.z - at.z <= 2.f*height - size.z + target.z &&
-           at.z - point.z <= size.z + target.z;
+    const float n = under.normal.z, rise = std::sqrt(1.f / (n*n) - 1.f);
+    if (z < 0.f && height + rise * size.x > -z) return true;
+    const float wide = goal ? actor_shape(w, goal).half_extent.x :
+        w.get_float(standing_shape(w, w.linker().find_class("Engine.NavigationPoint")), "CollisionRadius");
+    return wide > size.x && height + rise * (wide + 15.f - size.x) > z;
 }
 
 void td_reached_point(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {

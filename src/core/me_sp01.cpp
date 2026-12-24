@@ -724,7 +724,9 @@ void turn_bot_aim(World& w, Object* bot, Object* pawn, Vec3 to) {
     const float dt = w.get_float(pawn, "ThisTick") * 2.f;
     const auto turn = [dt](int now, int to, int speed) {
         const int step = std::abs(int(std::nearbyint(float(speed) * dt)));
-        return (now + std::clamp(int(int16_t(to - now)), -step, step)) & 65535;
+        int way = int16_t(to - now);
+        if (way == -32768 && (now & 65535) > (to & 65535)) way = 32768;  // 00EFAF60: half a turn goes on past zero
+        return (now + std::clamp(way, -step, step)) & 65535;
     };
     const auto aim = w.get_rot(bot, "AimingRotation");
     w.set_rot(bot, "AimingRotation", {turn(aim.pitch, want[0], rate.pitch), turn(aim.yaw, want[1], rate.yaw),

@@ -605,6 +605,22 @@ float planar_sq(Vec3 a, Vec3 b) {
     const float x = b.x - a.x, y = b.y - a.y;
     return x*x + y*y;
 }
+}  // namespace
+
+// 01247790. Another policeman who stands still there: near is near enough.
+bool me_place_taken(World& w, Object* controller, Vec3 place) {
+    const auto bots = apt::property(w.get_object(controller, "AIManager"), "AIControllers");
+    for (int i = 0, n = bots.array().num; i < n; ++i) {
+        auto* other = bots.element(i).object();
+        if (!other || other == controller) continue;
+        auto *bot = w.get_object(other, "myPawn"), *body = w.get_object(other, "Pawn");
+        if (bot && body && w.get_float(bot, "VelocityMagnitude2D") == 0.f &&
+            planar_sq(w.get_vec(body, "Location"), place) < 50.f * 50.f) return true;
+    }
+    return false;
+}
+
+namespace {
 
 // Walking branch of pointReachable. Keep every sweep on a temporary
 // position. A path query must not move the pawn, change Base, or fire Touch.
@@ -632,16 +648,7 @@ bool can_walk_to(World& w, Object* controller, Object* pawn, Vec3 goal) {
     for (int i = 0; i < 100; ++i) {
         const float xy2 = planar_sq(pos, goal);
         if (xy2 <= size.x*size.x && std::fabs(goal.z - pos.z) <= size.z) return true;
-        if (xy2 < 100.f * 100.f) {
-            auto* manager = w.get_object(controller, "AIManager");
-            const auto peers = apt::property(manager, "AIControllers");
-            for (int j = 0; j < peers.array().num; ++j) {
-                auto* peer = peers.element(j).object();
-                if (!peer || peer == controller || !w.get_bool(peer, "bIsImmobile")) continue;
-                if (auto* other = w.get_object(peer, "Pawn"))
-                    if (planar_sq(w.get_vec(other, "Location"), goal) < 50.f * 50.f) return true;
-            }
-        }
+        if (xy2 < 100.f * 100.f && me_place_taken(w, controller, goal)) return true;
         if (xy2 <= .0001f) return false;
         const Vec3 start = pos;
         const bool last = xy2 < stride * stride;
