@@ -97,10 +97,6 @@ TEST(me_voice_manager_does_what_the_pc_function_does) {
         police[i] = spawn("TdGame.TdAI_Assault");
         others[i] = spawn("Engine.AIController");
     }
-    // The PC rows count the calls of PlaySound. Ours counts behind the question of the reach (0x00EF4480), so she stands among the speakers.
-    auto* player = w.local_player()->controller();
-    auto* view = w.get_object(player, "ViewTarget");
-    w.set_vec(view ? view : player, "Location", {2000, 2000, 500});
     const auto pawn = [&](int i) { return i < 0 ? nullptr : pawns[i]; };
     const auto lines = apt::property(m, "VoiceOvers");
     CHECK(lines.array().num >= 8);
