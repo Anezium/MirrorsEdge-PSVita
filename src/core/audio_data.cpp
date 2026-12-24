@@ -1368,6 +1368,19 @@ bool AudioGroups::set_volume(Name group, float gain) {
     return true;
 }
 
+void AudioGroups::set_places(float indoor, float outdoor, double now, float seconds, const Gains& gains) {
+    const auto put = [&](const char* group, float gain) {
+        if (const auto slot = index(names().make(group))) local[slot] = gain;
+    };
+    put("IndoorAmbient", indoor);
+    for (const char* group : {"OutdoorAmbient", "OutdoorAmbientProps", "Helicopter"}) put(group, outdoor);
+    inherit();
+    dirty = true;
+    start = gains;
+    begin = now;
+    end = now + seconds;
+}
+
 void AudioGroups::update(const Object* device, double now, Gains& gains) {
     // TdPlayerController.SetSoundModeNative 0x11c2980 -> 0xb6dc10
     // snapshots current values even mid-fade. Mode zero has no adjusters.
