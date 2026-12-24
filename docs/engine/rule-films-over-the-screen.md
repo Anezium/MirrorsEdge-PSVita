@@ -4,7 +4,7 @@ kind: rule
 scope: game
 status: host-proven
 commits: [85fcf342]
-files: [src/core/me_films.cpp, src/core/me_menus.cpp, src/vita/me_film_gxm.cpp, src/vita/me_main.cpp, tools/me_cook_films.py]
+files: [src/core/me_films.cpp, src/core/me_menus.cpp, src/vita/me_film_gxm.cpp, src/vita/me_main.cpp, tools/me_cook_films.py, tools/deploy/recipes/cook.sh]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -24,6 +24,8 @@ sound of the languages that are asked, and a table of the lengths. `MeFilms` hol
 - a film that plays keeps the screen, one that does not loop ends with its last picture (0x00ac9710);
 - the sound is the track 5 + the number of the language (0x00ac7800). Its groups MovieVoice and MovieEffects are not in
   the settings of the game, so its volume is full (0x00ac6080).
+A language without a sound of its own takes the English one, else any one, as the voices do. The release recipe takes films that
+were made before (`FILMS`, or the last release) or makes them (`COOK_FILMS`); that step has not been run in a release yet.
 
 On the console `MeFilmGxm` uses the player of the system. It plays when the place that was left is gone and the next one
 is not loaded. All the memory goes through two functions of ours: it is counted, written in the log, and given back.

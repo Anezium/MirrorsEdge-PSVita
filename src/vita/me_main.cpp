@@ -260,7 +260,8 @@ bool has_chapter(const std::vector<amr::MeChapter>& chapters, amr::MeChapter cha
 
 amr::MeHudAction run_title_screen(FILE* file, amr::MeProfile& profile, const std::vector<amr::MeChapter>& chapters,
                                   amr::MeChapter& chosen_chapter, amr::vita::LoadingFrame& loading,
-                                  const std::string& missing = {}) {  // not empty: a message that names this folder
+                                  const std::string& missing = {},  // not empty: a message that names this folder
+                                  amr::MeText why = amr::MeText::NoVoices) {
     scene_log = file;
     if (!amr::vita::set_scene_sampling_mode(render_log)) {
         scene_log = nullptr;
@@ -287,7 +288,7 @@ amr::MeHudAction run_title_screen(FILE* file, amr::MeProfile& profile, const std
     if (missing.empty()) show_save_error(hud);
     const bool prologue = has_chapter(chapters, amr::MeChapter::SP01);
     if (missing.empty()) hud.main_menu(prologue, {chapters.begin() + prologue, chapters.end()});
-    else hud.message(amr::MeText::NoVoices, missing);
+    else hud.message(why, missing);
     hud_stream.stage(hud);
     renderer.wait_previous_frame();
     hud_stream.flush();
@@ -1558,16 +1559,25 @@ int main() {
     }
     bool resume_story = false;
     amr::MeMenuOrder order;
+    amr::vita::LoadingFrame loading;
     // What the menus of the PC ask for: a chapter at a checkpoint, the main menu, or nothing more.
     const auto obey = [&](Target& target) {
         using Go = amr::MeMenuOrder::Go;
+        // The player reads what is missing and is back at the main menu; the save stays as it is.
+        const auto absent = [&] {
+            report(file, "menu: the chapter is not installed: " + order.map);
+            run_title_screen(file, profile, chapters, chapter, loading, order.map, amr::MeText::NoChapter);
+            loading.reset();
+            order = {};
+            target = Target::Title;
+        };
         target = order.go == Go::MainMenu ? Target::Title : Target::Exit;
+        if (order.go == Go::Absent) return absent();
         if (order.go != Go::Play) return;
         chapter = order.chapter;
         target = chapter == amr::MeChapter::SP00 ? Target::SP00Live : Target::Story;
         if (target == Target::Story && !has_chapter(chapters, chapter)) {
-            report(file, "menu: the chapter is not installed");
-            target = Target::Title;
+            absent();
         }
         resume_story = target == Target::Story && !order.checkpoint.empty();
     };
@@ -1578,7 +1588,6 @@ int main() {
                   : direct_qual ? Target::SP00Qual
                                 : Target::Title;
     bool ok = true;
-    amr::vita::LoadingFrame loading;
     try {
         // The only name of StartupMovies in the settings of the game, which are not read yet. Nobody may skip it.
         if (target == Target::Title && amr::me_real_menus) show_film(file, show, "StartupMovie", loading, amr::me_loading_banner(profile.language));

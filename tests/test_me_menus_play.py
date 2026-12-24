@@ -27,11 +27,13 @@ WALKS = {  # the place, a save, and what the player does: buttons and numbers of
     "fifty visits": ("story", "", "60 " + 50 * VISIT),
     "no room": ("story", "", "60 room:1000000 start 30 room:6000000 60 start 30"),
     "volume thrown away": ("story", "", f"{SOFTER} circle 60 cross 60 circle 40"),
+    "bag": ("story", "", "10 playable 30 bags op:SeqAct_TdRegisterStat 30 bags", "10 bags"),
     "volume kept": ("story", "", f"{SOFTER} cross 60 circle 40", f"{SOFTER} circle 60 cross 60"),  # then a second program
     "quit": ("story", "", "60 start 30 up 20 cross 40 cross 40 cross 40"),
     "death": ("story", "", "60 event:pawn:Suicide 60 120 120 120 start 30 circle 30"),
     "last checkpoint": ("story", "", "60 event:game:RestartFromLastCheckpoint 60 120 120 start 30"),
     "end of chapter": ("story", "", "60 op:SeqAct_TdLevelCompleted 120 60"),
+    "sign of the disk": ("title", "", "150 cross 90 disk:1 5 disk:7 5 disk:4 5"),
     "stay in training": ("training", "", f"60 kismet {END} 90 kismet circle 60 60 kismet start 30 circle 30"),
     "leave training": ("training", "", f"60 {END} 90 cross 60 60"),
     "city": ("title", "", "150 camera cross 60 camera 300 camera"),
@@ -161,6 +163,12 @@ class Menus(unittest.TestCase):
         heard = self.music("volume kept")
         self.assertEqual((heard[0], heard[-1]), ("0.3", "0.4"))
 
+    def test_a_hidden_bag_that_was_found_is_there_in_the_next_program(self):
+        run, rows, _ = runs["bag"]
+        self.assertEqual(run.returncode, 0, run.stderr[-2000:])
+        first = next(r for r in rows if r[0] == "bags")[1]
+        self.assertRegex(first, r"^\d+ $")
+
     def test_quit_asks_and_goes_to_the_main_menu(self):
         self.assertTrue(any("TdMessageBox" in scene for scene, _, _ in self.scenes("quit")))
         self.assertEqual(self.order("quit")[0], "main menu")
@@ -197,6 +205,12 @@ class Menus(unittest.TestCase):
 
     def test_the_end_of_a_chapter_starts_the_next(self):
         self.assertEqual(self.order("end of chapter")[:3], ["play", "SP01b", "Start"])
+
+    def test_the_sign_of_the_disk_has_the_text_of_its_kind(self):
+        """The scripts give no text to a short access, and the one of the player's language to a save."""
+        signs = [r[1] for r in self.rows("sign of the disk") if r[0] == "sign"]
+        self.assertEqual([signs[0], signs[2]], ["'", "'"])
+        self.assertGreater(len(signs[1]), 20)
 
     def test_the_player_may_stay_in_the_training(self):
         seen = self.scenes("stay in training")

@@ -28,7 +28,7 @@ extern MeFilms* me_films;
 
 // What a command of the scripts asks for: "start Edge_p?LoadCheckpoint=Edge_Start?AllowCPSaving=TRUE", "quit".
 struct MeMenuOrder {
-    enum class Go : uint8_t { None, Play, MainMenu, Quit, Unknown };
+    enum class Go : uint8_t { None, Play, MainMenu, Quit, Unknown, Absent };  // Absent: a map that we do not have
     Go go = Go::None;
     MeChapter chapter = MeChapter::SP00;
     std::string map;         // lower case, "edge_p"

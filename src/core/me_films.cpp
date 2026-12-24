@@ -50,15 +50,19 @@ std::vector<MeFilmLine> me_film_lines(const std::string& text) {
 MeFilms::MeFilms(const std::string& folder, const std::string& language, MeFilmScreen* screen) : folder_(folder), screen_(screen) {
     std::ifstream in(folder + "/films.tsv");
     std::string line;
+    std::map<std::string, int> chosen;  // as me_voice_dir: the language, else English, else any one
     std::getline(in, line);
     while (std::getline(in, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         std::vector<std::string> cell;
         std::istringstream row(line);
         for (std::string one; std::getline(row, one, '\t');) cell.push_back(one);
-        if (cell.size() < 5 || (cell[3] != "-" && NameTable::lower(cell[3]) != NameTable::lower(language))) continue;
+        if (cell.size() < 5) continue;
+        const auto spoken = NameTable::lower(cell[3]);
+        const int fits = spoken == "-" || spoken == NameTable::lower(language) ? 3 : spoken == "int" ? 2 : 1;
+        if (fits <= chosen[NameTable::lower(cell[0])]) continue;
         const double seconds = std::strtod(cell[1].c_str(), nullptr);
-        if (seconds > 0.) films_[NameTable::lower(cell[0])] = {NameTable::lower(cell[0]), seconds, cell[2], folder + "/" + cell[4]};
+        if (seconds > 0.) chosen[NameTable::lower(cell[0])] = fits, films_[NameTable::lower(cell[0])] = {NameTable::lower(cell[0]), seconds, cell[2], folder + "/" + cell[4]};
     }
 }
 

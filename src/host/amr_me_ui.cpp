@@ -1481,6 +1481,12 @@ int stack(Linker& linker, uint32_t seed, int count) {
             for (int32_t i = 0; i < list.num; ++i) std::printf("\t%d", who(static_cast<Object**>(list.data)[i]));
             std::printf("\nactive\t%d", int(world.get_bool(runtime.interaction, "bProcessInput")));
             for (const uint32_t flag : {1u, 2u, 4u, 0x20u}) std::printf("\t%d", int(ui::interface_active(runtime, flag)));
+            world.event_parms(runtime.client, "CanUnpauseInternalUI", [](Function*, uint8_t*) {}, [](Function* fn, const uint8_t* parms) {
+                int32_t yes = 0;
+                for (auto* p : fn->own_props)
+                    if (p->prop_flags & CPF_ReturnParm) std::memcpy(&yes, parms + p->offset, sizeof yes);
+                std::printf("\t%d", int(yes != 0));
+            });
             std::printf("\n");
         }
     }

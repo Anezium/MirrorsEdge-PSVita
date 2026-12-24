@@ -77,11 +77,24 @@ def new_game(p):
     return started + (p.menu()[0],) + tuple(p.play("10")), (["SP00", ""], ["SP00", ""], "NewGameButton", ["SP01a", "Edge_Start"])
 
 
+def later_place(p):
+    """A later checkpoint, then two programs that go on there and play: the same place, and not one byte of the files changed."""
+    p.play("10", "playable", "30")
+    written = p.play("10", "playable", "30", "reach:Before_Balance_Walk", "30", "save", "reach:SWAT_Response", "60")
+    files = {f.name: f.read_bytes() for f in p.save.glob("*.sav*")}
+    places = []
+    for _ in range(2):
+        lines = p.run(["whole", p.packages, str(p.save), p.stage, p.packages + ":" + p.title, "150", "cross", "90", "cross", "60", "60", "save"])
+        places += [line[2:4] for line in lines if line[0] == "order"] + [line[1:3] for line in lines if line[0] == "save"][-1:]
+    same = files == {f.name: f.read_bytes() for f in p.save.glob("*.sav*")}
+    return written + places + [bool(files) and same], [["SP01a", "SWAT_Response"]] * 5 + [True]
+
+
 def main(arguments):
     if len(arguments) != 5:
         print(__doc__)
         return 2
-    cases = [old_to_new, old_chapter_only, never_played, new_to_old, old_plays_on, new_game]
+    cases = [old_to_new, old_chapter_only, never_played, new_to_old, old_plays_on, new_game, later_place]
     bad = 0
     with ThreadPoolExecutor(3) as pool:
         for case, (got, wanted) in zip(cases, pool.map(lambda c: c(Player(arguments, c.__name__)), cases)):

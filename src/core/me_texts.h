@@ -15,7 +15,7 @@ enum class MeText : uint8_t {
     Loading, Saving, SaveFailed,
     WallrunHint,  // %1 the jump, %2 the turn
     Cross, Circle, Square, Triangle, Up, Left, Right, LeftStick, RightStick,
-    NoVoices, MainMenu,
+    NoVoices, NoChapter, MainMenu,
     Count
 };
 const char* me_text(MeText text, MeHudLanguage language);

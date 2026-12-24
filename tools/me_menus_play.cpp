@@ -20,7 +20,10 @@
 #include "core/me_language.h"
 #include "core/me_title.h"
 #include "core/player.h"
+#include "core/me_campaign.h"
 #include "core/ui/base.h"
+#include "core/ui/data.h"
+#include "core/ui/widget_objects.h"
 #include "host/ui_picture.h"
 #include "vita/me_ui_gxm.h"
 #include "me_settings_effects.h"
@@ -71,6 +74,25 @@ void call(World& w, const std::string& who, const std::string& event) {
     if (!object || !w.event(object, event.c_str())) std::cout << "no event\t" << who << '\t' << event << '\n';
 }
 
+// The hidden bags that the profile of the player holds, by their numbers, as the scripts answer.
+void bags(World& w) {
+    auto* player = w.local_player();
+    Object* profile = nullptr;
+    const auto result = [](Function* f, const uint8_t* parms, auto& out) {
+        if (auto* p = f->return_prop) std::memcpy(&out, parms + p->offset, sizeof out);
+    };
+    if (player) w.event_parms(player->controller(), "GetProfileSettings", [](Function*, uint8_t*) {}, [&](Function* f, const uint8_t* p) { result(f, p, profile); });
+    std::cout << "bags\t" << (profile ? "" : "no profile");
+    for (int32_t i = 0; profile && i < 32; ++i) {
+        uint32_t found = 0;
+        w.event_parms(profile, "IsHiddenBagFound", [&](Function* f, uint8_t* parms) {
+            if (auto* p = f->find_prop(names().make("BagIndex"))) std::memcpy(parms + p->offset, &i, sizeof i);
+        }, [&](Function* f, const uint8_t* p) { result(f, p, found); });
+        if (found) std::cout << i << ' ';
+    }
+    std::cout << '\n';
+}
+
 // The objects of the classes with this word in their name, and what refers to them in a sequence.
 void list(World& w, const std::string& word) {
     for (const auto* o : w.linker().objects()) {
@@ -99,7 +121,7 @@ int problems(MeRuntime& rt, World& w) {
 }
 
 const char* go_name(MeMenuOrder::Go go) {
-    static const char* const text[] = {"none", "play", "main menu", "quit", "unknown"};
+    static const char* const text[] = {"none", "play", "main menu", "quit", "unknown", "absent"};
     return text[int(go)];
 }
 }  // namespace
@@ -228,7 +250,7 @@ void voices(MeTitle& title, const std::string& root, MeHudLanguage language) {
     std::cout << '\n';
 }
 
-// Steps: a button, a number of frames to wait, memory, camera, heap, made, room:<bytes>, picture:<file.ppm>, list:<word of a class
+// Steps: a button, a number of frames to wait, memory, camera, heap, made, bags, room:<bytes>, picture:<file.ppm>, list:<word of a class
 // name>, event:<game, pawn, player>:<name>, to:<widget>, which goes down until that one has the focus, playable, which goes to
 // where the pad rules, effects, which reads what the options have done to a chapter, or save, which reads where profile.sav goes on.
 int main(int argc, char** argv) try {
@@ -275,6 +297,12 @@ int main(int argc, char** argv) try {
         if (now != shown && !now.empty()) std::cout << "film\t" << now << "\tstarts\n", film_seconds = 0.;
         shown = now;
         film_seconds += pad.dt;
+    };
+    const auto cut = [](const std::string& list) {
+        std::vector<std::string> out;
+        std::istringstream in(list);
+        for (std::string one; std::getline(in, one, ':');) out.push_back(one);
+        return out;
     };
     const auto play = [&](MeMenus& menus, World& w, const std::function<MeMenuOrder()>& next_frame) {
         menus.runtime().resize(1280.f, 720.f);
@@ -364,6 +392,10 @@ int main(int argc, char** argv) try {
                 me_menu_room = [] { return room; };
                 continue;
             }
+            if (step == "bags") {
+                bags(w);
+                continue;
+            }
             if (step == "kismet") {  // what the level's script did since the last time this was asked
                 auto* graph = w.kismet();
                 const auto& lines = graph->trace_lines();
@@ -387,10 +419,50 @@ int main(int argc, char** argv) try {
                 std::cout << step << '\t' << int(player && w.get_bool(player->controller(), step.substr(5).c_str())) << '\n';
                 continue;
             }
-            if (step.rfind("op:", 0) == 0) {  // op:SeqAct_TdTutorialCompleted: the first operation of this class gets its impulse
+            if (step.rfind("disk:", 0) == 0) {  // disk:<EDiskAccessType>: the sign that the disk is at work, by the script of the display
+                auto* hud = w.get_object(w.local_player()->controller(), "myHUD");
+                const uint8_t kind = uint8_t(std::atoi(step.c_str() + 5));
+                w.event_parms(hud, "NotifyDiskAccess", [&](Function* fn, uint8_t* parms) {
+                    const int32_t yes = 1;
+                    std::memcpy(parms + fn->own_props[0]->offset, &yes, sizeof yes);
+                    parms[fn->own_props[1]->offset] = kind;
+                }, [](Function*, const uint8_t*) {});
+                auto& r = menus.runtime();
+                auto* sign = w.get_object(w.get_object(r.client, "DiskAccessScene"), "IndicatorWidget");
+                auto* label = w.get_object(sign, "IndicatorLabel");
+                std::cout << "sign\t'" << ui::text_of(r, w.get_object(label, "StringRenderComponent"), false) << '\n';
+                continue;
+            }
+            if (step.rfind("reach:", 0) == 0) {  // reach:<checkpoint>: the operation of the level that says so gets its impulse
+                bool found = false;
                 for (auto* op : w.linker().objects())
-                    if (op && op->cls && names().str(op->cls->name) == step.substr(3) && op->path().find("Default__") == std::string::npos) {
+                    if (step == "reach:?" && op && op->cls && names().str(op->cls->name) == "SeqAct_TdCheckpoint" && op->path().find("Default__") == std::string::npos)
+                        for (auto* target : w.kismet()->linked_object_values(op, "Checkpoint"))
+                            std::cout << "point\t" << op->path() << '\t' << ui::get_text(target, "CheckpointName") << "\tskip " << w.get_bool(op, "skipSaveToDisk") << '\n';
+                if (step == "reach:?") continue;
+                for (auto* op : w.linker().objects()) {
+                    if (found || !op || !op->cls || names().str(op->cls->name) != "SeqAct_TdCheckpoint" || op->path().find("Default__") != std::string::npos) continue;
+                    for (auto* target : w.kismet()->linked_object_values(op, "Checkpoint"))
+                        if (target && ui::get_text(target, "CheckpointName") == step.substr(6)) found = true;
+                    if (!found) continue;
+                    std::cout << "reach\t" << op->path() << "\tskip " << w.get_bool(op, "skipSaveToDisk") << '\n';
+                    w.kismet()->activate_input(op, 0);
+                }
+                if (!found) throw std::runtime_error("no operation for " + step);
+                continue;
+            }
+            // op:SeqAct_TdTutorialCompleted: the first operation of this class gets its impulse.
+            // op:SeqAct_TdLevelCompleted:<map>:<checkpoint>: with another chapter to go to.
+            if (step.rfind("op:", 0) == 0) {
+                const auto words = cut(step);
+                for (auto* op : w.linker().objects())
+                    if (op && op->cls && names().str(op->cls->name) == words.at(1) && op->path().find("Default__") == std::string::npos) {
                         std::cout << "op\t" << op->path() << '\n';
+                        if (words.size() == 4) {  // the runner checks both against its table
+                            const_cast<campaign::ChapterSpec*>(campaign::chapter_for_map("Edge_p"))->completion = {words[2], words[3]};
+                            ui::set_text(op, "NextLevelName", words[2]);
+                            ui::set_text(op, "NextCheckpointName", words[3]);
+                        }
                         w.kismet()->activate_input(op, 0);
                         break;
                     }
@@ -432,12 +504,6 @@ int main(int argc, char** argv) try {
             if (const int asked = std::atoi(step.c_str())) frames = asked, ++next;
             for (; frames-- > 0 && films->playing(); film_news("ends")) films->step(pad.dt);
         }
-    };
-    const auto cut = [](const std::string& list) {
-        std::vector<std::string> out;
-        std::istringstream in(list);
-        for (std::string one; std::getline(in, one, ':');) out.push_back(one);
-        return out;
     };
     const char* asked = std::getenv("ME_LANGUAGE");
     const std::string language = asked ? asked : "FRA";
