@@ -1559,6 +1559,8 @@ struct AnimTreeRuntime::Impl {
         TickOffset<PropKind::Struct> translation, rotation;
     };
     std::vector<ShiftControl> shift_controls;
+    struct ArmControl { Object* object; size_t bone; bool right; };
+    std::vector<ArmControl> arm_controls;
     // The head and the eyes of a policeman follow what he looks at.
     struct EyeControl {
         Object* object;
@@ -1907,6 +1909,19 @@ bool bind_shift(AnimTreeRuntime::Impl* im, Object* control, size_t bone) {
     return true;
 }
 
+// The arms of Faith and what they hold follow her view up and down (TdSkelControlAim1p).
+bool bind_arm(AnimTreeRuntime::Impl* im, Object* control, size_t bone) {
+    if (!im->td_player || !bone || !class_is(control, "TdSkelControlAim1p")) return false;
+    const auto side = get_byte(control, "AimingType");
+    if (side != 2 && side != 3) return false;
+    im->arm_controls.push_back({control, bone, side == 2});
+    im->component_turn = prop(im->component, "Rotation");
+    im->control_fields.strength = prop(control, "ControlStrength");
+    im->control_fields.target = prop(control, "StrengthTarget");
+    im->control_fields.left = prop(control, "BlendTimeToGo");
+    return true;
+}
+
 // The controls of the head of a policeman and of his eyes. TdHeadFocusHandler.Tick gives their strength and their aim.
 bool bind_look(AnimTreeRuntime::Impl* im, Object* control, size_t bone) {
     if (im->td_player || !bone || bot_heads_off) return false;
@@ -1980,6 +1995,7 @@ void bind_turn_controls(AnimTreeRuntime::Impl* im) {
     im->turn_controls.clear();
     im->limb_controls.clear();
     im->shift_controls.clear();
+    im->arm_controls.clear();
     im->eye_controls.clear();
     im->lid_controls.clear();
     im->head_bone = 0, im->head_chest = -1;
@@ -2006,6 +2022,7 @@ void bind_turn_controls(AnimTreeRuntime::Impl* im) {
         for (int length = 0; control && length < 8; ++length, control = get_object(control, "NextControl")) {
             if (im->new_poses && (bind_limb(im, control, size_t(found->second)) ||
                                   bind_shift(im, control, size_t(found->second)) ||
+                                  bind_arm(im, control, size_t(found->second)) ||
                                   bind_look(im, control, size_t(found->second)))) continue;
             const bool springs = control->is_a(spring);
             if ((!springs && !control->is_a(noise)) || !get_bool(control, "bApplyRotation") ||
@@ -2787,6 +2804,17 @@ T array_value(const ScriptArray* a, int i, T fallback) {
     T value;
     std::memcpy(&value, static_cast<const uint8_t*>(a->data) + size_t(i) * sizeof(T), sizeof(T));
     return value;
+}
+
+// ATdPawn::GetAimMode (012ba920) for the view: which arms follow it. 0 the left one, 1 the right one, 2 both.
+int td_view_mode(AnimTreeRuntime::Impl* im) {
+    Object* pawn = im->owner;
+    auto* move = array_object(read_array(pawn, im->owner_moves), int(cached_byte(im, pawn, "MovementState")));
+    const int mode = read_byte(move, im->move_aim.resolve(move, "AimMode"));
+    if (mode != 4) return mode;
+    const int arms = read_byte(pawn, im->weapon_state);
+    if (arms == 3 || read_byte(pawn, im->walking_state) > 2 || heavy_weapon(im)) return 2;
+    return arms == 2 || arms == 4 ? 1 : mode;
 }
 
 // How the arms aim in the move of the moment: ATdPawn::GetAimMode (012ba920) without the view, or the move alone.
@@ -5463,6 +5491,28 @@ void head_look(AnimTreeRuntime::Impl* im, HeadLook& out) {
     }
 }
 
+// GOG 012220C0, asked when the pose is made. The neck reaches forward when she looks down, and the arms go with it.
+void arm_aims(AnimTreeRuntime::Impl* im, std::vector<BoneAim>& out) {
+    out.clear();
+    if (im->arm_controls.empty()) return;
+    auto& w = *im->world;
+    Object* view = w.get_object(im->owner, "Controller");
+    if (!view) return;
+    const auto look = w.get_rot(view, "Rotation"), body = w.get_rot(im->owner, "Rotation");
+    const auto turn = quat_from_rot({int16_t(look.yaw - body.yaw) & ~3, 0, -look.pitch & ~3});
+    Vec3 shift{};
+    if (Object* neck = w.get_object(im->owner, "SwanNeck1p")) {  // 011B3A00
+        const auto reach = w.get_vec(neck, "Translation");
+        const auto back = [](const Rot3& r) { const auto q = quat_from_rot(r); return Quat{-q.x, -q.y, -q.z, q.w}; };
+        const auto world = quat_rotate(quat_from_rot({0, w.get_rot(im->owner, "PlayerCameraRotation").yaw, 0}), {reach.x, 0, -reach.y});
+        shift = quat_rotate(im->comp_to_mesh, quat_rotate(back(im->component_turn.read(im->component, Rot3{})), quat_rotate(back(body), world)));
+    }
+    for (const auto& control : im->arm_controls) {
+        const float strength = read_float(control.object, im->control_fields.strength);
+        if (strength > 1.e-5f) out.push_back({control.bone, turn, shift, strength});
+    }
+}
+
 void bone_shifts(AnimTreeRuntime::Impl* im, std::vector<BoneShift>& out) {
     out.clear();
     for (const auto& control : im->shift_controls) {
@@ -5538,8 +5588,9 @@ void build_pose_now(AnimTreeRuntime::Impl* im) {
     bone_shifts(im, im->plan.shifts);
     limb_pulls(im, im->plan.limbs);
     bone_turns(im, im->plan.turns);
+    arm_aims(im, im->plan.arms);
     head_look(im, im->plan.look);
-    apply_controls(im->plan.shifts, im->plan.limbs, im->plan.turns, im->plan.look, mesh, nullptr, im->local_pose.data());
+    apply_controls(im->plan.shifts, im->plan.limbs, im->plan.turns, im->plan.arms, im->plan.look, mesh, nullptr, im->local_pose.data());
     im->has_root_motion = !discard && acc.root_weight > 0.0f;
     im->root_motion = im->has_root_motion
         ? Vec3{acc.root_delta.x / acc.root_weight, acc.root_delta.y / acc.root_weight, acc.root_delta.z / acc.root_weight}
@@ -5851,6 +5902,7 @@ bool plan_pose(AnimTreeRuntime::Impl* im, bool root) {
     bone_shifts(im, plan.shifts);
     limb_pulls(im, plan.limbs);
     bone_turns(im, plan.turns);
+    arm_aims(im, plan.arms);
     head_look(im, plan.look);
     im->playback_yaw = 0;
     auto& memory = im->anim_cache->planning;
@@ -6221,6 +6273,16 @@ void me_tick_controls(AnimTreeRuntime::Impl* im, float dt) {
     }
     for (const auto& control : im->shift_controls)
         tick_control(control.object, fields.strength, fields.target, fields.left);
+    if (!im->arm_controls.empty()) {  // 01222D50
+        const int mode = td_view_mode(im);
+        const auto move = cached_byte(im, im->owner, "MovementState");
+        for (const auto& arm : im->arm_controls) {
+            const float follows = mode == 2 || mode == (arm.right ? 1 : 0) ? 1.f : 0.f;
+            if (read_float(arm.object, fields.strength) != follows)
+                me_set_control_strength(*im->world, arm.object, follows, move == 17 || move == 63 ? .1f : .5f);
+            tick_control(arm.object, fields.strength, fields.target, fields.left);
+        }
+    }
     for (auto* control : {im->head_pitch, im->head_yaw})
         if (control) tick_control(control, fields.strength, fields.target, fields.left);
     for (const auto& eye : im->eye_controls)

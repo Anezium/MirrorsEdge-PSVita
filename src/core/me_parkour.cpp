@@ -388,6 +388,8 @@ void play_custom_anim(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
         // SwingStrafe uses the same clip in reverse along the other side.
         if (rate < 0 && name == names().make("SwingStrafe") && w.get_float(seq, "CurrentTime") == 0.f)
             rt->set_position(seq, rt->playback_length(seq) * -rate, false);
+        // 0x012baaa7: what the camera and the weapon slot play also moves the view.
+        if ((type == 6 || type == 7) && key == slots[type].first) w.set_bool(seq, "bDeltaCameraAnimation", true);
         const bool active = component(w, pawn, "Mesh") == component(w, pawn, mesh);
         me_set_custom_anim_options(w, node, seq, motion && active, rotation);
     };
