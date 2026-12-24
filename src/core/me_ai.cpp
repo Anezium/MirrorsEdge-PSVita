@@ -38,6 +38,31 @@ void td_point_reachable(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     if (result) put_bool(result, me_bot_point_reachable(*vm.world, self, point));
 }
 
+// 011E9C00 puts him at the start, asks 011E91F0 and puts him back. Asking from the start itself gives the same
+// answer and cannot touch anything there.
+void td_point_reachable_from(Vm& vm, Frame& f, Object* bot, uint8_t* result) {
+    Vec3 start{}, end{};
+    vm.get_struct(f, &start, sizeof start);
+    vm.get_struct(f, &end, sizeof end);
+    vm.finish(f);
+    auto* pawn = vm.world->get_object(bot, "Pawn");
+    if (result) put_bool(result, pawn && collision_world() && me_bot_clear_way_from(*vm.world, pawn, start, end));
+}
+
+void td_points_left(Vm& vm, Frame& f, Object* bot, uint8_t* result) {
+    vm.finish(f);
+    // 011E7FB0 counts an extra point precisely when MoveGoal is absent.
+    const int count = apt::property(bot, "RouteCache").array().num;
+    if (result) put_int(result, count + !vm.world->get_object(bot, "MoveGoal"));
+}
+
+void td_pursuit_has_spawned(Vm& vm, Frame& f, Object*, uint8_t* result) {
+    vm.finish(f);
+    // The retail wrapper 011AF0E0 calls 011E8190 directly. Its entire
+    // implementation returns zero, including after Possess.
+    if (result) put_bool(result, false);
+}
+
 void td_path_limits_contains(Vm& vm, Frame& f, Object* limits, uint8_t* result) {
     Vec3 point{};
     vm.get_struct(f, &point, sizeof point);
@@ -1064,6 +1089,9 @@ void register_me_ai_natives(Vm& vm) {
     register_me_path_natives(vm);
     const struct { const char* path; NativeFn fn; } entries[] = {
         {"Engine.Controller.PointReachable", td_point_reachable},
+        {"TdGame.TdAIController.PointReachableFrom", td_point_reachable_from},
+        {"TdGame.TdAIController.PointsLeftInPath", td_points_left},
+        {"TdGame.TdAI_Pursuit.HasSpawned", td_pursuit_has_spawned},
         {"Engine.Controller.CanSee", td_can_see},
         {"TdGame.TdGrenadeTargetArea.IsPawnInArea", td_in_grenade_area},
         {"Engine.Controller.StopLatentExecution", td_stop_latent},

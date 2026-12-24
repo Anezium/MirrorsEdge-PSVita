@@ -1,5 +1,6 @@
 // The physics of the run and the climb along a wall. The file is included, not linked, to reach its local functions.
 #include "core/movement.cpp"
+#include "core/me_navigation.h"
 #include "core/me_parkour.h"
 
 #include "host.h"
@@ -162,6 +163,17 @@ const pcbench::Register link("guard_link", [](Bench& b) {
         world->moves = world->traces = 0;
         me_prepare_bot_path(b.world, b.object("bot"), b.object("pawn"), b.object("spec"), b.object("goal"));
         if (b.has("event.traces")) b.loose("event.traces") = uint32_t(world->traces);
+    };
+});
+const pcbench::Register from_there("reachable_from", [](Bench& b) {
+    auto world = std::make_shared<CannedWorld>(b);
+    set_collision_world(world.get());
+    world->actor = b.object("wall");
+    return [&b, world] {
+        world->traces = 0;
+        const auto place = [&](const std::string& key) { return Vec3{b.number(key + "+0"), b.number(key + "+4"), b.number(key + "+8")}; };
+        b.loose("ret") = me_bot_clear_way_from(b.world, b.object("pawn"), place("start"), place("end"));
+        b.loose("event.traces") = uint32_t(world->traces);
     };
 });
 }  // namespace

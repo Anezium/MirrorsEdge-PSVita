@@ -54,6 +54,8 @@ float distance(Vec3 a, Vec3 b) {
     const float x = b.x - a.x, y = b.y - a.y, z = b.z - a.z;
     return std::sqrt(x*x + y*y + z*z);
 }
+// With the wide sum of the PC.
+float exact_length(Vec3 v) { return float(std::sqrt((double(v.y)*v.y + double(v.z)*v.z) + double(v.x)*v.x)); }
 float distance_xy(Vec3 a, Vec3 b) {
     const float x = b.x - a.x, y = b.y - a.y;
     return std::sqrt(x*x + y*y);
@@ -975,6 +977,41 @@ bool pass_node(World& w, Object* bot, Object* pawn, Vec3 at, Vec3 point, float a
     return true;
 }
 
+Vec3 minus(Vec3 a, Vec3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+float dot(Vec3 a, Vec3 b) { return (a.z*b.z + a.y*b.y) + a.x*b.x; }
+
+// 011ED320. He must walk to node i of his route, because the next one is a jump or a vault that wants a straight run.
+bool forced_to_walk(World& w, Object* bot, int i) {
+    auto *node = route_node(w, bot, i), *next = route_node(w, bot, i + 1);
+    if (!node) return false;
+    auto *pawn = w.get_object(bot, "Pawn"), *body = w.get_object(bot, "myPawn");
+    const auto place = [&](Object* o) { return w.get_vec(o, "Location"); };
+    const Vec3 leg = i ? minus(place(node), place(route_node(w, bot, i - 1))) : minus(w.get_vec(bot, "Destination"), place(pawn));
+    const float length = exact_length(leg);
+    if (!(length < 500.f)) return false;
+    if (apt::is_a(node, "TdMoveNode_GrabHeave")) return true;
+    if (!next || !w.get_bool(next, "bNeedsVelocityToTrigger")) return false;
+    if (apt::is_a(next, "TdMoveNode") && w.get_bool(next, "bForceWalkToStartNode")) return true;
+    const auto walking = w.get_byte(body, "CurrentWalkingState");
+    // The PC reads a third node even when the route has two.
+    if (auto* third = route_node(w, bot, 2); !i && walking == 4 && third) {
+        const Vec3 heading = w.get_vec(body, "DirectionOfMovement");
+        if (dot(heading, me_safe_normal(minus(place(next), place(pawn)), true)) > .94f &&
+            dot(heading, me_safe_normal(minus(place(third), place(next)), true)) > .94f) return false;
+    }
+    const Vec3 after = minus(place(next), place(node));
+    const float after_length = exact_length(after), a = 1.f / length, b = 1.f / after_length;
+    const float cosine = dot({b*after.x, b*after.y, b*after.z}, {a*leg.x, a*leg.y, a*leg.z});
+    if (!i && ((length < 300.f && walking != 4 && cosine < .7f) || (length < 400.f && !walking && cosine < .2f))) return true;
+    return short_run(cosine, after_length);
+}
+
+void td_forced_walk(Vm& vm, Frame& f, Object* bot, uint8_t* result) {
+    const int offset = vm.get_int(f);
+    vm.finish(f);
+    if (result) put_bool(result, forced_to_walk(*vm.world, bot, offset));
+}
+
 // Ordinary walking path through ATdBotPawn::moveToward (01238760).
 bool walk_toward(World& w, Object* bot, Object* pawn, Vec3 point, Object* goal) {
     const float dt = w.get_float(pawn, "ThisTick");
@@ -1164,6 +1201,17 @@ void td_move_to(Vm& vm, Frame& f, Object* bot, uint8_t*) {
     start_move<false>(vm, bot, pawn, nullptr, dest, focus, 0.f, false);
 }
 
+void td_controller_move_to(Vm& vm, Frame& f, Object* bot, uint8_t* result) {
+    // 011E7DA0 runs both script callbacks before execMoveTo reads its arguments.
+    auto& w = *vm.world;
+    w.event(bot, "ClearMovementFlags");
+    w.event(bot, "ClearRouteCache");
+    w.set_bool(bot, "bFirstDestination", true);
+    if (auto* pawn = w.get_object(bot, "Pawn"))
+        w.set_vec(bot, "StartingLocation", w.get_vec(pawn, "Location"));
+    td_move_to(vm, f, bot, result);
+}
+
 }  // namespace
 
 namespace {
@@ -1335,6 +1383,8 @@ void register_me_path_natives(Vm& vm) {
         {"Engine.NavigationPoint.Usage", td_usage},
         {"TdGame.TdAIController.UpdateCurrentRouteDist", td_update_distance},
         {"TdGame.TdAIController.EnoughSpaceForStartMove", td_enough_space},
+        {"TdGame.TdAIController.IsForcedToWalkToNextNode", td_forced_walk},
+        {"TdGame.TdAIController.TdMoveTo", td_controller_move_to},
     };
     for (auto& entry : entries)
         if (!vm.register_native(entry.path, entry.fn))

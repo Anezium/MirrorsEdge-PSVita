@@ -16,6 +16,7 @@
 #include <string>
 
 #include "me_navigation.h"
+#include "me_path_fields.h"
 #include "actor_collision.h"
 #include "animtree.h"
 #include "audio_runtime.h"
@@ -2615,6 +2616,48 @@ void bot_jump_landing(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     }
     if (result) std::memcpy(result, &point, sizeof point);
 }
+
+// UTdMove_BotLanding 0x012406f0: how far the route goes on in the way that he runs, up to a node with another move.
+float landing_stretch(World& w, Object* move) {
+    auto* pawn = w.get_object(move, "PawnOwner");
+    auto* bot = pawn ? w.get_object(pawn, "Controller") : nullptr;
+    const auto way = pawn ? w.get_vec(pawn, "VelocityDir2D") : Vec3{};
+    float stretch = float(std::sqrt(Extended(way.x)*way.x + Extended(way.y)*way.y));
+    if (!bot || !apt::is_a(bot, "TdAIController")) return stretch;
+    const auto from = w.get_vec(pawn, "Location");
+    const auto route = apt::property(bot, "RouteCache");
+    for (int i = 1, count = route.array().num; i < count; ++i) {
+        auto* node = route.element(i).object();
+        if (!node) break;
+        const auto place = w.get_vec(node, "Location");
+        float x = place.x - from.x, y = place.y - from.y, z = 0.f;
+        const float square = y*y + x*x;
+        const float distance = detmath::sqrt(square);
+        if (square > 1.e-8f) {
+            const float inverse = pc_inv_sqrt(square);
+            x *= inverse, y *= inverse, z *= inverse;
+        }
+        if (.8f > (y*way.y + z*way.z) + x*way.x) break;
+        if (w.get_bool(node, "bIsSpecialMove")) {
+            auto* next = i + 1 < count ? route.element(i + 1).object() : nullptr;
+            auto* link = path::reach_spec(node, next);
+            // After the last node the PC asks for a link to nothing. One into a level that is not there has no end.
+            const auto links = apt::property(node, "PathList");
+            for (int k = 0; !next && !link && k < links.array().num; ++k) {
+                auto* held = links.element(k).object();
+                if (held && !path::endpoint(held)) link = held;
+            }
+            if (!link || !apt::is_a(link, "TdReachSpec_Jump") || w.get_bool(link, "MustJump")) return distance - 50.f;
+        }
+        stretch = distance;
+    }
+    return stretch;
+}
+void landing_stretch_native(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    const float stretch = landing_stretch(*vm.world, self);
+    if (result) std::memcpy(result, &stretch, sizeof stretch);
+}
 }  // namespace
 
 void me_tick_bot_move(World& w, Object* pawn, float dt) {
@@ -3557,6 +3600,7 @@ void register_me_parkour_natives(World& world, Vm& vm) {
         {"TdGame.TdMove_Jump.IsOkToJump", is_ok_to_jump},
         {"TdGame.TdMove_JumpBot_Base.GetPreciseLandingLocation", bot_jump_landing},
         {"TdGame.TdMove_BotJump.GetPreciseLandingLocation", bot_jump_landing},
+        {"TdGame.TdMove_BotLanding.CalculateLandingStretch", landing_stretch_native},
         {"TdGame.TdMove_VaultBot.GetPreciseLocation", bot_vault_location},
         {"TdGame.TdMove_VaultBot.GetPreciseRotation", bot_vault_rotation},
         {"TdGame.TdMove_Barge.FindAdditionalTargets", barge_targets},
