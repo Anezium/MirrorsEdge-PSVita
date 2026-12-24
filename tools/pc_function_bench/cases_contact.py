@@ -191,3 +191,25 @@ for name, pc, end, cls in (('hard_attach', 0xB8E9E0, 0xB8EB0A, 'InterpActor'), (
         tables={SINES: PC_SINES}, globals={0x1FF8BD0: 0x1FF8BD0, 0x1FF8BD4: 0}, arrays={'guard.Attached': 2}, empty=['self.StateFrame'],
         stubs={0x5EE270: Stub('strike off the list', 1, struck), 0x40ADC0: Stub('add to the list', 3, listed), 0xB8F460: Stub('Detach', 1, told('Detach', 'guard')), 0xB8F4B0: Stub('Attach', 1, told('Attach', 'guard')),
                0x11090D0: Stub('find a script function', 3, find), 0xB8E5D0: Stub('run a script function', 3, tell('BaseChange'))}, note='without a skeleton below'))
+
+
+# A noise: the last two of a person are kept, and one that is no news is not told.
+def close_noise(v, r):
+    """The old noises near the new one, in place, in time and in strength."""
+    v['level.TimeSeconds'] = v['now']
+    who, now, loud = 'maker' if 'maker.Location+0' in v else 'she', real(v['now']), real(v['loudness'])
+    for n in (1, 2):
+        if r.random() < .7:
+            for k in range(3):
+                v[f'she.noise{n}spot+{4 * k}'] = bits(real(v[f'{who}.Location+{4 * k}']) + r.uniform(-34, 34))
+        v[f'she.noise{n}time'] = bits(now - r.choice([0, .05, .179, .18, .181, .199, .2, .201, .5, 3.]))
+        v[f'she.noise{n}loudness'] = bits(loud * r.choice([.3, .89, .9, .91, 1., 1.2]))
+
+
+for name, who in (('noise', 'maker'), ('noise_of_her', 'she')):
+    CASES.append(Case(name, 0xF2EB70, 0xF2EE2A, 'src/core/natives_engine.cpp:record_pawn_noise', {'she': 'TdPlayerPawn', 'mind': 'TdPlayerController', 'level': 'WorldInfo', **({'maker': 'InterpActor'} if who == 'maker' else {})},
+        [F('now', 'f', 1, 4000, far=False), F('loudness', 'f', 0, 2, far=False), F('level.TimeSeconds', 'f', choices=[0]), F('level.bPlayersOnly', 'b', choices=[0, 0, 0, 1]), F('level.NetMode', 'y', choices=[0]), F('she.SoundDampening', 'f', choices=[bits(1.), bits(.5)]), *[F(f'{who}.Location+{4 * k}', 'f', -20000, 20000, far=False) for k in range(3)],
+         *([F('maker.Owner', 'r:she')] if who == 'maker' else []), *[F(f'she.noise{n}{f}', 'f', 0, 1) for n in (1, 2) for f in ('time', 'loudness', 'spot+0', 'spot+4', 'spot+8')]],
+        [(f'she.noise{n}{f}', 'f') for n in (1, 2) for f in ('time', 'loudness', 'spot+0', 'spot+4', 'spot+8')], title='APawn::vf_370, the noise is kept, and vf_374', this='she', args=['&' + who, 'loudness', 0, 0], host_args=[], shape=close_noise, edges=False,
+        refs={f'{who}.Instigator': 'she', 'she.Instigator': 'she', 'she.Controller': 'mind', 'she.WorldInfo': 'level'}, globals={0x1FFBCA4: 0x3000}, code=[(0xF2E1F0, 0xF2E225)], stubs={0xB82C60: Stub('the first controller', 0, lambda m, this, args: 0)},
+        words=None, note='who hears it has its own case (0x00fa67e0)'))

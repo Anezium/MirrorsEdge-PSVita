@@ -281,3 +281,24 @@ std::function<void()> longest(Bench& b) {
 
 pcbench::Register ramps("sound_ramp", ramp), tests("sound_occlusion", test), waves("longest_wave", longest);
 }  // namespace
+
+// The clock of the world, for a case that names it "now".
+template<auto Member> struct OpenClock {
+    friend double& clock_of(amr::World& w) { return w.*Member; }
+};
+double& clock_of(amr::World& w);
+template struct OpenClock<&amr::World::time_>;
+namespace {
+const auto noise = [](pcbench::Bench& b, const char* who) -> std::function<void()> {
+    return [&b, self = b.object(who)] {
+        clock_of(b.world) = b.number("now");
+        const auto* fn = b.world.linker().find_function(self->cls, amr::names().make("MakeNoise"));
+        std::vector<uint8_t> parms(size_t(fn->props_size) + 16, 0);
+        std::memcpy(parms.data() + fn->find_prop(amr::names().make("Loudness"))->offset, &b.loose("loudness"), 4);
+        b.vm.call(self, const_cast<amr::Function*>(fn), parms.data(), true);
+        clock_of(b.world) = 0.;
+    };
+};
+const pcbench::Register noise_thing("noise", [](pcbench::Bench& b) { return noise(b, "maker"); });
+const pcbench::Register noise_her("noise_of_her", [](pcbench::Bench& b) { return noise(b, "she"); });
+}  // namespace
