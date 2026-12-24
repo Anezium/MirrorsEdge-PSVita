@@ -1,0 +1,93 @@
+// Inside of the data part: what a class of data provider does. Only data_*.cpp includes this.
+// The number behind a function is the byte offset in the PC vtable of UIDataProvider, UIDataStore
+// or of the two list interfaces (E: element provider, C: cell provider).
+#pragma once
+
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "core/ui/ui.h"
+#include "core/vm.h"
+
+namespace amr::ui {
+
+struct Field {
+    std::string name;
+    FieldType type = FieldType::Property;
+    std::vector<Object*> providers;
+};
+
+// Where a markup leads: a provider, the text of the field there, and the number behind a ';'.
+struct Target {
+    Object* provider = nullptr;
+    std::string field;
+    int32_t index = -1;
+};
+
+class Provider {
+public:
+    virtual ~Provider() = default;
+    virtual void fields(Runtime&, Object* self, std::vector<Field>& out) const {}                              // 124
+    virtual bool get(Runtime&, Object* self, const std::string& field, int32_t index, FieldValue& out) const;  // 11C
+    virtual bool set(Runtime&, Object* self, const std::string& field, int32_t index, const FieldValue&) const {
+        return false;                                                                                          // 120
+    }
+    virtual bool parse(Runtime&, Object* self, const std::string& markup, Target& out) const;                  // 13C
+    virtual Object* default_provider(Runtime&, Object* self) const { return self; }                           // 134
+    virtual bool writable(Runtime&, Object* self) const;  // WriteAccessType, byte 3C
+
+    virtual void initialize(Runtime&, Object* self) const {}                       // 144, 148
+    virtual void registered(Runtime&, Object* self, Object* player) const;         // 14C
+    virtual void unregistered(Runtime&, Object* self, Object* player) const;       // 150
+
+    // The lists. `self` is the object that resolve_list gave.
+    virtual Object* resolve_list(Runtime&, Object* self, const std::string& field) const { return nullptr; }   // 154
+    virtual void tags(Runtime&, Object* self, const std::string& field, std::vector<Name>& out) const {}       // C 08
+    virtual bool rows(Runtime&, Object* self, const std::string& field, std::vector<int32_t>& out) const { return false; }  // E 10
+    virtual bool enabled(Runtime&, Object* self, const std::string& field, int32_t row) const { return true; } // E 14
+    virtual bool cell(Runtime&, Object* self, const std::string& field, int32_t row, Name tag, FieldValue& out) const {
+        return false;                                                                                          // C 10
+    }
+};
+
+// The table of a class: the entry of the nearest super class that has one.
+const Provider& provider(const Object* self);
+void provider_class(const char* path, std::unique_ptr<Provider> entry);
+
+// The two cuts of a markup. Splits at the first ':', else at the first '.' (00cc0790).
+bool cut_provider(std::string& markup, std::string& first);
+// Takes ";12" off the end, gives 12, or -1 without one (00cc0950).
+int32_t cut_index(std::string& field);
+
+// Script properties of a data object.
+uint8_t* slot(Object* object, const char* name, const Property** property = nullptr);
+int32_t get_int(const Object* object, const char* name, int32_t fallback = 0);
+void set_int(Object* object, const char* name, int32_t value);
+std::string get_text(const Object* object, const char* name);
+void set_text(Object* object, const char* name, const std::string& value);
+bool same_text(const std::string& a, const std::string& b);  // letters of any case
+Object* make(Runtime&, const char* type, Object* outer, const char* name = nullptr);
+
+// The stores of a client, the script object Engine.DataStoreClient.
+Object* find_store(const Object* client, const std::string& tag);
+bool add_store(Runtime&, Object* client, Object* store, Object* player);
+bool remove_store(Runtime&, Object* client, Object* store);
+Object* create_store(Runtime&, Object* client, Class* type);
+void start_stores(Runtime&, Object* client, Object* player);
+
+// Runtime::start calls this once its interaction exists: the client, then the stores of the configuration.
+bool start_data(Runtime&, Object* player, std::string* error);
+void stop_data(Runtime&);
+
+// Every setting at the value a new player has (011b9780).
+void profile_defaults(World& world, Object* profile);
+
+// Each file adds its classes.
+void add_stores(Runtime&);
+void add_resources(Runtime&);
+void add_profile(Runtime&);
+void add_styles(Runtime&);
+
+}  // namespace amr::ui
