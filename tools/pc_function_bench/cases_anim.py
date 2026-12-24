@@ -406,6 +406,10 @@ control_case('arm_strength_moves', 0x1222D50, 0x1222E1B, 'TdSkelControlAim1p', [
              F('pawn.WeaponAnimState', 'y', 0, 4), F('pawn.CurrentWalkingState', 'y', 0, 5)] + ARMS + [F(f'{m}.AimMode', 'y', 0, 4) for m in ARM_MOVES], [], 'UTdSkelControlAim1p::TickSkelControl',
              {'weapon': 'TdWeapon', **ARM_MOVES}, [(0x12BA920, 0x12BAA50), (0x11F2D70, 0x11F2D76), (0x12B0900, 0x12B0914)], {f'pawn.Moves[{m[4:]}]': m for m in ARM_MOVES}, {0xF2DFE0: Stub('IsHumanControlled', 0, lambda m, this, args: 1)}, {'pawn.Moves': 64}, given=False)
 EFFECTOR = [(f'self.EffectorLocation+{n}', 'f') for n in (0, 4, 8)]
+# The eyes of a policeman. No script and no tree of the game changes LookAtAlpha: 1, its target 1, no time to go.
+control_case('eye_tick', 0xD13860, 0xD13911, 'TdSkelControlLookAt', [F('self.LookAtAlpha', 'f', choices=[bits(1.)]), F('self.LookAtAlphaTarget', 'f', choices=[bits(1.)]),
+             F('self.LookAtAlphaBlendTimeToGo', 'f', choices=[0])], [('self.LookAtAlpha', 'f'), ('self.LookAtAlphaTarget', 'f'), ('self.LookAtAlphaBlendTimeToGo', 'f')],
+             'USkelControlLookAt::TickSkelControl', given=False, note='the strength of the look itself is 1 in the whole game, as asked here')
 control_case('recoil', 0x1222B60, 0x1222BD6, 'TdSkelControlRecoil', [F('self.RecoverDelay', 'f', -.01, .2, far=False), F('self.EffectorLocation+0', 'f', -1, 12),
              F('self.InterpFactor', 'f', 0, 20), F('self.MinInterpValue', 'f', 0, 1)], EFFECTOR[:1] + [('self.RecoverDelay', 'f')], 'UTdSkelControlRecoil::TickSkelControl')
 
