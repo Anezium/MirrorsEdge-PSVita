@@ -3210,7 +3210,7 @@ void patrol_weapon_run(const char* data, const char* stage, int hz, int item, co
     };
     place(first, 115, 0, 0);
     CHECK(w.event(pc, "MaintainEnemyList"));
-    const int duration = (empty ? 4 : 2) * hz;
+    int duration = (empty ? 4 : 2) * hz;
     const auto* pickup = w.linker().find_class("TdGame.TdPickup");
     Object *cop_drop = nullptr, *player_drop = nullptr;
     bool armed = false, cooldown = false, available = false;
@@ -3223,6 +3223,8 @@ void patrol_weapon_run(const char* data, const char* stage, int hz, int item, co
         pad.buttons = i < hz/10 || u == duration ? MeTriangle :
                       u >= 0 && u < duration && u % (hz/2) < 3 ? MeSquare : 0;
         step();
+        // One shot each half second. The bullets scatter: two more at most.
+        if (!empty && u == duration - 1 && hp(second) > 0 && duration < 3*hz) duration += hz/2;
         armed |= w.get_object(player, "Weapon") != nullptr;
         if (hp(second) != health.back()) health.push_back(hp(second));
         if (!player_drop) {
@@ -3230,7 +3232,7 @@ void patrol_weapon_run(const char* data, const char* stage, int hz, int item, co
                 if (!w.is_live(o) || !o->is_a(pickup)) continue;
                 const int rounds = apt::property(o, "AmmoCount").as<int>(PropKind::Int);
                 if (rounds == 8) cop_drop = o;
-                if (u >= duration && rounds == (empty ? 0 : 4)) player_drop = o;
+                if (u >= duration && rounds == (empty ? 0 : 8 - 2*duration/hz)) player_drop = o;
             }
         }
         if (!player_drop || !w.is_live(player_drop)) continue;
