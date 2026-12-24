@@ -164,7 +164,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 216)
+## Behaviour of the original engine (`rule`, 217)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -221,6 +221,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Text of the interface is measured, cut and placed as on the PC](rule-interface-text.md) | engine | host-proven | The real menus run in our VM. |
 | [The bones of a mesh do not depend on who asked before](rule-mesh-bones-asked-twice.md) | engine | host-proven | In Jacknife the game stops when Stormdrain_StdP_Spt arrives: "native export is unavailable after package release". |
 | [The chest keeps its own direction when the legs play another clip](rule-chest-in-body-space.md) | engine | host-proven | A body that walks or turns with one clip and holds a gun with another one had its chest, arms and gun turned by its hips. |
+| [The fade track of a scene moves the fade of the camera, as SeqAct_CameraFade does](rule-scene-camera-fade.md) | engine | host-proven | Four scenes fade the picture to or from black, and ours showed the bare scene: the end of the canals (`Stormdrain_Std`, black in 3 of its 10 seconds), two scenes of `Stormdrain_StdE`, and the end of the convoy chase (`Convoy_Chase`, 5 seconds). |
 | [The graph of a prefab is a template, only the graph of a level runs](rule-prefab-graph-is-a-template.md) | engine | host-proven | A level package also holds the prefabs it places, each with its own Kismet graph. |
 | [The invisible volumes answer who passes them as on the PC](rule-volumes-that-let-pass.md) | engine | host-proven | Nobody had compared the rule that says which actor stops which. |
 | [The menus read and write settings, choose chapters and start a game with the operations of the PC](rule-interface-data-actions.md) | engine | host-proven | Eight operations of the menus had no code: the chapter page could not say which chapter it starts, and the sliders of the options could not publish their value. |

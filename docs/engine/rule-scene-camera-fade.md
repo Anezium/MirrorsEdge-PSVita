@@ -24,8 +24,7 @@ seconds). A fifth track, in `Edge_Pt2`, asks for 0.002 at most.
   drawing step serves both.
 - The group of a director holds the controller of the player (0x00e4f380). In any other group the track does nothing.
 
-## What the renderer has to do
-The PC mixes the fade inside its tone mapping (constants 0x012d64e0, colour from 0x00b40670), on the linear colour after
+The renderer still has to draw it. The PC mixes the fade inside its tone mapping (constants 0x012d64e0, colour from 0x00b40670), on the linear colour after
 the desaturation and before the display gamma and the colour curves: `colour (1 - amount) + FadeColor / 255 amount`. The
 colour has no gamma conversion.
 
