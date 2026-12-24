@@ -32,11 +32,12 @@ NEON takes a denormal as zero on the console: smaller than 1e-38, where one step
 MEASURED on x86: `audio_mixer_short_loop_gives_the_same_bits` plays the same voices through both loops (one and two channels, block edges,
 loops of 1 sample and more, pitch 0.1 to 4, the end of the wave): 78,910,462 samples, 25,998,502 not zero, 0 different; 1,996 waves with a loop,
 2,350 that ended. `audio_ima_decode_is_the_plain_algorithm` compares the table with the plain algorithm. 36 audio tests passed, 0 failed.
-MEASURED on the code of the console compiler, NEON path, in an ARM emulator: 750 voices, 4,800,000 samples, 4,328,235 not zero, 0 different, with
-the denormal modes of the processor off and on. The place in the wave at the end is the same too. Not yet run on the console.
+MEASURED on the code of the console compiler, NEON path, in an ARM emulator: 250 voices, 1,600,000 samples, 1,442,745 not zero, 0 different. The same
+250 voices give 0 different in each of the three denormal modes of the processor that were tried. The place in the wave at the end is the same too. Not yet run on the console.
 
 ## Gain
-Instructions per voice sample at pitch 1, decoding included, MEASURED (console code in the emulator, counted; x86 by the processor counter):
+Host: MEASURED instructions per voice sample at pitch 1, decoding included (x86 by the processor counter; the code of the console compiler
+counted in the emulator):
 
 | voice | console before | console after | x86 before | x86 after |
 |---|---|---|---|---|
@@ -44,7 +45,7 @@ Instructions per voice sample at pitch 1, decoding included, MEASURED (console c
 | two channels | 175.8 | 54.4 | 194.7 | 74.2 |
 | silent | 50.7 | 4.8 | 34.4 | 2.9 |
 
-COMPUTED for 32 heard voices, 1,600 samples per tick, 444 MHz, 0.8 instruction per cycle (a guess, the console decides): one channel
+Vita: not measured on the console yet. COMPUTED for 32 heard voices, 1,600 samples per tick, 444 MHz, 0.8 instruction per cycle (a guess, the console decides): one channel
 7.3 to 1.8 million instructions, 20.6 to 5.0 ms of 33.3; two channels 9.0 to 2.8 million, 25.3 to 7.8 ms.
 
 ## Limits and reuse
