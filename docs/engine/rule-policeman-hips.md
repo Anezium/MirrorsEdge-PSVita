@@ -29,4 +29,5 @@ to the legs in each tick of a start or a stop, and the legs have the yaw of the 
 
 ## Limits and reuse
 - The place of the hips was not compared with a recording of the PC: no recording holds the bones.
-- `LegRotation` decides nothing about where he goes. The change can only be seen.
+- It is more than a look: `TdBotPawn.Turn` starts a turn on the spot from the angle between the legs and the body, so the yaw
+  of the legs also decides when he turns, and so when he fires. An earlier text here said the opposite.
