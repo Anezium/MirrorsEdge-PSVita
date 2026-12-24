@@ -4,6 +4,7 @@
 // (docs/KISMET.md records the evidence and the order).
 #pragma once
 
+#include <cstdlib>
 #include <functional>
 #include <map>
 #include <memory>
@@ -140,6 +141,7 @@ public:
     // Originator is the actor. Returns the number of events fired.
     int notify_destroyed(Object* actor);
     bool activate_input(Object* op, int input_index);
+    void force_input(Object* op, int input_index);  // ForceActivateInput of the scripts
     bool ui_command(Object* movie, const std::string& command, const std::string& argument);
     // Restore a serialized DelayedActivatedOps entry without replaying its
     // activator or applying the authored input delay a second time. The level
@@ -225,6 +227,8 @@ public:
     const std::vector<Spawned>& spawned() const { return spawned_; }
     std::vector<std::string> spawned_report(int frame);
 
+    // The scan of the output links in the order of the objects, one link a tick.
+    void use_scan_order(bool on) { scan_order_ = on; }
 private:
     struct SavedActivation {
         std::string path;
@@ -275,6 +279,42 @@ private:
     };
 
     void tick_sequences(float dt);
+    // Mirror's Edge: the order of the PC (0x00e12300, 0x00e11ae0). An action
+    // is started, updated and followed through its links in one step, and the
+    // branch of a link runs whole before the next link.
+    struct Queued {
+        Object* op;
+        uint64_t inputs;  // the inputs with an impulse; none for an event
+    };
+    struct Expired {
+        Object* seq;
+        Object* op;
+        int input;
+    };
+    struct QueuedEvent {
+        Object* event;
+        Object* originator;
+        Object* instigator;
+        std::vector<int> outputs;
+    };
+    void rebuild_schedule();
+    void expire_delays(float dt);
+    void tick_chains(float dt);
+    void run_chain(Object* seq, std::vector<Queued>& chain, float dt);
+    void run_queued(Object* seq, const Queued& next, float dt);
+    void give_impulses(Object* op, uint64_t inputs);
+    bool queue_op(Object* seq, Object* op, int input, bool top);
+    void queue_impulses();
+    bool sequence_runs(Object* seq) const;
+    ActiveOp* running(Object* seq, Object* op);
+    bool step_active(ActiveOp& a, float dt, bool* produced);
+    void take_outputs(Object* op, int32_t offset, int32_t stride,
+                      const std::function<void(Object*, int)>& direct);
+    bool scan_order_ = std::getenv("ME_OLD_KISMET") != nullptr;  // to compare
+    Object* executing_ = nullptr;
+    std::unordered_map<Object*, std::vector<Queued>> chains_;  // the last one runs first
+    std::vector<Expired> expired_;
+    std::vector<QueuedEvent> queued_events_;  // fired again before their first activation ran
     void bind();
     void discover(const std::vector<std::string>& packages);
     struct CheckpointDescriptor {
@@ -308,6 +348,7 @@ private:
     bool call_update(Object* op, float dt, bool* returned_true);
 
     bool fire_output(Object* op, int index);
+    bool chained() const;  // the order of the PC, Mirror's Edge
     uint8_t* input_link(Object* op, int index) const;
     struct SequenceObjects;
     void process_impulses(SequenceObjects& entries);
@@ -413,7 +454,7 @@ private:
     Class* seq_action_class_ = nullptr;
     Class* latent_class_ = nullptr;
     bool deliver_event(Object* event, Object* originator, Object* instigator,
-                       const std::vector<int>* output_indices);
+                       const std::vector<int>* output_indices, bool again = false);
     Class* interp_class_ = nullptr;
     bool ticking_ = false;
     bool flush_requested_ = false;
@@ -458,6 +499,7 @@ private:
         Object* seq;
         SequenceObjects* entries;
         std::vector<ActiveOp>* active;
+        std::vector<Queued>* chain;
         uint64_t seen_native = 0;
         uint64_t seen_script = 0;
     };

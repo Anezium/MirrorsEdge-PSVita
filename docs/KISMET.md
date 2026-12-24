@@ -144,6 +144,35 @@ The order this runtime implements, matching those functions:
    point manager. The engine events that fire at level start are the two
    `SeqEvent_LevelLoaded` objects.
 
+### Order inside a tick, Mirror's Edge
+
+Read in the PC program: sequence tick 0x00e12300, its loop 0x00e11ae0, the queue 0x00e0e530, an event 0x00e123d0. Each
+sequence keeps one list of ops, and takes the last one.
+
+1. A sequence runs when it and all its parents have `bEnabled`. Its own ops first, then each nested sequence, same dt.
+2. The links with a delay count down. One that ends gives its impulse and puts its op at the bottom of the list, unless the
+   input is disabled.
+3. While the list has ops, at most 999 steps:
+   - the last op is activated, then updated in the same step with the dt of the tick;
+   - an op that ends, and a latent op that goes on, send their impulses. A link with a delay goes to the list of
+     delays, one record per op and input. The other links put their op on top of the list, the last link first, so
+     the first link of the first output runs first, and its whole branch before the second link;
+   - an op already in the list is not added twice. It receives the impulse all the same.
+4. The latent ops that go on are put back on top, for the next tick.
+
+What follows from it:
+
+- A chain without a delay runs whole in one tick, depth first.
+- An event queues itself at the bottom, or on top with `bPushTop`. It runs in the next pass of its sequence.
+- `ActivateCount` of an event grows when it is asked, not when it runs, so `MaxTriggerCount` 1 holds against a second touch
+  in the same tick. An event that `CheckActivate` repeats at the start of the match does not count twice.
+- No event is taken before the world has begun play (0x00e067b0): the events of the first level wait for the start of the match.
+- `SeqAct_Delay` (0x00e088a0) does not count down in the tick that starts it.
+- A film gives its outputs one update after it stops (0x00e522e0, 0x00e44f80).
+
+`Kismet::chained()` tells which order runs. Alice keeps the older pass over all outputs, one link of a chain per tick. On a host
+`ME_OLD_KISMET=1` gives that pass to Mirror's Edge too, for comparison.
+
 ## Runtime mapping and divergences
 
 `src/core/kismet.cpp` implements steps 1-5 and registers 24 Kismet natives
