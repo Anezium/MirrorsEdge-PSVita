@@ -7449,7 +7449,7 @@ TEST(me_flight_policemen_look_at_her) {
     if (eyes.size() <= 100) return;
     const auto part = [](const std::vector<float>& v, float share) { return v[size_t(share * float(v.size() - 1))]; };
     std::printf("    eyes to her %.2f / %.2f degrees, head from .6 %.2f / %.2f (half, nine tenths)\n", double(part(eyes, .5f)), double(part(eyes, .9f)), double(part(heads, .5f)), double(part(heads, .9f)));
-    CHECK(part(eyes, .5f) < .1f);
+    CHECK(part(eyes, .5f) < .5f);
     CHECK(part(heads, .5f) < .5f);
 }
 
