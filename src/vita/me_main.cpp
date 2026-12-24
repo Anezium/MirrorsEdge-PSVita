@@ -36,6 +36,7 @@
 #include "core/me_save.h"
 #include "collision_revision.h"
 #include "core/me_sp01.h"
+#include "core/me_ragdoll.h"
 #include "core/particle_life.h"
 #include "core/template_copy.h"
 #include "core/me_world.h"
@@ -1171,6 +1172,8 @@ int main() {
         std::fprintf(file, "ME sources_slow=%d\n", amr::sources_slow);
         amr::templates_together = sceIoGetstat(AMR_VITA_DATA_ROOT "/templates_together.flag", &mode_stat) == 0;
         std::fprintf(file, "ME templates_together=%d\n", amr::templates_together);
+        amr::ragdoll_open = sceIoGetstat(AMR_VITA_DATA_ROOT "/ragdoll_open.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME ragdoll_open=%d\n", amr::ragdoll_open);
         experiments.stream_fixed = sceIoGetstat(AMR_VITA_DATA_ROOT "/stream_elastic.flag", &mode_stat) != 0;
         std::fprintf(file, "ME stream_fixed_budget=%d stream_elastic=%d\n", experiments.stream_fixed, !experiments.stream_fixed);
         experiments.stream_wait_flat = sceIoGetstat(AMR_VITA_DATA_ROOT "/stream_wait_flat.flag", &mode_stat) == 0;

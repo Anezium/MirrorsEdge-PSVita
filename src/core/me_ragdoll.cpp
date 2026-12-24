@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 
 #include "animtree.h"
 #include "me_trace.h"
@@ -12,6 +13,7 @@
 
 namespace amr {
 size_t me_ragdoll_questions = 0;
+bool ragdoll_open = std::getenv("ME_RAGDOLL_OPEN") != nullptr;
 namespace {
 
 // UE3 world units per physics metre, SDK skin width and the default
@@ -469,7 +471,7 @@ void MeRagdoll::step(Object* pawn, float gravity, float dt) {
     }
     initial_ = false;
     // One hand on a rail counts for less than a body on the ground.
-    resting_time_ = !resting ? 0 : resting_time_ + (4 * resting >= bodies_.size() ? dt : dt / 3);
+    resting_time_ = !resting || ragdoll_open ? 0 : resting_time_ + (4 * resting >= bodies_.size() ? dt : dt / 3);
     quiet_time_ = stable && supported ? quiet_time_ + dt : 0;
     asleep_ = quiet_time_ >= kWakeSeconds;
 }
@@ -492,7 +494,7 @@ void MeRagdoll::advance(World& w, Object* component, const SkelMesh& mesh, float
                 part.loose = true;
                 part.side = {};
             }
-            for (auto& body : bodies_) if (!body.loose) body.beside(component->outer, origin_, pending_);
+            for (auto& body : bodies_) if (!body.loose && !ragdoll_open) body.beside(component->outer, origin_, pending_);
         }
         while (pending_ + 1.e-6f >= step_time && !asleep_) {
             step(component->outer, gravity, step_time);

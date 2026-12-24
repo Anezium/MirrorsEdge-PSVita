@@ -7,6 +7,8 @@
 
 namespace amr {
 class World;
+// The fall of before the walls: ME_RAGDOLL_OPEN on the host, ragdoll_open.flag on the console.
+extern bool ragdoll_open;
 extern size_t me_ragdoll_questions;  // box sweeps of the parts so far, for the tests and the cost
 
 // Full physics handoff for a fallen TdBotPawn. This owns a copy of the
