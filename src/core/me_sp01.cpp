@@ -682,8 +682,9 @@ void tick_bot_legs(World& w, Object* pawn) {
         if (turned)
             if (auto* p = w.prop_of(clip, "AdjustForLegRotationSpaceHack"); p && p->size() == 64) {
                 const int leg = signed_yaw(read_int(w, pawn, "LegRotation") - yaw);
-                const float s = UeMath::get().sin_u(leg), c = UeMath::get().cos_u(leg);
-                const float m[4][4] = {{c, 0, s, 0}, {0, 1, 0, 0}, {-s, 0, c, 0}, {0, 0, 0, 1}};
+                float m[4][4]{};
+                rot_axes(leg, 0, 0, m[0], m[1], m[2]);
+                m[3][3] = 1.f;
                 std::memcpy(clip->props + p->offset, m, sizeof m);
             }
         w.set_bool(clip, "bUseLegRotationHack2", turned);
