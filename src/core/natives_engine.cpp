@@ -1925,8 +1925,6 @@ void log_trace_gap(Vm& vm, const char* native) {
         log_once(vm, native, "no level collision world is installed");
 }
 
-Object* render_physical_material(World& world, Object* material);
-
 Object* concrete_trace_material(World& w, Object* material) {
     auto* instances = w.linker().find_class("Engine.MaterialInstance");
     std::set<Object*> seen;
@@ -5574,6 +5572,8 @@ void n_GetKynapsePawnTargetLocation(Vm& vm, Frame& f, Object* self, uint8_t* res
     put_vec(result, world.get_vec(self, "Location"));
 }
 
+}  // namespace
+
 Object* render_physical_material(World& world, Object* material) {
     const auto* interface_class = world.linker().find_class("Engine.MaterialInterface");
     const auto* instance_class = world.linker().find_class("Engine.MaterialInstance");
@@ -5596,6 +5596,8 @@ Object* render_physical_material(World& world, Object* material) {
     }
     return nullptr;
 }
+
+namespace {
 
 void n_GetPhysMatFromStaticMesh(Vm& vm, Frame& f, Object*, uint8_t* result) {
     Object* mesh = vm.get_object(f);

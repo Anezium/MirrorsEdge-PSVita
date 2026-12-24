@@ -29,6 +29,35 @@ void remove_from_navigation(Vm& vm, Frame& frame, Object* pickup, uint8_t*) {
         w.set_object(point, "InventoryCache", nullptr);
 }
 
+// ADroppedPickup::AddToNavigation (0x00fa7530) looks for a node that a player reaches within 1200 of the weapon and
+// writes the weapon to its InventoryCache, for the search of a bot for things to pick up. No script and no other
+// function of this game reads InventoryCache, InventoryDist or PickupCache, so the search is not made.
+void add_to_navigation(Vm& vm, Frame& frame, Object*, uint8_t*) { vm.finish(frame); }
+
+// UMaterialInterface::GetPhysicalMaterial (0x00d60620): 0x00e79db0 for a material, 0x00e969e0 for an instance.
+void get_physical_material(Vm& vm, Frame& frame, Object* material, uint8_t* result) {
+    vm.finish(frame);
+    auto* physical = render_physical_material(*vm.world, material);
+    if (result) std::memcpy(result, &physical, sizeof physical);
+}
+
+// The box of the cylinders that collide (0x00b965e0). A pawn of a level takes it too (0x00f36d80), a node of the
+// paths has its own cylinder first (0x00eaa0e0).
+void get_bounding_cylinder(Vm& vm, Frame& frame, Object* self, uint8_t*) {
+    float unused[2]{};
+    Property* prop = nullptr;
+    auto* radius = vm.get_ref(frame, reinterpret_cast<uint8_t*>(&unused[0]), &prop);
+    auto* height = vm.get_ref(frame, reinterpret_cast<uint8_t*>(&unused[1]), &prop);
+    vm.finish(frame);
+    auto& w = *vm.world;
+    auto size = actor_bounding_cylinder(w, self);
+    if (apt::is_a(self, "NavigationPoint"))
+        if (auto* own = w.get_object(self, "CylinderComponent"))
+            size = {w.get_float(own, "CollisionRadius"), w.get_float(own, "CollisionHeight")};
+    if (radius) std::memcpy(radius, &size.radius, sizeof size.radius);
+    if (height) std::memcpy(height, &size.height, sizeof size.height);
+}
+
 void set_lighting_channels(Vm& vm, Frame& frame, Object* component, uint8_t*) {
     auto* channels = vm.world->prop_of(component, "LightingChannels");
     uint32_t mask = 0;
@@ -549,6 +578,10 @@ void me_tick_head_focus(World& w, Object* focus) { head_focus(w, focus); }
 void register_me_gameplay_natives(Vm& vm) {
     sp01::register_bot_natives(vm);
     if (!vm.register_native("Engine.DroppedPickup.RemoveFromNavigation", remove_from_navigation) ||
+        !vm.register_native("Engine.DroppedPickup.AddToNavigation", add_to_navigation) ||
+        !vm.register_native("Engine.MaterialInterface.GetPhysicalMaterial", get_physical_material) ||
+        !vm.register_native("Engine.Actor.GetBoundingCylinder", get_bounding_cylinder) ||
+        !vm.register_native("Engine.Pawn.GetBoundingCylinder", get_bounding_cylinder) ||
         !vm.register_native("Engine.PrimitiveComponent.SetLightingChannels", set_lighting_channels) ||
         !vm.register_native("TdGame.TdSkeletalMeshComponent.IsChildBoneOf", is_child_bone_of) ||
         !vm.register_native("TdGame.TdHeadFocusHandler.Tick", tick_head_focus))

@@ -1214,6 +1214,8 @@ import cases_walls  # noqa: E402  the flight of a move against walls
 CASES += cases_walls.CASES
 import cases_pursuit  # noqa: E402  the moves of the pursuit cop
 CASES += cases_pursuit.CASES
+import cases_level  # noqa: E402  what a level or a thing in it asks for
+CASES += cases_level.CASES
 import cases_pawn  # noqa: E402  the functions of the pawn
 CASES += cases_pawn.CASES
 import cases_walk  # noqa: E402  how the pawns move
