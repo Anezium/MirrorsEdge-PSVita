@@ -55,4 +55,9 @@ Two questions instead of one. Host instructions of collision per tick, seed 1 fr
 ## Limits and reuse
 - Equal times: of several things at the same time the PC takes the one that its octree gave last, after a sort that is not stable.
   We take ours. The place is the same, the normal or the name of the thing can differ.
+- ACCEPTED, with this count: two recordings of a person on the PC (Flight, 25,600 ticks) give 44,414 different moves of her box: the
+  move she made, the one the stick asked for, the look for the floor. 10,548 of them meet something. In 774 several things come at
+  one time, and in 547 we name another one. The normal is another in 4. Two of those are one place of Escape_R1 (11106, 29208, 2811), where
+  a floor and a steep side come together: the look for a floor takes walkable faces only, so she keeps the floor. The other two
+  move her by less than .1 unit. The name can still change the sound of a step.
 - ACCEPTED (pilot, 24 Dec 2026): any contact (0x200) differs in 1 of 3,000 rows.
