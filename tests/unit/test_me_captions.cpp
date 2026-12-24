@@ -372,6 +372,9 @@ TEST(me_captions_component_action_arbitration_stop_skip_and_corrupt_fallback) {
     auto* wc = type("Engine.SoundNodeWave");
     auto* primary = field(wc, "Subtitles", P::Array, field(nullptr, "BadInner", P::Int));
     field(type("Engine.SoundCue"), "FirstNode", P::Object);
+    auto* most = field(type("Engine.SoundCue"), "MaxConcurrentPlayCount", P::Int);
+    auto* never_above = field(type("Engine.SoundCue"), "AbsoluteMaxConcurrentPlayCount", P::Int);
+    field(type("Engine.SoundCue"), "timeToLive", P::Float);
     auto* op_class = type("Engine.SeqAct_PlaySound");
     field(op_class, "PlaySound", P::Object);
     field(op_class, "bSuppressSubtitles", P::Bool);
@@ -452,6 +455,11 @@ TEST(me_captions_component_action_arbitration_stop_skip_and_corrupt_fallback) {
     auto* old_cue = make("Engine.SoundCue");
     world.set_object(cue, "FirstNode", voice);
     world.set_object(old_cue, "FirstNode", legacy);
+    for (auto* c : {cue, old_cue}) {  // the defaults of the class in the game
+        *reinterpret_cast<int32_t*>(c->props + most->offset) = 16;
+        *reinterpret_cast<int32_t*>(c->props + never_above->offset) = 20;
+        world.set_float(c, "timeToLive", .5f);
+    }
     auto* component = audio.create_component(nullptr, cue, false, false, nullptr);
     CHECK_EQ(world.get_float(component, "SubtitlePriority"), 1.f);
     CHECK_EQ(world.get_float(ac->cdo, "SubtitlePriority"), 1.f);
