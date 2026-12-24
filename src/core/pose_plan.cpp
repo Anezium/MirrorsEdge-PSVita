@@ -1,5 +1,7 @@
 #include "pose_plan.h"
 
+#include "ue_math.h"
+
 #include <algorithm>
 #include <cstring>
 
@@ -252,6 +254,85 @@ void BoneShift::apply(const SkelMesh& mesh, BoneXform* local) const {
     bone.pos = along(bone.pos, quat_rotate(turn, shift), std::min(strength, 1.f));
 }
 
+float HeadTurn::lift(const SkelMesh& mesh, const BoneXform* local, size_t eye, Vec3 target) const {
+    const auto up = [&](Vec3 d) {
+        d = quat_rotate(to_world, d);
+        const float v[] = {d.x, d.y, d.z};
+        int32_t out[3];
+        vector_to_rot(v, out);
+        return out[0];
+    };
+    const int32_t most = up(sub(target, in_component(mesh, local, int(eye)).pos));
+    const int32_t own = up(quat_rotate(in_component(mesh, local, int(head)).rot, {0, 0, 1}));
+    return std::min(std::max(float(int16_t(most) - int16_t(own)) * .00025f, -1.f), 1.f);
+}
+
+float Lids::place(bool lower, float lift) const {
+    const auto open = [&](int lid) { return lift < 0.f ? -fall[lid] * lift : rise[lid] * lift; };
+    if (shut <= 0.f) return open(lower);
+    const auto low = [&](float part) {
+        return part > 0.f ? std::min(open(1), part * (closed[1] + open(1))) : open(1);
+    };
+    // The upper lid closes on the place that the lower one had a tick ago.
+    return lower ? low(shut) : std::max(open(0), shut * (closed[0] + low(shut_before)));
+}
+
+void HeadTurn::apply(const SkelMesh& mesh, BoneXform* local) const {
+    const auto above = in_component(mesh, local, mesh.bones[head].parent).rot;
+    const auto breast = in_component(mesh, local, int(chest)).rot;
+    const auto heading = [&](const Quat& bone) {  // of its third axis, in the world
+        const Vec3 d = quat_rotate(quat_mul(to_world, bone), {0, 0, 1});
+        const float v[] = {d.x, d.y, d.z};
+        int32_t out[3];
+        vector_to_rot(v, out);
+        return out[1];
+    };
+    const int32_t turned = int16_t(heading(quat_mul(above, local[head].rot)) - heading(breast));
+    const int32_t rest = std::min(std::max(yaw - turned, least), most);
+    if (pitch_strength > 1.e-5f)
+        BoneTurn{head, quat_from_rot({-pitch & ~3, 0, 0}), pitch_strength}.apply(local[head]);
+    if (yaw_strength > 1.e-5f) {  // around the axes of the chest
+        const auto side = quat_mul(inverse(above), breast);
+        const auto turn = quat_mul(quat_mul(side, quat_from_rot({0, 0, -rest & ~3})), inverse(side));
+        const auto target = quat_normalize(quat_mul(turn, local[head].rot));
+        local[head].rot = yaw_strength >= 1.f ? target : anim_rotation(local[head].rot, target, yaw_strength, true);
+    }
+}
+
+void EyeTurn::apply(const SkelMesh& mesh, BoneXform* local) const {
+    const auto unit = [](Vec3 v) {
+        const float size = std::sqrt(dot(v, v));
+        return size > 1e-4f ? Vec3{v.x / size, v.y / size, v.z / size} : Vec3{};
+    };
+    const auto& rest_bone = mesh.bones[bone];
+    const auto above = in_component(mesh, local, rest_bone.parent);
+    const auto now = xform_mul(above, local[bone]);
+    const Vec3 axis{0, 0, axis_flipped ? -1.f : 1.f};
+    const auto rest = unit(along(quat_rotate(quat_mul(above.rot, rest_bone.ref.rot), axis), rest_tweak, 1.f));
+    auto sight = unit(sub(target, now.pos));
+    if (!dot(sight, sight) || !dot(rest, rest)) return;
+    if (dot(rest, sight) < std::cos(reach)) {
+        const auto away = unit(sub(sight, along({}, rest, dot(rest, sight))));
+        sight = along(along({}, rest, std::cos(reach)), away, std::sin(reach));
+    }
+    Quat turned;
+    if (level) {
+        const auto z = axis_flipped ? along({}, sight, -1.f) : sight;
+        const auto side = cross(sight, up);
+        if (dot(side, side) < 1e-8f) return;
+        const auto y = along({}, unit(cross(side, sight)), up_flipped ? -1.f : 1.f), x = cross(y, z);
+        turned = quat_from_axes(x, y);
+    } else {  // the shortest way
+        const auto from = quat_rotate(now.rot, axis);
+        const auto c = cross(from, sight);
+        const float w = 1.f + dot(from, sight);
+        if (w < 1e-4f) return;
+        turned = quat_mul(quat_normalize({c.x, c.y, c.z, w}), now.rot);
+    }
+    const auto goal = quat_normalize(quat_mul(inverse(above.rot), turned));
+    local[bone].rot = strength >= 1.f ? goal : anim_rotation(local[bone].rot, goal, strength, true);
+}
+
 // USkelControlLimb::CalculateNewBoneTransforms, 00D15120, and what UTdSkelControlLimb adds to it at 012229D0. The result
 // blends into the pose of before as in 00D1E430: bone by bone, each on its parent.
 void LimbPull::apply(const SkelMesh& mesh, BoneXform* local) const {
@@ -316,8 +397,8 @@ void LimbPull::apply(const SkelMesh& mesh, BoneXform* local) const {
     }
 }
 
-void apply_controls(const std::vector<BoneShift>& shifts, const std::vector<LimbPull>& limbs, const std::vector<BoneTurn>& turns, const SkelMesh& mesh,
-                    const BoneSet* bones, BoneXform* local) {
+void apply_controls(const std::vector<BoneShift>& shifts, const std::vector<LimbPull>& limbs, const std::vector<BoneTurn>& turns,
+                    const HeadLook& look, const SkelMesh& mesh, const BoneSet* bones, BoneXform* local) {
     const auto wanted = [&](size_t bone) { return !bones || bones->has(bone); };
     const auto of_hand = [&](size_t bone) {
         return std::any_of(limbs.begin(), limbs.end(), [&](const auto& limb) { return limb.hand == bone; });
@@ -332,6 +413,20 @@ void apply_controls(const std::vector<BoneShift>& shifts, const std::vector<Limb
         if (wanted(turn.bone) && of_hand(turn.bone)) turn.apply(local[turn.bone]);
     for (const auto& limb : limbs)
         if (!limb.before_springs && wanted(limb.hand)) limb.apply(mesh, local);
+    if (look.head.head && wanted(look.head.head)) {
+        look.unturned = local[look.head.head];
+        look.head.apply(mesh, local);
+    }
+    if (std::any_of(look.lid_moves.begin(), look.lid_moves.end(), [&](const auto& lid) { return wanted(lid.bone); })) {
+        std::swap(look.unturned, local[look.head.head]);
+        const float lift = look.head.lift(mesh, local, look.eye_joint, look.target);
+        std::swap(look.unturned, local[look.head.head]);
+        for (const auto& lid : look.lid_moves)
+            if (wanted(lid.bone))
+                BoneShift{lid.bone, {0, lid.side * look.lids.place(lid.lower, lift), 0}, true, lid.strength}.apply(mesh, local);
+    }
+    for (const auto& eye : look.eyes)
+        if (wanted(eye.bone)) eye.apply(mesh, local);
 }
 
 void SwingPose::apply(BoneXform& bone, const Quat& comp_to_mesh) const {
@@ -367,6 +462,7 @@ void PosePlan::clear() {
     turns.clear();
     shifts.clear();
     limbs.clear();
+    look.clear();
     poses = 0;
     discard_root = swings = false;
 }
@@ -470,7 +566,7 @@ void evaluate_pose(const PosePlan& plan, const BoneSet& bones, PoseWork& work, B
         out[b] = plan.discard_root && b == root ? reference[b].ref : result.bone(b, reference[b].ref);
         if (!b && plan.swings) plan.swing.apply(out[b], plan.comp_to_mesh);
     });
-    apply_controls(plan.shifts, plan.limbs, plan.turns, *plan.mesh, &bones, out);
+    apply_controls(plan.shifts, plan.limbs, plan.turns, plan.look, *plan.mesh, &bones, out);
 }
 
 void compose_pose(const SkelMesh& mesh, const std::vector<BoneXform>& local, std::vector<BoneXform>& out) {

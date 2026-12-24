@@ -1417,7 +1417,11 @@ void td_ai_pre_super_tick(Vm& vm, Frame& f, Object* controller, uint8_t*) {
     // 011EA140 refreshes an absent navigation anchor before motion,
     // respecting both the immobility and scripted-movement gates.
     auto& w = *vm.world;
+    const auto head = [&] {
+        if (auto* focus = w.get_object(controller, "HeadFocus")) me_tick_head_focus(w, focus);
+    };
     if (w.get_bool(controller, "bIsImmobile")) {
+        head();
         me_tick_bot_aim(w, controller, dt);
         return;
     }
@@ -1428,6 +1432,7 @@ void td_ai_pre_super_tick(Vm& vm, Frame& f, Object* controller, uint8_t*) {
     me_update_route_distance(w, controller);
     update_aggression(w, controller);
     update_combat_distances(w, controller);
+    head();
     me_tick_bot_aim(w, controller, dt);
 }
 

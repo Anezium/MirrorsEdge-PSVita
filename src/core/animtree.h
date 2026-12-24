@@ -46,6 +46,7 @@ extern bool idle_nodes_slow;
 extern bool mesh_frame_slow;
 struct BoneSet;
 struct PosePlan;
+struct HeadAim;
 // The build of a tree resolves names for each node instead of each class. nodes_slow.flag
 extern bool nodes_slow;
 // A/B control: bound a waiting pose along every path of its graph.
@@ -319,6 +320,10 @@ public:
     Name played_animation(Object* node) const;
     bool set_control_active(Object* control, bool active);
     bool set_control_strength(Object* control, float strength, float blend_time);
+    void aim_head(const HeadAim& aim);
+    const HeadAim& head_aim() const;
+    // The bone the head is measured from. -1 on a skeleton without the controls of the head.
+    int head_chest();
 
     struct Impl;
 
