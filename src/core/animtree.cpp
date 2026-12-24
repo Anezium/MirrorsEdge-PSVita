@@ -838,6 +838,7 @@ enum class Kind {
     Directional,
     BlendList,
     PerBone,
+    Crossfade,
     IgnoreTransforms,
     Additive,
     Blend,
@@ -860,6 +861,7 @@ Kind kind_of(Object* node) {
         return Kind::Directional;
     if (class_name_has(node, "BlendPerBone") || class_name_has(node, "BlendTwo"))
         return Kind::PerBone;
+    if (cn == "AnimNodeCrossfader") return Kind::Crossfade;
     if (cn == "TdAnimNodeIgnoreTransforms") return Kind::IgnoreTransforms;
     if (class_name_has(node, "AdditiveBlending")) return Kind::Additive;
     if (class_name_has(node, "ScaleRateBySpeed")) return Kind::ScaleRate;
@@ -876,6 +878,14 @@ Kind kind_of(Object* node) {
         return Kind::Sequence;
     if (class_is(node, "Engine.AnimTree")) return Kind::Tree;
     return Kind::Other;
+}
+
+// The two weights of a UAnimNodeBlend while no blend runs (0x00CEE0D0). The first is what the second leaves.
+void share_two(Object* node, AnimBlendState& blend) {
+    if (blend.child_count != 2) return;
+    const float second = get_float(node, "Child2Weight");
+    blend.target = second > 0.5f;
+    blend.weight = {1.0f - second, second};
 }
 
 const char* movement_name(int state) {
@@ -968,14 +978,6 @@ void AnimBlendState::reset(int children, int active) {
     if (child_count > 0) weight[size_t(target)] = 1.0f;
     blend_time = 0.0f;
     blend_left = 0.0f;
-}
-
-static void share_blend(AnimBlendState& blend, float share) {
-    if (blend.child_count != 2) return;
-    blend.weight[0] = 1.f - share;
-    blend.weight[1] = share;
-    blend.target = share > .5f;
-    blend.blend_left = 0.f;
 }
 
 void AnimBlendState::set_target(int index, float seconds) {
@@ -2672,7 +2674,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
         size_t count = im->children[ni].size();
         if (count == 0) continue;
         if (k != Kind::Tree && k != Kind::BlendList && k != Kind::PerBone && k != Kind::Additive &&
-            k != Kind::ScaleRate && k != Kind::Random && k != Kind::Slot && k != Kind::Blend)
+            k != Kind::Crossfade && k != Kind::Blend && k != Kind::ScaleRate && k != Kind::Random && k != Kind::Slot)
             continue;
         AnimBlendState b;
         std::vector<float> targets = float_array(n, "TargetWeight");
@@ -2726,7 +2728,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
                 }
             }
         }
-        if (k == Kind::Blend) share_blend(im->blends[ni], get_float(n, "Child2Weight", 0.f));
+        if (k == Kind::Crossfade || k == Kind::Blend) share_two(n, im->blends[ni]);
         if (k == Kind::Additive) {
             const float w2 = std::max(0.0f, std::min(1.0f, get_float(n, "Child2Weight", 0.0f)));
             im->blends[ni].target = 0;
@@ -3411,6 +3413,7 @@ void visit_weights(AnimTreeRuntime::Impl* im, int ni, float weight, int depth) {
     const auto& ch = im->child_indices[size_t(ni)];
     if (ch.empty()) return;
     switch (k) {
+    case Kind::Crossfade:
     case Kind::Tree: {
         const bool has = im->has_blend[size_t(ni)] != 0;
         for (size_t i = 0; i < ch.size(); ++i) {
@@ -4184,7 +4187,7 @@ void me_step_blend(Object* node, AnimBlendState& blend, float dt, const AnimTree
         write_float(node, fields.blend_left, on_the_way ? left - dt : 0.f);
     }
     if (blend.weight[1] == share) return;
-    share_blend(blend, share);
+    share_two(node, blend);
     blend.blend_left = read_float(node, fields.blend_left);
     sync_td_slot_weights(node, blend, &fields);
     blend.blend_left = 0.f;
@@ -4195,7 +4198,8 @@ void set_blend_target(Object* node, AnimBlendState& blend, const AnimTreeRuntime
     write_float(node, fields.share_target, share);
     if (seconds <= 0.f) {
         write_float(node, fields.share, share);
-        share_blend(blend, share);
+        share_two(node, blend);
+        blend.blend_left = 0.f;
         sync_td_slot_weights(node, blend, &fields);
     }
     write_float(node, fields.blend_left, seconds);
@@ -4898,6 +4902,7 @@ void me_tick_anim_nodes(AnimTreeRuntime::Impl* im, float dt) {
         const Kind k = im->kinds[i];
         const auto& ch = im->child_indices[i];
         switch (k) {
+        case Kind::Crossfade:
         case Kind::Tree: {
             if (im->node_relevant[i]) {
                 const bool has = im->has_blend[i] != 0;
@@ -5260,6 +5265,7 @@ void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float we
     }
     if (ch.empty()) return;
     switch (k) {
+    case Kind::Crossfade:
     case Kind::Tree:
     case Kind::BlendList:
     case Kind::Random:
@@ -5428,6 +5434,7 @@ void reach_once(AnimTreeRuntime::Impl* im, int root, PoseReach& reach) {
                               weapon_stretch(weapon_pose_of(im, ni, *entry));
             break;
         }
+        case Kind::Crossfade:
         case Kind::Tree:
         case Kind::BlendList:
         case Kind::Random:
@@ -5564,21 +5571,33 @@ void head_look(AnimTreeRuntime::Impl* im, HeadLook& out) {
 }
 
 // GOG 012220C0, asked when the pose is made. The neck reaches forward when she looks down, and the arms go with it.
+struct ArmAim {
+    Rot3 turn;
+    Vec3 reach{};  // in the world
+};
+
+ArmAim arm_aim(World& w, Object* pawn, const Rot3& look) {
+    ArmAim out{{int16_t(look.yaw - w.get_rot(pawn, "Rotation").yaw), 0, -look.pitch}};
+    if (Object* neck = w.get_object(pawn, "SwanNeck1p")) {  // 011B3A00
+        const auto reach = w.get_vec(neck, "Translation");
+        float ahead[3];
+        rot_to_vector(0, w.get_rot(pawn, "PlayerCameraRotation").yaw, ahead);
+        out.reach = {ahead[0] * reach.x, ahead[1] * reach.x, -reach.y};
+    }
+    return out;
+}
+
 void arm_aims(AnimTreeRuntime::Impl* im, std::vector<BoneAim>& out) {
     out.clear();
     if (im->arm_controls.empty()) return;
     auto& w = *im->world;
     Object* view = w.get_object(im->owner, "Controller");
     if (!view) return;
-    const auto look = w.get_rot(view, "Rotation"), body = w.get_rot(im->owner, "Rotation");
-    const auto turn = quat_from_rot({int16_t(look.yaw - body.yaw) & ~3, 0, -look.pitch & ~3});
-    Vec3 shift{};
-    if (Object* neck = w.get_object(im->owner, "SwanNeck1p")) {  // 011B3A00
-        const auto reach = w.get_vec(neck, "Translation");
-        const auto back = [](const Rot3& r) { const auto q = quat_from_rot(r); return Quat{-q.x, -q.y, -q.z, q.w}; };
-        const auto world = quat_rotate(quat_from_rot({0, w.get_rot(im->owner, "PlayerCameraRotation").yaw, 0}), {reach.x, 0, -reach.y});
-        shift = quat_rotate(im->comp_to_mesh, quat_rotate(back(im->component_turn.read(im->component, Rot3{})), quat_rotate(back(body), world)));
-    }
+    const auto aim = arm_aim(w, im->owner, w.get_rot(view, "Rotation"));
+    const auto turn = quat_from_rot({aim.turn.pitch & ~3, 0, aim.turn.roll & ~3});
+    const auto back = [](const Rot3& r) { const auto q = quat_from_rot(r); return Quat{-q.x, -q.y, -q.z, q.w}; };
+    const auto shift = quat_rotate(im->comp_to_mesh, quat_rotate(back(im->component_turn.read(im->component, Rot3{})),
+                                                                 quat_rotate(back(w.get_rot(im->owner, "Rotation")), aim.reach)));
     for (const auto& control : im->arm_controls) {
         const float strength = read_float(control.object, im->control_fields.strength);
         if (strength > 1.e-5f) out.push_back({control.bone, turn, shift, strength});
@@ -5862,6 +5881,7 @@ struct PlanWriter {
         }
         if (ch.empty()) return;
         switch (k) {
+        case Kind::Crossfade:
         case Kind::Tree:
         case Kind::BlendList:
         case Kind::Random:

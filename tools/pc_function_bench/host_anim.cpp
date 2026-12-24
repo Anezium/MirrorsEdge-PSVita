@@ -130,6 +130,46 @@ const pcbench::Register share_tick("share_tick", [](Bench& b) {
     };
 });
 
+// One tick of a node with two children and fixed weights: what each child gets.
+const pcbench::Register crossfade("crossfade", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    auto& im = tree->im;
+    auto* node = b.object("self");
+    im.kinds = {kind_of(node), Kind::Other, Kind::Other};
+    im.child_indices = {{1, 2}, {}, {}};
+    im.blends.resize(3);
+    im.has_blend = {1, 0, 0};
+    im.nodes.resize(3);
+    im.root_index = 0;
+    im.tick_order = {{node, &tree->fields, 0}};
+    im.tick_place = {0, 1, 2};
+    im.node_relevant = {1, 0, 0};
+    im.node_just_became_relevant = {0, 0, 0};
+    im.node_tick_tag = {0, 0, 0};
+    im.weight_acc = im.tick_weights = {0.f, 0.f, 0.f};
+    im.visit_all();
+    im.component = b.object("mesh");
+    im.tick_tag = prop(im.component, "TickTag");
+    im.pause_anims = prop(im.component, "bPauseAnims");
+    return [&b, tree, node] {
+        auto& im = tree->im;
+        share_two(node, im.blends[0]);
+        im.node_relevant[0] = 1;
+        const int tag = read_int(node, tree->fields.tag), tick = read_int(im.component, im.tick_tag);  // of the walk around it
+        me_tick_anim_nodes(&im, b.number("dt"));
+        write_int(node, tree->fields.tag, tag);
+        write_int(im.component, im.tick_tag, tick);
+        const auto held = apt::property(node, "Children");
+        for (int c = 0; c < 2; ++c) {
+            const float share = im.blends[0].weight_of(c), given = im.weight_acc[size_t(c) + 1];
+            auto* child = b.object(c ? "second" : "first");
+            write_float(child, prop(child, "TotalWeightAccumulator"), given);
+            std::memcpy(const_cast<uint8_t*>(held.element(c).field("Weight").data), &share, 4);
+            std::memcpy(const_cast<uint8_t*>(held.element(c).field("TotalWeight").data), &given, 4);
+        }
+    };
+});
+
 // Celeste stands with her fists up. `state` is the state of her controller, `is_celeste` its class.
 const pcbench::Register fists("fists", [](Bench& b) {
     auto tree = std::make_shared<OneNode>(b);
@@ -554,6 +594,8 @@ const pcbench::Register control("tick_control", [](Bench& b) {
     bind_control_fields(&im, c, springs);
     if (springs || class_is(c, "TdSkelControlRandom")) {
         im.turn_controls.push_back({c, 0, springs, true, gives});
+    } else if (class_is(c, "TdSkelControlAim1p")) {
+        im.arm_controls.push_back({c, 1, false});
     } else {
         const bool recoil = class_is(c, "TdSkelControlRecoil"), wall = class_is(c, "TdSkelControlAgainstWall");
         Limb limb{c, recoil ? Limb::Kind::Recoil : wall ? Limb::Kind::Wall : Limb::Kind::Script, {}, false, false,
@@ -568,12 +610,22 @@ const pcbench::Register control("tick_control", [](Bench& b) {
         auto& im = tree->im;
         im.node_relevant = {uint8_t(read_bool(im.nodes[0], im.node_props[0].tick->relevant))};
         core_natives_seed(b.loose("seed"));
+        for (auto& arm : im.arm_controls) arm.right = get_byte(c, "AimingType") == 2;
         for (auto& limb : im.limb_controls) {
             if (limb.kind != Limb::Kind::Wall) continue;
             limb.left = get_bool(c, "bLeftHand");
             limb.low = get_vec(c, "MinLocation"), limb.high = get_vec(c, "MaxLocation"), limb.offset = get_vec(c, "HandOffset");
         }
         me_tick_controls(&im, b.number("dt"));
+    };
+});
+
+// Where the arms of Faith point and how far they reach, as the control holds it on the PC.
+const pcbench::Register arms("arm_aim", [](Bench& b) {
+    return [&b] {
+        const auto aim = arm_aim(b.world, b.object("pawn"), b.world.get_rot(b.object("pc"), "Rotation"));
+        b.world.set_rot(b.object("self"), "BoneRotation", aim.turn);
+        b.world.set_vec(b.object("self"), "BoneTranslation", aim.reach);
     };
 });
 
