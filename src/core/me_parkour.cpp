@@ -992,14 +992,20 @@ float relative_extent(float base, float x, float y) {
                            detmath::sqrt(std::max(0.f, 1.f - dominant * dominant)));
 }
 
+// 0x011f3c40: how much farther than `base` her cylinder counts from the wall she is at (MoveNormal), from its angle with the
+// axes. Without a wall: from the one behind her.
+float extent_excess(World& w, Object* pawn, float base) {
+    auto n = pc_flat_normal(w.get_vec(pawn, "MoveNormal"));
+    if (n.x * n.x + n.y * n.y < 1e-8f) n = pc_flat_normal(axis(w.get_rot(pawn, "Rotation")));
+    const float m = pc_max(std::fabs(n.x), std::fabs(n.y)), q = m * m;
+    return float(std::sqrt(1.L - (q >= 1.f ? 1.f : q)) * m * base * kDiagonal);
+}
+
 void calculate_relative_extent(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     const float base = vm.get_float(f);
     vm.finish(f);
     auto& w = *vm.world;
-    auto n = w.get_vec(w.get_object(move, "PawnOwner"), "MoveNormal");
-    const float len = detmath::sqrt(n.x * n.x + n.y * n.y);
-    // 0x011f3f1a returns just the excess. IntoGrab adds CollisionRadius.
-    const float extent = len ? relative_extent(base, n.x / len, n.y / len) - base : 0.f;
+    const float extent = extent_excess(w, w.get_object(move, "PawnOwner"), base);
     if (result) std::memcpy(result, &extent, sizeof extent);
 }
 
@@ -1406,7 +1412,8 @@ void grab_transfer(Vm& vm, Frame& f, Object* move, uint8_t* result) {
         if (rise < 1.f || rise > w.get_float(move, "AllowedZTransferDistance")) return;
     } else if (dot_zyx(lip.normal, w.get_vec(pawn, "MoveNormal")) > .99f) return;
     const auto n = pc_flat_normal(lip.normal);
-    const float distance = relative_extent(body.x, n.x, n.y);
+    // The angle is the one of the wall she leaves.
+    const float distance = extent_excess(w, pawn, body.x) + body.x;
     const Vec3 dest{lip.edge.x + distance * n.x, lip.edge.y + distance * n.y,
                     lip.edge.z - w.get_vec(grab, "GrabDesiredLedgeOffset").z};
     const Vec3 values[]{dest, n, lip.edge, lip.up};
@@ -2305,6 +2312,10 @@ void find_ledge_in_front(Vm& vm, Frame& f, Object* move, uint8_t* result) {
         std::memcpy(ledge_normal, &lip.up, sizeof(Vec3));
         std::memcpy(move_normal, &lip.normal, sizeof(Vec3));
         w.set_object(pawn, "MovementActor", lip.actor);
+        // The moves ask these three next. Without them they answer for the ledge of the search before.
+        w.set_object(pawn, "MovementExclusionVolume", volume_at(w, lip.edge, "TdGame.TdMovementExclusionVolume"));
+        w.set_bool(pawn, "bFoundLedgeExcludesHandMoves", lip.excludes_hands);
+        w.set_bool(pawn, "bFoundLedgeExcludesFootMoves", lip.excludes_feet);
     }
     if (result) std::memcpy(result, &found, sizeof found);
 }
@@ -3035,27 +3046,23 @@ Vec3 me_check_ledge(World& w, Object* pawn, Vec3 delta, uint64_t* batch) {
     auto square_xy = [](Vec3 v) { return v.x*v.x+v.y*v.y; };
     Vec3 actual{}, adjusted = delta;
     if (positive && negative) {
-        // 012B9960..012B9B4B. A line that finds no edge counts as one at no distance: with the other one near she stops.
-        bool found[2], near_edge[2];
-        Vec3 along[2];
+        // An edge that no ray finds counts as near. One edge near and the other far: along the near one. Both near: she stops.
+        Vec3 along[2]{};
+        bool found[2]{}, near[2]{true,true};
         for (int i : {0,1}) {
             const auto h = diameter(i ? plus_side : minus_side);
-            near_edge[i] = true;
             if (!(found[i] = valid(h))) continue;
             actual = plus(h.location,{0,0,8});
             const auto n = pc_flat_normal(h.normal);
             along[i] = minus(delta,times(h.normal,dot3(delta,h.normal)));
             const auto offset = times(n,dot3(minus(h.location,center),n)/dot3(n,n));
-            near_edge[i] = square_xy(minus(offset,along[i]))<=probe*probe;
+            near[i] = square_xy(minus(offset,along[i]))<=probe*probe;
         }
-        if (near_edge[0] && near_edge[1]) {
-            if (found[0] || found[1]) adjusted = {};
-        } else if (near_edge[0] || near_edge[1]) {
-            const int one = near_edge[0] ? 0 : 1;
-            if (found[one]) adjusted = along[one];
-        }
+        for (int i : {1,0})
+            if (found[i] && near[i]) adjusted = near[1-i] ? Vec3{} : along[i];
     } else {
-        const auto h = diameter(middle ? dir : negative ? minus_side : plus_side)  /* a side has the length of a diagonal */;
+        // The direction of a shoulder is not made unit: that ray is 1.41 times longer.
+        const auto h = diameter(middle ? dir : negative ? minus_side : plus_side);
         if (valid(h)) {
             actual = plus(h.location,{0,0,8});
             const auto n = pc_flat_normal(h.normal);
