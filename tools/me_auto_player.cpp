@@ -34,8 +34,9 @@
 using namespace amr;
 using namespace amr::vita;
 
-// ME_ROUTE_STATE_HASH=N writes, after each Nth tick, a hash of every property of every object beside the
-// table. The hash of ME_ROUTE_COST covers only the place and the physics of the actors.
+// ME_ROUTE_STATE_HASH=N writes beside the table a hash of the LastRenderTime of all actors after each tick, and of
+// every property of every object after each Nth: that one takes 0.2 s. The hash of ME_ROUTE_COST covers only the
+// place and the physics of the actors.
 class StateTable {
     std::unique_ptr<FILE,decltype(&std::fclose)> out{nullptr,std::fclose};
     int every = 1;
@@ -47,8 +48,16 @@ public:
         out.reset(std::fopen((table+".state.tsv").c_str(),"w"));
     }
     void row(World& w, int frame) {
-        if (out && frame%every == 0)
-            std::fprintf(out.get(),"%d\t%016llx\n",frame,static_cast<unsigned long long>(WorldStateHash().world(w)));
+        if (!out) return;
+        CacheHash seen;
+        for (auto* actor : w.actors()) {
+            if (!actor || !actor->props) continue;
+            const float time = w.get_float(actor,"LastRenderTime");
+            seen.update(&time,sizeof time);
+        }
+        std::fprintf(out.get(),"%d\t%016llx",frame,static_cast<unsigned long long>(seen.digest()));
+        if (frame%every == 0) std::fprintf(out.get(),"\t%016llx",static_cast<unsigned long long>(WorldStateHash().world(w)));
+        std::fputc('\n',out.get());
     }
 };
 
