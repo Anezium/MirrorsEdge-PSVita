@@ -165,7 +165,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 183)
+## Behaviour of the original engine (`rule`, 187)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -175,6 +175,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A level leaves without a script call](rule-level-leaves-without-script.md) | engine | host-proven | A level that left called `Destroyed`, `LostChild`, `Detach` and `BaseChange` for each of its placed actors. |
 | [A lighting channel that is not written comes from the class](rule-inherited-lighting-channels.md) | engine | host-proven | Security cameras, police cars and lift buttons came out black in the shade: no sky light reached them. |
 | [A move touches the volumes it crosses](rule-volumes-along-a-move.md) | engine | host-proven | In Jacknife the player lands on a girder that must turn under her. |
+| [A mover pushes who stands in its way](rule-a-mover-pushes-who-stands-in-its-way.md) | engine | host-proven | A door that opened went through her, and a lift door closed on her without a word. |
 | [A point check tests one shape of a static mesh](rule-point-check-one-shape.md) | engine | host-proven | In the canals of Jacknife the player grabbed a ledge and hung 90 units too low. |
 | [A policeman's controller hears of a wall before he does](rule-controller-hears-of-walls.md) | engine | host-proven | - A policeman who walked into a wall (backing away from Faith, for example) kept pushing against it. |
 | [A ray that starts inside a volume or in solid BSP touches it at once](rule-ray-starts-in-solid.md) | engine | host-proven | In the vent of Flight, a jump at two walls left Faith hanging in the middle of the wall: z 12980.2 at x 3505.8 and 12995.7 at x 4097.3. |
@@ -230,6 +231,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A roll steps through her walk, and she keeps its speed when it ends](rule-roll-keeps-its-speed.md) | engine-in-game-file | host-proven | At the checkpoint "Cops" of the prologue, a player who does nothing dies 3.4 s after the start on the PC. |
 | [A sound played at the place of its actor goes with him](rule-sound-at-its-actor-follows.md) | engine-in-game-file | host-proven | A policeman runs at 5 m/s while he speaks. |
 | [A trace without the Pawns flag does not see pawns](rule-trace-pawns-flag.md) | engine-in-game-file | host-proven | Flight, the lift button. |
+| [A vault keeps its speed at any frame rate](rule-a-vault-keeps-its-speed.md) | engine-in-game-file | host-proven | Faith vaults the rail at the end of the planks in the tutorial and drops straight down behind it. |
 | [Bake a material graph over the period of its slowest layer](rule-bake-material-graph.md) | engine-in-game-file | host-proven | Walls lost their paint, floors showed stretched blocks, black pipes were white and blue statues were grey. |
 | [Bake each look that a material can take in the game](rule-material-looks.md) | engine-in-game-file | host-proven | Flight, the first lift. |
 | [Bind and load a weapon that only one zone exports](rule-weapon-of-one-zone.md) | engine-in-game-file | host-proven | The officers of Flight E7 held an invisible shotgun, and nothing said so. |
@@ -294,12 +296,14 @@ Inside a kind, what any UE3 game can use comes first.
 | [A running policeman leans into the curve](rule-policeman-leans-into-the-curve.md) | game | host-proven | A policeman who turned while he ran leaned to the outside of the curve. |
 | [A running policeman passes beside another one](rule-policeman-sidestep.md) | game | host-proven | A policeman who touched a colleague stopped against him, then started again. |
 | [A script asks a guard whether he can see her](rule-can-he-see-her.md) | game | host-proven | When she turns in the air near a guard who has her as his enemy, the script TdMove_180TurnInAir.HandleMoveAction calls Controller.CanSee. |
+| [A sign keeps its translation when the subtitles are off](rule-signs-keep-their-translation.md) | game | host-proven | In a French game with the option for subtitles off, the text that translates a sign on a wall never came. |
 | [A sniper aims with a point that searches, comes back and calibrates](rule-aim-point-of-a-sniper.md) | game | host-proven | The aim of a sniper did nothing. |
 | [A wall jump checks headroom on the free side of the wall](rule-wall-jump-clearance.md) | game | host-proven | A jump off a wall run can lose all upward speed beside a thin wall in Flight. |
 | [Before he walks, a policeman stands up and lets go the nodes he has passed](rule-guard-orders-before-the-walk.md) | game | host-proven | A crouched policeman with a move order slid along in his crouch. |
 | [Each place has its background sound, and the sounds of the other side go down](rule-background-sound-of-a-place.md) | game | host-proven | The city, the rooms, the corridors and the air ducts had no sound of their own. |
 | [Faith's body follows her aim, her turns, her landings and her moves](rule-faith-pose-nodes.md) | game | host-proven | In a turn on the spot Faith's hips and feet turned with the view: her feet slid on the ground. |
 | [Faith's hands reach the weapon, the wall, the ledge and the place of the script](rule-hand-controls.md) | game | host-proven | Faith's left hand floated up to 7 units beside her rifle, and a policeman held his with one hand. |
+| [Hands on a wall end the zoom](rule-hands-on-a-wall-end-the-zoom.md) | game | host-proven | She looks through the sight of a rifle and walks up to a wall. |
 | [Hits on fixed objects take effect later, and a guard's gun turns red before a disarm](rule-weapon-tick.md) | game | host-proven | A bullet on a wall left no dust and no sound. |
 | [How far a guard fights and the times of his bursts come from the weapon in his hand](rule-guard-weapon-ranges.md) | game | host-proven | A guard judged before he held his weapon kept the burst times of his class until his range changed. |
 | [LineOfSightTo looks at the middle, the head and two corners of a body](rule-controller-line-of-sight.md) | game | host-proven | The pilot of a helicopter saw the player later than on the PC when she was partly hidden. |

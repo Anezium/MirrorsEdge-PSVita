@@ -1029,6 +1029,11 @@ void update_wall(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
     high.pitch = 32768;
     w.set_rot(pawn, "MinLookConstraint", low);
     w.set_rot(pawn, "MaxLookConstraint", high);
+    // 012BD8D3: no sight stays zoomed with her hands on a wall.
+    auto* controller = w.get_object(pawn, "Controller");
+    auto* weapon = w.get_object(pawn, "MyWeapon");
+    auto* players = vm.linker().find_class("TdGame.TdPlayerController");
+    if (weapon && w.get_bool(weapon, "bCanZoom") && players && controller->is_a(players)) w.event(controller, "UnZoom");
 }
 
 void local_enemies(Vm& vm, Frame& f, Object* pc, uint8_t*) {

@@ -1218,6 +1218,8 @@ import cases_pawn  # noqa: E402  the functions of the pawn
 CASES += cases_pawn.CASES
 import cases_walk  # noqa: E402  how the pawns move
 CASES += cases_walk.CASES
+import cases_movers  # noqa: E402  movers that push a pawn
+CASES += cases_movers.CASES
 import cases_anim  # noqa: E402  the nodes of the animation trees
 CASES += list(cases_anim.CASES)
 import cases_nodes  # noqa: E402  nodes, bone controls, sequence actions, sounds and HUD effects

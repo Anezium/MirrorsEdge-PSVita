@@ -2998,6 +2998,15 @@ void me_tick_pawn_special(World& w, Object* pawn, float dt) {
     }
 }
 
+float me_fall_part(World& w, Object* pawn, float step) {
+    constexpr uint8_t MOVE_VaultOver = 9;
+    if (!me_vault_keeps_speed || w.get_byte(pawn, "MovementState") != MOVE_VaultOver) return step;
+    auto* move = active_move(w, pawn);
+    if (!move || !w.get_bool(move, "bUsePreciseLocation")) return step;
+    const float timer = w.get_float(move, "Timer");
+    return timer > kMeShortStep && timer < step + kMeShortStep ? timer : step;
+}
+
 Object* me_current_move(World& w, Object* pawn) { return active_move(w, pawn); }
 Rot3 me_vector_rotation(Vec3 v) { return pc_rotation(v); }
 Object* me_move_at(World& w, Object* pawn, uint8_t state) { return move_at(w, pawn, state); }

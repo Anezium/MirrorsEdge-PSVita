@@ -100,6 +100,7 @@ set(AMR_CORE_SOURCES
   src/core/cache_hash.cpp
   src/core/file_version.cpp
   src/core/actor_collision.cpp
+  src/core/mover_push.cpp
   src/core/world.cpp
   src/core/template_copy.cpp
   src/core/ai_arrival.cpp

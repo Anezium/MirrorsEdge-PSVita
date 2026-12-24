@@ -4795,6 +4795,41 @@ static void lift_starts_again(int after, bool death) {
     });
 }
 
+// The speed of a mover is the way it went in the tick, and TdMove_Jump.StartMove adds that of the Base to a jump.
+// The lift of the game holds her while it rises, so the test lets her go first.
+TEST(me_flight_a_jump_in_the_second_lift_has_the_speed_of_the_lift) {
+    at_flight_lift([&](FlightLift& lift) {
+        lift.corridor();
+        lift.enter();
+        lift.ticks(3, MeCross);
+        auto& w = lift.w;
+        auto* cabin = w.get_object(lift.pawn(), "Base");
+        CHECK(cabin);
+        if (!cabin) return;
+        const auto height = [&] { return w.get_vec(cabin, "Location").z; };
+        float rise = 0;
+        const auto tick = [&](uint32_t buttons) {
+            const float before = height();
+            lift.ticks(1, buttons);
+            rise = (height() - before) * 30.f;
+            CHECK_NEAR(w.get_vec(cabin, "Velocity").z, rise, .1f);
+        };
+        for (int i = 0; i < 300 && rise < 100; ++i) tick(0);
+        // bForceStartPos: the track starts at 0.1 s, so the first tick goes that way too.
+        CHECK_NEAR(rise, 928.f / 5.f * 4.f, .3f);
+        tick(0);
+        CHECK_NEAR(rise, 928.f / 5.f, .1f);
+        w.set_bool(lift.pawn(), "bLockBase", false);
+        w.set_bool(lift.pawn(), "bAllowMoveChange", true);
+        for (int i = 0; i < 10 && lift.move() == 1; ++i) tick(MeL1);
+        const float jump = w.get_vec(lift.pawn(), "Velocity").z;
+        std::printf("    move %d leaves at %.1f, the lift rises at %.1f\n", lift.move(), double(jump), double(rise));
+        CHECK(lift.move() == 11 && jump > 700.f && jump < 630.f + rise + 1.f);
+        for (int i = 0; i < 200 && rise > 0; ++i) tick(0);
+        CHECK(rise == 0.f);
+    });
+}
+
 // A policeman follows the player into the lift and ends the game there, just
 // after the lift has given its checkpoint.
 TEST(me_flight_lift_carries_the_player_after_a_death_at_its_checkpoint) { lift_starts_again(26, true); }
@@ -8361,7 +8396,17 @@ TEST(me_flight_hands_pass_a_volume_and_find_the_wall) {
     // Place and speed of four ticks of the PC, and what it found in the next one.
     const struct { float y, speed; int state; } pc[] = {
         {3626.471f, 470.977f, 0}, {3658.536f, 484.307f, 0}, {3691.49f, 497.637f, 0}, {3708.3f, 504.302f, 1}};
-    for (const auto& row : pc) {
+    // 012BD8D3: hands on a wall end the zoom of a weapon that has one.
+    auto* controller = w.get_object(pawn, "Controller");
+    auto* rifle = session.runtime().vm->new_object(w.linker().find_class("TdGame.TdWeapon"), nullptr, names().make("Rifle"));
+    CHECK(rifle && controller);
+    if (!rifle || !controller) return;
+    auto* own = w.get_object(pawn, "MyWeapon");
+    w.set_object(pawn, "MyWeapon", rifle);
+    const float normal = w.get_float(controller, "DefaultFOV");
+    for (const bool zooms : {false, true}) for (const auto& row : pc) {
+        w.set_bool(rifle, "bCanZoom", zooms);
+        w.set_float(controller, "DesiredFOV", 20.f);
         w.set_vec(pawn, "Location", {842.f, row.y, 12509.f});
         w.set_vec(pawn, "Velocity", {0.f, row.speed, 0.f});
         w.set_rot(pawn, "Rotation", {0, 16384, 0});
@@ -8371,6 +8416,7 @@ TEST(me_flight_hands_pass_a_volume_and_find_the_wall) {
         std::printf("    y %.0f: state %d, hands %.1f %.1f\n", double(row.y), w.get_byte(pawn, "AgainstWallState"),
                     double(left.y), double(right.y));
         CHECK_EQ(int(w.get_byte(pawn, "AgainstWallState")), row.state);
+        CHECK_EQ(w.get_float(controller, "DesiredFOV"), row.state && zooms ? normal : 20.f);
         if (!row.state) continue;
         CHECK_NEAR(left.x, 856.f, .1f);
         CHECK_NEAR(right.x, 828.f, .1f);
@@ -8378,6 +8424,8 @@ TEST(me_flight_hands_pass_a_volume_and_find_the_wall) {
         CHECK_NEAR(right.y, 3837.f, .01f);
         CHECK_NEAR(left.z, 12577.f, .1f);
     }
+    w.set_object(pawn, "MyWeapon", own);
+    CHECK(normal > 20.f && w.event_errors().empty());
     // The hands are 28 apart, and up to 15 further out each as her view goes down. Looking up moves nothing.
     const struct { int pitch; float half; } looks[] = {{0, 14.f}, {-5461, 21.5f}, {-10923, 26.99f}, {8192, 14.f}};
     for (const auto& look : looks) {
