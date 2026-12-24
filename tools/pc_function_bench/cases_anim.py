@@ -425,3 +425,67 @@ for name, guard, who, more in (('grip', 0, 'TdPlayerPawn', [F('weapon.WeaponType
          args=['dt', 'dt'], host_args=[], refs={'self.PawnOwner': 'pawn', 'self.LeftHandLocalIKController': 'hand'}, code=[(0xD0FCA0, 0xD0FCF1)],
          stubs={0x11F3660: cast(lambda m, g=guard: g), 0xCEDEF0: Stub('give weight to the children', 2, lambda *a: 0)}, globals={0x2027FD8: 1},
          title='UTdAnimNodeIKEffectorController::TickAnim' + ', a policeman' * guard)
+
+
+# What a weapon changes in the pose of the hands: each bone turns and moves by a row of a table.
+def turn_matrix(q):
+    """The matrix that the PC keeps for a rotation, by columns."""
+    x, y, z, w = q
+    return [1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y), 0, 2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x), 0,
+            2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y), 0]
+
+
+def any_turn(r):
+    q = [r.gauss(0, 1) for _ in range(4)]
+    n = math.sqrt(sum(a * a for a in q))
+    return [a / n for a in q]
+
+
+def offset_shape(v, r):
+    for name in ('atoms', 'turn'):
+        for n, a in enumerate(any_turn(r)):
+            v[f'{name}+{4 * n}'] = bits(a)
+    rows = turn_matrix([real(v[f'turn+{4 * n}']) for n in range(4)]) + [-real(v[f'turn+{16 + 4 * n}']) for n in range(3)] + [1]
+    v.update({f'rows+{4 * n}': bits(a) for n, a in enumerate(rows)})
+
+
+SINES = {0x2028088: struct.pack('<16384f', *(math.sin(i * 2. * math.pi / 16384) for i in range(16384)))}  # as in cases.py
+ATOM = [(f'atoms+{4 * n}', 'f') for n in range(7)]
+case('pose_offset', 0x12104E0, 0x12106D4, 'src/core/pose_plan.h:178', {'self': 'TdAnimNodePoseOffset', 'mesh': 'TdSkeletalMeshComponent', 'skin': 'SkeletalMesh'},
+     [F(k, 'f', -30, 30, far=False) for k, _ in ATOM] + [F(f'turn+{4 * n}', 'f', -30, 30, far=False) for n in range(7)] + [F(f'rows+{4 * n}', 'f') for n in range(16)] + [
+         F('bones+0', 'i', choices=[0]), F('self.bDisable', 'b', choices=[0]), F('self.ActivePoseProfile+8', 'i', choices=[1])], ATOM, host='pose_offset',
+     args=['&list', '&needed'], host_args=[], refs={'self.SkelComponent': 'mesh', 'mesh.SkeletalMesh': 'skin'}, blocks={'list': 12, 'needed': 12, 'atoms': 32, 'turn': 28, 'rows': 64, 'bones': 4},
+     lists={'list': ('atoms', 1), 'self.ActivePoseProfile+12': ('bones', 1), 'self.ActivePoseProfile+24': ('rows', 1)}, shape=offset_shape,
+     code=[(0x4814E0, 0x481621), (0xB8E500, 0xB8E56D), (0x4465B0, 0x4466D0), (0x1172090, 0x11720B8), (0x4A0D70, 0x4A0F00), (0x116F1C0, 0x116F400), (0x116F0A0, 0x116F1C0)],
+     tables=SINES, turns=['atoms+0'], near={f'atoms+{4 * n}': 4e-4 for n in range(4)}, note='the PC rounds the result to its table of 16384 angles',
+     title='UTdAnimNodePoseOffset, the change of a pose by a weapon')
+
+
+# The step that Faith makes on the spot when she has looked away from her legs.
+def step_child(m, this, args):
+    set_child(m, this, args)
+    m.uc.mem_write(this + m.layout.fields('TdAnimNodeTurn')['ActiveChildIndex'][0], struct.pack('<I', args[0]))
+
+
+TURN = {'self': 'TdAnimNodeTurn', 'mesh': 'TdSkeletalMeshComponent', 'pawn': 'TdPlayerPawn', 'step': 'TdAnimNodeSequence', 'clip': 'AnimSequence'}
+IS_CLIP = {0xCF0580: cast()}
+STEP = [('step.CurrentTime', 'f'), ('step.PreviousTime', 'f'), ('step.Rate', 'f'), ('step.bPlaying', 'b'), ('step.bLooping', 'b')]
+TURNS = {'refs': {'self.SkelComponent': 'mesh', 'mesh.Owner': 'pawn', 'pawn.Mesh': 'mesh', 'step.AnimSeq': 'clip', 'self.Children[2].Anim': 'step', 'self.Children[4].Anim': 'step'},
+         'arrays': {'self.Children': 5}, 'elements': {'self.Children': CHILD}, 'host': 'tick_turn', 'host_args': []}
+case('turn', 0x1214B80, 0x1214CB7, 'src/core/animtree.cpp:4397', TURN,
+     [F('dt', 'f', .001, .1, far=False), F('weight', 'f', 0, 1, edges=[.1], far=False), F('finished', 'i', choices=[0]), F('same', 'i', choices=[0]), F('self.PlayingTurnAnimation', 'b'),
+      F('self.LegTurnPerSecond', 'f', -40000, 40000, far=False), F('pawn.Rotation+4', 'i', -40000, 40000, **ANGLE), F('pawn.LegRotation', 'i', -40000, 40000, **ANGLE), F('pawn.Controller', 'r:pawn'),
+      F('self.ExtendedRegionLimit', 'f', choices=[bits(65.)]), F('self.SafeRegionLimit', 'f', choices=[bits(25.)]), F('self.ActiveChildIndex', 'i', choices=[0]), F('self.TimeStandingStill', 'f', 0, 1),
+      F('step.Rate', 'f', choices=[bits(1.)]), F('step.bLooping', 'b', choices=[0]), F('step.bLoopingWithNotify', 'b', choices=[0]), F('step.bForceRefposeWhenNotPlaying', 'b', choices=[0]),
+      F('step.bCauseActorAnimPlay', 'b', choices=[0]), F('clip.SequenceLength', 'f', .2, 3, far=False)],
+     [('child', 'i'), ('self.PlayingTurnAnimation', 'b'), ('self.LegTurnPerSecond', 'f'), ('pawn.LegRotation', 'i')] + STEP, args=['dt', 'weight'],
+     code=[(0x12134E0, 0x121353B), (0x12133D0, 0x12134D4), (0x120E2D0, 0x120E304), (0x120E310, 0x120E331), (0x120DFD0, 0x120E016), (0xD02C10, 0xD02C8C)], stubs={
+         **CASTS, **IS_CLIP, 0x11F1CE0: cast(lambda m: 0), 0x1210020: Stub('SetActiveMove', 2, step_child), 0x12117E0: TICK[0x12117E0]},
+     ignored={'self.TimeStandingStill': 'only a policeman waits, and none has the node', 'self.ActiveChildIndex': 'compared as the child'}, title='UTdAnimNodeTurn::TickAnim', **TURNS)
+case('turn_over', 0x1213540, 0x12135B4, 'src/core/animtree.cpp:4431', TURN, [F('dt', 'f', choices=[bits(.01)]), F('finished', 'i', choices=[1]), F('same', 'i', 0, 1, far=False), F('self.ActiveChildIndex', 'i', choices=[0, 2, 4]),
+     F('self.PlayingTurnAnimation', 'b'), F('clip_node', 'i', choices=[0])], [('child', 'i'), ('self.PlayingTurnAnimation', 'b')], args=['clip_node', 'dt', 'dt'], stubs={
+         **CASTS, 0xCF0580: Stub('cast', 0, lambda m, this, args: 0 if m.log['values']['same'] else m.objects['step']), 0x1210020: Stub('SetActiveMove', 2, set_child),
+         0xCEDFE0: Stub('tell the parents', 3, lambda *a: 0)}, title='UTdAnimNodeTurn, the clip of a child is over', **TURNS)
+case('base_speed', 0x12103A0, 0x12103EE, 'src/core/me_ai.cpp:663', {'self': 'TdAnimNodeSequence', 'mesh': 'TdSkeletalMeshComponent', 'pawn': 'TdBotPawn'},
+     [F('self.ScalePlayRateBySpeed', 'b'), F('self.AnimationType', 'y', 0, 12), F('pawn.AnimationWalkSpeed', 'f', 0, 300), F('pawn.AnimationRunSpeed', 'f', 0, 600), F('self.BaseSpeed', 'f', 0, 500)],
+     [('self.BaseSpeed', 'f')], host='native:UpdateBaseSpeed', refs={'self.SkelComponent': 'mesh', 'mesh.Owner': 'pawn'}, stubs=CASTS, title='UTdAnimNodeSequence::UpdateBaseSpeed')

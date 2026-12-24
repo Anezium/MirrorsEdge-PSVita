@@ -264,4 +264,52 @@ const pcbench::Register grip("tick_grip", [](Bench& b) {
         tick_grip(&tree->im, limb);
     };
 });
+
+const pcbench::Register offset("pose_offset", [](Bench& b) {
+    return [&b] {
+        const auto number = [&](const char* name, int n) -> float& { return b.number(name + std::string("+") + std::to_string(4 * n)); };
+        PoseOffset change;
+        change.row = {0};
+        change.rows = {{{number("turn", 0), number("turn", 1), number("turn", 2), number("turn", 3)}, {number("turn", 4), number("turn", 5), number("turn", 6)}}};
+        BoneXform x;
+        float* parts[] = {&x.rot.x, &x.rot.y, &x.rot.z, &x.rot.w, &x.pos.x, &x.pos.y, &x.pos.z};
+        for (int n = 0; n < 7; ++n) *parts[n] = number("atoms", n);
+        change.apply(0, x);
+        for (int n = 0; n < 7; ++n) number("atoms", n) = *parts[n];
+    };
+});
+
+// A node that steps when the legs are left behind. Its two long steps are one clip here.
+const pcbench::Register turn("tick_turn", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    auto& im = tree->im;
+    auto* node = b.object("self");
+    auto* step = b.object("step");
+    auto* clip = b.object("clip");
+    im.component = b.object("mesh");
+    im.nodes = {node, step};
+    im.child_indices = {{-1, -1, 1, -1, 1}, {}};
+    im.has_sequence = {0, 1};
+    im.node_sequences = {nullptr, clip};
+    im.seq_states.resize(2);
+    im.node_props.resize(2);
+    im.node_props[1].tick = new AnimTreeRuntime::Impl::TickProps(step);
+    im.node_props[1].anim_seq_name = prop(step, "AnimSeqName");
+    im.node_props[1].clip = new AnimTreeRuntime::Impl::ClipProps(clip);
+    im.node_sequence_name = {{}, read_name(step, im.node_props[1].anim_seq_name)};
+    return [&b, tree, node, step, clip] {
+        auto& im = tree->im;
+        im.turns = {{0, get_float(node, "ExtendedRegionLimit"), get_bool(node, "PlayingTurnAnimation"), get_float(node, "LegTurnPerSecond")}};
+        const int before = read_int(node, tree->fields.active_child);
+        if (b.loose("finished")) {
+            im.blends[0].target = before;
+            end_turn(&im, b.loose("same") ? 1 : 2);
+        } else {
+            tick_turn(&im, 0, b.number("dt"), b.number("weight"));
+        }
+        if (const int now = read_int(node, tree->fields.active_child); now != before) b.loose("child") = uint32_t(now);
+        write_bool(node, prop(node, "PlayingTurnAnimation"), im.turns[0].playing);
+        write_float(node, prop(node, "LegTurnPerSecond"), im.turns[0].legs_per_second);
+    };
+});
 }  // namespace
