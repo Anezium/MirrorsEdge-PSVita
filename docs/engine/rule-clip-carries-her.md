@@ -54,6 +54,9 @@ PC recordings of 24 Dec 2026 (30 Hz, same calls and same floor, `reports/body-mo
   the last bits. With the old weight of the node 825 inputs differ.
 - `me_edge_a_policeman_lunges_at_her_as_on_the_pc`: from 135.4 units, his place equals the PC's within 0.1 for 20 ticks, and she
   loses 40 health at tick 20. With the old weight he does not move and does not hit her.
+- `me_edge_a_policeman_strikes_again_as_on_the_pc`: the same policeman of `Rooftop_Action` at the same place as on the PC. He walks
+  up from 206 units (PC 207) for 22 ticks (PC 22), and strikes 78 ticks after his first blow. The PC takes 76, twice. The script asks
+  for a blow on a timer with a random part: ours takes 75 to 78, by the tick of the start. With the old weight he does not walk up.
 - A death still gives a new pawn on tick 91, as on the PC. Beside a door she stays on her side of it.
 - 222 cases of the player and of the policemen: 218 pass, 2 red and 2 skipped. All four are the same in the list of the merge
   lane for 0ab7bc97 (`me_fall_death_sp00_first_gap`, `me_walking_sp00_plank_edge_and_railings`).
