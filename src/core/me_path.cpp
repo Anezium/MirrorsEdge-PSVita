@@ -1104,7 +1104,19 @@ bool poll_move(World& w, Object* bot, float dt) {
     }
     const Vec3 target = toward ? destination(w, bot, pawn, goal) : w.get_vec(bot, "Destination");
     if (toward) w.set_vec(bot, "Destination", target);
-    return walk_toward(w, bot, pawn, target, goal);
+    if (walk_toward(w, bot, pawn, target, goal)) return true;
+    if (!toward) return false;
+    // 00FA877E: over the place without having reached it, his time runs out faster. Too high above it, with something else
+    // than the goal in between, he gives up.
+    if (!w.is_live(goal = w.get_object(bot, "MoveTarget"))) return true;
+    if (w.get_byte(pawn, "Physics") != 1) return false;
+    const auto at = w.get_vec(pawn, "Location");
+    const float x = at.x - target.x, y = at.y - target.y, radius = actor_shape(w, pawn).half_extent.x;
+    if (!(radius * radius > y * y + x * x)) return false;
+    w.set_float(bot, "MoveTimer", w.get_float(bot, "MoveTimer") - w.get_float(pawn, "AvgPhysicsTime"));
+    if (!(at.z - target.z > w.get_float(pawn, "MaxStepHeight") * 2.f + radius)) return false;
+    SweepHit under;
+    return me_trace::world_ray(pawn, at, target, 0x2286, under, nullptr) && under.time < 1.f && under.actor != goal;
 }
 
 // UReachSpec::IsOnPath (00FA0C30): is a place between the two ends of a link, inside its width.
