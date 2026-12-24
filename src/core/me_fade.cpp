@@ -123,8 +123,10 @@ MeScreenFade me_screen_fade(World& w) {
     return fade;
 }
 
-bool me_fade_node_follows_hud(World& w, Object* node) {
-    return !white_fades_off && fading_hud(w) && w.get_object(node, "PlayerPawn") && w.get_object(node, "TargetDisplay");
+bool me_fade_nodes_follow_hud(World& w) { return !white_fades_off && fading_hud(w); }
+
+bool me_fade_node_ended(World& w, Object* node) {
+    return !w.get_object(node, "PlayerPawn") || !w.get_object(node, "TargetDisplay") || w.get_bool(node, "bFadeCompleted");
 }
 
 void me_restart_start_fade(World& w) {

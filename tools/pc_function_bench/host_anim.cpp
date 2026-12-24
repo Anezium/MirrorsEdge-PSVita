@@ -1,6 +1,7 @@
 // The nodes of the animation trees. The file is included, not linked, to reach its local functions.
 #include "core/animtree.cpp"
 
+#include "core/me_parkour.h"
 #include "host.h"
 
 using namespace amr;
@@ -13,13 +14,16 @@ struct OneNode {
     AnimTreeRuntime::Impl im;
     AnimTreeRuntime::Impl::TickProps fields;
 
-    OneNode(Bench& bench, SelectorKind kind, int children) : b(bench), fields(bench.object("self")) {
+    explicit OneNode(Bench& bench) : b(bench), fields(bench.object("self")) {
+        auto* node = b.object("self");
         im.world = &b.world;
         im.owner = b.object("pawn");
-        im.nodes = {b.object("self")};
+        im.nodes = {node};
+        const auto* given = read_array(node, fields.children);
+        const int children = given ? given->num : 0;
         im.children.resize(1);
         im.children[0].resize(size_t(children));
-        im.selector_kinds = {kind};
+        im.selector_kinds = {selector_kind_of(node)};
         im.node_props.resize(1);
         im.node_props[0].tick = &fields;
         im.blends.resize(1);
@@ -36,41 +40,611 @@ struct OneNode {
         im.weapon_state = prop(im.owner, "WeaponAnimState");
         im.against_wall = prop(im.owner, "AgainstWallState");
         im.dying_from_cover = prop(im.owner, "bDyingFromCover");
+        im.player_controller = b.world.linker().find_class("Engine.PlayerController");
+        im.cinematic_mode = im.player_controller->find_prop(names().make("bCinematicMode"));
+        im.actor_rotation = prop(im.owner, "Rotation");
+        im.remote_view_yaw = prop(im.owner, "RemoteViewYaw");
+        im.ladder_type = prop(im.owner, "LadderType");
+        im.climb_down_fast = prop(im.owner, "bClimbDownFast");
+        im.climb_left_hand = prop(im.owner, "bClimbLeftHand");
+    }
+    // What update_owner_state reads of the pawn before the nodes of a tick.
+    void read_owner() {
+        im.td_player = true;
+        im.component = im.owner;
+        update_owner_state(&im);
     }
 };
 
-const pcbench::Register scale("scale_play_rate", [](Bench& b) {
-    auto tree = std::make_shared<OneNode>(b, SelectorKind::Script, 0);
+// The child that a node chooses. The PC calls the function of the class for it, ours has one function for all of them.
+// `child` is for the nodes that say nothing when they have no opinion, `ret` for those that always answer.
+const pcbench::Register child("child", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
     return [&b, tree] {
-        const bool owned = tree->fields.pawn.read(b.object("self"), nullptr) != nullptr;
-        b.number("ret") = me_td_scale_rate(&tree->im, b.object("self"), owned ? b.object("pawn") : nullptr, tree->fields);
+        tree->read_owner();
+        const int chosen = td_child(&tree->im, 0);
+        b.loose("ret") = uint32_t(chosen);
+        if (chosen >= 0) b.loose("child") = uint32_t(chosen);
     };
 });
 
-const pcbench::Register movement("movement_child", [](Bench& b) {
-    auto tree = std::make_shared<OneNode>(b, SelectorKind::TdMovement, 5);
+// One tick of a node that has weight, by the same walk that ticks a tree. What the PC keeps in the node, ours keeps in the
+// blend beside it. The node had weight before unless `came` is given.
+const pcbench::Register tick("tick_node", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    auto& im = tree->im;
+    im.kinds = {Kind::BlendList};
+    im.child_indices.resize(1);
+    im.child_indices[0].assign(im.children[0].size(), -1);
+    im.root_index = 0;
+    im.tick_order = {{b.object("self"), &tree->fields, 0}};
+    im.tick_place = {0};
+    im.node_just_became_relevant = {0};
+    im.node_tick_tag = {0};
+    im.weight_acc = im.tick_weights = {0.f};
+    im.visit_all();
+    auto* mesh = b.object("mesh");
+    im.tick_tag = prop(mesh, "TickTag");
+    im.pause_anims = prop(mesh, "bPauseAnims");
+    return [&b, tree, mesh] {
+        auto& im = tree->im;
+        auto* node = b.object("self");
+        const auto& f = tree->fields;
+        auto& blend = im.blends[0];
+        blend.reset(blend.child_count, 0);
+        blend.target = read_int(node, f.active_child);
+        blend.blend_left = blend.blend_time = read_float(node, f.blend_left);
+        const auto* children = read_array(node, f.children);
+        const int stride = prop_element_stride(prop_inner(f.children));
+        for (int c = 0; c < blend.child_count; ++c)
+            std::memcpy(&blend.weight[size_t(c)], static_cast<uint8_t*>(children->data) + c * stride + f.child_weight->offset, 4);
+        im.node_relevant = {1};
+        tree->read_owner();
+        im.component = mesh;
+        im.tick_dt = b.number("dt");
+        core_natives_seed(b.loose("seed"));
+        // The walk writes these on the PC too, around the function that is compared.
+        const float weight = read_float(node, f.weight);
+        const int tag = read_int(node, f.tag), tick = read_int(mesh, im.tick_tag);
+        me_tick_anim_nodes(&im, b.number("dt"));
+        write_float(node, f.weight, weight);
+        write_int(node, f.tag, tag);
+        write_int(mesh, im.tick_tag, tick);
+        if (im.selector_kinds[0] == SelectorKind::TdCustomBlend) return;  // it keeps all of it in the node
+        me_sync_blend_targets(node, blend, f.targets);
+        sync_td_slot_weights(node, blend, &f);  // ours writes the node only while a blend runs
+    };
+});
+
+// Celeste stands with her fists up. `state` is the state of her controller, `is_celeste` its class.
+const pcbench::Register fists("fists", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
     return [&b, tree] {
-        // As in update_owner_state.
-        tree->im.movement = b.world.get_byte(b.object("pawn"), "AnimationMovementState");
-        if (!tree->im.movement) tree->im.movement = b.world.get_byte(b.object("pawn"), "MovementState");
+        auto* mind = b.object(b.loose("is_celeste") ? "ai" : "other");
+        write_object(tree->im.owner, tree->im.pawn_controller, b.loose("mind") ? mind : nullptr);
+        static const char* const states[] = {"", "TdGame.TdAi_Celeste.Taser", "TdGame.TdAIController.Immobile", "TdGame.TdAIController.Idle"};
+        const uint32_t now = b.loose("state");
+        const_cast<Vm&>(b.world.vm()).state_of(mind).state = now ? static_cast<State*>(b.world.linker().find(states[now])) : nullptr;
+        tree->read_owner();
+        // Child 0 is the state 1 of the PC, see UTdAnimNodeSwitch::GetActiveState.
         b.loose("ret") = uint32_t(td_child(&tree->im, 0));
+        write_object(tree->im.owner, tree->im.pawn_controller, nullptr);
+    };
+});
+
+// The pawn of a node that follows a state. `who`: nobody, the pawn (its own mesh, or a weapon on its socket), a loose weapon.
+const pcbench::Register state_owner("state_owner", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    auto* mesh = b.object("mesh");
+    tree->im.component = mesh;
+    return [&b, tree, mesh] {
+        const uint32_t who = b.loose("who");
+        const bool socket = who == 1 && b.loose("on_socket");
+        tree->im.owner = who == 0 ? nullptr : b.object(who == 1 && !socket ? "pawn" : "weapon");
+        bind_weapon_tree(&tree->im);
+        b.world.set_skeletal_attachment(mesh, socket ? b.object("body") : nullptr);
+        b.loose("found") = state_pawn(&tree->im) == b.object("pawn");
+        b.world.set_skeletal_attachment(mesh, nullptr);
+    };
+});
+
+// The pawn of a clip: the owner of the mesh, or the one who holds the weapon that owns it.
+const pcbench::Register clip_owner("clip_owner", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    auto* mesh = b.object("mesh");
+    tree->im.component = mesh;
+    tree->im.component_owner = prop(mesh, "Owner");
+    tree->im.owner = nullptr;
+    return [&b, tree, mesh] {
+        const uint32_t who = b.loose("who");
+        write_object(mesh, tree->im.component_owner, who == 0 ? nullptr : b.object(who == 1 ? "pawn" : "weapon"));
+        auto* found = me_resolve_td_pawn_owner(&tree->im, b.object("self"), tree->fields);
+        b.loose("found") = found ? 1 : 0;
+        write_object(mesh, tree->im.component_owner, nullptr);
+    };
+});
+
+// One tick of a sequence that is in no synchronised group.
+const pcbench::Register sequence("tick_sequence", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    auto& im = tree->im;
+    auto* node = b.object("self");
+    auto* mesh = b.object("mesh");
+    auto* clip = b.object("clip");
+    im.component = mesh;
+    im.component_owner = prop(mesh, "Owner");
+    im.global_scale = prop(mesh, "GlobalAnimRateScale");
+    im.use_raw = prop(mesh, "bUseRawData");
+    im.force_refpose = prop(mesh, "ForceRefposeCount");
+    im.owner_mesh = prop(im.owner, "Mesh");
+    im.seq_states.resize(1);
+    im.has_sequence = {1};
+    im.tick_weights = {0.f};
+    im.node_issuing_notifies = {0};
+    im.node_sequences = {clip};
+    im.node_props[0].anim_seq_name = prop(node, "AnimSeqName");
+    im.node_sequence_name = {read_name(node, im.node_props[0].anim_seq_name)};
+    im.node_props[0].clip = new AnimTreeRuntime::Impl::ClipProps(clip);
+    return [&b, tree, node] {
+        auto& im = tree->im;
+        im.node_relevant = {uint8_t(read_bool(node, tree->fields.relevant))};
+        im.tick_weights[0] = read_float(node, tree->fields.weight);
+        me_tick_sequence(&im, 0, b.number("dt"), b.number("weight"));
+    };
+});
+
+// The aim of an UAnimNodeAimOffset. Ours keeps it beside the node, here it goes back into the fields of the PC.
+const pcbench::Register aim("tick_aim", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    return [&b, tree] {
+        using Aim = AnimTreeRuntime::Impl::AimNode;
+        auto& im = tree->im;
+        auto* n = b.object("self");
+        const auto source = class_is(n, "TdAnimNodeDirBone") ? Aim::Source::Legs
+            : class_is(n, "TdAnimNodeLean") ? Aim::Source::Run
+            : class_is(n, "TdAnimNodeLandOffset") ? Aim::Source::Land
+            : get_bool(n, "bManualAim") ? Aim::Source::Script
+            : get_bool(n, "bInterpolateHorizontalAiming") ? Aim::Source::Follow : Aim::Source::Angles;
+        Aim one{0, source, get_bool(n, "bUsePitch"), get_bool(n, "bInvertXAxis")};
+        one.profile = read_int(n, prop(n, "CurrentProfileIndex"));
+        one.from_legs = get_bool(n, "bAimSourceIsLegRotation");
+        one.speed = get_float(n, "HorizontalInterpolationSpeed");
+        one.steepness = get_float(n, "InterpolatedCurveSteepness");
+        one.value = source == Aim::Source::Land ? get_float(n, "LandTimer") : get_float(n, "InterpolationValue");
+        one.landing = get_bool(n, "IsLanding");
+        auto* at = reinterpret_cast<float*>(n->props + prop(n, "Aim")->offset);
+        one.x = at[0], one.y = at[1];
+        if (Property* wanted = prop(n, "WantedAiming")) std::memcpy(&one.wanted, n->props + wanted->offset, 4);
+        im.aims = {one};
+        im.node_relevant = {1};
+        tick_aim(&im, 0, b.number("dt"));
+        const auto& out = im.aims[0];
+        if (Property* wanted = prop(n, "WantedAiming")) std::memcpy(n->props + wanted->offset, &out.wanted, 4);
+        if (b.loose("only_wanted")) return;  // the PC moves the angle in another function
+        at[0] = out.x, at[1] = out.y;
+        write_float(n, prop(n, "InterpolatedCurveSteepness"), out.steepness);
+        write_float(n, prop(n, "InterpolationValue"), out.value);
+        write_float(n, prop(n, "LandTimer"), out.value);
+        write_bool(n, prop(n, "IsLanding"), out.landing);
+    };
+});
+
+const pcbench::Register scale("scale_play_rate", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    return [&b, tree] {
+        auto* node = b.object("self");
+        b.number("ret") = me_td_scale_rate(&tree->im, node, read_object(node, tree->fields.pawn), tree->fields);
     };
 });
 
 const pcbench::Register active("set_active_move", [](Bench& b) {
-    auto tree = std::make_shared<OneNode>(b, SelectorKind::Script, 5);
+    auto tree = std::make_shared<OneNode>(b);
+    auto* runtime = animtree_runtime(b.world, b.object("mesh"));
+    auto& im = *runtime->impl();
+    auto* node = b.object("self");
+    im.nodes = tree->im.nodes;
+    im.node_indices[node] = 0;
+    im.children = tree->im.children;
+    im.node_props.resize(1);
+    im.node_props[0].tick = &tree->fields;
+    im.blends = tree->im.blends;
+    im.has_blend = tree->im.has_blend;
+    im.init_done = im.init_ok = true;
+    return [&b, tree, runtime, &im, node] {
+        auto& blend = im.blends[0];
+        blend.reset(blend.child_count, read_int(node, tree->fields.active_child));
+        b.loose("ret") = runtime->set_active_move(node, int(b.loose("child")), b.loose("force") != 0);
+    };
+});
+
+const pcbench::Register eye("eye", [](Bench& b) {
+    return [&b] {
+        const auto number = [&](const char* name, int n) { return b.number(name + std::string("+") + std::to_string(n)); };
+        const auto vector = [&](const char* name) { return Vec3{number(name, 0), number(name, 4), number(name, 8)}; };
+        auto* c = b.object("self");
+        SkelMesh mesh;
+        mesh.bones.resize(2);
+        mesh.bones[0].parent = -1;
+        mesh.bones[1].parent = 0;
+        const auto place = [&](const char* name, int at) {
+            BoneXform x;
+            x.rot = {number(name, at), number(name, at + 4), number(name, at + 8), number(name, at + 12)};
+            x.pos = {number(name, at + 16), number(name, at + 20), number(name, at + 24)};
+            return x;
+        };
+        mesh.bones[1].ref = place("bones", 0x48 + 0xC);
+        BoneXform local[] = {place("local", 0), place("local", 32)};
+        EyeTurn turn{};
+        turn.bone = 1;
+        turn.target = vector("goal"), turn.up = vector("up");
+        turn.reach = get_float(c, "MaxAngle") * 3.14159265f / 180.f;
+        turn.strength = 1.f;
+        turn.level = get_bool(c, "bDefineUpAxis");
+        turn.axis_flipped = get_bool(c, "bInvertLookAtAxis"), turn.up_flipped = get_bool(c, "bInvertUpAxis");
+        turn.apply(mesh, local);
+        const auto now = xform_mul(local[0], local[1]);
+        const Vec3 rows[] = {quat_rotate(now.rot, {1, 0, 0}), quat_rotate(now.rot, {0, 1, 0}), quat_rotate(now.rot, {0, 0, 1}), now.pos};
+        for (int r = 0; r < 4; ++r) {
+            const float v[] = {rows[r].x, rows[r].y, rows[r].z, r == 3 ? 1.f : 0.f};
+            for (int k = 0; k < 4; ++k) b.number("out+" + std::to_string(16 * r + 4 * k)) = v[k];
+        }
+    };
+});
+
+const pcbench::Register one_bone("one_bone", [](Bench& b) {
+    return [&b] {
+        const auto number = [&](int at) { return b.number("local+" + std::to_string(at)); };
+        auto* c = b.object("self");
+        SkelMesh mesh;
+        mesh.bones.resize(3);
+        BoneXform local[3];
+        for (int n = 0; n < 3; ++n) {
+            mesh.bones[size_t(n)].parent = n == 1 ? 0 : -1;
+            local[n].rot = {number(32 * n), number(32 * n + 4), number(32 * n + 8), number(32 * n + 12)};
+            local[n].pos = {number(32 * n + 16), number(32 * n + 20), number(32 * n + 24)};
+        }
+        const auto turn = b.world.get_rot(c, "BoneRotation");
+        const auto shift = get_vec(c, "BoneTranslation");
+        switch (b.loose("mode")) {
+        case 0: BoneTurn{1, quat_from_rot(turn), 1.f}.apply(local[1]); break;
+        case 1: {
+            HeadTurn head;
+            head.head = 1, head.chest = 2;
+            head.to_world = {0, 0, 0, 1};
+            head.least = head.most = -turn.roll;
+            head.yaw_strength = 1.f;
+            head.apply(mesh, local);
+            break;
+        }
+        default: BoneShift{1, shift, b.loose("mode") == 2, 1.f}.apply(mesh, local);
+        }
+        const auto now = xform_mul(local[0], local[1]);
+        const Vec3 rows[] = {quat_rotate(now.rot, {1, 0, 0}), quat_rotate(now.rot, {0, 1, 0}), quat_rotate(now.rot, {0, 0, 1}), now.pos};
+        for (int r = 0; r < 4; ++r) {
+            const float v[] = {rows[r].x, rows[r].y, rows[r].z, r == 3 ? 1.f : 0.f};
+            for (int k = 0; k < 4; ++k) b.number("out+" + std::to_string(16 * r + 4 * k)) = v[k];
+        }
+    };
+});
+
+// The pose of a clip of three bones without tracks: the eyes, the camera and a hand.
+const pcbench::Register clip_pose("clip_pose", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    auto mesh = std::make_shared<MeshEntry>();
+    auto sequence = std::make_shared<AnimSequence>();
+    auto offset = std::make_shared<PoseOffset>();
+    auto& im = tree->im;
+    auto* node = b.object("self");
+    mesh->mesh.bones.resize(3);
+    im.mesh_entry = mesh.get();
+    im.eye_joint = 0, im.camera_joint = 1;
+    im.node_props[0].camera_delta = prop(node, "bDeltaCameraAnimation");
+    im.node_props[0].no_weapon_pose = prop(node, "bForceNoWeaponPose");
+    im.seq_states.resize(1);
+    offset->row = {-1, 0, 1};
+    offset->rows = {{{0, 0, 0, 1}, {1, 2, 3}}, {{0, 0, 0, 1}, {4, 5, 6}}};
+    im.weapon_pose.profiles = {offset};
+    im.weapon_pose.built = {1};
+    return [&b, tree, mesh, sequence, &im, node] {
+        const auto field = [](const char* name, int at) { return name + std::string("+") + std::to_string(at); };
+        im.weapon_pose.node = get_object(node, "WeaponPoseOffsetNode");
+        if (auto* pose = im.weapon_pose.node)
+            im.weapon_pose.disabled = prop(pose, "bDisable"), im.weapon_pose.index = prop(pose, "ActivePoseProfileIndex");
+        SeqBinding clip(*sequence);
+        clip.every_weapon = get_bool(b.object("set"), "bIsCommonAnimSet");
+        for (int n = 0; n < 3; ++n) {
+            auto& x = mesh->mesh.bones[size_t(n)].ref;
+            float* parts[] = {&x.rot.x, &x.rot.y, &x.rot.z, &x.rot.w, &x.pos.x, &x.pos.y, &x.pos.z};
+            for (int k = 0; k < 7; ++k) *parts[k] = b.number(field("clip", 32 * n + 4 * k));
+        }
+        const auto in = clip_inputs(&im, 0, clip);
+        PoseSampler sampler{0.f, 1.f, false, true};
+        for (int n = 0; n < 3; ++n) {
+            const auto x = in.pose.bone(size_t(n), sampler, nullptr);
+            const float parts[] = {x.rot.x, x.rot.y, x.rot.z, x.rot.w, x.pos.x, x.pos.y, x.pos.z};
+            for (int k = 0; k < 7; ++k) b.number(field("out", 32 * n + 4 * k)) = parts[k];
+        }
+    };
+});
+
+// A tree of two nodes: the one that keeps bones at their rest, above a clip with one key for each of six bones.
+const pcbench::Register rest_bones("rest_bones", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    auto mesh = std::make_shared<MeshEntry>();
+    auto sequence = std::make_shared<AnimSequence>();
+    auto clip = std::make_shared<SeqBinding>(*sequence);
+    auto& im = tree->im;
+    auto* leaf = b.object("clip");
+    mesh->mesh.bones.resize(6);
+    sequence->tracks.resize(6);
+    clip->bone_track_offsets = {0};
+    for (int n = 0; n < 6; ++n) {
+        sequence->tracks[size_t(n)].pos.resize(1);
+        sequence->tracks[size_t(n)].rot.resize(1);
+        clip->tracks_of_bone.push_back({n});
+        clip->bone_tracks.push_back(n);
+        clip->bone_track_offsets.push_back(n + 1);
+    }
+    im.mesh_entry = mesh.get();
+    im.nodes = {b.object("self"), leaf};
+    im.kinds = {kind_of(b.object("self")), Kind::Sequence};
+    im.child_indices = {{1}, {}};
+    im.node_props.resize(2);
+    im.node_props[1].anim_seq_name = prop(leaf, "AnimSeqName");
+    im.has_sequence = {0, 1};
+    im.node_sequences = {nullptr, leaf};
+    im.node_sequence_name = {Name{}, read_name(leaf, im.node_props[1].anim_seq_name)};
+    im.sequence_entries = {nullptr, clip.get()};
+    im.seq_states.resize(2);
+    return [&b, tree, mesh, sequence, clip, &im] {
+        const auto place = [&](const std::string& name, int at, Quat& q, Vec3& p) {
+            float* parts[] = {&q.x, &q.y, &q.z, &q.w, &p.x, &p.y, &p.z};
+            for (int k = 0; k < 7; ++k) *parts[k] = b.number(name + "+" + std::to_string(at + 4 * k));
+        };
+        for (int n = 0; n < 6; ++n) {
+            auto& track = sequence->tracks[size_t(n)];
+            auto& ref = mesh->mesh.bones[size_t(n)].ref;
+            place("pose", 32 * n, track.rot[0], track.pos[0]);
+            auto& q = track.rot[0];  // a clip keeps the opposite turn, sample_track gives it back
+            q = {-q.x, -q.y, -q.z, q.w};
+            place("bones", 0x48 * n + 0xC, ref.rot, ref.pos);
+        }
+        im.ignored.clear();
+        for (int n = 0; n < 5 && b.given("rest+0"); ++n) im.ignored.push_back({0, size_t(b.loose("rest+" + std::to_string(4 * n)))});
+        if (b.given("fed")) im.child_indices[0][0] = b.loose("fed") ? 1 : -1;
+        decltype(AnimCache::planning) memory;
+        memory.masks.assign(2, PoseScratch::unused);
+        PosePlan plan;
+        plan.mesh = plan.reference = &mesh->mesh;
+        PlanWriter writer{&im, false, plan, memory};
+        writer.visit(0, 1.f, writer.acquire(), 0);
+        PoseWork work;
+        BoneXform out[6];
+        evaluate_pose(plan, BoneSet::first(6), work, out);
+        for (int n = 0; n < 6; ++n) {
+            const auto& x = out[n];
+            const float parts[] = {x.rot.x, x.rot.y, x.rot.z, x.rot.w, x.pos.x, x.pos.y, x.pos.z, 1.f};  // no bone of ours has a size
+            for (int k = 0; k < 8; ++k) b.number("out+" + std::to_string(32 * n + 4 * k)) = parts[k];
+        }
+    };
+});
+
+// The bones that keep their rest, found by name when the tree starts. Names 100 to 105 are the bones 0 to 5.
+const pcbench::Register rest_names("rest_names", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    auto mesh = std::make_shared<MeshEntry>();
+    tree->im.mesh_entry = mesh.get();
+    tree->im.kinds = {kind_of(b.object("self"))};
+    for (int n = 0; n < 6; ++n) mesh->bone_by_name["Bone" + std::to_string(100 + n)] = n;
+    return [&b, tree, mesh] {
+        Name wanted[3];
+        for (int n = 0; n < 3; ++n) wanted[n] = names().make("Bone" + std::to_string(b.loose("names+" + std::to_string(8 * n))));
+        auto* node = b.object("self");
+        auto* list = reinterpret_cast<ScriptArray*>(node->props + prop(node, "BoneNames")->offset);
+        const ScriptArray before = *list;
+        list->data = wanted;
+        list->num = list->max = 3;
+        bind_ignored_transforms(&tree->im);
+        *list = before;
+        std::vector<uint32_t> found;
+        for (const auto& bone : tree->im.ignored) found.push_back(uint32_t(bone.bone));
+        std::sort(found.begin(), found.end());  // the order means nothing to ours
+        b.loose("count") = uint32_t(found.size());
+        for (size_t n = 0; n < 3; ++n) b.loose("bone" + std::to_string(n)) = n < found.size() ? found[n] : 0;
+    };
+});
+
+// What the pawn sets on a clip after its slot has started it. A length of 0 is a clip that did not start.
+const pcbench::Register clip_options("clip_options", [](Bench& b) {
+    return [&b] {
+        const bool started = b.number("length") != 0.f;
+        if (started)
+            me_set_custom_anim_options(b.world, b.object("slot"), b.object("seq"), b.loose("motion") != 0, b.loose("rotation") != 0);
+        b.loose("ret") = started;
+    };
+});
+
+// One tick of a control of a bone, by the walk that ticks the controls of a tree. `strength` is a node that gives the strength.
+const pcbench::Register control("tick_control", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    auto& im = tree->im;
+    auto* c = b.object("self");
+    using Limb = AnimTreeRuntime::Impl::LimbControl;
+    const bool springs = class_is(c, "TdSkelControlLazySpring");
+    im.component = b.object("mesh");
+    im.weapon_type = {};
+    im.spring_disabled = prop(im.owner, "bDisableSkelControlSpring");
+    im.td_bot = b.objects.count("mind") != 0;
+    std::vector<int> gives;
+    if (auto found = b.objects.find("strength"); found != b.objects.end()) {
+        im.nodes = {found->second};
+        im.node_props[0].tick = new AnimTreeRuntime::Impl::TickProps(found->second);
+        gives = {0};
+    }
+    bind_control_fields(&im, c, springs);
+    if (springs || class_is(c, "TdSkelControlRandom")) {
+        im.turn_controls.push_back({c, 0, springs, true, gives});
+    } else {
+        const bool recoil = class_is(c, "TdSkelControlRecoil"), wall = class_is(c, "TdSkelControlAgainstWall");
+        Limb limb{c, recoil ? Limb::Kind::Recoil : wall ? Limb::Kind::Wall : Limb::Kind::Script, {}, false, false,
+                  prop(c, "EffectorLocation"), prop(c, "EffectorLocationSpace"), {}, gives, 0.f, 0.f};
+        limb.delay = prop(c, "RecoverDelay");
+        limb.target = prop(c, "TargetLocation");
+        im.limb_controls.push_back(limb);
+        static MeshEntry straight;
+        im.mesh_entry = &straight;
+    }
+    return [&b, tree, c] {
+        auto& im = tree->im;
+        im.node_relevant = {uint8_t(read_bool(im.nodes[0], im.node_props[0].tick->relevant))};
+        core_natives_seed(b.loose("seed"));
+        for (auto& limb : im.limb_controls) {
+            if (limb.kind != Limb::Kind::Wall) continue;
+            limb.left = get_bool(c, "bLeftHand");
+            limb.low = get_vec(c, "MinLocation"), limb.high = get_vec(c, "MaxLocation"), limb.offset = get_vec(c, "HandOffset");
+        }
+        me_tick_controls(&im, b.number("dt"));
+    };
+});
+
+// The node that holds the left hand at a weapon.
+const pcbench::Register grip("tick_grip", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    auto& im = tree->im;
+    auto* hand = b.object("hand");
+    im.td_bot = b.loose("policeman");
+    im.grip_node = 0;
+    im.grip_off = prop(im.nodes[0], "bDisable");
+    bind_control_fields(&im, hand, false);
+    return [&b, tree, hand] {
+        AnimTreeRuntime::Impl::LimbControl limb{};
+        limb.object = hand;
+        limb.blend_in = std::max(get_float(hand, "BlendInTime"), 0.f), limb.blend_out = std::max(get_float(hand, "BlendOutTime"), 0.f);
+        tree->im.td_bot = b.loose("policeman");
+        tick_grip(&tree->im, limb);
+    };
+});
+
+const pcbench::Register offset("pose_offset", [](Bench& b) {
+    return [&b] {
+        const auto number = [&](const char* name, int n) -> float& { return b.number(name + std::string("+") + std::to_string(4 * n)); };
+        PoseOffset change;
+        change.row = {0};
+        change.rows = {{{number("turn", 0), number("turn", 1), number("turn", 2), number("turn", 3)}, {number("turn", 4), number("turn", 5), number("turn", 6)}}};
+        BoneXform x;
+        float* parts[] = {&x.rot.x, &x.rot.y, &x.rot.z, &x.rot.w, &x.pos.x, &x.pos.y, &x.pos.z};
+        for (int n = 0; n < 7; ++n) *parts[n] = number("atoms", n);
+        change.apply(0, x);
+        for (int n = 0; n < 7; ++n) number("atoms", n) = *parts[n];
+    };
+});
+
+// A node that steps when the legs are left behind. Its two long steps are one clip here.
+const pcbench::Register turn("tick_turn", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    auto& im = tree->im;
+    auto* node = b.object("self");
+    auto* step = b.object("step");
+    auto* clip = b.object("clip");
+    im.component = b.object("mesh");
+    im.nodes = {node, step};
+    im.child_indices = {{-1, -1, 1, -1, 1}, {}};
+    im.has_sequence = {0, 1};
+    im.node_sequences = {nullptr, clip};
+    im.seq_states.resize(2);
+    im.node_props.resize(2);
+    im.node_props[1].tick = new AnimTreeRuntime::Impl::TickProps(step);
+    im.node_props[1].anim_seq_name = prop(step, "AnimSeqName");
+    im.node_props[1].clip = new AnimTreeRuntime::Impl::ClipProps(clip);
+    im.node_sequence_name = {{}, read_name(step, im.node_props[1].anim_seq_name)};
+    return [&b, tree, node, step, clip] {
+        auto& im = tree->im;
+        im.turns = {{0, get_float(node, "ExtendedRegionLimit"), prop(node, "PlayingTurnAnimation"), get_float(node, "LegTurnPerSecond")}};
+        const int before = read_int(node, tree->fields.active_child);
+        if (b.loose("left")) {  // the node lost its weight in the middle of a step
+            write_bool(node, prop(node, "PlayingTurnAnimation"), true);
+            b.vm.call(node, b.world.linker().find_function(node->cls, names().make("OnCeaseRelevant")), nullptr, true);
+        }
+        if (b.loose("finished")) {
+            im.blends[0].target = before;
+            end_turn(&im, b.loose("same") ? 1 : 2);
+        } else {
+            tick_turn(&im, 0, b.number("dt"), b.number("weight"));
+        }
+        if (const int now = read_int(node, tree->fields.active_child); now != before) b.loose("child") = uint32_t(now);
+        write_float(node, prop(node, "LegTurnPerSecond"), im.turns[0].legs_per_second);
+    };
+});
+
+// A node that draws one of its clips. `ended` is the child whose clip is over, or -1 to draw at once.
+const pcbench::Register random_clip("random_clip", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    auto& im = tree->im;
+    im.component = b.object("mesh");
+    im.random_nodes = {0};
+    im.child_indices.resize(1);
+    im.node_props.resize(4);
+    im.has_sequence = {0, 1, 1, 1};
+    im.seq_states.resize(4);
+    for (int n = 0; n < 3; ++n) {
+        im.nodes.push_back(b.object("clip" + std::to_string(n)));
+        im.child_indices[0].push_back(n + 1);
+        im.node_props[size_t(n) + 1].tick = new AnimTreeRuntime::Impl::TickProps(im.nodes.back());
+    }
     return [&b, tree] {
-        auto& blend = tree->im.blends[0];
+        auto& im = tree->im;
         auto* node = b.object("self");
         const auto& f = tree->fields;
-        blend.reset(5, int(b.loose("self.ActiveChildIndex")));
+        auto& blend = im.blends[0];
         blend.target = read_int(node, f.active_child);
         blend.blend_left = blend.blend_time = read_float(node, f.blend_left);
-        const int before = read_int(node, f.active_child);
-        set_td_active(&tree->im, 0, int(b.loose("child")));
-        me_sync_blend_targets(node, blend, f.targets);
-        write_float(node, f.blend_left, blend.blend_left);
-        b.loose("ret") = read_int(node, f.active_child) != before;
+        const auto* children = read_array(node, f.children);
+        const int stride = prop_element_stride(prop_inner(f.children));
+        for (int c = 0; c < 3; ++c)
+            std::memcpy(&blend.weight[size_t(c)], static_cast<uint8_t*>(children->data) + c * stride + f.child_weight->offset, 4);
+        core_natives_seed(b.loose("seed"));
+        if (const int ended = int(b.loose("ended")); ended < 0) choose_next_clip(&im, 0);
+        else end_random_clip(&im, ended + 1);
+        sync_td_slot_weights(node, blend, &f);
+    };
+});
+
+// The pull of a hand on five bones: the shoulder, the arm, the forearm, the hand, and one that the hand can follow.
+const pcbench::Register limb("limb", [](Bench& b) {
+    return [&b] {
+        const auto number = [&](const char* name, int n) -> float& { return b.number(name + std::string("+") + std::to_string(4 * n)); };
+        auto* c = b.object("self");
+        SkelMesh mesh;
+        BoneXform local[5];
+        for (int n = 0; n < 5; ++n) {
+            SkelBone bone;
+            bone.parent = n == 0 ? -1 : n == 4 ? 0 : n - 1;
+            mesh.bones.push_back(bone);
+            auto& x = local[n];
+            float* parts[] = {&x.rot.x, &x.rot.y, &x.rot.z, &x.rot.w, &x.pos.x, &x.pos.y, &x.pos.z};
+            for (int k = 0; k < 7; ++k) *parts[k] = number("local", 8 * n + k);
+        }
+        LimbPull pull;
+        pull.arm = 1, pull.forearm = 2, pull.hand = 3;
+        pull.from = int(b.loose("from"));
+        pull.place = get_vec(c, "EffectorLocation");
+        pull.elbow = get_vec(c, "JointTargetLocation");
+        pull.elbow_on_arm = b.loose("on_arm");
+        pull.strength = 1.f;
+        pull.from_hand = get_bool(c, "bInvertBoneAxis");
+        pull.joint_flipped = get_bool(c, "bInvertJointAxis");
+        pull.keeps_roll = get_bool(c, "bDisableRotationAdjustment");
+        pull.takes_turn = get_bool(c, "bTakeRotationFromEffectorSpace");
+        pull.apply(mesh, local);
+        BoneXform now = local[0];
+        for (int n = 0; n < 3; ++n) {
+            now = xform_mul(now, local[n + 1]);
+            const Vec3 rows[] = {quat_rotate(now.rot, {1, 0, 0}), quat_rotate(now.rot, {0, 1, 0}), quat_rotate(now.rot, {0, 0, 1}), now.pos};
+            for (int r = 0; r < 4; ++r) {
+                const float v[] = {rows[r].x, rows[r].y, rows[r].z, r == 3 ? 1.f : 0.f};
+                for (int k = 0; k < 4; ++k) number("out", 16 * n + 4 * r + k) = v[k];
+            }
+        }
     };
 });
 }  // namespace

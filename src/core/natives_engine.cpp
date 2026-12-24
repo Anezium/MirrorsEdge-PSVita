@@ -2150,18 +2150,9 @@ void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 #endif
 }
 
-// AActor::FastTrace (SUB_826A7C40, native 548): true when the trace is clear.
-void n_FastTrace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
-    Vec3 end{};
-    vm.get_struct(f, &end, sizeof end);
-    Vec3 start{};
-    vm.get_struct(f, &start, sizeof start);
-    if (!f.parm_buffer && !vm.last_parm_given()) start = W(vm, f).get_vec(self, "Location");
-    Vec3 extent{};
-    vm.get_struct(f, &extent, sizeof extent);
-    const bool bullet = vm.get_bool(f);
-    vm.finish(f);
-    World& w = W(vm, f);
+}  // namespace
+
+bool fast_trace_blocked(World& w, Object* self, Vec3 start, Vec3 end, Vec3 extent, bool bullet) {
     auto script = script_line_trace(self, ActorTraceTargets::World, bullet ? TraceBullet : 0);
     auto query = script.geometry_query();
     // Mirror's Edge asks with 0x2286 (00EEFE70), without the bits of the
@@ -2175,7 +2166,23 @@ void n_FastTrace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const bool level = !extent.x && !extent.y && !extent.z
         ? geometry && geometry->ray_blocked(start,end,&query,self,RayPurpose::Obstruction)
         : trace_geometry(&hit,start,end,extent,nullptr,&query);
-    const bool blocked = level || actor_trace(w, self, start, end, extent, false, &hit, &script);
+    return level || actor_trace(w, self, start, end, extent, false, &hit, &script);
+}
+
+namespace {
+
+// AActor::FastTrace (SUB_826A7C40, native 548): true when the trace is clear.
+void n_FastTrace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Vec3 end{};
+    vm.get_struct(f, &end, sizeof end);
+    Vec3 start{};
+    vm.get_struct(f, &start, sizeof start);
+    if (!f.parm_buffer && !vm.last_parm_given()) start = W(vm, f).get_vec(self, "Location");
+    Vec3 extent{};
+    vm.get_struct(f, &extent, sizeof extent);
+    const bool bullet = vm.get_bool(f);
+    vm.finish(f);
+    const bool blocked = fast_trace_blocked(W(vm, f), self, start, end, extent, bullet);
     log_trace_gap(vm, "Engine.Actor.FastTrace");
     if (r) put_bool(r, !blocked);
 }

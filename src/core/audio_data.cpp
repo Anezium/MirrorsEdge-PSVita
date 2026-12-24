@@ -893,7 +893,7 @@ std::vector<Object*> ambient_slots(Object* o, AudioNodeInfo& n, int* empty_slots
     return waves;
 }
 
-std::vector<Object*> read_node(Object* o, AudioNodeInfo& n, int* empty_slots = nullptr) {
+std::vector<Object*> read_node(Object* o, AudioNodeInfo& n, int* empty_slots, bool pc) {
     n.weights = float_array(o, "Weights");
     n.input_volume = float_array(o, "InputVolume");
     n.randomize_without_replacement = get_bool(o, "bRandomizeWithoutReplacement", false);
@@ -905,7 +905,7 @@ std::vector<Object*> read_node(Object* o, AudioNodeInfo& n, int* empty_slots = n
     n.spatialize = get_bool(o, "bSpatialize", true);
     n.wave_parameter = get_name(o, "WaveParameterName");
     auto children = object_array(o, "ChildNodes");
-    if (!pc_audio(o)) {
+    if (!pc) {
         n.volume_min = get_float(o, "VolumeMin", n.volume_min);
         n.volume_max = get_float(o, "VolumeMax", n.volume_max);
         n.pitch_min = get_float(o, "PitchMin", n.pitch_min);
@@ -943,9 +943,35 @@ std::vector<Object*> read_node(Object* o, AudioNodeInfo& n, int* empty_slots = n
         }
     } else if (n.cls == "SoundNodeDelay") {
         pc_range(o, "DelayDuration", n.delay_min, n.delay_max);
+    } else if (n.cls == "TdSoundNodeADSR") {
+        auto& e = n.envelope;
+        e.attack_curve = uint8_t(get_int(o, "AttackInterpolationMethod"));
+        e.decay_curve = uint8_t(get_int(o, "DecayInterpolationMethod"));
+        e.release_curve = uint8_t(get_int(o, "ReleaseInterpolationMethod"));
+        e.volume = get_bool(o, "bModulateVolume");
+        e.pitch = get_bool(o, "bModulatePitch");
+        const char* parts[] = {"Attack", "Decay", "Sustain", "Release"};
+        for (int i = 0; i < 4; ++i) pc_range(o, parts[i], n.envelope_range[i][0], n.envelope_range[i][1]);
+    } else if (n.cls == "TdSoundNodeMixGroup" || n.cls == "TdSoundNodeDuckTrigger") {
+        const auto rows = apt::property(o, "MixGroups");
+        for (int i = 0; i < rows.array().num; ++i) n.mix_names.push_back(rows.element(i).as<Name>(PropKind::Name));
+        // The numbers that the editor left in the node count too, once each: they are saved with it (0122930F adds to them).
+        const auto numbers = apt::property(o, "MixGroupIDs");
+        for (int i = 0; i < numbers.array().num; ++i) n.mix_groups.push_back(numbers.element(i).as<int32_t>(PropKind::Int));
+        n.duck_others = get_bool(o, "bInvertMixGroupSelection");
+        n.duck_level = get_float(o, "DuckLevel");
+        n.duck_seconds = get_float(o, "DuckDuration");
+    } else if (n.cls == "TdSoundNodeSlowMotion") {
+        n.slow = {uint8_t(get_int(o, "PitchInterpolationMethod")), get_bool(o, "bModulateVolume"), get_bool(o, "bModulatePitch")};
+    } else if (n.cls == "TdSoundNodeRelativePosition") {
+        n.place.once = get_bool(o, "bCalculateOnce");
+        n.place.eyes = get_bool(o, "bRelativeToCamera");
+        n.place.beside = apt::property(o, "RelativePos").as<Vec3>(PropKind::Struct);
     } else if (n.cls == "SoundNodeLooping") {
         n.loop_count = pc_midpoint(o, "LoopCount");
-    } else if (n.cls == "SoundNodeAttenuation" || ambient) {
+        float least = 0.f;
+        pc_range(o, "LoopCount", least, n.loop_max);
+    } else if (n.cls == "SoundNodeAttenuation" || n.cls == "TdSoundNodeAttenuation" || ambient) {
         n.radius_min = pc_midpoint(o, "MinRadius");
         n.radius_max = pc_midpoint(o, "MaxRadius");
         if (get_bool(o, "bAttenuateWithLowPassFilter")) {
@@ -1073,7 +1099,7 @@ struct Builder {
         n.cls = class_name(o);
         n.parent = parent;
         n.depth = depth;
-        const auto children = read_node(o, n, &out->empty_slots);
+        const auto children = read_node(o, n, &out->empty_slots, pc_audio(o));
 
         if (!n.loop_indefinitely && n.loop_count > 0 && cue->loop_count < 0)
             cue->loop_count = int32_t(n.loop_count);
@@ -1289,7 +1315,7 @@ struct LiveCapture {
         n.cls = class_name(o);
         n.parent = parent;
         n.depth = depth;
-        const auto children = read_node(o, n);
+        const auto children = read_node(o, n, nullptr, pc_audio(o));
         if (!n.loop_indefinitely && n.loop_count > 0 && cue->loop_count < 0)
             cue->loop_count = int32_t(n.loop_count);
         if (is_wave(o)) {
@@ -1328,6 +1354,7 @@ uint8_t AudioGroups::index(Name group) const {
 void AudioGroups::load(const Object* device) {
     *this = {};
     local.fill(1.f);
+    for (auto* gains : {&high, &high_start, &high_target}) gains->fill(1.f);
     const auto rows = apt::property(device, "SoundGroups");
     const int count = std::min(int(groups.size()) - 1, rows.array().num);
     for (int i = 1; i <= count; ++i) {
@@ -1368,6 +1395,20 @@ bool AudioGroups::set_volume(Name group, float gain) {
     return true;
 }
 
+void AudioGroups::set_places(float indoor, float outdoor, double now, float seconds, const Gains& gains) {
+    const auto put = [&](const char* group, float gain) {
+        if (const auto slot = index(names().make(group))) local[slot] = gain;
+    };
+    put("IndoorAmbient", indoor);
+    for (const char* group : {"OutdoorAmbient", "OutdoorAmbientProps", "Helicopter"}) put(group, outdoor);
+    inherit();
+    dirty = true;
+    start = gains;
+    high_start = high;
+    begin = now;
+    end = now + seconds;
+}
+
 void AudioGroups::update(const Object* device, double now, Gains& gains) {
     // TdPlayerController.SetSoundModeNative 0x11c2980 -> 0xb6dc10
     // snapshots current values even mid-fade. Mode zero has no adjusters.
@@ -1375,6 +1416,7 @@ void AudioGroups::update(const Object* device, double now, Gains& gains) {
     if (mode != next) {
         mode = next;
         start = gains;
+        high_start = high;
         // These are double-sized native properties in Engine.u.
         const auto clock = [](apt::Value value) {
             double t = 0;
@@ -1393,25 +1435,39 @@ void AudioGroups::update(const Object* device, double now, Gains& gains) {
     if (dirty) {
         dirty = false;
         target = volume;
+        high_target.fill(1.f);
         // 0xb6b260..0xb6b301 applies effects to *named* rows after
         // inheritance, without reapplying a parent's mode to descendants.
         if (mode) {
             const auto effects = apt::property(device, "SoundGroupEffects").element(mode).field("GroupEffect");
             for (int i = 0; i < effects.array().num; ++i) {
                 const auto row = effects.element(i);
-                if (auto slot = index(row.field("GroupName").as<Name>(PropKind::Name)))
+                if (auto slot = index(row.field("GroupName").as<Name>(PropKind::Name))) {
                     target[slot] *= row.field("VolumeAdjuster").as<float>(PropKind::Float, 1.f);
+                    high_target[slot] *= row.field("LowPassAdjuster").as<float>(PropKind::Float, 1.f);
+                }
             }
         }
     }
     // 0xb65130..0xb65222 interpolates previous to target once per update.
     if (end <= begin || now >= end) {
         gains = target;
+        high = high_target;
         begin = end;
     } else {
         const float t = float(std::max(0., (now - begin) / (end - begin)));
-        for (size_t i = 0; i < gains.size(); ++i) gains[i] = start[i] * (1.f - t) + target[i] * t;
+        for (size_t i = 0; i < gains.size(); ++i) {
+            gains[i] = start[i] * (1.f - t) + target[i] * t;
+            high[i] = high_start[i] * (1.f - t) + high_target[i] * t;
+        }
     }
+}
+
+AudioNodeInfo audio_node_info(Object* node) {
+    AudioNodeInfo n;
+    n.cls = names().str(node->cls->name);
+    read_node(node, n, nullptr, true);
+    return n;
 }
 
 bool audio_capture_cue(Object* cue, AudioCueInfo* out, const AudioImportedWave& resolve) {

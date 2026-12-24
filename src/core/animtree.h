@@ -310,6 +310,8 @@ public:
     float time_left(Object* node) const;
     float global_play_rate(Object* node) const;
     bool set_active_child(Object* node, int child_index, float blend_time);
+    // UTdAnimNodeBlendList::SetActiveMove. `force` starts the blend again for the child that is active already.
+    bool set_active_move(Object* node, int child, bool force);
     float play_custom_anim(Object* node, Name anim_name, float rate, float blend_in,
                            float blend_out, bool looping, bool override_anim, float start);
     bool stop_custom_anim(Object* node, float blend_out);

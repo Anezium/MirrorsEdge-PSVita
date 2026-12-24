@@ -1544,6 +1544,7 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
             "Edge_Pt1_Spt.A_VO_SP01_1_CUE.Single.A_VO_SP01_1_2_2_Merc_Cue",
             "Edge_Pt1_Aud.A_VO_SP01_1_CUE.Single.A_VO_SP01_1_3_1_Merc_Cue",
             "Edge_Pt1_Aud.A_Ambience_Wind.Wind.WindHard",
+            "Edge_Pt1_Aud.A_Ambience_Volumes.City.08",
             "Edge_Pt1_Aud.A_Ambience_Construction.Hammering.Hammering_01",
             "Edge_Pt1_Aud.A_Ambience_Construction.JackHammer.JackHammer_01",
             "Edge_Pt1_Aud.A_Ambience_Construction.MetalBults.MetalBults_01",
