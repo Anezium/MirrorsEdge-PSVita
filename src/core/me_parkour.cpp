@@ -3018,6 +3018,10 @@ Vec3 me_flight(World& w, Object* pawn, Object* move, const MeZiplineStep& step, 
 Vec3 me_normal(Vec3 v, float square) { return pc_normal(v, square); }
 float me_inv_sqrt(float square) { return pc_inv_sqrt(square); }
 Vec3 me_safe_normal(Vec3 v, bool planar) { return planar ? pc_flat_normal(v) : pc_safe_normal(v, false); }
+Vec3 me_normalized(Vec3 v) {
+    const float q = (v.x*v.x + v.y*v.y) + v.z*v.z;
+    return q > 1.e-8f ? times(v, pc_inv_sqrt(q)) : v;
+}
 Vec3 me_safe_normal_zyx(Vec3 v) { return pc_safe_normal(v, true); }
 
 // 012BE0F0 / 012B8A30. Test the center and both shoulders before

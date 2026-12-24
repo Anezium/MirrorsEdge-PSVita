@@ -24,6 +24,7 @@ Vec3 me_safe_normal(Vec3 v, bool planar = false);
 Rot3 me_vector_rotation(Vec3 v);  // FVector::Rotation, 0x0116e670
 // The same with the square of the length from the caller: the order of its sum decides the last bit.
 Vec3 me_normal(Vec3 v, float square);
+Vec3 me_normalized(Vec3 v);  // 0x004250e0: a very short one stays as it is
 Vec3 me_safe_normal_zyx(Vec3 v);  // the length adds z, y, x
 float me_inv_sqrt(float square);
 // `batch` is the caller's group of sweeps. Its rays join the group, and it comes
