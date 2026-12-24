@@ -89,6 +89,15 @@ void write_ppm(const fs::path& path, const std::function<float(size_t, int)>& va
 // Grade of the PC game at each camera, read from the volumes of the zone.
 std::vector<MePostSettings> grades(const std::string& data, const std::string& plain, const std::string& chapter,
                                    const std::vector<View>& views, size_t first, size_t last) {
+    // The tutorial is no chapter of the story: the settings of its persistent map, without the volumes.
+    if (chapter == "tutorial") {
+        MeRuntime rt;
+        if (!rt.boot(data, "INT", [](const std::string&) {}, MeRuntime::Use::OfflineCook)) fail("tutorial: no boot");
+        MePost post;
+        std::string why;
+        if (!read_me_post(rt.linker, "Tutorial_p", post, why)) fail(why);
+        return std::vector<MePostSettings>(last - first, post);
+    }
     const auto* spec = campaign::chapter_for_id(chapter);
     if (!spec) fail("unknown chapter " + chapter);
     const auto& levels = spec->zones.at(std::stoul(views[first].zone.substr(1)));
