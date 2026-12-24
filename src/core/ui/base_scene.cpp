@@ -1,4 +1,5 @@
 // Scenes: made ready, opened on the stack of the client, left.
+#include "core/me_world.h"
 #include "core/ui/base.h"
 
 #include <algorithm>
@@ -393,6 +394,7 @@ void tick_game_scene(Runtime& r, Object* scene, bool top, float dt) {
     if (apt::is_a(scene, "TdUIScene_TutorialHUDMessage") && w.get_bool(scene, "bAutoClose") && !interface_active(r, 4) &&
         pass("Duration", -dt) < 0.f)  // 0x0129f530
         r.close(scene);
+    if (apt::is_a(scene, "TdUIScene_LoadIndicator")) me_tick_load_indicator(w, scene);  // 0x0129f3c0
 }
 
 void Runtime::tick(float dt) {

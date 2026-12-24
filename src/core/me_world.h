@@ -35,6 +35,7 @@ bool me_level_on_its_way(World& world, Object* level);  // the test of one of th
 // The native Tick of TdUIScene_LoadIndicator (GOG 0x0129f3c0). It alone gives
 // the controls back after TdHUD.NotifyDiskAccess(true, 10).
 void me_tick_load_indicator(World& world);
+void me_tick_load_indicator(World& world, Object* scene);
 void me_set_control_strength(World& w, Object* control, float strength, float blend);
 void me_walk_off_ledge(World& w, Object* pawn);
 // TdHeadFocusHandler.Tick: the head and the eyes of a policeman.

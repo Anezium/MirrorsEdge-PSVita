@@ -644,7 +644,9 @@ bool me_cutscene_menu(World& world, MeHudKey key, MeHudMenu menu) {
 
 void me_tick_load_indicator(World& world) {
     const auto* state = world.vm().me_state;
-    auto* scene = state && state->scene_client ? world.get_object(state->scene_client, "DiskAccessScene") : nullptr;
+    me_tick_load_indicator(world, state && state->scene_client ? world.get_object(state->scene_client, "DiskAccessScene") : nullptr);
+}
+void me_tick_load_indicator(World& world, Object* scene) {
     if (!scene || !world.get_bool(scene, "bIsLoadingLevel")) return;
     auto* pc = world.get_object(scene, "PlayerController");
     if (!pc || me_loading_level(world)) return;
