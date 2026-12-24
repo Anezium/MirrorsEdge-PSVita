@@ -1,0 +1,45 @@
+---
+title: The pedestrians of the streets and the station walk
+kind: rule
+scope: engine
+status: host-proven
+commits: [78242e01]
+files: [src/core/crowd.cpp, src/core/crowd.h, src/core/me_navigation.cpp, src/core/animtree.cpp, src/core/natives_anim.cpp, src/core/me_sp01.cpp, src/core/world.cpp]
+games: [Mirror's Edge]
+---
+## Problem
+The people of the station and of the plaza stood still where they were born, without an animation tree.
+
+## Cause
+The physics of a CrowdAgent is native on the PC, and ours was only a row in the list of missing natives.
+The spawner sets the animation tree before the mesh, and our SetAnimTreeTemplate copied the tree only later.
+AnimNodeBlendBySpeed had no rule of its own, and only pawns had a tick of their tree.
+
+## Change
+CrowdAgent.performPhysics (0x00fc0240) runs each tick and calls the step of the spawner (0x00fbefd0):
+nearest crowd path (0x00fbd450, 0x00fbc610, 0x00fbc500), away from the neighbours, towards or away from the attractors,
+damping, clips on the spot (0x00fbc880), the turn to the speed. All the numbers come from the spawner of the map.
+SetAnimTreeTemplate (0x00d246d0) copies the tree at once. AnimNodeBlend follows its target (0x00cee1b0, 0x00cee0d0).
+AnimNodeBlendBySpeed chooses Stand, Walk or Run by the speed of any actor (0x00ceea50, 0x00ceeb90).
+The box of each pedestrian mesh is read when its level arrives, because the search of the neighbours measures to that box.
+The optional line to the ground repeats the loop of the PC, which reads only its first hit (0x00fbfdf0).
+Trial switch: no_crowd.flag on the console, ME_NO_CROWD=1 on the host. No spawner makes people then.
+
+## Why it is safe
+Only actors of the class CrowdAgent run it. A pedestrian blocks nobody and is stopped by nobody, as on the PC:
+bBlockActors and bCollideWorld are off. Shots hit him (bProjTarget).
+
+## Proof
+Function bench: crowd_step, crowd_step_ground, crowd_step_plain, share_order, share_tick, plain_speed_tick, the same bits as the PC.
+Unit test me_sp01_kismet_ai_flight_station_crowd_walks: 32 people at once in the station, 31 walked, 30 looked where they went.
+With the switch the same test finds nobody.
+Cost on the host: about 2 microseconds for each pedestrian and tick, 60 for the station.
+
+## Limits and reuse
+NOT DRAWN: the console draws guards, helicopters and the cast of the cutscenes. It has no picture of a pedestrian, and it
+keeps no mesh and no clip of them in memory, so their tree does not run yet. It starts when they are kept and seen.
+The search of the neighbours asks the lists of the spawners and not an octree of all actors. The order of the
+neighbours can differ, so the last bit of their sum too. No bench case covers that search or the nearest path.
+A pedestrian who moves does not touch trigger volumes. The spawners of the game do not ask for the line to the ground.
+Tutorial_ and Edge_ maps still have no pedestrians: a rule in update_kind of kismet.cpp, older than this change.
+Not played on the Vita.
