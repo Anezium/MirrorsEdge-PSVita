@@ -1,8 +1,11 @@
 // Opt-in host parity witness. Serialize values, never addresses/capacity/padding.
 #pragma once
 #include <cstdlib>
+#include <cstring>
 #include <unordered_map>
+#include <vector>
 #include "core/cache_hash.h"
+#include "core/names.h"
 #include "core/particle_life.h"
 #include "core/world.h"
 namespace amr {
@@ -26,6 +29,21 @@ struct WorldStateHash {
         }
         scalar(known->second);
     }
+    // A name counts by its text. Its number in the table depends on which reader thread came first.
+    std::vector<uint64_t> texts;
+    void name(Name n) {
+        if (n.index >= texts.size()) texts.resize(size_t(n.index) + 1);
+        uint64_t& known = texts[n.index];
+        if (!known) {
+            CacheHash low;
+            for (char c : names().text(n.index)) {
+                if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+                low.update(&c, 1);
+            }
+            known = low.digest() | 1;
+        }
+        scalar(known); scalar(n.number);
+    }
     void value(const Property* p, const uint8_t* bytes) {
         const int stride = prop_element_stride(p);
         for (int i = 0; i < p->array_dim; ++i) element(p, bytes + i * stride);
@@ -41,7 +59,10 @@ struct WorldStateHash {
         }
         case PropKind::Delegate: {
             ScriptDelegate v; std::memcpy(&v, bytes, sizeof v);
-            object(v.object); scalar(v.function.index); scalar(v.function.number); break;
+            object(v.object); name(v.function); break;
+        }
+        case PropKind::Name: {
+            Name v; std::memcpy(&v, bytes, sizeof v); name(v); break;
         }
         case PropKind::Str: {
             const auto& a = *reinterpret_cast<const ScriptArray*>(bytes);
@@ -94,7 +115,7 @@ struct WorldStateHash {
         };
         for (const Object* o : loaded) whole(o);
         scalar(uint64_t(made));
-        w.vm().visit_created([&](const Object& o) { if (!o.id) { scalar(o.name.index); scalar(o.name.number); whole(&o); } });
+        w.vm().visit_created([&](const Object& o) { if (!o.id) { name(o.name); whole(&o); } });
         // Lifecycle state outside object properties (instances, clocks,
         // logical particles, pool order). Absent with particle_life 0.
         if (const ParticleLife* life = w.particle_life(); life && !skip_particles) life->hash(hash);
