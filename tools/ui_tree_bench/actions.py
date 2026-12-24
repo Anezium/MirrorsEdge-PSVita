@@ -9,7 +9,7 @@ way 0x0129e780, and what three classes of scenes add to their tick 0x0129f0a0, 0
 of a time 0x012d9ae0 and the films of a scene 0x0129ef20, 0x0129efe0, 0x0129f200, 0x0129e740. The variables that feed them, 0x00e0e240 and 0x00e0e300. What they write, ask and raise must be the same.
 Left out: the cut of the markup 0x00caaf90 and the markup of a cell, which no package of the game uses.
 """
-import pathlib, struct, sys
+import pathlib, re, struct, sys
 
 from bench import ENGINE, FIND_FUNCTION, Tree
 
@@ -17,6 +17,7 @@ PARSE, SCENE_CLIENT_STORES, FIND_STORE, ROWS_OF, FIND_NAME = 0xCAAF90, 0xC365B0,
 FIND_PROPERTY = 0xE0C430
 INTERFACE, FIND_FUNCTION_OR_NONE, FREE_CHUNKS = 0x110E500, 0x1109010, 0xCA9030
 OUT = 0x2C
+TO_WHOLE, TO_REAL, PRINT_REAL, PATH_NAME, FIND_OBJECT, DEFAULT_OBJECT = 0x1A8B7CC, 0x1A8B7A0, 0x462400, 0x1107680, 0x5AFF10, 0x10FC960
 IS_MENU_LEVEL, MENU_MAP, LAST_MAP, IS_STREAMING, WORLD_INFO = 0xC31E10, 0x1FFB0D0, 0x3CC, 0x129E780, 0xB822C0
 GAME_SCENE_TICK, COMMAND_LINE, IN_COMMAND_LINE, SCENE_TICK, CLOSE, PLAY_MOVIE = 0x129EAE0, 0x10DE150, 0x10DF4F0, 0x228, 0x114, 0x270
 
@@ -219,6 +220,57 @@ def compare(path):
             return at
         return one(form, of)
     pc.answer(FIND_PROPERTY, 3, described, 0)
+    # SeqVar_Union 0x00e1c950 turns texts and numbers into one another; the object a text names is left out.
+    def digits(a):
+        held = pc.text(a[0])
+        return re.match(r'[-+]?\d*\.?\d*(?:e[-+]?\d+)?', held).group() if held else ''
+
+    def real(a):
+        try:
+            pc.write(number_at, '<d', float(digits(a)))
+        except ValueError:
+            pc.write(number_at, '<d', 0.0)
+        return 0
+    number_at = pc.alloc(16)
+    pc.write(TO_WHOLE, '<I', pc.thunk(1, lambda a: int(re.match(r'[-+]?\d+', pc.text(a[0]) or '0').group() if re.match(
+        r'[-+]?\d+', pc.text(a[0]) or '0') else 0), 0))
+    code = pc.alloc(32)  # push [esp+4]; mov eax, thunk; call eax; add esp, 4; fld qword [number]; ret
+    pc.uc.mem_write(code, b'\xff\x74\x24\x04\xb8' + struct.pack('<I', pc.thunk(1, real, 0)) + b'\xff\xd0\x83\xc4\x04\xdd\x05' +
+                    struct.pack('<I', number_at) + b'\xc3')
+    pc.write(TO_REAL, '<I', code)
+    pc.answer(PRINT_REAL, 4, lambda a: pc.write(a[0], '<III', *pc.string('%f' % struct.unpack('<d', struct.pack('<2I', *a[2:4])))) or a[0], 0)
+    pc.answer(PATH_NAME, 2, lambda a: pc.write(a[0], '<III', *pc.string('path')) or a[0], 8)
+    pc.answer(FIND_OBJECT, 0, lambda a: 0, 0)
+    models, KINDS = {}, ('Bool', 'Int', 'Object', 'String', 'Float')
+
+    def model(a):  # the default object of a class of variables
+        of = pc.kinds[pc.this()]
+        if of not in models:
+            models[of] = pc.object(of)
+            if of == 'USeqVar_Union':
+                pc.array(models[of], of, 'SupportedVariableClasses', [pc.type('USeqVar_' + t) for t in KINDS])
+        return models[of]
+    pc.answer(DEFAULT_OBJECT, 1, model, 4)
+    UNION = ('IntValue', '<i'), ('BoolValue', '<i'), ('FloatValue', '<I')
+
+    def put_variable(x, text):
+        if x == 'Union':
+            *numbers, held, words = text.split('|')
+            for (field, form), v in zip(UNION, numbers):
+                pc.write(at_of(field), form, int(v))
+            write('ObjectValue', 'object', [held])
+            write('StringValue', 'text', ["'" + words])
+        elif x == 'ObjectList':
+            write('ObjList', 'objects', text.split())
+        else:
+            write(*VALUE[x], [text])
+
+    def get_variable(x):
+        if x == 'Union':
+            return ['|'.join([str(pc.read(at_of(f), form)) for f, form in UNION] + [str(read('ObjectValue', 'object')[0]), cut(at_of('StringValue'))])]
+        if x == 'ObjectList':
+            return [''.join('%d ' % i for i in read('ObjList', 'objects'))]
+        return read(*VALUE[x])
     VALUE = {'Int': ('IntValue', 'int'), 'String': ('StrValue', 'text'), 'Name': ('NameValue', 'name'), 'Object': ('ObjValue', 'object')}
 
     things, op, kind = {}, 0, ''
@@ -258,7 +310,10 @@ def compare(path):
             whole = op, kind
             for (at, x), text in zip(variables, v):
                 op, kind = at, 'USeqVar_' + x
-                write(*VALUE[x], [text])
+                put_variable(x, text)
+                if x == 'Union':
+                    pc.array(at, 'USeqVar_Union', 'SupportedVariableClasses',
+                             [pc.type('USeqVar_' + t) for t in KINDS])
             op, kind = whole
         elif what in ('read', 'write'):
             order, pc.calls = (number + 1, what, kind), []
@@ -568,7 +623,7 @@ def compare(path):
                 mine, whole = [], (op, kind)
                 for at, x in variables:
                     op, kind = at, 'USeqVar_' + x
-                    mine += read(*VALUE[x])
+                    mine += get_variable(x)
                 op, kind = whole
             elif what == 'impulses':
                 mine = [pc.read(links + OUT * i + 0x18, '<I') & 1 for i in range(5)]

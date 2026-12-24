@@ -173,7 +173,8 @@ int ui_action_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int c
             things.push_back(made(type));
             number[things.back()] = int(things.size()) - 1;
         }
-        const char* const kinds[] = {"Int", "String", "Name", "Object"};
+        const char* const kinds[] = {"Int", "String", "Name", "Object", "Union", "ObjectList", "Float", "Bool", "Player"};
+        const char* const words[] = {"", "0", "1", "true", "No", "12", "-7", "3.25", "12abc", "abc", "-0.5e1"};
         const uint32_t own = pick == 0 ? 0 : pick < 3 ? pick : 3;
         const auto list = apt::property(op, "VariableLinks");
         auto& array = *reinterpret_cast<ScriptArray*>(at(op, "VariableLinks"));
@@ -188,14 +189,14 @@ int ui_action_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int c
             std::memcpy(const_cast<uint8_t*>(link.field("PropertyName").data), &name, sizeof name);
             auto& held_by = *reinterpret_cast<ScriptArray*>(const_cast<uint8_t*>(link.field("LinkedVariables").data));
             array_resize(held_by, int32_t(dice(4)), sizeof(Object*));
-            const char* expected = kinds[dice(6) ? own : dice(4)];
+            const char* expected = kinds[dice(6) ? own : pick > 2 && dice(2) ? 5 : dice(9)];
             const Object* type = linker.find_class(std::string("Engine.SeqVar_") + expected);
             std::memcpy(const_cast<uint8_t*>(link.field("ExpectedType").data), &type, sizeof type);
             std::printf("link\t%s\t%s\t%s", text, names().str(name).c_str(), expected);
             for (int32_t k = 0; k < held_by.num; ++k) {
                 Object* variable = nullptr;
                 if (dice(8)) {
-                    const uint32_t kind = dice(6) ? own : dice(4);
+                    const uint32_t kind = dice(4) ? own : dice(6);
                     variable = made((std::string("Engine.SeqVar_") + kinds[kind]).c_str());
                     variables.push_back({variable, kind});
                     std::printf("\t%s", kinds[kind]);
@@ -212,7 +213,18 @@ int ui_action_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int c
                 if (one.second == 0) std::printf("\t%d", ui::get_int(one.first, "IntValue"));
                 else if (one.second == 1) std::printf("\t'%s", ui::get_text(one.first, "StrValue").c_str());
                 else if (one.second == 2) std::printf("\t%s", names().str(world.get_name(one.first, "NameValue")).c_str());
-                else std::printf("\t%d", who(world.get_object(one.first, "ObjValue")));
+                else if (one.second == 3) std::printf("\t%d", who(world.get_object(one.first, "ObjValue")));
+                else if (one.second == 4) {
+                    const Object* held = world.get_object(one.first, "ObjectValue");
+                    const std::string text = ui::get_text(one.first, "StringValue");
+                    std::printf("\t%d|%d|%u|%d|%s", ui::get_int(one.first, "IntValue"), ui::get_int(one.first, "BoolValue"),
+                                bits(world.get_float(one.first, "FloatValue")), who(held),
+                                held && text == held->path() ? "path" : text.c_str());
+                } else {
+                    const auto held = apt::property(one.first, "ObjList").array();
+                    std::printf("\t");
+                    for (int32_t k = 0; k < held.num; ++k) std::printf("%d ", who(static_cast<Object**>(held.data)[k]));
+                }
             std::printf("\n");
         };
         const auto fill = [&] {
@@ -220,12 +232,22 @@ int ui_action_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int c
                 if (one.second == 0) ui::set_int(one.first, "IntValue", int32_t(dice(50)) - 10);
                 else if (one.second == 1) ui::set_text(one.first, "StrValue", text());
                 else if (one.second == 2) world.set_name(one.first, "NameValue", names().make(dice(2) ? "Red" : "Blue"));
-                else world.set_object(one.first, "ObjValue", things[dice(4)]);
+                else if (one.second == 3) world.set_object(one.first, "ObjValue", things[dice(4)]);
+                else if (one.second == 4) {
+                    ui::set_int(one.first, "IntValue", int32_t(dice(50)) - 10), ui::set_int(one.first, "BoolValue", int32_t(dice(2)));
+                    world.set_float(one.first, "FloatValue", float(int32_t(dice(400)) - 100) / 8);
+                    ui::set_text(one.first, "StringValue", words[dice(11)]);
+                    world.set_object(one.first, "ObjectValue", things[dice(4)]);
+                } else {
+                    std::vector<Object*> all;
+                    for (uint32_t i = dice(4); i > 0; --i) all.push_back(things[dice(4)]);
+                    objects(one.first, "ObjList", all);
+                }
         };
         const auto change = [&] {
             const char* name = tied[pick].property;
             if (pick == 0) set_int(op, name, int32_t(dice(9)));
-            if (pick == 1) set_text(op, name, text());
+            if (pick == 1) set_text(op, name, dice(2) ? words[dice(11)] : text());
             if (pick == 2) set_name(op, name, dice(2) ? "Green" : "None");
             if (pick < 3) return;
             std::vector<Object*> all;
