@@ -741,6 +741,7 @@ bool ensure_sequence(AnimCache& c, Object* seq_object, Object* set_hint, MeshEnt
         std::vector<std::string>* bones = nullptr;
         ensure_set_bones(c, set, &bones);
         e.tracks_of_bone.resize(mesh->mesh.bones.size());
+        e.every_weapon = pc && get_bool(set, "bIsCommonAnimSet");
         for (size_t t = 0; t < bones->size() && t < e.seq.tracks.size(); ++t) {
             auto bit = mesh->bone_by_name.find((*bones)[t]);
             if (bit == mesh->bone_by_name.end()) continue;
@@ -1326,6 +1327,8 @@ struct AnimTreeRuntime::Impl {
         Property* root_bone_option = nullptr;
         Property* root_rotation_option = nullptr;
         Property* leg_space = nullptr;
+        Property* no_weapon_pose = nullptr;
+        Property* camera_delta = nullptr;
     };
     std::vector<NodeProps> node_props;
     struct ObjectPropCacheEntry {
@@ -1362,6 +1365,15 @@ struct AnimTreeRuntime::Impl {
         float legs_per_second = 0.f;
     };
     std::vector<TurnNode> turns;
+    // The UTdAnimNodeWeaponPoseOffset of the tree and what each of its profiles changes.
+    struct WeaponPose {
+        Object* node = nullptr;
+        Property *disabled = nullptr, *index = nullptr;
+        std::vector<std::shared_ptr<const PoseOffset>> profiles;
+        std::vector<uint8_t> built;
+    };
+    WeaponPose weapon_pose;
+    int eye_joint = -1, camera_joint = -1;
     AimLayout aim_layout;
     std::vector<BoneXform> aim_bones;
     // Typically one root on AT_Cop. Keep the saved contribution sparse,
@@ -2127,6 +2139,13 @@ void bind_ignored_transforms(AnimTreeRuntime::Impl* im) {
     im->ignored.clear();
     // The bones of a profile belong to the old skeleton.
     for (auto& aim : im->aims) aim.profile = -1, aim.bones.reset();
+    im->weapon_pose.built.assign(im->weapon_pose.built.size(), 0);
+    const auto joint = [&](const char* name) {
+        const auto found = im->mesh_entry->bone_by_name.find(name);
+        return found == im->mesh_entry->bone_by_name.end() ? -1 : int(found->second);
+    };
+    im->eye_joint = joint("EyeJoint");
+    im->camera_joint = joint("CameraJoint");
     for (size_t ni = 0; ni < im->kinds.size(); ++ni) {
         if (im->kinds[ni] != Kind::IgnoreTransforms) continue;
         const auto* bones = get_array(im->nodes[ni], "BoneNames");
@@ -2174,6 +2193,33 @@ bool bind_skeleton(AnimTreeRuntime::Impl* im, Object* mesh) {
             im->alternate_reference = entry;
     }
     return true;
+}
+
+// 0121BBF0, 0121A240: the list that the scripts search by name when a weapon
+// comes, and the profile that holds at the start.
+void list_weapon_poses(AnimTreeRuntime::Impl* im, Object* node) {
+    auto& pose = im->weapon_pose;
+    pose.node = node;
+    pose.disabled = prop(node, "bDisable");
+    pose.index = prop(node, "ActivePoseProfileIndex");
+    const auto source = apt::property(node, "WeaponPoseProfiles");
+    const int count = source.array().num;
+    pose.profiles.assign(size_t(count), nullptr);
+    pose.built.assign(size_t(count), 0);
+    const auto fill = [&](const apt::Value& to, const apt::Value& from) {
+        const auto name = to.field("Name"), valid = to.field("bIsValid");
+        if (!name.data || !valid.data) return;
+        const Name text = from.field("Name").as<Name>(PropKind::Name);
+        std::memcpy(const_cast<uint8_t*>(name.data), &text, sizeof text);
+        bool_set(valid.property, const_cast<uint8_t*>(valid.data),
+                 from.field("AnimationSet").object() && from.field("WeaponAnimationSet").object());
+    };
+    Property* list = prop(node, "Profiles");
+    Property* inner = list && list->pk == PropKind::Array ? prop_inner(list) : nullptr;
+    if (!inner || !node->props) return;
+    array_resize(*reinterpret_cast<ScriptArray*>(node->props + list->offset), count, prop_element_stride(inner));
+    for (int i = 0; i < count; ++i) fill(apt::property(node, "Profiles").element(i), source.element(i));
+    fill(apt::property(node, "ActivePoseProfile"), source.element(read_int(node, pose.index)));
 }
 
 bool init_runtime(AnimTreeRuntime::Impl* im) {
@@ -2297,6 +2343,14 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
         im->node_props[ni].anim_seq_name = row.anim_seq_name;
         im->node_props[ni].root_bone_option = row.root_bone_option;
         im->node_props[ni].root_rotation_option = row.root_rotation_option;
+        if (im->td_bot || (im->td_player && im->new_poses)) {
+            if (im->kinds[ni] == Kind::Sequence) {
+                im->node_props[ni].no_weapon_pose = prop(n, "bForceNoWeaponPose");
+                im->node_props[ni].camera_delta = prop(n, "bDeltaCameraAnimation");
+            }
+            if (class_is(n, "TdAnimNodeWeaponPoseOffset") && get_name(n, "NodeName") == names().make("WeaponPoseOffset"))
+                list_weapon_poses(im, n);
+        }
         // 00D053D0 reads it for the clips of the full-body slot only.
         if (im->td_bot && get_name(n, "NodeName") == names().make("Custom_FullBody"))
             for (Object* clip : ch)
@@ -4673,6 +4727,8 @@ float clip_stretch(const SeqBinding& binding, const SkelMesh& mesh, bool discard
     return binding.stretch + (discard_root ? 0.f : binding.root_reach);
 }
 
+float weapon_stretch(const std::shared_ptr<const PoseOffset>& offset) { return offset ? offset->stretch : 0.f; }
+
 // The clip a sequence node plays, null when it adds nothing to a pose.
 SeqBinding* clip_of(AnimTreeRuntime::Impl* im, int ni) {
     Object* seq_object = sequence_for_node(im, ni);
@@ -4680,6 +4736,72 @@ SeqBinding* clip_of(AnimTreeRuntime::Impl* im, int ni) {
     SeqBinding* entry = nullptr;
     if (!ensure_node_sequence(im, ni, seq_object, &entry)) return nullptr;
     return entry->tracks_of_bone.empty() ? nullptr : entry;  // empty: from an unloaded AnimSet
+}
+
+// 0121BBF0: what a profile changes is the difference between two poses, the one
+// of the clips made for all the weapons and the one of this weapon.
+std::shared_ptr<const PoseOffset> build_weapon_pose(AnimTreeRuntime::Impl* im, const apt::Value& profile) {
+    const auto& mesh = im->mesh_entry->mesh;
+    const Name clip = profile.field("AnimationPoseName").as<Name>(PropKind::Name);
+    const auto pose_of = [&](const char* set_field, ClipPose& pose) {
+        Object* set = profile.field(set_field).object();
+        ScriptArray* clips = set ? get_array(set, "Sequences") : nullptr;
+        for (int32_t i = 0; clips && clips->data && i < clips->num; ++i) {
+            Object* seq = array_object(clips, i);
+            if (!seq || get_name(seq, "SequenceName") != clip) continue;
+            SeqBinding* entry = nullptr;
+            if (!ensure_sequence(*im->anim_cache, seq, set, im->mesh_entry, &entry, im->world) ||
+                entry->tracks_of_bone.empty()) return false;
+            pose.clip = entry;
+            pose.mesh = pose.reference = &mesh;
+            pose.length = entry->seq.length;
+            return true;
+        }
+        return false;
+    };
+    ClipPose common, weapon;
+    if (!pose_of("AnimationSet", common) || !pose_of("WeaponAnimationSet", weapon)) return nullptr;
+    std::vector<uint8_t> listed(mesh.bones.size());
+    const auto list = [&](const char* field) {
+        const auto bones = profile.field(field);
+        for (int i = 0; i < bones.array().num; ++i) {
+            const auto found = im->mesh_entry->bone_by_name.find(names().str(bones.element(i).as<Name>(PropKind::Name)));
+            if (found != im->mesh_entry->bone_by_name.end()) listed[size_t(found->second)] = 1;
+        }
+    };
+    list("BoneNames");
+    if (profile.field("Recursive").flag())
+        for (size_t b = 1; b < mesh.bones.size(); ++b)
+            if (mesh.bones[b].parent >= 0 && listed[size_t(mesh.bones[b].parent)]) listed[b] = 1;
+    list("AdditionalBoneNames");
+    auto offset = std::make_shared<PoseOffset>();
+    offset->row.assign(mesh.bones.size(), -1);
+    auto from = common.sampler(), to = weapon.sampler();
+    for (size_t b = 0; b < mesh.bones.size(); ++b) {
+        if (!listed[b]) continue;
+        const BoneXform x = common.clip_bone(b, from, nullptr), y = weapon.clip_bone(b, to, nullptr);
+        const PoseOffset::Row row{quat_normalize(quat_mul({-x.rot.x, -x.rot.y, -x.rot.z, x.rot.w}, y.rot)),
+                                  {y.pos.x - x.pos.x, y.pos.y - x.pos.y, y.pos.z - x.pos.z}};
+        offset->stretch += bone_length(row.move);
+        offset->row[b] = int16_t(offset->rows.size());
+        offset->rows.push_back(row);
+    }
+    return offset->rows.empty() ? nullptr : offset;
+}
+
+// The profile that holds for this clip now, null for none.
+std::shared_ptr<const PoseOffset> weapon_pose_of(AnimTreeRuntime::Impl* im, int ni, const SeqBinding& entry) {
+    auto& pose = im->weapon_pose;
+    if (!pose.node || !entry.every_weapon || read_bool(pose.node, pose.disabled)) return nullptr;
+    if (read_bool(im->nodes[size_t(ni)], im->node_props[size_t(ni)].no_weapon_pose)) return nullptr;
+    const int index = read_int(pose.node, pose.index);
+    if (index < 0 || size_t(index) >= pose.profiles.size()) return nullptr;
+    if (!pose.built[size_t(index)]) {
+        pose.built[size_t(index)] = 1;
+        pose.profiles[size_t(index)] =
+            build_weapon_pose(im, apt::property(pose.node, "WeaponPoseProfiles").element(index));
+    }
+    return pose.profiles[size_t(index)];
 }
 
 struct ClipInputs {
@@ -4705,6 +4827,9 @@ ClipInputs clip_inputs(AnimTreeRuntime::Impl* im, int ni, const SeqBinding& entr
     pose.looping = st.looping;
     pose.mesh_to_comp = im->mesh_to_comp;
     pose.comp_to_mesh = im->comp_to_mesh;
+    pose.offset = weapon_pose_of(im, ni, entry);
+    if (im->eye_joint >= 0 && read_bool(node, im->node_props[size_t(ni)].camera_delta))
+        pose.copy_from = im->eye_joint, pose.copy_to = im->camera_joint;
     in.prev_time = st.prev_time;
     in.applied_rate = st.applied_rate;
     if (const Property* p = im->node_props[size_t(ni)].root_bone_option; p && node->props)
@@ -4818,7 +4943,8 @@ void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float we
         SeqBinding* entry = clip_of(im, ni);
         if (!entry) return;
         if (reach) {
-            reach->distance += clip_stretch(*entry, im->mesh_entry->mesh, reach->discard_root);
+            reach->distance += clip_stretch(*entry, im->mesh_entry->mesh, reach->discard_root) +
+                               weapon_stretch(weapon_pose_of(im, ni, *entry));
             return;
         }
         const ClipInputs in = clip_inputs(im, ni, *entry);
@@ -5001,7 +5127,8 @@ void reach_once(AnimTreeRuntime::Impl* im, int root, PoseReach& reach) {
             if (!clip || !im->has_sequence[n] || !ensure_node_sequence(im, ni, clip, &entry) ||
                 entry->tracks_of_bone.empty()) break;
             const auto& mesh = im->mesh_entry->mesh;
-            reach.distance += clip_stretch(*entry, mesh, reach.discard_root);
+            reach.distance += clip_stretch(*entry, mesh, reach.discard_root) +
+                              weapon_stretch(weapon_pose_of(im, ni, *entry));
             break;
         }
         case Kind::Tree:
@@ -6866,7 +6993,8 @@ float AnimTreeRuntime::trace_reach(Object* actor, Object* mesh) {
         float distance = radius;
         for (const auto& step : im->plan.steps) {
             if (step.what == PosePlan::Do::Clip)
-                distance += clip_stretch(*im->plan.clips[size_t(step.index)].clip, skeleton, im->plan.discard_root);
+                distance += clip_stretch(*im->plan.clips[size_t(step.index)].clip, skeleton, im->plan.discard_root) +
+                            weapon_stretch(im->plan.clips[size_t(step.index)].offset);
             if (step.what == PosePlan::Do::Aim) distance += im->plan.aims[size_t(step.index)].stretch;
         }
         return distance;
@@ -6922,7 +7050,8 @@ bool AnimTreeRuntime::body_ball(Object* actor, Object* mesh, const Bodies& bodie
         for (const auto& body : bodies.list) reach = std::max(reach, chain[body.bone] + body.reach);
         if (waits) for (const auto& step : im->plan.steps) {
             if (step.what == PosePlan::Do::Clip)
-                reach += limb_stretch(*im->plan.clips[size_t(step.index)].clip, skeleton, bodies);
+                reach += limb_stretch(*im->plan.clips[size_t(step.index)].clip, skeleton, bodies) +
+                         weapon_stretch(im->plan.clips[size_t(step.index)].offset);
             if (step.what == PosePlan::Do::Aim) reach += im->plan.aims[size_t(step.index)].stretch;
         }
         if (!std::isfinite(reach)) return false;

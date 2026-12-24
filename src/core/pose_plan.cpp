@@ -36,7 +36,14 @@ BoneXform ClipPose::root_at(float t) const {
     return r;
 }
 
+// UTdAnimNodeSequence::vf_140 01212590.
 BoneXform ClipPose::bone(size_t b, PoseSampler& sampler, const float (*m)[4]) const {
+    BoneXform x = clip_bone(int(b) == copy_to ? size_t(copy_from) : b, sampler, m);
+    if (offset) offset->apply(b, x);
+    return x;
+}
+
+BoneXform ClipPose::clip_bone(size_t b, PoseSampler& sampler, const float (*m)[4]) const {
     BoneXform x = reference->bones[b].ref;
     if (b + 1 >= clip->bone_track_offsets.size()) return x;
     for (int ti = clip->bone_track_offsets[b]; ti < clip->bone_track_offsets[b + 1]; ++ti) {
