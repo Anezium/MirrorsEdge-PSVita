@@ -247,8 +247,10 @@ TEST(me_audio_pc_random_keeps_weights_aligned_across_empty_and_shared_slots) {
     CHECK(audio_capture_cue(&cue, &captured));
     CHECK(!captured.nodes.empty());
     if (captured.nodes.empty()) return;
-    CHECK_EQ(captured.nodes[0].children.size(), 2u);
-    CHECK(captured.nodes[0].weights == std::vector<float>({1.f, 3.f}));
+    // 00B7F0EF: the empty slot keeps its place and its weight. When it is picked, nothing plays.
+    CHECK_EQ(captured.nodes[0].children.size(), 3u);
+    CHECK(captured.nodes[0].children[0] > 0 && captured.nodes[0].children[1] == -1 && captured.nodes[0].children[2] > 0);
+    CHECK(captured.nodes[0].weights == std::vector<float>({1.f, 100.f, 3.f}));
 }
 
 TEST(me_audio_ambient_nonloop_reads_cooked_slots_and_distributions) {

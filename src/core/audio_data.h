@@ -176,6 +176,8 @@ struct AudioNodeInfo {
     float delay_min = 0, delay_max = 0;
     float radius_min = 0, radius_max = 0;
     float lpf_radius_min = 0, lpf_radius_max = 0;
+    bool low_pass = false;       // the high tones fall between these two
+    float radius_spread[4]{};    // how far a play may draw from the four radii, in their order
     float falloff_distance = 0;
     float db_attenuation_at_max = 0;
     int distance_algorithm = 0;
@@ -200,6 +202,8 @@ struct AudioNodeInfo {
     float envelope_range[4][2]{};  // attack, decay, sustain, release
     SoundSlowMotion slow;
     SoundPlace place;
+    SoundOscillator oscillator;
+    float oscillator_range[4][2]{};  // amplitude, frequency, offset, center
     std::vector<Name> mix_names;   // of a mix group node or a duck trigger
     std::vector<int> mix_groups;
     bool duck_others = false;

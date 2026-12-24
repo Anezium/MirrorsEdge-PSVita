@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "detmath.h"
 #include "particle_source.h"
 #include "props.h"
 #include "ue_math.h"
@@ -134,9 +135,33 @@ void SoundMixGroups::add(const std::vector<Name>& names, std::vector<int>& numbe
         if (const int group = index(name); group >= 0) numbers.push_back(group);
 }
 
-float sound_distance(Vec3 from, Vec3 to) {
+double sound_distance(Vec3 from, Vec3 to) {
     const double x = double(to.x) - from.x, y = double(to.y) - from.y, z = double(to.z) - from.z;
-    return float(std::sqrt(x * x + y * y + z * z));
+    return std::sqrt(x * x + y * y + z * z);
+}
+
+double SoundFalloff::level(double distance) const {
+    if (!attenuate) return 1.;
+    // Node +4c selects linear/log/inverse/reverse-log (00B7DF15..00B7E06E) or natural (00B7E073, dB +88). The curves with a
+    // logarithm take the distance as it is, the others and the two ends round it.
+    const float d = float(distance);
+    if (d >= radius_max) return 0.;
+    if (d <= radius_min) return 1.;
+    const double nearest = radius_min, farthest = radius_max;
+    const double scale = radius_min == 0.f ? .25 : -1. / std::log(nearest / farthest);
+    if (model == 1) return float(std::min(1., -std::log(distance / farthest) * scale));
+    if (model == 2) return std::min(1.f, .02f / (d / radius_max) * (radius_min == 0.f ? 1.f : radius_max / radius_min));
+    if (model == 3) return float(std::max(0., 1. - std::log(1. / (1. - distance / farthest)) * scale));
+    if (model == 4) return std::pow(10., (distance - nearest) / (farthest - nearest) * db_at_max * double(.05f));
+    return 1.f - (d - radius_min) / (radius_max - radius_min);
+}
+
+float SoundFalloff::high(double distance) const {
+    if (!low_pass) return 1.f;
+    const float d = float(distance);
+    if (d >= lpf_radius_max) return 0.f;
+    if (d <= lpf_radius_min) return 1.f;
+    return 1.f - (d - lpf_radius_min) / (lpf_radius_max - lpf_radius_min);
 }
 
 float sound_start_level(float nearest, float farthest, float distance) {
@@ -192,6 +217,40 @@ void SoundLeafNodes::apply(const SoundMixGroups& mix, float played, float dilati
         if (node.pitch) pitch *= node.at(dilation);
         if (node.volume) volume *= node.at(dilation);
     }
+    for (const auto& node : oscillators) {
+        const float level = node.at(played);
+        if (node.volume) volume *= level;
+        if (node.pitch) pitch *= level;
+    }
+}
+
+float SoundOscillator::at(float played) const {
+    return float(detmath::sin_double(double(played) * frequency * 3.14159265358979323846 + offset) * amplitude + center);
+}
+
+int sound_random_child(const std::vector<float>& weights, size_t children, SoundRandomMemory* once, float draw) {
+    if (once) once->used.resize(children, 0);  // 00B77DF0
+    const auto spent = [&](size_t i) { return once && i < once->used.size() && once->used[i] == 1; };
+    float all = 0.f;
+    for (size_t i = 0; i < weights.size(); ++i)
+        if (!spent(i)) all += weights[i];
+    float left = draw * all;
+    int pick = 0;
+    for (size_t i = 0; i < children && i < weights.size(); ++i) {
+        if (!(weights[i] < left) && !spent(i)) {
+            pick = int(i);
+            if (once) once->used[i] = 1, ++once->count;
+            break;
+        }
+        left -= weights[i];  // of a child that waits too
+    }
+    if (once && !once->used.empty() && once->count >= int(once->used.size())) {
+        // The one that plays now stays marked, so it does not play twice in a row.
+        std::fill(once->used.begin(), once->used.end(), 0);
+        once->used[size_t(pick)] = 1;
+        once->count = 1;
+    }
+    return pick;
 }
 
 float sound_speed(uint8_t source, Vec3 actor, Vec3 listener, float input) {

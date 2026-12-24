@@ -1181,6 +1181,8 @@ int main() {
         std::fprintf(file, "ME stream_wait_flat=%d\n", experiments.stream_wait_flat);
         amr::sound_inline = sceIoGetstat(AMR_VITA_DATA_ROOT "/sound_inline.flag", &mode_stat) == 0;
         std::fprintf(file, "ME sound_inline=%d\n", amr::sound_inline);
+        amr::sound_far_tones_stay = sceIoGetstat(AMR_VITA_DATA_ROOT "/sound_far_tones_off.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME sound_far_tones_off=%d\n", amr::sound_far_tones_stay);
         experiments.teleport_full = sceIoGetstat(AMR_VITA_DATA_ROOT "/teleport_full.flag", &mode_stat) == 0;
         amr::teleport_full = experiments.teleport_full;
         experiments.fall_frame = sceIoGetstat(AMR_VITA_DATA_ROOT "/fall_frame.flag", &mode_stat) == 0;
