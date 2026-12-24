@@ -131,7 +131,7 @@ void Runtime::bind(Object* widget, const char* binding_property) {
     auto* store = this->store("<" + tag + ":" + field + ">", scene, nullptr);
     if (!store) return;
     std::memcpy(bound.at<uint8_t>("ResolvedDataStore"), &store, sizeof store);
-    const Name store_name = names().make(tag), field_name = names().make(field);
+    const Name store_name = names().make_split(tag), field_name = names().make_split(field);
     std::memcpy(bound.at<uint8_t>("DataStoreName"), &store_name, sizeof store_name);
     std::memcpy(bound.at<uint8_t>("DataStoreField"), &field_name, sizeof field_name);
     tell(*this, store, "SubscriberAttached", widget);

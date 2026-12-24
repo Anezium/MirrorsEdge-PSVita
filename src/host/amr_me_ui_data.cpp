@@ -7,6 +7,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <fstream>
+#include <sstream>
 #include <map>
 #include <set>
 #include <string>
@@ -85,38 +87,35 @@ void bindings(const Property* p, const uint8_t* data, const std::function<void(c
             bindings(prop_inner(p), static_cast<const uint8_t*>(list.data) + size_t(i) * prop_element_stride(prop_inner(p)), found);
     }
 }
-
-// The styles as the packages hold them, before anything is resolved, for the program of the PC.
-void raw_styles(ui::Runtime& rt) {
+// Values as JSON. An object is a number, floats are their bits.
+struct Raw {
     std::map<const Object*, int> ids{{nullptr, 0}};
     std::vector<const Object*> order;
-    auto id = [&](const Object* o) {
+    int id(const Object* o) {
         const auto [it, fresh] = ids.emplace(o, int(ids.size()));
         if (fresh) order.push_back(o);
         return it->second;
-    };
-    for (const Object* o : rt.world.linker().objects())
-        if (o && o->cls && o->props && (apt::is_a(o, "UISkin") || apt::is_a(o, "UIStyle") || apt::is_a(o, "UIStyle_Data") || apt::is_a(o, "UIState"))) id(o);
-    std::function<std::string(const Property*, const uint8_t*)> value = [&](const Property* p, const uint8_t* at) -> std::string {
+    }
+    std::string fields(const std::vector<Property*>& list, const uint8_t* at) {
+        std::string out;
+        for (const auto* p : list) out += (out.empty() ? "" : ",") + quoted(names().str(p->name)) + ":" + value(p, at + p->offset);
+        return "{" + out + "}";
+    }
+    std::string value(const Property* p, const uint8_t* at) {
         std::string out;
         const int count = std::max(1, int(p->array_dim));
         for (int i = 0; i < count; ++i, at += p->elem_size) {
-            char text[48] = "null";
-            std::string one;
+            std::string one = "null";
             uint32_t bits = 0;
             switch (p->pk) {
-            case PropKind::Float: std::memcpy(&bits, at, 4); std::snprintf(text, sizeof text, "%u", bits); one = text; break;
-            case PropKind::Int: std::memcpy(&bits, at, 4); std::snprintf(text, sizeof text, "%u", bits); one = text; break;
+            case PropKind::Float: case PropKind::Int: std::memcpy(&bits, at, 4); one = std::to_string(bits); break;
             case PropKind::Byte: one = std::to_string(*at); break;
             case PropKind::Bool: one = bool_get(p, at) ? "1" : "0"; break;
             case PropKind::Name: { Name n; std::memcpy(&n, at, sizeof n); one = quoted(names().str(n)); break; }
+            case PropKind::Str: one = quoted(str_get(*reinterpret_cast<const ScriptArray*>(at))); break;
             case PropKind::Object: case PropKind::Component: case PropKind::Class: {
                 Object* o; std::memcpy(&o, at, sizeof o); one = std::to_string(id(o)); break; }
-            case PropKind::Struct:
-                one = "{";
-                for (const auto* q : prop_struct_type(p)->all_props) one += (one.size() > 1 ? "," : "") + quoted(names().str(q->name)) + ":" + value(q, at + q->offset);
-                one += "}";
-                break;
+            case PropKind::Struct: one = fields(prop_struct_type(p)->all_props, at); break;
             case PropKind::Array: {
                 one = "[";
                 const auto a = apt::Value{p, at}.array();
@@ -124,12 +123,22 @@ void raw_styles(ui::Runtime& rt) {
                 one += "]";
                 break;
             }
-            default: one = "null";
+            default: break;
             }
             out += (i ? "," : "") + one;
         }
         return count > 1 ? "[" + out + "]" : out;
-    };
+    }
+};
+
+
+// The styles as the packages hold them, before anything is resolved, for the program of the PC.
+void raw_styles(ui::Runtime& rt) {
+    Raw raw;
+    auto id = [&](const Object* o) { return raw.id(o); };
+    auto& order = raw.order;
+    for (const Object* o : rt.world.linker().objects())
+        if (o && o->cls && o->props && (apt::is_a(o, "UISkin") || apt::is_a(o, "UIStyle") || apt::is_a(o, "UIStyle_Data") || apt::is_a(o, "UIState"))) id(o);
     for (size_t i = 0; i < order.size(); ++i) {
         const Object* o = order[i];
         const auto* type = o->kind == ObjKind::Class ? static_cast<const Class*>(o) : nullptr;
@@ -137,9 +146,7 @@ void raw_styles(ui::Runtime& rt) {
                     quoted(o->path()).c_str(), id(o->cls), id(o->outer), id(o->archetype), (unsigned long long)(o->flags),
                     type ? id(type->super) : 0);
         if (!type && o->props && o->cls && (apt::is_a(o, "UISkin") || apt::is_a(o, "UIStyle") || apt::is_a(o, "UIStyle_Data"))) {
-            std::string all;
-            for (const auto* p : o->cls->all_props) all += (all.empty() ? "" : ",") + quoted(names().str(p->name)) + ":" + value(p, o->props + p->offset);
-            std::printf(",\"values\":{%s}", all.c_str());
+            std::printf(",\"values\":%s", raw.fields(o->cls->all_props, o->props).c_str());
         }
         if (apt::is_a(o, "UIStyle")) {
             std::string all;
@@ -148,6 +155,60 @@ void raw_styles(ui::Runtime& rt) {
         }
         std::printf("}\n");
     }
+}
+
+// Calls the natives of a profile as the lines of a file say, "function<tab>argument<tab>...", one argument for each
+// parameter: numbers and floats by their bits, lists of floats with commas. For the comparison with the PC.
+int play_profile(ui::Runtime& rt, const char* path) {
+    auto* type = rt.world.linker().find_class("TdGame.TdProfileSettings");
+    auto* profile = type ? rt.vm.new_object(type, nullptr, type->name) : nullptr;
+    std::ifstream lines(path);
+    if (!profile || !lines) return std::fprintf(stderr, "%s: no profile or no file\n", path), 1;
+    Raw raw;
+    std::printf("%s\n", raw.fields(type->all_props, profile->props).c_str());
+    for (std::string line; std::getline(lines, line);) {
+        std::vector<std::string> words;
+        for (size_t at = 0, end; at <= line.size(); at = end + 1) {
+            end = std::min(line.find('\t', at), line.size());
+            words.push_back(line.substr(at, end - at));
+        }
+        if (words[0] == "map" && words.size() == 6) {  // a setting gets another kind of mapping: the game has two of four
+            const auto map = apt::property(profile, "ProfileMappings").element(std::atoi(words[1].c_str()));
+            *const_cast<uint8_t*>(map.field("MappingType").data) = uint8_t(std::atoi(words[2].c_str()));
+            size_t next = 3;
+            for (const char* name : {"MinVal", "MaxVal", "RangeIncrement"}) {
+                const uint32_t bits = uint32_t(std::strtoul(words[next++].c_str(), nullptr, 10));
+                std::memcpy(const_cast<uint8_t*>(map.field(name).data), &bits, 4);
+            }
+        }
+        std::string answer = "null";
+        const bool ran = rt.world.event_parms(profile, words[0].c_str(), [&](Function* fn, uint8_t* parms) {
+            size_t next = 1;
+            for (const auto* p : fn->own_props) {
+                if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm) || next >= words.size()) continue;
+                const std::string& word = words[next++];
+                auto* at = parms + p->offset;
+                if (p->pk == PropKind::Str) str_set(*reinterpret_cast<ScriptArray*>(at), word);
+                else if (p->pk == PropKind::Name) { const Name name = names().make_split(word); std::memcpy(at, &name, sizeof name); }
+                else if (p->pk == PropKind::Byte) *at = uint8_t(std::strtoul(word.c_str(), nullptr, 10));
+                else if (p->pk == PropKind::Array) {
+                    auto* list = reinterpret_cast<ScriptArray*>(at);
+                    std::stringstream parts(prop_inner(p)->pk == PropKind::Float ? word : std::string());
+                    for (std::string part; std::getline(parts, part, ',');) {
+                        array_resize(*list, list->num + 1, 4);
+                        const uint32_t bits = uint32_t(std::strtoul(part.c_str(), nullptr, 10));
+                        std::memcpy(static_cast<uint8_t*>(list->data) + (list->num - 1) * 4, &bits, 4);
+                    }
+                } else { const uint32_t bits = uint32_t(std::strtoul(word.c_str(), nullptr, 10)); std::memcpy(at, &bits, 4); }
+            }
+        }, [&](Function* fn, const uint8_t* parms) { answer = raw.fields(fn->own_props, parms); });
+        std::string bytes;
+        char two[3];
+        for (const uint8_t byte : ui::take_settings(profile)) std::snprintf(two, sizeof two, "%02x", byte), bytes += two;
+        std::printf("{\"ran\":%d,\"parms\":%s,\"settings\":\"%s\"}\n", ran, answer.c_str(), bytes.c_str());
+    }
+    std::printf("%s\n", raw.fields(type->all_props, profile->props).c_str());
+    return 0;
 }
 
 // Every style that a widget of the scenes names, for each state that the tables of the styles know.
@@ -315,6 +376,7 @@ int menus(const std::string& folder, const std::string& game, const std::string&
     if (auto* store = ui::find_store(runtime.stores, "OnlinePlayerData")) world.set_object(controller, "OnlinePlayerData", store);
     for (const auto& line : vm.log()) std::fprintf(stderr, "%s\n", line.c_str());
 
+    if (const char* calls = std::getenv("CALLS")) return play_profile(runtime, calls);
     if (only_styles) {
         runtime.skin = linker.find("UI_Skins.UI_Skins_TDUISkins2");
         if (std::getenv("RAW")) raw_styles(runtime);

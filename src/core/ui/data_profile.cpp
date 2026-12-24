@@ -161,12 +161,15 @@ public:
         if (!map.data || !held) return false;
         if (type(map) != IdMapped) {
             out = held.text();
-            return !out.empty();
+            return true;
         }
-        const Name name = value_name(id);
-        if (name.index == 0) return false;
-        out = names().str(name);
-        return !out.empty();
+        const auto list = map.field("ValueMappings");
+        for (int32_t i = 0; i < list.array().num; ++i)
+            if (id_of(list.element(i)) == held.whole()) {
+                out = names().str(list.element(i).field("Name").as<Name>(PropKind::Name));
+                return true;
+            }
+        return false;
     }
     Name value_name(int32_t id) const {  // 01018270
         const auto map = mapping(id);
@@ -548,7 +551,7 @@ public:
                     return reinterpret_cast<int32_t*>(const_cast<uint8_t*>(entry.field(part).data));
                 };
                 const Data value{reinterpret_cast<uint8_t*>(at("Type")), at("Value1"), at("Value2")};
-                if (value) values.push_back(names().make(value.text()));
+                if (value) values.push_back(names().make_split(value.text()));
             }
         }
         auto* out = reinterpret_cast<ScriptArray*>(slot(self, "Values"));
@@ -588,7 +591,7 @@ class Profile : public Provider {
     bool get(Runtime& rt, Object* self, const std::string& field, int32_t index, FieldValue& out) const override {  // 00cb63f0
         const Settings all(rt.world.get_object(self, "Profile"));
         int32_t id;
-        if (!all.id(names().make(field), id)) return false;
+        if (!all.id(names().make_split(field), id)) return false;
         if (Settings::type(all.mapping(id)) == Ranged) {
             out.type = FieldType::RangeProperty;
             all.range(id, out.minimum, out.maximum, out.nudge, out.whole_numbers);
@@ -605,7 +608,7 @@ class Profile : public Provider {
     bool set(Runtime& rt, Object* self, const std::string& field, int32_t index, const FieldValue& value) const override {  // 00cc3d10
         const Settings all(rt.world.get_object(self, "Profile"));
         int32_t id;
-        if (!all.id(names().make(field), id)) return false;
+        if (!all.id(names().make_split(field), id)) return false;
         const auto type = Settings::type(all.mapping(id));
         bool done = false, changed = false;
         if (type == Ranged) {
@@ -623,7 +626,7 @@ class Profile : public Provider {
             changed = done && !same_text(before, after);
         }
         if (changed) {
-            const Name name = names().make(names().str(apt::property(self, "ProviderName").as<Name>(PropKind::Name)) + "." + field);
+            const Name name = names().make_split(names().str(apt::property(self, "ProviderName").as<Name>(PropKind::Name)) + "." + field);
             rt.world.event_parms(self, "NotifyPropertyChanged", [&](Function* fn, uint8_t* parms) {
                 if (!fn->own_props.empty()) std::memcpy(parms + fn->own_props[0]->offset, &name, sizeof name);
             }, nullptr);

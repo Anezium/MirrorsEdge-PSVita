@@ -60,12 +60,12 @@ class Resource : public Provider {
             }
     }
     bool get(Runtime& rt, Object* self, const std::string& field, int32_t, FieldValue& out) const override {  // 00cb36b0
-        return !field.empty() && !same_text(field, "None") && cell(rt, self, field, 0, names().make(field), out);
+        return !field.empty() && !same_text(field, "None") && cell(rt, self, field, 0, names().make_split(field), out);
     }
     void tags(Runtime& rt, Object* self, const std::string&, std::vector<Name>& out) const override {
         std::vector<Field> all;
         fields(rt, self, all);
-        for (const auto& field : all) out.push_back(names().make(field.name));
+        for (const auto& field : all) out.push_back(names().make_split(field.name));
     }
     bool cell(Runtime&, Object* self, const std::string&, int32_t, Name tag, FieldValue& out) const override {  // 00ccd9b0
         const auto value = apt::property(self, names().str(tag).c_str());
@@ -112,7 +112,7 @@ public:
                     if (section.name.size() <= end.size() ||
                         !same_text(section.name.substr(section.name.size() - end.size()), end)) continue;
                     const auto name = section.name.substr(0, section.name.size() - end.size());
-                    auto* row = rt.vm.new_object(type, self, names().make(name));
+                    auto* row = rt.vm.new_object(type, self, names().make_split(name));
                     if (!row) continue;
                     apply_object_config(rt.world.linker(), *db, row, name);
                     provider(row).initialize(rt, row);
@@ -239,7 +239,7 @@ class GameData : public Resources {
 
     // 0129ab00: the script of the store looks at the profile, for a map that is not reached yet.
     static bool open(Runtime& rt, Object* self, const std::string& field, int32_t row) {
-        const Name name = names().make(field);
+        const Name name = names().make_split(field);
         bool yes = false;
         rt.world.event_parms(self, "IsElementEnabled", [&](Function* fn, uint8_t* parms) {
             for (const auto* p : fn->own_props) {

@@ -281,7 +281,7 @@ void set_text(Object* object, const char* name, const std::string& value) {
 }
 Object* make(Runtime& rt, const char* type, Object* outer, const char* name) {
     auto* cls = rt.world.linker().find_class(type);
-    auto* object = cls ? rt.vm.new_object(cls, outer, name ? names().make(name) : cls->name) : nullptr;
+    auto* object = cls ? rt.vm.new_object(cls, outer, name ? names().make_split(name) : cls->name) : nullptr;
     if (!object) throw std::runtime_error(std::string("interface: no class ") + type);
     return object;
 }
@@ -293,7 +293,7 @@ const Provider& provider(const Object* self) {
     return nothing;
 }
 void provider_class(const char* name, std::unique_ptr<Provider> entry) {
-    table()[name_key(names().make(name))] = std::move(entry);
+    table()[name_key(names().make_split(name))] = std::move(entry);
 }
 
 bool cut_provider(std::string& markup, std::string& first) {

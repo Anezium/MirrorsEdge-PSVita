@@ -238,7 +238,7 @@ bool fits(const Object* style, const Class* required) {
 }
 
 Object* by_tag(const char* tag) {
-    const auto it = loaded().by_tag.find(name_key(names().make(tag)));
+    const auto it = loaded().by_tag.find(name_key(names().make_split(tag)));
     return it == loaded().by_tag.end() ? nullptr : it->second;
 }
 
