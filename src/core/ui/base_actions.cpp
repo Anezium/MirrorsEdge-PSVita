@@ -26,7 +26,8 @@ int32_t answer(Runtime& r, Object* o, const char* function) {  // a native of th
 
 // ---- the values of a data store ----
 
-bool has_range(const FieldValue& v) {  // 0x00c1ee10
+// 0x00c1ee10
+bool has_range(const FieldValue& v) {
     return v.current != 0 || v.minimum != 0 || v.maximum != 0 || v.nudge != 0 || v.whole_numbers;
 }
 
@@ -41,7 +42,8 @@ void put_value(Runtime& r, Object* op, const std::string& start, const FieldValu
     if (const auto to = range.field("bIntRange"); to.data) bool_set(to.property, writable(to), value.whole_numbers);
 }
 
-Object* scene_of_field(Runtime& r, Object* op) {  // the first half of 0x00e617a0
+// the first half of 0x00e617a0
+Object* scene_of_field(Runtime& r, Object* op) {
     if (get_text(op, "DataFieldMarkupString").empty()) return nullptr;
     if (auto* scene = apt::property(op, "TargetScene").object()) return scene;
     for (auto* target : targets_of(op)) {
@@ -53,7 +55,8 @@ Object* scene_of_field(Runtime& r, Object* op) {  // the first half of 0x00e617a
     return nullptr;
 }
 
-void get_field(Runtime& r, Object* op) {  // UIAction_GetDatafieldValue 0x00e6dc00
+// UIAction_GetDatafieldValue 0x00e6dc00
+void get_field(Runtime& r, Object* op) {
     action_activated(r, op);
     FieldValue value;
     auto* scene = scene_of_field(r, op);
@@ -89,7 +92,8 @@ void set_field(Runtime& r, Object* op) {
     raise_output(op, scene && r.write(get_text(op, "DataFieldMarkupString"), scene, value) ? 1 : 0);
 }
 
-void publish(Runtime& r, Object* op) {  // UIAction_PublishValue 0x00e6d580
+// UIAction_PublishValue 0x00e6d580
+void publish(Runtime& r, Object* op) {
     action_activated(r, op);
     for (auto* target : targets_of(op)) {
         if (is_widget(r, target)) {
@@ -102,7 +106,8 @@ void publish(Runtime& r, Object* op) {  // UIAction_PublishValue 0x00e6d580
 
 // ---- the start of a game ----
 
-void create_game(Runtime& r, Object* op) {  // UIAction_TdCreateGame 0x0127f020
+// UIAction_TdCreateGame 0x0127f020
+void create_game(Runtime& r, Object* op) {
     const auto* game_scene = r.world.linker().find_class("TdGame.TdUIScene");
     for (int32_t i = apt::property(r.client, "ActiveScenes").array().num - 1; i >= 0; --i) {
         const auto list = apt::property(r.client, "ActiveScenes").array();
@@ -121,7 +126,8 @@ void create_game(Runtime& r, Object* op) {  // UIAction_TdCreateGame 0x0127f020
     r.world.set_bool(op, "done", true);
     r.world.set_bool(op, "Success", true);
 }
-bool game_created(Runtime& r, Object* op, float) {  // 0x0127f220: once no scene is left
+// 0x0127f220: once no scene is left
+bool game_created(Runtime& r, Object* op, float) {
     if (apt::property(r.client, "ActiveScenes").array().num || !r.world.get_bool(op, "done")) return false;
     const bool good = r.world.get_bool(op, "Success");
     if (good) {
@@ -140,14 +146,16 @@ Object* maps_of(Runtime& r, Object* op) {
     const auto* type = r.world.linker().find_class("TdGame.UIDataStore_TdGameData");
     return store && type && store->is_a(type) && owner_of_sequence(r, op) ? store : nullptr;
 }
-void get_checkpoint(Runtime& r, Object* op) {  // UIAction_TdGetCheckpointData 0x0127fc60
+// UIAction_TdGetCheckpointData 0x0127fc60
+void get_checkpoint(Runtime& r, Object* op) {
     auto* store = maps_of(r, op);
     if (!store) return;
     const int32_t index = number_of(op, "CheckpointIndex");
     for (const char* name : {"FriendlyName", "Description", "CheckpointName"}) set_text(op, name, checkpoint_text(store, index, name));
     set_text(op, "ImageMarkup", checkpoint_text(store, index, "CheckpointImageMarkup"));
 }
-void get_map(Runtime& r, Object* op) {  // UIAction_TdGetMapData 0x0127fdd0: MapName is the name of the file here
+// UIAction_TdGetMapData 0x0127fdd0: MapName is the name of the file here
+void get_map(Runtime& r, Object* op) {
     auto* store = maps_of(r, op);
     if (!store) return;
     const int32_t map = number_of(op, "MapIndex");
@@ -163,7 +171,8 @@ void get_map(Runtime& r, Object* op) {  // UIAction_TdGetMapData 0x0127fdd0: Map
 
 const Class* option_type(Runtime& r) { return r.world.linker().find_class("TdGame.UITdOptionButton"); }
 
-void get_choice_index(Runtime& r, Object* op) {  // UIAction_TdGetOptionButtonIndex 0x012800b0
+// UIAction_TdGetOptionButtonIndex 0x012800b0
+void get_choice_index(Runtime& r, Object* op) {
     action_activated(r, op);
     for (auto* target : targets_of(op))
         if (target && target->is_a(option_type(r))) {

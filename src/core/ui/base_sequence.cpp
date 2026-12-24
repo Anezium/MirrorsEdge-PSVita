@@ -106,7 +106,8 @@ bool carries(const apt::Value& link, PropKind kind) {
 
 }  // namespace
 
-void read_variables(Object* op) {  // USequenceOp 154, 0x00e0e240
+// USequenceOp 154, 0x00e0e240
+void read_variables(Object* op) {
     const auto links = apt::property(op, "VariableLinks");
     for (int32_t i = 0; i < links.array().num; ++i) {
         const auto link = links.element(i);
@@ -155,7 +156,8 @@ void read_variables(Object* op) {  // USequenceOp 154, 0x00e0e240
     }
 }
 
-void write_variables(Object* op) {  // USequenceOp 150, 0x00e0e300
+// USequenceOp 150, 0x00e0e300
+void write_variables(Object* op) {
     const auto links = apt::property(op, "VariableLinks");
     for (int32_t i = 0; i < links.array().num; ++i) {
         const auto link = links.element(i);
@@ -211,14 +213,16 @@ void call_handler(Runtime& r, Object* op) {
             event_call(r, target, name.c_str(), {op});
 }
 
-void action_variables(Object* op) {  // UIAction 16C, 0x00e60160
+// UIAction 16C, 0x00e60160
+void action_variables(Object* op) {
     put_all(op, "Player Index", PropKind::Int, apt::property(op, "PlayerIndex").as<int32_t>(PropKind::Int));
     put_all(op, "Gamepad Id", PropKind::Int, apt::property(op, "GamepadID").as<int32_t>(PropKind::Int));
 }
 
 }  // namespace
 
-void action_activated(Runtime& r, Object* op) {  // UIAction 0x00e6ce60
+// UIAction 0x00e6ce60
+void action_activated(Runtime& r, Object* op) {
     if (r.world.get_bool(op, "bAutoTargetOwner") && !apt::property(op, "Targets").array().num)
         if (auto* owner = owner_of_sequence(r, op)) append(op, "Targets", owner);
     action_variables(op);
@@ -228,7 +232,8 @@ void raise_output(Object* op, int32_t i) { raise(op, "OutputLinks", i); }
 
 namespace {
 
-void action_over(Runtime& r, Object* op) {  // UIAction 0x00e6ceb0, SequenceOp 0x00e07f60
+// UIAction 0x00e6ceb0, SequenceOp 0x00e07f60
+void action_over(Runtime& r, Object* op) {
     if (op->is_a(r.impl().types.action) && r.world.get_bool(op, "bAutoTargetOwner")) {
         const auto targets = apt::property(op, "Targets").array();
         if (targets.num == 1 && *static_cast<Object**>(targets.data) == owner_of_sequence(r, op)) remove_at(op, "Targets", 0);
@@ -236,7 +241,8 @@ void action_over(Runtime& r, Object* op) {  // UIAction 0x00e6ceb0, SequenceOp 0
     if (r.world.get_bool(op, "bAutoActivateOutputLinks")) raise_all(op);
 }
 
-void compare_int(Runtime&, Object* op) {  // SeqCond_CompareInt 0x00e198a0
+// SeqCond_CompareInt 0x00e198a0
+void compare_int(Runtime&, Object* op) {
     const int32_t a = apt::property(op, "ValueA").as<int32_t>(PropKind::Int);
     const int32_t b = apt::property(op, "ValueB").as<int32_t>(PropKind::Int);
     const bool result[] = {a <= b, a > b, a == b, a < b, a >= b};
@@ -244,7 +250,8 @@ void compare_int(Runtime&, Object* op) {  // SeqCond_CompareInt 0x00e198a0
         if (result[i]) raise(op, "OutputLinks", i, true);
 }
 
-void change_state(Runtime& r, Object* op) {  // UIAction_ActivateState 0x00e6cf90
+// UIAction_ActivateState 0x00e6cf90
+void change_state(Runtime& r, Object* op) {
     r.world.set_bool(op, "bStateChangeFailed", false);
     action_activated(r, op);
     const int32_t player = apt::property(op, "PlayerIndex").as<int32_t>(PropKind::Int);
@@ -264,7 +271,8 @@ void change_state(Runtime& r, Object* op) {  // UIAction_ActivateState 0x00e6cf9
     raise(op, "OutputLinks", failed ? 1 : 0);
 }
 
-void set_focus_action(Runtime& r, Object* op) {  // UIAction_SetFocus 0x00e6e4b0: widgets only, for the first player
+// UIAction_SetFocus 0x00e6e4b0: widgets only, for the first player
+void set_focus_action(Runtime& r, Object* op) {
     action_activated(r, op);
     for (int32_t i = 0; i < apt::property(op, "Targets").array().num; ++i) {
         auto* target = static_cast<Object**>(apt::property(op, "Targets").array().data)[i];
@@ -272,7 +280,8 @@ void set_focus_action(Runtime& r, Object* op) {  // UIAction_SetFocus 0x00e6e4b0
     }
 }
 
-void activate_level_event(Runtime& r, Object* op) {  // UIAction_ActivateLevelEvent 0x00e6e900
+// UIAction_ActivateLevelEvent 0x00e6e900
+void activate_level_event(Runtime& r, Object* op) {
     action_activated(r, op);
     raise(op, "OutputLinks", level_event(r, r.world.get_name(op, "EventName")) ? 1 : 0);
 }
@@ -282,14 +291,16 @@ Object* scene_of_action(Runtime& r, Object* op) {  // UIAction.GetOwner, then UI
     while (o && !apt::is_a(o, "UIScene")) o = r.world.get_object(o, "Owner");
     return o;
 }
-void open_scene_action(Runtime& r, Object* op) {  // UIAction_OpenScene 0x00e6d290
+// UIAction_OpenScene 0x00e6d290
+void open_scene_action(Runtime& r, Object* op) {
     action_activated(r, op);
     Object* opened = nullptr;
     const bool done = r.open(r.world.get_object(op, "Scene"), 0, &opened);
     r.world.set_object(op, "OpenedScene", opened);
     raise(op, "OutputLinks", done ? 0 : 1);  // also when the scene was open before
 }
-void close_scene_action(Runtime& r, Object* op) {  // UIAction_CloseScene 0x00e6d390
+// UIAction_CloseScene 0x00e6d390
+void close_scene_action(Runtime& r, Object* op) {
     action_activated(r, op);
     auto* scene = r.world.get_object(op, "Scene");
     if (!scene && r.world.get_bool(op, "bAutoTargetOwner")) scene = scene_of_action(r, op);
@@ -298,7 +309,8 @@ void close_scene_action(Runtime& r, Object* op) {  // UIAction_CloseScene 0x00e6
 
 // ---- running ----
 
-Object* running_sequence(Runtime& r, Object* op) {  // 0x00e6ca60: a sequence of a state runs in the one above it
+// 0x00e6ca60: a sequence of a state runs in the one above it
+Object* running_sequence(Runtime& r, Object* op) {
     auto* sequence = apt::property(op, "ParentSequence").object();
     auto* own = sequence;
     while (sequence && sequence->is_a(r.impl().types.state_sequence))
@@ -306,7 +318,8 @@ Object* running_sequence(Runtime& r, Object* op) {  // 0x00e6ca60: a sequence of
     return sequence ? sequence : own;
 }
 
-void queue(Object* sequence, Object* op, bool top) {  // USequence.QueueSequenceOp 0x00e0e530
+// USequence.QueueSequenceOp 0x00e0e530
+void queue(Object* sequence, Object* op, bool top) {
     if (!op || find_in(sequence, "ActiveSequenceOps", op) >= 0) return;
     append(sequence, "ActiveSequenceOps", op);
     if (top) return;
@@ -326,7 +339,8 @@ void receive(Runtime& r, Object* sequence, Object* from, const Link& link, bool 
     queue(sequence, link.op, top);
 }
 
-void run(Runtime& r, Object* sequence, float dt) {  // USequence.ExecuteActiveOps 0x00e11ae0
+// USequence.ExecuteActiveOps 0x00e11ae0
+void run(Runtime& r, Object* sequence, float dt) {
     auto& w = r.world;
     std::vector<Object*> latent;
     for (int step = 0; step < 999; ++step) {  // a sequence that turns on itself stops there
@@ -580,7 +594,8 @@ void make_events(Runtime& r, Object* o) {
                 r.world.set_object(sequence, "ParentSequence", container);
 }
 
-void tick_sequence(Runtime& r, Object* sequence, float dt) {  // USequence 158, 0x00e12300
+// USequence 158, 0x00e12300
+void tick_sequence(Runtime& r, Object* sequence, float dt) {
     for (auto* above = sequence; above; above = apt::property(above, "ParentSequence").object())  // 0x00e06730
         if (!r.world.get_bool(above, "bEnabled")) return;
     auto& delayed = r.impl().delayed;
@@ -595,7 +610,8 @@ void tick_sequence(Runtime& r, Object* sequence, float dt) {  // USequence 158, 
     run(r, sequence, dt);
 }
 
-bool level_event(Runtime& r, Name event) {  // 0x0129ed00
+// 0x0129ed00
+bool level_event(Runtime& r, Name event) {
     auto* kismet = r.world.kismet();
     if (!kismet || !r.impl().player) return false;
     bool found = false;
@@ -609,7 +625,8 @@ bool level_event(Runtime& r, Name event) {  // 0x0129ed00
 
 void action_class(Runtime& r, const char* path, const ActionOps& ops) { r.impl().action_tables[path] = ops; }
 
-bool caption_over(Runtime& r, Object* op, float) {  // UIAction_TdMainMenuStickCaptionAnimation 0x012820b0
+// UIAction_TdMainMenuStickCaptionAnimation 0x012820b0
+bool caption_over(Runtime& r, Object* op, float) {
     const bool over = r.world.get_bool(op, "bIsDone");
     if (over) raise(op, "OutputLinks", 0);
     return over;

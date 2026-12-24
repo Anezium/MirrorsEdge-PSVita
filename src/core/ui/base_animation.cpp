@@ -36,7 +36,8 @@ void set_color(Runtime& r, Object* o, const float (&color)[4]) {
     if (!image) restyle_text(r, component);
 }
 
-void apply(Runtime& r, Object* o, const apt::Value& track, float part, int32_t from, int32_t to) {  // 0x00fcab60
+// 0x00fcab60
+void apply(Runtime& r, Object* o, const apt::Value& track, float part, int32_t from, int32_t to) {
     const auto keys = track.field("KeyFrames");
     const auto a = keys.element(from).field("Data"), b = keys.element(to).field("Data");
     switch (track.field("TrackType").as<uint8_t>(PropKind::Byte)) {
@@ -99,6 +100,7 @@ bool advance(Runtime& r, Object* o, const apt::Value& entry, float dt) {
     return over;
 }
 
+// 0x00c5afe0
 void TickAnim(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const float dt = vm.get_float(f);
     vm.finish(f);
@@ -107,7 +109,8 @@ void TickAnim(Vm& vm, Frame& f, Object* self, uint8_t*) {
 
 }  // namespace
 
-void tick_animation(Runtime& r, Object* o, float dt) {  // UIObject 230, 0x00c5afe0
+// UIObject 230, 0x00c5afe0
+void tick_animation(Runtime& r, Object* o, float dt) {
     const auto stack = [&] { return apt::property(o, "AnimStack"); };
     bool playing = false;
     for (int32_t i = 0; i < stack().array().num; ++i) playing |= stack().element(i).field("bIsPlaying").flag();

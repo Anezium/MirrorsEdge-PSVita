@@ -37,7 +37,8 @@ void resize_list(Object* o, const char* name, int32_t count, int32_t stride) {
     if (count > before) std::memset(static_cast<uint8_t*>(list.data) + before * stride, 0, size_t((count - before) * stride));
 }
 
-void prepare(Runtime& r, Object* o) {  // UIScreenObject 120, 0x00c834e0
+// UIScreenObject 120, 0x00c834e0
+void prepare(Runtime& r, Object* o) {
     make_events(r, o);
     event_call(r, o, "Initialized", {});
     auto* scene = is_widget(r, o) ? scene_of(r, o) : o;
@@ -61,7 +62,8 @@ void initialize_children(Runtime& r, Object* o, Object* scene, Object* owner) {
     }
 }
 
-void widget_initialize(Runtime& r, Object* o, Object* scene, Object* owner) {  // 0x00c83890
+// 0x00c83890
+void widget_initialize(Runtime& r, Object* o, Object* scene, Object* owner) {
     dock_of(r, o).owner = o;
     const auto& f = r.impl().fields;
     std::memcpy(o->props + f.owner_scene, &scene, sizeof scene);
@@ -75,7 +77,8 @@ void widget_initialize(Runtime& r, Object* o, Object* scene, Object* owner) {  /
     initialize_children(r, o, r.world.get_object(o, "OwnerScene"), o);
 }
 
-void scene_initialize(Runtime& r, Object* scene, Object*, Object*) {  // 0x00c83700
+// 0x00c83700
+void scene_initialize(Runtime& r, Object* scene, Object*, Object*) {
     if (!r.world.get_bool(scene, "bInitialized")) {
         make_states(r, scene);
         r.store("<SceneData:>", scene, nullptr);
@@ -98,7 +101,8 @@ void take_children(Runtime& r, Object* o, bool deep) {
     }
 }
 
-void game_scene_initialize(Runtime& r, Object* scene, Object* parent, Object* owner) {  // 0x0129f910
+// 0x0129f910
+void game_scene_initialize(Runtime& r, Object* scene, Object* parent, Object* owner) {
     take_children(r, scene, false);
     scene_initialize(r, scene, parent, owner);
     take_children(r, scene, true);
@@ -159,15 +163,18 @@ void release_pressed(Runtime& r, Object* o) {
     }
 }
 
-void uncover(Runtime& r, Object* scene, bool first) {  // UIScene 21C, 0x00c558f0
+// UIScene 21C, 0x00c558f0
+void uncover(Runtime& r, Object* scene, bool first) {
     if (!first) event_call(r, scene, "SceneActivated", {false});
     delegate_call(r, scene, "OnSceneActivated", {scene, first});
 }
-void cover(Runtime& r, Object* scene, Object* above) {  // UIScene 220, 0x00c64580
+// UIScene 220, 0x00c64580
+void cover(Runtime& r, Object* scene, Object* above) {
     delegate_call(r, scene, "OnTopSceneChanged", {above});
     release_pressed(r, scene);
 }
-void leave(Runtime& r, Object* scene) {  // UIScene 218, 0x00c64460
+// UIScene 218, 0x00c64460
+void leave(Runtime& r, Object* scene) {
     event_call(r, scene, "SceneDeactivated", {});
     r.sound(r.world.get_name(scene, "SceneClosedCue"), 0);
     leave_values(r, scene, r.world.get_bool(scene, "bSaveSceneValuesOnClose"));
@@ -218,14 +225,16 @@ void scenes_changed(Runtime& r) {
 
 int32_t player_count(Runtime& r) { return r.impl().player ? 1 : 0; }
 
-void track_players(Runtime& r, Object* o) {  // 11C, 0x00c629d0, 0x00c63dc0
+// 11C, 0x00c629d0, 0x00c63dc0
+void track_players(Runtime& r, Object* o) {
     if (!is_widget(r, o)) event_call(r, o, "CalculateInputMask", {});
     const int32_t players = supported_players(r, o);
     resize_list(o, "FocusControls", players, 2 * sizeof(Object*));
     resize_list(o, "FocusPropagation", players, 4 * sizeof(Object*) + 4 + (sizeof(Object*) == 8 ? 4 : 0));
 }
 
-Object* find_child(Runtime& r, Object* o, Name tag, bool deep) {  // 0x00c59160
+// 0x00c59160
+Object* find_child(Runtime& r, Object* o, Name tag, bool deep) {
     const int32_t count = children_of(r, o).num;
     for (int32_t i = 0; i < count; ++i)
         if (auto* child = child_of(r, o, i); child && r.world.get_name(child, "WidgetTag") == tag) return child;
@@ -235,13 +244,15 @@ Object* find_child(Runtime& r, Object* o, Name tag, bool deep) {  // 0x00c59160
     return nullptr;
 }
 
-int32_t best_player(Runtime& r, Object* o) {  // 0x00c5f0b0
+// 0x00c5f0b0
+int32_t best_player(Runtime& r, Object* o) {
     auto* scene = scene_of(r, o);
     if (!scene) return 0;
     return std::max(0, apt::property(scene, "LastPlayerIndex").as<int32_t>(PropKind::Int));
 }
 
-bool scene_active(Runtime& r, Object* scene) {  // UIScene.IsSceneActive 0x00c5f6d0
+// UIScene.IsSceneActive 0x00c5f6d0
+bool scene_active(Runtime& r, Object* scene) {
     const auto& list = list_of(r.client, "ActiveScenes");
     for (int32_t i = 0; i < list.num; ++i)
         if (static_cast<Object**>(list.data)[i] == scene) return true;
@@ -258,7 +269,8 @@ Object* scene_by_tag(Runtime& r, Name tag, Object* player) {
     return nullptr;
 }
 
-Object* initialize_scene(Runtime& r, Object* source, Object* player) {  // client 150, 0x00c22c40
+// client 150, 0x00c22c40
+Object* initialize_scene(Runtime& r, Object* source, Object* player) {
     if (!source) return nullptr;
     auto* scene = source->outer == r.client ? source : copy_scene(r, source);
     auto& w = r.world;
@@ -285,7 +297,8 @@ void enter_scene(Runtime& r, Object* scene) {
     r.sound(w.get_name(scene, "SceneOpenedCue"), 0);
 }
 
-void activate_scene(Runtime& r, Object* scene) {  // client 194, 0x00c22ee0
+// client 194, 0x00c22ee0
+void activate_scene(Runtime& r, Object* scene) {
     auto& scenes = list_of(r.client, "ActiveScenes");
     if (scenes.num)
         if (auto* top = static_cast<Object**>(scenes.data)[scenes.num - 1]) cover(r, top, scene);
@@ -302,7 +315,8 @@ void activate_scene(Runtime& r, Object* scene) {  // client 194, 0x00c22ee0
     uncover(r, scene, true);
 }
 
-bool deactivate_scene(Runtime& r, Object* scene) {  // client 198, 0x00c2c8c0
+// client 198, 0x00c2c8c0
+bool deactivate_scene(Runtime& r, Object* scene) {
     if (apt::is_a(scene, "TdUIScene_TdCredits")) r.impl().credits.reset();
     auto& w = r.world;
     auto& scenes = list_of(r.client, "ActiveScenes");
@@ -330,7 +344,8 @@ bool deactivate_scene(Runtime& r, Object* scene) {  // client 198, 0x00c2c8c0
 }
 
 // The sign that the disk is at work has a place of its own beside the stack: always above, and never closed with the rest.
-bool open_disk_scene(Runtime& r, Object* source, Object** opened) {  // client 1B8, 0x011e6740
+// client 1B8, 0x011e6740
+bool open_disk_scene(Runtime& r, Object* source, Object** opened) {
     auto* scene = r.world.get_object(r.client, "DiskAccessScene");
     if (!scene) {
         scene = initialize_scene(r, source, nullptr);
@@ -346,7 +361,8 @@ bool open_disk_scene(Runtime& r, Object* source, Object** opened) {  // client 1
     if (opened) *opened = scene;
     return true;
 }
-bool close_disk_scene(Runtime& r) {  // 0x011e6810
+// 0x011e6810
+bool close_disk_scene(Runtime& r) {
     if (auto* scene = r.world.get_object(r.client, "DiskAccessScene")) {
         r.world.set_object(r.client, "DiskAccessScene", nullptr);
         leave(r, scene);
@@ -356,21 +372,24 @@ bool close_disk_scene(Runtime& r) {  // 0x011e6810
     return true;
 }
 
-bool bind_provider(Runtime& r, Object* provider, Object* source) {  // 0x00cb13e0
+// 0x00cb13e0
+bool bind_provider(Runtime& r, Object* provider, Object* source) {
     const auto* type = static_cast<const Class*>(apt::property(provider, "DataClass").as<Object*>(PropKind::Class));
     if (!source || (type && !source->is_a(type))) return false;
     r.world.set_object(provider, "DataSource", source);
     event_call(r, provider, "ProviderInstanceBound", {source});
     return true;
 }
-void unbind_provider(Runtime& r, Object* provider) {  // 0x00cb1470
+// 0x00cb1470
+void unbind_provider(Runtime& r, Object* provider) {
     auto* source = r.world.get_object(provider, "DataSource");
     if (!source) return;
     r.world.set_object(provider, "DataSource", nullptr);
     event_call(r, provider, "ProviderInstanceUnbound", {source});
 }
 
-void close_all_scenes(Runtime& r) {  // 1B0, 0x011e6da0: from the top to the bottom, then the sign of the disk
+// 1B0, 0x011e6da0: from the top to the bottom, then the sign of the disk
+void close_all_scenes(Runtime& r) {
     for (int32_t i = apt::property(r.client, "ActiveScenes").array().num - 1; i >= 0; --i) {
         const auto scenes = apt::property(r.client, "ActiveScenes").array();
         if (i < scenes.num) r.close(static_cast<Object**>(scenes.data)[i]);
@@ -385,14 +404,16 @@ void leave_level(Runtime& r) {
     close_all_scenes(r);
 }
 
-void tell_pause(Runtime& r) {  // 1A0, 0x011e74f0
+// 1A0, 0x011e74f0
+void tell_pause(Runtime& r) {
     auto* disk = r.world.get_object(r.client, "DiskAccessScene");
     const bool loading = disk && apt::is_a(disk, "TdUIScene_LoadIndicator") && r.world.get_bool(disk, "bIsLoadingLevel");
     r.impl().pause_due = false;
     event_call(r, r.client, "ConditionalPause", {interface_active(r, 4) || loading});
 }
 
-bool Runtime::open(Object* source, int32_t, Object** opened) {  // 0x00c22e00, 0x011e66c0
+// 0x00c22e00, 0x011e66c0
+bool Runtime::open(Object* source, int32_t, Object** opened) {
     if (opened) *opened = nullptr;
     auto* player = impl_->player;
     if (source && !scene_by_tag(*this, world.get_name(source, "SceneTag"), player))
@@ -404,7 +425,8 @@ bool Runtime::open(Object* source, int32_t, Object** opened) {  // 0x00c22e00, 0
     return opened != nullptr;
 }
 
-bool Runtime::close(Object* scene) {  // 0x00c22e90, 0x011e6d70
+// 0x00c22e90, 0x011e6d70
+bool Runtime::close(Object* scene) {
     auto* open = scene ? scene_by_tag(*this, world.get_name(scene, "SceneTag"), world.get_object(scene, "PlayerOwner"))
                        : nullptr;
     if (open) deactivate_scene(*this, open);
@@ -423,7 +445,8 @@ void refresh_formatting(Runtime& r, Object* o) {
 }
 
 // What a scene asked for since the last time, UIScene 19C. Then the operations that take time.
-void update_scene(Runtime& r, Object* scene) {  // 0x00c837e0
+// 0x00c837e0
+void update_scene(Runtime& r, Object* scene) {
     const auto& f = r.impl().fields;
     if (const auto& ops = r.ops(scene); ops.pre_render && !scene_flag(scene, f.pre_rendered)) {
         ops.pre_render(r, scene);
@@ -465,7 +488,8 @@ void tick_widgets(Runtime& r, Object* o, float dt) {
 }
 
 // Slot 228 of the scenes that have their own, after the one of all the scenes of the game.
-std::string time_text(float seconds) {  // 0x012d9ae0
+// 0x012d9ae0
+std::string time_text(float seconds) {
     const float all = std::fabs(seconds);
     const int whole = int(all);
     char text[48];
@@ -536,7 +560,8 @@ void tick_game_scene(Runtime& r, Object* scene, bool top, float dt) {
     if (apt::is_a(scene, "TdUIScene_LoadIndicator")) me_tick_load_indicator(w, scene);  // 0x0129f3c0
 }
 
-void tick_scene(Runtime& r, Object* scene, float dt) {  // 0x00c55a30, 0x0129eae0
+// 0x00c55a30, 0x0129eae0
+void tick_scene(Runtime& r, Object* scene, float dt) {
     if (!apt::is_a(scene, "TdUIScene")) return update_scene(r, scene);
     const auto& list = list_of(r.client, "ActiveScenes");
     const bool top = list.num && static_cast<Object**>(list.data)[list.num - 1] == scene;

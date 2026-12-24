@@ -144,7 +144,8 @@ float padding_unit(Runtime& r, Object* widget, Face face, PadScale scale) {
     return viewport_size(r, widget, size) ? size[vertical] : kNoViewport[vertical];
 }
 
-void invalidate(Runtime& r, Object* o, Face face) {  // 0x00c1df00
+// 0x00c1df00
+void invalidate(Runtime& r, Object* o, Face face) {
     position_of(r, o).invalid[face] = 1;
     r.ops(o).invalidate_position(r, o, face);
 }
@@ -294,7 +295,8 @@ void widget_resolve_face(Runtime& r, Object* widget, Face face) {
     }
 }
 
-int resolved_count(Runtime& r, Object* widget) {  // 0x00c560e0
+// 0x00c560e0
+int resolved_count(Runtime& r, Object* widget) {
     int count = 0;
     for (const uint8_t face : dock_of(r, widget).resolved) count += face != 0;
     return count;

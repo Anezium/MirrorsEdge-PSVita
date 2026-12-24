@@ -24,14 +24,16 @@ Zone zone_of(Runtime& r, Object* bar) {
     return less && more ? Zone{place(r, less, Bottom), place(r, more, Top)} : Zone{};
 }
 
-void size_marker(Runtime& r, Object* bar) {  // 0x00c76180
+// 0x00c76180
+void size_marker(Runtime& r, Object* bar) {
     auto* marker = part(r, bar, "MarkerButton");
     if (!marker || active_state(marker, r.impl().types.pressed, 0)) return;
     const auto zone = zone_of(r, bar);
     const float length = marker_length(zone.start, zone.end, real(bar, "MarkerSizePercent"), pixels(r, bar, "MinimumMarkerSize"));
     if (get_position(r, marker, Bottom, Scale::PixelOwner) != length) change_face(r, marker, length, Bottom, Scale::PixelOwner);
 }
-void place_marker(Runtime& r, Object* bar) {  // 0x00c760c0
+// 0x00c760c0
+void place_marker(Runtime& r, Object* bar) {
     auto* marker = part(r, bar, "MarkerButton");
     if (!marker) return;
     const auto zone = zone_of(r, bar);
@@ -39,7 +41,8 @@ void place_marker(Runtime& r, Object* bar) {  // 0x00c760c0
     change_face(r, marker, marker_place(zone.start, zone.end, length, real(bar, "MarkerPosPercent"), place(r, bar, Top)), Top,
                 Scale::PixelOwner);
 }
-void set_nudge(Runtime& r, Object* bar) {  // 0x00c76310
+// 0x00c76310
+void set_nudge(Runtime& r, Object* bar) {
     const auto zone = zone_of(r, bar);
     if (const float nudge = marker_nudge(zone.start, zone.end, real(bar, "NudgePercent")); nudge != 0.f) real(bar, "NudgeValue") = nudge;
 }
@@ -97,11 +100,13 @@ void initialize(Runtime& r, Object* o, Object* scene, Object* owner) {
     }
     if (const auto up = above(r, &WidgetOps::initialize)) up(r, o, scene, owner);
 }
-void pre_render(Runtime& r, Object* o) {  // 0x00c789a0
+// 0x00c789a0
+void pre_render(Runtime& r, Object* o) {
     dock_parts(r, o);
     if (const auto up = above(r, &WidgetOps::pre_render)) up(r, o);
 }
-void resolve(Runtime& r, Object* o, Face face) {  // 0x00c76480
+// 0x00c76480
+void resolve(Runtime& r, Object* o, Face face) {
     if (const auto up = above(r, &WidgetOps::resolve_face)) up(r, o, face);
     const auto* resolved = dock_of(r, o).resolved;
     if (!r.world.get_bool(o, "bInitializeMarker") || !resolved[Left] || !resolved[Top] || !resolved[Right] || !resolved[Bottom]) return;
@@ -110,11 +115,13 @@ void resolve(Runtime& r, Object* o, Face face) {  // 0x00c76480
     set_nudge(r, o);
     r.world.set_bool(o, "bInitializeMarker", false);
 }
-void render(Runtime& r, Object* o, DrawList& out) {  // 0x00c5bed0
+// 0x00c5bed0
+void render(Runtime& r, Object* o, DrawList& out) {
     if (auto* back = part(r, o, "BackgroundImageComponent")) draw_image(r, back, widget_box(bounds_of(r, o)), out.alpha, out);
 }
 
-void GetMarkerButtonPosition(Vm& vm, Frame& f, Object* self, uint8_t* out) {  // 0x00c76080
+// 0x00c76080
+void GetMarkerButtonPosition(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.finish(f);
     auto* marker = part(*running, self, "MarkerButton");
     if (out) put_float(out, marker ? place(*running, marker, Top) : 0.f);
@@ -125,11 +132,13 @@ void GetMarkerButtonPosition(Vm& vm, Frame& f, Object* self, uint8_t* out) {  //
 bool scrollbar_shown(Runtime& r, Object* bar) { return bar && !r.world.get_bool(bar, "bHidden"); }
 float scrollbar_width(Runtime& r, Object* bar) { return pixels(r, bar, "BarWidth"); }  // 0x00c56e00
 
-void scrollbar_marker(Runtime& r, Object* bar, int32_t count, int32_t visible, int32_t top) {  // 0x00c868e0
+// 0x00c868e0
+void scrollbar_marker(Runtime& r, Object* bar, int32_t count, int32_t visible, int32_t top) {
     const int32_t over = count - visible;
     if (bar && scroll_part(real(bar, "MarkerPosPercent"), over < 1 || visible < 1 ? 0.f : float(top) / float(over))) later(r, bar);
 }
-void scrollbar_fit(Runtime& r, Object* bar, Object* list, bool wanted, int32_t count, int32_t visible, int32_t top) {  // 0x00c88120
+// 0x00c88120
+void scrollbar_fit(Runtime& r, Object* bar, Object* list, bool wanted, int32_t count, int32_t visible, int32_t top) {
     if (!bar) return;
     const bool more = wanted && count - visible >= 1;
     set_dock_parameters(r, bar, Top, list, Top, dock_of(r, bar).padding[Top]);

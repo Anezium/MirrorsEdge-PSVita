@@ -123,7 +123,8 @@ bool yards(Runtime& r) {
     return profile && setting_choice(profile, 255, unit) && unit == 1;
 }
 
-void update(Runtime& r, Object* o) {  // 0x0127a450
+// 0x0127a450
+void update(Runtime& r, Object* o) {
     const Property* p = nullptr;
     auto& texts = *reinterpret_cast<ScriptArray*>(slot(o, "SectionTexts", &p));
     auto& pictures = *reinterpret_cast<ScriptArray*>(slot(o, "SectionTextureId"));
@@ -148,7 +149,8 @@ void update(Runtime& r, Object* o) {  // 0x0127a450
     }
 }
 
-void render(Runtime& r, Object* o, DrawList& out) {  // 0x01279360
+// 0x01279360
+void render(Runtime& r, Object* o, DrawList& out) {
     const auto& texts = apt::property(o, "SectionTexts").array();
     const auto& pictures = apt::property(o, "SectionTextureId").array();
     const int32_t count = apt::property(o, "SectionData").array().num;
@@ -204,6 +206,7 @@ void render(Runtime& r, Object* o, DrawList& out) {  // 0x01279360
     }
 }
 
+// 0x0127a450
 void UpdateSectionData(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
     update(*running, self);

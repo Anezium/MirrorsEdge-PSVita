@@ -56,14 +56,16 @@ void move(Runtime& r, Object* o, float value, Face face, Scale scale) {
 }
 
 Class* targeted_state(Runtime& r) { return r.vm.linker().find_class("Engine.UIState_TargetedTab"); }
-Object* targeted_tab(Runtime& r, Object* o, int32_t player) {  // 0x00e99da0
+// 0x00e99da0
+Object* targeted_tab(Runtime& r, Object* o, int32_t player) {
     const auto* targeted = targeted_state(r);
     for (int32_t i = 0; i < page_count(o); ++i)
         if (auto* button = button_of(r, page_at(o, i)); button && active_state(button, targeted, player)) return button;
     return nullptr;
 }
 
-void ask_layout(Runtime& r, Object* o) {  // 0x00e987b0
+// 0x00e987b0
+void ask_layout(Runtime& r, Object* o) {
     r.world.set_bool(o, "bUpdateLayout", true);
     r.request(o, Runtime::Docking | Runtime::Positions);
 }
@@ -92,19 +94,22 @@ void dock_pages(Runtime& r, Object* o) {
             if (face != side) dock(r, page, Face(face), o, Face(face), 0.f);
     }
 }
-void lay_out(Runtime& r, Object* o) {  // 0x00e99a60
+// 0x00e99a60
+void lay_out(Runtime& r, Object* o) {
     dock_pages(r, o);
     if (r.world.get_byte(o, "TabSizeMode") != kFill) return;
     for (int32_t i = 0; i < page_count(o); ++i)
         if (auto* button = button_of(r, page_at(o, i)))
             if (auto* text = r.world.get_object(button, "StringRenderComponent"); text && !told(r, text, "EnableAutoSizing 0 0")) event_call(r, text, "EnableAutoSizing", {int32_t(0), false});
 }
-void before_docking(Runtime& r, Object* o) {  // 0x00e987f0
+// 0x00e987f0
+void before_docking(Runtime& r, Object* o) {
     if (!r.world.get_bool(o, "bUpdateLayout")) return;
     r.world.set_bool(o, "bUpdateLayout", false);
     lay_out(r, o);
 }
-void resolution_changed(Runtime& r, Object* o, const float* before, const float* now) {  // 0x00e98830
+// 0x00e98830
+void resolution_changed(Runtime& r, Object* o, const float* before, const float* now) {
     ask_layout(r, o);
     if (const auto up = above(r, &WidgetOps::resolution_changed)) up(r, o, before, now);
 }
@@ -164,7 +169,8 @@ void style_buttons(Runtime& r, Object* o) {
         }
     }
 }
-void control_initialize(Runtime& r, Object* o, Object* scene, Object* owner) {  // 0x00e99fa0
+// 0x00e99fa0
+void control_initialize(Runtime& r, Object* o, Object* scene, Object* owner) {
     style_buttons(r, o);
     if (const auto up = above(r, &WidgetOps::initialize)) up(r, o, scene, owner);
 }
@@ -172,11 +178,13 @@ void control_style(Runtime& r, Object* o, Object*, bool) { style_buttons(r, o); 
 
 // ---- the focus ----
 
-void show_page(Runtime& r, Object* o, Object* button, int32_t player) {  // 0x00e98290
+// 0x00e98290
+void show_page(Runtime& r, Object* o, Object* button, int32_t player) {
     r.ops(o).gain_focus(r, o, nullptr, player, false);
     event_call(r, o, "ActivatePage", {linked(button, "TabPage"), player, false});
 }
-bool control_focus_first(Runtime& r, Object* o, Object* sender, int32_t player, bool first) {  // 148, 14C: 0x00e9a0c0, 0x00e9a170
+// 148, 14C: 0x00e9a0c0, 0x00e9a170
+bool control_focus_first(Runtime& r, Object* o, Object* sender, int32_t player, bool first) {
     auto* tab = targeted_tab(r, o, player);
     if (!previews(r, o) || !tab) {
         if (auto* page = linked(o, "ActivePage")) return focus_first(r, page, nullptr, player, first);
@@ -195,17 +203,20 @@ bool from_tab(Runtime& r, Object* o, Object*& sender, int32_t player) {
     activate_class(r, sender, targeted_state(r), player);
     return true;
 }
-bool control_next(Runtime& r, Object* o, Object* sender, int32_t player, bool forward) {  // 150, 154: 0x00e9a220, 0x00e9a2b0
+// 150, 154: 0x00e9a220, 0x00e9a2b0
+bool control_next(Runtime& r, Object* o, Object* sender, int32_t player, bool forward) {
     if (from_tab(r, o, sender, player)) return true;
     const auto up = above(r, &WidgetOps::next_control);
     return up && up(r, o, sender, player, forward);
 }
-bool control_navigate(Runtime& r, Object* o, Object* sender, Face face, int32_t player) {  // 158, 0x00e9a340
+// 158, 0x00e9a340
+bool control_navigate(Runtime& r, Object* o, Object* sender, Face face, int32_t player) {
     if (from_tab(r, o, sender, player)) return true;
     const auto up = above(r, &WidgetOps::navigate);
     return up && up(r, o, sender, face, player);
 }
-bool control_set_focus(Runtime& r, Object* o, Object* sender, int32_t player) {  // 160, 0x00e9a000
+// 160, 0x00e9a000
+bool control_set_focus(Runtime& r, Object* o, Object* sender, int32_t player) {
     auto* tab = targeted_tab(r, o, player);
     if (previews(r, o) && tab && !r.world.get_bool(o, "bHidden") && r.ops(o).can_accept_focus(r, o, player) &&
         (!sender || sender == parent_of(r, o))) {
@@ -218,11 +229,13 @@ bool control_set_focus(Runtime& r, Object* o, Object* sender, int32_t player) { 
 
 // ---- the keys ----
 
-void control_names(Runtime& r, Object* o, std::vector<Name>& out) {  // 1B0, 0x00e9bc50
+// 1B0, 0x00e9bc50
+void control_names(Runtime& r, Object* o, std::vector<Name>& out) {
     if (const auto up = above(r, &WidgetOps::action_names)) up(r, o, out);
     for (const char* name : {"NextPage", "PreviousPage"}) out.push_back(names().make(name));
 }
-bool control_key(Runtime& r, Object* o, const InputEvent& event) {  // 200, 0x00e98870
+// 200, 0x00e98870
+bool control_key(Runtime& r, Object* o, const InputEvent& event) {
     const auto& alias = names().str(event.alias);
     if (alias != "NextPage" && alias != "PreviousPage") {
         const auto up = above(r, &WidgetOps::input_key);
@@ -232,17 +245,20 @@ bool control_key(Runtime& r, Object* o, const InputEvent& event) {  // 200, 0x00
         event_call(r, o, alias == "NextPage" ? "ActivateNextPage" : "ActivatePreviousPage", {event.player, true, true});
     return true;
 }
-bool plain_button_input(Runtime& r, Object* o, const InputEvent& input) {  // 0x012687e0: the tabs of the game itself
+// 0x012687e0: the tabs of the game itself
+bool plain_button_input(Runtime& r, Object* o, const InputEvent& input) {
     const auto& tables = r.impl().widget_tables;
     const auto up = tables.find("Engine.UIButton");
     return up != tables.end() && up->second.input_key && up->second.input_key(r, o, input);
 }
-bool button_input(Runtime& r, Object* o, const InputEvent& input) {  // 0x00e9dcd0: only the control opens a page
+// 0x00e9dcd0: only the control opens a page
+bool button_input(Runtime& r, Object* o, const InputEvent& input) {
     if (auto* control = parent_of(r, o); is_control(control) && !previews(r, control) && names().str(input.alias) == "Clicked") return false;
     return plain_button_input(r, o, input);
 }
 
-void leave_page(Runtime& r, Object* o, Object* page) {  // delegates of a saved page that point at it, 0x00e9b000
+// delegates of a saved page that point at it, 0x00e9b000
+void leave_page(Runtime& r, Object* o, Object* page) {
     for (int32_t i = 0; i < children_of(r, o).num; ++i) {
         auto* child = child_of(r, o, i);
         if (!child) continue;
@@ -253,39 +269,46 @@ void leave_page(Runtime& r, Object* o, Object* page) {  // delegates of a saved 
         leave_page(r, child, page);
     }
 }
-void page_initialize(Runtime& r, Object* o, Object* scene, Object* owner) {  // 0x00e9b000
+// 0x00e9b000
+void page_initialize(Runtime& r, Object* o, Object* scene, Object* owner) {
     if (apt::is_a(owner, "UITabButton")) r.world.set_object(o, "TabButton", owner);
     leave_page(r, o, o);
     if (const auto up = above(r, &WidgetOps::initialize)) up(r, o, scene, owner);
 }
 
 // ---- natives ----
+// 0x00ae6ca0
 void RequestLayoutUpdate(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
     ask_layout(*running, self);
 }
-void GetPageCount(Vm& vm, Frame& f, Object* self, uint8_t* out) {  // 0x00e987d0
+// 0x00e987d0
+void GetPageCount(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.finish(f);
     if (out) put_int(out, page_count(self));
 }
-void GetPageAtIndex(Vm& vm, Frame& f, Object* self, uint8_t* out) {  // 0x00e99d80
+// 0x00e99d80
+void GetPageAtIndex(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const int32_t i = vm.get_int(f);
     vm.finish(f);
     if (out) put_object(out, page_at(self, i));
 }
+// 0x00e99da0
 void FindTargetedTab(Vm& vm, Frame& f, Object* self, uint8_t* out) {  
     const int32_t player = vm.get_int(f);
     vm.finish(f);
     if (out) put_object(out, targeted_tab(*running, self, player));
 }
-void CanActivateButton(Vm& vm, Frame& f, Object* self, uint8_t* out) {  // 0x00e98990
+// 0x00e98990
+void CanActivateButton(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const int32_t player = vm.get_int(f);
     vm.finish(f);
     bool yes = enabled(*running, self, player, true) && running->world.get_object(self, "TabPage");
     if (bool allowed = true; yes && delegate_call(*running, self, "IsActivationAllowed", {self, player}, &allowed)) yes = allowed;
     if (out) put_bool(out, yes);
 }
-void IsTargeted(Vm& vm, Frame& f, Object* self, uint8_t* out) {  // 0x00e98a40
+// 0x00e98a40
+void IsTargeted(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     int32_t player = vm.get_int(f);
     if (!vm.last_parm_given()) player = best_player(*running, self);
     int32_t spare = 0;
@@ -297,7 +320,8 @@ void IsTargeted(Vm& vm, Frame& f, Object* self, uint8_t* out) {  // 0x00e98a40
         if (static_cast<Object**>(stack.data)[i] == state) *index = i;
     if (out) put_bool(out, state != nullptr);
 }
-void GetOwnerTabControl(Vm& vm, Frame& f, Object* self, uint8_t* out) {  // 0x00e9dd20
+// 0x00e9dd20
+void GetOwnerTabControl(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.finish(f);
     auto& r = *running;
     auto* button = r.world.get_object(self, "TabButton");

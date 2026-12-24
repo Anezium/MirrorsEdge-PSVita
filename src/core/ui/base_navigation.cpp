@@ -73,7 +73,8 @@ void chain_children(Runtime& r, Object* o) {
     }
 }
 
-Box box_of(Runtime& r, Object* o) {  // 0x00c78480
+// 0x00c78480
+Box box_of(Runtime& r, Object* o) {
     Box box{o, {}, r.world.get_float(o, "ZDepth")};
     for (int face = 0; face < FaceCount; ++face) box.edge[face] = get_position(r, o, Face(face), Scale::PixelViewport);
     return box;
@@ -128,7 +129,8 @@ Object* neighbour(Object* widget, Face face) {
     return links->target[face];
 }
 
-bool holds(Runtime& r, Object* o, const Object* child) {  // UIScreenObject.ContainsChild 0x00c59300, with all below
+// UIScreenObject.ContainsChild 0x00c59300, with all below
+bool holds(Runtime& r, Object* o, const Object* child) {
     for (int32_t i = 0; child && i < children_of(r, o).num; ++i)
         if (auto* one = child_of(r, o, i); one && (one == child || holds(r, one, child))) return true;
     return false;
@@ -146,13 +148,15 @@ bool next_control(Runtime& r, Object* o, Object* sender, int32_t player, bool fo
 
 namespace {
 
-bool screen_focus_first(Runtime& r, Object* o, Object*, int32_t player, bool first) {  // 148, 0x00c5a4a0 and 14C, 0x00c5a510
+// 148, 0x00c5a4a0 and 14C, 0x00c5a510
+bool screen_focus_first(Runtime& r, Object* o, Object*, int32_t player, bool first) {
     const auto* links = targets(o, player);
     auto* child = links ? first ? links->first : links->last : nullptr;
     return child && (focus_first(r, child, nullptr, player, first) || r.ops(o).set_focus_to_child(r, o, child, player));
 }
 
-bool screen_navigate(Runtime& r, Object* o, Object* sender, Face face, int32_t player) {  // UIScreenObject 158, 0x00c744c0
+// UIScreenObject 158, 0x00c744c0
+bool screen_navigate(Runtime& r, Object* o, Object* sender, Face face, int32_t player) {
     if (sender && is_widget(r, sender) && holds(r, o, sender)) {
         auto* next = neighbour(sender, face);
         auto* ahead = next;
@@ -181,7 +185,8 @@ bool screen_next_control(Runtime& r, Object* o, Object* sender, int32_t player, 
 
 }  // namespace
 
-void rebuild_navigation(Runtime& r, Object* o) {  // 128, 0x00c5a1d0
+// 128, 0x00c5a1d0
+void rebuild_navigation(Runtime& r, Object* o) {
     number_children(r, o);
     chain_children(r, o);
     if (const auto& ops = r.ops(o); ops.auto_navigation) ops.auto_navigation(r, o);

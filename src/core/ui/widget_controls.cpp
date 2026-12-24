@@ -19,20 +19,24 @@ Object* background_part(Runtime& r, Object* o) { return r.world.get_object(o, "B
 const WidgetOps& plain(Runtime& r) { return r.impl().widget_tables.at("Engine.UIObject"); }
 
 // ---- UILabel and UILabelButton ----
-void text_invalidate(Runtime& r, Object* o, Face face) {  // 0x00c5b320, 0x00c5b770, 0x0126a7c0
+// 0x00c5b320, 0x00c5b770, 0x0126a7c0
+void text_invalidate(Runtime& r, Object* o, Face face) {
     plain(r).invalidate_position(r, o, face);
     auto* text = text_part(r, o);
     if (!text || (face & 1)) return;  // 0x00c8d6a0: only a move of the left or of the right
     if (!drawn(r).strings[text].waiting) relayout_text(r, text);
 }
-void text_formatting(Runtime& r, Object* o) {  // 0x00c56870, 0x00c56a20
+// 0x00c56870, 0x00c56a20
+void text_formatting(Runtime& r, Object* o) {
     if (auto* text = text_part(r, o)) relayout_text(r, text);
 }
-void text_resolve(Runtime& r, Object* o, Face face) {  // 0x00c56820, 0x00c569d0
+// 0x00c56820, 0x00c569d0
+void text_resolve(Runtime& r, Object* o, Face face) {
     plain(r).resolve_face(r, o, face);
     if (auto* text = text_part(r, o)) resolve_text(r, text);
 }
-bool text_docking_node(Runtime& r, Object* o, std::vector<DockingNode>& stack, Face face) {  // 0x00c5fe20, 0x00c5ff60
+// 0x00c5fe20, 0x00c5ff60
+bool text_docking_node(Runtime& r, Object* o, std::vector<DockingNode>& stack, Face face) {
     auto* text = text_part(r, o);
     if (!text) return plain(r).add_docking_node(r, o, stack, face);
     return text_docking(r, text, stack, face);
@@ -41,28 +45,35 @@ std::string source_text(Object* o, const char* name) {
     const auto markup = apt::property(o, name).field("MarkupString");
     return markup.data ? str_get(*reinterpret_cast<const ScriptArray*>(markup.data)) : std::string();
 }
-void label_show(Runtime& r, Object* o) {  // 0x00c655a0
+// 0x00c655a0
+void label_show(Runtime& r, Object* o) {
     if (auto* text = text_part(r, o)) set_text(r, text, source_text(o, "DataSource"));
 }
-void button_show(Runtime& r, Object* o) {  // 0x00c65bc0
+// 0x00c65bc0
+void button_show(Runtime& r, Object* o) {
     if (auto* text = text_part(r, o)) set_text(r, text, source_text(o, "CaptionDataSource"));
 }
 
-void label_render(Runtime& r, Object* o, DrawList& out) {  // 0x00c5b350
+// 0x00c5b350
+void label_render(Runtime& r, Object* o, DrawList& out) {
     if (auto* back = r.world.get_object(o, "LabelBackground")) draw_image(r, back, widget_box(bounds_of(r, o)), out.alpha, out);
     if (auto* text = text_part(r, o)) draw_string(r, text, out.alpha, out);
 }
-void button_render(Runtime& r, Object* o, DrawList& out) {  // 0x00c5b630
+// 0x00c5b630
+void button_render(Runtime& r, Object* o, DrawList& out) {
     if (auto* back = background_part(r, o)) draw_image(r, back, widget_box(bounds_of(r, o)), out.alpha, out);
 }
-void label_button_render(Runtime& r, Object* o, DrawList& out) {  // 0x00c5b7a0
+// 0x00c5b7a0
+void label_button_render(Runtime& r, Object* o, DrawList& out) {
     button_render(r, o, out);
     if (auto* text = text_part(r, o)) draw_string(r, text, out.alpha, out);
 }
-void image_render(Runtime& r, Object* o, DrawList& out) {  // 0x00c5b4f0
+// 0x00c5b4f0
+void image_render(Runtime& r, Object* o, DrawList& out) {
     if (auto* image = r.world.get_object(o, "ImageComponent")) draw_image(r, image, widget_box(bounds_of(r, o)), out.alpha, out);
 }
-void panel_render(Runtime& r, Object* o, DrawList& out) {  // 0x00e99050
+// 0x00e99050
+void panel_render(Runtime& r, Object* o, DrawList& out) {
     if (auto* back = background_part(r, o)) draw_image(r, back, widget_box(bounds_of(r, o)), out.alpha, out);
 }
 // 0x00c65810: the picture that the store holds. Without one the picture stays.
@@ -93,66 +104,78 @@ StyleOverride* custom_of(Object* component) {
     const auto own = text.data ? text : apt::property(component, "StyleCustomization");
     return reinterpret_cast<StyleOverride*>(const_cast<uint8_t*>(own.data));
 }
-void SetOpacity(Vm& vm, Frame& f, Object* self, uint8_t*) {  // 0x00c92530, 0x00c8daf0
+// 0x00c92530, 0x00c8daf0
+void SetOpacity(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const float value = vm.get_float(f);
     vm.finish(f);
     if (auto* own = custom_of(self); own && set_opacity(*own, value)) changed(self);
 }
-void SetColor(Vm& vm, Frame& f, Object* self, uint8_t*) {  // 0x00c92500, 0x00c8dac0
+// 0x00c92500, 0x00c8dac0
+void SetColor(Vm& vm, Frame& f, Object* self, uint8_t*) {
     float color[4] = {};
     vm.get_struct(f, color, sizeof color);
     vm.finish(f);
     if (auto* own = custom_of(self); own && set_color(*own, color)) changed(self);
 }
-void align_text(Object* component, int down, uint8_t align) {  // 0x00c8dc10
+// 0x00c8dc10
+void align_text(Object* component, int down, uint8_t align) {
     if (auto* own = static_cast<TextOverride*>(custom_of(component)); own && set_alignment(*own, down, align)) changed(component);
 }
+// 0x00c8dc10
 void SetAlignment(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const uint8_t down = vm.get_byte(f), align = vm.get_byte(f);
     vm.finish(f);
     align_text(self, down, align);
 }
-void SetTextAlignment(Vm& vm, Frame& f, Object* self, uint8_t*) {  // 0x00c56a60, 0x00c568f0: 4 leaves a direction as it is
+// 0x00ae0b50, 0x00ae39d0, 0x00c56a60, 0x00c568f0: 4 leaves a direction as it is
+void SetTextAlignment(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const uint8_t align[2] = {vm.get_byte(f), vm.get_byte(f)};
     vm.finish(f);
     auto* text = text_part(*running, self);
     for (int i = 0; text && i < 2; ++i)
         if (align[i] != 4) align_text(text, i, align[i]);
 }
-void SetWidgetImage(Vm& vm, Frame& f, Object* self, uint8_t*) {  // 0x00c569b0, 0x00c56920
+// 0x00c569b0, 0x00c56920
+void SetWidgetImage(Vm& vm, Frame& f, Object* self, uint8_t*) {
     auto* picture = vm.get_object(f);
     vm.finish(f);
     auto* image = background_part(*running, self);
     if (!image) image = running->world.get_object(self, "ImageComponent");
     if (image) set_image(*running, image, picture);
 }
-void SetImage(Vm& vm, Frame& f, Object* self, uint8_t*) {  // 0x00c8f5d0
+// 0x00c8f5d0
+void SetImage(Vm& vm, Frame& f, Object* self, uint8_t*) {
     auto* picture = vm.get_object(f);
     vm.finish(f);
     set_image(*running, self, picture);
 }
+// 0x00ad4c30
 void GetImage(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.finish(f);
     auto* reference = running->world.get_object(self, "ImageRef");
     if (out) put_object(out, reference ? running->world.get_object(reference, "ImageTexture") : nullptr);
 }
-void SetValue(Vm& vm, Frame& f, Object* self, uint8_t*) {  // 0x00c99b90
+// 0x00c99b90
+void SetValue(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const auto text = vm.get_str(f);
     vm.finish(f);
     set_text(*running, self, text);
 }
-void GetValue(Vm& vm, Frame& f, Object* self, uint8_t* out) {  // 0x00c93c80
+// 0x00aff1f0, 0x00c93c80
+void GetValue(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     bool processed = vm.get_bool(f);
     if (!vm.last_parm_given()) processed = true;
     vm.finish(f);
     if (out) put_str(out, text_of(*running, self, processed));
 }
+// 0x00c5ff80
 void SetCaption(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const auto text = vm.get_str(f);
     vm.finish(f);
     write_caption(*running, self, text);
 }
 
+// 0x011b3b80
 void CosineInterp(Vm& vm, Frame& f, Object*, uint8_t* out) {
     const float from = vm.get_float(f), to = vm.get_float(f), part = vm.get_float(f);
     vm.finish(f);
@@ -170,7 +193,8 @@ void push_away(Runtime& r, Object* o, float away, size_t first, DrawList& out) {
             q.y[k] = seen(q.y[k], size[1] * .5f, away, size[0]);
         }
 }
-void render_widget(Runtime& r, Object* o, DrawList& out) {  // 0x00c77ed0
+// 0x00c77ed0
+void render_widget(Runtime& r, Object* o, DrawList& out) {
     const float before = out.alpha, near = out.away;
     const float depth = r.world.get_float(o, "ZDepth");
     out.alpha = r.world.get_float(o, "Opacity") * before;
@@ -184,7 +208,8 @@ void render_widget(Runtime& r, Object* o, DrawList& out) {  // 0x00c77ed0
     if (ops.render_children) ops.render_children(r, o, out);
     out.alpha = before, out.away = near;
 }
-void render_children(Runtime& r, Object* o, DrawList& out) {  // 0x00c79a70
+// 0x00c79a70
+void render_children(Runtime& r, Object* o, DrawList& out) {
     const auto& list = children_of(r, o);
     std::vector<Object*> children(static_cast<Object**>(list.data), static_cast<Object**>(list.data) + list.num);
     // The one with the focus goes over the others.
@@ -205,7 +230,8 @@ void write_caption(Runtime& r, Object* o, const std::string& text) {
     if (part && !same_text(text_of(r, part, true), text)) set_text(r, part, text);
 }
 
-void Runtime::draw(DrawList& out) {  // 0x011e6eb0
+// 0x011e6eb0
+void Runtime::draw(DrawList& out) {
     if (!client) return;
     const auto active = apt::property(client, "ActiveScenes").array();
     std::vector<Object*> scenes;  // 0x00c230c0

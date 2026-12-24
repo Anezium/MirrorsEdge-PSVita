@@ -19,7 +19,6 @@ namespace {
 
 Runtime* running = nullptr;
 
-#define UI_NATIVE(name) void name(Vm& vm, Frame& f, Object* self, uint8_t* out)
 
 int32_t player_or_best(Vm& vm, Frame& f, Object* self) {
     const int32_t player = vm.get_int(f);
@@ -36,22 +35,25 @@ Object** object_out(Vm& vm, Frame& f, Object** spare) {
 
 // ---- Engine.UIScreenObject ----
 
-UI_NATIVE(ActivateState) {
+// 0x00adccf0
+void ActivateState(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     auto* state = vm.get_object(f);
     const int32_t player = vm.get_int(f);
     vm.finish(f);
     const bool done = running->ops(self).activate_state(*running, self, state, player);
     if (out) put_bool(out, done);
 }
-UI_NATIVE(DeactivateState) {
+// 0x00adcd90
+void DeactivateState(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     auto* state = vm.get_object(f);
     const int32_t player = vm.get_int(f);
     vm.finish(f);
     const bool done = running->ops(self).deactivate_state(*running, self, state, player);
     if (out) put_bool(out, done);
 }
-template<bool (*Change)(Runtime&, Object*, const Class*, int32_t, Object**)>
-UI_NATIVE(ChangeStateByClass) {
+using StateChange = bool (*)(Runtime&, Object*, const Class*, int32_t, Object**);
+// 0x00c59bc0, 0x00c59da0
+template<StateChange Change> void ChangeStateByClass(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     auto* type = static_cast<Class*>(vm.get_object(f));
     const int32_t player = vm.get_int(f);
     Object* spare = nullptr;
@@ -62,7 +64,8 @@ UI_NATIVE(ChangeStateByClass) {
     if (done) *which = found;
     if (out) put_bool(out, done);
 }
-UI_NATIVE(HasActiveStateOfClass) {  // 0x00c598f0
+// 0x00c598f0
+void HasActiveStateOfClass(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     auto* type = static_cast<Class*>(vm.get_object(f));
     const int32_t player = vm.get_int(f);
     int32_t spare = 0;
@@ -76,57 +79,66 @@ UI_NATIVE(HasActiveStateOfClass) {  // 0x00c598f0
     }
     if (out) put_bool(out, state != nullptr);
 }
-UI_NATIVE(IsEnabled) {  // 0x00c63650
+// 0x00c63650
+void IsEnabled(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const int32_t player = player_or_best(vm, f, self);
     const bool owners = flag_or(vm, f, false);
     vm.finish(f);
     if (out) put_bool(out, enabled(*running, self, player, owners));
 }
-UI_NATIVE(IsFocused) {  // 0x00c63770
+// 0x00c63770
+void IsFocused(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const int32_t player = player_or_best(vm, f, self);
     vm.finish(f);
     if (out) put_bool(out, active_state(self, running->impl().types.focused, player) != nullptr);
 }
-UI_NATIVE(SetEnabled) {
+// 0x00adcbd0
+void SetEnabled(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const bool on = vm.get_bool(f);
     const int32_t player = player_or_best(vm, f, self);
     vm.finish(f);
     const bool done = running->ops(self).set_enabled(*running, self, on, player);
     if (out) put_bool(out, done);
 }
-UI_NATIVE(CanAcceptFocus) {
+// 0x00c5f4b0, 0x00c5fe00, 0x012685c0, 0x012686e0
+void CanAcceptFocus(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const int32_t player = player_or_best(vm, f, self);
     vm.finish(f);
     if (out) put_bool(out, running->ops(self).can_accept_focus(*running, self, player));
 }
-UI_NATIVE(SetFocus) {
+// 0x00add4e0
+void SetFocus(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     auto* sender = vm.get_object(f);
     const int32_t player = player_or_best(vm, f, self);
     vm.finish(f);
     const bool done = running->ops(self).set_focus(*running, self, sender, player);
     if (out) put_bool(out, done);
 }
-UI_NATIVE(SetFocusToChild) {
+// 0x00add580
+void SetFocusToChild(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     auto* child = vm.get_object(f);
     const int32_t player = player_or_best(vm, f, self);
     vm.finish(f);
     const bool done = running->ops(self).set_focus_to_child(*running, self, child, player);
     if (out) put_bool(out, done);
 }
-UI_NATIVE(KillFocus) {
+// 0x00add630
+void KillFocus(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     auto* sender = vm.get_object(f);
     const int32_t player = player_or_best(vm, f, self);
     vm.finish(f);
     const bool done = running->ops(self).kill_focus(*running, self, sender, player);
     if (out) put_bool(out, done);
 }
-UI_NATIVE(GetFocusedControl) {
+// 0x00c5a2d0
+void GetFocusedControl(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const bool deep = vm.get_bool(f);
     const int32_t player = player_or_best(vm, f, self);
     vm.finish(f);
     if (out) put_object(out, focused_control(self, deep, player));
 }
-UI_NATIVE(FindChild) {
+// 0x00c59160
+void FindChild(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const Name tag = vm.get_name(f);
     const bool deep = vm.get_bool(f);
     vm.finish(f);
@@ -139,13 +151,15 @@ bool child_of_class(Object* o, const Class* type, bool deep) {  // UIScreenObjec
     }
     return false;
 }
-UI_NATIVE(ContainsChildOfClass) {
+// 0x00c593b0
+void ContainsChildOfClass(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     auto* type = static_cast<Class*>(vm.get_object(f));
     const bool deep = flag_or(vm, f, true);
     vm.finish(f);
     if (out) put_bool(out, type && child_of_class(self, type, deep));
 }
-UI_NATIVE(FindEventsOfClass) {
+// 0x00c59e90
+void FindEventsOfClass(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     auto* type = static_cast<Class*>(vm.get_object(f));
     ScriptArray spare{};
     auto* list = reinterpret_cast<ScriptArray*>(vm.get_ref(f, reinterpret_cast<uint8_t*>(&spare)));
@@ -160,7 +174,8 @@ UI_NATIVE(FindEventsOfClass) {
     }
     if (list == &spare) array_resize(spare, 0, sizeof(Object*));
 }
-UI_NATIVE(ActivateEventByClass) {  // 0x00c6c750
+// 0x00c6c750
+void ActivateEventByClass(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const int32_t player = vm.get_int(f);
     auto* type = static_cast<Class*>(vm.get_object(f));
     auto* activator = vm.get_object(f);
@@ -171,22 +186,26 @@ UI_NATIVE(ActivateEventByClass) {  // 0x00c6c750
     vm.finish(f);
     if (type) fire(*running, self, player, type, activator, now);
 }
-UI_NATIVE(GetActivePlayerCount) {
+// 0x00c54a60
+void GetActivePlayerCount(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.finish(f);
     if (out) put_int(out, player_count(*running));
 }
-UI_NATIVE(GetBestPlayerIndex) {
+// 0x00c5f0b0
+void GetBestPlayerIndex(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.finish(f);
     if (out) put_int(out, best_player(*running, self));
 }
-UI_NATIVE(GetPlayerOwner) {  // 0x00c58f90
+// 0x00c58f90
+void GetPlayerOwner(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const int32_t player = vm.get_int(f);
     vm.finish(f);
     auto* owner = running->impl().player;
     if (player > 0) owner = nullptr;
     if (out) put_object(out, owner);
 }
-UI_NATIVE(GetPosition) {
+// 0x00c73db0
+void GetPosition(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const auto face = Face(vm.get_byte(f));
     auto scale = Scale(vm.get_byte(f));
     if (!vm.last_parm_given()) scale = Scale::None;
@@ -195,20 +214,23 @@ UI_NATIVE(GetPosition) {
     vm.finish(f);
     if (out) put_float(out, face < FaceCount ? get_position(*running, self, face, scale, zero_origin, no_padding) : 0.f);
 }
-UI_NATIVE(InitializeObject) {
+// 0x00adc310
+void InitializeObject(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     auto* scene = vm.get_object(f);
     auto* owner = vm.get_object(f);
     vm.finish(f);
     running->ops(self).initialize(*running, self, scene, owner);
 }
-UI_NATIVE(PlaySceneSound) {
+// 0x00c30bd0, 0x00c55410
+void PlaySceneSound(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const Name cue = vm.get_name(f);
     const int32_t player = vm.get_int(f);
     vm.finish(f);
     running->sound(cue, player);
     if (out) put_bool(out, !cue.none());
 }
-UI_NATIVE(RequestSceneUpdate) {
+// 0x00c54850
+void RequestSceneUpdate(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     uint32_t what = 0;
     for (const uint32_t flag : {uint32_t(Runtime::Docking), uint32_t(Runtime::Positions), uint32_t(Runtime::Navigation),
                                 uint32_t(Runtime::Styles)})
@@ -219,14 +241,15 @@ UI_NATIVE(RequestSceneUpdate) {
 
 // ---- scenes and their client ----
 
-UI_NATIVE(IsSceneActive) {
+void IsSceneActive(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const bool top = vm.get_bool(f);
     vm.finish(f);
     const auto list = apt::property(running->client, "ActiveScenes").array();
     const bool on = top ? list.num && static_cast<Object**>(list.data)[list.num - 1] == self : scene_active(*running, self);
     if (out) put_bool(out, on);
 }
-UI_NATIVE(GetPreviousScene) {  // 0x00c5f630
+// 0x00c5f630
+void GetPreviousScene(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const bool same_player = flag_or(vm, f, true);
     vm.finish(f);
     const auto list = apt::property(running->client, "ActiveScenes").array();
@@ -239,11 +262,13 @@ UI_NATIVE(GetPreviousScene) {  // 0x00c5f630
                                                running->world.get_object(self, "PlayerOwner"))) found = scenes[at];
     if (out) put_object(out, found);
 }
-UI_NATIVE(WorldOfInterface) {
+// 0x0129d1b0
+void WorldOfInterface(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.finish(f);
     if (out) put_object(out, running->world.world_info());
 }
-UI_NATIVE(OpenScene) {
+// 0x00c1e710
+void OpenScene(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     auto* scene = vm.get_object(f);
     vm.get_object(f);  // the player: there is one
     Object* spare = nullptr;
@@ -254,7 +279,7 @@ UI_NATIVE(OpenScene) {
     *opened = made;
     if (out) put_bool(out, done);
 }
-UI_NATIVE(InitializeScene) {
+void InitializeScene(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     auto* scene = vm.get_object(f);
     auto* player = vm.get_object(f);
     Object* spare = nullptr;
@@ -264,13 +289,13 @@ UI_NATIVE(InitializeScene) {
     if (made) *opened = made;
     if (out) put_bool(out, made != nullptr);
 }
-UI_NATIVE(CloseScene) {
+void CloseScene(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     auto* scene = vm.get_object(f);
     vm.finish(f);
     const bool done = running->close(scene);
     if (out) put_bool(out, done);
 }
-UI_NATIVE(OpenDiskAccessScene) {
+void OpenDiskAccessScene(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     auto* scene = vm.get_object(f);
     Object* spare = nullptr;
     auto** opened = object_out(vm, f, &spare);
@@ -278,42 +303,49 @@ UI_NATIVE(OpenDiskAccessScene) {
     const bool done = open_disk_scene(*running, scene, opened);
     if (out) put_bool(out, done);
 }
-UI_NATIVE(CloseDiskAccessScene) {
+void CloseDiskAccessScene(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.finish(f);
     const bool done = close_disk_scene(*running);
     if (out) put_bool(out, done);
 }
-UI_NATIVE(FindSceneByTag) {
+void FindSceneByTag(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const Name tag = vm.get_name(f);
     auto* player = vm.get_object(f);
     vm.finish(f);
     if (out) put_object(out, scene_by_tag(*running, tag, player));
 }
 
-UI_NATIVE(IsUIActive) {
+// 0x00c1e880
+void IsUIActive(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const int32_t flags = vm.get_int(f);  // none given: 0, and the answer is no
     vm.finish(f);
     if (out) put_bool(out, interface_active(*running, uint32_t(flags)));
 }
-UI_NATIVE(CanUnpauseInternalUI) {  // 0x00c1edb0
+// 0x00c1edb0
+void CanUnpauseInternalUI(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.finish(f);
     if (out) put_bool(out, !interface_active(*running, 4));
 }
-UI_NATIVE(Nothing) { vm.finish(f); }  // the mouse cursor of the PC
-UI_NATIVE(RequestInputProcessingUpdate) {  // 0x00adb3e0
+// 0x00adb4c0, 0x01198740, 0x011988b0
+void Nothing(Vm& vm, Frame& f, Object* self, uint8_t* out) {
+    vm.finish(f);  // the mouse cursor of the PC
+}
+// 0x00adb3e0
+void RequestInputProcessingUpdate(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.finish(f);
     running->impl().input_due = true;
 }
 
-UI_NATIVE(GetSceneClient) {
+void GetSceneClient(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.finish(f);
     if (out) put_object(out, running->client);
 }
-UI_NATIVE(GetCurrentUIController) {
+void GetCurrentUIController(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.finish(f);
     if (out) put_object(out, running->interaction);
 }
-UI_NATIVE(PlayerIndexOfPad) {  // 0x00c30a90, and 0x00c30b30 the other way: one player with the first pad
+// 0x00c30a90, and 0x00c30b30 the other way: one player with the first pad
+void PlayerIndexOfPad(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const int32_t value = vm.get_int(f);
     vm.finish(f);
     if (out) put_int(out, value == 0 && running->impl().player ? 0 : -1);
@@ -321,12 +353,14 @@ UI_NATIVE(PlayerIndexOfPad) {  // 0x00c30a90, and 0x00c30b30 the other way: one 
 
 // ---- events ----
 
-UI_NATIVE(GetOwnerScene) {
+// 0x00e6ca40
+void GetOwnerScene(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.finish(f);
     auto* owner = owner_of_sequence(*running, self);
     if (out) put_object(out, owner ? scene_of(*running, owner) : nullptr);
 }
-UI_NATIVE(ConditionalActivateUIEvent) {
+// 0x00e60c90
+void ConditionalActivateUIEvent(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const int32_t player = vm.get_int(f);
     auto* owner = vm.get_object(f);
     auto* activator = vm.get_object(f);
@@ -340,37 +374,44 @@ UI_NATIVE(ConditionalActivateUIEvent) {
 
 // ---- TdGame ----
 
-UI_NATIVE(GetTdPlayerController) {  // 0x0129d590, 0x0129ee40
+// 0x0129d590, 0x0129ee40
+void GetTdPlayerController(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const int32_t player = vm.get_int(f);
     const bool given = vm.last_parm_given();
     vm.finish(f);
     auto* owner = !given || player <= 0 ? running->impl().player : nullptr;
     if (out) put_object(out, owner ? running->world.get_object(owner, "Actor") : nullptr);
 }
-UI_NATIVE(IsGame) {  // 0x0129dff0
+// 0x0129dff0
+void IsGame(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.finish(f);
     if (out) put_bool(out, true);
 }
-UI_NATIVE(IsPlayingMovie) {  // 0x0129e1a0
+// 0x0129e1a0
+void IsPlayingMovie(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.finish(f);
     if (out) put_bool(out, running->world.get_bool(self, "bCurrentlyPlayingMovie"));
 }
 const ConfigKey* engine_setting(const char* section, const char* key) { return engine_setting(*running, section, key); }
-UI_NATIVE(GetCurrentAudioDevice) {  // 0x0129ee90
+// 0x0129ee90
+void GetCurrentAudioDevice(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.finish(f);
     const auto* device = engine_setting("ALAudio.ALAudioDevice", "DeviceName");
     if (out) put_str(out, device ? device->value : "");
 }
-UI_NATIVE(SetAudioDeviceToUse) {  // 0x0129e660 keeps a name for the next start. This machine has one device.
+// 0x0129e660 keeps a name for the next start. This machine has one device.
+void SetAudioDeviceToUse(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.get_str(f);
     vm.finish(f);
 }
-UI_NATIVE(IsStreamingLevels) {  // 0x0129e780
+// 0x0129e780
+void IsStreamingLevels(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.finish(f);
     if (out) put_bool(out, me_loading_level(running->world));
 }
 // 0x00c31e10: the map of the menus is the one that the settings of the game start without a server.
-UI_NATIVE(IsMenuLevel) {
+// 0x00c32010
+void IsMenuLevel(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     std::string map = vm.get_str(f);
     const bool given = vm.last_parm_given();
     vm.finish(f);
@@ -383,39 +424,46 @@ UI_NATIVE(IsMenuLevel) {
     const auto* menu = engine_setting("URL", "LocalMap");
     if (out) put_bool(out, menu && same_map(map, menu->value));
 }
-UI_NATIVE(StartMovie) {
+// 0x011b5e00
+void StartMovie(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const std::string name = vm.get_str(f);
     vm.get_bool(f);  // the player may stop this film with a key: for the one who shows it
     const bool block = vm.get_bool(f);
     vm.finish(f);
     start_film(*running, self, name, block);
 }
-UI_NATIVE(StopMovie) {
+// 0x0129efe0, 0x0129f200
+void StopMovie(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.finish(f);
     stop_film(*running, self);
 }
-UI_NATIVE(FormatFloatTime) {
+// 0x011b9350
+void FormatFloatTime(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const float seconds = vm.get_float(f);
     vm.finish(f);
     if (out) put_str(out, time_text(seconds));
 }
-UI_NATIVE(FormatTime) {  // 0x012d9e80
+// 0x011b9230, 0x012d9e80
+void FormatTime(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const std::string seconds = vm.get_str(f);
     vm.finish(f);
     if (out) put_str(out, time_text(float(std::strtod(seconds.c_str(), nullptr))));
 }
 // 0x0129e1b0: a picture of the menus is read whole before it is shown.
-UI_NATIVE(TextureFullyStreamed) {
+// 0x0129e1b0
+void TextureFullyStreamed(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     auto* texture = vm.get_object(f);
     vm.finish(f);
     if (out) put_bool(out, apt::is_a(texture, "Texture2D"));
 }
-UI_NATIVE(RequestFormattingUpdate) {  // 0x00c62650, 0x00c55ee0, 0x00c7c340
+// 0x00c62650, 0x00c55ee0, 0x00c7c340
+void RequestFormattingUpdate(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.finish(f);
     running->request(self, Runtime::Formatting);
 }
 // Every widget below takes the state of this one: always when it is wanted, else for a widget that says so.
-UI_NATIVE(ConditionalPropagateEnabledState) {  // 0x00c63370, 0x00c65340
+// 0x00adce30, 0x00c63370, 0x00c65340
+void ConditionalPropagateEnabledState(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const int32_t player = vm.get_int(f);
     bool force = vm.get_bool(f);
     if (!vm.last_parm_given()) force = false;
@@ -434,16 +482,19 @@ UI_NATIVE(ConditionalPropagateEnabledState) {  // 0x00c63370, 0x00c65340
 }
 // WorldInfo.ForceGarbageCollection 0x00b51af0: the next tick collects the objects that nobody holds. Here the levels are
 // given back when they leave, so a pause has nothing to wait for.
-UI_NATIVE(NothingToCollect) {
+// 0x00b51af0
+void NothingToCollect(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.get_bool(f);
     vm.finish(f);
 }
-UI_NATIVE(NoError) {  // Ts.TsSystem.GetLastError 0x0119a550: nothing here fails behind the back of a scene
+// Ts.TsSystem.GetLastError 0x0119a550: nothing here fails behind the back of a scene
+void NoError(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.finish(f);
     if (out) *out = 0;
 }
 
-UI_NATIVE(ActivateLevelEvent) {
+// 0x0119f2f0
+void ActivateLevelEvent(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const Name event = vm.get_name(f);
     vm.finish(f);
     const bool found = level_event(*running, event);
@@ -452,37 +503,41 @@ UI_NATIVE(ActivateLevelEvent) {
 
 // The PC program answers no (0x00ae6810). The console pages of the same scenes want the pad of the PS3, and this
 // machine has its buttons: 0 asks for any console, 2 for that one.
-UI_NATIVE(IsConsoleBuild) {
+// 0x00eedb20
+void IsConsoleBuild(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const uint8_t type = vm.get_byte(f);
     vm.finish(f);
     if (out) put_bool(out, type == 0 || type == 2);
 }
 
 // 0x00e58aa0: scenes give their own material another parent. Its values are read when it is drawn.
-UI_NATIVE(SetParent) {
+// 0x00e58aa0
+void SetParent(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     auto* parent = vm.get_object(f);
     vm.finish(f);
     if (parent != self) running->world.set_object(self, "Parent", parent);
 }
 
 // The provider of the state of the game shows the fields of one object, 0x00cb13e0.
-UI_NATIVE(BindProviderInstance) {
+// 0x00cb13e0
+void BindProviderInstance(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     auto* source = vm.get_object(f);
     vm.finish(f);
     const bool fits = bind_provider(*running, self, source);
     if (out) put_bool(out, fits);
 }
-UI_NATIVE(UnbindProviderInstance) {
+// 0x00cb1470
+void UnbindProviderInstance(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.finish(f);
     unbind_provider(*running, self);
     if (out) put_bool(out, true);
 }
 
-#undef UI_NATIVE
 
 }  // namespace
 
-bool same_map(std::string map, std::string menu) {  // the test of 0x00c31e10, on names cut by 0x010e6e60
+// the test of 0x00c31e10, on names cut by 0x010e6e60
+bool same_map(std::string map, std::string menu) {
     for (auto* name : {&map, &menu}) {
         const size_t folder = name->find_last_of("/\\");
         if (folder != std::string::npos) name->erase(0, folder + 1);
@@ -492,7 +547,8 @@ bool same_map(std::string map, std::string menu) {  // the test of 0x00c31e10, o
     return map == menu;
 }
 
-bool interface_active(Runtime& r, uint32_t flags) {  // 0x00c237a0
+// 0x00c237a0
+bool interface_active(Runtime& r, uint32_t flags) {
     auto& w = r.world;
     const auto list = apt::property(r.client, "ActiveScenes").array();
     if (flags & 0x20u) return list.num > 0;
@@ -510,7 +566,7 @@ bool interface_active(Runtime& r, uint32_t flags) {  // 0x00c237a0
 }
 namespace {
 
-// The console of the engine takes the commands that change the map or end the game, before the scripts of the player.
+// 0x00aff460. The console of the engine takes the commands that change the map or end the game, before the scripts of the player.
 void PlayerConsoleCommand(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const auto command = vm.get_str(f);
     vm.get_bool(f);
