@@ -1,9 +1,9 @@
 ---
 title: The effects of a hit on the screen, their strength tick by tick
 kind: rule
-scope: mirrors-edge
-status: values only, not drawn, and no hit starts them yet
-commits: []
+scope: game
+status: host-proven
+commits: [427e493d]
 files: [src/core/me_hud_effects.cpp, src/core/me_fade.h, src/core/me_player.cpp]
 games: [Mirror's Edge]
 ---
