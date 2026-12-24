@@ -482,7 +482,7 @@ Object* map_export(World& world, int id) {
 
 // Use the retail directory and real package linker, with injectable phase
 // callbacks and no gameplay. The full Session exchange is exercised below.
-enum class BatchCase { Slice, Room, Wait, Ahead, Code, CodeCold, Held, HeldCold, Stress, ReadFailure, Close, Flush, Mixed, MixedThrow, FinishThrow, ObserverThrow, Flags, Duplicate };
+enum class BatchCase { Slice, Room, Visit, Wait, Ahead, Code, CodeCold, Held, HeldCold, Stress, ReadFailure, Close, Flush, Mixed, MixedThrow, FinishThrow, ObserverThrow, Flags, Duplicate };
 
 void batch_case(BatchCase mode, int binding_steps = 0) try {
     const auto* data = std::getenv("ME_SP01_DATA");
@@ -613,6 +613,38 @@ void batch_case(BatchCase mode, int binding_steps = 0) try {
         CHECK(held > 10000 && held < 18200);
         CHECK(stream.release_request(first));
         tick(0);
+        return;
+    }
+    if (mode == BatchCase::Visit) {
+        // The transfer alone takes longer than the frame has. Three ticks of bind follow, one after the other.
+        auto model = std::make_shared<StreamModel>();
+        model->record_us["ready"] = 9;
+        model->reader[first] = {};
+        stream.simulate(model);
+        stream.set_stock_kismet_actions(true);
+        stream.set_slice_units(8192);
+        stream.set_display_gate(gate);
+        stream.set_package_files({{first, (fs::path(plain) / (first + ".upk")).string()}});
+        int frame = 0, transferred = 0, steps = 0, first_bind = 0, finished = 0;
+        stream.set_arrival_hooks({ignore, [&](const Levels&) { finished = frame; }, ignore, [&](const Levels&, uint64_t) {
+            if (!steps) first_bind = frame;
+            CHECK_EQ(frame, first_bind + steps);
+            CHECK(!stream.level_loaded(first) && !stream.level_visible(first));
+            return ++steps == 3;
+        }});
+        CHECK(stream.request(first, true));
+        while (!stream.level_visible(first) && frame < 400) {
+            const auto objects = rt.linker.objects().size();
+            stream.set_tick_end(uint64_t(model->now_us) + 1000, 1000);
+            stream.tick(++frame);
+            for (const auto& pair : gate.entries()) gate.display_ready(pair.first);
+            if (!transferred && rt.linker.objects().size() > objects) transferred = frame;
+        }
+        std::printf("    transfer %d, bind %d in %d ticks, startup %d\n", transferred, first_bind, steps, finished);
+        CHECK(stream.level_visible(first) && transferred);
+        CHECK(first_bind <= transferred + 1);
+        CHECK_EQ(steps, 3);
+        CHECK_EQ(finished, transferred + 11);  // the next visit, as when the bind begins in the tick of the transfer
         return;
     }
     if (mode == BatchCase::Wait) {
@@ -1768,6 +1800,7 @@ TEST(me_campaign_exchange_existing_collision) { exchange(Exchange::ExistingColli
 TEST(me_campaign_slice_keeps_binding_private) { batch_case(BatchCase::Slice, 4); }
 TEST(me_campaign_slice_keeps_startup_eligible_after_long_bind) { batch_case(BatchCase::Slice, 12); }
 TEST(me_campaign_preparation_waits_for_a_tick_with_room) { batch_case(BatchCase::Room); }
+TEST(me_campaign_bind_begins_in_the_visit_of_the_transfer) { batch_case(BatchCase::Visit); }
 TEST(me_campaign_budget_rises_while_the_game_waits) { batch_case(BatchCase::Wait); }
 TEST(me_campaign_private_preparation) { batch_case(BatchCase::Ahead); }
 TEST(me_campaign_prepared_code_gets_its_final_slots) {

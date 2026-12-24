@@ -1916,6 +1916,9 @@ void Streaming::publish_slice(unsigned remaining, uint64_t deadline) {
         debit(unsigned(pre.objects.size()));
         log_slice("transfer", name, used, start);
         job.next();
+        // The bind belongs to this visit. When the transfer has used the room of the frame, it goes on in the next
+        // ticks and does not wait for the next visit.
+        if (room_end_ && deadline && !remaining && arrivals_.prepare_step) job.binding = true;
     }
     auto& pre = preloaded_.at(row.name);
     const ArrivalHooks::Levels levels{pre.package->name()};
