@@ -1655,6 +1655,74 @@ TEST(vm_state_goes_on_after_the_call_that_pushed_another) {
     CHECK_EQ(sf.code_offset, -1);
 }
 
+// MoveToTarget of the policemen ends the errand that runs, then pushes a new one.
+TEST(vm_state_goes_on_after_an_errand_that_was_replaced) {
+    static int calls;
+    calls = 0;
+    TestWorld w(build_world());
+    CHECK(w.vm.register_native("TCore.Thing.LatentWait", [](Vm& vm, Frame& f, Object* self, uint8_t*) {
+        vm.finish(f);
+        if (++calls < 4) vm.push_state(self, names().make("Errand"), Name{});
+    }));
+    const Property* counter = w.thing->find_prop(names().make("Counter"));
+    auto value = [&] { int32_t v; std::memcpy(&v, w.self->props + counter->offset, 4); return v; };
+    w.vm.goto_state(w.self, names().make("Busy"), Name{}, false, false);
+    w.vm.process_state(w.self, 0.f);
+    w.vm.pop_state(w.self, false);
+    w.vm.push_state(w.self, names().make("Errand"), Name{});
+    w.vm.process_state(w.self, 0.f);
+    CHECK_EQ(calls, 1);
+    CHECK_EQ(value(), 1);
+    w.vm.pop_state(w.self, true);
+    w.vm.process_state(w.self, 0.f);
+    CHECK_EQ(calls, 1);
+    CHECK_EQ(value(), 11);
+}
+
+// A push from outside while the state waits: the wait is over when he comes back.
+TEST(vm_state_pushed_during_a_wait_drops_the_wait) {
+    TestWorld w(build_world());
+    CHECK(w.vm.register_native("TCore.Thing.LatentWait", [](Vm& vm, Frame& f, Object* self, uint8_t*) {
+        vm.finish(f);
+        vm.state_of(self).latent = [](float) { return false; };
+    }));
+    const Property* counter = w.thing->find_prop(names().make("Counter"));
+    auto value = [&] { int32_t v; std::memcpy(&v, w.self->props + counter->offset, 4); return v; };
+    w.vm.goto_state(w.self, names().make("Busy"), Name{}, false, false);
+    StateFrame& sf = w.vm.state_of(w.self);
+    w.vm.process_state(w.self, 0.f);
+    CHECK_EQ(value(), 1);
+    CHECK(bool(sf.latent));
+    w.vm.push_state(w.self, names().make("Errand"), Name{});
+    CHECK(!sf.latent);
+    w.vm.process_state(w.self, 0.f);
+    CHECK_EQ(value(), 1);
+    w.vm.pop_state(w.self, false);
+    CHECK(!sf.latent);
+    w.vm.process_state(w.self, 0.f);
+    CHECK_EQ(value(), 11);
+}
+
+// GotoState forgets the states below, so the code starts again at Begin.
+TEST(vm_goto_state_over_a_pushed_state_starts_again) {
+    static int calls;
+    calls = 0;
+    TestWorld w(build_world());
+    CHECK(w.vm.register_native("TCore.Thing.LatentWait", [](Vm& vm, Frame& f, Object* self, uint8_t*) {
+        vm.finish(f);
+        if (++calls == 1) vm.push_state(self, names().make("Errand"), Name{});
+    }));
+    const Property* counter = w.thing->find_prop(names().make("Counter"));
+    auto value = [&] { int32_t v; std::memcpy(&v, w.self->props + counter->offset, 4); return v; };
+    w.vm.goto_state(w.self, names().make("Busy"), Name{}, false, false);
+    w.vm.process_state(w.self, 0.f);
+    w.vm.goto_state(w.self, names().make("Busy"), Name{}, true, false);
+    CHECK(w.vm.state_of(w.self).stack.empty());
+    w.vm.process_state(w.self, 0.f);
+    CHECK_EQ(calls, 2);
+    CHECK_EQ(value(), 12);
+}
+
 TEST(vm_missing_function_raises) {
     TestWorld w(build_world());
     // Calling Boom through a virtual call must raise, not continue silently.
