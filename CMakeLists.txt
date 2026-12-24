@@ -471,7 +471,7 @@ else()
   target_link_libraries(pc_function_host PRIVATE amr_core)
   target_include_directories(pc_function_host PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
   if(NOT APPLE)
-  target_link_options(pc_function_host PRIVATE
+    target_link_options(pc_function_host PRIVATE
     "LINKER:--wrap=_ZN3amr5World5eventEPNS_6ObjectEPKcPFvPNS_8FunctionEPhPKvES9_"
     "LINKER:--wrap=_ZN3amr5World11event_parmsEPNS_6ObjectEPKcRKSt8functionIFvPNS_8FunctionEPhEERKS5_IFvS7_PKhEEb")
   endif()

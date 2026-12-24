@@ -94,5 +94,7 @@ private:
     uint32_t held_ = 0;  // those whose press was sent and whose release was not
 };
 
+// What ATdPawn (012baa50) sets on a clip after a slot has started it.
+void me_set_custom_anim_options(World& world, Object* slot, Object* sequence, bool root_motion, bool root_rotation);
 void register_me_parkour_natives(World& world, Vm& vm);
 }  // namespace amr
