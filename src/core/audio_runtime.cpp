@@ -1760,14 +1760,15 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
                      dz = double(v.source.z) - listener_.z;
         char line[2048];
         std::snprintf(line, sizeof line,
-            "level voice tick=%llu id=%u leaf=%d asset=%s graph=%.9g instance=%.9g class=%.9g base=%.9g "
+            "level voice tick=%llu id=%u leaf=%d asset=%s graph=%.9g instance=%.9g class=%.9g base=%.9g group=%.9g "
             "attenuate=%d spatial=%d radius_min=%.9g radius_max=%.9g db_at_max=%.9g model=%d "
             "distance=%.9g attenuation=%.9g pan=%.9g pan_l=%.9g pan_r=%.9g fade_min=%.9g fade_max=%.9g master=%.9g "
             "frames=%llu rms_l=%.9g rms_r=%.9g peak_l=%.9g peak_r=%.9g",
             static_cast<unsigned long long>(frame_counter_), v.instance, v.leaf, v.asset_key.c_str(),
             double(v.volume), double(instances_.at(v.instance).volume),
             double(sound_class_volume(instances_.at(v.instance).sound_class)), double(v.base_gain * v.velocity_gain),
-            int(v.attenuate), int(v.spatial), double(v.radius_min), double(v.radius_max), double(v.db_at_max), v.distance_model,
+            v.pc_audio ? double(group_gains_[v.group_index]) : 1.0, int(v.attenuate), int(v.spatial),
+            double(v.radius_min), double(v.radius_max), double(v.db_at_max), v.distance_model,
             v.has_source ? std::sqrt(dx*dx+dy*dy+dz*dz) : 0.0, double(distance_gain(v)), double(pan),
             double(left), double(right),
             double(fade_min), double(fade_max), double(master_), static_cast<unsigned long long>(frames),
