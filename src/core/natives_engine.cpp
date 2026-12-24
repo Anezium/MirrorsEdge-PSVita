@@ -44,6 +44,7 @@
 #include "mesh.h"
 #include "me_matinee.h"
 #include "me_parkour.h"
+#include "me_ai.h"
 #include "me_helicopter.h"
 #include "me_native_gaps.h"
 #include "me_navigation.h"
@@ -6493,7 +6494,12 @@ void n_LineOfSightTo(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     (void)alt;
     World& w = W(vm, f);
     bool los = false;
-    if (other) {
+    if (w.linker().profile() == GameProfile::MirrorsEdge) {
+        // 00FA3560: a place at the origin of the level counts as none.
+        Vec3 at;
+        if (chk_given && chk) std::memcpy(&at, chk, 12);
+        los = me_line_of_sight(w, self, other, at.x != 0.f || at.y != 0.f || at.z != 0.f ? &at : nullptr);
+    } else if (other) {
         Vec3 view{0, 0, 0};
         if (chk_given && chk) {
             std::memcpy(&view, chk, 12);

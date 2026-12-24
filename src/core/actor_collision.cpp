@@ -2667,6 +2667,34 @@ ActorShape actor_shape(World& w, Object* actor) {
     return s;
 }
 
+bool is_cylinder(const Object* component) {
+    return component && component->cls && collision_class(component->cls).types[CylinderComp];
+}
+
+BoundingCylinder actor_bounding_cylinder(World& w, Object* actor) {
+    Vec3 low, high;
+    bool any = false;
+    const auto grow = [&](Object* part) {
+        if (!is_cylinder(part) || !w.get_bool(part, "CollideActors")) return;
+        const auto at = w.get_vec(part, "Translation");
+        const float r = w.get_float(part, "CollisionRadius"), h = w.get_float(part, "CollisionHeight");
+        const Vec3 a{at.x - r, at.y - r, at.z - h}, b{at.x + r, at.y + r, at.z + h};
+        low = any ? Vec3{std::min(low.x, a.x), std::min(low.y, a.y), std::min(low.z, a.z)} : a;
+        high = any ? Vec3{std::max(high.x, b.x), std::max(high.y, b.y), std::max(high.z, b.z)} : b;
+        any = true;
+    };
+    if (const auto* p = w.prop_of(actor, "Components"); p && p->pk == PropKind::Array) {
+        const auto& parts = *reinterpret_cast<const ScriptArray*>(actor->props + p->offset);
+        for (int32_t i = 0; i < parts.num; ++i) grow(static_cast<Object**>(parts.data)[i]);
+    }
+    if (!any) {
+        const auto e = actor_shape(w, actor).half_extent;
+        low = {-e.x, -e.y, -e.z}, high = e;
+    }
+    const float x = (high.x - low.x) * .5f, y = (high.y - low.y) * .5f;
+    return {float(std::sqrt(double(y) * y + double(x) * x)), (high.z - low.z) * .5f};
+}
+
 bool shapes_overlap(const ActorShape& a, const ActorShape& b) {
     if (!a.valid() || !b.valid()) return false;
     return std::fabs(a.location.x - b.location.x) <= a.half_extent.x + b.half_extent.x &&

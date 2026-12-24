@@ -197,13 +197,28 @@ void td_keep_firing_time(Vm& vm, Frame& f, Object* weapon, uint8_t* result) {
     if (result) std::memcpy(result, &value, sizeof value);
 }
 
+// The end of a look: two of the four corners of a body. The PC leaves out the nearest and the furthest, but it
+// measures them from the origin of the level and not from the eyes.
+template <class Clear> bool sees_a_corner(Vec3 pos, float r, Clear clear) {
+    const Vec3 corners[] = {{pos.x-r,pos.y+r,pos.z}, {pos.x+r,pos.y+r,pos.z}, {pos.x-r,pos.y-r,pos.z}, {pos.x+r,pos.y-r,pos.z}};
+    const auto off = [](Vec3 v) { return v.z*v.z + v.y*v.y + v.x*v.x; };
+    int near = 0, far = 0;
+    for (int i = 1; i < 4; ++i) {
+        if (off(corners[i]) > off(corners[far])) far = i;
+        else if (off(corners[i]) < off(corners[near])) near = i;
+    }
+    for (int i = 0; i < 4; ++i)
+        if (i != near && i != far && clear(corners[i])) return true;
+    return false;
+}
+
 // 011EBAA0. The first sighting uses the pawn's centre. Once the target is
 // the enemy, test the manager's tracked viewpoint plus the look-at offset.
-bool can_see_player(World& w, Object* bot, Object* manager, Object* player, Vec3 from, uint32_t flags = 0xa2286) {
+bool can_see_player(World& w, Object* bot, Object* manager, Object* player, Vec3 from) {
     const auto pos = w.get_vec(player, "Location");
     auto clear = [&](Vec3 to) {
         SweepHit hit;
-        return !me_trace::world_ray(bot, from, to, flags, hit, player);
+        return !me_trace::world_ray(bot, from, to, 0xa2286, hit, player);
     };
     if (player == w.get_object(bot, "Enemy")) {
         auto target = w.get_vec(manager, "PlayerViewpointLocation");
@@ -220,19 +235,7 @@ bool can_see_player(World& w, Object* bot, Object* manager, Object* player, Vec3
         if (d2 > .04f / .00015f) return false;
     }
 
-    // Only at very close range: two of four corners. The PC leaves out the nearest and the furthest, but it measures
-    // them from the origin of the level and not from his eyes.
-    const Vec3 corners[] = {{pos.x-.2f,pos.y+.2f,pos.z}, {pos.x+.2f,pos.y+.2f,pos.z},
-                            {pos.x-.2f,pos.y-.2f,pos.z}, {pos.x+.2f,pos.y-.2f,pos.z}};
-    const auto off = [](Vec3 v) { return v.z*v.z + v.y*v.y + v.x*v.x; };
-    int near = 0, far = 0;
-    for (int i = 1; i < 4; ++i) {
-        if (off(corners[i]) > off(corners[far])) far = i;
-        else if (off(corners[i]) < off(corners[near])) near = i;
-    }
-    for (int i = 0; i < 4; ++i)
-        if (i != near && i != far && clear(corners[i])) return true;
-    return false;
+    return sees_a_corner(pos, .2f, clear);  // only at very close range
 }
 
 struct FireReads {
@@ -740,15 +743,51 @@ void me_tick_bot_sight(World& w, Object* bot) {
     }
 }
 
+// AController::LineOfSightTo (00FA8A90), for every controller but a policeman's.
+bool me_line_of_sight(World& w, Object* controller, Object* other, const Vec3* given) {
+    if (!other) return false;
+    auto eyes = [&](Object* pawn) {
+        auto at = w.get_vec(pawn, "Location");
+        at.z += w.get_float(pawn, "BaseEyeHeight");
+        return at;
+    };
+    Vec3 from;
+    if (given) from = *given;
+    else {
+        auto *pawn = w.get_object(controller, "Pawn"), *view = w.get_object(controller, "ViewTarget");
+        if (!view) view = pawn ? pawn : controller;
+        from = view == pawn ? eyes(pawn) : w.get_vec(view, "Location");
+    }
+    const auto clear = [&](Vec3 to) {
+        SweepHit hit;
+        return !me_trace::world_ray(controller, from, to, 0x22286, hit, other);
+    };
+    const auto pos = w.get_vec(other, "Location");
+    if (clear(pos)) return true;
+    const auto size = actor_bounding_cylinder(w, other);
+    const float dz = pos.z - from.z, dy = pos.y - from.y, dx = pos.x - from.x;
+    const float d2 = dz*dz + dy*dy + dx*dx;
+    if (other == w.get_object(controller, "Enemy")) {
+        if (clear(eyes(other))) return true;
+        if (size.radius * size.radius / d2 < .0001f) return false;
+    } else {
+        const bool body = other->is_a(w.pawn_class());
+        if (!body && !is_cylinder(w.get_object(other, "CollisionComponent"))) return false;
+        if (d2 > 8000.f * 8000.f) return false;
+        if (!(body && w.get_bool(controller, "bIsPlayer")) && d2 > 2000.f * 2000.f) return false;
+        if (clear({pos.x, pos.y, pos.z + size.height})) return true;
+        if (size.radius / d2 * size.radius < .00015f) return false;
+    }
+    return sees_a_corner(pos, size.radius, clear);
+}
+
 void me_tick_pilot_sight(World& w, Object* bot) {
     // TdAI_HeliController (012300D0) looks on every tick. Its SeePlayer only stores the enemy and
     // nothing handles a lost one, so a look at the enemy it has cannot change anything.
     auto *player = w.get_object(bot, "Player"), *pawn = w.get_object(bot, "Pawn");
     if (!w.is_live(player) || !w.is_live(pawn) || player == w.get_object(bot, "Enemy")) return;
-    auto eye = w.get_vec(pawn, "Location");
-    eye.z += w.get_float(pawn, "BaseEyeHeight");
     const auto event = names().make("SeePlayer");
-    if (can_see_player(w, bot, nullptr, player, eye, 0x22286) && w.vm().is_event_probed(bot, event))
+    if (me_line_of_sight(w, bot, player) && w.vm().is_event_probed(bot, event))
         w.call_with_object(bot, event, player, "SeePlayer");
 }
 

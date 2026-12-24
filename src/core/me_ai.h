@@ -23,6 +23,8 @@ bool me_bot_busy_crouching(World& world, Object* pawn); // only on his way
 void me_tick_bot_aim(World& world, Object* controller, float dt);
 void me_tick_bot_sight(World& world, Object* controller);
 void me_tick_pilot_sight(World& world, Object* controller);
+// AController::LineOfSightTo, from his eyes or from a given place.
+bool me_line_of_sight(World& world, Object* controller, Object* other, const Vec3* from = nullptr);
 // EnemyDistance, EnemyDir and EnemyDot for the training partner, who has no Team.
 void me_track_player_without_team(World& world, Object* controller);
 void me_update_route_distance(World& world, Object* controller);
