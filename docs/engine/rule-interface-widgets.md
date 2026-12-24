@@ -3,7 +3,7 @@ title: Labels, buttons and images of the menus make what to draw
 kind: rule
 scope: engine
 status: host-proven
-commits: [b300ee0b, 7ba16eba, b0414e89, 0470237d, 5a0de269, 9093390f, faa4d22b, b6c2017e, 3f72ce68, 2fb58c0d]
+commits: [b300ee0b, 7ba16eba, b0414e89, 0470237d, 5a0de269, 9093390f, faa4d22b, b6c2017e, 3f72ce68, 6c0b06d7, 7a3c4864]
 files: [tools/ui_tree_bench/tabs.py, tools/ui_text_bench/capture.py, src/core/ui/widget_tabs.cpp, src/core/ui/data_online.cpp, src/host/ui_tab_bench.cpp, src/core/ui/widget_column.cpp, src/core/ui/widget_choice.cpp, src/core/instance.cpp, src/core/ui/widget_objects.h, src/core/ui/widget_objects.cpp, src/core/ui/widget_controls.cpp, src/host/ui_picture.cpp, src/core/texture.cpp, src/core/ui/base_scene.cpp, src/core/ui/widget_values.cpp, src/core/ui/runtime.cpp, tools/ui_text_bench/scene.py, src/core/ui/widget_style.cpp, src/core/ui/draw_batches.h, src/core/ui/draw_batches.cpp, src/host/ui_widget_bench.cpp, tools/ui_tree_bench/widgets.py, tools/ui_text_bench/image.py]
 games: [Mirror's Edge]
 ---
