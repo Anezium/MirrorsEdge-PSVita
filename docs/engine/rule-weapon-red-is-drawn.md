@@ -54,18 +54,19 @@ compute the position with the same five instructions in the same order (read in 
 - The half size map against the full one, on a weapon 600 pixels wide: the mean red differs by less than 1 of 255, a pixel by
   7 to 8 on average.
 
-- Against three pictures of the PC (Edge_p, a policeman with the Colt, `LOI_Strength` held at 0, .5 and 1, 25 December). The exposure
-  was still moving, so it was taken from the wall behind the gun, after the tone curve in force was undone. In linear light the red
-  of the PC is 1.92 (slide) and 1.98 (grip) times stronger at 1 than at .5; the graph says 2. With the lowest exposure that the
-  volume allowed at that moment (.655 squared) our light gives these medians of the red channel:
+- Against a settled set of the PC (Edge_p, a policeman with the Colt, everything still for 15 seconds, `LOI_Strength` held at 0, .5 and 1,
+  25 December). MEASURED: only the red channel moves. In linear light the red at 1 is 2.02 times that at .5, the median of the 21,936 gun
+  pixels that are not near white. The graph says 2.
+- The strength is close, not proven equal. The PC does not show its exposure. With the lowest one that the volume allows (.8 squared),
+  the median red of the slide is:
 
-  | | PC | Ours |
+  | `LOI_Strength` | PC | Ours |
   | --- | --- | --- |
-  | Slide, .5 and 1 | 123, 203 | 122, 205 |
-  | Grip, .5 and 1 | 55, 98 | 59, 109 |
+  | .5 | 145 | 157 |
+  | 1 | 206 | 222 |
 
-  The exposure itself cannot be read on the PC. That it stood at its lower limit is COMPUTED from the slide, so the pictures prove the
-  form and the doubling of the red, not its absolute strength.
+  Our light would have to be 15 % weaker to meet both. The two pictures show the slide from other angles, so the map is read at other
+  places. An earlier set, with the exposure still moving, gave 123 and 203 on the PC against 122 and 205.
 
 ## Gain
 | Case | Host | Vita |
