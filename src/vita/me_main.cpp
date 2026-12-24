@@ -1038,6 +1038,8 @@ int main() {
         std::fprintf(file, "ME mover_slow=%d\n", amr::me_mover_slow);
         amr::hull_triangles = sceIoGetstat(AMR_VITA_DATA_ROOT "/hull_triangles.flag", &mode_stat) == 0;
         std::fprintf(file, "ME hull_triangles=%d\n", amr::hull_triangles);
+        amr::me_no_hull_push = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_hull_push.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME no_hull_push=%d\n", amr::me_no_hull_push);
         amr::travel_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/travel_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME travel_slow=%d\n", amr::travel_slow);
         amr::copy_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/copy_slow.flag", &mode_stat) == 0;

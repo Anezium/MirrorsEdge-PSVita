@@ -31,9 +31,11 @@ namespace amr {
 #ifdef __vita__
 bool me_names_slow = false;
 bool me_mover_slow = false;
+bool me_no_hull_push = false;
 #else
 bool me_names_slow = std::getenv("ME_NAMES_SLOW") != nullptr;
 bool me_mover_slow = std::getenv("ME_MOVER_SLOW") != nullptr;
+bool me_no_hull_push = std::getenv("ME_NO_HULL_PUSH") != nullptr;
 #endif
 
 namespace { bool use_retail_extent = false; }
@@ -1696,11 +1698,22 @@ struct TdPhysics {
     SweepHit move(Vec3 d, unsigned flags = 0) {
         auto pos = loc();
         SweepHit h{};
+        // 00C1230B: a move of no length asks nobody, not even the hull she stands in.
+        if (d.x == 0 && d.y == 0 && d.z == 0) {
+            h.time = 1;
+            h.location = pos;
+            return h;
+        }
         auto* geometry = fields->b_collide_world(w, pawn) ? movement_collision_for(pos) : nullptr;
         if (!trace_move(w, geometry, pawn, pos, d, shape, &h, true, flags)) {
             h.time = 1;
             h.location = vadd(pos, d);
         } else {
+            // 00C12494..00C12545: a player who began inside a hull goes one unit up and against the move, if she fits there.
+            if (h.start_penetrating && player() && !me_no_hull_push) {
+                actor_checked_far_move(w, pawn, vadd(pos, me_safe_normal({h.normal.x, h.normal.y, h.normal.z + 2.f})));
+                pos = loc();
+            }
             // 00C1254A..00C125D3 applies hit.Time to the requested delta,
             // not the rounded trace endpoint or the component hit location.
             h.location = vadd(pos, vmul(d, h.time));

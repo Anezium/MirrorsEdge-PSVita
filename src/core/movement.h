@@ -33,6 +33,8 @@ extern bool me_names_slow;
 
 // A/B control for the walking solver's read-only groups of queries.
 extern bool me_mover_slow;
+// A/B control: a player who starts a move inside a hull is not pushed.
+extern bool me_no_hull_push;
 
 // One collision world query result. `location` is the centre of the swept box
 // at the contact, as CollisionHit defines it.
