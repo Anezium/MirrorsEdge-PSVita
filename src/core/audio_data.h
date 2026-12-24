@@ -242,7 +242,8 @@ struct AudioCueInfo {
     float volume_multiplier = 1.0f;
     float pitch_multiplier = 1.0f;
     float duration = 0;
-    int32_t max_concurrent = 0;
+    int32_t max_concurrent = 0, never_above = 0;  // AbsoluteMaxConcurrentPlayCount
+    float time_to_live = 0.f;
     float max_audible_distance = 0;
     bool override_attenuation = false;
     int32_t loop_count = -1;  // -1: no looping node

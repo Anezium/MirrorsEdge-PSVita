@@ -1,5 +1,7 @@
 // The breath of a clip, called without a mixer: what stays is the flag that chooses between in and out.
+#include "core/audio_limit.h"
 #include "core/audio_runtime.h"
+#include "core/particle_source.h"
 #include "core/scripted_sound.h"
 #include "host.h"
 
@@ -20,6 +22,22 @@ const pcbench::Register character_sound("character_sound", [](Bench& b) {
         for (int n = 0; n < 6; ++n)
             if (cue && cue == b.object("cue" + std::to_string(n))) b.loose("cue") = uint32_t(n) + 1;
         if (cue) b.loose("placed") = !me_notify_follows(b.world, notify);
+    };
+});
+// The slots of a cue as the case gives them: all are used once, then some are given back in the order of the case.
+const pcbench::Register cue_limit("cue_limit", [](Bench& b) {
+    return [&b] {
+        const auto of = [](const char* name, int i) { return std::string(name) + std::to_string(i); };
+        CueVoices voices;
+        for (int i = 0; i < int(b.loose("used")); ++i) voices.play(uint64_t(i) + 1, b.number(of("start.", i)), 1000, 1e9f, 1000);
+        for (int i = 0; i < int(b.loose("freed")); ++i) voices.end(uint64_t(b.loose(of("gone.", i))) + 1);
+        const uint64_t sound = b.loose("sound") + 1;
+        const auto info = [&](const char* name) { return apt::property(b.object("self"), name).as<int32_t>(PropKind::Int, -1); };
+        if (b.loose("ends")) voices.end(sound);
+        else b.loose("event.stopped") = uint32_t(voices.play(sound, b.number("now"), info("MaxConcurrentPlayCount"),
+                                                             b.world.get_float(b.object("self"), "timeToLive"), info("AbsoluteMaxConcurrentPlayCount")));
+        b.loose("event.playing") = uint32_t(voices.playing());
+        for (int i = 0; i < 25; ++i) b.loose(of("event.slot.", i)) = uint32_t(voices.slot(size_t(i)));
     };
 });
 const pcbench::Register speaker("speaker", [](Bench& b) {

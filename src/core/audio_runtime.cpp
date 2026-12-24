@@ -2634,6 +2634,7 @@ void AudioRuntime::finish_binding(uint32_t instance) {
     if (it == bindings_.end()) return;
     Binding b = it->second;
     bindings_.erase(it);
+    end_voice(b.cue, b.component, instance);
     if (b.ambient && !b.component) {
         // Rearm from the end of the sample, including the other placements.
         // Otherwise another nearby actor can immediately repeat the sound.
@@ -2676,6 +2677,8 @@ void AudioRuntime::stop_binding(uint32_t instance, bool stopped) {
     if (it == bindings_.end()) return;
     Binding b = it->second;
     bindings_.erase(it);
+    // A placed sound out of reach goes on in silence on the PC, and counts.
+    if (!b.ambient) end_voice(b.cue, b.component, instance);
     if (b.component) {
         components_[b.component].instance = 0;
         world_.set_bool(b.component, "bIsPlaying", false);
@@ -2938,7 +2941,42 @@ uint32_t AudioRuntime::start_cue(Object* cue, Object* owner, Object* component, 
     if (owner) world_.set_bool(owner, "bIsPlaying", true);
     ++stats_.requests;
     (void)label;
+    // A placed sound counts from the start of its level, heard or not.
+    if (!ambient && !count_voice(*entry, voice_key(component, id))) return 0;
     return id;
+}
+
+// A component is one sound, however often it plays.
+uint64_t AudioRuntime::voice_key(const Object* component, uint32_t instance) {
+    return component ? uint64_t(reinterpret_cast<uintptr_t>(component)) : uint64_t(1) << 63 | instance;
+}
+
+// False when the limit of the cue stops the sound that starts here.
+bool AudioRuntime::count_voice(CueEntry& entry, uint64_t key) {
+    if (lk_.profile() != GameProfile::MirrorsEdge) return true;
+    const auto& info = entry.info;
+    const auto over = entry.voices.play(key, float(real_time_), info.max_concurrent, info.time_to_live, info.never_above);
+    if (!over) return true;
+    entry.voices.end(over);
+    ++stats_.limited;
+    trace_line("audio f" + std::to_string(frame_) + " limit of cue=" + info.package + "." + info.path +
+               " playing=" + std::to_string(entry.voices.playing() + 1) + (over == key ? " new" : " first"));
+    if (over >> 63) {
+        const auto id = uint32_t(over);
+        if (auto it = bindings_.find(id); it != bindings_.end()) it->second.op = nullptr;
+        mixer_.stop(id);
+        stop_binding(id, false);
+    } else {
+        auto* component = reinterpret_cast<Object*>(uintptr_t(over));
+        component_stop(component);
+        // Nothing starts a placed sound again, near or far.
+        ranged_ambients_.erase(std::remove(ranged_ambients_.begin(), ranged_ambients_.end(), component), ranged_ambients_.end());
+    }
+    return over != key;
+}
+
+void AudioRuntime::end_voice(Object* cue, Object* component, uint32_t instance) {
+    if (auto it = cues_.find(cue); it != cues_.end()) it->second.voices.end(voice_key(component, instance));
 }
 
 void AudioRuntime::scan_ambients() {
@@ -2964,6 +3002,9 @@ void AudioRuntime::scan_ambients() {
         ComponentState& state = components_[comp];
         if (state.ambient_checked) continue;
         state.ambient_checked = true;
+        state.cue = cue;
+        auto* entry = cue_entry(cue);
+        if (entry && entry->captured && !count_voice(*entry, voice_key(comp, 0))) continue;
         Vec3 loc = world_.get_vec(actor, "Location");
         const float volume = obj_float(comp, "VolumeMultiplier", 1.0f);
         const uint32_t id = start_cue(cue, actor, comp, nullptr, &loc, volume, 1.0f, true, true,
@@ -3156,6 +3197,9 @@ void AudioRuntime::tick(float dt, bool paused) {
     }
     frame_ = world_.frame() > 0 ? world_.frame() - 1 : 0;
     paused_ = paused;
+    // WorldInfo.RealTimeSeconds of the PC: the length of the frame before the dilation.
+    const float slower = obj_float(world_.world_info(), "TimeDilation", 1.f);
+    real_time_ += slower > 0.f ? dt / slower : dt;
     if (paused) {
         mixer_.tick(dt, true);
         stats_.frames = mixer_.stats().frames;
@@ -3826,6 +3870,7 @@ void AudioRuntime::component_stop(Object* component) {
     if (it == components_.end()) return;
     it->second.ambient_pending = false;
     stop_cycles(it->second);
+    end_voice(it->second.cue, component, 0);
     if (it->second.instance == 0) return;
     const uint32_t id = it->second.instance;
     mixer_.stop(id);
@@ -4473,6 +4518,7 @@ void AudioRuntime::remove_level(const ObjectSet& removed) {
             if (!removed.count(comp) && !removed.count(state.owner) && !removed.count(state.cue))
                 return false;
             stop_cycles(state);
+            end_voice(state.cue, comp, 0);
             return true;
         }), ranged_ambients_.end());
     std::vector<uint32_t> stop;
