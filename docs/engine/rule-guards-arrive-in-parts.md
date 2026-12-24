@@ -3,7 +3,7 @@ title: Guards who come together are made over their hidden ticks
 kind: rule
 scope: engine
 status: host-proven
-commits: []
+commits: [2a01e4eb]
 files: [src/core/ai_arrival.cpp, src/core/ai_arrival.h, src/core/kismet.cpp, src/core/kismet.h, src/core/world.cpp, src/core/world.h, src/core/linker.h, src/core/me_ai.cpp, src/core/me_ai.h, src/core/checkpoint_runtime.cpp, src/core/me_sp01.cpp, src/vita/me_main.cpp, tools/me_auto_player.cpp, tools/me_route_men.h, tools/men_compare.py, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
@@ -67,6 +67,11 @@ same. This is a difference that we choose, not a fault that we repair.
   their own random stream. Value 1 against value 0: no visible difference in place, speed, ammunition or health of any
   man. Value 2: none on seed 1, the first one at tick 1811 and 1902 on seeds 2 and 3, one shot. With an own random stream
   for each actor value 2 has none either on the three seeds.
+- The fight as a whole, 24 December: seeds 517 to 882, read once, against a rule written before they were run. Value 2
+  against value 0, 366 pairs, 95 % intervals. Health that the player lost 14 s after the wave: +0.8 of 124.5
+  (-7.4 to +9.0). After 16 s: +1.8 of 292.6 (-9.6 to +13.1). One hit takes 17. First shot of the three men, in ticks:
+  -3.5 (-27.5 to +12), -4.5 (-15 to +5), -9 (-30 to +6). The share of fights in which each man shoots first moves by
+  +0.05, -0.04 and 0.00, and each 99 % interval holds 0.
 - Enemy list of the player at the twelve starts of Flight, each with two deaths: the same men in each tick, and the same
   ones flagged as seen. In the Office the order differs from tick 37 to 151, until the first death.
 - Guards in view during the hidden ticks, seeds 1 to 3: none is skinned later or less often than with value 0.
