@@ -1,6 +1,7 @@
 """Natives that a level or a thing in it asks for. Addresses and field names only."""
 import struct
 from bench import Case, F, bits, real
+from cases_anim import cast
 from pcfn import Stub
 
 CASES = []
@@ -84,3 +85,9 @@ for name, pc, end, slots in (('Play', 0xF3E060, 0xF3E132, {0xF39950: 2}), ('Paus
         [F('self.Paused', 'b'), F('self.Stopped', 'b'), F('self.Looping', 'b')], [('self.Paused', 'b'), ('self.Stopped', 'b')], title='UTextureMovie::' + name, refs={'self.Decoder': 'film'},
         host='native:' + name, host_args=[], globals={0x1F78AA0: 0, 0x1FFA628: 0}, stubs={at: Stub('the decoder', n, lambda *a: 0) for at, n in slots.items()},
         note='the state only: ours has no decoder of films'))
+
+CASES.append(Case('root_axis_option', 0xCF32A0, 0xCF32E4, 'src/core/natives_anim.cpp:n_SetRootBoneAxisOption', {'self': 'TdAnimNodeSlot', **{f'clip{n}': 'AnimNodeSequence' for n in range(3)}},
+    [F('self.CustomChildIndex', 'i', choices=[0xFFFFFFFF, 0, 1, 1, 2, 2]), *[F(f'self.Children[{n}].Anim', f'r:clip{n}', choices=[0, 1, 1, 1]) for n in range(3)], *[F(a, 'i', 0, 2) for a in 'xyz'],
+     *[F(f'clip{n}.RootBoneOption[{k}]', 'y', 0, 2) for n in range(3) for k in range(3)]],
+    [(f'clip{n}.RootBoneOption[{k}]', 'y') for n in range(3) for k in range(3)], title='UAnimNodeSlot::SetRootBoneAxisOption', args=['x', 'y', 'z'],
+    host='native:SetRootBoneAxisOption', arrays={'self.Children': 3}, elements={'self.Children': 'Engine.AnimNodeBlendBase.AnimBlendChild'}, stubs={0xCF0580: cast()}))
