@@ -1599,6 +1599,55 @@ TEST(me_sp01_bot_stride_uses_controller_tick) {
     });
 }
 
+// A policeman who is shot and lives: his body goes to the side of the hit, then comes back (01236510). A shove with
+// the hand does not do it.
+TEST(me_sp01_bot_flinches_from_a_shot) {
+    patrol_case([](World& w, sp01::Session& s, Object*) {
+        CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
+        patrol_ticks(s, 7 + kSetup);
+        auto* pawn = w.get_object(pt2(w, 8521), "ObjValue");
+        if (!pawn) throw std::runtime_error("missing patrol bot");
+        const auto aim = [&] {
+            const auto at = apt::property(w.get_object(pawn, "HitReactionNode"), "Aim");
+            return std::hypot(at.field("X").as<float>(PropKind::Float), at.field("Y").as<float>(PropKind::Float));
+        };
+        const auto hit = [&](const char* type) {
+            const Vec3 from{1, 0, 0}, at = w.get_vec(pawn, "Location");
+            const int32_t damage = 1;
+            Object* kind = w.linker().find_class(type);
+            const Name bone = names().make("Spine1");
+            CHECK(kind != nullptr);
+            CHECK(w.event_parms(pawn, "TakeDamage", [&](Function* fn, uint8_t* args) {
+                const auto put = [&](const char* name, const void* value, size_t size) {
+                    const auto* p = fn->find_prop(names().make(name));
+                    if (!p) throw std::runtime_error(name);
+                    std::memcpy(args + p->offset, value, size);
+                };
+                put("HitLocation", &at, sizeof at);
+                put("Momentum", &from, sizeof from);
+                put("DamageType", &kind, sizeof kind);
+                const auto* info = fn->find_prop(names().make("HitInfo"));
+                if (!info) throw std::runtime_error("HitInfo");
+                std::memcpy(args + info->offset + apt::find_property(prop_struct_type(info), "BoneName")->offset, &bone, sizeof bone);
+                for (const auto* p : fn->own_props)
+                    if (p->pk == PropKind::Int && names().str(p->name).find("Damage") == 0) std::memcpy(args + p->offset, &damage, sizeof damage);
+            }, {}, true));
+        };
+        CHECK_EQ(aim(), 0.f);
+        hit("TdGame.TdDmgType_MeleeLeft");
+        patrol_ticks(s, 1);
+        CHECK_EQ(aim(), 0.f);
+        hit("TdGame.TdDmgType_Bullet");
+        float most = 0.f;
+        for (int i = 0; i < 6; ++i) { patrol_ticks(s, 1); most = std::max(most, aim()); }
+        std::printf("    flinch: the aim goes to %.3f\n", most);
+        CHECK(most > .05f && most < 1.f);
+        patrol_ticks(s, 60);
+        CHECK(aim() < .001f);
+        CHECK(w.get_float(pawn, "PhysicsHitReactionBlendTimer") <= 0.f);
+    });
+}
+
 // ATdBotPawn::TdSetRotation (01232EE0) sets the way he walks and stops his
 // turn before the body turns: the end of a turn on the spot relies on both.
 TEST(me_sp01_bot_heading_follows_a_set_rotation) {
