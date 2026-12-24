@@ -867,6 +867,8 @@ void Decoder::emitter(const Object* emitter) {
                 module(lod, apt::type_name(object), ObjectFields{object}, visual_);
         });
         finish_modules(lod, visual_);
+        lod.modules.shrink_to_fit();  // a template stays for the whole chapter part, and a module is 700 bytes on a PC
+        lod.bursts.shrink_to_fit();
         if (lod.spatial()) full_ = true;
         if (lod.enabled && lod.has_spawn && !lod.anim_trail && !lod.rate.valid()) {
             unknown_ = true;

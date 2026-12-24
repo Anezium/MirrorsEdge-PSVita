@@ -6,6 +6,7 @@
 #include "vita/scene_batch.h"
 #include "../../tools/me_host_display.h"
 #include "core/particle_life.h"
+#include "core/particle_program.h"
 #include "../../src/core/work_counts.h"
 
 #include <algorithm>
@@ -839,6 +840,39 @@ static void press_intro_lift_button(Sp01VitaSession& session) {
     if (std::getenv("AMR_TRACE_ARRIVALS")) std::printf("button f%d\n", w.frame());
     pad.buttons = MeCross;
     CHECK(session.tick_pad(pad));
+}
+
+// A decoded template stays for the whole chapter part, so its lists hold no room for more.
+TEST(me_flight_particle_templates_hold_no_spare_room) {
+    const auto* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) {
+        amrtest::skip("requires the Flight stage");
+        return;
+    }
+    const auto* data = std::getenv("ME_SP01_DATA");
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    Sp01VitaOptions opt;
+    opt.chapter = "SP01b";
+    opt.language = "FRA";
+    opt.root = data;
+    opt.stage = stage;
+    Sp01VitaSession session;
+    std::string why;
+    if (!session.boot(opt, why) || !session.start(why)) throw std::runtime_error(why);
+    size_t templates = 0, modules = 0, spare = 0;
+    for (const Object* o : session.story().scene.world.linker().objects()) {
+        if (!o || !o->cls || !o->props || o->cls->path() != "Engine.ParticleSystem") continue;
+        const auto program = particles::decode(o);
+        ++templates;
+        for (const auto& slot : program.slots)
+            for (const auto& lod : slot.lods) {
+                modules += lod.modules.size();
+                spare += lod.modules.capacity() - lod.modules.size() + lod.bursts.capacity() - lod.bursts.size();
+            }
+    }
+    CHECK(templates > 50);
+    CHECK(modules > 500);
+    CHECK_EQ(spare, size_t(0));
 }
 
 // Replay the same interior button as me_campaign_traverse_30 on the staged
