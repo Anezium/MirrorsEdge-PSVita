@@ -1,0 +1,71 @@
+// Where a guard can walk, and the node of a place. The file is included with another name for its sweeps and rays:
+// the ground of terrain.h answers them.
+#include "core/actor_collision.h"
+#include "core/me_trace.h"
+#include "core/natives_engine.h"
+#include "core/world.h"
+#include "terrain.h"
+
+namespace amr::me_trace {
+template<class... Rest>
+bool ground_sweep(World&, Object*, Vec3 from, Vec3 to, Vec3 size, uint32_t, SweepHit& hit, Rest&&...) {
+    return pcbench::Ground::sweep(from, to, size, hit);
+}
+template<class... Rest>
+bool ground_ray(Object*, Vec3 from, Vec3 to, uint32_t, RayPurpose, Rest&&...) { return pcbench::Ground::ray(from, to); }
+}
+namespace amr {
+// There is always room at the place: the search for a free spot is another function.
+inline bool room_there(World&, Object*, Vec3&) { return true; }
+struct NoGeometry { uint64_t next_sweep_batch() { return 0; } uint64_t next_probe_batch() { return 0; } };
+inline NoGeometry* no_geometry() { static NoGeometry none; return &none; }
+}
+#define movement_hit ground_sweep
+#define world_blocks ground_ray
+#define actor_test_spot room_there
+#define collision_world no_geometry
+#include "core/me_navigation.cpp"
+#undef collision_world
+#undef actor_test_spot
+#undef world_blocks
+#undef movement_hit
+
+using namespace amr;
+using pcbench::Bench;
+
+namespace {
+Vec3 place(Bench& b, const std::string& key) { return {b.number(key + "+0"), b.number(key + "+4"), b.number(key + "+8")}; }
+
+void standing_size(Bench& b) {
+    auto* self = b.object("self");
+    b.world.set_float(b.world.get_object(self->cls->cdo, "CylinderComponent"), "CollisionHeight", b.world.get_float(b.object("tall"), "CollisionHeight"));
+    b.world.set_float(b.world.get_object(self->cls->cdo, "CylinderComponent"), "CollisionRadius", b.world.get_float(b.object("tall"), "CollisionRadius"));
+}
+
+const pcbench::Register walk("walk", [](Bench& b) {
+    return [&b] {
+        b.loose("sweeps") = 0;
+        standing_size(b);
+        b.loose("ret") = ReachWalk(b.world, b.object("self"), place(b, "at"), b.loose("aimed") ? b.object("goal") : nullptr).to(place(b, "point"));
+    };
+});
+const pcbench::Register reachable("point_reachable", [](Bench& b) {
+    return [&b] {
+        b.loose("sweeps") = b.loose("rays") = 0;
+        standing_size(b);
+        b.loose("ret") = point_reachable(b.world, b.object("self"), b.world.get_vec(b.object("self"), "Location"), place(b, "point"), b.loose("seen"));
+    };
+});
+const pcbench::Register nearby("nearby_node", [](Bench& b) {
+    return [&b] {
+        b.loose("sweeps") = b.loose("rays") = 0;
+        standing_size(b);
+        float away = 0.f;
+        auto* found = me_nearby_node(b.world, b.object("self"), place(b, "at"), b.loose("start"), &away, nullptr,
+                                     b.loose("aimed") ? b.object("goal") : nullptr);
+        b.loose("ret") = found != nullptr;
+        for (auto& [label, object] : b.objects) if (label[0] == 'n') b.loose("ret=" + label) = object == found;
+        if (found) b.number("away+0") = away;
+    };
+});
+}  // namespace
