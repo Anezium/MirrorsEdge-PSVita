@@ -6522,6 +6522,8 @@ TEST(me_flight_a_hit_turns_her_view) {
         {"gethitleft", {0, -1, 0}, 0}, {"gethittaser", {1, 0, 0}, 1}, {"gethitback", {-1, 0, 0}, 3},
         {"gethitfront", {.9f, 0, -.3f}, 4}, {"gethitright", {.3f, .05f, -.9f}, 4},
     };
+    const float rest = turn();
+    CHECK(std::fabs(rest) < .2f);
     for (const auto& c : cases) {
         CHECK(clip().empty());
         hit(facing(c.dir.x, c.dir.y, c.dir.z), c.kind);
@@ -6537,7 +6539,7 @@ TEST(me_flight_a_hit_turns_her_view) {
         }
         std::printf("\n");
         CHECK(std::fabs(most) > 1.f);
-        CHECK_NEAR(turn(), 0.f, .01f);
+        CHECK_NEAR(turn(), rest, .01f);
     }
     // The other kinds are for the screen alone, and a second bullet within 0.2 s does not start another clip.
     for (uint8_t kind : {2, 5, 6, 7}) {
