@@ -52,6 +52,7 @@
 #include "vita/texture_pack.h"
 #include "vita/level_pack.h"
 #include "vita/level_resident.h"
+#include "vita/lock_waits.h"
 #include "vita/scene_prefetch.h"
 #include "vita/frame_pipeline.h"
 #include "vita/frame_probe.h"
@@ -1079,6 +1080,8 @@ int main() {
         std::fprintf(file, "ME leave_slow=%d\n", amr::leave_slow);
         amr::vita::levels::bind_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/bind_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME bind_slow=%d\n", amr::vita::levels::bind_slow);
+        amr::vita::lock_retry = sceIoGetstat(AMR_VITA_DATA_ROOT "/lock_retry.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME lock_retry=%d\n", amr::vita::lock_retry);
         amr::vita::display_apart = sceIoGetstat(AMR_VITA_DATA_ROOT "/display_apart.flag", &mode_stat) == 0;
         std::fprintf(file, "ME display_apart=%d\n", amr::vita::display_apart);
         amr::names_apart = sceIoGetstat(AMR_VITA_DATA_ROOT "/names_apart.flag", &mode_stat) == 0;
