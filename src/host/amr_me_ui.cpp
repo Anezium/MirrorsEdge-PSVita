@@ -540,6 +540,7 @@ struct Drive {
 };
 
 int drive(Linker& linker, const std::string& path, uint32_t seed, int count) {
+    const uint32_t seed_given = seed;
     Vm vm(linker);
     vm.register_core_natives();
     World world(linker, vm);
@@ -624,7 +625,24 @@ int drive(Linker& linker, const std::string& path, uint32_t seed, int count) {
         std::memcpy(scenes.data, &scene, sizeof scene);
     }
     d.tree();
+    // The whole of it as when a scene opens, with one seed in four; else one part after the other.
+    const bool whole = seed_given % 4 == 3;
+    if (whole) {
+        if (seed_given % 8 == 7) world.set_byte(scene, "SceneInputMode", 4);  // all four players
+        ui::track_players(runtime, scene);
+        for (auto* o : d.list) world.set_bool(o, "bInitialized", false);
+        telling = true;
+        d.answers = 0;
+        std::printf("do\twhole\t0\t%d\n", world.get_byte(scene, "SceneInputMode"));
+        runtime.ops(scene).initialize(runtime, scene, nullptr, nullptr);
+        for (auto* o : d.list) {
+            std::printf("made\t%d", d.id(o));
+            for (auto* state : d.objects(o, "InactiveStates")) std::printf("\t%s", d.name(state).c_str());
+            std::printf("\n");
+        }
+    }
     for (auto* o : d.list) {
+        if (whole) break;
         ui::track_players(runtime, o);
         std::printf("do\tmake\t%d\n", d.id(o));
         ui::make_states(runtime, o);
@@ -639,8 +657,9 @@ int drive(Linker& linker, const std::string& path, uint32_t seed, int count) {
     const auto& types = runtime.impl().types;
     Class* const kinds[] = {types.enabled, types.disabled, types.focused, types.active, types.pressed};
     telling = true;
-    d.answers = 0;
+    if (!whole) d.answers = 0;
     for (auto* o : d.list) {
+        if (whole) break;
         std::printf("do\tfirst\t%d\n", d.id(o));
         ui::enter_first_state(runtime, o, 0);
     }

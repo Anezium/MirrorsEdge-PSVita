@@ -219,7 +219,6 @@ void add_input(Runtime& r);
 int32_t player_count(Runtime& r);              // 0x00c2f990
 void track_players(Runtime& r, Object* o);     // the lists with one entry per player
 int32_t best_player(Runtime& r, Object* o);    // UIScreenObject.GetBestPlayerIndex
-void all_below(Runtime& r, Object* o, std::vector<Object*>& out);  // UIScreenObject.GetChildren 0x00c62e30
 Object* find_child(Runtime& r, Object* o, Name tag, bool deep);
 Object* copy_scene(Runtime& r, Object* source);  // runtime.cpp
 void own_components(Runtime& r, Object* made);   // for a widget made while the menu runs

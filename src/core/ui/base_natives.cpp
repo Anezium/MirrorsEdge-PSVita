@@ -421,12 +421,11 @@ UI_NATIVE(ConditionalPropagateEnabledState) {  // 0x00c63370, 0x00c65340
     bool any = false;
     constexpr uint32_t kPropagate = 0x400;  // PrivateFlags
     if (force || (is_widget(r, self) && (uint32_t(apt::property(self, "PrivateFlags").as<int32_t>(PropKind::Int)) & kPropagate))) {
-        std::vector<Object*> widgets;
-        all_below(r, self, widgets);
+        const auto widgets = all_children(r, self);
         any = widgets.empty();
         const bool on = active_state(self, r.impl().types.enabled, player) != nullptr;
         for (auto* widget : widgets)
-            if (widget && r.world.get_bool(widget, "bInitialized") && r.ops(widget).set_enabled(r, widget, on, player)) any = true;
+            if (r.world.get_bool(widget, "bInitialized") && r.ops(widget).set_enabled(r, widget, on, player)) any = true;
     }
     if (out) put_bool(out, any);
 }

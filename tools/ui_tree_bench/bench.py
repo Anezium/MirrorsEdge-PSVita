@@ -27,6 +27,9 @@ ONES = [float(i % 5 == 0) for i in range(16)]  # the matrix that turns nothing
 ANSWER_AT = {'IsStateAllowed': 12, 'ActivateState': 8, 'DeactivateState': 8}
 DELEGATE_ANSWER_AT = {'OnRawInputKey': 32, 'OnProcessInputKey': 40, 'OnClicked': 8, 'IsActivationAllowed': 8}
 SCENE_KEY, HANDLE_KEY, HANDLE_AXIS = 0x23C, 0x200, 0x204  # slots
+INITIALIZE, STYLES, EVENT_INITIALIZED = 0x120, 0x26C, 0x1FFC978  # two slots, and where the program keeps the class
+# Script variables for widgets, twice; the store and the menu of a scene; the turn of a widget; its events; its tool tip.
+PARTS = ((0x129D680, 1, 0), (0x129F5A0, 1, 0), (0xC5A580, 1, 0), (0xC82950, 1, 0), (0xC5ABC0, 1, 0), (0xC9F3F0, 1, 4), (0xC54E10, 1, 4))
 ENABLE_BELOW, PADDING, TIE, CLOSE = 0x138, 0x220, 0xC74CA0, 0x114  # slots, but for the third; the last one is of the client
 PRESS, AXIS, UPDATE_INPUT = 0x11C, 0x120, 0xC2DDC0  # two slots of the interaction, and a function of the client
 KEY_DOWN, BUILD_AXES, SECONDS_PER_TICK = (0xB71E40, 0xB71DF0, 0xB71E90), 0xC368E0, 0x2020738
@@ -405,6 +408,9 @@ class Tree(Pc):
         if row[0] == 'ask':
             self.found = 0
             return self.ask(at, row[2], int(row[3]))
+        if row[0] == 'whole':
+            self.mode = int(row[2])
+            return self.whole(at)
         if row[0] == 'first':
             return self.call(FIRST_STATE, at, 0)
         if row[0] == 'make':
@@ -418,6 +424,25 @@ class Tree(Pc):
         if row[0] == 'enable':
             return self.call(slot(ENABLE), at, int(row[2]), 0)
         return self.call(slot(REBUILD), at)
+
+    def whole(self, scene):
+        """The first opening of a scene, but for the variables of the scripts, the styles, the data store and the tool tips."""
+        for function, words, cleaned in PARTS:
+            self.answer(function, words, lambda a: 1, cleaned)
+        nothing = self.thunk(1, lambda a: 0, 0)
+        self.learn(['UIEvent_Initialized', 'UIEvent'])
+        self.write(EVENT_INITIALIZED, '<II', self.type('UUIEvent_Initialized'), 1)  # found already
+        store = self.alloc(0x200)
+        self.write(store, '<I', self.new('<100I', *[nothing] * 100))
+        self.put(scene, 'UUIScene', 'SceneData', '<I', store)
+        for at in self.nodes[1:]:
+            table = self.read(at, '<I')
+            self.write(table + INITIALIZE, '<I', self.read(self.native['UUIObject']['vtable'] + INITIALIZE, '<I'))
+            self.write(table + STYLES, '<I', nothing)
+        for at in self.nodes:
+            flags = at + self.offset('UUIScreenObject', 'bHidden')
+            self.write(flags, '<I', self.read(flags, '<I') & ~2)
+        return self.call(self.read(self.read(scene, '<I') + INITIALIZE, '<I'), scene, 0, 0)
 
     def ready(self, width, height):
         """For the last part: the size of the screen, a closing that is only heard, and widgets that are not made yet."""

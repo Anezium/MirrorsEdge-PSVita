@@ -248,13 +248,6 @@ bool scene_active(Runtime& r, Object* scene) {  // UIScene.IsSceneActive 0x00c5f
     return false;
 }
 
-void all_below(Runtime& r, Object* o, std::vector<Object*>& out) {  // the children, then what is below each of them
-    const int32_t count = children_of(r, o).num;
-    for (int32_t i = 0; i < count; ++i) out.push_back(child_of(r, o, i));
-    for (int32_t i = 0; i < count; ++i)
-        if (auto* child = child_of(r, o, i)) all_below(r, child, out);
-}
-
 Object* scene_by_tag(Runtime& r, Name tag, Object* player) {
     const auto& list = list_of(r.client, "ActiveScenes");
     for (int32_t i = 0; i < list.num; ++i) {
@@ -414,10 +407,7 @@ void update_scene(Runtime& r, Object* scene) {  // 0x00c837e0
     }
     if (scene_flag(scene, f.styles)) {  // 0x00c82a20
         set_scene_flag(scene, f.styles, false);
-        std::vector<Object*> widgets;
-        all_below(r, scene, widgets);
-        for (auto* widget : widgets)
-            if (widget) restyle(r, widget);
+        for (auto* widget : all_children(r, scene)) restyle(r, widget);
     }
     if (scene_flag(scene, f.docking)) {
         rebuild_docking(r, scene);
