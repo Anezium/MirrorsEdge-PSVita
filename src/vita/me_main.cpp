@@ -8,12 +8,14 @@
 #include <string>
 #include <utility>
 
+#include <psp2/apputil.h>
 #include <psp2/ctrl.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/power.h>
+#include <psp2/system_param.h>
 
 #include "core/cache_hash.h"
 #include "core/ai_arrival.h"
@@ -30,6 +32,7 @@
 #include "core/config.h"
 #include "core/exit_step.h"
 #include "core/me_hud.h"
+#include "core/me_texts.h"
 #include "core/me_menus.h"
 #include "core/me_title.h"
 #include "core/ui/ui.h"
@@ -156,6 +159,21 @@ void show_save_error(Hud& hud) {
     if (!save_error.empty()) hud.notify_save_failed(6000, std::exchange(save_error, {}));
 }
 
+// A language that is not on the card never stops the start: core/me_language.h has the order.
+void start_language(FILE* file, amr::MeProfile& profile) {
+    SceAppUtilInitParam init{};
+    SceAppUtilBootParam boot{};
+    int console = -1;
+    sceAppUtilInit(&init, &boot);  // again is an error that changes nothing
+    if (sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_LANG, &console) < 0) console = -1;
+    const auto card = amr::me_languages_on_card(root);
+    profile.language = amr::me_start_language(card, profile.chosen_language, console);
+    std::string line;
+    for (const auto language : card) line += std::string(" ") + amr::me_language_code(language);
+    std::fprintf(file, "language=%s console=%d chosen=%s card=%s\n", amr::me_language_code(profile.language), console,
+                 profile.chosen_language.c_str(), line.c_str());
+}
+
 // Before the game is left: the last checkpoint is in the file, or the player is told.
 void finish_saves(FILE* file) {
     const bool done = amr::finish_me_profile_saves(amr::kMeSaveLimitMs);
@@ -255,6 +273,7 @@ amr::MeHudAction run_title_screen(FILE* file, amr::MeProfile& profile, const std
     }
     amr::ConfigDb empty_db;
     amr::MeHud hud(empty_db, profile.language);
+    hud.set_languages(amr::me_languages_on_card(root));
     hud.bind_profile(&profile, profile_dir);
     show_save_error(hud);
     const bool prologue = has_chapter(chapters, amr::MeChapter::SP01);
@@ -324,7 +343,7 @@ amr::MeHudAction run_title_screen(FILE* file, amr::MeProfile& profile, const std
     }
     renderer.wait_previous_frame();
     if (chosen != amr::MeHudAction::None)
-        renderer.show_loading(loading, profile.language == amr::MeHudLanguage::FRA);
+        renderer.show_loading(loading, amr::me_loading_banner(profile.language));
     renderer.me_hud = nullptr;
     hud_stream.shutdown();
     renderer.shutdown();
@@ -350,12 +369,12 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
     if (!amr::vita::set_scene_sampling_mode(render_log)) return leave("sampling");
     renderer.set_presentation(true, 3, 1u);
     if (!renderer.init(960, 544, render_log)) return leave(renderer.error());
-    renderer.show_loading(loading, profile.language == amr::MeHudLanguage::FRA);
+    renderer.show_loading(loading, amr::me_loading_banner(profile.language));
     std::string why;
     try {
         const auto begin = sceKernelGetProcessTimeWide();
         amr::MeTitle title(root, {std::string(root) + "/menus", std::string(root) + "/plain"},
-                           profile.language == amr::MeHudLanguage::INT ? "INT" : "FRA");
+                           amr::me_language_code(profile.language));
         title.start(&profile, profile_dir);
         title.menus().runtime().resize(960.f, 544.f);
         log_phase(file, "real_title_ms", begin);
@@ -388,7 +407,7 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
     }
     renderer.wait_previous_frame();
     draw.close(renderer);
-    if (why.empty()) renderer.show_loading(loading, profile.language == amr::MeHudLanguage::FRA);
+    if (why.empty()) renderer.show_loading(loading, amr::me_loading_banner(profile.language));
     renderer.shutdown();
     return leave(why);
 }
@@ -543,7 +562,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
 #endif
     if (checkpoint_replay || resume) boot.audio_checkpoint = checkpoint;
     report(file, "Booting " + spec.title);
-    boot.language = profile.language == amr::MeHudLanguage::INT ? "INT" : "FRA";
+    boot.language = amr::me_language_code(profile.language);
     std::string why;
     const auto packages_start = sceKernelGetProcessTimeWide();
     if (!session.boot(boot, why)) {
@@ -860,7 +879,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
     SceneClocks clocks(file);
     auto log = [file](const std::string& message) { report(file, message); };
     amr::MeRuntime runtime;
-    const char* boot_lang = profile.language == amr::MeHudLanguage::INT ? "INT" : "FRA";
+    const char* boot_lang = amr::me_language_code(profile.language);
     const auto packages_start = sceKernelGetProcessTimeWide();
     if (!runtime.boot(root, boot_lang, log, live ? amr::MeRuntime::Use::PrepareWorld : amr::MeRuntime::Use::Runtime)) {
         report(file, "SP00 failed");
@@ -931,9 +950,8 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
         initial.start(file, options.scene_path, true);
         session = std::make_unique<amr::MeWorld>(runtime);
         session->world.filter_static_ticks(!experiments.tick_all);
-        const char* audio_lang = profile.language == amr::MeHudLanguage::INT ? "INT" : "FRA";
-        if (!audio.init(std::string(root) + "/audio/" + audio_lang) &&
-            (profile.language != amr::MeHudLanguage::INT || !audio.init(std::string(root) + "/audio/FRA"))) {
+        const auto voices = amr::me_voice_dir(std::string(root) + "/audio", profile.language);
+        if (voices.empty() || !audio.init(voices)) {
             report(file, "SP00 audio open failed: " + std::to_string(audio.stats().output.open_error));
             return false;
         }
@@ -954,7 +972,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
         options.me_hud->set_chapter_id("SP00");
         options.me_hud->set_resume_only(false);
         if (!amr::me_real_menus) audio.set_master_volume(profile.audio_volume / 100.0f);
-        report(file, "SP00 FRA audio bound to 48 kHz threaded SceAudio");
+        report(file, "SP00 audio bound to 48 kHz threaded SceAudio: " + voices);
         report(file, "SP00 live adopted seven levels; package streams released");
         if (amr::me_real_menus) session->enable_menus(&profile, profile_dir, order.options);
         order = {};
@@ -1066,6 +1084,8 @@ int main() {
     const bool loaded_profile = !route_boot && amr::load_me_profile(profile_dir, profile, profile_error);
     log(loaded_profile ? std::string("ME profile loaded from ") + profile_dir + "/profile.sav"
                        : ("ME profile defaults (" + profile_error + ")"));
+    if (loaded_profile) profile.chosen_language = amr::load_me_language(profile_dir);
+    start_language(file, profile);
     {
         SceIoStat mode_stat{};
         amr::me_names_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/names_slow.flag", &mode_stat) == 0;
@@ -1313,6 +1333,7 @@ int main() {
             const auto video = profile.perf_mode;
             profile = amr::default_me_profile();
             profile.perf_mode = video;
+            start_language(file, profile);
             log("ME replay seed=" + std::to_string(tape.seed()) + " frames=" + std::to_string(tape.size()));
         }
     }
@@ -1383,7 +1404,7 @@ int main() {
                 scene_log = file;
                 amr::vita::Renderer renderer;
                 if (renderer.init(960, 544, render_log))
-                    renderer.show_loading(loading, profile.language == amr::MeHudLanguage::FRA);
+                    renderer.show_loading(loading, amr::me_loading_banner(profile.language));
                 renderer.shutdown();
                 scene_log = nullptr;
             }

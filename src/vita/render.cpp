@@ -7,6 +7,7 @@
 #include "core/me_beam.h"
 #ifdef ME_VITA
 #include "vita/me_hud_gxm.h"
+#include "core/me_texts.h"
 #include "vita/me_ui_gxm.h"
 #include "vita/scene_texture_stream.h"
 #include "vita/texture_pack.h"
@@ -216,6 +217,7 @@ const Glyph kGlyphs[] = {
 
 constexpr int kGlyphFirst = 32;
 constexpr int kGlyphLast = 90;
+constexpr int kBannerCell = '"';  // these cells have no sign of their own and hold kMeBannerLetters
 constexpr int kAtlasCols = 16;
 constexpr int kAtlasRows = 4;
 constexpr int kAtlasW = kAtlasCols * 8;
@@ -1704,10 +1706,12 @@ bool Renderer::build_ui(LogFn log) {
         if (index >= int(sizeof kGlyphs / sizeof kGlyphs[0])) break;
         const int cx = (index % kAtlasCols) * 8;
         const int cy = (index / kAtlasCols) * 8;
-        const Glyph& g = kGlyphs[index];
+        const size_t own = size_t(ch - kBannerCell);
+        const auto& rows = ch >= kBannerCell && own < std::size(amr::kMeBannerLetters) ? amr::kMeBannerLetters[own].rows
+                                                                                       : kGlyphs[index].rows;
         for (int row = 0; row < 7; ++row) {
             for (int col = 0; col < 5; ++col) {
-                if (g.rows[row] & (1u << (4 - col))) {
+                if (rows[row] & (1u << (4 - col))) {
                     uint8_t* p = atlas + ((cy + row) * kAtlasW + cx + 1 + col) * 4;
                     p[0] = p[1] = p[2] = p[3] = 255;
                 }
@@ -3119,7 +3123,8 @@ void Renderer::draw_text(float x, float y, float scale, const char* text, float 
             continue;
         }
         if (ch >= 'a' && ch <= 'z') ch = char(ch - 'a' + 'A');
-        if (ch < kGlyphFirst || ch > kGlyphLast) ch = ' ';
+        if (uint8_t(ch) - 1u < std::size(amr::kMeBannerLetters)) ch = char(kBannerCell + ch - 1);
+        else if (ch < kGlyphFirst || ch > kGlyphLast || uint8_t(ch) - unsigned(kBannerCell) < std::size(amr::kMeBannerLetters)) ch = ' ';
         const int index = ch - kGlyphFirst;
         const float u0 = float((index % kAtlasCols) * 8) / kAtlasW;
         const float v0 = float((index / kAtlasCols) * 8) / kAtlasH;
@@ -3694,11 +3699,11 @@ void Renderer::draw_upscale_quad() {
     ++draw_calls_;
 }
 
-void Renderer::show_loading(LoadingFrame& frame, bool french) {
+void Renderer::show_loading(LoadingFrame& frame, const char* word) {
     if (frame.ready()) return;
     frame.start_us = sceKernelGetProcessTimeWide();
     const int previous = front_;
-    present_loading_banner(french ? "CHARGEMENT..." : "LOADING...");
+    present_loading_banner(word);
     if (front_ == previous) return;
     sceGxmFinish(context_);
     sceGxmDisplayQueueFinish();
