@@ -1,6 +1,7 @@
 // The nodes of the animation trees. The file is included, not linked, to reach its local functions.
 #include "core/animtree.cpp"
 
+#include "core/audio_runtime.h"
 #include "core/me_parkour.h"
 #include "host.h"
 
@@ -1048,5 +1049,55 @@ const pcbench::Register arm_way("arm_way", [](Bench& b) {
         b.world.set_rot(control, "BoneRotation", turn);
         b.world.set_vec(control, "BoneTranslation", order.reach);
     };
+});
+// A slot "self" with the clip "seq" as its channel, or "seq" alone. The tree is the one of the mesh, as in a scene.
+AnimTreeRuntime* tree_of_clip(Bench& b, bool slot) {
+    auto* runtime = animtree_runtime(b.world, b.object("mesh"));
+    auto& im = *runtime->impl();
+    auto* seq = b.object("seq");
+    const size_t at = slot ? 1 : 0;
+    im.nodes.assign(at + 1, nullptr);
+    im.nodes[0] = b.object(slot ? "self" : "seq");
+    im.nodes[at] = seq;
+    im.node_indices.clear();
+    for (size_t n = 0; n <= at; ++n) im.node_indices[im.nodes[n]] = int(n);
+    im.kinds.assign(at + 1, Kind::Sequence);
+    im.children.assign(at + 1, {});
+    if (slot) im.kinds[0] = Kind::Slot, im.children[0] = {nullptr, seq};
+    im.node_props.resize(at + 1);
+    im.node_props[at].tick = new AnimTreeRuntime::Impl::TickProps(seq);
+    im.node_props[at].anim_seq_name = prop(seq, "AnimSeqName");
+    im.seq_states.assign(at + 1, {});
+    im.has_sequence.assign(at + 1, 0);
+    im.has_sequence[at] = 1;
+    im.tick_weights.assign(at + 1, 0.f);
+    im.node_issuing_notifies.assign(at + 1, 0);
+    im.node_sequences.assign(at + 1, nullptr);
+    im.node_sequence_name.assign(at + 1, {});
+    im.sequence_entries.assign(at + 1, nullptr);
+    im.init_done = im.init_ok = true;
+    return runtime;
+}
+Name loose_name(Bench& b, const char* key) {
+    Name name;
+    std::memcpy(&name, &b.loose(std::string(key) + "+0"), 4);
+    std::memcpy(reinterpret_cast<uint8_t*>(&name) + 4, &b.loose(std::string(key) + "+4"), 4);
+    return name;
+}
+const pcbench::Register set_clip("set_anim", [](Bench& b) {
+    auto* runtime = tree_of_clip(b, false);
+    return [&b, runtime] { runtime->set_anim(b.object("seq"), loose_name(b, "name")); };
+});
+const pcbench::Register scene_slot("scene_slot", [](Bench& b) {
+    auto* runtime = tree_of_clip(b, true);
+    return [&b, runtime] {
+        auto* seq = b.object("seq");
+        runtime->set_anim(seq, get_name(seq, "AnimSeqName"));
+        runtime->scene_clip(b.object("self"), int(b.loose("channel")), loose_name(b, "name"), b.number("place"), b.loose("loops") != 0);
+    };
+});
+const pcbench::Register notify_sound("notify_sound", [](Bench& b) {
+    auto* sound = b.object("sound");
+    return [&b, sound] { write_bool(sound, prop(sound, "bUseOwnerLocation"), me_notify_follows(b.world, b.object("self"))); };
 });
 }  // namespace

@@ -263,7 +263,7 @@ class PcSide:
                 for off, size, _, _, name in self.m.layout.structs[self.case.elements[path]]['fields']:
                     bit = dict(re.findall(r'(\w+):(\d+)', name)).get(member)
                     if name == member or bit:
-                        return self.arrays[path] + self.stride(path) * n + off, size, int(bit or 0)
+                        return self.arrays[path] + self.stride(path) * n + off + int(plus or 0), 4 if size > 4 else size, int(bit or 0)
                 raise BenchFailure(f'{self.case.elements[path]} has no field {member}')
             if kind == 'FScriptArray':
                 return self.arrays[path] + self.stride(path) * n + int(plus or 0), 4, 0
