@@ -102,6 +102,13 @@ TEST(me_voice_manager_does_what_the_pc_function_does) {
     CHECK(lines.array().num >= 8);
     if (lines.array().num < 8) return;
 
+    // The PC function was counted where it calls PlaySound. Out of the reach of its cue that call starts nothing
+    // (0x00b76d90), so she stands in the middle of the policemen.
+    auto* player = w.local_player();
+    auto* ear = player && player->controller() ? w.get_object(player->controller(), "ViewTarget") : nullptr;
+    CHECK(ear);
+    if (!ear) return;
+
     const uint8_t none = no_answer(m);
     g_seed = 1;
     int spoken = 0, bad = 0;
@@ -175,6 +182,7 @@ TEST(me_voice_manager_does_what_the_pc_function_does) {
         resize(m, "DebugHistory", 0);
         const auto calls = audio->stats().native_calls;
 
+        w.set_vec(ear, "Location", {2000, 2000, 500});
         me_tick_voice(w, m, dt, now);
 
         const auto said = apt::property(m, "DebugHistory");
