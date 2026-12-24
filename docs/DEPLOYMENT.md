@@ -71,7 +71,7 @@ are in `tools/deploy/recipes` of the commit that is built:
 | `game` | the game file inside the repository, such as `games/mirrors-edge.json` |
 | `env` | variables for the steps, which also get `SRC`, `WORK`, `OUT`, `COMMIT`, `REPO` and `RECIPE` |
 | `external` | list of `{name, path}`: every path outside the work folder that a step reads, given to it as a variable |
-| `needs` | `data`, the folder of the private data, and `parent`, the commit that this release goes on top of |
+| `needs` | `data`, the folder of the private data, and `parent`, the commit that this release goes on top of; `accepted` is optional, see below |
 | `build`, `gates` | lists of `{name, run}`; `run` is a bash command |
 | `cook` | `run`, `tools` (files whose hash decides whether to cook) and `inputs` |
 | `makes` | files that the build must make, such as `eboot.bin`; removed before it starts |
@@ -84,6 +84,13 @@ are in `tools/deploy/recipes` of the commit that is built:
 | `chapters` | the chapter folders that this release holds, such as `["sp01b", "sp02"]`; only these are cleaned |
 | `remove_chapters` | chapter folders to take off the console: their recognized files go, and `plan` prints each one |
 | `guard` | command that must succeed before anything is written to the console |
+
+`needs.accepted` is a list of red items of the table of needs that a person took for ONE release. Each entry is
+`{commit, code, item, reason, repair, by, date}`: the full hash of the commit that is released, the reason code and the
+item as the gate prints them, why this release may go out with it, where it is repaired, who said yes and when. The
+gate prints these items apart as `NAMED accepted-by-name`, never as green, and the receipt holds them in full as
+`accepted_by_name`. An entry for another commit, without one of its fields, twice, or without its red item is red, and
+an item that nobody named stays red. Nothing else can be accepted this way: no case, no image, no other gate.
 
 ### Short Flight trials
 

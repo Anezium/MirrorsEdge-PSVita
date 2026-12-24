@@ -17,6 +17,7 @@ States, from worst to best: open, unread, opaque / absent / part / named, answer
 again from src each time, so a state falls when the code that earned it goes.
 """
 import csv
+import datetime
 import re
 import subprocess
 from pathlib import Path
@@ -311,12 +312,48 @@ def check(folder, data, src, parent=None, scenes=(), out=None, repo=None):
     return v
 
 
-def from_config(config, game, src):
-    """The check that a release configuration asks for: "needs": {"data": MirrorsEdge-Data, "parent": REV}."""
+NAMED = ("commit", "code", "item", "reason", "repair", "by", "date")
+
+
+def accept(v, entries, commit):
+    """Takes red items that a person accepted by name out of the reds, for one commit and nothing else. An entry that is
+    not whole, that is for another commit or that meets no red item is red itself, and then its item stays red too."""
+    found, taken = {code: dict(items) for code, items in v.reds.items()}, set()
+    for n, entry in enumerate(entries, 1):
+        entry = entry if isinstance(entry, dict) else {}
+        where = f"{n} {entry.get('code', '?')} {entry.get('item', '?')}"
+        wrong = [k for k in NAMED if not isinstance(entry.get(k), str) or not entry[k].strip()] + sorted(set(entry) - set(NAMED))
+        try:
+            datetime.date.fromisoformat(entry.get("date") or "")
+        except (TypeError, ValueError):
+            wrong.append("date is not YYYY-MM-DD")
+        if not re.fullmatch(r"[0-9a-f]{40}", str(entry.get("commit"))):
+            wrong.append("commit is not a full hash")
+        if wrong:
+            v.red("acceptance-not-whole", where, ", ".join(dict.fromkeys(wrong)))
+        elif entry["commit"] != commit:
+            v.red("acceptance-other-commit", where, f"for {entry['commit'][:12]}, this is {(commit or 'no known commit')[:15]}")
+        elif (entry["code"], entry["item"]) in taken:
+            v.red("acceptance-twice", where)
+        elif entry["item"] not in found.get(entry["code"], {}):
+            v.red("acceptance-unused", where, "no such red item, take the entry away")
+        else:
+            taken.add((entry["code"], entry["item"]))
+            v.accepted.append({k: entry[k] for k in NAMED} | {"detail": found[entry["code"]][entry["item"]]})
+            del v.reds[entry["code"]][entry["item"]]
+            if not v.reds[entry["code"]]:
+                del v.reds[entry["code"]]
+
+
+def from_config(config, game, src, commit=None):
+    """The check that a release configuration asks for: "needs": {"data": MirrorsEdge-Data, "parent": REV}. Its list
+    "accepted" names red items of this check that a person took for one commit; see accept()."""
     c = config["needs"]
     root, repo = Path(c["data"]).expanduser(), config.get("repo")
-    return check(root / "needs", Data(root / "reports/difference-finder", root / "reports/campaign-scan"), src, c.get("parent"),
-                 [s["name"] for s in game.get("night", {}).get("scenes", [])], root / "needs/joined.tsv", repo and Path(repo).expanduser())
+    v = check(root / "needs", Data(root / "reports/difference-finder", root / "reports/campaign-scan"), src, c.get("parent"),
+              [s["name"] for s in game.get("night", {}).get("scenes", [])], root / "needs/joined.tsv", repo and Path(repo).expanduser())
+    accept(v, c.get("accepted", []), commit)
+    return v
 
 
 GREY = ("called-and-lacking", "called-not-compared", "open", "never-called-in-our-runs")  # the last is never "not needed"

@@ -143,6 +143,40 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         with self.assertRaisesRegex(release.Refused, "needs-absent"):
             self.release()
 
+    def test_a_need_accepted_by_name_is_written_in_the_receipt_and_covers_nothing_else(self):
+        """The needs of the release are a made-up verdict; what is accepted, and for which commit, is the real code."""
+        def found(*items):
+            verdict = release.commit_gate.Verdict()
+            for item in items:
+                verdict.red("native-without-rule", item, "no row gives a reason")
+            return verdict
+
+        def refused(why, *items):
+            with needs(*items), self.assertRaisesRegex(release.Refused, why):
+                self.release()
+            self.assertFalse((self.root / "work/receipt.json").exists())
+
+        def needs(*items):
+            return unittest.mock.patch.multiple(release.needs_gate, check=lambda *a: found(*items), Data=lambda *a: None)
+
+        head = subprocess.run(["git", "-C", self.config["repo"], "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        entry = dict(commit=head, code="native-without-rule", item="Menu.Sound", reason="the menus are off", repair="me/menus",
+                     by="owner", date="2026-12-24")
+        self.config["needs"] = dict(data=str(self.root), accepted=[entry])
+        with needs("Menu.Sound"):
+            receipt = self.release()
+        self.assertEqual(receipt["accepted_by_name"], [entry | dict(detail="no row gives a reason")])
+        self.assertEqual(json.loads((self.root / "work/receipt.json").read_text())["accepted_by_name"], receipt["accepted_by_name"])
+        self.assertNotIn("Menu.Sound", json.dumps(receipt["grey"]))
+        refused("^native-without-rule: 1$", "Menu.Sound", "Menu.Focus")
+        refused("^acceptance-unused: 1$")
+        (self.root / "repo/game.json").write_text('{"programs": {}, "images": [], "gates": ["gate", "other"]}')
+        self.commit()
+        refused("acceptance-other-commit: 1; gate-absent: 1; native-without-rule: 1", "Menu.Sound")
+        entry.update(code="gate-absent", item="other", commit=subprocess.run(
+            ["git", "-C", self.config["repo"], "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip())
+        refused("acceptance-unused: 1; gate-absent: 1")
+
     def test_a_release_needs_its_game_and_declared_paths_before_it_builds(self):
         self.config["gates"][0]["run"] += "; cat /home/someone/old/list"
         with self.assertRaisesRegex(release.Refused, "path-outside /home/someone/old/list"):

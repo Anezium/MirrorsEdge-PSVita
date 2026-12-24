@@ -20,6 +20,7 @@ CALLS = """group\tstate\tfunction\taddress\tstarts\tper_second\tloading\tfirst\t
 red\tpart\tFlyer.TickSpecial\t000000a1\t7\t30.5\t0\t1\tFlyer\t-
 red\t-\tFlyer.vf_008\t000000a2\t7\t2\t0\t1\tFlyer\t-
 """
+COMMIT = "a" * 40
 ENGINE = 'void fly() { Thrust += Speed; note_once("wing " + name + " missing"); }\n'
 
 
@@ -164,6 +165,69 @@ class Needs(unittest.TestCase):
         self.rows["c"] = dict(id="case/x", state="fine")
         self.save()
         self.reds("id-twice", "state-unknown")
+
+    # ---------------------------------------------------- red items that a person accepted by name
+
+    def named(self, item="note/wheels are not drawn", **change):
+        return dict(commit=COMMIT, code="note-without-row", item=item, reason="off in this package", repair="me/wheels",
+                    by="owner", date="2026-12-24") | change
+
+    def configured(self, *entries, faults=("wheels are not drawn",), commit=COMMIT):
+        """The check as release.py asks for it, on an engine that says each of `faults` and has a row for none."""
+        self.engine(ENGINE + "".join(f'void f{n}() {{ note_once("{f}"); }}\n' for n, f in enumerate(faults)))
+        data = self.dir / "data"
+        if not data.is_dir():
+            shutil.copytree(self.table, data / "needs")
+            for name in ("difference-finder", "campaign-scan"):
+                shutil.copytree(self.finder, data / "reports" / name)
+        return needs.from_config({"needs": {"data": str(data), "parent": "HEAD", "accepted": list(entries)}}, {}, self.src, commit)
+
+    def test_an_item_accepted_by_name_is_shown_apart_and_never_green(self):
+        without, v, said = self.configured(), self.configured(self.named()), []
+        self.assertEqual(set(without.reds), {"note-without-row"})
+        self.assertEqual((v.reds, v.code), ({}, 0))
+        self.assertEqual((v.greens, v.greys), (without.greens, without.greys))
+        v.show(said.append, limit=0)
+        self.assertIn("NAMED accepted-by-name 1", said)
+        self.assertRegex("\n".join(said), "wheels are not drawn: .*Accepted by owner on 2026-12-24: off in this package. Repair: me/wheels")
+        self.assertRegex(said[-1], "^0 red, 1 accepted by name, ")
+        v.merge(self.configured(self.named()))
+        self.assertEqual(len(v.accepted), 2)
+
+    def test_an_acceptance_for_another_commit_changes_nothing(self):
+        for now in ("b" * 40, None):
+            v = self.configured(self.named(), commit=now)
+            self.assertEqual((set(v.reds), v.accepted), ({"acceptance-other-commit", "note-without-row"}, []))
+
+    def test_an_acceptance_of_another_item_or_code_changes_nothing(self):
+        for change in (dict(item="note/wheels"), dict(item="note/wheels are not drawn "), dict(code="state-falls")):
+            v = self.configured(self.named(**change))
+            self.assertEqual((set(v.reds), v.accepted), ({"acceptance-unused", "note-without-row"}, []))
+
+    def test_an_acceptance_that_is_not_whole_changes_nothing(self):
+        for key in needs.NAMED:
+            for value in ("", " ", None, 7):
+                with self.subTest(key=key, value=value):
+                    v = self.configured(self.named(**{key: value}))
+                    self.assertEqual((set(v.reds), v.accepted), ({"acceptance-not-whole", "note-without-row"}, []))
+        for entry in (self.named(commit=COMMIT[:8]), self.named(date="24 Dec"), self.named(until="2027-01-01"), "note/wheels are not drawn"):
+            self.assertEqual(set(self.configured(entry).reds), {"acceptance-not-whole", "note-without-row"})
+
+    def test_one_fault_that_nobody_named_stays_red_beside_named_ones(self):
+        faults = ("wheels are not drawn", "brakes are not heard", "doors stay open")
+        v = self.configured(self.named(), self.named("note/doors stay open"), faults=faults)
+        self.assertEqual({c: set(i) for c, i in v.reds.items()}, {"note-without-row": {"note/brakes are not heard"}})
+        self.assertEqual((v.code, len(v.accepted)), (1, 2))
+
+    def test_an_acceptance_that_nothing_needs_any_more_is_red(self):
+        v = self.configured(self.named(), self.named("note/doors stay open"))
+        self.assertEqual((set(v.reds), len(v.accepted)), ({"acceptance-unused"}, 1))
+        self.assertEqual(set(self.configured(self.named(), faults=()).reds), {"acceptance-unused"})
+        self.assertEqual(set(self.configured(self.named(), self.named()).reds), {"acceptance-twice"})
+
+    def test_a_bad_acceptance_cannot_be_accepted(self):
+        v = self.configured(self.named(commit="b" * 40), self.named("1 note-without-row note/wheels are not drawn", code="acceptance-other-commit"))
+        self.assertEqual((set(v.reds), v.accepted), ({"acceptance-other-commit", "acceptance-unused", "note-without-row"}, []))
 
 
 if __name__ == "__main__":
