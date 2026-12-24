@@ -6541,11 +6541,8 @@ void n_RouteCacheEmpty(Vm& vm, Frame& f, Object* self, uint8_t*) {
     array_free(*reinterpret_cast<ScriptArray*>(self->props + rc->offset));
 }
 
-// AController::CanSeeByPoints: a point-to-point visibility query used by the
-// AI scripts to test whether the last-seen position is observable from the
-// bot's viewpoint. Retail walks the navigation visibility; this runtime has
-// no nav mesh, so the same world-geometry trace used by LineOfSightTo is the
-// closest faithful test.
+// AController::CanSeeByPoints (00FA52A0): the point is within the sight radius of the pawn, inside its field of view,
+// and nothing of the level is in between.
 void n_CanSeeByPoints(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Vec3 view{}, target{};
     vm.get_struct(f, &view, sizeof view);
@@ -6553,13 +6550,22 @@ void n_CanSeeByPoints(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Rot3 rotation{};
     vm.get_struct(f, &rotation, sizeof rotation);
     vm.finish(f);
-    (void)rotation;
-    auto* geometry = collision_world();
-    const bool blocked = geometry && geometry->ray_blocked(target,view,nullptr,self,RayPurpose::Visibility);
-    if (r) put_bool(r, !blocked);
-    log_once(vm, "Engine.Controller.CanSeeByPoints",
-             "the trace hits the level's world geometry only; nav-mesh fast visibility lines "
-             "are not available in this runtime");
+    World& w = W(vm, f);
+    bool seen = false;
+    if (Object* pawn = obj_ref(w, self, "Pawn")) {
+        const Vec3 way = vec_sub(target, view);
+        const float reach = float_on(pawn, "SightRadius", 0.f);
+        if (way.z * way.z + way.y * way.y + way.x * way.x <= reach * reach) {
+            const Vec3 to = me_safe_normal(way);
+            float ahead[3];
+            rot_to_vector(rotation.pitch, rotation.yaw, ahead);
+            if (ahead[1] * to.y + ahead[0] * to.x + ahead[2] * to.z >= float_on(pawn, "PeripheralVision", 0.f)) {
+                auto* geometry = collision_world();
+                seen = !geometry || !geometry->ray_blocked(target, view, nullptr, self, RayPurpose::Visibility);
+            }
+        }
+    }
+    if (r) put_bool(r, seen);
 }
 
 bool reached_destination_test(World& w, Object* self, Object* goal) {

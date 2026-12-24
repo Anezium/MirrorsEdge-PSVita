@@ -120,6 +120,17 @@ case('sine_table', 0x116E630, 0x116E665, 'src/core/ue_math.h:23', {}, [], [(f'ta
 case('vector_to_rot', 0x116E670, 0x116E6CE, 'src/core/ue_math.h:51', {}, axes('v', -1, 1), [(f'rot+{4 * k}', 'i') for k in range(3)],
      title='FVector::Rotation', this='v', blocks={'v': 12, 'rot': 12}, readable=['v'], args=['&rot'], host_args=[])
 
+# Whether a controller sees a point. No level here: the trace of the PC (true: nothing in the way) is answered by hand.
+case('can_see_by_points', 0xFA52A0, 0xFA54CE, 'src/core/natives_engine.cpp:6536', {'self': 'TdAIController', 'pawn': 'TdBotPawn'},
+     [*axes('from', -3000, 3000), *axes('to', -3000, 3000), F('look+0', 'i', -16384, 16384), F('look+4', 'i', -65536, 65536),
+      F('look+8', 'i', choices=[0]), F('pawn.SightRadius', 'f', 0, 8000), F('pawn.PeripheralVision', 'f', -1, 1),
+      F('self.Pawn', 'r:pawn')],
+     [('ret', 'b')], title='AController::CanSeeByPoints', ret='b', host='native:CanSeeByPoints',
+     args=[f'{n}+{4 * k}' for n in ('from', 'to', 'look') for k in range(3)],
+     blocks={'from': 12, 'to': 12, 'look': 12}, code=[(0x1172060, 0x1172100), (0x4A0D70, 0x4A0F10)], tables={SINES: SINE_TABLE},
+     stubs={0xC14910: Stub('nothing in the way', 7, lambda m, this, args: 1), 0x843280: Stub('empty hit', 0, lambda m, this, args: this)},
+     globals={0x1FFBCA4: 0x3000})
+
 # The pawn.
 case('velocity_variables', 0x12B0B20, 0x12B0C99, 'src/core/me_player.cpp:264', {'self': 'TdPawn'}, axes('self.Velocity', -2000, 2000),
      [(f'self.VelocityMagnitude{d}', 'f') for d in ('', '2D')] + [(f'self.VelocityDir{d}+{4 * k}', 'f') for d in ('', '2D') for k in range(3)],
