@@ -1,5 +1,6 @@
 // The inputs, the clock and the events of a SeqAct_Interp.
 #include "core/matinee.h"
+#include "core/me_matinee.h"
 #include "host.h"
 
 namespace pcbench {
@@ -73,3 +74,24 @@ const Register events("matinee_events", [](Bench& b) {
 });
 }  // namespace
 }  // namespace pcbench
+
+// The events of a clip that a scene moves from one time to another.
+namespace {
+const pcbench::Register scene_clip("scene_clip", [](pcbench::Bench& b) {
+    return [&b] {
+        const auto at = [&](const char* block, int n) { return b.number(std::string(block) + "+" + std::to_string(4 * n)); };
+        amr::MeClipEvents events;
+        events.length = b.world.get_float(b.object("clip"), "SequenceLength");
+        for (int n = 0; n < 5; ++n) events.list.push_back({at("times", n), nullptr});
+        const uint32_t flags = b.loose("keys+24");
+        const amr::MeSceneClip clip{at("keys", 0), at("keys", 3), at("keys", 4), at("keys", 5), (flags & 1) != 0, (flags & 2) != 0};
+        std::vector<int> out;
+        const float from = std::max(b.number("from"), clip.start), to = b.number("to");
+        if (to > from) clip.between(events, from, to, out);
+        uint32_t trail = 0;
+        for (int n : out) trail = trail * 7 + uint32_t(n) + 1;
+        b.loose("event.trail") = trail;
+        b.loose("event.count") = uint32_t(out.size());
+    };
+});
+}  // namespace
