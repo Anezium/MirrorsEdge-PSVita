@@ -9,6 +9,7 @@
 
 #include "core/linker.h"
 #include "core/me_world.h"
+#include "core/natives_engine.h"
 #include "core/ui/base.h"
 #include "host/ui_widget_bench.h"
 
@@ -103,6 +104,12 @@ int ui_game_bench(Linker& linker, uint32_t seed, int count) {
         std::printf("marks\t%d\t%d\t%d\t%d\n", int(moved), int(inside), int(ui::faces_resolved(runtime, scene, ui::Left)),
                     int(world.get_bool(scene, "bRefreshStringFormatting")));
     }
+    const char* const files[] = {"edge_p", "SP-Edge-p", "-", "Tutorial_p", "x-", "-y"};
+    const char* const titles[] = {"", "A title", "-", "a-b"};
+    for (const char* file : files)
+        for (const char* title : titles)
+            for (const bool prefix : {false, true})
+                std::printf("map\t'%s\t'%s\t%d\t'%s\n", file, title, int(prefix), me_map_name(file, title, prefix).c_str());
     // The script variables that take the widgets of their names: every class of scene and of widget of the game.
     const auto below = [](const Class* type, const Class* above) {
         while (type && type != above) type = type->super_class();
