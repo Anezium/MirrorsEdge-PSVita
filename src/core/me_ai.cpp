@@ -743,9 +743,14 @@ void me_tick_bot_sight(World& w, Object* bot) {
     }
 }
 
-// AController::LineOfSightTo (00FA8A90), for every controller but a policeman's.
+// AController::LineOfSightTo (00FA8A90). A policeman has his own (011EBAA0).
 bool me_line_of_sight(World& w, Object* controller, Object* other, const Vec3* given) {
     if (!other) return false;
+    if (apt::is_a(controller, "TdAIController")) {
+        auto* body = w.get_object(controller, "myPawn");
+        return body && can_see_player(w, controller, w.get_object(controller, "AIManager"), other,
+                                      given ? *given : w.get_vec(body, "ViewPointLocation"));
+    }
     auto eyes = [&](Object* pawn) {
         auto at = w.get_vec(pawn, "Location");
         at.z += w.get_float(pawn, "BaseEyeHeight");
