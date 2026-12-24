@@ -230,8 +230,10 @@ struct TutorialTrial {
         if (front) CHECK_EQ(move(), 50);
         bool rotated = false, kicked = false, jumped = false, over = false, grabbed = false;
         int previous = yaw();
-        for (int i = 0; i < 55 * k; ++i) {
-            hold(1, i < 16 * k ? MeL1 : 0, i < 43 * k ? 0 : 128);
+        // The climb ends on the near side of the platform, a few steps before the checkpoint.
+        const int walk = front ? 0 : 5 * k;
+        for (int i = 0; i < 55 * k + walk; ++i) {
+            hold(1, i < 16 * k ? MeL1 : 0, i < 43 * k + walk ? 0 : 128);
             if (move() == 50) {
                 const auto angle = std::abs(int(int16_t(yaw() - before)));
                 rotated |= angle > 7000 && angle < 24000;
@@ -256,8 +258,8 @@ struct TutorialTrial {
             CHECK(checkpoint("TdTutorialCheckpoint_45"));
             CHECK_EQ(move(), 1);
             // StaticMeshActor_109 at (-8123.10,-2656.93,5432). TdGame
-            // #6555 H=90, 00DBB07D pullback and 012BFD2E clearance.
-            CHECK_NEAR(pos().z, 5432.f + 90.f + 1.f + 2.15f, .01f);
+            // #6555 H=90, 00DBB07D pullback. 012BFD2E leaves her where she is from 1.9 to 2.4 above it.
+            CHECK(pos().z >= 5432.f + 90.f + 1.f + 1.9f && pos().z <= 5432.f + 90.f + 1.f + 2.4f);
             // JumpToGrab and LedgeWalk both close the previous scene.
             // Neither action sets bReplaceCurrentMessage.
             CHECK(hud.state().prompt.find("vers le toit") != std::string::npos);

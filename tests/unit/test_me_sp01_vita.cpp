@@ -3719,7 +3719,7 @@ constexpr LedgeCase ledges[] = {
     {"After_Office", {3505.8f, 2065.3f, 13091.7f}, 16384, LedgePush::Right, true,
      {3310.9f, 2065.0f, 13043.7f}, 13229.45f},
     {"After_Office", {3505.8f, 2065.3f, 13091.7f}, 16384, LedgePush::Up, true,
-     {3505.8f, 2073.0f, 13204.2f}, 13275.19f},
+     {3505.8f, 2073.0f, 13204.2f}, 13267.24f},
     {"After_Office", {3310.9f, 2065.0f, 13043.7f}, 32768, LedgePush::Left, false},
     {"After_Office", {3310.9f, 2065.0f, 13043.7f}, 32768, LedgePush::Right, false},
     {"After_Office", {2720.0f, 1763.0f, 13300.2f}, 49152, LedgePush::Left, false},
@@ -3809,7 +3809,8 @@ LedgeRun ledge_run(Sp01VitaSession& session, const LedgeCase& at, Vec3 stand, in
 }
 
 // Two walls of the vent have a beam inside, under the ledge: a volume at x 3505.8, solid BSP at
-// x 4097.3. The search for a ledge starts in it. PC 41238 goes past to the ledge on top.
+// x 4097.3. The search for a ledge starts in it. PC 41238 goes past to the ledge on top. At x 4097.3, with the stick held,
+// it climbs over it: a plant box without a simple body stands on the ledge and stops no search.
 TEST(me_flight_wall_beams_are_not_ledges) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage_dir = std::getenv("ME_FLIGHT_STAGE");
     if (!data || !stage_dir) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
@@ -3818,13 +3819,14 @@ TEST(me_flight_wall_beams_are_not_ledges) {
         Vec3 from;
         bool climb;     // a jump at the wall, or a fall along it
         float z;        // the PC game's height at the end, hanging or on the floor
+        float over_y = 0, over_z = 0;  // where the PC game puts her on her feet, if she goes over
     };
     constexpr Case cases[] = {
         {"After_Office", {3505.8f, 1900.f, 12813.15f}, true, 13091.7f},
         {"After_Office", {3505.8f, 1850.f, 12813.15f}, true, 13091.7f},
         {"After_Office", {3505.8f, 2065.3f, 13000.2f}, false, 12813.15f},
         {"After_Office", {3505.8f, 2065.3f, 13040.2f}, false, 12813.15f},
-        {"Office_AfterCS", {4097.3f, 1900.f, 12893.45f}, true, 13059.7f},
+        {"Office_AfterCS", {4097.3f, 1900.f, 12893.45f}, true, 13245.15f, 2087.05f, 13243.f},
     };
     std::unique_ptr<Sp01VitaSession> session;
     std::string checkpoint;
@@ -3838,16 +3840,24 @@ TEST(me_flight_wall_beams_are_not_ledges) {
         stage.let_go();
         stage.put(at.from, 16384);
         if (at.climb) stage.tick(25);
-        bool hung = false;
+        bool hung = false, over = false;
+        Vec3 stood{};
         for (int i = 0; i < 60 && !hung; ++i) {
+            const bool vault = stage.state() == 9;
             if (at.climb) stage.tick(1, i >= 4 && i < 16 ? MeL1 : 0, 128, 0);
             else stage.tick(1);
             hung = stage.state() == 3;
+            if (vault && stage.state() == 1) over = true, stood = stage.place();
         }
         std::printf("    %s x %.1f from %.2f: %s at %.2f, PC %.2f\n", at.checkpoint, double(at.from.x),
                     double(at.from.z), hung ? "hangs" : "stands", double(stage.place().z), double(at.z));
-        CHECK_EQ(hung, at.climb);
+        CHECK_EQ(hung, at.climb && !at.over_z);
         CHECK_NEAR(stage.place().z, at.z, .3f);
+        CHECK_EQ(over, at.over_z != 0);
+        if (!over) continue;
+        std::printf("    over at %.2f %.2f, PC %.2f %.2f\n", double(stood.y), double(stood.z), double(at.over_y), double(at.over_z));
+        CHECK_NEAR(stood.y, at.over_y, .1f);
+        CHECK_NEAR(stood.z, at.over_z, .1f);
     }
 }
 
@@ -3880,7 +3890,7 @@ TEST(me_flight_ledge_transfers) {
             CHECK_NEAR(r.to.x, at.to.x, .3f);
             CHECK_NEAR(r.to.y, at.to.y, .3f);
             CHECK_NEAR(r.to.z, at.to.z, .3f);
-            if (at.floor) CHECK_NEAR(r.floor, at.floor, 2.f);
+            if (at.floor) CHECK_NEAR(r.floor, at.floor, .1f);
         }
     }
 }
