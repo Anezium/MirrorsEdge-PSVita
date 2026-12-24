@@ -30,5 +30,5 @@ the same bit for bit.
 ## Limits and reuse
 - The PC also bends the way through portal volumes and tests walls when `bCheckSoundOcclusion` is set. No map of the game has
   such a volume and nothing sets that flag.
-- The PC reads a radius that is a range at nine tenths of it, ours takes the middle. The two agree on a plain number, and
-  how many cues have a range is not known.
+- The PC reads a radius that is a range at nine tenths of it, ours takes the middle. The 34 ranges
+  named after a radius in the packages have two equal ends, so the two agree there.
