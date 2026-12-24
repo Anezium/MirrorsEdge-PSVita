@@ -1,13 +1,16 @@
 // Validate PC static geometry and trigger hulls through the runtime ALC3 reader.
 #include <cstdio>
 #include <filesystem>
+#include <sstream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "core/collision.h"
 #include "core/level_collision.h"
 #include "core/me_placement.h"
 #include "core/me_runtime.h"
+#include "core/me_title.h"
 #include "core/me_world.h"
 
 namespace fs = std::filesystem;
@@ -29,8 +32,16 @@ size_t verify(const fs::path& path, Linker& lk, const LevelCollisionIdentity& id
 }  // namespace
 
 int main(int argc, char** argv) try {
+    if (argc == 5 && std::string(argv[1]) == "title") {
+        std::vector<std::string> folders;
+        std::istringstream list(argv[3]);
+        for (std::string one; std::getline(list, one, ':');) folders.push_back(one);
+        MeTitle::cook_collision(argv[2], folders, argv[4]);
+        return 0;
+    }
     if (argc != 3) {
-        std::fprintf(stderr, "usage: me_cook_collision <data root> <new output dir>\n");
+        std::fprintf(stderr, "usage: me_cook_collision <data root> <new output dir>\n"
+                             "       me_cook_collision title <data root> <folder:folder> <output dir>\n");
         return 2;
     }
     const fs::path dst(argv[2]);

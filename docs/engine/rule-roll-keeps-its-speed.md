@@ -36,6 +36,7 @@ script measures the distance again from there, and gives the full damage of a sh
 The roll (movement state 91) follows the rule that the stumbles had already (`steps_before_mesh` in animtree.cpp): she
 moves in her own tick, before her body, with the step that the clip took one tick before, and through the walk. The walk
 gives the speed and the step up. The separate path of the roll (`apply_skill_roll`, first repaired in e4dd7550) is gone.
+The rule now holds for every move of the player: [the body of a pawn](rule-pawn-body-before-next-actor.md).
 
 ## Why it is safe
 

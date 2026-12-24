@@ -201,6 +201,44 @@ const Register x13("case_language", [](Bench& b) {
         a->kismet.fire_output(a->op, td_language_output(names[a->b.loose("language")]));
     };
 });
+const Register x_sign("sign_subtitle", [](Bench& b) {
+    auto a = std::make_shared<Action>(b);
+    auto db = std::make_shared<ConfigDb>();
+    db->files.resize(1);
+    db->files[0].stem = "TdGame";
+    b.world.set_game_config(*db);
+    return [a, db] {
+        Bench& b = a->b;
+        for (const char* option : {"bSubtitlesEnabled", "bSubtitlesForcedOff"})
+            b.world.set_bool(b.world.game_engine(), option, b.world.get_bool(b.object("engine"), option));
+        db->files[0].name = b.loose("language") ? "TdGame.fra" : "TdGame.int";
+        int stride;
+        Struct* type;
+        auto& lines = a->array(a->op, "Subtitles", &stride, &type);
+        const char* const texts[] = {"0", "1", "2"};
+        for (int i = 0; i < lines.num; ++i)
+            str_set(*reinterpret_cast<ScriptArray*>(static_cast<uint8_t*>(lines.data) + i * stride + type->find_prop(names().make("Text"))->offset), texts[i]);
+        a->kismet.clear_subtitles();
+        a->kismet.trigger_subtitle(a->op);
+        const auto& shown = a->kismet.subtitles_;
+        if (shown.empty()) return;
+        b.loose("event.shown") = 1;
+        b.number("event.priority") = shown[0].priority;
+        b.loose("event.wrap") = shown[0].manual_wrap;
+        b.loose("event.translation") = shown[0].translation;
+        // A line that ours drops has no time of its own: it starts with the next one.
+        float next = shown.back().start + shown.back().duration;
+        b.number("event.time.3") = next;
+        for (int i = 2, n = int(shown.size()) - 1; i >= 0; --i) {
+            if (n >= 0 && shown[size_t(n)].text == texts[i]) next = shown[size_t(n--)].start;
+            b.number("event.time." + std::to_string(i)) = next;
+        }
+    };
+});
+const Register x_sound("play_sound", [](Bench& b) {
+    auto a = std::make_shared<Action>(b);
+    return [a] { a->kismet.td_play_sound_activated(a->op, 0, true); };
+});
 const Register x14("animation_starts", [](Bench& b) {
     auto a = std::make_shared<Action>(b);
     return [a] { start_me_action_anim(a->b.world, a->op, {a->b.object("bot")}); };

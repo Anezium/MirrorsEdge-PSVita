@@ -1,5 +1,7 @@
 // The pictures of the menus, from the player's own packages to the file that the console reads.
-//   me_cook_menus <folder of the expanded packages> <folder of the PC game> <out.meup>
+//   me_cook_menus <folder of the expanded packages> <folder of the PC game> <out.meup> [CODE]...
+// CODE: a language with letters of its own, POL RUS CZE HUN. Its UI_Fonts_Final_<CODE>.upk is in the first folder; the PC
+// loads that file in the place of UI_Fonts_Final, and the pack holds its pictures under "<CODE>:<path>".
 // The masks of the materials keep all their sizes and lose their sRGB curve; every other picture keeps its own format
 // and its first size that is not larger than 1024. What a texture is drawn with is in src/vita/me_ui_gxm.h.
 #include <algorithm>
@@ -56,8 +58,8 @@ bool shrink(TextureData& texture, int width, int height, std::string* error) {
 }
 
 int main(int argc, char** argv) {
-    if (argc != 4) {
-        std::fprintf(stderr, "usage: %s <expanded packages> <PC game> <out.meup>\n", argv[0]);
+    if (argc < 4) {
+        std::fprintf(stderr, "usage: %s <expanded packages> <PC game> <out.meup> [CODE]...\n", argv[0]);
         return 2;
     }
     namespace fs = std::filesystem;
@@ -112,31 +114,62 @@ int main(int argc, char** argv) {
     std::vector<ui::PictureSource> pictures;
     uint64_t bytes = 0;
     int left = 0;
-    for (auto* o : linker.objects()) {
-        if (!o || !is_texture_object(o) || !wanted.count(package_of(o)) || names().str(o->name).rfind("Default__", 0) == 0) continue;
-        TextureData texture;
-        ui::PictureSource picture;
-        error.clear();
-        const auto at = [&](const char* name) { return apt::property(o, name).as<uint8_t>(PropKind::Byte) == 1; };
-        const bool read = load_texture(o, caches, 0, &texture, &error);
-        texture.path = o->path();
-        if (texture.path.rfind("EngineResources.", 0) == 0 && texture.path != "EngineResources.DefaultTexture") continue;  // an image without a picture
-        if (!known.insert(texture.path).second) continue;  // the same object, packed again beside what uses it
-        while (texture.mips.size() > 1 && std::max(texture.mips.front().width, texture.mips.front().height) > kLargest)
-            texture.mips.erase(texture.mips.begin());
-        for (const auto& one : kShown)
-            if (read && texture.path.rfind(one.folder, 0) == 0 && !shrink(texture, one.width, one.height, &error))
-                return std::fprintf(stderr, "%s: %s\n", texture.path.c_str(), error.c_str()), 1;
-        const bool mask = masks.count(o) && texture.format == TextureFormat::G8;
-        if (!read || !ui::make_picture(texture, mask, uint8_t(at("AddressX") | at("AddressY") << 1), &picture, &error)) {
-            std::fprintf(stderr, "left out\t%s\t%s\n", o->path().c_str(), error.c_str());
-            ++left;
-            continue;
+    const auto collect = [&](Linker& from, TextureCacheSet& files, const std::string& prefix) {
+        for (auto* o : from.objects()) {
+            if (!o || !is_texture_object(o) || !(prefix.empty() ? wanted.count(package_of(o)) : package_of(o) == "UI_Fonts_Final") || names().str(o->name).rfind("Default__", 0) == 0) continue;
+            TextureData texture;
+            ui::PictureSource picture;
+            error.clear();
+            const auto at = [&](const char* name) { return apt::property(o, name).as<uint8_t>(PropKind::Byte) == 1; };
+            const bool read = load_texture(o, files, 0, &texture, &error);
+            texture.path = o->path();
+            if (texture.path.rfind("EngineResources.", 0) == 0 && texture.path != "EngineResources.DefaultTexture") continue;  // an image without a picture
+            texture.path = prefix + texture.path;
+            if (!known.insert(texture.path).second) continue;  // the same object, packed again beside what uses it
+            while (texture.mips.size() > 1 && std::max(texture.mips.front().width, texture.mips.front().height) > kLargest)
+                texture.mips.erase(texture.mips.begin());
+            for (const auto& one : kShown)
+                if (read && texture.path.rfind(one.folder, 0) == 0 && !shrink(texture, one.width, one.height, &error))
+                    return std::fprintf(stderr, "%s: %s\n", texture.path.c_str(), error.c_str()), false;
+            const bool mask = masks.count(o) && texture.format == TextureFormat::G8;
+            if (!read || !ui::make_picture(texture, mask, uint8_t(at("AddressX") | at("AddressY") << 1), &picture, &error)) {
+                std::fprintf(stderr, "left out\t%s\t%s\n", o->path().c_str(), error.c_str());
+                ++left;
+                continue;
+            }
+            const auto& p = picture.picture;
+            std::printf("%s\t%d\t%d\t%s\t%d\t%u\t%d\n", picture.path.c_str(), p.width, p.height, texture_format_name(texture.format), p.levels, p.bytes, p.linear);
+            bytes += p.bytes;
+            pictures.push_back(std::move(picture));
         }
-        const auto& p = picture.picture;
-        std::printf("%s\t%d\t%d\t%s\t%d\t%u\t%d\n", picture.path.c_str(), p.width, p.height, texture_format_name(texture.format), p.levels, p.bytes, p.linear);
-        bytes += p.bytes;
-        pictures.push_back(std::move(picture));
+        return true;
+    };
+    if (!collect(linker, caches, {})) return 1;
+    for (int i = 4; i < argc; ++i) {
+        const std::string language = argv[i], file = std::string(argv[1]) + "/UI_Fonts_Final_" + language + ".upk";
+        std::vector<uint8_t> data;
+        if (auto* in = std::fopen(file.c_str(), "rb")) {
+            data.resize(size_t(fs::file_size(file)));
+            data.resize(std::fread(data.data(), 1, data.size(), in));
+            std::fclose(in);
+        }
+        Linker letters;
+        for (const char* name : {"Core", "Engine"}) {
+            auto package = Package::load_file(std::string(argv[1]) + "/" + name + ".upk", &error);
+            if (!package) return std::fprintf(stderr, "%s: %s\n", name, error.c_str()), 1;
+            letters.add_package(std::move(package));
+        }
+        auto package = Package::load("UI_Fonts_Final", std::move(data), &error);
+        if (!package) return std::fprintf(stderr, "%s: %s\n", file.c_str(), error.c_str()), 1;
+        letters.add_package(std::move(package));
+        letters.link();
+        InstanceStats made;
+        if (!instantiate_all(letters, &made) || made.failures) return std::fprintf(stderr, "%s cannot be read\n", file.c_str()), 1;
+        TextureCacheSet files(std::string(argv[2]) + "/TdGame/CookedPC", TexturePlatform::GogPC);
+        files.add_pc_owner("UI_Fonts_Final", std::string(argv[2]) + "/TdGame/CookedPC/UI/UI_Fonts_Final_" + language + ".upk");
+        const size_t before = pictures.size();
+        if (!collect(letters, files, language + ":")) return 1;
+        if (pictures.size() == before) return std::fprintf(stderr, "%s has no letters\n", file.c_str()), 1;
     }
     const size_t count = pictures.size();
     ui::PicturePack check;

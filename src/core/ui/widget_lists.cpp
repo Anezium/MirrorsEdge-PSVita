@@ -522,7 +522,10 @@ void submit(Runtime& r, Object* o, int32_t player) {
     auto& list = pull(r, o, state_of(r, o));
     if (list.visible < 1 || list.index < 0 || list.index >= list.count()) return;
     delegate_call(r, o, "OnSubmitSelection", {o, player});
-    if (!list.enabled(list.index)) return r.sound(cue(o, "SubmitDataFailedCue"), player);
+    if (!list.enabled(list.index)) {
+        r.sound(cue(o, "SubmitDataFailedCue"), player);
+        return;
+    }
     r.sound(cue(o, "SubmitDataSuccessCue"), player);
     const auto* type = r.vm.linker().find_class("Engine.UIEvent_SubmitListData");
     if (type)

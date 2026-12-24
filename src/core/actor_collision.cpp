@@ -83,7 +83,7 @@ enum FieldId {
     BlockingDesiredNPC, SkipDesiredVolumeBlock, PawnController, IsPlayer, BlockNPCOnly,
     Health, IgnoreAIBlocking, MovementState, BrushComponent, BrushAggGeom,
     Rotation, DrawScale, DrawScale3D, PrePivot, PainCausing, Stationary,
-    IgnoreForAITraces, TransparentToAI, BoneName, ActorCylinder, FieldCount
+    IgnoreForAITraces, TransparentToAI, BoneName, ActorCylinder, ActorComponents, FieldCount
 };
 enum ClassId {
     StaticMesh, BrushComp, CylinderComp, BoxComp, StreamingVolume, Pawn, Controller,
@@ -146,7 +146,7 @@ CollisionClass make_collision_class(Class* cls) {
         "Health", "bIgnoreAIPawnBlockingVolumes", "MovementState", "BrushComponent", "BrushAggGeom",
         "Rotation", "DrawScale", "DrawScale3D", "PrePivot", "bPainCausing", "bStationary",
         "bIgnoreForAITraces", "bIsTransparentToPlayerAndAI", "BoneName",
-        "ActorCylinderComponent"
+        "ActorCylinderComponent", "Components"
     };
     static const char* const classes[] = {
         "StaticMeshComponent", "BrushComponent", "CylinderComponent", "BoxComponent",
@@ -722,9 +722,14 @@ bool is_encroacher(Object* actor) {
             bool_prop(actor, CollideAsEncroacher));
 }
 
+// IgnoreBlockingBy: AActor (PC 0x00b91e70), APawn (0x00b91ea0), AProjectile (0x00b91ee0), APlayerController (0x00ba46e0).
+// The volumes answer without the rule of the plain actor: ABlockingVolume (0x00b8e730), ATdAIBlockingVolume (0x0122d290),
+// ATdAIPawnBlockingVolume (0x0122cd00).
 bool ignores_blocking(Object* actor, Object* other) {
+    if (class_contains(actor, TdAIBlocking)) return true;
+    if (class_contains(actor, TdAIPawnBlocking)) return false;
+    if (class_contains(actor, BlockingVolume)) return class_contains(other, Projectile);
     return (bool_prop(actor, IgnoreEncroachers) && is_encroacher(other)) ||
-           (class_contains(actor, BlockingVolume) && class_contains(other, Projectile)) ||
            (class_contains(actor, Pawn) && actor_physics(actor) == kPhysRigidBody &&
             bool_prop(other, IgnoreRigidBodyPawns)) ||
            (class_contains(actor, PlayerController) &&
@@ -817,6 +822,8 @@ bool script_shape_enabled(Object* actor, Object* component, const Vec3& extent,
 }
 
 }  // namespace
+
+static Object* secondary_cylinder(World& w, Object* actor, bool flags);
 
 void actor_collision_note_write() { ++g_motion_write_epoch; }
 void actor_collision_note_store(bool lent) {
@@ -2105,6 +2112,8 @@ private:
                     if (shape.valid()) {
                         cells = shape_cells(shape);
                         bin = cells.empty() ? Bin::Fallback : Bin::Cells;
+                    } else if (secondary_cylinder(w, actor, false)) {
+                        bin = Bin::Fallback;  // a weapon on the ground: few, so never worth a watch of the cylinder
                     }
                 }
             }
@@ -2714,6 +2723,43 @@ BoundingCylinder actor_bounding_cylinder(World& w, Object* actor) {
     return {float(std::sqrt(double(y) * y + double(x) * x)), (high.z - low.z) * .5f};
 }
 
+// AActor::IsOverlapping (PC 0x00b93a80): when the primary component of the other actor is no cylinder, all its
+// components are asked. A weapon on the ground touches so: its primary component is the mesh, which has no simple
+// shape. `flags` false finds a cylinder that is switched off too.
+static Object* secondary_cylinder(World& w, Object* actor, bool flags) {
+    if (w.linker().profile() != GameProfile::MirrorsEdge || !actor || !actor->props || !actor->cls) return nullptr;
+    const auto& cls = collision_class(actor->cls);
+    const auto* primary = object_prop(actor, cls.fields[CollisionComponent]);
+    if (!primary || !primary->cls) return nullptr;
+    const auto& kind = collision_class(primary->cls);
+    if (kind.types[CylinderComp] || kind.types[BoxComp] || kind.types[BrushComp] || kind.types[StaticMesh]) return nullptr;
+    const auto* p = cls.fields[ActorComponents];
+    if (!p || p->pk != PropKind::Array) return nullptr;
+    const auto& list = *reinterpret_cast<const ScriptArray*>(actor->props + p->offset);
+    for (int32_t i = 0; list.data && i < list.num; ++i) {
+        auto* component = static_cast<Object* const*>(list.data)[i];
+        if (class_contains(component, CylinderComp) &&
+            (!flags || (trace_flag(component, ComponentCollides) && trace_flag(component, BlockNonZeroExtent))))
+            return component;
+    }
+    return nullptr;
+}
+
+static ActorShape touch_shape(World& w, Object* actor) {
+    auto s = actor_shape(w, actor);
+    if (s.valid()) return s;
+    if (auto* component = secondary_cylinder(w, actor, true)) {
+        const float r = float_prop(component, own_prop(component, CollisionRadius), 0.f);
+        const float h = float_prop(component, own_prop(component, CollisionHeight), 0.f);
+        if (r > 0.01f && h > 0.01f) {
+            s.kind = ActorShape::Kind::Cylinder;
+            s.component = component;
+            s.half_extent = {r, r, h};
+        }
+    }
+    return s;
+}
+
 bool shapes_overlap(const ActorShape& a, const ActorShape& b) {
     if (!a.valid() || !b.valid()) return false;
     return std::fabs(a.location.x - b.location.x) <= a.half_extent.x + b.half_extent.x &&
@@ -2887,7 +2933,7 @@ private:
                 return shapes_overlap(shape, shape_);
             }
             if (!eligible_touch(world_, pawn_, other)) return false;
-            const ActorShape shape = actor_shape(world_, other);
+            const ActorShape shape = touch_shape(world_, other);
             return shape.valid() && (bodies_touch(world_, shape_, shape) || touching_.count(other));
         };
         size_t candidate = candidate_;
@@ -3014,14 +3060,19 @@ void touch_pairs(World& w, Object* pawn, const ActorShape& ps, std::set<Object*>
         const auto& cls = collision_class(other->cls);
         if (cls.types[StreamingVolume] || !bool_prop(other, cls.fields[CollideActors]) ||
             in_world_geometry(other, cls)) continue;
-        const ActorShape os = actor_shape(w, other);
+        const ActorShape os = touch_shape(w, other);
         if (!os.valid()) continue;
         seen.push_back(other);
-        const bool overlap = bodies_touch(w, ps, os);
+        // PC 0x00b93a80: an actor and what it stands on, or is carried by, never touch.
+        const bool overlap = bodies_touch(w, ps, os) && !(by_time && (is_based_on(pawn, other) || is_based_on(other, pawn)));
         if (by_time) {
             if (overlap != (touching.count(other) != 0)) {
-                if (overlap) fresh.push_back({touch_time(ps, pawn_movement_info(pawn).moves, os), other});
-                else gone.push_back(other);
+                if (!overlap) gone.push_back(other);
+                // The sweep that starts a pair asks the flags of the component, the test that ends it does not. And 00C12050 leaves
+                // out a contact whose body blocks the mover (00B91DB0): he gets the bump of the move.
+                else if (trace_flag(os.component, ComponentCollides) && trace_flag(os.component, BlockNonZeroExtent) &&
+                         !blocks_source(pawn, other, os.component))
+                    fresh.push_back({touch_time(ps, pawn_movement_info(pawn).moves, os), other});
             }
             continue;
         }
@@ -3042,9 +3093,9 @@ void touch_pairs(World& w, Object* pawn, const ActorShape& ps, std::set<Object*>
     };
     for (const auto& [time, other] : fresh)
         if (still(other, false) && bool_prop(other, CollideActors))
-            touch_begin(w, pawn, other, ps, actor_shape(w, other));
+            touch_begin(w, pawn, other, ps, touch_shape(w, other));
     for (auto* other : gone)
-        if (still(other, true)) touch_end(w, pawn, other, ps, actor_shape(w, other));
+        if (still(other, true)) touch_end(w, pawn, other, ps, touch_shape(w, other));
 }
 
 bool resolves_pawn_zone(World& w, Object* pawn) {
@@ -3258,7 +3309,7 @@ void tick_actor_collision(World& w, Object* pawn) {
         for (auto* other : touching)
             if (!in_list(seen, other) && (!leaving || less(other, leaving))) leaving = other;
         if (!leaving) break;
-        touch_end(w, pawn, leaving, ps, actor_shape(w, leaving));
+        touch_end(w, pawn, leaving, ps, touch_shape(w, leaving));
     }
 
     // 2. Volumes: ActorEnteredVolume/ActorLeavingVolume and PhysicsVolume.
@@ -3981,6 +4032,7 @@ std::vector<Object*> overlapping_actors(World& w, Object* self, Class* base, flo
     std::vector<Object*> out;
     if (!self || !self->props || !self->cls) return out;
     const ActorShape ss = actor_shape(w, self);
+    const bool mirrors_edge = w.linker().profile() == GameProfile::MirrorsEdge;
     const Vec3 center = loc ? *loc : w.get_vec(self, "Location");
     for (Object* other : w.actors()) {
         if (!other || other == self || !other->props || !other->cls || !w.is_live(other)) continue;
@@ -3989,7 +4041,7 @@ std::vector<Object*> overlapping_actors(World& w, Object* self, Class* base, flo
         if (ignore_hidden && bool_prop(other, Hidden)) continue;
         if (in_world_geometry(other)) continue;
         const ActorShape os = actor_shape(w, other);
-        if (!os.valid()) continue;
+        if (!os.valid() || (mirrors_edge && !trace_flag(os.component, ComponentCollides))) continue;
         const bool overlap =
             radius > 0.f
                 ? (std::fabs(os.location.x - center.x) <= radius + os.half_extent.x &&
@@ -3999,6 +4051,32 @@ std::vector<Object*> overlapping_actors(World& w, Object* self, Class* base, flo
         if (overlap) out.push_back(other);
     }
     return out;
+}
+
+std::vector<RadialHit> radial_hits(World& w, Object* centre, float radius, float amount, float momentum, bool falloff) {
+    std::vector<RadialHit> hits;
+    const Vec3 from = w.get_vec(centre, "Location");
+    for (Object* actor : radius > 0.f ? overlapping_actors(w, centre, nullptr, radius, &from, false) : std::vector<Object*>{}) {
+        // 0x0102c540: the sphere reaches the box of the component.
+        const ActorShape shape = actor_shape(w, actor);
+        const auto outside = [](float at, float middle, float half) {
+            const float low = middle - half, high = middle + half;
+            return at < low ? at - low : at > high ? at - high : 0.f;
+        };
+        const Vec3 gap{outside(from.x, shape.location.x, shape.half_extent.x), outside(from.y, shape.location.y, shape.half_extent.y),
+                       outside(from.z, shape.location.z, shape.half_extent.z)};
+        if (!(radius * radius >= gap.x * gap.x + gap.y * gap.y + gap.z * gap.z)) continue;
+        // Then the origin of the actor counts, not its box.
+        const Vec3 to = w.get_vec(actor, "Location"), d{to.x - from.x, to.y - from.y, to.z - from.z};
+        const double exact = std::sqrt(double(d.x * d.x + d.y * d.y + d.z * d.z));
+        if (double(radius) < exact) continue;
+        const float distance = float(exact), one = 1.f / distance;
+        int32_t damage = int32_t(amount);
+        // The factor is cut to a whole number too: with falloff only an actor at the very centre is hurt.
+        if (falloff) damage *= int32_t(1.f - distance / radius);
+        hits.push_back({actor, damage, {momentum * (one * d.x), momentum * (one * d.y), momentum * (one * d.z)}});
+    }
+    return hits;
 }
 
 namespace {
@@ -4258,15 +4336,114 @@ const BodySet& body_set(World& w, AnimTreeRuntime& tree, Object* asset, Object* 
     return set;
 }
 
+// The triangles of one bone, whose matrix is `bone`. Keeps the earliest contact, before the step back of below. The sums
+// stand in the order of the PC (0x00d51ce0, 0x005a5490, 0x00d5354b), so that the last bits agree too.
+bool shoot_bone_triangles(const BoneTriangles& triangles, const Mat4& bone, Vec3 start, Vec3 end, CollisionHit& hit, int* material) {
+    const float* m = bone.m;
+    double sides[3][3], volume = 0;
+    for (int r = 0; r < 3; ++r)
+        for (int k = 0; k < 3; ++k) {
+            const float *a = m + 4 * ((r + 1) % 3), *b = m + 4 * ((r + 2) % 3);
+            const int p = (k + 1) % 3, q = (k + 2) % 3;
+            sides[r][k] = double(a[p]) * b[q] - double(a[q]) * b[p];
+        }
+    for (int k = 0; k < 3; ++k) volume += m[k] * sides[0][k];
+    if (volume == 0.) return false;
+    float back[4][3];  // the inverse matrix, rounded once
+    for (int k = 0; k < 3; ++k) {
+        double at = 0;
+        for (int n = 0; n < 3; ++n) {
+            const double turn = sides[k][n] / volume;
+            back[n][k] = float(turn);
+            at += m[12 + n] * turn;
+        }
+        back[3][k] = float(-at);
+    }
+    const auto x = [&](Vec3 p, int k) { return ((back[0][k] * p.x + back[2][k] * p.z) + back[1][k] * p.y) + back[3][k]; };
+    const Vec3 from{x(start, 0), x(start, 1), x(start, 2)};
+    const Vec3 to{x(end, 0), ((back[2][1] * end.z + back[1][1] * end.y) + back[0][1] * end.x) + back[3][1], x(end, 2)};
+    float time;
+    Vec3 n;
+    if (!triangles.line_check(from, to, &time, &n, material) || (hit.hit && time >= hit.time)) return false;
+    // The adjoint keeps the normal across the triangle under any scale, and a mirrored bone turns it round.
+    const auto across = [&](int k) {
+        const int p = (k + 1) % 3, q = (k + 2) % 3;
+        const auto side = [&](int r) {
+            const float *a = m + 4 * ((r + 1) % 3), *b = m + 4 * ((r + 2) % 3);
+            return a[p] * b[q] - a[q] * b[p];
+        };
+        return (side(2) * n.z + side(1) * n.y) + side(0) * n.x;
+    };
+    n = {across(0), across(1), across(2)};
+    const float square = (n.x * n.x + n.z * n.z) + n.y * n.y;
+    hit = {};
+    hit.hit = true;
+    hit.time = time;
+    hit.normal = square > 1e-8f ? vmul(n, refined_inverse_sqrt(square)) : Vec3{};
+    if (volume < 0.) hit.normal = {-0.f - hit.normal.x, -0.f - hit.normal.y, -0.f - hit.normal.z};
+    return true;
+}
+
+// The contact lies a tenth of the way before the triangle, at least .1 and at most 4 units (PC 0x00d53a52).
+void step_back_from_triangle(CollisionHit& hit, Vec3 start, Vec3 end) {
+    const Vec3 delta = vsub(end, start);
+    const double distance = detmath::sqrt((double(delta.z) * delta.z + double(delta.y) * delta.y) + double(delta.x) * delta.x);
+    const float least = float(double(.1f) / distance), most = float(4. / distance);
+    hit.time = std::clamp(hit.time - std::min(most, std::max(.1f, least)), 0.f, 1.f);
+    hit.location = vadd(vmul(delta, hit.time), start);
+}
+
+// USkeletalMeshComponent::LineCheck (PC 0x00d53060), the part for a mesh that names PerPolyCollisionBones: a shot
+// tests the triangles of those bones. One riot shield is the only such mesh of the campaign.
+void bone_triangle_line_check(World& w, Object* component, Object* mesh, Vec3 start, Vec3 end, CollisionHit& best) {
+    auto* tree = animtree_runtime(w, component);
+    const auto named = apt::property(mesh, "PerPolyCollisionBones");
+    AnimTreeRuntime::BoneMatrices pose;
+    if (!tree || !tree->bone_matrices(pose, false, true)) return;  // a shield has no animation tree
+    const auto* skeleton = pose.mesh;
+    if (!skeleton || skeleton->bone_triangles.empty()) return;
+    const int count = std::min(named.array().num, int(skeleton->bone_triangles.size()));
+    CollisionHit found;
+    for (int i = 0; i < count; ++i) {
+        const Name name = named.element(i).as<Name>(PropKind::Name);
+        int index, material;
+        Mat4 bone;
+        if (!tree->find_bone_index(name, &index) || !pose.get(index, bone) ||
+            !shoot_bone_triangles(skeleton->bone_triangles[size_t(i)], bone, start, end, found, &material)) continue;
+        found.bone_name = name;
+        found.material_interface = size_t(material) < skeleton->materials.size() ? skeleton->materials[size_t(material)] : nullptr;
+    }
+    if (!found.hit) return;
+    step_back_from_triangle(found, start, end);
+    if (best.hit && found.time >= best.time) return;
+    found.component = component;
+    found.source = CollisionSource::Synthetic;
+    best = found;
+}
+
 // USkeletalMeshComponent::LineCheck -> UPhysicsAsset::LineCheck. The pawn's
 // movement cylinder does not bound the animated limbs. A hit later than
 // `latest` may stay out, because it changes nothing for the caller.
+// No point of a body of this mesh is further than this from the actor. Negative: not known.
+// It allows for rotation, scale removal and float roundoff.
+float skeletal_reach(World& w, Object* actor, Object* component, Object* mesh, AnimTreeRuntime& tree, const BodySet& set, float scale) {
+    const float reach = tree.trace_reach(actor, mesh);
+    if (reach < 0.f) return -1.f;
+    const auto shift = vsub(w.get_vec(component, "Translation"), w.get_vec(actor, "PrePivot"));
+    const float draw = std::fabs(w.get_vec(actor, "DrawScale3D").x * w.get_float(actor, "DrawScale"));
+    return 1.f + 1.01f * (draw * detmath::sqrt(dot3(shift, shift)) + scale * (reach + set.reach));
+}
+
 void skeletal_line_check(World& w, Object* actor, Object* component, const ActorLineTrace& script,
                          Vec3 start, Vec3 end, float latest, CollisionHit& best) {
     if (!component || !script_shape_enabled(actor, component, {}, &script)) return;
     auto* mesh = w.get_object(component, "SkeletalMesh");
-    if (!mesh || !apt::property(mesh, "bUseSimpleLineCollision").flag() ||
-        (script.complex && apt::property(mesh, "PerPolyCollisionBones").array().num)) return;
+    if (!mesh) return;
+    const bool triangles = apt::property(mesh, "PerPolyCollisionBones").array().num;
+    if (!apt::property(mesh, "bUseSimpleLineCollision").flag() || (script.complex && triangles)) {
+        if (triangles) bone_triangle_line_check(w, component, mesh, start, end, best);
+        return;
+    }
     auto* asset = w.get_object(component, "PhysicsAsset");
     const auto bodies = apt::property(asset, "BodySetup");
     if (!bodies.array().num) return;
@@ -4301,17 +4478,12 @@ void skeletal_line_check(World& w, Object* actor, Object* component, const Actor
         float radius;
         if (balls && tree->body_ball(actor, mesh, set->bodies, scale.x, true, &centre, &radius)) {
             reject = clear(centre, radius);
-        } else if (const float reach = tree->trace_reach(actor, mesh); reach >= 0.f) {
-            const auto shift = vsub(w.get_vec(component, "Translation"), w.get_vec(actor, "PrePivot"));
+        } else if (const float r = skeletal_reach(w, actor, component, mesh, *tree, *set, scale.x); r >= 0.f) {
             const auto at = w.get_vec(actor, "Location");
-            const float draw = std::fabs(a.x * w.get_float(actor, "DrawScale"));
-            // Allow for rotation, scale removal and float roundoff.
-            const float r = 1.f + 1.01f * (draw * detmath::sqrt(dot3(shift, shift)) + scale.x * (reach + set->reach));
             auto outside = [r](float x, float y, float c) {
                 return (x < c-r && y < c-r) || (x > c+r && y > c+r);
             };
-            // No point of a body is further than r from the actor. The box
-            // keeps nearly everything along a diagonal shot.
+            // The box keeps nearly everything along a diagonal shot.
             reject = outside(start.x,end.x,at.x) || outside(start.y,end.y,at.y) || outside(start.z,end.z,at.z) ||
                      (measured && !skel_ray_slow && clear(at, r));
             if (!reject && balls && tree->body_ball(actor, mesh, set->bodies, scale.x, false, &centre, &radius))
@@ -4541,6 +4713,19 @@ bool line_check_actor_shape(World& w, Object* actor, Object* source, const Vec3&
     auto* mesh = w.get_object(actor, "Mesh");
     skeletal_line_check(w, actor, third, *script, start, end, latest, *hit);
     if (mesh != third) skeletal_line_check(w, actor, mesh, *script, start, end, latest, *hit);
+    // What hangs on his body belongs to him (USkeletalMeshComponent::AttachComponent, PC 0x00d24e40), so a shot that
+    // meets the shield of a riot policeman hits him, with the shield as HitComponent.
+    if (third) {
+        const auto hung = apt::property(third, "Attachments");
+        for (int i = 0; i < hung.array().num; ++i) {
+            auto* component = hung.element(i).field("Component").object();
+            if (!component || !script_shape_enabled(actor, component, {}, script) ||
+                !apt::is_a(component, "SkeletalMeshComponent")) continue;
+            auto* shape = w.get_object(component, "SkeletalMesh");
+            if (shape && apt::property(shape, "PerPolyCollisionBones").array().num)
+                skeletal_line_check(w, actor, component, *script, start, end, latest, *hit);
+        }
+    }
     return hit->hit;
 }
 
@@ -4575,7 +4760,7 @@ CollisionActorFilter blocking_volume_trace_filter(const Object* source, uint32_t
 bool actor_blocking_sweep(World& w, Object* self, const Vec3& start, const Vec3& end,
                           float radius, float half_height, CollisionHit* hit, bool retail_extent,
                           bool ignore_bases) {
-    const bool td = retail_extent && w.linker().profile() == GameProfile::MirrorsEdge;
+    const bool mirrors_edge = w.linker().profile() == GameProfile::MirrorsEdge, td = retail_extent && mirrors_edge;
     const float r = td ? radius : radius * (retail_extent ? kRetailMoveExtentScale : 0.70710678f);
     const Vec3 extent{r, r, half_height};
     const bool moving_pawn = class_contains(self, Pawn);
@@ -4607,7 +4792,9 @@ bool actor_blocking_sweep(World& w, Object* self, const Vec3& start, const Vec3&
                     !trace_flag(body.component, ComponentCollides) ||
                     !trace_flag(body.component, BlockNonZeroExtent) ||
                     is_owned_by(other, self) || is_owned_by(self, other)) return;
-            } else if (!shape_sweep(body, start, end, extent, &h)) {
+            } else if (!shape_sweep(body, start, end, extent, &h) ||
+                       (mirrors_edge && !(trace_flag(body.component, ComponentCollides) &&
+                                          trace_flag(body.component, ComponentBlocksActors)))) {
                 return;
             }
             if (found && h.time >= best.time) return;
@@ -4749,7 +4936,10 @@ bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
         if (perf::on) perf::bump(perf::kTraceCandidate);
         return true;
     };
-    if (const auto* gates = only_blocking && script ? TouchBroadphase::blockers(w, false) : nullptr) {
+    if (script && script->among) {
+        for (Object* other : *script->among)
+            if (consider(other)) break;
+    } else if (const auto* gates = only_blocking && script ? TouchBroadphase::blockers(w, false) : nullptr) {
         for (const auto& gate : *gates)
             if (gate.enabled() && !far(gate.actor, gate.place) && consider(gate.actor)) break;
     } else if (const auto* list = places ? TouchBroadphase::places(w) : nullptr) {
@@ -4764,6 +4954,46 @@ bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
     return found;
 }
 
+std::vector<Object*> actor_trace_candidates(World& w, Object* self, bool only_blocking, const ActorLineTrace& script,
+                                            const Vec3& centre, const Vec3& half) {
+    // True when no body of the pawn comes near the box. The same bound as for one ray.
+    const float box = detmath::sqrt(dot3(half, half));
+    const auto bodies_far = [&](Object* pawn) {
+        if (me_skel_slow) return false;
+        const Vec3 away = vsub(centre, w.get_vec(pawn, "Location")), a = w.get_vec(pawn, "DrawScale3D");
+        for (const char* name : {"Mesh3p", "Mesh"}) {
+            auto* component = w.get_object(pawn, name);
+            if (!component) continue;
+            auto* mesh = w.get_object(component, "SkeletalMesh");
+            auto* asset = w.get_object(component, "PhysicsAsset");
+            auto* tree = animtree_runtime(w, component);
+            const auto setups = apt::property(asset, "BodySetup");
+            const Vec3 b = w.get_vec(component, "Scale3D");
+            const float scale = a.x * b.x * w.get_float(pawn, "DrawScale") * w.get_float(component, "Scale");
+            if (!mesh || !tree || !asset || !asset->package || !setups.array().num || !(scale > 0.f) || a.x != a.y ||
+                a.y != a.z || b.x != b.y || b.y != b.z) return false;
+            const auto& set = body_set(w, *tree, asset, mesh, setups);
+            const float reach = set.reach < 0.f ? -1.f : skeletal_reach(w, pawn, component, mesh, *tree, set, scale);
+            const float room = reach + box;
+            if (!(reach >= 0.f && dot3(away, away) > room * room)) return false;
+        }
+        return true;
+    };
+    const auto* list = !actor_scan_slow && w.linker().profile() == GameProfile::MirrorsEdge ? TouchBroadphase::places(w) : nullptr;
+    const auto& actors = w.motion_candidates();
+    std::vector<Object*> out;
+    for (size_t i = 0; i < actors.size(); ++i) {
+        Object* other = actors[i];
+        const auto* place = list && other ? &(*list)[i] : nullptr;
+        if (place && place->no_script) continue;
+        const bool clear = place && place->clear(other, centre, centre, half);
+        if (clear && !place->pawn) continue;
+        if (!trace_actor_candidate(w, other, self, only_blocking, &script)) continue;
+        if (clear && bodies_far(other)) continue;
+        out.push_back(other);
+    }
+    return out;
+}
 
 namespace { void forget_pairs(const ObjectSet& removed); }
 

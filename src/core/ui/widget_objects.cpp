@@ -497,11 +497,28 @@ const Object* readable(const Linker& linker, const Object* object) {
     return object;
 }
 
+// TdGame holds its own copy of six western fonts, and what names a font by its path gets that one. With Polish letters the PC
+// has one font of that path, with these letters: ours is the one of the package that the path names.
+const Object* font_of_package(const Linker& linker, const Object* font) {
+    const Object* root = font;
+    while (root->outer) root = root->outer;
+    if (!font->package || font->package->fname() == root->name) return font;
+    for (size_t i = 0; i < linker.packages().size(); ++i) {
+        if (linker.packages()[i]->fname() != root->name) continue;
+        for (const auto* o : linker.package_exports(i))
+            if (o && o->name == font->name && o->cls == font->cls && o->path() == font->path()) return o;
+    }
+    return font;
+}
+
 // UFont. The tables of the characters are properties, the three that follow them are not: CharRemap, KerningPairs and
 // KerningPairPageStarts.
 const LoadedFont* load_font(Runtime& r, const Object* object) {
     if (!object) return nullptr;
     auto& fonts = drawn(r).fonts;
+    auto& own = drawn(r).own_fonts[object];
+    if (!own) own = font_of_package(r.world.linker(), object);
+    object = own;
     if (const auto it = fonts.find(object); it != fonts.end()) return it->second.font.count ? &it->second : nullptr;
     auto& made = fonts[object];
     auto fail = [&](const std::string& why) -> const LoadedFont* {

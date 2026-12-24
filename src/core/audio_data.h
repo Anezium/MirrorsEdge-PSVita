@@ -242,7 +242,8 @@ struct AudioCueInfo {
     float volume_multiplier = 1.0f;
     float pitch_multiplier = 1.0f;
     float duration = 0;
-    int32_t max_concurrent = 0;
+    int32_t max_concurrent = 0, never_above = 0;  // AbsoluteMaxConcurrentPlayCount
+    float time_to_live = 0.f;
     float max_audible_distance = 0;
     bool override_attenuation = false;
     int32_t loop_count = -1;  // -1: no looping node
@@ -257,6 +258,13 @@ struct AudioCueInfo {
 
     bool has_graph() const { return first_node >= 0; }
 };
+
+// USoundCue::CalculateMaxAudibleDistance (PC 0x00b76c80): the widest radius of the nodes. A cue that loops, or has no
+// radius, is heard everywhere.
+constexpr float kHeardEverywhere = 524288.f;
+float sound_reach(const AudioCueInfo& cue);
+// USoundCue::IsAudible (PC 0x00b76d90)
+bool sound_in_reach(float reach, const Vec3& from, const Vec3& listener);
 
 // One placed ambient sound actor.
 struct AudioAmbientInfo {
@@ -418,7 +426,7 @@ private:
 
 #ifndef __vita__
 bool audio_write_captions(const std::string& path, const std::string& language,
-                          const std::vector<AudioWaveInfo>& waves);
+                          const std::vector<AudioWaveInfo>& waves, bool utf8 = false);  // else the bytes of a package
 std::string audio_caption_utf8(const std::string& text);
 #endif
 
@@ -434,6 +442,7 @@ public:
     static std::shared_ptr<AudioBank> open(const std::string& path, std::string& error);
     size_t size() const { return waves_.size(); }
     size_t cue_count() const { return cues_.size(); }
+    std::string_view wave_key(size_t i) const { return waves_.at(i).key; }
     std::string_view cue_label(size_t i) const { return cues_.at(i).key; }
     bool find(std::string_view key, AudioAsset* out = nullptr) const;
     bool cue(std::string_view label, std::vector<std::string>& keys) const;

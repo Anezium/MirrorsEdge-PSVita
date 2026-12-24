@@ -3,7 +3,7 @@
 It needs the player's files, so it is skipped without them:
   ME_MENUS_PROGRAM   the built me_menus_play
   ME_MENUS_PACKAGES  a folder with the expanded menu packages, also the data root of the title
-  ME_MENUS_FRONT     a folder with TdMainMenu.upk
+  ME_MENUS_FRONT     a folder with TdMainMenu.upk and, from `me_cook_collision title`, its TdMainMenu.alc
   ME_MENUS_STAGE     the data of the prologue with its collision `sp01_z0`, and the training in `sp00` with `collision`
   ME_GAME            the folder of the game
 """
@@ -20,6 +20,7 @@ VISIT = "start 20 down 15 cross 40 cross 40 circle 30 circle 30 circle 30 heap "
 SOFTER = "60 start 30 down 20 cross 60 down 20 down 20 cross 60 down 20 left 20"  # the music, one step down
 WALKS = {  # the place, a save, and what the player does: buttons and numbers of frames
     "new game": ("title", "", "150 cross 90 cross 60 cross 60"),
+    "title floor": ("title", "", "30 300"),
     "continue": ("title", "SP01a:News_Chopper", "150 cross 90 cross 60"),
     "pause": ("story", "", "60 start 30 circle 30 start 30"),
     "options": ("story", "", "60 start 30 down 20 cross 60 cross 60 down 20 circle 40 circle 40 circle 60 30 start 40"),
@@ -42,7 +43,13 @@ WALKS = {  # the place, a save, and what the player does: buttons and numbers of
     "whole path": ("whole", "SP01a:Before_Balance_Walk", "150 cross 90 cross 60 60 start 60 down 20 cross 60 circle 60 circle 60 "
                    "start 60 up 20 cross 60 cross 60 cross 60 150"),
     "whole chapter": ("whole", "SP01a:Before_Balance_Walk", "150 cross 90 down 20 cross 60 right 30 cross 60 right 30 cross 60 60"),
+    "film of the title": ("title", "", "150 2700 2700 60"),
+    "film of the title skipped": ("title", "", "150 2700 60 start 60 start 90"),
+    "film before the training": ("whole", "", "150 cross 90 cross 60 cross 60 3000 60"),
+    "film before the training skipped": ("whole", "", "150 cross 90 cross 60 cross 300 square 30 cross 60"),
 }
+# The lengths of the player's films (tools/me_cook_films.py writes this table); the program needs nothing else of them here.
+FILMS = "name\tseconds\tsound\tlanguage\tfile\nscene_01\t76.009\tMovieVoice\tFRA\t-\nattract_movie\t91.124\tMovieEffects\t-\t-\n"
 runs = {}
 
 
@@ -51,6 +58,11 @@ def walk(name):
     with tempfile.TemporaryDirectory() as home:
         folder = os.path.join(home, "save")
         os.mkdir(folder)
+        films = os.path.join(home, "films")
+        if name.startswith("film"):
+            os.mkdir(films)
+            with open(os.path.join(films, "films.tsv"), "w", encoding="utf-8", newline="\n") as out:
+                out.write(FILMS)
         given = {"title": [PACKAGES, folder, f"{PACKAGES}:{FRONT}"],
                  "story": [STAGE, folder, f"{STAGE}/sp01_z0", PACKAGES, STORY],
                  "whole": [PACKAGES, folder, STAGE, f"{PACKAGES}:{FRONT}"],
@@ -58,10 +70,10 @@ def walk(name):
         for steps in programs:
             run = subprocess.run([PROGRAM, place, *given, *steps.split()], text=True, encoding="utf-8", errors="replace",
                                  capture_output=True, cwd=home, timeout=300,
-                                 env={**os.environ, "HOME": home, **({"ME_SAVE": save} if save else {})})
+                                 env={**os.environ, "HOME": home, **({"ME_FILMS": films} if name.startswith("film") else {}), **({"ME_SAVE": save} if save else {})})
             if run.returncode:
                 break
-        beside = sorted(set(os.listdir(home)) - {"save"})  # a save outside the folder that was given
+        beside = sorted(set(os.listdir(home)) - {"save", "films"})  # a save outside the folder that was given
     rows = [line.split("\t") for line in run.stdout.splitlines()
             if "\t" in line and not line.startswith(("log", "startup"))]
     first = next((i for i, r in enumerate(rows) if r[0] == "start"), len(rows))
@@ -94,6 +106,10 @@ class Menus(unittest.TestCase):
         go, chapter, _, options = self.order("new game")
         self.assertEqual((go, chapter), ("play", "SP00"))
         self.assertIn("Game=TdGame.TdSPTutorialGame", options)
+
+    def test_the_player_of_the_title_stands_on_its_floor(self):
+        """MEASURED on the PC: she falls from 420.8, stands before tick 25 and stays at (-79.898, -467.835, 96.617)."""
+        self.assertEqual([r[4] for r in self.rows("title floor")[-2:]], ["at -80 -468 97 health 100"] * 2)
 
     def test_continue_starts_at_the_saved_checkpoint(self):
         self.assertIn(("tdstart>TdMainMenu", "LoadGameButton", "runs"), self.scenes("continue"))
@@ -148,6 +164,27 @@ class Menus(unittest.TestCase):
     def test_quit_asks_and_goes_to_the_main_menu(self):
         self.assertTrue(any("TdMessageBox" in scene for scene, _, _ in self.scenes("quit")))
         self.assertEqual(self.order("quit")[0], "main menu")
+
+    def films(self, name):
+        return [r[1:] for r in self.rows(name) if r[0] == "film"]
+
+    def test_the_film_of_the_title_plays_to_its_end(self):
+        self.assertEqual(self.films("film of the title")[:2], [["attract_movie", "starts"], ["attract_movie", "ends", "91"]])
+        self.assertEqual(self.scenes("film of the title")[-1][::2], ("tdstart", "runs"))
+
+    def test_a_button_ends_the_film_of_the_title_and_the_next_one_opens_the_menu(self):
+        self.assertEqual([f[:2] for f in self.films("film of the title skipped")], [["attract_movie", "starts"], ["attract_movie", "ends"]])
+        seen = [scene for scene, _, _ in self.scenes("film of the title skipped")]
+        self.assertEqual(seen[-4:], ["tdstart", "tdstart", "tdstart>TdMainMenu", "tdstart>TdMainMenu"])
+
+    def test_the_film_before_the_training_has_its_length(self):
+        self.assertEqual(self.films("film before the training"), [["scene_01", "starts"], ["scene_01", "ends", "76"]])
+        self.assertEqual(self.scenes("film before the training")[-1], ("", "-", "runs"))
+
+    def test_the_film_before_the_training_ends_with_a_button_of_the_pc(self):
+        self.assertEqual([f[:2] for f in self.films("film before the training skipped")], [["scene_01", "starts"], ["scene_01", "skipped"]])
+        self.assertEqual(self.films("film before the training skipped")[1][2], "11")
+        self.assertEqual(self.scenes("film before the training skipped")[-1], ("", "-", "runs"))
 
     def test_death_brings_the_player_back(self):
         health = [r[4].split()[-1] for r in self.rows("death") if len(r) > 4 and "health" in r[4]]

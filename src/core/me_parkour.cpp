@@ -15,7 +15,9 @@
 #include <stdexcept>
 #include <string>
 
+#include "me_fade.h"
 #include "me_navigation.h"
+#include "me_path_fields.h"
 #include "actor_collision.h"
 #include "animtree.h"
 #include "audio_runtime.h"
@@ -202,20 +204,6 @@ void is_ok_to_jump(Vm& vm, Frame& f, Object*, uint8_t* result) {
     if (result) std::memcpy(result, &value, sizeof value);
 }
 
-void display_hit(Vm& vm, Frame& f, Object*, uint8_t*) {
-    // Retail TdGame.TdHudEffectManager.DisplayHit(vector HitDir, int Damage, byte DamageType).
-    Vec3 hit_dir{};
-    vm.get_struct(f, &hit_dir, sizeof hit_dir);
-    const int32_t damage = vm.get_int(f);
-    const uint8_t damage_type = vm.get_byte(f);
-    vm.finish(f);
-    (void)hit_dir;
-    (void)damage;
-    (void)damage_type;
-    // Record the hit impulse timestamp for live HUD blood-vignette telemetry.
-    if (vm.me_state && vm.world) vm.me_state->hit_flash_time = vm.world->time();
-}
-
 void activate_charged(Vm& vm, Frame& f, Object* effect, uint8_t*) {
     vm.finish(f);
     auto& w = *vm.world;
@@ -360,18 +348,8 @@ void set_custom_anims_blend_out_time(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
     if (type == 8 || type == 0) set(1);
 }
 
-void play_custom_anim(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
-    const auto type = vm.get_byte(f);
-    const auto name = vm.get_name(f);
-    const float rate = vm.get_float(f);
-    const float in = vm.get_float(f);
-    const float out = vm.get_float(f);
-    const bool loop = vm.get_bool(f);
-    const bool override_anim = vm.get_bool(f);
-    const bool motion = vm.get_bool(f);
-    const bool rotation = vm.get_bool(f);
-    vm.finish(f);
-    if (type >= std::size(slots)) return;
+void play_in_slot(Vm& vm, Frame& f, Object* pawn, uint8_t type, Name name, float rate, float in, float out, bool loop,
+                  bool override_anim, bool motion, bool rotation) {
     auto& w = *vm.world;
     auto play = [&](const char* key, const char* mesh) {
         if (!key) return;
@@ -390,12 +368,61 @@ void play_custom_anim(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
         // SwingStrafe uses the same clip in reverse along the other side.
         if (rate < 0 && name == names().make("SwingStrafe") && w.get_float(seq, "CurrentTime") == 0.f)
             rt->set_position(seq, rt->playback_length(seq) * -rate, false);
+        // 0x012baaa7: what the camera and the weapon slot play also moves the view.
+        if ((type == 6 || type == 7) && key == slots[type].first) w.set_bool(seq, "bDeltaCameraAnimation", true);
         const bool active = component(w, pawn, "Mesh") == component(w, pawn, mesh);
         me_set_custom_anim_options(w, node, seq, motion && active, rotation);
     };
     play(slots[type].first, "Mesh1p");
     // For the clip of a weapon 0x012b1a40 asks after her first person mesh both times.
     play(slots[type].third, type == 7 ? "Mesh1p" : "Mesh3p");
+}
+
+void play_custom_anim(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
+    const auto type = vm.get_byte(f);
+    const auto name = vm.get_name(f);
+    const float rate = vm.get_float(f);
+    const float in = vm.get_float(f);
+    const float out = vm.get_float(f);
+    const bool loop = vm.get_bool(f);
+    const bool override_anim = vm.get_bool(f);
+    const bool motion = vm.get_bool(f);
+    const bool rotation = vm.get_bool(f);
+    vm.finish(f);
+    if (type >= std::size(slots)) return;
+    play_in_slot(vm, f, pawn, type, name, rate, in, out, loop, override_anim, motion, rotation);
+}
+
+// 0x012b0d60: her view jerks when she is hit. `from` is the side, a full turn is 1: ahead 0, right .25, behind .5, left .75.
+void play_hit_reaction(Vm& vm, Frame& f, Object* pawn, float from, bool taser) {
+    const char* clip = taser ? "gethittaser" : from <= .125f || from >= .875f ? "gethitfront"
+                     : from < .375f ? "gethitright" : from < .625f ? "gethitback" : "gethitleft";
+    play_in_slot(vm, f, pawn, 6, names().make(clip), 1.f, .15f, .15f, false, false, false, false);
+}
+
+void display_hit(Vm& vm, Frame& f, Object* manager, uint8_t*) {
+    // Retail TdGame.TdHudEffectManager.DisplayHit(vector HitDir, int Damage, byte DamageType).
+    Vec3 hit_dir{};
+    vm.get_struct(f, &hit_dir, sizeof hit_dir);
+    const int damage = vm.get_int(f);
+    const uint8_t kind = vm.get_byte(f);
+    vm.finish(f);
+    if (!vm.me_state || !vm.world) return;
+    auto& w = *vm.world;
+    // Record the hit impulse timestamp for live HUD blood-vignette telemetry.
+    vm.me_state->hit_flash_time = w.time();
+    auto* pawn = w.get_object(manager, "ThePlayerPawn");
+    if (!pawn) return;
+    const float side = me_hit_side(w, pawn, hit_dir);
+    const auto order = me_start_hit(w, manager, damage, kind, side);
+    if (order.black)
+        w.event_parms(manager, "FadeOutHelper", [&](Function* fn, uint8_t* args) {
+            const float seconds = .2f, black[4] = {0.f, 0.f, 0.f, 1.f};
+            if (auto* p = fn->find_prop(names().make("Time"))) std::memcpy(args + p->offset, &seconds, sizeof seconds);
+            if (auto* p = fn->find_prop(names().make("FadeColor"))) std::memcpy(args + p->offset, black, sizeof black);
+            if (auto* p = fn->find_prop(names().make("bRealTime"))) bool_set(p, args + p->offset, true);
+        });
+    if (order.view) play_hit_reaction(vm, f, pawn, order.taser ? .5f : side, order.taser);
 }
 
 float relative_extent(float base, float x, float y);
@@ -581,6 +608,28 @@ void check_double_jump(Vm& vm, Frame& f, Object* move, uint8_t*) {
     try_double_jump(*vm.world, move);
 }
 
+// 0x011f9920 traces with the flag of the level geometry alone. The BSP needs flag 4 (0x00c111da), a mover flag 2
+// (0x00b92200), a pawn flag 1 (0x00f2e070), any other actor flag 0x10 unless it is world geometry (0x00b92180).
+struct FixedWorldTrace : ActorLineTrace {
+    World& w;
+
+    FixedWorldTrace(World& world, Object* pawn)
+        : ActorLineTrace{pawn, ActorTraceTargets::World, false, true, false, 0x480, 1.f, true}, w(world) {}
+    static bool accepts(const void* context, Object* actor, Object* component, CollisionSource source) {
+        const auto& t = static_cast<const FixedWorldTrace&>(*static_cast<const ActorLineTrace*>(context));
+        return source != CollisionSource::Bsp && actor && t.w.get_bool(actor, "bWorldGeometry") &&
+               t.ActorLineTrace::accepts(actor, component, source);
+    }
+};
+
+bool trace_fixed_world(World& w, Object* pawn, Vec3 end, Vec3 start, SweepHit& hit) {
+    const FixedWorldTrace fixed{w, pawn};
+    LineTraceQuery query{FixedWorldTrace::accepts, static_cast<const ActorLineTrace*>(&fixed)};
+    query.simple_box = true;
+    query.material = true;
+    return collision_world()->line_trace(start, end, {2, 2, 2}, &hit, nullptr, -2.f, false, SweepContact::Any, &query);
+}
+
 void trace_between_actors(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     Vec3 end{}, start{};
     vm.get_struct(f, &end, sizeof end);
@@ -589,11 +638,8 @@ void trace_between_actors(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     auto& w = *vm.world;
     auto* pawn = w.get_object(move, "PawnOwner");
     if (!pawn || !collision_world()) vm.fail(&f, "disarm trace needs pawn and collision");
-    // Disarm.CanDoMove traces to the other pawn's centre. Its own
-    // cylinder is the destination, not an obstruction along the way.
     SweepHit hit{};
-    const bool blocked = movement_hit(w, pawn, start, end, {}, 0x24ce, hit) &&
-                         (!hit.actor || hit.actor != w.get_object(move, "DisarmedPawn"));
+    const bool blocked = trace_fixed_world(w, pawn, end, start, hit);
     if (vm.me_state) vm.me_state->last_movement_trace_actor = blocked ? hit.actor : nullptr;
     if (result) put_bool(result, blocked);
 }
@@ -617,12 +663,8 @@ void movement_trace(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     const auto state = w.get_byte(pawn, "MovementState");
     const bool upward = end.z > start.z && start.x == end.x && start.y == end.y &&
                         extent.x > 0 && extent.z > 1.f;
-    // 0x011f9787 calls the same local trace as FindWall. A wall jump
-    // needs the mesh's box policy here or decorative trim acts as a ceiling.
-    const auto sweep = [&] {
-        if (state == 12 && upward) return pc_local_trace(w, pawn, hit, end, start, extent, flags);
-        return movement_hit(w, pawn, start, end, extent, flags, hit);
-    };
+    // 0x011f9787 calls the same local trace as FindWall: the simple body of a mesh, and the place pulled back from the contact.
+    const auto sweep = [&] { return pc_local_trace(w, pawn, hit, end, start, extent, flags); };
     uint32_t found = sweep();
     // At 30 Hz the first wall contact can already overlap the side of
     // the cylinder. Wall runs and push-offs need vertical clearance
@@ -883,8 +925,8 @@ void get_aim_mode(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     auto& w = *vm.world;
     // UTdMove (0x011f2d70) returns the configured AimMode. UTdMove_Climb (0x011f30e0) and
     // UTdMove_Grab (0x011f2dd0) free one arm when she looks over that shoulder. A grip
-    // without a wall for the feet keeps both hands.
-    auto mode = w.get_byte(move, "AimMode");
+    // without a wall for the feet keeps both hands. UTdMove_Jump (0x011f3640) always answers both arms.
+    auto mode = apt::is_a(move, "TdMove_Jump") ? uint8_t(2) : w.get_byte(move, "AimMode");
     const bool grab = apt::is_a(move, "TdMove_Grab");
     if (check_view && (grab ? !is_hanging_free(w, move) : apt::is_a(move, "TdMove_Climb"))) {
         auto* pawn = w.get_object(move, "PawnOwner");
@@ -996,14 +1038,20 @@ float relative_extent(float base, float x, float y) {
                            detmath::sqrt(std::max(0.f, 1.f - dominant * dominant)));
 }
 
+// 0x011f3c40: how much farther than `base` her cylinder counts from the wall she is at (MoveNormal), from its angle with the
+// axes. Without a wall: from the one behind her.
+float extent_excess(World& w, Object* pawn, float base) {
+    auto n = pc_flat_normal(w.get_vec(pawn, "MoveNormal"));
+    if (n.x * n.x + n.y * n.y < 1e-8f) n = pc_flat_normal(axis(w.get_rot(pawn, "Rotation")));
+    const float m = pc_max(std::fabs(n.x), std::fabs(n.y)), q = m * m;
+    return float(std::sqrt(1.L - (q >= 1.f ? 1.f : q)) * m * base * kDiagonal);
+}
+
 void calculate_relative_extent(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     const float base = vm.get_float(f);
     vm.finish(f);
     auto& w = *vm.world;
-    auto n = w.get_vec(w.get_object(move, "PawnOwner"), "MoveNormal");
-    const float len = detmath::sqrt(n.x * n.x + n.y * n.y);
-    // 0x011f3f1a returns just the excess. IntoGrab adds CollisionRadius.
-    const float extent = len ? relative_extent(base, n.x / len, n.y / len) - base : 0.f;
+    const float extent = extent_excess(w, w.get_object(move, "PawnOwner"), base);
     if (result) std::memcpy(result, &extent, sizeof extent);
 }
 
@@ -1410,7 +1458,8 @@ void grab_transfer(Vm& vm, Frame& f, Object* move, uint8_t* result) {
         if (rise < 1.f || rise > w.get_float(move, "AllowedZTransferDistance")) return;
     } else if (dot_zyx(lip.normal, w.get_vec(pawn, "MoveNormal")) > .99f) return;
     const auto n = pc_flat_normal(lip.normal);
-    const float distance = relative_extent(body.x, n.x, n.y);
+    // The angle is the one of the wall she leaves.
+    const float distance = extent_excess(w, pawn, body.x) + body.x;
     const Vec3 dest{lip.edge.x + distance * n.x, lip.edge.y + distance * n.y,
                     lip.edge.z - w.get_vec(grab, "GrabDesiredLedgeOffset").z};
     const Vec3 values[]{dest, n, lip.edge, lip.up};
@@ -2309,6 +2358,10 @@ void find_ledge_in_front(Vm& vm, Frame& f, Object* move, uint8_t* result) {
         std::memcpy(ledge_normal, &lip.up, sizeof(Vec3));
         std::memcpy(move_normal, &lip.normal, sizeof(Vec3));
         w.set_object(pawn, "MovementActor", lip.actor);
+        // The moves ask these three next. Without them they answer for the ledge of the search before.
+        w.set_object(pawn, "MovementExclusionVolume", volume_at(w, lip.edge, "TdGame.TdMovementExclusionVolume"));
+        w.set_bool(pawn, "bFoundLedgeExcludesHandMoves", lip.excludes_hands);
+        w.set_bool(pawn, "bFoundLedgeExcludesFootMoves", lip.excludes_feet);
     }
     if (result) std::memcpy(result, &found, sizeof found);
 }
@@ -2969,6 +3022,10 @@ Vec3 me_flight(World& w, Object* pawn, Object* move, const MeZiplineStep& step, 
 Vec3 me_normal(Vec3 v, float square) { return pc_normal(v, square); }
 float me_inv_sqrt(float square) { return pc_inv_sqrt(square); }
 Vec3 me_safe_normal(Vec3 v, bool planar) { return planar ? pc_flat_normal(v) : pc_safe_normal(v, false); }
+Vec3 me_normalized(Vec3 v) {
+    const float q = (v.x*v.x + v.y*v.y) + v.z*v.z;
+    return q > 1.e-8f ? times(v, pc_inv_sqrt(q)) : v;
+}
 Vec3 me_safe_normal_zyx(Vec3 v) { return pc_safe_normal(v, true); }
 
 // 012BE0F0 / 012B8A30. Test the center and both shoulders before
@@ -3039,27 +3096,23 @@ Vec3 me_check_ledge(World& w, Object* pawn, Vec3 delta, uint64_t* batch) {
     auto square_xy = [](Vec3 v) { return v.x*v.x+v.y*v.y; };
     Vec3 actual{}, adjusted = delta;
     if (positive && negative) {
-        // 012B9960..012B9B4B. A line that finds no edge counts as one at no distance: with the other one near she stops.
-        bool found[2], near_edge[2];
-        Vec3 along[2];
+        // An edge that no ray finds counts as near. One edge near and the other far: along the near one. Both near: she stops.
+        Vec3 along[2]{};
+        bool found[2]{}, near[2]{true,true};
         for (int i : {0,1}) {
             const auto h = diameter(i ? plus_side : minus_side);
-            near_edge[i] = true;
             if (!(found[i] = valid(h))) continue;
             actual = plus(h.location,{0,0,8});
             const auto n = pc_flat_normal(h.normal);
             along[i] = minus(delta,times(h.normal,dot3(delta,h.normal)));
             const auto offset = times(n,dot3(minus(h.location,center),n)/dot3(n,n));
-            near_edge[i] = square_xy(minus(offset,along[i]))<=probe*probe;
+            near[i] = square_xy(minus(offset,along[i]))<=probe*probe;
         }
-        if (near_edge[0] && near_edge[1]) {
-            if (found[0] || found[1]) adjusted = {};
-        } else if (near_edge[0] || near_edge[1]) {
-            const int one = near_edge[0] ? 0 : 1;
-            if (found[one]) adjusted = along[one];
-        }
+        for (int i : {1,0})
+            if (found[i] && near[i]) adjusted = near[1-i] ? Vec3{} : along[i];
     } else {
-        const auto h = diameter(middle ? dir : negative ? minus_side : plus_side)  /* a side has the length of a diagonal */;
+        // The direction of a shoulder is not made unit: that ray is 1.41 times longer.
+        const auto h = diameter(middle ? dir : negative ? minus_side : plus_side);
         if (valid(h)) {
             actual = plus(h.location,{0,0,8});
             const auto n = pc_flat_normal(h.normal);
@@ -3156,7 +3209,8 @@ MeParkourInput::MeParkourInput(Linker& linker) {
                         names().make("HangHeaveUp"), names().make("HangFreeHeaveUp"),
                         names().make("HangFoldedHeaveUp"), names().make("HangHeaveUpToCrouch"),
                         names().make("HangFreeHeaveUpToCrouch"), names().make("HangHeaveOver"),
-                        names().make("HangFreeHeaveOver")};
+                        names().make("HangFreeHeaveOver"),
+                        names().make("SnatchFail")};
     // Taking a weapon switches both meshes to animation sets outside the
     // unarmed pawn defaults. Keep the snatch and equip clips before release:
     // OnCustomAnimEnd must fire to leave MOVE_Disarm and equip the weapon.
@@ -3186,7 +3240,34 @@ MeParkourInput::MeParkourInput(Linker& linker) {
     animtree_retain_native_assets(linker, weapon_clips, "TdMove_Disarm", true);
 }
 
-void MeParkourInput::apply_root_motion(World& w, Object* pawn) {
+bool MeParkourInput::move_by_clip(World& w, Object* pawn, float dt) {
+    const auto step = std::exchange(step_, {});
+    const bool carried = std::exchange(carried_, false);
+    auto* mesh = component(w, pawn, "Mesh");
+    if (!(dt > 0) || !mesh || w.get_byte(pawn, "MovementState") != step_state_) return false;
+    // The clip lost its weight in the last tick of her mesh and its event took the root motion away. The move ends one
+    // tick later: until then she flies on with the speed of the clip (00EFC460, no root motion in mode 2).
+    if (carried && w.get_byte(mesh, "RootMotionMode") == 2) return carried_ = true;
+    if ((!step.x && !step.y && !step.z) || w.get_byte(mesh, "RootMotionMode") != 3) return false;
+    const auto pos = w.get_vec(pawn, "Location");
+    Vec3 end{pos.x + step.x, pos.y + step.y, pos.z + step.z};
+    if (w.get_bool(pawn, "bCollideWorld")) {
+        auto extent = actor_shape(w, pawn).half_extent;
+        const auto filter = blocking_volume_trace_filter(pawn);
+        LineTraceQuery query{};
+        query.filter = &filter;
+        SweepHit hit;
+        if (collision_world()->sweep_cylinder(pos, end, extent.x, extent.z, &hit, &step, &query))
+            end = hit.location;
+    }
+    w.set_vec(pawn, "Location", end);
+    // She keeps this speed when the clip ends.
+    w.set_vec(pawn, "Velocity", {(end.x - pos.x) / dt, (end.y - pos.y) / dt, (end.z - pos.z) / dt});
+    carried_ = true;
+    return false;
+}
+
+void MeParkourInput::take_root_motion(World& w, Object* pawn) {
     const auto state = w.get_byte(pawn, "MovementState");
     const bool turning = (state == 24 || state == 25 || state == 50 || state == 60) &&
                          w.get_bool(pawn, "bIsUsingRootRotation");
@@ -3194,7 +3275,8 @@ void MeParkourInput::apply_root_motion(World& w, Object* pawn) {
     const bool ladder = state == 21 || state == 22;
     const bool balance_fall = state == 29 && w.get_bool(active_move(w, pawn), "bHasFallen");
     const bool corner = state == 3 && w.get_byte(active_move(w, pawn), "CurrentShimmyMove") == 2;
-    if (!turning && !((state == 10 || ladder || corner || balance_fall) &&
+    const bool missed = state == 18;  // TdMOVE_Disarm.StartMiss: the grab at nothing carries her too
+    if (!turning && !((state == 10 || ladder || corner || balance_fall || missed) &&
                       mesh && w.get_byte(mesh, "RootMotionMode") == 3)) {
         last_clip_ = nullptr;
         return;
@@ -3204,6 +3286,7 @@ void MeParkourInput::apply_root_motion(World& w, Object* pawn) {
     // StartShimmyAroundCorner sets root motion before its timer replaces
     // the previous strafe. Only integrate the pending corner sequence.
     if (!node || (corner && w.get_name(node, "AnimSeqName") != w.get_name(move, "PendingShimmyCornerAnimation")) ||
+        (missed && w.get_name(node, "AnimSeqName") != names().make("SnatchFail")) ||
         (state == 25 && w.get_name(node, "AnimSeqName") != names().make("JumpTurnFly")) ||
         (state == 50 && w.get_name(node, "AnimSeqName") != names().make("wallrunvertical180turn"))) {
         last_clip_ = nullptr;
@@ -3229,7 +3312,7 @@ void MeParkourInput::apply_root_motion(World& w, Object* pawn) {
         const auto v = w.get_vec(mesh, "RootMotionVelocity");
         if (balance_fall && !w.get_bool(node, "bPlaying") && w.get_bool(node, "bCauseActorCeaseRelevant"))
             w.event(node, "OnCeaseRelevant");  // TdMove_Balance schedules GoIntoFalling. The event clears the flag.
-        if (balance_fall && (v.x || v.y || v.z)) return;
+        if ((balance_fall || missed) && (v.x || v.y || v.z)) return;
         // LadderEnterTop's translation stays in its starting frame as the
         // root turns the pawn through 180 degrees to face the ladder.
         auto yaw = state == 22 ? w.get_rot(w.get_object(move, "Ladder"), "Rotation").yaw + 32768
@@ -3238,21 +3321,11 @@ void MeParkourInput::apply_root_motion(World& w, Object* pawn) {
         // towards the left. Remove the rotation already applied to the pawn.
         if (corner) yaw -= root_yaw(q0);
         const float x = UeMath::get().cos_u(yaw), y = UeMath::get().sin_u(yaw);
-        // The fall clips use Faith's mesh RotOrigin (0,-16384,16384): +X is left.
-        const float forward = to.z - from.z, right = (corner || balance_fall) ? from.x - to.x : to.x - from.x;
+        // The fall clips and the missed grab use Faith's mesh RotOrigin (0,-16384,16384): +X is left.
+        const float forward = to.z - from.z, right = (corner || balance_fall || missed) ? from.x - to.x : to.x - from.x;
         const Vec3 delta{x*forward - y*right, y*forward + x*right, from.y - to.y};
-        const auto pos = w.get_vec(pawn, "Location");
-        Vec3 end{pos.x + delta.x, pos.y + delta.y, pos.z + delta.z};
-        if (w.get_bool(pawn, "bCollideWorld")) {
-            auto extent = actor_shape(w, pawn).half_extent;
-            const auto filter = blocking_volume_trace_filter(pawn);
-            LineTraceQuery query{};
-            query.filter = &filter;
-            SweepHit hit;
-            if (collision_world()->sweep_cylinder(pos, end, extent.x, extent.z, &hit, &delta, &query))
-                end = hit.location;
-        }
-        w.set_vec(pawn, "Location", end);
+        step_ = {step_.x + delta.x, step_.y + delta.y, step_.z + delta.z};
+        step_state_ = state;
         // The PC top exit changes to Walking through the sequence's
         // OnCeaseRelevant -> TdPawn -> TdMove_Climb callback.
         if (state == 21 && !w.get_bool(node, "bPlaying"))
@@ -3532,6 +3605,8 @@ static void advance_traversal(World& w, Object* pawn, Object* move, uint8_t stat
 void me_tick_player_move(World& w, Object* pawn, float dt) {
     if (!w.is_live(pawn)) return;
     const bool mounting = w.get_byte(pawn, "MovementState") == 27;
+    auto* aimed = active_move(w, pawn);
+    if (aimed && !w.get_bool(aimed, "bUsePreciseLocation")) aimed = nullptr;
     tick_move(w, pawn, dt);
     if (w.get_bool(pawn, "bIsPlayingSlideEffect")) {
         const float left = w.get_float(pawn, "SlideEffectUpdateTimer")-dt;
@@ -3541,13 +3616,19 @@ void me_tick_player_move(World& w, Object* pawn, float dt) {
             w.event(pawn, "UpdateSlideEffect");
         }
     }
+    bool clip_ended = false;
+    if (auto* q = ParkourTick::current; q && q->pawn == pawn && w.is_live(pawn)) clip_ended = q->input.move_by_clip(w, pawn, dt);
     // tick_pawn skips PHYS_Flying. Integrate once after both move slots
     // and the slide timer, never from UpdateShimmy or BasePre.
     if (!(dt > 0) || !w.is_live(pawn) || w.get_byte(pawn, "Physics") != PHYS_Flying) return;
     auto* current = active_move(w, pawn);
     // A cable that she has just caught flies this tick too: its own tick starts at the next one (0x012b2d9b).
-    if ((current && w.get_bool(current, "bUsePreciseLocation")) || (mounting && w.get_byte(pawn, "MovementState") == 28) ||
+    if (clip_ended || (current && w.get_bool(current, "bUsePreciseLocation")) || (mounting && w.get_byte(pawn, "MovementState") == 28) ||
         (apt::is_a(current, "TdMove_Grab") && w.get_byte(current, "CurrentShimmyMove") != 2))
+        me_fly(w, pawn, dt);
+    // The goal of this tick was reached before the physics, which then fly on once with the speed she has.
+    else if (current && current == aimed && !w.get_bool(pawn, "bForceRMVelocity") &&
+             w.get_byte(w.get_object(pawn, "Mesh"), "RootMotionMode") == 2)
         me_fly(w, pawn, dt);
 }
 
@@ -3632,7 +3713,7 @@ bool MeParkourInput::tick(MeWorld& session, const PadSample& pad) {
         return true;
     });
     if (gameplay && pawn && w.is_live(pawn)) {
-        apply_root_motion(w, pawn);
+        take_root_motion(w, pawn);
         // Flying is driven by the traversal move.
         const auto mode = w.get_byte(pawn, "Physics");
         if (mode == PHYS_Flying)

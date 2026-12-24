@@ -166,6 +166,10 @@ Set `ME_ROUTE_SEED=N` to seed the random numbers before the first tick. A route 
 the guards act otherwise on each. `ME_ROUTE_BOOT_SEED=N` seeds them before the level loads: that is when the takes
 of the policemen's lines are drawn, once for the whole run.
 
+A seed alone often leaves her path the same. `ME_ROUTE_JITTER=N` moves her too: the start is up to 20 units off and each key
+comes 0 to 2 ticks late, all drawn from N, so two builds get the same disturbance. A death or a miss there is information to
+compare between two builds. It is not a red by itself.
+
 Set `ME_ROUTE_LATE_SOUNDS=N` to let the sounds be late, as on the console: the mix does not wait for their data, and no
 read begins during every other N ticks (0: the card always answers). The run prints how many were late, and has to give
 the same `ME_ROUTE_COST` table as without it. A run with `late=0` proves nothing.

@@ -21,6 +21,8 @@ Ours obeyed the parameter `bReturnPartial` of the script. The search of the PC (
 - The end for a pawn (0x00f35730, 0x00f2e490): the node it stands on, else the node it goes to, else the last one found
   for it, if that is less than 0.25 s old (1 s in a fall) and in its sight. A node found by the search is noted on it.
 - A pawn that flies pays 4,000 more for each node that is not made for flying.
+- Both ends at one node: "is he there" goes through 0x00f2e3c0, so while he steps aside (`bAdjusting`) the goal is only a
+  place and he gets the node. Ours asked with the goal and gave no route. Bench: `far_goal_crate`, `far_goal_roof`, 10 of 6,000 inputs.
 - One that can crouch passes where only a crouched man fits (0x00fb0bbf). No policeman has this by default.
 - Each search takes the dead off their nodes (0x00ebaa80), so another man can use them.
 

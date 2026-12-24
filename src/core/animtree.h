@@ -60,6 +60,7 @@ extern bool bot_heads_off;
 // --- pure state helpers (unit tested) --------------------------------------
 
 Quat quat_from_rot(const Rot3& r);
+Quat quat_from_sines(Vec3 sines, Vec3 cosines);  // of the pitch, the yaw and the roll
 Rot3 rot_from_quat(const Quat& q);
 
 // Per-child blend weights of an AnimNodeBlendBase/BlendList. A target switch
@@ -89,8 +90,8 @@ struct Object;
 // physics then runs right after root-motion extraction, not in the regular
 // actor tick (reference APawn::performPhysics / ProcessRootMotion).
 bool animtree_drives_pawn_physics(World& world, Object* pawn);
-// A policeman of Mirror's Edge: his meshes tick right after him, before the
-// next actor, and his physics stay in his own tick.
+// Faith and a policeman of Mirror's Edge: the meshes tick right after the pawn, before the
+// next actor, and the physics stay in the pawn's own tick.
 bool animtree_ticks_with_actor(World& world, const Object* pawn);
 
 // Whether an advance from `from` to `to` fires a notify keyed at `key`: keys
@@ -286,6 +287,7 @@ public:
     Object* component() const;
     Object* owner() const;
     const SkelMesh* mesh() const;
+    void place_attached();  // what hangs on its bones
     void tick(float dt);
     void reset_trace_clock();
     void clear_trace_weights();
@@ -315,6 +317,10 @@ public:
     float play_custom_anim(Object* node, Name anim_name, float rate, float blend_in,
                            float blend_out, bool looping, bool override_anim, float start);
     bool stop_custom_anim(Object* node, float blend_out);
+    // A scene writes its clips and their weights in a slot of the player's own tree.
+    void scene_clip(Object* slot, int channel, Name clip, float position, bool looping);
+    void scene_weights(Object* slot, const std::vector<float>& channels);
+    void scene_over();
     bool play_config_anim(Object* pawn, const Struct& type, const uint8_t* config, int config_type);
     Object* configured_sequence(Object* slot) const;
     bool stop_config_anim(Object* pawn, const ScriptArray* names, float blend_out, bool force_stop, bool force_end);
@@ -339,6 +345,7 @@ public:
     // the next pose evaluation on this runtime.
     struct BoneMatrices {
         std::vector<BoneXform>* pose = nullptr;
+        const SkelMesh* mesh = nullptr;  // the component's own, where `skeleton` is that of the pose
         // Physics asks for a small subset. Shared ancestors are valid only
         // inside this batch, while the evaluated local pose is borrowed.
         const SkelMesh* skeleton = nullptr;
@@ -350,7 +357,8 @@ public:
         void prepare(const std::vector<int>& bones) const;
         bool get(int32_t index, Mat4& result) const;
     };
-    bool bone_matrices(BoneMatrices& out, bool sparse = false);
+    // `still` also takes a mesh without an animation tree, in its reference pose.
+    bool bone_matrices(BoneMatrices& out, bool sparse = false, bool still = false);
     // Component-space radius of bone origins, negative if unbounded.
     float trace_reach(Object* actor, Object* mesh);
     // The bodies of a physics asset on one skeleton. `reach` is how far the shape
@@ -401,6 +409,8 @@ private:
 };
 
 AnimTreeRuntime* animtree_runtime(World& world, Object* component);
+// UAnimNodeSlot::MAT_SetAnimWeights (0x00cefc10): the last channel takes its share first, child 0 has what is left.
+void me_scene_weights(const float* channels, int count, float* weights, int children);
 // The runtime owning `object`: its component, a node (through SkelComponent or
 // the registry), or a Pawn's Mesh.
 AnimTreeRuntime* animtree_runtime_for_object(World& world, Object* object);

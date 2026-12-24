@@ -16,7 +16,9 @@
 #include "core/props.h"
 
 #include "core/audio_data.h"
+#include "core/audio_prefetch.h"
 #include "core/audio_runtime.h"
+#include "core/audio_stream.h"
 #include "core/me_audio_start.h"
 #include "core/me_campaign.h"
 #include "core/me_runtime.h"
@@ -34,7 +36,7 @@ namespace {
 
 struct Options {
     fs::path root, output, loc, levels, plain;
-    bool packed = true, native_rate = false, captions_only = false;
+    bool packed = true, native_rate = false, captions_only = false, sample = false;
     const campaign::ChapterSpec* chapter = nullptr;
     std::string sets;
     std::vector<std::string> languages;
@@ -103,8 +105,9 @@ struct Totals {
 // The inventory already expands every random branch into logical wave IDs.
 // Count placements separately from imports through notifies, materials,
 // weapons and impact tables. Script-selected exports remain candidates too.
-void add_zone_plans(const Linker& lk, const campaign::ChapterSpec& chapter,
-                    AudioInventory& inv, const std::vector<AudioAsset>& rows) {
+// A bank can hold a part of a chapter only: it gets the zones it holds whole.
+void add_zone_plans(const Linker& lk, const campaign::ChapterSpec& chapter, const std::set<std::string>& held,
+                    AudioInventory& inv, const std::vector<AudioAsset>& rows, std::ostream& report) {
     const size_t count = inv.cues.size();
     std::map<std::string, size_t> by_path;
     std::vector<size_t> sizes(count);
@@ -124,23 +127,38 @@ void add_zone_plans(const Linker& lk, const campaign::ChapterSpec& chapter,
         if (it != by_path.end()) ids.emplace(object, it->second);
     }
     using Uses = std::map<std::string, std::map<size_t, int>>;
-    Uses references, placements;
+    Uses references, placements, lines;
+    // What plays a sound of a level: its actors with their components (a machine,
+    // the background of a place), and the actions of its scripts.
+    const Class* players[] = {lk.find_class("Engine.Actor"), lk.find_class("Engine.ActorComponent"),
+                              lk.find_class("Engine.SequenceObject")};
+    const auto* level_class = lk.find_class("Engine.Level");
+    // The lines a guard draws from while he plays, and the radio of the police.
+    const auto* voices = lk.find_class("TdGame.TdAIVoiceOverData");
+    const auto plays = [&](const Object* owner) {
+        if (std::none_of(std::begin(players), std::end(players), [&](auto* c) { return c && owner->is_a(c); }))
+            return false;
+        for (auto* o = owner->outer; o; o = o->outer)
+            if (o->is_a(level_class)) return true;
+        return false;
+    };
     for (auto* owner : lk.objects()) {
         if (!owner || !owner->package || !owner->props || !owner->cls || owner->is_field()) continue;
+        const bool placed = plays(owner), speaks = voices && owner->is_a(voices);
         // The property walker descends into structs and dynamic arrays.
         // Returning the original pointer leaves the linked world untouched.
         struct_remap_objects(owner->cls, owner->props, [&](Object* object) {
             if (object) {
                 const auto it = ids.find(object);
-                if (it != ids.end()) ++references[owner->package->name()][it->second];
+                if (it != ids.end()) {
+                    ++references[owner->package->name()][it->second];
+                    if (placed) ++placements[owner->package->name()][it->second];
+                    if (speaks) ++lines[owner->package->name()][it->second];
+                }
             }
             return object;
         });
     }
-    for (const auto& a : inv.ambients)
-        if (a.cue_index >= 0) ++placements[a.package][a.cue_index];
-    for (const auto& a : inv.seq_ops)
-        if (a.cue_index >= 0) ++placements[a.package][a.cue_index];
 
     campaign::OpeningAudio opening(chapter);
     for (const auto& cue : inv.cues) opening.collect(cue.package, cue.path);
@@ -149,15 +167,17 @@ void add_zone_plans(const Linker& lk, const campaign::ChapterSpec& chapter,
     shared.insert(chapter.assets.begin(), chapter.assets.end());
     for (size_t zone = 0; zone < chapter.zones.size(); ++zone) {
         const auto& levels = chapter.zones[zone];
-        if (levels.empty()) continue;
+        if (levels.empty() || !std::all_of(levels.begin(), levels.end(), [&](const auto& l) { return held.count(l); }))
+            continue;
         auto resident = shared;
         resident.insert(levels.begin(), levels.end());
         for (const auto& pkg : shared) resident.insert(pkg + "_LOC");
         for (const auto& level : levels) resident.insert(level + "_LOC");
-        std::vector<int> placed(count), linked(count);
+        std::vector<int> placed(count), linked(count), spoken(count);
         for (const auto& pkg : resident) {
             for (auto [i, n] : placements[pkg]) placed[i] += n;
             for (auto [i, n] : references[pkg]) linked[i] += n;
+            for (auto [i, n] : lines[pkg]) spoken[i] += n;
         }
         auto ends = [](const std::string& s, const std::string& suffix) {
             return s.size() >= suffix.size() && !s.compare(s.size() - suffix.size(), suffix.size(), suffix);
@@ -195,6 +215,7 @@ void add_zone_plans(const Linker& lk, const campaign::ChapterSpec& chapter,
                      (path.find("A_Props_Interactive.") == 0 && sizes[i] < 64 * 1024)) tier = 1;
             else if (cue.category == "music") tier = !film && ends(path, "_01") ? 2 : 8;
             else if (breath) tier = 2;
+            else if (spoken[i]) tier = 3;
             else if (placed[i]) {
                 if (cue.sound_group == "OutdoorAmbientProps") tier = 7;
                 else if (cue.sound_group == "OutdoorAmbient") tier = 4;
@@ -212,18 +233,32 @@ void add_zone_plans(const Linker& lk, const campaign::ChapterSpec& chapter,
         plan.package = "@warm";
         plan.path = std::to_string(zone);
         std::vector<bool> seen(rows.size());
+        // The memory of the plan, by the rule of the reader: a payload once, the head alone of a long wave.
+        std::set<uint32_t> payloads;
+        uint64_t bytes = 0, cut = 0;
+        std::map<int, uint64_t> tiers;
         for (const auto& rank : order) {
             for (int wave : inv.cues[std::get<3>(rank)].waves) {
                 if (!seen[wave]) plan.waves.push_back(wave);
                 seen[wave] = true;
+                auto row = rows[wave];
+                if (!payloads.insert(row.offset).second) continue;
+                row.head = AudioStream::head_bytes(row);
+                if (bytes + row.resident() > AudioPrefetch::kMaxBankWarm) cut += row.resident();
+                else bytes += row.resident(), tiers[std::get<0>(rank)] += row.resident();
             }
         }
+        report << "zone " << zone << " plan waves=" << plan.waves.size() << " payloads=" << payloads.size()
+               << " bytes=" << bytes << " cut=" << cut << " tiers";
+        for (const auto& [tier, n] : tiers) report << ' ' << tier << '=' << n;
+        report << '\n';
         inv.cues.push_back(std::move(plan));
     }
 }
 
+// `levels`: the maps of the story in this bank, the persistent one first.
 Totals convert(const fs::path& dir, const Linker& lk, AudioInventory& inv, const Options& options,
-               const std::string& lang) {
+               const std::string& lang, const campaign::Levels& levels, std::ostream& report) {
     fs::create_directories(dir);
     std::vector<AudioAsset> rows;
     std::vector<uint8_t> payload;
@@ -284,7 +319,13 @@ Totals convert(const fs::path& dir, const Linker& lk, AudioInventory& inv, const
     }
     if (options.packed) {
         const auto path = (dir / "audio.vap").string();
-        if (options.chapter) add_zone_plans(lk, *options.chapter, inv, rows);
+        const auto* chapter = campaign::chapter_for_map(levels.at(0));
+        // The tutorial is not in the table of the campaign: one zone with all its levels.
+        // Its score is the loop of the menu, in a package of its own.
+        campaign::ChapterSpec single;
+        single.zones.push_back(levels);
+        single.assets.push_back("A_M_Menu");
+        add_zone_plans(lk, chapter ? *chapter : single, {levels.begin(), levels.end()}, inv, rows, report);
         require(audio_write_bank(path, rows, inv.cues, payload), "cannot write " + path);
         std::string error;
         auto bank = AudioBank::open(path, error);
@@ -351,8 +392,30 @@ Totals convert(const fs::path& dir, const Linker& lk, AudioInventory& inv, const
     return total;
 }
 
+// Hint 4 is byte-identical in FRA and INT. Hint 5 discriminates them.
+constexpr const char* kSpoken = "A_VO_SP00_CUE.Single.A_VO_SP00_Hint_5_1_Celeste_Cue";
+
+// --sample: one spoken line and nothing else, to prove the way from a language of the PC to the mixer.
+void keep_sample(AudioInventory& inv) {
+    AudioCueInfo cue;
+    for (const auto& one : inv.cues)
+        if (std::string(kSpoken).find(one.path) != std::string::npos && !one.waves.empty()) cue = one;
+    require(!cue.waves.empty(), "no sample cue");
+    std::vector<AudioWaveInfo> waves;
+    for (auto& index : cue.waves) {
+        waves.push_back(inv.waves.at(size_t(index)));
+        index = int(waves.size()) - 1;
+    }
+    inv.waves = std::move(waves);
+    inv.cues = {cue};
+    inv.ambients.clear();
+    inv.seq_ops.clear();
+    inv.wave_objects = int(inv.waves.size());
+    inv.cue_objects = 1;
+}
+
 uint64_t verify(const fs::path& dir, MeRuntime& runtime, World& world,
-                const AudioInventory& inv, std::ostream& report) {
+                const AudioInventory& inv, std::ostream& report, bool sample) {
     auto& lk = runtime.linker;
     for (const auto& pkg : lk.packages()) pkg->release_bytes();
     size_t samples = 0, nonzero = 0;
@@ -384,6 +447,7 @@ uint64_t verify(const fs::path& dir, MeRuntime& runtime, World& world,
     const Class* type = lk.find_class("Engine.SoundCue");
     int checked = 0;
     for (Object* o : lk.objects()) {
+        if (sample) break;
         if (!o || !o->package || !inv.cues_per_package.count(o->package->name()) || !o->is_a(type)) continue;
         AudioCueInfo live;
         require(audio_capture_cue(o, &live, has_wave), "cannot capture " + o->path());
@@ -399,7 +463,7 @@ uint64_t verify(const fs::path& dir, MeRuntime& runtime, World& world,
         }
         ++checked;
     }
-    require(checked == inv.cue_objects, "incomplete live cue census");
+    require(sample || checked == inv.cue_objects, "incomplete live cue census");
     report << "AudioRuntime ready=1 live_cues=" << checked << " assets=" << audio.stats().assets << '\n';
     auto play = [&](const std::string& name, int seconds = 3) {
         auto* cue = audio.find_cue(name);
@@ -422,12 +486,16 @@ uint64_t verify(const fs::path& dir, MeRuntime& runtime, World& world,
         require(!audio.mixer().playing(id) && !nonzero, "cue did not drain: " + name);
         return signature;
     };
+    if (sample) {
+        const uint64_t voice = play(kSpoken, 9);
+        audio.shutdown_output();
+        return voice;
+    }
     play("A_Material_Footstep.MetalGantry._02_Female_FootStepWalk");
     play("A_Character_Effects.Movement.Vault");
     play("A_Ambience_Wind.Wind.WindHard");
     play("A_VO_SP00_CUE.Single.A_VO_SP00_Opening_1_1_Merc_Cue");
-    // Hint 4 is byte-identical in FRA and INT. Hint 5 discriminates them.
-    const std::string celeste = "A_VO_SP00_CUE.Single.A_VO_SP00_Hint_5_1_Celeste_Cue";
+    const std::string celeste = kSpoken;
     const uint64_t voice = play(celeste, 9);
     const auto before = audio.stats().encoded_bytes;
     require(play(celeste, 9) == voice, "voice replay changed the PCM");
@@ -560,7 +628,7 @@ void cook_chapter(const Options& options, const std::string& lang, const fs::pat
     // header, payload, cue index and caption has survived readback.
     const auto staging = options.output / (lang + ".pending");
     require(fs::create_directories(staging), "expected a new staging directory: " + staging.string());
-    const auto total = convert(staging, lk, inv, options, lang);
+    const auto total = convert(staging, lk, inv, options, lang, maps, report);
     fs::rename(staging, dir);
     report << chapter.id << ' ' << lang << " sets=" << options.sets << " maps=" << maps.size()
            << " overlays=" << overlay_count << " cues=" << inv.cue_objects
@@ -699,7 +767,7 @@ uint64_t cook(const Options& options, const std::string& lang, std::ostream& rep
         std::string error;
         if (!audio_build_inventory(lk, sources, &inv, &error)) throw std::runtime_error(error);
         require(!inv.graph_missing && !inv.wave_problems, "incomplete SP01 audio graph");
-        const auto total = convert(dir, lk, inv, options, lang);
+        const auto total = convert(dir, lk, inv, options, lang, levels, report);
         report << lang << " waves=" << inv.wave_objects << " files=" << total.files
                << " disk_bytes=" << total.bytes << '\n';
         return 0;
@@ -723,6 +791,7 @@ uint64_t cook(const Options& options, const std::string& lang, std::ostream& rep
     std::vector<std::string> levels{"TdGame"};
     for (const auto& pkg : lk.packages())
         if (!pkg->name().compare(0, 9, "Tutorial_")) levels.push_back(pkg->name());
+    const campaign::Levels maps(levels.begin() + 1, levels.end());
     // No music group is exported by SP00. Use the game's real menu loop as
     // a separate music probe rather than assigning a track to the tutorial.
     for (const std::string name : {"Tutorial_p_LOC", "Tutorial_Aud_LOC", "A_M_Menu"}) {
@@ -746,6 +815,7 @@ uint64_t cook(const Options& options, const std::string& lang, std::ostream& rep
         require(inv.waves_per_package[pkg->name()] == waves && inv.cues_per_package[pkg->name()] == cues,
                 pkg->name() + ": incomplete export census");
     }
+    if (options.sample) keep_sample(inv);
     report << "\n[" << lang << "]\n";
     for (const auto& name : levels)
         report << name << " cues=" << inv.cues_per_package[name] << " waves=" << inv.waves_per_package[name] << '\n';
@@ -760,7 +830,7 @@ uint64_t cook(const Options& options, const std::string& lang, std::ostream& rep
     report << "cues=" << inv.cue_objects << " with_waves=" << inv.cue_objects - empty
            << " empty=" << empty << " nodes=" << inv.graph_nodes << " empty_slots=" << inv.empty_slots
            << " unresolved=" << inv.graph_missing << '\n';
-    const auto total = convert(dir, lk, inv, options, lang);
+    const auto total = convert(dir, lk, inv, options, lang, maps, report);
     report << "SP00+TdGame cues=" << inv.cue_objects - inv.cues_per_package["A_M_Menu"]
            << " waves=" << inv.wave_objects - inv.waves_per_package["A_M_Menu"]
            << " seconds=" << total.sp00_seconds << '\n';
@@ -772,7 +842,7 @@ uint64_t cook(const Options& options, const std::string& lang, std::ostream& rep
            << "ima_files=" << total.files << " disk_bytes=" << total.bytes << " MB=" << total.bytes / 1e6
            << " MiB=" << total.bytes / 1048576.0 << " max_cached_ima_bytes=" << total.resident
            << " largest_ima_bytes=" << total.largest << '\n';
-    return verify(dir, runtime, world, inv, report);
+    return verify(dir, runtime, world, inv, report, options.sample);
 }
 
 }  // namespace
@@ -780,7 +850,7 @@ uint64_t cook(const Options& options, const std::string& lang, std::ostream& rep
 int main(int argc, char** argv) try {
     if (argc < 3) {
         std::fprintf(stderr, "usage: me_cook_audio <data root> <output root> [--loc <expanded LOC dir>] "
-                             "[--lang FRA|INT] ... [--levels <SP01 zone.levels>] [--plain <dir>] "
+                             "[--sample] [--lang INT|FRA|DEU|ESN|ITA|POL|RUS] ... [--levels <SP01 zone.levels>] [--plain <dir>] "
                              "[--chapter sp01b|sp02 --sets E0,E2|J0,J1|all] [--format vap|loose|vst] [--rate 24000|native]\n");
         return 2;
     }
@@ -790,6 +860,10 @@ int main(int argc, char** argv) try {
     options.plain = options.root / "plain";
     for (int i = 3; i < argc; ++i) {
         const std::string key = argv[i];
+        if (key == "--sample") {
+            options.sample = true;
+            continue;
+        }
         require(i + 1 < argc, "missing value for " + key);
         const std::string value = argv[++i];
         if (key == "--levels") options.levels = value;
@@ -815,7 +889,8 @@ int main(int argc, char** argv) try {
     }
     if (!options.captions_only && !options.chapter)
         for (const auto& lang : options.languages)
-            require(lang == "INT" || lang == "FRA", "PC gameplay boot requires FRA or INT");
+            require(std::string("INT FRA DEU ESN ITA POL RUS").find(lang) != std::string::npos,
+                    lang + " has no voices we cook: me_cook_captions writes its lines for the English ones");
     require(!options.captions_only || !options.levels.empty(), "--format vst requires --levels");
     require(options.chapter ? options.levels.empty() && options.packed && !options.sets.empty() : options.sets.empty(),
             "use --chapter with --sets and packed output, without --levels");
@@ -827,9 +902,11 @@ int main(int argc, char** argv) try {
               "Includes TdGame shared exports and one separate menu music probe (A_M_Menu).\n" : "SP01 IMA ADPCM\n");
     std::map<std::string, uint64_t> voices;
     for (const auto& lang : options.languages) voices[lang] = cook(options, lang, report);
-    if (!options.chapter && options.levels.empty() && voices.size() == 2) {
-        require(voices["FRA"] != voices["INT"], "FRA and INT produced identical Hint 5 PCM");
-        report << "\nFRA/INT Celeste PCM differs: yes\n";
+    if (!options.chapter && options.levels.empty() && voices.size() > 1) {
+        std::set<uint64_t> spoken;
+        for (const auto& [lang, voice] : voices) spoken.insert(voice);
+        require(spoken.size() == voices.size(), "two languages produced identical Hint 5 PCM");
+        report << "\nCeleste PCM differs in " << voices.size() << " languages: yes\n";
     }
     const auto text = report.str();
     write_bytes(options.output / "report.txt", text.data(), text.size());

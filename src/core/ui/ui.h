@@ -225,7 +225,7 @@ public:
     Name alias(Object* widget, Name key);
     // Fires the UI events of this class in the sequence of the widget (UIEvent_OnClick and so on).
     bool fire(Object* widget, const char* event_class, int32_t player, Object* activator = nullptr);
-    void sound(Name cue, int32_t player);
+    bool sound(Name cue, int32_t player);  // true: the skin has this name
     // Calls a delegate such as "OnClicked". `result` receives a bool result. False when nobody listens.
     bool delegate(Object* object, const char* name, const std::vector<uint8_t>& parameters, bool* result = nullptr);
     const float* viewport() const { return viewport_; }  // width, height

@@ -20,18 +20,33 @@ for p in $O/plain $O/sp01_z0/plain; do u=$(ls $p/*.upk | wc -l); a=$(find $p -na
 echo bodies-ok
 room() { while [ "$(jobs -rp | wc -l)" -ge "${JOBS:-4}" ]; do sleep 1; done; }
 pids=()
+# the languages of the card, the first one first. The converter of a player takes the one of the PC game when none is
+# asked for (me_languages.py choose); this recipe takes the two that the earlier cooks of the sounds have
+LANGUAGES=${LANGUAGES:-FRA INT}; languages() { python3 "$SRC/tools/me_languages.py" "$@" --languages "$LANGUAGES"; }
+VOICES=$(languages voices "$C/game"); LETTERS=$(languages letters "$C/game")
 # the bank of Flight, for a commit whose cook writes the plans of each zone (me/opt-2 and later)
-if [ -n "${COOK_AUDIO:-}" ]; then for l in FRA INT; do room; rm -rf $O/sp01b/audio/$l audio-$l
+if [ -n "${COOK_AUDIO:-}" ]; then for l in $VOICES; do room; rm -rf $O/sp01b/audio/$l audio-$l
  ( $H/me_cook_audio "$C" "$S/audio-$l" --plain "$S/audio-plain" --loc "$S/audio-plain" --chapter sp01b --sets all --format vap --lang $l >audio-$l.log 2>&1
-   mv audio-$l/$l $O/sp01b/audio/$l; echo audio-$l-ok ) & pids+=($!); done; fi
+   mv audio-$l/$l $O/sp01b/audio/$l; echo audio-$l-ok ) & pids+=($!); done
+ # The bank of the tutorial has the plan of its one zone.
+ for l in $VOICES; do room; rm -rf $O/audio/$l tutorial-audio-$l
+ ( $H/me_cook_audio "$T/sp00" "$S/tutorial-audio-$l" --loc "$S/audio-plain" --format vap --lang $l >tutorial-audio-$l.log 2>&1
+   mkdir -p $O/audio; mv tutorial-audio-$l/$l $O/audio/$l; echo tutorial-audio-$l-ok ) & pids+=($!); done
+ # The two banks of the Edge have their plans from the same cook.
+ for z in 0 2; do for l in $VOICES; do room; rm -rf $O/sp01_z$z/audio/$l edge-audio-$z-$l
+ ( $H/me_cook_audio "$T" "$S/edge-audio-$z-$l" --levels "$T/sp01_z0/zone$z.levels" --format vap --lang $l >edge-audio-$z-$l.log 2>&1
+   mkdir -p $O/sp01_z$z/audio; mv edge-audio-$z-$l/$l $O/sp01_z$z/audio/$l; echo edge-audio-$z-$l-ok ) & pids+=($!); done; done; fi
 # the pictures of the menus, from the player's packages of the interface; the scenes and their scripts are read as they are
-room; ( rm -rf menus; mkdir menus; python3 "$SRC/tools/me_unpack.py" -o "$S/menus" $(ls $C/game/TdGame/CookedPC/{UI/*,EngineFonts,EngineResources}.upk | grep -vE "_(CHS|CHT|CZE|HUN|JPN|KOR|POL|RUS)") $C/game/TdGame/CookedPC/{IpDrv,Fp,TdMenuContent}.u
+room; ( rm -rf menus; mkdir menus; python3 "$SRC/tools/me_unpack.py" -o "$S/menus" $(ls $C/game/TdGame/CookedPC/{UI/*,EngineFonts,EngineResources}.upk | grep -vE "_(CHS|CHT|CZE|HUN|JPN|KOR|POL|RUS)") $C/game/TdGame/CookedPC/{IpDrv,Fp,TdMenuContent}.u \
+    $(for l in $LETTERS; do echo "$C/game/TdGame/CookedPC/UI/UI_Fonts_Final_$l.upk"; done)
   for f in $C/plain/*.upk; do [ -e menus/${f##*/} ] || ln -s $f menus/; done  # last: never written through
-  $L/me_cook_menus "$S/menus" "$C/game" "$O/menus.meup"
+  $L/me_cook_menus "$S/menus" "$C/game" "$O/menus.meup" $LETTERS
   # what me_menu_packages and MeTitle open (src/core/me_menus.cpp, me_title.cpp), beside the packages in plain
   python3 "$SRC/tools/me_unpack.py" -o "$S/menus" "$C/game/TdGame/CookedPC/Maps/Menu/TdMainMenu.me1"; mkdir -p $O/menus
   for n in EngineFonts DefaultUISkin UI_Fonts_Final UI_Skins TdUIResources TdUI TdUI_FrontEnd TdUI_InGame TdUI_InGame_Tutorial TdUI_Options UI_Fonts_PS3 UI_Menus \
     TdUI_FrontEnd_TimeTrial TdUIResources_CheckpointImages TdMenuContent TdMainMenu IpDrv Fp; do cp -L menus/$n.upk $O/menus/; done
+  # the floor of the title map, with the samples that spare the console a full read of the packages
+  rm -f title.sources; ME_ALC_SEED_OUT=$S/title.sources $H/me_cook_collision title "$C" "$O/menus:$C/plain" "$O/menus" && cp title.sources $O/menus/alc3.sources
   # the city behind the main menu (docs/engine/format-backdrop-map.md), one scene of 14 MB
   mkdir -p city/plain city/light-planes; for f in $C/plain/{Core,Engine,GameFramework,Ts,Tp,TdGame,TdSharedContent,TdSpContent}.upk $S/menus/TdMainMenu.upk; do ln -sfn $f city/plain/; done
   $L/me_sp01_cook "$C" "$S/city" --backdrop TdMainMenu --light 512 --max-diffuse 256 --only scene && mkdir -p $O/menus/city && cp city/tdmainmenu/E0/scene/*.{vsc,vsl,vtex} $O/menus/city/ ) >menus.log 2>&1 & pids+=($!)
@@ -52,3 +67,6 @@ room; ( $L/me_cook_scene "$C" "$C/sp00-vtex" "$S/tutorial" >tutorial.log 2>&1
 rc=0; for p in "${pids[@]}"; do wait $p || rc=1; done
 [ $rc = 0 ] || { grep -am2 -E "^(me|amr)_[a-z0-9_]+: " *.log; exit 1; }
 for d in sp01b/characters sp01_z0/scene/characters; do rm -rf $O/$d; cp -a $CAST/$d $O/$d; done
+# the texts, the letters and the captions; the captions stand in every bank, under the English voices where a language has none
+banks=(); for d in audio sp01_z0/audio sp01_z2/audio sp01b/audio; do [ ! -d $O/$d ] || banks+=(--voices $O/$d); done
+languages card "$C/game" "$O" --fonts "$S/menus" --captions "$L/me_cook_captions" "${banks[@]}" >languages.log 2>&1

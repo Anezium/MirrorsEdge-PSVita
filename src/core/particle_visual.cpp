@@ -1,3 +1,4 @@
+#include "particle_cylinder.h"
 #include "particle_visual.h"
 #include "ue_math.h"
 
@@ -500,33 +501,16 @@ void apply_module(Emitter& e, const Component& c, size_t j, size_t i, bool birth
             const unsigned axis = sphere ? 3 : std::min<unsigned>(m.mode,2);
             const Vec3 center = value(m.value,t);
             const float radius = scalar(m.extra,t);
-            const float halfheight = sphere ? 0 : .5f*scalar(m.third,t);
-            Vec3 dir = primitive_direction(m,rng,axis);
-            Vec3 delta{};
-            if (sphere) {
-                delta = mul(m.flag1 || dot(dir,dir)>1 ? unit(dir) : dir,radius);
-            } else {
-                float v[] = {dir.x,dir.y,dir.z};
-                const float axial = v[axis];
-                v[axis] = 0;
-                Vec3 planar{v[0],v[1],v[2]};
-                const bool on_cap = std::fabs(std::fabs(axial*halfheight)-halfheight) < .0001f;
-                if (m.flag1 && !on_cap) planar = unit(planar);
-                delta = mul(planar,radius);
-                float xyz[] = {delta.x,delta.y,delta.z};
-                xyz[axis] = axial*halfheight;
-                delta = {xyz[0],xyz[1],xyz[2]};
-            }
-            const Vec3 offset = add(center,delta);
-            p.position.set(i,add(p.position.get(i),l.local?offset:normal(c.pose,offset)));
+            const float height = sphere ? 0 : scalar(m.third,t);
+            const Vec3 dir = primitive_direction(m,rng,axis);
+            const CylinderRules rules{axis,m.flag1,m.flag3};
+            const Vec3 offset = sphere ? add(center,mul(m.flag1 || dot(dir,dir)>1 ? unit(dir) : dir,radius))
+                                       : cylinder_offset(dir,center,radius,height,rules);
+            const Vec3 placed = l.local ? offset : normal(c.pose,offset);
+            p.position.set(i,add(p.position.get(i),placed));
             if (m.flag2) {
-                if (!sphere && m.flag3 && l.local) {
-                    if (axis == 0) delta.x = 0;
-                    if (axis == 1) delta.y = 0;
-                    if (axis == 2) delta.z = 0;
-                }
                 const Distribution& scale = sphere ? m.third : m.visual->cylinder_velocity;
-                const Vec3 v = l.local ? delta : sub(normal(c.pose,offset),center);
+                const Vec3 v = sphere ? sub(placed,center) : cylinder_speed(placed,center,rules);
                 add_velocity(p,i,mul(v,scalar(scale,t,1)),true);
             }
         }

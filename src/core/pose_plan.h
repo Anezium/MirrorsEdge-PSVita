@@ -183,6 +183,17 @@ struct PoseOffset {
     }
 };
 
+// Three settings of a clip node about the first bone, for a clip whose root is somewhere in the level
+// (UAnimNodeSequence::GetAnimationPose 0x00d05080).
+struct RootRules {
+    bool from_first = false;  // bIgnoreRootOffset: its place, less the place of the first frame
+    bool no_turn = false, no_place = false;  // bZeroRootRotation, bZeroRootTranslation
+    void finish(BoneXform& x) const {
+        if (no_turn) x.rot = {};
+        if (no_place) x.pos = {};
+    }
+};
+
 struct ClipPose {
     const SeqBinding* clip = nullptr;
     std::shared_ptr<const PoseOffset> offset;
@@ -193,6 +204,7 @@ struct ClipPose {
     bool looping = false;
     bool still = false;       // the root keeps its first rotation: it is discarded, or turns the actor
     uint8_t options[3]{};     // RootBoneOption
+    RootRules rules;
     Quat mesh_to_comp, comp_to_mesh;
 
     BoneXform root_at(float t) const;
@@ -264,6 +276,15 @@ struct BoneShift {
     size_t bone;
     Vec3 shift;
     bool own_space;
+    float strength;
+    void apply(const SkelMesh& mesh, BoneXform* local) const;
+};
+
+// An arm of Faith and what it holds follow her view: turned along the axes of the mesh, then moved.
+struct BoneAim {
+    size_t bone;
+    Quat turn;
+    Vec3 shift;
     float strength;
     void apply(const SkelMesh& mesh, BoneXform* local) const;
 };
@@ -347,7 +368,7 @@ struct HeadLook {
 // A plan can wait while a level leaves. animtree_remove_level reads it before that only if it points at
 // something that goes: a new pointer here has to be known to `names_departing` there.
 struct PosePlan {
-    enum class Do : uint8_t { Clip, Mask, Aim, Hide, Bind };
+    enum class Do : uint8_t { Clip, Rest, Mask, Aim, Hide, Bind, Blend };  // Rest: the reference pose
     struct Step {
         Do what;
         int16_t into = 0;         // accumulator that receives the result
@@ -371,6 +392,7 @@ struct PosePlan {
     std::vector<BoneShift> shifts;
     std::vector<LimbPull> limbs;  // in the order of the tree
     std::vector<BoneTurn> turns;
+    std::vector<BoneAim> arms;
     HeadLook look;            // last: the chest and its springs come before
     Quat comp_to_mesh;
 
@@ -387,6 +409,7 @@ struct PoseWork {
 
 // The controls of a pose, in the order of the tree. Null `bones` for all of them.
 void apply_controls(const std::vector<BoneShift>& shifts, const std::vector<LimbPull>& limbs, const std::vector<BoneTurn>& turns,
+                    const std::vector<BoneAim>& arms,
                     const HeadLook& look, const SkelMesh& mesh, const BoneSet* bones, BoneXform* local);
 // Writes the local transforms of `bones` to `out`, indexed by bone.
 void evaluate_pose(const PosePlan& plan, const BoneSet& bones, PoseWork& work, BoneXform* out);

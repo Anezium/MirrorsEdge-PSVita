@@ -757,7 +757,7 @@ def drop(v, r):
 def met(m, hit):
     """What a contact of this case adds: the actor and the component."""
     if real(struct.unpack('<I', m.uc.mem_read(hit + 0x20, 4))[0]) < 1:
-        m.uc.mem_write(hit + 4, struct.pack('<I', m.objects['thing']))
+        m.uc.mem_write(hit + 4, struct.pack('<I', m.objects['other' if m.log['values'].get('meets') else 'thing']))
         m.uc.mem_write(hit + 0x30, struct.pack('<I', m.objects['solid']))
 
 
@@ -774,6 +774,8 @@ def looked_down(m, this, args):
 
 
 def blow(m, this, args):
+    if m.log['values'].get('meets'):
+        return  # another pawn is no wall, 0x00efe520
     n = m.log['event.HitWall'] = m.log.get('event.HitWall', 0) + 1
     if n == m.log['values']['leaves']:
         m.uc.mem_write(this + 0x68, bytes([0]))
@@ -786,28 +788,30 @@ def landed(m, this, args):
     m.uc.mem_write(this + 0x68, bytes([0]))
 
 
-case('falling', 0x12C0980, 0x12C2980, 'src/core/movement.cpp:2830',
-     {'self': 'TdPlayerPawn', 'brain': 'TdPlayerController', 'cylinder': 'CylinderComponent', 'volume': 'GravityVolume', 'mesh': 'TdSkeletalMeshComponent', 'thing': 'StaticMeshActor', 'solid': 'StaticMeshComponent', 'landing': 'TdMove_Landing'},
-     [F('dt', 'f', .001, .16, far=False), F('iteration', 'i', 0, 7, far=False), F('volume.GravityZ', 'f', choices=[bits(-520.), bits(-1040.), bits(-300.)]), F('self.GravityModifier', 'f', choices=[bits(1.), bits(1.), bits(.6)]), F('leaves', 'i', choices=[0, 0, 0, 0, 1, 2]), F('self.Physics', 'y', choices=[2]), *axes('self.Location', -3000, 3000, far=False), *axes('self.Velocity', -900, 900, far=False),
-      *axes('self.Acceleration', -3000, 3000, far=False), F('self.Rotation', 'i', -9000, 9000, far=False), F('self.Rotation+4', 'i', -32768, 32767, far=False), F('self.Rotation+8', 'i', choices=[0]), F('self.AirControl', 'f', choices=[0, bits(.05), bits(.1), bits(.35), bits(1.)]), F('self.AccelRate', 'f', choices=[bits(2048.), bits(6144.), bits(600.)]), F('self.GroundSpeed', 'f', choices=[bits(720.), bits(400.), bits(150.)]),
-      F('self.WalkableFloorZ', 'f', .6, .8, far=False), F('self.MaxStepHeight', 'f', 20, 40, far=False), F('self.bLockBase', 'b', choices=[1]), F('self.bJustTeleported', 'b'), F('self.bCollideWorld', 'b', choices=[1]), F('self.bDeleteMe', 'b', choices=[0]), F('self.bDirectHitWall', 'b', choices=[1]), F('self.bStatic', 'b', choices=[0]),
-      F('self.bForceRegularVelocity', 'b', choices=[0, 0, 0, 1]), F('self.bForceRMVelocity', 'b', choices=[0, 0, 1]), *axes('self.RMVelocity', -500, 500, far=False), F('mesh.RootMotionMode', 'y', choices=[0, 0, 0, 0, 1, 2, 3]), F('mesh.PreviousRMM', 'y', choices=[0, 1, 1, 2, 3]), *[F(f'mesh.RootMotionDelta+{16 + n}', 'f', -20, 20, far=False) for n in XYZ],
-      F('self.MovementState', 'y', choices=[2, 2, 2, 25, 72]), F('self.EnterFallingHeight', 'f', -4000, 4000, far=False), F('landing.HardLandingHeight', 'f', choices=[bits(530.)]), F('self.EvadeTimer', 'f', choices=[0]), F('brain.bNotifyApex', 'b'),
-      F('thing.bExludeFootMoves', 'b', choices=[0, 0, 1]), F('thing.bExludeHandMoves', 'b', choices=[0, 0, 1]), F('solid.bDenyFootMoves', 'b', choices=[0, 0, 1]), F('solid.bDenyHandMoves', 'b', choices=[0, 0, 1]), F('self.bUncontrolledSlide', 'b', choices=[0]), F('self.LastFootstepMaterial', 'r:solid', choices=[0]),
-      F('volume.bWaterVolume', 'b', choices=[0]), *axes('volume.ZoneVelocity', -60, 60, far=False), F('volume.TerminalVelocity', 'f', choices=[bits(3500.), bits(700.)]), F('volume.FluidFriction', 'f', choices=[bits(.3)]), F('self.Buoyancy', 'f', choices=[bits(1.)]),
-      F('cylinder.CollisionRadius', 'f', 20, 40, far=False), F('cylinder.CollisionHeight', 'f', 40, 95, far=False), F('cylinder.Translation', 'f', choices=[0]), F('cylinder.Translation+4', 'f', choices=[0]), F('cylinder.Translation+8', 'f', choices=[0]),
-      *[f for i in range(DROPS) for f in contact(f'm{i}')], *[f for i in range(GLANCES) for f in contact(f't{i}')]],
-     [*out3('self.Location'), *out3('self.Velocity'), *out3('self.Acceleration'), *out3('self.RMVelocity'), *out3('self.Floor'), *[(f'mesh.RootMotionDelta+{16 + n}', 'f') for n in XYZ], ('self.Physics', 'y'), ('self.bJustTeleported', 'b'), ('self.EvadeTimer', 'f'), ('brain.bNotifyApex', 'b'),
-      ('event.HitWall', 'i'), ('event.Landed', 'i'), ('event.NotifyLanded', 'i'), ('event.NotifyJumpApex', 'i'), ('event.timer', 'b'), ('event.moves', 'i'), ('event.traces', 'i'), *[o for i in range(LOOKS) for side in ('start', 'end') for o in out3(f't{i}.{side}')]],
-     title='ATdPlayerPawn::vf_1F8, the fall', args=['dt', 'iteration'], host_args=[], shape=drop,
-     refs={'self.CylinderComponent': 'cylinder', 'self.CollisionComponent': 'cylinder', 'self.Controller': 'brain', 'self.PhysicsVolume': 'volume', 'self.Mesh': 'mesh', 'brain.Pawn': 'self'},
-     code=[(0xB976D0, 0xB97730), (0xB972D0, 0xB972E0), (0xEF90F0, 0xEF9160), (0xEFA230, 0xEFA279), (0xEF9260, 0xEF9318), (0xEF9AA0, 0xEF9DC4), (0xF01510, 0xF01C4C), (0x12B74E0, 0x12B785E), (0x12B0E90, 0x12B0EAE), (0x12B5EB0, 0x12B74DB), (0x12C2980, 0x12C29A7), (0x12BEB80, 0x12BEC1A), (0xF00A10, 0xF00C2C), TURNED, MATRIX, (0x4250E0, 0x42519E)],
-     scratch={0x205684C: 4}, tables=SINES, globals={0x1F78AA0: 0x5A5A, 0x1FFBCA4: 0x3000, 0x205684C: 0, 0x205614C: LANDING, 0x20567F4: 0x7400, 0x20567F8: 0},
-     stubs={0xC12050: Stub('MoveActor', 5, fell), 0xC14910: Stub('SingleLineCheck', 7, looked_down), 0xB93830: Stub('the box of the pawn', 1, cylinder), 0xF2DFE0: Stub('IsHumanControlled', 0, lambda m, this, args: 1),
-            0x10FC960: Stub('the default landing', 1, lambda m, this, args: m.objects['landing']), 0xEF36F0: Stub('SetTimer', 5, timer), 0xEFE520: Stub('the blow', 5, blow), 0xEFF5A0: Stub('processLanded', 6, landed), 0xFA6B60: Stub('NotifyJumpApex', 0, told('NotifyJumpApex')),
-            0x12BA050: Stub('OffsetMeshXY', 4, lambda m, this, args: 0), 0x11F9620: Stub('is it a material of the game', 0, first_word)},
-     near={**{k: 2e-3 for k, _ in out3('self.Location')}, **{k: 2e-2 for k, _ in out3('self.Velocity')}, **{k: 1e-3 for k, _ in out3('self.Acceleration')}, **{k: 1e-2 for i in range(LOOKS) for side in ('start', 'end') for k, _ in out3(f't{i}.{side}')}},
-     note='the world answers from the case. No water. What follows the landing and the blow are other functions')
+for name, pc, end, pawn, mind, human, title, more in (('falling', 0x12C0980, 0x12C2980, 'TdPlayerPawn', 'TdPlayerController', 1, 'ATdPlayerPawn::vf_1F8, the fall', []),
+                                                    ('bot_falling', 0xF07B30, 0xF091AA, 'TdBotPawn', 'TdAIController', 0, 'APawn::vf_1F8, the fall of a policeman', [(0xB5F7A0, 0xB5F7A3), (0xB99630, 0xB99633)])):
+    case(name, pc, end, 'src/core/movement.cpp:2830',
+         {'self': pawn, 'brain': mind, 'cylinder': 'CylinderComponent', 'volume': 'GravityVolume', 'mesh': 'TdSkeletalMeshComponent', 'thing': 'StaticMeshActor', 'solid': 'StaticMeshComponent', 'landing': 'TdMove_Landing', **({} if human else {'other': 'TdPlayerPawn'})},
+         [F('dt', 'f', .001, .16, far=False), *([] if human else [F('meets', 'b', choices=[0, 0, 0, 1])]), F('iteration', 'i', 0, 7, far=False), F('volume.GravityZ', 'f', choices=[bits(-520.), bits(-1040.), bits(-300.)]), F('self.GravityModifier', 'f', choices=[bits(1.), bits(1.), bits(.6)]), F('leaves', 'i', choices=[0, 0, 0, 0, 1, 2]), F('self.Physics', 'y', choices=[2]), *axes('self.Location', -3000, 3000, far=False), *axes('self.Velocity', -900, 900, far=False),
+          *axes('self.Acceleration', -3000, 3000, far=False), F('self.Rotation', 'i', -9000, 9000, far=False), F('self.Rotation+4', 'i', -32768, 32767, far=False), F('self.Rotation+8', 'i', choices=[0]), F('self.AirControl', 'f', choices=[0, bits(.05), bits(.1), bits(.35), bits(1.)]), F('self.AccelRate', 'f', choices=[bits(2048.), bits(6144.), bits(600.)]), F('self.GroundSpeed', 'f', choices=[bits(720.), bits(400.), bits(150.)]),
+          F('self.WalkableFloorZ', 'f', .6, .8, far=False), F('self.MaxStepHeight', 'f', 20, 40, far=False), *([F('self.bLockBase', 'b', choices=[1])] if human else []), F('self.bJustTeleported', 'b'), F('self.bCollideWorld', 'b', choices=[1]), F('self.bDeleteMe', 'b', choices=[0]), F('self.bDirectHitWall', 'b', choices=[1]), F('self.bStatic', 'b', choices=[0]),
+          F('self.bForceRegularVelocity', 'b', choices=[0, 0, 0, 1]), F('self.bForceRMVelocity', 'b', choices=[0, 0, 1]), *axes('self.RMVelocity', -500, 500, far=False), F('mesh.RootMotionMode', 'y', choices=[0, 0, 0, 0, 1, 2, 3]), F('mesh.PreviousRMM', 'y', choices=[0, 1, 1, 2, 3]), *[F(f'mesh.RootMotionDelta+{16 + n}', 'f', -20, 20, far=False) for n in XYZ],
+          F('self.MovementState', 'y', choices=[2, 2, 2, 25, 72]), F('self.EnterFallingHeight', 'f', -4000, 4000, far=False), F('landing.HardLandingHeight', 'f', choices=[bits(530.)]), F('self.EvadeTimer', 'f', choices=[0]), F('brain.bNotifyApex', 'b'),
+          F('thing.bExludeFootMoves', 'b', choices=[0, 0, 1]), F('thing.bExludeHandMoves', 'b', choices=[0, 0, 1]), F('solid.bDenyFootMoves', 'b', choices=[0, 0, 1]), F('solid.bDenyHandMoves', 'b', choices=[0, 0, 1]), F('self.bUncontrolledSlide', 'b', choices=[0]), F('self.LastFootstepMaterial', 'r:solid', choices=[0]),
+          F('volume.bWaterVolume', 'b', choices=[0]), *axes('volume.ZoneVelocity', -60, 60, far=False), F('volume.TerminalVelocity', 'f', choices=[bits(3500.), bits(700.)]), F('volume.FluidFriction', 'f', choices=[bits(.3)]), F('self.Buoyancy', 'f', choices=[bits(1.)]),
+          F('cylinder.CollisionRadius', 'f', 20, 40, far=False), F('cylinder.CollisionHeight', 'f', 40, 95, far=False), F('cylinder.Translation', 'f', choices=[0]), F('cylinder.Translation+4', 'f', choices=[0]), F('cylinder.Translation+8', 'f', choices=[0]),
+          *[f for i in range(DROPS) for f in contact(f'm{i}')], *[f for i in range(GLANCES) for f in contact(f't{i}')]],
+         [*out3('self.Location'), *out3('self.Velocity'), *out3('self.Acceleration'), *out3('self.RMVelocity'), *out3('self.Floor'), *[(f'mesh.RootMotionDelta+{16 + n}', 'f') for n in XYZ], ('self.Physics', 'y'), ('self.bJustTeleported', 'b'), ('self.EvadeTimer', 'f'), ('brain.bNotifyApex', 'b'),
+          ('event.HitWall', 'i'), ('event.StuckOnPawn', 'i'), ('event.Landed', 'i'), ('event.NotifyLanded', 'i'), ('event.NotifyJumpApex', 'i'), ('event.timer', 'b'), ('event.moves', 'i'), ('event.traces', 'i'), *[o for i in range(LOOKS) for side in ('start', 'end') for o in out3(f't{i}.{side}')]],
+         title=title, args=['dt', 'iteration'], host_args=[], shape=drop,
+         refs={'self.CylinderComponent': 'cylinder', 'self.CollisionComponent': 'cylinder', 'self.Controller': 'brain', 'self.PhysicsVolume': 'volume', 'self.Mesh': 'mesh', 'brain.Pawn': 'self'},
+         code=[*more, (0xB976D0, 0xB97730), (0xB972D0, 0xB972E0), (0xEF90F0, 0xEF9160), (0xEFA230, 0xEFA279), (0xEF9260, 0xEF9318), (0xEF9AA0, 0xEF9DC4), (0xF01510, 0xF01C4C), (0x12B74E0, 0x12B785E), (0x12B0E90, 0x12B0EAE), (0x12B5EB0, 0x12B74DB), (0x12C2980, 0x12C29A7), (0x12BEB80, 0x12BEC1A), (0xF00A10, 0xF00C2C), TURNED, MATRIX, (0x4250E0, 0x42519E)],
+         scratch={0x205684C: 4}, tables=SINES, globals={0x1F78AA0: 0x5A5A, 0x1FFBCA4: 0x3000, 0x205684C: 0, 0x205614C: LANDING, 0x20567F4: 0x7400, 0x20567F8: 0},
+         stubs={0xC12050: Stub('MoveActor', 5, fell), 0xC14910: Stub('SingleLineCheck', 7, looked_down), 0xB93830: Stub('the box of the pawn', 1, cylinder), 0xF2DFE0: Stub('IsHumanControlled', 0, lambda m, this, args, human=human: human),
+                0x10FC960: Stub('the default landing', 1, lambda m, this, args: m.objects['landing']), 0xEF36F0: Stub('SetTimer', 5, timer), 0xEFE520: Stub('the blow', 5, blow), 0xEFF5A0: Stub('processLanded', 6, landed), 0xFA6B60: Stub('NotifyJumpApex', 0, told('NotifyJumpApex')),
+                0xEFA060: Stub('StuckOnPawn', 1, told('StuckOnPawn')), 0x12BA050: Stub('OffsetMeshXY', 4, lambda m, this, args: 0), 0x11F9620: Stub('is it a material of the game', 0, first_word)},
+         near={**{k: 2e-3 for k, _ in out3('self.Location')}, **{k: 2e-2 for k, _ in out3('self.Velocity')}, **{k: 1e-3 for k, _ in out3('self.Acceleration')}, **{k: 1e-2 for i in range(LOOKS) for side in ('start', 'end') for k, _ in out3(f't{i}.{side}')}},
+         note='the world answers from the case. No water. What follows the landing and the blow are other functions')
 
 
 # Is she near enough and in front of a policeman: then the lines of sight are asked, a function with its own case.
@@ -996,3 +1000,144 @@ FALLS = {k: RUNNER[k] for k in ('link', 'from', 'to')}
 case('link_speed', 0x123B7F0, 0x123B93E, 'src/core/me_path.cpp:1058', FALLS, FALL, [('ret', 'f'), *out3('place')], title='UTdReachSpec::vf_148, the speed for a fall', this='link', args=['&place'], host_args=[], ret='f', blocks={'place': 12},
      refs={'link.Start': 'from', 'link.End': 'to'}, globals={0x1FFBCA4: 0x3000}, stubs={0xB822D0: RUNNER_STUBS[0xB822D0]}, shape=to_a_link)
 case('link_falls', 0x1239F90, 0x1239F9C, 'src/core/me_path.cpp:1053', {'link': 'TdReachSpec'}, [F('link.reachFlags', 'i', 0, 255)], [('ret', 'b')], title='UTdReachSpec::vf_144, a link that goes down', this='link', args=[0], host_args=[], ret='b')
+
+# What the end of a landing asks: how many points are left, whether he must walk to the next one, how far the way goes on.
+case('points_left', 0x11E7FB0, 0x11E7FC3, 'src/core/me_ai.cpp:td_points_left', {'self': 'TdAIController', 'goal': 'NavigationPoint'}, [F('route+548', 'i', 0, 60, far=False), F('route+1268', 'i', choices=[0, 1])], [('ret', 'i')],
+     title='ATdAIController::PointsLeftInPath', this='route', ret='i', host_args=[], blocks={'route': 1280}, note='route+548 is the count of RouteCache and route+1268 is MoveGoal')
+
+
+def script_corner(v, r):
+    """The legs of three nodes near the limits of the rule: his way to the first, and two corners."""
+    if r.random() < .1:
+        return
+    turn, at = r.uniform(-math.pi, math.pi), [real(v[f'pawn.Location+{n}']) for n in XYZ]
+    first = turn
+    for k in range(3):
+        far = r.choice([r.uniform(3, 60), r.uniform(5, 700), r.choice([300., 350., 400., 450., 500.]) + r.uniform(-25, 25)])
+        at = [at[0] + far * math.cos(turn), at[1] + far * math.sin(turn), at[2] + r.choice([0., r.uniform(-60, 60)])]
+        for n, x in zip(XYZ, at):
+            v[f'node{k}.Location+{n}'] = bits(x)
+            if not k:
+                v[f'bot.Destination+{n}'] = bits(x)
+        turn += r.choice([0., math.acos(r.choice([.7, .5, .2, -.1, -.3, -.5])) * r.choice([1, -1]) + r.uniform(-.05, .05), r.uniform(-math.pi, math.pi)])
+    heading = first + r.choice([0., r.uniform(-.4, .4), r.uniform(-math.pi, math.pi)])
+    v.update({'pawn.DirectionOfMovement+0': bits(math.cos(heading)), 'pawn.DirectionOfMovement+4': bits(math.sin(heading)), 'pawn.DirectionOfMovement+8': 0})
+
+
+for head, tail in (('PathNode', ''), ('TdMoveNode_GrabHeave', '_from_ledge')):
+    KINDS = {'node0': head, 'node1': 'TdMoveNode_Vault', 'node2': 'TdMoveNode_Vault'}
+    case('script_forced_to_walk' + tail, 0x11ED320, 0x11ED909, 'src/core/me_path.cpp:forced_to_walk', {'bot': 'TdAIController', 'pawn': 'TdBotPawn', **KINDS},
+         [F('offset', 'i', choices=[0, 1, 1, 1, 2, 3]), *axes('pawn.Location', -3000, 3000, far=False), *axes('bot.Destination', -3000, 3000, far=False), *[f for k in KINDS for f in axes(f'{k}.Location', -3000, 3000, far=False)],
+          *axes('pawn.DirectionOfMovement', -1, 1, far=False), F('pawn.CurrentWalkingState', 'y', choices=[0, 1, 2, 3, 4, 4]), *[F(f'{k}.bNeedsVelocityToTrigger', 'b', choices=[0, 1, 1, 1]) for k in KINDS], *[F(f'{k}.bForceWalkToStartNode', 'b', choices=[0, 0, 0, 1]) for k, c in KINDS.items() if c.startswith('TdMoveNode')]],
+         [('ret', 'b')], title='ATdAIController::IsForcedToWalkToNextNode, as the script asks', this='bot', args=['offset'], ret='b', host='forced_walk_native', host_args=[], shape=script_corner,
+         refs={'bot.Pawn': 'pawn', 'bot.myPawn': 'pawn', 'pawn.Controller': 'bot', 'pawn.myController': 'bot', **{f'bot.RouteCache[{k}]': f'node{k}' for k in range(3)}}, arrays={'bot.RouteCache': 3}, code=[(0x11E7C00, 0x11E7C9B)],
+         stubs={0x11EB960: is_a('TdMoveNode_GrabHeave', *[k for k, c in KINDS.items() if c == 'TdMoveNode_GrabHeave']), 0x11EB900: is_a('TdMoveNode', *[k for k, c in KINDS.items() if c.startswith('TdMoveNode')])})
+
+
+def placed(m, this, args):
+    m.uc.mem_write(args[0] + 0xE8, bytes(m.uc.mem_read(args[1], 12)))
+    return 1
+
+
+def side_ray(m, this, args):
+    looked(m, this, args)
+    n = m.log['event.traces'] - 1
+    m.uc.mem_write(args[0] + 4, struct.pack('<I', m.objects['wall'] if m.log['values'][f't{n}.hit'] else 0))
+    return 0
+
+
+def short_way(v, r):
+    if r.random() < .06:  # nowhere to go, or exactly one unit
+        step = r.choice([0., 0., 1., -1.])
+        v.update({'start+0': bits(float(r.randint(-900, 900)))})
+        v.update({'end+0': bits(real(v['start+0']) + step), 'end+4': v['start+4'], 'end+8': v['start+8']})
+
+
+SIDES = [f for k in ('t0', 't1') for f in (F(f'{k}.hit', 'b', choices=[0, 0, 1]), F(f'{k}.time', 'f', 0, .9, far=False), *[F(f'{k}.normal+{n}', 'f', -1, 1, far=False) for n in XYZ])]
+case('reachable_from', 0x11E9C00, 0x11E9C7B, 'src/core/me_navigation.cpp:me_bot_clear_way_from', {'self': 'TdAIController', 'pawn': 'TdBotPawn', 'cylinder': 'CylinderComponent', 'wall': 'StaticMeshActor'},
+     [*axes('start', -3000, 3000, far=False), *axes('end', -3000, 3000, far=False), *axes('pawn.Location', -3000, 3000, far=False), F('cylinder.CollisionRadius', 'f', 20, 60, far=False), *SIDES],
+     [('ret', 'b'), ('event.traces', 'i'), *[x for k in ('t0', 't1') for e in ('start', 'end') for x in out3(f'{k}.{e}')], *out3('pawn.Location')], title='ATdAIController::PointReachableFrom', this='self',
+     args=[*[f'{k}+{n}' for k in ('start', 'end') for n in XYZ]], ret='b', host_args=[], shape=short_way, near={f'{k}.{e}+{n}': 5e-4 for k in ('t0', 't1') for e in ('start', 'end') for n in XYZ}, refs={'self.Pawn': 'pawn', 'pawn.CylinderComponent': 'cylinder', 'pawn.CollisionComponent': 'cylinder'}, code=[(0x11E91F0, 0x11E9550)], globals={0x1FFBCA4: 0x3000},
+     stubs={0xC15290: Stub('FarMoveActor', 5, placed), 0xC14910: Stub('SingleLineCheck', 7, side_ray)}, note='the PC puts him at the start and back again; ours asks from there')
+
+
+# The landing: the look for a floor, the way out of a floor that is not there, and what the scripts hear.
+def spot_found(m, this, args):
+    """FindSpot: the place of the case, near the pawn or the same."""
+    if not m.log['values']['spot.found']:
+        return 0
+    at = words(m, args[1])
+    m.uc.mem_write(args[1], struct.pack('<3f', *(real(bits(a + real(m.log['values'][f'spot+{n}']))) for a, n in zip(at, XYZ))))
+    for n, x in zip(XYZ, words(m, args[0])):
+        m.log[f'event.box+{n}'] = bits(x)
+    return 1
+
+
+def thrown(m, this, args):
+    n = m.log['event.draws'] = m.log.get('event.draws', 0) + 1
+    return m.log['values'][f'draw{n - 1}']
+
+
+def hurt(m, this, args):
+    m.log['event.TakeDamage'] = m.log.get('event.TakeDamage', 0) + 1
+    m.log['event.TakeDamage.Damage'] = args[0]
+
+
+def heard(name, then=None):
+    def run(m, this, args):
+        m.log['event.' + name] = m.log.get('event.' + name, 0) + 1
+        if m.log['values']['stops'] == then:
+            m.uc.mem_write(this + 0x68 if name == 'Landed' else m.objects['self'] + 0x68, bytes([m.log['values']['becomes']]))
+        return m.log['values']['answer.NotifyLanded'] if name == 'NotifyLanded' else 0
+    return run
+
+
+def few_inches(v, r):
+    if r.random() < .3:
+        v.update({f'spot+{n}': 0 for n in XYZ})
+    if r.random() < .3:
+        size = r.choice([0., 1., 1e-5, 5e-5, 2e-4])
+        v.update({f'self.Acceleration+{n}': bits(x) for n, x in zip(XYZ, (size, 0., 0.))})
+
+
+case('landing', 0xEFF5A0, 0xEFFBBF, 'src/core/movement.cpp:landed', {'self': 'TdPlayerPawn', 'brain': 'TdPlayerController', 'cylinder': 'CylinderComponent', 'thing': 'StaticMeshActor'},
+     [*axes('normal', -1, 1, far=False), F('left', 'f', 0, 2e-4, far=False), F('iteration', 'i', 0, 7, far=False), F('spot.found', 'b', choices=[0, 1, 1, 1]), *axes('spot', -20, 20, far=False), F('draw0', 'i', 0, 32767, far=False), F('draw1', 'i', 0, 32767, far=False),
+      F('self.FailedLandingCount', 'i', choices=[0, 0, 7, 148, 149, 150, 198, 199, 249, 299, 300, 301]), F('stops', 'i', choices=[0, 0, 0, 1, 2]), F('becomes', 'y', choices=[0, 1, 4]), F('answer.NotifyLanded', 'b', choices=[0, 0, 0, 1]), F('t0.hit', 'b'), F('t0.time', 'f', 0, 1, far=False), *axes('t0.normal', -1, 1, far=False),
+      F('self.Physics', 'y', choices=[2]), F('self.PhysicsVolume', 'r:thing', choices=[0]), F('self.AnimLockRefCount', 'y', choices=[0, 3]), F('self.NewFloorSmooth', 'f', 0, 1, far=False), F('self.Base', 'r:thing', choices=[0]), F('self.bIsWallWalking', 'b', choices=[0]), F('self.EnterFallingHeight', 'f', choices=[0]), F('self.Health', 'i', choices=[100, 100, 1, 0, -5 & 0xFFFFFFFF]), *axes('self.Location', -3000, 3000, far=False), *axes('self.Velocity', -900, 900, far=False), *axes('self.Acceleration', -3000, 3000, far=False),
+      F('self.GroundSpeed', 'f', choices=[bits(720.), bits(400.)]), F('self.JumpZ', 'f', choices=[bits(630.), bits(.5), bits(-3.)]), F('self.bCollideWorld', 'b', choices=[1]), F('self.bCollideComplex', 'b', choices=[0]), F('self.bLockBase', 'b', choices=[1]), F('self.bDeleteMe', 'b', choices=[0]), F('self.bStatic', 'b', choices=[0]), F('brain.bNotifyPostLanded', 'b'),
+      F('cylinder.CollisionRadius', 'f', 20, 40, far=False), F('cylinder.CollisionHeight', 'f', 40, 95, far=False), *axes('cylinder.Translation', -5, 5, far=False)],
+     [*out3('self.Location'), *out3('self.Velocity'), *out3('self.Acceleration'), *out3('self.Floor'), ('self.Physics', 'y'), ('self.NewFloorSmooth', 'f'), ('self.AnimLockRefCount', 'y'), ('self.FailedLandingCount', 'i'), ('event.draws', 'i'), ('event.Landed', 'i'), ('event.NotifyLanded', 'i'), ('event.NotifyPostLanded', 'i'), ('event.TakeDamage', 'i'), ('event.TakeDamage.Damage', 'i'), ('event.traces', 'i'),
+      *out3('event.box'), *out3('t0.start'), *out3('t0.end'), *out3('t0.extent')],
+     title='APawn::vf_1F4, the landing', args=['normal+0', 'normal+4', 'normal+8', '&thing', 'left', 'iteration'], host_args=[], shape=few_inches, refs={'self.CylinderComponent': 'cylinder', 'self.CollisionComponent': 'cylinder', 'self.Controller': 'brain', 'brain.Pawn': 'self'},
+     code=[(0xEF9220, 0xEF9260), (0x12B0CA0, 0x12B0D56), (0xEFA9E0, 0xEFABAA)], globals={0x1FFBCA4: 0x3000, 0x1A8B7C8: 0x131173E, 0x1FF8F98: 0x7600, 0x1FF8F9C: 0, 0x20567F4: 0x7400, 0x20567F8: 0}, same_estimate=True,
+     stubs={0xC14910: Stub('SingleLineCheck', 7, looked), 0xB93830: Stub('the box of the pawn', 1, cylinder), 0xC14EA0: Stub('FindSpot', 3, spot_found), 0xC15290: Stub('FarMoveActor', 5, placed), 0x131173E: Stub('rand', 0, thrown), 0xAEA770: Stub('the class of the damage', 0, lambda m, this, args: 0),
+            0xE07830: Stub('TakeDamage', 17, hurt), 0xEF9F50: Stub('NotifyLanded', 4, heard('NotifyLanded', 1)), 0xEF9960: Stub('Landed', 4, heard('Landed', 2)), 0x12B2550: Stub('SetBase', 8, lambda m, this, args: 0), 0xEF02E0: Stub('ClearTimer', 3, lambda m, this, args: 0), 0x12B0960: Stub('startNewPhysics', 2, lambda m, this, args: 0),
+            0x11090D0: Stub('find the event', 3, lambda m, this, args: args[0]), 0xB8E5D0: Stub('run it', 3, told('NotifyPostLanded')), 0x114AB80: Stub('run it', 3, told('NotifyPostLanded'))},
+     note='the places of the world, the random numbers and what the scripts do are answers of the case. What the pawn does with the rest of the tick is another function')
+
+
+def looked_at_crate(m, this, args):
+    looked(m, this, args)
+    if m.log['values'][f"t{m.log['event.traces'] - 1}.hit"]:
+        m.uc.mem_write(args[0] + 4, struct.pack('<I', m.objects['crate']))
+    return 0
+
+
+def stands_on(m, this, args):
+    """APawn::SetBase: the actor and the floor. The rest of it has its own case."""
+    m.log['event.BaseChange'] = m.log.get('event.BaseChange', 0) + 1
+    m.uc.mem_write(this + 0x74, struct.pack('<I', args[0]))
+    at = m.layout.fields('TdPlayerPawn')['Floor'][0]
+    m.uc.mem_write(this + at, struct.pack('<3I', *args[1:4]))
+
+
+case('find_base', 0x12B0CA0, 0x12B0D56, 'src/core/movement.cpp:pawn_find_base', {'self': 'TdPlayerPawn', 'cylinder': 'CylinderComponent', 'thing': 'StaticMeshActor', 'crate': 'StaticMeshActor'},
+     [F('to', 'y', choices=[0, 1, 1, 1, 2, 2, 3, 4, 5, 7, 8, 9]), F('given', 'b', choices=[0, 0, 1]), *axes('normal', -1, 1, far=False), F('self.Physics', 'y', choices=[0, 1, 2, 2, 2, 4, 7, 12, 13]), F('self.Base', 'r:thing'), *axes('self.Floor', -1, 1, far=False),
+      F('t0.hit', 'b', choices=[0, 1, 1]), F('t0.time', 'f', 0, 1, far=False), *axes('t0.normal', -1, 1, far=False), *axes('self.Location', -3000, 3000, far=False), *axes('self.Velocity', -900, 900, far=False), *axes('self.Acceleration', -3000, 3000, far=False),
+      F('self.AnimLockRefCount', 'y', choices=[0, 3]), F('self.NewFloorSmooth', 'f', 0, 1, far=False), F('self.bIsWallWalking', 'b'), F('self.EnterFallingHeight', 'f', 0, 100, far=False), F('self.bLockBase', 'b', choices=[0]), F('self.bDeleteMe', 'b', choices=[0]), F('self.bStatic', 'b', choices=[0]), F('self.bMovable', 'b', choices=[1]), *[F(f'{n}.bWorldGeometry', 'b', choices=[1]) for n in ('thing', 'crate')],
+      F('self.bCollideWorld', 'b', choices=[1]), F('self.bCollideComplex', 'b', choices=[0]), F('self.PhysicsVolume', 'r:thing', choices=[0]), F('cylinder.CollisionRadius', 'f', 20, 40, far=False), F('cylinder.CollisionHeight', 'f', 40, 95, far=False), *axes('cylinder.Translation', -5, 5, far=False)],
+     [('self.Physics', 'y'), ('self.Base', 'r:thing'), ('event.BaseChange', 'i'), *out3('self.Floor'), *out3('self.Velocity'), *out3('self.Acceleration'), ('self.AnimLockRefCount', 'y'), ('self.NewFloorSmooth', 'f'), ('self.bIsWallWalking', 'b'), ('self.EnterFallingHeight', 'f'),
+      ('event.traces', 'i'), *out3('t0.start'), *out3('t0.end'), *out3('t0.extent')], title='ATdPawn::setPhysics, AActor::setPhysics and FindBase', args=['to', ('given', 'thing'), 'normal+0', 'normal+4', 'normal+8'], host_args=[],
+     refs={'self.CylinderComponent': 'cylinder', 'self.CollisionComponent': 'cylinder'}, code=[(0xEFA9E0, 0xEFABAA), (0xEFA860, 0xEFA9DD)], globals={0x1FFBCA4: 0x3000, 0x20567F4: 0x7400, 0x20567F8: 0},
+     stubs={0xC14910: Stub('SingleLineCheck', 7, looked_at_crate), 0xB93830: Stub('the box of the pawn', 1, cylinder), 0x12B2550: Stub('SetBase', 8, stands_on), 0xEF02E0: Stub('ClearTimer', 3, lambda m, this, args: 0)},
+     note='what SetBase does with the old and the new base has its own case')

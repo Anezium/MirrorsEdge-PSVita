@@ -106,6 +106,7 @@ set(AMR_CORE_SOURCES
   src/core/me_native_gaps.cpp
   src/core/me_voice.cpp
   src/core/dead_actors.cpp
+  src/core/music_tracks.cpp
   src/core/kismet.cpp
   src/core/matinee.cpp
   src/core/streaming.cpp
@@ -193,7 +194,8 @@ endif()
 configure_file(src/core/collision_revision.h.in generated/collision_revision.h @ONLY)
 
 list(APPEND AMR_CORE_SOURCES src/core/level_collision.cpp src/core/particle_image.cpp
-  src/core/particle_program.cpp src/core/particle_life.cpp src/core/particle_visual.cpp)
+  src/core/particle_program.cpp src/core/particle_life.cpp src/core/particle_visual.cpp
+  src/core/particle_collision.cpp)
 list(APPEND AMR_CORE_SOURCES src/core/async_level_loader.cpp)
 list(APPEND AMR_CORE_SOURCES src/core/async_package_loader.cpp src/core/native_retention.cpp)
 
@@ -207,9 +209,9 @@ list(APPEND AMR_CORE_SOURCES
 add_library(amr_core STATIC ${AMR_CORE_SOURCES} third_party/stb_vorbis_amr.c)
 target_sources(amr_core PRIVATE src/core/me_runtime.cpp src/core/me_world.cpp src/core/me_player.cpp
   src/core/me_training.cpp src/core/me_matinee.cpp src/core/me_runner_vision.cpp src/core/me_navigation.cpp src/core/me_nav_octree.cpp
-  src/core/me_path.cpp src/core/me_ai.cpp src/core/me_cover.cpp src/core/me_ragdoll.cpp src/core/me_helicopter.cpp
+  src/core/me_path.cpp src/core/me_ai.cpp src/core/me_cover.cpp src/core/me_ragdoll.cpp src/core/me_rigid_body.cpp src/core/me_helicopter.cpp
   src/core/me_helicopter_route.cpp
-  src/core/me_fade.cpp src/core/me_weapon_tick.cpp src/core/me_hud.cpp src/core/me_ui_pack.cpp src/core/me_menus.cpp src/core/me_title.cpp src/core/me_save.cpp src/core/card_writer.cpp src/core/me_parkour.cpp
+  src/core/me_fade.cpp src/core/me_weapon_tick.cpp src/core/me_hud_effects.cpp src/core/me_screen_light.cpp src/core/me_hud.cpp src/core/me_ui_pack.cpp src/core/me_menus.cpp src/core/me_films.cpp src/core/me_title.cpp src/core/me_save.cpp src/core/me_language.cpp src/core/me_texts.cpp src/core/card_writer.cpp src/core/me_parkour.cpp
   src/core/me_campaign.cpp src/core/me_sp01.cpp)
 # The interface of the PC game: base_*, data_* and widget_* files.
 file(GLOB AMR_UI_SOURCES CONFIGURE_DEPENDS "src/core/ui/*.cpp")
@@ -292,14 +294,14 @@ if(AMR_VITA)
   endif()
   set(vita_scene_sources src/vita/scene_app.cpp src/vita/render.cpp src/vita/particle_render.cpp
     src/vita/scene_file.cpp src/vita/camera.cpp src/vita/npc_light.cpp src/vita/npc_cull.cpp
-    src/vita/skin_ring.cpp src/vita/gpu_timing.cpp src/vita/scene_batch.cpp)
+    src/vita/skin_ring.cpp src/vita/gpu_timing.cpp src/vita/scene_batch.cpp src/vita/render_light.cpp src/vita/render_hit.cpp)
   if(ME_VITA)
     set(vita_app me_vita)
     add_executable(me_vita src/vita/me_main.cpp ${vita_scene_sources})
     if(ME_AUTO_PLAYER)
       target_compile_definitions(me_vita PRIVATE ME_AUTO_PLAYER=1)
     endif()
-    target_sources(me_vita PRIVATE src/vita/me_hud_gxm.cpp src/vita/me_ui_gxm.cpp src/vita/me_menu_draw.cpp src/vita/me_title_city.cpp src/vita/me_audio_bridge.cpp src/vita/audio_out.cpp)
+    target_sources(me_vita PRIVATE src/vita/me_hud_gxm.cpp src/vita/me_ui_gxm.cpp src/vita/me_menu_draw.cpp src/vita/me_film_gxm.cpp src/vita/me_title_city.cpp src/vita/me_audio_bridge.cpp src/vita/audio_out.cpp)
     target_sources(me_vita PRIVATE src/vita/alice_file.cpp src/vita/me_characters.cpp)
     target_sources(me_vita PRIVATE src/vita/level_pack.cpp src/vita/level_resident.cpp src/vita/me_sp01_vita.cpp src/vita/texture_pack.cpp
       src/vita/scene_texture_stream.cpp src/vita/probes.cpp src/vita/lock_waits.cpp)
@@ -323,8 +325,8 @@ if(AMR_VITA)
   target_link_libraries(${vita_app} amr_core
     SceDisplay_stub SceCtrl_stub SceSysmodule_stub SceKernelThreadMgr_stub
     SceAppMgr_stub SceIofilemgr_stub SceSysmem_stub SceLibKernel_stub SceGxm_stub
-    SceAudio_stub ScePower_stub m)
-  target_link_libraries(${vita_app} amr_skin ScePerf_stub)
+    SceAudio_stub ScePower_stub SceAvPlayer_stub m)
+  target_link_libraries(${vita_app} amr_skin ScePerf_stub SceAppUtil_stub)
   # Native sceKernel threads still need GCC's emulated TLS. Weak pthread
   # references alone resolve to zero and silently share every thread_local.
   # Keep every formerly weak gthread reference strong; audit the final ELF.
@@ -397,8 +399,11 @@ if(AMR_VITA)
   endif()
   if(ME_VITA)
     foreach(shader tex_air_v tex_air_f tex_glass_f tex_eye_shadow_f tex_haze_v tex_haze_f
-            tex_beam_v tex_beam_f tex_beam_noise_v tex_beam_noise_f tex_beam_slow_f tex_beam_noise_slow_f tex_add_f grade_w1_lut_fade_f
-            grade_w1_lut_death_f grade_w1_lut_death_flat_f)
+            tex_beam_v tex_beam_f tex_beam_noise_v tex_beam_noise_f tex_beam_slow_f tex_beam_noise_slow_f tex_add_f tex_decal_f tex_decal_bright_f grade_w1_lut_fade_f
+            grade_w1_lut_death_f grade_w1_lut_death_flat_f
+            glare_gather_f glare_across_f glare_down_f speed_v grade_speed_f grade_light_speed_f
+            sun_haze_f grade_light_f grade_light_fade_f grade_light_death_f
+            hit_v grade_hit_f grade_hit_fade_f grade_hit_death_f hit_taser_v grade_hit_taser_f lens_gather_f lens_across_f lens_down_f)
       list(APPEND ME_SURFACE_FILES FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}.gxp shaders/${shader}.gxp)
     endforeach()
     foreach(shader ui_column_f ui_veil_f)  # the interface draws without them, see shaders/README.md
@@ -462,6 +467,8 @@ else()
   target_link_libraries(me_cook_assets PRIVATE amr_core)
   add_executable(me_cook_audio tools/me_cook_audio.cpp)
   target_link_libraries(me_cook_audio PRIVATE amr_core)
+  add_executable(me_cook_captions tools/me_cook_captions.cpp)
+  target_link_libraries(me_cook_captions PRIVATE amr_core)
   add_executable(me_cook_ui tools/me_cook_ui.cpp)
   target_link_libraries(me_cook_ui PRIVATE amr_core)
   add_executable(me_cook_menus tools/me_cook_menus.cpp)
@@ -597,7 +604,7 @@ else()
   target_link_libraries(ui_data_tests PRIVATE amr_core)
   add_executable(amr_unit_tests tests/unit/test_main.cpp tests/unit/test_name_block.cpp tests/unit/test_lock_retry.cpp tests/unit/test_package.cpp
     tests/unit/test_props.cpp tests/unit/test_vm.cpp tests/unit/test_natives_core.cpp
-    tests/unit/test_world_data.cpp tests/unit/test_config.cpp tests/unit/test_ui_data.cpp
+    tests/unit/test_world_data.cpp tests/unit/test_config.cpp tests/unit/test_ui_data.cpp tests/unit/test_me_language.cpp
     tests/unit/test_ui_draw_batches.cpp tests/unit/test_game.cpp
     tests/unit/test_player.cpp tests/unit/test_kismet.cpp tests/unit/test_scenario.cpp
     tests/unit/test_checkpoint.cpp
@@ -1055,13 +1062,14 @@ else()
   target_link_libraries(me_beam_cost PRIVATE amr_core)
   target_sources(amr_unit_tests PRIVATE src/vita/texture_pack.cpp tests/unit/test_me_texture_pack.cpp)
   target_sources(amr_unit_tests PRIVATE src/vita/level_pack.cpp src/vita/level_resident.cpp tests/unit/test_level_resident.cpp tests/unit/test_level_resident_faults.cpp tests/unit/test_scene_chunk_cook.cpp tests/unit/test_scene_tables.cpp tests/unit/test_device_record.cpp tests/unit/test_scene_lod.cpp tests/unit/test_scene_lod_stream.cpp src/vita/scene_lod.cpp src/vita/scene_lod_stream.cpp src/vita/scene_file.cpp src/vita/camera.cpp)
-  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_helicopter.cpp tests/unit/test_me_image_check.cpp tests/unit/test_me_path_view.cpp tests/unit/test_me_strip_door.cpp tests/unit/test_me_wire_mesh.cpp tests/unit/test_me_beam.cpp tests/unit/test_me_menus.cpp tests/unit/test_me_material_graph.cpp tests/unit/test_me_scene.cpp tests/unit/test_me_hud.cpp
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_helicopter.cpp tests/unit/test_me_image_check.cpp tests/unit/test_me_path_view.cpp tests/unit/test_me_strip_door.cpp tests/unit/test_me_wire_mesh.cpp tests/unit/test_me_beam.cpp tests/unit/test_me_menus.cpp tests/unit/test_me_films.cpp tests/unit/test_me_material_graph.cpp tests/unit/test_me_scene.cpp tests/unit/test_me_hud.cpp tests/unit/test_me_riot_shield.cpp
     tests/unit/test_me_save_hud.cpp tests/unit/test_me_ui_pack.cpp src/vita/scene_batch.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_vita_glue.cpp
     src/vita/me_hud_gxm.cpp src/vita/me_ui_gxm.cpp src/vita/me_audio_bridge.cpp tests/unit/test_me_ui_gxm.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_sp01_vita.cpp src/vita/me_sp01_vita.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_fall_death_1to1.cpp)
-  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_fade.cpp tests/unit/test_me_voice.cpp)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_fade.cpp tests/unit/test_me_glass.cpp tests/unit/test_me_voice.cpp
+    tests/unit/test_me_kismet_handlers.cpp tests/unit/test_me_kismet_graphs.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_respawn_reload.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_training.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_weapon_visual.cpp)

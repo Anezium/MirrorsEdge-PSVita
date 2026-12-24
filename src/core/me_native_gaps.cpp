@@ -3,6 +3,7 @@
 // performPhysics or APawn::moveToward, less what this runtime implements. Remove a row with the
 // commit that implements it.
 #include "me_native_gaps.h"
+#include "me_world.h"
 
 #include "world.h"
 
@@ -20,16 +21,10 @@ struct Gap {
 };
 
 constexpr Gap kTicks[] = {
-    {"TdVehicle_Helicopter", "TickSpecial", 0x0122FB80, "the dust under the rotor"},
     {"TdAIManager", "Tick", 0x01248110, "grenades and the slower turns near a melee"},
     {"TdBotPawn", "TickSpecial", 0x01233B30, "the leg yaw and the root of a turn animation"},
-    {"TdHUD", "TickSpecial", 0x012679D0, "the focus distance, and the full-screen effects other than the fade and the death"},
-    {"TdDirectionalFlareEmitter", "TickSpecial", 0x011B3270, "the brightness of the flare"},
+    {"TdHUD", "TickSpecial", 0x012679D0, "the full-screen effects other than the fade and the death"},
     {"TdGhostManager", "Tick", 0x011BC890, "the recording of a time trial ghost"},
-    {"InterpActor", "TickSpecial", 0x00E3C010, "MoverFinished for a waiting controller"},
-    {"SkeletalMeshActor", "TickSpecial", 0x00D255D0, "the position of a moving object of interest"},
-    {"KActor", "TickSpecial", 0x00EA0C10, "the position of a moving object of interest"},
-    {"EmitterPool", "TickSpecial", 0x00B542B0, "emitters that follow an actor"},
     {"DecalManager", "TickSpecial", 0x00FC3940, "the lifetime of decals"},
     {"PortalTeleporter", "TickSpecial", 0x00F9A9D0, "sight through the portal"},
     {"CrowdAgent", "performPhysics", 0x00FC0240, "the walk of a crowd member"},
@@ -77,6 +72,7 @@ void me_note_physics_gap(World& w, const Object* actor, int physics) {
         {2, "PHYS_Falling", 0x00EFE430}, {5, "PHYS_Rotating", 0x00EFABB0}, {6, "PHYS_Projectile", 0x00F01C50},
         {8, "PHYS_Spider", 0x00EFABB0}, {10, "PHYS_RigidBody", 0x00EA3E60}, {11, "PHYS_SoftBody", 0x00EFABB0},
     };
+    if (physics == 10 && w.vm().me_state && w.vm().me_state->rigid_bodies.drives(w, actor)) return;
     if (!actor || (actor->is_a(w.pawn_class()) &&
                    !(physics == 10 && actor->is_a(w.linker().find_class("Engine.Vehicle"))))) return;
     for (const auto& mode : modes)

@@ -12,7 +12,9 @@ namespace amr::vita {
 
 class MenuDraw {
 public:
-    explicit MenuDraw(std::string pack) : pack_(std::move(pack)) {}  // menus.meup, from me_cook_menus
+    MenuDraw(std::string pack, const std::string& language) : pack_(std::move(pack)) {  // menus.meup, from me_cook_menus
+        stream_.set_language(language);
+    }
 
     // On the game thread, after the update of the scenes. `seconds`: the clock of the picture, for the columns.
     void stage(ui::Runtime* menu, float seconds);

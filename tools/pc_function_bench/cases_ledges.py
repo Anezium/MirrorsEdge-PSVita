@@ -182,6 +182,22 @@ case('grab_transfer', 0x1208060, 0x1208513, 'src/core/me_parkour.cpp:1319',
             0x11C3390: Stub('as a pawn', 0, lambda m, this, args: m.objects['usual']), 0x1206A90: Stub('as the grab', 0, lambda m, this, args: m.objects['grab'])},
      near={f'{k}+{4 * n}': .002 for k in ('location', 'edge') for n in range(2)},
      note='with the search of the hands 0x012053a0. TransferMove is 14 before: the PC writes it in the caller 0x0120c1a0, ours in here')
+
+
+def looks_aside(v, r):
+    """She looks along the wall or up, often near the limits of a hint."""
+    next_wall(v, r)
+    v['view.Rotation+4'] = (v['pawn.Rotation+4'] + r.choice((0, r.randint(-32768, 32767), *(a + b for a in (-16384, -8192, 8192, 16384) for b in (-1, 0, 1))))) & 0xFFFF
+    v['view.Rotation+0'] = r.choice((0, 0, 4096, 4097, 9000, 60000))
+
+
+INNER = next(c for c in CASES if c.name == 'grab_transfer')
+case('grab_transfer_hint', 0x120C1A0, 0x120C35B, 'src/core/me_parkour.cpp:grab_transfer', INNER.objects,
+     [F('pawn.MoveActionHint', 'y', 0, 4), F('pawn.MovementState', 'y', choices=[14, 14, 21]), F('grab.GrabType', 'y', 0, 2), F('grab.bSlopedLedge', 'b'), F('pawn.bDeleteMe', 'b', choices=[0]),
+      *[f for f in INNER.inputs if f.key not in ('pawn.MoveActionHint', 'pawn.MovementState', 'grab.GrabType')]],
+     [*INNER.outputs, ('self.TransferHint', 'y'), ('self.TransferMove', 'y')], title='UTdMove_GrabTransfer::CheckContextMove, with the search', ret='b', args=INNER.args, host='grab_transfer', host_args=[], shape=looks_aside, blocks=INNER.blocks,
+     arrays=INNER.arrays, refs=INNER.refs, code=[*INNER.code, (0x1208060, 0x1208513), (0x11F2E90, 0x11F2EA9)], tables={SINES: SINE_TABLE}, stubs={**INNER.stubs, 0x1208520: Stub('the search of ladders', 3, zero)}, near=INNER.near,
+     note='no ladder is near: the search of ladders is another function')
 case('relative_extent', 0x11F3C40, 0x11F3F40, 'src/core/me_parkour.cpp:941', {'self': 'TdMove:TdMove_IntoGrab', 'pawn': 'TdPlayerPawn'},
      [F('base', 'f', 10, 60, far=False), *axes('pawn.MoveNormal', -1, 1), F('pawn.Rotation+0', 'i', choices=[0]), F('pawn.Rotation+4', 'i', 0, 65535, far=False), F('pawn.Rotation+8', 'i', choices=[0])],
      [('ret', 'f')], title='UTdMove::CalculateRelativeExtent', near={'ret': 2e-5}, ret='f', args=['base'], host='native:CalculateRelativeExtent', refs={'self.PawnOwner': 'pawn'},

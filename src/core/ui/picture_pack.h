@@ -39,6 +39,8 @@ public:
     size_t size() const { return pictures_.size(); }
     const Picture& operator[](size_t i) const { return pictures_[i]; }
     const char* name(size_t i) const { return names_.data() + pictures_[i].name; }
+    // The letters of a language that has its own: their pictures are "<code>:<path>" and come before "<path>".
+    void set_language(const std::string& code) { own_ = code.empty() ? code : code + ":"; }
     int find(const std::string& path) const;  // -1: not there
     bool read(size_t i, void* to) const;       // `bytes` of them
 
@@ -46,6 +48,7 @@ private:
     std::FILE* file_ = nullptr;
     std::vector<Picture> pictures_;  // by name
     std::vector<char> names_;
+    std::string own_;
 };
 
 // The size of the level in the file, 0 for a picture that the pack cannot hold.

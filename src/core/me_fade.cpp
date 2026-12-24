@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
+#include <limits>
 #include <string>
 
 #include "linker.h"
@@ -78,18 +79,25 @@ void me_give_screen_effects(World& w, Vm& vm, Object* local_player) {
     auto* list = w.prop_of(chain, "Effects");
     auto* inner = list && list->pk == PropKind::Array ? prop_inner(list) : nullptr;
     if (!inner || inner->pk != PropKind::Object) throw VmError{"unexpected post process chain"};
-    const char* const drawn[] = {"DeathEffect", "FadeInEffect"};
-    const int count = int(std::size(drawn));
+    // The order of the PC. The fade and the death are drawn, me_hit_picture has the values of the others.
+    const char* const held[] = {nullptr, "DeathEffect", "HealthEffect", "TaserEffect", "MeleeEffect", "FallDamageEffect",
+                                "FlashbangEffect", "FadeInEffect", "SaturationFilter"};
+    const int count = int(std::size(held));
     ScriptArray effects{};
     array_resize(effects, count, prop_element_stride(inner));
     if (effects.num != count) throw VmError{"post process chain allocation failed"};
     std::memcpy(chain->props + list->offset, &effects, sizeof effects);
     for (int i = 0; i < count; ++i) {
-        auto* effect = make("Engine.MaterialEffect", chain, drawn[i]);
-        auto* name = w.prop_of(effect, "EffectName");
-        if (!name || name->pk != PropKind::Name) throw VmError{"unexpected post process effect"};
-        const auto key = names().make(drawn[i]);
-        std::memcpy(effect->props + name->offset, &key, sizeof key);
+        auto* effect = held[i] ? make("Engine.MaterialEffect", chain, held[i])
+                               : make("Engine.DOFAndBloomEffect", chain, "DOFAndBloomEffect");
+        if (held[i]) {
+            w.set_name(effect, "EffectName", names().make(held[i]));
+            w.set_bool(effect, "bShowInGame", false);
+        } else {  // the values of the chain, not the ones of the class
+            w.set_float(effect, "MaxNearBlurAmount", 0.f);
+            w.set_float(effect, "MaxFarBlurAmount", 0.f);
+            w.set_float(effect, "FocusDistance", MeHitPicture{}.focus);
+        }
         auto* at = static_cast<uint8_t*>(effects.data) + size_t(i) * prop_element_stride(inner);
         std::memcpy(at, &effect, sizeof effect);
         note_reference(chain, effect);
@@ -97,13 +105,54 @@ void me_give_screen_effects(World& w, Vm& vm, Object* local_player) {
     w.set_object(local_player, "PlayerPostProcess", chain);
 }
 
+float me_material_scalar(World& w, Object* instance, const char* parameter) {
+    float value = 0.f;
+    if (instance) read_parameter(w, instance, "ScalarParameterValues", parameter, &value, 1);
+    return value;
+}
+
 float me_death_amount(World& w, Object* hud) {
     auto* manager = w.get_object(hud, "EffectManager");
     if (!w.get_bool(w.get_object(manager, "DeathEffect"), "bShowInGame")) return 0.f;
-    float amount = 0.f;
-    read_parameter(w, w.get_object(manager, "DeathEffectMaterialInstance"), "ScalarParameterValues", "DeathAmount",
-                   &amount, 1);
-    return std::clamp(amount, 0.f, 1.f);
+    return std::clamp(me_material_scalar(w, w.get_object(manager, "DeathEffectMaterialInstance"), "DeathAmount"), 0.f, 1.f);
+}
+
+MeHitPicture me_hit_picture(World& w) {
+    MeHitPicture picture;
+    auto* player = w.local_player();
+    auto* manager = player ? w.get_object(w.get_object(player->controller(), "myHUD"), "EffectManager") : nullptr;
+    if (!manager) return picture;
+    if (auto* lens = w.get_object(manager, "DOFAndBloomPP")) {
+        picture.blur = w.get_float(lens, "MaxFarBlurAmount");
+        picture.near_blur = w.get_float(lens, "MaxNearBlurAmount");
+        picture.focus = w.get_float(lens, "FocusDistance");
+    }
+    // An instance without a value of its own shows the one of its parent: the taser and the electric fence share one
+    // effect, and the instance of the fence is the child.
+    auto read = [&](Object* effect, const char* parameter, float& out) {
+        if (!effect || !w.get_bool(effect, "bShowInGame")) return;
+        float value = std::numeric_limits<float>::quiet_NaN();
+        for (auto* at = w.get_object(effect, "Material"); at && std::isnan(value) && w.prop_of(at, "Parent");
+             at = w.get_object(at, "Parent"))
+            read_parameter(w, at, "ScalarParameterValues", parameter, &value, 1);
+        if (!std::isnan(value)) out = value;
+    };
+    auto shown = [&](const char* hud_effect) { return w.get_object(w.get_object(manager, hud_effect), "Effect"); };
+    read(w.get_object(manager, "HealthEffect"), "Health", picture.health);
+    // The material: minus the tangent of .65 of the time, a turn being 1.33333 long.
+    if (picture.health <= .4f) {
+        const double turns = double(w.get_float(w.world_info(), "TimeSeconds")) * .65 / 1.33333;
+        picture.beat = std::clamp(float(-std::tan(6.283185307179586 * (turns - std::floor(turns)))), 0.f, 1.f);
+    }
+    read(shown("TaserHitEffect"), "FXFScreen_TaserDamage", picture.taser);
+    // Every movement of the material comes back to its start after 20 seconds.
+    if (picture.taser > 0.f) picture.taser_time = std::fmod(w.get_float(w.world_info(), "TimeSeconds"), 20.f);
+    read(shown("MeleeHitEffect"), "FXFScreen_MeleeDamage", picture.melee);
+    read(shown("MeleeHitEffect"), "FXFScreen_MeleeHitDirection", picture.melee_side);
+    read(shown("FallDamageEffect"), "FXFScreen_FallDamage", picture.fall);
+    read(shown("FlashbangEffect"), "FXFScreen_FlashBangOutlineStrength", picture.flash);
+    read(shown("SaturationEffect"), "SaturationAmount", picture.saturation);
+    return picture;
 }
 
 MeScreenFade me_screen_fade(World& w) {

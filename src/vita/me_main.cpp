@@ -8,6 +8,7 @@
 #include <string>
 #include <utility>
 
+#include <psp2/apputil.h>
 #include <psp2/appmgr.h>
 #include <psp2/ctrl.h>
 #include <psp2/io/stat.h>
@@ -15,6 +16,7 @@
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/power.h>
+#include <psp2/system_param.h>
 
 #include "core/cache_hash.h"
 #include "core/ai_arrival.h"
@@ -30,7 +32,9 @@
 #include "core/card_writer.h"
 #include "core/config.h"
 #include "core/exit_step.h"
+#include "core/me_films.h"
 #include "core/me_hud.h"
+#include "core/me_texts.h"
 #include "core/me_menus.h"
 #include "core/me_title.h"
 #include "core/ui/ui.h"
@@ -45,7 +49,9 @@
 #include "core/scene_binding.h"
 #include "core/thread_layout.h"
 #include "core/vita_paths.h"
+#include "vita/decal.h"
 #include "vita/me_audio_bridge.h"
+#include "vita/me_film_gxm.h"
 #include "vita/me_hud_gxm.h"
 #include "vita/me_menu_draw.h"
 #include "vita/me_pad_replay.h"
@@ -81,6 +87,7 @@ const char* profile_dir = "ux0:data/me/trial-save";
 const char* profile_dir = amr::kMeVitaSaveDir;
 #endif
 constexpr const char* root = AMR_VITA_DATA_ROOT;
+constexpr const char* film_folder = AMR_VITA_DATA_ROOT "/films";
 constexpr const char* menu_pack = AMR_VITA_DATA_ROOT "/menus.meup";
 constexpr const char* title_city = AMR_VITA_DATA_ROOT "/menus/city/TdMainMenu";  // the map behind the menu
 FILE* scene_log = nullptr;
@@ -157,6 +164,22 @@ std::string save_error;
 template<class Hud>
 void show_save_error(Hud& hud) {
     if (!save_error.empty()) hud.notify_save_failed(6000, std::exchange(save_error, {}));
+}
+
+// A language that is not on the card never stops the start: core/me_language.h has the order.
+void start_language(FILE* file, amr::MeProfile& profile) {
+    SceAppUtilInitParam init{};
+    SceAppUtilBootParam boot{};
+    int console = -1;
+    sceAppUtilInit(&init, &boot);  // again is an error that changes nothing
+    if (sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_LANG, &console) < 0) console = -1;
+    const auto start = amr::me_language_start(root, profile.chosen_language, console);
+    profile.language = start.language;
+    amr::me_menu_folders = start.menus;
+    std::string line;
+    for (const auto language : start.card) line += std::string(" ") + amr::me_language_code(language);
+    std::fprintf(file, "language=%s console=%d chosen=%s card=%s\n", amr::me_language_code(profile.language), console,
+                 profile.chosen_language.c_str(), line.c_str());
 }
 
 // Before the game is left: the last checkpoint is in the file, or the player is told.
@@ -236,7 +259,8 @@ bool has_chapter(const std::vector<amr::MeChapter>& chapters, amr::MeChapter cha
 }
 
 amr::MeHudAction run_title_screen(FILE* file, amr::MeProfile& profile, const std::vector<amr::MeChapter>& chapters,
-                                  amr::MeChapter& chosen_chapter, amr::vita::LoadingFrame& loading) {
+                                  amr::MeChapter& chosen_chapter, amr::vita::LoadingFrame& loading,
+                                  const std::string& missing = {}) {  // not empty: a message that names this folder
     scene_log = file;
     if (!amr::vita::set_scene_sampling_mode(render_log)) {
         scene_log = nullptr;
@@ -258,10 +282,12 @@ amr::MeHudAction run_title_screen(FILE* file, amr::MeProfile& profile, const std
     }
     amr::ConfigDb empty_db;
     amr::MeHud hud(empty_db, profile.language);
+    hud.set_languages(amr::me_languages_on_card(root));
     hud.bind_profile(&profile, profile_dir);
-    show_save_error(hud);
+    if (missing.empty()) show_save_error(hud);
     const bool prologue = has_chapter(chapters, amr::MeChapter::SP01);
-    hud.main_menu(prologue, {chapters.begin() + prologue, chapters.end()});
+    if (missing.empty()) hud.main_menu(prologue, {chapters.begin() + prologue, chapters.end()});
+    else hud.message(amr::MeText::NoVoices, missing);
     hud_stream.stage(hud);
     renderer.wait_previous_frame();
     hud_stream.flush();
@@ -271,7 +297,8 @@ amr::MeHudAction run_title_screen(FILE* file, amr::MeProfile& profile, const std
                  " sp01=" + std::to_string(int(prologue)) +
                  (hud_stream.ui_error().empty() ? "" : (" err=" + hud_stream.ui_error())));
 
-    uint32_t previous_buttons = 0;
+    // The button that asked for the chapter is still down: it must not close the message.
+    uint32_t previous_buttons = missing.empty() ? 0 : ~0u;
     uint32_t previous_stick = 0;
     uint64_t last_us = sceKernelGetProcessTimeWide();
     double hud_ms = 0.0;
@@ -305,7 +332,8 @@ amr::MeHudAction run_title_screen(FILE* file, amr::MeProfile& profile, const std
         else if (nav & SCE_CTRL_LEFT) action = hud.press(amr::MeHudKey::Left);
         else if (nav & SCE_CTRL_RIGHT) action = hud.press(amr::MeHudKey::Right);
         if (action == amr::MeHudAction::Continue || action == amr::MeHudAction::StartSP00 ||
-            action == amr::MeHudAction::StartSP01 || action == amr::MeHudAction::StartChapter) {
+            action == amr::MeHudAction::StartSP01 || action == amr::MeHudAction::StartChapter ||
+            action == amr::MeHudAction::QuitToMenu) {
             chosen = action;
             if (action == amr::MeHudAction::StartChapter) chosen_chapter = hud.chosen_chapter();
             report(file, "Title screen selected action=" + std::to_string(int(chosen)));
@@ -326,8 +354,8 @@ amr::MeHudAction run_title_screen(FILE* file, amr::MeProfile& profile, const std
         renderer.present_me_hud_frame();
     }
     renderer.wait_previous_frame();
-    if (chosen != amr::MeHudAction::None)
-        renderer.show_loading(loading, profile.language == amr::MeHudLanguage::FRA);
+    if (chosen != amr::MeHudAction::None && missing.empty())
+        renderer.show_loading(loading, amr::me_loading_banner(profile.language));
     renderer.me_hud = nullptr;
     hud_stream.shutdown();
     renderer.shutdown();
@@ -339,14 +367,110 @@ void log_phase(FILE* file, const char* key, uint64_t start) {
     std::fprintf(file, "%s=%.3f\n", key, double(sceKernelGetProcessTimeWide() - start) / 1000.);
 }
 
+void film_log(const char* text) {
+    if (scene_log) report(scene_log, text);
+}
+
+// The films over the whole screen, for the title and for the way into a chapter.
+class FilmShow {
+public:
+    explicit FilmShow(amr::MeHudLanguage language)
+        : language_(language), films(film_folder, amr::me_language_code(language), &screen_) {
+        films.log = [](const std::string& line) { film_log(line.c_str()); };
+    }
+    void attach(amr::vita::Renderer& renderer) { screen_.attach(renderer_ = &renderer); }
+    // Before the renderer goes: the film ends, and all that it took comes back.
+    void detach() {
+        if (!renderer_) return;
+        films.stop();
+        frame(false);
+        screen_.attach(nullptr);
+        renderer_ = nullptr;
+    }
+    // Once a frame, after the step of the films and after Renderer::wait_previous_frame. False: no film plays.
+    bool frame() { return frame(films.playing()); }
+
+private:
+    bool frame(bool on) {
+        if (!on) {
+            if (lines_) renderer_->me_hud = nullptr;
+            renderer_->me_film = nullptr;
+            lines_.reset(), hud_.reset();
+            return false;
+        }
+        if (!hud_) {
+            hud_ = std::make_unique<amr::MeHud>(films.texts(), language_);
+            hud_->set_reticle(amr::MeHudState::Reticle::Off);
+            lines_ = std::make_unique<amr::vita::MeHudGxm>();
+            shown_.clear();
+            if (!lines_->init(*renderer_)) lines_.reset();  // the film plays without its texts
+            else renderer_->me_hud = lines_.get();
+        }
+        screen_.flush();
+        renderer_->me_film = &screen_;
+        const auto* line = films.line();
+        if (const std::string key = line ? line->key : ""; lines_ && key != shown_) {
+            hud_->stop_subtitles();
+            if (line) hud_->caption(key, line->to - line->from + 1);
+            shown_ = key;
+        }
+        if (lines_) lines_->stage(*hud_), lines_->flush();
+        return true;
+    }
+
+    amr::MeHudLanguage language_;
+    amr::vita::Renderer* renderer_ = nullptr;
+    amr::vita::MeFilmGxm screen_{film_log};
+    std::unique_ptr<amr::MeHud> hud_;
+    std::unique_ptr<amr::vita::MeHudGxm> lines_;
+    std::string shown_;
+
+public:
+    amr::MeFilms films;
+};
+
+// The film of the start and the one before a chapter: the place that was left is gone and the next one is not there yet.
+void show_film(FILE* file, FilmShow& show, const std::string& name, amr::vita::LoadingFrame& loading, const char* word) {
+    if (!show.films.installed(name)) {
+        report(file, "film " + name + ": not installed, the game goes on without it");
+        return;
+    }
+    scene_log = file;
+    amr::vita::Renderer renderer;
+    renderer.set_presentation(true, 3, 1u);
+    if (renderer.init(960, 544, render_log, &loading)) {
+        show.attach(renderer);
+        if (show.films.play(name, false)) {
+            amr::MeLivePad<SceCtrlData> input;
+            while (show.films.playing()) {
+                SceCtrlData buttons{};
+                input.poll(buttons, [](SceCtrlData* history, int count) { return sceCtrlPeekBufferPositive(0, history, count); });
+                sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DEFAULT);
+                show.films.released(input.released);
+                show.films.step(0.f);
+                renderer.wait_previous_frame();
+                if (show.frame()) renderer.present_me_hud_frame();
+            }
+            report(file, "film " + name + ": over");
+        }
+        renderer.wait_previous_frame();
+        show.detach();
+        renderer.show_loading(loading, word);
+    } else {
+        report(file, "film " + name + ": " + std::string(renderer.error()));
+    }
+    renderer.shutdown();
+    scene_log = nullptr;
+}
+
 // The title and the main menu of the player's packages: the map TdMainMenu runs, its scenes give the order.
 // An empty order leaves the program. False: they cannot start, the caller shows ours.
-bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame& loading, amr::MeMenuOrder& order) {
+bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame& loading, amr::MeMenuOrder& order, FilmShow& show) {
     scene_log = file;
-    const bool french = profile.language == amr::MeHudLanguage::FRA;
+    const char* word = amr::me_loading_banner(profile.language);
     std::unique_ptr<amr::vita::Renderer> renderer;
     std::unique_ptr<amr::vita::TitleCity> city;
-    amr::vita::MenuDraw draw(menu_pack);
+    amr::vita::MenuDraw draw(menu_pack, amr::me_language_code(profile.language));
     const auto leave = [&](const std::string& why) {
         if (!why.empty()) report(file, "Real title: " + why);
         scene_log = nullptr;
@@ -366,21 +490,27 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
     const auto drop_city = [&](const std::string& why) {
         draw.stage(nullptr, 0.f);  // forgets its refusal
         draw.close(*renderer);
-        renderer->show_loading(loading, french);
+        renderer->show_loading(loading, word);
+        show.detach();
         renderer.reset();
         city.reset();
         city_memory(("off (" + why + ")").c_str());
-        return plain();
+        if (!plain()) return false;
+        show.attach(*renderer);
+        return true;
     };
     if (!amr::vita::set_scene_sampling_mode(render_log)) return leave("sampling");
     if (!plain()) return leave(renderer->error());
-    renderer->show_loading(loading, french);
+    renderer->show_loading(loading, word);
     std::string why;
     bool with_city = false;
     try {
         const auto begin = sceKernelGetProcessTimeWide();
-        amr::MeTitle title(root, {std::string(root) + "/menus", std::string(root) + "/plain"},
-                           profile.language == amr::MeHudLanguage::INT ? "INT" : "FRA");
+        amr::MeTitle title(root, {std::string(root) + "/menus/" + amr::me_language_code(profile.language),
+                            std::string(root) + "/menus", std::string(root) + "/plain"},
+                           amr::me_language_code(profile.language));
+        show.films.settings(title.runtime().config);
+        show.attach(*renderer);
         title.start(&profile, profile_dir);
         title.menus().runtime().resize(960.f, 544.f);
         log_phase(file, "real_title_ms", begin);
@@ -398,8 +528,9 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
                 city.reset();
                 city_memory(("off (" + reason + ")").c_str());
             } else {
+                show.detach();
                 renderer = std::make_unique<amr::vita::Renderer>();
-                if (city->open(*renderer, loading, render_log, reason)) city_memory("open");
+                if (city->open(*renderer, loading, render_log, reason)) show.attach(*renderer), city_memory("open");
                 else if (!drop_city(reason)) throw std::runtime_error(renderer->error());
             }
             log_phase(file, "title_city_ms", city_begin);
@@ -419,14 +550,17 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
             order = title.frame(pad);
             title.menus().give_back();
             title.menus().take_notes();
-            draw.stage(order ? nullptr : &title.menus().runtime(), float(now / 1000 % 3600000) / 1000.f);
+            // A film covers the menus and the city: the menus give their memory back while it plays.
+            const bool film = show.films.playing();
+            draw.stage(order || film ? nullptr : &title.menus().runtime(), float(now / 1000 % 3600000) / 1000.f);
             renderer->wait_previous_frame();
+            show.frame();
             if (!draw.flush(*renderer)) {
                 if (!city) throw std::runtime_error(draw.error());
                 if (!drop_city(draw.error())) throw std::runtime_error(renderer->error());
                 continue;  // the next list goes to the new renderer
             }
-            if (city) city->draw(*renderer, title);
+            if (city && !film) city->draw(*renderer, title);
             else renderer->present_me_hud_frame();
         }
         report(file, "Real title order go=" + std::to_string(int(order.go)) + " chapter=" +
@@ -437,8 +571,9 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
         why = error.what();
     }
     renderer->wait_previous_frame();
+    show.detach();
     draw.close(*renderer);
-    if (why.empty()) renderer->show_loading(loading, french);
+    if (why.empty()) renderer->show_loading(loading, word);
     renderer.reset();
     city.reset();
     if (with_city) city_memory("released");
@@ -555,6 +690,13 @@ struct GeometryRead {
     }
 };
 
+// The runs of a trial and of a release count every name as a failure (perf_check.py, quick_console.py).
+void report_script_errors(FILE* file, const amr::World& world) {
+    const auto errors = world.script_errors();
+    report(file, "script errors at the end: " + std::to_string(errors.size()));
+    for (const auto& text : errors) report(file, "script error: " + text);
+}
+
 bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
                   const std::vector<amr::MeChapter>& chapters,
                   amr::MeHudAction* exit_action, amr::vita::LoadingFrame& loading,
@@ -568,6 +710,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     boot.root = root;
     boot.chapter = amr::me_chapter_id(chapter);
     boot.heard = device_record.heard();
+    boot.strict_scripts = false;
     const auto& spec = *amr::campaign::chapter_for_id(boot.chapter);
     amr::MeChapter following{};
     const auto* next_spec = amr::campaign::chapter_for_map(spec.completion.map);
@@ -595,7 +738,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
 #endif
     if (checkpoint_replay || resume) boot.audio_checkpoint = checkpoint;
     report(file, "Booting " + spec.title);
-    boot.language = profile.language == amr::MeHudLanguage::INT ? "INT" : "FRA";
+    boot.language = amr::me_language_code(profile.language);
     std::string why;
     const auto packages_start = sceKernelGetProcessTimeWide();
     if (!session.boot(boot, why)) {
@@ -883,6 +1026,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
         report(file, boot.chapter + " zone swap committed: " + options.scene_path);
         swapped = true;
     }
+    report_script_errors(file, session.story().scene.world);
     session.audio().shutdown();
     const auto out = session.audio().stats().output;
     report(file, "SP01 audio played=" + std::to_string(out.frames_played) +
@@ -912,7 +1056,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
     SceneClocks clocks(file);
     auto log = [file](const std::string& message) { report(file, message); };
     amr::MeRuntime runtime;
-    const char* boot_lang = profile.language == amr::MeHudLanguage::INT ? "INT" : "FRA";
+    const char* boot_lang = amr::me_language_code(profile.language);
     const auto packages_start = sceKernelGetProcessTimeWide();
     if (!runtime.boot(root, boot_lang, log, live ? amr::MeRuntime::Use::PrepareWorld : amr::MeRuntime::Use::Runtime)) {
         report(file, "SP00 failed");
@@ -981,11 +1125,12 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
     GeometryRead initial;
     if (live) {
         initial.start(file, options.scene_path, true);
+        runtime.vm->set_strict(false);
         session = std::make_unique<amr::MeWorld>(runtime);
         session->world.filter_static_ticks(!experiments.tick_all);
-        const char* audio_lang = profile.language == amr::MeHudLanguage::INT ? "INT" : "FRA";
-        if (!audio.init(std::string(root) + "/audio/" + audio_lang) &&
-            (profile.language != amr::MeHudLanguage::INT || !audio.init(std::string(root) + "/audio/FRA"))) {
+        const auto voices = amr::me_voice_dir(std::string(root) + "/audio", profile.language);
+        audio.set_captions(amr::me_language_code(profile.language));
+        if (voices.empty() || !audio.init(voices)) {
             report(file, "SP00 audio open failed: " + std::to_string(audio.stats().output.open_error));
             return false;
         }
@@ -1006,7 +1151,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
         options.me_hud->set_chapter_id("SP00");
         options.me_hud->set_resume_only(false);
         if (!amr::me_real_menus) audio.set_master_volume(profile.audio_volume / 100.0f);
-        report(file, "SP00 FRA audio bound to 48 kHz threaded SceAudio");
+        report(file, "SP00 audio bound to 48 kHz threaded SceAudio: " + voices);
         report(file, "SP00 live adopted seven levels; package streams released");
         if (amr::me_real_menus) session->enable_menus(&profile, profile_dir, order.options);
         order = {};
@@ -1034,6 +1179,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
     const int rc = amr::vita::run_scene_app(options, render_log, nullptr);
     scene_log = nullptr;
     if (live) {
+        report_script_errors(file, session->world);
         audio.shutdown();
         const auto out = audio.stats().output;
         report(file, "SP00 audio played=" + std::to_string(out.frames_played) +
@@ -1126,14 +1272,28 @@ int main() {
     const bool loaded_profile = !route_boot && amr::load_me_profile(profile_dir, profile, profile_error);
     log(loaded_profile ? std::string("ME profile loaded from ") + profile_dir + "/profile.sav"
                        : ("ME profile defaults (" + profile_error + ")"));
+    if (loaded_profile) profile.chosen_language = amr::load_me_language(profile_dir);
+    start_language(file, profile);
     {
         SceIoStat mode_stat{};
         amr::me_names_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/names_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME names_slow=%d\n", amr::me_names_slow);
+        amr::vita::decals = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_decals.flag", &mode_stat) != 0;
+        std::fprintf(file, "ME decals=%d\n", amr::vita::decals);
         amr::vita::beam_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/beam_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME beam_slow=%d\n", amr::vita::beam_slow);
         amr::vita::beam_backs = sceIoGetstat(AMR_VITA_DATA_ROOT "/beam_backs.flag", &mode_stat) == 0;
         std::fprintf(file, "ME beam_backs=%d\n", amr::vita::beam_backs);
+        amr::vita::sun_haze = sceIoGetstat(AMR_VITA_DATA_ROOT "/sun_haze.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME sun_haze=%d\n", amr::vita::sun_haze);
+        amr::speed_blur = sceIoGetstat(AMR_VITA_DATA_ROOT "/speed_blur.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME speed_blur=%d\n", amr::speed_blur);
+        amr::vita::bloom = sceIoGetstat(AMR_VITA_DATA_ROOT "/bloom.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME bloom=%d\n", amr::vita::bloom);
+        amr::hit_pictures = sceIoGetstat(AMR_VITA_DATA_ROOT "/hit_pictures.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME hit_pictures=%d\n", amr::hit_pictures);
+        amr::vita::keep_depth = sceIoGetstat(AMR_VITA_DATA_ROOT "/keep_depth.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME keep_depth=%d\n", amr::vita::keep_depth);
         amr::white_fades_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/white_fades_off.flag", &mode_stat) == 0;
         std::fprintf(file, "ME white_fades_off=%d\n", amr::white_fades_off);
         amr::death_flat = sceIoGetstat(AMR_VITA_DATA_ROOT "/death_flat.flag", &mode_stat) == 0;
@@ -1189,6 +1349,8 @@ int main() {
         std::fprintf(file, "ME pose_chain_slow=%d\n", amr::pose_chain_slow);
         amr::particle_order_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/particle_order_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME particle_order_slow=%d\n", amr::particle_order_slow);
+        amr::particle_hits_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_particle_hits.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME no_particle_hits=%d\n", amr::particle_hits_off);
         amr::template_list_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/template_list_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME template_list_slow=%d\n", amr::template_list_slow);
         amr::nodes_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/nodes_slow.flag", &mode_stat) == 0;
@@ -1348,13 +1510,26 @@ int main() {
         return used < _newlib_heap_size_user ? size_t(_newlib_heap_size_user - used) : size_t(0);
     };
     amr::me_real_menus = sceIoGetstat(AMR_VITA_DATA_ROOT "/real_menus.flag", &st) == 0;
-    amr::me_menu_folders = {std::string(root) + "/menus"};
     log(std::string("real menus: ") + (amr::me_real_menus ? "on" : "off"));
     // The last chapter with a live.flag starts at once.
     auto chapter = amr::MeChapter::SP00;
     for (const auto installed : chapters)
         if (amr::vita::chapter_live_flag_present(root, amr::me_chapter_id(installed))) chapter = installed;
-    if (route_boot) chapter = amr::MeChapter::SP01b;
+#ifdef ME_AUTO_PLAYER
+    if (route_boot) {
+        std::ifstream input(AMR_VITA_DATA_ROOT "/flight.route");
+        route::Window window;
+        try {
+            route::read(input, &window);
+            if (!amr::me_chapter_for_id(window.chapter, chapter)) throw std::runtime_error("unknown route chapter");
+        } catch (const std::exception& e) {
+            log(std::string("Flight route refused: ") + e.what());
+            std::fclose(file);
+            return 1;
+        }
+        log("route chapter: " + window.chapter);
+    }
+#endif
     const bool direct_story = chapter != amr::MeChapter::SP00;
     const bool direct_sp00 = sceIoGetstat(AMR_VITA_DATA_ROOT "/sp00/live.flag", &st) == 0;
     const bool direct_qual = sceIoGetstat(AMR_VITA_DATA_ROOT "/sp00/qual.flag", &st) == 0;
@@ -1377,6 +1552,7 @@ int main() {
             const auto video = profile.perf_mode;
             profile = amr::default_me_profile();
             profile.perf_mode = video;
+            start_language(file, profile);
             log("ME replay seed=" + std::to_string(tape.seed()) + " frames=" + std::to_string(tape.size()));
         }
     }
@@ -1395,6 +1571,8 @@ int main() {
         }
         resume_story = target == Target::Story && !order.checkpoint.empty();
     };
+    FilmShow show(profile.language);
+    amr::me_films = &show.films;
     Target target = direct_story ? Target::Story
                   : direct_sp00 ? Target::SP00Live
                   : direct_qual ? Target::SP00Qual
@@ -1402,6 +1580,8 @@ int main() {
     bool ok = true;
     amr::vita::LoadingFrame loading;
     try {
+        // The only name of StartupMovies in the settings of the game, which are not read yet. Nobody may skip it.
+        if (target == Target::Title && amr::me_real_menus) show_film(file, show, "StartupMovie", loading, amr::me_loading_banner(profile.language));
 #ifdef ME_AUTO_PLAYER
         if (route_boot) {
             amr::me_fall_step = 1.f/60;
@@ -1414,7 +1594,7 @@ int main() {
         while (ok && target != Target::Exit) {
             if (target == Target::Title && amr::me_real_menus) {
                 order = {};
-                if (run_real_title(file, profile, loading, order)) obey(target);
+                if (run_real_title(file, profile, loading, order, show)) obey(target);
                 else amr::me_real_menus = false;  // ours, from now on
                 finish_saves(file);
                 continue;
@@ -1441,13 +1621,27 @@ int main() {
                 }
                 continue;
             }
+            // Without any voices a chapter cannot start: the player reads why, and is back at the main menu.
+            if (target != Target::SP00Qual && !replay && !route_boot) {
+                const char* id = target == Target::Story ? amr::me_chapter_id(chapter) : "SP00";
+                if (const auto missing = amr::me_missing_voices(root, id, profile.language); !missing.empty()) {
+                    report(file, "no voices: " + missing);
+                    run_title_screen(file, profile, chapters, chapter, loading, missing);
+                    loading.reset();  // the picture of the chapter that does not come
+                    order = {};
+                    resume_story = false;
+                    target = Target::Title;
+                    continue;
+                }
+            }
+            if (std::exchange(order.opening_film, false)) show_film(file, show, show.films.story_film(order.map), loading, amr::me_loading_banner(profile.language));
             // Direct boot flags bypass the title renderer.
             if (!loading.ready()) {
                 loading.start_us = sceKernelGetProcessTimeWide();
                 scene_log = file;
                 amr::vita::Renderer renderer;
                 if (renderer.init(960, 544, render_log))
-                    renderer.show_loading(loading, profile.language == amr::MeHudLanguage::FRA);
+                    renderer.show_loading(loading, amr::me_loading_banner(profile.language));
                 renderer.shutdown();
                 scene_log = nullptr;
             }

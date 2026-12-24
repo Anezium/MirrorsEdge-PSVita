@@ -1,6 +1,7 @@
 #include "me_hud.h"
 
 #include "me_ui_pack.h"
+#include "me_texts.h"
 #include "audio_runtime.h"
 #include "me_campaign.h"
 #include "kismet.h"
@@ -18,6 +19,9 @@ uint32_t caption_ms(double seconds) {
     if (seconds >= double(UINT32_MAX) / 1000.) return UINT32_MAX;
     return uint32_t(std::max(1., std::round(seconds * 1000.)));
 }
+
+constexpr const char* kLanguageNames[kMeLanguages] = {"Français", "English", "Deutsch", "Español", "Italiano",
+                                                      "Polski", "Русский", "Čeština", "Magyar", "Português"};
 
 enum Label { Pause, Resume, Checkpoint, Restart, Language, Quit, Main, Training, Prologue, Objectives, Loading };
 
@@ -72,28 +76,22 @@ std::string expand(const std::string& text, MeHudLanguage language, bool shoulde
 }  // namespace
 
 std::string MeHud::button(const std::string& key, MeHudLanguage language, bool shoulders_swapped) {
-    const bool fr = language == MeHudLanguage::FRA;
     const std::string_view name = key.compare(0, 4, "GBA_") == 0 ? std::string_view(key).substr(4) : key;
     if (name == "Jump" || name == "SpaceBar" || name == "XboxTypeS_LeftShoulder")
         return shoulders_swapped ? "[R]" : "[L]";
     if (name == "Crouch" || name == "LeftShift" || name == "XboxTypeS_LeftTrigger")
         return shoulders_swapped ? "[L]" : "[R]";
-    if (name == "ZoomWeapon") return fr ? "[HAUT]" : "[UP]";
-    if (name == "Accept" || name == "Use" || name == "E" || name == "XboxTypeS_A")
-        return fr ? "[CROIX]" : "[CROSS]";
-    if (name == "Cancel" || name == "LookAt" || name == "LeftAlt" || name == "XboxTypeS_B")
-        return fr ? "[ROND]" : "[CIRCLE]";
-    if (name == "Fire" || name == "LeftMouseButton" || name == "XboxTypeS_RightTrigger")
-        return fr ? "[CARRE]" : "[SQUARE]";
-    if (name == "SwitchWeapon" || name == "RightMouseButton" || name == "XboxTypeS_Y") return "[TRIANGLE]";
-    if (name == "LookBehind" || name == "Q" || name == "XboxTypeS_RightShoulder")
-        return fr ? "[DROITE]" : "[RIGHT]";
-    if (name == "ReactionTime" || name == "R" || name == "XboxTypeS_X") return fr ? "[GAUCHE]" : "[LEFT]";
+    const auto named = [&](MeText text) { return std::string("[") + me_text(text, language) + "]"; };
+    if (name == "ZoomWeapon") return named(MeText::Up);
+    if (name == "Accept" || name == "Use" || name == "E" || name == "XboxTypeS_A") return named(MeText::Cross);
+    if (name == "Cancel" || name == "LookAt" || name == "LeftAlt" || name == "XboxTypeS_B") return named(MeText::Circle);
+    if (name == "Fire" || name == "LeftMouseButton" || name == "XboxTypeS_RightTrigger") return named(MeText::Square);
+    if (name == "SwitchWeapon" || name == "RightMouseButton" || name == "XboxTypeS_Y") return named(MeText::Triangle);
+    if (name == "LookBehind" || name == "Q" || name == "XboxTypeS_RightShoulder") return named(MeText::Right);
+    if (name == "ReactionTime" || name == "R" || name == "XboxTypeS_X") return named(MeText::Left);
     if (name == "InGameMenu" || name == "TAB" || name == "XboxTypeS_Back") return "[SELECT]";
-    if (name == "MoveForward" || name == "Backward" || name.substr(0, 6) == "Strafe")
-        return fr ? "[STICK G]" : "[L STICK]";
-    if (name.substr(0, 4) == "Look" || name.substr(0, 4) == "Turn")
-        return fr ? "[STICK D]" : "[R STICK]";
+    if (name == "MoveForward" || name == "Backward" || name.substr(0, 6) == "Strafe") return named(MeText::LeftStick);
+    if (name.substr(0, 4) == "Look" || name.substr(0, 4) == "Turn") return named(MeText::RightStick);
     return "[" + std::string(name) + "]";
 }
 
@@ -103,7 +101,7 @@ MeHud::MeHud(const ConfigDb& db, MeHudLanguage language) {
     // the port's built-in strings. `loaded` still means real config sections
     // were copied; options can therefore switch language without ever facing
     // an empty fallback catalog.
-    for (int i = 0; i < 2; ++i)
+    for (int i = 0; i < kMeLanguages; ++i)
         for (int id = 0; id < int(catalogs_[i].labels.size()); ++id)
             catalogs_[i].labels[id] = default_label(Label(id), MeHudLanguage(i));
     load_catalog(db, language);
@@ -212,11 +210,11 @@ bool MeHud::refresh_prompt() {
             if (wallrun_hint_ && key == section->find("VJumpGrab")) {
                 const auto jump = button("Jump", state_.language, shoulders_swapped_);
                 const auto turn = button("LookBehind", state_.language);
-                state_.prompt = state_.language == MeHudLanguage::FRA
-                    ? "Longez le mur à gauche. Appuyez sur " + jump + ", relâchez, puis enchaînez " +
-                          turn + " sur la croix directionnelle et " + jump + "."
-                    : "Run alongside the wall on your left. Tap " + jump + ", then press " +
-                          turn + " on the D-pad and tap " + jump + " again.";
+                state_.prompt.clear();
+                for (const char* at = me_text(MeText::WallrunHint, state_.language); *at; ++at) {
+                    if (*at == '%') state_.prompt += *++at == '1' ? jump : turn;
+                    else state_.prompt += *at;
+                }
             } else {
                 state_.prompt = expand(unquote(key->value), state_.language, shoulders_swapped_);
             }
@@ -264,19 +262,21 @@ void MeHud::observe_captions(AudioRuntime& audio) {
 
 void MeHud::sync_captions(const AudioMixer& mixer, const Kismet* sequence) {
     if (legacy_instance_ && legacy_instance_ < mixer.first_caption_instance()) retire_cues();
-    if ((profile_ && !profile_->subtitles_enabled) || (sequence && sequence->subtitles_forced_off())) {
+    const auto* action = sequence ? sequence->subtitle() : nullptr;
+    // FSubtitleManager 00F95B34: the option hides all but the translation of a sign.
+    const bool off = (profile_ && !profile_->subtitles_enabled) || (sequence && sequence->subtitles_forced_off());
+    if (off && !(action && action->translation)) {
         stop_subtitles();
         return;
     }
-    const auto language = state_.language == MeHudLanguage::FRA ? "FRA" : "INT";
+    const auto* language = me_language_code(state_.language);
     const auto bank = mixer.captions().language();
-    const auto wave = bank == language ? mixer.caption() : AudioMixer::Caption{};
+    const auto wave = bank == language && !off ? mixer.caption() : AudioMixer::Caption{};
     std::string_view text = wave.text;
     float remaining = wave.remaining;
     // Explicit actions win ties. Their clock is the sequence clock, not the
     // voice clock. A covered voice can become visible again at its current key.
     if (sequence && (bank.empty() || bank == language)) {
-        const auto* action = sequence->subtitle();
         if (action && action->priority >= wave.priority &&
             action->text.find_first_not_of(" \t\r\n") != std::string::npos) {
             text = action->text;
@@ -409,7 +409,24 @@ void MeHud::tick(uint32_t elapsed_ms) {
     else state_.subtitle_ms -= elapsed_ms;
 }
 
+MeHudLanguage MeHud::next_language(bool forward) const {
+    const auto here = std::find(languages_.begin(), languages_.end(), state_.language);
+    if (languages_.empty()) return state_.language;
+    if (here == languages_.end()) return languages_.front();
+    const size_t n = languages_.size();
+    return languages_[(size_t(here - languages_.begin()) + (forward ? 1 : n - 1)) % n];
+}
+
+void MeHud::message(MeText text, const std::string& detail) {
+    enter_game();
+    state_.menu = MeHudMenu::Message;
+    state_.title = me_text(text, state_.language);
+    state_.items = {detail, std::string("[") + me_text(MeText::Cross, state_.language) + "]  " + me_text(MeText::MainMenu, state_.language)};
+    state_.selection = 0;
+}
+
 void MeHud::refresh_menu() {
+    if (state_.menu == MeHudMenu::Message) return;
     const auto& labels = catalog().labels;
     const bool fr = state_.language == MeHudLanguage::FRA;
     state_.items.clear();
@@ -429,7 +446,7 @@ void MeHud::refresh_menu() {
         state_.title = labels[Pause];
         if (!profile_) {
             state_.items = {labels[Resume], labels[Checkpoint], labels[Restart],
-                            labels[Language] + (fr ? " : FRA" : " : INT"),
+                            labels[Language] + " : " + me_language_code(state_.language),
                             labels[Quit]};
             if (resume_only_) state_.items.resize(checkpoint_available_ ? 2 : 1);
             return;
@@ -501,7 +518,8 @@ void MeHud::refresh_menu() {
                                 : "Performance (60 FPS)"),
             MeHudAction::PerformanceMode);
         add((fr ? "Langue : " : "Language : ") +
-            std::string(fr ? "Français (FRA)" : "English (INT)"), MeHudAction::Language);
+            std::string(kLanguageNames[int(state_.language)]) + " (" + me_language_code(state_.language) + ")",
+            MeHudAction::Language);
         add((fr ? "Sensibilité : " : "Sensitivity : ") +
             std::to_string(int(std::lround(profile_->look_sensitivity * 100.0f))) + "%",
             MeHudAction::OptionChanged);
@@ -662,8 +680,9 @@ MeHudAction MeHud::edit_option(int row, bool increase) {
             action = Action::PerformanceMode;
             break;
         case 1:
-            profile_->language = profile_->language == MeHudLanguage::FRA ? MeHudLanguage::INT
-                                                                          : MeHudLanguage::FRA;
+            profile_->language = next_language(increase);
+            profile_->chosen_language = me_language_code(profile_->language);
+            if (!save_dir_.empty()) save_me_language(save_dir_, profile_->chosen_language);
             state_.language = profile_->language;
             refresh_prompt();
             refresh_subtitles();
@@ -709,6 +728,8 @@ MeHudAction MeHud::press(MeHudKey key) {
     using Action = MeHudAction;
     if (state_.menu == MeHudMenu::Complete)
         return key == Key::Cross || key == Key::Start ? Action::QuitToMenu : Action::None;
+    if (state_.menu == MeHudMenu::Message)
+        return key == Key::Cross || key == Key::Circle || key == Key::Start ? Action::QuitToMenu : Action::None;
     if (state_.menu == MeHudMenu::None) {
         if (key == Key::Select) {
             state_.menu = MeHudMenu::Objectives;
@@ -780,7 +801,7 @@ MeHudAction MeHud::press(MeHudKey key) {
         return Action::Resume;
     }
     if (row == 3 && (key == Key::Left || key == Key::Right || key == Key::Cross)) {
-        const auto next = state_.language == MeHudLanguage::FRA ? MeHudLanguage::INT : MeHudLanguage::FRA;
+        const auto next = next_language(true);
         if (!catalogs_[int(next)].loaded) return Action::None;
         state_.language = next;
         refresh_prompt();
@@ -798,88 +819,7 @@ MeHudAction MeHud::press(MeHudKey key) {
 
 namespace {
 const char* save_text(const MeHudState& state) {
-    const bool fr = state.language == MeHudLanguage::FRA;
-    if (state.save_failed) return fr ? "ECHEC DE LA SAUVEGARDE" : "SAVE FAILED";
-    return fr ? "SAUVEGARDE..." : "SAVING...";
-}
-// A five-column face with two spare rows above the cap height and one
-// below. Decode first, so neither wrapping nor centring splits UTF-8 bytes.
-std::u32string letters(const std::string& utf8) {
-    std::u32string out;
-    for (size_t i = 0; i < utf8.size();) {
-        const uint8_t lead = utf8[i++];
-        int n = lead < 128 ? 0 : lead < 194 || lead > 244 ? -1 : lead < 224 ? 1 : lead < 240 ? 2 : 3;
-        char32_t c = n > 0 ? lead & (63 >> n) : lead;
-        while (n > 0 && i < utf8.size() && (utf8[i] & 0xc0) == 0x80) {
-            c = c * 64 + (utf8[i++] & 63);
-            --n;
-        }
-        if (n != 0) c = '?';
-        if (c >= 'a' && c <= 'z') c -= 32;
-        if (c >= 0xe0 && c <= 0xfe && c != 0xf7) c -= 32;
-        if (c == 0xa0 || c == 0x202f || c == '\t') c = ' ';
-        if (c == 0x2019 || c == 0x2018) c = '\'';
-        if (c == 0x2013 || c == 0x2014) c = '-';
-        if (c == 0x153 || c == 0x152) out += U"OE";
-        else if (c == 0x2026) out += U"...";
-        else if (c != '\r') out += c;
-    }
-    return out;
-}
-
-using Glyph = std::array<uint8_t, 10>;
-Glyph glyph(char32_t c) {
-    static constexpr uint8_t alphabet[][7] = {
-        {14,17,17,31,17,17,17}, {30,17,17,30,17,17,30}, {15,16,16,16,16,16,15},
-        {30,17,17,17,17,17,30}, {31,16,16,30,16,16,31}, {31,16,16,30,16,16,16},
-        {15,16,16,19,17,17,15}, {17,17,17,31,17,17,17}, {14,4,4,4,4,4,14},
-        {7,2,2,2,2,18,12}, {17,18,20,24,20,18,17}, {16,16,16,16,16,16,31},
-        {17,27,21,21,17,17,17}, {17,25,25,21,19,19,17}, {14,17,17,17,17,17,14},
-        {30,17,17,30,16,16,16}, {14,17,17,17,21,18,13}, {30,17,17,30,20,18,17},
-        {15,16,16,14,1,1,30}, {31,4,4,4,4,4,4}, {17,17,17,17,17,17,14},
-        {17,17,17,17,17,10,4}, {17,17,17,21,21,27,17}, {17,17,10,4,10,17,17},
-        {17,17,10,4,4,4,4}, {31,1,2,4,8,16,31}
-    };
-    static constexpr uint8_t digits[][7] = {
-        {14,17,19,21,25,17,14}, {4,12,4,4,4,4,14}, {14,17,1,2,4,8,31},
-        {30,1,1,14,1,1,30}, {2,6,10,18,31,2,2}, {31,16,16,30,1,1,30},
-        {14,16,16,30,17,17,14}, {31,1,2,4,8,8,8}, {14,17,17,14,17,17,14}, {14,17,17,15,1,1,14}
-    };
-    Glyph g{};
-    if (c == 0xc7) { c = 'C'; g[9] = 8; }
-    for (auto base : {0xc0, 0xc8, 0xcc, 0xd2, 0xd9}) {
-        if (int(c) < base || int(c) > base + 3) continue;
-        const int accent = int(c) - base;
-        c = base == 0xc0 ? 'A' : base == 0xc8 ? 'E' : base == 0xcc ? 'I' : base == 0xd2 ? 'O' : 'U';
-        g[0] = accent == 0 ? 8 : accent == 1 ? 2 : accent == 2 ? 4 : 10;
-        g[1] = accent == 2 ? 10 : accent == 3 ? 0 : 4;
-        break;
-    }
-    if (c == 0xc4 || c == 0xd6 || c == 0xff) {
-        c = c == 0xc4 ? 'A' : c == 0xd6 ? 'O' : 'Y';
-        g[0] = 10;
-    }
-    if (c >= 'A' && c <= 'Z') std::copy_n(alphabet[c-'A'], 7, g.begin()+2);
-    else if (c >= '0' && c <= '9') std::copy_n(digits[c-'0'], 7, g.begin()+2);
-    else switch (c) {
-        case ' ': break;
-        case '[': return {0,0,14,8,8,8,8,8,14};
-        case ']': return {0,0,14,2,2,2,2,2,14};
-        case '(': return {0,0,2,4,8,8,8,4,2};
-        case ')': return {0,0,8,4,2,2,2,4,8};
-        case '\'': return {0,0,4,4,8};
-        case '"': case 0xab: case 0xbb: return {0,0,10,10};
-        case '/': return {0,0,1,1,2,4,8,16,16};
-        case '-': g[5] = 14; break;
-        case '+': return {0,0,0,4,4,31,4,4};
-        case '!': return {0,0,4,4,4,4,4,0,4};
-        case '.': g[8] = 4; break;
-        case ',': g[8] = 4; g[9] = 8; break;
-        case ':': case ';': g[4] = g[7] = 4; g[8] = c == ';' ? 8 : 0; break;
-        case '%': return {0,0,25,25,2,4,8,19,19};
-        default: return {0,0,14,17,1,2,4,0,4};
-    }
-    return g;
+    return me_text(state.save_failed ? MeText::SaveFailed : MeText::Saving, state.language);
 }
 // The PC draws the death, the damage and the reaction time under the fade of the game.
 uint32_t under_fade(const MeHudState& state, uint32_t alpha) {
@@ -913,7 +853,7 @@ void MeHud::draw(std::vector<MeHudRect>& out) const {
     auto line = [&](std::u32string_view text, int x, int y, int scale, uint32_t color = 0xffffffff) {
         for (char32_t c : text) {
             if (x + scale * 5 > 944) break;
-            const auto rows = glyph(c);
+            const auto rows = me_glyph(c);
             for (int j = 0; j < 10; ++j) {
                 for (int i = 0; i < 5;) {
                     if (!(rows[j] & (16 >> i))) { ++i; continue; }
@@ -927,7 +867,7 @@ void MeHud::draw(std::vector<MeHudRect>& out) const {
     };
     auto toast = [&] {
         if (!state_.save_toast_ms && !state_.loading) return;
-        const auto text = letters(state_.loading ? catalogs_[int(state_.language)].labels[Loading]
+        const auto text = me_letters(state_.loading ? catalogs_[int(state_.language)].labels[Loading]
                                                  : save_text(state_));
         const int width = int(text.size()) * 12 + 28;
         const int x = 960 - 24 - width;
@@ -936,6 +876,28 @@ void MeHud::draw(std::vector<MeHudRect>& out) const {
         line(text, x + 14, 22, 2);
     };
 
+    if (state_.menu == MeHudMenu::Message) {
+        rect(0, 0, 960, 544, 0x081623ff);
+        rect(56, 120, 848, 304, paper);
+        rect(56, 120, 8, 304, runner_red);
+        int y = 152;
+        const auto lines = [&](const std::string& text, uint32_t color) {  // 64 letters wide
+            const auto letters = me_letters(text);
+            for (std::u32string_view rest(letters); !rest.empty() && y < 340; y += 28) {
+                size_t n = std::min<size_t>(rest.size(), 64);
+                if (const auto space = rest.rfind(' ', n); n < rest.size() && space != rest.npos && space) n = space;
+                line(rest.substr(0, n), 88, y, 2, color);
+                rest.remove_prefix(n);
+                while (!rest.empty() && rest[0] == ' ') rest.remove_prefix(1);
+            }
+        };
+        lines(state_.title, charcoal);
+        y += 16;
+        lines(state_.items[0], runner_red);
+        line(me_letters(state_.items[1]), 88, 376, 2, charcoal);
+        return;
+    }
+
     if (profile_ && state_.menu == MeHudMenu::Main) {
         const bool fr = state_.language == MeHudLanguage::FRA;
         rect(0, 0, 960, 544, 0x06111dd8);
@@ -943,8 +905,8 @@ void MeHud::draw(std::vector<MeHudRect>& out) const {
         rect(56, 64, 848, 416, paper);
         rect(56, 64, 848, 10, runner_red);
         rect(56, 64, 10, 416, runner_red);
-        line(letters(state_.title), 96, 94, 4, charcoal);
-        line(letters(fr ? "COURSE LIBRE" : "RUNNER NETWORK"), 98, 146, 1, runner_red);
+        line(me_letters(state_.title), 96, 94, 4, charcoal);
+        line(me_letters(fr ? "COURSE LIBRE" : "RUNNER NETWORK"), 98, 146, 1, runner_red);
         const bool compact = state_.items.size() > 4;
         const int pitch = compact ? 52 : 62;
         const int height = compact ? 42 : 50;
@@ -953,17 +915,17 @@ void MeHud::draw(std::vector<MeHudRect>& out) const {
             const bool selected = state_.selection == i;
             rect(88, y - 8, 756, height, selected ? runner_red : 0xffffff70);
             rect(88, y - 8, 8, height, selected ? charcoal : runner_red);
-            line(letters(state_.items[i]), 112, y + (compact ? 2 : 6), 2, selected ? white : charcoal);
+            line(me_letters(state_.items[i]), 112, y + (compact ? 2 : 6), 2, selected ? white : charcoal);
         }
         if (profile_->sp00_completed) {
-            line(letters((fr ? "SP00 TERMINE  MEILLEUR DEFI " : "SP00 COMPLETE  BEST CHALLENGE ") +
+            line(me_letters((fr ? "SP00 TERMINE  MEILLEUR DEFI " : "SP00 COMPLETE  BEST CHALLENGE ") +
                          std::to_string(profile_->sp00_best_challenge)), 96, 448, 1, runner_red);
         }
         if (!profile_->last_checkpoint_name.empty()) {
-            line(letters((fr ? "POINT DE CONTROLE " : "CHECKPOINT ") + profile_->last_checkpoint_name),
+            line(me_letters((fr ? "POINT DE CONTROLE " : "CHECKPOINT ") + profile_->last_checkpoint_name),
                  96, 464, 1, charcoal);
         } else {
-            line(letters(fr ? "SELECTIONNER UN CHAPITRE" : "SELECT A CHAPTER"), 96, 464, 1, charcoal);
+            line(me_letters(fr ? "SELECTIONNER UN CHAPITRE" : "SELECT A CHAPTER"), 96, 464, 1, charcoal);
         }
         toast();
         return;
@@ -974,13 +936,13 @@ void MeHud::draw(std::vector<MeHudRect>& out) const {
         rect(0, 0, 960, 544, 0x061525ab);
         rect(56, 58, 620, 452, ink);
         rect(56, 58, 8, 66, runner_red);
-        line(letters(state_.title), 88, 74, 3);
+        line(me_letters(state_.title), 88, 74, 3);
         int y = 132;
         for (int i = 0; i < int(state_.items.size()); ++i, y += 42) {
             if (state_.selection == i) rect(72, y, 552, 34, runner_red);
-            line(letters(state_.items[i]), 88, y + 7, 2);
+            line(me_letters(state_.items[i]), 88, y + 7, 2);
         }
-        line(letters(fr ? "[HSTICK] MODIFIER  [ROND] RETOUR"
+        line(me_letters(fr ? "[HSTICK] MODIFIER  [ROND] RETOUR"
                         : "[HSTICK] CHANGE  [CIRCLE] BACK"), 88, 480, 1);
         toast();
         return;
@@ -990,11 +952,11 @@ void MeHud::draw(std::vector<MeHudRect>& out) const {
         rect(0, 0, 960, 544, 0x061525ab);
         rect(56, 88, 566, 356, ink);
         rect(56, 88, 8, 68, legacy_red);
-        line(letters(state_.title), 88, 104, 3);
+        line(me_letters(state_.title), 88, 104, 3);
         int y = 170;
         for (int i = 0; i < int(state_.items.size()); ++i, y += 50) {
             if (state_.selection == i) rect(72, y, 534, 42, legacy_red);
-            line(letters(state_.items[i]), 88, y+10, 2);
+            line(me_letters(state_.items[i]), 88, y+10, 2);
         }
         toast();
         return;
@@ -1002,7 +964,7 @@ void MeHud::draw(std::vector<MeHudRect>& out) const {
     if (state_.covered) return toast();
     auto panel = [&](const std::string& text, int top, bool bottom) {
         if (text.empty()) return;
-        const auto buffer = letters(text);
+        const auto buffer = me_letters(text);
         std::u32string_view rest(buffer);
         std::array<std::u32string_view, 5> lines;
         int count = 0, width = 0;
@@ -1028,7 +990,7 @@ void MeHud::draw(std::vector<MeHudRect>& out) const {
     };
     if (!state_.objective.empty() || !state_.checkpoint.empty()) {
         rect(24, 16, 912, 34, ink);
-        line(letters(state_.checkpoint + "  " + state_.objective), 36, 22, 2);
+        line(me_letters(state_.checkpoint + "  " + state_.objective), 36, 22, 2);
     }
     // The fallback renderer has no PlayerHitBlood texture. Fade four
     // narrow bands into the scene instead of obscuring the centre.
@@ -1088,6 +1050,10 @@ void ui_append_codepoint(const MeUiPack& pack, const MeUiFont& font, uint32_t cp
 }
 
 std::string ui_button_token(const std::string& token) {
+    for (int i = 0; i < kMeLanguages; ++i)
+        for (const auto& [text, key] : {std::pair{MeText::Cross, "A"}, {MeText::Circle, "B"}, {MeText::Square, "X"},
+                                        {MeText::Triangle, "Y"}, {MeText::LeftStick, "L"}, {MeText::RightStick, "R"}})
+            if (token == me_text(text, MeHudLanguage(i))) return key;
     std::string key;
     for (const unsigned char c : token) {
         if (std::isalnum(c)) key.push_back(char(std::toupper(c)));
@@ -1318,8 +1284,13 @@ bool MeHud::draw_textured(const MeUiPack& pack, std::vector<MeHudSprite>& out) c
     const MeUiFont* small = pack.font(MeUiFontRole::Small);
     const MeUiFont* buttons = pack.font(MeUiFontRole::Buttons);
     if (!pack.valid() || !headline || !menu_font || !small_bold || !small || !buttons ||
-        !pack.sprite(MeUiSpriteId::White))
+        !pack.sprite(MeUiSpriteId::White) || state_.menu == MeHudMenu::Message)
         return false;
+    // The pack has the letters of the west. Without the others the caller draws them with me_glyph.
+    static constexpr struct { MeHudLanguage language; uint32_t letter; } kProbes[] = {
+        {MeHudLanguage::POL, 0x142}, {MeHudLanguage::RUS, 0x430}, {MeHudLanguage::CZE, 0x11b}, {MeHudLanguage::HUN, 0x151}};
+    for (const auto& probe : kProbes)
+        if (state_.language == probe.language && !pack.glyph(*small, probe.letter)) return false;
 
     constexpr uint32_t red = 0xe31b23ff;
     constexpr uint32_t deep_red = 0xc8102eff;

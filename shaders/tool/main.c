@@ -145,6 +145,25 @@ int main(void) {
         compile_file("grade_w1_lut_fade_f", SHARK_FRAGMENT_SHADER);
         compile_file("grade_w1_lut_death_f", SHARK_FRAGMENT_SHADER);
         compile_file("grade_w1_lut_death_flat_f", SHARK_FRAGMENT_SHADER);
+        compile_file("sun_haze_f", SHARK_FRAGMENT_SHADER);
+        compile_file("speed_v", SHARK_VERTEX_SHADER);
+        compile_file("grade_speed_f", SHARK_FRAGMENT_SHADER);
+        compile_file("grade_light_speed_f", SHARK_FRAGMENT_SHADER);
+        compile_file("glare_gather_f", SHARK_FRAGMENT_SHADER);
+        compile_file("glare_across_f", SHARK_FRAGMENT_SHADER);
+        compile_file("glare_down_f", SHARK_FRAGMENT_SHADER);
+        compile_file("hit_v", SHARK_VERTEX_SHADER);
+        compile_file("grade_hit_f", SHARK_FRAGMENT_SHADER);
+        compile_file("grade_hit_fade_f", SHARK_FRAGMENT_SHADER);
+        compile_file("grade_hit_death_f", SHARK_FRAGMENT_SHADER);
+        compile_file("hit_taser_v", SHARK_VERTEX_SHADER);
+        compile_file("grade_hit_taser_f", SHARK_FRAGMENT_SHADER);
+        compile_file("lens_gather_f", SHARK_FRAGMENT_SHADER);
+        compile_file("lens_across_f", SHARK_FRAGMENT_SHADER);
+        compile_file("lens_down_f", SHARK_FRAGMENT_SHADER);
+        compile_file("grade_light_f", SHARK_FRAGMENT_SHADER);
+        compile_file("grade_light_fade_f", SHARK_FRAGMENT_SHADER);
+        compile_file("grade_light_death_f", SHARK_FRAGMENT_SHADER);
         compile_file("grade_w1_f", SHARK_FRAGMENT_SHADER);
         compile_file("tex_char_f_nograde", SHARK_FRAGMENT_SHADER);
         compile_file("tex_lit_f_nograde", SHARK_FRAGMENT_SHADER);
@@ -167,6 +186,8 @@ int main(void) {
         compile_file("tex_add_f", SHARK_FRAGMENT_SHADER);
         compile_file("ui_column_f", SHARK_FRAGMENT_SHADER);
         compile_file("ui_veil_f", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_decal_f", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_decal_bright_f", SHARK_FRAGMENT_SHADER);
 
     }
     log_line("done");

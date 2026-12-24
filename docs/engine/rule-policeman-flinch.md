@@ -3,7 +3,7 @@ title: A policeman who is shot flinches
 kind: rule
 scope: game
 status: host-proven
-commits: [a1029cda, 34d819be]
+commits: [a1029cda, 34d819be, 80af449c]
 files: [src/core/me_sp01.cpp, tests/unit/test_me_sp01_kismet_ai.cpp]
 games: [Mirror's Edge]
 ---
@@ -19,6 +19,9 @@ The hit never started either: the script `PlayPhysicsBodyImpact` stops when `Mes
   him the other way.
 - The body of a policeman gets a physics instance without bodies. Four calls that the scripts make on it when he dies do
   nothing: `me_ragdoll.cpp` moves the dead.
+
+- 80af449c wrote `UpdateHitReaction` on another branch, with its bench case. The products of the axes are in the order of 0x004a0d70.
+  The end uses the ease of 0x01171b10 as it is: its second half takes the power of a negative number.
 
 ## Why it is safe
 Without a shot nothing is written. The second node ends with an aim that is not a number, as on the PC. Nothing draws it:

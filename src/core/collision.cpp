@@ -544,13 +544,6 @@ bool parse_console_collision(Linker& lk, Package& pkg, const BodyTags& tags, Mes
     const int32_t body_idx = bei32(d + p);
     p += 4;
     out->body_setup = lk.resolve(&pkg, body_idx);
-    // sub_82740C68 defaults all three native BOOL properties to one;
-    // sub_8273FD08 registers line/box/rigid at offsets 196/200/204.
-    const RawTag* line = tags.find("UseSimpleLineCollision");
-    const RawTag* box = tags.find("UseSimpleBoxCollision");
-    out->simple_line = !line || !line->has_bool || line->bool_value;
-    out->simple_box = !box || !box->has_bool || box->bool_value;
-
     Bulk kdop_nodes, kdop_tris;
     if (!read_bulk(d, n, p, &kdop_nodes)) return false;
     p = kdop_nodes.end;
@@ -625,6 +618,12 @@ bool parse_static_mesh(Linker& lk, Object* mesh, MeshData* out, bool cache_bound
     if (!parse_body_tags(pkg, size_t(mesh->export_index), mesh, &tags) ||
         !in_range(tags.end, 28, tags.size)) return false;
     if (cache_bounds) CollisionAssetCache::seed_bounds(pkg, size_t(mesh->export_index), tags.data + tags.end);
+    // sub_82740C68 defaults all three native BOOL properties to one, sub_8273FD08 registers line/box/rigid at offsets
+    // 196/200/204. PC: the same defaults at 0x00be3dda.
+    const RawTag* line = tags.find("UseSimpleLineCollision");
+    const RawTag* box = tags.find("UseSimpleBoxCollision");
+    out->simple_line = !line || !line->has_bool || line->bool_value;
+    out->simple_box = !box || !box->has_bool || box->bool_value;
     const bool ok = pkg.summary().is_me() ? parse_pc_collision(lk, pkg, tags, out, material_only)
                                           : parse_console_collision(lk, pkg, tags, out, material_only);
     if (!ok || material_only) return ok;
@@ -2658,6 +2657,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         // Marked cooks already encode the per-mesh policy.
         bool pc_body = false;
         bool reverse_pc_faces = false;
+        bool marked = false;
         const auto kdop = in.groups[uint8_t(CollisionSource::StaticMesh)];
         const auto convex = in.groups[uint8_t(CollisionSource::Convex)];
         const auto mesh_group = kdop != alc3::kNoGroup ? kdop : convex;
@@ -2696,9 +2696,10 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         if ((pawn_sweep || movement_trace) && mesh_group != alc3::kNoGroup) {
             const auto& group = level_groups_[mesh_group];
             const auto* component = group.component;
-            if (!(group.blocks & Group::MeshPolicy) && component && component->package &&
-                component->package->summary().is_me()) {
-                pc_body = !(query && query->complex);
+            if (component && component->package && component->package->summary().is_me()) {
+                // A marked cook has already left out the shape that this mesh does not use, and wound its hulls outward.
+                marked = group.blocks & Group::MeshPolicy;
+                pc_body = !marked && !(query && query->complex);
                 if (pc_body) eligible &= ~(1u << uint8_t(CollisionSource::StaticMesh));
                 if (!eligible) return false;
                 // FaceTriData and the PC kDOP wind opposite to cross(b-a,c-a).
@@ -2729,10 +2730,10 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                 if (!(eligible & (1u << tri.source))) continue;
                 const auto source = CollisionSource(tri.source);
                 const bool reverse = reverse_pc_faces &&
-                    (source == CollisionSource::StaticMesh || source == CollisionSource::Convex);
+                    (source == CollisionSource::StaticMesh || (source == CollisionSource::Convex && !marked));
                 const uint32_t rank = in.rank + i;
                 const auto& group = level_groups_[in.groups[tri.source]];
-                const bool box_axes = (pc_body && source == CollisionSource::Convex) ||
+                const bool box_axes = ((pc_body || marked) && source == CollisionSource::Convex) ||
                                       (pc_brush && source == CollisionSource::Brush);
                 if (cache) {
                     const auto& t = cache->project(in, tri, positions, reverse);

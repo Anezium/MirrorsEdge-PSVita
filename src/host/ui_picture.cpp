@@ -144,10 +144,16 @@ Pixels read(const vita::MeUiGxm& gxm, const vita::MeUiGxm::Loaded& at) {
 bool write_ui_picture(const ui::DrawList& list, float fade, int width, int height, const std::string& game, const std::string& file,
                       const Linker* linker) {
     packages = linker;
+    // The letters of a language that has its own, as the console takes them (tools/me_cook_menus.cpp).
+    const auto of_language = [](const std::string& file) {
+        const char* language = std::getenv("ME_LANGUAGE");
+        const auto own = file.substr(0, file.size() - 4) + "_" + (language ? language : "") + ".upk";
+        return language && std::filesystem::exists(own) ? own : file;
+    };
     TextureCacheSet caches(game + "/TdGame/CookedPC", TexturePlatform::GogPC);
     std::error_code ignored;
     for (const auto& entry : std::filesystem::recursive_directory_iterator(game + "/TdGame/CookedPC/UI", ignored))
-        if (entry.path().extension() == ".upk") caches.add_pc_owner(entry.path().stem().string(), entry.path().string());
+        if (entry.path().extension() == ".upk") caches.add_pc_owner(entry.path().stem().string(), of_language(entry.path().string()));
     if (const auto base = game + "/TdGame/CookedPC/EngineResources.upk"; std::filesystem::exists(base)) caches.add_pc_owner("EngineResources", base);
     std::map<const Object*, Pixels> textures;
     Masks masks;

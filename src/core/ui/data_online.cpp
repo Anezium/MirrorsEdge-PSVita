@@ -194,7 +194,9 @@ struct Service {
         if (ready() && save().profile) {
             *slot(profile, "AsyncState") = Writing;
             append_settings_version(profile);
-            save_me_settings_later(save().dir, take_settings(profile));
+            auto content = take_settings(profile);
+            set_settings_language(content, save().profile->chosen_language);
+            save_me_settings_later(save().dir, content);
             to_file(rt.world, profile, *save().profile);
             save().story = names_a_place(profile);
             save_me_profile_later(save().dir, *save().profile);

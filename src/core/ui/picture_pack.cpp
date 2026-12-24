@@ -89,6 +89,8 @@ void PicturePack::close() {
 }
 
 int PicturePack::find(const std::string& path) const {
+    if (!own_.empty() && path.compare(0, own_.size(), own_))
+        if (const int own = find(own_ + path); own >= 0) return own;
     const auto it = std::lower_bound(pictures_.begin(), pictures_.end(), path, [&](const Picture& p, const std::string& s) {
         return std::strcmp(names_.data() + p.name, s.c_str()) < 0;
     });

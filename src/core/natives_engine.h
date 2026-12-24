@@ -41,6 +41,7 @@ bool actor_test_spot(World& world, Object* actor, Vec3& destination);
 bool actor_is_player_owned(World& world, Object* actor);
 bool pawn_revert_slide_move(World& world, Object* pawn, Vec3 start);
 void pawn_set_slide_base(World& world, Object* pawn, Object* base, Vec3 floor);
+void pawn_find_base(World& world, Object* pawn);
 
 bool actor_set_physics(World& world, Object* actor, uint8_t physics);
 bool actor_set_physics(World& world, Object* actor, uint8_t physics, Object* floor_actor, Vec3 floor_normal);
@@ -85,6 +86,9 @@ void tick_camera_anims(World& world, Object* camera, float dt);
 // used for actor enumeration, property access and events; Vm::world is set by
 // World's constructor, so the two must be the same object.
 void register_engine_actor_natives(Vm& vm, World& world);
+
+// UMaterialInterface::GetPhysicalMaterial: the own one, else for an instance that of its parent.
+Object* render_physical_material(World& world, Object* material);
 
 // AActor::FastTrace: something of the world is between the two places.
 bool fast_trace_blocked(World& world, Object* self, Vec3 start, Vec3 end, Vec3 extent, bool bullet);

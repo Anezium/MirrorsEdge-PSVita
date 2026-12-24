@@ -954,11 +954,11 @@ bool is_first_person_view(Vm& vm, Object* controller) {
     return !first_person.none() && state && state->state && state->state->name == first_person;
 }
 
-bool read_camera_cache(Object* camera, PlayerCameraPOV* out) {
+static bool read_pov(Object* camera, const char* holder, PlayerCameraPOV* out) {
     if (!out) return false;
     *out = {};
     if (!camera) return false;
-    Property* cc = prop_on(camera, "CameraCache");
+    Property* cc = prop_on(camera, holder);
     if (!cc || !cc->ref || !camera->props) return false;
     Property* pp = static_cast<Struct*>(cc->ref)->find_prop(names().make("POV"));
     if (!pp || !pp->ref) return false;
@@ -974,6 +974,9 @@ bool read_camera_cache(Object* camera, PlayerCameraPOV* out) {
     return copy("Location", &out->location, sizeof out->location) &&
            copy("Rotation", &out->rotation, sizeof out->rotation);
 }
+
+bool read_camera_cache(Object* camera, PlayerCameraPOV* out) { return read_pov(camera, "CameraCache", out); }
+bool read_view_target(Object* camera, PlayerCameraPOV* out) { return read_pov(camera, "ViewTarget", out); }
 
 bool LocalPlayer::camera_pov(PlayerCameraPOV* out) const {
     return read_camera_cache(camera_, out) && out->fov > 1.f && out->fov < 179.f && std::isfinite(out->location.x) &&

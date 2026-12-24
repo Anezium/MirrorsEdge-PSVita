@@ -34,7 +34,13 @@ enum : uint32_t {
     kMeRotorPan = 8,
     kMeRotorSpin = 16,
     kMeAircraftGlass = 32,
+    // Not a surface: the light that LOI_Strength adds to the material with the same name. No section
+    // draws this row. Its texture times the colour in the upper 24 bits, 8 bits a channel in eighths.
+    kMeLoiGlow = 64,
 };
+inline float loi_glow_channel(uint32_t material_flags, int channel) {
+    return float(material_flags >> (8 + 8 * channel) & 0xff) / 8.f;
+}
 
 // The PC never draws the inner faces of a skinned mesh, unless its material is two-sided. The
 // near plane opens the player's own body when the view looks down: what shows is the ground.
@@ -68,6 +74,8 @@ struct AliceMaterial {
     uint32_t flags = 0;
     std::string name;
 };
+// The row with the LOI light of one material, or -1.
+int loi_glow_row(const std::vector<AliceMaterial>& materials, int material);
 
 struct PackedSkinVertex {
     Vec3 pos;

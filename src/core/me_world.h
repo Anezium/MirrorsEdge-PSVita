@@ -13,8 +13,10 @@
 #include "me_menus.h"
 #include "me_nav_octree.h"
 #include "me_parkour.h"
+#include "me_post.h"
 #include "me_fade.h"
 #include "me_material_params.h"
+#include "me_rigid_body.h"
 #include "me_runner_vision.h"
 #include "player.h"
 #include "world.h"
@@ -65,6 +67,7 @@ struct MeNativeState {
     MeMatineeCast* matinee_cast = nullptr;
     MeRunnerVision runner_vision;
     MeMaterialParams material_params;
+    MeRigidBodies rigid_bodies;
     NavOctree navigation;
     Object* scene_client = nullptr;
     Object* tutorial_message = nullptr;
@@ -73,7 +76,7 @@ struct MeNativeState {
     float near_clip = 10.f;
     double hit_flash_time = -1.0;
     float bot_turn_delay = 0.f;  // 020563F4: seconds before every bot turns at full speed again
-    // Client+44 and Client+48, zero until the profile is applied. The screen does not follow them yet.
+    // Client+44 (SetGamma 011c2a80) and Client+48, zero until the profile is applied. The screen follows the gamma alone.
     float display_gamma = 0.f, display_contrast = 0.f;
 };
 
@@ -86,6 +89,9 @@ struct MeHudLiveTelemetry {
     int32_t weapon_ammo = -1;
     int8_t reticle = -1;  // 0 hidden, 1 shown, -1 while the menus of the PC are not in use: profile.sav decides
     MeScreenFade fade;
+    MeHitPicture hit;
+    float speed_blur = 0.f;  // what MeSpeedBlur gives to the shader
+    float display_gamma = 0.f;  // 0: the profile has not spoken, the renderer keeps its own
     std::string active_objective_id;
     std::string active_checkpoint;
 };
@@ -119,6 +125,7 @@ public:
 private:
     MeRuntime& runtime_;
     MeNativeState state_;
+    MeSpeedBlur speed_blur_;
     std::vector<std::string> levels_;
     std::unique_ptr<LocalPlayer> player_;
     std::unique_ptr<MeMenus> menus_;

@@ -529,12 +529,13 @@ static void film_name(Object* scene, const std::string& name) {
 }
 
 // A film over the whole screen that a scene starts. TdUIScene::StartMovie 0x0129ef20
-void start_film(Runtime& r, Object* scene, const std::string& name, bool block_input) {
+void start_film(Runtime& r, Object* scene, const std::string& name, bool block_input, bool may_skip) {
     auto& w = r.world;
     if (!r.films || w.get_bool(scene, "bCurrentlyPlayingMovie")) return;
     film_name(scene, name);
     w.set_bool(scene, "bCurrentlyPlayingMovie", true);
-    r.films->start(name);  // a film that does not start is over at the next tick
+    if (may_skip) r.films->start_skippable(name);
+    else r.films->start(name);  // a film that does not start is over at the next tick
     if (!block_input) return;
     event_call(r, r.interaction, "BlockUIInput", {true});
     w.set_bool(scene, "bIsBlockingInputDuringMovie", true);
@@ -619,16 +620,17 @@ Object* Runtime::focused(const Object* container, int32_t player) const {
 }
 
 // UIInteraction.PlayUISound 0x00c30bd0
-void Runtime::sound(Name cue, int32_t player) {
-    if (impl_->probe && impl_->probe(nullptr, "sound " + names().str(cue), nullptr)) return;
-    if (!skin || cue.none()) return;
+bool Runtime::sound(Name cue, int32_t player) {
+    if (impl_->probe && impl_->probe(nullptr, "sound " + names().str(cue), nullptr)) return true;
+    if (!skin || cue.none()) return false;
     const auto cues = apt::property(skin, "SoundCues");
     for (int32_t i = 0; i < cues.array().num; ++i)
         if (cues.element(i).field("SoundName").as<Name>(PropKind::Name) == cue) {
             auto* found = cues.element(i).field("SoundToPlay").object();
             if (found && impl_->play) impl_->play(*this, found, player);
-            return;
+            return true;
         }
+    return false;
 }
 
 void add_scenes(Runtime& r) {

@@ -39,4 +39,4 @@ None in time. The code does the same work.
 
 ## Limits and reuse
 `CalcVelocity` is answered by a short stand-in on the PC side. The search for a new base in `SetPhysics` is left out.
-Not played yet. `host_wall.cpp` has a world that answers from the case: other physics of a pawn can use it.
+Not played yet. `host_wall.inc` has a world that answers from the case: other physics of a pawn can use it.

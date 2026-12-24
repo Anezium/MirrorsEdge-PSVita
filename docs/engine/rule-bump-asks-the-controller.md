@@ -3,7 +3,7 @@ title: A bump is told by the move, and to the controller first
 kind: rule
 scope: game
 status: host-proven
-commits: [3c70e14c]
+commits: [3c70e14c, 696be856]
 files: [src/core/movement.cpp, tests/unit/test_me_phase1_parity.cpp, tests/unit/test_me_walking_collision.cpp]
 games: [Mirror's Edge]
 ---

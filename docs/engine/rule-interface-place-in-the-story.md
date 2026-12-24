@@ -3,7 +3,7 @@ title: Continue and the chapters of the menus read the furthest checkpoint of th
 kind: rule
 scope: game
 status: host-proven
-commits: [7b62d929, 275a61ef]
+commits: [7b62d929, 275a61ef, 1434bc71]
 files: [src/core/ui/data_online.cpp, src/core/ui/data_profile.cpp, src/core/me_menus.cpp, src/core/me_sp01.cpp]
 games: [Mirror's Edge]
 ---
@@ -21,7 +21,7 @@ checkpoint go back to `profile.sav`. The furthest one wins, as CheckpointManager
 When a checkpoint is reached, its script runs too (`TdCheckpoint.OnTdCheckpoint`): it is the one that writes the
 profile. We only noted the checkpoint, so nothing that was played with the real menus was kept.
 The PC opens the map at the place that was asked for. We play the start of the chapter unseen and go there after it: the
-checkpoints passed on that way are not told to the script (`going_to_`), or Continue then Quit would move the save back.
+checkpoints passed on that way are not told to the script (`going_to_`, `Kismet::leave_handler_out`), or Continue then Quit would move the save back.
 A chapter without a checkpoint in `profile.sav` goes on at its first one. New game empties both places.
 
 ## Why it is safe

@@ -22,12 +22,16 @@ namespace ui { class Runtime; }
 extern bool me_real_menus;
 // Where their packages are, besides the folders of the level.
 extern std::vector<std::string> me_menu_folders;
+// Who plays the films of the scenes. Without one, a film is over as soon as it starts.
+class MeFilms;
+extern MeFilms* me_films;
 
 // What a command of the scripts asks for: "start Edge_p?LoadCheckpoint=Edge_Start?AllowCPSaving=TRUE", "quit".
 struct MeMenuOrder {
     enum class Go : uint8_t { None, Play, MainMenu, Quit, Unknown };
     Go go = Go::None;
     MeChapter chapter = MeChapter::SP00;
+    std::string map;         // lower case, "edge_p"
     std::string checkpoint;  // empty: where the chapter begins
     std::string options;     // "?..." as the game mode reads them
     bool opening_film = false;

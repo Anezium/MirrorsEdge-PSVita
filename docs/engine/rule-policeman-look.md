@@ -42,11 +42,15 @@ All of it follows the machine code of the PC (GOG addresses).
 - **Cost, counted in instructions on the Mac and turned into console time by the formula of the tick, not measured on the console**:
   0.53 ms a tick in the Office and 0.29 ms in the lift when nobody is in view. If every policeman were in view all the time, 1.0 and
   0.3 ms. The peak of a tick with many of them in view was not measured. In the recordings 0.7 of 5.3 of them are in view.
+- **Cost of one policeman on the Mac, MEASURED** in the lift: 6.2 microseconds a tick for the angles (5,258 calls), and 1.3 more each time
+  his pose is built, 0.7 to read the controls and 0.6 to turn the bones.
 - `ME_OLD_POSES=4` gives the old poses of the policemen.
 
 ## Proof
-- `me_flight_policemen_look_at_her`: policemen who stand still in the lift fight. Their eyes are 0.12 degree from her (half of the
-  poses) and their head 0.10 degree from the rule. With the old poses the case finds none who looks at her.
+- `me_flight_policemen_look_at_her`: policemen who stand still in the lift fight. Their eyes are 0.01 degree from her (half of the
+  poses) and their head 0.12 degree from the rule. With `ME_BOT_HEADS_OFF` the case is red: nobody looks at her.
+- Bench cases on 4,000 inputs each: `head_focus` (0x01227270), `eyelids_blink` (0x01226E10), `eye` (0x00D13920, 0x01221B80) and
+  `eye_tick` (0x00D13860). The last is the same bit for bit, and red on every input when the eyes are not ticked.
 - `me_lids_blink_as_on_the_pc`: a blink recorded on the PC, image by image, within 0.001.
 - The rule itself was read back from 380 poses of three men recorded on the PC in the Office: 0.02 degree for the eyes, 2 units
   of 65536 for the yaw of the head.
@@ -59,6 +63,7 @@ All of it follows the machine code of the PC (GOG addresses).
   policeman in cover sees from and the boxes that stop bullets follow the bones of the head, as on the PC. The share of the
   rounds that hit stays: Office 24.1 % with it and 24.7 % without (24 seeds), lift 34.6 % and 34.2 % (48 seeds).
 
-- The PC is at 0.02 degree where we are at 0.12. When she moves, the eyes are one tick behind her, about 0.05. The rest is not explained.
+- The tick of an eye (0x00D13860) also blends `LookAtAlpha`, the strength of the look. READ: no script sets it, and none of the three
+  controls of the policemen changes it, so it stays 1. Ours leaves that half out.
 - The side to which the yaw turns comes from the machine code alone: the men recorded on the PC turn the head too little to tell.
 - One of the men of the PC has eyes up to 11 degrees away in some poses. Not explained.

@@ -20,6 +20,8 @@ public:
     MeTitle(const std::string& data, const std::vector<std::string>& folders, const std::string& language);
     ~MeTitle();
     void start(MeProfile* profile, const std::string& save_dir);
+    // For the converter: writes the collision of the map, TdMainMenu.alc, into this folder. `start` reads it from `folders`.
+    static void cook_collision(const std::string& data, const std::vector<std::string>& folders, const std::string& out);
     // One frame. The order is there once a menu starts a chapter or leaves the game.
     MeMenuOrder frame(const MeMenuPad& pad);
 
@@ -32,6 +34,8 @@ public:
     const std::vector<std::string>& steps() const { return steps_; }
 
 private:
+    void load_collision();
+    std::vector<std::string> folders_;
     MeRuntime runtime_;
     MeNativeState state_;
     LevelCollisionWorld collision_;

@@ -86,7 +86,8 @@ glass, door, soft landing and primary music cues without a new bank read.
 ## Limits and reuse
 
 Rebuild the chapter banks for checkpoint coverage. Old VAP1 banks use
-the opening fallback. Edge's separate banks keep their existing path.
+the opening fallback. Edge's separate banks have their plans since
+[the plan of the Edge](perf-edge-sound-plan.md).
 The priority rules use this game's sound groups, layer suffixes and
 asset families. They estimate likely usage, including forced exports.
 Paper's full cue set exceeds the budget. Recheck load time, memory,

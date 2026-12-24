@@ -1151,6 +1151,8 @@ struct Builder {
         c.pitch_multiplier = get_float(o, "PitchMultiplier", 1.0f);
         c.duration = get_float(o, "Duration", 0);
         c.max_concurrent = get_int(o, "MaxConcurrentPlayCount", 0);
+        c.never_above = get_int(o, "AbsoluteMaxConcurrentPlayCount", 0);
+        c.time_to_live = get_float(o, "timeToLive", 0.f);
         c.max_audible_distance = get_float(o, "MaxAudibleDistance", 0);
         c.override_attenuation = get_bool(o, "bOverrideAttenuation", false);
         c.facefx_group = get_str(o, "FaceFXGroupName");
@@ -1485,6 +1487,8 @@ bool audio_capture_cue(Object* cue, AudioCueInfo* out, const AudioImportedWave& 
     out->pitch_multiplier = get_float(cue, "PitchMultiplier", 1.0f);
     out->duration = get_float(cue, "Duration", 0);
     out->max_concurrent = get_int(cue, "MaxConcurrentPlayCount", 0);
+    out->never_above = get_int(cue, "AbsoluteMaxConcurrentPlayCount", 0);
+    out->time_to_live = get_float(cue, "timeToLive", 0.f);
     out->max_audible_distance = get_float(cue, "MaxAudibleDistance", 0);
     out->override_attenuation = get_bool(cue, "bOverrideAttenuation", false);
     out->facefx_group = get_str(cue, "FaceFXGroupName");
@@ -1494,7 +1498,23 @@ bool audio_capture_cue(Object* cue, AudioCueInfo* out, const AudioImportedWave& 
     cap.package = cue->package;
     cap.resolve = resolve;
     if (Object* first = get_object(cue, "FirstNode")) out->first_node = cap.capture(first, -1, 0);
+    if (out->pc_audio) out->max_audible_distance = sound_reach(*out);
     return true;
+}
+
+float sound_reach(const AudioCueInfo& cue) {
+    if (cue.first_node < 0) return 0.f;
+    float reach = 0.f;
+    for (const auto& n : cue.nodes) {
+        if (n.cls == "SoundNodeLooping") reach = kHeardEverywhere;
+        else if (n.radius_max > reach) reach = n.radius_max;
+    }
+    return reach == 0.f ? kHeardEverywhere : reach;
+}
+
+bool sound_in_reach(float reach, const Vec3& from, const Vec3& listener) {
+    const float x = listener.x - from.x, y = listener.y - from.y, z = listener.z - from.z;
+    return reach * reach >= (x * x + z * z) + y * y;
 }
 
 bool audio_build_inventory(Linker& lk, const std::vector<std::string>& level_packages,
@@ -1742,7 +1762,7 @@ std::string audio_caption_utf8(const std::string& text) {
 }
 
 bool audio_write_captions(const std::string& path, const std::string& language,
-                          const std::vector<AudioWaveInfo>& waves) {
+                          const std::vector<AudioWaveInfo>& waves, bool utf8) {
     if (!caption_language(language)) return false;
     std::map<std::string, const AudioWaveInfo*> order;
     for (const auto& w : waves) {
@@ -1786,7 +1806,7 @@ bool audio_write_captions(const std::string& path, const std::string& language,
             std::memcpy(&bits, &cue.time, sizeof bits);
             put(at, bits);
             put(at + 4, bytes.size() - base);
-            append(audio_caption_utf8(cue.text));
+            append(utf8 ? cue.text : audio_caption_utf8(cue.text));
             at += 8;
         }
         if (bytes.size() > max_index) return false;
