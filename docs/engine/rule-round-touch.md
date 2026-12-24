@@ -3,7 +3,7 @@ title: Two upright cylinders touch as circles, in the order of the move
 kind: rule
 scope: engine
 status: host-proven
-commits: [b31a3457, d40303f1]
+commits: [b31a3457, d40303f1, 60554466]
 files: [src/core/actor_collision.cpp, src/core/actor_collision.h, src/core/kismet.cpp, src/core/me_parkour.cpp, tests/unit/test_actor_collision.cpp]
 games: [Mirror's Edge]
 ---
@@ -26,6 +26,9 @@ is compared with the sum of the radii, the height with the sum of the half heigh
 - When one pawn begins several touches in one tick, they start in the order of its moves. `UWorld::MoveActor` (0x00c12050)
   gets its contacts sorted by time (0x00c10f70), touches them in that order (0x00c12e66), then ends the pairs that no
   longer overlap (0x00b96660). `touch_time` finds the place along the recorded moves.
+
+- An actor and what it stands on, or is carried by, never touch: `AActor::IsOverlapping` (0x00b93a80) answers no for them before it looks at
+  their shapes (60554466).
 
 ## Why it is safe
 - Alice keeps the boxes and the old order.
@@ -70,6 +73,9 @@ program. The PC column is eight recordings.
 | 3 | 2a94a5cf9c3ac4dc | 32890c001100c566 | 3f44b41c8a629ea3 | 7047f374fd826dbc | 5dec1758f5046c39 |
 
 The breath changes no place, speed, move or count of the route. The blend moves the route of seeds 1 and 3 after `Chase`.
+
+- Function bench, cases `touch_pickup` and `touch_cylinder` (0x00b93a80): the same answers as the PC on 4,000 inputs each, with the actors that
+  stand on one another. That rule alone was not played against the build before it: not proven in a level.
 
 ## Limits and reuse
 - Volumes still begin after the triggers of the same tick, and at the end of the moves of the tick. On the PC all are in one
