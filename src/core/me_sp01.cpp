@@ -108,6 +108,29 @@ void forward_td_pawn_native(Vm& vm, Frame& f, Object* self, uint8_t* result,
 
 void td_bot_init_move_objects(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     forward_td_pawn_native(vm, f, self, result, "TdGame.TdPawn.InitMoveObjects");
+    // The PC gives his body a physics instance when it attaches it. Ours stays empty, me_ragdoll.cpp moves the dead: the
+    // scripts ask if it is there before he flinches from a shot (TdPawn.PlayPhysicsBodyImpact).
+    auto& w = *vm.world;
+    Object* mesh = w.get_object(self, "Mesh3p");
+    if (!mesh || !w.get_bool(mesh, "bHasPhysicsAssetInstance") || w.get_object(mesh, "PhysicsAssetInstance")) return;
+    if (auto* cls = vm.linker().find_class("Engine.PhysicsAssetInstance"))
+        w.set_object(mesh, "PhysicsAssetInstance", vm.new_object(cls, mesh, Name{}));
+}
+
+// What the scripts ask of that instance when he dies. The letters are the kinds of the parameters.
+template<char... Kinds>
+void no_bodies(Vm& vm, Frame& f, Object*, uint8_t*) {
+    const auto skip = [&](char kind) {
+        ScriptArray names{};
+        switch (kind) {
+        case 'b': (void)vm.get_bool(f); break;
+        case 'f': (void)vm.get_float(f); break;
+        case 'o': (void)vm.get_object(f); break;
+        case 'n': (void)vm.get_ref(f, reinterpret_cast<uint8_t*>(&names)); array_free(names); break;
+        }
+    };
+    (skip(Kinds), ...);
+    vm.finish(f);
 }
 
 // ATdBotPawn::UpdateWalkingState, 01236450. A policeman walks (2) or runs (4): the speeds of the player do not count, so
@@ -813,6 +836,10 @@ void register_bot_natives(Vm& vm) {
         {"TdGame.TdBotPawn.TdSetRotation", td_bot_td_set_rotation},
         {"TdGame.TdAIAnimationController.IsBusyCrouching", td_ai_anim_is_busy_crouching},
         {"TdGame.TdBotPawn.UpdateHitReaction", td_bot_update_hit_reaction},
+        {"Engine.PhysicsAssetInstance.SetAllBodiesFixed", no_bodies<'b'>},
+        {"Engine.PhysicsAssetInstance.SetAngularDriveScale", no_bodies<'f', 'f', 'f'>},
+        {"Engine.PhysicsAssetInstance.SetAllMotorsAngularDriveStrength", no_bodies<'f', 'f', 'f', 'o'>},
+        {"Engine.PhysicsAssetInstance.SetNamedMotorsAngularPositionDrive", no_bodies<'b', 'b', 'n', 'o', 'b'>},
     };
     for (const auto& entry : entries)
         if (!vm.register_native(entry.path, entry.fn))
