@@ -1,11 +1,13 @@
 // What the screen shows when she is hit: the values of the TdHudEffect classes, tick by tick. Nothing is drawn here.
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <string>
 
 #include "me_fade.h"
 #include "names.h"
 #include "props.h"
+#include "ue_math.h"
 #include "vm.h"
 #include "world.h"
 
@@ -27,22 +29,28 @@ constexpr Envelope heavy{"PPStrengthHeavy", "PPFadeInTimerHeavy", "PPFadeInStart
 // The charge of the reaction time always starts from zero.
 constexpr Envelope charged{"PPStrengthCharged", "PPFadeInTimerCharged", nullptr, "PPPeakDurationTimerCharged",
                            "PPFadeOutTimerCharged", "PPTargetStrengthCharged", "PPCurrentStrengthCharged"};
+// The colour that a wound takes away: the manager holds this one itself.
+constexpr Envelope wound{"PPHealthSaturationSettings", "PPHSSFadeInTimer", "PPHSSFadeInStart", "PPHSSPeakDurationTimer",
+                         "PPHSSFadeOutTimer", "PPHSSTargetStrength", "PPHSSCurrentStrength"};
 
 struct Settings {
     Name parameter;
     float in = 0.f, peak = 0.f, out = 0.f;
 };
-Settings settings_of(World& w, Object* effect, const Envelope& e) {
-    auto* p = w.prop_of(effect, e.settings);
+// Reads the members of one struct of an effect.
+auto reader_of(World& w, Object* effect, const char* settings) {
+    auto* p = w.prop_of(effect, settings);
     auto* type = p && p->pk == PropKind::Struct ? prop_struct_type(p) : nullptr;
-    if (!type) throw VmError{std::string("invalid HUD effect settings: ") + e.settings};
-    const uint8_t* at = effect->props + p->offset;
-    Settings s;
-    auto read = [&](const char* name, void* out, int size) {
+    if (!type) throw VmError{std::string("invalid HUD effect settings: ") + settings};
+    return [type, at = effect->props + p->offset](const char* name, void* out, int size) {
         auto* f = type->find_prop(names().make(name));
         if (!f || f->size() != size) throw VmError{std::string("invalid HUD effect settings: ") + name};
         std::memcpy(out, at + f->offset, size_t(size));
     };
+}
+Settings settings_of(World& w, Object* effect, const Envelope& e) {
+    const auto read = reader_of(w, effect, e.settings);
+    Settings s;
     read("ParameterName", &s.parameter, sizeof s.parameter);
     read("FadeInDuration", &s.in, sizeof s.in);
     read("Duration", &s.peak, sizeof s.peak);
@@ -193,6 +201,173 @@ void me_step_saturation_effect(World& w, Object* effect, float dt) {
 }
 
 namespace {
+// 0x01261330. A weaker blur never takes the place of a stronger one, and the strongest is kept after its end.
+void start_blur(World& w, Object* manager, Object* effect, const char* settings) {
+    auto* lens = w.get_object(manager, "DOFAndBloomPP");
+    if (!lens || !w.get_bool(manager, "bEnableHitEffectBlur")) return;
+    float in, peak, out, focus, amount;
+    const auto read = reader_of(w, effect, settings);
+    read("FadeInDuration", &in, sizeof in);
+    read("Duration", &peak, sizeof peak);
+    read("FadeOutDuration", &out, sizeof out);
+    read("FocusDistance", &focus, sizeof focus);
+    read("MaxFarBlurAmount", &amount, sizeof amount);
+    if (!(amount >= w.get_float(manager, "HitEffectMaxFarBlurAmount"))) return;
+    w.set_float(manager, "HitEffectMaxFarBlurAmount", amount);
+    w.set_float(manager, "HitEffectBlurTimer", peak);
+    w.set_float(manager, "HitEffectBlurFadeInDuration", in);
+    w.set_float(manager, "HitEffectBlurFadeInTimer", in);
+    w.set_float(manager, "HitEffectBlurFadeInStart", w.get_float(lens, "MaxFarBlurAmount"));
+    w.set_float(manager, "HitEffectBlurFadeOutDuration", out);
+    w.set_float(manager, "HitEffectBlurFadeOutTimer", out);
+    w.set_float(manager, "HitEffectFocusDistance", focus);
+    w.set_float(manager, "HitEffectFocusDistanceStart", w.get_float(lens, "FocusDistance"));
+}
+
+// 0x01261e00.
+void step_blur(World& w, Object* manager, float dt) {
+    auto* lens = w.get_object(manager, "DOFAndBloomPP");
+    if (!lens) return;
+    const float amount = w.get_float(manager, "HitEffectMaxFarBlurAmount");
+    const float focus = w.get_float(manager, "HitEffectFocusDistance");
+    const float up = w.get_float(manager, "HitEffectBlurFadeInTimer");
+    const float up_all = w.get_float(manager, "HitEffectBlurFadeInDuration");
+    if (up > 0.f && up_all > 0.f) {
+        const double now = curve(amount, w.get_float(manager, "HitEffectBlurFadeInStart"), up / up_all);
+        w.set_float(lens, "MaxFarBlurAmount", now <= .001f ? .001f : float(now));
+        w.set_float(manager, "HitEffectBlurFadeInTimer", up - dt);
+        w.set_float(lens, "FocusDistance",
+                    float(curve(focus, w.get_float(manager, "HitEffectFocusDistanceStart"), (up - dt) / up_all)));
+        return;
+    }
+    if (const float left = w.get_float(manager, "HitEffectBlurTimer"); left > 0.f) {
+        w.set_float(lens, "MaxFarBlurAmount", amount);
+        w.set_float(manager, "HitEffectBlurTimer", left - dt);
+        w.set_float(lens, "FocusDistance", focus);
+        return;
+    }
+    const float down = w.get_float(manager, "HitEffectBlurFadeOutTimer");
+    const float down_all = w.get_float(manager, "HitEffectBlurFadeOutDuration");
+    if (!(down > 0.f && down_all > 0.f)) return;
+    w.set_float(lens, "MaxFarBlurAmount", float(curve(0.f, amount, down / down_all)));
+    w.set_float(manager, "HitEffectBlurFadeOutTimer", down - dt);
+    const float rest = w.get_float(lens->cls->cdo, "FocusDistance");
+    w.set_float(lens, "FocusDistance", float(curve(rest, focus, (down - dt) / down_all)));
+}
+
+// 0x01261be0: the picture of a wounded Faith, while she has less than her full health.
+void step_health(World& w, Object* manager, float dt) {
+    auto* effect = w.get_object(manager, "HealthEffect");
+    auto* instance = w.get_object(manager, "HealthEffectMaterialInstance");
+    if (!effect || !instance) return;
+    auto* pawn = w.get_object(manager, "ThePlayerPawn");
+    int32_t health = 0;
+    std::memcpy(&health, pawn->props + w.prop_of(pawn, "Health")->offset, sizeof health);
+    w.set_bool(effect, "bShowInGame", health < 100);
+    if (health >= 100) return;
+    me_set_material_scalar(instance, names().make("Health"), float(health) * .01f);
+    const auto s = settings_of(w, manager, wound);
+    me_set_material_scalar(instance, s.parameter, float(step(w, manager, wound, s, dt)));
+}
+}  // namespace
+
+// 0x01262930. The part of the direction in her plane is not made a unit again (0x011714a0), so a hit from above or below
+// counts as one from the side.
+float me_hit_side(World& w, Object* pawn, Vec3 dir) {
+    float x[3], y[3], z[3];
+    const auto r = w.get_rot(pawn, "Rotation");
+    rot_axes(r.pitch, r.yaw, r.roll, x, y, z);
+    const float square = dir.x * dir.x + dir.y * dir.y + dir.z * dir.z;
+    const float unit = square < 1e-8f ? 0.f : 1.f / std::sqrt(square);
+    dir = {dir.x * unit, dir.y * unit, dir.z * unit};
+    const float up = dir.x * z[0] + dir.y * z[1] + dir.z * z[2];
+    dir = {dir.x - up * z[0], dir.y - up * z[1], dir.z - up * z[2]};
+    const float ahead = dir.x * x[0] + dir.y * x[1] + dir.z * x[2];
+    const bool left = dir.x * y[0] + dir.y * y[1] + dir.z * y[2] < 0.f;
+    const float angle = float(std::acos(double(std::min(std::fabs(ahead), 1.f))));
+    const float turn = float(double(angle) * 57.29578f * (1.f / 360.f));
+    if (ahead >= 0.f) return left && turn > 0.f ? 1.f - turn : turn;
+    return left ? .5f + turn : .5f - turn;
+}
+
+// DisplayHit 0x01264410 without the view, the particles and the fade, which the answer names. `side` is where the hit
+// came from, a full turn is 1.
+MeHitOrder me_start_hit(World& w, Object* manager, int damage, uint8_t kind, float side) {
+    MeHitOrder order;
+    if (kind > 7) return order;
+    damage = std::min(damage, 100);
+    const float strength = float(damage) * .01f;
+    const bool drawn = w.get_bool(manager, "bEnableHitEffectPP");
+    auto* pawn = w.get_object(manager, "ThePlayerPawn");
+    auto effect_of = [&](const char* name) {
+        auto* effect = w.get_object(manager, name);
+        if (!effect) throw VmError{std::string("no HUD effect ") + name};
+        return effect;
+    };
+    auto start = [&](Object* effect, float amount, float direction) {
+        if (drawn && w.get_bool(effect, "bEnablePPEffect")) me_start_hud_effect(w, effect, amount, direction);
+    };
+    // The next bullet or taser waits for the end of the last one.
+    auto throttled = [&] {
+        if (w.get_float(manager, "SpazzElapse") != 0.f) return true;
+        w.set_float(manager, "SpazzElapse", w.get_float(manager, "SpazzThrottle"));
+        return false;
+    };
+    // 0x012624e0.
+    auto wounded = [&] {
+        if (w.get_bool(manager, "bEnableHealthEffect")) begin(w, manager, wound, strength);
+    };
+    auto level = [&](const char* field) { return w.get_float(pawn, field) * .01f; };
+    Object* effect = nullptr;
+    const char* blur = "Blur";
+    switch (kind) {
+    case 0:
+        if (throttled()) return order;
+        wounded();
+        effect = effect_of("BulletHitEffect");
+        order.view = order.particles = true;
+        break;
+    case 1:
+        if (throttled()) return order;
+        effect = effect_of("TaserHitEffect");
+        start(effect, level("TaserDamageLevel"), 0.f);
+        order.view = order.particles = order.taser = true;
+        break;
+    case 2:
+        effect = effect_of("ElectricShockHitEffect");
+        start(effect, level("TaserDamageLevel"), 0.f);
+        break;
+    case 3:
+        wounded();
+        effect = effect_of("ExplosionDamageEffect");
+        order.view = true;
+        break;
+    case 4:
+        wounded();
+        effect = effect_of("FallDamageEffect");
+        if (drawn && w.get_bool(manager, "bEnableFallDamageEffect")) {
+            if (damage < 100) start(effect, strength, .5f);
+            else order.black = true;
+        }
+        order.view = true;
+        break;
+    case 5:
+        wounded();
+        effect = effect_of("MeleeHitEffect");
+        start(effect, strength, side);
+        break;
+    default:
+        effect = effect_of("FlashbangEffect");
+        if (drawn && w.get_bool(effect, "bEnablePPEffect")) w.set_byte(effect, "Type", uint8_t(kind - 6));
+        start(effect, level("StunDamageLevel"), 0.f);
+        if (kind == 7) blur = "BlurHeavy";
+        break;
+    }
+    start_blur(w, manager, effect, blur);
+    return order;
+}
+
+namespace {
 bool shown(World& w, Object* effect) { return effect && w.get_bool(effect, "bShowInGame"); }
 void show_effect(World& w, Object* effect, bool visible) {
     if (effect) w.set_bool(effect, "bShowInGame", visible);
@@ -209,62 +384,6 @@ void step_death(World& w, Object* manager, float dt) {
     if (!w.get_bool(manager, "bEnableHealthEffect")) return;
     show_effect(w, w.get_object(manager, "HealthEffect"), true);
     set_named(w.get_object(manager, "HealthEffectMaterialInstance"), "Health", 0.f);
-}
-
-// 0x01261e00: a hit takes the distance out of focus.
-void step_hit_blur(World& w, Object* manager, float dt) {
-    auto* focus = w.get_object(manager, "DOFAndBloomPP");
-    if (!focus) return;
-    const float most = w.get_float(manager, "HitEffectMaxFarBlurAmount"), place = w.get_float(manager, "HitEffectFocusDistance");
-    const auto blur = [&](double value) { w.set_float(focus, "MaxFarBlurAmount", float(value)); };
-    const auto at = [&](double value) { w.set_float(focus, "FocusDistance", float(value)); };
-    const float in = w.get_float(manager, "HitEffectBlurFadeInTimer"), rise = w.get_float(manager, "HitEffectBlurFadeInDuration");
-    if (in > 0.f && rise > 0.f) {
-        const double up = curve(most, w.get_float(manager, "HitEffectBlurFadeInStart"), in / rise);
-        blur(up <= .001f ? double(.001f) : up);
-        const float left = in - dt;
-        w.set_float(manager, "HitEffectBlurFadeInTimer", left);
-        return at(curve(place, w.get_float(manager, "HitEffectFocusDistanceStart"), left / rise));
-    }
-    if (const float left = w.get_float(manager, "HitEffectBlurTimer"); left > 0.f) {
-        blur(most);
-        w.set_float(manager, "HitEffectBlurTimer", left - dt);
-        return at(place);
-    }
-    const float out = w.get_float(manager, "HitEffectBlurFadeOutTimer"), fall = w.get_float(manager, "HitEffectBlurFadeOutDuration");
-    if (!(out > 0.f && fall > 0.f)) return;
-    blur(curve(0.f, most, out / fall));
-    w.set_float(manager, "HitEffectBlurFadeOutTimer", out - dt);
-    auto* cls = w.linker().find_class("Engine.DOFAndBloomEffect");
-    at(curve(w.get_float(cls->cdo, "FocusDistance"), place, (out - dt) / fall));
-}
-
-// 0x01262030.
-void step_impacts(World& w, Object* manager, float dt) {
-    auto* list = w.prop_of(manager, "HudImpactEffects");
-    if (!list || list->pk != PropKind::Array) return;
-    ScriptArray effects{};
-    std::memcpy(&effects, manager->props + list->offset, sizeof effects);
-    for (int i = 0; effects.data && i < effects.num; ++i) {
-        auto* effect = static_cast<Object* const*>(effects.data)[i];
-        if (effect && w.get_bool(effect, "bEnablePPEffect") && w.get_bool(effect, "bIsActive")) me_step_hud_effect(w, effect, dt);
-    }
-}
-
-// 0x01261be0: the colours that she loses with her health, and the wave of a hit on top.
-void step_health(World& w, Object* manager, float dt) {
-    constexpr Envelope health{"PPHealthSaturationSettings", "PPHSSFadeInTimer", "PPHSSFadeInStart", "PPHSSPeakDurationTimer",
-                              "PPHSSFadeOutTimer", "PPHSSTargetStrength", "PPHSSCurrentStrength"};
-    auto* pawn = w.get_object(manager, "ThePlayerPawn");
-    int left = 0;
-    std::memcpy(&left, pawn->props + w.prop_of(pawn, "Health")->offset, sizeof left);
-    show_effect(w, w.get_object(manager, "HealthEffect"), left < 100);
-    if (left >= 100) return;
-    auto* instance = w.get_object(manager, "HealthEffectMaterialInstance");
-    set_named(instance, "Health", float(left) * .01f);
-    const auto s = settings_of(w, manager, health);
-    const float strength = float(step(w, manager, health, s, dt));
-    if (instance) me_set_material_scalar(instance, s.parameter, strength);
 }
 
 // 0x01262ca0: how much time is slowed, and what she aims at.
@@ -315,21 +434,29 @@ void step_slow_time(World& w, Object* manager, float dt) {
 }
 }  // namespace
 
-// 0x01265490. An effect that the chain does not hold is off. Not here: 0x01262260, which places the sparks of a hit
-// in front of the camera; ours makes no such sparks yet.
+// The tick of the manager, 0x01265490 with 0x01262030. An effect that the chain does not hold is off. Not here:
+// 0x01262260, which places the sparks of a hit in front of the camera; ours makes no such sparks yet.
 void me_step_hud_effects(World& w, Object* hud, float dt, float real) {
     auto* manager = w.get_object(hud, "EffectManager");
     if (!manager) return;
     const auto on = [&](const char* name) { return w.get_bool(manager, name); };
-    w.set_float(manager, "SpazzElapse", std::max(0.f, w.get_float(manager, "SpazzElapse") - dt));
+    const auto runs = [&](Object* effect) { return w.get_bool(effect, "bIsActive") && w.get_bool(effect, "bEnablePPEffect"); };
+    const float wait = w.get_float(manager, "SpazzElapse") - dt;
+    w.set_float(manager, "SpazzElapse", wait >= 0.f ? wait : 0.f);
     if (on("bEnableDeathEffect") && shown(w, w.get_object(manager, "DeathEffect"))) step_death(w, manager, dt);
     auto* saturation = w.get_object(manager, "SaturationEffect");
-    if (saturation && on("bEnableSaturationEffect") && w.get_bool(saturation, "bEnablePPEffect") && w.get_bool(saturation, "bIsActive"))
-        me_step_saturation_effect(w, saturation, real);
+    if (saturation && on("bEnableSaturationEffect") && runs(saturation)) me_step_saturation_effect(w, saturation, real);
     if (!w.get_object(manager, "ThePlayerPawn")) return;
     if (on("bEnableHitEffect")) {
-        if (on("bEnableHitEffectBlur")) step_hit_blur(w, manager, dt);
-        if (on("bEnableHitEffectPP")) step_impacts(w, manager, dt);
+        if (on("bEnableHitEffectBlur")) step_blur(w, manager, dt);
+        auto* list = w.prop_of(manager, "HudImpactEffects");
+        if (on("bEnableHitEffectPP") && list && list->pk == PropKind::Array) {
+            ScriptArray effects{};
+            std::memcpy(&effects, manager->props + list->offset, sizeof effects);
+            for (int i = 0; effects.data && i < effects.num; ++i)
+                if (auto* effect = static_cast<Object* const*>(effects.data)[i]; effect && runs(effect))
+                    me_step_hud_effect(w, effect, dt);
+        }
     }
     if (on("bEnableHealthEffect")) step_health(w, manager, dt);
     if (on("bEnableReactionTimeEffect")) step_slow_time(w, manager, dt);
