@@ -368,6 +368,42 @@ TEST(route_fallbacks_need_a_dispatch_for_each_handled_call) {
     std::fclose(out);
 }
 
+// The pedestrians are off by default: their spawners do not fail a route then, the report names them, and nothing else goes through.
+TEST(route_leaves_out_the_crowd_only_while_it_is_off) {
+    std::istringstream file("check A 1\ncheck B 2\n");
+    FILE* out = std::tmpfile();
+    CHECK(out);
+    if (!out) return;
+    const auto steps = route::read(file);
+    route::Player player(steps,30,"A");
+    for (auto name : {"A","B"}) player.tick({0,0,0,0,1,false,name});
+    const std::string crowd = "TdGame.SeqAct_TdCrowdSpawner", other = "TdGame.SeqAct_TdOther";
+    const auto stop = [](const std::string& cls, int times) {
+        return std::map<std::string,int>{{"action " + cls + " is not simulated",times}};
+    };
+    const auto judge = [&](bool on, bool beside, std::string& line) {
+        route::Report report(out,30,steps,"A");
+        report.memory = report.actors = 1;
+        for (auto name : {"A","B"}) report.checkpoint(name);
+        std::map<std::string,std::map<std::string,int>> stops{{crowd,stop(crowd,2)}};
+        if (beside) stops[other] = stop(other,1);
+        report.crowd(on);
+        report.action_counts(stops);
+        report.action_counts(stops);  // each row counts again from the start
+        line = report.left_out_line();
+        CHECK_EQ(report.actions,(on ? 2 : 0) + (beside ? 1 : 0));
+        return report.failed(player);
+    };
+    std::string line;
+    CHECK(!judge(false,false,line));
+    CHECK(line == "left out: crowd off, " + crowd + " 2");
+    CHECK(judge(true,false,line));  // the crowd is on and its spawner has no code
+    CHECK(line.empty());
+    CHECK(judge(false,true,line));  // another action without code beside it
+    CHECK(line == "left out: crowd off, " + crowd + " 2");
+    std::fclose(out);
+}
+
 TEST(route_visible_pawn_missing_from_display_fails_run) {
     std::istringstream file("check A 1\ncheck B 2\n");
     FILE* out = std::tmpfile();

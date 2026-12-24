@@ -130,6 +130,7 @@ int run_tutorial(const char* pack, const char* stage, const std::vector<route::S
     for (const auto& error : w.script_errors()) std::fprintf(stderr,"script error: %s\n",error.c_str());
     if (w.kismet()) for (const auto& cls : w.kismet()->stops())
         for (const auto& reason : cls.second) std::fprintf(stderr,"stop %d %s %s\n",reason.second,cls.first.c_str(),reason.first.c_str());
+    if (const auto line = report->left_out_line(); !line.empty()) std::fprintf(stderr,"%s\n",line.c_str());
     if (std::ferror(table.get())) throw std::runtime_error("cannot write table");
     return !finished ? 2 : report->failed(*player) ? 1 : 0;
 }

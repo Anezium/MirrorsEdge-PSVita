@@ -783,6 +783,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
         const bool passed = rc == 0 && driver->passed();
         if (window.frames) report(file, passed ? "Flight window complete" : "Flight window failed");
         else report(file, passed ? "Flight route passed" : "Flight route failed");
+        if (const auto line = driver->left_out(); !line.empty()) std::fprintf(file, "%s\n", line.c_str());
         exit_log = file;
         exit_start = sceKernelGetProcessTimeWide();
         amr::exit_step = log_exit_step;

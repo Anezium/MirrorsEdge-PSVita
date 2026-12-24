@@ -26,6 +26,8 @@ The optional line to the ground repeats the loop of the PC, which reads only its
 Off by default, because people who are not drawn would stop shots and cost time: crowd.flag on the console or
 ME_CROWD=1 on the host switches them on. The unit tests set it. While it is off, the crowd draws no random
 numbers, so the order of the draws is not the one of the PC.
+A route of the automatic player does not fail for the spawners while the switch is off. It prints "left out: crowd off" with
+their count, on the host and in the log of the console. With the switch on they count as any action without code.
 
 ## Why it is safe
 Only actors of the class CrowdAgent run it. A pedestrian blocks nobody and is stopped by nobody, as on the PC:
@@ -35,6 +37,7 @@ bBlockActors and bCollideWorld are off. Shots hit him (bProjTarget).
 Function bench: crowd_step, crowd_step_ground, crowd_step_plain, crowd_near (0x0102d620), crowd_path (0x00fbd450),
 share_order, share_tick, plain_speed_tick, the same bits as the PC.
 Unit test me_sp01_kismet_ai_flight_station_crowd_walks: 32 people at once in the station, 31 walked, 30 looked where they went.
+Unit test route_leaves_out_the_crowd_only_while_it_is_off: off, on, and another missing action beside it.
 Without the switch no spawner makes anybody (me_sp01_kismet_ai_flight_no_crowd_by_default).
 Cost, instructions counted on the Mac with every second tick without the walk: station 31 people 0.58 M per tick, start of the
 Flight 37 people 0.60 M, plaza 12 people 0.12 M. With 4.77 ms per million that is 2.8, 2.9 and 0.6 ms on the Vita, COMPUTED.
