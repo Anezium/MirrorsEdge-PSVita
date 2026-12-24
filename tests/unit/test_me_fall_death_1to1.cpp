@@ -233,6 +233,7 @@ TEST(me_fall_death_sp00_first_gap) {
     step(12);
     const auto checkpoint = position();
     size_t warm_bytes = 0;
+    int storage_reads = 0;
     // Run, jump too early and fall. The PC with the same stick at 30 ticks a second passes the trim of the far wall (top
     // at 5413) without a hold: at tick 158 she is at -381.57 -7914.59 5023.23, still in the plain fall (state 2).
     auto fall_past_the_trim = [&](bool as_on_pc) {
@@ -241,6 +242,7 @@ TEST(me_fall_death_sp00_first_gap) {
         else for (int i = 0; i < 200 && position().x < -1700.f; ++i) step(1, 0, 0, dt);
         CHECK(position().x > -1700.f && position().x < -1670.f);
         warm_bytes = banks ? audio->mixer().encoded_bytes() : 0;
+        storage_reads = audio ? audio->stats().bank_fallback_reads : 0;
         step(9, MeL1, 0, dt);
         bool hung = false;
         for (int tick = 101; tick < 220 && !(trace.uncontrolled && trace.loop); ++tick) {
@@ -265,6 +267,8 @@ TEST(me_fall_death_sp00_first_gap) {
         CHECK(trace.fall_sound && trace.impact_sound);
         // Only a few new sounds of her steps, clothes and breath come in during the fall, 2 to 24 KB each.
         CHECK(audio->mixer().encoded_bytes() - warm_bytes < 256 * 1024 && !audio->stats().errors);
+        // They come from what was read ahead: nothing is read from storage while she falls.
+        CHECK_EQ(audio->stats().bank_fallback_reads - storage_reads, 0);
     }
     std::printf("    SP00 checkpoint %.1f %.1f %.1f respawn %.1f %.1f %.1f\n",
                 checkpoint.x, checkpoint.y, checkpoint.z, position().x, position().y, position().z);
