@@ -65,6 +65,7 @@ struct Runtime::Impl {
     bool pause_due = false;  // the scenes changed: the game is told at the next step whether it must stand still
     std::set<std::string> unwritten;       // classes of operations that wait for their code
     void (*restyle)(Runtime&, Object* widget) = nullptr;  // 0x00c81910, given by the data part
+    std::string (*label_text)(Runtime&, Object* widget, const std::string& text) = nullptr;  // given by the data part
     void (*scene_shown)(Runtime&, Object* scene) = nullptr;  // before the first focus, given by the data part
     void (*play)(Runtime&, Object* cue, int32_t player) = nullptr;
     Object* player = nullptr;      // the Engine.LocalPlayer that the menus belong to

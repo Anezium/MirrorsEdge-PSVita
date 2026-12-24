@@ -553,6 +553,22 @@ GAME(ProviderText) {  // 0128d460
     if (r) std::memcpy(r, &found, sizeof found);
 }
 
+GAME(KeyBindingsData) {  // 0129f220, a function of the page of the pad: every key binding, behind what the list holds
+    ScriptArray room{};
+    auto* out = reinterpret_cast<ScriptArray*>(vm.get_ref(f, reinterpret_cast<uint8_t*>(&room)));
+    vm.finish(f);
+    auto* rt = data_runtime();
+    auto* store = rt ? find_store(rt->stores, "GameResources") : nullptr;
+    if (const auto* list = store ? rows_of(store, "KeyBindings") : nullptr)
+        for (auto* one : *list) {
+            if (!apt::is_a(one, "UIDataProvider_TdKeyBinding")) continue;
+            array_resize(*out, out->num + 1, sizeof one);
+            static_cast<Object**>(out->data)[out->num - 1] = one;
+        }
+    const uint32_t any = out->num > 0;
+    if (r) std::memcpy(r, &any, sizeof any);
+}
+
 // ---- the objectives ----
 
 GAME(FinishedCount) {  // 01284a90
@@ -676,6 +692,7 @@ void add_resources(Runtime& rt) {
         {"UIDataStore_TdGameObjectivesData.GetSubObjectives", SubObjectives},
         {"UIDataStore_TdGameObjectivesData.GetActiveSubObjective", ActiveSubObjective},
         {"UIDataStore_TdGameObjectivesData.SetActiveSubObjective", SetActiveSubObjective},
+        {"TdUIScene_ControlsSettings.GetKeyBindingsData", KeyBindingsData},
         {"UIDataStore_TdStringList.FindStr", FindText},
         {"UIDataStore_TdStringList.GetFieldIndex", FieldIndex}};
     for (const auto& native : natives) rt.vm.register_native(std::string("TdGame.") + native.name, native.run);

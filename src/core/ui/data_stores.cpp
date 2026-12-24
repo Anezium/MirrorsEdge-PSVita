@@ -174,8 +174,7 @@ std::string pad_key(const Object* input, const std::string& command) {
 
 // The button of this console that does the command, where it is not the one of the PlayStation 3. The pad has two
 // shoulders, L and R, and the arrows do what R1, R3 and the time button do there. Empty: the same button.
-std::string own_button(Runtime& rt, const std::string& command) {
-    const bool swapped = rt.vm.me_state && rt.vm.me_state->input && rt.vm.me_state->input->shoulders_swapped();
+std::string own_button(Runtime& rt, const std::string& command, bool swapped) {
     if (same_text(command, "GBA_Jump")) return swapped ? "R" : "L";
     if (same_text(command, "GBA_Crouch")) return swapped ? "L" : "R";
     if (same_text(command, "GBA_Fire")) return rt.localize("TdButtonFont", "PS3_X", "TdGameUI");
@@ -201,7 +200,8 @@ class BindingsMap : public AliasMap {
             known = same_text(names().str(entries.element(i).field("FieldName").as<Name>(PropKind::Name)), field);
         if (!known) return {};
         const std::string text = bound_text(rt, self, player_input(rt.world), field);
-        const std::string own = text.empty() ? text : own_button(rt, field);
+        const bool swapped = rt.vm.me_state && rt.vm.me_state->input && rt.vm.me_state->input->shoulders_swapped();
+        const std::string own = text.empty() ? text : own_button(rt, field, swapped);
         return own.empty() ? text : own;
     }
 };
@@ -243,7 +243,15 @@ class SceneStore : public Provider {
 }  // namespace
 
 std::string bound_text(Runtime& rt, Object* store, const Object* input, const std::string& command) {
-    const std::string key = input ? pad_key(input, command) : std::string();
+    return key_text(rt, store, input ? pad_key(input, command) : std::string());
+}
+
+std::string button_text(Runtime& rt, const std::string& key, const std::string& command, bool swapped) {
+    const std::string own = own_button(rt, command, swapped);
+    return own.empty() ? key_text(rt, find_store(rt.stores, "StringAliasBindings"), key) : own;
+}
+
+std::string key_text(Runtime& rt, Object* store, const std::string& key) {
     const auto map = apt::property(store, "ControllerMapArray");
     for (int32_t i = 0; !key.empty() && i < map.array().num; ++i) {
         const auto entry = map.element(i);

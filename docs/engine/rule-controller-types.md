@@ -4,7 +4,7 @@ kind: rule
 scope: game
 status: host-proven
 commits: [36dd182f, 39000654]
-files: [src/core/me_parkour.cpp, src/core/me_parkour.h, src/vita/me_pad.h, src/core/me_hud.cpp, src/core/ui/data_stores.cpp]
+files: [src/core/me_parkour.cpp, src/core/me_parkour.h, src/vita/me_pad.h, src/core/me_hud.cpp, src/core/ui/data_stores.cpp, src/core/ui/data_controls.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -35,6 +35,12 @@ The names of the buttons in the texts follow the type, in the hints of the prese
 picture (0x0128AB50). The buttons that the console does not have get another name: L, R, or the word of the game for an
 arrow.
 
+The page of the pad in the options draws the pad of the PlayStation 3, with twelve labels around it. Here the drawing is
+hidden and the same labels make a list, "button: action", in the type that is chosen (decision of 24 Dec 2026; a drawing
+of this console may replace it later). The scripts of the game still choose the action of each label; `pad_label` puts
+the button before it. No label of the game shows the zoom, so it is a second line under the time button, with the
+game's own word. The game's words come from `GetKeyBindingsData` (0x0129F220).
+
 ## Why it is safe
 - Until a script writes other bindings, all 1,024 sets of buttons give what they gave, plus the zoom.
 - The exchange is made before the presses are compared, so a key held during a change is released as usual.
@@ -46,6 +52,9 @@ arrow.
 - The scripts of the game apply each of the four types on the host, and pad and texts follow.
 - The PC function 0x0128AB50 and ours name the button of 25 commands in 300 random lists of bindings: 7,500 answers,
   1,796 with a picture, 0 different (before the own names of this console). The bench answers the casts and the text files.
+- The list of the page: four types in French and English, type A in 12 other languages, 260 rows against the PC's own
+  table of texts and the table above: 0 wrong, none longer than its row (1280 by 720, host).
+- 0x0129F220 and ours on the key bindings of the game, on an empty list and behind an object: 0 different.
 
 ## Limits and reuse
 - Not seen on the console. The zoom was not tried with a sniper rifle in hand.

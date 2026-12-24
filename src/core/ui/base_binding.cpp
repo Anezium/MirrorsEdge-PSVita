@@ -33,11 +33,12 @@ void clear(Runtime& r, Object* o) {  // 0x00c82170, 0x00c7eaa0
 
 // 0x00c65530, 0x00c65bc0, 0x00c65810, 0x012730c0
 void SetDataStoreBinding(Vm& vm, Frame& f, Object* self, uint8_t*) {
-    const auto text = vm.get_str(f);
+    auto text = vm.get_str(f);
     int32_t binding = vm.get_int(f);
     if (!vm.last_parm_given()) binding = -1;
     vm.finish(f);
     auto* markup = markup_of(self);
+    if (running->impl().label_text) text = running->impl().label_text(*running, self, text);
     if (!markup || str_get(*markup) == text) return;
     str_set(*markup, text);
     if (const auto& ops = running->ops(self); ops.refresh_value) ops.refresh_value(*running, self, binding);

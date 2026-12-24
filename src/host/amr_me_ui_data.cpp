@@ -536,6 +536,23 @@ int menus(const std::string& folder, const std::string& game, const std::string&
     if (auto* store = ui::find_store(runtime.stores, "OnlinePlayerData")) world.set_object(controller, "OnlinePlayerData", store);
     for (const auto& line : vm.log()) std::fprintf(stderr, "%s\n", line.c_str());
 
+    if (std::getenv("KEYS")) {  // what the page of the pad gets, on an empty list and on one with an object
+        auto* type = linker.find_class("TdGame.TdUIScene_ControlsSettings");
+        for (int had = 0; type && had < 2; ++had)
+            world.event_parms(type->cdo, "GetKeyBindingsData", [&](Function* fn, uint8_t* parms) {
+                auto& list = *reinterpret_cast<ScriptArray*>(parms + fn->own_props[0]->offset);
+                array_resize(list, had, sizeof type);
+                if (had) std::memcpy(list.data, &controller, sizeof controller);
+            }, [&](Function* fn, const uint8_t* parms) {
+                const auto& list = *reinterpret_cast<const ScriptArray*>(parms + fn->own_props[0]->offset);
+                for (int32_t i = 0; i < list.num; ++i) {
+                    auto* one = static_cast<Object**>(list.data)[i];
+                    std::printf("%s%s", i ? "\t" : "", one == controller ? "-" : ui::get_text(one, "Command").c_str());
+                }
+                std::printf("\n");
+            });
+        return 0;
+    }
     if (std::getenv("SCREEN")) return play_screen(runtime, controller);
     if (const char* sets = std::getenv("BINDS")) return play_bindings(runtime, controller, sets);
     if (const char* calls = std::getenv("CALLS")) return play_profile(runtime, calls);

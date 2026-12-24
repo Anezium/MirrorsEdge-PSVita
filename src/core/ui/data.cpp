@@ -204,7 +204,11 @@ void add_data(Runtime& rt) {
     add_profile(rt);
     add_online(rt);
     add_styles(rt);
-    rt.impl().scene_shown = disable_options;
+    rt.impl().scene_shown = [](Runtime& r, Object* scene) {
+        disable_options(r, scene);
+        pad_page_shown(r, scene);
+    };
+    rt.impl().label_text = pad_label;
     StoreOps ops;
     ops.get = get;
     ops.set = set;

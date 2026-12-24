@@ -76,6 +76,11 @@ std::string get_text(const Object* object, const char* name);
 void set_text(Object* object, const char* name, const std::string& value);
 // 0128ab50 for a pad of the PlayStation 3: the picture of the button that has this command.
 std::string bound_text(Runtime& rt, Object* store, const Object* input, const std::string& command);
+std::string key_text(Runtime& rt, Object* store, const std::string& key);  // the picture of this key of the pad
+// The button of this console for the command that the game's pad has on this key.
+std::string button_text(Runtime& rt, const std::string& key, const std::string& command, bool shoulders_swapped);
+std::string pad_label(Runtime& rt, Object* label, const std::string& text);  // the page of the pad
+void pad_page_shown(Runtime& rt, Object* scene);
 bool same_text(const std::string& a, const std::string& b);  // letters of any case
 Object* make(Runtime&, const char* type, Object* outer, const char* name = nullptr);
 
