@@ -1927,7 +1927,10 @@ TEST(me_sp01_vita_continue_story) {
         }
         const auto moved = location();
         CHECK(std::hypot(moved.x - start.x, moved.y - start.y) > 1.f);
-        CHECK(story.active_checkpoint() == name);
+        // The level makes SWAT_Response active when SWAT_Response2 loads: same weight, so the script accepts it.
+        const std::string held = std::string(name) == "SWAT_Response2" ? "SWAT_Response" : name;
+        CHECK(story.active_checkpoint() == held);
+        const auto again = w.get_vec(sp01::checkpoint(w, held), "Location");
         auto* victim = pawn();
         CHECK(victim);
         if (!victim) return;
@@ -1936,9 +1939,9 @@ TEST(me_sp01_vita_continue_story) {
         for (int i = 0; i < 300 && (!pawn() || pawn() == victim); ++i) CHECK(session.tick_pad(pad));
         CHECK(pawn() && pawn() != victim);
         if (!pawn()) return;
-        CHECK_NEAR(location().x, start.x, 1.f);
-        CHECK_NEAR(location().y, start.y, 1.f);
-        CHECK(story.active_checkpoint() == name);
+        CHECK_NEAR(location().x, start.x + again.x - marker.x, 1.f);
+        CHECK_NEAR(location().y, start.y + again.y - marker.y, 1.f);
+        CHECK(story.active_checkpoint() == held);
         CHECK(!session.pending_zone_swap());
         const auto& late = audio->cold_waves();
         if (late.size() != known) throw std::runtime_error(std::string(name) + ": read late: " + late.back());
