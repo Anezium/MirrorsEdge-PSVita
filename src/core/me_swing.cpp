@@ -7,6 +7,7 @@
 #include <string>
 
 #include "animtree.h"
+#include "me_parkour.h"
 #include "me_world.h"
 #include "movement.h"
 #include "particle_source.h"
@@ -15,6 +16,8 @@
 #include "world.h"
 
 namespace amr {
+bool (*me_swing_holds)(World&, Object*, Vec3) = volume_contains_point;
+
 namespace {
 constexpr float pi = 3.1415926535897932f;
 
@@ -69,10 +72,7 @@ void get_pawn_angle(Vm& vm, Frame& f, Object* move, uint8_t* result) {
 bool can_shimmy(World& w, Object* move, float delta) {
     auto* volume = w.get_object(move, "Volume");
     if (!w.is_live(volume)) return false;
-    ActorShape point;
-    point.kind = ActorShape::Kind::Box;
-    point.location = offset(w.get_vec(move, "SwingLocation"), w.get_vec(move, "BarDirection"), delta);
-    return shapes_overlap(point, actor_shape(w, volume));
+    return me_swing_holds(w, volume, offset(w.get_vec(move, "SwingLocation"), w.get_vec(move, "BarDirection"), delta));
 }
 
 void can_shimmy_native(Vm& vm, Frame& f, Object* move, uint8_t* result) {
@@ -82,37 +82,17 @@ void can_shimmy_native(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     if (result) std::memcpy(result, &ok, sizeof ok);
 }
 
-// 0x011f3170 uses the sequence's current blend weight (+0x98). Playback
-// can run backwards, but ShimmyVelocity already carries the direction.
-float shimmy_weight(World& w, Object* move, Object* node, AnimTreeRuntime& tree, float remaining) {
-    auto* pawn = w.get_object(move, "PawnOwner");
-    const bool first = apt::property(pawn, "Mesh1p").object() == tree.component();
-    auto* slot = w.get_object(pawn, first ? "CustomFullBodyNode1p" : "CustomFullBodyNode3p");
-    const auto index = apt::property(slot, "CustomChildIndex").as<int32_t>(PropKind::Int);
-    const auto child = apt::property(slot, "Children").element(index);
-    if (index > 0 && child.field("Anim").object() == node)
-        return child.field("Weight").as<float>(PropKind::Float);
-
-    // Older slot runtimes do not publish their active child. SwingStrafe
-    // requests equal 0.2 s fades in TdMove_Swing.HandleMoveAction.
-    const float elapsed = tree.playback_length(node) - remaining;
-    return std::clamp(std::min(elapsed, remaining) / .2f, 0.f, 1.f);
-}
-
+// 0x011f3170. The clip can run backwards, but ShimmyVelocity already carries the direction.
 void update_shimmy(World& w, Object* move, float dt) {
     if (!w.get_bool(move, "bIsShimmying")) return;
     auto* node = w.get_object(move, "CustomAnimNode");
-    auto* tree = node ? animtree_runtime_for_object(w, node) : nullptr;
-    const float remaining = w.get_float(move, "ShimmyTime");
-    const float weight = tree ? shimmy_weight(w, move, node, *tree, remaining) : 0.f;
-    const float delta = weight * w.get_float(move, "ShimmyVelocity") * dt;
-    if (!tree || !can_shimmy(w, move, delta)) {
+    const float delta = float(double(w.get_float(node, "NodeTotalWeight")) * w.get_float(move, "ShimmyVelocity") * dt);
+    if (!node || !can_shimmy(w, move, delta)) {
         w.event(move, "AbortShimmy");
         return;
     }
-    const auto pivot = w.get_vec(move, "SwingLocation");
-    w.set_vec(move, "SwingLocation", offset(pivot, w.get_vec(move, "BarDirection"), delta));
-    const float left = remaining - dt;
+    w.set_vec(move, "SwingLocation", offset(w.get_vec(move, "SwingLocation"), w.get_vec(move, "BarDirection"), delta));
+    const float left = w.get_float(move, "ShimmyTime") - dt;
     w.set_float(move, "ShimmyTime", left);
     if (left < 0.f) w.event(move, "AbortShimmy");
 }
@@ -128,67 +108,76 @@ void check_for_target_volume(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     vm.get_struct(f, &unused, sizeof unused);
     vm.finish(f);
     auto& w = *vm.world;
-    auto* volume = w.get_object(move, "Volume");
-    Object* target = nullptr;
-    // 0x01206770 traces from the volume origin along SwingDirection, even
-    // when JumpOff passes a zero vector. Ignore intervening non-swing volumes.
-    const float limit = w.get_float(move, "MaxSwingVelocity");
-    const float speed = w.get_float(move, "SwingVelocity");
-    if (w.is_live(volume) && limit > 0 && speed > 0) {
-        const auto d = w.get_vec(move, "SwingDirection");
-        const auto start = offset(w.get_vec(volume, "Location"), d, 100.f);
-        const auto end = offset(start, d, 500.f / limit * speed);
-        auto* pawn = w.get_object(move, "PawnOwner");
-        ActorLineTrace query{pawn, ActorTraceTargets::All, true};
-        query.flags = 0x408;
-        const auto* cls = w.linker().find_class("TdGame.TdSwingVolume");
-        for (const auto& hit : actor_trace_hits(w, pawn, start, end, {1,1,1}, false, &query)) {
-            if (hit.actor != volume && hit.actor && hit.actor->is_a(cls)) {
-                target = hit.actor;
-                break;
-            }
-        }
-    }
+    auto* pawn = w.get_object(move, "PawnOwner");
+    ActorLineTrace query{pawn, ActorTraceTargets::All, true};
+    query.flags = 0x408;
+    auto* target = me_swing_target(w, move, [&](const Vec3& start, const Vec3& end, const Vec3& extent, SweepHit& hit) {
+        return actor_trace(w, pawn, start, end, extent, false, &hit, &query);
+    });
     if (result) std::memcpy(result, &target, sizeof target);
 }
 }  // namespace
 
+Object* me_swing_target(World& w, Object* move, const MeVolumeTrace& trace) {
+    auto* volume = w.get_object(move, "Volume");
+    // 0x01206770 traces from the volume origin along SwingDirection, even
+    // when JumpOff passes a zero vector. It steps 10 units behind a volume
+    // that is no swing, or her own one, and gives up after eleven of them.
+    if (w.is_live(volume)) {
+        const auto d = w.get_vec(move, "SwingDirection"), from = w.get_vec(volume, "Location");
+        float reach = 500.f / w.get_float(move, "MaxSwingVelocity") * w.get_float(move, "SwingVelocity");
+        if (!(reach > 0.f)) reach = 0.f;
+        auto start = offset(from, d, 100.f);
+        const auto end = offset(from, d, reach + 100.f);
+        const auto* cls = w.linker().find_class("TdGame.TdSwingVolume");
+        for (int n = 0; n < 11; ++n) {
+            SweepHit hit;
+            if (!trace(start, end, {1, 1, 1}, hit)) break;
+            if (hit.actor && hit.actor != volume && hit.actor->is_a(cls)) return hit.actor;
+            start = offset(hit.location, d, 10.f);
+        }
+    }
+    return nullptr;
+}
+
+void me_swing_shimmy(World& w, Object* move, float dt) { update_shimmy(w, move, dt); }
+
 // PC 0x011f3330 and 0x011f8fb0. Zero hangs vertically below the grip.
 Vec3 me_swing_position(Vec3 pivot, Vec3 direction, float length, float angle) {
-    auto p = offset(pivot, direction, length * detmath::sin(angle));
-    p.z -= length * detmath::cos(angle);
-    return p;
+    const float s = float(std::sin(double(angle))), c = float(std::cos(double(angle)));
+    return {pivot.x - (c * 0.f - direction.x * s) * length, pivot.y - (c * 0.f - direction.y * s) * length,
+            pivot.z - (c - direction.z * s) * length};
 }
 
 float me_swing_angle(Vec3 pivot, Vec3 direction, Vec3 location) {
-    // Project into the swing plane before normalizing, dropping the bar axis.
-    const float dir[]{direction.x, direction.y, direction.z};
-    int32_t rot[3];
-    vector_to_rot(dir, rot);
-    float x[3], y[3], z[3];
-    rot_axes(rot[0], rot[1], 0, x, y, z);
+    // Into the swing plane, without the part along the bar.
     const Vec3 d{location.x - pivot.x, location.y - pivot.y, location.z - pivot.z};
-    const float forward = d.x*x[0] + d.y*x[1] + d.z*x[2];
-    const float up = d.x*z[0] + d.y*z[1] + d.z*z[2];
-    const float size2 = forward*forward + up*up;
-    if (size2 < 1.e-8f) return 0.f;
-    float angle = detmath::asin(std::clamp(forward / detmath::sqrt(size2), -1.f, 1.f));
-    if (up > 0) angle = pi - angle;
-    return angle > pi ? angle - 2.f*pi : angle;
+    const auto rot = me_vector_rotation(direction);
+    float x[3], y[3], z[3];
+    rot_axes(rot.pitch, rot.yaw, rot.roll, x, y, z);
+    Vec3 v{(d.z * x[2] + d.x * x[0]) + d.y * x[1], 0.f, (d.x * z[0] + d.z * z[2]) + d.y * z[1]};
+    if (const float size2 = v.x * v.x + v.z * v.z; size2 > 1.e-8f) v = me_safe_normal(v);
+    const double side = std::asin(double(-1.f > v.x ? -1.f : 1.f > v.x ? v.x : 1.f));
+    const float angle = float(v.z > 0.f ? double(pi) - side : side);
+    return angle > pi ? angle - 2.f * pi : angle;
 }
 
 void MeSwingArc::advance(float dt, float limit, int hint, bool interpolating) {
     // TdMove_Swing 0x0120b800. Pump only in the current direction. The
     // cosine limit applies to the outward half of each swing.
     if (!interpolating) {
-        velocity -= detmath::sin(angle) * dt * 10.f;
+        velocity = float(velocity - std::sin(double(angle)) * dt * 10.);
         velocity -= velocity * dt * .8f;
         if (hint == 3 && velocity >= 0) velocity += dt * 3.f;
         else if (hint == 4 && velocity <= 0) velocity -= dt * 3.f;
     }
-    if (angle > 0) velocity = std::min(velocity, limit * detmath::cos(angle));
-    if (angle < 0) velocity = std::max(velocity, -limit * detmath::cos(angle));
-    if (!interpolating) angle = std::clamp(angle + velocity * dt, -pi, pi);
+    const float most = float(std::cos(double(angle)) * limit);
+    if (angle > 0 && velocity > most) velocity = most;
+    if (angle < 0 && velocity < -most) velocity = -most;
+    if (!interpolating) {
+        const float next = velocity * dt + angle;
+        angle = -pi > next ? -pi : pi >= next ? next : pi;
+    }
 }
 
 // TdMove's PLM_SimJump (0x011fd501). TdMove_SwingJump sets the speed, target
@@ -215,7 +204,7 @@ void advance_me_swing(World& w, Object* pawn, const ActorShape& body, Object* mo
     arc.advance(dt, w.get_float(move, "MaxSwingVelocity"), hint, blending);
     w.set_float(move, "SwingVelocity", arc.velocity);
     w.set_float(move, "SwingAngle", arc.angle);
-    if (turning && sign(arc.angle) != before) w.event(move, "OnTimer");
+    if (turning && sign(arc.angle) != before) w.event(move, "OnMoveTimer");
     update_shimmy(w, move, dt);
 
     const float angle = w.get_float(move, "SwingAngle");
@@ -224,15 +213,17 @@ void advance_me_swing(World& w, Object* pawn, const ActorShape& body, Object* mo
         const auto p = w.get_vec(pawn, "Location");
         const Vec3 delta{target.x - p.x, target.y - p.y, target.z - p.z};
         const float duration = w.get_float(move, "AnimBlendTime");
-        if (delta.x*delta.x + delta.y*delta.y + delta.z*delta.z < 4.f || duration <= 0)
+        if ((delta.z*delta.z + delta.y*delta.y) + delta.x*delta.x < 4.f || duration == 0.f)
             w.set_bool(move, "bIsInterpolatingInto", false);
         else
-            target = offset(p, delta, std::min(1.f, w.get_float(move, "MoveActiveTime") / duration));
+            target = offset(p, delta, w.get_float(move, "MoveActiveTime") / duration);  // past the bar too, as on the PC
     }
     if (w.get_bool(volume, "bSnapToCenter")) {
         const auto grip = w.get_vec(move, "SwingLocation"), center = w.get_vec(volume, "Location");
-        const Vec3 d{center.x - grip.x, center.y - grip.y, center.z - grip.z};
-        if (d.x*d.x + d.y*d.y > 1.e-16f) w.set_vec(move, "SwingLocation", offset(grip, d, 2.f * dt));
+        const double x = double(grip.x) - center.x, y = double(grip.y) - center.y;
+        if (std::sqrt(y*y + x*x) > 1.e-8)
+            w.set_vec(move, "SwingLocation", {grip.x - (grip.x - center.x) * dt * 2.f, grip.y - (grip.y - center.y) * dt * 2.f,
+                                              grip.z - (grip.z - center.z) * dt * 2.f});
     }
     move_cylinder(w, pawn, body, target);
 }

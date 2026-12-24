@@ -101,3 +101,4 @@ const pcbench::Register angles("vector_to_rot", [](Bench& b) {
     };
 });
 }  // namespace
+#include "host_td_moves.inc"

@@ -28,6 +28,8 @@ class World;
 bool update_actor_base(World& world, Object* actor, Object* base);
 struct CollisionHit;
 Object* component_hit_physical_material(World& world, CollisionHit& hit);
+Object* material_without_instances(World& world, Object* material);  // UMaterialInterface::GetMaterial
+Object* mesh_first_material(World& world, Object* component);  // UMeshComponent::GetMaterial(0)
 bool actor_checked_far_move(World& world, Object* actor, Vec3 destination);
 // Authored TdAIPlayAnimation overrides use FarMoveActor with bNoCheck.
 bool actor_animation_far_move(World& world, Object* actor, Vec3 destination);

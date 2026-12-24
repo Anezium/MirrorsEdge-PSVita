@@ -1524,8 +1524,8 @@ void me_track_player_without_team(World& w, Object* controller) {
     update_enemy_vectors(w, controller, pawn, enemy_tracking_position(w, pawn), enemy_tracking_position(w, enemy));
 }
 
-float me_move_speed_scale(World& w, Object* pawn, Object* move) {
-    return mobility_multiplier(w, pawn) * (move ? w.get_float(move, "SpeedModifier") : 1.f);
+double me_move_speed_scale(World& w, Object* pawn, Object* move) {
+    return double(mobility_multiplier(w, pawn)) * (move ? w.get_float(move, "SpeedModifier") : 1.f);
 }
 
 Vec3 me_walk_velocity(World& w, Object* pawn, Vec3 v, Vec3 acc, Vec3 floor, float ground_speed, float dt,
@@ -1533,7 +1533,7 @@ Vec3 me_walk_velocity(World& w, Object* pawn, Vec3 v, Vec3 acc, Vec3 floor, floa
     Array moves(pawn, "Moves", PropKind::Object);
     const int state = bot ? 1 : w.get_byte(pawn, "MovementState");
     auto* move = moves.values.num > state ? static_cast<Object**>(moves.values.data)[state] : nullptr;
-    const float mobility = me_move_speed_scale(w, pawn, move);
+    const double mobility = me_move_speed_scale(w, pawn, move);
     // ATdBotPawn::CalcVelocity (0x01233c10) consumes the time saved
     // by TdBotPawn.Tick and overrides GroundFriction when walking.
     float friction = 8.f;
@@ -1570,14 +1570,14 @@ Vec3 me_walk_velocity(World& w, Object* pawn, Vec3 v, Vec3 acc, Vec3 floor, floa
     // speed curve. Braking instead uses the normal substepped stop rule.
     const float size2 = acc.x*acc.x + acc.y*acc.y;
     if (size2 > 0.f) {
-        const float rate = mobility * w.get_float(pawn, "AccelRate");
+        const float rate = float(mobility * w.get_float(pawn, "AccelRate"));
         const float force = size2 > rate*rate ? rate / detmath::sqrt(size2) : 1.f;
         v.x = v.x - v.x*friction*dt*.1f + acc.x*force*dt;
         v.y = v.y - v.y*friction*dt*.1f + acc.y*force*dt;
     } else {
         v = brake_walking_velocity(v, dt, friction * w.get_float(pawn, "BrakingFrictionStrength"));
     }
-    const float maximum = ground_speed * mobility;
+    const float maximum = float(ground_speed * mobility);
     const float final2 = v.x*v.x + v.y*v.y;
     if (final2 > maximum*maximum) {
         const float factor = maximum / detmath::sqrt(final2);

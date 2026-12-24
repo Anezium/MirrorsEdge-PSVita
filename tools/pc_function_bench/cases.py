@@ -4,13 +4,14 @@ from pcfn import BenchFailure, Stub
 import hulls
 import math, struct
 import unicorn.x86_const as ux
+import cases_moves
 
 
 def vector(m, at):
     return struct.unpack('<3I', m.uc.mem_read(at, 12))
 
 
-CASES = []
+CASES = [*cases_moves.CASES]
 OWNER_OF_HIT = 0x12B0E90
 
 
@@ -1206,3 +1207,7 @@ import cover_cases
 cover_cases.cases(case, {SINES: SINE_TABLE})
 import cases_td  # noqa: E402  the Td* natives of the pawns, controllers, volumes and nodes
 CASES += cases_td.CASES
+import cases_walls  # noqa: E402  the flight of a move against walls
+CASES += cases_walls.CASES
+import cases_pursuit  # noqa: E402  the moves of the pursuit cop
+CASES += cases_pursuit.CASES

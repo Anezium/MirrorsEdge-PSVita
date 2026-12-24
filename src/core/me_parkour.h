@@ -20,16 +20,24 @@ struct PadSample;
 
 Object* me_current_move(World& world, Object* pawn);
 Vec3 me_safe_normal(Vec3 v, bool planar = false);
+Rot3 me_vector_rotation(Vec3 v);  // FVector::Rotation, 0x0116e670
 // The same with the square of the length from the caller: the order of its sum decides the last bit.
 Vec3 me_normal(Vec3 v, float square);
 // `batch` is the caller's group of sweeps. Its rays join the group, and it comes
 // back as 0 when script ran.
 Vec3 me_check_ledge(World& world, Object* pawn, Vec3 delta, uint64_t* batch = nullptr);
 float me_pawn_gravity_z(World& world, Object* pawn);
+Object* me_move_at(World& world, Object* pawn, uint8_t state);  // Pawn.Moves[state]
+struct MeZiplineStep;
+// APawn::physFlying (0x00f00c30). The first gives the pawn the speed of this tick and returns the way to go.
+Vec3 me_flight(World& world, Object* pawn, Object* move, const MeZiplineStep& step, float dt);
+void me_fly(World& world, Object* pawn, float dt);  // the whole tick, with what a wall does to her
+long double me_pawn_gravity_wide(World& world, Object* pawn);  // before the rounding to a float
 bool me_precise_walk_velocity(World& w, Object* pawn, Vec3& velocity, Vec3 acc, float speed, float dt);
 float me_slide_friction(World& world, Object* pawn);
 void me_offset_mesh_xy(World& world, Object* pawn, Vec3 offset, bool world_space);
 void me_tick_pawn_special(World& world, Object* pawn, float dt);
+void me_tick_zipline(World& world, Object* pawn, Object* move, float dt);  // before the flight
 void me_tick_player_move(World& world, Object* pawn, float dt);
 // Longest step of the local player's fall, in seconds; 0 follows the frame.
 // The console sets 1/60: ledge grabs then work as on a PC at 60 Hz. The
