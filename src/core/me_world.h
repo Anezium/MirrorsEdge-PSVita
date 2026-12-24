@@ -84,6 +84,7 @@ struct MeHudLiveTelemetry {
     bool enemy_targeted = false;
     int32_t weapon_ammo = -1;
     MeScreenFade fade;
+    MeHitPicture hit;
     float speed_blur = 0.f;  // what MeSpeedBlur gives to the shader
     float display_gamma = 0.f;  // 0: the profile has not spoken, the renderer keeps its own
     std::string active_objective_id;

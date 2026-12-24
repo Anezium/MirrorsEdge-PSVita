@@ -779,6 +779,7 @@ bool Renderer::create_pipelines(LogFn log) {
         if (independent && table && (!create_fade_shader(log) || !create_death_shader(log))) return false;
         if (independent && table && speed_blur && scene_target_) create_speed_blur(log);
         if (independent && table && (sun_haze || bloom)) create_light_pass(log);
+        if (independent && table && hit_pictures) create_hit_pass(log);
 #endif
     }
     const SceGxmProgramParameter* lit_pos =
@@ -3582,6 +3583,10 @@ void Renderer::draw_upscale_quad() {
 #ifdef AMR_TEST_SWITCHES
     fades = fades && !test_switch::fade_not_drawn;
 #endif
+    if (hit_.seen) {
+        draw_hit_grade(fades);
+        return;
+    }
     if (speed_.shows() && !fades && !death_.shows(screen_fade_)) {
         draw_speed_grade();
         return;
@@ -3853,6 +3858,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         }
 #ifdef ME_VITA
         prepare_light(camera, new_colours);
+        prepare_hit(camera, new_colours);
 #endif
     }
     draw_calls_ = 0;
@@ -3924,7 +3930,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     const bool scaled = scene_target_ != nullptr;
 #ifdef ME_VITA
     // The depth leaves the tiles only for the picture of a death and the light of the air, which read it.
-    const bool keeps_depth = keep_depth || light_.seen || (death_.depth_terms && death_.shows(screen_fade_));
+    const bool keeps_depth = keep_depth || light_.seen || (hit_.seen && hit_.now.lens()) || (death_.depth_terms && death_.shows(screen_fade_));
     if (scaled) sceGxmDepthStencilSurfaceSetForceStoreMode(
         &scene_depth_, keeps_depth ? SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED
                                    : SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED);
@@ -4539,6 +4545,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                        particle_probe ? gpu_timing_.fragment() : nullptr);
 #ifdef ME_VITA
         if (light_.seen) draw_light_picture();
+        if (hit_.seen) draw_hit_lens();
 #endif
         sceGxmBeginScene(context_, 0, render_target_, nullptr, nullptr, display_sync_[current],
                          &color_surface_[current], nullptr);
@@ -4634,6 +4641,7 @@ void Renderer::shutdown() {
         if (death_.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, death_.fs);
         if (death_.fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher_, death_.fragment.id);
         release_light_pass();
+        release_hit_pass();
         release_speed_blur();
         if (haze_.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, haze_.fs);
         if (haze_.vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_, haze_.vs);

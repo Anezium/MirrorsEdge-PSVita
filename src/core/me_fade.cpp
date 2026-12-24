@@ -124,6 +124,7 @@ MeHitPicture me_hit_picture(World& w) {
     if (!manager) return picture;
     if (auto* lens = w.get_object(manager, "DOFAndBloomPP")) {
         picture.blur = w.get_float(lens, "MaxFarBlurAmount");
+        picture.near_blur = w.get_float(lens, "MaxNearBlurAmount");
         picture.focus = w.get_float(lens, "FocusDistance");
     }
     // An instance without a value of its own shows the one of its parent: the taser and the electric fence share one
@@ -138,6 +139,11 @@ MeHitPicture me_hit_picture(World& w) {
     };
     auto shown = [&](const char* hud_effect) { return w.get_object(w.get_object(manager, hud_effect), "Effect"); };
     read(w.get_object(manager, "HealthEffect"), "Health", picture.health);
+    // The material: minus the tangent of .65 of the time, a turn being 1.33333 long.
+    if (picture.health <= .4f) {
+        const double turns = double(w.get_float(w.world_info(), "TimeSeconds")) * .65 / 1.33333;
+        picture.beat = std::clamp(float(-std::tan(6.283185307179586 * (turns - std::floor(turns)))), 0.f, 1.f);
+    }
     read(shown("TaserHitEffect"), "FXFScreen_TaserDamage", picture.taser);
     read(shown("MeleeHitEffect"), "FXFScreen_MeleeDamage", picture.melee);
     read(shown("MeleeHitEffect"), "FXFScreen_MeleeHitDirection", picture.melee_side);

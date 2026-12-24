@@ -1,0 +1,12 @@
+// grade_hit_f with the picture of a death: what is far keeps its light longer. uDeath and uDepth as in
+// grade_w1_lut_death_f; the part of it that follows the place on the screen is in the grid. Here vRow starts at 0.
+half4 main(float2 uv : TEXCOORD0, half3 vRow : TEXCOORD1, uniform sampler2D tex, uniform sampler2D table,
+           uniform sampler2D lens, uniform sampler2D depth, uniform half3 uMix, uniform half3 uGrey,
+           uniform float uDeath, uniform float2 uDepth) {
+    half4 b = tex2D(lens, uv);
+    half3 c = half3(tex2D(tex, uv).rgb) * (half(1.0) - b.a) + b.rgb;
+    c = min(c * uMix.x + (dot(c, uGrey) + uMix.y), uMix.z);
+    vRow = vRow * half(sqrt(saturate(uDeath + uDepth.y / (uDepth.x - tex2D<float>(depth, uv))))) + half(0.5 / 64.0);
+    return half4(tex2D(table, float2(c.r, vRow.r)).r, tex2D(table, float2(c.g, vRow.g)).g,
+                 tex2D(table, float2(c.b, vRow.b)).b, 1.0);
+}

@@ -784,6 +784,7 @@ MeHudLiveTelemetry MeWorld::hud_telemetry() {
     LocalPlayer* lp = world.local_player();
     if (!lp) return out;
     out.fade = me_screen_fade(world);
+    if (hit_pictures) out.hit = me_hit_picture(world);
     PlayerCameraPOV eye;
     if (speed_blur && lp->camera_pov(&eye)) {
         auto* info = world.world_info();

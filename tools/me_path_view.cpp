@@ -1,6 +1,6 @@
 // Usage: me_path_view --scenes <chapter dir> --cameras <tsv> [--captures <dir>]
 //                     [--report <tsv>] [--pictures <dir>] [--threads 6]
-//                     [--data <game data> --plain <dir> --chapter SP01b [--haze 1] [--bloom 1]]
+//                     [--data <game data> --plain <dir> --chapter SP01b [--haze 1] [--bloom 1] [--hit health=.3,blur=.75]]
 //
 // Follows a camera path through cooked scenes with the geometry the console
 // draws (tools/image_check/README.md, "A camera that moves"). Every step is
@@ -24,6 +24,7 @@
 #include "core/world.h"
 #include "me_path_view.h"
 #include "vita/added_light.h"
+#include "vita/hit_picture.h"
 #include "vita/post_lut.h"
 
 namespace fs = std::filesystem;
@@ -261,6 +262,125 @@ std::vector<float> console_picture(const MePostSettings& s, const View& v, const
     return out;
 }
 
+// --hit health=.3,blur=.75,...: the values of MeHitPicture by their names.
+MeHitPicture read_hit(const std::string& text) {
+    MeHitPicture hit;
+    std::istringstream in(text);
+    for (std::string part; std::getline(in, part, ',');) {
+        const auto at = part.find('=');
+        const std::map<std::string, float*> all{{"blur", &hit.blur}, {"near", &hit.near_blur}, {"focus", &hit.focus},
+            {"health", &hit.health}, {"beat", &hit.beat}, {"melee", &hit.melee}, {"side", &hit.melee_side},
+            {"fall", &hit.fall}, {"flash", &hit.flash}};
+        const auto to = all.find(part.substr(0, at));
+        if (at == std::string::npos || to == all.end()) fail("--hit: " + part);
+        *to->second = std::stof(part.substr(at + 1));
+    }
+    return hit;
+}
+
+// A small picture of four channels, and one bilinear read of it.
+struct Small {
+    int width, height;
+    std::vector<float> data;
+    Small(int w, int h) : width(w), height(h), data(size_t(w) * h * 4) {}
+    float* at(int x, int y) { return &data[(size_t(y) * width + x) * 4]; }
+    float read(float u, float v, int k) const {
+        const float x = std::clamp(u * width - .5f, 0.f, width - 1.001f), y = std::clamp(v * height - .5f, 0.f, height - 1.001f);
+        const int x0 = int(x), y0 = int(y);
+        const auto get = [&](int a, int b) { return data[(size_t(b) * width + a) * 4 + k]; };
+        const float up = get(x0, y0) + (get(x0 + 1, y0) - get(x0, y0)) * (x - x0);
+        const float low = get(x0, y0 + 1) + (get(x0 + 1, y0 + 1) - get(x0, y0 + 1)) * (x - x0);
+        return up + (low - up) * (y - y0);
+    }
+    void bytes() { for (float& f : data) f = std::round(std::clamp(f, 0.f, 1.f) * 255) / 255; }
+    // The whole blur of the lens in one way, exp(-i^2 / 8) in texels of a quarter of 1280, or the four reads of ours.
+    Small blurred(float du, float dv, bool four) const {
+        Small out(width, height);
+        float all = 0;
+        const float texel = width / 320.f;
+        for (int i = -6; i <= 6; ++i) all += std::exp(-i * i / 8.f);
+        for (int y = 0; y < height; ++y) for (int x = 0; x < width; ++x) for (int k = 0; k < 4; ++k) {
+            const float u = (x + .5f) / width, v = (y + .5f) / height;
+            float sum = 0;
+            if (four) for (int i = 0; i < 2; ++i) for (int s : {-1, 1})
+                sum += read(u + s * du * vita::GlareTerms::place[i], v + s * dv * vita::GlareTerms::place[i], k) * vita::GlareTerms::weight[i];
+            else for (int i = -6; i <= 6; ++i)
+                sum += read(u + i * texel * du, v + i * texel * dv, k) * std::exp(-i * i / 8.f) / all;
+            out.at(x, y)[k] = sum;
+        }
+        return out;
+    }
+};
+
+// A hit on the picture. `exact`: the materials and the lens of the PC on the light of the scene; else what the console
+// does, shaders/lens_*_f and grade_hit_f.
+std::vector<float> hit_picture(const MePostSettings& s, const View& v, const Picture& scene, const MeHitPicture& hit, bool exact) {
+    using namespace vita;
+    PostLut lut;
+    lut.rebuild_me(s, v.gamma);
+    const float gain = v.exposure / lut.peak;
+    std::vector<float> from(scene.rgb.size()), out(from.size());
+    if (exact) for (size_t i = 0; i < from.size(); ++i) if (!(std::abs(scene.rgb[i]) < 100)) {
+        std::printf("light %g at %zu %zu, depth %g\n", scene.rgb[i], i / 3 % kWidth, i / 3 / kWidth, scene.depth[i / 3]);
+        break;
+    }
+    for (size_t i = 0; i < from.size(); ++i)
+        from[i] = exact ? std::max(0.f, scene.rgb[i]) : std::round(std::clamp(xbox_linear_to_gamma_fast(std::max(0.f, scene.rgb[i]) * gain), 0.f, 1.f) * 255) / 255;
+    // The PC takes a quarter of its 1280x720, the console 240x136.
+    Small lens(exact ? kWidth / 2 : kLightWidth, exact ? kHeight / 2 : kLightHeight);
+    if (hit.blur > 0 || hit.near_blur > 0) {
+        for (int y = 0; y < lens.height; ++y) for (int x = 0; x < lens.width; ++x) {
+            const int px = x * kWidth / lens.width, py = y * kHeight / lens.height;
+            const int ex = (x + 1) * kWidth / lens.width, ey = (y + 1) * kHeight / lens.height;
+            float* to = lens.at(x, y);
+            const float one = LensTerms::share(hit, scene.depth[size_t((py + ey) / 2) * kWidth + (px + ex) / 2]);
+            const float part = 1.f / ((ex - px) * (ey - py));
+            for (int j = py; j < ey; ++j) for (int i = px; i < ex; ++i) {
+                const size_t p = size_t(j) * kWidth + i;
+                const float share = exact ? LensTerms::share(hit, scene.depth[p]) : one;
+                for (int k = 0; k < 3; ++k) to[k] += from[p * 3 + k] * share * part;
+                to[3] += share * part;
+            }
+        }
+        if (!exact) lens.bytes();
+        lens = lens.blurred(1.f / lens.width, 0, !exact);
+        if (!exact) lens.bytes();
+        lens = lens.blurred(0, 1.f / lens.height, !exact);
+        if (!exact) lens.bytes();
+    }
+    static const HitTable maker;
+    std::vector<uint32_t> table(size_t(HitTable::columns) * HitTable::rows);
+    maker.build(lut, table.data());
+    const HitMix terms(hit, gain);
+    std::vector<HitGrid::Vertex> grid(HitGrid::points);
+    HitGrid::fill(hit, nullptr, grid.data());
+    for (int y = 0; y < kHeight; ++y) for (int x = 0; x < kWidth; ++x) {
+        const size_t i = size_t(y) * kWidth + x;
+        const float a = (x + .5f) / kWidth, b = (y + .5f) / kHeight;
+        const float around = lens.read(a, b, 3);
+        float c[3];
+        if (exact) {
+            const float own = 1 - LensTerms::share(hit, scene.depth[i]);
+            for (int k = 0; k < 3; ++k) c[k] = (from[i * 3 + k] * own + lens.read(a, b, k)) / std::max(.001f, own + around);
+            HitMaterials::apply(hit, a, b, c);
+            Finish::graded(s, c, v.exposure, v.gamma, &out[i * 3]);
+            continue;
+        }
+        for (int k = 0; k < 3; ++k) c[k] = from[i * 3 + k] * (1 - around) + lens.read(a, b, k);
+        const float pale = c[0] * terms.grey[0] + c[1] * terms.grey[1] + c[2] * terms.grey[2] + terms.mix[1];
+        const float gx = a * HitGrid::columns, gy = b * HitGrid::rows, fx = gx - int(gx), fy = gy - int(gy);
+        const auto* corner = &grid[size_t(gy) * (HitGrid::columns + 1) + size_t(gx)];
+        for (int k = 0; k < 3; ++k) {
+            // The two triangles of HitGrid::indices.
+            const float p0 = corner[0].row[k], p1 = corner[1].row[k], p2 = corner[HitGrid::columns + 1].row[k], p3 = corner[HitGrid::columns + 2].row[k];
+            const float root = (fy > fx ? p0 + (p2 - p0) * fy + (p3 - p2) * fx : p0 + (p1 - p0) * fx + (p3 - p1) * fy) / 4 / HitGrid::last;
+            const float place = std::min(c[k] * terms.mix[0] + pale, terms.mix[2]);
+            out[i * 3 + k] = LightTable::read(table.data(), (place * HitTable::columns - .5f) / (HitTable::columns - 1), root, k);
+        }
+    }
+    return out;
+}
+
 struct Sum {
     int pixels = 0, bad = 0;
     double a[3]{}, b[3]{}, gap = 0, light_a[3]{}, light_b[3]{};
@@ -362,6 +482,24 @@ int run(int argc, char** argv) {
                     return out;
                 };
                 const auto seen = screen(ours), whole = screen(full);
+                if (arg.count("--hit") && !grade.empty()) {
+                    const auto hit = read_hit(arg["--hit"]);
+                    const auto pc_way = hit_picture(grade[job.view - first], v, ours, hit, true);
+                    const auto our_way = hit_picture(grade[job.view - first], v, ours, hit, false);
+                    double sum = 0, moved = 0;
+                    int far = 0, most = 0;
+                    for (size_t i = 0; i < our_way.size(); ++i) {
+                        const float gap = std::abs(our_way[i] - pc_way[i]) * 255;
+                        sum += gap, moved += std::abs(pc_way[i] - seen[i]) * 255;
+                        far += gap > 8, most = std::max(most, int(gap));
+                    }
+                    std::printf("hit %s: gap to the PC way %.2f of 255 (the hit itself %.1f), over 8: %.2f %%, worst %d\n",
+                                v.name.c_str(), sum / our_way.size(), moved / our_way.size(), 100. * far / our_way.size(), most);
+                    if (!pictures.empty()) {
+                        write_ppm(pictures / (v.name + ".hit.ppm"), [&](size_t i, int k) { return our_way[i * 3 + k]; });
+                        write_ppm(pictures / (v.name + ".hitpc.ppm"), [&](size_t i, int k) { return pc_way[i * 3 + k]; });
+                    }
+                }
                 if (std::any_of(ours.added.begin(), ours.added.end(), [](uint8_t a) { return a != 0; })) {
                     // Additive light: how far from the PC where it falls, and how far the measured rooms are
                     // from the depth that the PC reads.

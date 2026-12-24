@@ -42,6 +42,13 @@ vita_create_vpk(amr_shadertool.vpk AMRV00002 eboot.bin VERSION 01.00 NAME "AMR s
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../glare_gather_f.cg shaders/glare_gather_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../glare_across_f.cg shaders/glare_across_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../glare_down_f.cg shaders/glare_down_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../hit_v.cg shaders/hit_v.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_hit_f.cg shaders/grade_hit_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_hit_fade_f.cg shaders/grade_hit_fade_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_hit_death_f.cg shaders/grade_hit_death_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../lens_gather_f.cg shaders/lens_gather_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../lens_across_f.cg shaders/lens_across_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../lens_down_f.cg shaders/lens_down_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_light_f.cg shaders/grade_light_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_light_fade_f.cg shaders/grade_light_fade_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_light_death_f.cg shaders/grade_light_death_f.cg

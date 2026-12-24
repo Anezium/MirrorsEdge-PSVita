@@ -152,6 +152,13 @@ int main(void) {
         compile_file("glare_gather_f", SHARK_FRAGMENT_SHADER);
         compile_file("glare_across_f", SHARK_FRAGMENT_SHADER);
         compile_file("glare_down_f", SHARK_FRAGMENT_SHADER);
+        compile_file("hit_v", SHARK_VERTEX_SHADER);
+        compile_file("grade_hit_f", SHARK_FRAGMENT_SHADER);
+        compile_file("grade_hit_fade_f", SHARK_FRAGMENT_SHADER);
+        compile_file("grade_hit_death_f", SHARK_FRAGMENT_SHADER);
+        compile_file("lens_gather_f", SHARK_FRAGMENT_SHADER);
+        compile_file("lens_across_f", SHARK_FRAGMENT_SHADER);
+        compile_file("lens_down_f", SHARK_FRAGMENT_SHADER);
         compile_file("grade_light_f", SHARK_FRAGMENT_SHADER);
         compile_file("grade_light_fade_f", SHARK_FRAGMENT_SHADER);
         compile_file("grade_light_death_f", SHARK_FRAGMENT_SHADER);

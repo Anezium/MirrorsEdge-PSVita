@@ -13,6 +13,7 @@
 #include "vita/contact_shadow.h"
 #ifdef ME_VITA
 #include "vita/added_light.h"
+#include "vita/hit_picture.h"
 #endif
 
 #include <cstddef>
@@ -181,6 +182,8 @@ public:
     void set_screen_fade(const MeScreenFade& fade) { screen_fade_ = fade; }
     // MeSpeedBlur::amount, by the same rule.
     void set_speed_blur(float amount) { speed_.amount = amount; }
+    // True when the console draws them (render_hit.cpp).
+    bool set_hit_picture(const MeHitPicture& hit);
 #endif
     void set_lightmap_format(const std::string& format) { lightmap_format_ = format; }
     void set_post_impl(const std::string& impl, const std::string& scene_path) {
@@ -652,6 +655,39 @@ private:
     bool create_speed_blur(LogFn log);
     void release_speed_blur();
     void draw_speed_grade();
+    // The pictures of a hit, in place of the last pass (render_hit.cpp). Empty when their key is off.
+    struct HitPass {
+        enum Which { kGather, kAcross, kDown, kGrade, kGradeFade, kGradeDeath, kPrograms };
+        enum Constant { kDepthTerms, kAmount, kStep, kMix, kGrey, kFade, kFadeGain, kDeath, kConstants };
+        enum Sampler { kScene, kTable, kLens, kDepth, kSharp, kLight, kTextures };
+        struct FinalProgram {
+            Program fragment;
+            SceGxmFragmentProgram* fs = nullptr;
+            const SceGxmProgramParameter* constant[kConstants]{};
+            unsigned unit[kTextures]{};
+        } programs[kPrograms];
+        Program vertex;
+        SceGxmVertexProgram* vs = nullptr;
+        const SceGxmProgramParameter* row = nullptr;
+        MemBlock memory, mesh;  // two small pictures, the table and a black texture; the grid of two frames
+        HitGrid::Vertex* vertices[2]{};
+        uint16_t* indices = nullptr;
+        uint32_t* table_pixels = nullptr;
+        std::unique_ptr<HitTable> table;
+        SceGxmRenderTarget* target = nullptr;
+        SceGxmColorSurface surface[2]{};
+        SceGxmTexture picture[2]{}, table_texture{}, black{}, depth{};
+        LensTerms lens;
+        MeHitPicture now;
+        int frame = 0;
+        bool seen = false, stale = true;  // as in LightPass
+    } hit_;
+    bool create_hit_pass(LogFn log);
+    void release_hit_pass();
+    void prepare_hit(const Camera& camera, bool new_colours);
+    void draw_hit_lens();
+    void draw_hit_step(HitPass::Which which);
+    void draw_hit_grade(bool fades);
     struct HazeShader {
         Program vertex, fragment;
         SceGxmVertexProgram* vs = nullptr;

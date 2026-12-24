@@ -110,8 +110,9 @@ public:
             (*place_)[size_t(y) * columns + x] = uint16_t(place * (PostLut::size - 1) + .5f);
         }
     }
-    // A8B8G8R8, red in the lowest byte.
-    void build(const PostLut& lut, uint32_t* out) const {
+    void build(const PostLut& lut, uint32_t* out) const { colours(lut, place_->data(), place_->size(), out); }
+    // The colour of each place in the table of the grade: A8B8G8R8, red in the lowest byte.
+    static void colours(const PostLut& lut, const uint16_t* place, size_t count, uint32_t* out) {
         std::array<uint32_t, PostLut::size> colour;
         for (unsigned i = 0; i < PostLut::size; ++i) {
             uint32_t word = 0xff000000u;
@@ -119,7 +120,7 @@ public:
                 word |= uint32_t(std::clamp(PostLut::unhalf(lut.data[i][k]), 0.f, 1.f) * 255 + .5f) << (8 * k);
             colour[i] = word;
         }
-        for (size_t i = 0; i < place_->size(); ++i) out[i] = colour[(*place_)[i]];
+        for (size_t i = 0; i < count; ++i) out[i] = colour[place[i]];
     }
     // One bilinear read, for the host.
     static float read(const uint32_t* table, float stored, float light, int channel) {

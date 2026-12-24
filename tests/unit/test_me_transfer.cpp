@@ -3,6 +3,7 @@
 #include "test.h"
 #include "core/me_sp01.h"
 #include "vita/added_light.h"
+#include "vita/hit_picture.h"
 #include "vita/post_lut.h"
 #include "vita/speed_mesh.h"
 #include "../../tools/me_lightmaps.h"
@@ -538,3 +539,71 @@ TEST(me_transfer_room_above_white_for_the_glare) {
     }
 }
 } // namespace
+
+TEST(me_transfer_hit_pictures_match_the_materials_of_the_pc) {
+    MePost post;
+    PostLut lut;
+    lut.build_me(post, 2.f);
+    static const HitTable maker;
+    std::vector<uint32_t> table(size_t(HitTable::columns) * HitTable::rows);
+    maker.build(lut, table.data());
+    const float gain = 1 / lut.peak;
+    // One corner of the grid through the numbers of grade_hit_f.
+    const auto shown = [&](const MeHitPicture& hit, int column, int row, const float light[3], float out[3]) {
+        const HitMix mix(hit, gain);
+        std::vector<HitGrid::Vertex> grid(HitGrid::points);
+        HitGrid::fill(hit, nullptr, grid.data());
+        float c[3];
+        for (int k = 0; k < 3; ++k) c[k] = xbox_linear_to_gamma_fast(light[k] * gain);
+        const float pale = c[0] * mix.grey[0] + c[1] * mix.grey[1] + c[2] * mix.grey[2] + mix.mix[1];
+        for (int k = 0; k < 3; ++k) {
+            const float place = std::min(c[k] * mix.mix[0] + pale, mix.mix[2]);
+            out[k] = LightTable::read(table.data(), (place * HitTable::columns - .5f) / (HitTable::columns - 1),
+                                      grid[size_t(row) * (HitGrid::columns + 1) + column].row[k] / 4.f / HitGrid::last, k);
+        }
+    };
+    MeHitPicture none, wound, deep, blow, fall, flash;
+    CHECK(!none.shown() && !none.lens());
+    wound.health = .7f, deep.health = .2f, deep.beat = .8f, blow.melee = .6f, blow.melee_side = .25f, fall.fall = .5f, flash.flash = 1;
+    float worst = 0;
+    for (const auto* hit : {&none, &wound, &deep, &blow, &fall, &flash}) {
+        for (int row = 0; row <= HitGrid::rows; ++row) for (int column = 0; column <= HitGrid::columns; ++column)
+            for (float grey : {.002f, .02f, .1f, .3f, .7f}) {
+                const float light[3] = {grey * 1.1f, grey, grey * .9f};
+                float ours[3], pc[3];
+                shown(*hit, column, row, light, ours);
+                std::copy_n(light, 3, pc);
+                HitMaterials::apply(*hit, float(column) / HitGrid::columns, float(row) / HitGrid::rows, pc);
+                float stored[3];
+                for (int k = 0; k < 3; ++k) stored[k] = xbox_linear_to_gamma_fast(std::min(1.f, pc[k] * gain));
+                lut.apply(stored, pc);
+                for (int k = 0; k < 3; ++k) worst = std::max(worst, std::abs(ours[k] - pc[k]) * (hit == &none ? 4 : 1));
+            }
+    }
+    CHECK(worst < 12.f / 255);
+    // The side of the blow: from the right, the right of the picture loses its green.
+    float left[3], right[3];
+    HitMaterials::left(blow, .1f, .5f, left);
+    HitMaterials::left(blow, .9f, .5f, right);
+    CHECK(right[1] < left[1] - .1f);
+    CHECK_EQ(right[0], 1.f);
+    // The lens: sharp at its focus, the most of the blur from 400 units behind it, nothing before it without near blur.
+    MeHitPicture lens;
+    lens.blur = .75f;
+    CHECK(lens.lens() && lens.shown());
+    CHECK_EQ(LensTerms::share(lens, 1600), 0.f);
+    CHECK_NEAR(LensTerms::share(lens, 1800), .25f, 1.e-6f);
+    CHECK_EQ(LensTerms::share(lens, 5000), .75f);
+    CHECK_EQ(LensTerms::share(lens, 100), 0.f);
+    // The grid covers the screen once.
+    std::vector<uint16_t> corners(HitGrid::corners);
+    HitGrid::indices(corners.data());
+    std::vector<HitGrid::Vertex> grid(HitGrid::points);
+    HitGrid::fill(none, nullptr, grid.data());
+    double area = 0;
+    for (size_t i = 0; i < corners.size(); i += 3) {
+        const auto &a = grid[corners[i]], &b = grid[corners[i + 1]], &c = grid[corners[i + 2]];
+        area += std::abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)) / 2;
+    }
+    CHECK_NEAR(float(area), 4.f, 1.e-5f);
+}
