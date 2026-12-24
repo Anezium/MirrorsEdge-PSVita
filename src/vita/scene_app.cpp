@@ -310,8 +310,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     bool showing_zone_load = false;
     size_t prefetch_packages = SIZE_MAX;
     Sp01VitaCharacters::NpcSkinSlot sp01_skin_rows, copy_rows[2];
-    std::vector<int> sp01_npc_meshes;
-    std::vector<const Object*> sp01_props;
+    std::vector<Sp01VitaCharacters::TakenRow> sp01_rows;
     size_t sp01_undrawn = 0;
     std::vector<uint8_t> sp01_npc_vis;
     size_t sp01_prev_visible_npcs = 0;
@@ -498,8 +497,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 return 1;
             }
             renderer.set_character_visible(true);
-            sp01_npc_meshes.assign(dynamic_caps.size(), -1);
-            sp01_props.assign(dynamic_caps.size(), nullptr);
+            sp01_rows.assign(dynamic_caps.size(), {});
             sp01_npc_vis.assign(dynamic_caps.size(), 0);
             if (!sp01_npc_vis.empty()) renderer.set_npc_visible(sp01_npc_vis);
             log_line(log, "SP01 live rigs upper=%u lower=%u npc_meshes=%u dynamic_slots=%u max_npc_verts=%u",
@@ -959,14 +957,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     for (size_t i = 0; i < n_slots; ++i) {
                         const int mesh = sp01_cast.draw_mesh(i);
                         if (mesh >= 0) {
-                            const auto* prop = sp01_cast.prop_component(i);
-                            if (sp01_npc_meshes[i] != mesh || sp01_props[i] != prop) {
-                                const bool same = sp01_npc_meshes[i] >= 0 && sp01_props[i] == prop &&
-                                    sp01_cast.base_mesh(sp01_npc_meshes[i]) == sp01_cast.base_mesh(mesh);
-                                renderer.set_npc_dynamic_mesh(i, mesh, same);
-                                sp01_npc_meshes[i] = mesh;
-                                sp01_props[i] = prop;
-                            }
+                            bool keep_light = false;
+                            if (sp01_cast.take_row(i, sp01_rows[i], &keep_light))
+                                renderer.set_npc_dynamic_mesh(i, mesh, keep_light);
                             renderer.set_npc_carry(i, sp01_cast.draw_carry(i));
                             sp01_npc_vis[i] = 1;
                             ++visible_now;
