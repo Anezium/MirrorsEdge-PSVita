@@ -1,5 +1,5 @@
 #pragma once
-#include "automation/me_route.h"
+#include "automation/me_tutorial_route.h"
 #include "automation/present.h"
 #include "core/card_writer.h"
 #include "core/vita_paths.h"
@@ -12,6 +12,7 @@ class VitaRoute {
     route::Player player;
     StreamWatch* signals = nullptr;
     MeReport report;
+    TutorialEyes eyes;
     int limit;
     bool timed = false;
     bool pictures = false;
@@ -37,6 +38,7 @@ public:
         signals = &watch;
         watch_actions(report,game,nullptr,&watch);
     }
+    void observe_actions(MeWorld&) { TutorialEyes::credit(report); }
     bool done() const { return timed || player.done(); }
     // Closes the table: only then is it known that every row is on the card.
     bool passed() {
@@ -62,6 +64,21 @@ public:
             }
             route_gap = 0;
         }
+        finish(game,v);
+        return pad;
+    }
+    // The training is one zone, with every level in memory.
+    PadSample next(MeWorld& game) {
+        const auto v = eyes.observe(game);
+        const auto input = player.tick(v,[&](const std::string& name) { return TutorialEyes::ready(game,name); });
+        skip.update(game,input.key);
+        finish(game,v);
+        return controls(input);
+    }
+    bool pending() const { return !capture.empty(); }
+private:
+    template<class Session>
+    void finish(Session& game, const route::View& v) {
         report.gap = route_gap.load();
         if (pictures && !v.checkpoint.empty() && photographed.insert(v.checkpoint).second) {
             if (v.checkpoint.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
@@ -70,9 +87,8 @@ public:
         }
         timed = limit && report.frame >= limit;
         record(report,game,v,player,timed);
-        return pad;
     }
-    bool pending() const { return !capture.empty(); }
+public:
     // Called after the render job has joined, with no pending writer.
     void screenshot() {
         sceGxmDisplayQueueFinish();

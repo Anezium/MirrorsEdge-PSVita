@@ -795,7 +795,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
 }
 
 bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudAction* exit_action,
-                 amr::vita::LoadingFrame& loading, amr::vita::MePadReplay* replay = nullptr) {
+                 amr::vita::LoadingFrame& loading, amr::vita::MePadReplay* replay = nullptr, bool route_boot = false) {
     SceneClocks clocks(file);
     auto log = [file](const std::string& message) { report(file, message); };
     amr::MeRuntime runtime;
@@ -887,7 +887,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
         }
         options.me_audio = &audio;
         options.me_hud = &session->enable_hud(profile.language);
-        options.me_hud->bind_profile(&profile, replay ? "" : profile_dir);
+        options.me_hud->bind_profile(&profile, route_boot ? route_save_dir : replay ? "" : profile_dir);
         show_save_error(*options.me_hud);
         options.me_hud->set_chapter_id("SP00");
         options.me_hud->set_resume_only(false);
@@ -913,6 +913,18 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
         options.me_world = session.get();
         options.me_geometry = initial.join(file, "boot", options.scene_path);
     }
+#ifdef ME_AUTO_PLAYER
+    std::unique_ptr<amr::vita::VitaRoute> driver;
+    if (live && route_boot) {
+        std::ifstream input(AMR_VITA_DATA_ROOT "/flight.route");
+        route::Window window;
+        const auto path = route::read(input, &window);
+        if (window.frames) throw std::runtime_error("the training has no window");
+        driver = std::make_unique<amr::vita::VitaRoute>(path, path.front().name, 0, log_inline);
+        driver->observe_actions(*session);
+        options.route = driver.get();
+    }
+#endif
     log_phase(file, "start_ms", start);
     scene_log = file;
     const int rc = amr::vita::run_scene_app(options, render_log, nullptr);
@@ -927,6 +939,13 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
                      " underruns=" + std::to_string(out.underruns) +
                      " errors=" + std::to_string(out.output_errors));
     }
+#ifdef ME_AUTO_PLAYER
+    if (driver) {
+        const bool passed = rc == 0 && driver->passed();
+        report(file, passed ? "Flight route passed" : "Flight route failed");
+        return passed;
+    }
+#endif
     return rc == 0;
 }
 }  // namespace
@@ -1254,7 +1273,7 @@ int main() {
     }
 #endif
     const bool direct_story = chapter != amr::MeChapter::SP00;
-    const bool direct_sp00 = sceIoGetstat(AMR_VITA_DATA_ROOT "/sp00/live.flag", &st) == 0;
+    const bool direct_sp00 = (route_boot && !direct_story) || sceIoGetstat(AMR_VITA_DATA_ROOT "/sp00/live.flag", &st) == 0;
     const bool direct_qual = sceIoGetstat(AMR_VITA_DATA_ROOT "/sp00/qual.flag", &st) == 0;
 
     enum class Target { Title, SP00Live, SP00Qual, Story, Exit };
@@ -1339,7 +1358,7 @@ int main() {
                 // Tutorial practice updates its own progress at pause and
                 // completion. Keep Continue on the current story checkpoint.
                 log("SP00 live stick mode");
-                ok = render_sp00(file, true, profile, &exit_action, loading, replay);
+                ok = render_sp00(file, true, profile, &exit_action, loading, replay, route_boot);
                 log(ok ? "SP00 renderer finished" : "SP00 renderer failed");
             } else {
                 log("SP00 loader / fixed views");
