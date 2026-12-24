@@ -52,6 +52,10 @@ int compare(const std::string& left, const std::string& right) {
         ++(good ? same : differ);
         if (!good) std::printf("differ: %.*s counts %u %u flags %u %u\n", int(x.key().size()), x.key().data(), x.count(),
                                y.count(), x.flags(), y.flags());
+        for (uint32_t n = 0; !good && n < std::max(x.count(), y.count()); ++n) {
+            const auto l = n < x.count() ? x.text(n) : std::string_view(), r = n < y.count() ? y.text(n) : std::string_view();
+            std::printf("  left:  %.*s\n  right: %.*s\n", int(l.size()), l.data(), int(r.size()), r.data());
+        }
     }
     for (uint32_t i = 0; i < b.size(); ++i)
         if (!a.find(b.at(i).key())) {

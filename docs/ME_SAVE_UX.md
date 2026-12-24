@@ -27,7 +27,7 @@ written.
 | 8 | 4 | Total file size, uint32, currently `144` |
 | 12 | 4 | IEEE CRC32, uint32. The CRC covers the complete file with these four bytes treated as zero. |
 | 16 | 1 | `MePerfMode`: `0` Performance60, `1` Quality30 |
-| 17 | 1 | `MeHudLanguage`: `0` FRA, `1` INT |
+| 17 | 1 | `0` for French, `1` for every other language. The name of the one that the player chose is in `settings.sav` (`core/me_language.h`) |
 | 18 | 1 | Look sensitivity in tenths, `5..20` for `0.5..2.0` |
 | 19 | 1 | Flags: bit0 invert Y, bit1 subtitles, bit2 dot reticle, bit3 SP00 complete, bit4 saved pawn pose valid |
 | 20 | 1 | Audio volume, `0..100` in steps of 10 |

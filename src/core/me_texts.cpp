@@ -173,6 +173,8 @@ bool shape(char32_t c, MeGlyph& g) {
         case ',': g[8] = 4; g[9] = 8; return true;
         case ':': case ';': g[4] = g[7] = 4; g[8] = c == ';' ? 8 : 0; return true;
         case '%': g = {0,0,25,25,2,4,8,19,19}; return true;
+        case '=': g = {0,0,0,0,14,0,14}; return true;
+        case 0xb0: g = {0,0,12,18,18,12}; return true;
         case '&': g = {0,0,12,18,20,8,21,18,13}; return true;
         default: return false;
     }
@@ -200,7 +202,8 @@ std::u32string me_letters(const std::string& utf8) {
         else if ((c >= 0x100 && c <= 0x137) || (c >= 0x14a && c <= 0x177)) c &= ~char32_t(1);
         else if ((c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17e)) c -= c % 2 == 0;
         else if (c == 0xff) c = 0x178;
-        if (c == 0xa0 || c == 0x202f || c == '\t') c = ' ';
+        if (c == 0xa0 || c == 0x202f || c == '\t' || (c >= 0x2000 && c <= 0x200a)) c = ' ';
+        if (c == 0xba) c = 0xb0;
         if (c == 0x2019 || c == 0x2018 || c == 0xb4) c = '\'';
         if (c == 0x2013 || c == 0x2014) c = '-';
         if (c == 0xab || c == 0xbb || (c >= 0x201c && c <= 0x201f)) c = '"';

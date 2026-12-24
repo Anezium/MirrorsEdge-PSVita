@@ -7,6 +7,10 @@ me_languages.py choose <PC game> [--languages POL,RUS] [--settings TdEngine.ini]
 me_languages.py card <PC game> <output> --languages POL,RUS [--fonts DIR] [--captions me_cook_captions] [--voices DIR]...
     Writes what a language needs beside its voices: languages.txt, its texts, the package of its letters from the
     expanded packages of --fonts, and audio.vst in each folder of voices, which holds <CODE>/audio.vap.
+
+The game starts in the language of the console when it is on the card, else in the first one of the list. The PS Vita has
+no Czech and no Hungarian in its settings: to play in one of them, ask for it alone (CZE), or first in the list. A list
+that also has the language of the console starts in that one.
 """
 import argparse
 import re
