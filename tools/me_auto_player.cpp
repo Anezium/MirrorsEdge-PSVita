@@ -607,6 +607,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     if (w.kismet()) for (const auto& cls : w.kismet()->stops())
         for (const auto& reason : cls.second) std::fprintf(stderr,"stop %d %s %s\n",
             reason.second,cls.first.c_str(),reason.first.c_str());
+    if (const auto line = report.left_out_line(); !line.empty()) std::fprintf(stderr,"%s\n",line.c_str());
     if (!player.failure.empty()) std::fprintf(stderr,"%s\n",player.failure.c_str());
     for (const auto& name : report.moved) std::fprintf(stderr,"moved %s\n",name.c_str());
     if (snapshot) std::fprintf(stderr,"mover bindings: full syncs %llu, searched by path %llu, path entries forced %llu\n",

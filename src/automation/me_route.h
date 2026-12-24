@@ -2,6 +2,7 @@
 #include "core/particle_source.h"
 #include "automation/report.h"
 #include "automation/stream_watch.h"
+#include "core/crowd.h"
 #include "core/engine_clock.h"
 #include "core/kismet.h"
 #include <algorithm>
@@ -163,6 +164,7 @@ inline void census(route::Report& r, Sp01VitaSession& game) {
     }
     for (const auto& e : w.event_errors()) r.scripts += e.second;
     r.natives = int(w.vm().missing_natives().size());
+    r.crowd(crowd_on);
     if (w.kismet()) r.action_counts(w.kismet()->stops());
     const auto& stats = game.story().streaming->stats();
     r.streaming = stats.failed + stats.tags_failed;

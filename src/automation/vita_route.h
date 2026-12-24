@@ -44,6 +44,7 @@ public:
         const bool written = output && !std::fclose(output.release());
         return !report.failed(player,timed) && capture.empty() && sound && written;
     }
+    std::string left_out() const { return report.left_out_line(); }
     PadSample next(Sp01VitaSession& game) {
         if (game.story().awaits_levels()) {  // no game time passes, so the route does not move on
             PadSample idle{};
