@@ -284,6 +284,61 @@ struct LimbPull {
     void apply(const SkelMesh& mesh, BoneXform* local) const;
 };
 
+// HeadOffsetPitch and HeadOffsetYaw of a policeman (GOG 012275B0). His head turns to what he looks at, less what the clip
+// already turns it from his chest.
+struct HeadTurn {
+    size_t head = 0, chest = 0;     // no head: nothing turns
+    Quat to_world;                  // from the space of the bones
+    int32_t pitch = 0, yaw = 0;     // wanted, seen from the chest
+    int32_t least = 0, most = 0;    // of the yaw
+    float pitch_strength = 0.f, yaw_strength = 0.f;
+    // How far up he looks against his head, before the head turns: -1 to 1 (GOG 0122775B).
+    float lift(const SkelMesh& mesh, const BoneXform* local, size_t eye, Vec3 target) const;
+    void apply(const SkelMesh& mesh, BoneXform* local) const;
+};
+// The lids follow the eyes and blink (GOG 012270A0, 01226E10, 01226630).
+struct Lids {
+    float rise[2] = {}, fall[2] = {}, closed[2] = {};  // upper, lower
+    float shut = 0.f, shut_before = 0.f;               // now and before: 0 open, 1 closed
+    // The next tick. Closed lids stay where they closed.
+    void blink(float next) {
+        if (next < 1.f || shut < 1.f) shut_before = shut;
+        shut = next;
+    }
+    // Where a lid goes, in units of its bone.
+    float place(bool lower, float lift) const;
+};
+struct LidMove {
+    size_t bone;
+    bool lower;
+    float side, strength;  // the lids of the right eye of some heads move the other way
+};
+
+// UTdSkelControlLookAt (GOG 00D13920, 01221B80): an eye turns to a place, up to `reach` radians from where it looks at rest.
+struct EyeTurn {
+    size_t bone;
+    Vec3 target, up;                // the place and the up of the world, in the space of the bones
+    Vec3 rest_tweak;
+    float reach, strength;
+    bool level, axis_flipped, up_flipped;
+    void apply(const SkelMesh& mesh, BoneXform* local) const;
+};
+// What TdHeadFocusHandler.Tick finds: the angles of the head from the chest, the limits of its yaw, what the eyes look at.
+struct HeadAim {
+    int32_t pitch = 0, yaw = 0, least = 0, most = 0;
+    Vec3 target{};
+    Lids lids;
+};
+struct HeadLook {
+    HeadTurn head;
+    std::vector<EyeTurn> eyes;
+    std::vector<LidMove> lid_moves;  // with the head only: they are measured from it
+    Lids lids;
+    size_t eye_joint = 0;
+    Vec3 target{};                   // in the space of the bones
+    void clear() { head.head = 0, eyes.clear(), lid_moves.clear(); }
+};
+
 // A plan can wait while a level leaves. animtree_remove_level reads it before that only if it points at
 // something that goes: a new pointer here has to be known to `names_departing` there.
 struct PosePlan {
@@ -311,6 +366,7 @@ struct PosePlan {
     std::vector<BoneShift> shifts;
     std::vector<LimbPull> limbs;  // in the order of the tree
     std::vector<BoneTurn> turns;
+    HeadLook look;            // last: the chest and its springs come before
     Quat comp_to_mesh;
 
     void clear();
@@ -325,8 +381,8 @@ struct PoseWork {
 };
 
 // The controls of a pose, in the order of the tree. Null `bones` for all of them.
-void apply_controls(const std::vector<BoneShift>& shifts, const std::vector<LimbPull>& limbs, const std::vector<BoneTurn>& turns, const SkelMesh& mesh, const BoneSet* bones,
-                    BoneXform* local);
+void apply_controls(const std::vector<BoneShift>& shifts, const std::vector<LimbPull>& limbs, const std::vector<BoneTurn>& turns,
+                    const HeadLook& look, const SkelMesh& mesh, const BoneSet* bones, BoneXform* local);
 // Writes the local transforms of `bones` to `out`, indexed by bone.
 void evaluate_pose(const PosePlan& plan, const BoneSet& bones, PoseWork& work, BoneXform* out);
 

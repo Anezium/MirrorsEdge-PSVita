@@ -1556,6 +1556,21 @@ struct AnimTreeRuntime::Impl {
         TickOffset<PropKind::Struct> translation, rotation;
     };
     std::vector<ShiftControl> shift_controls;
+    // The head and the eyes of a policeman follow what he looks at.
+    struct EyeControl {
+        Object* object;
+        size_t bone;
+        bool ticks;  // two eyes can share a control
+        EyeTurn turn;
+    };
+    size_t head_bone = 0;
+    int head_chest = -1;
+    Object* head_pitch = nullptr;
+    Object* head_yaw = nullptr;
+    std::vector<EyeControl> eye_controls;
+    struct LidControl { Object* object; size_t bone; bool lower; float side; };
+    std::vector<LidControl> lid_controls;
+    HeadAim head_aim;
     TickOffset<PropKind::Struct> component_turn;
     // A control that pulls a hand. The recoil comes home by itself, a hand on a wall follows it, the script moves the others.
     struct LimbControl {
@@ -1888,12 +1903,65 @@ bool bind_shift(AnimTreeRuntime::Impl* im, Object* control, size_t bone) {
     return true;
 }
 
+// The controls of the head of a policeman and of his eyes. TdHeadFocusHandler.Tick gives their strength and their aim.
+bool bind_look(AnimTreeRuntime::Impl* im, Object* control, size_t bone) {
+    if (im->td_player || !bone) return false;
+    const auto of = [&](Name name) {
+        const auto found = im->mesh_entry->bone_by_name.find(names().str(name));
+        return found == im->mesh_entry->bone_by_name.end() ? -1 : int(found->second);
+    };
+    const auto called = get_name(control, "ControlName");
+    const auto kind = control->cls->name;
+    if (kind == names().make("TdSkelControlHeadAim") && get_bool(control, "bApplyRotation")) {
+        const auto space = get_byte(control, "BoneRotationSpace");
+        if (called == names().make("HeadOffsetPitch") && space == 4) {
+            im->head_pitch = control;
+        } else if (called == names().make("HeadOffsetYaw") && space == 5) {
+            im->head_yaw = control;
+            im->head_chest = of(get_name(control, "RotationSpaceBoneName"));
+        } else {
+            return false;
+        }
+        im->head_bone = bone;
+    } else if (kind == names().make("TdSkelControlHeadAim") && get_bool(control, "bApplyTranslation") &&
+               get_byte(control, "BoneTranslationSpace") == 4) {
+        const std::string text = names().str(called);  // LeftUpEyelidControl to RightLowEyelidControl2
+        if (text.find("Eyelid") == std::string::npos) return false;
+        const bool mirrored = text == "RightUpEyelidControl" || text == "RightLowEyelidControl";
+        im->lid_controls.push_back({control, bone, text.find("Low") != std::string::npos, mirrored ? -1.f : 1.f});
+    } else if (kind == names().make("TdSkelControlLookAt") && get_byte(control, "LookAtAxis") == 4 &&
+               get_byte(control, "UpAxis") == 2 && get_bool(control, "bEnableLimit") &&
+               get_byte(control, "TargetLocationSpace") == 0) {
+        EyeTurn eye{};
+        eye.bone = bone;
+        eye.rest_tweak = get_vec(control, "LimitCenterTweak");
+        eye.reach = get_float(control, "MaxAngle") * 3.14159265f / 180.f;
+        eye.level = get_bool(control, "bDefineUpAxis");
+        eye.axis_flipped = get_bool(control, "bInvertLookAtAxis");
+        eye.up_flipped = get_bool(control, "bInvertUpAxis");
+        const bool ticks = std::none_of(im->eye_controls.begin(), im->eye_controls.end(),
+                                        [&](const auto& other) { return other.object == control; });
+        im->eye_controls.push_back({control, bone, ticks, eye});
+    } else {
+        return false;
+    }
+    im->control_fields.strength = prop(control, "ControlStrength");
+    im->control_fields.target = prop(control, "StrengthTarget");
+    im->control_fields.left = prop(control, "BlendTimeToGo");
+    im->component_turn = prop(im->component, "Rotation");
+    return true;
+}
+
 // The controls of these two classes. Of Faith: the view leans in a turn and shakes, the arms and the right hand stay
 // behind, the arms swing as she walks, and her head moves a little. Of a policeman: the chest runs ahead of his turn.
 void bind_turn_controls(AnimTreeRuntime::Impl* im) {
     im->turn_controls.clear();
     im->limb_controls.clear();
     im->shift_controls.clear();
+    im->eye_controls.clear();
+    im->lid_controls.clear();
+    im->head_bone = 0, im->head_chest = -1;
+    im->head_pitch = im->head_yaw = nullptr;
     im->grip_node = -1;
     auto* noise = im->world->linker().find_class("TdGame.TdSkelControlRandom");
     auto* spring = im->world->linker().find_class("TdGame.TdSkelControlLazySpring");
@@ -1915,7 +1983,8 @@ void bind_turn_controls(AnimTreeRuntime::Impl* im) {
         if (!im->new_poses && (!im->td_player || name != names().make("EyeJoint"))) continue;
         for (int length = 0; control && length < 8; ++length, control = get_object(control, "NextControl")) {
             if (im->new_poses && (bind_limb(im, control, size_t(found->second)) ||
-                                  bind_shift(im, control, size_t(found->second)))) continue;
+                                  bind_shift(im, control, size_t(found->second)) ||
+                                  bind_look(im, control, size_t(found->second)))) continue;
             const bool springs = control->is_a(spring);
             if ((!springs && !control->is_a(noise)) || !get_bool(control, "bApplyRotation") ||
                 get_byte(control, "BoneRotationSpace") != 4) continue;
@@ -5229,6 +5298,42 @@ void bone_turns(AnimTreeRuntime::Impl* im, std::vector<BoneTurn>& out) {
     }
 }
 
+void head_look(AnimTreeRuntime::Impl* im, HeadLook& out) {
+    out.clear();
+    if (!im->head_pitch || !im->head_yaw || im->head_chest < 0) return;
+    const auto strength = [&](Object* control) { return read_float(control, im->control_fields.strength); };
+    out.head.pitch_strength = strength(im->head_pitch), out.head.yaw_strength = strength(im->head_yaw);
+    const bool turns = out.head.pitch_strength > 1.e-5f || out.head.yaw_strength > 1.e-5f;
+    const bool looks = std::any_of(im->eye_controls.begin(), im->eye_controls.end(),
+                                   [&](const auto& eye) { return strength(eye.object) > 1.e-5f; });
+    if (!turns && !looks) return;
+    const auto body = quat_mul(quat_from_rot(im->actor_rotation.read(im->owner, Rot3{})),
+                               quat_from_rot(im->component_turn.read(im->component, Rot3{})));
+    const auto to_world = quat_mul(body, im->mesh_to_comp);
+    const auto& aim = im->head_aim;
+    if (turns) {
+        out.head.head = im->head_bone, out.head.chest = size_t(im->head_chest);
+        out.head.to_world = to_world;
+        out.head.pitch = aim.pitch, out.head.yaw = aim.yaw;
+        out.head.least = aim.least, out.head.most = aim.most;
+    }
+    if (!looks) return;
+    const auto target = to_component(im, aim.target);
+    if (out.head.head && im->eye_joint > 0) {
+        out.lids = aim.lids, out.target = target, out.eye_joint = size_t(im->eye_joint);
+        for (const auto& lid : im->lid_controls)
+            if (const float share = strength(lid.object); share > 1.e-5f)
+                out.lid_moves.push_back({lid.bone, lid.lower, lid.side, share});
+    }
+    const auto up = quat_rotate({-to_world.x, -to_world.y, -to_world.z, to_world.w}, {0, 0, 1});
+    for (const auto& eye : im->eye_controls) {
+        const float share = strength(eye.object);
+        if (share <= 1.e-5f) continue;
+        out.eyes.push_back(eye.turn);
+        out.eyes.back().target = target, out.eyes.back().up = up, out.eyes.back().strength = share;
+    }
+}
+
 void bone_shifts(AnimTreeRuntime::Impl* im, std::vector<BoneShift>& out) {
     out.clear();
     for (const auto& control : im->shift_controls) {
@@ -5304,7 +5409,8 @@ void build_pose_now(AnimTreeRuntime::Impl* im) {
     bone_shifts(im, im->plan.shifts);
     limb_pulls(im, im->plan.limbs);
     bone_turns(im, im->plan.turns);
-    apply_controls(im->plan.shifts, im->plan.limbs, im->plan.turns, mesh, nullptr, im->local_pose.data());
+    head_look(im, im->plan.look);
+    apply_controls(im->plan.shifts, im->plan.limbs, im->plan.turns, im->plan.look, mesh, nullptr, im->local_pose.data());
     im->has_root_motion = !discard && acc.root_weight > 0.0f;
     im->root_motion = im->has_root_motion
         ? Vec3{acc.root_delta.x / acc.root_weight, acc.root_delta.y / acc.root_weight, acc.root_delta.z / acc.root_weight}
@@ -5615,6 +5721,7 @@ bool plan_pose(AnimTreeRuntime::Impl* im, bool root) {
     bone_shifts(im, plan.shifts);
     limb_pulls(im, plan.limbs);
     bone_turns(im, plan.turns);
+    head_look(im, plan.look);
     im->playback_yaw = 0;
     auto& memory = im->anim_cache->planning;
     memory.sums.clear();
@@ -5651,6 +5758,23 @@ const BoneXform* local_bones(AnimTreeRuntime::Impl* im, const BoneSet& bones) {
         for (int bone : {limb->from, int(limb->arm)})
             for (int b = bone; b >= 0; b = b ? im->mesh_entry->mesh.bones[size_t(b)].parent : -1)
                 if (!im->part_known.has(size_t(b))) missing.set(size_t(b));
+    }
+    // An eye is turned from the head, and the head from the chest.
+    const auto from_root = [&](int bone) {
+        for (int b = bone; b >= 0; b = b ? im->mesh_entry->mesh.bones[size_t(b)].parent : -1)
+            if (!im->part_known.has(size_t(b))) missing.set(size_t(b));
+    };
+    for (const auto& eye : im->plan.look.eyes)
+        if (missing.has(eye.bone)) from_root(int(eye.bone));
+    // The lids are measured from the head before it turns, so they come with it.
+    if (const auto& look = im->plan.look; look.head.head) {
+        if (std::any_of(look.lid_moves.begin(), look.lid_moves.end(), [&](const auto& lid) { return missing.has(lid.bone); }))
+            missing.set(look.head.head);
+        if (missing.has(look.head.head)) {
+            from_root(int(look.head.head)), from_root(int(look.head.chest));
+            if (!look.lid_moves.empty()) from_root(int(look.eye_joint));
+            for (const auto& lid : look.lid_moves) from_root(int(lid.bone));
+        }
     }
     for (const auto& shift : im->plan.shifts)
         for (int b = missing.has(shift.bone) ? int(shift.bone) : 0; b > 0;) {
@@ -5988,6 +6112,11 @@ void AnimTreeRuntime::tick(float dt) {
         }
         for (const auto& control : impl_->shift_controls)
             tick_control(control.object, fields.strength, fields.target, fields.left);
+        for (auto* control : {impl_->head_pitch, impl_->head_yaw})
+            if (control) tick_control(control, fields.strength, fields.target, fields.left);
+        for (const auto& eye : impl_->eye_controls)
+            if (eye.ticks) tick_control(eye.object, fields.strength, fields.target, fields.left);
+        for (const auto& lid : impl_->lid_controls) tick_control(lid.object, fields.strength, fields.target, fields.left);
         for (const auto& control : impl_->turn_controls) {
             if (!control.ticks) continue;
             (control.spring ? tick_spring : tick_noise)(impl_, control.object, dt);
@@ -6755,7 +6884,12 @@ namespace {
 bool moves_bones(AnimTreeRuntime::Impl* im, Object* control) {
     const auto& all = im->limb_controls;
     const auto& shifts = im->shift_controls;
+    const auto& eyes = im->eye_controls;
+    const auto& lids = im->lid_controls;
+    if (control && (control == im->head_pitch || control == im->head_yaw)) return true;
     return std::any_of(all.begin(), all.end(), [&](const auto& c) { return c.object == control; }) ||
+           std::any_of(eyes.begin(), eyes.end(), [&](const auto& c) { return c.object == control; }) ||
+           std::any_of(lids.begin(), lids.end(), [&](const auto& c) { return c.object == control; }) ||
            std::any_of(shifts.begin(), shifts.end(), [&](const auto& c) { return c.object == control; });
 }
 }  // namespace
@@ -6790,6 +6924,13 @@ bool AnimTreeRuntime::set_control_strength(Object* control, float strength, floa
     set_float(control, "StrengthTarget", strength);
     set_float(control, "BlendTimeToGo", blend_time);
     return true;
+}
+
+void AnimTreeRuntime::aim_head(const HeadAim& aim) { impl_->head_aim = aim; }
+const HeadAim& AnimTreeRuntime::head_aim() const { return impl_->head_aim; }
+
+int AnimTreeRuntime::head_chest() {
+    return init_runtime(impl_) && impl_->head_pitch && impl_->head_yaw ? impl_->head_chest : -1;
 }
 
 bool AnimTreeRuntime::render_bones(std::vector<BoneXform>* out, bool in_place) {

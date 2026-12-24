@@ -7372,6 +7372,78 @@ TEST(me_flight_hands_pass_a_volume_and_find_the_wall) {
     }
 }
 
+// A blink of the PC, tick by tick at 30 images a second (01226E10, 01226630): the upper and the lower lid of a man in the Office.
+TEST(me_lids_blink_as_on_the_pc) {
+    Lids lids;
+    lids.rise[0] = -.4f, lids.rise[1] = -.2f, lids.closed[0] = .82f, lids.closed[1] = -.1f;
+    const struct { float shut, upper, lower; } pc[] = {
+        {0.f, -.16f, -.08f}, {2.f / 3.f, .493f, -.12f}, {1.f, .7f, -.18f}, {1.f, .7f, -.18f}, {1.f / 3.f, .213f, -.08f}, {0.f, -.16f, -.08f}};
+    for (const auto& row : pc) {
+        lids.blink(row.shut);
+        CHECK_NEAR(lids.place(false, .4f), row.upper, .001f);
+        CHECK_NEAR(lids.place(true, .4f), row.lower, .001f);
+    }
+}
+
+// The eyes of a policeman are on her, and his head follows by 0.6 of the angle from his chest (012275B0). Both numbers come
+// from the PC: 380 poses of three men in the Office, 0.02 degree for the eyes and 2 units of 65536 for the head.
+TEST(me_flight_policemen_look_at_her) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    std::vector<float> eyes, heads;
+    int men = 0, asked = 0;
+    for (uint32_t seed = 1; seed <= 2; ++seed) {
+        core_natives_seed(seed);
+        Sp01VitaSession session;
+        flight_at(session, data, stage, "Chase_SolarPanels");
+        FlightLift game{session};
+        auto& w = game.w;
+        game.corridor();
+        game.enter();
+        for (int tick = 0; tick < 240; ++tick) {
+            w.set_float(game.pawn(), "Health", 100.f);
+            game.ticks(1);
+            for (auto* bot : game.policemen()) {
+                auto* ai = w.get_object(bot, "Controller");
+                auto* focus = ai ? w.get_object(ai, "HeadFocus") : nullptr;
+                auto* control = focus ? w.get_object(focus, "HeadControl") : nullptr;
+                auto* yaw = control ? w.get_object(control, "HeadOffsetYawControl") : nullptr;
+                auto* sight = control ? w.get_object(control, "EyeControl") : nullptr;
+                ++men;
+                if (!yaw || !sight || !w.get_bool(focus, "bIsActivated")) continue;
+                ++asked;
+                if (w.get_float(yaw, "ControlStrength") < 1.f || w.get_float(sight, "ControlStrength") < 1.f) continue;
+                auto* tree = animtree_runtime(w, w.get_object(bot, "Mesh"));
+                const auto target = w.get_vec(focus, "PointOfInterest"), at = w.get_vec(bot, "Location");
+                Quat chest{}, head{}, eye{};
+                Vec3 from{};
+                if (!tree || !tree->bone_transform(names().make("Spine1"), 0, nullptr, &chest) ||
+                    !tree->bone_transform(names().make("Head"), 0, nullptr, &head) ||
+                    !tree->bone_transform(names().make("L_eyeJoint"), 0, &from, &eye)) continue;
+                const auto axis = [](const Quat& q) { return quat_rotate(q, Vec3{0, 0, 1}); };
+                const auto side = [](Vec3 v) { return std::atan2(v.y, v.x) * 57.29578f; };
+                const Vec3 to{target.x - from.x, target.y - from.y, target.z - from.z}, looks = axis(eye);
+                const float size = std::sqrt(to.x * to.x + to.y * to.y + to.z * to.z);
+                eyes.push_back(std::acos(std::min(1.f, (to.x * looks.x + to.y * looks.y + to.z * looks.z) / size)) * 57.29578f);
+                const float offset = std::remainder(side({target.x - at.x, target.y - at.y, 0}) - side(axis(chest)), 360.f);
+                heads.push_back(std::fabs(std::remainder(side(axis(head)) - side(axis(chest)) - .6f * offset, 360.f)));
+            }
+        }
+    }
+    std::sort(eyes.begin(), eyes.end());
+    std::sort(heads.begin(), heads.end());
+    std::printf("    %d men, %d asked, %zu poses\n", men, asked, eyes.size());
+    CHECK(eyes.size() > 100);
+    if (eyes.size() <= 100) return;
+    const auto part = [](const std::vector<float>& v, float share) { return v[size_t(share * float(v.size() - 1))]; };
+    std::printf("    eyes to her %.2f / %.2f degrees, head from .6 %.2f / %.2f (half, nine tenths)\n", double(part(eyes, .5f)), double(part(eyes, .9f)), double(part(heads, .5f)), double(part(heads, .9f)));
+    CHECK(part(eyes, .5f) < .5f);
+    CHECK(part(heads, .5f) < 1.f);
+}
+
 // A policeman turns his chest, and with it his rifle, to where he aims (01212E30,
 // 00CFA8B0, 012329D0). The angles of the rifle come from the PC, his aim imposed
 // there as it is here. Whether he shoots in this time is random, and the recoil
