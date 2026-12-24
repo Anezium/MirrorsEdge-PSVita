@@ -68,7 +68,7 @@ for n in (2, 6):
 
 # The curve of a beam, a ledge or a zip line.
 POINTS = [f for k in ('Start', 'Middle', 'End') for f in axes(f'self.{k}', -3000, 3000, far=False)]
-case('spline_slope', 0x12A9580, 0x12A973D, 'src/core/me_parkour.cpp:903', {'self': 'TdZiplineVolume'}, [*POINTS, F('t', 'f', 0, 1)], out3('ret'),
+case('spline_slope', 0x12A9580, 0x12A973D, 'src/core/me_parkour.cpp:937', {'self': 'TdZiplineVolume'}, [*POINTS, F('t', 'f', 0, 1)], out3('ret'),
      title='ATdMovementVolume::GetSlopeOnSpline', args=['&ret', 't'], host_args=['t'], blocks={'ret': 12}, host='native:GetSlopeOnSpline',
      near={f'ret+{n}': 2.4e-7 for n in XYZ})
 
@@ -89,7 +89,7 @@ def curve(v, r):
             v[f'at+{4 * k}'] = bits(real(v[f'self.SplineLocations[{i}]+{4 * k}']) + r.uniform(-150, 150))
 
 
-case('spline_closest', 0x12A9740, 0x12A9F0B, 'src/core/me_parkour.cpp:921', {'self': 'TdBalanceWalkVolume'},
+case('spline_closest', 0x12A9740, 0x12A9F0B, 'src/core/me_parkour.cpp:39', {'self': 'TdBalanceWalkVolume'},
      [*axes('at', -3000, 3000, far=False), F('hint', 'i', -1, 7, far=False), F('self.NumSplineSegments', 'i', choices=[8]),
       *[f for i in range(9) for f in axes(f'self.SplineLocations[{i}]', -3000, 3000, far=False)]],
      [*out3('point'), ('param', 'f')], title='ATdMovementVolume::FindClosestPointOnDSpline', args=['at+0', 'at+4', 'at+8', '&point', '&param', 'hint'],
@@ -107,7 +107,7 @@ case('one_shot_penalty_sniper', 0x12BA900, 0x12BA914, 'src/core/me_ai.cpp:364', 
      title='ATdPawn::GetAIAimingOneShotPenaltySniper', ret='f', host='native:GetAIAimingOneShotPenaltySniper', arrays={'self.Moves': 3},
      refs={f'self.Moves[{i}]': k for i, k in enumerate(MOVES)})
 RANGE = [F(f'self.{k}', 'b') for k in ('bUseTemporaryCombatRange', 'bForceCombatRange_Preferred', 'bChaseAI')]
-case('min_combat_distance', 0x1236DC0, 0x1236E4D, 'src/core/me_player.cpp:1228', {'self': 'TdBotPawn', 'weapon': 'TdWeapon'},
+case('min_combat_distance', 0x1236DC0, 0x1236E4D, 'src/core/me_player.cpp:1225', {'self': 'TdBotPawn', 'weapon': 'TdWeapon'},
      [*RANGE, *[F(f'self.{k}', 'f', 0, 4000) for k in ('TemporaryCombatRange', 'ForcedCombatRange_Preferred')], F('self.Weapon', 'r:weapon', choices=[0, 1, 1, 1]),
       F('self.MyWeapon', 'r:weapon', choices=[0, 1, 1, 1]), *[F(f'weapon.{k}', 'f', 0, 4000) for k in ('CombatRange_Min', 'CombatRange_Preferred', 'CombatRange_Preferred_CHASE')]],
      [('ret', 'f')], title='ATdBotPawn::GetMinCombatDistance', ret='f', host='native:GetMinCombatDistance',
@@ -115,7 +115,7 @@ case('min_combat_distance', 0x1236DC0, 0x1236E4D, 'src/core/me_player.cpp:1228',
      shape=lambda v, r: v.update({'self.MyWeapon': v['self.Weapon']}),
      note='Weapon and MyWeapon hold the same weapon, as the scripts keep them')
 AREAS = ('self', 'one', 'two')
-case('grenade_area', 0x124A0A0, 0x124A1F6, 'src/core/me_ai.cpp:675', {'self': 'TdGrenadeTargetArea', 'one': 'TdGrenadeTargetArea', 'two': 'TdGrenadeTargetArea', 'pawn': 'TdPlayerPawn'},
+case('grenade_area', 0x124A0A0, 0x124A1F6, 'src/core/me_ai.cpp:683', {'self': 'TdGrenadeTargetArea', 'one': 'TdGrenadeTargetArea', 'two': 'TdGrenadeTargetArea', 'pawn': 'TdPlayerPawn'},
      [F('self.bForceAIThrow', 'b', choices=[0, 0, 1]), *axes('pawn.Location', -900, 900),
       *[f for a in AREAS for f in (F(f'{a}.bUsedAsTrigger', 'b', choices=[0, 1, 1]), F(f'{a}.Radius', 'f', 0, 900), F(f'{a}.Height', 'f', 0, 900), *axes(f'{a}.Location', -900, 900))],
       F('self.TriggerAreas[1]', 'r:two')], [('ret', 'b')], title='ATdGrenadeTargetArea::IsPawnInArea', args=['&pawn'], ret='b', host='native:IsPawnInArea',
@@ -148,7 +148,7 @@ def notified(m, this, args):
     m.log['event.OnAnimationStopped'] = m.log.get('event.OnAnimationStopped', 0) + 1
 
 
-case('stop_all_animations', 0x12B2370, 0x12B2425, 'src/core/me_player.cpp:732',
+case('stop_all_animations', 0x12B2370, 0x12B2425, 'src/core/me_player.cpp:762',
      {'self': 'TdPlayerPawn', 'move': 'TdMove', **{n: 'TdAnimNodeSlot' for n in NODES}, **{s: 'AnimNodeSequence' for s in CLIPS.values()}},
      [F('blend', 'f', 0, 1), *[F(f'self.{name}', f'r:{n}', choices=[0, 1, 1, 1]) for n, name in NODES.items()], F('self.MovementState', 'y', choices=[0]),
       F('move.CurrentCustomAnimName', 'i', 1, 3, far=False), F('move.CurrentCustomAnimName+4', 'i', choices=[0]),
@@ -183,7 +183,7 @@ def turned_back(m, this, args):
 
 
 PLACES = [F(f'{n}.Translation+{k}', 'f', -40, 40) for n in ('first', 'third') for k in (0, 4)]
-case('offset_mesh', 0x12BA050, 0x12BA23A, 'src/core/me_parkour.cpp:236', {'self': 'TdPlayerPawn', 'first': 'TdSkeletalMeshComponent', 'third': 'TdSkeletalMeshComponent'},
+case('offset_mesh', 0x12BA050, 0x12BA23A, 'src/core/me_parkour.cpp:255', {'self': 'TdPlayerPawn', 'first': 'TdSkeletalMeshComponent', 'third': 'TdSkeletalMeshComponent'},
      [*axes('by', -40, 40, far=False), F('world', 'b'), *TURN, F('self.Mesh1p', 'r:first'), F('self.Mesh3p', 'r:third'), *PLACES], [(f.key, 'f') for f in PLACES],
      title='ATdPawn::OffsetMeshXY', args=['by+0', 'by+4', 'by+8', 'world'], host='native:OffsetMeshXY', code=[MATRIX], tables=SINES, stubs={0x44A940: Stub('FMatrix::Inverse', 1, turned_back)},
      near={f.key: 3e-5 for f in PLACES}, note='the inverse of a turn is answered by its transpose')
@@ -205,7 +205,7 @@ def rising(v, r):
 
 
 CURVES = ('AccelCurve_LightWeapon', 'AccelCurve_HeavyWeapon')
-case('sprint_acceleration', 0x12BD920, 0x12BDFCE, 'src/core/me_player.cpp:395', {'self': 'TdPlayerPawn', 'weapon': 'TdWeapon', 'volume': 'PhysicsVolume'},
+case('sprint_acceleration', 0x12BD920, 0x12BDFCE, 'src/core/me_player.cpp:393', {'self': 'TdPlayerPawn', 'weapon': 'TdWeapon', 'volume': 'PhysicsVolume'},
      [F('forward', 'f', -1, 1), F('strafe', 'f', -1, 1), F('turn', 'i', -9000, 9000, far=False), F('dt', 'f', .01, .1, far=False), *axes('self.Velocity', -900, 900, far=False), *TURN,
       F('self.Physics', 'y', 1, 2), F('self.MyWeapon', 'r:weapon'), F('weapon.WeaponType', 'y', 0, 2), F('volume.GroundFriction', 'f', 0, 12),
       *[F(f'self.{k}', 'f', lo, hi, far=False) for k, lo, hi in (('SpeedMaxBaseVelocity', 100, 500), ('SpeedSprintVelocityAccelerationFactor', 1, 60), ('SpeedTurnDecelerationFactor', 0, 9))],
@@ -244,7 +244,7 @@ def box(m, this, args):
     return m.log['values']['hit']
 
 
-case('can_drop_weapon', 0x12BADD0, 0x12BAF7F, 'src/core/me_sp01.cpp:287', {'self': 'TdBotPawn'}, [*axes('self.Location', -9000, 9000), *TURN, F('hit', 'b')],
+case('can_drop_weapon', 0x12BADD0, 0x12BAF7F, 'src/core/me_sp01.cpp:341', {'self': 'TdBotPawn'}, [*axes('self.Location', -9000, 9000), *TURN, F('hit', 'b')],
      [('ret', 'b'), *out3('trace.start'), *out3('trace.extent')], title='ATdPawn::CanDropWeapon', ret='b', code=[MATRIX], tables=SINES, globals={0x1FFBCA4: 0},
      stubs={0xC13B00: Stub('a box against the world', 4, box)}, near={k: 2e-3 for k, _ in out3('trace.start')}, note='our matrix of a turn multiplies in another order')
 
@@ -266,7 +266,7 @@ for name, cls, node, pc, end, title in (('path_cost_move', 'TdMoveReachSpec', 'T
                                         ('path_cost_grab', 'TdReachSpec_GrabHeave', 'TdMoveNode', 0x12433B0, 0x12435DD, 'UTdMoveReachSpec::GetDefaultCostFor, a grab'),
                                         ('path_cost_vault', 'TdReachSpec_Vault', 'TdMoveNode_Vault', 0x1244410, 0x1244457, 'UTdReachSpec_Vault::GetDefaultCostFor')):
     vault = node == 'TdMoveNode_Vault'
-    case(name, pc, end, 'src/core/me_path.cpp:163', {**links.ROUTE, 'spec': cls, 'to': node, 'far': 'NavigationPoint'},
+    case(name, pc, end, 'src/core/me_path.cpp:167', {**links.ROUTE, 'spec': cls, 'to': node, 'far': 'NavigationPoint'},
          [F(x.key, x.kind, choices=[0]) if x.key == 'to.bBlocked' else x for x in links.OPEN] + links.OWN_COST + MOVES_COST + ([F('spec.bHighVault', 'b'), F('to.iHighVaultCost', 'i', 0, 900, far=False), F('to.iVaultOntoCost', 'i', 0, 900, far=False)] if vault else []),
          [('ret', 'i')], title=title, host='path_cost', this='spec', args=['&pawn'], host_args=[], ret='i', refs=links.ROUTE_REFS,
          code=[(0x1242770, 0x1242AB5), (0xF9F910, 0xF9FAED), (0x11E7C00, 0x11E7C9B), *([(0x12433B0, 0x12435DD)] if vault else [])],
@@ -278,7 +278,7 @@ case('is_moving', 0x11E7E70, 0x11E7E96, 'src/core/me_sp01.cpp:219', {'self': 'Td
      [F('pawn.CurrentWalkingState', 'y', 0, 4), F('pawn.MovementState', 'y', 0, 60)], [('ret', 'b')], title='ATdAIController::IsMoving', ret='b', host='native:IsMoving', refs={'self.myPawn': 'pawn'})
 case('ignores_move_input', 0x1232FD0, 0x1232FDD, 'src/core/me_sp01.cpp:228', {'self': 'TdBotPawn'}, [F('self.bAIIgnoreMoveInput', 'b')], [('ret', 'b')],
      title='ATdBotPawn::GetIgnoreMoveInput', ret='b', host='native:GetIgnoreMoveInput')
-case('in_melee_state', 0x120CFA0, 0x120CFAD, 'src/core/me_sp01.cpp:212', {'self': 'TdAIAnimationController'}, [F('self.AnimationState', 'y', 0, 5)], [('ret', 'b')],
+case('in_melee_state', 0x120CFA0, 0x120CFAD, 'src/core/me_sp01.cpp:213', {'self': 'TdAIAnimationController'}, [F('self.AnimationState', 'y', 0, 5)], [('ret', 'b')],
      title='ATdAIAnimationController::IsInMeleeState', ret='b', host='native:IsInMeleeState')
-case('riot_is_wide', 0x11EAF30, 0x11EAF4B, 'src/core/me_sp01.cpp:234', {'self': 'TdAI_Riot', 'man': 'TdBotPawn'}, [F(f'self.Clients[{i}]', 'r:man') for i in range(5)], [('ret', 'b')],
+case('riot_is_wide', 0x11EAF30, 0x11EAF4B, 'src/core/me_sp01.cpp:242', {'self': 'TdAI_Riot', 'man': 'TdBotPawn'}, [F(f'self.Clients[{i}]', 'r:man') for i in range(5)], [('ret', 'b')],
      title='ATdAI_Riot::IsWide', ret='b', host='native:IsWide', arrays={'self.Clients': 5})
