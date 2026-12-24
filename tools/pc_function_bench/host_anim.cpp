@@ -189,18 +189,21 @@ const pcbench::Register scale("scale_play_rate", [](Bench& b) {
 
 const pcbench::Register active("set_active_move", [](Bench& b) {
     auto tree = std::make_shared<OneNode>(b);
-    return [&b, tree] {
-        auto& blend = tree->im.blends[0];
-        auto* node = b.object("self");
-        const auto& f = tree->fields;
-        blend.reset(blend.child_count, int(b.loose("self.ActiveChildIndex")));
-        blend.target = read_int(node, f.active_child);
-        blend.blend_left = blend.blend_time = read_float(node, f.blend_left);
-        const int before = read_int(node, f.active_child);
-        set_td_active(&tree->im, 0, int(b.loose("child")));
-        me_sync_blend_targets(node, blend, f.targets);
-        write_float(node, f.blend_left, blend.blend_left);
-        b.loose("ret") = read_int(node, f.active_child) != before;
+    auto* runtime = animtree_runtime(b.world, b.object("mesh"));
+    auto& im = *runtime->impl();
+    auto* node = b.object("self");
+    im.nodes = tree->im.nodes;
+    im.node_indices[node] = 0;
+    im.children = tree->im.children;
+    im.node_props.resize(1);
+    im.node_props[0].tick = &tree->fields;
+    im.blends = tree->im.blends;
+    im.has_blend = tree->im.has_blend;
+    im.init_done = im.init_ok = true;
+    return [&b, tree, runtime, &im, node] {
+        auto& blend = im.blends[0];
+        blend.reset(blend.child_count, read_int(node, tree->fields.active_child));
+        b.loose("ret") = runtime->set_active_move(node, int(b.loose("child")), b.loose("force") != 0);
     };
 });
 
@@ -299,8 +302,12 @@ const pcbench::Register turn("tick_turn", [](Bench& b) {
     im.node_sequence_name = {{}, read_name(step, im.node_props[1].anim_seq_name)};
     return [&b, tree, node, step, clip] {
         auto& im = tree->im;
-        im.turns = {{0, get_float(node, "ExtendedRegionLimit"), get_bool(node, "PlayingTurnAnimation"), get_float(node, "LegTurnPerSecond")}};
+        im.turns = {{0, get_float(node, "ExtendedRegionLimit"), prop(node, "PlayingTurnAnimation"), get_float(node, "LegTurnPerSecond")}};
         const int before = read_int(node, tree->fields.active_child);
+        if (b.loose("left")) {  // the node lost its weight in the middle of a step
+            write_bool(node, prop(node, "PlayingTurnAnimation"), true);
+            b.vm.call(node, b.world.linker().find_function(node->cls, names().make("OnCeaseRelevant")), nullptr, true);
+        }
         if (b.loose("finished")) {
             im.blends[0].target = before;
             end_turn(&im, b.loose("same") ? 1 : 2);
@@ -308,7 +315,6 @@ const pcbench::Register turn("tick_turn", [](Bench& b) {
             tick_turn(&im, 0, b.number("dt"), b.number("weight"));
         }
         if (const int now = read_int(node, tree->fields.active_child); now != before) b.loose("child") = uint32_t(now);
-        write_bool(node, prop(node, "PlayingTurnAnimation"), im.turns[0].playing);
         write_float(node, prop(node, "LegTurnPerSecond"), im.turns[0].legs_per_second);
     };
 });

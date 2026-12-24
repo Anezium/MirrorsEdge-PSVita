@@ -202,6 +202,15 @@ whole('switch_tick', 0x1213210, 0x12132A8, 'TdAnimNodeIsInCoverSwitch', [SWITCH,
       title='UTdAnimNodeSwitch::TickAnim', ignored={}, more_globals={0x2055850: 0, 0x2055854: 0},
       note='the script event StateSwitched is not sent by ours; only TdAnimNodeIsReloadingSwitch gives it a body, and no tree of chapters 0 and 1 has that node')
 
+# The script asks for a child: the hang on a ledge with the feet on the wall or free, and the end of a turn on the spot.
+case('set_active_move', 0x1210020, 0x12100AA, 'src/core/animtree.cpp:6556', {'self': 'TdAnimNodeGrabbing', 'mesh': 'TdSkeletalMeshComponent', 'pawn': 'TdPlayerPawn'},
+     [F('child', 'i', 0, 5, far=False), F('force', 'i', choices=[0, 1]), F('self.ActiveChildIndex', 'i', 0, 5, far=False), F('self.BlendTimeToGo', 'f', 0, .8, far=False),
+      F('self.bPlayActiveChild', 'b', choices=[0])] + [F(f'self.{t}[{c}]', 'f', 0, .8, edges=[.2], far=False) for t in ('BlendWeight', 'BlendOutWeight') for c in range(2)] +
+     [F(f'self.{k}[{c}]{e}', 'f', 0, 1, far=False) for k, e in (('Children', '.Weight'), ('TargetWeight', '')) for c in range(6)],
+     [('ret', 'i'), ('self.BlendTimeToGo', 'f'), ('self.ActiveChildIndex', 'i')] + [(f'self.{k}[{c}]{e}', 'f') for k, e in (('Children', '.Weight'), ('TargetWeight', '')) for c in range(6)],
+     ret='i', args=['child', 'force'], refs={'self.SkelComponent': 'mesh', 'mesh.Owner': 'pawn'}, arrays={'self.Children': 6, 'self.TargetWeight': 6, 'self.BlendWeight': 2, 'self.BlendOutWeight': 2},
+     elements={'self.Children': CHILD}, code=[(0xCF13A0, 0xCF147E)], title='UTdAnimNodeBlendList::SetActiveMove')
+
 
 # The sequences.
 SPEEDS = [F('self.ScalePlayRateBySpeed', 'b'), F('self.InversePlayRate', 'b'), F('self.ScalePlayRateType', 'y', 0, 5), F('self.BaseSpeed', 'f', 0, 700),
@@ -472,8 +481,13 @@ IS_CLIP = {0xCF0580: cast()}
 STEP = [('step.CurrentTime', 'f'), ('step.PreviousTime', 'f'), ('step.Rate', 'f'), ('step.bPlaying', 'b'), ('step.bLooping', 'b')]
 TURNS = {'refs': {'self.SkelComponent': 'mesh', 'mesh.Owner': 'pawn', 'pawn.Mesh': 'mesh', 'step.AnimSeq': 'clip', 'self.Children[2].Anim': 'step', 'self.Children[4].Anim': 'step'},
          'arrays': {'self.Children': 5}, 'elements': {'self.Children': CHILD}, 'host': 'tick_turn', 'host_args': []}
+def left_shape(v, r):
+    if v['left']:  # the script of the node ends the step when the node loses its weight, so the PC starts without one
+        v['self.PlayingTurnAnimation'] = 0
+
+
 case('turn', 0x1214B80, 0x1214CB7, 'src/core/animtree.cpp:4397', TURN,
-     [F('dt', 'f', .001, .1, far=False), F('weight', 'f', 0, 1, edges=[.1], far=False), F('finished', 'i', choices=[0]), F('same', 'i', choices=[0]), F('self.PlayingTurnAnimation', 'b'),
+     [F('dt', 'f', .001, .1, far=False), F('weight', 'f', 0, 1, edges=[.1], far=False), F('finished', 'i', choices=[0]), F('same', 'i', choices=[0]), F('left', 'i', 0, 1, far=False), F('self.PlayingTurnAnimation', 'b'),
       F('self.LegTurnPerSecond', 'f', -40000, 40000, far=False), F('pawn.Rotation+4', 'i', -40000, 40000, **ANGLE), F('pawn.LegRotation', 'i', -40000, 40000, **ANGLE), F('pawn.Controller', 'r:pawn'),
       F('self.ExtendedRegionLimit', 'f', choices=[bits(65.)]), F('self.SafeRegionLimit', 'f', choices=[bits(25.)]), F('self.ActiveChildIndex', 'i', choices=[0]), F('self.TimeStandingStill', 'f', 0, 1),
       F('step.Rate', 'f', choices=[bits(1.)]), F('step.bLooping', 'b', choices=[0]), F('step.bLoopingWithNotify', 'b', choices=[0]), F('step.bForceRefposeWhenNotPlaying', 'b', choices=[0]),
@@ -481,7 +495,7 @@ case('turn', 0x1214B80, 0x1214CB7, 'src/core/animtree.cpp:4397', TURN,
      [('child', 'i'), ('self.PlayingTurnAnimation', 'b'), ('self.LegTurnPerSecond', 'f'), ('pawn.LegRotation', 'i')] + STEP, args=['dt', 'weight'],
      code=[(0x12134E0, 0x121353B), (0x12133D0, 0x12134D4), (0x120E2D0, 0x120E304), (0x120E310, 0x120E331), (0x120DFD0, 0x120E016), (0xD02C10, 0xD02C8C)], stubs={
          **CASTS, **IS_CLIP, 0x11F1CE0: cast(lambda m: 0), 0x1210020: Stub('SetActiveMove', 2, step_child), 0x12117E0: TICK[0x12117E0]},
-     ignored={'self.TimeStandingStill': 'only a policeman waits, and none has the node', 'self.ActiveChildIndex': 'compared as the child'}, title='UTdAnimNodeTurn::TickAnim', **TURNS)
+     ignored={'self.TimeStandingStill': 'only a policeman waits, and none has the node', 'self.ActiveChildIndex': 'compared as the child'}, title='UTdAnimNodeTurn::TickAnim', shape=left_shape, **TURNS)
 case('turn_over', 0x1213540, 0x12135B4, 'src/core/animtree.cpp:4431', TURN, [F('dt', 'f', choices=[bits(.01)]), F('finished', 'i', choices=[1]), F('same', 'i', 0, 1, far=False), F('self.ActiveChildIndex', 'i', choices=[0, 2, 4]),
      F('self.PlayingTurnAnimation', 'b'), F('clip_node', 'i', choices=[0])], [('child', 'i'), ('self.PlayingTurnAnimation', 'b')], args=['clip_node', 'dt', 'dt'], stubs={
          **CASTS, 0xCF0580: Stub('cast', 0, lambda m, this, args: 0 if m.log['values']['same'] else m.objects['step']), 0x1210020: Stub('SetActiveMove', 2, set_child),
