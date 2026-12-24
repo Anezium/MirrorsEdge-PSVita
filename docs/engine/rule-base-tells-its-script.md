@@ -3,7 +3,7 @@ title: What an actor stands on hears it
 kind: rule
 scope: game
 status: host-proven
-commits: [pending]
+commits: [1b53e751]
 files: [src/core/natives_engine.cpp, src/core/pc_matrix.h, src/core/world.h, tools/pc_function_bench/cases_walk.py, tests/unit/test_matinee.cpp]
 games: [Mirror's Edge]
 ---
