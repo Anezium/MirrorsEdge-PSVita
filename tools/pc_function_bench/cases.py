@@ -498,6 +498,16 @@ for name, place in (('pilot_sight', 0), ('sight_from_a_place', '&from')):
          stubs={0xC14910: Stub('ray', 7, sight_ray), 0xB938B0: Stub('box', 2, two_cylinders), 0xB976C0: Stub('nothing', 1, zero), 0xB92990: Stub('a collision component', 0, path_cast('', 'cylinder').answer)},
          note='the walls are inputs: which one a ray hits is not compared; the box of the body is that of its cylinders, without its mesh')
 
+def she_is_seen(m, this, args):
+    """TdAI_HeliController.SeePlayer, the script: Enemy = Seen."""
+    m.uc.mem_write(this + 0x2A0, struct.pack('<I', args[0]))
+
+
+case('pilot_tick', 0x12300D0, 0x1230151, 'src/core/me_ai.cpp:me_tick_pilot_sight', {'self': 'TdAI_HeliController', 'pawn': 'TdVehicle_Helicopter', 'player': 'TdPlayerPawn'},
+     [F('self.Player', 'r:player', choices=[0, 1, 1, 1, 1]), F('self.Enemy', 'r:player'), F('seen', 'i', choices=[0, 1]), *[F(f'{k}.bDeleteMe', 'b', choices=[0]) for k in ('player', 'pawn')]], [('self.Enemy', 'r')], title='ATdAI_HeliController::vf_350, the look of the pilot on every tick', args=[0], host_args=[],
+     refs={'self.Pawn': 'pawn'}, stubs={0xFA8A90: Stub('can he see her', 4, lambda m, this, args: m.log['values']['seen']), 0x446A20: Stub('is the event handled', 2, lambda m, this, args: 1),
+                                        0xFA4730: Stub('EnemyNotVisible, empty in the scripts', 0, zero), 0xFA47E0: Stub('SeePlayer', 1, she_is_seen)}, note='the look itself is pilot_sight. The script of SeePlayer is Enemy = Seen on both sides')
+
 case('sight', 0x11EBAA0, 0x11EC190, 'src/core/me_ai.cpp:201',
      {'self': 'TdAIController', 'pawn': 'TdBotPawn', 'player': 'TdPlayerPawn', 'manager': 'TdAIManager', 'cylinder': 'CylinderComponent', 'wall': 'Actor'},
      [*axes('from', -5000, 5000, far=False), *axes('player.Location', -5000, 5000, far=False), *axes('manager.PlayerViewpointLocation', -5000, 5000, far=False),
@@ -1379,6 +1389,61 @@ case('helicopter_flight', 0x1230990, 0x1231784, 'src/core/me_helicopter.cpp:MeHe
          0xEEDBF0: Stub('move', 3, move_there), 0xEEF970: Stub('turn', 3, turn_there)}})
 
 
+def floor_below(m, this, args):
+    """The ray to the floor. UWorld::SingleLineCheck gives 1 for a free way."""
+    hit, source, end, start, flags, extent, light = args
+    if source != m.objects['self'] or light:
+        raise BenchFailure('the ray has another source')
+    for n, at in enumerate((start, end, extent)):
+        for k, v in enumerate(vector(m, at)):
+            m.log[f'ray+{12 * n + 4 * k}'] = v
+    given = m.log['values']
+    m.log['flags'] = flags
+    if given['hit']:
+        m.uc.mem_write(hit + 8, struct.pack('<7I', *(given[f'floor+{4 * k}'] for k in range(3)), 0, 0, bits(1.), given['time']))
+    return int(not given['hit'])
+
+
+def dust_name(m, this, args):
+    if bytes(m.uc.mem_read(args[0], 50)).decode('utf-16-le') != 'FX_HeliHeight_DustAmount\0':
+        raise BenchFailure('another name')
+    m.uc.mem_write(this, struct.pack('<II', 77, 0))
+    return this
+
+
+def dust_amount(m, this, args):
+    if this != m.objects['cloud'] or args[0] != 77:
+        raise BenchFailure('another parameter')
+    m.log['event.amount'], m.log['amount'] = m.log.get('event.amount', 0) + 1, args[2]
+
+
+def dust_lod(m, this, args):
+    m.log['lod'] = args[0]
+
+
+
+FLIGHT = next(c for c in CASES if c.name == 'helicopter_flight')
+
+
+def flies_low(v, r):
+    flies(v, r)
+    far = r.choice((300, 1000, 1500, 5000, 9000))
+    for k in range(3):
+        v[f'player.Location+{4 * k}'] = bits(real(v[f'floor+{4 * k}']) + r.uniform(-far, far))
+
+
+case('helicopter_tick', 0x122FB80, 0x122FE09, 'src/core/me_helicopter.cpp:fly', {'self': 'TdVehicle_Helicopter', 'bot': 'TdAI_HeliController', 'player': 'TdPlayerPawn', 'emitter': 'Emitter', 'cloud': 'ParticleSystemComponent'},
+     [F('dt', 'f', .001, .2, edges=[.05], far=False), *[f for f in FLIGHT.inputs if f.key != 'dt'], F('bot.Enemy', 'r:player', choices=[0, 1, 1, 1, 1, 1]), F('bot.Player', 'r:player', choices=[0, 1, 1, 1, 1, 1]), F('bot.MoveTimer', 'f', -1, 9, far=False),
+      F('self.bIsHeliDustEffectActive', 'b', choices=[0, 1, 1, 1]), F('hit', 'b', choices=[0, 1, 1, 1]), F('time', 'f', 0, 1, far=False), *axes('floor', -9000, 9000, far=False), *axes('player.Location', -9000, 9000, far=False), F('cloud.bSuppressSpawning', 'b'),
+      *axes('emitter.Location', -9000, 9000, far=False), F('self.Physics', 'y', choices=[0]), F('self.BreathTime', 'f', choices=[0]), F('self.Role', 'y', choices=[3]), *[F(f'{k}.bDeleteMe', 'b', choices=[0]) for k in ('self', 'bot', 'player', 'emitter')]],
+     [*FLIGHT.outputs, ('bot.MoveTimer', 'f'), ('cloud.bSuppressSpawning', 'b'), *[(f'emitter.Location+{4 * k}', 'f') for k in range(3)], *[(f'ray+{4 * k}', 'f') for k in range(9)], ('flags', 'i'), ('event.amount', 'i'), ('amount', 'f'), ('lod', 'i')],
+     near={**FLIGHT.near, **{f'ray+{4 * k}': .001 for k in range(6)}}, title='ATdVehicle_Helicopter::TickSpecial, with its flight (0x01230990) and the dust under the rotor', args=['dt'], host_args=[], shape=flies_low,
+     refs={'self.Controller': 'bot', 'self.myController': 'bot', 'self.HeliDustEffectEmitter': 'emitter', 'emitter.ParticleSystemComponent': 'cloud'},
+     code=[*HELI_MATH['code'], (0x1230990, 0x1231784), (0xB52D80, 0xB52DEB)], tables=HELI_MATH['tables'], globals={**HELI_MATH['globals'], 0x1FFBCA4: 0x3000},
+     stubs={**FLIGHT.stubs, 0xC14910: Stub('the floor', 7, floor_below), 0x1117920: Stub('a name', 3, dust_name), 0xD58B00: Stub('SetFloatParameter', 3, dust_amount), 0xD58930: Stub('SetLODLevel', 1, dust_lod)},
+     note='the picture of the particles is not compared')
+
+
 def along_the_way(v, r):
     a, b, t = ([real(v[f'{o}.Location+{4 * k}']) for k in range(3)] for o in ('node', 'goal', 'self'))
     if r.random() < .7:
@@ -1494,6 +1559,7 @@ import bot_pawn  # the policemen themselves
 import cases_light  # noqa: E402  the haze, the blur of speed, one tick of the HUD effects
 import cover_cases
 cover_cases.cases(case, {SINES: SINE_TABLE})
+import cases_head  # noqa: E402  the head and the eyelids of the policemen
 import cases_td  # noqa: E402  the Td* natives of the pawns, controllers, volumes and nodes
 CASES += cases_td.CASES
 import cases_walls  # noqa: E402  the flight of a move against walls
@@ -1627,3 +1693,5 @@ case('arm_way', 0x12220C0, 0x12221F4, 'src/core/animtree.cpp:arm_order', {'self'
       F('self.AimingType', 'y', choices=[2, 3])], [('self.BoneRotation+0', 'i'), ('self.BoneRotation+8', 'i'), *[(f'self.BoneTranslation+{4 * k}', 'f') for k in range(3)]], title='UTdSkelControlAim1p::UpdateTransformation', args=['&pawn'], host_args=[],
      refs={'pawn.Controller': 'view', 'pawn.SwanNeck1p': 'neck'}, code=[(0xEEDC30, 0xEEDC93), (0x11B3A00, 0x11B3A57), (0x4A0D70, 0x4A0F10)], tables={SINES: SINE_TABLE}, near={f'self.BoneTranslation+{4 * k}': 4e-5 for k in range(3)},
      ignored={'self.BoneRotationSpace': 'always the space of the component, as ours', 'self.BoneTranslationSpace': 'always the space of the world, as ours'})
+import cases_contact  # noqa: E402  which actor stops which
+CASES += cases_contact.CASES

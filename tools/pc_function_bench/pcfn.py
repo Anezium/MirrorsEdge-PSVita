@@ -172,6 +172,9 @@ class Stub:
         self.name, self.args, self.answer, self.kind, self.takes = name, args, answer, kind, takes
 
 
+reference_estimate = None  # the instruction of the reference processor, where bench.py finds its library
+
+
 def exact_estimate(value, root):
     """rcpss and rsqrtss without the reference processor: the exact number, cut to the 12 bits that they give."""
     x = struct.unpack('<f', struct.pack('<I', value))[0]
@@ -182,6 +185,8 @@ def exact_estimate(value, root):
 
 def our_estimate(value, root):
     """The number that our own code puts in the place of the estimate (pc_inv_sqrt), rounded at each step."""
+    if reference_estimate:  # built for the reference processor, ours takes the real root as the PC does
+        return reference_estimate(value, root)
     x = np.uint32(value).view(np.float32)
     with np.errstate(all='ignore'):
         return int((np.float32(1) / (np.sqrt(x) if root else x)).view(np.uint32))

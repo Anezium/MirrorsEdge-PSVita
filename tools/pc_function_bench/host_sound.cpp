@@ -12,6 +12,7 @@
 #define private public
 #include "core/audio_runtime.h"
 #undef private
+#include "core/particle_source.h"
 #include "core/scripted_sound.h"
 #include "host.h"
 
@@ -221,6 +222,29 @@ const pcbench::Register sound_far("sound_far", [](Bench& b) {
     };
 });
 
+// How far a cue carries. The radius of a node is a constant distribution here.
+const pcbench::Register sound_near("sound_near", [](Bench& b) {
+    static const char* const nodes[] = {"near", "far"};
+    std::vector<Object*> radius;
+    for (const auto* name : nodes) {
+        auto* object = b.object(name);
+        object->package = object->cls->package;  // read as a node of the game
+        radius.push_back(b.world.new_subobject(b.world.linker().find_class("Engine.DistributionFloatConstant"), object));
+        const auto to = apt::property(object, "MaxRadius").field("Distribution");
+        if (!to.data || !radius.back()) throw std::runtime_error("no radius");
+        std::memcpy(const_cast<uint8_t*>(to.data), &radius.back(), sizeof(Object*));
+    }
+    return [&b, radius] {
+        for (int n = 0; n < 2; ++n) b.world.set_float(radius[size_t(n)], "Constant", b.number("radius+" + std::to_string(4 * n)));
+        AudioCueInfo cue;
+        if (!audio_capture_cue(b.object("self"), &cue, [](AudioNodeInfo&) { return false; })) throw std::runtime_error("no cue");
+        const auto place = [&](const char* name) { return Vec3{b.number(std::string(name) + "+0"), b.number(std::string(name) + "+4"), b.number(std::string(name) + "+8")}; };
+        const float reach = sound_reach(cue);
+        b.number("reach") = reach;
+        b.loose("ret") = sound_in_reach(reach, place("from"), place("ears"));
+    };
+});
+
 // The scripted sounds. The fields of the component go through our own small structures.
 std::function<void()> ramp(Bench& b) {
     return [&b] {
@@ -256,4 +280,25 @@ std::function<void()> longest(Bench& b) {
 }
 
 pcbench::Register ramps("sound_ramp", ramp), tests("sound_occlusion", test), waves("longest_wave", longest);
+}  // namespace
+
+// The clock of the world, for a case that names it "now".
+template<auto Member> struct OpenClock {
+    friend double& clock_of(amr::World& w) { return w.*Member; }
+};
+double& clock_of(amr::World& w);
+template struct OpenClock<&amr::World::time_>;
+namespace {
+const auto noise = [](pcbench::Bench& b, const char* who) -> std::function<void()> {
+    return [&b, self = b.object(who)] {
+        clock_of(b.world) = b.number("now");
+        const auto* fn = b.world.linker().find_function(self->cls, amr::names().make("MakeNoise"));
+        std::vector<uint8_t> parms(size_t(fn->props_size) + 16, 0);
+        std::memcpy(parms.data() + fn->find_prop(amr::names().make("Loudness"))->offset, &b.loose("loudness"), 4);
+        b.vm.call(self, const_cast<amr::Function*>(fn), parms.data(), true);
+        clock_of(b.world) = 0.;
+    };
+};
+const pcbench::Register noise_thing("noise", [](pcbench::Bench& b) { return noise(b, "maker"); });
+const pcbench::Register noise_her("noise_of_her", [](pcbench::Bench& b) { return noise(b, "she"); });
 }  // namespace

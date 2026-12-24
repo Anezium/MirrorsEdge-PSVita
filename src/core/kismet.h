@@ -297,6 +297,7 @@ private:
         int activated_frame = 0;
         bool move_signalled = false;
         bool grenade_targeted = false;
+        bool sound_again = false;  // played again by this step, which takes no time from the new sound
     };
 
     void tick_sequences(float dt);
@@ -419,7 +420,7 @@ private:
     void td_spawn_published(Object* op, Object* pawn, bool recycled);
     void ai_move_to_actor_activated(Object* op, int input_index);
     bool ai_move_to_actor_update(Object* op, float dt, bool* produced_output);
-    void td_play_sound_activated(Object* op, int input_index);
+    void td_play_sound_activated(Object* op, int input_index, bool starts);
     void crossfade_music_activated(Object* op, int input_index);
     bool crossfade_music_update(Object* op, bool* produced_output);
 

@@ -906,8 +906,8 @@ void get_aim_mode(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     auto& w = *vm.world;
     // UTdMove (0x011f2d70) returns the configured AimMode. UTdMove_Climb (0x011f30e0) and
     // UTdMove_Grab (0x011f2dd0) free one arm when she looks over that shoulder. A grip
-    // without a wall for the feet keeps both hands.
-    auto mode = w.get_byte(move, "AimMode");
+    // without a wall for the feet keeps both hands. UTdMove_Jump (0x011f3640) always answers both arms.
+    auto mode = apt::is_a(move, "TdMove_Jump") ? uint8_t(2) : w.get_byte(move, "AimMode");
     const bool grab = apt::is_a(move, "TdMove_Grab");
     if (check_view && (grab ? !is_hanging_free(w, move) : apt::is_a(move, "TdMove_Climb"))) {
         auto* pawn = w.get_object(move, "PawnOwner");

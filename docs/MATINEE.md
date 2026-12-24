@@ -55,7 +55,7 @@ All 50 Matinees together carry 230 tracks:
 | Engine.InterpTrackFaceFX | 4 | no (FaceFX) |
 | Engine.InterpTrackDirector | 3 | streaming view and live camera target |
 | Engine.InterpTrackVisibility | 2 | yes |
-| Engine.InterpTrackFade | 1 | no (post process) |
+| Engine.InterpTrackFade | 1 | value yes (`me_camera_fade`), not drawn yet |
 
 Group actors are bound through the `SeqAct_Interp` variable links: the link
 desc "Data" holds the `InterpData` object directly in this cook (not a

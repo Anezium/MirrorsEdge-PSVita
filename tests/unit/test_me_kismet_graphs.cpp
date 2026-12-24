@@ -1,11 +1,13 @@
 // Random level sequences for tools/kismet_bench/graphs.py: what our scheduler and our actions do with each of them, so
 // that the PC program can run the same ones. ME_KISMET_GRAPHS=OUT,SEED,COUNT[,WORD...] asks for the file. `flat` leaves
-// out the sequences inside a sequence, `start` the Stop and Pause of a Delay, `once` the links back to an earlier action. ME_KISMET_MAPS names the map whose actors are the targets.
+// out the sequences inside a sequence, `start` the Stop and Pause of a Delay, `once` the links back to an earlier action, and `sound`
+// puts in actions that play a sound. ME_KISMET_MAPS names the map whose actors are the targets.
 #include <algorithm>
 #include <cstdio>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <set>
@@ -19,6 +21,8 @@
 #include "core/instance.h"
 #include "core/kismet.h"
 #include "core/me_campaign.h"
+#include "core/me_fade.h"
+#include "core/me_matinee.h"
 #include "core/me_parkour.h"
 #include "core/me_runtime.h"
 #include "core/me_sp01.h"
@@ -26,6 +30,7 @@
 #include "core/me_world.h"
 #include "core/natives_engine.h"
 #include "core/package.h"
+#include "core/player.h"
 #include "core/particle_source.h"
 #include "core/vm.h"
 #include "core/world.h"
@@ -48,7 +53,8 @@ struct Graphs {
     MeRuntime& rt;
     World& world;
     uint32_t seed;
-    bool nested, only_start, once;
+    bool nested, only_start, once, sound;
+    Object* cue = nullptr;
     int graph = 0;
     std::vector<Object*> pool;
     std::set<std::string> told;
@@ -126,6 +132,7 @@ struct Graphs {
             if (action) say("bCallHandler");
             if (op.type == "SeqAct_Delay") say("Duration");
             if (op.type == "SeqAct_Gate") say("AutoCloseCount");
+            if (op.type == "SeqAct_PlaySound") say("ExtraDelay"), s += "\tcue=" + std::to_string(int(at(op.o, "PlaySound").object() != nullptr));
             if (op.type == "SeqCond_Increment") say("IncrementAmount"), say("ValueB");
             if (op.type == "SeqAct_Switch") say("IncrementAmount"), say("bLooping"), say("bAutoDisableLinks"), say("LinkCount");
             if (event) say("MaxTriggerCount"), say("ReTriggerDelay");
@@ -134,6 +141,7 @@ struct Graphs {
         else say("bActive"), say("ActivateCount");
         if (op.type == "SeqAct_Delay") say("RemainingTime");
         if (op.type == "SeqAct_Gate") say("bOpen");
+        if (op.type == "SeqAct_PlaySound") say("SoundDuration"), say("bStopped");
         if (op.type == "SeqAct_Switch") say("Indices");
         if (op.type == "SeqCond_Increment") say("ValueA");
         return s;
@@ -159,7 +167,7 @@ struct Graphs {
             for (int i = 1 + int(dice(2)); i-- > 0;) add("Engine.SeqEvent_SequenceActivated", seq);
             for (int i = 1 + int(dice(2)); i-- > 0;) add("Engine.SeqAct_FinishSequence", seq);
         }
-        for (int i = 2 + int(dice(6)); i-- > 0;) add(types[dice(8)], seq);
+        for (int i = 2 + int(dice(6)); i-- > 0;) add(sound && dice(2) ? "Engine.SeqAct_PlaySound" : types[dice(8)], seq);
         for (int i = 1 + int(dice(2)); i-- > 0;) add("Engine.SeqVar_Bool", seq);
         if (nested && depth < 2)
             for (int i = depth ? int(dice(4) == 0) : int(dice(3)); i-- > 0;) {
@@ -193,6 +201,10 @@ struct Graphs {
             inputs = 3;
         } else if (op.type == "SeqAct_Gate") {
             inputs = 4;
+        } else if (op.type == "SeqAct_PlaySound") {
+            inputs = 2, outputs = 3;
+            put(at(o, "ExtraDelay"), float(dice(8)) / 16.f);
+            put(at(o, "PlaySound"), dice(8) ? cue : nullptr);  // a cue without a wave: the extra time is all it has
         } else if (op.type == "SeqCond_Increment") {
             outputs = 5;
         } else if (op.type == "SeqCond_CompareBool") {
@@ -439,10 +451,65 @@ TEST(me_kismet_graphs_for_the_pc_bench) {
     std::FILE* out = std::fopen(words[0].c_str(), "w");
     CHECK(out);
     const auto has = [&](const char* word) { return std::find(words.begin() + 3, words.end(), word) != words.end(); };
-    Graphs graphs{out, map.rt, *map.world, uint32_t(std::strtoul(words[1].c_str(), nullptr, 10)), !has("flat"), has("start"), has("once")};
+    Graphs graphs{out, map.rt, *map.world, uint32_t(std::strtoul(words[1].c_str(), nullptr, 10)), !has("flat"), has("start"), has("once"), has("sound")};
+    graphs.cue = map.rt.vm->new_object(map.rt.linker.find_class("Engine.SoundCue"), map.world->world_info()->outer, names().make("KG_Cue"));
     graphs.actors();
     for (int n = std::atoi(words[2].c_str()); n-- > 0;) graphs.one();
     std::fclose(out);
+}
+
+// The last scene of the canals: its director fades the camera of the player to black in 3 of its 10 seconds.
+TEST(me_scene_fades_the_camera_of_the_player) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    const std::string name = "Stormdrain_Std_Spt";
+    if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/" + name + ".upk")) {
+        amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN with %s", name.c_str());
+        return;
+    }
+    Map map(name, data, plain);
+    auto& w = *map.world;
+    auto& k = *w.kismet();
+    auto& lk = map.rt.linker;
+    Object *track = nullptr, *scene = nullptr;
+    for (auto* o : lk.objects())
+        if (o && o->props && o->package && o->package->name() == name && o->is_a(lk.find_class("Engine.InterpTrackFade"))) track = o;
+    CHECK(track);
+    if (!track) return;
+    for (auto* o : lk.objects()) {
+        if (!o || !o->props || !o->is_a(lk.find_class("Engine.SeqAct_Interp"))) continue;
+        const auto links = apt::property(o, "VariableLinks");
+        for (int i = 0; i < links.array().num; ++i) {
+            const auto vars = links.element(i).field("LinkedVariables");
+            for (int j = 0; j < vars.array().num; ++j)
+                if (vars.element(j).object() == track->outer->outer) scene = o;
+        }
+    }
+    auto* pc = map.rt.vm->new_object(lk.find_class("TdGame.TdPlayerController"), w.world_info()->outer, names().make("Fade_PC"));
+    auto* camera = map.rt.vm->new_object(lk.find_class("Engine.Camera"), w.world_info()->outer, names().make("Fade_Camera"));
+    CHECK(scene && pc && camera);
+    if (!scene || !pc || !camera) return;
+    w.set_object(pc, "PlayerCamera", camera);
+    LocalPlayer player(w, *map.rt.vm);
+    std::string why;
+    (void)player.create(pc, &why);  // no game: only the link to the controller counts here
+    w.set_object(pc, "PlayerCamera", camera);
+    w.set_local_player(&player);
+    CHECK(k.initialize({name}, &why));
+    CHECK(player.controller() == pc);
+    CHECK_EQ(me_camera_fade(w).amount, 0.f);
+    CHECK(k.activate_input(scene, 0));
+    const float rate = w.get_float(scene, "PlayRate");
+    const auto run = [&](int ticks) {  // thirtieths of a second of the scene
+        for (; ticks > 0; --ticks) k.tick(1.f / 30 / rate);
+        return me_camera_fade(w);
+    };
+    CHECK_NEAR(run(45).amount, .5f, .02f);
+    const auto black = run(60);
+    CHECK_EQ(black.amount, 1.f);
+    for (float c : black.color) CHECK_EQ(c, 0.f);
+    CHECK_EQ(run(180).amount, 1.f);  // it stays to the end of the scene
+    CHECK_EQ(run(30).amount, 0.f);
+    CHECK(!w.get_bool(camera, "bEnableFading"));
 }
 
 // The order of the actions of real maps, to compare two builds: each event alone, then all of them in one tick.

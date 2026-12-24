@@ -133,7 +133,7 @@ public:
 
     // Engine.SeqAct_Interp natives.
     void checkpoint_capture(Object* op, CheckpointWriter& w) const;
-    void checkpoint_clear() { directors_.clear(); plays_.clear(); invalidate_base_cache(); }
+    void checkpoint_clear() { for (auto& p : plays_) end_fades(p.second); directors_.clear(); plays_.clear(); invalidate_base_cache(); }
     void invalidate_base_cache() { base_cache_valid_ = false; }
     // One actor whose Base changes, or that joins or leaves World::actors(). `from` is
     // the Base it had. The next reader moves this actor alone and reads no other.
@@ -333,6 +333,9 @@ private:
     void start_director(Play& play);
     float compute_length(Object* data) const;
     void save_actor(GroupInst* gi, TrackInst* ti);
+    Object* player_display() const;
+    void animate_focus(TrackInst* ti, bool on);
+    void end_fades(Play& play);
     void save_move_reference(TrackInst* ti, float time) const;
     void save_track_property(TrackInst* ti);
 

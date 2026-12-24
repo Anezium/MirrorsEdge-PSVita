@@ -27,6 +27,7 @@
 #include "actor_collision.h"
 #include "audio_runtime.h"
 #include "kismet.h"
+#include "me_fade.h"
 #include "me_matinee.h"
 #include "me_world.h"
 #include "movement.h"
@@ -284,7 +285,7 @@ Name name_at(Object* o, Property* p) {
 // Track classes the per-tick evaluator dispatches on, resolved once per track.
 enum TrackKind : uint8_t {
     TrackOther, TrackMove, TrackFloatProp, TrackVectorProp, TrackColorProp,
-    TrackLinearColorProp, TrackVisibility, TrackEvent
+    TrackLinearColorProp, TrackVisibility, TrackEvent, TrackFocus, TrackFade
 };
 
 uint8_t track_kind(const std::string& cls) {
@@ -295,6 +296,8 @@ uint8_t track_kind(const std::string& cls) {
     if (cls == "Engine.InterpTrackLinearColorProp") return TrackLinearColorProp;
     if (cls == "Engine.InterpTrackVisibility") return TrackVisibility;
     if (cls == "Engine.InterpTrackEvent") return TrackEvent;
+    if (cls == "TdGame.TdInterpTrackDOFFocusDistance") return TrackFocus;
+    if (cls == "Engine.InterpTrackFade") return TrackFade;
     return TrackOther;
 }
 
@@ -1166,6 +1169,9 @@ void Matinee::init_play(Object* op, Play* play) {
                 bind_track_meta(&ti);
                 save_move_reference(&ti, get_float(op, "Position"));
                 gi.tracks.push_back(std::move(ti));
+            } else if (ti.kind == TrackFocus) {  // it drives the display of the player, whoever is in the group
+                bind_track_meta(&ti);
+                gi.tracks.push_back(std::move(ti));
             } else if (cls == "Engine.InterpTrackDirector") {
                 if (gi.director && !play->director && array_count(g, "CutTrack") > 0)
                     play->director = g;
@@ -1173,11 +1179,11 @@ void Matinee::init_play(Object* op, Play* play) {
                      "Matinee: Director cuts guide streaming and the live camera without "
                      "interpolating camera blends");
                 divergences_["director camera blends"]++;
-            } else if (cls == "Engine.InterpTrackFade") {
-                note("matinee-fade",
-                     "Matinee: InterpTrackFade needs post-process/camera fade; the curve is counted "
-                     "and dropped");
-                divergences_["camera fade"]++;
+            } else if (ti.kind == TrackFade) {  // the actor of the group of a director is the controller of the player
+                if (!gi.director) continue;
+                ti.actor = nullptr;
+                bind_track_meta(&ti);
+                gi.tracks.push_back(std::move(ti));
             } else if (cls == "Engine.InterpTrackSound") {
                 if (array_count(g, "Sounds") > 0)
                     play->sounds.push_back({g, false, 0, size_t(&gi - play->groups.data())});
@@ -1242,6 +1248,29 @@ void Matinee::save_actor(GroupInst* gi, TrackInst* ti) {
     (void)gi;
 }
 
+Object* Matinee::player_display() const {
+    auto* player = world_.local_player();
+    auto* hud = player ? world_.get_object(player->controller(), "myHUD") : nullptr;
+    return hud && hud->is_a(lk_.find_class("TdGame.TdHUD")) ? hud : nullptr;
+}
+
+// 0x01213e00 and 0x01213e50: from the start of the action to its end the look of the player finds nothing.
+void Matinee::animate_focus(TrackInst* ti, bool on) {
+    ti->saved = on;
+    if (auto* hud = player_display()) world_.set_bool(hud, "bAnimatedFocusDistance", on);
+}
+
+// Also where a scene goes away without its end, so that no picture stays black.
+void Matinee::end_fades(Play& play) {
+    for (auto& group : play.groups)
+        for (auto& track : group.tracks) {
+            if (track.kind != TrackFade || !track.saved) continue;
+            track.saved = false;
+            if (auto* player = world_.local_player())
+                me_end_camera_fade(world_, player->controller(), get_bool(track.track, "bPersistFade"));
+        }
+}
+
 void Matinee::save_move_reference(TrackInst* ti, float time) const {
     const TrackMeta& m = ti->meta;
     if (ti->kind != TrackMove || byte_at(ti->track, m.move_frame) != 1) return;
@@ -1293,6 +1322,8 @@ void Matinee::bind_track_meta(TrackInst* ti) const {
         }
         break;
     }
+    case TrackFocus:
+    case TrackFade:
     case TrackFloatProp:
         m.pos = curve(t, "FloatTrack");
         m.curve_tension = prop("CurveTension");
@@ -1585,6 +1616,10 @@ void Matinee::give_input(Object* op, Play& play, int input) {
         if (!play.playing && (pulse & (MatineeClock::Play | MatineeClock::Reverse | MatineeClock::ChangeDir))) {
             for (GroupInst& gi : play.groups)
                 for (TrackInst& ti : gi.tracks) {
+                    if (ti.kind == TrackFocus) {
+                        animate_focus(&ti, true);
+                        continue;
+                    }
                     if (!ti.saved) {
                         save_actor(nullptr, &ti);
                         save_move_reference(&ti, play.position);
@@ -1839,10 +1874,12 @@ void Matinee::stop_play(Play* play, bool restore) {
 void Matinee::terminate(Play* play, bool restore) {
     if (!play) return;
     stop_sounds(play, true);
+    end_fades(*play);
     std::set<Object*> finished;
     for (GroupInst& gi : play->groups) {
         for (TrackInst& ti : gi.tracks) {
-            if (!ti.actor) continue;
+            if (ti.kind == TrackFocus && ti.saved) animate_focus(&ti, false);
+            if (!ti.actor || ti.kind == TrackFocus || ti.kind == TrackFade) continue;
             if (restore && ti.saved) {
                 if (ti.kind == TrackMove) {
                     set_move_pose(ti.actor, &ti.saved_loc, &ti.saved_rot);
@@ -2034,7 +2071,7 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
     if (perf::on) perf::bump(perf::kMatineeTrack);
     const TrackMeta& m = ti->meta;
     Object* actor = ti->actor;
-    if (!actor && ti->kind != TrackEvent) return;
+    if (!actor && ti->kind != TrackEvent && ti->kind != TrackFocus && ti->kind != TrackFade) return;
     if (bool_at(ti->track, m.disable)) return;
     switch (ti->kind) {
     case TrackMove: {
@@ -2130,6 +2167,21 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
         }
         break;
     }
+    case TrackFocus: {  // 0x01214e60
+        float focus = eval_curve(m.pos, time, float_at(ti->track, m.curve_tension));
+        if (!(focus >= .1f)) focus = .1f;
+        world_.event_parms(player_display(), "SetFocusDistance", [&](Function* fn, uint8_t* args) {
+            for (Property* p : fn->own_props)
+                if (p->pk == PropKind::Float) { std::memcpy(args + p->offset, &focus, 4); break; }
+        });
+        break;
+    }
+    case TrackFade:
+        if (auto* player = world_.local_player()) {
+            me_track_camera_fade(world_, player->controller(), eval_curve(m.pos, time, float_at(ti->track, m.curve_tension)));
+            ti->saved = true;
+        }
+        break;
     case TrackFloatProp:
         if (ti->prop) {
             const float v = eval_curve(m.pos, time, float_at(ti->track, m.curve_tension));
@@ -2500,6 +2552,7 @@ void Matinee::remove_level(const ObjectSet& removed) {
         }
         if (discard) {
             stop_sounds(&p, false);
+            end_fades(p);
             if (p.director)
                 directors_.erase(std::remove(directors_.begin(), directors_.end(), &p), directors_.end());
             plays_.erase(it);
