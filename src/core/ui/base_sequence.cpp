@@ -456,7 +456,7 @@ void run(Runtime& r, Object* sequence, float dt) {
             event_call(r, op, "Deactivated", {});
             write_variables(op);
         } else if (w.get_bool(op, "bLatentExecution")) {
-            latent.push_back(op);
+            if (std::find(latent.begin(), latent.end(), op) == latent.end()) latent.push_back(op);  // once, 0x00e0c1d0
         }
         const auto outputs = apt::property(op, "OutputLinks");
         if (over || w.get_bool(op, "bLatentExecution"))
