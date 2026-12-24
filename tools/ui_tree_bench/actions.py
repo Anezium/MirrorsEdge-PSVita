@@ -21,6 +21,10 @@ IS_MENU_LEVEL, MENU_MAP, LAST_MAP, IS_STREAMING, WORLD_INFO = 0xC31E10, 0x1FFB0D
 GAME_SCENE_TICK, COMMAND_LINE, IN_COMMAND_LINE, SCENE_TICK, CLOSE, PLAY_MOVIE = 0x129EAE0, 0x10DE150, 0x10DF4F0, 0x228, 0x114, 0x270
 
 PRINTF, TIME_TEXT, FILM_PLAYER = 0x45E530, 0x12D9AE0, 0x1F978CC
+CREDITS_START, CREDITS_RENDER, SCENE_RENDER, SCENE_PRE_RENDER = 0x1278250, 0x1277A30, 0xC5F770, 0xC5A7D0
+PRINTFS, LOCALIZE, TEXT_SIZE, DRAW_TEXT = (0x43FC60, 0x4507F0, 0x45E530), 0x10E41D0, 0xCAC1F0, 0xC3D510
+FROM_ANSI = 0x412520
+TO_NUMBER, FIND_TEXT, WORLD, GET_POSITION, GET_BOUNDS = 0x1A8B7CC, 0x1A8B834, 0x1FFBCA4, 0xC73DB0, 0xC54F40
 
 
 def compare(path):
@@ -29,7 +33,7 @@ def compare(path):
     maps, checked, wrong, order, done, store = [], 0, 0, None, set(), 0
     now = {}
 
-    heard, client, films = [], 0, 0
+    heard, client, films, roll = [], 0, 0, 0
 
     def field_of(kind, name):
         """Where a field is, and its bit when it is a flag."""
@@ -347,6 +351,90 @@ def compare(path):
             if printed != [v[1]]:
                 wrong += 1
                 print('  line', number + 1, v, 'PC', printed)
+        elif what == 'credits':
+            kind = 'UTdUIScene_TdCredits'
+            table = dict(cell.split('=', 1) for cell in v[9:])
+            if not roll:
+                roll = pc.object(kind)
+                panel = pc.object('UUIPanel')
+                info, places = pc.alloc(0x1000), pc.alloc(32)
+                pc.write(WORLD, '<I', pc.new('<21I', *[0] * 20, pc.new('<16I', *[0] * 15, pc.new('<I', info))))
+
+                def printed(a):
+                    text = pc.text(a[1])
+                    pc.write(a[0], '<III', *pc.string(text % tuple(a[2:2 + text.count('%d')])))
+                    return a[0]
+
+                def looked(a):
+                    pc.write(a[0], '<III', *pc.string(table[pc.text(a[2])]))
+                    return a[0]
+
+                def sized(a):
+                    text, font = pc.text(a[1]), pc.read(a[0] + 0x18, '<I')
+                    pc.write(a[0] + 8, '<2f', len(text) * 6.5 + fonts.index(font), 10 + 3 * fonts.index(font) if text else 0)
+                    return 0
+
+                def written(a):
+                    if pc.text(a[3]):
+                        heard.append('%d:%d:%d:%s' % (fonts.index(a[4]), a[1], a[2], pc.text(a[3])))
+                    return 0
+
+                def found(a):
+                    at = pc.text(a[0]).find(pc.text(a[1]))
+                    return a[0] + 2 * at if at >= 0 else 0
+
+                def widened(a):
+                    text = bytes(pc.read(a[0], '<32B')).split(b'\0')[0].decode('latin-1')
+                    pc.write(pc.this(), '<III', *pc.string(text))
+                    return pc.this()
+
+                for at in PRINTFS:
+                    pc.answer(at, 5, printed, 0)
+                pc.answer(FROM_ANSI, 1, widened, 4)
+                pc.answer(LOCALIZE, 6, looked, 0)
+                pc.answer(TEXT_SIZE, 4, sized, 0)
+                pc.answer(DRAW_TEXT, 5, written, 0)
+                pc.answer(SCENE_RENDER, 1, lambda a: 0, 4)
+                pc.answer(SCENE_PRE_RENDER, 0, lambda a: 0, 0)
+                pc.write(TO_NUMBER, '<I', pc.thunk(1, lambda a: int(pc.text(a[0]) or 0), 0))
+                pc.write(FIND_TEXT, '<I', pc.thunk(2, found, 0))
+                # The two numbers of the panel come back on the x87 stack: fld [4 * first word + places]; ret
+                for at, words, base in ((GET_POSITION, 16, places), (GET_BOUNDS, 12, places + 16)):
+                    pc.uc.mem_write(at, b'\x8b\x44\x24\x04\xd9\x04\x85' + struct.pack('<I', base) + b'\xc2' + struct.pack('<H', words))
+                for at in (*PRINTFS, FROM_ANSI, LOCALIZE, TEXT_SIZE, DRAW_TEXT, SCENE_RENDER, SCENE_PRE_RENDER, GET_POSITION, GET_BOUNDS):
+                    pc.uc.ctl_remove_cache(at, at + 16)
+                fonts = [pc.alloc(16) for _ in range(3)]
+                calls = pc.new('<220I', *pc.read(pc.read(roll, '<I'), '<220I'))
+                pc.write(calls + 0xF8, '<I', pc.thunk(5, lambda a: heard.append('over') or 0, 20))
+                pc.write(roll, '<I', calls)
+                pc.put(roll, kind, 'CreditsPanel', '<I', panel)
+                pc.put(roll, kind, 'Fonts', '<3I', *fonts)
+            pc.put(roll, kind, 'NumBlocks', '<i', int(v[0]))
+            pc.put(roll, kind, 'MaxBlocksToRead', '<i', int(v[1]))
+            pc.put(roll, kind, 'ScrollSpeed', '<I', int(v[2]))
+            pc.put(roll, kind, 'bIsFinalCredits', '<I', int(v[3]))
+            pc.put(roll, kind, 'CreditBlocks', '<III', 0, 0, 0)
+            pc.put(roll, kind, 'BlockWindowOffset', '<i', 0)
+            pc.put(roll, kind, 'BlockYOffset', '<f', 0.0)
+            pc.write(places, '<6I', int(v[4]), 0, 0, int(v[5]), int(v[6]), int(v[7]))
+            pc.write(info + 0xC38, '<I', int(v[8]))
+            heard.clear()
+            pc.call(CREDITS_START, roll)
+        elif what == 'roll':
+            heard.clear()
+            pc.write(info + 0xC38, '<I', int(v[0]))
+            pc.call(CREDITS_RENDER, roll, 0)
+        elif what == 'credited':
+            field = lambda name, form='<I': pc.read(roll + field_of('UTdUIScene_TdCredits', name)[0], form)
+            mine = [str(int('over' in heard)), str(field('BlockWindowOffset', '<i')), str(field('StartTime')),
+                    str(field('BlockYOffset')), str(pc.read(roll + field_of('UTdUIScene_TdCredits', 'CreditBlocks')[0], '<II')[1]),
+                    "'" + ''.join(' ' + h for h in heard if h != 'over')]
+            checked += 1
+            done.add(what)
+            if mine != v:
+                wrong += 1
+                if wrong < 7:
+                    print('  line', number + 1, rows[number - 1][:9], '\n    ours', v, '\n    PC  ', mine)
         elif what == 'attract':
             attract = v[0]
         elif what == 'films':

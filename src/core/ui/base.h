@@ -51,11 +51,13 @@ struct Delayed {  // USequence.DelayedActivatedOps
 struct Input;  // base_input.cpp
 struct Drawn;  // widget_objects.h
 struct Lists;  // widget_lists.cpp
+struct Credits;  // widget_credits.h
 
 struct Runtime::Impl {
     std::shared_ptr<Input> input;
     std::shared_ptr<Drawn> drawn;                     // the texts and the fonts of the open scenes
     std::shared_ptr<Lists> lists;                     // the lists of the open scenes
+    std::shared_ptr<Credits> credits;                 // while their scene is open
     std::function<void(std::vector<Name>&)> pressed;  // the keys that are down when a menu opens
     std::vector<Delayed> delayed;
     Types types;

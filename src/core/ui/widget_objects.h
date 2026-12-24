@@ -108,5 +108,6 @@ void add_scrollbars(Runtime& r);  // widget_scrollbar.cpp
 void add_choices(Runtime& r);  // widget_choice.cpp: the option button and the slider
 void add_tabs(Runtime& r);     // widget_tabs.cpp
 void add_race(Runtime& r);     // widget_race.cpp: the bar of a time trial
+void add_credits(Runtime& r);  // widget_credits.cpp
 
 }  // namespace amr::ui

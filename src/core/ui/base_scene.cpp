@@ -283,6 +283,7 @@ void activate_scene(Runtime& r, Object* scene) {  // client 194, 0x00c22ee0
 }
 
 bool deactivate_scene(Runtime& r, Object* scene) {  // client 198, 0x00c2c8c0
+    if (apt::is_a(scene, "TdUIScene_TdCredits")) r.impl().credits.reset();
     auto& w = r.world;
     auto& scenes = list_of(r.client, "ActiveScenes");
     int32_t at = 0;

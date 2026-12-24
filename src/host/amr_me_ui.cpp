@@ -342,6 +342,11 @@ int open(Linker& linker, const ConfigDb& config, float width, float height, cons
     }
     if (std::getenv("ME_RACE")) race_example(runtime);
     if (const char* file = std::getenv("ME_TEXTS")) write_ui_texts(runtime, file);
+    // There is no world here, so its time is zero: the credits started that long ago.
+    if (const char* time = std::getenv("ME_TIME"))
+        if (const auto list = apt::property(runtime.client, "ActiveScenes").array(); list.num)
+            if (auto* scene = *static_cast<Object**>(list.data); apt::is_a(scene, "TdUIScene_TdCredits"))
+                world.set_float(scene, "StartTime", -float(std::atof(time)));
     if (const char* file = std::getenv("ME_PICTURE")) {
         ui::DrawList list;
         runtime.draw(list);

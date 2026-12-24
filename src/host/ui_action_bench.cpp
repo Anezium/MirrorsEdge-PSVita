@@ -10,6 +10,7 @@
 #include "core/me_world.h"
 #include "core/ui/base.h"
 #include "core/ui/data.h"
+#include "core/ui/widget_credits.h"
 
 namespace amr {
 namespace {
@@ -483,6 +484,56 @@ int ui_action_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int c
     films.on = true;
     std::printf("attract\t%s\n",
                 str_get(*reinterpret_cast<const ScriptArray*>(apt::property(made("TdGame.TdUIScene_Start"), "MovieName").data)).c_str());
+    // The names that go up at the end: random blocks, some parts for one machine only.
+    for (int i = 0; i < count / 4; ++i) {
+        std::map<std::string, std::string> table;
+        ui::Credits c;
+        c.count = 1 + int32_t(dice(9)), c.most = 1 + int32_t(dice(6));
+        c.speed = float(1 + dice(40)) / 3.f, c.last = dice(2) != 0;
+        const auto set = [&](const std::string& key, const std::string& value) { table[key] = value; };
+        const char* const words[] = {"", "Lead Team", "x", "<PC>", "<PS3>only", "a<PC>after", "a < b", "Someone Long Named"};
+        for (int32_t b = 0; b < c.count; ++b) {
+            const std::string block = "Block" + std::to_string(b);
+            const uint32_t parts = dice(4);
+            set(block + "Header", words[dice(3)]), set(block + "SubBlocks", std::to_string(parts));
+            for (uint32_t p = 0; p < parts; ++p) {
+                const std::string part = block + "SubBlock" + std::to_string(p);
+                const uint32_t names = dice(5);
+                set(part + "Header", words[dice(8)]), set(part + "Names", std::to_string(names));
+                for (uint32_t n = 0; n < names; ++n) set(part + "Name" + std::to_string(n), words[dice(8)]);
+            }
+        }
+        const float place[4] = {float(dice(400)) / 3.f, float(300 + dice(700)) / 1.5f, float(200 + dice(1000)) / 1.7f,
+                                float(200 + dice(600)) / 1.3f};
+        float now = float(dice(1000)) / 7.f;
+        std::printf("credits\t%d\t%d\t%u\t%d\t%u\t%u\t%u\t%u\t%u", c.count, c.most, bits(c.speed), c.last, bits(place[0]),
+                    bits(place[1]), bits(place[2]), bits(place[3]), bits(now));
+        for (const auto& row : table) std::printf("\t%s=%s", row.first.c_str(), row.second.c_str());
+        std::string drawn;
+        c.text = [&](const std::string& key) { return table[key]; };
+        c.measure = [](ui::Credits::Kind font, const std::string& line) {
+            return ui::Extent{float(line.size()) * 6.5f + float(font), line.empty() ? 0.f : 10.f + 3.f * float(font)};
+        };
+        c.draw = [&](ui::Credits::Kind font, float x, float y, const std::string& line) {
+            if (!line.empty())
+                drawn += " " + std::to_string(int(font)) + ":" + std::to_string(bits(x)) + ":" + std::to_string(bits(y)) + ":" + line;
+        };
+        c.read();
+        c.start = now;
+        const auto told = [&](bool over) {
+            std::printf("\ncredited\t%d\t%d\t%u\t%u\t%zu\t'%s", over, c.offset, bits(c.start), bits(c.shift), c.blocks.size(),
+                        drawn.c_str());
+        };
+        told(false);
+        for (int step = 0; step < 60; ++step) {
+            now += float(dice(200)) / 60.f;
+            drawn.clear();
+            std::printf("\nroll\t%u", bits(now));
+            const bool over = c.show(now, place[0], place[1], place[2], place[3]);
+            told(over);
+        }
+        std::printf("\n");
+    }
     // What some scenes add to their tick.
     runtime.client = made("TdGame.TdGameUISceneClient");
     std::string heard;
