@@ -24,7 +24,8 @@ thread that reads sounds existed.
 The waves and what plays them are the same. A bank without a plan still plays, with late reads.
 
 ## Proof
-- `me_fall_death_sp00_first_gap`: green with the new bank. Red before, in the merge lane.
+- `me_fall_death_sp00_first_gap`: green with the new bank, FRA, with the reader of the console. Without the reader the whole score is read
+  first (4.7 MiB), the plan of 12.5 MB no longer fits in 16 MiB, and one hard landing came late. The console has the reader.
 - `me_audio_sp00_first_course_has_no_cold_wave_variants`: with the reader of the console no sound is late in 30 seconds of the
   first course, and no read is on the game thread. The 17 sounds of the course that the test names are all in the plan.
 
