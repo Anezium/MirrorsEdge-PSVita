@@ -35,9 +35,8 @@ Only a factory of this class takes the new way. There is no name of a map in the
 `me_flight_spawner_lays_a_weapon_down` gives such a factory to a spawner of the escape and checks the weapon, the class,
 the mesh, the time and the 3 rounds. It is red without the change.
 
-## Cost
-Two actors, once for each such spawner.
-
 ## Limits and reuse
+It costs two actors, once for each such spawner.
+
 The PC function is read, not run on the bench, because it makes actors. The two levels were not run. Nobody has compared
 the place where the weapon lies with the PC.
