@@ -19,7 +19,8 @@ met for the back roll.
 ## Change
 - `recover_slot_root` reads the step of the clip from its slot, for the stumble as for the back roll.
 - The player who stumbles is moved in their own tick, before their mesh, with the step the mesh took one tick before
-  (0x00efc460). So the first tick falls with the speed they had. The other moves of the player keep their order.
+  (0x00efc460). So the first tick falls with the speed they had. Since then every move of the player has
+  this order: [the body of a pawn](rule-pawn-body-before-next-actor.md).
 
 ## Why it is safe
 - Only `TdPlayerPawn` in moves 35 and 55 is concerned. The training partner and the policemen are not.

@@ -3180,7 +3180,28 @@ MeParkourInput::MeParkourInput(Linker& linker) {
     animtree_retain_native_assets(linker, weapon_clips, "TdMove_Disarm", true);
 }
 
-void MeParkourInput::apply_root_motion(World& w, Object* pawn) {
+void MeParkourInput::move_by_clip(World& w, Object* pawn, float dt) {
+    const auto step = std::exchange(step_, {});
+    auto* mesh = component(w, pawn, "Mesh");
+    if ((!step.x && !step.y && !step.z) || !(dt > 0) || !mesh || w.get_byte(mesh, "RootMotionMode") != 3 ||
+        w.get_byte(pawn, "MovementState") != step_state_) return;
+    const auto pos = w.get_vec(pawn, "Location");
+    Vec3 end{pos.x + step.x, pos.y + step.y, pos.z + step.z};
+    if (w.get_bool(pawn, "bCollideWorld")) {
+        auto extent = actor_shape(w, pawn).half_extent;
+        const auto filter = blocking_volume_trace_filter(pawn);
+        LineTraceQuery query{};
+        query.filter = &filter;
+        SweepHit hit;
+        if (collision_world()->sweep_cylinder(pos, end, extent.x, extent.z, &hit, &step, &query))
+            end = hit.location;
+    }
+    w.set_vec(pawn, "Location", end);
+    // She keeps this speed when the clip ends.
+    w.set_vec(pawn, "Velocity", {(end.x - pos.x) / dt, (end.y - pos.y) / dt, (end.z - pos.z) / dt});
+}
+
+void MeParkourInput::take_root_motion(World& w, Object* pawn) {
     const auto state = w.get_byte(pawn, "MovementState");
     const bool turning = (state == 24 || state == 25 || state == 50 || state == 60) &&
                          w.get_bool(pawn, "bIsUsingRootRotation");
@@ -3235,18 +3256,8 @@ void MeParkourInput::apply_root_motion(World& w, Object* pawn) {
         // The fall clips use Faith's mesh RotOrigin (0,-16384,16384): +X is left.
         const float forward = to.z - from.z, right = (corner || balance_fall) ? from.x - to.x : to.x - from.x;
         const Vec3 delta{x*forward - y*right, y*forward + x*right, from.y - to.y};
-        const auto pos = w.get_vec(pawn, "Location");
-        Vec3 end{pos.x + delta.x, pos.y + delta.y, pos.z + delta.z};
-        if (w.get_bool(pawn, "bCollideWorld")) {
-            auto extent = actor_shape(w, pawn).half_extent;
-            const auto filter = blocking_volume_trace_filter(pawn);
-            LineTraceQuery query{};
-            query.filter = &filter;
-            SweepHit hit;
-            if (collision_world()->sweep_cylinder(pos, end, extent.x, extent.z, &hit, &delta, &query))
-                end = hit.location;
-        }
-        w.set_vec(pawn, "Location", end);
+        step_ = {step_.x + delta.x, step_.y + delta.y, step_.z + delta.z};
+        step_state_ = state;
         // The PC top exit changes to Walking through the sequence's
         // OnCeaseRelevant -> TdPawn -> TdMove_Climb callback.
         if (state == 21 && !w.get_bool(node, "bPlaying"))
@@ -3537,6 +3548,7 @@ void me_tick_player_move(World& w, Object* pawn, float dt) {
             w.event(pawn, "UpdateSlideEffect");
         }
     }
+    if (auto* q = ParkourTick::current; q && q->pawn == pawn && w.is_live(pawn)) q->input.move_by_clip(w, pawn, dt);
     // tick_pawn skips PHYS_Flying. Integrate once after both move slots
     // and the slide timer, never from UpdateShimmy or BasePre.
     if (!(dt > 0) || !w.is_live(pawn) || w.get_byte(pawn, "Physics") != PHYS_Flying) return;
@@ -3604,7 +3616,7 @@ bool MeParkourInput::tick(MeWorld& session, const PadSample& sample) {
         return true;
     });
     if (gameplay && pawn && w.is_live(pawn)) {
-        apply_root_motion(w, pawn);
+        take_root_motion(w, pawn);
         // Flying is driven by the traversal move.
         const auto mode = w.get_byte(pawn, "Physics");
         if (mode == PHYS_Flying)

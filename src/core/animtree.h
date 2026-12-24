@@ -89,8 +89,8 @@ struct Object;
 // physics then runs right after root-motion extraction, not in the regular
 // actor tick (reference APawn::performPhysics / ProcessRootMotion).
 bool animtree_drives_pawn_physics(World& world, Object* pawn);
-// A policeman of Mirror's Edge: his meshes tick right after him, before the
-// next actor, and his physics stay in his own tick.
+// Faith and a policeman of Mirror's Edge: the meshes tick right after the pawn, before the
+// next actor, and the physics stay in the pawn's own tick.
 bool animtree_ticks_with_actor(World& world, const Object* pawn);
 
 // Whether an advance from `from` to `to` fires a notify keyed at `key`: keys

@@ -6004,21 +6004,12 @@ const SkelMesh* AnimTreeRuntime::mesh() const {
 namespace {
 constexpr uint8_t kRmmTranslate = 0, kRmmVelocity = 1, kRmmIgnore = 2, kRmmAccel = 3;
 
-// The PC steps a pawn in his own tick, before his mesh, so with the delta the
-// mesh took one tick before (00EFC460). The stumble keeps that order: its first
-// tick falls with the speed the player had. So does the roll after a landing
-// (91): its first tick stands still, and the first one after it still moves.
-bool steps_before_mesh(uint8_t state) { return state == 35 || state == 55 || state == 91; }
-bool player_steps_before_mesh(AnimTreeRuntime::Impl* im) {
-    return im->td_player && im->owner && steps_before_mesh(get_byte(im->owner, "MovementState"));
-}
-
 // The first-person slot of a roll or of a stumble may be masked out of
 // the body's blended root. Its authored delta must still reach the solver.
 void recover_slot_root(AnimTreeRuntime::Impl* im) {
     auto* pawn = im->owner;
     const auto state = get_byte(pawn, "MovementState");
-    if ((state != 26 && !steps_before_mesh(state)) || get_object(pawn, "Mesh") != im->component ||
+    if ((state != 26 && state != 35 && state != 55 && state != 91) || get_object(pawn, "Mesh") != im->component ||
         cached_bool(im, im->component, "bForceDiscardRootMotion")) return;
     auto* move = apt::property(pawn, "Moves").element(state).object();
     if (state == 26 && !im->world->get_bool(move, "bIsDoingBackRoll")) return;
@@ -6047,8 +6038,8 @@ void recover_slot_root(AnimTreeRuntime::Impl* im) {
 // apply a pending RootMotionMode, move the extracted mesh-space delta to world
 // space with the component and owner rotation and scale, scale it by
 // RootMotionAccelScale, accumulate it in RootMotionDelta (cleared by physics)
-// and set RootMotionVelocity. In RMM_Accel the pawn's physics runs here, right
-// after extraction, instead of in its regular tick. RMM_Translate, RMM_Relative
+// and set RootMotionVelocity. In RMM_Accel the physics of a pawn who does not
+// tick with his mesh runs here, right after extraction. RMM_Translate, RMM_Relative
 // and root rotation are not used by the W1 combat clips and are not applied.
 void process_root_motion(AnimTreeRuntime::Impl* im, float dt) {
     Object* mesh = im->component;
@@ -6123,7 +6114,7 @@ void process_root_motion(AnimTreeRuntime::Impl* im, float dt) {
     }
     if (translation) std::memcpy(mesh->props + atom->offset + translation->offset, &accumulated, sizeof accumulated);
     world->set_vec(mesh, "RootMotionVelocity", velocity);
-    if (!playback && !im->td_bot && mode == kRmmAccel && !player_steps_before_mesh(im) && im->owner &&
+    if (!playback && !im->td_bot && mode == kRmmAccel && im->owner && !animtree_ticks_with_actor(*world, im->owner) &&
         world->is_live(im->owner) && world->pawn_class() && im->owner->is_a(world->pawn_class())) {
         tick_pawn(*world, im->owner, dt);
         tick_alice_special_move(*world, im->owner, dt);
@@ -6158,13 +6149,11 @@ void turn_with_clip(AnimTreeRuntime::Impl* im, float dt) {
 }
 }  // namespace
 
-// Mirror's Edge steps a policeman in his own tick, with the delta his mesh
-// took one tick before (00D23E73 only stores the mode, 00EFC460 consumes).
-// So does the player who stumbles or rolls.
+// Mirror's Edge steps a pawn in his own tick, with the delta his mesh took
+// one tick before (00D23E73 only stores the mode, 00EFC460 consumes): the first
+// tick of a clip keeps the speed of before, the first one after it still moves.
 bool animtree_drives_pawn_physics(World& world, Object* pawn) {
     if (animtree_ticks_with_actor(world, pawn)) return false;
-    if (world.linker().profile() == GameProfile::MirrorsEdge && pawn && pawn->props &&
-        steps_before_mesh(get_byte(pawn, "MovementState")) && class_is(pawn, "TdPlayerPawn")) return false;
     Object* mesh = pawn && pawn->props ? get_object(pawn, "Mesh") : nullptr;
     return mesh && get_byte(mesh, "RootMotionMode") == kRmmAccel && get_object(pawn, "Controller") &&
            get_object(mesh, "AnimTreeTemplate") && world.is_live(pawn);
@@ -8371,8 +8360,11 @@ const AnimAssetDecodeSample& animtree_largest_deferred_mesh(const Linker& lk) {
     return c ? c->largest_deferred_mesh : none;
 }
 
+// 00B55D50: each actor ticks, then its components (00B54910), then the next actor. So the timer of a weapon, whose actor
+// comes later, starts a clip that moves from the next tick.
 bool animtree_ticks_with_actor(World& world, const Object* pawn) {
-    return world.linker().profile() == GameProfile::MirrorsEdge && pawn && apt::is_a(pawn, "TdBotPawn");
+    return world.linker().profile() == GameProfile::MirrorsEdge && pawn &&
+           (apt::is_a(pawn, "TdBotPawn") || apt::is_a(pawn, "TdPlayerPawn"));
 }
 
 void animtree_world_tick(World& world, float dt, Object* only) {
