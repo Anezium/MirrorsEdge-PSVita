@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 131)
+## Optimisations (`perf`, 132)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -73,6 +73,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Index the actor list by class for foreach iterators](perf-actor-class-index.md) | engine | host-proven | `foreach AllActors` and `DynamicActors` read every actor of the level to return none or two. |
 | [Inline the lookup of a class's collision bindings](perf-class-binding-inline.md) | engine | host-proven | The function that finds the bindings of a class took 2% of the Office tick. |
 | [Keep an object's owner, class and properties in one cache line](perf-object-cache-line.md) | engine | host-proven | On the console the Office collision costs about 9 ms per million host instructions against 4.8 for the whole tick. |
+| [Keep the actors that stay in the lists of the traces](perf-trace-lists-follow.md) | engine | host-proven | Each spawn and each destroy made the five [lists of the traces](perf-motion-candidates.md) from nothing. |
 | [Keep the animations of an arriving level in steps](perf-retain-animations-in-steps.md) | engine | host-proven | The first tick that binds a level took 23 to 54 ms on the Vita. |
 | [Keep the drawn movers resolved when packages come or go](perf-mover-bindings-kept.md) | engine | host-proven | On 156 of the 18,024 frames of Flight the picture searched all its moving parts by path again, about 95 at a time. |
 | [Keep the names of a package reader in one block](perf-package-names-in-one-block.md) | engine | host-proven | A reader thread prepares each level ahead of the game. |
@@ -160,7 +161,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 95)
+## Behaviour of the original engine (`rule`, 97)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -190,6 +191,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [How the two games store directional light maps](rule-light-map-encoding.md) | engine | host-proven | Walls in shade received three to six times too much light, while bright walls looked right. |
 | [Keep the mask of a cutout straight, so that thin wires stay at a distance](rule-cutout-mask-straight-line.md) | engine | host-proven | Grilles, wire meshes, leaves and catwalks lost their thin parts with distance: they broke into dots, then disappeared. |
 | [Let a box out of a hull by the nearer side](rule-box-leaves-hull-by-nearer-side.md) | engine | host-proven | 1. |
+| [Names from two sources are equal without their capitals](rule-names-ignore-capitals.md) | engine | host-proven | The unit group `checkpoint_` stopped with "incompatible SP01 first-person bone 0". |
 | [Normalise a blended normal before the shader can take it for none](rule-short-skin-normal.md) | engine | host-proven | A few vertices of a skinned character were lit from above, whatever the light of the room. |
 | [One call fills every table of a scene, for a whole zone and for streamed levels](rule-streamed-materials.md) | engine | host-proven | Flight, streamed build 462a0b34 on the Vita. |
 | [Particle systems must finish at the right tick because script waits for them](rule-particle-finish-and-pool.md) | engine | host-proven | Effects look like decoration, but gameplay stops if `OnSystemFinished` never comes or comes too early. |
@@ -217,6 +219,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Bake each look that a material can take in the game](rule-material-looks.md) | engine-in-game-file | host-proven | Flight, the first lift. |
 | [Bind and load a weapon that only one zone exports](rule-weapon-of-one-zone.md) | engine-in-game-file | host-proven | The officers of Flight E7 held an invisible shotgun, and nothing said so. |
 | [Blend the wire fence, and put its fade over distance into the mips](rule-fade-over-distance-in-mips.md) | engine-in-game-file | host-proven | The high wire fences (`M_TestFence_01`, `MI_TestFence_01`), like the one by the lift at the end of Flight, turned into dots from 450 units on and were gone at 700. |
+| [Can a bot walk to a point: four cases of the original that are missing](rule-bot-walk-test.md) | engine-in-game-file | proposed | `can_walk_to` answers for a bot if it can walk in a straight line to a point. |
 | [Check placement volumes without a source actor](rule-landing-volume-filter.md) | engine-in-game-file | host-proven | At the edge of the Office roof in Flight, a player who tucked her legs during the jump moved sideways on contact and fell into the vent. |
 | [Compute beams of light per pixel and add them to the decoded frame](rule-light-beams.md) | engine-in-game-file | host-proven | In the corridors and the office of Flight, pale wedges with hard diagonal edges hung in the air beside the lamps and over the doors. |
 | [Draw a lit surface black when no light reached it](rule-surface-without-light.md) | engine-in-game-file | host-proven | The outer walls and roofs of level rooms showed as a bright grey checkerboard, the default texture of the engine. |

@@ -118,7 +118,7 @@ const char* scene_door_path() {
     return "Chapter1_L1_Doctor_Ins.TheWorld.PersistentLevel.InterpActor_0";
 }
 bool scene_binding_target(Object* c) {
-    if (!c || !c->outer || !c->cls || names().str(c->cls->name) != "StaticMeshComponent") return false;
+    if (!c || !c->outer || !c->cls || !same_name(names().str(c->cls->name), "StaticMeshComponent")) return false;
     if (c->package && c->package->summary().is_me())
         return c->outer->cls && c->outer->cls->name == names().make("InterpActor");
     return c->outer->path() == scene_door_path();

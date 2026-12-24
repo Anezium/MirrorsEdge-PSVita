@@ -47,6 +47,16 @@ Property make_prop(const char* name, PropKind kind, int32_t elem, int32_t offset
 // ---------------------------------------------------------------------------
 // Value storage.
 // ---------------------------------------------------------------------------
+TEST(names_from_two_sources_compare_without_capitals) {
+    CHECK(same_name("Root", "root"));
+    CHECK(same_name("", ""));
+    CHECK(same_name("Bone_01", "bone_01"));
+    CHECK(!same_name("root", "roots"));
+    CHECK(!same_name("root", "room"));
+    CHECK(!same_name("a[", "a{"));  // 0x20 apart, but no letters
+    CHECK(!same_name("@", "`"));
+}
+
 TEST(props_string_set_get_copy) {
     ScriptArray a{};
     str_set(a, "hello");

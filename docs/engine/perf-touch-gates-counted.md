@@ -34,7 +34,7 @@ The three fields had no short store before, so the scripts lose nothing.
 Every actor is the same as in the program without this branch: 18,720, 18,716 and 18,712 ticks from Start to Plaza, seeds 1
 to 3, and two routes with deaths. ME_CHECK_TOUCH_GATES repeats each scan and each list in full: 218,744 touch checks and
 745,849 lists on these five routes, 0 differences.
-Nineteen mutations, one for each place that reports, marks or invalidates, each made a test fail before 80be73be.
+Nineteen mutations, one for each place that reports, marks or invalidates, each made a test fail.
 
 ## Gain
 Writes, MEASURED on seed 2: 0.016 per tick in the Office, 0.008 over the whole route. Scans on seed 1: 1,169 for 57,062 touch checks.

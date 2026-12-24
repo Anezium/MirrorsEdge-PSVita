@@ -765,7 +765,7 @@ bool ensure_sequence(AnimCache& c, Object* seq_object, Object* set_hint, MeshEnt
         };
         int pelvis = -1;
         for (size_t b = 0; b < mesh->mesh.bones.size(); ++b)
-            if (mesh->mesh.bones[b].name == "Bip01") pelvis = int(b);
+            if (same_name(mesh->mesh.bones[b].name, "Bip01")) pelvis = int(b);
         if (pelvis >= 0 && size_t(pelvis) < e.tracks_of_bone.size())
             e.root_travel = travel_of(size_t(pelvis));
         if (e.root_travel <= 0.0f) {
@@ -2087,7 +2087,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
             im->control_strength[ni] = get_float(n, "ControlStrength", 0.0f);
             im->control_active[ni] = 0;
             if (im->td_player && im->component == get_object(im->owner, "Mesh1p") &&
-                !im->mesh_entry->mesh.bones.empty() && im->mesh_entry->mesh.bones.front().name == "root" &&
+                !im->mesh_entry->mesh.bones.empty() && same_name(im->mesh_entry->mesh.bones.front().name, "root") &&
                 get_name(n, "ControlName") == names().make("SwingControl") &&
                 get_bool(n, "bApplyRotation") && !get_bool(n, "bAddRotation") &&
                 get_byte(n, "BoneRotationSpace") == 4) {
@@ -2908,7 +2908,7 @@ void dispatch_notifies(AnimTreeRuntime::Impl* im, Object* node, Object* seq_obje
                     for (Property* q : fn->own_props) {
                         if (!(q->prop_flags & CPF_Parm) || (q->prop_flags & CPF_ReturnParm)) continue;
                         if (q->pk != PropKind::Object && q->pk != PropKind::Component) continue;
-                        Object* value = names().str(q->name) == "Owner" ? owner : node;
+                        Object* value = same_name(names().str(q->name), "Owner") ? owner : node;
                         std::memcpy(parms + q->offset, &value, sizeof value);
                     }
                 });
@@ -2985,7 +2985,7 @@ void fire_actor_anim_end(AnimTreeRuntime::Impl* im, Object* sequence, float play
             if (p->pk == PropKind::Object || p->pk == PropKind::Component)
                 std::memcpy(parms + p->offset, &sequence, sizeof sequence);
             else if (p->pk == PropKind::Float) {
-                const float value = names().str(p->name) == "ExcessTime" ? excess : played;
+                const float value = same_name(names().str(p->name), "ExcessTime") ? excess : played;
                 std::memcpy(parms + p->offset, &value, sizeof value);
             }
         }
@@ -3179,7 +3179,7 @@ void me_fire_single_notify(AnimTreeRuntime::Impl* im, Object* node, Object* noti
         for (Property* q : fn->own_props) {
             if (!(q->prop_flags & CPF_Parm) || (q->prop_flags & CPF_ReturnParm)) continue;
             if (q->pk != PropKind::Object && q->pk != PropKind::Component) continue;
-            Object* value = names().str(q->name) == "Owner" ? owner : node;
+            Object* value = same_name(names().str(q->name), "Owner") ? owner : node;
             std::memcpy(parms + q->offset, &value, sizeof value);
         }
     });
@@ -4717,7 +4717,7 @@ bool skin_pose(AnimTreeRuntime::Impl* im, std::vector<SkelVertex>* out, Vec3* bm
         // The Vita renderer draws the body in place: the baked Bip01 forward
         // travel is replaced by pawn physics. Suppress the same translation
         // here so a host preview strip shows the feet the console shows.
-        if (in_place && mesh.bones[i].name == "Bip01") local.pos.y = mesh.bones[i].ref.pos.y;
+        if (in_place && same_name(mesh.bones[i].name, "Bip01")) local.pos.y = mesh.bones[i].ref.pos.y;
         if (parent >= 0 && size_t(parent) < i)
             world[i] = xform_mul(world[size_t(parent)], local);
         else
@@ -4754,7 +4754,7 @@ bool compose_component_bones(const AnimTreeRuntime::Impl* im, std::vector<BoneXf
         // Ordinary locomotion is already supplied by pawn physics. The cooked
         // run carries forward travel in Bip01.Y and wraps it every cycle.
         // Match the .van renderer's in-place policy; preserve sway and bob.
-        if (in_place && mesh.bones[i].name == "Bip01") local.pos.y = mesh.bones[i].ref.pos.y;
+        if (in_place && same_name(mesh.bones[i].name, "Bip01")) local.pos.y = mesh.bones[i].ref.pos.y;
         if (parent >= 0 && size_t(parent) < i)
             (*out)[i] = xform_mul((*out)[size_t(parent)], local);
         else
@@ -5033,7 +5033,7 @@ bool compose_component_bone(AnimTreeRuntime::Impl* im, size_t index, BoneXform* 
     auto local = [&](size_t i) {
         BoneXform bone = pose[i];
         if constexpr (InPlace)
-            if (bones[i].name == "Bip01") bone.pos.y = bones[i].ref.pos.y;
+            if (same_name(bones[i].name, "Bip01")) bone.pos.y = bones[i].ref.pos.y;
         return bone;
     };
     BoneXform bone = local(index);

@@ -93,7 +93,7 @@ bool MeetingClips::load(const std::string& path, AliceMesh* cat, AliceMesh* head
     if (cat->bones.empty() || cat->bones.size() != head->bones.size() ||
         !valid_clip(talk, cat->bones.size()) || !valid_clip(idle, cat->bones.size())) return false;
     for (size_t i = 0; i < cat->bones.size(); ++i)
-        if (cat->bones[i].name != head->bones[i].name ||
+        if (!same_name(cat->bones[i].name, head->bones[i].name) ||
             cat->bones[i].parent != head->bones[i].parent) return false;
     error->clear();
     return true;

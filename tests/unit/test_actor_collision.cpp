@@ -2306,18 +2306,187 @@ TEST(touch_broadphase_keeps_the_actors_that_stay) {
         spawn(620.f);
         spawn(640.f);
         walk();
-        w.adopt_streamed_level(nullptr, {triggers[3], triggers[6], triggers[7]});
+        // A level that leaves marks its actors as deleted. Another load has them without the mark.
+        const auto come_back = [&](const std::vector<Object*>& actors) {
+            for (Object* a : actors) put_bool(a, "bDeleteMe", false);
+            w.adopt_streamed_level(nullptr, actors);
+        };
+        come_back({triggers[3], triggers[6], triggers[7]});
+        const auto rows = std::ptrdiff_t(log.size());
+        walk();
+        CHECK(std::any_of(log.begin() + rows, log.end(), [&](const std::string& row) {
+            return row.find(names().str(triggers[3]->name)) != std::string::npos; }));
+        actor_collision_remove(w, removed);
+        w.remove_level(removed);
+        actor_collision_leave(w, removed);
+        come_back({triggers[7], triggers[3], triggers[6]});
+        walk();
+        // The last actor of the list goes and comes back while a level leaves, with
+        // no query between them. A new actor is then in front of one that stays.
+        removed = {triggers[0]};
+        const auto last = std::find(triggers.begin(), triggers.end(), w.actors().back());
+        CHECK(last != triggers.end());
+        if (last == triggers.end()) return;
+        Object* back = *last;
+        put_vec(back, "Location", Vec3{900.f, 0.f, 78.f});
+        put_bool(back, "bCollideActors", true);
+        put_bool(back, "bBlockActors", true);
         walk();
         actor_collision_remove(w, removed);
         w.remove_level(removed);
         actor_collision_leave(w, removed);
-        w.adopt_streamed_level(nullptr, {triggers[7], triggers[3], triggers[6]});
-        walk();
+        w.remove_level({back});
+        spawn(860.f);
+        Object* fresh = triggers.back();
+        put_bool(fresh, "bCollideActors", true);
+        put_bool(fresh, "bBlockActors", true);
+        come_back({back});
+        CHECK(w.actors().back() == back && w.actors()[w.actors().size() - 2] == fresh);
+        for (float x : {860.f, 900.f, 880.f, 0.f}) {
+            put_vec(pawn, "Location", Vec3{x, 0.f, 78.f});
+            actor_refresh_destination_touches(w, pawn);
+            tick_and_log(f, pawn, log);
+            std::string row = "hits";
+            for (const auto& hit : actor_trace_hits(w, pawn, {820.f, 0.f, 78.f}, {1000.f, 0.f, 78.f}, {}, false))
+                row += hit.actor == fresh ? " new" : hit.actor == back ? " back" : " other";
+            log.push_back(row);
+        }
+        CHECK(log.back().find("new") != std::string::npos && log.back().find("back") != std::string::npos);
         CHECK_EQ(touch_index_builds, before);
         check_level_index = false;
     };
     compare_modes(scenario, TouchBroadphaseMode::On);
     compare_modes(scenario);
+}
+
+// Destroyed actors are freed without a new object_generation(), and a new actor
+// can get the address of one. The lists of the traces ask again after the notice.
+TEST(trace_lists_do_not_know_an_address_after_its_object_has_gone) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto& summary = const_cast<PackageSummary&>(f.lk.packages().front()->summary());
+    summary.version = 536;
+    summary.licensee = 43;
+    World& w = *f.world;
+    w.configure_touch_broadphase(TouchBroadphaseMode::On);
+    Object* trigger = f.by_name("Trigger_0");
+    f.component(trigger, 22.f, 25.f);
+    put_bool(trigger, "bCollideActors", true);
+    const auto listed = [&] {
+        const auto& list = w.motion_candidates(false);
+        return std::find(list.begin(), list.end(), trigger) != list.end();
+    };
+    CHECK(listed());
+    const auto generation = object_generation();
+    w.remove_level({trigger});
+    actor_collision_leave(w, {trigger});
+    put_bool(trigger, "bCollideActors", false);  // what comes next at this address, with no store reported
+    w.adopt_streamed_level(nullptr, {trigger});
+    CHECK(!listed());
+    actor_collision_leave(w, {trigger});  // and with the list of actors as it is
+    put_bool(trigger, "bCollideActors", true);
+    CHECK(listed());
+    CHECK_EQ(object_generation(), generation);
+}
+
+// A spawn or a destroy moves actors in the lists of the traces. Those that stay
+// keep their records, and the kept lists are the ones that a new walk makes.
+TEST(trace_lists_keep_the_actors_that_stay) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto& summary = const_cast<PackageSummary&>(f.lk.packages().front()->summary());
+    summary.version = 536;
+    summary.licensee = 43;
+    World& w = *f.world;
+    w.configure_touch_broadphase(TouchBroadphaseMode::On);
+    std::vector<Object*> triggers;
+    // One in each four is in no list, one only in the list of the traces.
+    const auto spawn = [&] {
+        Object* t = w.spawn(f.lk.find_class("Engine.Trigger"), nullptr, {}, Vec3{40.f * float(triggers.size()), 0.f, 78.f}, {}, nullptr, nullptr);
+        CHECK(t != nullptr);
+        if (!t) return;
+        f.component(t, 22.f, 25.f + float(triggers.size()));
+        put_bool(t, "bCollideActors", triggers.size() % 4 != 1);
+        put_bool(t, "bWorldGeometry", triggers.size() % 4 == 2);
+        triggers.push_back(t);
+    };
+    // Actors looked at for the lists of now, which have to be right.
+    const auto looked_at = [&] {
+        const auto before = trace_list_visits;
+        const auto motion = w.motion_candidates(false), sweep = w.motion_candidates(true);
+        const auto visits = trace_list_visits - before;
+        actor_collision_note_store();  // the next query walks over all of them
+        CHECK(motion == w.motion_candidates(false));
+        CHECK(sweep == w.motion_candidates(true));
+        CHECK(sweep.size() < motion.size() && motion.size() < w.actors().size());
+        CHECK_EQ(trace_list_visits - before - visits, w.actors().size());
+        return visits;
+    };
+    for (int i = 0; i < 12; ++i) spawn();
+    CHECK_EQ(looked_at(), w.actors().size());
+    check_level_index = true;  // compares the records of the lists too, and looks at every actor once more
+    const auto changed = [&] { return looked_at() - w.actors().size(); };
+    spawn();
+    CHECK_EQ(changed(), 1u);
+    spawn();
+    spawn();
+    CHECK_EQ(changed(), 2u);
+    CHECK(w.destroy(triggers[4]));  // from the middle
+    CHECK_EQ(changed(), 0u);
+    CHECK(w.destroy(triggers[1]));  // was in no list
+    CHECK(w.destroy(triggers[2]));
+    CHECK(w.destroy(triggers.back()));
+    CHECK_EQ(changed(), 0u);
+    CHECK(w.destroy(triggers[7]));
+    spawn();
+    CHECK_EQ(changed(), 1u);
+    // The order of the list changes: these come back behind the others.
+    const ObjectSet moved{triggers[3], triggers[8], triggers[9]};
+    w.remove_level(moved);
+    w.adopt_streamed_level(nullptr, {triggers[9], triggers[3], triggers[8]});
+    CHECK(changed() <= 3);
+    // A store and a spawn: the kept answers are old.
+    w.set_bool(triggers[10], "bCollideActors", false);
+    spawn();
+    CHECK_EQ(looked_at(), w.actors().size());
+    // The former way, and back to this one.
+    trace_lists_slow = true;
+    spawn();
+    CHECK_EQ(looked_at(), w.actors().size());
+    trace_lists_slow = false;
+    spawn();
+    CHECK_EQ(looked_at(), w.actors().size());
+    spawn();
+    CHECK_EQ(changed(), 1u);
+    // One change after the other, with no full walk between them.
+    check_level_index = false;
+    const auto visits = trace_list_visits;
+    for (int i = 0; i < 4; ++i) {
+        spawn();
+        w.motion_candidates(false);
+    }
+    CHECK(w.destroy(triggers[triggers.size() - 3]));
+    w.motion_candidates(true);
+    spawn();
+    CHECK_EQ(trace_list_visits - visits, 4u);
+    CHECK_EQ(looked_at(), 1u);
+    // Objects that were freed without a word to this index: another actor can be
+    // at an address in the lists. Then a spawn must not keep a single answer.
+    const auto listed = [&](Object* actor) {
+        const auto& list = w.motion_candidates(false);
+        return std::find(list.begin(), list.end(), actor) != list.end();
+    };
+    CHECK(listed(triggers[0]));
+    put_bool(triggers[0], "bCollideActors", false);  // no store reported
+    actor_collision_forget_objects({triggers[0]});
+    spawn();
+    CHECK(!listed(triggers[0]));
+    put_bool(triggers[0], "bCollideActors", true);
+    ++g_object_generation;
+    spawn();
+    CHECK(listed(triggers[0]));
 }
 
 // The box of a model that has gone says nothing about the next model there.

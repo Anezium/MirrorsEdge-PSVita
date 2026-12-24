@@ -1004,6 +1004,8 @@ int main() {
         std::fprintf(file, "ME departure_index_slow=%d\n", amr::departure_index_slow);
         amr::touch_gates_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/touch_gates_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME touch_gates_slow=%d\n", amr::touch_gates_slow);
+        amr::trace_lists_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/trace_lists_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME trace_lists_slow=%d\n", amr::trace_lists_slow);
         amr::me_mover_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/mover_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME mover_slow=%d\n", amr::me_mover_slow);
         amr::travel_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/travel_slow.flag", &mode_stat) == 0;

@@ -1225,7 +1225,7 @@ struct LiveCapture {
     static bool class_chain_has(const Object* o, const char* name) {
         if (!o || !o->cls) return false;
         for (const Class* c = o->cls; c; c = c->super_class())
-            if (names().str(c->name) == name) return true;
+            if (same_name(names().str(c->name), name)) return true;
         return false;
     }
     static bool is_wave(const Object* o) { return class_chain_has(o, "SoundNodeWave"); }
@@ -1250,8 +1250,8 @@ struct LiveCapture {
         const auto path = o->path();
         for (size_t i = 0; i < imports.size(); ++i) {
             const auto& im = imports[i];
-            if (im.name != o->name || names().str(im.class_package) != "Engine" ||
-                names().str(im.class_name) != "SoundNodeWave" ||
+            if (im.name != o->name || !same_name(names().str(im.class_package), "Engine") ||
+                !same_name(names().str(im.class_name), "SoundNodeWave") ||
                 package->path_of(-int32_t(i) - 1) != path) continue;
             AudioNodeInfo n;
             n.cls = "SoundNodeWave";
