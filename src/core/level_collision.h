@@ -171,6 +171,9 @@ private:
     };
     std::array<RayHint,64> ray_hints_{};
     bool all_instanced_ = false;
+    bool all_solids_ = false;
+    CollisionHit first_contact(const Vec3& a, const Vec3& b, const Vec3& extent, const Object* only, float min_z, bool cull,
+                               SweepContact contact, const LineTraceQuery& query) const;
     void clear_windows();
     CollisionStats stats_;
     size_t fallbacks_ = 0;

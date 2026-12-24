@@ -102,6 +102,7 @@ struct CollisionHit {
     int32_t level_index = -1;
     Name bone_name{};
     bool start_penetrating = false;
+    bool component_time = false;  // time and location are those of the PC's component, not the raw contact
 };
 
 // Optional eligibility and multi-hit output for script line checks. The
@@ -117,6 +118,9 @@ struct LineTraceQuery {
     // The caller applies the pull-back to the time (me_trace::component_contact). A box can then meet the level BSP up to
     // one pull-back past its end, with a time from 1 on.
     bool past_end = false;
+    // The PC asks the level BSP first and the other things on what is left of the line (0x00c10f70). A part compares the
+    // pulled back times of the components (ComponentTimes).
+    enum class Part : uint8_t { All, Bsp, Things } part = Part::All;
     bool material = false;
     bool retail_kdop = false;
     // TdMove extent checks use simple collision even with two-sided hits.
@@ -227,6 +231,7 @@ public:
                               const std::vector<std::string>& sources, std::string* error,
                               const alc3::Cook* cook = nullptr) const;
     bool is_instanced() const { return bool(instanced_); }
+    bool has_solids() const;  // the cook carries the level BSP and the hulls as the PC asks them
     bool has_terrain_section() const;
     static size_t native_group_size();
     void bind_moving_brushes(Linker& lk, const std::string& level);

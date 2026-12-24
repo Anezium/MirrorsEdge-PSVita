@@ -1,8 +1,7 @@
 #pragma once
 
-#include <cmath>
-
 #include "actor_collision.h"
+#include "component_time.h"
 #include "movement.h"
 
 namespace amr::me_trace {
@@ -51,42 +50,6 @@ inline bool world_blocks(Object* source, Vec3 from, Vec3 to, uint32_t flags, Ray
     query.sweep_batch = batch;
     query.nearby_movers = batch != 0;
     return geometry->ray_blocked(from, to, &query, source, purpose);
-}
-
-// GOG component LineCheck returns a pulled-back time and location.
-// Cooked collision supplies the geometric contact. Apply the component
-// calculation before comparing it with actor hits, never to actor results.
-inline void component_contact(SweepHit& hit, Vec3 start, Vec3 end, Vec3 extent) {
-    using X = long double;
-    const Vec3 delta{end.x-start.x, end.y-start.y, end.z-start.z};
-    float pullback;
-    const bool bsp = hit.source == CollisionSource::Bsp;
-    const bool bsp_ray = bsp && extent.x == 0.f && extent.y == 0.f && extent.z == 0.f;
-    if (delta.x == 0.f && delta.y == 0.f && delta.z == 0.f) return;
-    if (hit.source == CollisionSource::Convex || hit.source == CollisionSource::Box ||
-        hit.source == CollisionSource::Sphere || hit.source == CollisionSource::Brush || bsp) {
-        // 00DBB00E, 00F0DC28 and 00F0C8E4 (BSP extent).
-        const X x = X(end.x)-start.x, y = X(end.y)-start.y, z = X(end.z)-start.z;
-        const X q = bsp || hit.source == CollisionSource::Brush ? (z*z+y*y)+x*x : (x*x+z*z)+y*y;
-        const float inv = 1.f/float(std::sqrt(q));
-        const float low = inv*.1f;
-        const float value = .1f >= low ? .1f : low;
-        pullback = bsp_ray ? float(.5L/std::sqrt(q)) : (inv >= value ? value : inv);
-    } else if (hit.source == CollisionSource::StaticMesh) {
-        // 00DBB52B..00DBB5FC, kDOP.
-        const X x = delta.x, y = delta.y, z = delta.z;
-        const X distance = std::sqrt((z*z+y*y)+x*x);
-        const X low = .1f/distance;
-        const float high = float(4.f/distance);
-        const float value = .1f >= low ? .1f : float(low);
-        pullback = high >= value ? value : high;
-    } else return;
-    const float t = hit.time-pullback;
-    const float location_time = t >= 0.f ? (1.f >= t ? t : 1.f) : 0.f;
-    // UModel::LineCheck stores raw ray time at 00F0C58F. Only the
-    // position uses the half-unit offset (00F0C594..00F0C615).
-    if (!bsp_ray) hit.time = location_time;
-    hit.location = {start.x+delta.x*location_time, start.y+delta.y*location_time, start.z+delta.z*location_time};
 }
 
 inline bool movement_hit(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 extent,

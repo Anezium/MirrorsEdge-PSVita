@@ -1,3 +1,4 @@
+#include "component_time.h"
 #include "arrival_timing.h"
 #include "engine_clock.h"
 #include "activation_timing.h"
@@ -1158,6 +1159,8 @@ void LevelCollisionWorld::update_stats() {
     clear_windows();
     all_instanced_ = !levels_.empty() && std::all_of(levels_.begin(), levels_.end(),
         [](const Entry& entry) { return entry.geometry->is_instanced(); });
+    all_solids_ = all_instanced_ && std::all_of(levels_.begin(), levels_.end(),
+        [](const Entry& entry) { return entry.geometry->has_solids(); });
     stats_={};for(const auto& e:levels_){const auto& s=e.geometry->stats();
 #define SUM(n) stats_.n+=s.n;
     COUNTERS(SUM) STORAGE(SUM)
@@ -1221,18 +1224,55 @@ const LevelCollisionWorld::TraceWindow* LevelCollisionWorld::nearby(
     return &win;
 }
 
+// UWorld::MultiLineCheck 0x00c10f70: the BSP of all levels first. What it leaves of the line, and five units, is what the
+// other things are asked. The times of both are those of the whole line.
+CollisionHit LevelCollisionWorld::first_contact(const Vec3& a, const Vec3& b, const Vec3& extent, const Object* only, float min_z,
+                                                bool cull, SweepContact contact, const LineTraceQuery& query) const {
+    auto part = query;
+    part.part = LineTraceQuery::Part::Bsp;
+    auto bsp = trace(a, b, extent, only, min_z, cull, contact, nullptr, &part);
+    Vec3 end = b;
+    float rest = 1.f;
+    if (bsp.hit) {
+        me_trace::component_contact(bsp, a, b, extent);
+        rest = rest_of_line(a, bsp);
+        end = {a.x + (b.x - a.x) * rest, a.y + (b.y - a.y) * rest, a.z + (b.z - a.z) * rest};
+    }
+    CollisionHit first;
+    if (double(rest) > 1e-8) {
+        part.part = LineTraceQuery::Part::Things;
+        first = trace(a, end, extent, only, min_z, cull, contact, nullptr, &part);
+        if (first.hit) {
+            me_trace::component_contact(first, a, end, extent);
+            first.time *= rest;
+        }
+    }
+    if (bsp.hit && (!first.hit || bsp.time < first.time)) first = bsp;
+    first.component_time = first.hit;
+    return first;
+}
+
 CollisionHit LevelCollisionWorld::trace(const Vec3& a,const Vec3& b,const Vec3& extent,
                                         const Object* only,float min_z,bool cull,
                                         SweepContact contact, const Vec3* requested_delta,
                                         const LineTraceQuery* query) const {
+    const auto part = query ? query->part : LineTraceQuery::Part::All;
+    if (query && query->past_end && part == LineTraceQuery::Part::All && all_solids_ && !query->hits && min_z <= -2.f &&
+        !first_contact_slow && !hull_triangles && !bsp_triangles && (a.x != b.x || a.y != b.y || a.z != b.z))
+        return first_contact(a, b, extent, only, min_z, cull, contact, *query);
     AMR_COUNT_WORK(++(extent.x || extent.y || extent.z ? n->boxes : n->rays)[int(contact)]);
     perf::RootZone<perf::RootCollision> root;
     perf::Zone zone(perf::kCollision);
     CollisionHit best;
+    const Vec3 line{b.x-a.x, b.y-a.y, b.z-a.z};
+    const ComponentTimes times(part == LineTraceQuery::Part::All ? Vec3{1, 0, 0} : line, !extent.x && !extent.y && !extent.z);
+    const auto time_of = [&](const CollisionHit& h) {
+        return part == LineTraceQuery::Part::All ? h.time : times.of(h.time, h.source);
+    };
     auto visit = [&](const CollisionGeometry& geometry, size_t base, const uint32_t* list, size_t count) {
         const auto hit = geometry.trace_level(a, b, extent, only, min_z, cull, contact, requested_delta,
                                               query, list, count, list ? projections_.get() : nullptr);
-        if (hit.hit && (!best.hit || hit.time < best.time)) {
+        if (hit.hit && (!best.hit || time_of(hit) < time_of(best))) {
             best = hit;
             if (best.triangle >= 0) best.triangle += int32_t(base);
         }

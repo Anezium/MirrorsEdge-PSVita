@@ -95,6 +95,7 @@ set(AMR_CORE_SOURCES
   src/core/movement.cpp
   src/core/bsp_check.cpp
   src/core/cylinder_check.cpp
+  src/core/component_time.cpp
   src/core/hull_check.cpp
   src/core/pc_placement.cpp
   src/core/collision.cpp

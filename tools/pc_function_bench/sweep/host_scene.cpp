@@ -170,14 +170,13 @@ std::string actor_row(Object* actor, Object* component) {
 }
 
 struct Levels {
-    std::vector<std::unique_ptr<CollisionGeometry>> geometry;
+    LevelCollisionWorld world;
     std::vector<Object*> components;
 
-    Answer ask(const Row& row) const {
+    Answer ask(const Row& row) {
         const Object* only = row.component >= 0 ? components.at(size_t(row.component)) : nullptr;
         LineTraceQuery query;
         const bool move = row.mode == 0;
-        const Vec3 delta = sub(row.end, row.start);
         if (move) query.retail_move_extent = query.td_move_extent = true;  // trace_move() for TdPhysics
         else {  // me_trace::movement_hit() for a trace of a move
             query.material = true;
@@ -192,11 +191,7 @@ struct Levels {
         const bool bsp = row.component == -2;
         query.context = &bsp;
         CollisionHit best;
-        for (const auto& g : geometry) {
-            const auto h = g->line_trace(row.start, row.end, row.extent, only, -2.f, move, move ? SweepContact::Blocking : SweepContact::Any,
-                                         move ? &delta : nullptr, &query);
-            if (h.hit && (!best.hit || h.time < best.time)) best = h;
-        }
+        world.line_trace(row.start, row.end, row.extent, &best, only, -2.f, move, move ? SweepContact::Blocking : SweepContact::Any, &query);
         Answer out{};
         out.hit = best.hit;
         out.component = -1;
@@ -272,10 +267,11 @@ int main(int argc, char** argv) try {
         LevelCollisionIdentity id;
         const auto file = out + "." + level + ".alc";
         CollisionGeometry cook;
-        auto& g = ours.geometry.emplace_back(std::make_unique<CollisionGeometry>());
+        auto g = std::make_unique<CollisionGeometry>();
         if (!level_collision_identity(lk, level, "", &id, &why, &hashes, 3) || !cook.cook_level_instanced(file, lk, level, id.key, id.sources, &why) ||
             !g->load_level_cooked(file, lk, id.key, id.sources, &why, 3)) throw std::runtime_error(level + ": " + why);
         g->bind_moving_brushes(lk, level);
+        if (!ours.world.adopt(level, std::move(g))) throw std::runtime_error("adopt " + level);
         std::filesystem::remove(file);
         std::fprintf(stderr, "%s: %zu triangles, %zu meshes missing, %zu bad\n", level.c_str(), cook.stats().triangles, cook.stats().missing_meshes, cook.stats().bad_exports);
     }

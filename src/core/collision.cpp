@@ -23,6 +23,7 @@
 // All triangle vertices are transformed to world space at build time; the
 // query code never touches packages.
 #include "collision.h"
+#include "component_time.h"
 #include "hull_check.h"
 #include "pc_placement.h"
 #include "collision_instanced.h"
@@ -1508,6 +1509,8 @@ bool CollisionGeometry::group_enabled(const Group& g, bool ray) const {
 bool CollisionGeometry::trace_group_enabled(const Group& g, uint8_t extent_mask,
                                             const Object* only, const LineTraceQuery* query) const {
     const auto source = CollisionSource(g.source);
+    if (query && query->part != LineTraceQuery::Part::All &&
+        (source == CollisionSource::Bsp) != (query->part == LineTraceQuery::Part::Bsp)) return false;
     if (g.blocks & Group::MeshPolicy) {
         if (!g.admits(extent_mask == 1, query && query->complex)) return false;
     } else if (query && query->complex && source == CollisionSource::StaticMesh) {
@@ -2767,6 +2770,8 @@ PcHullSpace CollisionGeometry::hull_space(const alc3::Instance& in, const Group&
     return space;
 }
 
+bool CollisionGeometry::has_solids() const { return instanced_ && instanced_->solids; }
+
 CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& dir, const Vec3& extent,
                                                 const Object* only, float min_z, bool cull, bool point,
                                                 bool any, SweepContact contact,
@@ -2778,8 +2783,26 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
     const auto& view = *instanced_;
     if (candidates && !candidate_count && !view.tile_count && instanced_movers_.empty() && !view.solids) return {};
     CollisionHit hit;
-    float best = 1.0f;
+    const auto part = query ? query->part : LineTraceQuery::Part::All;
+    // `best` is the raw time after which nothing counts. `first` is what contacts are compared by: the same time, or for a
+    // part of a line the time that the component of the PC reports. Many of those are 0, so the order decides more often.
+    float best = 1.0f, first_time = 1.0f;
     uint32_t best_rank = UINT32_MAX;
+    const ComponentTimes component_times(part == LineTraceQuery::Part::All ? Vec3{1, 0, 0} : dir,
+                                         extent.x == 0.f && extent.y == 0.f && extent.z == 0.f);
+    const auto* times = part == LineTraceQuery::Part::All ? nullptr : &component_times;
+    const auto closer_than_best = [&](float time, uint32_t rank, const Group& group) {
+        if (!times) return time < best || (time == best && rank < best_rank);
+        if (hit.hit && hit.component == group.component && hit.source == CollisionSource(group.source))
+            return time < hit.time || (time == hit.time && rank < best_rank);
+        const float t = times->of(time, CollisionSource(group.source));
+        return t < first_time || (t == first_time && rank < best_rank);
+    };
+    const auto now_best = [&](float time, uint32_t rank, uint8_t source) {
+        first_time = times ? times->of(time, CollisionSource(source)) : time;
+        best = times ? std::min(1.f, first_time + times->most + 1e-6f) : time;
+        best_rank = rank;
+    };
     const bool ray = std::fabs(extent.x) + std::fabs(extent.y) + std::fabs(extent.z) < 1e-6f;
     const uint8_t block = ray ? 1 : 2;
     // Include the short, one-sided rays in TdPlayerPawn::CheckValidFloor.
@@ -2810,7 +2833,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
     const bool by_tree = view.solids && !point && !any && !ray && !only && min_z <= -2.f && contact != SweepContact::Clearance &&
                          !bsp_triangles;
     const Group* tree = by_tree && view.bsp_group != alc3::kNoGroup ? &level_groups_[view.bsp_group] : nullptr;
-    if (tree && trace_group_enabled(*tree, block, only, query)) {
+    if (tree && part != LineTraceQuery::Part::Things && trace_group_enabled(*tree, block, only, query)) {
         const auto met = alc3::bsp_box(view, start, motion, extent, query && query->past_end);
         if (met.hit) {
             hit = {true, met.time, add(start, mul(dir, met.time)), met.normal, tree->actor, tree->component,
@@ -2820,6 +2843,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             best_rank = met.time < 1.f ? 0 : UINT32_MAX;
         }
     }
+    if (part == LineTraceQuery::Part::Bsp && by_tree) return hit;
     // The last hull of the current instance that a deep box was tested against.
     struct {
         const alc3::Instance* in = nullptr;
@@ -2877,7 +2901,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         // Most leaf triangles fail culling or clipping. Only fetch the
         // packed 24-bit traversal rank for an actual intersection.
         if (mesh_triangle >= 0) rank = alc3::rank_at(view.rank, rank);
-        const bool closer = time < best || (time == best && rank < best_rank);
+        const bool closer = closer_than_best(time, rank, group);
         if (!closer && !collect) return false;
         if (point || (ray && !filter_normal)) normal = normalize(cross(sub(b, a), sub(c, a)));
         CollisionHit candidate{true, time, point ? start : add(start, mul(dir, time)), normal,
@@ -2886,8 +2910,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         candidate.mesh_triangle = mesh_triangle;
         if (collect) query->collect(candidate);
         if (closer) {
-            best = time;
-            best_rank = rank;
+            now_best(time, rank, group.source);
             hit = candidate;
             if (any) return true;
         }
@@ -2945,9 +2968,8 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                 candidate.mesh_triangle = 0;
                 if (collect) query->collect(candidate);
                 const uint32_t rank = alc3::rank_at(view.rank, in.rank);
-                if (best > 0.f || rank < best_rank) {
-                    best = 0.f;
-                    best_rank = rank;
+                if (closer_than_best(0.f, rank, group)) {
+                    now_best(0.f, rank, group.source);
                     hit = candidate;
                 }
                 return any;
@@ -3052,9 +3074,8 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                         return true;
                     }
                     if (collect) query->collect(contact);
-                    if (first.time < best || (first.time == best && rank < best_rank)) {
-                        best = first.time;
-                        best_rank = rank;
+                    if (closer_than_best(first.time, rank, group)) {
+                        now_best(first.time, rank, which->source);
                         hit = contact;
                     }
                 }
@@ -3113,11 +3134,11 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         if (projections && (!bounds_checked || pose) && !collect && !point) {
             if (!sweep_cache_) sweep_cache_ = std::make_unique<SweepCache>();
             const uint32_t index = pose ? pose : uint32_t(&in - view.instances);
-            const uint32_t mode = (uint32_t(pc_brush) << 6) | (uint32_t(contact) << 4) | (uint32_t(cull) << 3) |
+            const uint32_t mode = (uint32_t(times != nullptr) << 7) | (uint32_t(pc_brush) << 6) | (uint32_t(contact) << 4) | (uint32_t(cull) << 3) |
                 (uint32_t(reverse_pc_faces) << 2) | (uint32_t(pc_body) << 1) |
                 uint32_t(query && query->retail_kdop);
             const auto level = projections->level;
-            const alc3::SweepMemo::Key key{start, dir, extent, min_z, best, best_rank, index, eligible, mode, level};
+            const alc3::SweepMemo::Key key{start, dir, extent, min_z, first_time, best_rank, index, eligible, mode, level};
             const uint32_t hash = vertex_hash(float_bits(start.x), float_bits(start.y), float_bits(start.z)) ^
                                   (index * 0x9e3779b1u) ^ vertex_hash(float_bits(dir.x), float_bits(dir.y), float_bits(dir.z));
             if (me_path_slow) {
@@ -3132,9 +3153,8 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             if (std::memcmp(&memo->key, &key, sizeof key) == 0) {
                 if (memo->rank != UINT32_MAX) {
                     const auto& group = level_groups_[in.groups[uint8_t(memo->source)]];
-                    best = memo->time;
-                    best_rank = memo->rank;
-                    hit = {true, best, add(start, mul(dir, best)), memo->normal,
+                    now_best(memo->time, memo->rank, uint8_t(memo->source));
+                    hit = {true, memo->time, add(start, mul(dir, memo->time)), memo->normal,
                            group.actor, group.component, memo->source, memo->triangle};
                     hit.depth = memo->depth;
                     hit.mesh_triangle = memo->ordinal;
@@ -3165,9 +3185,9 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         } else {
             stop = visit_alc3<true>(nodes, project, intersects, triangles);
         }
-        if (memo && (best != memo->key.best || best_rank != memo->key.best_rank)) {
+        if (memo && (first_time != memo->key.best || best_rank != memo->key.best_rank)) {
             memo->rank = best_rank;
-            memo->time = best;
+            memo->time = hit.time;
             memo->depth = hit.depth;
             memo->normal = hit.normal;
             memo->triangle = hit.triangle;
@@ -3579,6 +3599,13 @@ CollisionHit CollisionGeometry::trace_level(const Vec3& start, const Vec3& end, 
             for (auto& entry : *query->hits)
                 if (bsp_contact_at_start(entry, start, delta) && hit.time > 0.f) hit = entry;
     }
+    // One component against another, as in query_instanced.
+    const auto part = query ? query->part : LineTraceQuery::Part::All;
+    if (part == LineTraceQuery::Part::Bsp) return hit;
+    const ComponentTimes times(part == LineTraceQuery::Part::All ? Vec3{1, 0, 0} : delta, ray);
+    const auto time_of = [&](const CollisionHit& h) {
+        return part == LineTraceQuery::Part::All ? h.time : times.of(h.time, h.source);
+    };
     for (const auto& brush : moving_brushes_) {
         if (!brush->admits(only_component, extent)) continue;
         if (!only_component && query &&
@@ -3595,7 +3622,7 @@ CollisionHit CollisionGeometry::trace_level(const Vec3& start, const Vec3& end, 
         if (!candidate.hit) continue;
         candidate.triangle = -1;
         if (query && query->hits) query->collect(candidate);
-        if (!hit.hit || candidate.time < hit.time) hit = candidate;
+        if (!hit.hit || time_of(candidate) < time_of(hit)) hit = candidate;
     }
     for (const auto& replacement : replacement_meshes_) {
         if (only_component && only_component != replacement.first) continue;
@@ -3606,7 +3633,7 @@ CollisionHit CollisionGeometry::trace_level(const Vec3& start, const Vec3& end, 
         if (!candidate.hit) continue;
         candidate.triangle = -1;
         if (query && query->hits) query->collect(candidate);
-        if (!hit.hit || candidate.time < hit.time) hit = candidate;
+        if (!hit.hit || time_of(candidate) < time_of(hit)) hit = candidate;
     }
     return hit;
 }
