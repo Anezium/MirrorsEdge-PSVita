@@ -50,6 +50,11 @@ me_campaign_pursuit_jumps is red on this branch: the second cop falls off the ro
 away from his next node, and without the turn in the run (move 44, 0x01234440, me/guard-moves 1777590d) he takes a wide
 circle at 650 units a second. MEASURED with both branches merged: six jumps, six landings, the last at tick 545. Do not
 ship the jumps of the pursuit cops (3932146c) without me/guard-moves.
+The test counted a landing by the anchor alone and lost two or three of the eight jumps when the end of the landing drops two
+nodes in one tick. READ in the PC game: the poll asks twice in one tick (0x00ef8370, 0x00fa7b00), first for the jump
+(0x011ef480), then for the landing (0x011efca0), and in between 0x01237090 can put a cop whom she does not see on the node
+after it. The test takes his place on the last tick of the landing, same limit, and his anchor on that tick or the next.
+MEASURED: 42.9 and 50.8 units from the goal, then 335.6 and 215.6 on the next tick, 0.0 from the later node. Six of six.
 When merging, `forced_to_walk` is the same function on both branches: keep one, and `short_run` for `sharp_corner`.
 Still without a body on this branch: GetNavpointClosestToPoint 0x011eca20 and FindBestTaserSpot, both asked by the state
 Taser of the pursuit cop, and UpdatePlayerNavigationPointForShieldWall 0x01247ed0, which no script names.
