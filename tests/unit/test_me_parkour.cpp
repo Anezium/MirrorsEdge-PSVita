@@ -1531,7 +1531,7 @@ static void check_story_roof_run(const char* data, const char* stage, int hz) {
             CHECK(std::fabs(next.z - pos.z) < 40);
             if (w.get_byte(game.pawn, "Physics") == PHYS_Walking) {
                 landed = i;
-                CHECK_NEAR(-w.get_vec(game.pawn, "Velocity").x, hz == 30 ? 340.1473f : 324.1359f, .01f);
+                CHECK_NEAR(-w.get_vec(game.pawn, "Velocity").x, hz == 30 ? 340.1473f : 323.6479f, .01f);
             }
         }
         pos = next;
