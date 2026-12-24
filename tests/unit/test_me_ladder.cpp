@@ -836,7 +836,9 @@ TEST(me_ladder_flight_12037_contact_mix) {
         auto* ladder = runtime.linker.find("Escape_Intro.TheWorld.PersistentLevel.TdLadderVolume_0");
         if (!ladder || !game.pawn || !game.error.empty()) throw std::runtime_error("Flight start " + game.error);
         CHECK_EQ(ladder->export_index + 1, 12037);
-        me_keep_input_in_opening(world, "Escape_Intro_Spt.TheWorld.PersistentLevel.Main_Sequence", {"SeqAct_TdDisablePlayerInput_1"});
+        // The first tick of the opening also hangs her on the scene, and a session without scenes lets her fall from there.
+        me_keep_input_in_opening(world, "Escape_Intro_Spt.TheWorld.PersistentLevel.Main_Sequence",
+                                 {"SeqAct_TdDisablePlayerInput_1", "SeqAct_AttachToActor_3"});
         if (hz == 60) {
             for (const char* cue : {"TdGame.A_Material_Footstep.Metal_Ladder._02_Female_FootStepWalk",
                                     "TdGame.A_Material_Handstep.Metal_Ladder._21_Female_HandStepSoft"})
@@ -968,9 +970,10 @@ TEST(me_ladder_flight_12037_contact_mix) {
         for (const auto& g : gains) if (!expected.count(g)) std::printf("Flight %d gains %s\n", hz, g.c_str());
         CHECK(gains == expected);
         // The power without them, over the audit window: the levels of the build before those rules, the cistern
-        // without its 1.3 (-27.543 and -26.869 with it).
-        CHECK_NEAR(db(ladder_own), hz == 30 ? -44.455 : -44.846, .08);
-        CHECK_NEAR(db(cistern_own), hz == 30 ? -29.822 : -29.148, .08);
+        // without its 1.3. The sounds draw their wave, volume and pitch from one random stream, so what the opening plays
+        // before moves these numbers. They are those of the build before the rule of 0x00d1d770 with this same start.
+        CHECK_NEAR(db(ladder_own), hz == 30 ? -44.992 : -44.476, .08);
+        CHECK_NEAR(db(cistern_own), hz == 30 ? -29.473 : -28.551, .08);
         CHECK_NEAR(db(dialogue), hz == 30 ? -29.017 : -29.036, .08);
         check_notify_transform(*runtime.vm, world, game.pawn, *audio, contacts);
         check_groups(runtime);

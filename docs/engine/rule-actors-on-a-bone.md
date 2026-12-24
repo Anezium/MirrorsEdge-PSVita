@@ -47,7 +47,9 @@ Not played yet. The table above was read, not run.
 
 ## Limits and reuse
 The intro of the first chapter now takes her along from its first tick, also in a test that has no scene mode. The three tests
-of the first roof switch the intro off (`without_intro`). The real start has the same ticks as before: control at 1896 of 30 Hz.
+of the first roof switch the intro off (`without_intro`). The Flight ladder test
+(`me_ladder_flight_12037_contact_mix`) switches off the action that hangs her on the scene. Its four levels moved by up to
+0.6 dB, because the sounds before it draw from the same random stream. The build without this rule gives the same new levels. The real start has the same ticks as before: control at 1896 of 30 Hz.
 
 The PC places them each time the component moves, ours once a tick, after the pose. An actor that another one moves later in
 the same tick would leave them one tick behind. A first version placed them again at the end of the tick. In the bag, the
