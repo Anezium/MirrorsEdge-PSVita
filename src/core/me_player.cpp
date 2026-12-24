@@ -1144,14 +1144,12 @@ Object* best_local_target(World& w, Object* controller, float range, bool from_c
     Array list(controller, "LocalEnemies", PropKind::Struct);
     if (!list.values.num) return nullptr;
 
-    // GetMeleeTarget uses the pawn transform. GetAATarget uses the
-    // PlayerController.GetPlayerViewPoint result (CameraCache.POV in game).
+    // GetMeleeTarget uses the pawn transform, GetAATarget the camera.
     PlayerCameraPOV view;
-    if (!from_camera || !read_camera_cache(w.get_object(controller, "PlayerCamera"), &view)) {
-        auto* actor = from_camera ? w.get_object(controller, "ViewTarget") : nullptr;
-        if (!actor) actor = pawn;
-        view.location = w.get_vec(actor, "Location");
-        view.rotation = w.get_rot(actor, "Rotation");
+    if (from_camera) view = me_player_view(w, controller);
+    else {
+        view.location = w.get_vec(pawn, "Location");
+        view.rotation = w.get_rot(pawn, "Rotation");
     }
     float forward[3];
     rot_to_vector(view.rotation.pitch, view.rotation.yaw, forward);
@@ -1557,6 +1555,16 @@ float me_bot_combat_distance(World& w, Object* controller) {
     return pawn ? combat_distance(w, pawn, false, false) : kDefaultCombatDistance;
 }
 
+PlayerCameraPOV me_player_view(World& w, Object* controller) {
+    PlayerCameraPOV view;
+    if (read_camera_cache(w.get_object(controller, "PlayerCamera"), &view)) return view;
+    auto* actor = w.get_object(controller, "ViewTarget");
+    if (!actor) actor = w.get_object(controller, "Pawn");
+    view.location = w.get_vec(actor, "Location");
+    view.rotation = w.get_rot(actor, "Rotation");
+    return view;
+}
+
 void me_track_player_without_team(World& w, Object* controller) {
     auto* pawn = w.get_object(controller, "myPawn");
     if (!pawn) pawn = w.get_object(controller, "Pawn");
@@ -1831,12 +1839,18 @@ void me_tick_flare(World& w, Object* flare, Object* camera) {
     if (component && w.get_float(component, "Scale") != size) w.set_float(component, "Scale", size);
 }
 
+void me_set_material_scalar(Object* instance, Name parameter, float value) {
+    set_material_scalar(instance, parameter, value);
+}
+
 void me_tick_hud(Vm& vm, Object* hud, float dt) {
     auto& w = *vm.world;
     me_look_ahead(w, hud);
     if (w.get_bool(w.get_object(w.world_info(), "Game"), "TdPaused")) return;
     // PostRender gives the real time to the PC, one frame late.
-    step_hud_fade(vm, hud, dt, w.get_float(w.world_info(), "SavedDeltaSeconds"));
+    const float real = w.get_float(w.world_info(), "SavedDeltaSeconds");
+    step_hud_fade(vm, hud, dt, real);
     step_death_effect(w, hud, dt);
+    me_step_hud_effects(w, hud, dt, real);
 }
 }  // namespace amr

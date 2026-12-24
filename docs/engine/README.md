@@ -164,7 +164,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 203)
+## Behaviour of the original engine (`rule`, 205)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -304,6 +304,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A policeman without a way to the goal gets no route](rule-policeman-path-search.md) | game | host-proven | When no path led to the goal, a policeman walked to the node nearest to it. |
 | [A policeman's route starts where he stands](rule-policeman-route-start.md) | game | host-proven | Policemen went back to a node behind them before they left, and took other nodes than on the PC. |
 | [A pursuit helicopter can change its target between air nodes](rule-pursuit-helicopter.md) | game | host-proven | The pursuit helicopter could stay between the roofs for the rest of the chase after the pilot changed targets. |
+| [A runner whom she does not see stands at his next node at once](rule-runner-out-of-sight.md) | game | host-proven | The policemen who chase Faith over the roofs fell behind and never came back, where on the PC they keep up with her. |
 | [A running policeman leans into the curve](rule-policeman-leans-into-the-curve.md) | game | host-proven | A policeman who turned while he ran leaned to the outside of the curve. |
 | [A running policeman passes beside another one](rule-policeman-sidestep.md) | game | host-proven | A policeman who touched a colleague stopped against him, then started again. |
 | [A script asks a guard whether he can see her](rule-can-he-see-her.md) | game | host-proven | When she turns in the air near a guard who has her as his enemy, the script TdMove_180TurnInAir.HandleMoveAction calls Controller.CanSee. |
@@ -339,6 +340,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The clips of a scene call their steps, breath and blows](rule-scene-clip-events.md) | game | host-proven | The scenes played with the engine had their music and their voices, but not the sounds of their clips: no steps, no breath and no rustle of clothes of the player, no steps and no blows of the men. |
 | [The closest point of a movement volume starts from where the move is](rule-closest-sample-of-a-spline.md) | game | host-proven | On 2601 of 4000 inputs `FindClosestPointOnDSpline` gave another point than the PC, up to 3565 units away, and `GetSlopeOnSpline` differed on 3073. |
 | [The controller of a policeman stops with him, cuts his corners and remembers his route as on the PC](rule-guard-controller.md) | game | host-proven | The functions of `TdAIController` and `TdAIAnimationController` that the PC calls in chapters 0 and 1 had no comparison with the PC. |
+| [The effects of a hit on the screen, their strength tick by tick](rule-hud-hit-effects.md) | game | host-proven | When she is hit, the PC game shows a material over the picture: blood, a taser, a fall, a blow, a flash grenade, a loss of colour. |
 | [The fades of the HUD are drawn in the final colour pass, and a respawn opens from white](rule-hud-fades-in-the-colour-pass.md) | game | host-proven | The PC opens a respawn, a chapter and many cuts from white. |
 | [The four controller types of the options and the weapon zoom, on a pad with two shoulders](rule-controller-types.md) | game | host-proven | The option "controller type" changed nothing: the pad used a fixed table. |
 | [The functions of the pawn, compared with the PC program](rule-pawn-functions-against-the-pc.md) | game | host-proven | TdPawn and TdPlayerPawn have a native half on the PC. |

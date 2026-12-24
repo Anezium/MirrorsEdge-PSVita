@@ -209,7 +209,7 @@ target_sources(amr_core PRIVATE src/core/me_runtime.cpp src/core/me_world.cpp sr
   src/core/me_training.cpp src/core/me_matinee.cpp src/core/me_runner_vision.cpp src/core/me_navigation.cpp src/core/me_nav_octree.cpp
   src/core/me_path.cpp src/core/me_ai.cpp src/core/me_cover.cpp src/core/me_ragdoll.cpp src/core/me_helicopter.cpp
   src/core/me_helicopter_route.cpp
-  src/core/me_fade.cpp src/core/me_weapon_tick.cpp src/core/me_hud.cpp src/core/me_ui_pack.cpp src/core/me_save.cpp src/core/card_writer.cpp src/core/me_parkour.cpp
+  src/core/me_fade.cpp src/core/me_weapon_tick.cpp src/core/me_hud_effects.cpp src/core/me_hud.cpp src/core/me_ui_pack.cpp src/core/me_save.cpp src/core/card_writer.cpp src/core/me_parkour.cpp
   src/core/me_campaign.cpp src/core/me_sp01.cpp)
 # The interface of the PC game: base_*, data_* and widget_* files.
 file(GLOB AMR_UI_SOURCES CONFIGURE_DEPENDS "src/core/ui/*.cpp")

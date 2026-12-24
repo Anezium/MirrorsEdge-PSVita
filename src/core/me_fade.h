@@ -1,5 +1,7 @@
 #pragma once
 
+#include "names.h"
+
 namespace amr {
 
 class Vm;
@@ -43,6 +45,13 @@ void me_look_ahead(World& w, Object* hud);
 // ATdDirectionalFlareEmitter::TickSpecial 0x011b3270.
 void me_tick_flare(World& w, Object* flare, Object* camera);
 MeScreenFade me_screen_fade(World& w);
+void me_set_material_scalar(Object* instance, Name parameter, float value);
+// The TdHudEffect classes, me_hud_effects.cpp: a hit starts one, each tick moves the ones that run. `direction` is where
+// the blow or the fall came from, for the effects that have a DirectionName.
+void me_start_hud_effect(World& w, Object* effect, float strength, float direction);
+void me_step_hud_effect(World& w, Object* effect, float dt);
+void me_step_saturation_effect(World& w, Object* effect, float real);
+void me_step_hud_effects(World& w, Object* hud, float dt, float real);
 // True when each SeqAct_TdFadeEffect ends with the fade of the HUD, and not after its own FadeTime.
 bool me_fade_nodes_follow_hud(World& w);
 // 01258da0: a node without a player or a HUD does not wait.

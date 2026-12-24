@@ -684,13 +684,7 @@ void td_bot_td_set_rotation(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     Rot3 rotation{};
     vm.get_struct(f, &rotation, sizeof rotation);
     vm.finish(f);
-    auto& w = *vm.world;
-    const auto& math = UeMath::get();
-    const float flat = math.cos_u(rotation.pitch);
-    w.set_vec(self, "DirectionOfMovement", {flat * math.cos_u(rotation.yaw), flat * math.sin_u(rotation.yaw),
-                                            math.sin_u(rotation.pitch)});
-    write_int(w, self, "CurrentRotationSpeed", 0);
-    w.set_rot(self, "Rotation", rotation);
+    me_bot_set_rotation(*vm.world, self, rotation);
     const uint32_t applied = 1;
     if (result) std::memcpy(result, &applied, sizeof applied);
 }
@@ -2409,6 +2403,14 @@ bool Session::player_view(PlayerCameraPOV& view, std::string& error) const {
     return false;
 }
 }  // namespace amr::sp01
+
+void amr::me_bot_set_rotation(World& w, Object* pawn, Rot3 rotation) {
+    const auto& math = UeMath::get();
+    const float flat = math.cos_u(rotation.pitch);
+    w.set_vec(pawn, "DirectionOfMovement", {flat * math.cos_u(rotation.yaw), flat * math.sin_u(rotation.yaw), math.sin_u(rotation.pitch)});
+    sp01::write_int(w, pawn, "CurrentRotationSpeed", 0);
+    w.set_rot(pawn, "Rotation", rotation);
+}
 
 bool amr::me_bot_busy_crouching(World& w, Object* pawn) { return sp01::busy_crouching(w, pawn) != 0; }
 
