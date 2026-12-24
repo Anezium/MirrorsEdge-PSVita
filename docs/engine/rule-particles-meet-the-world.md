@@ -24,6 +24,7 @@ The runtime left the collision module of a particle out: no particle asked the w
 - `actor_trace_candidates` collects once per emitter and tick the actors that such rays can hit. The rays share it, and one
   group of movers.
 - The size of a particle is computed for these emitters only: the ray needs it.
+Trial switch: no_particle_hits.flag on the console, ME_NO_PARTICLE_HITS=1 on the host. No particle asks a ray then.
 
 ## Why it is safe
 Nothing in the game reads a particle: no guard, trigger or movement depends on it. Nothing moves between the rays of one

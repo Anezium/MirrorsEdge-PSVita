@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "particle_life.h"
 #include "particle_source.h"
 
 namespace amr::particles {
@@ -345,6 +346,7 @@ template<class V> void module(Lod& lod, const std::string& type, const V& fields
     auto raw = [&](const char* name) { return distribution(fields.field(name), visual); };
     // The clock side follows the particles that meet the world. The length of their ray is their size.
     if (!visual && (type == "ParticleModuleCollision" || type == "TdParticleModuleCollision")) {
+        if (particle_hits_off) return;
         m.kind = Kind::Collision;
         m.collision = std::make_shared<CollisionModule>();
         auto& c = *m.collision;
