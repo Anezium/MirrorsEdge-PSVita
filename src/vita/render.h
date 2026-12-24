@@ -47,8 +47,9 @@ namespace vita {
 
 using LogFn = void (*)(const char*);
 
-// beam_backs.flag: draws both sides of every beam of light, also where the back is dark (vita/beam_sides.h).
-inline bool beam_backs = false;
+// Beams of light (core/me_beam.h), to weigh them on the console. beam_slow.flag: the first programs, and both sides
+// of every beam. beam_backs.flag: only the second, so also backs that are known to be dark (vita/beam_sides.h).
+inline bool beam_slow = false, beam_backs = false;
 
 // The displayed loading buffer outlives GXM during a level change. The
 // next renderer adopts it as its front buffer without a second allocation.
@@ -597,13 +598,13 @@ private:
     bool create_haze_shader(LogFn log);
     // Additive light, added to the decoded frame: beams (core/me_beam.h) and baked surfaces.
     struct LightShaders {
-        Program vertex, fragment[3];  // cone, noise, baked
+        enum Constant { kMatrix, kCamera, kLight, kFade, kScroll, kConstants };
+        Program vertex, fragment;
         SceGxmVertexProgram* vs = nullptr;
-        SceGxmFragmentProgram* fs[3]{};
-        const SceGxmProgramParameter *wvp = nullptr, *camera = nullptr;
-        const SceGxmProgramParameter *light[3]{}, *fade[2]{}, *scroll = nullptr;
-        unsigned sampler[3]{};
-    } added_;
+        SceGxmFragmentProgram* fs = nullptr;
+        const SceGxmProgramParameter* in[2][kConstants]{};  // vertex program, pixel program: null where it has no use for one
+        unsigned sampler = 0;
+    } added_[3];  // cone; shaft or card; baked, after the vertex program of textured draws
     bool create_light_shaders(LogFn log);
     bool bind_added_light(const SceneMaterial& material, int slot, const float* wvp, const float* delta,
                           const Camera& camera, double seconds);

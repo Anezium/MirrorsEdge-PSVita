@@ -22,12 +22,14 @@ __nativecolor __regformat unsigned char4 main(
             uniform float4 uScroll)  // offsets of the two layers
 {
     float u = vRay.w, v = vView.w;
-    float facing = 2.0f * saturate(normalize(vView.xyz).z) - 1.0f;
+    // Both reads come before the branch: after it they would need a gradient of their own.
+    float first = tex2D(tex, float2(u * 0.3f, v * 0.01f) + uScroll.xy).g;
+    float second = tex2D(tex, float2(u * 0.2f, v * 0.01f) + uScroll.zw).g;
+    float facing = 2.0f * normalize(vView.xyz).z - 1.0f;
+    if (facing <= 0.0f) return frame;  // more than 60 degrees from the normal
     float ends = v * (1.0f - v);
     ends = lerp(ends, saturate(3.0f * ends * u * (1.0f - u)), uFade.z);
-    float light = facing * ends * (1.0f - v) * 5.0f *
-                  tex2D(tex, float2(u * 0.3f, v * 0.01f) + uScroll.xy).g *
-                  tex2D(tex, float2(u * 0.2f, v * 0.01f) + uScroll.zw).g;
+    float light = facing * ends * (1.0f - v) * 5.0f * first * second;
     float3 t = vRoom.xyz / max(abs(vRay.xyz), 0.001f);
     float room = min(t.x, min(t.y, t.z)) * vRoom.w;
     light *= saturate(uFade.x * vRoom.w + uFade.w) * saturate(uFade.y * room) * uLight.w;
