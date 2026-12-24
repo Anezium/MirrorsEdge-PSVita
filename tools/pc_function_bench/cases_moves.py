@@ -300,7 +300,7 @@ def moved(m, this, args):
     world, pawn, delta, rotation, flags, hit = this, *args
     at = m.objects['pawn'] + 0xE8
     m.uc.mem_write(at, struct.pack('<3f', *(real(a) + real(b) for a, b in zip(vector(m, at), vector(m, delta)))))
-    m.uc.mem_write(at + 12, m.uc.mem_read(rotation, 12))
+    m.uc.mem_write(at + 12, bytes(m.uc.mem_read(rotation, 12)))
     return 1
 
 
@@ -378,7 +378,7 @@ move('wall_run_tick', 0x12073C0, 0x12077A2, 'src/core/me_parkour.cpp:2091', 'TdM
      [DT, F('pawn.Physics', 'y', choices=[12, 12, 12, 2, 1]), F('pawn.VelocityMagnitude', 'f', 0, 900, edges=[.1]), F('pawn.MovementState', 'y', choices=[4, 5, 4, 5, 1]), F('self.bChangedConstraints', 'b'),
       F('self.MoveActiveTime', 'f', 0, 1, edges=[.3]), *axes('self.WallNormal', -1, 1), F('self.bHasReachedWall', 'b'), F('self.bStartMovingIntoWall', 'b'), *SPEED, *FLOOR,
       F('self.WallRunningVelocityStopLimit', 'f', -900, 0), F('self.WallRunningHorisontalFriction', 'f', 0, 3), F('self.WallRunningHorisontalAcceleration', 'f', 0, 1500),
-      F('self.WallRunningHorisontalDeceleration', 'f', 0, 1500), F('self.MaxContraintWorld', 'i', -70000, 70000), F('self.MinContraintWorld', 'i', -70000, 70000), *QUIET_PHYSICS],
+      F('self.WallRunningHorisontalDeceleration', 'f', 0, 1500), F('self.MaxContraintWorld', 'i', -70000, 70000), F('self.MinContraintWorld', 'i', -70000, 70000), *off('pawn.bDeleteMe'), *QUIET_PHYSICS],
      [*WALL, ('pawn.Physics', 'y'), ('self.MaxContraintWorld', 'i'), ('self.MinContraintWorld', 'i'), ('self.bChangedConstraints', 'b'), *fired('SetMove', 'FallingOffWall')],
      'UTdMove_WallRun::TickMove', events=['SetMove', 'FallingOffWall'], host='pre_move', code=[ROTATION], stubs={**ABOVE, 'TdPlayerPawn+0x1e0': Stub('setPhysics', 5, physics)}, note=ABOVE_NOTE)
 
