@@ -1,0 +1,108 @@
+"""The stack of the open scenes: random openings and closings by the PC program and by ours.
+
+    amr_me_ui <dir> stack <seed> <count> > file ; python stack.py file [...]
+
+Open 0x011e66c0, close 0x011e6d70, what a step of time says about the pause 0x011e74f0, and the functions behind them.
+The order of the calls to script with their values, the sounds, the scenes that stay and the keys that are wanted must be
+the same. The scenes have no widget, and are not copied.
+"""
+import pathlib, sys
+
+from bench import Tree, PROCESS_EVENT, PROCESS_DELEGATE
+
+OPEN, CLOSE, PAUSE, IS_ACTIVE = 0x154, 0x114, 0x1A0, 0xC237A0
+OUTER_MOST, TRANSIENT, DISK_SCENE, CURSOR = 0x11020D0, 0x1101A90, 0x11E6D10, 0x11E6870
+SOUND = 0xC30BD0
+VALUES = {'SceneActivated': 'f', 'OnSceneActivated': 'of', 'OnSceneDeactivated': 'o', 'OnTopSceneChanged': 'o',
+          'ActivateBGSaturation': 'ff', 'ConditionalPause': 'f'}
+
+
+def compare(path):
+    rows = [line.split('\t') for line in pathlib.Path(path).read_text(encoding='utf-8').splitlines()]
+    pc = Tree()
+    client = pc.object('UTdGameUISceneClient')
+    pc.put(pc.interaction, 'UUIInteraction', 'SceneClient', '<I', client)
+    pc.write(client + 0x28, '<I', pc.interaction)
+    pc.answer(OUTER_MOST, 1, lambda a: 0, 0)
+    pc.answer(TRANSIENT, 1, lambda a: 0, 0)
+    pc.answer(DISK_SCENE, 1, lambda a: 0, 0)
+    pc.answer(CURSOR, 1, lambda a: 0, 0)
+    scenes, checked, wrong, order = [], 0, 0, None
+
+    def who(at):
+        return scenes.index(at) if at in scenes else -1
+
+    def heard(name, at):
+        if name in VALUES or name.startswith('Scene'):
+            given = [pc.read(at + 4 * i, '<I') for i in range(len(VALUES.get(name, '')))]
+            text = ''.join(' %d' % (who(v) if k == 'o' else v & 1) for k, v in zip(VALUES.get(name, ''), given))
+            pc.calls.append((who(pc.this()), name + text))
+        return 0
+
+    table = pc.native['UUIScreenObject']['vtable']
+    pc.answer(pc.read(table + PROCESS_EVENT, '<I'), 3, lambda a: heard(pc.names.get(a[0], '?'), a[1]), 12)
+
+    def delegate(a):
+        if pc.names.get(a[0]) == 'GetSceneInputMode':
+            pc.write(a[3], '<B', pc.read(pc.this() + 0x1EC, '<B'))
+            return 0
+        return heard(pc.names.get(a[0], '?'), a[3]) if pc.read(a[2] + 4, '<I') else 0
+
+    pc.answer(pc.read(table + PROCESS_DELEGATE, '<I'), 5, delegate, 20)
+    pc.answer(SOUND, 3, lambda a: pc.calls.append((-1, 'sound ' + pc.names.get(a[0], 'None'))) or 1, 12)
+    for number, row in enumerate(rows):
+        kind, v = row[0], row[1:]
+        if kind == 'round':
+            scenes = []
+            pc.put(client, 'UGameUISceneClient', 'ActiveScenes', '<III', 0, 0, 0)
+            pc.write(client + 0x108, '<I', pc.read(client + 0x108, '<I') & ~0x10)
+        elif kind == 'scene':
+            at = pc.object('UTdUIScene')
+            scenes.append(at)
+            pc.write(at + 0x5C, '<I', 2)  # made already
+            pc.write(at + 0x160, '<II', pc.name(v[0]), 0)
+            pc.write(at + 0x1E4, '<I', int(v[1]) << 12 | int(v[2]) << 13 | int(v[3]) << 15)
+            pc.write(at + 0x24C, '<B', int(v[4]))
+            pc.write(at + 0x1EC, '<B', int(v[5]))
+            pc.write(at + 0x1F8, '<IIII', pc.name(v[6]), 0, pc.name(v[7]), 0)
+            for name, bound in zip(('OnSceneActivated', 'OnSceneDeactivated', 'OnTopSceneChanged'), v[8:]):
+                if int(bound):
+                    pc.put(at, 'UUIScene', '__%s__Delegate' % name, '<III', at, pc.name(name), 0)
+        elif kind in ('open', 'close', 'tick'):
+            order, pc.calls = (number + 1, *row), []
+            at, slots = scenes[int(v[0])], pc.read(client, '<I')
+            if kind == 'open':
+                made = pc.new('<I', 0)
+                pc.call(pc.read(slots + OPEN, '<I'), client, at, pc.player, made)
+                done = pc.read(made, '<I') != 0
+            elif kind == 'close':
+                done = pc.call(pc.read(slots + CLOSE, '<I'), client, at) != 0
+            else:
+                done, flags = True, pc.read(client + 0x108, '<I')
+                if flags & 0x10:
+                    pc.write(client + 0x108, '<I', flags & ~0x10)
+                    pc.call(pc.read(slots + PAUSE, '<I'), client)
+        else:
+            if kind == 'call':
+                mine = pc.calls.pop(0) if pc.calls else ('-', 'nothing')
+            elif kind == 'done':
+                mine = (int(done), *pc.calls)
+            elif kind == 'stack':
+                data, count = pc.read(client + 0xF8, '<II')
+                mine = [who(pc.read(data + 4 * i, '<I')) for i in range(count)]
+            else:
+                keys = pc.read(pc.interaction + pc.offset('UUIInteraction', 'bProcessInput'), '<I') & 1
+                mine = [keys, *(int(pc.call(IS_ACTIVE, client, f) != 0) for f in (1, 2, 4, 0x20))]
+            checked += 1
+            if [str(m).lower() for m in mine] != [m.lower() for m in v]:
+                wrong += 1
+                if wrong < 7:
+                    print('  line', number + 1, 'after', order, kind, '\n    ours', v, '\n    PC  ', mine)
+                if wrong > 40:
+                    break
+    print(pathlib.Path(path).name, checked, 'values,', wrong, 'different')
+    return wrong or not checked
+
+
+if __name__ == '__main__':
+    sys.exit(1 if sum(compare(p) for p in sys.argv[1:]) else 0)

@@ -223,7 +223,7 @@ int open(Linker& linker, const ConfigDb& config, float width, float height, cons
     for (const auto& path : scenes) {
         auto* source = linker.find(path);
         Object* scene = nullptr;
-        if (!source || !runtime.open(source, 0, &scene)) {
+        if (!source || !runtime.open(source, 0, &scene) || !scene) {
             std::fprintf(stderr, "%s did not open\n", path.c_str());
             continue;
         }
@@ -791,12 +791,107 @@ int sequences(Linker& linker, uint32_t seed, int count) {
     return 0;
 }
 
+// Random openings and closings of empty scenes, with the calls to script that they make and what stays open, for
+// tools/ui_tree_bench/stack.py.
+int stack(Linker& linker, uint32_t seed, int count) {
+    Vm vm(linker);
+    vm.register_core_natives();
+    World world(linker, vm);
+    ui::Runtime runtime(world, vm);
+    std::string error;
+    if (!runtime.bind_layout(&error)) return std::fprintf(stderr, "%s\n", error.c_str()), 1;
+    ui::add_base(runtime);
+    const auto dice = [&](uint32_t sides) {
+        seed = seed * 1664525u + 1013904223u;
+        return (seed >> 8) % sides;
+    };
+    runtime.client = vm.new_object(linker.find_class("TdGame.TdGameUISceneClient"), nullptr, names().make("Client"));
+    runtime.impl().player = vm.new_object(linker.find_class("Engine.LocalPlayer"), nullptr, names().make("Player"));
+    runtime.interaction = vm.new_object(linker.find_class("Engine.UIInteraction"), nullptr, names().make("Interaction"));
+    std::map<const Object*, int> number;
+    const auto who = [&](const Object* o) { return o && number.count(o) ? number[o] : -1; };
+    runtime.impl().probe = [&](Object* o, const std::string& what, bool* result) {
+        if (result) *result = true;
+        if (what.rfind("On", 0) != 0 && what.rfind("Scene", 0) != 0 && what.rfind("sound", 0) != 0 &&
+            what != "ActivateBGSaturation" && what != "ConditionalPause") return true;
+        std::string given;
+        if (what.rfind("sound", 0) != 0)
+            for (const auto& arg : *runtime.impl().given)
+                if (arg.kind == ui::Arg::Flag) given += arg.number ? " 1" : " 0";
+                else if (arg.kind == ui::Arg::Reference) given += " " + std::to_string(who(arg.object));
+        std::printf("call\t%d\t%s%s\n", who(o), what.c_str(), given.c_str());
+        return true;
+    };
+    for (int n = 0; n < count; ++n) {
+        number.clear();
+        array_resize(*reinterpret_cast<ScriptArray*>(const_cast<uint8_t*>(apt::property(runtime.client, "ActiveScenes").data)), 0,
+                     sizeof(Object*));
+        runtime.impl().pause_due = false;
+        std::vector<Object*> scenes;
+        std::printf("round\n");
+        for (int i = 0; i < 6; ++i) {
+            auto* scene = vm.new_object(linker.find_class("TdGame.TdUIScene"), runtime.client, names().make("Scene"));
+            number[scene] = i;
+            scenes.push_back(scene);
+            const std::string tag = "Tag" + std::to_string(i == 5 ? 0 : i);  // two of them have the same tag
+            world.set_name(scene, "SceneTag", names().make(tag));
+            world.set_bool(scene, "bInitialized", true);
+            std::printf("scene\t%s", tag.c_str());
+            for (const char* name : {"bPauseGameWhileActive", "bExemptFromAutoClose", "bSaveSceneValuesOnClose"}) {
+                world.set_bool(scene, name, dice(3) == 0);
+                std::printf("\t%d", int(world.get_bool(scene, name)));
+            }
+            for (const auto& byte : {std::pair<const char*, int>{"SaturateBackground", 3}, {"SceneInputMode", 6}}) {
+                const uint8_t value = uint8_t(dice(uint32_t(byte.second)));
+                std::memcpy(const_cast<uint8_t*>(apt::property(scene, byte.first).data), &value, 1);
+                std::printf("\t%d", int(value));
+            }
+            for (const char* name : {"SceneOpenedCue", "SceneClosedCue"}) {
+                world.set_name(scene, name, names().make(dice(2) ? "CueA" : "CueB"));
+                std::printf("\t%s", names().str(world.get_name(scene, name)).c_str());
+            }
+            for (const char* name : {"OnSceneActivated", "OnSceneDeactivated", "OnTopSceneChanged"}) {
+                ScriptDelegate bound{};
+                if (dice(2)) bound.object = scene, bound.function = names().make(name);
+                std::memcpy(const_cast<uint8_t*>(apt::property(scene, (std::string("__") + name + "__Delegate").c_str()).data),
+                            &bound, sizeof bound);
+                std::printf("\t%d", int(bound.object != nullptr));
+            }
+            std::printf("\n");
+        }
+        for (int step = 0; step < 14; ++step) {
+            auto* scene = scenes[dice(6)];
+            const uint32_t what = dice(5);
+            std::printf("%s\t%d\n", what < 3 ? "open" : what < 4 ? "close" : "tick", who(scene));
+            bool done = true;
+            if (what < 3) {
+                Object* made = nullptr;
+                runtime.open(scene, 0, &made);
+                done = made != nullptr;
+            } else if (what < 4) {
+                done = runtime.close(scene);
+            } else if (runtime.impl().pause_due) {
+                runtime.impl().pause_due = false;
+                runtime.impl().given = nullptr;
+                std::printf("call\t-1\tConditionalPause %d\n", int(ui::interface_active(runtime, 4)));
+            }
+            std::printf("done\t%d\nstack", done);
+            const auto list = apt::property(runtime.client, "ActiveScenes").array();
+            for (int32_t i = 0; i < list.num; ++i) std::printf("\t%d", who(static_cast<Object**>(list.data)[i]));
+            std::printf("\nactive\t%d", int(world.get_bool(runtime.interaction, "bProcessInput")));
+            for (const uint32_t flag : {1u, 2u, 4u, 0x20u}) std::printf("\t%d", int(ui::interface_active(runtime, flag)));
+            std::printf("\n");
+        }
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     const std::string command = argc > 3 ? argv[2] : "";
     if (command != "reach" && !((command == "places" || command == "open" || command == "press") && argc > 5) &&
-        !(command == "drive" && argc > 5) && !((command == "anim" || command == "sequences") && argc > 4)) {
+        !(command == "drive" && argc > 5) && !((command == "anim" || command == "sequences" || command == "stack") && argc > 4)) {
         std::fprintf(stderr, "usage: %s <dir> reach <Package.Scene>...\n"
                              "       %s <dir> places|open <width> <height> <Package.Scene>...\n"
                              "       %s <dir> drive <Package.Scene> <seed> <orders>\n", argv[0], argv[0], argv[0]);
@@ -838,6 +933,7 @@ int main(int argc, char** argv) {
     }
     if (command == "drive")
         return drive(linker, argv[3], uint32_t(std::strtoul(argv[4], nullptr, 10)), std::atoi(argv[5]));
+    if (command == "stack") return stack(linker, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
     if (command == "sequences")
         return sequences(linker, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
     if (command == "anim") return animate(linker, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));

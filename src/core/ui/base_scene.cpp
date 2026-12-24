@@ -167,6 +167,12 @@ void set_saturation(Runtime& r) {
     event_call(r, r.client, "ActivateBGSaturation", {on, true});
 }
 
+// GameUISceneClient 188, 0x00c2e410
+void scenes_changed(Runtime& r) {
+    update_input(r);
+    r.impl().pause_due = true;
+}
+
 }  // namespace
 
 int32_t player_count(Runtime& r) { return r.impl().player ? 1 : 0; }
@@ -246,6 +252,7 @@ void activate_scene(Runtime& r, Object* scene) {  // client 194, 0x00c22ee0
         if (ops.can_accept_focus(r, scene, player)) ops.set_focus(r, scene, nullptr, player);
     }
     set_number(scene, "LastPlayerIndex", 0);
+    scenes_changed(r);
     uncover(r, scene, true);
 }
 
@@ -268,6 +275,7 @@ bool deactivate_scene(Runtime& r, Object* scene) {  // client 198, 0x00c2c8c0
         leave(r, above);
         forget_input(r, above);
     }
+    if (depth == 1) scenes_changed(r);
     if (depth == 1 && scenes.num) uncover(r, static_cast<Object**>(scenes.data)[scenes.num - 1], false);
     --depth;
     return true;
@@ -276,22 +284,19 @@ bool deactivate_scene(Runtime& r, Object* scene) {  // client 198, 0x00c2c8c0
 bool Runtime::open(Object* source, int32_t, Object** opened) {  // 0x00c22e00, 0x011e66c0
     if (opened) *opened = nullptr;
     auto* player = impl_->player;
-    bool done = false;
     if (source && !scene_by_tag(*this, world.get_name(source, "SceneTag"), player))
         if (auto* scene = initialize_scene(*this, source, player)) {
             activate_scene(*this, scene);
             if (opened) *opened = scene;
-            done = true;
         }
     set_saturation(*this);
-    if (done) update_input(*this);
-    return done;
+    return opened != nullptr;
 }
 
 bool Runtime::close(Object* scene) {  // 0x00c22e90, 0x011e6d70
     auto* open = scene ? scene_by_tag(*this, world.get_name(scene, "SceneTag"), world.get_object(scene, "PlayerOwner"))
                        : nullptr;
-    if (open) deactivate_scene(*this, open), update_input(*this);
+    if (open) deactivate_scene(*this, open);
     set_saturation(*this);
     return open != nullptr;
 }
@@ -349,6 +354,10 @@ void Runtime::tick(float dt) {
     const std::vector<Object*> scenes(static_cast<Object**>(list.data), static_cast<Object**>(list.data) + list.num);
     pass_time(*this, dt);
     update_input(*this);
+    if (impl_->pause_due) {  // 0x011e74f0
+        impl_->pause_due = false;
+        event_call(*this, client, "ConditionalPause", {interface_active(*this, 4)});
+    }
     for (auto* scene : scenes)  // 0x00c55a40
         if (sequence_of(scene)) tick_widgets(*this, scene, dt);
     for (auto* scene : scenes) {

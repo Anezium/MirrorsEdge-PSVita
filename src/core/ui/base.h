@@ -61,6 +61,8 @@ struct Runtime::Impl {
     std::unordered_map<const Class*, std::unique_ptr<ActionOps>> actions;
     // For the bench: hears every call of a script, and answers it in place of the script when it returns true.
     std::function<bool(Object* self, const std::string& what, bool* result)> probe;
+    const std::vector<struct Arg>* given = nullptr;  // what the call that the probe hears was given
+    bool pause_due = false;  // the scenes changed: the game is told at the next step whether it must stand still
     std::set<std::string> unwritten;       // classes of operations that wait for their code
     void (*restyle)(Runtime&, Object* widget) = nullptr;  // 0x00c81910, given by the data part
     void (*scene_shown)(Runtime&, Object* scene) = nullptr;  // before the first focus, given by the data part
@@ -185,6 +187,7 @@ std::vector<Object*> key_listeners(Runtime& r, Object* scene, Name key, int32_t 
 bool scene_input(Runtime& r, Object* scene, InputEvent event);  // UIScene 23C, true: no scene below may have it
 void forget_input(Runtime& r, Object* scene);
 void update_input(Runtime& r);
+bool interface_active(Runtime& r, uint32_t flags);  // IsUIActive 0x00c237a0
 void pass_time(Runtime& r, float dt);
 void add_input(Runtime& r);
 

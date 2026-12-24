@@ -268,30 +268,14 @@ UI_NATIVE(FindSceneByTag) {
     if (out) put_object(out, scene_by_tag(*running, tag, player));
 }
 
-bool interface_active(uint32_t flags) {  // 0x00c237a0
-    auto& w = running->world;
-    const auto list = apt::property(running->client, "ActiveScenes").array();
-    if (flags & 0x20u) return list.num > 0;
-    for (int32_t i = 0; i < list.num; ++i) {
-        auto* scene = static_cast<Object**>(list.data)[i];
-        if (!scene) continue;
-        if (flags & 1u && w.get_name(scene, "SceneTag") == names().make("Transient")) return true;
-        if (flags & 2u && w.get_byte(scene, "SceneInputMode")) return true;
-        if (flags & 4u && w.get_bool(scene, "bPauseGameWhileActive")) return true;
-        if (flags & 8u && w.get_bool(scene, "bDisplayCursor")) return true;
-        if (flags & 0x10u && w.get_bool(scene, "bEnableScenePostProcessing") && !w.get_bool(scene, "bHidden") &&
-            w.get_float(scene, "Opacity") > 0.f) return true;
-    }
-    return false;
-}
 UI_NATIVE(IsUIActive) {
     const int32_t flags = vm.get_int(f);  // none given: 0, and the answer is no
     vm.finish(f);
-    if (out) put_bool(out, interface_active(uint32_t(flags)));
+    if (out) put_bool(out, interface_active(*running, uint32_t(flags)));
 }
 UI_NATIVE(CanUnpauseInternalUI) {  // 0x00c1edb0
     vm.finish(f);
-    if (out) put_bool(out, !interface_active(4));
+    if (out) put_bool(out, !interface_active(*running, 4));
 }
 // The mouse cursor and the input flags of the PC follow the scenes; here the runtime asks the scenes each time.
 UI_NATIVE(Nothing) { vm.finish(f); }
@@ -417,6 +401,22 @@ UI_NATIVE(SetParent) {
 
 }  // namespace
 
+bool interface_active(Runtime& r, uint32_t flags) {  // 0x00c237a0
+    auto& w = r.world;
+    const auto list = apt::property(r.client, "ActiveScenes").array();
+    if (flags & 0x20u) return list.num > 0;
+    for (int32_t i = 0; i < list.num; ++i) {
+        auto* scene = static_cast<Object**>(list.data)[i];
+        if (!scene) continue;
+        if (flags & 1u && w.get_name(scene, "SceneTag") == names().make("Transient")) return true;
+        if (flags & 2u && w.get_byte(scene, "SceneInputMode")) return true;
+        if (flags & 4u && w.get_bool(scene, "bPauseGameWhileActive")) return true;
+        if (flags & 8u && w.get_bool(scene, "bDisplayCursor")) return true;
+        if (flags & 0x10u && w.get_bool(scene, "bEnableScenePostProcessing") && !w.get_bool(scene, "bHidden") &&
+            w.get_float(scene, "Opacity") > 0.f) return true;
+    }
+    return false;
+}
 void add_natives(Runtime& r) {
     running = &r;
     const struct { const char* path; NativeFn run; } natives[] = {

@@ -423,6 +423,7 @@ bool event_call(Runtime& r, Object* o, const char* name, const std::vector<Arg>&
                 std::snprintf(text, sizeof text, " %d %.9g %.9g %u ", int(arg.input.event), arg.input.delta, arg.input.dt, arg.input.modifiers);
                 what += " " + names().str(arg.input.key) + text + names().str(arg.input.alias);
             }
+        r.impl().given = &args;
         if (r.impl().probe(o, what, result)) return true;
     }
     return r.world.event_parms(
