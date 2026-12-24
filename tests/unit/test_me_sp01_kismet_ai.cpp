@@ -2604,6 +2604,46 @@ TEST(me_arms_stay_behind_a_turn_of_the_view) {
     });
 }
 
+// 01222D50 and 012220C0. She looks down: her arms and what they hold turn as far as the view, her chest does not. A pistol
+// in one hand is held by the right arm alone when she stands, a run or a heavy weapon takes both.
+TEST(me_her_arms_follow_the_view_up_and_down) {
+    both_poses([&](World& w, sp01::Session&, Object* pawn) {
+        auto* tree = animtree_runtime(w, w.get_object(pawn, "Mesh1p"));
+        auto* controller = w.get_object(pawn, "Controller");
+        CHECK(tree && controller);
+        if (!tree || !controller) return;
+        const auto rotation = w.get_rot(controller, "Rotation");
+        const auto walk = w.get_byte(pawn, "CurrentWalkingState"), arms = w.get_byte(pawn, "WeaponAnimState");
+        const auto arm = [&](const char* bone) {
+            Quat q{};
+            CHECK(tree->bone_transform(names().make(bone), 2, nullptr, &q));
+            return q;
+        };
+        const auto look = [&](int pitch) { w.set_rot(controller, "Rotation", {pitch, w.get_rot(pawn, "Rotation").yaw, 0}); };
+        struct Case { int walk, arms; bool left, right; };
+        for (const Case c : {Case{4, 0, true, true}, Case{0, 3, true, true}, Case{0, 2, true, false}, Case{0, 0, false, false}}) {
+            w.set_byte(pawn, "CurrentWalkingState", uint8_t(c.walk));
+            w.set_byte(pawn, "WeaponAnimState", uint8_t(c.arms));
+            look(0);
+            for (int k = 0; k < 40; ++k) tree->tick(1.f / 30.f);
+            const Quat level[] = {arm("SpineXLeft"), arm("SpineXRight")};
+            look(-6000);
+            tree->tick(0);
+            const Quat down[] = {arm("SpineXLeft"), arm("SpineXRight")};
+            for (int i = 0; i < 2; ++i) {
+                const auto &a = level[i], &b = down[i];
+                const float cosine = std::abs(a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w);
+                const float turned = 2.f * std::acos(std::min(cosine, 1.f)) * 10430.378f;
+                std::printf("    walk %d arms %d %s %.0f\n", c.walk, c.arms, i ? "right" : "left", double(turned));
+                CHECK_NEAR(turned, (i ? c.right : c.left) ? 6000.f : 0.f, 30.f);
+            }
+        }
+        w.set_byte(pawn, "CurrentWalkingState", walk);
+        w.set_byte(pawn, "WeaponAnimState", arms);
+        w.set_rot(controller, "Rotation", rotation);
+    });
+}
+
 // The sway of her two arms is one pair of controls that both bones name. The PC ticks it once in a tick.
 TEST(me_arms_sway_once_in_a_tick) {
     both_poses([&](World& w, sp01::Session&, Object* pawn) {
