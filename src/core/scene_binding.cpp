@@ -114,21 +114,22 @@ SceneBindingState binding_state(const SceneBinding& b, World& w, const Streaming
     return s;
 }
 // Appends a binding for each actor that wears a body of the scene, and tells the bodies where theirs are.
-// Returns the actors whose cooked mesh is not the one they show.
+// Returns the actors whose cooked mesh must not show. One with a mesh that the scene does not hold (a scene cooked
+// before the bodies) keeps its cooked mesh.
 std::vector<const Object*> add_wearers(std::vector<SceneBinding>& bs, const World& w,
                                        std::vector<std::pair<uint32_t, uint32_t>>& ranges) {
     const size_t placed = bs.size();
     std::vector<const Object*> swapped;
     ranges.assign(placed, {0, 0});
     const auto& swaps = w.mesh_swaps();
-    for (const auto& s : swaps) if (s.mesh != s.placed) swapped.push_back(s.actor);
-    std::sort(swapped.begin(), swapped.end());
-    if (swapped.empty()) return swapped;
+    if (swaps.empty()) return swapped;
     struct Look { const World::MeshSwap* swap; std::string mesh, level; };
     std::vector<Look> looks;
-    for (const auto& s : swaps)
-        if (s.mesh && s.mesh != s.placed && s.actor->outer)
-            looks.push_back({&s, s.mesh->path(), s.actor->outer->path()});
+    for (const auto& s : swaps) {
+        if (s.mesh == s.placed || !s.actor->outer) continue;
+        if (s.mesh) looks.push_back({&s, s.mesh->path(), s.actor->outer->path()});
+        else swapped.push_back(s.actor);
+    }
     for (size_t i = 0; i < placed && !looks.empty(); ++i) {
         if (!bs[i].body()) continue;
         const uint32_t first = uint32_t(bs.size());
@@ -140,10 +141,12 @@ std::vector<const Object*> add_wearers(std::vector<SceneBinding>& bs, const Worl
             b.level = it->level;
             std::memcpy(b.baked_actor, bs[i].baked_actor, sizeof b.baked_actor);
             bs.push_back(std::move(b));
+            swapped.push_back(it->swap->actor);
             it = looks.erase(it);
         }
         ranges[i] = {first, uint32_t(bs.size()) - first};
     }
+    std::sort(swapped.begin(), swapped.end());
     return swapped;
 }
 SceneBindingState body_state(std::pair<uint32_t, uint32_t> range) {

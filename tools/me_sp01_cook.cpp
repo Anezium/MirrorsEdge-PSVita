@@ -46,6 +46,7 @@
 #include "me_diffuse_material.h"
 #include "me_material_states.h"
 #include "me_lightmaps.h"
+#include "me_mesh_bodies.h"
 #include "me_mover_light.h"
 #include "me_scene_writer.h"
 #include "me_sky.h"
@@ -1162,8 +1163,44 @@ struct Cook {
         });
     }
 
-    void component(Object* obj) {
-        auto* asset = value<Object*>(obj, "StaticMesh", PropKind::Object);
+    // Every mesh that an action can give to actors of its level, once: where the first of them stands, with its light.
+    // The live scene shows it for each actor that wears it (core/scene_binding.h).
+    void collect_bodies(Object* op) {
+        const auto targets = mesh_targets(op);
+        auto* body = targets.empty() ? nullptr : value<Object*>(op, "NewStaticMesh", PropKind::Object);
+        if (!body) return;
+        for (auto* actor : targets) {
+            auto* mesh = me_primary_mesh(actor);
+            SceneBinding ignored;
+            if (actor->package != op->package || !mesh || mesh->outer != actor || !capture_scene_binding(mesh, &ignored)) {
+                std::cout << "body left out: " << body->path() << " for " << actor->path() << '\n';
+                continue;
+            }
+            const auto materials = value<ScriptArray>(mesh, "Materials", PropKind::Array);
+            for (int i = 0; i < materials.num; ++i)
+                if (static_cast<Object**>(materials.data)[i])
+                    std::cout << "body with a material of its actor: " << actor->path() << '\n';
+            const auto pose = local_pose(mesh);
+            const auto [it, fresh] = bodies.try_emplace(std::pair<Object*, Object*>{actor->outer, body}, pose);
+            if (fresh) component(mesh, body);
+            else if (it->second != pose)
+                std::cout << "body at another place in its actor: " << actor->path() << '\n';
+        }
+    }
+
+    // What the matrix of the actor does not hold.
+    static std::array<float, 13> local_pose(Object* mesh) {
+        const auto t = value<Vec3>(mesh, "Translation", PropKind::Struct), s = value<Vec3>(mesh, "Scale3D", PropKind::Struct),
+                   v = value<Vec3>(mesh->outer, "PrePivot", PropKind::Struct),
+                   a = value<Vec3>(mesh->outer, "DrawScale3D", PropKind::Struct);
+        const auto r = value<Rot3>(mesh, "Rotation", PropKind::Struct);
+        return {t.x, t.y, t.z, s.x, s.y, s.z, v.x, v.y, v.z, value<float>(mesh, "Scale", PropKind::Float),
+                float(r.pitch), float(r.yaw) + float(r.roll) * 65536.f, a.x * a.y * a.z < 0 ? -1.f : 1.f};
+    }
+    std::map<std::pair<Object*, Object*>, std::array<float, 13>> bodies;  // level and mesh
+
+    void component(Object* obj, Object* body = nullptr) {
+        auto* asset = body ? body : value<Object*>(obj, "StaticMesh", PropKind::Object);
         if (!asset || !obj->outer || !obj->outer->cls) { ++absent; return; }
         const auto owner = obj->outer->cls->name;
         const auto array = value<ScriptArray>(obj, "Materials", PropKind::Array);
@@ -1173,10 +1210,14 @@ struct Cook {
             if (static_cast<Object**>(array.data)[i]) ++non_null_slots;
         SceneBinding binding;
         const bool bound = capture_scene_binding(obj, &binding);
+        if (body) {
+            binding.actor = SceneBinding::any_actor;
+            binding.component = body->path();
+        }
         // Keep other dynamic actors in the audit, with ordinary unbound draws.
         const bool mobile = bound || (campaign && apt::is_a(obj->outer, "DynamicSMActor"));
         if (gathering && mobile) return;
-        const bool hidden_game = flag(obj, "HiddenGame") || flag(obj->outer, "bHidden");
+        const bool hidden_game = body || flag(obj, "HiddenGame") || flag(obj->outer, "bHidden");
         if ((!mobile && hidden_game) || owner == names().make("CameraActor")) {
             ++hidden;
             return;
@@ -1187,7 +1228,7 @@ struct Cook {
             throw std::runtime_error(asset->path() + ": " + why);
         std::vector<MeLightMap> lods;
         auto* light_source = obj->export_index < 0 ? obj->archetype : obj;
-        if (!gathering && !read_me_lightmaps(lk, light_source, &lods, &why)) throw std::runtime_error(obj->path() + ": " + why);
+        if (!gathering && !body && !read_me_lightmaps(lk, light_source, &lods, &why)) throw std::runtime_error(obj->path() + ": " + why);
         const auto* light = lods.empty() ? nullptr : &lods[0];
         const auto channel = mesh.lightmap_channel;
         if (light && light->type == MeLightMap::Type::Atlas &&
@@ -1200,7 +1241,7 @@ struct Cook {
         }
         const auto first_draw = scene.draws.size(), first_vertex = scene.vertices.size();
         const Transform pose(obj);
-        if (!gathering && strip::physx_group(obj->outer) == strip::Group::Remove) {
+        if (!gathering && !body && strip::physx_group(obj->outer) == strip::Group::Remove) {
             strip::Box box;
             for (const auto& v : mesh.vertices) box.add(pose.point(v.pos));
             replacements.emplace_back(box, obj->path());
@@ -1228,7 +1269,7 @@ struct Cook {
                 ++waiting;
                 continue;
             }
-            if (campaign && s.index_count && (mobile || apt::is_a(mat, "MaterialInstance")))
+            if (campaign && !body && s.index_count && (mobile || apt::is_a(mat, "MaterialInstance")))
                 list_mutable(obj, mat, s.source_index, hidden_game);
             RenderMesh local;
             const auto& src = dome_section_mesh(mat, mesh, local);
@@ -1276,7 +1317,7 @@ struct Cook {
                 if (glows(scene.draws[j])) scene.draws[j].lightmap_index = -1;
             ++atlas_lit;
         }
-        decals_of(obj, first_draw, bound ? int32_t(scene.bindings.size()) - 1 : -1);
+        if (!body) decals_of(obj, first_draw, bound ? int32_t(scene.bindings.size()) - 1 : -1);
         ++placed;
     }
 
@@ -1848,6 +1889,7 @@ struct Cook {
         if (kind == names().make("StaticMeshComponent") && me_placed_actor(obj->outer) &&
             !(obj->flags & RF_ArchetypeObject)) component(obj);
         if (auto* inherited = me_inherited_mesh(obj)) component(inherited);
+        if (!gathering) collect_bodies(obj);
         if (!chapter && me_placed_actor(obj) && apt::is_a(obj, "Light")) place_light(obj);
         if (me_placed_actor(obj) && apt::is_a(obj, "SkeletalMeshActor")) hanging(obj);
         if (kind == names().make("Model") && obj->outer && obj->outer->cls &&
