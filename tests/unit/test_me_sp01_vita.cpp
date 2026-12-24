@@ -8318,3 +8318,50 @@ TEST(me_flight_roof_edge_landing) {
     CHECK_EQ(w.get_byte(pawn, "Physics"), 1);
     CHECK_NEAR(player.place().z, 13244.9f, .3f);
 }
+
+// The PC opens the map again to resume a checkpoint, so its clock starts at zero. A reload after a death goes on in the
+// same world. At "Cops" she falls 7.8 m at once: the game lets her roll without a button in the first 1.2 s of a world.
+TEST(me_sp01_a_resumed_checkpoint_starts_the_clock_at_zero) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data || !stage) {
+        std::puts("    SKIP: ME_SP01_DATA and ME_SP01_STAGE unset");
+        return;
+    }
+    Sp01VitaSession session;
+    Sp01VitaOptions options;
+    options.root = data;
+    options.stage = stage;
+    options.language = "FRA";
+    std::string why;
+    if (!session.boot(options, why) || !session.start(why) || !session.advance_to_playable_start(why))
+        throw std::runtime_error(why);
+    auto& w = session.story().scene.world;
+    PadSample idle;
+    idle.dt = 1.f / 30;
+    const auto seconds = [&] { return w.get_float(w.world_info(), "TimeSeconds"); };
+    CHECK_EQ(seconds(), 0.f);
+    for (int i = 0; i < 9; ++i) CHECK(session.tick_pad(idle));
+    CHECK_NEAR(seconds(), .3f, 1e-4f);
+
+    if (!session.resume_checkpoint("Cops", why)) throw std::runtime_error(why);
+    CHECK_EQ(seconds(), 0.f);
+    CHECK_EQ(w.time(), 0.);
+    auto* pawn = w.get_object(w.local_player()->controller(), "Pawn");
+    const Vec3 from = w.get_vec(pawn, "Location");
+    for (int i = 0; i < 75; ++i) CHECK(session.tick_pad(idle));
+    const Vec3 to = w.get_vec(pawn, "Location");
+    const float forward = std::hypot(to.x - from.x, to.y - from.y);
+    const int health = apt::property(pawn, "Health").as<int>(PropKind::Int);
+    std::printf("    Cops after 2.5 s: down %.0f, forward %.0f, health %d\n", double(from.z - to.z), double(forward),
+                health);
+    CHECK(from.z - to.z > 700.f);
+    CHECK_EQ(health, 100);
+    CHECK(forward > 250.f);  // PC 325
+
+    const float before = seconds();
+    CHECK(session.story().reload_last_checkpoint());
+    CHECK_EQ(seconds(), before);
+    CHECK(session.tick_pad(idle));
+    CHECK(seconds() > before);
+}

@@ -772,6 +772,18 @@ void check_groups(MeRuntime& runtime) {
     groups.update(device, 4., gains);
     CHECK_NEAR(gains[index("DialogueRadio")], .45f, .00001);
     CHECK_NEAR(gains[index("DialogueAI")], .7f, .00001);
+    // A checkpoint that is resumed starts the clock at zero. A fade that runs goes on, for the time it had left.
+    CHECK(groups.set_volume(names().make("VO"), 1.f));
+    set("CurrentMode", uint8_t(2));
+    set("SoundModeStartTime", 10.);
+    set("SoundModeEndTime", 12.);
+    groups.update(device, 10., gains);
+    CHECK_NEAR(gains[index("InGameSFX")], 1.f, .00001);
+    groups.update(device, 0., gains);
+    groups.update(device, 1., gains);
+    CHECK_NEAR(gains[index("InGameSFX")], .85f, .00001);
+    groups.update(device, 2., gains);
+    CHECK_NEAR(gains[index("InGameSFX")], .7f, .00001);
 }
 } // namespace
 
