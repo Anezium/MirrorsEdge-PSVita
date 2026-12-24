@@ -1,10 +1,16 @@
 #pragma once
 
 #include <cstdint>
+#include <cstdlib>
 #include <map>
 #include <string>
 
 namespace amr {
+
+// Trial switch: a level that comes into view starts no read ahead in its own tick, nor in the one after.
+// reads_after_show.flag, ME_READS_AFTER_SHOW. A read that the game asked for never waits.
+inline bool reads_after_show = std::getenv("ME_READS_AFTER_SHOW") != nullptr;
+constexpr int kReadsAfterShow = 2;
 
 // One gate per chapter, owned by the game thread. Workers return tickets to
 // the owner, never call the gate. Use the canonical package name from the

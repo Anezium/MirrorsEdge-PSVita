@@ -382,4 +382,32 @@ TEST(level_resident_a_change_without_a_read_keeps_the_prediction) {
     CHECK(d.settle({"Here", "Next"}, {}));
     CHECK_EQ(d.resident.reads(), 2u);
 }
+
+// reads_after_show: the frame that shows a level starts no read ahead, the second one after it does.
+// A read that the game waits for starts at once.
+TEST(level_resident_guesses_can_wait_after_a_show) {
+    struct Restore { bool was = amr::reads_after_show; ~Restore() { amr::reads_after_show = was; } } restore;
+    for (const bool wait : {false, true}) {
+        amr::reads_after_show = wait;
+        Pack pack({{"Here", 0, small}, {"Next", 1, small}, {"Asked", 2, small}});
+        Display d(pack);
+        auto gate = d.resident.share_gate();
+        CHECK(!d.resident.wait_ended());
+        CHECK(d.update({"Here"}, {"Next"}));
+        CHECK(d.drawn() == Names{"Here"});
+        CHECK_EQ(d.resident.reads(), wait ? 1u : 2u);
+        if (!wait) { CHECK(!d.resident.wait_ended()); continue; }
+        CHECK(!d.resident.wait_ended());
+        CHECK(d.update({"Here"}, {"Next"}));  // another reason to look changes nothing
+        CHECK_EQ(d.resident.reads(), 1u);
+        CHECK(d.resident.wait_ended());
+        CHECK(d.update({"Here"}, {"Next"}));
+        CHECK_EQ(d.resident.reads(), 2u);
+        CHECK(!d.resident.wait_ended());
+        CHECK(d.settle({"Here"}, {"Next"}));
+        d.requests = {{"Asked", gate->request("Asked")}};
+        CHECK(d.update({"Here", "Next"}, {}));
+        CHECK_EQ(d.resident.reads(), 3u);
+    }
+}
 } // namespace

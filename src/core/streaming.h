@@ -448,6 +448,7 @@ private:
     uint64_t patience_deadline(const Slice& job);
     void note_requests(const std::vector<StreamingState::Action>& actions);
     void prepare_ahead();
+    void note_reads();
     void advance_private(Slice& job, unsigned& units, uint64_t deadline, bool patient = false);
     LevelStreamGate host_gate_;
     LevelStreamGate* gate_ = &host_gate_;
