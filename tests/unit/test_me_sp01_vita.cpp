@@ -6690,6 +6690,45 @@ TEST(me_flight_a_vault_ends_with_a_last_step) {
     check("first tick after it", 1, {8550.60f, 38166.55f, 3882.16f});
 }
 
+// A jump to the side from a hang is a clip that carries her. The PC moves her by the step her mesh took one tick before
+// (00EFC460): the first tick stands still, and she keeps the speed of the last step when the clip ends. Places of the PC
+// at 60 ticks a second, c011844_left_1.
+TEST(me_flight_a_clip_carries_her_one_tick_later) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "after_intro_flight");
+    FlightLift game{session};
+    auto ticks = [&](int count, uint32_t buttons = 0, bool left = false) {
+        for (int i = 0; i < count; ++i) {
+            PadSample pad{};
+            pad.dt = 1.f / 60;
+            pad.buttons = buttons;
+            if (left) pad.lx = 0;
+            if (!session.tick_pad(pad)) throw std::runtime_error("game stopped");
+        }
+    };
+    game.ticks(30);
+    ticks(4, MeL2);
+    game.put({15544.5f, -5408.7f, 11864.2f}, 16384);
+    game.w.set_float(game.pawn(), "EnterFallingHeight", 11864.2f);
+    ticks(90);
+    struct Row { int tick, move; float y, z; };
+    constexpr Row pc[] = {{0, 10, -5408.998f, 11844.200f}, {1, 10, -5408.461f, 11847.100f}, {2, 10, -5407.924f, 11849.999f},
+        {3, 10, -5407.412f, 11852.882f}, {56, 10, -5378.031f, 12011.731f}, {72, 10, -5362.812f, 12032.607f},
+        {91, 10, -5342.269f, 12030.737f}, {92, 1, -5341.156f, 12030.737f}, {93, 1, -5340.191f, 12029.150f},
+        {97, 1, -5337.457f, 12029.150f}};
+    int now = -1;
+    for (const auto& at : pc) {
+        for (; now < at.tick; ++now) ticks(1, now + 1 < 6 ? MeL1 : 0, now + 1 < 60);
+        const auto p = game.w.get_vec(game.pawn(), "Location");
+        std::printf("    tick %d: state %d, off by %.3f %.3f\n", at.tick, game.move(), double(p.y - at.y), double(p.z - at.z));
+        CHECK_EQ(game.move(), at.move);
+        CHECK_NEAR(p.y, at.y, .1f);
+        CHECK_NEAR(p.z, at.z, .1f);
+    }
+}
+
 // The first wave of the Plaza: where and when each policeman appears. GOG
 // 41238 at a fixed 1/30 s, recorded frame by frame from 01bPlaza_Tunnels.
 // A bot is created hidden and stands still for eleven ticks of setup. Only
