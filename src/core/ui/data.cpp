@@ -158,17 +158,22 @@ bool start_data(Runtime& rt, Object* player, std::string* error) {
         }
         rt.stores = make(rt, "Engine.DataStoreClient", rt.interaction);
     }
+    if (!start_online(rt, error)) return false;
     start_stores(rt, rt.stores, player);
     return true;
 }
 void stop_data(Runtime& rt) {
     if (owner() == &rt) owner() = nullptr;
+    forget_save(rt);
+    forget_skin();
 }
 
 void add_data(Runtime& rt) {
     add_stores(rt);
     add_resources(rt);
     add_profile(rt);
+    add_online(rt);
+    add_styles(rt);
     StoreOps ops;
     ops.get = get;
     ops.set = set;

@@ -384,6 +384,16 @@ GAME(FieldIndex) {
     if (r) put_int(r, StringList::find(self, names().str(field)));
 }
 
+// 012845d0. Filtered or not, the list of this store counts the same rows (00cd17f0).
+GAME(ProviderCount) {
+    const Name field = vm.get_name(f);
+    vm.get_bool(f);
+    vm.finish(f);
+    const auto* list = rows_of(self, names().str(field));
+    const int32_t count = list ? int32_t(list->size()) : 0;
+    if (r) std::memcpy(r, &count, sizeof count);
+}
+
 #undef TEXT
 #undef GAME
 
@@ -402,6 +412,7 @@ void add_resources(Runtime& rt) {
         {"UIDataStore_TdGameData.GetCheckpointNameFromIndex", CheckpointName},
         {"UIDataStore_TdGameData.GetCheckpointNameFromIndexAndMap", CheckpointNameOfMap},
         {"UIDataStore_TdGameData.GetCheckpointImageMarkupFromIndex", CheckpointImage},
+        {"UIDataStore_TdGameResource.GetProviderCount", ProviderCount},
         {"UIDataStore_TdStringList.FindStr", FindText},
         {"UIDataStore_TdStringList.GetFieldIndex", FieldIndex}};
     for (const auto& native : natives) rt.vm.register_native(std::string("TdGame.") + native.name, native.run);

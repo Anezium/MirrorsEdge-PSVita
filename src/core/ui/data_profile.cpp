@@ -706,11 +706,170 @@ class PlayerData : public Provider {
 
 }  // namespace
 
+// A run of a time trial: the times between, the whole time, the mean speed and the distance, in one block.
+// Its setting must be a raw one.
+static bool raw_setting(Object* self, int32_t id) {
+    const auto map = Settings(self).mapping(id);
+    return map.data && Settings::type(map) == Raw && Settings(self).data(id);
+}
+static void SetStretch(Vm& vm, Frame& f, Object* self, uint8_t* r) {  // 011b9930
+    const int32_t id = vm.get_int(f);
+    const float total = vm.get_float(f);
+    alignas(8) uint8_t room[16] = {};
+    const auto* times = reinterpret_cast<const ScriptArray*>(vm.get_ref(f, room));
+    std::string block;
+    if (times->data && times->num > 0) block.assign(static_cast<const char*>(times->data), size_t(times->num) * sizeof(float));
+    const float rest[3] = {total, vm.get_float(f), vm.get_float(f)};
+    vm.finish(f);
+    const uint32_t done = raw_setting(self, id);
+    block.append(reinterpret_cast<const char*>(rest), sizeof rest);
+    if (done) Settings(self).data(id).set_bytes(Blob, block);
+    if (r) std::memcpy(r, &done, sizeof done);
+}
+static void GetStretch(Vm& vm, Frame& f, Object* self, uint8_t* r) {  // 011b9b10
+    const int32_t id = vm.get_int(f);
+    alignas(8) uint8_t room[4][16] = {};
+    auto* total = vm.get_ref(f, room[0]);
+    auto* times = reinterpret_cast<ScriptArray*>(vm.get_ref(f, room[1]));
+    auto* speed = vm.get_ref(f, room[2]);
+    auto* distance = vm.get_ref(f, room[3]);
+    vm.finish(f);
+    const std::string block = raw_setting(self, id) ? Settings(self).data(id).bytes() : std::string();
+    const uint32_t done = block.size() >= 3 * sizeof(float);
+    if (done) {
+        const size_t between = block.size() - 3 * sizeof(float);
+        const int32_t had = times->num;
+        array_resize(*times, had + int32_t(between / sizeof(float)), sizeof(float));
+        if (between) std::memcpy(static_cast<uint8_t*>(times->data) + size_t(had) * sizeof(float), block.data(), between);
+        std::memcpy(total, block.data() + between, sizeof(float));
+        std::memcpy(speed, block.data() + between + 4, sizeof(float));
+        std::memcpy(distance, block.data() + between + 8, sizeof(float));
+    }
+    if (r) std::memcpy(r, &done, sizeof done);
+}
+static void GetStretchTotal(Vm& vm, Frame& f, Object* self, uint8_t* r) {  // 011b37b0
+    const int32_t id = vm.get_int(f);
+    alignas(8) uint8_t room[16] = {};
+    auto* total = vm.get_ref(f, room);
+    vm.finish(f);
+    const std::string block = raw_setting(self, id) ? Settings(self).data(id).bytes() : std::string();
+    const uint32_t done = block.size() >= 3 * sizeof(float);
+    if (done) std::memcpy(total, block.data() + block.size() - 12, sizeof(float));
+    if (r) std::memcpy(r, &done, sizeof done);
+}
+
+// 011c2600 fills the settings 501 to 549 with the keys of the keyboard out of TdInput.ini. There is no keyboard
+// here, and the pages that show them are not reachable: they stay as the scripts made them.
+static void NoKeys(Vm& vm, Frame& f, Object*, uint8_t*) {
+    vm.get_object(f);
+    vm.finish(f);
+}
+
 void profile_defaults(World& world, Object* profile) {
     const Settings all(profile);
     all.defaults(world);
     const auto* config = world.game_config();
     if (auto data = all.data(kSubtitles); data && config && same_text(config->language, "FRA")) data.set_int(1);
+}
+
+bool setting_number(const Object* profile, int32_t id, float& out) {
+    return Settings(const_cast<Object*>(profile)).ranged(id, out);
+}
+bool setting_default(const Object* profile, int32_t id, float& out) {
+    const auto list = apt::property(profile, "DefaultSettings");
+    for (int32_t i = 0; i < list.array().num; ++i) {
+        if (id_of(list.element(i)) != id) continue;
+        const auto held = data_of(list.element(i));
+        out = *held.type == Float ? held.real() : float(held.whole());
+        return true;
+    }
+    return false;
+}
+bool setting_limits(const Object* profile, int32_t id, float& low, float& high) {
+    float step;
+    bool whole;
+    return Settings(const_cast<Object*>(profile)).range(id, low, high, step, whole);
+}
+bool set_setting_number(Object* profile, int32_t id, float value) {
+    auto held = Settings(profile).data(id);
+    if (!held) return false;
+    if (*held.type == Float) held.set_float(value);
+    else held.set_int(int32_t(value));
+    return true;
+}
+void append_settings_version(Object* profile) { Settings(profile).append_version(); }
+
+void copy_settings(const Object* from, Object* to) {
+    const auto source = apt::property(from, "ProfileSettings");
+    const Settings all(to);
+    for (int32_t i = 0; i < source.array().num; ++i) {
+        const auto entry = source.element(i);
+        const int32_t id = id_of(entry);
+        const auto list = apt::property(to, "ProfileSettings");
+        if (i >= list.array().num) {
+            all.append(*entry.field("Owner").data, id).copy(data_of(entry));
+            continue;
+        }
+        const auto target = list.element(i);
+        *const_cast<uint8_t*>(target.field("Owner").data) = *entry.field("Owner").data;
+        std::memcpy(const_cast<uint8_t*>(target.field("ProfileSetting").field("PropertyId").data), &id, sizeof id);
+        data_of(target).copy(data_of(entry));
+    }
+}
+
+// Each setting: number, type, then two words, or the size and the bytes of a text or a block.
+std::vector<uint8_t> take_settings(const Object* profile) {
+    std::vector<uint8_t> out;
+    auto word = [&](int32_t value) {
+        for (int shift = 0; shift < 32; shift += 8) out.push_back(uint8_t(uint32_t(value) >> shift));
+    };
+    const auto list = apt::property(profile, "ProfileSettings");
+    word(list.array().num);
+    for (int32_t i = 0; i < list.array().num; ++i) {
+        const auto held = data_of(list.element(i));
+        word(id_of(list.element(i)));
+        word(*held.type);
+        if (*held.type == String || *held.type == Blob) {
+            const auto bytes = held.bytes();
+            word(int32_t(bytes.size()));
+            out.insert(out.end(), bytes.begin(), bytes.end());
+        } else {
+            word(*held.first);
+            word(*held.second);
+        }
+    }
+    return out;
+}
+bool put_settings(Object* profile, const std::vector<uint8_t>& content) {
+    size_t at = 0;
+    bool good = true;
+    auto word = [&]() -> int32_t {
+        if (content.size() - at < 4) return good = false, 0;
+        uint32_t value = 0;
+        for (int shift = 0; shift < 32; shift += 8) value |= uint32_t(content[at++]) << shift;
+        return int32_t(value);
+    };
+    const Settings all(profile);
+    for (int32_t left = word(); good && left > 0; --left) {
+        const int32_t id = word(), type = word(), first = word();
+        const bool bytes = type == String || type == Blob;
+        const int32_t second = bytes ? 0 : word();
+        if (!good || type < Empty || type > Blob) return false;
+        auto held = all.data(id);
+        if (held && *held.type != type && *held.type != Empty) held = {};  // another meaning than ours
+        if (!bytes) {
+            if (!held) continue;
+            held.clear();
+            *held.type = uint8_t(type);
+            *held.first = first;
+            *held.second = second;
+            continue;
+        }
+        if (first < 0 || size_t(first) > content.size() - at) return false;
+        if (held) held.set_bytes(DataType(type), std::string(content.begin() + ptrdiff_t(at), content.begin() + ptrdiff_t(at) + first));
+        at += size_t(first);
+    }
+    return good && at == content.size();
 }
 
 void add_profile(Runtime& rt) {
@@ -733,6 +892,10 @@ void add_profile(Runtime& rt) {
         {"GetRangedProfileSettingValue", GetRanged}};
     for (const auto& native : natives)
         rt.vm.register_native(std::string("Engine.OnlineProfileSettings.") + native.name, native.run);
+    rt.vm.register_native("TdGame.TdProfileSettings.SetTTStretchTime", SetStretch);
+    rt.vm.register_native("TdGame.TdProfileSettings.GetTTStretchTime", GetStretch);
+    rt.vm.register_native("TdGame.TdProfileSettings.GetTTStretchTotalTimeOnly", GetStretchTotal);
+    rt.vm.register_native("TdGame.TdProfileSettings.ResetKeysToDefault", NoKeys);
     rt.vm.register_native("TdGame.TdProfileSettings.SetToDefaults", GameSetToDefaults);
 }
 

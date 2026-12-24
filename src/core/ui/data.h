@@ -11,6 +11,8 @@
 #include "core/ui/ui.h"
 #include "core/vm.h"
 
+namespace amr { struct MeProfile; }
+
 namespace amr::ui {
 
 struct Field {
@@ -84,10 +86,33 @@ void stop_data(Runtime&);
 // Every setting at the value a new player has (011b9780).
 void profile_defaults(World& world, Object* profile);
 
+// The settings of a profile, by the number of the PC. False when the profile has no such setting.
+bool setting_number(const Object* profile, int32_t id, float& out);
+bool setting_default(const Object* profile, int32_t id, float& out);
+bool setting_limits(const Object* profile, int32_t id, float& low, float& high);
+bool set_setting_number(Object* profile, int32_t id, float value);
+void copy_settings(const Object* from, Object* to);  // 011999f0
+void append_settings_version(Object* profile);
+// All of them as the content of settings.sav. put_settings keeps the value of what the content does not name.
+std::vector<uint8_t> take_settings(const Object* profile);
+bool put_settings(Object* profile, const std::vector<uint8_t>& content);
+
+// The services behind Engine.GameEngine.GetOnlineSubsystem: start_data makes them before the stores.
+bool start_online(Runtime&, std::string* error);
+// Where the settings of the player live between two runs. Without it they last until the end.
+// `profile` is the one of the game, what the menus change is in it at once.
+void set_save(Runtime&, MeProfile* profile, const std::string& dir);
+void forget_save(Runtime&);
+
+void forget_skin();
+// Runtime::style for a state that no widget has to be in. `state` may be a template.
+bool style_in_state(Runtime&, const uint8_t* reference, const Object* state, StyleValue& out);
+
 // Each file adds its classes.
 void add_stores(Runtime&);
 void add_resources(Runtime&);
 void add_profile(Runtime&);
+void add_online(Runtime&);
 void add_styles(Runtime&);
 
 }  // namespace amr::ui
