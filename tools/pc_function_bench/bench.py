@@ -247,7 +247,7 @@ class PcSide:
         out = []
         for key, kind in case.outputs:
             if key == 'ret':
-                v = int(ret != 0) if kind == 'b' else ret & 0xFF if kind == 'y' else ret
+                v = int(ret != 0) if kind == 'b' else ret & 0xFF if kind == 'y' else self.numbers.get(ret, 0xFFFFFFFF) if kind == 'r' else ret
             elif not self.stored(key):
                 v = self.log.get(key, preset(key, kind))
             else:

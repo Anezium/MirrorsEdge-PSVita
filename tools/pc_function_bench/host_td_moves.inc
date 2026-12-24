@@ -258,4 +258,57 @@ const pcbench::Register barge_list("barge_targets", in_world([](Bench& b, Object
         }
     }
 }));
+
+// The bar. Whether it holds a point is the answer of the case.
+std::function<bool(const Vec3&)> bar_holds;
+pcbench::Maker on_a_bar(std::function<void(Bench&, Object* move, Object* pawn)> call) {
+    return in_world([call](Bench& b, Object* move, Object* pawn) {
+        bar_holds = [&b](const Vec3& at) {
+            static_cast<MoveWorld&>(*collision_world()).keep("point", at);
+            return b.loose("holds") != 0;
+        };
+        me_swing_holds = [](World&, Object*, Vec3 at) { return bar_holds(at); };
+        call(b, move, pawn);
+    });
+}
+const pcbench::Register shimmy("swing_shimmy", on_a_bar([](Bench& b, Object* move, Object*) { me_swing_shimmy(b.world, move, b.number("dt")); }));
+const pcbench::Register swing_tick("swing_tick", on_a_bar([](Bench& b, Object* move, Object* pawn) { me_advance_swing(b.world, pawn, actor_shape(b.world, pawn), move, b.number("dt")); }));
+const pcbench::Register swing_after("swing_after", on_a_bar([](Bench& b, Object* move, Object* pawn) { post_physics_move(b.world, pawn, move, b.number("dt")); }));
+// The natives of a bar, with one number or one place.
+pcbench::Maker bar_native(const char* name) {
+    return on_a_bar([name](Bench& b, Object* move, Object*) {
+        auto* fn = b.world.linker().find_function(move->cls, names().make(name));
+        std::vector<uint8_t> parms(size_t(fn->props_size) + 16, 0);
+        for (const Property* p : fn->own_props) {
+            if (!(p->prop_flags & CPF_Parm) || p->prop_flags & CPF_ReturnParm) continue;
+            if (p->pk == PropKind::Struct) { const Vec3 v = vector(b, "place"); std::memcpy(parms.data() + p->offset, &v, sizeof v); }
+            else std::memcpy(parms.data() + p->offset, &b.number("number"), 4);
+        }
+        b.vm.call(move, fn, parms.data(), true);
+        const auto* out = parms.data() + fn->return_prop->offset;
+        if (fn->return_prop->pk == PropKind::Struct) for (int k = 0; k < 3; ++k) std::memcpy(&b.loose("out+" + std::to_string(4 * k)), out + 4 * k, 4);
+        else b.loose("ret") = fn->return_prop->pk == PropKind::Bool ? bool_get(fn->return_prop, out) : word(out, fn->return_prop->pk);
+    });
+}
+const pcbench::Register bar_point("bar:CanShimmy", bar_native("CanShimmy"));
+const pcbench::Register bar_place("bar:GetPawnLocation", bar_native("GetPawnLocation"));
+const pcbench::Register bar_angle("bar:GetPawnAngle", bar_native("GetPawnAngle"));
+const pcbench::Register bar_next("swing_target", in_world([](Bench& b, Object* move, Object*) {
+    uint32_t asked = 0;
+    auto& world = static_cast<MoveWorld&>(*collision_world());
+    auto* target = me_swing_target(b.world, move, [&](const Vec3& start, const Vec3& end, const Vec3& extent, SweepHit& hit) {
+        const auto n = asked++;  // the volumes of `on_the_line` in cases_moves.py
+        if (n < 2 || n == 10) {
+            const auto key = "trace" + std::to_string(n + 1);
+            world.keep(key + ".start", start), world.keep(key + ".end", end), world.keep(key + ".extent", extent);
+        }
+        const auto which = b.loose(n < 2 ? "way" + std::to_string(n) : "way2");
+        if (!which) return false;
+        hit.actor = b.object(which == 1 ? "volume" : which == 2 ? "other" : "ladder");
+        hit.location = vector(b, "place");
+        return true;
+    });
+    b.loose("traces") = asked;
+    b.loose("ret") = number(b, &target);
+}));
 }  // namespace

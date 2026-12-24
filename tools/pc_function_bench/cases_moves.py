@@ -55,7 +55,7 @@ def fire(m, this, args):
     name = next((k for k, v in EVENTS.items() if v[0] == args[0]), None)
     key = f'event.{name}'
     m.log[key] = m.log.get(key, 0) + 1
-    for argument, (at, kind) in ARGUMENTS.get(name, {}).items():
+    for argument, (at, kind) in ARGUMENTS.get(name, {}).items() if args[1] else ():  # a class can have the event without the argument
         v = struct.unpack('<I', m.uc.mem_read(args[1] + at, 4))[0]
         m.log[f'{key}.{argument}'] = v & 0xFF if kind == 'y' else v & 1 if kind == 'b' else 1 + sorted(m.objects).index(next(k for k, o in m.objects.items() if o == v)) if kind == 'r' and v else v
     if name in ANSWERS:
@@ -687,3 +687,78 @@ move('melee_tick', 0x1208A10, 0x1208D1F, 'src/core/me_parkour.cpp:2030', 'TdMove
      objects={'controller': 'TdPlayerController', 'victim': 'TdBotPawn', 'floor': 'StaticMeshActor'}, tables=SINES, note=ABOVE_NOTE + '. The bone is at the origin, and she has her target already',
      stubs={**ABOVE, 0xC14910: Stub('SingleLineCheck', 7, struck), 0xB82C30: Stub('the net mode', 0, lambda m, this, args: 0), 0xD1A9D0: Stub('GetBoneLocation', 4, at_origin), 0x11C3390: Stub('cast', 0, as_a('victim'))},
      code=[(0xF2E010, 0xF2E05B), (0x1172090, 0x11720B8), (0x116F1C0, 0x116F3DD), (0x695D40, 0x695E94), (0x11F2EB0, 0x11F309C), (0x1172060, 0x117208E), (0x4250E0, 0x42519E), UNIT_AXES])
+
+
+# On a bar.
+def near_the_bar(values, r):
+    """Every other row she already hangs close to it."""
+    if r.random() < .5:
+        for k in range(3):
+            values[f'pawn.Location+{4 * k}'] = bits(real(values[f'self.SwingLocation+{4 * k}']) + r.uniform(-60, 60) - 50 * (k == 2))
+
+
+def arc_sine(m, this, args):
+    """The asin of the C library, that takes its argument from the x87 stack."""
+    return math.asin(m.x87(0))
+
+
+def inverse(m, this, args):
+    """D3DXMatrixInverse, of a rotation only."""
+    to, _, of = args
+    v = struct.unpack('<16I', m.uc.mem_read(of, 64))
+    m.uc.mem_write(to, struct.pack('<16I', *(v[4 * (n % 4) + n // 4] for n in range(16))))
+    return to
+
+
+def holds(m, this, args):
+    """AVolume::Encompasses."""
+    for k in range(3):
+        m.log[f'point+{4 * k}'] = args[k]
+    return m.log['values']['holds']
+
+
+def on_the_line(m, this, args):
+    """UWorld::MultiLineCheck for movement volumes."""
+    _, end, start, extent, flags, source, light = args
+    n = m.log['traces'] = m.log.get('traces', 0) + 1
+    if flags != 0x408:
+        raise BenchFailure(f'asks for {flags:x}')
+    if n < 3 or n == 11:
+        for name, at in (('end', end), ('start', start), ('extent', extent)):
+            for k, v in enumerate(vector(m, at)):
+                m.log[f'trace{n}.{name}+{4 * k}'] = v
+    given, at = m.log['values'], m.spans_by_label['record']
+    which = given[f'way{min(n - 1, 2)}']
+    if which:
+        m.uc.mem_write(at, struct.pack('<5I', 0, m.objects[('volume', 'other', 'ladder')[which - 1]], *(given[f'place+{4 * k}'] for k in range(3))))
+    return at if which else 0
+
+
+SHIMMY_CODE = [(0x11F3290, 0x11F332B), (0x11F27E0, 0x11F280E)]
+BAR = dict(objects={'volume': 'TdSwingVolume', 'node': 'AnimNodeSequence'}, refs={'self.Volume': 'volume', 'self.CustomAnimNode': 'node'}, stubs={0xF03FE0: Stub('AVolume::Encompasses', 3, holds)})
+GRIP = [*axes('self.SwingLocation', -5000, 5000), *axes('self.BarDirection', -1, 1)]
+SHIMMYING = [F('self.bIsShimmying', 'b'), F('node.NodeTotalWeight', 'f', 0, 1), F('self.ShimmyVelocity', 'f', -100, 100), F('self.ShimmyTime', 'f', -.1, 1), F('holds', 'i', choices=[0, 1, 1])]
+POINT = [(f'point+{4 * k}', 'f') for k in range(3)]
+SHIMMIED = [*[(f'self.SwingLocation+{4 * k}', 'f') for k in range(3)], ('self.ShimmyTime', 'f'), ('event.AbortShimmy', 'i'), *POINT]
+SHAFT = [*axes('self.SwingDirection', -1, 1), F('self.SwingPendulumLength', 'f', 50, 150)]
+LIVE = off('volume.bDeleteMe')
+move('swing_shimmy', 0x11F3170, 0x11F3287, 'src/core/me_swing.cpp:85', 'TdMove_Swing', [DT, *SHIMMYING, *GRIP, *LIVE], SHIMMIED, 'UTdMove_Swing::UpdateShimmy', events=['AbortShimmy'], code=SHIMMY_CODE, host='swing_shimmy', **BAR)
+move('swing_can_shimmy', 0x11F3290, 0x11F332B, 'src/core/me_swing.cpp:67', 'TdMove_Swing', [F('number', 'f', -20, 20), F('self.Volume', 'r:volume', choices=[0, 1, 1, 1]), *GRIP, F('holds', 'i', choices=[0, 1]), *LIVE], [('ret', 'b'), *POINT],
+     'UTdMove_Swing::CanShimmy', args=['number'], ret='b', host='bar:CanShimmy', **{**BAR, 'refs': {}})
+move('swing_place', 0x11F3330, 0x11F342F, 'src/core/me_swing.cpp:155', 'TdMove_Swing', [F('number', 'f', -3.2, 3.2), *GRIP[:3], *SHAFT], [(f'out+{4 * k}', 'f') for k in range(3)], 'UTdMove_Swing::GetPawnLocation',
+     args=['&out', 'number'], blocks={'out': 12}, host='bar:GetPawnLocation', code=[(0x4250E0, 0x42519E)])
+move('swing_angle', 0x11F8FB0, 0x11F91AA, 'src/core/me_swing.cpp:162', 'TdMove_Swing', [*axes('place', -5000, 5000), *GRIP[:3], *SHAFT[:3]], [('ret', 'f')], 'UTdMove_Swing::GetPawnAngle', args=[f'place+{4 * k}' for k in range(3)], ret='f',
+     host='bar:GetPawnAngle', code=[(0x4250E0, 0x42519E), ROTATION, UNIT_AXES, (0x44A940, 0x44A95F)], tables=SINES, stubs={0x148E49C: Stub('D3DXMatrixInverse', 3, inverse), 0x13118EA: Stub('asin', 0, arc_sine, '1')},
+     note='the inverse of a rotation is taken as exact, and asin is the one of this computer')
+SWUNG = [('self.SwingVelocity', 'f'), ('self.SwingAngle', 'f'), ('self.bIsInterpolatingInto', 'b'), ('event.OnMoveTimer', 'i'), *[(f'pawn.Location+{4 * k}', 'f') for k in range(3)]]
+move('swing_tick', 0x120B800, 0x120BBFD, 'src/core/me_swing.cpp:220', 'TdMove_Swing',
+     [DT, F('pawn.Role', 'y', choices=[3]), F('self.SwingAngle', 'f', -3.2, 3.2, edges=[0]), F('self.SwingVelocity', 'f', -5, 5, edges=[0]), F('self.MaxSwingVelocity', 'f', 1, 6), F('pawn.MoveActionHint', 'y', choices=[0, 3, 4, 3, 4]), F('self.bIsInterpolatingInto', 'b'),
+      F('self.bIsTurning', 'b'), *SHIMMYING, *GRIP, *SHAFT, *PLACE, F('self.MoveActiveTime', 'f', 0, 1), F('self.AnimBlendTime', 'f', .1, 1, far=False), F('volume.bSnapToCenter', 'b'), *axes('volume.Location', -5000, 5000), *SHAPE, *LIVE],
+     [*SWUNG, *SHIMMIED], 'UTdMove_Swing::TickMove', events=['OnMoveTimer', 'AbortShimmy'], host='swing_tick', note='the class above is answered', shape=lambda values, r: near_the_bar(values, r),
+     **also(also(BODY, BAR), dict(stubs={**ABOVE, 0xEEDBF0: Stub('AActor::SetLocation', 3, lambda m, this, args: m.uc.mem_write(this + 0xE8, struct.pack('<3I', *args)) or 1)}, code=[*SHIMMY_CODE, (0x11F3170, 0x11F3287), (0x11F3330, 0x11F342F), (0x4250E0, 0x42519E)])))
+move('swing_after', 0x11F8E20, 0x11F8FAE, 'src/core/me_swing.cpp:262', 'TdMove_Swing', [DT, *TIMER, F('pawn.Role', 'y', choices=[3]), F('pawn.MovementState', 'y', choices=[60]), *off('pawn.bDeleteMe'), F('self.SwingAngle', 'f', -3.2, 3.2)], [*TIMER_OUT, *fired('SetPawnRotation')], 'UTdMove_Swing::vf_11C', events=['OnMoveTimer', 'SetPawnRotation'],
+     host='swing_after')
+move('swing_target', 0x1206770, 0x12069C9, 'src/core/me_swing.cpp:125', 'TdMove_Swing',
+     [*axes('unused', -1, 1), *axes('place', -5000, 5000), F('self.MaxSwingVelocity', 'f', 1, 6), F('self.SwingVelocity', 'f', -6, 6), *axes('volume.Location', -5000, 5000), *SHAFT[:3], F('way0', 'i', choices=[0, 1, 1, 2, 3]), F('way1', 'i', choices=[0, 1, 2, 3]), F('way2', 'i', choices=[0, 1, 2, 3]), F('pawn.bCollideWorld', 'b'), *LIVE],
+     [('ret', 'r'), ('pawn.bCollideWorld', 'b'), *[(f'trace{n}.{k}+{4 * i}', 'f') for n in (1, 2, 11) for k in ('start', 'end', 'extent') for i in range(3)]], 'UTdMove_Swing::CheckForTargetVolume', args=[f'unused+{4 * k}' for k in range(3)], ret='i', world=True, host='swing_target',
+     code=[LOCAL_TRACE], objects={'volume': 'TdSwingVolume', 'other': 'TdSwingVolume', 'ladder': 'TdLadderVolume'}, refs={'self.Volume': 'volume'}, stubs={0xC10F70: Stub('MultiLineCheck', 7, on_the_line), 0x1204140: Stub('cast', 0, as_a('volume', 'other'))}, note='the volumes on the way are answered')
