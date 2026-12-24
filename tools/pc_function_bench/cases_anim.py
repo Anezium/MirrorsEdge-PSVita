@@ -1,4 +1,5 @@
 """The nodes of the animation trees. Addresses, field names and thresholds only."""
+import math
 import struct
 from bench import Case, F, bits, real
 from pcfn import BenchFailure, Stub
@@ -193,3 +194,45 @@ whole('switch_tick', 0x1213210, 0x12132A8, 'TdAnimNodeIsInCoverSwitch', [SWITCH,
       stubs={0x11090D0: Stub('find the event StateSwitched', 3, lambda m, this, args: 0), 0x114AB80: Stub('run it', 3, lambda m, this, args: 0)},
       title='UTdAnimNodeSwitch::TickAnim', ignored={}, more_globals={0x2055850: 0, 0x2055854: 0},
       note='the script event StateSwitched is not sent by ours; only TdAnimNodeIsReloadingSwitch gives it a body, and no tree of chapters 0 and 1 has that node')
+
+
+# The sequences.
+SPEEDS = [F('self.ScalePlayRateBySpeed', 'b'), F('self.InversePlayRate', 'b'), F('self.ScalePlayRateType', 'y', 0, 5), F('self.BaseSpeed', 'f', 0, 700),
+          F('self.ScaleByValue', 'f', .5, 2), F('self.RateMin', 'f', 0, 1), F('self.RateMax', 'f', .5, 4), F('pawn.bGoingForward', 'b'),
+          F('pawn.Velocity+0', 'f', -700, 700), F('pawn.Velocity+4', 'f', -700, 700), F('pawn.Velocity+8', 'f', -1000, 500), F('pawn.AverageSpeed', 'f', 0, 700)]
+RATE = [(0x1210200, 0x121038A)]
+case('scale_play_rate', *RATE[0], 'src/core/animtree.cpp:3824', {'self': 'TdAnimNodeSequence', 'pawn': 'TdBotPawn'},
+     [F('self.TdPawnOwner', 'r:pawn')] + SPEEDS, [('ret', 'f')], ret='f', title='UTdAnimNodeSequence::ScalePlayRate')
+
+
+def fmod(m, this, args):
+    y, x = m.x87(0), m.x87(1)
+    return math.fmod(x, y) if y and math.isfinite(x) and y == y else math.nan
+
+
+def floor(m, this, args):
+    return math.floor(struct.unpack('<d', struct.pack('<II', stack(m), stack(m, 1)))[0])
+
+
+def sequence_shape(v, r):
+    length = max(real(v['clip.SequenceLength']), .1)
+    v['clip.SequenceLength'] = bits(length)
+    if r.random() < .5:  # near an end, or at the marks of a full playback
+        v['self.CurrentTime'] = bits(r.choice([0., length, .04, .049, .94, .949]) + r.choice([0., .001, -.001]))
+        v['self.bPlaying'] = 1
+
+
+case('sequence_tick', 0x1220550, 0x122069F, 'src/core/animtree.cpp:3959',
+     {'self': 'TdAnimNodeSequence', 'mesh': 'TdSkeletalMeshComponent', 'pawn': 'TdBotPawn', 'clip': 'AnimSequence'},
+     [F('dt', 'f', .001, .1, far=False), F('weight', 'f', 0, 1), F('self.NodeTotalWeight', 'f', 0, 1), F('self.CurrentTime', 'f', 0, 3), F('self.AccualCurrentTime', 'f', 0, 3),
+      F('self.Rate', 'f', -2, 2), F('clip.SequenceLength', 'f', .1, 3, far=False), F('clip.RateScale', 'f', .5, 2), F('mesh.GlobalAnimRateScale', 'f', .5, 2),
+      F('self.bPlaying', 'b'), F('self.bLooping', 'b'), F('self.bForceFullPlayback', 'b'), F('self.bSnapToKeyFrames', 'b'), F('self.bLoopingWithNotify', 'b'),
+      F('self.bHasLockedAnimation', 'b'), F('pawn.AnimLockRefCount', 'y', 0, 3), F('self.bCached', 'b', choices=[1]), F('self.bNoNotifies', 'b'), F('self.bRelevant', 'b'),
+      F('self.NotifyWeightThreshold', 'f', 0, 1), F('self.SynchGroupName+0', 'i', choices=[0]), F('self.SynchGroupName+4', 'i', choices=[0]),
+      F('self.bCauseActorAnimEnd', 'b', choices=[0]), F('self.bForceRefposeWhenNotPlaying', 'b', choices=[0]), F('mesh.bUseRawData', 'b'), F('pawn.Mesh', 'r:mesh')] + SPEEDS,
+     [('self.CurrentTime', 'f'), ('self.PreviousTime', 'f'), ('self.AccualCurrentTime', 'f'), ('self.Rate', 'f'), ('self.bPlaying', 'b'), ('self.bHasLockedAnimation', 'b'),
+      ('pawn.AnimLockRefCount', 'y')], host='tick_sequence', args=['dt', 'weight'],
+     refs={'self.TdPawnOwner': 'pawn', 'self.SkelComponent': 'mesh', 'mesh.Owner': 'pawn', 'self.AnimSeq': 'clip'}, arrays={'self.ParentNodes': 0, 'clip.Notifies': 0},
+     code=[*RATE, (0xD02850, 0xD028CF), (0x12101B0, 0x12101F8), (0xD02FB0, 0xD031FB), (0xD02990, 0xD02C03), (0x41E0B0, 0x41E0CF), (0x120E040, 0x120E07C), (0xD028D0, 0xD0298D)],
+     stubs={0x1311738: Stub('fmod', 0, fmod, '2'), 0x131172C: Stub('floor', 0, floor, 'd')}, globals={0x1F75D30: 0x3D088889}, shape=sequence_shape,
+     title='UTdAnimNodeSequence::TickAnim with AdvanceBy, ScalePlayRate and OnAnimEnd', ignored={'self.CachedBoneAtoms+4': 'the pose of the last frame, ours keeps none in the node'})

@@ -111,11 +111,40 @@ const pcbench::Register tick("tick_node", [](Bench& b) {
     };
 });
 
+// One tick of a sequence that is in no synchronised group.
+const pcbench::Register sequence("tick_sequence", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    auto& im = tree->im;
+    auto* node = b.object("self");
+    auto* mesh = b.object("mesh");
+    auto* clip = b.object("clip");
+    im.component = mesh;
+    im.component_owner = prop(mesh, "Owner");
+    im.global_scale = prop(mesh, "GlobalAnimRateScale");
+    im.use_raw = prop(mesh, "bUseRawData");
+    im.force_refpose = prop(mesh, "ForceRefposeCount");
+    im.owner_mesh = prop(im.owner, "Mesh");
+    im.seq_states.resize(1);
+    im.has_sequence = {1};
+    im.tick_weights = {0.f};
+    im.node_issuing_notifies = {0};
+    im.node_sequences = {clip};
+    im.node_props[0].anim_seq_name = prop(node, "AnimSeqName");
+    im.node_sequence_name = {read_name(node, im.node_props[0].anim_seq_name)};
+    im.node_props[0].clip = new AnimTreeRuntime::Impl::ClipProps(clip);
+    return [&b, tree, node] {
+        auto& im = tree->im;
+        im.node_relevant = {uint8_t(read_bool(node, tree->fields.relevant))};
+        im.tick_weights[0] = read_float(node, tree->fields.weight);
+        me_tick_sequence(&im, 0, b.number("dt"), b.number("weight"));
+    };
+});
+
 const pcbench::Register scale("scale_play_rate", [](Bench& b) {
     auto tree = std::make_shared<OneNode>(b);
     return [&b, tree] {
-        const bool owned = tree->fields.pawn.read(b.object("self"), nullptr) != nullptr;
-        b.number("ret") = me_td_scale_rate(&tree->im, b.object("self"), owned ? b.object("pawn") : nullptr, tree->fields);
+        auto* node = b.object("self");
+        b.number("ret") = me_td_scale_rate(&tree->im, node, read_object(node, tree->fields.pawn), tree->fields);
     };
 });
 

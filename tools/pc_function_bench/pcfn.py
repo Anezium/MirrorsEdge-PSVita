@@ -6,7 +6,7 @@ Silence is a failure. The run stops, with the address, when the function
   - reads an object field, an argument or a global variable that the case did not give,
   - writes a field or a global variable that the case does not compare.
 """
-import bisect, ctypes, json, os, pathlib, re, struct
+import math, bisect, ctypes, json, os, pathlib, re, struct
 import capstone, unicorn
 from capstone import x86 as cx
 from unicorn import x86_const as ux
@@ -183,7 +183,8 @@ class Machine:
         self.stubs = {}
         for n, (address, stub) in enumerate((stubs or {}).items()):
             thunk, answer = THUNKS + n * 32, THUNKS + 0x8000 + n * 8
-            load = b'\xd9\x05' if stub.kind == 'f' else b'\xa1'
+            # 'f' returns a float, 'd' a double. '2' takes both numbers of the x87 stack and returns a double.
+            load = {'f': b'\xd9\x05', 'd': b'\xdd\x05', '2': b'\xdd\xd8\xdd\xd8\xdd\x05'}.get(stub.kind, b'\xa1')
             uc.mem_write(thunk, load + struct.pack('<I', answer) + b'\xc2' + struct.pack('<H', stub.args * 4))
             uc.mem_write(address, b'\xe9' + struct.pack('<i', thunk - address - 5))
             self.stubs[thunk] = (stub, answer)
@@ -233,6 +234,13 @@ class Machine:
             if at < b:
                 return f'{label}.{self.layout.name_at(cls, at - a)}' if cls else f'{label}+0x{at - a:x}'
         return f'global {at:08x}'
+
+    def x87(self, n):
+        """The number n of the x87 stack, for a library call that takes its arguments there."""
+        top = self.uc.reg_read(ux.UC_X86_REG_FPSW) >> 11
+        mantissa, exponent = self.uc.reg_read(ux.UC_X86_REG_FP0 + (top + n & 7))
+        value = math.ldexp(mantissa, (exponent & 0x7FFF) - 16383 - 63) if exponent & 0x7FFF != 0x7FFF else math.inf if mantissa == 1 << 63 else math.nan
+        return -value if exponent & 0x8000 else value
 
     def set_global(self, va, value):
         """For a stub that stands for a function that changes a global variable of the case."""
@@ -286,7 +294,7 @@ class Machine:
             value = stub.answer(self, uc.reg_read(ux.UC_X86_REG_ECX), args)
         except BenchFailure as e:
             return self.stop(str(e))
-        uc.mem_write(answer, struct.pack('<f' if stub.kind == 'f' else '<I', value or 0))
+        uc.mem_write(answer, struct.pack({'f': '<f', 'd': '<d', '2': '<d'}.get(stub.kind, '<I'), value or 0))
 
     def on_estimate(self, uc, at, size, _):
         i = next(c.estimates[at] for c in self.codes if at in c.estimates)
