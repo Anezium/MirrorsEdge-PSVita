@@ -83,6 +83,23 @@ Quat quat_mul(const Quat& a, const Quat& b) {
     };
 }
 
+Quat quat_from_axes(Vec3 x, Vec3 y) {
+    const auto unit = [](Vec3 a) {
+        const float s = 1.f / std::sqrt(std::max(a.x*a.x + a.y*a.y + a.z*a.z, 1.e-12f));
+        return Vec3{a.x*s, a.y*s, a.z*s};
+    };
+    const auto cross = [](Vec3 a, Vec3 b) { return Vec3{a.y*b.z - a.z*b.y, a.z*b.x - a.x*b.z, a.x*b.y - a.y*b.x}; };
+    x = unit(x);
+    const Vec3 z = unit(cross(x, y));
+    y = cross(z, x);
+    const float trace = x.x + y.y + z.z;
+    if (trace > 0) return quat_normalize({y.z-z.y, z.x-x.z, x.y-y.x, 1.f+trace});
+    if (x.x > y.y && x.x > z.z)
+        return quat_normalize({1.f+x.x-y.y-z.z, x.y+y.x, x.z+z.x, y.z-z.y});
+    if (y.y > z.z) return quat_normalize({x.y+y.x, 1.f+y.y-x.x-z.z, y.z+z.y, z.x-x.z});
+    return quat_normalize({x.z+z.x, y.z+z.y, 1.f+z.z-x.x-y.y, x.y-y.x});
+}
+
 Quat quat_slerp(const Quat& a, const Quat& b, float t) {
     t = std::max(0.0f, std::min(1.0f, t));
     Quat q0 = quat_normalize(a);

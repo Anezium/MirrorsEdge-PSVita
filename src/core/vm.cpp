@@ -1,4 +1,5 @@
 #include "vm.h"
+#include "exit_step.h"
 #include "vm_inline.h"
 #include "script_profile.h"
 
@@ -113,6 +114,7 @@ Vm::Vm(Linker& lk)
 }
 
 Vm::~Vm() {
+    begin_exit_step("script objects");
 #ifndef ME_VITA
     close_trace();
 #endif

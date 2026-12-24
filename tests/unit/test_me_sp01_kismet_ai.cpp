@@ -11,6 +11,7 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -1249,7 +1250,7 @@ TEST(me_sp01_bot_release_starts_from_the_pose_of_the_last_tick) {
             CHECK(length > 1.6f);
             const float time = length * .4f;
             std::vector<BoneXform> last, start;
-            stand_at(shot, time);
+            for (int i = 0; i < 60; ++i) stand_at(shot, time);  // the spring of his chest comes to rest
             CHECK(shot.tree->render_bones(&last));
             stand_at(shot, time);
             if (seen) CHECK(shot.tree->bone_transform(names().make("Head"), 0, nullptr, nullptr));
@@ -2276,6 +2277,11 @@ TEST(me_camera_shake_turns_the_eye_as_the_pc) {
                 put(control, "CurrentAngle", 0);
                 put(control, "LastSign", 1);
             }
+            // The two noises of each arm take numbers from the same rand.
+            const auto lists = apt::property(w.get_object(w.get_object(pawn, "Mesh1p"), "Animations"), "SkelControlLists");
+            for (int i = 0; i < lists.array().num; ++i)
+                for (auto* other = lists.element(i).field("ControlHead").object(); other; other = w.get_object(other, "NextControl"))
+                    if (other != yaw && other != roll && w.prop_of(other, "TimeToUpdate")) w.set_float(other, "TimeToUpdate", 1e6f);
             strength(0);
             for (auto* control : {yaw, roll}) CHECK(tree->set_control_strength(control, 1.f, c.blend));
             const auto stream = core_natives_crt_state();
@@ -2476,6 +2482,617 @@ TEST(me_lazy_spring_follows_its_own_parameters_as_the_pc) {
         w.set_rot(controller, "Rotation", rotation);
         w.set_vec(pawn, "Velocity", velocity);
         w.set_float(w.world_info(), "SavedDeltaSeconds", saved);
+    });
+}
+
+// Her arms and her right hand stay behind the view in a turn: three springs each, in the order of the tree.
+TEST(me_arms_stay_behind_a_turn_of_the_view) {
+    both_poses([&](World& w, sp01::Session&, Object* pawn) {
+        auto* tree = animtree_runtime(w, w.get_object(pawn, "Mesh1p"));
+        auto* controller = w.get_object(pawn, "Controller");
+        CHECK(tree && controller);
+        if (!tree || !controller) return;
+        const auto rotation = w.get_rot(controller, "Rotation");
+        const float saved = w.get_float(w.world_info(), "SavedDeltaSeconds");
+        w.set_float(w.world_info(), "SavedDeltaSeconds", 1.f / 30.f);
+        auto turn = [&](const char* bone) {
+            Quat q{};
+            CHECK(tree->bone_transform(names().make(bone), 2, nullptr, &q));
+            return q;
+        };
+        // The hand on its forearm: the springs of the chest move both.
+        auto hand = [&] {
+            const auto arm = turn("RightForeArm");
+            return quat_mul({-arm.x, -arm.y, -arm.z, arm.w}, turn("RightHand"));
+        };
+        struct Chain { const char* names[3]; Quat turned, want; };
+        Chain chains[] = {{{"WeaponYaw", "WeaponPitch", "WeaponRoll"}, {}, {}}, {{"RightHandPitch", "RightHandYaw", "RightHandRoll"}, {}, {}}};
+        for (int k = -40; k < 10; ++k) {  // first at rest, so that nothing is left of an earlier turn
+            const int turned = std::max(k, 0);
+            w.set_rot(controller, "Rotation", {rotation.pitch + 300 * turned, rotation.yaw + 900 * turned, 0});
+            tree->tick(1.f / 30.f);
+        }
+        chains[0].turned = turn("SpineX"), chains[1].turned = hand();
+        const auto end = w.get_rot(controller, "Rotation");
+        for (auto& chain : chains) {
+            chain.want = {0, 0, 0, 1};
+            for (const char* name : chain.names) {
+                auto* spring = tree->find_skel_control(names().make(name));
+                CHECK(spring);
+                if (!spring) return;
+                CHECK_EQ(w.get_float(spring, "ControlStrength"), 1.f);
+                const auto r = w.get_rot(spring, "BoneRotation");
+                std::printf("    %s %d %d %d lazy %d\n", name, r.pitch, r.yaw, r.roll, read_int_prop(w, spring, "LazyRotation"));
+                CHECK(std::abs(r.pitch) + std::abs(r.yaw) + std::abs(r.roll) > 40);
+                chain.want = quat_mul(chain.want, quat_from_rot({r.pitch & ~3, r.yaw & ~3, r.roll & ~3}));
+                const bool pitch = w.get_byte(spring, "SourceAxis") == 1;
+                const int32_t caught = int16_t(pitch ? end.pitch : end.yaw);
+                std::memcpy(spring->props + w.prop_of(spring, "LazyRotation")->offset, &caught, 4);
+            }
+        }
+        tree->tick(0);  // the same clips, with nothing left to catch up
+        const Quat still[] = {turn("SpineX"), hand()};
+        for (int i = 0; i < 2; ++i) {
+            const auto want = quat_mul(still[i], chains[i].want);
+            const auto& got = chains[i].turned;
+            CHECK_NEAR(std::abs(want.x * got.x + want.y * got.y + want.z * got.z + want.w * got.w), 1.f, 1e-5f);
+        }
+        w.set_rot(controller, "Rotation", rotation);
+        w.set_float(w.world_info(), "SavedDeltaSeconds", saved);
+    });
+}
+
+// The sway of her two arms is one pair of controls that both bones name. The PC ticks it once in a tick.
+TEST(me_arms_sway_once_in_a_tick) {
+    both_poses([&](World& w, sp01::Session&, Object* pawn) {
+        auto* mesh = w.get_object(pawn, "Mesh1p");
+        auto* tree = animtree_runtime(w, mesh);
+        CHECK(tree);
+        if (!tree) return;
+        const auto lists = apt::property(w.get_object(mesh, "Animations"), "SkelControlLists");
+        std::map<Object*, int> sways;  // how many bones name each
+        for (int i = 0; i < lists.array().num; ++i) {
+            const auto bone = names().str(lists.element(i).field("BoneName").as<Name>(PropKind::Name));
+            if (bone != "SpineXLeft" && bone != "SpineXRight") continue;
+            for (auto* c = lists.element(i).field("ControlHead").object(); c; c = w.get_object(c, "NextControl"))
+                if (apt::is_a(c, "TdSkelControlRandom")) ++sways[c];
+        }
+        CHECK_EQ(int(sways.size()), 2);
+        for (const auto& [sway, bones] : sways) {
+            CHECK_EQ(bones, 2);
+            const int32_t target = 1000, start = 0;
+            w.set_float(sway, "TimeToUpdate", .4f);
+            std::memcpy(sway->props + w.prop_of(sway, "TargetAngle")->offset, &target, 4);
+            std::memcpy(sway->props + w.prop_of(sway, "CurrentAngle")->offset, &start, 4);
+        }
+        tree->tick(1.f / 30.f);
+        for (const auto& [sway, bones] : sways) {
+            CHECK_NEAR(w.get_float(sway, "TimeToUpdate"), .4f - 1.f / 30.f, 1e-5f);
+            CHECK(std::abs(read_int_prop(w, sway, "CurrentAngle") - 100) <= 1);
+        }
+    });
+}
+
+// 01222B60 and 012229D0. With a pistol in her hand a shot throws the hand back. It waits, then comes home. With two hands on
+// the weapon nothing moves.
+TEST(me_a_shot_throws_her_hand_back) {
+    both_poses([&](World& w, sp01::Session&, Object* pawn) {
+        auto* tree = animtree_runtime(w, w.get_object(pawn, "Mesh1p"));
+        auto* control = w.get_object(pawn, "RecoilControl1p");
+        CHECK(tree && control);
+        if (!tree || !control) return;
+        auto* held = w.get_object(pawn, "MyWeapon");
+        const auto state = w.get_byte(pawn, "WeaponAnimState");
+        std::string why;
+        auto* gun = w.linker().find_class("TdSharedContent.TdWeapon_AssaultRifle_FNSCARL");
+        auto* weapon = gun ? w.spawn(gun, pawn, {}, w.get_vec(pawn, "Location"), {}, nullptr, &why) : nullptr;
+        if (!weapon) throw std::runtime_error("no weapon: " + why);
+        w.set_object(pawn, "MyWeapon", weapon);
+        const auto choose = [&](int type, int now) {
+            w.set_byte(weapon, "WeaponType", uint8_t(type));
+            w.set_byte(pawn, "WeaponAnimState", uint8_t(now));
+            CHECK(w.call_with_object(pawn, names().make("UpdateWeaponSkelControls"), nullptr, "UpdateWeaponSkelControls"));
+            return w.get_float(control, "StrengthTarget");
+        };
+        for (int type = 0; type < 3; ++type)
+            for (int now = 0; now < 4; ++now) CHECK_EQ(choose(type, now), type == 2 && now == 2 ? 1.f : 0.f);
+        const auto throw_back = [&](float value, float delay, float least, float most) {
+            auto* fn = w.vm().find_function(control, names().make("AddImpulse"));
+            CHECK(fn);
+            std::vector<uint8_t> parms(size_t(fn->props_size));
+            const float given[] = {value, delay, least, most};
+            size_t k = 0;
+            for (auto* p : fn->own_props)
+                if (p->pk == PropKind::Float && k < 4) std::memcpy(parms.data() + p->offset, &given[k++], 4);
+            CHECK_EQ(k, 4u);
+            const_cast<Vm&>(w.vm()).call(control, fn, parms.data());
+        };
+        struct Arm { Vec3 hand, elbow; Quat turn; };
+        const auto arm = [&] {
+            Arm a{};
+            CHECK(tree->bone_transform(names().make("RightHand"), 1, &a.hand, &a.turn));
+            CHECK(tree->bone_transform(names().make("RightForeArm"), 1, &a.elbow, nullptr));
+            return a;
+        };
+        const auto apart = [](Vec3 a, Vec3 b) { return std::hypot(a.x - b.x, a.y - b.y, a.z - b.z); };
+        // How far the hand is behind its place in the clip, along itself, in one pose with the control and without.
+        const auto behind = [&] {
+            const float strength = w.get_float(control, "ControlStrength");
+            const auto with = arm();
+            w.set_float(control, "ControlStrength", 0);
+            w.set_float(control, "StrengthTarget", 0);
+            tree->tick(0);
+            const auto without = arm();
+            w.set_float(control, "ControlStrength", strength);
+            w.set_float(control, "StrengthTarget", strength);
+            tree->tick(0);
+            const auto x = quat_rotate(without.turn, {1, 0, 0});
+            const Vec3 d{with.hand.x - without.hand.x, with.hand.y - without.hand.y, with.hand.z - without.hand.z};
+            const float along = d.x * x.x + d.y * x.y + d.z * x.z;
+            CHECK(std::abs(with.turn.x * without.turn.x + with.turn.y * without.turn.y + with.turn.z * without.turn.z +
+                           with.turn.w * without.turn.w) > .99999f);
+            CHECK(apart(with.hand, without.hand) < std::abs(along) + .01f);
+            return std::array<float, 2>{along, apart(with.elbow, without.elbow)};
+        };
+        const float dt = 1.f / 30.f;
+        // The springs of the hand come after the recoil and would turn its axis.
+        for (const char* name : {"RightHandPitch", "RightHandYaw", "RightHandRoll"}) {
+            auto* spring = tree->find_skel_control(names().make(name));
+            CHECK(spring);
+            for (const char* most : {"MinAngle", "MaxAngle"})
+                std::memset(spring->props + w.prop_of(spring, most)->offset, 0, 4);
+        }
+        CHECK_EQ(choose(2, 2), 1.f);
+        for (int i = 0; i < 30; ++i) tree->tick(dt);
+        CHECK_EQ(w.get_float(control, "ControlStrength"), 1.f);
+        throw_back(6, .1f, 0, 8);
+        tree->tick(0);
+        const float x = w.get_vec(control, "EffectorLocation").x;
+        CHECK(x > 3.f && x <= 6.f);  // it started a little in front
+        const auto thrown = behind();
+        std::printf("    thrown back %.3f of %.3f, elbow %.3f\n", thrown[0], x, thrown[1]);
+        CHECK_NEAR(thrown[0], x, .01f);
+        CHECK(thrown[1] > .1f);
+        int waits = 0, home = 0;
+        for (float was = x; home < 60; ++home) {
+            tree->tick(dt);
+            const float now = w.get_vec(control, "EffectorLocation").x;
+            if (now == was && now == x) ++waits;
+            else if (now <= 0.f) break;
+            else CHECK_NEAR(now, was - std::max(15.f * was * dt, .05f), 1e-4f);
+            was = now;
+        }
+        std::printf("    waits %d ticks, home after %d\n", waits, home);
+        CHECK(waits >= 3 && waits <= 4);
+        CHECK(home > waits + 3 && home < 20);
+        CHECK(std::abs(behind()[0]) < .06f);
+        // The other weapons.
+        CHECK_EQ(choose(1, 2), 0.f);
+        for (int i = 0; i < 30; ++i) tree->tick(dt);
+        throw_back(6, .1f, 0, 8);
+        tree->tick(0);
+        CHECK(std::abs(behind()[0]) < 1e-4f);
+        w.set_object(pawn, "MyWeapon", held);
+        w.set_byte(pawn, "WeaponAnimState", state);
+        w.destroy(weapon);
+    });
+}
+
+namespace {
+struct Placed { Vec3 at; Quat turn; };
+Placed placed(AnimTreeRuntime* tree, const char* bone, int space = 1) {
+    Placed out{};
+    CHECK(tree->bone_transform(names().make(bone), space, &out.at, &out.turn));
+    return out;
+}
+float apart(Vec3 a, Vec3 b) { return std::hypot(a.x - b.x, a.y - b.y, a.z - b.z); }
+// How far the grip is out of the reach of the arm.
+float beyond(AnimTreeRuntime* tree, Vec3 grip) {
+    const auto arm = placed(tree, "LeftArm").at, elbow = placed(tree, "LeftForeArm").at, hand = placed(tree, "LeftHand").at;
+    return std::max(0.f, apart(arm, grip) - apart(arm, elbow) - apart(elbow, hand));
+}
+float same_turn(const Quat& a, const Quat& b) { return std::abs(a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w); }
+}  // namespace
+
+// 012128C0 and 00D15120. The left hand holds the weapon where the right one carries it. It lets go of a pistol and of the
+// weapon she throws away, and of nothing at all.
+TEST(me_the_left_hand_holds_the_weapon) {
+    both_poses([&](World& w, sp01::Session&, Object* pawn) {
+        auto* held = w.get_object(pawn, "MyWeapon");
+        const auto state = w.get_byte(pawn, "WeaponAnimState");
+        std::string why;
+        auto* gun = w.linker().find_class("TdSharedContent.TdWeapon_AssaultRifle_FNSCARL");
+        auto* weapon = gun ? w.spawn(gun, pawn, {}, w.get_vec(pawn, "Location"), {}, nullptr, &why) : nullptr;
+        if (!weapon) throw std::runtime_error("no weapon: " + why);
+        for (const char* body : {"Mesh1p", "Mesh3p"}) {
+            auto* tree = animtree_runtime(w, w.get_object(pawn, body));
+            auto* control = tree ? tree->find_skel_control(names().make("LeftHandLocalIKController")) : nullptr;
+            CHECK(control);
+            if (!control) continue;
+            const auto wait = [&](Object* now, int type, int anim) {
+                w.set_object(pawn, "MyWeapon", now);
+                w.set_byte(weapon, "WeaponType", uint8_t(type));
+                w.set_byte(pawn, "WeaponAnimState", uint8_t(anim));
+                for (int i = 0; i < 20; ++i) tree->tick(1.f / 30.f);
+                return w.get_float(control, "ControlStrength");
+            };
+            CHECK(wait(nullptr, 1, 1) < 1e-4f);
+            const auto open = placed(tree, "LeftHand"), grip = placed(tree, "LeftHand_GameIK");
+            CHECK(wait(weapon, 1, 1) > .9999f);
+            const auto hand = placed(tree, "LeftHand"), goal = placed(tree, "LeftHand_GameIK");
+            const float left = beyond(tree, goal.at);
+            std::printf("    %s: open %.3f, holding %.4f from the grip, %.4f out of reach\n", body, apart(open.at, grip.at),
+                        apart(hand.at, goal.at), left);
+            CHECK_NEAR(apart(hand.at, goal.at), left, .02f);
+            CHECK(same_turn(hand.turn, goal.turn) > .99999f);
+            CHECK(apart(open.at, grip.at) > .05f);
+            CHECK(wait(weapon, 2, 1) < 1e-4f);
+            CHECK(wait(weapon, 0, 1) > .9999f);
+            CHECK(wait(weapon, 1, 4) < 1e-4f);
+            // Each tick asks for the whole blend again: two thirds of the way at 30 pictures a second.
+            w.set_byte(pawn, "WeaponAnimState", 1);
+            tree->tick(1.f / 30.f);
+            CHECK_NEAR(w.get_float(control, "ControlStrength"), 2.f / 3.f, .01f);
+        }
+        w.set_object(pawn, "MyWeapon", held);
+        w.set_byte(pawn, "WeaponAnimState", state);
+        w.destroy(weapon);
+    });
+}
+
+TEST(me_a_policeman_holds_his_rifle_with_both_hands) {
+    patrol_case([](World& w, sp01::Session& s, Object*) {
+        CHECK(w.kismet()->activate_input(pt2(w, 8162), 0));
+        patrol_ticks(s, 12 + 2 * kSetup);
+        auto* pawn = w.get_object(pt2(w, 8449), "ObjValue");
+        if (!pawn) throw std::runtime_error("patrol cop was not spawned");
+        auto* tree = animtree_runtime(w, w.get_object(pawn, "Mesh3p"));
+        auto* control = tree ? tree->find_skel_control(names().make("LeftHandLocalIKController")) : nullptr;
+        CHECK(control && w.get_object(pawn, "MyWeapon"));
+        if (!control) return;
+        const bool before = w.get_bool(pawn, "bEnableInverseKinematics");
+        for (bool on : {true, false}) {
+            w.set_bool(pawn, "bEnableInverseKinematics", on);
+            for (int i = 0; i < 240; ++i) tree->tick(1.f / 30.f);
+            const auto hand = placed(tree, "LeftHand"), grip = placed(tree, "LeftHand_GameIK");
+            const float left = beyond(tree, grip.at);
+            std::printf("    %s: %.4f from the grip, %.4f out of reach, strength %g\n", on ? "on" : "off",
+                        apart(hand.at, grip.at), left, w.get_float(control, "ControlStrength"));
+            CHECK(on ? w.get_float(control, "ControlStrength") > .9999f : w.get_float(control, "ControlStrength") < 1e-4f);
+            if (on) CHECK_NEAR(apart(hand.at, grip.at), left, .02f);
+        }
+        std::printf("    his own setting: %d\n", before);
+    });
+}
+
+// TdPawn.SetLeftHandWorldIKLocation: a script puts her hands on a ledge, in the world.
+TEST(me_the_hands_reach_the_place_of_the_script) {
+    both_poses([&](World& w, sp01::Session&, Object* pawn) {
+        auto* tree = animtree_runtime(w, w.get_object(pawn, "Mesh1p"));
+        CHECK(tree);
+        if (!tree) return;
+        for (const char* side : {"Left", "Right"}) {
+            const std::string hand = std::string(side) + "Hand", name = hand + "WorldIKController";
+            auto* control = tree->find_skel_control(names().make(name));
+            CHECK(control);
+            if (!control) continue;
+            tree->tick(0);
+            const auto before = placed(tree, hand.c_str(), 0);
+            const auto shoulder = placed(tree, (std::string(side) + "Arm").c_str(), 0).at;
+            const Vec3 goal{before.at.x + (shoulder.x - before.at.x) * .3f, before.at.y + (shoulder.y - before.at.y) * .3f,
+                            before.at.z + 6.f};
+            const uint8_t world = 0;
+            std::memcpy(control->props + w.prop_of(control, "EffectorLocationSpace")->offset, &world, 1);
+            w.set_vec(control, "EffectorLocation", goal);
+            const auto strength = [&](float value) {
+                w.set_float(control, "ControlStrength", value);
+                w.set_float(control, "StrengthTarget", value);
+                tree->tick(0);
+            };
+            strength(1);
+            const auto after = placed(tree, hand.c_str(), 0);
+            std::printf("    %s: %.4f from the place, it moved by %.3f\n", side, apart(after.at, goal), apart(after.at, before.at));
+            CHECK(apart(after.at, goal) < .05f);
+            CHECK(same_turn(after.turn, before.turn) > .99999f);
+            CHECK(apart(placed(tree, (std::string(side) + "Arm").c_str(), 0).at, shoulder) < 1e-3f);
+            strength(0);
+            CHECK(apart(placed(tree, hand.c_str(), 0).at, before.at) < 1e-3f);
+        }
+    });
+}
+
+// TdPlayerPawn.SetHipsOffset and UpdateRightShoulderOffset, 00D134C0: the script moves the hips of both bodies along the
+// axes of the actor, and the right shoulder along its own.
+TEST(me_the_hips_and_the_shoulder_follow_the_script) {
+    both_poses([&](World& w, sp01::Session&, Object* pawn) {
+        const auto facing = quat_from_rot(w.get_rot(pawn, "Rotation"));
+        const auto check = [&](const char* body, const char* name, const char* bone, Vec3 shift, bool own) {
+            auto* tree = animtree_runtime(w, w.get_object(pawn, body));
+            auto* control = tree ? tree->find_skel_control(names().make(name)) : nullptr;
+            CHECK(control);
+            if (!control) return;
+            const auto put = [&](Vec3 v, float strength) {
+                w.set_vec(control, "BoneTranslation", v);
+                w.set_float(control, "ControlStrength", strength);
+                w.set_float(control, "StrengthTarget", strength);
+                tree->tick(0);
+                return placed(tree, bone, 0);
+            };
+            const auto before = put({}, 1), whole = put(shift, 1), half = put(shift, .5f);
+            const auto turn = own ? before.turn : facing;
+            const auto want = quat_rotate(turn, shift);
+            const Vec3 moved{whole.at.x - before.at.x, whole.at.y - before.at.y, whole.at.z - before.at.z};
+            std::printf("    %s %s: moved (%.3f %.3f %.3f), wanted (%.3f %.3f %.3f)\n", body, bone, moved.x, moved.y, moved.z,
+                        want.x, want.y, want.z);
+            CHECK(apart(moved, want) < .02f);
+            CHECK_NEAR(apart(half.at, before.at), apart(whole.at, before.at) / 2, .02f);
+            CHECK(same_turn(whole.turn, before.turn) > .99999f);
+            CHECK(apart(put({}, 1).at, before.at) < 1e-3f);
+        };
+        check("Mesh1p", "HipsControl", "Hips", {-12, 3, 2}, false);
+        check("Mesh3p", "HipsControl", "Hips", {-12, 3, 2}, false);
+        check("Mesh1p", "OneHandedRightShoulderOffset", "RightShoulder", {0, 4, -1}, true);
+    });
+}
+
+// 012246B0. She runs into a wall: each hand goes to the place it touches, held inside a box in front of her.
+TEST(me_the_hands_rest_on_the_wall) {
+    both_poses([&](World& w, sp01::Session&, Object* pawn) {
+        const auto state = w.get_byte(pawn, "AgainstWallState");
+        for (const char* body : {"Mesh1p", "Mesh3p"}) {
+            auto* tree = animtree_runtime(w, w.get_object(pawn, body));
+            CHECK(tree);
+            if (!tree) continue;
+            const auto root = placed(tree, "root", 0);
+            for (const char* side : {"Left", "Right"}) {
+                const bool left = side[0] == 'L';
+                auto* control = tree->find_skel_control(names().make(side));
+                CHECK(control);
+                if (!control) continue;
+                const auto low = w.get_vec(control, "MinLocation"), high = w.get_vec(control, "MaxLocation");
+                const Vec3 inside{(low.x + high.x) / 2, low.y * .3f + high.y * .7f, (low.z + high.z) / 2};
+                const auto offset = w.get_vec(control, "HandOffset");
+                // From the space of the bones to the world, by the bone that lies at its origin or not.
+                const auto here = placed(tree, "root", 1);
+                const auto back = quat_mul(root.turn, {-here.turn.x, -here.turn.y, -here.turn.z, here.turn.w});
+                const auto turned = quat_rotate(back, {inside.x - here.at.x, inside.y - here.at.y, inside.z - here.at.z});
+                w.set_vec(pawn, left ? "AgainstWallLeftHand" : "AgainstWallRightHand",
+                          {root.at.x + turned.x - offset.x, root.at.y + turned.y - offset.y, root.at.z + turned.z - offset.z});
+                w.set_byte(pawn, "AgainstWallState", left ? 2 : 3);
+                w.set_vec(control, "EffectorLocation", low);
+                w.set_vec(control, "TargetLocation", low);
+                tree->tick(1.f / 30.f);
+                const auto first = w.get_vec(control, "EffectorLocation"), target = w.get_vec(control, "TargetLocation");
+                std::printf("    %s %s: goal %.3f off, first step %.4f of the way\n", body, side, apart(target, inside),
+                            apart(first, low) / apart(target, low));
+                CHECK(apart(target, inside) < .1f);
+                CHECK_NEAR(apart(first, low) / apart(target, low), 6.f / 30.f, 1e-3f);
+                // The other hand's wall does not move it, and the box holds it.
+                w.set_byte(pawn, "AgainstWallState", left ? 3 : 2);
+                w.set_vec(pawn, left ? "AgainstWallLeftHand" : "AgainstWallRightHand", {});
+                tree->tick(1.f / 30.f);
+                CHECK(apart(w.get_vec(control, "TargetLocation"), target) < 1e-6f);
+                w.set_byte(pawn, "AgainstWallState", 1);
+                tree->tick(1.f / 30.f);
+                const auto held = w.get_vec(control, "TargetLocation");
+                CHECK(held.x >= low.x && held.x <= high.x && held.y >= low.y && held.y <= high.y && held.z >= low.z &&
+                      held.z <= high.z);
+            }
+        }
+        w.set_byte(pawn, "AgainstWallState", state);
+    });
+}
+
+// 01212E30 and 01214B80. Faith stands and turns: her feet stay where they are, up to a limit. Past it she steps with a
+// clip of a quarter turn, and her legs follow by that quarter turn.
+TEST(me_faith_steps_when_she_turns_on_the_spot) {
+    both_poses([&](World& w, sp01::Session&, Object* pawn) {
+        auto* tree = animtree_runtime(w, w.get_object(pawn, "Mesh"));
+        CHECK(tree);
+        if (!tree) return;
+        const auto body = w.get_rot(pawn, "Rotation");
+        auto* controller = w.get_object(pawn, "Controller");
+        const auto view = w.get_rot(controller, "Rotation");
+        // A view to one side turns her hips a little, so it stays the same until she is over her legs again.
+        const auto look = [&](int32_t yaw) { w.set_rot(controller, "Rotation", {0, yaw, 0}); };
+        const auto put_legs = [&](int32_t yaw) { std::memcpy(pawn->props + w.prop_of(pawn, "LegRotation")->offset, &yaw, 4); };
+        const auto legs = [&] { return read_int_prop(w, pawn, "LegRotation"); };
+        const auto hips = [&] {  // how far they turned, in degrees
+            Quat q{};
+            CHECK(tree->bone_transform(names().make("Hips"), 0, nullptr, &q));
+            const auto side = quat_rotate(q, Vec3{1, 0, 0}), up = quat_rotate(q, Vec3{0, 1, 0});
+            const auto& flat = std::hypot(side.x, side.y) > std::hypot(up.x, up.y) ? side : up;
+            return std::atan2(flat.y, flat.x) * 57.29578f;
+        };
+        w.set_byte(pawn, "MovementState", 1);
+        w.set_vec(pawn, "Velocity", {});
+        put_legs(body.yaw);
+        look(body.yaw);
+        for (int i = 0; i < 30; ++i) tree->tick(1.f / 30.f);
+        const float before = hips();
+        float limit = 0.f;
+        for (auto* node : tree->nodes())
+            if (apt::is_a(node, "TdAnimNodeTurn") && tree->node_weight(node) > .5f) limit = w.get_float(node, "ExtendedRegionLimit");
+        CHECK(limit > 45.f && limit < 170.f);
+        for (const int side : {1, -1}) {
+            put_legs(body.yaw);
+            look(body.yaw);
+            const auto turned = [&](float degrees) {
+                w.set_rot(pawn, "Rotation", {0, body.yaw + side * int(degrees * 65536.f / 360.f), 0});
+                tree->tick(1.f / 30.f);
+            };
+            for (int i = 0; i < 10; ++i) turned(45.f);
+            CHECK_EQ(legs(), body.yaw);
+            CHECK_NEAR(std::remainder(hips() - before, 360.f), 0.f, 4.f);
+            const auto off = [&] {  // the hips against the legs
+                return std::fabs(std::remainder(hips() - before - float(legs() - body.yaw) * (360.f / 65536.f), 360.f));
+            };
+            int ticks = 0;
+            float furthest = 0.f;
+            for (turned(limit + 5.f); ticks < 90 && std::abs(legs() - body.yaw) < 16384 - 1200; ++ticks) {
+                turned(limit + 5.f);
+                furthest = std::max(furthest, off());
+            }
+            CHECK(ticks > 5 && ticks < 60);
+            // Her legs already turn. The clip turns its root too, and must not turn the body a second time.
+            CHECK(furthest < 30.f);
+            for (int i = 0; i < 30; ++i) turned(limit + 5.f);
+            CHECK(std::abs(legs() - body.yaw - side * 16384) < 1200);  // the clip ends inside a tick
+            look(legs());
+            for (int i = 0; i < 30; ++i) turned(std::abs(legs() - body.yaw) * (360.f / 65536.f));  // over her legs again
+            std::printf("    limit %g, stepped in %d ticks, legs %d, hips off by %.1f in the step, %.1f after it\n",
+                        limit, ticks, legs() - body.yaw, furthest, off());
+            CHECK_NEAR(off(), 0.f, 4.f);
+        }
+        w.set_rot(pawn, "Rotation", body);
+        w.set_rot(controller, "Rotation", view);
+        put_legs(body.yaw);
+    });
+}
+
+// 01213A50 with the times of the first person tree: down in .1 s, up in .4, a little too far, at rest after 1.1 s.
+TEST(me_faith_dips_when_she_lands) {
+    both_poses([&](World& w, sp01::Session&, Object* pawn) {
+        auto* tree = animtree_runtime(w, w.get_object(pawn, "Mesh1p"));
+        auto* node = w.get_object(pawn, "LandNode1p");
+        CHECK(tree && node);
+        if (!tree || !node) return;
+        auto height = [&] {
+            Vec3 at{};
+            CHECK(tree->bone_transform(names().make("EyeJoint"), 0, &at, nullptr));
+            return at.z;
+        };
+        tree->tick(1.f / 30.f);
+        const float rest = height();
+        w.set_float(node, "Landed", 1.f);
+        float lowest = 0.f, after = 0.f;
+        int bottom = 0;
+        for (int k = 1; k <= 36; ++k) {
+            tree->tick(1.f / 30.f);
+            const float moved = height() - rest;
+            if (moved < lowest) lowest = moved, bottom = k;
+            if (k > 10) after = std::max(after, std::abs(moved));
+            if (k == 32) CHECK_EQ(w.get_float(node, "Landed"), 1.f);
+        }
+        std::printf("    dip %g at %d, then within %g\n", lowest, bottom, after);
+        CHECK_EQ(bottom, 3);
+        CHECK_NEAR(lowest, -8.1f, .5f);
+        CHECK(after < 1.5f);  // her breathing
+        CHECK_EQ(w.get_float(node, "Landed"), 0.f);
+    });
+}
+
+// The nodes that choose or mix the poses of a move, by the machine code of the PC: 012118a0, 01213ed0, 01213350,
+// 01211b60, 01213950, 0120e270 with 01214100, 01210e80 and 01214090.
+TEST(me_faith_pose_nodes_follow_the_move) {
+    both_poses([&](World& w, sp01::Session&, Object* pawn) {
+        auto* controller = w.get_object(pawn, "Controller");
+        const auto view = w.get_rot(controller, "Rotation");
+        const auto body = w.get_rot(pawn, "Rotation");
+        const auto put = [&](Object* o, const char* name, int32_t v) { std::memcpy(o->props + w.prop_of(o, name)->offset, &v, 4); };
+        const auto move = [&](int index) { return apt::property(pawn, "Moves").element(index).object(); };
+        for (const char* mesh : {"Mesh1p", "Mesh3p"}) {
+            const bool third = std::string(mesh) == "Mesh3p";
+            auto* tree = animtree_runtime(w, w.get_object(pawn, mesh));
+            CHECK(tree);
+            if (!tree) return;
+            tree->tick(0);
+            const auto ticks = [&](int state, int count = 30) {
+                w.set_byte(pawn, "MovementState", uint8_t(state));
+                for (int i = 0; i < count; ++i) tree->tick(1.f / 30.f);
+            };
+            // The node of this class that plays now, and the weights of its children.
+            const auto playing = [&](const char* type) {
+                Object* found = nullptr;
+                for (auto* node : tree->nodes())
+                    if (apt::is_a(node, type) && tree->node_weight(node) > .5f) found = node;
+                return found;
+            };
+            const auto weighs = [&](const char* type, std::initializer_list<float> want) {
+                auto* node = playing(type);
+                bool same = node;
+                std::string got;
+                for (int i = 0; node && i < int(want.size()); ++i) {
+                    const float weight = apt::property(node, "Children").element(i).field("Weight").as<float>(PropKind::Float);
+                    same &= std::abs(weight - want.begin()[i]) < 1e-3f;
+                    got += " " + std::to_string(weight);
+                }
+                if (!same) std::printf("    %s %s:%s\n", mesh, type, node ? got.c_str() : " does not play");
+                return same;
+            };
+            const auto chooses = [&](const char* type, int want) {
+                auto* node = playing(type);
+                const int child = node ? apt::property(node, "ActiveChildIndex").as<int32_t>(PropKind::Int) : -1;
+                if (child != want) std::printf("    %s %s: child %d, not %d\n", mesh, type, child, want);
+                return child == want;
+            };
+            // She hangs: feet on the wall, free, then a look over each shoulder.
+            auto* grab = move(3);
+            w.set_byte(pawn, "CurrentGrabTurnType", 0);
+            w.set_byte(grab, "GrabType", 0);
+            w.set_byte(grab, "PreviousGrabType", 0);
+            w.set_bool(grab, "bSlopedLedge", false);
+            w.set_float(grab, "StartTurningAngle", 8192);
+            w.set_vec(pawn, "MoveNormal", {1, 0, 0});
+            w.set_vec(pawn, "MoveLedgeNormal", {0, 0, 1});
+            ticks(3);
+            CHECK(weighs("TdAnimNodeGrabbing", {1, 0, 0, 0, 0, 0}));
+            CHECK(weighs("TdAnimNodeGrabSlope", {1, 0, 0}));
+            w.set_vec(pawn, "MoveLedgeNormal", {0, .38268343f, .92387953f});  // 22.5 degrees
+            ticks(3, 1);
+            CHECK(weighs("TdAnimNodeGrabSlope", {.5f, 0, .5f}));
+            w.set_vec(pawn, "MoveLedgeNormal", {0, -.8660254f, .5f});
+            ticks(3, 1);
+            CHECK(weighs("TdAnimNodeGrabSlope", {0, 1, 0}));
+            w.set_byte(pawn, "CurrentGrabTurnType", 2);
+            w.set_rot(controller, "Rotation", {0, body.yaw - 20480, 0});
+            ticks(3, 1);
+            CHECK(weighs("TdAnimNodeGrabbing", {0, 0, .5f, 0, .5f, 0}));
+            w.set_rot(controller, "Rotation", {0, body.yaw + 14336, 0});
+            ticks(3, 1);
+            CHECK(weighs("TdAnimNodeGrabbing", {0, 0, 0, .75f, 0, .25f}));
+            w.set_byte(pawn, "CurrentGrabTurnType", 0);
+            w.set_byte(grab, "GrabType", 1);
+            ticks(3);
+            CHECK(weighs("TdAnimNodeGrabbing", {0, 1, 0, 0, 0, 0}));
+            // On a narrow ledge, right, left, then still: the last pose stays.
+            for (const float strafe : {.5f, -.5f, 0.f}) {
+                w.set_float(move(30), "StrafeFactor", strafe);
+                ticks(30);
+                CHECK(chooses("TdAnimNodeLedgeWalk", strafe > 0.f ? 0 : 1));
+            }
+            for (const int hint : {1, 2, 3}) {
+                w.set_byte(move(31), "TransferHint", uint8_t(hint));
+                ticks(31);
+                CHECK(chooses("TdAnimNodeGrabTransfer", hint - 1));
+            }
+            for (const float angle : {.78539816f, -.39269908f, 0.f}) {
+                w.set_float(move(60), "SwingAngle", angle);
+                ticks(60);
+                const float front = std::max(angle, 0.f) * .63661977f, back = std::max(-angle, 0.f) * .63661977f;
+                CHECK(weighs("TdAnimNodeSwing", {front, 1.f - front - back, back}));
+            }
+            // In play her root is put back in the space of the body; a film uses the other child.
+            w.set_rot(controller, "Rotation", view);
+            const bool film = w.get_bool(controller, "bCinematicMode");
+            for (const bool on : {true, false}) {
+                w.set_bool(controller, "bCinematicMode", on);
+                ticks(1);
+                CHECK(chooses("TdAnimNodeCinematicSwitch", on ? 0 : 1));
+            }
+            w.set_bool(controller, "bCinematicMode", film);
+            if (third) {
+                const auto aim = w.get_byte(move(1), "AimMode");
+                w.set_byte(move(1), "AimMode", 3);
+                ticks(1);
+                CHECK(chooses("TdAnimNodeAimState", 1));
+                w.set_byte(move(1), "AimMode", aim);
+                ticks(1);
+                CHECK(chooses("TdAnimNodeAimState", 0));
+            }
+        }
+        put(pawn, "RemoteViewYaw", view.yaw);
+        w.set_byte(pawn, "MovementState", 1);
     });
 }
 

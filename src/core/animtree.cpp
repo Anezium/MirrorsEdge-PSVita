@@ -51,6 +51,7 @@ namespace amr {
 bool pose_chain_slow = std::getenv("ME_POSE_CHAIN_SLOW") != nullptr;
 bool nodes_slow = std::getenv("ME_NODES_SLOW") != nullptr;
 bool reach_walk_slow = std::getenv("ME_REACH_WALK_SLOW") != nullptr;
+int old_poses = std::getenv("ME_OLD_POSES") ? std::atoi(std::getenv("ME_OLD_POSES")) : 0;
 bool idle_nodes_slow = std::getenv("ME_IDLE_NODES_SLOW") != nullptr;
 bool mesh_frame_slow = std::getenv("ME_MESH_FRAME_SLOW") != nullptr;
 enum class SelectorKind : uint8_t;
@@ -1078,6 +1079,13 @@ enum class SelectorKind : uint8_t {
     TdCoverDirection,
     TdCoverState,
     TdCoverType,
+    TdAimMode,
+    TdLedgeWalk,
+    TdGrabTransfer,
+    TdGrabbing,
+    TdGrabSlope,
+    TdSwing,
+    TdCustomBlend,
 };
 
 SelectorKind selector_kind_of(Object* node) {
@@ -1102,6 +1110,13 @@ SelectorKind selector_kind_of(Object* node) {
     if (cn == "TdAnimNodeBalanceBlend") return SelectorKind::TdBalanceBlend;
     if (cn == "TdAnimNodeBlendBySpeed") return SelectorKind::TdSpeed;
     if (cn == "TdAnimNodeCinematicSwitch") return SelectorKind::TdCinematic;
+    if (cn == "TdAnimNodeAimState") return SelectorKind::TdAimMode;
+    if (cn == "TdAnimNodeLedgeWalk") return SelectorKind::TdLedgeWalk;
+    if (cn == "TdAnimNodeGrabTransfer") return SelectorKind::TdGrabTransfer;
+    if (cn == "TdAnimNodeGrabbing") return SelectorKind::TdGrabbing;
+    if (cn == "TdAnimNodeGrabSlope") return SelectorKind::TdGrabSlope;
+    if (cn == "TdAnimNodeSwing") return SelectorKind::TdSwing;
+    if (cn == "TdAnimNodeCustomBlend") return SelectorKind::TdCustomBlend;
     if (cn.find("BlendByMovement") != std::string::npos) return SelectorKind::Movement;
     if (cn.find("BlendByAliceWeaponType") != std::string::npos) return SelectorKind::WeaponType;
     if (cn.find("BlendByStance") != std::string::npos) return SelectorKind::Stance;
@@ -1136,6 +1151,7 @@ struct AnimTreeRuntime::Impl {
     bool td_player = false;
     bool td_training = false;
     bool td_bot = false;
+    bool new_poses = true;  // see old_poses
     std::unique_ptr<MeRagdoll> ragdoll;
     bool td_pawn_slots() const { return td_player || td_training || td_bot; }
     bool pose_pending = false;
@@ -1202,6 +1218,9 @@ struct AnimTreeRuntime::Impl {
         TickBool average_speed;
         TickOffset<PropKind::Int> active_child, prev_enum, current_enum;
         TickOffset<PropKind::Float> lean_target, lean, balance;
+        TickOffset<PropKind::Float> duration, out_time;
+        TickOffset<PropKind::Int> turned;
+        TickBool speed_blend, move_mode;
 
         explicit TickProps(Object* n) {
             weight = prop(n, "NodeTotalWeight");
@@ -1262,6 +1281,11 @@ struct AnimTreeRuntime::Impl {
             lean_target = prop(n, "RandomLeanTarget");
             lean = prop(n, "RandomLean");
             balance = prop(n, "BalanceFactor");
+            duration = prop(n, "Duration");
+            out_time = prop(n, "BlendOutTime");
+            turned = prop(n, "CurrentDeltaYaw");
+            speed_blend = prop(n, "bScaleBlendTimeBySpeed");
+            move_mode = prop(n, "bOnlyMoveMode");
             td_sequence = class_is(n, "TdAnimNodeSequence");
             if (children && children->pk == PropKind::Array) {
                 if (Struct* type = prop_struct_type(prop_inner(children)))
@@ -1312,21 +1336,32 @@ struct AnimTreeRuntime::Impl {
     std::array<ObjectPropCacheEntry, 128> object_prop_cache{};
     std::vector<std::vector<float>> base_weights;
     std::vector<std::unique_ptr<BoneMask>> masks;
-    // One UAnimNodeAimOffset of a policeman. `x` and `y` are its aim, -1 to 1;
+    // One UAnimNodeAimOffset of a policeman or of Faith. `x` and `y` are its aim, -1 to 1;
     // the bones are those of its profile with their ancestors. A waiting pose
     // shares the list, so another profile brings another list.
     struct AimNode {
-        enum class Source : uint8_t { Legs, Run, Script, Angles };
+        enum class Source : uint8_t { Legs, Run, Script, Angles, Follow, Land };
         int node;
         Source source;
         bool pitch, invert;
         int profile = -1;
         float x = 0.f, y = 0.f, steepness = 0.f;
+        bool from_legs = false;             // Follow: the angle starts at the legs, not at the body
+        float speed = 0.f, wanted = 0.f, value = 0.f;  // Follow. Land counts its seconds in value
+        bool landing = false;
         float across[2] = {}, up[2] = {};  // the range of angles its poses cover, 0 for all
         float stretch = 0.f;  // how much further its poses can put a bone
         std::shared_ptr<const std::vector<AimBone>> bones;
     };
     std::vector<AimNode> aims;
+    // A UTdAnimNodeTurn of Faith: she steps when her legs are left too far behind.
+    struct TurnNode {
+        int node;
+        float extended;  // degrees
+        bool playing = false;
+        float legs_per_second = 0.f;
+    };
+    std::vector<TurnNode> turns;
     AimLayout aim_layout;
     std::vector<BoneXform> aim_bones;
     // Typically one root on AT_Cop. Keep the saved contribution sparse,
@@ -1373,6 +1408,8 @@ struct AnimTreeRuntime::Impl {
     Property* climb_down_fast = nullptr;
     Property* climb_left_hand = nullptr;
     ClassField climb_turn_angle;
+    ClassField strafe, transfer_hint, swing_angle;
+    ClassField grab_turn, grab_type, grab_before, grab_turn_angle, grab_sloped, wall_normal, ledge_normal;
     Property* owner_anim_controller = nullptr;
     Property* owner_forward = nullptr;
     Property* old_movement = nullptr;
@@ -1490,8 +1527,43 @@ struct AnimTreeRuntime::Impl {
     TickOffset<PropKind::Float> real_delta;
     ClassField move_aim, lazy_spring;
     TickBool spring_disabled;
-    struct TurnControl { Object* object; size_t bone; bool spring; };
+    struct TurnControl {
+        Object* object;
+        size_t bone;
+        bool spring;
+        bool ticks;  // two bones can share a control: the first one ticks it (ControlTickTag on the PC)
+        std::vector<int> strength_nodes;  // its strength is the weight of these nodes
+    };
     std::vector<TurnControl> turn_controls;  // in the order of the tree
+    // A control that moves one bone by what the script writes in it: the hips when she looks down, the right shoulder with
+    // a weapon for one hand.
+    struct ShiftControl {
+        Object* object;
+        size_t bone;
+        bool own_space, turns;
+        TickOffset<PropKind::Struct> translation, rotation;
+    };
+    std::vector<ShiftControl> shift_controls;
+    TickOffset<PropKind::Struct> component_turn;
+    // A control that pulls a hand. The recoil comes home by itself, a hand on a wall follows it, the script moves the others.
+    struct LimbControl {
+        enum class Kind : uint8_t { Script, Grip, Recoil, Wall };
+        Object* object;
+        Kind kind;
+        LimbPull pull;       // what stays the same
+        bool left, eased;
+        TickOffset<PropKind::Struct> effector;
+        TickOffset<PropKind::Byte> space;
+        Vec3 elbow;
+        std::vector<int> strength_nodes;
+        float blend_in, blend_out;
+        TickOffset<PropKind::Float> delay{};    // of a recoil
+        TickOffset<PropKind::Struct> target{};  // of a wall, held in the box from `low` to `high`
+        Vec3 low{}, high{}, offset{};
+    };
+    std::vector<LimbControl> limb_controls;  // right hand first: the left one holds what the right one carries
+    int grip_node = -1;                      // the UTdAnimNodeIKEffectorController
+    TickBool grip_off;
     std::vector<float> scale_rate_base;    // sequence -> BaseSpeed
     std::vector<float> scale_rate_value;   // sequence -> ScaleByValue
     std::vector<uint8_t> has_scale_rate;
@@ -1732,13 +1804,88 @@ bool init_graph(AnimTreeRuntime::Impl* im) {
     return true;
 }
 
-// The controls of these two classes on EyeJoint. One spring leans the view in a turn, two noises shake it. The ticks
-// below take any bone, axis and pawn: another bone needs only its place in this list.
+std::vector<int> nodes_of_strength(AnimTreeRuntime::Impl* im, Object* control) {
+    std::vector<int> out;
+    if (!get_bool(control, "bSetStrengthFromAnimNode")) return out;
+    const auto wanted = plain_array<Name>(control, "StrengthAnimNodeNameList");
+    for (size_t ni = 0; ni < im->nodes.size(); ++ni)
+        if (std::find(wanted.begin(), wanted.end(), get_name(im->nodes[ni], "NodeName")) != wanted.end()) out.push_back(int(ni));
+    return out;
+}
+
+// A control of a hand. False for every other class.
+bool bind_limb(AnimTreeRuntime::Impl* im, Object* control, size_t hand) {
+    using Kind = AnimTreeRuntime::Impl::LimbControl::Kind;
+    const bool recoil = class_is(control, "TdSkelControlRecoil"), wall = class_is(control, "TdSkelControlAgainstWall");
+    if (!recoil && !wall && !class_is(control, "TdSkelControlLimb")) return false;
+    const auto& bones = im->mesh_entry->mesh.bones;
+    const int forearm = bones[hand].parent, arm = forearm > 0 ? bones[size_t(forearm)].parent : 0;
+    const auto bone_named = [&](const char* field) {
+        const auto found = im->mesh_entry->bone_by_name.find(names().str(get_name(control, field)));
+        return found == im->mesh_entry->bone_by_name.end() ? -1 : int(found->second);
+    };
+    const auto elbow_space = get_byte(control, "JointTargetLocationSpace"), space = get_byte(control, "EffectorLocationSpace");
+    const bool on_arm = elbow_space == 3 || (elbow_space == 5 && bone_named("JointTargetSpaceBoneName") == forearm);
+    if (get_byte(control, "BoneAxis") != 1 || get_byte(control, "JointAxis") != 2 || arm <= 0 ||
+        (!on_arm && elbow_space != 0) || (space == 5 && bone_named("EffectorSpaceBoneName") < 0) ||
+        get_bool(control, "bMaintainEffectorRelRot") || get_bool(control, "bInterpolateLocation") ||
+        get_bool(control, "bClampLocation")) {
+        im->world->note_once("animtree: the bones of " + control->path() + " are left alone");
+        return true;
+    }
+    LimbPull pull;
+    pull.arm = size_t(arm);
+    pull.forearm = size_t(forearm);
+    pull.hand = hand;
+    pull.elbow_on_arm = on_arm;
+    pull.from_hand = get_bool(control, "bInvertBoneAxis");
+    pull.joint_flipped = get_bool(control, "bInvertJointAxis");
+    pull.keeps_roll = get_bool(control, "bDisableRotationAdjustment");
+    pull.takes_turn = get_bool(control, "bTakeRotationFromEffectorSpace");
+    pull.before_springs = recoil;
+    if (space == 5) pull.from = bone_named("EffectorSpaceBoneName");
+    const bool grips = get_name(control, "ControlName") == names().make("LeftHandLocalIKController");
+    im->limb_controls.push_back({control, recoil ? Kind::Recoil : wall ? Kind::Wall : grips ? Kind::Grip : Kind::Script, pull,
+                                 wall && get_bool(control, "bLeftHand"), get_bool(control, "bEnableEaseInOut"),
+                                 prop(control, "EffectorLocation"), prop(control, "EffectorLocationSpace"),
+                                 get_vec(control, "JointTargetLocation"), nodes_of_strength(im, control),
+                                 std::max(get_float(control, "BlendInTime"), 0.f), std::max(get_float(control, "BlendOutTime"), 0.f)});
+    auto& c = im->limb_controls.back();
+    if (recoil) c.delay = prop(control, "RecoverDelay");
+    if (wall) {
+        c.target = prop(control, "TargetLocation");
+        c.low = get_vec(control, "MinLocation"), c.high = get_vec(control, "MaxLocation");
+        c.offset = get_vec(control, "HandOffset");
+    }
+    im->control_fields.strength = prop(control, "ControlStrength");
+    im->control_fields.target = prop(control, "StrengthTarget");
+    im->control_fields.left = prop(control, "BlendTimeToGo");
+    return true;
+}
+
+// The hips and the right shoulder of Faith. SwingPose has the two controls of the root.
+bool bind_shift(AnimTreeRuntime::Impl* im, Object* control, size_t bone) {
+    if (!im->td_player || !bone || control->cls->name != names().make("SkelControlSingleBone") ||
+        !get_bool(control, "bApplyTranslation") || !get_bool(control, "bAddTranslation")) return false;
+    const auto space = get_byte(control, "BoneTranslationSpace");
+    const bool turns = get_bool(control, "bApplyRotation");
+    if ((space != 1 && space != 4) || (turns && get_byte(control, "BoneRotationSpace") != 4)) return false;
+    im->shift_controls.push_back({control, bone, space == 4, turns, prop(control, "BoneTranslation"),
+                                  prop(control, "BoneRotation")});
+    im->component_turn = prop(im->component, "Rotation");
+    return true;
+}
+
+// The controls of these two classes. Of Faith: the view leans in a turn and shakes, the arms and the right hand stay
+// behind, the arms swing as she walks, and her head moves a little. Of a policeman: the chest runs ahead of his turn.
 void bind_turn_controls(AnimTreeRuntime::Impl* im) {
     im->turn_controls.clear();
+    im->limb_controls.clear();
+    im->shift_controls.clear();
+    im->grip_node = -1;
     auto* noise = im->world->linker().find_class("TdGame.TdSkelControlRandom");
     auto* spring = im->world->linker().find_class("TdGame.TdSkelControlLazySpring");
-    if (!im->td_player || im->component != get_object(im->owner, "Mesh1p") || !noise || !spring) return;
+    if ((!im->td_player && !im->td_bot && !im->td_training) || !noise || !spring) return;
     const auto* lists = get_array(im->tree_root, "SkelControlLists");
     auto* inner = lists ? prop_inner(prop(im->tree_root, "SkelControlLists")) : nullptr;
     auto* list = inner ? prop_struct_type(inner) : nullptr;
@@ -1752,12 +1899,17 @@ void bind_turn_controls(AnimTreeRuntime::Impl* im) {
         std::memcpy(&name, entry + bone->offset, sizeof name);
         std::memcpy(&control, entry + head->offset, sizeof control);
         const auto found = im->mesh_entry->bone_by_name.find(names().str(name));
-        if (name != names().make("EyeJoint") || found == im->mesh_entry->bone_by_name.end()) continue;
+        if (found == im->mesh_entry->bone_by_name.end()) continue;
+        if (!im->new_poses && (!im->td_player || name != names().make("EyeJoint"))) continue;
         for (int length = 0; control && length < 8; ++length, control = get_object(control, "NextControl")) {
+            if (im->new_poses && (bind_limb(im, control, size_t(found->second)) ||
+                                  bind_shift(im, control, size_t(found->second)))) continue;
             const bool springs = control->is_a(spring);
             if ((!springs && !control->is_a(noise)) || !get_bool(control, "bApplyRotation") ||
                 get_byte(control, "BoneRotationSpace") != 4) continue;
-            im->turn_controls.push_back({control, size_t(found->second), springs});
+            const auto same = [&](const auto& other) { return other.object == control; };
+            const bool ticks = std::none_of(im->turn_controls.begin(), im->turn_controls.end(), same);
+            im->turn_controls.push_back({control, size_t(found->second), springs, ticks, nodes_of_strength(im, control)});
             auto* n = control;
             im->control_fields = {prop(n, "ControlStrength"), prop(n, "StrengthTarget"), prop(n, "BlendTimeToGo"),
                                   prop(n, "BoneRotation")};
@@ -1774,6 +1926,19 @@ void bind_turn_controls(AnimTreeRuntime::Impl* im) {
                                     prop(n, "LastSign"), prop(n, "AffectedAxis"), prop(n, "bAlwaysSwitchSign"),
                                     prop(n, "bScaleByVelocity")};
         }
+    }
+    // The branch of LeftHand_GameIK is composed first (PrioritizedSkelBranches), and it hangs from the right hand.
+    if (!im->limb_controls.empty()) {
+        const auto grip = im->mesh_entry->bone_by_name.find("LeftHand_GameIK");
+        const auto carries = [&](const auto& control) {
+            int b = grip == im->mesh_entry->bone_by_name.end() ? -1 : int(grip->second);
+            while (b > 0 && size_t(b) != control.pull.hand) b = im->mesh_entry->mesh.bones[size_t(b)].parent;
+            return b > 0;
+        };
+        std::stable_partition(im->limb_controls.begin(), im->limb_controls.end(), carries);
+        for (size_t ni = 0; ni < im->nodes.size(); ++ni)
+            if (class_is(im->nodes[ni], "TdAnimNodeIKEffectorController"))
+                im->grip_node = int(ni), im->grip_off = prop(im->nodes[ni], "bDisable");
     }
     im->real_delta = prop(im->world->world_info(), "SavedDeltaSeconds");
 }
@@ -1799,7 +1964,7 @@ bool spring_wanted(AnimTreeRuntime::Impl* im, Object* control) {
         auto* move = array_object(read_array(im->owner, im->owner_moves), int(cached_byte(im, im->owner, "MovementState")));
         if (read_byte(move, im->move_aim.resolve(move, "AimMode")) == 3) return false;
     }
-    auto* animations = im->td_bot ? read_object(im->owner, im->owner_anim_controller) : nullptr;
+    auto* animations = im->td_bot || im->td_training ? read_object(im->owner, im->owner_anim_controller) : nullptr;
     return !animations || (read_bool(animations, im->lazy_spring.resolve(animations, "bUseLazySpring")) &&
                            !read_bool(im->owner, im->spring_disabled));
 }
@@ -1873,6 +2038,74 @@ void tick_noise(AnimTreeRuntime::Impl* im, Object* control, float dt) {
     auto rotation = im->control_fields.rotation.read(control, Rot3{});
     axis_of(rotation, f.axis.read(control, uint8_t{})) = next;
     im->control_fields.rotation.write(control, rotation);
+}
+
+// UTdSkelControlRecoil::TickSkelControl (GOG 01222B60), after the strength of its parent. AddImpulse, a script, puts the
+// hand back at a shot. It waits, then comes home.
+void tick_recoil(AnimTreeRuntime::Impl::LimbControl& c, float dt) {
+    const float delay = read_float(c.object, c.delay);
+    if (delay > 0.f) return write_float(c.object, c.delay, delay - dt);
+    auto effector = c.effector.read(c.object, Vec3{});
+    if (effector.x <= 0.f) return;
+    effector.x -= std::max(get_float(c.object, "InterpFactor") * effector.x * dt, get_float(c.object, "MinInterpValue"));
+    c.effector.write(c.object, effector);
+}
+
+// From the world to the space of the bones.
+Vec3 to_component(AnimTreeRuntime::Impl* im, Vec3 p) {
+    const auto& mesh = im->mesh_entry->mesh;
+    const Quat basis = quat_from_rot({mesh.rot_origin[0], mesh.rot_origin[1], mesh.rot_origin[2]});
+    Vec3 at[4] = {{}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    for (auto& v : at) {
+        const auto& o = mesh.mesh_origin;
+        v = quat_rotate(basis, {v.x + o.x, v.y + o.y, v.z + o.z});
+        if (!animtree_component_to_world(*im->world, im->component, im->owner, &v, false)) return {};
+    }
+    const auto axis = [&](const Vec3& tip) {
+        const Vec3 d{tip.x - at[0].x, tip.y - at[0].y, tip.z - at[0].z};
+        return ((p.x - at[0].x) * d.x + (p.y - at[0].y) * d.y + (p.z - at[0].z) * d.z) / (d.x * d.x + d.y * d.y + d.z * d.z);
+    };
+    return {axis(at[1]), axis(at[2]), axis(at[3])};
+}
+
+// UTdSkelControlAgainstWall::TickSkelControl (GOG 012246B0), after the strength of its parent.
+void tick_wall_hand(AnimTreeRuntime::Impl* im, AnimTreeRuntime::Impl::LimbControl& c, float dt) {
+    const auto inside = [&](Vec3 v) {
+        const auto axis = [](float x, float a, float b) { return std::min(std::max(x, a), b); };
+        return Vec3{axis(v.x, c.low.x, c.high.x), axis(v.y, c.low.y, c.high.y), axis(v.z, c.low.z, c.high.z)};
+    };
+    const int state = cached_byte(im, im->owner, "AgainstWallState");
+    if (state == 1 || state == (c.left ? 2 : 3)) {
+        auto touched = get_vec(im->owner, c.left ? "AgainstWallLeftHand" : "AgainstWallRightHand");
+        touched = {touched.x + c.offset.x, touched.y + c.offset.y, touched.z + c.offset.z};
+        c.target.write(c.object, inside(to_component(im, touched)));
+    }
+    const auto target = c.target.read(c.object, Vec3{});
+    auto now = c.effector.read(c.object, Vec3{});
+    const Vec3 d{target.x - now.x, target.y - now.y, target.z - now.z};
+    if (d.x * d.x + d.y * d.y + d.z * d.z < 1e-4f) {
+        now = target;
+    } else {
+        const float part = std::min(std::max(dt * 6.f, 0.f), 1.f);
+        now = {now.x + part * d.x, now.y + part * d.y, now.z + part * d.z};
+    }
+    c.effector.write(c.object, now);
+    c.space.write(c.object, uint8_t(2));
+}
+
+// UTdAnimNodeIKEffectorController::TickAnim (GOG 012128C0): who holds a weapon with the left hand too. The request of each
+// tick (00D0FCA0) starts the whole blend again, so the hand comes near its place quickly and then slowly.
+void tick_grip(AnimTreeRuntime::Impl* im, AnimTreeRuntime::Impl::LimbControl& c) {
+    if (im->grip_node < 0) return;
+    auto* weapon = read_object(im->owner, im->owner_weapon);
+    const bool off = !weapon || read_bool(im->nodes[size_t(im->grip_node)], im->grip_off);
+    const bool holds = !off && (im->td_bot ? cached_bool(im, im->owner, "bEnableInverseKinematics")
+                                           : read_byte(weapon, im->weapon_type.resolve(weapon, "WeaponType")) != 2 &&
+                                                 cached_byte(im, im->owner, "WeaponAnimState") != 4);
+    const float time = holds ? c.blend_in : c.blend_out;
+    write_float(c.object, im->control_fields.target, holds ? 1.f : 0.f);
+    write_float(c.object, im->control_fields.left, time);
+    if (time <= 0.f) write_float(c.object, im->control_fields.strength, holds ? 1.f : 0.f);
 }
 
 // The bones around the edge of a mask, on the skeleton of the moment: a
@@ -1959,7 +2192,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
                 im->local_pose.clear();
                 im->particle_bones_current = im->skinned_valid = im->has_root_motion = false;
                 im->pose_pending = im->init_ok = bind_skeleton(im, mesh);
-                if (im->init_ok) bind_ignored_transforms(im), bind_masks(im);
+                if (im->init_ok) bind_ignored_transforms(im), bind_masks(im), bind_turn_controls(im);
             }
         }
         return im->init_ok;
@@ -1981,13 +2214,18 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
                     class_is(im->owner, "TdPlayerPawn") &&
                     (im->component == get_object(im->owner, "Mesh1p") ||
                      im->component == get_object(im->owner, "Mesh3p"));
-    bind_turn_controls(im);
     im->td_training = im->world->linker().profile() == GameProfile::MirrorsEdge &&
                       class_is(im->owner, "TdBotPawn_Tutorial") &&
                       im->component == get_object(im->owner, "Mesh3p");
     im->td_bot = im->world->linker().profile() == GameProfile::MirrorsEdge &&
                  class_is(im->owner, "TdBotPawn") && !class_is(im->owner, "TdBotPawn_Tutorial");
     if (im->td_bot) im->bot_mesh_prop = prop(im->component, "SkeletalMesh");
+    const int body = !im->td_player ? 4 : im->component == get_object(im->owner, "Mesh1p") ? 1 : 2;
+    im->new_poses = !(old_poses & body);
+    if (!im->new_poses)
+        for (auto& kind : im->selector_kinds)
+            if (kind >= SelectorKind::TdAimMode) kind = SelectorKind::Script;
+    bind_turn_controls(im);
     im->root_index = node_index(im, im->tree_root);
     im->sequence_lookup.sets = prop(im->component, "AnimSets");
     if (im->is_me()) {
@@ -2041,6 +2279,8 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
         for (Object* child : ch) im->child_indices[ni].push_back(node_index(im, child));
         if ((im->td_player || im->td_bot || im->td_training) && im->selector_kinds[ni] >= SelectorKind::TdMovement)
             im->kinds[ni] = Kind::BlendList;
+        const bool turn = im->td_player && im->new_poses && class_is(n, "TdAnimNodeTurn");
+        if (turn) im->kinds[ni] = Kind::BlendList;
         NodeClass named;
         if (nodes_slow || !n->cls) {
             named.blend_times = prop(n, "BlendTimes");
@@ -2062,14 +2302,19 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
             for (Object* clip : ch)
                 if (const int ci = node_index(im, clip); ci >= 0)
                     im->node_props[size_t(ci)].leg_space = prop(clip, "AdjustForLegRotationSpaceHack");
-        if (im->td_bot && class_is(n, "AnimNodeAimOffset")) {
+        if ((im->td_bot || (im->td_player && im->new_poses)) && class_is(n, "AnimNodeAimOffset")) {
             using Source = AnimTreeRuntime::Impl::AimNode::Source;
             im->kinds[ni] = Kind::AimOffset;
             const auto source = class_is(n, "TdAnimNodeDirBone") ? Source::Legs
                 : class_is(n, "TdAnimNodeLean") ? Source::Run
-                : get_bool(n, "bManualAim") ? Source::Script : Source::Angles;
+                : class_is(n, "TdAnimNodeLandOffset") ? Source::Land
+                : get_bool(n, "bManualAim") ? Source::Script
+                : get_bool(n, "bInterpolateHorizontalAiming") ? Source::Follow : Source::Angles;
             im->aims.push_back({int(ni), source, get_bool(n, "bUsePitch"), get_bool(n, "bInvertXAxis")});
+            im->aims.back().from_legs = get_bool(n, "bAimSourceIsLegRotation");
+            im->aims.back().speed = get_float(n, "HorizontalInterpolationSpeed");
         }
+        if (turn) im->turns.push_back({int(ni), get_float(n, "ExtendedRegionLimit")});
         im->base_weights[ni] = w;
         if (im->kinds[ni] == Kind::PerBone) {
             im->masks[ni] = std::make_unique<BoneMask>();
@@ -2406,6 +2651,22 @@ T array_value(const ScriptArray* a, int i, T fallback) {
     return value;
 }
 
+// How the arms aim in the move of the moment: ATdPawn::GetAimMode (012ba920) without the view, or the move alone.
+int td_aim_mode(AnimTreeRuntime::Impl* im, bool move_only) {
+    Object* pawn = im->owner;
+    const int movement = int(cached_byte(im, pawn, "MovementState"));
+    auto* move = array_object(read_array(pawn, im->owner_moves), movement);
+    const int mode = read_byte(move, im->move_aim.resolve(move, "AimMode"));
+    if (move_only || mode != 4) return mode;
+    const int wall = read_byte(pawn, im->against_wall), arms = read_byte(pawn, im->weapon_state);
+    int hands = arms == 1 || arms == 2 ? 1 : 4;
+    if (wall == 1 || heavy_weapon(im) || arms == 3 || movement == 47) hands = 2;
+    // One hand is on the wall.
+    if (wall == 2) return hands == 3 ? 0 : 2;
+    if (wall == 3) return hands == 2 ? 2 : 1;
+    return hands;
+}
+
 // TdAnimNodeState reserves child zero for unmapped states. In particular
 // WS_Unarmed is enum zero but has its own child in the right arm branch.
 // GOG 0x01210960, 0x01210d40 (movement override and old-state variant).
@@ -2522,6 +2783,18 @@ int td_child(AnimTreeRuntime::Impl* im, size_t ni) {
         return body::speed_child(speed, static_cast<const float*>(limits->data), limits->num,
                                  int(im->children[ni].size()), read_float(n, fields.down_share));
     }
+    case SelectorKind::TdAimMode: state = td_aim_mode(im, read_bool(n, fields.move_mode)); break;  // 01210e80
+    case SelectorKind::TdLedgeWalk: {  // 01213350
+        auto* move = array_object(read_array(pawn, im->owner_moves), 30);
+        const float strafe = read_float(move, im->strafe.resolve(move, "StrafeFactor"));
+        return strafe > 0.f ? 0 : strafe < 0.f ? 1 : -1;
+    }
+    case SelectorKind::TdGrabTransfer: {  // 01211b60
+        auto* move = array_object(read_array(pawn, im->owner_moves), 31);
+        if (!move) return -1;
+        const int hint = read_byte(move, im->transfer_hint.resolve(move, "TransferHint"));
+        return hint == 1 ? 0 : hint == 2 ? 1 : 2;
+    }
     default: return -1;
     }
     Property* p = fields.mapping;
@@ -2580,8 +2853,134 @@ void update_td_balance(AnimTreeRuntime::Impl* im, size_t ni, bool relevant) {
     weights[2] = std::max(factor, 0.f);
 }
 
+void sync_td_slot_weights(Object* slot, const AnimBlendState& blend, const AnimTreeRuntime::Impl::TickProps* fields = nullptr);
+
+// UTdAnimNodeBlendList::SetActiveMove, 01210020: the longer of the time to enter the child and the time to leave the
+// other one.
+void set_td_active(AnimTreeRuntime::Impl* im, size_t ni, int child) {
+    const auto& fields = *im->node_props[ni].tick;
+    auto* node = im->nodes[ni];
+    auto& blend = im->blends[ni];
+    const int old = read_int(node, fields.active_child);
+    if (child == old || child >= blend.child_count) return;
+    const float seconds = std::max(array_value(read_array(node, fields.blend_in), child, .2f),
+                                   array_value(read_array(node, fields.blend_out), old, .2f));
+    blend.target = child;
+    if (seconds > 0.f) blend.blend_time = blend.blend_left = seconds;
+    else blend.reset(blend.child_count, child);
+    write_int(node, fields.active_child, child);
+}
+
+// UTdAnimNodeGrabbing::TickAnim, 012118a0. Children 0 and 1 hang with the feet on the wall and free. A look over the
+// shoulder mixes the pose at the start of the turn (2 left, 3 right) with the one at its end (4, 5).
+void update_td_grab(AnimTreeRuntime::Impl* im, size_t ni, bool relevant) {
+    const auto& fields = *im->node_props[ni].tick;
+    auto* node = im->nodes[ni];
+    auto* pawn = im->owner;
+    auto& blend = im->blends[ni];
+    auto* move = array_object(read_array(pawn, im->owner_moves), 3);
+    if (!move || blend.child_count != 6) return;
+    const int type = read_byte(move, im->grab_type.resolve(move, "GrabType"));
+    const bool free = type == 1 && !read_bool(move, im->grab_sloped.resolve(move, "bSlopedLedge"));
+    if (!relevant) {
+        blend.reset(blend.child_count, free);
+        write_int(node, fields.active_child, free);
+    }
+    auto* pc = read_object(pawn, im->pawn_controller);
+    const int view = pc ? im->actor_rotation.read(pc, Rot3{}).yaw : read_int(pawn, im->remote_view_yaw);
+    const int yaw = int16_t(uint32_t(view) - uint32_t(im->actor_rotation.read(pawn, Rot3{}).yaw));
+    write_int(node, fields.turned, yaw);
+    const int turn = read_byte(pawn, im->grab_turn.resolve(pawn, "CurrentGrabTurnType"));
+    if (turn < 2) {
+        const float seconds = type == read_byte(move, im->grab_before.resolve(move, "PreviousGrabType")) ? 0.f : .5f;
+        auto* times = read_array(node, fields.blend_in);
+        if (times && times->data && times->num > int(free))
+            std::memcpy(static_cast<uint8_t*>(times->data) + size_t(free) * sizeof seconds, &seconds, sizeof seconds);
+        set_td_active(im, ni, free);
+    } else if (turn < 4) {
+        const float start = read_float(move, im->grab_turn_angle.resolve(move, "StartTurningAngle"));
+        const float over = std::abs(float(yaw));
+        if (over <= start) return;
+        if (free) return set_td_active(im, ni, 1);
+        const float share = std::clamp((over - start) / (32768.f - start), 0.f, 1.f);
+        const int first = yaw < 0 ? 2 : 3;
+        std::fill(blend.weight.begin(), blend.weight.end(), 0.f);
+        blend.weight[size_t(first)] = 1.f - share;
+        blend.weight[size_t(first) + 2] = share;
+        write_int(node, fields.active_child, first);
+    }
+}
+
+// UTdAnimNodeGrabSlope::UpdateWeights, 01213ed0: a ledge of 45 degrees takes the right (1) or the left (2) pose whole.
+void update_td_slope(AnimTreeRuntime::Impl* im, size_t ni) {
+    auto& w = im->blends[ni].weight;
+    if (w.size() != 3) return;
+    const auto vec = [&](Property* p) { return TickOffset<PropKind::Struct>(p).read(im->owner, Vec3{}); };
+    const auto wall = vec(im->wall_normal.resolve(im->owner, "MoveNormal"));
+    const auto ledge = vec(im->ledge_normal.resolve(im->owner, "MoveLedgeNormal"));
+    const float lean = wall.x * ledge.y - wall.y * ledge.x;
+    const float share = std::min(std::asin(std::min(std::abs(lean), 1.f)) * 1.2732395f, 1.f);
+    w[2] = lean > 0.f ? share : 0.f;
+    w[1] = lean > 0.f ? 0.f : share;
+    w[0] = 1.f - w[1] - w[2];
+}
+
+// UTdAnimNodeSwing::TickAnim, 01213950: the pose follows the angle of the body under the bar.
+void update_td_swing(AnimTreeRuntime::Impl* im, size_t ni) {
+    auto& w = im->blends[ni].weight;
+    auto* move = array_object(read_array(im->owner, im->owner_moves), 60);
+    if (!move || w.size() != 3) return;
+    const float angle = read_float(move, im->swing_angle.resolve(move, "SwingAngle")) * 2.f * .31830987f;
+    w[0] = std::clamp(angle, 0.f, 1.f);
+    w[2] = std::clamp(-angle, 0.f, 1.f);
+    w[1] = std::max(1.f - w[0] - w[2], 0.f);
+}
+
+// UTdAnimNodeCustomBlend::TickAnim, 01214090. Its Activate writes the weights to reach, the time to reach them and how
+// long they last in the node: the weights are not one child whole, so the common blend cannot take them.
+void tick_custom_blend(AnimTreeRuntime::Impl* im, size_t ni, float dt) {
+    const auto& fields = *im->node_props[ni].tick;
+    auto* node = im->nodes[ni];
+    auto& blend = im->blends[ni];
+    auto* targets = read_array(node, fields.targets);
+    if (!targets || !targets->data || targets->num != blend.child_count) return;
+    const auto leave = [&](float seconds) {
+        for (int i = 0; i < blend.child_count; ++i) {
+            const float target = i ? 0.f : 1.f;
+            std::memcpy(static_cast<uint8_t*>(targets->data) + size_t(i) * sizeof target, &target, sizeof target);
+        }
+        if (seconds <= 0.f) blend.reset(blend.child_count, 0);
+        write_float(node, fields.blend_left, seconds);
+        write_int(node, fields.active_child, 0);
+    };
+    float duration = read_float(node, fields.duration);
+    if (im->node_just_became_relevant[ni] && duration <= 0.f) leave(0.f);
+    if (duration > 0.f) {
+        duration -= dt;
+        if (duration < 0.f) leave(read_float(node, fields.out_time)), duration = 0.f;
+        write_float(node, fields.duration, duration);
+    }
+    const float left = read_float(node, fields.blend_left);
+    if (left > 0.f)
+        for (int i = 0; i < blend.child_count; ++i) {
+            auto& weight = blend.weight[size_t(i)];
+            const float target = array_value(targets, i, 0.f);
+            weight = dt < left ? weight + (target - weight) / left * dt : target;
+        }
+    blend.blend_left = 0.f;
+    sync_td_slot_weights(node, blend, &fields);
+    write_float(node, fields.blend_left, std::max(left - dt, 0.f));
+}
+
 void update_td_selector(AnimTreeRuntime::Impl* im, size_t ni, bool relevant) {
     const auto& fields = *im->node_props[size_t(ni)].tick;
+    const auto kind = im->selector_kinds[ni];
+    if (kind == SelectorKind::TdGrabbing || kind == SelectorKind::TdGrabSlope || kind == SelectorKind::TdSwing) {
+        if (kind == SelectorKind::TdGrabbing) update_td_grab(im, ni, relevant);
+        else if (kind == SelectorKind::TdGrabSlope) update_td_slope(im, ni);
+        else update_td_swing(im, ni);
+        return sync_td_slot_weights(im->nodes[ni], im->blends[ni], &fields);
+    }
     if (im->selector_kinds[ni] == SelectorKind::TdDirectional)
         return update_td_directional(im, ni, relevant);
     if (im->selector_kinds[ni] == SelectorKind::TdBalanceBlend)
@@ -2674,7 +3073,7 @@ int choose_child(AnimTreeRuntime::Impl* im, int ni) {
 // The TdPawn stop native consults the live Children[0].Weight to scale a
 // partial blend. Keep its script view in step with the pose graph.
 void sync_td_slot_weights(Object* slot, const AnimBlendState& blend,
-                          const AnimTreeRuntime::Impl::TickProps* fields = nullptr) {
+                          const AnimTreeRuntime::Impl::TickProps* fields) {
     if (fields) write_float(slot, fields->blend_left, blend.blend_left);
     else set_float(slot, "BlendTimeToGo", blend.blend_left);
     Property* array = fields ? fields->children : prop(slot, "Children");
@@ -3319,6 +3718,8 @@ float me_td_scale_rate(AnimTreeRuntime::Impl* im, Object* node, Object* td_pawn,
     return clamp_rate(((speed / base) * scale) * sign);
 }
 
+void end_turn(AnimTreeRuntime::Impl* im, int clip);
+
 // UAnimNodeSequence::OnAnimEnd (0x00d028d0) + UTdAnimNodeSequence::OnAnimEnd (0x0120e040).
 void me_on_anim_end(AnimTreeRuntime::Impl* im, int ni, float played, float excess) {
     Object* node = node_object(im, ni);
@@ -3330,6 +3731,7 @@ void me_on_anim_end(AnimTreeRuntime::Impl* im, int ni, float played, float exces
     }
     if (read_bool(node, fields.actor_end) && im->owner)
         fire_actor_anim_end(im, node, played, excess);
+    if (!im->turns.empty()) end_turn(im, ni);
     if (fields.td_sequence && read_bool(node, fields.loop_notify)) {
         auto& st = im->seq_states[size_t(ni)];
         st.playing = true;
@@ -3776,6 +4178,44 @@ void tick_aim(AnimTreeRuntime::Impl* im, int ni, float dt) {
         aim.y = at.field("Y").as<float>(PropKind::Float);
         break;
     }
+    case Source::Follow: {
+        // 01212040 asks the angle once a tick, 01211E50 goes there in two steps: the PC reads the aim twice.
+        if (ai) {
+            const int from = aim.from_legs ? apt::property(pawn, "LegRotation").as<int32_t>(PropKind::Int) : turned.yaw;
+            aim.wanted = quarter(want.yaw - from);
+        }
+        for (int step = 0; step < 2; ++step) {
+            const float left = aim.wanted - aim.value;
+            aim.value = left * left < 1e-4f ? aim.wanted : aim.value + left * std::clamp(dt * aim.speed, 0.f, 1.f);
+        }
+        aim.x = aim.value;
+        aim.y = apt::property(node, "Aim").field("Y").as<float>(PropKind::Float);
+        break;
+    }
+    case Source::Land: {
+        // 01213A50. The script gives the strength once. She dips, comes back up a little too far, then settles.
+        const float landed = apt::property(node, "Landed").as<float>(PropKind::Float);
+        if (!aim.landing) {
+            if (landed <= 0.f) break;
+            aim.landing = true;
+            aim.value = 0.f;
+        }
+        constexpr float quarter_turn = 1.5707963705062866f;
+        const auto seconds = [&](const char* name) { return apt::property(node, name).as<float>(PropKind::Float); };
+        const float into = seconds("LandInto"), out = seconds("LandOut"), over = seconds("LandOverlap");
+        const float size = seconds("OverlapSize");
+        const float time = aim.value += dt;
+        if (time < into) aim.y = landed * std::sin(time / into * quarter_turn);
+        else if (time - into < out) aim.y = landed * (1.f - std::sin((time - into) / out * quarter_turn) * (size + 1.f));
+        else if (time - into - out < over)
+            aim.y = landed * (std::sin((time - into - out) / over * quarter_turn) - 1.f) * size;
+        else {
+            aim.y = 0.f;
+            aim.landing = false;
+            write_float(node, prop(node, "Landed"), 0.f);
+        }
+        break;
+    }
     case Source::Angles:  // 01211E50
         aim.x = quarter(want.yaw - turned.yaw);
         aim.y = quarter(want.pitch - turned.pitch);
@@ -3783,6 +4223,56 @@ void tick_aim(AnimTreeRuntime::Impl* im, int ni, float dt) {
     }
     const int profile = apt::property(node, "CurrentProfileIndex").as<int32_t>(PropKind::Int);
     if (profile != aim.profile) bind_aim(im, aim, profile);
+}
+
+void turn_to_child(AnimTreeRuntime::Impl* im, int ni, int child) {
+    set_td_active(im, size_t(ni), child);
+    me_sync_blend_targets(im->nodes[size_t(ni)], im->blends[size_t(ni)], im->node_props[size_t(ni)].tick->targets);
+}
+
+// 01214B80: Faith stands and looks away. Past the outer limit she steps with a clip of 45 or 90 degrees, and her
+// legs follow at the pace of that clip. (A policeman also steps past the inner limit, after a wait.)
+void tick_turn(AnimTreeRuntime::Impl* im, int ni, float dt, float weight) {
+    const auto found = std::find_if(im->turns.begin(), im->turns.end(), [&](const auto& t) { return t.node == ni; });
+    if (found == im->turns.end()) return;
+    auto& turn = *found;
+    auto& w = *im->world;
+    Object* pawn = im->owner;
+    const Property* field = prop(pawn, "LegRotation");
+    int legs = read_int(pawn, field);
+    if (turn.playing && weight > .1f && get_object(pawn, "Mesh") == im->component)  // 012134E0
+        write_int(pawn, field, legs += ue_trunc(turn.legs_per_second * dt));
+    const float angle = float(int16_t(w.get_rot(pawn, "Rotation").yaw - legs)) * (360.f / 65536.f);
+    if (turn.playing || std::fabs(angle) <= turn.extended) return;
+    // 012133D0
+    const int child = angle < 0.f ? 2 : 4;
+    const int clip = im->child_indices[size_t(ni)][size_t(child)];
+    Object* sequence = clip >= 0 && im->has_sequence[size_t(clip)] ? sequence_for_node(im, clip) : nullptr;
+    const float length = sequence ? me_seq_length(im, clip, sequence) : 0.f;
+    if (length <= 0.f) return;
+    turn.playing = true;
+    turn.legs_per_second = (angle < 0.f ? -16384.f : 16384.f) / length;
+    turn_to_child(im, ni, child);
+    Object* node = im->nodes[size_t(clip)];
+    const auto& fields = *im->node_props[size_t(clip)].tick;
+    auto& state = im->seq_states[size_t(clip)];
+    state.playing = true;
+    state.looping = false;
+    state.time = state.prev_time = 0.f;
+    write_bool(node, fields.playing, true);
+    write_bool(node, fields.looping, false);
+    write_float(node, fields.rate, state.rate = 1.f);
+    write_float(node, fields.time, 0.f);
+}
+
+// 01213540: the step is over, she stands again.
+void end_turn(AnimTreeRuntime::Impl* im, int clip) {
+    for (auto& turn : im->turns) {
+        const int active = im->blends[size_t(turn.node)].target;
+        if (!active || im->child_indices[size_t(turn.node)][size_t(active)] != clip) continue;
+        turn.playing = false;
+        turn_to_child(im, turn.node, 0);
+    }
 }
 
 float aim_stretch(const AnimTreeRuntime::Impl* im, int ni) {
@@ -4108,7 +4598,15 @@ void me_tick_anim_nodes(AnimTreeRuntime::Impl* im, float dt) {
                 auto& blend = im->blends[i];
                 if (im->node_relevant[i] && im->selector_kinds[i] >= SelectorKind::TdMovement)
                     update_td_selector(im, i, !im->node_just_became_relevant[i]);
-                me_step_linear_blend(node, blend, dt, fields);
+                if (im->node_relevant[i] && !im->turns.empty()) tick_turn(im, ni, dt, w);
+                if (im->selector_kinds[i] == SelectorKind::TdCustomBlend) tick_custom_blend(im, i, dt);
+                float step = dt;
+                // 012117e0: some blends last longer for a slow pawn.
+                if (blend.blend_left > 0.f && im->new_poses && read_bool(node, fields.speed_blend) && read_int(node, fields.active_child)) {
+                    const auto v = get_vec(im->owner, "Velocity");
+                    step *= std::clamp(std::sqrt(v.x * v.x + v.y * v.y) * .01f, .1f, 1.f);
+                }
+                me_step_linear_blend(node, blend, step, fields);
                 if (im->node_relevant[i]) {
                     for (size_t c = 0; c < ch.size(); ++c)
                         if (ch[c] >= 0) im->give_weight(ch[c], blend.weight_of(int(c)) * w);
@@ -4217,9 +4715,10 @@ ClipInputs clip_inputs(AnimTreeRuntime::Impl* im, int ni, const SeqBinding& entr
     in.turn = in.playback && get_bool(im->owner, "bIsUsingRootRotation");
     // 0x00d03200, 0x00d03f27: the options of the rotation. The scripts set the
     // three axes alike, so they are read as one.
-    if (const Property* p = im->node_props[size_t(ni)].root_rotation_option; im->td_bot && p && node->props) {
+    if (const Property* p = im->node_props[size_t(ni)].root_rotation_option;
+        (im->td_bot || (im->td_player && im->new_poses)) && p && node->props) {
         const uint8_t* turn = node->props + p->offset;
-        in.turn = turn[0] == 2 || turn[1] == 2 || turn[2] == 2;
+        in.turn = im->td_bot && (turn[0] == 2 || turn[1] == 2 || turn[2] == 2);
         pose.still = turn[0] && turn[1] && turn[2];  // discarded or given away
     }
     pose.still |= im->training_root == node || in.turn;
@@ -4595,6 +5094,50 @@ void bone_turns(AnimTreeRuntime::Impl* im, std::vector<BoneTurn>& out) {
         const auto r = im->control_fields.rotation.read(control.object, Rot3{});
         out.push_back({control.bone, quat_from_rot({r.pitch & ~3, r.yaw & ~3, r.roll & ~3}), strength});
     }
+    for (const auto& control : im->shift_controls) {
+        const float strength = control.turns ? read_float(control.object, im->control_fields.strength) : 0.f;
+        const auto r = control.rotation.read(control.object, Rot3{});
+        if (strength <= 1.e-5f || !((r.pitch | r.yaw | r.roll) & ~3)) continue;
+        out.push_back({control.bone, quat_from_rot({r.pitch & ~3, r.yaw & ~3, r.roll & ~3}), strength});
+    }
+}
+
+void bone_shifts(AnimTreeRuntime::Impl* im, std::vector<BoneShift>& out) {
+    out.clear();
+    for (const auto& control : im->shift_controls) {
+        const float strength = read_float(control.object, im->control_fields.strength);
+        if (strength <= 1.e-5f) continue;
+        auto shift = control.translation.read(control.object, Vec3{});
+        if (!shift.x && !shift.y && !shift.z) continue;
+        if (!control.own_space) {  // the axes of the actor
+            const auto q = quat_from_rot(im->component_turn.read(im->component, Rot3{}));
+            shift = quat_rotate(im->comp_to_mesh, quat_rotate({-q.x, -q.y, -q.z, q.w}, shift));
+        }
+        out.push_back({control.bone, shift, control.own_space, strength});
+    }
+}
+
+// The recoil of the package starts at -2.4: until the first shot the hand is that far in front of its clip.
+void limb_pulls(AnimTreeRuntime::Impl* im, std::vector<LimbPull>& out) {
+    out.clear();
+    for (const auto& control : im->limb_controls) {
+        float strength = read_float(control.object, im->control_fields.strength);
+        if (control.eased) strength = strength * strength * (3.f - 2.f * strength);
+        if (strength <= 1.e-5f) continue;
+        out.push_back(control.pull);
+        auto& pull = out.back();
+        pull.strength = strength;
+        pull.place = control.effector.read(control.object, Vec3{});
+        pull.elbow = pull.elbow_on_arm ? control.elbow : to_component(im, control.elbow);
+        switch (control.space.read(control.object, uint8_t(0))) {
+        case 0: pull.place = to_component(im, pull.place), pull.from = -1; break;
+        case 2: pull.from = -1; break;
+        case 3: pull.from = int(pull.forearm); break;
+        case 4: pull.from = int(pull.hand); break;
+        case 5: break;
+        default: out.pop_back(); im->world->note_once("animtree: a hand is pulled in the space of its actor");
+        }
+    }
 }
 
 // Both attached weapon components request this. Their shared clip
@@ -4631,8 +5174,10 @@ void build_pose_now(AnimTreeRuntime::Impl* im) {
     const size_t root = size_t(mesh.root_motion_bone);
     if (discard && root < im->local_pose.size()) im->local_pose[root] = im->reference(root);
     if (im->swing && !im->local_pose.empty()) swing_of(im).apply(im->local_pose.front(), im->comp_to_mesh);
+    bone_shifts(im, im->plan.shifts);
+    limb_pulls(im, im->plan.limbs);
     bone_turns(im, im->plan.turns);
-    for (const auto& turn : im->plan.turns) turn.apply(im->local_pose[turn.bone]);
+    apply_controls(im->plan.shifts, im->plan.limbs, im->plan.turns, mesh, nullptr, im->local_pose.data());
     im->has_root_motion = !discard && acc.root_weight > 0.0f;
     im->root_motion = im->has_root_motion
         ? Vec3{acc.root_delta.x / acc.root_weight, acc.root_delta.y / acc.root_weight, acc.root_delta.z / acc.root_weight}
@@ -4940,6 +5485,8 @@ bool plan_pose(AnimTreeRuntime::Impl* im, bool root) {
     plan.discard_root = discards_root(im);
     plan.swings = im->swing != nullptr;
     if (plan.swings) plan.swing = swing_of(im);
+    bone_shifts(im, plan.shifts);
+    limb_pulls(im, plan.limbs);
     bone_turns(im, plan.turns);
     im->playback_yaw = 0;
     auto& memory = im->anim_cache->planning;
@@ -4969,7 +5516,20 @@ bool plan_pose(AnimTreeRuntime::Impl* im, bool root) {
 const BoneXform* local_bones(AnimTreeRuntime::Impl* im, const BoneSet& bones) {
     if (pose_whole(im)) return im->local_pose.data();
     if (!im->planned) return nullptr;
-    const auto missing = bones.without(im->part_known);
+    auto missing = bones.without(im->part_known);
+    // A hand that is pulled needs its arm, all above it, and the bone it goes to.
+    for (auto limb = im->plan.limbs.rbegin(); limb != im->plan.limbs.rend(); ++limb) {
+        if (!missing.has(limb->arm) && !missing.has(limb->forearm) && !missing.has(limb->hand)) continue;
+        missing.set(limb->arm), missing.set(limb->forearm), missing.set(limb->hand);
+        for (int bone : {limb->from, int(limb->arm)})
+            for (int b = bone; b >= 0; b = b ? im->mesh_entry->mesh.bones[size_t(b)].parent : -1)
+                if (!im->part_known.has(size_t(b))) missing.set(size_t(b));
+    }
+    for (const auto& shift : im->plan.shifts)
+        for (int b = missing.has(shift.bone) ? int(shift.bone) : 0; b > 0;) {
+            b = im->mesh_entry->mesh.bones[size_t(b)].parent;
+            if (b >= 0 && !im->part_known.has(size_t(b))) missing.set(size_t(b));
+        }
     if (missing.any()) {
         AMR_COUNT_WORK(n->add_bones(missing.count(), im->part.size()));
         perf::RootZone<perf::RootPose> zone;
@@ -5280,8 +5840,35 @@ void AnimTreeRuntime::tick(float dt) {
         for (auto* control : {impl_->swing, impl_->swing_root})
             if (control) tick_control(control, impl_->swing_strength, impl_->swing_target, impl_->swing_left);
         const auto& fields = impl_->control_fields;
+        const auto weight_of = [&](const std::vector<int>& strength_nodes) {  // 00D132A0
+            float weight = 0.f;
+            for (const int ni : strength_nodes)
+                if (impl_->node_relevant[size_t(ni)])
+                    weight += read_float(impl_->nodes[size_t(ni)], impl_->node_props[size_t(ni)].tick->weight);
+            return std::min(weight, 1.f);
+        };
+        for (auto& control : impl_->limb_controls) {
+            using Kind = Impl::LimbControl::Kind;
+            if (control.kind == Kind::Grip) tick_grip(impl_, control);
+            if (!control.strength_nodes.empty()) {
+                const float weight = weight_of(control.strength_nodes);
+                write_float(control.object, fields.strength, weight);
+                write_float(control.object, fields.target, weight);
+            }
+            tick_control(control.object, fields.strength, fields.target, fields.left);
+            if (control.kind == Kind::Recoil) tick_recoil(control, dt);
+            if (control.kind == Kind::Wall) tick_wall_hand(impl_, control, dt);
+        }
+        for (const auto& control : impl_->shift_controls)
+            tick_control(control.object, fields.strength, fields.target, fields.left);
         for (const auto& control : impl_->turn_controls) {
+            if (!control.ticks) continue;
             (control.spring ? tick_spring : tick_noise)(impl_, control.object, dt);
+            if (!control.strength_nodes.empty()) {
+                const float weight = weight_of(control.strength_nodes);
+                write_float(control.object, fields.strength, weight);
+                write_float(control.object, fields.target, weight);
+            }
             tick_control(control.object, fields.strength, fields.target, fields.left);
         }
     } else {
@@ -6037,8 +6624,24 @@ Name AnimTreeRuntime::played_animation(Object* node) const {
     return seq ? get_name(seq, "AnimSeqName") : Name{};
 }
 
+namespace {
+bool moves_bones(AnimTreeRuntime::Impl* im, Object* control) {
+    const auto& all = im->limb_controls;
+    const auto& shifts = im->shift_controls;
+    return std::any_of(all.begin(), all.end(), [&](const auto& c) { return c.object == control; }) ||
+           std::any_of(shifts.begin(), shifts.end(), [&](const auto& c) { return c.object == control; });
+}
+}  // namespace
+
 bool AnimTreeRuntime::set_control_active(Object* control, bool active) {
     if (!init_runtime(impl_)) return false;
+    if (moves_bones(impl_, control)) {  // 00D0FCA0
+        const float time = std::max(0.f, get_float(control, active ? "BlendInTime" : "BlendOutTime"));
+        set_float(control, "StrengthTarget", active ? 1.f : 0.f);
+        set_float(control, "BlendTimeToGo", time);
+        if (!time) set_float(control, "ControlStrength", active ? 1.f : 0.f);
+        return true;
+    }
     const int ni = node_index(impl_, control);
     if (ni >= 0) impl_->control_active[size_t(ni)] = active ? 1 : 0;
     set_bool(control, "bSetStrengthFromAnimNode", active);
@@ -6049,7 +6652,7 @@ bool AnimTreeRuntime::set_control_strength(Object* control, float strength, floa
     if (!init_runtime(impl_)) return false;
     strength = std::max(0.0f, std::min(1.0f, strength));
     const auto& turns = impl_->turn_controls;
-    if (control && (control == impl_->swing || control == impl_->swing_root ||
+    if (control && (control == impl_->swing || control == impl_->swing_root || moves_bones(impl_, control) ||
                     std::any_of(turns.begin(), turns.end(), [&](const auto& c) { return c.object == control; }))) {
         me_set_control_strength(*impl_->world, control, strength, blend_time);
         return true;

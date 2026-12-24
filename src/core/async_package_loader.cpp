@@ -5,6 +5,7 @@
 #include "package_load_context.h"
 #include "level_collision.h"
 #include "detmath.h"
+#include "exit_step.h"
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -108,6 +109,7 @@ struct AsyncPackageLoader::Impl {
         if (marks.size() < 64) marks.push_back(std::move(mark));
     }
     ~Impl() {
+        begin_exit_step(pending ? "package reader, a read is open" : "package reader");
         wait(); stop.store(true, std::memory_order_release); wake.post();
 #ifdef __vita__
         sceKernelWaitThreadEnd(thread, nullptr, nullptr); sceKernelDeleteThread(thread);

@@ -5,6 +5,7 @@
 #include <string>
 
 #include "config.h"
+#include "exit_step.h"
 #include "instance.h"
 #include "vm.h"
 
@@ -16,6 +17,7 @@ struct MeRuntime {
     // bind the camera evaluator before the World is attached to that VM.
     struct MapLinker : Linker {
         explicit MapLinker(MeRuntime& runtime) : owner(runtime) {}
+        ~MapLinker() { begin_exit_step("packages and their objects"); }
         MeRuntime& owner;
     } linker{*this};
     ConfigDb config;

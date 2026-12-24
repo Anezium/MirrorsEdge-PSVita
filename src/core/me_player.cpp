@@ -2,6 +2,7 @@
 #include "me_world.h"
 #include "me_ai.h"
 #include "me_matinee.h"
+#include "me_trace.h"
 #include "me_training.h"
 
 #include <algorithm>
@@ -926,7 +927,8 @@ void hud_post_process(Vm& vm, Frame& f, Object* hud, uint8_t*) {
 }
 
 // 0x012b4f10: two hand sweeps, offset to either side of the body. The
-// velocity projection extends the reach when running towards a wall.
+// velocity projection extends the reach when running towards a wall. They ask
+// what a move would (0x011f3f40 with 0x22c6), and a hand does not rest on a BlockingVolume.
 uint8_t wall_contact(World& w, Object* pawn) {
     if (w.get_byte(pawn, "WeaponAnimState") == 3 || read_int(pawn, "Health") < 1 ||
         !w.get_object(pawn, "Controller")) return 0;
@@ -938,15 +940,15 @@ uint8_t wall_contact(World& w, Object* pawn) {
     auto origin = w.get_vec(pawn, "Location");
     origin.z += w.get_byte(pawn, "MovementState") == 15 ? 26.f : 68.f;
     Vec3 normal{};
-    LineTraceQuery query;  // both hands, no script between them
-    query.sweep_batch = collision_world()->next_probe_batch();
-    query.nearby_movers = query.sweep_batch != 0;
+    // Both hands, no script between them: one look for the walls and the movers near her.
+    const uint64_t batch = collision_world()->next_probe_batch();
+    me_trace::WalkBlockers movers;
     auto hand = [&](float side, const char* field_name) {
         Vec3 start{origin.x - side*dir[1], origin.y + side*dir[0], origin.z};
         Vec3 end{start.x + dir[0]*reach, start.y + dir[1]*reach, start.z + dir[2]*reach};
         SweepHit hit;
-        if (!collision_world()->line_trace(start, end, {2,2,5}, &hit, nullptr, -2.f, false,
-                                           SweepContact::Any, &query) || dot(hit.normal) >= -.5f)
+        if (!me_trace::movement_hit(w, pawn, start, end, {2,2,5}, 0x26c6, hit, true, true, SweepContact::Any, batch, &movers,
+                                    batch != 0) || hit.source == CollisionSource::Brush || dot(hit.normal) >= -.5f)
             return false;
         const float adjust = std::min(0.f, dir[2]) * 15.f;
         w.set_vec(pawn, field_name, {hit.location.x - dir[0]*adjust, hit.location.y - dir[1]*adjust,

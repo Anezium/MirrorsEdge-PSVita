@@ -17,6 +17,7 @@
 #include "animtree.h"
 #include "audio_runtime.h"
 #include "body_blob.h"
+#include "exit_step.h"
 #include "kismet.h"
 #include "me_placement.h"
 #include "me_training.h"
@@ -966,7 +967,9 @@ Session::Session(MeRuntime& runtime)
 
 Session::~Session() {
     // Flush legacy unseeded Pt2 additions once, outside the activation tick.
+    begin_exit_step("collision receipt, a file write");
     hashes_.save_receipt();
+    begin_exit_step("player and streaming");
     if (scene.world.kismet()) scene.world.kismet()->set_action_observer({});
     if (hud_)
         if (auto* audio = audio_instance(*runtime_.vm)) {
@@ -975,6 +978,7 @@ Session::~Session() {
         }
     player_.reset();
     streaming.reset();
+    begin_exit_step("session members and world");
     set_retail_extent(previous_extent_);
     if (runtime_.vm->me_state == &state_) runtime_.vm->me_state = nullptr;
 }
