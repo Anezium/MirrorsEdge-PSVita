@@ -3,7 +3,7 @@ title: A mover pushes who stands in its way
 kind: rule
 scope: engine
 status: host-proven
-commits: [574ea50c]
+commits: [574ea50c, 32439075]
 files: [src/core/mover_push.cpp, src/core/mover_push.h, src/core/matinee.cpp, src/core/matinee.h, src/core/movement.cpp, src/core/collision.cpp, src/core/level_collision.cpp, src/core/pc_matrix.h, tools/pc_function_bench/cases_movers.py, tests/unit/test_matinee.cpp, tests/unit/test_me_walking_collision.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
