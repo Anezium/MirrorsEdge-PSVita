@@ -759,6 +759,8 @@ def close_by(v, r):
         v[f'point+{4 * k}'] = bits(real(v[f'self.Location+{4 * k}']) + x)
     for k in range(3):
         v[f'at+{4 * k}'] = v[f'self.Location+{4 * k}']
+        if 'goal.Location+0' in v:
+            v[f'goal.Location+{4 * k}'] = v[f'point+{4 * k}']
     for n in range(2):
         for k in range(2):
             v[f'body{n}.Location+{4 * k}'] = bits(real(v[f'point+{4 * k}']) + r.uniform(-60, 60))
@@ -776,16 +778,21 @@ def standing(m, this, args):
 
 
 for name, goal in (('reached', 'PathNode'), ('reached_pawn', 'TdPlayerPawn')):
-    case(name, 0x12368F0, 0x1236DB9, 'src/core/me_path.cpp:281',
+    straight = name == 'reached'
+    case(name, *((0x12368F0, 0x1236DB9) if straight else (0xF316F0, 0xF317FB)), 'src/core/me_path.cpp:281',
          {'self': 'TdBotPawn', 'default': 'TdBotPawn', 'node': 'NavigationPoint', 'goal': goal, 'cylinder': 'CylinderComponent', 'body': 'CylinderComponent', 'tall': 'CylinderComponent', 'broad': 'CylinderComponent', 'bot': 'TdAIController',
           'manager': 'TdAIManager', **{f'{k}{n}': c for n in range(2) for k, c in (('peer', 'TdAIController'), ('body', 'TdBotPawn'))}},
-         [F('aimed', 'b', choices=[1] if name != 'reached' else [0, 1]), *axes('self.Location', -3000, 3000, far=False), *axes('at', -3000, 3000, far=False), *axes('point', -3000, 3000, far=False), F('cylinder.CollisionRadius', 'f', 20, 60, far=False),
+         [F('aimed', 'b', choices=[1] if name != 'reached' else [0, 1]), *([] if straight else [F('goal.Physics', 'y', choices=[1, 1, 2, 4]), F('self.MaxJumpHeight', 'f', 0, 120, far=False), F('self.MeleeRange', 'f', 0, 150, far=False), *axes('goal.Location', -3000, 3000, far=False)]), *axes('self.Location', -3000, 3000, far=False), *axes('at', -3000, 3000, far=False), *axes('point', -3000, 3000, far=False), F('cylinder.CollisionRadius', 'f', 20, 60, far=False),
           F('cylinder.CollisionHeight', 'f', 62, 100, far=False), F('body.CollisionRadius', 'f', 20, 90, far=False), F('body.CollisionHeight', 'f', 40, 100, far=False), F('tall.CollisionHeight', 'f', 60, 100, far=False), F('broad.CollisionRadius', 'f', 20, 90, far=False),
           F('self.DestinationOffset', 'f', 0, 40, far=False), F('self.WalkableFloorZ', 'f', choices=[bits(.7)]), F('wall', 'b', choices=[1, 1, 1, 0]), F('slope', 'f', .6, 1., edges=[.95, .7], far=False), F('floor', 'f', -3000, 3000, far=False),
           *[F(f'body{n}.VelocityMagnitude2D', 'f', choices=[0, 0, bits(120.)]) for n in range(2)], *[x for n in range(2) for x in axes(f'body{n}.Location', -3000, 3000, far=False)[:2]]],
-         [('ret', 'b'), ('flags', 'i'), *[(f'ray+{4 * k}', 'f') for k in range(9)]], title='ATdBotPawn::vf_3A4, has he arrived', ret='b', args=['&at', '&point', ('aimed', 'goal'), *([0, 0, 0] if name == 'reached' else ['body.CollisionHeight', 'body.CollisionHeight', 'body.CollisionRadius'])], blocks={'at': 12, 'point': 12}, readable=['at', 'point'], host='reached', host_args=[],
+         [('ret', 'b'), ('flags', 'i'), *[(f'ray+{4 * k}', 'f') for k in range(9)]], title='ATdBotPawn::vf_3A4, has he arrived' if straight else 'APawn::vf_294, has he arrived at a pawn', ret='b', this='self' if straight else 'goal',
+         args=['&at', '&point', ('aimed', 'goal'), 0, 0, 0] if straight else ['&self', '&at', '&point'], blocks={'at': 12, 'point': 12}, readable=['at', 'point'], host='reached', host_args=[],
          shape=close_by, arrays={'manager.AIControllers': 3}, classes={'self': 0},
          refs={'self.CylinderComponent': 'cylinder', 'self.CollisionComponent': 'cylinder', 'goal.CylinderComponent': 'body', 'goal.CollisionComponent': 'body', 'default.CylinderComponent': 'tall', 'node.CylinderComponent': 'broad',
                'self.Controller': 'bot', 'self.myController': 'bot', 'bot.AIManager': 'manager', 'manager.AIControllers[0]': 'peer0', 'manager.AIControllers[1]': 'bot', 'manager.AIControllers[2]': 'peer1',
-               **{f'peer{n}.{f}': f'body{n}' for n in range(2) for f in ('Pawn', 'myPawn')}}, globals={0x1FFBCA4: 0}, code=[(0x1247790, 0x124783B), (0xEAA0E0, 0xEAA140)],
+               **{f'peer{n}.{f}': f'body{n}' for n in range(2) for f in ('Pawn', 'myPawn')}}, globals={0x1FFBCA4: 0}, code=[(0x1247790, 0x124783B), (0xEAA0E0, 0xEAA140)] + ([] if straight else [(0x12368F0, 0x1236DB9)]),
          stubs={0xC14910: Stub('the floor under him', 7, slope_ray), 0xF36D80: Stub('his size', 2, size_of_goal), 0xB965E0: Stub('his size', 2, size_of_goal), 0x595FF0: Stub('a node', 0, lambda m, this, args: 1), 0x10FC960: Stub('the first of its class', 1, standing)})
+
+case('wide_wall', 0x11EAF30, 0x11EAF4B, 'src/core/me_sp01.cpp:334', {'self': 'TdAI_Riot', 'client': 'TdAI_Riot'}, [F(f'self.Clients[{n}]', 'r:client', choices=[0, 0, 1]) for n in range(5)], [('ret', 'b')],
+     title='ATdAI_Riot::IsWide', ret='b', host='native:IsWide', arrays={'self.Clients': 5})
