@@ -116,12 +116,13 @@ public:
                 std::memcpy(const_cast<uint8_t*>(slot.data), &type, sizeof type);
             Rows rows{entry.field("ProviderTag").as<Name>(PropKind::Name), {}};
             const auto* file = db ? db->file_for_config(names().str(type->config_name)) : nullptr;
-            const std::string end = " " + names().str(type->name);
+            const std::string kind = names().str(type->name);
             if (file)
-                for (const auto& section : file->sections) {  // the rows have the order of the file
-                    if (section.name.size() <= end.size() ||
-                        !same_text(section.name.substr(section.name.size() - end.size()), end)) continue;
-                    const auto name = section.name.substr(0, section.name.size() - end.size());
+                for (const auto& section : file->sections) {  // 0113e450: the order of the file, cut at the first blank
+                    const size_t cut = section.name.find(' ');
+                    if (cut == std::string::npos || !same_text(section.name.substr(cut + 1), kind)) continue;
+                    const auto name = section.name.substr(0, cut);
+                    if (name.empty() || same_text(name, "None")) continue;
                     auto* row = rt.vm.new_object(type, self, names().make_split(name));
                     if (!row) continue;
                     apply_object_config(rt.world.linker(), *db, row, name);

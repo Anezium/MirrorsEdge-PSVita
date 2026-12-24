@@ -2,6 +2,7 @@
 // Which row stands where, which one is chosen and in what order they are is in widget_list; this file gives those rules
 // the objects of the scripts, the data store and the texts.
 #include <algorithm>
+#include <utility>
 
 #include "core/ui/data.h"
 #include "core/ui/widget_list.h"
@@ -105,6 +106,12 @@ void again(Runtime& r, Object* o) {
     state_of(r, o).reapply = true;
     r.request(o, Runtime::Positions);
 }
+// 0x00c90680: a row that gets another state has another style. The layout is asked again only then.
+std::vector<CellState> states_of(const ListLayout& list) {
+    std::vector<CellState> out;
+    for (const auto& row : list.rows) out.push_back(row.state);
+    return out;
+}
 // 0x00c869f0
 void formatting(Runtime& r, Object* o) {
     r.world.set_bool(o, "bInitializeScrollbars", true);
@@ -132,10 +139,11 @@ bool set_index(Runtime& r, Object* o, int32_t wanted, bool clamp, bool quiet) {
     auto& state = state_of(r, o);
     auto& list = pull(r, o, state);
     const int32_t top = list.top, before = list.index;
+    const auto states = states_of(list);
     const bool moved = list.set_index(wanted, clamp);
     push(o, list);
     if (list.top != top) top_moved(r, o, list);
-    else again(r, o);  // another state has another style
+    else if (states_of(list) != states) again(r, o);
     bool tell = true;
     if (moved && !quiet && (!event_call(r, o, "IsValueChangeNotificationEnabled", {}, &tell) || tell)) changed(r, o, before);
     return moved;
@@ -143,20 +151,30 @@ bool set_index(Runtime& r, Object* o, int32_t wanted, bool clamp, bool quiet) {
 void select(Runtime& r, Object* o, int32_t i, bool on) {
     auto& state = state_of(r, o);
     auto& list = pull(r, o, state);
+    const auto states = states_of(list);
     list.select(i, on);
     push(o, list);
-    again(r, o);
+    if (states_of(list) != states) again(r, o);
 }
 
 // ---- the texts ----
 // The style of a cell comes from the state of its element; an element that the store refuses has the disabled one.
+// 0x00c87cc0, 0x00c90240: a refused row looks as the list does when it is disabled, if the list has that state.
+const Object* look_of(Runtime& r, Object* o, const ListLayout& list, int32_t i) {
+    if (!list.enabled(i)) {
+        const auto states = apt::property(o, "InactiveStates");
+        for (int32_t k = 0; k < states.array().num; ++k)
+            if (const auto* state = states.element(k).object(); state && state->is_a(r.impl().types.disabled)) return state;
+    }
+    return current_state(o);
+}
 void prepare(Runtime& r, Object* o, ListState& state, int32_t i) {
     auto& list = state.list;
     const auto normal = apt::property(o, "GlobalCellStyle");
     if (!normal.data || i < 0 || i >= list.count()) return;
     auto& row = list.rows[size_t(i)];
     const auto* reference = normal.data + size_t(row.state) * size_t(normal.property->elem_size);
-    const Object* look = list.enabled(i) ? current_state(o) : r.impl().types.disabled->cdo;
+    const Object* look = look_of(r, o, list, i);
     StyleValue style;
     if (!style_in_state(r, reference, look, style)) return;
     for (size_t c = 0; c < row.cells.size(); ++c) {
@@ -606,11 +624,12 @@ bool deactivate(Runtime& r, Object* o, Object* state, int32_t player) {
     const bool done = up && up(r, o, state, player);
     if (!done || !state || !state->is_a(r.impl().types.active)) return done;
     auto& list = pull(r, o, state_of(r, o));
+    const auto states = states_of(list);
     for (int32_t i = std::max(list.top, 0); i < std::min(list.top + list.visible, list.count()); ++i) {
         auto& row = list.rows[size_t(i)];
         row.state = list.chosen(row.source) ? CellState::Selected : CellState::Normal;
     }
-    again(r, o);
+    if (states_of(list) != states) again(r, o);
     return done;
 }
 
@@ -686,11 +705,13 @@ void SetActiveCursorUpdate(Vm& vm, Frame& f, Object*, uint8_t*) {
 
 }  // namespace
 
+bool list_asks_layout(Runtime& r, Object* o) { return std::exchange(state_of(r, o).reapply, false); }
 std::string list_looks(Runtime& r, Object* o) {
     std::string out;
     auto& state = state_of(r, o);
     for (int32_t i = 0; i < state.list.count(); ++i) {
         out += char('0' + int(state.list.rows[size_t(i)].state));
+        out += look_of(r, o, state.list, i) == current_state(o) ? '+' : '-';
         for (int32_t c = 0; c < int32_t(state.cells[size_t(i)].size()); ++c) out += "'" + cell_text(r, o, state, i, c);
     }
     return out;

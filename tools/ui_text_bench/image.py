@@ -10,7 +10,7 @@ from pc import Pc, f32
 NAMES = {'I': 'picture 0xC250C0, 0xC1FA70, 0xC24A90, 0xC24510', 'F': 'fade 0xC8F4B0',
          'T': 'own settings of a text 0xC8D870', 'P': 'own settings of a picture 0xC8D5C0',
          'K': 'markup of a text 0xCAAF90, 0xC87350',
-         'G': 'draw of a slider 0xC5C480, option button 0x0126A7F0, image 0xC5B4F0, button 0xC5B630, label 0xC5B350, label button 0xC5B7A0, panel 0xE99050',
+         'G': 'draw of a slider 0xC5C480, option button 0x0126A7F0, image 0xC5B4F0, button 0xC5B630, label 0xC5B350, label button 0xC5B7A0, panel 0xE99050, scroll bar 0xC5BED0',
          'V': 'value of a slider 0xC57100, 0xC5C3B0, its keys 0xC849E0', 'N': 'choice of an option button 0x0126C1F0, C220, C260, C2C0, the choice it takes 0x01273210, the state of its arrows 0x0126AAD0',
          'O': 'keys of an option button 0x0126E060, its arrows 0x012681C0, its rows 0x0126AA10, its value 0x0126C330',
          'A': 'a colour, an opacity or an alignment given by a script 0xC8DAC0, 0xC92500, 0xC8DAF0, 0xC92530, 0xC8DC10',
@@ -119,7 +119,7 @@ class Bench:
         pc.write(self.value, '<f', value)
         slots, address, last = [([0x3E0, 0x3E4, 0x3E8], 0xC5C480, []), ([0x44C, 0x450], 0x126A7F0, []), ([0x410], 0xC5B4F0, []),
                                 ([0x3DC], 0xC5B630, []), ([0x418, 0x414], 0xC5B350, ['text']), ([0x3DC, 0x41C], 0xC5B7A0, ['text']),
-                                ([0x3E0], 0xE99050, [])][which]
+                                ([0x3E0], 0xE99050, []), ([0x3DC], 0xC5BED0, [])][which]
         for k in slots:
             pc.write(at + k, '<I', self.component)
         if which == 0:
@@ -340,7 +340,7 @@ def cases(rows, seed):
         low = r.choice([0., 0., span(-10, 10)])
         high = low + r.choice([1., 10., span(0, 100), 0.])
         spread = [r.choice([r.uniform(low, high), low, high]), low, high, r.choice([0., 0., .1, 1., span(0, 9)])]
-        yield (kind, r.randint(0, 6) if kind == 'G' else r.randint(0, 1), r.randint(0, 1), [x, y, x + span(1, 500), y + span(1, 90)],
+        yield (kind, r.randint(0, 7) if kind == 'G' else r.randint(0, 1), r.randint(0, 1), [x, y, x + span(1, 500), y + span(1, 90)],
                [span(1, 40) for _ in 'abc'], spread, r.randint(0, 1), span(-20, 900) if kind == 'G' else r.uniform(low - 1, high + 1))
     for i in range(rows):
         if i % 20 == 10:

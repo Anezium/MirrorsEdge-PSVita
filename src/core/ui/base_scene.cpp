@@ -506,10 +506,10 @@ static void film_name(Object* scene, const std::string& name) {
 // A film over the whole screen that a scene starts. TdUIScene::StartMovie 0x0129ef20
 void start_film(Runtime& r, Object* scene, const std::string& name, bool block_input) {
     auto& w = r.world;
-    if (w.get_bool(scene, "bCurrentlyPlayingMovie")) return;
+    if (!r.films || w.get_bool(scene, "bCurrentlyPlayingMovie")) return;
     film_name(scene, name);
     w.set_bool(scene, "bCurrentlyPlayingMovie", true);
-    if (r.films) r.films->start(name);  // a film that does not start is over at the next tick
+    r.films->start(name);  // a film that does not start is over at the next tick
     if (!block_input) return;
     event_call(r, r.interaction, "BlockUIInput", {true});
     w.set_bool(scene, "bIsBlockingInputDuringMovie", true);
@@ -533,7 +533,7 @@ void tick_game_scene(Runtime& r, Object* scene, bool top, float dt) {
         w.set_float(scene, name, now);
         return now;
     };
-    if (w.get_bool(scene, "bCurrentlyPlayingMovie") && (!r.films || !r.films->playing())) stop_film(r, scene);  // 0x0129e740
+    if (w.get_bool(scene, "bCurrentlyPlayingMovie") && r.films && !r.films->playing()) stop_film(r, scene);  // 0x0129e740
     if (apt::is_a(scene, "TdUIScene_MainMenu")) event_call(r, scene, "Tick", {dt});  // 0x0129f070
     if (apt::is_a(scene, "TdUIScene_Start") && top) {  // 0x0129f0a0
         if (!w.get_bool(scene, "bSkippedfirstTick")) {
