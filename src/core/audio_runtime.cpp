@@ -3580,6 +3580,16 @@ Object* AudioRuntime::find_cue(const std::string& name) const {
     return nullptr;
 }
 
+bool AudioRuntime::hears(Object* actor, Object* cue, const Vec3& from) {
+    auto* player = world_.local_player();
+    auto* controller = player ? player->controller() : nullptr;
+    if (!controller || controller == actor) return true;
+    const auto* entry = cue_entry(cue);
+    if (!entry || !entry->captured) return true;
+    auto* view = world_.get_object(controller, "ViewTarget");
+    return sound_in_reach(entry->info.max_audible_distance, from, world_.get_vec(view ? view : controller, "Location"));
+}
+
 Object* AudioRuntime::actor_play_sound(Object* actor, Object* cue, const Vec3* location,
                                        bool use_location, bool* started, SoundTie tie) {
     ++stats_.native_calls;

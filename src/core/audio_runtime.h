@@ -564,6 +564,8 @@ public:
     // Native surface.
     Object* actor_play_sound(Object* actor, Object* cue, const Vec3* location, bool use_location,
                              bool* started, SoundTie tie = SoundTie::Unknown);
+    // PlayerController.HearSound (PC 0x00ef4480): a sound out of the reach of its cue does not start at all.
+    bool hears(Object* actor, Object* cue, const Vec3& from);
     void play_ui_sound(Object* cue);
     // Listener-relative unless a Matinee actor supplies the source.
     uint32_t play_director_cue(Object* cue, float volume, float pitch, Object* source = nullptr,

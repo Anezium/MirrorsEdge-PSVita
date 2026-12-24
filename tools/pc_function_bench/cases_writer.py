@@ -171,6 +171,40 @@ case('longest_wave', 0x125BE60, 0x125C025, 'src/core/scripted_sound.cpp', SOUNDS
                                          0x4DF380: path_cast('SoundNodeWave', 'wave0', 'wave1', 'wave2'), 0x40ADC0: Stub('add', 3, list_add),
                                          0x10DE6C0: Stub('cut', 4, list_cut)})
 
+# How far a cue carries, and whether she is near enough for it to start.
+NEAR = {'self': 'SoundCue', 'mix': 'SoundNodeMixer', 'near': 'SoundNodeAttenuation', 'loop': 'SoundNodeLooping', 'far': 'TdSoundNodeAttenuation', 'wave': 'SoundNodeWave'}
+
+
+def radius_of(m, this, args):
+    return real(m.log['values'][f"radius+{4 * [m.objects[n] + 0x6C for n in ('near', 'far')].index(this)}"])
+
+
+def at_the_edge(values, r):
+    """Half of the places lie within a few units of a radius."""
+    values['self.MaxAudibleDistance'] = 0
+    if r.random() < .5:
+        way = [r.gauss(0, 1) for _ in range(3)]
+        size = math.sqrt(sum(a * a for a in way)) or 1.
+        far = max(real(values['radius+0']), real(values['radius+4'])) + r.choice([0, r.uniform(-3, 3)])
+        for k in range(3):
+            values[f'ears+{4 * k}'] = bits(real(values[f'from+{4 * k}']) + way[k] / size * far)
+
+
+case('sound_near', 0xB76D90, 0xB76F0C, 'src/core/audio_data.cpp', NEAR,
+     [F('self.FirstNode', 'r:mix', choices=[1, 1, 1, 1, 0]), F('mix.ChildNodes[0]', 'r:near'), F('mix.ChildNodes[1]', 'r:loop', choices=[0, 0, 0, 1]), F('mix.ChildNodes[2]', 'r:far'), F('near.ChildNodes[0]', 'r:wave'),
+      F('self.MaxAudibleDistance', 'f', choices=[0]), *[F(f'radius+{4 * k}', 'f', choices=[bits(a) for a in (0., 400., 1500., 2500.5, 8000., 26000.)]) for k in range(2)],
+      *axes('from', -30000, 30000, far=False), *axes('ears', -30000, 30000, far=False)],
+     [('ret', 'b'), ('reach', 'f')], title='USoundCue::IsAudible and CalculateMaxAudibleDistance', args=['&from', '&ears', 0, '&hidden', 0], ret='i',
+     arrays={'mix.ChildNodes': 3, 'near.ChildNodes': 1, 'loop.ChildNodes': 0, 'far.ChildNodes': 0, 'wave.ChildNodes': 0}, shape=at_the_edge,
+     blocks={'heap': 256, 'allocator': 4, 'table': 16, 'from': 12, 'ears': 12, 'hidden': 4, 'radius': 8, 'reach': 4}, refs={'allocator+0': 'table'}, words={'table+12': FREE}, read_after=['hidden'],
+     code=[(0xB76C80, 0xB76D87), (0xB772F0, 0xB7735A), (0xB78AF0, 0xB78AF4), (0x868490, 0x868496), (0x870FD0, 0x870FD3), (0x868470, 0x868477), (0xB79860, 0xB798A9), (0xB79CA0, 0xB79CA9)],
+     after=lambda m: m.uc.mem_write(m.spans_by_label['reach'], bytes(m.uc.mem_read(m.objects['self'] + 0x84, 4))), scratch={0: 4}, ignored={'self.MaxAudibleDistance': 'ours keeps it beside the cue'},
+     globals={0x1F78AA0: 0x1234, 0x2018708: 0, 0x1FFBCA4: 0x3000},
+     stubs={FREE: Stub('free', 1, lambda m, t, a: 0), 0x404320: Stub('the allocator', 0, lambda m, t, a: m.set_global(0x2018708, m.spans_by_label['allocator'])), 0x40ADC0: Stub('add', 3, list_add),
+            0x1169EB0: Stub('a radius', 2, radius_of, 'f'), 0xB822C0: Stub('GetWorldInfo', 0, lambda m, t, a: 0x3000),
+            0xC10A70: Stub('the way through a portal', 3, lambda m, t, a: m.uc.mem_write(a[0], bytes(m.uc.mem_read(a[1], 12))) or a[0])},
+     note='the game has no portal volume and tests no wall here')
+
 # The background sound of a place. Three addresses that the case never runs stand for the virtual functions.
 DEVICE, SET_VOLUME, SET_FILTER = 0xFE1040, 0xFE10C0, 0xF7F0B0
 

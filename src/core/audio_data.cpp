@@ -1494,7 +1494,23 @@ bool audio_capture_cue(Object* cue, AudioCueInfo* out, const AudioImportedWave& 
     cap.package = cue->package;
     cap.resolve = resolve;
     if (Object* first = get_object(cue, "FirstNode")) out->first_node = cap.capture(first, -1, 0);
+    if (out->pc_audio) out->max_audible_distance = sound_reach(*out);
     return true;
+}
+
+float sound_reach(const AudioCueInfo& cue) {
+    if (cue.first_node < 0) return 0.f;
+    float reach = 0.f;
+    for (const auto& n : cue.nodes) {
+        if (n.cls == "SoundNodeLooping") reach = kHeardEverywhere;
+        else if (n.radius_max > reach) reach = n.radius_max;
+    }
+    return reach == 0.f ? kHeardEverywhere : reach;
+}
+
+bool sound_in_reach(float reach, const Vec3& from, const Vec3& listener) {
+    const float x = listener.x - from.x, y = listener.y - from.y, z = listener.z - from.z;
+    return reach * reach >= (x * x + z * z) + y * y;
 }
 
 bool audio_build_inventory(Linker& lk, const std::vector<std::string>& level_packages,
