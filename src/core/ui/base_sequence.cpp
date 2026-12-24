@@ -287,7 +287,7 @@ void open_scene_action(Runtime& r, Object* op) {  // UIAction_OpenScene 0x00e6d2
     Object* opened = nullptr;
     const bool done = r.open(r.world.get_object(op, "Scene"), 0, &opened);
     r.world.set_object(op, "OpenedScene", opened);
-    raise(op, "OutputLinks", done && opened ? 0 : 1);
+    raise(op, "OutputLinks", done ? 0 : 1);  // also when the scene was open before
 }
 void close_scene_action(Runtime& r, Object* op) {  // UIAction_CloseScene 0x00e6d390
     action_activated(r, op);

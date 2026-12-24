@@ -356,6 +356,20 @@ bool close_disk_scene(Runtime& r) {  // 0x011e6810
     return true;
 }
 
+bool bind_provider(Runtime& r, Object* provider, Object* source) {  // 0x00cb13e0
+    const auto* type = static_cast<const Class*>(apt::property(provider, "DataClass").as<Object*>(PropKind::Class));
+    if (!source || (type && !source->is_a(type))) return false;
+    r.world.set_object(provider, "DataSource", source);
+    event_call(r, provider, "ProviderInstanceBound", {source});
+    return true;
+}
+void unbind_provider(Runtime& r, Object* provider) {  // 0x00cb1470
+    auto* source = r.world.get_object(provider, "DataSource");
+    if (!source) return;
+    r.world.set_object(provider, "DataSource", nullptr);
+    event_call(r, provider, "ProviderInstanceUnbound", {source});
+}
+
 void close_all_scenes(Runtime& r) {  // 1B0, 0x011e6da0: from the top to the bottom, then the sign of the disk
     for (int32_t i = apt::property(r.client, "ActiveScenes").array().num - 1; i >= 0; --i) {
         const auto scenes = apt::property(r.client, "ActiveScenes").array();

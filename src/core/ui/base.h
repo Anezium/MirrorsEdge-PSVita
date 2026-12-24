@@ -233,6 +233,8 @@ Object* initialize_scene(Runtime& r, Object* source, Object* player);
 void activate_scene(Runtime& r, Object* scene);
 bool deactivate_scene(Runtime& r, Object* scene);
 void close_all_scenes(Runtime& r);
+bool bind_provider(Runtime& r, Object* provider, Object* source);  // UIDynamicDataProvider
+void unbind_provider(Runtime& r, Object* provider);
 void leave_level(Runtime& r);  // the scripts hear that the game ends here, then no scene is left
 void add_scenes(Runtime& r);
 void add_natives(Runtime& r);

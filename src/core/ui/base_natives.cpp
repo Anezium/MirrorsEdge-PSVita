@@ -469,22 +469,12 @@ UI_NATIVE(SetParent) {
 UI_NATIVE(BindProviderInstance) {
     auto* source = vm.get_object(f);
     vm.finish(f);
-    auto& w = running->world;
-    const auto* type = static_cast<const Class*>(w.get_object(self, "DataClass"));
-    const bool fits = source && (!type || source->is_a(type));
-    if (fits) {
-        w.set_object(self, "DataSource", source);
-        event_call(*running, self, "ProviderInstanceBound", {source});
-    }
+    const bool fits = bind_provider(*running, self, source);
     if (out) put_bool(out, fits);
 }
-UI_NATIVE(UnbindProviderInstance) {  // 0x00cb1470
+UI_NATIVE(UnbindProviderInstance) {
     vm.finish(f);
-    auto& w = running->world;
-    if (auto* source = w.get_object(self, "DataSource")) {
-        w.set_object(self, "DataSource", nullptr);
-        event_call(*running, self, "ProviderInstanceUnbound", {source});
-    }
+    unbind_provider(*running, self);
     if (out) put_bool(out, true);
 }
 
