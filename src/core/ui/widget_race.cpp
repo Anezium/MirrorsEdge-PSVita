@@ -1,5 +1,6 @@
 #include "core/ui/widget_race.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
