@@ -7,15 +7,15 @@ a whole scene 0x00c63f50, the data of a checkpoint and of a map 0x0127fc60, 0x01
 behind them, and the option button 0x012800b0, 0x01280c80. Then two questions of the scripts: the map of the menus 0x00c31e10 and a level on its
 way 0x0129e780, and what three classes of scenes add to their tick 0x0129f0a0, 0x0126b4f0, 0x0129f530, the text
 of a time 0x012d9ae0 and the films of a scene 0x0129ef20, 0x0129efe0, 0x0129f200, 0x0129e740. The variables that feed them, 0x00e0e240 and 0x00e0e300. What they write, ask and raise must be the same.
-Left out: the cut of the markup 0x00caaf90 and the markup of a cell, which no package of the game uses.
+Left out: the markup of a cell, which no package of the game uses.
 """
 import pathlib, re, struct, sys
 
 from bench import ENGINE, FIND_FUNCTION, Tree
 
-PARSE, SCENE_CLIENT_STORES, FIND_STORE, ROWS_OF, FIND_NAME = 0xCAAF90, 0xC365B0, 0xCB56C0, 0xCCFF40, 0x1117920
+FORMAT_TIME, SCENE_CLIENT_STORES, FIND_STORE, ROWS_OF, FIND_NAME = 0x12D9E80, 0xC365B0, 0xCB56C0, 0xCCFF40, 0x1117920
 FIND_PROPERTY = 0xE0C430
-INTERFACE, FIND_FUNCTION_OR_NONE, FREE_CHUNKS = 0x110E500, 0x1109010, 0xCA9030
+INTERFACE, FIND_FUNCTION_OR_NONE = 0x110E500, 0x1109010
 OUT = 0x2C
 TO_WHOLE, TO_REAL, PRINT_REAL, PATH_NAME, FIND_OBJECT, DEFAULT_OBJECT = 0x1A8B7CC, 0x1A8B7A0, 0x462400, 0x1107680, 0x5AFF10, 0x10FC960
 IS_MENU_LEVEL, MENU_MAP, LAST_MAP, IS_STREAMING, WORLD_INFO = 0xC31E10, 0x1FFB0D0, 0x3CC, 0x129E780, 0xB822C0
@@ -85,22 +85,13 @@ def compare(path):
         pc.write(table + slot, '<I', pc.thunk(words, answer, 4 * words))
     provider = pc.new('<I', table)
 
-    # One piece of markup, whose node belongs to a store: the answer of 0x00caaf90 would take the parser. The real
-    # 0x00e617a0 runs up to there, and then we give the store.
-    def parse(a):
-        now['parsed'] = True
-        return 0
-    pc.answer(PARSE, 0, parse, 8)
-    pc.answer(FREE_CHUNKS, 0, lambda a: 0, 0)
-    target_of = 0xE617A0
-    body = bytes(pc.uc.mem_read(target_of, 5))
-
+    # The store of the markup finds the provider by itself; the scene, the pieces 0x00caaf90 and the store 0x00c5ab50 are
+    # the ones of the program.
     def field(a):
-        # The scene is chosen by the program itself, in a second run of it on the same operation.
-        pc.write(a[0], '<I', provider if now['scene_known'] else 0)
-        if a[2]:
-            pc.write(a[2], '<I', provider)
-        return provider if now['scene_known'] else 0
+        pc.write(a[1], '<I', provider)
+        pc.write(a[2], '<III', *pc.string(pc.text(pc.read(a[0], '<I')) if pc.read(a[0] + 4, '<I') else ''))
+        return provider
+    pc.write(table + 0x13C, '<I', pc.thunk(4, field, 16))
 
     cells = pc.alloc(0x40)
     lists = pc.alloc(0x40)
@@ -121,7 +112,7 @@ def compare(path):
 
     # The stores.
     pc.answer(SCENE_CLIENT_STORES, 0, lambda a: 1, 0)
-    pc.answer(FIND_STORE, 3, lambda a: now['store'], 12)
+    pc.answer(FIND_STORE, 3, lambda a: provider if pc.names.get(a[0], '').lower() == now['tag'] else now['store'], 12)
     pc.answer(FIND_NAME, 3, lambda a: pc.write(pc.this(), '<II', pc.name(pc.text(a[0])) if pc.read(a[0], '<H') else 0, 0) or pc.this(), 12)
 
     def providers(a):  # the resources behind the name TdMaps
@@ -276,7 +267,9 @@ def compare(path):
     things, op, kind = {}, 0, ''
     for number, row in enumerate(rows):
         what, v = row[0], row[1:]
-        if what == 'map':
+        if what == 'tag':
+            tag = v[0].lower()
+        elif what == 'map':
             at = pc.object('UUIDataProvider_TdMaps')
             maps.append((at, []))
             pc.put(at, 'UUIDataProvider_TdMaps', 'Filename', '<III', *pc.string(v[0][1:]))
@@ -363,21 +356,7 @@ def compare(path):
                 pc.write(button + 0x494, '<II', pc.name('TdMaps'), 0)
         elif what == 'run':
             order, pc.calls = (number + 1, kind), []
-            if kind in ('UUIAction_GetDatafieldValue', 'UUIAction_SetDatafieldValue'):
-                # First the choice of the scene alone, on the targets as the operation leaves them.
-                pc.uc.mem_write(target_of, body)
-                pc.uc.ctl_remove_cache(target_of, target_of + 16)
-                shape = pc.read(op + pc.offset('USequenceAction', 'Targets'), '<III')
-                if bit_of('bAutoTargetOwner')[1] & pc.read(bit_of('bAutoTargetOwner')[0], '<I') and not shape[1]:
-                    pc.array(op, 'USequenceAction', 'Targets', [owner])
-                spare = pc.alloc(32)
-                now['parsed'] = False
-                pc.call(target_of, op, spare, spare + 4, spare + 16)
-                now['scene_known'] = now['parsed']
-                pc.write(op + pc.offset('USequenceAction', 'Targets'), '<III', *shape)
-                pc.answer(target_of, 3, field, 12)
-                pc.uc.ctl_remove_cache(target_of, target_of + 16)
-                pc.calls = []
+            now['tag'] = tag if kind in ('UUIAction_GetDatafieldValue', 'UUIAction_SetDatafieldValue') else None
             pc.call(pc.read(pc.read(op, '<I') + 0x15C, '<I'), op)
         elif what == 'opened':  # an empty one is the map of the last start
             map_, menu = v[0][1:], v[1][1:]
@@ -401,6 +380,16 @@ def compare(path):
                 pc.text(a[1]) % tuple(struct.unpack('<3i', struct.pack('<3I', *a[2:5])))) or a[0], 0)
             pc.uc.ctl_remove_cache(PRINTF, PRINTF + 16)
             pc.call(TIME_TEXT, 0, spare, struct.unpack('<f', struct.pack('<I', int(v[0])))[0])
+            checked += 1
+            done.add(what)
+            if printed != [v[1]]:
+                wrong += 1
+                print('  line', number + 1, v, 'PC', printed)
+        elif what == 'written time':
+            text = pc.alloc(16)
+            printed.clear()
+            pc.write(text, '<III', *pc.string(v[0]))
+            pc.call(FORMAT_TIME, 0, spare, text)
             checked += 1
             done.add(what)
             if printed != [v[1]]:

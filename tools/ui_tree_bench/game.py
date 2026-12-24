@@ -27,6 +27,7 @@ CONTROLLER, SCENE = 'ATdPlayerController', 'UTdUIScene_LoadIndicator'
 FORMATTING, FACES_DONE, FACE_DONE = 0x194, 0x1C4, 0x1C8  # slots
 TAKE_FOR_WIDGET, TAKE_FOR_SCENE, NAME_TEXT, FIND_NAME = 0x129D680, 0x129F5A0, 0x42E730, 0x1117920
 WIDGET_CLASS = 0x1FFC8C8  # where the program keeps UIObject
+EVENT_CLASS, OWN_EVENTS = 0x1FFD7D0, 0xE6A4F0
 REFRESH, REFRESH_SCENE, GET_CHILDREN, NO_SCENES = 0x1DC, 0xC64870, 0xC62FB0, 0x11E6700
 FLAGS = ('bShouldBeLoaded', 'bHasLoadRequestPending', 'bHasUnloadRequestPending', 'bIsVisible')
 
@@ -221,7 +222,7 @@ def takers(pc, rows):
 
 def chains(pc):
     """Functions that only hand on to others: the text of every widget below a scene 0x00c64870, in the order in which the
-    program lists them, and whether the list of scenes is empty 0x011e6700."""
+    program lists them, whether the list of scenes is empty 0x011e6700, and the events of a sequence 0x00e6a4f0."""
     scene, told = pc.object('UUIScene'), []
     table = pc.new('<220I', *pc.read(pc.read(pc.object('UUIObject'), '<I'), '<220I'))
     pc.write(table + REFRESH, '<I', pc.thunk(0, lambda a: told.append(pc.this()) or 0, 0))
@@ -240,9 +241,18 @@ def chains(pc):
     for scenes in ([], [scene], [scene, scene]):
         pc.array(client, 'UTdGameUISceneClient', 'ActiveScenes', scenes)
         wrong += int(pc.call(NO_SCENES, client) != (not scenes))
+    # The events of a sequence: its own, in their order, none of a sequence inside.
+    sequence, inside = pc.object('UUISequence'), pc.object('UUISequence')
+    ops = [pc.object(k) for k in ('UUIEvent', 'UUIAction_ActivateLevelEvent', 'UUIEvent_ProcessInput', 'USeqVar_Int', 'UUIEvent')]
+    pc.array(sequence, 'USequence', 'SequenceObjects', [*ops[:4], inside, ops[4]])
+    pc.array(inside, 'USequence', 'SequenceObjects', [pc.object('UUIEvent')])
+    pc.write(EVENT_CLASS, '<I', pc.type('UUIEvent'))
+    pc.call(OWN_EVENTS, sequence)
+    data, count = pc.read(sequence + pc.offset('UUISequence', 'UIEvents'), '<II')
+    wrong += int(list(pc.read(data, '<%dI' % count)) != [ops[0], ops[2], ops[4]] if count else 1)
     if wrong:
         print('  chains', wrong, 'different', len(told), count)
-    return 4, wrong
+    return 5, wrong
 
 
 def events(pc, rows):

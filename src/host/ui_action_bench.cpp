@@ -133,6 +133,7 @@ int ui_action_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int c
     ui::add_store(runtime, runtime.stores, store, nullptr);
     ui::add_store(runtime, runtime.stores, maps, nullptr);
     const std::string fake_tag = names().str(world.get_name(store, "Tag")), map_tag = names().str(world.get_name(maps, "Tag"));
+    std::printf("tag\t%s\n", fake_tag.c_str());
     int32_t all_maps = 0;
     for (std::string file; !(file = ui::map_text(maps, all_maps, "Filename")).empty(); ++all_maps) {
         std::printf("map\t'%s\t'%s\n", file.c_str(), ui::map_text(maps, all_maps, "MapName").c_str());
@@ -371,7 +372,10 @@ int ui_action_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int c
             std::printf("\n");
         };
         if (type < 2) {
-            set_text(op, "DataFieldMarkupString", dice(6) ? "<" + fake_tag + ":Field>" : "");
+            const std::string good = "<" + fake_tag + ":Field>";
+            const std::string odd[] = {"", "words", "words" + good, good + "words", good + good, "<" + fake_tag + ":Field", "<Nobody:Field>",
+                                       "<" + fake_tag + ">", "<:Field>", "<" + fake_tag + ":>", "<" + fake_tag + ":Field;1.Name>"};
+            set_text(op, "DataFieldMarkupString", dice(3) ? good : odd[dice(11)]);
             auto* scene = dice(3) ? nullptr : nodes[0];
             world.set_object(op, "TargetScene", scene);
             std::printf("set\tTargetScene\tobject\t%d\n", who(scene));
@@ -512,6 +516,9 @@ int ui_action_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int c
     for (int i = 0; i < count; ++i) {
         const float t = float(int32_t(dice(2000000)) - 200000) / float(1 + dice(999));
         std::printf("time\t%u\t%s\n", bits(t), ui::time_text(t).c_str());
+        char seconds[32];
+        std::snprintf(seconds, sizeof seconds, i % 3 ? "%.3f" : "%g", double(t));
+        std::printf("written time\t%s\t%s\n", seconds, ui::time_text(float(std::strtod(seconds, nullptr))).c_str());
     }
     struct Films : BinkMovieBackend {
         bool on = false;
