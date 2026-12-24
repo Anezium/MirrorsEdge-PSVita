@@ -6,7 +6,7 @@
 #include "core/world.h"
 
 namespace amr::me_trace {
-bool answered_ray(Object* source, Vec3 from, Vec3 to, uint32_t flags, SweepHit& hit, const Object* target);
+bool answered_ray(Object* source, Vec3 from, Vec3 to, uint32_t flags, SweepHit& hit, const Object* target = nullptr);
 }
 namespace amr { inline uint32_t half_draw() { return 0x80000000u; } }
 #define core_natives_random_draw half_draw
@@ -33,6 +33,16 @@ const pcbench::Register sight("sight", [](Bench& b) {
         auto &w = b.world;
         const Vec3 from{b.number("from+0"), b.number("from+4"), b.number("from+8")};
         b.loose("ret") = can_see_player(w, b.object("self"), b.object("manager"), b.object("player"), from);
+    };
+});
+const pcbench::Register taser("taser_spot", [](Bench& b) {
+    bench = &b;
+    return [&b] {
+        b.loose("rays") = 0;
+        Object* spot = nullptr;
+        b.loose("ret") = find_taser_spot(b.world, b.object("manager"), b.object("bot"), {b.number("from+0"), b.number("from+4"), b.number("from+8")},
+                                         int(b.loose("network")), b.number("range"), b.number("high"), spot);
+        for (const char* n : {"near", "far", "jump", "start"}) b.loose("found_" + std::string(n)) = spot == b.object(n);
     };
 });
 const pcbench::Register tick("bot_sight", [](Bench& b) {
@@ -68,5 +78,10 @@ bool amr::me_trace::answered_ray(Object*, Vec3 from, Vec3 to, uint32_t flags, Sw
     for (int k = 0; k < 6; ++k) bench->number("ray" + n + "+" + std::to_string(4 * k)) = at[k];
     bench->loose("flags") = flags;
     hit.location = {bench->number("floor+0"), bench->number("floor+4"), bench->number("floor+8")};
+    if (bench->given("met")) {  // what the ray meets: nothing, a wall or her
+        const auto met = bench->loose("met");
+        if (met) hit.actor = bench->object(met == 1 ? "wall" : "player");
+        return met != 0;
+    }
     return bench->loose("wall" + n) != 0;
 }
