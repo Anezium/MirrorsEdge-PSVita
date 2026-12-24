@@ -563,3 +563,229 @@ case('nearest_anchor', 0x11EAC10, 0x11EACFF, 'src/core/me_navigation.cpp:581', {
      [(f'ret=' + n, 'b') for n in NODES], title='ATdAIController::GetNearestAnchor', ret='i', host='native:GetNearestAnchor', code=[(0xEAEC30, 0xEAEC99), (0x1239F60, 0x1239F6F), (0x11BDB30, 0x11BDB40)], shape=scattered,
      refs={'self.Pawn': 'pawn', 'self.myPawn': 'pawn', 'level.NavigationPointList': 'near', **{f'{a}.nextNavigationPoint': b for a, b in zip(IN_ROW, IN_ROW[1:]) if b}},
      globals={0x1FFBE5C: 1, 0x1FFBCA4: 0}, stubs={0xB822C0: Stub('the level', 0, lambda m, this, args: m.objects['level']), 0x408930: Stub('is a vehicle', 1, zero)})
+
+
+# What a guard may shoot from, where he looks, which volumes stop him.
+case('combat_distances', 0x11EAA60, 0x11EAB56, 'src/core/me_player.cpp:1397', {'self': 'TdAIController', 'pawn': 'TdBotPawn', 'weapon': 'TdWeapon'},
+     [F('self.CurrentAdvanceAction', 'y', 0, 4), F('self.AggressionLevel', 'y', 0, 3), F('pawn.bIsWalking', 'b'), F('pawn.bUseTemporaryCombatRange', 'b', choices=[0, 0, 1]),
+      F('pawn.TemporaryCombatRange', 'f', 0, 5000), F('pawn.bForceCombatRange_Max', 'b'), F('pawn.ForcedCombatRange_Max', 'f', 0, 5000), F('pawn.bForceCombatRange_Preferred', 'b'),
+      F('pawn.ForcedCombatRange_Preferred', 'f', 0, 5000), F('pawn.MyWeapon', 'r:weapon'), F('pawn.Weapon', 'r:weapon', choices=[0]), F('pawn.bChaseAI', 'b'),
+      *[F(f'weapon.CombatRange_{k}{c}', 'f', 0, 5000) for k in ('Max', 'Preferred') for c in ('', '_CHASE')]],
+     [(f'self.f{k}CombatDistance', 'f') for k in ('Min', 'Max', 'Preferred')], title='ATdAIController::UpdateCombatDistances', host='native:UpdateCombatDistances',
+     refs={'self.myPawn': 'pawn', 'weapon.Owner': 'pawn'}, code=[(0x11E7E60, 0x11E7E6B), (0x12362E0, 0x123633D), (0x1236890, 0x12368E8), (0x120C890, 0x120C8EC)],
+     stubs={0x11F3660: path_cast('TdBotPawn', 'pawn')})
+case('bot_sight', 0x11EAB60, 0x11EAC01, 'src/core/me_ai.cpp:606', {'self': 'TdAIController', 'pawn': 'TdBotPawn', 'player': 'TdPlayerPawn', 'manager': 'TdAIManager', 'other': 'TdAIController'},
+     [F('self.Player', 'r:player', choices=[1, 1, 1, 0]), F('self.Enemy', 'r:player'), F('wall', 'i', choices=[0, 1]), F('manager.UpdateVisibilityIndex', 'i', 0, 4, choices=[0, 1, 1, 1, 2, 3, 9, 0xFFFFFFFF]),
+      F('self.Role', 'y', choices=[3]), F('player.bDeleteMe', 'b', choices=[0]), F('pawn.bDeleteMe', 'b', choices=[0]), F('pawn.Health', 'i', choices=[100]), *axes('player.Location', 5000, 9000, far=False)],
+     [('event.SeePlayer', 'i'), ('event.EnemyNotVisible', 'i'), ('manager.UpdateVisibilityIndex', 'i')], title='ATdAIController::vf_350, his turn to look for her', args=[0], host_args=[],
+     arrays={'manager.AIControllers': 3}, refs={'self.AIManager': 'manager', 'self.myPawn': 'pawn', 'self.Pawn': 'pawn', 'manager.AIControllers[0]': 'other', 'manager.AIControllers[1]': 'self', 'manager.AIControllers[2]': 'other'},
+     code=[(0x12474B0, 0x12474F1)], stubs={0x11EBAA0: Stub('can he see her', 4, lambda m, this, args: int(not m.log['values']['wall'])), 0x446A20: Stub('is the event handled', 2, lambda m, this, args: 1),
+                                          0xFA4730: logged('EnemyNotVisible'), 0xFA47E0: Stub('SeePlayer', 1, logged('SeePlayer').answer)})
+for name, source, cls in (('pawn_blocking_bot', 'TdBotPawn', 0x205635C), ('pawn_blocking_player', 'TdPlayerPawn', 0), ('pawn_blocking_scout', 'TdScout', 0x20563A8), ('pawn_blocking_nobody', None, 0)):
+    case(name, 0x122D1B0, 0x122D268, 'src/core/actor_collision.cpp:884', {'self': 'TdAIPawnBlockingVolume', **({'source': source} if source else {})},
+         [F('flags', 'i', choices=[0, 0x1020DE, 0x2286, 0xA2286])] + ([F('source.Health', 'i', choices=[100, 1, 0, 0xFFFFFFFF]), F('source.MovementState', 'y', 0, 90, choices=[77, 77, 1, 2, 76, 78]),
+          F('source.bIgnoreAIPawnBlockingVolumes', 'b', choices=[0, 0, 1])] if source == 'TdBotPawn' else []), [('ret', 'b')], title='ATdAIPawnBlockingVolume::vf_19C, against ' + str(source), ret='b',
+         args=[0, '&source' if source else 0, 'flags'], host='volume_trace', host_args=[], classes={'source': cls} if source else {}, code=[(0x1233460, 0x1233479)],
+         globals={va: 1 for va in (0x205635C, 0x20563A8) if va != cls}, stubs={0x408930: Stub('is a policeman', 1, lambda m, this, args, yes=source == 'TdBotPawn': int(yes)), 0x11F3660: path_cast('TdPawn', 'source')})
+for name, source, cls in (('keep_moving_bot', 'TdBotPawn', 0x205635C), ('keep_moving_player', 'TdPlayerPawn', 0), ('keep_moving_nobody', None, 0)):
+    case(name, 0x122D130, 0x122D1AD, 'src/core/actor_collision.cpp:891', {'self': 'TdAIKeepMovingVolume', **({'source': source} if source else {})}, [F('flags', 'i', choices=[0, 0x1020DE, 0x2286, 0xA2286])],
+         [('ret', 'b')], title='ATdAIKeepMovingVolume::vf_19C, against ' + str(source), ret='b', args=[0, '&source' if source else 0, 'flags'], host='volume_trace', host_args=[],
+         classes={'source': cls} if source else {}, globals={} if cls else {0x205635C: 1}, stubs={0xB92340: Stub('the flags of the trace', 3, lambda m, this, args: 1)}, note='the flags of the trace are not compared')
+case('td_set_rotation', 0x1232EE0, 0x1232F3F, 'src/core/me_sp01.cpp:659', {'self': 'TdBotPawn'}, [F(f'to+{4 * k}', 'i', 0, 65535) for k in range(3)],
+     [(f'self.DirectionOfMovement+{4 * k}', 'f') for k in range(3)] + [('self.CurrentRotationSpeed', 'i')] + [(f'self.Rotation+{4 * k}', 'i') for k in range(3)], title='ATdBotPawn::TdSetRotation',
+     args=['to+0', 'to+4', 'to+8'], near={f'self.DirectionOfMovement+{4 * k}': 1e-12 for k in range(3)}, host='native:TdSetRotation', code=[(0x1172060, 0x1172130), (0x4A0D70, 0x4A0F10)], tables={SINES: SINE_TABLE}, stubs={0xEEF970: Stub('turn', 3, lambda m, this, args: m.uc.mem_write(this + 0xF4, struct.pack('<3I', *args)) or 1)})
+
+
+def bone(m, this, args):
+    m.uc.mem_write(args[0], struct.pack('<3I', *(m.log['values'][f'bone+{4 * k}'] for k in range(3))))
+    return args[0]
+
+
+case('bot_focus', 0x11E8FE0, 0x11E90C1, 'src/core/me_sp01.cpp:754',
+     {'self': 'TdAIController', 'pawn': 'TdBotPawn', 'focus': 'TdFocusHandler', 'actor': 'TdPlayerPawn', 'player': 'TdPlayerPawn', 'animation': 'TdAIAnimationController', 'mesh': 'TdSkeletalMeshComponent'},
+     [F('self.bAllowFocus', 'b', choices=[1, 1, 1, 0]), F('self.bAllowFocusRotation', 'b', choices=[1, 1, 1, 0]), F('pawn.bIsUsingRootRotation', 'b', choices=[0, 0, 0, 1]),
+      F('animation.AimState', 'y', choices=[1, 1, 1, 0, 2]), F('pawn.bCanStrafe', 'b'), F('pawn.bDeleteMe', 'b', choices=[0]), F('self.MoveTarget', 'r:actor', choices=[0]), F('pawn.Physics', 'y', choices=[1, 1, 2]), F('pawn.ThisTick', 'f', .005, .05, far=False), *axes('pawn.Location', -5000, 5000, far=False), *axes('bone', -5000, 5000, far=False),
+      *axes('actor.Location', -5000, 5000, far=False), F('focus.FocusedActor', 'r:actor', choices=[1]), F('focus.CurrentFocus', 'y', 0, 5), *axes('self.FocalPoint', -10, 10), *axes('focus.FocusPoint', -5000, 5000, far=False), *axes('player.FocusLocation', -5000, 5000, far=False),
+      *[F(f'{k}+{4 * n}', 'i', 0, 65535) for k in ('pawn.Rotation', 'self.AimingRotation') for n in range(3)], *[F(f'self.RotationRate+{4 * n}', 'i', 0, 90000) for n in range(3)]],
+     [(f'{k}+{4 * n}', 'i') for k in ('pawn.DesiredRotation', 'self.AimingRotation', 'self.Rotation') for n in range(3)], title='ATdAIController::vf_398, he turns to his focus', near={f'{k}+{4 * n}': 1 for k in ('pawn.DesiredRotation', 'self.AimingRotation') for n in range(2)},
+     refs={'self.Pawn': 'pawn', 'self.myPawn': 'pawn', 'self.PawnFocus': 'focus', 'focus.myOwner': 'self', 'self.Player': 'player', 'pawn.myAnimationController': 'animation', 'pawn.myController': 'self', 'pawn.Mesh': 'mesh',
+           'pawn.Controller': 'self'}, code=[(0x1239820, 0x1239838), (0x1239A40, 0x1239ADD), (0x12397D0, 0x123981E), (0x11E7B70, 0x11E7BAF), (0x12329D0, 0x1232AEC), (0x120CF70, 0x120CF77), (0xF2E270, 0xF2E290), (0x1232890, 0x12329C9), (0x11E90D0, 0x11E914E),
+     (0xEFAF60, 0xEFAFFB), (0x116E670, 0x116E6CE)], stubs={0xD1A9D0: Stub('the bone of his gun', 4, bone)}, globals={0x2056368: 1, 0x205636C: 0})
+
+
+def around_node(v, r):
+    a, d = r.uniform(-math.pi, math.pi), r.uniform(0, 1300)
+    for k, x in enumerate((d * math.cos(a), d * math.sin(a), r.uniform(-300, 300))):
+        v[f'at+{4 * k}'] = bits(real(v[f'self.Location+{4 * k}']) + x)
+
+
+def arc(m, this, args):
+    top = m.uc.reg_read(ux.UC_X86_REG_FPSW) >> 11 & 7
+    mantissa, power = m.uc.reg_read(getattr(ux, f'UC_X86_REG_FP{top}'))
+    x = math.ldexp(mantissa, (power & 0x7FFF) - 16383 - 63) * (-1 if power & 0x8000 else 1)
+    return math.acos(max(-1., min(1., x)))
+
+
+case('attack_node', 0x123C690, 0x123C79B, 'src/core/me_sp01.cpp:372', {'self': 'TdAttackPathNode'},
+     [*axes('self.Location', -5000, 5000, far=False), *axes('at', -5000, 5000, far=False), F('self.Rotation+0', 'i', choices=[0]), F('self.Rotation+4', 'i', 0, 65535), F('self.Rotation+8', 'i', choices=[0]),
+      F('self.AttackVolumeHeight', 'f', 50, 600), F('self.AttackVolumeRadius', 'f', 100, 1500), F('self.AttackVolumeAngle', 'f', 10, 360)], [('ret', 'b')], title='ATdAttackPathNode::PointInside', ret='b',
+     args=['at+0', 'at+4', 'at+8'], host='native:PointInside', shape=around_node, code=[(0x4250E0, 0x42516C), (0x4A0D70, 0x4A0F10)], tables={SINES: SINE_TABLE},
+     stubs={0x1311908: Stub('acos', 0, arc, 'f')})
+def the_event(m, this, args):
+    m.log['function'] = args[0]
+    return args[0]
+
+
+def team_event(m, this, args):
+    name = {1: 'OnNewTeam', 2: 'OnMemberAdded'}[args[0]]
+    m.log['event.' + name] = m.log.get('event.' + name, 0) + 1
+    return 0
+
+
+case('team_member', 0x122CB10, 0x122CB9D, 'src/core/me_sp01.cpp:398', {'self': 'AITeam', 'bot': 'TdAIController', 'other': 'TdAIController'},
+     [F('self.Leader', 'r:other')], [('event.OnNewTeam', 'i'), ('event.OnMemberAdded', 'i'), ('self.Leader', 'r:bot')], title='AAITeam::AddMember', args=['&bot'], host='native:AddMember',
+     arrays={'self.Members': 1}, refs={'self.Members[0]': 'bot'}, code=[(0x122C7A0, 0x122C82B)], globals={0x20559C4: 1, 0x20559C8: 0, 0x20559AC: 2, 0x20559B0: 0}, stubs={0x11090D0: Stub('the script function', 3, the_event), 0xB8E5D0: Stub('run it', 3, team_event)}, note='he is a member already')
+def on_or_off(v, r):
+    away = r.choice((0, 0, 500))
+    for k in range(3):
+        v[f'node.Location+{4 * k}'] = bits(real(v[f'self.Location+{4 * k}']) + (away if k == 0 else 0) + r.uniform(-3, 3))
+
+
+case('valid_anchor', 0x1233200, 0x12332DA, 'src/core/me_path.cpp:371', {'self': 'TdBotPawn', 'node': 'PathNode', 'cylinder': 'CylinderComponent', 'bot': 'TdAIController', 'manager': 'TdAIManager'},
+     [F('self.Anchor', 'r:node', choices=[1, 1, 1, 1, 0]), F('self.bForceKeepAnchor', 'b', choices=[0, 0, 0, 1]), F('self.bCanCrouch', 'b'), F('node.bBlocked', 'b', choices=[0, 0, 0, 1]), F('node.MaxPathSize+0', 'f', 10, 200),
+      F('node.MaxPathSize+4', 'f', 20, 300), F('self.CrouchRadius', 'f', 10, 60, far=False), F('self.CrouchHeight', 'f', 20, 60), F('cylinder.CollisionRadius', 'f', 10, 60, far=False), F('cylinder.CollisionHeight', 'f', 40, 100, far=False),
+      *axes('self.Location', -100, 100, far=False), *axes('node.Location', -100, 100, far=False), F('self.DestinationOffset', 'f', 0, 60, far=False), F('node.bDeleteMe', 'b', choices=[0]), F('bot.CurrentPath', 'r:node', choices=[0]), F('bot.bAdjusting', 'b', choices=[0]), F('node.bCollideActors', 'b', choices=[0, 1]), F('node.bMustTouchToReach', 'b'), F('self.Physics', 'y', choices=[1])],
+     [('ret', 'b'), ('self.LastAnchor', 'r:node'), ('self.LastValidAnchorTime', 'f')], title='ATdBotPawn::ValidAnchor', ret='b', host_args=[],
+     refs={'self.CylinderComponent': 'cylinder', 'self.CollisionComponent': 'cylinder', 'self.Controller': 'bot', 'bot.AIManager': 'manager'}, stubs={0xB83190: Stub('time', 0, zero, 'f'), 0xF2E3C0: Stub('has he arrived', 3, lambda m, this, args: int(abs(real(m.log['values']['node.Location+0']) - real(m.log['values']['self.Location+0'])) < 100))}, globals={0x1FFBCA4: 0}, code=[(0xEAE440, 0xEAE751), (0xFA37E0, 0xFA3801)], shape=on_or_off,
+     note='the test of the arrival is the case `reached`: here he is on the node or far from it')
+PLACES = [f'place{n}' for n in range(5)]
+case('player_node', 0x1246C30, 0x1246DF2, 'src/core/me_player.cpp:494', {'self': 'TdAIManager', 'level': 'WorldInfo', **{n: 'PathNode' for n in PLACES}},
+     [F('self.ShieldFormations', 'i', choices=[0]), F('self.NumNotifiedAI', 'i', 0, 9), *axes('self.LastSeenLocation', -3000, 3000, far=False), F('self.PlayerNavigationPoint', 'r:place1'), F('self.CurrentNavPointToCheck', 'r:place3'),
+      *[x for n in PLACES for x in axes(f'{n}.Location', -3000, 3000, far=False)], *[F(f'{n}.bCanBePlayerNavigationPoint', 'b', choices=[1, 1, 0]) for n in PLACES], F('place4.nextNavigationPoint', 'r:place0', choices=[0])],
+     [('self.PlayerNavigationPoint', 'r:place1'), ('self.NumNotifiedAI', 'i'), ('self.CurrentNavPointToCheck', 'r:place3')], title='ATdAIManager::UpdatePlayerNavigationPoint', host='native:UpdatePlayerNavigationPoint',
+     refs={'level.NavigationPointList': 'place0', **{f'place{n}.nextNavigationPoint': f'place{n + 1}' for n in range(4)}}, globals={0x1FFBCA4: 0},
+     stubs={0xB822C0: Stub('the level', 0, lambda m, this, args: m.objects['level'])}, note='no shield formation')
+
+
+# Where the squad looks for her.
+JUMPS = {'jump0': 'TdMoveNode', 'jump1': 'TdMoveNode', 'path': 'PathNode'}
+MOVES_SEEN = [1] * 6 + [2, 11, 11, 11, 4, 16] * 2 + [3, 6, 7, 8, 9, 10, 13, 14, 21, 22, 28, 29, 30, 31, 37, 47, 49, 50, 51, 52, 73, 81, 27, 60, 48, 53, 72, 74, 80, 82]
+
+
+def floor_ray(m, this, args):
+    result, source, end, start, flags, extent, light = args
+    m.log['rays'] = m.log.get('rays', 0) + 1
+    for k, x in enumerate((*vector(m, start), *vector(m, end))):
+        m.log[f'ray0+{4 * k}'] = x
+    m.log['flags'] = flags
+    if source != m.objects['enemy'] or light or any(vector(m, extent)):
+        raise BenchFailure('another kind of ray')
+    m.uc.mem_write(result + 8, struct.pack('<3I', *(m.log['values'][f'floor+{4 * k}'] for k in range(3))))
+    return int(not m.log['values']['wall0'])
+
+
+def nearby(m, this, args):
+    """The octree: its nodes within the radius of the place, and an array that the function gives back."""
+    at, v = m.spans_by_label['octree'], m.log['values']
+    place, radius = [real(x) for x in vector(m, args[0])], real(args[1])
+    size = [real(v['body.CollisionRadius'])] * 2 + [real(v['body.CollisionHeight'])]
+    found = [n for n in JUMPS if sum(max(0., abs(place[k] - real(v[f'{n}.Location+{4 * k}'])) - size[k]) ** 2 for k in range(3)) <= radius * radius]
+    m.set_global(0x2018708, at)
+    m.uc.mem_write(at, struct.pack('<I', at + 0x10))
+    m.uc.mem_write(at + 0x1C, struct.pack('<I', 0x404320))
+    for n, name in enumerate(found):
+        m.uc.mem_write(at + 0x40 + 4 * n, struct.pack('<I', at + 0x80 + 0x40 * n))
+        m.uc.mem_write(at + 0x80 + 0x40 * n + 0x2C, struct.pack('<I', m.objects[name]))
+    m.uc.mem_write(args[2], struct.pack('<3I', at + 0x40 if found else 0, len(found), len(found)))
+    return 0
+
+
+def leaping(v, r):
+    for n in JUMPS:
+        a, d = r.uniform(-math.pi, math.pi), r.uniform(0, 800)
+        for k, x in enumerate((d * math.cos(a), d * math.sin(a), r.uniform(-100, 100))):
+            v[f'{n}.Location+{4 * k}'] = bits(real(v[f'enemy.Location+{4 * k}']) + x)
+        for k in range(2):
+            v[f'end_{n}.Location+{4 * k}'] = bits(real(v[f'{n}.Location+{4 * k}']) + (real(v[f'enemy.Velocity+{4 * k}']) or 1.) * r.uniform(-.3, 1.) + r.uniform(-90, 90))
+    if r.random() < .4:
+        for k in range(3):
+            v[f'self.OldLastSeenLocation+{4 * k}'] = bits(real(v[f'{r.choice(("self.LastSeenLocation", "enemy.Location"))}+{4 * k}']) + r.uniform(-60, 60))
+
+
+case('last_seen', 0x1248940, 0x1248B5D, 'src/core/me_ai.cpp:730',
+     {'self': 'TdAIManager', 'enemy': 'TdPlayerPawn', 'level': 'WorldInfo', **JUMPS, **{'end_' + n: 'PathNode' for n in JUMPS}, 'spec0': 'TdMoveReachSpec', 'spec1': 'TdMoveReachSpec', 'spec2': 'ReachSpec', 'body': 'CylinderComponent'},
+     [F('known', 'b', choices=[1, 1, 1, 1, 0]), F('body.CollisionRadius', 'f', 20, 60, far=False), F('body.CollisionHeight', 'f', 40, 90, far=False), *axes('place', -3000, 3000, far=False), F('self.LSLTimeStamp', 'f', choices=[bits(x) for x in (-1., -1., -1., -.1, 0., 1.)]), F('level.TimeSeconds', 'f', choices=[0]),
+      F('self.bLastSeenLocationHasBeenRestored', 'b'), F('self.bPredictedLastSeenLocationHasBeenSet', 'b'), F('self.bHaveTriedToPredict', 'b'), F('self.Enemy', 'r:enemy'),
+      *[x for f in ('LastSeenLocation', 'OldLastSeenLocation', 'ReallyOldLastSeenLocation', 'PlayerViewpointLocation') for x in axes(f'self.{f}', -3000, 3000, far=False)],
+      F('enemy.MovementState', 'y', 0, 90, choices=MOVES_SEEN), F('enemy.Physics', 'y', choices=[1, 2, 2, 4]), *axes('enemy.Location', -3000, 3000, far=False), *axes('enemy.Velocity', -700, 700, edges=[0], far=False),
+      *[F(f'enemy.Rotation+{4 * k}', 'i', 0, 65535) for k in range(3)], F('wall0', 'i', choices=[0, 1]), *axes('floor', -3000, 3000, far=False), F('path.nextNavigationPoint', 'r:path', choices=[0]),
+      *[x for n in JUMPS for x in axes(f'{n}.Location', -3000, 3000, far=False) + axes(f'end_{n}.Location', -3000, 3000, far=False)]],
+     [*[(f'self.{f}+{4 * k}', 'f') for f in ('LastSeenLocation', 'OldLastSeenLocation', 'ReallyOldLastSeenLocation', 'LastSeenHeadLocation') for k in range(3)], ('self.LSLTimeStamp', 'f'), ('self.Enemy', 'r:enemy'),
+      *[('self.' + f, 'b') for f in ('bLastSeenLocationHasBeenRestored', 'bPredictedLastSeenLocationHasBeenSet', 'bHaveTriedToPredict', 'CheckedLastSeenLocation')], ('flags', 'i'), *[(f'ray0+{4 * k}', 'f') for k in range(6)]],
+     title='ATdAIManager::SetLastSeenLocation', args=[('known', 'enemy'), 'place+0', 'place+4', 'place+8'], shape=leaping,
+     refs={'self.WorldInfo': 'level', 'level.NavigationPointList': 'jump0', 'jump0.nextNavigationPoint': 'jump1', 'jump1.nextNavigationPoint': 'path',
+           **{x: y for i, n in enumerate(JUMPS) for x, y in ((f'spec{i}.Start', n), (f'spec{i}.End', 'end_' + n), (f'{n}.PathList[0]', f'spec{i}'), (f'{n}.CollisionComponent', 'body'))}, 'jump0.Destination': 'end_jump0', 'jump1.Destination': 'end_jump1'},
+     arrays={f'{n}.PathList': 1 for n in JUMPS}, classes={'jump0': 0x205637C, 'jump1': 0x205637C, 'path': 0}, blocks={'octree': 0x180}, readable=['octree'], scratch={0: 4},
+     globals={0x1FFBCA4: 0, 0x1F75D50: bits(700.), 0x1F75D4C: bits(.8), 0x1F78AA0: 0, 0x2018708: 0}, tables={SINES: SINE_TABLE},
+     code=[(0x12468D0, 0x1246A98), (0x1246AB0, 0x1246B77), (0x1246B80, 0x1246C2A), (0x12481F0, 0x12486C5), (0x1172060, 0x1172130), (0x4A0D70, 0x4A0F10)],
+     stubs={0xC14910: Stub('the ray to the floor', 7, floor_ray), 0x48DAB0: Stub('an empty hit', 2, lambda m, this, args: this), 0xEAA8A0: Stub('the nodes around', 3, nearby), 0x404320: Stub('free', 1, zero),
+            0xEAB0B0: Stub('the link to', 1, lambda m, this, args: next(m.objects[f'spec{i}'] for i, n in enumerate(JUMPS) if m.objects[n] == this)), 0x1247AC0: path_cast('TdMoveReachSpec', 'spec0', 'spec1')})
+case('friends', 0x12466E0, 0x12468CC, 'src/core/me_sp01.cpp:430', {'self': 'TdAIManager', **{f'bot{n}': 'TdAIController' for n in range(6)}, **{f'pawn{n}': 'TdBotPawn' for n in range(6)}},
+     [*axes('at', -2000, 2000), F('radius', 'f', 0, 3000), *[F(f'bot{n}.Pawn', f'r:pawn{n}', choices=[1, 1, 1, 0]) for n in range(6)], *[x for n in range(6) for x in axes(f'pawn{n}.Location', -2000, 2000)[:2]],
+      *[F(f'pawn{n}.Health', 'i', choices=[100, 100, 0]) for n in range(6)]], [('ret', 'i')], title='ATdAIManager::GetNumberOfFriendsWithinRadius2D', ret='i', args=['&bot1', 'at+0', 'at+4', 'at+8', 'radius'],
+     host='native:GetNumberOfFriendsWithinRadius2D', arrays={'self.AIControllers': 6}, refs={f'self.AIControllers[{n}]': f'bot{n}' for n in range(6)})
+
+
+# Has he arrived.
+def slope_ray(m, this, args):
+    result, source, end, start, flags, extent, light = args
+    v = m.log['values']
+    for k, x in enumerate((*vector(m, start), *vector(m, end), *vector(m, extent))):
+        m.log[f'ray+{4 * k}'] = x
+    m.log['flags'] = flags
+    if source != m.objects['self'] or light:
+        raise BenchFailure('another kind of ray')
+    if v['wall']:
+        m.uc.mem_write(result + 0x10, struct.pack('<I', v['floor']))
+        m.uc.mem_write(result + 0x1C, struct.pack('<I', v['slope']))
+        m.uc.mem_write(result + 0x20, struct.pack('<f', .5))
+    return int(not v['wall'])
+
+
+def close_by(v, r):
+    a, d = r.uniform(-math.pi, math.pi), r.choice((r.uniform(0, 60), r.uniform(0, 150)))
+    up = r.choice((0., r.uniform(-120, 120), r.uniform(-400, 400)))
+    for k, x in enumerate((d * math.cos(a), d * math.sin(a), up)):
+        v[f'point+{4 * k}'] = bits(real(v[f'self.Location+{4 * k}']) + x)
+    for k in range(3):
+        v[f'at+{4 * k}'] = v[f'self.Location+{4 * k}']
+    for n in range(2):
+        for k in range(2):
+            v[f'body{n}.Location+{4 * k}'] = bits(real(v[f'point+{4 * k}']) + r.uniform(-60, 60))
+
+
+def size_of_goal(m, this, args):
+    height, radius = struct.unpack('<2I', m.uc.mem_read(m.objects['body'] + 0x1BC, 8))
+    m.uc.mem_write(args[0], struct.pack('<I', radius))
+    m.uc.mem_write(args[1], struct.pack('<I', height))
+    return 0
+
+
+def standing(m, this, args):
+    return m.objects['node' if this == 1 else 'default']
+
+
+for name, goal in (('reached', 'PathNode'), ('reached_pawn', 'TdPlayerPawn')):
+    case(name, 0x12368F0, 0x1236DB9, 'src/core/me_path.cpp:281',
+         {'self': 'TdBotPawn', 'default': 'TdBotPawn', 'node': 'NavigationPoint', 'goal': goal, 'cylinder': 'CylinderComponent', 'body': 'CylinderComponent', 'tall': 'CylinderComponent', 'broad': 'CylinderComponent', 'bot': 'TdAIController',
+          'manager': 'TdAIManager', **{f'{k}{n}': c for n in range(2) for k, c in (('peer', 'TdAIController'), ('body', 'TdBotPawn'))}},
+         [F('aimed', 'b', choices=[1] if name != 'reached' else [0, 1]), *axes('self.Location', -3000, 3000, far=False), *axes('at', -3000, 3000, far=False), *axes('point', -3000, 3000, far=False), F('cylinder.CollisionRadius', 'f', 20, 60, far=False),
+          F('cylinder.CollisionHeight', 'f', 62, 100, far=False), F('body.CollisionRadius', 'f', 20, 90, far=False), F('body.CollisionHeight', 'f', 40, 100, far=False), F('tall.CollisionHeight', 'f', 60, 100, far=False), F('broad.CollisionRadius', 'f', 20, 90, far=False),
+          F('self.DestinationOffset', 'f', 0, 40, far=False), F('self.WalkableFloorZ', 'f', choices=[bits(.7)]), F('wall', 'b', choices=[1, 1, 1, 0]), F('slope', 'f', .6, 1., edges=[.95, .7], far=False), F('floor', 'f', -3000, 3000, far=False),
+          *[F(f'body{n}.VelocityMagnitude2D', 'f', choices=[0, 0, bits(120.)]) for n in range(2)], *[x for n in range(2) for x in axes(f'body{n}.Location', -3000, 3000, far=False)[:2]]],
+         [('ret', 'b'), ('flags', 'i'), *[(f'ray+{4 * k}', 'f') for k in range(9)]], title='ATdBotPawn::vf_3A4, has he arrived', ret='b', args=['&at', '&point', ('aimed', 'goal'), *([0, 0, 0] if name == 'reached' else ['body.CollisionHeight', 'body.CollisionHeight', 'body.CollisionRadius'])], blocks={'at': 12, 'point': 12}, readable=['at', 'point'], host='reached', host_args=[],
+         shape=close_by, arrays={'manager.AIControllers': 3}, classes={'self': 0},
+         refs={'self.CylinderComponent': 'cylinder', 'self.CollisionComponent': 'cylinder', 'goal.CylinderComponent': 'body', 'goal.CollisionComponent': 'body', 'default.CylinderComponent': 'tall', 'node.CylinderComponent': 'broad',
+               'self.Controller': 'bot', 'self.myController': 'bot', 'bot.AIManager': 'manager', 'manager.AIControllers[0]': 'peer0', 'manager.AIControllers[1]': 'bot', 'manager.AIControllers[2]': 'peer1',
+               **{f'peer{n}.{f}': f'body{n}' for n in range(2) for f in ('Pawn', 'myPawn')}}, globals={0x1FFBCA4: 0}, code=[(0x1247790, 0x124783B), (0xEAA0E0, 0xEAA140)],
+         stubs={0xC14910: Stub('the floor under him', 7, slope_ray), 0xF36D80: Stub('his size', 2, size_of_goal), 0xB965E0: Stub('his size', 2, size_of_goal), 0x595FF0: Stub('a node', 0, lambda m, this, args: 1), 0x10FC960: Stub('the first of its class', 1, standing)})
