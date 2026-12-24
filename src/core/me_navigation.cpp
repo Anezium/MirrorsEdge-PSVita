@@ -574,7 +574,22 @@ float planar_sq(Vec3 a, Vec3 b) {
     const float x = b.x - a.x, y = b.y - a.y;
     return x*x + y*y;
 }
+}  // namespace
 
+// 01247790. A colleague who does not move holds the place: whoever is near enough has arrived.
+bool me_colleague_stands_at(World& w, Object* controller, Vec3 point) {
+    const auto peers = apt::property(w.get_object(controller, "AIManager"), "AIControllers");
+    for (int i = 0, n = peers.array().num; i < n; ++i) {
+        auto* peer = peers.element(i).object();
+        if (!peer || peer == controller) continue;
+        auto *body = w.get_object(peer, "myPawn"), *pawn = w.get_object(peer, "Pawn");
+        if (body && pawn && w.get_float(body, "VelocityMagnitude2D") == 0.f &&
+            planar_sq(w.get_vec(pawn, "Location"), point) < 50.f * 50.f) return true;
+    }
+    return false;
+}
+
+namespace {
 // Walking branch of pointReachable. Keep every sweep on a temporary
 // position. A path query must not move the pawn, change Base, or fire Touch.
 bool can_walk_to(World& w, Object* controller, Object* pawn, Vec3 goal) {
@@ -600,17 +615,8 @@ bool can_walk_to(World& w, Object* controller, Object* pawn, Vec3 goal) {
     float stride = size.x;
     for (int i = 0; i < 100; ++i) {
         const float xy2 = planar_sq(pos, goal);
-        if (xy2 <= size.x*size.x && std::fabs(goal.z - pos.z) <= size.z) return true;
-        if (xy2 < 100.f * 100.f) {
-            auto* manager = w.get_object(controller, "AIManager");
-            const auto peers = apt::property(manager, "AIControllers");
-            for (int j = 0; j < peers.array().num; ++j) {
-                auto* peer = peers.element(j).object();
-                if (!peer || peer == controller || !w.get_bool(peer, "bIsImmobile")) continue;
-                if (auto* other = w.get_object(peer, "Pawn"))
-                    if (planar_sq(w.get_vec(other, "Location"), goal) < 50.f * 50.f) return true;
-            }
-        }
+        if (std::fabs(goal.z - pos.z) <= size.z &&
+            (xy2 <= size.x*size.x || (xy2 < 100.f * 100.f && me_colleague_stands_at(w, controller, goal)))) return true;
         if (xy2 <= .0001f) return false;
         const Vec3 start = pos;
         const bool last = xy2 < stride * stride;

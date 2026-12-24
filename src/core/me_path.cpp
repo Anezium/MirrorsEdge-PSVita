@@ -260,20 +260,7 @@ bool reached(World& w, Object* pawn, Vec3 point, Object* goal) {
     const float tolerance = size.x + target.x + (goal ? w.get_float(pawn, "DestinationOffset") : 0.f);
     const auto xy = distance_xy(at, point);
     if (xy > tolerance) {
-        if (xy >= 100.f) return false;
-        auto* bot = w.get_object(pawn, "Controller");
-        const auto bots = apt::property(w.get_object(bot, "AIManager"), "AIControllers");
-        bool occupied = false;
-        for (int i = 0, n = bots.array().num; i < n; ++i) {
-            auto* other = bots.element(i).object();
-            if (!other || other == bot || !w.get_bool(other, "bIsImmobile")) continue;
-            auto* peer = w.get_object(other, "Pawn");
-            if (peer && distance_xy(w.get_vec(peer, "Location"), point) < 50.f) {
-                occupied = true;
-                break;
-            }
-        }
-        if (!occupied) return false;
+        if (xy >= 100.f || !me_colleague_stands_at(w, w.get_object(pawn, "Controller"), point)) return false;
     }
     const auto* cls = pawn->cls;
     auto* def = cls ? cls->cdo : nullptr;

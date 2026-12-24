@@ -40,5 +40,6 @@ void me_start_move_toward(Vm& vm, Object* controller, Object* pawn, Object* goal
 // One tick of a start (42, 43) or a stop (41), before the physics.
 void me_tick_bot_gait(World& w, Object* pawn, Object* move, float dt);
 bool me_bot_reached_destination(World& w, Object* pawn, Object* actor);
+bool me_colleague_stands_at(World& w, Object* controller, Vec3 point);
 bool me_bot_point_reachable(World& w, Object* controller, Vec3 destination);
 }  // namespace amr
