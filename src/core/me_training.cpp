@@ -77,7 +77,7 @@ float blink(World& w, Object* control) {
     }
 }
 
-// bot_heads_off: the angles alone, as before the look had a pose.
+// Without bot_heads: the angles alone, as before the look had a pose.
 void head_focus_angles(World& w, Object* focus) {
     w.set_bool(focus, "bHasBeenUpdatedThisFrame", false);
     auto* control = w.get_object(focus, "HeadControl");
@@ -215,7 +215,7 @@ void head_focus(World& w, Object* focus) {
 void tick_head_focus(Vm& vm, Frame& frame, Object* focus, uint8_t*) {
     vm.get_float(frame);
     vm.finish(frame);
-    (bot_heads_off ? head_focus_angles : head_focus)(*vm.world, focus);
+    (bot_heads ? head_focus : head_focus_angles)(*vm.world, focus);
 }
 
 void is_child_bone_of(Vm& vm, Frame& frame, Object* component, uint8_t* result) {
