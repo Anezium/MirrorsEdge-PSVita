@@ -417,7 +417,16 @@ void write_args(const Function* fn, uint8_t* parms, const std::vector<Arg>& args
 bool event_call(Runtime& r, Object* o, const char* name, const std::vector<Arg>& args, bool* result) {
     if (result) *result = false;
     if (!o) return false;
-    if (r.impl().probe && r.impl().probe(o, name, result)) return true;
+    if (r.impl().probe) {
+        std::string what = name;
+        for (const auto& arg : args)
+            if (arg.kind == Arg::Key) {
+                char text[96];
+                std::snprintf(text, sizeof text, " %d %.9g %.9g %u ", int(arg.input.event), arg.input.delta, arg.input.dt, arg.input.modifiers);
+                what += " " + names().str(arg.input.key) + text + names().str(arg.input.alias);
+            }
+        if (r.impl().probe(o, what, result)) return true;
+    }
     return r.world.event_parms(
         o, name, [&](Function* fn, uint8_t* parms) { write_args(fn, parms, args); },
         [&](Function* fn, const uint8_t* parms) {

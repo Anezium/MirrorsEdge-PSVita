@@ -26,6 +26,8 @@ ONES = [float(i % 5 == 0) for i in range(16)]  # the matrix that turns nothing
 ANSWER_AT = {'IsStateAllowed': 12, 'ActivateState': 8, 'DeactivateState': 8}
 DELEGATE_ANSWER_AT = {'OnRawInputKey': 32, 'OnProcessInputKey': 40, 'OnClicked': 8}
 SCENE_KEY, HANDLE_KEY, HANDLE_AXIS = 0x23C, 0x200, 0x204  # slots
+PRESS, AXIS, UPDATE_INPUT = 0x11C, 0x120, 0xC2DDC0  # two slots of the interaction, and a function of the client
+KEY_DOWN, BUILD_AXES, SECONDS_PER_TICK = (0xB71E40, 0xB71DF0, 0xB71E90), 0xC368E0, 0x2020738
 MODIFIERS, SOUND, BUILD_ALIASES = (0xC55770, 0xC557B0, 0xC557F0), 0xC553D0, 0xC369F0
 # Their own key functions belong to another part of the port: here they get the one of UIObject.
 OTHERS = ('UUISlider', 'UUITdOptionButton', 'UUIList', 'UUIEditBox', 'UUICheckbox', 'UUIScrollbar', 'UUIScrollFrame',
@@ -52,15 +54,20 @@ class Tree(Pc):
         self.write(engine + 0x2C8, '<I', view)
         self.write(view + 0x5C, '<I', self.interaction)
         self.write(ENGINE, '<I', engine)
-        self.answer(CLASS_DEFAULT, 1, lambda a: self.model(self.kinds[self.this()]), 4)
+        self.answer(CLASS_DEFAULT, 1, self.default, 4)
         self.answer(CONSTRUCT, 10, lambda a: self.state(a[1], self.kinds[a[0]]), 0)
         self.answer(HELP_BINDINGS, 1, lambda a: 0, 4)  # the keys of tool tips and context menus are left out of ours
         table = self.native['UUIScreenObject']['vtable']
         self.answer(FIND_FUNCTION, 3, lambda a: a[0], 12)
         self.answer(ACTIVATE_EVENT, 6, self.event, 24)
         self.answer(RESTYLE, 4, lambda a: self.tell('restyle'), 16)
-        for function in MODIFIERS:
-            self.answer(function, 1, lambda a: 0, 4)
+        self.modifiers, self.now, self.config = 0, 0.0, self.object('UUIInputConfiguration')
+        for bit, function in enumerate(MODIFIERS):  # Ctrl, Alt, Shift
+            self.answer(function, 1, lambda a, bit=(2, 1, 4)[bit]: int(self.modifiers & bit != 0), 4)
+        for function in KEY_DOWN:
+            self.answer(function, 1, lambda a: 0, 0)
+        self.write(SECONDS_PER_TICK, '<d', 1e-6)
+        self.write(self.imports['QueryPerformanceCounter'], '<I', self.thunk(1, self.clock, 4))
         self.answer(SOUND, 3, lambda a: self.calls.append(('?', 'sound ' + self.names.get(a[0], 'None'))) or 1, 0)
         self.mode, self.tables = 4, {}
         self.answer(self.read(table + PROCESS_EVENT, '<I'), 3, self.script, 12)
@@ -124,6 +131,19 @@ class Tree(Pc):
     def event(self, a):
         return self.tell(self.kinds[a[1]][1:])
 
+    def clock(self, a):
+        self.write(a[0], '<q', round(self.now * 1e6))
+        return 1
+
+    def default(self, a):
+        kind = self.kinds[self.this()]
+        return self.config if kind == 'UUIInputConfiguration' else self.model(kind)
+
+    def event_text(self, at, alias):
+        _, _, key, _, event, delta, passed, flags = self.read(at, '<iiIIBxxxffI')
+        named = self.names[self.read(at + 32, '<I')] if alias and self.read(at + 32, '<I') else 'None'
+        return ' %s %d %.9g %.9g %d %s' % (self.names[key], event, delta, passed, flags & 7, named)
+
     def yes(self):
         self.answers += 1
         return int((self.answers * 2654435761 & 0xFFFFFFFF) % 11 != 0)
@@ -132,6 +152,8 @@ class Tree(Pc):
         name = self.names.get(a[0], '?%x' % a[0])
         if name in ANSWER_AT:
             self.write(a[1] + ANSWER_AT[name], '<I', self.yes())
+        if name == 'PlayInputKeyNotification':
+            name += self.event_text(a[1], 0)
         if name != 'CanShowToolTips':  # tool tips are left out of ours: the question changes nothing
             self.tell(name)
         return 0
@@ -144,7 +166,11 @@ class Tree(Pc):
         elif function:
             if name in DELEGATE_ANSWER_AT:
                 self.write(a[3] + DELEGATE_ANSWER_AT[name], '<I', self.yes())
-            self.calls.append((self.ids.get(target or self.this(), '?'), self.names[function]))
+            more = {'OnRawInputKey': 0, 'OnRawInputAxis': 0, 'OnProcessInputKey': 1, 'OnProcessInputAxis': 1}
+            text = self.event_text(a[3], more[name]) if name in more else ''
+            if name == 'OnClickNotification':
+                text = self.event_text(a[3] + 4, 0)
+            self.calls.append((self.ids.get(target or self.this(), '?'), self.names[function] + text))
         return 0
 
     def learn(self, chain):
@@ -177,10 +203,21 @@ class Tree(Pc):
                 maps += struct.pack('<IIIIIII', 0, 0, 0, self.type(state), self.new('%ds' % (20 * len(entries)), b''.join(entries)), len(entries), len(entries))
             row = struct.pack('<IIIIIII', 0, 0, 0, self.type(widget), self.new('%ds' % len(maps), maps), len(states), len(states))
             table += row + bytes(0x94 - len(row))
-        config = self.object('UUIInputConfiguration')
-        self.write(config + 0x3C, '<III', self.new('%ds' % len(table), table), len(widgets), len(widgets))
-        self.put(self.interaction, 'UUIInteraction', 'UIInputConfig', '<I', config)
+        self.write(self.config + 0x3C, '<III', self.new('%ds' % len(table), table), len(widgets), len(widgets))
+        self.put(self.interaction, 'UUIInteraction', 'UIInputConfig', '<I', self.config)
         self.call(BUILD_ALIASES, self.interaction)
+
+    def axes(self, rows, dead_zone, delay, capture):
+        table = b''.join(struct.pack('<9I', self.name(axis), 0, self.name(beside), 0, int(on), self.name(plus), 0, self.name(minus), 0)
+                         for axis, beside, on, plus, minus in rows)
+        self.write(self.config + 0x48, '<III', self.new('%ds' % len(table), table), len(rows), len(rows))
+        self.call(BUILD_AXES, self.interaction)
+        self.put(self.interaction, 'UUIInteraction', 'UIJoystickDeadZone', '<f', float(dead_zone))
+        self.put(self.interaction, 'UUIInteraction', 'AxisRepeatDelay', '<f', float(delay))
+        self.put(self.interaction, 'UUIInteraction', 'bProcessInput', '<I', 8 * int(capture))
+        client = self.read(self.interaction + self.offset('UUIInteraction', 'SceneClient'), '<I')
+        self.write(client + 0x28, '<I', self.interaction)
+        self.array(client, 'UTdGameUISceneClient', 'ActiveScenes', [self.nodes[0]])
 
     def heard(self):
         """UIScene.InputSubscriptions: the widgets behind each key, for the first player."""
@@ -283,8 +320,18 @@ class Tree(Pc):
         slot = lambda n: self.read(self.read(at, '<I') + n, '<I')
         if row[0] in ('activate', 'deactivate'):
             return self.call(ACTIVATE if row[0] == 'activate' else DEACTIVATE, at, self.type('U' + row[2]), 0, 0)
+        if row[0] in ('key', 'press', 'stick'):
+            self.mode, self.modifiers = int(row[4]), 0
+            self.put(at, self.kinds[self.read(at + 0x34, '<I')], 'SceneInputMode', '<B', self.mode)
+            self.call(UPDATE_INPUT, self.read(self.interaction + self.offset('UUIInteraction', 'SceneClient'), '<I'))
+            mine = lambda n: self.read(self.read(self.interaction, '<I') + n, '<I')
+        if row[0] == 'press':
+            return self.call(mine(PRESS), self.interaction, 0, self.name(row[2]), 0, int(row[3]), f32(1.0), 1)
+        if row[0] == 'stick':
+            self.now += float(row[5])
+            return self.call(mine(AXIS), self.interaction, 0, self.name(row[2]), 0, f32(float(row[3])), f32(float(row[5])), 1)
         if row[0] == 'key':
-            self.mode = int(row[4])
+            self.modifiers = int(row[5])
             return self.call(slot(SCENE_KEY), at, 0, self.name(row[2]), 0, int(row[3]), 0, 0)
         if row[0] == 'first':
             return self.call(FIRST_STATE, at, 0)
@@ -311,6 +358,7 @@ def compare(path):
         pc.learn([name, above])
     pc.build([r[1:] for r in rows if r[0] == 'node'])
     pc.aliases([r[1:] for r in rows if r[0] == 'alias'])
+    pc.axes([r[1:] for r in rows if r[0] == 'axis'], *next(r[1:] for r in rows if r[0] == 'stick'))
     for row in rows:
         if row[0] == 'default':
             pc.defaults(int(row[1]), *row[2:])
@@ -349,7 +397,7 @@ def compare(path):
         else:
             continue
         checked[kind] = checked.get(kind, 0) + 1
-        if mine != row:
+        if [v.lower() for v in mine] != [v.lower() for v in row]:  # as names are
             wrong += 1
             if wrong < 9:
                 print('  after', order, '\n    ours', row[1:], '\n    PC  ', mine[1:])

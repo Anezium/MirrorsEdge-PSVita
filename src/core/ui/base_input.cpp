@@ -427,18 +427,15 @@ bool Runtime::key(Name key, KeyEvent kind, float amount, float dt) {
     InputEvent event;
     event.key = key;
     event.event = kind;
-    event.delta = kind == KeyEvent::Axis ? amount : 0.f;
+    event.delta = amount;
+    if (kind != KeyEvent::Axis) return client_input(*this, event);
     event.dt = dt;
-    if (kind != KeyEvent::Axis) {
-        event.dt = amount;
-        event.delta = 0.f;
-        return client_input(*this, event);
-    }
     if (const Name as_key = stick_key(*this, key, amount > 0.f); !as_key.none()) {
         const float delay = world.get_float(interaction, "AxisRepeatDelay");
         InputEvent press = event;
         press.key = as_key;
-        press.delta = press.dt = 0.f;
+        press.delta = 1.f;  // it comes from a pad
+        press.dt = 0.f;
         bool used = false;
         if (std::fabs(amount) < world.get_float(interaction, "UIJoystickDeadZone")) {
             if (input.stick == key) {

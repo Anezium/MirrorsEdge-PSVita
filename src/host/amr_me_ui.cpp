@@ -444,6 +444,26 @@ int drive(Linker& linker, const std::string& path, uint32_t seed, int count) {
             std::memcpy(const_cast<uint8_t*>(field.data), &bound, sizeof bound);
         }
     const auto keys = d.aliases(linker);
+    std::vector<Name> sticks;
+    const auto axes = apt::property(linker.find_class("Engine.UIInputConfiguration")->cdo, "AxisEmulationDefinitions");
+    for (int32_t i = 0; i < axes.array().num; ++i) {
+        const auto row = axes.element(i);
+        const auto name = [&](const char* field, int at) {
+            Name key;
+            std::memcpy(&key, row.field(field).data + at * int(sizeof key), sizeof key);
+            return names().str(key);
+        };
+        sticks.push_back(row.field("AxisInputKey").as<Name>(PropKind::Name));
+        std::printf("axis\t%s\t%s\t%d\t%s\t%s\n", name("AxisInputKey", 0).c_str(), name("AdjacentAxisInputKey", 0).c_str(),
+                    row.field("bEmulateButtonPress").flag(), name("InputKeyToEmulate", 0).c_str(), name("InputKeyToEmulate", 1).c_str());
+    }
+    std::printf("stick\t%.9g\t%.9g\t%d\n", world.get_float(runtime.interaction, "UIJoystickDeadZone"),
+                world.get_float(runtime.interaction, "AxisRepeatDelay"), world.get_bool(runtime.interaction, "bCaptureUnprocessedInput"));
+    {
+        auto& scenes = *reinterpret_cast<ScriptArray*>(runtime.client->props + apt::find_property(runtime.client->cls, "ActiveScenes")->offset);
+        array_resize(scenes, 1, sizeof scene);
+        std::memcpy(scenes.data, &scene, sizeof scene);
+    }
     d.tree();
     for (auto* o : d.list) {
         ui::track_players(runtime, o);
@@ -494,9 +514,26 @@ int drive(Linker& linker, const std::string& path, uint32_t seed, int count) {
             event.key = next(3) ? keys[next(uint32_t(keys.size()))] : names().make("XboxTypeS_A");
             event.event = ui::KeyEvent(next(4));
             const int mode = next(5) ? 4 : int(next(6));
-            std::printf("do\tkey\t0\t%s\t%d\t%d\n", names().str(event.key).c_str(), int(event.event), mode);
             world.set_byte(scene, "SceneInputMode", uint8_t(mode));
-            std::printf("answer\t%d\n", ui::scene_input(runtime, scene, event));
+            ui::update_input(runtime);
+            if (what < 18) {
+                event.modifiers = next(8);
+                std::printf("do\tkey\t0\t%s\t%d\t%d\t%u\n", names().str(event.key).c_str(), int(event.event), mode, event.modifiers);
+                std::printf("answer\t%d\n", ui::scene_input(runtime, scene, event));
+            } else if (what < 20) {
+                std::printf("do\tpress\t0\t%s\t%d\t%d\n", names().str(event.key).c_str(), int(event.event), mode);
+                std::printf("answer\t%d\n", runtime.key(event.key, event.event, 1.f, 0.f));
+            } else {
+                static Name axis = sticks[2];
+                static const float amounts[] = {0.f, 0.5f, 0.95f, -0.95f, 1.f, -1.f};
+                static float amount = 0.f;
+                if (!next(4)) axis = sticks[next(uint32_t(sticks.size()))];
+                if (!next(2)) amount = amounts[next(6)];
+                const float passed = float(next(20)) * 0.01f;
+                ui::pass_time(runtime, passed);
+                std::printf("do\tstick\t0\t%s\t%.9g\t%d\t%.9g\n", names().str(axis).c_str(), amount, mode, passed);
+                std::printf("answer\t%d\n", runtime.key(axis, ui::KeyEvent::Axis, amount, passed));
+            }
         } else {
             const bool on = next(3) != 0;
             std::printf("do\tenable\t%d\t%d\n", d.id(o), on);
