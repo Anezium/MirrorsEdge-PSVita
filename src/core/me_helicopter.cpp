@@ -1,6 +1,7 @@
 // The native flight of the pursuit helicopter. Its AI is script. The PC moves the aircraft in
 // TickSpecial, because Initialize puts it in PHYS_None.
 #include "me_helicopter.h"
+#include "me_parkour.h"
 
 #include "actor_collision.h"
 #include "animtree.h"
@@ -19,11 +20,9 @@ Vec3 plus(Vec3 a, Vec3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
 Vec3 minus(Vec3 a, Vec3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
 Vec3 times(Vec3 v, float s) { return {v.x * s, v.y * s, v.z * s}; }
 float dot(Vec3 a, Vec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-float length(Vec3 v) { return std::sqrt(dot(v, v)); }
-Vec3 unit(Vec3 v) {
-    const float q = dot(v, v);
-    return q > 1.e-8f ? times(v, 1.f / std::sqrt(q)) : Vec3{};
-}
+// The PC keeps lengths and powers in 64 bits until it stores them.
+double length(Vec3 v) { return std::sqrt((double(v.x) * v.x + double(v.y) * v.y) + double(v.z) * v.z); }
+Vec3 scaled(Vec3 v, double s) { return {float(v.x * s), float(v.y * s), float(v.z * s)}; }
 Vec3 forward(Rot3 r) {
     float out[3];
     rot_to_vector(r.pitch, r.yaw, out);
@@ -35,7 +34,7 @@ int32_t yaw_of(Vec3 v) {
     vector_to_rot(in, out);
     return out[1];
 }
-float decay(float base, float dt) { return float(std::pow(double(base), double(dt))); }
+double decay(float base, float dt) { return std::pow(double(base), double(dt)); }
 
 // The gunners sit in the two doors: script attaches them to the body with a place and a yaw
 // (TdPawn.SetAsGunner). They turn and lean with it, and touch nothing on the way.
@@ -60,49 +59,50 @@ void fly(World& w, Object* heli, float dt);
 
 Vec3 MeHelicopterFlight::translate(float dt) {
     const Vec3 gap = minus(wanted, location);
-    const float distance = length(gap);
-    const Vec3 dir = unit(gap);
+    const double x = double(wanted.x) - location.x, y = double(wanted.y) - location.y, z = double(wanted.z) - location.z;
+    const float distance = float(std::sqrt((x * x + z * z) + y * y));
+    const Vec3 dir = me_safe_normal(gap);
     if (hovering) {
-        const float damp = decay(.2f, dt);
+        const float damp = float(decay(.2f, dt));
         velocity = times(velocity, damp);
         acceleration = times(acceleration, damp);
         if (distance > 500.f) {
-            acceleration = plus(acceleration, times(dir, 1500.f * dt));
+            acceleration = plus(acceleration, times(times(dir, 1500.f), dt));
         } else if (distance > 200.f) {
-            acceleration = plus(acceleration, times(dir, 300.f * dt));
+            acceleration = plus(acceleration, times(times(dir, 300.f), dt));
         } else {
             // On station the aircraft drifts along a slowly turning direction.
             noise.pitch += int32_t(5000.f * dt);
             noise.roll += int32_t(7000.f * dt);
-            acceleration = plus(acceleration, times(forward(noise), 100.f * dt));
+            acceleration = plus(acceleration, times(times(forward(noise), 100.f), dt));
         }
     } else {
         // Speed away from the wanted direction is braked first. The force that is left pushes ahead.
-        const float ahead = dot(velocity, dir);
+        const float ahead = (velocity.z * dir.z + velocity.y * dir.y) + velocity.x * dir.x;
         const Vec3 along = ahead > 0.f ? times(dir, ahead) : Vec3{};
         const Vec3 lateral = minus(velocity, along);
-        const float brake = std::min(length(lateral) / max_velocity * 1.5f, 1.f);
-        acceleration = plus(acceleration, plus(times(unit(lateral), -dt * force * brake),
-                                               times(dir, dt * force * (1.f - brake))));
-        const float size = length(acceleration);
-        if (size > max_acceleration) acceleration = times(acceleration, max_acceleration / size);
-        velocity = plus(times(lateral, decay(.4f, dt)), times(along, decay(.85f, dt)));
+        const float brake = float(std::min(length(lateral) / max_velocity * 1.5, 1.));
+        const auto pushed = [&](Vec3 v, float share) { return times(times(times(v, dt), force), share); };
+        acceleration = plus(acceleration, plus(pushed(dir, 1.f - brake), pushed(times(me_safe_normal(lateral), -1.f), brake)));
+        const double size = length(acceleration);
+        if (size > max_acceleration) acceleration = scaled(acceleration, max_acceleration / size);
+        velocity = plus(times(lateral, float(decay(.4f, dt))), times(along, float(decay(.85f, dt))));
     }
     velocity = plus(velocity, times(acceleration, dt));
-    if (length(velocity) > max_velocity) velocity = times(velocity, decay(.5f, dt));
+    if (length(velocity) > max_velocity) velocity = scaled(velocity, decay(.5f, dt));
     return plus(location, times(velocity, dt));
 }
 
 void MeHelicopterFlight::turn(Vec3 before, float dt) {
     Vec3 nose = forward(rotation);
     nose.z = 0.f;
-    nose = unit(nose);
+    nose = me_safe_normal(nose);
     // The aircraft leans into its acceleration. On station it also shows the braking.
-    const Vec3 pull = hovering ? plus(times(minus(velocity, before), 1.5f / dt), acceleration) : acceleration;
+    const Vec3 pull = hovering ? plus(times(times(minus(velocity, before), 1.5f), 1.f / dt), acceleration) : acceleration;
     const float pitch_arc = std::clamp((pull.x * nose.x + pull.y * nose.y) * .001f, -1.f, 1.f);
     const float roll_arc = std::clamp((pull.x * nose.y - pull.y * nose.x) * .00166667f, -1.f, 1.f);
-    const int32_t pitch = int32_t(std::asin(pitch_arc) * -3000.f);
-    const int32_t roll = int32_t(std::asin(roll_arc) * -3500.f);
+    const int32_t pitch = int32_t(std::asin(double(pitch_arc)) * -3000.);
+    const int32_t roll = int32_t(std::asin(double(roll_arc)) * -3500.);
 
     const int32_t bearing = yaw_of(minus(aim, location));
     const int32_t right = bearing + 0x4000, left = bearing - 0x4000;
@@ -118,16 +118,16 @@ void MeHelicopterFlight::turn(Vec3 before, float dt) {
     // Near a half turn it keeps the direction in which it already turns.
     if (std::abs(dy) > 27000) dy = spin.yaw >= 0 ? std::abs(dy) : -std::abs(dy);
 
-    auto axis = [dt](int32_t& rate, int32_t error, float gain, float stiffness, double against) {
+    auto axis = [dt](int32_t& rate, int32_t error, float gain, float stiffness, float against) {
         const int32_t target = int32_t(float(error) * .0002f * gain);
         const int32_t push = std::clamp(int32_t(float(target - rate) * stiffness), -10000, 10000);
         rate += int32_t(float(push) * dt);
         const auto sign = [](int32_t v) { return (v > 0) - (v < 0); };
-        rate = int32_t(rate * std::pow(sign(rate) == sign(error) ? .8 : against, double(dt)));
+        rate = int32_t(rate * decay(sign(rate) == sign(error) ? .8f : against, dt));
     };
-    axis(spin.pitch, dp, 5000.f, 5.f, .2);
-    axis(spin.yaw, dy, 10000.f, 1.3f, .1);
-    axis(spin.roll, dr, 10000.f, 8.f, .1);
+    axis(spin.pitch, dp, 5000.f, 5.f, .2f);
+    axis(spin.yaw, dy, 10000.f, 1.3f, .1f);
+    axis(spin.roll, dr, 10000.f, 8.f, .1f);
     rotation.pitch += int32_t(float(spin.pitch) * dt);
     rotation.yaw += int32_t(float(spin.yaw) * dt);
     rotation.roll += int32_t(float(spin.roll) * dt);
@@ -139,14 +139,7 @@ void me_tick_helicopter(World& w, Object* heli, float dt) {
 }
 
 namespace {
-void fly(World& w, Object* heli, float dt) {
-    // APawn::TickSpecial counts the move timer of a pawn without physics.
-    if (auto* bot = w.get_object(heli, "Controller"); bot && w.get_byte(heli, "Physics") == 0)
-        w.set_float(bot, "MoveTimer", w.get_float(bot, "MoveTimer") - dt);
-    // Without an enemy it stands still in the air.
-    auto* pilot = w.get_object(heli, "myController");
-    if (!w.is_live(pilot) || !w.get_object(pilot, "Enemy")) return;
-
+MeHelicopterFlight flight_of(World& w, Object* heli) {
     MeHelicopterFlight flight;
     flight.location = w.get_vec(heli, "Location");
     flight.velocity = w.get_vec(heli, "Velocity");
@@ -161,16 +154,31 @@ void fly(World& w, Object* heli, float dt) {
     flight.max_velocity = w.get_float(heli, "MaxVelocity");
     flight.side = w.get_byte(heli, "AimWithThisSide");
     flight.hovering = w.get_bool(heli, "bHovering");
-    flight.advance(std::min(dt, .05f), [&](Vec3 to) {
-        actor_checked_far_move(w, heli, to);
-        return w.get_vec(heli, "Location");
-    });
-    if (!w.is_live(heli)) return;
+    return flight;
+}
+
+void store_flight(World& w, Object* heli, const MeHelicopterFlight& flight) {
     w.set_vec(heli, "Velocity", flight.velocity);
     w.set_vec(heli, "Acceleration", flight.acceleration);
     w.set_rot(heli, "Rotation", flight.rotation);
     w.set_rot(heli, "RotationVelocity", flight.spin);
     w.set_rot(heli, "HoveringNoiceDirection", flight.noise);
+}
+
+void fly(World& w, Object* heli, float dt) {
+    // APawn::TickSpecial counts the move timer of a pawn without physics.
+    if (auto* bot = w.get_object(heli, "Controller"); bot && w.get_byte(heli, "Physics") == 0)
+        w.set_float(bot, "MoveTimer", w.get_float(bot, "MoveTimer") - dt);
+    // Without an enemy it stands still in the air.
+    auto* pilot = w.get_object(heli, "myController");
+    if (!w.is_live(pilot) || !w.get_object(pilot, "Enemy")) return;
+
+    auto flight = flight_of(w, heli);
+    flight.advance(std::min(dt, .05f), [&](Vec3 to) {
+        actor_checked_far_move(w, heli, to);
+        return w.get_vec(heli, "Location");
+    });
+    if (w.is_live(heli)) store_flight(w, heli, flight);
 }
 }  // namespace
 }  // namespace amr
