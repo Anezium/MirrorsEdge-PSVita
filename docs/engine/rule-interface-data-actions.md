@@ -3,7 +3,7 @@ title: The menus read and write settings, choose chapters and start a game with 
 kind: rule
 scope: engine
 status: host-proven
-commits: [b9d909e2]
+commits: [6cb41be4]
 files: [src/core/ui/base_actions.cpp, src/core/ui/base_scene.cpp, tools/ui_tree_bench/actions.py, tools/ui_tree_bench/stack.py]
 games: [Mirror's Edge]
 ---
