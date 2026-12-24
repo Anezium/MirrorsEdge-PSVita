@@ -20,7 +20,7 @@ and fell back to an attachment to the actor. Beside that, ours moved only look p
 - `SetBase` first looks for a socket of the name, takes its bone, and starts from its place and turn (0x00b94381). It keeps
   the skeleton only for a bone that exists, in a component that moves its own bones.
 - `me_place_attached` puts every actor of the `Attached` list on its bone, place and turn, and what hangs on it with it
-  (0x00d1d770). It runs after the scene rigs, after an animation tree, and once more when all actors have moved.
+  (0x00d1d770). It runs after the scene rigs and after an animation tree.
 - `follow_player_bone` is gone. Only the bag and the paper used it.
 
 For the bag and the paper the component is `Mesh1p`, the arms that the player sees, because `Pawn.Mesh` is `Mesh1p` in first
@@ -48,5 +48,9 @@ Not played yet. The table above was read, not run.
 ## Limits and reuse
 The intro of the first chapter now takes her along from its first tick, also in a test that has no scene mode. The three tests
 of the first roof switch the intro off (`without_intro`). The real start has the same ticks as before: control at 1896 of 30 Hz.
+
+The PC places them each time the component moves, ours once a tick, after the pose. An actor that another one moves later in
+the same tick would leave them one tick behind. A first version placed them again at the end of the tick. In the bag, the
+office and the training with the partner that moved nothing in 25,028 placements, so it is gone.
 
 The PC moves the actor with a sweep, ours writes its place. `SetBase` with a skeleton has no bench case.

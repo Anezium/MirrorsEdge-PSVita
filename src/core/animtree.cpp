@@ -8550,8 +8550,6 @@ void animtree_world_tick(World& world, float dt, Object* only) {
     }
     seen.clear();
     seen.swap(cache(world.linker()).seen_components);
-    // An actor can move after its bones did. The PC places what hangs on them each time the component moves (0x00d1d770).
-    if (!only) for (const auto& [component, tree] : world.animtree_runtimes_) tree->place_attached();
 }
 
 size_t animtree_runtime_count(const World& world) { return world.animtree_runtimes_.size(); }
