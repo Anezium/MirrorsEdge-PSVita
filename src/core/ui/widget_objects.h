@@ -73,6 +73,7 @@ bool text_docking(Runtime& r, Object* component, std::vector<DockingNode>& stack
 // `reference` is the UIStyleReference that `style` comes from. A picture stands in place of the text.
 void set_free_text(StringState& state, const std::string& value);
 std::string free_text(const StringState& state);
+std::string list_looks(Runtime& r, Object* list);  // the state and the texts of each element, for the bench
 void read_free_text(Runtime& r, Object* widget, const uint8_t* reference, const StyleValue& style, Object* picture,
                     StringState& state);
 float line_of(Runtime& r, const StringState& state, float height);  // 0x00cad4d0, once it is read
