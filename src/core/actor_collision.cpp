@@ -3062,11 +3062,12 @@ void touch_pairs(World& w, Object* pawn, const ActorShape& ps, std::set<Object*>
         const bool overlap = bodies_touch(w, ps, os) && !(by_time && (is_based_on(pawn, other) || is_based_on(other, pawn)));
         if (by_time) {
             if (overlap != (touching.count(other) != 0)) {
-                // The sweep that starts a pair asks the flags of the component. The test that ends it does not.
-                if (overlap && !(trace_flag(os.component, ComponentCollides) && trace_flag(os.component, BlockNonZeroExtent)))
-                    continue;
-                if (overlap) fresh.push_back({touch_time(ps, pawn_movement_info(pawn).moves, os), other});
-                else gone.push_back(other);
+                if (!overlap) gone.push_back(other);
+                // The sweep that starts a pair asks the flags of the component, the test that ends it does not. And 00C12050 leaves
+                // out a contact whose body blocks the mover (00B91DB0): he gets the bump of the move.
+                else if (trace_flag(os.component, ComponentCollides) && trace_flag(os.component, BlockNonZeroExtent) &&
+                         !blocks_source(pawn, other, os.component))
+                    fresh.push_back({touch_time(ps, pawn_movement_info(pawn).moves, os), other});
             }
             continue;
         }

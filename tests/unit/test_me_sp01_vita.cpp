@@ -1,3 +1,4 @@
+#include "lift_tracks.h"
 #include "core/ai_arrival.h"
 #include "core/template_copy.h"
 #include "tree_text.h"
@@ -4493,6 +4494,7 @@ struct FlightLift {
     World& w = session.story().scene.world;
     Object* pc = w.local_player()->controller();
     int now = 0;
+    float step = 1.f / 30;
 
     Object* pawn() const { return w.get_object(pc, "Pawn"); }
     int move() const { return w.get_byte(pawn(), "MovementState"); }
@@ -4500,7 +4502,7 @@ struct FlightLift {
         for (int i = 0; i < count; ++i, ++now) {
             take_zone_swap(session, "lift");
             PadSample pad{};
-            pad.dt = 1.f / 30;
+            pad.dt = step;
             pad.buttons = buttons;
             if (forward) pad.ly = 0;
             if (session.tick_pad(pad)) continue;
@@ -7615,94 +7617,136 @@ TEST(me_flight_plaza_paths_join_the_streamed_parts) {
     CHECK_EQ(count().open, 0);
 }
 
-// The end of the solar roofs, played by hand on the PC: the player passes the
-// lift hall by its side room, over two fences, while its three policemen run
-// back to the door he came in by. He repeats that way here, to the half second.
-TEST(me_flight_lift_policemen_run_to_the_door_the_player_came_by) {
+// The end of the solar roofs, played by hand on the PC three times: the player passes the lift hall by its side room while
+// its three policemen run back to the door he came in by. He does the same steps here, the frames last as long, and the
+// random timers of the policemen fire at the ticks of the PC. So each policeman has to be where he was on the PC, at each
+// tick. The limits are what is left of the difference (docs/engine/rule-guard-controller.md).
+struct LiftPlay {
+    const char* name;
+    const LiftStep* way; size_t steps;
+    const LiftThrow* throws; size_t thrown;
+    const LiftMan (*men)[3]; size_t ticks;
+    struct Limit { float until, away[3], speed; } limits[2];  // seconds, units, units/s on average
+};
+
+void lift_play(const LiftPlay& play) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
     if (!data || !stage) {
         std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
         return;
     }
-    struct Step { int x, y, z, yaw; };
-    // From 1.5 s before the policemen appear, one step each half second.
-    static const Step way[] = {
-        {8549, 43303, 3325, 21178}, {8474, 43550, 3325, 18445}, {8440, 43700, 3325, 15345}, {8396, 43922, 3325, 13928},
-        {8395, 44191, 3325, 15062}, {8426, 44478, 3325, 15790}, {8431, 44778, 3325, 16911}, {8368, 45077, 3325, 22419},
-        {8128, 45259, 3325, 27978}, {7862, 45417, 3325, 23340}, {7777, 45582, 3416, 19112}, {7749, 45690, 3477, 20843},
-        {7678, 45877, 3325, 23049}, {7561, 46079, 3325, 19782}, {7506, 46345, 3325, 17868}, {7475, 46634, 3325, 16347},
-        {7507, 46931, 3325, 14300}, {7581, 47232, 3325, 13338}, {7681, 47537, 3335, 13000}, {7768, 47799, 3442, 13052},
-        {7817, 47945, 3447, 5264}, {7943, 48061, 3325, 122}, {8155, 48113, 3325, -13030}, {8303, 48245, 3325, -13684},
-        {8414, 48315, 3325, -13684}, {8455, 48460, 3325, 12565}, {8523, 48518, 3325, -296}, {8518, 48512, 3325, 0}};
     Sp01VitaSession session;
     flight_at(session, data, stage, "Chase_SolarPanels");
     FlightLift game{session};
     auto& w = game.w;
     game.ticks(5);
-    auto walk = [&](float seconds) {
-        const float at = std::clamp((seconds + 1.5f) * 2.f, 0.f, float(std::size(way) - 1));
-        const auto &a = way[size_t(at)], &b = way[std::min(size_t(at) + 1, std::size(way) - 1)];
-        const float k = at - std::floor(at);
-        const int turn = int16_t(uint16_t(b.yaw - a.yaw));
+    const auto time = [&](size_t i) { return play.way[i].time / 1e5f; };
+    const auto walk = [&](float seconds) {
+        size_t i = 0;
+        while (i + 1 < play.steps && time(i + 1) <= seconds) ++i;
+        const auto &a = play.way[i], &b = play.way[std::min(i + 1, play.steps - 1)];
+        const float k = b.time > a.time ? std::clamp((seconds - time(i)) / (time(i + 1) - time(i)), 0.f, 1.f) : 0.f;
+        game.put({(a.x + k*(b.x - a.x)) / 100.f, (a.y + k*(b.y - a.y)) / 100.f, (a.z + k*(b.z - a.z)) / 100.f}, uint16_t(a.yaw));
         auto* p = game.pawn();
-        const Vec3 to{a.x + k*(b.x - a.x), a.y + k*(b.y - a.y), a.z + k*(b.z - a.z)};
-        game.put(to, a.yaw + int(k*turn));
-        w.set_vec(p, "Velocity", {2.f*(b.x - a.x), 2.f*(b.y - a.y), 0.f});
+        w.set_vec(p, "Velocity", {a.vx / 10.f, a.vy / 10.f, a.vz / 10.f});
+        w.set_byte(p, "Physics", uint8_t(a.physics));
+        w.set_byte(p, "MovementState", uint8_t(a.move));
     };
     std::vector<Object*> squad;
-    int tick = 0;
-    for (; tick < 90 && squad.empty(); ++tick) {
+    for (int tick = 0; tick < 90 && squad.empty(); ++tick) {
         walk(std::min(-1.5f + tick/30.f, 0.f));
         game.ticks(1);
         for (auto* bot : game.policemen())
             if (const auto at = w.get_vec(bot, "Location"); at.y > 48300.f && at.y < 48700.f) squad.push_back(bot);
     }
-    std::printf("    %zu policemen after %d ticks\n", squad.size(), tick);
     CHECK_EQ(squad.size(), 3u);
     if (squad.size() != 3) return;
-    // Their places on the PC 7 and 8 s after they appear, in two plays. The two in front run at 500 units/s. The third
-    // runs too in one play, and in the other he has stopped at 47,930 to let them pass.
-    static const struct { float near, far; } seen[2][3] = {{{45801.f, 46447.f}, {46601.f, 46833.f}, {47322.f, 47935.f}},
-                                                           {{45308.f, 45947.f}, {46101.f, 46334.f}, {46822.f, 47930.f}}};
-    float last[3] = {1e9f, 1e9f, 1e9f}, back = 0.f;
-    // The third starts beside the link to his node, so he aims at the node itself. At the side of the node, where the next
-    // link leaves, he would be 1.3 units further left. From the recording: 8422.70 at 48526.61, 8424.02 at 48518.36.
-    bool passed = false;
-    for (int i = 1; i <= 15*30; ++i) {
-        walk(i/30.f);
-        game.ticks(1);
-        const int second = i%30 ? 0 : i/30;
-        if (second) std::printf("    %2d s", second);
-        for (int n = 0; n < 3; ++n) {
-            const auto at = w.get_vec(squad[n], "Location"), v = w.get_vec(squad[n], "Velocity");
-            const float speed = std::hypot(v.x, v.y);
-            if (n == 2 && !passed && at.y < 48524.f) {
-                passed = true;
-                CHECK_NEAR(at.x, 8422.70f + (48526.61f - at.y) * .16f, .3f);
-            }
-            if (i >= 7*30 && i <= 9*30) {
-                back = std::max(back, at.y - last[n]);
-                last[n] = std::min(last[n], at.y);
-            }
-            if (!second) continue;
-            // They turn, then a clip starts them: 0 to 41 units/s on the PC.
-            if (second == 1) CHECK(speed < 60.f);
-            std::printf(" | %6.0f %6.0f v%3.0f m%d", double(at.x), double(at.y), double(speed),
-                        int(w.get_byte(squad[n], "MovementState")));
-            if (second == 7 || second == 8) {
-                // The third is in the way of the second for a moment, at another moment than on the PC.
-                CHECK(at.y > seen[second - 7][n].near - 400.f && at.y < seen[second - 7][n].far + (n == 1 ? 450.f : 400.f));
-                if (n < 2) CHECK_NEAR(speed, 500.f, 1.f);
-            }
-            // On the PC they wait at 45,265 to 45,680, near the door. The play in which the third stops ends before.
-            if (second == 15 && n < 2) CHECK(at.y < 46000.f);
-        }
-        if (second) std::printf("\n");
+
+    // The timer of his orders in a fight and the one of his advance, both thrown between 0.1 and 0.2 s.
+    const Name orders = names().make("TestCombatTransitions"), advance = names().make("TestAdvanceMovement");
+    struct Timers {
+        std::vector<int> fires;
+        std::map<int, float> rates;
+        int first = 0, next = 0;
+        float order_rate = 0.f, set = 0.f;
+    } timers[3];
+    for (size_t i = 0; i < play.thrown; ++i) {
+        const auto& t = play.throws[i];
+        if (t.kind == 0) timers[t.who].first = t.step;
+        else if (t.kind == 1) timers[t.who].fires.push_back(t.step);
+        else timers[t.who].rates[t.step] = t.rate / 1000.f;
     }
-    CHECK(passed);
-    CHECK(back < 1.f);  // nobody turns back on his way
-    check_no_script_gap(w);
+    size_t start = 0;
+    while (start + 1 < play.steps && play.way[start].time < 0) ++start;
+    const auto throw_dice = [&](int i, Object* ai, Timers& t) {
+        if (t.order_rate == 0.f && i > 30) t.order_rate = w.timer_rate(ai, orders, ai);
+        if (t.order_rate != 0.f && i <= t.first + 1)
+            w.set_timer(ai, i < t.first ? 9.f : i == t.first ? .001f : t.order_rate, true, orders, ai);
+        const float now = w.timer_rate(ai, advance, ai);
+        const auto set = [&](float rate) { w.set_timer(ai, t.set = rate, true, advance, ai); };
+        if (now != 0.f && now != t.set) {  // a new throw
+            const auto next = std::find_if(t.fires.begin(), t.fires.end(), [&](int at) { return at >= i; });
+            t.next = next != t.fires.end() && time(start + size_t(*next)) - time(start + size_t(i)) < .23f ? *next : 0;
+            t.set = now;
+            if (t.next) {
+                set(9.f);
+                t.fires.erase(t.fires.begin(), next + 1);
+            }
+        }
+        if (t.next && i == t.next) set(.001f);
+        else if (t.next && i == t.next + 1) {
+            const auto rate = t.rates.find(t.next);
+            t.next = 0;
+            set(rate == t.rates.end() ? .15f : rate->second);
+        }
+    };
+
+    size_t limit = 0;
+    float away[3]{}, speed[3]{};
+    int count = 0;
+    for (int i = 1; size_t(i) <= play.ticks && start + size_t(i) < play.steps; ++i) {
+        const float now = time(start + size_t(i));
+        const bool last = size_t(i) == play.ticks;
+        if (now > play.limits[limit].until || last) {
+            const auto& l = play.limits[limit];
+            std::printf("    %s until %.2f s:", play.name, double(l.until));
+            for (int n = 0; n < 3; ++n) {
+                std::printf("  %.2f units, %.1f units/s", double(away[n]), double(speed[n] / std::max(count, 1)));
+                CHECK(away[n] <= l.away[n]);
+                CHECK(count > 0 && speed[n] / std::max(count, 1) <= l.speed);
+                away[n] = speed[n] = 0.f;
+            }
+            std::printf("\n");
+            count = 0;
+            if (last || ++limit == std::size(play.limits) || play.limits[limit].until == 0.f) break;
+        }
+        game.step = now - time(start + size_t(i) - 1);
+        walk(now);
+        for (int n = 0; n < 3; ++n) throw_dice(i, w.get_object(squad[n], "Controller"), timers[n]);
+        game.ticks(1);
+        ++count;
+        for (int n = 0; n < 3; ++n) {
+            const auto& man = play.men[i - 1][n];
+            const auto at = w.get_vec(squad[n], "Location"), v = w.get_vec(squad[n], "Velocity");
+            away[n] = std::max(away[n], std::hypot(at.x - man.x / 100.f, at.y - man.y / 100.f));
+            speed[n] += std::fabs(std::hypot(v.x, v.y) - man.speed / 10.f);
+        }
+    }
 }
+
+#define LIFT_PLAY(id) #id, lift_way_##id, std::size(lift_way_##id), lift_throws_##id, std::size(lift_throws_##id), \
+                      lift_men_##id, std::size(lift_men_##id)
+TEST(me_flight_lift_policemen_run_as_on_the_pc_first_play) {
+    lift_play({LIFT_PLAY(t0157), {{6.3f, {1.f, 1.5f, 3.5f}, 2.f}, {0.f, {}, 0.f}}});
+}
+TEST(me_flight_lift_policemen_run_as_on_the_pc_second_play) {
+    // The third one leaves his last place some ticks later than on the PC, at 4.6 s.
+    lift_play({LIFT_PLAY(t0317), {{4.6f, {1.f, 4.f, 4.f}, 4.f}, {6.3f, {1.f, 4.f, 40.f}, 40.f}}});
+}
+TEST(me_flight_lift_policemen_run_as_on_the_pc_third_play) {
+    lift_play({LIFT_PLAY(human), {{3.6f, {1.f, 3.5f, 3.5f}, 3.f}, {8.4f, {7.f, 20.f, 14.f}, 6.f}}});
+}
+#undef LIFT_PLAY
 
 // The player runs straight at the lift. A burst starts wide of him and closes in
 // on him: on the PC (ten recordings, 30 Hz) the first bullet hurts 123 to 148
@@ -8190,7 +8234,8 @@ TEST(me_flight_policemen_do_not_stand_like_boxers) {
         w.set_bool(game.pc, "bGodMode", true);  // or they shoot her down
         game.enter();
         const auto squad = game.policemen();
-        for (int tick = 0; tick < 150; ++tick) {
+        // On the PC they stop for 0.2 s only in the first 5 s, and stand at the end of the way.
+        for (int tick = 0; tick < 300; ++tick) {
             game.ticks(1);
             for (auto* bot : squad) {
                 auto* tree = w.is_live(bot) ? animtree_runtime(w, w.get_object(bot, "Mesh")) : nullptr;
@@ -8522,7 +8567,7 @@ TEST(me_flight_policemen_look_at_her) {
     }
     std::vector<float> eyes, heads;
     int men = 0, asked = 0;
-    for (uint32_t seed = 1; seed <= 2; ++seed) {
+    for (uint32_t seed = 1; seed <= 3; ++seed) {
         core_natives_seed(seed);
         Sp01VitaSession session;
         flight_at(session, data, stage, "Chase_SolarPanels");
@@ -8532,6 +8577,7 @@ TEST(me_flight_policemen_look_at_her) {
         w.set_bool(game.pc, "bGodMode", true);  // or they shoot her down
         game.enter();
         std::map<Object*, std::pair<Vec3, int>> before;
+        std::map<Object*, Vec3> turned;
         for (int tick = 0; tick < 240; ++tick) {
             // They are seen: nothing is drawn here, and a man out of sight keeps his last pose.
             for (auto* bot : game.policemen()) w.set_float(bot, "LastRenderTime", w.get_float(w.world_info(), "TimeSeconds"));
@@ -8563,6 +8609,13 @@ TEST(me_flight_policemen_look_at_her) {
                 const auto side = [](Vec3 v) { return std::atan2(v.y, v.x) * 57.29578f; };
                 const Vec3 to{target.x - from.x, target.y - from.y, target.z - from.z}, looks = axis(eye);
                 const Vec3 off{to.y * looks.z - to.z * looks.y, to.z * looks.x - to.x * looks.z, to.x * looks.y - to.y * looks.x};
+                // One who strikes her moves his head between the pose and the measure: he is judged when it is at rest.
+                const Vec3 faces = axis(head);
+                const auto [last, first] = turned.try_emplace(bot, faces);
+                const Vec3 was_facing = last->second;
+                const bool rests = !first && faces.x * was_facing.x + faces.y * was_facing.y + faces.z * was_facing.z > std::cos(.5f / 57.29578f);
+                last->second = faces;
+                if (!rests) continue;
                 eyes.push_back(std::atan2(std::sqrt(off.x * off.x + off.y * off.y + off.z * off.z),
                                           to.x * looks.x + to.y * looks.y + to.z * looks.z) * 57.29578f);
                 const float offset = std::remainder(side({target.x - at.x, target.y - at.y, 0}) - side(axis(chest)), 360.f);
