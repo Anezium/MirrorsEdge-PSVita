@@ -13,6 +13,7 @@
 #include "hull_watch.h"
 #include "me_route_heap.h"
 #include "me_route_draws.h"
+#include "me_route_people.h"
 #include "me_route_aircraft.h"
 #include "me_route_limit.h"
 #include "me_route_cost.h"
@@ -398,12 +399,14 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     HostDisplay display;
     display.open(chapter, stage);
     MappedStreams streams(table_path);
-    const bool capture = streams.wanted() || draws.enabled() || limit.enabled() || aircraft.enabled() || cost.enabled();
+    RoutePeople people(std::getenv("ME_ROUTE_PEOPLE"));
+    const bool capture = people.enabled() || streams.wanted() || draws.enabled() || limit.enabled() || aircraft.enabled() || cost.enabled();
     if (std::getenv("ME_SPLIT_SKIN")) game.characters().skin_layout(SkinLayout::Split);
     if (std::getenv("ME_FULL_MESHES")) game.characters().full_meshes(true);
     if (std::getenv("ME_LEVEL_PACK")) game.characters().keep_weapons(true);  // as the console does when it streams
     if (capture && !game.load_characters(why)) throw std::runtime_error(why);
     draws.prepare(game.characters());
+    people.prepare(game.characters());
     cost.prepare(w);
     // The capture as the console does it, with the time of each part replaced by its cost.
     const bool snapshot = cost.enabled() && std::getenv("ME_ROUTE_COST_SNAPSHOT");
@@ -471,6 +474,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         if (frame && capture) {
             if (!(snapshot ? capture_snapshot(frame-1) : game.capture_characters(why))) throw std::runtime_error(why);
             draws.sample(game,frame);
+            people.sample(game,frame);
             streams.skin(game.characters(),frame);
         }
         console.frame(game.story(), frame);
