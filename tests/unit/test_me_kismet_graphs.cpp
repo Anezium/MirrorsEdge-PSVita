@@ -664,6 +664,52 @@ TEST(me_scene_moves_every_actor_of_a_group) {
     }
 }
 
+// WorldInfo.ControllerList and PawnList of the PC take each newcomer in front (0x00b83040, 0x00b85420) and its loops walk
+// them from there (0x00eef040, 0x00eef2d0), so the newest guard near enough answers for a voice.
+TEST(me_the_newest_controller_comes_first) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    const std::string name = "Stormdrain_Std_Spt";
+    if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/" + name + ".upk")) {
+        amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN with %s", name.c_str());
+        return;
+    }
+    Map map(name, data, plain);
+    auto& w = *map.world;
+    auto& lk = map.rt.linker;
+    std::vector<Object*> minds, bodies;
+    std::string why;
+    for (int i = 0; i < 3; ++i) {
+        bodies.push_back(w.spawn(lk.find_class("TdGame.TdPawn"), nullptr, {}, {100.f * i, 0, 0}, {}, nullptr, &why));
+        minds.push_back(w.spawn(lk.find_class("TdGame.TdAIController"), nullptr, {}, {}, {}, nullptr, &why));
+        CHECK(bodies.back() && minds.back());
+        if (!bodies.back() || !minds.back()) {
+            std::printf("    %s\n", why.c_str());
+            return;
+        }
+        w.set_object(minds.back(), "Pawn", bodies.back());
+    }
+    const std::vector<Object*> newest(minds.rbegin(), minds.rend()), pawns(bodies.rbegin(), bodies.rend());
+    CHECK(w.controller_list() == newest);
+    CHECK(w.pawn_list() == pawns);
+    auto* manager = map.rt.vm->new_object(lk.find_class("TdGame.TdAIVoiceOverManager"), w.world_info()->outer, names().make("Voices"));
+    w.set_float(manager, "FriendsNearDistance", 1000.f);
+    const auto friend_of = [&] {
+        Object* found = nullptr;
+        CHECK(w.event_parms(manager, "FindFriendWithVoice", [&](Function* fn, uint8_t* p) {
+            std::memcpy(p + fn->find_prop(names().make("Bot"))->offset, &bodies[0], sizeof(Object*));
+        }, [&](Function* fn, const uint8_t* p) {
+            std::memcpy(&found, p + fn->find_prop(names().make("ReturnValue"))->offset, sizeof found);
+        }));
+        return found;
+    };
+    CHECK(friend_of() == bodies[2]);
+    w.set_vec(bodies[2], "Location", {5000.f, 0, 0});  // too far: the one before
+    CHECK(friend_of() == bodies[1]);
+    w.destroy(minds[1]);
+    CHECK(w.controller_list() == std::vector<Object*>({minds[2], minds[0]}));
+    CHECK(friend_of() == bodies[0]);
+}
+
 // The order of the actions of real maps, to compare two builds: each event alone, then all of them in one tick.
 // ME_KISMET_ORDER names the folder that receives one file for each map of ME_KISMET_MAPS.
 TEST(me_kismet_order_of_real_maps) {

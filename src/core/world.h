@@ -243,6 +243,10 @@ public:
     uint64_t actor_list_revision() const { return actor_list_revision_; }
     // The controllers among actors(), in the same order.
     const std::vector<Object*>& controllers();
+    // WorldInfo.ControllerList and PawnList as they stand now. Each newcomer goes in front (0x00b83040,
+    // 0x00b85420), so the newest comes first, and what joins during a walk is not met.
+    std::vector<Object*> controller_list();
+    std::vector<Object*> pawn_list() const;
     void configure_touch_broadphase(TouchBroadphaseMode mode);
     uint64_t touch_broadphase_checks() const;
     const std::vector<Object*>& motion_candidates(bool pawn_sweep = false);

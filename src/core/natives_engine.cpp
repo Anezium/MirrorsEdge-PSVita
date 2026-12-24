@@ -1140,6 +1140,12 @@ void n_PlayerConsoleCommand(Vm& vm, Frame& f, Object* controller, uint8_t* r) {
 // AllActors / DynamicActors (SUB_826A8768 / SUB_826A8A00): a foreach over the
 // live actors that are a BaseClass; DynamicActors skips bStatic actors. The
 // loop body runs through Vm::iterate, exactly like EX_DynArrayIterator.
+// On the PC the variable of the loop is None once the loop has met all.
+bool end_of_loop(uint8_t* out) {
+    std::memset(out, 0, sizeof(Object*));
+    return false;
+}
+
 void actor_iterator(Vm& vm, Frame& f, const char* native, bool dynamic_only) {
     World& w = W(vm, f);
     Object* base_obj = vm.get_object(f);
@@ -1158,7 +1164,7 @@ void actor_iterator(Vm& vm, Frame& f, const char* native, bool dynamic_only) {
             std::memcpy(out, &a, sizeof a);
             return true;
         }
-        return false;
+        return end_of_loop(out);
     });
 }
 
@@ -1169,18 +1175,33 @@ void n_DynamicActors(Vm& vm, Frame& f, Object*, uint8_t*) {
     actor_iterator(vm, f, "Engine.Actor.DynamicActors", true);
 }
 
-// UWorldInfo::AllControllers / AllNavigationPoints (SUB_826A5C30 /
-// SUB_826A51D8): a foreach over the live actors of a BaseClass, the same loop
-// as AllActors but entered from WorldInfo.
+// UWorldInfo::AllControllers (0x00eef040): the list of controllers, the newest first.
 void n_AllControllers(Vm& vm, Frame& f, Object*, uint8_t*) {
-    actor_iterator(vm, f, "Engine.WorldInfo.AllControllers", false);
+    World& w = W(vm, f);
+    Object* base_obj = vm.get_object(f);
+    uint8_t temp[sizeof(Object*)] = {0};
+    Property* out_prop = nullptr;
+    uint8_t* out = vm.get_ref(f, temp, &out_prop);
+    vm.finish(f);
+    Class* base = base_obj && base_obj->kind == ObjKind::Class ? static_cast<Class*>(base_obj) : nullptr;
+    const auto list = w.controller_list();
+    size_t next = 0;
+    vm.iterate(f, [&]() -> bool {
+        while (next < list.size()) {
+            Object* a = list[next++];
+            if ((base && !a->is_a(base)) || !w.is_live(a)) continue;
+            std::memcpy(out, &a, sizeof a);
+            return true;
+        }
+        return end_of_loop(out);
+    });
 }
+// UWorldInfo::AllNavigationPoints (SUB_826A51D8): the same loop as AllActors but entered from WorldInfo.
 void n_AllNavigationPoints(Vm& vm, Frame& f, Object*, uint8_t*) {
     actor_iterator(vm, f, "Engine.WorldInfo.AllNavigationPoints", false);
 }
 
-// UWorldInfo::AllPawns (SUB_826A4E30 in the PC recompilation notes): the same
-// actor-list foreach as AllActors, plus the optional centre/radius filter.
+// UWorldInfo::AllPawns (0x00eef2d0): the list of pawns, the newest first, with the optional centre/radius filter.
 void n_AllPawns(Vm& vm, Frame& f, Object*, uint8_t*) {
     World& w = W(vm, f);
     Object* base_obj = vm.get_object(f);
@@ -1196,10 +1217,12 @@ void n_AllPawns(Vm& vm, Frame& f, Object*, uint8_t*) {
     Class* base = base_obj && base_obj->kind == ObjKind::Class ? static_cast<Class*>(base_obj) : nullptr;
     const bool radius_filter = have_location && have_radius && test_radius > 0.f;
     const float radius2 = test_radius * test_radius;
+    const auto list = w.pawn_list();
     size_t next = 0;
     vm.iterate(f, [&]() -> bool {
-        while (Object* a = w.next_actor_of_class(base, &next)) {
-            if (!a || !w.is_live(a)) continue;
+        while (next < list.size()) {
+            Object* a = list[next++];
+            if ((base && !a->is_a(base)) || !w.is_live(a)) continue;
             if (radius_filter) {
                 const Vec3 loc = w.get_vec(a, "Location");
                 const float dx = loc.x - test_location.x;
@@ -1210,7 +1233,7 @@ void n_AllPawns(Vm& vm, Frame& f, Object*, uint8_t*) {
             std::memcpy(out, &a, sizeof a);
             return true;
         }
-        return false;
+        return end_of_loop(out);
     });
 }
 
@@ -2377,8 +2400,7 @@ void n_MakeNoise(Vm& vm, Frame& f, Object* self, uint8_t*) {
     if (!controller_class) return;
     const Name event = names().make("HearNoise");
     std::vector<Object*> listeners;
-    size_t cursor = 0;
-    while (auto* controller = world.next_actor_of_class(controller_class, &cursor))
+    for (auto* controller : world.controller_list())  // 0x00f2eb70: the newest hears first
         if (!controller->is_a(player_class)) listeners.push_back(controller);
 
     for (auto* controller : listeners) {
@@ -6508,10 +6530,9 @@ void n_PickTarget(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     std::memcpy(&threshold, aim, sizeof threshold);
     if (r) put_object(r, nullptr);
     if (threshold >= 1.f || w.get_byte(self, "Role") < 3) return;
-    auto* controllers = w.linker().find_class("Engine.Controller");
     auto* cls = type && type->kind == ObjKind::Class ? static_cast<Class*>(type)
                                                     : w.linker().find_class("Engine.Pawn");
-    if (!controllers || !cls) return;
+    if (!cls) return;
     auto* own = w.get_object(self, "Pawn");
     auto* pri = w.get_object(self, "PlayerReplicationInfo");
     const float pitch_floor = 3.f * threshold - 2.f;
@@ -6522,8 +6543,7 @@ void n_PickTarget(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (xy_squared > 1e-8f)
         horizontal = vec_scale(horizontal, 1.f / detmath::sqrt(xy_squared));
     Object* best = nullptr;
-    size_t cursor = 0;
-    while (auto* controller = w.next_actor_of_class(controllers, &cursor)) {
+    for (auto* controller : w.controller_list()) {
         auto* pawn = w.get_object(controller, "Pawn");
         if (!pawn || pawn == own || !w.is_live(controller) || !pawn->is_a(cls) ||
             !w.get_bool(pawn, "bProjTarget") || w.get_object(pawn, "DrivenVehicle") ||

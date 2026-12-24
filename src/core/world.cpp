@@ -1506,6 +1506,22 @@ const std::vector<Object*>& World::controllers() {
     return controllers_;
 }
 
+std::vector<Object*> World::controller_list() {
+    std::vector<Object*> list;
+    const auto& all = controllers();
+    for (size_t i = all.size(); i-- > 0;) if (is_live(all[i])) list.push_back(all[i]);
+    return list;
+}
+
+std::vector<Object*> World::pawn_list() const {
+    std::vector<Object*> list;
+    const auto* pawns = lk_.find_class("Engine.Pawn");
+    size_t next = 0;
+    while (Object* a = pawns ? next_actor_of_class(pawns, &next) : nullptr) if (is_live(a)) list.push_back(a);
+    std::reverse(list.begin(), list.end());
+    return list;
+}
+
 // The walk of this tick keeps its snapshot. The next one starts from it.
 void World::note_tick_list(Object* actor, bool joins) {
     if (awake_slow || !filter_static_ || tick_revision_ + 1 != actor_list_revision_) return;
