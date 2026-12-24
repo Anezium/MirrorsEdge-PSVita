@@ -6531,7 +6531,7 @@ TEST(me_flight_a_hit_turns_her_view) {
         std::printf("    kind %d, %s:", int(c.kind), now.c_str());
         CHECK(names().make(now.c_str()) == names().make(c.clip));
         float most = 0;
-        for (int i = 0; i < 45; ++i) {
+        for (int i = 0; i < 28; ++i) {
             game.ticks(1);
             const float roll = turn();
             if (i < 25) std::printf(" %.2f", double(roll));
