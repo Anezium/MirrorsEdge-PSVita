@@ -7,6 +7,14 @@
 #include "core/ui/base.h"
 
 namespace amr::ui {
+
+const ConfigKey* engine_setting(Runtime& r, const char* section, const char* key) {
+    const auto* config = r.world.game_config();
+    const auto* file = config ? config->file_for_config("Engine") : nullptr;
+    const auto* list = file ? file->section(section) : nullptr;
+    return list ? list->find(key) : nullptr;
+}
+
 namespace {
 
 Runtime* running = nullptr;
@@ -347,12 +355,7 @@ UI_NATIVE(IsPlayingMovie) {  // 0x0129e1a0
     vm.finish(f);
     if (out) put_bool(out, running->world.get_bool(self, "bCurrentlyPlayingMovie"));
 }
-const ConfigKey* engine_setting(const char* section, const char* key) {
-    const auto* config = running->world.game_config();
-    const auto* file = config ? config->file_for_config("Engine") : nullptr;
-    const auto* list = file ? file->section(section) : nullptr;
-    return list ? list->find(key) : nullptr;
-}
+const ConfigKey* engine_setting(const char* section, const char* key) { return engine_setting(*running, section, key); }
 UI_NATIVE(GetCurrentAudioDevice) {  // 0x0129ee90
     vm.finish(f);
     const auto* device = engine_setting("ALAudio.ALAudioDevice", "DeviceName");

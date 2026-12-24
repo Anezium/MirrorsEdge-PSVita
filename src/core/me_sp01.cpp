@@ -966,6 +966,7 @@ void boot(MeRuntime& rt, const std::string& data, const std::string& plain,
         if (!p || !p->summary().is_me()) throw std::runtime_error(name + ": expected v536/43 " + why);
         lk.add_package(std::move(p));
     }
+    if (me_real_menus) add_me_menu_packages(lk, data);
     const auto link_begin = activation_clock();
     const bool linked = lk.link();
     const auto instantiate_begin = activation_clock();
@@ -1117,6 +1118,7 @@ Session::~Session() {
             audio->set_voice_observer({});
             audio->set_caption_observer({});
         }
+    menus_.reset();
     player_.reset();
     streaming.reset();
     begin_exit_step("session members and world");
@@ -1919,24 +1921,27 @@ void Session::select_checkpoint(Object* start) {
 }
 
 void Session::tutorial_action(Object* op, int input) {
-    if (!hud_ || !op || !op->cls || !op->props) return;
-    if (me_player_input_action(scene.world, op) || op->cls != tutorial_messages_) return;
+    if ((!hud_ && !menus_) || !op || !op->cls || !op->props) return;
+    // With the real menus the script of the action opens its own scene.
+    if (me_player_input_action(scene.world, op) || menus_ || op->cls != tutorial_messages_) return;
     me_tutorial_message_action(scene.world, *hud_, op, input);
 }
 
 MeHud& Session::enable_hud(MeHudLanguage language) {
     auto* audio = audio_instance(*runtime_.vm);
     auto* messages = runtime_.linker.find_class("TdGame.SeqAct_TdTutorialMessage");
-    if (!audio || !messages || !scene.world.kismet() || hud_ || player_)
+    if (!audio || !messages || !scene.world.kismet() || hud_ || (player_ && !menus_))
         throw std::logic_error("HUD requires a prepared story before login");
     hud_ = std::make_unique<MeHud>(runtime_.config, language);
     tutorial_messages_ = messages;
     auto* client = runtime_.linker.find_class("TdGame.TdGameUISceneClient");
     auto* message = runtime_.linker.find_class("TdGame.TdUIScene_TutorialHUDMessage");
     if (!client || !message) throw std::runtime_error("missing tutorial HUD classes");
-    state_.scene_client = runtime_.vm->new_object(client, scene.world.game_engine(), names().make("SceneClient"));
-    state_.tutorial_message = runtime_.vm->new_object(message, state_.scene_client, names().make("TutorialMessage"));
-    scene.world.set_object(state_.tutorial_message, "SceneClient", state_.scene_client);
+    if (!menus_) {
+        state_.scene_client = runtime_.vm->new_object(client, scene.world.game_engine(), names().make("SceneClient"));
+        state_.tutorial_message = runtime_.vm->new_object(message, state_.scene_client, names().make("TutorialMessage"));
+        scene.world.set_object(state_.tutorial_message, "SceneClient", state_.scene_client);
+    }
     state_.hud = hud_.get();
     hud_->enter_game();
     hud_->set_resume_only(true);
@@ -1976,8 +1981,18 @@ MeHudAction Session::press_hud(MeHudKey key) {
     return action;
 }
 
+void Session::enable_menus(MeProfile* profile, const std::string& save_dir, const std::string& options) {
+    if (!streaming || player_ || menus_) throw std::logic_error("menus require a prepared story before login");
+    player_ = std::make_unique<LocalPlayer>(scene.world, *runtime_.vm);
+    menus_ = std::make_unique<MeMenus>(scene.world, *runtime_.vm, *player_);
+    std::string error;
+    if (!menus_->start(profile, save_dir, error)) throw std::runtime_error("menus: " + error);
+    state_.scene_client = menus_->runtime().client;
+    menu_options_ = options;
+}
+
 GameStartup Session::start() {
-    if (!streaming || player_) throw std::logic_error("expected a prepared story world");
+    if (!streaming || (player_ && !menus_) || state_.manager) throw std::logic_error("expected a prepared story world");
     auto& w = scene.world;
     auto make = [&](const char* type, Object* owner) {
         auto* cls = w.linker().find_class(type);
@@ -1986,16 +2001,24 @@ GameStartup Session::start() {
         if (!object) throw std::runtime_error(type);
         return object;
     };
-    state_.client = make("Engine.DataStoreClient", w.game_engine());
-    state_.data = make("TdGame.UIDataStore_TdGameData", state_.client);
-    state_.manager = make("TdGame.TdCheckpointManager", state_.data);
-    w.set_object(state_.data, "CheckpointManager", state_.manager);
-    w.set_object(state_.manager, "GameData", state_.data);
+    if (menus_) {
+        state_.client = menus_->runtime().stores;
+        state_.data = menus_->store("TdGameData");
+        state_.manager = state_.data ? w.get_object(state_.data, "CheckpointManager") : nullptr;
+        if (!state_.manager) throw std::runtime_error("the menus have no checkpoint manager");
+    } else {
+        state_.client = make("Engine.DataStoreClient", w.game_engine());
+        state_.data = make("TdGame.UIDataStore_TdGameData", state_.client);
+        state_.manager = make("TdGame.TdCheckpointManager", state_.data);
+        w.set_object(state_.data, "CheckpointManager", state_.manager);
+        w.set_object(state_.manager, "GameData", state_.data);
+    }
     auto* start = checkpoint(w, initial_checkpoint_);
     select_checkpoint(start);
-    player_ = std::make_unique<LocalPlayer>(scene.world, *runtime_.vm);
-    auto game = start_game(w, *runtime_.vm, "?Name=Player?LoadCheckpoint=" + active_checkpoint(), player_.get());
+    if (!player_) player_ = std::make_unique<LocalPlayer>(scene.world, *runtime_.vm);
+    auto game = start_game(w, *runtime_.vm, "?Name=Player?LoadCheckpoint=" + active_checkpoint() + menu_options_, player_.get());
     if (game.error.empty()) state_.runner_vision.start(w, game.player_controller);
+    if (menus_) menus_->login();
     if (game.player_start == start && game.pawn) {
         for (auto* ev : w.kismet()->events())
             if (ev->cls->name == names().make("SeqEvt_TdCheckpointLoaded") &&
@@ -2385,7 +2408,7 @@ bool Session::tick(const PadSample& pad) {
         return true;
     }
     if (respawns && !finish_checkpoint_reload(false)) return false;
-    me_tick_load_indicator(scene.world);
+    if (!menus_) me_tick_load_indicator(scene.world);
     if (pt2_input_ && !scene.collision.level(chapter_->input_handoff_level)) {
         pt2_input_->take_keys(input_);
         input_ = std::move(*pt2_input_);

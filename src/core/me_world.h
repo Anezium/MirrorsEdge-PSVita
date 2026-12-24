@@ -10,6 +10,7 @@
 #include "game.h"
 #include "level_collision.h"
 #include "me_hud.h"
+#include "me_menus.h"
 #include "me_nav_octree.h"
 #include "me_parkour.h"
 #include "me_fade.h"
@@ -101,6 +102,9 @@ public:
     bool prepare(const std::string& directory, std::string& error);
     MeHud& enable_hud(MeHudLanguage language);
     MeHudAction press_hud(MeHudKey key);
+    // The menus of the player's packages, which must be linked. After prepare, before start.
+    void enable_menus(MeProfile* profile, const std::string& save_dir, const std::string& options);
+    MeMenus* menus() { return menus_.get(); }
     GameStartup start();
     bool tick_pad(const PadSample& sample);
     bool player_view(PlayerCameraPOV& view, std::string& error);
@@ -116,6 +120,8 @@ private:
     MeNativeState state_;
     std::vector<std::string> levels_;
     std::unique_ptr<LocalPlayer> player_;
+    std::unique_ptr<MeMenus> menus_;
+    std::string menu_options_;
     MeParkourInput input_;
     std::unique_ptr<MeHud> hud_;
     std::unique_ptr<MeMatineeCast> matinee_cast_;

@@ -225,6 +225,7 @@ void own_components(Runtime& r, Object* made);   // for a widget made while the 
 Object* scene_by_tag(Runtime& r, Name tag, Object* player);
 bool open_disk_scene(Runtime& r, Object* source, Object** opened);
 bool close_disk_scene(Runtime& r);
+const ConfigKey* engine_setting(Runtime& r, const char* section, const char* key);  // of Engine.ini
 void tell_pause(Runtime& r);  // the game must stand still, or go on
 Object* initialize_scene(Runtime& r, Object* source, Object* player);
 void activate_scene(Runtime& r, Object* scene);

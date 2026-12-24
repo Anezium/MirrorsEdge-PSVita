@@ -464,6 +464,7 @@ MeWorld::~MeWorld() {
             audio->set_caption_observer({});
         }
     }
+    menus_.reset();
     player_.reset();
     if (runtime_.vm->me_state == &state_) runtime_.vm->me_state = nullptr;
     if (collision_world() == &collision) {
@@ -680,21 +681,23 @@ void me_tutorial_message_action(World& world, MeHud& hud, Object* op, int input)
 MeHud& MeWorld::enable_hud(MeHudLanguage language) {
     auto* audio = audio_instance(*runtime_.vm);
     auto* messages = runtime_.linker.find_class("TdGame.SeqAct_TdTutorialMessage");
-    if (!audio || !messages || !world.kismet() || hud_ || player_)
+    if (!audio || !messages || !world.kismet() || hud_ || (player_ && !menus_))
         throw std::logic_error("HUD requires a prepared tutorial before login");
     hud_ = std::make_unique<MeHud>(runtime_.config, language);
     auto* client = runtime_.linker.find_class("TdGame.TdGameUISceneClient");
     auto* message = runtime_.linker.find_class("TdGame.TdUIScene_TutorialHUDMessage");
     if (!client || !message) throw std::runtime_error("missing tutorial HUD classes");
-    state_.scene_client = runtime_.vm->new_object(client, world.game_engine(), names().make("SceneClient"));
-    state_.tutorial_message = runtime_.vm->new_object(message, state_.scene_client, names().make("TutorialMessage"));
-    world.set_object(state_.tutorial_message, "SceneClient", state_.scene_client);
+    if (!menus_) {
+        state_.scene_client = runtime_.vm->new_object(client, world.game_engine(), names().make("SceneClient"));
+        state_.tutorial_message = runtime_.vm->new_object(message, state_.scene_client, names().make("TutorialMessage"));
+        world.set_object(state_.tutorial_message, "SceneClient", state_.scene_client);
+    }
     state_.hud = hud_.get();
     hud_->enter_game();
     hud_->set_resume_only(true);
     world.kismet()->set_action_observer([this, messages](Object* op, int input) {
         if (!op || !op->cls || !op->props || me_player_input_action(world, op)) return;
-        if (op->cls == messages) me_tutorial_message_action(world, *hud_, op, input);
+        if (op->cls == messages && !menus_) me_tutorial_message_action(world, *hud_, op, input);
     });
     hud_->observe_captions(*audio);
     return *hud_;
@@ -743,11 +746,22 @@ MeHudAction MeWorld::press_hud(MeHudKey key) {
     return action;
 }
 
-GameStartup MeWorld::start() {
-    if (collision_world() != &collision || player_ || world.kismet()->initialized())
-        throw std::logic_error("expected a prepared world before Kismet startup");
+void MeWorld::enable_menus(MeProfile* profile, const std::string& save_dir, const std::string& options) {
+    if (player_ || menus_) throw std::logic_error("menus require a prepared world before login");
     player_ = std::make_unique<LocalPlayer>(world, *runtime_.vm);
-    auto game = start_game(world, *runtime_.vm, "?Name=Player", player_.get());
+    menus_ = std::make_unique<MeMenus>(world, *runtime_.vm, *player_);
+    std::string error;
+    if (!menus_->start(profile, save_dir, error)) throw std::runtime_error("menus: " + error);
+    state_.scene_client = menus_->runtime().client;
+    menu_options_ = options;
+}
+
+GameStartup MeWorld::start() {
+    if (collision_world() != &collision || (player_ && !menus_) || world.kismet()->initialized())
+        throw std::logic_error("expected a prepared world before Kismet startup");
+    if (!player_) player_ = std::make_unique<LocalPlayer>(world, *runtime_.vm);
+    auto game = start_game(world, *runtime_.vm, "?Name=Player" + menu_options_, player_.get());
+    if (menus_) menus_->login();
     if (game.error.empty()) state_.runner_vision.start(world, game.player_controller);
     return game;
 }

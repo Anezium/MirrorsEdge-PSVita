@@ -352,19 +352,29 @@ LocalPlayer::~LocalPlayer() {
     world_.detach_local_player(this);
 }
 
+Object* LocalPlayer::make_object(std::string* why) {
+    auto fail = [&](const char* m) {
+        if (why) *why = m;
+        return nullptr;
+    };
+    if (object_) return object_;
+    Class* cls = vm_.linker().find_class("Engine.LocalPlayer");
+    if (!cls || cls->intrinsic || !cls->cdo) return fail("Engine.LocalPlayer is not a usable class");
+    object_ = vm_.new_object(cls, world_.game_engine(), names().make("LocalPlayer_0"));
+    if (!object_) return fail("could not create Engine.LocalPlayer");
+    set_object_on(object_, "Outer", world_.game_engine());
+    return object_;
+}
+
 bool LocalPlayer::create(Object* controller, std::string* why) {
     auto fail = [&](const char* m) {
         if (why) *why = m;
         return false;
     };
     if (!controller) return fail("no PlayerController");
-    Class* cls = vm_.linker().find_class("Engine.LocalPlayer");
-    if (!cls || cls->intrinsic || !cls->cdo) return fail("Engine.LocalPlayer is not a usable class");
-    if (object_) return fail("the local player already exists");
-
-    object_ = vm_.new_object(cls, world_.game_engine(), names().make("LocalPlayer_0"));
-    if (!object_) return fail("could not create Engine.LocalPlayer");
-    set_object_on(object_, "Outer", world_.game_engine());
+    if (controller_) return fail("the local player already exists");
+    if (!make_object(why)) return false;
+    const auto* cls = object_->cls;
 
     // ULocalPlayer defaults: the controller link, the network speed the login
     // path reads (GameInfo.PostLogin asks Player.CurrentNetSpeed) and the

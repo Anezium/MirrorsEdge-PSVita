@@ -1,0 +1,38 @@
+// The title and the main menu: the map TdMainMenu with its own level script, the game mode of the menus and their scenes.
+#pragma once
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "core/me_menus.h"
+#include "core/me_runtime.h"
+#include "core/me_world.h"
+#include "core/world.h"
+
+namespace amr {
+
+class MeTitle {
+public:
+    // `folders` hold the packages, the first one that has a name wins. "game" of `data` holds the settings of the game.
+    MeTitle(const std::string& data, const std::vector<std::string>& folders, const std::string& language);
+    ~MeTitle();
+    void start(MeProfile* profile, const std::string& save_dir);
+    // One frame. The order is there once a menu starts a chapter or leaves the game.
+    MeMenuOrder frame(const MeMenuPad& pad);
+
+    MeMenus& menus() { return *menus_; }
+    World& world() { return *world_; }
+    MeRuntime& runtime() { return runtime_; }
+    const std::vector<std::string>& steps() const { return steps_; }
+
+private:
+    MeRuntime runtime_;
+    MeNativeState state_;
+    std::unique_ptr<World> world_;
+    std::unique_ptr<LocalPlayer> player_;
+    std::unique_ptr<MeMenus> menus_;
+    std::vector<std::string> steps_;
+};
+
+}  // namespace amr

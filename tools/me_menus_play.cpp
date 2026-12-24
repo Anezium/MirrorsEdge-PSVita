@@ -1,0 +1,131 @@
+// Walks through the menus of the player's packages as a player does, without a picture: each step presses a button and
+// says which scene is on top, what has the focus, whether the game stands still and which command came out.
+#include <cstdio>
+#include <functional>
+#include <iostream>
+#include <sstream>
+#include <stdexcept>
+
+#include "core/me_sp01.h"
+#include "core/me_title.h"
+#include "core/ui/base.h"
+
+namespace {
+using namespace amr;
+
+const struct { const char* name; uint32_t bit; } kButtons[] = {
+    {"cross", MeMenuPad::Cross}, {"circle", MeMenuPad::Circle}, {"square", MeMenuPad::Square}, {"triangle", MeMenuPad::Triangle},
+    {"up", MeMenuPad::Up}, {"down", MeMenuPad::Down}, {"left", MeMenuPad::Left}, {"right", MeMenuPad::Right},
+    {"l", MeMenuPad::L}, {"r", MeMenuPad::R}, {"start", MeMenuPad::Start}, {"select", MeMenuPad::Select}};
+
+std::string text(World& w, Object* o, const char* name) {
+    const auto value = apt::property(o, name);
+    return value.data && value.property->pk == PropKind::Str ? str_get(value.array()) : "";
+}
+
+void say(MeMenus& menus, World& w, const std::string& step) {
+    auto& r = menus.runtime();
+    std::string line = step + "\t";
+    const auto scenes = apt::property(r.client, "ActiveScenes").array();
+    Object* top = nullptr;
+    for (int32_t i = 0; i < scenes.num; ++i) {
+        top = static_cast<Object**>(scenes.data)[i];
+        line += (i ? ">" : "") + names().str(w.get_name(top, "SceneTag"));
+    }
+    auto* focus = top ? r.focused(top) : nullptr;
+    line += "\t" + (focus ? names().str(focus->name) : std::string("-"));
+    line += menus.paused() ? "\tpaused" : "\truns";
+    std::cout << line << '\n';
+}
+
+int problems(MeRuntime& rt, World& w) {
+    for (const auto& line : rt.vm->log()) std::cout << "log\t" << line << '\n';
+    for (const auto& name : rt.vm->missing_natives()) std::cout << "missing\t" << name << '\n';
+    for (const auto& item : w.event_errors()) std::cout << "error\t" << item.first << '\t' << item.second << '\n';
+    return int(rt.vm->missing_natives().size() + w.event_errors().size());
+}
+
+const char* go_name(MeMenuOrder::Go go) {
+    static const char* const text[] = {"none", "play", "main menu", "quit", "unknown"};
+    return text[int(go)];
+}
+}  // namespace
+
+// Steps: a button, or a number of frames to wait, or "restart" for the end of the player.
+int main(int argc, char** argv) try {
+    if (argc < 5) {
+        std::cerr << "usage: me_menus_play title <data> <save> <folder:folder...> [step...]\n"
+                     "       me_menus_play story <data> <save> <stage> <folder:folder...> <options> [step...]\n";
+        return 2;
+    }
+    std::cout << std::unitbuf;
+    const std::string mode = argv[1], data = argv[2], save = argv[3];
+    std::string error;
+    MeProfile profile = default_me_profile();
+    load_me_profile(save, profile, error);
+    MeMenuPad pad;
+    const auto play = [&](MeMenus& menus, World& w, int first, const std::function<MeMenuOrder()>& frame) {
+        say(menus, w, "start");
+        for (int i = first; i < argc; ++i) {
+            const std::string step = argv[i];
+            int frames = std::atoi(step.c_str());
+            MeMenuOrder order;
+            for (const auto& button : kButtons)
+                if (step == button.name) {
+                    pad.buttons = button.bit;
+                    order = frame();
+                    pad.buttons = 0;
+                    frames = 2;
+                }
+            while (frames-- > 0 && !order) order = frame();
+            say(menus, w, step);
+            if (order) {
+                std::cout << "order\t" << go_name(order.go) << '\t' << me_chapter_id(order.chapter) << '\t'
+                          << order.checkpoint << '\t' << order.options << '\n';
+                break;
+            }
+        }
+    };
+    const auto cut = [](const std::string& list) {
+        std::vector<std::string> out;
+        std::istringstream in(list);
+        for (std::string one; std::getline(in, one, ':');) out.push_back(one);
+        return out;
+    };
+    if (mode == "title") {
+        MeTitle title(data, cut(argv[4]), "FRA");
+        title.start(&profile, save);
+        for (const auto& step : title.steps()) std::cout << "startup\t" << step << '\n';
+        play(title.menus(), title.world(), 5, [&] { return title.frame(pad); });
+        return problems(title.runtime(), title.world()) ? 1 : 0;
+    }
+    if (argc < 7) throw std::runtime_error("story: too few words");
+    const std::string stage = argv[4];
+    me_real_menus = true;
+    const auto levels = sp01::read_levels(stage + "/zone0.levels");
+    MeRuntime rt;
+    me_menu_folders = cut(argv[5]);
+    sp01::boot(rt, data, stage + "/plain", levels, "FRA");
+    sp01::Session session(rt);
+    session.prepare(levels, stage);
+    session.enable_menus(&profile, save, argv[6]);
+    const auto game = session.start();
+    if (!game.error.empty()) throw std::runtime_error(game.error);
+    auto& w = session.scene.world;
+    play(*session.menus(), w, 7, [&] {
+        auto& menus = *session.menus();
+        menus.keys(pad);
+        PadSample sample;
+        sample.dt = pad.dt;
+        if (!menus.paused()) session.tick(sample);
+        menus.step(pad.dt);
+        return menus.take_order();
+    });
+    return problems(rt, w) ? 1 : 0;
+} catch (const VmError& error) {
+    std::cerr << "VM: " << error.message << '\n';
+    return 1;
+} catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+}

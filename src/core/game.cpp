@@ -63,9 +63,18 @@ std::string value_of_str_prop(Object* o, const char* name) {
 // GameInfo.DefaultGameType (config string) names the class, exactly as
 // UGameInfo::GetDefaultGameClassPath reads it. Empty or unresolved falls back
 // to Engine.GameInfo so the level still starts.
-Class* pick_game_class(Linker& lk, World& world, GameStartup* out) {
+Class* pick_game_class(Linker& lk, World& world, const std::string& options, GameStartup* out) {
     Class* base = lk.find_class("Engine.GameInfo");
     if (lk.profile() == GameProfile::MirrorsEdge) {
+        // UGameEngine::LoadMap: the address can name the game mode, "?Game=TdGame.TdMenuGameInfo".
+        if (const auto at = NameTable::lower(options).find("?game="); at != std::string::npos) {
+            const auto name = options.substr(at + 6, options.find('?', at + 6) - at - 6);
+            if (auto* cls = lk.find_class(name); cls && base && class_is_a(cls, base)) {
+                out->game_class = cls->path();
+                out->steps.push_back("game class: " + out->game_class + " (option)");
+                return cls;
+            }
+        }
         const auto* config = world.game_config();
         const auto* wi = world.world_info();
         const auto* file = config ? config->file("Game.ini") : nullptr;
@@ -121,7 +130,7 @@ GameStartup start_game(World& world, Vm& vm, const std::string& options,
         (wi && wi->package && wi->package->name() == "Chapter1_W2_P");
     world.set_byte(wi, "NetMode", standalone ? 0 : 2);
 
-    Class* game_class = pick_game_class(lk, world, &out);
+    Class* game_class = pick_game_class(lk, world, options, &out);
     if (!game_class) {
         if (out.error.empty()) out.error = "no Engine.GameInfo class in the linked packages";
         return out;
