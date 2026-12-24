@@ -318,7 +318,7 @@ void kismet_fields_reset();
 const KClassFields& kismet_class(Class* cls) {
     // A destroyed linker frees its classes; a later one can reuse those
     // addresses with another layout, so the old bindings must not survive.
-    if (g_kismet_generation != linker_generation()) kismet_fields_reset();
+    if (g_kismet_generation != class_generation()) kismet_fields_reset();
     if (cls == g_kismet_last_class && g_kismet_last_fields) return *g_kismet_last_fields;
     const uintptr_t key = reinterpret_cast<uintptr_t>(cls);
     KClassEntry& entry = g_kismet_cache[((key >> 4) ^ (key >> 12)) & 63];
@@ -390,7 +390,7 @@ void kismet_fields_reset() {
     g_kismet_last_fields = nullptr;
     for (KClassEntry& e : g_kismet_cache) e = KClassEntry{};
     g_kismet_classes.clear();
-    g_kismet_generation = linker_generation();
+    g_kismet_generation = class_generation();
 }
 
 Property* kprop(Object* o, KFieldId field) {

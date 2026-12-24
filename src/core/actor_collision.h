@@ -39,6 +39,12 @@ extern bool skel_bodies_slow;
 extern bool skel_ball_slow;
 // A/B control: filter every actor of a scan before looking at its place.
 extern bool actor_scan_slow;
+// A/B control: read the flags of every actor at the first touch check of a tick.
+extern bool touch_gates_slow;
+// Test hook: how often the touch index was built from nothing. Host only.
+extern uint64_t touch_index_builds;
+// Compares the touch index with one built from nothing after each change. Host only.
+extern bool check_level_index;
 
 inline bool teleport_full = false;  // Boot experiment for destination scans.
 
@@ -116,8 +122,16 @@ void actor_collision_release_world(const World& world);
 // Signals a write to a property the motion-candidate exclusions read
 // (CollideActors, bWorldGeometry, CollisionComponent). Rebuild on the next query.
 void actor_collision_note_write();
+// The same for the touch check and for the actors of a trace: World::field_stored
+// calls it for each store into a marked field, whoever stores. A script that
+// lends the field to a function reports it before the function stores.
+void actor_collision_note_store(bool lent = false);
+uint64_t actor_collision_stores();
 void actor_collision_remove(World& world, const ObjectSet& removed);
 void actor_collision_forget_objects(const ObjectSet& removed);
+void actor_collision_forget_objects(World& world, const ObjectSet& removed);
+// The last word before the objects are freed, when the call above has had the same set.
+void actor_collision_leave(World& world, const ObjectSet& removed);
 // Binds the engine classes the pass tests (Volume, PhysicsVolume,
 // TriggerVolume) from the run's linker. install_level_collision calls it; a
 // test that builds a synthetic world calls it directly.

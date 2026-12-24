@@ -924,7 +924,7 @@ void Vm::call_decoded(Frame& caller, Object* self, Function* fn, DecodedScript& 
                 std::memset(slot, 0, size_t(parm.property->size()));
                 slot = prop_addr;
                 lend(prop_object, parm.property);
-                wrote(prop_object, prop);
+                lent(prop_object, prop);
             }
             outs[out++] = OutParm{parm.property, slot, nullptr};
         } else {
