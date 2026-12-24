@@ -282,6 +282,7 @@ std::function<void()> native(Bench& b, const std::string& whole, const std::vect
     return [&b, self, fn, args] {
         std::vector<uint8_t> parms(size_t(std::max(1, fn->props_size)), 0);
         size_t n = 0;
+        std::vector<std::pair<std::string, const uint8_t*>> given;  // what the function may write
         const Property* ret = nullptr;
         for (const Property* p : fn->own_props) {
             if (!(p->prop_flags & CPF_Parm)) continue;
@@ -300,10 +301,12 @@ std::function<void()> native(Bench& b, const std::string& whole, const std::vect
                 } else if (p->pk == PropKind::Bool) bool_set(p, at, b.loose(key));
                 else if (p->pk == PropKind::Byte) *at = uint8_t(b.loose(key));
                 else std::memcpy(at + 4 * k, &b.loose(key), 4);
+                if ((p->prop_flags & CPF_OutParm) && p->size() == 4) given.push_back({key, at});
             }
         }
         if (n != args.size()) throw std::runtime_error("the script function takes fewer arguments");
         b.vm.call(self, fn, parms.data(), true);
+        for (const auto& [key, at] : given) std::memcpy(&b.loose(key), at, 4);
         if (!ret) return;
         const uint8_t* at = parms.data() + ret->offset;
         if (ret->pk == PropKind::Bool) b.loose("ret") = bool_get(ret, at);

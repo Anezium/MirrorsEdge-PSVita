@@ -2232,3 +2232,56 @@ TEST(script_walker_reports_offsets) {
     CHECK(walk(std::vector<uint8_t>(600, EX_Return), &err) == "failed");
     CHECK(err == "expression nesting too deep");
 }
+
+// Base has the natives Size() and Kind(). Thing declares both again, with an entry of its own, and Late declares them
+// once more; between them Middle has a script body for Kind().
+TEST(vm_a_native_declared_again_uses_the_one_of_the_parent) {
+    Fixture x;
+    PkgBuilder& b = x.b;
+    const int32_t base = b.add_export(0, x.object, 0, "Base"), thing = b.add_export(0, base, 0, "Thing"),
+                  middle = b.add_export(0, thing, 0, "Middle"), late = b.add_export(0, middle, 0, "Late");
+    x.class_body(x.object, 0, 0);
+    int32_t super = x.object;
+    for (const int32_t cls : {base, thing, middle, late}) {
+        int32_t next = 0;
+        for (const char* name : {"Size", "Kind"}) {
+            const bool script = cls == middle;
+            if (script && std::string(name) == "Size") continue;
+            const int32_t fn = b.add_export(x.fn_class, 0, cls, name), r = b.add_export(x.intp, 0, fn, "ReturnValue");
+            x.prop_body(r, 0, RET);
+            Asm s(b);
+            s.t(EX_Return).byte_int(3).t(EX_EndOfScript);
+            x.func_body(fn, r, script ? &s : nullptr, script ? FUNC_Defined : FUNC_Native, 0, next);
+            next = fn;
+        }
+        x.class_body(cls, super, next);
+        super = cls;
+    }
+    TestWorld w(b.build());
+    CHECK(w.self);
+    if (!w.self) return;
+    const NativeFn seven = [](Vm& vm, Frame& f, Object*, uint8_t* result) { vm.finish(f); put_int(result, 7); };
+    const NativeFn nine = [](Vm& vm, Frame& f, Object*, uint8_t* result) { vm.finish(f); put_int(result, 9); };
+    const auto answer = [&](const char* cls, const char* name) {
+        auto* c = w.lk.find_class(std::string("TCore.") + cls);
+        auto* f = c ? w.lk.find_function(c, names().make(name)) : nullptr;
+        if (!f) return -2;
+        std::vector<uint8_t> parms(size_t(std::max(f->props_size, 16)), 0);
+        try { w.vm.call(w.vm.new_object(c, nullptr, names().make("It")), f, parms.data()); } catch (const VmError&) { return -1; }
+        return int(mem_i32(parms.data() + f->return_prop->offset));
+    };
+    CHECK_EQ(answer("Thing", "Size"), -1);
+    CHECK(w.vm.register_native("TCore.Base.Size", seven) && w.vm.register_native("TCore.Base.Kind", seven));
+    CHECK_EQ(answer("Base", "Size"), 7);
+    CHECK_EQ(answer("Thing", "Size"), 7);
+    CHECK_EQ(answer("Late", "Size"), 7);
+    // The nearest class that declares it has a script body: nothing to take over.
+    CHECK_EQ(answer("Middle", "Kind"), 3);
+    CHECK_EQ(answer("Late", "Kind"), -1);
+    // Its own registration goes first, and one that is taken away stays away.
+    CHECK(w.vm.register_native("TCore.Thing.Size", nine));
+    CHECK_EQ(answer("Base", "Size"), 7);
+    CHECK_EQ(answer("Late", "Size"), 9);
+    CHECK(w.vm.register_native("TCore.Thing.Size", nullptr));
+    CHECK_EQ(answer("Thing", "Size"), -1);
+}
