@@ -76,6 +76,7 @@ struct Runtime::Impl {
     void (*play)(Runtime&, Object* cue, int32_t player) = nullptr;
     std::vector<std::pair<const char*, NativeFn>> before;  // natives of the game that this replaces, given back at the end
     Object* player = nullptr;      // the Engine.LocalPlayer that the menus belong to
+    bool player_logs_in = false;  // PlayerController.ReceivedPlayer makes the stores of the player, not start
     Class* widget_type = nullptr;  // Engine.UIObject
     Class* scene_type = nullptr;   // Engine.UIScene
     Fields fields;

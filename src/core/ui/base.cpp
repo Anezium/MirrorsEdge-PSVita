@@ -64,7 +64,7 @@ bool Runtime::start(std::string* error) {
         }
         world.set_object(client, "ActiveSkin", skin);
     }
-    if (!start_data(*this, impl_->player, error)) return false;
+    if (!start_data(*this, impl_->player_logs_in ? nullptr : impl_->player, error)) return false;
     world.set_object(interaction, "DataStoreManager", stores);
     world.set_object(client, "DataStoreManager", stores);
     if (auto* controller = world.get_object(impl_->player, "Actor"))

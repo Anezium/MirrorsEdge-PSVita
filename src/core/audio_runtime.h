@@ -633,6 +633,7 @@ public:
     // Trace followed by the console parser's mixer counters.
     void log_summary(const std::function<void(const char*)>& log) const;
     const AudioMixer& mixer() const { return mixer_; }
+    const AudioGroups& groups() const { return groups_; }
     Linker& linker() const { return lk_; }
     const World& world() const { return world_; }
     const Vm& vm() const { return vm_; }

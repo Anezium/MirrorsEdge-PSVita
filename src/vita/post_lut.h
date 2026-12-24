@@ -17,6 +17,7 @@ public:
     float gamma = 0;
     PostVolume volume = PostVolume::London;
     bool me_curves = false;
+    float contrast = 1.f;  // 1 is the default of the options
     static uint16_t half(float x) { return positive_half(x); }
     static float unhalf(uint16_t h) {
         return std::ldexp(float(h&1023),-24) * (h<1024 ? 1.f : 0.f)
@@ -65,7 +66,7 @@ public:
     }
     bool rebuild_me(const MePostSettings& s, float g) {
         if (!(g >= 1 && g <= 4) || !s.valid()) return false;
-        if (me_curves && gamma == g && same_grade(s, cached)) {
+        if (me_curves && gamma == g && built_contrast_ == contrast && same_grade(s, cached)) {
             cached.desaturation = s.desaturation;
             return false;
         }
@@ -78,7 +79,11 @@ public:
                    s.shadows[k] == s.shadows[0];
         };
         const bool shared[] = {false, same_levels(1), same_levels(2)};
-        const MePostCurve curve(s);
+        // 012D2A59..012D2BBD: the contrast of the options is added to each slope, before the repair of the curve.
+        auto shown = s;
+        for (auto& slope : shown.slope)
+            for (float& m : slope) m += contrast - 1.f;
+        const MePostCurve curve(shown);
         for (unsigned i = 0; i < size; ++i) {
             const float linear = xbox_gamma_to_linear_fast(float(i) / (size - 1)) * peak;
             float first = 0;
@@ -92,6 +97,7 @@ public:
         }
         cached = s;
         gamma = g;
+        built_contrast_ = contrast;
         me_curves = true;
         return true;
     }
@@ -173,5 +179,8 @@ public:
         float gray=(q[0]*.3f+q[1]*.59f+q[2]*.11f)*.35f;
         for(int k=0;k<3;++k) out[k]=std::pow(std::max(grade::saturate(gray+q[k]*.65f),1.e-6f),1.f/gamma);
     }
+
+private:
+    float built_contrast_ = 1.f;
 };
 }}

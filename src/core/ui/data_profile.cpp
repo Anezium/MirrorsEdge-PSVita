@@ -827,6 +827,13 @@ static void NoKeys(Vm& vm, Frame& f, Object*, uint8_t*) {
     vm.finish(f);
 }
 
+// 011c4db0: the language that the game runs in. "Restore defaults" asks for it: the subtitles stay on in French.
+static void GetLanguage(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    const auto* config = vm.world->game_config();
+    if (r) put_name(r, names().make(config ? config->language : "INT"));
+}
+
 void profile_defaults(World& world, Object* profile) {
     const Settings all(profile);
     all.defaults(world);
@@ -990,6 +997,7 @@ void add_profile(Runtime& rt) {
     rt.vm.register_native("TdGame.TdProfileSettings.GetTTStretchTotalTimeOnly", GetStretchTotal);
     rt.vm.register_native("TdGame.TdProfileSettings.ResetKeysToDefault", NoKeys);
     rt.vm.register_native("TdGame.TdProfileSettings.SetToDefaults", GameSetToDefaults);
+    rt.vm.register_native("TdGame.TdGameEngine.GetLanguage", GetLanguage);
 }
 
 }  // namespace amr::ui

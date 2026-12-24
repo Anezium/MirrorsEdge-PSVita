@@ -508,6 +508,11 @@ void start_stores(Runtime& rt, Object* client, Object* player) {
                     add_store(rt, client, made, owner);
     };
     make_all("GlobalDataStoreClasses", nullptr);
+    // 00ccd8e0: the classes of a player are kept too. The login finds there which stores to make (FindDataStoreClass).
+    const auto of_player = apt::property(client, "PlayerDataStoreClassNames");
+    for (int32_t i = 0; i < of_player.array().num; ++i)
+        if (auto* cls = rt.world.linker().find_class(str_get(of_player.element(i).as<ScriptArray>(PropKind::Str))))
+            add_object(*array_of(client, "PlayerDataStoreClasses"), cls);
     if (player) make_all("PlayerDataStoreClassNames", player);
 }
 
