@@ -360,3 +360,38 @@ weapon('weapon_red', 0x120C630, 0x120C6EA, F('on', 'b'), 'ATdWeapon::LOINotify')
 weapon('weapon_tick', 0x120C990, 0x120CA80, F('dt', 'f', .001, .1), 'ATdWeapon::TickSpecial', code=[(0x120C770, 0x120C827), (0x120C630, 0x120C6EA)],
        impacts=[F('gun+1384', 'i', choices=[0, 1, 2, 3])] +
        [x for n in range(3) for x in (F(f'list+{n * IMPACT}', 'f', -.02, .15, edges=[0]), F(f'list+{n * IMPACT + 0x48}', 'i', choices=[n + 1]))])
+
+# The flinch of a policeman who is hit. The C library gives no number for the root of a negative base.
+def power(x, y):
+    return math.nan if x < 0 and y != int(y) else math.pow(x, y)
+
+
+def flinch(v, r):
+    """Hits around the height where he bends the other way, and a direction of length 1."""
+    x, y, z = (r.gauss(0, 1) for _ in range(3))
+    n = math.sqrt(x * x + y * y + z * z)
+    for k, d in enumerate((x, y, z)):
+        v[f'self.LastPhysHitInfo+{12 + 4 * k}'] = bits(d / n)
+    v['self.LastPhysHitInfo+8'] = bits(real(v['self.Location+8']) + r.choice([30., 29.9, 30.1, r.uniform(-90, 90)]))
+
+
+def single(x):
+    return struct.unpack('<f', struct.pack('<f', x))[0]
+
+
+# The table as ours makes it, with an angle in single precision: the difference between the two tables is a case of its own.
+OUR_SINES = struct.pack('<16384f', *(math.sin(single(single(i * 2. * single(math.pi)) / 16384)) for i in range(16384)))
+NODES2 = [f'{n}.Aim+{k}' for n in ('node', 'node2') for k in (0, 4)]
+RELAYS = [f'self.HitReactionRelay{n}' for n in (1, 2)]
+case('hit_reaction', 0x1236510, 0x123688C, 'src/core/me_sp01.cpp:643',
+     {'self': 'TdBotPawn', 'node': 'TdAnimNodeAimOffset', 'node2': 'TdAnimNodeAimOffset'},
+     [F('dt', 'f', .001, .2), *[F(f'self.Rotation+{4 * k}', 'i', -70000, 70000, far=False) for k in range(3)], F('self.Location+8', 'f', -3000, 3000, far=False),
+      *axes('self.LastPhysHitInfo', -1, 1, far=False), *[F(f'self.LastPhysHitInfo+{k}', 'f', -1, 1, far=False) for k in (12, 16, 20)],
+      F('self.PhysicsHitReactionBlendTimer', 'f', choices=[0, 0, bits(-.01), bits(.08), bits(.03)]),
+      F('self.PhysicsHitReactionBlendOut', 'f', 0, 1, edges=[0, .25, .5, 1], far=False),
+      F('self.PhysicsHitReactionBlendOutTime', 'f', choices=[bits(.6), bits(.6), bits(.25), 0]), F('self.PhysicsHitReactionScale', 'f', .25, 2, far=False)] +
+     [F(k, 'f', -1, 1, far=False) for k in NODES2 + RELAYS],
+     [(k, 'f') for k in NODES2 + RELAYS + ['self.PhysicsHitReactionBlendOut']], title='ATdBotPawn::UpdateHitReaction', args=['dt'],
+     host='native:UpdateHitReaction', refs={'self.HitReactionNode': 'node', 'self.HitReactionNode2': 'node2'}, shape=flinch,
+     code=[(0x4A0D70, 0x4A0F10), (0x1171B10, 0x1171B73)], note='with our table of sines',
+     tables={SINES: OUR_SINES}, stubs={0x1311720: Stub('pow', 0, power, 'x87')})
