@@ -1370,6 +1370,7 @@ void Matinee::activate(Object* op, int input) {
     const int in = input < 0 ? 0 : input;
     const char* what = "play";
     play.halted = false;
+    play.ended = false;
     // A replay after completion re-saves the pose the tracks start from. The
     // actor stands where the action left it, so the key at that position is
     // the reference of a relative movement, whichever way it now plays.
@@ -1584,6 +1585,11 @@ bool Matinee::update(Object* op, float dt) {
         // DeActivated (0x00e44f80): an action that ends at its start gives Aborted.
         if (p.halted && p.position < 1e-4f) fire_output(&p, 1);
         p.halted = false;
+        if (p.ended) {
+            p.ended = false;
+            fire_output(&p, p.reverse ? 1 : 0);
+            terminate(&p, false);
+        }
         return true;
     }
     if (p.paused) return false;
@@ -1596,6 +1602,7 @@ bool Matinee::update(Object* op, float dt) {
         p.position = 0.f;
         p.finished = true;
         p.playing = false;
+        if (kismet_.chained()) return !(p.ended = true);
         fire_output(&p, p.reverse ? 1 : 0);
         terminate(&p, false);
         return true;
@@ -1652,13 +1659,15 @@ bool Matinee::update(Object* op, float dt) {
         if (p.reverse) {
             ++reversals_;
             trace("matinee reversed " + label(op));
-            fire_output(&p, 1);
         } else {
             ++completions_;
             trace("matinee complete " + label(op));
             if (engine_events && get_bool(op, "bIsSkippable")) engine_event("matinee_completed", op);
-            fire_output(&p, 0);
         }
+        // 0x00e522e0: the update that reaches the end goes on. The next one
+        // finds nothing that plays and ends the action.
+        if (kismet_.chained()) return !(p.ended = true);
+        fire_output(&p, p.reverse ? 1 : 0);
         terminate(&p, false);
         return true;
     }
@@ -2131,7 +2140,7 @@ void Matinee::checkpoint_capture(Object* op, CheckpointWriter& w) const {
     const auto& p = it->second;
     w.real(p.position); w.real(p.prev_position);
     w.byte(p.playing | (p.paused << 1) | (p.reverse << 2) | (p.looping << 3) |
-           (p.finished << 4) | (p.include_initial_position << 5));
+           (p.finished << 4) | (p.include_initial_position << 5) | (p.ended << 6));
     uint32_t count = 0;
     for (const auto& group : p.groups) count += uint32_t(group.tracks.size());
     w.word(count);
@@ -2164,6 +2173,7 @@ void Matinee::checkpoint_restore(Object* op, CheckpointReader& r) {
         play->finished = flags & 16;
         if (play->playing) start_director(*play);
         play->include_initial_position = flags & 32;
+        play->ended = flags & 64;
         set_bool(op, "bIsPlaying", play->playing);
         set_bool(op, "bPaused", play->paused);
         for (auto& group : play->groups) for (auto& track : group.tracks)

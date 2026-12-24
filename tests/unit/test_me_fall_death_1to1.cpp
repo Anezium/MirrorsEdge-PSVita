@@ -198,13 +198,13 @@ TEST(me_fall_death_sp00_first_gap) {
         CHECK(audio && audio->ready());
         if (audio) trace.observe_audio(*audio);
     }
-    auto step = [&](int frames, uint32_t buttons = 0, uint8_t ly = 128) {
+    auto step = [&](int frames, uint32_t buttons = 0, uint8_t ly = 128, float dt = .025f) {
         PadSample pad;
-        pad.dt = .025f;
+        pad.dt = dt;
         pad.buttons = buttons;
         pad.ly = ly;
         while (frames-- > 0) {
-            hud.tick(25);
+            hud.tick(uint32_t(dt * 1000.f));
             CHECK(session.tick_pad(pad));
             check_world(w);
             PlayerCameraPOV view;
@@ -232,23 +232,31 @@ TEST(me_fall_death_sp00_first_gap) {
     CHECK(session.press_hud(MeHudKey::Cross) == MeHudAction::LastCheckpoint);
     step(12);
     const auto checkpoint = position();
-    for (int i = 0; i < 280 && position().x < -1750.f; ++i) step(1, 0, 0);
-    CHECK(position().x >= -1750.f && position().x < -1700.f);
-    const auto warm_bytes = banks ? audio->mixer().encoded_bytes() : 0;
-    auto drop_past_lower_lip = [&] {
-        // The early jump falls short of the roof but the hands now catch
-        // its lower trim. Use R to release it, just as on the handheld.
-        step(12, MeL1, 0);
-        auto hanging = [&] { return w.get_byte(game.pawn, "MovementState") == 3; };
-        for (int i = 0; i < 140 && !hanging(); ++i) step(1, 0, 0);
-        CHECK(hanging());
-        CHECK_NEAR(w.get_vec(game.pawn, "MoveLedgeLocation").z, 5413.f, .2f);
-        for (int i = 0; i < 100 && hanging(); ++i) step(1, MeL2);
-        CHECK(!hanging());
-        for (int i = 0; i < 120 && !trace.uncontrolled; ++i) step(1);
-        CHECK(trace.uncontrolled && trace.loop);
+    size_t warm_bytes = 0;
+    // Run, jump too early and fall. The PC with the same stick at 30 ticks a second passes the trim of the far wall (top
+    // at 5413) without a hold: at tick 158 she is at -381.57 -7914.59 5023.23, still in the plain fall (state 2).
+    auto fall_past_the_trim = [&](bool as_on_pc) {
+        constexpr float dt = 1.f / 30.f;
+        if (as_on_pc) step(92, 0, 0, dt);
+        else for (int i = 0; i < 200 && position().x < -1700.f; ++i) step(1, 0, 0, dt);
+        CHECK(position().x > -1700.f && position().x < -1670.f);
+        warm_bytes = banks ? audio->mixer().encoded_bytes() : 0;
+        step(9, MeL1, 0, dt);
+        bool hung = false;
+        for (int tick = 101; tick < 220 && !(trace.uncontrolled && trace.loop); ++tick) {
+            step(1, 0, tick < 159 ? 0 : 128, dt);
+            hung = hung || w.get_byte(game.pawn, "MovementState") == 3;
+            if (!as_on_pc || tick != 158) continue;
+            const auto at = position();
+            std::printf("    SP00 past the trim %.2f %.2f %.2f\n", at.x, at.y, at.z);
+            CHECK_NEAR(at.x, -381.57f, 1.f);
+            CHECK_NEAR(at.y, -7914.59f, .1f);
+            CHECK_NEAR(at.z, 5023.23f, .1f);
+            CHECK_EQ(w.get_byte(game.pawn, "MovementState"), 2);
+        }
+        CHECK(!hung && trace.uncontrolled && trace.loop);
     };
-    drop_past_lower_lip();
+    fall_past_the_trim(true);
     step(260);
     trace.report();
     CHECK(trace.uncontrolled && trace.loop && trace.camera_motion);
@@ -256,7 +264,8 @@ TEST(me_fall_death_sp00_first_gap) {
     CHECK_EQ(trace.peak, 0.f);  // nobody dies in the training
     if (banks) {
         CHECK(trace.fall_sound && trace.impact_sound);
-        CHECK(audio->mixer().encoded_bytes() == warm_bytes && !audio->stats().errors);
+        // Only a few new sounds of her steps, clothes and breath come in during the fall, 2 to 24 KB each.
+        CHECK(audio->mixer().encoded_bytes() - warm_bytes < 256 * 1024 && !audio->stats().errors);
     }
     std::printf("    SP00 checkpoint %.1f %.1f %.1f respawn %.1f %.1f %.1f\n",
                 checkpoint.x, checkpoint.y, checkpoint.z, position().x, position().y, position().z);
@@ -274,8 +283,7 @@ TEST(me_fall_death_sp00_first_gap) {
     // The first gap normally hits a surface above KillZ. Raise the kill
     // plane in this second run to cover the collision-free death path.
     trace = {};
-    for (int i = 0; i < 280 && position().x < -1750.f; ++i) step(1, 0, 0);
-    drop_past_lower_lip();
+    fall_past_the_trim(false);
     const float kill_z = w.get_float(w.world_info(), "KillZ");
     w.set_float(w.world_info(), "KillZ", position().z + 1.f);
     step(1);

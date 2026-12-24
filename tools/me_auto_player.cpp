@@ -447,11 +447,15 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     bool timed = false;
     // ME_CENSUS=file: every actor near the player, for tools/difference_finder/compare.py.
     std::unique_ptr<Census> census;
-    if (const char* path = std::getenv("ME_CENSUS")) census = std::make_unique<Census>(path,5,20000.f);
+    if (const char* path = std::getenv("ME_CENSUS")) census = std::make_unique<Census>(path,
+            std::getenv("ME_CENSUS_EVERY") ? std::max(1,std::atoi(std::getenv("ME_CENSUS_EVERY"))) : 5,20000.f);
+    // ME_KISMET_TRACE=file: the first script ops with their frame.
+    const char* script_trace = std::getenv("ME_KISMET_TRACE");
     RouteEvents events;
     RouteMen men;
     bool skipping = false;
     for (int frame = 0; ; ++frame) {
+        if (script_trace && w.kismet()) w.kismet()->set_trace(true);
         if (census) {
             PlayerCameraPOV view;
             game.player_view(view,why);
@@ -552,6 +556,11 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         for (const auto& line : game.story().streaming->activation_report())
             if (!line.compare(0, 7, "stream ") || !line.compare(0, 7, "unload "))
                 std::fprintf(stderr, "%s\n", line.c_str());
+    if (script_trace && w.kismet())
+        if (std::FILE* f = std::fopen(script_trace, "w")) {
+            for (const auto& [at, line] : w.kismet()->trace_lines()) std::fprintf(f, "%d\t%s\n", at, line.c_str());
+            std::fclose(f);
+        }
     if (w.kismet()) for (const auto& cls : w.kismet()->stops())
         for (const auto& reason : cls.second) std::fprintf(stderr,"stop %d %s %s\n",
             reason.second,cls.first.c_str(),reason.first.c_str());

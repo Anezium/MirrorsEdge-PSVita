@@ -1429,7 +1429,7 @@ void td_ai_pre_super_tick(Vm& vm, Frame& f, Object* controller, uint8_t*) {
     // respecting both the immobility and scripted-movement gates.
     auto& w = *vm.world;
     const auto head = [&] {
-        if (!bot_heads) return;
+        if (bot_heads_off) return;
         if (auto* focus = w.get_object(controller, "HeadFocus")) me_tick_head_focus(w, focus);
     };
     if (w.get_bool(controller, "bIsImmobile")) {

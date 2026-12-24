@@ -15,8 +15,10 @@
 #include "vita/me_pad_replay.h"
 #include "vita/me_pad.h"
 #include "vita/scene_file.h"
+#include "me_census.h"
 #include "me_host_display.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <climits>
@@ -75,6 +77,13 @@ int main(int argc, char** argv) {
         return fail("checkpoint");
     auto& world = session.story().scene.world;
     world.configure_touch_broadphase(TouchBroadphaseMode::On);
+    // The seed and the table of tools/me_auto_player.cpp, so that one pad gives as many fights as asked.
+    if (const char* seed = std::getenv("ME_ROUTE_SEED")) core_natives_seed(uint32_t(std::strtoul(seed, nullptr, 0)));
+    std::unique_ptr<Census> census;
+    if (const char* path = std::getenv("ME_CENSUS")) {
+        const char* every = std::getenv("ME_CENSUS_EVERY");
+        census = std::make_unique<Census>(path, every ? std::max(1, std::atoi(every)) : 5, 20000.f);
+    }
     const bool timers = std::getenv("ME_TIMERS");
     const auto before = timers ? animtree_asset_memory(world.linker()).mesh : AnimAssetClassMemory{};
     perf::FrameTimers boot{};
@@ -191,6 +200,13 @@ int main(int argc, char** argv) {
             if (!session.tick_pad(sample)) return fail("tick");
         }
         const double tick = us();
+        if (census) {
+            PlayerCameraPOV view;
+            session.player_view(view, error);
+            auto* player = world.local_player();
+            census->observe(world, player && player->controller() ? world.get_object(player->controller(), "Pawn") : nullptr,
+                            view.rotation);
+        }
         publish();
         if (check && frame == limit / 2 && !bindings.empty()) {
             // Simulate replacing the draw list mid-route. The render lane
