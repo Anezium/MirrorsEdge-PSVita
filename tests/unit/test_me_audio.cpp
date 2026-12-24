@@ -624,8 +624,11 @@ TEST(me_audio_sp01_radio_delays_parkour_and_door) {
     CHECK(story.tick(pad));
     CHECK(!w.get_bool(delay, "bDelayActive"));
     CHECK(!apt::property(delay, "OutputLinks").element(1).field("bHasImpulse").flag());
+    // A Pause starts a delay that does not run (00e06be0), and its update leaves it waiting with its whole time (00e088d4).
     CHECK(w.kismet()->activate_input(delay, 2));
-    CHECK(!w.get_bool(delay, "bActive"));
+    CHECK(story.tick(pad));
+    CHECK(w.get_bool(delay, "bActive") && !w.get_bool(delay, "bDelayActive"));
+    CHECK_EQ(w.get_float(delay, "RemainingTime"), w.get_float(delay, "Duration"));
     CHECK(w.get_float(next, "Duration") >= 80 && w.get_float(next, "Duration") <= 85);
 
     auto* pawn = w.get_object(game.player_controller, "Pawn");
@@ -685,6 +688,11 @@ TEST(me_audio_sp01_radio_delays_parkour_and_door) {
     for (const char* cue : {"Doors.Door_Barge", "Doors.Door_Hit", "hatch.Squek"})
         CHECK(std::any_of(audio->trace_lines().begin(), audio->trace_lines().end(), [&](const auto& line) {
             return line.find("level cue name=") == 0 && line.find(cue) != line.npos;
+        }));
+    // The sound track of the door has a curve of half the volume (0x00e4ed20).
+    for (const char* cue : {"Doors.Door_Hit", "hatch.Squek"})
+        CHECK(std::any_of(audio->trace_lines().begin(), audio->trace_lines().end(), [&](const auto& line) {
+            return line.find("level cue name=") == 0 && line.find(cue) != line.npos && line.find(" instance=0.5 ") != line.npos;
         }));
     CHECK_EQ(audio->mixer().stats().voice_steals, 0);
     CHECK_EQ(audio->stats().errors, 0);

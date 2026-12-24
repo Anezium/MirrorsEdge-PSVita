@@ -1,6 +1,9 @@
 // The inputs, the clock and the events of a SeqAct_Interp.
 #include "core/matinee.h"
+#include "core/particle_life.h"
 #include "host.h"
+
+#include <cmath>
 
 namespace pcbench {
 using namespace amr;
@@ -69,6 +72,68 @@ const Register events("matinee_events", [](Bench& b) {
                                   w.get_float(b.object("data"), "InterpLength"), w.get_bool(b.object("op"), "bReversePlayback"), b.loose("jump") != 0,
                                   flag("bFireEventsWhenForwards"), flag("bFireEventsWhenBackwards"), flag("bFireEventsWhenJumpingForwards")))
                 b.loose("event.fired") |= 1u << n;
+    };
+});
+MatineePlace place_of(Bench& b, const std::string& k) {
+    const auto at = [&](int n) { return k + "+" + std::to_string(n); };
+    return {{b.number(at(0)), b.number(at(4)), b.number(at(8))}, {int32_t(b.loose(at(12))), int32_t(b.loose(at(16))), int32_t(b.loose(at(20)))}};
+}
+// A rotation as a quaternion, with the formula of the other side of the bench.
+void keep_turn(Bench& b, Rot3 r) {
+    const double unit = 3.14159265358979323846 / 65536;
+    const double sp = std::sin(r.pitch * unit), cp = std::cos(r.pitch * unit), sy = std::sin(r.yaw * unit), cy = std::cos(r.yaw * unit), sr = std::sin(r.roll * unit), cr = std::cos(r.roll * unit);
+    b.number("event.q0") = float(cr * sp * sy - sr * cp * cy);
+    b.number("event.q1") = float(-cr * sp * cy - sr * cp * sy);
+    b.number("event.q2") = float(cr * cp * sy - sr * sp * cy);
+    b.number("event.q3") = float(cr * cp * cy + sr * sp * sy);
+}
+const Register quat_turn("matinee_quat_turn", [](Bench& b) {
+    return [&b] {
+        int keys = 0;
+        while (b.given("turns+" + std::to_string(44 * keys))) ++keys;
+        keep_turn(b, matinee_rotation_by_quat(keys, b.number("time"), [&](int n) {
+            const auto at = [&](int k) { return b.number("turns+" + std::to_string(44 * n + k)); };
+            return MatineeTurnKey{at(0), {at(4), at(8), at(12)}};
+        }));
+    };
+});
+const Register move_place("matinee_move_place", [](Bench& b) {
+    return [&b] {
+        auto& w = b.world;
+        auto place = place_of(b, "key");
+        if (w.get_byte(b.object("self"), "MoveFrame") == 1) place = matinee_place_from_start(place, place_of(b, "start"), place_of(b, "first"));
+        if (w.get_byte(b.object("self"), "RotMode") == 1) place.rot = matinee_look_at(w.get_vec(b.object("actor"), "Location"), w.get_vec(b.object("target"), "Location"));
+        b.number("loc+0") = place.loc.x, b.number("loc+4") = place.loc.y, b.number("loc+8") = place.loc.z;
+        keep_turn(b, place.rot);
+    };
+});
+void start_sound(Bench& b) {
+    const auto at = [&](int n) { return b.number("keys+" + std::to_string(n)); };
+    const float last = b.world.get_float(b.object("inst"), "LastUpdatePosition"), now = b.number("time");
+    if (b.loose("jump") || now <= last) return;
+    for (int n = 0; n < 3; ++n) {
+        if (!matinee_sound_due(at(16 * n), last, now)) continue;
+        const bool curve = b.given("curve+4");
+        const auto level = matinee_sound_level({at(16 * n + 4), at(16 * n + 8)}, curve, curve ? Vec3{b.number("curve+4"), b.number("curve+8"), b.number("curve+12")} : Vec3{});
+        b.loose("event.starts") = 1;
+        b.world.set_float(b.object("sound"), "VolumeMultiplier", level.volume);
+        b.world.set_float(b.object("sound"), "PitchMultiplier", level.pitch);
+    }
+}
+const Register sound("matinee_sound", [](Bench& b) { return [&b] { start_sound(b); }; });
+const Register sound_no_curve("matinee_sound_no_curve", [](Bench& b) { return [&b] { start_sound(b); }; });
+const Register toggle("matinee_toggle", [](Bench& b) {
+    return [&b] {
+        const float now = b.number("time");
+        if (b.loose("jump") || now <= b.world.get_float(b.object("inst"), "LastUpdatePosition")) return;
+        const int rules = matinee_key_before(3, now, [&](int n) { return b.number("keys+" + std::to_string(8 * n)); });
+        if (rules >= 0) b.loose("event.asked") = 1 + ((b.loose("keys+" + std::to_string(8 * rules + 4)) & 0xFF) == 1);
+    };
+});
+const Register set_active("particle_set_active", [](Bench& b) {
+    return [&b] {
+        const auto flag = [&](const char* k) { return b.world.get_bool(b.object("self"), k); };
+        b.loose("event.switched") = particle_change(b.loose("on") != 0, flag("bIsActive"), flag("bWasDeactivated"), flag("bWasCompleted"));
     };
 });
 }  // namespace

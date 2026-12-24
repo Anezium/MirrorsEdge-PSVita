@@ -60,6 +60,7 @@ extern bool bot_heads_off;
 // --- pure state helpers (unit tested) --------------------------------------
 
 Quat quat_from_rot(const Rot3& r);
+Quat quat_from_sines(Vec3 sines, Vec3 cosines);  // of the pitch, the yaw and the roll
 Rot3 rot_from_quat(const Quat& q);
 
 // Per-child blend weights of an AnimNodeBlendBase/BlendList. A target switch

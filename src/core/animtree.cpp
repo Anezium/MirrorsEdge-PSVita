@@ -240,8 +240,11 @@ std::vector<float> float_array(Object* o, const char* name) { return plain_array
 
 Quat quat_from_rot(const Rot3& r) {
     const UeMath& m = UeMath::get();
-    const float sr = m.sin_u(r.roll), sp = m.sin_u(r.pitch), sy = m.sin_u(r.yaw);
-    const float cr = m.cos_u(r.roll), cp = m.cos_u(r.pitch), cy = m.cos_u(r.yaw);
+    return quat_from_sines({m.sin_u(r.pitch), m.sin_u(r.yaw), m.sin_u(r.roll)}, {m.cos_u(r.pitch), m.cos_u(r.yaw), m.cos_u(r.roll)});
+}
+
+Quat quat_from_sines(Vec3 sines, Vec3 cosines) {
+    const float sp = sines.x, sy = sines.y, sr = sines.z, cp = cosines.x, cy = cosines.y, cr = cosines.z;
     // FRotationMatrix columns: X forward, Y right, Z up.
     const float m00 = cp * cy, m01 = sr * sp * cy - cr * sy, m02 = -(cr * sp * cy + sr * sy);
     const float m10 = cp * sy, m11 = sr * sp * sy + cr * cy, m12 = cy * sr - cr * sp * sy;
