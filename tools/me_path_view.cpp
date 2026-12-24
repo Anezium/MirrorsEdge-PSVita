@@ -270,7 +270,7 @@ MeHitPicture read_hit(const std::string& text) {
         const auto at = part.find('=');
         const std::map<std::string, float*> all{{"blur", &hit.blur}, {"near", &hit.near_blur}, {"focus", &hit.focus},
             {"health", &hit.health}, {"beat", &hit.beat}, {"melee", &hit.melee}, {"side", &hit.melee_side},
-            {"fall", &hit.fall}, {"flash", &hit.flash}};
+            {"fall", &hit.fall}, {"flash", &hit.flash}, {"taser", &hit.taser}, {"time", &hit.taser_time}};
         const auto to = all.find(part.substr(0, at));
         if (at == std::string::npos || to == all.end()) fail("--hit: " + part);
         *to->second = std::stof(part.substr(at + 1));
@@ -314,7 +314,8 @@ struct Small {
 
 // A hit on the picture. `exact`: the materials and the lens of the PC on the light of the scene; else what the console
 // does, shaders/lens_*_f and grade_hit_f.
-std::vector<float> hit_picture(const MePostSettings& s, const View& v, const Picture& scene, const MeHitPicture& hit, bool exact) {
+std::vector<float> hit_picture(const MePostSettings& s, const View& v, const Picture& scene, const MeHitPicture& hit,
+                               const vita::TaserPicture& taser, bool exact) {
     using namespace vita;
     PostLut lut;
     lut.rebuild_me(s, v.gamma);
@@ -350,10 +351,26 @@ std::vector<float> hit_picture(const MePostSettings& s, const View& v, const Pic
     }
     const HitMix terms(hit);
     std::vector<HitGrid::Vertex> grid(HitGrid::points);
-    HitGrid::fill(hit, grid.data());
+    const bool tased = taser.ready() && hit.taser > 0;
+    HitGrid::fill(hit, grid.data(), tased ? &taser : nullptr);
+    const TaserTerms electric = tased ? TaserTerms(hit, taser) : TaserTerms();
+    std::vector<float> still;  // the picture before the taser, for the way of the PC
     for (int y = 0; y < kHeight; ++y) for (int x = 0; x < kWidth; ++x) {
-        const size_t i = size_t(y) * kWidth + x;
-        const float a = (x + .5f) / kWidth, b = (y + .5f) / kHeight;
+        size_t i = size_t(y) * kWidth + x;
+        float a = (x + .5f) / kWidth, b = (y + .5f) / kHeight;
+        const float screen_a = a, screen_b = b;
+        const size_t to = i;
+        float n[2]{}, moved[4]{1, 0, 0, 0};
+        const auto sample = [&](const std::vector<float>& p, int k) { return p[i * 3 + k] * moved[0] + p[(i + 1) * 3 + k] * moved[1] +
+            (moved[2] > 0 ? p[(i + kWidth) * 3 + k] * moved[2] : 0) + (moved[3] > 0 ? p[(i + kWidth + 1) * 3 + k] * moved[3] : 0); };
+        if (tased && !exact) {
+            for (int l = 0; l < 2; ++l) n[l] = electric.cloud(taser, l, a, b);
+            a -= a * n[0] * electric.mix[0], b -= b * n[1] * electric.mix[0];
+            const float sx = std::clamp(a * kWidth - .5f, 0.f, kWidth - 1.001f), sy = std::clamp(b * kHeight - .5f, 0.f, kHeight - 1.001f);
+            const float fx = sx - int(sx), fy = sy - int(sy);
+            i = size_t(sy) * kWidth + size_t(sx);
+            moved[0] = (1 - fx) * (1 - fy), moved[1] = fx * (1 - fy), moved[2] = (1 - fx) * fy, moved[3] = fx * fy;
+        }
         const float around = lens.read(a, b, 3);
         float c[3];
         if (exact) {
@@ -361,19 +378,49 @@ std::vector<float> hit_picture(const MePostSettings& s, const View& v, const Pic
             for (int k = 0; k < 3; ++k) c[k] = (from[i * 3 + k] * own + lens.read(a, b, k)) / std::max(.001f, own + around);
             Finish::graded(s, c, v.exposure, v.gamma, &out[i * 3]);
             HitMaterials::apply(hit, a, b, &out[i * 3]);
-            for (int k = 0; k < 3; ++k) out[i * 3 + k] = std::clamp(out[i * 3 + k], 0.f, 1.f);
+            // The PC does not cut at white between two materials.
+            for (int k = 0; k < 3; ++k) out[i * 3 + k] = std::clamp(out[i * 3 + k], 0.f, tased ? 35.f : 1.f);
             continue;
         }
-        for (int k = 0; k < 3; ++k) c[k] = from[i * 3 + k] * (1 - around) + lens.read(a, b, k);
+        for (int k = 0; k < 3; ++k) c[k] = sample(from, k) * (1 - around) + lens.read(a, b, k);
         lut.apply(c, c);
         const float pale = c[0] * terms.grey[0] + c[1] * terms.grey[1] + c[2] * terms.grey[2] + terms.mix[1];
-        const float gx = a * HitGrid::columns, gy = b * HitGrid::rows, fx = gx - int(gx), fy = gy - int(gy);
+        const float gx = screen_a * HitGrid::columns, gy = screen_b * HitGrid::rows, fx = gx - int(gx), fy = gy - int(gy);
         const auto* corner = &grid[size_t(gy) * (HitGrid::columns + 1) + size_t(gx)];
         for (int k = 0; k < 3; ++k) {
             // The two triangles of HitGrid::indices.
             const float p0 = corner[0].part[k], p1 = corner[1].part[k], p2 = corner[HitGrid::columns + 1].part[k], p3 = corner[HitGrid::columns + 2].part[k];
             const float part = (fy > fx ? p0 + (p2 - p0) * fy + (p3 - p2) * fx : p0 + (p1 - p0) * fx + (p3 - p1) * fy) / 255;
-            out[i * 3 + k] = std::clamp((c[k] * terms.mix[0] + pale) * part, 0.f, 1.f);
+            const auto light = [&] {
+                const float p0 = corner[0].part[3], p1 = corner[1].part[3], p2 = corner[HitGrid::columns + 1].part[3], p3 = corner[HitGrid::columns + 2].part[3];
+                return (fy > fx ? p0 + (p2 - p0) * fy + (p3 - p2) * fx : p0 + (p1 - p0) * fx + (p3 - p1) * fy) / 255;
+            };
+            const float glow = tased && k ? light() : 0, wave = glow * n[0] * electric.mix[1];
+            const float added = k == 1 ? wave + electric.mix[3] : k == 2 ? wave * 2 + glow * electric.mix[2] + electric.mix[3] * 10 : 0;
+            out[to * 3 + k] = std::clamp((c[k] * terms.mix[0] + pale) * part + added, 0.f, 1.f);
+        }
+    }
+    if (exact && tased) {
+        // The material as it is written: two pictures mixed by the strength, each with its own place.
+        still = out;
+        const float much = std::min(1.f, 5 * hit.taser), beat = taser.beat(hit.taser_time);
+        for (int y = 0; y < kHeight; ++y) for (int x = 0; x < kWidth; ++x) {
+            const float a = (x + .5f) / kWidth, b = (y + .5f) / kHeight;
+            const float n = beat * electric.cloud(taser, 0, a, b);
+            const float m = beat * electric.cloud(taser, 1, a, b);
+            const float sx = std::clamp((1 - .2f * n) * a * kWidth - .5f, 0.f, kWidth - 1.001f), sy = std::clamp((1 - .2f * m) * b * kHeight - .5f, 0.f, kHeight - 1.001f);
+            const float gx = a * TaserPicture::columns, gy = b * TaserPicture::rows, fx = gx - int(gx), fy = gy - int(gy);
+            const auto* r = &taser.round[size_t(gy) * (TaserPicture::columns + 1) + size_t(gx)];
+            const float round = ((r[0] * (1 - fx) + r[1] * fx) * (1 - fy) +
+                                 (r[TaserPicture::columns + 1] * (1 - fx) + r[TaserPicture::columns + 2] * fx) * fy) / 255 / TaserPicture::round_scale;
+            const float tint[3] = {0, .5f * 5 * round * n + .02f, 5 * round * (n + .25f) + .2f};
+            const float px = sx - int(sx), py = sy - int(sy);
+            const size_t i = size_t(sy) * kWidth + size_t(sx), to = size_t(y) * kWidth + x;
+            for (int k = 0; k < 3; ++k) {
+                const float seen = (still[i * 3 + k] * (1 - px) + still[(i + 1) * 3 + k] * px) * (1 - py) +
+                                   (still[(i + kWidth) * 3 + k] * (1 - px) + still[(i + kWidth + 1) * 3 + k] * px) * py;
+                out[to * 3 + k] = std::clamp(still[to * 3 + k] + (seen + tint[k] - still[to * 3 + k]) * much, 0.f, 1.f);
+            }
         }
     }
     return out;
@@ -482,8 +529,13 @@ int run(int argc, char** argv) {
                 const auto seen = screen(ours), whole = screen(full);
                 if (arg.count("--hit") && !grade.empty()) {
                     const auto hit = read_hit(arg["--hit"]);
-                    const auto pc_way = hit_picture(grade[job.view - first], v, ours, hit, true);
-                    const auto our_way = hit_picture(grade[job.view - first], v, ours, hit, false);
+                    vita::TaserPicture taser;
+                    if (arg.count("--taser")) {
+                        std::ifstream file(arg["--taser"], std::ios::binary);
+                        if (!taser.read(std::vector<uint8_t>(std::istreambuf_iterator<char>(file), {}))) fail("--taser: not a taser.fx");
+                    }
+                    const auto pc_way = hit_picture(grade[job.view - first], v, ours, hit, taser, true);
+                    const auto our_way = hit_picture(grade[job.view - first], v, ours, hit, taser, false);
                     double sum = 0, moved = 0;
                     int far = 0, most = 0;
                     for (size_t i = 0; i < our_way.size(); ++i) {

@@ -540,6 +540,47 @@ TEST(me_transfer_room_above_white_for_the_glare) {
 }
 } // namespace
 
+TEST(me_transfer_taser_matches_the_material_of_the_pc) {
+    TaserPicture taser;
+    CHECK(!taser.ready() && !taser.read(std::vector<uint8_t>(20)));
+    taser.noise.resize(size_t(TaserPicture::side) * TaserPicture::side, 100);
+    for (int i = 0; i < TaserPicture::steps; ++i) taser.ramp[size_t(i)] = i < 64 ? 40 : 200;
+    for (size_t i = 0; i < taser.round.size(); ++i) taser.round[i] = uint8_t(i % 200);
+    TaserPicture again;
+    CHECK(again.read(taser.write()) && again.noise == taser.noise && again.round == taser.round && again.ramp == taser.ramp);
+    CHECK_NEAR(taser.beat(7.25f), 40 / 255.f, 1e-4f);
+    CHECK_NEAR(taser.beat(.75f), 200 / 255.f, 1e-4f);
+    CHECK_NEAR(taser.beat(3.f), 120 / 255.f, 1e-3f);  // from the last value to the first
+
+    MeHitPicture hit;
+    hit.taser = .6f, hit.taser_time = 12.75f;
+    CHECK(hit.shown() && !hit.lens());
+    const TaserTerms terms(hit, taser);
+    CHECK_NEAR(terms.pan[0], .5f, 1e-4f);
+    CHECK_NEAR(terms.pan[2], 1 - .5625f, 1e-4f);
+    // The numbers of hit_taser_v and grade_hit_taser_f, and the material: the shift and the light of one spot.
+    const float cloud = 100 / 255.f, beat = 200 / 255.f, round = 150 / 255.f / TaserPicture::round_scale, moved = beat * cloud;
+    CHECK_NEAR(terms.mix[0] * cloud, .2f * moved, 1e-5f);
+    const float wave = 150 / 255.f * terms.mix[1] * cloud;
+    CHECK_NEAR(wave + terms.mix[3], .5f * 5 * round * moved + .02f, 1e-5f);
+    CHECK_NEAR(2 * wave + 150 / 255.f * terms.mix[2] + 10 * terms.mix[3], 5 * round * (moved + .25f) + .2f, 1e-5f);
+    // It goes out over the last fifth of its strength.
+    hit.taser = .1f;
+    CHECK_NEAR(TaserTerms(hit, taser).mix[0], terms.mix[0] / 2, 1e-6f);
+    // Without a taser the grid holds no light.
+    std::vector<HitGrid::Vertex> grid(HitGrid::points);
+    HitGrid::fill(hit, grid.data(), &taser);
+    CHECK_EQ(int(grid[150].part[3]), 150);
+    HitGrid::fill(hit, grid.data());
+    CHECK_EQ(int(grid[150].part[3]), 0);
+    // The border of a wound moves with the picture, by the shift of its corner.
+    hit.taser = 1, hit.health = .5f;
+    HitGrid::fill(hit, grid.data(), &taser);
+    const float stays = 1 - .2f * moved;
+    CHECK_NEAR(grid[HitGrid::columns].part[0] / 255.f, HitMaterials::clear(.5f, stays, 0), 1.f / 255);
+    CHECK(HitMaterials::clear(.5f, stays, 0) > HitMaterials::clear(.5f, 1, 0) + 5.f / 255);
+}
+
 TEST(me_transfer_hit_pictures_match_the_materials_of_the_pc) {
     // One corner of the grid through the numbers of grade_hit_f, on a colour of the screen.
     const auto shown = [&](const MeHitPicture& hit, int column, int row, const float c[3], float out[3]) {

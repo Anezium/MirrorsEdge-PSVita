@@ -657,9 +657,9 @@ private:
     void draw_speed_grade();
     // The pictures of a hit, in place of the last pass (render_hit.cpp). Empty when their key is off.
     struct HitPass {
-        enum Which { kGather, kAcross, kDown, kGrade, kGradeFade, kGradeDeath, kPrograms };
+        enum Which { kGather, kAcross, kDown, kGrade, kGradeFade, kGradeDeath, kGradeTaser, kPrograms };
         enum Constant { kDepthTerms, kAmount, kStep, kMix, kGrey, kFade, kFadeGain, kDeath, kConstants };
-        enum Sampler { kScene, kTable, kLens, kDepth, kSharp, kLight, kTextures };
+        enum Sampler { kScene, kTable, kLens, kDepth, kSharp, kLight, kClouds, kTextures };
         struct FinalProgram {
             Program fragment;
             SceGxmFragmentProgram* fs = nullptr;
@@ -673,7 +673,11 @@ private:
         uint16_t* indices = nullptr;
         SceGxmRenderTarget* target = nullptr;
         SceGxmColorSurface surface[2]{};
-        SceGxmTexture picture[2]{}, black{}, depth{};
+        SceGxmTexture picture[2]{}, black{}, depth{}, clouds{};
+        TaserPicture taser;  // empty without taser.fx: a taser then changes nothing
+        Program taser_vertex;
+        SceGxmVertexProgram* taser_vs = nullptr;
+        const SceGxmProgramParameter *tile = nullptr, *pan = nullptr, *taser_mix = nullptr;
         LensTerms lens;
         MeHitPicture now;
         int frame = 0;

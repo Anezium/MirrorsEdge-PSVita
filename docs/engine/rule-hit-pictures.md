@@ -57,6 +57,5 @@ hit the colour of the screen. The lens .6 ms more while it blurs; the depth of t
 shows: a wound lasts until she has healed. 256 KB of video memory when the key is on (512 before).
 
 ## Limits and reuse
-Not seen on a console. Written nowhere yet: the taser,
-which needs three images of the PC (rule-hud-hit-effects), the pale picture behind a menu, and the blur of a run during a hit. A blow of a guard was in no picture of the PC: its place in the order is READ from the chain, not measured. Any effect
+Not seen on a console. The taser has its own entry, rule-taser-tears-the-picture. Written nowhere yet: the pale picture behind a menu, and the blur of a run during a hit. A blow of a guard was in no picture of the PC: its place in the order is READ from the chain, not measured. Any effect
 that only takes colour away fits the grid and costs nothing more.
