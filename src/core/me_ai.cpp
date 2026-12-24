@@ -717,6 +717,25 @@ void td_proximity_shots(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
 
 }  // namespace
 
+bool me_bot_ticks(World& w, Object* bot) {
+    auto* pawn = w.get_object(bot, "Pawn");
+    return pawn && int_field(pawn, "Health") > 0;
+}
+
+bool me_hears_noise(World& w, Object* controller, Object* listener, Vec3 noise, float loudness,
+                    const std::function<bool(Vec3)>& clear) {
+    const bool policeman = controller->is_a(w.linker().find_class("TdGame.TdAIController"));
+    if ((policeman && w.get_object(controller, "Enemy")) || w.get_bool(controller, "bUsePlayerHearing")) return false;
+    const Vec3 at = w.get_vec(listener, "Location");
+    const float x = at.x - noise.x, y = at.y - noise.y, z = at.z - noise.z, away = z*z + y*y + x*x;
+    const float threshold = w.get_float(listener, "HearingThreshold");
+    float heard = threshold * threshold * loudness;
+    if (!policeman) heard *= std::max(0.f, 1.f + w.get_float(listener, "Alertness"));
+    if (away > heard) return false;
+    return !w.get_bool(listener, "bLOSHearing") || (w.get_bool(listener, "bMuffledHearing") && heard > 4.f * away) ||
+           clear({at.x, at.y, at.z + w.get_float(listener, "BaseEyeHeight")});
+}
+
 void me_check_bot_fire(World& w, Object* bot) {
     const auto fields = bound::bind<FireReads>(w, bot, me_names_slow);
     // 011EA200 uses the previous visibility and tracking data. Let the

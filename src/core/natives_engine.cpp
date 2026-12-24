@@ -47,6 +47,7 @@
 #include "me_ai.h"
 #include "me_helicopter.h"
 #include "me_native_gaps.h"
+#include "me_ai.h"
 #include "me_navigation.h"
 #include "me_world.h"
 #include "movement.h"
@@ -2335,32 +2336,21 @@ bool record_pawn_noise(World& world, Object* pawn, Vec3 location, float loudness
     return true;
 }
 
-// AController::CanHear (00fa67e0) and the one of the policemen (011e86c0): theirs hears nothing while he has an enemy, and
-// leaves his alertness out.
 bool hears_noise(World& world, Object* controller, Object* listener, Vec3 noise, float loudness) {
-    const bool policeman = controller->is_a(world.linker().find_class("TdGame.TdAIController"));
-    if ((policeman && world.get_object(controller, "Enemy")) || world.get_bool(controller, "bUsePlayerHearing")) return false;
-    const Vec3 location = world.get_vec(listener, "Location");
-    const float distance = distance_squared(location, noise);
-    const float threshold = world.get_float(listener, "HearingThreshold");
-    float perceived = loudness * threshold * threshold;
-    if (!policeman) perceived *= std::max(0.f, 1.f + world.get_float(listener, "Alertness"));
-    if (perceived < distance) return false;
-    if (!world.get_bool(listener, "bLOSHearing")) return true;
-    if (world.get_bool(listener, "bMuffledHearing") && perceived > 4.f * distance) return true;
-    auto* geometry = collision_world();
-    if (!geometry) return true;
-    // Stock TRACE_Level contains the BSP. Its cooked triangles are owned
-    // by the level object, independently of placed actor collision.
-    auto* level_class = world.linker().find_class("Engine.Level");
-    const CollisionActorFilter bsp = [level_class](const Object* actor) {
-        return actor && actor->is_a(level_class);
-    };
-    const Vec3 eye{location.x, location.y, location.z + world.get_float(listener, "BaseEyeHeight")};
-    CollisionHit hit;
-    LineTraceQuery query;
-    query.filter = &bsp;
-    return !geometry->line_trace(eye, noise, {}, &hit, nullptr, -2.f, false, SweepContact::Any, &query);
+    return me_hears_noise(world, controller, listener, noise, loudness, [&](Vec3 eye) {
+        auto* geometry = collision_world();
+        if (!geometry) return true;
+        // Stock TRACE_Level contains the BSP. Its cooked triangles are owned
+        // by the level object, independently of placed actor collision.
+        auto* level_class = world.linker().find_class("Engine.Level");
+        const CollisionActorFilter bsp = [level_class](const Object* actor) {
+            return actor && actor->is_a(level_class);
+        };
+        CollisionHit hit;
+        LineTraceQuery query;
+        query.filter = &bsp;
+        return !geometry->line_trace(eye, noise, {}, &hit, nullptr, -2.f, false, SweepContact::Any, &query);
+    });
 }
 
 // AActor::MakeNoise uses the instigating pawn's sound history. Each eligible

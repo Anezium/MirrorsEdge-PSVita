@@ -203,7 +203,7 @@ Object* active_slot_sequence(World& w, Object* slot) {
 uint32_t busy_with(World& w, Object* pawn, const char* slot, const char* one, const char* two) {
     if (!pawn) return 0;
     Object* mesh = w.get_object(pawn, "Mesh");
-    const bool first_person = mesh && mesh == w.get_object(pawn, "Mesh1p");
+    const bool first_person = mesh == w.get_object(pawn, "Mesh1p");
     Object* sequence = active_slot_sequence(w, w.get_object(pawn, (std::string(slot) + (first_person ? "1p" : "3p")).c_str()));
     if (!sequence || !w.get_bool(sequence, "bPlaying")) return 0;
     const Name animation = w.get_name(sequence, "AnimSeqName");
