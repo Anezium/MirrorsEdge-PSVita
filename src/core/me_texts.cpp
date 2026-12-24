@@ -79,6 +79,18 @@ constexpr Row kTexts[] = {
       "A játék hangjai nincsenek a memóriakártyán. Hiányzó mappa:",
       "Os sons do jogo não estão no cartão de memória. Pasta ausente:"},
      "DEU ESN ITA POL RUS CZE HUN POR"},
+    {// NoChapter, above the name of the folder or of the map
+     {"Ce chapitre n'est pas sur la carte mémoire. Manquant :",
+      "This chapter is not on the memory card. Missing:",
+      "Dieses Kapitel ist nicht auf der Memory Card. Fehlt:",
+      "Este capítulo no está en la tarjeta de memoria. Falta:",
+      "Questo capitolo non è sulla scheda di memoria. Manca:",
+      "Tego rozdziału nie ma na karcie pamięci. Brakuje:",
+      "Этой главы нет на карте памяти. Отсутствует:",
+      "Tato kapitola není na paměťové kartě. Chybí:",
+      "Ez a fejezet nincs a memóriakártyán. Hiányzik:",
+      "Este capítulo não está no cartão de memória. Ausente:"},
+     "DEU ESN ITA POL RUS CZE HUN POR"},
     {// MainMenu
      {"Menu principal", "Main menu", "Hauptmenü", "Menú principal", "Menu principale", "Menu główne", "Главное меню",
       "Hlavní menu", "Főmenü", "Menu principal"},
