@@ -68,11 +68,13 @@ def check(bench, t):
     if t['shadow']:
         under = bench.run(('S', number[t['shadow']], real(int(height, 16)), tuple(t['parts']), whole, floats(origin[:2]))).split()
         same('shadow', under, h(*t['under'], *t['origin'][:2]).split())
-    done = 0
+    done = at = 0
     for r in runs:
         if not r['text']:
             continue
-        node = next(n for n in t['nodes'] if n['font'])
+        # The nodes are drawn in their order, and one that is wrapped makes several runs.
+        at = next(i for i, n in enumerate(t['nodes']) if i >= at and n['font'] and r['text'] in n['text'])
+        node = t['nodes'][at]
         got = bench.run(('D', number[node['font']], int(view[0]), *r['scale'], *node['spacing'], *r['at'], bool(whole), r['text'])).split()
         same('characters', got, [str(len(r['glyphs']))] + [w for g in r['glyphs'] for w in h(*g).split()])
         done += len(r['glyphs'])
@@ -87,7 +89,7 @@ def main():
         for t in texts:
             try:
                 out, n = check(bench, t)
-            except (RuntimeError, KeyError) as e:
+            except (RuntimeError, KeyError, StopIteration) as e:
                 out, n = [f'not run: {e!r}'], 0
             characters += n
             wrong += bool(out)
