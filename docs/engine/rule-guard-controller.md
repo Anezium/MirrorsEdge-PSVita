@@ -25,6 +25,7 @@ They were written from the scripts and from what was seen, not from the whole fu
 | setMoveTimer 0x00f2ee30 and 0x01232e50 | The time that a move may take was measured to the side of the node, and the order of the products differed | To the goal itself, in the order of the PC |
 | CheckRemainingPathLength 0x011e9710 | Absent: the script of the runner policeman (`TdAI_Pursuit.ReportNearMiss`) asks it | Native. `EnoughSpaceForStartMove` uses the same code, now in double as the x87 code |
 | CoverGroup and TdCoverGroup: EnableGroup, DisableGroup, ToggleGroup, Contains (0x0122db30, 0x0122dbe0, 0x0122dc90, 0x0122e400) | Absent. Five groups in the game: one in SP03, two in SP04, two in SP05 | Natives |
+| TdMove_BotStop.PrePerformPhysics 0x011fdfd0 | Before the clip of his stop, a policeman went on along the way his body faces | He goes on along the way he moves (`VelocityDir`, 0x4cc) |
 
 `me_hears_noise` holds the rule of 0x011e86c0 and 0x00fa67e0 out of `MakeNoise`, so that the bench can run it; its products
 are in the order of the PC. This changes the game.

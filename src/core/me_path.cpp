@@ -1208,9 +1208,10 @@ void me_tick_bot_gait(World& w, Object* pawn, Object* move, float dt) {
     const auto state = w.get_byte(pawn, "MovementState");
     const char *clock = "TimeIntoRotation", *length = "RotationTime";
     if (state == 41) {
-        // 011FDFD0. Until his foot is in place, he goes on as he was.
+        // 011FDFD0. Until his foot is in place, he goes on the way he moves,
+        // which is not the way his body faces when his walk was cut short.
         if (!w.get_bool(move, "bStopAnimationStarted")) {
-            stride_along(w, bot, pawn, w.get_vec(pawn, "DirectionOfMovement"), integer(w, pawn, "DeltaRotation"), dt);
+            stride_along(w, bot, pawn, w.get_vec(pawn, "VelocityDir"), integer(w, pawn, "DeltaRotation"), dt);
             return;
         }
     } else if (state == 42 || state == 43) {
