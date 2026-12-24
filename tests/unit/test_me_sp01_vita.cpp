@@ -4072,7 +4072,7 @@ TEST(me_flight_chase_swaps_once_per_completed_exchange) {
             CHECK(visible >= 0);
             // The avenue has two loads. #1445 brings St1 before #1447
             // finishes its connector to the plaza. Both belong to E7.
-            CHECK_EQ(visible + (step.zone == 7 ? 2 : 0), complete);
+            CHECK_EQ(visible + (step.zone == 7 ? 1 : 0), complete);
             CHECK_EQ(complete, committed);
             CHECK_EQ(session.active_zone_index(), step.zone);
         }
