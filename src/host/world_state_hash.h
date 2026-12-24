@@ -1,6 +1,7 @@
 // Opt-in host parity witness. Serialize values, never addresses/capacity/padding.
 #pragma once
 #include <cstdlib>
+#include <unordered_map>
 #include "core/cache_hash.h"
 #include "core/particle_life.h"
 #include "core/world.h"
@@ -8,7 +9,23 @@ namespace amr {
 struct WorldStateHash {
     CacheHash hash;
     template<class T> void scalar(T v) { hash.update(&v, sizeof v); }
-    void object(const Object* o) { scalar(o ? uint64_t(o->id) + 1 : uint64_t(0)); }
+    // The linker numbers what came from a package. What the game made (guards, controllers, weapons) stands only in the
+    // list of the VM, with id 0: its number is its place there. Anything else is known by its path.
+    std::unordered_map<const Object*, uint64_t> numbers;
+    size_t made = 0, by_path = 0;
+    void object(const Object* o) {
+        if (!o) return scalar(uint64_t(0));
+        if (o->id) return scalar(uint64_t(o->id) + 1);
+        const auto [known, added] = numbers.try_emplace(o, 0);
+        if (added) {
+            CacheHash path;
+            const auto text = o->path();
+            path.update(text.data(), text.size());
+            known->second = path.digest() | uint64_t(1) << 63;
+            ++by_path;
+        }
+        scalar(known->second);
+    }
     void value(const Property* p, const uint8_t* bytes) {
         const int stride = prop_element_stride(p);
         for (int i = 0; i < p->array_dim; ++i) element(p, bytes + i * stride);
@@ -46,6 +63,9 @@ struct WorldStateHash {
         }
     }
     uint64_t world(World& w, uint64_t* before_ui = nullptr) {
+        const auto& loaded = w.linker().objects();
+        if (!loaded.empty() && loaded[0]) numbers[loaded[0]] = 1;
+        w.vm().visit_created([&](const Object& o) { if (!o.id) numbers[&o] = (uint64_t(1) << 32) + ++made; });
         scalar(w.frame()); scalar(w.time());
         for (Object* a : w.actors()) object(a); // actor order is observable
         // Attribution witness (AMR_STATE_HASH_SKIP_PARTICLES=1): leave out
@@ -53,9 +73,9 @@ struct WorldStateHash {
         // differences against particle_life 0 come from finish callbacks.
         static const bool skip_particles = std::getenv("AMR_STATE_HASH_SKIP_PARTICLES") != nullptr;
         const Class* psc = skip_particles ? w.linker().find_class("Engine.ParticleSystemComponent") : nullptr;
-        for (Object* o : w.linker().objects()) {
-            if (!o || !o->props || !o->cls) continue;
-            if (psc && o->is_a(psc)) continue;
+        const auto whole = [&](const Object* o) {
+            if (!o || !o->props || !o->cls) return;
+            if (psc && o->is_a(psc)) return;
             object(o); object(o->cls); object(o->outer); object(o->archetype);
             for (Property* p : o->cls->all_props) { object(p); value(p, o->props + p->offset); }
             const StateFrame* state = w.vm().current_state_frame(o);
@@ -63,13 +83,18 @@ struct WorldStateHash {
             if (state) {
                 object(state->state); object(state->node);
                 scalar(state->code_offset); scalar(state->epoch);
-                scalar(uint8_t(bool(state->latent)));
+                scalar(uint8_t(bool(state->latent))); scalar(state->latent_id);
+                for (const Object* used : state->latent_objects) object(used);
+                scalar(state->enabled_lifecycle_probes); scalar(state->disabled_lifecycle_probes);
                 scalar(uint32_t(state->stack.size()));
                 for (const auto& entry : state->stack) {
                     object(entry.state); object(entry.node); scalar(entry.code_offset);
                 }
             }
-        }
+        };
+        for (const Object* o : loaded) whole(o);
+        scalar(uint64_t(made));
+        w.vm().visit_created([&](const Object& o) { if (!o.id) { scalar(o.name.index); scalar(o.name.number); whole(&o); } });
         // Lifecycle state outside object properties (instances, clocks,
         // logical particles, pool order). Absent with particle_life 0.
         if (const ParticleLife* life = w.particle_life(); life && !skip_particles) life->hash(hash);
