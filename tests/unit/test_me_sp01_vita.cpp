@@ -5016,6 +5016,56 @@ TEST(me_edge_a_policeman_lunges_at_her_as_on_the_pc) {
     CHECK_NEAR(back, 34.7f, 1.f);
 }
 
+// She stands still and he strikes again. PC (pc-melee-blow.tsv): the same policeman of Rooftop_Action, the same place, his
+// AI untouched. He starts to walk (move 42, 22 ticks) from 207 units and strikes from 135, 76 ticks after his first blow, twice.
+// The test for a blow runs on a timer of .1 to .4 s with a random part: ours takes 75 to 78 ticks, by the tick of the start.
+TEST(me_edge_a_policeman_strikes_again_as_on_the_pc) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_SP01_STAGE");
+    if (!data || !stage) return amrtest::skip("set ME_SP01_DATA and ME_SP01_STAGE");
+    Sp01VitaSession session;
+    Sp01VitaOptions options;
+    options.root = data;
+    options.stage = stage;
+    options.language = "FRA";
+    std::string why;
+    if (!session.boot(options, why) || !session.start(why) || !session.advance_to_playable_start(why) ||
+        !session.resume_checkpoint("Rooftop_Action", why)) throw std::runtime_error(why);
+    FlightLift game{session};
+    auto& w = game.w;
+    game.ticks(60);
+    auto* cop = game.named("Edge_p.TheWorld.PersistentLevel.TdBotPawn_PatrolCop_126");
+    for (auto* o : w.actors())
+        if (o && o != cop && w.is_live(o) && apt::is_a(o, "TdBotPawn")) w.event(o, "Suicide");
+    const auto his = w.get_vec(cop, "Location");
+    CHECK_NEAR(his.x, -9060.78f, 15.f);
+    CHECK_NEAR(his.y, -2012.96f, 5.f);
+    const int turned = w.get_rot(cop, "Rotation").yaw;
+    const double way = turned / 32768. * 3.14159265358979;
+    game.put({float(his.x + 85 * std::cos(way)), float(his.y + 85 * std::sin(way)), his.z + 2}, turned + 32768);
+    int first = -1, second = -1, walks = 0, before = 0;
+    float from = 0, strikes_from = 0;
+    for (int i = 0; i < 120 && second < 0; ++i) {
+        const Vec3 c = w.get_vec(cop, "Location"), h = w.get_vec(game.pawn(), "Location");
+        w.set_rot(game.pc, "Rotation", {0, int(std::atan2(c.y - h.y, c.x - h.x) / 3.14159265358979 * 32768), 0});
+        game.ticks(1);
+        const int move = w.get_byte(cop, "MovementState");
+        const float apart = std::hypot(c.x - h.x, c.y - h.y);
+        if (move == 17 && before != 17) {
+            if (first < 0) first = i;
+            else second = i, strikes_from = apart;
+        }
+        if (move == 42 && first >= 0 && !walks++) from = apart;
+        before = move;
+    }
+    std::printf("    blows in ticks %d and %d, he walks from %.1f for %d ticks and strikes from %.1f\n", first, second, double(from), walks, double(strikes_from));
+    CHECK(first >= 0);
+    CHECK(second - first >= 75);
+    CHECK(second - first <= 78);
+    CHECK_EQ(walks, 22);
+    CHECK_NEAR(from, 207.24f, 3.f);
+    CHECK_NEAR(strikes_from, 135.44f, 14.f);  // two ticks of his walk
+}
+
 const char* const kLiftTouch = "Escape_R1_Spt.TheWorld.PersistentLevel.Main_Sequence.SeqEvent_TdTouch_24";
 const char* const kLiftRemote = "Escape_R1-R2_Slc.TheWorld.PersistentLevel.Main_Sequence.SeqEvent_RemoteEvent_11";
 const char* const kLiftButton = "Escape_R1-St1_Spt.TheWorld.PersistentLevel.Main_Sequence.SeqEvent_TdUsed_0";
