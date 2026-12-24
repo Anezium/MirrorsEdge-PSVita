@@ -1,6 +1,7 @@
 #include "vita/level_resident.h"
 #include "vita/me_scene_material.h"
 #include "core/cache_hash.h"
+#include "core/engine_clock.h"
 
 #include <algorithm>
 #include <chrono>
@@ -264,25 +265,33 @@ bool Resident::load(Chunk& chunk) {
         }
         return true;
     };
+    mark_.read = mark_.decoded = 0;
     std::vector<uint8_t> meta(l.metadata.bytes);
     auto* lod = pools_.address(Lod, chunk.lod);
     if (!read(l.metadata, meta.data()) || !read(l.vertices, pools_.address(Vertex, chunk.vertices)) ||
         !read(l.lod, lod)) return false;
+    mark_.read = engine_clock_us();
     CacheHash hash;
     hash.update(meta.data(), meta.size());
     hash.update(lod, l.lod.bytes);
     if (hash.digest() != l.checksum || !decode(dir_.header.version, l, meta, lod, pools_.address(Index, chunk.indices), options_, chunk))
         return false;
+    mark_.decoded = engine_clock_us();
     for (auto i : fresh_)
         if (!read(dir_.images[i].span, image_data(i))) return false;
     return true;
 }
 
 void Resident::work() {
+    mark_ = {};
+    mark_.start = ThreadMark::now();
+    mark_.begin = engine_clock_us();
     if (before_read) before_read();
     try {
         if (!load(*job_)) read_error_ = "incomplete level read";
     } catch (const std::exception& e) { read_error_ = e.what(); }
+    mark_.end = engine_clock_us();
+    mark_.finish = ThreadMark::now();
     done_.store(true);
 }
 
@@ -371,6 +380,17 @@ bool Resident::join(bool cancel, std::string& why) {
     auto* chunk = job_;
     job_ = nullptr;
     const auto& l = dir_.levels[chunk->level];
+    if (log_) {
+        const auto& m = mark_;
+        char line[256];
+        std::snprintf(line, sizeof line, "stream_reader level=%s thread=level_display begin_us=%llu read_us=%llu "
+                      "decode_us=%llu end_us=%llu run_us=%llu core=%d priority=%d preempted=%u moved=%u", l.name,
+                      (unsigned long long)m.begin, (unsigned long long)(m.read ? m.read - m.begin : 0),
+                      (unsigned long long)(m.decoded ? m.decoded - m.read : 0), (unsigned long long)m.end,
+                      m.finish.run_us - m.start.run_us, m.finish.core, m.finish.priority,
+                      m.finish.preempted - m.start.preempted, m.finish.moved - m.start.moved);
+        log_(line);
+    }
     if (cancel || !read_error_.empty()) {
         if (!cancel) why = std::string(l.name) + ": " + read_error_;
         remove(chunk->level);
@@ -558,7 +578,10 @@ bool Resident::update(const Names& visible, const Names& ahead, const Retire& re
             c.visible = true;
             if (changing && dir_.levels[i].vertices.bytes) visible_.push_back(&c);
         }
-        if (changing) ++generation_;
+        if (changing) {
+            ++generation_;
+            if (reads_after_show) show_wait_ = kReadsAfterShow;
+        }
     }
     if (!job_) {
         for (unsigned i = 0; i < wanted.size(); ++i) {
@@ -567,7 +590,7 @@ bool Resident::update(const Names& visible, const Names& ahead, const Retire& re
             if (job_) break;
         }
     }
-    if (!job_) {
+    if (!job_ && !show_wait_) {
         for (unsigned i = 0; i < wanted.size(); ++i) {
             if (wanted[i] != Guess || chunks_[i] || failed_[i]) continue;
             std::string deferred;

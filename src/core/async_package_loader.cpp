@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <stdexcept>
+#include <utility>
 #ifdef __vita__
 #include <psp2/kernel/threadmgr.h>
 #else
@@ -71,6 +72,8 @@ struct AsyncPackageLoader::Impl {
     };
     std::unique_ptr<ReadContext> context;
     Result result;
+    ReadMark mark;                // of the worker until `completed`
+    std::vector<ReadMark> marks;  // of the owner
     uint64_t previous_finish=0, busy_declines=0;
 #ifdef __vita__
     SceUID thread = -1;
@@ -102,6 +105,7 @@ struct AsyncPackageLoader::Impl {
         done.wait();
         if (!completed.load(std::memory_order_acquire)) throw std::runtime_error("package publication");
         pending = false;
+        if (marks.size() < 64) marks.push_back(std::move(mark));
     }
     ~Impl() {
         wait(); stop.store(true, std::memory_order_release); wake.post();
@@ -191,11 +195,16 @@ struct AsyncPackageLoader::Impl {
 #ifndef __vita__
             if (delay_us) std::this_thread::sleep_for(std::chrono::microseconds(delay_us));
 #endif
+            const auto began = ThreadMark::now();
             result.start_us=now(); result.idle_us=previous_finish ? result.start_us-previous_finish : 0;
             try { read(); }
             catch (const std::exception& e) { result.package.reset(); result.error = e.what(); }
             catch (...) { result.package.reset(); result.error = "package worker exception"; }
             result.finish_us=now(); previous_finish=result.finish_us;
+            const auto ended = ThreadMark::now();
+            mark = {level, bool(meshes), result.start_us, result.open_us, result.tags_us, result.finish_us,
+                    ended.run_us - began.run_us, ended.preempted - began.preempted, ended.moved - began.moved,
+                    ended.core, ended.priority};
             completed.store(true, std::memory_order_release); done.post();
         }
     }
@@ -294,6 +303,7 @@ bool AsyncPackageLoader::poll_bodies(const std::string& level, unsigned& units, 
     impl_->context.reset();
     return true;
 }
+std::vector<AsyncPackageLoader::ReadMark> AsyncPackageLoader::take_marks() { return std::exchange(impl_->marks, {}); }
 AsyncPackageLoader::Result AsyncPackageLoader::take(const std::string& level) {
     const uint64_t begin = now();
     if (impl_->pending && (impl_->level != level || impl_->cancelled || !impl_->body_path.empty())) {

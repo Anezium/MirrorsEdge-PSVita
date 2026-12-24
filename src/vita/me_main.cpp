@@ -1072,6 +1072,8 @@ int main() {
         std::fprintf(file, "ME parse_slow=%d\n", amr::parse_slow);
         amr::paths_at_once = sceIoGetstat(AMR_VITA_DATA_ROOT "/paths_at_once.flag", &mode_stat) == 0;
         std::fprintf(file, "ME paths_at_once=%d\n", amr::paths_at_once);
+        amr::reads_after_show = sceIoGetstat(AMR_VITA_DATA_ROOT "/reads_after_show.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME reads_after_show=%d\n", amr::reads_after_show);
         amr::begin_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/begin_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME begin_slow=%d\n", amr::begin_slow);
         amr::events_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/events_slow.flag", &mode_stat) == 0;

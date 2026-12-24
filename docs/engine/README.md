@@ -254,13 +254,14 @@ Inside a kind, what any UE3 game can use comes first.
 | [The pause menu refuses the restart only while a lift holds the player, not whenever the PC does](rule-menu-restart-refused.md) | game | host-proven | A restart from the menu during the second lift of Flight, while the next level loads, left the player unable to change move: she ran, but could not barge the first door. |
 | [The zip line sweeps the full box of the player](rule-zip-line-sweeps-the-full-box.md) | game | host-proven | At the end of a cable the player hung 8.8 units inside the wall and fell along it from there. |
 
-## File formats (`format`, 12)
+## File formats (`format`, 13)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
 | [Cook one display chunk per streaming level](format-sublevel-scenes.md) | engine | host-proven | Two checkpoint scenes can draw the same surface with different triangles at a distance. |
 | [How animation keys are packed and played](format-animation-keys.md) | engine | host-proven | Characters fold on themselves or slide by one key when a detail of the key format is wrong. |
 | [Keep the better of the two passes of the BC1 encoder](format-bc1-encoder-pass.md) | engine | host-proven | Small coloured or pale squares, 4 by 4 texels, in cooked images that are nearly plain. |
+| [Marks of a long tick, of the lock waits and of the level readers](format-tick-and-reader-marks.md) | engine | host-proven | In trial 10 the show of the last level of R1 took 67 to 98 ms to bind in eleven launches and 19.5 ms in one, for the same work. |
 | [Record what the screen showed and what was heard around the events of a run](format-device-record.md) | engine | host-proven | Four faults reached a player although each part of the code said it was right: a death without its white screen, a fight without voices, a chapter whose scenery had no textures, and a game without any particle. |
 | [Static meshes with four texture channels](format-static-mesh-four-uv.md) | engine | host-proven | `P_SP07.Clusters.S_SP07_Cluster_CatwalkSplit_01` did not load: `PC attribute stream`. |
 | [What differs between package 536 and package 690](format-package-versions.md) | engine | host-proven | Two UE3 games three years apart do not share the same file layout, and one wrong field shifts everything after it. |

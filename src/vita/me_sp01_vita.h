@@ -502,6 +502,9 @@ public:
         double files_ms = 0, validate_ms = 0, shutdown_ms = 0, init_ms = 0, register_ms = 0, bind_ms = 0;
     };
     const SwapTiming& swap_timing() const { return swap_timing_; }
+    // The parts of the last tick_pad: the game, the HUD, the levels that changed, the sounds of a level.
+    struct TickLaps { uint64_t start_us = 0, story_us = 0, hud_us = 0, events_us = 0, sounds_us = 0; };
+    const TickLaps& tick_laps() const { return laps_; }
     Sp01VitaTelemetry telemetry() const;
 
     bool load_characters(std::string& error);
@@ -554,6 +557,7 @@ private:
     size_t mover_bindings_ = 0, resolved_movers_ = 0, visible_movers_ = 0;
     size_t zone_mover_bindings_ = 0, zone_resolved_movers_ = 0;
     SwapTiming swap_timing_;
+    TickLaps laps_;
     bool restart_audio(const std::string& dir, std::string& error);
     void install_caption_observer();
 };

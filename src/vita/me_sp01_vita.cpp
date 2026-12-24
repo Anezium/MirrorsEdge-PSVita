@@ -1744,13 +1744,20 @@ void Sp01VitaSession::tick_hud(float dt) {
 }
 
 bool Sp01VitaSession::tick_pad(const PadSample& sample) {
+    auto from = engine_clock_us();
+    const auto lap = [&] { const auto start = from; from = engine_clock_us(); return from - start; };
     if (!started_ || !audio_.start_live_output()) return false;
+    laps_.start_us = lap();
     const bool active = story_->tick(sample);
+    laps_.story_us = lap();
     if (story_->world_held()) {
         if (auto* target = hud()) target->tick_loading(uint32_t(sample.dt * 1000.f));
     } else if (active) tick_hud(sample.dt);
+    laps_.hud_us = lap();
     poll_stream_events();
+    laps_.events_us = lap();
     warm_arriving_sounds();
+    laps_.sounds_us = lap();
     return active;
 }
 

@@ -7956,6 +7956,34 @@ void interrupt_preparation(bool death, bool ready) {
         CHECK(code || story.scene.collision.level(target) != nullptr);
     });
 }
+// reads_after_show: the package of a level ahead is not read in the tick that shows its trigger, nor in the next.
+TEST(me_flight_package_ahead_can_wait_after_a_show) {
+    struct Restore { bool was = reads_after_show; ~Restore() { reads_after_show = was; } } restore;
+    for (const bool wait : {false, true}) at_flight_lift([&](FlightLift& lift) {
+        reads_after_show = wait;
+        auto& stream = *lift.session.story().streaming;
+        stream.set_slice_units(512);
+        std::map<std::string, std::string> files;
+        for (const auto& zone : std::filesystem::directory_iterator(std::getenv("ME_FLIGHT_STAGE")))
+            if (std::filesystem::is_directory(zone.path() / "plain"))
+                for (const auto& file : std::filesystem::directory_iterator(zone.path() / "plain"))
+                    if (file.path().extension() == ".upk") files.emplace(file.path().stem().string(), file.path().string());
+        stream.set_package_files(files);
+        CHECK(stream.prepare_after("Escape_R1-St1_Spt", "Escape_St1_Spt"));
+        int ticks = 0;
+        while (!stream.preparing() && ticks < 50) { lift.ticks(1); ++ticks; }
+        CHECK_EQ(ticks, wait ? 1 + kReadsAfterShow : 1);
+        for (int i = 0; i < 4000 && !stream.prepared(); ++i) {
+            lift.w.set_bool(lift.pc, "bGodMode", true);  // a policeman who kills the player starts it again
+            lift.ticks(1);
+        }
+        CHECK(stream.prepared());
+        size_t marks = 0;
+        for (const auto& line : stream.activation_report())
+            marks += line.find("stream reader ") == 0 && line.find(" bodies thread=amr_package begin_us=") != std::string::npos;
+        CHECK_EQ(marks, 1u);
+    });
+}
 TEST(me_flight_death_before_the_preparation_is_ready) { interrupt_preparation(true, false); }
 TEST(me_flight_death_after_the_preparation_is_ready) { interrupt_preparation(true, true); }
 TEST(me_flight_restart_before_the_preparation_is_ready) { interrupt_preparation(false, false); }
