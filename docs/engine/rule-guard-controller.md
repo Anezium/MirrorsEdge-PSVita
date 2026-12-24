@@ -11,7 +11,10 @@ games: [Mirror's Edge]
 The functions of `TdAIController` and `TdAIAnimationController` that the PC calls in chapters 0 and 1 had no comparison with
 the PC. Read whole and run beside ours, six of them differed.
 
-## Cause and change
+## Cause
+They were written from the scripts and from what was seen, not from the whole functions of the PC.
+
+## Change
 | PC | What differed | Now |
 |---|---|---|
 | TdAIController.Tick 0x011e7b30 | The controller of a dead policeman still ran its state, its timers and its script tick | Without a living pawn it does nothing (`me_bot_ticks`) |
@@ -43,7 +46,7 @@ Against recordings of the PC game:
   (`me_flight_lift_policemen_run_to_the_door_the_player_came_by`). In the same test the second one is 20 units further back
   than before: its limit went from 400 to 450 units after 7 s, for him only.
 
-## Limits
+## Limits and reuse
 Not played yet. The clear ways and the links under his feet are answered in the case of the route. No script sets
 `bUsingPathLanes`, so the lanes of GetDestination are not written.
 A link with `bCheckForObstructions` asks 0x00fa1fd0 on the PC: not written, and not counted in the maps.
