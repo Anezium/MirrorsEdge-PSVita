@@ -38,6 +38,7 @@ bool me_precise_walk_velocity(World& w, Object* pawn, Vec3& velocity, Vec3 acc, 
 float me_slide_friction(World& world, Object* pawn);
 void me_offset_mesh_xy(World& world, Object* pawn, Vec3 offset, bool world_space);
 void me_tick_pawn_special(World& world, Object* pawn, float dt);
+void me_tick_zipline(World& world, Object* pawn, Object* move, float dt);  // before the flight
 void me_tick_player_move(World& world, Object* pawn, float dt);
 // Longest step of the local player's fall, in seconds; 0 follows the frame.
 // The console sets 1/60: ledge grabs then work as on a PC at 60 Hz. The

@@ -20,32 +20,34 @@ float dot(Vec3 a, Vec3 b) {
 }
 }  // namespace
 
+// The arithmetic of UTdMove_ZipLine::TickMove (0x01209400): gravity first, then the point of the cable
+// at the distance of this step. A chord can span several segments, as the short ones near a curved end.
 MeZiplineStep me_zipline_step(const Vec3* points, int count, float param, Vec3 hands,
-                              Vec3 v, float dt, float gravity, float min_speed, float min_accel) {
-    // TdMove_ZipLine, 0x01209400. Integrate the vertical contribution
-    // before calculating the travel radius. A chord can span several
-    // spline segments, including the short ones near a curved end.
-    if (!points || count < 2 || !(dt > 0) || !(param >= 0 && param < float(count - 1))) return {};
-    const float prior2 = dot(v, v);
-    if (prior2 > 1.e-8f) v.z += std::fabs(v.z / detmath::sqrt(prior2)) * gravity * dt;
-    const float radius = std::max(min_speed, detmath::sqrt(dot(v, v))) * dt;
-    for (int i = int(param) + 1; i < count; ++i) {
-        const auto to_end = difference(points[i], hands);
-        if (dot(to_end, to_end) < radius*radius) continue;
-        const auto segment = difference(points[i], points[i-1]);
-        const float length2 = dot(segment, segment);
-        if (length2 < 1.e-8f) continue;
-        const auto d = scale(segment, 1.f / detmath::sqrt(length2));
-        const auto correction = difference(to_end, scale(d, dot(d, to_end)));
-        const float along = detmath::sqrt(std::max(0.f, radius*radius - dot(correction, correction)));
-        const Vec3 delta{correction.x + d.x*along, correction.y + d.y*along, correction.z + d.z*along};
-        const float dist = detmath::sqrt(dot(delta, delta));
-        const auto direction = dist > 1.e-8f ? scale(delta, 1.f/dist) : d;
-        const auto acceleration = scale(direction, std::max(min_accel, std::fabs(gravity * direction.z)));
-        return {dist < min_speed*dt ? scale(direction, min_speed) : scale(delta, 1.f/dt),
-                acceleration, direction, true};
-    }
-    return {};
+                              Vec3 v, float dt, double gravity, float min_speed, float min_accel) {
+    const float lean = me_normal(v, (v.x*v.x + v.y*v.y) + v.z*v.z).z;
+    v.z = float(gravity * std::fabs(lean) * dt + v.z);
+    MeZiplineStep off{v, {}, {}, false};
+    if (!points || !(param >= 0.f)) return off;
+    const auto length = [](double x, double y, double z) { return std::sqrt((x*x + z*z) + y*y); };
+    const float speed = float(std::sqrt((double(v.x)*v.x + double(v.y)*v.y) + double(v.z)*v.z));
+    const float radius = (speed >= min_speed ? speed : min_speed) * dt;
+    int i = int(param);
+    do {
+        if (++i >= count) return off;
+    } while (radius > length(double(points[i].x) - hands.x, double(points[i].y) - hands.y, double(points[i].z) - hands.z));
+    const auto s = difference(points[i], points[i-1]), t = difference(points[i], hands);
+    const float square = (s.x*s.x + s.z*s.z) + s.y*s.y;
+    const float k = ((t.x*s.x + t.z*s.z) + t.y*s.y) / square;
+    const Vec3 side{t.x - s.x*k, t.y - s.y*k, t.z - s.z*k};
+    const float rest = radius*radius - ((side.x*side.x + side.z*side.z) + side.y*side.y);
+    const float along = float(std::sqrt(double(rest >= 0.f ? rest : 0.f)));
+    const auto d = me_normal(s, square);
+    v = scale({d.x*along + side.x, d.y*along + side.y, d.z*along + side.z}, 1.f / dt);
+    if (min_speed > std::sqrt((double(v.x)*v.x + double(v.y)*v.y) + double(v.z)*v.z))
+        v = scale(me_normal(v, (v.x*v.x + v.y*v.y) + v.z*v.z), min_speed);
+    const auto direction = me_normal(v, (v.z*v.z + v.x*v.x) + v.y*v.y);
+    const float pull = float(std::fabs(gravity * direction.z));
+    return {v, scale(direction, min_accel >= pull ? min_accel : pull), direction, true};
 }
 
 Vec3 me_zipline_flight(const MeZiplineStep& step, float dt, float friction, float air_speed,
