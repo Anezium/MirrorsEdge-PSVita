@@ -527,6 +527,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
             hulls->frame = frame;
         }
         heap.sample(w,frame,game.active_zone_index());
+        heap.in_use(frame,game.story().active_checkpoint());
         points.sample(w,frame);
         points.heights(game.story().scene.collision,frame);
         auto v = observe(game,player.needs_film());
@@ -551,7 +552,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
                 frame,game.active_zone_index(),v.checkpoint.c_str(),line,v.x,v.y,v.z,v.yaw,move,int(v.dead),
                 pad.lx,pad.ly,pad.rx,unsigned(pad.buttons));
         }
-        if (player.done() || timed) break;
+        if (player.done() || timed) { heap.end(frame); break; }
         cost.begin(frame);
         if (card_ticks && frame%card_ticks == 0 && sounds && sounds->mixer().feed())
             sounds->mixer().feed()->pause(frame/card_ticks%2 == 0);
@@ -567,6 +568,10 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         if (ticked) wrong.after(w,frame);
         if (ticked) states.row(w,frame);
         if (ticked) WorldDump::after(w,table_path,frame);
+        if (sounds && audio_instance() != sounds) {  // the Edge opens its second bank with a new runtime
+            sounds = audio_instance(*game.runtime().vm);
+            cold = 0;
+        }
         if (sounds) {
             most = std::max(most, sounds->mixer().encoded_bytes());
             for (const auto& waves = sounds->cold_waves(); cold < waves.size(); ++cold)
