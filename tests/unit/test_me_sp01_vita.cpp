@@ -7894,6 +7894,7 @@ TEST(me_flight_policemen_do_not_stand_like_boxers) {
         std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
         return;
     }
+    core_natives_seed(2);  // over six seeds they stand for 3 to 107 rows, with this one for about 100
     Sp01VitaSession session;
     flight_at(session, data, stage, "Chase_SolarPanels");
     FlightLift game{session};
@@ -8307,6 +8308,7 @@ TEST(me_flight_policemen_aim_with_their_chest) {
         auto& w = game.w;
         game.corridor();
         game.enter();
+        std::map<Object*, int> turning;  // the last tick of a turn on the spot
         for (int tick = 0; tick < 280; ++tick) {
             const size_t at = size_t(tick) % std::size(pc);
             w.set_float(game.pawn(), "Health", 100.f);
@@ -8337,7 +8339,10 @@ TEST(me_flight_policemen_aim_with_their_chest) {
                     }
                 }
                 // Not one who is hit, or whose body has just turned away from his aim.
-                if (!stands || !aims ||
+                // After a turn on the spot his chest needs a fifth of a second to come back to the aim.
+                if (w.get_byte(bot, "MovementState") == 45) turning[bot] = tick;
+                const auto turn_end = turning.find(bot);
+                if (!stands || !aims || (turn_end != turning.end() && tick - turn_end->second < 10) ||
                     std::abs(int16_t(w.get_rot(ai, "AimingRotation").yaw - w.get_rot(bot, "Rotation").yaw)) > 8192)
                     continue;
                 // A body turned away from the aim lowers the rifle: 1.8 degrees at 15 on the PC, 4.0 at 30.

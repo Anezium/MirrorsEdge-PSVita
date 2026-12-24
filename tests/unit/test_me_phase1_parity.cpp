@@ -2975,6 +2975,17 @@ TEST(me_bump_asks_the_controller_first) {
         tick_pawn(w,p,.04f);
         CHECK(g_bumps.calls == (consume ? Calls{{mind,p},{p,bot}} : Calls{{mind,p},{bot,p},{p,bot}}));
     }
+    // The level is no actor: nobody is told about a wall of brushes.
+    auto* level = p->outer;
+    CHECK(level && !level->is_a(w.actor_class()));
+    g_bumps = {};
+    w.set_byte(p,"Physics",2);
+    w.set_vec(p,"Location",{0,0,1000});
+    w.set_vec(p,"Velocity",{100,0,0});
+    mock.sweeps.clear();
+    mock.sweeps.push_back({true,{true,.5f,{},{-1,0,0},level,nullptr,CollisionSource::Bsp}});
+    tick_pawn(w,p,.04f);
+    CHECK(mock.sweeps.empty() && g_bumps.calls.empty());
 }
 
 TEST(me_parkour_phase3b_forced_floor_rollback_and_retry) {

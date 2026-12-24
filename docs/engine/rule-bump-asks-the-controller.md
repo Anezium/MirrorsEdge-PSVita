@@ -36,7 +36,8 @@ The bump can run script, so the walk starts another batch of sweeps after it, as
 
 ## Proof
 `me_bump_asks_the_controller_first` lets Faith fall against a policeman. He hears of it before she does, and his own
-`Bump` only runs when his controller says false. Before the change the list was empty. Not played yet.
+`Bump` only runs when his controller says false. Before the change the list was empty. A wall of brushes tells nobody: the
+PC gives it the `WorldInfo`, which is world geometry. Not played yet.
 
 ## Limits and reuse
 The moves that do not go through `TdPhysics::move`, such as the climbs and the zip line, still send no bump.
