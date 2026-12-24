@@ -1072,6 +1072,8 @@ int main() {
         std::fprintf(file, "ME node_walk_off=%d\n", amr::node_walk_off);
         amr::anyray_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/anyray_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME anyray_slow=%d\n", amr::anyray_slow);
+        amr::sight_points_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/sight_points_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME sight_points_slow=%d\n", amr::sight_points_slow);
         amr::pose_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/pose_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME pose_slow=%d\n", amr::pose_slow);
         amr::mover_tree_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/mover_tree_slow.flag", &mode_stat) == 0;

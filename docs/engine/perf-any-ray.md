@@ -3,8 +3,8 @@ title: Stop visibility rays on the first accepted world obstacle
 kind: perf
 scope: engine
 status: host-proven
-commits: [83a3bb98, 01e2a514]
-files: [src/core/collision.cpp, src/core/collision.h, src/core/level_collision.cpp, src/core/level_collision.h, src/core/me_ai.cpp, src/core/me_navigation.cpp, src/core/me_trace.h, src/core/movement.h, src/core/natives_engine.cpp, src/vita/me_main.cpp, tests/unit/test_level_collision.cpp]
+commits: [83a3bb98, 01e2a514, b7433d07]
+files: [src/core/collision.cpp, src/core/collision.h, src/core/level_collision.cpp, src/core/level_collision.h, src/core/me_ai.cpp, src/core/me_helicopter_route.cpp, src/core/me_navigation.cpp, src/core/me_navigation.h, src/core/me_path.cpp, src/core/me_trace.h, src/core/movement.h, src/core/natives_engine.cpp, src/vita/me_main.cpp, tests/unit/test_level_collision.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -27,6 +27,10 @@ sweep memo for these rays. Keep actor tests after a clear FastTrace.
 TdAIController.PointReachable, the clear rays of the path search, and LineOfSightTo when the target is a
 pawn. Each has its own purpose, so one does not evict the hint of another.
 
+b7433d07 adds two more, which came with the PC rules of sight and of the helicopter route:
+AController::CanSeeByPoints (00FA52A0) and the clear line to a near point (00F35BE0). sight_points_slow.flag, or
+ME_SIGHT_POINTS_SLOW on the host, asks for the nearest hit again.
+
 ## Why it is safe
 A hint stores indices, never a hit. It must pass the new bounds, triangle,
 collision policy and live filter tests. A miss runs the whole query,
@@ -47,7 +51,15 @@ observations matched 6c9bc096 on both routes.
 01e2a514: ME_CHECK_ANYRAY compared 68,920 rays from Start to Plaza on seeds 1 to 3, 0 differences. Every
 actor is the same on all 56,093 ticks.
 
+b7433d07: ME_CHECK_ANYRAY compared every ray of the Office fight, the Avenue and the tunnels, seeds 1 to 3: 35,751
+rays, 0 differences. Every actor, pose and script step is the same on all 14,612 ticks. Two wrong programs were red: a
+line that is always clear changes the game at tick 1638 of the Office, and a hint that is not tested again
+stops the check at tick 70.
+
 ## Gain
+b7433d07, host, whole tick, mean of seeds 1 to 3: Office 3.312 to 3.230 million instructions (2.5 %), its slowest tenth
+5.459 to 5.336. Avenue 3.557 to 3.508 (1.4 %), slowest tenth 10.700 to 10.536. Tunnels 0.1 %. Not measured on the Vita.
+
 01e2a514, host, collision in millions of instructions per tick, mean of seeds 1 to 3: Plaza median 0.615 to 0.554
 and p95 1.534 to 1.456, Office fight median 1.392 to 1.345, Avenue mean 1.284 to 1.262. No memory: the
 64 hints existed.
