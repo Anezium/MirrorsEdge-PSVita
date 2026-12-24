@@ -51,4 +51,4 @@ Vita: not measured. COMPUTED: at most 86 ms less on each of the two frames (16 M
 
 Who uses up kept bytes, MEASURED with a probe in `read_native_export` on Flight seed 1 and the deaths route: `decode_sequence` (231 and 139 clips) and `ensure_mesh` (12 and 5 meshes). Both keep what they decode in the shared cache. No question found its bytes gone.
 
-The other order is still open, by reading: a tree decodes a mesh of a closed package, then Matinee asks for its bones. The bytes are gone then, and the error list says so. It did not happen in these runs.
+The other order, a tree first and then Matinee, is closed by [the bones of a mesh do not depend on who asked before](rule-mesh-bones-asked-twice.md).
