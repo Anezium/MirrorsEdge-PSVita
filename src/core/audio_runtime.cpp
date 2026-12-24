@@ -51,6 +51,10 @@
 #include <thread>
 #endif
 
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
+
 namespace amr {
 namespace {
 
@@ -1466,6 +1470,64 @@ static float low_pass_step(float high, float rate) {
     return std::min(1.f, (std::sqrt(m * m + 2.f * m * rest) - m) / rest);
 }
 
+// `n` frames of a voice that stay inside one decoded block. The same arithmetic in the same order as the loop of
+// render_voice, so the same bits.
+template <int kChannels>
+static double mix_block(const int16_t* pcm, uint32_t first, double cursor, double step, float gl, float gr, float env,
+                        float* __restrict out_l, float* __restrict out_r, size_t n) {
+    constexpr size_t kBatch = 32;
+    int16_t pair[kBatch * 2 * kChannels];  // the frame at the cursor and the next one
+    float part[kBatch];
+#ifdef __ARM_NEON
+    const float32x4_t left = vdupq_n_f32(gl), right = vdupq_n_f32(gr), envelope = vdupq_n_f32(env);
+    const auto wide = [](int16x4_t x) { return vcvtq_n_f32_s32(vmovl_s16(x), 15); };  // / 32768, exact
+#endif
+    while (n) {
+        const size_t count = std::min(n, kBatch);
+        for (size_t i = 0; i < count; ++i) {
+            const uint32_t frame = uint32_t(cursor);
+            part[i] = float(cursor - double(frame));
+            std::memcpy(pair + i * 2 * kChannels, pcm + size_t(frame - first) * kChannels, 4 * kChannels);
+            cursor += step;
+        }
+        size_t i = 0;
+#ifdef __ARM_NEON
+        for (; i + 4 <= count; i += 4) {
+            const float32x4_t frac = vld1q_f32(part + i);
+            float32x4_t l, r;
+            if constexpr (kChannels == 1) {
+                const int16x4x2_t at = vld2_s16(pair + i * 2);
+                const float32x4_t x = wide(at.val[0]);
+                l = r = vaddq_f32(x, vmulq_f32(vsubq_f32(wide(at.val[1]), x), frac));
+            } else {
+                const int16x4x4_t at = vld4_s16(pair + i * 4);
+                const float32x4_t x = wide(at.val[0]), y = wide(at.val[1]);
+                l = vaddq_f32(x, vmulq_f32(vsubq_f32(wide(at.val[2]), x), frac));
+                r = vaddq_f32(y, vmulq_f32(vsubq_f32(wide(at.val[3]), y), frac));
+            }
+            vst1q_f32(out_l + i, vaddq_f32(vld1q_f32(out_l + i), vmulq_f32(vmulq_f32(l, left), envelope)));
+            vst1q_f32(out_r + i, vaddq_f32(vld1q_f32(out_r + i), vmulq_f32(vmulq_f32(r, right), envelope)));
+        }
+#endif
+        for (; i < count; ++i) {
+            const int16_t* at = pair + i * 2 * kChannels;
+            const float x = float(at[0]) / 32768.0f, y = float(at[kChannels]) / 32768.0f;
+            const float l = x + (y - x) * part[i];
+            float r = l;
+            if constexpr (kChannels == 2) {
+                const float x1 = float(at[1]) / 32768.0f, y1 = float(at[3]) / 32768.0f;
+                r = x1 + (y1 - x1) * part[i];
+            }
+            out_l[i] += l * gl * env;
+            out_r[i] += r * gr * env;
+        }
+        out_l += count;
+        out_r += count;
+        n -= count;
+    }
+    return cursor;
+}
+
 void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frames) {
     if (v.finished) return;
     if (!v.asset) {
@@ -1552,7 +1614,32 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
     const float pass = muffled ? low_pass_step(high, float(rate_)) : 1.f;
     bool fresh = muffled && !v.muffled;
     v.muffled = muffled;
+    // Nearly every voice: from sample to sample only the place in the wave changes.
+    bool plain = is_ima && !fading && !muffled && !sink && v.step > 0.0 && (a.channels == 1 || a.channels == 2) && !mixer_slow;
+#ifdef AMR_TEST_SWITCHES
+    frames_by_loop[!is_ima ? 1 : fading ? 2 : muffled ? 3 : 0] += frames - start;
+#endif
+    const float level = v.pc_audio ? clampf(v.fade_to, 0.f, max_envelope) : v.fade_to;
     for (size_t i = start; i < frames; ++i) {
+        if (plain && v.cursor >= 0.0 &&
+            (silent || (v.block_index == uint32_t(v.cursor) / block_frames && v.block.size() > vch))) {
+            // As far as the next frame is in this block too, and the loop does not end.
+            const uint32_t first = v.block_index * block_frames;
+            const double last =
+                silent ? loop_end_d : std::min(double(first + uint32_t(v.block.size() / vch) - 1), loop_end_d);
+            const double room = (last - v.cursor) / v.step - 1.0;
+            const size_t n = room >= 1.0 ? size_t(std::min(double(frames - i), room)) : 0;
+            if (n) {
+                if (silent)
+                    for (size_t k = 0; k < n; ++k) v.cursor += v.step;
+                else
+                    v.cursor = (a.channels == 1 ? mix_block<1> : mix_block<2>)(
+                        v.block.data(), first, v.cursor, v.step, gl, gr, level, out_l + i, out_r + i, n);
+                v.frames_played += n;
+                i += n;
+                if (i == frames) break;
+            }
+        }
         float l = 0.0f;
         float r = 0.0f;
         if (!silent) {
@@ -1702,6 +1789,7 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
             if (v.loops_left == 0 || v.loops_left > 1) {
                 if (v.loops_left > 1) --v.loops_left;
                 v.cursor -= double(loop_len);
+                if (v.cursor >= loop_end_d) v.cursor = v.loop_begin;  // a loop shorter than one step
                 if (vorbis_codec) {
                     v.vorbis->prefetch->rewind();
                     v.vstart = 0.0;

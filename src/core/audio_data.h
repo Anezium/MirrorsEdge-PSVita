@@ -383,6 +383,8 @@ constexpr size_t kImaSamplesPerBlock = 512;
 size_t ima_samples_per_block();
 size_t ima_encoded_size(size_t frames, int channels);
 bool ima_encode(const int16_t* pcm, size_t frames, int channels, std::vector<uint8_t>* out);
+// Trial: the voice loop and the decoder of before, for a comparison on the console. The samples are the same.
+inline bool mixer_slow = false;
 bool ima_decode(const uint8_t* data, size_t bytes, int channels, size_t frames,
                 std::vector<int16_t>* pcm);
 
