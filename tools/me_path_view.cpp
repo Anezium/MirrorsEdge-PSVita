@@ -660,6 +660,25 @@ int run(int argc, char** argv) {
                         steps += gap > .01f;
                         worst = std::max(worst, double(gap));
                     }
+                    // The last pass as before and with the table of 256 levels, on the bytes of the scene.
+                    std::vector<vita::PostLut::Row> direct(vita::PostLut::direct_size);
+                    finish.lut.direct(direct.data());
+                    float gap[256][3], largest = 0;
+                    int step[256][3];
+                    for (int i = 0; i < 256; ++i) for (int k = 0; k < 3; ++k) {
+                        const float was = finish.lut.last_pass(nullptr, i / 255.f, k) * 255, is = finish.lut.last_pass(direct.data(), i / 255.f, k) * 255;
+                        gap[i][k] = std::fabs(was - is), step[i][k] = std::abs(int(was + .5f) - int(is + .5f));
+                        largest = std::max(largest, gap[i][k]);
+                    }
+                    double mean = 0;
+                    size_t moved = 0;
+                    int most = 0;
+                    for (size_t i = 0; i < ours.rgb.size(); ++i) {
+                        const int level = int(Finish::encode(std::max(0.f, ours.rgb[i]) * finish.exposure / vita::PostLut::range(finish.settings)) * 255 + .5f);
+                        mean += gap[level][i % 3], moved += step[level][i % 3] > 0, most = std::max(most, step[level][i % 3]);
+                    }
+                    std::printf("table %s %s: all levels at most %.4f of 255; picture mean %.5f, %.3f %% one step apart, most %d\n", v.zone.c_str(),
+                                v.name.c_str(), largest, mean / ours.rgb.size(), 100. * moved / ours.rgb.size(), most);
                     char b[160];
                     std::snprintf(b, sizeof b, "%s\tstore\t-1\t8-bit target\texposure %.3f\t-\t%zu\t%zu\t%.3f\n", v.name.c_str(),
                                   finish.exposure, ours.vertex.size(), steps, worst);
