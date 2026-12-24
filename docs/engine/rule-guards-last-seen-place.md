@@ -36,6 +36,10 @@ One ray and at most one walk over the nodes, the first only while she is in the 
 PC function bench, inputs that differ in the range of the game, before and after: `last_seen` 4290 of 4290 and 0 (the case always
 gives a place, which the PC ignores when there is an enemy), `friends` 1557 and 0, `team_member` 4000 and 0, `bot_sight` 1120 and 0.
 
+Older test changed: `me_sp01_td_factory_reuses_pawn_controller_and_inventory` expected that a second `AddMember` of the same man
+does nothing. 0x0122cb10 tells him again, and his script `OnNewTeam` then leaves the team and joins it, so the list still has 2
+men. Proven by the function and the script, not by a recording.
+
 ## Limits and reuse
 The list of nodes stands for the octree of the PC: two nodes at the same distance could come in another order. No whole game was
 played with it.

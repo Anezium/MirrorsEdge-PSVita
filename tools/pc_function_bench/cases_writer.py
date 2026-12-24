@@ -1,6 +1,6 @@
 """Cases of me/writer-bench: the weapon and its red, the flinch of a policeman, the scripted sounds, the sound of a place, how far a guard fights."""
 import math, struct
-from bench import Case, F, bits, real
+from bench import Case, F, bits, our_sines, real
 from pcfn import BenchFailure, Stub
 from cases import SINES, axes, path_cast
 
@@ -86,12 +86,6 @@ def flinch(v, r):
     v['self.LastPhysHitInfo+8'] = bits(real(v['self.Location+8']) + r.choice([30., 29.9, 30.1, r.uniform(-90, 90)]))
 
 
-def single(x):
-    return struct.unpack('<f', struct.pack('<f', x))[0]
-
-
-# The table as ours makes it, with an angle in single precision: the difference between the two tables is a case of its own.
-OUR_SINES = struct.pack('<16384f', *(math.sin(single(single(i * 2. * single(math.pi)) / 16384)) for i in range(16384)))
 NODES2 = [f'{n}.Aim+{k}' for n in ('node', 'node2') for k in (0, 4)]
 RELAYS = [f'self.HitReactionRelay{n}' for n in (1, 2)]
 case('hit_reaction', 0x1236510, 0x123688C, 'src/core/me_sp01.cpp:643',
@@ -104,8 +98,7 @@ case('hit_reaction', 0x1236510, 0x123688C, 'src/core/me_sp01.cpp:643',
      [F(k, 'f', -1, 1, far=False) for k in NODES2 + RELAYS],
      [(k, 'f') for k in NODES2 + RELAYS + ['self.PhysicsHitReactionBlendOut']], title='ATdBotPawn::UpdateHitReaction', args=['dt'],
      host='native:UpdateHitReaction', refs={'self.HitReactionNode': 'node', 'self.HitReactionNode2': 'node2'}, shape=flinch,
-     code=[(0x4A0D70, 0x4A0F10), (0x1171B10, 0x1171B73)], note='with our table of sines',
-     tables={SINES: OUR_SINES}, stubs={0x1311720: Stub('pow', 0, power, 'x87')})
+     code=[(0x4A0D70, 0x4A0F10), (0x1171B10, 0x1171B73)], tables={SINES: our_sines}, stubs={0x1311720: Stub('pow', 0, power, 'x87')})
 
 # The scripted sounds.
 RAMP = [('PlaybackTime', 0, 20), ('AdjustVolumeStartTime', 0, 20), ('AdjustVolumeStopTime', 0, 20)]

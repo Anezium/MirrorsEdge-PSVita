@@ -29,6 +29,12 @@ void register_fixture_cleanup(void (*cleanup)()) {
     cleanups.push_back(cleanup);
 }
 
+static std::vector<void (*)()>& starts() {  // filled while the program loads
+    static std::vector<void (*)()> r;
+    return r;
+}
+EachCase::EachCase(void (*start)()) { starts().push_back(start); }
+
 static void release_fixtures() {
     while (!cleanups.empty()) {
         auto cleanup = cleanups.back();
@@ -67,6 +73,7 @@ int main(int argc, char** argv) {
         const int failures = amrtest::g_failures;
         const auto checks = amrtest::g_checks.load();
         amrtest::g_skipped = false;
+        for (auto* start : amrtest::starts()) start();
         c.fn();
         ++run;
         const bool empty = amrtest::g_checks.load() == checks;

@@ -597,7 +597,7 @@ Object* find_path(World& w, Object* bot, Object* actor, Vec3 finish, int max_len
         auto* only = start;
         if (!(w.get_float(pawn, "VelocityMagnitude") > 350.f)) {
             const auto origin = w.get_vec(start, "Location");
-            if (reached(w, pawn, origin, actor) || cosine(origin, finish, at) > .9f)
+            if (me_bot_reached(w, pawn, at, origin, actor) || cosine(origin, finish, at) > .9f)
                 only = apt::is_a(actor, "NavigationPoint") ? actor : nullptr;
         }
         if (!only) return nullptr;
