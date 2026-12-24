@@ -293,3 +293,11 @@ amr::reset_me_profile_progress(profile);
 The GXM path keeps its display-list storage preallocated. `MeHudGxm::update`
 rejects overflowing rect lists rather than partially rendering them, and the
 unit test checks generated menus against `MeHudGxm::max_quads`.
+
+## With the real menus
+
+The scripts of the game own the options and the place in the story: they keep them in `settings.sav`, and what
+`profile.sav` can hold is written there too. When the profile is read, `profile.sav` wins for an option that differs,
+and the furthest checkpoint wins for the story. So both menus can take turns on one save. Volumes of music and voices,
+brightness, contrast, difficulty, runner vision and the controller type exist only in `settings.sav`.
+`tools/me_settings_check.py` and `tools/me_save_check.py` check it, on saves that they make themselves.
