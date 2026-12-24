@@ -608,6 +608,28 @@ void check_double_jump(Vm& vm, Frame& f, Object* move, uint8_t*) {
     try_double_jump(*vm.world, move);
 }
 
+// 0x011f9920 traces with the flag of the level geometry alone. The BSP needs flag 4 (0x00c111da), a mover flag 2
+// (0x00b92200), a pawn flag 1 (0x00f2e070), any other actor flag 0x10 unless it is world geometry (0x00b92180).
+struct FixedWorldTrace : ActorLineTrace {
+    World& w;
+
+    FixedWorldTrace(World& world, Object* pawn)
+        : ActorLineTrace{pawn, ActorTraceTargets::World, false, true, false, 0x480, 1.f, true}, w(world) {}
+    static bool accepts(const void* context, Object* actor, Object* component, CollisionSource source) {
+        const auto& t = static_cast<const FixedWorldTrace&>(*static_cast<const ActorLineTrace*>(context));
+        return source != CollisionSource::Bsp && actor && t.w.get_bool(actor, "bWorldGeometry") &&
+               t.ActorLineTrace::accepts(actor, component, source);
+    }
+};
+
+bool trace_fixed_world(World& w, Object* pawn, Vec3 end, Vec3 start, SweepHit& hit) {
+    const FixedWorldTrace fixed{w, pawn};
+    LineTraceQuery query{FixedWorldTrace::accepts, static_cast<const ActorLineTrace*>(&fixed)};
+    query.simple_box = true;
+    query.material = true;
+    return collision_world()->line_trace(start, end, {2, 2, 2}, &hit, nullptr, -2.f, false, SweepContact::Any, &query);
+}
+
 void trace_between_actors(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     Vec3 end{}, start{};
     vm.get_struct(f, &end, sizeof end);
@@ -616,11 +638,8 @@ void trace_between_actors(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     auto& w = *vm.world;
     auto* pawn = w.get_object(move, "PawnOwner");
     if (!pawn || !collision_world()) vm.fail(&f, "disarm trace needs pawn and collision");
-    // Disarm.CanDoMove traces to the other pawn's centre. Its own
-    // cylinder is the destination, not an obstruction along the way.
     SweepHit hit{};
-    const bool blocked = movement_hit(w, pawn, start, end, {}, 0x24ce, hit) &&
-                         (!hit.actor || hit.actor != w.get_object(move, "DisarmedPawn"));
+    const bool blocked = trace_fixed_world(w, pawn, end, start, hit);
     if (vm.me_state) vm.me_state->last_movement_trace_actor = blocked ? hit.actor : nullptr;
     if (result) put_bool(result, blocked);
 }
