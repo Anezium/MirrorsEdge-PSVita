@@ -6,10 +6,12 @@
 // `scene` adds the Matinee, without tracks: its inputs, its clock and its outputs. `sound` adds the PlaySound.
 // ME_KISMET_MAPS names the map whose actors are the targets.
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
@@ -25,7 +27,11 @@
 #include "core/audio_runtime.h"
 #include "core/instance.h"
 #include "core/kismet.h"
+#include "core/matinee.h"
+#include "core/particle_life.h"
 #include "core/me_campaign.h"
+#include "core/me_fade.h"
+#include "core/me_matinee.h"
 #include "core/me_parkour.h"
 #include "core/me_runtime.h"
 #include "core/me_sp01.h"
@@ -33,6 +39,7 @@
 #include "core/me_world.h"
 #include "core/natives_engine.h"
 #include "core/package.h"
+#include "core/player.h"
 #include "core/particle_source.h"
 #include "core/vm.h"
 #include "core/world.h"
@@ -696,6 +703,296 @@ TEST(me_kismet_graphs_for_the_pc_bench) {
     graphs.actors();
     for (int n = std::atoi(words[2].c_str()); n-- > 0;) graphs.one();
     std::fclose(out);
+}
+
+// The last scene of the canals: its director fades the camera of the player to black in 3 of its 10 seconds.
+TEST(me_scene_fades_the_camera_of_the_player) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    const std::string name = "Stormdrain_Std_Spt";
+    if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/" + name + ".upk")) {
+        amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN with %s", name.c_str());
+        return;
+    }
+    Map map(name, data, plain);
+    auto& w = *map.world;
+    auto& k = *w.kismet();
+    auto& lk = map.rt.linker;
+    Object *track = nullptr, *scene = nullptr;
+    for (auto* o : lk.objects())
+        if (o && o->props && o->package && o->package->name() == name && o->is_a(lk.find_class("Engine.InterpTrackFade"))) track = o;
+    CHECK(track);
+    if (!track) return;
+    for (auto* o : lk.objects()) {
+        if (!o || !o->props || !o->is_a(lk.find_class("Engine.SeqAct_Interp"))) continue;
+        const auto links = apt::property(o, "VariableLinks");
+        for (int i = 0; i < links.array().num; ++i) {
+            const auto vars = links.element(i).field("LinkedVariables");
+            for (int j = 0; j < vars.array().num; ++j)
+                if (vars.element(j).object() == track->outer->outer) scene = o;
+        }
+    }
+    auto* pc = map.rt.vm->new_object(lk.find_class("TdGame.TdPlayerController"), w.world_info()->outer, names().make("Fade_PC"));
+    auto* camera = map.rt.vm->new_object(lk.find_class("Engine.Camera"), w.world_info()->outer, names().make("Fade_Camera"));
+    CHECK(scene && pc && camera);
+    if (!scene || !pc || !camera) return;
+    w.set_object(pc, "PlayerCamera", camera);
+    LocalPlayer player(w, *map.rt.vm);
+    std::string why;
+    (void)player.create(pc, &why);  // no game: only the link to the controller counts here
+    w.set_object(pc, "PlayerCamera", camera);
+    w.set_local_player(&player);
+    CHECK(k.initialize({name}, &why));
+    CHECK(player.controller() == pc);
+    CHECK_EQ(me_camera_fade(w).amount, 0.f);
+    CHECK(k.activate_input(scene, 0));
+    const float rate = w.get_float(scene, "PlayRate");
+    const auto run = [&](int ticks) {  // thirtieths of a second of the scene
+        for (; ticks > 0; --ticks) k.tick(1.f / 30 / rate);
+        return me_camera_fade(w);
+    };
+    CHECK_NEAR(run(45).amount, .5f, .02f);
+    const auto black = run(60);
+    CHECK_EQ(black.amount, 1.f);
+    for (float c : black.color) CHECK_EQ(c, 0.f);
+    CHECK_EQ(run(180).amount, 1.f);  // it stays to the end of the scene
+    CHECK_EQ(run(30).amount, 0.f);
+    CHECK(!w.get_bool(camera, "bEnableFading"));
+}
+
+// Lights, fogs, materials and particles that a scene moves. Each scene of these maps with such a track runs alone, and at three
+// moments each actor of the group must hold the value of the curve.
+TEST(me_scenes_move_components_materials_and_particles) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    const struct { const char* map; int lights, scalars, vectors, particles; } maps[] = {
+        {"Subway_Train_Spt", 11, 2, 0, 0}, {"Subway_FanP_Spt", 5, 4, 0, 0}, {"Subway_NxtPlat_Spt", 1, 0, 0, 0}, {"Stormdrain_StdE_Spt", 0, 1, 0, 0},
+        {"Factory_Facto_Spt", 0, 0, 2, 0}, {"Scraper_Roof-Mill_Spt", 1, 0, 1, 0}, {"Edge_Pt1_Spt", 0, 0, 0, 12}};
+    for (const auto& want : maps) {
+        const std::string name = want.map;
+        if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/" + name + ".upk")) {
+            amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN with %s", name.c_str());
+            return;
+        }
+        Map map(name, data, plain);
+        auto& w = *map.world;
+        auto& k = *w.kismet();
+        auto& lk = map.rt.linker;
+        w.enable_particle_life({});
+        MeNativeState state;
+        map.rt.vm->me_state = &state;
+        std::string why;
+        CHECK(k.initialize({name}, &why));
+        int lights = 0, scalars = 0, vectors = 0, particles = 0, wrong = 0;
+        const auto is = [&](Object* o, const char* cls) { return o && o->is_a(lk.find_class(cls)); };
+        const auto parameter = [&](Object* o, const char* list, const char* name_field, const char* value_field, Name wish, size_t size) {
+            std::array<float, 4> out{-77.f, 0.f, 0.f, 0.f};
+            const auto rows = apt::property(o, list);
+            for (int i = 0; i < rows.array().num; ++i)
+                if (rows.element(i).field(name_field).as<Name>(PropKind::Name) == wish) std::memcpy(out.data(), rows.element(i).field(value_field).data, size);
+            return out;
+        };
+        std::vector<Object*> scenes;
+        for (auto* o : lk.objects())
+            if (o && o->props && o->package && o->package->name() == name && is(o, "Engine.SeqAct_Interp")) scenes.push_back(o);
+        for (auto* scene : scenes) {
+            struct Moved { Object *track, *actor; };
+            std::vector<Moved> moved;
+            Object* clock = nullptr;
+            const auto links = apt::property(scene, "VariableLinks");
+            for (int i = 0; i < links.array().num; ++i)
+                for (int j = 0; j < links.element(i).field("LinkedVariables").array().num; ++j)
+                    if (auto* o = links.element(i).field("LinkedVariables").element(j).object(); is(o, "Engine.InterpData")) clock = o;
+            const auto groups = apt::property(clock, "InterpGroups");
+            const auto actors = me_group_actors(scene);
+            for (int i = 0; clock && i < groups.array().num; ++i) {
+                auto* group = groups.element(i).object();
+                std::string key = names().str(apt::property(group, "GroupName").as<Name>(PropKind::Name));
+                for (char& c : key) c = char(std::tolower(c));
+                const auto found = actors.find(key);
+                const auto tracks = apt::property(group, "InterpTracks");
+                for (int j = 0; found != actors.end() && j < tracks.array().num; ++j) {
+                    auto* track = tracks.element(j).object();
+                    const bool light = is(track, "Engine.InterpTrackFloatProp") && names().str(w.get_name(track, "PropertyName")).find("Component0.") != std::string::npos;
+                    if (light || is(track, "Engine.InterpTrackColorProp") || is(track, "Engine.InterpTrackFloatMaterialParam") ||
+                        is(track, "Engine.InterpTrackVectorMaterialParam") || is(track, "Engine.InterpTrackFloatParticleParam"))
+                        for (auto* actor : found->second) if (actor->path().rfind(name, 0) == 0) moved.push_back({track, actor});
+                }
+            }
+            if (moved.empty()) continue;
+            w.set_bool(scene, "bLooping", false);
+            CHECK(k.activate_input(scene, 0));
+            const float length = w.get_float(clock, "InterpLength"), rate = w.get_float(scene, "PlayRate");
+            for (int part = 0; part < 3; ++part) {
+                for (int step = 0; step < 20; ++step) k.tick(length * .33f / 20 / rate);
+                const float at = w.get_float(scene, "Position");
+                for (const auto& m : moved) {
+                    const auto& scene_eval = *k.matinee();
+                    if (is(m.track, "Engine.InterpTrackFloatProp") || is(m.track, "Engine.InterpTrackColorProp")) {
+                        const std::string property = names().str(w.get_name(m.track, "PropertyName"));
+                        const std::string field = property.substr(property.find('.') + 1);
+                        auto* component = w.get_object(m.actor, is(m.actor, "Engine.HeightFog") ? "Component" : "LightComponent");
+                        CHECK(component);
+                        if (!component) continue;
+                        if (is(m.track, "Engine.InterpTrackFloatProp")) {
+                            wrong += w.get_float(component, field.c_str()) != scene_eval.eval_float_curve(m.track, "FloatTrack", at);
+                        } else {
+                            const Vec3 v = scene_eval.eval_vector_curve(m.track, "VectorTrack", at);
+                            const auto color = apt::property(component, field.c_str());
+                            wrong += color.field("R").as<uint8_t>(PropKind::Byte) != me_colour_byte(v.x) || color.field("G").as<uint8_t>(PropKind::Byte) != me_colour_byte(v.y) ||
+                                     color.field("B").as<uint8_t>(PropKind::Byte) != me_colour_byte(v.z);
+                        }
+                        lights += part == 0;
+                    } else if (is(m.track, "Engine.InterpTrackFloatParticleParam")) {
+                        const auto got = parameter(w.get_object(m.actor, "ParticleSystemComponent"), "InstanceParameters", "Name", "Scalar", w.get_name(m.track, "ParamName"), 4);
+                        wrong += got[0] != scene_eval.eval_float_curve(m.track, "FloatTrack", at);
+                        particles += part == 0;
+                    } else {
+                        const bool scalar = is(m.track, "Engine.InterpTrackFloatMaterialParam");
+                        const auto got = parameter(w.get_object(m.actor, "MatInst"), scalar ? "ScalarParameterValues" : "VectorParameterValues", "ParameterName", "ParameterValue",
+                                                   w.get_name(m.track, "ParamName"), scalar ? 4 : 16);
+                        const Vec3 v = scalar ? Vec3{scene_eval.eval_float_curve(m.track, "FloatTrack", at)} : scene_eval.eval_vector_curve(m.track, "VectorTrack", at);
+                        wrong += got[0] != v.x || (!scalar && (got[1] != v.y || got[2] != v.z || got[3] != 1.f));
+                        (scalar ? scalars : vectors) += part == 0;
+                    }
+                }
+            }
+        }
+        std::printf("    %s: %d lights, %d scalars, %d vectors, %d particles, %d wrong\n", name.c_str(), lights, scalars, vectors, particles, wrong);
+        CHECK_EQ(wrong, 0);
+        CHECK(lights >= want.lights && scalars >= want.scalars && vectors >= want.vectors && particles >= want.particles);
+    }
+}
+
+// 0x00e4f380 gives a place in the scene to each actor of a group, not to the first alone.
+TEST(me_scene_moves_every_actor_of_a_group) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    for (const std::string name : {"Subway_Stat-Plat_Spt", "Factory_Facto_Spt", "Scraper_Roof-Mill_Spt", "Subway_FanP_Spt"}) {
+        if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/" + name + ".upk")) {
+            amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN with %s", name.c_str());
+            return;
+        }
+        Map map(name, data, plain);
+        auto& w = *map.world;
+        auto& lk = map.rt.linker;
+        std::string why;
+        CHECK(w.kismet()->initialize({name}, &why));
+        int groups = 0, still = 0;
+        std::vector<Object*> scenes;
+        for (auto* o : lk.objects())
+            if (o && o->props && o->is_a(lk.find_class("Engine.SeqAct_Interp")) && o->path().rfind(name, 0) == 0) scenes.push_back(o);
+        for (auto* scene : scenes)
+            for (const auto& [key, actors] : me_group_actors(scene)) {
+                if (actors.size() < 2) continue;
+                bool movers = true;
+                for (auto* a : actors) movers &= a->is_a(lk.find_class("Engine.InterpActor"));
+                if (!movers) continue;
+                std::vector<std::pair<Vec3, Rot3>> before;
+                std::vector<bool> moved(actors.size());
+                for (auto* a : actors) before.push_back({w.get_vec(a, "Location"), w.get_rot(a, "Rotation")});
+                w.kismet()->activate_input(scene, 0);
+                for (int i = 0; i < 30; ++i) {
+                    w.kismet()->tick(1.f / 30);
+                    for (size_t a = 0; a < actors.size(); ++a) {
+                        const Vec3 at = w.get_vec(actors[a], "Location");
+                        const Rot3 turn = w.get_rot(actors[a], "Rotation");
+                        moved[a] = moved[a] || std::memcmp(&at, &before[a].first, sizeof at) || std::memcmp(&turn, &before[a].second, sizeof turn);
+                    }
+                }
+                w.kismet()->activate_input(scene, 2);
+                w.kismet()->tick(1.f / 30);
+                ++groups;
+                for (size_t a = 1; a < actors.size(); ++a) still += moved[a] != moved[0];
+            }
+        std::printf("    %s: %d groups of several movers, %d actors stay behind\n", name.c_str(), groups, still);
+        CHECK(groups > 0);
+        CHECK_EQ(still, 0);
+    }
+}
+
+// A toggle track (0x00e418b0) of a real door that breaks: the sparks are four emitters of one group, and all start.
+TEST(me_scene_switches_every_emitter_of_a_group) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    const std::string name = "Edge_Pt2_Spt";
+    if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/" + name + ".upk")) {
+        amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN with %s", name.c_str());
+        return;
+    }
+    Map map(name, data, plain);
+    auto& w = *map.world;
+    auto& lk = map.rt.linker;
+    w.enable_particle_life({});
+    MeNativeState state;
+    map.rt.vm->me_state = &state;
+    std::string why;
+    CHECK(w.kismet()->initialize({name}, &why));
+    std::vector<Object*> scenes;
+    for (auto* o : lk.objects())
+        if (o && o->props && o->is_a(lk.find_class("Engine.SeqAct_Interp")) && o->path().rfind(name, 0) == 0) scenes.push_back(o);
+    int groups = 0;
+    for (auto* scene : scenes) {
+        const auto cast = me_group_actors(scene);
+        const auto sparks = cast.find("sparks");
+        if (sparks == cast.end() || sparks->second.size() != 4) continue;
+        const auto running = [&] {
+            int n = 0;
+            for (auto* a : sparks->second) n += w.get_bool(w.get_object(a, "ParticleSystemComponent"), "bIsActive");
+            return n;
+        };
+        const int before = running();
+        CHECK(w.kismet()->activate_input(scene, 0));
+        for (int i = 0; i < 6; ++i) w.kismet()->tick(1.f / 30);
+        std::printf("    %s: %d emitters run before, %d after\n", scene->path().c_str(), before, running());
+        CHECK_EQ(running(), 4);
+        ++groups;
+    }
+    CHECK(groups > 0);
+}
+
+// WorldInfo.ControllerList and PawnList of the PC take each newcomer in front (0x00b83040, 0x00b85420) and its loops walk
+// them from there (0x00eef040, 0x00eef2d0), so the newest guard near enough answers for a voice.
+TEST(me_the_newest_controller_comes_first) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    const std::string name = "Stormdrain_Std_Spt";
+    if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/" + name + ".upk")) {
+        amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN with %s", name.c_str());
+        return;
+    }
+    Map map(name, data, plain);
+    auto& w = *map.world;
+    auto& lk = map.rt.linker;
+    std::vector<Object*> minds, bodies;
+    std::string why;
+    for (int i = 0; i < 3; ++i) {
+        bodies.push_back(w.spawn(lk.find_class("TdGame.TdPawn"), nullptr, {}, {100.f * i, 0, 0}, {}, nullptr, &why));
+        minds.push_back(w.spawn(lk.find_class("TdGame.TdAIController"), nullptr, {}, {}, {}, nullptr, &why));
+        CHECK(bodies.back() && minds.back());
+        if (!bodies.back() || !minds.back()) {
+            std::printf("    %s\n", why.c_str());
+            return;
+        }
+        w.set_object(minds.back(), "Pawn", bodies.back());
+    }
+    const std::vector<Object*> newest(minds.rbegin(), minds.rend()), pawns(bodies.rbegin(), bodies.rend());
+    CHECK(w.controller_list() == newest);
+    CHECK(w.pawn_list() == pawns);
+    auto* manager = w.spawn(lk.find_class("TdGame.TdAIVoiceOverManager"), nullptr, {}, {}, {}, nullptr, &why);
+    CHECK(manager);
+    if (!manager) return;
+    w.set_float(manager, "FriendsNearDistance", 1000.f);
+    const auto friend_of = [&] {
+        Object* found = nullptr;
+        CHECK(w.event_parms(manager, "FindFriendWithVoice", [&](Function* fn, uint8_t* p) {
+            std::memcpy(p + fn->find_prop(names().make("Bot"))->offset, &bodies[0], sizeof(Object*));
+        }, [&](Function* fn, const uint8_t* p) {
+            std::memcpy(&found, p + fn->find_prop(names().make("ReturnValue"))->offset, sizeof found);
+        }));
+        return found;
+    };
+    CHECK(friend_of() == bodies[2]);
+    w.set_vec(bodies[2], "Location", {5000.f, 0, 0});  // too far: the one before
+    CHECK(friend_of() == bodies[1]);
+    w.destroy(minds[1]);
+    CHECK(w.controller_list() == std::vector<Object*>({minds[2], minds[0]}));
+    CHECK(friend_of() == bodies[0]);
 }
 
 // The real sequences of a map for the same program. ME_KISMET_REAL=OUT, ME_KISMET_MAPS=the map.

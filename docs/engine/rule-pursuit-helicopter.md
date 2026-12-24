@@ -3,7 +3,7 @@ title: A pursuit helicopter can change its target between air nodes
 kind: rule
 scope: game
 status: host-proven
-commits: [6e8c515b, 289cbdc8, 83b09d42, ecdc247f, d1347786, 64585450, ac148c8c, 20c2dc0a, 470e48f3, 40c786ac, e717bb3c, 544f3562, 0238d8a9]
+commits: [6e8c515b, 289cbdc8, 83b09d42, ecdc247f, d1347786, 64585450, ac148c8c, 20c2dc0a, 470e48f3, 40c786ac, e717bb3c, 544f3562, 0238d8a9, f0e5237d]
 files: [src/core/me_helicopter.cpp, src/core/me_helicopter_route.cpp, src/core/me_ai.cpp, src/core/me_path.cpp, src/core/natives_engine.cpp, src/core/world.cpp, src/core/kismet.cpp, tools/me_route_aircraft.h, tests/unit/test_me_helicopter.cpp, tests/unit/test_me_sp01_kismet_ai.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
@@ -34,7 +34,9 @@ after the turn. See [the drawing rule](rule-list-every-animated-actor.md) for th
 crew and transform between skin updates, and [the native report](rule-name-missing-native-ticks.md)
 for partial implementations.
 
-The flight and the way keep the order and the rounding of the PC sums (0238d8a9).
+The flight and the way keep the order and the rounding of the PC sums (0238d8a9). So does the time that a way may take
+(01024020, f0e5237d): the length is summed in double, and the half second and the two seconds are added one after the other. Before, the
+last bit of that time could differ.
 
 ## Why it is safe
 Only the helicopter uses the air search. The cache release applies to every controller that calls
@@ -43,6 +45,8 @@ object reference for streaming. Flight waits for an enemy and still uses checked
 The level departure test covers the factory's aircraft and team independently of flight.
 
 ## Proof
+Bench case `helicopter_time` (01024020): 3,000 random ways, speeds and turns, the same bits.
+
 The four `me_helicopter_` tests compare 36 states with the emulated PC routine, up to 240 steps.
 Disabling translation fails all four. In `me_flight_helicopter_changes_its_mind_far_from_every_node`
 the test moves the player between two positions and aborts moves at speed. It measures the longest

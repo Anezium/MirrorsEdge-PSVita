@@ -55,7 +55,7 @@ All 50 Matinees together carry 230 tracks:
 | Engine.InterpTrackFaceFX | 4 | no (FaceFX) |
 | Engine.InterpTrackDirector | 3 | streaming view and live camera target |
 | Engine.InterpTrackVisibility | 2 | yes |
-| Engine.InterpTrackFade | 1 | no (post process) |
+| Engine.InterpTrackFade | 1 | value yes (`me_camera_fade`), not drawn yet |
 
 Group actors are bound through the `SeqAct_Interp` variable links: the link
 desc "Data" holds the `InterpData` object directly in this cook (not a
@@ -171,8 +171,9 @@ Implemented:
   `bUseQuatInterpolation`, `bDisableMovement`, zero-key tracks dropped, `Physics = PHYS_Interpolating`
   and the saved physics restored on completion.
 - Float, vector, colour and linear-colour property tracks writing
-  `PropertyName` on the group actor (float/byte/int/bool and Vector/FColor/
+  `PropertyName` on each actor of the group or on one of its components (`Component.Property`; float/byte/int/bool and Vector/FColor/
   FLinearColor structs).
+- Material (number and colour) and particle parameter tracks.
 - Event tracks (`EventTrack` keys, forward/backward and jump flags, owning
   action's named output links) and visibility tracks (`bHidden`).
 - For level streaming, the latest active Director with a resolvable camera

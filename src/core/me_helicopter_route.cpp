@@ -517,11 +517,20 @@ void me_tick_dynamic_anchor(World& w, Object* node) {
         return path && start_of(path) == node;
     };
     if (uses(w.get_object(node, "CurrentUser"))) return;
-    auto* controllers = w.linker().find_class("Engine.Controller");
-    size_t next = 0;
-    while (auto* bot = w.next_actor_of_class(controllers, &next))
+    for (auto* bot : w.controller_list())
         if (uses(bot)) return w.set_object(node, "CurrentUser", bot);
     w.destroy(node);
+}
+
+// 00F2EE30 and AVehicle 01024020: twice the time at 60% of the ground speed, and time to turn.
+float me_helicopter_move_time(World& w, Object* pawn, Vec3 way) {
+    const float speed = w.get_float(pawn, "DesiredSpeed") * w.get_float(pawn, "GroundSpeed");
+    const float away = float(std::sqrt(double(way.x) * way.x + double(way.y) * way.y + double(way.z) * way.z));
+    const float timer = (speed > 0.f ? away * 2.f / (speed * .6f) + .5f : .5f) + 2.f;
+    float nose[3];
+    const auto turn = w.get_rot(pawn, "Rotation");
+    rot_to_vector(turn.pitch, turn.yaw, nose);
+    return way.x * nose[0] + way.y * nose[1] + way.z * nose[2] < 0.f ? timer + w.get_float(pawn, "TurnTime") : timer;
 }
 
 // AController::execMoveToward (00FA7B00) for the aircraft.
@@ -532,18 +541,7 @@ void me_helicopter_move_toward(Vm& vm, Object* bot, Object* pawn, Object* goal, 
     w.set_float(pawn, "DesiredSpeed", w.get_float(pawn, "MaxDesiredSpeed"));
     w.set_object(bot, "MoveTarget", goal);
     if (!w.get_bool(bot, "bIgnoreMovementFocus")) w.set_object(bot, "Focus", focus ? focus : goal);
-    // 00F2EE30 and AVehicle 01024020: twice the time at 60% of the ground speed, and time to turn.
-    float timer = 1.2f;
-    if (!apt::is_a(goal, "Pawn")) {
-        const Vec3 way = minus(air.at(goal), air.here);
-        const float speed = w.get_float(pawn, "DesiredSpeed") * w.get_float(pawn, "GroundSpeed");
-        timer = speed > 0.f ? length(way) * 2.f / (speed * .6f) + 2.5f : 2.5f;
-        float nose[3];
-        const auto turn = w.get_rot(pawn, "Rotation");
-        rot_to_vector(turn.pitch, turn.yaw, nose);
-        if (way.x * nose[0] + way.y * nose[1] + way.z * nose[2] < 0.f) timer += w.get_float(pawn, "TurnTime");
-    }
-    w.set_float(bot, "MoveTimer", timer);
+    w.set_float(bot, "MoveTimer", apt::is_a(goal, "Pawn") ? 1.2f : me_helicopter_move_time(w, pawn, minus(air.at(goal), air.here)));
     const Vec3 to = air.destination(goal);
     w.set_vec(bot, "Destination", to);
     w.set_vec(bot, "AdjustLoc", to);

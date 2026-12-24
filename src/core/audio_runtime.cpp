@@ -4069,11 +4069,7 @@ void AudioRuntime::kismet_play_sound(Object* op, const std::vector<Vec3>& offset
     std::vector<Object*> targets = sound_targets(op, &linked);
     // The linked actors only say that the sound has a place: a guard near the player speaks, or nobody.
     if (linked && op->cls->path() == "TdGame.SeqAct_TdPlaySoundOnRandomAI") {
-        std::vector<Object*> controllers;
-        const auto* type = lk_.find_class("Engine.Controller");
-        for (size_t i = world_.actors().size(); i-- > 0;)
-            if (auto* c = world_.actors()[i]; c && c->is_a(type) && world_.is_live(c)) controllers.push_back(c);
-        auto* speaker = me_sound_speaker(world_, op, controllers);
+        auto* speaker = me_sound_speaker(world_, op, world_.controller_list());
         if (!speaker) return;
         targets.assign(1, speaker);
     }

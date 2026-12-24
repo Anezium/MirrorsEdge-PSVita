@@ -55,6 +55,19 @@ struct MeScreenFade {
     void death_terms(float out[3]) const;
 };
 
+// The fade of the camera of the player, from a scene (InterpTrackFade) or from SeqAct_CameraFade. The PC mixes it in its
+// tone mapping, 0x012d64e0, on the linear colour after the desaturation and before the display gamma and the colour
+// curves: colour (1 - amount) + color amount.
+struct MeCameraFade {
+    float amount = 0.f;  // 0: nothing to draw
+    float color[3]{};    // FadeColor / 255 as it is, linear
+};
+MeCameraFade me_camera_fade(World& w);
+// 0x00e46c20: a scene moves the fade. `at` is the value of its curve.
+void me_track_camera_fade(World& w, Object* controller, float at);
+// 0x00e50570: the scene ends.
+void me_end_camera_fade(World& w, Object* controller, bool persist);
+
 // The PC gives its player the chain Startup_INT.FX_PostProcess. The scripts of the HUD look there for the effects
 // they show, and show nothing without them. The fade and the death of that chain are drawn. The values of a hit are
 // ready in MeHitPicture.
