@@ -342,7 +342,8 @@ class Machine:
             self.written.setdefault(at + k, old[k])
 
     def on_thread(self, uc, access, at, size, value, user):
-        self.stop(f'touches {at:08x}, a field of no object')
+        if at not in self.readable:  # a case can give one word there, for a pointer that stays None and is only handed on
+            self.stop(f'touches {at:08x}, a field of no object')
 
     def on_invalid(self, uc, access, at, size, value, user):
         self.stop(f'touches {at:08x}, an address that does not exist')

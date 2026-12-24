@@ -233,7 +233,10 @@ def cases(case, tables):
 
     # All the places of the only level of the first two chapters that has some.
     data = pathlib.Path(WORK) / 'plaza.json'
-    if data.exists():
+    if not data.exists():
+        for part in range(PARTS):
+            case(f'cover_plaza_{part}', 0x12D9440, 0x12D95CB, src, {}, [], [], title='UTdCover::FindClosestUsableCover', missing=f'no {data.name} in PC_BENCH_WORK, the places of Escape_Plaza_Spt')
+    else:
         plaza(case, json.loads(data.read_text()), tables, code=[LOCATION, ROTATION, FACING, MATRIX, LIMITS, RESTRAINTS, MINIMUM, DIRECTION_VALID, FRIENDS, IGNORE,
                                                               VALID, QUALITY, DIRECTION, ROTATION_OF] + CLAIM + RANGE, src=src)
 

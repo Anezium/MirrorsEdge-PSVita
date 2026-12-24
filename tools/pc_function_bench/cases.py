@@ -726,7 +726,7 @@ case('last_seen', 0x1248940, 0x1248B5D, 'src/core/me_ai.cpp:730',
      refs={'self.WorldInfo': 'level', 'level.NavigationPointList': 'jump0', 'jump0.nextNavigationPoint': 'jump1', 'jump1.nextNavigationPoint': 'path',
            **{x: y for i, n in enumerate(JUMPS) for x, y in ((f'spec{i}.Start', n), (f'spec{i}.End', 'end_' + n), (f'{n}.PathList[0]', f'spec{i}'), (f'{n}.CollisionComponent', 'body'))}, 'jump0.Destination': 'end_jump0', 'jump1.Destination': 'end_jump1'},
      arrays={f'{n}.PathList': 1 for n in JUMPS}, classes={'jump0': 0x205637C, 'jump1': 0x205637C, 'path': 0}, blocks={'octree': 0x180}, readable=['octree'], scratch={0: 4},
-     globals={0x1FFBCA4: 0, 0x1F75D50: bits(700.), 0x1F75D4C: bits(.8), 0x1F78AA0: 0, 0x2018708: 0}, tables={SINES: SINE_TABLE},
+     globals={0x1FFBCA4: 0, 0x1F75D50: bits(700.), 0x1F75D4C: bits(.8), 0x1F78AA0: 0, 0x2018708: 0}, tables={SINES: SINE_TABLE, 0x124: bytes(4)},  # the octree that is None: the PC only hands the word on, to the stub of the search
      code=[(0x12468D0, 0x1246A98), (0x1246AB0, 0x1246B77), (0x1246B80, 0x1246C2A), (0x12481F0, 0x12486C5), (0x1172060, 0x1172130), (0x4A0D70, 0x4A0F10)],
      stubs={0xC14910: Stub('the ray to the floor', 7, floor_ray), 0x48DAB0: Stub('an empty hit', 2, lambda m, this, args: this), 0xEAA8A0: Stub('the nodes around', 3, nearby), 0x404320: Stub('free', 1, zero),
             0xEAB0B0: Stub('the link to', 1, lambda m, this, args: next(m.objects[f'spec{i}'] for i, n in enumerate(JUMPS) if m.objects[n] == this)), 0x1247AC0: path_cast('TdMoveReachSpec', 'spec0', 'spec1')})

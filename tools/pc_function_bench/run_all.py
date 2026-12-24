@@ -65,6 +65,7 @@ def main():
     todo, rows, t0 = a.names or names, {}, time.time()
     before = {r['case']: r for r in read(a.before)} if a.before else {}
     todo = sorted(todo, key=lambda n: -float(before.get(n, {}).get('seconds') or 0))  # the long ones first
+    wanted = expected(a.tables)  # read first: a wrong path must not cost a run
     left = list(todo)
     while left:  # a worker that dies takes the others of its pool with it: they start again, one at a time
         jobs = a.jobs if left == todo else 1
@@ -78,7 +79,6 @@ def main():
                         case = next(c for c in CASES if c.name == running[f])
                         rows[running[f]] = dict.fromkeys(HEAD, '') | dict(case=case.name, address=f'0x{case.pc:08x}', title=case.title, verdict='not run', note='the program of the bench died')
         left = [n for n in left if n not in rows]
-    wanted = expected(a.tables)
     here = {(r['address'], r['title']) for r in rows.values()}
     addresses = {r['address'] for r in rows.values()}
     for r in rows.values():

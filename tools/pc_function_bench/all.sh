@@ -8,5 +8,4 @@ build=$(cd "$1" && pwd); out=$2; shift 2
 case $out in /*) ;; *) out=$PWD/$out ;; esac
 nice -n 5 ninja -j2 -C "$build" pc_function_host > "$out.build.log" 2>&1 || { grep -m20 -E 'error|Undefined|duplicate' -A6 "$out.build.log"; exit 2; }
 export PC_BENCH_HOST=$build/pc_function_host PYTHONDONTWRITEBYTECODE=1
-cd "$here"
-exec nice -n 5 "${PC_BENCH_PYTHON:-python3}" run_all.py --jobs "${PC_BENCH_JOBS:-2}" --out "$out" "$@"
+exec nice -n 5 "${PC_BENCH_PYTHON:-python3}" "$here/run_all.py" --jobs "${PC_BENCH_JOBS:-2}" --out "$out" "$@"

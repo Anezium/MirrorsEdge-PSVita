@@ -89,7 +89,8 @@ class Case:
     def __init__(self, name, pc, end, ours, objects, inputs, outputs, host=None, args=(), ret=None, refs=None, arrays=None,
                  blocks=None, readable=(), code=(), stubs=None, globals=None, scratch=None, title='', this='self', host_args=None, thresholds=(), shape=None,
                  note='', outer=None, ignored=None, tables=None, rows=None, elements=None, near=None, lists=None, turns=(), classes=None, same_estimate=False,
-                 setup=None, sample=0, finish=None, read_after=(), edges=True, words=None, pointers=None, then=(), after=None, empty=()):
+                 setup=None, sample=0, finish=None, read_after=(), edges=True, words=None, pointers=None, then=(), after=None, empty=(), missing=''):
+        self.missing = missing  # what the case needs and this machine does not have: it cannot run, and is red
         self.sample = sample  # a slow case: this many of its inputs, drawn at random
         self.setup = setup  # called before each run of the PC with the machine: writes what the inputs cannot say, an octree
         self.after = after  # called after each run of the PC with the machine: turns what it left in memory into records
@@ -116,6 +117,8 @@ class PcSide:
     """Places the memory of a case and runs its rows."""
     def __init__(self, case, layout, image):
         self.case = case
+        if case.missing:
+            raise BenchFailure(case.missing)
         m = self.m = Machine(layout, image, WORK / 'estimate.dll')
         m.same_estimate = case.same_estimate
         # 'Class+0x16c' is the virtual function at that place of the class.
