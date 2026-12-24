@@ -103,7 +103,7 @@ void start_stores(Runtime&, Object* client, Object* player);
 bool start_data(Runtime&, Object* player, std::string* error);
 void stop_data(Runtime&);
 // Into the parameter of this native that is a UIProviderScriptFieldValue.
-void give_value(Vm&, const char* native, uint8_t* out, const FieldValue& value);
+void give_value(Vm&, const char* native, uint8_t* out, Name tag, const FieldValue& value);
 Runtime* data_runtime();  // the one between start_data and stop_data: script natives get none
 
 // Every setting at the value a new player has (011b9780).
@@ -111,6 +111,7 @@ void profile_defaults(World& world, Object* profile);
 
 // The settings of a profile, by the number of the PC. False when the profile has no such setting.
 bool setting_number(const Object* profile, int32_t id, float& out);
+bool setting_whole(const Object* profile, int32_t id, int32_t& out);  // a set of bits, which a float cannot hold
 bool setting_choice(const Object* profile, int32_t id, int32_t& out);  // 01018350: one with named values
 bool setting_default(const Object* profile, int32_t id, float& out);
 bool setting_limits(const Object* profile, int32_t id, float& low, float& high);

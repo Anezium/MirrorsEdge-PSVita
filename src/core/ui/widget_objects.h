@@ -2,6 +2,7 @@
 // rules of widget_text, widget_image and widget_style. Only widget_*.cpp includes this.
 #pragma once
 
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -33,6 +34,9 @@ struct TextLook {
     void open_font(Object* font);
     void close_font();
     bool color(const std::string& field);
+    // A markup of a store, with the search of a style or of a font by its name.
+    bool style_markup(const std::string& field, const std::function<bool(const std::string&, StyleValue&)>& find);
+    bool font_markup(const std::string& field, const std::function<Object*(const std::string&)>& find);
 };
 
 // What the PC keeps in the UIString of a component.

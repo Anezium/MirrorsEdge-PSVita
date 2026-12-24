@@ -15,6 +15,8 @@ OPEN_STYLE, CLOSE_STYLE, OPEN_FONT, CLOSE_FONT, START = 0xCA9AE0, 0xCABC30, 0xCA
 OPTIONS, LISTED, CHOSEN, CHOOSE, FIND = 'UUIDataStore_TdStringList', 0x1288010, 0x128B430, 0x128B530, 0x12880E0
 ALIASES, GAME_ALIASES = 'UUIDataStore_StringAliasMap', 'UUIDataStore_TdStringAliasMap'
 REGISTERED, MEANT, MEANING = 0xCD66F0, 0xCCB0B0, 0xCB37B0
+START_STORES = 0xCCD750
+STYLE_MARKUP, FONT_MARKUP = 0xC50EA0, 0xCB5B40
 STYLE, FONT = 0x100, 0x200  # the numbers of styles and fonts, as addresses nobody reads
 
 
@@ -65,6 +67,40 @@ def compare(path):
         pc.write(pc.this() + 0x30, '<I', FONT + n)
         return 1
     pc.answer(0xC50840, 2, style, 8)
+    # A style and a font are found by a name that is their number; the style 6 has no data for the state.
+    pc.answer(0xC47D90, 2, lambda a: (lambda t: 0x1000 + int(t) if t in tuple('123456') else 0)(pc.names.get(a[0], '')), 8)
+    pc.answer(0xC4FE80, 1, lambda a: STYLE + pc.this() - 0x1000 if pc.this() < 0x1006 else 0, 4)
+    pc.answer(0xAF88E0, 5, lambda a: FONT + 10 + int(pc.text(a[1])) if pc.text(a[1]) in tuple('12345') else 0, 0)
+    for number in '1234567':
+        pc.name(number)
+    # A class is its place in the list, from 1; a store of it has the tag of the class.
+    kinds, told = {}, []
+    pc.write(0x1FFCA0C, '<I', 1)
+    pc.answer(0x1112BB0, 6, lambda a: kinds.get(pc.text(a[2]), (0, 0))[0], 0)
+    nothing = pc.thunk(0, lambda a: 0, 0)
+    pc.answer(0x10FC960, 1, lambda a: default, 4)
+
+    def tag_of(a):
+        pc.write(a[0], '<II', pc.read(pc.this() + 0x58, '<I'), 0)
+        return a[0]
+    store_table = pc.new('<100I', *[nothing] * 100)
+    default = pc.new('<I', store_table)
+    pc.write(store_table + 0x158, '<I', pc.thunk(1, tag_of, 4))
+    pc.write(store_table + 0x14C, '<I', pc.thunk(1, lambda a: 0, 4))
+
+    def make_store(a):
+        name, tag = next((k, v[1]) for k, v in kinds.items() if v[0] == a[0])
+        at = pc.alloc(0x100)
+        pc.write(at, '<I', store_table), pc.write(at + 0x58, '<I', tag)
+        told.append((at, name))
+        return at
+    pc.answer(0xCCA460, 1, make_store, 4)
+    for r in rows:
+        if r[0] == 'client':
+            for one in r[1:]:
+                name, tag = one.split('|')
+                if tag != '-':
+                    kinds.setdefault(name, (0x100 + len(kinds), 0 if tag == 'None' else pc.name(tag)))
     pc.mark()
     checked, wrong, look = 0, 0, 0
     for line, row in enumerate(rows):
@@ -80,6 +116,19 @@ def compare(path):
                 node = pc.read(value + 0x3C, '<I')
                 mine = [int(answer != 0), *(pc.read(node + 0x2C, '<II') if node else (0, 0))]
             theirs = row[2:]
+        elif row[0] == 'client':
+            pc.reset()
+            told.clear()
+            asked = [w for one in row[1:] for w in pc.string(one.split('|')[0])]
+            client = pc.alloc(0x100)
+            pc.uc.mem_write(client, bytes(0x100))
+            pc.write(client + 0x3C, '<III', pc.new('<%dI' % len(asked), *asked) if asked else 0, len(row) - 1, len(row) - 1)
+            pc.call(START_STORES, client)
+            continue
+        elif row[0] == 'stores':
+            data, count = pc.read(client + 0x48, '<II')
+            mine = [dict(told)[pc.read(data + 4 * i, '<I')] for i in range(count)]
+            theirs = row[1:]
         elif row[0] == 'options':
             pc.reset()
             o, stored = pc.object(OPTIONS), []
@@ -157,7 +206,7 @@ def compare(path):
             pc.call(START, look, base, 0)
             continue
         elif row[0] == 'change':
-            what, n = int(row[1]), int(row[2])
+            what, n, answer = int(row[1]), int(row[2]), 1
             if what < 2:
                 pc.call(OPEN_STYLE, look, STYLE + n)
             elif what == 2:
@@ -166,9 +215,11 @@ def compare(path):
                 pc.call(OPEN_FONT, look, FONT + 10 + n)
             elif what == 5:
                 pc.call(CLOSE_FONT, look, 0)
+            elif what > 6:
+                answer = int(pc.call(STYLE_MARKUP if what == 7 else FONT_MARKUP, 0x100, pc.new('<III', *(pc.string(row[3][1:]) if row[3][1:] else (0, 0, 0))), look) != 0)
             else:
                 pc.call(COLOR, 0, pc.new('<III', *pc.string(row[3][1:])), look)
-            mine = [*pc.read(look, '<4I'), pc.read(look + 0x30, '<I') - FONT + 100]
+            mine = [*pc.read(look, '<4I'), pc.read(look + 0x30, '<I') - FONT + 100, answer]
             theirs = row[4:]
         else:
             continue

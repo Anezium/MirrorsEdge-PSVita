@@ -785,6 +785,12 @@ void profile_defaults(World& world, Object* profile) {
 bool setting_number(const Object* profile, int32_t id, float& out) {
     return Settings(const_cast<Object*>(profile)).ranged(id, out);
 }
+bool setting_whole(const Object* profile, int32_t id, int32_t& out) {
+    const auto held = Settings(const_cast<Object*>(profile)).data(id);
+    if (!held || *held.type != Int32) return false;
+    out = held.whole();
+    return true;
+}
 bool setting_choice(const Object* profile, int32_t id, int32_t& out) {
     const auto data = held(const_cast<Object*>(profile), id, IdMapped);
     if (data) out = data.whole();
