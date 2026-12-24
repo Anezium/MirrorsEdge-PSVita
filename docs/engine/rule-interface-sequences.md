@@ -3,7 +3,7 @@ title: Events of the interface run their operations at the next step of time, as
 kind: rule
 scope: engine
 status: host-proven
-commits: [fac5b24e]
+commits: [526df8f5]
 files: [src/core/ui/base_sequence.cpp, src/core/ui/base_scene.cpp, tools/ui_tree_bench/sequences.py]
 games: [Mirror's Edge]
 ---
