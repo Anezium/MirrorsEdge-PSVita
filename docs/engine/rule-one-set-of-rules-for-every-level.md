@@ -45,6 +45,8 @@ The levels of the other game do not create a `MeWorld`.
 - The 11 tapes `sp00_*` recorded on the PC, played by us before and after: the same bytes.
 - `me_course`, 6 seeds at 30 and at 60 Hz: 12 runs reach Celeste, with the same bytes before and after.
 - `me_sp01_vita_rooftop_escape_sp00` sweeps the roof with the general movement: other contacts, still never trapped.
+- Function bench, 459 cases with the switch on: 421 give the bits of the PC and 4 cannot run. The cases that differ give
+  the same differences with the switch off.
 - All 9 attach and teleport nodes of the tutorial, started one by one, move the same actors to the same places.
 
 ## Limits and reuse
