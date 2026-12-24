@@ -24,7 +24,6 @@ constexpr Gap kTicks[] = {
     {"TdAIManager", "Tick", 0x01248110, "grenades and the slower turns near a melee"},
     {"TdAIVoiceOverManager", "TickSpecial", 0x012491C0, "the queue of the policemen's voice lines"},
     {"TdBotPawn", "TickSpecial", 0x01233B30, "the leg yaw and the root of a turn animation"},
-    {"TdWeapon", "TickSpecial", 0x0120C990, "delayed impact effects"},
     {"TdHUD", "TickSpecial", 0x012679D0, "the focus distance, and the full-screen effects other than the fade and the death"},
     {"TdDirectionalFlareEmitter", "TickSpecial", 0x011B3270, "the brightness of the flare"},
     {"TdGhostManager", "Tick", 0x011BC890, "the recording of a time trial ghost"},

@@ -1,6 +1,7 @@
 #include "arrival_timing.h"
 #include "activation_timing.h"
 #include "world.h"
+#include "me_weapon_tick.h"
 #include "script_profile.h"
 #include "core/sphinx/world_service.h"
 #include "actor_collision.h"
@@ -1371,7 +1372,7 @@ enum TickRole : uint16_t {
     TickMelee = 1u << 3, TickNpcProjectile = 1u << 4, TickAliceProjectile = 1u << 5,
     TickPepperProjectile = 1u << 6, TickCamera = 1u << 7, TickTdAI = 1u << 8,
     TickHelicopter = 1u << 9, TickPilot = 1u << 10, TickAnchor = 1u << 11,
-    TickTdAIManager = 1u << 12, TickTdHud = 1u << 13, TickHeliSniper = 1u << 14,
+    TickTdAIManager = 1u << 12, TickTdHud = 1u << 13, TickHeliSniper = 1u << 14, TickTdWeapon = 1u << 15,
 };
 }
 
@@ -1396,6 +1397,7 @@ uint16_t World::tick_class_roles(const Class* cls) {
         if (base == dynamic_anchor_class_) roles |= TickAnchor;
         if (base == td_ai_manager_class_) roles |= TickTdAIManager;
         if (base == td_hud_class_) roles |= TickTdHud;
+        if (base == td_weapon_class_) roles |= TickTdWeapon;
     }
     entry = {cls, roles};
     if (iterating_me_actors_ && gap_classes_.insert(cls).second) me_note_tick_gaps(*this, cls);
@@ -1637,6 +1639,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         dynamic_anchor_class_ = iterating_me_actors_ ? lk_.find_class("Engine.DynamicAnchor") : nullptr;
         td_ai_manager_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdAIManager") : nullptr;
         td_hud_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdHUD") : nullptr;
+        td_weapon_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdWeapon") : nullptr;
         fight_binding_revision_ = lk_.binding_revision();
         tick_class_bindings_.fill({});
     }
@@ -1801,6 +1804,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         if ((roles & TickHelicopter) && is_live(a)) me_tick_helicopter(*this, a, dt);
         if ((roles & TickAnchor) && is_live(a)) me_tick_dynamic_anchor(*this, a);
         if ((roles & TickTdHud) && is_live(a)) me_tick_hud(vm_, a, dt);
+        if ((roles & TickTdWeapon) && is_live(a)) me_tick_weapon(*this, a, dt);
         // The PC ticks the components of an actor before the next actor: a
         // clip his controller starts later in this frame moves from the next.
         if (iterating_me_actors_ && (roles & TickPawn) && is_live(a) && animtree_ticks_with_actor(*this, a)) {
