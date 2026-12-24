@@ -8,6 +8,12 @@
 
 namespace amr {
 
+// The yaw of FVector::Rotation (0116E670) to the last bit: in doubles until one last float, then to the nearest, halves to even.
+inline int32_t pc_yaw_of(float x, float y) {
+    const float yaw = float(detmath::atan2(double(y), double(x)) * 65535. * .15915494309189535);
+    return int32_t(std::nearbyint(yaw));
+}
+
 // ATdBotPawn updates angular speed at 300 Hz, separately from the forward
 // acceleration, which uses the pawn's whole script tick. The tuning values
 // below come from the live pawn (an AI template can change them).

@@ -30,6 +30,7 @@ using path::reach_spec;
 using path::endpoint;
 
 constexpr int kBlocked = 10000000;
+constexpr float kUnitsPerDegree = 182.044449f;  // at 01B0C864, not quite 65536 / 360
 int integer(World& w, Object* o, const char* field) {
     auto* p = w.prop_of(o, field);
     int32_t n = 0;
@@ -823,6 +824,25 @@ bool stop_moving(World& w, Object* bot, Object* pawn, Vec3 delta, float away) {
     return true;
 }
 
+// 01234440. A policeman who runs away from where he must go turns round in his run (44), carried by a clip.
+bool turn_running(World& w, Object* bot, Object* pawn, Vec3 point, float away) {
+    if (w.get_byte(pawn, "CurrentWalkingState") != 4 || w.get_bool(pawn, "bIsWalking") ||
+        (w.get_bool(pawn, "bRunPastNode") && away < 100.f)) return false;
+    auto* goal = w.get_object(bot, "MoveGoal");
+    const Vec3 end = goal ? w.get_vec(goal, "Location") : w.get_vec(bot, "MovePoint"), at = w.get_vec(pawn, "Location");
+    if (w.get_byte(pawn, "MovementState") != 1 || !can_do_move(w, pawn, 44)) return false;
+    // Only the end of the order has to be more than 100 away.
+    if (point.x == end.x && point.y == end.y && point.z == end.z) {
+        const double x = end.x - at.x, y = end.y - at.y;
+        if (!(std::sqrt(x * x + y * y) > 100.)) return false;
+    }
+    const float turn = std::abs(float(MeBotTurn::wrap(pc_yaw_of(point.x - at.x, point.y - at.y) - w.get_rot(pawn, "Rotation").yaw)) * (360.f / 65536.f));
+    if (!(turn > (w.get_bool(bot, "bFirstMoveTowards") ? 90.f : 125.f))) return false;
+    set_move(w, pawn, 44);
+    w.set_bool(pawn, "bRunPastNode", false);
+    return true;
+}
+
 void steer(World& w, Object* bot, Object* pawn, Vec3 toward, float dt) {
     const auto state = w.get_byte(pawn, "MovementState");
     auto rotation = w.get_rot(pawn, "Rotation");
@@ -993,6 +1013,9 @@ bool walk_toward(World& w, Object* bot, Object* pawn, Vec3 point, Object* goal) 
         if (!adjusting && goal) advance_route(w, bot, pawn);
         return true;
     }
+    // 011E7E40: not while he lines up with a special move.
+    if (!w.get_bool(bot, "bWaitForRotation") && !w.get_bool(bot, "bIsWalkingToNode") &&
+        turn_running(w, bot, pawn, point, away)) return false;
     if (state == 1 && !adjusting && goal && pass_node(w, bot, pawn, at, point, away)) return true;
     steer(w, bot, pawn, direction(at, aim), dt);
     if (adjusting || !goal || !apt::is_a(goal, "Pawn")) return false;
@@ -1161,6 +1184,14 @@ void me_tick_bot_gait(World& w, Object* pawn, Object* move, float dt) {
                         std::memcpy(args + p->offset, &track, sizeof track);
             });
         }
+    } else if (state == 44) {
+        // 0120B770. What the clip lacks of the turn, at a steady rate.
+        if (!w.get_bool(pawn, "bIsUsingRootRotation")) return;
+        auto turned = w.get_rot(pawn, "Rotation");
+        turned.yaw += ue_trunc(w.get_float(move, "RotationCompensationRate") * dt * kUnitsPerDegree);
+        w.set_rot(pawn, "Rotation", turned);
+        set_int(w, pawn, "LegRotation", turned.yaw);
+        return;
     } else {
         return;
     }
