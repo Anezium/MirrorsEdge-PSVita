@@ -5178,7 +5178,10 @@ void pursuit_obstacles(const char* chapter, const char* save, bool jumps, int ex
     if (!game.resume_checkpoint(save, why)) throw std::runtime_error(why);
     struct Crossing {
         Object *pawn, *spec, *goal;
+        std::vector<Object*> later;  // the nodes of his route after the goal
         bool started = false, finish = false, fell = false, landed = false;
+        bool beside = false;         // the last tick that his place was taken, he stood beside the goal
+        int placed = 0;              // that tick
     };
     std::vector<Crossing> crossings;
     auto* pursuit = w.linker().find_class("TdSpContent.TdBotPawn_PursuitCop");
@@ -5199,7 +5202,17 @@ void pursuit_obstacles(const char* chapter, const char* save, bool jumps, int ex
                 (!jumps || w.get_bool(spec, "MustJump")) &&
                 std::none_of(crossings.begin(), crossings.end(), [&](const Crossing& c) {
                     return c.pawn == pawn && c.spec == spec;
-                })) crossings.push_back({pawn, spec, goal});
+                })) {
+                Crossing c{pawn, spec, goal};
+                const auto route = apt::property(bot, "RouteCache");
+                bool after = false;
+                for (int i = 0; i < route.array().num; ++i) {
+                    auto* node = route.element(i).object();
+                    if (after && node) c.later.push_back(node);
+                    after |= node == goal;
+                }
+                crossings.push_back(c);
+            }
             for (auto& c : crossings) {
                 if (c.pawn != pawn || c.landed) continue;
                 if (c.spec == spec && goal == c.goal && anchor != c.goal && move &&
@@ -5208,10 +5221,23 @@ void pursuit_obstacles(const char* chapter, const char* save, bool jumps, int ex
                 if (move && apt::is_a(move, "TdMove_FallingBot")) c.fell = true;
                 if (move && apt::is_a(move, jumps ? "TdMove_BotLanding" : "TdMove_GrabPullUpBot"))
                     c.finish = true;
-                if (c.finish && !c.fell && anchor == c.goal && w.get_byte(pawn, "Physics") == 1) {
+                // The end of a landing can drop two nodes in one tick, the goal of the jump and the next one: the PC asks
+                // twice in the same poll (0x00ef8370, 0x00fa7b00), first for the jump (0x011ef480), then for the landing
+                // (0x011efca0). His anchor is then a later node of the route, and he goes on to another one. In that same
+                // tick 0x01237090 can put a policeman whom she does not see on that later node, hundreds of units away. So
+                // his place is taken on the last tick of the landing, and his anchor on that tick or the next one.
+                const bool on_foot = w.get_byte(pawn, "Physics") == 1;
+                const bool landing = move && apt::is_a(move, "TdMove_BotLanding");
+                if (on_foot && (landing || !jumps)) {
                     const auto p = w.get_vec(pawn, "Location"), q = w.get_vec(c.goal, "Location");
                     const auto extent = actor_shape(w, pawn).half_extent;
-                    c.landed = std::abs(p.z - q.z) < extent.z && std::hypot(p.x - q.x, p.y - q.y) < 2 * extent.z;
+                    c.beside = std::abs(p.z - q.z) < extent.z && std::hypot(p.x - q.x, p.y - q.y) < 2 * extent.z;
+                    c.placed = frame;
+                }
+                const bool passed_on = jumps && goal != c.goal &&
+                                       std::find(c.later.begin(), c.later.end(), anchor) != c.later.end();
+                if (c.finish && !c.fell && (anchor == c.goal || passed_on) && on_foot) {
+                    c.landed = c.beside && c.placed >= frame - 1;
                 }
             }
         }
