@@ -126,6 +126,8 @@ const pcbench::Register crossfade("crossfade", [](Bench& b) {
     im.blends.resize(3);
     im.has_blend = {1, 0, 0};
     im.nodes.resize(3);
+    im.node_props.resize(3);
+    if (im.kinds[0] == Kind::PerBone) im.node_props[0].child2_weight = prop(node, "Child2Weight");
     im.root_index = 0;
     im.tick_order = {{node, &tree->fields, 0}};
     im.tick_place = {0, 1, 2};
@@ -204,8 +206,8 @@ const pcbench::Register clip_owner("clip_owner", [](Bench& b) {
     };
 });
 
-// One tick of a sequence that is in no synchronised group.
-const pcbench::Register sequence("tick_sequence", [](Bench& b) {
+// A tree of one sequence, "self", with the clip "clip".
+std::shared_ptr<OneNode> one_sequence(Bench& b) {
     auto tree = std::make_shared<OneNode>(b);
     auto& im = tree->im;
     auto* node = b.object("self");
@@ -222,14 +224,84 @@ const pcbench::Register sequence("tick_sequence", [](Bench& b) {
     im.tick_weights = {0.f};
     im.node_issuing_notifies = {0};
     im.node_sequences = {clip};
+    im.sequence_entries.resize(1);
     im.node_props[0].anim_seq_name = prop(node, "AnimSeqName");
     im.node_sequence_name = {read_name(node, im.node_props[0].anim_seq_name)};
     im.node_props[0].clip = new AnimTreeRuntime::Impl::ClipProps(clip);
+    return tree;
+}
+
+// One tick of a sequence that is in no synchronised group.
+const pcbench::Register sequence("tick_sequence", [](Bench& b) {
+    auto tree = one_sequence(b);
+    auto* node = b.object("self");
     return [&b, tree, node] {
         auto& im = tree->im;
         im.node_relevant = {uint8_t(read_bool(node, tree->fields.relevant))};
         im.tick_weights[0] = read_float(node, tree->fields.weight);
         me_tick_sequence(&im, 0, b.number("dt"), b.number("weight"));
+    };
+});
+
+const pcbench::Register clip_place("clip_place", [](Bench& b) {
+    auto tree = one_sequence(b);
+    return [&b, tree] {
+        tree->im.tick_weights[0] = read_float(b.object("self"), tree->fields.weight);
+        me_set_position(&tree->im, 0, tree->im.seq_states[0], b.number("time"), b.loose("fire"));
+    };
+});
+
+const pcbench::Register clip_time("clip_time", [](Bench& b) {
+    auto tree = one_sequence(b);
+    return [&b, tree] { b.number("ret") = me_playback_length(&tree->im, 0); };
+});
+
+// One tick of a node that keeps the clips of a group in step: three clips, all with weight.
+const pcbench::Register synch("tick_synch", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    auto& im = tree->im;
+    auto* node = b.object("self");
+    auto* mesh = b.object("mesh");
+    im.component = mesh;
+    im.component_owner = prop(mesh, "Owner");
+    im.global_scale = prop(mesh, "GlobalAnimRateScale");
+    im.use_raw = prop(mesh, "bUseRawData");
+    im.force_refpose = prop(mesh, "ForceRefposeCount");
+    im.owner_mesh = prop(im.owner, "Mesh");
+    im.kinds = {Kind::Synch, Kind::Sequence, Kind::Sequence, Kind::Sequence};
+    im.child_indices.resize(4);
+    im.node_props.resize(4);
+    im.node_sequences.resize(4);
+    im.node_sequence_name.resize(4);
+    im.sequence_entries.resize(4);
+    for (int n = 0; n < 3; ++n) {
+        auto* seq = b.object("seq" + std::to_string(n));
+        auto& at = im.node_props[size_t(n) + 1];
+        im.nodes.push_back(seq);
+        at.tick = new AnimTreeRuntime::Impl::TickProps(seq);
+        at.clip = new AnimTreeRuntime::Impl::ClipProps(b.object("clip" + std::to_string(n)));
+        at.anim_seq_name = prop(seq, "AnimSeqName");
+        im.node_indices[seq] = n + 1;
+        im.node_sequences[size_t(n) + 1] = b.object("clip" + std::to_string(n));
+        im.node_sequence_name[size_t(n) + 1] = read_name(seq, at.anim_seq_name);
+    }
+    im.has_sequence = {0, 1, 1, 1};
+    im.seq_states.resize(4);
+    im.node_relevant = {1, 1, 1, 1};
+    im.node_issuing_notifies = {0, 0, 0, 0};
+    im.weight_acc = im.tick_weights = {0.f, 0.f, 0.f, 0.f};
+    bind_synch_node(&im, 0);
+    return [&b, tree, node] {
+        auto& im = tree->im;
+        auto& synch = im.synch_nodes[0];
+        auto& members = *reinterpret_cast<ScriptArray*>(static_cast<uint8_t*>(read_array(node, synch.groups)->data) + synch.seq_nodes->offset);
+        array_resize(members, 3, int32_t(sizeof(Object*)));
+        for (size_t n = 0; n < 3; ++n) {
+            static_cast<Object**>(members.data)[n] = im.nodes[n + 1];
+            im.tick_weights[n + 1] = read_float(im.nodes[n + 1], im.node_props[n + 1].tick->weight);
+        }
+        me_tick_synch_node(&im, 0, b.number("dt"), b.number("weight"));
+        array_resize(members, 0, int32_t(sizeof(Object*)));
     };
 });
 

@@ -105,6 +105,12 @@ case('crossfader', 0xCF5590, 0xCF5675, 'src/core/animtree.cpp:share_two', {'self
      [('first.TotalWeightAccumulator', 'f'), ('second.TotalWeightAccumulator', 'f')] + [(f'self.Children[{c}].{k}', 'f') for c in range(2) for k in ('Weight', 'TotalWeight')], args=['dt', 'dt'], host_args=['dt'], host='crossfade',
      refs={'self.SkelComponent': 'mesh', 'mesh.Owner': 'pawn', 'self.Children[0].Anim': 'first', 'self.Children[1].Anim': 'second'}, arrays={'self.Children': 2}, elements={'self.Children': CHILD},
      code=[(0xCEE0D0, 0xCEE1A3), (0xCEDEF0, 0xCEDF3E), (0xCEDEA0, 0xCEDEE6)], title='UAnimNodeCrossfader::TickAnim with UAnimNodeBlend::TickAnim, no blend running')
+case('mask_share', 0xCEE0D0, 0xCEE1A3, 'src/core/animtree.cpp:me_tick_anim_nodes', {'self': 'AnimNodeBlendPerBone', 'mesh': 'TdSkeletalMeshComponent', 'pawn': 'TdPlayerPawn', 'first': 'TdAnimNodeSequence', 'second': 'TdAnimNodeSequence'},
+     [F('dt', 'f', .001, .1, far=False), F('self.Child2Weight', 'f', 0, 1, edges=[0., .25564, .5, 1.], far=False), F('self.BlendTimeToGo', 'f', choices=[0]),
+      F('self.NodeTotalWeight', 'f', choices=[0x3F800000]), F('self.bRelevant', 'b', choices=[1]), F('first.TotalWeightAccumulator', 'f', choices=[0]), F('second.TotalWeightAccumulator', 'f', choices=[0])],
+     [('first.TotalWeightAccumulator', 'f'), ('second.TotalWeightAccumulator', 'f')] + [(f'self.Children[{c}].{k}', 'f') for c in range(2) for k in ('Weight', 'TotalWeight')], args=['dt', 'dt'], host_args=['dt'], host='crossfade',
+     refs={'self.SkelComponent': 'mesh', 'mesh.Owner': 'pawn', 'self.Children[0].Anim': 'first', 'self.Children[1].Anim': 'second'}, arrays={'self.Children': 2}, elements={'self.Children': CHILD},
+     code=[(0xCEE220, 0xCEE29D), (0xCEDEF0, 0xCEDF3E), (0xCEDEA0, 0xCEDEE6)], title='UAnimNodeBlendPerBone, the weights that its two children get')
 
 # The nodes of a hang, a ledge and a swing, for one whole tick.
 TURN = dict(edges=[0, 16384, -16384, 32768, -32768])

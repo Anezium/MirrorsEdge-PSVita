@@ -104,6 +104,56 @@ std::vector<T> plain_values(Object* node, const char* field) {
 }
 }  // namespace
 
+// 00CF56F0 on the body that each tree was drawn with gives the list in the package. Another body needs its own.
+TEST(me_pose_masks_are_made_on_the_body_that_wears_them) {
+    const char* root = std::getenv("D");
+    if (!root) {
+        amrtest::skip("set D to the data root");
+        return;
+    }
+    MeRuntime runtime;
+    CHECK(runtime.boot(root, "INT", [](const std::string&) {}, MeRuntime::Use::OfflineCook));
+    auto& lk = runtime.linker;
+    std::map<std::string, SkelMesh> bodies;
+    std::vector<Object*> masks;
+    std::string error;
+    for (size_t i = 0; i < lk.packages().size(); ++i)
+        for (auto* object : lk.package_exports(i)) {
+            if (!object || !object->cls || (object->flags & RF_ClassDefaultObject)) continue;
+            const auto cls = names().str(object->cls->name), name = names().str(object->name);
+            if (cls == "AnimNodeBlendPerBone") masks.push_back(object);
+            if (cls == "SkeletalMesh" && (name == "SK_UpperBody" || name == "SK_TKY_Crim_Fixer" || name == "SK_TKY_Cop_Patrol" || name == "SK_Celeste"))
+                CHECK(load_skeletal_bind_pose(lk, object, &bodies[name], &error));
+        }
+    int same = 0, celeste = 0;
+    for (auto* node : masks) {
+        const auto path = node->path();
+        const char* own = path.find("AT_C1P") != std::string::npos ? "SK_UpperBody" : path.find("AT_C3P") != std::string::npos ? "SK_TKY_Crim_Fixer"
+                        : path.find("AT_Cop") != std::string::npos ? "SK_TKY_Cop_Patrol" : nullptr;
+        if (!own || !bodies.count(own)) continue;
+        const auto on = [&](const SkelMesh& mesh, BoneMask& mask) {
+            std::vector<int> first;
+            for (const Name start : plain_values<Name>(node, "BranchStartBoneName"))
+                for (size_t b = 0; b < mesh.bones.size(); ++b)
+                    if (mesh.bones[b].name == names().str(start)) first.push_back(int(b));
+            const auto* below = node->cls->find_prop(names().make("bOnlyJointsBelowParent"));
+            return mask.set_branches(first, bool_get(below, node->props + below->offset), mesh);
+        };
+        BoneMask mask;
+        const auto edge = on(bodies[own], mask);
+        CHECK(mask.weight == plain_values<float>(node, "Child2PerBoneWeight"));
+        CHECK(edge == plain_values<uint8_t>(node, "LocalToCompReqBones"));
+        ++same;
+        if (path.find("AT_C3P") == std::string::npos || !bodies.count("SK_Celeste")) continue;
+        const auto stored = mask.weight;
+        on(bodies["SK_Celeste"], mask);
+        CHECK_EQ(mask.weight.size(), 102u);
+        celeste += !std::equal(mask.weight.begin(), mask.weight.end(), stored.begin());
+    }
+    std::printf("    %d masks as in the package, %d of AT_C3P differ on Celeste\n", same, celeste);
+    CHECK(same > 0);
+}
+
 // The rifle in both hands, on the spot and in a turn of the legs. The clips, their times and the aim come from the
 // table. The masks, the aim poses and the clips come from the game data. The controls on the head and on the left
 // arm (it holds the rifle) come after these nodes and are not made here, so these bones are left out.

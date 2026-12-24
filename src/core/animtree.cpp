@@ -2242,15 +2242,23 @@ void tick_grip(AnimTreeRuntime::Impl* im, AnimTreeRuntime::Impl::LimbControl& c)
     if (time <= 0.f) write_float(c.object, im->control_fields.strength, holds ? 1.f : 0.f);
 }
 
-// The bones around the edge of a mask, on the skeleton of the moment: a
-// policeman gets his own after his tree.
+// UAnimNodeBlendPerBone::InitAnim 00CF59D0: a mask is made from the names of its first bones, on the skeleton of the moment.
+// The list in the package belongs to the body that the tree was drawn with.
 void bind_masks(AnimTreeRuntime::Impl* im) {
     if (im->world->linker().profile() != GameProfile::MirrorsEdge) return;
     for (size_t ni = 0; ni < im->kinds.size(); ++ni) {
         if (im->kinds[ni] != Kind::PerBone) continue;
         Object* node = im->nodes[ni];
-        const auto bones = get_bool(node, "bForceLocalSpaceBlend") ? std::vector<uint8_t>()
-                                                                   : plain_array<uint8_t>(node, "LocalToCompReqBones");
+        std::vector<int> first;
+        if (const auto* list = get_array(node, "BranchStartBoneName"); list && list->data)
+            for (int32_t i = 0; i < list->num; ++i) {
+                Name name;
+                std::memcpy(&name, static_cast<const uint8_t*>(list->data) + size_t(i) * sizeof(Name), sizeof name);
+                const auto found = im->mesh_entry->bone_by_name.find(names().str(name));
+                if (found != im->mesh_entry->bone_by_name.end()) first.push_back(int(found->second));
+            }
+        auto bones = im->masks[ni]->set_branches(first, get_bool(node, "bOnlyJointsBelowParent"), im->mesh_entry->mesh);
+        if (get_bool(node, "bForceLocalSpaceBlend")) bones.clear();
         if (!im->masks[ni]->set_body(bones, im->mesh_entry->mesh))
             im->world->note_once("mask " + node->path() + " does not fit " + im->mesh_object->path() +
                                  ": every bone mixed against its parent");
@@ -2346,6 +2354,25 @@ void list_weapon_poses(AnimTreeRuntime::Impl* im, Object* node) {
 }
 
 void choose_next_clip(AnimTreeRuntime::Impl* im, int ni);
+
+// The fields of an UAnimNodeSynch and of its groups.
+AnimTreeRuntime::Impl::SynchNode& bind_synch_node(AnimTreeRuntime::Impl* im, size_t ni) {
+    im->node_props[ni].synch_index = int(im->synch_nodes.size());
+    auto& synch = im->synch_nodes.emplace_back();
+    synch.groups = prop(im->nodes[ni], "Groups");
+    Property* inner = prop_inner(synch.groups);
+    Struct* st = inner && inner->pk == PropKind::Struct ? prop_struct_type(inner) : nullptr;
+    if (!st) return synch;
+    synch.master = st->find_prop(names().make("MasterNode"));
+    synch.rate = st->find_prop(names().make("RateScale"));
+    synch.fire_slaves = st->find_prop(names().make("bFireSlaveNotifies"));
+    synch.use_shared = st->find_prop(names().make("bUseSharedMasterControlNode"));
+    synch.shared_rel = st->find_prop(names().make("SharedMasterRelativePosition"));
+    synch.shared_delta = st->find_prop(names().make("SharedMasterMoveDelta"));
+    synch.seq_nodes = st->find_prop(names().make("SeqNodes"));
+    synch.stride = prop_element_stride(inner);
+    return synch;
+}
 
 bool init_runtime(AnimTreeRuntime::Impl* im) {
     if (im->init_done) {
@@ -2505,11 +2532,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
             mask.weight = float_array(n, "Child2PerBoneWeight");
             for (float weight : mask.weight)
                 if (!(weight >= 0.f && weight <= 1.f)) im->convex_masks = false;
-            for (size_t b = 0; b < BoneSet::limit; ++b) {
-                const float weight = b < mask.weight.size() ? mask.weight[b] : 1.f;
-                if (weight == 0.f) mask.none.set(b);
-                if (weight == 1.f) mask.all.set(b);
-            }
+            mask.sort_bones();
         }
         if (im->kinds[ni] == Kind::SkelControl) {
             im->control_strength[ni] = get_float(n, "ControlStrength", 0.0f);
@@ -2628,24 +2651,13 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
         for (size_t ni = 0; ni < im->nodes.size(); ++ni) {
             if (im->kinds[ni] != Kind::Synch) continue;
             Object* synch_node = im->nodes[ni];
-            im->node_props[ni].synch_index = int(im->synch_nodes.size());
-            auto& synch = im->synch_nodes.emplace_back();
-            Property* p_groups = synch.groups = prop(synch_node, "Groups");
-            ScriptArray* groups = read_array(synch_node, p_groups);
-            if (!groups) continue;
-            Property* inner = prop_inner(p_groups);
-            Struct* st = inner && inner->pk == PropKind::Struct ? prop_struct_type(inner) : nullptr;
-            if (!st) continue;
-            synch.master = st->find_prop(names().make("MasterNode"));
-            synch.rate = st->find_prop(names().make("RateScale"));
-            synch.fire_slaves = st->find_prop(names().make("bFireSlaveNotifies"));
-            synch.use_shared = st->find_prop(names().make("bUseSharedMasterControlNode"));
-            synch.shared_rel = st->find_prop(names().make("SharedMasterRelativePosition"));
-            synch.shared_delta = st->find_prop(names().make("SharedMasterMoveDelta"));
-            synch.stride = prop_element_stride(inner);
-            Property* p_seq_nodes = synch.seq_nodes = st->find_prop(names().make("SeqNodes"));
-            if (!groups->data || groups->num <= 0) continue;
+            auto& synch = bind_synch_node(im, ni);
+            ScriptArray* groups = read_array(synch_node, synch.groups);
+            if (!synch.stride || !groups || !groups->data || groups->num <= 0) continue;
             synch.indices.resize(size_t(groups->num));
+            Property* inner = prop_inner(synch.groups);
+            Struct* st = prop_struct_type(inner);
+            Property* p_seq_nodes = synch.seq_nodes;
             Property* p_group_name = st->find_prop(names().make("GroupName"));
             if (!p_seq_nodes || !p_group_name) continue;
             const int stride = prop_element_stride(inner);
@@ -4235,6 +4247,12 @@ void me_step_linear_blend(Object* node, AnimBlendState& blend, float dt,
     sync_td_slot_weights(node, blend, &fields);
 }
 
+// 00CEED00, 00CEED60: a place in a group, from 0 to 1. The PC works it out in 53 bits and rounds it once, at the end.
+float group_place(double place) {
+    const float part = float(std::fmod(place, 1.0));
+    return part < 0.f ? part + 1.f : part;
+}
+
 // UAnimTree::UpdateAnimGroups (PC 0x00cf17f0).
 void me_tick_anim_groups(AnimTreeRuntime::Impl* im, float dt) {
     if (read_bool(im->component, im->pause_anims)) return;
@@ -4245,12 +4263,6 @@ void me_tick_anim_groups(AnimTreeRuntime::Impl* im, float dt) {
     const int stride = im->group_stride;
     const float global_scale = read_float(im->component, im->global_scale, 1.f);
     const bool allow_notifies = !read_bool(im->component, im->use_raw);
-
-    auto pos_mod1 = [](float v) {
-        float m = detmath::fmod(v, 1.f);
-        if (m < 0.f) m += 1.f;
-        return m;
-    };
 
     // Snapshot one group at a time: advancing it can change later memberships.
     std::vector<int> members;
@@ -4337,7 +4349,7 @@ void me_tick_anim_groups(AnimTreeRuntime::Impl* im, float dt) {
         const float mlen = mq ? me_seq_length(im, synch_master, mq) : 0.f;
         const float mtime = read_float(mnode, master_fields.time, ms.time);
         const float phase =
-            (mlen > 0.f) ? pos_mod1(mtime / mlen - read_float(mnode, master_fields.synch_offset, 0.f)) : 0.f;
+            (mlen > 0.f) ? group_place(double(mtime) / mlen - read_float(mnode, master_fields.synch_offset, 0.f)) : 0.f;
 
         for (int ni : members) {
             if (ni == synch_master) continue;
@@ -4352,8 +4364,8 @@ void me_tick_anim_groups(AnimTreeRuntime::Impl* im, float dt) {
             if (!q) continue;
             const float len = me_seq_length(im, ni, q);
             if (read_bool(node, fields.synchronize, true) && len > 0.f) {
-                const float target = pos_mod1(phase + read_float(node, fields.synch_offset, 0.f)) * len;
-                float diff = detmath::fmod(target - s.time, len);
+                const float target = group_place(double(phase) + read_float(node, fields.synch_offset, 0.f)) * len;
+                float diff = float(std::fmod(double(target) - s.time, double(len)));
                 if (diff * master_delta < 0.f) diff += (diff < 0.f) ? len : -len;
                 me_advance_by(im, ni, diff, dt, allow_notifies && ni == notify_master);
             } else if (s.playing) {
@@ -4703,6 +4715,8 @@ void eval_aim(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, int child
     add_pose(im, pose, weight, acc);
 }
 
+float child2_weight(const AnimTreeRuntime::Impl* im, int ni);
+
 // UAnimNodeSynch::TickAnim (PC 0x00cf2480) + UpdateMasterNodeForGroup (0x00cefa60)
 // + GetRelativePosition (0x00ceed00).
 void me_tick_synch_node(AnimTreeRuntime::Impl* im, size_t ni, float dt, float w) {
@@ -4721,12 +4735,6 @@ void me_tick_synch_node(AnimTreeRuntime::Impl* im, size_t ni, float dt, float w)
     auto resolve = [&](Object* object, int& index) {
         if (node_object(im, index) != object) index = node_index(im, object);
         return index;
-    };
-
-    auto pos_mod1 = [](float v) {
-        float m = detmath::fmod(v, 1.f);
-        if (m < 0.f) m += 1.f;
-        return m;
     };
 
     constexpr float kKeepMasterWeight = 0.9999899864196777f;  // 0x01c555f8 (1 - 1e-5)
@@ -4803,7 +4811,7 @@ void me_tick_synch_node(AnimTreeRuntime::Impl* im, size_t ni, float dt, float w)
         const float mlen = mq ? me_seq_length(im, m_ni, mq) : 0.f;
         if (!(mlen > 0.f)) continue;
         const float rel_pos =
-            use_shared ? shared_rel : pos_mod1(cur_t / mlen - read_float(master, master_fields.synch_offset, 0.f));
+            use_shared ? shared_rel : group_place(double(cur_t) / mlen - read_float(master, master_fields.synch_offset, 0.f));
         if (synch.shared_rel) std::memcpy(row + synch.shared_rel->offset, &rel_pos, sizeof rel_pos);
         if (!seq_arr || !seq_arr->data || seq_arr->num <= 0) continue;
         auto* const* ptrs = static_cast<Object* const*>(seq_arr->data);
@@ -4819,8 +4827,8 @@ void me_tick_synch_node(AnimTreeRuntime::Impl* im, size_t ni, float dt, float w)
             auto& ss = im->seq_states[size_t(s_ni)];
             const float cur_s = read_float(slave, slave_fields.time, ss.time);
             ss.time = cur_s;
-            const float target = pos_mod1(rel_pos + read_float(slave, slave_fields.synch_offset, 0.f)) * slen;
-            float diff = detmath::fmod(target - cur_s, slen);
+            const float target = group_place(double(rel_pos) + read_float(slave, slave_fields.synch_offset, 0.f)) * slen;
+            float diff = float(std::fmod(double(target) - cur_s, double(slen)));
             if (diff * move_delta < 0.f) diff += (diff < 0.f) ? slen : -slen;
             ss.prev_time = cur_s;
             write_float(slave, slave_fields.previous, cur_s);
@@ -4989,6 +4997,11 @@ void me_tick_anim_nodes(AnimTreeRuntime::Impl* im, float dt) {
             break;
         }
         case Kind::PerBone:
+            // 00CEE220: the second child gets its share of the mask, not the whole of it.
+            if (im->node_relevant[i])
+                for (size_t c = 0; c < ch.size(); ++c)
+                    if (ch[c] >= 0) im->give_weight(ch[c], c ? child2_weight(im, ni) * w : w);
+            break;
         case Kind::Additive:
         case Kind::ScaleRate:
             if (im->node_relevant[i]) {
@@ -6577,6 +6590,32 @@ float AnimTreeRuntime::node_weight(Object* node) const {
 
 namespace {
 
+// UAnimNodeSequence::SetPosition (0x00d04500): clamps to [0, float(L + 0.0001)]
+// with no loop wrap, fires notifies before committing CurrentTime, updates
+// PreviousTime only when !fire_notifies.
+void me_set_position(AnimTreeRuntime::Impl* im, int ni, AnimSequenceState& st, float time, bool fire_notifies) {
+    Object* node = im->nodes[size_t(ni)];
+    Object* q = sequence_for_node(im, ni);
+    const float len = q ? me_seq_length(im, ni, q) : 0.f;
+    const float hi = float(double(q ? len : 0.f) + 0.0001);
+    float target = (time >= 0.f) ? time : 0.f;
+    target = (hi >= target) ? target : hi;
+    const float old_t = get_float(node, "CurrentTime", st.time);
+    st.time = old_t;
+    const float d = target - old_t;
+    const float w = im->tick_weights[size_t(ni)] > 0.f ? im->tick_weights[size_t(ni)] : 0.f;
+    if (fire_notifies && d > 0.f && !get_bool(node, "bNoNotifies") &&
+        w >= get_float(node, "NotifyWeightThreshold", 0.f) && q) {
+        me_issue_notifies(im, ni, q, d);
+    }
+    st.time = target;
+    set_float(node, "CurrentTime", target);
+    if (!fire_notifies) {
+        st.prev_time = target;
+        set_float(node, "PreviousTime", target);
+    }
+}
+
 AnimSequenceState* seq_state(AnimTreeRuntime::Impl* im, Object* node) {
     const int ni = node_index(im, node);
     if (ni >= 0 && im->has_sequence[size_t(ni)]) return &im->seq_states[size_t(ni)];
@@ -6715,29 +6754,7 @@ bool AnimTreeRuntime::set_position(Object* node, float time, bool fire_notifies)
     AnimSequenceState* st = seq_state(impl_, node);
     if (!st) return false;
     if (impl_->is_me()) {
-        // UAnimNodeSequence::SetPosition (0x00d04500): clamps to [0, float(L + 0.0001)]
-        // with no loop wrap, fires notifies before committing CurrentTime, updates
-        // PreviousTime only when !fire_notifies.
-        const int ni = node_index(impl_, node);
-        Object* q = sequence_for_node(impl_, ni);
-        const float len = q ? me_seq_length(impl_, ni, q) : 0.f;
-        const float hi = float(double(q ? len : 0.f) + 0.0001);
-        float target = (time >= 0.f) ? time : 0.f;
-        target = (hi >= target) ? target : hi;
-        const float old_t = get_float(node, "CurrentTime", st->time);
-        st->time = old_t;
-        const float d = target - old_t;
-        const float w = impl_->tick_weights[size_t(ni)] > 0.f ? impl_->tick_weights[size_t(ni)] : 0.f;
-        if (fire_notifies && d > 0.f && !get_bool(node, "bNoNotifies") &&
-            w >= get_float(node, "NotifyWeightThreshold", 0.f) && q) {
-            me_issue_notifies(impl_, ni, q, d);
-        }
-        st->time = target;
-        set_float(node, "CurrentTime", target);
-        if (!fire_notifies) {
-            st->prev_time = target;
-            set_float(node, "PreviousTime", target);
-        }
+        me_set_position(impl_, node_index(impl_, node), *st, time, fire_notifies);
         return true;
     }
     sync_sequence_length(impl_, node, st);
