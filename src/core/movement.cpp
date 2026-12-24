@@ -2024,7 +2024,8 @@ struct TdPhysics {
             h = trace(origin, vadd(origin,toward), box);
             if (h.time >= 1 || (run && attached && vdot(floor(),h.normal)<.96f && vdot(h.normal,delta)>0)) {
                 if (!run || h.time < 1 || mode() == original) {
-                    leave_wall(original,!run);
+                    // 012BCBA6: a run that has met a floor on the way falls too, it does not walk on.
+                    leave_wall(run ? mode() : original,!run);
                     return dispatch(dt,iteration);
                 }
             } else if (attached) {
