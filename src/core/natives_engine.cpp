@@ -1915,7 +1915,7 @@ Object* element_material(World& w, Object* component, const alc3::MeshMaterials&
 
 // The list of the cook belongs to the mesh that the level was saved with.
 const alc3::MeshMaterials* hit_materials(World& w, const CollisionHit& hit) {
-    if (!hit.materials || hit.source == CollisionSource::Bsp) return nullptr;
+    if (no_hit_materials || !hit.materials || hit.source == CollisionSource::Bsp) return nullptr;
     const auto* mesh = obj_ref(w, hit.component, "StaticMesh");
     return mesh && mesh->export_index == hit.materials->mesh ? hit.materials : nullptr;
 }

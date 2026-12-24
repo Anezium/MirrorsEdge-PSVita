@@ -1093,6 +1093,8 @@ def elements(m):
     m.allow(at, 4)
 
 
+# (A StaticMesh has no script class, so the host cannot make one. Any other object stands for it: the two programs read only what
+# `elements` writes at 0x3C.)
 def label_of(m, at):
     return next(k for k, v in m.objects.items() if v == at)
 
@@ -1109,11 +1111,12 @@ def surface_of(m, this, args):
 OWN = {'worn': 'skin', **{f'slot{i}': f'own{i}' for i in range(3)}, **{f'base{i}': f'deep{i}' for i in range(3)}}
 PARENT = {f'slot{i}': f'base{i}' for i in range(3)}
 case('trace_material', 0xEF6FF0, 0xEF7056, 'src/core/natives_engine.cpp:me_trace_physical_material',
-     {'comp': 'StaticMeshComponent', 'mesh': 'StaticMesh', 'actor': 'StaticMeshActor', 'other': 'KActor', 'cover': 'PhysicalMaterial', 'touch': 'PhysicalMaterial', 'worn': 'MaterialInstanceConstant',
+     {'comp': 'StaticMeshComponent', 'mesh': 'Texture2D', 'actor': 'StaticMeshActor', 'other': 'KActor', 'cover': 'PhysicalMaterial', 'touch': 'PhysicalMaterial', 'worn': 'MaterialInstanceConstant',
       **{k: 'MaterialInstanceConstant' if k[0] == 's' else 'Material' for k in OWN if k != 'worn'}, **{v: 'PhysicalMaterial' for v in OWN.values()}},
      [F('still', 'b', choices=[0, 1, 1, 1]), F('hit+4', 'r:actor', choices=[1]), F('hit+48', 'r:comp', choices=[1]), F('hit+44', 'r:touch', choices=[0, 0, 0, 1]), F('hit+40', 'r:worn', choices=[0, 0, 1]),
       F('comp.PhysMaterialOverride', 'r:cover', choices=[0, 0, 0, 0, 1]), F('lod+216', 'i', choices=[0, 1, 2, 3, 3]), *[F(f'comp.Materials[{i}]', 'r:slot' + str(i), choices=[0, 1, 1]) for i in range(3)],
-      F('worn.PhysMaterial', 'r:skin'), *[F(f'{k}.PhysMaterial', f'r:{v}', choices=[0, 0, 1]) for k, v in OWN.items() if k != 'worn']],
+      F('worn.PhysMaterial', 'r:skin'), *[F(f'{k}.PhysMaterial', f'r:{v}', choices=[0, 0, 1]) for k, v in OWN.items() if k != 'worn'],
+      *[F(f'{k}.ReentrantFlag', 'b', choices=[0]) for k in ('worn', *PARENT)]],
      [('info+4', 'r')], title='DetermineCorrectPhysicalMaterial', this=None, blocks={'hit': 0x4C, 'info': 0x20, 'lods': 4, 'lod': 0x100}, readable=['hit', 'lods', 'lod'], args=['&hit', '&info'], host_args=[], setup=elements,
      refs={'comp.StaticMesh': 'mesh', 'actor.StaticMeshComponent': 'comp', 'other.StaticMeshComponent': 'comp', **{f'{k}.Parent': v for k, v in PARENT.items()}}, arrays={'comp.Materials': 3},
      code=[(0xEF6510, 0xEF65F5)], globals={0x1FFA334: 0x4000},

@@ -7877,27 +7877,54 @@ TEST(me_flight_lift_spawned_policeman_knows_his_volume_at_once) {
 // What a line finds on things of the level, by the name of their mesh. The names on the right were read from the packages by
 // another program: the body of the mesh when the line meets a body that has one, else its first element that has one.
 struct MaterialPlace { const char *mesh, *physical; };
-void check_material_places(World& w, Object* pawn, std::initializer_list<MaterialPlace> places) {
-    std::map<std::string, std::map<std::string, int>> found;
+// The things of the loaded levels that wear one mesh.
+std::vector<Object*> placed_meshes(World& w, const std::string& mesh) {
+    std::vector<Object*> out;
     for (auto* actor : w.actors()) {
-        auto* component = w.is_live(actor) && actor->is_a(w.linker().find_class("Engine.StaticMeshActor")) ? w.get_object(actor, "StaticMeshComponent") : nullptr;
-        auto* mesh = component ? w.get_object(component, "StaticMesh") : nullptr;
-        if (!mesh) continue;
-        const std::string name = names().str(mesh->name);
-        if (std::none_of(places.begin(), places.end(), [&](const auto& place) { return name == place.mesh; })) continue;
-        const Vec3 at = w.get_vec(actor, "Location");
-        for (const Vec3 off : {Vec3{0, 0, 0}, Vec3{40, 0, 0}, Vec3{0, 40, 0}, Vec3{-40, 0, 0}, Vec3{0, -40, 0}}) {
-            SweepHit hit;
-            if (!me_trace::movement_hit(w, pawn, {at.x + off.x, at.y + off.y, at.z + 600}, {at.x + off.x, at.y + off.y, at.z - 200}, {}, 0x2cce, hit, true, true) ||
-                hit.component != component) continue;
-            component_hit_physical_material(w, hit);
-            auto* physical = me_trace_physical_material(w, hit);
-            ++found[name][physical ? names().str(physical->name) : "None"];
-        }
+        if (!w.is_live(actor) || !w.prop_of(actor, "StaticMeshComponent")) continue;
+        auto* component = w.get_object(actor, "StaticMeshComponent");
+        if (auto* asset = component ? w.get_object(component, "StaticMesh") : nullptr; asset && asset->name == names().make(mesh.c_str())) out.push_back(component);
     }
+    return out;
+}
+
+// Where a ray of a move meets one component first: a net of 60 units, from above, then from the four sides.
+struct Meeting {
+    SweepHit hit;
+    std::string physical;
+};
+std::vector<Meeting> meetings(World& w, Object* pawn, Object* component, bool sides = true) {
+    std::vector<Meeting> out;
+    const Vec3 at = w.get_vec(component->outer, "Location");
+    for (const Vec3 way : {Vec3{0, 0, -1}, Vec3{1, 0, 0}, Vec3{-1, 0, 0}, Vec3{0, 1, 0}, Vec3{0, -1, 0}}) {
+        if (way.z == 0 && (!sides || !out.empty())) break;
+        for (int i = -10; i <= 10; ++i)
+            for (int j = -10; j <= 10; ++j) {
+                const float a = i * 60.f + 7, b = j * 60.f + 7;
+                const Vec3 on = way.z != 0 ? Vec3{at.x + a, at.y + b, at.z} : way.x != 0 ? Vec3{at.x, at.y + a, at.z + b} : Vec3{at.x + a, at.y, at.z + b};
+                for (const float far : {200.f, 900.f}) {
+                    Meeting m;
+                    if (!me_trace::movement_hit(w, pawn, {on.x - way.x * far, on.y - way.y * far, on.z - way.z * far},
+                                                {on.x + way.x * 900, on.y + way.y * 900, on.z + way.z * 900}, {}, 0x2cce, m.hit, true, true) ||
+                        m.hit.component != component) continue;
+                    component_hit_physical_material(w, m.hit);
+                    auto* physical = me_trace_physical_material(w, m.hit);
+                    m.physical = physical ? names().str(physical->name) : "None";
+                    out.push_back(m);
+                    break;
+                }
+            }
+    }
+    return out;
+}
+
+void check_material_places(World& w, Object* pawn, std::initializer_list<MaterialPlace> places) {
     for (const auto& place : places) {
-        const auto& got = found[place.mesh];
-        std::printf("    %s:", place.mesh);
+        std::map<std::string, int> got;
+        const auto things = placed_meshes(w, place.mesh);
+        for (size_t n = 0; n < std::min(things.size(), size_t(4)); ++n)
+            for (const auto& m : meetings(w, pawn, things[n])) ++got[m.physical];
+        std::printf("    %s, %zu there:", place.mesh, things.size());
         for (const auto& [name, count] : got) std::printf(" %s %d", name.c_str(), count);
         std::printf("\n");
         CHECK(got.size() == 1 && got.begin()->first == place.physical);
@@ -7922,12 +7949,138 @@ TEST(me_materials_of_named_things_as_in_the_package) {
         auto& w = story.scene.world;
         check_material_places(w, w.get_object(game.player_controller, "Pawn"),
                               {{"S_RooftopStructure_04", "PM_Metal_PropLarge"}, {"S_CatWalkSystem_05_Plateau384", "PM_Metal_PropLarge"},
-                               {"S_LoadingPallet_01a", "PM_Wood_PropLargeSolid"}, {"ConstructionTent_01a", "PM_Plastic_PropLarge"}});
+                               {"S_LoadingPallet_01a", "PM_Wood_PropLargeSolid"}});
     }
     Sp01VitaSession session;
     flight_at(session, data, flight, "01bPlaza_Tunnels");
     FlightLift game{session};
-    check_material_places(game.w, game.pawn(), {{"S_H112_WallOpen_L12U", "PM_Concrete"}, {"S_FlowerBed_H136_End", "PM_Gravel"}});
+    check_material_places(game.w, game.pawn(), {{"S_H112_WallOpen_L12U", "PM_Concrete"}, {"S_FlowerBed_H136_End", "PM_Concrete"},
+                                                 {"S_SP01_PlazaGlass_01", "PM_Glass"}});
+}
+
+// Three rules of the game ask the material under her. Each is tried where chapter 1 has it, with the values of the PC program:
+// 0x011f9970 and 0x011f9fc0 for the soft landing, 0x00f00a10 for the slide, 0x00ef6ff0 for what a trace of the scripts names.
+struct MaterialRule {
+    Sp01VitaSession session;
+    std::optional<FlightLift> game;
+    explicit MaterialRule(const char* point) {
+        flight_at(session, std::getenv("ME_SP01_DATA"), std::getenv("ME_FLIGHT_STAGE"), point);
+        game.emplace(FlightLift{session});
+        game->ticks(60);
+    }
+    static bool ready() {
+        if (std::getenv("ME_SP01_DATA") && std::getenv("ME_FLIGHT_STAGE")) return true;
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return false;
+    }
+    // The moves of the next ticks, each named once.
+    std::vector<int> moves(int count, const std::function<void(int)>& each = {}) {
+        std::vector<int> out;
+        for (int i = 0; i < count; ++i) {
+            game->ticks(1);
+            if (out.empty() || out.back() != game->move()) out.push_back(game->move());
+            if (each) each(i);
+        }
+        return out;
+    }
+    int health() { return apt::property(game->pawn(), "Health").as<int32_t>(PropKind::Int); }
+};
+
+// The construction tent of the first roof after the office is of soft plastic. Without that she dies here.
+TEST(me_soft_landing_on_the_tent_of_the_chase) {
+    if (!MaterialRule::ready()) return;
+    MaterialRule rule("Chase_SoftLanding");
+    auto& game = *rule.game;
+    auto& w = game.w;
+    auto* pawn = game.pawn();
+    game.put({11100, 28100, 5600}, 0);
+    float speed = 0, first = 0;
+    bool soft = false;
+    const auto moves = rule.moves(100, [&](int) {
+        if (!first && game.move() == 78) first = speed;  // the rule reads the speed at the start of the tick
+        speed = w.get_vec(game.pawn(), "Velocity").z;
+        auto* base = w.get_object(game.pawn(), "Base");
+        if (base) soft = names().str(w.get_object(w.get_object(base, "StaticMeshComponent"), "StaticMesh")->name) == "ConstructionTent_01a";
+    });
+    const float limit = w.get_float(apt::property(pawn, "Moves").element(2).object(), "SoftLandingZSpeedThreshold");
+    std::printf("    limit %.1f, left the fall at %.1f, health %d, moves", limit, first, rule.health());
+    for (int m : moves) std::printf(" %d", m);
+    std::printf("\n");
+    CHECK((moves == std::vector<int>{2, 78, 20, 1}));
+    CHECK(first < limit && first > limit - 60);  // at the first tick that is fast enough
+    CHECK(soft);
+    CHECK(game.pawn() == pawn);
+    CHECK_EQ(rule.health(), 100);
+}
+
+// No floor of chapters 0 and 1 makes her slip. The glass of the slanted office tower wears PM_Glass_BulletproofSlide, but a box
+// meets the hulls of that mesh, and their body names nothing: she stands on it. So the slide is tried on a sloped skylight of
+// the first roofs that wears the material as the override of its component, which the PC asks next. Move 38 also wants a floor
+// steeper than .9 (TdMove_RumpSlide.MinSlideFloorZ): on the flat top of the tower the flag alone does nothing.
+TEST(me_slide_wants_the_material_and_the_slope) {
+    if (!MaterialRule::ready()) return;
+    MaterialRule rule("after_intro_flight");
+    auto& game = *rule.game;
+    auto& w = game.w;
+    auto* glass = w.linker().find("TDPhysicalMaterials.Glass.Bulletproof.PM_Glass_BulletproofSlide");
+    CHECK(glass != nullptr);
+    if (!glass) return;
+    struct Case { const char* actor; Vec3 at; bool named, slips, slides; Vec3 normal; };
+    for (const Case& c : {Case{"Escape_bac.TheWorld.PersistentLevel.StaticMeshActor_19", {9100, 2600, 12150}, false, false, false, {}},
+                          Case{"Escape_bac.TheWorld.PersistentLevel.StaticMeshActor_19", {9100, 2600, 12150}, true, true, false, {-.061f, .002f, .998f}},
+                          Case{"Escape_Intro.TheWorld.PersistentLevel.StaticMeshActor_667", {16340, -3200, 12160}, false, false, false, {}},
+                          Case{"Escape_Intro.TheWorld.PersistentLevel.StaticMeshActor_667", {16340, -3200, 12160}, true, true, true, {.501f, 0, .865f}}}) {
+        auto* component = w.get_object(game.named(c.actor), "StaticMeshComponent");
+        w.set_object(component, "PhysMaterialOverride", c.named ? glass : nullptr);
+        game.put(c.at, 0);
+        bool slips = false;
+        Vec3 normal{};
+        const auto moves = rule.moves(40, [&](int) {
+            if (slips || !w.get_bool(game.pawn(), "bUncontrolledSlide")) return;
+            slips = true;
+            normal = w.get_vec(game.pawn(), "UncontrolledSlideNormal");
+        });
+        std::printf("    %s named %d: slips %d, normal %.3f %.3f %.3f, moves", c.actor, c.named, slips, normal.x, normal.y, normal.z);
+        for (int m : moves) std::printf(" %d", m);
+        std::printf("\n");
+        w.set_object(component, "PhysMaterialOverride", nullptr);
+        CHECK_EQ(slips, c.slips);
+        CHECK_EQ(std::count(moves.begin(), moves.end(), 38) > 0, c.slides);
+        CHECK_NEAR(normal.x, c.normal.x, .002f);
+        CHECK_NEAR(normal.z, c.normal.z, .002f);
+    }
+}
+
+// She kicks through a pane of the office in the air (TdMove_AirBarge.StartBargin). The clip for glass is chosen by the material
+// that Actor.Trace names, and the pane is no StaticMeshActor: only the triangle that the line meets can say it.
+TEST(me_air_barge_knows_the_glass_of_the_office) {
+    if (!MaterialRule::ready()) return;
+    MaterialRule rule("Office_AfterCS");
+    auto& game = *rule.game;
+    auto& w = game.w;
+    auto* pawn = game.pawn();
+    auto* pane = game.named("Escape_Off_Spt.TheWorld.PersistentLevel.InterpActor_136");
+    const Vec3 at = w.get_vec(pane, "Location");
+    game.put({at.x + 64, at.y + 160, at.z + 110}, -16384);
+    w.set_byte(pawn, "Physics", 2);
+    w.set_vec(pawn, "Velocity", {0, -700, 0});
+    auto* barge = apt::property(pawn, "Moves").element(85).object();
+    CHECK(barge && barge->cls->name == names().make("TdMove_AirBarge"));
+    if (!barge) return;
+    w.event_parms(pawn, "SetMove", [](Function* fn, uint8_t* args) {
+        args[fn->find_prop(names().make("NewMove"))->offset] = 85;
+        const auto* check = fn->find_prop(names().make("bCheckCanDo"));
+        bool_set(check, args + check->offset, true);
+    });
+    const auto list = apt::property(barge, "BargeActorList");
+    const int found = list.as<ScriptArray>(PropKind::Array).num;
+    auto* physical = found ? list.element(0).field("HitPhysMaterial").object() : nullptr;
+    std::printf("    move %d, %d found, %s, clip for glass %d\n", game.move(), found, physical ? physical->path().c_str() : "None",
+                w.get_bool(barge, "bUseAirBargeAnim"));
+    CHECK_EQ(game.move(), 85);
+    CHECK(found > 0 && list.element(0).field("BargeActor").object() == pane);
+    CHECK(physical && names().str(physical->name) == "PM_Glass");
+    CHECK(w.get_bool(barge, "bUseAirBargeAnim"));
 }
 
 // A policeman does not leave at full speed: a clip carries him for its first
