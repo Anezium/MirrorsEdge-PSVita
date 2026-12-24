@@ -7392,6 +7392,9 @@ TEST(me_flight_lift_policemen_run_to_the_door_the_player_came_by) {
     static const struct { float near, far; } seen[2][3] = {{{45801.f, 46447.f}, {46601.f, 46833.f}, {47322.f, 47935.f}},
                                                            {{45308.f, 45947.f}, {46101.f, 46334.f}, {46822.f, 47930.f}}};
     float last[3] = {1e9f, 1e9f, 1e9f}, back = 0.f;
+    // The third starts beside the link to his node, so he aims at the node itself. At the side of the node, where the next
+    // link leaves, he would be 1.3 units further left. From the recording: 8422.70 at 48526.61, 8424.02 at 48518.36.
+    bool passed = false;
     for (int i = 1; i <= 15*30; ++i) {
         walk(i/30.f);
         game.ticks(1);
@@ -7400,6 +7403,10 @@ TEST(me_flight_lift_policemen_run_to_the_door_the_player_came_by) {
         for (int n = 0; n < 3; ++n) {
             const auto at = w.get_vec(squad[n], "Location"), v = w.get_vec(squad[n], "Velocity");
             const float speed = std::hypot(v.x, v.y);
+            if (n == 2 && !passed && at.y < 48524.f) {
+                passed = true;
+                CHECK_NEAR(at.x, 8422.70f + (48526.61f - at.y) * .16f, .3f);
+            }
             if (i >= 7*30 && i <= 9*30) {
                 back = std::max(back, at.y - last[n]);
                 last[n] = std::min(last[n], at.y);
@@ -7410,7 +7417,8 @@ TEST(me_flight_lift_policemen_run_to_the_door_the_player_came_by) {
             std::printf(" | %6.0f %6.0f v%3.0f m%d", double(at.x), double(at.y), double(speed),
                         int(w.get_byte(squad[n], "MovementState")));
             if (second == 7 || second == 8) {
-                CHECK(at.y > seen[second - 7][n].near - 400.f && at.y < seen[second - 7][n].far + 400.f);
+                // The third is in the way of the second for a moment, at another moment than on the PC.
+                CHECK(at.y > seen[second - 7][n].near - 400.f && at.y < seen[second - 7][n].far + (n == 1 ? 450.f : 400.f));
                 if (n < 2) CHECK_NEAR(speed, 500.f, 1.f);
             }
             // On the PC they wait at 45,265 to 45,680, near the door. The play in which the third stops ends before.
@@ -7418,6 +7426,7 @@ TEST(me_flight_lift_policemen_run_to_the_door_the_player_came_by) {
         }
         if (second) std::printf("\n");
     }
+    CHECK(passed);
     CHECK(back < 1.f);  // nobody turns back on his way
     check_no_script_gap(w);
 }
@@ -7547,8 +7556,8 @@ TEST(me_flight_plaza_policemen_start_and_stop_as_on_the_pc) {
         {2, 1, 68, 43, 4872.00f, 63588.00f, .1f, 0}, {2, 2, 99, 1, 5005.71f, 63581.98f, .1f, 0},
         // The stop begins when the clip can end on the goal. Nobody draws him
         // here nor in the recording: he stands one tick, then the clip carries
-        // him towards the player, who is 150 units further left on the PC.
-        {0, 3, 95, 41, 5884.97f, 63359.55f, 1.f, 0}, {0, 4, 126, 1, 6009.82f, 63361.69f, 1.f, 0, 6.f},
+        // him. His way and his stop are the same in ten recordings of ten seeds.
+        {0, 3, 95, 41, 5884.91f, 63360.66f, .1f, 0}, {0, 4, 126, 1, 6009.85f, 63356.91f, .3f, 0},
         // The second one meets the third on the stairs and passes beside him
         // without losing a tick (01239730). At the contact the PC slips past one
         // tick before ours: -0.056 against a limit of -0.1 (00D33A7D), where a

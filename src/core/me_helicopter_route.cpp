@@ -147,22 +147,7 @@ struct Air {
     // ANavigationPoint::GetDestination (00EAE440). The aircraft cuts the corner at a node: its
     // destination lies on the side where the next path leaves.
     Vec3 destination(Object* goal) const {
-        Vec3 to = at(goal);
-        auto* path = w.get_object(bot, "CurrentPath");
-        auto* next = w.get_object(bot, "NextRoutePath");
-        if (!is_node(goal) || !path || !next || !start_of(next) || !end_of(next)) return to;
-        if ((number(path, "reachFlags") | number(next, "reachFlags")) & 8) return to;
-        if (w.get_bool(goal, "bSpecialMove") || w.get_bool(goal, "bIsSpecialMove") ||
-            w.get_bool(end_of(next), "bIsSpecialMove") ||
-            (w.get_bool(goal, "bCollideActors") && w.get_bool(goal, "bMustTouchToReach")) ||
-            w.get_byte(pawn, "Physics") == 10 || !w.get_bool(path, "bCanCutCorners") ||
-            !w.get_bool(next, "bCanCutCorners")) return to;
-        const float room = float(number(path, "CollisionRadius")) - size.radius;
-        if (room <= 0.f) return to;
-        Vec3 leave = minus(at(end_of(next)), at(start_of(next)));
-        leave.z = 0.f;
-        leave = unit(leave);
-        return {to.x + leave.x * room, to.y + leave.y * room, to.z};
+        return is_node(goal) ? me_corner_destination(w, bot, pawn, goal) : at(goal);
     }
 
     // AVolumePathNode::ReachedBy (00EAF5D0): inside the cylinder of the node, moved to `point`.

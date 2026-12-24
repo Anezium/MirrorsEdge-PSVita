@@ -1761,7 +1761,14 @@ TEST(me_sp01_bot_latent_motion) {
         CHECK(w.event(bot, "OccupyPath"));
         const int usage = read_int_prop(w, first, "UsageCount");
         const int next_usage = read_int_prop(w, second, "UsageCount");
+        // A link counts only while he is on it (00FA0C30): not from where he stands now, but from its middle.
         move("MoveToward", "NewTarget", first);
+        CHECK(!w.get_object(bot, "CurrentPath"));
+        CHECK(!w.get_object(bot, "NextRoutePath"));
+        const Vec3 one = w.get_vec(start, "Location"), two = w.get_vec(first, "Location"), stood = w.get_vec(pawn, "Location");
+        w.set_vec(pawn, "Location", {(one.x + two.x) / 2.f, (one.y + two.y) / 2.f, (one.z + two.z) / 2.f});
+        move("MoveToward", "NewTarget", first);
+        w.set_vec(pawn, "Location", stood);
         CHECK(w.get_object(bot, "CurrentPath") != nullptr);
         CHECK(w.get_object(bot, "NextRoutePath") != nullptr);
         CHECK(!poll(503));
