@@ -8,6 +8,7 @@
 
 #include "core/ui/base.h"
 #include "core/ui/widget_image.h"
+#include "core/ui/widget_style.h"
 #include "core/ui/widget_text.h"
 
 namespace amr::ui {
@@ -47,6 +48,19 @@ std::string text_of(Runtime& r, Object* component, bool processed);         // 0
 void restyle_text(Runtime& r, Object* component);                           // 0x00c8d960
 void relayout_text(Runtime& r, Object* component);                          // 0x00c90090
 void resolve_text(Runtime& r, Object* component);                           // 0x00c8fa20, after a face of the widget
+// Where a text that is laid out goes, with all that decides it.
+struct StringPlan {
+    StyleValue style;
+    StringPlace place;
+    TextRules rules;
+    TextBox box;                       // at the origin of the text
+    bool whole = false;                // on whole pixels
+    bool shadow = false;               // the drop shadow of Mirror's Edge, 0x0127bac0
+    StyleValue shadow_style;
+    float parts[2] = {};
+    TextBox under;
+};
+bool plan_string(Runtime& r, Object* component, StringPlan& out);
 void draw_string(Runtime& r, Object* component, float alpha, DrawList& out);  // 0x00c93600
 bool text_docking(Runtime& r, Object* component, std::vector<DockingNode>& stack, Face face);  // 0x00c92790
 

@@ -4,7 +4,7 @@ kind: rule
 scope: engine
 status: host-proven
 commits: [b300ee0b]
-files: [src/core/ui/widget_objects.h, src/core/ui/widget_objects.cpp, src/core/ui/widget_controls.cpp, src/host/ui_picture.cpp, src/core/texture.cpp, src/core/ui/base_scene.cpp, src/core/ui/widget_values.cpp]
+files: [src/core/ui/widget_objects.h, src/core/ui/widget_objects.cpp, src/core/ui/widget_controls.cpp, src/host/ui_picture.cpp, src/core/texture.cpp, src/core/ui/base_scene.cpp, src/core/ui/widget_values.cpp, src/core/ui/runtime.cpp, tools/ui_text_bench/scene.py]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -22,6 +22,8 @@ The rules of texts, pictures and styles existed as functions on numbers. No obje
   0xC5F770 and over the widgets 0xC79A70, 0xC77ED0. `Runtime::draw` gives a list of rectangles with a texture.
 - The scenes of the game get `OnPreTick` and `OnPostTick` around their update (0x0129EAE0), the main menu its `Tick` too
   (0x0129F070). Without it the four columns of the main menu stayed open together.
+- The copy of a scene gives each widget its own components: a component that the class got after the scene was saved is
+  still the one of the archetype. The six buttons of the button bar had one text for all.
 - `TdUtils.CosineInterp` 0x011B3B80. Its half turn is 3.14, not pi.
 - The small pictures of the interface are packed inside their own package (mip flags 0x10): the texture reader takes them.
 
@@ -34,8 +36,12 @@ MEASURED: the main menu opens on the host at 1280x720 and 960x544 with the texts
 after 60 updates shows one open column out of four. `amr_me_ui <packages> open` with `ME_PICTURE` writes the image.
 The rules below are compared with the PC program, see rule-interface-text and rule-interface-image; `CosineInterp`: 300 of
 300 the same bit for bit (`tools/ui_text_bench/image.py`).
+MEASURED, whole main menu, at 1280x720 and at 960x544: `tools/ui_text_bench/scene.py` takes the settings of each of its 25
+texts and runs box, layout, origin, shadow and characters again with the PC functions. 25 of 25 the same bit for bit in both,
+260 characters. The 145 docked sides of its 43 widgets are where the editor of the PC left them (`amr_me_ui places`).
+The style given to a text is the input here: rule-interface-styles proves that one.
 
 ## Limits and reuse
-The rectangles of the whole scene are not yet compared with the PC functions. The backgrounds of the columns are a
-material that reads the scene behind (M_MainMenu): not drawn. The lists, sliders, option buttons and the button bar do not
+The backgrounds of the columns are a
+material that reads the scene behind (M_MainMenu): not drawn. The lists, sliders, option buttons do not
 draw yet. Nothing was tried on the console.

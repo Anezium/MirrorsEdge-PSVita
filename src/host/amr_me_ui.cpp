@@ -250,6 +250,7 @@ int open(Linker& linker, const ConfigDb& config, float width, float height, cons
         }
         wait();
     }
+    if (const char* file = std::getenv("ME_TEXTS")) write_ui_texts(runtime, file);
     if (const char* file = std::getenv("ME_PICTURE")) {
         ui::DrawList list;
         runtime.draw(list);

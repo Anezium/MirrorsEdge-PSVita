@@ -8,6 +8,7 @@
 #include <map>
 
 #include "core/texture.h"
+#include "core/ui/widget_objects.h"
 
 namespace amr {
 namespace {
@@ -88,6 +89,66 @@ bool write_ui_picture(const ui::DrawList& list, int width, int height, const std
     std::ofstream out(file, std::ios::binary);
     out << "P6\n" << width << " " << height << "\n255\n";
     for (const float v : image) out.put(char(uint8_t(std::lround(std::clamp(v, 0.f, 1.f) * 255.f))));
+    return bool(out);
+}
+
+bool write_ui_texts(ui::Runtime& runtime, const std::string& file) {
+    std::ofstream out(file);
+    const auto list = [](auto from, int n) {
+        std::string s = "[";
+        char word[40];
+        for (int i = 0; i < n; ++i) std::snprintf(word, sizeof word, i ? ",%.9g" : "%.9g", double(from[i])), s += word;
+        return s + "]";
+    };
+    const auto text = [](const std::u16string& t) {
+        std::string s = "\"";
+        char word[8];
+        for (const char16_t c : t) std::snprintf(word, sizeof word, "\\u%04x", unsigned(c)), s += word;
+        return s + "\"";
+    };
+    const auto name = [](const Object* o) { return "\"" + (o ? names().str(o->name) : std::string()) + "\""; };
+    for (auto& [object, state] : ui::drawn(runtime).strings) {
+        auto* component = const_cast<Object*>(object);
+        ui::StringPlan p;
+        if (state.waiting || state.source.empty() || !ui::plan_string(runtime, component, p)) continue;
+        const auto& at = p.place;
+        const auto& s = p.style;
+        const float least[] = {at.least_width, at.clamp, s.auto_scale_minimum}, size[] = {state.extent.w, state.extent.h};
+        const int rules[] = {s.clip, s.clip_align, s.auto_scale, at.auto_width, at.resolved, p.whole};
+        out << "{\"widget\":" << name(component->outer) << ",\"font\":" << name(s.font) << ",\"view\":" << list(at.viewport, 2)
+            << ",\"edges\":" << list(at.edges, 4) << ",\"docked\":" << list(at.docked, 4) << ",\"padding\":" << list(at.padding, 2)
+            << ",\"least\":" << list(least, 3) << ",\"rules\":" << list(rules, 6) << ",\"align\":" << list(s.align, 2)
+            << ",\"scale\":" << list(s.text_scale, 2) << ",\"box\":" << list(&state.box.x, 4) << ",\"size\":" << list(size, 2)
+            << ",\"origin\":" << list(&p.box.x, 4) << ",\"shadow\":" << name(p.shadow ? p.shadow_style.font : nullptr)
+            << ",\"parts\":" << list(p.parts, 2) << ",\"under\":" << list(&p.under.x, 2) << ",\"nodes\":[";
+        for (size_t i = 0; i < state.source.size(); ++i) {
+            const auto& n = state.source[i];
+            out << (i ? "," : "") << "{\"font\":" << name(state.looks[i].font) << ",\"spacing\":" << list(n.style.spacing, 2)
+                << ",\"align\":" << list(n.style.align, 2) << ",\"end\":" << int(n.style.clip_align)
+                << ",\"picture\":" << n.picture << ",\"text\":" << text(n.text) << "}";
+        }
+        out << "],\"runs\":[";
+        std::vector<ui::TextRun> runs;
+        ui::place(p.rules, p.box, state.nodes, runs);
+        for (size_t i = 0; i < runs.size(); ++i) {
+            const float corner[] = {runs[i].x, runs[i].y};
+            out << (i ? "," : "") << "{\"at\":" << list(corner, 2) << ",\"text\":" << text(runs[i].node->text) << ",\"glyphs\":[";
+            const auto* font = ui::load_font(runtime, state.looks[size_t(runs[i].node->source)].font);
+            std::vector<ui::Glyph> glyphs;
+            ui::TextMetrics m;
+            m.font = font ? &font->font : nullptr;
+            std::copy_n(runs[i].node->scale, 2, m.scale);
+            std::copy_n(runs[i].node->style.spacing, 2, m.spacing);
+            m.height = p.box.height;
+            if (font && !runs[i].node->picture) ui::draw_text(m, runs[i].x, runs[i].y, runs[i].node->text, p.whole, glyphs);
+            for (size_t k = 0; k < glyphs.size(); ++k) {
+                const float q[] = {glyphs[k].x, glyphs[k].y, glyphs[k].x + glyphs[k].w, glyphs[k].y + glyphs[k].h};
+                out << (k ? "," : "") << list(q, 4);
+            }
+            out << "],\"scale\":" << list(runs[i].node->scale, 2) << "}";
+        }
+        out << "]}\n";
+    }
     return bool(out);
 }
 

@@ -65,6 +65,7 @@ class Bench:
         pc.answer(0x5D0AB0, 3, self.one, 0)
         self.widget_calls()
         self.log = []
+        self.drawn_at = None  # another place for the draw than for the layout, for scene.py
         pc.mark()
 
     # What a component asks of its widget and of its scene: answered from self.place, one row of the cases B and A.
@@ -284,6 +285,7 @@ class Bench:
             shown = real(ew) != 0 or real(eh) != 0
             out.append('%08x %08x %d %s' % (ew, eh, flags & 1, '%08x %08x %s' % (zx, zy, token(text)) if shown else '-'))
         self.log = []
+        x, y, w, tall = self.drawn_at or (x, y, w, tall)
         pc.call(0xCAFEA0, s, self.canvas, self.params(x, y, w, tall, sx, sy, 0, height, align=(align, 0)))
         out.append(str(len(self.log)))
         out += ['%08x %08x %s' % (a, b, token(t)) for a, b, t in self.log]

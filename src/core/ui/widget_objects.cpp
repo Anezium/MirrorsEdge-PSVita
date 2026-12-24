@@ -456,6 +456,32 @@ void resolve_text(Runtime& r, Object* component) {
     size_widget(r, component, place, state.extent.w);
 }
 
+bool plan_string(Runtime& r, Object* component, StringPlan& plan) {
+    auto& style = plan.style;
+    if (!string_style(r, component, style)) return false;
+    const auto& state = drawn(r).strings[component];
+    plan.place = place_of(r, component, style);
+    plan.rules = rules_of(r, style, plan.place.viewport);
+    const float text[2] = {state.extent.w, state.extent.h};
+    float origin[4];
+    string_origin(plan.place, style.align, text, origin);
+    plan.box = state.box;
+    plan.box.x = origin[0];
+    plan.box.y = origin[1];
+    plan.box.w = origin[2];
+    plan.box.h = origin[3];
+    plan.whole = !r.world.get_bool(component, "bDisablePixelAligning");
+    if (need(component, "DropShadowStyle") && component_style(r, component, "DropShadowStyle", plan.shadow_style))
+        if (const auto* font = load_font(r, plan.shadow_style.font)) {
+            plan.shadow = true;
+            plan.parts[0] = r.world.get_float(component, "HorizontalPctOffset");
+            plan.parts[1] = r.world.get_float(component, "VerticalPctOffset");
+            plan.under = plan.box;
+            shadow_origin(font->font, plan.box.height, plan.parts, plan.whole, &plan.under.x, &plan.under.y);
+        }
+    return true;
+}
+
 void draw_string(Runtime& r, Object* component, float alpha, DrawList& out) {
     auto& state = drawn(r).strings[component];
     if (state.nodes.empty() && !(state.extent.w != 0.f || state.extent.h != 0.f)) {
@@ -466,30 +492,10 @@ void draw_string(Runtime& r, Object* component, float alpha, DrawList& out) {
         if (const auto* own = need(component, "TextStyleCustomization");
             own && set_opacity(in<TextOverride>(component, own), now))
             restyle_text(r, component);
-    StyleValue style;
-    if (!string_style(r, component, style)) return;
-    const auto where = place_of(r, component, style);
-    const auto rules = rules_of(r, style, where.viewport);
-    const float text[2] = {state.extent.w, state.extent.h};
-    float origin[4];
-    string_origin(where, style.align, text, origin);
-    TextBox box = state.box;
-    box.x = origin[0];
-    box.y = origin[1];
-    box.w = origin[2];
-    box.h = origin[3];
-    const bool whole = !r.world.get_bool(component, "bDisablePixelAligning");
-    StyleValue shadow;
-    if (need(component, "DropShadowStyle") && component_style(r, component, "DropShadowStyle", shadow)) {  // 0x0127bac0
-        if (const auto* font = load_font(r, shadow.font)) {
-            const float parts[2] = {r.world.get_float(component, "HorizontalPctOffset"),
-                                    r.world.get_float(component, "VerticalPctOffset")};
-            TextBox under = box;
-            shadow_origin(font->font, box.height, parts, whole, &under.x, &under.y);
-            draw_nodes(r, state, under, rules, false, shadow.text_color, alpha, out);
-        }
-    }
-    draw_nodes(r, state, box, rules, whole, nullptr, alpha, out);
+    StringPlan plan;
+    if (!plan_string(r, component, plan)) return;
+    if (plan.shadow) draw_nodes(r, state, plan.under, plan.rules, false, plan.shadow_style.text_color, alpha, out);
+    draw_nodes(r, state, plan.box, plan.rules, plan.whole, nullptr, alpha, out);
 }
 
 // The faces that a text needs before it can be laid out. With an automatic width the free side comes after all the
