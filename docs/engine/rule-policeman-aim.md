@@ -52,6 +52,15 @@ sides. Ours has the later changes too: [places](rule-spawn-in-free-space.md), [s
 | Office, third life | PC, 7 deaths | 274 | 60 | 22 % | +441 | +599 |
 | | ours, 7 deaths | 312 | 54 | 17 % | +502 | +589 |
 
+Again on 24 December with the engine and the cook of f453fd89, the route player and `hit_share.py`, seeds 1, 7, 42, 100,
+2026, 3 and 5 (that program counts 53 hits on the PC side, not 54):
+
+| Office, first life | Hits | Share | First round | From it to the first hit | From it to death |
+|---|---|---|---|---|---|
+| PC, 7 runs | 53 of 384 | 13.8 % | 218 (217-219) | 441 (423-466) | 508 (476-521) |
+| ours, 7 runs | 55 of 345 | 15.9 % | 218 (218-223) | 426 (381-440) | 514 (499-542) |
+| chance | | p 0.47 | | p 0.14 | p 0.48 |
+
 Median ticks at 30 Hz, from the arrival of the squad at the lift and in the Plaza, from the start of the life in the
 Office. No difference of share is larger than chance (Fisher, p from 0.17 to 1). The Plaza is the weakest: 7 hits on the
 PC. Two other sets of 8 seeds there, before the stick was right, gave 6 of 172 and 12 of 171.
@@ -70,5 +79,13 @@ PC. Two other sets of 8 seeds there, before the stick was right, gave 6 of 172 a
   comparison was wrong, not the aim. Our test player kept their gaze locked after a blow, so they were hit from behind
   where the PC player turns. And the same pad file gave another line, because the port cuts 15 % of the stick, on its
   length, where the PC cuts 30 % per axis. Give our player the stick after the cut of the PC before any comparison.
+- That error came back on 24 December with `me_auto_player`: 21 % in the Office against 14 %. Without the cut of the PC
+  the same route walks another line: up to 940 units away, 40 ticks early, and the first policemen fire at tick 148 to
+  183 instead of 203. With it she stays within 41 units and 2 ticks of the PC. One more thing has to be equal: the tick
+  she starts to run. The PC game reaches the checkpoint of this route 29 ticks later, so the first `wait 2` is `wait
+  2.9667` on our side; without it the first round comes 14 ticks late.
+- **Which player for which record:** the recordings of a route (`of-s*`, `e6*`) are only compared with the same route,
+  `ME_ROUTE_PC_STICK=1` and the same tick of start. `tools/pc_oracle/hit_share.py` checks both before it counts, and
+  refuses the comparison otherwise. A route run without them is good for our build against our build, never for the PC.
 - When a policeman sees the player for the first time depends on the search for the nodes around them: 50 nodes per tick,
   19 ticks per round. Compare runs at the same phase of it.
