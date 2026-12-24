@@ -12,11 +12,13 @@
 namespace pcbench {
 struct Bench {
     amr::World& world;
-    explicit Bench(amr::World& w) : world(w) {}
+    amr::Vm& vm;
+    Bench(amr::World& w, amr::Vm& v) : world(w), vm(v) {}
     std::map<std::string, amr::Object*> objects;
     amr::Object* object(const std::string& label) const;
     // An argument, a return value or the record of a call. The reference stays valid.
     uint32_t& loose(const std::string& key);
+    void event(const std::string& name);
     float& number(const std::string& key) { return reinterpret_cast<float&>(loose(key)); }
 
 private:

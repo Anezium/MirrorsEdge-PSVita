@@ -27,27 +27,34 @@ struct AskedWorld final : CollisionWorld {
         throw std::runtime_error("a sweep in the place of a trace");
     }
     bool line_trace(const Vec3& start, const Vec3& end, const Vec3& extent, SweepHit* hit, const Object*, float, bool,
-                    SweepContact, const LineTraceQuery* query) override {
+                    SweepContact contact, const LineTraceQuery* query) override {
         if (++asked != 1) throw std::runtime_error("more than one trace");
         keep("trace.start", start);
         keep("trace.end", end);
         keep("trace.extent", extent);
         const auto* policy = query ? static_cast<const ActorLineTrace*>(query->context) : nullptr;
         b.loose("trace.flags") = policy ? policy->flags : 0;
+        b.loose("trace.any_contact") = contact == SweepContact::Any;
         if (b.loose("hit") && hit) hit->time = .5f;
         return b.loose("hit");
     }
     const CollisionStats& stats() const override { return none; }
 };
 
+// The function before and after me/plank-floor: with the walking cap of our own as a choice, or without it.
+bool ask(bool (*f)(World&, Object*, Object*, Vec3, Vec3, Vec3, SweepHit*, bool), Bench& b, Vec3 end, Vec3 start, Vec3 extent, bool cap) {
+    return f(b.world, b.object("self"), b.object("pawn"), end, start, extent, nullptr, cap);
+}
+bool ask(bool (*f)(World&, Object*, Vec3, Vec3, Vec3, SweepHit*), Bench& b, Vec3 end, Vec3 start, Vec3 extent, bool) {
+    return f(b.world, b.object("pawn"), end, start, extent, nullptr);
+}
 std::function<void()> movement_trace(Bench& b, bool walking_cap) {
     auto world = std::make_shared<AskedWorld>(b);
     set_collision_world(world.get());
     return [&b, world, walking_cap] {
         world->asked = 0;
         const float r = b.number("radius"), h = b.number("height");
-        b.loose("ret") = me_movement_trace_for_blocking(b.world, b.object("self"), b.object("pawn"), vector(b, "end"),
-                                                       vector(b, "start"), {r, r, h}, nullptr, walking_cap);
+        b.loose("ret") = ask(&me_movement_trace_for_blocking, b, vector(b, "end"), vector(b, "start"), {r, r, h}, walking_cap);
     };
 }
 const pcbench::Register trace("trace_for_blocking", [](Bench& b) { return movement_trace(b, true); });

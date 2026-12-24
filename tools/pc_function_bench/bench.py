@@ -15,6 +15,10 @@ HERE = pathlib.Path(__file__).resolve().parent
 WORK = pathlib.Path(os.environ.get('PC_BENCH_WORK', HERE.parents[2] / 'pc-function-bench-work'))
 HOST = os.environ.get('PC_BENCH_HOST', 'wsl -d alice-gates -- /home/gates/pc-function-bench/build/pc_function_host')
 SEED = 20261224
+def preset(key, kind):
+    return 0 if key.startswith('event.') else PRESET[kind[0]]
+
+
 PRESET = {'f': 0x42F68000, 'i': 0x5A5A5A5A, 'y': 0x5A, 'b': 0, 'r': 0}  # what an output holds before the call
 
 
@@ -80,7 +84,7 @@ class F:
 
 class Case:
     def __init__(self, name, pc, end, ours, objects, inputs, outputs, host=None, args=(), ret=None, refs=None, arrays=None,
-                 blocks=None, readable=(), code=(), stubs=None, globals=None, scratch=None, title='', this='self', thresholds=(), shape=None,
+                 blocks=None, readable=(), code=(), stubs=None, globals=None, scratch=None, title='', this='self', host_args=None, thresholds=(), shape=None,
                  note=''):
         self.__dict__.update({k: v for k, v in locals().items() if k != 'self'})
         self.host, self.refs, self.arrays = host or name, refs or {}, arrays or {}
@@ -196,7 +200,7 @@ class PcSide:
             if key == 'ret':
                 v = int(ret != 0) if kind == 'b' else ret & 0xFF if kind == 'y' else ret
             elif not self.stored(key):
-                v = self.log.get(key, PRESET[kind[0]])
+                v = self.log.get(key, preset(key, kind))
             else:
                 at, size, bit = self.address(key)
                 v = int.from_bytes(uc.mem_read(at, size), 'little')
@@ -246,6 +250,8 @@ def run_host(case, pc, rows):
     lines += [f'obj {a} {b}' for a, b in case.host_objects.items()]
     lines += [f'arr {a} {n}' for a, n in case.arrays.items()]
     lines += [f'ref {a} {b}' for a, b in case.refs.items()]
+    for a in case.host_args if case.host_args is not None else [a for a in case.args if a != '&ret']:
+        lines.append(f'arg {a}')
     lines += [f'in {k} {t}' for k, t in pc.columns]
     lines += [f'out {k} {t}' for k, t in case.outputs]
     data = np.array(rows, dtype='<u4')
@@ -253,7 +259,8 @@ def run_host(case, pc, rows):
     got = subprocess.run(HOST.split(), input=head + data.tobytes(), capture_output=True)
     if got.returncode:
         raise BenchFailure('host: ' + got.stderr.decode(errors='replace').strip()[-400:])
-    return np.frombuffer(got.stdout, dtype='<u4').reshape(len(rows), len(case.outputs))
+    notes = [x[5:].strip() for x in got.stderr.decode(errors='replace').splitlines() if x.startswith('note:')]
+    return np.frombuffer(got.stdout, dtype='<u4').reshape(len(rows), len(case.outputs)), notes
 
 
 def ulps(a, b):
@@ -282,7 +289,8 @@ def run_case(case, layout, image, count):
     pc_rows = [pc.run(x) for x in rows]
     out.pc_seconds = time.time() - t0
     out.edges, out.reached = pc.m.edges, pc.m.reached
-    ours = run_host(case, pc, rows).tolist()
+    ours, out.notes = run_host(case, pc, rows)
+    ours = ours.tolist()
     out.rows, out.worst, out.first, out.bad, out.natural_bad, out.natural = len(rows), {}, None, 0, 0, 0
     for x, p, o in zip(rows, pc_rows, ours):
         natural = all(f.natural(v) for f, v in zip(case.inputs, x))
@@ -314,8 +322,10 @@ def report(r):
         print(f'  never reached: {a:08x} -> {b:08x}')
     if r.library:
         print(f'  x87 library instructions, computed by the emulator and not by a processor: {" ".join(r.library)}')
+    for n in r.notes:
+        print(f'  RED: {n}')
     if not r.bad:
-        print('  SAME, bit for bit')
+        print('  SAME, bit for bit' if not r.notes else '  same results on the inputs of the case')
         return
     print(f'  DIFFERS on {r.bad} inputs, {r.natural_bad} inside the range of the game')
     for key, (n, size, gap, natural) in r.worst.items():
@@ -336,7 +346,8 @@ def table_row(r):
     c = r.case
     worst = '; '.join(f'{k} {w[1] if w[1] < 1 << 32 else "-"} ulp {w[2]:.6g} on {w[0]} ({w[3]} in range)' for k, w in r.worst.items())
     return [f'0x{c.pc:08x}', c.title, c.ours, str(r.rows), f'{len(r.reached)}/{len(r.edges)}',
-            'differs' if r.bad else 'same', worst or '0', first_text(r) if r.first else '', c.note]
+            'differs' if r.bad else 'hidden input' if r.notes else 'same',
+            worst or '0', first_text(r) if r.first else '', '. '.join(x for x in [c.note, *r.notes] if x)]
 
 
 def main():
@@ -355,7 +366,7 @@ def main():
             r = run_case(case, layout, image, a.rows)
             report(r)
             table.append(table_row(r))
-            ok &= bool(r.bad) == (a.expect == 'red')
+            ok &= bool(r.bad or r.notes) == (a.expect == 'red')
         except BenchFailure as e:
             ok = False
             print(f'{case.name}  PC {case.pc:08x}  CANNOT RUN: {e}')

@@ -50,9 +50,10 @@ radius = [bench.F('radius', 'f', choices=[bits(30.)]) if f.key == 'radius' else 
 r = run_case(changed('trace_for_blocking', inputs=radius), layout, image, 500)
 seen = {(real(a), round(real(b), 3)) for k, _, a, b in r.first[2] if k == 'trace.extent+0'}
 check('her radius of 30: the PC asks 30, ours 21.213', seen == {(30., 21.213)}, seen)
-for name in ('trace_for_blocking_plain', 'average_speed'):
-    r = run_case(by_name[name], layout, image, 4000)
-    check(f'{name} is green, every branch reached', not r.bad and r.reached == r.edges, f'{len(r.reached)}/{len(r.edges)}')
+r = run_case(by_name['trace_for_blocking_plain'], layout, image, 4000)
+check('without the cap, only the choice of contacts is red', set(r.worst) == {'trace.any_contact'}, sorted(r.worst))
+r = run_case(by_name['average_speed'], layout, image, 4000)
+check('average_speed is green, every branch reached', not r.bad and not r.notes and r.reached == r.edges, f'{len(r.reached)}/{len(r.edges)}')
 r = run_case(changed('average_speed', host='average_speed~flip'), layout, image, 4000)
 check('one wrong bit on one row is red', r.bad == 1, f'{r.bad} input, {r.worst["ret"][1]} ulp')
 
@@ -68,6 +69,18 @@ refused('a global variable that the case forgot', changed('trace_for_blocking', 
 refused('a written field that nobody compares', changed('trace_for_blocking', outputs=[o for o in c.outputs if o[0] != 'pawn.bCollideWorld']),
         'writes pawn.')
 refused('an argument too few', changed('average_speed', args=[]), 'stack words')
+
+# Our side is watched too. The PC side is left out here: it would refuse the case first.
+def host_notes(case, drop):
+    pc = PcSide(case, layout, image)
+    rows = bench.make_rows(case, pc, 200)
+    n = [k for k, _ in pc.columns].index(drop)
+    pc.columns = pc.columns[:n] + pc.columns[n + 1:]
+    return bench.run_host(case, pc, [x[:n] + x[n + 1:] for x in rows])[1]
+
+
+notes = host_notes(by_name['average_speed'], 'self.ASFilterTime')
+check('a field that ours reads and the case forgot', any('ASFilterTime' in x for x in notes), notes)
 
 # The arithmetic of the processor. The bytes below are ours, not the game's.
 m = Machine(layout, image, bench.WORK / 'estimate.dll')
