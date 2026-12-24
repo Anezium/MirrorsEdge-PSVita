@@ -7016,6 +7016,17 @@ void n_AddImpulse(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         animtree_runtime(*vm.world, self)->push_body(bone, pos, impulse, vel_change);
         return;
     }
+    if (vm.me_state) {
+        auto& w = W(vm, f);
+        // A component of a level does not have its Owner set.
+        const auto* prop = w.linker().find_class("Engine.KActor");
+        auto* body = vm.me_state->rigid_bodies.of(w, self, prop && self->outer && self->outer->is_a(prop) ? self->outer : nullptr);
+        if (body) {
+            const bool middle = pos.x == 0.f && pos.y == 0.f && pos.z == 0.f;
+            body->push(impulse, middle ? Vec3{body->position.x * 50.f, body->position.y * 50.f, body->position.z * 50.f} : pos, vel_change);
+            return;
+        }
+    }
     log_once(vm, "Engine.PrimitiveComponent.AddImpulse",
              "no rigid body exists (the engine's GetNxActor is null); the impulse is dropped");
 }

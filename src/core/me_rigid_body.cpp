@@ -111,7 +111,28 @@ bool MeRigidBodies::Body::read(Object* setup, float scale, Vec3 drawn_middle, Ve
             if (!keep(s, solid)) return false;
         }
     }
+    // A convex shape is taken as the box around its corners.
+    if (setup) {
+        const auto elements = geometry.field("ConvexElems");
+        for (int i = 0; i < elements.array().num; ++i) {
+            const auto corners = elements.element(i).field("VertexData");
+            if (!corners.array().num) continue;
+            Vec3 low = corners.element(0).as<Vec3>(PropKind::Struct), high = low;
+            for (int k = 1; k < corners.array().num; ++k) {
+                const auto p = corners.element(k).as<Vec3>(PropKind::Struct);
+                low = {std::min(low.x, p.x), std::min(low.y, p.y), std::min(low.z, p.z)};
+                high = {std::max(high.x, p.x), std::max(high.y, p.y), std::max(high.z, p.z)};
+            }
+            const Vec3 half = mul(sub(high, low), .5f * to_metres);
+            Shape s;
+            s.center = mul(add(low, high), .5f * to_metres);
+            Solid solid{0, {}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+            box(s, solid, half.x + kSkin, half.y + kSkin, half.z + kSkin);
+            if (!keep(s, solid)) return false;
+        }
+    }
     if (shapes.empty()) return false;
+    this->mass = float(std::pow(mass, .75f)) * std::clamp(setup ? apt::property(setup, "MassScale").as<float>(PropKind::Float, 1.f) : 1.f, .01f, 100.f);
     center = mul(center, 1.f / mass);
     float total[9]{};
     reach = 0;
@@ -138,6 +159,20 @@ bool MeRigidBodies::Body::read(Object* setup, float scale, Vec3 drawn_middle, Ve
 
 Vec3 MeRigidBodies::Body::bone() const { return sub(position, quat_rotate(rotation, center)); }
 
+void MeRigidBodies::Body::push(Vec3 impulse, Vec3 at, bool speed) {
+    const Vec3 change = mul(impulse, speed ? 1.f / kUnits : 1.f / (kUnits * mass)), torque = cross(sub(mul(at, 1.f / kUnits), position), change);
+    const Vec3 local = quat_rotate(inverse(rotation), torque);
+    const float* m = inertia;
+    const Vec3 spin = quat_rotate(rotation, {m[0] * local.x + m[1] * local.y + m[2] * local.z, m[3] * local.x + m[4] * local.y + m[5] * local.z,
+                                             m[6] * local.x + m[7] * local.y + m[8] * local.z});
+    velocity = add(velocity, change);
+    angular = add(angular, spin);
+    pushed = add(pushed, change);
+    twisted = add(twisted, spin);
+    asleep = false;
+    quiet = 0;
+}
+
 // One step of the scene. The order was found with two recordings of a grenade: speed first, then place. The contacts
 // are those at the start of the step, and the turn of the step is the one the contact gives, not yet cut to the limit.
 void MeRigidBodies::Body::step(float gravity, float dt, const std::vector<Plane>& planes) {
@@ -147,7 +182,8 @@ void MeRigidBodies::Body::step(float gravity, float dt, const std::vector<Plane>
     angular = mul(angular, 1.f - angular_damping * dt);
 
     struct Contact { Vec3 arm, normal; float target, pushed; Vec3 rubbed; };
-    Contact contacts[32];
+    constexpr int kContacts = 64;
+    Contact contacts[kContacts];
     int count = 0;
     Vec3 correction{};
     struck = false;
@@ -162,23 +198,31 @@ void MeRigidBodies::Body::step(float gravity, float dt, const std::vector<Plane>
     for (const auto& plane : planes) {
         float deepest = 0;
         const float middle = dot(sub(position, plane.at), plane.normal);
-        const bool passes = middle + dot(velocity, plane.normal) * dt < 0;  // the PC could go through
-        for (const auto& s : shapes) {
+        const bool passes = !plane.arm && middle + dot(velocity, plane.normal) * dt < 0;  // the PC could go through
+        const auto meet = [&](Vec3 arm) {
+            const float depth = -(middle + dot(arm, plane.normal));
+            if ((depth <= -plane.skin && !passes) || count == kContacts) return;
+            deepest = std::max(deepest, depth);
+            const float closing = -dot(speed_at(arm), plane.normal);
+            if (closing > kSlowestBounce) struck = true;
+            const float arriving = closing + dot(add(pushed, cross(twisted, arm)), plane.normal);
+            contacts[count++] = {arm, plane.normal, arriving > kSlowestBounce ? restitution * arriving : 0.f, 0, {}};
+        };
+        if (plane.arm) meet(*plane.arm);
+        else for (const auto& s : shapes) {
             const bool box = s.radius == 0, ball = !box && !dot(s.z, s.z);
             for (int corner = 0; corner < (box ? 8 : ball ? 1 : 2); ++corner) {
                 Vec3 p = add(s.center, mul(s.z, corner & 1 ? 1.f : -1.f));
                 if (box) p = add(p, add(mul(s.x, corner & 2 ? 1.f : -1.f), mul(s.y, corner & 4 ? 1.f : -1.f)));
-                const Vec3 arm = sub(quat_rotate(rotation, p), mul(plane.normal, s.radius));
-                const float depth = -(middle + dot(arm, plane.normal));
-                if ((depth <= 0 && !passes) || count == 32) continue;
-                deepest = std::max(deepest, depth);
-                const float closing = -dot(speed_at(arm), plane.normal);
-                if (closing > kSlowestBounce) struck = true;
-                contacts[count++] = {arm, plane.normal, closing > kSlowestBounce ? restitution * closing : 0.f, 0, {}};
+                meet(sub(quat_rotate(rotation, p), mul(plane.normal, s.radius)));
             }
         }
-        if (deepest > kSkin) correction = add(correction, mul(plane.normal, .2f * (deepest - kSkin)));
+        if (deepest > kSkin) {
+            const float out = .2f * (deepest - kSkin);  // several corners on one wall ask for the same way out once
+            correction = add(correction, mul(plane.normal, plane.arm ? std::max(0.f, out - dot(correction, plane.normal)) : out));
+        }
     }
+    pushed = twisted = {};
     const auto push = [&](const Contact& c, Vec3 impulse) {
         velocity = add(velocity, impulse);
         angular = add(angular, turn(cross(c.arm, impulse)));
@@ -264,6 +308,26 @@ MeRigidBodies::Body* MeRigidBodies::of(World& w, Object* component, Object* whol
     if (auto* body = find(component)) return body;
     auto* actor = whole ? whole : component ? w.get_object(component, "Owner") : nullptr;
     auto* asset = w.is_live(actor) ? w.get_object(component, "PhysicsAsset") : nullptr;
+    if (const auto* prop = w.linker().find_class("Engine.KActor"); whole && prop && actor->is_a(prop) && w.get_byte(actor, "Physics") == 10) {
+        // A loose thing of the level: the shapes are those of its static mesh, the actor stands where the mesh does.
+        auto* mesh = w.get_object(component, "StaticMesh");
+        auto* setup = mesh ? w.linker().find_export_child(mesh, names().make("RB_BodySetup")) : nullptr;
+        Entry entry;
+        entry.actor = actor;
+        entry.drawn = Quat{0, 0, 0, 1};
+        entry.prop = true;
+        auto& body = entry.body;
+        if (!setup || !body.read(setup, w.get_float(component, "Scale") * w.get_float(actor, "DrawScale"), {}, {})) return nullptr;
+        if (auto* material = w.get_object(component, "PhysMaterialOverride")) {
+            body.friction = w.get_float(material, "Friction");
+            body.restitution = w.get_float(material, "Restitution");
+            body.linear_damping = w.get_float(material, "LinearDamping");
+            body.angular_damping = w.get_float(material, "AngularDamping");
+        }
+        body.rotation = quat_normalize(quat_from_rot(w.get_rot(actor, "Rotation")));
+        body.position = add(mul(w.get_vec(actor, "Location"), 1.f / kUnits), quat_rotate(body.rotation, body.center));
+        return &bodies_.emplace(component, std::move(entry)).first->second.body;
+    }
     const bool stiff = whole && asset && is_loose_asset(w, actor, asset);
     if (!asset || !(stiff || drives(w, actor))) return nullptr;
     const auto* mesh = animtree_cached_mesh(w.linker(), w.get_object(component, "SkeletalMesh"));
@@ -318,6 +382,32 @@ void MeRigidBodies::place(World& w, Object* component, const Vec3* at, const Rot
     body->position = add(bone, quat_rotate(body->rotation, body->center));
 }
 
+// What the corners and the edges of a prop run into: a ray from its middle to each point. A door in its frame touches walls
+// on several sides at once, which the two rays of a small body cannot see.
+void MeRigidBodies::touch(Entry& entry, std::vector<Vec3>& arms) {
+    const auto& body = entry.body;
+    arms.clear();
+    for (const auto& s : body.shapes) {
+        if (s.radius > 0) continue;
+        const Vec3 axes[] = {s.x, s.y, s.z};
+        for (int along = 0; along < 3; ++along)
+            for (int side = 0; side < 4; ++side) {
+                const Vec3 edge = add(s.center, add(mul(axes[(along + 1) % 3], side & 1 ? 1.f : -1.f), mul(axes[(along + 2) % 3], side & 2 ? 1.f : -1.f)));
+                // The ends belong to three edges: only the first one asks for them.
+                for (int k = along ? -1 : -2; k <= (along ? 1 : 2); ++k) arms.push_back(quat_rotate(body.rotation, add(edge, mul(axes[along], .5f * float(k)))));
+            }
+    }
+    const Vec3 from = mul(body.position, kUnits);
+    for (const auto& arm : arms) {
+        SweepHit hit{};
+        ++rays_;
+        if (!me_trace::world_ray(entry.actor, from, add(from, mul(arm, kUnits * (1.f + 3.f * kSkin / length(arm)))), 0x86, hit)) continue;
+        if (dot(hit.normal, arm) > 0) hit.normal = mul(hit.normal, -1);
+        const bool hull = hit.source == CollisionSource::Convex || hit.source == CollisionSource::Box;
+        planes_.push_back({mul(hit.location, 1.f / kUnits), hit.normal, &arm, hull ? kSkin : 0.f});
+    }
+}
+
 void MeRigidBodies::step(World& w, float dt) {
     rays_ = 0;
     if (bodies_.empty() || !(dt > 0)) return;
@@ -339,9 +429,12 @@ void MeRigidBodies::step(World& w, float dt) {
         const float gravity = actor_gravity_z(w, entry.actor) / kUnits, h = dt / steps;
         const bool collides = w.get_bool(component, "BlockRigidBody");
         bool struck = false;
+        std::vector<Vec3> arms;
         for (int i = 0; i < steps && !body.asleep; ++i) {
             planes_.clear();
-            if (collides) {
+            if (collides && entry.prop) {
+                touch(entry, arms);
+            } else if (collides) {
                 const Vec3 from = mul(body.position, kUnits);
                 const float speed = length(body.velocity);
                 const auto look = [&](Vec3 way, float far) {
@@ -376,6 +469,11 @@ void MeRigidBodies::write(World& w, Object* component, Entry& entry) {
     w.set_vec(actor, "AngularVelocity", body.angular);
     const Vec3 at = mul(body.bone(), kUnits), was = w.get_vec(actor, "Location"), d = sub(at, was);
     if (dot(d, d) > .0001f) w.set_vec(actor, "Location", at);
+    if (entry.prop) {
+        w.set_rot(actor, "Rotation", rot_from_quat(body.rotation));
+        entry.moving = !body.asleep;
+        return;
+    }
     // The actor keeps its rotation, the mesh shows the one of the body.
     w.set_rot(component, "Rotation", rot_from_quat(quat_mul(inverse(quat_from_rot(w.get_rot(actor, "Rotation"))),
                                                           quat_mul(body.rotation, inverse(entry.drawn)))));
