@@ -317,6 +317,13 @@ physics. It needs an Apple Silicon host. The touch index then runs as on the con
 The hash in that table covers only the place, the speed and the physics of the actors. `ME_ROUTE_STATE_HASH=N` writes
 `TABLE.state.tsv`: a hash of `LastRenderTime` of all actors after each tick, and of every property of every object after
 each Nth. The second takes 0.2 s, so use 60 for a whole route.
+
+`ME_ROUTE_DUMP=1441,2000` writes the whole world after these ticks to `TABLE.1441.dump`, 125 MB each.
+Take the ticks around the first difference and delete the files after that.
+`tools/world_pairs.py A.dump B.dump` pairs the objects of two of them, the loaded ones and those that the game made, and
+prints each difference by object and property, and the actors that stand elsewhere in the list. The runs may make their
+objects in another order. What C++ keeps outside the properties is not in it.
+
 `ME_ROUTE_COST_STACKS=FROM:TO` adds the callers of each collision query between two frames and
 `ME_ROUTE_COST_SAMPLES=FROM:TO` a sampling profile of the tick. Build with `-gline-tables-only` to read the
 profile per source line (`lines`). The hooks in `perf.h` do not exist in the console build.
