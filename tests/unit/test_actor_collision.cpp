@@ -1387,6 +1387,49 @@ TEST(actor_trace_ai_sight_goes_through_marked_actors) {
     }
 }
 
+// AActor::execVisibleCollidingActors (PC 0x00ef0c50): a door or a wall between the place and the middle of an actor
+// hides it. The door does not hide itself, and another pawn hides nobody.
+TEST(visible_colliding_actors_stand_behind_nothing) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Object* self = f.by_name("ThePawn");
+    Object* seen = f.by_name("Trigger_0");
+    Object* door = f.by_name("InterpActor_0");
+    CHECK(self && seen && door);
+    if (!self || !seen || !door) return;
+    for (Object* actor : {seen, door}) {
+        f.component(actor, 20.f, 20.f);
+        put_bool(actor, "bCollideActors", true);
+    }
+    const Vec3 from{0.f, 0.f, 500.f};
+    put_vec(self, "Location", from);
+    put_vec(seen, "Location", {400.f, 0.f, 500.f});
+    put_vec(door, "Location", {200.f, 0.f, 500.f});
+    const auto visible = [&](Object* actor) {
+        return colliding_actor_in_sight(*f.world, self, actor, nullptr, from, false);
+    };
+    struct Restore {
+        CollisionWorld* saved = collision_world();
+        ~Restore() { set_collision_world(saved); }
+    } restore;
+    set_collision_world(nullptr);
+    CHECK(!visible(seen));
+    CHECK(visible(door));
+    CHECK(!visible(self));
+    put_vec(door, "Location", {200.f, 300.f, 500.f});
+    CHECK(visible(seen));
+    GeometryCollisionWorld wall;
+    wall.geometry.add_box({200.f, 0.f, 500.f}, {5.f, 100.f, 100.f});
+    wall.geometry.finalize();
+    set_collision_world(&wall);
+    CHECK(!visible(seen));
+    put_vec(door, "Location", {300.f, 0.f, 500.f});
+    CHECK(!visible(door));
+    put_vec(door, "Location", {100.f, 0.f, 500.f});
+    CHECK(visible(door));
+}
+
 // UE3's octree skips a primitive whose owner is null before ShouldTrace runs
 // (UnOctree.cpp:944, :1337, :1554). BSP and terrain are outside it and the
 // synthetic bucket is AMR's own test geometry, so both stay traceable.

@@ -36,6 +36,19 @@ inline bool world_ray(Object* source, Vec3 from, Vec3 to, uint32_t flags, SweepH
     return geometry->line_trace(from, to, {}, &hit, nullptr, -2.f, false, SweepContact::Any, &query);
 }
 
+// The same ray, and the doors, lifts and other movers. The nearest of the two.
+inline bool world_or_mover_ray(World& w, Object* source, Vec3 from, Vec3 to, uint32_t flags, SweepHit& hit) {
+    bool found = world_ray(source, from, to, flags, hit);
+    ActorLineTrace policy{source, ActorTraceTargets::World};
+    policy.flags = flags;
+    SweepHit mover;
+    if (actor_trace(w, source, from, to, {}, false, &mover, &policy) && (!found || mover.time <= hit.time)) {
+        hit = mover;
+        found = true;
+    }
+    return found;
+}
+
 // The same ray for a caller that only asks whether the world is in the way.
 // Rays between which nothing moves can share a batch.
 inline bool world_blocks(Object* source, Vec3 from, Vec3 to, uint32_t flags, RayPurpose purpose,

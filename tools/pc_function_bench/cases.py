@@ -1230,3 +1230,5 @@ import controller_cases  # the controller of the policemen, the legs of a route,
 controller_cases.cases(case, {SINES: SINE_TABLE}, CASES)
 import cases_joined  # two repairs at once
 CASES += cases_joined.CASES
+import cases_sight  # what a script sees around a place
+CASES += cases_sight.CASES
