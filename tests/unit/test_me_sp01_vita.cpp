@@ -9801,4 +9801,25 @@ TEST(me_flight_voice_queue_reaches_mixer) {
     CHECK_EQ(queue.array().num, 0);
     CHECK_EQ(history.array().num, 1);
     check_no_script_gap(w);
+// Where her body ends a climb above the ledge of Office_AfterCS, a volume that stops only policemen overlaps her.
+// The PC finds a floor under her there: normal (0, 0, 1). The volume's side would read as a steep slope and
+// leave her first braking tick 0.4 of its friction.
+TEST(me_flight_a_volume_for_policemen_is_no_base_for_faith) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office_AfterCS");
+    FlightLift game{session};
+    auto& w = game.w;
+    game.put({4097.3f, 2077.1365f, 13246.2383f}, 16384);
+    game.ticks(4);
+    game.put({4097.3f, 2077.1365f, 13246.2383f}, 16384);
+    auto* pawn = game.pawn();
+    actor_set_physics(w, pawn, 4);  // flying, as in the climb
+    actor_set_physics(w, pawn, 1);  // walking
+    const auto floor = w.get_vec(pawn, "Floor");
+    auto* base = w.get_object(pawn, "Base");
+    std::printf("    floor %.3f %.3f %.3f on %s\n", double(floor.x), double(floor.y), double(floor.z), base ? base->path().c_str() : "nothing");
+    CHECK(floor.z > .99f);
+    CHECK(!base || !base->is_a(w.linker().find_class("TdGame.TdAIPawnBlockingVolume")));
 }

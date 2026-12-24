@@ -7589,7 +7589,7 @@ bool actor_set_physics(World& w, Object* actor, uint8_t physics, Object* floor_a
     if (w.vm().me_state) me_note_physics_gap(w, actor, physics);
     if (w.linker().profile() == GameProfile::MirrorsEdge && actor->is_a(w.pawn_class()) &&
         !w.get_bool(actor, "bLockBase")) {
-        // SetPhysics (0x00efa9e0) with no explicit floor. FindBase traces
+        // SetPhysics (0x00efa9e0) with no explicit floor. FindBase (0x00efa860) traces
         // eight units from the collision centre, even for PHYS_None.
         Object* base = floor_actor;
         Vec3 normal = floor_normal;
@@ -7600,7 +7600,9 @@ bool actor_set_physics(World& w, Object* actor, uint8_t physics, Object* floor_a
             float radius, height;
             bounding_cylinder(w, actor, &radius, &height);
             CollisionHit hit;
-            if (trace_geometry(&hit, start, vec_sub(start, {0, 0, 8}), {radius, radius, height})) {
+            // 0x00efa977: a blocking check of this pawn (0x20DF), so a volume that only stops policemen is no base for Faith.
+            if (collision_world() && me_trace::movement_hit(w, actor, start, vec_sub(start, {0, 0, 8}),
+                                                            {radius, radius, height}, 0x20DF, hit, true, true)) {
                 base = hit.actor;
                 normal = hit.normal;
             }
