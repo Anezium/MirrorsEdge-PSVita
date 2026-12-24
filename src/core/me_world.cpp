@@ -724,8 +724,9 @@ bool MeWorld::tick_pad(const PadSample& sample) {
 }
 
 bool MeWorld::player_view(PlayerCameraPOV& view, std::string& error) {
-    if (!world.event_errors().empty()) error = world.event_errors().begin()->first;
-    else if (!runtime_.vm->missing_natives().empty()) error = "missing " + *runtime_.vm->missing_natives().begin();
+    const bool strict = runtime_.vm->strict();
+    if (strict && !world.event_errors().empty()) error = world.event_errors().begin()->first;
+    else if (strict && !runtime_.vm->missing_natives().empty()) error = "missing " + *runtime_.vm->missing_natives().begin();
     else if (auto failures = take_native_export_errors(); !failures.empty()) error = failures.front();
     else if (!player_ || world.local_player() != player_.get()) error = "missing active player";
     else {

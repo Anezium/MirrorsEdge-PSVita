@@ -286,6 +286,10 @@ public:
     // Script errors raised while running events are logged and counted
     // instead of stopping the world.
     const std::map<std::string, int>& event_errors() const { return event_errors_; }
+    // Every distinct script error so far, and every native that a script asked for and that is not here.
+    std::vector<std::string> script_errors() const;
+    // Those that no earlier call has given: one line of a log for each.
+    std::vector<std::string> take_script_errors();
 
     // One log line per distinct text, for the parts of a subsystem this
     // runtime does not simulate (the same wording as the natives' log_once).
@@ -512,6 +516,7 @@ private:
     SlomoSubmission last_slomo_submission_;
     uint64_t slomo_submissions_ = 0;
     std::map<std::string, int> event_errors_;
+    std::set<std::string> told_errors_;
     std::set<std::string> notes_;
     std::map<std::string, std::string> native_gaps_;
     std::function<void(const std::string&)> native_gap_sink_;
