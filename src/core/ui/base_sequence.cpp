@@ -1,5 +1,6 @@
 // The events of the widgets and the operations that hang on them. Unlike the sequences of a level, these run
 // to their end inside the call that raised the event.
+#include "core/kismet.h"
 #include "core/ui/base.h"
 
 #include <algorithm>
@@ -248,6 +249,16 @@ void set_focus_action(Runtime& r, Object* op) {  // UIAction_SetFocus 0x00e6e4b0
     }
 }
 
+void activate_level_event(Runtime& r, Object* op) {  // UIAction_ActivateLevelEvent 0x00e6e900
+    action_activated(r, op);
+    raise(op, "OutputLinks", level_event(r, r.world.get_name(op, "EventName")) ? 1 : 0);
+}
+
+void unwritten(Runtime& r, Object* op) {
+    r.impl().unwritten.insert(op->cls->path());
+    action_activated(r, op);
+}
+
 // ---- running ----
 
 Object* running_sequence(Runtime& r, Object* op) {  // 0x00e6ca60: a sequence of a state runs in the one above it
@@ -492,6 +503,18 @@ void tick_sequence(Runtime& r, Object* sequence, float dt) {
     run(r, sequence, dt);
 }
 
+bool level_event(Runtime& r, Name event) {  // 0x0129ed00
+    auto* kismet = r.world.kismet();
+    if (!kismet || !r.impl().player) return false;
+    bool found = false;
+    for (auto* op : kismet->remote_events(names().str(event))) {
+        if (!r.world.get_bool(op, "bEnabled")) continue;
+        kismet->check_activate(op, r.world.world_info(), r.world.get_object(r.impl().player, "Actor"), nullptr, false);
+        found = true;
+    }
+    return found;
+}
+
 void action_class(Runtime& r, const char* path, const ActionOps& ops) { r.impl().action_tables[path] = ops; }
 
 void add_actions(Runtime& r) {
@@ -500,6 +523,13 @@ void add_actions(Runtime& r) {
     action_class(r, "Engine.SeqCond_CompareInt", {compare_int});
     action_class(r, "Engine.UIAction_ActivateState", {change_state});
     action_class(r, "Engine.UIAction_SetFocus", {set_focus_action});
+    action_class(r, "Engine.UIAction_ActivateLevelEvent", {activate_level_event});
+    for (const char* path : {"Engine.UIAction_GetDatafieldValue", "Engine.UIAction_SetDatafieldValue",
+                             "Engine.UIAction_PublishValue", "TdGame.UIAction_TdCreateGame",
+                             "TdGame.UIAction_TdGetCheckpointData", "TdGame.UIAction_TdGetMapData",
+                             "TdGame.UIAction_TdGetOptionButtonCellValue", "TdGame.UIAction_TdGetOptionButtonIndex",
+                             "TdGame.UIAction_TdMainMenuStickCaptionAnimation"})
+        action_class(r, path, {unwritten});
 }
 
 }  // namespace amr::ui

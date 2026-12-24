@@ -534,6 +534,19 @@ float get_padding(Runtime& r, Object* widget, Face face, PadScale scale) {
     return value;
 }
 
+// 0x00c217c0: the value comes in this unit and is kept in the one of the face.
+void set_padding(Runtime& r, Object* widget, Face face, float value, PadScale scale) {
+    auto& dock = dock_of(r, widget);
+    const PadScale stored = dock.padding_scale[face];
+    if (scale != stored || !dock.target[face]) {
+        value *= padding_unit(r, widget, face, scale);
+        if (stored != PadScale::Pixels) value /= padding_unit(r, widget, face, stored);
+    }
+    if (dock.padding[face] == value) return;
+    dock.padding[face] = value;
+    r.request(widget, Runtime::Positions);
+}
+
 // 0x00c54f60
 void set_position(Runtime& r, Object* o, float value, Face face, Scale scale, bool) {
     auto& position = position_of(r, o);

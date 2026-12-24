@@ -11,6 +11,7 @@ void add_base(Runtime& r) {
     add_actions(r);
     add_scenes(r);
     add_natives(r);
+    add_bindings(r);
 }
 
 bool Runtime::start(std::string* error) {

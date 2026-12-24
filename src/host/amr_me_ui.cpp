@@ -203,6 +203,11 @@ int open(Linker& linker, const ConfigDb& config, float width, float height, cons
     world.set_object(controller, "Player", player);
     runtime.impl().player = player;
     runtime.resize(width, height);
+    // Without a platform behind it the engine has no online part.
+    vm.register_native("Engine.GameEngine.GetOnlineSubsystem", [](Vm& vm, Frame& f, Object*, uint8_t* out) {
+        vm.finish(f);
+        if (out) put_object(out, nullptr);
+    });
     std::string error;
     if (!runtime.start(&error)) return std::fprintf(stderr, "%s\n", error.c_str()), 1;
     for (const auto& path : scenes) {
@@ -218,6 +223,7 @@ int open(Linker& linker, const ConfigDb& config, float width, float height, cons
         if (auto* focus = runtime.focused(scene)) std::printf("focus\t%s\n", names().str(focus->name).c_str());
     }
     for (const auto& name : vm.missing_natives()) std::printf("missing\t%s\n", name.c_str());
+    for (const auto& name : runtime.impl().unwritten) std::printf("unwritten\t%s\n", name.c_str());
     for (const auto& item : world.event_errors()) std::printf("error\t%s\t%d\n", item.first.c_str(), int(item.second));
     return vm.missing_natives().empty() && world.event_errors().empty() ? 0 : 1;
 }

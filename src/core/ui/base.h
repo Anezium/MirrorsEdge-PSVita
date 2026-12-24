@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstring>
+#include <set>
 
 #include "core/ui/ui.h"
 #include "core/vm.h"
@@ -51,6 +52,7 @@ struct Runtime::Impl {
     Types types;
     std::unordered_map<std::string, ActionOps> action_tables;
     std::unordered_map<const Class*, std::unique_ptr<ActionOps>> actions;
+    std::set<std::string> unwritten;       // classes of operations that wait for their code
     void (*restyle)(Runtime&, Object* widget) = nullptr;  // 0x00c81910, given by the data part
     void (*play)(Runtime&, Object* cue, int32_t player) = nullptr;
     Object* player = nullptr;      // the Engine.LocalPlayer that the menus belong to
@@ -98,6 +100,8 @@ bool viewport_size(Runtime& r, Object* o, float* size);
 // The value of a padding of a docked face, in this unit.
 float get_padding(Runtime& r, Object* widget, Face face, PadScale scale = PadScale::Pixels);
 
+void set_padding(Runtime& r, Object* widget, Face face, float value, PadScale scale);
+
 // The steps of UIScene 19C that concern the positions.
 void rebuild_docking(Runtime& r, Object* scene);     // 0x00c5f7f0
 void resolve_positions(Runtime& r, Object* scene);   // 0x00c7d040
@@ -144,6 +148,7 @@ bool activate_event(Runtime& r, Object* event, int32_t player, Object* owner, Ob
 std::vector<Object*> events_of(Runtime& r, Object* o, const Class* type, Object* state = nullptr);
 void tick_sequence(Runtime& r, Object* sequence, float dt);
 void make_events(Runtime& r, Object* o);  // 0x00c9f3f0
+bool level_event(Runtime& r, Name event);  // the remote events of the level, true when there is one
 void action_class(Runtime& r, const char* path, const ActionOps& ops);
 Object* owner_of_sequence(Runtime& r, Object* op);  // UIAction.GetOwner
 void add_actions(Runtime& r);
@@ -164,6 +169,7 @@ void activate_scene(Runtime& r, Object* scene);
 bool deactivate_scene(Runtime& r, Object* scene);
 void add_scenes(Runtime& r);
 void add_natives(Runtime& r);
+void add_bindings(Runtime& r);  // base_binding.cpp
 bool scene_active(Runtime& r, Object* scene);
 inline void restyle(Runtime& r, Object* widget) {
     if (r.impl().restyle) r.impl().restyle(r, widget);

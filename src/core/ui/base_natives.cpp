@@ -351,6 +351,21 @@ UI_NATIVE(StopMovie) {  // 0x0129efe0
     w.set_bool(self, "bIsBlockingInputDuringMovie", false);
 }
 
+UI_NATIVE(ActivateLevelEvent) {
+    const Name event = vm.get_name(f);
+    vm.finish(f);
+    const bool found = level_event(*running, event);
+    if (out) put_bool(out, found);
+}
+
+// The PC program answers no (0x00ae6810). The console pages of the same scenes want the pad of the PS3, and this
+// machine has its buttons: 0 asks for any console, 2 for that one.
+UI_NATIVE(IsConsoleBuild) {
+    const uint8_t type = vm.get_byte(f);
+    vm.finish(f);
+    if (out) put_bool(out, type == 0 || type == 2);
+}
+
 #undef UI_NATIVE
 
 }  // namespace
@@ -408,6 +423,8 @@ void add_natives(Runtime& r) {
         {"TdGame.TdUIScene.GetTdPlayerController", GetTdPlayerController},
         {"TdGame.TdUIObject.GetTdPlayerController", GetTdPlayerController},
         {"TdGame.TdUIScene.IsGame", IsGame},
+        {"TdGame.TdUIScene.ActivateLevelEvent", ActivateLevelEvent},
+        {"Engine.WorldInfo.IsConsoleBuild", IsConsoleBuild},
         {"TdGame.TdUIScene.IsPlayingMovie", IsPlayingMovie},
         {"TdGame.TdUIScene.StopMovie", StopMovie}};
     for (const auto& native : natives) r.vm.register_native(native.path, native.run);

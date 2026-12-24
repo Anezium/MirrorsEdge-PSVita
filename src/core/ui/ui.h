@@ -146,6 +146,7 @@ struct WidgetOps {
     bool (*refresh_value)(Runtime&, Object* self, int32_t binding) = nullptr;
     bool (*save_value)(Runtime&, Object* self, int32_t binding) = nullptr;
     void (*bound_stores)(Runtime&, Object* self, std::vector<Object*>& out) = nullptr;
+    void (*show_value)(Runtime&, Object* self) = nullptr;  // the binding is resolved: give it to the component, 118
     void (*clear_stores)(Runtime&, Object* self) = nullptr;
     // The keys that the class understands, for the lookup of the input aliases. Names of the DefaultUI and
     // BaseUI configuration: Clicked, NextControl, NavFocusUp... Each class adds its own after the super's: 1B0
