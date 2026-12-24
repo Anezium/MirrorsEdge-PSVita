@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <stdexcept>
 
+#include "../../tools/hull_watch.h"
 #include "core/actor_collision.h"
 #include "core/kismet.h"
 #include "core/me_parkour.h"
@@ -219,6 +220,16 @@ TEST(me_walking_sp00_a_door_that_opens_pushes_her) {
         CHECK(!inside());
         // The body of the leaf answers, as in a move. A small box in its middle touches none of its faces.
         CHECK(scene.overlaps_component(part, {(low.x + high.x) * .5f, (low.y + high.y) * .5f, (low.z + high.z) * .5f}, {.5f, .5f, .5f}));
+        // The automatic player looks at the world through a watch. It has to give the same answers.
+        if (auto* level = dynamic_cast<LevelCollisionWorld*>(&scene)) {
+            const Vec3 middle{(low.x + high.x) * .5f, (low.y + high.y) * .5f, (low.z + high.z) * .5f};
+            HullWatch watch(*level);
+            const CollisionWorld& seen = watch;
+            Vec3 a, b;
+            CHECK_EQ(seen.component_sweeps(), scene.component_sweeps());
+            CHECK(seen.component_box(part, &a, &b) && a.x == low.x && b.z == high.z);
+            CHECK(seen.overlaps_component(part, middle, {.5f, .5f, .5f}));
+        } else CHECK(false);
         CHECK(w.kismet()->activate_input(open, 0));
         for (int i = 0; i < 24; ++i) {
             r.tick(128, 128);
