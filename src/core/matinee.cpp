@@ -2360,6 +2360,11 @@ void Matinee::checkpoint_restore(Object* op, CheckpointReader& r) {
     // delivering historical event/audio keys.
 }
 
+bool matinee_skip_place(float position, float length, float* place) {
+    *place = length - .01f;
+    return position < *place;
+}
+
 bool Matinee::skippable_cutscenes(bool skip, bool* seeked) {
     // TdPlayerController 0x011c3850 / 0x011c3910. A standalone world
     // accepts both server and client-only actions, including paused plays.
@@ -2368,8 +2373,8 @@ bool Matinee::skippable_cutscenes(bool skip, bool* seeked) {
         const auto& play = plays_.at(op);
         if (!play.playing || !get_bool(op, "bIsSkippable")) continue;
         if (!skip) return true;
-        const float end = play.length - .01f;
-        if (play.position < end) seeks.emplace_back(op, end);
+        float end;
+        if (matinee_skip_place(play.position, play.length, &end)) seeks.emplace_back(op, end);
     }
     if (seeked) *seeked = !seeks.empty();
     engine_event("skip_input");
