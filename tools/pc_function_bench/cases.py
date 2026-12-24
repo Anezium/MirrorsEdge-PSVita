@@ -1416,3 +1416,70 @@ case('shield_node', 0x1247ED0, 0x12480B3, 'src/core/me_navigation.cpp:me_update_
         'globals': {**_k['globals'], 0x2055994: 0x1004, 0x2055998: 0}, 'code': _k['code'] + [(0x1247ED0, 0x12480B3)],
         'stubs': {**_k['stubs'], 0x11090D0: Stub('find a script function', 3, lambda m, this, args: args[0]), 0xB8E5D0: Stub('run it', 3, lambda m, this, args: heard(m, args, 0x1004, 'NotifyNewPlayerNavigationPointForShieldWall'))},
         'note': 'four nodes and three links'})
+
+
+# What the screen shows when she is hit. A write into the material is recorded: how many, which parameter, which value.
+def set_scalar(m, this, args):
+    if this != m.objects['material'] or args[1]:
+        raise BenchFailure('another material or a numbered name')
+    n = m.log.get('event.scalars', 0)
+    m.log.update({'event.scalars': n + 1, f'scalar{n}.name': args[0], f'scalar{n}': args[2]})
+
+
+ENVELOPES = {'plain': ('PPStrength', 'PP', ''), 'shock': ('PPInstantShock', 'PPI', ''), 'distortion': ('PPDistortion', 'PPD', ''), 'heavy': ('PPStrengthHeavy', 'PP', 'Heavy'), 'charged': ('PPStrengthCharged', 'PP', 'Charged')}
+
+
+def envelope_fields(kind):
+    _, a, z = ENVELOPES[kind]
+    timers = [f'self.{a}{k}{z}' for k in ('FadeInTimer', 'PeakDurationTimer', 'FadeOutTimer')]
+    return timers, ([] if kind == 'charged' else [f'self.{a}FadeInStart{z}']) + [f'self.{a}{k}{z}' for k in ('TargetStrength', 'CurrentStrength')]
+
+
+def hud_case(name, pc, end, title, cls, kinds, host, extra=(), code=(), saturation=False, note=''):
+    starts = host == 'hud_start'
+    inputs, outputs, near = [F('strength', 'f', 0, 1.2), F('second', 'f', -1, 1)] if starts else [F('dt', 'f', 0, .07)], [('self.bIsActive', 'b')], {}
+    for n, kind in enumerate(kinds):
+        block, (timers, strengths) = ENVELOPES[kind][0], envelope_fields(kind)
+        inputs += [F(f'self.{block}+0', 'i', choices=[0x1101 + n]), F(f'self.{block}+4', 'i', choices=[0]), *[F(f'self.{block}+{k}', 'f', 0, 2, edges=[0, .5]) for k in (8, 12, 16)]]
+        inputs += [] if starts else [F(k, 'f', 0, 2, edges=[0, .01]) for k in timers]
+        inputs += [F(k, 'f', 0, 1, edges=[0, 1]) for k in strengths if not starts or 'Current' in k]
+        outputs += [(k, 'f') for k in timers + strengths]
+    if not starts:
+        inputs += [F('effect.bShowInGame', 'b')]
+        outputs += [('effect.bShowInGame', 'b')]
+    inputs += [F('self.bIsActive', 'b')]
+    calls = 0 if starts and not any('DirectionName' in f.key for f in extra) else len(kinds)
+    outputs += [('event.scalars', 'i')] + [x for n in range(calls) for x in ((f'scalar{n}.name', 'i'), (f'scalar{n}', 'f'))]
+
+    def shape(v, r):
+        """A timer is seldom longer than the time it counts, and often only one of the three runs."""
+        for kind in kinds:
+            running = r.choice((0, 0, 1, 1, 2, 2, 3, None))
+            for k, timer in enumerate(envelope_fields(kind)[0]):
+                length = real(v[f'self.{ENVELOPES[kind][0]}+{8 + 4 * k}'])
+                if running is not None and timer in v and r.random() < .9:
+                    v[timer] = bits(length * r.random() if k == running else 0. if k < running else length)
+
+    case(name, pc, end, 'src/core/me_hud_effects.cpp', {'self': cls, 'effect': 'MaterialEffect', 'material': 'MaterialInstanceConstant'}, inputs + list(extra), outputs, title=title, host=host, host_args=[],
+         args=['strength', 'second'] if starts else ['dt'], refs={'self.Effect': 'effect', 'self.MaterialInstance': 'material'}, shape=None if starts else shape,
+         code=[*code] + ([] if starts else [(0xD0FD90, 0xD0FE26)]), stubs={0xE58650: Stub('write into the material', 3, set_scalar)}, note=note)
+
+
+DIRECTION = [F('self.DirectionName+0', 'i', choices=[0x1109]), F('self.DirectionName+4', 'i', choices=[0])]
+WAITS = 'the Vita draws none of these effects yet, the values only'
+PLAIN_STEP = [(0x1262AB0, 0x1262C93)]
+for _n, _a, _z, _c, _k, _x, _code in (
+        ('start', 0x1262A60, 0x1262AAA, 'TdHudEffect', ['plain'], [], []),
+        ('start_taser', 0x1262F80, 0x1263016, 'TdHudEffect_Taser', ['plain', 'shock'], [], []),
+        ('start_fall', 0x1263220, 0x12632E0, 'TdHudEffect_FallDamage', ['plain', 'distortion'], DIRECTION, []),
+        ('start_blow', 0x12634B0, 0x1263524, 'TdHudEffect_Melee', ['plain'], DIRECTION, []),
+        ('start_grenade', 0x1263530, 0x12635E7, 'TdHudEffect_Flashbang', ['plain', 'heavy'], [F('self.Type', 'y', choices=[0, 0, 1, 1, 2])], [])):
+    hud_case('hud_' + _n, _a, _z, f'U{_c}::Activate', _c, _k, 'hud_start', _x, _code, note=WAITS)
+for _n, _a, _z, _c, _k, _code in (
+        ('step', 0x1262AB0, 0x1262C93, 'TdHudEffect', ['plain'], []),
+        ('step_taser', 0x1263020, 0x1263219, 'TdHudEffect_Taser', ['plain', 'shock'], PLAIN_STEP),
+        ('step_fall', 0x12632E0, 0x12634B0, 'TdHudEffect_FallDamage', ['plain', 'distortion'], PLAIN_STEP),
+        ('step_grenade', 0x12648B0, 0x1264938, 'TdHudEffect_Flashbang', ['plain', 'heavy'], [*PLAIN_STEP, (0x12635F0, 0x126375C)]),
+        ('step_charge', 0x1262DB0, 0x1262F7E, 'TdHudEffect_ReactionTime', ['charged'], [])):
+    hud_case('hud_' + _n, _a, _z, f'U{_c}::Tick', _c, _k, 'hud_step', [], _code, note=WAITS)
+hud_case('hud_step_saturation', 0x1263760, 0x1263898, 'UTdHudEffect_Saturation::Tick', 'TdHudEffect_Saturation', ['plain'], 'hud_saturation', note=WAITS)
