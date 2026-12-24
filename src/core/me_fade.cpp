@@ -97,6 +97,10 @@ void me_give_screen_effects(World& w, Vm& vm, Object* local_player) {
             w.set_float(effect, "MaxNearBlurAmount", 0.f);
             w.set_float(effect, "MaxFarBlurAmount", 0.f);
             w.set_float(effect, "FocusDistance", MeHitPicture{}.focus);
+            // UpdateDOF of the scripts focuses by itself on what is this near, and takes a blur away at this speed. The
+            // class has 400 and 1.5.
+            w.set_float(effect, "AutofocusMaxDistance", 150.f);
+            w.set_float(effect, "AutofocusSpeedDown", 6.f);
         }
         auto* at = static_cast<uint8_t*>(effects.data) + size_t(i) * prop_element_stride(inner);
         std::memcpy(at, &effect, sizeof effect);
@@ -118,15 +122,24 @@ float me_death_amount(World& w, Object* hud) {
 }
 
 MeHitPicture me_hit_picture(World& w) {
-    MeHitPicture picture;
     auto* player = w.local_player();
-    auto* manager = player ? w.get_object(w.get_object(player->controller(), "myHUD"), "EffectManager") : nullptr;
+    return me_hit_picture(w, player ? w.get_object(w.get_object(player->controller(), "myHUD"), "EffectManager") : nullptr);
+}
+
+MeHitPicture me_hit_picture(World& w, Object* manager) {
+    MeHitPicture picture;
     if (!manager) return picture;
     if (auto* lens = w.get_object(manager, "DOFAndBloomPP")) {
         picture.blur = w.get_float(lens, "MaxFarBlurAmount");
         picture.near_blur = w.get_float(lens, "MaxNearBlurAmount");
         picture.focus = w.get_float(lens, "FocusDistance");
+        const auto runs = [&](const char* timer) { return w.get_float(manager, timer) > 0.f; };
+        const bool of_a_hit = runs("HitEffectBlurFadeInTimer") || runs("HitEffectBlurTimer") || runs("HitEffectBlurFadeOutTimer") ||
+                              w.get_bool(manager, "bReactionTimeActivated");
+        // Each use of the lens has a key of its own.
+        if (!(of_a_hit ? hit_pictures : near_focus)) picture.blur = picture.near_blur = 0.f;
     }
+    if (!hit_pictures) return picture;
     // An instance without a value of its own shows the one of its parent: the taser and the electric fence share one
     // effect, and the instance of the fence is the child.
     auto read = [&](Object* effect, const char* parameter, float& out) {
