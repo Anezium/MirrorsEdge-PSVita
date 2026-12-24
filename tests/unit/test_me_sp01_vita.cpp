@@ -3232,8 +3232,17 @@ void check_patrol_trace(World& w, Object* player, Object* target, int item, cons
 
     const auto p = w.get_vec(target, "Location");
     const Vec3 approach{p.x + 100, p.y, p.z};
+    // A box of Faith meets his second cylinder first, 45 wide instead of 30. Without its flag, the one he moves with.
+    auto* wide = w.get_object(target, "ActorCylinderComponent");
+    CHECK(wide && w.get_bool(wide, "BlockNonZeroExtent"));
+    CHECK(actor_trace(w, player, approach, p, {3,3,3}, false, &hit, &ray));
+    CHECK(hit.actor == target && hit.component == wide);
+    const float outer = hit.location.x;
+    w.set_bool(wide, "BlockNonZeroExtent", false);
     CHECK(actor_trace(w, player, approach, p, {3,3,3}, false, &hit, &ray));
     CHECK(hit.actor == target && hit.component == w.get_object(target, "CollisionComponent"));
+    CHECK_NEAR(outer - hit.location.x, 15.f, .001f);
+    w.set_bool(wide, "BlockNonZeroExtent", true);
     CHECK(hit.bone_name.none());
     ray.source = target;
     CHECK(!actor_trace(w, target, start, center, {}, false, &hit, &ray) || hit.actor != target);

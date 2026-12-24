@@ -4,7 +4,7 @@ kind: rule
 scope: game
 status: host-proven
 commits: [925273f6, 83699cfb]
-files: [src/core/me_navigation.cpp, src/core/me_navigation.h, src/core/me_path.cpp, src/core/me_ai.cpp, src/core/me_parkour.cpp, tools/pc_function_bench/cases_td.py, tools/pc_function_bench/host_path.cpp, tools/pc_function_bench/host_wall.cpp, tests/unit/test_me_sp01_kismet_ai.cpp]
+files: [src/core/me_navigation.cpp, src/core/me_navigation.h, src/core/me_path.cpp, src/core/me_ai.cpp, src/core/me_parkour.cpp, tools/pc_function_bench/cases_td.py, tools/pc_function_bench/host_path.cpp, tools/pc_function_bench/host_wall.inc, tests/unit/test_me_sp01_kismet_ai.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
