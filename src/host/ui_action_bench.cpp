@@ -207,6 +207,11 @@ int ui_action_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int c
             }
             std::printf("\n");
         }
+        const auto names_one = [&](const std::string& text) {
+            for (const auto* one : things)
+                if (one && one->path() == text) return true;
+            return false;
+        };
         const auto told = [&](const char* when) {
             std::printf("%s", when);
             for (const auto& one : variables)
@@ -219,7 +224,7 @@ int ui_action_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int c
                     const std::string text = ui::get_text(one.first, "StringValue");
                     std::printf("\t%d|%d|%u|%d|%s", ui::get_int(one.first, "IntValue"), ui::get_int(one.first, "BoolValue"),
                                 bits(world.get_float(one.first, "FloatValue")), who(held),
-                                held && text == held->path() ? "path" : text.c_str());
+                                names_one(text) ? "path" : text.c_str());
                 } else {
                     const auto held = apt::property(one.first, "ObjList").array();
                     std::printf("\t");
@@ -603,14 +608,14 @@ int ui_action_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int c
     runtime.client = made("TdGame.TdGameUISceneClient");
     std::string heard;
     runtime.impl().probe = [&](Object*, const std::string& what, bool*) {
-        if (what == "SetVisibility") heard += " " + what;
+        if (what == "SetVisibility" || what == "Tick") heard += " " + what;
         return true;
     };
-    const char* const scenes[] = {"TdUIScene_Start", "TdUIScene_SupersMessage", "TdUIScene_TutorialHUDMessage", "TdUIScene"};
+    const char* const scenes[] = {"TdUIScene_Start", "TdUIScene_SupersMessage", "TdUIScene_TutorialHUDMessage", "TdUIScene", "TdUIScene_MainMenu"};
     const char* const times[] = {"Opacity", "TimeElapsed", "TimeElapsedInScene", "TimeTillAttractMovie", "TimeTillStartButton", "Duration"};
     const char* const flags[] = {"bSkippedfirstTick", "bBlockAttractMode", "bCurrentlyPlayingMovie", "bAutoClose"};
     for (int i = 0; i < count; ++i) {
-        const char* kind = scenes[dice(4)];
+        const char* kind = scenes[dice(5)];
         auto* scene = made((std::string("TdGame.") + kind).c_str());
         auto* other = made("TdGame.TdUIScene");
         const bool top = dice(4) != 0;
