@@ -268,6 +268,15 @@ struct BoneShift {
     void apply(const SkelMesh& mesh, BoneXform* local) const;
 };
 
+// An arm of Faith and what it holds follow her view: turned along the axes of the mesh, then moved.
+struct BoneAim {
+    size_t bone;
+    Quat turn;
+    Vec3 shift;
+    float strength;
+    void apply(const SkelMesh& mesh, BoneXform* local) const;
+};
+
 // A control that puts a hand somewhere: the recoil, the grip of the left hand, the hands on a ledge or on a wall. The two
 // bones above the hand turn to reach that place.
 struct LimbPull {
@@ -371,6 +380,7 @@ struct PosePlan {
     std::vector<BoneShift> shifts;
     std::vector<LimbPull> limbs;  // in the order of the tree
     std::vector<BoneTurn> turns;
+    std::vector<BoneAim> arms;
     HeadLook look;            // last: the chest and its springs come before
     Quat comp_to_mesh;
 
@@ -387,6 +397,7 @@ struct PoseWork {
 
 // The controls of a pose, in the order of the tree. Null `bones` for all of them.
 void apply_controls(const std::vector<BoneShift>& shifts, const std::vector<LimbPull>& limbs, const std::vector<BoneTurn>& turns,
+                    const std::vector<BoneAim>& arms,
                     const HeadLook& look, const SkelMesh& mesh, const BoneSet* bones, BoneXform* local);
 // Writes the local transforms of `bones` to `out`, indexed by bone.
 void evaluate_pose(const PosePlan& plan, const BoneSet& bones, PoseWork& work, BoneXform* out);

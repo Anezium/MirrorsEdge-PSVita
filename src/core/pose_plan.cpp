@@ -254,6 +254,15 @@ void BoneShift::apply(const SkelMesh& mesh, BoneXform* local) const {
     bone.pos = along(bone.pos, quat_rotate(turn, shift), std::min(strength, 1.f));
 }
 
+// GOG D134C0 with the turn in space 2 (the component) and the place in space 0 (the world), here along the mesh too.
+void BoneAim::apply(const SkelMesh& mesh, BoneXform* local) const {
+    auto& bone = local[this->bone];
+    const auto parent = in_component(mesh, local, mesh.bones[this->bone].parent).rot;
+    const auto target = quat_mul(inverse(parent), quat_mul(turn, quat_mul(parent, bone.rot)));
+    bone.rot = strength >= 1.f ? target : anim_rotation(bone.rot, target, strength, true);
+    bone.pos = along(bone.pos, quat_rotate(inverse(parent), shift), std::min(strength, 1.f));
+}
+
 float HeadTurn::lift(const SkelMesh& mesh, const BoneXform* local, size_t eye, Vec3 target) const {
     const auto up = [&](Vec3 d) {
         d = quat_rotate(to_world, d);
@@ -398,6 +407,7 @@ void LimbPull::apply(const SkelMesh& mesh, BoneXform* local) const {
 }
 
 void apply_controls(const std::vector<BoneShift>& shifts, const std::vector<LimbPull>& limbs, const std::vector<BoneTurn>& turns,
+                    const std::vector<BoneAim>& arms,
                     const HeadLook& look, const SkelMesh& mesh, const BoneSet* bones, BoneXform* local) {
     const auto wanted = [&](size_t bone) { return !bones || bones->has(bone); };
     const auto of_hand = [&](size_t bone) {
@@ -407,6 +417,9 @@ void apply_controls(const std::vector<BoneShift>& shifts, const std::vector<Limb
         if (wanted(shift.bone)) shift.apply(mesh, local);
     for (const auto& turn : turns)
         if (wanted(turn.bone) && !of_hand(turn.bone)) turn.apply(local[turn.bone]);
+    // Their own sway turns them in their own space, so it may come first.
+    for (const auto& arm : arms)
+        if (wanted(arm.bone)) arm.apply(mesh, local);
     for (const auto& limb : limbs)
         if (limb.before_springs && wanted(limb.hand)) limb.apply(mesh, local);
     for (const auto& turn : turns)
@@ -460,6 +473,7 @@ void PosePlan::clear() {
     aims.clear();
     legs.clear();
     turns.clear();
+    arms.clear();
     shifts.clear();
     limbs.clear();
     look.clear();
@@ -566,7 +580,7 @@ void evaluate_pose(const PosePlan& plan, const BoneSet& bones, PoseWork& work, B
         out[b] = plan.discard_root && b == root ? reference[b].ref : result.bone(b, reference[b].ref);
         if (!b && plan.swings) plan.swing.apply(out[b], plan.comp_to_mesh);
     });
-    apply_controls(plan.shifts, plan.limbs, plan.turns, plan.look, *plan.mesh, &bones, out);
+    apply_controls(plan.shifts, plan.limbs, plan.turns, plan.arms, plan.look, *plan.mesh, &bones, out);
 }
 
 void compose_pose(const SkelMesh& mesh, const std::vector<BoneXform>& local, std::vector<BoneXform>& out) {
