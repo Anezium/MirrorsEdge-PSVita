@@ -48,8 +48,8 @@ bool invert(const float m[9], float out[9]) {
 }  // namespace
 
 // The shapes of a body, with the scale of the component. Creation on the PC: 0x00bd9c20.
-bool MeRigidBodies::Body::read(Object* setup, float scale) {
-    const auto material = apt::property(setup, "PhysMaterial").object();
+bool MeRigidBodies::Body::read(Object* setup, float scale, Vec3 drawn_middle, Vec3 drawn_half) {
+    const auto material = setup ? apt::property(setup, "PhysMaterial").object() : nullptr;
     const auto value = [&](const char* name, float fallback) {
         return material ? apt::property(material, name).as<float>(PropKind::Float, fallback) : fallback;
     };
@@ -57,14 +57,37 @@ bool MeRigidBodies::Body::read(Object* setup, float scale) {
     restitution = value("Restitution", .3f);
     linear_damping = value("LinearDamping", .01f);
     angular_damping = value("AngularDamping", 0.f);
-    sleep_energy = apt::property(setup, "SleepFamily").as<uint8_t>(PropKind::Byte) == 1 ? .01f : .5f;
+    if (setup && apt::property(setup, "SleepFamily").as<uint8_t>(PropKind::Byte) == 1) sleep_energy = .01f;
 
     struct Solid { float mass; Vec3 moment, x, y, z; };
     std::vector<Solid> solids;
     float mass = 0;
     const float to_metres = scale / kUnits;
+    const auto box = [&](Shape& s, Solid& solid, float x, float y, float z) {
+        s.x = mul(solid.x, x);
+        s.y = mul(solid.y, y);
+        s.z = mul(solid.z, z);
+        solid.mass = 8.f * x * y * z;
+        solid.moment = {(y * y + z * z) / 3.f, (x * x + z * z) / 3.f, (x * x + y * y) / 3.f};
+    };
+    const auto keep = [&](const Shape& s, const Solid& solid) {
+        if (!(solid.mass > 0)) return false;
+        center = add(center, mul(s.center, solid.mass));
+        mass += solid.mass;
+        shapes.push_back(s);
+        solids.push_back(solid);
+        return true;
+    };
+    if (!setup) {
+        Shape s;
+        s.center = mul(drawn_middle, to_metres);
+        Solid solid{0, {}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+        box(s, solid, drawn_half.x * to_metres + kSkin, drawn_half.y * to_metres + kSkin, drawn_half.z * to_metres + kSkin);
+        if (!keep(s, solid)) return false;
+    }
     const auto geometry = apt::property(setup, "AggGeom");
     for (const char* kind : {"SphereElems", "BoxElems", "SphylElems"}) {
+        if (!setup) break;
         const auto elements = geometry.field(kind);
         for (int i = 0; i < elements.array().num; ++i) {
             const auto element = elements.element(i);
@@ -76,13 +99,7 @@ bool MeRigidBodies::Body::read(Object* setup, float scale) {
             s.center = mul(axis("WPlane"), to_metres);
             Solid solid{0, {}, axis("XPlane"), axis("YPlane"), axis("ZPlane")};
             if (kind[0] == 'B') {
-                const float x = .5f * size("X") + kSkin, y = .5f * size("Y") + kSkin, z = .5f * size("Z") + kSkin;
-                s.x = mul(solid.x, x);
-                s.y = mul(solid.y, y);
-                s.z = mul(solid.z, z);
-                solid.mass = 8.f * x * y * z;
-                solid.moment = {(y * y + z * z) / 3.f, (x * x + z * z) / 3.f, (x * x + y * y) / 3.f};
-                reach = std::max(reach, length({x, y, z}));
+                box(s, solid, .5f * size("X") + kSkin, .5f * size("Y") + kSkin, .5f * size("Z") + kSkin);
             } else {
                 const float r = s.radius = size("Radius") + kSkin, h = kind[3] == 'e' ? 0.f : .5f * size("Length");
                 s.z = mul(solid.z, h);
@@ -91,11 +108,7 @@ bool MeRigidBodies::Body::read(Object* setup, float scale) {
                 const float side = (tube * (r * r / 4.f + h * h / 3.f) + caps * (.4f * r * r + h * h + .75f * h * r)) / (tube + caps);
                 solid.moment = {side, side, (tube * r * r / 2.f + caps * .4f * r * r) / (tube + caps)};
             }
-            if (!(solid.mass > 0)) return false;
-            center = add(center, mul(s.center, solid.mass));
-            mass += solid.mass;
-            shapes.push_back(s);
-            solids.push_back(solid);
+            if (!keep(s, solid)) return false;
         }
     }
     if (shapes.empty()) return false;
@@ -164,8 +177,7 @@ void MeRigidBodies::Body::step(float gravity, float dt, const std::vector<Plane>
                 contacts[count++] = {arm, plane.normal, closing > kSlowestBounce ? restitution * closing : 0.f, 0, {}};
             }
         }
-        // The library leaves an overlap as deep as the skin and pushes a deeper one out slowly.
-        if (deepest > kSkin && dot(velocity, plane.normal) < .5f) correction = add(correction, mul(plane.normal, .2f * (deepest - kSkin)));
+        if (deepest > kSkin) correction = add(correction, mul(plane.normal, .2f * (deepest - kSkin)));
     }
     const auto push = [&](const Contact& c, Vec3 impulse) {
         velocity = add(velocity, impulse);
@@ -190,7 +202,9 @@ void MeRigidBodies::Body::step(float gravity, float dt, const std::vector<Plane>
             c.rubbed = rubbed;
         }
 
-    position = add(add(position, mul(velocity, dt)), correction);
+    position = add(position, mul(velocity, dt));
+    // An overlap as deep as the skin stays. A deeper one is pushed out slowly, a bounce ends it by itself. Not read.
+    if (!struck) position = add(position, correction);
     if (const float spin = length(angular); spin > 0) {
         const float half = .5f * spin * dt, k = detmath::sin(half) / spin;
         rotation = quat_normalize(quat_mul({angular.x * k, angular.y * k, angular.z * k, detmath::cos(half)}, rotation));
@@ -225,14 +239,18 @@ MeRigidBodies::Body* MeRigidBodies::of(World& w, Object* component) {
     auto* asset = w.get_object(component, "PhysicsAsset");
     const auto* mesh = animtree_cached_mesh(w.linker(), w.get_object(component, "SkeletalMesh"));
     if (!asset || !mesh || mesh->bones.empty()) return nullptr;
-    // The second body of the Minimi hangs on the first by a joint. It is left out.
+    // The packages of the weapons are not on the console: their asset is a name without content. The box of the drawn
+    // mesh is close to the box of the asset. The importer of the engine made that box twice as large, but added only a
+    // tenth below (Y in the axes of the mesh). The second body of the Minimi, on a joint, is left out.
+    const Vec3 middle = mesh->bounds_origin, wide = mesh->bounds_extent;
+    const float half_y = wide.y / 1.55f;
+    const Vec3 drawn_middle{middle.x, middle.y + wide.y - 2.f * half_y, middle.z}, drawn_half{.5f * wide.x, half_y, .5f * wide.z};
     auto* setup = apt::property(asset, "BodySetup").element(0).object();
-    if (!setup) return nullptr;
     Entry entry;
     entry.actor = actor;
     const Vec3 scale = w.get_vec(component, "Scale3D");
-    if (!entry.body.read(setup, w.get_float(component, "Scale") * scale.x)) return nullptr;
-    const auto name = names().str(w.get_name(setup, "BoneName"));
+    if (!entry.body.read(setup, w.get_float(component, "Scale") * scale.x, drawn_middle, drawn_half)) return nullptr;
+    const auto name = setup ? names().str(w.get_name(setup, "BoneName")) : mesh->bones[0].name;
     size_t bone = 0;
     while (bone < mesh->bones.size() && mesh->bones[bone].name != name) ++bone;
     if (bone == mesh->bones.size()) return nullptr;
