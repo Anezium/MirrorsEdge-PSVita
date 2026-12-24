@@ -45,6 +45,7 @@ MeTitle::MeTitle(const std::string& data, const std::vector<std::string>& folder
 MeTitle::~MeTitle() {
     menus_.reset();
     player_.reset();
+    if (collision_world() == &collision_) set_collision_world(nullptr);
     if (runtime_.vm && runtime_.vm->me_state == &state_) runtime_.vm->me_state = nullptr;
 }
 
@@ -55,6 +56,11 @@ void MeTitle::start(MeProfile* profile, const std::string& save_dir) {
     auto& w = *world_;
     w.set_game_config(runtime_.config);
     if (!w.adopt_levels({kMap}, &error)) throw std::runtime_error(error);
+    collision_.cache_disabled = true;
+    if (!collision_.add(runtime_.linker, kMap, &error)) throw std::runtime_error(error);
+    actor_collision_reset();
+    actor_collision_bind(runtime_.linker);
+    set_collision_world(&collision_);
     register_kismet_natives(vm, w);
     w.register_natives();
     register_engine_actor_natives(vm, w);

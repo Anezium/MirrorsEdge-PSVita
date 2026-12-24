@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "core/level_collision.h"
 #include "core/me_menus.h"
 #include "core/me_runtime.h"
 #include "core/me_world.h"
@@ -29,6 +30,7 @@ public:
 private:
     MeRuntime runtime_;
     MeNativeState state_;
+    LevelCollisionWorld collision_;
     std::unique_ptr<World> world_;
     std::unique_ptr<LocalPlayer> player_;
     std::unique_ptr<MeMenus> menus_;

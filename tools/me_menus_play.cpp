@@ -39,6 +39,24 @@ void say(MeMenus& menus, World& w, const std::string& step) {
     std::cout << line << '\n';
 }
 
+// The objects of the classes with this word in their name, and what refers to them in a sequence.
+void list(World& w, const std::string& word) {
+    for (const auto* o : w.linker().objects()) {
+        if (!o || !o->cls || o->path().find("Default__") != std::string::npos) continue;
+        const auto type = names().str(o->cls->name);
+        if (type.find(word) == std::string::npos) continue;
+        std::cout << "object\t" << type << '\t' << o->path();
+        for (const auto* property : o->cls->all_props) {
+            const auto name = names().str(property->name);
+            const auto value = apt::property(const_cast<Object*>(o), name.c_str());
+            if (!value.data) continue;
+            if (value.property->pk == PropKind::Object && value.object()) std::cout << '\t' << name << '=' << value.object()->path();
+            if (value.property->pk == PropKind::Name) std::cout << '\t' << name << '=' << names().str(value.as<Name>(PropKind::Name));
+        }
+        std::cout << '\n';
+    }
+}
+
 int problems(MeRuntime& rt, World& w) {
     for (const auto& line : rt.vm->log()) std::cout << "log\t" << line << '\n';
     for (const auto& name : rt.vm->missing_natives()) std::cout << "missing\t" << name << '\n';
@@ -62,7 +80,7 @@ void picture(MeMenus& menus, const std::string& file) {
     if (!write_ui_picture(list, ui::menu_fade(r), 1280, 720, game ? game : "", file)) std::cout << "no picture\n";
 }
 
-// Steps: a button, a number of frames to wait, or picture:<file.ppm>.
+// Steps: a button, a number of frames to wait, picture:<file.ppm>, or list:<word of a class name>.
 int main(int argc, char** argv) try {
     if (argc < 5) {
         std::cerr << "usage: me_menus_play title <data> <save> <folder:folder...> [step...]\n"
@@ -82,6 +100,10 @@ int main(int argc, char** argv) try {
             const std::string step = argv[i];
             if (step.rfind("picture:", 0) == 0) {
                 picture(menus, step.substr(8));
+                continue;
+            }
+            if (step.rfind("list:", 0) == 0) {
+                list(w, step.substr(5));
                 continue;
             }
             int frames = std::atoi(step.c_str());
