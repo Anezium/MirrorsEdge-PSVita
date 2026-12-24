@@ -164,16 +164,6 @@ public:
 
 // ---- the races ----
 
-// 012d9ae0
-std::string race_time(float seconds) {
-    seconds = std::fabs(seconds);
-    const int32_t whole = int32_t(seconds);
-    char text[48];
-    std::snprintf(text, sizeof text, "%02d:%02d:%02d", whole / 60, whole % 60,
-                  int(std::lrintf(float((double(seconds) - whole) * 100.0))));
-    return text;
-}
-
 // A row of the race menus: UIDataProvider_TdTimeTrialStretch and UIDataProvider_TdLevelRaceStretch.
 class Stretch : public Resource {
     bool trial_;
@@ -337,6 +327,16 @@ const apt::Value checkpoint(const Object* store, int32_t map, int32_t index) {
     return apt::property(maps->at(size_t(map)), "Checkpoints").element(index);
 }
 }  // namespace
+
+// 012d9ae0
+std::string race_time(float seconds) {
+    seconds = std::fabs(seconds);
+    const int32_t whole = int32_t(seconds);
+    char text[48];
+    std::snprintf(text, sizeof text, "%02d:%02d:%02d", whole / 60, whole % 60,
+                  int(std::lrintf(float((double(seconds) - whole) * 100.0))));
+    return text;
+}
 
 int32_t checkpoint_count(const Object* store, int32_t map) {
     const auto* maps = rows_of(store, "TdMaps");

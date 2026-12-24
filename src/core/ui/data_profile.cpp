@@ -785,6 +785,11 @@ void profile_defaults(World& world, Object* profile) {
 bool setting_number(const Object* profile, int32_t id, float& out) {
     return Settings(const_cast<Object*>(profile)).ranged(id, out);
 }
+bool setting_choice(const Object* profile, int32_t id, int32_t& out) {
+    const auto data = held(const_cast<Object*>(profile), id, IdMapped);
+    if (data) out = data.whole();
+    return bool(data);
+}
 bool setting_default(const Object* profile, int32_t id, float& out) {
     const auto list = apt::property(profile, "DefaultSettings");
     for (int32_t i = 0; i < list.array().num; ++i) {

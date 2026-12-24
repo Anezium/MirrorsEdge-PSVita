@@ -232,11 +232,14 @@ bool control_key(Runtime& r, Object* o, const InputEvent& event) {  // 200, 0x00
         event_call(r, o, alias == "NextPage" ? "ActivateNextPage" : "ActivatePreviousPage", {event.player, true, true});
     return true;
 }
-bool button_input(Runtime& r, Object* o, const InputEvent& input) {  // 0x00e9dcd0: only the control opens a page
-    if (auto* control = parent_of(r, o); is_control(control) && !previews(r, control) && names().str(input.alias) == "Clicked") return false;
+bool plain_button_input(Runtime& r, Object* o, const InputEvent& input) {  // 0x012687e0: the tabs of the game itself
     const auto& tables = r.impl().widget_tables;
     const auto up = tables.find("Engine.UIButton");
     return up != tables.end() && up->second.input_key && up->second.input_key(r, o, input);
+}
+bool button_input(Runtime& r, Object* o, const InputEvent& input) {  // 0x00e9dcd0: only the control opens a page
+    if (auto* control = parent_of(r, o); is_control(control) && !previews(r, control) && names().str(input.alias) == "Clicked") return false;
+    return plain_button_input(r, o, input);
 }
 
 void leave_page(Runtime& r, Object* o, Object* page) {  // delegates of a saved page that point at it, 0x00e9b000
@@ -328,6 +331,9 @@ void add_tabs(Runtime& r) {
     WidgetOps button;
     button.input_key = button_input;
     widget_class(r, "Engine.UITabButton", button);
+    WidgetOps own_button;
+    own_button.input_key = plain_button_input;
+    widget_class(r, "TdGame.TdUITabButton", own_button);
     WidgetOps page;
     page.initialize = page_initialize;
     widget_class(r, "Engine.UITabPage", page);

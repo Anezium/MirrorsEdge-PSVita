@@ -81,6 +81,11 @@ void lay_out_free_text(Runtime& r, Object* widget, const TextBox& box, StringSta
 void draw_free_text(Runtime& r, Object* widget, const StringState& state, const TextBox& place, bool whole, float alpha,
                     DrawList& out);  // 0x00cafea0
 
+// ---- a line that a widget writes itself: no markup, no box ----
+Extent line_size(Runtime& r, const Object* font, const std::string& text);  // 0x00c37f80
+void draw_line(Runtime& r, const Object* font, const std::string& text, float x, float y, bool whole, const float* color,
+               float alpha, DrawList& out);  // 0x00c3d510
+
 // ---- UIComp_DrawImage ----
 void set_image(Runtime& r, Object* component, Object* picture);             // 0x00c8f5d0
 void draw_image(Runtime& r, Object* component, const ImageBox& box, float alpha, DrawList& out);  // 0x00c92710
@@ -102,5 +107,6 @@ void add_lists(Runtime& r);    // widget_lists.cpp
 void add_scrollbars(Runtime& r);  // widget_scrollbar.cpp
 void add_choices(Runtime& r);  // widget_choice.cpp: the option button and the slider
 void add_tabs(Runtime& r);     // widget_tabs.cpp
+void add_race(Runtime& r);     // widget_race.cpp: the bar of a time trial
 
 }  // namespace amr::ui

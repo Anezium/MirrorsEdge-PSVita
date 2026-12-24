@@ -468,7 +468,8 @@ void safe_region_resolve_face(Runtime& r, Object* panel, Face face) {
     auto* scene = scene_of(r, panel);
     float size[2];
     if (!resolved_count(r, panel) && scene && viewport_size(r, scene, size)) {
-        constexpr float kNarrow = 4.f / 3.f, kWide = 1.77778f;  // 0x01c47194, 0x01c8a51c
+        // 0x01c47194, 0x01c8a51c, 0x01c8a520, 0x01c1b728: close to 4:3 and 16:9, not equal
+        constexpr float kNarrow = 1.333333f, kWide = 1.777778f, kLow = 0.7500002f, kFlat = 0.56249994f;
         const float ratio = size[1] != 0.f ? size[0] / size[1] : kNarrow;
         const bool narrow = r.world.get_bool(panel, "bForce4x3AspectRatio");
         const auto parts = apt::property(panel, "RegionPercentages");
@@ -479,10 +480,10 @@ void safe_region_resolve_face(Runtime& r, Object* panel, Face face) {
         float width = part * size[0], height = part * size[1];
         if (narrow && std::fabs(ratio - kNarrow) > kSame) {
             if (ratio > kNarrow) width = height * kNarrow;
-            else height = width * 0.75f;
+            else height = width * kLow;
         } else if (!narrow && r.world.get_bool(panel, "bForce16x9AspectRatio") && std::fabs(ratio - kWide) > kSame) {
             if (ratio > kWide) width = height * kWide;
-            else height = width * 0.5625f;
+            else height = width * kFlat;
         }
         const float left = size[0] * 0.5f - width * 0.5f, top = size[1] * 0.5f - height * 0.5f;
         const float edges[FaceCount] = {left, top, left + width, top + height};

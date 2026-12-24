@@ -173,13 +173,14 @@ int ui_tab_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int coun
         } else if (what == 7 || what == 8) {
             continue;  // the way of the focus: the bench of the tree, amr_me_ui drive
         } else if (what == 9) {
-            auto* one = made("TdGame.TdUITabButton", "One");
+            const bool own_kind = dice(2) != 0;
+            auto* one = made(own_kind ? "TdGame.TdUITabButton" : "Engine.UITabButton", "One");
             const uint32_t owner = dice(3), key = dice(3);
             own(one, owner ? control : made("Engine.UIPanel", "Panel"));
             static const char* const kKeys[] = {"Clicked", "NextControl", "clicked"};
             ui::InputEvent input;
             input.alias = names().make(kKeys[key]);
-            run("key", int(owner != 0), 0, kKeys[key]);
+            run("key", int(owner != 0), int(own_kind), kKeys[key]);
             const bool used = runtime.ops(one).input_key(runtime, one, input);
             quiet = true;
             std::printf("answer\t%d\n", int(used));

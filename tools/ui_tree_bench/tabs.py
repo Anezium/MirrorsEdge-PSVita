@@ -14,7 +14,7 @@ from bench import Tree
 CONTROL, BUTTON, PAGE = 'UUITabControl', 'UTdUITabButton', 'UUITabPage'
 LAYOUT, LINKS, DOCK, SIZING_BASE = 0xE99A60, 0xE987F0, 0xC56070, 0xC5AC40
 NODE, NODE_BASE, RESOLVE, RESOLVE_BASE, MOVE = 0xE9BB00, 0xC5FAE0, 0xE99E30, 0xC560D0, 0xC23F80
-RESOLUTION, RESOLUTION_BASE, KEY, KEY_BASE = 0xE98830, 0xC7D910, 0xE9DCD0, 0xC83BE0
+RESOLUTION, RESOLUTION_BASE, KEY_BASE = 0xE98830, 0xC7D910, 0xC83BE0
 PAGE_START, PAGE_BASE, FIND_NAME = 0xE9B000, 0xC83890, 0x1117920
 OWNER, MAY, TARGETED, ENABLED = 0xE9DD20, 0xE98990, 0xE99DA0, 0xC5A050
 KINDS = (CONTROL, 'UUIPanel', CONTROL)
@@ -79,10 +79,10 @@ def compare(path):
         if what == 'resolve':
             return pc.call(RESOLVE, control, a)
         if what == 'key':
-            one = add('One', BUTTON, control if a else add('Panel', 'UUIPanel'))
+            one = add('One', BUTTON if b else 'UUITabButton', control if a else add('Panel', 'UUIPanel'))
             event = pc.alloc(0x40)
             pc.write(event + 0x20, '<II', pc.name(text), 0)
-            return pc.call(KEY, one, event)
+            return pc.call(pc.read(pc.read(one, '<I') + 0x200, '<I'), one, event)
         if what == 'page':
             one = add('One', PAGE)
             pc.put(one, PAGE, 'TabButton', '<I', add('Before', BUTTON))

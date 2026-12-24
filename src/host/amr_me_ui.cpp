@@ -23,6 +23,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -53,7 +54,7 @@ const char* const kInterface[] = {"EngineFonts", "DefaultUISkin", "UI_Fonts_Fina
                                   "TdUI_FrontEnd",
                                   "TdUI_InGame", "TdUI_InGame_Tutorial", "TdUI_Options",
                                   "TdUI_FrontEnd_TimeTrial", "TdUIResources_CheckpointImages", "TdMenuContent"};
-const char* const kIfThere[] = {"TdUI_FrontEnd_LevelRace", "TdUI_InGame_LevelRace", "TdUI_InGame_TimeTrial"};
+const char* const kIfThere[] = {"TdUI_FrontEnd_LevelRace", "TdUI_InGame_LevelRace", "TdUI_InGame_TimeTrial", "TdUIResources_InGame_TimeTrial"};
 
 bool under(const Object* object, const Object* top) {
     for (; object; object = object->outer)
@@ -262,6 +263,29 @@ void describe(ui::Runtime& r, Object* o, int depth) {
 }
 
 // With keys, they are pressed and let go one after the other, and the focus is told each time.
+// Four stretches for the bar of a time trial: no race runs here to give them.
+void race_example(ui::Runtime& r) {
+    const std::vector<float> lengths = {120.f, 85.5f, 240.f, 60.f}, times = {1.25f, -.5f, 2.f, -3.75f}, parts = {.25f, .2f, .4f, .15f};
+    const auto fill = [](Object* o, const char* name, const std::vector<float>& values) {
+        auto& list = *reinterpret_cast<ScriptArray*>(const_cast<uint8_t*>(apt::property(o, name).data));
+        array_resize(list, int32_t(values.size()), sizeof(float));
+        std::copy(values.begin(), values.end(), static_cast<float*>(list.data));
+    };
+    const std::function<void(Object*)> visit = [&](Object* o) {
+        if (apt::is_a(o, "TdUIRaceProgressBar")) {
+            fill(o, "SectionData", r.world.get_byte(o, "BarType") ? lengths : times);
+            fill(o, "SectionPctLength", parts);
+        }
+        const auto kids = apt::property(o, "Children").array();
+        for (int32_t i = 0; i < kids.num; ++i)
+            if (auto* child = static_cast<Object**>(kids.data)[i]) visit(child);
+    };
+    const auto scenes = apt::property(r.client, "ActiveScenes").array();
+    for (int32_t i = 0; i < scenes.num; ++i) visit(static_cast<Object**>(scenes.data)[i]);
+    ui::DrawList first;
+    r.draw(first);  // makes the texts
+}
+
 int open(Linker& linker, const ConfigDb& config, float width, float height, const std::vector<std::string>& scenes,
          const std::vector<std::string>& keys = {}) {
     Vm vm(linker);
@@ -316,6 +340,7 @@ int open(Linker& linker, const ConfigDb& config, float width, float height, cons
         }
         wait();
     }
+    if (std::getenv("ME_RACE")) race_example(runtime);
     if (const char* file = std::getenv("ME_TEXTS")) write_ui_texts(runtime, file);
     if (const char* file = std::getenv("ME_PICTURE")) {
         ui::DrawList list;
@@ -1169,7 +1194,7 @@ int wires(Linker& linker, const std::vector<std::string>& types) {
 int main(int argc, char** argv) {
     const std::string command = argc > 3 ? argv[2] : "";
     if (command != "reach" && command != "wires" && command != "fields" && !((command == "places" || command == "open" || command == "press") && argc > 5) &&
-        !(command == "drive" && argc > 5) && !((command == "anim" || command == "sequences" || command == "stack" || command == "actions" || command == "widgets" || command == "tabs" || command == "lists" || command == "providers") &&
+        !(command == "drive" && argc > 5) && !((command == "anim" || command == "sequences" || command == "stack" || command == "actions" || command == "widgets" || command == "tabs" || command == "lists" || command == "providers" || command == "race") &&
           argc > 4)) {
         std::fprintf(stderr, "usage: %s <dir> reach <Package.Scene>...\n"
                              "       %s <dir> places|open <width> <height> <Package.Scene>...\n"
@@ -1224,6 +1249,8 @@ int main(int argc, char** argv) {
         return ui_widget_bench(linker, config, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
     if (command == "tabs")
         return ui_tab_bench(linker, config, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
+    if (command == "race")
+        return ui_race_bench(linker, config, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
     if (command == "lists")
         return ui_list_bench(linker, config, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
     if (command == "providers")

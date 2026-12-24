@@ -85,6 +85,8 @@ void pad_page_shown(Runtime& rt, Object* scene);
 bool same_text(const std::string& a, const std::string& b);  // letters of any case
 Object* make(Runtime&, const char* type, Object* outer, const char* name = nullptr);
 
+std::string race_time(float seconds);  // 012d9ae0
+
 // The maps and the checkpoints that the store TdGameData knows. An empty text or 0 past the end.
 std::string map_text(const Object* store, int32_t map, const char* name);
 std::string checkpoint_text(const Object* store, int32_t index, const char* name);  // of CurrentMapForCheckpoints
@@ -107,6 +109,7 @@ void profile_defaults(World& world, Object* profile);
 
 // The settings of a profile, by the number of the PC. False when the profile has no such setting.
 bool setting_number(const Object* profile, int32_t id, float& out);
+bool setting_choice(const Object* profile, int32_t id, int32_t& out);  // 01018350: one with named values
 bool setting_default(const Object* profile, int32_t id, float& out);
 bool setting_limits(const Object* profile, int32_t id, float& low, float& high);
 bool set_setting_number(Object* profile, int32_t id, float value);

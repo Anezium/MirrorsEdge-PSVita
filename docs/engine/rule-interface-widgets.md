@@ -4,7 +4,7 @@ kind: rule
 scope: engine
 status: host-proven
 commits: [b300ee0b, 7ba16eba, b0414e89, 0470237d, 5a0de269, 9093390f, faa4d22b, b6c2017e, 3f72ce68, 6c0b06d7, 7a3c4864]
-files: [tools/ui_tree_bench/tabs.py, tools/ui_text_bench/capture.py, src/core/ui/widget_tabs.cpp, src/core/ui/data_online.cpp, src/host/ui_tab_bench.cpp, src/core/ui/widget_column.cpp, src/core/ui/widget_choice.cpp, src/core/instance.cpp, src/core/ui/widget_objects.h, src/core/ui/widget_objects.cpp, src/core/ui/widget_controls.cpp, src/host/ui_picture.cpp, src/core/texture.cpp, src/core/ui/base_scene.cpp, src/core/ui/widget_values.cpp, src/core/ui/runtime.cpp, tools/ui_text_bench/scene.py, src/core/ui/widget_style.cpp, src/core/ui/draw_batches.h, src/core/ui/draw_batches.cpp, src/host/ui_widget_bench.cpp, tools/ui_tree_bench/widgets.py, tools/ui_text_bench/image.py]
+files: [src/core/ui/widget_race.cpp, src/core/ui/widget_race.h, src/host/ui_race_bench.cpp, tools/ui_tree_bench/race.py, src/core/ui/base_position.cpp, tools/ui_tree_bench/tabs.py, tools/ui_text_bench/capture.py, src/core/ui/widget_tabs.cpp, src/core/ui/data_online.cpp, src/host/ui_tab_bench.cpp, src/core/ui/widget_column.cpp, src/core/ui/widget_choice.cpp, src/core/instance.cpp, src/core/ui/widget_objects.h, src/core/ui/widget_objects.cpp, src/core/ui/widget_controls.cpp, src/host/ui_picture.cpp, src/core/texture.cpp, src/core/ui/base_scene.cpp, src/core/ui/widget_values.cpp, src/core/ui/runtime.cpp, tools/ui_text_bench/scene.py, src/core/ui/widget_style.cpp, src/core/ui/draw_batches.h, src/core/ui/draw_batches.cpp, src/host/ui_widget_bench.cpp, tools/ui_tree_bench/widgets.py, tools/ui_text_bench/image.py]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -65,6 +65,9 @@ stores and values and compares each call to a part or the store, the answers and
 seeds 1 to 6, about 1,150 calls each, 0 different. The super classes and the components answer nothing there, their own benches prove them.
 MEASURED, tabs: `tools/ui_tree_bench/tabs.py`, seeds 1 to 3, 1,500 rounds each: docking of the buttons, order of their sides, the
 width they share, new screen, key, start of a page and five script functions, 22,639 values, 0 different.
+MEASURED, bar of a time trial: `tools/ui_tree_bench/race.py`, seeds 1 to 3, 1,000 bars each, lying or upright: texts, pictures, each
+tile, text and shadow of 0x0127A450 and 0x01279360, and the four edges of the safe region 0x00E996B0: 88,166 values, 0 different.
+Found by it: the yard is 1.0936133, the upright bar has a shadow without width, four constants of the safe region were rounded.
 MEASURED, by script: colour, opacity and alignment, 375 cases, the same bit for bit (`image.py`).
 Texts of the pages pause, video, audio and game: 6, 10, 12 and 16, the same bit for bit.
 Texts of the Options column, the Difficulty page and the Controls page: 25, 32 and 21, the same bit for bit (`scene.py`).
@@ -76,6 +79,8 @@ Two answers of the services were wrong and are fixed by it: a pad is there (`Las
 no red band behind the keys, CHOISIR in the pause) and the local profile is signed in (0x011CDB10: REGLAGES SAUV.).
 
 ## Limits and reuse
+`widget_race`: the bar of a time trial (0x01278E30, 0x0127A450, 0x01279360), four corners that lie on their side in `Quad`. No race runs
+in the host: `ME_RACE=1` gives it four stretches for a picture. The tabs of the game send their key to the plain button (0x012687E0).
 READ, not run against the PC: which style a component takes (0x00C8FC90, 0x00C8F6B0, 0x012790B0) and the subscriptions of a widget
 to its store (0x0126E1F0, 0x01276730, 0x00C68840, 0x00C800F0). An option button without arrows only runs its `Initialize`: the PC stops there.
 The empty race time of the chapter page is not compared, the bench cannot run it. The slider does not follow a mouse.

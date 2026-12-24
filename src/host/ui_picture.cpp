@@ -144,11 +144,17 @@ bool write_ui_picture(const ui::DrawList& list, int width, int height, const std
             texture = &it->second;
             if (texture->w < 0) return;
         }
-        // The rectangles of the interface are upright. A pixel belongs to one when its middle is inside.
-        const float w = q.x[1] - q.x[0], h = q.y[2] - q.y[0];
+        // A pixel belongs to a rectangle when its middle is inside. Only the bar of a time trial lies on its side.
+        const auto [left, right] = std::minmax_element(q.x, q.x + 4);
+        const auto [top, bottom] = std::minmax_element(q.y, q.y + 4);
+        const float w = *right - *left, h = *bottom - *top;
         if (!(w > 0.f) || !(h > 0.f)) return;
-        const int x0 = std::max(0, int(std::ceil(q.x[0] - .5f))), x1 = std::min(width, int(std::ceil(q.x[1] - .5f)));
-        const int y0 = std::max(0, int(std::ceil(q.y[0] - .5f))), y1 = std::min(height, int(std::ceil(q.y[2] - .5f)));
+        const bool upright = q.x[0] == *left && q.y[0] == *top && q.y[1] == *top;
+        const float across[2] = {q.x[1] - q.x[0], q.y[1] - q.y[0]}, down[2] = {q.x[3] - q.x[0], q.y[3] - q.y[0]};
+        const float area = across[0] * down[1] - across[1] * down[0];
+        if (!upright && area == 0.f) return;
+        const int x0 = std::max(0, int(std::ceil(*left - .5f))), x1 = std::min(width, int(std::ceil(*right - .5f)));
+        const int y0 = std::max(0, int(std::ceil(*top - .5f))), y1 = std::min(height, int(std::ceil(*bottom - .5f)));
         if (q.column >= 0) {
             if (!masks.ready) return;
             const auto frame = ui::column_frame(list.columns[size_t(q.column)], clock ? float(std::atof(clock)) : 0.f);
@@ -173,9 +179,14 @@ bool write_ui_picture(const ui::DrawList& list, int width, int height, const std
         for (int y = y0; y < y1; ++y)
             for (int x = x0; x < x1; ++x) {
                 float t[4] = {1.f, 1.f, 1.f, 1.f};
-                if (texture && texture->w)
-                    sample(*texture, q.u0 + (q.u1 - q.u0) * (float(x) + .5f - q.x[0]) / w,
-                           q.v0 + (q.v1 - q.v0) * (float(y) + .5f - q.y[0]) / h, t, stored != nullptr);
+                const float px = float(x) + .5f - q.x[0], py = float(y) + .5f - q.y[0];
+                float u = q.u0 + (q.u1 - q.u0) * px / w, v = q.v0 + (q.v1 - q.v0) * py / h;
+                if (!upright) {
+                    const float s = (px * down[1] - py * down[0]) / area, r = (py * across[0] - px * across[1]) / area;
+                    if (s < 0.f || s >= 1.f || r < 0.f || r >= 1.f) continue;
+                    u = q.u0 + (q.u1 - q.u0) * s, v = q.v0 + (q.v1 - q.v0) * r;
+                }
+                if (texture && texture->w) sample(*texture, u, v, t, stored != nullptr);
                 else if (texture)
                     t[1] = 0.f, t[3] = .5f;
                 auto* to = &image[3 * size_t(y * width + x)];

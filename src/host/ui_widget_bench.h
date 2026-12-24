@@ -15,4 +15,6 @@ int ui_tab_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int coun
 int ui_list_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int count);
 // Random calls to a provider whose fields the scripts make, for tools/ui_tree_bench/fields.py. ui_field_bench.cpp
 int ui_field_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int count);
+// The bar of a time trial, for tools/ui_tree_bench/race.py. ui_race_bench.cpp
+int ui_race_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int count);
 }  // namespace amr

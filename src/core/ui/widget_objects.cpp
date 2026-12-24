@@ -353,11 +353,26 @@ void quad(const Object* texture, float x, float y, float w, float h, const float
     out.quads.push_back(q);
 }
 
+void draw_glyphs(const LoadedFont& font, const TextMetrics& m, float x, float y, std::u16string_view text, bool whole,
+                 const float* color, float alpha, DrawList& out) {
+    static std::vector<Glyph> glyphs;
+    glyphs.clear();
+    draw_text(m, x, y, text, whole, glyphs);
+    for (const auto& glyph : glyphs) {
+        const auto& c = *glyph.character;
+        const auto* page = c.texture < font.pages.size() ? font.pages[c.texture] : nullptr;
+        float size[2];
+        if (!page || !picture_size(page, size) || !(glyph.w > 0.f) || !(glyph.h > 0.f)) continue;
+        const float uv[4] = {float(c.u) / size[0], float(c.v) / size[1], float(c.u + c.w) / size[0],
+                             float(c.v + c.h) / size[1]};
+        quad(page, glyph.x, glyph.y, glyph.w, glyph.h, uv, color, alpha, out);
+    }
+}
+
 // `color` null: each piece has the one of its own style.
 void draw_nodes(Runtime& r, const StringState& state, const TextBox& box, const TextRules& rules, bool whole,
                 const float* color, float alpha, DrawList& out) {
     std::vector<TextRun> runs;
-    std::vector<Glyph> glyphs;
     place(rules, box, state.nodes, runs);
     for (const auto& run : runs) {
         const auto& node = *run.node;
@@ -374,17 +389,7 @@ void draw_nodes(Runtime& r, const StringState& state, const TextBox& box, const 
         std::copy(node.scale, node.scale + 2, m.scale);
         std::copy(node.style.spacing, node.style.spacing + 2, m.spacing);
         m.height = box.height;
-        glyphs.clear();
-        draw_text(m, run.x, run.y, node.text, whole, glyphs);
-        for (const auto& glyph : glyphs) {
-            const auto& c = *glyph.character;
-            const auto* page = c.texture < font->pages.size() ? font->pages[c.texture] : nullptr;
-            float size[2];
-            if (!page || !picture_size(page, size) || !(glyph.w > 0.f) || !(glyph.h > 0.f)) continue;
-            const float uv[4] = {float(c.u) / size[0], float(c.v) / size[1], float(c.u + c.w) / size[0],
-                                 float(c.v + c.h) / size[1]};
-            quad(page, glyph.x, glyph.y, glyph.w, glyph.h, uv, color ? color : look.text_color, alpha, out);
-        }
+        draw_glyphs(*font, m, run.x, run.y, node.text, whole, color ? color : look.text_color, alpha, out);
     }
 }
 
@@ -411,6 +416,23 @@ void read_text(Runtime& r, const Writer& writer, const StyleValue& style, bool p
 }
 
 }  // namespace
+
+Extent line_size(Runtime& r, const Object* font, const std::string& text) {
+    const auto* loaded = load_font(r, font);
+    TextMetrics m;
+    m.font = loaded ? &loaded->font : nullptr;
+    m.height = text_height(r.viewport()[0]);
+    return measure(m, widen(text));
+}
+void draw_line(Runtime& r, const Object* font, const std::string& text, float x, float y, bool whole, const float* color,
+               float alpha, DrawList& out) {
+    const auto* loaded = load_font(r, font);
+    if (!loaded) return;
+    TextMetrics m;
+    m.font = &loaded->font;
+    m.height = text_height(r.viewport()[0]);
+    draw_glyphs(*loaded, m, x, y, widen(text), whole, color, alpha, out);
+}
 
 bool told(Runtime& r, Object* component, const std::string& what) {
     return r.impl().probe && r.impl().probe(component, what, nullptr);
