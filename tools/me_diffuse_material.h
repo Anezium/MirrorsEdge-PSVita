@@ -395,6 +395,13 @@ struct Settings {
     std::optional<float> depth;           // the distance to the eye, for a graph that reads it
 };
 
+// What stands for a reflection, which has no direction in a baked image. The sky and the city are the mean of that cube
+// picture over the half in front of the surface: they are blue and lighter than the neutral grey of all others.
+inline Vec reflected_light(const std::string& cube) {
+    if (cube == "M_GenericCubemaps.Outdoors.CM_GenericOutdoors") return {.293f,.357f,.583f,1};
+    return {.18f,.18f,.18f,1};
+}
+
 struct Compiler {
     // Runner Vision adds its colour at run time, so its strength is zero in the
     // cooked base. The player's controller raises it on the actors it lights.
@@ -544,7 +551,7 @@ struct Compiler {
                 // Neutral incident radiance proxy. Keep the actual graph's
                 // reflection weights, tint, exponent and desaturation.
                 p.reflection = true;
-                return p.emit({Op::Cube,0,0,0,{.18f,.18f,.18f,1},4});
+                return p.emit({Op::Cube,0,0,0,reflected_light(t->path()),4});
             }
             if (!is_level_texture(t)) throw std::runtime_error("non-2D texture");
             int uv = inputs.pin(e,"Coordinates") ? pin(e,"Coordinates") :
