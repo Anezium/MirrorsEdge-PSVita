@@ -167,7 +167,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 263)
+## Behaviour of the original engine (`rule`, 265)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -225,6 +225,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Names from two sources are equal without their capitals](rule-names-ignore-capitals.md) | engine | host-proven | The unit group `checkpoint_` stopped with "incompatible SP01 first-person bone 0". |
 | [Normalise a blended normal before the shader can take it for none](rule-short-skin-normal.md) | engine | host-proven | A few vertices of a skinned character were lit from above, whatever the light of the room. |
 | [One call fills every table of a scene, for a whole zone and for streamed levels](rule-streamed-materials.md) | engine | host-proven | Flight, streamed build 462a0b34 on the Vita. |
+| [Particle helpers stay unseen, sprites lie on their axis and turn clockwise, pieces point along their speed](rule-particle-axis-helper-direction.md) | engine | host-proven | Grey dots showed at the electric fence, the air duct, the subway map and the banged door. |
 | [Particle systems must finish at the right tick because script waits for them](rule-particle-finish-and-pool.md) | engine | host-proven | Effects look like decoration, but gameplay stops if `OnSystemFinished` never comes or comes too early. |
 | [Particles that meet the world: shells and glass bounce, stop and are heard](rule-particles-meet-the-world.md) | engine | host-proven | A shell that leaves a weapon fell through the floor and made no sound. |
 | [Paths join the streamed parts of a level](rule-paths-between-level-parts.md) | engine | host-proven | No policeman could walk from one streamed part of a level to another. |
@@ -234,6 +235,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [SeqAct_ChangeCollision writes the flags of the mesh too](rule-change-collision-writes-the-mesh.md) | engine | host-proven | Resuming Jacknife at the checkpoint `construction` dropped the player through a girder, three times in a row. |
 | [Sliders, option buttons and the boxes of widgets follow the PC](rule-interface-values.md) | engine | host-proven | A widget gives a box to each of its pictures and texts, and a slider or an option button changes a value with a key. |
 | [Sparks, dust and sound of the doors that a Matinee breaks open](rule-matinee-doors-of-a-barge.md) | engine | host-proven | The doors that Faith breaks open were twice as loud as on the PC, and had no sparks and no dust. |
+| [Speed curve, size by speed, spin by life and kill box of the particles, as on the PC](rule-particle-speed-size-spin.md) | engine | host-proven | Debris, dust and smoke of a turned effect flew the wrong way, into the wall for some. |
 | [States, focus, navigation and keys of the interface follow the PC](rule-interface-input.md) | engine | host-proven | The scripts of the real menus expect the engine to say which widget has the focus, where a direction leads, and which widget hears a key. |
 | [Static meshes use their simple collision unless the package says no](rule-static-mesh-simple-collision.md) | engine | host-proven | With the wrong choice of shape, a player is stopped by details that the original ignores, or goes through others. |
 | [Text of the interface is measured, cut and placed as on the PC](rule-interface-text.md) | engine | host-proven | The real menus run in our VM. |

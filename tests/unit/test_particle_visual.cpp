@@ -168,6 +168,70 @@ TEST(particle_visual_primitive_and_emitter_location) {
     CHECK_NEAR(c.position.z,0,1e-5);
 }
 
+// PC 0x00d6f746: the curve multiplies the speed axis by axis in the space of the speed. The effect is turned by a quarter here.
+TEST(particle_visual_speed_curve_does_not_turn_with_the_effect) {
+    auto p = effect();
+    auto& l = p->slots[0].lods[0];
+    l.local = false;
+    l.modules.push_back(op(Kind::Velocity,vector(8,0,2)));
+    l.modules.push_back(op(Kind::VelocityOverLife,vector(3,.5f,1)));
+    auto at = step();
+    at.pose.axes[0] = {0,1,0};
+    at.pose.axes[1] = {-1,0,0};
+    VisualSimulator s;
+    s.advance({start(p),at});
+    CHECK_NEAR(sample(s).velocity.x,0,1e-5);
+    CHECK_NEAR(sample(s).velocity.y,4,1e-5);
+    CHECK_NEAR(sample(s).velocity.z,2,1e-5);
+}
+
+TEST(particle_visual_size_by_speed_and_rate_by_life) {
+    auto p = effect();
+    auto& mods = p->slots[0].lods[0].modules;
+    mods.push_back(op(Kind::Velocity,vector(3,4,0)));
+    auto speed = op(Kind::SizeSpeed,vector(.1f,.2f,.3f));
+    speed.flag1 = speed.flag3 = true;
+    mods.push_back(speed);
+    mods.push_back(op(Kind::RotationRate,scalar(.5f)));
+    mods.push_back(op(Kind::RotationRateLife,scalar(2)));
+    VisualSimulator s;
+    s.advance({start(p),step()});
+    s.advance({step()});
+    const auto a = sample(s);  // each tick starts again from the size and the rate of the birth
+    CHECK_NEAR(a.size.x,2,1e-5);
+    CHECK_NEAR(a.size.y,8,1e-5);
+    CHECK_NEAR(a.size.z,1.5,1e-5);
+    CHECK_NEAR(a.rotation_rate,6.2831853,1e-5);
+    CHECK_NEAR(a.rotation,3.14159265,1e-5);
+
+    p = effect();
+    auto& l = p->slots[0].lods[0];
+    l.mesh = true;
+    l.visual->mesh_triangles.resize(3);
+    l.modules.push_back(op(Kind::MeshRotationRate,vector(0,0,1)));
+    l.modules.push_back(op(Kind::MeshRotationRateLife,vector(1,1,2)));
+    VisualSimulator pieces;
+    pieces.advance({start(p),step()});
+    CHECK_NEAR(sample(pieces).mesh_rotation.z,1,1e-6);  // birth and tick: twice in the first tick, PC 0x01096b30
+    pieces.advance({step()});
+    CHECK_NEAR(sample(pieces).mesh_rotation.z,1.5,1e-6);
+}
+
+TEST(particle_visual_kill_box) {
+    for (const bool inside : {true,false}) for (const float x : {10.f,30.f}) {
+        auto p = effect();
+        auto& l = p->slots[0].lods[0];
+        l.local = false;
+        l.modules.push_back(op(Kind::Location,vector(x,0,0)));
+        auto kill = op(Kind::KillBox,vector(-20,-20,-20),vector(20,20,20));  // it moves with the effect
+        kill.flag1 = inside;
+        l.modules.push_back(kill);
+        VisualSimulator s;
+        s.advance({start(p),step()});
+        CHECK_EQ(s.stats().live, inside == (x < 20) ? 0u : 1u);
+    }
+}
+
 TEST(particle_visual_color_size_rotation) {
     const auto p = effect();
     auto& mods = p->slots[0].lods[0].modules;
@@ -604,4 +668,82 @@ TEST(particle_visual_scaled_socket_attachment) {
     CHECK_NEAR(absolute.origin.x,ordinary.origin.x,1e-5);
     CHECK_NEAR(absolute.axes[0].x,1,1e-5);
     CHECK_NEAR(absolute.scale.z,2,1e-5);
+}
+
+// EmitterRenderMode None: the emitter lives for the others, and nothing of it is drawn.
+TEST(particle_visual_a_helper_is_not_drawn) {
+    for (const uint8_t mode : {0,3}) {
+        auto p = effect();
+        p->slots[0].lods[0].visual->render_mode = mode;
+        VisualSimulator s;
+        s.advance({start(p),step()});
+        VisualFrame frame;
+        s.build({},frame);
+        CHECK_EQ(s.stats().live,1u);
+        CHECK_EQ(frame.vertices.size(),mode ? 0u : 4u);
+    }
+}
+// A sprite of 4 by 8 on an axis, whatever the camera does. First corner: u 0, v 0. Last: u 1, v 1.
+TEST(particle_visual_a_sprite_lies_on_its_axis) {
+    const auto corners = [](uint8_t axis, bool local) {
+        auto p = effect();
+        auto& l = p->slots[0].lods[0];
+        l.local = local;
+        l.visual->lock_axis = axis;
+        l.visual->alignment = 1;
+        auto place = step();
+        place.pose.axes[0] = {0,1,0};
+        place.pose.axes[1] = {-1,0,0};
+        VisualSimulator s;
+        s.advance({start(p),place});
+        VisualFrame frame;
+        VisualView above;  // seen from its edge, it is not drawn
+        above.camera.origin = {0,1,20};
+        s.build(above,frame);
+        CHECK_EQ(frame.vertices.size(),4u);
+        frame.vertices.resize(4);
+        return frame;
+    };
+    const auto is = [](Vec3 a, Vec3 b) { CHECK_NEAR(a.x,b.x,1e-5); CHECK_NEAR(a.y,b.y,1e-5); CHECK_NEAR(a.z,b.z,1e-5); };
+    const auto flat = corners(3,false);   // left is X, down is -Y
+    is(flat.vertices[0].position,{42,4,0});
+    is(flat.vertices[3].position,{38,-4,0});
+    const auto turned = corners(3,true);  // the X of the effect is the Y of the world
+    is(turned.vertices[0].position,{36,2,0});
+    is(turned.vertices[3].position,{44,-2,0});
+    const auto wall = corners(1,false);   // left is Z, down is Y
+    is(wall.vertices[0].position,{40,-4,2});
+    is(wall.vertices[3].position,{40,4,-2});
+}
+// PC 0x01093b10 and 0x01096b30: the direction is added to the first turn, then it takes its place.
+TEST(particle_visual_a_piece_points_along_its_speed) {
+    auto p = effect();
+    auto& l = p->slots[0].lods[0];
+    l.mesh = true;
+    l.visual->alignment = 2;
+    l.visual->mesh_triangles.resize(3);
+    l.modules.push_back(op(Kind::Velocity,vector(0,8,0),scalar(0)));
+    l.modules.push_back(op(Kind::MeshRotation,vector(.125f,0,0)));
+    VisualSimulator s;
+    s.advance({start(p),step()});
+    CHECK_NEAR(sample(s).mesh_rotation.x,.125f,1e-5);
+    CHECK_NEAR(sample(s).mesh_rotation.z,.25f,1e-5);
+    s.advance({step()});
+    CHECK_NEAR(sample(s).mesh_rotation.x,0,1e-5);
+    CHECK_NEAR(sample(s).mesh_rotation.z,.25f,1e-5);
+}
+// The vertex shader of the PC: a positive rotation turns a sprite clockwise on the screen.
+TEST(particle_visual_a_sprite_turns_clockwise) {
+    auto p = effect();
+    p->slots[0].lods[0].modules.push_back(op(Kind::Rotation,scalar(.25f)));
+    VisualSimulator s;
+    s.advance({start(p),step()});
+    VisualFrame frame;
+    s.build({},frame);  // right is Y, up is Z
+    CHECK_EQ(frame.vertices.size(),4u);
+    frame.vertices.resize(4);
+    CHECK_NEAR(frame.vertices[0].position.y,2,1e-5);  // the first corner goes from the top left to the top right
+    CHECK_NEAR(frame.vertices[0].position.z,2,1e-5);
+    CHECK_NEAR(frame.vertices[1].position.y,2,1e-5);
+    CHECK_NEAR(frame.vertices[1].position.z,-2,1e-5);
 }

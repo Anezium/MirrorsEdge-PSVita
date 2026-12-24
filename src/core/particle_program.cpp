@@ -294,6 +294,12 @@ template<class V> bool appearance(Module& m, const std::string& type, const V& f
         m.flag1 = flag(f, time ? "bEnableX" : "MultiplyX", true);
         m.flag2 = flag(f, time ? "bEnableY" : "MultiplyY", true);
         m.flag3 = flag(f, time ? "bEnableZ" : "MultiplyZ", true);
+    } else if (type == "ParticleModuleSizeMultiplyVelocity") {
+        m.kind = Kind::SizeSpeed;
+        m.value = raw("VelocityMultiplier");
+        m.flag1 = flag(f, "MultiplyX", true);
+        m.flag2 = flag(f, "MultiplyY", true);
+        m.flag3 = flag(f, "MultiplyZ", true);
     } else if (type == "ParticleModuleSizeScale") {
         m.kind = Kind::SizeScale;
         m.value = raw("SizeScale");
@@ -303,6 +309,9 @@ template<class V> bool appearance(Module& m, const std::string& type, const V& f
     } else if (is(type, "ParticleModuleRotationRate")) {
         m.kind = Kind::RotationRate;
         m.value = raw("StartRotationRate");
+    } else if (type == "ParticleModuleRotationRateMultiplyLife" || type == "ParticleModuleMeshRotationRateMultiplyLife") {
+        m.kind = type == "ParticleModuleRotationRateMultiplyLife" ? Kind::RotationRateLife : Kind::MeshRotationRateLife;
+        m.value = raw("LifeMultiplier");
     } else if (is(type, "ParticleModuleMeshRotation")) {
         m.kind = Kind::MeshRotation;
         m.value = raw("StartRotation");
@@ -345,6 +354,10 @@ template<class V> bool appearance(Module& m, const std::string& type, const V& f
 
 template<class V> void module(Lod& lod, const std::string& type, const V& fields, bool visual) {
     if (!flag(fields, "bEnabled", true)) return;
+    if (type == "ParticleModuleOrientationAxisLock") {
+        if (visual) lod.visual->lock_axis = byte(fields, "LockAxisFlags");
+        return;
+    }
     Module m;
     auto raw = [&](const char* name) { return distribution(fields.field(name), visual); };
     // The clock side follows the particles that meet the world. The length of their ray is their size.
@@ -384,6 +397,12 @@ template<class V> void module(Lod& lod, const std::string& type, const V& fields
         m.flag1 = flag(fields, "bFloor");
         m.flag2 = flag(fields, "bAbsolute");
         m.flag3 = flag(fields, "bApplyPSysScale");
+    } else if (type == "ParticleModuleKillBox") {
+        m.kind = Kind::KillBox;
+        m.value = raw("LowerLeftCorner");
+        m.extra = raw("UpperRightCorner");
+        m.flag1 = flag(fields, "bKillInside");
+        m.flag2 = flag(fields, "bAbsolute");
     } else if (type == "ParticleModuleLocationEmitter") {
         m.kind = Kind::Sibling;
         if (visual) {
@@ -496,6 +515,7 @@ template<class V> void required(Lod& lod, const V& r) {
         auto& v = *lod.visual;
         v.subuv = byte(r, "InterpolationMethod");
         v.alignment = byte(r, "ScreenAlignment");
+        v.render_mode = byte(r, "EmitterRenderMode");
         v.columns = uint16_t(std::clamp(integer(r, "SubImages_Horizontal", 1), 1, 256));
         v.rows = uint16_t(std::clamp(integer(r, "SubImages_Vertical", 1), 1, 256 / v.columns));
         v.random_changes = integer(r, "RandomImageChanges");
@@ -673,7 +693,8 @@ float Distribution::scalar(float time, Random& rng, const Parameters& params) co
 bool Lod::spatial() const {
     if (trail.render_as_blade) return true;
     for (const Module& m : modules)
-        if (m.kind == Kind::KillHeight || m.kind == Kind::Sibling || m.kind == Kind::Collision) return true;
+        if (m.kind == Kind::KillHeight || m.kind == Kind::KillBox || m.kind == Kind::Sibling || m.kind == Kind::Collision)
+            return true;
     return false;
 }
 

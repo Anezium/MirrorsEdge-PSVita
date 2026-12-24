@@ -876,6 +876,40 @@ TEST(me_flight_particle_templates_hold_no_spare_room) {
     CHECK_EQ(spare, size_t(0));
 }
 
+// What decides how an emitter is drawn, read from the objects of the game.
+TEST(me_flight_particle_drawing_rules_are_read) {
+    const auto *stage = std::getenv("ME_FLIGHT_STAGE"), *data = std::getenv("ME_SP01_DATA");
+    if (!stage || !data) {
+        amrtest::skip("requires the Flight stage");
+        return;
+    }
+    Sp01VitaOptions opt;
+    opt.chapter = "SP01b", opt.language = "FRA", opt.root = data, opt.stage = stage;
+    Sp01VitaSession session;
+    std::string why;
+    if (!session.boot(opt, why) || !session.start(why)) throw std::runtime_error(why);
+    size_t helpers = 0, helper_pieces = 0, on_axis = 0, along = 0;
+    for (const Object* o : session.story().scene.world.linker().objects()) {
+        if (!o || !o->cls || !o->props || o->cls->path() != "Engine.ParticleSystem") continue;
+        const auto program = particles::decode(o, true);
+        for (const auto& slot : program.slots)
+            for (const auto& lod : slot.lods) {
+                if (!lod.visual) continue;
+                helpers += lod.visual->render_mode != 0;
+                helper_pieces += lod.visual->render_mode && lod.mesh;
+                on_axis += lod.visual->lock_axis != 0 && !lod.mesh;
+                along += lod.mesh && lod.visual->alignment == 2;
+                CHECK(lod.visual->render_mode == 0 || lod.visual->render_mode == 3);
+                CHECK(lod.visual->lock_axis <= 6);
+            }
+    }
+    std::printf("    helpers %zu (pieces %zu), sprites on an axis %zu, pieces along their speed %zu\n", helpers, helper_pieces, on_axis, along);
+    CHECK(helpers > 0);
+    CHECK_EQ(helper_pieces, size_t(0));
+    CHECK(on_axis > 0);
+    CHECK(along > 0);
+}
+
 // Replay the same interior button as me_campaign_traverse_30 on the staged
 // adapter so the body blobs and source receipts match the other arrivals.
 TEST(me_flight_lift_arrival_accounting) {

@@ -1,7 +1,8 @@
 """Particles that meet the world: the module of the collision, its births and the sound of a shell."""
 import math
 import struct
-from bench import Case, F, bits, real
+import numpy as np
+from bench import Case, F, bits, our_sines, real
 from cases_moves import as_a
 from pcfn import Stub
 
@@ -167,3 +168,162 @@ CASES.append(Case('particle_cylinder', 0xD72370, 0xD72C41, 'src/core/particle_cy
     globals={0x2027FD8: 1}, code=[(0x4250E0, 0x42519E), (0x52D720, 0x52D7D2)],
     stubs={0x116A380: Stub('StartLocation', 4, as_given('centre')), 0x1169EB0: Stub('a number', 2, number, 'f'), 'ParticleModuleLocationPrimitiveCylinder+0x168': Stub('DetermineUnitDirection', 2, directed)},
     note='the direction and the numbers of the distributions come from the case'))
+
+
+# What a module makes of the speed, the size and the turn of a particle. The number of the distribution comes from the case.
+SPRITE_RATE, PIECE_SPIN, PIECE_RATE, PIECE_BASE = 0x4C, 0x88, 0x94, 0xA0
+
+
+def by_life(m, value):
+    """The curve must be asked at the age of the particle, 0 to 1."""
+    if value != real(m.log['values'][f'data+{RELATIVE}']):
+        raise RuntimeError('the curve is asked at another time')
+
+
+def curve(m, this, args):
+    by_life(m, real(args[1]))
+    return as_given('by')(m, this, args)
+
+
+def factor(m, this, args):
+    by_life(m, real(args[0]))
+    return real(m.log['values']['by+0'])
+
+
+def quarter_turns(v, r):
+    """A matrix whose products are exact: our side keeps the axes and the size apart."""
+    rows, size = [0, 1, 2], [r.choice([.5, 1., 2.]) for _ in range(3)]
+    r.shuffle(rows)
+    for i in range(3):
+        for k in range(3):
+            v[f'comp.LocalToWorld+{16 * i + 4 * k}'] = bits(r.choice([-1., 1.]) * size[i] if rows[i] == k else 0.)
+        v[f'comp.LocalToWorld+{16 * i + 12}'] = 0
+        v[f'comp.LocalToWorld+{48 + 4 * i}'] = bits(r.uniform(-20000, 20000))
+    v['comp.LocalToWorld+60'] = bits(1.)
+
+
+def module_case(name, cls, first, end, inputs, outputs, title, kind=SPRITE, **more):
+    more = {'args': ['&emit', PAYLOAD, 'dt'], 'host': 'particle_module', 'host_args': ['dt'], 'shape': quarter_turns, **more}
+    more['stubs'] = {0x116A380: Stub('the curve', 4, curve), 0x1169EB0: Stub('the curve', 2, factor, 'f'), **more.get('stubs', {})}
+    return Case(name, first, end, 'src/core/particle_visual.cpp:apply_module', {'self': cls, 'comp': 'ParticleSystemComponent'},
+                [F('dt', 'f', .004, .1, far=False), *[F(f'by+{4 * k}', 'f', -4, 4) for k in range(3)], F('required+92', 'i', choices=[0, 1]), F(f'data+{RELATIVE}', 'f', 0, 1, far=False),
+                 *[F(f'comp.LocalToWorld+{4 * k}', 'f', -1, 1, far=False) for k in range(16)], F('mesh', 'i', choices=[int(kind == PIECE)]), F('birth', 'i', choices=[int(more.pop('birth', 0))]), *inputs],
+                outputs, title=title, same_estimate=True,
+                blocks={'emit': 0x200, 'templ': 0x80, 'required': 0x80, 'data': 0x100, 'index': 4}, readable=['emit', 'templ', 'data', 'index'],
+                refs={'emit+8': 'comp', 'emit+16': 'templ', 'emit+48': 'data', 'emit+52': 'index', 'templ+72': 'required'},
+                words={'emit': kind, 'emit+192': 0x100, 'emit+196': int(not more.pop('at_birth', 0)), 'emit+324': PIECE_SPIN, f'data+{FLAGS}': 0, 'index': 0},
+                globals={0x2027FD8: 1, 0x1F7036C: 0}, code=[(0x1098290, 0x1098296), (0x1098570, 0x1098576)], **more)
+
+
+def values(at):
+    return [(f'data+{at + 4 * k}', 'f') for k in range(3)]
+
+
+MULTIPLY = [F(f'self.Multiply{k}', 'b') for k in 'XYZ']
+SPEEDS, SIZES = three(SPEED, -600, 600), three(SIZE, .1, 40, far=False)
+RATES = three(PIECE_RATE, -900, 900)
+CASES += [
+    module_case('particle_speed_life', 'ParticleModuleVelocityOverLifetime', 0xD6F540, 0xD6F7C5, [F('self.Absolute', 'b', choices=[0, 0, 1]), *SPEEDS], values(SPEED), 'UParticleModuleVelocityOverLifetime::Update'),
+    module_case('particle_speed_birth', 'ParticleModuleVelocityOverLifetime', 0xD6F4D0, 0xD6F540, [F('self.Absolute', 'b'), *SPEEDS, *three(BASE, -600, 600)], [*values(SPEED), *values(BASE)], 'UParticleModuleVelocityOverLifetime::Spawn', birth=1, at_birth=1),
+    module_case('particle_size_speed', 'ParticleModuleSizeMultiplyVelocity', 0xD6BF70, 0xD6C073, [*MULTIPLY, *SPEEDS, *SIZES], values(SIZE), 'UParticleModuleSizeMultiplyVelocity::Update'),
+    module_case('particle_size_speed_birth', 'ParticleModuleSizeMultiplyVelocity', 0xD6BEA0, 0xD6BF61, [*MULTIPLY, *SPEEDS, *SIZES], values(SIZE), 'UParticleModuleSizeMultiplyVelocity::Spawn', birth=1, at_birth=1),
+    module_case('particle_spin_life', 'ParticleModuleRotationRateMultiplyLife', 0xD6C590, 0xD6C601, [F(f'data+{SPRITE_RATE}', 'f', -20, 20)], [(f'data+{SPRITE_RATE}', 'f')], 'UParticleModuleRotationRateMultiplyLife::Update'),
+    module_case('particle_spin_birth', 'ParticleModuleRotationRateMultiplyLife', 0xD6C550, 0xD6C589, [F(f'data+{SPRITE_RATE}', 'f', -20, 20)], [(f'data+{SPRITE_RATE}', 'f')], 'UParticleModuleRotationRateMultiplyLife::Spawn', birth=1, at_birth=1),
+    *[module_case(f'particle_piece_spin{n}', 'ParticleModuleMeshRotationRateMultiplyLife', a, b, RATES, values(PIECE_RATE), f'UParticleModuleMeshRotationRateMultiplyLife::{t}', kind=k, birth=t == 'Spawn', at_birth=t == 'Spawn',
+                  note='on a sprite it does nothing' if k == SPRITE else '')
+      for n, a, b, t, k in (('_life', 0xD76590, 0xD7667A, 'Update', PIECE), ('_birth', 0xD764D0, 0xD76585, 'Spawn', PIECE), ('_sprite', 0xD76590, 0xD7667A, 'Update', SPRITE))],
+]
+
+
+def corner(m, this, args):
+    fields = m.layout.fields('ParticleModuleKillBox')
+    name = 'low' if this == m.objects['self'] + fields['LowerLeftCorner'][0] else 'high'
+    if args[1] != m.log['values']['emit+212']:
+        raise RuntimeError('the corner is asked at another time')
+    return as_given(name)(m, this, args)
+
+
+def killed(m, this, args):
+    m.log['killed'] = 1
+    return 0
+
+
+def near_a_side(v, r):
+    quarter_turns(v, r)
+    v['comp.LocalToWorld+48'], v['comp.LocalToWorld+52'], v['comp.LocalToWorld+56'] = [bits(float(r.randint(-40, 40) * 16)) for _ in range(3)]
+    for k in range(3):
+        low = r.randint(-20, 20) * 16.
+        v[f'low+{4 * k}'], v[f'high+{4 * k}'] = bits(low), bits(low + r.choice([-64., 0., 64., 256., 512., 512.]))
+    # Inside, on a side or out, of the box where the PC looks for it.
+    world, free = not v['required+92'] & 1, v['self.bAbsolute'] & 1
+    for k in range(3):
+        low, high = (real(v[f'{n}+{4 * k}']) + (0. if free else real(v[f'comp.LocalToWorld+{48 + 4 * k}'])) for n in ('low', 'high'))
+        at = r.choice([low, high, low + 8, high - 8, (low + high) / 2, (low + high) / 2, low - 8])
+        if world:
+            v[f'data+{SPOT + 4 * k}'] = bits(at)
+            continue
+        row = next(i for i in range(3) if real(v[f'comp.LocalToWorld+{16 * i + 4 * k}']))
+        v[f'data+{SPOT + 4 * row}'] = bits(at / real(v[f'comp.LocalToWorld+{16 * row + 4 * k}']))
+
+
+CASES.append(module_case('particle_kill_box', 'ParticleModuleKillBox', 0xD6FB60, 0xD6FE5B,
+    [F('self.bAbsolute', 'b'), F('self.bKillInside', 'b'), F('emit+212', 'f', 0, 10, far=False), *[F(f'{n}+{4 * k}', 'f', -400, 400, far=False) for n in ('low', 'high') for k in range(3)], *three(SPOT, -9000, 9000, far=False)],
+    [('killed', 'i')], 'UParticleModuleKillBox::Update', shape=near_a_side, host='particle_kill_box',
+    stubs={0x116A380: Stub('a corner', 4, corner), 0x10923A0: Stub('KillParticle', 1, killed)}))
+
+
+# The tick of an emitter of pieces around the common tick: when the rate starts again and when it turns the piece.
+def common_tick(m, this, args):
+    at = struct.unpack('<I', m.uc.mem_read(this + 48, 4))[0]
+    for k in range(3):
+        rate, by = real(struct.unpack('<I', m.uc.mem_read(at + PIECE_RATE + 4 * k, 4))[0]), real(m.log['values'][f'by+{4 * k}'])
+        m.uc.mem_write(at + PIECE_RATE + 4 * k, struct.pack('<I', bits(float(np.float32(rate) * np.float32(by)))))
+    return 0
+
+
+CASES.append(Case('particle_piece_tick', 0x1096B30, 0x1096D11, 'src/core/particle_visual.cpp:simulate', {'comp': 'ParticleSystemComponent'},
+    [F('dt', 'f', .004, .1, far=False), *[F(f'by+{4 * k}', 'f', -4, 4, far=False) for k in range(3)], *three(PIECE_SPIN, -900, 900, far=False), *RATES, *three(PIECE_BASE, -900, 900, far=False)],
+    [*values(PIECE_SPIN), *values(PIECE_RATE)], title='FParticleMeshEmitterInstance::Tick', this='emit', args=['dt', 0], host='particle_piece_tick', host_args=['dt'], same_estimate=True,
+    blocks={'emit': 0x200, 'templ': 0x80, 'required': 0x80, 'data': 0x100, 'index': 4}, readable=['emit', 'templ', 'data', 'index', 'required'],
+    refs={'emit+8': 'comp', 'emit+16': 'templ', 'emit+48': 'data', 'emit+52': 'index', 'templ+72': 'required'},
+    words={'emit': PIECE, 'emit+192': 0x100, 'emit+196': 1, 'emit+320': 1, 'emit+324': PIECE_SPIN, f'data+{FLAGS}': 0, 'required+88': 0, 'index': 0}, globals={0x2027FD8: 1},
+    stubs={0x10949F0: Stub('the common tick', 2, common_tick)}, note='the common tick is a multiplier of the rate'))
+
+
+# A sprite on an axis, and a piece that points along its speed.
+
+CASES.append(Case('particle_locked_axis', 0xD8A0B0, 0xD8A292, 'src/core/particle_turn.h:locked_axes', {}, [F('dyn+56', 'i', choices=[0, 1]), F('dyn+64', 'i', choices=[1, 2, 3, 4, 5, 6]), *[F(f'proxy+{32 + 4 * k}', 'f', -2, 2) for k in range(16)]],
+    [(f'{n}+{4 * k}', 'f') for n in ('left', 'down') for k in range(3)], title='FParticleSystemSceneProxy::GetAxisLockValues', this='proxy', args=['&dyn', '&left', '&down'], host_args=[],
+    blocks={'dyn': 0x50, 'proxy': 0x60, 'left': 12, 'down': 12}, tables={0x1F734E0: struct.pack('<16f', *(float(k % 5 == 0) for k in range(16))),
+                                                          0xD8A294: struct.pack('<6I', 0xD8A0DC, 0xD8A0FB, 0xD8A16A, 0xD8A1B1, 0xD8A1CD, 0xD8A21F)}))
+ALONG = [(0x4250E0, 0x42519E), (0x116F460, 0x116F6FD), (0x116E730, 0x116E96F), (0x116F3E0, 0x116F454), (0x4814E0, 0x481621), (0x116F0A0, 0x116F1BC), (0x4A0D70, 0x4A0F10)]
+
+
+def flights(v, r):
+    """Any way, an axis, almost straight on or back, or no speed."""
+    k = r.randint(0, 5)
+    x, y, z = [real(v[f'data+{SPEED + 4 * n}']) for n in range(3)]
+    if k == 1:
+        x, y, z = r.choice([(300., 0., 0.), (-300., 0., 0.), (0., 300., 0.), (0., -300., 0.), (0., 0., 300.), (0., 0., -300.), (0., 0., 0.)])
+    elif k == 2:
+        x, y, z = r.choice([-400., 400.]), y * 1e-4, z * 1e-4
+    elif k == 3:
+        x, y, z = x * 1e-7, y * 1e-7, z * 1e-7
+    for n, a in enumerate((x, y, z)):
+        v[f'data+{SPEED + 4 * n}'] = bits(a)
+
+
+def along_case(name, first, end, title, stubs, outputs, **more):
+    return Case(name, first, end, 'src/core/particle_turn.h:turn_along', {'comp': 'ParticleSystemComponent'},
+                [F('dt', 'f', .004, .1, far=False), *three(SPEED, -900, 900, far=False), *three(PIECE_SPIN, -360, 360, far=False)], outputs, title=title, this='emit', host_args=['dt'],
+                blocks={'emit': 0x200, 'templ': 0x80, 'required': 0x80, 'data': 0x100, 'index': 4}, readable=['emit', 'templ', 'data', 'index', 'required'],
+                refs={'emit+8': 'comp', 'emit+16': 'templ', 'emit+48': 'data', 'emit+52': 'index', 'templ+72': 'required'},
+                words={'emit': PIECE, 'emit+192': 0x100, 'emit+196': 1, 'emit+320': 1, 'emit+324': PIECE_SPIN, f'data+{FLAGS}': 0, 'required+88': 2, 'index': 0, **{f'data+{at + 4 * k}': 0 for at in (PIECE_RATE, PIECE_BASE) for k in range(3)}},
+                globals={0x2027FD8: 1, 0x1F73520: 0, 0x1F73524: 0, 0x1F73528: 0, 0x1F7352C: bits(1.)}, code=ALONG, tables={0x2028088: our_sines}, shape=flights, same_estimate=True,
+                stubs={0x13118EA: Stub('asin', 0, lambda m, this, args: math.asin(m.x87(0)), '1'), **stubs}, **more)
+
+
+CASES += [
+    along_case('particle_piece_along', 0x1096B30, 0x1096D11, 'FParticleMeshEmitterInstance::Tick, along the speed', {0x10949F0: Stub('the common tick', 2, lambda *a: 0)}, [*values(PIECE_SPIN), *values(PIECE_RATE)], args=['dt', 0], host='particle_piece_along'),
+    along_case('particle_piece_along_birth', 0x1093B10, 0x1093BFE, 'FParticleMeshEmitterInstance::PostSpawn', {0x1093280: Stub('the common birth', 3, lambda *a: 0)}, values(PIECE_SPIN), args=['&data', 0, 0], host='particle_piece_along_birth'),
+]
