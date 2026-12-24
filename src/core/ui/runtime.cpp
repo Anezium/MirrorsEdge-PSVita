@@ -148,6 +148,31 @@ bool Runtime::delegate(Object* object, const char* name, const std::vector<uint8
         });
 }
 
+// A class can have got a component after the scene was saved: the widget then points at the one of its
+// archetype. Each widget takes a copy, as the load of the PC does. The button bar has six buttons of that kind.
+void own_components(Runtime& r, Object* made) {
+    auto& vm = r.vm;
+    auto* component = vm.linker().find_class("Core.Component");
+    const std::function<void(Object*, const Object*)> own = [&](Object* o, const Object* model) {
+        for (const auto* p : o->cls->all_props) {
+            if (p->pk != PropKind::Object && p->pk != PropKind::Component) continue;
+            for (int32_t i = 0; i < std::max(1, p->array_dim); ++i) {
+                auto*& value = reinterpret_cast<Object**>(o->props + p->offset)[i];
+                if (!value || !value->outer || !value->cls) continue;
+                bool shared = value->outer == model;
+                if (!model && component && value->is_a(component))
+                    for (const auto* from = o->archetype; from && !shared; from = from->archetype) shared = value->outer == from;
+                if (!shared) continue;
+                const auto* from = value;
+                value = vm.new_object(from->cls, o, from->name, from);
+                own(value, from);
+                vm.note_lifetime(value);
+            }
+        }
+    };
+    own(made, nullptr);
+}
+
 // 0x00c22c40: the scene of a package stays as it is, and the client works on a copy with all it holds.
 Object* copy_scene(Runtime& r, Object* source) {
     auto& vm = r.vm;
@@ -184,27 +209,7 @@ Object* copy_scene(Runtime& r, Object* source) {
             }
         vm.note_lifetime(o);
     }
-    // A class can have got a component after the scene was saved: the widget then points at the one of its
-    // archetype. Each widget takes a copy, as the load of the PC does. The button bar has six buttons of that kind.
-    auto* component = vm.linker().find_class("Core.Component");
-    const std::function<void(Object*, const Object*)> own = [&](Object* o, const Object* model) {
-        for (const auto* p : o->cls->all_props) {
-            if (p->pk != PropKind::Object && p->pk != PropKind::Component) continue;
-            for (int32_t i = 0; i < std::max(1, p->array_dim); ++i) {
-                auto*& value = reinterpret_cast<Object**>(o->props + p->offset)[i];
-                if (!value || !value->outer || !value->cls) continue;
-                bool shared = value->outer == model;
-                if (!model && component && value->is_a(component))
-                    for (const auto* from = o->archetype; from && !shared; from = from->archetype) shared = value->outer == from;
-                if (!shared) continue;
-                const auto* from = value;
-                value = vm.new_object(from->cls, o, from->name, from);
-                own(value, from);
-                vm.note_lifetime(value);
-            }
-        }
-    };
-    for (const auto& pair : copies) own(pair.second, nullptr);
+    for (const auto& pair : copies) own_components(r, pair.second);
     return copies[source];
 }
 

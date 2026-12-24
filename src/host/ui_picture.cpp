@@ -1,6 +1,7 @@
 #include "host/ui_picture.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -17,7 +18,7 @@ namespace {
 struct Pixels {
     int w = 0, h = 0;
     std::vector<uint8_t> rgba;
-    bool srgb = false, clamp = false;  // clamped across
+    bool clamp = false;  // across
     std::vector<Pixels> smaller;
 };
 
@@ -34,7 +35,6 @@ Pixels read(Object* object, TextureCacheSet& caches) {
         decode_texture_mip(data.mips.front(), data.format, &out.rgba, &error)) {
         out.w = data.mips.front().width;
         out.h = data.mips.front().height;
-        out.srgb = data.srgb;
         out.clamp = apt::property(object, "AddressX").as<uint8_t>(PropKind::Byte) == 1;
         for (size_t i = 1; i < data.mips.size(); ++i) {
             Pixels p;
@@ -48,6 +48,18 @@ Pixels read(Object* object, TextureCacheSet& caches) {
     return out;
 }
 
+// Every picture of the interface is sRGB: no package says otherwise, and that is what a Texture is by default.
+float linear(uint8_t texel) {
+    static const auto table = [] {
+        std::array<float, 256> t{};
+        for (int i = 0; i < 256; ++i) {
+            const float v = float(i) / 255.f;
+            t[size_t(i)] = v <= .04045f ? v / 12.92f : std::pow((v + .055f) / 1.055f, 2.4f);
+        }
+        return t;
+    }();
+    return table[texel];
+}
 // Bilinear, the edge repeated.
 void sample(const Pixels& p, float u, float v, float* out) {
     const float x = u * float(p.w) - .5f, y = v * float(p.h) - .5f;
@@ -58,11 +70,11 @@ void sample(const Pixels& p, float u, float v, float* out) {
         for (int i = 0; i < 2; ++i) {
             const auto* t = &p.rgba[4 * size_t(std::clamp(y0 + j, 0, p.h - 1) * p.w + std::clamp(x0 + i, 0, p.w - 1))];
             const float part = (i ? fx : 1.f - fx) * (j ? fy : 1.f - fy);
-            for (int c = 0; c < 4; ++c) out[c] += part * float(t[c]) / 255.f;
+            for (int c = 0; c < 4; ++c) out[c] += part * (c < 3 ? linear(t[c]) : float(t[c]) / 255.f);
         }
 }
 
-// One channel of a mask: repeated, or clamped across, between two of its sizes, in linear light when it is sRGB.
+// One channel of a mask: repeated, or clamped across, between two of its sizes.
 float mask(const Pixels& p, const float* at, float level, int channel) {
     const auto one = [&](const Pixels& q) {
         const float x = at[0] * float(q.w) - .5f, y = at[1] * float(q.h) - .5f;
@@ -73,8 +85,7 @@ float mask(const Pixels& p, const float* at, float level, int channel) {
         for (int j = 0; j < 2; ++j)
             for (int i = 0; i < 2; ++i) {
                 const int across = p.clamp ? std::clamp(x0 + i, 0, q.w - 1) : wrap(x0 + i, q.w);
-                float v = float(q.rgba[4 * size_t(wrap(y0 + j, q.h) * q.w + across) + size_t(channel)]) / 255.f;
-                if (p.srgb) v = v <= .04045f ? v / 12.92f : std::pow((v + .055f) / 1.055f, 2.4f);
+                const float v = linear(q.rgba[4 * size_t(wrap(y0 + j, q.h) * q.w + across) + size_t(channel)]);
                 out += v * (i ? fx : 1.f - fx) * (j ? fy : 1.f - fy);
             }
         return out;
@@ -166,7 +177,9 @@ bool write_ui_picture(const ui::DrawList& list, int width, int height, const std
                     t[1] = 0.f, t[3] = .5f;
                 const float a = std::clamp(t[3] * q.color[3], 0.f, 1.f);
                 auto* to = &image[3 * size_t(y * width + x)];
-                for (int c = 0; c < 3; ++c) to[c] = to[c] * (1.f - a) + std::clamp(t[c] * q.color[c], 0.f, 1.f) * a;
+                // 0x01047e30: a picture goes out with the gamma of the display, 2.2, and is mixed as it is then.
+                for (int c = 0; c < 3; ++c)
+                    to[c] = to[c] * (1.f - a) + std::pow(std::clamp(t[c] * q.color[c], 0.f, 1.f), 1.f / 2.2f) * a;
             }
     }
     std::ofstream out(file, std::ios::binary);

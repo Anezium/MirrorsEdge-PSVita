@@ -139,6 +139,10 @@ bool cell(Runtime& rt, Object* self, const std::string& field, int32_t row, Name
     auto* list = provider(self).resolve_list(rt, self, field);
     return list && provider(list).cell(rt, list, field, row, tag, out);
 }
+bool enabled(Runtime& rt, Object* self, const std::string& field, int32_t row) {
+    auto* list = provider(self).resolve_list(rt, self, field);
+    return !list || provider(list).enabled(rt, list, field, row);
+}
 void registered(Runtime& rt, Object* self, Object* player) { provider(self).registered(rt, self, player); }
 void unregistered(Runtime& rt, Object* self, Object* player) { provider(self).unregistered(rt, self, player); }
 
@@ -205,6 +209,7 @@ void add_data(Runtime& rt) {
     ops.get = get;
     ops.set = set;
     ops.rows = rows;
+    ops.enabled = enabled;
     ops.cell = cell;
     ops.registered = registered;
     ops.unregistered = unregistered;

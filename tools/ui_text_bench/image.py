@@ -11,7 +11,8 @@ NAMES = {'I': 'picture 0xC250C0, 0xC1FA70, 0xC24A90, 0xC24510', 'F': 'fade 0xC8F
          'T': 'own settings of a text 0xC8D870', 'P': 'own settings of a picture 0xC8D5C0',
          'K': 'markup of a text 0xCAAF90, 0xC87350',
          'G': 'draw of a slider 0xC5C480, option button 0x0126A7F0, image 0xC5B4F0, button 0xC5B630, label 0xC5B350, label button 0xC5B7A0',
-         'V': 'value of a slider 0xC5C3B0, its keys 0xC849E0', 'N': 'choice of an option button 0x0126C1F0, C220, C260, C2C0',
+         'V': 'value of a slider 0xC57100, 0xC5C3B0, its keys 0xC849E0', 'N': 'choice of an option button 0x0126C1F0, C220, C260, C2C0',
+         'O': 'keys of an option button 0x0126E060, its arrows 0x012681C0, its rows 0x0126AA10',
          'E': 'slow start and end 0x011B3B80'}
 LOCAL = pathlib.Path('E:/PSVita/Mirrors-Edge/MirrorsEdge-Data/game/TdGame/Localization')
 # UICombinedStyleData and the two UIStyleOverride: offset, kind of value. f float, i 32 bits, b byte.
@@ -100,13 +101,20 @@ class Bench:
         pc.write(at + 0x420, '<4fI', *spread, whole)
         pc.write(at + 0x454, '<4I', 11, 0, 12, 0)  # the sounds
         if kind == 'V':
+            # GetValue leaves its answer in the coprocessor: a few bytes of code around it store it.
+            code, out, read = pc.alloc(32), pc.alloc(4), ''
+            pc.uc.mem_write(code, b'\xff\x74\x24\x04\xe8' + (0xC57100 - code - 9 & 0xFFFFFFFF).to_bytes(4, 'little') +
+                            b'\xd9\x1d' + out.to_bytes(4, 'little') + b'\xc2\x04\x00')
+            for part in 0, 1:
+                pc.call(code, at, part)
+                read += '%08x ' % pc.read(out, '<I')
             if which:
-                return '%d %08x' % (pc.call(0xC5C3B0, at, f32(value), more), pc.read(at + 0x420, '<I'))
+                return read + '%d %08x' % (pc.call(0xC5C3B0, at, f32(value), more), pc.read(at + 0x420, '<I'))
             event = pc.alloc(0x40)
             pc.write(event + 0x20, '<I', 71 if more else 72)
             assert pc.call(0xC849E0, at, event) == 1
             assert self.log in ([], ['up' if more else 'down', 'changed'])
-            return '%d %08x' % (len(self.log) > 0, pc.read(at + 0x420, '<I'))
+            return read + '%d %08x' % (len(self.log) > 0, pc.read(at + 0x420, '<I'))
         pc.write(self.value, '<f', value)
         slots, address, last = [([0x3E0, 0x3E4, 0x3E8], 0xC5C480, []), ([0x44C, 0x450], 0x126A7F0, []), ([0x410], 0xC5B4F0, []),
                                 ([0x3DC], 0xC5B630, []), ([0x418, 0x414], 0xC5B350, ['text']), ([0x3DC, 0x41C], 0xC5B7A0, ['text'])][which]
@@ -122,6 +130,63 @@ class Bench:
             return ' '.join(self.log[:-2])
         assert [v for v in self.log if v == 'text'] == last and (not last or self.log[-1] == 'text'), (which, self.log)
         return ' '.join(v for v in self.log if v != 'text')
+
+    # An option button with a list of its own. What it calls is logged, and answered here.
+    def run_option(self, c):
+        pc = self.pc
+        _, key, event, focused, more, now, until, height, count, all_rows, enabled = c
+        if not hasattr(self, 'option'):
+            say = lambda *w: self.log.append(w) or 0
+            table = self.option = pc.alloc(0x400)
+            for slot, words, answer in ((0x160, 2, lambda a: say('focus')), (0x2BC, 0, lambda a: self.more), (0x2C0, 0, lambda a: self.more)):
+                pc.write(table + slot, '<I', pc.thunk(words, answer, 4 * words))
+            for address, words, answer in ((0x126BEE0, 2, lambda a: say('state', *a[:2])), (0xC5A110, 2, lambda a: self.focused),
+                                           (0x734850, 0, lambda a: 55), (0x1267CA0, 1, lambda a: say('left')),
+                                           (0x1267C60, 1, lambda a: say('right')), (0xC83B10, 1, lambda a: say('above')),
+                                           (0xC56070, 6, lambda a: say('dock', *a[:6]))):
+                pc.answer(address, words, answer, 4 * words)
+            self.value = pc.alloc(16)
+            load = b'\xd9\x05' + self.value.to_bytes(4, 'little')
+            pc.uc.mem_write(0xB831A0, b'\xdd\x05' + (self.value + 8).to_bytes(4, 'little') + b'\xc3')
+            pc.uc.mem_write(0xC54F40, load + b'\xc2\x0c\x00')
+            pc.write(0x1FFC704, '<II', 81, 0), pc.write(0x1FFC70C, '<II', 82, 0), pc.write(0x1FFC74C, '<II', 73, 0)
+            lists = pc.alloc(0x40)
+            pc.write(lists + 0x10, '<I', pc.thunk(3, self.on_rows, 12))
+            pc.write(lists + 0x18, '<I', pc.thunk(3, lambda a: self.enabled >> (a[2] - 10) & 1, 12))
+            self.rows = pc.new('<I', lists)
+            pc.mark()
+        self.log, self.focused, self.more, self.count, self.enabled = [], focused, more, count, enabled
+        at, input = pc.alloc(0x600), pc.alloc(0x40)
+        pc.write(at, '<I', self.option)
+        pc.write(at + 0x3F0, '<II', pc.alloc(0x400), pc.alloc(0x400))
+        pc.write(at + 0x448, '<I', all_rows)
+        pc.write(at + 0x4A0, '<II', self.rows, self.rows)
+        pc.write(at + 0x4B0, '<f', until)
+        pc.write(input + 0x10, '<I', event)
+        pc.write(input + 0x20, '<I', (99, 73, 81, 82)[key])
+        pc.write(self.value + 8, '<d', now)
+        pc.call(0x126E060, at, input)
+        assert self.log[:2] == [('state', 0, 0), ('state', 0, 1)]
+        done = [w for w in self.log[2:] if w[0] != 'state']
+        moved = (('left',) in done) or (('right',) in done)
+        assert not moved or ('state', 55, key - 2) in self.log and ((('left',) in done) == (key == 2))
+        out = '%d %d %d ' % (('focus',) in done, moved, ('above',) in done)
+        self.log = []
+        pc.write(self.value, '<f', height)
+        pc.call(0x12681C0, at)
+        for _, face, target, side, padding, unit, _ in self.log:
+            assert target == at and not unit
+            out += '%d %d %08x ' % (face, side, padding)
+        rows = pc.alloc(16)
+        pc.call(0x126AA10, at, 0, 0, rows, all_rows)
+        data, n = pc.read(rows, '<2I')
+        return (out + ' '.join(str(pc.read(data + 4 * i, '<I')) for i in range(n))).strip()
+
+    def on_rows(self, a):
+        data = self.pc.alloc(64)
+        self.pc.write(data, '<16I', *range(10, 26))
+        self.pc.write(a[2], '<3I', data, self.count, 16)
+        return 1
 
     def run_choice(self, c):
         pc = self.pc
@@ -167,6 +232,8 @@ class Bench:
             return self.run_widget(c)
         if c[0] == 'N':
             return self.run_choice(c)
+        if c[0] == 'O':
+            return self.run_option(c)
         if c[0] == 'E':
             # The values of the script come one by one from the reader of a code byte.
             frame, out, left = pc.alloc(0x40), pc.alloc(16), list(c[1:])
@@ -239,6 +306,11 @@ def cases(rows, seed):
         yield (kind, r.randint(0, 5) if kind == 'G' else r.randint(0, 1), r.randint(0, 1), [x, y, x + span(1, 500), y + span(1, 90)],
                [span(1, 40) for _ in 'abc'], spread, r.randint(0, 1), span(-20, 900) if kind == 'G' else r.uniform(low - 1, high + 1))
     for i in range(rows):
+        if i % 20 == 10:
+            now = float(round(span(0, 99) * 64)) / 64  # the same number in a float and in a double
+            yield ('O', r.randint(0, 3), r.choice([0, 0, 1, 2, 2]), r.randint(0, 1), r.randint(0, 1), now, r.choice([now, span(0, 99)]),
+                   span(1, 90), r.randint(0, 12), r.randint(0, 1), r.getrandbits(12))
+            continue
         if i % 10 == 0:
             yield 'E', span(-2, 2), span(-2, 2), r.choice([0., 1., r.uniform(-.1, 1.1)])
             continue
@@ -268,6 +340,8 @@ def cases(rows, seed):
 def line(c):
     if c[0] == 'N':
         return ' '.join(map(str, c))
+    if c[0] == 'O':
+        return ' '.join(['O', *map(str, c[1:5]), *map(bits, c[5:8]), *map(str, c[8:])])
     if c[0] == 'E':
         return ' '.join(['E', *map(bits, c[1:])])
     if c[0] in 'GV':

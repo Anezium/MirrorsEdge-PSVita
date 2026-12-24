@@ -204,6 +204,8 @@ void add_widgets(Runtime& r) {
     image.show_value = image_show;
     widget_class(r, "Engine.UIImage", image);
 
+    add_choices(r);
+
     r.vm.register_native("Engine.UIComp_DrawImage.SetOpacity", SetOpacity);
     r.vm.register_native("Engine.UIComp_DrawString.SetOpacity", SetOpacity);
     r.vm.register_native("Engine.UIComp_DrawImage.SetImage", SetImage);

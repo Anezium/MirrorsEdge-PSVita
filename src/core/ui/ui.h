@@ -164,6 +164,7 @@ struct StoreOps {
     // The rows of a collection, such as TdMaps: the numbers of the elements, in their order.
     bool (*rows)(Runtime&, Object* self, const std::string& field, std::vector<int32_t>& out) = nullptr;
     bool (*cell)(Runtime&, Object* self, const std::string& field, int32_t row, Name tag, FieldValue& out) = nullptr;
+    bool (*enabled)(Runtime&, Object* self, const std::string& field, int32_t row) = nullptr;  // can this row be chosen
     void (*registered)(Runtime&, Object* self, Object* player) = nullptr;                                // 14C
     void (*unregistered)(Runtime&, Object* self, Object* player) = nullptr;                              // 150
     bool (*save)(Runtime&, Object* self) = nullptr;

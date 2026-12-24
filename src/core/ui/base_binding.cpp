@@ -125,6 +125,10 @@ void SetDockParameters(Vm& vm, Frame& f, Object* self, uint8_t* out) {  // 0x00c
 
 }  // namespace
 
+bool set_dock_parameters(Runtime& r, Object* o, Face face, Object* target, Face target_face, float padding) {
+    return set_dock_target(r, o, face, target, target_face) && set_dock_padding(r, o, face, padding, 0, true);
+}
+
 void add_bindings(Runtime& r) {
     running = &r;
     WidgetOps ops;

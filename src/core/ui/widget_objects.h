@@ -68,4 +68,6 @@ bool text_docking(Runtime& r, Object* component, std::vector<DockingNode>& stack
 void set_image(Runtime& r, Object* component, Object* picture);             // 0x00c8f5d0
 void draw_image(Runtime& r, Object* component, const ImageBox& box, float alpha, DrawList& out);  // 0x00c92710
 
+void add_choices(Runtime& r);  // widget_choice.cpp: the option button and the slider
+
 }  // namespace amr::ui

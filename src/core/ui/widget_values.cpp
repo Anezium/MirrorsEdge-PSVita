@@ -1,5 +1,6 @@
 #include "core/ui/widget_values.h"
 
+#include <algorithm>
 #include <cmath>
 
 // Kept in the order of the PC program: a step in `double` there is one here, the others are in `float`.
@@ -39,6 +40,11 @@ bool slider_set(Range& r, float value, bool part) {
     }
     range_set(r, value, true);
     return std::fabs(double(before) - double(range_value(r))) > kNothing;
+}
+
+float slider_get(const Range& r, bool part) {
+    const float value = range_value(r);
+    return part && r.high > r.low ? (value - r.low) / (r.high - r.low) : value;
 }
 
 bool slider_step(Range& r, bool up) {
@@ -99,6 +105,28 @@ int option_previous(int index, int count, bool wrap) {
 int option_next(int index, int count, bool wrap) {
     if (count - 1 > index) return index + 1;
     return count > 1 && wrap ? 0 : -1;
+}
+
+OptionStep option_key(OptionKey key, uint8_t event, bool focused, float now, float until, bool more) {
+    enum { Pressed, Released, Repeat };
+    OptionStep s;
+    if (key == OptionKey::Left || key == OptionKey::Right) {
+        s.focus = !focused;
+        const bool now_or_again = event == Pressed || (event == Repeat && now >= until);
+        s.move = now_or_again && more;
+        s.above = !now_or_again;
+        return s;
+    }
+    s.focus = key == OptionKey::Clicked && event == Released && !focused;
+    s.above = true;
+    return s;
+}
+
+void option_arrows(float height, ArrowDock (&left)[4], ArrowDock (&right)[4]) {
+    const ArrowDock l[4] = {{Top, Top, 0.f}, {Bottom, Bottom, 0.f}, {Left, Left, -height}, {Right, Left, 0.f}};
+    const ArrowDock r[4] = {{Top, Top, 0.f}, {Bottom, Bottom, 0.f}, {Left, Right, 0.f}, {Right, Right, height}};
+    std::copy(l, l + 4, left);
+    std::copy(r, r + 4, right);
 }
 
 // Its half turn is 3.14 (0x01CE8080), not pi: the ends are not quite reached.

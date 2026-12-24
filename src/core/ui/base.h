@@ -197,6 +197,7 @@ void track_players(Runtime& r, Object* o);     // the lists with one entry per p
 int32_t best_player(Runtime& r, Object* o);    // UIScreenObject.GetBestPlayerIndex
 Object* find_child(Runtime& r, Object* o, Name tag, bool deep);
 Object* copy_scene(Runtime& r, Object* source);  // runtime.cpp
+void own_components(Runtime& r, Object* made);   // for a widget made while the menu runs
 Object* scene_by_tag(Runtime& r, Name tag, Object* player);
 Object* initialize_scene(Runtime& r, Object* source, Object* player);
 void activate_scene(Runtime& r, Object* scene);
@@ -204,6 +205,7 @@ bool deactivate_scene(Runtime& r, Object* scene);
 void add_scenes(Runtime& r);
 void add_natives(Runtime& r);
 void add_bindings(Runtime& r);  // base_binding.cpp
+bool set_dock_parameters(Runtime& r, Object* o, Face face, Object* target, Face target_face, float padding);  // in pixels
 bool scene_active(Runtime& r, Object* scene);
 inline void restyle(Runtime& r, Object* widget) {
     if (r.impl().probe && r.impl().probe(widget, "restyle", nullptr)) return;

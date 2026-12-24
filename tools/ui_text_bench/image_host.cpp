@@ -76,6 +76,8 @@ int main() {
                 for (float v : {b.x, b.y, b.w, b.h, b.extent[0], b.extent[1]}) put(v);
             };
             if (kind == "V") {
+                put(slider_get(r, false));
+                put(slider_get(r, true));
                 const bool moved = n[0] ? slider_set(r, value, n[1] != 0) : slider_step(r, n[1] != 0);
                 std::printf("%d ", moved);
                 put(r.current);
@@ -100,6 +102,22 @@ int main() {
         } else if (kind == "E") {
             const float a = number(), b = number(), t = number();
             put(cosine_blend(a, b, t));
+        } else if (kind == "O") {
+            std::cin >> n[0] >> n[1] >> n[2] >> n[3];
+            const float now = number(), until = number(), height = number();
+            const auto s = option_key(OptionKey(n[0]), uint8_t(n[1]), n[2] != 0, now, until, n[3] != 0);
+            std::printf("%d %d %d ", s.focus, s.move, s.above);
+            ArrowDock docks[2][4];
+            option_arrows(height, docks[0], docks[1]);
+            for (const auto& side : docks)
+                for (const auto& d : side) std::printf("%d %d ", d.face, d.target), put(d.padding);
+            int count, with_disabled;
+            unsigned enabled;
+            std::cin >> count >> with_disabled >> enabled;
+            std::vector<int32_t> rows;
+            for (int i = 0; i < count; ++i) rows.push_back(10 + i);
+            option_rows(rows, with_disabled != 0, [&](int32_t row) { return enabled >> (row - 10) & 1; });
+            for (int32_t row : rows) std::printf("%d ", row);
         } else if (kind == "C") {
             Column c;
             for (float* v : {&c.width, &c.movement_offset, &c.movement, &c.left, &c.right, &c.select_top, &c.select_bottom,
