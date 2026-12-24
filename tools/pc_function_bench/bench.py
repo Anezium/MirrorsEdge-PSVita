@@ -85,7 +85,7 @@ class F:
 class Case:
     def __init__(self, name, pc, end, ours, objects, inputs, outputs, host=None, args=(), ret=None, refs=None, arrays=None,
                  blocks=None, readable=(), code=(), stubs=None, globals=None, scratch=None, title='', this='self', host_args=None, thresholds=(), shape=None,
-                 note='', outer=None, ignored=None, tables=None, rows=None, elements=None):
+                 note='', outer=None, ignored=None, tables=None, rows=None, elements=None, near=None):
         self.__dict__.update({k: v for k, v in locals().items() if k != 'self'})
         self.host, self.refs, self.arrays = host or name, refs or {}, arrays or {}
         # 'A:B' is a class A of the executable, for a class B that only the scripts know.
@@ -96,6 +96,7 @@ class Case:
         self.outer, self.tables = outer or {}, tables or {}  # who owns an object; bytes of a table that the game fills
         self.elements = elements or {}  # array of structures: the name of the structure
         self.ignored = ignored or {}  # field that the PC writes and ours leaves on purpose: the reason, shown in the table
+        self.near = near or {}  # output: the largest difference that is accepted; it is always shown
         self.note = '. '.join([x for x in [note] if x] + [f'not compared: {k} ({v})' for k, v in self.ignored.items()])
 
 
@@ -317,6 +318,7 @@ def run_case(case, layout, image, count):
     ours, out.notes = run_host(case, pc, rows)
     ours = ours.tolist()
     out.rows, out.worst, out.first, out.bad, out.natural_bad, out.natural = len(rows), {}, None, 0, 0, 0
+    out.near = {}
     for x, p, o in zip(rows, pc_rows, ours):
         natural = all(f.natural(v) for f, v in zip(case.inputs, x))
         out.natural += natural
@@ -326,6 +328,10 @@ def run_case(case, layout, image, count):
                 continue
             size = ulps(a, b) if kind == 'f' else 1 << 32
             gap = abs(real(a) - real(b)) if kind == 'f' else abs(a - b)
+            if gap <= case.near.get(key, 0):
+                n, most = out.near.get(key, (0, 0))
+                out.near[key] = n + 1, max(most, gap)
+                continue
             differs.append((key, kind, a, b))
             w = out.worst.setdefault(key, [0, 0, 0., 0])
             w[0] += 1
@@ -351,8 +357,11 @@ def report(r):
         print(f'  {c.note}')
     for n in r.notes:
         print(f'  RED: {n}')
+    for n in near_text(r):
+        print('  ' + n)
     if not r.bad:
-        print('  SAME, bit for bit' if not r.notes else '  same results on the inputs of the case')
+        print('  same results on the inputs of the case' if r.notes else '  SAME, but for the accepted differences' if r.near else
+              '  SAME, bit for bit')
         return
     print(f'  DIFFERS on {r.bad} inputs, {r.natural_bad} inside the range of the game')
     for key, (n, size, gap, natural) in largest(r):
@@ -360,6 +369,10 @@ def report(r):
     if len(r.worst) > LISTED:
         print(f'    {len(r.worst)} of {len(c.outputs)} values differ, the {LISTED} largest are listed')
     print('  first: ' + first_text(r))
+
+
+def near_text(r):
+    return [f'accepted, at most {r.case.near[k]:g}: {k} differs by {most:.3g} or less on {n} inputs' for k, (n, most) in r.near.items()]
 
 
 LISTED = 12
@@ -384,8 +397,8 @@ def table_row(r):
     c = r.case
     worst = '; '.join(f'{k} {w[1] if w[1] < 1 << 32 else "-"} ulp {w[2]:.6g} on {w[0]} ({w[3]} in range)' for k, w in largest(r))
     return [f'0x{c.pc:08x}', c.title, c.ours, str(r.rows), f'{len(r.reached)}/{len(r.edges)}',
-            'differs' if r.bad else 'hidden input' if r.notes else 'same',
-            worst or '0', first_text(r) if r.first else '', '. '.join(x for x in [c.note, *r.notes] if x)]
+            'differs' if r.bad else 'hidden input' if r.notes else 'near' if r.near else 'same',
+            worst or '0', first_text(r) if r.first else '', '. '.join(x for x in [c.note, *r.notes, *near_text(r)] if x)]
 
 
 def main():
