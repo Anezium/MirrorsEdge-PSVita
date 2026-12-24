@@ -4,7 +4,7 @@ kind: perf
 scope: engine
 status: proposed
 commits: [2e448f31, 151c413f, 253f06fc, 24c8a0fa, 1ebb7fca, 64b81471, 08420c88, afaf65bf]
-files: [src/core/streaming.h, src/core/streaming.cpp, src/vita/present_timing.h, src/vita/scene_app.cpp, src/vita/scene_app.h, src/vita/me_main.cpp, tools/me_console_stream.h, tests/unit/test_me_campaign.cpp, tests/unit/test_frame_probe.cpp]
+files: [src/core/streaming.h, src/core/streaming.cpp, src/vita/present_timing.h, src/vita/scene_app.cpp, src/vita/scene_app.h, src/vita/me_main.cpp, src/vita/level_resident.h, src/vita/level_resident.cpp, tools/me_console_stream.h, tools/me_host_display.h, tools/me_auto_player.cpp, tools/console_stream_model.py, tools/routes/flight.console-stream.txt, tests/unit/test_me_campaign.cpp, tests/unit/test_frame_probe.cpp, tests/tool/test_console_stream_model.py]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -121,6 +121,10 @@ next visit, 11 ticks later. The old rule begins it in the same visit.
 When the transfer ends without time left, the bind now goes on in the next ticks, as it does when it has begun.
 `me_campaign_bind_begins_in_the_visit_of_the_transfer`: transfer at tick 7, bind at 18 before and at 8 now.
 
+The first version of that repair had a fault, found by `me_flight_paths_are_in_before_the_next_level`: the next level came one
+visit sooner, before the paths of this one were in, and entered 7,985 of them in one tick of 85 ms. Its transfer now waits
+for them, and goes in the tick in which they are in. In the case: 0 late, longest tick 5.1 ms, as without the repair.
+
 ### Repaired: a requested level stays in the room that nearly holds its time
 That repair alone made 13 more ticks late at speed 1. The cause is not the bind, which is already cut in steps. A requested level
 got the time of the old rule even when the room was only 1.6 ms shorter, and the earlier work met more of such ticks. Now
@@ -153,9 +157,40 @@ In the logs of trials 12 and 13, reads with more than 0.2 s of processor time:
 | 30 to 60 % | 18 | 2.9 | 2.7 to 4.9 |
 | More than 60 % | 91 | 4.3 | 2.4 to 7.1 |
 
-So the model is good for a read while the display is idle, and two to four times too fast after a checkpoint or a zone change. Two
-rules with the same reads compare well on it. The date of a level begun during a display read does not. To repair: a second time
-for each level, used while the display reads.
+So the model was good for a read while the display is idle, and two to four times too fast after a checkpoint or a zone change.
+
+### Repaired: a second speed for each level, used while the display reads
+A read now has a time alone and a share: the part of its work that it does in a frame in which the display reads too. The display
+of the host holds each of its reads for the time that the console needed. `tools/console_stream_model.py` finds both. They were
+fitted on five launches of trial 12 and checked on the logs of trial 13, which it had not seen. Reads of more than 10 ticks:
+
+| Trial 13, not used for the fit | Reads | One time: error in ticks, median, p90 | Two: median, p90 | Longest against the model |
+|---|---:|---:|---:|---:|
+| The display reads for 30 % of it or more | 23 | 110, 151 | 2.8, 10 | 1.05 |
+
+The share is 0.06 to 0.33, and 0.15 for a level without a shared read of its own. Played on the host, the second lift of trial 13:
+
+| Tick, `ahead_trial` on | Vita, two launches | One time | Two |
+|---|---|---:|---:|
+| `Escape_St1` ready | 326, 327 | 146 | 333 |
+| The 21 dates of the window after its start: mean error | | 89 | 63 |
+
+The rest of the error is another: in the last third the Vita is 40 to 100 ticks behind the model, asked dates included.
+That is not explained.
+`me_campaign_model_read_waits_for_the_display_reader`: eight shared ticks at a quarter of the speed end the read six ticks later.
+
+### The comparison of this rule, played again on the repaired model
+Four starts, 19 levels at each speed. "Before" is this rule without the two repairs above. A tick is made late when the streaming
+passes its room by more than 0.5 ms.
+
+| Speed | Ticks made late: old rule, before, now | Levels now, against the old rule | Levels before, against the old rule |
+|---|---|---|---|
+| 1 | 569, 39, 46 | 18 earlier by up to 22 ticks, 1 same, 0 later | 19 same |
+| 1.3 times slower | 1,844, 706, 676 | 15 earlier by up to 44, 4 later by 7 to 9 | 15 same, 4 later by 7 |
+| 1.5 times slower | 3,337, 2,337, 2,264 | 12 earlier by up to 44, 7 later by 19 to 60 | 12 same, 7 later by 20 to 70 |
+
+The picture is the same as on the first model: nothing later at the speed of the Vita, and far fewer late ticks. The levels that are
+later on a slower console are later without the repairs too.
 
 ## Gain
 | Part | Host | Vita |

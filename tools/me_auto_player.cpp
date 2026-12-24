@@ -438,6 +438,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     SkipButton skip;
     if (streams.wanted() || limit.enabled()) streams.open(game.characters());
     ConsoleStream console(std::getenv("ME_STREAM_CONSOLE"));
+    display.read_ticks = console.display();
     // The sounds that were not in memory when the game asked, and the bytes held.
     auto* sounds = std::getenv("ME_ROUTE_SOUNDS") || late_sounds ? audio_instance(*game.runtime().vm) : nullptr;
     size_t cold = 0, most = 0;
@@ -473,7 +474,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
             draws.sample(game,frame);
             streams.skin(game.characters(),frame);
         }
-        console.frame(game.story(), frame);
+        console.frame(game.story(), frame, display.reads());
         if (game.story().awaits_levels()) {  // no game time passes, so the route does not move on
             PadSample idle{};
             idle.dt = 1.f / 30;

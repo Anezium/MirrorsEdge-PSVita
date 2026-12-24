@@ -482,7 +482,7 @@ Object* map_export(World& world, int id) {
 
 // Use the retail directory and real package linker, with injectable phase
 // callbacks and no gameplay. The full Session exchange is exercised below.
-enum class BatchCase { Slice, Room, Visit, Share, Wait, Ahead, Code, CodeCold, Held, HeldCold, Stress, ReadFailure, Close, Flush, Mixed, MixedThrow, FinishThrow, ObserverThrow, Flags, Duplicate };
+enum class BatchCase { Slice, Room, Visit, Reads, Share, Wait, Ahead, Code, CodeCold, Held, HeldCold, Stress, ReadFailure, Close, Flush, Mixed, MixedThrow, FinishThrow, ObserverThrow, Flags, Duplicate };
 
 void batch_case(BatchCase mode, int binding_steps = 0) try {
     const auto* data = std::getenv("ME_SP01_DATA");
@@ -645,6 +645,31 @@ void batch_case(BatchCase mode, int binding_steps = 0) try {
         CHECK(first_bind <= transferred + 1);
         CHECK_EQ(steps, 3);
         CHECK_EQ(finished, transferred + 11);  // the next visit, as when the bind begins in the tick of the transfer
+        return;
+    }
+    if (mode == BatchCase::Reads) {
+        // The display reads during the first binding_steps ticks. A read of the game does a quarter of its work in each.
+        auto model = std::make_shared<StreamModel>();
+        for (const char* step : {"read_names", "shells", "outers", "paths", "imports"}) model->record_us[step] = 9;
+        model->reader[first] = {20, 0, .25};
+        stream.simulate(model);
+        stream.set_stock_kismet_actions(true);
+        stream.set_slice_units(8192);
+        stream.set_display_gate(gate);
+        stream.set_package_files({{first, (fs::path(plain) / (first + ".upk")).string()}});
+        CHECK(stream.request(first, true));
+        const auto before = model->now_us;
+        int frame = 0;
+        while (model->now_us == before && frame < 100) {
+            model->display_reads = frame < binding_steps;
+            stream.set_slice_time(1000);
+            stream.tick(++frame);
+        }
+        static int alone = 0;
+        std::printf("    display reads for %d ticks: first record in tick %d\n", binding_steps, frame);
+        if (!binding_steps) alone = frame;
+        CHECK(alone > 20 && alone < 25);
+        CHECK_EQ(frame, alone + binding_steps * 3 / 4);
         return;
     }
     if (mode == BatchCase::Share) {
@@ -1821,6 +1846,10 @@ TEST(me_campaign_slice_keeps_binding_private) { batch_case(BatchCase::Slice, 4);
 TEST(me_campaign_slice_keeps_startup_eligible_after_long_bind) { batch_case(BatchCase::Slice, 12); }
 TEST(me_campaign_preparation_waits_for_a_tick_with_room) { batch_case(BatchCase::Room); }
 TEST(me_campaign_bind_begins_in_the_visit_of_the_transfer) { batch_case(BatchCase::Visit); }
+TEST(me_campaign_model_read_waits_for_the_display_reader) {
+    batch_case(BatchCase::Reads);
+    batch_case(BatchCase::Reads, 8);
+}
 TEST(me_campaign_requested_level_stays_in_a_room_that_nearly_holds_its_time) { batch_case(BatchCase::Share); }
 TEST(me_campaign_budget_rises_while_the_game_waits) { batch_case(BatchCase::Wait); }
 TEST(me_campaign_private_preparation) { batch_case(BatchCase::Ahead); }

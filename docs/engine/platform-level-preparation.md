@@ -65,7 +65,8 @@ preparation costs time, never the route.
 
 ## Proof
 `tools/console_stream_model.py` turns the logs of a console run into the cost of each record, the frames of each read
-and the time left per tick. With `ME_STREAM_CONSOLE` the route player streams at that speed, the same each time.
+and the time left per tick. With `ME_STREAM_CONSOLE` the route player streams at that speed, the same each time. A read beside a read
+of the display [has its own speed](perf-elastic-preparation.md). The tables below come from the figures before that.
 
 | Flight route with the console's delays | Before | After |
 |---|---|---|

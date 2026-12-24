@@ -1629,6 +1629,9 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions, bool 
         std::printf("%s\n", line.c_str());
     }
     if (!units || expired(deadline)) return;
+    // The bind of the level before ended in its own visit, so this one can come before the paths of that level are
+    // in. All of them in one tick would stop the picture. The visit waits, not its turn.
+    if (room_end_ && deadline && !held && lk_.by_path_.unsettled()) return;
     publish_slice(units, deadline);
     visits_.consume();
 }
@@ -1651,7 +1654,7 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline, 
             auto path = files_.find(name);
             if (path == files_.end()) throw std::runtime_error("unstaged package " + name);
             const bool ahead = &job != slice_.get();
-            if (model_ && model_->tick < model_->bodies_ready) return;
+            if (model_ && model_->bodies_left > 0) return;
 #ifndef __vita__
             // The host's ticks do not wait for its own disk, except for a level
             // that the game wants now. Then no other read may be in the way. With
@@ -1666,7 +1669,10 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline, 
                 auto image = collision_files_.find(name);
                 job.started = package_worker_->start_bodies(name, path->second,
                     image == collision_files_.end() ? AsyncPackageLoader::CollisionFiles{} : image->second);
-                if (model_ && job.started) model_->bodies_ready = model_->tick + model_->reader[name].bodies;
+                if (model_ && job.started) {
+                    model_->bodies_left = model_->reader[name].bodies;
+                    model_->shared = model_->reader[name].shared;
+                }
                 return;
             }
             AsyncPackageLoader::Result read;
@@ -2762,7 +2768,7 @@ void Streaming::update_streaming(int frame) {
     // A script flush ticks streaming again without advancing the world.
     const bool held = frame == frame_;
     frame_ = frame;
-    if (model_) ++model_->tick;
+    if (model_) model_->step();
     if (package_worker_ && !files_.empty()) package_worker_->release_cancelled();
     if (mesh_worker_) mesh_worker_->release_cancelled();
     if (preparing() && (!sliced() || frame == 0 || draining_ || checkpoint_boot_ || !pending_assets_.empty()))
