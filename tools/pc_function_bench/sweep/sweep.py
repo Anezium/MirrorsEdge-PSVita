@@ -1,0 +1,249 @@
+"""Our sweeps against those of the PC, on the levels of the game.
+
+  sweep.py --host PC_SWEEP_HOST --packages DIR --work DIR --levels A,B [--rows N] [--mode move|trace|ray] [--near X,Y,Z,R]
+           [--only NAME] [--show N] [--expect red|green]
+  sweep.py --host ... --packages ... --work ... --places     the places of PLACES, where the game showed a difference
+
+Each row is one box and one move, near a face of a thing that blocks. Two questions: one component alone, and all of them
+(the first contact). Counted apart: the same bits, near (less than .001 unit and .001 of the normal), another answer.
+The estimate of a root is the exact root on both sides: the processors differ there."""
+import argparse, collections, math, pathlib, random, subprocess, sys, zlib
+import numpy as np
+from pc_sweep import Pc, MOVE, f32, bits
+
+ROW = np.dtype([('component', '<i4'), ('mode', '<u4'), ('start', '<f4', 3), ('end', '<f4', 3), ('extent', '<f4', 3)])
+ANSWER = np.dtype([('hit', '<i4'), ('raw', '<f4'), ('time', '<f4'), ('location', '<f4', 3), ('normal', '<f4', 3), ('inside', '<i4'), ('component', '<i4'), ('source', '<i4')])
+TRACE = 0x26CE  # UTdMove's own check, 0x011f3f40
+MODES = {'move': (0, MOVE), 'trace': (TRACE, TRACE), 'ray': (TRACE, TRACE)}
+# Boxes at places where a recording of the PC and our game parted.
+PLACES = {
+    'after a vault, deep in the roof': ('Escape_R1', 'move', (8550.6, 38166.55, 3882.16), (24.6, 5.8, 0), (30, 30, 90)),
+    'slope slide, tick 373: at the wall behind her': ('Edge_Pt1', 'move', (-1331.1012, -2209.09814, 5949.21387), (-2.752, -.092, -32.883), (30, 30, 90)),
+    'slope slide, tick 373: after the first contact': ('Edge_Pt1', 'move', (-1331.91821, -2209.1254, 5939.473), (0, -.065, -23.141), (30, 30, 90)),
+    'the wall with the beam: a trace': ('Escape_Off', 'trace', (4097.3, 1990, 13180), (0, 100, 0), (30, 30, 30)),
+    'the wall with the beam: a move': ('Escape_Off', 'move', (4097.3, 2000, 13100), (0, 60, 0), (30, 30, 90)),
+    'the seam of two boxes, straight on': ('Escape_R1', 'move', (7950, 31826.75, 2781.15), (-14.6, 0, 0), (30, 30, 90)),
+    'the seam of two boxes, a little aside': ('Escape_R1', 'move', (7950, 31826.75, 2781.15), (-14.6, .1, 0), (30, 30, 90)),
+}
+BOXES = [(30, 30, 90), (30, 30, 90), (30, 30, 61), (30, 30, 30), (2, 2, 2), (10, 10, 10), (24, 24, 44)]
+
+
+class Host:
+    def __init__(self, program, packages, work, levels):
+        self.scene = str(work / f'{levels[0]}.{len(levels)}.{zlib.crc32(" ".join(levels).encode()):08x}')
+        self.work = work
+        self.child = subprocess.Popen([program, self.scene, packages, *levels], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.wait('ready')
+
+    def wait(self, word):
+        for line in self.child.stdout:
+            if line.startswith(word):
+                return line
+        raise SystemExit('the host stopped')
+
+    def ask(self, rows):
+        a, b = self.work / f'rows.{self.child.pid}', self.work / f'answers.{self.child.pid}'
+        rows.tofile(a)
+        self.child.stdin.write(f'sweep {a} {b}\n')
+        self.child.stdin.flush()
+        self.wait('done')
+        got = np.fromfile(b, ANSWER)
+        a.unlink(), b.unlink()
+        assert len(got) == len(rows)
+        return got
+
+
+class Scene:
+    def __init__(self, pc):
+        self.pc, self.rows = pc, pc.scene['components']
+        self.low, self.high, self.faces = {}, {}, {}
+        for n, c in enumerate(self.rows):
+            k = c['component']
+            if c['class'] == 'TdAIPawnBlockingVolume':  # not for the player
+                continue
+            if not (c['bCollideActors'] and c['bBlockActors'] and k['CollideActors'] and k['BlockActors'] and k['BlockNonZeroExtent']):
+                continue
+            tri = self.triangles(n)
+            if tri is None or not len(tri):
+                continue
+            m = pc.matrix(n)
+            tri = tri @ m[:3, :3] + m[3, :3]
+            self.faces[n] = tri
+            self.low[n], self.high[n] = tri.min((0, 1)), tri.max((0, 1))
+        self.ids = sorted(self.faces)
+        self.lows, self.highs = np.array([self.low[n] for n in self.ids]), np.array([self.high[n] for n in self.ids])
+
+    def triangles(self, n):
+        c = self.rows[n]
+        m = self.pc.scene['meshes'][c['mesh']] if 'mesh' in c else None
+        convex = [h for h in (m or c)['convex'] if 'VertexData' in h]
+        if m and m['box_tag'] == 0:
+            v = np.frombuffer(self.pc.raw(m['vertices']), '<f4').reshape(-1, 3)
+            return v[np.frombuffer(self.pc.raw(m['triangles']), '<u2').reshape(-1, 4)[:, :3]]
+        out = []
+        for h in convex:
+            v = np.frombuffer(self.pc.raw(h['VertexData']), '<f4').reshape(-1, 3)
+            out.append(v[np.frombuffer(self.pc.raw(h['FaceTriData']), '<i4').reshape(-1, 3)])
+        return np.concatenate(out) if out else None
+
+    def kind(self, n):
+        c = self.rows[n]
+        return 'volume' if 'mesh' not in c else 'mesh by its triangles' if self.pc.scene['meshes'][c['mesh']]['box_tag'] == 0 else 'mesh by its hulls'
+
+    def near(self, start, end, extent):
+        lo, hi = np.minimum(start, end) - extent - 2, np.maximum(start, end) + extent + 2
+        return [self.ids[k] for k in np.flatnonzero(((self.lows <= hi) & (self.highs >= lo)).all(1))]
+
+
+def unit(v):
+    n = math.sqrt(float(np.dot(v, v)))
+    return v / n if n > 1e-12 else v
+
+
+def one(scene, ids, r, mode, near):
+    """One row: a box near a point of a face, most often about to touch it."""
+    n = r.choice(ids)
+    faces = scene.faces[n]
+    t = faces[r.randrange(len(faces))]
+    if near:  # of forty faces the one that is closest to the place
+        t = min((faces[r.randrange(len(faces))] for _ in range(40)), key=lambda f: float(np.abs(f.mean(0) - near[:3]).max()))
+    normal = unit(np.cross(t[2] - t[0], t[1] - t[0]).astype(float))
+    if scene.rows[n].get('mesh') is not None and r.random() < .3:
+        normal = -normal
+    a, b = r.random(), r.random()
+    if a + b > 1:
+        a, b = 1 - a, 1 - b
+    spot = (t[0] + a * (t[1] - t[0]) + b * (t[2] - t[0])).astype(float)
+    if near:
+        spot = near[:3] + np.array([r.uniform(-near[3], near[3]) for _ in range(3)])
+    extent = np.zeros(3) if mode == 'ray' else np.array(r.choice(BOXES), float)
+    reach = float(np.abs(normal) @ extent)
+    k = r.random()
+    gap = r.uniform(-.05, .15) if k < .45 else r.choice((0., .01, -.01, .0625, .1, .1, 1.)) if k < .6 else r.uniform(-3, 3) if k < .7 else -r.uniform(0, 40) if k < .8 else r.uniform(0, 60)
+    side = unit(np.cross(normal, [r.uniform(-1, 1) for _ in range(3)])) * r.choice((22., 3., .3, 200., r.uniform(0, 30)))
+    if r.random() < .15:
+        side = side * 0
+    k = r.random()
+    towards = 0. if k < .15 else r.uniform(-.012, .012) if k < .3 else -r.uniform(0, 40) if k < .85 else r.uniform(0, 30)
+    start = (spot if near else spot + normal * (reach + gap)) .astype('<f4')
+    if near:
+        start = near[:3].astype('<f4') + np.array([r.uniform(-near[3], near[3]) for _ in range(3)], '<f4')
+    move = side + normal * towards
+    k = r.random()
+    if k < .1:
+        move = np.array([0, 0, r.choice((-1, 1)) * r.uniform(.5, 60)])
+    elif k < .3:
+        move = np.array([move[0], move[1], 0])
+    if not move.any():
+        move = np.array([0, 0, -1.])
+    return n, start, (start + move.astype('<f4')).astype('<f4'), extent.astype('<f4')
+
+
+def compare(pc, ours, length):
+    """'same', 'near', or what is different."""
+    if not ours['hit'] and pc is None:
+        return 'same'
+    if pc is None:
+        return 'ours alone hits'
+    if not ours['hit']:
+        return 'PC alone hits' + (', starts inside' if pc.inside else ', starts close' if pc.close else '')
+    if bits(pc.time) == int(ours['time'].view('<u4')) and f32(*pc.location) == ours['location'].tobytes() and f32(*pc.normal) == ours['normal'].tobytes():
+        return 'same'
+    if abs(pc.time - float(ours['time'])) * length < .001:
+        return 'near' if np.abs(np.array(pc.normal) - ours['normal']).max() < .001 else 'another normal'
+    return 'later' if float(ours['time']) > pc.time else 'sooner'
+
+
+def thing(scene, n):
+    return f"{scene.rows[n]['level']}.{scene.rows[n]['name']}" if n >= 0 else 'BSP'
+
+
+def told(scene, want, got):
+    print('     PC  ', want and (want.time, want.location, want.normal, thing(scene, want.component), 'inside' * want.inside, 'close' * want.close))
+    print('     ours', bool(got['hit']) and (float(got['time']), got['location'].tolist(), got['normal'].tolist(), thing(scene, got['component'])))
+
+
+def places(a):
+    red, worlds = 0, {}
+    for name, (level, mode, start, move, extent) in PLACES.items():
+        if level not in worlds:
+            host = Host(a.host, a.packages, pathlib.Path(a.work), [level])
+            worlds[level] = host, Scene(Pc(host.scene))
+        host, scene = worlds[level]
+        start, move, extent = (np.array(v, '<f4') for v in (start, move, extent))
+        end = start + move
+        want, _ = scene.pc.world(scene.near(start, end, extent), start.tobytes(), end.tobytes(), extent.tobytes(), MODES[mode][1])
+        got = host.ask(np.array([(-1, MODES[mode][0], start, end, extent)], ROW))[0]
+        say = compare(want, got, float(np.linalg.norm(move)))
+        red += say != 'same'
+        print(f'{name}: {say}')
+        told(scene, want, got)
+    for host, _ in worlds.values():
+        host.child.stdin.close()
+    print(f'{red} of {len(PLACES)} places are red')
+    return red
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument('--host', required=True), p.add_argument('--packages', required=True), p.add_argument('--work', required=True), p.add_argument('--levels'), p.add_argument('--places', action='store_true')
+    p.add_argument('--rows', type=int, default=2000), p.add_argument('--mode', choices=MODES, default='move'), p.add_argument('--near'), p.add_argument('--only')
+    p.add_argument('--show', type=int, default=0), p.add_argument('--seed', type=int, default=1), p.add_argument('--expect', choices=('red', 'green'))
+    a = p.parse_args()
+    if a.places:
+        red = places(a)
+        sys.exit(0 if not a.expect or (red > 0) == (a.expect == 'red') else 1)
+    host = Host(a.host, a.packages, pathlib.Path(a.work), a.levels.split(','))
+    pc = Pc(host.scene)
+    scene, r = Scene(pc), random.Random(a.seed)
+    near = np.array([float(x) for x in a.near.split(',')]) if a.near else None
+    ids = scene.ids
+    if a.only:
+        ids = [n for n in ids if scene.rows[n]['name'] == a.only]
+    if near is not None:
+        ids = [n for n in ids if n in scene.near(near[:3], near[:3], near[3] + 100)]
+    print(f'{len(scene.ids)} things block a box, {len(ids)} chosen')
+    ours_mode, flags = MODES[a.mode]
+    rows, wants = [], []
+    for _ in range(a.rows):
+        n, start, end, extent = one(scene, ids, r, a.mode, near)
+        rows += [(n, ours_mode, start, end, extent), (-1, ours_mode, start, end, extent)]
+        around = scene.near(start, end, extent)
+        box = start.tobytes(), end.tobytes(), extent.tobytes(), flags
+        wants += [(pc.check(n, *box), 1), pc.world(around, *box)]
+        if pc.scene['bsp']:
+            rows.append((-2, ours_mode, start, end, extent))
+            wants.append((pc.solid(*box), 1))
+    kinds = np.array(['BSP alone' if row[0] == -2 else 'the first contact' if row[0] == -1 else 'one ' + scene.kind(row[0]) for row in rows])
+    rows = np.array(rows, ROW)
+    got = host.ask(rows)
+    red = 0
+    for name in sorted(set(kinds)):
+        count, shown, ties = collections.Counter(), collections.Counter(), 0
+        mine = np.flatnonzero(kinds == name)
+        for k in mine:
+            want, equal = wants[k]
+            length = float(np.linalg.norm(rows[k]['end'].astype(float) - rows[k]['start']))
+            say = compare(want, got[k], length)
+            if equal > 1:
+                ties += 1
+                if say == 'another normal':
+                    say = 'another of equal times'
+            count[say] += 1
+            if say not in ('same', 'near') and shown[say] < a.show:
+                shown[say] += 1
+                print(f"  {say}: row {k} {thing(scene, rows[k]['component']) if rows[k]['component'] >= 0 else ''} start {rows[k]['start'].tolist()} move {(rows[k]['end'] - rows[k]['start']).tolist()} box {rows[k]['extent'].tolist()}")
+                told(scene, want, got[k])
+        total = sum(count.values())
+        differ = total - count['same'] - count['near']
+        red += differ
+        hits = sum(1 for k in mine if wants[k][0])
+        print(f'{a.mode}, {name}: {total} rows, the PC hits {hits}, {ties} ties; same bits {count["same"]}, near {count["near"]}, DIFFERENT {differ}: ' +
+              ', '.join(f'{v} {k}' for k, v in count.most_common() if k not in ('same', 'near')))
+    host.child.stdin.close()
+    if a.expect:
+        sys.exit(0 if (red > 0) == (a.expect == 'red') else 1)
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,275 @@
+"""The sweeps of MirrorsEdge.exe against placed things, in an x86 emulator. The objects hold the numbers of the packages
+(host_scene.cpp), and the PC's own functions work out where each thing stands. Addresses and offsets only, no code."""
+import json, math, os, pathlib, struct
+import numpy as np
+import unicorn
+from unicorn import x86_const as ux
+
+EXE = pathlib.Path(os.environ.get('PC_BENCH_EXE', 'E:/PSVita/Mirrors-Edge/MirrorsEdge-Data/game/Binaries/MirrorsEdge.exe'))
+STACK, HEAP, HEAP_SIZE, SMALL = 0x20000000, 0x30000000, 0x8000000, 0x0E000000
+RETURN, HIT = SMALL + 0x100, SMALL + 0x800
+MOVE = 0x2086  # flags of a check that stands for a move; 0x200 (any hit) and 0x20100 (triangles) are the ones the shapes read
+HIT_WORDS = 0x4C
+
+
+def f32(*v):
+    return struct.pack(f'<{len(v)}f', *v)
+
+
+def words(*v):
+    return struct.pack(f'<{len(v)}I', *(x & 0xFFFFFFFF for x in v))
+
+
+def bits(x):
+    return struct.unpack('<I', struct.pack('<f', x))[0]
+
+
+RECIPROCAL = (  # rcpss of a Ryzen 5800X, the processor of the recordings (src/core/natives_core.cpp, matrix_reciprocal)
+    (120, 15, (8190, 8158, 8127, 8095, 8065, 8034, 8003, 7973, 7943, 7913, 7883, 7854, 7825, 7796, 7767, 7738)),
+    (108, 3, (7708, 7680, 7652, 7625, 7597, 7570, 7543, 7516, 7489, 7462, 7436, 7410, 7384, 7358, 7332, 7307)),
+    (95, 3, (7280, 7255, 7230, 7205, 7181, 7156, 7132, 7108, 7084, 7060, 7037, 7013, 6990, 6967, 6944, 6921)),
+    (86, 11, (6897, 6875, 6852, 6830, 6808, 6786, 6764, 6742, 6721, 6699, 6678, 6657, 6636, 6615, 6594, 6574)),
+    (78, 7, (6552, 6532, 6512, 6492, 6472, 6452, 6432, 6413, 6393, 6374, 6354, 6335, 6316, 6297, 6278, 6260)),
+    (71, 49, (6241, 6223, 6204, 6186, 6168, 6150, 6132, 6114, 6096, 6079, 6061, 6044, 6026, 6009, 5992, 5975)),
+    (68, 3, (5957, 5940, 5924, 5907, 5890, 5874, 5858, 5841, 5825, 5809, 5793, 5777, 5761, 5746, 5730, 5714)),
+    (63, 5, (5698, 5683, 5667, 5652, 5637, 5622, 5607, 5592, 5577, 5562, 5548, 5533, 5519, 5504, 5490, 5475)),
+    (55, 25, (5461, 5447, 5432, 5418, 5405, 5391, 5377, 5363, 5350, 5336, 5322, 5309, 5296, 5282, 5269, 5256)),
+    (52, 15, (5242, 5229, 5216, 5203, 5191, 5178, 5165, 5152, 5140, 5127, 5115, 5102, 5090, 5078, 5065, 5053)),
+    (47, 37, (5041, 5029, 5017, 5005, 4993, 4981, 4969, 4958, 4946, 4934, 4923, 4911, 4900, 4888, 4877, 4866)),
+    (44, 23, (4854, 4843, 4832, 4821, 4810, 4799, 4788, 4777, 4766, 4755, 4744, 4734, 4723, 4713, 4702, 4691)),
+    (40, 15, (4680, 4670, 4660, 4649, 4639, 4629, 4619, 4609, 4598, 4588, 4578, 4568, 4559, 4549, 4539, 4529)),
+    (39, 18, (4519, 4510, 4500, 4490, 4481, 4471, 4462, 4452, 4443, 4433, 4424, 4415, 4406, 4396, 4387, 4378)),
+    (36, 3, (4368, 4359, 4350, 4341, 4332, 4323, 4315, 4306, 4297, 4288, 4279, 4271, 4262, 4253, 4245, 4236)),
+    (36, 7, (4228, 4219, 4211, 4202, 4194, 4186, 4177, 4169, 4161, 4153, 4144, 4136, 4128, 4120, 4112, 4104)),
+)
+
+
+def reciprocal(det):
+    mantissa, exp = math.frexp(abs(float(det)))
+    n = int(mantissa * 8192) - 4096
+    slope, bias, base = RECIPROCAL[n >> 8]
+    seed = np.float32(math.copysign(math.ldexp(base[(n >> 4) & 15] - ((slope * (n & 15) + bias) >> 6), -12 - exp), det))
+    return (seed + seed) - det * (seed * seed)
+
+
+def inverse(m):
+    """D3DXMatrixInverse of d3dx10_35.dll, its SSE path. `m` holds np.float32, so each step is rounded."""
+    adj = np.zeros((4, 4), np.float32)
+    for i in range(4):
+        b, c, d = m[i ^ 1], m[i ^ 2], m[i ^ 3]
+        adj[0][i] = c[1] * (b[3] * d[2]) - c[1] * (d[3] * b[2]) + c[3] * (d[1] * b[2]) - c[3] * (b[1] * d[2]) + c[2] * (b[1] * d[3]) - c[2] * (d[1] * b[3])
+        adj[1][i] = c[0] * (d[3] * b[2]) - c[0] * (b[3] * d[2]) - c[2] * (d[3] * b[0]) + c[2] * (b[3] * d[0]) + c[3] * (b[0] * d[2]) - c[3] * (d[0] * b[2])
+        minor = c[0] * (b[1] * d[3]) - c[0] * (d[1] * b[3])
+        adj[2][i] = c[3] * (b[1] * d[0]) - (c[3] * (d[1] * b[0]) + minor) + c[1] * (d[3] * b[0]) - c[1] * (b[3] * d[0])
+        minor = c[0] * (d[1] * b[2]) - c[0] * (b[1] * d[2])
+        adj[3][i] = c[2] * (d[1] * b[0]) - minor - c[2] * (b[1] * d[0]) - c[1] * (b[0] * d[2]) + c[1] * (d[0] * b[2])
+    det = (m[1][0] * adj[0][1] + m[3][0] * adj[0][3]) + (m[0][0] * adj[0][0] + m[2][0] * adj[0][2])
+    return None if det == 0 or not np.isfinite(det) else adj * reciprocal(det)
+
+
+class Pc:
+    def __init__(self, scene):
+        self.scene = json.loads(pathlib.Path(scene + '.json').read_text())
+        self.blobs = pathlib.Path(scene + '.bin').read_bytes()
+        d = EXE.read_bytes()
+        uc = self.uc = unicorn.Uc(unicorn.UC_ARCH_X86, unicorn.UC_MODE_32)
+        pe = struct.unpack_from('<I', d, 0x3C)[0]
+        count, optional = struct.unpack_from('<H', d, pe + 6)[0], struct.unpack_from('<H', d, pe + 20)[0]
+        base, size = struct.unpack_from('<I', d, pe + 24 + 28)[0], struct.unpack_from('<I', d, pe + 24 + 56)[0]
+        uc.mem_map(base, (size + 0xFFF) & ~0xFFF)
+        for i in range(count):
+            vs, va, rs, ro = struct.unpack_from('<IIII', d, pe + 24 + optional + 40 * i + 8)
+            uc.mem_write(base + va, d[ro:ro + min(vs, rs)])
+        for at, n in ((0, 0x1000), (STACK, 0x100000), (HEAP, HEAP_SIZE), (SMALL, 0x10000)):
+            uc.mem_map(at, n)
+        uc.mem_write(RETURN, b'\xf4')
+        uc.mem_write(SMALL + 0x110, b'\x31\xc0\xc2\x04\x00')  # GetMaterial: none
+        uc.mem_write(SMALL + 0x1000, words(*[SMALL + 0x110] * 0x100))  # a table of functions that holds only this one
+        self.at = HEAP
+        # Static data that the game fills when it starts: the axes, the table of sines (0x0116e630).
+        uc.mem_write(0x1F69338, f32(1, 0, 0, 0, 1, 0, 0, 0, 1))
+        uc.mem_write(0x1F734E0, f32(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1))
+        sines = [math.sin(i * 2 * math.pi / 16384) for i in range(16384)]
+        sines[8192] = float.fromhex('0x1.1a62633145c07p-53')
+        uc.mem_write(0x2028088, f32(*sines))
+        uc.hook_add(unicorn.UC_HOOK_MEM_INVALID, self.invalid)
+        uc.hook_add(unicorn.UC_HOOK_CODE, self.on_inverse, begin=0x148E49C, end=0x148E49C)
+        self.inverses = {}
+        self.why = None
+        self.meshes = {}
+        self.placed = {}
+        self.models = {}
+
+    def invalid(self, uc, access, at, size, value, user):
+        self.why = f'touches {at:08x} at {uc.reg_read(ux.UC_X86_REG_EIP):08x}'
+        return False
+
+    def on_inverse(self, uc, at, size, _):
+        sp = uc.reg_read(ux.UC_X86_REG_ESP)
+        back, out, det, given = struct.unpack('<4I', uc.mem_read(sp, 16))
+        raw = bytes(uc.mem_read(given, 64))
+        if raw not in self.inverses:
+            got = inverse(np.frombuffer(raw, '<f4').reshape(4, 4))
+            self.inverses[raw] = got.tobytes() if got is not None else None
+        if self.inverses[raw]:
+            uc.mem_write(out, self.inverses[raw])
+        uc.reg_write(ux.UC_X86_REG_EAX, out if self.inverses[raw] else 0)
+        uc.reg_write(ux.UC_X86_REG_ESP, sp + 16)
+        uc.reg_write(ux.UC_X86_REG_EIP, back)
+
+    def room(self, size):
+        at, self.at = self.at, (self.at + size + 0x3F) & ~0xF
+        if self.at > HEAP + HEAP_SIZE:
+            raise MemoryError('the heap of the emulator is full')
+        return at
+
+    def blob(self, entry):
+        at, n, _ = entry
+        where = self.room(n + 16)
+        self.uc.mem_write(where, self.blobs[at:at + n])
+        return where
+
+    def raw(self, entry):
+        return self.blobs[entry[0]:entry[0] + entry[1]]
+
+    def array(self, entry):
+        return words(self.blob(entry) if entry[2] else 0, entry[2], entry[2])
+
+    def call(self, address, this, args, count=20_000_000):
+        uc, sp = self.uc, STACK + 0xF0000
+        uc.mem_write(sp, words(RETURN, *args))
+        uc.reg_write(ux.UC_X86_REG_ESP, sp)
+        uc.reg_write(ux.UC_X86_REG_ECX, this)
+        uc.reg_write(ux.UC_X86_REG_FPCW, 0x027F)  # 53 bits, like the game
+        uc.reg_write(ux.UC_X86_REG_FPTAG, 0xFFFF)
+        uc.reg_write(ux.UC_X86_REG_FPSW, 0)
+        uc.reg_write(ux.UC_X86_REG_MXCSR, 0x1F80)
+        self.why = None
+        try:
+            uc.emu_start(address, RETURN, count=count)
+        except unicorn.UcError as e:
+            raise RuntimeError(f'{address:08x}: {self.why or e} at {uc.reg_read(ux.UC_X86_REG_EIP):08x}')
+        if uc.reg_read(ux.UC_X86_REG_EIP) != RETURN:
+            raise RuntimeError(f'{address:08x} did not come back: {uc.reg_read(ux.UC_X86_REG_EIP):08x}')
+        return uc.reg_read(ux.UC_X86_REG_EAX)
+
+    # The shapes.
+    def aggregate(self, convex):
+        """KAggregateGeom: its ConvexElems at +0x24, 0x64 bytes each."""
+        hulls = [h for h in convex if 'VertexData' in h]
+        at = self.room(0x64 * len(hulls) + 16)
+        for k, h in enumerate(hulls):
+            data = b''.join(self.array(h[n]) for n in ('VertexData', 'PermutedVertexData', 'FaceTriData', 'EdgeDirections', 'FaceNormalDirections', 'FacePlaneData'))
+            self.uc.mem_write(at + 0x64 * k, data + self.raw(h['ElemBox']))
+        return bytes(0x24) + words(at, len(hulls), len(hulls))
+
+    def mesh(self, n):
+        if n not in self.meshes:
+            m = self.scene['meshes'][n]
+            at, body, lod, lods = self.room(0x100), self.room(0xD0), self.room(0x80), self.room(16)
+            self.uc.mem_write(lod + 0x30, words(SMALL + 0x1000))
+            self.uc.mem_write(lod + 0x30 + 0x1C, words(self.blob(m['vertices']), 12, m['vertices'][2]))
+            self.uc.mem_write(lods, words(lod))
+            self.uc.mem_write(at + 0x3C, words(lods, 1, 1))
+            self.uc.mem_write(at + 0x74, self.array(m['nodes']) + self.array(m['triangles']))
+            self.uc.mem_write(at + 0xC4, words(m['line_tag'] != 0, m['box_tag'] != 0))
+            if m['body']:
+                self.uc.mem_write(at + 0x8C, words(body))
+                self.uc.mem_write(body + 0x48, self.aggregate(m['convex']))
+            self.meshes[n] = at
+        return self.meshes[n]
+
+    def component(self, n):
+        """The component as it stands in the level: AActor::LocalToWorld 0x00b5f1f0, then 0x00d36810."""
+        if n in self.placed:
+            return self.placed[n]
+        row = self.scene['components'][n]
+        c = row['component']
+        actor, at = self.room(0x1C0), self.room(0x210)
+        for name, offset in (('Location', 0xE8), ('Rotation', 0xF4), ('DrawScale', 0x154), ('DrawScale3D', 0x158), ('PrePivot', 0x164)):
+            self.uc.mem_write(actor + offset, words(*row[name]))
+        self.uc.mem_write(at, words(SMALL + 0x1000))
+        self.uc.mem_write(at + 0x4C, words(actor))
+        for name, offset in (('Translation', 0x180), ('Rotation', 0x18C), ('Scale', 0x198), ('Scale3D', 0x19C)):
+            self.uc.mem_write(at + offset, words(*c[name]))
+        self.uc.mem_write(at + 0x1A8, words(c['AbsoluteTranslation'] | c['AbsoluteRotation'] << 1 | c['AbsoluteScale'] << 2))
+        if self.call(0xB5F1F0, actor, [at + 0x140]) is None:
+            raise RuntimeError
+        self.call(0xD36810, at, [])
+        if 'mesh' in row:
+            self.uc.mem_write(at + 0x1D0, words(self.mesh(row['mesh'])))
+        else:
+            self.uc.mem_write(at + 0x1C0, self.aggregate(row['convex']))
+        self.placed[n] = at
+        return at
+
+    def matrix(self, n):
+        return np.frombuffer(self.uc.mem_read(self.component(n) + 0x70, 64), '<f4').reshape(4, 4)
+
+    def check(self, n, start, end, extent, flags=MOVE):
+        """LineCheck of one component: 0x00dbaef0 for a mesh, 0x00f0dbd0 for a brush. None is a miss."""
+        at = self.component(n)
+        self.uc.mem_write(HIT, bytes(HIT_WORDS) + bytes(64))
+        self.uc.mem_write(HIT + 0x20, f32(1.))
+        self.uc.mem_write(HIT + 0x100, start)
+        self.uc.mem_write(HIT + 0x110, end)
+        self.uc.mem_write(HIT + 0x120, extent)
+        args = [HIT, HIT + 0x110, HIT + 0x100, HIT + 0x120, flags]
+        missed = self.call(0xDBAEF0, at, args + [0]) if 'mesh' in self.scene['components'][n] else self.call(0xF0DBD0, at, args)
+        if missed:
+            return None
+        return Hit(bytes(self.uc.mem_read(HIT, HIT_WORDS)), n)
+
+
+    def solid(self, start, end, extent, flags=MOVE):
+        """The BSP of the levels: UModel::LineCheck 0x00f0c3b0 for each, the first that is earlier stays (0x00c10440)."""
+        best = None
+        for n, row in enumerate(self.scene['bsp']):
+            if not row['nodes'][2]:
+                continue
+            if n not in self.models:
+                at = self.models[n] = self.room(0x580)
+                self.uc.mem_write(at + 0x40, self.array(row['nodes']))
+                self.uc.mem_write(at + 0x90, self.array(row['hulls']))
+                self.uc.mem_write(at + 0x578, words(row['outside']))
+            self.uc.mem_write(HIT, bytes(HIT_WORDS))
+            self.uc.mem_write(HIT + 0x20, f32(1.))
+            args = struct.unpack('<9I', end + start + extent)
+            if self.call(0xF0C3B0, self.models[n], [HIT, 0, 0, *args, flags]):
+                continue
+            hit = Hit(bytes(self.uc.mem_read(HIT, HIT_WORDS)), -1)
+            if best is None or hit.time < best.time:
+                best = hit
+        return best
+
+    def world(self, near, start, end, extent, flags=MOVE):
+        """UWorld::MultiLineCheck 0x00c10f70 with TRACE_SingleResult. `near` are the things in reach, already chosen: the
+        octree is not here. Returns the first contact and how many come at that time (their order is the octree's)."""
+        hits, short = [], np.float32(1)
+        solid = self.solid(start, end, extent, flags)
+        if solid:
+            hits.append(solid)
+            a, b = np.frombuffer(start, '<f4'), np.frombuffer(end, '<f4')
+            x, y, z = np.float32(solid.location[0]) - a[0], float(solid.location[1]) - float(a[1]), float(solid.location[2]) - float(a[2])
+            d = np.float32(math.sqrt(y * y + z * z + float(x) * float(x)))
+            short = min(np.float32(1), (d + np.float32(5)) * np.float32(solid.time) / (d + np.float32(.0001)))
+            end = (a + (b - a) * short).astype('<f4').tobytes()
+        if float(short) > 1e-8:
+            for n in near:
+                hit = self.check(n, start, end, extent, flags)
+                if hit:
+                    hit.time = float(short * np.float32(hit.time))
+                    hits.append(hit)
+        if not hits:
+            return None, 0
+        best = min(h.time for h in hits)
+        equal = [h for h in hits if h.time == best]
+        return equal[0], len(equal)
+
+
+class Hit:
+    def __init__(self, raw, component):
+        self.raw, self.component = raw, component
+        self.location, self.normal = struct.unpack_from('<3f', raw, 8), struct.unpack_from('<3f', raw, 0x14)
+        self.time, = struct.unpack_from('<f', raw, 0x20)
+        self.inside, self.close = struct.unpack_from('<2I', raw, 0x44)

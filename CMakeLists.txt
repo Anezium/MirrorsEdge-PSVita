@@ -465,6 +465,9 @@ else()
   target_link_libraries(me_parkour_probe PRIVATE amr_core)
   add_executable(pc_oracle_host_trace tools/pc_oracle/host_trace.cpp)
   target_link_libraries(pc_oracle_host_trace PRIVATE amr_core)
+  # The placed meshes and brushes of levels, and our sweeps against them, for tools/pc_function_bench/sweep.
+  add_executable(pc_sweep_host tools/pc_function_bench/sweep/host_scene.cpp)
+  target_link_libraries(pc_sweep_host PRIVATE amr_core)
   # Runs one of our functions on the inputs given to the same function of the PC game (tools/pc_function_bench).
   file(GLOB PC_FUNCTION_HOST CONFIGURE_DEPENDS tools/pc_function_bench/*.cpp)
   add_executable(pc_function_host ${PC_FUNCTION_HOST})
