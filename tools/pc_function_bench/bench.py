@@ -285,7 +285,7 @@ def run_host(case, pc, rows):
     lines = [f'fn {case.host}']
     lines += [f'obj {a} {b}' for a, b in case.host_objects.items()]
     lines += [f'arr {a} {n}' for a, n in case.arrays.items()]
-    lines += [f'ref {a} {b}' for a, b in case.refs.items()]
+    lines += [f'ref {a} {b}' for a, b in case.refs.items() if b not in case.blocks]  # a block has no place in our object
     lines += [f'outer {a} {b}' for a, b in case.outer.items()]
     for a in case.host_args if case.host_args is not None else [a for a in case.args if a != '&ret' and isinstance(a, str)]:
         lines.append(f'arg {a}')

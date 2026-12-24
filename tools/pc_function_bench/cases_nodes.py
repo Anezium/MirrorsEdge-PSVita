@@ -261,3 +261,169 @@ case('rest_names', 0x12178E0, 0x1217917, 'src/core/animtree.cpp:bind_ignored_tra
             0x404330: Stub('more room', 3, lambda m, *a: m.spans_by_label['numbers']), 0x10F2DA0: Stub('sort', 0, lambda m, this, args: sort_numbers(m, this, [anim.stack(m, n) for n in range(2)]))},
      title='UTdAnimNodeIgnoreTransforms::InitAnim', note='bHierarchicalInclusion is false in every object of the packages')
 CASES += [c for c in anim.CASES if c.name == 'lean_tick']
+
+
+# The nodes of a playing sound. The PC keeps numbers for each node in a block of the component; the first run makes it.
+def kept(m, this, args):
+    m.uc.mem_write(args[0], struct.pack('<i', -1 if m.log['values']['fresh'] else 0))
+    return args[0]
+
+
+KEPT = {0xB780F0: Stub('where the numbers of a node are', 2, kept), 0x40ADC0: Stub('room for them', 3, lambda *a: 0), 0xB7CF10: Stub('note the place', 2, lambda *a: 0),
+        0xB75550: Stub('the nodes below', 5, lambda *a: 0), 0xB822C0: Stub('the world', 0, lambda m, *a: m.objects['info']),
+        0xB82C60: Stub('the player, for a drawing', 0, lambda *a: 0), 0x410D50: Stub('a cast', 0, lambda *a: 0)}
+CURVE = (0x1227F40, 0x1227FCC)
+HEARD = [F('sound.CurrentVolume', 'f', 0, 2, far=False), F('sound.CurrentPitch', 'f', .4, 2, far=False)]
+SOUND = [('sound.CurrentVolume', 'f'), ('sound.CurrentPitch', 'f')]
+
+
+def node_case(name, pc, end, cls, inputs, outputs, words=3, objects=None, stubs=None, globals=None, code=(), blocks=None, lists=None, readable=(), scratch=None, args=(0, 0, 0, '&sound', 0), **k):
+    out = [o for o, _ in outputs]
+    case(name, pc, end, k.pop('ours', 'src/core/sound_nodes.cpp:SoundLeafNodes::apply'), {'self': cls, 'sound': 'AudioComponent', 'info': 'WorldInfo', **(objects or {})}, inputs + [F('fresh', 'i', choices=[0]) for _ in 'x' if not any(f.key == 'fresh' for f in inputs)], outputs,
+         args=list(args), host_args=[], blocks={'data': 64, 'pair': 16, **(blocks or {})}, readable=['data', 'pair', *readable], scratch={'data': 4 * words, **(scratch or {})},
+         lists={'sound.SoundNodeOffsetMap': ('pair', 1), 'sound.SoundNodeData': ('data', 0), **(lists or {})}, stubs={**KEPT, **(stubs or {})}, globals={0x1FFBCA4: 0x0F000200, **(globals or {})}, code=[CURVE, (0x1227FE0, 0x122805C), *code], **k)
+
+
+def slower_first(v, r):
+    for a, b in (('Min', 'Max'),):
+        lo, hi = v[f'self.{a}Speed'], v[f'self.{b}Speed']
+        if real(hi) < real(lo):
+            v[f'self.{a}Speed'], v[f'self.{b}Speed'] = hi, lo
+
+
+node_case('sound_velocity', 0x122BE20, 0x122C33A, 'TdSoundNodeVelocity',
+          HEARD + [F('fresh', 'i', choices=[0, 0, 0, 1]), F('data+0', 'i', choices=[0]), F('data+4', 'i', choices=[0]), F('data+8', 'f', 0, 900, far=False), F('sound.Owner', 'r:pawn'), F('pawn.CustomSoundInput', 'f', 0, 900, far=False), F('info.DeltaSeconds', 'f', 0, .1, far=False),
+                   F('self.TypeOfSpeed', 'y', 0, 3), F('self.InterpolationMethod', 'y', 0, 3), F('self.bModulateVolume', 'b', choices=[1, 1, 0]), F('self.bModulatePitch', 'b', choices=[1, 1, 0]),
+                   F('self.MinSpeed', 'f', 0, 500, far=False), F('self.MaxSpeed', 'f', 0, 900, far=False), F('self.FadeInTimeFilter', 'f', choices=[0, bits(.5), bits(1.)]), F('self.FadeOutTimeFilter', 'f', choices=[0, bits(.5), bits(1.)]),
+                   *[F(f'self.{k}At{a}Speed', 'f', 0, 1.5, far=False) for k in ('Volume', 'Pitch') for a in ('Min', 'Max')],
+                   *[F(f'{o}+{n}', 'f', -500, 500, far=False) for o, at in (('pawn.Velocity', 0), ('listener', 52)) for n in (at, at + 4, at + 8)]],
+          SOUND + [('data+8', 'f')], objects={'pawn': 'TdPlayerPawn'}, refs={'sound.Listener': 'listener'}, blocks={'listener': 64}, shape=slower_first, stubs={0x11C3390: cast()}, code=[(0x1228060, 0x12280AE)],
+          ours='src/core/audio_runtime.cpp:AudioVelocity::apply', title='UTdSoundNodeVelocity::ParseNodes')
+node_case('sound_envelope', 0x122A810, 0x122AAE9, 'TdSoundNodeADSR',
+          HEARD + [F('data+0', 'i', choices=[0]), F('seconds', 'f', 0, 6, far=False), F('sound.PlaybackTime', 'f', 0, 6, far=False), *[F(f'data+{n}', 'f', 0, 3, far=False) for n in (4, 8, 16)], F('data+12', 'f', 0, 1, far=False),
+                   *[F(f'self.{k}InterpolationMethod', 'y', 0, 3) for k in ('Attack', 'Decay', 'Release')], F('self.bModulateVolume', 'b', choices=[1, 1, 0]), F('self.bModulatePitch', 'b')],
+          SOUND + [(f'data+{n}', 'f') for n in (8, 12, 16)], words=5, stubs={0xB755C0: Stub('how long the nodes below last', 0, lambda m, *a: real(m.log['values']['seconds']), 'f')}, code=[(0x12280B0, 0x1228104)],
+          ours='src/core/sound_nodes.cpp:SoundEnvelope', title='UTdSoundNodeADSR::ParseNodes')
+node_case('sound_slow', 0x1229060, 0x122921F, 'TdSoundNodeSlowMotion', HEARD + [F('info.TimeDilation', 'f', .05, 1, far=False), F('self.PitchInterpolationMethod', 'y', 0, 3), F('self.bModulateVolume', 'b'), F('self.bModulatePitch', 'b')],
+          SOUND, title='UTdSoundNodeSlowMotion::ParseNodes')
+node_case('sound_place', 0x122B8F0, 0x122BC7C, 'TdSoundNodeRelativePosition',
+          [F('fresh', 'i', choices=[0, 0, 0, 1]), F('data+0', 'i', choices=[0]), *[F(f'data+{n}', 'f', -300, 300, far=False) for n in (4, 8, 12)], F('sound.Owner', 'r:pawn'),
+           *[F(f'pawn.Rotation+{n}', 'i', -65536, 65536) for n in (0, 4, 8)], *[F(f'sound.CurrentLocation+{n}', 'f', -5000, 5000, far=False) for n in (0, 4, 8)],
+           *[F(f'eyes+{n}', 'f', -5000, 5000, far=False) for n in (0, 4, 8)], *[F(f'eyes+{n}', 'i', -65536, 65536) for n in (12, 16, 20)],
+           *[F(f'self.RelativePos+{n}', 'f', -500, 500, far=False) for n in (0, 4, 8)], F('self.bCalculateOnce', 'b'), F('self.bRelativeToCamera', 'b')],
+          [(f'sound.CurrentLocation+{n}', 'f') for n in (0, 4, 8)] + [(f'data+{n}', 'f') for n in (4, 8, 12)], words=4, objects={'pawn': 'TdPlayerPawn'}, blocks={'eyes': 24}, readable=['eyes'],
+          stubs={0x1227E90: Stub('the eyes of the actor', 2, lambda m, this, args: [m.uc.mem_write(args[k], bytes(m.uc.mem_read(m.spans_by_label['eyes'] + 12 * k, 12))) for k in (0, 1)] and 0)},
+          tables=anim.SINES, code=[(0x4A0D70, 0x4A0EF1)], ours='src/core/sound_nodes.cpp:SoundPlace::place', title='UTdSoundNodeRelativePosition::ParseNodes',
+          near={**{f'data+{n}': 5e-4 for n in (4, 8, 12)}, **{f'sound.CurrentLocation+{n}': 1e-3 for n in (0, 4, 8)}}, note='ours takes the sine of a float for the table of the engine')
+
+GROUP = {0x0C: (0, 1.5), 0x10: (0, 1), 0x14: (.4, 1), 0x18: (.2, 1), 0x1C: (0, 1), 0x20: (0, 1), 0x28: (0, 3), 0x2C: (0, 1), 0x30: (0, 1.5), 0x38: (0, 1), 0x3C: (-3, 3), 0x44: (-3, 3)}
+THREE = range(3)
+
+
+def group_words(*at):
+    return [F(f'groups+{0x48 * n + a}', 'f', *GROUP[a], far=False) for n in THREE for a in at]
+
+
+def group_out(*at):
+    return [(f'groups+{0x48 * n + a}', 'f') for n in THREE for a in at]
+
+
+GROUPS = dict(blocks={'mixer': 16, 'groups': 0x48 * 3}, lists={'mixer+4': ('groups', 3)}, readable=['groups', 'mixer'])
+
+
+def goals(v, r):
+    # Half of the levels have arrived. The pitch of a group never moves.
+    for n in THREE:
+        at = 0x48 * n
+        v[f'groups+{at + 0x34}'] = v[f'groups+{at + 0x14}']
+        for now, goal in ((0x0C, 0x30), (0x1C, 0x38)):
+            if r.random() < .5:
+                v[f'groups+{at + goal}'] = v[f'groups+{at + now}']
+
+
+case('mix_tick', 0x11C8620, 0x11C8673, 'src/core/sound_nodes.cpp:SoundMixGroups::tick', {'info': 'WorldInfo'},
+     group_words(*GROUP) + [F(f'groups+{0x48 * n + 0x34}', 'f', .4, 1, far=False) for n in THREE] + [F(f'groups+{0x48 * n + a}', 'i', choices=[0, 1]) for n in THREE for a in (8, 0x24)] + [F('seconds', 'f', 0, .5, far=False), F('info.TimeDilation', 'f', .05, 1, far=False)],
+     group_out(*GROUP) + [(f'groups+{0x48 * n + 0x24}', 'i') for n in THREE], this='mixer', args=['seconds'], host_args=[], shape=goals, stubs={0xB822C0: KEPT[0xB822C0]}, globals={0x1FFBCA4: 0x0F000200},
+     code=[(0x11C8490, 0x11C8613)], title='the mix groups of the sound device, each tick', **GROUPS)
+for name, pc, end, at in (('mix_fade', 0x11C8680, 0x11C86FC, (0x0C, 0x30, 0x3C)), ('mix_fade_high', 0x11C87B0, 0x11C882C, (0x1C, 0x38, 0x44))):
+    case(name, pc, end, 'src/core/sound_nodes.cpp:SoundMixGroups::fade', {'info': 'WorldInfo'}, group_words(*at) + [F('group', 'i', choices=[0, 1, 2]), F('level', 'f', 0, 1, far=False), F('seconds', 'f', choices=[0, bits(.6), bits(1.7)])],
+         group_out(*at), this='mixer', args=['group', 'level', 'seconds', 0], host_args=[], host='mix_fade', title='a mix group goes to a level', **GROUPS)
+
+
+# The names 100 to 102 are the three groups, the others are none.
+def named(v, r):
+    for n in THREE:
+        v[f'groups+{0x48 * n}'] = 100 + n
+
+
+GROUP_NAMES = [F(f'groups+{0x48 * n + 4 * k}', 'i', choices=[0]) for n in THREE for k in (0, 1)] + [F(f'names+{8 * n}', 'i', choices=[100, 101, 102, 105]) for n in range(2)] + [F(f'names+{8 * n + 4}', 'i', choices=[0]) for n in range(2)]
+DEVICE = dict(blocks={**GROUPS['blocks'], 'device': 0x168, 'engine': 0x2C0, 'client': 4, 'table': 0x130, 'names': 16, 'ids': 32}, readable=['groups', 'mixer', 'device', 'engine', 'client', 'table', 'names', 'ids'],
+              refs={f'device+{0x160}': 'mixer', f'engine+{0x2B8}': 'client', 'client+0': 'table'})
+DEVICE_IN = [F('mixer+0', 'i', choices=[0x1C1EBB0]), F(f'table+{0x12C}', 'i', choices=[0xAFD410])]
+DEVICE_STUB = {0xAFD410: Stub('the sound device', 0, lambda m, *a: m.spans_by_label['device'])}
+DEVICE_GLOBAL = {0x1FF8B20: lambda m: m.spans_by_label['engine']}
+
+
+def two_numbers(m, *a):  # the first call of the function: the node has two saved numbers again
+    m.uc.mem_write(m.objects['self'] + 0x60, struct.pack('<i', 2))
+    return 0
+
+
+def one_more(m, this, args):
+    num = m.log['numbers'] = m.log.get('numbers', 2) + 1
+    m.uc.mem_write(this + 4, struct.pack('<i', num))
+    return num - 1
+
+
+node_case('mix_node', 0x12292A0, 0x1229436, 'TdSoundNodeMixGroup', HEARD + DEVICE_IN + GROUP_NAMES + group_words(0x0C, 0x10, 0x14, 0x18, 0x1C, 0x20) + [F(f'ids+{4 * n}', 'i', 0, 2, far=False) for n in range(2)]
+          + [F(f'self.b{k}', 'b', choices=[1]) for k in ('ModulateVolume', 'ModulatePitch', 'ModulateLowPass', 'FirstRun')] + [F('sound.CurrentHighFrequencyGain', 'f', 0, 1, far=False)],
+          SOUND, args=('&device', 0, 0, '&sound', 0), blocks=DEVICE['blocks'], readable=DEVICE['readable'], refs=DEVICE['refs'], lists={**GROUPS['lists'], 'self.MixGroups': ('names', 2), 'self.MixGroupIDs': ('ids', 2)},
+          stubs={**DEVICE_STUB, 0x40ADC0: Stub('one more number', 3, one_more), 0x410D50: Stub('a cast', 0, two_numbers)}, globals=DEVICE_GLOBAL, code=[(0x11C8850, 0x11C8881), (0x11C8700, 0x11C8717), (0x11C8790, 0x11C87A7), (0x11C8830, 0x11C8847)], shape=named, scratch={'ids': 32},
+          ignored={'self.bFirstRun': 'ours adds the names when the cue is read', **{f'self.MixGroupIDs+{n}': 'the same' for n in (0, 4, 8)}, 'sound.CurrentHighFrequencyGain': 'our mixer has no filter of the high tones'}, title='UTdSoundNodeMixGroup::ParseNodes')
+
+
+def list_of_groups(m, this, args):
+    # A copy of an array for a call by value: our bench gives the same place.
+    m.uc.mem_write(this, bytes(m.uc.mem_read(args[0], 12)))
+    return this
+
+
+def one_group(m, this, args):
+    data, num, room = struct.unpack('<3i', m.uc.mem_read(this, 12))
+    m.uc.mem_write(this, struct.pack('<3i', m.spans_by_label['ids'], num + 1, 8))
+    return num
+
+
+node_case('mix_duck', 0x122B2A0, 0x122B7C8, 'TdSoundNodeDuckTrigger', [F('fresh', 'i', choices=[1]), *DEVICE_IN, *GROUP_NAMES, *group_words(0x28, 0x2C), *[F(f'groups+{0x48 * n + 0x24}', 'i', choices=[0, 1]) for n in THREE],
+          F('self.DuckLevel', 'f', 0, 1.2, far=False), F('self.DuckDuration', 'f', 0, 3, far=False), F('self.bAttenuate', 'b', choices=[0]), F('self.bInvertMixGroupSelection', 'b')],
+          group_out(0x28, 0x2C) + [(f'groups+{0x48 * n + 0x24}', 'i') for n in THREE], args=('&device', 0, 0, '&sound', 0), blocks=DEVICE['blocks'], readable=DEVICE['readable'], refs=DEVICE['refs'], lists={**GROUPS['lists'], 'self.MixGroups': ('names', 2)},
+          stubs={**DEVICE_STUB, 0x40ADC0: Stub('room, or one more number', 3, lambda m, this, args: one_group(m, this, args) if args[0] == 1 and args[1] == 4 else 0), 0x4BBAD0: Stub('copy of an array', 1, list_of_groups), 0x404320: ROOM[0x404320], 0x404330: Stub('give back', 3, lambda *a: 0)},
+          globals={**DEVICE_GLOBAL, **ALLOCATOR['globals']}, tables=ALLOCATOR['tables'], shape=named, scratch={'ids': 32}, code=[(0x11C8850, 0x11C8881), (0x11C8890, 0x11C88E1), (0x11C8930, 0x11C89E7), (0x11C89F0, 0x11C8AA5)],
+          ours='src/core/sound_nodes.cpp:SoundMixGroups::duck', note='bAttenuate is false in every node of the packages', title='UTdSoundNodeDuckTrigger::ParseNodes')
+
+
+def radius(m, this, args):
+    return real(m.log['values']['farthest' if this == m.objects['self'] + 0x6C else 'nearest'])
+
+
+def ordered(v, r):
+    if real(v['farthest']) < real(v['nearest']):
+        v['farthest'], v['nearest'] = v['nearest'], v['farthest']
+
+
+node_case('sound_far', 0x122AE80, 0x122B114, 'TdSoundNodeAttenuation', [HEARD[0], F('fresh', 'i', choices=[1]), F('nearest', 'f', 0, 400, far=False), F('farthest', 'f', 0, 4000, far=False), F('sound.bAllowSpatialization', 'b', choices=[1]),
+          F('self.bAttenuate', 'b', choices=[1, 1, 0]), F('self.bDelay', 'b', choices=[0]), F('self.bSpatialize', 'b'), F('sound.CurrentUseSpatialization', 'i', choices=[0]), *[F(f'{o}+{n}', 'f', -2000, 2000, far=False) for o, at in (('sound.CurrentLocation', 0), ('listener', 4)) for n in (at, at + 4, at + 8)]],
+          [SOUND[0]], words=6, refs={'sound.Listener': 'listener'}, blocks={'listener': 64}, shape=ordered, stubs={0xB7D8C0: KEPT[0xB7CF10], 0xB83190: Stub('the time', 0, lambda *a: 5., 'f'), 0x1169EB0: Stub('a radius', 2, radius, 'f'), 0xB7DD60: Stub('the usual attenuation', 5, lambda *a: 0)},
+          ignored={'sound.CurrentUseSpatialization': 'as in the usual attenuation'}, note='bDelay is false in every node of the packages', ours='src/core/sound_nodes.cpp:sound_start_level', title='UTdSoundNodeAttenuation::ParseNodes')
+
+
+def played(m, this, args):
+    m.log['child'] = 1 if this == m.objects['room'] else 2
+    return 0
+
+
+node_case('sound_side', 0x122B7D0, 0x122B8EF, 'TdSoundNodeInsideOutside', [F('fresh', 'i', choices=[1]), F('found', 'i', choices=[0, 1, 1, 1]), F('zone.vType', 'y', 0, 2), F('self.ChildNodes[0]', 'r:room', choices=[1]), F('self.ChildNodes[1]', 'r:street', choices=[1])],
+          [('child', 'i')], words=2, objects={'zone': 'TdReverbVolume', 'room': 'SoundNodeWave', 'street': 'SoundNodeWave'}, arrays={'self.ChildNodes': 2},
+          stubs={0xC0F170: Stub('the reverb volume of a place', 1, lambda m, *a: m.objects['zone'] if m.log['values']['found'] else 0), 0x1229240: Stub('a cast', 0, lambda m, *a: m.objects['zone']), 0x410D50: Stub('a cast, always first', 0, lambda m, *a: m.log.update(child=0) or 0),
+                 0xB77880: Stub('a child plays', 5, played)}, code=[],
+          ours='src/core/audio_runtime.cpp:PlanBuilder::build', note='a missing child cannot be asked for: every node of the packages has two', title='UTdSoundNodeInsideOutside::ParseNodes')

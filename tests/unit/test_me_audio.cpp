@@ -768,8 +768,9 @@ TEST(me_audio_sp01_sound_interrupts_and_moving_sources) {
     CHECK(k->activate_input(op, 1));
     w.set_float(w.world_info(), "TimeDilation", 1.f);
 
-    // Supply two speakers directly, bypassing only the map's AI variable
-    // links. Play and Stop must both go through the real Kismet action.
+    // Supply two speakers directly, bypassing only the map's AI variable links. Play and Stop must both go through
+    // the real Kismet action. The linked actors only say that the sound has a place: a guard near the player speaks
+    // (01259A60), and none is there.
     auto* targets = w.prop_of(random, "Targets");
     auto* links = w.prop_of(random, "VariableLinks");
     CHECK(targets && links && targets->pk == PropKind::Array && links->pk == PropKind::Array);
@@ -788,9 +789,7 @@ TEST(me_audio_sp01_sound_interrupts_and_moving_sources) {
     CHECK(k->activate_input(random, 0));
     list = original;
     variables.num = variable_count;
-    CHECK_EQ(audio->stats().requests, before.requests + 1);
-    CHECK(k->activate_input(random, 1));
-    CHECK_EQ(audio->stats().stops, before.stops + 1);
+    CHECK_EQ(audio->stats().requests, before.requests);
 
     // Any other action plays on each of its targets. A controller stands for his pawn.
     {
@@ -809,18 +808,51 @@ TEST(me_audio_sp01_sound_interrupts_and_moving_sources) {
         vars.num = kept_vars;
         CHECK(k->activate_input(wheels, 1));
     }
+    // 0125C300: once at each linked offset. A stop ends the oldest sound of its cue on the target, and no other.
+    Object* speech = nullptr;
+    for (int i = 0; i < 80 && !speech; ++i) {
+        auto* o = runtime.linker.find("Edge_Pt2_Spt.TheWorld.PersistentLevel.Main_Sequence.SeqAct_TdPlaySound_" + std::to_string(i));
+        auto* cue = o ? w.get_object(o, "PlaySound") : nullptr;
+        if (cue && names().str(cue->name).find("_Merc_Cue") != std::string::npos) speech = o;
+    }
+    CHECK(speech);
+    if (!speech) return;
+    {
+        auto& on = *reinterpret_cast<ScriptArray*>(speech->props + w.prop_of(speech, "Targets")->offset);
+        auto& vars = *reinterpret_cast<ScriptArray*>(speech->props + w.prop_of(speech, "VariableLinks")->offset);
+        const auto kept = on;
+        const auto kept_vars = vars.num;
+        vars.num = 0;
+        on = {speakers, 1, 1};
+        w.set_float(speech, "FadeOutTime", 0.f);
+        const auto now = audio->stats();
+        audio->kismet_play_sound(speech, {Vec3{0, 0, 64}, Vec3{0, 0, -64}});
+        CHECK_EQ(audio->stats().requests, now.requests + 2);
+        for (int i = 1; i < 4; ++i) {
+            CHECK(k->activate_input(speech, 1));
+            CHECK_EQ(audio->stats().stops, now.stops + std::min(i, 2));
+        }
+        on = kept;
+        vars.num = kept_vars;
+    }
+    // While someone speaks, the other sounds are lower: sound mode 2 for the length of the line and 0.3 s more.
+    CHECK_EQ(int(w.get_byte(game.player_controller, "CurrentSoundMode")), 2);
     // Behind a wall the sound goes down to the level of the action in its fade time, and comes back.
     {
+        auto& list = *reinterpret_cast<ScriptArray*>(speech->props + w.prop_of(speech, "Targets")->offset);
+        auto& variables = *reinterpret_cast<ScriptArray*>(speech->props + w.prop_of(speech, "VariableLinks")->offset);
+        const auto original = list;
+        const auto variable_count = variables.num;
         list = {speakers, 1, 1};
         variables.num = 0;
-        w.set_float(random, "FadeInTime", 0.f);
-        w.set_float(random, "OcclusionCheckInterval", .01f);
-        w.set_float(random, "OcclusionVolumeDuckLevel", .3f);
-        w.set_float(random, "OcclusionFadeTime", .1f);
+        w.set_float(speech, "FadeInTime", 0.f);
+        w.set_float(speech, "OcclusionCheckInterval", .01f);
+        w.set_float(speech, "OcclusionVolumeDuckLevel", .3f);
+        w.set_float(speech, "OcclusionFadeTime", .1f);
         const auto here = w.get_vec(pawn, "Location");
         const auto heard = [&](Vec3 at) {
             audio->set_listener(at, 0, 0);
-            CHECK(k->activate_input(random, 0));
+            CHECK(k->activate_input(speech, 0));
             audio->clear_trace();
             for (int i = 0; i < 8; ++i) {
                 w.tick(1.f / 30);
@@ -840,7 +872,7 @@ TEST(me_audio_sp01_sound_interrupts_and_moving_sources) {
                 newest = id;
                 gain = base / own;
             }
-            CHECK(k->activate_input(random, 1));
+            CHECK(k->activate_input(speech, 1));
             return gain;
         };
         const float open = heard({here.x, here.y, here.z + 20.f}), wall = heard({here.x, here.y, here.z - 400.f});

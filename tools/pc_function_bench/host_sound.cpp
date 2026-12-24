@@ -29,4 +29,158 @@ const pcbench::Register speaker("speaker", [](Bench& b) {
         for (const char* label : {"guard1", "guard2"}) b.loose(std::string("spoke.") + label) = chosen == b.object(label);
     };
 });
+
+// The nodes of a playing sound. `sound` is its component, `data` what the PC keeps for the node while the sound plays.
+float& field(Bench& b, const char* label, const char* name) {
+    auto* o = b.object(label);
+    return *reinterpret_cast<float*>(o->props + o->cls->find_prop(names().make(name))->offset);
+}
+const pcbench::Register sound_velocity("sound_velocity", [](Bench& b) {
+    return [&b] {
+        auto node = audio_node_info(b.object("self")).velocity;
+        if (!b.loose("fresh")) node.previous = b.number("data+8");
+        auto* owner = b.world.get_object(b.object("sound"), "Owner");
+        const Vec3 listener{b.number("listener+52"), b.number("listener+56"), b.number("listener+60")};
+        node.apply(sound_speed(node.source, owner ? b.world.get_vec(owner, "Velocity") : Vec3{}, listener,
+                               owner ? b.world.get_float(owner, "CustomSoundInput") : 0.f),
+                   b.world.get_float(b.object("info"), "DeltaSeconds"), field(b, "sound", "CurrentVolume"), field(b, "sound", "CurrentPitch"));
+        b.number("data+8") = node.previous;
+    };
+});
+const pcbench::Register sound_envelope("sound_envelope", [](Bench& b) {
+    return [&b] {
+        auto e = audio_node_info(b.object("self")).envelope;
+        e.attack = b.number("data+4"), e.decay = b.number("data+8"), e.sustain = b.number("data+12"), e.release = b.number("data+16");
+        e.fit(b.number("seconds"));
+        SoundLeafNodes nodes;
+        nodes.envelopes = {e};
+        nodes.envelope_seconds = {b.number("seconds")};
+        nodes.apply({}, b.world.get_float(b.object("sound"), "PlaybackTime"), 1.f, field(b, "sound", "CurrentVolume"), field(b, "sound", "CurrentPitch"));
+        b.number("data+8") = e.decay, b.number("data+12") = e.sustain, b.number("data+16") = e.release;
+    };
+});
+const pcbench::Register sound_slow("sound_slow", [](Bench& b) {
+    return [&b] {
+        SoundLeafNodes nodes;
+        nodes.slow = {audio_node_info(b.object("self")).slow};
+        nodes.apply({}, 0.f, b.world.get_float(b.object("info"), "TimeDilation"), field(b, "sound", "CurrentVolume"), field(b, "sound", "CurrentPitch"));
+    };
+});
+const pcbench::Register sound_place("sound_place", [](Bench& b) {
+    return [&b] {
+        auto place = audio_node_info(b.object("self")).place;
+        auto* owner = b.world.get_object(b.object("sound"), "Owner");
+        auto* sound = b.object("sound");
+        if (!b.loose("fresh")) place.turned = true, place.offset = {b.number("data+4"), b.number("data+8"), b.number("data+12")};
+        // The bench has no eyes: they are given.
+        const Vec3 eyes{b.number("eyes+0"), b.number("eyes+4"), b.number("eyes+8")};
+        const Rot3 look{int32_t(b.loose("eyes+12")), int32_t(b.loose("eyes+16")), int32_t(b.loose("eyes+20"))};
+        const Rot3 turn = owner ? b.world.get_rot(owner, "Rotation") : Rot3{};
+        const Vec3 at = place.eyes && owner ? eyes : b.world.get_vec(sound, "CurrentLocation");
+        b.world.set_vec(sound, "CurrentLocation", place.place(at, owner ? place.eyes ? &look : &turn : nullptr));
+        b.number("data+4") = place.offset.x, b.number("data+8") = place.offset.y, b.number("data+12") = place.offset.z;
+    };
+});
+
+// The mix groups lie in a block, 0x48 bytes each, as the PC keeps them.
+const std::pair<int, float SoundMixGroups::Group::*> kGroup[] = {
+    {0x0C, &SoundMixGroups::Group::volume}, {0x10, &SoundMixGroups::Group::volume_part}, {0x14, &SoundMixGroups::Group::pitch},
+    {0x18, &SoundMixGroups::Group::pitch_part}, {0x1C, &SoundMixGroups::Group::high}, {0x20, &SoundMixGroups::Group::high_part},
+    {0x28, &SoundMixGroups::Group::left}, {0x2C, &SoundMixGroups::Group::level}, {0x30, &SoundMixGroups::Group::volume_goal},
+    {0x38, &SoundMixGroups::Group::high_goal}, {0x3C, &SoundMixGroups::Group::volume_rate}, {0x44, &SoundMixGroups::Group::high_rate}};
+std::string word(int group, int at) { return "groups+" + std::to_string(group * 0x48 + at); }
+SoundMixGroups groups(Bench& b) {
+    SoundMixGroups mix;
+    mix.groups.resize(3);
+    for (int n = 0; n < 3; ++n) {
+        auto& g = mix.groups[size_t(n)];
+        g.name = names().make("bench_group_" + std::to_string(n));
+        g.slow = b.given(word(n, 8)) && b.loose(word(n, 8));
+        g.ducked = b.given(word(n, 0x24)) && b.loose(word(n, 0x24));
+        for (const auto& [at, member] : kGroup)
+            if (b.given(word(n, at))) g.*member = b.number(word(n, at));
+    }
+    return mix;
+}
+void keep(Bench& b, const SoundMixGroups& mix) {
+    for (int n = 0; n < 3; ++n) {
+        const auto& g = mix.groups[size_t(n)];
+        if (b.given(word(n, 0x24))) b.loose(word(n, 0x24)) = g.ducked;
+        for (const auto& [at, member] : kGroup)
+            if (b.given(word(n, at))) b.number(word(n, at)) = g.*member;
+    }
+}
+// The groups that a node names by number of name, or none for 3 and more.
+std::vector<int> chosen(Bench& b, const SoundMixGroups& mix, int saved, int named) {
+    std::vector<int> numbers;
+    for (int n = 0; n < saved; ++n) numbers.push_back(int(b.loose("ids+" + std::to_string(4 * n))));
+    std::vector<Name> list;
+    for (int n = 0; n < named; ++n) list.push_back(names().make("bench_group_" + std::to_string(b.loose("names+" + std::to_string(8 * n)) - 100)));
+    mix.add(list, numbers);
+    return numbers;
+}
+const pcbench::Register mix_tick("mix_tick", [](Bench& b) {
+    return [&b] {
+        auto mix = groups(b);
+        mix.tick(b.number("seconds"), b.world.get_float(b.object("info"), "TimeDilation"));
+        keep(b, mix);
+    };
+});
+const pcbench::Register mix_fade("mix_fade", [](Bench& b) {
+    return [&b] {
+        auto mix = groups(b);
+        mix.fade(int(b.loose("group")), b.number("level"), b.number("seconds"));
+        keep(b, mix);
+    };
+});
+const pcbench::Register mix_node("mix_node", [](Bench& b) {
+    return [&b] {
+        const auto mix = groups(b);
+        SoundLeafNodes nodes;
+        nodes.groups = chosen(b, mix, 2, 2);
+        if (nodes.groups.empty()) nodes.no_group = true;
+        nodes.apply(mix, 0.f, 1.f, field(b, "sound", "CurrentVolume"), field(b, "sound", "CurrentPitch"));
+    };
+});
+const pcbench::Register mix_duck("mix_duck", [](Bench& b) {
+    return [&b] {
+        auto mix = groups(b);
+        const auto node = audio_node_info(b.object("self"));
+        mix.duck({chosen(b, mix, 0, 2), node.duck_others, node.duck_level, node.duck_seconds});
+        keep(b, mix);
+    };
+});
+const pcbench::Register sound_side("sound_side", [](Bench& b) {
+    AudioCueInfo cue;
+    cue.pc_audio = true;
+    cue.first_node = 0;
+    cue.nodes.resize(3);
+    cue.nodes[0].cls = "TdSoundNodeInsideOutside";
+    cue.nodes[0].children = {1, 2};
+    for (int n = 1; n < 3; ++n) {
+        cue.nodes[size_t(n)].cls = "SoundNodeWave";
+        cue.nodes[size_t(n)].parent = 0;
+        cue.nodes[size_t(n)].wave_package = "bench";
+        cue.nodes[size_t(n)].wave_object = std::to_string(n);
+    }
+    return [&b, cue] {
+        AudioAsset waves[2];
+        for (int n = 0; n < 2; ++n) waves[n].package = "bench", waves[n].object = std::to_string(n + 1), waves[n].sample_rate = 48000, waves[n].frames = 48000;
+        SoundStart start;
+        if (b.loose("found")) start.side = b.world.get_byte(b.object("zone"), "vType");
+        AudioPlan plan;
+        std::string why;
+        AudioRandom rng(1);
+        audio_plan_build(cue, [&](const std::string&, const std::string& name) { return &waves[name == "2"]; }, &rng, nullptr, &plan, &why, start);
+        b.loose("child") = plan.leaves.empty() ? 0 : plan.leaves.size() > 1 ? 3 : plan.leaves[0].asset_key == waves[1].key() ? 2 : 1;
+    };
+});
+const pcbench::Register sound_far("sound_far", [](Bench& b) {
+    return [&b] {
+        const Vec3 from = b.world.get_vec(b.object("sound"), "CurrentLocation");
+        const float distance = sound_distance(from, {b.number("listener+4"), b.number("listener+8"), b.number("listener+12")});
+        if (b.world.get_bool(b.object("self"), "bAttenuate"))
+            field(b, "sound", "CurrentVolume") *= sound_start_level(b.number("nearest"), b.number("farthest"), distance);
+    };
+});
 }  // namespace

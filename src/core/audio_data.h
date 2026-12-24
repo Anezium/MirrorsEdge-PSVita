@@ -30,6 +30,8 @@
 
 #include "names.h"
 
+#include "sound_nodes.h"
+
 namespace amr {
 
 // One converted wave from VAP1 or audio-manifest.txt.
@@ -193,6 +195,16 @@ struct AudioNodeInfo {
     float wave_duration = 0.0f;
     bool wave_looping = false;
     AudioVelocity velocity;
+    // The other nodes of Mirror's Edge, sound_nodes.h.
+    SoundEnvelope envelope;
+    float envelope_range[4][2]{};  // attack, decay, sustain, release
+    SoundSlowMotion slow;
+    SoundPlace place;
+    std::vector<Name> mix_names;   // of a mix group node or a duck trigger
+    std::vector<int> mix_groups;
+    bool duck_others = false;
+    float duck_level = 1.f, duck_seconds = 0.f;
+    float loop_max = 0;
 };
 
 // v536 Engine.AudioDevice has 30 groups. Slot zero is the unity fallback
@@ -327,6 +339,8 @@ bool audio_read_wave_payload(const Package& pkg, int32_t export_index, AudioWave
 // receives the exact localized package and object path. Return false to leave
 // the import unresolved. It must not retain pointers into the level.
 using AudioImportedWave = std::function<bool(AudioNodeInfo&)>;
+// The settings of one node of a Mirror's Edge cue.
+AudioNodeInfo audio_node_info(Object* node);
 bool audio_capture_cue(Object* cue, AudioCueInfo* out, const AudioImportedWave& resolve = {});
 
 // Locates the end of the tagged property list inside an instance body and

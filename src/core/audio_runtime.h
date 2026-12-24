@@ -56,6 +56,7 @@ struct AudioLeaf {
     float lpf_radius_min = 0.0f;
     float lpf_radius_max = 0.0f;
     std::vector<AudioVelocity> velocity;
+    SoundLeafNodes nodes;
     bool looping() const { return loop_count == 0 || loop_count > 1; }
 };
 
@@ -119,6 +120,7 @@ struct AudioPlan {
     uint8_t group_index = 0;
     float group_max_distance = 0.f;
     AudioMarker marker;
+    std::vector<SoundDuck> ducks;  // what the cue asks of the other sounds when it starts
     double duration = 0.0;  // longest leaf path, seconds; 0 = infinite/unknown
 };
 
@@ -141,11 +143,17 @@ private:
     uint64_t state_;
 };
 
+// What the nodes of Mirror's Edge ask of the place where a sound starts.
+struct SoundStart {
+    int side = 0;          // vType of the TdReverbVolume there, 0 without one (0122B7D0)
+    float distance = 0.f;  // to the listener (0122AF51)
+};
+
 // Builds the leaf plan of one cue. `used` is the per-cue state for
 // bRandomizeWithoutReplacement (null when not needed); `rng` is consumed in a
 // fixed node order. Returns false only for a malformed node graph.
 bool audio_plan_build(const AudioCueInfo& cue, const AudioAssetLookup& lookup, AudioRandom* rng,
-                      std::vector<uint8_t>* used, AudioPlan* out, std::string* why);
+                      std::vector<uint8_t>* used, AudioPlan* out, std::string* why, SoundStart start = {});
 
 // Component-level 2D playback suppresses both attenuation and panning. A
 // SoundNode's bSpatialize=false alone only suppresses panning.
@@ -413,7 +421,8 @@ private:
     AudioContactRing* contacts_ = nullptr;
     AudioHeardRing* heard_ = nullptr;
     uint64_t (*underruns_)() = nullptr;
-    void move_source(uint32_t instance, const Vec3& location);
+    // `leaf` is one wave of the sound, -1 all of them.
+    void move_source(uint32_t instance, const Vec3& location, int leaf = -1);
     void modulate(uint32_t instance, int leaf, float gain, float pitch);
     AudioCaptions captions_;
     std::shared_ptr<AudioBank> bank_;
@@ -583,7 +592,8 @@ public:
     // Kismet audio actions: the SeqAct_* classes are engine C++ in the game, so
     // the script bodies are empty; these entries reproduce their Activated
     // behavior and keep the Finished output for the natural end of the sound.
-    void kismet_play_sound(Object* op);
+    // `offsets` are the vectors linked to a scripted sound: it plays once at each, turned with its target.
+    void kismet_play_sound(Object* op, const std::vector<Vec3>& offsets = {});
     void kismet_stop_sound(Object* op);
     std::string checkpoint_music() const;
     void restore_checkpoint_music(Object* cue);
@@ -664,6 +674,7 @@ public:
 private:
     friend bool audio_anim_notify(World&, Object*, Object*, Object*, Object*, int);
     AudioGroups groups_;
+    SoundMixGroups mix_groups_;
     AudioMarker marker_;
     struct CueEntry {
         AudioCueInfo info;
@@ -685,14 +696,18 @@ private:
         struct SpeedPath {
             int leaf;
             std::vector<AudioVelocity> nodes;
+            SoundLeafNodes more;
         };
         std::vector<SpeedPath> speed_paths;
         bool ambient = false;
         // Of a scripted sound: where it is, the walls, and the time it has played.
         Vec3 location{};
+        Vec3 beside{};  // UAudioComponent.LocationOffset
         SoundOcclusion occlusion;
         float played = 0.f, max_audible_distance = 0.f;
         int leaves = 0;
+        bool placed = false;  // a leaf is beside its actor
+        void keep_nodes(AudioPlan& plan, const Vec3* at);
     };
     // Speech that nobody heard yet, for take_heard().
     struct Speech { std::string cue, speaker; };
@@ -719,6 +734,8 @@ private:
         float pitch = 1.0f;
     };
 
+    std::vector<Object*> sound_targets(Object* op, bool* linked) const;
+    void lower_for_speech(Object* cue);
     CueEntry* cue_entry(Object* cue);
     const AudioAsset* lookup_asset(const std::string& package, const std::string& object) const;
     bool load_encoded(const AudioAsset& asset);

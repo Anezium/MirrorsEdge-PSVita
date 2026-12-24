@@ -213,6 +213,7 @@ namespace {
 
 struct PlanCtx {
     std::vector<AudioVelocity> velocity;
+    SoundLeafNodes nodes;
     float volume = 1.0f;
     float pitch = 1.0f;
     bool spatial = true;
@@ -234,7 +235,49 @@ struct PlanBuilder {
     std::vector<uint8_t>* used;
     AudioPlan* plan;
     std::string* why;
+    SoundStart start;
     std::set<int> visiting;
+
+    // How long the graph under a node lasts: 00B755C0, 00B75B30, 00B75DA0, 00B75E00, 00B74EC0.
+    float seconds(int index, int depth = 0) const {
+        if (index < 0 || size_t(index) >= cue.nodes.size() || depth > 32) return 0.f;
+        const auto& n = cue.nodes[size_t(index)];
+        if (n.cls == "SoundNodeWave") return n.wave_duration;
+        const bool sum = n.cls == "SoundNodeConcatenator";
+        float children = 0.f;
+        for (int child : n.children) {
+            const float one = seconds(child, depth + 1);
+            children = sum ? children + one : std::max(children, one);
+        }
+        if (n.cls == "SoundNodeLooping") return n.loop_indefinitely ? 10000.f : (n.loop_max + 1.f) * children;
+        return n.cls == "SoundNodeDelay" ? n.delay_max + children : children;
+    }
+
+    void add_node(int index, const AudioNodeInfo& n, PlanCtx& ctx) {
+        if (n.cls == "TdSoundNodeADSR") {
+            SoundEnvelope e = n.envelope;
+            float* parts[] = {&e.attack, &e.decay, &e.sustain, &e.release};
+            for (int i = 0; i < 4; ++i) {
+                const auto& range = n.envelope_range[i];
+                *parts[i] = range[0] == range[1] ? range[0] : rng->range(range[0], range[1]);
+            }
+            float all = 0.f;
+            for (int child : n.children) all = std::max(all, seconds(child));
+            e.fit(all);
+            ctx.nodes.envelopes.push_back(e);
+            ctx.nodes.envelope_seconds.push_back(all);
+        } else if (n.cls == "TdSoundNodeMixGroup") {
+            ctx.nodes.groups.insert(ctx.nodes.groups.end(), n.mix_groups.begin(), n.mix_groups.end());
+            if (n.mix_groups.empty()) ctx.nodes.no_group = true;
+        } else if (n.cls == "TdSoundNodeDuckTrigger") {
+            plan->ducks.push_back({n.mix_groups, n.duck_others, n.duck_level, n.duck_seconds});
+        } else if (n.cls == "TdSoundNodeSlowMotion") {
+            ctx.nodes.slow.push_back(n.slow);
+        } else if (n.cls == "TdSoundNodeRelativePosition") {
+            ctx.nodes.place = n.place;
+        }
+        (void)index;
+    }
 
     // Returns the end time of the subtree relative to `at`.
     double build(int index, PlanCtx ctx, double at) {
@@ -246,9 +289,13 @@ struct PlanBuilder {
         const std::string cls = n.cls;
         double end = at;
         if (cue.pc_audio && cls == "TdSoundNodeVelocity") ctx.velocity.push_back(n.velocity);
+        else if (cue.pc_audio && cls.rfind("TdSoundNode", 0) == 0) add_node(index, n, ctx);
+        const bool far = cls == "TdSoundNodeAttenuation";
         const bool slots = cls == "SoundNodeAmbientNonLoop";
         const bool ambient = slots || cls == "SoundNodeAmbient";
-        if (cls == "SoundNodeAttenuation" || ambient) {
+        // 0122AE80: beside the usual attenuation, a straight one on the distance at the start.
+        if (far && n.attenuate) ctx.volume *= sound_start_level(n.radius_min, n.radius_max, start.distance);
+        if (cls == "SoundNodeAttenuation" || far || ambient) {
             ctx.spatial = n.spatialize || (cue.pc_audio && ctx.spatial);
             ctx.attenuate = n.attenuate;
             ctx.radius_min = n.radius_min;
@@ -280,7 +327,7 @@ struct PlanBuilder {
             if (n.pitch_max >= n.pitch_min)
                 ctx.pitch *= rng->range(n.pitch_min, n.pitch_max);
             if (!children().empty()) end = build(children().front(), ctx, at);
-        } else if (cls == "SoundNodeAttenuation") {
+        } else if (cls == "SoundNodeAttenuation" || far) {
             if (!children().empty()) end = build(children().front(), ctx, at);
         } else if (cls == "SoundNodeLooping") {
             PlanCtx loop = ctx;
@@ -323,6 +370,9 @@ struct PlanBuilder {
         } else if (cls == "SoundNodeDistanceCrossFade") {
             // The first fade input is the nearest one; the level has none.
             if (!children().empty()) end = build(children().front(), ctx, at);
+        } else if (cue.pc_audio && cls == "TdSoundNodeInsideOutside") {
+            // The sound of a room or the sound of the street, never both.
+            if (size_t(start.side) < children().size()) end = build(children()[size_t(start.side)], ctx, at);
         } else if (cls == "SoundNodeWaveParam") {
             // No wave parameter is set at play time; the node is silent.
         } else if (cls == "SoundNodeWave" || cls == "SoundNodeAmbient" ||
@@ -335,6 +385,7 @@ struct PlanBuilder {
                     AudioLeaf leaf;
                     leaf.asset_key = a->key();
                     leaf.velocity = std::move(ctx.velocity);
+                    leaf.nodes = std::move(ctx.nodes);
                     leaf.volume = std::max(0.0f, ctx.volume * n.wave_volume);
                     leaf.pitch = std::max(0.01f, ctx.pitch * n.wave_pitch);
                     leaf.delay = at;
@@ -372,7 +423,7 @@ struct PlanBuilder {
 }  // namespace
 
 bool audio_plan_build(const AudioCueInfo& cue, const AudioAssetLookup& lookup, AudioRandom* rng,
-                      std::vector<uint8_t>* used, AudioPlan* out, std::string* why) {
+                      std::vector<uint8_t>* used, AudioPlan* out, std::string* why, SoundStart start) {
     if (!out || !rng) return false;
     *out = AudioPlan();
     if (!cue.has_graph()) {
@@ -388,7 +439,7 @@ bool audio_plan_build(const AudioCueInfo& cue, const AudioAssetLookup& lookup, A
     if (cue.pc_audio) ctx.spatial = ctx.attenuate = false;
     ctx.volume = cue.volume_multiplier;
     ctx.pitch = cue.pitch_multiplier;
-    PlanBuilder b{cue, lookup, rng, used, out, why, {}};
+    PlanBuilder b{cue, lookup, rng, used, out, why, start, {}};
     b.build(cue.first_node, ctx, 0.0);
     if (out->duration < 0.0) out->duration = 0.0;
     return true;
@@ -416,6 +467,8 @@ double cpu_now_ms() {
     return double(ts.tv_sec) * 1000.0 + double(ts.tv_nsec) / 1000000.0;
 }
 #endif
+// FALSoundSource::Update 010D7217 keeps the pitch between 0.4 and 2.
+float source_pitch(bool pc, float pitch) { return pc ? clampf(pitch, .4f, 2.f) : std::max(.01f, pitch); }
 double cpu_ms(double since) { return cpu_now_ms() - since; }
 
 // Decode-ahead queue for one Vorbis stream.
@@ -657,7 +710,7 @@ struct AudioMixer::Output {
     // and decoding its first IMA block must not allocate on the audio thread.
     struct Start { std::map<uint32_t, Instance>::node_type node; };
     struct Stop { uint32_t id; };
-    struct Move { uint32_t id; Vec3 location; };
+    struct Move { uint32_t id; Vec3 location; int leaf; };
     struct Fade { uint32_t id; float duration, target; bool in; };
     struct Modulate { uint32_t id; int leaf; float gain, pitch; };
     using Command = std::variant<Start, Stop, Move, Modulate, Fade>;
@@ -791,7 +844,7 @@ struct AudioMixer::Output {
             } else if (auto* stop = std::get_if<Stop>(&command)) {
                 renderer.stop(stop->id);
             } else if (auto* move = std::get_if<Move>(&command)) {
-                renderer.move_source(move->id, move->location);
+                renderer.move_source(move->id, move->location, move->leaf);
             } else if (auto* speed = std::get_if<Modulate>(&command)) {
                 renderer.modulate(speed->id, speed->leaf, speed->gain, speed->pitch);
             } else {
@@ -1781,7 +1834,7 @@ uint32_t AudioMixer::play(const AudioPlan& plan, const std::string& cue,
         v.loop_begin = a.loop_begin < a.frames ? a.loop_begin : 0;
         v.loop_end = a.loop_length > 0 ? std::min(a.frames, a.loop_begin + a.loop_length) : a.frames;
         v.loops_left = leaf.loop_count;
-        v.step = (double(a.sample_rate) / double(rate_)) * double(std::max(0.01f, leaf.pitch * pitch));
+        v.step = (double(a.sample_rate) / double(rate_)) * double(source_pitch(plan.pc_audio, leaf.pitch * pitch));
         inst.voices.push_back(std::move(v));
     }
     if (inst.voices.empty()) {
@@ -1921,15 +1974,14 @@ void AudioVelocity::apply(float speed, float dt, float& volume, float& pitch) {
     if (delta < 0 && fall > 0) delta = std::max(delta, -(range / fall) * dt);
     if (delta > 0 && rise > 0) delta = std::min(delta, (range / rise) * dt);
     previous = std::clamp(previous + delta, min_speed, max_speed);
-    // 0x122c0c5..0x122c1e2, 0x1228060 -> 0x1227fe0 -> 0x1227f40.
-    float t = previous <= min_speed ? 0.f : (previous - min_speed) / range;
-    if (t > 0.f && t < 1.f) {
-        if (curve == 1) t *= .15f + t * t * (3.55f - 2.7f * t);
-        else if (curve == 2) t *= t;
-        else if (curve == 3) t *= 2.f - t;
-    }
-    volume *= min_volume + (max_volume - min_volume) * t;
-    pitch *= min_pitch + (max_pitch - min_pitch) * t;
+    // 0x122c0c5..0x122c1e2
+    const auto at = [&](float slowest, float fastest) {
+        if (previous <= min_speed) return double(slowest);
+        if (previous >= max_speed) return double(fastest);
+        return sound_between(previous, min_speed, max_speed, slowest, fastest, curve);
+    };
+    volume = float(at(min_volume, max_volume) * volume);
+    pitch = float(at(min_pitch, max_pitch) * pitch);
 }
 
 void AudioMixer::modulate(uint32_t instance, int leaf, float gain, float pitch) {
@@ -1938,7 +1990,7 @@ void AudioMixer::modulate(uint32_t instance, int leaf, float gain, float pitch) 
     for (auto& v : it->second.voices) {
         if (v.leaf != leaf) continue;
         const double step = (double(v.asset->info.sample_rate) / double(rate_)) *
-                            std::max(.01f, v.pitch * it->second.pitch * pitch);
+                            source_pitch(v.pc_audio, v.pitch * it->second.pitch * pitch);
         if (v.velocity_gain == gain && v.step == step) return;
         v.velocity_gain = gain;
         v.step = step;
@@ -1947,14 +1999,18 @@ void AudioMixer::modulate(uint32_t instance, int leaf, float gain, float pitch) 
     }
 }
 
-void AudioMixer::move_source(uint32_t instance, const Vec3& location) {
+void AudioMixer::move_source(uint32_t instance, const Vec3& location, int leaf) {
     auto it = instances_.find(instance);
     if (it == instances_.end() || it->second.voices.empty()) return;
-    const auto& previous = it->second.voices.front().source;
-    if (previous.x == location.x && previous.y == location.y && previous.z == location.z) return;
-    for (auto& voice : it->second.voices) voice.source = location;
+    bool moved = false;
+    for (auto& voice : it->second.voices) {
+        if (leaf >= 0 && voice.leaf != leaf) continue;
+        moved |= voice.source.x != location.x || voice.source.y != location.y || voice.source.z != location.z;
+        voice.source = location;
+    }
+    if (!moved) return;
     // Only copy the position into the render queue. Actors stay on the game thread.
-    if (output_) output_->commands.emplace_back(Output::Move{instance, location});
+    if (output_) output_->commands.emplace_back(Output::Move{instance, location, leaf});
 }
 
 void AudioMixer::set_listener(const Vec3& position, float yaw_radians, float pitch_radians, float roll_radians) {
@@ -2299,6 +2355,7 @@ bool AudioRuntime::initialize(const AudioRuntimeOptions& options, std::string* e
         const auto* cls = lk_.find_class("Engine.AudioDevice");
         groups_.load(cls ? cls->cdo : nullptr);
         mixer_.group_gains_ = groups_.volume;
+        mix_groups_.load(cls ? cls->cdo : nullptr);
     }
     mixer_.set_timing(options.timing);
     mixer_.set_output_rate(48000);
@@ -2389,6 +2446,19 @@ bool AudioRuntime::initialize(const AudioRuntimeOptions& options, std::string* e
     return ready_;
 }
 
+void AudioRuntime::Binding::keep_nodes(AudioPlan& plan, const Vec3* at) {
+    if (at) location = *at;
+    leaves = int(plan.leaves.size());
+    for (int i = 0; i < leaves; ++i) {
+        auto& leaf = plan.leaves[size_t(i)];
+        // A sound without a place in the world cannot be beside anything.
+        if (!at || (!leaf.spatial && !leaf.attenuate)) leaf.nodes.place.reset();
+        placed |= leaf.nodes.place.has_value();
+        if (!leaf.velocity.empty() || !leaf.nodes.empty())
+            speed_paths.push_back({i, std::move(leaf.velocity), std::move(leaf.nodes)});
+    }
+}
+
 AudioRuntime::CueEntry* AudioRuntime::cue_entry(Object* cue) {
     if (!cue) return nullptr;
     auto it = cues_.find(cue);
@@ -2410,6 +2480,8 @@ AudioRuntime::CueEntry* AudioRuntime::cue_entry(Object* cue) {
             // Unknown groups fall back to the first row (Master), 0xb6b6e6.
             if (!entry.info.group_index) entry.info.group_index = groups_.index(names().make("Master"));
             entry.info.group_max_distance = groups_.max_distance[entry.info.group_index];
+            // The names of a node join the numbers it was saved with (012292C0, 0122B523).
+            for (auto& node : entry.info.nodes) mix_groups_.add(node.mix_names, node.mix_groups);
         }
         entry.captured = true;
         entry.random_used.assign(0, 0);
@@ -2731,7 +2803,15 @@ uint32_t AudioRuntime::start_cue(Object* cue, Object* owner, Object* component, 
     AudioAssetLookup lookup = [this](const std::string& pkg, const std::string& obj) {
         return lookup_asset(pkg, obj);
     };
-    audio_plan_build(entry->info, lookup, &rng_, &entry->random_used, &plan, &why);
+    SoundStart start;
+    if (entry->info.pc_audio && location) {
+        if (have_listener_) start.distance = sound_distance(*location, {listener_.x, listener_.y, listener_.z});
+        const auto& nodes = entry->info.nodes;
+        if (std::any_of(nodes.begin(), nodes.end(), [](const auto& n) { return n.cls == "TdSoundNodeInsideOutside"; }))
+            if (auto* zone = zone_at(*location)) start.side = world_.get_byte(zone, "vType");
+    }
+    audio_plan_build(entry->info, lookup, &rng_, &entry->random_used, &plan, &why, start);
+    for (const auto& duck : plan.ducks) mix_groups_.duck(duck);
     if (plan.leaves.empty()) {
         if (!why.empty()) {
             char buf[512];
@@ -2813,12 +2893,8 @@ uint32_t AudioRuntime::start_cue(Object* cue, Object* owner, Object* component, 
     b.sound_class = entry->info.sound_class;
     b.spatial = spatial;
     b.ambient = ambient;
-    if (location) b.location = *location;
     b.max_audible_distance = entry->info.max_audible_distance;
-    b.leaves = int(plan.leaves.size());
-    for (size_t i = 0; i < plan.leaves.size(); ++i)
-        if (!plan.leaves[i].velocity.empty())
-            b.speed_paths.push_back({int(i), std::move(plan.leaves[i].velocity)});
+    b.keep_nodes(plan, location);
     if (options_.heard && entry->info.category == "dialogue") {
         // Speech in a level that leaves is never heard: keep the last ones only.
         if (speech_.size() == AudioHeardRing::capacity) speech_.erase(speech_.begin());
@@ -2939,6 +3015,7 @@ void AudioRuntime::update_cycles(Object* component, ComponentState& state, float
         binding.cue = state.cue;
         binding.cue_label = label;
         binding.sound_class = entry.info.sound_class;
+        binding.keep_nodes(plan, &state.location);
         binding.ambient = true;
         ++stats_.requests;
         ++stats_.ambient_started;
@@ -3121,6 +3198,9 @@ void AudioRuntime::tick(float dt, bool paused) {
             if (Kismet* k = world_.kismet()) k->activate_input(chosen, 0);
         }
     }
+    auto* info = world_.world_info();
+    const float dilation = info ? obj_float(info, "TimeDilation", 1.f) : 1.f;
+    const float world_dt = info ? obj_float(info, "DeltaSeconds", dt) : dt;
     for (auto& item : bindings_) {
         auto& b = item.second;
         const bool walls = b.occlusion.interval > 0.f;
@@ -3128,7 +3208,29 @@ void AudioRuntime::tick(float dt, bool paused) {
         const bool live = world_.is_live(b.owner);
         if (b.follow_owner && live) {
             b.location = world_.get_vec(b.owner, "Location");
-            mixer_.move_source(item.first, b.location);
+            if (b.beside.x != 0.f || b.beside.y != 0.f || b.beside.z != 0.f) {  // 00B6F5C4
+                const Rot3 turn = world_.get_rot(b.owner, "Rotation");
+                b.location = SoundPlace{false, false, b.beside}.place(b.location, &turn);
+            }
+            if (!b.placed) mixer_.move_source(item.first, b.location);
+        }
+        if (b.placed) {
+            Rot3 turn = live ? world_.get_rot(b.owner, "Rotation") : Rot3{}, look{};
+            Vec3 eyes = b.location;
+            bool asked = false;
+            for (int leaf = 0; leaf < b.leaves; ++leaf) {
+                const auto path = std::find_if(b.speed_paths.begin(), b.speed_paths.end(), [&](const auto& p) { return p.leaf == leaf; });
+                Vec3 at = b.location;
+                if (path != b.speed_paths.end() && path->more.place) {
+                    auto& place = *path->more.place;
+                    if (place.eyes && live && !asked) {
+                        sound_eyes(world_, b.owner, eyes, look);
+                        asked = true;
+                    }
+                    at = place.place(place.eyes ? eyes : at, live ? place.eyes ? &look : &turn : nullptr);
+                }
+                mixer_.move_source(item.first, at, leaf);
+            }
         }
         float through = 1.f;
         if (walls) {
@@ -3137,10 +3239,12 @@ void AudioRuntime::tick(float dt, bool paused) {
                 o.saw(fast_trace_blocked(world_, live ? b.owner : nullptr, b.location, listener_, {}, false)))
                 o.volume.adjust(b.played, o.fade, o.occluded ? o.level : 1.f);
             through = o.volume.at(b.played);
-            b.played += dt;
             if (b.speed_paths.empty())
                 for (int leaf = 0; leaf < b.leaves; ++leaf) mixer_.modulate(item.first, leaf, through, 1.f);
         }
+        // The clock of a sound is that of the player, not of the slow world (00B6F5A9, 00B7020E).
+        const float played = b.played;
+        b.played += dt;
         if (b.speed_paths.empty()) continue;
         // 0xb42dbb..0xb42e19 -> 0xb687f0 copies Pawn.Velocity (or
         // zero) to FListener +34. 0x122beb9..0x122bf60 selects owner,
@@ -3149,22 +3253,18 @@ void AudioRuntime::tick(float dt, bool paused) {
         auto* pawn = lp ? obj_object(lp->controller(), "Pawn") : nullptr;
         const auto listener = pawn ? world_.get_vec(pawn, "Velocity") : Vec3{};
         const auto owner = live ? world_.get_vec(b.owner, "Velocity") : Vec3{};
-        const auto length = [](Vec3 v) { return std::sqrt(v.x*v.x + v.y*v.y + v.z*v.z); };
         for (auto& path : b.speed_paths) {
             float gain = 1.f, pitch = 1.f;
             for (auto& node : path.nodes) {
-                float speed;
-                switch (node.source) {
-                case 0: speed = length(owner); break;
-                case 1: speed = length(listener); break;
-                case 3: speed = live ? obj_float(b.owner, "CustomSoundInput", 0.f) : 0.f; break;
-                default: speed = length({listener.x-owner.x, listener.y-owner.y, listener.z-owner.z}); break;
-                }
-                node.apply(speed, dt, gain, pitch);
+                const float input = live && node.source == 3 ? obj_float(b.owner, "CustomSoundInput", 0.f) : 0.f;
+                node.apply(sound_speed(node.source, owner, listener, input), world_dt, gain, pitch);
             }
+            path.more.apply(mix_groups_, played, dilation, gain, pitch);
             mixer_.modulate(item.first, path.leaf, gain * through, pitch);
         }
     }
+    // After the nodes, as 00B70440 does: a sound that lowers others is heard one tick before them.
+    mix_groups_.tick(dt, dilation);
     if (options_.level_trace) {
         for (const auto& item : bindings_) {
             const auto& b = item.second;
@@ -3823,6 +3923,9 @@ void AudioRuntime::fade_out(Object* component, float seconds) {
 
 void AudioRuntime::levels(float indoor, float outdoor, float seconds) {
     groups_.set_places(indoor, outdoor, world_.time(), seconds, mixer_.group_gains_);
+    // The mix groups of the same name go with them, 012C41DA to 012C424D.
+    if (const int group = mix_groups_.index(names().make("Indoor")); group >= 0) mix_groups_.fade(group, indoor, seconds);
+    if (const int group = mix_groups_.index(names().make("Outdoor")); group >= 0) mix_groups_.fade(group, outdoor, seconds);
 }
 
 void AudioRuntime::set_wave_parameter(Object* component, Name name, Object* wave) {
@@ -3872,7 +3975,41 @@ Object* me_sound_speaker(World& w, Object* op, const std::vector<Object*>& contr
     return nullptr;
 }
 
-void AudioRuntime::kismet_play_sound(Object* op) {
+std::vector<Object*> AudioRuntime::sound_targets(Object* op, bool* linked) const {
+    std::vector<Object*> targets = obj_objects(op, "Targets");
+    *linked = !targets.empty();
+    if (lk_.profile() != GameProfile::MirrorsEdge) return targets;
+    // 01259910: the sound of a controller is on his pawn.
+    for (auto*& target : targets)
+        if (target && apt::is_a(target, "Controller"))
+            if (auto* pawn = obj_object(target, "Pawn")) target = pawn;
+    targets.erase(std::remove(targets.begin(), targets.end(), nullptr), targets.end());
+    return targets;
+}
+
+// The end of TdPlayerController.Kismet_ClientTdPlaySound: while a scripted line is spoken, the other sounds are lower.
+void AudioRuntime::lower_for_speech(Object* cue) {
+    auto* p = cue->cls->find_prop(names().make("SoundGroup"));
+    if (!p || p->pk != PropKind::Name) return;
+    const auto group = names().str(world_.get_name(cue, "SoundGroup"));
+    if (group != "VOMain" && group != "DialogueRadio" && group != "DialogueFaith" && group != "DialogueOther") return;
+    auto* info = world_.world_info();
+    auto* game = info ? obj_object(info, "Game") : nullptr;
+    if (!game || apt::is_a(game, "TdSPTimeTrialGame")) return;
+    auto* lp = world_.local_player();
+    if (!lp || !lp->controller()) return;
+    const uint8_t speech = 2;
+    const float seconds = cue_duration(cue) + .3f;
+    world_.event_parms(lp->controller(), "SetSoundMode", [&](Function* fn, uint8_t* args) {
+        for (Property* q : fn->own_props) {
+            if (!(q->prop_flags & CPF_Parm)) continue;
+            if (q->name == names().make("SoundMode")) std::memcpy(args + q->offset, &speech, sizeof speech);
+            if (q->name == names().make("Duration")) std::memcpy(args + q->offset, &seconds, sizeof seconds);
+        }
+    });
+}
+
+void AudioRuntime::kismet_play_sound(Object* op, const std::vector<Vec3>& offsets) {
     if (!op) return;
     Object* cue = obj_object(op, "PlaySound");
     if (!cue) {
@@ -3882,9 +4019,10 @@ void AudioRuntime::kismet_play_sound(Object* op) {
     }
     float volume = obj_float(op, "VolumeMultiplier", 1.0f);
     const float pitch = obj_float(op, "PitchMultiplier", 1.0f);
-    std::vector<Object*> targets = obj_objects(op, "Targets");
+    bool linked = false;
+    std::vector<Object*> targets = sound_targets(op, &linked);
     // The linked actors only say that the sound has a place: a guard near the player speaks, or nobody.
-    if (!targets.empty() && op->cls->path() == "TdGame.SeqAct_TdPlaySoundOnRandomAI") {
+    if (linked && op->cls->path() == "TdGame.SeqAct_TdPlaySoundOnRandomAI") {
         std::vector<Object*> controllers;
         const auto* type = lk_.find_class("Engine.Controller");
         for (size_t i = world_.actors().size(); i-- > 0;)
@@ -3906,14 +4044,7 @@ void AudioRuntime::kismet_play_sound(Object* op) {
         }
     }
     const bool me = lk_.profile() == GameProfile::MirrorsEdge;
-    if (me) {
-        // 01259910: the sound of a controller is on his pawn.
-        for (auto*& target : targets)
-            if (target && apt::is_a(target, "Controller")) target = obj_object(target, "Pawn");
-        const bool any = !targets.empty();
-        targets.erase(std::remove(targets.begin(), targets.end(), nullptr), targets.end());
-        if (any && targets.empty()) return;
-    }
+    if (me && linked && targets.empty()) return;
     // Mirror's Edge plays the cue once on each target (0125C030).
     if (targets.empty()) targets.push_back(nullptr);
     else if (!me) targets.resize(1);
@@ -3923,14 +4054,24 @@ void AudioRuntime::kismet_play_sound(Object* op) {
     // still fire its own Finished; only the sound is started here.
     Class* latent = lk_.find_class("Engine.SeqAct_Latent");
     const bool own_finished = !(latent && op->is_a(latent));
-    for (Object* target : targets) {
-        const Vec3 loc = target ? world_.get_vec(target, "Location") : Vec3{};
-        const auto id = start_cue(cue, target, nullptr, own_finished && target == targets.front() ? op : nullptr,
+    const bool speaks = me && op->cls->path().rfind("TdGame.", 0) == 0;
+    // 0125C300: a target is heard once at each linked offset. Without a target nothing reads them.
+    const std::vector<Vec3> middle(1);
+    for (Object* target : targets)
+    for (const Vec3& beside : target && !offsets.empty() ? offsets : middle) {
+        Vec3 loc = target ? world_.get_vec(target, "Location") : Vec3{};
+        if (target && !offsets.empty()) {
+            const Rot3 turn = world_.get_rot(target, "Rotation");
+            loc = SoundPlace{false, false, beside}.place(loc, &turn);
+        }
+        const auto id = start_cue(cue, target, nullptr, own_finished && target == targets.front() && &beside == &(offsets.empty() ? middle : offsets).front() ? op : nullptr,
                                   target ? &loc : nullptr, volume, pitch, target != nullptr, false,
                                   "SeqAct_PlaySound", op, false, 10000.f);
+        if (speaks) lower_for_speech(cue);
         if (!id || !me) continue;
         auto& b = bindings_.at(id);
         b.sound_action = op;
+        b.beside = beside;
         if (target) {
             // The pooled component of the PC is attached to the target.
             b.follow_owner = true;
@@ -3947,8 +4088,23 @@ void AudioRuntime::kismet_stop_sound(Object* op) {
     if (!op) return;
     const float fade = obj_float(op, "FadeOutTime", 0.f);
     std::vector<uint32_t> ids;
-    for (const auto& item : bindings_)
-        if (item.second.sound_action == op) ids.push_back(item.first);
+    if (lk_.profile() == GameProfile::MirrorsEdge) {
+        // 0125C570 and PlayerController.Kismet_ClientStopSound: on each target the oldest sound of this cue, whoever
+        // started it.
+        auto* cue = obj_object(op, "PlaySound");
+        bool linked = false;
+        auto targets = sound_targets(op, &linked);
+        if (!linked) targets.push_back(nullptr);
+        for (auto* target : targets)
+            for (const auto& [id, b] : bindings_)
+                if (cue && b.cue == cue && b.owner == target && mixer_.playing(id)) {
+                    ids.push_back(id);
+                    break;
+                }
+    } else {
+        for (const auto& item : bindings_)
+            if (item.second.sound_action == op) ids.push_back(item.first);
+    }
     for (auto id : ids) {
         if (fade > 0) mixer_.fade(id, fade, 0.f);
         else mixer_.stop(id);
