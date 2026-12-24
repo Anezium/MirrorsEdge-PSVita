@@ -344,3 +344,5 @@ case('viewpoint', 0x12333A0, 0x123345F, 'src/core/me_sp01.cpp:600', {'self': 'Td
 
 import cases_td  # noqa: E402  the Td* natives of the pawns, controllers, volumes and nodes
 CASES += cases_td.CASES
+import cases_walls  # noqa: E402  the flight of a move against walls
+CASES += cases_walls.CASES

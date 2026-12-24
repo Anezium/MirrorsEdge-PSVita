@@ -67,4 +67,14 @@ std::function<void()> wall(Bench& b, uint8_t physics) {
 }
 const pcbench::Register run("wall_run", [](Bench& b) { return wall(b, 12); });
 const pcbench::Register climb("wall_climb", [](Bench& b) { return wall(b, 13); });
+const pcbench::Register flight("flight_blows", [](Bench& b) -> std::function<void()> {
+    auto world = std::make_shared<CannedWorld>(b);
+    set_collision_world(world.get());
+    return [&b, world, pawn = b.object("self")] {
+        world->moves = world->traces = 0;
+        me_fly(b.world, pawn, b.number("dt"));
+        b.loose("event.moves") = uint32_t(world->moves);
+        b.loose("event.traces") = uint32_t(world->traces);
+    };
+});
 }  // namespace
