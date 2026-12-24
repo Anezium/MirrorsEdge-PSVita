@@ -60,6 +60,7 @@ struct ConfigFile {
 
 struct ConfigDb {
     std::vector<ConfigFile> files;
+    std::string language;  // of load_pc_config, such as "FRA"
     int sections = 0;
     int keys = 0;
     int comments = 0;  // ';' lines the cooker kept as data
@@ -131,5 +132,9 @@ struct ConfigStats {
 // no key it takes the value its superclass's config produced, unless the class
 // itself changed the property's default in its package.
 ConfigStats apply_config(Linker& lk, const ConfigDb& game_ini, const ConfigDb& loc);
+
+// One object whose values have a section of their own, "[SP01a UIDataProvider_TdMaps]" (01110bf8 for the texts).
+// False when the configuration has no such section.
+bool apply_object_config(Linker& lk, const ConfigDb& db, Object* object, const std::string& name);
 
 }  // namespace amr

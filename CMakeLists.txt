@@ -562,7 +562,8 @@ else()
   add_executable(amr_skin_cost tools/skin_cost.cpp)
   target_sources(amr_skin_cost PRIVATE src/vita/npc_file.cpp src/vita/npc_light.cpp)
   target_link_libraries(amr_skin_cost amr_skin)
-  add_executable(ui_data_tests EXCLUDE_FROM_ALL tests/unit/test_main.cpp tests/unit/test_ui_data.cpp)
+  add_executable(ui_data_tests EXCLUDE_FROM_ALL tests/unit/test_main.cpp tests/unit/test_ui_data.cpp
+    tests/unit/test_config.cpp tests/unit/test_natives_core.cpp)
   target_link_libraries(ui_data_tests PRIVATE amr_core)
   add_executable(amr_unit_tests tests/unit/test_main.cpp tests/unit/test_name_block.cpp tests/unit/test_lock_retry.cpp tests/unit/test_package.cpp
     tests/unit/test_props.cpp tests/unit/test_vm.cpp tests/unit/test_natives_core.cpp

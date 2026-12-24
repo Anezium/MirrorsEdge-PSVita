@@ -13,6 +13,8 @@ TEST(ui_data_localized_text) {
     CHECK(localized_text("\"a\\\\b\\\"c\"") == "a\\b\"c");
     CHECK(localized_text("\"a\\41b\"") == "aAb");
     CHECK(localized_text("\"a\\nxb\"") == "ab");
+    CHECK(localized_text("\"a\\n\xe8\xa7\x92\xe5\xba\xa6\"") == "a\xe5\xba\xa6");  // a letter is one step
+    CHECK(localized_text("a\\nb\\tc\\rd\\N\\\"") == "a\nb\tc\rd\\N\\\"");
     CHECK(localized_text("%GAME%Font") == "TdFont");
     CHECK(localized_text("%game%Font") == "%game%Font");
 }

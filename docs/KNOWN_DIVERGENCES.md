@@ -61,6 +61,7 @@ something different from the original, with the reason and how it could be check
 | Array element on a None context | Writes nothing, as UE3 | Same | `vm_none_context_skips_exact_expression` |
 | State code locals | None: the game has no `EX_StateVariable`, state code runs with an empty locals block | UE3 keeps per-state locals | Raise if a token appears |
 | Latent actions | A per-object poll callback, called once per tick before state code | `GNatives[LatentAction]` poll natives | `vm_auto_state_code_with_latent_action` |
+| Localisation file without a byte order mark | Read as Windows text: curved quotes, trademark sign | Each byte is one letter, so those signs are control characters | `amr_me_ui_data texts`: 4 English texts, none in a menu |
 | Script stack | 1 MiB arena, recursion limit 250 | Native stack | Raise if real script needs more |
 | `Enable` / `Disable` | Logged, probe masks not applied yet | Filters events per state | Needed once engine events are dispatched |
 | `PushState` / `PopState` | Keeps the state stack and restores the state plus its code offset; no per-state locals, latent action or probe masks | Full `FStateFrame::FPushedState` (State, Node, Code) and locals | `nc_push_pop_state`; revisit when a state declares its own variables |
