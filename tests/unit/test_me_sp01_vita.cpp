@@ -5194,7 +5194,10 @@ TEST(me_flight_a_wave_comes_once_while_its_policemen_live) {
     };
     const auto spawn = [&] {
         kismet.activate_input(factory, 0);
-        for (int tick = 0; tick < 30 + 4*11; ++tick) idle_tick(session, tick);  // 11 ticks set up each man
+        for (int tick = 0; tick < 30 + 4*11; ++tick) {  // 11 ticks set up each man
+            w.set_bool(w.local_player()->controller(), "bGodMode", true);  // she stands still in front of them
+            idle_tick(session, tick);
+        }
         return men().size();
     };
     const size_t before = men().size(), wave = 4;
@@ -8085,31 +8088,34 @@ TEST(me_flight_policemen_do_not_stand_like_boxers) {
         std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
         return;
     }
-    core_natives_seed(2);  // over six seeds they stand for 3 to 107 rows, with this one for about 100
-    Sp01VitaSession session;
-    flight_at(session, data, stage, "Chase_SolarPanels");
-    FlightLift game{session};
-    auto& w = game.w;
-    game.corridor();
-    game.enter();
-    const auto squad = game.policemen();
     int standing = 0, boxing = 0;
-    for (int tick = 0; tick < 150; ++tick) {
-        w.set_float(game.pawn(), "Health", 100.f);
-        game.ticks(1);
-        for (auto* bot : squad) {
-            auto* tree = w.is_live(bot) ? animtree_runtime(w, w.get_object(bot, "Mesh")) : nullptr;
-            if (!tree) continue;
-            for (auto* node : tree->nodes()) {
-                if (!apt::is_a(node, "AnimNodeSequence") || tree->node_weight(node) < .5f) continue;
-                const auto clip = w.get_name(node, "AnimSeqName");
-                standing += clip == names().make("Stand");
-                boxing += clip == names().make("StandMeleeIdle");
+    // One squad stands for 3 to 107 rows, the others go on: as many squads as it takes to see enough of them.
+    for (uint32_t seed = 1; seed <= 8 && standing <= 60; ++seed) {
+        core_natives_seed(seed);
+        Sp01VitaSession session;
+        flight_at(session, data, stage, "Chase_SolarPanels");
+        FlightLift game{session};
+        auto& w = game.w;
+        game.corridor();
+        w.set_bool(game.pc, "bGodMode", true);  // or they shoot her down
+        game.enter();
+        const auto squad = game.policemen();
+        for (int tick = 0; tick < 150; ++tick) {
+            game.ticks(1);
+            for (auto* bot : squad) {
+                auto* tree = w.is_live(bot) ? animtree_runtime(w, w.get_object(bot, "Mesh")) : nullptr;
+                if (!tree) continue;
+                for (auto* node : tree->nodes()) {
+                    if (!apt::is_a(node, "AnimNodeSequence") || tree->node_weight(node) < .5f) continue;
+                    const auto clip = w.get_name(node, "AnimSeqName");
+                    standing += clip == names().make("Stand");
+                    boxing += clip == names().make("StandMeleeIdle");
+                }
             }
         }
+        std::printf("    seed %u: standing %d, boxing %d\n", seed, standing, boxing);
     }
-    std::printf("    standing %d, boxing %d\n", standing, boxing);
-    CHECK(standing > 20);
+    CHECK(standing > 60);
     CHECK_EQ(boxing, 0);
 }
 
@@ -8241,7 +8247,6 @@ TEST(me_flight_shared_clips_take_the_grip_of_the_weapon) {
                     std::memcpy(parms + p->offset, &gun, sizeof gun);
         });
         for (int tick = 0; tick < 70; ++tick) {
-            w.set_float(game.pawn(), "Health", 100.f);
             game.ticks(1);
         }
         auto* held = w.get_object(game.pawn(), "Weapon");
@@ -8434,10 +8439,10 @@ TEST(me_flight_policemen_look_at_her) {
         FlightLift game{session};
         auto& w = game.w;
         game.corridor();
+        w.set_bool(game.pc, "bGodMode", true);  // or they shoot her down
         game.enter();
         std::map<Object*, std::pair<Vec3, int>> before;
         for (int tick = 0; tick < 240; ++tick) {
-            w.set_float(game.pawn(), "Health", 100.f);
             // They are seen: nothing is drawn here, and a man out of sight keeps his last pose.
             for (auto* bot : game.policemen()) w.set_float(bot, "LastRenderTime", w.get_float(w.world_info(), "TimeSeconds"));
             game.ticks(1);
@@ -8523,11 +8528,10 @@ TEST(me_flight_policemen_aim_with_their_chest) {
         FlightLift game{session};
         auto& w = game.w;
         game.corridor();
+        w.set_bool(game.pc, "bGodMode", true);  // or they shoot her down
         game.enter();
         for (int tick = 0; tick < 280; ++tick) {
             const size_t at = size_t(tick) % std::size(pc);
-            w.set_float(game.pawn(), "Health", 100.f);
-            // Asked again on each side of the tick: they can shoot her down, and the restart frees them.
             for (auto* bot : game.policemen()) {
                 auto* ai = w.get_object(bot, "Controller");
                 if (!ai) continue;
@@ -9535,15 +9539,26 @@ TEST(me_a_policeman_of_the_plaza_takes_cover_and_leaves_it) {
 
     // She runs at him.
     const size_t before = seen[cop].size();
+    const auto place = me_cover_slot_location(w, w.get_object(w.get_object(w.get_object(cop, "Controller"), "CurrentCover"), "Link"), 0);
+    int bad = -1, left = -1;
     for (int i = 0; i < 110; ++i) {
         const auto to = w.get_vec(cop, "Location"), from = w.get_vec(game.pawn(), "Location");
         const Rot3 view{0, int(std::atan2(to.y - from.y, to.x - from.x)*32768.f/3.14159265f), 0};
         w.set_rot(game.pc, "Rotation", view);
         play(1, true);
+        if (left >= 0) continue;
+        if (seen[cop].size() > before) left = i;
+        const auto her = w.get_vec(game.pawn(), "Location"), v = w.get_vec(game.pawn(), "Velocity");
+        if (bad < 0 && std::hypot(place.x - her.x, place.y - her.y) < std::max(500.f, 1.5f*std::hypot(v.x, v.y))) bad = i;
     }
     CHECK(seen[cop].size() > before);
     const auto& after = seen[cop];
-    if (after.size() > before) CHECK(after[before].away < 700.f);
+    // The place is good while she is farther than 1.5 s of her run (0x012d8a30). He asks every 0.3 s (ClaimCover of the script),
+    // so where she is when he leaves depends on the moment he took it: 748 away at the first tick possible, 580 at the last,
+    // 620 in the recording.
+    std::printf("    the place is bad at tick %d of her run, he leaves at %d\n", bad, left);
+    CHECK(bad >= 0 && left >= bad && left - bad <= 10);
+    if (after.size() > before) CHECK(after[before].away > 500.f && after[before].away < 800.f);
     CHECK(after.back().state.find("Cover") == std::string::npos);
 
     std::printf("    searches %llu, slots %llu, notes %llu in %d ticks\n", (unsigned long long)me_cover_count.searches,
