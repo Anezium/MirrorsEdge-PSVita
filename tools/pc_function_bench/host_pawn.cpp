@@ -1,5 +1,7 @@
 // The functions of the pawn that no script calls by itself, or that need something set up first.
+#include "core/me_navigation.h"
 #include "core/me_parkour.h"
+#include "core/me_sp01.h"
 #include "core/natives_engine.h"
 #include "core/world.h"
 #include "core/linker.h"
@@ -125,5 +127,25 @@ const pcbench::Register start("play_custom_anim", [](Bench& b) {
         }
         for (auto& [object, bytes] : before) std::memcpy(object->props, bytes.data(), bytes.size());
     };
+});
+
+// The steps of a policeman: his start, his stop and his turns.
+const pcbench::Register turn("bot_turn", [](Bench& b) {
+    return [&b] { sp01::tick_bot_turn(b.world, b.object("pawn"), b.object("self"), b.number("dt")); };
+});
+const pcbench::Register gait("bot_gait", [](Bench& b) {
+    b.answer = [&b](Object* object, const char* name, const Bench::Write& write, const Bench::Read& read) {
+        auto* fn = b.world.linker().find_function(object->cls, names().make(name));
+        if (!fn) throw std::runtime_error(std::string("no script function ") + name);
+        std::vector<uint8_t> parms(size_t(fn->props_size) + 16, 0);
+        if (!std::strcmp(name, "GetMoveToDestination")) {
+            for (int k = 0; k < 3; ++k) std::memcpy(parms.data() + fn->return_prop->offset + 4 * k, &b.loose("to+" + std::to_string(4 * k)), 4);
+            read(fn, parms.data());
+        } else if (!std::strcmp(name, "UpdateLegToWorldMatrix")) {
+            write(fn, parms.data());
+            std::memcpy(&b.loose("track"), parms.data() + fn->own_props[0]->offset, 4);
+        }
+    };
+    return [&b] { me_tick_bot_gait(b.world, b.object("pawn"), b.object("self"), b.number("dt")); };
 });
 }  // namespace

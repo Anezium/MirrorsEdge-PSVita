@@ -19,6 +19,10 @@ struct Bench {
     // An argument, a return value or the record of a call. The reference stays valid.
     uint32_t& loose(const std::string& key);
     void event(const std::string& name);
+    // For a script function that a case must answer: it gets what ours writes into the arguments and reads from them.
+    using Write = std::function<void(amr::Function*, uint8_t*)>;
+    using Read = std::function<void(amr::Function*, const uint8_t*)>;
+    std::function<void(amr::Object*, const char* name, const Write&, const Read&)> answer;
     float& number(const std::string& key) { return reinterpret_cast<float&>(loose(key)); }
 
 private:
