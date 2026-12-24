@@ -15,6 +15,7 @@
 #include "me_route_heap.h"
 #include "me_route_draws.h"
 #include "me_route_people.h"
+#include "me_route_points.h"
 #include "me_route_aircraft.h"
 #include "me_route_limit.h"
 #include "me_route_cost.h"
@@ -409,7 +410,9 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     watch_actions(report,game,std::getenv("ME_ROUTE_AI_TRACE") ? trace_action : nullptr, &watch);
     w.filter_static_ticks(true);
     w.report_native_gaps([](const std::string& gap) { std::fprintf(stderr,"%s\n",gap.c_str()); });
-    if (!game.start(why) || (resume && !game.resume_checkpoint(start,why))) throw std::runtime_error(why);
+    // The prologue continues from its first playable tick, as in the menu.
+    if (!game.start(why) || (resume && chapter == "SP01a" && !game.advance_to_playable_start(why)) ||
+        (resume && !game.resume_checkpoint(start,why))) throw std::runtime_error(why);
     if (const char* seed = std::getenv("ME_ROUTE_SEED")) core_natives_seed(uint32_t(std::strtoul(seed,nullptr,0)));
     RouteJitter jitter;
     if (const auto* first = w.local_player()) jitter.start(w, w.get_object(first->controller(),"Pawn"));
@@ -481,6 +484,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     // ME_KISMET_TRACE=file: the first script ops with their frame.
     const char* script_trace = std::getenv("ME_KISMET_TRACE");
     RouteEvents events;
+    RoutePoints points;
     RouteMen men;
     bool skipping = false;
     for (int frame = 0; ; ++frame) {
@@ -523,6 +527,8 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
             hulls->frame = frame;
         }
         heap.sample(w,frame,game.active_zone_index());
+        points.sample(w,frame);
+        points.heights(game.story().scene.collision,frame);
         auto v = observe(game,player.needs_film());
         const auto input = watch.drive(game, player, v);
         const bool skip_key = input.key == route::Key::Skip;
@@ -626,7 +632,7 @@ static void report_left_open() {
 }
 
 int main(int argc, char** argv) try {
-    std::string chapter = "SP01b";
+    std::string chapter;
     if (argc > 2 && std::string(argv[1]) == "--chapter") {
         chapter = argv[2];
         argc -= 2;
@@ -637,6 +643,7 @@ int main(int argc, char** argv) try {
     std::ifstream file(argv[3]);
     route::Window window;
     const auto steps = route::read(file, &window);
+    if (chapter.empty()) chapter = window.chapter;
     if (window.frames) {
         if (argc != 5) throw std::runtime_error("window already specifies a checkpoint");
         report_left_open();
