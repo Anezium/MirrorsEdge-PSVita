@@ -125,7 +125,8 @@ void arrow_state(Runtime& r, Object* o, bool right, const Class* state = nullptr
         const bool wrap = r.world.get_bool(o, "bWrapOptions");
         const bool more = right ? option_has_next(current_of(o), count_of(r, o), wrap)
                                 : option_has_previous(current_of(o), count_of(r, o), wrap);
-        state = !more ? types.disabled : has_focus(r, o) ? types.focused : types.enabled;
+        const Class* const states[] = {types.disabled, types.enabled, types.focused};
+        state = states[int(option_arrow(more, has_focus(r, o)))];
     }
     if (!arrow) return;
     if (state != types.focused) deactivate_class(r, arrow, types.focused, 0);
@@ -140,14 +141,10 @@ void arrow_states(Runtime& r, Object* o) {  // 0x0126c110
 }
 
 int32_t first_player(Runtime& r, Object* o) {  // 0x00c5efd0: the only one that the widget listens to, else the first
-    const uint8_t mask = r.world.get_byte(o, "PlayerInputMask");
-    int32_t player = 0, count = 0;
-    for (int32_t i = 0; i < 4; ++i)
-        if (mask >> i & 1) player = i, ++count;
-    return count == 1 ? player : 0;
+    return only_player(r.world.get_byte(o, "PlayerInputMask"));
 }
 void set_choice(Runtime& r, Object* o, int32_t index) {  // 0x01273210, 0x01273020
-    if (index < 0 || index >= count_of(r, o)) return;
+    if (!option_takes(index, count_of(r, o))) return;
     set_number(o, "CurrentIndex", index);
     const int32_t player = first_player(r, o);
     show_choice(r, o);

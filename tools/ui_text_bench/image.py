@@ -11,7 +11,7 @@ NAMES = {'I': 'picture 0xC250C0, 0xC1FA70, 0xC24A90, 0xC24510', 'F': 'fade 0xC8F
          'T': 'own settings of a text 0xC8D870', 'P': 'own settings of a picture 0xC8D5C0',
          'K': 'markup of a text 0xCAAF90, 0xC87350',
          'G': 'draw of a slider 0xC5C480, option button 0x0126A7F0, image 0xC5B4F0, button 0xC5B630, label 0xC5B350, label button 0xC5B7A0',
-         'V': 'value of a slider 0xC57100, 0xC5C3B0, its keys 0xC849E0', 'N': 'choice of an option button 0x0126C1F0, C220, C260, C2C0',
+         'V': 'value of a slider 0xC57100, 0xC5C3B0, its keys 0xC849E0', 'N': 'choice of an option button 0x0126C1F0, C220, C260, C2C0, the choice it takes 0x01273210, the state of its arrows 0x0126AAD0',
          'O': 'keys of an option button 0x0126E060, its arrows 0x012681C0, its rows 0x0126AA10, its value 0x0126C330',
          'E': 'slow start and end 0x011B3B80'}
 LOCAL = pathlib.Path('E:/PSVita/Mirrors-Edge/MirrorsEdge-Data/game/TdGame/Localization')
@@ -193,7 +193,7 @@ class Bench:
 
     def run_choice(self, c):
         pc = self.pc
-        _, index, self.count, wrap = c
+        _, index, self.count, wrap, new, players, focused = c
         self.log, at = [], pc.alloc(0x600)
         pc.write(at, '<I', self.table)
         pc.write(at + 0x448, '<I', wrap * 2)
@@ -204,6 +204,19 @@ class Bench:
             self.log = []
             pc.call(a, at)
             out.append(self.log[0] if self.log else '-1')
+        self.log, self.focused = [], focused
+        if not hasattr(self, 'states'):
+            pc.answer(0x1273020, 2, lambda a: self.log.append(f'{a[0] - (a[0] >> 31 << 32)} {a[1]}') or 0, 8)
+            pc.answer(0xC5A110, 2, lambda a: self.focused, 8)
+            pc.answer(0x734820, 0, lambda a: 2, 0)
+            pc.write(self.table + 0x2BC, '<2I', 0x126C1F0, 0x126C220)
+            pc.write(0x1FFC674, '<2I', 1, 0x1000)  # the classes: enabled, disabled
+            self.states = {1: '1', 0x1000: '0', 2: '2'}
+        pc.write(at + 0xAC, '<B', players)
+        pc.call(0x1273210, at, new)
+        out += [self.log[0] if self.log else '- -', str(pc.read(at + 0x454, '<i'))]
+        pc.write(at + 0x454, '<i', index)
+        out += [self.states[pc.call(0x126AAD0, at, side)] for side in (0, 1)]
         return ' '.join(out)
 
     def on_tile(self, a):
@@ -300,7 +313,7 @@ def cases(rows, seed):
         kind = r.choice('GGGVVVN')
         if kind == 'N':
             count = r.randint(0, 6)
-            yield 'N', r.randint(-1, max(count, 1)), count, r.randint(0, 1)
+            yield 'N', r.randint(-1, max(count, 1)), count, r.randint(0, 1), r.randint(-2, 7), r.randint(0, 255), r.randint(0, 1)
             continue
         x, y = span(-20, 900), span(-20, 500)
         low = r.choice([0., 0., span(-10, 10)])

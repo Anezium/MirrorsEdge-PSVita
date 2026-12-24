@@ -99,6 +99,12 @@ int main() {
             const bool wrap = n[2] != 0;
             std::printf("%d %d %d %d ", option_has_previous(n[0], n[1], wrap), option_has_next(n[0], n[1], wrap),
                         option_previous(n[0], n[1], wrap), option_next(n[0], n[1], wrap));
+            int index, players, focused;
+            std::cin >> index >> players >> focused;
+            if (option_takes(index, n[1])) std::printf("%d %d %d ", n[0], only_player(uint8_t(players)), index);
+            else std::printf("- - %d ", n[0]);
+            for (const bool more : {option_has_previous(n[0], n[1], wrap), option_has_next(n[0], n[1], wrap)})
+                std::printf("%d ", int(option_arrow(more, focused != 0)));
         } else if (kind == "E") {
             const float a = number(), b = number(), t = number();
             put(cosine_blend(a, b, t));

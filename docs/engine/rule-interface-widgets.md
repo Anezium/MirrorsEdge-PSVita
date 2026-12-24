@@ -52,10 +52,10 @@ The style given to a text is the input here: rule-interface-styles proves that o
 
 MEASURED, columns: `tools/ui_text_bench/column.py`, 2,000 pixels against the three compiled programs of the material found in the
 game's shader file: at most 1.6e-5 on the masks and 1e-7 on the colour.
-MEASURED, option button and slider: `image.py`, 6,000 random cases, the same bit for bit for the rows, keys, arrows and values, GetCurrentValue (0x0126C330) too.
+MEASURED, option button and slider: `image.py`, 6,000 random cases, the same bit for bit for the rows, keys, arrows and values, GetCurrentValue (0x0126C330) and SetCurrentIndex (0x01273210) too.
 Texts of the Options column, the Difficulty page and the Controls page: 25, 32 and 21, the same bit for bit (`scene.py`).
 
 ## Limits and reuse
-READ, not run against the PC: 0x01270290, 0x01272C60, 0x01273210, 0x01270530, 0x01273140, and the save and refresh of the slider.
+READ, not run against the PC: 0x01270290, 0x01272C60, 0x01270530, 0x01273140, and the save and refresh of the slider.
 The colours were never compared with a picture of the PC: none exists. UIEvent_SliderValueChanged does not get its value.
 The lists do not draw yet. Nothing was tried on the console.

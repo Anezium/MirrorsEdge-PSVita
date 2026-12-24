@@ -67,6 +67,20 @@ void option_rows(std::vector<int32_t>& rows, bool with_disabled, const Enabled& 
 inline int32_t option_value(const std::vector<int32_t>& rows, int32_t index) {
     return index >= 0 && index < int32_t(rows.size()) ? rows[size_t(index)] : -1;
 }
+// 0x00C5EFD0 as 0x01273210 uses it: the only player that a widget listens to, else the first.
+inline int32_t only_player(uint8_t mask) {
+    int32_t player = 0, count = 0;
+    for (int32_t i = 0; i < 4; ++i)
+        if (mask >> i & 1) player = i, ++count;
+    return count == 1 ? player : 0;
+}
+// 0x01273210: a choice inside the list is taken and told, the present one too.
+inline bool option_takes(int32_t index, int32_t count) { return index >= 0 && index < count; }
+// 0x0126AAD0: the state that its side of the list gives to an arrow.
+enum class ArrowState { disabled, enabled, focused };
+inline ArrowState option_arrow(bool more, bool focused) {
+    return !more ? ArrowState::disabled : focused ? ArrowState::focused : ArrowState::enabled;
+}
 
 float cosine_blend(float from, float to, float part);  // TdUtils.CosineInterp 0x011B3B80
 
