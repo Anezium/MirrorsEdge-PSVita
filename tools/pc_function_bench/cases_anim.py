@@ -1,0 +1,126 @@
+"""The nodes of the animation trees. Addresses, field names and thresholds only."""
+import struct
+from bench import Case, F, bits, real
+from pcfn import BenchFailure, Stub
+
+CASES = []
+CHILD = 'Engine.AnimNodeBlendBase.AnimBlendChild'
+KINDS = {0x11F3660: 'TdBotPawn', 0x11C3390: 'TdPawn', 0x1211470: 'TdPawn', 0x410D50: 'PlayerController'}
+
+
+def case(*a, **k):
+    CASES.append(Case(*a, **k))
+
+
+def stack(m, n=0):
+    from unicorn import x86_const as ux
+    return struct.unpack('<I', m.uc.mem_read(m.uc.reg_read(ux.UC_X86_REG_ESP) + 4 + 4 * n, 4))[0]
+
+
+def cast(yes=lambda m: 1):
+    """Cast<T>(object): the object or nothing. The caller takes the argument from the stack."""
+    return Stub('cast', 0, lambda m, this, args: stack(m) if stack(m) and yes(m) else 0)
+
+
+BOT, PAWN, PLAYER = cast(), cast(), cast()
+CASTS = {0x11F3660: BOT, 0x11C3390: PAWN}
+
+
+def choice(name, pc, end, cls, objects, inputs, refs, code=(), stubs=None, title='', children=5, mapping=4, states=6,
+           arrays_too=None, **k):
+    """A node that chooses its child by a state of the pawn: UTdAnimNodeState::GetActiveState with the GetState of the class."""
+    arrays = {'self.Children': children, **(arrays_too or {})}
+    if mapping:
+        arrays['self.StateMapping'] = mapping
+        inputs = inputs + [F(f'self.StateMapping[{n}]', 'i', 0, states, far=False) for n in range(mapping)]
+        k.setdefault('ignored', {'self.SavedEnum': 'ours passes the state on in the same call'})
+    case(name, pc, end, 'src/core/animtree.cpp:2797', {'self': cls, 'pawn': 'TdBotPawn', **objects}, inputs, [('ret', 'i')],
+         host='child', title=title, ret='i', refs={'self.TdPawnOwner': 'pawn', **refs}, arrays=arrays, elements={'self.Children': CHILD},
+         code=list(code), stubs=stubs or {}, **k)
+
+
+ACTIVE = (0x1210960, 0x12109C5)  # UTdAnimNodeState::GetActiveState
+
+
+def state(name, cls, code, objects=None, inputs=(), refs=None, stubs=None, title='', **k):
+    choice(name, *ACTIVE, cls, objects or {}, list(inputs), refs or {}, code, stubs, f'UTdAnimNodeState::GetActiveState with {title}', **k)
+
+
+state('wall_state', 'TdAnimNodeAgainstWallState', [(0x120E450, 0x120E465)], inputs=[F('pawn.AgainstWallState', 'y', 0, 7)],
+      title='UTdAnimNodeAgainstWallState::GetState')
+state('walking_state', 'TdAnimNodeWalkingState', [(0x120E470, 0x120E485)], inputs=[F('pawn.CurrentWalkingState', 'y', 0, 7)],
+      title='UTdAnimNodeWalkingState::GetState')
+state('weapon_state', 'TdAnimNodeWeaponState', [(0x120E490, 0x120E4A5)], inputs=[F('pawn.WeaponAnimState', 'y', 0, 7)],
+      title='UTdAnimNodeWeaponState::GetState')
+state('weapon_type', 'TdAnimNodeWeaponTypeState', [(0x120E4B0, 0x120E4C6), (0x12B0900, 0x12B0914)], {'weapon': 'TdWeapon'},
+      [F('pawn.MyWeapon', 'r:weapon'), F('weapon.WeaponType', 'y', 0, 7)], title='UTdAnimNodeWeaponTypeState::GetState')
+MIND = {'anim': 'TdAIAnimationController'}
+state('ai_animation', 'TdAnimNodeAiAnimationState', [(0x1210E50, 0x1210E80), (0x120CF60, 0x120CF70)], MIND,
+      [F('pawn.myAnimationController', 'r:anim'), F('anim.AnimationState', 'y', 0, 7)], stubs=CASTS, title='UTdAnimNodeAiAnimationState::GetState')
+state('cover_direction', 'TdAnimNodeCoverDirection', [(0x1210ED0, 0x1210F00), (0x120CFE0, 0x120CFF0)], MIND,
+      [F('pawn.myAnimationController', 'r:anim'), F('anim.CoverDirection', 'y', 0, 7)], stubs=CASTS, title='UTdAnimNodeCoverDirection::GetState')
+state('cover_state', 'TdAnimNodeCoverState', [(0x1210F00, 0x1210F46), (0x120CFD0, 0x120CFE0)], {**MIND, 'ai': 'TdAIController'},
+      [F('pawn.myAnimationController', 'r:anim'), F('pawn.myController', 'r:ai'), F('ai.IsInCover', 'b'), F('anim.CoverState', 'y', 0, 7)],
+      stubs=CASTS, title='UTdAnimNodeCoverState::GetState')
+state('cover_type', 'TdAnimNodeCoverType', [(0x1210F50, 0x1210F82)], {'ai': 'TdAIController', 'cover': 'TdCover'},
+      [F('pawn.myController', 'r:ai'), F('ai.CurrentCover', 'r:cover'), F('cover.CoverType', 'y', 0, 7)],
+      stubs=CASTS, title='UTdAnimNodeCoverType::GetState')
+choice('movement_state', 0x1210D40, 0x1210DC5, 'TdAnimNodeMovementState', {}, [
+    F('self.bUseOldState', 'b'), F('pawn.OldMovementState', 'y', 0, 7), F('pawn.AnimationMovementState', 'y', 0, 7), F('pawn.MovementState', 'y', 0, 7)],
+    {}, title='UTdAnimNodeMovementState::GetActiveState')
+choice('aim_node_state', 0x1211110, 0x1211188, 'TdAnimNodeAimNodeState', MIND,
+       [F('pawn.myAnimationController', 'r:anim'), F('anim.AimState', 'y', 0, 7)], {}, [(0x120CF70, 0x120CF80)], CASTS,
+       title='UTdAnimNodeAimNodeState::GetActiveState', ignored={})
+
+# UTdPawn::GetAimMode without a view, or the mode of the move alone. A weapon of type 1 is heavy.
+MODES = {f'move{n}': 'TdMove:TdMove_Walking' for n in range(3)}
+state('aim_mode', 'TdAnimNodeAimState', [(0x1210E80, 0x1210EC1), (0x12BA920, 0x12BAA50), (0x11F2D70, 0x11F2D76)], {'weapon': 'TdWeapon', **MODES},
+      [F('self.bOnlyMoveMode', 'b'), F('pawn.MovementState', 'y', 0, 2), F('pawn.AgainstWallState', 'y', 0, 4), F('pawn.WeaponAnimState', 'y', 0, 4),
+       F('pawn.MyWeapon', 'r:weapon'), F('weapon.WeaponType', 'y', 0, 2)] + [F(f'{m}.AimMode', 'y', 0, 4) for m in MODES],
+      {f'pawn.Moves[{n}]': f'move{n}' for n in range(3)}, title='UTdAnimNodeAimState::GetState', arrays_too={'pawn.Moves': 3})
+
+# The switches of two children: the first when the state is true.
+SWITCH = (0x120E270, 0x120E282)
+
+
+def switch(name, cls, code, objects=None, inputs=(), title='', **k):
+    choice(name, *SWITCH, cls, objects or {}, list(inputs), {}, code, {**CASTS, 0x1211470: PAWN, 0x410D50: PLAYER},
+           f'UTdAnimNodeSwitch::GetActiveState with {title}', children=2, mapping=0, ignored={}, **k)
+
+
+switch('in_cover', 'TdAnimNodeIsInCoverSwitch', [(0x12111D0, 0x1211212), (0x120CFF0, 0x120CFFC)], MIND,
+       [F('pawn.myAnimationController', 'r:anim'), F('anim.bIsInCover', 'b'), F('pawn.bDyingFromCover', 'b')], 'UTdAnimNodeIsInCoverSwitch::GetState')
+switch('cinematic', 'TdAnimNodeCinematicSwitch', [(0x1214100, 0x1214136)], {'pc': 'TdPlayerController'},
+       [F('pawn.Controller', 'r:pc'), F('pc.bCinematicMode', 'b')], 'UTdAnimNodeCinematicSwitch::GetState')
+
+
+# The nodes that ask for a child in their tick. SetActiveMove(child, force) is answered, and the tick of the base class too.
+def set_child(m, this, args):
+    m.log['child'] = args[0]
+    m.log['force'] = args[1]
+
+
+TICK = {0x1210020: Stub('SetActiveMove', 2, set_child), 0x12117E0: Stub('tick of the base class', 2, lambda m, this, args: 0)}
+
+
+def ticked(name, pc, end, cls, objects, inputs, refs, children, title, stubs=None, arrays=None, outputs=(('child', 'i'),), **k):
+    case(name, pc, end, k.pop('ours', 'src/core/animtree.cpp:2797'), {'self': cls, 'mesh': 'TdSkeletalMeshComponent', 'pawn': 'TdPlayerPawn', **objects},
+         [F('dt', 'f', .001, .1)] + inputs, list(outputs), host=k.pop('host', 'child'), title=title, args=['dt', 'dt'], host_args=[],
+         refs={'self.SkelComponent': 'mesh', 'mesh.Owner': 'pawn', **refs}, arrays={'self.Children': children, **(arrays or {})},
+         elements={'self.Children': CHILD}, stubs={**CASTS, 0x410D50: PLAYER, **TICK, **(stubs or {})}, **k)
+
+
+ticked('forward_switch', 0x1212DA0, 0x1212DFF, 'TdAnimNodeDirSwitch', {}, [F('pawn.bGoingForward', 'b'), F('self.ActiveChildIndex', 'i', choices=[5]),
+        # Only ours looks at the speed. Standing still must not hold back the flag.
+        F('pawn.Velocity+0', 'f', choices=[0, bits(-310.5), bits(700.)]), F('pawn.Velocity+4', 'f', choices=[0, bits(12.25)])], {}, 2,
+       'UTdAnimNodeDirSwitch::TickAnim with IsGoingForward', code=[(0x1212E00, 0x1212E26)])
+BALANCE = {f'pawn.Moves[29]': 'balance'}
+ticked('balance_walk', 0x12132B0, 0x1213346, 'TdAnimNodeBalanceWalk', {'balance': 'TdMove_Balance'},
+       [F('balance.bIsInDangerMode', 'b'), F('balance.BalanceFactor', 'f', -1, 1)], BALANCE, 4, 'UTdAnimNodeBalanceWalk::TickAnim',
+       {0x120E810: cast()}, {'pawn.Moves': 30})
+YAWS = dict(edges=[0, 16384, -16384, 32768, -32768])
+ticked('climb', 0x1213850, 0x1213943, 'TdAnimNodeClimb', {'climb': 'TdMove_Climb', 'pc': 'TdPlayerController'},
+       [F('pawn.Controller', 'r:pc'), F('pc.Rotation+4', 'i', -40000, 40000, **YAWS), F('pawn.Rotation+4', 'i', -40000, 40000, **YAWS),
+        F('pawn.RemoteViewYaw', 'i', -40000, 40000, **YAWS), F('climb.StartTurningAngle', 'i', 0, 20000), F('pawn.LadderType', 'y', 0, 2),
+        F('pawn.bClimbDownFast', 'b'), F('pawn.bClimbLeftHand', 'b')], {'pawn.Moves[21]': 'climb'}, 8, 'UTdAnimNodeClimb::TickAnim',
+       {0x1206AF0: cast()}, {'pawn.Moves': 22})

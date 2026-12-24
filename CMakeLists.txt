@@ -464,6 +464,16 @@ else()
   target_link_libraries(me_parkour_probe PRIVATE amr_core)
   add_executable(pc_oracle_host_trace tools/pc_oracle/host_trace.cpp)
   target_link_libraries(pc_oracle_host_trace PRIVATE amr_core)
+  # Runs one of our functions on the inputs given to the same function of the PC game (tools/pc_function_bench).
+  file(GLOB PC_FUNCTION_HOST CONFIGURE_DEPENDS tools/pc_function_bench/*.cpp)
+  add_executable(pc_function_host ${PC_FUNCTION_HOST})
+  target_link_libraries(pc_function_host PRIVATE amr_core)
+  target_include_directories(pc_function_host PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+  if(NOT APPLE)
+    target_link_options(pc_function_host PRIVATE
+    "LINKER:--wrap=_ZN3amr5World5eventEPNS_6ObjectEPKcPFvPNS_8FunctionEPhPKvES9_"
+    "LINKER:--wrap=_ZN3amr5World11event_parmsEPNS_6ObjectEPKcRKSt8functionIFvPNS_8FunctionEPhEERKS5_IFvS7_PKhEEb")
+  endif()
   find_path(ME_LZO_INCLUDE lzo/lzo1x.h)
   find_library(ME_LZO_LIBRARY lzo2)
   if(ME_LZO_INCLUDE AND ME_LZO_LIBRARY)
