@@ -3,7 +3,7 @@ title: Interface scenes open, close and run their events with the scripts of the
 kind: rule
 scope: engine
 status: host-proven
-commits: [f9d5c9b6, ccbee8d8, 25924312, a558402b, c01b2e1f, 06b9d44d, 046e48f8, bd51293b, 5d8ede9d]
+commits: [f9d5c9b6, ccbee8d8, 25924312, a558402b, c01b2e1f, 06b9d44d, 4f854060, b2c35a39, e5a043e6]
 files: [src/core/ui/base_scene.cpp, src/core/ui/base_sequence.cpp, src/core/ui/base_natives.cpp, src/host/amr_me_ui.cpp, tools/ui_tree_bench/stack.py]
 games: [Mirror's Edge]
 ---

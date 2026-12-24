@@ -3,8 +3,8 @@ title: Pages behind tabs keep their places, their focus and their keys
 kind: rule
 scope: engine
 status: host-proven
-commits: [0793e26b, dd1f4b64]
-files: [src/core/ui/tabs.cpp, src/core/ui/base_navigation.cpp, src/core/ui/base_position.cpp, tools/ui_tree_bench/bench.py]
+commits: [306b26e0, 25a034e4]
+files: [src/core/ui/widget_tabs.cpp, src/core/ui/base_navigation.cpp, src/core/ui/base_position.cpp, tools/ui_tree_bench/bench.py]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -25,8 +25,8 @@ Nothing calls it yet outside the host tool: the present menus do not change.
 
 ## Proof
 MEASURED: `amr_me_ui <dir> drive` and `tools/ui_tree_bench/bench.py` run the PC functions beside ours on TdUnlocks and
-TdGameObjectives: seeds 1 to 8, 6,400 random orders, 0 different. The bench found two mistakes of ours before that: the
-focus of the control is the last one it had, and IsTargeted gives the place of the state in its stack.
+TdGameObjectives: seeds 1 to 10, 8,000 random orders, 0 different. The bench found three mistakes of ours before that: the
+focus of the control is the last one it had, a state entered again restyles once, and IsTargeted gives the place of the state in its stack.
 MEASURED: `amr_me_ui <dir> places` throws away the ties and places of 9 buttons and 9 pages, lays them out again, and finds
 the bounds saved in the packages: 4 scenes, 215 widgets, 0 different.
 
