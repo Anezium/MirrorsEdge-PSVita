@@ -254,7 +254,7 @@ void td_bot_update_leaning(Vm& vm, Frame& f, Object* self, uint8_t*) {
         return;
     }
     const float yaw_rate = float(signed_yaw(old_yaw - yaw)) / dt;
-    const float sign = !(0.f > yaw_rate) ? -1.f : 1.f;
+    const float sign = 0.f > yaw_rate ? -1.f : 1.f;
     float magnitude = average_speed(w, self, 0.15f);
     magnitude /= run_speed;
     magnitude /= max_rot;
