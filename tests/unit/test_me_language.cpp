@@ -141,6 +141,48 @@ TEST(me_language_start_never_stops) {
     CHECK(me_voice_dir(voices, L::CZE) == voices + "/CZE");
 }
 
+TEST(me_language_missing_voices_are_named_and_the_menu_comes_back) {
+    amrtest::TempDir root("me-language-voices-XXXXXX");
+    const auto& r = root.path;
+    CHECK(me_missing_voices(r, "SP00", L::FRA) == r + "/audio/FRA");
+    CHECK(me_missing_voices(r, "SP00", L::CZE) == r + "/audio/INT");  // it speaks English
+    CHECK(me_missing_voices(r, "SP01a", L::RUS) == r + "/sp01_z0/audio/RUS");
+    CHECK(me_missing_voices(r, "SP01b", L::INT) == r + "/sp01b/audio/INT");
+    for (const char* dir : {"/audio/INT", "/sp01_z0/audio/DEU", "/sp01b/audio/INT"}) put(r + dir + "/audio.vap", "");
+    for (const char* chapter : {"SP00", "SP01a", "SP01b"})
+        for (int i = 0; i < kMeLanguages; ++i) CHECK(me_missing_voices(r, chapter, L(i)).empty());  // any voices do
+    put(r + "/sp01_z2/scene", "");
+    CHECK(me_missing_voices(r, "SP01a", L::FRA) == r + "/sp01_z2/audio/FRA");
+
+    ConfigDb db;
+    for (int i = 0; i < kMeLanguages; ++i) {
+        MeHud hud(db, L(i));
+        hud.message(MeText::NoVoices, "ux0:data/me/sp01_z0/audio/FRA");
+        std::vector<MeHudRect> spans;
+        hud.draw(spans);
+        CHECK(spans.size() > 500 && spans.size() < 10000);
+        int bottom = 0;
+        for (const auto& s : spans) {
+            CHECK(s.x >= 0 && s.y >= 0 && s.x + s.w <= 960 && s.y + s.h <= 544);
+            if (s.y < 370 && s.h < 100) bottom = std::max(bottom, s.y + s.h);
+        }
+        CHECK(bottom < 370);  // the folder ends above the line of the button
+        CHECK(hud.press(MeHudKey::Down) == MeHudAction::None);
+        CHECK(hud.state().menu == MeHudMenu::Message);
+        for (const auto key : {MeHudKey::Cross, MeHudKey::Circle, MeHudKey::Start}) CHECK(hud.press(key) == MeHudAction::QuitToMenu);
+        if (const char* out = std::getenv("ME_MESSAGE_PICTURES")) {
+            std::vector<uint8_t> image(960 * 544 * 3);
+            for (const auto& s : spans)
+                for (int y = s.y; y < s.y + s.h; ++y)
+                    for (int x = s.x; x < s.x + s.w; ++x)
+                        for (int k = 0; k < 3; ++k) image[size_t((y * 960 + x) * 3 + k)] = uint8_t(s.rgba >> (24 - 8 * k));
+            std::ofstream file(std::string(out) + "/" + me_language_code(L(i)) + ".ppm", std::ios::binary);
+            file << "P6\n960 544\n255\n";
+            file.write(reinterpret_cast<const char*>(image.data()), std::streamsize(image.size()));
+        }
+    }
+}
+
 TEST(me_language_texts_have_their_letters) {
     for (int text = 0; text < int(MeText::Count); ++text)
         for (int i = 0; i < kMeLanguages; ++i) {

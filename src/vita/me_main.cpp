@@ -252,7 +252,8 @@ bool has_chapter(const std::vector<amr::MeChapter>& chapters, amr::MeChapter cha
 }
 
 amr::MeHudAction run_title_screen(FILE* file, amr::MeProfile& profile, const std::vector<amr::MeChapter>& chapters,
-                                  amr::MeChapter& chosen_chapter, amr::vita::LoadingFrame& loading) {
+                                  amr::MeChapter& chosen_chapter, amr::vita::LoadingFrame& loading,
+                                  const std::string& missing = {}) {  // not empty: a message that names this folder
     scene_log = file;
     if (!amr::vita::set_scene_sampling_mode(render_log)) {
         scene_log = nullptr;
@@ -276,9 +277,10 @@ amr::MeHudAction run_title_screen(FILE* file, amr::MeProfile& profile, const std
     amr::MeHud hud(empty_db, profile.language);
     hud.set_languages(amr::me_languages_on_card(root));
     hud.bind_profile(&profile, profile_dir);
-    show_save_error(hud);
+    if (missing.empty()) show_save_error(hud);
     const bool prologue = has_chapter(chapters, amr::MeChapter::SP01);
-    hud.main_menu(prologue, {chapters.begin() + prologue, chapters.end()});
+    if (missing.empty()) hud.main_menu(prologue, {chapters.begin() + prologue, chapters.end()});
+    else hud.message(amr::MeText::NoVoices, missing);
     hud_stream.stage(hud);
     renderer.wait_previous_frame();
     hud_stream.flush();
@@ -288,7 +290,8 @@ amr::MeHudAction run_title_screen(FILE* file, amr::MeProfile& profile, const std
                  " sp01=" + std::to_string(int(prologue)) +
                  (hud_stream.ui_error().empty() ? "" : (" err=" + hud_stream.ui_error())));
 
-    uint32_t previous_buttons = 0;
+    // The button that asked for the chapter is still down: it must not close the message.
+    uint32_t previous_buttons = missing.empty() ? 0 : ~0u;
     uint32_t previous_stick = 0;
     uint64_t last_us = sceKernelGetProcessTimeWide();
     double hud_ms = 0.0;
@@ -322,7 +325,8 @@ amr::MeHudAction run_title_screen(FILE* file, amr::MeProfile& profile, const std
         else if (nav & SCE_CTRL_LEFT) action = hud.press(amr::MeHudKey::Left);
         else if (nav & SCE_CTRL_RIGHT) action = hud.press(amr::MeHudKey::Right);
         if (action == amr::MeHudAction::Continue || action == amr::MeHudAction::StartSP00 ||
-            action == amr::MeHudAction::StartSP01 || action == amr::MeHudAction::StartChapter) {
+            action == amr::MeHudAction::StartSP01 || action == amr::MeHudAction::StartChapter ||
+            action == amr::MeHudAction::QuitToMenu) {
             chosen = action;
             if (action == amr::MeHudAction::StartChapter) chosen_chapter = hud.chosen_chapter();
             report(file, "Title screen selected action=" + std::to_string(int(chosen)));
@@ -343,7 +347,7 @@ amr::MeHudAction run_title_screen(FILE* file, amr::MeProfile& profile, const std
         renderer.present_me_hud_frame();
     }
     renderer.wait_previous_frame();
-    if (chosen != amr::MeHudAction::None)
+    if (chosen != amr::MeHudAction::None && missing.empty())
         renderer.show_loading(loading, amr::me_loading_banner(profile.language));
     renderer.me_hud = nullptr;
     hud_stream.shutdown();
@@ -1399,6 +1403,19 @@ int main() {
                     target = Target::Exit;
                 }
                 continue;
+            }
+            // Without any voices a chapter cannot start: the player reads why, and is back at the main menu.
+            if (target != Target::SP00Qual && !replay && !route_boot) {
+                const char* id = target == Target::Story ? amr::me_chapter_id(chapter) : "SP00";
+                if (const auto missing = amr::me_missing_voices(root, id, profile.language); !missing.empty()) {
+                    report(file, "no voices: " + missing);
+                    run_title_screen(file, profile, chapters, chapter, loading, missing);
+                    loading.reset();  // the picture of the chapter that does not come
+                    order = {};
+                    resume_story = false;
+                    target = Target::Title;
+                    continue;
+                }
             }
             // Direct boot flags bypass the title renderer.
             if (!loading.ready()) {

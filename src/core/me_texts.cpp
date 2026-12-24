@@ -67,6 +67,22 @@ constexpr Row kTexts[] = {
      {"STICK D", "R STICK", "RECHTER STICK", "STICK DERECHO", "LEVETTA DESTRA", "PRAWA GAŁKA", "ПРАВЫЙ СТИК",
       "PRAVÁ PÁČKA", "JOBB KAR", "ANALÓGICO DIREITO"},
      "POL CZE HUN"},
+    {// NoVoices, above the name of the folder
+     {"Les sons du jeu ne sont pas sur la carte mémoire. Dossier manquant :",
+      "The sounds of the game are not on the memory card. Missing folder:",
+      "Die Sounds des Spiels sind nicht auf der Memory Card. Fehlender Ordner:",
+      "Los sonidos del juego no están en la tarjeta de memoria. Falta la carpeta:",
+      "I suoni del gioco non sono sulla scheda di memoria. Cartella mancante:",
+      "Na karcie pamięci nie ma dźwięków gry. Brakujący folder:",
+      "На карте памяти нет звуков игры. Отсутствует папка:",
+      "Na paměťové kartě nejsou zvuky hry. Chybějící složka:",
+      "A játék hangjai nincsenek a memóriakártyán. Hiányzó mappa:",
+      "Os sons do jogo não estão no cartão de memória. Pasta ausente:"},
+     "DEU ESN ITA POL RUS CZE HUN POR"},
+    {// MainMenu
+     {"Menu principal", "Main menu", "Hauptmenü", "Menú principal", "Menu principale", "Menu główne", "Главное меню",
+      "Hlavní menu", "Főmenü", "Menu principal"},
+     ""},
 };
 static_assert(std::size(kTexts) == size_t(MeText::Count));
 
@@ -164,6 +180,7 @@ bool shape(char32_t c, MeGlyph& g) {
         case '"': g = {0,0,10,10}; return true;
         case '/': g = {0,0,1,1,2,4,8,16,16}; return true;
         case '-': g[5] = 14; return true;
+        case '_': g[8] = 31; return true;
         case '+': g = {0,0,0,4,4,31,4,4}; return true;
         case '!': g = {0,0,4,4,4,4,4,0,4}; return true;
         case 0xa1: g = {0,0,4,0,4,4,4,4,4}; return true;

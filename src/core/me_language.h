@@ -38,6 +38,10 @@ std::string me_captions_path(const std::string& voices, const std::string& code)
 // The folder <dir>/<code> with the voices: of the language, else English, else any one. Empty: none.
 std::string me_voice_dir(const std::string& dir, MeHudLanguage language, const char* file = "audio.vap");
 
+// Before a chapter ("SP01a") starts: the folder of voices that is missing under <root>, the one of the language that would
+// speak. Empty: each part of the chapter has voices, of any language.
+std::string me_missing_voices(const std::string& root, const std::string& chapter, MeHudLanguage language);
+
 // The name in the content of settings.sav (core/ui/data_profile.cpp has the format): one more text setting,
 // with a number that the game does not have, so every build before this one passes over it.
 constexpr int32_t kMeLanguageSetting = 0x4d454c4e;

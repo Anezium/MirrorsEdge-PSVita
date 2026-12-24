@@ -127,6 +127,22 @@ std::string me_voice_dir(const std::string& dir, MeHudLanguage language, const c
     return {};
 }
 
+std::string me_missing_voices(const std::string& root, const std::string& chapter, MeHudLanguage language) {
+    std::string stage = chapter;
+    for (char& ch : stage) ch = char(ch >= 'A' && ch <= 'Z' ? ch + 32 : ch);
+    std::vector<std::string> parts{root + "/" + stage};
+    if (chapter == "SP00") parts = {root};
+    if (chapter == "SP01a") {  // the only one with voices beside each of its two parts
+        parts = {root + "/sp01_z0"};
+        if (there(root + "/sp01_z2")) parts.push_back(root + "/sp01_z2");
+    }
+    const bool speaks = language != MeHudLanguage::CZE && language != MeHudLanguage::HUN && language != MeHudLanguage::POR;
+    for (const auto& part : parts)
+        if (me_voice_dir(part + "/audio", language).empty())
+            return part + "/audio/" + me_language_code(speaks ? language : MeHudLanguage::INT);
+    return {};
+}
+
 std::string settings_language(const std::vector<uint8_t>& content) {
     Record found;
     if (!find(content, found) || !found.ours) return {};

@@ -24,6 +24,7 @@ The PC game has ten languages in our reach. The port had two, chosen in ten plac
 5. `menus.meup` holds the letters of a language under `<CODE>:<path>`. The scripts read `menus/<CODE>/UI_Fonts_Final.upk`.
 6. `me_texts.cpp` has every text that is ours, in ten languages. Its last column names the languages that a native reader has to check.
 7. A font is the one of the package that its path names (`font_of_package`). Its place is kept, so it is looked for once per font.
+8. Before a chapter starts, `me_missing_voices` looks for its voices. Without any, a page names the missing folder and goes back to the main menu; the program closed before.
 
 ## Why it is safe
 A language that is not on the card, a list that says nothing, a card from before the list and an unknown console all give a language that is there. Each step has a test in `test_me_language.cpp`.
@@ -53,7 +54,8 @@ No page takes a letter of another package, and pictures of the Polish, Russian, 
 - Unit tests of the choice at the start, of the name in `settings.sav` in both ways, and of the texts. `tests/test_me_languages.py` for the converter.
 - The start (MEASURED on the PC, `tools/me_language_check.py`, 32 of 32): the same function as the console (`me_language_start`), up to the main menu, with its fonts, its voices and its captions. Values -1 to 19 and 99 of the system setting; a language without its voices speaks English and shows English captions; one without its texts or its letters is not taken; an empty list is English; Czech and Hungarian start when they are first in the list.
 - The program for the console compiles and links with all of it. eboot.bin 5,297,851 bytes, beside 4,627,278 of release 90bd84ac: the difference is all the work since, not the languages alone.
-- Not done: nothing was run on the console. A card without any voices closes the program with the reason in its log (READ).
+- The page of the missing voices (MEASURED on the PC, unit test): each of the ten languages, inside the screen, and the keys that leave it. How the console goes to it and back is READ.
+- Not done: nothing was run on the console.
 
 ## Gain
 Ten languages in the place of two. No speed is gained or lost by design; not measured on the console. The size of all the sounds of a language on the card is not measured: one line of each was cooked.

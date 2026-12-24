@@ -53,7 +53,7 @@ def main(arguments):
         letters = rows.get("memory", [""])[-2:] == ["without picture 0", "of another package 0"]
         good = (done.returncode == 0 and rows.get("language", [""])[0] == language and said[0] == speaker and
                 (said[1] == "ready") == (speaker != "none") and (said[3] == (captions or language) or speaker == "none") and
-                menu and letters)
+                rows.get("missing") == [str(card / "audio" / language) if speaker == "none" else ""] and menu and letters)
         return "\t".join([name, f"console {console}", rows.get("language", ["?"])[0], "voices " + said[0], "captions " + said[3],
                           said[4], "good" if good else f"BAD: exit {done.returncode} menu {menu} letters {letters} "
                           + done.stderr.decode("utf-8", "replace")[-300:]])

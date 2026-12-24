@@ -415,7 +415,16 @@ MeHudLanguage MeHud::next_language(bool forward) const {
     return languages_[(size_t(here - languages_.begin()) + (forward ? 1 : n - 1)) % n];
 }
 
+void MeHud::message(MeText text, const std::string& detail) {
+    enter_game();
+    state_.menu = MeHudMenu::Message;
+    state_.title = me_text(text, state_.language);
+    state_.items = {detail, std::string("[") + me_text(MeText::Cross, state_.language) + "]  " + me_text(MeText::MainMenu, state_.language)};
+    state_.selection = 0;
+}
+
 void MeHud::refresh_menu() {
+    if (state_.menu == MeHudMenu::Message) return;
     const auto& labels = catalog().labels;
     const bool fr = state_.language == MeHudLanguage::FRA;
     state_.items.clear();
@@ -717,6 +726,8 @@ MeHudAction MeHud::press(MeHudKey key) {
     using Action = MeHudAction;
     if (state_.menu == MeHudMenu::Complete)
         return key == Key::Cross || key == Key::Start ? Action::QuitToMenu : Action::None;
+    if (state_.menu == MeHudMenu::Message)
+        return key == Key::Cross || key == Key::Circle || key == Key::Start ? Action::QuitToMenu : Action::None;
     if (state_.menu == MeHudMenu::None) {
         if (key == Key::Select) {
             state_.menu = MeHudMenu::Objectives;
@@ -862,6 +873,28 @@ void MeHud::draw(std::vector<MeHudRect>& out) const {
         rect(x, 16, 4, 34, runner_red);
         line(text, x + 14, 22, 2);
     };
+
+    if (state_.menu == MeHudMenu::Message) {
+        rect(0, 0, 960, 544, 0x081623ff);
+        rect(56, 120, 848, 304, paper);
+        rect(56, 120, 8, 304, runner_red);
+        int y = 152;
+        const auto lines = [&](const std::string& text, uint32_t color) {  // 64 letters wide
+            const auto letters = me_letters(text);
+            for (std::u32string_view rest(letters); !rest.empty() && y < 340; y += 28) {
+                size_t n = std::min<size_t>(rest.size(), 64);
+                if (const auto space = rest.rfind(' ', n); n < rest.size() && space != rest.npos && space) n = space;
+                line(rest.substr(0, n), 88, y, 2, color);
+                rest.remove_prefix(n);
+                while (!rest.empty() && rest[0] == ' ') rest.remove_prefix(1);
+            }
+        };
+        lines(state_.title, charcoal);
+        y += 16;
+        lines(state_.items[0], runner_red);
+        line(me_letters(state_.items[1]), 88, 376, 2, charcoal);
+        return;
+    }
 
     if (profile_ && state_.menu == MeHudMenu::Main) {
         const bool fr = state_.language == MeHudLanguage::FRA;
@@ -1249,7 +1282,7 @@ bool MeHud::draw_textured(const MeUiPack& pack, std::vector<MeHudSprite>& out) c
     const MeUiFont* small = pack.font(MeUiFontRole::Small);
     const MeUiFont* buttons = pack.font(MeUiFontRole::Buttons);
     if (!pack.valid() || !headline || !menu_font || !small_bold || !small || !buttons ||
-        !pack.sprite(MeUiSpriteId::White))
+        !pack.sprite(MeUiSpriteId::White) || state_.menu == MeHudMenu::Message)
         return false;
     // The pack has the letters of the west. Without the others the caller draws them with me_glyph.
     static constexpr struct { MeHudLanguage language; uint32_t letter; } kProbes[] = {

@@ -8,6 +8,7 @@
 #include "me_fade.h"
 #include "config.h"
 #include "me_save.h"
+#include "me_texts.h"
 
 namespace amr {
 
@@ -16,7 +17,7 @@ class AudioRuntime;
 class AudioMixer;
 class Kismet;
 
-enum class MeHudMenu { None, Pause, Main, Objectives, Options, Complete };
+enum class MeHudMenu { None, Pause, Main, Objectives, Options, Complete, Message };
 enum class MeHudKey { Up, Down, Left, Right, Cross, Circle, Start, Select };
 enum class MeHudAction {
     None, Pause, Resume, LastCheckpoint, Restart, Language, QuitToMenu, StartSP00, StartSP01, Objectives,
@@ -96,6 +97,8 @@ public:
     void tutorial_move_changed(uint8_t challenge, uint8_t move);
     void chapter_complete(MeChapter chapter);
     void enter_game();
+    // A page of its own that says `text`, then `detail`. Cross, circle and start answer QuitToMenu.
+    void message(MeText text, const std::string& detail);
     void set_resume_only(bool value) { resume_only_ = value; refresh_menu(); }
     void set_checkpoint_available(bool value) { checkpoint_available_ = value; refresh_menu(); }
     void set_health_ratio(float value);

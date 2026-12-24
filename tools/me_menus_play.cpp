@@ -441,6 +441,7 @@ int main(int argc, char** argv) try {
         MeTitle place(data, folders, code);
         place.start(&profile, save);
         voices(place, data, start.language);
+        std::cout << "missing\t" << me_missing_voices(data, "SP00", start.language) << '\n';
         next = 6;
         play(place.menus(), place.world(), [&] { return place.frame(pad); });
         return problems(place.runtime(), place.world()) ? 1 : 0;
