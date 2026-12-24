@@ -422,25 +422,6 @@ Vec3 force_space(const Module& m, const Component& c, const Lod& l, Vec3 v) {
     return m.flag2 ? mul(v,c.pose.scale) : v;
 }
 
-Vec3 primitive_direction(const Module& m, Random& rng, unsigned axis) {
-    Vec3 dir{};
-    for (unsigned attempt = 0; attempt < 64; ++attempt) {
-        float v[3]{};
-        for (unsigned i = 0; i < 3; ++i) {
-            const unsigned flags = (m.axes >> (i*2)) & 3u;
-            if (flags) {
-                const float u = rng.draw();
-                v[i] = flags == 3 ? 2*u-1 : flags == 1 ? u : -u;
-            }
-        }
-        dir = {v[0],v[1],v[2]};
-        if (axis == 3) return dir; // the sphere clamps by normalized direction
-        v[axis] = 0;
-        if (dot({v[0],v[1],v[2]}, {v[0],v[1],v[2]}) <= 1) return dir;
-    }
-    return unit(dir);
-}
-
 void add_velocity(Live& p, size_t i, Vec3 v, bool base) {
     p.velocity.set(i,add(p.velocity.get(i),v));
     if (base) p.base_velocity.set(i,add(p.base_velocity.get(i),v));
@@ -503,9 +484,9 @@ void apply_module(Emitter& e, const Component& c, size_t j, size_t i, bool birth
             const bool sphere = m.kind == Kind::Sphere;
             const unsigned axis = sphere ? 3 : std::min<unsigned>(m.mode,2);
             const Vec3 center = value(m.value,t);
+            const Vec3 dir = primitive_direction(m.axes,rng);
             const float radius = scalar(m.extra,t);
             const float height = sphere ? 0 : scalar(m.third,t);
-            const Vec3 dir = primitive_direction(m,rng,axis);
             const CylinderRules rules{axis,m.flag1,m.flag3};
             const Vec3 offset = sphere ? add(center,mul(m.flag1 || dot(dir,dir)>1 ? unit(dir) : dir,radius))
                                        : cylinder_offset(dir,center,radius,height,rules);

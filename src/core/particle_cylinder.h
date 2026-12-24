@@ -8,6 +8,19 @@
 // speed before VelocityScale. The caller draws the direction and turns `offset` to the world for an emitter in world space.
 namespace amr::particles {
 
+// UParticleModuleLocationPrimitiveBase::DetermineUnitDirection of the PC (0x00d6b830), for a sphere and a cylinder: one number
+// per axis, drawn for an axis that is not used too. Nothing is drawn again when the direction is longer than one: the caller
+// brings it back to the rim. `axes`: two bits per axis, positive then negative.
+template <class Random> Vec3 primitive_direction(unsigned axes, Random& rng) {
+    float v[3];
+    for (unsigned i = 0; i < 3; ++i) {
+        const unsigned way = axes >> (i * 2) & 3;
+        const float u = rng.draw();
+        v[i] = way == 3 ? u * 2.f - 1.f : way == 1 ? u : way == 2 ? -u : 0.f;
+    }
+    return {v[0], v[1], v[2]};
+}
+
 struct CylinderRules {
     unsigned axis = 2;  // HeightAxis
     bool surface_only = false, radial = false;
