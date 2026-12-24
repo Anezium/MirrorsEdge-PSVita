@@ -273,6 +273,44 @@ case('sequence_tick', 0x1220550, 0x122069F, 'src/core/animtree.cpp:3959',
      stubs={0x1311738: Stub('fmod', 0, fmod, '2'), 0x131172C: Stub('floor', 0, floor, 'd')}, globals={0x1F75D30: 0x3D088889}, shape=sequence_shape,
      title='UTdAnimNodeSequence::TickAnim with AdvanceBy, ScalePlayRate and OnAnimEnd', ignored={'self.CachedBoneAtoms+4': 'the pose of the last frame, ours keeps none in the node'})
 
+CLIP = {'self': 'TdAnimNodeSequence', 'mesh': 'TdSkeletalMeshComponent', 'pawn': 'TdBotPawn', 'clip': 'AnimSequence'}
+ONE_CLIP = {'self.SkelComponent': 'mesh', 'mesh.Owner': 'pawn', 'self.AnimSeq': 'clip'}
+case('clip_place', 0xD04500, 0xD045C4, 'src/core/animtree.cpp:me_set_position', CLIP,
+     [F('time', 'f', -1, 4, edges=[0.], far=False), F('fire', 'i', 0, 1), F('self.CurrentTime', 'f', 0, 3), F('self.PreviousTime', 'f', 0, 3), F('clip.SequenceLength', 'f', .1, 3, far=False),
+      F('self.NodeTotalWeight', 'f', 0, 1), F('self.NotifyWeightThreshold', 'f', 0, 1), F('self.bNoNotifies', 'b'), F('self.bLooping', 'b'), F('self.bCached', 'b', choices=[1])],
+     [('self.CurrentTime', 'f'), ('self.PreviousTime', 'f')], args=['time', 'fire'], host_args=[], refs=ONE_CLIP, arrays={'clip.Notifies': 0}, code=[(0xD02990, 0xD02C03)],
+     title='UAnimNodeSequence::SetPosition, without marks in the clip', ignored={'self.CachedBoneAtoms+4': 'the pose of the last frame, ours keeps none in the node'})
+case('clip_time', 0xD023D0, 0xD02407, 'src/core/animtree.cpp:me_playback_length', CLIP,
+     [F('clip.SequenceLength', 'f', .1, 3, far=False), F('clip.RateScale', 'f', .5, 2, edges=[1.]), F('self.Rate', 'f', -2, 2, edges=[0., 1.]), F('mesh.GlobalAnimRateScale', 'f', .5, 2, edges=[1.]),
+      F('self.SynchGroupName+0', 'i', choices=[0]), F('self.SynchGroupName+4', 'i', choices=[0])],
+     [('ret', 'f')], ret='f', refs=ONE_CLIP, host_args=[], code=[(0xD045D0, 0xD04676)], title='UAnimNodeSequence::GetAnimPlaybackLength with GetGlobalPlayRate, in no group')
+
+GROUP = 'self.Groups[0]'
+STEP = [f'seq{n}' for n in range(3)]
+
+
+def in_step(v, r):
+    for n in range(3):
+        length = v[f'clip{n}.SequenceLength'] = bits(max(real(v[f'clip{n}.SequenceLength']), .1))
+        v[f'seq{n}.CurrentTime'] = bits(r.choice([real(length) * r.random(), 0., real(length)]) if r.random() < .9 else real(v[f'seq{n}.CurrentTime']))
+
+
+case('synch_tick', 0xCF2480, 0xCF26F4, 'src/core/animtree.cpp:me_tick_synch_node',
+     {'self': 'AnimNodeSynch', 'mesh': 'TdSkeletalMeshComponent', 'pawn': 'TdBotPawn', **{k: 'TdAnimNodeSequence' for k in STEP}, **{f'clip{n}': 'AnimSequence' for n in range(3)}},
+     [F('dt', 'f', .001, .1, far=False), F('weight', 'f', choices=[0x3F800000]), F(f'{GROUP}.MasterNode', 'r:seq0'), F(f'{GROUP}.RateScale', 'f', .5, 2, edges=[1.]),
+      F(f'{GROUP}.bFireSlaveNotifies', 'b'), F(f'{GROUP}.bUseSharedMasterControlNode', 'b', choices=[0, 0, 0, 1]), F(f'{GROUP}.SharedMasterRelativePosition', 'f', 0, 1), F(f'{GROUP}.SharedMasterMoveDelta', 'f', 0, .1),
+      F('self.bRelevant', 'b'), F('pawn.Mesh', 'r:mesh')] +
+     [f for n in range(3) for f in (F(f'seq{n}.NodeTotalWeight', 'f', 0, 1, edges=[0., .99999, 1.], far=False), F(f'seq{n}.CurrentTime', 'f', 0, 3, far=False), F(f'seq{n}.PreviousTime', 'f', 0, 3), F(f'seq{n}.Rate', 'f', -2, 2, edges=[1., 0.], far=False),
+                                    F(f'seq{n}.SynchPosOffset', 'f', 0, 1, edges=[0., .5], far=False), F(f'seq{n}.bForceAlwaysSlave', 'b', choices=[0, 0, 1]), F(f'seq{n}.bPlaying', 'b', choices=[1, 1, 1, 0]), F(f'seq{n}.bLooping', 'b', choices=[1, 1, 1, 0]),
+                                    F(f'seq{n}.bNoNotifies', 'b', choices=[1]), F(f'seq{n}.bLoopingWithNotify', 'b', choices=[0]), F(f'seq{n}.NotifyWeightThreshold', 'f', 0, 1), F(f'seq{n}.bCauseActorAnimEnd', 'b', choices=[0]), F(f'seq{n}.bForceRefposeWhenNotPlaying', 'b', choices=[0]), F(f'seq{n}.bHasLockedAnimation', 'b', choices=[0]), F(f'seq{n}.bCached', 'b', choices=[1]),
+                                    F(f'seq{n}.SynchGroupName+0', 'i', choices=[0]), F(f'seq{n}.SynchGroupName+4', 'i', choices=[0]), F(f'clip{n}.SequenceLength', 'f', .1, 3, far=False), F(f'clip{n}.RateScale', 'f', .5, 2, edges=[1.], far=False))],
+     [(f'{GROUP}.MasterNode', 'r'), (f'{GROUP}.SharedMasterRelativePosition', 'f'), (f'{GROUP}.SharedMasterMoveDelta', 'f')] + [(f'seq{n}.{k}', t) for n in range(3) for k, t in (('CurrentTime', 'f'), ('PreviousTime', 'f'), ('bPlaying', 'b'))],
+     host='tick_synch', args=['dt', 'weight'], host_args=[], shape=in_step, blocks={'members': 12}, readable=['members'], arrays={'self.Children': 0, 'self.Groups': (1, 'Engine.AnimNodeSynch.SynchGroup'), **{f'clip{n}.Notifies': 0 for n in range(3)}, **{f'seq{n}.ParentNodes': 0 for n in range(3)}},
+     lists={f'{GROUP}.SeqNodes': ('members', 3)}, refs={'mesh.Owner': 'pawn', **{f'members+{4 * n}': f'seq{n}' for n in range(3)}, **{f'seq{n}.SkelComponent': 'mesh' for n in range(3)}, **{f'seq{n}.TdPawnOwner': 'pawn' for n in range(3)}, **{f'seq{n}.AnimSeq': f'clip{n}' for n in range(3)}},
+     code=[(0xCEDEF0, 0xCEDF3E), (0xCEFA60, 0xCEFAD4), (0xCEED00, 0xCEEDAD), (0x12101B0, 0x12101F8), (0xD02FB0, 0xD031FB), (0xD02990, 0xD02C03), (0x41E0B0, 0x41E0CF), (0x120E040, 0x120E07C), (0xD028D0, 0xD0298D)],
+     stubs={0x1311738: Stub('fmod', 0, fmod, '2'), 0x131172C: Stub('floor', 0, floor, 'd')}, globals={0x1F75D30: 0x3D088889, 0x2020740: 0},
+     title='UAnimNodeSynch::TickAnim with its master, the relative place and AdvanceBy of each clip', ignored={f'seq{n}.CachedBoneAtoms+4': 'the pose of the last frame, ours keeps none in the node' for n in range(3)})
+
 
 # Blends that write the weights themselves.
 def rand(m, this, args):

@@ -189,6 +189,26 @@ TEST(pose_plan_mask_mixes_rotations_in_the_space_of_the_body) {
     CHECK(!mask.set_body({0, 200}, rig.mesh) && mask.body.empty());
 }
 
+// 00CF56F0: root 0, hips 1, legs 2 and 3, spine 4, head 5, arm 6. The list of the edge compares each bone with the one
+// before it, and holds every parent.
+TEST(pose_plan_makes_a_mask_from_its_first_bones) {
+    SkelMesh mesh;
+    for (const int parent : {-1, 0, 1, 1, 1, 4, 4}) {
+        mesh.bones.emplace_back();
+        mesh.bones.back().parent = parent;
+    }
+    BoneMask mask;
+    mask.weight.assign(108, 1.f);  // of another body
+    CHECK(mask.set_branches({4}, false, mesh) == (std::vector<uint8_t>{0, 1, 4}));
+    CHECK(mask.weight == (std::vector<float>{0, 0, 0, 0, 1, 1, 1}));
+    CHECK(mask.none.has(3) && !mask.all.has(3) && mask.all.has(4) && !mask.none.has(4));
+    CHECK(mask.set_branches({4}, true, mesh) == (std::vector<uint8_t>{0, 1, 4, 5}));  // only what hangs from it
+    CHECK(mask.weight == (std::vector<float>{0, 0, 0, 0, 0, 1, 1}));
+    CHECK(mask.set_branches({2, 5}, false, mesh) == (std::vector<uint8_t>{0, 1, 2, 3, 4, 5, 6}));
+    CHECK(mask.set_branches({0}, false, mesh).empty());
+    CHECK(mask.set_branches({}, false, mesh).empty() && mask.none.has(6));
+}
+
 TEST(pose_plan_gives_a_bone_alone_the_same_bytes_in_the_space_of_the_body) {
     Rig rig;
     CHECK(rig.mask.set_body({0, 1, 2, 4, 9}, rig.mesh));

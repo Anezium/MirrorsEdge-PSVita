@@ -149,6 +149,35 @@ BoneXform mask_bone(const PoseAcc& a, const PoseAcc& b, size_t bone, const BoneX
     return x;
 }
 
+void BoneMask::sort_bones() {
+    none = all = {};
+    for (size_t b = 0; b < BoneSet::limit; ++b) {
+        const float share = b < weight.size() ? weight[b] : 1.f;
+        if (share == 0.f) none.set(b);
+        if (share == 1.f) all.set(b);
+    }
+}
+
+std::vector<uint8_t> BoneMask::set_branches(const std::vector<int>& first, bool below, const SkelMesh& mesh) {
+    const size_t count = mesh.bones.size();
+    const auto starts = [&](int bone) { return std::find(first.begin(), first.end(), bone) != first.end(); };
+    weight.assign(count, 0.f);
+    std::vector<uint8_t> edge(count, 0);
+    for (size_t b = 0; b < count; ++b) {
+        const int parent = mesh.bones[b].parent;
+        if (below ? b && starts(parent) : starts(int(b))) weight[b] = 1.f;
+        else if (b && parent >= 0) weight[b] = weight[size_t(parent)];
+        // The PC compares with the bone before it in the list, not with the parent.
+        if (b && weight[b] != weight[b - 1])
+            for (int up = int(b); up >= 0 && !edge[size_t(up)]; up = mesh.bones[size_t(up)].parent) edge[size_t(up)] = 1;
+    }
+    sort_bones();
+    std::vector<uint8_t> bones;
+    for (size_t b = 0; b < count; ++b)
+        if (edge[b]) bones.push_back(uint8_t(b));
+    return bones;
+}
+
 bool BoneMask::set_body(const std::vector<uint8_t>& bones, const SkelMesh& mesh) {
     body.clear();
     turned = {};

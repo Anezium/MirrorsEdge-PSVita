@@ -246,6 +246,11 @@ struct BoneMask {
     // the component. Empty when the node mixes every bone against its parent.
     std::vector<BodyBone> body;
     BoneSet turned;  // of these, the ones where it makes a difference
+    // The bones of `weight` that are exactly 0 or 1.
+    void sort_bones();
+    // 00CF56F0: 1 for the first bones of the branches and all that hangs from them, 0 for the rest. With `below` only what
+    // hangs from the first bones. Returns the list for set_body.
+    std::vector<uint8_t> set_branches(const std::vector<int>& first, bool below, const SkelMesh& mesh);
     // False if the list does not fit the skeleton: it then stays empty.
     bool set_body(const std::vector<uint8_t>& bones, const SkelMesh& mesh);
 };
