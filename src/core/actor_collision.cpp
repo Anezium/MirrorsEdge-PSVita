@@ -4261,6 +4261,16 @@ const BodySet& body_set(World& w, AnimTreeRuntime& tree, Object* asset, Object* 
 // USkeletalMeshComponent::LineCheck -> UPhysicsAsset::LineCheck. The pawn's
 // movement cylinder does not bound the animated limbs. A hit later than
 // `latest` may stay out, because it changes nothing for the caller.
+// No point of a body of this mesh is further than this from the actor. Negative: not known.
+// It allows for rotation, scale removal and float roundoff.
+float skeletal_reach(World& w, Object* actor, Object* component, Object* mesh, AnimTreeRuntime& tree, const BodySet& set, float scale) {
+    const float reach = tree.trace_reach(actor, mesh);
+    if (reach < 0.f) return -1.f;
+    const auto shift = vsub(w.get_vec(component, "Translation"), w.get_vec(actor, "PrePivot"));
+    const float draw = std::fabs(w.get_vec(actor, "DrawScale3D").x * w.get_float(actor, "DrawScale"));
+    return 1.f + 1.01f * (draw * detmath::sqrt(dot3(shift, shift)) + scale * (reach + set.reach));
+}
+
 void skeletal_line_check(World& w, Object* actor, Object* component, const ActorLineTrace& script,
                          Vec3 start, Vec3 end, float latest, CollisionHit& best) {
     if (!component || !script_shape_enabled(actor, component, {}, &script)) return;
@@ -4301,17 +4311,12 @@ void skeletal_line_check(World& w, Object* actor, Object* component, const Actor
         float radius;
         if (balls && tree->body_ball(actor, mesh, set->bodies, scale.x, true, &centre, &radius)) {
             reject = clear(centre, radius);
-        } else if (const float reach = tree->trace_reach(actor, mesh); reach >= 0.f) {
-            const auto shift = vsub(w.get_vec(component, "Translation"), w.get_vec(actor, "PrePivot"));
+        } else if (const float r = skeletal_reach(w, actor, component, mesh, *tree, *set, scale.x); r >= 0.f) {
             const auto at = w.get_vec(actor, "Location");
-            const float draw = std::fabs(a.x * w.get_float(actor, "DrawScale"));
-            // Allow for rotation, scale removal and float roundoff.
-            const float r = 1.f + 1.01f * (draw * detmath::sqrt(dot3(shift, shift)) + scale.x * (reach + set->reach));
             auto outside = [r](float x, float y, float c) {
                 return (x < c-r && y < c-r) || (x > c+r && y > c+r);
             };
-            // No point of a body is further than r from the actor. The box
-            // keeps nearly everything along a diagonal shot.
+            // The box keeps nearly everything along a diagonal shot.
             reject = outside(start.x,end.x,at.x) || outside(start.y,end.y,at.y) || outside(start.z,end.z,at.z) ||
                      (measured && !skel_ray_slow && clear(at, r));
             if (!reject && balls && tree->body_ball(actor, mesh, set->bodies, scale.x, false, &centre, &radius))
@@ -4749,7 +4754,10 @@ bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
         if (perf::on) perf::bump(perf::kTraceCandidate);
         return true;
     };
-    if (const auto* gates = only_blocking && script ? TouchBroadphase::blockers(w, false) : nullptr) {
+    if (script && script->among) {
+        for (Object* other : *script->among)
+            if (consider(other)) break;
+    } else if (const auto* gates = only_blocking && script ? TouchBroadphase::blockers(w, false) : nullptr) {
         for (const auto& gate : *gates)
             if (gate.enabled() && !far(gate.actor, gate.place) && consider(gate.actor)) break;
     } else if (const auto* list = places ? TouchBroadphase::places(w) : nullptr) {
@@ -4764,6 +4772,46 @@ bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
     return found;
 }
 
+std::vector<Object*> actor_trace_candidates(World& w, Object* self, bool only_blocking, const ActorLineTrace& script,
+                                            const Vec3& centre, const Vec3& half) {
+    // True when no body of the pawn comes near the box. The same bound as for one ray.
+    const float box = detmath::sqrt(dot3(half, half));
+    const auto bodies_far = [&](Object* pawn) {
+        if (me_skel_slow) return false;
+        const Vec3 away = vsub(centre, w.get_vec(pawn, "Location")), a = w.get_vec(pawn, "DrawScale3D");
+        for (const char* name : {"Mesh3p", "Mesh"}) {
+            auto* component = w.get_object(pawn, name);
+            if (!component) continue;
+            auto* mesh = w.get_object(component, "SkeletalMesh");
+            auto* asset = w.get_object(component, "PhysicsAsset");
+            auto* tree = animtree_runtime(w, component);
+            const auto setups = apt::property(asset, "BodySetup");
+            const Vec3 b = w.get_vec(component, "Scale3D");
+            const float scale = a.x * b.x * w.get_float(pawn, "DrawScale") * w.get_float(component, "Scale");
+            if (!mesh || !tree || !asset || !asset->package || !setups.array().num || !(scale > 0.f) || a.x != a.y ||
+                a.y != a.z || b.x != b.y || b.y != b.z) return false;
+            const auto& set = body_set(w, *tree, asset, mesh, setups);
+            const float reach = set.reach < 0.f ? -1.f : skeletal_reach(w, pawn, component, mesh, *tree, set, scale);
+            const float room = reach + box;
+            if (!(reach >= 0.f && dot3(away, away) > room * room)) return false;
+        }
+        return true;
+    };
+    const auto* list = !actor_scan_slow && w.linker().profile() == GameProfile::MirrorsEdge ? TouchBroadphase::places(w) : nullptr;
+    const auto& actors = w.motion_candidates();
+    std::vector<Object*> out;
+    for (size_t i = 0; i < actors.size(); ++i) {
+        Object* other = actors[i];
+        const auto* place = list && other ? &(*list)[i] : nullptr;
+        if (place && place->no_script) continue;
+        const bool clear = place && place->clear(other, centre, centre, half);
+        if (clear && !place->pawn) continue;
+        if (!trace_actor_candidate(w, other, self, only_blocking, &script)) continue;
+        if (clear && bodies_far(other)) continue;
+        out.push_back(other);
+    }
+    return out;
+}
 
 namespace { void forget_pairs(const ObjectSet& removed); }
 

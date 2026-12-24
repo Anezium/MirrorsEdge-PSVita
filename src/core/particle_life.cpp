@@ -17,7 +17,12 @@
 #include "detmath.h"
 #include "linker.h"
 #include "natives_engine.h"
+#include "actor_collision.h"
+#include "audio_runtime.h"
+#include "movement.h"
+#include "natives_engine.h"
 #include "package.h"
+#include "particle_collision.h"
 #include "particle_program.h"
 #include "particle_source.h"
 #include "ue_math.h"
@@ -181,6 +186,21 @@ struct ParticleLife::Instance {
         Vec3 location{}, velocity{}, base_velocity{}, acceleration{};
     };
     std::vector<Particle> live;
+    // What only the particles that meet the world need, in the order of `live`.
+    struct Meeting {
+        Vec3 old{}, size{}, base_size{}, damping{}, damping_rotation{};
+        uint32_t flags = 0;
+        int32_t left = 0;
+        float delay = 0;
+    };
+    std::vector<Meeting> meetings;
+    void remove(size_t i) {  // the last one takes the place, as in KillParticles
+        std::swap(live[i], live.back());
+        live.pop_back();
+        if (meetings.size() <= live.size()) return;
+        std::swap(meetings[i], meetings[live.size()]);
+        meetings.resize(live.size());
+    }
     Vec3 location{}, old_location{};
     Random rng;
     std::vector<Random> module_streams;
@@ -1475,8 +1495,7 @@ void ParticleLife::tick_instance(Record& r, size_t slot, float dt, bool suppress
     // KillParticles: swap the dead index to the back of the active list.
     for (size_t i = e.live.size(); i-- > 0;) {
         if (!(e.live[i].relative > 1.f)) continue;
-        std::swap(e.live[i], e.live.back());
-        e.live.pop_back();
+        e.remove(i);
     }
     if (!e.halt && !suppress && e.time >= 0.f &&
         (lod.loops == 0 || e.loops < lod.loops || e.seconds < e.duration * float(lod.loops) || first))
@@ -1561,6 +1580,7 @@ void ParticleLife::birth(Record& r, size_t slot, float spawn_time, float interpo
     const bool spatial = r.program->completion == apt::Completion::FullScalar;
     const Parameters params{r.component};
     Instance::Particle p;
+    Instance::Meeting meeting;
     if (!lod.local) p.location = e.location;
     for (size_t i = 0; i < lod.modules.size(); ++i) {
         const Module& m = lod.modules[i];
@@ -1633,6 +1653,21 @@ void ParticleLife::birth(Record& r, size_t slot, float spawn_time, float interpo
             p.base_velocity = add(p.base_velocity, mul(a, spawn_time));
             break;
         }
+        case Kind::Size: {
+            const Vec3 size = m.value.value(e.time, rng, params);
+            meeting.size = add(meeting.size, size);
+            meeting.base_size = add(meeting.base_size, size);
+            break;
+        }
+        case Kind::Collision: {  // PC 0x00f6ad70
+            const auto& c = *m.collision;
+            meeting.damping = c.damping.value(e.time, rng, params);
+            meeting.damping_rotation = c.damping_rotation.value(e.time, rng, params);
+            meeting.left = int32_t(c.max.scalar(e.time, rng, params));
+            meeting.delay = c.delay.scalar(e.time, rng, params);
+            if (meeting.delay > spawn_time) meeting.flags |= kParticleCollisionWaits;
+            break;
+        }
         case Kind::Sibling: {
             for (size_t k = 0; !m.source.none() && k < r.instances.size(); ++k) {
                 if (!r.instances[k] || r.program->slots[k].name != m.source) continue;
@@ -1664,6 +1699,11 @@ void ParticleLife::birth(Record& r, size_t slot, float spawn_time, float interpo
     }
     if (!lod.local && dot(sub(e.old_location, e.location), sub(e.old_location, e.location)) > 1.f)
         p.location = add(p.location, mul(sub(e.old_location, e.location), interpolation));
+    if (lod.collides) {
+        meeting.old = p.location;  // PC 0x01093280
+        e.meetings.resize(e.live.size());
+        e.meetings.push_back(meeting);
+    }
     p.location = add(p.location, mul(p.velocity, spawn_time));
     // Allocate only once an emitter actually births a particle. A modest
     // initial slab avoids repeated 1/2/4/8 growth on low-rate emitters.
@@ -1675,6 +1715,10 @@ void ParticleLife::spatial_update(Record& r, size_t slot, float dt) {
     Instance& e = *r.instances[slot];
     const Lod& lod = r.program->slots[slot].lods[size_t(e.lod)];
     const Parameters params{r.component};
+    if (lod.collides) {
+        e.meetings.resize(e.live.size());
+        for (auto& meeting : e.meetings) meeting.size = meeting.base_size;
+    }
     for (size_t i = 0; i < lod.modules.size(); ++i) {
         const Module& m = lod.modules[i];
         Random& rng = e.rng;
@@ -1686,11 +1730,17 @@ void ParticleLife::spatial_update(Record& r, size_t slot, float dt) {
             for (size_t k = e.live.size(); k-- > 0;) {
                 const Vec3 at = lod.local ? r.pose.normal(e.live[k].location) : e.live[k].location;
                 if (!killed_by_height(at.z, height, m.flag1)) continue;
-                std::swap(e.live[k], e.live.back());
-                e.live.pop_back();
+                e.remove(k);
             }
             break;
         }
+        case Kind::SizeLife:
+            for (size_t k = 0; k < e.meetings.size(); ++k) {
+                const Vec3 v = m.value.value(e.live[k].relative, rng, params);
+                e.meetings[k].size = mul(e.meetings[k].size, {m.flag1 ? v.x : 1, m.flag2 ? v.y : 1, m.flag3 ? v.z : 1});
+            }
+            break;
+        case Kind::Collision: meet_world(r, slot, m, dt); break;
         case Kind::Acceleration:
             for (auto& p : e.live) {
                 p.velocity = add(p.velocity, mul(p.acceleration, dt));
@@ -1733,7 +1783,145 @@ void ParticleLife::spatial_update(Record& r, size_t slot, float dt) {
         default: break;
         }
     }
-    for (auto& p : e.live) p.location = add(p.location, mul(p.velocity, dt));
+    if (!lod.collides) {
+        for (auto& p : e.live) p.location = add(p.location, mul(p.velocity, dt));
+        return;
+    }
+    for (size_t k = 0; k < e.live.size(); ++k) {  // PC 0x01093530
+        auto& p = e.live[k];
+        e.meetings[k].old = p.location;
+        if (!(e.meetings[k].flags & (kParticleFrozen | kParticleKeepsPlace))) p.location = add(p.location, mul(p.velocity, dt));
+    }
+}
+
+// --- particles that meet the world ------------------------------------------
+
+namespace {
+
+// UWorld::SingleLineCheck (PC 0x00c14910) with the flags of the module. Bit 0x20 lets the targets of a projectile through,
+// before the blocking bit is looked at (AActor::ShouldTrace, 0x00b92180). Nothing moves between the particles of one tick:
+// their rays share the list of the actors and the movers nearby.
+struct ParticleRays {
+    World& w;
+    Object* source;
+    ActorLineTrace policy{source, ActorTraceTargets::Projectile};
+    CollisionActorFilter filter;
+    std::vector<Object*> actors;
+    uint64_t batch = 0;
+
+    ParticleRays(World& world, Object* from, Vec3 low, Vec3 high) : w(world), source(from) {
+        policy.flags = 0x20ff;
+        filter = blocking_volume_trace_filter(source, policy.flags);
+        // Two units more on each side than the rays need.
+        actors = actor_trace_candidates(w, source, false, policy, mul(add(low, high), .5f), add(mul(sub(high, low), .5f), {2, 2, 2}));
+        policy.among = &actors;
+        if (auto* geometry = collision_world()) batch = geometry->next_sweep_batch();
+    }
+    ParticleRays(const ParticleRays&) = delete;
+
+    bool check(Vec3 start, Vec3 end, CollisionHit* hit) {
+        policy.latest = 1;
+        bool found = false;
+        if (auto* geometry = collision_world()) {
+            auto query = policy.geometry_query();
+            query.material = query.retail_kdop = query.nearby_movers = true;
+            query.sweep_batch = batch;
+            query.filter = filter ? &filter : nullptr;
+            found = geometry->line_trace(start, end, {}, hit, nullptr, -2.f, false, SweepContact::Any, &query);
+            if (found) {
+                adjust_retail_trace_hit(*hit, start, end);
+                policy.latest = hit->time;
+                if (hit->source == CollisionSource::Bsp) hit->actor = w.world_info();
+            }
+        }
+        CollisionHit other;
+        if (actor_trace(w, source, start, end, {}, false, &other, &policy) && (!found || other.time <= hit->time)) {
+            *hit = other;
+            found = true;
+        }
+        return found;
+    }
+};
+
+} // namespace
+
+void ParticleLife::meet_world(Record& r, size_t slot, const Module& m, float dt) {
+    const auto& c = *m.collision;
+    if (!r.owner || (c.drop_detail && get_flag(world_.world_info(), "bDropDetail"))) return;
+    Instance& e = *r.instances[slot];
+    CollisionSpace space;
+    space.local = r.program->slots[slot].lods[size_t(e.lod)].local;
+    space.scale = r.pose.scale;
+    if (space.local) {
+        const Vec3 origin = r.pose.origin;
+        for (int i = 0; i < 3; ++i) {
+            const Vec3 axis = r.pose.axes[i];
+            const float size = (&r.pose.scale.x)[i], part = size != 0 ? 1.f / size : 0.f;
+            const Vec3 row = mul(axis, size), column = mul(axis, part);
+            for (int k = 0; k < 3; ++k) {
+                space.world[i][k] = (&row.x)[k];
+                space.inverse[k][i] = (&column.x)[k];
+            }
+            space.world[i][3] = space.inverse[i][3] = 0;
+            space.world[3][i] = (&origin.x)[i];
+            space.inverse[3][i] = -dot(origin, column);
+        }
+        space.world[3][3] = space.inverse[3][3] = 1;
+    }
+    // First where each of them looks: no ray changes the next one.
+    struct Asked {
+        size_t at;
+        CollidingParticle particle;
+        CollisionRay ray;
+    };
+    std::vector<Asked> asked;
+    Vec3 low{}, high{};
+    for (size_t k = e.live.size(); k-- > 0;) {
+        const auto& p = e.live[k];
+        auto& meeting = e.meetings[k];
+        Asked a{k, {}, {}};
+        auto& now = a.particle;
+        now.old = meeting.old, now.location = p.location, now.size = meeting.size;
+        now.base_velocity = p.base_velocity, now.velocity = p.velocity;
+        now.relative = p.relative, now.flags = meeting.flags;
+        now.damping = meeting.damping, now.damping_rotation = meeting.damping_rotation;
+        now.left = meeting.left, now.delay = meeting.delay;
+        const bool asks = collision_ray(now, c.rules, space, dt, &a.ray);
+        meeting.flags = now.flags;
+        if (!asks) continue;
+        if (asked.empty()) low = high = a.ray.from;
+        for (const Vec3 end : {a.ray.from, a.ray.end}) {
+            low = {std::min(low.x, end.x), std::min(low.y, end.y), std::min(low.z, end.z)};
+            high = {std::max(high.x, end.x), std::max(high.y, end.y), std::max(high.z, end.z)};
+        }
+        asked.push_back(a);
+    }
+    if (asked.empty()) return;
+    collision_rays_ += asked.size();
+    ParticleRays rays(world_, r.owner, low, high);
+    for (auto& [k, now, ray] : asked) {
+        auto& p = e.live[k];
+        auto& meeting = e.meetings[k];
+        CollisionHit hit;
+        if (!rays.check(ray.from, ray.end, &hit)) continue;
+        if (c.sound)
+            if (auto* cue = !hit.actor ? nullptr : landing_sound(world_, component_hit_physical_material(world_, hit),
+                                                                 c.default_material.empty() ? nullptr : world_.linker().find(c.default_material), c.sound_kind)) {
+                ++collision_sounds_;
+                if (auto* audio = audio_instance(vm_))
+                    audio->actor_play_sound(world_.world_info(), cue, &hit.location, true, nullptr, SoundTie::Loose);
+            }
+        const CollisionContact contact{hit.normal, hit.time, hit.actor && hit.actor->is_a(world_.pawn_class())};
+        const auto result = collide(now, c.rules, space, ray, contact);
+        if (result.killed) {
+            e.remove(k);
+            continue;
+        }
+        if (result.bounced && c.push && hit.component)
+            world_.note_once("a particle would push what it hits: the engine has no AddImpulse on a component yet");
+        p.location = now.location, p.velocity = now.velocity, p.base_velocity = now.base_velocity;
+        meeting.flags = now.flags, meeting.left = now.left;
+    }
 }
 
 // --- completion ------------------------------------------------------------

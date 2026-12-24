@@ -9456,7 +9456,8 @@ TEST(me_flight_weapon_effects_find_their_templates) {
     });
     game.ticks(70);
     size_t shell_slots = 0, shells = 0, flash_slots = 0;
-    for (int i = 0; i < 30; ++i) {
+    uint64_t rays = w.particle_life()->collision_rays(), most = 0;
+    for (int i = 0; i < 150; ++i) {
         w.set_float(game.pawn(), "Health", 100.f);
         game.ticks(1, MeSquare, false);
         auto* held = w.get_object(game.pawn(), "Weapon");
@@ -9465,7 +9466,15 @@ TEST(me_flight_weapon_effects_find_their_templates) {
         shell_slots = std::max(shell_slots, w.particle_life()->instance_slots(shell));
         shells = std::max(shells, w.particle_life()->live_particles(shell));
         flash_slots = std::max(flash_slots, w.particle_life()->instance_slots(flash));
+        const auto now = w.particle_life()->collision_rays();
+        most = std::max(most, now - rays);
+        rays = now;
     }
+    // A shell lives 2 s: at this rate of fire about 17 of them are there at once, and each asks one ray in a tick.
+    std::printf("shells: at most %zu alive and %llu rays in a tick, %llu landings heard\n", shells, (unsigned long long)most,
+                (unsigned long long)w.particle_life()->collision_sounds());
+    CHECK(most > 5 && most <= shells);
+    CHECK(w.particle_life()->collision_sounds() > 5);
     CHECK_EQ(shell_slots, size_t(1));
     CHECK_EQ(flash_slots, size_t(16));
     CHECK(shells > 0);
