@@ -734,6 +734,7 @@ void batch_case(BatchCase mode, int binding_steps = 0) try {
                 [&, name = name, needs = needs](const Levels& batch, bool begin, bool wait) {
                     CHECK(batch == Levels{name} && !started);
                     CHECK_EQ(begin, !asked);
+                    if (begin) CHECK_EQ(frame, bound + !at_once);  // the bind has used the time of its tick
                     CHECK_EQ(wait, at_once && !begin);
                     ++asked;
                     return !never && !at_once && frame >= bound + needs;

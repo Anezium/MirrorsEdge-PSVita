@@ -967,7 +967,8 @@ struct Streaming::Slice {
     unsigned pass = 0;
     bool started = false, progress = false, synthesized = false;
     bool visible = false, rebound = false, binding = false;
-    bool ready = true, held_up = false;  // see ArrivalHooks::ready. held_up: the last visit stopped there
+    // See ArrivalHooks::ready. ask: the other thread knows nothing yet. held_up: the last visit stopped there.
+    bool ask = false, ready = true, held_up = false;
     uint64_t asked = 0;                  // when it was asked, on the clock of the streaming
     uint64_t revision = 0, waiting = 0;
     LevelStreamGate::Ticket gate = 0;
@@ -1538,7 +1539,7 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions, bool 
         // On the PC one visit does the whole arrival. While a film holds the
         // player, the rest of that visit goes on in the next tick as well.
         const bool resume = slice_->binding || player_held_;
-        if (resume || visits_.eligible()) {
+        if (resume || slice_->ask || visits_.eligible()) {
             publish_slice(slice_units_, deadline);
             // The visit is not over: it goes on as soon as the other thread is ready.
             if (slice_ && slice_->held_up) return;
@@ -1653,6 +1654,16 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions, bool 
 bool Streaming::startup_ready(Slice& job, const ArrivalHooks::Levels& levels, uint64_t deadline) {
     constexpr uint64_t kPatienceUs = 2'000'000;
     job.held_up = false;
+    if (job.ask) {
+        const auto after = wall_us();
+        job.ask = false;
+        job.asked = clock();
+        job.ready = arrivals_.ready(levels, true, false);
+        log_slice("ask", levels.front(), 0, after);
+        // The start is a tick of its own.
+        job.held_up = deadline && !model_;
+        if (job.held_up) return false;
+    }
     if (job.ready) return true;
     // Without a deadline the arrival is one step, and the tick is the same whatever the speed of the thread.
     job.ready = arrivals_.ready(levels, false, !deadline || model_) || !deadline || model_ ||
@@ -1998,11 +2009,13 @@ void Streaming::publish_slice(unsigned remaining, uint64_t deadline) {
             } else arrivals_.prepare(levels);
             log_slice("collision", name, unsigned(pre.objects.size()), after);
             debit(unsigned(pre.objects.size()));
-            if (arrivals_.ready) {
-                job.asked = clock();
-                job.ready = arrivals_.ready(levels, true, false);
-            }
+            job.ask = bool(arrivals_.ready);
             if (deadline && !visits_.eligible() && !player_held_) remaining = 0;
+            // The bind has used the time of this tick, so the next one asks. A visit with time left goes on there.
+            if (job.ask && deadline && !model_ && remaining) {
+                job.held_up = true;
+                remaining = 0;
+            }
             job.next();
         }
         if (job.phase == Slice::Startup && remaining && startup_ready(job, levels, deadline)) {
