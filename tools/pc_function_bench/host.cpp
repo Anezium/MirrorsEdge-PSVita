@@ -64,6 +64,7 @@ struct Place {
     const Property* prop = nullptr;
     char kind = 0;
     Object* target = nullptr;
+    bool same = false;  // is it this object?
     uint32_t* word = nullptr;
 
     void put(uint32_t v) const {
@@ -78,15 +79,33 @@ struct Place {
         if (word) return *word;
         if (kind == 'b') return bool_get(prop, at);
         if (kind == 'y') return *at;
-        if (kind == 'r') { Object* o; std::memcpy(&o, at, sizeof o); return o != nullptr; }
+        if (kind == 'r' || same) { Object* o; std::memcpy(&o, at, sizeof o); return same ? o == target : o != nullptr; }
         std::memcpy(&v, at, 4);
         return v;
     }
-    size_t size() const { return word ? 0 : kind == 'y' ? 1 : kind == 'r' ? sizeof(Object*) : 4; }
-    uint32_t mask() const { return kind == 'b' ? prop->bool_mask : ~0u; }
+    size_t size() const { return word ? 0 : same ? sizeof(Object*) : kind == 'y' ? 1 : kind == 'r' ? sizeof(Object*) : 4; }
+    uint32_t mask() const { return kind == 'b' && !same ? prop->bool_mask : ~0u; }
 };
 
+// Where a word of a structure of the PC is in ours: a reference takes 4 bytes there.
+size_t our_offset(const Struct* type, size_t at) {
+    size_t pc = 0;
+    for (const Property* p : type->all_props) {
+        const bool reference = p->pk == PropKind::Object || p->pk == PropKind::Component;
+        const size_t size = reference ? 4 : size_t(p->size());
+        if (at < pc + size) return size_t(p->offset) + at - pc;
+        pc += size;
+    }
+    throw std::runtime_error("outside the structure");
+}
+
 Place place(Bench& b, const std::string& key, const std::string& kind) {
+    if (const auto is = key.find('='); is != std::string::npos && key.compare(0, 4, "ret=")) {
+        Place p = place(b, key.substr(0, is), "r");
+        p.same = true;
+        p.target = b.object(key.substr(is + 1));
+        return p;
+    }
     const auto plus = key.find('+'), bracket = key.find('['), dot = key.find('.');
     const std::string path = key.substr(0, std::min(plus, bracket)), label = path.substr(0, dot);
     Place p;
@@ -110,7 +129,11 @@ Place place(Bench& b, const std::string& key, const std::string& kind) {
             p.at = static_cast<uint8_t*>(a.data) + n * prop_element_stride(prop_inner(p.prop));
         } else p.at += n * p.prop->elem_size;
     }
-    if (plus != std::string::npos) p.at += std::stoi(key.substr(plus + 1));
+    if (plus != std::string::npos) {
+        const auto n = size_t(std::stoi(key.substr(plus + 1)));
+        const auto* type = pk == PropKind::Struct ? prop_struct_type(p.prop) : nullptr;
+        p.at += type ? our_offset(type, n) : n;
+    }
     if ((p.kind == 'b') != (pk == PropKind::Bool) || (p.kind == 'y') != (pk == PropKind::Byte))
         throw std::runtime_error("another kind of field: " + key);
     if (p.kind == 'r' && kind.size() > 2) p.target = b.object(kind.substr(2));

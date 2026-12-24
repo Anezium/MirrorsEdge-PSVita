@@ -495,3 +495,70 @@ case('update_anchor', 0x11E7EC0, 0x11E7EFE, 'src/core/me_navigation.cpp', {'self
      refs={'self.Pawn': 'pawn', 'self.myPawn': 'pawn'}, stubs={0x11E7F00: count_event('SetBestAnchor'), 0x11E7890: count_event('NoReachableAnchor')})
 case('wall_is_wide', 0x11EAF30, 0x11EAF4B, 'src/core/me_navigation.cpp', {'self': 'TdAI_Riot', 'other': 'TdAI_Riot'},
      [F(f'self.Clients[{n}]', 'r:other') for n in range(5)], [('ret', 'b')], title='ATdAI_Riot::IsWide', ret='b', host='native:IsWide', arrays={'self.Clients': 5})
+
+# The background sound of a place. Three addresses that the case never runs stand for the virtual functions.
+DEVICE, SET_VOLUME, SET_FILTER = 0xFE1040, 0xFE10C0, 0xF7F0B0
+
+
+def rows_of_groups(m):
+    rows = [struct.unpack('<3f', m.uc.mem_read(m.spans_by_label['groups'] + 0x30 * n, 12)) for n in range(4)]
+    if any(r[0] != r[2] for r in rows) or len({r[0] for r in rows[1:]}) != 1:
+        raise BenchFailure('two levels in one place')
+    return bits(rows[0][0]), bits(rows[1][0])
+
+
+def zone_levels(m, this, args):
+    m.log['event.levels'] = m.log.get('event.levels', 0) + 1
+    m.log['indoor'], m.log['outdoor'] = rows_of_groups(m)
+
+
+def mix_group(m, this, args):
+    group, level, seconds, last = args
+    if level != rows_of_groups(m)[group - 7] or last:
+        raise BenchFailure('another level for the group of the mix')
+    m.log['levels_seconds'] = seconds
+
+
+def zone_fade(way):
+    def answer(m, this, args):
+        key = way + ('_V' if this == m.objects['sound'] else '_C')
+        m.log['event.' + key] = m.log.get('event.' + key, 0) + 1
+        m.log[way + '_seconds'] = args[0]
+        if way == 'in':
+            m.log['in_level'] = args[1]
+        elif args[1]:
+            raise BenchFailure('fades to another level')
+    return Stub(way, 2, answer)
+
+
+def heard_before(v, r):
+    if v['found'] and v['self.CurrentReverbVolume']:
+        v['last.AmbientSoundComponent'] = 1
+
+
+case('zone', 0x12C3E60, 0x12C4647, 'src/core/zone_ambience.cpp',
+     {'self': 'TdPlayerPawn', 'zone': 'TdReverbVolume', 'last': 'TdReverbVolume', 'sound': 'AudioComponent', 'old': 'AudioComponent', 'cue': 'SoundCue'},
+     [F('dt', 'f', .001, .1), F('found', 'b', choices=[1, 1, 0]), F('same_name', 'b', choices=[0, 0, 0, 1]), F('self.CurrentReverbVolume', 'r:last', choices=[1, 1, 0]),
+      F('self.IndoorSoundGroupIndex', 'i', choices=[0, 0, 0, 0, 0xFFFFFFFF]), F('group', 'i', choices=[0]),
+      *[F(f'self.OutdoorSoundGroupIndexes[{n}]', 'i', choices=[n + 1]) for n in range(3)], F('self.IndoorMixGroupIndex', 'i', choices=[7]),
+      F('self.OutdoorMixGroupIndex', 'i', choices=[8]), F('self.ReverbVolumeTimer', 'f', .3, .6), F('self.ReverbVolumePollTime', 'f', choices=[bits(.4)]),
+      F('self.OcclusionDuckLevel', 'f', 0, 1, edges=[.15]), F('self.OcclusionDuckFadeTime', 'f', 0, 2, edges=[.6]),
+      F('zone.vType', 'y', 0, 2), F('last.vType', 'y', 0, 2), F('last.bDeleteMe', 'b', choices=[0]), F('sound.SoundCue', 'r:cue'), F('last.AmbientSoundComponent', 'r:old'),
+      F('zone.StereoAmbient', 'r:cue'), F('zone.StereoAmbient+4', 'f', 0, 1), F('zone.StereoAmbient+8', 'f', 0, 5), F('last.StereoAmbient+12', 'f', 0, 5)],
+     [('self.ReverbVolumeTimer', 'f'), ('self.CurrentReverbVolume=zone', 'b'), ('self.CurrentReverbVolume=last', 'b'), ('sound.SoundCue', 'r:cue')] +
+     [('event.' + k, 'i') for k in ('levels', 'in_V', 'in_C', 'out_V', 'out_C')] +
+     [(k, 'f') for k in ('indoor', 'outdoor', 'levels_seconds', 'in_seconds', 'in_level', 'out_seconds')],
+     title="ATdPlayerPawn, the background sound of each place", args=['dt'], shape=lambda v, r: (heard_before(v, r), v.update(group=v['self.IndoorSoundGroupIndex'])),
+     refs={'zone.AmbientSoundComponent': 'sound', 'engine+696': 'client', 'client+0': 'client_table', 'device+352': 'mix', 'mix+0': 'mix_table', 'device+284': 'groups'},
+     arrays={'self.OutdoorSoundGroupIndexes': 3}, code=[(0x12279B0, 0x1227A02), (0x1227990, 0x12279AE)],
+     blocks={'engine': 0x2C0, 'client': 4, 'client_table': 0x130, 'device': 0x170, 'mix': 4, 'mix_table': 0x24, 'groups': 0xC0},
+     ignored={**{f'device+{n}': 'the time of the fade' for n in (328, 332, 336, 340)}, **{f'groups+{0x30 * n + k}': 'read by the stand-in' for n in range(4) for k in (0, 8)}},
+     words={'client_table+300': DEVICE, 'mix_table+16': SET_VOLUME, 'mix_table+32': SET_FILTER},
+     globals={0x1F78AA0: 0x1234, 0x1FFBCA4: 0x3000}, pointers={0x1FF8B20: 'engine'},
+     stubs={0xB82C60: Stub('the world', 0, lambda m, t, a: 0), 0x410D50: Stub('a cast', 0, lambda m, t, a: 0), 0xB822C0: Stub('the world', 0, lambda m, t, a: 0x3000),
+            0xC0F170: Stub('the first place', 1, lambda m, t, a: m.objects['zone'] if m.log['values']['found'] else 0), 0x1229240: path_cast('TdReverbVolume', 'zone'),
+            0x42E730: Stub('a name', 1, lambda m, t, a: a[0]), 0x45ADD0: Stub('other names', 1, lambda m, t, a: int(not m.log['values']['same_name'])),
+            0x4036D0: Stub('free a text', 0, lambda m, t, a: 0), 0x4083A0: Stub('the clock', 0, lambda m, t, a: 1., 'f'),
+            0xB6D260: Stub('copy the levels', 1, lambda m, t, a: 0), 0xB6C1E0: Stub('copy the levels', 1, lambda m, t, a: 0), 0xB6DB90: Stub('new levels', 0, zone_levels),
+            DEVICE: Stub('the device', 0, lambda m, t, a: m.spans_by_label['device']), SET_VOLUME: Stub('mix volume', 4, mix_group), SET_FILTER: Stub('mix filter', 4, mix_group),
+            0xB6A300: zone_fade('in'), 0xB6FE70: zone_fade('out')})

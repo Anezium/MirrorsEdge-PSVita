@@ -85,7 +85,7 @@ class F:
 class Case:
     def __init__(self, name, pc, end, ours, objects, inputs, outputs, host=None, args=(), ret=None, refs=None, arrays=None,
                  blocks=None, readable=(), code=(), stubs=None, globals=None, scratch=None, title='', this='self', host_args=None, thresholds=(), shape=None,
-                 note='', outer=None, ignored=None, tables=None, rows=None, near=None):
+                 note='', outer=None, ignored=None, tables=None, rows=None, near=None, words=None, pointers=None):
         self.__dict__.update({k: v for k, v in locals().items() if k != 'self'})
         self.host, self.refs, self.arrays = host or name, refs or {}, arrays or {}
         # 'A:B' is a class A of the executable, for a class B that only the scripts know.
@@ -95,6 +95,8 @@ class Case:
         self.scratch = scratch or {}  # global memory that the function may write, not compared
         self.outer, self.tables = outer or {}, tables or {}  # who owns an object; bytes of a table that the game fills
         self.ignored = ignored or {}  # field that the PC writes and ours leaves on purpose: the reason, shown in the table
+        self.words = words or {}  # a number in the memory of the case, the same on every row
+        self.pointers = pointers or {}  # global that holds the address of a block
         self.near = near or {}  # output: the largest difference that is accepted; it is always shown
         self.note = '. '.join([x for x in [note] if x] + [f'not compared: {k} ({v})' for k, v in self.ignored.items()])
 
@@ -122,6 +124,13 @@ class PcSide:
             at, _, _ = self.address(key)
             m.uc.mem_write(at, struct.pack('<I', m.objects.get(label) or self.memory[label]))
             m.allow(at, 4)
+        for key, value in case.words.items():
+            at, _, _ = self.address(key)
+            m.uc.mem_write(at, struct.pack('<I', value))
+            m.allow(at, 4)
+        for va, label in case.pointers.items():
+            m.uc.mem_write(va, struct.pack('<I', self.memory[label]))
+            m.allow(va, 4)
         for a, b in case.outer.items():
             at, _, _ = self.address(a + '.Outer')
             m.uc.mem_write(at, struct.pack('<I', m.objects[b]))
@@ -151,7 +160,7 @@ class PcSide:
                 m.allow(at, size)
         for key, kind in case.outputs:
             if self.stored(key):
-                at, size, _ = self.address(key)
+                at, size, _ = self.address(key.split('=')[0])
                 m.compare(at, size)
         self.rng = random.Random(SEED + 1)
         self.log = {}
@@ -215,6 +224,9 @@ class PcSide:
                 v = int(ret != 0) if kind == 'b' else ret & 0xFF if kind == 'y' else ret
             elif key.startswith('ret='):  # this object is returned
                 v = int(ret == m.objects[key[4:]])
+            elif '=' in key:  # this field holds this object
+                at, _, _ = self.address(key.split('=')[0])
+                v = int(struct.unpack('<I', uc.mem_read(at, 4))[0] == m.objects[key.split('=')[1]])
             elif not self.stored(key):
                 v = self.log.get(key, preset(key, kind))
             else:
