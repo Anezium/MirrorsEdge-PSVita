@@ -1,0 +1,138 @@
+"""Compares the layout of pictures with the PC game, bit for bit, on random cases.
+
+    python image.py [--rows N] [--seed S]
+
+UI_IMAGE_HOST is the command of our side, ui_image_host. The calls to the canvas (0xC3D0F0) are what is compared.
+"""
+import argparse, os, random, subprocess, sys
+from pc import Pc, f32
+
+NAMES = {'I': 'picture 0xC250C0, 0xC1FA70, 0xC24A90, 0xC24510', 'F': 'fade 0xC8F4B0'}
+
+
+def bits(v):
+    return '%08x' % f32(v)
+
+
+class Bench:
+    def __init__(self):
+        pc = self.pc = Pc()
+        self.log = []
+        table = pc.alloc(0x200)
+        self.size = pc.alloc(16)
+        for slot, k in ((0x114, 0), (0x118, 4)):  # width and height of a surface
+            at = pc.alloc(16)
+            pc.uc.mem_write(at, b'\xd9\x05' + (self.size + k).to_bytes(4, 'little') + b'\xc3')
+            pc.write(table + slot, '<I', at)
+        self.texture = pc.alloc(0x200)
+        pc.write(self.texture, '<I', table)
+        pc.write(self.texture + 0xB4, '<I', 1)
+        pc.answer(0x4DF440, 1, lambda a: a[0], 0)  # the cast to a texture
+        pc.answer(0x4DF150, 1, lambda a: 0, 0)     # the cast to a material
+        pc.answer(0xC3D0F0, 12, self.on_tile, 0)
+        # _copysign of the C library, called by its slot
+        code = pc.alloc(64)
+        pc.uc.mem_write(code, bytes.fromhex('dd442404d9e1f644241380 7402d9e0c3'))
+        pc.write(0x1A8B60C, '<I', code)
+        self.world = pc.alloc(0xD00)
+        pc.answer(0xB822C0, 0, lambda a: self.world, 0)
+        pc.answer(0xB371B0, 1, lambda a: 1, 4)
+        pc.answer(0xC8CEE0, 1, self.on_done, 4)
+        pc.mark()
+
+    def on_tile(self, a):
+        self.log += ['%08x' % v for v in a[1:9]]
+        return 0
+
+    def on_done(self, a):
+        self.done = 1
+        return 0
+
+    def run(self, c):
+        pc = self.pc
+        pc.reset()
+        self.log, self.done = [], 0
+        if c[0] == 'F':
+            _, kind, (alpha, target, left, last, rate), clock, dilation = c
+            at, out = pc.alloc(0x100), pc.alloc(16)
+            pc.write(at + 0x48, '<B3x5f', kind, alpha, target, left, last, rate)
+            pc.write(self.world + 0xC34, '<f', clock)
+            pc.write(self.world + 0xC2C, '<f', dilation)
+            on = pc.call(0xC8F4B0, at, out)
+            return ' '.join(['%d %d %d' % (on, pc.read(at + 0x48, '<B'), self.done),
+                             '%08x' % pc.read(out, '<I'), '%08x' % pc.read(at + 0x4C, '<I'), '%08x' % pc.read(at + 0x54, '<I'), '%08x' % pc.read(at + 0x58, '<I')])
+        _, adjust, align, whole, own, size, padding, style, box, extent, coordinates = c
+        pc.write(self.size, '<ff', *size)
+        at, params = pc.alloc(0x200), pc.alloc(0x58)
+        pc.write(at + 0xC4, '<II', 1, self.texture if own else 0)
+        pc.write(at + 0x70, '<I4f', self.texture, *style)
+        pc.write(at + 0x64, '<ff', *padding)
+        for i in range(2):
+            pc.write(at + 0x98 + 16 * i, '<BB', adjust[i], align[i])
+        pc.write(params, '<4f', *box)
+        pc.write(params + 0x20, '<ff', *extent)
+        pc.write(params + 0x28, '<4f', *coordinates)
+        pc.write(params + 0x44, '<I', whole)
+        pc.call(0xC250C0, at, 0, params)
+        return ' '.join(self.log)
+
+
+def cases(rows, seed):
+    r = random.Random(seed)
+    span = lambda a, b: r.choice([r.uniform(a, b), float(r.randint(int(a), int(b))), r.randint(int(a), int(b)) + .5])
+    zero = [0., 0., 0., 0.]
+    part = lambda s: r.choice([zero, zero, [span(-2, 64), span(-2, 64), span(1, s[0]), span(1, s[1])], [0., 0., -s[0], s[1]], [span(-1, 2), 0., 0., span(-64, 64)]])
+    for i in range(rows):
+        if i % 5 == 4:
+            kind = r.choice([0, 1, 1, 1, 2, 2, 2])
+            left = r.choice([0., r.uniform(0, 1), r.uniform(0, .05)]) if kind < 2 else r.uniform(0, 60)
+            last = r.uniform(0, 3000)
+            yield 'F', kind, (r.uniform(-.2, 1.3), r.uniform(-.2, 1.3), left, last, r.uniform(0, 6)), last + r.uniform(0, .07), r.choice([1., 1., .3])
+            continue
+        size = [float(r.choice([1, 8, 16, 32, 64, 128, 256, 512, 1024])) for _ in 'ab']
+        yield ('I', [r.choice([0, 1, 2, 3, 4, 4]) for _ in 'ab'], [r.randint(0, 3) for _ in 'ab'], r.randint(0, 1), r.randint(0, 1), size,
+               r.choice([[0., 0.], [span(-20, 9), span(-20, 9)]]), part(size), [span(-50, 900), span(-50, 500), span(1, 960), span(1, 544)],
+               r.choice([[0., 0.], [span(1, 500), 0.], [span(1, 500), span(1, 500)]]), part(size))
+
+
+def line(c):
+    if c[0] == 'F':
+        return ' '.join(['F', str(c[1]), *map(bits, c[2]), bits(c[3]), bits(c[4])])
+    _, adjust, align, whole, own, size, padding, style, box, extent, coordinates = c
+    return ' '.join(['I', *map(str, [*adjust, *align, whole, own]), *map(bits, [*size, *padding, *style, *box, *extent, *coordinates])])
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--rows', type=int, default=3000)
+    ap.add_argument('--seed', type=int, default=20261224)
+    a = ap.parse_args()
+    bench, rows = Bench(), list(cases(a.rows, a.seed))
+    got = subprocess.run(os.environ['UI_IMAGE_HOST'].split(), input='\n'.join(map(line, rows)).encode() + b'\n', capture_output=True, check=True)
+    ours = [v.strip() for v in got.stdout.decode().splitlines()]
+    assert len(ours) == len(rows)
+    bad = 0
+    for kind, name in NAMES.items():
+        n = same = 0
+        first = None
+        for c, o in zip(rows, ours):
+            if c[0] != kind:
+                continue
+            n += 1
+            try:
+                p = bench.run(c)
+            except RuntimeError as e:
+                p = f'the PC function stopped: {e}'
+            if p and p == o:
+                same += 1
+            else:
+                first = first or (c, p, o)
+        bad += n - same
+        print(f'{name}: {n} cases, {same} the same bit for bit, {n - same} not')
+        if first:
+            print(f'  {first[0]}\n  PC   {first[1]}\n  ours {first[2]}')
+    sys.exit(1 if bad else 0)
+
+
+if __name__ == '__main__':
+    main()
