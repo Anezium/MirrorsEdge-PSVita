@@ -116,6 +116,54 @@ const pcbench::Register tick("tick_node", [](Bench& b) {
     };
 });
 
+// Celeste stands with her fists up. `state` is the state of her controller, `is_celeste` its class.
+const pcbench::Register fists("fists", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    return [&b, tree] {
+        auto* mind = b.object(b.loose("is_celeste") ? "ai" : "other");
+        write_object(tree->im.owner, tree->im.pawn_controller, b.loose("mind") ? mind : nullptr);
+        static const char* const states[] = {"", "TdGame.TdAi_Celeste.Taser", "TdGame.TdAIController.Immobile", "TdGame.TdAIController.Idle"};
+        const uint32_t now = b.loose("state");
+        const_cast<Vm&>(b.world.vm()).state_of(mind).state = now ? static_cast<State*>(b.world.linker().find(states[now])) : nullptr;
+        tree->read_owner();
+        // Child 0 is the state 1 of the PC, see UTdAnimNodeSwitch::GetActiveState.
+        b.loose("ret") = uint32_t(td_child(&tree->im, 0));
+        write_object(tree->im.owner, tree->im.pawn_controller, nullptr);
+    };
+});
+
+// The pawn of a node that follows a state. `who`: nobody, the pawn (its own mesh, or a weapon on its socket), a loose weapon.
+const pcbench::Register state_owner("state_owner", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    auto* mesh = b.object("mesh");
+    tree->im.component = mesh;
+    return [&b, tree, mesh] {
+        const uint32_t who = b.loose("who");
+        const bool socket = who == 1 && b.loose("on_socket");
+        tree->im.owner = who == 0 ? nullptr : b.object(who == 1 && !socket ? "pawn" : "weapon");
+        bind_weapon_tree(&tree->im);
+        b.world.set_skeletal_attachment(mesh, socket ? b.object("body") : nullptr);
+        b.loose("found") = state_pawn(&tree->im) == b.object("pawn");
+        b.world.set_skeletal_attachment(mesh, nullptr);
+    };
+});
+
+// The pawn of a clip: the owner of the mesh, or the one who holds the weapon that owns it.
+const pcbench::Register clip_owner("clip_owner", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    auto* mesh = b.object("mesh");
+    tree->im.component = mesh;
+    tree->im.component_owner = prop(mesh, "Owner");
+    tree->im.owner = nullptr;
+    return [&b, tree, mesh] {
+        const uint32_t who = b.loose("who");
+        write_object(mesh, tree->im.component_owner, who == 0 ? nullptr : b.object(who == 1 ? "pawn" : "weapon"));
+        auto* found = me_resolve_td_pawn_owner(&tree->im, b.object("self"), tree->fields);
+        b.loose("found") = found ? 1 : 0;
+        write_object(mesh, tree->im.component_owner, nullptr);
+    };
+});
+
 // One tick of a sequence that is in no synchronised group.
 const pcbench::Register sequence("tick_sequence", [](Bench& b) {
     auto tree = std::make_shared<OneNode>(b);

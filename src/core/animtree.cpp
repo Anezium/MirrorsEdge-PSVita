@@ -1408,6 +1408,7 @@ struct AnimTreeRuntime::Impl {
     Property* global_scale = nullptr;
     Property* use_raw = nullptr;
     Property* component_owner = nullptr;
+    bool on_weapon = false;  // the tree of a weapon: its nodes follow the pawn that holds it
     Property* force_refpose = nullptr;
     Property* owner_mesh = nullptr;
     Property* owner_moves = nullptr;
@@ -1742,6 +1743,7 @@ const std::vector<Object*>& AnimTreeRuntime::nodes() const { return impl_->nodes
 namespace {
 
 int choose_child(AnimTreeRuntime::Impl* im, int node);
+void bind_weapon_tree(AnimTreeRuntime::Impl* im);
 void update_owner_state(AnimTreeRuntime::Impl* im);
 
 // Marks every sequence node below `node` as ground locomotion or as a child of
@@ -2381,6 +2383,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
         im->weapon_state = prop(im->owner, "WeaponAnimState");
         im->against_wall = prop(im->owner, "AgainstWallState");
         im->dying_from_cover = prop(im->owner, "bDyingFromCover");
+        bind_weapon_tree(im);
         if (class_is(im->tree_root, "AnimTree")) {
             Property* groups = prop(im->tree_root, "AnimGroups");
             Property* inner = groups && groups->pk == PropKind::Array ? prop_inner(groups) : nullptr;
@@ -2805,10 +2808,30 @@ int td_aim_mode(AnimTreeRuntime::Impl* im, bool move_only) {
 // TdAnimNodeState reserves child zero for unmapped states. In particular
 // WS_Unarmed is enum zero but has its own child in the right arm branch.
 // GOG 0x01210960, 0x01210d40 (movement override and old-state variant).
+// The tree of a weapon in her hands (AT_C1P_Weapon_Default) asks for the states of the pawn, which the weapon does not have.
+void bind_weapon_tree(AnimTreeRuntime::Impl* im) {
+    im->on_weapon = im->owner && apt::is_a(im->owner, "TdWeapon");
+    Class* pawn = im->on_weapon ? im->world->linker().find_class("TdGame.TdPawn") : nullptr;
+    if (!pawn) return;
+    im->owner_weapon = pawn->find_prop(names().make("MyWeapon"));
+    im->walking_state = pawn->find_prop(names().make("CurrentWalkingState"));
+    im->weapon_state = pawn->find_prop(names().make("WeaponAnimState"));
+}
+
+// The pawn whose state the nodes follow, UTdAnimNodeBlendList::InitAnim (012142C0). A weapon on a socket belongs to the
+// owner of the mesh that carries it (USkeletalMeshComponent::AttachComponent, 00D24E40), a loose one to its own Owner.
+Object* state_pawn(AnimTreeRuntime::Impl* im) {
+    if (!im->on_weapon) return im->owner;
+    auto& w = *im->world;
+    Object* pawn = w.get_object(w.skeletal_attachment(im->component).parent, "Owner");
+    if (!pawn) pawn = w.get_object(im->owner, "Owner");
+    return pawn && apt::is_a(pawn, "TdPawn") ? pawn : nullptr;
+}
+
 int td_child(AnimTreeRuntime::Impl* im, size_t ni) {
     const auto& fields = *im->node_props[size_t(ni)].tick;
     Object* n = im->nodes[ni];
-    Object* pawn = im->owner;
+    Object* pawn = state_pawn(im);
     auto anim_controller = [&] { return read_object(pawn, im->owner_anim_controller); };
     auto controller = [&] { return read_object(pawn, im->owner_controller); };
     auto state_byte = [](Object* source, ClassField& field, const char* name) {
@@ -2837,7 +2860,7 @@ int td_child(AnimTreeRuntime::Impl* im, size_t ni) {
     // 0x0120e500: only Celeste stands with her fists up, and not while a taser
     // holds her (the script's CruddyCelesteTaserTest).
     case SelectorKind::TdMeleeIdle: {
-        auto* ctrl = controller();
+        auto* ctrl = read_object(pawn, im->pawn_controller);  // Controller, not myController
         static const Name celeste = names().make("TdAi_Celeste");
         static const Name taser = names().make("Taser"), immobile = names().make("Immobile");
         if (im->children[ni].size() != 2) return -1;

@@ -36,7 +36,7 @@ def choice(name, pc, end, cls, objects, inputs, refs, code=(), stubs=None, title
         inputs = inputs + [F(f'self.StateMapping[{n}]', 'i', 0, states, far=False) for n in range(mapping)]
         k.setdefault('ignored', {'self.SavedEnum': 'ours passes the state on in the same call'})
     case(name, pc, end, 'src/core/animtree.cpp:2797', {'self': cls, 'pawn': 'TdBotPawn', **objects}, inputs, [('ret', 'i')],
-         host='child', title=title, ret='i', refs={'self.TdPawnOwner': 'pawn', **refs}, arrays=arrays, elements={'self.Children': CHILD},
+         host=k.pop('host', 'child'), title=title, ret='i', refs={'self.TdPawnOwner': 'pawn', **refs}, arrays=arrays, elements={'self.Children': CHILD},
          code=list(code), stubs=stubs or {}, **k)
 
 
@@ -84,8 +84,8 @@ state('aim_mode', 'TdAnimNodeAimState', [(0x1210E80, 0x1210EC1), (0x12BA920, 0x1
 SWITCH = (0x120E270, 0x120E282)
 
 
-def switch(name, cls, code, objects=None, inputs=(), title='', **k):
-    choice(name, *SWITCH, cls, objects or {}, list(inputs), {}, code, {**CASTS, 0x1211470: PAWN, 0x410D50: PLAYER},
+def switch(name, cls, code, objects=None, inputs=(), title='', stubs_too=None, **k):
+    choice(name, *SWITCH, cls, objects or {}, list(inputs), {}, code, {**CASTS, 0x1211470: PAWN, 0x410D50: PLAYER, **(stubs_too or {})},
            f'UTdAnimNodeSwitch::GetActiveState with {title}', children=2, mapping=0, ignored={}, **k)
 
 

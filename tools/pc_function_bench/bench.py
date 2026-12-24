@@ -197,8 +197,6 @@ class PcSide:
     def run(self, row):
         m, case, uc = self.m, self.case, self.m.uc
         m.restore()
-        for va, value in case.globals.items():
-            uc.mem_write(va, struct.pack('<I', (value(m) if callable(value) else value) & 0xFFFFFFFF))
         for at, mask in self.noise.items():
             word = self.rng.getrandbits(32) & ~mask
             uc.mem_write(at, struct.pack('<I', word))
@@ -218,11 +216,14 @@ class PcSide:
         before = {at: struct.unpack('<I', uc.mem_read(at, 4))[0] for at in self.noise}
         self.log = {'values': values}
         m.log = self.log
+        for va, value in case.globals.items():
+            uc.mem_write(va, struct.pack('<I', (value(m) if callable(value) else value) & 0xFFFFFFFF))
         args = [a(m) if callable(a) else values[a] if a in values else m.objects.get(a[1:], self.memory.get(a[1:])) if isinstance(a, str) else a
                 for a in case.args]
         ret = m.run(m.objects.get(case.this) or self.memory.get(case.this, 0), args, case.ret and ('f' if case.ret == 'f' else 'i'))
-        for at in case.then if ret else ():  # what the engine calls on the same object when the answer is yes
-            m.run(m.objects[case.this], (), None, at)
+        for at in case.then if ret or not case.ret else ():  # what the engine calls on the same object when the answer is yes
+            at, given = at if isinstance(at, tuple) else (at, ())
+            m.run(m.objects[case.this], [self.where[a[1:]][0] for a in given], None, at)
         if case.after:
             case.after(m)  # turns what it left in memory into records
         for at, mask in self.noise.items():

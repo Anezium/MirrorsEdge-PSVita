@@ -124,3 +124,58 @@ hang('custom_blend', 0x1214090, 0x12140F4, 'TdAnimNodeCustomBlend', None, 0, [F(
 case('slot_blend_out', 0x120DEB0, 0x120DEC1, 'src/core/me_parkour.cpp:set_slot_blend_out_time', {'self': 'TdAnimNodeSlot'}, [F('seconds', 'f', 0, 2)], [('self.PendingBlendOutTime', 'f')],
      args=['seconds'], host='native:SetBlendOutTime', title='UTdAnimNodeSlot::SetBlendOutTime')
 CASES += [c for c in anim.CASES if c.name in ('ledge_walk', 'grab_transfer', 'swing', 'grab_slope', 'grabbing', 'custom_blend')]
+
+
+# The direction of the legs, and what the node gives to the bones after it: turned over when bInvertXAxis says so.
+anim.aim_case('dir_bone_turned', *anim.DIR, 'TdAnimNodeDirBone', anim.LOOK + anim.LEGS + [F('self.bUsePitch', 'b'), F('self.bInvertXAxis', 'b')], anim.AIM,
+              'UTdAnimNodeDirBone::TickAnim, then GetAim', objects={'ai': 'TdAIController'}, stubs=anim.CONTROLLED, code=[(0x120E130, 0x120E16B)], then=[(0x120E130, ('&self.Aim+0',))])
+
+
+def controller(m):
+    v = m.log['values']
+    m.uc.mem_write(m.objects['pawn'] + 0x1CC, struct.pack('<I', m.objects['ai'] if v['mind'] else 0))
+    m.uc.mem_write(m.objects['ai'] + 0x34, struct.pack('<I', m.spans_by_label['class']))
+    m.uc.mem_write(m.spans_by_label['class'], struct.pack('<ii', 0, 1) + bytes(0x24) + struct.pack('<ii', 1 if v['is_celeste'] else 2, 0))
+    for at, size in ((m.objects['pawn'] + 0x1CC, 4), (m.objects['ai'] + 0x34, 4), (m.spans_by_label['class'], 0x34)):
+        m.allow(at, size)
+    return 1
+
+
+def taser_test(m, this, args):
+    """CruddyCelesteTaserTest: neither in the state Taser nor in Immobile."""
+    m.uc.mem_write(args[1] + 4, struct.pack('<I', m.log['values']['state'] not in (1, 2)))
+
+
+anim.switch('fists', 'TdAnimNodeIdleAnimationSwitch', [(0x120E500, 0x120E566), (0x120D7B0, 0x120D7FD)], {'ai': 'TdAIController:TdAi_Celeste', 'other': 'TdAIController'},
+            [F('mind', 'i', choices=[1, 1, 1, 0]), F('is_celeste', 'i', choices=[1, 1, 0]), F('state', 'i', 0, 3, far=False)], 'UTdAnimNodeIdleAnimationSwitch::GetState',
+            blocks={'class': 0x40}, stubs_too={0x11090D0: Stub('find a script function', 3, lambda m, this, args: 1), 0x114AB80: Stub('run the test of the state', 3, taser_test)},
+            globals={0x205627C: controller, 0x2056280: 0, 0x2055810: 1, 0x2055814: 0}, host='fists')
+
+
+def mesh_owner(m):
+    who = m.log['values']['who']
+    m.uc.mem_write(m.objects['mesh'] + 0x4C, struct.pack('<I', [0, m.objects['pawn'], m.objects['weapon']][who]))
+    m.allow(m.objects['mesh'] + 0x4C, 4)
+    return 0
+
+
+def pawn_found(m):
+    m.log['found'] = int(struct.unpack('<I', m.uc.mem_read(m.objects['self'] + 0x164, 4))[0] == m.objects['pawn'])
+
+
+def node_pawn_found(m):
+    m.log['found'] = int(struct.unpack('<I', m.uc.mem_read(m.objects['self'] + 0x104, 4))[0] == m.objects['pawn'])
+
+
+# A weapon on a socket has the owner of the mesh that carries it (00D24E40), so for the PC it is the pawn like her own mesh.
+OWNERS = {0x11C3390: cast(lambda m: anim.stack(m) == m.objects['pawn']), 0x120E6F0: cast(lambda m: anim.stack(m) == m.objects['weapon'])}
+case('state_owner', 0x12142C0, 0x1214318, 'src/core/animtree.cpp:state_pawn',
+     {'self': 'TdAnimNodeWalkingState', 'mesh': 'TdSkeletalMeshComponent', 'body': 'TdSkeletalMeshComponent', 'pawn': 'TdPlayerPawn', 'weapon': 'TdWeapon'},
+     [F('who', 'i', 0, 2, far=False), F('on_socket', 'i', choices=[0, 1]), F('weapon.Owner', 'r:pawn'), F('body.Owner', 'r:pawn', choices=[1]), F('self.TdPawnOwner', 'r:pawn', choices=[0]),
+      F('zero', 'i', choices=[0])], [('found', 'i')], args=['&mesh', 'zero'], stubs={**OWNERS, 0xCF59F0: Stub('InitAnim of the base class', 2, lambda *a: 0)}, globals={0x2020740: mesh_owner},
+     after=node_pawn_found, ignored={'self.TdPawnOwner': 'compared as `found`'}, title='UTdAnimNodeBlendList::InitAnim')
+case('clip_owner', 0x12143A0, 0x1214404, 'src/core/animtree.cpp:me_resolve_td_pawn_owner', {'self': 'TdAnimNodeSequence', 'mesh': 'TdSkeletalMeshComponent', 'pawn': 'TdPlayerPawn', 'weapon': 'TdWeapon'},
+     [F('who', 'i', 0, 2, far=False), F('weapon.Owner', 'r:pawn'), F('self.TdPawnOwner', 'r:pawn', choices=[0]), F('self.bCached', 'b', choices=[0]), F('zero', 'i', choices=[0])], [('found', 'i'), ('self.bCached', 'b')], args=['&mesh', 'zero'],
+     stubs={**OWNERS, 0xD02350: Stub('InitAnim of the base class', 2, lambda *a: 0)},
+     globals={0x2020740: mesh_owner}, after=pawn_found, ignored={'self.TdPawnOwner': 'compared as `found`'}, title='UTdAnimNodeSequence::InitAnim')
+CASES += [c for c in anim.CASES if c.name in ('dir_bone_turned', 'fists')]
