@@ -1177,6 +1177,21 @@ bool me_line_of_sight(World& w, Object* controller, Object* other, const Vec3* g
     return sees_a_corner(pos, size.radius, clear);
 }
 
+// AController::CanSeeByPoints (00FA52A0): within the sight of his pawn, inside its cone, and no wall in between.
+bool me_can_see_by_points(World& w, Object* controller, Vec3 from, Vec3 to, Rot3 look) {
+    auto* pawn = w.get_object(controller, "Pawn");
+    if (!pawn) return false;
+    const Vec3 way{to.x - from.x, to.y - from.y, to.z - from.z};
+    const float sight = w.get_float(pawn, "SightRadius");
+    if (way.z * way.z + way.y * way.y + way.x * way.x > sight * sight) return false;
+    const auto line = me_safe_normal_zyx(way);
+    float ahead[3];
+    rot_to_vector(look.pitch, look.yaw, ahead);
+    if (w.get_float(pawn, "PeripheralVision") > ahead[1] * line.y + ahead[0] * line.x + ahead[2] * line.z) return false;
+    SweepHit hit;
+    return !me_trace::world_ray(pawn, from, to, 0x22286, hit);
+}
+
 void me_tick_pilot_sight(World& w, Object* bot) {
     // TdAI_HeliController (012300D0) looks on every tick. Its SeePlayer only stores the enemy and
     // nothing handles a lost one, so a look at the enemy it has cannot change anything.
