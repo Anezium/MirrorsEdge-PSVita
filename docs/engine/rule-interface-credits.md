@@ -25,3 +25,6 @@ Only this scene runs it. Six blocks at most are in memory, and they go when the 
 MEASURED on the host: `amr_me_ui <dir> actions <seed> <count>` rolls random blocks and `tools/ui_tree_bench/actions.py` runs
 the PC functions beside it: which line, where, in which font, and the state of the scene. Seeds 21 to 25, 22,875 states,
 0 different. A picture of the scene shows the names. Not seen on the console.
+
+## Limits and reuse
+The scene, its text file and the mark of the machine belong to this game. The parts for the PS3 stay hidden, as on the PC.
