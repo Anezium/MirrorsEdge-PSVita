@@ -15,7 +15,36 @@ struct MoveWorld final : CollisionWorld {
         const float at[]{v.x, v.y, v.z};
         for (int k = 0; k < 3; ++k) b.number(key + "+" + std::to_string(4 * k)) = at[k];
     }
+    // The answer depends on the question alone. The same rule is `oracle` in cases_moves.py.
+    bool foretell(const Vec3& start, const Vec3& end, const Vec3& extent, uint32_t flags, SweepHit* hit) {
+        uint32_t h = b.loose("oracle");
+        const auto mix = [&](uint32_t v) { h = (h ^ (v == 0x80000000u ? 0 : v)) * 0x01000193u + 0x9E3779B9u; h ^= h >> 15; };
+        const auto draw = [&] { h = h * 0x0019660Du + 0x3C6EF35Fu; return h >> 16; };
+        for (const Vec3* at : {&start, &end, &extent})
+            for (float v : {at->x, at->y, at->z}) mix(word(&v, PropKind::Float));
+        mix(flags);
+        if (std::getenv("TRACE")) std::fprintf(stderr, "ours asks %.9g %.9g %.9g  %.9g %.9g %.9g  %.9g %.9g %.9g %x\n", start.x, start.y, start.z, end.x, end.y, end.z, extent.x, extent.y, extent.z, flags); // DEBUG
+        if (draw() % 8 >= b.loose("oracle.often")) return false;
+        double t = draw() % 64 / 64.;
+        if (draw() % 4) t = b.loose("oracle.time") / 64.;
+        const uint32_t kind = draw() % 8;
+        float other[3];
+        for (float& v : other) v = float(draw() % 257 / 128. - 1.);
+        if (std::getenv("TRACE")) std::fprintf(stderr, "ours %.9g %.9g %.9g  %.9g %.9g %.9g  %.9g %.9g %.9g %x t %g kind %u\n", start.x, start.y, start.z, end.x, end.y, end.z, extent.x, extent.y, extent.z, flags, t, kind); // DEBUG
+        if (!hit) return true;
+        *hit = {};
+        const auto at = [&](float x, float y) { return float(double(x) + (double(y) - double(x)) * t); };
+        hit->time = float(t);
+        hit->location = {at(start.x, end.x), at(start.y, end.y), at(start.z, end.z)};
+        hit->normal = kind == 7 ? Vec3{other[0], other[1], other[2]} : start.x == end.x && start.y == end.y ? Vec3{0, 0, 1} : vector(b, "oracle.wall");
+        auto& n = hit->normal;
+        const double x = double(end.x) - start.x, y = double(end.y) - start.y, length = std::sqrt(x * x + y * y);
+        if (kind > 2 && kind < 7 && length > 0.) n = {float(-x / length), float(-y / length), 0.f};
+        if (double(n.x) * (double(end.x) - start.x) + double(n.y) * (double(end.y) - start.y) + double(n.z) * (double(end.z) - start.z) > 0.) n = {-n.x, -n.y, -n.z};
+        return true;
+    }
     bool ask(const std::string& kind, const Vec3& start, const Vec3& end, const Vec3& extent, uint32_t flags, SweepHit* hit) {
+        if (b.loose("oracle")) return foretell(start, end, extent, flags, hit);
         const auto n = kind + std::to_string(++b.loose(kind + "s"));
         keep(n + ".start", start);
         keep(n + ".end", end);
@@ -38,6 +67,12 @@ struct MoveWorld final : CollisionWorld {
                     SweepContact, const LineTraceQuery* query) override {
         const auto* policy = query ? static_cast<const ActorLineTrace*>(query->context) : nullptr;
         return ask("trace", start, end, extent, policy ? policy->flags : 0, hit);
+    }
+    bool point_check(const Vec3& at, const Vec3& extent, SweepHit*, bool, const CollisionActorFilter*) const override {
+        auto* self = const_cast<MoveWorld*>(this);
+        self->keep("point.at", at);
+        self->keep("point.extent", extent);
+        return b.loose("point.hit") != 0;
     }
     const CollisionStats& stats() const override { return none; }
 };
@@ -85,7 +120,14 @@ pcbench::Maker native_in_world(const char* name) {
         if (auto* p = fn->return_prop) b.loose("ret") = p->pk == PropKind::Bool ? bool_get(p, parms.data() + p->offset) : word(parms.data() + p->offset, p->pk);
     });
 }
+const pcbench::Register double_jump("native_in_world:CheckDoubleJump", native_in_world("CheckDoubleJump"));
+const pcbench::Register hand_plant("native_in_world:DetectPossibleHandPlant", native_in_world("DetectPossibleHandPlant"));
 const pcbench::Register uncrouch("can_uncrouch", native_in_world("TestCanUnCrouch"));
 const pcbench::Register pre("pre_move", in_world([](Bench& b, Object* move, Object* pawn) { pre_physics_move(b.world, pawn, move, b.number("dt")); }));
 const pcbench::Register post("post_move", in_world([](Bench& b, Object* move, Object* pawn) { post_physics_move(b.world, pawn, move, b.number("dt")); }));
+const pcbench::Register coil("coil", in_world([](Bench& b, Object* move, Object* pawn) {
+    pre_physics_move(b.world, pawn, move, b.number("dt"));
+    me_advance_coil(b.world, pawn, move, b.number("dt"));
+}));
+const pcbench::Register climb("climb_tick", in_world([](Bench& b, Object* move, Object* pawn) { me_tick_climb(b.world, pawn, move, b.number("dt")); }));
 }  // namespace

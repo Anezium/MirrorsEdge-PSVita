@@ -17,7 +17,7 @@ namespace {
 struct Rungs {
     const Vec3* points;
     int count, last;
-    Vec3 offset;
+    Vec3 along, away;
 
     Rungs(World& w, Object* ladder) {
         auto* p = w.prop_of(ladder, "PawnLadderLocations");
@@ -36,13 +36,14 @@ struct Rungs {
         const auto n = w.get_vec(ladder, "WallNormal"), d = w.get_vec(ladder, "MoveDirection");
         const float xy = w.get_float(ladder, type == 1 ? "XYOffsetPipe" : "XYOffsetLadder");
         const float z = w.get_float(ladder, type == 1 ? "ZOffsetPipe" : "ZOffsetLadder");
-        offset = {d.x*z - n.x*xy, d.y*z - n.y*xy, d.z*z - n.z*xy};
+        along = {d.x*z, d.y*z, d.z*z};
+        away = {n.x*xy, n.y*xy, n.z*xy};
     }
 
     Vec3 location(int i) const {
         // 0x012ab3b0 clamps to the whole array even for a pipe.
         const auto p = points[std::clamp(i, 0, count - 1)];
-        return {p.x + offset.x, p.y + offset.y, p.z + offset.z};
+        return {p.x + along.x - away.x, p.y + along.y - away.y, p.z + along.z - away.z};
     }
 
     int closest(float z) const {
@@ -120,23 +121,34 @@ void MeLadders::refresh(MeWorld& session) {
     levels_ = levels;
 }
 
-void me_tick_climb(World& w, Object* pawn, Object* move, float dt) {
-    // UTdMove_Climb 0x0120abe0. Normal steps use SetPreciseLocation.
-    // Fast descent accelerates under half gravity until the player eases
-    // off the stick or the next frame would reach the bottom two steps.
-    if (!w.get_bool(pawn, "bClimbDownFast") || w.get_bool(move, "bUsePreciseLocation")) return;
-    auto* ladder = w.get_object(move, "Ladder");
-    if (!w.is_live(ladder)) { w.event(move, "LetGo"); return; }
-    const auto pos = w.get_vec(pawn, "Location");
+namespace {
+// UTdMove_Climb::TickMove (0x0120abe0), up to the tick of the class above. A fast way down
+// accelerates under half gravity until the player eases off the stick or the next frame would
+// reach the bottom two steps. Otherwise the clip carries her, and without a clip she stands still.
+bool climbs_down_fast(World& w, Object* pawn, Object* move, float dt) {
     auto v = w.get_vec(pawn, "Velocity");
-    v.z += .5f * me_pawn_gravity_z(w, pawn) * dt;
-    w.set_vec(pawn, "Velocity", v);
-    const Vec3 next{pos.x, pos.y, pos.z + v.z * dt};
-    if (w.get_byte(pawn, "MoveActionHint") != 4 || !w.get_bool(pawn, "bMoveActionMax") ||
-        Rungs(w, ladder).closest(next.z) < 2) {
-        w.event(move, "StopClimbDownFast");
-        return;
+    if (!w.get_bool(pawn, "bClimbDownFast")) {
+        if (!w.get_bool(move, "bIsPlayingAnimation")) {
+            v.z = 0.f;
+            w.set_vec(pawn, "Velocity", v);
+        }
+        return false;
     }
+    v.z = float(me_pawn_gravity_wide(w, pawn) * dt * .5f + v.z);
+    w.set_vec(pawn, "Velocity", v);
+    if (w.get_byte(pawn, "MoveActionHint") == 4 && w.get_bool(pawn, "bMoveActionMax") &&
+        Rungs(w, w.get_object(move, "Ladder")).closest(v.z * dt + w.get_vec(pawn, "Location").z) >= 2) return true;
+    w.event(move, "StopClimbDownFast");
+    return false;
+}
+}  // namespace
+
+void me_tick_climb(World& w, Object* pawn, Object* move, float dt) {
+    // Normal steps use SetPreciseLocation.
+    if (w.get_bool(pawn, "bClimbDownFast") && !w.is_live(w.get_object(move, "Ladder"))) { w.event(move, "LetGo"); return; }
+    if (!climbs_down_fast(w, pawn, move, dt) || w.get_bool(move, "bUsePreciseLocation")) return;
+    const auto pos = w.get_vec(pawn, "Location"), v = w.get_vec(pawn, "Velocity");
+    const Vec3 next{pos.x, pos.y, pos.z + v.z * dt};
     const auto extent = actor_shape(w, pawn).half_extent;
     SweepHit hit;
     if (w.get_bool(pawn, "bCollideWorld") &&

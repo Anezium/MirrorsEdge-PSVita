@@ -1,11 +1,10 @@
 """The moves of Faith and of the policemen (TdMove and below). Addresses, field names and thresholds only."""
 import math
 import struct
-from bench import Case, F, bits, real
+from bench import Case, F, bits, our_sines, real
 from pcfn import BenchFailure, Stub
 
 CASES = []
-SINES = {0x2028088: struct.pack('<16384f', *(math.sin(i * 2. * math.pi / 16384) for i in range(16384)))}  # as in cases.py
 
 # A script function that a move calls: where the program keeps its name, and the small function that makes the call.
 EVENTS = {
@@ -63,8 +62,39 @@ def fire(m, this, args):
         m.uc.mem_write(args[1] + ANSWERS[name], struct.pack('<I', m.log['values'][f'answer.{name}']))
 
 
+def oracle(given, start, end, extent, flags):
+    """An answer that depends on the question alone: two programs that ask in another order still get the same one. The same rule is in host_td_moves.inc."""
+    h = given['oracle']
+    for v in (*start, *end, *extent, flags):
+        h = ((h ^ (0 if v == 0x80000000 else v)) * 0x01000193 + 0x9E3779B9) & 0xFFFFFFFF
+        h ^= h >> 15
+    def draw():
+        nonlocal h
+        h = (h * 0x0019660D + 0x3C6EF35F) & 0xFFFFFFFF
+        return h >> 16
+    if draw() % 8 >= given['oracle.often']:
+        return None
+    t = draw() % 64 / 64.
+    if draw() % 4:
+        t = given['oracle.time'] / 64.  # mostly one distance for all the questions of a row
+    a, b = ([real(v) for v in at] for at in (start, end))
+    kind = draw() % 8
+    other = [draw() % 257 / 128. - 1. for _ in range(3)]
+    flat = [real(given[f'oracle.wall+{4 * k}']) for k in range(3)]
+    normal = other if kind == 7 else [0., 0., 1.] if a[0] == b[0] and a[1] == b[1] else flat
+    long = math.sqrt((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2)
+    if 2 < kind < 7 and long > 0.:
+        normal = [(a[0] - b[0]) / long, (a[1] - b[1]) / long, 0.]  # a wall that stands straight before the trace
+    if sum(n * (y - x) for n, x, y in zip(normal, a, b)) > 0.:
+        normal = [-v for v in normal]  # a contact looks at the start of the trace
+    return dict(time=bits(t), location=[bits(x + (y - x) * t) for x, y in zip(a, b)], normal=[bits(v) for v in normal])
+
+
 def traced(m, end, start, extent, flags):
     """One question to the world. Gives the number of the question, or 0 for no hit."""
+    if 'oracle' in m.log['values']:
+        m.log['answer'] = oracle(m.log['values'], vector(m, start), vector(m, end), vector(m, extent), flags)
+        return int(m.log['answer'] is not None)
     n = m.log['traces'] = m.log.get('traces', 0) + 1
     for name, at in (('end', end), ('start', start), ('extent', extent)):
         for k, v in enumerate(vector(m, at)):
@@ -77,6 +107,10 @@ def traced(m, end, start, extent, flags):
 
 def write_hit(m, n, at):
     given = m.log['values']
+    if 'oracle' in given:
+        a = m.log['answer']
+        m.uc.mem_write(at + 8, struct.pack('<7I', *a['location'], *a['normal'], a['time']))
+        return
     for key, to in (('location', 8), ('normal', 0x14)):
         m.uc.mem_write(at + to, struct.pack('<3I', *(given.get(f'trace{n}.{key}+{4 * k}', 0) for k in range(3))))
     m.uc.mem_write(at + 0x20, struct.pack('<I', given.get(f'trace{n}.time', bits(.5))))
@@ -115,6 +149,12 @@ def hits(*numbers, place=5000, **k):
     for n in numbers:
         out += [F(f'trace{n}.hit', 'b'), F(f'trace{n}.time', 'f', 0, 1, far=False), *axes(f'trace{n}.location', -place, place), *axes(f'trace{n}.normal', -1, 1, far=False)]
     return out
+
+
+def walls(often=(3, 6, 7, 8)):
+    """A world that answers each question by its content. Most of its walls look the same way."""
+    return [F('oracle', 'i', 1, 0x7FFFFFFF), F('oracle.often', 'i', choices=list(often)), F('oracle.time', 'i', 0, 64), F('oracle.wall+0', 'f', -1, 1, far=False), F('oracle.wall+4', 'f', -1, 1, far=False),
+            F('oracle.wall+8', 'f', choices=[0, 0, 0, bits(.1), bits(.3)])]
 
 
 def asked(*numbers):
@@ -222,3 +262,97 @@ move('rump_tick', 0x1208D70, 0x12090C7, 'src/core/me_parkour.cpp:1889', 'TdMove_
       F('pawn.Controller', 'r:controller'), F('controller.ActualAccelX', 'f', -1, 1), *QUIET_PHYSICS],
      [*[(f'pawn.Velocity+{4 * k}', 'f') for k in range(3)], ('pawn.EnterFallingHeight', 'f')], 'UTdMove_RumpSlide::TickMove', host='pre_move', objects={'controller': 'TdPlayerController'},
      stubs={**ABOVE, 0x410D50: Stub('cast', 0, on_stack)}, note=ABOVE_NOTE)
+
+def parameter(m, this, args):
+    m.log['event.SetScalarParameterValue'] = m.log.get('event.SetScalarParameterValue', 0) + 1
+    m.log['event.SetScalarParameterValue.Value'] = args[2]
+
+
+SINE = 0x2028088
+SINES = {SINE: our_sines}
+move('landing_after', 0x11F7970, 0x11F7A4D, 'src/core/me_parkour.cpp:2379', 'TdMove_Landing', [DT, *TIMER, F('self.SoftLandingMaterialInstance', 'r:material')],
+     [*TIMER_OUT, ('event.SetScalarParameterValue', 'i'), ('event.SetScalarParameterValue.Value', 'f')], 'UTdMove_Landing::vf_11C, after the physics', events=['OnMoveTimer'], host='post_move',
+     objects={'material': 'MaterialInstanceConstant'},
+     stubs={0x1117920: Stub('make a name', 3, lambda m, this, args: m.uc.mem_write(this, bytes(8)) or this), 'MaterialInstanceConstant+0x16c': Stub('SetScalarParameterValue', 3, parameter)})
+EDGE = [F('self.bPerformedDoubleJump', 'b', choices=[0, 0, 0, 1]), F('self.bFoundPossibleHandPlant', 'b', choices=[0, 1, 1, 1]), F('self.MinUpwardsVelocityToDoubleJump', 'f', -900, 900),
+        *axes('self.PossibleEdgeDestination', -600, 600), F('self.GroundZLoc', 'f', -600, 600), F('self.WallClimbingGravity', 'f', 0, 1500)]
+JUMPED = [('pawn.Velocity+8', 'f'), *[(f'pawn.Acceleration+{4 * k}', 'f') for k in range(3)], ('self.bPerformedDoubleJump', 'b'), *fired('PerformDoubleJump')]
+LOW = [*axes('pawn.Location', -600, 600), *AIR]
+move('double_jump', 0x11F5820, 0x11F5A01, 'src/core/me_parkour.cpp:514', 'TdMove_WallClimb', [*EDGE, *SPEED, *LOW], JUMPED, 'UTdMove_WallClimb::CheckDoubleJump', args=(),
+     events=['PerformDoubleJump'], host='native_in_world:CheckDoubleJump', **BODY)
+
+# The search for a ledge to put the hands on. The PC side runs the whole search.
+FLAT = [(math.cos(a * math.pi / 8), math.sin(a * math.pi / 8)) for a in range(16)]
+SEARCH = [*walls(), F('pawn.LedgeFindDepth', 'f', 0, 20, far=False), F('self.HandPlantExtentCheckWidth', 'f', 4, 30, far=False), F('self.HandPlantExtentCheckHeight', 'f', 4, 60, far=False),
+          F('self.HandPlantCheckHeight', 'f', 40, 140, far=False), F('self.HandPlantCheckDistance', 'f', 20, 200, far=False), F('self.bCheckForEdgeInVelDir', 'b'), *SPEED,
+          F('pawn.bFoundLedgeExcludesHandMoves', 'b'), F('pawn.bFoundLedgeExcludesFootMoves', 'b'),           F('pawn.bIllegalLedgeTimer', 'f', choices=[0, 0, bits(1.)]), *axes('pawn.IllegalLedgeNormal', -1, 1, far=False), F('pawn.bCollideWorld', 'b'), *angles('pawn.Rotation')]
+FOUND = [('pawn.MovementActor', 'r'), ('pawn.MovementExclusionVolume', 'r'), ('pawn.bFoundLedgeExcludesHandMoves', 'b'), ('pawn.bFoundLedgeExcludesFootMoves', 'b'), ('pawn.bCollideWorld', 'b')]
+PLANT = also(UNCROUCH, dict(tables=SINES, classes={'pawn': 0}, code=[(0x12053A0, 0x12062BF), (0x11F47A0, 0x11F4FF9), (0x11F4050, 0x11F4158), (0x1172060, 0x117208E), UNIT_AXES],
+                            stubs={0x1205010: Stub('the volume that forbids a ledge', 3, lambda m, this, args: 0)}))
+move('hand_plant', 0x12062C0, 0x12063E9, 'src/core/me_parkour.cpp:1186', 'TdMove_WallClimb',
+     [*SEARCH, *STANDING, *axes('pawn.MoveLedgeLocation', -600, 600), *axes('pawn.MoveNormal', -1, 1, far=False), F('body.CollisionRadius', 'f', 10, 40, far=False)],
+     [('ret', 'b'), ('pawn.MoveLedgeResult', 'i'), *[(f'self.PossibleEdgeDestination+{4 * k}', 'f') for k in range(3)], *FOUND], 'UTdMove_WallClimb::DetectPossibleHandPlant', args=(), ret='b',
+     host='native_in_world:DetectPossibleHandPlant', **also(PLANT, BODY))
+
+
+def moved(m, this, args):
+    """UWorld::MoveActor, where nothing is in the way."""
+    world, pawn, delta, rotation, flags, hit = this, *args
+    at = m.objects['pawn'] + 0xE8
+    m.uc.mem_write(at, struct.pack('<3f', *(real(a) + real(b) for a, b in zip(vector(m, at), vector(m, delta)))))
+    return 1
+
+
+FREE = {0xC12050: Stub('MoveActor', 5, moved)}
+FREE_NOTE = ABOVE_NOTE + '. The world lets the pawn move: UWorld::MoveActor is another function'
+BOOST = [F('self.HeightBoostLeft', 'f', -20, 60), F('self.TotalHeightBoost', 'f', 0, 200), F('self.HeightBoostDuration', 'f', .05, 2, far=False)]
+RISEN = [('self.HeightBoostLeft', 'f'), *[(f'pawn.Location+{4 * k}', 'f') for k in range(3)]]
+SHAPE = [*AIR, *off('pawn.bCollideWorld', 'pawn.bCollideActors', 'pawn.bDeleteMe')]
+move('coil_tick', 0x120BF70, 0x120C05A, 'src/core/movement.cpp:3384', 'TdMove_Coil', [DT, *BOOST, *PLACE, *SHAPE, *QUIET_PHYSICS], RISEN, 'UTdMove_Coil::TickMove',
+     host='coil', stubs={**ABOVE, **FREE}, globals={0x1FFBCA4: 0x3000}, note=FREE_NOTE, **BODY)
+
+
+def point(m, this, args):
+    hit, at, extent, flags = args
+    for name, p in (('at', at), ('extent', extent)):
+        for k, v in enumerate(vector(m, p)):
+            m.log[f'point.{name}+{4 * k}'] = v
+    return m.log['values']['point.hit']  # EncroachingWorldGeometry: 1 when something is there
+
+
+move('airbarge_tick', 0x1209110, 0x1209400, 'src/core/me_parkour.cpp:1852', 'TdMove_AirBarge',
+     [DT, F('pawn.MoveActionHint', 'y', 0, 6), F('self.bHasDealtDamage', 'b'), F('self.bBargeWithHands', 'b'), *BOOST, *axes('self.PreCollisionVelocity', -600, 600, choices=[0, 0, bits(-250.), bits(400.)]),
+      *SPEED, F('point.hit', 'b'), *PLACE, *SHAPE, *QUIET_PHYSICS],
+     [*RISEN, *[(f'pawn.Velocity+{4 * k}', 'f') for k in range(3)], *[(f'self.PreCollisionVelocity+{4 * k}', 'f') for k in range(3)], *fired('AbortBarge'),
+      *[(f'point.{n}+{4 * k}', 'f') for n in ('at', 'extent') for k in range(3)]],
+     'UTdMove_AirBarge::TickMove', events=['AbortBarge'], host='pre_move', stubs={**ABOVE, **FREE, 0xC13B00: Stub('point check', 4, point), 0xB83130: Stub('is this the editor', 0, lambda m, this, args: 0)}, globals={0x1FFBCA4: 0x3000},
+     code=[(0xF31E10, 0xF31E90)], note=FREE_NOTE, **BODY)
+
+# The view over the shoulder, on a ledge and on a ladder.
+VIEW = [F('check', 'b', choices=[0, 1, 1, 1]), F('self.AimMode', 'y', 0, 4), F('pawn.Controller', 'r:controller'), *angles('controller.Rotation'), *angles('pawn.Rotation')]
+AIM = dict(args=['check'], ret='y', host='native:GetAimMode', objects={'controller': 'TdPlayerController'}, code=[(0xEEDC30, 0xEEDC93)])
+move('grab_aim', 0x11F2DD0, 0x11F2E82, 'src/core/me_parkour.cpp:825', 'TdMove_Grab', [*VIEW, F('self.StartTurningAngle', 'f', 0, 33000, edges=[8192]), F('self.GrabType', 'y', 0, 3), F('self.bSlopedLedge', 'b')],
+     [('ret', 'y')], 'UTdMove_Grab::vf_114, GetAimMode', **also(AIM, dict(code=[(0x11F2E90, 0x11F2EA9)])))
+move('climb_aim', 0x11F30E0, 0x11F316D, 'src/core/me_parkour.cpp:825', 'TdMove_Climb', [*VIEW, F('self.StartTurningAngle', 'i', 0, 33000)], [('ret', 'y')], 'UTdMove_Climb::vf_114, GetAimMode', **AIM)
+
+# Down a ladder.
+GRAVITY = [F('volume.GravityZ', 'f', -1200, -200), F('pawn.GravityModifier', 'f', 0, 2, edges=[1])]
+PULL = dict(objects={'volume': 'GravityVolume'}, refs={'pawn.PhysicsVolume': 'volume'}, code=[(0x12B0E90, 0x12B0EA0)],
+            stubs={0xEF90F0: Stub('AActor::GetGravityZ', 0, lambda m, this, args: real(m.log['values']['volume.GravityZ']), 'f')})
+RUNGS = [F(f'ladder.PawnLadderLocations[{n}]+{4 * k}', 'f', -5000 if k < 2 else 40 * n - 20, 5000 if k < 2 else 40 * n + 20, far=False) for n in range(6) for k in range(3)]
+move('climb_tick', 0x120ABE0, 0x120ACBA, 'src/core/me_ladder.cpp:123', 'TdMove_Climb',
+     [DT, F('pawn.Role', 'y', choices=[3]), F('pawn.bClimbDownFast', 'b', choices=[0, 1, 1, 1]), F('pawn.MoveActionHint', 'y', choices=[4, 4, 4, 0, 3]), F('pawn.bMoveActionMax', 'b', choices=[0, 1, 1, 1]),
+      F('self.bIsPlayingAnimation', 'b'), *SPEED, F('pawn.Location+0', 'f', -5000, 5000), F('pawn.Location+4', 'f', -5000, 5000), F('pawn.Location+8', 'f', 0, 220), *GRAVITY,
+      *RUNGS, *axes('ladder.WallNormal', -1, 1, far=False), *axes('ladder.MoveDirection', -1, 1, far=False), F('ladder.LadderType', 'y', 0, 1), F('ladder.XYOffsetPipe', 'f', 0, 60), F('ladder.XYOffsetLadder', 'f', 0, 60),
+      F('ladder.ZOffsetPipe', 'f', 0, 60), F('ladder.ZOffsetLadder', 'f', 0, 60), *QUIET_PHYSICS, *off('ladder.bDeleteMe', 'pawn.bCollideWorld')],
+     [*[(f'pawn.Velocity+{4 * k}', 'f') for k in range(3)], *fired('StopClimbDownFast')], 'UTdMove_Climb::TickMove', events=['StopClimbDownFast'], host='climb_tick',
+     **also(PULL, dict(objects={'ladder': 'TdLadderVolume'}, refs={'self.Ladder': 'ladder'}, arrays={'ladder.PawnLadderLocations': 6}, elements={'ladder.PawnLadderLocations': 'Core.Object.Vector'},
+                       code=[(0x12A9FE0, 0x12AA073), (0x12AB3B0, 0x12AB49C)], stubs=ABOVE, note=ABOVE_NOTE)))
+SLIDE = [DT, F('pawn.Controller', 'r:controller'), F('pawn.Health', 'i', -20, 100), F('pawn.MoveActionHint', 'y', 0, 6), F('self.SlideAbortSpeed', 'f', 0, 400), *SPEED, *angles('controller.Rotation'),
+         *angles('pawn.Rotation'), *axes('pawn.Floor', -1, 1), F('pawn.bCanUnCrouch', 'b'), F('pawn.bCollideWorld', 'b'), *PLACE, *STANDING, *hits(1), *QUIET]
+move('slide_tick', 0x11FDDE0, 0x11FDFCE, 'src/core/me_parkour.cpp:1954', 'TdMove_Slide',
+     [*SLIDE, F('pawn.SwingControl1p', 'r:first'), *angles('first.BoneRotation'), *angles('third.BoneRotation')],
+     [*[(f'pawn.Velocity+{4 * k}', 'f') for k in range(3)], *[(f'pawn.Rotation+{4 * k}', 'i') for k in range(3)], ('self.SlideAngleTarget', 'i'), ('first.BoneRotation+8', 'i'), ('third.BoneRotation+8', 'i'),
+      ('pawn.bCanUnCrouch', 'b'), ('pawn.bCollideWorld', 'b'), *fired('AbortMove'), *asked(1)], 'UTdMove_Slide::TickMove', events=['AbortMove'], host='pre_move',
+     **also(UNCROUCH, dict(objects={'controller': 'TdPlayerController', 'first': 'SkelControlSingleBone', 'third': 'SkelControlSingleBone'}, refs={'pawn.SwingControl3p': 'third'}, tables=SINES,
+                           code=[CAN_UNCROUCH, (0x11F8640, 0x11F86A1), ROTATION, (0x1172060, 0x117208E), UNIT_AXES], stubs=ABOVE, note=ABOVE_NOTE)))
