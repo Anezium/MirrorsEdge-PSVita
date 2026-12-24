@@ -88,7 +88,7 @@ TEST(me_riot_shield_stops_a_shot_from_the_front) {
     CHECK(plate != nullptr);
     if (!plate) return;
     // Every copy of the component keeps the name of its template. TdBotPawn.TakeDamage asks for it.
-    CHECK_EQ(names().str(w.get_name(plate, "TemplateName")), std::string("RiotShield"));
+    CHECK(names().str(w.get_name(plate, "TemplateName")) == "RiotShield");
     CHECK(w.skeletal_attachment(plate).parent == body);
 
     auto* tree = animtree_runtime(w, plate);
