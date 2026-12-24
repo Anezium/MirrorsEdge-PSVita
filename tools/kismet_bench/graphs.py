@@ -25,7 +25,8 @@ if 'PC_BENCH_CLASSES' in os.environ:
     bench.TABLE = os.environ['PC_BENCH_CLASSES']
 
 FIND_OR_NONE, WORLD, SECONDS, INFO = 0x1109010, 0x1FFBCA4, 0xB83190, 0xB822C0
-FIRE, STEP, ACTIVATED, GONE = 0x18C, 0x158, 0x15C, 0x44  # slots
+FIRE, STEP, ACTIVATED, GONE = 0x180, 0x158, 0x15C, 0x44  # slots
+IS_CLIENT, BEGUN = 0xB81700, 0xB83130
 FUNCTIONS = {0xE1C7D0: 'Toggle', 0xE12820: 'the common part of an action', 0xE123D0: 'an event', 0xE12300: 'the step of a sequence',
              0xE1EBF0: 'DelaySwitch', 0xE1ECD0: 'its clock', 0xE19750: 'CompareFloat', 0xE0BD80: 'RandomSwitch', 0xE36500: 'ActivateRemoteEvent',
              0xE0BBE0: 'the time of ForceMaterialMipsResident',
@@ -43,6 +44,8 @@ class Pc(Tree):
         self.write(WORLD, '<I', self.world)
         self.uc.mem_write(SECONDS, b'\xd9\x05' + struct.pack('<I', self.info + 0xC34) + b'\xc3')
         self.answer(INFO, 1, lambda a: self.info, 0)
+        self.answer(IS_CLIENT, 1, lambda a: 1, 0)
+        self.answer(BEGUN, 1, lambda a: 1, 0)
         self.answer(FIND_OR_NONE, 3, self.find, 12)
         self.ran, self.dead = self.thunk(3, self.run_script, 12), self.thunk(1, lambda a: self.this() in self.gone, 0)
         self.gone = set()
@@ -269,10 +272,9 @@ class Run:
         if kind == 'fire':
             at, name, _ = self.ops[int(v[0])]
             enabled = pc.get(at, name, 'bEnabled')
-            self.check('whether an event runs', line, v[2], str(enabled))
-            if enabled:
-                only = 0 if v[1] == '-1' else pc.new('<III', pc.new('<I', int(v[1])), 1, 1)
-                pc.call(slot(at, FIRE), at, 0, 0, only, 0, 0)
+            only = 0 if v[1] == '-1' else pc.new('<III', pc.new('<I', int(v[1])), 1, 1)
+            ran = pc.call(slot(at, FIRE), at, pc.info, 0, 0, only, 0)  # its answer does not say that an event is off
+            self.check('whether an event runs', line, v[2], str(int(ran != 0 and enabled)))
         elif kind == 'tick':
             dt = struct.unpack('<f', struct.pack('<I', int(v[0])))[0]
             self.now, self.steps = self.now + dt, self.steps + 1

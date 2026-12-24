@@ -137,7 +137,7 @@ struct Graphs {
             if (op.type == "SeqAct_Switch") say("IncrementAmount"), say("bLooping"), say("bAutoDisableLinks"), say("LinkCount");
             if (op.type == "SeqAct_ForceMaterialMipsResident") say("ForceDuration");
             if (op.type == "SeqCond_CompareFloat") say("ValueA"), say("ValueB");
-            if (event) say("MaxTriggerCount"), say("ReTriggerDelay");
+            if (event) say("MaxTriggerCount"), say("ReTriggerDelay"), say("bPlayerOnly"), say("bClientSideOnly");
         }
         if (event) say("bEnabled"), say("TriggerCount");
         else say("bActive"), say("ActivateCount");
@@ -231,7 +231,6 @@ struct Graphs {
         } else if (op.type == "SeqAct_DelaySwitch") {
             outputs = 1 + int(dice(4));
         } else if (op.type == "SeqAct_RandomSwitch") {
-            inputs = 2;
             outputs = 1 + int(dice(4));
             flag(at(o, "bLooping"), dice(2));
             flag(at(o, "bAutoDisableLinks"), dice(3) != 0);
