@@ -4,7 +4,7 @@ kind: rule
 scope: engine
 status: host-proven
 commits: [d903879c]
-files: [src/core/sound_nodes.cpp, src/core/sound_nodes.h, src/core/audio_data.cpp, src/core/audio_data.h, src/core/audio_runtime.cpp, src/core/audio_runtime.h, src/vita/me_main.cpp, tests/unit/test_audio_runtime.cpp, tools/pc_function_bench/cases_nodes.py, tools/pc_function_bench/host_sound.cpp]
+files: [src/core/sound_nodes.cpp, src/core/sound_nodes.h, src/core/audio_data.cpp, src/core/audio_data.h, src/core/audio_runtime.cpp, src/core/audio_runtime.h, src/vita/me_main.cpp, tests/unit/test_audio_runtime.cpp, tools/pc_function_bench/cases_nodes.py, tools/pc_function_bench/host_sound.cpp, tools/pc_function_bench/openal_low_pass.py]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -30,6 +30,9 @@ the PC. Nodes of the other game of this engine do not set the filter.
   Before, 335 inputs differed in the level, by 0.0009 at most.
 - `audio_mixer_a_distant_sound_loses_its_high_tones`: a tone of 5 kHz at 1,300 and 3,100 units from the listener, with a mix
   group, with two nodes, past the end, and with the switch.
+- The slope: `tools/pc_function_bench/openal_low_pass.py PATH/wrap_oal.dll` runs the filter of the sound library of the PC game
+  in the emulator against `low_pass_step`. The step of the filter differs by 0.045 dB at most on 510 levels at 44.1 and 48 kHz.
+  Noise of 20,000 samples differs by less than 0.2 percent. Red with a wrong number in our formula.
 
 ## Gain
 | Case | Host | Vita |
@@ -39,14 +42,9 @@ the PC. Nodes of the other game of this engine do not set the filter.
 | Most sounds at once (READ), the limit of the mixer | 32 | not measured |
 
 ## Limits and reuse
-The slope of the filter is ours. The game only gives the level at 5 kHz to the OpenAL library, and that library is not in our
-data. COMPUTED for one pole (ours) and for two poles with the same level at 5 kHz, in dB:
+The library filters the direct sound with one pole, once, after the change of the rate, as ours does (`0x10037780` and
+`0x10039028` of `wrap_oal.dll`). It rounds the level to a hundredth of a decibel, and that is the whole difference.
 
-| High tones left | 500 Hz | 1 kHz | 2 kHz | 5 kHz | 10 kHz |
-| --- | --- | --- | --- | --- | --- |
-| 0.5 | -0.1 / -0.1 | -0.5 / -0.4 | -1.7 / -1.3 | -6 / -6 | -10.7 / -13.2 |
-| 0.1 | -3.1 / -0.8 | -7.1 / -2.8 | -12.4 / -7.9 | -20 / -20 | -25.5 / -30.4 |
-| 0.01 | -20.2 / -6.1 | -26.2 / -14.1 | -32.2 / -24.8 | -40 / -40 | -45.5 / -51 |
-
-So a sound past the end of the range can be much softer here than on the PC. This is heard where the sound is still loud
-there: the sirens, the echoes of the shots, some voices of policemen. A recording of one siren on the PC would settle it.
+READ only: this is the software device of the library, "Generic Software". A sound card of that time with its own OpenAL driver
+can have another filter. The library mixes at the rate of the PC's sound card, ours at 48 kHz: the level at 5 kHz is the same,
+the tones above it differ a little when that rate is 44.1 kHz.
