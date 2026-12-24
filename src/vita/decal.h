@@ -24,8 +24,10 @@ inline float decal_distance(float distance, float times = 1) {
     return 1 / (1 / distance + times * kDecalBias / kDecalNear);
 }
 
-// The picture of a decal that multiplies the frame is the square root of its factor, near enough to the
-// curve of the frame. The exposure is in the frame already.
+// The picture of a decal that multiplies the frame is the square root of its factor. The exposure is in the frame already.
+// shaders/tex_decal_f takes the light out of the curve of the frame, multiplies it, and puts it back. Without that
+// program the blend unit multiplies the frame by the root: right on a light wall, too weak on a dark one, where the
+// curve of the frame is straight.
 inline bool multiplies_frame(const SceneMaterial& m, const SceneDraw& d) {
     return (d.flags & kSceneDecal) && (m.flags & kMaterialModulate) && m.texture_index >= 0;
 }

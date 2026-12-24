@@ -33,31 +33,30 @@ inline bool decal_flag(Object* obj, const char* name) {
     return p && p->pk == PropKind::Bool && bool_get(p, obj->props + p->offset);
 }
 
-// A picture has no value above one. The part of the factor that all colours share goes to the alpha, up to
-// one, and the rest to the colour. So "leave the frame alone" stays exact, and the largest factor is two.
+// The picture of a decal that multiplies the frame holds the root of its factor, see vita/decal.h. A factor above one: no
+// picture holds that. The part that all colours share then goes to the alpha, up to one, and the rest to the colour. So
+// "leave the frame alone" stays exact, and the largest root is two.
 // It starts from the values before compression: the steps of BC1 would tint what the decal leaves alone.
-inline void split_factor(TextureData& image, std::vector<float> linear) {
+inline void write_roots(TextureData& image, std::vector<float> linear, bool brightens) {
     for (auto& m : image.mips) {
         const int w = m.width, h = m.height;
         const auto at = [&](int x, int y, int k) {
             return linear.at((size_t(std::min(h - 1, y)) * w + std::min(w - 1, x)) * 3 + k);
         };
+        const size_t step = brightens ? 16 : 8;
         std::vector<uint8_t> data;
         for (int by = 0; by < h; by += 4) for (int bx = 0; bx < w; bx += 4) {
-            uint8_t rest[16][3], shared[16];
+            uint8_t colour[16][3], shared[16];
             for (int i = 0; i < 16; ++i) {
-                float f[3];
-                for (int k = 0; k < 3; ++k) {
-                    const float c = at(bx + i%4, by + i/4, k);
-                    f[k] = c > 1 ? std::pow(c, 1 / 2.2f) : vita::xbox_linear_to_gamma(c);
-                }
-                const float a = std::min({f[0], f[1], f[2], 1.f});
+                float root[3];
+                for (int k = 0; k < 3; ++k) root[k] = std::sqrt(at(bx + i%4, by + i/4, k));
+                const float a = brightens ? std::min({root[0], root[1], root[2], 1.f}) : 0;
                 shared[i] = uint8_t(std::lround(255 * a));
-                for (int k = 0; k < 3; ++k) rest[i][k] = uint8_t(std::lround(255 * std::min(f[k] - a, 1.f)));
+                for (int k = 0; k < 3; ++k) colour[i][k] = uint8_t(std::lround(255 * std::min(root[k] - a, 1.f)));
             }
-            data.resize(data.size() + 16);
-            encode_bc3_alpha(shared, &data[data.size() - 16]);
-            encode_bc1_block(rest, &data[data.size() - 8]);
+            data.resize(data.size() + step);
+            if (brightens) encode_bc3_alpha(shared, &data[data.size() - step]);
+            encode_bc1_block(colour, &data[data.size() - 8]);
         }
         m.data = std::move(data);
         m.bulk_count = m.bulk_size = int(m.data.size());
@@ -66,11 +65,9 @@ inline void split_factor(TextureData& image, std::vector<float> linear) {
             next.push_back((at(2*x, 2*y, k) + at(2*x + 1, 2*y, k) + at(2*x, 2*y + 1, k) + at(2*x + 1, 2*y + 1, k)) / 4);
         linear = std::move(next);
     }
-    image.format = TextureFormat::DXT5;
+    image.format = brightens ? TextureFormat::DXT5 : TextureFormat::DXT1;
 }
 
-// A decal that multiplies the frame. The frame holds a curve near the square root of the light, and so does
-// the picture: it goes to the frame as it is, without light and exposure. See vita/decal.h.
 struct DecalFactor {
     bool valid = false, brightens = false;
     TextureData image;
@@ -87,7 +84,7 @@ DecalFactor bake_decal_factor(const graph::Program& p, const Load& load, int lim
     auto out = graph::bake(p, load, limit, mesh, first, count, graph::scalar(1), false, true, 0, .5f, &linear);
     const float most = std::max({out.peak[0], out.peak[1], out.peak[2]});
     const bool brightens = out.valid && most > 1.001f;
-    if (brightens && !out.image.mips.empty()) split_factor(out.image, std::move(linear));
+    if (out.valid && !out.image.mips.empty()) write_roots(out.image, std::move(linear), brightens);
     if (!out.valid || out.image.mips.empty()) {
         rule += " diagnostic=decal-picture";
         return {};

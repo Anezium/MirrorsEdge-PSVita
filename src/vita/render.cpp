@@ -1035,6 +1035,18 @@ bool Renderer::create_pipelines(LogFn log) {
         SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, SCE_GXM_MULTISAMPLE_NONE, &brightens, prog_tex_v_.gxm, &fragment_decal_);
     log_gxm(rc, "CreateFragmentProgram(decal)", log);
     if (rc < 0) return false;
+#ifdef ME_VITA
+    if (decals) for (int i = 0; i < 2; ++i) {
+        auto& d = decal_light_[i];
+        if (!load_program(i ? "tex_decal_bright_f" : "tex_decal_f", "app0:shaders", false, &d.program, log)) break;
+        const auto* sampler = sceGxmProgramFindParameterByName(d.program.gxm, "tex");
+        if (!sampler || sceGxmProgramParameterGetResourceIndex(sampler) != texture_unit_) break;
+        rc = sceGxmShaderPatcherCreateFragmentProgram(patcher_, d.program.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_DECLARED,
+            SCE_GXM_MULTISAMPLE_NONE, nullptr, prog_tex_v_.gxm, &d.fs);
+        log_gxm(rc, "CreateFragmentProgram(decal on light)", log);
+        if (rc < 0) d.fs = nullptr;
+    }
+#endif
 
     // Default uniform blocks are reserved per draw from GXM's parameter
     // buffer; these sizes are recorded for the memory accounting only.
@@ -4269,7 +4281,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                 cur_wvp_static = false;
             }
             const int blend_mode = (flags & kMaterialAdditive) ? 2 : (flags & kMaterialModulate) ? 3 : 1;
-            const SceGxmFragmentProgram* fp = draw.flags & kSceneDecalBrightens ? fragment_decal_ :
+            const bool brightens = draw.flags & kSceneDecalBrightens;
+            const SceGxmFragmentProgram* on_light = material && multiplies_frame(*material, draw) ? decal_light_[brightens].fs : nullptr;
+            const SceGxmFragmentProgram* fp = on_light ? on_light : brightens ? fragment_decal_ :
                 material_fragment_program(vertex_light ? 0 : 1, masked, blend_mode);
             active_hsr_ = hsr_opaque_ && !masked;
             if (fp != cur_fp) {
@@ -4295,7 +4309,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                 update_trail = false;
             }
 #endif
-            if (vertex_light) {
+            if (on_light) {
+                cur_frag_valid = false;  // no constants
+            } else if (vertex_light) {
                 if (!cur_frag_valid || !cur_frag_vc || cur_frag_masked != masked || !same4(cur_tint, blend_tint)) {
                     set_fragment_tint(blend_tint, masked);
                     std::copy_n(blend_tint, 4, cur_tint);
@@ -4604,6 +4620,12 @@ void Renderer::shutdown() {
 #endif
     if (patcher_) {
         if (fragment_decal_) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_decal_);
+        for (auto& d : decal_light_) {
+            if (d.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, d.fs);
+            if (d.program.id) sceGxmShaderPatcherUnregisterProgram(patcher_, d.program.id);
+            std::free(d.program.data);
+            d = {};
+        }
         for (auto& h : hsr_) {
             for (auto* p : h.patched) if (p) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, p);
             if (h.program.id) sceGxmShaderPatcherUnregisterProgram(patcher_, h.program.id);

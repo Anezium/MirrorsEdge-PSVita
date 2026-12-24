@@ -166,7 +166,7 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
     }
 
     struct Hit { int draw = -1; uint32_t corner[3]{}; };
-    // 'o' opaque, 'a' alpha, '*' multiply, '+' linear light, 'd' the old additive at a fixed dim strength.
+    // 'o' opaque, 'a' alpha, '*' multiply, 'm' multiply the light, '+' linear light, 'd' the old additive at a fixed dim strength.
     struct Layer { float depth, rgb[3], alpha; char blend; };
     std::vector<Hit> hits(pixels);
     std::vector<std::vector<Layer>> layers(pixels);
@@ -278,8 +278,14 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
         } else if (m.flags & kMaterialAdditive) *blend = 'd';
         else if (m.flags & kMaterialModulate) {
             *blend = '*';
-            // The renderer gives these to the frame as they are.
-            if (multiplies_frame(m, d)) for (int k = 0; k < 3; ++k) rgb[k] = (encoded[k] + (d.flags & kSceneDecalBrightens ? base[3] : 0.f)) * m.loi_color[k];
+            // shaders/tex_decal_f: the picture holds the root of the factor.
+            if (multiplies_frame(m, d)) {
+                *blend = 'm';
+                for (int k = 0; k < 3; ++k) {
+                    const float root = encoded[k] + (d.flags & kSceneDecalBrightens ? base[3] : 0.f);
+                    rgb[k] = root * root;
+                }
+            }
         }
         else if (m.flags & kMaterialTranslucent) {
             *blend = 'a';
@@ -370,6 +376,7 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
             case '+': frame = me::beam::add(frame, s.rgb[k] * view.exposure); break;
             case 'd': frame = std::min(1.f, frame + encode(.12f * s.rgb[k])); break;
             case '*': frame = std::min(1.f, frame * s.rgb[k]); break;
+            case 'm': frame = std::min(1.f, encode(me::beam::decode(frame) * s.rgb[k])); break;
             default: frame = encode(s.rgb[k] * view.exposure) * s.alpha + frame * (1 - s.alpha);
             }
             rgb[k] = me::beam::decode(frame) / view.exposure;
