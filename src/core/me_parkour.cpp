@@ -2476,6 +2476,220 @@ void tick_pursuit_move(World& w, Object* pawn, Object* move) {
     else if (apt::is_a(move, "TdMove_WallRunBot")) tick_clip_climb(w, pawn, move, false);
     else if (apt::is_a(move, "TdMove_StandGrabHeaveBot")) tick_clip_climb(w, pawn, move, true);
     else if (apt::is_a(move, "TdMove_SlideBot") && bot_slide_ends(w, pawn, move)) w.event(move, "AbortSlide");
+}  // namespace
+
+// AController::MoveToward (0x00fa37c0) calls slot 0x11c of the link that a guard starts. A link with a move prepares the move
+// and tells the script; every other link ends a slide.
+namespace {
+struct Link {
+    World& w;
+    Object *bot, *pawn, *spec, *node, *goal;
+
+    Object* move(int index) const { return apt::property(pawn, "Moves").element(index).object(); }
+    void set_move_stop(Object* to) const { w.set_bool(to, "bStopAfterMove", w.get_bool(node, "bStopAfterMove")); }
+    void free_hands() const {
+        if (w.get_byte(w.get_object(pawn, "MyWeapon"), "WeaponType") == 1) w.event(pawn, "SwitchHeavyLightWeapon");
+    }
+    void precise(Object* to, Vec3 place, uint8_t mode, float speed, Vec3 way, float seconds) const {
+        w.event_parms(to, "SetPreciseLocation", [&](Function* fn, uint8_t* args) {
+            std::memcpy(args + fn->find_prop(names().make("PreciseLocationToReach"))->offset, &place, sizeof place);
+            args[fn->find_prop(names().make("InterpMode"))->offset] = mode;
+            std::memcpy(args + fn->find_prop(names().make("PreciseLocationSpeedToUse"))->offset, &speed, sizeof speed);
+        });
+        const float v[3]{way.x, way.y, way.z};
+        int32_t rot[3];
+        vector_to_rot(v, rot);
+        w.event_parms(to, "SetPreciseRotation", [&](Function* fn, uint8_t* args) {
+            std::memcpy(args + fn->find_prop(names().make("PreciseRotationToReach"))->offset, rot, sizeof rot);
+            std::memcpy(args + fn->find_prop(names().make("PreciseRotationTimeToUse"))->offset, &seconds, sizeof seconds);
+        });
+    }
+    // The wall in front of him, from where he stands: 1200 units along the flat direction of the link.
+    bool wall(Vec3 from, Vec3 to, SweepHit& hit, Vec3& inward) const {
+        const auto at = w.get_vec(pawn, "Location");
+        if (!collision_world() || !movement_hit(w, pawn, at, plus(at, times(pc_flat_normal(minus(to, from)), 1200.f)), {}, 0x2486, hit)) return false;
+        inward = times(hit.normal, -1.f);
+        return true;
+    }
+
+    // UTdReachSpec_Jump 0x01243d00.
+    void jump() const {
+        const auto from = w.get_vec(pawn, "Location"), to = w.get_vec(goal, "Location");
+        const Extended x = Extended(to.x) - from.x, y = Extended(to.y) - from.y;
+        const float span = float(std::sqrt(y*y + x*x)), drop = float(std::fabs(Extended(from.z) - to.z));
+        const bool near = w.get_float(node, "MaxShortJump") >= span, medium = near || w.get_float(node, "MaxMediumJump") >= span;
+        const bool low = near && drop <= 10.f;
+        auto* landing = move(20);
+        w.set_byte(landing, "JumpLength", medium ? 1 : 2);
+        const bool must = w.get_bool(spec, "MustJump");
+        w.set_bool(bot, "bCheckForLedges", must);
+        if (must) {
+            auto* leap = move(low ? 64 : medium ? 65 : 66);
+            w.set_bool(leap, "bDoAnticipation", true);
+            w.set_float(leap, "ForcedSpeed", w.get_float(node, "ForcedSpeed"));
+        }
+        set_move_stop(landing);
+        if (!must) return;
+        free_hands();
+        w.event(bot, low ? "TdShortJump" : medium ? "TdMediumJump" : "TdLongJump");
+    }
+
+    // UTdReachSpec_Vault 0x012442a0.
+    void vault() const {
+        free_hands();
+        auto* over = move(9);
+        for (auto* flag : {"bHighVault", "bVaultOnto"}) w.set_bool(over, flag, w.get_bool(spec, flag));
+        w.set_vec(over, "EndLocation", w.get_vec(spec, "LandingLocation"));
+        w.set_vec(over, "HandLocation", w.get_vec(spec, "HandPlantLocation"));
+        auto start = w.get_vec(node, "Location");
+        start.z -= w.get_float(w.get_object(node, "CylinderComponent"), "CollisionHeight");
+        w.set_vec(over, "StartLocation", start);
+        set_move_stop(over);
+        w.event(bot, "TdVaultOver");
+    }
+
+    // UTdReachSpec_GrabHeave 0x01244460: he jumps from the ground to the edge of a wall and pulls himself up.
+    void grab_heave() const {
+        free_hands();
+        auto *reach = move(68), *pull = move(10);
+        const auto hand = w.get_vec(spec, "HandPlantLocation"), start = w.get_vec(spec, "StartLocation"), end = w.get_vec(spec, "EndLocation");
+        w.set_vec(reach, "GrabLocation", hand);
+        w.set_vec(reach, "StartLocation", start);
+        w.set_vec(reach, "EndLocation", hand);
+        set_move_stop(pull);
+        const auto way = pc_flat_normal(minus(end, start));
+        const float up = end.z - start.z, wall = w.get_float(reach, "WallDistance"), top = wall + 71.5f;
+        const auto at = plus(start, times(way, wall));
+        w.set_vec(pull, "MoveStartLocation", {at.x, at.y, at.z + (up - 186.f)});
+        w.set_vec(pull, "MoveIntermediateLocation", {at.x, at.y, at.z + up});
+        const auto over = plus(start, times(way, top));
+        w.set_vec(pull, "MoveEndLocation", {over.x, over.y, over.z + up});
+        w.event(bot, "TdGrabHeave");
+    }
+
+    // UTdReachSpec_JumpIntoGrab 0x012459c0: he jumps over a gap, takes the edge of the wall and pulls himself up.
+    void jump_into_grab() const {
+        const auto start = w.get_vec(spec, "StartLocation"), end = w.get_vec(spec, "EndLocation");
+        SweepHit hit{};
+        Vec3 inward;
+        if (!wall(start, end, hit, inward)) return;
+        float speed = w.get_float(pawn, "VelocityMagnitude2D");
+        if (w.get_bool(node, "bForceSpeed")) {
+            const float wanted = w.get_float(node, "InitialSpeed"), over = speed - wanted;
+            speed = std::fabs(over) < 200.f ? wanted : over < 0 ? speed + 200.f : speed - 200.f;
+        }
+        auto *leap = move(67), *pull = move(10);
+        const auto box = actor_shape(w, pawn).half_extent;
+        w.set_vec(leap, "MoveStartLocation", start);
+        const Vec3 hang{hit.location.x - box.x*inward.x, hit.location.y - inward.y*box.x, end.z - 192.f - inward.z*box.x};
+        w.set_vec(leap, "MoveEndLocation", hang);
+        precise(leap, {hang.x, hang.y, hang.z + box.z}, 3, speed, inward, .1f);
+        w.set_vec(pull, "MoveStartLocation", hang);
+        const Vec3 edge{hang.x, hang.y, hang.z + 192.f};
+        w.set_vec(pull, "MoveIntermediateLocation", edge);
+        w.set_vec(pull, "MoveEndLocation", plus(edge, times(inward, 71.5f)));
+        set_move_stop(pull);
+        set_move(w, pawn, 67);
+    }
+
+    // UTdReachSpec_Wallrun 0x01244d80. The run ends where the pull-up starts.
+    void wall_run() const {
+        const auto start = w.get_vec(node, "StartLocation"), end = w.get_vec(node, "EndLocation");
+        SweepHit hit{};
+        Vec3 inward;
+        if (!wall(start, end, hit, inward)) return;
+        auto *run = move(40), *pull = move(10);
+        const auto from = minus(hit.location, times(inward, actor_shape(w, pawn).half_extent.x + 158.f));
+        const auto at = w.get_vec(pawn, "Location");
+        const float dx = at.x - from.x, dy = at.y - from.y, speed = w.get_float(pawn, "VelocityMagnitude2D");
+        precise(run, from, 1, -1.f, inward, speed > 0 ? float(std::sqrt(Extended(dy)*dy + Extended(dx)*dx) / speed) : 0.f);
+        const Vec3 foot{from.x, from.y, start.z};
+        const float height = float(std::fabs(Extended(end.z) - start.z)), low = float(std::fabs(Extended(end.z) - start.z) - 192);
+        w.set_vec(run, "MoveStartLocation", plus(times(inward, 108.f), foot));
+        const auto face = plus(times(inward, 158.f), foot), top = plus(times(inward, 229.5f), foot);
+        const Vec3 seam{face.x, face.y, face.z + low};
+        w.set_vec(run, "MoveEndLocation", seam);
+        set_move_stop(pull);
+        w.set_vec(pull, "MoveStartLocation", seam);
+        w.set_vec(pull, "MoveIntermediateLocation", {face.x, face.y, face.z + height});
+        w.set_vec(pull, "MoveEndLocation", {top.x, top.y, top.z + height});
+        w.set_float(bot, "MoveTimer", w.get_float(bot, "MoveTimer") + 2.f);
+        set_move(w, pawn, 40);
+        walk();
+    }
+
+    // UTdReachSpec_Slide 0x01244020.
+    void slide() const {
+        const auto to = w.get_vec(goal, "Location");
+        w.event_parms(bot, "Slide", [&](Function* fn, uint8_t* args) {
+            std::memcpy(args + fn->find_prop(names().make("EndTarget"))->offset, &to, sizeof to);
+        });
+    }
+
+    // UTdReachSpec 0x0123d620.
+    void walk() const {
+        w.set_bool(bot, "bCheckForLedges", true);
+        if (w.get_bool(bot, "bSliding")) w.event(bot, "StopSlide");
+    }
+};
+}  // namespace
+
+void me_prepare_bot_path(World& w, Object* bot, Object* pawn, Object* spec, Object* goal) {
+    if (!goal || !apt::is_a(bot, "TdAIController")) return;
+    const Link link{w, bot, pawn, spec, w.get_object(spec, "Start"), goal};
+    static constexpr struct {
+        const char *spec, *node;
+        void (Link::*start)() const;
+    } moves[]{{"TdReachSpec_Jump", "TdJumpNode", &Link::jump}, {"TdReachSpec_Vault", "TdMoveNode_Vault", &Link::vault},
+              {"TdReachSpec_GrabHeave", "TdMoveNode_GrabHeave", &Link::grab_heave}, {"TdReachSpec_JumpIntoGrab", "TdMoveNode_JumpIntoGrab", &Link::jump_into_grab},
+              {"TdReachSpec_Wallrun", "TdMoveNode_WallRun", &Link::wall_run}, {"TdReachSpec_Slide", "TdMoveNode_Slide", &Link::slide}};
+    if (apt::is_a(spec, "TdMoveReachSpec"))
+        for (const auto& m : moves)
+            if (apt::is_a(spec, m.spec) && apt::is_a(link.node, m.node)) return (link.*m.start)();
+    link.walk();
+}
+
+namespace {
+// 011F91B0 traces at half hand height, then intersects the pawn's
+// heading with the offset wall plane. Guard a parallel heading.
+void bot_vault_location(Vm& vm, Frame& f, Object* move, uint8_t* result) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    auto* pawn = w.get_object(move, "PawnOwner");
+    const auto start = w.get_vec(move, "StartLocation");
+    const auto hand = w.get_vec(move, "HandLocation");
+    const auto diff = minus(hand, start);
+    Vec3 point = plus(start, {0, 0, actor_shape(w, pawn).half_extent.z});
+    const auto from = plus(start, {0, 0, diff.z * .5f});
+    const auto to = plus(from, times(pc_flat_normal(diff), std::sqrt(dot3(diff, diff))));
+    SweepHit hit{};
+    if (collision_world() && movement_hit(w, pawn, from, to, {}, 0x2086, hit)) {
+        const auto rot = w.get_rot(pawn, "Rotation");
+        float forward[3];
+        rot_to_vector(rot.pitch, rot.yaw, forward);
+        const Vec3 line{forward[0] * 25.f, forward[1] * 25.f, 0};
+        const auto at = w.get_vec(pawn, "Location");
+        const float divisor = dot3(line, hit.normal);
+        if (std::abs(divisor) > 1.e-6f) {
+            const bool low = w.get_bool(move, "bVaultOnto") && !w.get_bool(move, "bHighVault");
+            const auto plane = plus(hit.location, times(hit.normal, low ? 170.f : 250.f));
+            point = plus(at, times(line, dot3(minus(plane, at), hit.normal) / divisor));
+        }
+    }
+    if (result) std::memcpy(result, &point, sizeof point);
+}
+
+void bot_vault_rotation(Vm& vm, Frame& f, Object* move, uint8_t* result) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    auto rot = w.get_rot(w.get_object(move, "PawnOwner"), "Rotation");
+    const auto d = minus(w.get_vec(move, "EndLocation"), w.get_vec(move, "StartLocation"));
+    const float forward[3]{d.x, d.y, d.z};
+    int32_t target[3];
+    vector_to_rot(forward, target);
+    rot.yaw = int16_t(target[1]);
+    if (result) std::memcpy(result, &rot, sizeof rot);
+}
 }
 }  // namespace
 
@@ -3331,6 +3545,8 @@ void register_me_parkour_natives(World& world, Vm& vm) {
         {"TdGame.TdMove_BotJump.GetPreciseLandingLocation", landing_place_native},
         {"TdGame.TdMove_JumpBot_Base.GetPreciseLandingLocation", landing_place_native},
         {"TdGame.TdMove_BotLanding.CalculateLandingStretch", landing_stretch_native},
+        {"TdGame.TdMove_VaultBot.GetPreciseLocation", bot_vault_location},
+        {"TdGame.TdMove_VaultBot.GetPreciseRotation", bot_vault_rotation},
         {"TdGame.TdMove_Barge.FindAdditionalTargets", barge_targets},
         {"TdGame.TdSkeletalMeshComponent.GetPhysicalMaterialFromBone", bone_material},
         {"TdGame.TdMovementVolume.FindClosestPointOnDSpline", closest_on_spline},

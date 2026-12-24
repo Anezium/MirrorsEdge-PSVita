@@ -30,6 +30,8 @@ struct Bench {
     using Write = std::function<void(amr::Function*, uint8_t*)>;
     using Read = std::function<void(amr::Function*, const uint8_t*)>;
     std::function<void(amr::Object*, const char* name, const Write&, const Read&)> answer;
+    // The numbers that a script receives: event.SetMove.NewMove, event.Slide.EndTarget+4. The case names those it compares.
+    void arguments(amr::Object* self, const std::string& name, const std::function<void(amr::Function*, uint8_t*)>& in);
     std::function<void(const std::string&)> on_event;  // what a script does when it hears it
     std::function<void(const char* name)> seen;  // for a script function without arguments: what it does to the case
     // Optional: sees the parameters of an event. The bench counts it all the same.

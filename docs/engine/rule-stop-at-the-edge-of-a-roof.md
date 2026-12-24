@@ -4,7 +4,7 @@ kind: rule
 scope: game
 status: host-proven
 commits: [3f98717f]
-files: [src/core/me_parkour.cpp, tools/pc_function_bench/host_wall.cpp, tools/pc_function_bench/cases_td.py]
+files: [src/core/me_parkour.cpp, tools/pc_function_bench/host_movement.cpp, tools/pc_function_bench/cases_td.py]
 games: [Mirror's Edge]
 ---
 ## Problem

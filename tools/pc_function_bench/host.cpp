@@ -73,6 +73,23 @@ void Bench::event(const std::string& name) {
     if (on_event) on_event(name);
 }
 
+void Bench::arguments(Object* self, const std::string& name, const std::function<void(Function*, uint8_t*)>& in) {
+    const std::string start = "event." + name + ".";
+    auto it = loose_.lower_bound(start);
+    if (it == loose_.end() || it->first.compare(0, start.size(), start)) return;
+    auto* fn = world.linker().find_function(self->cls, names().make(name.c_str()));
+    if (!fn || !in) throw std::runtime_error("no arguments of " + name);
+    std::vector<uint8_t> parms(size_t(fn->props_size) + 16, 0);
+    in(fn, parms.data());
+    for (; it != loose_.end() && !it->first.compare(0, start.size(), start); ++it) {
+        const std::string key = it->first.substr(start.size()), field = key.substr(0, key.find('+'));
+        const auto* prop = fn->find_prop(names().make(field.c_str()));
+        if (!prop) throw std::runtime_error(name + " has no argument " + field);
+        it->second = 0;
+        std::memcpy(&it->second, parms.data() + prop->offset + (field == key ? 0 : std::stoi(key.substr(field.size() + 1))), prop->pk == PropKind::Byte ? 1 : 4);
+    }
+}
+
 namespace {
 struct Place {
     uint8_t* at = nullptr;
@@ -348,6 +365,7 @@ PC_BENCH_EVENT_PARMS Object* self, const char* name, const std::function<void(Fu
     const std::string yes = std::string("say.") + name;  // or one that returns a flag
     if (!b.has(answer + "0")) {
         b.event(name);
+        b.arguments(self, name, in);
         if (!b.has(yes)) {
             if (b.answer) b.answer(self, name, in, out);
             return true;

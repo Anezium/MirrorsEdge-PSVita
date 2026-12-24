@@ -67,13 +67,16 @@ def main():
     todo = sorted(todo, key=lambda n: -float(before.get(n, {}).get('seconds') or 0))  # the long ones first
     wanted = expected(a.tables)  # read first: a wrong path must not cost a run
     left = list(todo)
+    seen = open(a.out + '.part', 'w', encoding='utf-8')  # what is red already, while the others run
     while left:  # a worker that dies takes the others of its pool with it: they start again, one at a time
         jobs = a.jobs if left == todo else 1
         with futures.ProcessPoolExecutor(jobs) as pool:
             running = {pool.submit(one, n): n for n in (left if jobs > 1 or len(left) == 1 else left[:1])}
             for f in futures.as_completed(running):
                 try:
-                    rows[running[f]] = f.result()
+                    rows[running[f]] = r = f.result()
+                    if r['verdict'] not in GOOD:
+                        print(len(rows), r['case'], r['address'], r['verdict'], (r['largest_difference'] or r['note'])[:300], sep='\t', file=seen, flush=True)
                 except futures.process.BrokenProcessPool:
                     if jobs == 1:
                         case = next(c for c in CASES if c.name == running[f])

@@ -155,4 +155,22 @@ const pcbench::Register step("step_scripts", [](Bench& b) {
         for (auto& [o, props] : kept) std::memcpy(o->props, props.data(), props.size());
     };
 });
+const pcbench::Register falls("link_falls", [](Bench& b) {
+    return [&b] { b.loose("ret") = falls_down(b.object("link")); };
+});
+void tell(Bench& b, const Takeoff& t) {
+    b.number("ret") = t.speed;
+    b.number("place+0") = t.at.x;
+    b.number("place+4") = t.at.y;
+    b.number("place+8") = t.at.z;
+}
+const pcbench::Register edge("link_speed", [](Bench& b) {
+    return [&b] { tell(b, off_the_edge(b.world, b.object("link"), b.number("gravity"))); };
+});
+const pcbench::Register should("should_force_speed", [](Bench& b) {
+    return [&b] { b.loose("ret") = takeoff(b.world, b.object("bot"), b.object("self"), b.number("gravity")).has_value(); };
+});
+const pcbench::Register takes_off("forced_speed", [](Bench& b) {
+    return [&b] { tell(b, takeoff(b.world, b.object("bot"), b.object("self"), b.number("gravity")).value()); };
+});
 }  // namespace

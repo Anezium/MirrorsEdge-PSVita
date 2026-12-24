@@ -49,6 +49,7 @@ inline float me_fall_step = 0.f;
 inline bool me_edge_push_stops_grab = true;
 void me_advance_coil(World& world, Object* pawn, Object* move, float dt);
 void me_tick_bot_move(World& world, Object* pawn, float dt);
+void me_prepare_bot_path(World& world, Object* bot, Object* pawn, Object* spec, Object* goal);
 
 // ME-only mask; L2 and R2 are logical triggers, not physical Vita key codes.
 enum MeButton : uint32_t {
