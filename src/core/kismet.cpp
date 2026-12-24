@@ -2527,7 +2527,14 @@ void Kismet::run_native_activated(Object* op, int input_index) {
     if (cls == "Engine.SeqAct_ActivateRemoteEvent") {
         const auto tag = kname(op, KEventName);
         if (tag.none()) return;
-        send_remote(tag, kobject(op, KInstigator));
+        Object* instigator = kobject(op, KInstigator);
+        Object* world = nullptr;
+        if (lk_.profile() == GameProfile::MirrorsEdge) {
+            // 0x00e36500: the world is the originator, and the instigator too if there is none.
+            world = world_.world_info();
+            if (!instigator) kset_object(op, KInstigator, instigator = world);
+        }
+        send_remote(tag, instigator, world);
     } else if (retail_extent_enabled() && (cls == "Engine.SeqAct_AddInt" ||
                                            cls == "Engine.SeqAct_SubtractInt")) {
         const auto sum = [&](const char* connector, int32_t fallback) {
@@ -5589,7 +5596,7 @@ std::vector<std::string> Kismet::spawned_report(int frame) {
 // ---------------------------------------------------------------------------
 // Events
 // ---------------------------------------------------------------------------
-bool Kismet::send_remote(Name tag, Object* instigator) {
+bool Kismet::send_remote(Name tag, Object* instigator, Object* originator) {
     if (tag.none()) return false;
     const auto name = names().str(tag);
     const auto receivers = remote_events_.find(name);
@@ -5599,7 +5606,7 @@ bool Kismet::send_remote(Name tag, Object* instigator) {
         return false;
     }
     for (Object* receiver : receivers->second)
-        activate_event(receiver, instigator, instigator);
+        activate_event(receiver, originator ? originator : instigator, instigator);
     return true;
 }
 
