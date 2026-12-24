@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The order of the level sequences, one command: all.sh AMR_UNIT_TESTS WORK_FOLDER [PYTHON]
-# 1. 660 random graphs in nine kinds: ours writes them, the PC program runs them, graphs.py compares.
-# 2. The real maps of chapters 0 and 1: each event alone, then all at once. The order of the actions is compared with
+# 1. 980 random graphs in eleven kinds: ours writes them, the PC program runs them, graphs.py compares.
+# 2. The radial damage in three maps with few actors: radial.py compares it the same way.
+# 3. The real maps of chapters 0 and 1: each event alone, then all at once. The order of the actions is compared with
 #    ORDER_REFERENCE (one "sha256 map" line for each map; without it the file WORK/maps.sha256 is written and the step is red).
 # Needs ME_SP01_DATA, ME_CAMPAIGN_PLAIN, PC_BENCH_EXE, PC_BENCH_CLASSES, and KISMET_BENCH_PC as in graphs.py.
 set -u
@@ -29,6 +30,15 @@ wait $a || red=1; wait $b || red=1
 graphs 7 120 start,once,chance & a=$!
 graphs 8 120 start,once,more,chance & b=$!
 wait $a || red=1; wait $b || red=1
+graphs 9 160 start,once,scene & a=$!
+graphs 10 160 start,scene,more,chance & b=$!
+wait $a || red=1; wait $b || red=1
+
+for map in Tutorial_p Edge_Pt2_Spt Escape_Off-R1_Spt; do
+    file=$work/graphs/radial.$map.txt
+    ME_KISMET_MAPS=$map ME_RADIAL="$file,1,400" "$bin" --no-skip me_radial_damage_for_the_pc_bench > "$file.log" 2>&1 &&
+        "$python" -B "$here/radial.py" "$file" || red=1
+done
 
 order() {  # part 0 or 1 of the maps
     ls "$ME_CAMPAIGN_PLAIN" | sed 's/\.upk$//' | grep -E '^(Tutorial|Edge|Escape)_' | sort -u | awk "NR % 2 == $1" |
