@@ -44,6 +44,8 @@ next tick of the roll does not read it, and the ordinary walk brakes it afterwar
   lost at 3.37 s, when its record starts, and the fifth hit of 21 at 3.40 s.
 - `me_sp01_a_roll_keeps_its_speed_when_it_ends` is red without the change (speed off by 795, wrong place, no perfect
   shot) and green with it.
+- Nothing else moved: the 377 cases give the same results as before, five prologue tapes and the Flight route with
+  deaths, three seeds each, are the same tick by tick. None of these six routes shows the change; only "Cops" does.
 
 ## Limits and reuse
 
