@@ -3,7 +3,7 @@ title: A Stop sent to a sound action that has ended still goes on to the next ac
 kind: rule
 scope: engine
 status: host-proven
-commits: [COMMIT]
+commits: [29985a3f]
 files: [src/core/kismet.cpp, src/core/kismet.h, tests/unit/test_me_kismet_graphs.cpp, tools/kismet_bench/graphs.py]
 games: [Mirror's Edge]
 ---
