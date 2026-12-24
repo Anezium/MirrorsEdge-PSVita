@@ -1511,8 +1511,8 @@ void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
                 if (dot(planar,planar) > .0001f) { u = unit(planar); r = cross(u,forward); }
             } else {
                 const float sn = std::sin(p.rotation[i]), cs = std::cos(p.rotation[i]);
-                r = add(mul(screen.right,cs),mul(screen.up,sn));
-                u = sub(mul(screen.up,cs),mul(screen.right,sn));
+                r = sub(mul(screen.right,cs),mul(screen.up,sn));  // clockwise, as the vertex shader of the PC
+                u = add(mul(screen.up,cs),mul(screen.right,sn));
             }
             Quad q{center,mul(r,x),mul(u,y),{},p.first[i],p.second[i],byte(p.blend[i])};
             if (warp != 1) { q.right = fov_vector(q.right); q.up = fov_vector(q.up); }

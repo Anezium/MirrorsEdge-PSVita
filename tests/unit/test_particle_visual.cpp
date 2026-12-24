@@ -732,3 +732,18 @@ TEST(particle_visual_a_piece_points_along_its_speed) {
     CHECK_NEAR(sample(s).mesh_rotation.x,0,1e-5);
     CHECK_NEAR(sample(s).mesh_rotation.z,.25f,1e-5);
 }
+// The vertex shader of the PC: a positive rotation turns a sprite clockwise on the screen.
+TEST(particle_visual_a_sprite_turns_clockwise) {
+    auto p = effect();
+    p->slots[0].lods[0].modules.push_back(op(Kind::Rotation,scalar(.25f)));
+    VisualSimulator s;
+    s.advance({start(p),step()});
+    VisualFrame frame;
+    s.build({},frame);  // right is Y, up is Z
+    CHECK_EQ(frame.vertices.size(),4u);
+    frame.vertices.resize(4);
+    CHECK_NEAR(frame.vertices[0].position.y,2,1e-5);  // the first corner goes from the top left to the top right
+    CHECK_NEAR(frame.vertices[0].position.z,2,1e-5);
+    CHECK_NEAR(frame.vertices[1].position.y,2,1e-5);
+    CHECK_NEAR(frame.vertices[1].position.z,-2,1e-5);
+}
