@@ -20,6 +20,7 @@
 
 #include "perf.h"
 #include "props.h"
+#include "test_switch.h"
 
 namespace amr {
 
@@ -107,21 +108,9 @@ void fill_struct_members(Struct* s, uint8_t* buf) {
     }
 }
 
-// Retail loads these tagged structs over the class or archetype value.
-// A local Rate tag can clear Distribution while inheriting the lookup
-// table, op and dimensions. A serialized zero table replaces that array.
-// Lighting channels too: a retail sky light writes `Dynamic = false` alone and
-// keeps CompositeDynamic from its class, which is what lights a moving mesh.
-// The interface too: the sliders of the options leave out the step of 1 that
-// they have from their class, and the one without a step writes a zero.
-bool keeps_inherited_fields(const Property* property, const Struct* type) {
-    static const Name channels = names().make("LightingChannelContainer"), distribution = names().make("RawDistributionFloat"),
-                      spawn = names().make("ParticleModuleSpawn"), rate = names().make("Rate"), scale = names().make("RateScale");
-    static const Name interface = names().make("UIRoot");
-    if (type->name.index == channels.index || (type->outer && type->outer->name.index == interface.index)) return true;
-    return type->name.index == distribution.index && property->outer && property->outer->name.index == spawn.index &&
-           (property->name.index == rate.index || property->name.index == scale.index);
-}
+// UArrayProperty::SerializeItem of Mirror's Edge (PC 0x011558d0): the elements of a list start from zero, not from the
+// defaults of their struct. The later engine of the other game was not read and keeps the defaults.
+bool lists_start_from_zero(const Ctx& c) { return c.pkg.summary().is_me(); }
 
 bool is_binary(const ScriptStruct* s) { return s && (s->struct_flags & (kStructImmutable | kStructImmutableWhenCooked)) != 0; }
 
@@ -274,7 +263,8 @@ bool parse_value(Ctx& c, Property* pr, Reader& r, uint8_t* dst, int depth, int32
         for (int32_t i = 0; i < a->num; ++i) {
             uint8_t* e = static_cast<uint8_t*>(a->data) + size_t(i) * size_t(es);
             if (inner->pk == PropKind::Struct) {
-                if (Struct* ss = prop_struct_type(inner)) struct_reset(ss, e);
+                Struct* ss = prop_struct_type(inner);
+                if (ss && !lists_start_from_zero(c)) struct_reset(ss, e);
             }
             if (!parse_value(c, inner, r, e, depth + 1, -1)) return false;
         }
@@ -285,7 +275,11 @@ bool parse_value(Ctx& c, Property* pr, Reader& r, uint8_t* dst, int depth, int32
         if (!ss) return false;
         ScriptStruct* script = as_script_struct(ss);
         const bool binary = is_binary(script);
-        if (binary || !keeps_inherited_fields(pr, ss)) struct_reset(ss, dst);
+        // UStructProperty::SerializeItem (PC 0x01154cb0) has no reset: the saved members are read over the value of the
+        // class or the archetype, and a member that is not saved keeps it.
+#ifdef AMR_TEST_SWITCHES
+        if (test_switch::structs_lose_inherited) struct_reset(ss, dst);
+#endif
         if (binary) {
             // Decode these named rows here before the generic immutable
             // reader projects the Plane layout into host fields.

@@ -1,4 +1,5 @@
 #include "lift_tracks.h"
+#include "core/test_switch.h"
 #include "core/ai_arrival.h"
 #include "core/template_copy.h"
 #include "tree_text.h"
@@ -10015,6 +10016,80 @@ TEST(me_sp01_a_roll_keeps_its_speed_when_it_ends) {
                 men);
     CHECK_EQ(men, 4);
     CHECK_EQ(perfect, 4);
+}
+
+// A policeman strikes her from 75 units. PC, straight in front (pc-melee-blow.tsv, 30 Hz): 40 health, 20 ticks after his
+// move becomes 17. When she steps aside during the blow, his turn of 360 degrees a second and his hit angle of 75
+// degrees decide; both were 0 while the loader lost the inherited members. That second blow has no PC recording.
+// ME_TEST_SWITCH=structs_lose_inherited turns the case red. It needs a process of its own: the classes of a session stay.
+TEST(me_edge_a_policemans_blow_hits_as_on_the_pc) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_SP01_STAGE");
+    if (!data || !stage) return amrtest::skip("set ME_SP01_DATA and ME_SP01_STAGE");
+#ifdef AMR_TEST_SWITCHES
+    if (const char* fault = std::getenv("ME_TEST_SWITCH")) CHECK(test_switch::set(fault));
+#endif
+    struct Blow { int after = -1, health = 0; };
+    const auto strike = [&](float step_aside) {
+        Sp01VitaSession session;
+        Sp01VitaOptions options;
+        options.root = data;
+        options.stage = stage;
+        options.language = "FRA";
+        std::string why;
+        if (!session.boot(options, why) || !session.start(why) || !session.advance_to_playable_start(why) ||
+            !session.resume_checkpoint("Cops", why)) throw std::runtime_error(why);
+        FlightLift game{session};
+        auto& w = game.w;
+        game.ticks(90);
+        Object* cop = nullptr;
+        for (auto* o : w.actors()) {
+            if (!o || !w.is_live(o) || o->cls->name != names().make("TdBotPawn_PatrolCop")) continue;
+            if (!cop) cop = o;
+            else w.event(o, "Suicide");
+        }
+        if (!cop) throw std::runtime_error("no policeman");
+        // A policeman of a chase pushes her instead (move 84). The one of the recording strikes.
+        w.set_bool(cop, "bChaseAI", false);
+        const auto health = [&]() -> int32_t& {
+            return *reinterpret_cast<int32_t*>(game.pawn()->props + apt::find_property(game.pawn()->cls, "Health")->offset);
+        };
+        health() = 100;
+        const auto his = w.get_vec(cop, "Location");
+        const int yaw = w.get_rot(cop, "Rotation").yaw;
+        const auto beside = [&](float degrees) {
+            const double way = (yaw / 32768. + degrees / 180.) * 3.14159265358979;
+            game.put({float(his.x + 75 * std::cos(way)), float(his.y + 75 * std::sin(way)), his.z}, yaw + 32768 + int(degrees * 182.04f));
+        };
+        beside(0.f);
+        int since = -1;
+        for (int tick = 0; tick < 90; ++tick) {
+            game.ticks(1);
+            const bool strikes = w.get_byte(cop, "MovementState") == 17;
+            if (since < 0) {
+                if (strikes) {
+                    since = 0, health() = 100;
+                    auto* move = apt::property(cop, "Moves").element(17).object();
+                    std::printf("    his blow:");
+                    for (const char* f : {"HitAngle", "HitRange", "AttackSpeed", "RotationSpeed", "HitDetectionStartTime", "PredictionTime"})
+                        std::printf(" %s %.2f", f, double(apt::property(move, "AttackProperties").field(f).as<float>(PropKind::Float)));
+                    std::printf("\n");
+                }
+                continue;
+            }
+            ++since;
+            if (health() < 100) return Blow{since, 100 - health()};
+            if (!strikes) return Blow{};
+            if (since == 10 && step_aside) beside(step_aside);
+        }
+        return Blow{};
+    };
+    const auto say = [](const char* what, Blow b) { std::printf("    %s: %d health after %d ticks\n", what, b.health, b.after); };
+    const Blow front = strike(0.f), aside = strike(30.f);
+    say("in front", front);
+    say("she steps 30 degrees aside", aside);
+    CHECK_EQ(front.health, 40);
+    CHECK_EQ(front.after, 20);
+    CHECK_EQ(aside.health, 40);
 }
 
 // The PC opens the map again to resume a checkpoint, so its clock starts at zero. A reload after a death goes on in the

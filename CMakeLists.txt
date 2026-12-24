@@ -606,6 +606,7 @@ else()
     tests/unit/test_audio.cpp
     tests/unit/test_me_audio.cpp
     tests/unit/test_me_body.cpp
+    tests/unit/test_me_inherited_structs.cpp
     tests/unit/test_me_captions.cpp
     tests/unit/test_audio_runtime.cpp
     tests/unit/test_audio_prefetch.cpp

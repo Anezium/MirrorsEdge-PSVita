@@ -40,7 +40,7 @@ The rules of texts, pictures and styles existed as functions on numbers. No obje
   UIEvent_SliderValueChanged gets its value; the option button reads `Field.CellTag` only when the first read fails.
 - `draw_batches`: the list of rectangles as few draws, grouped by texture where the order allows it, with the colour per vertex.
   The host tests it; nothing draws with it on the console yet.
-- A structure of the interface that a package saves in part keeps the other members of its class (`keeps_inherited_fields`). The
+- A structure of the interface that a package saves in part keeps the other members of its class (rule-inherited-struct-members). The
   slider of the mouse had lost its step of 1 and did not move.
 
 ## Why it is safe
