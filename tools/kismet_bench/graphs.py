@@ -8,13 +8,21 @@ Finish and the sequence inside a sequence. Compared after each step: the order i
 handler runs, every flag, count, variable, impulse and disabled link.
 
     python graphs.py FILE [...]    (KISMET_BENCH_PC names the folder of ui_tree_bench)
+
+PC_BENCH_EXE and PC_BENCH_CLASSES name the program and its class table, as for the function bench. all.sh runs everything.
 """
 import collections, os, pathlib, struct, sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, os.environ.get('KISMET_BENCH_PC', str(HERE.parent / 'ui_tree_bench')))
+import bench, pc as program  # noqa: E401,E402
 from bench import Tree, PROCESS_EVENT  # noqa: E402
 from unicorn import UC_HOOK_CODE  # noqa: E402
+
+if 'PC_BENCH_EXE' in os.environ:
+    program.EXE = pathlib.Path(os.environ['PC_BENCH_EXE'])
+if 'PC_BENCH_CLASSES' in os.environ:
+    bench.TABLE = os.environ['PC_BENCH_CLASSES']
 
 FIND_OR_NONE, WORLD, SECONDS, INFO = 0x1109010, 0x1FFBCA4, 0xB83190, 0xB822C0
 FIRE, STEP, ACTIVATED, GONE = 0x18C, 0x158, 0x15C, 0x44  # slots
