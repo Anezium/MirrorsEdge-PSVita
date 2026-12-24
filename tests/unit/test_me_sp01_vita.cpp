@@ -3501,6 +3501,7 @@ TEST(me_flight_bot_throws_a_grenade_and_the_game_goes_on) {
     Object* thrower = nullptr;
     Object* light = nullptr;
     Vec3 hand{}, blast{};
+    float life = -1;
     for (int tick = 0; tick < 60 * 30 && (left < 0 || tick < left + 15 * 30); ++tick) {
         idle_tick(session, tick);
         auto throwing = [&](Object* bot) {
@@ -3520,6 +3521,7 @@ TEST(me_flight_bot_throws_a_grenade_and_the_game_goes_on) {
                 if (auto* player = w.get_object(her, "Pawn")) w.set_vec(player, "Location", {3560, 1130, 12812});
             }
             if (w.get_byte(actor, "Physics") == 10) blast = w.get_vec(actor, "Location");
+            else if (life < 0) life = w.get_float(actor, "LifeSpan");
             if (auto* flash = w.get_object(actor, "DynamicLightFlashLight")) light = flash;
             lit |= light && w.get_bool(light, "bEnabled") && w.get_float(light, "Brightness") > 0.f;
         }
@@ -3529,7 +3531,9 @@ TEST(me_flight_bot_throws_a_grenade_and_the_game_goes_on) {
     const float far = std::hypot(blast.x - hand.x, blast.y - hand.y);
     std::printf("    from %.1f %.1f %.1f to %.1f %.1f %.1f, %.1f away\n", double(hand.x), double(hand.y), double(hand.z), double(blast.x),
                 double(blast.y), double(blast.z), double(far));
+    std::printf("    it goes off with %.3f s to live\n", double(life));
     CHECK(far > 150.f);  // it goes off away from the hand
+    CHECK(std::fabs(life - 9.2333f) < .001f);  // both recordings of the PC have 9.23332 there
     CHECK(entered >= 0);
     CHECK(thrown > entered && left > thrown);
     CHECK(left - entered < 10 * 30);
@@ -9372,6 +9376,42 @@ TEST(me_sp01_a_resumed_checkpoint_starts_the_clock_at_zero) {
     CHECK(seconds() > before);
 }
 
+// A blast that reaches a prop runs the script of the prop to its end. The prop has no body yet and stays.
+TEST(me_flight_a_blast_reaches_a_prop) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office_AfterCS");
+    auto& w = session.story().scene.world;
+    idle_tick(session, 0);
+    std::vector<Object*> props;
+    for (auto* a : w.actors())
+        if (w.is_live(a) && apt::is_a(a, "KActor")) props.push_back(a);
+    auto* type = w.linker().find_class("Engine.DamageType");
+    CHECK(!props.empty() && type != nullptr);
+    if (props.empty() || !type) return;
+    const float was = w.get_float(type->cdo, "RadialDamageImpulse");
+    w.set_float(type->cdo, "RadialDamageImpulse", 100);
+    int asked = 0;
+    for (auto* prop : props) {
+        const Vec3 at = w.get_vec(prop, "Location");
+        w.set_bool(prop, "bDamageAppliesImpulse", true);
+        asked += w.event_parms(prop, "TakeRadiusDamage", [&](Function* fn, uint8_t* args) {
+            for (auto* p : fn->own_props) {
+                const auto name = names().str(p->name);
+                const float number = name == "BaseDamage" ? 50.f : name == "DamageRadius" ? 500.f : 1000.f;
+                if (name == "BaseDamage" || name == "DamageRadius" || name == "Momentum") std::memcpy(args + p->offset, &number, 4);
+                if (name == "DamageType") std::memcpy(args + p->offset, &type, sizeof type);
+                if (name == "HurtOrigin") std::memcpy(args + p->offset, &at, sizeof at);
+            }
+        });
+    }
+    w.set_float(type->cdo, "RadialDamageImpulse", was);
+    std::printf("    %zu props, %d ran the script\n", props.size(), asked);
+    CHECK(asked == int(props.size()));
+    check_no_script_gap(w);
+}
+
 // The two flashbangs of the story, recorded on the PC at 30 ticks a second: the place of each tick, in the air and after
 // the bounce. The start is the place of the hand, computed back from the first two rows.
 TEST(me_flight_a_grenade_flies_as_on_the_pc) {
@@ -9418,6 +9458,7 @@ TEST(me_flight_a_grenade_flies_as_on_the_pc) {
         int blast = now;
         for (; blast < 60 && w.is_live(grenade) && w.get_byte(grenade, "Physics") == 10; ++blast) game.ticks(1);
         std::printf("    it goes off in tick %d\n", blast - 1);
-        CHECK(blast < 60);
+        // The timer runs 23 ticks, as on the PC. There the tick of the throw is the first of them, here it moves the scene alone.
+        CHECK(blast == 24);
     }
 }
