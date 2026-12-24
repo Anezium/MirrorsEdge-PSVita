@@ -1734,6 +1734,46 @@ TEST(me_sp01_bot_latent_motion) {
     });
 }
 
+// 011E86C0. A noise reaches a policeman only while he has no enemy, and only from as far as his own threshold (5000) times the
+// root of its loudness. The alertness, 100 for every policeman, plays no part.
+TEST(me_a_policeman_with_an_enemy_hears_nothing) {
+    patrol_case([](World& w, sp01::Session& s, Object* player) {
+        CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
+        patrol_ticks(s, 7 + kSetup);
+        auto* pawn = w.get_object(pt2(w, 8521), "ObjValue");
+        auto* bot = w.get_object(pawn, "Controller");
+        auto* team = bot ? w.get_object(bot, "Team") : nullptr;
+        if (!pawn || !bot || !team || !player) throw std::runtime_error("missing patrol bot");
+        CHECK_EQ(w.get_float(pawn, "HearingThreshold"), 5000.f);
+        w.set_bool(bot, "scriptingActivated", false);
+        w.set_bool(bot, "EnemyVisible", false);
+        const auto at = w.get_vec(pawn, "Location");
+        const auto hears = [&](Object* enemy, float away, float loudness) {
+            w.set_vec(player, "Location", {at.x + away, at.y, at.z});
+            w.set_float(player, "noise1time", -1.f);
+            w.set_float(player, "noise2time", -1.f);
+            w.set_object(bot, "Enemy", enemy);
+            w.set_object(team, "Enemy", enemy);
+            w.set_float(team, "EnemyNotSeenTime", 9.f);
+            CHECK(w.event_parms(player, "MakeNoise", [&](Function* fn, uint8_t* args) {
+                std::memcpy(args + fn->find_prop(names().make("Loudness"))->offset, &loudness, sizeof loudness);
+            }, {}, true));
+            const bool heard = w.get_float(team, "EnemyNotSeenTime") != 9.f;
+            std::printf("    enemy %d, %.0f units, loudness %.2f: %s\n", enemy != nullptr, double(away), double(loudness),
+                        heard ? "heard" : "not heard");
+            return heard;
+        };
+        CHECK(hears(nullptr, 1000.f, 1.f));
+        CHECK(!hears(player, 1000.f, 1.f));
+        CHECK(hears(nullptr, 2400.f, .25f));
+        CHECK(!hears(nullptr, 2600.f, .25f));
+        w.set_bool(bot, "bUsePlayerHearing", true);
+        CHECK(!hears(nullptr, 1000.f, 1.f));
+        w.set_bool(bot, "bUsePlayerHearing", false);
+        CHECK(hears(nullptr, 1000.f, 1.f));
+    });
+}
+
 TEST(me_sp01_bot_directed_routes_and_usage) {
     patrol_case([](World& w, sp01::Session& s, Object*) {
         CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
