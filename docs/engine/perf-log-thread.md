@@ -2,7 +2,7 @@
 title: Write the log on another thread
 kind: perf
 scope: engine
-status: host-proven
+status: vita-measured
 commits: [af3d4643]
 files: [src/core/card_writer.cpp, src/core/card_writer.h, src/vita/me_main.cpp, tests/unit/test_me_save_hud.cpp]
 games: [Mirror's Edge]
@@ -30,7 +30,29 @@ pending, instead of filling the memory.
 printed while the card is held. Nothing is on the card then, and the whole text after.
 
 ## Gain
-Host: not measured. Vita: not measured, COMPUTED from the record: up to 6 to 8 ms of frame 1687.
+Host: not measured. COMPUTED from the record: up to 6 to 8 ms of frame 1687.
+
+### Vita, trial 12
+MEASURED, trial 12, run 2, 24 December, 2,700 ticks from the checkpoint `Office_AfterCS`, three launches with `save_inline.flag` and `log_inline.flag` and
+three without. The spread is the largest difference between launches of the same arm. A change under twice the spread is
+"not proven". The two changes were measured together: this one and [the save of the profile](perf-profile-save-thread.md).
+
+| Figure | Before | Change | Spread |
+| --- | --- | --- | --- |
+| First picture, profile saved at the checkpoint | 801 to 831 ms | 148 to 149 ms | 30 ms |
+| Worst second | 4.8 to 6.9 FPS | 23.5 to 23.6 FPS | 2.1 FPS |
+| Time under 20 FPS | 3.2 to 3.3 % | 2.2 to 2.4 % | 0.2 % |
+| Whole window, picture interval, p90 | 36.25 ms | -0.28 ms | 0.13 ms |
+| Frames 1680 to 1700, time on screen, total | 911 ms | -47 ms | 1 ms |
+| Whole window, tick, median | 18.76 ms | +0.27 ms | 0.11 ms |
+| Frames 201 to 2699, tick, total | 47,744 ms | +1,154 ms | 343 ms |
+| The same frames, time on screen, total | 84,103 ms | -51 ms, not proven | 178 ms |
+
+The field `logging` of frames 1680 to 1700 goes from 6.7 to 8.3 ms to 3.0 ms in total.
+
+The tick pays 0.27 ms in the median for the two changes. The time on screen does not. HYPOTHESIS, not measured: the log is
+handed over line by line and `CardLog::write` empties its buffer to the card each time, where the old way wrote 16 KB at a
+time. To be tested alone, with its own arm.
 
 ## Limits and reuse
 `log_inline.flag` brings back the old way. If the console kills the program, the lines that the thread has not written are

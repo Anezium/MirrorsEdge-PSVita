@@ -2,7 +2,7 @@
 title: Ask only the events that hear the end of an actor
 kind: perf
 scope: engine
-status: host-proven
+status: vita-measured
 commits: [81f00244]
 files: [src/core/kismet.cpp, src/core/kismet.h, src/core/world.cpp, src/core/world.h, src/vita/me_main.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
@@ -40,6 +40,21 @@ level takes out of both.
 | `Escape_St1_Spt`, 69 actors | 375 to 381 -> 8 to 9 us | not measured |
 
 Same binary on the host, new and old arm at the same time, two rounds.
+
+### Vita, trial 12
+MEASURED, trial 12, run 2, 24 December, 2,700 ticks from the checkpoint `Office_AfterCS`, three launches with `collect_slow.flag`, `events_slow.flag` and `leave_slow.flag` and
+three without. The spread is the largest difference between launches of the same arm. A change under twice the spread is
+"not proven". The three changes were measured together: this one, [the lists](perf-destroy-lists.md) and [the collection](perf-collect-note.md).
+
+| Figure | Before | Change | Spread |
+| --- | --- | --- | --- |
+| Frames 1700 to 1715, tick, total | 428 ms | -38 ms | 3 ms |
+| The same frames, time on screen, total | 600 ms | -48 ms | 0.5 ms |
+| Frames 2555 to 2570, tick, total | 354 ms | -31 ms | 1 ms |
+| The same frames, time on screen, total | 534 ms | 0 ms | 0.4 ms |
+| Frames 960 to 975, tick, total | 371 ms | -8 ms | 2 ms |
+| Whole window, tick, median and p90 | 19.34 and 30.18 ms | not proven | 0.08 and 0.14 ms |
+| Worst second | 22.2 to 22.3 FPS | 23.5 to 23.6 FPS | 0.1 FPS |
 
 ## Limits and reuse
 `events_slow.flag` on the Vita and `ME_EVENTS_SLOW` on the host read all the events again.

@@ -2,7 +2,7 @@
 title: Keep the steps to copy the subobjects of a template
 kind: perf
 scope: engine
-status: host-proven
+status: vita-measured
 commits: [52cd4850]
 files: [src/core/template_copy.cpp, src/core/template_copy.h, src/core/spawn_cost.h, src/core/kismet.cpp, src/core/animtree.cpp, src/core/world.cpp, src/core/world.h, src/vita/me_main.cpp, src/vita/scene_app.cpp, tools/me_route_cost.cpp, tools/reference_stores.txt, tests/unit/test_actor_collision.cpp, tests/unit/test_me_sp01_vita.cpp, tests/unit/tree_text.h]
 games: [Mirror's Edge, Alice]
@@ -63,7 +63,20 @@ program without it ran twice, which gives the spread of identical runs.
 
 The tick with three guards loses 0.6 M, 0.2 M for each guard. The other ticks do not change beyond the spread. The switch costs what the old program costs.
 
-Vita: not measured yet. Computed at 6 ms per million: about 4 ms of the tick with three guards.
+Computed at 6 ms per million: about 4 ms of the tick with three guards.
+
+### Vita, trial 12
+MEASURED, trial 12, run 2, 24 December, 2,700 ticks from the checkpoint `Office_AfterCS`, three launches with `template_list_slow.flag` and
+three without. The spread is the largest difference between launches of the same arm. A change under twice the spread is
+"not proven".
+
+| Figure | Before | Change | Spread |
+| --- | --- | --- | --- |
+| Frames 1428 to 1430, three guards arrive, tick, total | 113.5 ms | -4.2 ms | 0.4 ms |
+| Longest picture there | 82 to 83 ms | 79 ms | 1 ms |
+| `spawn_cost`, copy of the trees of these three guards | 15.0 ms | -3.0 ms | 0.2 ms |
+| `spawn_cost`, copy of the trees of the 15 other guards | 84.8 ms | -12.0 ms | 1.1 ms |
+| Whole window, tick, median and p90 | 19.37 and 30.17 ms | not proven | 0.08 and 0.13 ms |
 
 ## Limits and reuse
 - The Plaza has 24 lists of 128,808 bytes on the host, where a step takes 16 bytes. A step takes 12 bytes on the

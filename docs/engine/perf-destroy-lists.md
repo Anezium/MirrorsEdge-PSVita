@@ -2,7 +2,7 @@
 title: Look for a destroyed actor at the end of the lists it joined
 kind: perf
 scope: engine
-status: host-proven
+status: vita-measured
 commits: [05987b07]
 files: [src/core/world.cpp, src/core/world.h, src/vita/me_main.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
@@ -40,6 +40,21 @@ The same slots are emptied and the order of the others does not change.
 
 Same binary on the host, new and old arm at the same time, two rounds. With `perf-destroy-events` the whole end of the
 103 actors goes from 1609 to 1766 us down to 778 to 924 us.
+
+### Vita, trial 12
+MEASURED, trial 12, run 2, 24 December, 2,700 ticks from the checkpoint `Office_AfterCS`, three launches with `collect_slow.flag`, `events_slow.flag` and `leave_slow.flag` and
+three without. The spread is the largest difference between launches of the same arm. A change under twice the spread is
+"not proven". The three changes were measured together: this one, [the events](perf-destroy-events.md) and [the collection](perf-collect-note.md).
+
+| Figure | Before | Change | Spread |
+| --- | --- | --- | --- |
+| Frames 1700 to 1715, tick, total | 428 ms | -38 ms | 3 ms |
+| The same frames, time on screen, total | 600 ms | -48 ms | 0.5 ms |
+| Frames 2555 to 2570, tick, total | 354 ms | -31 ms | 1 ms |
+| The same frames, time on screen, total | 534 ms | 0 ms | 0.4 ms |
+| Frames 960 to 975, tick, total | 371 ms | -8 ms | 2 ms |
+| Whole window, tick, median and p90 | 19.34 and 30.18 ms | not proven | 0.08 and 0.14 ms |
+| Worst second | 22.2 to 22.3 FPS | 23.5 to 23.6 FPS | 0.1 FPS |
 
 ## Limits and reuse
 `leave_slow.flag` on the Vita and `ME_LEAVE_SLOW` on the host read the lists from end to end again.

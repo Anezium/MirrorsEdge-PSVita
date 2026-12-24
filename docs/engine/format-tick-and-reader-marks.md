@@ -40,6 +40,11 @@ known thread in the work area of the lock, and prints `-` without one.
 start two ticks after a show, not in its tick. A read that the game asked for never waits. The switch tests one guess: that the
 readers slow the bind.
 
+Vita, MEASURED, trial 12, run 2, 24 December, 2,700 ticks from `Office_AfterCS`, three launches with the flag and three
+without. It stays off: no median, p90 or time under 20 FPS changes by more than twice the spread of identical launches.
+Time under 20 FPS 2.05 to 2.16 % with it, 2.24 to 2.39 % without (spread 0.15). Picture 1952 takes 47 ms with it and 65 to 85 ms without,
+and one of its three launches has a picture of 157 ms.
+
 ## Why it is safe
 The marks change no state of the game. A lock taken by the first try is the lock that the real call would have taken, and
 every refusal goes on to the real call with the arguments of the caller. The numbers of a reader are written before the flag

@@ -2,7 +2,7 @@
 title: Save the profile without stopping the frame
 kind: perf
 scope: engine-in-game-file
-status: host-proven
+status: vita-measured
 commits: [4cfcb79a]
 files: [src/core/me_save.cpp, src/core/me_save.h, src/core/card_writer.cpp, src/core/card_writer.h, src/core/thread_layout.cpp, src/core/thread_layout.h, src/core/me_hud.cpp, src/core/me_hud.h, src/vita/me_hud_gxm.cpp, src/vita/scene_app.cpp, src/vita/me_main.cpp, tests/unit/test_me_save_hud.cpp]
 games: [Mirror's Edge]
@@ -44,7 +44,28 @@ that the player asks for. The save goes on when the console wakes, and one that 
 - `me_save_profile_loads_after_the_program_ends_at_any_step`: the process ends at each step, and the old profile loads.
 
 ## Gain
-Host: not measured. Vita: not measured. The log has one line per save, `profile saved checkpoint= card_ms= thread=`.
+Host: not measured. The log has one line per save, `profile saved checkpoint= card_ms= thread=`.
+
+### Vita, trial 12
+MEASURED, trial 12, run 2, 24 December, 2,700 ticks from the checkpoint `Office_AfterCS`, three launches with `save_inline.flag` and `log_inline.flag` and
+three without. The spread is the largest difference between launches of the same arm. A change under twice the spread is
+"not proven". The two changes were measured together: this one and [the log thread](perf-log-thread.md).
+The card took 374 to 442 ms for the save of the checkpoint `Office_AfterCS`.
+
+| Figure | Before | Change | Spread |
+| --- | --- | --- | --- |
+| First picture, profile saved at the checkpoint | 801 to 831 ms | 148 to 149 ms | 30 ms |
+| Worst second | 4.8 to 6.9 FPS | 23.5 to 23.6 FPS | 2.1 FPS |
+| Time under 20 FPS | 3.2 to 3.3 % | 2.2 to 2.4 % | 0.2 % |
+| Whole window, picture interval, p90 | 36.25 ms | -0.28 ms | 0.13 ms |
+| Frames 1680 to 1700, time on screen, total | 911 ms | -47 ms | 1 ms |
+| Whole window, tick, median | 18.76 ms | +0.27 ms | 0.11 ms |
+| Frames 201 to 2699, tick, total | 47,744 ms | +1,154 ms | 343 ms |
+| The same frames, time on screen, total | 84,103 ms | -51 ms, not proven | 178 ms |
+
+The tick pays 0.27 ms in the median for the two changes. The time on screen does not. HYPOTHESIS, not measured: the log is
+handed over line by line and `CardLog::write` empties its buffer to the card each time, where the old way wrote 16 KB at a
+time. To be tested alone, with its own arm.
 
 ## Limits and reuse
 `save_inline.flag` brings back the save in the frame. The panel comes later than before by the time the card takes.
