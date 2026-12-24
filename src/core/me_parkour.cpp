@@ -2529,6 +2529,7 @@ void me_tick_pawn_special(World& w, Object* pawn, float dt) {
 }
 
 Object* me_current_move(World& w, Object* pawn) { return active_move(w, pawn); }
+Rot3 me_vector_rotation(Vec3 v) { return pc_rotation(v); }
 Object* me_move_at(World& w, Object* pawn, uint8_t state) { return move_at(w, pawn, state); }
 Vec3 me_flight(World& w, Object* pawn, Object* move, const MeZiplineStep& step, float dt) {
     auto* volume = w.get_object(pawn, "PhysicsVolume");
