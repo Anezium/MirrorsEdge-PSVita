@@ -4,7 +4,7 @@ kind: rule
 scope: engine
 status: host-proven
 commits: [b300ee0b, 7ba16eba]
-files: [src/core/ui/widget_objects.h, src/core/ui/widget_objects.cpp, src/core/ui/widget_controls.cpp, src/host/ui_picture.cpp, src/core/texture.cpp, src/core/ui/base_scene.cpp, src/core/ui/widget_values.cpp, src/core/ui/runtime.cpp, tools/ui_text_bench/scene.py]
+files: [src/core/ui/widget_column.cpp, src/core/ui/widget_choice.cpp, src/core/instance.cpp, src/core/ui/widget_objects.h, src/core/ui/widget_objects.cpp, src/core/ui/widget_controls.cpp, src/host/ui_picture.cpp, src/core/texture.cpp, src/core/ui/base_scene.cpp, src/core/ui/widget_values.cpp, src/core/ui/runtime.cpp, tools/ui_text_bench/scene.py]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -27,6 +27,15 @@ The rules of texts, pictures and styles existed as functions on numbers. No obje
 - `TdUtils.CosineInterp` 0x011B3B80. Its half turn is 3.14, not pi.
 - The small pictures of the interface are packed inside their own package (mip flags 0x10): the texture reader takes them.
 
+- `widget_column`: the material behind the columns and the title bar (M_MainMenuStick_01), its four moving masks and its colour.
+  `Quad.column` names it, `DrawList.columns` holds its parameters.
+- `widget_choice`: the option button (rows 0x0126AA10, element 0x01270290, choice 0x01272C60 and 0x01273210, arrows 0x0126BEE0 and
+  0x012681C0, keys 0x0126E060, save 0x01270530, refresh 0x01273140) and the slider (GetValue 0xC57100, SetValue 0xC5C3B0, refresh
+  0xC6DA80, save 0xC688A0), with their natives.
+- The picture of the host writes the colours as the PC does (0x01047E30): texel read as sRGB, times the colour, power 1/2.2.
+- A structure of the interface that a package saves in part keeps the other members of its class (`keeps_inherited_fields`). The
+  slider of the mouse had lost its step of 1 and did not move.
+
 ## Why it is safe
 No scene opens in the game yet: the present menus do not change. The texture reader refused the packed pictures before, so
 no texture that it read changes.
@@ -41,7 +50,12 @@ texts and runs box, layout, origin, shadow and characters again with the PC func
 260 characters. The 145 docked sides of its 43 widgets are where the editor of the PC left them (`amr_me_ui places`).
 The style given to a text is the input here: rule-interface-styles proves that one.
 
+MEASURED, columns: `tools/ui_text_bench/column.py`, 2,000 pixels against the three compiled programs of the material found in the
+game's shader file: at most 1.6e-5 on the masks and 1e-7 on the colour.
+MEASURED, option button and slider: `image.py`, 6,000 random cases, the same bit for bit for the rows, keys, arrows and values.
+Texts of the Options column, the Difficulty page and the Controls page: 25, 32 and 21, the same bit for bit (`scene.py`).
+
 ## Limits and reuse
-The backgrounds of the columns are a
-material that reads the scene behind (M_MainMenu): not drawn. The lists, sliders, option buttons do not
-draw yet. Nothing was tried on the console.
+READ, not run against the PC: 0x01270290, 0x01272C60, 0x01273210, 0x01270530, 0x01273140, and the save and refresh of the slider.
+The colours were never compared with a picture of the PC: none exists. UIEvent_SliderValueChanged does not get its value.
+The lists do not draw yet. Nothing was tried on the console.

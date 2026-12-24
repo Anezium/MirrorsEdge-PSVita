@@ -112,10 +112,13 @@ void fill_struct_members(Struct* s, uint8_t* buf) {
 // table, op and dimensions. A serialized zero table replaces that array.
 // Lighting channels too: a retail sky light writes `Dynamic = false` alone and
 // keeps CompositeDynamic from its class, which is what lights a moving mesh.
+// The interface too: the sliders of the options leave out the step of 1 that
+// they have from their class, and the one without a step writes a zero.
 bool keeps_inherited_fields(const Property* property, const Struct* type) {
     static const Name channels = names().make("LightingChannelContainer"), distribution = names().make("RawDistributionFloat"),
                       spawn = names().make("ParticleModuleSpawn"), rate = names().make("Rate"), scale = names().make("RateScale");
-    if (type->name.index == channels.index) return true;
+    static const Name interface = names().make("UIRoot");
+    if (type->name.index == channels.index || (type->outer && type->outer->name.index == interface.index)) return true;
     return type->name.index == distribution.index && property->outer && property->outer->name.index == spawn.index &&
            (property->name.index == rate.index || property->name.index == scale.index);
 }
