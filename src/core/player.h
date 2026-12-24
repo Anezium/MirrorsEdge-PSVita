@@ -152,6 +152,8 @@ private:
 
 struct PlayerCameraPOV { Vec3 location{}; Rot3 rotation{}; float fov = 0.f; };
 bool read_camera_cache(Object* camera, PlayerCameraPOV* out);
+// PlayerController.GetPlayerViewPoint: the camera as it was last placed, else what the player looks through.
+PlayerCameraPOV me_player_view(World& world, Object* controller);
 bool is_first_person_view(Vm& vm, Object* controller);
 void register_ability_camera_natives(Vm& vm);
 void register_live_camera_natives(Vm& vm);

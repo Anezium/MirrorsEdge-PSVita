@@ -1125,14 +1125,12 @@ Object* best_local_target(World& w, Object* controller, float range, bool from_c
     Array list(controller, "LocalEnemies", PropKind::Struct);
     if (!list.values.num) return nullptr;
 
-    // GetMeleeTarget uses the pawn transform. GetAATarget uses the
-    // PlayerController.GetPlayerViewPoint result (CameraCache.POV in game).
+    // GetMeleeTarget uses the pawn transform, GetAATarget the camera.
     PlayerCameraPOV view;
-    if (!from_camera || !read_camera_cache(w.get_object(controller, "PlayerCamera"), &view)) {
-        auto* actor = from_camera ? w.get_object(controller, "ViewTarget") : nullptr;
-        if (!actor) actor = pawn;
-        view.location = w.get_vec(actor, "Location");
-        view.rotation = w.get_rot(actor, "Rotation");
+    if (from_camera) view = me_player_view(w, controller);
+    else {
+        view.location = w.get_vec(pawn, "Location");
+        view.rotation = w.get_rot(pawn, "Rotation");
     }
     float forward[3];
     rot_to_vector(view.rotation.pitch, view.rotation.yaw, forward);
@@ -1511,6 +1509,16 @@ void td_ai_get_combat_distance(Vm& vm, Frame& f, Object* controller, uint8_t* re
     if (result) std::memcpy(result, &distance, sizeof distance);
 }
 }  // namespace
+
+PlayerCameraPOV me_player_view(World& w, Object* controller) {
+    PlayerCameraPOV view;
+    if (read_camera_cache(w.get_object(controller, "PlayerCamera"), &view)) return view;
+    auto* actor = w.get_object(controller, "ViewTarget");
+    if (!actor) actor = w.get_object(controller, "Pawn");
+    view.location = w.get_vec(actor, "Location");
+    view.rotation = w.get_rot(actor, "Rotation");
+    return view;
+}
 
 void me_track_player_without_team(World& w, Object* controller) {
     auto* pawn = w.get_object(controller, "myPawn");

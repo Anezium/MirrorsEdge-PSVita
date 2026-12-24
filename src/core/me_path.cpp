@@ -8,6 +8,8 @@
 #include "me_parkour.h"
 #include "me_path_fields.h"
 #include "me_bot_motion.h"
+#include "natives_engine.h"
+#include "player.h"
 
 #include "actor_collision.h"
 #include "particle_source.h"
@@ -1122,6 +1124,37 @@ bool out_of_reach(World& w, Object* pawn, Vec3 delta, const Object* goal) {
     return !goal && actor_shape(w, pawn).half_extent.x > exact_length({delta.x, delta.y, 0});
 }
 
+// 01237090. A runner whom she has not looked at for a second, and whose next node is behind her camera, stands on it at
+// once and runs on to the one after it. Nobody else may use these two nodes, and that second one is a move.
+bool runs_unseen(World& w, Object* bot, Object* pawn) {
+    if (!(w.get_float(bot, "TimeSincePlayerLookedAtMe") > 1.f) || object_array(w, bot, "RouteCache").num <= 2) return false;
+    auto *node = route_node(w, bot, 0), *next = route_node(w, bot, 1), *anchor = w.get_object(pawn, "Anchor");
+    if (!w.get_bool(next, "bIsSpecialMove") || !anchor || w.get_bool(anchor, "bIsSpecialMove") ||
+        integer(w, node, "UsageCount") != 1 || integer(w, next, "UsageCount") != 1) return false;
+    const auto view = me_player_view(w, w.get_object(bot, "PlayerController"));
+    auto spot = w.get_vec(node, "Location");
+    float look[3];
+    rot_to_vector(view.rotation.pitch, view.rotation.yaw, look);
+    const Vec3 to = me_safe_normal(minus(spot, view.location), true);
+    if (!((look[2]*to.z + look[1]*to.y) + look[0]*to.x < 0.f)) return false;
+    const Vec3 way = me_safe_normal(minus(w.get_vec(next, "Location"), spot), true);
+    // The PC asks for a test placement, which moves him without a touch and without a new base.
+    if (!actor_test_spot(w, pawn, spot)) return false;
+    w.set_vec(pawn, "Location", spot);
+    me_bot_set_rotation(w, pawn, {0, pc_yaw_of(way.x, way.y), 0});
+    set_move(w, pawn, 1);
+    const Vec3 push = w.get_vec(pawn, "Acceleration");
+    const double force = std::sqrt(double(push.x) * push.x + double(push.y) * push.y);
+    w.set_vec(pawn, "Acceleration", {float(way.x * force), float(way.y * force), float(way.z * force)});
+    const float speed = w.get_float(pawn, forced_to_walk(w, bot, 1) ? "AnimationWalkSpeed" : "AnimationRunSpeed");
+    w.set_vec(pawn, "Velocity", {way.x * speed, way.y * speed, way.z * speed});
+    drop_node(w, bot, pawn);
+    if (w.get_bool(bot, "bIsWalkingToNode") || w.get_bool(bot, "bWaitForRotation")) set_walking_to_node(w, bot, false);
+    w.set_bool(bot, "bWaitForRotation", false);
+    w.set_bool(bot, "bMoveJustFinished", false);
+    return true;
+}
+
 // Ordinary walking path through ATdBotPawn::moveToward (01238760).
 bool walk_toward(World& w, Object* bot, Object* pawn, Vec3 point, Object* goal) {
     const float dt = w.get_float(pawn, "ThisTick");
@@ -1130,6 +1163,7 @@ bool walk_toward(World& w, Object* bot, Object* pawn, Vec3 point, Object* goal) 
         w.event(bot, "Crouch"); // the flag of the event is false: he stands up first
         return false;
     }
+    if (w.get_bool(pawn, "bCanDoTakedownMoves") && runs_unseen(w, bot, pawn)) return false;
     if (!w.get_object(pawn, "Controller") || w.get_bool(pawn, "bAIIgnoreMoveInput")) return false;
     if (w.get_bool(bot, "bForceMoveTowardToReturn")) {
         w.set_bool(bot, "bForceMoveTowardToReturn", false);
