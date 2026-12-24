@@ -737,3 +737,32 @@ case('one_bone', 0x12249B0, 0x12249FE, 'src/core/pose_plan.cpp:227', {'self': 'T
      code=[(0xD134C0, 0xD13856), (0x4465B0, 0x4466D0), (0x4A0D70, 0x4A0F00)],
      stubs={0x11F3660: Stub('the policeman, with the handler that has the angles', 0, lambda *a: 0), 0x40ADC0: Stub('make room', 3, lambda *a: 0), 0x44A940: Stub('inverse of a matrix', 1, inverse), 0xD1B6B0: Stub('the matrix of a space', 5, frame_of)},
      tables=SINES, near={k: 1e-4 if n > 11 else 1e-5 for n, (k, _) in enumerate(EYE_OUT)}, note='the PC goes through matrices', title='UTdSkelControlHeadAim::CalculateNewBoneTransforms and USkelControlSingleBone')
+
+
+# The pose of a clip: bone 0 is the eyes, bone 1 the camera, bone 2 a hand. The change by the weapon is known here, pose_offset has the real one.
+def clip_atoms(m, this, args):
+    at = struct.unpack('<I', m.uc.mem_read(args[0], 4))[0]
+    m.allow(at, 96)
+    m.uc.mem_write(at, struct.pack('<24I', *(m.log['values'][f'clip+{4 * k}'] for k in range(24))))
+
+
+def weapon_atoms(m, this, args):
+    at = struct.unpack('<I', m.uc.mem_read(args[0], 4))[0]
+    for bone, move in ((1, (1, 2, 3)), (2, (4, 5, 6))):
+        old = struct.unpack('<3f', m.uc.mem_read(at + 32 * bone + 16, 12))
+        m.uc.mem_write(at + 32 * bone + 16, struct.pack('<3f', *(a + b for a, b in zip(old, move))))
+
+
+def clip_shape(v, r):
+    for n in range(3):
+        v.update({f'clip+{32 * n + 4 * k}': bits(a) for k, a in enumerate([real(bits(a)) for a in any_turn(r)] + [r.uniform(-60, 60) for _ in range(3)] + [1.])})
+
+
+case('clip_pose', 0x1212590, 0x12126B6, 'src/core/animtree.cpp:4929', {'self': 'TdAnimNodeSequence', 'mesh': 'TdSkeletalMeshComponent', 'pawn': 'TdPlayerPawn', 'anim': 'AnimSequence', 'set': 'TdAnimSet', 'weapon': 'TdAnimNodeWeaponPoseOffset'},
+     [F(f'clip+{4 * k}', 'f', choices=[0]) for k in range(24)] + [F(f'self.{k}', 'b') for k in ('bDeltaCameraAnimation', 'bForceNoWeaponPose', 'bLooping', 'bPlaying')] + [F('self.bLoopingWithNotify', 'b', choices=[0]),
+      F('self.WeaponPoseOffsetNode', 'r:weapon'), F('self.AnimSeq', 'r:anim', choices=[1]), F('set.bIsCommonAnimSet', 'b'), F('weapon.bDisable', 'b', choices=[0]), F('weapon.ActivePoseProfileIndex', 'i', choices=[0]), F('zero', 'i', choices=[0])],
+     [(f'out+{32 * n + 4 * k}', 'f') for n in range(3) for k in range(7)] + [('self.bLooping', 'b'), ('self.bPlaying', 'b')], args=['&atoms', 'zero', 'zero', 'zero'], host_args=[], refs={'self.SkelComponent': 'mesh', 'mesh.Owner': 'pawn'},
+     blocks={'atoms': 12, 'out': 96}, lists={'atoms': ('out', 3)}, shape=clip_shape,
+     stubs={0xD06290: Stub('the pose of the clip', 4, clip_atoms), 0xD19D90: Stub('the bone of a name', 2, lambda m, this, args: int(args[0] == 0x1B)), 0xD08250: Stub('the set of the clip', 0, lambda m, this, args: m.objects['set']),
+            0x1211350: cast(), 0x12104E0: Stub('the change by the weapon', 2, weapon_atoms)},
+     globals={0x2056294: 0x1A, 0x2056298: 0, 0x205629C: 0x1B, 0x20562A0: 0}, near={f'out+{32 * n + 4 * k}': 2e-7 for n in (1, 2) for k in range(4)}, note='ours makes the rotation a unit again after the change by the weapon, the stand-in for the PC function does not', title='UTdAnimNodeSequence::GetBoneAtoms')

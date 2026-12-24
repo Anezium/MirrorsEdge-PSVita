@@ -278,6 +278,46 @@ const pcbench::Register one_bone("one_bone", [](Bench& b) {
     };
 });
 
+// The pose of a clip of three bones without tracks: the eyes, the camera and a hand.
+const pcbench::Register clip_pose("clip_pose", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    auto mesh = std::make_shared<MeshEntry>();
+    auto sequence = std::make_shared<AnimSequence>();
+    auto offset = std::make_shared<PoseOffset>();
+    auto& im = tree->im;
+    auto* node = b.object("self");
+    mesh->mesh.bones.resize(3);
+    im.mesh_entry = mesh.get();
+    im.eye_joint = 0, im.camera_joint = 1;
+    im.node_props[0].camera_delta = prop(node, "bDeltaCameraAnimation");
+    im.node_props[0].no_weapon_pose = prop(node, "bForceNoWeaponPose");
+    im.seq_states.resize(1);
+    offset->row = {-1, 0, 1};
+    offset->rows = {{{0, 0, 0, 1}, {1, 2, 3}}, {{0, 0, 0, 1}, {4, 5, 6}}};
+    im.weapon_pose.profiles = {offset};
+    im.weapon_pose.built = {1};
+    return [&b, tree, mesh, sequence, &im, node] {
+        const auto field = [](const char* name, int at) { return name + std::string("+") + std::to_string(at); };
+        im.weapon_pose.node = get_object(node, "WeaponPoseOffsetNode");
+        if (auto* pose = im.weapon_pose.node)
+            im.weapon_pose.disabled = prop(pose, "bDisable"), im.weapon_pose.index = prop(pose, "ActivePoseProfileIndex");
+        SeqBinding clip(*sequence);
+        clip.every_weapon = get_bool(b.object("set"), "bIsCommonAnimSet");
+        for (int n = 0; n < 3; ++n) {
+            auto& x = mesh->mesh.bones[size_t(n)].ref;
+            float* parts[] = {&x.rot.x, &x.rot.y, &x.rot.z, &x.rot.w, &x.pos.x, &x.pos.y, &x.pos.z};
+            for (int k = 0; k < 7; ++k) *parts[k] = b.number(field("clip", 32 * n + 4 * k));
+        }
+        const auto in = clip_inputs(&im, 0, clip);
+        PoseSampler sampler{0.f, 1.f, false, true};
+        for (int n = 0; n < 3; ++n) {
+            const auto x = in.pose.bone(size_t(n), sampler, nullptr);
+            const float parts[] = {x.rot.x, x.rot.y, x.rot.z, x.rot.w, x.pos.x, x.pos.y, x.pos.z};
+            for (int k = 0; k < 7; ++k) b.number(field("out", 32 * n + 4 * k)) = parts[k];
+        }
+    };
+});
+
 // What the pawn sets on a clip after its slot has started it. A length of 0 is a clip that did not start.
 const pcbench::Register clip_options("clip_options", [](Bench& b) {
     return [&b] {
