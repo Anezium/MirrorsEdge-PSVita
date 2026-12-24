@@ -247,8 +247,8 @@ int open(Linker& linker, const ConfigDb& config, float width, float height, cons
                         used ? "used" : "-", top ? names().str(world.get_name(top, "SceneTag")).c_str() : "no scene",
                         focus ? names().str(focus->name).c_str() : "-");
         }
+        wait();
     }
-    if (!keys.empty()) wait();
     if (const char* file = std::getenv("ME_PICTURE")) {
         ui::DrawList list;
         runtime.draw(list);
