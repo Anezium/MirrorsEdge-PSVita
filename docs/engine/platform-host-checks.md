@@ -3,7 +3,7 @@ title: Give the checks of the host one name, and prove that the game is the same
 kind: platform
 scope: engine
 status: host-proven
-commits: [cd7b1ab5, df674bf6]
+commits: [cd7b1ab5, df674bf6, 98f94fd0]
 files: [src/core/host_checks.h, src/core/native_thread.h, src/core/world.cpp, src/core/actor_collision.cpp, src/core/collision.cpp, src/core/animtree.cpp, src/core/props.cpp, src/core/matinee.cpp, src/core/linker.cpp, src/core/drawn_poses.cpp, src/core/drawn_poses.h, src/vita/level_resident.cpp, tools/gates/needs.py]
 games: [Mirror's Edge, Alice]
 ---

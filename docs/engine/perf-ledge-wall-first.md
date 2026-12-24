@@ -3,7 +3,7 @@ title: Cast at the wall before the free room in a ledge search
 kind: perf
 scope: engine
 status: host-proven
-commits: [94811b53, 2187b5a1]
+commits: [94811b53, 2187b5a1, f9d990f5]
 files: [src/core/me_parkour.h, src/core/me_parkour.cpp, src/vita/me_main.cpp, tests/unit/test_me_phase1_parity.cpp]
 games: [Mirror's Edge]
 ---

@@ -3,7 +3,7 @@ title: The fades of the HUD are drawn in the final colour pass, and a respawn op
 kind: rule
 scope: game
 status: host-proven
-commits: [fd48e54c, 6faff3e7, c9f30ac7, 79be5cae, 9af4da7a]
+commits: [fd48e54c, 6faff3e7, c9f30ac7, 79be5cae, 9af4da7a, c69e3774]
 files: [src/core/me_fade.cpp, src/core/me_fade.h, src/core/me_sp01.cpp, src/core/kismet.cpp, src/vita/render.cpp, shaders/grade_w1_lut_fade_f.cg, tests/unit/test_me_fade.cpp, tests/test_fade_shader.py]
 games: [Mirror's Edge]
 ---

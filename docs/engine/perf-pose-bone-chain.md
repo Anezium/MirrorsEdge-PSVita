@@ -3,7 +3,7 @@ title: Keep each pose as a plan and evaluate only the bones asked for
 kind: perf
 scope: engine-in-game-file
 status: vita-measured
-commits: [622bc9dc, 6c3cdae9, a5736ed8, 1dcd9055, 25297eae, 23010b33]
+commits: [622bc9dc, 6c3cdae9, a5736ed8, 1dcd9055, 25297eae, 23010b33, 02619e15]
 files: [src/core/pose_plan.cpp, src/core/pose_plan.h, src/core/animtree.cpp, src/core/animtree.h, src/core/actor_collision.cpp, src/vita/me_main.cpp, tests/unit/test_me_sp01_kismet_ai.cpp]
 games: [Mirror's Edge]
 ---

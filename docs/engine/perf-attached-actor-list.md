@@ -3,7 +3,7 @@ title: Move one actor in the list of attached actors, do not build it again
 kind: perf
 scope: engine-in-game-file
 status: host-proven
-commits: [fc097116]
+commits: [fc097116, ba192f89]
 files: [src/core/matinee.cpp, src/core/matinee.h, src/core/world.cpp]
 games: [Mirror's Edge]
 ---

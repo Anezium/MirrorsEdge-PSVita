@@ -3,7 +3,7 @@ title: Enter the paths of an arriving level in the ticks after it
 kind: perf
 scope: engine
 status: host-proven
-commits: [8551acf7, 730530ca]
+commits: [8551acf7, 730530ca, 5850fda2]
 files: [src/core/linker.cpp, src/core/linker.h, src/core/streaming.cpp, src/core/streaming.h, src/vita/me_main.cpp, tests/unit/test_streaming.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
