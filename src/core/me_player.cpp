@@ -1620,6 +1620,7 @@ bool me_movement_trace_for_blocking(World& w, Object* move, Object* pawn, Vec3 e
         end.z += extent.z - cap;
         trace_extent.z = cap;
     }
+    query.past_end = headroom;  // only yes or no is asked
     const SweepContact contact = headroom ? SweepContact::Blocking : SweepContact::Any;
     bool blocked = collision->line_trace(start, end, trace_extent, &hit, nullptr, -2.f, false,
                                          contact, &query);

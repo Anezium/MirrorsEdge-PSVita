@@ -37,6 +37,7 @@ extern bool probe_batch_slow;
 extern bool wide_window_slow;
 // A/B control: the box of a pawn meets the triangles of a hull again, one by one.
 extern bool hull_triangles;
+extern bool bsp_triangles;  // A/B control: boxes meet the faces of the level BSP, as before, not its solids
 
 class Linker;
 namespace alc3 { struct Cook; struct View; struct Instance; struct ProjectionCache; struct WindowClip; }
@@ -113,6 +114,9 @@ struct LineTraceQuery {
     const CollisionActorFilter* filter = nullptr;
     bool retail_move_extent = false;
     bool td_move_extent = false;
+    // The caller applies the pull-back to the time (me_trace::component_contact). A box can then meet the level BSP up to
+    // one pull-back past its end, with a time from 1 on.
+    bool past_end = false;
     bool material = false;
     bool retail_kdop = false;
     // TdMove extent checks use simple collision even with two-sided hits.

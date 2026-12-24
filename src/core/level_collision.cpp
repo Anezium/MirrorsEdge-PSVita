@@ -552,9 +552,11 @@ bool level_collision_identity(Linker& lk,const std::string& level,const std::str
     if (w.phase == LevelCollisionWalk::Graph) {
         // Change the algorithm name with collision parsing, math or eligibility.
         out->cost.traversal_us += wall_us()-begin;
-        text(key, format == 3 ? (level_has_terrain(lk, level) ? alc3::kTerrainAlgorithm : "level-collision-3") :
-                               "level-collision-1");
-        if (lk.profile() == GameProfile::MirrorsEdge) text(key, "pc-placed-components-2");
+        const bool me = lk.profile() == GameProfile::MirrorsEdge, terrain = format == 3 && level_has_terrain(lk, level);
+        text(key, format != 3 ? "level-collision-1" :
+                  me ? (terrain ? alc3::kSolidsTerrainAlgorithm : alc3::kSolidsAlgorithm) :
+                  terrain ? alc3::kTerrainAlgorithm : "level-collision-3");
+        if (me) text(key, "pc-placed-components-2");
         text(key,level);
         uint64_t n=0;Sha256 empty;Sha256Digest hash=empty.digest();
         if (!coalesced.empty() && !hashes->hash(coalesced,&n,&hash,out->cost,true)) return fail("cannot hash collision config");
@@ -730,7 +732,14 @@ bool CollisionGeometry::prepare_level_cooked(const std::string& path,
     if(image){if(image_bytes<header_size)return fail("image header");std::memcpy(h,image.get(),header_size);}
     if(!native_little() || (!image && collision_read(h,1,header_size,f.get())!=header_size) || std::memcmp(h,format==3 ? "ALC3" : "ALC1",4) ||
        !alc3::valid_version(format, u32(h+4))) return fail("header/version");
-    const bool terrain = u32(h+4) == alc3::kTerrainVersion;
+    if (format == 3 && alc3::key_wants_solids(key) != (u32(h+4) == alc3::kSolidsVersion)) {
+        clear();
+        if (error) *error = "ALC3: this collision was cooked as version " + std::to_string(u32(h+4)) +
+            ", this program needs version " + (alc3::key_wants_solids(key) ? std::to_string(alc3::kSolidsVersion) : "3") +
+            ": cook the chapter again";
+        return false;
+    }
+    const bool terrain = u32(h+4) >= alc3::kTerrainVersion;  // or the solids, which say whether there is terrain
     const uint32_t total=u32(h+8),nk=u32(h+12),nv=u32(h+16),nt=u32(h+20),ng=u32(h+24),nn=u32(h+28);
     const uint64_t expected=uint64_t(header_size)+nk+uint64_t(nv)*12+uint64_t(ng)*20+
         (format==3 ? uint64_t(u32(h+136))*sizeof(alc3::Mesh)+uint64_t(u32(h+140))*sizeof(alc3::Triangle)+

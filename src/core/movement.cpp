@@ -356,7 +356,7 @@ bool trace_move(World& w, CollisionWorld* cw, Object* pawn, const Vec3& start,
     const auto filter = blocking_volume_trace_filter(pawn);
     auto query = pawn_collision_query(w, pawn, filter, s.sweep_batch);
     query.retail_move_extent = retail;
-    query.td_move_extent = td_move;
+    query.td_move_extent = query.past_end = td_move;
     query.nearby_movers = td_move && s.sweep_batch;
     // 00C1231A adds TRACE_Material (0x800) for MOVE_Material (4).
     if (td_move && (move_flags & 4)) query.material = true;

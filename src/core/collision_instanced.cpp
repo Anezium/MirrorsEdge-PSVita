@@ -1,5 +1,6 @@
 #include "collision_instanced.h"
 #include "cache_hash.h"
+#include "collision_solids.h"
 #include "level_collision.h"
 
 #include <cstring>
@@ -309,6 +310,11 @@ bool CollisionGeometry::save_level_instanced(const std::string& path, Linker& lk
     std::map<Sha256Digest, uint32_t> mesh_ids;
     std::vector<uint32_t> ranks(order_.size());
     for (size_t i = 0; i < order_.size(); ++i) ranks[order_[i]] = uint32_t(i);
+    const bool solids = key_wants_solids(key);
+    std::vector<MeshHulls> mesh_hulls;
+    HullLists hulls;
+    bool hulls_fit = true;
+    uint32_t baked_with_hulls = 0;
     std::vector<uint32_t> local_ids(cook ? cook->meshes.size() : 0, UINT32_MAX);
     CacheHash corners_hash;
     for (const auto& t : triangles_) {
@@ -316,13 +322,30 @@ bool CollisionGeometry::save_level_instanced(const std::string& path, Linker& lk
         corners_hash.update(corners, sizeof corners);
     }
 
-    auto store = [&](const std::vector<LocalTriangle>& local) -> uint32_t {
+    auto store = [&](const std::vector<LocalTriangle>& local, const std::vector<LocalHull>* solid = nullptr) -> uint32_t {
         MeshData data;
         if (local.empty() || local.size() > kMeshLimit || !make_mesh(local, data)) return UINT32_MAX;
         Mesh mesh{{}, uint32_t(positions.size()), uint32_t(data.vertices.size()),
                   uint32_t(triangles.size()), uint32_t(data.triangles.size()),
                   uint32_t(nodes.size()), uint32_t(data.nodes.size())};
-        const auto hash = mesh_hash(mesh, data.vertices.data(), data.triangles.data(), data.nodes.data());
+        auto hash = mesh_hash(mesh, data.vertices.data(), data.triangles.data(), data.nodes.data());
+        std::vector<uint32_t> packed(solid && !solid->empty() ? data.triangles.size() : 0);
+        for (size_t i = 0; i < packed.size(); ++i) packed[data.triangles[i].ordinal] = uint32_t(i);
+        if (!packed.empty()) {  // equal triangles with other hulls are another mesh
+            Sha256 sha;
+            sha.update(hash.data(), hash.size());
+            for (const auto& hull : *solid) {
+                sha.update(&hull.box, sizeof hull.box);
+                sha.update(&hull.source, sizeof hull.source);
+                for (const auto* list : {&hull.points, &hull.faces, &hull.edges}) {
+                    const uint32_t count = uint32_t(list->size());
+                    sha.update(&count, sizeof count);
+                    sha.update(list->data(), count * sizeof(Vec3));
+                }
+                sha.update(hull.triangles.data(), hull.triangles.size() * sizeof(uint32_t));
+            }
+            hash = sha.digest();
+        }
         const auto result = mesh_ids.emplace(hash, uint32_t(meshes.size()));
         if (result.second) {
             std::copy_n(hash.begin(), sizeof mesh.hash, mesh.hash);
@@ -330,6 +353,15 @@ bool CollisionGeometry::save_level_instanced(const std::string& path, Linker& lk
             positions.insert(positions.end(), data.vertices.begin(), data.vertices.end());
             triangles.insert(triangles.end(), data.triangles.begin(), data.triangles.end());
             nodes.insert(nodes.end(), data.nodes.begin(), data.nodes.end());
+            mesh_hulls.push_back({uint32_t(hulls.hulls.size()), 0});
+            if (!packed.empty()) for (LocalHull hull : *solid) {
+                for (uint32_t& t : hull.triangles) {
+                    if (t >= packed.size()) return UINT32_MAX;
+                    t = packed[t];
+                }
+                if (!hulls.add(hull)) { hulls_fit = false; return UINT32_MAX; }
+                ++mesh_hulls.back().count;
+            }
         }
         return result.first->second;
     };
@@ -397,11 +429,19 @@ bool CollisionGeometry::save_level_instanced(const std::string& path, Linker& lk
         uint32_t mesh = UINT32_MAX;
         if (p.local_mesh != UINT32_MAX && regular(in)) {
             auto& id = local_ids[p.local_mesh];
-            if (id == UINT32_MAX) id = store(cook->meshes[p.local_mesh]);
+            const auto* solid = solids && p.local_mesh < cook->hulls.size() ? &cook->hulls[p.local_mesh] : nullptr;
+            if (id == UINT32_MAX) id = store(cook->meshes[p.local_mesh], solid);
+            if (!hulls_fit) return fail("a hull with more than 65,535 points, directions or triangles");
             mesh = id;
         }
         if (mesh == UINT32_MAX) {
             ++baked;
+            for (uint32_t i = p.first_id; i < first; ++i) {
+                const auto source = CollisionSource(groups_[triangles_[i].group].source);
+                if (source != CollisionSource::Convex && source != CollisionSource::Brush) continue;
+                ++baked_with_hulls;
+                break;
+            }
             if (!bake(p.first_id, first)) return fail("baked-degenerate placement");
         } else if (meshes[mesh].triangles != p.count || !place(in, mesh, p.first_id)) {
             return fail("placement corners, source, flags or node containment");
@@ -416,7 +456,7 @@ bool CollisionGeometry::save_level_instanced(const std::string& path, Linker& lk
     if (!order.empty()) build_packed_node(tlas, boxes, order, 0, uint32_t(order.size()), 1);
 
     const TerrainInput* terrain = cook && cook->terrain.present ? &cook->terrain : nullptr;
-    auto image = level_image_header("ALC3", terrain ? kTerrainVersion : 3, key);
+    auto image = level_image_header("ALC3", solids ? kSolidsVersion : terrain ? kTerrainVersion : 3, key);
     if (terrain && !terrain->tiles.empty()) {
         Box bounds = tlas.empty() ? terrain->tiles.front().box : tlas.front().box;
         for (const auto& tile : terrain->tiles) bounds = unite(bounds, tile.box);
@@ -433,6 +473,24 @@ bool CollisionGeometry::save_level_instanced(const std::string& path, Linker& lk
     append(image, meshes); append(image, positions); append(image, nodes);
     append(image, instances); append(image, tlas); append(image, order);
     append(image, triangles); append(image, rank);
+    if (solids) {
+        image.resize((image.size() + 3) & ~size_t(3), 0);
+        const SolidsInput none;
+        const auto& bsp = cook ? cook->solids : none;
+        uint32_t bare = 0;
+        for (const auto& hull : hulls.hulls) bare += !hull.triangles;
+        SolidCounts counts{0, (bsp.root_outside ? SolidCounts::RootOutside : 0u) | (terrain ? SolidCounts::Terrain : 0u),
+                           uint32_t(bsp.nodes.size()), uint32_t(bsp.leaves.size()), uint32_t(bsp.planes.size()),
+                           uint32_t(hulls.hulls.size()), uint32_t(hulls.vectors.size()), uint32_t(hulls.triangles.size()),
+                           bsp.placements_without_hulls + baked_with_hulls, bare};
+        const size_t at = image.size();
+        append(image, std::vector<SolidCounts>{counts});
+        append(image, bsp.nodes); append(image, bsp.leaves);
+        append(image, mesh_hulls); append(image, hulls.hulls); append(image, hulls.vectors);
+        append(image, bsp.planes); append(image, hulls.triangles);
+        image.resize((image.size() + 3) & ~size_t(3), 0);
+        put(image, at, uint32_t(image.size() - at));
+    }
     if (terrain) {
         image.resize((image.size() + 3) & ~size_t(3), 0);
         const size_t at = image.size();
@@ -548,9 +606,12 @@ bool CollisionGeometry::prepare_instanced_arrays(std::string* error) {
             (word(b + 4) == 3 && !encloses(view.tlas[0].box, global)))
             return fail("instance BVH");
     }
+    at += size_t(nt) * 3;
+    bool terrain = word(b + 4) == kTerrainVersion;
+    if (word(b + 4) == kSolidsVersion && !prepare_solids(view, at, level_relocations_, b, nt, &terrain, error)) return false;
     stats_.bvh_leaves = leaves;
     instanced_ = std::make_unique<View>(view);
-    return word(b + 4) == 3 || prepare_terrain(at + size_t(nt) * 3, error);
+    return !terrain || prepare_terrain(at, error);
 }
 bool CollisionGeometry::instanced_corner_hash(uint64_t& stored, uint64_t& computed,
                                                bool& contains_corners, std::string* error) const {

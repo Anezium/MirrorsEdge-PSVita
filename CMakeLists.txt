@@ -97,6 +97,7 @@ set(AMR_CORE_SOURCES
   src/core/hull_check.cpp
   src/core/collision.cpp
   src/core/collision_instanced.cpp
+  src/core/collision_solids.cpp
   src/core/collision_cook.cpp
   src/core/lz_block.cpp
   src/core/cache_hash.cpp

@@ -1,0 +1,25 @@
+// The solids section of ALC3 version 5: the level BSP with its leaf hulls, and the convex hulls of meshes and brushes.
+#pragma once
+#include "collision_instanced.h"
+
+#include <string>
+
+namespace amr::alc3 {
+
+// Checks every record before a query may use it, sets the arrays in `view` and moves `at` behind the section.
+// `end` is where the arrays of the image stop, `triangles` the count of the level.
+bool prepare_solids(View& view, size_t& at, size_t end, const uint8_t* image, uint32_t triangles, bool* terrain,
+                    std::string* error);
+
+struct BspContact {
+    bool hit = false;
+    float time = 0.f;  // of the move, before the pull-back of UModel::LineCheck. Below 1, or a little above, see `late`.
+    Vec3 normal{0, 0, 0};
+    int32_t triangle = -1;  // of the level, on the side that was met
+};
+// A moving box against the level BSP: the walk of the tree 0x00f0b460 and box_bsp_check at each solid leaf. The PC takes
+// the pull-back from the time before it compares it with the end of the move, so a solid that lies less than the
+// pull-back past the end is a contact too: `late` asks for those, with a time from 1 on.
+BspContact bsp_box(const View& view, const Vec3& start, const Vec3& motion, const Vec3& half, bool late);
+
+}  // namespace amr::alc3

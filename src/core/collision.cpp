@@ -25,6 +25,7 @@
 #include "collision.h"
 #include "hull_check.h"
 #include "collision_instanced.h"
+#include "collision_solids.h"
 #include "pose_blocks.h"
 #include "me_navigation.h"
 #include <map>
@@ -64,6 +65,7 @@ bool mover_rows_slow = false;
 bool probe_batch_slow = false;
 bool wide_window_slow = false;
 bool hull_triangles = false;
+bool bsp_triangles = false;
 #else
 bool pose_slow = std::getenv("ME_POSE_SLOW") != nullptr;
 bool mover_tree_slow = std::getenv("ME_MOVER_TREE_SLOW") != nullptr;
@@ -71,6 +73,7 @@ bool mover_rows_slow = std::getenv("ME_MOVER_ROWS_SLOW") != nullptr;
 bool probe_batch_slow = std::getenv("ME_PROBE_BATCH_SLOW") != nullptr;
 bool wide_window_slow = std::getenv("ME_WIDE_WINDOW_SLOW") != nullptr;
 bool hull_triangles = std::getenv("ME_HULL_TRIANGLES") != nullptr;
+bool bsp_triangles = std::getenv("ME_BSP_TRIANGLES") != nullptr;
 #endif
 
 struct MeshData {
@@ -822,9 +825,51 @@ bool parse_static_mesh(Linker& lk, Object* mesh, MeshData* out, bool cache_bound
     return true;
 }
 
+// The triangles that parse_static_mesh made of the sides of each hull, from number `first` of the mesh on.
+bool number_sides(const std::vector<alc3::LocalTriangle>& triangles, size_t first, bool turned,
+                  std::vector<alc3::LocalHull>* hulls) {
+    for (auto& hull : *hulls) for (const auto& side : hull.sides) {
+        if (first >= triangles.size()) return false;
+        const auto& t = triangles[first];
+        const Vec3 corners[3] = {hull.points[size_t(side[0])], hull.points[size_t(side[turned ? 2 : 1])],
+                                 hull.points[size_t(side[turned ? 1 : 2])]};
+        if (t.source != hull.source || std::memcmp(corners, t.p, sizeof corners)) return false;
+        hull.triangles.push_back(uint32_t(first++));
+    }
+    return first == triangles.size() || triangles[first].source != CollisionSource::Convex;
+}
+
+// The triangles of a brush come from its polygons, its hulls from the package. A triangle belongs to the hull that has
+// it on a side.
+void share_sides(const std::vector<alc3::LocalTriangle>& triangles, std::vector<alc3::LocalHull>* hulls) {
+    std::vector<bool> taken(triangles.size());
+    for (auto& hull : *hulls) {
+        std::vector<std::pair<Vec3, float>> planes;  // out of the hull
+        for (const Vec3& n : hull.faces) for (const float sign : {1.f, -1.f}) {
+            const Vec3 out = mul(normalize(n), sign);
+            float w = -INFINITY;
+            for (const Vec3& p : hull.points) w = std::max(w, dot(out, p));
+            planes.push_back({out, w});
+        }
+        for (size_t t = 0; t < triangles.size(); ++t) {
+            if (taken[t]) continue;
+            const auto& p = triangles[t].p;
+            const Vec3 middle = mul(add(add(p[0], p[1]), p[2]), 1.f / 3.f);
+            bool within = true, side = false;
+            for (const auto& [out, w] : planes) {
+                within &= dot(out, middle) < w + .5f;
+                side |= std::fabs(dot(out, p[0]) - w) < .5f && std::fabs(dot(out, p[1]) - w) < .5f && std::fabs(dot(out, p[2]) - w) < .5f;
+            }
+            if (!within || !side) continue;
+            taken[t] = true;
+            hull.triangles.push_back(uint32_t(t));
+        }
+    }
+}
+
 bool parse_polys(Linker& lk, Object* polys, Object* actor, CollisionGeometry* geom,
                  CollisionStats* stats, size_t* bad, const InstanceTransform& tr,
-                 Object* component = nullptr) {
+                 Object* component = nullptr, alc3::Cook* cook = nullptr) {
     if (!polys || !polys->package || polys->export_index < 0) return false;
     Package& pkg = *polys->package;
     BodyTags tags;
@@ -845,6 +890,8 @@ bool parse_polys(Linker& lk, Object* polys, Object* actor, CollisionGeometry* ge
     p += 12;  // Num, Max, ElementOwner
     if (count < 0 || count > 100000) return false;
     size_t added = 0;
+    const size_t first = geom->triangle_count();
+    std::vector<alc3::LocalTriangle> local;
     int32_t parsed = 0;
     for (; parsed < count; ++parsed) {
         if (!in_range(p, 48 + 4, n)) break;
@@ -874,19 +921,74 @@ bool parse_polys(Linker& lk, Object* polys, Object* actor, CollisionGeometry* ge
         for (int32_t k = 1; k + 1 < nv; ++k) {
             Vec3 a = world[0], b = world[size_t(k)], c = world[size_t(k + 1)];
             Vec3 nrm = normalize(cross(sub(b, a), sub(c, a)));
-            if (dot(nrm, wn) < 0) std::swap(b, c);
+            const bool swap = dot(nrm, wn) < 0;
+            if (swap) std::swap(b, c);
             const size_t before = geom->triangle_count();
             geom->add_triangle(a, b, c, actor, component, CollisionSource::Brush, true, true);
+            if (cook) {
+                const auto corner = [&](int32_t i) { return vector_at(verts + size_t(i) * 12); };
+                local.push_back({{corner(0), corner(swap ? k + 1 : k), corner(swap ? k : k + 1)}, CollisionSource::Brush});
+            }
             if (geom->triangle_count() != before) ++added;
         }
     }
     if (pc && (parsed != count || p != n)) { ++*bad; return false; }
     stats->brush_triangles += added;
+    // In the space of the brush, for the hulls. A brush that lost a triangle is baked in the world, without them.
+    if (cook && added) {
+        alc3::Placement placed{uint32_t(first), uint32_t(added), UINT32_MAX, {}, tr.scale};
+        for (int row = 0; row < 4; ++row) std::copy_n(tr.m + row * 4, 3, placed.matrix + row * 3);
+        if (added == local.size() && added <= alc3::kMeshLimit) {
+            std::vector<alc3::LocalHull> hulls;
+            if (!alc3::read_hulls(component, "BrushAggGeom", CollisionSource::Brush, &hulls)) hulls.clear();
+            if (hulls.empty()) ++cook->solids.placements_without_hulls;
+            share_sides(local, &hulls);
+            placed.local_mesh = uint32_t(cook->meshes.size());
+            cook->meshes.push_back(std::move(local));
+            cook->hulls.resize(cook->meshes.size());
+            cook->hulls.back() = std::move(hulls);
+        }
+        cook->placements.push_back(placed);
+    }
+    return true;
+}
+
+// The tree of a level as the box and the ray of the PC walk it. `ids`: of each node, its triangles in the level.
+bool cook_bsp(const BspTree& tree, const std::vector<uint32_t>& ids, alc3::SolidsInput* out) {
+    if (!out->nodes.empty() || tree.nodes.size() > INT16_MAX || ids.size() != tree.nodes.size()) return false;
+    out->root_outside = tree.root_outside;
+    std::unordered_map<int32_t, int16_t> leaf_at;
+    const auto& numbers = tree.leaf_hulls;
+    for (size_t i = 0; i < numbers.size();) {
+        alc3::BspLeaf leaf{{}, uint32_t(out->planes.size()), 0};
+        const size_t start = i;
+        for (; i < numbers.size() && numbers[i] != -1; ++i) {
+            const uint32_t node = uint32_t(numbers[i]) & 0xbfffffff;
+            if (node >= tree.nodes.size()) return false;
+            out->planes.push_back(uint16_t(node | (uint32_t(numbers[i]) & 0x40000000 ? alc3::kTurned : 0)));
+        }
+        leaf.count = uint32_t(i - start);
+        if (!leaf.count || numbers.size() - i < 7 || out->leaves.size() >= INT16_MAX) return false;
+        std::memcpy(&leaf.box, &numbers[i + 1], sizeof leaf.box);
+        i += 7;
+        leaf_at.emplace(int32_t(start), int16_t(out->leaves.size()));
+        out->leaves.push_back(leaf);
+    }
+    for (size_t i = 0; i < tree.nodes.size(); ++i) {
+        const auto& node = tree.nodes[i];
+        const auto leaf = leaf_at.find(node.leaf);
+        if ((node.leaf >= 0 && leaf == leaf_at.end()) || node.surface < 0 || node.surface > UINT16_MAX) return false;
+        for (const int32_t to : {node.back, node.front, node.coplanar})
+            if (to < -1 || to >= int32_t(tree.nodes.size())) return false;
+        out->nodes.push_back({{node.normal, node.w}, {int16_t(node.back), int16_t(node.front)}, int16_t(node.coplanar),
+                              node.leaf >= 0 ? leaf->second : int16_t(-1), ids[i], uint16_t(node.surface),
+                              node.vertices, node.flags});
+    }
     return true;
 }
 
 bool parse_bsp(Linker& lk, Object* model, CollisionGeometry* geom, CollisionStats* stats,
-               size_t* bad) {
+               size_t* bad, alc3::Cook* cook = nullptr) {
     (void)lk;
     if (!model || !model->package || model->export_index < 0) return false;
     Package& pkg = *model->package;
@@ -894,10 +996,21 @@ bool parse_bsp(Linker& lk, Object* model, CollisionGeometry* geom, CollisionStat
         BspMesh bsp;
         if (!load_bsp(lk, model, &bsp, nullptr, BspUse::Collision)) { ++*bad; return false; }
         const auto before = geom->triangle_count();
-        for (size_t i = 0; i < bsp.indices.size(); i += 3) {
+        std::vector<uint32_t> ids(bsp.nodes);
+        for (const auto& draw : bsp.draws) {
+            size_t i = draw.first_index;
+            const auto first = geom->triangle_count();
+            for (; i < draw.first_index + draw.index_count; i += 3) {
             auto position = [&](size_t k) { return bsp.vertices[bsp.indices[i + k]].pos; };
             geom->add_triangle(position(0), position(1), position(2), model->outer, nullptr,
                                CollisionSource::Bsp, true, true);
+            }
+            ids[size_t(draw.node)] = uint32_t(first | (geom->triangle_count() - first) << 24);
+        }
+        BspTree tree;
+        if (cook && (!load_me_bsp_tree(lk, model, &tree, nullptr) || !cook_bsp(tree, ids, &cook->solids))) {
+            ++*bad;
+            return false;
         }
         stats->bsp_triangles += geom->triangle_count() - before;
         ++stats->bsp_models;
@@ -979,6 +1092,53 @@ bool parse_bsp(Linker& lk, Object* model, CollisionGeometry* geom, CollisionStat
 }
 
 }  // namespace
+
+bool alc3::read_hulls(const Object* holder, const char* property, CollisionSource source, std::vector<LocalHull>* out) {
+    out->clear();
+    const Property* aggregate = holder && holder->cls && holder->props ? find_prop(const_cast<Object*>(holder), property) : nullptr;
+    const auto member = [](const Property* in, const char* name) -> const Property* {
+        const Struct* type = in ? prop_struct_type(in) : nullptr;
+        if (type) for (const Property* p : type->all_props) if (p->name == names().make(name)) return p;
+        return nullptr;
+    };
+    const Property* list = member(aggregate, "ConvexElems");
+    const Property* element = list && list->pk == PropKind::Array ? prop_inner(list) : nullptr;
+    if (!element) return false;
+    const auto& elements = *reinterpret_cast<const ScriptArray*>(holder->props + aggregate->offset + list->offset);
+    const Property* arrays[4] = {member(element, "VertexData"), member(element, "FaceNormalDirections"),
+                                 member(element, "EdgeDirections"), member(element, "FaceTriData")};
+    const Property* box = member(element, "ElemBox");
+    const Property *lo = member(box, "Min"), *hi = member(box, "Max");
+    for (int i = 0; i < 4; ++i) {
+        const Property* inner = arrays[i] && arrays[i]->pk == PropKind::Array ? prop_inner(arrays[i]) : nullptr;
+        if (!inner || inner->elem_size != (i == 3 ? 4 : 12)) return false;
+    }
+    if (!lo || !hi || (elements.num > 0 && !elements.data)) return false;
+    for (int32_t i = 0; i < elements.num; ++i) {
+        const auto* data = reinterpret_cast<const uint8_t*>(elements.data) + size_t(i) * size_t(element->elem_size);
+        const auto array = [&](int k) -> const ScriptArray& { return *reinterpret_cast<const ScriptArray*>(data + arrays[k]->offset); };
+        LocalHull hull;
+        hull.source = source;
+        std::memcpy(&hull.box.lo, data + box->offset + lo->offset, sizeof(Vec3));
+        std::memcpy(&hull.box.hi, data + box->offset + hi->offset, sizeof(Vec3));
+        std::vector<Vec3>* lists[] = {&hull.points, &hull.faces, &hull.edges};
+        for (int k = 0; k < 3; ++k) {
+            const auto& from = array(k);
+            if (from.num <= 0 || !from.data) return false;
+            const auto* first = reinterpret_cast<const Vec3*>(from.data);
+            lists[k]->assign(first, first + from.num);
+        }
+        const auto& corners = array(3);
+        const auto* index = reinterpret_cast<const int32_t*>(corners.data);
+        for (int32_t k = 0; index && k + 2 < corners.num; k += 3) {
+            const std::array<int32_t, 3> side{index[k], index[k + 1], index[k + 2]};
+            for (const int32_t at : side) if (at < 0 || size_t(at) >= hull.points.size()) return false;
+            hull.sides.push_back(side);
+        }
+        out->push_back(std::move(hull));
+    }
+    return true;
+}
 
 const char* collision_source_name(CollisionSource s) {
     switch (s) {
@@ -2387,7 +2547,7 @@ bool CollisionGeometry::nearby_instances(const Vec3& center, const Vec3& span, u
                 return false;
             })) return false;
     visit = count || view.tile_count || !instanced_movers_.empty() || !moving_brushes_.empty() ||
-            !replacement_meshes_.empty();
+            !replacement_meshes_.empty() || (view.solids && view.solids->leaves && overlaps(view.bsp_box));
     return true;
 }
 
@@ -2674,7 +2834,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                                                 uint32_t* blocking_instance) const {
     const Vec3& motion = requested_delta ? *requested_delta : dir;
     const auto& view = *instanced_;
-    if (candidates && !candidate_count && !view.tile_count && instanced_movers_.empty()) return {};
+    if (candidates && !candidate_count && !view.tile_count && instanced_movers_.empty() && !view.solids) return {};
     CollisionHit hit;
     float best = 1.0f;
     uint32_t best_rank = UINT32_MAX;
@@ -2704,6 +2864,20 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         // exactly. The guard affects traversal only.
         return slab_test(lo, hi, start, slabs, 1.0f, &near) && (collect || near <= best + 4e-6f);
     };
+    // The PC asks the tree of a level, not its faces. A query that wants floors only is ours, so it keeps the faces.
+    const bool by_tree = view.solids && !point && !any && !ray && !only && min_z <= -2.f && contact != SweepContact::Clearance &&
+                         !bsp_triangles;
+    const Group* tree = by_tree && view.bsp_group != alc3::kNoGroup ? &level_groups_[view.bsp_group] : nullptr;
+    if (tree && trace_group_enabled(*tree, block, only, query)) {
+        const auto met = alc3::bsp_box(view, start, motion, extent, query && query->past_end);
+        if (met.hit) {
+            hit = {true, met.time, add(start, mul(dir, met.time)), met.normal, tree->actor, tree->component,
+                   CollisionSource::Bsp, met.triangle};
+            if (collect) query->collect(hit);
+            best = std::min(met.time, 1.f);
+            best_rank = met.time < 1.f ? 0 : UINT32_MAX;
+        }
+    }
     // The last hull of the current instance that a deep box was tested against.
     struct {
         const alc3::Instance* in = nullptr;
@@ -2788,6 +2962,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             if (trace_group_enabled(group, block, only, query))
                 eligible |= 1u << source;
         }
+        if (by_tree) eligible &= ~(1u << uint8_t(CollisionSource::Bsp));
         if (!eligible) return false;
         const auto& mesh = view.meshes[in.mesh()];
         const auto* positions = view.vertices + mesh.vertex;
@@ -3935,7 +4110,7 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
     for (Object* o : objects) {
         if (!o || !is_in_levels(o, levels) || !class_named(o, "Model")) continue;
         if (!o->outer || !class_named(o->outer, "Level")) continue;
-        parse_bsp(lk, o, this, &stats_, &stats_.bad_exports);
+        parse_bsp(lk, o, this, &stats_, &stats_.bad_exports, cook);
         if (o->package) levels_with_bsp.insert(o->package->name());
     }
     for (const std::string& name : level_packages)
@@ -3953,8 +4128,9 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
         auto it = polys_of_model.find(model);
         if (it == polys_of_model.end()) continue;
         ++stats_.brush_models;
+        const bool pc = o->package->summary().is_me();
         parse_polys(lk, it->second, o, this, &stats_, &stats_.bad_exports, actor_transform(o),
-                    brush_component);
+                    brush_component, pc ? cook : nullptr);
     }
 
     size_t streaming_volumes = 0;
@@ -4005,6 +4181,7 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
         return &stored;
     };
     std::map<std::pair<Object*, unsigned>, uint32_t> local_mesh_ids;
+    std::unordered_set<uint32_t> unread_hulls;
     auto add_mesh = [&](Object* mesh, Object* component, const float* matrix,
                         const Vec3& scale, bool blocks_ray, bool blocks_box) {
         const MeshData* data = mesh_for(mesh);
@@ -4083,8 +4260,17 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
                     };
                     if (mask & 1) append(data->verts, data->tris, true);
                     if (mask & 2) append(data->prim_verts, data->prims, false);
+                    cook->hulls.resize(cook->meshes.size());
+                    auto& hulls = cook->hulls.back();
+                    if ((mask & 2) && data->convex_hulls && mesh->package->summary().is_me() &&
+                        (!alc3::read_hulls(data->body_setup, "AggGeom", CollisionSource::Convex, &hulls) ||
+                         !number_sides(local, (mask & 1) ? data->tris.size() : 0, flip_convex, &hulls))) {
+                        hulls.clear();
+                        unread_hulls.insert(entry.first->second);
+                    }
                 }
                 placed.local_mesh = entry.first->second;
+                cook->solids.placements_without_hulls += unsigned(unread_hulls.count(placed.local_mesh));
             }
             cook->placements.push_back(placed);
         }

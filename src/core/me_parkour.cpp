@@ -2996,7 +2996,7 @@ void advance_ledgewalk(World& w, Object* pawn, Object* move, Object* volume,
     query.filter = &filter;
     SweepHit hit;
     // 0120ABC5 uses MoveActor for the spline correction as well.
-    query.td_move_extent = true;
+    query.td_move_extent = query.past_end = true;
     if (collision_world()->sweep_cylinder(pos, end, extent.x, extent.z, &hit, &delta, &query)) {
         me_trace::component_contact(hit, pos, end, extent);
         end = plus(pos, times(delta, hit.time));

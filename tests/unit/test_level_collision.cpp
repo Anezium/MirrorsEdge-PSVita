@@ -1,4 +1,4 @@
-#include "core/collision_instanced.h"
+#include "core/collision_solids.h"
 #include "core/pose_blocks.h"
 
 #include "core/collision_cook.h"
@@ -1971,4 +1971,175 @@ TEST(level_collision_sync_bundle_missing_identity_fails_closed) {
  bundle_config({});
  CHECK(error.find("collision bundle REQUIRED:")==0);
  CHECK_EQ(world.fallbacks(),0);
+}
+
+namespace {
+// A key as level_collision_identity writes it: the length of the name, then the name.
+std::vector<uint8_t> solids_key() {
+    std::vector<uint8_t> out(4);
+    out[0] = uint8_t(std::strlen(alc3::kSolidsAlgorithm));
+    out.insert(out.end(), alc3::kSolidsAlgorithm, alc3::kSolidsAlgorithm + out[0]);
+    while (out.size() % 8) out.push_back(0);
+    return out;
+}
+
+// A floor of the level BSP, 32 thick with its top at 0, and beside it a crate with one hull.
+struct SolidLevel {
+    CollisionGeometry flat;
+    alc3::Cook cook;
+    SolidLevel() {
+        flat.add_box({100, 64, -16}, {100, 64, 16}, nullptr, nullptr, CollisionSource::Bsp);
+        const Vec3 half{16, 16, 16}, at{600, 0, 0};
+        flat.add_box(at, half, nullptr, nullptr, CollisionSource::Convex);
+        flat.finalize();
+        const BspPlane sides[6] = {{{0, 0, 1}, 0}, {{0, 0, -1}, 32}, {{1, 0, 0}, 200}, {{-1, 0, 0}, 0}, {{0, 1, 0}, 128}, {{0, -1, 0}, 0}};
+        for (int16_t i = 0; i < 6; ++i)
+            cook.solids.nodes.push_back({sides[i], {int16_t(i < 5 ? i + 1 : -1), -1}, -1, int16_t(i < 5 ? -1 : 0),
+                                         i ? 0u : 2u | 2u << 24, uint16_t(i), 4, 0});
+        cook.solids.root_outside = true;
+        cook.solids.planes = {0, 1, 2, 3, 4, 5};
+        cook.solids.leaves.push_back({{{0, 0, -32}, {200, 128, 0}}, 0, 6});
+        auto& mesh = cook.meshes.emplace_back();
+        alc3::LocalHull hull{{{-16, -16, -16}, {16, 16, 16}}, {}, {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}, {{0, 0, 1}, {0, 1, 0}, {1, 0, 0}}, {}, {}, CollisionSource::Convex};
+        for (int i = 0; i < 8; ++i) hull.points.push_back({i & 1 ? 16.f : -16.f, i & 2 ? 16.f : -16.f, i & 4 ? 16.f : -16.f});
+        for (uint32_t i = 0; i < 12; ++i) {
+            Vec3 p[3];
+            flat.triangle_vertices(12 + i, p);
+            for (auto& v : p) v.x -= at.x;
+            mesh.push_back({{p[0], p[1], p[2]}, CollisionSource::Convex});
+            hull.triangles.push_back(i);
+        }
+        cook.hulls.push_back({hull});
+        cook.placements.push_back({12, 12, 0, {1, 0, 0, 0, 1, 0, 0, 0, 1, at.x, at.y, at.z}, {1, 1, 1}});
+    }
+};
+
+size_t solids_offset(const std::vector<uint8_t>& image) {
+    const auto word = [&](size_t offset) { uint32_t v; std::memcpy(&v, image.data() + offset, 4); return size_t(v); };
+    const size_t at = alc3::kHeader + word(12) + word(136) * sizeof(alc3::Mesh) + word(16) * sizeof(Vec3) + word(28) * sizeof(alc3::Node) +
+                      word(148) * (sizeof(alc3::Instance) + 4) + word(140) * sizeof(alc3::Triangle) + word(20) * 3;
+    return (at + 3) & ~size_t(3);
+}
+}
+
+TEST(alc3_solids_section_keeps_the_tree_and_the_hulls) {
+    SolidLevel level;
+    CollisionGeometry loaded;
+    Linker linker;
+    File file;
+    std::string error;
+    const auto key = solids_key();
+    CHECK(level.flat.save_level_instanced(file.path, linker, key, {}, &error, &level.cook));
+    CHECK(loaded.load_level_cooked(file.path, linker, key, {}, &error, 3));
+    CHECK(level.flat.same_triangles(loaded, &error));
+    const auto image = file.read();
+    CHECK_EQ(unsigned(image[4]), alc3::kSolidsVersion);
+    const size_t at = solids_offset(image);
+
+    // The hull comes back with the bits of the package, and its triangles are those of the packed mesh.
+    alignas(8) static uint8_t copy[1 << 16];
+    CHECK(image.size() < sizeof copy);
+    std::copy(image.begin(), image.end(), copy);
+    const auto word = [&](size_t offset) { uint32_t v; std::memcpy(&v, copy + offset, 4); return size_t(v); };
+    alc3::View view;
+    view.meshes = reinterpret_cast<const alc3::Mesh*>(copy + alc3::kHeader + word(12));
+    const size_t vertices = alc3::kHeader + word(12) + word(136) * sizeof(alc3::Mesh);
+    view.vertices = reinterpret_cast<const Vec3*>(copy + vertices);
+    view.triangles = reinterpret_cast<const alc3::Triangle*>(copy + vertices + word(16) * sizeof(Vec3) + word(28) * sizeof(alc3::Node) +
+                                                             word(148) * (sizeof(alc3::Instance) + 4));
+    size_t next = at;
+    bool terrain = true;
+    CHECK(alc3::prepare_solids(view, next, image.size() - word(24) * 20, copy, uint32_t(word(20)), &terrain, &error));
+    CHECK(!terrain && view.solids && view.solids->hulls == 1 && view.solids->hulls_without_triangle == 0);
+    if (!view.solids) return;
+    unsigned sets = 0;
+    for (size_t m = 0; m < word(136); ++m) {
+        const auto& set = view.mesh_hulls[m];
+        if (!set.count) continue;
+        ++sets;
+        const auto& hull = view.hulls[set.first];
+        const auto& want = level.cook.hulls[0][0];
+        CHECK_EQ(set.count, 1u);
+        CHECK(!std::memcmp(&hull.box, &want.box, sizeof hull.box));
+        CHECK(hull.points == 8 && hull.faces == 3 && hull.edges == 3 && hull.triangles == 12);
+        CHECK(!std::memcmp(view.hull_vectors + hull.vectors, want.points.data(), 8 * sizeof(Vec3)));
+        CHECK(!std::memcmp(view.hull_vectors + hull.vectors + 8, want.faces.data(), 3 * sizeof(Vec3)));
+        CHECK(!std::memcmp(view.hull_vectors + hull.vectors + 11, want.edges.data(), 3 * sizeof(Vec3)));
+        const auto& mesh = view.meshes[m];
+        for (uint32_t i = 0; i < hull.triangles; ++i) {
+            const auto& t = view.triangles[mesh.triangle + view.hull_triangles[hull.triangle + i]];
+            for (int c = 0; c < 3; ++c)
+                CHECK(!std::memcmp(&view.vertices[mesh.vertex + t.vertex[c]], &level.cook.meshes[0][i].p[c], sizeof(Vec3)));
+        }
+    }
+    CHECK_EQ(sets, 1u);
+
+    const struct { size_t offset; uint32_t value; const char* why; } damage[] = {
+        {0, 8, "ALC3 solids: section length"},
+        {sizeof(alc3::SolidCounts) + 16, 0xffff0000u, "ALC3 solids: BSP tree"},                                         // the root as a child
+        {sizeof(alc3::SolidCounts) + 5 * sizeof(alc3::BspNode) + 20, 0x0001ffffu, "ALC3 solids: BSP node"},             // a second leaf
+        {sizeof(alc3::SolidCounts) + 6 * sizeof(alc3::BspNode) + 28, 5, "ALC3 solids: plane of a leaf hull"},           // see below
+    };
+    for (const auto& d : damage) {
+        auto bad = image;
+        std::memcpy(bad.data() + at + d.offset, &d.value, 4);
+        rehash(bad);
+        file.write(bad);
+        CollisionGeometry other;
+        CHECK(!other.load_level_cooked(file.path, linker, key, {}, &error, 3));
+        if (&d != &damage[3]) CHECK(error == d.why);  // a hull with a plane less leaves one that nothing owns
+        else CHECK(error == "ALC3 solids: arrays that nothing owns");
+    }
+
+    // More than the counts of a hull can say: no file.
+    level.cook.hulls[0][0].points.resize(65536);
+    CHECK(!level.flat.save_level_instanced(file.path, linker, key, {}, &error, &level.cook));
+    CHECK(error == "ALC3 cook: a hull with more than 65,535 points, directions or triangles");
+}
+
+TEST(alc3_box_asks_the_tree_of_a_level_not_its_faces) {
+    SolidLevel level;
+    CollisionGeometry loaded;
+    Linker linker;
+    File file;
+    std::string error;
+    CHECK(level.flat.save_level_instanced(file.path, linker, solids_key(), {}, &error, &level.cook));
+    CHECK(loaded.load_level_cooked(file.path, linker, solids_key(), {}, &error, 3));
+    const Vec3 crouched{30, 30, 61}, tall{30, 30, 90};
+    const auto fall = loaded.line_trace({100, 64, 66}, {100, 64, 56}, crouched);
+    CHECK(fall.hit && fall.source == CollisionSource::Bsp && fall.normal.z == 1.f);
+    CHECK_NEAR(fall.time, .5f, 1e-6f);
+    CHECK_EQ(fall.triangle, 2);
+    // 29 units in the floor and on the way up: the PC lets her stand up. The face in the box is not a contact.
+    for (const auto contact : {SweepContact::Any, SweepContact::Blocking})
+        CHECK(!loaded.line_trace({100, 64, 61}, {100, 64, 119}, tall, nullptr, -2.f, false, contact).hit);
+    bsp_triangles = true;
+    CHECK(loaded.line_trace({100, 64, 61}, {100, 64, 119}, tall).hit);
+    bsp_triangles = false;
+    // The move ends .05 above the floor, less than the pull-back.
+    LineTraceQuery query;
+    CHECK(!loaded.line_trace({100, 64, 66}, {100, 64, 61.05f}, crouched, nullptr, -2.f, false, SweepContact::Any, nullptr, &query).hit);
+    query.past_end = true;
+    const auto late = loaded.line_trace({100, 64, 66}, {100, 64, 61.05f}, crouched, nullptr, -2.f, false, SweepContact::Any, nullptr, &query);
+    CHECK(late.hit && late.time > 1.f && box_bsp_time(late.time, 4.95f) < 1.f);
+    // The crate still answers.
+    const auto side = loaded.line_trace({500, 0, 0}, {600, 0, 0}, crouched, nullptr, -2.f, false, SweepContact::Any, nullptr, &query);
+    CHECK(side.hit && side.source == CollisionSource::Convex);
+}
+
+TEST(alc3_cook_of_another_version_stops_with_a_clear_line) {
+    SolidLevel level;
+    Linker linker;
+    File file;
+    std::string error;
+    CollisionGeometry loaded;
+    CHECK(level.flat.save_level_instanced(file.path, linker, key, {}, &error, &level.cook));
+    CHECK_EQ(unsigned(file.read()[4]), 3u);
+    CHECK(loaded.load_level_cooked(file.path, linker, key, {}, &error, 3));
+    CHECK(!loaded.load_level_cooked(file.path, linker, solids_key(), {}, &error, 3));
+    CHECK(error == "ALC3: this collision was cooked as version 3, this program needs version 5: cook the chapter again");
+    CHECK(!loaded.resident_block());
+    CHECK(level.flat.save_level_instanced(file.path, linker, solids_key(), {}, &error, &level.cook));
+    CHECK(!loaded.load_level_cooked(file.path, linker, key, {}, &error, 3));
+    CHECK(error == "ALC3: this collision was cooked as version 5, this program needs version 3: cook the chapter again");
 }

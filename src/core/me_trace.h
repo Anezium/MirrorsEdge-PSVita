@@ -103,6 +103,7 @@ inline bool movement_hit(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 exte
     query.simple_box = simple_box && !(flags & 0x20100u);
     query.simple_line = component_time && !(flags & 0x20100u);
     query.material = true;
+    query.past_end = component_time;
     const auto filter = blocking_volume_trace_filter(pawn, flags);
     query.filter = &filter;
     // UWorld::MoveActor and a line check run the same LineCheck of each component: a trace that stands for a move
