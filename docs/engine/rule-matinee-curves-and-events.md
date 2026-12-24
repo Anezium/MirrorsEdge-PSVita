@@ -23,7 +23,8 @@ The meaning of key modes and the limits of time intervals are only in native cod
   open place. Before, it jumped by the length of the opening.
 - An event key fires an output of the Matinee action itself, chosen by name. It does not look for a remote event.
 - Going forward, keys in (previous, current] fire; going back, [current, previous). The first key is included once, at
-  the first advance and at each loop.
+  the first advance and at each loop. Mirror's Edge uses the intervals of its own program, see
+  [its input rules](rule-matinee-inputs-against-the-pc.md).
 - A looping Matinee never fires `Completed`.
 - An actor moved by a track is in `PHYS_Interpolating` and gets its physics mode back at the end.
 - Actors based on a moved actor move with it.
@@ -78,6 +79,7 @@ stopped him at z 11941 and he fell.
 - The action now stops with its next update and ends with the one after it. Its actors stay at the start pose.
 - An action that ends at its start fires `Aborted` (0x00E44F80).
 - A Play or Reverse of the same frame wins over the Stop.
+- All five inputs of Mirror's Edge now follow [one set of rules](rule-matinee-inputs-against-the-pc.md).
 
 ## Why it is safe
 Exact limits replaced a small tolerance that fired a key early and then again.

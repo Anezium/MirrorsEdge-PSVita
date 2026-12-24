@@ -26,6 +26,90 @@ inline constexpr bool kMatineeConsumesAnimControl = false;
 // as before. base_list_slow.flag on the console, ME_BASE_LIST_SLOW on the host.
 extern bool base_list_slow;
 
+// The inputs, the clock and the end of a SeqAct_Interp of Mirror's Edge. `act` does what a change of
+// position asks for: Rebase starts the relative moves again from where the actors stand, Jump and Run
+// move the tracks to `to`; `position` is still the old one during the call.
+struct MatineeClock {
+    enum Input : unsigned { Play = 1, Reverse = 2, Stop = 4, Pause = 8, ChangeDir = 16 };
+    enum class Act { Rebase, Jump, Run };
+    struct Rules {
+        bool looping = false, rewind = false, rebase = false, rewind_if_playing = false, force_start = false;
+        float start = 0.f, length = 0.f, rate = 1.f;
+    };
+    float position = 0.f;
+    bool playing = false, paused = false, reverse = false;
+
+    // 0x00e52070, before the first update of an action that was not active.
+    template <class F> void activated(unsigned pulses, const Rules& r, F&& act) {
+        if (playing) return;
+        if (pulses & Play) play(r, act);
+        else if (pulses & Reverse) back();
+        else if (pulses & ChangeDir) turn();
+    }
+    // 0x00e522e0: the first of the pulses counts. False when there is none.
+    template <class F> bool input(unsigned pulses, const Rules& r, F&& act) {
+        if (pulses & Play) play(r, act);
+        else if (pulses & Reverse) back();
+        else if (pulses & Stop) playing = paused = false;
+        else if (pulses & Pause) paused = playing ? !paused : paused;  // 0x00e39c90
+        else if (pulses & ChangeDir) turn();
+        else return false;
+        return true;
+    }
+    // 0x00e51dd0. True when the tracks went round.
+    template <class F> bool step(float dt, const Rules& r, F&& act) {
+        if (!playing || paused) return false;
+        const float moved = r.rate * dt;
+        float next = reverse ? position - moved : moved + position;
+        const float end = reverse ? 0.f : r.length;
+        bool round = false;
+        if (reverse ? next < 0.f : next > r.length) {
+            if (!r.looping) {
+                playing = false;
+                next = end;
+            } else {
+                go(Act::Run, end, r, act);
+                if (r.rebase && !reverse) act(Act::Rebase, 0.f);
+                go(Act::Jump, reverse ? r.length : 0.f, r, act);
+                round = true;
+                if (r.length <= 0.f) next = 0.f;  // the PC never comes back from this one
+                else if (reverse) do next = r.length + next; while (next < 0.f);
+                else do next -= r.length; while (next > r.length);
+            }
+        }
+        go(Act::Run, next, r, act);
+        return round;
+    }
+    // 0x00e44f80: the output that the place of the end gives, 0 Completed, 1 Reversed, or none.
+    int output(float length) const {
+        if (double(position) < 1e-4) return 1;
+        return double(position) > double(length) - 1e-4 ? 0 : -1;
+    }
+    // 0x00e3c340, the limits of a position.
+    template <class F> void go(Act how, float to, const Rules& r, F&& act) {
+        to = to >= 0.f ? to : 0.f;
+        if (!(r.length >= to)) to = r.length;
+        act(how, to);
+        position = to;
+    }
+
+private:
+    template <class F> void play(const Rules& r, F&& act) {  // 0x00e51d70
+        if (r.force_start && !playing) go(Act::Jump, r.start, r, act);
+        else if (r.rewind && (!playing || r.rewind_if_playing)) {
+            if (r.rebase) act(Act::Rebase, 0.f);
+            go(Act::Jump, 0.f, r, act);
+        }
+        playing = true;
+        paused = reverse = false;
+    }
+    void back() { playing = reverse = true, paused = false; }                 // 0x00e52308
+    void turn() { reverse = !reverse, playing = true, paused = false; }       // 0x00e39cb0
+};
+
+bool matinee_event_due(float key, float last, float now, float length, bool reverse, bool jump,
+                       bool forwards, bool backwards, bool jumping);
+
 class Matinee {
 public:
     Matinee(Linker& lk, Vm& vm, World& world, Kismet& kismet);
@@ -216,7 +300,7 @@ private:
         size_t group = 0;
     };
 
-    struct Play {
+    struct Play : MatineeClock {
         Object* op = nullptr;
         Object* data = nullptr;
         // A cut only selects an existing group. Unlike actor tracks it has
@@ -224,16 +308,13 @@ private:
         Object* director = nullptr;
         int director_finished = -1;
         float length = 0.f;
-        float position = 0.f;
         float prev_position = 0.f;
-        bool playing = false;
-        bool paused = false;
-        bool reverse = false;
         bool looping = false;
         bool initialized = false;
         bool finished = false;
-        bool halted = false;  // stopped by script, ends with the next update
         bool ended = false;   // reached its end, sends its output with the next update
+        bool active = false;  // Mirror's Edge: from the first input until its last update
+        bool given = false;   // Mirror's Edge: an input came since the last update
         // Include the initial event position once when playback first advances.
         bool include_initial_position = false;
         std::vector<GroupInst> groups;
@@ -259,6 +340,13 @@ private:
     void stop_play(Play* play, bool restore);
     void terminate(Play* play, bool restore);
     void fire_output(Play* play, int index);
+    // Mirror's Edge.
+    MatineeClock::Rules rules(const Play& play) const;
+    void act(Play& play, MatineeClock::Act how, float to, float dt);
+    void store(const Play& play);
+    void give_input(Object* op, Play& play, int input);
+    bool step(Object* op, Play& play, float dt);
+    void bind_cast(Object* op, Play& play);
     void update_tracks(Play* play, float time, float prev, bool jump, bool include_prev = false,
                        float simulation_dt = 0.f);
     void update_track(Play* play, GroupInst* gi, TrackInst* ti, float time, float prev, bool jump,
