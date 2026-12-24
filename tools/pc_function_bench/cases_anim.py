@@ -484,7 +484,7 @@ def offset_shape(v, r):
 
 
 SINES = {0x2028088: struct.pack('<16384f', *(math.sin(i * 2. * math.pi / 16384) for i in range(16384)))}  # as in cases.py
-case('arm_aim', 0x12220C0, 0x12221F4, 'src/core/animtree.cpp:arm_aim', {'self': 'TdSkelControlAim1p', 'pawn': 'TdPlayerPawn', 'pc': 'TdPlayerController', 'neck': 'TdSwanNeck'},
+case('arm_aim', 0x12220C0, 0x12221F4, 'src/core/animtree.cpp:arm_order', {'self': 'TdSkelControlAim1p', 'pawn': 'TdPlayerPawn', 'pc': 'TdPlayerController', 'neck': 'TdSwanNeck'},
      [F('self.AimingType', 'y', choices=[2, 3]), F('self.BoneRotation+4', 'i', choices=[0]), F('pawn.Controller', 'r:pc', choices=[1]), F('pawn.SwanNeck1p', 'r:neck', choices=[1])] +
      [F(f'{a}+{n}', 'i', -70000, 70000, **ANGLE) for a in ('pc.Rotation', 'pawn.Rotation', 'pawn.PlayerCameraRotation') for n in (0, 4, 8)] + [F(f'neck.Translation+{n}', 'f', -40, 40) for n in (0, 4, 8)],
      [(f'self.BoneRotation+{n}', 'i') for n in (0, 4, 8)] + [(f'self.BoneTranslation+{n}', 'f') for n in (0, 4, 8)], title='UTdSkelControlAim1p::UpdateTransformation', args=['&pawn'], host='arm_aim', host_args=[],

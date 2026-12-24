@@ -609,7 +609,7 @@ const pcbench::Register control("tick_control", [](Bench& b) {
 // Where the arms of Faith point and how far they reach, as the control holds it on the PC.
 const pcbench::Register arms("arm_aim", [](Bench& b) {
     return [&b] {
-        const auto aim = arm_aim(b.world, b.object("pawn"), b.world.get_rot(b.object("pc"), "Rotation"));
+        const auto aim = arm_order(b.world, b.object("pawn"), b.object("pc"));
         b.world.set_rot(b.object("self"), "BoneRotation", aim.turn);
         b.world.set_vec(b.object("self"), "BoneTranslation", aim.reach);
     };
