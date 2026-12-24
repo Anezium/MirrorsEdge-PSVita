@@ -22,6 +22,20 @@ bool me_transparent_rig(Object* component, size_t material_count);
 // Clamp empty or over-trimmed ranges to a single non-looping pose.
 float me_clip_time(float first, float last, float elapsed, bool reverse, bool& looping);
 
+// The events of a clip: steps, breath, cloth, blows.
+struct MeClipEvents {
+    float length = 0;
+    std::vector<std::pair<float, Object*>> list;
+    // What UAnimNodeSequence.SetPosition calls between two places of its clock (GOG 00D04500, 00D02990).
+    void between(float now, float to, bool looping, std::vector<int>& out) const;
+};
+// One clip of a scene, and what it calls between two times of that scene (GOG 00E50E20).
+struct MeSceneClip {
+    float start = 0, first = 0, trim = 0, rate = 1;
+    bool looping = false, reverse = false;
+    void between(const MeClipEvents& events, float from, float to, std::vector<int>& out) const;
+};
+
 // The rig and its rider can reference the same sequence with different
 // skeletons. Decode only once while the package still owns the native data.
 const AnimSequence* animtree_cached_sequence(Linker&, Object* clip, std::string& error);
@@ -57,7 +71,10 @@ private:
         std::vector<int> bone_tracks;
         float start = 0, first = 0, last = 0, rate = 1;
         bool looping = false, reverse = false;
+        float trim = 0;
+        MeClipEvents events, body_events;  // of the clip here, and of the one of her whole body
     };
+    void play_events(World& world, Object* track, float from, float to, Object* pawn) const;
     bool prepare_track(Linker& lk, Object* track, const std::vector<Object*>& channels, std::string& error);
     Object* component_ = nullptr;
     std::string level_;
@@ -85,6 +102,8 @@ public:
     bool prepare_level(World& world, const std::string& name, std::string& error);
     void drop(const std::string& name);
     void update(World& world);
+    // The scene went on from one time to another without a jump: the events of the clips in between.
+    void play_events(World& world, Object* actor, Object* track, float from, float to);
     const MeMatineeActor* find(Object* component) const;
     const SkelMesh* bind_mesh(const Object* asset) const;
     const MeMatineeActor* celeste() const { return celeste_; }

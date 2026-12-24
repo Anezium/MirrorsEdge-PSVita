@@ -1852,6 +1852,8 @@ void Matinee::update_tracks(Play* play, float time, float prev, bool jump, bool 
     for (GroupInst& gi : play->groups) {
         for (TrackInst& ti : gi.tracks)
             update_track(play, &gi, &ti, time, prev, jump, include_prev, simulation_dt);
+        if (gi.anim_control && gi.actor && !jump && time > prev && vm_.me_state && vm_.me_state->matinee_cast)
+            vm_.me_state->matinee_cast->play_events(world_, gi.actor, gi.anim_control, prev, time);
     }
 }
 

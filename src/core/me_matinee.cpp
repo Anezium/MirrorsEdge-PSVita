@@ -6,7 +6,9 @@
 #include <utility>
 
 #include "animtree.h"
+#include "audio_runtime.h"
 #include "detmath.h"
+#include "engine_events.h"
 #include "kismet.h"
 #include "matinee.h"
 #include "particle_source.h"
@@ -14,19 +16,34 @@
 #include "world.h"
 
 namespace amr {
+static Object* clip_of_set(Object* group, int set, Name name) {
+    const auto sets = apt::property(group, "GroupAnimSets");
+    if (set >= sets.array().num) return nullptr;
+    const auto clips = apt::property(sets.element(set).object(), "Sequences");
+    for (int i = 0; i < clips.array().num; ++i) {
+        auto* clip = clips.element(i).object();
+        if (clip && apt::property(clip, "SequenceName").as<Name>(PropKind::Name) == name) return clip;
+    }
+    return nullptr;
+}
+
+static MeClipEvents clip_events(Object* clip) {
+    MeClipEvents events;
+    if (!clip) return events;
+    events.length = apt::property(clip, "SequenceLength").as<float>(PropKind::Float);
+    const auto list = apt::property(clip, "Notifies");
+    for (int i = 0; i < list.array().num; ++i)
+        events.list.push_back({list.element(i).field("Time").as<float>(PropKind::Float), list.element(i).field("Notify").object()});
+    return events;
+}
+
 Object* me_matinee_clip(Object* group, Name name, const Object* mesh) {
     const bool first_person = me_first_person_rig(mesh);
     const auto sets = apt::property(group, "GroupAnimSets");
     // BeginAnimControl installs set zero in Mesh1p, set one in Mesh3p.
     // The clips can share a name and have different root orientations.
-    for (int i = first_person ? std::min(1, sets.array().num) - 1 : sets.array().num - 1; i >= 0; --i) {
-        const auto clips = apt::property(sets.element(i).object(), "Sequences");
-        for (int j = 0; j < clips.array().num; ++j) {
-            auto* clip = clips.element(j).object();
-            if (clip && apt::property(clip, "SequenceName").as<Name>(PropKind::Name) == name)
-                return clip;
-        }
-    }
+    for (int i = first_person ? std::min(1, sets.array().num) - 1 : sets.array().num - 1; i >= 0; --i)
+        if (auto* clip = clip_of_set(group, i, name)) return clip;
     return nullptr;
 }
 
@@ -205,6 +222,18 @@ void MeMatineeCast::update(World& world) {
     for (auto* rig : placement_order_) rig->place_children(world);
 }
 
+void MeMatineeCast::play_events(World& world, Object* actor, Object* track, float from, float to) {
+    const auto* rig = find(apt::property(actor, "SkeletalMeshComponent").object());
+    if (!rig) return;
+    rig->play_events(world, track, from, to, nullptr);
+    // The rig of the player and the player herself are on one connector, and the scene plays the clip on both. So each of
+    // her sounds is called twice. TdPlayerPawn.SetAnimPosition listens in cinematic mode only.
+    if (rig != player_track_ || !player_mesh_ || !world.is_live(player_mesh_->outer)) return;
+    auto* controller = world.get_object(player_mesh_->outer, "Controller");
+    if (controller && world.get_bool(controller, "bCinematicMode"))
+        rig->play_events(world, track, from, to, player_mesh_->outer);
+}
+
 const MeMatineeActor* MeMatineeCast::find(Object* component) const {
     const auto actor = actors_.find(component);
     return actor == actors_.end() ? nullptr : &actor->second;
@@ -289,6 +318,9 @@ bool MeMatineeActor::prepare_track(Linker& lk, Object* track, const std::vector<
         key.start = entry.field("StartTime").as<float>(PropKind::Float);
         key.first = entry.field("AnimStartOffset").as<float>(PropKind::Float);
         key.last = sequence.length - entry.field("AnimEndOffset").as<float>(PropKind::Float);
+        key.trim = entry.field("AnimEndOffset").as<float>(PropKind::Float);
+        key.events = clip_events(clip);
+        if (me_first_person_rig(mesh_asset_)) key.body_events = clip_events(clip_of_set(track->outer, 1, name));
         key.rate = entry.field("AnimPlayRate").as<float>(PropKind::Float, 1.f);
         key.looping = entry.field("bLooping").flag();
         key.reverse = entry.field("bReverse").flag();
@@ -365,6 +397,83 @@ float me_clip_time(float first, float last, float elapsed, bool reverse, bool& l
     const float span = last - first;
     const float offset = looping ? detmath::fmod(elapsed, span) : std::min(elapsed, span);
     return reverse ? last - offset : first + offset;
+}
+
+void MeClipEvents::between(float now, float to, bool looping, std::vector<int>& out) const {
+    to = std::min(std::max(to, 0.f), length + 1e-4f);
+    // An event at the exact end of the step waits for the next one.
+    const auto reached = [&](float ahead) { return ahead >= 0.f && double(to - now - ahead) > 1e-8; };
+    for (size_t i = 0; i < list.size(); ++i)
+        if (reached(list[i].first - now)) out.push_back(int(i));
+    if (!looping) return;
+    for (size_t i = 0; i < list.size() && list[i].first < now; ++i)
+        if (reached(list[i].first - now + length)) out.push_back(int(i));
+}
+
+void MeSceneClip::between(const MeClipEvents& events, float from, float to, std::vector<int>& out) const {
+    if (reverse || events.list.empty()) return;  // the clock of a reversed clip goes back, which calls nothing
+    const float end = events.length - trim;
+    const auto played = [&](float time) { return (time - start) * rate; };
+    if (!looping) {
+        const auto at = [&](float time) { return std::min(std::max(played(time) + first, 0.f), end + 1e-4f); };
+        events.between(at(from), at(to), false, out);
+        return;
+    }
+    const float span = std::max(end - first, .01f);
+    float now = detmath::fmod(played(from), span) + first;
+    for (int turns = int(std::floor((played(to) + first) / span)) - int(std::floor((played(from) + first) / span)); turns > 0; --turns) {
+        events.between(now, end + 1e-4f, true, out);
+        now = first;
+    }
+    events.between(now, detmath::fmod(played(to), span) + first, true, out);
+}
+
+// The nodes of an animation tree that a scene writes its clips in. An actor without a tree has a single clip.
+static int scene_slots(Object* node, Name slot) {
+    if (!node) return 0;
+    if (apt::is_a(node, "AnimNodeSlot")) return apt::property(node, "NodeName").as<Name>(PropKind::Name) == slot;
+    if (apt::is_a(node, "AnimNodeSequence")) return 0;
+    int count = 0;
+    const auto children = apt::property(node, "Children");
+    for (int i = 0; i < children.array().num; ++i) count += scene_slots(children.element(i).field("Anim").object(), slot);
+    return count;
+}
+
+void MeMatineeActor::play_events(World& w, Object* track, float from, float to, Object* pawn) const {
+    const auto found = tracks_.find(track);
+    if (found == tracks_.end()) return;
+    struct Call { Object *owner, *component, *event; int key; };
+    std::vector<Call> calls;
+    std::vector<int> passed;
+    const Name slot = apt::property(track, "SlotName").as<Name>(PropKind::Name);
+    const auto add = [&](const MeSceneClip& clip, const MeClipEvents& events, float begin, float end, Object* owner, Object* component) {
+        passed.clear();
+        clip.between(events, begin, end, passed);
+        if (passed.empty() || !component) return;
+        auto* tree = apt::property(component, "Animations").object();
+        if (!tree) tree = apt::property(component, "AnimTreeTemplate").object();
+        const int slots = apt::is_a(owner, "Pawn") || apt::is_a(owner, "SkeletalMeshActorMAT") ? scene_slots(tree, slot) : 1;
+        for (int i = 0; i < slots; ++i)
+            for (int event : passed) calls.push_back({owner, component, events.list[size_t(event)].second, event});
+    };
+    const auto& keys = found->second;
+    for (size_t i = 0; i < keys.size(); ++i) {
+        const auto& key = keys[i];
+        const float begin = std::max(from, key.start), end = i + 1 < keys.size() ? std::min(to, keys[i + 1].start) : to;
+        if (end <= begin) continue;
+        const MeSceneClip clip{key.start, key.first, key.trim, key.rate, key.looping, key.reverse};
+        if (!pawn) add(clip, key.events, begin, end, component_->outer, component_);
+        else {  // her arms, and her whole body when the scene has a clip for it (012BE6D0, TdPlayerPawn.BeginAnimControl)
+            add(clip, key.events, begin, end, pawn, w.get_object(pawn, "Mesh1p"));
+            add(clip, key.body_events, begin, end, pawn, w.get_object(pawn, "Mesh3p"));
+        }
+    }
+    for (const auto& call : calls) {
+        if (!w.is_live(call.owner)) return;
+        engine_event("scene_clip_event", call.event);
+        if (call.event && !audio_anim_notify(w, call.owner, call.component, call.event, nullptr, call.key))
+            w.note_once("Matinee: an event of a scene clip is not a sound; it is dropped");
+    }
 }
 
 // A prop based on the player moves with one of the player's bones: the Office

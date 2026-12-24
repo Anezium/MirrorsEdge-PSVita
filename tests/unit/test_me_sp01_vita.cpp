@@ -28,6 +28,7 @@
 #include "core/audio_ring.h"
 #include "core/body_blob.h"
 #include "core/departures.h"
+#include "core/engine_events.h"
 #include "core/kismet.h"
 #include "core/level_collision.h"
 #include "core/me_ai.h"
@@ -6894,6 +6895,68 @@ TEST(me_flight_policemen_mix_their_chest_in_the_space_of_the_body) {
         // Two for the chest and one for the weapon. The face keeps the other way.
         if (tree) CHECK_EQ(tree->masks_in_body_space(), 3u);
     }
+}
+
+// What a clip of a scene calls while the clock of the scene goes on (GOG 00E50E20, 00D04500, 00D02990).
+TEST(me_scene_clip_calls_its_events) {
+    MeClipEvents events;
+    events.length = 2.f;
+    for (float time : {0.f, .5f, 1.f, 1.95f}) events.list.push_back({time, nullptr});
+    MeSceneClip clip;
+    clip.start = 1.f;
+    const auto play = [&](float from, float to, float step) {
+        std::string out;
+        std::vector<int> passed;
+        for (int i = 0; from + step * float(i) < to - 1e-4f; ++i)
+            clip.between(events, from + step * float(i), from + step * float(i + 1), passed);
+        for (int event : passed) out += char('0' + event);
+        return out;
+    };
+    CHECK(play(1.f, 6.f, .25f) == "0123");   // each of them once, and the end of the clip lasts
+    CHECK(play(1.f, 1.5f, .25f) == "0");     // one at the end of the step waits for the next step
+    clip.rate = 2.f;
+    CHECK(play(1.f, 1.5f, .25f) == "01");
+    clip.rate = 1.f, clip.first = .75f, clip.trim = .5f;
+    CHECK(play(1.f, 6.f, .25f) == "2");
+    clip.first = clip.trim = 0.f, clip.looping = true;
+    CHECK(play(1.f, 2.9f, .1f) == "012");
+    CHECK(play(1.f, 4.5f, .3f) == "01230012");  // the end is a hair beyond the clip and meets its first event
+    clip.looping = false, clip.reverse = true;
+    CHECK(play(1.f, 6.f, .25f).empty());
+}
+
+// The opening scene of the Flight. Its clip has 13 steps, 11 breaths and rustles and one sound. On the PC the rig of the level
+// and the player both play it, so 26, 22 and 2 of them are called.
+TEST(me_flight_opening_scene_is_heard) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    struct Heard : EngineEvents {
+        std::map<std::string, int> count;
+        void event(const char* marker, Object* object) override {
+            if (std::string(marker) == "scene_clip_event") ++count[object ? names().str(object->cls->name) : "none"];
+        }
+    } heard;
+    Sp01VitaSession session;
+    Sp01VitaOptions opt;
+    opt.chapter = "SP01b", opt.language = "FRA", opt.root = data, opt.stage = stage;
+    std::string why;
+    struct Listen {
+        explicit Listen(EngineEvents* to) { engine_events = to; }
+        ~Listen() { engine_events = nullptr; }
+    } listen(&heard);
+    if (!session.boot(opt, why) || !session.start(why)) throw std::runtime_error(why);
+    FlightLift game{session};
+    const auto* audio = audio_instance(game.w.vm());
+    const auto before = audio ? audio->stats().requests : 0;
+    game.ticks(30 * 20);
+    std::printf("    steps %d, body %d, sounds %d; asked of the mixer %lld\n", heard.count["AnimNotify_Footstep"],
+                heard.count["TdAnimNotify_CharacterSound"], heard.count["AnimNotify_Sound"], (long long)((audio ? audio->stats().requests : 0) - before));
+    CHECK_EQ(heard.count["AnimNotify_Footstep"], 26);
+    CHECK_EQ(heard.count["TdAnimNotify_CharacterSound"], 22);
+    CHECK_EQ(heard.count["AnimNotify_Sound"], 2);
 }
 
 // A policeman turns his chest, and with it his rifle, to where he aims (01212E30,
