@@ -8,6 +8,7 @@
 #include <string>
 #include <utility>
 
+#include <psp2/appmgr.h>
 #include <psp2/ctrl.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
@@ -74,9 +75,9 @@ unsigned int sceUserMainThreadStackSize = 1024u * 1024u;
 
 namespace {
 #if ME_TRIAL
-constexpr const char* profile_dir = "ux0:data/me/trial-save";
+const char* profile_dir = "ux0:data/me/trial-save";
 #else
-constexpr const char* profile_dir = amr::kMeVitaSaveDir;
+const char* profile_dir = amr::kMeVitaSaveDir;
 #endif
 constexpr const char* root = AMR_VITA_DATA_ROOT;
 constexpr const char* menu_pack = AMR_VITA_DATA_ROOT "/menus.meup";
@@ -1007,6 +1008,14 @@ int main() {
     log_wait = !log_inline && sceIoGetstat(AMR_VITA_DATA_ROOT "/log_wait.flag", &log_stat) == 0;
     auto log = [file](const std::string& message) { report(file, message); };
     log("MEDG00001 boot v536/43");
+    {
+        uint64_t total = 0, free = 0;
+        const int rc = sceAppMgrGetDevInfo("ux0:", &total, &free);
+        std::fprintf(file, "card ux0: rc=%x free=%llu total=%llu bytes\n", unsigned(rc), (unsigned long long)free, (unsigned long long)total);
+    }
+    // The tests play with saves of their own: with this file the folder of the owner is neither read nor written.
+    if (sceIoGetstat(AMR_VITA_DATA_ROOT "/test_save.flag", &log_stat) == 0) profile_dir = "ux0:data/me/test-save";
+    log(std::string("save folder: ") + profile_dir);
 #if ME_TRIAL
     log("ME_TRIAL_ONLY_V1 trial installed=" ME_TRIAL_REVISION " current=" AMR_COLLISION_REVISION);
 #endif
