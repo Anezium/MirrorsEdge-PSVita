@@ -18,13 +18,21 @@ extern bool death_flat;
 // value a member asks for nothing. The rule rule-hud-hit-effects says what the PC draws from each.
 struct MeHitPicture {
     float blur = 0.f, focus = 1600.f;      // MaxFarBlurAmount and FocusDistance of the lens
+    float near_blur = 0.f;                 // MaxNearBlurAmount: before the focus, while the time is slow
     float health = 1.f;                    // what she has left, 1: whole
+    float beat = 0.f;                      // the red of a deep wound, 0 to 1, by the time of the world
     float taser = 0.f;                     // a taser or an electric fence
     float melee = 0.f, melee_side = 0.f;   // the side is a part of a full turn: ahead 0, right .25, behind .5, left .75
     float fall = 0.f;
     float flash = 0.f;
     float saturation = 0.f;                // the pale blue picture of ActivateSaturationEffect
+
+    bool lens() const { return blur > 0.f || near_blur > 0.f; }
+    // Something that the console draws. The taser and the saturation are not written.
+    bool shown() const { return lens() || health < 1.f || melee > 0.f || fall > 0.f || flash > 0.f; }
 };
+// hit_pictures.flag: draw them. Off, the values are not even read.
+inline bool hit_pictures = false;
 MeHitPicture me_hit_picture(World& w);
 
 // The fade of TdHUD as the last step on the picture, under the HUD and the menus.
@@ -74,6 +82,7 @@ void me_look_ahead(World& w, Object* hud);
 void me_tick_flare(World& w, Object* flare, Object* camera);
 MeScreenFade me_screen_fade(World& w);
 void me_set_material_scalar(Object* instance, Name parameter, float value);
+float me_material_scalar(World& w, Object* instance, const char* parameter);  // 0 when no script has set it
 // The TdHudEffect classes, me_hud_effects.cpp: a hit starts one, each tick moves the ones that run. `direction` is where
 // the blow or the fall came from, for the effects that have a DirectionName.
 void me_start_hud_effect(World& w, Object* effect, float strength, float direction);

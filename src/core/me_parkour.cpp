@@ -608,6 +608,28 @@ void check_double_jump(Vm& vm, Frame& f, Object* move, uint8_t*) {
     try_double_jump(*vm.world, move);
 }
 
+// 0x011f9920 traces with the flag of the level geometry alone. The BSP needs flag 4 (0x00c111da), a mover flag 2
+// (0x00b92200), a pawn flag 1 (0x00f2e070), any other actor flag 0x10 unless it is world geometry (0x00b92180).
+struct FixedWorldTrace : ActorLineTrace {
+    World& w;
+
+    FixedWorldTrace(World& world, Object* pawn)
+        : ActorLineTrace{pawn, ActorTraceTargets::World, false, true, false, 0x480, 1.f, true}, w(world) {}
+    static bool accepts(const void* context, Object* actor, Object* component, CollisionSource source) {
+        const auto& t = static_cast<const FixedWorldTrace&>(*static_cast<const ActorLineTrace*>(context));
+        return source != CollisionSource::Bsp && actor && t.w.get_bool(actor, "bWorldGeometry") &&
+               t.ActorLineTrace::accepts(actor, component, source);
+    }
+};
+
+bool trace_fixed_world(World& w, Object* pawn, Vec3 end, Vec3 start, SweepHit& hit) {
+    const FixedWorldTrace fixed{w, pawn};
+    LineTraceQuery query{FixedWorldTrace::accepts, static_cast<const ActorLineTrace*>(&fixed)};
+    query.simple_box = true;
+    query.material = true;
+    return collision_world()->line_trace(start, end, {2, 2, 2}, &hit, nullptr, -2.f, false, SweepContact::Any, &query);
+}
+
 void trace_between_actors(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     Vec3 end{}, start{};
     vm.get_struct(f, &end, sizeof end);
@@ -616,11 +638,8 @@ void trace_between_actors(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     auto& w = *vm.world;
     auto* pawn = w.get_object(move, "PawnOwner");
     if (!pawn || !collision_world()) vm.fail(&f, "disarm trace needs pawn and collision");
-    // Disarm.CanDoMove traces to the other pawn's centre. Its own
-    // cylinder is the destination, not an obstruction along the way.
     SweepHit hit{};
-    const bool blocked = movement_hit(w, pawn, start, end, {}, 0x24ce, hit) &&
-                         (!hit.actor || hit.actor != w.get_object(move, "DisarmedPawn"));
+    const bool blocked = trace_fixed_world(w, pawn, end, start, hit);
     if (vm.me_state) vm.me_state->last_movement_trace_actor = blocked ? hit.actor : nullptr;
     if (result) put_bool(result, blocked);
 }
@@ -3003,6 +3022,10 @@ Vec3 me_flight(World& w, Object* pawn, Object* move, const MeZiplineStep& step, 
 Vec3 me_normal(Vec3 v, float square) { return pc_normal(v, square); }
 float me_inv_sqrt(float square) { return pc_inv_sqrt(square); }
 Vec3 me_safe_normal(Vec3 v, bool planar) { return planar ? pc_flat_normal(v) : pc_safe_normal(v, false); }
+Vec3 me_normalized(Vec3 v) {
+    const float q = (v.x*v.x + v.y*v.y) + v.z*v.z;
+    return q > 1.e-8f ? times(v, pc_inv_sqrt(q)) : v;
+}
 Vec3 me_safe_normal_zyx(Vec3 v) { return pc_safe_normal(v, true); }
 
 // 012BE0F0 / 012B8A30. Test the center and both shoulders before
@@ -3186,7 +3209,8 @@ MeParkourInput::MeParkourInput(Linker& linker) {
                         names().make("HangHeaveUp"), names().make("HangFreeHeaveUp"),
                         names().make("HangFoldedHeaveUp"), names().make("HangHeaveUpToCrouch"),
                         names().make("HangFreeHeaveUpToCrouch"), names().make("HangHeaveOver"),
-                        names().make("HangFreeHeaveOver")};
+                        names().make("HangFreeHeaveOver"),
+                        names().make("SnatchFail")};
     // Taking a weapon switches both meshes to animation sets outside the
     // unarmed pawn defaults. Keep the snatch and equip clips before release:
     // OnCustomAnimEnd must fire to leave MOVE_Disarm and equip the weapon.
@@ -3216,11 +3240,15 @@ MeParkourInput::MeParkourInput(Linker& linker) {
     animtree_retain_native_assets(linker, weapon_clips, "TdMove_Disarm", true);
 }
 
-void MeParkourInput::move_by_clip(World& w, Object* pawn, float dt) {
+bool MeParkourInput::move_by_clip(World& w, Object* pawn, float dt) {
     const auto step = std::exchange(step_, {});
+    const bool carried = std::exchange(carried_, false);
     auto* mesh = component(w, pawn, "Mesh");
-    if ((!step.x && !step.y && !step.z) || !(dt > 0) || !mesh || w.get_byte(mesh, "RootMotionMode") != 3 ||
-        w.get_byte(pawn, "MovementState") != step_state_) return;
+    if (!(dt > 0) || !mesh || w.get_byte(pawn, "MovementState") != step_state_) return false;
+    // The clip lost its weight in the last tick of her mesh and its event took the root motion away. The move ends one
+    // tick later: until then she flies on with the speed of the clip (00EFC460, no root motion in mode 2).
+    if (carried && w.get_byte(mesh, "RootMotionMode") == 2) return carried_ = true;
+    if ((!step.x && !step.y && !step.z) || w.get_byte(mesh, "RootMotionMode") != 3) return false;
     const auto pos = w.get_vec(pawn, "Location");
     Vec3 end{pos.x + step.x, pos.y + step.y, pos.z + step.z};
     if (w.get_bool(pawn, "bCollideWorld")) {
@@ -3235,6 +3263,8 @@ void MeParkourInput::move_by_clip(World& w, Object* pawn, float dt) {
     w.set_vec(pawn, "Location", end);
     // She keeps this speed when the clip ends.
     w.set_vec(pawn, "Velocity", {(end.x - pos.x) / dt, (end.y - pos.y) / dt, (end.z - pos.z) / dt});
+    carried_ = true;
+    return false;
 }
 
 void MeParkourInput::take_root_motion(World& w, Object* pawn) {
@@ -3245,7 +3275,8 @@ void MeParkourInput::take_root_motion(World& w, Object* pawn) {
     const bool ladder = state == 21 || state == 22;
     const bool balance_fall = state == 29 && w.get_bool(active_move(w, pawn), "bHasFallen");
     const bool corner = state == 3 && w.get_byte(active_move(w, pawn), "CurrentShimmyMove") == 2;
-    if (!turning && !((state == 10 || ladder || corner || balance_fall) &&
+    const bool missed = state == 18;  // TdMOVE_Disarm.StartMiss: the grab at nothing carries her too
+    if (!turning && !((state == 10 || ladder || corner || balance_fall || missed) &&
                       mesh && w.get_byte(mesh, "RootMotionMode") == 3)) {
         last_clip_ = nullptr;
         return;
@@ -3255,6 +3286,7 @@ void MeParkourInput::take_root_motion(World& w, Object* pawn) {
     // StartShimmyAroundCorner sets root motion before its timer replaces
     // the previous strafe. Only integrate the pending corner sequence.
     if (!node || (corner && w.get_name(node, "AnimSeqName") != w.get_name(move, "PendingShimmyCornerAnimation")) ||
+        (missed && w.get_name(node, "AnimSeqName") != names().make("SnatchFail")) ||
         (state == 25 && w.get_name(node, "AnimSeqName") != names().make("JumpTurnFly")) ||
         (state == 50 && w.get_name(node, "AnimSeqName") != names().make("wallrunvertical180turn"))) {
         last_clip_ = nullptr;
@@ -3280,7 +3312,7 @@ void MeParkourInput::take_root_motion(World& w, Object* pawn) {
         const auto v = w.get_vec(mesh, "RootMotionVelocity");
         if (balance_fall && !w.get_bool(node, "bPlaying") && w.get_bool(node, "bCauseActorCeaseRelevant"))
             w.event(node, "OnCeaseRelevant");  // TdMove_Balance schedules GoIntoFalling. The event clears the flag.
-        if (balance_fall && (v.x || v.y || v.z)) return;
+        if ((balance_fall || missed) && (v.x || v.y || v.z)) return;
         // LadderEnterTop's translation stays in its starting frame as the
         // root turns the pawn through 180 degrees to face the ladder.
         auto yaw = state == 22 ? w.get_rot(w.get_object(move, "Ladder"), "Rotation").yaw + 32768
@@ -3289,8 +3321,8 @@ void MeParkourInput::take_root_motion(World& w, Object* pawn) {
         // towards the left. Remove the rotation already applied to the pawn.
         if (corner) yaw -= root_yaw(q0);
         const float x = UeMath::get().cos_u(yaw), y = UeMath::get().sin_u(yaw);
-        // The fall clips use Faith's mesh RotOrigin (0,-16384,16384): +X is left.
-        const float forward = to.z - from.z, right = (corner || balance_fall) ? from.x - to.x : to.x - from.x;
+        // The fall clips and the missed grab use Faith's mesh RotOrigin (0,-16384,16384): +X is left.
+        const float forward = to.z - from.z, right = (corner || balance_fall || missed) ? from.x - to.x : to.x - from.x;
         const Vec3 delta{x*forward - y*right, y*forward + x*right, from.y - to.y};
         step_ = {step_.x + delta.x, step_.y + delta.y, step_.z + delta.z};
         step_state_ = state;
@@ -3584,13 +3616,14 @@ void me_tick_player_move(World& w, Object* pawn, float dt) {
             w.event(pawn, "UpdateSlideEffect");
         }
     }
-    if (auto* q = ParkourTick::current; q && q->pawn == pawn && w.is_live(pawn)) q->input.move_by_clip(w, pawn, dt);
+    bool clip_ended = false;
+    if (auto* q = ParkourTick::current; q && q->pawn == pawn && w.is_live(pawn)) clip_ended = q->input.move_by_clip(w, pawn, dt);
     // tick_pawn skips PHYS_Flying. Integrate once after both move slots
     // and the slide timer, never from UpdateShimmy or BasePre.
     if (!(dt > 0) || !w.is_live(pawn) || w.get_byte(pawn, "Physics") != PHYS_Flying) return;
     auto* current = active_move(w, pawn);
     // A cable that she has just caught flies this tick too: its own tick starts at the next one (0x012b2d9b).
-    if ((current && w.get_bool(current, "bUsePreciseLocation")) || (mounting && w.get_byte(pawn, "MovementState") == 28) ||
+    if (clip_ended || (current && w.get_bool(current, "bUsePreciseLocation")) || (mounting && w.get_byte(pawn, "MovementState") == 28) ||
         (apt::is_a(current, "TdMove_Grab") && w.get_byte(current, "CurrentShimmyMove") != 2))
         me_fly(w, pawn, dt);
     // The goal of this tick was reached before the physics, which then fly on once with the speed she has.

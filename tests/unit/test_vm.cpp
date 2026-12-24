@@ -14,10 +14,14 @@
 #include "core/vm.h"
 #include "core/world.h"
 #include "pkg_builder.h"
+#include "suite_fixture.h"
 #include "test.h"
 
 using namespace amr;
 using namespace amrtest;
+
+// The random numbers of the scripts go on from one case to the next: every case of the program starts with the same ones.
+static const EachCase same_numbers([] { core_natives_seed(0x12345678u); });
 
 namespace {
 
@@ -2227,4 +2231,197 @@ TEST(script_walker_reports_offsets) {
     err.clear();
     CHECK(walk(std::vector<uint8_t>(600, EX_Return), &err) == "failed");
     CHECK(err == "expression nesting too deep");
+}
+
+// Base has the natives Size() and Kind(). Thing declares both again, with an entry of its own, and Late declares them
+// once more; between them Middle has a script body for Kind().
+TEST(vm_a_native_declared_again_uses_the_one_of_the_parent) {
+    Fixture x;
+    PkgBuilder& b = x.b;
+    const int32_t base = b.add_export(0, x.object, 0, "Base"), thing = b.add_export(0, base, 0, "Thing"),
+                  middle = b.add_export(0, thing, 0, "Middle"), late = b.add_export(0, middle, 0, "Late");
+    x.class_body(x.object, 0, 0);
+    int32_t super = x.object;
+    for (const int32_t cls : {base, thing, middle, late}) {
+        int32_t next = 0;
+        for (const char* name : {"Size", "Kind"}) {
+            const bool script = cls == middle;
+            if (script && std::string(name) == "Size") continue;
+            const int32_t fn = b.add_export(x.fn_class, 0, cls, name), r = b.add_export(x.intp, 0, fn, "ReturnValue");
+            x.prop_body(r, 0, RET);
+            Asm s(b);
+            s.t(EX_Return).byte_int(3).t(EX_EndOfScript);
+            x.func_body(fn, r, script ? &s : nullptr, script ? FUNC_Defined : FUNC_Native, 0, next);
+            next = fn;
+        }
+        x.class_body(cls, super, next);
+        super = cls;
+    }
+    TestWorld w(b.build());
+    CHECK(w.self);
+    if (!w.self) return;
+    const NativeFn seven = [](Vm& vm, Frame& f, Object*, uint8_t* result) { vm.finish(f); put_int(result, 7); };
+    const NativeFn nine = [](Vm& vm, Frame& f, Object*, uint8_t* result) { vm.finish(f); put_int(result, 9); };
+    const auto answer = [&](const char* cls, const char* name) {
+        auto* c = w.lk.find_class(std::string("TCore.") + cls);
+        auto* f = c ? w.lk.find_function(c, names().make(name)) : nullptr;
+        if (!f) return -2;
+        std::vector<uint8_t> parms(size_t(std::max(f->props_size, 16)), 0);
+        try { w.vm.call(w.vm.new_object(c, nullptr, names().make("It")), f, parms.data()); } catch (const VmError&) { return -1; }
+        return int(mem_i32(parms.data() + f->return_prop->offset));
+    };
+    CHECK_EQ(answer("Thing", "Size"), -1);
+    CHECK(w.vm.register_native("TCore.Base.Size", seven) && w.vm.register_native("TCore.Base.Kind", seven));
+    CHECK_EQ(answer("Base", "Size"), 7);
+    CHECK_EQ(answer("Thing", "Size"), 7);
+    CHECK_EQ(answer("Late", "Size"), 7);
+    // The nearest class that declares it has a script body: nothing to take over.
+    CHECK_EQ(answer("Middle", "Kind"), 3);
+    CHECK_EQ(answer("Late", "Kind"), -1);
+    // Its own registration goes first, and one that is taken away stays away.
+    CHECK(w.vm.register_native("TCore.Thing.Size", nine));
+    CHECK_EQ(answer("Base", "Size"), 7);
+    CHECK_EQ(answer("Late", "Size"), 9);
+    CHECK(w.vm.register_native("TCore.Thing.Size", nullptr));
+    CHECK_EQ(answer("Thing", "Size"), -1);
+}
+
+namespace {
+
+// Thing has two natives that nobody registers, Ask(int A, out int B) and the latent Wait().
+std::vector<uint8_t> build_absent() {
+    Fixture x;
+    PkgBuilder& b = x.b;
+    const int32_t thing = b.add_export(0, x.object, 0, "Thing");
+    const int32_t n_add = x.native("Add_IntInt", 146, {{x.intp, PARM}, {x.intp, PARM}, {x.intp, RET}}, x.object);
+    const int32_t n_inc = x.native("AddAdd_PreInt", 163, {{x.intp, OUT}, {x.intp, RET}}, x.object, n_add);
+    x.class_body(x.object, 0, n_inc);
+    const int32_t counter = b.add_export(x.intp, 0, thing, "Counter");
+    x.prop_body(counter, 0, 0);
+    int32_t next = counter;
+    const int32_t ask = b.add_export(x.fn_class, 0, thing, "Ask"), wait = b.add_export(x.fn_class, 0, thing, "Wait");
+    {
+        const int32_t a = b.add_export(x.intp, 0, ask, "A"), o = b.add_export(x.intp, 0, ask, "B"),
+                      r = b.add_export(x.intp, 0, ask, "ReturnValue");
+        x.prop_body(a, o, PARM);
+        x.prop_body(o, r, OUT);
+        x.prop_body(r, 0, RET);
+        x.func_body(ask, a, nullptr, FUNC_Native | FUNC_Final | FUNC_HasOutParms, 0, next);
+        x.func_body(wait, 0, nullptr, FUNC_Native | FUNC_Final | FUNC_Latent, 0, ask);
+        next = wait;
+    }
+    const auto count = [&](Asm& s, uint8_t by) {
+        s.t(EX_Let).inst(counter).t(146).inst(counter).byte_int(by).t(EX_EndFunctionParms);
+    };
+    // Once() { V = 7; V = Ask(++Counter, V) + V; return V; }: the argument runs, V keeps its 7.
+    // Until() { do { ++Counter; } until (Ask(1, V)); return V; }
+    for (const bool loop : {false, true}) {
+        const int32_t fn = b.add_export(x.fn_class, 0, thing, loop ? "Until" : "Once");
+        const int32_t v = b.add_export(x.intp, 0, fn, "V"), r = b.add_export(x.intp, 0, fn, "ReturnValue");
+        x.prop_body(v, r, 0);
+        x.prop_body(r, 0, RET);
+        Asm s(b);
+        if (loop) {
+            count(s, 1);
+            s.t(EX_JumpIfNot).u16(0).t(EX_FinalFunction).obj(ask).t(EX_IntOne).local(v).t(EX_EndFunctionParms);
+        } else {
+            s.t(EX_Let).local(v).byte_int(7);
+            s.t(EX_Let).local(v).t(146).t(EX_FinalFunction).obj(ask).t(163).inst(counter).t(EX_EndFunctionParms).local(v)
+                .t(EX_EndFunctionParms).local(v).t(EX_EndFunctionParms);
+        }
+        s.t(EX_Return).local(v).t(EX_Return).t(EX_Nothing).t(EX_EndOfScript);
+        x.func_body(fn, v, &s, FUNC_Defined, 0, next);
+        next = fn;
+    }
+    // state Latent { Begin: ++Counter; Wait(); Counter += 10; goto Begin; }
+    // state Polls { Begin: ++Counter; until (Ask(1, Counter)) goto Begin; }
+    for (const bool latent : {true, false}) {
+        const int32_t state = b.add_export(x.state_class, 0, thing, latent ? "Latent" : "Polls");
+        Asm s(b);
+        count(s, 1);
+        if (latent) {
+            s.t(EX_FinalFunction).obj(wait).t(EX_EndFunctionParms);
+            count(s, 10);
+            s.t(EX_Jump).u16(0);
+        } else {
+            s.t(EX_JumpIfNot).u16(0).t(EX_FinalFunction).obj(ask).t(EX_IntOne).inst(counter).t(EX_EndFunctionParms);
+        }
+        s.t(EX_Stop);
+        while ((s.mem + 1) % 4 != 0) s.t(EX_Nothing);
+        s.t(EX_LabelTable);
+        const int32_t table = s.mem;
+        s.name("Begin").i32(0).name("None").i32(0xFFFF);
+        Bytes& c = b.body(state);
+        c.i32(0);
+        b.put_name(c, "None");
+        c.i32(0).i32(next).i32(0);
+        c.i32(s.mem).i32(int32_t(s.code.size())).raw(s.code);
+        c.u64(0).u64(0).u16(uint16_t(table)).u32(0).i32(0);
+        next = state;
+    }
+    x.class_body(thing, x.object, next);
+    return b.build();
+}
+
+}  // namespace
+
+// The program of the player goes on without a native that is not here. Every test and tool stops.
+TEST(vm_a_missing_native_stops_the_script_only_when_strict) {
+    for (const VmCode mode : {VmCode::Original, VmCode::Decoded}) {
+        TestWorld w(build_absent());
+        w.vm.configure_code(mode);
+        CHECK(w.self && w.vm.strict());
+        if (!w.self) return;
+        auto* field = w.thing->find_prop(names().make("Counter"));
+        const auto counter = [&] { int32_t v; std::memcpy(&v, w.self->props + field->offset, 4); return v; };
+        const auto error = [&](const char* name) -> std::string {
+            Function* f = w.fn(name);
+            std::vector<uint8_t> parms(64, 0);
+            try { w.vm.call(w.self, f, parms.data()); } catch (const VmError& e) { return e.message; }
+            return "";
+        };
+        CHECK(error("Once").rfind("native not implemented: TCore.Thing.Ask", 0) == 0);
+        CHECK_EQ(counter(), 0);
+        w.vm.goto_state(w.self, names().make("Latent"), Name{}, false, false);
+        bool stopped = false;
+        try { w.vm.process_state(w.self, .1f); } catch (const VmError&) { stopped = true; }
+        CHECK(stopped && w.vm.missing_natives().size() == 2);
+
+        w.vm.set_strict(false);
+        // Many rounds: the code of a script is decoded after its first calls.
+        for (int i = 1; i <= 40; ++i) {
+            w.vm.now = i;
+            const int before = counter();
+            CHECK_EQ(ret_int(w, "Once", w.call("Once", [](Function*, uint8_t*) {})), 7);
+            CHECK_EQ(counter(), before + 1);
+        }
+        // Called by the game itself, as a timer does.
+        std::vector<uint8_t> parms(size_t(w.fn("Ask")->props_size), 0);
+        put_int(parms.data() + w.fn("Ask")->own_props[1]->offset, 5);
+        put_int(parms.data() + w.fn("Ask")->return_prop->offset, 9);
+        w.vm.call(w.self, w.fn("Ask"), parms.data(), true);
+        CHECK_EQ(mem_i32(parms.data() + w.fn("Ask")->own_props[1]->offset), 5);
+        CHECK_EQ(mem_i32(parms.data() + w.fn("Ask")->return_prop->offset), 0);
+
+        // A loop that waits for the answer ends with an error, and the next call starts afresh.
+        for (int i = 0; i < 2; ++i) {
+            w.vm.now = 100 + i;
+            const int before = counter();
+            CHECK(error("Until").rfind("the script waits for TCore.Thing.Ask", 0) == 0);
+            CHECK_EQ(counter(), before + Vm::kAbsentCalls + 1);
+        }
+
+        // State code goes on, one tick later each time, and never holds the tick.
+        for (const bool latent : {true, false}) {
+            w.vm.goto_state(w.self, names().make(latent ? "Latent" : "Polls"), Name{}, false, false);
+            const int before = counter();
+            for (int i = 0; i < 50; ++i) {
+                w.vm.now += .1;
+                w.vm.process_state(w.self, .1f);
+                CHECK_EQ(counter(), before + i * (latent ? 11 : 1) + 1);
+            }
+            CHECK(w.vm.state_of(w.self).code_offset >= 0);
+        }
+        CHECK_EQ(w.vm.missing_natives().size(), size_t(2));
+    }
 }

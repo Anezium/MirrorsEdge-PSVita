@@ -11,6 +11,10 @@
 #include "core/me_fade.h"
 #include "vita/post_lut.h"
 #include "vita/contact_shadow.h"
+#ifdef ME_VITA
+#include "vita/added_light.h"
+#include "vita/hit_picture.h"
+#endif
 
 #include <cstddef>
 #include <cstdint>
@@ -164,6 +168,9 @@ public:
         me_post_enabled_ = true;
         grade_mode_ = "post";
         post_impl_ = "lut";
+#ifdef ME_VITA
+        post_lut_.room = bloom ? kGlareRoom : 0.f;
+#endif
         post_lut_.build_me(post, display_gamma_, exposure_, vertex_exposure_);
     }
     // Simulation thread only, after the previous frame job has joined.
@@ -173,6 +180,10 @@ public:
 #ifdef ME_VITA
     // The same. Zero costs nothing: the colour pass then keeps its own program.
     void set_screen_fade(const MeScreenFade& fade) { screen_fade_ = fade; }
+    // MeSpeedBlur::amount, by the same rule.
+    void set_speed_blur(float amount) { speed_.amount = amount; }
+    // True when the console draws them (render_hit.cpp).
+    bool set_hit_picture(const MeHitPicture& hit);
 #endif
     void set_lightmap_format(const std::string& format) { lightmap_format_ = format; }
     void set_post_impl(const std::string& impl, const std::string& scene_path) {
@@ -257,6 +268,8 @@ public:
     void set_npc_visible(const std::vector<uint8_t>& visible);
     // Moves the world space vertices of a row at draw time. Null draws them where they are.
     void set_npc_carry(size_t instance, const Mat4* carry);
+    // How strong the LOI light of the materials of a row is, 0 to 1. At 0 nothing more is drawn.
+    void set_npc_red(size_t instance, float amount);
     void set_character_visible(bool visible) { character_visible_ = visible; }
     // The baked-irradiance probe grid the character lights sample, or null when
     // the deploy has no irradiance.probes file.
@@ -345,6 +358,7 @@ private:
     float exposure_ = 1, vertex_exposure_ = 1;
     bool scene_mips_ = true;
     bool hsr_opaque_ = false, active_hsr_ = false;
+    SceGxmFragmentProgram* fragment_decal_ = nullptr;  // frame * (colour + alpha)
     std::string lightmap_format_ = "rgb9e5";
     std::string grade_mode_ = "fragment";
     float display_gamma_ = kDisplayGamma;
@@ -390,6 +404,7 @@ private:
         std::vector<int> material_texture;
 #ifdef ME_VITA
         int eye_shadow = -1;
+        std::vector<int> loi_glow;  // the row of each material, loi_glow_row; empty when the mesh has none
 #endif
     };
 
@@ -599,6 +614,81 @@ private:
     MeScreenFade screen_fade_;
     bool create_fade_shader(LogFn log);
     bool create_death_shader(LogFn log);
+    // The light of the air over the finished scene (render_light.cpp). Empty when its key is off.
+    struct LightPass {
+        enum Which { kHaze, kGrade, kGradeFade, kGradeDeath, kGather, kAcross, kDown, kGradeSpeed, kPrograms };
+        enum Constant { kRay, kSun, kDepthRange, kDistance, kAngle, kLimits, kColor, kFade, kFadeGain, kDeath, kDepthTerms,
+                        kEdge, kStep, kConstants };
+        enum Sampler { kScene, kTable, kLight, kDepth, kTextures };
+        struct FinalProgram {
+            Program fragment;
+            SceGxmFragmentProgram* fs = nullptr;
+            const SceGxmProgramParameter* constant[kConstants]{};
+            unsigned unit[kTextures]{};
+        } programs[kPrograms];
+        MemBlock memory;  // the picture, the table, a black texture, and for the glare two more pictures
+        uint32_t* table_pixels = nullptr;
+        std::unique_ptr<LightTable> table;
+        SceGxmRenderTarget* target = nullptr;
+        // 0: the light to add. With the glare, 1: the glare between its two ways, 2: the haze alone.
+        SceGxmColorSurface surface[3]{};
+        SceGxmTexture picture[3]{}, table_texture{}, black{}, depth{};
+        SunHazeTerms haze;
+        GlareTerms glare;
+        bool seen = false, stale = true;  // seen: in the frame that is drawn, before prepare_light the one before
+    } light_;
+    bool create_light_pass(LogFn log);
+    void release_light_pass();
+    void prepare_light(const Camera& camera, bool new_colours);
+    void draw_light_picture();
+    void draw_light_step(LightPass::Which which);
+    void bind_light_grade(bool fades);
+    // The blur of a fast run, in the colour pass. A fade and the picture of a death show without it.
+    struct SpeedBlur {
+        Program vertex, fragment;
+        SceGxmVertexProgram* vs = nullptr;
+        SceGxmFragmentProgram* fs = nullptr;
+        const SceGxmProgramParameter* constant = nullptr;
+        unsigned scene = 0, table = 0;
+        MemBlock mesh;
+        uint16_t* indices = nullptr;
+        float amount = 0;  // of the frame
+        // Under it the longest line is shorter than half a pixel.
+        bool shows() const { return fs && amount > .0075f; }
+    } speed_;
+    bool create_speed_blur(LogFn log);
+    void release_speed_blur();
+    void draw_speed_grade();
+    // The pictures of a hit, in place of the last pass (render_hit.cpp). Empty when their key is off.
+    struct HitPass {
+        enum Which { kGather, kAcross, kDown, kGrade, kGradeFade, kGradeDeath, kPrograms };
+        enum Constant { kDepthTerms, kAmount, kStep, kMix, kGrey, kFade, kFadeGain, kDeath, kConstants };
+        enum Sampler { kScene, kTable, kLens, kDepth, kSharp, kLight, kTextures };
+        struct FinalProgram {
+            Program fragment;
+            SceGxmFragmentProgram* fs = nullptr;
+            const SceGxmProgramParameter* constant[kConstants]{};
+            unsigned unit[kTextures]{};
+        } programs[kPrograms];
+        Program vertex;
+        SceGxmVertexProgram* vs = nullptr;
+        MemBlock memory, mesh;  // two small pictures and a black texture; the grid of two frames
+        HitGrid::Vertex* vertices[2]{};
+        uint16_t* indices = nullptr;
+        SceGxmRenderTarget* target = nullptr;
+        SceGxmColorSurface surface[2]{};
+        SceGxmTexture picture[2]{}, black{}, depth{};
+        LensTerms lens;
+        MeHitPicture now;
+        int frame = 0;
+        bool seen = false;
+    } hit_;
+    bool create_hit_pass(LogFn log);
+    void release_hit_pass();
+    void prepare_hit(const Camera& camera);
+    void draw_hit_lens();
+    void draw_hit_step(HitPass::Which which);
+    void draw_hit_grade(bool fades);
     struct HazeShader {
         Program vertex, fragment;
         SceGxmVertexProgram* vs = nullptr;
@@ -617,6 +707,7 @@ private:
         unsigned sampler = 0;
     } added_[3];  // cone; shaft or card; baked, after the vertex program of textured draws
     bool create_light_shaders(LogFn log);
+    void draw_loi_glow(const NpcMesh& mesh, float amount, const float* wvp);
     bool bind_added_light(const SceneMaterial& material, int slot, const float* wvp, const float* delta,
                           const Camera& camera, double seconds);
     struct AircraftShaders {
@@ -774,6 +865,7 @@ private:
     size_t npc_dynamic_start_ = 0;
     std::vector<uint8_t> npc_instance_visible_;
     std::vector<std::pair<bool, Mat4>> npc_carry_;
+    std::vector<float> npc_red_;
     size_t npc_vertex_bytes_ = 0;
     // Character lighting: the baked-irradiance probe grid, one light per NPC
     // instance and one for Alice/the outfit.

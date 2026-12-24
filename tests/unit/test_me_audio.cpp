@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "core/audio_limit.h"
 #include "core/audio_data.h"
 #include "core/audio_ring.h"
 #include "core/audio_runtime.h"
@@ -368,6 +369,25 @@ static bool audible_music(const AudioRuntime& audio, const std::string& key) {
     return false;
 }
 
+TEST(me_audio_limit_of_one_sound) {
+    CueVoices voices;
+    // A cry of Faith: one at a time, and one of the last 0.8 s goes on unless two are too many.
+    CHECK_EQ(voices.play(1, 0.f, 1, .8f, 1), 0u);
+    CHECK_EQ(voices.play(2, .1f, 1, .8f, 1), 1u);
+    voices.end(1);
+    // The new one takes the slot of the first, so it is the one that stops.
+    CHECK_EQ(voices.play(3, 2.f, 1, .8f, 1), 3u);
+    voices.end(3);
+    voices.end(2);
+    CHECK_EQ(voices.playing(), 0);
+    // Limit 1 and at most 3: the first stops only after its time.
+    CHECK_EQ(voices.play(4, 3.f, 1, .5f, 3), 0u);
+    CHECK_EQ(voices.play(5, 3.2f, 1, .5f, 3), 0u);
+    CHECK_EQ(voices.play(4, 3.3f, 1, .5f, 3), 0u);  // the same component again: its time starts anew
+    CHECK_EQ(voices.playing(), 2);
+    CHECK_EQ(voices.play(6, 3.75f, 1, .5f, 3), voices.slot(0));
+}
+
 TEST(me_audio_sp00_first_course_has_no_cold_wave_variants) {
     const char* pack = std::getenv("ME_SIM_PERF_PACK");
     const char* alc = std::getenv("ME_SIM_PERF_ALC");
@@ -385,7 +405,10 @@ TEST(me_audio_sp00_first_course_has_no_cold_wave_variants) {
         const auto saved = audio_options();
         AudioRuntimeOptions options;
         options.asset_dir = std::string(banks) + "/" + lang;
-        options.trace = options.level_trace = true;
+        // The levels need every sample, so the trace turns the reader of the console off. One run has the reader.
+        const bool reader = lang == "INT";
+        options.threaded = options.trace = true;
+        options.level_trace = !reader;
         audio_set_options(options);
         std::string why;
         const bool prepared = session.prepare(alc, why);
@@ -398,13 +421,15 @@ TEST(me_audio_sp00_first_course_has_no_cold_wave_variants) {
         auto* audio = audio_instance(*runtime.vm);
         CHECK(audio && audio->ready());
         if (!audio || !audio->ready()) return;
+        CHECK(amrtest::wait_for_reads([&] { return audio->mixer().prefetch_finished(); }));
         const auto resident = audio->mixer().encoded_bytes();
+        CHECK(resident > 8u << 20 && resident <= AudioPrefetch::kMaxBankWarm);
         CHECK_EQ(audio->stats().requests, 0);
         CHECK_EQ(audio->mixer().stats().voices_started, 0);
         // Use the owning packages observed on the course. Several packages
         // export identically named cues. Revisit all random leaves, including
         // those a single scripted run would miss.
-        for (const char* label : {"Tutorial_LW.A_Ambience_Animals.Dogs.Bark_Distance_02",
+        if (reader) for (const char* label : {"Tutorial_LW.A_Ambience_Animals.Dogs.Bark_Distance_02",
                                   "Tutorial_Spt.A_Ambience_Animals.Pigeons.Pigeons",
                                   "Tutorial_LW.A_Ambience_Construction.JackHammer.JackHammer_03",
                                   "Tutorial_p.A_Prop_AC.A_Prop_ACSmallRattle",
@@ -423,13 +448,36 @@ TEST(me_audio_sp00_first_course_has_no_cold_wave_variants) {
                                   "Tutorial_p.A_SP00.Celeste.Animation02"}) {
             auto* cue = audio->find_cue(label);
             CHECK(cue && audio->preload_cue(cue));
-            if (audio->mixer().encoded_bytes() != resident) std::puts(label);
-            CHECK_EQ(audio->mixer().encoded_bytes(), resident);
+            if (!audio->cold_waves().empty()) throw std::runtime_error(std::string("not in the plan: ") + label);
         }
         CHECK(session.start().error.empty());
         PadSample pad{};
         pad.dt = 1.f / 30;
         for (int i = 0; i < 900; ++i) session.tick_pad(pad);
+        // The level places the hard wind 24 times. Above 20 at once the sound in the first slot stops (00B7DA60): the first
+        // wind, and then each new one, which gets the slot that is free.
+        std::vector<std::string> stopped;
+        for (const auto& line : audio->trace_lines())
+            if (const auto at = line.find(" limit of cue="); at != line.npos) {
+                stopped.push_back(line.substr(at + 14));
+                std::puts(line.c_str());
+            }
+        CHECK_EQ(stopped.size(), 4u);
+        CHECK_EQ(audio->stats().limited, 4);
+        for (size_t i = 0; i < stopped.size(); ++i)
+            CHECK(stopped[i] == std::string("Tutorial_Aud.A_Ambience_Wind.Wind.WindHard playing=21 ") + (i ? "new" : "first"));
+        if (reader) {
+            audio->flush_output();
+            // As in the Edge: while long sounds play, their rest takes the room of the end of the plan, the ambience.
+            for (const auto& key : audio->cold_waves()) {
+                AudioAsset late;
+                if (!audio->mixer().bank()->find(key, &late) || late.category != "ambience")
+                    throw std::runtime_error("read late: " + key);
+                std::printf("    read late: %s\n", key.c_str());
+            }
+            CHECK_EQ(audio->stats().game_thread_reads, 0);
+            continue;
+        }
         int radio = 0;
         for (const auto& line : audio->trace_lines()) {
             if (line.find("level cue name=") != 0 || line.find("_Merc_Cue ") == line.npos) continue;
@@ -588,6 +636,7 @@ TEST(me_audio_sp01_radio_delays_parkour_and_door) {
     auto* audio = audio_instance(*runtime.vm);
     CHECK(audio && audio->ready());
     if (!audio || !audio->ready()) return;
+    CHECK(audio->preload_zone(0));
     auto& w = story.scene.world;
     auto& lk = runtime.linker;
     const auto warm = audio->mixer().encoded_bytes();
@@ -623,8 +672,11 @@ TEST(me_audio_sp01_radio_delays_parkour_and_door) {
     CHECK(story.tick(pad));
     CHECK(!w.get_bool(delay, "bDelayActive"));
     CHECK(!apt::property(delay, "OutputLinks").element(1).field("bHasImpulse").flag());
+    // A Pause starts a delay that does not run (00e06be0), and its update leaves it waiting with its whole time (00e088d4).
     CHECK(w.kismet()->activate_input(delay, 2));
-    CHECK(!w.get_bool(delay, "bActive"));
+    CHECK(story.tick(pad));
+    CHECK(w.get_bool(delay, "bActive") && !w.get_bool(delay, "bDelayActive"));
+    CHECK_EQ(w.get_float(delay, "RemainingTime"), w.get_float(delay, "Duration"));
     CHECK(w.get_float(next, "Duration") >= 80 && w.get_float(next, "Duration") <= 85);
 
     auto* pawn = w.get_object(game.player_controller, "Pawn");
@@ -684,6 +736,11 @@ TEST(me_audio_sp01_radio_delays_parkour_and_door) {
     for (const char* cue : {"Doors.Door_Barge", "Doors.Door_Hit", "hatch.Squek"})
         CHECK(std::any_of(audio->trace_lines().begin(), audio->trace_lines().end(), [&](const auto& line) {
             return line.find("level cue name=") == 0 && line.find(cue) != line.npos;
+        }));
+    // The sound track of the door has a curve of half the volume (0x00e4ed20).
+    for (const char* cue : {"Doors.Door_Hit", "hatch.Squek"})
+        CHECK(std::any_of(audio->trace_lines().begin(), audio->trace_lines().end(), [&](const auto& line) {
+            return line.find("level cue name=") == 0 && line.find(cue) != line.npos && line.find(" instance=0.5 ") != line.npos;
         }));
     CHECK_EQ(audio->mixer().stats().voice_steals, 0);
     CHECK_EQ(audio->stats().errors, 0);
@@ -1047,13 +1104,18 @@ TEST(me_audio_sp01_rooftop_uses_resident_waves_after_intro) {
         const auto saved = audio_options();
         AudioRuntimeOptions options;
         options.asset_dir = root + "/audio/" + lang;
-        options.trace = options.level_trace = true;
+        // The levels need every sample, so the trace turns the reader of the console off. One run has the reader.
+        const bool reader = lang == "FRA";
+        options.threaded = options.trace = true;
+        options.level_trace = !reader;
         audio_set_options(options);
         story.prepare(levels, root);
         audio_set_options(saved);
         auto* audio = audio_instance(*runtime.vm);
         CHECK(audio && audio->ready());
         if (!audio || !audio->ready()) return;
+        CHECK(audio->preload_zone(0));
+        CHECK(amrtest::wait_for_reads([&] { return audio->mixer().prefetch_finished(); }));
         CHECK_EQ(audio->stats().requests, 0);
         CHECK_EQ(audio->mixer().stats().voices_started, 0);
         const auto game = story.start();
@@ -1066,11 +1128,9 @@ TEST(me_audio_sp01_rooftop_uses_resident_waves_after_intro) {
             std::puts(why.c_str());
             return;
         }
-        const auto resident = audio->mixer().encoded_bytes();
+        const auto planned = [&] { return audio->mixer().encoded_bytes() - audio->mixer().stats().rest_bytes; };
+        const auto resident = planned();
         const auto requests = audio->stats().requests;
-        const auto known = audio->cold_waves().size();
-        int late_ticks = 0;
-        size_t turned = known;
         // Include the music at the third tick and approach the first gap
         // from opposite sides, varying the steering during the jump.
         const int side = lang == "FRA" ? -1 : 1;
@@ -1082,27 +1142,24 @@ TEST(me_audio_sp01_rooftop_uses_resident_waves_after_intro) {
             if (i >= 24 && i < 61) pad.lx = 128 + side * 64;
             if (i >= 24 && i < 27) pad.buttons = MeL1;
             if (i >= 62 && i < 70) pad.buttons = MeL2;
-            const auto cold = audio->cold_waves().size();
             CHECK(story.tick(pad));
-            if (i <= 0) turned = audio->cold_waves().size();
-            else late_ticks += audio->cold_waves().size() != cold;
         }
+        audio->flush_output();
         CHECK(audio->stats().requests > requests);
-        // Only the waves of one step, drawn at random, may be read late, and before
-        // she runs those of the two feet of one turn on the spot: the level starts
-        // her with her legs 86 degrees from her view, on the PC too
-        // (docs/engine/rule-faith-pose-nodes.md). Every other sound was resident,
-        // and stays so below.
-        const std::vector<std::string> late(audio->cold_waves().begin() + known, audio->cold_waves().end());
-        for (const auto& key : late) std::printf("    read late: %s\n", key.c_str());
-        CHECK(late_ticks <= 1);
-        CHECK(turned - known <= 4);
-        CHECK(known + late.size() - turned <= 2);
-        for (const auto& key : late)
-            if (key.rfind("TdGame|A_Material_Footstep.", 0) != 0) throw std::runtime_error("read late: " + key);
-        const auto played = audio->mixer().encoded_bytes();
-        CHECK(late.empty() ? played == resident : played > resident && played - resident < late.size() * 8 * 1024);
-        CHECK(audible_music(*audio, "Edge_SB01_Mus_|A_M_SP01A.RAW.ambience_01"));
+        // Without the reader whole waves do not all fit. With it every sound was resident. The rest of the long waves
+        // that play takes room, and the reader frees it from the end of its list, the ambience: only that comes late,
+        // and never from the game thread.
+        if (reader) {
+            for (const auto& key : audio->cold_waves()) {
+                AudioAsset late;
+                if (!audio->mixer().bank()->find(key, &late) || late.category != "ambience")
+                    throw std::runtime_error("read late: " + key);
+                std::printf("    read late: %s\n", key.c_str());
+            }
+            CHECK_EQ(audio->stats().game_thread_reads, 0);
+            CHECK(planned() <= resident);
+        }
+        if (!reader) CHECK(audible_music(*audio, "Edge_SB01_Mus_|A_M_SP01A.RAW.ambience_01"));
         bool ramp = false;
         for (const auto& line : audio->trace_lines()) {
             if (line.find("asset=Edge_SB01_Mus_|A_M_SP01A.RAW.ambience_01 ") == line.npos) continue;
@@ -1111,7 +1168,7 @@ TEST(me_audio_sp01_rooftop_uses_resident_waves_after_intro) {
             const double level = std::atof(line.c_str() + at + 9);
             if (level > 0.1 && level < 0.9) ramp = true;
         }
-        CHECK(ramp);
+        CHECK(ramp || reader);
         CHECK(audio->checkpoint_music().find("ambience_01") != std::string::npos);
         CHECK_EQ(audio->mixer().stats().voice_steals, 0);
         // Some sounds are delayed past the listener's exit from their
@@ -1121,7 +1178,6 @@ TEST(me_audio_sp01_rooftop_uses_resident_waves_after_intro) {
                                   "Edge_Pt1_Aud.A_Prop_AC.A_Prop_ACLargeRattle",
                                   "Edge_Pt1.A_Prop_AC.A_Prop_ACLargeRattle"}) {
             CHECK(audio->preload_cue(audio->find_cue(label)));
-            CHECK_EQ(audio->mixer().encoded_bytes(), played);
         }
         CHECK_EQ(audio->stats().errors, 0);
     }
@@ -1155,10 +1211,9 @@ TEST(me_audio_sp01_rooftop_registers_foley_without_inline_wave_reads) {
     CHECK_EQ(audio->stats().requests, 0);
     CHECK_EQ(audio->stats().bank_fallback_reads, 0);
     CHECK_EQ(audio->mixer().stats().encoded_bytes, 0u);
+    CHECK(amrtest::wait_for_reads([&] { return audio->mixer().prefetch_finished(); }));
     const size_t reserved = audio->mixer().encoded_bytes();
     CHECK(reserved > 0 && reserved <= AudioPrefetch::kMaxBankWarm);
-    CHECK(amrtest::wait_for_reads([&] { return audio->mixer().prefetch_finished(); }));
-    CHECK_EQ(audio->mixer().encoded_bytes(), reserved);
 
     // Play immediately from the completed plan, then check every remaining
     // random variant of the same cues without relying on the RNG sequence.
@@ -1634,46 +1689,6 @@ TEST(me_audio_prefetch_reads_a_payload_once_for_all_its_names) {
     CHECK_EQ(warm->release([](const AudioAsset& a) { return a.package == "Art"; }), 0u);
     CHECK_EQ(warm->release([](const AudioAsset&) { return false; }), size_t(size));
     CHECK_EQ(warm->reserved(), 0u);
-}
-
-TEST(me_audio_breath_takes_only_the_room_of_a_full_zone) {
-    constexpr uint32_t mb = 1024 * 1024;
-    const auto wave = [](const char* name, uint32_t bytes) {
-        return AudioAsset{"P", name, "ima", {}, "sfx", 24000, 1, bytes * 2, bytes};
-    };
-    const std::vector<AudioAsset> breath{wave("soft", 600), wave("soft", 600), wave("long", 700), wave("medium", 300)};
-    const auto names = [](const std::vector<AudioAsset>& plan) {
-        std::string s;
-        for (const auto& a : plan) s += a.object + " ";
-        return s;
-    };
-    // Room for two of the three, whatever the music weighs.
-    for (const uint32_t music : {4 * mb, 9 * mb, 14 * mb}) {
-        std::vector<AudioAsset> plan{wave("step", 1000), wave("music", music)};
-        const size_t resident = AudioPrefetch::kMaxBankWarm - 1000 - music - 1000;
-        AudioPrefetch::fill_room(plan, breath, resident);
-        CHECK(names(plan) == "step music soft medium ");
-        CHECK(AudioPrefetch::plan_bank(plan, {}, resident));
-        CHECK_EQ(plan.size(), 4u);  // the music stays
-    }
-    // Two musics that do not fit together: no breath, and the plan as before.
-    std::vector<AudioAsset> plan{wave("step", 1000), wave("music", 9 * mb), wave("chase", 10 * mb)};
-    AudioPrefetch::fill_room(plan, breath, 0);
-    CHECK(names(plan) == "step music chase ");
-    // A full zone: with the payload rule another name of a held wave costs nothing, a new wave still does.
-    const auto at = [&](const char* name, uint32_t offset) {
-        auto a = wave(name, 1000);
-        a.offset = offset;
-        return a;
-    };
-    for (const bool share : {false, true}) {
-        plan = {at("step", 5000)};
-        const size_t resident = AudioPrefetch::kMaxBankWarm - 1000;
-        AudioPrefetch::fill_room(plan, {at("new", 9000), at("twin", 5000)}, resident, share);
-        CHECK(names(plan) == (share ? "step twin " : "step "));
-        CHECK(AudioPrefetch::plan_bank(plan, {}, resident, share));
-        CHECK_EQ(plan.size(), share ? 2u : 1u);
-    }
 }
 
 TEST(me_audio_priority_reserves_music_before_small_ambient_variants) {

@@ -431,8 +431,7 @@ TEST(me_campaign_retail_checkpoint_weights) {
             auto* start = sp01::checkpoint(world, cp.name);
             CHECK(start && start->package == world.world_info()->package);
             const auto weight = apt::property(start, "CheckpointWeight").as<int32_t>(PropKind::Int, -1);
-            const bool second_swat = spec.id == "SP01a" && cp.name == "SWAT_Response2";
-            CHECK_EQ(cp.order, weight + (second_swat ? 1 : 0));
+            CHECK_EQ(cp.order, weight);
         }
     }
 }
@@ -446,7 +445,7 @@ TEST(me_campaign_checkpoint_progression_uses_retail_weights) {
     const auto& edge = *chapter_for_id("SP01a");
     const auto* first = edge.checkpoint("SWAT_Response");
     const auto* second = edge.checkpoint("SWAT_Response2");
-    CHECK(second->can_follow(first) && !first->can_follow(second));
+    CHECK(second->can_follow(first) && first->can_follow(second));
     const auto& flight = *chapter_for_id("SP01b");
     const auto* flyby = flight.checkpoint("ChaseFlyby");
     CHECK_EQ(flyby->order, 0);

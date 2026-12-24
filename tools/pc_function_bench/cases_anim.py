@@ -1,7 +1,7 @@
 """The nodes of the animation trees. Addresses, field names and thresholds only."""
 import math
 import struct
-from bench import Case, F, bits, real
+from bench import Case, F, bits, our_sines, real
 from pcfn import BenchFailure, Stub
 
 CASES = []
@@ -400,7 +400,16 @@ control_case('shake', 0x1223560, 0x1223765, 'TdSkelControlRandom', [F('seed', 'i
              F('self.bAlwaysSwitchSign', 'b'), F('pawn.WeaponAnimState', 'y', 0, 4)] + SPEED + ARMS,
              TURNED + [(f'self.{k}', 'i') for k in ('CurrentAngle', 'TargetAngle', 'LastSign')] + [('self.TimeToUpdate', 'f')], 'UTdSkelControlRandom::TickSkelControl',
              {'weapon': 'TdWeapon'}, [(0x12B0900, 0x12B0914)], stubs={RAND: Stub('rand', 0, rand)}, globals={RAND_IMPORT: RAND})
+# The arms of Faith: how much they follow her view, and where they point. The move of a slot is a move of hers; 17 and 63 are quicker.
+ARM_MOVES = {f'move{n}': 'TdMove:TdMove_Walking' for n in (0, 1, 2, 17, 63)}
+control_case('arm_strength_moves', 0x1222D50, 0x1222E1B, 'TdSkelControlAim1p', [F('self.AimingType', 'y', choices=[2, 3]), F('pawn.MovementState', 'y', choices=[0, 1, 2, 17, 63]), F('pawn.AgainstWallState', 'y', 0, 4),
+             F('pawn.WeaponAnimState', 'y', 0, 4), F('pawn.CurrentWalkingState', 'y', 0, 5)] + ARMS + [F(f'{m}.AimMode', 'y', 0, 4) for m in ARM_MOVES], [], 'UTdSkelControlAim1p::TickSkelControl',
+             {'weapon': 'TdWeapon', **ARM_MOVES}, [(0x12BA920, 0x12BAA50), (0x11F2D70, 0x11F2D76), (0x12B0900, 0x12B0914)], {f'pawn.Moves[{m[4:]}]': m for m in ARM_MOVES}, {0xF2DFE0: Stub('IsHumanControlled', 0, lambda m, this, args: 1)}, {'pawn.Moves': 64}, given=False)
 EFFECTOR = [(f'self.EffectorLocation+{n}', 'f') for n in (0, 4, 8)]
+# The eyes of a policeman. No script and no tree of the game changes LookAtAlpha: 1, its target 1, no time to go.
+control_case('eye_tick', 0xD13860, 0xD13911, 'TdSkelControlLookAt', [F('self.LookAtAlpha', 'f', choices=[bits(1.)]), F('self.LookAtAlphaTarget', 'f', choices=[bits(1.)]),
+             F('self.LookAtAlphaBlendTimeToGo', 'f', choices=[0])], [('self.LookAtAlpha', 'f'), ('self.LookAtAlphaTarget', 'f'), ('self.LookAtAlphaBlendTimeToGo', 'f')],
+             'USkelControlLookAt::TickSkelControl', given=False, note='the strength of the look itself is 1 in the whole game, as asked here')
 control_case('recoil', 0x1222B60, 0x1222BD6, 'TdSkelControlRecoil', [F('self.RecoverDelay', 'f', -.01, .2, far=False), F('self.EffectorLocation+0', 'f', -1, 12),
              F('self.InterpFactor', 'f', 0, 20), F('self.MinInterpValue', 'f', 0, 1)], EFFECTOR[:1] + [('self.RecoverDelay', 'f')], 'UTdSkelControlRecoil::TickSkelControl')
 
@@ -479,6 +488,11 @@ def offset_shape(v, r):
 
 
 SINES = {0x2028088: struct.pack('<16384f', *(math.sin(i * 2. * math.pi / 16384) for i in range(16384)))}  # as in cases.py
+case('arm_aim', 0x12220C0, 0x12221F4, 'src/core/animtree.cpp:arm_aim', {'self': 'TdSkelControlAim1p', 'pawn': 'TdPlayerPawn', 'pc': 'TdPlayerController', 'neck': 'TdSwanNeck'},
+     [F('self.AimingType', 'y', choices=[2, 3]), F('self.BoneRotation+4', 'i', choices=[0]), F('pawn.Controller', 'r:pc', choices=[1]), F('pawn.SwanNeck1p', 'r:neck', choices=[1])] +
+     [F(f'{a}+{n}', 'i', -70000, 70000, **ANGLE) for a in ('pc.Rotation', 'pawn.Rotation', 'pawn.PlayerCameraRotation') for n in (0, 4, 8)] + [F(f'neck.Translation+{n}', 'f', -40, 40) for n in (0, 4, 8)],
+     [(f'self.BoneRotation+{n}', 'i') for n in (0, 4, 8)] + [(f'self.BoneTranslation+{n}', 'f') for n in (0, 4, 8)], title='UTdSkelControlAim1p::UpdateTransformation', args=['&pawn'], host='arm_aim', host_args=[],
+     code=[(0xEEDC30, 0xEEDC93), (0x11B3A00, 0x11B3A57), (0x4A0D70, 0x4A0F10)], tables={0x2028088: our_sines}, ignored={f'self.{k}': 'ours knows the space of each part' for k in ('BoneRotationSpace', 'BoneTranslationSpace')})
 ATOM = [(f'atoms+{4 * n}', 'f') for n in range(7)]
 case('pose_offset', 0x12104E0, 0x12106D4, 'src/core/pose_plan.h:178', {'self': 'TdAnimNodePoseOffset', 'mesh': 'TdSkeletalMeshComponent', 'skin': 'SkeletalMesh'},
      [F(k, 'f', -30, 30, far=False) for k, _ in ATOM] + [F(f'turn+{4 * n}', 'f', -30, 30, far=False) for n in range(7)] + [F(f'rows+{4 * n}', 'f') for n in range(16)] + [
@@ -917,3 +931,34 @@ case('blend_pose', 0xCFD770, 0xCFE20F, 'src/core/animtree.cpp:5845', {'self': 'A
      setup=mix_memory, after=no_way, note='the place of the root is compared apart, and no bone of ours has a size; ours divides a place by the weights that were counted, which leaves out a child of 0.00001',
      near={**{f'out+{32 * n + 4 * k}': 1e-6 if k < 4 else 1e-3 for n in range(1, MIXED) for k in range(7)}, **{f'root+{16 + 4 * k}': 2e-6 for k in range(3)}},
      title='UAnimNodeBlendBase::GetBoneAtoms')
+
+
+# The first bone of a clip, and the settings of its node. The clip has two keys, at its start and at its end.
+def two_keys(m, this, args):
+    m.allow(args[0], 32)
+    key = 'bone' if args[1] else 'now' if m.log['values']['self.CurrentTime'] and args[2] else 'first'
+    m.uc.mem_write(args[0], struct.pack('<8I', *(m.log['values'][f'{key}+{4 * k}'] for k in range(7)), bits(1.)))
+
+
+def key_shape(v, r):
+    for name, at in (('first', 0), ('now', 0), ('bone', 0), ('rest', 0xC)):
+        v.update({f'{name}+{at + 4 * k}': bits(a) for k, a in enumerate([real(bits(a)) for a in any_turn(r)] + [r.uniform(-200, 200) for _ in range(3)])})
+    v.update({f'self.RootBoneOption[{k}]': v['self.RootBoneOption[0]'] for k in (1, 2)})
+    v.update({f'self.RootRotationOption[{k}]': v['self.RootRotationOption[0]'] for k in (1, 2)})
+
+
+OPTIONS = [F(f'self.{o}[{k}]', 'y', choices=[0, 1]) for o in ('RootBoneOption', 'RootRotationOption') for k in range(3)]
+case('clip_root', 0xD05080, 0xD05539, 'src/core/pose_plan.cpp:48', {'self': 'AnimNodeSequence', 'mesh': 'TdSkeletalMeshComponent', 'skin': 'SkeletalMesh', 'anim': 'AnimSequence', 'set': 'AnimSet', 'pawn': 'TdPlayerPawn'},
+     [F(f'{name}+{at + 4 * k}', 'f', choices=[0]) for name, at in (('first', 0), ('now', 0), ('bone', 0), ('rest', 0xC)) for k in range(7)] +
+     [F(f'self.{k}', 'b') for k in ('bIgnoreRootOffset', 'bZeroRootRotation', 'bZeroRootTranslation', 'bLooping')] + OPTIONS +
+     [F('self.bUseLegRotationHack2', 'b', choices=[0]), F('self.CurrentTime', 'f', choices=[bits(0.), bits(2.)]), F('anim.bIgnoreInitialRootOffset', 'b', choices=[0]), F('anim.bNoLoopingInterpolation', 'b', choices=[0]),
+      F('set.bAnimRotationOnly', 'b', choices=[0]), F('mesh.bUseRawData', 'b'), F('tracks+0', 'i', choices=[0, 0, 0, 0xFFFFFFFF])],
+     [(f'out+{32 * n + 4 * k}', 'f') for n in range(2) for k in range(8)], args=['&anim', '&index', '&atoms', '&needed', '&moved', '&moves'], host_args=[],
+     refs={'self.SkelComponent': 'mesh', 'mesh.SkeletalMesh': 'skin'}, blocks={'index': 4, 'atoms': 12, 'out': 64, 'needed': 12, 'bones': 4, 'links': 0x28, 'tracks': 8, 'rest': 0x48, 'moved': 32, 'moves': 4, 'turn': 64},
+     lists={'atoms': ('out', 2), 'needed': ('bones', 2), 'set.LinkupCache': ('links', 1), 'links+16': ('tracks', 2), 'skin.RefSkeleton': ('rest', 1)}, words={'index+0': 0, 'bones+0': 0x100, 'tracks+4': 1},
+     readable=['turn'], scratch={'moved': 32, 'moves': 4}, shape=key_shape, code=[(0xD03200, 0xD04460)],
+     stubs={0xD08250: Stub('the set of the clip', 0, lambda m, this, args: m.objects['set']), 0xD09400: Stub('a track of the clip', 5, two_keys),
+            0x4A0D70: Stub('the turn of the mesh', 1, lambda m, this, args: m.spans_by_label['turn']), 0x44A940: Stub('its inverse', 1, lambda *a: 0)},
+     globals={**{0x1F659E4 + 4 * k: bits(1.) if k in (3, 7) else 0 for k in range(8)}, **{0x1F73520 + 4 * k: bits(float(k == 3)) for k in range(4)}},
+     near={f'out+{32 * n + 4 * k}': 2e-7 for n in range(2) for k in range(4)},
+     title='UAnimNodeSequence::GetAnimationPose, with the root bone', note='the three axes of an option are alike, as the scripts set them; ours makes each rotation of a clip a unit again')

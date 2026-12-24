@@ -615,6 +615,73 @@ MeRunnerLighting me_runner_lighting(const MaterialInfo& info) {
     return light;
 }
 
+MeLoiGlow me_loi_glow(const MaterialInfo& info) {
+    if (!info.has_loi_strength || !info.texture) return {};
+    auto* material = info.material;
+    for (int i = 0; material && i < 16 && !class_named(material, "Material"); ++i)
+        material = parent_of(material);
+    // A sum of products of one sample, constants and the strength once. Anything else is not this light.
+    struct Term {
+        int strengths = 0;
+        Object* sample = nullptr;
+        float colour[3] = {1, 1, 1};
+    };
+    const auto read = [](auto&& self, Object* n, int depth) -> std::optional<Term> {
+        if (!n || depth > 12) return std::nullopt;
+        Term t;
+        if (class_named(n, "MaterialExpressionConstant")) {
+            std::fill_n(t.colour, 3, pc_value(n, "R", PropKind::Float, 0.f));
+            return t;
+        }
+        if (class_named(n, "MaterialExpressionConstant3Vector")) {
+            const char* const channel[] = {"R", "G", "B"};
+            for (int k = 0; k < 3; ++k) t.colour[k] = pc_value(n, channel[k], PropKind::Float, 0.f);
+            return t;
+        }
+        if (class_named(n, "MaterialExpressionScalarParameter") && lower(expression_parameter(n)) == "loi_strength") {
+            t.strengths = 1;
+            return t;
+        }
+        if (class_named(n, "MaterialExpressionConstantClamp")) {
+            // The strength is between 0 and 1 already.
+            if (pc_value(n, "Min", PropKind::Float, 0.f) != 0.f || pc_value(n, "Max", PropKind::Float, 1.f) != 1.f)
+                return std::nullopt;
+            const auto in = self(self, pc_input(n, "Input"), depth + 1);
+            return in && in->strengths == 1 && !in->sample ? in : std::nullopt;
+        }
+        if (class_named(n, "MaterialExpressionTextureSample")) {
+            t.sample = n;
+            return t;
+        }
+        const bool add = class_named(n, "MaterialExpressionAdd");
+        if (!add && !class_named(n, "MaterialExpressionMultiply")) return std::nullopt;
+        const auto a = self(self, pc_input(n, "A"), depth + 1), b = self(self, pc_input(n, "B"), depth + 1);
+        if (!a || !b) return std::nullopt;
+        if (add) {
+            if (a->strengths != b->strengths || texture_of_expression(a->sample) != texture_of_expression(b->sample))
+                return std::nullopt;
+            t = *a;
+            for (int k = 0; k < 3; ++k) t.colour[k] += b->colour[k];
+            return t;
+        }
+        if (a->sample && b->sample) return std::nullopt;
+        t.sample = a->sample ? a->sample : b->sample;
+        t.strengths = a->strengths + b->strengths;
+        for (int k = 0; k < 3; ++k) t.colour[k] = a->colour[k] * b->colour[k];
+        return t;
+    };
+    const auto light = read(read, pc_input(material, "EmissiveColor"), 0);
+    if (!light || light->strengths != 1 || !light->sample) return {};
+    auto* texture = texture_of_expression(light->sample);
+    const auto uv = pc_sample_coordinates(light->sample);
+    const auto paint = pc_diffuse_coordinates(material, info.texture);
+    if (!texture_is_2d(texture) || !uv || !paint || uv->channel != paint->channel || uv->u != paint->u ||
+        uv->v != paint->v) return {};
+    MeLoiGlow glow{texture};
+    std::copy_n(light->colour, 3, glow.colour);
+    return glow;
+}
+
 bool me_roof_inputs(const MaterialInfo& info, Object*& dirt, Object*& mask) {
     auto* enabled = pc_input(info.material, "DiffuseColor");
     auto* lerp = pc_input(enabled, "A");

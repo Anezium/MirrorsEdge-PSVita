@@ -4,6 +4,7 @@
 #endif
 #include "core/vita_paths.h"
 #include "vita/scene_batch.h"
+#include "vita/decal.h"
 #include "core/me_beam.h"
 #ifdef ME_VITA
 #include "vita/me_hud_gxm.h"
@@ -777,6 +778,9 @@ bool Renderer::create_pipelines(LogFn log) {
         if (rc < 0) { error_ = "post fragment patch failed"; return false; }
 #ifdef ME_VITA
         if (independent && table && (!create_fade_shader(log) || !create_death_shader(log))) return false;
+        if (independent && table && speed_blur && scene_target_) create_speed_blur(log);
+        if (independent && table && (sun_haze || bloom)) create_light_pass(log);
+        if (independent && table && hit_pictures) create_hit_pass(log);
 #endif
     }
     const SceGxmProgramParameter* lit_pos =
@@ -1024,6 +1028,16 @@ bool Renderer::create_pipelines(LogFn log) {
             }
         }
     }
+
+    SceGxmBlendInfo brightens = modulate;
+    brightens.colorSrc = SCE_GXM_BLEND_FACTOR_DST_COLOR;
+    brightens.colorDst = SCE_GXM_BLEND_FACTOR_SRC_ALPHA;
+    brightens.alphaSrc = SCE_GXM_BLEND_FACTOR_ZERO;
+    brightens.alphaDst = SCE_GXM_BLEND_FACTOR_ONE;
+    rc = sceGxmShaderPatcherCreateFragmentProgram(patcher_, hsr_opaque_ ? hsr_[0].program.id : prog_tex_f_.id,
+        SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, SCE_GXM_MULTISAMPLE_NONE, &brightens, prog_tex_v_.gxm, &fragment_decal_);
+    log_gxm(rc, "CreateFragmentProgram(decal)", log);
+    if (rc < 0) return false;
 
     // Default uniform blocks are reserved per draw from GXM's parameter
     // buffer; these sizes are recorded for the memory accounting only.
@@ -2478,6 +2492,36 @@ bool Renderer::bind_added_light(const SceneMaterial& material, int slot, const f
     return true;
 }
 
+// The red of a weapon that she can take. The PC adds it in the material; here the same triangles add it to the
+// picture of the weapon that has just been drawn.
+void Renderer::draw_loi_glow(const NpcMesh& mesh, float amount, const float* wvp) {
+    const auto& kind = added_[2];
+    if (!kind.fs || mesh.loi_glow.empty()) return;
+    sceGxmSetVertexProgram(context_, vertex_program_);
+    sceGxmSetFragmentProgram(context_, kind.fs);
+    sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_DISABLED);
+    sceGxmSetCullMode(context_, SCE_GXM_CULL_CW);
+    for (const auto& section : mesh.sections) {
+        const int row = section.material >= 0 && size_t(section.material) < mesh.loi_glow.size()
+            ? mesh.loi_glow[size_t(section.material)] : -1;
+        void* buffer[2] = {};
+        if (row < 0 || sceGxmReserveVertexDefaultUniformBuffer(context_, &buffer[0]) < 0 || !buffer[0] ||
+            sceGxmReserveFragmentDefaultUniformBuffer(context_, &buffer[1]) < 0 || !buffer[1]) continue;
+        float light[4] = {};
+        for (int k = 0; k < 3; ++k)
+            light[k] = loi_glow_channel(mesh.materials[size_t(row)].flags, k) * amount * exposure_;
+        sceGxmSetUniformDataF(buffer[0], wvp_param_, 0, 16, wvp);
+        sceGxmSetUniformDataF(buffer[1], kind.in[1][LightShaders::kLight], 0, 4, light);
+        sceGxmSetFragmentTexture(context_, kind.sampler,
+                                 &npc_textures_[size_t(mesh.material_texture[size_t(row)])].gxm);
+        sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
+                   mesh.indices + section.first_index, section.index_count);
+        ++draw_calls_;
+    }
+    sceGxmSetVertexProgram(context_, char_light_ ? vertex_program_char_ : vertex_program_);
+    sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_ENABLED);
+}
+
 bool Renderer::create_aircraft_shaders(LogFn log) {
     if (air_.vs && air_.fs[0] && air_.fs[1]) return true;
     if (!load_program("tex_air_v", "app0:shaders", true, &air_.vertex, log) ||
@@ -2684,6 +2728,15 @@ bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
                     break;
                 }
         }
+#ifdef ME_VITA
+        for (size_t mm = 0; mm < mesh.materials.size(); ++mm) {
+            const int row = loi_glow_row(mesh.materials, int(mm));
+            if (row < 0 || nm.material_texture[size_t(row)] < 0) continue;
+            if (!create_light_shaders(log)) return false;
+            nm.loi_glow.resize(mesh.materials.size(), -1);
+            nm.loi_glow[mm] = row;
+        }
+#endif
         npc_meshes_.push_back(std::move(nm));
     }
     for (size_t row = 0; row < npc_instance_capacity_.size(); ++row) {
@@ -2707,6 +2760,7 @@ bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
     if (log) log(line);
     npc_lights_.assign(npc_instance_vertices_.size(), CharacterLight{});
     npc_carry_.assign(npc_instance_vertices_.size(), {});
+    npc_red_.assign(npc_instance_vertices_.size(), 0.f);
     npc_lights_ready_.assign(npc_instance_vertices_.size(), 0);
     return true;
 }
@@ -2737,6 +2791,10 @@ void Renderer::set_npc_carry(size_t instance, const Mat4* carry) {
     if (instance >= npc_carry_.size()) return;
     npc_carry_[instance].first = carry != nullptr;
     if (carry) npc_carry_[instance].second = *carry;
+}
+
+void Renderer::set_npc_red(size_t instance, float amount) {
+    if (instance < npc_red_.size()) npc_red_[instance] = amount;
 }
 
 void Renderer::collect_presents() {
@@ -3580,6 +3638,21 @@ void Renderer::draw_upscale_quad() {
 #ifdef AMR_TEST_SWITCHES
     fades = fades && !test_switch::fade_not_drawn;
 #endif
+    if (hit_.seen) {
+        draw_hit_grade(fades);
+        return;
+    }
+    if (speed_.shows() && !fades && !death_.shows(screen_fade_)) {
+        draw_speed_grade();
+        return;
+    }
+    if (light_.seen) {
+        bind_light_grade(fades);
+        sceGxmSetVertexStream(context_, 0, upscale_vertices_);
+        sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, ui_indices_, 6);
+        ++draw_calls_;
+        return;
+    }
     if (fades) {
         scene_unit = fade_.scene;
         table_unit = fade_.table;
@@ -3825,14 +3898,23 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                           const ContactFrame* contact) {
     if (!context_ || !render_target_) return;
     if (fragment_post_ && post_impl_ == "lut") {
-        if (post_lut_.me_curves ? post_lut_.adapt_me(sceKernelGetProcessTimeWide(),
-                display_gamma_, exposure_, vertex_exposure_, {finished_frames_ == frame_index_ ? scene_color_mem_.base :
-                nullptr, scene_width_, scene_height_}) : post_lut_.rebuild(display_gamma_, post_volume_)) {
+        PostLut::SceneSample before{finished_frames_ == frame_index_ ? scene_color_mem_.base : nullptr, scene_width_,
+                                    scene_height_};
+#ifdef ME_VITA
+        if (light_.seen) before.light = light_.memory.base, before.light_width = kLightWidth, before.light_height = kLightHeight;
+#endif
+        const bool new_colours = post_lut_.me_curves ? post_lut_.adapt_me(sceKernelGetProcessTimeWide(), display_gamma_,
+            exposure_, vertex_exposure_, before) : post_lut_.rebuild(display_gamma_, post_volume_);
+        if (new_colours) {
             // set_display_gamma is called between frames. Drain all reads before
             // replacing a table still referenced by asynchronous GPU work.
             sceGxmFinish(context_);
             std::memcpy(post_lut_mem_.base,post_lut_.data.data(),sizeof(post_lut_.data));
         }
+#ifdef ME_VITA
+        prepare_light(camera, new_colours);
+        prepare_hit(camera);
+#endif
     }
     draw_calls_ = 0;
     // Att14 established CW as the static scene back-face rejection convention.
@@ -3902,8 +3984,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     // upscale quad and the overlay then draw on the display target.
     const bool scaled = scene_target_ != nullptr;
 #ifdef ME_VITA
-    // The depth leaves the tiles only for the picture of a death, which reads it.
-    const bool keeps_depth = death_.depth_terms && death_.shows(screen_fade_);
+    // The depth leaves the tiles only for the picture of a death and the light of the air, which read it.
+    const bool keeps_depth = keep_depth || light_.seen || (hit_.seen && hit_.now.lens()) || (death_.depth_terms && death_.shows(screen_fade_));
     if (scaled) sceGxmDepthStencilSurfaceSetForceStoreMode(
         &scene_depth_, keeps_depth ? SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED
                                    : SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED);
@@ -3959,21 +4041,22 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     }
     const auto& movers = tables_.movers();
     auto visible = [&](const SceneDraw& d) {
+        if ((d.flags & kSceneDecal) && !decals) return false;
         if(!keep.empty() && !keep[size_t(&d-scene_draws.data())]) return false;
         if(qualification_) return d.binding_index < 0 || !(d.flags & kSceneInitiallyHidden);
         return d.binding_index < 0 || (size_t(d.binding_index) < movers.size() &&
             movers[size_t(d.binding_index)].visible);
     };
     auto draw_matrix = [&](const SceneDraw& d, bool vertex_light, float emission,
-                           bool& is_static, float& previous) {
+                           bool& is_static, float& previous, const float* from) {
         const float vertex_emission = vertex_light ? emission : 0.f;
         if (!qualification_ && d.binding_index >= 0) {
             float m[16];
-            scene_matrix_multiply(wvp, movers[size_t(d.binding_index)].delta, m);
+            scene_matrix_multiply(from, movers[size_t(d.binding_index)].delta, m);
             set_vertex_matrix(m, true, vertex_light, vertex_emission);
             is_static = false;
         } else if (!is_static || previous != vertex_emission) {
-            set_vertex_matrix(wvp, true, vertex_light, vertex_emission);
+            set_vertex_matrix(from, true, vertex_light, vertex_emission);
             is_static = true;
         }
         previous = vertex_emission;
@@ -4017,7 +4100,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         if (flags & (kMaterialTranslucent | kMaterialAdditive | kMaterialModulate)) {
             // Straight alpha with depth writes off has no effect at zero.
             if ((flags & kMaterialConstantOpacity) && material->opacity() == 0.f) continue;
-            const float* c = &draw_centers[i * 3];
+            const float* c = &draw_centers[((draw.flags & kSceneDecalOnGlass) ? glass_under(scene_draws, i) : i) * 3];
             float moved[3];
             if (!qualification_ && draw.binding_index >= 0) {
                 const float* m = movers[size_t(draw.binding_index)].delta;
@@ -4026,7 +4109,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                 c = moved;
             }
             const float dx = c[0] - camera.x, dy = c[1] - camera.y, dz = c[2] - camera.z;
-            blended_order_.emplace_back(dx * dx + dy * dy + dz * dz, i);
+            const bool on_wall = (draw.flags & (kSceneDecal | kSceneDecalOnGlass)) == kSceneDecal;
+            blended_order_.emplace_back(on_wall ? INFINITY : dx * dx + dy * dy + dz * dz, i);
             continue;
         }
         const bool masked = (flags & kMaterialMasked) != 0;
@@ -4048,7 +4132,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     std::stable_sort(masked_order_.begin(), masked_order_.end(), order_less);
     std::sort(blended_order_.begin(), blended_order_.end(),
               [](const std::pair<float, size_t>& a, const std::pair<float, size_t>& b) {
-                  return a.first > b.first;
+                  return a.first != b.first ? a.first > b.first : a.second < b.second;
               });
     const uint64_t t_after_sort = sceKernelGetProcessTimeWide();
 
@@ -4110,7 +4194,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                 }
 
                 const float emission = material && !audit_no_lightmap ? material->emitted_light(runner_vision_) : 0.f;
-                draw_matrix(draw, vertex_light, emission, cur_wvp_static, cur_emission);
+                draw_matrix(draw, vertex_light, emission, cur_wvp_static, cur_emission, wvp);
 
                 float tint[4];
                 material_tint(material, slot, tint);
@@ -4185,6 +4269,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         bool cur_frag_vc = false;
         bool cur_frag_masked = false;
         float cur_tint[4] = {}, cur_lm_tint[4] = {}, cur_dir_tint[4] = {};
+        float decal_wvp[16];
+        bool cur_decal = false;
+        pull_decal(wvp, camera.znear, decal_wvp);
 
 #ifdef ME_VITA
         // wait_previous_frame() retired all reads. Only refresh the mask
@@ -4253,7 +4340,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                 cur_wvp_static = false;
             }
             const int blend_mode = (flags & kMaterialAdditive) ? 2 : (flags & kMaterialModulate) ? 3 : 1;
-            const SceGxmFragmentProgram* fp = material_fragment_program(vertex_light ? 0 : 1, masked, blend_mode);
+            const SceGxmFragmentProgram* fp = draw.flags & kSceneDecalBrightens ? fragment_decal_ :
+                material_fragment_program(vertex_light ? 0 : 1, masked, blend_mode);
             active_hsr_ = hsr_opaque_ && !masked;
             if (fp != cur_fp) {
                 sceGxmSetFragmentProgram(context_, fp);
@@ -4262,10 +4350,14 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             }
 
             const float emission = material && !audit_no_lightmap ? material->emitted_light(runner_vision_) : 0.f;
-            draw_matrix(draw, vertex_light, emission, cur_wvp_static, cur_emission);
+            const bool is_decal = (draw.flags & kSceneDecal) != 0;
+            if (is_decal != cur_decal) cur_wvp_static = false;
+            cur_decal = is_decal;
+            draw_matrix(draw, vertex_light, emission, cur_wvp_static, cur_emission, is_decal ? decal_wvp : wvp);
 
             float tint[4];
             material_tint(material, slot, tint);
+            if (material && multiplies_frame(*material, draw)) for (int k = 0; k < 3; ++k) tint[k] = material->loi_color[k];
             const float additive_tint[4] = {0.12f, 0.12f, 0.12f, 1.0f};
             const auto* blend_tint = (flags & kMaterialAdditive) ? additive_tint : tint;
 #ifdef ME_VITA
@@ -4496,6 +4588,10 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                     ++draw_calls_;
                 }
             }
+#ifdef ME_VITA
+            if (npc_red_[instance] > 0.f && (!hsr_opaque_ || material_pass == 2))
+                draw_loi_glow(nm, npc_red_[instance], view);
+#endif
         }
         sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
     }
@@ -4516,6 +4612,10 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         sceGxmMidSceneFlush(context_, SCE_GXM_MEMORY_ATTRIB_READ, nullptr, nullptr);
         sceGxmEndScene(context_, particle_probe ? gpu_timing_.vertex() : nullptr,
                        particle_probe ? gpu_timing_.fragment() : nullptr);
+#ifdef ME_VITA
+        if (light_.seen) draw_light_picture();
+        if (hit_.seen) draw_hit_lens();
+#endif
         sceGxmBeginScene(context_, 0, render_target_, nullptr, nullptr, display_sync_[current],
                          &color_surface_[current], nullptr);
         sceGxmSetDefaultRegionClipAndViewport(context_, unsigned(width_), unsigned(height_));
@@ -4582,6 +4682,7 @@ void Renderer::shutdown() {
     level_allocator_.reset();
 #endif
     if (patcher_) {
+        if (fragment_decal_) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_decal_);
         for (auto& h : hsr_) {
             for (auto* p : h.patched) if (p) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, p);
             if (h.program.id) sceGxmShaderPatcherUnregisterProgram(patcher_, h.program.id);
@@ -4609,6 +4710,9 @@ void Renderer::shutdown() {
         if (fade_.fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher_, fade_.fragment.id);
         if (death_.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, death_.fs);
         if (death_.fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher_, death_.fragment.id);
+        release_light_pass();
+        release_hit_pass();
+        release_speed_blur();
         if (haze_.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, haze_.fs);
         if (haze_.vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_, haze_.vs);
         for (auto* program : {&haze_.vertex, &haze_.fragment})

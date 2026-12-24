@@ -59,12 +59,12 @@ ChapterSpec edge() {
         {"Edge_LookAt", {0, 1, 2}},
         {"Edge_SB01_Mus_", {0, 1, 2}},
     });
-    // The two SWAT checkpoints have equal weight. Keep the second when
-    // reloading it fires the first one's trigger on the following tick.
+    // The two SWAT checkpoints have equal weight. A start from the second makes the first one active: the level does it,
+    // and the script accepts a checkpoint of the same weight.
     s.checkpoints = {
         {"Edge_Start", 0, 0}, {"After_Intro", 1, 5}, {"Before_Balance_Walk", 1, 10},
         {"After_Balance_Walk", 1, 15}, {"News_Chopper", 2, 20}, {"Cops", 2, 25},
-        {"Rooftop_Action", 2, 30}, {"SWAT_Response", 2, 40}, {"SWAT_Response2", 2, 41},
+        {"Rooftop_Action", 2, 30}, {"SWAT_Response", 2, 40}, {"SWAT_Response2", 2, 40},
     };
     s.unload_groups = {
         {"Edge_Pt1_CS", "Edge_Pt1_Bac3"},

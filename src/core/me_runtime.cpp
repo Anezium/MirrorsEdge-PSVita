@@ -31,6 +31,27 @@ bool read_settings(apt::Value data, apt::Value modifier, MePostSettings& out) {
     vector("Scene_HighLights", out.highlights);
     vector("Scene_MidTones", out.midtones);
     vector("Scene_Shadows", out.shadows);
+    // The changes for the PC version (0x00c0f820) hold nothing about the haze.
+    auto plain = [&](const char* name) { return data.field(name).as<float>(PropKind::Float); };
+    auto flag = [&](const char* name) { return data.field(name).flag(); };
+    auto place = [&](const char* name, float (&dst)[3]) {
+        const auto v = data.field(name).as<std::array<float, 3>>(PropKind::Struct);
+        std::copy(v.begin(), v.end(), dst);
+    };
+    auto& haze = out.haze;
+    place("HazeColor", haze.color);
+    haze.angle_curve = plain("HazeAngleCurve");
+    haze.angle_start = plain("HazeAngleStart");
+    haze.distance_curve = plain("HazeDistanceCurve");
+    haze.distance_divider = plain("HazeDistanceDivider");
+    haze.angle_high = plain("HazeAngleClampHigh");
+    haze.close_high = plain("HazeTotalClampCloseHigh");
+    haze.far_high = plain("HazeTotalClampFarHigh");
+    haze.far_distance = plain("HazeTotalClampFarDistance");
+    haze.multiplier = plain("HazeMultiplier");
+    haze.low = plain("HazeTotalClampLow");
+    place("HazeSunLocation", haze.sun);
+    haze.on = flag("HazeEnabled");
     auto curves = data.field("Curves");
     auto coefficients = [&](const char* name, auto& dst) {
         auto field = curves.field(name);
@@ -162,6 +183,15 @@ void MePostVolumeEvaluator::advance(const MePostSettings& target, const void* ke
         mix(s.manual, target.manual);
         mix(s.desaturation, target.desaturation);
         s.duration = target.duration;
+        // 0x00b3f06e..0x00b3f29d: the numbers of the haze too. The switches and the sun change at once.
+        auto& haze = s.haze;
+        const auto& next = target.haze;
+        for (int k = 0; k < 3; ++k) mix(haze.color[k], next.color[k]);
+        for (float MeHaze::*f : {&MeHaze::angle_curve, &MeHaze::angle_start, &MeHaze::distance_curve,
+                                 &MeHaze::distance_divider, &MeHaze::angle_high, &MeHaze::close_high, &MeHaze::far_high,
+                                 &MeHaze::far_distance, &MeHaze::multiplier, &MeHaze::low}) mix(haze.*f, next.*f);
+        std::copy_n(next.sun, 3, haze.sun);
+        haze.on = next.on;
         for (int k = 0; k < 3; ++k) {
             mix(s.highlights[k], target.highlights[k]);
             mix(s.midtones[k], target.midtones[k]);

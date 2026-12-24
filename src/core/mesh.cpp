@@ -760,6 +760,63 @@ bool read_me_lightmaps(Linker& lk, Object* component, std::vector<MeLightMap>* l
     return true;
 }
 
+bool read_me_decal(Linker& lk, Object* component, std::vector<MeDecalPiece>* pieces, std::string* error) {
+    if (!component || !component->package || !component->package->summary().is_me() || !pieces) return false;
+    Reader r;
+    std::vector<uint8_t> owned;
+    if (!me_tail(*component, true, owned, r, error)) return false;
+    auto& pkg = *component->package;
+    auto fail = [&](const char* why) {
+        if (error) *error = std::string(why) + " at " + std::to_string(r.pos());
+        return false;
+    };
+    const auto count = r.u32();
+    if (!r.ok() || count > 65536) return fail("decal receiver count");
+    const auto base = pkg.exports()[component->export_index].serial_offset;
+    std::vector<MeDecalPiece> result(count);
+    for (auto& piece : result) {
+        piece.receiver = lk.resolve(&pkg, r.i32());
+        const auto stride = r.u32(), points = r.u32();
+        if (!r.ok() || stride != 52 || points > 65535 || points > r.remaining() / stride) return fail("decal corners");
+        for (uint32_t i = 0; i < points; ++i) {
+            float v[13];
+            for (float& x : v) x = r.f32();
+            for (int k : {0, 1, 2, 5, 6}) if (!std::isfinite(v[k])) return fail("decal corner value");
+            piece.points.push_back({v[0], v[1], v[2]});
+            piece.uvs.push_back({v[5], v[6]});
+        }
+        const auto width = r.u32(), indices = r.u32();
+        if (!r.ok() || (indices && width != 2) || indices % 3 || indices > r.remaining() / 2) return fail("decal indices");
+        for (uint32_t i = 0; i < indices; ++i) {
+            piece.indices.push_back(r.u16());
+            if (piece.indices.back() >= points) return fail("decal index");
+        }
+        if (r.u32() * 3 != indices) return fail("decal triangle count");
+        // Only a lit decal reads its light map. Step over it.
+        MeLightMap light;
+        const auto type = r.u32();
+        if (!r.ok() || type > 2) return fail("decal light map type");
+        if (!type) continue;
+        light.type = MeLightMap::Type(type);
+        if (!skip_me_array(r, 16)) return fail("decal light GUIDs");
+        // One light for each corner: three directions, then the simple one after the scales.
+        const auto step_over = [&](uint32_t size) {
+            const auto flags = r.u32(), n = r.u32(), bytes = r.u32(), offset = r.u32();
+            if (!r.ok() || flags || (n && n != points) || bytes != n * size || offset != uint64_t(base) + r.pos() ||
+                bytes > r.remaining()) return false;
+            for (uint32_t i = 0; i < bytes / 4; ++i) r.u32();
+            return true;
+        };
+        if (type == 1 && (r.i32(), !step_over(12)))  // The owner is not always this component.
+            return fail("decal vertex light map");
+        if (const char* why = read_me_coefficients(lk, pkg, r, light)) return fail(why);
+        if (type == 1 && !step_over(4)) return fail("decal simple vertex light map");
+    }
+    if (!r.ok() || r.remaining()) return fail("decal extent");
+    *pieces = std::move(result);
+    return true;
+}
+
 void retain_static_mesh_trace_data(Object* mesh) {
     if (!mesh || !mesh->package || mesh->export_index < 0) return;
     auto& pkg = *mesh->package;

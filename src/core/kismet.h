@@ -165,7 +165,7 @@ public:
     bool activate_output_link(Object* op, int output_index);
     bool activate_named_output_link(Object* op, const std::string& link_desc);
     // Send a named Kismet remote from an authored non-Kismet action.
-    bool send_remote(Name name, Object* instigator);
+    bool send_remote(Name name, Object* instigator, Object* originator = nullptr);
     bool find_event(const std::string& event_name, Object** out);
     // Every remote event of this name in the loaded levels.
     std::vector<Object*> remote_events(const std::string& event_name) const {
@@ -177,6 +177,9 @@ public:
     std::vector<Object*> linked_object_values(Object* op, const std::string& desc);
     std::vector<Object*> linked_ops(Object* op, Class* want, bool recurse);
     void populate_variables(Object* op);
+    void delay_switch_activated(Object* op);
+    void radial_damage(Object* op);
+    bool delay_switch_update(Object* op, float dt, bool* produced_output);
     void publish_variables(Object* op);
     void abort_for(Object* actor);
     // Before a level stops being visible: its actions end what they made. Runs script.
@@ -421,6 +424,7 @@ private:
     void ai_move_to_actor_activated(Object* op, int input_index);
     bool ai_move_to_actor_update(Object* op, float dt, bool* produced_output);
     void td_play_sound_activated(Object* op, int input_index, bool starts);
+    const uint8_t* music_track(Object* op, bool custom, Name wanted, Struct*& type);
     void crossfade_music_activated(Object* op, int input_index);
     bool crossfade_music_update(Object* op, bool* produced_output);
 

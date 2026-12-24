@@ -33,6 +33,7 @@
 #include "core/particle_source.h"
 #include "core/skelmesh.h"
 #include "core/test_switch.h"
+#include "me_opening_locks.h"
 #include "test.h"
 #include "vita/me_sp01_vita.h"
 
@@ -595,7 +596,7 @@ TEST(me_sp01_td_factory_reuses_pawn_controller_and_inventory) {
     CHECK_EQ(read_int_prop(w, node(8168), "DeathCount"), 0);
 
     // Check membership and succession through the same natives used by
-    // the factories. A duplicate add must not change the order.
+    // the factories.
     auto* second = w.get_object(b, "Controller");
     auto* third = w.get_object(replacement, "Controller");
     CHECK(second && third);
@@ -605,9 +606,12 @@ TEST(me_sp01_td_factory_reuses_pawn_controller_and_inventory) {
     };
     change("AddMember", second);
     change("AddMember", third);
-    change("AddMember", second);
     CHECK_EQ(count(new_team, "Members"), 3);
+    // A second add tells him again (0x0122cb10), and OnNewTeam of the script first takes him out of the team he has.
+    change("AddMember", second);
+    CHECK_EQ(count(new_team, "Members"), 2);
     change("RemoveMember", second);
+    CHECK_EQ(count(new_team, "Members"), 2);
     CHECK(w.get_object(new_team, "Leader") == ctrl);
     change("RemoveMember", ctrl);
     CHECK(w.get_object(new_team, "Leader") == third);
@@ -646,7 +650,7 @@ constexpr int kSetup = 11;
 void patrol_case(const std::function<void(World&, sp01::Session&, Object*)>& run) {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* stage = std::getenv("ME_SP01_STAGE");
-    if (!data && !stage) return;
+    if (!data && !stage) { amrtest::skip("needs ME_SP01_DATA and ME_SP01_STAGE"); return; }
     if (!data || !stage) throw std::runtime_error("SP01 data and stage must be paired");
     const std::string root(stage);
     const auto levels = sp01::read_levels(root + "/zone0.levels");
@@ -773,6 +777,89 @@ TEST(me_sp01_targeting_uses_visible_list_pawn_and_camera_frames) {
         std::memcpy(const_cast<uint8_t*>(loc), &offset, sizeof offset);
         CHECK(!target("GetAATarget", 100.f));
         CHECK(target("GetMeleeTarget", 100.f) == first);
+    });
+}
+
+TEST(me_campaign_taser_selection) {
+    patrol_case([](World& w, sp01::Session& s, Object* player) {
+        for (int id : {8169, 8157, 8172, 8171}) CHECK(w.kismet()->activate_input(pt2(w, id), 0));
+        patrol_ticks(s, 7 + kSetup);
+        auto* bot = w.get_object(w.get_object(pt2(w, 8521), "ObjValue"), "Controller");
+        auto* mgr = w.get_object(bot, "AIManager");
+        auto* first = pt2(w, 7845);
+        auto* second = pt2(w, 7850);
+        if (!bot || !mgr) throw std::runtime_error("missing pursuit query fixture");
+        const auto origin = w.get_vec(first, "Location");
+        w.set_object(w.world_info(), "NavigationPointList", first);
+        w.set_object(first, "nextNavigationPoint", second);
+        w.set_object(second, "nextNavigationPoint", nullptr);
+        w.set_vec(second, "Location", origin);
+        w.set_float(w.world_info(), "TimeSeconds", 10.f);
+        w.set_vec(mgr, "PlayerViewpointLocation",
+                  {origin.x, origin.y, origin.z + 94.f - w.get_float(bot, "PlayerLookAtOffsetZ")});
+        auto query = [&](float range, float height, bool expected, Object* target, bool reset = true) {
+            if (reset) put_int(mgr->props + w.prop_of(mgr, "TaserSpotSearchesThisFrame")->offset, 0);
+            CHECK(w.event_parms(mgr, "FindBestTaserSpot", [&](Function* fn, uint8_t* args) {
+                auto arg = [&](const char* name, auto value) {
+                    auto* p = fn->find_prop(names().make(name));
+                    if (!p || p->size() != sizeof value) throw std::runtime_error(name);
+                    std::memcpy(args + p->offset, &value, sizeof value);
+                };
+                arg("C", bot);
+                arg("np", second);
+                arg("Point", Vec3{origin.x, origin.y, origin.z - 10.f});
+                arg("NetworkID", read_int_prop(w, first, "NetworkID"));
+                arg("MaxDist", range);
+                arg("MaxDistZ", height);
+            }, [&](Function* fn, const uint8_t* args) {
+                Object* point = nullptr;
+                std::memcpy(&point, args + fn->find_prop(names().make("np"))->offset, sizeof point);
+                CHECK(point == target);
+                CHECK(bool_get(fn->return_prop, args + fn->return_prop->offset) == expected);
+            }, true));
+        };
+        query(10, 11, false, nullptr);
+        query(11, 10, false, nullptr);
+        query(11, 11, true, first);
+        query(11, 11, true, nullptr, false);
+        w.set_object(bot, "Player", nullptr);
+        query(11, 11, true, nullptr);
+        CHECK_EQ(w.get_float(first, "IgnoreAsTaserSpotTimeStamp"), 10.f);
+        w.set_object(bot, "Player", player);
+        w.set_float(w.world_info(), "TimeSeconds", 13.f);
+        query(11, 11, true, second);
+        w.set_object(second, "AnchoredPawn", player);
+        query(11, 11, false, nullptr);
+        w.set_float(w.world_info(), "TimeSeconds", 13.01f);
+        query(11, 11, true, first);
+
+        // The pursuit state's fallback rejects a peer's goal and checks
+        // horizontal separation even when that pawn is on a different floor.
+        auto* peer = w.get_object(w.get_object(pt2(w, 8522), "ObjValue"), "Controller");
+        auto closest = [&](float minimum_z) {
+            Object* found = nullptr;
+            CHECK(w.event_parms(bot, "GetNavpointClosestToPoint", [&](Function* fn, uint8_t* args) {
+                const Vec3 point{origin.x, origin.y, origin.z - 10.f};
+                auto arg = [&](const char* name) { return args + fn->find_prop(names().make(name))->offset; };
+                std::memcpy(arg("Point"), &point, sizeof point);
+                put_int(arg("NetworkID"), read_int_prop(w, first, "NetworkID"));
+                put_float(arg("MaxDist"), 11.f);
+                put_float(arg("MaxDistZ"), 11.f);
+                put_float(arg("MinDistZ"), minimum_z);
+            }, [&](Function* fn, const uint8_t* args) {
+                std::memcpy(&found, args + fn->return_prop->offset, sizeof found);
+            }, true));
+            return found;
+        };
+        CHECK(closest(10.f) == nullptr);
+        CHECK(closest(9.f) == first);
+        w.set_object(peer, "MoveGoal", first);
+        CHECK(closest(9.f) == nullptr);
+        w.set_object(peer, "MoveGoal", nullptr);
+        w.set_vec(w.get_object(peer, "Pawn"), "Location", {origin.x + 49.f, origin.y, origin.z + 300.f});
+        CHECK(closest(9.f) == nullptr);
+        w.set_vec(w.get_object(peer, "Pawn"), "Location", {origin.x + 50.f, origin.y, origin.z + 300.f});
+        CHECK(closest(9.f) == first);
     });
 }
 
@@ -2009,6 +2096,8 @@ TEST(me_sp01_bot_directed_routes_and_usage) {
         w.set_vec(pawn, "Velocity", {});
         w.set_object(bot, "PathLimits", nullptr);
         // Compare every write for successful, failed and trivial searches.
+        float last_cost = w.get_float(bot, "RouteDist");
+        auto* last_goal = w.get_object(bot, "RouteGoal");
         for (auto r : routes) {
             auto* start = pt2(w, r.start);
             auto* goal = pt2(w, r.end);
@@ -2034,9 +2123,11 @@ TEST(me_sp01_bot_directed_routes_and_usage) {
                         w.get_float(bot, "RouteDist"), w.get_float(pawn, "NextPathRadius"));
             CHECK(first == (r.first ? pt2(w, r.first) : nullptr));
             CHECK_EQ(cache.array().num, r.hops);
-            CHECK_NEAR(w.get_float(bot, "RouteDist"), r.cost, .01);
+            // A search that fails leaves both as they were: only 0x011ef6a0, for a route found, writes them.
+            if (r.hops) last_cost = r.cost, last_goal = goal;
+            CHECK_NEAR(w.get_float(bot, "RouteDist"), last_cost, .01);
             CHECK_NEAR(w.get_float(pawn, "NextPathRadius"), r.radius, .01);
-            CHECK(w.get_object(bot, "RouteGoal") == (r.hops ? goal : nullptr));
+            CHECK(w.get_object(bot, "RouteGoal") == last_goal);
             if (!first || !r.hops) continue;
             CHECK(cache.element(0).object() == first);
             CHECK(cache.element(r.hops - 1).object() == goal);
@@ -2074,6 +2165,14 @@ TEST(me_sp01_bot_directed_routes_and_usage) {
 // controller must produce the distances/directions the scripts consume, and
 // the firing-state classification must follow the PC rules (combat range at
 // 800 units with the default combat weapon table).
+// The first tick of the chapter starts the intro, which hangs her on a helicopter (0x00d1d770 puts her on its bone). A test of
+// the roof plays without it.
+static void without_intro(World& w) {
+    for (auto* seq : w.kismet()->sequences())
+        for (auto* op : w.kismet()->sequence_objects(seq))
+            if (op && apt::is_a(op, "SeqEvent_RemoteEvent") && w.get_name(op, "EventName") == names().make("IntroCS")) w.set_bool(op, "bEnabled", false);
+}
+
 TEST(me_sp01_bot_combat_distances_and_firing_state) {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* stage = std::getenv("ME_SP01_STAGE");
@@ -2089,6 +2188,7 @@ TEST(me_sp01_bot_combat_distances_and_firing_state) {
     const auto game = session.start();
     CHECK(game.error.empty());
     auto& w = session.scene.world;
+    without_intro(w);
     auto& k = *w.kismet();
 
     stream_factory_floor(session);
@@ -2236,6 +2336,7 @@ TEST(me_sp01_bot_damage_death_and_player_regen) {
     const auto game = session.start();
     CHECK(game.error.empty());
     auto& w = session.scene.world;
+    me_keep_story_input(w);
     auto& k = *w.kismet();
 
     auto* base = w.linker().find_class("Engine.SeqAct_ActorFactory");
@@ -5169,7 +5270,10 @@ void pursuit_obstacles(const char* chapter, const char* save, bool jumps, int ex
     if (!game.resume_checkpoint(save, why)) throw std::runtime_error(why);
     struct Crossing {
         Object *pawn, *spec, *goal;
+        std::vector<Object*> later;  // the nodes of his route after the goal
         bool started = false, finish = false, fell = false, landed = false;
+        bool beside = false;         // the last tick that his place was taken, he stood beside the goal
+        int placed = 0;              // that tick
     };
     std::vector<Crossing> crossings;
     auto* pursuit = w.linker().find_class("TdSpContent.TdBotPawn_PursuitCop");
@@ -5190,7 +5294,17 @@ void pursuit_obstacles(const char* chapter, const char* save, bool jumps, int ex
                 (!jumps || w.get_bool(spec, "MustJump")) &&
                 std::none_of(crossings.begin(), crossings.end(), [&](const Crossing& c) {
                     return c.pawn == pawn && c.spec == spec;
-                })) crossings.push_back({pawn, spec, goal});
+                })) {
+                Crossing c{pawn, spec, goal};
+                const auto route = apt::property(bot, "RouteCache");
+                bool after = false;
+                for (int i = 0; i < route.array().num; ++i) {
+                    auto* node = route.element(i).object();
+                    if (after && node) c.later.push_back(node);
+                    after |= node == goal;
+                }
+                crossings.push_back(c);
+            }
             for (auto& c : crossings) {
                 if (c.pawn != pawn || c.landed) continue;
                 if (c.spec == spec && goal == c.goal && anchor != c.goal && move &&
@@ -5199,10 +5313,23 @@ void pursuit_obstacles(const char* chapter, const char* save, bool jumps, int ex
                 if (move && apt::is_a(move, "TdMove_FallingBot")) c.fell = true;
                 if (move && apt::is_a(move, jumps ? "TdMove_BotLanding" : "TdMove_GrabPullUpBot"))
                     c.finish = true;
-                if (c.finish && !c.fell && anchor == c.goal && w.get_byte(pawn, "Physics") == 1) {
+                // The end of a landing can drop two nodes in one tick, the goal of the jump and the next one: the PC asks
+                // twice in the same poll (0x00ef8370, 0x00fa7b00), first for the jump (0x011ef480), then for the landing
+                // (0x011efca0). His anchor is then a later node of the route, and he goes on to another one. In that same
+                // tick 0x01237090 can put a policeman whom she does not see on that later node, hundreds of units away. So
+                // his place is taken on the last tick of the landing, and his anchor on that tick or the next one.
+                const bool on_foot = w.get_byte(pawn, "Physics") == 1;
+                const bool landing = move && apt::is_a(move, "TdMove_BotLanding");
+                if (on_foot && (landing || !jumps)) {
                     const auto p = w.get_vec(pawn, "Location"), q = w.get_vec(c.goal, "Location");
                     const auto extent = actor_shape(w, pawn).half_extent;
-                    c.landed = std::abs(p.z - q.z) < extent.z && std::hypot(p.x - q.x, p.y - q.y) < 2 * extent.z;
+                    c.beside = std::abs(p.z - q.z) < extent.z && std::hypot(p.x - q.x, p.y - q.y) < 2 * extent.z;
+                    c.placed = frame;
+                }
+                const bool passed_on = jumps && goal != c.goal &&
+                                       std::find(c.later.begin(), c.later.end(), anchor) != c.later.end();
+                if (c.finish && !c.fell && (anchor == c.goal || passed_on) && on_foot) {
+                    c.landed = c.beside && c.placed >= frame - 1;
                 }
             }
         }

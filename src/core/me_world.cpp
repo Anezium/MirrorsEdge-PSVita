@@ -570,46 +570,9 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
     register_engine_actor_natives(*runtime_.vm, world);
     register_anim_natives(*runtime_.vm, world);
     register_audio_natives(*runtime_.vm, world);
-    // Warm compressed leaves before the first jump. Range checks and the
-    // authored random selection still run at playback.
-    if (auto* audio = audio_instance(*runtime_.vm); audio && audio->ready()) {
-        for (const char* path : {"A_Material_Footstep.Concrete._08_Female_FootStepLandSoft",
-                                 "A_Ambience_Wind.Wind.WindHard",
-                                 "A_Ambience_Construction.Hammering.Hammering_02",
-                                 "A_Character_Female_01.Oral_Impact.Hard"}) {
-            if (!audio->preload_cue(lk.find(path, "SoundCue"))) {
-                error = std::string("cannot preload SP00 cue: ") + path;
-                return false;
-            }
-        }
-        // The fall, vent and lower stair routes cross several ambient radii
-        // in one tick. Celeste's dialogue and movement also start together.
-        // Keep partial banks playable if one of these optional cues is absent.
-        for (const char* path : {"A_Ambience_Animals.Dogs.Bark_Distance_02",
-                                 "A_Ambience_Animals.Pigeons.Pigeons",
-                                 "A_Ambience_Construction.JackHammer.JackHammer_03",
-                                 "A_Prop_AC.A_Prop_ACSmallRattle",
-                                 "A_Prop_AC.A_Prop_ACFridgeLiteQuiet",
-                                 "A_Prop_AC.A_Prop_ACAiry",
-                                 "A_Material_Footstep.Concrete._11_Female_FootStepSlide",
-                                 "A_Prop_AirValve.A_Prop_AirValve",
-                                 "A_Prop_Cistern.A_Prop_Cistern",
-                                 "A_Prop_Vend.A_Prop_Vend",
-                                 "A_Prop_AC.A_Prop_FanLarge200",
-                                 "A_VO_SP00_CUE.Single.A_VO_SP00_Hint_4_1_Celeste_Cue",
-                                 "A_VO_SP00_CUE.Single.A_VO_SP00_Hint_4_2_Merc_Cue",
-                                 "A_VO_SP00_CUE.Single.A_VO_SP00_Hint_5_1_Celeste_Cue",
-                                 "A_SP00.Celeste.Animation01",
-                                 "A_SP00.Celeste.Animation02"}) {
-            if (!audio->preload_cue(lk.find(path, "SoundCue")))
-                world.note_once(std::string("SP00 optional audio preload missed ") + path);
-        }
-        // Tutorial_p exports a cue with the same object path. The stairwell
-        // actor points to Tutorial_Art, whose waves have separate cache keys.
-        const char* hum = "Tutorial_Art.A_Prop_ElecHum.A_Prop_ElecHum";
-        if (!audio->preload_cue(audio->find_cue(hum)))
-            world.note_once(std::string("SP00 optional audio preload missed ") + hum);
-    }
+    // The plan of the cook, in its order. Without one a sound is read when it starts.
+    if (auto* audio = audio_instance(*runtime_.vm); audio && audio->ready() && !audio->preload_zone(0))
+        world.note_once("the sound bank has no plan");
     register_me_pc_startup_natives(*runtime_.vm);
     register_me_gameplay_natives(*runtime_.vm);
     register_me_player_natives(*runtime_.vm);
@@ -760,8 +723,9 @@ bool MeWorld::tick_pad(const PadSample& sample) {
 }
 
 bool MeWorld::player_view(PlayerCameraPOV& view, std::string& error) {
-    if (!world.event_errors().empty()) error = world.event_errors().begin()->first;
-    else if (!runtime_.vm->missing_natives().empty()) error = "missing " + *runtime_.vm->missing_natives().begin();
+    const bool strict = runtime_.vm->strict();
+    if (strict && !world.event_errors().empty()) error = world.event_errors().begin()->first;
+    else if (strict && !runtime_.vm->missing_natives().empty()) error = "missing " + *runtime_.vm->missing_natives().begin();
     else if (auto failures = take_native_export_errors(); !failures.empty()) error = failures.front();
     else if (!player_ || world.local_player() != player_.get()) error = "missing active player";
     else {
@@ -784,6 +748,16 @@ MeHudLiveTelemetry MeWorld::hud_telemetry() {
     LocalPlayer* lp = world.local_player();
     if (!lp) return out;
     out.fade = me_screen_fade(world);
+    if (hit_pictures) out.hit = me_hit_picture(world);
+    PlayerCameraPOV eye;
+    if (speed_blur && lp->camera_pov(&eye)) {
+        auto* info = world.world_info();
+        const float at[3] = {eye.location.x, eye.location.y, eye.location.z};
+        float look[3];
+        rot_to_vector(eye.rotation.pitch, eye.rotation.yaw, look);
+        speed_blur_.step({}, at, look, world.get_float(info, "DeltaSeconds") * world.get_float(info, "TdTimeDilation"));
+        out.speed_blur = speed_blur_.amount({});
+    }
     Object* controller = lp->controller();
     Object* pawn = world.get_object(controller, "Pawn");
     if (!world.is_live(pawn)) return out;

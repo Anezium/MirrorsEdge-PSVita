@@ -467,6 +467,9 @@ public:
     Object* resolve(const Package* p, int32_t index) const;
     // Finds an object by dotted path ("Core.Object.Vector"), case-insensitive.
     Object* find(const std::string& path, const char* class_name = nullptr) const;
+    // The export a synthesized asset stands for, once a package that holds it is loaded; else the object itself. A
+    // startup default can name an asset that only the levels carry.
+    Object* loaded_copy(Object* asset, const char* class_name) const;
     Class* find_class(const std::string& path) const;
     Class* find_class(const char* path) const;  // remembers a literal
     Function* find_function(const Class* cls, Name name) const;  // walks states/super chain

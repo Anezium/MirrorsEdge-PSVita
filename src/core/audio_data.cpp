@@ -1151,6 +1151,8 @@ struct Builder {
         c.pitch_multiplier = get_float(o, "PitchMultiplier", 1.0f);
         c.duration = get_float(o, "Duration", 0);
         c.max_concurrent = get_int(o, "MaxConcurrentPlayCount", 0);
+        c.never_above = get_int(o, "AbsoluteMaxConcurrentPlayCount", 0);
+        c.time_to_live = get_float(o, "timeToLive", 0.f);
         c.max_audible_distance = get_float(o, "MaxAudibleDistance", 0);
         c.override_attenuation = get_bool(o, "bOverrideAttenuation", false);
         c.facefx_group = get_str(o, "FaceFXGroupName");
@@ -1485,6 +1487,8 @@ bool audio_capture_cue(Object* cue, AudioCueInfo* out, const AudioImportedWave& 
     out->pitch_multiplier = get_float(cue, "PitchMultiplier", 1.0f);
     out->duration = get_float(cue, "Duration", 0);
     out->max_concurrent = get_int(cue, "MaxConcurrentPlayCount", 0);
+    out->never_above = get_int(cue, "AbsoluteMaxConcurrentPlayCount", 0);
+    out->time_to_live = get_float(cue, "timeToLive", 0.f);
     out->max_audible_distance = get_float(cue, "MaxAudibleDistance", 0);
     out->override_attenuation = get_bool(cue, "bOverrideAttenuation", false);
     out->facefx_group = get_str(cue, "FaceFXGroupName");

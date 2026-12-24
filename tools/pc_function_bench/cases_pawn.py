@@ -361,3 +361,37 @@ case('local_pawn', 0x1254F10, 0x1254F6A, 'src/core/kismet.cpp:5928', {'self': 'S
      [F('man.Pawn', 'r:guard'), F('player.Pawn', 'r:pawn'), F('player.bIsPlayer', 'b', choices=[1]), F('player.bDeleteMe', 'b', choices=[0]), F('man.bDeleteMe', 'b', choices=[0])], [('self.ObjValue', 'r:pawn')], title='USeqVar_TdLocalPawn::vf_16C', args=[0], host_args=[], host='local_pawn',
      refs={'man.NextController': 'player'}, empty=['player.NextController'], globals={0x1FFBCA4: 0x1000}, code=[(0xB97660, 0xB9766A), (0x11F0180, 0x11F0183)], rows=8,
      stubs={0xB82C60: Stub('UWorld::GetFirstController', 0, lambda m, t, a: m.objects['man'])})
+
+
+# The moves of a pawn: 42 slots, each with the number of a class, or 0 for none. A move is told by its class and by the first slot that has it.
+MOVES = 42
+
+
+def a_move(m, this, args):
+    kind, owner = stack(m), stack(m, 1)
+    made = m.log['made'] = m.log.get('made', 0) + 1
+    at = m.spans_by_label['room'] + 64 * made
+    m.uc.mem_write(at, struct.pack('<II', kind, owner))
+    m.compare(at + 0x3C, 4)
+    return at
+
+
+def room_for_moves(m, this, args):
+    m.uc.mem_write(this + 4, struct.pack('<i', args[0]))
+    return 0
+
+
+def moves_found(m):
+    slots = struct.unpack(f'<{MOVES}I', m.uc.mem_read(m.spans_by_label['slots'], 4 * MOVES))
+    for n, at in enumerate(slots):
+        kind, outer, *_, owner = struct.unpack('<16I', m.uc.mem_read(at, 64)) if at else (0,) * 16
+        m.log[f'got+{4 * n}'] = kind * 100 + slots.index(at) if at else 0
+        m.log[f'whose+{4 * n}'] = int(bool(at) and outer == owner == m.objects['self'])
+    m.uc.mem_write(m.objects['self'] + 0x600, bytes(4))
+
+
+case('moves_made', 0x12BDFD0, 0x12BE0E9, 'src/core/me_player.cpp:67', {'self': 'TdPlayerPawn'}, [F(f'types+{4 * n}', 'i', choices=[1, 2, 3] if n in (4, 40) else [0, 1, 2, 3]) for n in range(MOVES)],
+     [(f'{k}+{4 * n}', 'i') for n in range(MOVES) for k in ('got', 'whose')], title='ATdPawn::InitMoveObjects', args=[], host_args=[],
+     blocks={'types': 4 * MOVES, 'slots': 4 * MOVES, 'room': 64 * (MOVES + 1)}, lists={'self.MoveClasses': ('types', MOVES), 'self.Moves': ('slots', 0)}, scratch={'slots': 4 * MOVES, 'room': 64 * (MOVES + 1)}, readable=['slots', 'room'],
+     stubs={0x1110DD0: Stub('make an object', 0, a_move), 0x12B2710: Stub('only a TdMove', 0, lambda m, this, args: stack(m)), 0x40ADC0: Stub('make room', 3, room_for_moves)},
+     globals={0x20186F4: 0}, setup=lambda m: m.compare(m.objects['self'] + 0x600, 4), sample=1000, after=moves_found, ignored={'self.Moves': 'compared as `got`: the class, and the first slot with the same move'})

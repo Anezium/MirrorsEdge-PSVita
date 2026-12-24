@@ -157,7 +157,7 @@ def near_turn(v, r):
 
 
 ROTATIONS = [F(f'{a}+{4 * k}', 'i', -70000, 70000) for a in ('pawn.Rotation', 'pawn.DesiredRotation', 'bot.DesiredRotation', 'bot.RotationRate') for k in range(3)]
-case('bot_rotation', 0x1232AF0, 0x1232B84, 'src/core/movement.cpp rotation', {**PAWN, 'bot': 'TdAIController', 'focus': 'TdFocusHandler'},
+case('bot_rotation', 0x1232AF0, 0x1232B84, 'src/core/movement.cpp rotation', {**PAWN, 'bot': 'TdAIController', 'focus': 'TdFocusHandler', 'body': 'CylinderComponent'},
      [F('dt', 'f', .001, .1), F('pawn.ThisTick', 'f', .001, .1, edges=[0]), F('focus.CurrentFocus', 'y', 0, 6), *ROTATIONS, F('bot.bForceDesiredRotation', 'b'), F('pawn.bRollToDesired', 'b', choices=[0, 0, 0, 1]), F('pawn.bCrawler', 'b', choices=[0]),
       F('pawn.Physics', 'y', 0, 13), F('pawn.OnLadder', 'r:focus', choices=[0]), F('pawn.DeltaRotation', 'i', -900, 900)],
      [*[(f'pawn.{a}+{4 * k}', 'i') for a in ('Rotation', 'DesiredRotation') for k in range(3)], ('pawn.DeltaRotation', 'i')], title='ATdBotPawn::physicsRotation', this='pawn', args=['dt', 0, 0, 0], host_args=[], shape=near_turn,

@@ -796,6 +796,19 @@ Object* Linker::find(const std::string& path, const char* class_name) const {
     return list[0];
 }
 
+Object* Linker::loaded_copy(Object* asset, const char* class_name) const {
+    if (!asset || !asset->synthesized) return asset;
+    size_t count = 0;
+    Object* const* list = by_path_.lookup(NameTable::lower(asset->path()), &count);
+    for (size_t i = 0; i < count; ++i) {
+        Object* o = list[i];
+        if (!o->synthesized && o->package && o->export_index >= 0 && !(o->lifetime & kLeft) && o->cls &&
+            names().str(o->cls->name) == class_name)
+            return o;
+    }
+    return asset;
+}
+
 Class* Linker::find_class(const std::string& path) const {
     Object* o = find(path, "Class");
     return o && o->kind == ObjKind::Class ? static_cast<Class*>(o) : nullptr;

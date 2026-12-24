@@ -1422,6 +1422,12 @@ const Mat4* Sp01VitaCharacters::draw_carry(size_t slot) const {
     return row < live_npcs_.size() && live_npcs_[row].carried ? &live_npcs_[row].carry : nullptr;
 }
 
+float Sp01VitaCharacters::draw_red(size_t slot) const {
+    if (slot < kPlayerWeapon || slot >= kFirstProp) return 0.f;
+    const auto* pose = weapons_[slot - kPlayerWeapon].pose;
+    return pose ? pose->red : 0.f;
+}
+
 int Sp01VitaCharacters::draw_mesh(size_t slot) const {
     if (slot < kMaxLiveNpcs)
         return slot < live_npcs_.size() && live_npcs_[slot].visible
@@ -1715,6 +1721,7 @@ bool Sp01VitaSession::boot(const Sp01VitaOptions& options, std::string& error) {
             throw std::runtime_error("wrong chapter startup manifest");
         if (zone_texture_dir(0).empty()) throw std::runtime_error("invalid chapter texture directory");
         sp01::boot(runtime_, options.root, first + "/plain", levels_, options.language);
+        runtime_.vm->set_strict(options.strict_scripts);
         if (!read_me_post(runtime_.linker, chapter_->persistent, post_, error)) return false;
         story_ = std::make_unique<sp01::Session>(runtime_);
         audio_.set_heard(options.heard);
@@ -1723,14 +1730,15 @@ bool Sp01VitaSession::boot(const Sp01VitaOptions& options, std::string& error) {
             return false;
         }
         if (edge()) story_->prepare(levels_, stage_);
-        else {
-            prepare_chapter_content();
-            auto* mix = audio_instance(*runtime_.vm);
-            if (!mix) throw std::runtime_error("missing chapter mixer");
-            const auto* cp = chapter_->checkpoint(options.audio_checkpoint);
-            audio_zone_ = cp ? cp->zone : 0;
-            if (!mix->preload_zone(audio_zone_)) warm_legacy_bank(*mix, *chapter_);
-        }
+        else prepare_chapter_content();
+        auto* mix = audio_instance(*runtime_.vm);
+        if (!mix) throw std::runtime_error("missing chapter mixer");
+        const auto* cp = chapter_->checkpoint(options.audio_checkpoint);
+        audio_zone_ = cp ? cp->zone : 0;
+        // A zone can have a bank of its own, which opens with its scene.
+        const auto bank = zone_audio_dir(int(audio_zone_));
+        if ((bank.empty() || bank == zone_audio_dir(0)) && !mix->preload_zone(audio_zone_))
+            warm_legacy_bank(*mix, *chapter_);
         if (options.hud)
             story_->enable_hud(options.language == "FRA" ? MeHudLanguage::FRA : MeHudLanguage::INT);
         // Offscreen intro and checkpoint ticks run before scene upload. They
@@ -1799,23 +1807,6 @@ bool Sp01VitaSession::resume_checkpoint(const std::string& name, std::string& er
             }
             poll_stream_events();
             return true;
-        }
-        // These checkpoints enter the middle of the first roof. Warm
-        // their approach only when a save starts beside the balance beam.
-        if (auto* mix = audio_instance(*runtime_.vm); mix && mix->ready()) {
-            if (name == "Before_Balance_Walk") {
-                mix->preload_optional_cues({
-                    "Edge_Pt1_Bac.A_Prop_AC.A_Prop_ACLargeRattle",
-                    "Edge_Pt1_Bac.A_Prop_AC.A_Prop_FanLarge230",
-                    "Edge_Pt1_Bac.A_Prop_Vend.A_Prop_Vend",
-                    "TdGame.A_Material_Footstep.Metal._08_Female_FootStepLandSoft",
-                });
-            } else if (name == "After_Balance_Walk") {
-                mix->preload_optional_cues({
-                    "Edge_Pt1_Art.A_Prop_Cistern.A_Prop_Cistern",
-                    "Edge_Pt1.A_Prop_ElecHum.A_Prop_ElecTransformerInt",
-                });
-            }
         }
         poll_stream_events();
         if (story_->streaming->level_loaded("Edge_Pt2") && !pending_zone_swap()) {
@@ -2196,114 +2187,10 @@ bool Sp01VitaSession::restart_audio(const std::string& dir, std::string& error) 
     // Prime activation counts before the first tick only for packages
     // containing the polled actions. CrossFadeMusicTracks runs in Kismet.
     if (mix && mix->needs_kismet_poll()) audio_poll_kismet();
-    // Continue may open Pt2 at any checkpoint. Each music track takes
-    // nearly 3 MB. Warm the ones the restored sequences actually request.
-    if (mix && mix->ready() && dir == zone_audio_dir(Sp01RenderZone::Zone2)) {
-        const auto checkpoint = story_->active_checkpoint();
-        // Construct long cue names directly in the set. A list of temporary
-        // strings otherwise allocates and copies each name during the swap.
-        std::set<std::string> cues;
-        auto add = [&](std::initializer_list<const char*> names) {
-            for (const char* name : names) cues.emplace(name);
-        };
-        add({
-            "Edge_Pt2_Aud.A_Ambience_Vehicles.VehiclePacks.VehiclePack_01",
-            "Edge_Pt2_Aud.A_Ambience_Cops.Sirens_Distance.Sirens_Distance_01",
-            "TdGame.A_Character_Effects.Movement.RunWind",
-            "TdGame.A_Character_Female_01.Body.BodyFall",
-            "TdGame.A_Character_Female_01.Cloth.Run",
-            "TdGame.A_Character_Female_01.Cloth.Walk",
-            "TdGame.A_Material_Footstep.Metal._03_Female_FootStepRun",
-            "TdGame.A_Material_Footstep.Concrete._01_Female_FootStepSneak",
-            "TdGame.A_Material_Footstep.Concrete._02_Female_FootStepWalk",
-            "TdGame.A_Material_Footstep.Concrete._05_Female_FootStepSprintRelease",
-            "TdGame.A_Character_Female_01.Oral_Impact.Hard",
-            "TdGame.A_Material_Footstep.Concrete._08_Female_FootStepLandSoft",
-            "TdGame.A_Material_Footstep.Concrete._11_Female_FootStepSlide",
-        });
-        if (checkpoint == "Cops") {
-            add({
-                "Edge_SB01_Mus_.A_M_SP01A.Music.ambience_01",
-                "Edge_SB01_Mus_.A_M_SP01A.Music.chase_01",
-                "Edge_Pt1-Pt2_Aud.A_Prop_AirVent.A_Prop_AirVent_Indoor",
-                "Edge_Pt1-Pt2_Aud.A_Prop_AirVent.A_Prop_AirVent_Low_Indoor",
-                "Edge_Pt1-Pt2_Aud.A_Prop_AirVent.A_Prop_AirVentRattle",
-                "Edge_Pt1-Pt2_Slc.A_Prop_ElecHum.A_Prop_LightHum",
-                "Edge_Pt2_Art.A_Prop_ElecHum.A_Prop_ADHum",
-                "Edge_Pt2_Art.A_Prop_Vend.A_Prop_Vend",
-                "Edge_Pt2_Spt.A_VO_SP01_1_CUE.Single.A_VO_SP01_1_7_1_Cop_Cue",
-                "TdGame.A_Character_Female_01.Breath_Soft.Breath_Soft_Long_Out",
-                "TdGame.A_Character_Female_01.Oral_Impact.Soft",
-            });
-        } else if (checkpoint == "Rooftop_Action") {
-            // The chase reaches the pistol encounter, wall run and vents
-            // before the next checkpoint. Include all their random variants.
-            add({
-                "Edge_SB01_Mus_.A_M_SP01A.Music.chase_01",
-                "Edge_Pt1-Pt2_Aud.A_Prop_AirVent.A_Prop_AirVent_Low_Indoor",
-                "Edge_Pt2.A_Prop_Cistern.A_Prop_Cistern",
-                "Edge_Pt2.A_Prop_AC.A_Prop_ACAiry",
-                "Edge_Pt2.A_Prop_AC.A_Prop_ACBoxy",
-                "Edge_Pt2.A_Prop_AC.A_Prop_ACSmallRattle",
-                "Edge_Pt2.A_Prop_AC.A_Prop_FanLarge200",
-                "Edge_Pt2.A_Prop_AirVent.A_Prop_AirVentRattle",
-                "Edge_Pt2.A_Prop_AirVent.A_Prop_AirVentTonal",
-                "Edge_Pt2_Art.A_Prop_AC.A_Prop_ACSmallRattle",
-                "Edge_Pt2_Art.A_Prop_AirValve.A_Prop_AirValve",
-                "Edge_Pt2_Art.A_Prop_AirVent.A_Prop_AirVent",
-                "Edge_Pt2_Art.A_Prop_AirVent.A_Prop_AirVentTonal",
-                "Edge_Pt2_Art.A_Prop_Vend.A_Prop_Vend",
-                "Edge_Pt2_Aud.A_Ambience_Wind.Wind.Wind",
-                "Edge_Pt2_Spt.A_Props_Interactive.Doors.Door_Breach",
-                "Edge_Pt2_Spt.A_Props_Interactive.Doors.Door_Hit",
-                "Edge_Pt2_Spt.A_WP_Pistol_Colt1911.Fire.Fire3P",
-                "Edge_Pt2_Spt.A_WP_Pistol_Colt1911.Reverb.Reverb3P",
-                "TdGame.A_Effects_Bullet_Bys.BulletBy.9mm_BulletBy",
-                "TdGame.A_Bodyfalls.Faith.Death_Fall",
-                "TdGame.A_Bodyfalls.Faith.Death_Impact",
-                "TdGame.A_Character_Female_01.Cloth.Crouch",
-                "TdGame.A_Character_Female_01.Oral_Impact.Medium",
-                "TdGame.A_Character_Female_01.Oral_Impact.Soft",
-                "TdGame.A_Character_Female_01.Oral_Strain.Medium",
-                "TdGame.A_Character_Female_01.Oral_Strain.Soft",
-                "TdGame.A_Material_Footstep.Concrete._06_Female_FootStepWallRun",
-                "TdGame.A_Material_Handstep.Concrete._21_Female_HandStepSoft",
-                "TdGame.A_Material_Handstep.Concrete._22_Female_HandStepMedium",
-                "TdGame.A_Material_Handstep.Concrete._23_Female_HandStepHard",
-            });
-        } else if (checkpoint == "SWAT_Response" || checkpoint == "SWAT_Response2") {
-            add({
-                "Edge_SB01_Mus_.A_M_SP01A.Music.ambience_01",
-                "Edge_Pt2.A_Material_Footstep.MetalGantry._02_Female_FootStepWalk",
-                "Edge_Pt2.A_Material_Footstep.MetalGantry._05_Female_FootStepSprintRelease",
-                "Edge_Pt2.A_Material_Footstep.MetalGantry._08_Female_FootStepLandSoft",
-                "Edge_Pt2.A_Material_Footstep.MetalGantry._11_Female_FootStepSlide",
-                "Edge_Pt2.A_Prop_AC.A_Prop_ACLargeRattle_Indoor",
-                "Edge_Pt2_Art.A_Prop_AC.A_Prop_ACLargeRattle",
-                "Edge_Pt2_Art.A_Prop_AC.A_Prop_FanLarge200",
-                "Edge_Pt2_Art.A_Prop_AC.A_Prop_FanLarge230",
-                "Edge_Pt2_Aud.A_Prop_AC.A_Prop_FanLarge230",
-                "Edge_Pt2_Spt.A_VO_SP01_1_CUE.Single.A_VO_SP01_1_13_1_Merc_Cue",
-                "Edge_Pt2_Spt.A_VO_SP01_1_CUE.Single.A_VO_SP01_1_14_1_Celeste_Cue",
-            });
-        } else {
-            add({
-                "Edge_SB01_Mus_.A_M_SP01A.Music.ambience_011",
-                "Edge_Pt1-Pt2_Aud.A_Ambience_Wind.Wind.WindHard",
-                "Edge_Pt1-Pt2_Aud.A_Prop_AirVent.A_Prop_AirVentRattle",
-                "Edge_Pt2_Aud.A_Ambience_Wind.Wind.Wind",
-                "Edge_Pt2_Spt.A_VO_SP01_1_CUE.Single.A_VO_SP01_1_5_1_Merc_Cue",
-                "Edge_Pt1-Pt2_Aud.A_Prop_AirVent.A_Prop_AirVent_Indoor",
-                "Edge_Pt1-Pt2_Aud.A_Prop_AirVent.A_Prop_AirVent_Low_Indoor",
-                "Edge_Pt1-Pt2_Aud.A_SpeedPreFab.A_Pillars.Big",
-                "Edge_Pt1-Pt2_Slc_Lgts.A_Prop_ElecHum.A_Prop_LightHum",
-                "Edge_Pt2_Art.A_Prop_AC.A_Prop_FanLarge200",
-                "Edge_Pt2_Art.A_Prop_ElecHum.A_Prop_ADHum",
-                "Edge_Pt2_Art.A_Prop_Vend.A_Prop_Vend",
-                "Edge_Pt2_Spt.A_Props_Interactive.Doors.Door_Hit",
-            });
-        }
-        mix->preload_optional_cues(std::move(cues));
+    // The reader warms the zone of this bank, in the order of the cook.
+    if (mix && mix->ready()) {
+        audio_zone_ = dir == zone_audio_dir(Sp01RenderZone::Zone2) ? 2 : 0;
+        if (!mix->preload_zone(audio_zone_)) warm_legacy_bank(*mix, *chapter_);
     }
     const auto configured = Clock::now();
     if (!audio_.bind()) {
