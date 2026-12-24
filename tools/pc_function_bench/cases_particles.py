@@ -175,7 +175,7 @@ CHANCE = 0x2027FB0
 CASES.append(Case('particle_direction', 0xD6B830, 0xD6B9BD, 'src/core/particle_cylinder.h:primitive_direction', {'self': 'ParticleModuleLocationPrimitiveSphere'},
     [F('state', 'i', 0, 2000000000, far=False), *[F(f'self.{sign}_{k}', 'b') for k in 'XYZ' for sign in ('Positive', 'Negative')]],
     [*[(f'way+{4 * k}', 'f') for k in range(3)], ('state', 'i')], title='UParticleModuleLocationPrimitiveBase::DetermineUnitDirection', args=[0, '&way'], host_args=[], blocks={'way': 12},
-    scratch={CHANCE: 4}, setup=lambda m: m.uc.mem_write(CHANCE, struct.pack('<I', m.log['values']['state'])), after=lambda m: m.log.update(state=struct.unpack('<I', m.uc.mem_read(CHANCE, 4))[0])))
+    globals={CHANCE: 0}, scratch={CHANCE: 4}, setup=lambda m: m.uc.mem_write(CHANCE, struct.pack('<I', m.log['values']['state'])), after=lambda m: m.log.update(state=struct.unpack('<I', m.uc.mem_read(CHANCE, 4))[0])))
 
 
 # What a module makes of the speed, the size and the turn of a particle. The number of the distribution comes from the case.
