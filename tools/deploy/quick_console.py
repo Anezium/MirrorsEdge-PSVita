@@ -255,6 +255,10 @@ def collect(console, work, plan, side):
     (folder / "frames.bin").write_bytes(console.get(match[1].decode()) or b"")
     result = metrics(folder, plan)
     result["seconds"] = round(time.time() - saved["armed"], 1)
+    # The game goes on after these, the run does not count.
+    result["script_errors"] = sorted({m.decode("utf-8", "replace").strip() for m in re.findall(rb"script error: ([^\n]*)", log)})
+    if result["script_errors"]:
+        result["result"] = "script"
     saved["results"][run] = result
     saved["completed"] = run
     write(work / "active.json", saved)
@@ -263,5 +267,8 @@ def collect(console, work, plan, side):
     for name, r in saved["results"].items():
         print(f"{name:24} {r['result']:7} {r['ticks']:6} {r['fps']:6.2f} {r['freezes']:10} "
               f"{r['deaths']:7} {r['seconds']:8.1f}  {folder.parent / name / 'boot.log'}")
+    for name, r in saved["results"].items():
+        for text in r.get("script_errors", ()):
+            print(f"FAILED {name}: script error: {text}")
     if any(r["result"] != "window" for r in saved["results"].values()):
         print("Route stopped early or failed. Do not count as a complete timed comparison.")
