@@ -5321,7 +5321,100 @@ TEST(me_campaign_walks_out_of_the_unit_beside_the_pipes) {
 #endif
 }
 
+// Who starts the people of chapter 1. The street of the start and the plaza have them as soon as their level is
+// there. The station has nobody until the player touches its triggers, and never everybody at once.
+TEST(me_sp01_kismet_ai_flight_crowd_starts) {
+    const auto spawned = [](World& w, const char* package, std::vector<int> only) {
+        int people = 0;
+        auto* type = w.linker().find_class("Engine.SeqAct_CrowdSpawner");
+        for (auto* o : w.linker().objects()) {
+            if (!o || !o->cls || !o->props || !o->is_a(type) || !o->package || o->package->name() != package) continue;
+            const auto path = o->path();
+            const int number = std::atoi(path.c_str() + path.rfind('_') + 1);
+            if (!only.empty() && std::find(only.begin(), only.end(), number) == only.end()) continue;
+            const auto list = apt::property(o, "SpawnedList");
+            for (int i = 0; i < list.array().num; ++i) people += w.is_live(list.element(i).object());
+        }
+        return people;
+    };
+    const auto run = [](World& w, float seconds) { for (int i = 0; i < int(seconds * 60); ++i) w.tick(1.f / 60); };
+
+    flight_world(7, [&](sp01::Session& session, const GameStartup& game) {
+        auto& w = session.scene.world;
+        const auto people = [&](std::vector<int> only) { return spawned(w, "Escape_St1_LW", std::move(only)); };
+        const auto touch = [&](const char* trigger) {
+            Object* found = nullptr;
+            const std::string end = std::string("PersistentLevel.") + trigger;
+            for (auto* o : w.linker().objects()) {
+                if (!o || !o->cls || !o->props || !o->package || o->package->name() != "Escape_St1_LW") continue;
+                const auto path = o->path();
+                if (path.size() > end.size() && !path.compare(path.size() - end.size(), end.size(), end)) found = o;
+            }
+            CHECK(found);
+            if (!found) return;
+            const auto shape = actor_shape(w, found);
+            const Vec3 back = w.get_vec(game.pawn, "Location");
+            w.set_vec(game.pawn, "Location", shape.location);
+            tick_actor_collision(w, game.pawn);
+            w.set_vec(game.pawn, "Location", back);
+            tick_actor_collision(w, game.pawn);
+        };
+        run(w, 20);
+        CHECK_EQ(live_count(w, "Engine.CrowdAgent"), 0);
+        touch("Trigger_1");  // the way to the station: the street, and the two bridges
+        run(w, 6);
+        CHECK_EQ(people({16}), 10);
+        CHECK_EQ(people({17}), 4);
+        CHECK_EQ(people({18}), 4);
+        CHECK_EQ(people({19}), 2);
+        CHECK_EQ(live_count(w, "Engine.CrowdAgent"), 20);
+        touch("Trigger_2");  // the street stops, and is empty half a second later
+        run(w, 1);
+        CHECK_EQ(people({16, 17}), 0);
+        CHECK_EQ(people({18, 19}), 6);
+        touch("Trigger_4");
+        run(w, .1f);
+        CHECK_EQ(live_count(w, "Engine.CrowdAgent"), 0);
+        touch("Trigger_11");  // the two bridges under the player
+        run(w, 3.5f);
+        CHECK_EQ(people({23}), 5);
+        CHECK_EQ(people({24}), 5);
+        CHECK_EQ(live_count(w, "Engine.CrowdAgent"), 10);
+        touch("Trigger_5");  // one bridge at once, the other after three seconds
+        run(w, .1f);
+        CHECK_EQ(people({24}), 0);
+        CHECK_EQ(people({23}), 5);
+        run(w, 3.5f);
+        CHECK_EQ(live_count(w, "Engine.CrowdAgent"), 0);
+        touch("Trigger_1");  // each trigger works one time
+        run(w, 2);
+        CHECK_EQ(live_count(w, "Engine.CrowdAgent"), 0);
+    });
+    // The PC has the same twelve at the plaza: six in the street, six under the bridge.
+    flight_world(8, [&](sp01::Session& session, const GameStartup&) {
+        auto& w = session.scene.world;
+        run(w, 10);
+        std::vector<CrowdPerson> all;
+        me_crowd_people(w, all);
+        int street = 0, below = 0;
+        for (const auto& who : all) {
+            street += std::fabs(who.at.x + 5480) < 60 && who.at.y > 76000 && who.at.y < 81600 && who.at.z == 224;
+            below += who.at.x > -900 && who.at.x < 5200 && std::fabs(who.at.y - 83420) < 120 && who.at.z == -1424;
+        }
+        CHECK_EQ(all.size(), 12u);
+        CHECK_EQ(street, 6);
+        CHECK_EQ(below, 6);
+    });
+    flight_world(0, [&](sp01::Session& session, const GameStartup&) {
+        auto& w = session.scene.world;
+        run(w, 10);
+        const int people = spawned(w, "Escape_Intro_LW", {});
+        CHECK(people >= 35 && people <= 37);  // one who reached his goal is replaced a moment later
+    });
+}
+
 // Chapter 1, the station: its people walk along the paths, turn to their way and mix the walk and the run.
+// Every spawner is started here by hand, which the game never does: this is the most the walk can meet.
 TEST(me_sp01_kismet_ai_flight_station_crowd_walks) {
     flight_world(7, [](sp01::Session& session, const GameStartup&) {
         auto& w = session.scene.world;
@@ -5381,7 +5474,7 @@ TEST(me_sp01_kismet_ai_flight_no_crowd_by_default) {
 }
 
 // The picture of the station and of the plaza, from the middle of its people. ME_CROWD_CHARACTERS is what
-// me_cook_characters --crowd wrote.
+// me_cook_characters --crowd wrote. Every spawner is started by hand here too.
 TEST(me_sp01_kismet_ai_flight_crowd_drawn) {
     const char* cooked = std::getenv("ME_CROWD_CHARACTERS");
     if (!cooked) return;
