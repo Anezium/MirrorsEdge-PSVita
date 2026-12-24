@@ -30,6 +30,7 @@
 #include "pose_blocks.h"
 #include "me_navigation.h"
 #include <map>
+#include <tuple>
 #include <stdexcept>
 
 #include "perf.h"
@@ -4161,7 +4162,7 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
         stats_.sphyls += stored.sphyls;
         return &stored;
     };
-    std::map<std::pair<Object*, unsigned>, uint32_t> local_mesh_ids;
+    std::map<std::tuple<Object*, unsigned, std::vector<uint32_t>>, uint32_t> local_mesh_ids;
     std::unordered_set<uint32_t> unread_hulls;
     auto add_mesh = [&](Object* mesh, Object* component, const float* matrix,
                         const Vec3& scale, bool blocks_ray, bool blocks_box) {
@@ -4184,11 +4185,16 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
             (mesh_policy && blocks_box ? Group::KdopBox : 0);
         const bool include_mesh = blocks_ray || blocks_box;
         const bool include_prims = prim_ray || prim_box;
+        std::vector<uint32_t> dropped;  // triangles of the mesh that have no area where it stands
+        uint32_t candidate = 0;
         if (include_mesh) for (const MeshData::PrimTri& t : data->tris) {
+            const size_t before = triangles_.size();
             add_transformed(data->verts[size_t(t.a)], data->verts[size_t(t.b)],
                             data->verts[size_t(t.c)], matrix, scale,
                             component ? component->outer : nullptr, component,
                             CollisionSource::StaticMesh, mesh_ray, mesh_box, mesh_complex);
+            if (triangles_.size() == before) dropped.push_back(candidate);
+            ++candidate;
         }
         const size_t mesh_added = triangles_.size() - mesh_before;
         stats_.mesh_triangles += mesh_added;
@@ -4207,6 +4213,8 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
                             data->prim_verts[size_t(flip ? t.b : t.c)], matrix, scale,
                             component ? component->outer : nullptr, component, t.source,
                             prim_ray, prim_box, mesh_policy);
+            if (triangles_.size() == before) dropped.push_back(candidate);
+            ++candidate;
             if (triangles_.size() == before) continue;
             switch (t.source) {
             case CollisionSource::Convex: ++stats_.convex_triangles; break;
@@ -4224,10 +4232,10 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
             alc3::Placement placed{uint32_t(mesh_before), uint32_t(count), UINT32_MAX, {}, scale};
             for (int row = 0; row < 4; ++row)
                 std::copy_n(matrix + row * 4, 3, placed.matrix + row * 3);
-            // ALC1 has already dropped invalid world faces. If any candidate
-            // was rejected, bake the surviving run from the authoritative list.
-            if (count == candidates && count <= alc3::kMeshLimit) {
-                auto entry = local_mesh_ids.emplace(std::make_pair(mesh, mask), uint32_t(cook->meshes.size()));
+            // ALC1 has already dropped invalid world faces. The mesh of a PC placement goes without them, and keeps its
+            // hulls. Elsewhere the surviving run is baked from the authoritative list.
+            if ((count == candidates || mesh->package->summary().is_me()) && candidates <= alc3::kMeshLimit) {
+                auto entry = local_mesh_ids.emplace(std::make_tuple(mesh, mask, dropped), uint32_t(cook->meshes.size()));
                 if (entry.second) {
                     auto& local = cook->meshes.emplace_back();
                     local.reserve(candidates);
@@ -4248,6 +4256,21 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
                          !number_sides(local, (mask & 1) ? data->tris.size() : 0, flip_convex, &hulls))) {
                         hulls.clear();
                         unread_hulls.insert(entry.first->second);
+                    }
+                    if (!dropped.empty()) {
+                        std::vector<uint32_t> now(local.size(), UINT32_MAX);
+                        size_t kept = 0;
+                        for (size_t i = 0; i < local.size(); ++i)
+                            if (!std::binary_search(dropped.begin(), dropped.end(), uint32_t(i))) {
+                                now[i] = uint32_t(kept);
+                                local[kept++] = local[i];
+                            }
+                        local.resize(kept);
+                        for (auto& hull : hulls) {
+                            auto& t = hull.triangles;
+                            for (uint32_t& i : t) i = now[i];
+                            t.erase(std::remove(t.begin(), t.end(), UINT32_MAX), t.end());
+                        }
                     }
                 }
                 placed.local_mesh = entry.first->second;

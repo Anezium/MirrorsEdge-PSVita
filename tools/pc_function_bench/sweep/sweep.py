@@ -16,8 +16,9 @@ ROW = np.dtype([('component', '<i4'), ('mode', '<u4'), ('start', '<f4', 3), ('en
 ANSWER = np.dtype([('hit', '<i4'), ('raw', '<f4'), ('time', '<f4'), ('location', '<f4', 3), ('normal', '<f4', 3), ('inside', '<i4'), ('component', '<i4'), ('source', '<i4')])
 ROUND = np.dtype([('center', '<f4', 3), ('radius', '<f4'), ('half', '<f4'), ('point', '<i4'), ('start', '<f4', 3), ('end', '<f4', 3), ('extent', '<f4', 3)])
 CONTACT = np.dtype([('hit', '<i4'), ('time', '<f4'), ('location', '<f4', 3), ('normal', '<f4', 3)])
-TRACE = 0x26CE  # UTdMove's own check, 0x011f3f40
-MODES = {'move': (0, MOVE), 'trace': (TRACE, TRACE), 'ray': (TRACE, TRACE)}
+TRACE = 0x24CE  # UTdMove's own check 0x011f3f40, when the script asks for the closest
+ANY = 0x26CE  # the same when it does not: the first hull that is met, then the first thing (0x200)
+MODES = {'move': (0, MOVE), 'trace': (TRACE, TRACE), 'any': (ANY, ANY), 'ray': (TRACE, TRACE)}
 # Boxes at places where a recording of the PC and our game parted.
 PLACES = {
     'after a vault, deep in the roof': ('Escape_R1', 'move', (8550.6, 38166.55, 3882.16), (24.6, 5.8, 0), (30, 30, 90)),
