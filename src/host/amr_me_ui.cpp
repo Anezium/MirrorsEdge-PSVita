@@ -263,6 +263,9 @@ struct Drive {
         std::set<const Class*> kinds;
         for (auto* o : list)
             for (auto* state : objects(o, "InactiveStates")) kinds.insert(state->cls);
+        for (auto* o : list)
+            for (auto* type : objects(o, "DefaultStates"))
+                if (type) kinds.insert(static_cast<const Class*>(type));
         for (const auto* type : kinds)
             std::printf("state\t%s\t%s\t%d\n", names().str(type->name).c_str(), names().str(type->super_class()->name).c_str(),
                         r.world.get_byte(type->cdo, "StackPriority"));
@@ -278,6 +281,10 @@ struct Drive {
             for (int face = 0; face < ui::FaceCount; ++face)
                 std::printf("\t%.9g", widget ? r.edges(o)[face] : face < 2 ? 0.f : r.viewport()[face - 2]);
             for (auto* state : objects(o, "InactiveStates")) std::printf("\t%s", name(state).c_str());
+            std::printf("\n");
+            const auto* first = apt::property(o, "InitialState").object();
+            std::printf("default\t%d\t%s", id(o), first ? names().str(first->name).c_str() : "-");
+            for (auto* type : objects(o, "DefaultStates")) std::printf("\t%s", type ? names().str(type->name).c_str() : "-");
             std::printf("\n");
             const auto bound = apt::property(o, "__NotifyActiveStateChanged__Delegate").as<ScriptDelegate>(PropKind::Delegate);
             if (!bound.function.none())
@@ -328,8 +335,20 @@ int drive(Linker& linker, const std::string& path, uint32_t seed, int count) {
     };
     auto* scene = runtime.place(source, 1280.f, 720.f);
     d.collect(scene);
-    for (auto* o : d.list) ui::track_players(runtime, o), ui::make_states(runtime, o);
+    // The scenes of the game are saved with all their states: with an even seed some widgets lose them first.
+    for (auto* o : d.list)
+        if (seed % 2 == 0 && d.id(o) % 3 != 0)
+            array_resize(*reinterpret_cast<ScriptArray*>(o->props + apt::find_property(o->cls, "InactiveStates")->offset),
+                         d.id(o) % 3 - 1, sizeof(Object*));
     d.tree();
+    for (auto* o : d.list) {
+        ui::track_players(runtime, o);
+        std::printf("do\tmake\t%d\n", d.id(o));
+        ui::make_states(runtime, o);
+        std::printf("made\t%d", d.id(o));
+        for (auto* state : d.objects(o, "InactiveStates")) std::printf("\t%s", d.name(state).c_str());
+        std::printf("\n");
+    }
     auto next = [&](uint32_t below) {
         seed = seed * 1664525u + 1013904223u;
         return (seed >> 12) % below;
@@ -339,8 +358,8 @@ int drive(Linker& linker, const std::string& path, uint32_t seed, int count) {
     telling = true;
     d.answers = 0;
     for (auto* o : d.list) {
-        std::printf("do\tactivate\t%d\t%s\n", d.id(o), names().str(types.enabled->name).c_str());
-        ui::activate_class(runtime, o, types.enabled, 0);
+        std::printf("do\tfirst\t%d\n", d.id(o));
+        ui::enter_first_state(runtime, o, 0);
     }
     d.show();
     std::printf("do\tnavigation\t0\n");

@@ -18,8 +18,9 @@ from unicorn import x86_const as ux  # noqa: E402
 TABLE = 'E:/PSVita/UE3-RE/out/mirrorsedge.json'
 FIND_FUNCTION, ACTIVATE_EVENT, RESTYLE = 0x11090D0, 0xC634B0, 0xC81910
 PROCESS_EVENT, PROCESS_DELEGATE = 0xF4, 0xF8  # slots
-ACTIVATE, DEACTIVATE = 0xC59A40, 0xC59D10
-REBUILD, ENABLE, SET_FOCUS, FOCUS_CHILD, KILL_FOCUS = 0x128, 0x12C, 0x160, 0x164, 0x168
+ACTIVATE, DEACTIVATE, FIRST_STATE = 0xC59A40, 0xC59D10, 0xC5EDA0
+CLASS_DEFAULT, CONSTRUCT, HELP_BINDINGS = 0x10FC960, 0x1110DD0, 0xC74950
+MAKE, REBUILD, ENABLE, SET_FOCUS, FOCUS_CHILD, KILL_FOCUS = 0x1B4, 0x128, 0x12C, 0x160, 0x164, 0x168
 IS_GAME, ENGINE, IDENTITY = 0x2027FD8, 0x1FF8B20, 0x1F734E0
 ONES = [float(i % 5 == 0) for i in range(16)]  # the matrix that turns nothing
 ANSWER_AT = {'IsStateAllowed': 12, 'ActivateState': 8, 'DeactivateState': 8}
@@ -29,7 +30,7 @@ class Tree(Pc):
     def __init__(self):
         super().__init__()
         data = json.loads(pathlib.Path(TABLE).read_text(encoding='utf-8'))
-        self.native, self.types, self.kinds, self.at = data['classes'], {}, {}, {}
+        self.native, self.types, self.kinds, self.at, self.models = data['classes'], {}, {}, {}, {}
         self.names, self.calls, self.answers, self.ids = {}, [], 0, {}
         for address, name in data['globals'].items():
             if name.startswith('FName_'):
@@ -45,6 +46,9 @@ class Tree(Pc):
         self.write(engine + 0x2C8, '<I', view)
         self.write(view + 0x5C, '<I', self.interaction)
         self.write(ENGINE, '<I', engine)
+        self.answer(CLASS_DEFAULT, 1, lambda a: self.model(self.kinds[self.this()]), 4)
+        self.answer(CONSTRUCT, 10, lambda a: self.state(a[1], self.kinds[a[0]]), 0)
+        self.answer(HELP_BINDINGS, 1, lambda a: 0, 4)  # the keys of tool tips and context menus are left out of ours
         table = self.native['UUIScreenObject']['vtable']
         self.answer(FIND_FUNCTION, 3, lambda a: a[0], 12)
         self.answer(ACTIVATE_EVENT, 6, self.event, 24)
@@ -143,20 +147,31 @@ class Tree(Pc):
             else:
                 self.put(at, kind, 'SceneClient', '<I', client)
                 self.put(at, kind, 'PlayerOwner', '<I', self.player)
-            states = []
-            for name in row[13:]:
-                state = self.object('U' + name)
-                self.write(state + 0x28, '<I', at)
-                self.put(state, 'UUIState', 'StackPriority', '<B', self.priority[name])
-                model = self.object('U' + name)
-                self.put(model, 'UUIState', 'StackPriority', '<B', self.priority[name])
-                self.write(state + 0x38, '<I', model)  # the archetype
-                self.ids[state] = '%d.%s' % (number, name)
-                states.append(state)
+            states = [self.state(at, 'U' + name) for name in row[13:]]
             self.array(at, kind, 'InactiveStates', states)
         for i, at in enumerate(self.nodes):
             kids = [self.nodes[int(r[0])] for r in rows if int(r[2]) == i]
             self.array(at, 'UUIScreenObject', 'Children', kids)
+
+    def model(self, kind):
+        """The default object of a class of states."""
+        if kind not in self.models:
+            self.models[kind] = at = self.object(kind)
+            self.put(at, 'UUIState', 'StackPriority', '<B', self.priority[kind[1:]])
+        return self.models[kind]
+
+    def state(self, widget, kind):
+        at = self.object(kind)
+        self.write(at + 0x28, '<I', widget)
+        self.write(at + 0x38, '<I', self.model(kind))  # the archetype
+        self.put(at, 'UUIState', 'StackPriority', '<B', self.priority[kind[1:]])
+        self.ids[at] = '%s.%s' % (self.ids[widget], kind[1:])
+        return at
+
+    def defaults(self, widget, first, *states):
+        at = self.nodes[widget]
+        self.put(at, 'UUIScreenObject', 'InitialState', '<I', 0 if first == '-' else self.type('U' + first))
+        self.array(at, 'UUIScreenObject', 'DefaultStates', [0 if s == '-' else self.type('U' + s) for s in states])
 
     def bind(self, widget, target, function):
         number = next((k for k, v in self.names.items() if v == function), len(self.names) + 1000)
@@ -190,6 +205,10 @@ class Tree(Pc):
         slot = lambda n: self.read(self.read(at, '<I') + n, '<I')
         if row[0] in ('activate', 'deactivate'):
             return self.call(ACTIVATE if row[0] == 'activate' else DEACTIVATE, at, self.type('U' + row[2]), 0, 0)
+        if row[0] == 'first':
+            return self.call(FIRST_STATE, at, 0)
+        if row[0] == 'make':
+            return self.call(slot(MAKE), at)
         if row[0] == 'focus':
             return self.call(slot(SET_FOCUS), at, 0, 0)
         if row[0] == 'focus_child':
@@ -212,7 +231,9 @@ def compare(path):
             pc.native['U' + name] = {**pc.native['U' + above], 'fields': [], 'super': 'U' + above}
     pc.build([r[1:] for r in rows if r[0] == 'node'])
     for row in rows:
-        if row[0] == 'bound':
+        if row[0] == 'default':
+            pc.defaults(int(row[1]), *row[2:])
+        elif row[0] == 'bound':
             pc.bind(int(row[1]), int(row[2]), row[3])
     checked, wrong, order = {}, 0, None
     for row in rows:
@@ -228,6 +249,8 @@ def compare(path):
             mine = ['call', *(pc.calls.pop(0) if pc.calls else ('-', 'nothing'))]
         elif kind == 'answer':
             mine = ['answer', str(int(answer != 0))]
+        elif kind == 'made':
+            mine = [kind, row[1], *(pc.kinds[pc.read(at + 0x34, '<I')][1:] for at in pc.items(pc.nodes[int(row[1])], 'InactiveStates'))]
         elif kind in ('is', 'links'):
             mine = pc.state_line(int(row[1])) if kind == 'is' else pc.link_line(int(row[1]))
         else:
