@@ -61,6 +61,11 @@ Again on 24 December with the engine and the cook of f453fd89, the route player 
 | ours, 7 runs | 55 of 345 | 15.9 % | 218 (218-223) | 426 (381-440) | 514 (499-542) |
 | chance | | p 0.47 | | p 0.14 | p 0.48 |
 
+This is the second run. The first one failed the rule written before it (p above 0.05 and our median inside the runs of
+the PC): first round to first hit 421 against 441, p 0.008; the share (14.6 %) and the death were inside. The cause was
+the start, 29 ticks before the one of the recording. The new start was read from the recording, not fitted to the result.
+Seven runs a side can hide a small difference: our median first hit still comes 15 ticks sooner.
+
 Median ticks at 30 Hz, from the arrival of the squad at the lift and in the Plaza, from the start of the life in the
 Office. No difference of share is larger than chance (Fisher, p from 0.17 to 1). The Plaza is the weakest: 7 hits on the
 PC. Two other sets of 8 seeds there, before the stick was right, gave 6 of 172 and 12 of 171.
