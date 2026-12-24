@@ -1125,6 +1125,7 @@ bool name_skeletal_mesh(Linker& lk, Object* object, SkelMesh* mesh) {
     mesh->name = std::move(bones.name);
     mesh->bones = std::move(bones.bones);
     mesh->materials = std::move(bones.materials);
+    mesh->bone_triangles = std::move(bones.bone_triangles);
     mesh->root_motion_bone = bones.root_motion_bone;
     for (auto& section : mesh->sections)
         if (section.material_index >= 0 && size_t(section.material_index) < mesh->materials.size())

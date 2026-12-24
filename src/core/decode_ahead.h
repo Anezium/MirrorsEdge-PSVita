@@ -24,6 +24,9 @@ extern bool decode_ahead_slow;
 extern bool decode_ahead_check;
 // For tests: the thread never begins, as if the card and the processor were too slow. ME_DECODE_AHEAD_LATE
 extern bool decode_ahead_late;
+// For routes: clips that a level needs are ready only so many ticks after the question, as on a slow console. The
+// console model has no time for the thread. ME_DECODE_AHEAD_TICKS
+extern int decode_ahead_ticks;
 
 struct AheadWork {
     size_t asked = 0, taken = 0, late = 0, dropped = 0;  // requests. late: the first use came before the result
@@ -43,7 +46,7 @@ struct DecodeOutput {
     bool ok = false;
     AnimSequenceSource clip_source;  // what the clip was decoded for
     AnimSequence clip;
-    SkelMesh mesh;  // without the names of its bones and without its materials
+    SkelMesh mesh;  // without the names and triangles of its bones and without its materials
 };
 
 // Nothing if the asset is not kept, or if its form is not one that the thread can read.
@@ -83,6 +86,7 @@ private:
     std::vector<std::unique_ptr<Request>> orphans_;  // the thread may still be at the first of them
     AheadWork work_;  // the requests only
     bool started_ = false;
+    int looks_ = 0;  // since the last request made with `soon`, for decode_ahead_ticks
 
     // Under the lock.
     mutable WorkerSync sync_{true};

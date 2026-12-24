@@ -1,4 +1,5 @@
 #include "arrival_timing.h"
+#include "decode_ahead.h"
 #include "engine_clock.h"
 #include "activation_timing.h"
 #include "step_watch.h"
@@ -1669,7 +1670,8 @@ bool Streaming::startup_ready(Slice& job, const ArrivalHooks::Levels& levels, ui
     }
     if (job.ready) return true;
     // Without a deadline the arrival is one step, and the tick is the same whatever the speed of the thread.
-    job.ready = arrivals_.ready(!deadline || model_) || !deadline || model_ ||
+    const bool at_once = !deadline || (model_ && !decode_ahead_ticks);
+    job.ready = arrivals_.ready(at_once) || at_once ||
                 clock() - job.asked > kPatienceUs;
     job.held_up = !job.ready;
     return job.ready;
@@ -2013,7 +2015,7 @@ void Streaming::publish_slice(unsigned remaining, uint64_t deadline) {
             log_slice("collision", name, unsigned(pre.objects.size()), after);
             debit(unsigned(pre.objects.size()));
             if (deadline && !visits_.eligible() && !player_held_) remaining = 0;
-            if (arrivals_.ask) {
+            if (arrivals_.ask && !decode_ahead_slow) {
                 // The bind has used the time of this tick, so the next ones ask. A visit with time left goes on there.
                 job.ask = deadline && !model_;
                 if (!job.ask) ask_ahead(job, levels, 0);

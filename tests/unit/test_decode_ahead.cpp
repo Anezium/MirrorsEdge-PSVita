@@ -115,6 +115,43 @@ void every_asset(const char* map) {
 TEST(decode_ahead_every_asset_of_edge) { every_asset("Edge_p"); }
 TEST(decode_ahead_every_asset_of_flight) { every_asset("Escape_p"); }
 
+// The one mesh of the game that a shot meets triangle by triangle. No chapter above has it. Its package is closed when
+// the policeman comes, and the reader has it or not.
+// ME_RIOT_PACKAGES as in test_me_riot_shield.cpp.
+TEST(decode_ahead_keeps_the_triangles_of_the_riot_shield) {
+    const char* folder = std::getenv("ME_RIOT_PACKAGES");
+    if (!folder) {
+        amrtest::skip("ME_RIOT_PACKAGES unset");
+        return;
+    }
+    for (const bool at_once : {true, false}) {
+        Set check(decode_ahead_check, true);
+        Set slow(decode_ahead_slow, at_once);
+        Linker lk;
+        std::string error;
+        for (const char* name : {"Core", "Engine", "GameFramework", "Ts", "Tp", "TdGame", "WP_RiotShield"}) {
+            auto package = Package::load_file(std::string(folder) + "/" + name + ".upk", Package::Mode::kStream, &error);
+            if (!package) throw std::runtime_error(name + (": " + error));
+            lk.add_package(std::move(package));
+        }
+        InstanceStats instances;
+        lk.link();
+        instantiate_all(lk, &instances);
+        Vm vm(lk);
+        World world(lk, vm);
+        std::set<std::string> seen;
+        const auto assets = keep_all(lk, seen);
+        if (!at_once) take_all(lk, assets, false);
+        size_t plates = 0;  // TdGame has a copy of the mesh
+        for (auto* mesh : assets.meshes)
+            for (const auto& bone : animtree_cached_mesh(lk, mesh)->bone_triangles) {
+                ++plates;
+                CHECK_EQ(bone.triangles.size(), 1086u);
+            }
+        CHECK_EQ(plates, 2u);
+    }
+}
+
 TEST(decode_ahead_every_asset_of_the_tutorial) {
     const char* root = std::getenv("D");
     if (!root) {
@@ -222,5 +259,8 @@ TEST(decode_ahead_comparison_sees_one_bit) {
     CHECK(!same_decode(mesh, copy));
     copy = mesh;
     copy.indices[1] = 2;
+    CHECK(!same_decode(mesh, copy));
+    copy = mesh;
+    copy.bone_triangles.resize(1);
     CHECK(!same_decode(mesh, copy));
 }

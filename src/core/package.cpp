@@ -1200,12 +1200,17 @@ static UsedExports& used_exports() {
     static auto& used = *new UsedExports;
     return used;
 }
+static void note_used_export(const Package* package, size_t index) {
+    std::lock_guard<std::mutex> guard(used_exports().lock);
+    used_exports().all.emplace(package, index);
+}
 Package::~Package() {
     auto& used = used_exports();
     std::lock_guard<std::mutex> guard(used.lock);
     used.all.erase(used.all.lower_bound({this, 0}), used.all.upper_bound({this, SIZE_MAX}));
 }
 #else
+static void note_used_export(const Package*, size_t) {}
 Package::~Package() = default;
 #endif
 
@@ -1376,7 +1381,9 @@ Package::KeptExport Package::share_native_export(size_t index) const {
     return {it->second.bytes, size_t(exports_[index].serial_size) - omitted, omitted, it->second.native_start};
 }
 
-void Package::drop_native_export(size_t index) const { retained_native_exports_.erase(index); }
+void Package::drop_native_export(size_t index) const {
+    if (retained_native_exports_.erase(index)) note_used_export(this, index);
+}
 
 bool Package::read_native_export(size_t index, std::vector<uint8_t>& bytes,
                                  std::string* error, size_t* omitted_prefix) const {
@@ -1404,12 +1411,7 @@ bool Package::read_native_export(size_t index, std::vector<uint8_t>& bytes,
         if (omitted_prefix) *omitted_prefix = prefix;
         const auto held = std::move(retained->second.bytes);
         retained_native_exports_.erase(retained);
-#ifdef AMR_TEST_SWITCHES
-        {
-            std::lock_guard<std::mutex> guard(used_exports().lock);
-            used_exports().all.emplace(this, index);
-        }
-#endif
+        note_used_export(this, index);
         auto& stored = *held;
         if (stored.size() == size - prefix) {
             // A decode on another thread may still read them.

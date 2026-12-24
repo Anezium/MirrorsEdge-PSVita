@@ -2309,7 +2309,7 @@ bool Linker::collect_detached_package(World& world, const std::string& name, std
             if (link.exports[entry->first]) continue;
             if (hold_natives_) {
                 ++natives_held_;
-                native_bytes_held_ += entry->second.bytes.size();
+                native_bytes_held_ += entry->second.bytes->size();
                 pkg->held_natives_.insert(native.extract(entry));
             } else native.erase(entry);
         }

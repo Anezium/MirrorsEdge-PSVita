@@ -1,5 +1,6 @@
 #include "decode_ahead.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
@@ -15,6 +16,7 @@ namespace amr {
 bool decode_ahead_slow = std::getenv("ME_DECODE_AHEAD_SLOW") != nullptr;
 bool decode_ahead_check = std::getenv("ME_DECODE_AHEAD_CHECK") != nullptr;
 bool decode_ahead_late = std::getenv("ME_DECODE_AHEAD_LATE") != nullptr;
+int decode_ahead_ticks = std::getenv("ME_DECODE_AHEAD_TICKS") ? std::atoi(std::getenv("ME_DECODE_AHEAD_TICKS")) : 0;
 
 namespace {
 using Decoder = std::unique_ptr<ZSTD_DCtx, decltype(&ZSTD_freeDCtx)>;
@@ -78,11 +80,22 @@ bool same_bits(const SkelSection& a, const SkelSection& b) {
            a.index_count == b.index_count;
 }
 bool same_bits(const AnimTrack& a, const AnimTrack& b);
+bool same_bits(const BoneTriangles& a, const BoneTriangles& b);
+bool same_bits(const BoneTriangles::Node& a, const BoneTriangles::Node& b) {
+    return same_bits(a.low, b.low) && same_bits(a.high, b.high) && a.leaf == b.leaf && a.first == b.first &&
+           a.second == b.second;
+}
+bool same_bits(const BoneTriangles::Triangle& a, const BoneTriangles::Triangle& b) {
+    return std::equal(a.v, a.v + 3, b.v) && a.material == b.material;
+}
 template<class T> bool same_list(const std::vector<T>& a, const std::vector<T>& b) {
     if (a.size() != b.size()) return false;
     for (size_t i = 0; i < a.size(); ++i)
         if (!same_bits(a[i], b[i])) return false;
     return true;
+}
+bool same_bits(const BoneTriangles& a, const BoneTriangles& b) {
+    return same_list(a.nodes, b.nodes) && same_list(a.triangles, b.triangles) && same_list(a.points, b.points);
 }
 bool same_bits(const AnimTrack& a, const AnimTrack& b) { return same_list(a.pos, b.pos) && same_list(a.rot, b.rot); }
 }  // namespace
@@ -95,6 +108,7 @@ bool same_decode(const AnimSequence& a, const AnimSequence& b) {
 bool same_decode(const SkelMesh& a, const SkelMesh& b) {
     return a.name == b.name && same_list(a.bones, b.bones) && same_list(a.vertices, b.vertices) &&
            a.indices == b.indices && same_list(a.sections, b.sections) && a.materials == b.materials &&
+           same_list(a.bone_triangles, b.bone_triangles) &&
            same_bits(a.bounds_origin, b.bounds_origin) && same_bits(a.mesh_origin, b.mesh_origin) &&
            std::equal(a.rot_origin, a.rot_origin + 3, b.rot_origin) && a.root_motion_bone == b.root_motion_bone &&
            same_bits(a.bounds_extent, b.bounds_extent) && same_bits(a.bounds_radius, b.bounds_radius) &&
@@ -153,6 +167,7 @@ void DecodeReader::ask(Object* asset, bool soon) {
     auto request = std::make_unique<Request>();
     request->input = std::move(*input);
     request->soon = soon;
+    if (soon) looks_ = 0;
     sync_.lock();
     auto place = queue_.end();
     if (soon) for (place = queue_.begin(); place != queue_.end() && (*place)->soon; ) ++place;
@@ -205,6 +220,10 @@ void DecodeReader::free_orphans() {
 
 bool DecodeReader::settled(bool wait) {
     free_orphans();
+    if (decode_ahead_ticks && !wait) {
+        const bool any = std::any_of(requests_.begin(), requests_.end(), [](const auto& row) { return row.second->soon; });
+        return !any || (++looks_ > decode_ahead_ticks && settled(true));
+    }
     const auto left = [&] {
         for (const auto& [asset, request] : requests_)
             if (request->soon && !request->done) return true;
