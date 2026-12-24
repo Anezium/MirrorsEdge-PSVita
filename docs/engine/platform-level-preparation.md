@@ -3,7 +3,7 @@ title: Prepare the next levels in the free time of a frame and keep them across 
 kind: platform
 scope: engine
 status: host-proven
-commits: [71ee733a, 586fb982, 21fe0a79, 658351ad, 04368c66, 4bb93867]
+commits: [71ee733a, 586fb982, 21fe0a79, 658351ad, 04368c66, 4bb93867, a519732b]
 files: [src/core/streaming.h, src/core/streaming.cpp, src/core/linker.cpp, src/core/linker.h, src/core/async_package_loader.cpp, src/core/async_package_loader.h, src/core/me_sp01.cpp, src/vita/me_sp01_vita.cpp, src/vita/scene_app.cpp, tools/console_stream_model.py, tools/me_console_stream.h, tools/flight_stream_route.py, tools/routes/flight.stream-ahead.txt, tools/routes/flight.console-stream.txt, tests/tool/test_flight_departures.py, tests/unit/test_me_campaign.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
@@ -22,13 +22,14 @@ map: 1.3 to 2.3 s at the vent and after the second lift, 14 s on the stairs to t
 
 ## Change
 The optional `E0/stream-ahead.txt` lists one visible level and one target per line. For Flight, copy
-`tools/routes/flight.stream-ahead.txt`, 19 lines. Remove the file to have no hints.
+`tools/routes/flight.stream-ahead.txt`, 21 lines. Remove the file to have no hints.
 
 | Levels | Prepared from | Why then |
 |---|---|---|
 | The seven of `Escape_R1` | the end of the first lift | The office leaves 18 ms per tick, the fight before the vent 1 ms. |
 | `Escape_R1-R2_Slc` | the last level of `Escape_R1` | |
 | `Escape_Plaza` alone | the roofs, from `Edge_SL01_Mus`, which stays loaded | It takes 14 s to read. |
+| `Escape_St1` alone (on trial) | the roofs before the second lift, from `Escape_R1-St1_Spt` | The lift waits for it. It is ready 2,300 ticks before. |
 | The four behind the second lift | `Escape_St1` | |
 | The other six of the plaza | `Escape_St1-Plaza_Slc` | The free time after the lift is enough to build them. |
 
@@ -100,7 +101,24 @@ second lift as well cost 260 MB and saved 230 ticks in that lift: left out.
 No wait in the middle of the map on the host with the console's delays. The free cores are not in that figure. The
 console has not played it yet.
 
+**`Escape_St1` before the second lift**, on the host with the delays that the console had in trials 11 and 12, simple streaming
+rule, one play each with and without the row. The play is the same up to the lift.
+
+| Card and processor | Lift, without | Lift, with |
+|---|---|---|
+| as measured | 737 ticks | 643 |
+| 1.3 times slower | 843 | 707 |
+| 1.5 times slower | 992 | 820 |
+
+A death on the roofs after the level is ready throws it away. It is begun again 125 ticks after the restart, ready 226 ticks later, and the lift is 94
+ticks shorter too. The estimate of the heap has the same peak, 259 MB in the avenue.
+
+Without delays the game is the same with and without it, tick by tick. The display pack does not change: the levels of the
+sixth and of the seventh zone already have their places side by side. The console has not played it.
+
 ## Limits and reuse
+A row can end with `trial`: `ahead_trial_off.flag` (`ME_AHEAD_TRIAL_OFF`) leaves it out, so that a trial compares the two.
+
 The figures of the model come from two plays of one route. The hints are for the way through Flight without a detour: a
 player who runs a shorter way can still meet a wait. For another chapter, write hints whose trigger is visible at least
 as long before the request as the model needs, and run the same test.
