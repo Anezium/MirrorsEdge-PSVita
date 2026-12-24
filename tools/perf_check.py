@@ -28,7 +28,7 @@ MEASURES = {
     "boot": (rb"total_boot_ms=([\d.]+)", False, .05, "ms"),
     "heap": (rb"heap_used=(\d+)", False, .02, "bytes"),
 }
-BAD = (rb"SP01 cast not drawn: .*", rb".*VM error:.*", rb".*renderer failed.*", rb".*exception:.*")
+BAD = (rb"SP01 cast not drawn: .*", rb".*VM error:.*", rb"script error: .*", rb".*renderer failed.*", rb".*exception:.*")
 # The gaps that are accepted for now, each with its reason. The whole line must be equal.
 KNOWN = {
     "SP01 cast not drawn: WP_FNMinimi.SK_FNMinimi TdSharedContent.TdWeapon_Machinegun_FNMinimi: no cooked weapon":

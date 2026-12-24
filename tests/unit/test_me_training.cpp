@@ -684,3 +684,41 @@ TEST(me_training_sp00_obstructed_rear_disarm) {
 TEST(me_training_sp00_combat_from_checkpoint_60hz) {
     combat_from_checkpoint(CombatRun::Full, 60);
 }
+
+// A timer of the game asks once a second for a native that is not here. The program of the player
+// goes on and says it once, a strict one gives up the view.
+TEST(me_a_missing_native_ends_only_a_strict_game) {
+    const char* data = std::getenv("ME_SIM_PERF_PACK");
+    const char* alc = std::getenv("ME_SIM_PERF_ALC");
+    if (!data || !alc) { amrtest::skip("ME_SIM_PERF_PACK/ALC unset"); return; }
+    for (const bool strict : {true, false}) {
+        MeRuntime runtime;
+        CHECK(runtime.boot(data, "INT", [](const auto&) {}, MeRuntime::Use::PrepareWorld));
+        MeWorld session(runtime);
+        std::string error;
+        if (!session.prepare(alc, error)) throw std::runtime_error(error);
+        const auto game = session.start();
+        if (!game.error.empty() || !game.pawn) throw std::runtime_error("start failed " + game.error);
+        auto& w = session.world;
+        runtime.vm->set_strict(strict);
+        CHECK(runtime.vm->register_native("Engine.GameInfo.DoNavFearCostFallOff", nullptr));
+        PadSample pad;
+        pad.dt = 1.f / 30;
+        PlayerCameraPOV view;
+        const auto play = [&](int ticks) {
+            for (int i = 0; i < ticks; ++i) session.tick_pad(pad);
+            return session.player_view(view, error);
+        };
+        CHECK(play(45));
+        CHECK(w.script_errors().empty() && w.take_script_errors().empty());
+        w.set_bool(game.game, "bDoFearCostFallOff", true);
+        const bool on = play(90);
+        CHECK_EQ(on, !strict);
+        const auto said = w.take_script_errors();
+        CHECK(!said.empty() && said.back() == "native not implemented: Engine.GameInfo.DoNavFearCostFallOff");
+        CHECK_EQ(said.size(), size_t(strict ? 2 : 1));
+        CHECK_EQ(play(90), !strict);
+        CHECK(w.take_script_errors().empty());
+        CHECK_EQ(w.script_errors().size(), said.size());
+    }
+}

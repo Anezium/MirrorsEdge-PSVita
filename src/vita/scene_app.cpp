@@ -88,6 +88,8 @@ bool live_view_me(const SceneAppOptions& options, SceneBindingPlan& plan, Render
                   FramePipeline* lane = nullptr, FrameRecord* cost = nullptr) {
     PlayerCameraPOV view;
     std::string error;
+    auto& world = options.me_sp01 ? options.me_sp01->story().scene.world : options.me_world->world;
+    for (const auto& text : world.take_script_errors()) log_line(log, "script error: %s", text.c_str());
     if (options.me_sp01) {
         {
             perf::FrameTimer timer(cost ? &cost->timers.view : nullptr);
