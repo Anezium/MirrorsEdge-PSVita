@@ -1033,6 +1033,8 @@ int main() {
         std::fprintf(file, "ME calls_slow=%d\n", amr::calls_slow);
         amr::context_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/context_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME context_slow=%d\n", amr::context_slow);
+        amr::mixer_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/mixer_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME mixer_slow=%d\n", amr::mixer_slow);
         amr::literals_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/literals_slow.flag", &mode_stat) == 0;
         if (amr::literals_slow) amr::names().forget_literals();
         std::fprintf(file, "ME literals_slow=%d\n", amr::literals_slow);

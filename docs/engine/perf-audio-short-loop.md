@@ -48,6 +48,10 @@ counted in the emulator):
 Vita: not measured on the console yet. COMPUTED for 32 heard voices, 1,600 samples per tick, 444 MHz, 0.8 instruction per cycle (a guess, the console decides): one channel
 7.3 to 1.8 million instructions, 20.6 to 5.0 ms of 33.3; two channels 9.0 to 2.8 million, 25.3 to 7.8 ms.
 
+## Trial
+With `mixer_slow.flag` beside the data, the console takes the voice loop and the decoder of before from its start, and writes `ME mixer_slow=1`.
+It goes when the console has decided.
+
 ## Limits and reuse
-Generic. Voices that fade, are muffled, have 3 or more channels, or play Vorbis take the old loop. `AudioMixer::every_sample`, in test programs
-only, sends every voice through the old loop.
+Generic. Voices that fade, are muffled, have 3 or more channels, or play Vorbis take the old loop. `amr::mixer_slow` sends
+every voice through the old loop.

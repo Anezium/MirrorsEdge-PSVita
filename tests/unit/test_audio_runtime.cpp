@@ -599,10 +599,10 @@ TEST(audio_mixer_short_loop_gives_the_same_bits) {
                 if (change == 2) mixer[k].modulate(id[k], 0, 1.f, y, x);
                 if (change == 3) mixer[k].fade(id[k], x * .1f, 0);
                 if (change == 4) mixer[k].set_listener(ear, x, 0);
-                AudioMixer::every_sample = k == 0;
+                mixer_slow = k == 0;
                 mixer[k].tick(dt);
             }
-            AudioMixer::every_sample = false;
+            mixer_slow = false;
             for (const bool right : {false, true}) {
                 const auto &a = mixer[0].mixed(right), &b = mixer[1].mixed(right);
                 CHECK_EQ(a.size(), b.size());

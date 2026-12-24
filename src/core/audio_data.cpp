@@ -660,6 +660,31 @@ bool ima_encode(const int16_t* pcm, size_t frames, int channels, std::vector<uin
     return true;
 }
 
+static bool ima_decode_slow(const uint8_t* data, size_t blocks, int channels, size_t frames, std::vector<int16_t>* pcm) {
+    pcm->assign(frames * size_t(channels), 0);
+    size_t at = 0;
+    for (int c = 0; c < channels; ++c) {
+        for (size_t b = 0; b < blocks; ++b) {
+            const size_t start = b * kImaSamplesPerBlock;
+            const size_t count = std::min<size_t>(kImaSamplesPerBlock, frames - start);
+            int16_t predictor = int16_t(le16(data + at));
+            int index = data[at + 2];
+            if (index > 88) return false;
+            at += 4;
+            (*pcm)[start * size_t(channels) + size_t(c)] = predictor;
+            for (size_t i = 1; i < kImaSamplesPerBlock; ++i) {
+                const uint8_t packed = data[at + (i - 1) / 2];
+                int next = index;
+                predictor = ima_step_sample(predictor, index, ((i - 1) & 1) ? (packed >> 4) : (packed & 15), &next);
+                index = next;
+                if (i < count) (*pcm)[(start + i) * size_t(channels) + size_t(c)] = predictor;
+            }
+            at += 256;
+        }
+    }
+    return true;
+}
+
 bool ima_decode(const uint8_t* data, size_t bytes, int channels, size_t frames,
                 std::vector<int16_t>* pcm) {
     if (!pcm || (!data && bytes != 0) || channels <= 0 || channels > 8) return false;
@@ -669,6 +694,7 @@ bool ima_decode(const uint8_t* data, size_t bytes, int channels, size_t frames,
     }
     const size_t blocks = (frames + kImaSamplesPerBlock - 1) / kImaSamplesPerBlock;
     if (bytes < blocks * size_t(channels) * 260) return false;
+    if (mixer_slow) return ima_decode_slow(data, blocks, channels, frames, pcm);
     pcm->resize(frames * size_t(channels));
     size_t at = 0;
     for (int c = 0; c < channels; ++c) {
