@@ -715,10 +715,12 @@ void batch_case(BatchCase mode, int binding_steps = 0) try {
         // The bind takes the whole time of its visit, or leaves some for the start.
         struct Arrival { std::string name; int needs; bool room; };
         for (const auto& [name, needs, room] : std::vector<Arrival>{{first, 3, false}, {last, visit, false},
-                 {"Escape_Off_Aud", visit + 1, false}, {"Escape_Off_Lgts", visit + 7, false}, {"Escape_Off_LW", 3, true}}) {
+                 {"Escape_Off_Aud", visit + 1, false}, {"Escape_Off_Lgts", visit + 7, false}, {"Escape_Off-R1_Aud", 3, true}}) {
             if (never && name != first) break;
             stream.set_stock_kismet_actions(true);
-            stream.set_slice_units(1u << 20);  // no level is cut by its size
+            // No level is cut by its size, but for one that has no time limit: its bind ends a visit.
+            const bool cut = at_once && name == last;
+            stream.set_slice_units(cut ? 16 : 1u << 20);
             stream.set_slice_time(at_once ? 0 : room ? 60 * kVisitUs : kVisitUs);
             int frame = int(stream.stats().loaded) * 1000 + 1, bound = 0, started = 0, asked = 0;
             const auto wall = std::chrono::steady_clock::now();
@@ -748,7 +750,7 @@ void batch_case(BatchCase mode, int binding_steps = 0) try {
             CHECK(stream.level_visible(name));
             const auto waited = std::chrono::steady_clock::now() - wall;
             // The visit that would have started it waits, and the next ticks go on with it.
-            if (at_once) CHECK_EQ(started, bound);
+            if (at_once) CHECK_EQ(started, bound + (cut ? visit : 0));
             else if (never) CHECK(waited > std::chrono::seconds(2) && waited < std::chrono::seconds(4));
             else CHECK_EQ(started, bound + (room ? needs : std::max(needs, visit)));
             CHECK(stream.release_request(name));

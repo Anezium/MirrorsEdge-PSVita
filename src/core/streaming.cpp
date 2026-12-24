@@ -1649,20 +1649,23 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions, bool 
     if (!slice_ || !slice_->held_up) visits_.consume();
 }
 
+void Streaming::ask_ready(Slice& job, const ArrivalHooks::Levels& levels) {
+    const auto after = wall_us();
+    job.ask = false;
+    job.asked = clock();
+    job.ready = arrivals_.ready(levels, true, false);
+    log_slice("ask", levels.front(), 0, after);
+}
+
 // The start of a level waits for the other thread between two visits, which costs nothing, and for a short time
 // after that. Then it goes on: all that is not there is done in the tick, as it was before.
 bool Streaming::startup_ready(Slice& job, const ArrivalHooks::Levels& levels, uint64_t deadline) {
     constexpr uint64_t kPatienceUs = 2'000'000;
     job.held_up = false;
     if (job.ask) {
-        const auto after = wall_us();
-        job.ask = false;
-        job.asked = clock();
-        job.ready = arrivals_.ready(levels, true, false);
-        log_slice("ask", levels.front(), 0, after);
-        // The start is a tick of its own.
-        job.held_up = deadline && !model_;
-        if (job.held_up) return false;
+        ask_ready(job, levels);
+        job.held_up = true;  // the start is a visit, and this may be a tick between two of them
+        return false;
     }
     if (job.ready) return true;
     // Without a deadline the arrival is one step, and the tick is the same whatever the speed of the thread.
@@ -2009,12 +2012,15 @@ void Streaming::publish_slice(unsigned remaining, uint64_t deadline) {
             } else arrivals_.prepare(levels);
             log_slice("collision", name, unsigned(pre.objects.size()), after);
             debit(unsigned(pre.objects.size()));
-            job.ask = bool(arrivals_.ready);
             if (deadline && !visits_.eligible() && !player_held_) remaining = 0;
-            // The bind has used the time of this tick, so the next one asks. A visit with time left goes on there.
-            if (job.ask && deadline && !model_ && remaining) {
-                job.held_up = true;
-                remaining = 0;
+            if (arrivals_.ready) {
+                // The bind has used the time of this tick, so the next one asks. A visit with time left goes on there.
+                job.ask = deadline && !model_;
+                if (!job.ask) ask_ready(job, levels);
+                else if (remaining) {
+                    job.held_up = true;
+                    remaining = 0;
+                }
             }
             job.next();
         }

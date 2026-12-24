@@ -472,6 +472,7 @@ private:
     void settle_paths();
     void track_transfer(bool layouts_changed);
     void publish_slice(unsigned remaining, uint64_t deadline = 0);
+    void ask_ready(Slice& job, const ArrivalHooks::Levels& levels);
     bool startup_ready(Slice& job, const ArrivalHooks::Levels& levels, uint64_t deadline);
     void log_slice(const char* step, const std::string& name, unsigned units, uint64_t start);
     void note_step(const char* work, const std::string& name);
