@@ -6644,6 +6644,41 @@ TEST(me_flight_factory_bots_have_a_cooked_body) { check_flight_factory_bodies(fa
 
 TEST(me_flight_gunner_and_shotgun_bots_have_a_cooked_body) { check_flight_factory_bodies(true); }
 
+// A clip carries her with the delta of the tick before, as on the PC: the first tick after a vault still moves by the clip.
+// Without it she stands still there and is 25 units behind for the rest of the run. The places are those of the PC with the
+// same stick at 30 ticks a second.
+TEST(me_flight_a_vault_ends_with_a_last_step) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Chase_SolarPanels");
+    FlightLift game{session};
+    game.ticks(30);
+    game.put({7810.2f, 37994.9f, 3900.15f}, 2376);
+    game.w.set_vec(game.pawn(), "Velocity", {634, 150, 0});
+    auto check = [&](const char* when, int move, Vec3 pc) {
+        const auto at = game.w.get_vec(game.pawn(), "Location");
+        std::printf("    %s: state %d, off by %.2f %.2f %.2f\n", when, game.move(), double(at.x - pc.x), double(at.y - pc.y),
+                    double(at.z - pc.z));
+        CHECK_EQ(game.move(), move);
+        CHECK_NEAR(at.x, pc.x, .2f);
+        CHECK_NEAR(at.y, pc.y, .2f);
+        CHECK_NEAR(at.z, pc.z, .5f);
+    };
+    game.ticks(13, 0, true);
+    game.ticks(3, MeL1, true);
+    check("over the panel", 9, {8149.84f, 38073.64f, 3946.75f});
+    game.ticks(18, 0, true);
+    check("last tick of the vault", 9, {8525.96f, 38160.84f, 3898.62f});
+    game.ticks(1, 0, true);
+    check("first tick after it", 1, {8550.60f, 38166.55f, 3882.16f});
+    game.ticks(11, 0, true);
+    check("in the run", 1, {8807.24f, 38226.06f, 3900.f});
+}
+
 // The first wave of the Plaza: where and when each policeman appears. GOG
 // 41238 at a fixed 1/30 s, recorded frame by frame from 01bPlaza_Tunnels.
 // A bot is created hidden and stands still for eleven ticks of setup. Only
