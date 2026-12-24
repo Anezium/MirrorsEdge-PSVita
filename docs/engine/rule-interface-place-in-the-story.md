@@ -22,11 +22,15 @@ When a checkpoint is reached, its script runs too (`TdCheckpoint.OnTdCheckpoint`
 profile. We only noted the checkpoint, so nothing that was played with the real menus was kept.
 A chapter without a checkpoint in `profile.sav` goes on at its first one. New game empties both places.
 
+Continue passes by the start of the chapter before it goes to its checkpoint, where the PC opens the map at once. The
+checkpoints of that way are not saved (`Session::resumes_at`): they put the save back to the start of the chapter.
+
 ## Why it is safe
 A save made before the real menus is read as it is, and its format does not change.
 
 ## Proof
 MEASURED, tests/test_me_menus_play.py: a save at News_Chopper gives the focus to Continue, which starts there.
+MEASURED, the same file, one program from the title to the level and back: the second Continue starts where the first did.
 MEASURED, tools/me_save_check.py: six ways between our own menus and the real ones, on saves made by the script: old to
 new, a chapter without a checkpoint, never played, new to old, played on with the old ones, new game.
 

@@ -377,6 +377,7 @@ int main(int argc, char** argv) try {
         sp01::Session session(rt);
         session.prepare(levels, stage);
         if (me_real_menus) session.enable_menus(&profile, save, options);
+        session.resumes_at(checkpoint);
         const auto game = session.start();
         if (!game.error.empty()) throw std::runtime_error(game.error);
         if (!me_real_menus) return MeMenuOrder{};

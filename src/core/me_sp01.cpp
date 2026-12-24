@@ -1661,7 +1661,7 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
                     select_checkpoint(target);
                     // The handler of the action: SetNewCheckpoint writes the furthest checkpoint, with the counts of
                     // the player, into the profile. Our own menus save by themselves.
-                    if (menus_) scene.world.call_with_object(target, names().make("OnTdCheckpoint"), op, "OnTdCheckpoint");
+                    if (menus_ && resumes_at_.empty()) scene.world.call_with_object(target, names().make("OnTdCheckpoint"), op, "OnTdCheckpoint");
                 }
             }
         }
@@ -2253,19 +2253,24 @@ void clear_checkpoint_impulses(World& w) {
 
 // Continue starts from the normal post-intro world. Apply the persistent
 // checkpoint's streaming set before ResetLevel possesses the replacement pawn.
+void Session::resumes_at(const std::string& checkpoint) {
+    // The first checkpoint is the start itself: nobody has to call resume_checkpoint for it.
+    resumes_at_ = chapter_ && checkpoint == chapter_->default_checkpoint ? "" : checkpoint;
+}
+
 bool Session::resume_checkpoint(const std::string& name, std::string& error) {
     if (!player_ || (!chapter_->intro_event.empty() && active_checkpoint() != chapter_->playable_checkpoint)) {
         error = "Continue requires playable startup";
         return false;
     }
-    if (name.empty()) return true;
+    if (name.empty()) return resumes_at_.clear(), true;
     const auto* cp = chapter_->checkpoint(name);
     if (!cp) {
         error = "Unknown story checkpoint";
         return false;
     }
     if (cp->name == active_checkpoint() ||
-        (!chapter_->intro_event.empty() && cp->name == chapter_->default_checkpoint)) return true;
+        (!chapter_->intro_event.empty() && cp->name == chapter_->default_checkpoint)) return resumes_at_.clear(), true;
     auto& w = scene.world;
     auto* target = checkpoint(w, cp->name);
     const auto& expected = chapter_->zones[cp->zone];
@@ -2299,6 +2304,7 @@ bool Session::resume_checkpoint(const std::string& name, std::string& error) {
     }
     me_restart_start_fade(w);
     error.clear();
+    resumes_at_.clear();
     return true;
 }
 

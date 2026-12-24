@@ -101,6 +101,9 @@ public:
     // The menus of the player's packages, which must be linked. After prepare, before start.
     // `options` are the ones of the command that starts this chapter, "?AllowCPSaving=TRUE".
     void enable_menus(MeProfile* profile, const std::string& save_dir, const std::string& options);
+    // Before start: the checkpoint that resume_checkpoint is going to ask for. The PC opens the map there; ours passes by
+    // the start of the chapter first, and those checkpoints must not go into the save.
+    void resumes_at(const std::string& checkpoint);
     MeMenus* menus() { return menus_.get(); }
 
     MeWorld scene;
@@ -129,6 +132,7 @@ private:
     std::unique_ptr<MeParkourInput> pt2_input_;
     std::unique_ptr<LocalPlayer> player_;
     std::unique_ptr<MeMenus> menus_;
+    std::string resumes_at_;  // until the player is there
     std::string menu_options_;
     std::unique_ptr<MeHud> hud_;
     Class* tutorial_messages_ = nullptr;
