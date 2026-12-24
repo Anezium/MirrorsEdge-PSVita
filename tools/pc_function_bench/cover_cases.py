@@ -1,14 +1,15 @@
 """The cover of the policemen: the natives of TdCover, CoverLink and of the state Cover of TdAIController."""
-import json, math, pathlib, struct
+import json, math, pathlib, random, struct
 from bench import Case, F, WORK, bits, real
 from pcfn import BenchFailure, Stub
 
 SLOT, IGNORED, NODE = 'Engine.CoverLink.CoverSlot', 'TdGame.TdCover.IgnoreStruct', 'Engine.Actor.NavReference'
+PARTS = 8  # of the case of the Plaza, to run them side by side
 HERE, LEFT = 5, 9  # Plaza: the link where he is, and the one that he left
 GAME, LOOPS = 0x2027FD8, 0x1FFD9C0  # "this is the game, not the editor"; a counter of the test for overlaps
 MATRIX, FACING = (0x4A0D70, 0x4A0F10), (0x1172060, 0x117208E)
 LOCATION, ROTATION = (0xEAD020, 0xEAD198), (0xEB09F0, 0xEB0ACC)
-CLAIM = [(0xEAE330, 0xEAE36E), (0xEBCEF0, 0xEBD063), (0xEADEB0, 0xEADEEC), (0xB5F780, 0xB5F783)]
+CLAIM = [(0xEAE330, 0xEAE370), (0xEBCEF0, 0xEBD063), (0xEADEB0, 0xEADEEC), (0xB5F780, 0xB5F783)]
 RANGE = [(0x11E7E60, 0x11E7E6B), (0x12362E0, 0x123633D)]
 LIMITS, GROUP = (0x122EC40, 0x122ECF0), [(0x122E400, 0x122E4A0), (0xEB9920, 0xEB995C)]
 RESTRAINTS, MINIMUM, DIRECTION_VALID, DIRECTION = (0x12D8520, 0x12D8603), (0x12D8A30, 0x12D8A87), (0x12D8610, 0x12D8A2F), (0x12D8A90, 0x12D8BCB)
@@ -68,8 +69,8 @@ def cases(case, tables):
             F('mark1.bBlocked', 'b', choices=[0, 0, 0, 1]), F('link.bDisabled', 'b', choices=[0, 0, 0, 0, 1])] + \
         [F(f'link.Slots[{n}].bEnabled', 'b', choices=[1, 1, 1, 0]) for n in range(2)] + [F(f'link.Slots[{n}].SlotMarker', f'r:mark{n}', choices=[1, 1, 1, 1, 0]) for n in range(2)] + \
         [F(f'mark{n}.OwningSlot.Link', 'r:link', choices=[1] * 7 + [0]) for n in range(2)] + [F(f'mark{n}.OwningSlot.SlotIdx', 'i', choices=[n]) for n in range(2)]
-    case('cover_claim', *CLAIM[0], src, {'link': 'CoverLink', 'self': 'TdAIController', 'other': 'TdAIController', **markers},
-         [F('slot', 'i', choices=[0, 1])] + held, [('ret', 'b')], this='link', args=['&self', 'slot', 1, 1], host_args=[], ret='b',
+    case('cover_claim', *CLAIM[0], src, {'link': 'CoverLink', 'self': 'TdAIController', 'other': 'TdAIController', 'pawn': 'TdBotPawn', **markers},
+         [F('slot', 'i', choices=[0, 1]), F('self.Pawn', 'r:pawn')] + held, [('ret', 'b')], this='link', args=['&self', 'slot', 1, 1], host_args=[], ret='b',
          title='ACoverLink::IsValidClaim', arrays={'link.Slots': (2, SLOT)}, code=CLAIM[1:], globals={LOOPS: 0},
          note='without the tests of the team and of the overlap, which its caller skips')
 
@@ -107,10 +108,10 @@ def cases(case, tables):
             v['mark0.NetworkID'] = v['anchor.NetworkID'] ^ (r.getrandbits(4) << 16)
 
     # A sphere of a radius, or one of a radius and a height: the shapes of a limit without a brush.
-    around = axes('link.Location', -1500, 1500) + axes('limits.Location', -300, 300) + [F('limits.Radius', 'f', 0, 2500, edges=[0]), F('limits.Height', 'f', 0, 1500, edges=[0])]
+    around = axes('link.Location', -1500, 1500) + axes('limits.Location', -300, 300) + [F('limits.VolumeLimit', 'r:limits', choices=[0]), F('limits.LimitRadius', 'f', 0, 2500, edges=[0]), F('limits.LimitHeight', 'f', 0, 1500, edges=[0])]
     network = [F('pawn.Anchor', 'r:anchor'), F('anchor.NetworkID', 'i', 0, 1 << 20), F('mark0.NetworkID', 'i', 0, 1 << 20), F('bot.PathNetworkMask', 'i', choices=[0xFFFF, 0xF, 0, 0xFFFFFFFF])]
     case('cover_restraints', *RESTRAINTS, src, {**{k: world[k] for k in ('self', 'bot', 'pawn', 'link', 'anchor', 'mark0')}, 'limits': 'TdPathLimits', 'group': 'TdCoverGroup'},
-         network + [F('bot.ActiveCoverGroup', 'r:group'), F('bot.PathLimits', 'r:limits')] + around +
+         network + [F('bot.ActiveCoverGroup', 'r:group'), F('bot.PathLimits', 'r:limits')] + around + [F(f'link.NavGuid+{4 * n}', 'i', 0, 1 << 30) for n in range(4)] +
          [F(f'group.{k}[{n}].Nav', 'r:link', choices=[0, 0, 0, 1]) for k in ('CoverLinkRefs', 'GeneratedCoverLinkRefs') for n in range(2)], [('ret', 'b')],
          args=['&link'], ret='b', host='native:IsWithinRestraints', title='UTdCover::IsWithinRestraints', refs={'self.Owner': 'bot', 'bot.Pawn': 'pawn', 'link.Slots[0].SlotMarker': 'mark0'},
          arrays={'link.Slots': (1, SLOT), 'group.CoverLinkRefs': (2, NODE), 'group.GeneratedCoverLinkRefs': (2, NODE)}, shape=numbers, code=[LIMITS] + GROUP,
@@ -151,9 +152,9 @@ def cases(case, tables):
         [F(f'link.Slots[{n}].{k}', 'b', choices=[1, 1, 1, 0]) for n in range(2) for k in ('bLeanLeft', 'bLeanRight', 'bCanPopUp')] + \
         [F(f'link.Slots[{n}].CoverType', 'y', choices=[1, 1, 2, 3, 1, 2, 0]) for n in range(2)]
     guard = [F('pawn.bUseTemporaryCombatRange', 'b', choices=[1]), F('pawn.TemporaryCombatRange', 'f', 1000, 4000, far=False), F('bot.Enemy', 'r:enemy', choices=[1] * 15 + [0]),
-             F('bot.PathLimits', 'r:limits', choices=[0, 0, 0, 1]), F('limits.Radius', 'f', 1000, 4000, far=False), F('limits.Height', 'f', choices=[0]),
+             F('bot.PathLimits', 'r:limits', choices=[0, 0, 0, 1]), F('limits.VolumeLimit', 'r:limits', choices=[0]), F('limits.LimitRadius', 'f', 1000, 4000, far=False), F('limits.LimitHeight', 'f', choices=[0]),
              F('bot.ActiveCoverGroup', 'r:manager', choices=[0]),
-             F('self.bAlwaysValid', 'b', choices=[0] * 15 + [1])] + axes('friend.Location', -900, 900) + axes('enemy.Velocity', -500, 500, far=False) + \
+             F('self.bAlwaysValid', 'b', choices=[0] * 15 + [1])] + [F(f'manager.AIControllers[{n}]', 'r:other', choices=[0, 0, 0, 1]) for n in (2, 3, 4)] + axes('friend.Location', -900, 900) + axes('enemy.Velocity', -500, 500, far=False) + \
         axes('enemy.Location', -2500, 2500) + axes('limits.Location', -300, 300) + axes('link.Location', -900, 900)
     network = [F('pawn.Anchor', 'r:anchor'), F('anchor.NetworkID', 'i', choices=[0x30013]), F('mark0.NetworkID', 'i', choices=[0x130013] * 11 + [0x130014]),
                F('bot.PathNetworkMask', 'i', choices=[0xFFFF])]
@@ -224,7 +225,7 @@ def cases(case, tables):
          [F('cover.PendingCoverAction', 'y', 0, 6), F('answer.PerformCoverAction', 'b'), F('frame+40', 'i', choices=[3055])],
          [('latent', 'i'), ('event.PerformCoverAction', 'i'), ('frame+40', 'i')], args=[0, 0], title='ATdAIController, the poll of SetCoverAction',
          refs={'self.CoverController': 'cover', 'self.StateFrame': 'frame'}, globals={0x20559DC: 0x2000, 0x20559E0: 0},
-         stubs={0x11090D0: Stub('find a script function', 3, lambda m, this, args: args[0]), 0x114AB80: Stub('run a script function', 3, perform)}, **started)
+         stubs={0x11090D0: Stub('find a script function', 3, lambda m, this, args: args[0]), 0xB8E5D0: Stub('run a script function', 3, perform)}, **started)
 
     # All the places of the only level of the first two chapters that has some.
     data = pathlib.Path(WORK) / 'plaza.json'
@@ -237,10 +238,10 @@ def plaza(case, data, tables, code, src):
     """Escape_Plaza_Spt: its links and slots as the package has them, a policeman near one of his factories, Faith on a grid."""
     links, factories = data['links'], data['factories']
     objects = {'self': 'TdCover', 'bot': 'TdAIController', 'pawn': 'TdBotPawn', 'enemy': 'TdPlayerPawn', 'manager': 'TdAIManager', 'level': 'WorldInfo',
-               'anchor': 'NavigationPoint'}
+               'anchor': 'NavigationPoint', 'other': 'TdAIController'}
     refs = {'self.Owner': 'bot', 'bot.Pawn': 'pawn', 'bot.myPawn': 'pawn', 'bot.AIManager': 'manager', 'bot.WorldInfo': 'level', 'bot.Enemy': 'enemy',
             'level.CoverList': 'link0', 'manager.AIControllers[0]': 'bot', 'pawn.Anchor': 'anchor'}
-    arrays, fixed = {'manager.AIControllers': 1, 'self.IgnoreList': (0, IGNORED)}, []
+    arrays, fixed, held = {'manager.AIControllers': 1, 'self.IgnoreList': (0, IGNORED)}, [], [F('other.bDeleteMe', 'b', choices=[0] * 7 + [1])]
     for n, link in enumerate(links):
         name = f'link{n}'
         objects[name] = 'CoverLink'
@@ -258,6 +259,7 @@ def plaza(case, data, tables, code, src):
             objects[mark] = 'CoverSlotMarker'
             refs[row + '.SlotMarker'], refs[mark + '.OwningSlot.Link'] = mark, name
             put(mark + '.OwningSlot.SlotIdx', 'i', i)
+            held.append(F(row + '.SlotOwner', 'r:other', choices=[0] * 7 + [1]))
             put(mark + '.NetworkID', 'i', s['network'])
             put(mark + '.bBlocked', 'b', s['blocked'])
             put(row + '.CoverType', 'y', s['type'])
@@ -271,7 +273,10 @@ def plaza(case, data, tables, code, src):
     heights = sorted({s['at'][2] for l in links for s in l['slots']})
     size = sum(len(l['slots']) for l in links)
 
-    def put_people(v, r):
+    def put_people(own, v):
+        r = own
+        for f in moving:  # the parts of the case differ
+            v[f.key] = f.draw(r)
         f = r.choice(factories)
         near = r.choice(links)['slots'][0]
         start = near['at'] if r.random() < .5 else f  # at his factory, or already in the fight
@@ -294,7 +299,12 @@ def plaza(case, data, tables, code, src):
          F('anchor.NetworkID', 'i', choices=network), F('bot.PathNetworkMask', 'i', choices=[0, 0xFFFF]), F('self.bAlwaysValid', 'b', choices=[0]),
          F('self.SlotIdx', 'i', choices=[0]), F('self.PreviousSlotIdx', 'i', choices=[0]), F('self.LastCoverTime', 'f', 0, 60, far=False),
          F('level.TimeSeconds', 'f', 20, 60, far=False)] + \
+        [F(k, 'r:other', choices=[0]) for k in ('bot.ActiveCoverGroup', 'bot.PathLimits', 'other.Pawn', f'link{len(links) - 1}.NextCoverLink')] + \
         [F('self.Link', 'r:link' + str(HERE)), F('self.PreviousCoverLink', 'r:link' + str(LEFT))]
-    case('cover_plaza', 0x12D9440, 0x12D95CB, src, objects, people + fixed, [('link', 'i'), ('slot', 'i')], args=['&out', '&out4'], host_args=[], blocks={'out': 4, 'out4': 4},
-         title='UTdCover::FindClosestUsableCover', refs=refs, arrays=arrays, code=code, tables=tables, globals={GAME: 1, LOOPS: 0}, shape=put_people, after=found, rows=4000,
-         note=f'the {len(links)} links and {size} slots of Escape_Plaza_Spt')
+    moving = people + held
+    for part in range(PARTS):
+        own = random.Random(part)
+        case(f'cover_plaza_{part}', 0x12D9440, 0x12D95CB, src, objects, moving + fixed, [('link', 'i'), ('slot', 'i')], args=['&out', '&out4'], host='cover_plaza', host_args=[],
+             blocks={'out': 4, 'out4': 4}, title='UTdCover::FindClosestUsableCover', refs=refs, arrays=arrays, code=code, tables=tables, globals={GAME: 1, LOOPS: 0},
+             shape=lambda v, r, own=own: put_people(own, v), after=found, read_after=('out', 'out4'), rows=500, edges=False,
+             note=f'part {part + 1} of {PARTS}: the {len(links)} links and {size} slots of Escape_Plaza_Spt')

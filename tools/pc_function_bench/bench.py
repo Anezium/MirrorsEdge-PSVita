@@ -88,7 +88,7 @@ class F:
 class Case:
     def __init__(self, name, pc, end, ours, objects, inputs, outputs, host=None, args=(), ret=None, refs=None, arrays=None,
                  blocks=None, readable=(), code=(), stubs=None, globals=None, scratch=None, title='', this='self', host_args=None, thresholds=(), shape=None,
-                 note='', outer=None, ignored=None, tables=None, rows=None, near=None, after=None):
+                 note='', outer=None, ignored=None, tables=None, rows=None, near=None, after=None, read_after=(), edges=True):
         self.__dict__.update({k: v for k, v in locals().items() if k != 'self'})
         self.host, self.refs, self.arrays = host or name, refs or {}, arrays or {}
         # 'A:B' is a class A of the executable, for a class B that only the scripts know.
@@ -113,6 +113,8 @@ class PcSide:
             m.object(label, cls)
         for label, size in case.blocks.items():
             at = self.memory[label] = m.spans_by_label[label] = m.block(size, label)
+            if label in case.read_after:  # written by the function, read by `after` only
+                m.compare(at, size)
             if label in case.readable:
                 m.allow(at, size)
         for key, count in case.arrays.items():
@@ -263,7 +265,7 @@ def make_rows(case, pc, count):
     floats = [n for n, f in enumerate(case.inputs) if f.kind == 'f' and f.choices is None]
     rows = []
     for n, f in enumerate(case.inputs):
-        for e in () if f.fixed else f.edges:
+        for e in f.edges if case.edges and not f.fixed else ():
             for _ in range(3):
                 row = [g.draw(r) for g in case.inputs]
                 row[n] = e
