@@ -528,6 +528,16 @@ void draw_text(const TextMetrics& m, float x, float y, std::u16string_view text,
     }
 }
 
+namespace {
+float clamped(const StringPlace& p, float top, float h) {
+    if (p.clamp == 0.f) return h;
+    const float end = top + h, room = end - top;
+    const float part = p.clamp * h;
+    const float size = part == 0.f || part > h ? h : part;
+    return room >= size ? size : room;
+}
+}  // namespace
+
 bool string_box(const StringPlace& p, TextBox& box) {
     enum { Left, Top, Right, Bottom };
     const auto resolved = [&](int face) { return (p.resolved >> face & 1) != 0; };
@@ -541,12 +551,7 @@ bool string_box(const StringPlace& p, TextBox& box) {
     const float pad_x = float(double(p.padding[0]) * scale), pad_y = float(double(p.padding[1]) * scale);
     const float left = p.edges[Left], top = p.edges[Top], tall = text_height(p.viewport[0]);
     float w = p.edges[Right] - left, h = p.edges[Bottom] - top;
-    if (p.clamp != 0.f) {
-        const float end = top + h, room = end - top;
-        const float part = p.clamp * h;
-        const float size = part == 0.f || part > h ? h : part;
-        h = room >= size ? size : room;
-    }
+    h = clamped(p, top, h);
     box.x = float(double(pad_x) + double(left));
     box.y = float(double(pad_y) + double(top));
     if (p.auto_width) {
@@ -571,6 +576,25 @@ float string_width(const StringPlace& p, float text) {
     const float pad = float(double(p.viewport[0]) * double(0.00073242176f) * double(p.padding[0]));
     const float w = float(double(pad) + double(pad) + double(text));
     return double(p.least_width) > kSlack && w < p.least_width ? p.least_width : w;
+}
+
+void string_origin(const StringPlace& p, const uint8_t* align, const float* text, float* out) {
+    const float scale = text_height(p.viewport[0]) * 0.0013020834f;  // 0x01c4bd8c, one part in 768
+    for (int i = 0; i < 2; ++i) {
+        const float pad = p.padding[i] * scale, low = p.edges[i], high = p.edges[2 + i];
+        const float end = high - pad, both = pad + pad;
+        const float room = (i ? clamped(p, low, high - low) : high - low) - both, from = low + pad;
+        if (align[i] == 1) {
+            out[i] = room * .5f - text[i] * .5f + from;
+            out[2 + i] = text[i];
+        } else if (align[i] == 2) {
+            out[i] = end - text[i];  // from the edge of the widget, not of the clamp region
+            out[2 + i] = end - out[i];
+        } else {
+            out[i] = align[i] ? 0.f : from;
+            out[2 + i] = align[i] ? 0.f : room;
+        }
+    }
 }
 
 void shadow_origin(const Font& font, float height, const float* parts, bool whole, float* x, float* y) {

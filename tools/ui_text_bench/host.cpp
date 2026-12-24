@@ -123,7 +123,7 @@ int main() {
             std::cout << out.str() << '\n';
             continue;
         }
-        if (kind == "B" || kind == "A") {
+        if (kind == "B" || kind == "A" || kind == "O") {
             StringPlace place;
             place.font = &fonts.at(size_t(whole(in)));
             for (float& v : place.viewport) v = number(in);
@@ -137,6 +137,13 @@ int main() {
             const float text = number(in);
             if (kind == "A") {
                 out << hex(string_width(place, text));
+            } else if (kind == "O") {
+                const float size[2] = {text, number(in)};
+                uint8_t align[2];
+                for (uint8_t& v : align) v = uint8_t(whole(in));
+                float at[4];
+                string_origin(place, align, size, at);
+                out << hex(at[0]) << ' ' << hex(at[1]) << ' ' << hex(at[2]) << ' ' << hex(at[3]);
             } else {
                 TextBox box;
                 if (!string_box(place, box)) out << "not yet";

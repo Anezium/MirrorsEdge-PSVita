@@ -12,7 +12,8 @@ from pc import Pc, f32, real, STRING, WRAPPED_NODE, TEXT_NODE
 LOCAL = pathlib.Path('E:/PSVita/Mirrors-Edge/MirrorsEdge-Data/game/TdGame/Localization')
 WIDTHS = [960, 1280, 640, 1920, 1024, 480, 1366]
 NAMES = {'M': 'measure 0xCAC1F0', 'W': 'wrap 0xCAC9F0', 'C': 'clip 0xCAC530', 'T': 'format 0xCAD8A0, render 0xCAFEA0', 'D': 'draw 0xC3D510',
-         'B': 'box of a widget 0xC92B00, 0xC8FB30', 'A': 'width from the text 0xC931A0', 'S': 'shadow 0x0127BAC0'}
+         'B': 'box of a widget 0xC92B00, 0xC8FB30', 'A': 'width from the text 0xC931A0', 'S': 'shadow 0x0127BAC0',
+         'O': 'place of a text in its widget 0xC93600'}
 
 
 def text_height(width):
@@ -82,6 +83,7 @@ class Bench:
         self.widget_table = table
         self.component_table = pc.alloc(0x200)
         pc.write(self.component_table + 0x128, '<I', 0xC8FB30)
+        pc.write(self.component_table + 0x148, '<I', pc.thunk(2, self.on_place, 8))
         pc.answer(0xC54C10, 1, self.on_size, 4)
         pc.answer(0xC54BD0, 1, lambda a: 0, 4)
         pc.answer(0xC8FD20, 1, self.on_style, 4)
@@ -110,6 +112,10 @@ class Bench:
     def on_render(self, a):
         x, y, flags = *self.pc.read(self.box, '<II'), self.pc.read(self.box + 0x44, '<I')
         self.log.append((x, y, flags))
+        return 0
+
+    def on_place(self, a):
+        self.log.append(self.pc.read(a[1], '<4I'))
         return 0
 
     def run_shadow(self, c):
@@ -141,6 +147,7 @@ class Bench:
     def on_style(self, a):
         self.pc.write(a[0] + 0x20, '<ff', *self.place[8])
         self.pc.write(a[0] + 0x30, '<I', self.at[self.place[0]])
+        self.pc.write(a[0] + 0x4C, '<BB', *self.align)
         return 1
 
     def on_position(self, a):
@@ -167,6 +174,11 @@ class Bench:
         pc.write(component + 0xD8, '<fBBxxfBBxxBxxxI', clamp, 1, 1, 0., 1, 1, 0, clamp != 0.)
         pc.write(value + 0xD4, '<f', text)
         self.log = []
+        if kind == 'O':
+            pc.write(value + 0x40, '<I', 1)
+            pc.write(value + 0xD4, '<ff', *self.size)
+            pc.call(0xC93600, component, 0)
+            return '%08x %08x %08x %08x' % self.log[0]
         if kind == 'A':
             pc.call(0xC931A0, component, 0)
             return '%08x' % self.log[0]
@@ -196,6 +208,10 @@ class Bench:
         """The answer of the PC for one case, in the words of ours."""
         pc, kind, a = self.pc, c[0], c[1:]
         pc.reset()
+        self.align = 0, 0
+        if kind == 'O':
+            self.align, self.size = a[-2], (a[-3], a[-1])
+            return self.run_place(kind, a[:-2])
         if kind in 'BA':
             return self.run_place(kind, a)
         if kind == 'S':
@@ -277,9 +293,10 @@ class Bench:
         if c[0] == 'S':
             _, font, height, parts, whole, at = c
             return f'S {font} {h(height, *parts)} {whole} {h(*at)}'
-        if c[0] in 'BA':
-            _, font, view, edges, pixels, resolved, auto, least, clamp, padding, text = c
-            return f'{c[0]} {font} {h(*view, *edges)} {" ".join(map(str, pixels))} {resolved} {auto} {h(least, clamp, *padding, text)}'
+        if c[0] in 'BAO':
+            _, font, view, edges, pixels, resolved, auto, least, clamp, padding, text = c[:11]
+            more = f' {h(c[12])} {c[11][0]} {c[11][1]}' if c[0] == 'O' else ''
+            return f'{c[0]} {font} {h(*view, *edges)} {" ".join(map(str, pixels))} {resolved} {auto} {h(least, clamp, *padding, text)}' + more
         """The same case for ours."""
         kind, a = c[0], c[1:]
         if kind != 'T':
@@ -332,7 +349,7 @@ def cases(count, seed, only, fonts, language=None):
         if kind == 'S':
             c = (kind, font, text_height(width), (f(r.choice([.06, .035, .04, .045, r.uniform(0, .3)])), f(r.choice([.06, .1, .08, .04, r.uniform(0, .3)]))),
                  r.randint(0, 1), (f(place(width)), f(place(500))))
-        elif kind in 'BA':
+        elif kind in 'BAO':
             # The left and the right of the auto width: the bench of A reads the width that it stores, so not both in pixels.
             tall = r.choice([width * 9 / 16, 544., 768.])
             x, y = f(place(width)), f(place(500))
@@ -342,6 +359,8 @@ def cases(count, seed, only, fonts, language=None):
             c = (kind, font, (float(width), f(tall)), (x, y, f(x + place(700)), f(y + place(300))), pixels,
                  r.choice([15, 15, 15, r.randint(0, 15)]), 1 if kind == 'A' else r.randint(0, 1), f(r.choice([0., 50., place(400)])),
                  f(r.choice([0., 0., 1., .7250691652297974, r.uniform(0, 1.2)])), (f(place(40)), f(r.uniform(-5, 30))), f(place(600)))
+            if kind == 'O':
+                c += (r.randint(0, 3), r.randint(0, 3)), f(1 + place(90))
         elif kind == 'M': c = head + (text(),)
         elif kind == 'W':
             left = f(place(width // 2)); right = f(left + r.choice([0., place(600), 5.]))
@@ -364,7 +383,7 @@ def main():
     ap.add_argument('packages')
     ap.add_argument('--rows', type=int, default=6000)
     ap.add_argument('--seed', type=int, default=20261224)
-    ap.add_argument('--only', default='MWCTDBAS')
+    ap.add_argument('--only', default='MWCTDBASO')
     ap.add_argument('--language', help='CHS CHT CZE HUN JPN KOR POL RUS: these have fonts of their own')
     a = ap.parse_args()
     bench = Bench(pathlib.Path(a.packages), a.language)

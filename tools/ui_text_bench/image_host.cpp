@@ -8,6 +8,7 @@
 #include "core/ui/widget_image.h"
 #include "core/ui/widget_markup.h"
 #include "core/ui/widget_style.h"
+#include "core/ui/widget_values.h"
 
 using namespace amr::ui;
 
@@ -60,6 +61,41 @@ int main() {
             image_tiles(size, own != 0, look, box, out);
             for (const Tile& t : out)
                 for (float v : {t.x, t.y, t.w, t.h, t.u, t.v, t.ul, t.vl}) put(v);
+        } else if (kind == "G" || kind == "V") {
+            std::cin >> n[0] >> n[1];
+            SliderPlace p;
+            for (float& v : p.edges) v = number();
+            for (float* v : {&p.bar, &p.marker_height, &p.marker_width}) *v = number();
+            Range r;
+            for (float* v : {&r.current, &r.low, &r.high, &r.nudge}) *v = number();
+            std::cin >> n[2];
+            r.whole = n[2] != 0;
+            const float value = number();
+            const auto box = [](const ImageBox& b) {
+                for (float v : {b.x, b.y, b.w, b.h, b.extent[0], b.extent[1]}) put(v);
+            };
+            if (kind == "V") {
+                const bool moved = n[0] ? slider_set(r, value, n[1] != 0) : slider_step(r, n[1] != 0);
+                std::printf("%d ", moved);
+                put(r.current);
+            } else if (n[0] == 0) {
+                p.vertical = n[1] != 0;
+                ImageBox a, b, c;
+                slider_boxes(p, r, a, b, c);
+                for (const auto& v : {a, b, c}) box(v);
+            } else if (n[0] == 1) {
+                const OptionPlace o = option_place(p.edges, value);
+                box(o.background);
+                put(o.down);
+                put(o.height);
+            } else {
+                box(widget_box(p.edges));
+            }
+        } else if (kind == "N") {
+            for (int i = 0; i < 3; ++i) std::cin >> n[i];
+            const bool wrap = n[2] != 0;
+            std::printf("%d %d %d %d ", option_has_previous(n[0], n[1], wrap), option_has_next(n[0], n[1], wrap),
+                        option_previous(n[0], n[1], wrap), option_next(n[0], n[1], wrap));
         } else if (kind == "K") {
             std::cin >> n[0];
             const auto s = text();

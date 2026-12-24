@@ -9,7 +9,9 @@ from pc import Pc, f32
 
 NAMES = {'I': 'picture 0xC250C0, 0xC1FA70, 0xC24A90, 0xC24510', 'F': 'fade 0xC8F4B0',
          'T': 'own settings of a text 0xC8D870', 'P': 'own settings of a picture 0xC8D5C0',
-         'K': 'markup of a text 0xCAAF90, 0xC87350'}
+         'K': 'markup of a text 0xCAAF90, 0xC87350',
+         'G': 'draw of a slider 0xC5C480, option button 0x0126A7F0, image 0xC5B4F0, button 0xC5B630, label 0xC5B350, label button 0xC5B7A0',
+         'V': 'value of a slider 0xC5C3B0, its keys 0xC849E0', 'N': 'choice of an option button 0x0126C1F0, C220, C260, C2C0'}
 LOCAL = pathlib.Path('E:/PSVita/Mirrors-Edge/MirrorsEdge-Data/game/TdGame/Localization')
 # UICombinedStyleData and the two UIStyleOverride: offset, kind of value. f float, i 32 bits, b byte.
 STYLE = [(0, 'ffffffffffff'), (0x30, 'i'), (0x38, 'ffff'), (0x48, 'ibbbb'), (0x5C, 'bb'), (0x6C, 'bb'), (0x70, 'fb'), (0x78, 'ffff')]
@@ -51,7 +53,89 @@ class Bench:
         pc.answer(0xB822C0, 0, lambda a: self.world, 0)
         pc.answer(0xB371B0, 1, lambda a: 1, 4)
         pc.answer(0xC8CEE0, 1, self.on_done, 4)
+        self.widgets()
         pc.mark()
+
+    # A widget whose components log what they are asked to draw.
+    def widgets(self):
+        pc = self.pc
+        self.value = pc.alloc(16)
+        load = b'\xd9\x05' + self.value.to_bytes(4, 'little')
+        pc.uc.mem_write(0xC54CF0, load + b'\xc3')           # the height of the viewport, not used by pictures
+        pc.uc.mem_write(0xC73DB0, load + b'\xc2\x10\x00')  # GetPosition of the left arrow
+        table = pc.alloc(0x200)
+        pc.write(table + 0x118, '<I', pc.thunk(23, self.on_box, 0x5C))
+        self.component = pc.new('<I', table)
+        pc.answer(0xC93600, 1, lambda a: self.log.append('text') or 0, 4)
+        pc.answer(0xC39220, 1, self.on_push, 4)
+        pc.answer(0xC3A080, 0, lambda a: self.log.append('pop') or 0, 0)
+        pc.answer(0xC8FF20, 3, lambda a: self.log.append('%08x' % a[1]) or 0, 12)
+        table = pc.alloc(0x300)
+        pc.write(table + 0x2D4, '<I', pc.thunk(1, lambda a: self.log.append(str(a[0])) or 0, 4))
+        pc.write(table + 0x218, '<I', pc.thunk(2, lambda a: self.log.append('changed') or 0, 8))
+        self.table = table
+        pc.answer(0x126BE30, 0, lambda a: self.count, 0)
+        pc.answer(0xC553D0, 3, lambda a: self.log.append('up' if a[0] == 11 else 'down') or 0, 0)
+        pc.write(0x1FFC7A4, '<4I', 71, 0, 72, 0)  # the aliases IncrementSliderValue, DecrementSliderValue
+        pc.write(0x1FFC74C, '<II', 73, 0)
+
+    def on_box(self, a):
+        self.log += ['%08x' % v for v in a[1:5] + a[9:11]]
+        assert tuple(a[5:7]) == (0x3F800000, 0x3F800000) and not any(a[11:17]) and a[8] & 0xFFFF == 0x303
+        return 0
+
+    def on_push(self, a):
+        m = self.pc.read(a[0], '<16I')
+        assert [v for i, v in enumerate(m) if i != 13] == [0x3F800000 if i % 5 == 0 else 0 for i in range(16) if i != 13]
+        self.log.append('%08x' % m[13])
+        return 0
+
+    def run_widget(self, c):
+        pc = self.pc
+        kind, which, more, edges, sizes, spread, whole, value = c
+        self.log, at = [], pc.alloc(0x600)
+        pc.write(at, '<I', self.table)
+        pc.write(at + 0x200, '<4f', *edges)
+        pc.write(at + 0x420, '<4fI', *spread, whole)
+        pc.write(at + 0x454, '<4I', 11, 0, 12, 0)  # the sounds
+        if kind == 'V':
+            if which:
+                return '%d %08x' % (pc.call(0xC5C3B0, at, f32(value), more), pc.read(at + 0x420, '<I'))
+            event = pc.alloc(0x40)
+            pc.write(event + 0x20, '<I', 71 if more else 72)
+            assert pc.call(0xC849E0, at, event) == 1
+            assert self.log in ([], ['up' if more else 'down', 'changed'])
+            return '%d %08x' % (len(self.log) > 0, pc.read(at + 0x420, '<I'))
+        pc.write(self.value, '<f', value)
+        slots, address, last = [([0x3E0, 0x3E4, 0x3E8], 0xC5C480, []), ([0x44C, 0x450], 0x126A7F0, []), ([0x410], 0xC5B4F0, []),
+                                ([0x3DC], 0xC5B630, []), ([0x418, 0x414], 0xC5B350, ['text']), ([0x3DC, 0x41C], 0xC5B7A0, ['text'])][which]
+        for k in slots:
+            pc.write(at + k, '<I', self.component)
+        if which == 0:
+            pc.write(at + 0x438, '<I', more)
+            for k, v in zip((0x43C, 0x444, 0x44C), sizes):
+                pc.write(at + k, '<f', v)
+        pc.call(address, at, 0)
+        if which == 1:
+            assert self.log[-2:] == ['text', 'pop']
+            return ' '.join(self.log[:-2])
+        assert [v for v in self.log if v == 'text'] == last and (not last or self.log[-1] == 'text'), (which, self.log)
+        return ' '.join(v for v in self.log if v != 'text')
+
+    def run_choice(self, c):
+        pc = self.pc
+        _, index, self.count, wrap = c
+        self.log, at = [], pc.alloc(0x600)
+        pc.write(at, '<I', self.table)
+        pc.write(at + 0x448, '<I', wrap * 2)
+        pc.write(at + 0x454, '<i', index)
+        pc.write(at + 0x4A0, '<II', 1, 1)
+        out = [str(pc.call(a, at)) for a in (0x126C1F0, 0x126C220)]
+        for a in (0x126C260, 0x126C2C0):
+            self.log = []
+            pc.call(a, at)
+            out.append(self.log[0] if self.log else '-1')
+        return ' '.join(out)
 
     def on_tile(self, a):
         self.log += ['%08x' % v for v in a[1:9]]
@@ -78,6 +162,10 @@ class Bench:
     def run(self, c):
         pc = self.pc
         pc.reset()
+        if c[0] in 'GV':
+            return self.run_widget(c)
+        if c[0] == 'N':
+            return self.run_choice(c)
         if c[0] == 'K':
             _, plain, text = c
             string, list_ = pc.new('<3I', *pc.string(text)), pc.alloc(32)
@@ -130,6 +218,18 @@ def cases(rows, seed):
     part = lambda s: r.choice([zero, zero, [span(-2, 64), span(-2, 64), span(1, s[0]), span(1, s[1])], [0., 0., -s[0], s[1]], [span(-1, 2), 0., 0., span(-64, 64)]])
     fill = lambda layout: [r.uniform(-2, 90) if k == 'f' else r.randint(0, 4) if k == 'b' else r.choice([0, r.randint(1, 1 << 20)]) for _, kinds in layout for k in kinds]
     lines = [t for f in ('INT', 'FRA', 'JPN') for p in sorted((LOCAL / f).glob('*')) for t in re.findall(r'="?([^"\r\n]*<[^"\r\n]*)', p.read_text('utf-16', 'replace') if p.read_bytes()[:2] == b'\xff\xfe' else p.read_text('latin-1'))]
+    for i in range(rows // 2):
+        kind = r.choice('GGGVVVN')
+        if kind == 'N':
+            count = r.randint(0, 6)
+            yield 'N', r.randint(-1, max(count, 1)), count, r.randint(0, 1)
+            continue
+        x, y = span(-20, 900), span(-20, 500)
+        low = r.choice([0., 0., span(-10, 10)])
+        high = low + r.choice([1., 10., span(0, 100), 0.])
+        spread = [r.choice([r.uniform(low, high), low, high]), low, high, r.choice([0., 0., .1, 1., span(0, 9)])]
+        yield (kind, r.randint(0, 5) if kind == 'G' else r.randint(0, 1), r.randint(0, 1), [x, y, x + span(1, 500), y + span(1, 90)],
+               [span(1, 40) for _ in 'abc'], spread, r.randint(0, 1), span(-20, 900) if kind == 'G' else r.uniform(low - 1, high + 1))
     for i in range(rows):
         if i % 5 == 2:
             text = r.choice(lines)[:400] if lines and i % 2 else ''.join(r.choice('<<<>>>::\\ab/;\x02\x03\x02\x03') for _ in range(r.randint(1, 24)))
@@ -155,6 +255,11 @@ def cases(rows, seed):
 
 
 def line(c):
+    if c[0] == 'N':
+        return ' '.join(map(str, c))
+    if c[0] in 'GV':
+        kind, which, more, edges, sizes, spread, whole, value = c
+        return ' '.join([kind, str(which), str(more), *map(bits, [*edges, *sizes, *spread]), str(whole), bits(value)])
     if c[0] == 'K':
         return f'K {c[1]} {token(c[2])}'
     if c[0] in 'TP':

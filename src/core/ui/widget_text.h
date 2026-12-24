@@ -154,6 +154,10 @@ bool string_box(const StringPlace& place, TextBox& box);
 // 0xC931A0. The width that the widget takes for a text of this width.
 float string_width(const StringPlace& place, float text);
 
+// 0xC93600. Where the component draws a text of this size: x, y, width, height. `align` is the one of the style, across
+// then down. Always starts from the whole widget, clamped.
+void string_origin(const StringPlace& place, const uint8_t* align, const float* text, float* out);
+
 // 0x0127BAC0, UIComp_TdDropShadowString: moves the origin of a text to the one of its shadow, which is drawn first, in
 // the colour of its own style and with no alignment to whole pixels. `parts` are HorizontalPctOffset and
 // VerticalPctOffset, `font` the one of the style of the shadow. `whole` is the alignment that the text itself has.
