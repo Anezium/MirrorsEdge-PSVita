@@ -34,7 +34,7 @@ namespace {
 
 struct Options {
     fs::path root, output, loc, levels, plain;
-    bool packed = true, native_rate = false, captions_only = false;
+    bool packed = true, native_rate = false, captions_only = false, sample = false;
     const campaign::ChapterSpec* chapter = nullptr;
     std::string sets;
     std::vector<std::string> languages;
@@ -351,8 +351,30 @@ Totals convert(const fs::path& dir, const Linker& lk, AudioInventory& inv, const
     return total;
 }
 
+// Hint 4 is byte-identical in FRA and INT. Hint 5 discriminates them.
+constexpr const char* kSpoken = "A_VO_SP00_CUE.Single.A_VO_SP00_Hint_5_1_Celeste_Cue";
+
+// --sample: one spoken line and nothing else, to prove the way from a language of the PC to the mixer.
+void keep_sample(AudioInventory& inv) {
+    AudioCueInfo cue;
+    for (const auto& one : inv.cues)
+        if (std::string(kSpoken).find(one.path) != std::string::npos && !one.waves.empty()) cue = one;
+    require(!cue.waves.empty(), "no sample cue");
+    std::vector<AudioWaveInfo> waves;
+    for (auto& index : cue.waves) {
+        waves.push_back(inv.waves.at(size_t(index)));
+        index = int(waves.size()) - 1;
+    }
+    inv.waves = std::move(waves);
+    inv.cues = {cue};
+    inv.ambients.clear();
+    inv.seq_ops.clear();
+    inv.wave_objects = int(inv.waves.size());
+    inv.cue_objects = 1;
+}
+
 uint64_t verify(const fs::path& dir, MeRuntime& runtime, World& world,
-                const AudioInventory& inv, std::ostream& report) {
+                const AudioInventory& inv, std::ostream& report, bool sample) {
     auto& lk = runtime.linker;
     for (const auto& pkg : lk.packages()) pkg->release_bytes();
     size_t samples = 0, nonzero = 0;
@@ -384,6 +406,7 @@ uint64_t verify(const fs::path& dir, MeRuntime& runtime, World& world,
     const Class* type = lk.find_class("Engine.SoundCue");
     int checked = 0;
     for (Object* o : lk.objects()) {
+        if (sample) break;
         if (!o || !o->package || !inv.cues_per_package.count(o->package->name()) || !o->is_a(type)) continue;
         AudioCueInfo live;
         require(audio_capture_cue(o, &live, has_wave), "cannot capture " + o->path());
@@ -399,7 +422,7 @@ uint64_t verify(const fs::path& dir, MeRuntime& runtime, World& world,
         }
         ++checked;
     }
-    require(checked == inv.cue_objects, "incomplete live cue census");
+    require(sample || checked == inv.cue_objects, "incomplete live cue census");
     report << "AudioRuntime ready=1 live_cues=" << checked << " assets=" << audio.stats().assets << '\n';
     auto play = [&](const std::string& name, int seconds = 3) {
         auto* cue = audio.find_cue(name);
@@ -422,12 +445,16 @@ uint64_t verify(const fs::path& dir, MeRuntime& runtime, World& world,
         require(!audio.mixer().playing(id) && !nonzero, "cue did not drain: " + name);
         return signature;
     };
+    if (sample) {
+        const uint64_t voice = play(kSpoken, 9);
+        audio.shutdown_output();
+        return voice;
+    }
     play("A_Material_Footstep.MetalGantry._02_Female_FootStepWalk");
     play("A_Character_Effects.Movement.Vault");
     play("A_Ambience_Wind.Wind.WindHard");
     play("A_VO_SP00_CUE.Single.A_VO_SP00_Opening_1_1_Merc_Cue");
-    // Hint 4 is byte-identical in FRA and INT. Hint 5 discriminates them.
-    const std::string celeste = "A_VO_SP00_CUE.Single.A_VO_SP00_Hint_5_1_Celeste_Cue";
+    const std::string celeste = kSpoken;
     const uint64_t voice = play(celeste, 9);
     const auto before = audio.stats().encoded_bytes;
     require(play(celeste, 9) == voice, "voice replay changed the PCM");
@@ -746,6 +773,7 @@ uint64_t cook(const Options& options, const std::string& lang, std::ostream& rep
         require(inv.waves_per_package[pkg->name()] == waves && inv.cues_per_package[pkg->name()] == cues,
                 pkg->name() + ": incomplete export census");
     }
+    if (options.sample) keep_sample(inv);
     report << "\n[" << lang << "]\n";
     for (const auto& name : levels)
         report << name << " cues=" << inv.cues_per_package[name] << " waves=" << inv.waves_per_package[name] << '\n';
@@ -772,7 +800,7 @@ uint64_t cook(const Options& options, const std::string& lang, std::ostream& rep
            << "ima_files=" << total.files << " disk_bytes=" << total.bytes << " MB=" << total.bytes / 1e6
            << " MiB=" << total.bytes / 1048576.0 << " max_cached_ima_bytes=" << total.resident
            << " largest_ima_bytes=" << total.largest << '\n';
-    return verify(dir, runtime, world, inv, report);
+    return verify(dir, runtime, world, inv, report, options.sample);
 }
 
 }  // namespace
@@ -780,7 +808,7 @@ uint64_t cook(const Options& options, const std::string& lang, std::ostream& rep
 int main(int argc, char** argv) try {
     if (argc < 3) {
         std::fprintf(stderr, "usage: me_cook_audio <data root> <output root> [--loc <expanded LOC dir>] "
-                             "[--lang FRA|INT] ... [--levels <SP01 zone.levels>] [--plain <dir>] "
+                             "[--sample] [--lang INT|FRA|DEU|ESN|ITA|POL|RUS] ... [--levels <SP01 zone.levels>] [--plain <dir>] "
                              "[--chapter sp01b|sp02 --sets E0,E2|J0,J1|all] [--format vap|loose|vst] [--rate 24000|native]\n");
         return 2;
     }
@@ -790,6 +818,10 @@ int main(int argc, char** argv) try {
     options.plain = options.root / "plain";
     for (int i = 3; i < argc; ++i) {
         const std::string key = argv[i];
+        if (key == "--sample") {
+            options.sample = true;
+            continue;
+        }
         require(i + 1 < argc, "missing value for " + key);
         const std::string value = argv[++i];
         if (key == "--levels") options.levels = value;
@@ -815,7 +847,8 @@ int main(int argc, char** argv) try {
     }
     if (!options.captions_only && !options.chapter)
         for (const auto& lang : options.languages)
-            require(lang == "INT" || lang == "FRA", "PC gameplay boot requires FRA or INT");
+            require(std::string("INT FRA DEU ESN ITA POL RUS").find(lang) != std::string::npos,
+                    lang + " has no voices we cook: me_cook_captions writes its lines for the English ones");
     require(!options.captions_only || !options.levels.empty(), "--format vst requires --levels");
     require(options.chapter ? options.levels.empty() && options.packed && !options.sets.empty() : options.sets.empty(),
             "use --chapter with --sets and packed output, without --levels");
@@ -827,9 +860,11 @@ int main(int argc, char** argv) try {
               "Includes TdGame shared exports and one separate menu music probe (A_M_Menu).\n" : "SP01 IMA ADPCM\n");
     std::map<std::string, uint64_t> voices;
     for (const auto& lang : options.languages) voices[lang] = cook(options, lang, report);
-    if (!options.chapter && options.levels.empty() && voices.size() == 2) {
-        require(voices["FRA"] != voices["INT"], "FRA and INT produced identical Hint 5 PCM");
-        report << "\nFRA/INT Celeste PCM differs: yes\n";
+    if (!options.chapter && options.levels.empty() && voices.size() > 1) {
+        std::set<uint64_t> spoken;
+        for (const auto& [lang, voice] : voices) spoken.insert(voice);
+        require(spoken.size() == voices.size(), "two languages produced identical Hint 5 PCM");
+        report << "\nCeleste PCM differs in " << voices.size() << " languages: yes\n";
     }
     const auto text = report.str();
     write_bytes(options.output / "report.txt", text.data(), text.size());

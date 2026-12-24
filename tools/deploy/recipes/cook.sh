@@ -20,13 +20,18 @@ for p in $O/plain $O/sp01_z0/plain; do u=$(ls $p/*.upk | wc -l); a=$(find $p -na
 echo bodies-ok
 room() { while [ "$(jobs -rp | wc -l)" -ge "${JOBS:-4}" ]; do sleep 1; done; }
 pids=()
+# the languages of the card, the first one first. The converter of a player takes the one of the PC game when none is
+# asked for (me_languages.py choose); this recipe takes the two that the earlier cooks of the sounds have
+LANGUAGES=${LANGUAGES:-FRA INT}; languages() { python3 "$SRC/tools/me_languages.py" "$@" --languages "$LANGUAGES"; }
+VOICES=$(languages voices "$C/game"); LETTERS=$(languages letters "$C/game")
 # the bank of Flight, for a commit whose cook writes the plans of each zone (me/opt-2 and later)
-if [ -n "${COOK_AUDIO:-}" ]; then for l in FRA INT; do room; rm -rf $O/sp01b/audio/$l audio-$l
+if [ -n "${COOK_AUDIO:-}" ]; then for l in $VOICES; do room; rm -rf $O/sp01b/audio/$l audio-$l
  ( $H/me_cook_audio "$C" "$S/audio-$l" --plain "$S/audio-plain" --loc "$S/audio-plain" --chapter sp01b --sets all --format vap --lang $l >audio-$l.log 2>&1
    mv audio-$l/$l $O/sp01b/audio/$l; echo audio-$l-ok ) & pids+=($!); done; fi
 # the pictures of the menus, from the player's packages of the interface; the scenes and their scripts are read as they are
-room; ( rm -rf menus; mkdir menus; ln -s $C/plain/*.upk menus/; python3 "$SRC/tools/me_unpack.py" -o "$S/menus" $(ls $C/game/TdGame/CookedPC/{UI/*,EngineFonts,EngineResources}.upk | grep -vE "_(CHS|CHT|CZE|HUN|JPN|KOR|POL|RUS)")
-  $L/me_cook_menus "$S/menus" "$C/game" "$O/menus.meup"
+room; ( rm -rf menus; mkdir menus; ln -s $C/plain/*.upk menus/; python3 "$SRC/tools/me_unpack.py" -o "$S/menus" $(ls $C/game/TdGame/CookedPC/{UI/*,EngineFonts,EngineResources}.upk | grep -vE "_(CHS|CHT|CZE|HUN|JPN|KOR|POL|RUS)") \
+    $(for l in $LETTERS; do echo "$C/game/TdGame/CookedPC/UI/UI_Fonts_Final_$l.upk"; done)
+  $L/me_cook_menus "$S/menus" "$C/game" "$O/menus.meup" $LETTERS
   # what me_menu_packages and MeTitle open (src/core/me_menus.cpp, me_title.cpp), beside the packages in plain
   python3 "$SRC/tools/me_unpack.py" -o "$S/menus" "$C/game/TdGame/CookedPC/Maps/Menu/TdMainMenu.me1"; mkdir -p $O/menus
   for n in EngineFonts DefaultUISkin UI_Fonts_Final UI_Skins TdUIResources TdUI TdUI_FrontEnd TdUI_InGame TdUI_InGame_Tutorial TdUI_Options UI_Fonts_PS3 UI_Menus \
@@ -48,3 +53,6 @@ room; ( $L/me_cook_scene "$C" "$C/sp00-vtex" "$S/tutorial" >tutorial.log 2>&1
 rc=0; for p in "${pids[@]}"; do wait $p || rc=1; done
 [ $rc = 0 ] || { grep -am2 -E "^(me|amr)_[a-z0-9_]+: " *.log; exit 1; }
 for d in sp01b/characters sp01_z0/scene/characters; do rm -rf $O/$d; cp -a $CAST/$d $O/$d; done
+# the texts, the letters and the captions; the captions stand in every bank, under the English voices where a language has none
+banks=(); for d in audio sp01_z0/audio sp01_z2/audio sp01b/audio; do [ ! -d $O/$d ] || banks+=(--voices $O/$d); done
+languages card "$C/game" "$O" --fonts "$S/menus" --captions "$L/me_cook_captions" "${banks[@]}" >languages.log 2>&1
