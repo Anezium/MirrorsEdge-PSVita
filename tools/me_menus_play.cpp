@@ -8,6 +8,7 @@
 
 #include "core/me_sp01.h"
 #include "core/me_title.h"
+#include "core/player.h"
 #include "core/ui/base.h"
 #include "host/ui_picture.h"
 
@@ -36,7 +37,23 @@ void say(MeMenus& menus, World& w, const std::string& step) {
     auto* focus = top ? r.focused(top) : nullptr;
     line += "\t" + (focus ? names().str(focus->name) : std::string("-"));
     line += menus.paused() ? "\tpaused" : "\truns";
+    if (auto* player = w.local_player(); player && player->controller())
+        if (auto* pawn = w.get_object(player->controller(), "Pawn")) {
+            const auto at = w.get_vec(pawn, "Location");
+            char text[96];
+            std::snprintf(text, sizeof text, "\tat %.0f %.0f %.0f health %d", double(at.x), double(at.y), double(at.z),
+                          int(apt::property(pawn, "Health").as<int32_t>(PropKind::Int)));
+            line += text;
+        }
     std::cout << line << '\n';
+}
+
+// An event of the scripts, without parameters: event:pawn:Suicide, event:game:RestartFromLastCheckpoint.
+void call(World& w, const std::string& who, const std::string& event) {
+    auto* player = w.local_player();
+    auto* controller = player ? player->controller() : nullptr;
+    auto* object = who == "game" ? w.get_object(w.world_info(), "Game") : who == "pawn" ? w.get_object(controller, "Pawn") : controller;
+    if (!object || !w.event(object, event.c_str())) std::cout << "no event\t" << who << '\t' << event << '\n';
 }
 
 // The objects of the classes with this word in their name, and what refers to them in a sequence.
@@ -51,6 +68,7 @@ void list(World& w, const std::string& word) {
             const auto value = apt::property(const_cast<Object*>(o), name.c_str());
             if (!value.data) continue;
             if (value.property->pk == PropKind::Object && value.object()) std::cout << '\t' << name << '=' << value.object()->path();
+            if (value.property->pk == PropKind::Str) std::cout << "\t" << name << "=\"" << str_get(value.array()) << "\"";
             if (value.property->pk == PropKind::Name) std::cout << '\t' << name << '=' << names().str(value.as<Name>(PropKind::Name));
         }
         std::cout << '\n';
@@ -84,7 +102,7 @@ void picture(MeMenus& menus, const std::string& file) {
     if (!write_ui_picture(list, ui::menu_fade(r), 1280, 720, game ? game : "", file, &r.world.linker())) std::cout << "no picture\n";
 }
 
-// Steps: a button, a number of frames to wait, picture:<file.ppm>, or list:<word of a class name>.
+// Steps: a button, a number of frames to wait, picture:<file.ppm>, list:<word of a class name> or event:<game, pawn, player>:<name>.
 int main(int argc, char** argv) try {
     if (argc < 5) {
         std::cerr << "usage: me_menus_play title <data> <save> <folder:folder...> [step...]\n"
@@ -96,6 +114,13 @@ int main(int argc, char** argv) try {
     std::string error;
     MeProfile profile = default_me_profile();
     load_me_profile(save, profile, error);
+    // ME_SAVE=<chapter>:<checkpoint>: a game that was left there.
+    if (const char* given = std::getenv("ME_SAVE")) {
+        const std::string place = given;
+        const auto at = place.find(':');
+        if (at == std::string::npos || !me_chapter_for_id(place.substr(0, at), profile.current_chapter)) throw std::runtime_error("ME_SAVE");
+        profile.last_checkpoint_name = place.substr(at + 1);
+    }
     MeMenuPad pad;
     const auto play = [&](MeMenus& menus, World& w, int first, const std::function<MeMenuOrder()>& frame) {
         menus.runtime().resize(1280.f, 720.f);
@@ -108,6 +133,12 @@ int main(int argc, char** argv) try {
             }
             if (step.rfind("list:", 0) == 0) {
                 list(w, step.substr(5));
+                continue;
+            }
+            if (step.rfind("event:", 0) == 0) {
+                const auto at = step.find(':', 6);
+                call(w, step.substr(6, at - 6), step.substr(at + 1));
+                say(menus, w, step);
                 continue;
             }
             int frames = std::atoi(step.c_str());

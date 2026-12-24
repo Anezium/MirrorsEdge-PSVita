@@ -9,6 +9,7 @@
 
 #include "core/vm.h"
 #include "core/world.h"
+#include "core/me_campaign.h"
 #include "core/me_save.h"
 #include "core/me_world.h"
 #include "core/ui/data.h"
@@ -56,6 +57,20 @@ float usual(const Object* profile, int32_t id) {
     return value;
 }
 
+// The place of a checkpoint in the story: the chapter, then the row of the checkpoint. -1 when it is none.
+int32_t place_in_story(MeChapter chapter, const std::string& checkpoint) {
+    const auto* spec = campaign::chapter_for_id(me_chapter_id(chapter));
+    const auto* at = spec ? spec->checkpoint(checkpoint) : nullptr;
+    return at ? int32_t(chapter) * 1000 + int32_t(at - spec->checkpoints.data()) : -1;
+}
+// The one that "continue" of the PC starts from, TdCheckpointManager.LastSavedMap and LastSavedCheckpoint.
+int32_t place_in_story(const Object* profile, MeChapter& chapter, std::string& checkpoint) {
+    std::string map;
+    if (!setting_text(profile, LastSavedMap, map) || !setting_text(profile, LastSavedCheckpoint, checkpoint)) return -1;
+    const auto* spec = campaign::chapter_for_map(map);
+    return spec && me_chapter_for_id(spec->id, chapter) ? place_in_story(chapter, checkpoint) : -1;
+}
+
 // What profile.sav would say for this profile.
 void to_file(World& world, const Object* profile, MeProfile& out) {
     float value = 0.f;
@@ -67,6 +82,9 @@ void to_file(World& world, const Object* profile, MeProfile& out) {
         const float look = look_of(world, value, usual(profile, Sensitivity));
         out.look_sensitivity = std::min(2.f, std::max(.5f, std::round(look * 10.f) / 10.f));  // its steps
     }
+    MeChapter chapter{};
+    std::string checkpoint;
+    if (place_in_story(profile, chapter, checkpoint) >= 0) out.current_chapter = chapter, out.last_checkpoint_name = checkpoint;
 }
 
 // profile.sav wins where it says something else than this profile: the other menus write only there.
@@ -88,6 +106,13 @@ void from_file(World& world, Object* profile, const MeProfile& file) {
                     std::fabs(look_of(world, best, middle) - file.look_sensitivity)) best = v;
             set_setting_number(profile, Sensitivity, best);
         }
+    }
+    // Our other menus write each checkpoint that is played, those of the PC only the furthest one: the furthest wins.
+    MeChapter chapter{};
+    std::string checkpoint;
+    if (place_in_story(file.current_chapter, file.last_checkpoint_name) > place_in_story(profile, chapter, checkpoint)) {
+        set_setting_text(profile, LastSavedMap, campaign::chapter_for_id(me_chapter_id(file.current_chapter))->persistent);
+        set_setting_text(profile, LastSavedCheckpoint, file.last_checkpoint_name);
     }
     // A chapter that was reached is open, and so are those before it: bit n is row n of the maps
     // (TdProfileSettings.UnlockLevel), the order of kMeChapterIds.

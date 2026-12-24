@@ -524,7 +524,8 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
                            has_chapter(chapters, following);
     boot.continue_to_next = continues;
     const bool checkpoint_replay = replay && !replay->checkpoint().empty();
-    auto checkpoint = checkpoint_replay ? replay->checkpoint() : profile.last_checkpoint_name;
+    // The menus of the PC name the checkpoint; the save keeps the furthest one, which can be another.
+    auto checkpoint = checkpoint_replay ? replay->checkpoint() : order ? order.checkpoint : profile.last_checkpoint_name;
 #ifdef ME_AUTO_PLAYER
     route::Window window;
     std::vector<route::Step> path;
@@ -734,7 +735,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
         bool zone_swap = session.pending_zone_swap();
         options.me_sp01_zone_swap = &zone_swap;
         if (!zone_swap) {
-            if (profile.current_chapter != chapter) {
+            if (!amr::me_real_menus && profile.current_chapter != chapter) {
                 profile.current_chapter = chapter;
                 profile.last_checkpoint_name.clear();
             }
@@ -1327,7 +1328,6 @@ int main() {
             target = Target::Title;
         }
         resume_story = target == Target::Story && !order.checkpoint.empty();
-        if (resume_story) profile.last_checkpoint_name = order.checkpoint;
     };
     Target target = direct_story ? Target::Story
                   : direct_sp00 ? Target::SP00Live

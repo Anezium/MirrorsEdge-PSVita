@@ -116,6 +116,8 @@ bool setting_choice(const Object* profile, int32_t id, int32_t& out);  // 010183
 bool setting_default(const Object* profile, int32_t id, float& out);
 bool setting_limits(const Object* profile, int32_t id, float& low, float& high);
 bool set_setting_number(Object* profile, int32_t id, float value);
+bool setting_text(const Object* profile, int32_t id, std::string& out);
+bool set_setting_text(Object* profile, int32_t id, const std::string& value);
 void copy_settings(const Object* from, Object* to);  // 011999f0
 void append_settings_version(Object* profile);
 // Settings of a part that this console does not have, a motor and a motion sensor, are off in this profile.
