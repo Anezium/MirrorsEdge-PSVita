@@ -2902,7 +2902,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
     auto intersects = [&](const alc3::Box& box) {
         if (contact != SweepContact::Any)
             return blocking_node(box.lo, box.hi, grown, start, slabs, best);
-        const Vec3 lo = sub(box.lo, extent), hi = add(box.hi, extent);
+        const Vec3 lo = sub(box.lo, grown), hi = add(box.hi, grown);
         if (point) return alc3::encloses({lo, hi}, {start, start});
         float near;
         // ALC1's strict rounded slab/best comparison can prune coincident
@@ -3037,7 +3037,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         const auto brush = in.groups[uint8_t(CollisionSource::Brush)];
         bool pc_brush = false;
         const bool brush_ray = ray && !point && (eligible & (1u << uint8_t(CollisionSource::Brush)));
-        if (brush_ray || ((pawn_sweep || by_hull) && brush != alc3::kNoGroup && !(query && query->complex))) {
+        if (brush_ray || (brush != alc3::kNoGroup && (by_hull || (pawn_sweep && !(query && query->complex))))) {
             const auto* component = level_groups_[brush].component;
             pc_brush = component && component->package && component->package->summary().is_me();
         }
