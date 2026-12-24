@@ -26,8 +26,9 @@ inline LodTotals cook_scene_lods(const SceneData& scene, const std::vector<uint3
     auto& maxerror = result.errors;
     // A material/chart border may be duplicated in different source draws.
     // Lock every coincident cross-draw point so independent cooks cannot crack it.
+    // A decal lies on a surface, it does not continue it: its corners lock nothing.
     std::map<std::array<float,3>,int64_t> position_owner;
-    for(size_t di=0;di<scene.draws.size();++di){const auto&d=scene.draws[di];for(unsigned j=0;j<d.vertex_count;++j){const auto&v=scene.vertices[d.first_vertex+j];auto key=std::array<float,3>{v.x,v.y,v.z};auto f=position_owner.find(key);if(f==position_owner.end())position_owner[key]=int64_t(di);else if(f->second!=int64_t(di))f->second=-1;}}
+    for(size_t di=0;di<scene.draws.size();++di){const auto&d=scene.draws[di];if(d.flags&kSceneDecal)continue;for(unsigned j=0;j<d.vertex_count;++j){const auto&v=scene.vertices[d.first_vertex+j];auto key=std::array<float,3>{v.x,v.y,v.z};auto f=position_owner.find(key);if(f==position_owner.end())position_owner[key]=int64_t(di);else if(f->second!=int64_t(di))f->second=-1;}}
 
     for(size_t di=0;di<scene.draws.size();++di){const auto&d=scene.draws[di];auto*m=d.material_index<0?nullptr:&scene.materials[d.material_index];unsigned flags=m?m->flags:0;
         bool exact=d.binding_index>=0||(flags&(kMaterialTranslucent|kMaterialAdditive|kMaterialModulate));
@@ -43,7 +44,7 @@ inline LodTotals cook_scene_lods(const SceneData& scene, const std::vector<uint3
         std::vector<unsigned char> lock(d.vertex_count,0);
         std::map<std::array<float,3>,int> cell_owner;int cell_id=0;
         for(const auto& entry:cells){for(auto vi:entry.second){const auto&v=scene.vertices[d.first_vertex+vi];auto key=std::array<float,3>{v.x,v.y,v.z};auto f=cell_owner.find(key);if(f==cell_owner.end())cell_owner[key]=cell_id;else if(f->second!=cell_id)f->second=-1;}++cell_id;}
-        for(unsigned j=0;j<d.vertex_count;++j){const auto&v=scene.vertices[d.first_vertex+j];auto key=std::array<float,3>{v.x,v.y,v.z};auto cell=cell_owner.find(key);if((!seams.empty() && seams.at(d.first_vertex+j)) || position_owner.at(key)<0 || (cell!=cell_owner.end() && cell->second<0))lock[j]=1;}
+        for(unsigned j=0;j<d.vertex_count;++j){const auto&v=scene.vertices[d.first_vertex+j];auto key=std::array<float,3>{v.x,v.y,v.z};auto cell=cell_owner.find(key);if((!seams.empty() && seams.at(d.first_vertex+j)) || (!(d.flags&kSceneDecal) && position_owner.at(key)<0) || (cell!=cell_owner.end() && cell->second<0))lock[j]=1;}
         float extent=0;auto bounds=scene_draw_bounds(scene,d);for(int k=0;k<3;++k)extent=std::max(extent,bounds.hi[k]-bounds.lo[k]);
         std::vector<float> attributes(d.vertex_count*4);
         for(unsigned i=0;i<d.vertex_count;++i){auto&v=scene.vertices[d.first_vertex+i];attributes[i*4]=half_to_float(v.u);attributes[i*4+1]=half_to_float(v.v);attributes[i*4+2]=half_to_float(v.u2);attributes[i*4+3]=half_to_float(v.v2);}

@@ -1,0 +1,50 @@
+---
+title: The decals of a level are drawn from the pieces that its package stores
+kind: rule
+scope: engine
+status: host-proven
+commits: [a198cb01, 87b8ab71, 893fd933]
+files: [src/core/mesh.cpp, src/vita/decal.h, src/vita/scene_file.h, src/vita/render.cpp, src/vita/me_main.cpp, tools/me_sp01_cook.cpp, tools/scene_lod_cook.h, tools/me_path_view.h]
+games: [Mirror's Edge]
+---
+## Problem
+Signs, letters, floor plans, stripes on glass, stains and puddles were missing. In the Office: the RP&A sign, the
+name of the firm, "Floor 35 Reception", the logo on the green floor and the dark lines of the walls. The packages of chapters 0 to 9 hold 4,401 of them.
+
+## Cause
+The cook read meshes and BSP only. No code looked at a DecalActor.
+
+## Change
+- `read_me_decal()` reads the pieces that a DecalComponent stores for each surface: corners, texture place, triangles. The
+  package holds them already cut to the frame of the decal, so nothing is projected or cut, in the cook or in play.
+- A piece on BSP is stored in the space of the level, a piece on a mesh in the space of the mesh. The cook writes one
+  draw per decal, with `kSceneDecal`. A decal on glass or on a mesh that moves follows the draw of that surface and its binding.
+- Depth: the PC adds DecalComponent.DepthBias (-6e-5 by default, read in Engine.upk) to its depth. `pull_decal()` does it in
+  the matrix, scaled to our near plane. No state of the GPU changes.
+- Order: decals on solid surfaces first, before everything that is blended. A decal on glass right after its glass.
+- A decal that multiplies the frame gets one picture from the cook, in the curve of the frame. White letters need a factor above one.
+  Its shared part goes to alpha, the rest to colour, and the blend is frame x (colour + alpha). The exposure is not applied twice.
+- A corner of a decal locks no corner of the wall in the level-of-detail cook. It lies on the wall, it is no border of it.
+- On by default. `no_decals.flag` on the card switches them off for a measure.
+
+## Why it is safe
+Every other draw of the three scenes is the same, in the same order (12,835 draws compared by their bytes). With the switch
+off, 222 of 222 pictures of 40 views are the same byte for byte as those of a scene cooked without decals. Before the rule about the locked
+corners 46 of them differed. The cook stops if the stored texture place and the one computed from the frame differ by more than 0.02.
+
+## Proof
+- Zones E0, E2 and E6 of Flight: 146 decals, 3,318 triangles, worst texture gap 0.0001.
+- Pull: from half to twice the bias of the PC, the visible pixels of the decals change by less than 0.1 % near and at a grazing angle,
+  1.2 % at a grazing angle from far and 8.6 % from far (125 views). Without the bias 28 to 49 % are lost there. So the far views still
+  depend a little on the bias. It is the one of the PC, but no PC picture of a far decal was compared.
+- PC pictures of the Office: the logo of the green floor, likeness 0.95 with and 0.86 without. Over 13 views 8 are nearer and
+  5 a little further: small signs, and the cameras of the captures are about 30 pixels off.
+- `me_transfer_decal_is_pulled_as_on_the_pc`, `me_transfer_decal_on_glass_takes_the_place_of_the_glass`.
+- Cost, computed: 7 steps a pixel. Office 0.12 ms of GPU on average and 0.29 at most, counted without the walls in front; at most 34 draws
+  in view, 0.07 to 0.17 ms of CPU. Not measured on the console.
+
+## Limits and reuse
+- Left out and listed in `decals.tsv` beside the scene: decals without stored triangles, and those that take light or are solid.
+- 21 decals of chapters 0 and 1 have a DepthBias of their own; they get the default. The draw distance of a decal (20,000 units) is not used.
+- A decal on a pane that breaks must go with it. The binding does it, but no level cooked so far has such a pane, so it is not proven.
+- Marks made in play (bullets, blood) are another function.

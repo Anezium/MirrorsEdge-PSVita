@@ -395,6 +395,8 @@ int run(int argc, char** argv) {
         fail("usage: me_path_view --scenes <chapter dir> --cameras <tsv> [--captures <dir>] [--report <tsv>] "
              "[--pictures <dir>] [--threads 6] [--data <game data> --plain <dir> --chapter SP01b] [--gamma 2]");
     const auto views = read_views(arg["--cameras"]);
+    vita::decals = !arg.count("--decals") || arg["--decals"] != "0";
+    if (arg.count("--decal-pull")) decal_pull = std::stof(arg["--decal-pull"]);
     const int threads = arg.count("--threads") ? std::stoi(arg["--threads"]) : 6;
     const float screen_gamma = arg.count("--gamma") ? std::stof(arg["--gamma"]) : kMeDisplayGamma;
     const bool hazy = arg.count("--haze") && arg["--haze"] != "0", glows = arg.count("--bloom") && arg["--bloom"] != "0";
