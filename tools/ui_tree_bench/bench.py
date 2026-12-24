@@ -9,7 +9,7 @@ Scripts do not run on either side: both get the same answers, one in eleven of t
 
     python bench.py <file written by drive> [...]
 """
-import json, pathlib, struct, sys
+import json, math, pathlib, struct, sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / 'ui_text_bench'))
 from pc import Pc, f32  # noqa: E402
@@ -28,6 +28,9 @@ ANSWER_AT = {'IsStateAllowed': 12, 'ActivateState': 8, 'DeactivateState': 8}
 DELEGATE_ANSWER_AT = {'OnRawInputKey': 32, 'OnProcessInputKey': 40, 'OnClicked': 8, 'IsActivationAllowed': 8}
 SCENE_KEY, HANDLE_KEY, HANDLE_AXIS = 0x23C, 0x200, 0x204  # slots
 RESIZED = 0x1E0  # a slot
+RESOLVE = 0x290  # a slot
+OWNER = 0x28  # where a component keeps its widget
+EXTENT, ALIGN = 0xC54F40, (0xC95D10, 0xC95F30)
 INITIALIZE, STYLES, EVENT_INITIALIZED = 0x120, 0x26C, 0x1FFC978  # two slots, and where the program keeps the class
 # Script variables for widgets, twice; the store and the menu of a scene; the turn of a widget; its events; its tool tip.
 PARTS = ((0x129D680, 1, 0), (0x129F5A0, 1, 0), (0xC5A580, 1, 0), (0xC82950, 1, 0), (0xC5ABC0, 1, 0), (0xC9F3F0, 1, 4), (0xC54E10, 1, 4))
@@ -405,6 +408,16 @@ class Tree(Pc):
             before, now = self.new('<ff', *map(float, row[2:4])), self.new('<ff', *map(float, row[4:6]))
             self.put(self.nodes[0], 'UUIScene', 'CurrentViewportSize', '<ff', *map(float, row[4:6]))
             return self.call(slot(RESIZED), at, before, now)
+        if row[0] == 'extent':
+            self.call(EXTENT, at, int(row[2]), int(row[3]), int(row[4]))
+            mantissa, exponent = self.uc.reg_read(ux.UC_X86_REG_FP0 + (self.uc.reg_read(ux.UC_X86_REG_FPSW) >> 11 & 7))
+            value = math.ldexp(mantissa, (exponent & 0x7FFF) - 16383 - 63) if exponent & 0x7FFF != 0x7FFF else math.inf if mantissa == 1 << 63 else math.nan
+            self.found = f32(-value if exponent >> 15 else value)
+            return 0
+        if row[0] == 'resolve':
+            return self.call(slot(RESOLVE), at, int(row[2]))
+        if row[0] == 'align':
+            return self.call(ALIGN[int(row[2])], 0, at, int(row[3]))
         if row[0] == 'act':
             return self.act(*row[2:])
         if row[0] == 'tab':
@@ -488,6 +501,21 @@ class Tree(Pc):
         locks = self.read(self.nodes[number] + self.offset('UUIObject', 'DockTargets') + 0x28, '<I') & 3 if number else 0
         return ['%d %d %d' % (v[i], v[4 + i], v[8 + i] != 0) for i in range(4)] + [str(v[12]), str(locks)]
 
+    def solve(self, number, *faces):
+        """Which faces of a widget are done, and where they are: written with the ones of ours, or read."""
+        at = self.nodes[number]
+        done, bounds = at + self.offset('UUIObject', 'DockTargets') + 0x30, at + self.offset('UUIObject', 'RenderBounds')
+        if faces:
+            self.write(done, '<4B', *(int(v.split()[0]) for v in faces))
+            self.write(bounds, '<4I', *(int(v.split()[1]) for v in faces))
+        return ['%d %d' % (d != 0, b) for d, b in zip(self.read(done, '<4B'), self.read(bounds, '<4I'))]
+
+    def aligned(self, number, *sides):
+        panel, align = self.nodes[number], self.object('UUIComp_AutoAlignment')
+        self.put(panel, 'UUIContainer', 'AutoAlignment', '<I', align)
+        self.write(align + OWNER, '<I', panel)
+        self.put(align, 'UUIComp_AutoAlignment', 'HorzAlignment', '<BB', *map(int, sides))
+
 
 def compare(path):
     rows = [line.split('\t') for line in pathlib.Path(path).read_text(encoding='utf-8').splitlines()]
@@ -526,6 +554,10 @@ def compare(path):
             pc.place(int(row[1]), *row[2:])
         elif kind == 'tied':
             pc.ties(int(row[1]), *row[2:])
+        elif kind == 'solve':
+            pc.solve(int(row[1]), *row[2:])
+        elif kind == 'aligned':
+            pc.aligned(int(row[1]), *row[2:])
         if kind == 'do':
             if pc.calls:
                 wrong += 1
@@ -542,6 +574,8 @@ def compare(path):
             mine = [kind, row[1], *pc.ties(int(row[1]))]
         elif kind == 'placed':
             mine = [kind, row[1], *pc.place(int(row[1]))]
+        elif kind == 'solved':
+            mine = [kind, row[1], *pc.solve(int(row[1]))]
         elif kind == 'asked':
             flags = pc.read(pc.nodes[0] + pc.offset('UUIScene', 'bUpdateDockingStack'), '<I')
             mine = [kind, str(flags & 1), str(flags >> 1 & 1)]

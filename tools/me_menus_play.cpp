@@ -1,6 +1,7 @@
 // Walks through the menus of the player's packages as a player does, without a picture: each step presses a button and
 // says which scene is on top, what has the focus, whether the game stands still and which command came out.
 #include <cstdio>
+#include <cstring>
 #include <functional>
 #include <iostream>
 #include <sstream>
@@ -71,6 +72,7 @@ void list(World& w, const std::string& word) {
             const auto value = apt::property(const_cast<Object*>(o), name.c_str());
             if (!value.data) continue;
             if (value.property->pk == PropKind::Object && value.object()) std::cout << '\t' << name << '=' << value.object()->path();
+            if (value.property->pk == PropKind::Bool && value.flag()) std::cout << '\t' << name;
             if (value.property->pk == PropKind::Str) std::cout << "\t" << name << "=\"" << str_get(value.array()) << "\"";
             if (value.property->pk == PropKind::Name) std::cout << '\t' << name << '=' << names().str(value.as<Name>(PropKind::Name));
         }
@@ -130,6 +132,61 @@ void picture(MeMenus& menus, const std::string& file) {
     if (!write_ui_picture(list, ui::menu_fade(r), 1280, 720, game ? game : "", file, &r.world.linker())) std::cout << "no picture\n";
 }
 
+// The interface calls the events of the running level by random names, some of them switched off: which ones are told, and
+// for whom. By the script of a scene and by the action of a scene, in turn.
+void events(ui::Runtime& r, uint32_t seed, int count) {
+    auto& w = r.world;
+    const auto dice = [&](uint32_t sides) {
+        seed = seed * 1664525u + 1013904223u;
+        return (seed >> 8) % sides;
+    };
+    std::vector<Object*> all;
+    Object *scene = nullptr, *action = nullptr;
+    for (auto* o : w.linker().objects()) {
+        if (!o || !o->cls || !o->props || o->path().find("Default__") != std::string::npos) continue;
+        if (apt::is_a(o, "SeqEvent_RemoteEvent") && !w.get_name(o, "EventName").none()) all.push_back(o);
+        if (apt::is_a(o, "UIAction_ActivateLevelEvent") && apt::property(o, "OutputLinks").array().num == 2) action = o;
+    }
+    const auto open = apt::property(r.client, "ActiveScenes").array();
+    if (open.num) scene = static_cast<Object**>(open.data)[0];
+    if (all.empty() || !scene || !action) throw std::runtime_error("events: no level, no scene or no action");
+    const auto number = [&](Object* o, const char* name) {
+        return reinterpret_cast<int32_t*>(const_cast<uint8_t*>(apt::property(o, name).data));
+    };
+    auto* player = w.get_object(r.impl().player, "Actor");
+    for (int n = 0; n < count; ++n) {
+        std::cout << "events";
+        for (auto* o : all) {
+            w.set_bool(o, "bEnabled", dice(4) != 0);
+            w.set_bool(o, "bPlayerOnly", false);
+            *number(o, "TriggerCount") = *number(o, "MaxTriggerCount") = 0;
+            w.set_object(o, "Instigator", nullptr);
+            std::cout << '\t' << names().str(w.get_name(o, "EventName")) << ' ' << w.get_bool(o, "bEnabled");
+        }
+        const Name name = dice(8) ? w.get_name(all[dice(uint32_t(all.size()))], "EventName") : names().make("NobodyHearsThis");
+        const bool by_action = n & 1;
+        std::cout << "\nraise\t" << (by_action ? "action" : "scene") << '\t' << names().str(name) << '\n';
+        int answer = -1;
+        if (by_action) {
+            w.set_name(action, "EventName", name);
+            const auto links = apt::property(action, "OutputLinks");
+            const auto impulse = [&](int i) { return links.element(i).field("bHasImpulse"); };
+            for (int i = 0; i < 2; ++i) bool_set(impulse(i).property, const_cast<uint8_t*>(impulse(i).data), false);
+            ui::action_ops(r, action).activated(r, action);
+            answer = impulse(0).flag() + 2 * impulse(1).flag();
+        } else {
+            w.event_parms(scene, "ActivateLevelEvent", [&](Function* fn, uint8_t* parms) {
+                std::memcpy(parms + fn->own_props[0]->offset, &name, sizeof name);
+            }, [&](Function* fn, const uint8_t* parms) { answer = bool_get(fn->return_prop, parms + fn->return_prop->offset); });
+        }
+        std::cout << "raised\t" << answer;
+        for (size_t i = 0; i < all.size(); ++i)
+            for (int k = 0; k < *number(all[i], "TriggerCount"); ++k)
+                std::cout << '\t' << i << ' ' << (w.get_object(all[i], "Instigator") == player && player ? "player" : "nobody");
+        std::cout << '\n';
+    }
+}
+
 // Steps: a button, a number of frames to wait, memory, picture:<file.ppm>, list:<word of a class name>, event:<game, pawn,
 // player>:<name>, to:<widget>, which goes down until that one has the focus, playable, which goes to where the pad rules,
 // effects, which reads what the options have done to a chapter, or save, which reads where profile.sav goes on.
@@ -137,6 +194,7 @@ int main(int argc, char** argv) try {
     if (argc < 5) {
         std::cerr << "usage: me_menus_play title <data> <save> <folder:folder...> [step...]\n"
                      "       me_menus_play story <data> <save> <stage> <folder:folder...> <options> [step...]\n"
+                     "       me_menus_play whole <menu packages> <save> <stage> <folder:folder...> [step...]\n"
                      "       me_menus_play training <data> <save> <collision> <folder:folder...> <options> [step...]\n";
         return 2;
     }
@@ -159,11 +217,12 @@ int main(int argc, char** argv) try {
         load_me_profile(save, file, error);
         std::cout << "save\t" << me_chapter_id(file.current_chapter) << '\t' << file.last_checkpoint_name << '\n';
     };
-    const auto play = [&](MeMenus& menus, World& w, int first, const std::function<MeMenuOrder()>& frame) {
+    int next = 0;  // the first step that nobody did yet
+    const auto play = [&](MeMenus& menus, World& w, const std::function<MeMenuOrder()>& frame) {
         menus.runtime().resize(1280.f, 720.f);
         say(menus, w, "start");
-        for (int i = first; i < argc; ++i) {
-            const std::string step = argv[i];
+        while (next < argc) {
+            const std::string step = argv[next++];
             if (step == "memory") {
                 memory(menus);
                 continue;
@@ -212,6 +271,21 @@ int main(int argc, char** argv) try {
                 say(menus, w, step);
                 continue;
             }
+            if (step == "levels") {  // the levels that somebody waits for
+                if (auto* stream = streaming_instance())
+                    for (const auto& level : stream->state().levels()) {
+                        const bool load = stream->state().wants_loaded(level.name), show = stream->state().wants_visible(level.name);
+                        if (level.failed || level.pending || (load && !level.loaded) || (show && !level.visible))
+                            std::cout << "level\t" << level.name << "\tfailed " << level.failed << " pending " << level.pending << " wanted " << load
+                                      << show << " there " << level.loaded << level.visible << '\n';
+                    }
+                continue;
+            }
+            if (step.rfind("flag:", 0) == 0) {  // flag:bDisableLoadFromLastCheckpoint, of the player's controller
+                auto* player = w.local_player();
+                std::cout << step << '\t' << int(player && w.get_bool(player->controller(), step.substr(5).c_str())) << '\n';
+                continue;
+            }
             if (step.rfind("op:", 0) == 0) {  // op:SeqAct_TdTutorialCompleted: the first operation of this class gets its impulse
                 for (auto* op : w.linker().objects())
                     if (op && op->cls && names().str(op->cls->name) == step.substr(3) && op->path().find("Default__") == std::string::npos) {
@@ -219,6 +293,10 @@ int main(int argc, char** argv) try {
                         w.kismet()->activate_input(op, 0);
                         break;
                     }
+                continue;
+            }
+            if (step.rfind("events:", 0) == 0) {  // events:<seed>:<count>, for tools/ui_tree_bench/game.py
+                events(menus.runtime(), uint32_t(std::atoi(step.c_str() + 7)), std::atoi(step.substr(step.rfind(':') + 1).c_str()));
                 continue;
             }
             int frames = std::atoi(step.c_str());
@@ -236,9 +314,10 @@ int main(int argc, char** argv) try {
                 goes_on();
                 std::cout << "order\t" << go_name(order.go) << '\t' << me_chapter_id(order.chapter) << '\t'
                           << order.checkpoint << '\t' << order.options << '\n';
-                break;
+                return order;
             }
         }
+        return MeMenuOrder{};
     };
     const auto cut = [](const std::string& list) {
         std::vector<std::string> out;
@@ -248,25 +327,28 @@ int main(int argc, char** argv) try {
     };
     const char* asked = std::getenv("ME_LANGUAGE");
     const std::string language = asked ? asked : "FRA";
-    if (mode == "title") {
-        MeTitle title(data, cut(argv[4]), language);
-        title.start(&profile, save);
-        for (const auto& step : title.steps()) std::cout << "startup\t" << step << '\n';
-        play(title.menus(), title.world(), 5, [&] { return title.frame(pad); });
-        return problems(title.runtime(), title.world()) ? 1 : 0;
-    }
-    if (argc < 7) throw std::runtime_error("story: too few words");
-    if (mode == "training") {  // <stage> holds the collision of the seven levels
+    int faults = 0;
+    // The three places of the program, each with its own machine, as on the console.
+    const auto title = [&](const std::string& root, const std::string& folders) {
+        MeTitle place(root, cut(folders), language);
+        place.start(&profile, save);
+        for (const auto& step : place.steps()) std::cout << "startup\t" << step << '\n';
+        const auto order = play(place.menus(), place.world(), [&] { return place.frame(pad); });
+        faults += problems(place.runtime(), place.world());
+        return order;
+    };
+    const auto training = [&](const std::string& root, const std::string& collision, const std::string& folders, const std::string& options) {
         me_real_menus = true;
-        me_menu_folders = cut(argv[5]);
+        me_menu_folders = cut(folders);
         MeRuntime rt;
-        if (!rt.boot(data, language, [](const std::string& line) { std::cerr << line << '\n'; }, MeRuntime::Use::PrepareWorld)) return 1;
+        if (!rt.boot(root, language, [](const std::string& line) { std::cerr << line << '\n'; }, MeRuntime::Use::PrepareWorld))
+            throw std::runtime_error("training: no boot");
         MeWorld session(rt);
-        if (!session.prepare(argv[4], error)) throw std::runtime_error(error);
-        session.enable_menus(&profile, save, argv[6]);
+        if (!session.prepare(collision, error)) throw std::runtime_error(error);
+        session.enable_menus(&profile, save, options);
         const auto game = session.start();
         if (!game.error.empty()) throw std::runtime_error(game.error);
-        play(*session.menus(), session.world, 7, [&] {
+        const auto order = play(*session.menus(), session.world, [&] {
             auto& menus = *session.menus();
             menus.keys(pad);
             PadSample sample;
@@ -275,35 +357,68 @@ int main(int argc, char** argv) try {
             menus.step(pad.dt);
             return menus.take_order();
         });
-        return problems(rt, session.world) ? 1 : 0;
-    }
-    const std::string stage = argv[4];
-    me_real_menus = !std::getenv("ME_NO_MENUS");  // the same level without them, to compare
-    const auto levels = sp01::read_levels(stage + "/zone0.levels");
-    MeRuntime rt;
-    me_menu_folders = cut(argv[5]);
-    sp01::boot(rt, data, stage + "/plain", levels, language);
-    sp01::Session session(rt);
-    session.prepare(levels, stage);
-    if (std::getenv("ME_NO_MENUS")) return session.start().error.empty() ? 0 : 1;
-    session.enable_menus(&profile, save, argv[6]);
-    const auto game = session.start();
-    if (!game.error.empty()) throw std::runtime_error(game.error);
-    auto& w = session.scene.world;
-    playable = [&] {
-        if (!session.advance_to_playable_start(error)) throw std::runtime_error("no playable start: " + error);
+        faults += problems(rt, session.world);
+        return order;
     };
-    effects = [&] { print_settings_effects(session, profile, std::cout); };
-    play(*session.menus(), w, 7, [&] {
-        auto& menus = *session.menus();
-        menus.keys(pad);
-        PadSample sample;
-        sample.dt = pad.dt;
-        if (!menus.paused()) session.tick(sample);
-        menus.step(pad.dt);
-        return menus.take_order();
-    });
-    return problems(rt, w) ? 1 : 0;
+    const auto story = [&](const std::string& root, const std::string& stage, const std::string& folders, const std::string& options,
+                           const std::string& checkpoint) {
+        me_real_menus = !std::getenv("ME_NO_MENUS");  // the same level without them, to compare
+        const auto levels = sp01::read_levels(stage + "/zone0.levels");
+        MeRuntime rt;
+        me_menu_folders = cut(folders);
+        sp01::boot(rt, root, stage + "/plain", levels, language);
+        sp01::Session session(rt);
+        session.prepare(levels, stage);
+        if (me_real_menus) session.enable_menus(&profile, save, options);
+        const auto game = session.start();
+        if (!game.error.empty()) throw std::runtime_error(game.error);
+        if (!me_real_menus) return MeMenuOrder{};
+        if (!checkpoint.empty() && (!session.advance_to_playable_start(error) || !session.resume_checkpoint(checkpoint, error)))
+            throw std::runtime_error(error);
+        auto& w = session.scene.world;
+        playable = [&] {
+            if (!session.advance_to_playable_start(error)) throw std::runtime_error("no playable start: " + error);
+        };
+        effects = [&] { print_settings_effects(session, profile, std::cout); };
+        const auto order = play(*session.menus(), w, [&] {
+            auto& menus = *session.menus();
+            menus.keys(pad);
+            PadSample sample;
+            sample.dt = pad.dt;
+            if (!menus.paused()) session.tick(sample);
+            menus.step(pad.dt);
+            return menus.take_order();
+        });
+        playable = effects = nullptr;
+        faults += problems(rt, w);
+        return order;
+    };
+    if (mode == "title") {
+        next = 5;
+        title(data, argv[4]);
+        return faults ? 1 : 0;
+    }
+    if (argc < 6) throw std::runtime_error("too few words");
+    const std::string stage = argv[4], folders = argv[5];
+    if (mode == "whole") {  // from the title on, each order goes where it says, until the steps end
+        next = 6;
+        MeMenuOrder order;
+        order.go = MeMenuOrder::Go::MainMenu;
+        while (order && next < argc) {
+            const auto now = std::exchange(order, {});
+            if (now.go == MeMenuOrder::Go::MainMenu) order = title(data, folders);
+            else if (now.go != MeMenuOrder::Go::Play) break;
+            else if (now.chapter == MeChapter::SP00) order = training(stage + "/sp00", stage + "/sp00/collision", folders, now.options);
+            else if (now.chapter == MeChapter::SP01) order = story(stage, stage + "/sp01_z0", folders, now.options, now.checkpoint);
+            else throw std::runtime_error(std::string("not on the stage: ") + me_chapter_id(now.chapter));
+        }
+        return faults ? 1 : 0;
+    }
+    if (argc < 7) throw std::runtime_error("too few words");
+    next = 7;
+    if (mode == "training") training(data, stage, folders, argv[6]);
+    else story(data, stage, folders, argv[6], "");
+    return faults ? 1 : 0;
 } catch (const VmError& error) {
     std::cerr << "VM: " << error.message << '\n';
     return 1;

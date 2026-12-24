@@ -65,5 +65,7 @@ PC recordings of the ride at 30 steps a second. Frame 0 is the button; "held" is
   loads, so it is wider on the console. The restart of the menu is then offered and frees the player.
 - The script clears its flag one tick before the lift lets go. A restart in that tick ends in a fall and a new start at
   the next checkpoint. The PC rule has the same tick.
-- The PC shows the refused entry in grey. The port leaves it out.
+- The script of the PC greys the entry when it is refused, but the pause of the story in the PC files
+  (`TdUI_InGame.TdSPPause`) has no such button: only resume, options and quit (READ in every interface package). The entry
+  of the home-made menu is an addition of the port, and the real menus do not have it.
 - The training has another pause menu and is unchanged.

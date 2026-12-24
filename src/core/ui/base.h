@@ -118,6 +118,7 @@ float get_position(Runtime& r, Object* o, Face face, Scale scale, bool zero_orig
 float get_extent(Runtime& r, Object* o, bool vertical, Scale scale, bool no_padding = false);
 float extent_unit(Runtime& r, Object* o, bool vertical, Scale scale);  // the pixels of one unit of an extent
 void set_position(Runtime& r, Object* o, float value, Face face, Scale scale, bool zero_origin = false);
+void align_children(Runtime& r, Object* panel, bool vertical, uint8_t where);  // 0 first side, 1 middle, 2 last side
 bool viewport_size(Runtime& r, Object* o, float* size);
 void change_face(Runtime& r, Object* o, float value, Face face, Scale scale);  // 0x00c23f80, SetPositionValue
 // The value of a padding of a docked face, in this unit.

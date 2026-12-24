@@ -803,6 +803,8 @@ int drive(Linker& linker, const std::string& path, uint32_t seed, int count) {
         } else if (what >= 16) {
             ui::InputEvent event;
             event.key = next(3) ? keys[next(uint32_t(keys.size()))] : names().make("XboxTypeS_A");
+            // The console has no mouse, whose place the PC program would ask.
+            if (names().str(event.key).find("MouseButton") != std::string::npos) event.key = names().make("XboxTypeS_A");
             event.event = ui::KeyEvent(next(4));
             const int mode = next(5) ? 4 : int(next(6));
             world.set_byte(scene, "SceneInputMode", uint8_t(mode));
@@ -938,6 +940,68 @@ int drive(Linker& linker, const std::string& path, uint32_t seed, int count) {
         std::printf("do\tsize\t%d\t%.9g\t%.9g\t%.9g\t%.9g\n", d.id(o), before[0], before[1], now[0], now[1]);
         runtime.ops(o).resolution_changed(runtime, o, before, now);
         places("placed");
+        for (int k = 0; k < 4; ++k) {
+            auto* of = d.list[next(uint32_t(d.list.size()))];
+            const bool vertical = next(2) != 0, no_padding = next(2) != 0;
+            const auto unit = ui::Scale(1 + next(6));
+            std::printf("do\textent\t%d\t%d\t%d\t%d\n", d.id(of), int(vertical), int(unit), int(no_padding));
+            const float value = ui::get_extent(runtime, of, vertical, unit, no_padding);
+            uint32_t bits;
+            std::memcpy(&bits, &value, sizeof bits);
+            std::printf("told\t0\t%u\n", bits);
+        }
+        places("place");
+        auto* panel = d.list[next(uint32_t(d.list.size()))];
+        const bool vertical = next(2) != 0;
+        const int where = int(next(3));
+        std::printf("do\talign\t%d\t%d\t%d\n", d.id(panel), int(vertical), where);
+        ui::align_children(runtime, panel, vertical, uint8_t(where));
+        places("placed");
+        d.ties(widgets, "ties");
+        // The place of one face of a panel, from what its widgets know already: some faces are done, some are not.
+        std::vector<Object*> panels;
+        for (auto* one : widgets)
+            if (apt::is_a(one, "UIContainer") && !apt::is_a(one, "UISafeRegionPanel")) panels.push_back(one);
+        if (panels.empty()) continue;
+        for (auto* one : widgets) {
+            auto& at = ui::position_of(runtime, one);
+            for (int face = 0; face < 4; ++face) {
+                ui::dock_of(runtime, one).resolved[face] = next(2) != 0;
+                ui::bounds_of(runtime, one)[face] = next(6) ? float(next(2000)) / 2.f : 0.f;
+                at.invalid[face] = next(3) == 0;
+            }
+        }
+        for (auto* one : panels) {
+            auto* align = world.get_object(one, "AutoAlignment");
+            if (!align) {  // no page of the game has one
+                align = vm.new_object(linker.find_class("Engine.UIComp_AutoAlignment"), one, names().make("Align"));
+                world.set_object(one, "AutoAlignment", align);
+            }
+            const uint8_t sides[2] = {uint8_t(next(4)), uint8_t(next(4))};
+            std::memcpy(const_cast<uint8_t*>(apt::property(align, "HorzAlignment").data), &sides[0], 1);
+            std::memcpy(const_cast<uint8_t*>(apt::property(align, "VertAlignment").data), &sides[1], 1);
+            std::printf("aligned\t%d\t%d\t%d\n", d.id(one), sides[0], sides[1]);
+        }
+        const auto solved = [&](const char* tag) {
+            for (auto* one : widgets) {
+                std::printf("%s\t%d", tag, d.id(one));
+                for (int face = 0; face < 4; ++face) {
+                    uint32_t bits;
+                    std::memcpy(&bits, &ui::bounds_of(runtime, one)[face], sizeof bits);
+                    std::printf("\t%d %u", int(ui::dock_of(runtime, one).resolved[face] != 0), bits);
+                }
+                std::printf("\n");
+            }
+        };
+        places("place");
+        solved("solve");
+        auto* chosen = panels[next(uint32_t(panels.size()))];
+        const auto face = ui::Face(next(4));
+        std::printf("do\tresolve\t%d\t%d\n", d.id(chosen), int(face));
+        runtime.ops(chosen).resolve_face(runtime, chosen, face);
+        places("placed");
+        d.ties(widgets, "ties");
+        solved("solved");
     }
     telling = false;
     ui::InputEvent out;
@@ -1476,7 +1540,7 @@ int wires(Linker& linker, const std::vector<std::string>& types) {
 int main(int argc, char** argv) {
     const std::string command = argc > 3 ? argv[2] : "";
     if (command != "reach" && command != "wires" && command != "fields" && !((command == "places" || command == "open" || command == "press") && argc > 5) &&
-        !(command == "drive" && argc > 5) && !((command == "anim" || command == "sequences" || command == "stack" || command == "actions" || command == "widgets" || command == "tabs" || command == "lists" || command == "providers" || command == "race" || command == "paths" || command == "texts" || command == "rows" || command == "draw" || command == "chapter") &&
+        !(command == "drive" && argc > 5) && !((command == "anim" || command == "sequences" || command == "stack" || command == "actions" || command == "widgets" || command == "tabs" || command == "lists" || command == "providers" || command == "race" || command == "paths" || command == "texts" || command == "rows" || command == "draw" || command == "game" || command == "chapter") &&
           argc > 4)) {
         std::fprintf(stderr, "usage: %s <dir> reach <Package.Scene>...\n"
                              "       %s <dir> places|open <width> <height> <Package.Scene>...\n"
@@ -1547,6 +1611,7 @@ int main(int argc, char** argv) {
     if (command == "race")
         return ui_race_bench(linker, config, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
     if (command == "draw") return ui_draw_bench(linker, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
+    if (command == "game") return ui_game_bench(linker, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
     if (command == "lists")
         return ui_list_bench(linker, config, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
     if (command == "texts")

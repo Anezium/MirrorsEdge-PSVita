@@ -1,6 +1,7 @@
 // What a widget shows can come from a data store. Its scripts change the source, and the store tells of a new value.
 // The functions of the interface UIDataStoreSubscriber, which the PC keeps in a table of its own for each class.
 #include "core/ui/base.h"
+#include "core/ui/data.h"
 
 namespace amr::ui {
 namespace {
@@ -40,7 +41,7 @@ void SetDataStoreBinding(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
     auto* markup = markup_of(self);
     if (running->impl().label_text) text = running->impl().label_text(*running, self, text);
-    if (!markup || str_get(*markup) == text) return;
+    if (!markup || same_text(str_get(*markup), text)) return;  // 0x0045add0 compares letters of any case
     str_set(*markup, text);
     if (const auto& ops = running->ops(self); ops.refresh_value) ops.refresh_value(*running, self, binding);
 }
