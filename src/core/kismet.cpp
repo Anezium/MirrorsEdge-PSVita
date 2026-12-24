@@ -285,6 +285,8 @@ bool uses_stock_action_handler(const Object* op, GameProfile profile) {
     X(ValueA)                         \
     X(ValueB)                         \
     X(VarName)                        \
+    X(Max)                            \
+    X(Min)                            \
     X(VariableLabel)                  \
     X(VariableLinks)
 
@@ -1492,7 +1494,7 @@ bool Kismet::activate_input(Object* op, int input_index) {
         // 0x00e11d1c: an action that runs takes the input without a new activation.
         const bool me = lk_.profile() == GameProfile::MirrorsEdge;
         if (!me || !running(seq, op)) {
-            populate_variables(op);
+            if (executing_ != op) populate_variables(op);
             kset_bool(op, KbActive, true);
             if (Property* ac = kprop(op, KActivateCount))
                 if (ac->pk == PropKind::Int) {
@@ -1561,7 +1563,7 @@ bool Kismet::activate_input(Object* op, int input_index) {
                     return true;
                 }
                 if (kind == KindDummyFire && input) {
-                    populate_variables(op);
+                    if (executing_ != op) populate_variables(op);
                     bool_put(n_.il_impulse, input, true);
                     activate_dummy(op);
                     bool_put(n_.il_impulse, input, false);
@@ -1586,7 +1588,7 @@ bool Kismet::activate_input(Object* op, int input_index) {
                 // Play re-enters Activated immediately (0xe2830f). It also
                 // supersedes a Stop before the latent update publishes it.
                 if (me && kind == KindPlaySound && input_index <= 1) {
-                    if (input_index == 0) populate_variables(op);
+                    if (input_index == 0 && executing_ != op) populate_variables(op);
                     td_play_sound_activated(op, input_index);
                     return true;
                 }
@@ -1616,7 +1618,7 @@ bool Kismet::activate_input(Object* op, int input_index) {
         world_.set_float(op, "SoundDuration", 0.f);
         return true;
     }
-    populate_variables(op);
+    if (executing_ != op) populate_variables(op);
     kset_bool(op, KbActive, true);
     if (Property* ac = kprop(op, KActivateCount))
         if (ac->pk == PropKind::Int) {
@@ -4428,6 +4430,7 @@ void Kismet::run_queued(Object* seq, const Queued& next, float dt) {
         ~Executing() { now = prior; }
     } executing{executing_, executing_};
     executing_ = op;
+    populate_variables(op);  // 0x00e11d12: in every step, before the activation and the update, also of an action that runs
     if (next.inputs) give_impulses(op, next.inputs);
     if (auto* a = running(seq, op)) {
         bool produced = false;
@@ -4442,6 +4445,7 @@ void Kismet::run_queued(Object* seq, const Queued& next, float dt) {
             break;
         }
     }
+    if (!running(seq, op)) return_variables(op);  // 0x00e11e0c
     Property* links = kprop(op, KOutputLinks);
     const int32_t stride = links && links->pk == PropKind::Array ? stride_of(links) : 0;
     if (stride > 0) {
@@ -5856,6 +5860,7 @@ bool Kismet::deliver_event(Object* ev, Object* originator, Object* instigator,
         // 01258f60. NotifyActivateUsed clears the initial impulses and claims
         // the event only if TdMove_Interact can start. Do not emit Finished.
         publish_variables(ev);
+        return_variables(ev);
         if (!world_.event_parms(instigator, "NotifyActivateUsed", [&](Function* fn, uint8_t* p) {
             if (auto* arg = prop_of(fn, "InOriginator")) put_object(p + arg->offset, originator);
             if (auto* arg = prop_of(fn, "UsedEvent")) put_object(p + arg->offset, ev);
@@ -5904,6 +5909,7 @@ bool Kismet::deliver_event(Object* ev, Object* originator, Object* instigator,
     // 00e123d0: an event waits in the queue even if each of its outputs is switched off.
     if (chained() && ev != executing_) queue_op(sequence_of(ev), ev, -1, false);
     publish_variables(ev);
+    return_variables(ev);  // 0x00e1251f
     return true;
 }
 
@@ -6357,6 +6363,7 @@ std::vector<Object*> Kismet::link_objects(Object* op, int link_index, int* desc_
     if (!n_.vl_vars) return out;
     auto* vars = reinterpret_cast<ScriptArray*>(e + n_.vl_vars->offset);
     const int32_t ves = stride_of(n_.vl_vars);
+    if (vars->num > 0) out.reserve(size_t(vars->num));
     for (int32_t i = 0; vars->data && ves > 0 && i < vars->num; ++i) {
         Object* v = nullptr;
         std::memcpy(&v, static_cast<uint8_t*>(vars->data) + size_t(i) * size_t(ves), sizeof v);
@@ -6442,19 +6449,38 @@ std::vector<Object*> Kismet::named_variables(Object* op, const char* desc) {
 
 namespace {
 
-// The published value of these is the sum of all the floats of the link.
-bool adds_floats(const Object* op) {
+// The value of a link is the sum of its floats (0x00e1d000) or whole numbers (0x00e1d370), and for a flag whether all are set (0x00e1cdc0).
+bool joins_variables(const Object* op, GameProfile profile) {
+    if (profile == GameProfile::MirrorsEdge) return true;
     const auto path = op->cls->path();
     return path == "Engine.SeqCond_IncrementFloat" || path == "Engine.SeqCond_CompareFloat";
 }
 
-float read_float_variable(World& world, Object* v, Property* field, GameProfile profile) {
+bool has_variables(const Property* list, const uint8_t* link) {
+    return list && reinterpret_cast<const ScriptArray*>(link + list->offset)->num > 0;
+}
+
+// Does the field, an object or a list of them, already hold what these plain variables hold? Nearly always, once the action runs.
+bool holds_objects(const Property* field, const uint8_t* at, const ScriptArray& variables, const Class* plain) {
+    const Property* inner = field->pk == PropKind::Array ? prop_inner(field) : nullptr;
+    if (field->pk != PropKind::Object && (!inner || inner->pk != PropKind::Object)) return false;
+    const auto* const list = reinterpret_cast<const ScriptArray*>(at);
+    if ((inner ? list->num : 1) != variables.num || !variables.data || (inner && !list->data)) return false;
+    auto* const* const held = static_cast<Object* const*>(inner ? list->data : static_cast<const void*>(at));
+    auto* const* const from = static_cast<Object* const*>(variables.data);
+    for (int32_t i = 0; i < variables.num; ++i)
+        if (!held[i] || !from[i] || from[i]->cls != plain || !from[i]->props || kobject(from[i], KObjValue) != held[i]) return false;
+    return true;
+}
+
+float read_float_variable(Object* v, Property* field, GameProfile profile) {
     float f = 0;
-    if (profile == GameProfile::MirrorsEdge && v->cls->path() == "Engine.SeqVar_RandomFloat") {
+    Property* const least = profile == GameProfile::MirrorsEdge ? kprop(v, KMin) : nullptr;
+    if (least && least->pk == PropKind::Float) {  // only SeqVar_RandomFloat has them
         // v536 0xe0cec0 samples and stores FloatValue on each read. Its
         // cooked zero is only the initial value.
-        const float low = world.get_float(v, "Min");
-        const float high = world.get_float(v, "Max");
+        const float low = kfloat(v, KMin);
+        const float high = kfloat(v, KMax);
         const float unit = float(core_natives_crt_rand()) * (1.f / 32767.f);
         f = low + (high - low) * unit;
         float_put(field, v->props, f);
@@ -6472,7 +6498,7 @@ void Kismet::delay_switch_activated(Object* op) {
     for (Object* v : named_variables(op, "Delay")) {
         if (!kprop(v, KFloatValue))
             if (Object* named = resolve_named(v)) v = named;
-        if (Property* field = kprop(v, KFloatValue)) delay += read_float_variable(world_, v, field, lk_.profile());
+        if (Property* field = kprop(v, KFloatValue)) delay += read_float_variable(v, field, lk_.profile());
     }
     int_put(kprop(op, KCurrentIdx), op->props, 0);
     float_put(kprop(op, KSwitchDelay), op->props, delay);
@@ -6534,25 +6560,43 @@ void Kismet::populate_variables(Object* op) {
     if (!p || p->pk != PropKind::Array) return;
     auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
     const int32_t es = stride_of(p);
+    const bool joins = joins_variables(op, lk_.profile());
+    const Name targets_name = names().make("Targets");
     for (int32_t i = 0; arr->data && es > 0 && i < arr->num; ++i) {
         uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
         if (bool_at(n_.vl_write, e)) continue;  // output links are published, not read
         Name pn = name_at(n_.vl_prop, e);
         if (pn.none()) continue;
+        const bool targets = pn == targets_name;
+        if (!targets && !has_variables(n_.vl_vars, e)) continue;
         Property* dst = op->cls->find_prop(pn);
         if (!dst) continue;
+        if (joins && holds_objects(dst, op->props + dst->offset, *reinterpret_cast<const ScriptArray*>(e + n_.vl_vars->offset),
+                                   seq_var_object_class_)) continue;
+        if (joins && dst->pk == PropKind::Float) {
+            // Most links of actions that run are these: floats of the sequence itself.
+            const auto& list = *reinterpret_cast<const ScriptArray*>(e + n_.vl_vars->offset);
+            auto* const* const from = static_cast<Object* const*>(list.data);
+            if (std::all_of(from, from + list.num, [](Object* v) { return v && v->props && kprop(v, KFloatValue); })) {
+                float sum = 0.f;
+                for (int32_t k = 0; k < list.num; ++k) sum += read_float_variable(from[k], kprop(from[k], KFloatValue), lk_.profile());
+                float_put(dst, op->props, sum);
+                continue;
+            }
+        }
         std::vector<Object*> objs;
         std::vector<int> ints;
         std::vector<float> floats;
         std::vector<std::string> strings;
         const bool handler_targets =
-            pn == names().make("Targets") && uses_stock_action_handler(op, lk_.profile());
+            targets && uses_stock_action_handler(op, lk_.profile());
         Class* player_variable = handler_targets ? lk_.find_class("Engine.SeqVar_Player") : nullptr;
         const auto variables = link_objects(op, i);
         // An unwired connector may have an explicit Targets array. A wired
         // variable resolving to None, on the other hand, must clear stale targets.
         if (handler_targets && variables.empty() && lk_.profile() == GameProfile::MirrorsEdge &&
             me_receiver(op->cls->path())) continue;
+        if (dst->pk == PropKind::Array) objs.reserve(variables.size());
         for (Object* v : variables) {
             if (dst->pk == PropKind::Array) {
                 if (v && v->is_a(player_variable)) {
@@ -6577,15 +6621,19 @@ void Kismet::populate_variables(Object* op) {
                 bool ok = false;
                 bool b = var_bool(v, &ok);
                 if (ok) ints.push_back(b ? 1 : 0);
+            } else if (dst->pk == PropKind::Int && joins) {
+                bool ok = false;
+                const int32_t number = var_int(v, &ok);
+                if (ok) ints.push_back(number);
             } else if (dst->pk == PropKind::Int || dst->pk == PropKind::Byte) {
                 bool ok = false;
                 bool b = var_bool(v, &ok);
                 if (ok) ints.push_back(b ? 1 : 0);
             } else if (dst->pk == PropKind::Float) {
-                if (!kprop(v, KFloatValue) && adds_floats(op))
+                if (!kprop(v, KFloatValue) && joins)
                     if (auto* named = resolve_named(v)) v = named;
                 if (Property* fv = kprop(v, KFloatValue)) {
-                    floats.push_back(read_float_variable(world_, v, fv, lk_.profile()));
+                    floats.push_back(read_float_variable(v, fv, lk_.profile()));
                 } else {
                     bool ok = false;
                     bool b = var_bool(v, &ok);
@@ -6604,6 +6652,11 @@ void Kismet::populate_variables(Object* op) {
         }
         if (handler_targets && objs.empty() && dst->pk == PropKind::Array)
             array_resize(*reinterpret_cast<ScriptArray*>(op->props + dst->offset), 0, stride_of(dst));
+        if (joins && !ints.empty()) {
+            uint32_t sum = 0;
+            for (int n : ints) sum += uint32_t(n);
+            ints = {dst->pk == PropKind::Bool ? int(sum == ints.size()) : int(sum)};
+        }
         write_link_property(op, dst, objs, ints, floats, strings);
     }
 }
@@ -6639,7 +6692,7 @@ void Kismet::write_link_property(Object* op, Property* dst, const std::vector<Ob
         else std::memcpy(a, &ints.front(), 4);
     } else if (dst->pk == PropKind::Float && !floats.empty()) {
         float value = floats.front();
-        if (adds_floats(op))
+        if (joins_variables(op, lk_.profile()))
             for (size_t i = 1; i < floats.size(); ++i) value += floats[i];
         std::memcpy(a, &value, 4);
     } else if (dst->pk == PropKind::Name && !strings.empty()) {
@@ -6647,6 +6700,33 @@ void Kismet::write_link_property(Object* op, Property* dst, const std::vector<Ob
         std::memcpy(a, &n, sizeof n);
     } else if (dst->pk == PropKind::Str && !strings.empty()) {
         str_set(*reinterpret_cast<ScriptArray*>(a), strings.front());
+    }
+}
+
+// 0x00e0e300: at the end of an action, and as soon as an event fires, its fields go back into the variables that fill them.
+// A random number is drawn once more for that (0x00e1be20 reads each variable), then the field replaces it. Objects and lists
+// hold what was read from the same variables in this step, so they are left out.
+void Kismet::return_variables(Object* op) {
+    if (!op || !op->props || lk_.profile() != GameProfile::MirrorsEdge) return;
+    Property* p = kprop(op, KVariableLinks);
+    if (!p || p->pk != PropKind::Array) return;
+    auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
+    const int32_t es = stride_of(p);
+    for (int32_t i = 0; arr->data && es > 0 && i < arr->num; ++i) {
+        uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
+        const Name field = name_at(n_.vl_prop, e);
+        if (field.none() || !has_variables(n_.vl_vars, e) || bool_at(n_.vl_write, e)) continue;  // the action itself fills an output link
+        Property* from = op->cls->find_prop(field);
+        if (!from || (from->pk != PropKind::Float && from->pk != PropKind::Int && from->pk != PropKind::Bool)) continue;
+        const auto kind = from->pk == PropKind::Float ? KFloatValue : from->pk == PropKind::Int ? KIntValue : KbValue;
+        const int32_t number = from->pk == PropKind::Bool ? int32_t(bool_at(from, op->props)) : int_at(from, op->props);
+        for (Object* v : link_objects(op, i)) {
+            if (v && !kprop(v, kind)) v = resolve_named(v);
+            Property* to = v && v->props ? kprop(v, kind) : nullptr;
+            if (!to) continue;
+            if (from->pk == PropKind::Float) read_float_variable(v, to, lk_.profile());
+            std::memcpy(v->props + to->offset, from->pk == PropKind::Float ? static_cast<const void*>(op->props + from->offset) : &number, 4);
+        }
     }
 }
 
