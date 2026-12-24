@@ -30,6 +30,9 @@ Function bench, cases `line_of_sight_pilot`, `line_of_sight_player` and `line_of
 with 0f6a398d. Its rule for `CanSeeByPoints` left in 1390e3f3 for the one of me/flash-sight and came back with the merge of both, because its ray
 has the flags and the asker of the PC: cases `see_by_points`, `see_past_a_volume_for_walks`, `see_past_a_volume_for_policemen`. The played test is the one of me/flash-sight.
 
+Played: `me_flight_a_flash_does_not_pass_a_wall`. The native without a place read a number that nobody had set, and the ray started at the origin of the
+level: a flash behind her back did nothing. The bench calls the rule and not the native, so it could not see this.
+
 ## Limits and reuse
 The PC also counts the bounds of the third-person mesh in the box of a body; they are not kept here, so the corners lie a little nearer.
 `GetBoundingCylinder` of the scripts still answers the plain cylinder.

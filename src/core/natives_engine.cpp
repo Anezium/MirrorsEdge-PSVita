@@ -6585,7 +6585,7 @@ void n_LineOfSightTo(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     bool los = false;
     if (w.linker().profile() == GameProfile::MirrorsEdge) {
         // 00FA3560: a place at the origin of the level counts as none.
-        Vec3 at;
+        Vec3 at{};
         if (chk_given && chk) std::memcpy(&at, chk, 12);
         los = me_line_of_sight(w, self, other, at.x != 0.f || at.y != 0.f || at.z != 0.f ? &at : nullptr);
     } else if (other) {
