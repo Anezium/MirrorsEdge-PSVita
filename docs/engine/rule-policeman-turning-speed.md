@@ -44,6 +44,9 @@ kept the default of the class.
 | Lift | 0.00 | 0.14 | 0.14, one return trip |
 
 ## Limits and reuse
+Bench case `bot_rotation` (0x01232af0): the rows that differ have a tick of 1,000,000 s, where the turn no longer fits an int.
+No game has such a tick; the pilot accepted the case on 2026-12-24.
+
 - Chapter 1 has two grenade areas and neither has a place to throw from. The manager drops both on its first tick, so
   there only scripts throw.
 - The rows of the policemen in the recordings of a human player are two ticks apart: row 1 is tick 12 of the player, row 0

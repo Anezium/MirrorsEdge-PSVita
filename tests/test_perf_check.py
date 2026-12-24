@@ -63,6 +63,10 @@ class PerfCheck(unittest.TestCase):
     def test_skipped_actor_is_red(self):
         self.assertEqual(self.run_check(log(more="SP01 cast not drawn: Office #404 Paper\n")), 1)
 
+    def test_script_error_is_red(self):
+        self.assertEqual(self.run_check(log(more="script errors at the end: 0\n")), 0)
+        self.assertEqual(self.run_check(log(more="script error: native not implemented: A.B.C\n")), 1)
+
     def test_known_gap_is_printed_and_is_not_red(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
