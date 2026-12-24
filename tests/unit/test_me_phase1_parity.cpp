@@ -2680,6 +2680,36 @@ TEST(me_parkour_phase3a_walk_hitch_ledge_and_slide) {
             CHECK_NEAR(mock.calls[2].start.y,-20.70710677f,.001f);
         }
     }
+    // 0x012b8a30, crouched, one shoulder without ground: the ray for the edge goes along the sum of two unit directions, not
+    // made unit, so it is 1.41 times longer than the diameter.
+    w.set_byte(p,"MovementState",15);
+    w.set_bool(me_current_move(w,p),"bAvoidLedges",true);
+    const SweepHit ground{true,.1f,{},{0,0,1}};
+    mock.calls.clear();
+    mock.push_hit(ground);
+    mock.push_miss();
+    mock.push_hit(ground);
+    mock.push_miss();
+    me_check_ledge(w,p,{1,0,0});
+    CHECK_EQ(mock.calls.size(),size_t(4));
+    if (mock.calls.size()==4) {
+        const float wide = 2*(actor_shape(w,p).half_extent.x-4);
+        CHECK_NEAR(std::fabs(mock.calls[3].start.x-mock.calls[3].end.x),wide,.01f);
+        CHECK_NEAR(std::fabs(mock.calls[3].start.y-mock.calls[3].end.y),wide,.01f);
+    }
+    // Both shoulders without ground: an edge that no ray finds counts as near. Another edge near too: she stops. Far: along
+    // the near one, if a ray found it.
+    const auto at = w.get_vec(p,"Location");
+    const SweepHit near_edge{true,.5f,at,{-1,0,0}}, far_edge{true,.5f,{at.x+100,at.y,at.z},{-1,0,0}};
+    struct Edges { const SweepHit *first, *second; float along; };
+    for (const auto& c : {Edges{&near_edge,nullptr,0}, Edges{nullptr,&near_edge,0}, Edges{nullptr,&far_edge,1}, Edges{&near_edge,&far_edge,0}}) {
+        mock.calls.clear();
+        for (int i=0;i<3;++i) mock.push_miss();
+        for (const auto* h : {c.first,c.second}) if (h) mock.push_hit(*h); else mock.push_miss();
+        const auto moved = me_check_ledge(w,p,{1,1,0});
+        CHECK_NEAR(moved.x,c.along,.001f);
+        CHECK_NEAR(moved.y,c.second==&far_edge ? 1.f : 0.f,.001f);
+    }
     w.set_bool(p,"bAvoidLedges",false);
     w.set_vec(p,"Velocity",{100,10,0});
     w.set_vec(p,"Acceleration",{});
