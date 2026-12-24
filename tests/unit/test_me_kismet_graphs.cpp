@@ -2,7 +2,8 @@
 // that the PC program can run the same ones. ME_KISMET_GRAPHS=OUT,SEED,COUNT[,WORD...] asks for the file. `flat` leaves
 // out the sequences inside a sequence, `start` the Stop and Pause of a Delay, `once` the links back to an earlier action.
 // `chance` adds the RandomSwitch, the random float of a DelaySwitch and the events at a distance: both sides draw from the
-// same start for each sequence. `more` adds the DelaySwitch, the CompareFloat and the ForceMaterialMipsResident. ME_KISMET_MAPS names the map whose actors are the targets.
+// same start for each sequence. `more` adds the DelaySwitch, the CompareFloat and the ForceMaterialMipsResident.
+// `scene` adds the Matinee, without tracks: its inputs, its clock and its outputs. ME_KISMET_MAPS names the map whose actors are the targets.
 #include <algorithm>
 #include <cstdio>
 #include <chrono>
@@ -50,7 +51,7 @@ struct Graphs {
     MeRuntime& rt;
     World& world;
     uint32_t seed;
-    bool nested, only_start, once, more, chance;
+    bool nested, only_start, once, more, chance, scene;
     int graph = 0;
     std::vector<Object*> pool;
     std::set<std::string> told;
@@ -124,6 +125,7 @@ struct Graphs {
         if (op.type == "SeqVar_Bool") return s = "\tbValue=" + value(op.o, "bValue");
         if (op.type == "SeqVar_Int") return s = "\tIntValue=" + value(op.o, "IntValue");
         if (op.type == "SeqVar_RandomFloat") return s = (all ? "\tMin=" + value(op.o, "Min") + "\tMax=" + value(op.o, "Max") : "") + "\tFloatValue=" + value(op.o, "FloatValue");
+        if (op.type == "InterpData") return s = "\tInterpLength=" + value(op.o, "InterpLength");
         if (op.type == "SeqVar_Float") return s = "\tFloatValue=" + value(op.o, "FloatValue");
         if (all) {
             say("bLatentExecution");
@@ -137,12 +139,15 @@ struct Graphs {
             if (op.type == "SeqAct_Switch") say("IncrementAmount"), say("bLooping"), say("bAutoDisableLinks"), say("LinkCount");
             if (op.type == "SeqAct_ForceMaterialMipsResident") say("ForceDuration");
             if (op.type == "SeqCond_CompareFloat") say("ValueA"), say("ValueB");
+            if (op.type == "SeqAct_Interp")
+                for (const char* name : {"PlayRate", "ForceStartPosition", "bLooping", "bRewindOnPlay", "bNoResetOnRewind", "bRewindIfAlreadyPlaying", "bForceStartPos"}) say(name);
             if (event) say("MaxTriggerCount"), say("ReTriggerDelay"), say("bPlayerOnly"), say("bClientSideOnly");
         }
         if (event) say("bEnabled"), say("TriggerCount");
         else say("bActive"), say("ActivateCount");
         if (op.type == "SeqAct_Delay" || op.type == "SeqAct_ForceMaterialMipsResident") say("RemainingTime");
         if (op.type == "SeqAct_DelaySwitch") say("CurrentIdx"), say("SwitchDelay"), say("NextLinkTime");
+        if (op.type == "SeqAct_Interp") say("Position"), say("bIsPlaying"), say("bPaused"), say("bReversePlayback");
         if (op.type == "SeqAct_Gate") say("bOpen");
         if (op.type == "SeqAct_Switch") say("Indices");
         if (op.type == "SeqAct_RandomSwitch") say("AutoDisabledIndices");
@@ -182,6 +187,11 @@ struct Graphs {
             }
             for (int i = 0; i < 4; ++i) add(i % 2 ? "Engine.SeqVar_Int" : chance && i ? "Engine.SeqVar_RandomFloat" : "Engine.SeqVar_Float", seq);
         }
+        if (scene)
+            for (int i = 1 + int(dice(2)); i-- > 0;) {
+                const int data = add("Engine.InterpData", seq), op = add("Engine.SeqAct_Interp", seq);
+                world.set_object(ops[size_t(op)].o, "InterpData", ops[size_t(data)].o);
+            }
         for (int i = 1 + int(dice(2)); i-- > 0;) add("Engine.SeqVar_Bool", seq);
         if (nested && depth < 2)
             for (int i = depth ? int(dice(4) == 0) : int(dice(3)); i-- > 0;) {
@@ -204,6 +214,7 @@ struct Graphs {
         if (op.type == "SeqVar_Int") return put(at(o, "IntValue"), int32_t(dice(9)));
         if (op.type == "SeqVar_Float") return put(at(o, "FloatValue"), float(dice(5)) / 32.f);
         if (op.type == "SeqVar_RandomFloat") return put(at(o, "Min"), float(dice(3)) / 32.f), put(at(o, "Max"), float(3 + dice(4)) / 32.f);
+        if (op.type == "InterpData") return put(at(o, "InterpLength"), float(1 + dice(12)) / 32.f);
         int inputs = 1, outputs = 1 + int(dice(2));
         if (chance && (op.type == "SeqAct_ActivateRemoteEvent" || op.type == "SeqEvent_RemoteEvent")) {
             static const char* const tags[] = {"KGOne", "KGTwo", "KGThree"};
@@ -239,6 +250,16 @@ struct Graphs {
             outputs = 5;
             put(at(o, "ValueA"), float(dice(4)) / 8.f);
             put(at(o, "ValueB"), float(dice(4)) / 8.f);
+        }
+        if (op.type == "SeqAct_Interp") {
+            inputs = 5, outputs = 2;
+            put(at(o, "PlayRate"), dice(3) ? 1.f : .5f);
+            put(at(o, "ForceStartPosition"), float(dice(6)) / 32.f);
+            flag(at(o, "bLooping"), dice(5) == 0);
+            for (const char* name : {"bRewindOnPlay", "bNoResetOnRewind", "bRewindIfAlreadyPlaying"}) flag(at(o, name), dice(2));
+            flag(at(o, "bForceStartPos"), dice(4) == 0);
+            flag(at(o, "bClientSideOnly"), false);
+            flag(at(o, "bSkipUpdateIfNotVisible"), false);
         }
         if (op.type == "SeqAct_ForceMaterialMipsResident") put(at(o, "ForceDuration"), float(dice(8)) / 16.f);
         if (op.type == "SeqAct_Delay") put(at(o, "Duration"), float(dice(8)) / 16.f);
@@ -288,7 +309,8 @@ struct Graphs {
             return -1;
         };
         std::fprintf(out, "op\t%d\t%s\t%d%s\n", i, op.type.c_str(), op.parent, fields(op, true).c_str());
-        if (op.type.rfind("SeqVar", 0) == 0) return;
+        if (op.type.rfind("SeqVar", 0) == 0 || op.type == "InterpData") return;
+        if (op.type == "SeqAct_Interp") std::fprintf(out, "data\t%d\t%d\n", i, id(at(op.o, "InterpData").object()));
         for (const char* list : {"InputLinks", "OutputLinks"})
             for (int32_t k = 0; k < at(op.o, list).array().num; ++k) {
                 const auto link = at(op.o, list).element(k);
@@ -369,7 +391,7 @@ struct Graphs {
         for (size_t i = 0; i < ops.size(); ++i) set_up(int(i));
         for (size_t i = 0; i < ops.size(); ++i) {
             auto& op = ops[i];
-            if (op.type.rfind("SeqVar", 0) == 0) continue;
+            if (op.type.rfind("SeqVar", 0) == 0 || op.type == "InterpData") continue;
             std::vector<int> next;
             for (size_t k = 0; k < ops.size(); ++k)
                 if (ops[k].parent == op.parent && (!once || k > i) && at(ops[k].o, "InputLinks").data && at(ops[k].o, "InputLinks").array().num) next.push_back(int(k));
@@ -432,7 +454,7 @@ struct Graphs {
             std::fprintf(out, "\n");
             for (size_t i = 0; i < ops.size(); ++i) {
                 std::fprintf(out, "is\t%zu%s", i, fields(ops[i], false).c_str());
-                if (ops[i].type.rfind("SeqVar", 0) != 0) std::fprintf(out, "\tlinks=%s", impulses(ops[i].o).c_str());
+                if (ops[i].type.rfind("SeqVar", 0) != 0 && ops[i].type != "InterpData") std::fprintf(out, "\tlinks=%s", impulses(ops[i].o).c_str());
                 std::fprintf(out, "\n");
             }
         }
@@ -491,7 +513,7 @@ TEST(me_kismet_graphs_for_the_pc_bench) {
     std::FILE* out = std::fopen(words[0].c_str(), "w");
     CHECK(out);
     const auto has = [&](const char* word) { return std::find(words.begin() + 3, words.end(), word) != words.end(); };
-    Graphs graphs{out, map.rt, *map.world, uint32_t(std::strtoul(words[1].c_str(), nullptr, 10)), !has("flat"), has("start"), has("once"), has("more"), has("chance")};
+    Graphs graphs{out, map.rt, *map.world, uint32_t(std::strtoul(words[1].c_str(), nullptr, 10)), !has("flat"), has("start"), has("once"), has("more"), has("chance"), has("scene")};
     graphs.actors();
     for (int n = std::atoi(words[2].c_str()); n-- > 0;) graphs.one();
     std::fclose(out);

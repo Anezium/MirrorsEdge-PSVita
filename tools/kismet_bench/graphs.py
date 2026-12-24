@@ -4,7 +4,7 @@ The unit test me_kismet_graphs_for_the_pc_bench writes the sequences and what ou
 sequences are built in the memory of the emulated PC program, with the vtables of its own classes, and its own code gets
 the same events and the same steps of time: the event 0x00e123d0, the sequence 0x00e12300 with its run 0x00e11ae0, the
 queue 0x00e0e530, and the actions: Toggle 0x00e1c7d0, the common part 0x00e12820, Delay, Switch, Gate, Increment, Compare,
-DelaySwitch, ForceMaterialMipsResident, Finish and the sequence inside a sequence. Compared after each step: the order in which actions start, the actors whose
+DelaySwitch, ForceMaterialMipsResident, Matinee without tracks, Finish and the sequence inside a sequence. Compared after each step: the order in which actions start, the actors whose
 handler runs, every flag, count, variable, impulse and disabled link.
 
     python graphs.py FILE [...]    (KISMET_BENCH_PC names the folder of ui_tree_bench)
@@ -27,12 +27,13 @@ if 'PC_BENCH_CLASSES' in os.environ:
 FIND_OR_NONE, WORLD, SECONDS, INFO = 0x1109010, 0x1FFBCA4, 0xB83190, 0xB822C0
 FIRE, STEP, ACTIVATED, GONE = 0x180, 0x158, 0x15C, 0x44  # slots
 IS_CLIENT, BEGUN = 0xB81700, 0xB83130
+FIND_DATA = 0xE4DF70
 FUNCTIONS = {0xE1C7D0: 'Toggle', 0xE12820: 'the common part of an action', 0xE123D0: 'an event', 0xE12300: 'the step of a sequence',
              0xE1EBF0: 'DelaySwitch', 0xE1ECD0: 'its clock', 0xE19750: 'CompareFloat', 0xE0BD80: 'RandomSwitch', 0xE36500: 'ActivateRemoteEvent',
              0xE0BBE0: 'the time of ForceMaterialMipsResident',
-             0xE11AE0: 'the run of its actions', 0xE0E530: 'the queue', 0xE37C50: 'a sequence starts', 0xE12CA0: 'Finish'}
+             0xE11AE0: 'the run of its actions', 0xE0E530: 'the queue', 0xE37C50: 'a sequence starts', 0xE12CA0: 'Finish', 0xE52070: 'a Matinee starts', 0xE522E0: 'its inputs', 0xE51DD0: 'its clock', 0xE44F80: 'its end'}
 IN, OUT, VAR, EVENTS = 0x20, 0x2C, 0x40, 0x24  # sizes of a link
-FLOATS = {'RemainingTime', 'SwitchDelay', 'NextLinkTime', 'FloatValue'}
+FLOATS = {'RemainingTime', 'SwitchDelay', 'NextLinkTime', 'FloatValue', 'Position', 'PlayRate', 'ForceStartPosition', 'InterpLength'}
 LINKS = {'vars': [('Bool', 'USeqVar_Bool')], 'delay': [('Delay', 'USeqVar_Float'), ('Active Link', 'USeqVar_Int')]}
 
 
@@ -48,7 +49,8 @@ class Pc(Tree):
         self.answer(BEGUN, 1, lambda a: 1, 0)
         self.answer(FIND_OR_NONE, 3, self.find, 12)
         self.ran, self.dead = self.thunk(3, self.run_script, 12), self.thunk(1, lambda a: self.this() in self.gone, 0)
-        self.gone = set()
+        self.gone, self.data = set(), {}
+        self.answer(FIND_DATA, 1, lambda a: self.data[self.this()], 0)
         self.dice = 0
         self.write(self.imports['rand'], '<I', self.thunk(0, self.rand, 0))
 
@@ -155,14 +157,14 @@ class Run:
     KINDS = ('Sequence', 'SeqAct_Toggle', 'SeqAct_Delay', 'SeqAct_Switch', 'SeqAct_Gate', 'SeqCond_Increment', 'SeqCond_CompareBool',
              'SeqAct_FinishSequence', 'SeqEvent_RemoteEvent', 'SeqEvent_SequenceActivated', 'SeqAct_DelaySwitch',
              'SeqCond_CompareFloat', 'SeqAct_ForceMaterialMipsResident', 'SeqAct_RandomSwitch',
-             'SeqAct_ActivateRemoteEvent', 'SeqVar_RandomFloat', 'SeqVar_Bool', 'SeqVar_Int', 'SeqVar_Float')
+             'SeqAct_ActivateRemoteEvent', 'SeqAct_Interp', 'InterpData', 'SeqVar_RandomFloat', 'SeqVar_Bool', 'SeqVar_Int', 'SeqVar_Float')
 
     def __init__(self):
         pc = self.pc = Pc()
         self.entered = collections.Counter()
         for address in FUNCTIONS:
             pc.uc.hook_add(UC_HOOK_CODE, lambda uc, at, size, _: self.entered.update([at]), begin=address, end=address)
-        for address in {pc.read(pc.native['U' + k]['vtable'] + ACTIVATED, '<I') for k in self.KINDS if not k.startswith('SeqVar')}:
+        for address in {pc.read(pc.native['U' + k]['vtable'] + ACTIVATED, '<I') for k in self.KINDS if not k.startswith(('SeqVar', 'InterpData'))}:
             pc.uc.hook_add(UC_HOOK_CODE, pc.starts, begin=address, end=address)
         pc.pool, self.pool, self.graph, self.steps, self.values = {}, [], 0, 0, 0
         self.bad, self.first, self.lost = collections.defaultdict(set), {}, None
@@ -179,7 +181,7 @@ class Run:
             pc.name('OnToggle')
             pc.mark()
         pc.reset()
-        pc.who, pc.order = {}, []
+        pc.who, pc.order, pc.data = {}, [], {}
         self.graph += 1
         pc.dice = self.graph
         self.ops, self.links, self.lists, self.step, self.now, self.lost, self.joined = {}, [], [], 0, 0., None, False
@@ -254,6 +256,9 @@ class Run:
                 pc.write(at + 0xC4, '<II', pc.name('OnToggle'), 0)
         else:
             at, name, _ = self.ops[int(v[0])]
+            if kind == 'data':
+                pc.data[at] = self.ops[int(v[1])][0]
+                return pc.write(at + pc.offset(name, 'InterpData'), '<I', pc.data[at])
             if kind == 'targets':
                 return pc.array(at, name, 'Targets', [self.pool[int(x)][0] if int(x) >= 0 else 0 for x in v[1:]])
             if kind == 'index':  # the second link of the row before
@@ -303,7 +308,7 @@ class Run:
     def file(self, path):
         for line, row in enumerate(pathlib.Path(path).read_text(encoding='utf-8').splitlines(), 1):
             kind, *v = row.split('\t')
-            if kind in ('chain', 'pool', 'function', 'graph', 'link', 'op', 'targets', 'vars', 'delay', 'index', 'events'):
+            if kind in ('chain', 'pool', 'function', 'graph', 'link', 'op', 'data', 'targets', 'vars', 'delay', 'index', 'events'):
                 self.build(kind, v)
             else:
                 if not self.joined:
