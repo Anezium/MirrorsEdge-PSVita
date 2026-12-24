@@ -34,6 +34,16 @@ public:
     template<class Visit>
     void visit(const Box& box, Visit&& each) const { visit(0, box, {}, root, each); }
 
+    // 00EAA8A0: every entry whose box comes within this distance, in the order of the octree.
+    template<class Visit>
+    void within(Vec3 at, float radius, Visit&& each) const {
+        visit({{at.x - radius, at.y - radius, at.z - radius}, {at.x + radius, at.y + radius, at.z + radius}}, [&](const Entry& e) {
+            const auto beyond = [](float low, float x, float high) { return low > x ? low - x : x > high ? x - high : 0.f; };
+            const float x = beyond(e.box.lo.x, at.x, e.box.hi.x), y = beyond(e.box.lo.y, at.y, e.box.hi.y), z = beyond(e.box.lo.z, at.z, e.box.hi.z);
+            if (x * x + y * y + z * z <= radius * radius) each(e);
+        });
+    }
+
 private:
     static constexpr float root = 262144.f;
     static constexpr size_t limit = 10;

@@ -1240,6 +1240,7 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
     const auto expired = [&](const char* what) { return !retain_whole && over(what); };
     const auto* anim_set = lk.find_class("Engine.AnimSet");
     const auto* skel_mesh = lk.find_class("Engine.SkeletalMesh");
+    const auto* crowd = lk.find_class("Engine.SeqAct_CrowdSpawner");
     const auto* bot = lk.find_class("TdGame.TdBotPawn");
     const auto* vehicle = lk.find_class("TdGame.TdVehicle_Helicopter");
     const auto* weapon = lk.find_class("TdGame.TdWeapon");
@@ -1353,6 +1354,13 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
                 if (anim_set && o->is_a(anim_set)) keep_set(o);
                 else keep_mesh(o);
             }
+        }
+        if (crowd && o->is_a(crowd)) {
+            const auto kinds = apt::property(o, "RandomAgents");
+            for (int i = 0; i < kinds.array().num; ++i) animtree_keep_mesh_box(lk, kinds.element(i).field("FlockMesh").object());
+            animtree_keep_mesh_box(lk, apt::property(o, "FlockMesh").object());
+            collect(o, "FlockMeshes", [&](Object* mesh) { animtree_keep_mesh_box(lk, mesh); });
+            return;
         }
         if (!o->is_a(bot) && !o->is_a(vehicle) && !o->is_a(weapon) && !o->is_a(factory)) return;
         // Instanced defaults contain inherited component references. Keep the

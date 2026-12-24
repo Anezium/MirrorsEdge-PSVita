@@ -4988,3 +4988,46 @@ TEST(me_campaign_walks_out_of_the_unit_beside_the_pipes) {
     CHECK(!out);
 #endif
 }
+
+// Chapter 1, the station: its people walk along the paths, turn to their way and mix the walk and the run.
+TEST(me_sp01_kismet_ai_flight_station_crowd_walks) {
+    flight_world(7, [](sp01::Session& session, const GameStartup&) {
+        auto& w = session.scene.world;
+        auto* spawner_class = w.linker().find_class("Engine.SeqAct_CrowdSpawner");
+        std::vector<Object*> spawners;
+        for (auto* o : w.linker().objects())
+            if (o && o->cls && o->props && o->is_a(spawner_class) && o->package && o->package->name() == "Escape_St1_LW") spawners.push_back(o);
+        CHECK(!spawners.empty());
+        for (auto* o : spawners) w.kismet()->activate_input(o, 0);
+        std::map<Object*, Vec3> start;
+        const auto people = [&] {
+            std::vector<Object*> found;
+            for (auto* o : spawners) {
+                const auto list = apt::property(o, "SpawnedList");
+                for (int i = 0; i < list.array().num; ++i)
+                    if (auto* agent = list.element(i).object(); agent && w.is_live(agent)) found.push_back(agent);
+            }
+            return found;
+        };
+        size_t most = 0, walked = 0, turned = 0;
+        for (int i = 0; i < 300; ++i) {
+            w.tick(1.f / 60);
+            const auto now = people();
+            most = std::max(most, now.size());
+            for (auto* agent : now) start.emplace(agent, w.get_vec(agent, "Location"));
+        }
+        for (auto* agent : people()) {
+            // The others keep away from his box, not from a point.
+            auto* component = apt::property(agent, "SkeletalMeshComponent").object();
+            const auto* box = animtree_mesh_box(w.linker(), w.get_object(component, "SkeletalMesh"));
+            CHECK(box && box->extent.z > 50.f);
+            const Vec3 at = w.get_vec(agent, "Location"), from = start[agent], v = w.get_vec(agent, "Velocity");
+            walked += std::hypot(at.x - from.x, at.y - from.y) > 50.f;
+            const int off = int16_t(w.get_rot(agent, "Rotation").yaw - int(std::atan2(v.y, v.x) * 32768.f / 3.14159265f));
+            turned += std::abs(off) < 2000;
+            CHECK(at.z == from.z);  // no spawner of the game lays its people on the ground
+        }
+        std::printf("    most people %zu, walked %zu, turned to their way %zu\n", most, walked, turned);
+        CHECK(most == 32 && walked * 10 >= most * 8 && turned * 10 >= most * 8);
+    });
+}

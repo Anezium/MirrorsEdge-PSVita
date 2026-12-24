@@ -17,6 +17,7 @@ class World;
 class Vm;
 class ObjectSet;
 struct Object;
+struct Class;
 struct Vec3;
 struct RouteRays;
 
@@ -37,6 +38,9 @@ Object* me_nearest_anchor(World& w, Object* controller);
 // `goal`: who stands at the point, when it is the end of a route.
 Object* me_nearby_node(World& w, Object* pawn, Vec3 point, bool start, float* away = nullptr,
                        RouteRays* rays = nullptr, Object* goal = nullptr);
+// USeqAct_CrowdSpawner, 0x00fbd450: the path nearest to `at` that leaves a node of this class.
+Object* me_crowd_path(World& w, Vec3 at, float distance, Class* node_class);
+bool me_crowd_path_ends(World& w, Object* path, Vec3& start, Vec3& end);
 // AController::LineOfSightTo from the eyes of his pawn.
 bool me_controller_sees(World& w, Object* bot, Object* other);
 // ANavigationPoint::IsUsableAnchorFor and its overrides.

@@ -59,6 +59,8 @@ class Kismet {
 public:
     Kismet(Linker& lk, Vm& vm, World& world);
     ~Kismet();
+    // The spawners of pedestrians that have started, in that order. Their SpawnedList holds the people.
+    const std::vector<Object*>& crowds() const { return crowds_; }
 
     // Registers the Kismet natives (Engine.Sequence*, Engine.SeqAct_*,
     // Engine.SeqEvent_*, Engine.SeqVar_*) with this instance. Call again after

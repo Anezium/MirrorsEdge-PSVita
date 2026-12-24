@@ -274,7 +274,7 @@ void n_SetBlendTarget(Vm& vm, Frame& f, Object* self, uint8_t*) {
     float target = vm.get_float(f);
     float blend = vm.get_float(f);
     vm.finish(f);
-    if (AnimTreeRuntime* rt = runtime(vm, self)) {
+    if (AnimTreeRuntime* rt = runtime(vm, self); rt && !rt->set_blend(self, target, blend)) {
         int index = target >= 0.5f ? 1 : 0;
         rt->set_active_child(self, index, blend);
     }
@@ -630,7 +630,12 @@ void n_SetAnimTreeTemplate(Vm& vm, Frame& f, Object* self, uint8_t*) {
     set_object(self, "AnimTreeTemplate", tmpl);
     if (Property* p = prop(self, "bAnimTreeInitialised"))
         if (p->pk == PropKind::Bool && self->props) bool_set(p, self->props + p->offset, false);
-    if (vm.world) animtree_reset_component(*vm.world, self);
+    if (!vm.world) return;
+    animtree_reset_component(*vm.world, self);
+    // 0x00d246d0 makes the copy of the tree at once: the spawner of a crowd looks for its nodes in the next lines.
+    // Only the nodes: he gets his mesh after the tree.
+    if (tmpl && vm.linker().profile() == GameProfile::MirrorsEdge)
+        if (auto* tree = animtree_runtime(*vm.world, self)) animtree_find_node(*tree, {});  // the first search makes the copy
 }
 void n_SetSkeletalMeshAnim(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* mesh = vm.get_object(f);

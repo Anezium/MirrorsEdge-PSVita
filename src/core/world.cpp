@@ -18,6 +18,7 @@
 #include "me_parkour.h"
 #include "me_sp01.h"
 #include "me_ai.h"
+#include "crowd.h"
 #include "me_helicopter.h"
 #include "me_voice.h"
 #include "me_world.h"
@@ -1391,7 +1392,7 @@ enum TickRole : uint32_t {
     TickPepperProjectile = 1u << 6, TickCamera = 1u << 7, TickTdAI = 1u << 8,
     TickHelicopter = 1u << 9, TickPilot = 1u << 10, TickAnchor = 1u << 11,
     TickTdAIManager = 1u << 12, TickTdHud = 1u << 13, TickHeliSniper = 1u << 14, TickTdWeapon = 1u << 15,
-    TickTdVoice = 1u << 16,
+    TickTdVoice = 1u << 16, TickCrowd = 1u << 17,
 };
 }
 
@@ -1414,6 +1415,7 @@ uint32_t World::tick_class_roles(const Class* cls) {
         if (base == pilot_class_) roles |= TickPilot;
         if (base == heli_sniper_class_) roles |= TickHeliSniper;
         if (base == dynamic_anchor_class_) roles |= TickAnchor;
+        if (base == crowd_agent_class_) roles |= TickCrowd;
         if (base == td_ai_manager_class_) roles |= TickTdAIManager;
         if (base == td_hud_class_) roles |= TickTdHud;
         if (base == td_weapon_class_) roles |= TickTdWeapon;
@@ -1657,6 +1659,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         pilot_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdAI_HeliController") : nullptr;
         heli_sniper_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdAI_HeliSniper") : nullptr;
         dynamic_anchor_class_ = iterating_me_actors_ ? lk_.find_class("Engine.DynamicAnchor") : nullptr;
+        crowd_agent_class_ = iterating_me_actors_ ? lk_.find_class("Engine.CrowdAgent") : nullptr;
         td_ai_manager_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdAIManager") : nullptr;
         td_hud_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdHUD") : nullptr;
         td_weapon_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdWeapon") : nullptr;
@@ -1825,6 +1828,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         }
         if ((roles & TickHelicopter) && is_live(a)) me_tick_helicopter(*this, a, dt);
         if ((roles & TickAnchor) && is_live(a)) me_tick_dynamic_anchor(*this, a);
+        if ((roles & TickCrowd) && is_live(a)) me_tick_crowd_agent(*this, a, dt);
         if ((roles & TickTdHud) && is_live(a)) me_tick_hud(vm_, a, dt);
         if ((roles & TickTdWeapon) && is_live(a)) me_tick_weapon(*this, a, dt);
         // The PC ticks the components of an actor before the next actor: a

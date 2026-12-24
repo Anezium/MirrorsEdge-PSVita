@@ -116,6 +116,20 @@ const pcbench::Register tick("tick_node", [](Bench& b) {
     };
 });
 
+// The share of the second child of an AnimNodeBlend: the order of a script or of the crowd, and one tick.
+const pcbench::Register share_order("share_order", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    return [&b, tree] { set_blend_target(b.object("self"), tree->im.blends[0], tree->fields, b.number("target"), b.number("seconds")); };
+});
+const pcbench::Register share_tick("share_tick", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    return [&b, tree] {
+        auto& blend = tree->im.blends[0];
+        blend.weight = {NAN, NAN};  // the share is written on each side
+        me_step_blend(b.object("self"), blend, b.number("dt"), tree->fields);
+    };
+});
+
 // Celeste stands with her fists up. `state` is the state of her controller, `is_celeste` its class.
 const pcbench::Register fists("fists", [](Bench& b) {
     auto tree = std::make_shared<OneNode>(b);

@@ -3,6 +3,7 @@
 #include "me_path_fields.h"
 
 #include "actor_collision.h"
+#include "crowd.h"
 #include "departures.h"
 #include "linker.h"
 #include "movement.h"
@@ -444,13 +445,7 @@ struct Around {
         NavOctree own;
         auto& tree = state ? state->navigation : own;
         enter_octree(w, tree);
-        const Vec3 all{radius, radius, radius};
-        tree.visit({minus(at, all), along(at, all, 1.f)}, [&](const NavOctree::Entry& e) {
-            const auto beyond = [](float low, float x, float high) { return std::max({low - x, 0.f, x - high}); };
-            const Vec3 d{beyond(e.box.lo.x, at.x, e.box.hi.x), beyond(e.box.lo.y, at.y, e.box.hi.y),
-                         beyond(e.box.lo.z, at.z, e.box.hi.z)};
-            if (dot(d, d) <= radius * radius && w.is_live(e.node)) out.push_back(e);
-        });
+        tree.within(at, radius, [&](const NavOctree::Entry& e) { if (w.is_live(e.node)) out.push_back(e); });
         return out;
     }
 
@@ -808,6 +803,59 @@ bool me_controller_sees(World& w, Object* bot, Object* other) {
 }
 
 bool me_usable_anchor(World& w, Object* pawn, Object* node) { return usable_anchor(w, pawn, node, AnchorFields(node)); }
+
+namespace {
+struct CrowdPathFields {
+    explicit CrowdPathFields(Object* o) : type(o ? o->cls : nullptr) {}
+    Class* type;
+    path::Field start{type, "Start"};
+};
+struct PlaceField {
+    explicit PlaceField(Object* o) : type(o ? o->cls : nullptr) {}
+    Class* type;
+    path::Field at{type, "Location"};
+};
+// The people of a crowd ask for a path each tick: the fields stay until the classes change.
+struct CrowdPathRows {
+    uint64_t generation = 0;
+    path::Rows<CrowdPathFields> starts{false};
+    path::Rows<path::SpecFields> ends{false};
+    path::Rows<PlaceField> places{false};
+};
+CrowdPathRows& crowd_rows() {
+    static CrowdPathRows rows;
+    if (rows.generation != class_generation()) rows = CrowdPathRows{}, rows.generation = class_generation();
+    return rows;
+}
+}
+
+// The two ends of a link between crowd nodes.
+bool me_crowd_path_ends(World& w, Object* path, Vec3& start, Vec3& end) {
+    auto& rows = crowd_rows();
+    auto* from = rows.starts(path).start.link(w, path);
+    auto* to = rows.ends(path).target(path);
+    if (!from || !to || !w.is_live(from) || !w.is_live(to)) return false;
+    start = rows.places(from).at.location(w, from);
+    end = rows.places(to).at.location(w, to);
+    return true;
+}
+
+// FNavigationOctree of the PC, 0x00fbd450: the nearest link of the crowd within twice the distance.
+Object* me_crowd_path(World& w, Vec3 at, float distance, Class* node_class) {
+    auto* state = w.vm().me_state;
+    if (!state || !node_class) return nullptr;
+    enter_octree(w, state->navigation);
+    Object* best = nullptr;
+    float least = 3.4e38f;
+    state->navigation.within(at, distance * 2.f, [&](const NavOctree::Entry& e) {
+        Vec3 start, end;
+        if (!e.path || !e.node->is_a(node_class) || !w.is_live(e.node) || !me_crowd_path_ends(w, e.path, start, end)) return;
+        const Vec3 p = crowd_point(at, start, end);
+        const float x = p.x - at.x, y = p.y - at.y, z = p.z - at.z, away = (x * x + z * z) + y * y;
+        if (least > away) least = away, best = e.path;
+    });
+    return best;
+}
 
 // 00FB2340. The node of a place: the first node he stands on, when he is slow,
 // else the nearer end of a link he stands on, else the nearest node in sight from

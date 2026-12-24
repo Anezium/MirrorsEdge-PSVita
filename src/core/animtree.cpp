@@ -372,6 +372,7 @@ struct AnimCache : LinkerExtension {
     bool anim_node_resolved = false;
     std::map<Object*, MeshEntry> meshes;
     std::map<Object*, SocketSkeleton> socket_skeletons;
+    std::map<Object*, MeshBox> mesh_boxes;
     std::map<Object*, SeqEntry> sequences;
     std::map<Object*, std::vector<std::string>> set_bones;
     SequenceSets seq_set;
@@ -839,6 +840,7 @@ enum class Kind {
     PerBone,
     IgnoreTransforms,
     Additive,
+    Blend,
     ScaleRate,
     Random,
     Slot,
@@ -968,6 +970,14 @@ void AnimBlendState::reset(int children, int active) {
     blend_left = 0.0f;
 }
 
+static void share_blend(AnimBlendState& blend, float share) {
+    if (blend.child_count != 2) return;
+    blend.weight[0] = 1.f - share;
+    blend.weight[1] = share;
+    blend.target = share > .5f;
+    blend.blend_left = 0.f;
+}
+
 void AnimBlendState::set_target(int index, float seconds) {
     if (index < 0 || index >= child_count) return;
     if (index == target) return;
@@ -1073,6 +1083,7 @@ enum class SelectorKind : uint8_t {
     TdBalanceWalk,
     TdBalanceBlend,
     TdSpeed,
+    Speed,
     TdCinematic,
     TdInCover,
     TdMeleeIdle,
@@ -1111,6 +1122,7 @@ SelectorKind selector_kind_of(Object* node) {
     if (cn == "TdAnimNodeBalanceWalk") return SelectorKind::TdBalanceWalk;
     if (cn == "TdAnimNodeBalanceBlend") return SelectorKind::TdBalanceBlend;
     if (cn == "TdAnimNodeBlendBySpeed") return SelectorKind::TdSpeed;
+    if (cn == "AnimNodeBlendBySpeed") return SelectorKind::Speed;
     if (cn == "TdAnimNodeCinematicSwitch") return SelectorKind::TdCinematic;
     if (cn == "TdAnimNodeAimState") return SelectorKind::TdAimMode;
     if (cn == "TdAnimNodeLedgeWalk") return SelectorKind::TdLedgeWalk;
@@ -1203,7 +1215,7 @@ struct AnimTreeRuntime::Impl {
         TickOffset<PropKind::Float> notify_threshold, synch_offset, unsnapped;
         TickBool custom_playing;
         TickOffset<PropKind::Int> custom_child, target_child;
-        TickOffset<PropKind::Float> pending_out, blend_left;
+        TickOffset<PropKind::Float> pending_out, blend_left, share, share_target;
         Property* children;
         Property* targets;
         Property* child_weight = nullptr;
@@ -1217,7 +1229,7 @@ struct AnimTreeRuntime::Impl {
         Property* blend_out;
         Property* constraints;
         TickOffset<PropKind::Float> down_share, up_time, down_time;
-        TickBool average_speed;
+        TickBool average_speed, by_acceleration;
         TickOffset<PropKind::Int> active_child, prev_enum, current_enum;
         TickOffset<PropKind::Float> lean_target, lean, balance;
         TickOffset<PropKind::Float> duration, out_time;
@@ -1235,6 +1247,8 @@ struct AnimTreeRuntime::Impl {
             custom_child = prop(n, "CustomChildIndex");
             pending_out = prop(n, "PendingBlendOutTime");
             blend_left = prop(n, "BlendTimeToGo");
+            share = prop(n, "Child2Weight");
+            share_target = prop(n, "Child2WeightTarget");
             children = prop(n, "Children");
             targets = prop(n, "TargetWeight");
             target_child = prop(n, "TargetChildIndex");
@@ -1277,6 +1291,7 @@ struct AnimTreeRuntime::Impl {
             up_time = prop(n, "BlendUpTime");
             down_time = prop(n, "BlendDownTime");
             average_speed = prop(n, "bUseAverageSpeed");
+            by_acceleration = prop(n, "bUseAcceleration");
             active_child = prop(n, "ActiveChildIndex");
             prev_enum = prop(n, "PreviousUsedEnum");
             current_enum = prop(n, "CurrentUsedEnum");
@@ -1434,7 +1449,7 @@ struct AnimTreeRuntime::Impl {
     Property* dying_from_cover = nullptr;
     ClassField weapon_type, in_cover, animation_state, aim_state, aim_blend;
     ClassField cover_direction, controller_in_cover, cover_state, current_cover, cover_type;
-    ClassField danger_mode, move_balance, pawn_mesh, pawn_forward, pawn_speed, pawn_velocity, pawn_locks;
+    ClassField danger_mode, move_balance, pawn_mesh, pawn_forward, pawn_speed, pawn_velocity, pawn_acceleration, pawn_locks;
     std::vector<ClassField> move_blend_times;
     Property* anim_groups = nullptr;
     Property* group_name = nullptr;
@@ -1822,6 +1837,7 @@ bool init_graph(AnimTreeRuntime::Impl* im) {
     resize_node_tables(im);
     auto* control = im->world->linker().profile() == GameProfile::MirrorsEdge ?
         im->world->linker().find_class("Engine.SkelControlBase") : nullptr;
+    const Name plain_blend = names().make("AnimNodeBlend");
     for (size_t ni = 0; ni < im->nodes.size(); ++ni) {
         Object* n = im->nodes[ni];
         if (nodes_slow || !n->cls) {
@@ -1832,6 +1848,8 @@ bool init_graph(AnimTreeRuntime::Impl* im) {
             im->kinds[ni] = row.kind;
             im->selector_kinds[ni] = row.selector;
         }
+        if (im->kinds[ni] == Kind::Other && im->is_me() && n->cls && n->cls->name == plain_blend) im->kinds[ni] = Kind::Blend;
+        if (im->selector_kinds[ni] == SelectorKind::Speed && !im->is_me()) im->selector_kinds[ni] = SelectorKind::Script;
         if (control && !n->package) set_object(n, "SkelComponent", im->component);
     }
     return true;
@@ -2654,7 +2672,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
         size_t count = im->children[ni].size();
         if (count == 0) continue;
         if (k != Kind::Tree && k != Kind::BlendList && k != Kind::PerBone && k != Kind::Additive &&
-            k != Kind::ScaleRate && k != Kind::Random && k != Kind::Slot)
+            k != Kind::ScaleRate && k != Kind::Random && k != Kind::Slot && k != Kind::Blend)
             continue;
         AnimBlendState b;
         std::vector<float> targets = float_array(n, "TargetWeight");
@@ -2708,6 +2726,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
                 }
             }
         }
+        if (k == Kind::Blend) share_blend(im->blends[ni], get_float(n, "Child2Weight", 0.f));
         if (k == Kind::Additive) {
             const float w2 = std::max(0.0f, std::min(1.0f, get_float(n, "Child2Weight", 0.0f)));
             im->blends[ni].target = 0;
@@ -2969,6 +2988,17 @@ int td_child(AnimTreeRuntime::Impl* im, size_t ni) {
         return body::speed_child(speed, static_cast<const float*>(limits->data), limits->num,
                                  int(im->children[ni].size()), read_float(n, fields.down_share));
     }
+    case SelectorKind::Speed: {
+        // UAnimNodeBlendBySpeed::CalcSpeed, GOG 0x00ceeb90: any actor, not only a pawn.
+        const auto* limits = read_array(n, fields.constraints);
+        if (!limits || !limits->data || !pawn) return -1;
+        const Vec3 v = read_bool(n, fields.by_acceleration)
+                           ? read_vec(pawn, im->pawn_acceleration.resolve(pawn, "Acceleration"))
+                           : read_vec(pawn, im->pawn_velocity.resolve(pawn, "Velocity"));
+        const float speed = float(std::sqrt((double(v.x) * v.x + double(v.y) * v.y) + double(v.z) * v.z));
+        return body::speed_child(speed, static_cast<const float*>(limits->data), limits->num,
+                                 int(im->children[ni].size()), read_float(n, fields.down_share));
+    }
     case SelectorKind::TdAimMode: state = td_aim_mode(im, read_bool(n, fields.move_mode)); break;  // 01210e80
     case SelectorKind::TdLedgeWalk: {  // 01213350
         auto* move = array_object(read_array(pawn, im->owner_moves), 30);
@@ -3201,7 +3231,7 @@ void update_td_selector(AnimTreeRuntime::Impl* im, size_t ni, bool relevant) {
         // OnBecomeRelevant selects the current state immediately. A custom
         // slot may have completely covered this subtree for several seconds.
         blend.reset(blend.child_count, child);
-    } else if (im->selector_kinds[ni] == SelectorKind::TdSpeed) {
+    } else if (im->selector_kinds[ni] == SelectorKind::TdSpeed || im->selector_kinds[ni] == SelectorKind::Speed) {
         blend.set_target(child, read_float(n, child < old ? fields.down_time : fields.up_time));
     } else {
         float seconds = 0.0f;
@@ -3391,6 +3421,7 @@ void visit_weights(AnimTreeRuntime::Impl* im, int ni, float weight, int depth) {
     }
     case Kind::BlendList:
     case Kind::Random:
+    case Kind::Blend:
     case Kind::Slot: {
         if (!im->has_blend[size_t(ni)]) break;
         AnimBlendState& blend = im->blends[size_t(ni)];
@@ -4140,6 +4171,36 @@ void me_set_slot_target(AnimTreeRuntime::Impl* im, size_t ni, int child, float r
     }
 }
 
+// UAnimNodeBlend::TickAnim, 0x00cee0d0: the share of the second child goes to its target in a straight line.
+void me_step_blend(Object* node, AnimBlendState& blend, float dt, const AnimTreeRuntime::Impl::TickProps& fields) {
+    if (blend.child_count != 2) return;
+    const float left = read_float(node, fields.blend_left);
+    float share = read_float(node, fields.share);
+    if (left != 0.f) {
+        const float target = read_float(node, fields.share_target), way = target - share;
+        const bool on_the_way = double(std::fabs(way)) > .0001 && left > dt;
+        share = on_the_way ? way / left * dt + share : target;
+        write_float(node, fields.share, share);
+        write_float(node, fields.blend_left, on_the_way ? left - dt : 0.f);
+    }
+    if (blend.weight[1] == share) return;
+    share_blend(blend, share);
+    blend.blend_left = read_float(node, fields.blend_left);
+    sync_td_slot_weights(node, blend, &fields);
+    blend.blend_left = 0.f;
+}
+
+void set_blend_target(Object* node, AnimBlendState& blend, const AnimTreeRuntime::Impl::TickProps& fields, float target, float seconds) {
+    const float share = target >= 0.f ? std::min(target, 1.f) : 0.f;
+    write_float(node, fields.share_target, share);
+    if (seconds <= 0.f) {
+        write_float(node, fields.share, share);
+        share_blend(blend, share);
+        sync_td_slot_weights(node, blend, &fields);
+    }
+    write_float(node, fields.blend_left, seconds);
+}
+
 void me_step_linear_blend(Object* node, AnimBlendState& blend, float dt,
                           const AnimTreeRuntime::Impl::TickProps& fields) {
     const float remaining = blend.blend_left;
@@ -4876,6 +4937,15 @@ void me_tick_anim_nodes(AnimTreeRuntime::Impl* im, float dt) {
             }
             break;
         }
+        case Kind::Blend: {
+            if (!im->has_blend[i]) break;
+            auto& blend = im->blends[i];
+            me_step_blend(node, blend, dt, fields);
+            if (im->node_relevant[i])
+                for (size_t c = 0; c < ch.size(); ++c)
+                    if (ch[c] >= 0) im->give_weight(ch[c], blend.weight_of(int(c)) * w);
+            break;
+        }
         case Kind::BlendList:
         case Kind::Random: {
             if (im->has_blend[i]) {
@@ -5193,6 +5263,7 @@ void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float we
     case Kind::Tree:
     case Kind::BlendList:
     case Kind::Random:
+    case Kind::Blend:
     case Kind::Slot: {
         if (!im->has_blend[size_t(ni)]) {
             if (ch[0] < 0) return;
@@ -5360,6 +5431,7 @@ void reach_once(AnimTreeRuntime::Impl* im, int root, PoseReach& reach) {
         case Kind::Tree:
         case Kind::BlendList:
         case Kind::Random:
+        case Kind::Blend:
         case Kind::Slot:
             if (ch.empty()) break;
             if (!im->has_blend[n]) visit(ch[0]);
@@ -5793,6 +5865,7 @@ struct PlanWriter {
         case Kind::Tree:
         case Kind::BlendList:
         case Kind::Random:
+        case Kind::Blend:
         case Kind::Slot: {
             if (!im->has_blend[size_t(ni)]) return visit(ch[0], weight, into, depth + 1);
             const auto& blend = im->blends[size_t(ni)];
@@ -6729,6 +6802,14 @@ bool AnimTreeRuntime::set_active_child(Object* node, int child_index, float blen
         return true;
     }
     impl_->blends[size_t(ni)].set_target(child_index, blend_time);
+    return true;
+}
+
+bool AnimTreeRuntime::set_blend(Object* node, float target, float blend_time) {
+    if (!init_runtime(impl_)) return false;
+    const int ni = node_index(impl_, node);
+    if (ni < 0 || !impl_->has_blend[size_t(ni)] || impl_->kinds[size_t(ni)] != Kind::Blend) return false;
+    set_blend_target(node, impl_->blends[size_t(ni)], *impl_->node_props[size_t(ni)].tick, target, blend_time);
     return true;
 }
 
@@ -7731,6 +7812,20 @@ const SkelMesh* animtree_cached_mesh(Linker& lk, Object* mesh) {
     return &entry->mesh;
 }
 
+void animtree_keep_mesh_box(Linker& lk, Object* mesh) {
+    auto& boxes = cache(lk).mesh_boxes;
+    if (!apt::is_a(mesh, "SkeletalMesh") || boxes.count(mesh)) return;
+    SkelMesh skeleton;
+    if (load_skeletal_bind_pose(lk, mesh, &skeleton, nullptr)) boxes[mesh] = {skeleton.bounds_origin, skeleton.bounds_extent};
+}
+
+const MeshBox* animtree_mesh_box(const Linker& lk, Object* mesh) {
+    const auto* c = find_cache(lk);
+    if (!c) return nullptr;
+    const auto it = c->mesh_boxes.find(mesh);
+    return it != c->mesh_boxes.end() ? &it->second : nullptr;
+}
+
 bool animtree_bind_pose(Linker& lk, Object* mesh, SkelMesh* out, std::string* error) {
     const auto& known = cache(lk).meshes;
     const auto it = known.find(mesh);
@@ -8530,6 +8625,7 @@ void animtree_remove_level(World& world, const ObjectSet& removed) {
         if (other != &world && &other->linker() == &world.linker()) animtree_release_world(*other);
     erase_keys(c.meshes, removed);
     erase_keys(c.socket_skeletons, removed);
+    erase_keys(c.mesh_boxes, removed);
     erase_keys(c.sequences, removed);
     erase_keys(c.set_bones, removed);
     c.seq_set.remove(removed);

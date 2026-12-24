@@ -24,6 +24,7 @@
 #include "animtree.h"
 #include "audio_runtime.h"
 #include "config.h"
+#include "crowd.h"
 #include "matinee.h"
 #include "me_ai.h"
 #include "me_fade.h"
@@ -380,6 +381,7 @@ const KClassFields& kismet_class(Class* cls) {
 // existing action dispatch and actor allocation order.
 uint8_t update_kind(Object* op) {
     const auto kind = kismet_class(op->cls).update_kind;
+    if (kind == KindCrowd && crowd_off) return KindOther;
     if (kind == KindCrowd && op->package) {
         const auto& level = op->package->name();
         if (level.rfind("Edge_", 0) == 0 || level.rfind("Tutorial_", 0) == 0) return KindOther;

@@ -423,6 +423,7 @@ private:
     Class* pilot_class_ = nullptr;
     Class* heli_sniper_class_ = nullptr;
     Class* dynamic_anchor_class_ = nullptr;
+    Class* crowd_agent_class_ = nullptr;
     Class* td_ai_manager_class_ = nullptr;
     Class* td_hud_class_ = nullptr;
     Class* td_weapon_class_ = nullptr;
