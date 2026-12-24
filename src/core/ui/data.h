@@ -103,7 +103,7 @@ void start_stores(Runtime&, Object* client, Object* player);
 bool start_data(Runtime&, Object* player, std::string* error);
 void stop_data(Runtime&);
 // Into the parameter of this native that is a UIProviderScriptFieldValue.
-void give_value(Vm&, const char* native, uint8_t* out, const FieldValue& value);
+void give_value(Vm&, const char* native, uint8_t* out, Name tag, const FieldValue& value);
 Runtime* data_runtime();  // the one between start_data and stop_data: script natives get none
 
 // Every setting at the value a new player has (011b9780).

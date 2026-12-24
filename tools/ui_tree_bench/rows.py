@@ -11,6 +11,7 @@ import pathlib, re, struct, sys
 from bench import Tree
 
 KIND, FIELDS, GET, EXPORT = 'UUIResourceDataProvider', 0xCCDDE0, 0xCB36B0, 0x140
+FROM_SCRIPT, FROM_SET = 0xCB11D0, 0x1286060
 OWNER = 0x120  # slot: the class that has a property
 OBJECT_FLAG, STRUCT_FLAG, CELLS = 0x10000, 0x100000, 0x64
 
@@ -53,6 +54,11 @@ def compare(path):
         pc.write(table + OWNER, '<I', owner)
     for name in ('StructProperty', 'MapProperty', 'ArrayProperty', 'DelegateProperty'):
         types.setdefault(name, pc.alloc(0x200))
+    # The store of the scripts: the search of a row is the one of rows_of, compared elsewhere; here it is answered.
+    there = [0]
+    search = pc.thunk(4, lambda a: pc.write(a[0], '<II', there[0], there[0] + CELLS if there[0] else 0) or a[0], 16)
+    store = pc.alloc(0x200)
+    pc.write(store + 0x78, '<I', pc.new('<9I', *[0] * 8, search))
     refused = pc.new('<4I', *(types[n] for n in ('StructProperty', 'MapProperty', 'ArrayProperty', 'DelegateProperty')))
     for r in rows:
         if r[0] == 'property':
@@ -118,6 +124,19 @@ def compare(path):
             mine = [str(int(answer != 0)), str(pc.read(value + 8, '<B')), str(int(pc.read(value + 0x18, '<I') != 0)),
                     "'" + (pc.text(data) if size else '')]
             theirs = row[2:]
+        elif row[0] in ('asked', 'held'):
+            value = pc.alloc(0x40)
+            pc.uc.mem_write(value, bytes(0x40))
+            tag = 0 if row[1] in ('', 'None') else pc.name(row[1])
+            if row[0] == 'asked':
+                answer = pc.call(FROM_SCRIPT, o, pc.new('<III', *pc.string(row[1])), value, -1)
+            else:
+                there[0] = o if row[2] == '1' else 0
+                answer = pc.call(FROM_SET, store, pc.name('AnyList'), 0, tag, 0, 0, value)
+            data, size, _, image, _, rows_held = pc.read(value + 0xC, '<6I')
+            mine = [str(int(answer != 0)), pc.names.get(pc.read(value, '<I'), 'None'), str(pc.read(value + 8, '<B')), str(int(image != 0)),
+                    str(rows_held), "'" + (pc.text(data) if size else '')]
+            theirs = row[2 if row[0] == 'asked' else 3:]
         else:
             continue
         checked += 1

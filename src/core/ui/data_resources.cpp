@@ -740,7 +740,7 @@ GAME(ProviderValue) {  // 01286060
     vm.finish(f);
     FieldValue value;
     const uint32_t found = data_runtime() && provider(self).cell(*data_runtime(), self, names().str(field), row, tag, value);
-    if (found) give_value(vm, "TdGame.UIDataStore_TdGameResource.GetValueFromProviderSet", out, value);
+    if (found) give_value(vm, "TdGame.UIDataStore_TdGameResource.GetValueFromProviderSet", out, tag, value);
     if (r) std::memcpy(r, &found, sizeof found);
 }
 

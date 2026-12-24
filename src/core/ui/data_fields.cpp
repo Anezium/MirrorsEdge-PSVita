@@ -244,7 +244,7 @@ FIELDS(GetFieldValueFromScript) {
     FieldValue value;
     auto* rt = data_runtime();
     const bool done = rt && provider(self).get(*rt, self, field, index, value);
-    if (done) give_value(vm, "Engine.UIDataProvider.GetFieldValueFromScript", out, value);
+    if (done) give_value(vm, "Engine.UIDataProvider.GetFieldValueFromScript", out, names().make_split(field), value);
     answer(r, done);
 }
 FIELDS(InitializeRuntimeFields) {
@@ -441,10 +441,14 @@ FIELDS(FindCollectionValueIndex) {  // 00cc1e80
 
 }  // namespace
 
-void give_value(Vm& vm, const char* native, uint8_t* out, const FieldValue& value) {
+void give_value(Vm& vm, const char* native, uint8_t* out, Name tag, const FieldValue& value) {
     if (const auto* own = vm.linker().find(native, "Function"))
         for (const auto* p : static_cast<const Function*>(own)->own_props)
-            if (p->pk == PropKind::Struct) return put_value(apt::Value{p, out}, value);
+            if (p->pk == PropKind::Struct) {
+                const apt::Value one{p, out};
+                std::memcpy(const_cast<uint8_t*>(one.field("PropertyTag").data), &tag, sizeof tag);
+                return put_value(one, value);
+            }
 }
 
 void add_fields(Runtime& rt) {
