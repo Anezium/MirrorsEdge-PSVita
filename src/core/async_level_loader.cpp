@@ -354,10 +354,12 @@ struct AsyncLevelLoader::Impl {
         auto u32=[&](){if(at+4>key.size())throw std::runtime_error("async key truncated");auto n=word(key.data()+at);at+=4;return n;};
         auto text=[&](){uint32_t n=u32();if(n>key.size()-at)throw std::runtime_error("async key text");std::string s(reinterpret_cast<const char*>(key.data()+at),n);at+=n;return s;};
         auto source_size=[&](){uint64_t n=u32();n|=uint64_t(u32())<<32;if(at+32>key.size())throw std::runtime_error("async source digest");at+=32;return n;};
-        const char* algorithm = format == 3 ?
-            (word(h+4) == alc3::kTerrainVersion ? alc3::kTerrainAlgorithm : "level-collision-3") :
-            "level-collision-1";
-        if(text()!=algorithm || text()!=level)throw std::runtime_error("async key algorithm/level");
+        const auto algorithm = text();
+        const uint32_t version = word(h+4);
+        const bool known = format != 3 ? algorithm == "level-collision-1" :
+            version == alc3::kSolidsVersion ? algorithm == alc3::kSolidsAlgorithm || algorithm == alc3::kSolidsTerrainAlgorithm :
+            algorithm == (version == alc3::kTerrainVersion ? alc3::kTerrainAlgorithm : "level-collision-3");
+        if(!known || text()!=level)throw std::runtime_error("async key algorithm/level");
         uint64_t config_bytes=source_size();
         if(coalesced.empty() ? config_bytes!=0 : !file_size(coalesced,config_bytes))
             throw std::runtime_error("async config size");

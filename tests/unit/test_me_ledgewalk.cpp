@@ -272,7 +272,8 @@ void check_ledgewalk(const char* data, const char* alc, int hz) {
         const Vec3 middle = i ? Vec3{-8342.667f, -2516.f, 5720.f} : Vec3{-8321.333f, -2516.f, 5848.f};
         CHECK(movement_collision_for(pos())->line_trace({middle.x, middle.y - 10, middle.z}, {middle.x, middle.y + 10, middle.z},
                                                         {0, 0, 0}, &half[i]));
-        CHECK_EQ(half[i].triangle, 153912 + i);
+        // A line meets the hull, and the hull names one triangle for the whole face.
+        CHECK(half[i].triangle == 153912 || half[i].triangle == 153913);
         CHECK(half[i].actor && half[i].actor == wall.last_wall_actor);
         CHECK(half[i].component && half[i].component == wall.last_wall_component);
         // A ray gives the face's own side, the contact is turned towards the pawn: same line, not always the same sign.
@@ -347,9 +348,13 @@ void check_ledgewalk(const char* data, const char* alc, int hz) {
             const auto top = drop(.022f, 37.f);
             CHECK(top.actor == side.actor && top.normal.z > .99f);
             CHECK_NEAR(top.location.z - deck, 32.f, .01);
-            CHECK_NEAR(drop(0.f, 37.f).location.z, deck, .01);  // flush after a wall hit
+            // The PC's own function at these places: a box flush with the riser still meets its top.
+            CHECK_NEAR(drop(0.f, 37.f).location.z - deck, 32.f, .01);
             CHECK_NEAR(drop(-.022f, 37.f).location.z, deck, .01);
-            CHECK_NEAR(drop(.022f, 4.f).location.z, deck, .01);  // already below the lip
+            // Below the lip it starts in the hull and does not move (time 0, up).
+            const auto inside = drop(.022f, 4.f);
+            CHECK(inside.actor == side.actor && inside.time == 0.f && inside.normal.z > .99f);
+            CHECK_NEAR(inside.location.z, before.z + 4.f, .001f);
 
             // Climb before steering diagonally. A bigger lateral input
             // would hide a stall at the wall with the stick held forward.

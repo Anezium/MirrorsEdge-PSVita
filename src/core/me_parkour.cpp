@@ -645,12 +645,14 @@ void movement_trace(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     const bool upward = end.z > start.z && start.x == end.x && start.y == end.y &&
                         extent.x > 0 && extent.z > 1.f;
     // 0x011f9787 calls the same local trace as FindWall: the simple body of a mesh, and the place pulled back from the contact.
+    // With the sweep of the PC nothing below is needed.
+    const bool as_on_pc = collision_world()->component_sweeps() && (extent.x != 0.f || extent.y != 0.f || extent.z != 0.f);
     const auto sweep = [&] { return pc_local_trace(w, pawn, hit, end, start, extent, flags); };
     uint32_t found = sweep();
     // At 30 Hz the first wall contact can already overlap the side of
     // the cylinder. Wall runs and push-offs need vertical clearance
     // from the aligned wall distance, or they see zero headroom.
-    if (found && upward && (state == 4 || state == 5 || state == 12)) {
+    if (found && !as_on_pc && upward && (state == 4 || state == 5 || state == 12)) {
         // At the seam of a slanted panel, a box overlapping the wall
         // can hit a triangle edge a little later with a downward normal.
         // Confirm the same wall at the pawn centre before projecting the
@@ -3446,7 +3448,7 @@ void pull_to_volume(World& w, Object* pawn, Vec3 pos, Vec3 delta, bool td_extent
     const auto filter = blocking_volume_trace_filter(pawn);
     LineTraceQuery query{};
     query.filter = &filter;
-    query.td_move_extent = td_extent;
+    query.td_move_extent = query.past_end = td_extent;
     SweepHit hit;
     if (collision_world()->sweep_cylinder(pos, end, extent.x, extent.z, &hit, &delta, &query)) {
         if (td_extent) {

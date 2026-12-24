@@ -1076,6 +1076,7 @@ struct BspRaw {
     const uint8_t* verts = nullptr;
     int32_t vert_count = 0;
     int32_t vert_stride = 0;
+    size_t end = 0;  // of what decode_bsp has read
 };
 
 bool decode_bsp(const uint8_t* d, size_t n, size_t pos, Package* pkg, Linker* lk, BspRaw* raw,
@@ -1155,6 +1156,7 @@ bool decode_bsp(const uint8_t* d, size_t n, size_t pos, Package* pkg, Linker* lk
     raw->verts = d + verts.data;
     raw->vert_count = verts.count;
     raw->vert_stride = verts.elem_size;
+    raw->end = verts.end;
     return true;
 }
 
@@ -1454,6 +1456,52 @@ bool read_model_component_lightmaps(Linker& lk, Object* component,
         return false;
     }
     return true;
+}
+
+bool load_me_bsp_tree(Linker& lk, Object* model, BspTree* out, std::string* error) {
+    const auto fail = [&](const char* why) { if (error) *error = why; return false; };
+    *out = {};
+    if (!model || !model->package || model->export_index < 0 || !model->package->summary().is_me())
+        return fail("not the model of a PC level");
+    std::vector<uint8_t> owned;
+    Reader at;
+    if (!me_tail(*model, false, owned, at, error)) return false;
+    const uint8_t* d = owned.data();
+    const size_t n = owned.size();
+    BspRaw raw;
+    if (!decode_bsp(d, n, at.pos(), model->package, &lk, &raw, error)) return false;
+    Reader r(d, n, false);
+    r.seek(raw.end);
+    r.i32();  // shared sides
+    const uint32_t zones = r.u32();
+    if (!r.ok() || zones > 64 || !in_range(r.pos(), size_t(zones) * 24 + 4, n)) return fail("BSP zones");
+    Bulk leaves, visible;
+    if (!read_bulk(d, n, r.pos() + size_t(zones) * 24 + 4, &leaves, false) || (leaves.count && leaves.elem_size != 4) ||
+        !read_bulk(d, n, leaves.end, &visible, false) || !in_range(visible.end, 8, n)) return fail("BSP leaf hulls");
+    r.seek(visible.end);
+    const uint32_t outside = r.u32(), linked = r.u32();
+    if (outside > 1 || linked > 1) return fail("BSP root");
+    out->root_outside = outside != 0;
+    for (int32_t i = 0; i < raw.node_count; ++i) {
+        const uint8_t* bytes = raw.nodes + size_t(i) * 64;
+        Reader node(bytes, 64, false);
+        BspTree::Node one;
+        one.normal = {node.f32(), node.f32(), node.f32()};
+        one.w = node.f32();
+        node.seek(20);
+        one.surface = node.i32();
+        node.seek(36);
+        one.back = node.i32();
+        one.front = node.i32();
+        one.coplanar = node.i32();
+        one.leaf = node.i32();
+        one.vertices = bytes[54];
+        one.flags = bytes[55];
+        out->nodes.push_back(one);
+    }
+    r.seek(leaves.data);
+    for (int32_t i = 0; i < leaves.count; ++i) out->leaf_hulls.push_back(r.i32());
+    return r.ok() || fail("BSP tree");
 }
 
 bool load_bsp(Linker& lk, Object* model, BspMesh* out, std::string* error, BspUse use) {

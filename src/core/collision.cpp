@@ -24,10 +24,16 @@
 // All triangle vertices are transformed to world space at build time; the
 // query code never touches packages.
 #include "collision.h"
+#include "component_time.h"
+#include "octree_order.h"
+#include "hull_check.h"
+#include "pc_placement.h"
 #include "collision_instanced.h"
+#include "collision_solids.h"
 #include "pose_blocks.h"
 #include "me_navigation.h"
 #include <map>
+#include <tuple>
 #include <stdexcept>
 
 #include "perf.h"
@@ -63,12 +69,18 @@ bool mover_tree_slow = false;
 bool mover_rows_slow = false;
 bool probe_batch_slow = false;
 bool wide_window_slow = false;
+bool hull_triangles = false;
+bool bsp_triangles = false;
+bool ray_triangles = false;
 #else
 bool pose_slow = std::getenv("ME_POSE_SLOW") != nullptr;
 bool mover_tree_slow = std::getenv("ME_MOVER_TREE_SLOW") != nullptr;
 bool mover_rows_slow = std::getenv("ME_MOVER_ROWS_SLOW") != nullptr;
 bool probe_batch_slow = std::getenv("ME_PROBE_BATCH_SLOW") != nullptr;
 bool wide_window_slow = std::getenv("ME_WIDE_WINDOW_SLOW") != nullptr;
+bool hull_triangles = std::getenv("ME_HULL_TRIANGLES") != nullptr;
+bool bsp_triangles = std::getenv("ME_BSP_TRIANGLES") != nullptr;
+bool ray_triangles = std::getenv("ME_RAY_TRIANGLES") != nullptr;
 #endif
 
 struct MeshData {
@@ -820,9 +832,58 @@ bool parse_static_mesh(Linker& lk, Object* mesh, MeshData* out, bool cache_bound
     return true;
 }
 
+// The triangles that parse_static_mesh made of the sides of each hull, from number `first` of the mesh on.
+bool number_sides(const std::vector<alc3::LocalTriangle>& triangles, size_t first, bool turned,
+                  std::vector<alc3::LocalHull>* hulls) {
+    for (auto& hull : *hulls) for (const auto& side : hull.sides) {
+        if (first >= triangles.size()) return false;
+        const auto& t = triangles[first];
+        const Vec3 corners[3] = {hull.points[size_t(side[0])], hull.points[size_t(side[turned ? 2 : 1])],
+                                 hull.points[size_t(side[turned ? 1 : 2])]};
+        if (t.source != hull.source || std::memcmp(corners, t.p, sizeof corners)) return false;
+        hull.triangles.push_back(uint32_t(first++));
+    }
+    for (auto& hull : *hulls) {
+        if (hull.source != CollisionSource::Box) continue;
+        for (int side = 0; side < 12; ++side, ++first) {
+            if (first >= triangles.size() || triangles[first].source != CollisionSource::Box) return false;
+            hull.triangles.push_back(uint32_t(first));
+        }
+    }
+    return first == triangles.size() || (triangles[first].source != CollisionSource::Convex && triangles[first].source != CollisionSource::Box);
+}
+
+// The triangles of a brush come from its polygons, its hulls from the package. A triangle belongs to the hull that has
+// it on a side.
+void share_sides(const std::vector<alc3::LocalTriangle>& triangles, std::vector<alc3::LocalHull>* hulls) {
+    std::vector<bool> taken(triangles.size());
+    for (auto& hull : *hulls) {
+        std::vector<std::pair<Vec3, float>> planes;  // out of the hull
+        for (const Vec3& n : hull.faces) for (const float sign : {1.f, -1.f}) {
+            const Vec3 out = mul(normalize(n), sign);
+            float w = -INFINITY;
+            for (const Vec3& p : hull.points) w = std::max(w, dot(out, p));
+            planes.push_back({out, w});
+        }
+        for (size_t t = 0; t < triangles.size(); ++t) {
+            if (taken[t]) continue;
+            const auto& p = triangles[t].p;
+            const Vec3 middle = mul(add(add(p[0], p[1]), p[2]), 1.f / 3.f);
+            bool within = true, side = false;
+            for (const auto& [out, w] : planes) {
+                within &= dot(out, middle) < w + .5f;
+                side |= std::fabs(dot(out, p[0]) - w) < .5f && std::fabs(dot(out, p[1]) - w) < .5f && std::fabs(dot(out, p[2]) - w) < .5f;
+            }
+            if (!within || !side) continue;
+            taken[t] = true;
+            hull.triangles.push_back(uint32_t(t));
+        }
+    }
+}
+
 bool parse_polys(Linker& lk, Object* polys, Object* actor, CollisionGeometry* geom,
                  CollisionStats* stats, size_t* bad, const InstanceTransform& tr,
-                 Object* component = nullptr) {
+                 Object* component = nullptr, alc3::Cook* cook = nullptr) {
     if (!polys || !polys->package || polys->export_index < 0) return false;
     Package& pkg = *polys->package;
     BodyTags tags;
@@ -843,6 +904,8 @@ bool parse_polys(Linker& lk, Object* polys, Object* actor, CollisionGeometry* ge
     p += 12;  // Num, Max, ElementOwner
     if (count < 0 || count > 100000) return false;
     size_t added = 0;
+    const size_t first = geom->triangle_count();
+    std::vector<alc3::LocalTriangle> local;
     int32_t parsed = 0;
     for (; parsed < count; ++parsed) {
         if (!in_range(p, 48 + 4, n)) break;
@@ -872,19 +935,74 @@ bool parse_polys(Linker& lk, Object* polys, Object* actor, CollisionGeometry* ge
         for (int32_t k = 1; k + 1 < nv; ++k) {
             Vec3 a = world[0], b = world[size_t(k)], c = world[size_t(k + 1)];
             Vec3 nrm = normalize(cross(sub(b, a), sub(c, a)));
-            if (dot(nrm, wn) < 0) std::swap(b, c);
+            const bool swap = dot(nrm, wn) < 0;
+            if (swap) std::swap(b, c);
             const size_t before = geom->triangle_count();
             geom->add_triangle(a, b, c, actor, component, CollisionSource::Brush, true, true);
+            if (cook) {
+                const auto corner = [&](int32_t i) { return vector_at(verts + size_t(i) * 12); };
+                local.push_back({{corner(0), corner(swap ? k + 1 : k), corner(swap ? k : k + 1)}, CollisionSource::Brush});
+            }
             if (geom->triangle_count() != before) ++added;
         }
     }
     if (pc && (parsed != count || p != n)) { ++*bad; return false; }
     stats->brush_triangles += added;
+    // In the space of the brush, for the hulls. A brush that lost a triangle is baked in the world, without them.
+    if (cook && added) {
+        alc3::Placement placed{uint32_t(first), uint32_t(added), UINT32_MAX, {}, tr.scale};
+        for (int row = 0; row < 4; ++row) std::copy_n(tr.m + row * 4, 3, placed.matrix + row * 3);
+        if (added == local.size() && added <= alc3::kMeshLimit) {
+            std::vector<alc3::LocalHull> hulls;
+            if (!alc3::read_hulls(component, "BrushAggGeom", CollisionSource::Brush, &hulls)) hulls.clear();
+            if (hulls.empty()) ++cook->solids.placements_without_hulls;
+            share_sides(local, &hulls);
+            placed.local_mesh = uint32_t(cook->meshes.size());
+            cook->meshes.push_back(std::move(local));
+            cook->hulls.resize(cook->meshes.size());
+            cook->hulls.back() = std::move(hulls);
+        }
+        cook->placements.push_back(placed);
+    }
+    return true;
+}
+
+// The tree of a level as the box and the ray of the PC walk it. `ids`: of each node, its triangles in the level.
+bool cook_bsp(const BspTree& tree, const std::vector<uint32_t>& ids, alc3::SolidsInput* out) {
+    if (!out->nodes.empty() || tree.nodes.size() > INT16_MAX || ids.size() != tree.nodes.size()) return false;
+    out->root_outside = tree.root_outside;
+    std::unordered_map<int32_t, int16_t> leaf_at;
+    const auto& numbers = tree.leaf_hulls;
+    for (size_t i = 0; i < numbers.size();) {
+        alc3::BspLeaf leaf{{}, uint32_t(out->planes.size()), 0};
+        const size_t start = i;
+        for (; i < numbers.size() && numbers[i] != -1; ++i) {
+            const uint32_t node = uint32_t(numbers[i]) & 0xbfffffff;
+            if (node >= tree.nodes.size()) return false;
+            out->planes.push_back(uint16_t(node | (uint32_t(numbers[i]) & 0x40000000 ? alc3::kTurned : 0)));
+        }
+        leaf.count = uint32_t(i - start);
+        if (!leaf.count || numbers.size() - i < 7 || out->leaves.size() >= INT16_MAX) return false;
+        std::memcpy(&leaf.box, &numbers[i + 1], sizeof leaf.box);
+        i += 7;
+        leaf_at.emplace(int32_t(start), int16_t(out->leaves.size()));
+        out->leaves.push_back(leaf);
+    }
+    for (size_t i = 0; i < tree.nodes.size(); ++i) {
+        const auto& node = tree.nodes[i];
+        const auto leaf = leaf_at.find(node.leaf);
+        if ((node.leaf >= 0 && leaf == leaf_at.end()) || node.surface < 0 || node.surface > UINT16_MAX) return false;
+        for (const int32_t to : {node.back, node.front, node.coplanar})
+            if (to < -1 || to >= int32_t(tree.nodes.size())) return false;
+        out->nodes.push_back({{node.normal, node.w}, {int16_t(node.back), int16_t(node.front)}, int16_t(node.coplanar),
+                              node.leaf >= 0 ? leaf->second : int16_t(-1), ids[i], uint16_t(node.surface),
+                              node.vertices, node.flags});
+    }
     return true;
 }
 
 bool parse_bsp(Linker& lk, Object* model, CollisionGeometry* geom, CollisionStats* stats,
-               size_t* bad) {
+               size_t* bad, alc3::Cook* cook = nullptr) {
     (void)lk;
     if (!model || !model->package || model->export_index < 0) return false;
     Package& pkg = *model->package;
@@ -892,10 +1010,21 @@ bool parse_bsp(Linker& lk, Object* model, CollisionGeometry* geom, CollisionStat
         BspMesh bsp;
         if (!load_bsp(lk, model, &bsp, nullptr, BspUse::Collision)) { ++*bad; return false; }
         const auto before = geom->triangle_count();
-        for (size_t i = 0; i < bsp.indices.size(); i += 3) {
+        std::vector<uint32_t> ids(bsp.nodes);
+        for (const auto& draw : bsp.draws) {
+            size_t i = draw.first_index;
+            const auto first = geom->triangle_count();
+            for (; i < draw.first_index + draw.index_count; i += 3) {
             auto position = [&](size_t k) { return bsp.vertices[bsp.indices[i + k]].pos; };
             geom->add_triangle(position(0), position(1), position(2), model->outer, nullptr,
                                CollisionSource::Bsp, true, true);
+            }
+            ids[size_t(draw.node)] = uint32_t(first | (geom->triangle_count() - first) << 24);
+        }
+        BspTree tree;
+        if (cook && (!load_me_bsp_tree(lk, model, &tree, nullptr) || !cook_bsp(tree, ids, &cook->solids))) {
+            ++*bad;
+            return false;
         }
         stats->bsp_triangles += geom->triangle_count() - before;
         ++stats->bsp_models;
@@ -977,6 +1106,82 @@ bool parse_bsp(Linker& lk, Object* model, CollisionGeometry* geom, CollisionStat
 }
 
 }  // namespace
+
+bool alc3::read_hulls(const Object* holder, const char* property, CollisionSource source, std::vector<LocalHull>* out) {
+    out->clear();
+    const Property* aggregate = holder && holder->cls && holder->props ? find_prop(const_cast<Object*>(holder), property) : nullptr;
+    const auto member = [](const Property* in, const char* name) -> const Property* {
+        const Struct* type = in ? prop_struct_type(in) : nullptr;
+        if (type) for (const Property* p : type->all_props) if (p->name == names().make(name)) return p;
+        return nullptr;
+    };
+    const Property* list = member(aggregate, "ConvexElems");
+    const Property* element = list && list->pk == PropKind::Array ? prop_inner(list) : nullptr;
+    if (!element) return false;
+    const auto& elements = *reinterpret_cast<const ScriptArray*>(holder->props + aggregate->offset + list->offset);
+    const Property* arrays[4] = {member(element, "VertexData"), member(element, "FaceNormalDirections"),
+                                 member(element, "EdgeDirections"), member(element, "FaceTriData")};
+    const Property* box = member(element, "ElemBox");
+    const Property *lo = member(box, "Min"), *hi = member(box, "Max");
+    for (int i = 0; i < 4; ++i) {
+        const Property* inner = arrays[i] && arrays[i]->pk == PropKind::Array ? prop_inner(arrays[i]) : nullptr;
+        if (!inner || inner->elem_size != (i == 3 ? 4 : 12)) return false;
+    }
+    if (!lo || !hi || (elements.num > 0 && !elements.data)) return false;
+    for (int32_t i = 0; i < elements.num; ++i) {
+        const auto* data = reinterpret_cast<const uint8_t*>(elements.data) + size_t(i) * size_t(element->elem_size);
+        const auto array = [&](int k) -> const ScriptArray& { return *reinterpret_cast<const ScriptArray*>(data + arrays[k]->offset); };
+        LocalHull hull;
+        hull.source = source;
+        std::memcpy(&hull.box.lo, data + box->offset + lo->offset, sizeof(Vec3));
+        std::memcpy(&hull.box.hi, data + box->offset + hi->offset, sizeof(Vec3));
+        std::vector<Vec3>* lists[] = {&hull.points, &hull.faces, &hull.edges};
+        for (int k = 0; k < 3; ++k) {
+            const auto& from = array(k);
+            // Vertices without a normal are a hull that the PC never meets: it has no planes (Escape_R1, StaticMeshActor_263).
+            if (k && from.num <= 0) {
+                hull.flat |= k == 1;
+                continue;
+            }
+            if (from.num <= 0 || !from.data) return false;
+            const auto* first = reinterpret_cast<const Vec3*>(from.data);
+            lists[k]->assign(first, first + from.num);
+        }
+        const auto& corners = array(3);
+        const auto* index = reinterpret_cast<const int32_t*>(corners.data);
+        for (int32_t k = 0; index && k + 2 < corners.num; k += 3) {
+            const std::array<int32_t, 3> side{index[k], index[k + 1], index[k + 2]};
+            for (const int32_t at : side) if (at < 0 || size_t(at) >= hull.points.size()) return false;
+            hull.sides.push_back(side);
+        }
+        out->push_back(std::move(hull));
+    }
+    // Box elements come behind the hulls, like on the PC. Points: the three axes and the middle of TM. Faces: X Y Z.
+    const Property* boxes = member(aggregate, "BoxElems");
+    const Property* one = boxes && boxes->pk == PropKind::Array ? prop_inner(boxes) : nullptr;
+    const Property *tm = member(one, "TM"), *size[3] = {member(one, "X"), member(one, "Y"), member(one, "Z")};
+    if (source != CollisionSource::Convex || !tm || !size[0] || !size[1] || !size[2]) return true;
+    const auto& found = *reinterpret_cast<const ScriptArray*>(holder->props + aggregate->offset + boxes->offset);
+    for (int32_t i = 0; found.data && i < found.num; ++i) {
+        const auto* data = reinterpret_cast<const uint8_t*>(found.data) + size_t(i) * size_t(one->elem_size);
+        float m[16], length[3];
+        std::memcpy(m, data + tm->offset, sizeof m);
+        for (int k = 0; k < 3; ++k) std::memcpy(&length[k], data + size[k]->offset, 4);
+        LocalHull box;
+        box.source = CollisionSource::Box;
+        for (int row = 0; row < 4; ++row) box.points.push_back({m[row * 4], m[row * 4 + 1], m[row * 4 + 2]});
+        box.faces.push_back({length[0], length[1], length[2]});
+        Vec3 wide{0, 0, 0};
+        for (int k = 0; k < 3; ++k) {
+            const Vec3& a = box.points[size_t(k)];
+            const float half = std::fabs(length[k]) * .5f;
+            wide = add(wide, {std::fabs(a.x) * half, std::fabs(a.y) * half, std::fabs(a.z) * half});
+        }
+        box.box = {sub(box.points[3], wide), add(box.points[3], wide)};
+        out->push_back(std::move(box));
+    }
+    return true;
+}
 
 const char* collision_source_name(CollisionSource s) {
     switch (s) {
@@ -1162,6 +1367,8 @@ void CollisionGeometry::clear() {
     mover_batches_.clear();
     instanced_mover_mask_.clear();
     instanced_.reset();
+    hull_spaces_.reset();
+    bsp_places_.clear();
     level_relocations_ = 0;
     level_block_.reset();
     level_vertices_ = nullptr; level_triangles_ = nullptr; level_order_ = nullptr;
@@ -1307,6 +1514,8 @@ bool CollisionGeometry::group_enabled(const Group& g, bool ray) const {
 bool CollisionGeometry::trace_group_enabled(const Group& g, uint8_t extent_mask,
                                             const Object* only, const LineTraceQuery* query) const {
     const auto source = CollisionSource(g.source);
+    if (query && query->part != LineTraceQuery::Part::All &&
+        (source == CollisionSource::Bsp) != (query->part == LineTraceQuery::Part::Bsp)) return false;
     if (g.blocks & Group::MeshPolicy) {
         if (!g.admits(extent_mask == 1, query && query->complex)) return false;
     } else if (query && query->complex && source == CollisionSource::StaticMesh) {
@@ -2261,8 +2470,85 @@ bool CollisionGeometry::nearby_instances(const Vec3& center, const Vec3& span, u
                 return false;
             })) return false;
     visit = count || view.tile_count || !instanced_movers_.empty() || !moving_brushes_.empty() ||
-            !replacement_meshes_.empty();
+            !replacement_meshes_.empty() || (view.solids && view.solids->leaves && overlaps(view.bsp_box));
     return true;
+}
+
+size_t CollisionGeometry::count_touching(const Vec3& lo, const Vec3& hi, size_t enough) const {
+    size_t count = 0;
+    if (!instanced_ || !instanced_->instance_count) return 0;
+    const auto& view = *instanced_;
+    // The bounds of a component are one unit wider than the thing (0x00be6e9d).
+    const alc3::Box cell{sub(lo, {1, 1, 1}), add(hi, {1, 1, 1})};
+    const auto touches = [&](const alc3::Box& box) {
+        return box.lo.x <= cell.hi.x && box.hi.x >= cell.lo.x && box.lo.y <= cell.hi.y && box.hi.y >= cell.lo.y &&
+               box.lo.z <= cell.hi.z && box.hi.z >= cell.lo.z;
+    };
+    visit_alc3(view.tlas, [](const alc3::Box& box) { return box; }, touches, [&](uint32_t first, uint32_t n) {
+        for (uint32_t i = first; i < first + n; ++i) count += touches(view.instances[view.order[i]].box);
+        return count >= enough;
+    });
+    return count;
+}
+
+bool CollisionGeometry::octree_thing(const Object* component, OctreeThing* out) const {
+    if (!instanced_ || !component) return false;
+    const auto& view = *instanced_;
+    for (uint32_t i = 0; i < view.instance_count; ++i) {
+        const auto& in = view.instances[i];
+        for (const uint32_t id : in.groups) {
+            if (id == alc3::kNoGroup || level_groups_[id].component != component) continue;
+            const auto* mover = instanced_mover(i);
+            const alc3::Box box = mover ? live_instance(*mover).box : in.box;
+            *out = {sub(box.lo, {1, 1, 1}), add(box.hi, {1, 1, 1}), i < actor_order_.size() ? actor_order_[i] : i, mover != nullptr};
+            return true;
+        }
+    }
+    return false;
+}
+
+// ULevel::Actors: the level itself, how many, one reference each. It is the order in which the actors get their components.
+void CollisionGeometry::read_actor_order(const Linker& lk) {
+    actor_order_.clear();
+    if (!instanced_ || !instanced_->solids) return;
+    const Package* package = nullptr;
+    for (uint32_t i = 0; i < stats_.groups && !package; ++i)
+        if (level_groups_[i].actor) package = level_groups_[i].actor->package;
+    if (!package) return;
+    for (size_t i = 0; i < package->exports().size(); ++i) {
+        const Object* level = lk.resolve(package, int32_t(i) + 1);
+        if (!level || !class_named(level, "Level")) continue;
+        BodyTags tags;
+        if (!parse_body_tags(*package, i, level, &tags, false)) return;
+        std::vector<uint8_t> room;
+        const auto part = [&](size_t at, size_t size) -> const uint8_t* {
+            if (in_range(at, size, tags.size)) return tags.data + at;
+            room.resize(size);
+            return package->read_range(uint64_t(package->exports()[i].serial_offset) + at, room.data(), size) ? room.data() : nullptr;
+        };
+        int32_t head[2];
+        const uint8_t* from = part(tags.end, sizeof head);
+        if (!from) return;
+        std::memcpy(head, from, sizeof head);
+        if (head[1] <= 0 || head[1] >= UINT16_MAX || !(from = part(tags.end + sizeof head, size_t(head[1]) * 4))) return;
+        std::vector<std::pair<const Object*, uint16_t>> places;
+        for (int32_t k = 0; k < head[1]; ++k) {
+            int32_t reference;
+            std::memcpy(&reference, from + size_t(k) * 4, 4);
+            if (const Object* actor = lk.resolve(package, reference)) places.emplace_back(actor, uint16_t(k));
+        }
+        std::sort(places.begin(), places.end());
+        actor_order_.assign(instanced_->instance_count, UINT16_MAX);
+        for (uint32_t k = 0; k < instanced_->instance_count; ++k)
+            for (const uint32_t id : instanced_->instances[k].groups) {
+                if (id == alc3::kNoGroup) continue;
+                const Object* actor = level_groups_[id].actor;
+                const auto at = std::lower_bound(places.begin(), places.end(), std::make_pair(actor, uint16_t(0)));
+                if (at != places.end() && at->first == actor) actor_order_[k] = at->second;
+                break;
+            }
+        return;
+    }
 }
 
 bool CollisionGeometry::bind_instanced_movers(uint32_t& index, uint64_t deadline) {
@@ -2528,6 +2814,55 @@ const alc3::ProjectionCache::Face& alc3::ProjectionCache::project(
     return slot;
 }
 
+struct CollisionGeometry::HullSpaces : std::unordered_map<const alc3::Instance*, PcHullSpace> {};
+
+// Where the hulls of an instance stand, as the PC works it out from the numbers of its actor and component.
+PcHullSpace CollisionGeometry::hull_space(const alc3::Instance& in, const Group& group) const {
+    const bool fixed = &in >= instanced_->instances && &in < instanced_->instances + instanced_->instance_count;
+    if (fixed && !hull_spaces_) hull_spaces_ = std::make_unique<HullSpaces>();
+    if (fixed)
+        if (const auto known = hull_spaces_->find(&in); known != hull_spaces_->end()) return known->second;
+    const float* m = in.matrix;
+    PcMatrix placed{{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}}};
+    Vec3 scale{1, 1, 1};
+    if (!in.identity()) {
+        scale = in.scale;
+        placed = {{{m[0] * scale.x, m[1] * scale.x, m[2] * scale.x, 0}, {m[3] * scale.y, m[4] * scale.y, m[5] * scale.y, 0},
+                   {m[6] * scale.z, m[7] * scale.z, m[8] * scale.z, 0}, {m[9], m[10], m[11], 1}}};
+    }
+    if (group.actor && group.component) {
+        Object *a = group.actor, *c = group.component;
+        const float draw = prop_float(a, "DrawScale", 1.f), own = prop_float(c, "Scale", 1.f);
+        const Vec3 draw3 = prop_vec(a, "DrawScale3D", {1, 1, 1}), own3 = prop_vec(c, "Scale3D", {1, 1, 1});
+        const PcMatrix pc = pc_component_matrix(
+            pc_actor_matrix(prop_vec(a, "Location", {}), prop_rot(a, "Rotation"), draw, draw3, prop_vec(a, "PrePivot", {})),
+            {prop_vec(c, "Translation", {}), prop_rot(c, "Rotation"), own, own3,
+             {prop_bool(c, "AbsoluteTranslation", false), prop_bool(c, "AbsoluteRotation", false), prop_bool(c, "AbsoluteScale", false)}});
+        // A thing that something else carries has another parent. Its placement is then the one that we keep.
+        bool agrees = true;
+        for (int i = 0; i < 4; ++i)
+            for (int j = 0; j < 3; ++j) agrees = agrees && std::fabs(pc.m[i][j] - placed.m[i][j]) < (i < 3 ? 1e-4f + 1e-5f * std::fabs(placed.m[i][j]) : .05f);
+        if (agrees) {
+            placed = pc;
+            scale = {own3.x * own * (draw3.x * draw), draw3.y * draw * (own3.y * own), draw3.z * draw * (own3.z * own)};
+        }
+    }
+    const PcHullSpace space(placed, scale);
+    if (fixed) hull_spaces_->emplace(&in, space);
+    return space;
+}
+
+bool CollisionGeometry::has_solids() const { return instanced_ && instanced_->solids; }
+
+bool CollisionGeometry::near_tree(const Vec3& lo, const Vec3& hi) const {
+    const auto& tree = instanced_->bsp_box;
+    return instanced_->solids->leaves && lo.x <= tree.hi.x && tree.lo.x <= hi.x && lo.y <= tree.hi.y && tree.lo.y <= hi.y &&
+           lo.z <= tree.hi.z && tree.lo.z <= hi.z;
+}
+
+static Vec3 lowest(const Vec3& a, const Vec3& b) { return {std::min(a.x, b.x), std::min(a.y, b.y), std::min(a.z, b.z)}; }
+static Vec3 highest(const Vec3& a, const Vec3& b) { return {std::max(a.x, b.x), std::max(a.y, b.y), std::max(a.z, b.z)}; }
+
 CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& dir, const Vec3& extent,
                                                 const Object* only, float min_z, bool cull, bool point,
                                                 bool any, SweepContact contact,
@@ -2537,10 +2872,28 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                                                 uint32_t* blocking_instance) const {
     const Vec3& motion = requested_delta ? *requested_delta : dir;
     const auto& view = *instanced_;
-    if (candidates && !candidate_count && !view.tile_count && instanced_movers_.empty()) return {};
+    if (candidates && !candidate_count && !view.tile_count && instanced_movers_.empty() && !view.solids) return {};
     CollisionHit hit;
-    float best = 1.0f;
+    const auto part = query ? query->part : LineTraceQuery::Part::All;
+    // `best` is the raw time after which nothing counts. `first` is what contacts are compared by: the same time, or for a
+    // part of a line the time that the component of the PC reports. Many of those are 0, so the order decides more often.
+    float best = 1.0f, first_time = 1.0f;
     uint32_t best_rank = UINT32_MAX;
+    const ComponentTimes component_times(part == LineTraceQuery::Part::All ? Vec3{1, 0, 0} : dir,
+                                         extent.x == 0.f && extent.y == 0.f && extent.z == 0.f);
+    const auto* times = part == LineTraceQuery::Part::All ? nullptr : &component_times;
+    const auto closer_than_best = [&](float time, uint32_t rank, const Group& group) {
+        if (!times) return time < best || (time == best && rank < best_rank);
+        if (hit.hit && hit.component == group.component && hit.source == CollisionSource(group.source))
+            return time < hit.time || (time == hit.time && rank < best_rank);
+        const float t = times->of(time, CollisionSource(group.source));
+        return t < first_time || (t == first_time && rank < best_rank);
+    };
+    const auto now_best = [&](float time, uint32_t rank, uint8_t source) {
+        first_time = times ? times->of(time, CollisionSource(source)) : time;
+        best = times ? std::min(1.f, first_time + times->most + 1e-6f) : time;
+        best_rank = rank;
+    };
     const bool ray = std::fabs(extent.x) + std::fabs(extent.y) + std::fabs(extent.z) < 1e-6f;
     const uint8_t block = ray ? 1 : 2;
     // Include the short, one-sided rays in TdPlayerPawn::CheckValidFloor.
@@ -2550,10 +2903,18 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
     const bool collect = query && query->hits;
     const bool filter_normal = cull || min_z > -2.0f;
     const SlabDirection slabs(dir);
+    // A box meets a hull as a whole, like on the PC (box_hull_check), which grows its boxes by .1.
+    bool by_hull = view.solids && !hull_triangles && !ray && (point || (!any && contact != SweepContact::Clearance && min_z <= -2.f));
+#ifdef AMR_TEST_SWITCHES
+    if (test_switch::exit_per_triangle) by_hull = false;  // that fault is one of the triangles
+#endif
+    // So does a line (ray_hull_check), and the tree of the level answers for its BSP.
+    const bool by_ray = view.solids && ray && !point && !hull_triangles && !ray_triangles && min_z <= -2.f;
+    const Vec3 grown = by_hull ? add(extent, {.1f, .1f, .1f}) : extent;
     auto intersects = [&](const alc3::Box& box) {
         if (contact != SweepContact::Any)
-            return blocking_node(box.lo, box.hi, extent, start, slabs, best);
-        const Vec3 lo = sub(box.lo, extent), hi = add(box.hi, extent);
+            return blocking_node(box.lo, box.hi, grown, start, slabs, best);
+        const Vec3 lo = sub(box.lo, grown), hi = add(box.hi, grown);
         if (point) return alc3::encloses({lo, hi}, {start, start});
         float near;
         // ALC1's strict rounded slab/best comparison can prune coincident
@@ -2561,6 +2922,38 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         // exactly. The guard affects traversal only.
         return slab_test(lo, hi, start, slabs, 1.0f, &near) && (collect || near <= best + 4e-6f);
     };
+    // The PC asks the tree of a level, not its faces. A query that wants floors only is ours, so it keeps the faces.
+    const bool by_tree = view.solids && !only && !bsp_triangles &&
+                         (point || by_ray || (!any && !ray && min_z <= -2.f && contact != SweepContact::Clearance));
+    const Group* tree = by_tree && view.bsp_group != alc3::kNoGroup ? &level_groups_[view.bsp_group] : nullptr;
+    if (tree && point) {
+        if (trace_group_enabled(*tree, block, only, query)) {
+            Vec3 aside, normal;
+            if (alc3::bsp_point(view, start, extent, &aside, &normal))
+                return {true, 0.f, aside, normal, tree->actor, tree->component, CollisionSource::Bsp, -1};
+        }
+    } else if (tree && ray && part != LineTraceQuery::Part::Things && trace_group_enabled(*tree, block, only, query)) {
+        const auto met = alc3::bsp_ray(view, start, add(start, motion));
+        if (met.hit) {
+            hit = {true, met.time, add(start, mul(dir, met.time)), met.normal, tree->actor, tree->component,
+                   CollisionSource::Bsp, any ? -1 : node_triangle(met.node, add(start, mul(dir, met.time)))};
+            if (any) return hit;
+            if (collect) query->collect(hit);
+            best = std::min(met.time, 1.f);
+            best_rank = met.time < 1.f ? 0 : UINT32_MAX;
+            if (part == LineTraceQuery::Part::All) first_time = best;
+        }
+    } else if (tree && part != LineTraceQuery::Part::Things && trace_group_enabled(*tree, block, only, query)) {
+        const auto met = alc3::bsp_box(view, start, motion, extent, query && query->past_end);
+        if (met.hit) {
+            hit = {true, met.time, add(start, mul(dir, met.time)), met.normal, tree->actor, tree->component,
+                   CollisionSource::Bsp, met.triangle};
+            if (collect) query->collect(hit);
+            best = std::min(met.time, 1.f);
+            best_rank = met.time < 1.f ? 0 : UINT32_MAX;
+        }
+    }
+    if (part == LineTraceQuery::Part::Bsp && by_tree) return hit;
     // The last hull of the current instance that a deep box was tested against.
     struct {
         const alc3::Instance* in = nullptr;
@@ -2618,7 +3011,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         // Most leaf triangles fail culling or clipping. Only fetch the
         // packed 24-bit traversal rank for an actual intersection.
         if (mesh_triangle >= 0) rank = alc3::rank_at(view.rank, rank);
-        const bool closer = time < best || (time == best && rank < best_rank);
+        const bool closer = closer_than_best(time, rank, group);
         if (!closer && !collect) return false;
         if (point || (ray && !filter_normal)) normal = normalize(cross(sub(b, a), sub(c, a)));
         CollisionHit candidate{true, time, point ? start : add(start, mul(dir, time)), normal,
@@ -2627,8 +3020,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         candidate.mesh_triangle = mesh_triangle;
         if (collect) query->collect(candidate);
         if (closer) {
-            best = time;
-            best_rank = rank;
+            now_best(time, rank, group.source);
             hit = candidate;
             if (any) return true;
         }
@@ -2645,6 +3037,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             if (trace_group_enabled(group, block, only, query))
                 eligible |= 1u << source;
         }
+        if (by_tree) eligible &= ~(1u << uint8_t(CollisionSource::Bsp));
         if (!eligible) return false;
         const auto& mesh = view.meshes[in.mesh()];
         const auto* positions = view.vertices + mesh.vertex;
@@ -2667,11 +3060,11 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         const auto brush = in.groups[uint8_t(CollisionSource::Brush)];
         bool pc_brush = false;
         const bool brush_ray = ray && !point && (eligible & (1u << uint8_t(CollisionSource::Brush)));
-        if (brush_ray || (pawn_sweep && brush != alc3::kNoGroup && !(query && query->complex))) {
+        if (brush_ray || (brush != alc3::kNoGroup && (by_hull || (pawn_sweep && !(query && query->complex))))) {
             const auto* component = level_groups_[brush].component;
             pc_brush = component && component->package && component->package->summary().is_me();
         }
-        if (brush_ray && pc_brush && alc3::encloses(in.box, {start, start})) {
+        if (brush_ray && pc_brush && !(by_ray && view.mesh_hulls[in.mesh()].count) && alc3::encloses(in.box, {start, start})) {
             // A brush placement has no other source, so every triangle belongs to the volume.
             const auto corners = [&](size_t i, Vec3* out) {
                 const auto& tri = view.triangles[mesh.triangle + i];
@@ -2685,15 +3078,14 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                 candidate.mesh_triangle = 0;
                 if (collect) query->collect(candidate);
                 const uint32_t rank = alc3::rank_at(view.rank, in.rank);
-                if (best > 0.f || rank < best_rank) {
-                    best = 0.f;
-                    best_rank = rank;
+                if (closer_than_best(0.f, rank, group)) {
+                    now_best(0.f, rank, group.source);
                     hit = candidate;
                 }
                 return any;
             }
         }
-        if ((pawn_sweep || movement_trace) && mesh_group != alc3::kNoGroup) {
+        if ((pawn_sweep || movement_trace || by_hull || by_ray) && mesh_group != alc3::kNoGroup) {
             const auto& group = level_groups_[mesh_group];
             const auto* component = group.component;
             if (!(group.blocks & Group::MeshPolicy) && component && component->package &&
@@ -2710,6 +3102,120 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                                           cross(v3(m[3], m[4], m[5]), v3(m[6], m[7], m[8])));
                     reverse_pc_faces = det * in.scale.x * in.scale.y * in.scale.z > 0.f;
                 }
+            }
+        }
+        // A line meets both sides of a mesh triangle, and the normal is that of the triangle (0x00dafd80), also when it
+        // points along the line. The PC winds them the other way round; 0x00dbb4d9 turns it for a reflected placement.
+        if (by_ray) {
+            const auto* m = in.matrix;
+            reverse_pc_faces = in.identity() || dot(v3(m[0], m[1], m[2]), cross(v3(m[3], m[4], m[5]), v3(m[6], m[7], m[8]))) *
+                                                    in.scale.x * in.scale.y * in.scale.z > 0.f;
+        }
+        if ((by_hull || by_ray) && (pc_body || pc_brush)) {
+            const auto& set = view.mesh_hulls[in.mesh()];
+            uint32_t listed = 0;
+            for (uint32_t h = set.first; h < set.first + set.count; ++h) listed |= 1u << view.hulls[h].source;
+            listed &= eligible;
+            const auto group_of = [&](uint8_t source) -> const Group& { return level_groups_[in.groups[source]]; };
+            const PcHullSpace space = listed ? hull_space(in, group_of(view.hulls[set.first].source)) : PcHullSpace();
+            if (space.valid) {
+                eligible &= ~listed;
+                const Vec3 finish = add(start, motion), from = space.local(start), to = space.local(finish);
+                const Vec3 reach{std::fabs(space.axes[0].x) * extent.x + std::fabs(space.axes[1].x) * extent.y + std::fabs(space.axes[2].x) * extent.z + .1f,
+                                 std::fabs(space.axes[0].y) * extent.x + std::fabs(space.axes[1].y) * extent.y + std::fabs(space.axes[2].y) * extent.z + .1f,
+                                 std::fabs(space.axes[0].z) * extent.x + std::fabs(space.axes[1].z) * extent.y + std::fabs(space.axes[2].z) * extent.z + .1f};
+                Vec3 low = sub(lowest(from, to), reach), high = add(highest(from, to), reach);
+                if (point) {  // 0x00dd5104..0x00dd51b1: the corners of the box, without the .1 of a move
+                    low = high = space.local(sub(start, extent));
+                    for (int i = 1; i < 8; ++i) {
+                        const Vec3 corner = space.local({start.x + (i & 1 ? extent.x : -extent.x), start.y + (i & 2 ? extent.y : -extent.y),
+                                                         start.z + (i & 4 ? extent.z : -extent.z)});
+                        low = lowest(low, corner);
+                        high = highest(high, corner);
+                    }
+                }
+                HullAnswer first;  // its normal in the world
+                Vec3 aside = start;
+                const alc3::Hull* which = nullptr;
+                // Hulls first when the box moves, box elements first when it stands still: 0x00dd3a30 and 0x00dd4be0.
+                for (int pass = 0; pass < 2; ++pass) for (const auto* h = view.hulls + set.first; h != view.hulls + set.first + set.count; ++h) {
+                    const bool element = h->source == uint8_t(CollisionSource::Box);
+                    if (element != (pass == int(!point)) || !(listed & (1u << h->source))) continue;
+                    // 0x00dd4071..0x00dd40d5
+                    const Vec3 &lo = h->box.lo, &hi = h->box.hi;
+                    if (element && !space.takes_elements()) continue;
+                    if ((!element || !point) && (lo.x > high.x || low.x > hi.x || lo.y > high.y || low.y > hi.y || lo.z > high.z || low.z > hi.z)) continue;
+                    const Vec3 *points = view.hull_vectors + h->vectors, *faces = points + h->points, *edges = faces + h->faces;
+                    if (element) {
+                        const BoxElement box = space.element(points, *faces);
+                        if (point) {
+                            float depth;
+                            Vec3 n;
+                            if (!box_element_point(box, start, extent, &depth, &n)) continue;
+                            aside = add(start, mul(n, depth));
+                            first.normal = n;
+                            which = h;
+                        } else {
+                            const auto contact = ray ? ray_element_check(box, start, finish) : box_element_check(box, start, finish, extent);
+                            if (contact.kind == HullAnswer::Miss || !(contact.time < first.time)) continue;
+                            first = contact;
+                            which = h;
+                        }
+                    } else {
+                        const HullView hull{points, h->points, faces, h->faces, edges, h->edges};
+                        if (point) {
+                            float depth;
+                            Vec3 n;
+                            if (!box_hull_point(hull, space.axes, from, extent, &depth, &n)) continue;
+                            aside = space.world({n.x * depth + from.x, n.y * depth + from.y, n.z * depth + from.z});
+                            first.normal = space.world_normal(n);
+                            which = h;
+                        } else {
+                            const auto contact = ray ? ray_hull_check(hull, from, to) : box_hull_check(hull, space.axes, from, to, extent);
+                            if (contact.kind == HullAnswer::Miss || !(contact.time < first.time)) continue;
+                            first = contact;
+                            first.normal = space.world_normal(contact.normal);
+                            which = h;
+                        }
+                    }
+                    if (!point && query && query->first_found) {
+                        pass = 2;
+                        break;
+                    }
+                    if (any) {
+                        const auto& group = group_of(h->source);
+                        hit = {true, point ? 0.f : first.time, start, first.normal, group.actor, group.component, CollisionSource(h->source), -1};
+                        return true;
+                    }
+                }
+                if (which) {
+                    const auto facing = [&](uint32_t i) {
+                        const auto* v = view.triangles[mesh.triangle + i].vertex;
+                        const Vec3 a = in.world(positions[v[0]]), b = in.world(positions[v[1]]), c = in.world(positions[v[2]]);
+                        return std::fabs(dot(normalize(cross(sub(b, a), sub(c, a))), first.normal));
+                    };
+                    const auto& group = group_of(which->source);
+                    const uint16_t* triangles = view.hull_triangles + which->triangle;
+                    uint32_t side = which->triangles ? triangles[0] : 0;
+                    for (uint32_t i = 1; i < which->triangles; ++i)
+                        if (facing(triangles[i]) > facing(side) + 1e-4f) side = triangles[i];
+                    const auto ordinal = view.triangles[mesh.triangle + side].ordinal;
+                    const uint32_t rank = alc3::rank_at(view.rank, in.rank + side);
+                    CollisionHit contact{true, point ? 0.f : first.time, point ? aside : add(start, mul(dir, first.time)), first.normal,
+                                         group.actor, group.component, CollisionSource(which->source), int32_t(in.first_id + ordinal)};
+                    contact.mesh_triangle = int32_t(ordinal);
+                    contact.start_penetrating = !ray && first.kind == HullAnswer::Inside;
+                    if (point) {
+                        hit = contact;
+                        return true;
+                    }
+                    if (collect) query->collect(contact);
+                    if (closer_than_best(first.time, rank, group)) {
+                        now_best(first.time, rank, which->source);
+                        hit = contact;
+                    }
+                }
+                if (!eligible) return false;
             }
         }
         // A live mover reuses storage for different poses. Its bounds
@@ -2764,11 +3270,11 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         if (projections && (!bounds_checked || pose) && !collect && !point) {
             if (!sweep_cache_) sweep_cache_ = std::make_unique<SweepCache>();
             const uint32_t index = pose ? pose : uint32_t(&in - view.instances);
-            const uint32_t mode = (uint32_t(pc_brush) << 6) | (uint32_t(contact) << 4) | (uint32_t(cull) << 3) |
+            const uint32_t mode = (uint32_t(times != nullptr) << 7) | (uint32_t(pc_brush) << 6) | (uint32_t(contact) << 4) | (uint32_t(cull) << 3) |
                 (uint32_t(reverse_pc_faces) << 2) | (uint32_t(pc_body) << 1) |
                 uint32_t(query && query->retail_kdop);
             const auto level = projections->level;
-            const alc3::SweepMemo::Key key{start, dir, extent, min_z, best, best_rank, index, eligible, mode, level};
+            const alc3::SweepMemo::Key key{start, dir, extent, min_z, first_time, best_rank, index, eligible, mode, level};
             const uint32_t hash = vertex_hash(float_bits(start.x), float_bits(start.y), float_bits(start.z)) ^
                                   (index * 0x9e3779b1u) ^ vertex_hash(float_bits(dir.x), float_bits(dir.y), float_bits(dir.z));
             if (me_path_slow) {
@@ -2783,9 +3289,8 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             if (std::memcmp(&memo->key, &key, sizeof key) == 0) {
                 if (memo->rank != UINT32_MAX) {
                     const auto& group = level_groups_[in.groups[uint8_t(memo->source)]];
-                    best = memo->time;
-                    best_rank = memo->rank;
-                    hit = {true, best, add(start, mul(dir, best)), memo->normal,
+                    now_best(memo->time, memo->rank, uint8_t(memo->source));
+                    hit = {true, memo->time, add(start, mul(dir, memo->time)), memo->normal,
                            group.actor, group.component, memo->source, memo->triangle};
                     hit.depth = memo->depth;
                     hit.mesh_triangle = memo->ordinal;
@@ -2816,9 +3321,9 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         } else {
             stop = visit_alc3<true>(nodes, project, intersects, triangles);
         }
-        if (memo && (best != memo->key.best || best_rank != memo->key.best_rank)) {
+        if (memo && (first_time != memo->key.best || best_rank != memo->key.best_rank)) {
             memo->rank = best_rank;
-            memo->time = best;
+            memo->time = hit.time;
             memo->depth = hit.depth;
             memo->normal = hit.normal;
             memo->triangle = hit.triangle;
@@ -3196,6 +3701,62 @@ void CollisionGeometry::each_hull(const Vec3& lo, const Vec3& hi, const LineTrac
         if (mover.valid && mover.shared_collision.read(mover.actor, true)) instance(mover.placed);
 }
 
+bool CollisionGeometry::bsp_triangle(uint32_t id, Vec3 out[3]) const {
+    const auto& view = *instanced_;
+    const auto* instances = view.instances;
+    if (bsp_places_.empty()) {
+        uint32_t first = UINT32_MAX, end = 0;
+        for (uint32_t i = 0; i < view.solids->nodes; ++i) {
+            const uint32_t at = view.bsp_nodes[i].triangles & 0xffffff, count = view.bsp_nodes[i].triangles >> 24;
+            if (count) first = std::min(first, at), end = std::max(end, at + count);
+        }
+        if (first >= end) return false;
+        bsp_first_ = first;
+        bsp_places_.assign(end - first, UINT32_MAX);
+        for (const auto* in = instances; in != instances + view.instance_count; ++in) {
+            if (in->groups[uint8_t(CollisionSource::Bsp)] == alc3::kNoGroup) continue;
+            const auto& mesh = view.meshes[in->mesh()];
+            for (uint32_t i = 0; i < mesh.triangles; ++i) {
+                const uint32_t slot = in->first_id + view.triangles[mesh.triangle + i].ordinal - first;
+                if (slot < bsp_places_.size() && bsp_places_[slot] == UINT32_MAX) bsp_places_[slot] = mesh.triangle + i;
+            }
+        }
+    }
+    const uint32_t slot = id - bsp_first_;
+    if (slot >= bsp_places_.size() || bsp_places_[slot] == UINT32_MAX) return false;
+    const auto& in = *(std::upper_bound(instances, instances + view.instance_count, id,
+                                        [](size_t i, const alc3::Instance& inst) { return i < inst.first_id; }) - 1);
+    const auto& mesh = view.meshes[in.mesh()];
+    for (int c = 0; c < 3; ++c) out[c] = in.world(view.vertices[mesh.vertex + view.triangles[bsp_places_[slot]].vertex[c]]);
+    return true;
+}
+
+// The face that a line met on a plane of the BSP: of those that share the plane, the one around the place.
+int32_t CollisionGeometry::node_triangle(int32_t at, const Vec3& place) const {
+    const auto& view = *instanced_;
+    int32_t found = -1;
+    float best = -3.4e38f;
+    for (int steps = 0; at >= 0 && steps < 4096; at = view.bsp_nodes[at].coplanar, ++steps) {
+        const auto& node = view.bsp_nodes[at];
+        for (uint32_t i = 0; i < node.triangles >> 24; ++i) {
+            const uint32_t id = (node.triangles & 0xffffff) + i;
+            Vec3 p[3];
+            if (!bsp_triangle(id, p)) continue;
+            const Vec3 n = normalize(cross(sub(p[1], p[0]), sub(p[2], p[0])));
+            float within = 3.4e38f;  // how far inside its nearest edge
+            for (int k = 0; k < 3; ++k) {
+                const Vec3 edge = normalize(sub(p[(k + 1) % 3], p[k]));
+                within = std::min(within, dot(cross(n, edge), sub(place, p[k])));
+            }
+            if (within > best) {
+                best = within;
+                found = int32_t(id);
+            }
+        }
+    }
+    return found;
+}
+
 CollisionHit CollisionGeometry::line_trace(const Vec3& start, const Vec3& end,
                                            const Vec3& extent, const Object* only_component,
                                            float min_normal_z, bool cull_backfaces,
@@ -3230,6 +3791,13 @@ CollisionHit CollisionGeometry::trace_level(const Vec3& start, const Vec3& end, 
             for (auto& entry : *query->hits)
                 if (bsp_contact_at_start(entry, start, delta) && hit.time > 0.f) hit = entry;
     }
+    // One component against another, as in query_instanced.
+    const auto part = query ? query->part : LineTraceQuery::Part::All;
+    if (part == LineTraceQuery::Part::Bsp) return hit;
+    const ComponentTimes times(part == LineTraceQuery::Part::All ? Vec3{1, 0, 0} : delta, ray);
+    const auto time_of = [&](const CollisionHit& h) {
+        return part == LineTraceQuery::Part::All ? h.time : times.of(h.time, h.source);
+    };
     for (const auto& brush : moving_brushes_) {
         if (!brush->admits(only_component, extent)) continue;
         if (!only_component && query &&
@@ -3246,7 +3814,7 @@ CollisionHit CollisionGeometry::trace_level(const Vec3& start, const Vec3& end, 
         if (!candidate.hit) continue;
         candidate.triangle = -1;
         if (query && query->hits) query->collect(candidate);
-        if (!hit.hit || candidate.time < hit.time) hit = candidate;
+        if (!hit.hit || time_of(candidate) < time_of(hit)) hit = candidate;
     }
     for (const auto& replacement : replacement_meshes_) {
         if (only_component && only_component != replacement.first) continue;
@@ -3257,7 +3825,7 @@ CollisionHit CollisionGeometry::trace_level(const Vec3& start, const Vec3& end, 
         if (!candidate.hit) continue;
         candidate.triangle = -1;
         if (query && query->hits) query->collect(candidate);
-        if (!hit.hit || candidate.time < hit.time) hit = candidate;
+        if (!hit.hit || time_of(candidate) < time_of(hit)) hit = candidate;
     }
     return hit;
 }
@@ -3779,7 +4347,7 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
     for (Object* o : objects) {
         if (!o || !is_in_levels(o, levels) || !class_named(o, "Model")) continue;
         if (!o->outer || !class_named(o->outer, "Level")) continue;
-        parse_bsp(lk, o, this, &stats_, &stats_.bad_exports);
+        parse_bsp(lk, o, this, &stats_, &stats_.bad_exports, cook);
         if (o->package) levels_with_bsp.insert(o->package->name());
     }
     for (const std::string& name : level_packages)
@@ -3797,8 +4365,9 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
         auto it = polys_of_model.find(model);
         if (it == polys_of_model.end()) continue;
         ++stats_.brush_models;
+        const bool pc = o->package->summary().is_me();
         parse_polys(lk, it->second, o, this, &stats_, &stats_.bad_exports, actor_transform(o),
-                    brush_component);
+                    brush_component, pc ? cook : nullptr);
     }
 
     size_t streaming_volumes = 0;
@@ -3848,7 +4417,8 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
         stats_.sphyls += stored.sphyls;
         return &stored;
     };
-    std::map<std::pair<Object*, unsigned>, uint32_t> local_mesh_ids;
+    std::map<std::tuple<Object*, unsigned, std::vector<uint32_t>>, uint32_t> local_mesh_ids;
+    std::unordered_set<uint32_t> unread_hulls;
     auto add_mesh = [&](Object* mesh, Object* component, const float* matrix,
                         const Vec3& scale, bool blocks_ray, bool blocks_box) {
         const MeshData* data = mesh_for(mesh);
@@ -3870,11 +4440,16 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
             (mesh_policy && blocks_box ? Group::KdopBox : 0);
         const bool include_mesh = blocks_ray || blocks_box;
         const bool include_prims = prim_ray || prim_box;
+        std::vector<uint32_t> dropped;  // triangles of the mesh that have no area where it stands
+        uint32_t candidate = 0;
         if (include_mesh) for (const MeshData::PrimTri& t : data->tris) {
+            const size_t before = triangles_.size();
             add_transformed(data->verts[size_t(t.a)], data->verts[size_t(t.b)],
                             data->verts[size_t(t.c)], matrix, scale,
                             component ? component->outer : nullptr, component,
                             CollisionSource::StaticMesh, mesh_ray, mesh_box, mesh_complex);
+            if (triangles_.size() == before) dropped.push_back(candidate);
+            ++candidate;
         }
         const size_t mesh_added = triangles_.size() - mesh_before;
         stats_.mesh_triangles += mesh_added;
@@ -3893,6 +4468,8 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
                             data->prim_verts[size_t(flip ? t.b : t.c)], matrix, scale,
                             component ? component->outer : nullptr, component, t.source,
                             prim_ray, prim_box, mesh_policy);
+            if (triangles_.size() == before) dropped.push_back(candidate);
+            ++candidate;
             if (triangles_.size() == before) continue;
             switch (t.source) {
             case CollisionSource::Convex: ++stats_.convex_triangles; break;
@@ -3910,10 +4487,10 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
             alc3::Placement placed{uint32_t(mesh_before), uint32_t(count), UINT32_MAX, {}, scale};
             for (int row = 0; row < 4; ++row)
                 std::copy_n(matrix + row * 4, 3, placed.matrix + row * 3);
-            // ALC1 has already dropped invalid world faces. If any candidate
-            // was rejected, bake the surviving run from the authoritative list.
-            if (count == candidates && count <= alc3::kMeshLimit) {
-                auto entry = local_mesh_ids.emplace(std::make_pair(mesh, mask), uint32_t(cook->meshes.size()));
+            // ALC1 has already dropped invalid world faces. The mesh of a PC placement goes without them, and keeps its
+            // hulls. Elsewhere the surviving run is baked from the authoritative list.
+            if ((count == candidates || mesh->package->summary().is_me()) && candidates <= alc3::kMeshLimit) {
+                auto entry = local_mesh_ids.emplace(std::make_tuple(mesh, mask, dropped), uint32_t(cook->meshes.size()));
                 if (entry.second) {
                     auto& local = cook->meshes.emplace_back();
                     local.reserve(candidates);
@@ -3927,8 +4504,32 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
                     };
                     if (mask & 1) append(data->verts, data->tris, true);
                     if (mask & 2) append(data->prim_verts, data->prims, false);
+                    cook->hulls.resize(cook->meshes.size());
+                    auto& hulls = cook->hulls.back();
+                    if ((mask & 2) && (data->convex_hulls || data->boxes) && mesh->package->summary().is_me() &&
+                        (!alc3::read_hulls(data->body_setup, "AggGeom", CollisionSource::Convex, &hulls) ||
+                         !number_sides(local, (mask & 1) ? data->tris.size() : 0, flip_convex, &hulls))) {
+                        hulls.clear();
+                        unread_hulls.insert(entry.first->second);
+                    }
+                    if (!dropped.empty()) {
+                        std::vector<uint32_t> now(local.size(), UINT32_MAX);
+                        size_t kept = 0;
+                        for (size_t i = 0; i < local.size(); ++i)
+                            if (!std::binary_search(dropped.begin(), dropped.end(), uint32_t(i))) {
+                                now[i] = uint32_t(kept);
+                                local[kept++] = local[i];
+                            }
+                        local.resize(kept);
+                        for (auto& hull : hulls) {
+                            auto& t = hull.triangles;
+                            for (uint32_t& i : t) i = now[i];
+                            t.erase(std::remove(t.begin(), t.end(), UINT32_MAX), t.end());
+                        }
+                    }
                 }
                 placed.local_mesh = entry.first->second;
+                cook->solids.placements_without_hulls += unsigned(unread_hulls.count(placed.local_mesh));
             }
             cook->placements.push_back(placed);
         }
