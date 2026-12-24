@@ -40,5 +40,19 @@ up the mesh that carries it once per node and tick. This cost has not been measu
 `dir_bone_turned`, `fists`, `state_owner` and `clip_owner`. All are the same bit for bit.
 
 ## Limits and reuse
-The bench proves the choice of the pawn and of the child. It does not prove that a weapon mesh finds `runfwdready` in its
-sets, nor how far this clip is from `weaponpose` on the screen. No route has been played since.
+The clips were read from the packages of the game. Each of the seven heavy weapons has `runfwdready` and `weaponpose` in
+its own set, 20 frames and one frame, and a track for each bone of its first person mesh. The largest distance of a bone
+between the two:
+
+| Weapon | Units |
+|---|---|
+| Remington 870 | 23.0 |
+| Neostead | 13.5 |
+| Barrett M95 | 13.0 |
+| FN SCAR-L | 11.6 |
+| G36C | 11.3 |
+| MP5K | 10.9 |
+| FN Minimi | 6.2, and its belt turns by 36 degrees |
+
+The arms play their own `runfwdready` at the same time, so before the repair the weapon kept a pose made for standing
+hands. How this looks has not been checked: no route has been played since.

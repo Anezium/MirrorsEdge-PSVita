@@ -3,7 +3,7 @@ title: The sequence actions of Mirror's Edge, compared with the PC program
 kind: rule
 scope: game
 status: host-proven
-commits: [bce79366, 64b916dd]
+commits: [bce79366, 64b916dd, 95baeccc]
 files: [src/core/kismet.cpp, src/core/kismet.h, src/core/me_training.cpp, src/core/me_training.h, src/core/me_fade.cpp, src/core/me_fade.h, src/core/audio_runtime.cpp, src/core/audio_runtime.h]
 games: [Mirror's Edge]
 ---
@@ -27,14 +27,19 @@ All of this changes the game, not played yet.
 | A guard without a controller | gets the place and the rotation of the animation, 012595ab | not moved |
 | A sound on a random guard | the first guard between the two distances from the player, or nobody, 01259a60 | the linked guards in turn |
 | A fade without a player or a HUD | ends at once, 01258da0 | waited for its own time |
+| The breath of Faith | in and out take turns by `bCharacterInhaling`, 012b5e30 | by `bAlternateSound`, which the slide also flips, so two breaths in could follow each other |
 | The hair of Faith in a scene | the script event that frees or holds it, 0125aef0 | no effect |
+
+`SeqAct_TdSetTdTimeDilation` now stores `WorldInfo.TdTimeDilation`, 01258d20. Chapter 1 uses it twice. Only the blur of
+speed reads it, 012d4424, and ours does not have this blur yet.
 
 ## Why it is safe
 The rules are those of the classes. There is no name of a map or an actor.
 
 ## Proof
-`python bench.py` with the cases of `cases_kismet.py`, 4,000 inputs each, all the same bit for bit. `animation_starts` does
-not compare the new place and the collision.
+`python bench.py` with the cases of `cases_kismet.py`, and `breath` and `character_sound`, 4,000 inputs each. All are the
+same bit for bit. Without the repair `breath` was red on 1,031 inputs. `animation_starts` does not compare the new place
+and the collision.
 
 ## Limits and reuse
 In `test_me_sp01_kismet_ai.cpp` the expected count `swat_ends` went from 4 to 5, because a stopped animation now gives two
