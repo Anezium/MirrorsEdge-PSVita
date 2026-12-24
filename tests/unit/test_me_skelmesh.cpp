@@ -200,6 +200,7 @@ TEST(me_skel_pc_reads_each_level) {
     // Behind the last level: the names of the bones, then the triangles that a shot tests.
     std::vector<BoneTriangles> bones;
     CHECK(!read_bone_triangles(b.data.data(), b.data.size(), 0, &bones, nullptr));
+    const size_t levels_end = b.data.size();
     b.u32(2); b.zeros(24);
     b.u32(1);
     b.u32(32); b.u32(1); b.zeros(12); b.f32(1); b.f32(2); b.f32(3); b.u32(1); b.u16(1); b.u16(0);
@@ -220,7 +221,7 @@ TEST(me_skel_pc_reads_each_level) {
     CHECK_EQ(light.bones.size(), detailed.bones.size());
     CHECK_NEAR(light.bounds_radius, 9, 1e-6);
     // A broken light level leaves the detailed one readable.
-    b.data.pop_back();
+    b.data.resize(levels_end - 1);
     CHECK(read(detailed, 0));
     CHECK(!read(light, 1));
     b.data[count_at] = 1;
