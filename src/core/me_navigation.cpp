@@ -636,17 +636,30 @@ bool point_reachable(World& w, Object* pawn, Vec3 at, Vec3 destination, bool in_
     return ReachWalk(w, pawn, at, nullptr).to(destination);
 }
 
-// The end of ATdBotPawn::actorReachable (01237D70), for a policeman who stands at `at` and sees the goal.
-bool walks_to(World& w, Object* pawn, Vec3 at, Object* goal) {
+// The end of ATdBotPawn::actorReachable (01237D70), for a policeman who stands at `at`.
+bool walks_to(World& w, Object* pawn, Vec3 at, Object* goal, bool in_sight = true) {
     Vec3 to = w.get_vec(goal, "Location");
     if (planar_sq(at, to) > 1200.f * 1200.f) return false;
+    const auto sees = [&](Vec3 place, uint32_t flags) {
+        const Vec3 eye{at.x, at.y, at.z + w.get_float(pawn, "BaseEyeHeight")};
+        return !me_trace::world_blocks(pawn, eye, place, flags, RayPurpose::Reach);
+    };
+    if (!in_sight && !sees(to, 0x102286)) return false;
     const Vec3 mine = actor_shape(w, pawn).half_extent, its = actor_shape(w, goal).half_extent;
     if (apt::is_a(goal, "Pawn")) {
         const float near = std::min(w.get_float(pawn, "MeleeRange"), 1.5f * mine.x) + mine.x + its.x;
         const Vec3 d = minus(to, at);
         if (near * near >= dot(d, d)) return true;
     }
-    if (mine.x > its.x || mine.z > its.z) actor_test_spot(w, pawn, to);
+    if (w.get_byte(goal, "Physics") == 2) { // it falls: the place under it
+        SweepHit under;
+        if (!me_trace::movement_hit(w, pawn, to, {to.x, to.y, to.z - 400.f}, {}, 0x2086, under)) return false;
+        to = under.location;
+        to.z += mine.x + w.get_float(pawn, "MaxStepHeight");
+        if (!actor_test_spot(w, pawn, to) || !sees(to, 0x2086)) return false;
+    } else if (mine.x > its.x || mine.z > its.z) {
+        actor_test_spot(w, pawn, to);
+    }
     return ReachWalk(w, pawn, at, goal).to(to);
 }
 }  // namespace
@@ -687,6 +700,28 @@ bool goal_on_anchor(World& w, Object* pawn, Vec3 at, Object* goal, Vec3 loc) {
     return on;
 }
 }  // namespace
+
+// ATdBotPawn::actorReachable (01237D70), for a goal he does not know in sight.
+bool me_bot_actor_reachable(World& w, Object* pawn, Object* goal) {
+    if (!w.is_live(goal) || (w.get_byte(goal, "Physics") == 4 && !w.get_bool(pawn, "bCanFly"))) return false;
+    const Vec3 at = w.get_vec(pawn, "Location"), to = w.get_vec(goal, "Location");
+    if (!apt::is_a(goal, "NavigationPoint")) {
+        if (goal_on_anchor(w, pawn, at, goal, to)) return true;
+    } else if (me_bot_reached(w, pawn, at, to, goal)) {
+        me_set_bot_anchor(w, pawn, goal);
+        return true;
+    } else if (me_bot_anchor_valid(w, pawn, at)) {
+        // From his node, only a link leads to another node.
+        auto* spec = path::reach_spec(w.get_object(pawn, "Anchor"), goal);
+        const path::SpecFields edge(spec);
+        return spec && !w.get_bool(goal, "bSpecialMove") &&
+               edge.radius.number(w, spec) >= int(actor_shape(w, pawn).half_extent.x) &&
+               edge.height.number(w, spec) >= int(actor_shape(w, pawn).half_extent.z) &&
+               !(edge.flags.number(w, spec) & ~path::capabilities(w, pawn)) &&
+               edge.landing.number(w, spec) <= path::fall_speed(w, pawn) && !me_link_closed(w, pawn, spec, goal);
+    }
+    return walks_to(w, pawn, at, goal, false);
+}
 
 // 00FB2340. The node of a place: the first node he stands on, when he is slow,
 // else the nearer end of a link he stands on, else the nearest node in sight from

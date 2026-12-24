@@ -50,4 +50,7 @@ bool me_bot_reached_destination(World& w, Object* pawn, Object* actor);
 bool me_bot_reached(World& w, Object* pawn, Vec3 at, Vec3 point, Object* goal);
 bool me_bot_anchor_valid(World& w, Object* pawn, Vec3 at);
 bool me_bot_point_reachable(World& w, Object* controller, Vec3 destination);
+bool me_bot_actor_reachable(World& w, Object* pawn, Object* goal);
+// The cost of the link from his anchor to the goal is that of a closed one.
+bool me_link_closed(World& w, Object* pawn, Object* spec, Object* goal);
 }  // namespace amr

@@ -344,27 +344,6 @@ void td_reached_point(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
     if (result) put_bool(result, ok);
 }
 
-bool reachable(World& w, Object* bot, Object* pawn, Object* target) {
-    if (!w.is_live(target) || (w.get_byte(target, "Physics") == 4 && !w.get_bool(pawn, "bCanFly")))
-        return false;
-    const auto dest = w.get_vec(target, "Location");
-    const bool nav = apt::is_a(target, "NavigationPoint");
-    if (reached(w, pawn, dest, target)) {
-        if (nav) me_set_bot_anchor(w, pawn, target);
-        return true;
-    }
-    auto* start = w.get_object(pawn, "Anchor");
-    if (nav && start && w.is_live(start)) {
-        auto* spec = reach_spec(start, target);
-        if (!spec || w.get_bool(target, "bSpecialMove")) return false;
-        const Travel travel(w, bot, pawn, start, target, dest);
-        const NodeFields named(nullptr);
-        Leaving leaving{nullptr, start, named, named, false};
-        return travel.cost(spec, SpecFields(nullptr), leaving, target, named) < kBlocked;
-    }
-    return me_bot_point_reachable(w, bot, dest);
-}
-
 void td_actor_reachable(Vm& vm, Frame& f, Object* bot, uint8_t* result) {
     auto* target = vm.get_object(f);
     vm.finish(f);
@@ -378,7 +357,7 @@ void td_actor_reachable(Vm& vm, Frame& f, Object* bot, uint8_t* result) {
         if (target != w.get_object(bot, "LastFailedReach") || t != w.get_float(bot, "FailedReachTime") ||
             from.x != last.x || from.y != last.y || from.z != last.z) {
             ok = me_is_helicopter(w, pawn) ? me_helicopter_can_reach(w, pawn, target)
-                                           : reachable(w, bot, pawn, target);
+                                           : me_bot_actor_reachable(w, pawn, target);
             if (!ok) {
                 w.set_object(bot, "LastFailedReach", target);
                 w.set_float(bot, "FailedReachTime", t);
@@ -1413,6 +1392,14 @@ bool me_bot_reached(World& w, Object* pawn, Vec3 at, Vec3 point, Object* goal) {
 }
 
 bool me_bot_anchor_valid(World& w, Object* pawn, Vec3 at) { return valid_anchor(w, pawn, at); }
+
+bool me_link_closed(World& w, Object* pawn, Object* spec, Object* goal) {
+    auto* start = w.get_object(pawn, "Anchor");
+    const Travel travel(w, w.get_object(pawn, "Controller"), pawn, start, goal, w.get_vec(goal, "Location"));
+    const NodeFields named(nullptr);
+    Leaving leaving{nullptr, start, named, named, false};
+    return travel.cost(spec, SpecFields(nullptr), leaving, goal, named) >= kBlocked;
+}
 
 bool me_bot_reached_destination(World& w, Object* pawn, Object* goal) {
     if (!w.is_live(goal)) return false;
