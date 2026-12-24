@@ -21,6 +21,7 @@
 #include "core/config.h"
 #include "core/instance.h"
 #include "core/linker.h"
+#include "core/natives_engine.h"
 #include "core/script.h"
 #include "core/ui/base.h"
 #include "core/vm.h"
@@ -194,6 +195,7 @@ int open(Linker& linker, const ConfigDb& config, float width, float height, cons
     Vm vm(linker);
     vm.register_core_natives();
     World world(linker, vm);
+    register_engine_actor_natives(vm, world);
     world.set_game_config(config);
     ui::Runtime runtime(world, vm);
     auto made = [&](const char* path) { return vm.new_object(linker.find_class(path), nullptr, names().make(path)); };

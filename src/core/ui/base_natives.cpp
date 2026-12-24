@@ -366,6 +366,13 @@ UI_NATIVE(IsConsoleBuild) {
     if (out) put_bool(out, type == 0 || type == 2);
 }
 
+// 0x00e58aa0: scenes give their own material another parent. Its values are read when it is drawn.
+UI_NATIVE(SetParent) {
+    auto* parent = vm.get_object(f);
+    vm.finish(f);
+    if (parent != self) running->world.set_object(self, "Parent", parent);
+}
+
 #undef UI_NATIVE
 
 }  // namespace
@@ -424,6 +431,7 @@ void add_natives(Runtime& r) {
         {"TdGame.TdUIObject.GetTdPlayerController", GetTdPlayerController},
         {"TdGame.TdUIScene.IsGame", IsGame},
         {"TdGame.TdUIScene.ActivateLevelEvent", ActivateLevelEvent},
+        {"Engine.MaterialInstanceConstant.SetParent", SetParent},
         {"Engine.WorldInfo.IsConsoleBuild", IsConsoleBuild},
         {"TdGame.TdUIScene.IsPlayingMovie", IsPlayingMovie},
         {"TdGame.TdUIScene.StopMovie", StopMovie}};
