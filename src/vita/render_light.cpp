@@ -263,7 +263,7 @@ void Renderer::draw_speed_grade() {
     if (light_.seen) {
         bind_light_grade(false);
     } else {
-        sceGxmSetFragmentTexture(context_, post_lut_unit_, &post_lut_texture_);
+        sceGxmSetFragmentTexture(context_, post_lut_unit_, post_direct_ ? &post_direct_texture_ : &post_lut_texture_);
         sceGxmSetFragmentTexture(context_, post_texture_unit_, &scene_texture_);
     }
     constexpr unsigned middle = 3 * SpeedMesh::steps, ring = 6 * SpeedMesh::steps * SpeedMesh::rings;

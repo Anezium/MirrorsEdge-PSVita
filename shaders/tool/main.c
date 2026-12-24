@@ -142,6 +142,7 @@ int main(void) {
         compile_file("tex_char_f_post", SHARK_FRAGMENT_SHADER);
         compile_file("grade_post_lut_f", SHARK_FRAGMENT_SHADER);
         compile_file("grade_w1_lut_f", SHARK_FRAGMENT_SHADER);
+        compile_file("grade_direct_f", SHARK_FRAGMENT_SHADER);
         compile_file("grade_w1_lut_fade_f", SHARK_FRAGMENT_SHADER);
         compile_file("grade_w1_lut_death_f", SHARK_FRAGMENT_SHADER);
         compile_file("grade_w1_lut_death_flat_f", SHARK_FRAGMENT_SHADER);

@@ -585,6 +585,9 @@ private:
     unsigned post_lut_unit_ = 0;
     MemBlock post_lut_mem_;
     SceGxmTexture post_lut_texture_{};
+    SceGxmTexture post_direct_texture_{};  // PostLut::direct, for the pass without effects only
+    bool post_direct_ = false;
+    void upload_post_lut();
     const SceGxmProgramParameter* post_gamma_param_ = nullptr;
     Program prog_tex_lit_v_;
     Program prog_tex_lit_f_;
