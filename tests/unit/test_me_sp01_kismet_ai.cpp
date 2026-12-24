@@ -1985,6 +1985,21 @@ TEST(me_sp01_bot_combat_distances_and_firing_state) {
         CHECK_EQ(w.get_float(ctrl, "fPreferredCombatDistance"), k.preferred);
     }
 
+    // 01236380: judged with no weapon in hand, he keeps his range, so that he takes the times of the weapon with it.
+    auto* weapon = w.get_object(bot, "Weapon");
+    CHECK(weapon && w.get_object(bot, "MyWeapon") == weapon && w.get_object(weapon, "Owner") == bot);
+    w.set_byte(bot, "FiringMood", 0);
+    w.set_byte(bot, "FiringRange", 2);
+    w.set_float(ctrl, "EnemyDistanceSq", 100.f);
+    w.set_float(bot, "BurstDelayMin", 77.f);
+    w.set_object(bot, "Weapon", nullptr);
+    w.event(ctrl, "UpdateFiringMood");
+    CHECK_EQ(int(w.get_byte(bot, "FiringRange")), 2);
+    w.set_object(bot, "Weapon", weapon);
+    w.event(ctrl, "UpdateFiringMood");
+    CHECK_EQ(int(w.get_byte(bot, "FiringRange")), 0);
+    CHECK(w.get_float(bot, "BurstDelayMin") < 77.f);
+
     for (const auto& err : w.event_errors()) std::printf("    event-error %dx %s\n", err.second, err.first.c_str());
     for (const auto& miss : rt.vm->missing_natives()) std::printf("    missing-native %s\n", miss.c_str());
     CHECK(w.event_errors().empty());
