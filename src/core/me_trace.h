@@ -35,6 +35,18 @@ inline bool world_ray(Object* source, Vec3 from, Vec3 to, uint32_t flags, SweepH
     return geometry->line_trace(from, to, {}, &hit, nullptr, -2.f, false, SweepContact::Any, &query);
 }
 
+// A box against the same things.
+inline bool world_box(Object* source, Vec3 from, Vec3 to, Vec3 extent, uint32_t flags, SweepHit& hit) {
+    auto* geometry = collision_world();
+    if (!geometry) return false;
+    ActorLineTrace policy{source, ActorTraceTargets::World};
+    policy.flags = flags;
+    auto query = policy.geometry_query();
+    const auto filter = blocking_volume_trace_filter(source, flags);
+    query.filter = &filter;
+    return geometry->line_trace(from, to, extent, &hit, nullptr, -2.f, false, SweepContact::Any, &query);
+}
+
 // The same ray, and the doors, lifts and other movers. The nearest of the two.
 inline bool world_or_mover_ray(World& w, Object* source, Vec3 from, Vec3 to, uint32_t flags, SweepHit& hit) {
     bool found = world_ray(source, from, to, flags, hit);

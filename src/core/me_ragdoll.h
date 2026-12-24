@@ -7,6 +7,7 @@
 
 namespace amr {
 class World;
+extern size_t me_ragdoll_questions;  // box sweeps of the parts so far, for the tests and the cost
 
 // Full physics handoff for a fallen TdBotPawn. This owns a copy of the
 // PhysicsAsset shapes and joint frames. It holds no pointers into streamed
@@ -25,6 +26,8 @@ public:
     Vec3 body_spin(size_t body) const { return bodies_[body].angular; }
     float body_mass(size_t body) const;
     bool asleep() const { return asleep_; }
+    // How far the worst joint is from its two anchors, and past its limits in degrees. For the tests.
+    void joint_errors(float& gap, float& degrees) const;
 
 private:
     struct Shape {
@@ -39,11 +42,21 @@ private:
         float sleep_energy = 0;
         std::vector<Shape> shapes;
         Vec3 probe{}, normal{}, floor{};
+        // What stands beside the part, or the top of a rail under it: a plane of the world, none while `side` is zero.
+        Vec3 side{}, side_at{};
+        // The way that the last question knows: from a place where nothing was, to where the part was going, and how far
+        // nothing is in it.
+        Vec3 clear{}, asked{}, open{};
+        float core = 0;         // half edge of the cube that every shape of the part holds
         bool sampled = false;
-        bool touching = false;
+        bool loose = false;     // it passes what stands beside it, see kTorn
+        bool met = false;       // the first question was asked
+        bool touching = false, leaning = false, leant = false;  // this step, and the step before
         bool read(Object* setup);
         void support(Object* pawn, Vec3 origin);
-        void contact();
+        void beside(Object* pawn, Vec3 origin, float dt);
+        bool contact(Vec3 normal, Vec3 at, float patch);
+        float reach(Vec3 way) const;
         void rotate(Vec3 vector);
     };
     struct Joint {
@@ -51,6 +64,9 @@ private:
         Vec3 a{}, b{};
         Quat frame_a{}, frame_b{};
         Vec3 limits{};
+        float torn = 0;  // seconds that its two parts are held apart
+        Quat target(const Body& first, const Body& second) const;
+        Vec3 gap(const Body& first, const Body& second) const;
         void project(Body& first, Body& second) const;
     };
     void step(Object* owner, float gravity, float dt);
@@ -61,6 +77,7 @@ private:
     Vec3 origin_{};
     float pending_ = 0;
     float quiet_time_ = 0;
+    float resting_time_ = 0;  // since something held the body
     bool active_ = false, initial_ = true, asleep_ = false;
 };
 

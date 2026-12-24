@@ -1308,6 +1308,160 @@ TEST(me_sp01_bot_disarmed_body_sleeps_on_mesh_triangles) {
     disarmed_body_on_floor(CollisionSource::StaticMesh);
 }
 
+// The body of a policeman who is shot beside something. The parts of the PC meet walls and rails with their shapes; ours
+// knew only the floor below each part, and went into the wall or through the rail.
+struct Obstacle { Vec3 middle, half; };  // from the feet of the policeman, who is pushed along Y
+
+static bool line_meets(const Obstacle& box, Vec3 a, Vec3 b, float inside) {
+    float from = 0, to = 1;
+    const float p[] = {a.x - box.middle.x, a.y - box.middle.y, a.z - box.middle.z};
+    const float d[] = {b.x - a.x, b.y - a.y, b.z - a.z};
+    const float h[] = {box.half.x - inside, box.half.y - inside, box.half.z - inside};
+    for (int k = 0; k < 3; ++k) {
+        if (std::abs(d[k]) < 1e-6f) {
+            if (std::abs(p[k]) > h[k]) return false;
+            continue;
+        }
+        const float t0 = (-h[k] - p[k]) / d[k], t1 = (h[k] - p[k]) / d[k];
+        from = std::max(from, std::min(t0, t1));
+        to = std::min(to, std::max(t0, t1));
+    }
+    return from <= to;
+}
+
+static void body_beside(const char* what, const std::vector<Obstacle>& obstacles, float roof, float inside, bool stays,
+                        bool thin = false) {
+    patrol_case([&](World& w, sp01::Session& s, Object*) {
+        CHECK(w.kismet()->activate_input(pt2(w, 8162), 0));
+        patrol_ticks(s, 12 + 2 * kSetup);
+        auto* pawn = w.get_object(pt2(w, 8449), "ObjValue");
+        auto* mesh = w.get_object(pawn, "Mesh3p");
+        auto* tree = mesh ? animtree_runtime(w, mesh) : nullptr;
+        if (!tree || !tree->mesh()) throw std::runtime_error("missing patrol cop");
+        const auto* skeleton = tree->mesh();
+        const Vec3 start = w.get_vec(pawn, "Location"), feet{start.x, start.y, start.z - 90.f};
+        GeometryCollisionWorld ground;
+        // The roof ends behind the obstacle.
+        ground.geometry.add_box({feet.x, feet.y + roof - 500.f, feet.z - 5.f}, {500, 500, 5});
+        ground.geometry.add_box({feet.x, feet.y + roof + 1500.f, feet.z - 305.f}, {500, 1500, 5});  // the street below
+        for (const auto& o : obstacles)
+            ground.geometry.add_box({feet.x + o.middle.x, feet.y + o.middle.y, feet.z + o.middle.z}, o.half);
+        ground.geometry.finalize();
+        struct Restore {
+            CollisionWorld* prev = collision_world();
+            ~Restore() { set_collision_world(prev); }
+        } restore;
+        set_collision_world(&ground);
+        tree->tick(1.f / 30.f);
+        std::vector<BoneXform> pose(skeleton->bones.size());
+        for (size_t i = 0; i < pose.size(); ++i)
+            CHECK(tree->bone_transform(names().make(skeleton->bones[i].name.c_str()), 2, &pose[i].pos, &pose[i].rot));
+        const auto setups = apt::property(w.get_object(mesh, "PhysicsAsset"), "BodySetup");
+        std::vector<size_t> parts;
+        for (int i = 0; i < setups.array().num; ++i) {
+            const auto bone = names().str(w.get_name(setups.element(i).object(), "BoneName"));
+            for (size_t b = 0; b < skeleton->bones.size(); ++b) if (skeleton->bones[b].name == bone) parts.push_back(b);
+        }
+        CHECK_EQ(parts.size(), 16u);
+        for (int speed = 100; speed <= 700; speed += 100) for (int hz : {30, 60}) {
+            auto local = pose;
+            w.set_vec(pawn, "Velocity", {0, float(speed), 0});
+            MeRagdoll bodies;
+            CHECK(bodies.start(w, mesh, *skeleton, local));
+            const auto places = [&] {
+                std::vector<BoneXform> at = local;
+                std::vector<Vec3> out;
+                for (size_t i = 0; i < at.size(); ++i)
+                    if (const int parent = skeleton->bones[i].parent; parent >= 0 && size_t(parent) < i)
+                        at[i] = xform_mul(at[size_t(parent)], at[i]);
+                Mat4 m;
+                const auto* r = skeleton->rot_origin;
+                CHECK(animtree_mesh_matrix(w, mesh, skeleton->mesh_origin, {r[0], r[1], r[2]}, m));
+                for (size_t b : parts) {
+                    const Vec3 p = at[b].pos;
+                    out.push_back({m.m[0]*p.x + m.m[4]*p.y + m.m[8]*p.z + m.m[12] - feet.x,
+                                   m.m[1]*p.x + m.m[5]*p.y + m.m[9]*p.z + m.m[13] - feet.y,
+                                   m.m[2]*p.x + m.m[6]*p.y + m.m[10]*p.z + m.m[14] - feet.z});
+                }
+                return out;
+            };
+            auto last = places();
+            size_t through = 0, over = 0, busiest = 0;
+            float gap = 0, degrees = 0, shake = 0;
+            std::vector<float> steps;  // of the part that moved most, tick by tick
+            int slept = 0;
+            const auto cost = me_ragdoll_questions;
+            auto asked = cost;
+            for (int tick = 1; tick <= 6 * hz; ++tick) {
+                const auto before = me_ragdoll_questions;
+                bodies.advance(w, mesh, *skeleton, 1.f / hz, local);
+                busiest = std::max(busiest, me_ragdoll_questions - before);
+                const auto now = places();
+                float most = 0;
+                for (size_t i = 0; i < now.size(); ++i)
+                    most = std::max(most, std::hypot(now[i].x - last[i].x, now[i].y - last[i].y, now[i].z - last[i].z));
+                steps.push_back(most);
+                float g, d;
+                bodies.joint_errors(g, d);
+                gap = std::max(gap, g), degrees = std::max(degrees, d);
+                for (size_t i = 0; i < now.size(); ++i)
+                    for (const auto& o : obstacles) {
+                        if (!line_meets(o, last[i], now[i], inside)) continue;
+                        ++through;
+                        if (!thin) std::printf("      %.2f s: %s from %.1f %.1f %.1f to %.1f %.1f %.1f\n", float(tick) / hz,
+                                               skeleton->bones[parts[i]].name.c_str(), last[i].x, last[i].y, last[i].z,
+                                               now[i].x, now[i].y, now[i].z);
+                    }
+                last = now;
+                if (bodies.asleep() && !slept) slept = tick, asked = me_ragdoll_questions;
+            }
+            Vec3 middle{};
+            for (const auto& p : last) {
+                middle = {middle.x + p.x / 16, middle.y + p.y / 16, middle.z + p.z / 16};
+                over += p.y > roof;
+            }
+            // The third of a second before he sleeps: a body that shakes at a wall would show here.
+            for (int i = std::max(0, slept - hz / 3); i < slept; ++i) shake = std::max(shake, steps[size_t(i)] * float(hz));
+            std::printf("    %s %d units/s %d Hz: through=%zu beyond=%zu rest=(%.0f %.0f %.0f) asleep after %.2f s, "
+                        "last speed %.1f, joints %.2f units %.1f degrees, %zu questions, %zu in a tick\n",
+                        what, speed, hz, through, over, middle.x, middle.y, middle.z, float(slept) / hz, shake, gap,
+                        degrees, me_ragdoll_questions - cost, busiest);
+            // Not solved: a limb, and then the body, can slip past a thin bar. It must hold together all the same.
+            if (!thin) CHECK_EQ(through, 0u);
+            CHECK(gap < (thin ? 50.f : 16.f));
+            CHECK(thin || degrees < 65.f);
+            CHECK(busiest <= 16u);
+            CHECK(thin || slept > 0);
+            if (slept) CHECK_EQ(asked, me_ragdoll_questions);  // asleep: no question any more
+            if (stays) CHECK_EQ(over, 0u);
+        }
+    });
+}
+
+TEST(me_sp01_bot_dead_body_on_an_open_roof) {
+    body_beside("open roof", {}, 400, 2, false);
+}
+
+TEST(me_sp01_bot_dead_body_stops_at_a_wall) {
+    body_beside("wall", {{{0, 55, 150}, {300, 10, 150}}}, 500, 2, true);
+}
+
+TEST(me_sp01_bot_dead_body_stops_at_a_parapet) {
+    body_beside("parapet", {{{0, 60, 50}, {300, 15, 50}}}, 75, 2, false);
+}
+
+// S_H112_Rail_L2u: the simple collision of most railings of the game is a plate like this one.
+TEST(me_sp01_bot_dead_body_does_not_pass_a_railing) {
+    body_beside("railing", {{{0, 50, 48}, {300, 5, 48}}}, 55, 3, false);
+}
+
+// S_Catwalksystem_05_Railing256: a rail of 8 by 4 on posts, and a bar of 2 by 8 half way.
+TEST(me_sp01_bot_dead_body_holds_together_at_the_bars_of_a_catwalk) {
+    std::vector<Obstacle> bars{{{0, 50, 110}, {384, 4, 2}}, {{0, 50, 52}, {384, 1, 4}}};
+    for (float x : {-382.f, -126.f, 130.f, 382.f}) bars.push_back({{x, 50, 61.5f}, {2, 4, 46.5f}});
+    body_beside("bars", bars, 54, 1, false, true);
+}
+
 // The PC releases a body from the pose of the previous tick. Its component
 // tick runs the nodes and their scripts first, then updates the bones, and a
 // released body no longer follows them. A bot that nothing drew or traced
