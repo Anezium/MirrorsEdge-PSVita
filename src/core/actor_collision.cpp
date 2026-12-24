@@ -1375,7 +1375,7 @@ struct TouchGateAudit {
 struct LevelIndexAudit {
     unsigned long long checks = 0, classes = 0, actors = 0, waiting = 0, queries = 0, more = 0;
     ~LevelIndexAudit() {
-        if (checks)
+        if (checks && std::getenv("ME_CHECK_LEVEL_INDEX"))  // a test can turn the check on as well
             std::fprintf(stderr, "ME_CHECK_LEVEL_INDEX checks=%llu classes=%llu actors=%llu waiting=%llu queries=%llu more=%llu differences=0\n",
                          checks, classes, actors, waiting, queries, more);
     }

@@ -163,7 +163,7 @@ Tube tube(float radius, float length, float lean = 0, int sides = 16) {
         const auto b = beam::pack(c);
         std::memcpy(reinterpret_cast<uint8_t*>(&v)+12,b.data(),12);
         t.vertices.push_back(v);
-        if (i < sides) for (int k : end ? std::initializer_list<int>{1,3,2} : std::initializer_list<int>{0,1,2})
+        if (i < sides) for (int k : end ? std::array<int,3>{1,3,2} : std::array<int,3>{0,1,2})
             t.indices.push_back(uint16_t(2*i+k));
     }
     return t;
