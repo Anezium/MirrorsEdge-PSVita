@@ -163,7 +163,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 125)
+## Behaviour of the original engine (`rule`, 126)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -289,6 +289,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The hips of a policeman stay over his legs](rule-policeman-hips.md) | game | host-proven | When a policeman starts or stops, his body already looks at the player while his legs still turn. |
 | [The pause menu refuses the restart only while a lift holds the player, not whenever the PC does](rule-menu-restart-refused.md) | game | host-proven | A restart from the menu during the second lift of Flight, while the next level loads, left the player unable to change move: she ran, but could not barge the first door. |
 | [The picture of a death goes dark over three seconds, as the effect of the PC](rule-death-goes-dark-in-three-seconds.md) | game | host-proven | A death took 0.75 s to a black screen, with a red tint. |
+| [The pursuit cop runs on after a jump, climbs with his clip and ends his slide](rule-pursuit-cop-moves.md) | game | host-proven | The pursuit cop has moves that no other guard has. |
 | [The steps of a run along a wall](rule-steps-of-a-wall-run.md) | game | host-proven | In a long frame Faith ran along a wall for one step more than on the PC. |
 | [The zip line sweeps the full box of the player](rule-zip-line-sweeps-the-full-box.md) | game | host-proven | At the end of a cable the player hung 8.8 units inside the wall and fell along it from there. |
 | [Where Faith stops at the edge of a roof](rule-stop-at-the-edge-of-a-roof.md) | game | host-proven | When Faith walks slowly to an edge, three probes look for the floor in front of her and on both sides. |

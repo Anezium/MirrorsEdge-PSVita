@@ -2384,7 +2384,7 @@ float landing_stretch(World& w, Object* move) {
     auto* pawn = w.get_object(move, "PawnOwner");
     auto* bot = pawn ? w.get_object(pawn, "Controller") : nullptr;
     const auto way = pawn ? w.get_vec(pawn, "VelocityDir2D") : Vec3{};
-    float stretch = float(std::sqrt((long double)way.x*way.x + (long double)way.y*way.y));
+    float stretch = float(std::sqrt(Extended(way.x)*way.x + Extended(way.y)*way.y));
     if (!bot || !apt::is_a(bot, "TdAIController")) return stretch;
     const auto from = w.get_vec(pawn, "Location");
     const auto route = apt::property(bot, "RouteCache");
