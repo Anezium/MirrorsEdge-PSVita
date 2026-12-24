@@ -61,6 +61,9 @@ void label_button_render(Runtime& r, Object* o, DrawList& out) {  // 0x00c5b7a0
 void image_render(Runtime& r, Object* o, DrawList& out) {  // 0x00c5b4f0
     if (auto* image = r.world.get_object(o, "ImageComponent")) draw_image(r, image, widget_box(bounds_of(r, o)), out.alpha, out);
 }
+void panel_render(Runtime& r, Object* o, DrawList& out) {  // 0x00e99050
+    if (auto* back = background_part(r, o)) draw_image(r, back, widget_box(bounds_of(r, o)), out.alpha, out);
+}
 // 0x00c65810: the picture that the store holds. Without one the picture stays.
 void image_show(Runtime& r, Object* o) {
     auto* image = r.world.get_object(o, "ImageComponent");
@@ -246,6 +249,10 @@ void add_widgets(Runtime& r) {
     image.render = image_render;
     image.show_value = image_show;
     widget_class(r, "Engine.UIImage", image);
+
+    WidgetOps panel;
+    panel.render = panel_render;
+    widget_class(r, "Engine.UIPanel", panel);
 
     add_choices(r);
     add_lists(r);
