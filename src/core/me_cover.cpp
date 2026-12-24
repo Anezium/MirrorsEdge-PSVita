@@ -655,6 +655,44 @@ void td_paused(Vm& vm, Frame& f, Object* game, uint8_t* r) {
     auto& w = *vm.world;
     if (r) put_bool(r, w.get_float(w.world_info(), "TimeDilation") == w.get_float(game, "PauseGameSpeed"));
 }
+
+void group_holds(Vm& vm, Frame& f, Object* group, uint8_t* r) {
+    auto* link = vm.get_object(f);
+    vm.finish(f);
+    if (r) put_bool(r, link && group_contains(group, link));
+}
+
+// CoverGroup and TdCoverGroup, EnableGroup (0x00ebd230, 0x0122db30), DisableGroup (0x00ebd320, 0x0122dbe0) and ToggleGroup
+// (0x00ebd410, 0x0122dc90). A link that the level names hears it from its script, a generated one only gets the flag. An
+// entry without a link leaves the list.
+enum class Group { Enable, Disable, Toggle };
+template<Group order>
+void switch_group(Vm& vm, Frame& f, Object* group, uint8_t*) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    for (const char* field : {"CoverLinkRefs", "GeneratedCoverLinkRefs"}) {
+        const auto list = apt::property(group, field);
+        if (!list.data) continue;
+        auto& rows = *reinterpret_cast<ScriptArray*>(const_cast<uint8_t*>(list.data));
+        const int stride = prop_element_stride(prop_inner(list.property));
+        for (int i = 0; i < rows.num;) {
+            auto* link = list.element(i).field("Nav").object();
+            if (!link || !apt::is_a(link, "CoverLink")) {
+                auto* at = static_cast<uint8_t*>(rows.data) + i * stride;
+                std::memmove(at, at + stride, size_t(rows.num - i - 1) * stride);
+                array_resize(rows, rows.num - 1, stride);
+                continue;
+            }
+            const bool off = order == Group::Toggle ? !w.get_bool(link, "bDisabled") : order == Group::Disable;
+            if (field[0] == 'G') w.set_bool(link, "bDisabled", off);
+            else w.event_parms(link, "SetDisabled", [off](Function* fn, uint8_t* parms) {
+                for (auto* p : fn->own_props)
+                    if ((p->prop_flags & CPF_Parm) && p->pk == PropKind::Bool) return bool_set(p, parms + p->offset, off);
+            }, {});
+            ++i;
+        }
+    }
+}
 }  // namespace
 
 void register_me_cover_natives(Vm& vm) {
@@ -675,6 +713,14 @@ void register_me_cover_natives(Vm& vm) {
         {"TdGame.TdAIController.HaveAValidCoverPath", valid_cover_path},
         {"TdGame.TdAIController.WeAreSuppressed", suppressed},
         {"Engine.GameInfo.IsTdPaused", td_paused},
+        {"Engine.CoverGroup.EnableGroup", switch_group<Group::Enable>},
+        {"Engine.CoverGroup.DisableGroup", switch_group<Group::Disable>},
+        {"Engine.CoverGroup.ToggleGroup", switch_group<Group::Toggle>},
+        {"Engine.CoverGroup.Contains", group_holds},
+        {"TdGame.TdCoverGroup.EnableGroup", switch_group<Group::Enable>},
+        {"TdGame.TdCoverGroup.DisableGroup", switch_group<Group::Disable>},
+        {"TdGame.TdCoverGroup.ToggleGroup", switch_group<Group::Toggle>},
+        {"TdGame.TdCoverGroup.Contains", group_holds},
     };
     for (const auto& entry : entries)
         if (!vm.register_native(entry.path, entry.fn))
