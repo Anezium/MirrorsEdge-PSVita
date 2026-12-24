@@ -675,6 +675,35 @@ private:
     // The added light of the frame: the small picture when it is the glare alone, the cheap way.
     bool light_is_small() const { return cheap_.ready && !light_.haze.seen; }
     const SceGxmTexture* light_texture() const { return light_is_small() ? &cheap_.picture : &light_.picture[0]; }
+    // The cheap way of a hit and of a fast run: render_cheap_grade.cpp.
+    struct CheapGrade {
+        static constexpr int kWidth = GlowTerms::width, kHeight = GlowTerms::height;
+        enum Which { kGather, kBlur, kJoin, kHit, kHitBare, kField, kTaser, kSpeed, kSpeed3, kLightSpeed, kLightSpeed3, kSpeed1, kLightSpeed1, kPrograms };
+        struct Step {
+            Program fragment;
+            SceGxmFragmentProgram* fs = nullptr;
+            const SceGxmProgramParameter* constant[2]{};
+            unsigned unit[4]{};
+        } programs[kPrograms];
+        struct Vertex {
+            Program program;
+            SceGxmVertexProgram* vs = nullptr;
+            const SceGxmProgramParameter* constant = nullptr;
+        } taps, three;
+        MemBlock memory;  // the blurred lens
+        SceGxmRenderTarget* target = nullptr;
+        SceGxmColorSurface surface{};
+        SceGxmTexture lens{};
+        const SceGxmTexture* seen = nullptr;  // what the last pass puts over the scene, if anything
+        bool ready = false, tased = false;
+    } grade_;
+    bool create_cheap_grade(LogFn log);
+    void release_cheap_grade();
+    bool hit_is_cheap() const;
+    void draw_cheap_lens();
+    void draw_cheap_grade_step(CheapGrade::Which which);
+    void draw_cheap_hit();
+    void draw_cheap_rings();
     // The blur of a fast run, in the colour pass. A fade and the picture of a death show without it.
     struct SpeedBlur {
         Program vertex, fragment;
@@ -684,7 +713,8 @@ private:
         unsigned scene = 0, table = 0;
         MemBlock mesh;
         uint16_t* indices = nullptr;
-        float amount = 0;  // of the frame
+        float longest[3]{};  // SpeedMesh::longest
+        float amount = 0;    // of the frame
         // Under it the longest line is shorter than half a pixel.
         bool shows() const { return fs && amount > .0075f; }
     } speed_;
@@ -725,6 +755,7 @@ private:
     void draw_hit_lens();
     void draw_hit_step(HitPass::Which which);
     void draw_hit_grade(bool fades);
+    void set_taser_vertices();
     struct HazeShader {
         Program vertex, fragment;
         SceGxmVertexProgram* vs = nullptr;

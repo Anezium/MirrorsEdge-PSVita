@@ -130,8 +130,8 @@ void Renderer::prepare_light(const Camera& camera, bool new_colours) {
     light_.glare = GlareTerms(exposure_, camera.znear, camera.zfar, scene_width_, scene_height_);
     light_.seen = bloom || light_.haze.seen;
     if (!light_.seen) return;
-    // The cheap last pass has a table of its own. A fade, a death, a hit and a fast run keep their programs.
-    const bool other = (fade_.fs && screen_fade_.amount > 0.f) || death_.shows(screen_fade_) || speed_.shows() ||
+    // The cheap last pass has a table of its own. A fade, a death and a hit keep their programs.
+    const bool other = (fade_.fs && screen_fade_.amount > 0.f) || death_.shows(screen_fade_) || (speed_.shows() && !grade_.ready) ||
                        (hit_.target && hit_.now.shown());
     const bool direct = cheap_.direct = cheap_.ready && !other && (bloom || SunHazeMesh(light_.haze).fits);
     if (!(direct ? cheap_.stale : light_.stale)) return;
@@ -243,6 +243,7 @@ bool Renderer::create_speed_blur(LogFn log) {
         speed_.scene = sceGxmProgramParameterGetResourceIndex(scene);
         speed_.table = sceGxmProgramParameterGetResourceIndex(table);
         const SpeedMesh mesh;
+        std::copy_n(mesh.longest, SpeedMesh::rings, speed_.longest);
         const size_t vertices = mesh.points.size() * sizeof(ScreenVertex);
         if (!alloc_block(&speed_.mesh, vertices + sizeof mesh.indices, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
                          SCE_GXM_MEMORY_ATTRIB_READ, "me_speed_blur", log)) return false;
@@ -284,6 +285,10 @@ void Renderer::draw_speed_grade() {
     }
     constexpr unsigned middle = 3 * SpeedMesh::steps, ring = 6 * SpeedMesh::steps * SpeedMesh::rings;
     sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, speed_.indices, middle);
+    if (grade_.ready && (!light_.seen || cheap_.direct)) {
+        ++draw_calls_;
+        return draw_cheap_rings();
+    }
     const auto& lit = light_.programs[LightPass::kGradeSpeed];
     sceGxmSetFragmentProgram(context_, light_.seen ? lit.fs : speed_.fs);
     sceGxmSetVertexProgram(context_, speed_.vs);

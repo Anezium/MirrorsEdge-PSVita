@@ -146,6 +146,18 @@ int main(void) {
         compile_file("haze_mesh_v", SHARK_VERTEX_SHADER);
         compile_file("haze_mesh_f", SHARK_FRAGMENT_SHADER);
         compile_file("taps_v", SHARK_VERTEX_SHADER);
+        compile_file("speed3_v", SHARK_VERTEX_SHADER);
+        compile_file("grade_speed_direct_f", SHARK_FRAGMENT_SHADER);
+        compile_file("grade_speed3_direct_f", SHARK_FRAGMENT_SHADER);
+        compile_file("light_speed_direct_f", SHARK_FRAGMENT_SHADER);
+        compile_file("light_speed3_direct_f", SHARK_FRAGMENT_SHADER);
+        compile_file("lens_taps_f", SHARK_FRAGMENT_SHADER);
+        compile_file("lens_blur_f", SHARK_FRAGMENT_SHADER);
+        compile_file("lens_join_f", SHARK_FRAGMENT_SHADER);
+        compile_file("grade_hit_direct_f", SHARK_FRAGMENT_SHADER);
+        compile_file("grade_hit_bare_f", SHARK_FRAGMENT_SHADER);
+        compile_file("taser_field_f", SHARK_FRAGMENT_SHADER);
+        compile_file("grade_taser_direct_f", SHARK_FRAGMENT_SHADER);
         compile_file("glow_f", SHARK_FRAGMENT_SHADER);
         compile_file("glow_blur_f", SHARK_FRAGMENT_SHADER);
         compile_file("glow_root_f", SHARK_FRAGMENT_SHADER);

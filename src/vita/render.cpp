@@ -791,6 +791,7 @@ bool Renderer::create_pipelines(LogFn log) {
         if (independent && table && speed_blur && scene_target_) create_speed_blur(log);
         if (independent && table && (sun_haze || bloom) && create_light_pass(log) && effects_cheap) create_cheap_light(log);
         if (independent && table && hit_pictures) create_hit_pass(log);
+        if (effects_cheap && (hit_.target || speed_.fs)) create_cheap_grade(log);
 #endif
     }
     const SceGxmProgramParameter* lit_pos =
@@ -3668,7 +3669,8 @@ void Renderer::draw_upscale_quad() {
     fades = fades && !test_switch::fade_not_drawn;
 #endif
     if (hit_.seen) {
-        draw_hit_grade(fades);
+        if (hit_is_cheap()) draw_cheap_hit();
+        else draw_hit_grade(fades);
         return;
     }
     if (speed_.shows() && !fades && !death_.shows(screen_fade_)) {
@@ -4756,6 +4758,7 @@ void Renderer::shutdown() {
         if (fade_.fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher_, fade_.fragment.id);
         if (death_.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, death_.fs);
         if (death_.fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher_, death_.fragment.id);
+        release_cheap_grade();
         release_cheap_light();
         release_light_pass();
         release_hit_pass();
