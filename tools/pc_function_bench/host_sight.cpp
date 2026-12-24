@@ -50,6 +50,16 @@ const pcbench::Register tick("bot_sight", [](Bench& b) {
         me_tick_bot_sight(b.world, b.object("self"));
     };
 });
+// The script of SeePlayer runs on neither side: both do Enemy = Seen.
+const pcbench::Register pilots("pilot_tick", [](Bench& b) {
+    bench = &b;
+    return [&b] {
+        b.loose("rays") = b.loose("event.SeePlayer") = 0;
+        for (int k = 0; k < 8; ++k) b.loose("wall" + std::to_string(k)) = !b.loose("seen");
+        me_tick_pilot_sight(b.world, b.object("self"));
+        if (b.loose("event.SeePlayer")) b.world.set_object(b.object("self"), "Enemy", b.object("player"));
+    };
+});
 const pcbench::Register last("last_seen", [](Bench& b) {
     bench = &b;
     return [&b] {

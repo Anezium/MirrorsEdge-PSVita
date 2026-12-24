@@ -186,8 +186,7 @@ TEST(me_sp01_td_factories_spawn_possessed_bots_and_helicopter) {
     // A live actor is not a working one. Each native tick of the PC game that is missing here is
     // named once, with its address, whether the report starts before or after the first tick.
     const auto& gaps = w.native_gaps();
-    CHECK(gaps.count("TdVehicle_Helicopter.TickSpecial"));
-    CHECK(gaps.at("TdVehicle_Helicopter.TickSpecial").rfind("PC 0122FB80, ", 0) == 0);
+    CHECK(!gaps.count("TdVehicle_Helicopter.TickSpecial"));
     CHECK(!gaps.count("TdPawn.TickSpecial"));
     CHECK(!gaps.count("TdVehicle_Helicopter.moveToward"));
     std::vector<std::string> lines;
