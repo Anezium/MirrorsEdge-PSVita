@@ -57,6 +57,7 @@ counted on the direct parent too, 7 of 10.
 
 ## Limits and reuse
 - `bIsAccelerating` is never set here: the speed a policeman is given before a jump (0x01233c10) is not in the engine.
+  On the PC only the pursuit cops get it, in chapters 6 to 8.
 - The second policeman of the lift still differs. On the PC he fires a burst that misses at +96 in 6 games of 10. His
   orders come from the script of the level, which is one to four ticks late here: he is not told to walk again in time.
   With the branch that runs a chain of script actions in one tick, he fires at +96 too, in 6 games of 10.
