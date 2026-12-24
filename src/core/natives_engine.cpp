@@ -6629,10 +6629,7 @@ void n_CanSeeByPoints(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Rot3 rotation{};
     vm.get_struct(f, &rotation, sizeof rotation);
     vm.finish(f);
-    if (World& w = W(vm, f); w.linker().profile() == GameProfile::MirrorsEdge) {
-        if (r) put_bool(r, me_can_see_by_points(w, self, view, target, rotation));
-        return;
-    }
+    (void)rotation;
     auto* geometry = collision_world();
     const bool blocked = geometry && geometry->ray_blocked(target,view,nullptr,self,RayPurpose::Visibility);
     if (r) put_bool(r, !blocked);

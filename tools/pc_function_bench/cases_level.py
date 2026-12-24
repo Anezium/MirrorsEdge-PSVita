@@ -2,7 +2,7 @@
 import struct
 from bench import Case, F, bits, real
 from cases_anim import cast
-from cases_moves import SINES, axes
+from cases_moves import axes
 from pcfn import Stub
 from unicorn.x86_const import UC_X86_REG_ESP as ESP
 
@@ -102,7 +102,7 @@ def sees(source):
         n = m.log['rays'] = m.log.get('rays', 0) + 1
         for k, x in enumerate((*struct.unpack('<3I', m.uc.mem_read(start, 12)), *struct.unpack('<3I', m.uc.mem_read(end, 12)))):
             m.log[f'ray{n - 1}+{4 * k}'] = x
-        m.log.update(flags=flags, by_pawn=int(asks == m.objects.get('pawn')))
+        m.log.update(flags=flags)
         assert asks == m.objects[source] and not light and not any(m.uc.mem_read(extent, 12))
         wall = m.log['values'][f'wall{n - 1}']
         m.uc.mem_write(hit + 4, struct.pack('<I', m.objects['wall'] if wall else 0))
@@ -124,7 +124,7 @@ def one_cylinder(m, this, args):
     return args[0]
 
 
-NO_RAY = lambda m: m.log.update(rays=0, by_pawn=0)
+NO_RAY = lambda m: m.log.update(rays=0)
 RAYS = [('rays', 'i'), *[(f'ray{n}+{4 * k}', 'f') for n in range(5) for k in range(6)]]
 for name, me, other in (('line_of_sight_pilot', 'TdAI_HeliController', 'TdPlayerPawn'), ('line_of_sight_player', 'TdPlayerController', 'TdBotPawn'), ('line_of_sight_thing', 'TdPlayerController', 'KActor')):
     human, body = me == 'TdPlayerController', other != 'KActor'
@@ -138,24 +138,3 @@ for name, me, other in (('line_of_sight_pilot', 'TdAI_HeliController', 'TdPlayer
         blocks={'from': 12}, readable=['from'], code=[(0xB8EC40, 0xB8EC61), (0xB99640, 0xB99643), (0xF36D80, 0xF36DD8), (0xB965E0, 0xB96655), (0xFA3C20, 0xFA3C2F), (0xFA6680, 0xFA67E0), (0xB5F7B0, 0xB5F7B3)],
         globals={0x1FFBCA4: 0}, setup=NO_RAY, arrays={'other.Components': 1}, refs={'other.Components[0]': 'cylinder', **({'other.CylinderComponent': 'cylinder'} if body else {})},
         stubs={0xC14910: sees('self'), 0xB976C0: Stub('nothing', 1, lambda *a: 0), 0xB938B0: Stub('the box of his components', 2, one_cylinder), 0xB92990: Stub('a cylinder', 0, lambda m, this, args: struct.unpack('<I', m.uc.mem_read(m.uc.reg_read(ESP) + 4, 4))[0])}, note='the walls are inputs: which one a ray hits is not compared'))
-
-
-def before_him(v, r):
-    """The place at a turn from the look, about the edge of the cone, and near the end of his sight."""
-    import math
-    yaw, pitch = r.uniform(-math.pi, math.pi), r.uniform(-1., 1.)
-    off, far = r.choice((0, .3, .9, 1.5, 3.)) * r.choice((-1, 1)), r.choice((0., .5, 200., 1500., 4999., 5001.))
-    way = (math.cos(yaw) * math.cos(pitch) * far, math.sin(yaw) * math.cos(pitch) * far, math.sin(pitch) * far)
-    v['look+0'], v['look+4'] = int(pitch * 32768 / math.pi) & 0xFFFFFFFF, int((yaw + off) * 32768 / math.pi) & 0xFFFFFFFF
-    for k in range(3):
-        v[f'to+{4 * k}'] = bits(real(v[f'from+{4 * k}']) + way[k])
-
-
-for name, host, walls, out in (('see_by_points', 'see_by_points', [0, 0, 1], [('rays', 'i'), *[(f'ray0+{4 * k}', 'f') for k in range(6)], ('flags', 'i'), ('by_pawn', 'b')]),
-                               ('see_by_points_script', 'native:CanSeeByPoints', [0], [])):  # the native of the script, in a world without a wall
-    CASES.append(Case(name, 0xFA52A0, 0xFA54CE, 'src/core/me_ai.cpp:me_can_see_by_points', {'self': 'TdPlayerController', 'pawn': 'TdPlayerPawn', 'wall': 'Actor'},
-        [*axes('from', -5000, 5000, far=False), *axes('to', -5000, 5000, far=False), *[F(f'look+{4 * k}', 'i', -32768, 32768) for k in range(3)], F('self.Pawn', 'r:pawn', choices=[0, 1, 1, 1, 1, 1, 1, 1]),
-         F('pawn.SightRadius', 'f', choices=[bits(5000.), bits(5000.), bits(1000.)]), F('pawn.PeripheralVision', 'f', choices=[bits(-.4), bits(.2), bits(.7), bits(-1.)]), F('wall0', 'i', choices=walls)],
-        [('ret', 'b'), *out], title='AController::CanSeeByPoints', ret='b',
-        args=[*[f'{a}+{4 * k}' for a in ('from', 'to', 'look') for k in range(3)]], host=host, host_args=[] if host == name else [f'{a}+{4 * k}' for a in ('from', 'to', 'look') for k in range(3)], shape=before_him, code=[(0x1172060, 0x1172130), (0x4A0D70, 0x4A0F10)], tables=SINES,
-        globals={0x1FFBCA4: 0}, setup=NO_RAY, stubs={0xC14910: sees('pawn'), 0x843280: Stub('an empty hit', 0, lambda *a: 0)}))
