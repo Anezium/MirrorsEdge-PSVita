@@ -21,7 +21,7 @@ class ZoneAudioTest(unittest.TestCase):
             (ROOT / "src/core/me_audio_start.h").read_text(encoding="utf-8"),
             session[session.index("void warm_legacy_bank"):session.index("void Sp01VitaSession::prepare_chapter_content")],
             session[session.index("if (edge()) story_->prepare"):session.index("if (options.hud)")],
-            session[session.index("if (!story_->resume_checkpoint"):session.index("// These checkpoints enter")],
+            session[session.index("if (!story_->resume_checkpoint"):session.index("if (story_->streaming->level_loaded(")],
             runtime[runtime.index("bool AudioRuntime::preload_zone"):runtime.index("bool AudioRuntime::warm_bank")],
             cook[cook.index("void add_zone_plans"):cook.index("Totals convert")],
         )
@@ -31,6 +31,10 @@ class ZoneAudioTest(unittest.TestCase):
                 self.assertNotIn(value.lower(), names)
                 self.assertNotRegex(value, r"(?i)SP\d\d|Escape_|Edge_|Stormdrain_|^[\w-]+\.A_")
             self.assertNotRegex(region, r"\bzone\s*[!=]=\s*[1-9]")
+        # The cook knows what plays in a zone: no level names its sounds in the game.
+        story = (ROOT / "src/core/me_sp01.cpp").read_text(encoding="utf-8")
+        for source in (session, story, runtime):
+            self.assertNotRegex(source, r'(?m)^\s*"[\w-]+\.A_\w+\.[^"]+",$')
 
 
 if __name__ == "__main__":

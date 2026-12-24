@@ -96,7 +96,8 @@ public:
     bool shoulders_swapped() const { return shoulders_swapped_; }
     bool sticks_swapped() const { return sticks_swapped_; }
     bool tick(MeWorld& session, const PadSample& sample);
-    void move_by_clip(World& w, Object* pawn, float dt);
+    // True when her clip has just let her go and she flies on with its speed.
+    bool move_by_clip(World& w, Object* pawn, float dt);
     // The pawn whose checkpoint touches the next tick may still undo.
     Object* checkpoint_pawn() const { return checkpoint_pawn_; }
 
@@ -124,6 +125,7 @@ private:
     float last_time_ = 0;
     Vec3 step_{};             // of the clip in the last tick
     uint8_t step_state_ = 0;  // MovementState of that tick
+    bool carried_ = false;    // the clip moved her in the last tick
     uint32_t down_ = 0;  // buttons of the last sample
     uint32_t held_ = 0;  // those whose press was sent and whose release was not
     bool shoulders_swapped_ = false, sticks_swapped_ = false;

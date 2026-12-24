@@ -1588,47 +1588,6 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
         });
     }
     for (const auto& pkg : lk.packages()) pkg->release_bytes();
-    // After_Intro moves the listener to a different roof. Its first ambient
-    // update, music and both sides of the run would otherwise read compressed
-    // waves on the game thread. Warm after releasing package storage.
-    if (auto* audio = audio_instance(vm); audio && audio->ready() && chapter_->id == "SP01a") {
-        audio->preload_optional_cues({
-            "Edge_SB01_Mus_.A_M_SP01A.Music.ambience_01",
-            "Edge_Pt1_Spt.A_VO_SP01_1_CUE.Single.A_VO_SP01_1_2_1_Merc_Cue",
-            "Edge_Pt1_Spt.A_VO_SP01_1_CUE.Single.A_VO_SP01_1_2_2_Merc_Cue",
-            "Edge_Pt1_Aud.A_VO_SP01_1_CUE.Single.A_VO_SP01_1_3_1_Merc_Cue",
-            "Edge_Pt1_Aud.A_Ambience_Wind.Wind.WindHard",
-            "Edge_Pt1_Aud.A_Ambience_Volumes.City.08",
-            "Edge_Pt1_Aud.A_Ambience_Construction.Hammering.Hammering_01",
-            "Edge_Pt1_Aud.A_Ambience_Construction.JackHammer.JackHammer_01",
-            "Edge_Pt1_Aud.A_Ambience_Construction.MetalBults.MetalBults_01",
-            "Edge_Pt1_Aud.A_Ambience_Vehicles.TruckReverse.TruckReverse_01",
-            "Edge_Pt1_Aud.A_Ambience_Vehicles.VehiclePacks.VehiclePack_01",
-            "Edge_Pt1_Aud.A_Prop_AC.A_Prop_ACLargeRattle",
-            "Edge_Pt1.A_Prop_AC.A_Prop_ACLargeRattle",
-            "Edge_Pt1.A_Prop_AC.A_Prop_ACAiry",
-            "Edge_Pt1.A_Prop_AC.A_Prop_ACPipey",
-            "Edge_Pt1.A_Prop_AC.A_Prop_FanLarge200",
-            "Edge_Pt1.A_Prop_AirValve.A_Prop_AirValve",
-            "Edge_Pt1.A_Prop_AirVent.A_Prop_AirVentRattle",
-            "Edge_Pt1_Art.A_Prop_AC.A_Prop_ACSmallRattle",
-            "Edge_Pt1_Art.A_Prop_AirVent.A_Prop_AirVent",
-            "Edge_Pt1_Art.A_Prop_AirVent.A_Prop_AirVentRattle",
-            "Edge_Pt1_Art.A_Prop_AirVent.A_Prop_AirVentTonal",
-            "Edge_Pt1_Art.A_Prop_ElecHum.A_Prop_ElecTransformer",
-            // The first strides, slide and respawn now fire animation notifies.
-            "TdGame.A_Character_Female_01.Body.BodyFall",
-            "TdGame.A_Character_Female_01.Cloth.Run",
-            "TdGame.A_Character_Female_01.Cloth.Walk",
-            "TdGame.A_Material_Footstep.Metal._03_Female_FootStepRun",
-            "TdGame.A_Material_Footstep.Metal._05_Female_FootStepSprintRelease",
-            "TdGame.A_Material_Footstep.Concrete._01_Female_FootStepSneak",
-            "TdGame.A_Material_Footstep.Concrete._05_Female_FootStepSprintRelease",
-            "TdGame.A_Character_Female_01.Oral_Impact.Hard",
-            "TdGame.A_Material_Footstep.Concrete._08_Female_FootStepLandSoft",
-            "TdGame.A_Material_Footstep.Concrete._11_Female_FootStepSlide",
-        });
-    }
     streaming->set_event_sink([this](const StreamingEvent& change) { stream_changed(change); });
     w.kismet()->set_action_observer([this](Object* op, int pin) {
         if (op->package == scene.world.world_info()->package) {
