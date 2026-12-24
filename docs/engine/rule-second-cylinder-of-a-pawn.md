@@ -43,8 +43,15 @@ The flags are read at each sweep, so a dead guard has no second cylinder. A swee
 `actor_sweep_meets_the_second_cylinder_of_a_pawn`: contact at 75, 75 and 60, a miss at 76 to the side, no hit of the
 second cylinder by a ray, by another actor and without its flag. Before the change the first contact was at 60.
 
-The recordings of the PC agree but do not prove the 75. Two policemen come as near as 60, and Faith never nearer than 82
-to one of them. Not played yet.
+MEASURED on the PC (needs/pc-free-list.md, last section, needs commit 225f78b): Faith stops at 75.02 units from a
+policeman who stands still at her height, and at 74.99 to 75.00 while she pushes for 40 ticks against one who stands 12
+lower. The test expects these values. Two policemen come as near as 60 in twelve recordings. Not played yet.
+
+In the squad of `Chase_SolarPanels` a guard ran past Faith within 78 units before. He now takes another way around her, so
+the men stand in other places. Two tests relied on where they stood:
+`me_flight_policemen_do_not_stand_like_boxers` had 32 rows of standing men with its seed, and over six seeds 3 to 107 before
+the change too. It now names a seed with about 100. `me_flight_policemen_aim_with_their_chest` met a man who had just turned
+on the spot, and now leaves out the ten ticks after a turn.
 
 ## Limits and reuse
 Touches and the check of a place before a teleport still use the first cylinder alone. When both cylinders are hit at the

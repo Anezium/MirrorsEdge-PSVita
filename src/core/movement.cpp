@@ -1716,8 +1716,9 @@ struct TdPhysics {
                 w.set_vec(pawn, "RelativeLocation", vsub(h.location, w.get_vec(base, "Location")));
         }
         if (move_trace()) trace_contact("td-move", 0, h, d, velocity());
-        // 00C12CAC..00C12E66: every move that ends at an actor tells him and then the pawn.
-        if (h.hit && h.actor && !w.get_bool(h.actor, "bWorldGeometry")) {
+        // 00C12CAC..00C12E66: every move that ends at an actor tells him and then the pawn. A brush of the level
+        // has no actor here. The PC gives it the WorldInfo, which is world geometry.
+        if (h.hit && h.actor && h.actor->is_a(w.actor_class()) && !w.get_bool(h.actor, "bWorldGeometry")) {
             const bool walking = shape.sweep_batch != 0;
             end_sweeps();
             retail_move_notify_blocking_hit(w, pawn, h);
