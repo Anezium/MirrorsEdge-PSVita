@@ -328,3 +328,100 @@ LAND = [F('self.Landed', 'f', 0, 1, far=False), F('self.IsLanding', 'b'), F('sel
     F(f'self.{k}', 'f', choices=[bits(a), bits(b)]) for k, a, b in (('LandInto', .1, .3), ('LandOut', .4, .5), ('LandOverlap', .6, .3), ('OverlapSize', .12, .2))]
 aim_case('land', 0x1213A50, 0x1213BBF, 'TdAnimNodeLandOffset', LAND, [('self.Aim+4', 'f'), ('self.Landed', 'f'), ('self.IsLanding', 'b'), ('self.LandTimer', 'f')],
          'UTdAnimNodeLandOffset::TickAnim', near={'self.Aim+4': 3e-7}, note='ours takes the sine of a float', ours='src/core/animtree.cpp:4360')
+
+
+# The controls of the bones: one tick each, with the strength of the base class. `strength` is the node that can give it.
+
+def control_case(name, pc, end, cls, inputs, outputs, title, objects=None, code=(), refs=None, stubs=None, arrays=None, globals=None, given=True, **k):
+    strength = [F('self.ControlStrength', 'f', 0, 1, edges=[1e-5], far=False), F('self.StrengthTarget', 'f', 0, 1, far=False), F('self.BlendTimeToGo', 'f', 0, .3, far=False)]
+    node, gives = {}, []
+    if given:
+        node = {'strength': 'TdAnimNodeSequence'}
+        gives = [F('strength.bRelevant', 'b'), F('strength.NodeTotalWeight', 'f', 0, 1.2, far=False)]
+    case(name, pc, end, k.pop('ours', 'src/core/animtree.cpp:6106'), {'self': cls, 'mesh': 'TdSkeletalMeshComponent', 'pawn': 'TdPlayerPawn', **node, **(objects or {})},
+         [F('dt', 'f', .001, .1, far=False), F('self.bSetStrengthFromAnimNode', 'b', choices=[int(given)]), F('self.bInitializedCachedNodeList', 'b', choices=[1])] + strength + gives + list(inputs),
+         [('self.ControlStrength', 'f'), ('self.StrengthTarget', 'f'), ('self.BlendTimeToGo', 'f')] + outputs, host='tick_control', args=['dt', '&mesh'], host_args=['dt'],
+         refs={'mesh.Owner': 'pawn', **({'self.CachedNodeList[0]': 'strength', 'mesh.Animations': 'strength'} if given else {}), **(refs or {})},
+         arrays={**({'self.CachedNodeList': 1} if given else {}), **(arrays or {})}, code=[(0xD132A0, 0xD134B1), (0xD10650, 0xD106B5), *code],
+         stubs={**CASTS, 0x84D560: cast(), **(stubs or {})}, title=title, ignored={'self.SkelComponent': 'the tree knows its mesh', **k.pop('ignored', {})},
+         globals={0x1F78AA0: 0x5A5A5A5A, 0x2020740: 0, 0x2027FD8: 1, **(globals or {})}, scratch={0: 4}, **k)
+
+
+SPEED = [F('self.bScaleByVelocity', 'b'), F('self.MaxVelocity', 'f', 100, 700, far=False), F('self.MinVelocity', 'f', 0, 100, far=False),
+         F('pawn.Velocity+0', 'f', -700, 700), F('pawn.Velocity+4', 'f', -700, 700)]
+ARMS = [F('pawn.MyWeapon', 'r:weapon'), F('weapon.WeaponType', 'y', 0, 2)]
+TURNED = [(f'self.BoneRotation+{n}', 'i') for n in (0, 4, 8)]
+SPRING = [F('pawn.Controller', 'r:pc')] + [F(f'pc.Rotation+{n}', 'i', -70000, 70000, **ANGLE) for n in (0, 4, 8)] + [
+    F('self.SourceAxis', 'y', 0, 2), F('self.AffectedAxis', 'y', 0, 2), F('self.InterpolateTime', 'f', 0, .5, edges=[.03], far=False), F('self.SpringMultiplier', 'f', -1, 1, far=False),
+    F('self.HeavyWeaponModifier', 'f', 0, 2, far=False), F('self.LazyRotation', 'i', -40000, 40000, **ANGLE), F('self.MinAngle', 'i', -4000, 0, far=False), F('self.MaxAngle', 'i', 0, 4000, far=False),
+    F('self.bOnlyPositiveInput', 'b'), F('self.bIgnoreSlomo', 'b', choices=[0]), F('self.bApplyTranslation', 'b', choices=[0]), F('self.bApplyRotation', 'b', choices=[1]),
+    F('pawn.MovementState', 'y', 0, 2), F('pawn.AgainstWallState', 'y', 0, 4), F('pawn.WeaponAnimState', 'y', 0, 4)] + SPEED + ARMS + [F(f'{m}.AimMode', 'y', 0, 4) for m in MODES]
+CODE = [(0x1222750, 0x12227A2), (0x40A2E0, 0x40A303), (0xEEDC10, 0xEEDC30), (0x12B0900, 0x12B0914), (0x12BA920, 0x12BAA50), (0x11F2D70, 0x11F2D76), (0x120CFB0, 0x120CFCF)]
+SPRING_OUT = TURNED + [('self.bApplyRotation', 'b'), ('self.LazyRotation', 'i')]
+MOVES = {f'pawn.Moves[{n}]': f'move{n}' for n in range(3)}
+for given in (False, True):
+    control_case('spring' + '_of_node' * given, 0x1223210, 0x122355C, 'TdSkelControlLazySpring', SPRING, SPRING_OUT, 'UTdSkelControlLazySpring::TickSkelControl' + ', strength of a node' * given,
+                 {'pc': 'TdPlayerController', 'weapon': 'TdWeapon', **MODES}, CODE, MOVES, {0x11F3660: cast(lambda m: 0)}, {'pawn.Moves': 3}, given=given)
+control_case('spring_of_guard', 0x1223210, 0x122355C, 'TdSkelControlLazySpring', [F('pawn.myAnimationController', 'r:mind'), F('mind.bUseLazySpring', 'b'), F('pawn.bDisableSkelControlSpring', 'b')] + SPRING, SPRING_OUT,
+             'UTdSkelControlLazySpring::TickSkelControl, a policeman', {'pawn': 'TdBotPawn', 'pc': 'TdAIController', 'weapon': 'TdWeapon', 'mind': 'TdAIAnimationController', **MODES}, CODE,
+             {**MOVES, 'mind.AiPawn': 'pawn'}, None, {'pawn.Moves': 3}, given=False)
+control_case('shake', 0x1223560, 0x1223765, 'TdSkelControlRandom', [F('seed', 'i', 0, 2000000000), F('self.TimeToUpdate', 'f', -.1, 1, far=False), F('self.Frequency', 'f', 0, 1, far=False),
+             F('self.TargetInterpolationTime', 'f', 0, 1, far=False), F('self.MinAngle', 'i', -4000, 0, far=False), F('self.MaxAngle', 'i', 0, 4000, far=False),
+             F('self.CurrentAngle', 'i', -4000, 4000), F('self.TargetAngle', 'i', -4000, 4000), F('self.LastSign', 'i', -1, 1, far=False), F('self.AffectedAxis', 'y', 0, 2),
+             F('self.bAlwaysSwitchSign', 'b'), F('pawn.WeaponAnimState', 'y', 0, 4)] + SPEED + ARMS,
+             TURNED + [(f'self.{k}', 'i') for k in ('CurrentAngle', 'TargetAngle', 'LastSign')] + [('self.TimeToUpdate', 'f')], 'UTdSkelControlRandom::TickSkelControl',
+             {'weapon': 'TdWeapon'}, [(0x12B0900, 0x12B0914)], stubs={RAND: Stub('rand', 0, rand)}, globals={RAND_IMPORT: RAND})
+EFFECTOR = [(f'self.EffectorLocation+{n}', 'f') for n in (0, 4, 8)]
+control_case('recoil', 0x1222B60, 0x1222BD6, 'TdSkelControlRecoil', [F('self.RecoverDelay', 'f', -.01, .2, far=False), F('self.EffectorLocation+0', 'f', -1, 12),
+             F('self.InterpFactor', 'f', 0, 20), F('self.MinInterpValue', 'f', 0, 1)], EFFECTOR[:1] + [('self.RecoverDelay', 'f')], 'UTdSkelControlRecoil::TickSkelControl')
+
+
+# The hand on a wall. The matrix of the mesh is the one of the pawn: it stands at a place and looks in a direction.
+def wall_shape(v, r):
+    yaw = v['pawn.Rotation+4'] = r.randrange(-32768, 32768, 4) & 0xFFFFFFFF  # a step of the table of sines
+    yaw = (yaw & 0xFFFF) * math.pi / 32768
+    x, y, z = (real(v[f'pawn.Location+{n}']) for n in (0, 4, 8))
+    rows = [math.cos(yaw), math.sin(yaw), 0, 0, -math.sin(yaw), math.cos(yaw), 0, 0, 0, 0, 1, 0, x, y, z, 1]
+    v.update({f'mesh.LocalToWorld+{4 * n}': bits(a) for n, a in enumerate(rows)})
+    for n in (0, 4, 8):
+        low, high = sorted(r.uniform(-60, 60) for _ in range(2))
+        v[f'self.MinLocation+{n}'], v[f'self.MaxLocation+{n}'] = bits(low), bits(high)
+        at = real(v[f'pawn.Location+{n}'])
+        for hand in ('Left', 'Right'):
+            v[f'pawn.AgainstWall{hand}Hand+{n}'] = bits(at + r.uniform(-60, 60))
+        if r.random() < .2:  # it is there already
+            v[f'self.EffectorLocation+{n}'] = v[f'self.TargetLocation+{n}']
+
+
+def inverse(m, this, args):
+    import numpy as np
+    a = np.array(struct.unpack('<16f', m.uc.mem_read(this, 64))).reshape(4, 4)
+    m.uc.mem_write(args[0], struct.pack('<16f', *np.linalg.inv(a).ravel()))
+    return args[0]
+
+
+def vectors(name, lo, hi, **k):
+    return [F(f'{name}+{n}', 'f', lo, hi, far=False, **k) for n in (0, 4, 8)]
+
+
+WALL = [F('self.bLeftHand', 'b')] + sum((vectors(f'self.{k}', -60, 60) for k in ('EffectorLocation', 'TargetLocation', 'MinLocation', 'MaxLocation')), []) + vectors('self.HandOffset', -5, 5) + [
+    F('self.EffectorLocationSpace', 'y', 0, 6), F('pawn.Rotation+0', 'i', choices=[0]), F('pawn.Rotation+4', 'i', -32768, 32767), F('pawn.Rotation+8', 'i', choices=[0])] + vectors('pawn.Location', -20000, 20000) + vectors(
+    'pawn.AgainstWallLeftHand', -20000, 20000) + vectors('pawn.AgainstWallRightHand', -20000, 20000) + [F(f'mesh.LocalToWorld+{4 * n}', 'f') for n in range(16)]
+PLAIN = [F(f'{k}+{n}', 'f', choices=[bits(a)]) for k, a in (('pawn.PrePivot', 0.), ('pawn.DrawScale3D', 1.), ('mesh.Scale3D', 1.), ('mesh.Translation', 0.)) for n in (0, 4, 8)] + [
+    F(k, 'f', choices=[bits(1.)]) for k in ('pawn.DrawScale', 'mesh.Scale')] + [F(f'mesh.Rotation+{n}', 'i', choices=[0]) for n in (0, 4, 8)]
+WALL_OUT = EFFECTOR + [(f'self.TargetLocation+{n}', 'f') for n in (0, 4, 8)] + [('self.EffectorLocationSpace', 'y')]
+for free in (False, True):
+    control_case('wall_hand' + '_off' * free, 0x12246B0, 0x12249A7, 'TdSkelControlAgainstWall', [F('pawn.AgainstWallState', 'y', *((0, 0) if free else (0, 4)))] + WALL + PLAIN, WALL_OUT,
+                 'UTdSkelControlAgainstWall::TickSkelControl' + ', the hand is not on a wall' * free, code=[(0x1171800, 0x1171960)], shape=wall_shape, globals={0x1F75D2C: bits(7.)},
+                 stubs={0x44A940: Stub('inverse of a matrix', 1, inverse)}, **({} if free else {
+                     'near': {k: 5e-3 for k, _ in WALL_OUT[:6]}, 'note': 'the place of the wall goes through a matrix on the PC and through rotations here'}))
+
+HAND = [F('self.bCached', 'b', choices=[1]), F('self.bDisable', 'b'), F('pawn.MyWeapon', 'r:weapon'), F('hand.bPropagateSetActive', 'b', choices=[0]),
+        F('hand.NextControl', 'r:hand', choices=[0]), F('hand.BlendInTime', 'f', 0, .5, far=False), F('hand.BlendOutTime', 'f', 0, .5, far=False),
+        F('hand.ControlStrength', 'f', 0, 1), F('hand.StrengthTarget', 'f', 0, 1), F('hand.BlendTimeToGo', 'f', 0, 1)]
+for name, guard, who, more in (('grip', 0, 'TdPlayerPawn', [F('weapon.WeaponType', 'y', 0, 3), F('pawn.WeaponAnimState', 'y', 0, 6)]), ('grip_of_guard', 1, 'TdBotPawn', [F('pawn.bEnableInverseKinematics', 'b')])):
+    case(name, 0x12128C0, 0x1212976, 'src/core/animtree.cpp:2190', {'self': 'TdAnimNodeIKEffectorController', 'hand': 'TdSkelControlLimb', 'pawn': who, 'weapon': 'TdWeapon'},
+         [F('dt', 'f', .001, .1), F('policeman', 'i', choices=[guard])] + HAND + more, [(f'hand.{k}', 'f') for k in ('ControlStrength', 'StrengthTarget', 'BlendTimeToGo')], host='tick_grip',
+         args=['dt', 'dt'], host_args=[], refs={'self.PawnOwner': 'pawn', 'self.LeftHandLocalIKController': 'hand'}, code=[(0xD0FCA0, 0xD0FCF1)],
+         stubs={0x11F3660: cast(lambda m, g=guard: g), 0xCEDEF0: Stub('give weight to the children', 2, lambda *a: 0)}, globals={0x2027FD8: 1},
+         title='UTdAnimNodeIKEffectorController::TickAnim' + ', a policeman' * guard)

@@ -203,4 +203,65 @@ const pcbench::Register active("set_active_move", [](Bench& b) {
         b.loose("ret") = read_int(node, f.active_child) != before;
     };
 });
+
+// One tick of a control of a bone, by the walk that ticks the controls of a tree. `strength` is a node that gives the strength.
+const pcbench::Register control("tick_control", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    auto& im = tree->im;
+    auto* c = b.object("self");
+    using Limb = AnimTreeRuntime::Impl::LimbControl;
+    const bool springs = class_is(c, "TdSkelControlLazySpring");
+    im.component = b.object("mesh");
+    im.weapon_type = {};
+    im.spring_disabled = prop(im.owner, "bDisableSkelControlSpring");
+    im.td_bot = b.objects.count("mind") != 0;
+    std::vector<int> gives;
+    if (auto found = b.objects.find("strength"); found != b.objects.end()) {
+        im.nodes = {found->second};
+        im.node_props[0].tick = new AnimTreeRuntime::Impl::TickProps(found->second);
+        gives = {0};
+    }
+    bind_control_fields(&im, c, springs);
+    if (springs || class_is(c, "TdSkelControlRandom")) {
+        im.turn_controls.push_back({c, 0, springs, true, gives});
+    } else {
+        const bool recoil = class_is(c, "TdSkelControlRecoil"), wall = class_is(c, "TdSkelControlAgainstWall");
+        Limb limb{c, recoil ? Limb::Kind::Recoil : wall ? Limb::Kind::Wall : Limb::Kind::Script, {}, false, false,
+                  prop(c, "EffectorLocation"), prop(c, "EffectorLocationSpace"), {}, gives, 0.f, 0.f};
+        limb.delay = prop(c, "RecoverDelay");
+        limb.target = prop(c, "TargetLocation");
+        im.limb_controls.push_back(limb);
+        static MeshEntry straight;
+        im.mesh_entry = &straight;
+    }
+    return [&b, tree, c] {
+        auto& im = tree->im;
+        im.node_relevant = {uint8_t(read_bool(im.nodes[0], im.node_props[0].tick->relevant))};
+        core_natives_seed(b.loose("seed"));
+        for (auto& limb : im.limb_controls) {
+            if (limb.kind != Limb::Kind::Wall) continue;
+            limb.left = get_bool(c, "bLeftHand");
+            limb.low = get_vec(c, "MinLocation"), limb.high = get_vec(c, "MaxLocation"), limb.offset = get_vec(c, "HandOffset");
+        }
+        me_tick_controls(&im, b.number("dt"));
+    };
+});
+
+// The node that holds the left hand at a weapon.
+const pcbench::Register grip("tick_grip", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    auto& im = tree->im;
+    auto* hand = b.object("hand");
+    im.td_bot = b.loose("policeman");
+    im.grip_node = 0;
+    im.grip_off = prop(im.nodes[0], "bDisable");
+    bind_control_fields(&im, hand, false);
+    return [&b, tree, hand] {
+        AnimTreeRuntime::Impl::LimbControl limb{};
+        limb.object = hand;
+        limb.blend_in = std::max(get_float(hand, "BlendInTime"), 0.f), limb.blend_out = std::max(get_float(hand, "BlendOutTime"), 0.f);
+        tree->im.td_bot = b.loose("policeman");
+        tick_grip(&tree->im, limb);
+    };
+});
 }  // namespace
