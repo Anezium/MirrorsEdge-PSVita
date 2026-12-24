@@ -19,6 +19,7 @@
 #include "core/me_trace.h"
 #include "core/movement.h"
 #include "core/ue_math.h"
+#include "me_opening_locks.h"
 #include "test.h"
 
 using namespace amr;
@@ -46,6 +47,7 @@ void check_sp00_arc(int hz, int run_ticks, const char* data, const char* alc, in
     std::string why;
     if (!session.prepare(alc, why)) throw std::runtime_error(why);
     const auto game = session.start();
+    me_keep_tutorial_input(session.world);
     auto* pawn = game.pawn;
     CHECK(game.error.empty() && pawn && game.player_input);
     if (!game.error.empty() || !pawn || !game.player_input) return;
@@ -237,6 +239,7 @@ TEST(me_parkour_sp00_mesh_offset_recovery) {
         std::string why;
         if (!session.prepare(alc, why)) throw std::runtime_error(why);
         auto* pawn = session.start().pawn;
+        me_keep_tutorial_input(session.world);
         auto& w = session.world;
         auto* first = apt::property(pawn, "Mesh1p").object();
         auto* third = apt::property(pawn, "Mesh3p").object();
@@ -295,6 +298,7 @@ static void check_coil_boost(const char* data, const char* alc, int hz, bool cei
     std::string why;
     if (!session.prepare(alc, why)) throw std::runtime_error(why);
     const auto game = session.start();
+    me_keep_tutorial_input(session.world);
     auto& w = session.world;
     auto* pawn = game.pawn;
     if (!pawn || !game.error.empty()) throw std::runtime_error("SP00 coil start failed");
@@ -381,6 +385,7 @@ static void check_sp00_air_turn(const char* data, const char* alc, int hz, AirTu
     std::string why;
     if (!session.prepare(alc, why)) throw std::runtime_error(why);
     const auto game = session.start();
+    me_keep_tutorial_input(session.world);
     auto& w = session.world;
     auto* pawn = game.pawn;
     if (!pawn || !game.error.empty()) throw std::runtime_error("SP00 turn start failed");
@@ -482,6 +487,7 @@ static void check_sp00_run_input(const char* data, const char* alc, int hz) {
     std::string why;
     if (!session.prepare(alc, why)) throw std::runtime_error(why);
     const auto game = session.start();
+    me_keep_tutorial_input(session.world);
     auto* pawn = game.pawn;
     auto* pc = game.player_controller;
     if (!game.error.empty() || !pawn || !game.player_input || !pc) throw std::runtime_error("SP00 run start failed");
@@ -583,6 +589,7 @@ static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, 
     std::string why;
     if (!session.prepare(alc, why)) throw std::runtime_error(why);
     const auto game = session.start();
+    me_keep_tutorial_input(session.world);
     auto* pawn = game.pawn;
     if (!game.error.empty() || !pawn || !game.player_input) throw std::runtime_error("SP00 ledge start failed");
     auto& w = session.world;
@@ -787,6 +794,7 @@ TEST(me_parkour_sp00_volume_underside) {
     std::string why;
     if (!session.prepare(alc, why)) throw std::runtime_error(why);
     const auto game = session.start();
+    me_keep_tutorial_input(session.world);
     auto* pawn = game.pawn;
     if (!game.error.empty() || !pawn) throw std::runtime_error("SP00 ledge start failed");
     auto& w = session.world;
@@ -823,6 +831,7 @@ static void check_sp00_gap_press(const char* data, const char* alc, int hz, GapP
     std::string why;
     if (!session.prepare(alc, why)) throw std::runtime_error(why);
     const auto game = session.start();
+    me_keep_tutorial_input(session.world);
     auto* pawn = game.pawn;
     if (!game.error.empty() || !pawn || !game.player_input) throw std::runtime_error("SP00 gap start failed");
     auto& w = session.world;
@@ -973,6 +982,7 @@ static void check_sp00_roof_run(const char* data, const char* alc, int hz, float
     std::string why;
     if (!session.prepare(alc, why)) throw std::runtime_error(why);
     const auto game = session.start();
+    me_keep_tutorial_input(session.world);
     auto* pawn = game.pawn;
     CHECK(game.error.empty() && pawn && game.player_input);
     if (!game.error.empty() || !pawn || !game.player_input) return;
@@ -1083,6 +1093,7 @@ static void check_sp00_traversal(const char* data, const char* alc, int hz, int 
     std::string why;
     if (!session.prepare(alc, why)) throw std::runtime_error(why);
     const auto game = session.start();
+    me_keep_tutorial_input(session.world);
     auto& w = session.world;
     auto* pawn = game.pawn;
     CHECK(game.error.empty() && pawn && game.player_input);
@@ -1187,6 +1198,7 @@ static void check_sp00_curb(const char* data, const char* alc, int hz) {
     std::string why;
     if (!session.prepare(alc, why)) throw std::runtime_error(why);
     const auto game = session.start();
+    me_keep_tutorial_input(session.world);
     auto& w = session.world;
     auto* pawn = game.pawn;
     CHECK(game.error.empty() && pawn && game.player_input);
@@ -1492,6 +1504,7 @@ static void check_story_inputs(int hz) {
     if (!game.error.empty() || !game.pawn || !game.player_controller) return;
     auto& w = session.scene.world;
     without_intro(w);
+    me_keep_story_input(w);
     PadSample pad{};
     pad.dt = 1.f / hz;
     auto& k = *w.kismet();
@@ -1578,6 +1591,7 @@ static void check_story_roof_run(const char* data, const char* stage, int hz) {
     if (!game.error.empty() || !game.pawn || !game.player_controller) return;
     auto& w = session.scene.world;
     without_intro(w);
+    me_keep_story_input(w);
     const auto start = w.get_vec(game.pawn, "Location");
     auto pos = start;
     bool jumped = false, crouched = false, slid = false;
