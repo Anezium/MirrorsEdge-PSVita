@@ -262,3 +262,78 @@ case('path_aim', 0x12349E0, 0x1234D10, 'src/core/me_path.cpp path_aim', {'pawn':
      [(f'pawn.aimPos+{4 * k}', 'f') for k in range(3)], title='ATdBotPawn::GetAimPos (our name), the place he steers to', this='pawn', args=['&yaw', '&point', 'away'], host_args=[], shape=on_his_leg,
      refs={'pawn.myController': 'bot', 'bot.Pawn': 'pawn', 'bot.RouteCache[0]': 'node'}, arrays={'bot.RouteCache': 1}, blocks={'point': 12, 'yaw': 4}, code=[(0x11E7FD0, 0x11E800E), (0x116E670, 0x116E6CE)],
      ignored={'yaw+0': 'the yaw of the way to the place, which ours takes later'}, note='ours writes the place in walk_toward')
+
+
+# Lining up with a jump or a vault.
+NAME[0x1018] = 'SetWalking'
+SET_WALKING = {0x1FF9250: 0x1018, 0x1FF9254: 0}
+
+
+def route_case(head, second):
+    """Three nodes ahead of him. The classes of the first two change the rule."""
+    kinds = {'node0': head, 'node1': second, 'node2': 'TdMoveNode_Vault'}
+    casts = {k: (c, 'TdMoveNode' if c.startswith('TdMoveNode') else '') for k, c in kinds.items()}
+
+    def cast(name):
+        return path_cast(name, *[k for k, c in casts.items() if name in c])
+    objects = {'pawn': 'TdBotPawn', 'bot': 'TdAIController', **kinds}
+    inputs = [*[x for a in ('pawn.Location', 'bot.Destination', *(f'node{n}.Location' for n in range(3))) for x in axes(a, -5000, 5000, far=False)], *axes('pawn.DirectionOfMovement', -1, 1, far=False),
+              F('pawn.CurrentWalkingState', 'y', choices=[0, 1, 2, 3, 4]), *[F(f'node{n}.bNeedsVelocityToTrigger', 'b') for n in range(3)], *[F(f'node{n}.bIsSpecialMove', 'b') for n in range(3)],
+              *[F(f'{k}.bForceWalkToStartNode', 'b', choices=[0, 0, 0, 1]) for k, c in kinds.items() if c.startswith('TdMoveNode')]]
+    return dict(objects=objects, inputs=inputs, refs={'pawn.myController': 'bot', 'pawn.Controller': 'bot', 'bot.Pawn': 'pawn', 'bot.myPawn': 'pawn', **{f'bot.RouteCache[{n}]': f'node{n}' for n in range(3)}},
+                arrays={'bot.RouteCache': 3}, stubs={0x11EB960: cast('TdMoveNode_GrabHeave'), 0x11EB900: cast('TdMoveNode')})
+
+
+def corner(v, r):
+    """Legs and corners near the limits."""
+    if r.random() < .1:
+        return
+    a, at = r.uniform(-math.pi, math.pi), [real(v[f'pawn.Location+{4 * k}']) for k in range(3)]
+    a0 = a
+    for n, lengths in enumerate(((250., 350., 450., 520.), (280., 330., 380., 430., 480., 520.), (300.,))):
+        d = r.choice((r.choice(lengths) + r.uniform(-30, 30), r.uniform(3, 60), r.uniform(5, 600))) if n == 0 else r.choice(lengths) + r.uniform(-30, 30)
+        at = [at[0] + math.cos(a) * d, at[1] + math.sin(a) * d, at[2] + r.choice((0., r.uniform(-40, 40)))]
+        for k in range(3):
+            v[f'node{n}.Location+{4 * k}'] = bits(at[k])
+            if n == 0:
+                v[f'bot.Destination+{4 * k}'] = bits(at[k])
+        a += r.choice((0., math.acos(r.choice((.7, .5, .2, -.1, -.3, -.5))) * r.choice((1, -1)) + r.uniform(-.05, .05), r.uniform(-math.pi, math.pi)))
+    b = a0 + r.choice((0., r.uniform(-.4, .4), r.uniform(-math.pi, math.pi)))
+    v['pawn.DirectionOfMovement+0'], v['pawn.DirectionOfMovement+4'], v['pawn.DirectionOfMovement+8'] = bits(math.cos(b)), bits(math.sin(b)), 0
+    v['node1.bNeedsVelocityToTrigger'] = int(r.random() < .85)
+
+
+def distance_and_way(v, r):
+    corner(v, r)
+    d = [real(v[f'bot.Destination+{4 * k}']) - real(v[f'pawn.Location+{4 * k}']) for k in range(3)]
+    for k in range(3):
+        v[f'delta+{4 * k}'] = bits(d[k])
+    v['away'] = bits(math.hypot(*d))
+    if r.random() < .7:
+        v['pawn.CurrentWalkingState'], v['pawn.VelocityMagnitude'] = 2, bits(r.uniform(0, 260))
+
+
+KINDS = (('PathNode', 'TdMoveNode_Vault', ''), ('TdMoveNode_GrabHeave', 'TdMoveNode_Vault', '_grab'), ('TdMoveNode_Vault', 'TdMoveNode_GrabHeave', '_vault'))
+for _head, _second, _tail in KINDS:
+    c = route_case(_head, _second)
+    case('forced_to_walk' + _tail, 0x11ED320, 0x11ED909, 'src/core/me_path.cpp forced_to_walk', c['objects'], [F('i', 'i', choices=[0, 0, 1]), *c['inputs']], [('ret', 'b')],
+         title='ATdAIController::IsForcedToWalkToNextNode', this='bot', args=['i'], host='forced_to_walk', host_args=[], ret='b', shape=corner, refs=c['refs'], arrays=c['arrays'], stubs=c['stubs'],
+         code=[(0x11E7C00, 0x11E7C9B)], note=f'a route of {_head}, {_second} and a vault')
+    case('line_up' + _tail, 0x1234200, 0x123443A, 'src/core/me_path.cpp line_up', c['objects'],
+         [*axes('delta', -500, 500, far=False), F('away', 'f', 0, 600, edges=[250], far=False), *c['inputs'], F('bot.bIsWalkingToNode', 'b'), F('bot.bWaitForRotation', 'b', choices=[0, 0, 0, 1]), F('bot.MoveTimer', 'f', 0, 10, far=False),
+          F('pawn.bIsWalking', 'b'), F('pawn.MovementState', 'y', choices=[1, 1, 1, 2]), F('pawn.VelocityMagnitude', 'f', 0, 600, far=False), F('pawn.AnimationWalkSpeed', 'f', 100, 200, far=False),
+          *[F(f'pawn.{f}+{4 * k}', 'f', choices=[bits(100.)]) for f in ('Acceleration', 'Velocity') for k in range(3)], F('pawn.CurrentRotationSpeed', 'i', -900, 900)],
+         [('bot.bIsWalkingToNode', 'b'), ('bot.bWaitForRotation', 'b'), ('bot.MoveTimer', 'f'), ('pawn.CurrentRotationSpeed', 'i'), ('event.SetWalking', 'i'), ('given.SetWalking', 'i'),
+          *[(f'pawn.{f}+{4 * k}', 'f') for f in ('Acceleration', 'Velocity') for k in range(3)]],
+         title='ATdBotPawn::UpdateWalkingToNode (our name), lining up with a jump or a vault', this='pawn', args=['&delta', 'away'], host='line_up', host_args=[], shape=distance_and_way, refs=c['refs'], arrays=c['arrays'],
+         stubs={**c['stubs'], **SCRIPT}, blocks={'delta': 12}, globals=SET_WALKING, code=[(0x11E7C00, 0x11E7C9B), (0x11E7E40, 0x11E7E5C), (0x11EE270, 0x11EE3D3), (0x11ED320, 0x11ED909), (0x12B1730, 0x12B1742)],
+         note=f'a route of {_head}, {_second} and a vault')
+
+case('passed_move_node', 0x123B270, 0x123B3EF, 'src/core/me_path.cpp passed_move_node', {'node': 'TdMoveNode_Vault', 'pawn': 'TdBotPawn'},
+     [*[x for a in ('next', 'node.Location', 'pawn.Location') for x in axes(a, -5000, 5000, far=False)], *axes('pawn.Velocity', -600, 600, far=False), *[F(f'pawn.Rotation+{4 * k}', 'i', -70000, 70000) for k in range(3)]],
+     [('ret', 'b')], title='ATdMoveNode::HasPassed (our name), he has passed the node of a jump or a vault', this='node', args=['&pawn', '&next'], host_args=[], ret='b', blocks={'next': 12},
+     code=[(0x4250E0, 0x42519E), (0x1172060, 0x117208E), (0x4A0D70, 0x4A0F10)], tables={SINES: SINE_TABLE})
+case('facing_wanted', 0xF2E980, 0xF2E9BB, 'src/core/me_path.cpp facing_wanted', {'pawn': 'TdBotPawn'},
+     [F('pawn.DesiredRotation+4', 'i', -70000, 70000), F('pawn.Rotation+4', 'i', -70000, 70000), F('pawn.AllowedYawError', 'i', 0, 4000)], [('ret', 'b')],
+     title='APawn::ReachedDesiredRotation', this='pawn', args=[], ret='b', host_args=[],
+     shape=lambda v, r: v.update({'pawn.DesiredRotation+4': (v['pawn.Rotation+4'] + r.choice((1, -1)) * v['pawn.AllowedYawError'] + r.choice((0, 1, -1, 65536))) & 0xFFFFFFFF}) if r.random() < .7 else None)

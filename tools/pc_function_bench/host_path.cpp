@@ -27,6 +27,18 @@ const pcbench::Register turn("turn_running", [](Bench& b) {
 const pcbench::Register colleague("colleague_stands", [](Bench& b) {
     return [&b] { b.loose("ret") = me_colleague_stands_at(b.world, b.object("self"), vector(b, "point")); };
 });
+const pcbench::Register forced("forced_to_walk", [](Bench& b) {
+    return [&b] { b.loose("ret") = forced_to_walk(b.world, b.object("bot"), int(b.loose("i"))); };
+});
+const pcbench::Register lining("line_up", [](Bench& b) {
+    return [&b] { line_up(b.world, b.object("bot"), b.object("pawn"), vector(b, "delta"), b.number("away")); };
+});
+const pcbench::Register passed("passed_move_node", [](Bench& b) {
+    return [&b] { b.loose("ret") = passed_move_node(b.world, b.object("pawn"), b.object("node"), vector(b, "next")); };
+});
+const pcbench::Register facing("facing_wanted", [](Bench& b) {
+    return [&b] { b.loose("ret") = facing_wanted(b.world, b.object("pawn")); };
+});
 #endif
 Vec3 aim_of(Vec3 (*f)(World&, Object*, Object*, Vec3, Vec3, float), Bench& b) {
     return f(b.world, b.object("bot"), b.object("pawn"), b.world.get_vec(b.object("pawn"), "Location"), vector(b, "point"), b.number("away"));
