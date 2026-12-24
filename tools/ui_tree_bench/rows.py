@@ -11,6 +11,7 @@ import pathlib, re, struct, sys
 from bench import Tree
 
 KIND, FIELDS, GET, EXPORT = 'UUIResourceDataProvider', 0xCCDDE0, 0xCB36B0, 0x140
+ALL_FIELDS, RESOLVE = 0xCD1B80, 0xCD50E0
 OWN_FIELDS, GOALS, GOAL_FIELD, FROM_SET_TEXT = (0x1286D70, 0x1288780, 0x12881E0), 'UUIDataStore_TdGameObjectivesData', 0x12883E0, 0x128D460
 SPECIAL, RESULT = 0x12979C0, 'UTdTTResult'
 BEATEN = (2, 4, 8, 0x10, 0x20, 0x40)
@@ -101,7 +102,8 @@ def compare(path):
         pc.name(name)
     texts = {tuple(r[1:4]): r[4] for r in rows if r[0] == 'text'}
     pc.answer(0x10E41D0, 6, lambda a: give(a[0], texts.get((pc.text(a[3]), pc.text(a[1]), pc.text(a[2])), '?')), 0)
-    pc.answer(0xCD1B80, 1, lambda a: 0, 4)  # the lists of a store, compared elsewhere
+    pc.answer(0xCC82A0, 1, lambda a: 0, 4)  # the script event of the class above, which adds nothing
+    pc.answer(0xCD46C0, 2, lambda a: 1 if there[0] else 0, 8)  # is there a list of this name
     pc.answer(0xCB5950, 2, lambda a: 0, 8)  # the way of the class above, compared by paths.py
 
     def track_cell(a):  # field, tag, row, value, -1: a row of a list is compared on its own
@@ -114,7 +116,9 @@ def compare(path):
         put = at if name == 'full' else at + 4
         pc.write(put, '<III', *(pc.string(who) if who else (0, 0, 0)))
         pc.write(at + (0x14 if name == 'full' else 0x10), '<I', int(time)), pc.write(at + (0x2C if name == 'full' else 0x14), '<I', int(rating))
-    pc.answer(0xCCFF40, 3, lambda a: pc.write(a[1], '<III', pc.new('<%dI' % len(tracks), *tracks) if tracks else 0, len(tracks), len(tracks)) or 0, 12)
+    sizes = {}
+    pc.answer(0xCCFF40, 3, lambda a: pc.write(a[1], '<III', pc.new('<%dI' % max(1, sizes[pc.read(a[0], '<I')]), *[1] * max(1, sizes[pc.read(a[0], '<I')])),
+                                              *[sizes[pc.read(a[0], '<I')]] * 2) or 0 if sizes else pc.write(a[1], '<III', pc.new('<%dI' % len(tracks), *tracks) if tracks else 0, len(tracks), len(tracks)) or 0, 12)
     pc.mark()
 
     fresh, lists = True, {}
@@ -231,8 +235,26 @@ def compare(path):
             mine = [str(int(answer != 0)), str(pc.read(value + 8, '<B')), str(int(pc.read(value + 0x18, '<I') != 0)),
                     "'" + (pc.text(data) if size else '')]
             theirs = row[2:]
+        elif row[0] == 'all_fields':
+            pc.reset()
+            o, held = pc.alloc(0x200), [one.rsplit(':', 2) for one in row[1:]]
+            pc.uc.mem_write(o, bytes(0x200))
+            for name, _, count in held:
+                sizes[pc.name(name)] = int(count)
+            pc.write(o + 0x7C, '<III', pc.new('<%dI' % (6 * len(held)), *[x for h in held for x in (pc.name(h[0]), 0, 0, 0, 0, 0)]) if held else 0, len(held), len(held))
+            at = pc.new('<III', 0, 0, 0)
+            pc.call(ALL_FIELDS, o, at)
+            data, count = pc.read(at, '<II')
+            mine = ['%s:%d:%d' % (pc.names[pc.read(data + 24 * i, '<I')], pc.read(data + 24 * i + 8, '<B'), pc.read(data + 24 * i + 16, '<I')) for i in range(count)]
+            theirs = row[1:]
+            sizes.clear()
+        elif row[0] == 'resolve':
+            there[0], at = int(row[2]), pc.new('<II', 0, 0)
+            pc.call(RESOLVE, o, at, pc.new('<III', *(pc.string(row[1]) if row[1] else (0, 0, 0))))
+            mine, theirs = [str(int(pc.read(at, '<II') == (o, o + 0x78)))], row[3:]
         elif row[0] == 'own_fields':
             at, o = pc.new('<III', 0, 0, 0), pc.alloc(0x200)
+            pc.uc.mem_write(o, bytes(0x200))
             pc.call(OWN_FIELDS[int(row[1])], o, at)
             data, count = pc.read(at, '<II')
             mine = ['%s:%d' % (pc.names[pc.read(data + 24 * i, '<I')], pc.read(data + 24 * i + 8, '<B')) for i in range(count)]

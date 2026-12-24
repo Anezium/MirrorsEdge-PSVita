@@ -415,6 +415,15 @@ int ui_row_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int coun
         ui::provider(stores[i]).initialize(runtime, stores[i]);
         std::vector<ui::Field> all;
         ui::provider(stores[i]).fields(runtime, stores[i], all);
+        std::printf("all_fields");
+        for (const auto& one : all)
+            if (one.type == ui::FieldType::ProviderCollection) std::printf("\t%s:%d:%d", one.name.c_str(), int(one.type), int(one.providers.size()));
+        std::printf("\n");
+        for (const char* name : {"TdMaps", "tdmaps", "Objectives", "TdArtworkUnlocks", "Nothing", ""}) {
+            bool there = false;
+            for (const auto& one : all) there |= one.type == ui::FieldType::ProviderCollection && ui::same_text(one.name, name);
+            std::printf("resolve\t%s\t%d\t%d\n", name, int(there), int(ui::provider(stores[i]).resolve_list(runtime, stores[i], name) == stores[i]));
+        }
         std::printf("own_fields\t%d", i);
         for (const auto& one : all)
             if (one.type != ui::FieldType::ProviderCollection) std::printf("\t%s:%d", one.name.c_str(), int(one.type));
