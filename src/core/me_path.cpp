@@ -157,26 +157,45 @@ struct Leaving {
     }
 };
 
-// TdReachSpec::CostFor (0123CFF0). The radius, flags and current limits
+// TdReachSpec::CostFor (0123CFF0) and GetDefaultCostFor (01242770). The radius, flags and current limits
 // apply to the querying pawn. Extra and transient costs belong to the node.
 struct Travel {
     World& w;
     Object *bot, *pawn, *anchor, *goal, *limits;
     Vec3 origin, size;
+    double goal_height, off_goal;  // of the place he looks for. Floors are often 200 apart, the limit itself
     int fall_speed;
     int capabilities;
     bool safer;
     apt::Value old_path;
     std::optional<path::TravelInputs> inputs;
+    Object* player_node = nullptr;  // for the safer paths alone
+    Vec3 last_seen{};
 
     Travel(World& world, Object* who, Object* p, Object* start, Object* target, Vec3 finish)
         : w(world), bot(who), pawn(p), anchor(start), goal(target), limits(w.get_object(bot, "PathLimits")),
           origin(w.get_vec(pawn, "Location")), size(actor_shape(w, pawn).half_extent),
+          goal_height(w.get_vec(bot, "PathfindingGoalPos").z), off_goal(std::fabs(double(origin.z) - goal_height)),
           fall_speed(path::fall_speed(w, pawn)),
           capabilities(path::capabilities(w, pawn)),
           safer(w.get_bool(bot, "bUseSaferPaths")), old_path(apt::property(bot, "OldPath")) {
         if (limits && (!w.get_bool(limits, "bEnabled") || me_inside_path_limits(w, limits, finish)))
             limits = nullptr;
+        if (auto* manager = safer ? w.get_object(bot, "AIManager") : nullptr) {
+            player_node = w.get_object(manager, "PlayerNavigationPoint");
+            last_seen = w.get_vec(manager, "LastSeenLocation");
+        }
+    }
+
+    // A safer path keeps away from the nodes that see the player: 0 closes the link.
+    int exposure(Object* spec, Object* to, Vec3 end) const {
+        const float away = distance(end, last_seen);
+        const int factor = away < 400.f ? 0 : away < 1000.f ? 3 : away < w.get_float(spec, "ExposureDistanceLimit") ? 2 : 1;
+        if (factor == 1) return 1;
+        const auto seen = apt::property(to, "CanSeeMePoints");
+        for (int i = 0, n = seen.array().num; i < n; ++i)
+            if (seen.element(i).object() == player_node) return factor;
+        return 1;
     }
 
     // Keep the edge loop and its most frequent tests together. The
@@ -214,12 +233,11 @@ struct Travel {
             const float dot = std::clamp(dir.x*prior.x + dir.y*prior.y, 0.f, 1.f);
             total += int(edge.turn.number<direct>(w, spec) * (1.f - dot*dot));
         }
-        if (end.z - origin.z > 200.f) total += edge.height_diff.number<direct>(w, spec);
+        if (std::fabs(double(end.z) - goal_height) - off_goal > 200.) total += edge.height_diff.number<direct>(w, spec);
         if (flags & 8) total += edge.jump.number<direct>(w, spec);
+        const int64_t own = total;
         if (!safer && from == anchor && (inputs ? inputs->distance : w.get_float(bot, "EnemyDistance")) > 800.f) {
-            const auto v = w.get_vec(pawn, "Velocity");
-            const float walk = w.get_float(pawn, "AnimationWalkSpeed") + 5.f;
-            if (v.x*v.x + v.y*v.y > walk*walk) {
+            if (w.get_float(pawn, "VelocityMagnitude2D") > w.get_float(pawn, "AnimationWalkSpeed") + 5.f) {
                 float front[3];
                 rot_to_vector(0, w.get_rot(pawn, "Rotation").yaw, front);
                 if (dir.x*front[0] + dir.y*front[1] < .8f)
@@ -243,8 +261,13 @@ struct Travel {
             if (others) {
                 float penalty = inputs ? inputs->populated : w.get_float(bot, "PopulatedPathsCost");
                 if (!(penalty > 0.f)) penalty = w.get_float(spec, "UsageCost");
-                total += int64_t(float(total) * penalty * (1.f + .05f * (others - 1)));
+                total += int64_t((float(others - 1) * .05f + 1.f) * float(own) * penalty);
             }
+        }
+        if (player_node) {
+            const int factor = exposure(spec, to, end);
+            if (!factor) return kBlocked;
+            total *= factor;
         }
         return int(std::clamp<int64_t>(total, 1, kBlocked));
     }
