@@ -478,6 +478,14 @@ void me_check_bot_fire(World& w, Object* bot) {
     auto* pawn = fields->my_pawn(w, bot);
     auto* tmpl = fields->my_template(w, bot);
     if (!pawn || !tmpl) return;
+    // 0x011eaf50: a sniper whose aim has settled on something that explodes shoots at it, whatever he sees.
+    if (apt::is_a(bot, "TdAI_Sniper") && w.get_object(bot, "AlternativeTargetArea")) {
+        auto* aim = w.get_object(bot, "AimBot");
+        if (aim && aim == w.get_object(bot, "SniperAimBot") && w.get_float(aim, "CalibrateTime") >= w.get_float(bot, "TimeToCalibrate")) {
+            if (!w.get_bool(pawn, "bWantsToFire")) w.event(pawn, "FireWhenReady");
+            return;
+        }
+    }
     bool ok = fields->b_force_fire(w, bot);
     bool can = ok;
     if (ok) {

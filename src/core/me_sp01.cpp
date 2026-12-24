@@ -171,23 +171,20 @@ Object* active_slot_sequence(World& w, Object* slot) {
     return sequence;
 }
 
-// PC 0x0120d170, through TdBotPawn's virtual forwarder. A bot is busy
-// crouching while its full-body custom slot is playing either direction of
-// the crouch transition; it is not a test of the pawn's crouch state itself.
-uint32_t busy_crouching(World& w, Object* pawn) {
+// PC 0x0120d170 and 0x0120d1d0: the custom clip of a slot is playing and is one of two transitions. That is not the
+// state of the pawn itself. `slot` names the nodes without their view.
+uint32_t busy_with(World& w, Object* pawn, const char* slot, const char* one, const char* two) {
     if (!pawn) return 0;
     Object* mesh = w.get_object(pawn, "Mesh");
-    Object* mesh1p = w.get_object(pawn, "Mesh1p");
-    const bool first_person = mesh && mesh == mesh1p;
-    Object* slot = w.get_object(pawn, first_person ? "CustomFullBodyNode1p" : "CustomFullBodyNode3p");
-    Object* sequence = active_slot_sequence(w, slot);
-    uint32_t busy = 0;
-    if (sequence && w.get_bool(sequence, "bPlaying")) {
-        const Name animation = w.get_name(sequence, "AnimSeqName");
-        busy = animation == names().make("CrouchIntoStand") ||
-               animation == names().make("StandIntoCrouch");
-    }
-    return busy;
+    const bool first_person = mesh && mesh == w.get_object(pawn, "Mesh1p");
+    Object* sequence = active_slot_sequence(w, w.get_object(pawn, (std::string(slot) + (first_person ? "1p" : "3p")).c_str()));
+    if (!sequence || !w.get_bool(sequence, "bPlaying")) return 0;
+    const Name animation = w.get_name(sequence, "AnimSeqName");
+    return animation == names().make(one) || animation == names().make(two);
+}
+
+uint32_t busy_crouching(World& w, Object* pawn) {
+    return busy_with(w, pawn, "CustomFullBodyNode", "CrouchIntoStand", "StandIntoCrouch");
 }
 
 void td_bot_is_busy_crouching(Vm& vm, Frame& f, Object* self, uint8_t* result) {
@@ -203,6 +200,60 @@ void td_ai_anim_is_busy_crouching(Vm& vm, Frame& f, Object* self, uint8_t* resul
     auto& w = *vm.world;
     const uint32_t busy = busy_crouching(w, w.get_object(self, "AiPawn"));
     if (result) std::memcpy(result, &busy, sizeof busy);
+}
+
+void td_ai_anim_is_busy_melee(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    if (result) put_bool(result, busy_with(w, w.get_object(self, "AiPawn"), "CustomUpperBodyNode", "StandToMeleeStand", "StandMeleeToStand"));
+}
+
+// 0x0120cfa0
+void td_ai_anim_in_melee_state(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    if (result) put_bool(result, vm.world->get_byte(self, "AnimationState") == 2);
+}
+
+// 0x011e7e70: he stands when his walk is over and his move is a walk or the turn of a standing policeman (0x2d).
+void td_ai_is_moving(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    auto* pawn = w.get_object(self, "myPawn");
+    const auto move = w.get_byte(pawn, "MovementState");
+    if (result) put_bool(result, w.get_byte(pawn, "CurrentWalkingState") != 0 || (move != 1 && move != 0x2d));
+}
+
+// 0x01232fd0
+void td_bot_ignores_move_input(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    if (result) put_bool(result, vm.world->get_bool(self, "bAIIgnoreMoveInput"));
+}
+
+// 0x011eaf30: a wall of shields is wide when it has a man on either side of the first one.
+bool riot_is_wide(World& w, Object* self) {
+    auto* p = w.prop_of(self, "Clients");
+    if (!p || p->pk != PropKind::Array) throw VmError{"unexpected PC array field: Clients"};
+    const auto& clients = *reinterpret_cast<const ScriptArray*>(self->props + p->offset);
+    const auto* at = static_cast<Object* const*>(clients.data);
+    return (clients.num > 3 && at[3]) || (clients.num > 4 && at[4]);
+}
+
+void td_riot_is_wide(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    if (result) put_bool(result, riot_is_wide(*vm.world, self));
+}
+
+// 0x011e8040: the first man of a wide wall looks for a node where the whole wall has room.
+void td_riot_best_anchor(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    auto* pawn = w.get_object(self, "myPawn");
+    auto* cylinder = pawn ? w.get_object(pawn, "CylinderComponent") : nullptr;
+    if (!cylinder || !w.get_bool(self, "IAmShieldMaster") || !riot_is_wide(w, self)) return me_find_bot_anchor(w, self);
+    const float radius = w.get_float(cylinder, "CollisionRadius");
+    w.set_float(cylinder, "CollisionRadius", w.get_float(self, "FormationCollisionRadius"));
+    me_find_bot_anchor(w, self);
+    w.set_float(cylinder, "CollisionRadius", radius);
 }
 
 float average_speed(World& w, Object* pawn, float duration) {
@@ -747,6 +798,7 @@ void register_bot_natives(Vm& vm) {
         {"TdGame.TdAI_HeliSniper.UpdateAnchor", empty_no_parm_native},
         {"TdGame.TdAI_Gunner.UpdateAnchor", empty_no_parm_native},
         {"TdGame.TdAI_Tutorial.UpdateAnchor", empty_no_parm_native},
+        {"TdGame.TdAI_Tutorial.SetBestAnchor", empty_no_parm_native},
         {"TdGame.TdAttackPathNode.PointInside", td_point_inside<false>},
         {"TdGame.TdSniperSpot.PointInside", td_point_inside<true>},
         {"TdGame.TdAIController.SetMoveTarget", td_ai_set_move_target},
@@ -772,6 +824,12 @@ void register_bot_natives(Vm& vm) {
         {"TdGame.TdBotPawn.GetViewpointLocation", td_bot_get_viewpoint_location},
         {"TdGame.TdBotPawn.TdSetRotation", td_bot_td_set_rotation},
         {"TdGame.TdAIAnimationController.IsBusyCrouching", td_ai_anim_is_busy_crouching},
+        {"TdGame.TdAIAnimationController.IsBusyMelee", td_ai_anim_is_busy_melee},
+        {"TdGame.TdAIAnimationController.IsInMeleeState", td_ai_anim_in_melee_state},
+        {"TdGame.TdAIController.IsMoving", td_ai_is_moving},
+        {"TdGame.TdBotPawn.GetIgnoreMoveInput", td_bot_ignores_move_input},
+        {"TdGame.TdAI_Riot.IsWide", td_riot_is_wide},
+        {"TdGame.TdAI_Riot.SetBestAnchor", td_riot_best_anchor},
         {"TdGame.TdBotPawn.UpdateHitReaction", td_bot_update_hit_reaction},
     };
     for (const auto& entry : entries)
