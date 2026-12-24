@@ -3,7 +3,7 @@ title: A box meets the hulls and boxes of the package as whole solids
 kind: rule
 scope: engine
 status: host-proven
-commits: [2ba09732, d9e9e9a2, fe2d551f, 5cfff503, 200a8eda, bc66a562, b6c14b16]
+commits: [2ba09732, d9e9e9a2, fe2d551f, 5cfff503, 200a8eda, bc66a562, b6c14b16, 07c57a7d, eb120bd6]
 files: [src/core/hull_check.cpp, src/core/hull_check.h, src/core/pc_placement.cpp, src/core/pc_placement.h, src/core/collision.cpp, src/core/collision_instanced.h, src/core/collision_solids.cpp, src/core/mesh.cpp, tests/unit/test_hull_check.cpp, tests/unit/test_collision.cpp]
 games: [Mirror's Edge]
 ---
