@@ -4927,6 +4927,61 @@ struct FlightLift {
     }
 };
 
+// A policeman throws himself at her when he strikes: his clip MeleeStart carries him 75 units forward, MeleeEnd 25.8 back,
+// while his arms play their own clip. PC, second blow of pc-melee-blow.tsv, 30 Hz: he starts from 135.4 units and she
+// loses 40 health when he stands against her.
+TEST(me_edge_a_policeman_lunges_at_her_as_on_the_pc) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_SP01_STAGE");
+    if (!data || !stage) return amrtest::skip("set ME_SP01_DATA and ME_SP01_STAGE");
+    Sp01VitaSession session;
+    Sp01VitaOptions options;
+    options.root = data;
+    options.stage = stage;
+    options.language = "FRA";
+    std::string why;
+    if (!session.boot(options, why) || !session.start(why) || !session.advance_to_playable_start(why) ||
+        !session.resume_checkpoint("Cops", why)) throw std::runtime_error(why);
+    FlightLift game{session};
+    auto& w = game.w;
+    game.ticks(90);
+    Object* cop = nullptr;
+    for (auto* o : w.actors()) {
+        if (!o || !w.is_live(o) || o->cls->name != names().make("TdBotPawn_PatrolCop")) continue;
+        if (!cop) cop = o;
+        else w.event(o, "Suicide");
+    }
+    if (!cop) throw std::runtime_error("no policeman");
+    // A policeman of a chase pushes her instead (move 84).
+    w.set_bool(cop, "bChaseAI", false);
+    const auto health = [&]() -> int32_t& {
+        return *reinterpret_cast<int32_t*>(game.pawn()->props + apt::find_property(game.pawn()->cls, "Health")->offset);
+    };
+    health() = 100;
+    const auto start = w.get_vec(cop, "Location");
+    const int yaw = w.get_rot(cop, "Rotation").yaw;
+    const double way = yaw / 32768. * 3.14159265358979;
+    game.put({float(start.x + 135.4 * std::cos(way)), float(start.y + 135.4 * std::sin(way)), start.z}, yaw + 32768);
+    const auto gone = [&] {
+        const auto at = w.get_vec(cop, "Location");
+        return float((at.x - start.x) * std::cos(way) + (at.y - start.y) * std::sin(way));
+    };
+    // His way since the tick in which the move begins.
+    const float pc[] = {0.f, 0.f, 1.5f, 3.f, 4.5f, 2.9f, 2.9f, 3.4f, 3.9f, 4.3f, 4.6f, 4.7f, 5.f, 5.6f, 8.1f, 15.f, 25.9f, 38.1f, 50.3f, 60.4f};
+    int since = -1, hit = -1;
+    float back = 0.f;
+    for (int tick = 0; tick < 120 && since < 45; ++tick) {
+        game.ticks(1);
+        if (since < 0 && w.get_byte(cop, "MovementState") != 17) continue;
+        ++since;
+        std::printf("    %d: %.2f move %d health %d\n", since, double(gone()), w.get_byte(cop, "MovementState"), health());
+        if (hit < 0 && health() < 100) hit = since;
+        if (since < int(std::size(pc))) CHECK_NEAR(gone(), pc[since], .3f);
+        back = gone();
+    }
+    CHECK_EQ(hit, 20);
+    CHECK_NEAR(back, 60.4f - 25.8f, .3f);
+}
+
 const char* const kLiftTouch = "Escape_R1_Spt.TheWorld.PersistentLevel.Main_Sequence.SeqEvent_TdTouch_24";
 const char* const kLiftRemote = "Escape_R1-R2_Slc.TheWorld.PersistentLevel.Main_Sequence.SeqEvent_RemoteEvent_11";
 const char* const kLiftButton = "Escape_R1-St1_Spt.TheWorld.PersistentLevel.Main_Sequence.SeqEvent_TdUsed_0";

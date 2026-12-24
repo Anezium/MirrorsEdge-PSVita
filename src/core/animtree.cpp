@@ -5268,7 +5268,10 @@ float root_mask(const AnimTreeRuntime::Impl* im, int ni, float child2) {
     const auto root = size_t(im->mesh_entry->mesh.root_motion_bone);
     return child2 * (root < per_bone.size() ? per_bone[root] : 1.f);
 }
-std::pair<float, float> root_shares(float has_a, float has_b, float second) {
+// The second child is not asked at all when the first one has the whole weight of the node (0x00cf8db7).
+std::pair<float, float> root_shares(const AnimTreeRuntime::Impl* im, int ni, float child2, float has_a, float has_b) {
+    if (1.f - child2 >= .99999f) has_b = 0.f;
+    const float second = root_mask(im, ni, child2);
     if (has_b <= 0.f || (has_a > 0.f && second <= 1e-5f)) return {has_a > 0.f ? 1.f : 0.f, 0.f};
     if (has_a <= 0.f || second >= .99999f) return {0.f, 1.f};
     return {1.f - second, second};
@@ -5417,7 +5420,7 @@ void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float we
         }
         for (const auto& l : a.leaves) acc->leaf(l.first) += l.second * (1.0f - trace_mix) * weight;
         for (const auto& l : b.leaves) acc->leaf(l.first) += l.second * trace_mix * weight;
-        const auto share = root_shares(a.root_weight, b.root_weight, root_mask(im, ni, child2));
+        const auto share = root_shares(im, ni, child2, a.root_weight, b.root_weight);
         for (const auto& [part, k] : {std::pair{&a, share.first}, std::pair{&b, share.second}}) {
             if (k <= 0.0f) continue;
             const float each = k / part->root_weight;
@@ -5958,7 +5961,7 @@ struct PlanWriter {
             mask.child2 = child2;
             mask.mask = im->masks[size_t(ni)].get();
             const float has_a = memory.sums[size_t(a)].weight, has_b = memory.sums[size_t(b)].weight;
-            const auto share = root_shares(has_a, has_b, root_mask(im, ni, child2));
+            const auto share = root_shares(im, ni, child2, has_a, has_b);
             if (share.first > 0.0f) add_root(into, a, share.first / has_a * weight);
             if (share.second > 0.0f) add_root(into, b, share.second / has_b * weight);
             break;
