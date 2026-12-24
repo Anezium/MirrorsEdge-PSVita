@@ -9975,8 +9975,8 @@ TEST(me_sp01_a_roll_keeps_its_speed_when_it_ends) {
 
 // A policeman strikes her from 75 units. PC, straight in front (pc-melee-blow.tsv, 30 Hz): 40 health, 20 ticks after his
 // move becomes 17. When she steps aside during the blow, his turn of 360 degrees a second and his hit angle of 75
-// degrees decide; both were 0 while the loader lost the inherited members. That second blow has no PC recording.
-// ME_TEST_SWITCH=structs_lose_inherited turns the case red. It needs a process of its own: the classes of a session stay.
+// degrees decide; that blow has no PC recording. DefaultAIMeleeAttacks.ini writes both after loading, so the case stays
+// green with ME_TEST_SWITCH=structs_lose_inherited.
 TEST(me_edge_a_policemans_blow_hits_as_on_the_pc) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_SP01_STAGE");
     if (!data || !stage) return amrtest::skip("set ME_SP01_DATA and ME_SP01_STAGE");
@@ -10048,7 +10048,8 @@ TEST(me_edge_a_policemans_blow_hits_as_on_the_pc) {
 }
 
 // What a living policeman takes from his gun when he aims: shots of a burst and pause after it, near, mid and far. Values
-// of the running PC game (pc-live.tsv). ME_TEST_SWITCH=structs_lose_inherited turns the case red.
+// of the running PC game (pc-live.tsv). DefaultWeapons.ini writes them after loading, so the case stays green with
+// ME_TEST_SWITCH=structs_lose_inherited.
 TEST(me_policemen_pause_between_bursts_as_on_the_pc) {
     const char *data = std::getenv("ME_SP01_DATA"), *edge = std::getenv("ME_SP01_STAGE"), *flight = std::getenv("ME_FLIGHT_STAGE");
     if (!data || !edge || !flight) return amrtest::skip("set ME_SP01_DATA, ME_SP01_STAGE and ME_FLIGHT_STAGE");
