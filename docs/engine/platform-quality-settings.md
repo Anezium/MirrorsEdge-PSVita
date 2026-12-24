@@ -31,7 +31,7 @@ The choices of Mirror's Edge sit in the code of the menu, the start, the charact
 | Texture memory: `texture_memory` | `scene_app.cpp:488` | free video memory, less 1 MiB | Not measured | No |
 | Sound memory: `sound_memory` | `audio_prefetch.h:23` | 16 MiB read ahead | Not measured. All sound work in the tick: 0.3 ms in the Office (1) | No: a miss reads the card |
 | Sounds at once | `audio_runtime.h:407` | 32 | Not measured | **Not settled**: a sound stopped early may tell the script |
-| Guards who come together: `ai_arrival` | `ai_arrival.cpp`, branch `me/ai-arrival-stages` | 0, the way of the PC. 2 makes them over their hidden ticks | Not measured. The tick with three guards: 12.5 to 4.8 million host instructions (4) | **Yes**, accepted by the owner: guards of one tick begin to think up to 0.25 s later. Same men, places and tick of appearance |
+| Guards who come together: `ai_arrival` | `ai_arrival.cpp`, branch `me/ai-arrival-stages` | 0, the way of the PC. 2 makes them over their hidden ticks | Not measured. The tick with three guards: 12.1 to 5.1 million host instructions (4) | **Yes**, a little: two actors can swap their random numbers, so the fight goes as with another seed. The men, their places and the ticks in which they appear and begin to think stay the same. Over 366 paired fights the player lost 1.8 health of 293 more after 16 s (-9.6 to +13.1), and one hit takes 17 (4) |
 | Room for streaming per tick | `present_timing.h:10` | 1 to 18 ms | 1.9 ms in frames on time, 4.9 ms in late ones (1) | **Yes**: a level arrives on another tick |
 
 (1) Office, trial 4, two runs, build bd73f32b, 23 December: `reports/next-build-vlp3-commands.md`, entries 16:34, 17:05 and 17:09. (2) Office, fixed scene, no vertical sync, build c2bc2f55: `reports/gpu-skin-bench-2026-12-22/results/20261222-210556.txt`. (3) [Lighter meshes](perf-pc-mesh-levels.md). (4) Sheet `rule-guards-arrive-in-parts.md`, on the same branch.
@@ -48,7 +48,7 @@ Nothing is built yet. Proposal: one text file per game, `quality.cfg`, kept in t
 A key arrives with its feature, never before, with its value for Mirror's Edge and its cost on the Vita, on and off, in this table. Over 1 ms, the owner decides.
 
 ## Why it is safe
-A key may change the picture, the sound or the memory, never what happens in the game. `ai_arrival` and the frame cap are the two exceptions, and tests against the PC run with the first at 0. So these are **not** settings: the life of particles (the end of an effect can call a script), collision, the animation of the game, the actors that tick, the room for streaming (the engine computes it from the frame cap) and, until it is settled, the number of sounds at once. The file has no section per map.
+A key may change the picture, the sound or the memory. A key never changes what happens in the game, except the two named here: `ai_arrival` and the frame cap. Tests against the PC run with `ai_arrival` at 0. So these are **not** settings: the life of particles (the end of an effect can call a script), collision, the animation of the game, the actors that tick, the room for streaming (the engine computes it from the frame cap) and, until it is settled, the number of sounds at once. The file has no section per map.
 
 ## Proof
 None yet. To accept the reader: a unit test refuses an unknown key; with the file of Mirror's Edge, `flight.route` gives the same states and the same drawn rows as before; each key, at its lowest and highest value, gives the same states.
