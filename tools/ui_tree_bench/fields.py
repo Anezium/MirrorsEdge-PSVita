@@ -78,15 +78,20 @@ def compare(path):
             pc.reset()
             pc.models.clear()
             o = pc.object(KIND)
+            store, scene = pc.object('UUIDataStore_Registry'), pc.object('USceneDataStore')
+            pc.write(store + pc.offset('UUIDataStore_Registry', 'RegistryDataProvider'), '<I', o)
+            pc.write(scene + pc.offset('USceneDataStore', 'SceneDataProvider'), '<I', o)
+            doors = {'get': (0xCC2350, o), 'set': (0xCBBB80, o), 'get registry': (0xCB1340, store), 'set registry': (0xCB34F0, store),
+                     'get scene': (0xCB1280, scene), 'set scene': (0xCB12A0, scene)}
             continue
         if what == 'run':
             order, name = (line + 1, *v), v[0]
             done[name] = done.get(name, 0) + 1
-            if name in ('get', 'set'):
+            if name in doors:
                 held = pc.alloc(0x40)
-                if name == 'set':
+                if name.startswith('set'):
                     fill(held, v[2:])
-                answer = pc.call(0xCC2350 if name == 'get' else 0xCBBB80, o, pc.new('<III', *pc.string(v[1])), held, -1)
+                answer = pc.call(*doors[name], pc.new('<III', *pc.string(v[1])), held, -1)
                 continue
             address, kinds = CALLS[name]
             given = [give(k, text) for k, text in zip(kinds, v[1:], strict=True)]

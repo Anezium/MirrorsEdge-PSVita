@@ -180,10 +180,11 @@ class Dynamic : public Provider {
 // 00cb1280..., 00cb1340...: a store that hands its questions to such a provider.
 class Front : public Provider {
 public:
-    explicit Front(const char* data) : data_(data) {}
+    Front(const char* data, bool adds) : data_(data), adds_(adds) {}
 
 private:
     const char* data_;
+    bool adds_;  // a field nobody knows yet is made when it is written, 00cb34f0
     Object* default_provider(Runtime& rt, Object* self) const override { return rt.world.get_object(self, data_); }
     void initialize(Runtime& rt, Object* self) const override {  // 00cd7550, 00cd75d0
         auto* data = default_provider(rt, self);
@@ -205,7 +206,9 @@ private:
     }
     bool set(Runtime& rt, Object* self, const std::string& field, int32_t index, const FieldValue& value) const override {
         auto* data = default_provider(rt, self);
-        return data && provider(data).set(rt, data, field, index, value);
+        if (!data) return false;
+        if (adds_) add_field(data, names().make(field), uint8_t(value.type), false, nullptr);
+        return provider(data).set(rt, data, field, index, value);
     }
 };
 
@@ -422,8 +425,8 @@ FIELDS(FindCollectionValueIndex) {  // 00cc1e80
 void add_fields(Runtime& rt) {
     all_lists(false).clear(), all_lists(true).clear();
     provider_class("UIDynamicFieldProvider", std::make_unique<Dynamic>());
-    provider_class("SceneDataStore", std::make_unique<Front>("SceneDataProvider"));
-    provider_class("UIDataStore_Registry", std::make_unique<Front>("RegistryDataProvider"));
+    provider_class("SceneDataStore", std::make_unique<Front>("SceneDataProvider", false));
+    provider_class("UIDataStore_Registry", std::make_unique<Front>("RegistryDataProvider", true));
     static const struct { const char* name; NativeFn run; } natives[] = {
         {"InitializeRuntimeFields", InitializeRuntimeFields}, {"AddField", AddField}, {"RemoveField", RemoveField},
         {"FindFieldIndex", FindFieldIndex}, {"ClearFields", ClearFields},

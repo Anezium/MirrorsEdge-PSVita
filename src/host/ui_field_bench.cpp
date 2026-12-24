@@ -51,7 +51,9 @@ int ui_field_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int co
         auto* store = vm.new_object(linker.find_class("Engine.UIDataStore_Registry"), nullptr, names().make("Store"));
         ui::provider(store).initialize(runtime, store);
         auto* o = world.get_object(store, "RegistryDataProvider");
-        if (!o) return std::fprintf(stderr, "no provider\n"), 1;
+        auto* scene = vm.new_object(linker.find_class("Engine.SceneDataStore"), nullptr, names().make("Scene"));
+        if (!o || !scene) return std::fprintf(stderr, "no provider\n"), 1;
+        world.set_object(scene, "SceneDataProvider", o);
         for (int step = 0; step < 50; ++step) {
             const std::string call = kCalls[dice(sizeof kCalls / sizeof *kCalls)];
             if (call == "get" || call == "set") {
@@ -63,8 +65,12 @@ int ui_field_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int co
                     value.current = float(dice(90)) / 8.f, value.minimum = float(dice(9)), value.maximum = float(dice(99)), value.nudge = .5f;
                     value.whole_numbers = dice(2);
                 }
-                std::printf("run\t%s\t%s\t%s\n", call.c_str(), field.c_str(), line_of(value).c_str());
-                const bool done = call == "get" ? ui::provider(o).get(runtime, o, field, -1, value) : ui::provider(o).set(runtime, o, field, -1, value);
+                // The provider itself, or one of the two stores that stand before it.
+                Object* const doors[] = {o, store, scene};
+                const uint32_t door = dice(3);
+                auto* asked = doors[door];
+                std::printf("run\t%s%s\t%s\t%s\n", call.c_str(), door == 0 ? "" : door == 1 ? " registry" : " scene", field.c_str(), line_of(value).c_str());
+                const bool done = call == "get" ? ui::provider(asked).get(runtime, asked, field, -1, value) : ui::provider(asked).set(runtime, asked, field, -1, value);
                 std::printf("answer\t%d\n", int(done));
                 if (done && call == "get") std::printf("value\t%s\n", line_of(value).c_str());
                 continue;
