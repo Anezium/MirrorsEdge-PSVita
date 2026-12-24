@@ -310,6 +310,7 @@ enum KUpdateKind : uint8_t {
 struct KClassFields {
     Property* fields[KFieldCount]{};
     uint8_t update_kind = KindOther;
+    uint32_t ignores_off = 0;  // outputs that fire even if they are switched off
 };
 std::unordered_map<Class*, KClassFields> g_kismet_classes;
 Class* g_kismet_last_class = nullptr;
@@ -322,6 +323,24 @@ KClassEntry g_kismet_cache[64];
 
 uint64_t g_kismet_generation = 0;
 void kismet_fields_reset();
+
+// The original sets these outputs without a look at bDisabled. One bit for each output.
+uint32_t outputs_that_ignore_off(const std::string& path) {
+    static const std::unordered_map<std::string, uint32_t> table = {
+        {"Engine.SeqCond_CompareFloat", 0x1f},   {"Engine.SeqCond_CompareInt", 0x1f},
+        {"Engine.SeqCond_Increment", 0x1f},      {"Engine.SeqCond_IncrementFloat", 0x1f},
+        {"Engine.SeqCond_GetServerType", 7},     {"Engine.SeqCond_IsLoggedIn", 3},
+        {"Engine.SeqCond_IsSameTeam", 3},        {"Engine.SeqCond_IsInCombat", 3},
+        {"Engine.SeqAct_AddFloat", 1},           {"Engine.SeqAct_AddInt", 1},
+        {"Engine.SeqAct_SubtractFloat", 1},      {"Engine.SeqAct_SubtractInt", 1},
+        {"Engine.SeqAct_MultiplyFloat", 1},      {"Engine.SeqAct_MultiplyInt", 1},
+        {"Engine.SeqAct_DivideFloat", 1},        {"Engine.SeqAct_DivideInt", 1},
+        {"Engine.SeqAct_CastToFloat", 1},        {"Engine.SeqAct_CastToInt", 1},
+        {"Engine.SeqAct_CrossFadeMusicTracks", 1}, {"Engine.SeqAct_AIMoveToActor", 4},
+    };
+    const auto it = table.find(path);
+    return it == table.end() ? 0 : it->second;
+}
 
 const KClassFields& kismet_class(Class* cls) {
     // A destroyed linker frees its classes; a later one can reuse those
@@ -342,6 +361,7 @@ const KClassFields& kismet_class(Class* cls) {
         for (int i = 0; i < KFieldCount; ++i)
             fields.fields[i] = cls->find_prop(name_table.make(kFieldNames[i]));
         const std::string path = cls->path();
+        fields.ignores_off = outputs_that_ignore_off(path);
         if (path == "Engine.SeqAct_Delay") fields.update_kind = KindDelay;
         else if (path == "Engine.SeqAct_MultiLevelStreaming") fields.update_kind = KindMultiLevelStreaming;
         else if (path == "Engine.SeqAct_LevelStreaming") fields.update_kind = KindLevelStreaming;
@@ -1220,7 +1240,9 @@ bool Kismet::fire_output(Object* op, int index) {
     const int32_t es = stride_of(p);
     if (!arr->data || es <= 0 || index >= arr->num) return false;
     uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(index) * size_t(es);
-    if (bool_at(n_.ol_disabled, e)) return false;
+    if (bool_at(n_.ol_disabled, e) &&
+        !(lk_.profile() == GameProfile::MirrorsEdge && kismet_class(op->cls).ignores_off >> index & 1))
+        return false;
     bool_put(n_.ol_impulse, e, true);
     ++output_epoch_;
     if (chained() && op != executing_) {
@@ -1565,7 +1587,6 @@ bool Kismet::activate_input(Object* op, int input_index) {
             }
     }
 
-    if (me && kind == KindDelay && input_index != 0) return true;
     if (me && kind == KindPlaySound && input_index == 1) {
         // A tail can outlive the latent action. Silence it without a new
         // activation or a synthetic Stopped pulse.
@@ -3028,7 +3049,9 @@ void Kismet::run_native_activated(Object* op, int input_index) {
               (in_impulse ? " (In impulse)" : ""));
         if (kbool(op, KbOpen) && in_impulse) {
             fire_output(op, 0);
-            if (auto_close > 0 && activate_count >= kint(op, KCurrentCloseCount))
+            // The class of Mirror's Edge has no CurrentCloseCount: the limit is AutoCloseCount itself.
+            const int32_t limit = lk_.profile() == GameProfile::MirrorsEdge ? auto_close : kint(op, KCurrentCloseCount);
+            if (auto_close > 0 && activate_count >= limit)
                 kset_bool(op, KbOpen, false);  // closed due to autocount exceeded
         }
     } else if (retail_extent_enabled() && cls == "Engine.SeqCond_SwitchClass") {
@@ -4183,27 +4206,24 @@ void Kismet::tick_chains(float dt) {
         if (work.active) {
             auto& list = *work.active;
             list.erase(std::remove_if(list.begin(), list.end(), [](const ActiveOp& a) { return !a.op; }), list.end());
-            for (size_t i = list.size(); i-- > 0;) {
-                Queued next{list[i].op, 0};
-                for (auto it = chain.begin(); it != chain.end(); ++it)
-                    if (it->op == next.op) {
-                        next.inputs = it->inputs;
-                        chain.erase(it);
-                        break;
-                    }
-                chain.push_back(next);
-            }
+            for (size_t i = list.size(); i-- > 0;) queue_op(work.seq, list[i].op, -1, true);
         }
         run_chain(work.seq, chain, dt);
     }
 }
 
 void Kismet::run_chain(Object* seq, std::vector<Queued>& chain, float dt) {
+    // 00e11ae0: what still runs is kept once, at the place of its first step, and waits on top for the next tick.
+    std::vector<Object*> kept;
     for (int steps = 0; !chain.empty() && steps < 999; ++steps) {
         const Queued next = chain.back();
         chain.pop_back();
         run_queued(seq, next, dt);
+        if (running(seq, next.op) && std::find(kept.begin(), kept.end(), next.op) == kept.end())
+            kept.push_back(next.op);
     }
+    for (size_t i = kept.size(); i-- > 0;)
+        if (running(seq, kept[i])) queue_op(seq, kept[i], -1, true);
 }
 
 void Kismet::give_impulses(Object* op, uint64_t inputs) {
@@ -5706,6 +5726,8 @@ bool Kismet::deliver_event(Object* ev, Object* originator, Object* instigator,
         }
         fire_output(ev, idx);
     }
+    // 00e123d0: an event waits in the queue even if each of its outputs is switched off.
+    if (chained() && ev != executing_) queue_op(sequence_of(ev), ev, -1, false);
     publish_variables(ev);
     return true;
 }
