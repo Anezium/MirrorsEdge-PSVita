@@ -1116,7 +1116,7 @@ TEST(actor_sweep_meets_the_second_cylinder_of_a_pawn) {
     CHECK_EQ(stop(other, guard, 70), -1.f);
     CHECK_EQ(stop(faith, guard, 76), -1.f);
 
-    // Recorded on the PC (needs/pc-free-list.md, last section, needs commit 225f78b): she stops at 75.02 from
+    // Recorded on the PC (reports/needs-copy/pc-free-list.md, 24 Dec 13:50, needs commit 225f78b): she stops at 75.02 from
     // one who stands still, and at 74.99 to 75.00 in 40 ticks of pushing one who stands 12 lower.
     const auto push = [&](float drop, int ticks) {
         const Vec3 to = get_vec(guard, "Location");

@@ -8283,6 +8283,19 @@ TEST(me_flight_policemen_look_at_her) {
     CHECK(part(heads, .5f) < .5f);
 }
 
+// How far the springs of an animation tree bend their bones, in degrees.
+float spring_bend(World& w, Object* tree) {
+    int most = 0;
+    const auto lists = apt::property(tree, "SkelControlLists");
+    for (int i = 0; i < lists.array().num; ++i)
+        for (auto* c = lists.element(i).field("ControlHead").object(); c; c = w.get_object(c, "NextControl")) {
+            if (!apt::is_a(c, "TdSkelControlLazySpring") || w.get_float(c, "ControlStrength") <= 0.f) continue;
+            const auto turn = w.get_rot(c, "BoneRotation");
+            for (int angle : {turn.pitch, turn.yaw, turn.roll}) most = std::max(most, std::abs(int(int16_t(angle))));
+        }
+    return float(most) * 360.f / 65536.f;
+}
+
 // A policeman turns his chest, and with it his rifle, to where he aims (01212E30,
 // 00CFA8B0, 012329D0). The angles of the rifle come from the PC, his aim imposed
 // there as it is here. Whether he shoots in this time is random, and the recoil
@@ -8298,7 +8311,7 @@ TEST(me_flight_policemen_aim_with_their_chest) {
     // The recoil of the PC at each 1/30 s of "standfire", from the second: medians of 20 shots.
     const float recoil[] = {5.9f, 3.7f, 2.8f, 3.7f, 5.1f, 7.6f, 7.2f, 5.9f, 7.6f, 7.7f, 6.4f, 4.9f, 3.3f, 2.f,
                             .8f, 0.f, -.7f, -1.2f, -1.5f, -1.6f, -1.6f, -1.6f, -1.4f, -1.2f, -.8f, -.4f, 0.f};
-    int seen[std::size(pc)] = {}, shots = 0;
+    int seen[std::size(pc)] = {}, shots = 0, swinging = 0;
     float worst[2] = {};  // at rest, in the recoil
     for (uint32_t seed = 1; seed <= 6; ++seed) {
         core_natives_seed(seed);
@@ -8308,7 +8321,6 @@ TEST(me_flight_policemen_aim_with_their_chest) {
         auto& w = game.w;
         game.corridor();
         game.enter();
-        std::map<Object*, int> turning;  // the last tick of a turn on the spot
         for (int tick = 0; tick < 280; ++tick) {
             const size_t at = size_t(tick) % std::size(pc);
             w.set_float(game.pawn(), "Health", 100.f);
@@ -8339,12 +8351,16 @@ TEST(me_flight_policemen_aim_with_their_chest) {
                     }
                 }
                 // Not one who is hit, or whose body has just turned away from his aim.
-                // After a turn on the spot his chest needs a fifth of a second to come back to the aim.
-                if (w.get_byte(bot, "MovementState") == 45) turning[bot] = tick;
-                const auto turn_end = turning.find(bot);
-                if (!stands || !aims || (turn_end != turning.end() && tick - turn_end->second < 10) ||
+                if (!stands || !aims ||
                     std::abs(int16_t(w.get_rot(ai, "AimingRotation").yaw - w.get_rot(bot, "Rotation").yaw)) > 8192)
                     continue;
+                // Nor one whose chest still swings: after a fast turn on the spot the spring of the chest lifts the rifle by up
+                // to 16 degrees for five ticks, and by .3 with the spring off. The men of the PC stood still. The PC has the
+                // same spring: UTdSkelControlLazySpring::TickSkelControl (01223210), "a policeman" in the function bench.
+                if (spring_bend(w, w.get_object(w.get_object(bot, "Mesh"), "Animations")) > 1.f) {
+                    ++swinging;
+                    continue;
+                }
                 // A body turned away from the aim lowers the rifle: 1.8 degrees at 15 on the PC, 4.0 at 30.
                 const float aside = std::abs(int16_t(w.get_rot(ai, "AimingRotation").yaw - w.get_rot(bot, "Rotation").yaw)) * 360.f / 65536.f;
                 float expected = pc[at].rifle - (aside < 15.f ? aside * 1.8f / 15.f : 1.8f + (aside - 15.f) * 2.2f / 15.f);
@@ -8372,12 +8388,13 @@ TEST(me_flight_policemen_aim_with_their_chest) {
             }
         }
     }
-    std::printf("    %d to %d rows per angle, worst %.1f degrees from the PC; %d rows in the recoil, worst %.1f\n",
+    std::printf("    %d to %d rows per angle, worst %.1f degrees from the PC; %d rows in the recoil, worst %.1f; %d rows of a swinging chest\n",
                 *std::min_element(std::begin(seen), std::end(seen)), *std::max_element(std::begin(seen), std::end(seen)),
-                double(worst[0]), shots, double(worst[1]));
+                double(worst[0]), shots, double(worst[1]), swinging);
     CHECK(*std::min_element(std::begin(seen), std::end(seen)) > 60);
     CHECK(shots > 60);
-    CHECK(worst[0] < 4.5f);  // the breathing of the clip moves it by 2 to 4 on the PC
+    CHECK(swinging < 60);
+    CHECK(worst[0] < 3.5f);  // the breathing of the clip moves it by 2 to 4 on the PC
     CHECK(worst[1] < 4.5f);
 }
 
