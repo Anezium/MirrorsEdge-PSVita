@@ -8,6 +8,7 @@ files: [src/core/animtree.cpp, src/core/pose_plan.cpp, src/core/pose_plan.h, tes
 games: [Mirror's Edge]
 ---
 ## Problem
+The hands did not close on a shotgun or a machine gun; repaired from the machine code, not compared with a PC recording.
 The game has one set of clips for every weapon, made with one rifle in mind, and one set for each weapon. When a clip of the shared set
 plays, the arms of whoever holds a shotgun or a machine gun stay as they are with the rifle: the hands do not close on
 the weapon. Five bones of the arms were 10 to 46 degrees away from the pose of the weapon.
