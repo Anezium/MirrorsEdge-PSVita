@@ -3,7 +3,7 @@ title: Release only the actors that leave from the touch index
 kind: perf
 scope: engine
 status: host-proven
-commits: [c974f13d, 35443559, f6f78556]
+commits: [c974f13d, 35443559, f6f78556, 3eaafcfd]
 files: [src/core/linker.h, src/core/linker.cpp, src/core/actor_collision.h, src/core/actor_collision.cpp, src/core/world.cpp, src/core/kismet.cpp, src/vita/me_main.cpp, tests/unit/test_actor_collision.cpp]
 games: [Mirror's Edge]
 ---
@@ -37,7 +37,7 @@ the Office window at the console's speed, seeds 1 to 3. ME_CHECK_LEVEL_INDEX bin
 whole index after each change: 1,692 changes, 6.8 million actors, 0 differences. With the switches on, the frames cost what the former program costs.
 Tests: an address used again by an actor, by the component of an actor that stays, and in both orders of query and free;
 actors that leave from the middle of the list; the box of a model that leaves; a class that leaves.
-Seven mutations of the arrivals and departures each made one of these tests fail. Four more have not run to their end.
+Eleven mutations of the arrivals and departures each made one of these tests fail.
 
 ## Gain
 Host, MEASURED, same window as the [arrivals](perf-touch-index-arrival.md), collision above the ticks around it, million
@@ -49,6 +49,7 @@ COMPUTED at 5.4 ms per million: 13 to 23 ms less in each of the six frames, befo
 Vita: not measured.
 
 ## Limits and reuse
-The actor lists of the traces are still made again after each change of the actor list, 0.14 to 0.39 million.
+The actor lists of the traces are made again after a departure, 0.14 to 0.39 million. After a spawn or a destroy they
+[keep the actors that stay](perf-trace-lists-follow.md).
 A destination entry whose box has moved is kept until the next full build. It is then asked in full, so the answer is the same.
 **A new cache in the index that names a component or a model must be released in `release_all` too.**

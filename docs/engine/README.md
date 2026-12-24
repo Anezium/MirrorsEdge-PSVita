@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 126)
+## Optimisations (`perf`, 127)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -72,6 +72,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Index the actor list by class for foreach iterators](perf-actor-class-index.md) | engine | host-proven | `foreach AllActors` and `DynamicActors` read every actor of the level to return none or two. |
 | [Inline the lookup of a class's collision bindings](perf-class-binding-inline.md) | engine | host-proven | The function that finds the bindings of a class took 2% of the Office tick. |
 | [Keep an object's owner, class and properties in one cache line](perf-object-cache-line.md) | engine | host-proven | On the console the Office collision costs about 9 ms per million host instructions against 4.8 for the whole tick. |
+| [Keep the actors that stay in the lists of the traces](perf-trace-lists-follow.md) | engine | host-proven | Each spawn and each destroy made the five [lists of the traces](perf-motion-candidates.md) from nothing. |
 | [Keep the animations of an arriving level in steps](perf-retain-animations-in-steps.md) | engine | host-proven | The first tick that binds a level took 23 to 54 ms on the Vita. |
 | [Keep the drawn movers resolved when packages come or go](perf-mover-bindings-kept.md) | engine | host-proven | On 156 of the 18,024 frames of Flight the picture searched all its moving parts by path again, about 95 at a time. |
 | [Keep the non-static tick order between actor changes](perf-static-tick-list.md) | engine | vita-measured | Thousands of static actors enter the snapshot each frame and fail the tick eligibility check. |
@@ -155,7 +156,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 94)
+## Behaviour of the original engine (`rule`, 95)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -211,6 +212,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Bake each look that a material can take in the game](rule-material-looks.md) | engine-in-game-file | host-proven | Flight, the first lift. |
 | [Bind and load a weapon that only one zone exports](rule-weapon-of-one-zone.md) | engine-in-game-file | host-proven | The officers of Flight E7 held an invisible shotgun, and nothing said so. |
 | [Blend the wire fence, and put its fade over distance into the mips](rule-fade-over-distance-in-mips.md) | engine-in-game-file | host-proven | The high wire fences (`M_TestFence_01`, `MI_TestFence_01`), like the one by the lift at the end of Flight, turned into dots from 450 units on and were gone at 700. |
+| [Can a bot walk to a point: four cases of the original that are missing](rule-bot-walk-test.md) | engine-in-game-file | proposed | `can_walk_to` answers for a bot if it can walk in a straight line to a point. |
 | [Check placement volumes without a source actor](rule-landing-volume-filter.md) | engine-in-game-file | host-proven | At the edge of the Office roof in Flight, a player who tucked her legs during the jump moved sideways on contact and fell into the vent. |
 | [Compute beams of light per pixel and add them to the decoded frame](rule-light-beams.md) | engine-in-game-file | host-proven | In the corridors and the office of Flight, pale wedges with hard diagonal edges hung in the air beside the lamps and over the doors. |
 | [Draw a lit surface black when no light reached it](rule-surface-without-light.md) | engine-in-game-file | host-proven | The outer walls and roofs of level rooms showed as a bright grey checkerboard, the default texture of the engine. |
