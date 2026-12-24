@@ -57,8 +57,9 @@ line that is always clear changes the game at tick 1638 of the Office, and a hin
 stops the check at tick 70.
 
 ## Gain
-b7433d07, host, whole tick, mean of seeds 1 to 3: Office 3.312 to 3.230 million instructions (2.5 %), its slowest tenth
-5.459 to 5.336. Avenue 3.557 to 3.508 (1.4 %), slowest tenth 10.700 to 10.536. Tunnels 0.1 %. Not measured on the Vita.
+b7433d07, host, whole tick, mean of seeds 1 to 3, both sides in one program with the switch: Office 3.334 to 3.230
+million instructions (3.1 %), its slowest tenth 5.480 to 5.338. Avenue 3.559 to 3.508 (1.4 %), slowest tenth 10.670 to
+10.513. Tunnels 2.381 to 2.352 (1.2 %), slowest tenth 3.929 to 3.889. Not measured on the Vita.
 
 01e2a514, host, collision in millions of instructions per tick, mean of seeds 1 to 3: Plaza median 0.615 to 0.554
 and p95 1.534 to 1.456, Office fight median 1.392 to 1.345, Avenue mean 1.284 to 1.262. No memory: the
