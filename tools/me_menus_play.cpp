@@ -348,6 +348,10 @@ int main(int argc, char** argv) try {
         if (!game.error.empty()) throw std::runtime_error(game.error);
         if (!me_real_menus) {
             heap();
+            PadSample sample;
+            sample.dt = pad.dt;
+            for (int i = 0; i < 60; ++i) session.tick(sample);
+            heap();
             return MeMenuOrder{};
         }
         if (!checkpoint.empty() && (!session.advance_to_playable_start(error) || !session.resume_checkpoint(checkpoint, error)))
