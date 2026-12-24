@@ -1303,17 +1303,30 @@ void n_GetAllNavInRadius(Vm& vm, Frame& f, Object*, uint8_t* r) {
     if (r) put_bool(r, !found.empty());
 }
 
+}  // namespace
+
+// 0x00b8b680. The title of the level when it has one; else its file, without what stands before a dash.
+std::string me_map_name(const std::string& file, const std::string& title, bool prefix) {
+    if (prefix) return file;
+    if (!title.empty()) return title;
+    const auto dash = file.find('-');
+    return dash == std::string::npos ? file : file.substr(dash + 1);
+}
+
+namespace {
+
 // UWorldInfo::GetMapName (SUB_82585DA8): the persistent level's package name.
-// `bIncludePrefix` only selects the path form; this runtime has one level and
-// no streaming levels, so both return the package name.
 void n_GetMapName(Vm& vm, Frame& f, Object*, uint8_t* r) {
     bool include_prefix = vm.get_bool(f);
     if (!vm.last_parm_given()) include_prefix = false;
     vm.finish(f);
-    (void)include_prefix;
     World& w = W(vm, f);
     Object* level = w.world_info() ? w.world_info()->outer : nullptr;
     std::string name = level && level->package ? level->package->name() : "";
+    if (w.world_info() && w.linker().profile() == GameProfile::MirrorsEdge) {
+        const auto* title = w.world_info()->cls->find_prop(names().make("Title"));
+        name = me_map_name(name, title ? str_get(*reinterpret_cast<const ScriptArray*>(w.world_info()->props + title->offset)) : "", include_prefix);
+    }
     if (r) put_str(r, name);
 }
 

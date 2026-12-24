@@ -3,6 +3,7 @@
 #include "core/ui/base.h"
 #include "core/ui/data.h"
 #include "core/ui/text_property.h"
+#include "core/ui/widget_markup.h"
 
 namespace amr::ui {
 namespace {
@@ -43,15 +44,18 @@ void put_value(Runtime& r, Object* op, const std::string& start, const FieldValu
     if (const auto to = range.field("bIntRange"); to.data) bool_set(to.property, writable(to), value.whole_numbers);
 }
 
-// the first half of 0x00e617a0
+// 0x00e617a0 up to the store. The text has to be one markup and nothing else.
 Object* scene_of_field(Runtime& r, Object* op) {
-    if (get_text(op, "DataFieldMarkupString").empty()) return nullptr;
-    if (auto* scene = apt::property(op, "TargetScene").object()) return scene;
+    const std::string text = get_text(op, "DataFieldMarkupString");
+    if (text.empty()) return nullptr;
+    const auto pieces = chunks(std::u16string(text.begin(), text.end()), false);  // only its marks count here
+    const bool one = pieces.size() == 1 && pieces[0].markup && pieces[0].usable();
+    if (auto* scene = apt::property(op, "TargetScene").object()) return one ? scene : nullptr;
     for (auto* target : targets_of(op)) {
         if (!is_widget(r, target) && !(target && target->is_a(r.impl().scene_type))) continue;
         auto* scene = scene_of(r, target);
         r.world.set_object(op, "TargetScene", scene);
-        return scene;
+        return one ? scene : nullptr;
     }
     return nullptr;
 }

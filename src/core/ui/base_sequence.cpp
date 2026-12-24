@@ -2,8 +2,13 @@
 #include "core/kismet.h"
 #include "core/ui/base.h"
 #include "core/ui/text_property.h"
+#include "core/ui/data.h"
+#include "core/ue_math.h"
 
 #include <algorithm>
+#include <climits>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace amr::ui {
@@ -71,24 +76,97 @@ apt::Value slot(const Object* variable, PropKind kind) {
     return {};
 }
 
+const char* wanted_of(PropKind kind) {
+    return kind == PropKind::Object ? "SeqVar_Object" : kind == PropKind::Int ? "SeqVar_Int"
+         : kind == PropKind::Str ? "SeqVar_String" : kind == PropKind::Name ? "SeqVar_Name" : "SeqVar_Float";
+}
+
 // USequenceOp.GetObjectVars and the like: all the variables of the links with this description.
-// 0x00e1bca0 and its sisters. Only the links that expect this very class count, 0x00e1ba20.
+// 0x00e1bca0 and its sisters. Only the links that expect this very class count, 0x00e1ba20; for objects a class above
+// it will do, and a list of objects gives all it holds, 0x00e25e30.
 std::vector<apt::Value> slots(const Object* op, const std::string* text, PropKind kind) {
     std::vector<apt::Value> out;
-    const char* wanted = kind == PropKind::Object ? "SeqVar_Object" : kind == PropKind::Int ? "SeqVar_Int"
-                       : kind == PropKind::Str ? "SeqVar_String" : kind == PropKind::Name ? "SeqVar_Name" : "SeqVar_Float";
+    const char* wanted = wanted_of(kind);
     const auto links = apt::property(op, "VariableLinks");
     for (int32_t i = 0; i < links.array().num; ++i) {
         const auto link = links.element(i);
-        const auto* expected = link.field("ExpectedType").object();
-        if (!expected || names().str(expected->name) != wanted) continue;
+        const auto* expected = static_cast<const Class*>(link.field("ExpectedType").object());
+        if (!expected) continue;
+        const std::string type = names().str(expected->name);
+        const bool objects = kind == PropKind::Object, lists = objects && type == "SeqVar_ObjectList";
+        if (type != wanted && !lists && !(objects && (type == "SequenceVariable" || type == "SequenceObject"))) continue;
         if (text && text_of(link.field("LinkDesc")) != *text) continue;
         const auto variables = link.field("LinkedVariables").array();
         for (int32_t k = 0; k < variables.num; ++k)
-            if (auto* variable = static_cast<Object**>(variables.data)[k])
-                if (const auto value = slot(variable, kind); value.data) out.push_back(value);
+            if (auto* variable = static_cast<Object**>(variables.data)[k]) {
+                const bool list = objects && apt::is_a(variable, "SeqVar_ObjectList");
+                if (list) {
+                    const auto held = apt::property(variable, "ObjList");
+                    for (int32_t n = 0; n < held.array().num; ++n) out.push_back(held.element(n));
+                } else if (const auto value = slot(variable, kind); value.data && !lists) {
+                    out.push_back(value);
+                }
+            }
     }
     return out;
+}
+
+// The class a union stands for in a link: the first of its own that the expected one is or comes from.
+std::string union_kind(const Object* variable, const Object* expected) {
+    const auto supported = apt::property(variable, "SupportedVariableClasses");
+    for (int32_t i = 0; expected && i < supported.array().num; ++i)
+        for (auto* type = static_cast<const Class*>(expected); type; type = type->super_class())
+            if (type == supported.element(i).object()) return names().str(type->name);
+    return {};
+}
+
+// SeqVar_Union 180, 0x00e1c950: what was written as one kind is there as every other kind too. The page of the
+// checkpoints reads the number of the chapter as a text and gives it on as a number.
+// Left out: the object that a text names; no menu reads it.
+void spread(Object* variable, const Object* expected) {
+    if (!apt::is_a(variable, "SeqVar_Union")) return;
+    const auto put = [&](const char* name, auto value) { std::memcpy(writable(apt::property(variable, name)), &value, sizeof value); };
+    const auto put_text = [&](const std::string& text) {
+        str_set(*reinterpret_cast<ScriptArray*>(writable(apt::property(variable, "StringValue"))), text);
+    };
+    const std::string kind = union_kind(variable, expected);
+    Object* const nothing = nullptr;
+    if (kind == "SeqVar_Bool") {
+        const int32_t on = apt::property(variable, "BoolValue").as<int32_t>(PropKind::Int);
+        put("IntValue", on), put("FloatValue", float(on)), put_text(on ? "True" : "False");
+    } else if (kind == "SeqVar_Int") {
+        const int32_t whole = apt::property(variable, "IntValue").as<int32_t>(PropKind::Int);
+        put("BoolValue", int32_t(whole != 0)), put("FloatValue", float(whole)), put_text(std::to_string(whole));
+    } else if (kind == "SeqVar_Object") {
+        const Object* held = apt::property(variable, "ObjectValue").object();
+        put("IntValue", int32_t(0)), put("FloatValue", 0.f), put("BoolValue", int32_t(held != nullptr));
+        put_text(held ? held->path() : "None");
+        return;
+    } else if (kind == "SeqVar_String") {
+        const std::string text = text_of(apt::property(variable, "StringValue"));
+        const auto is = [&](std::initializer_list<const char*> words) {
+            return std::any_of(words.begin(), words.end(), [&](const char* word) { return same_text(text, word); });
+        };
+        int32_t whole = 0, on = 0;
+        float number = 0;
+        if (is({"1", "True", "Yes"})) {
+            whole = on = 1;
+        } else if (!text.empty() && !is({"0", "False", "No"})) {
+            const std::string digits = text.substr(0, text.find_first_not_of("+-0123456789.eE \t"));
+            on = 1;
+            whole = int32_t(std::clamp<long long>(std::strtoll(digits.c_str(), nullptr, 10), INT32_MIN, INT32_MAX));
+            number = float(std::strtod(digits.c_str(), nullptr));
+        }
+        put("BoolValue", on), put("IntValue", whole), put("FloatValue", number);
+    } else if (kind == "SeqVar_Float") {
+        const float number = apt::property(variable, "FloatValue").as<float>(PropKind::Float);
+        char text[64];
+        std::snprintf(text, sizeof text, "%f", double(number));
+        put("BoolValue", int32_t(number != 0)), put("IntValue", ue_trunc(number)), put_text(text);
+    } else {
+        return;
+    }
+    put("ObjectValue", nothing);
 }
 
 template<class T>
@@ -101,8 +179,27 @@ void put_all(const Object* op, const char* text, PropKind kind, T value) {
 bool carries(const apt::Value& link, PropKind kind) {
     const auto variables = link.field("LinkedVariables").array();
     for (int32_t k = 0; k < variables.num; ++k)
-        if (auto* variable = static_cast<Object**>(variables.data)[k]) return slot(variable, kind).data != nullptr;
+        if (auto* variable = static_cast<Object**>(variables.data)[k]) {
+            if (apt::is_a(variable, "SeqVar_Union") &&  // 0x00e08470, 0x00e084f0
+                union_kind(variable, link.field("ExpectedType").object()) != wanted_of(kind)) return false;
+            return slot(variable, kind).data || (kind == PropKind::Object && apt::is_a(variable, "SeqVar_ObjectList"));
+        }
     return false;
+}
+
+void write_variable(Object* op, const apt::Value& link) {
+    const auto name = link.field("PropertyName").as<Name>(PropKind::Name);
+    if (name.none()) return;
+    const auto from = property_named(op, std::string(names().str(name)));
+    if (!from.data) return;
+    const std::string text = text_of(link.field("LinkDesc"));
+    const bool list = from.property->pk == PropKind::Array;
+    const auto* inner = list ? prop_inner(from.property) : from.property;
+    if (!carries(link, inner->pk) || (list && (inner->pk == PropKind::Str || inner->pk == PropKind::Name))) return;
+    const auto to = slots(op, &text, inner->pk);
+    const int32_t count = list ? std::min<int32_t>(from.array().num, int32_t(to.size())) : int32_t(to.size());
+    for (int32_t k = 0; k < count; ++k)
+        prop_copy_elem(to[size_t(k)].property, writable(to[size_t(k)]), list ? from.element(k).data : from.data);
 }
 
 }  // namespace
@@ -162,18 +259,10 @@ void write_variables(Object* op) {
     const auto links = apt::property(op, "VariableLinks");
     for (int32_t i = 0; i < links.array().num; ++i) {
         const auto link = links.element(i);
-        const auto name = link.field("PropertyName").as<Name>(PropKind::Name);
-        if (name.none()) continue;
-        const auto from = property_named(op, std::string(names().str(name)));
-        if (!from.data) continue;
-        const std::string text = text_of(link.field("LinkDesc"));
-        const bool list = from.property->pk == PropKind::Array;
-        const auto* inner = list ? prop_inner(from.property) : from.property;
-        if (!carries(link, inner->pk) || (list && (inner->pk == PropKind::Str || inner->pk == PropKind::Name))) continue;
-        const auto to = slots(op, &text, inner->pk);
-        const int32_t count = list ? std::min<int32_t>(from.array().num, int32_t(to.size())) : int32_t(to.size());
-        for (int32_t k = 0; k < count; ++k)
-            prop_copy_elem(to[size_t(k)].property, writable(to[size_t(k)]), list ? from.element(k).data : from.data);
+        write_variable(op, link);
+        const auto held = link.field("LinkedVariables").array();
+        for (int32_t k = 0; k < held.num; ++k)
+            if (auto* variable = static_cast<Object**>(held.data)[k]) spread(variable, link.field("ExpectedType").object());
     }
 }
 

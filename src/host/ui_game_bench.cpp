@@ -1,11 +1,15 @@
 // What the interface asks about the game around it, the player, the level and the load that is on its way, for
 // tools/ui_tree_bench/game.py. The natives are called as a script calls them.
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <string>
+#include <vector>
 
 #include "core/linker.h"
 #include "core/me_world.h"
+#include "core/natives_engine.h"
 #include "core/ui/base.h"
 #include "host/ui_widget_bench.h"
 
@@ -99,6 +103,104 @@ int ui_game_bench(Linker& linker, uint32_t seed, int count) {
         world.event(widget, "RequestFormattingUpdate");
         std::printf("marks\t%d\t%d\t%d\t%d\n", int(moved), int(inside), int(ui::faces_resolved(runtime, scene, ui::Left)),
                     int(world.get_bool(scene, "bRefreshStringFormatting")));
+    }
+    const char* const files[] = {"edge_p", "SP-Edge-p", "-", "Tutorial_p", "x-", "-y"};
+    const char* const titles[] = {"", "A title", "-", "a-b"};
+    for (const char* file : files)
+        for (const char* title : titles)
+            for (const bool prefix : {false, true})
+                std::printf("map\t'%s\t'%s\t%d\t'%s\n", file, title, int(prefix), me_map_name(file, title, prefix).c_str());
+    // The script variables that take the widgets of their names: every class of scene and of widget of the game.
+    const auto below = [](const Class* type, const Class* above) {
+        while (type && type != above) type = type->super_class();
+        return type != nullptr;
+    };
+    const auto chain = [](const Class* type) {
+        std::string out;
+        for (; type; type = type->super_class()) out += (out.empty() ? "" : ",") + names().str(type->name);
+        return out;
+    };
+    const auto put_children = [&](Object* o, const std::vector<Object*>& all) {
+        auto& list = *reinterpret_cast<ScriptArray*>(const_cast<uint8_t*>(apt::property(o, "Children").data));
+        array_resize(list, int32_t(all.size()), sizeof(Object*));
+        if (!all.empty()) std::memcpy(list.data, all.data(), all.size() * sizeof(Object*));
+    };
+    auto *scenes = linker.find_class("TdGame.TdUIScene"), *widgets = linker.find_class("TdGame.TdUIObject"), *label = linker.find_class("Engine.UILabel");
+    // 0x0129d680 also puts below a widget the ones that its own fields hold. In the packages they are there already: the
+    // widgets of the game's pages, how many such fields, and those whose widget is not below.
+    for (auto* object : linker.objects()) {
+        if (!object || object->kind != ObjKind::Object || !object->props || !object->is_a(widgets) || object->path().find("Default__") != std::string::npos) continue;
+        int there = 0, missing = 0;
+        const auto list = apt::property(object, "Children").array();
+        for (const auto* p : object->cls->all_props)
+            if (p->pk == PropKind::Object && !(p->prop_flags & CPF_Transient) && (p->prop_flags & 0x4400008) == 0x4400008)
+                for (int32_t i = 0; i < std::max(1, p->array_dim); ++i)
+                    if (auto* held = reinterpret_cast<Object**>(object->props + p->offset)[i]; held && apt::is_a(held, "UIObject")) {
+                        auto** first = static_cast<Object**>(list.data);
+                        const bool below_it = std::find(first, first + list.num, held) != first + list.num;
+                        ++(below_it ? there : missing);
+                        if (!below_it) {
+                            auto *owner = world.get_object(held, "Owner"), *place = world.get_object(held, "OwnerScene");
+                            std::printf("apart\t%s\t%s\t%s\t%s\n", names().str(p->name).c_str(), names().str(world.get_name(held, "WidgetTag")).c_str(),
+                                        owner ? owner->path().c_str() : "none", place ? place->path().c_str() : "none");
+                        }
+                    }
+        if (there || missing) std::printf("kept\t%s\t%s\t%d\t%d\n", names().str(object->cls->name).c_str(), object->path().c_str(), there, missing);
+    }
+    for (auto* object : linker.objects()) {
+        if (!object || object->kind != ObjKind::Class) continue;
+        auto* type = static_cast<Class*>(object);
+        if (!below(type, scenes) && !below(type, widgets)) continue;
+        std::vector<const Property*> held;
+        for (const auto* p : type->all_props)
+            if (p->pk == PropKind::Object && p->ref && p->ref->kind == ObjKind::Class) held.push_back(p);
+        for (int again = 0; again < 2; ++again) {
+            std::vector<Object*> things = {nullptr};
+            auto* o = vm.new_object(type, nullptr, names().make("Taker"));
+            things.push_back(o);
+            const bool deep = below(type, scenes) && dice(2);
+            std::printf("taker\t%s\t%d\t%s\n", below(type, scenes) ? "UTdUIScene" : "UTdUIObject", int(deep), names().str(type->name).c_str());
+            std::vector<Object*> first, second;
+            for (const auto* p : held) {
+                std::printf("holds\t%s\t%llu\t%d\t%s\n", names().str(p->name).c_str(), static_cast<unsigned long long>(p->prop_flags),
+                            p->array_dim, chain(static_cast<Class*>(p->ref)).c_str());
+                std::memset(o->props + p->offset, 0, size_t(p->size()));
+                auto* wanted = static_cast<Class*>(p->ref);
+                const uint32_t place = dice(6);  // most of them are there, some deeper, some of another class
+                if (place == 0 || !below(wanted, linker.find_class("Engine.UIObject"))) continue;
+                auto* child = vm.new_object(dice(5) ? wanted : label, nullptr, names().make("Taken"));
+                world.set_name(child, "WidgetTag", p->name);
+                put_children(child, {});
+                things.push_back(child);
+                (place < 5 || first.empty() ? first : second).push_back(child);
+                if (dice(8) == 0 || ((p->prop_flags & 0x4400008) == 0x4400008 && dice(4)))
+                    std::memcpy(o->props + p->offset, &things[2 + dice(uint32_t(things.size()) - 2)], sizeof(Object*));
+            }
+            put_children(o, first);
+            if (!first.empty()) put_children(first[0], second);
+            const auto id = [&](const Object* one) {
+                for (size_t i = 0; i < things.size(); ++i)
+                    if (things[i] == one) return int(i);
+                return -1;
+            };
+            const auto state = [&](const char* word) {
+                std::printf("%s", word);
+                for (const auto* p : held)
+                    for (int32_t i = 0; i < std::max(1, p->array_dim); ++i) std::printf("\t%d", id(reinterpret_cast<Object**>(o->props + p->offset)[i]));
+                std::printf("\n");
+            };
+            for (auto* list : {&first, &second})
+                for (auto* child : *list)
+                    std::printf("child\t%d\t%d\t%s\t%s\n", id(child), list == &first ? 1 : id(first[0]),
+                                names().str(world.get_name(child, "WidgetTag")).c_str(), chain(static_cast<Class*>(child->cls)).c_str());
+            state("before");
+            ui::take_children(runtime, o, deep);
+            state("took");
+            std::printf("below");
+            const auto now = apt::property(o, "Children").array();
+            for (int32_t i = 0; i < now.num; ++i) std::printf("\t%d", id(static_cast<Object**>(now.data)[i]));
+            std::printf("\n");
+        }
     }
     return 0;
 }

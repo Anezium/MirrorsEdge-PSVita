@@ -88,10 +88,33 @@ void scene_initialize(Runtime& r, Object* scene, Object*, Object*) {
     r.world.set_bool(scene, "bInitialized", true);
 }
 
-// 0x0129d680 and 0x0129f5a0: a script variable for a widget takes the child of its name.
+}  // namespace
+
+// 0x00c73b30, for a widget that nobody holds yet, and a place that is not initialized
+void insert_first(Runtime& r, Object* o, Object* child) {
+    if (r.world.get_object(child, "Owner") || r.world.get_object(child, "OwnerScene")) return;
+    if (find_child(r, o, r.world.get_name(child, "WidgetTag"), false) == child) return;
+    auto& list = *reinterpret_cast<ScriptArray*>(const_cast<uint8_t*>(apt::property(o, "Children").data));
+    array_resize(list, list.num + 1, sizeof(Object*));
+    auto** first = static_cast<Object**>(list.data);
+    std::memmove(first + 1, first, size_t(list.num - 1) * sizeof(Object*));
+    first[0] = child;
+    for (auto* at = o; at; at = parent_of(r, at)) event_call(r, at, "AddedChild", {o, child});
+}
+
+// 0x0129d680 and 0x0129f5a0: a script variable for a widget takes the child of its name. A widget of the game also puts
+// below it the ones that its own fields hold: the black copy of the text of the load indicator is only there.
 void take_children(Runtime& r, Object* o, bool deep) {
+    const bool widget = apt::is_a(o, "UIObject");
     for (const auto* p : o->cls->all_props) {
-        if (p->pk != PropKind::Object || !p->ref || !(p->prop_flags & CPF_Transient)) continue;
+        if (p->pk != PropKind::Object || !p->ref) continue;
+        if (!(p->prop_flags & CPF_Transient)) {
+            if (widget && (p->prop_flags & 0x4400008) == 0x4400008)
+                for (int32_t i = 0; i < std::max(1, p->array_dim); ++i)
+                    if (auto* held = reinterpret_cast<Object**>(o->props + p->offset)[i]; held && apt::is_a(held, "UIObject"))
+                        insert_first(r, o, held);
+            continue;
+        }
         for (int32_t i = 0; i < std::max(1, p->array_dim); ++i) {
             auto** value = reinterpret_cast<Object**>(o->props + p->offset) + i;
             if (*value) continue;
@@ -100,6 +123,8 @@ void take_children(Runtime& r, Object* o, bool deep) {
         }
     }
 }
+
+namespace {
 
 // 0x0129f910
 void game_scene_initialize(Runtime& r, Object* scene, Object* parent, Object* owner) {
@@ -440,12 +465,8 @@ bool Runtime::close(Object* scene) {
 
 // UIScene 1DC, 0x00c64870: every text is laid out again.
 void refresh_formatting(Runtime& r, Object* o) {
-    for (int32_t i = 0; i < children_of(r, o).num; ++i) {
-        auto* child = child_of(r, o, i);
-        if (!child) continue;
+    for (auto* child : all_children(r, o))
         if (const auto& ops = r.ops(child); ops.refresh_formatting) ops.refresh_formatting(r, child);
-        refresh_formatting(r, child);
-    }
 }
 
 // What a scene asked for since the last time, UIScene 19C. Then the operations that take time.

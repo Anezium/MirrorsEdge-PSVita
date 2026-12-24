@@ -224,6 +224,7 @@ int32_t player_count(Runtime& r);              // 0x00c2f990
 void track_players(Runtime& r, Object* o);     // the lists with one entry per player
 int32_t best_player(Runtime& r, Object* o);    // UIScreenObject.GetBestPlayerIndex
 Object* find_child(Runtime& r, Object* o, Name tag, bool deep);
+void take_children(Runtime& r, Object* o, bool deep);  // the script variables for the widgets of their names
 Object* copy_scene(Runtime& r, Object* source);  // runtime.cpp
 void own_components(Runtime& r, Object* made);   // for a widget made while the menu runs
 Object* scene_by_tag(Runtime& r, Name tag, Object* player);

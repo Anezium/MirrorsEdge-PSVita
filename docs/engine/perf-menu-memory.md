@@ -39,7 +39,7 @@ READ: the export tables of `TdGame` and of the ten maps of the story. MEASURED o
 `tests/test_me_menus_play.py`, among them twenty visits and a pause without room.
 
 ## Gain
-| Prologue, 60 frames in | Host, MEASURED | Console, COMPUTED (0.844) |
+| Prologue, 60 frames in | Host, MEASURED | Vita, COMPUTED (0.844) |
 |---|---|---|
 | Kept in play by the menus | 172.17 - 169.34 = 2.83 MB | 2.4 MB |
 | Pause, options and a page of them, the most at any time | 1.1 MB | 0.9 MB |

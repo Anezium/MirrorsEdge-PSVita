@@ -17,6 +17,7 @@ PROGRAM, PACKAGES, FRONT, STAGE = (os.environ.get("ME_MENUS_" + n) for n in ("PR
 STORY = "?AllowCPSaving=TRUE?AllowLevelAchievements=TRUE"
 END = "op:SeqAct_TdTutorialCompleted"
 VISIT = "start 20 down 15 cross 40 cross 40 circle 30 circle 30 circle 30 heap "  # the pause, the options, a page of them, back
+SOFTER = "60 start 30 down 20 cross 60 down 20 down 20 cross 60 down 20 left 20"  # the music, one step down
 WALKS = {  # the place, a save, and what the player does: buttons and numbers of frames
     "new game": ("title", "", "150 cross 90 cross 60 cross 60"),
     "continue": ("title", "SP01a:News_Chopper", "150 cross 90 cross 60"),
@@ -24,6 +25,8 @@ WALKS = {  # the place, a save, and what the player does: buttons and numbers of
     "options": ("story", "", "60 start 30 down 20 cross 60 cross 60 down 20 circle 40 circle 40 circle 60 30 start 40"),
     "twenty visits": ("story", "", "60 " + 20 * VISIT),
     "no room": ("story", "", "60 room:1000000 start 30 room:6000000 60 start 30"),
+    "volume thrown away": ("story", "", f"{SOFTER} circle 60 cross 60 circle 40"),
+    "volume kept": ("story", "", f"{SOFTER} cross 60 circle 40", f"{SOFTER} circle 60 cross 60"),  # then a second program
     "quit": ("story", "", "60 start 30 up 20 cross 40 cross 40 cross 40"),
     "death": ("story", "", "60 event:pawn:Suicide 60 120 120 120 start 30 circle 30"),
     "last checkpoint": ("story", "", "60 event:game:RestartFromLastCheckpoint 60 120 120 start 30"),
@@ -42,7 +45,7 @@ runs = {}
 
 
 def walk(name):
-    place, save, steps = WALKS[name]
+    place, save, *programs = WALKS[name]
     with tempfile.TemporaryDirectory() as home:
         folder = os.path.join(home, "save")
         os.mkdir(folder)
@@ -50,9 +53,12 @@ def walk(name):
                  "story": [STAGE, folder, f"{STAGE}/sp01_z0", PACKAGES, STORY],
                  "whole": [PACKAGES, folder, STAGE, f"{PACKAGES}:{FRONT}"],
                  "training": [f"{STAGE}/sp00", folder, f"{STAGE}/sp00/collision", PACKAGES, "?Game=TdGame.TdSPTutorialGame"]}[place]
-        run = subprocess.run([PROGRAM, place, *given, *steps.split()], text=True, encoding="utf-8", errors="replace",
-                             capture_output=True, cwd=home, timeout=300,
-                             env={**os.environ, "HOME": home, **({"ME_SAVE": save} if save else {})})
+        for steps in programs:
+            run = subprocess.run([PROGRAM, place, *given, *steps.split()], text=True, encoding="utf-8", errors="replace",
+                                 capture_output=True, cwd=home, timeout=300,
+                                 env={**os.environ, "HOME": home, **({"ME_SAVE": save} if save else {})})
+            if run.returncode:
+                break
         beside = sorted(set(os.listdir(home)) - {"save"})  # a save outside the folder that was given
     rows = [line.split("\t") for line in run.stdout.splitlines()
             if "\t" in line and not line.startswith(("log", "startup"))]
@@ -79,7 +85,7 @@ class Menus(unittest.TestCase):
         return last[1:]
 
     def scenes(self, name):
-        return [(r[1], r[2], r[3]) for r in self.rows(name) if len(r) > 3 and r[0] not in ("op", "order")]
+        return [(r[1], r[2], r[3]) for r in self.rows(name) if len(r) > 3 and r[0] not in ("op", "order", "volume")]
 
     def test_new_game_starts_the_training(self):
         self.assertIn(("tdstart>TdMainMenu", "NewGameButton", "runs"), self.scenes("new game"))
@@ -124,6 +130,18 @@ class Menus(unittest.TestCase):
         seen = self.scenes("no room")
         self.assertEqual(seen[3], ("", "-", "runs"))
         self.assertEqual(seen[-1], ("TdSPPause", "ResumeGameButton", "paused"))  # with room for it
+
+    def music(self, name):
+        return [r[2] for r in self.rows(name) if r[0] == "volume" and r[1] == "Music"]
+
+    def test_a_volume_is_heard_at_once_and_comes_back_when_thrown_away(self):
+        heard = self.music("volume thrown away")
+        self.assertEqual((heard[0], heard[-1]), ("0.4", "0.5"))
+        self.assertEqual(self.scenes("volume thrown away")[-1][0], "TdSPPause")
+
+    def test_a_volume_that_was_kept_is_there_in_the_next_program(self):
+        heard = self.music("volume kept")
+        self.assertEqual((heard[0], heard[-1]), ("0.3", "0.4"))
 
     def test_quit_asks_and_goes_to_the_main_menu(self):
         self.assertTrue(any("TdMessageBox" in scene for scene, _, _ in self.scenes("quit")))
