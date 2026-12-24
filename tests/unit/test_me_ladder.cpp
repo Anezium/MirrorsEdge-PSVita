@@ -873,9 +873,11 @@ TEST(me_ladder_flight_12037_contact_mix) {
                     CHECK_EQ(feet, hands + 1);
                     CHECK_EQ(row.attenuation, 32768);
                     CHECK(left ? row.pan < 0 : row.pan > 0);
+                    // Her hands reach the rung since the hands have their controls
+                    // (docs/engine/rule-hand-controls.md): .3 and .19 units nearer.
                     if (!hands) {
-                        CHECK_NEAR(row.distance16 / 16., hz == 30 ? 37.675 : 39.064, .04);
-                        CHECK_NEAR(row.pan / 32767., hz == 30 ? -.682854 : -.695982, .00004);
+                        CHECK_NEAR(row.distance16 / 16., hz == 30 ? 37.375 : 38.875, .04);
+                        CHECK_NEAR(row.pan / 32767., hz == 30 ? -.662587 : -.684164, .00004);
                     }
                     ++hands;
                 }
@@ -923,8 +925,8 @@ TEST(me_ladder_flight_12037_contact_mix) {
         // opposite directions. A global contact boost would fail here.
         CHECK_NEAR(db(ladder_power), hz == 30 ? -44.595 : -44.496, .08);
         CHECK_NEAR(db(dialogue), hz == 30 ? -29.195 : -29.160, .08);
-        CHECK_NEAR(db(cistern), hz == 30 ? -26.806 : -28.010, .08);
-        CHECK_NEAR(db(ladder_power) - db(other), hz == 30 ? -21.387 : -20.721, .10);
+        CHECK_NEAR(db(cistern), hz == 30 ? -27.948 : -27.442, .08);
+        CHECK_NEAR(db(ladder_power) - db(other), hz == 30 ? -20.808 : -20.806, .10);
         check_notify_transform(*runtime.vm, world, game.pawn, *audio, contacts);
         check_groups(runtime);
     }

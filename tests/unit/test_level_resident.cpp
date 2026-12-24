@@ -602,6 +602,8 @@ TEST(level_resident_draws_and_textures_at_every_checkpoint) {
                 CHECK_EQ(next, dst.first_vertex + dst.vertex_count);
                 src.first_vertex = dst.first_vertex;
                 src.vertex_count = dst.vertex_count;
+                CHECK(!(src.flags & kSceneDarkBehind));  // found when the level is read (test_me_beam.cpp)
+                src.flags |= dst.flags & kSceneDarkBehind;
                 CHECK(!std::memcmp(&src, &dst, sizeof src));
             }
             CHECK_EQ(next*sizeof(SceneVertex), l.vertices.bytes);

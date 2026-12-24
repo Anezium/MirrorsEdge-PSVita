@@ -1890,6 +1890,7 @@ TEST(me_sp01_vita_continue_story) {
         CHECK_EQ(audio->stats().errors, 0);
         const auto planned = [&] { return audio->mixer().encoded_bytes() - audio->mixer().stats().rest_bytes; };
         const auto resident = planned();
+        const auto known = audio->cold_waves().size();
         auto& w = story.scene.world;
         auto* pc = w.local_player()->controller();
         auto pawn = [&] { return w.get_object(pc, "Pawn"); };
@@ -1932,7 +1933,12 @@ TEST(me_sp01_vita_continue_story) {
         CHECK_NEAR(location().y, start.y, 1.f);
         CHECK(story.active_checkpoint() == name);
         CHECK(!session.pending_zone_swap());
-        CHECK_EQ(planned(), resident);
+        // Every sound of the checkpoint stays as it was. Only the waves of her
+        // steps are drawn at random and may come in late, 5 to 20 KB each.
+        const auto& late = audio->cold_waves();
+        size_t steps = 0;
+        for (size_t i = known; i < late.size(); ++i) steps += late[i].rfind("TdGame|A_Material_Footstep.", 0) == 0;
+        CHECK(planned() >= resident && planned() - resident <= steps * 20000);
         CHECK_EQ(audio->stats().errors, 0);
     }
 }
@@ -3444,6 +3450,7 @@ void check_display_draws(const HostDisplay& display, const char* root) {
             // Welding changes only the physical vertex addresses and counts.
             actual.first_vertex = draw.first_vertex;
             actual.vertex_count = draw.vertex_count;
+            actual.flags &= ~kSceneDarkBehind;  // found when the level is read, not in the file (test_me_beam.cpp)
             if (draw.binding_index >= 0) draw.binding_index += chunk->binding;
             if (draw.material_index >= 0) draw.material_index += chunk->material;
             if (draw.lightmap_index >= 0) draw.lightmap_index += chunk->light;
@@ -6652,6 +6659,12 @@ TEST(me_flight_men_of_one_tick_are_made_apart_and_appear_together) {
         }
         return false;
     };
+    // Her outer body leans with random numbers too, and moves what the men aim at.
+    struct OldBody {
+        int before = old_poses;
+        OldBody() { old_poses |= 2; }
+        ~OldBody() { old_poses = before; }
+    } const old_body;
     // One man, a few, then more than the queue takes: the fifth comes with the
     // fourth. Not every factory of the map makes a man in this state.
     for (const size_t count : {size_t(1), size_t(4), size_t(8)}) {

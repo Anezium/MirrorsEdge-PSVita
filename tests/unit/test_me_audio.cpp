@@ -848,6 +848,7 @@ TEST(me_audio_sp01_rooftop_uses_resident_waves_after_intro) {
         const auto requests = audio->stats().requests;
         const auto known = audio->cold_waves().size();
         int late_ticks = 0;
+        size_t turned = known;
         // Include the music at the third tick and approach the first gap
         // from opposite sides, varying the steering during the jump.
         const int side = lang == "FRA" ? -1 : 1;
@@ -861,14 +862,20 @@ TEST(me_audio_sp01_rooftop_uses_resident_waves_after_intro) {
             if (i >= 62 && i < 70) pad.buttons = MeL2;
             const auto cold = audio->cold_waves().size();
             CHECK(story.tick(pad));
-            late_ticks += audio->cold_waves().size() != cold;
+            if (i <= 0) turned = audio->cold_waves().size();
+            else late_ticks += audio->cold_waves().size() != cold;
         }
         CHECK(audio->stats().requests > requests);
-        // Only the waves of one step, drawn at random, may be read late. Every
-        // other sound was resident, and stays so below.
+        // Only the waves of one step, drawn at random, may be read late, and before
+        // she runs those of the two feet of one turn on the spot: the level starts
+        // her with her legs 86 degrees from her view, on the PC too
+        // (docs/engine/rule-faith-pose-nodes.md). Every other sound was resident,
+        // and stays so below.
         const std::vector<std::string> late(audio->cold_waves().begin() + known, audio->cold_waves().end());
+        for (const auto& key : late) std::printf("    read late: %s\n", key.c_str());
         CHECK(late_ticks <= 1);
-        CHECK(late.size() <= 2);
+        CHECK(turned - known <= 4);
+        CHECK(known + late.size() - turned <= 2);
         for (const auto& key : late)
             if (key.rfind("TdGame|A_Material_Footstep.", 0) != 0) throw std::runtime_error("read late: " + key);
         const auto played = audio->mixer().encoded_bytes();
