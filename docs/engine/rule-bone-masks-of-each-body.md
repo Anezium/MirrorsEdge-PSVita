@@ -3,7 +3,7 @@ title: The bone masks of an animation tree are made for the body that uses it
 kind: rule
 scope: game
 status: host-proven
-commits: [PENDING]
+commits: [80764736]
 files: [src/core/animtree.cpp, src/core/pose_plan.cpp, src/core/pose_plan.h, tests/unit/test_pose_plan.cpp, tests/unit/test_me_pose_pc.cpp, tools/pc_function_bench/cases_anim.py, tools/pc_function_bench/cases_nodes.py, tools/pc_function_bench/host_anim.cpp]
 games: [Mirror's Edge]
 ---
