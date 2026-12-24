@@ -3,7 +3,7 @@ title: Prepare the next levels only in the room that a frame has left
 kind: perf
 scope: engine
 status: proposed
-commits: [2e448f31, 151c413f, 253f06fc, 24c8a0fa, 1ebb7fca, 64b81471, 08420c88]
+commits: [2e448f31, 151c413f, 253f06fc, 24c8a0fa, 1ebb7fca, 64b81471, 08420c88, afaf65bf]
 files: [src/core/streaming.h, src/core/streaming.cpp, src/vita/present_timing.h, src/vita/scene_app.cpp, src/vita/scene_app.h, src/vita/me_main.cpp, tools/me_console_stream.h, tests/unit/test_me_campaign.cpp, tests/unit/test_frame_probe.cpp]
 games: [Mirror's Edge]
 ---
@@ -121,20 +121,25 @@ next visit, 11 ticks later. The old rule begins it in the same visit.
 When the transfer ends without time left, the bind now goes on in the next ticks, as it does when it has begun.
 `me_campaign_bind_begins_in_the_visit_of_the_transfer`: transfer at tick 7, bind at 18 before and at 8 now.
 
-The console model again, last level shown, this rule before -> after the repair. The old rule is not changed: 27 of 27
-levels are ready and shown at the same ticks.
+### Repaired: a requested level stays in the room that nearly holds its time
+That repair alone made 13 more ticks late at speed 1. The cause is not the bind, which is already cut in steps. A requested level
+got the time of the old rule even when the room was only 1.6 ms shorter, and the earlier work met more of such ticks. Now
+nine tenths of that time in the room is enough. `me_campaign_requested_level_stays_in_a_room_that_nearly_holds_its_time` is
+red without it. Seven tenths was tried and left out: up to 75 ticks later on a slower console.
+
+The console model with both repairs, last level shown, before -> after. The old rule is not changed: 27 of 27 levels are ready
+and shown at the same ticks.
 
 | Start | Speed 1 | 1.3 times slower | 1.5 times slower |
 |---|---|---|---|
-| `Office_AfterCS` | 1,951 -> 1,929 | 1,972 -> 1,962 | 2,183 -> 2,161 |
+| `Office_AfterCS` | 1,951 -> 1,929 | 1,972 -> 1,964 | 2,183 -> 2,163 |
 | `Chase` | 1,913 -> 1,913 | 1,924 -> 1,913 | 1,924 -> 1,913 |
-| `Chase_SolarPanels` | 2,011 -> 1,995 | 2,172 -> 2,169 | 2,384 -> 2,387 |
+| `Chase_SolarPanels` | 2,011 -> 1,995 | 2,172 -> 2,172 | 2,384 -> 2,392 |
 | `Avenue` | 2,603 -> 2,581 | 2,636 -> 2,592 | 2,695 -> 2,698 |
-| Ticks made late by the streaming alone, all four | 128 -> 141 | 1,817 -> 1,816 | 2,909 -> 2,915 |
+| Ticks made late by the streaming alone, all four | 128 -> 73 | 1,817 -> 1,710 | 2,909 -> 2,845 |
 
-Of the 57 rows of levels shown, 53 are 3 to 44 ticks earlier, one is the same and three, all at 1.5, are 3 ticks later. At speed 1
-the streaming alone makes 13 ticks more late, all of them after `Chase_SolarPanels`. That is the price to watch.
-The rule stays off. Three pairs of launches on the Vita decide.
+At speed 1 and 1.3 no level is later than before. At 1.5 three are, by 3 to 8 ticks. The rule stays off.
+Three pairs of launches on the Vita decide.
 
 ## Gain
 | Part | Host | Vita |
