@@ -5,6 +5,7 @@
 
 #include "core/actor_collision.h"
 #include "core/kismet.h"
+#include "core/me_parkour.h"
 #include "core/me_sp01.h"
 #include "core/mover_push.h"
 #include "core/movement.h"
@@ -288,6 +289,59 @@ TEST(me_walking_sp00_a_mover_that_cannot_push_her_further) {
         if (kind == GoesOn) CHECK(came == 180 && !stopped && caught && !inside() && from_wall > 50);
         if (kind == AsksNobody) CHECK(came == 180 && !stopped && caught && !inside() && from_wall == before.y - kWall);
     });
+}
+
+// The last leg of a vault is as long as the timer of the move. A frame that left a little of that time
+// gave her a tick with no way to go, and the script then turned her whole speed down the wall.
+TEST(me_walking_sp00_a_vault_keeps_its_speed_at_any_frame) {
+    struct Step {
+        Step() { me_fall_step = 1.f / 60; }
+        ~Step() { me_fall_step = 0.f; me_vault_keeps_speed = true; }
+    } console;
+    // The seeds of the frames that are up to 2 ms longer or shorter than the mean.
+    struct { float ms; unsigned seed; } frames[]{{16.6667f, 0}, {33.3333f, 0}, {33.1f, 0}, {33.367f, 0}, {28, 0}, {40, 0},
+                                                 {52, 0}, {33.367f, 1}, {33.367f, 2}, {33.367f, 3}, {33.367f, 4},
+                                                 {25, 5}, {25, 6}, {16.683f, 7}, {16.683f, 8}};
+    auto run = [&](float ms, unsigned seed) { on_sp00([&](Walk& r) {
+        unsigned random = seed;
+        r.start({2782.2f, -7899, 5900}, 90);
+        bool vaulted = false;
+        Vec3 after{};
+        float leg = 0;  // forward in the last leg
+        for (float t = 0; t < 3; t += r.dt) {
+            r.dt = ms * .001f;
+            if (random) {
+                random = random * 1103515245u + 12345u;
+                r.dt += (float((random >> 16) % 4001) - 2000.f) * 1.e-6f;
+            }
+            // L at the rail: at 60 Hz she does not vault by herself.
+            r.tick(128, 0, r.pos().y > -7660 ? MeL1 : 0);
+            const int move = r.w.get_byte(r.game.pawn, "MovementState");
+            if (vaulted && move != 9) { after = r.velocity(); break; }
+            if (move == 9 && !vaulted && me_vault_keeps_speed) {
+                auto* vault = me_current_move(r.w, r.game.pawn);
+                const float timer = r.w.get_float(vault, "Timer");
+                const auto part = [&](float left) { r.w.set_float(vault, "Timer", left); return me_fall_part(r.w, r.game.pawn, .016f); };
+                CHECK(part(.3f) == .016f && part(.007f) == .007f && part(.01601f) == .01601f);
+                CHECK(part(0) == .016f && part(1.e-6f) == .016f);  // no timer, or no time in which she could move
+                r.w.set_float(vault, "Timer", timer);
+            }
+            vaulted |= move == 9;
+            leg = std::max(leg, r.velocity().y);
+        }
+        CHECK(vaulted);
+        std::printf("    frames of %.2f ms, seed %u: %.1f in the leg, then %.1f forward and %.1f down\n",
+                    double(ms), seed, double(leg), double(after.y), double(after.z));
+        if (!me_vault_keeps_speed) {
+            CHECK(leg > 400 && after.y < 10);
+            return;
+        }
+        // At 60 Hz the leg ends with 573 forward and 453 down: 573 / 731 is .78, and gravity follows.
+        CHECK(leg > 400 && after.y > .68f * leg && after.y < .85f * leg);
+    }); };
+    for (const auto& f : frames) run(f.ms, f.seed);
+    me_vault_keeps_speed = false;  // the PC at 30 Hz, me_pc_oracle_sp00_rail_flat
+    run(33.3333f, 0);
 }
 
 TEST(me_walking_sp00_checkpoint_entry_after_offset_slide) {

@@ -1792,11 +1792,16 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
             (get_byte(a, "Physics") == PHYS_Falling || get_byte(a, "MovementState") == 14);
         const int steps = falls ? std::clamp(int(std::ceil(dt / me_fall_step - .01f)), 1, 4) : 1;
         for (int step = 0; step < steps && is_live(a); ++step) {
-            if (iterating_me_actors_) pawn_physics(dt / steps);
-            if ((roles & TickPawn) && iterating_me_actors_ && is_live(a)) {
-                perf::RootZone<perf::RootSpecial> root;
-                me_tick_pawn_special(*this, a, dt / steps);
-            }
+            float left = dt / steps;
+            do {
+                const float part = falls ? me_fall_part(*this, a, left) : left;
+                left = part < left - kMeShortStep ? left - part : 0.f;
+                if (iterating_me_actors_) pawn_physics(part);
+                if ((roles & TickPawn) && iterating_me_actors_ && is_live(a)) {
+                    perf::RootZone<perf::RootSpecial> root;
+                    me_tick_pawn_special(*this, a, part);
+                }
+            } while (left > 0.f && is_live(a));
         }
         if ((roles & TickHelicopter) && is_live(a)) me_tick_helicopter(*this, a, dt);
         if ((roles & TickAnchor) && is_live(a)) me_tick_dynamic_anchor(*this, a);
