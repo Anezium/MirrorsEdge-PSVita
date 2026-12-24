@@ -135,6 +135,7 @@ class LightPages {
         }
     };
     std::filesystem::path dir_;
+    int largest_ = 0;
     std::map<std::string, Image> images_;
     std::vector<Chart> charts_;
 
@@ -146,7 +147,9 @@ class LightPages {
             std::string why;
             if (!read_vita_texture((dir_ / key).string(), &tex, &why) || tex.mips.empty() || tex.srgb)
                 throw std::runtime_error(key + ": expected linear lightmap " + why);
-            const auto& mip = tex.mips[tex.mips.size() > 1 ? 1 : 0];
+            size_t level = tex.mips.size() > 1 ? 1 : 0;
+            while (largest_ && level + 1 < tex.mips.size() && std::max(tex.mips[level].width, tex.mips[level].height) > largest_) ++level;
+            const auto& mip = tex.mips[level];
             Image image;
             image.w = mip.width;
             image.h = mip.height;
@@ -159,6 +162,7 @@ class LightPages {
 
 public:
     explicit LightPages(const std::filesystem::path& dir) : dir_(dir) {}
+    void limit(int side_of_a_plane) { largest_ = side_of_a_plane; }  // 0: the second level, as for the chapters
 
     int append(vita::SceneData& scene, const MeLightMap& lm, const std::string& name,
                size_t first_vertex) {
