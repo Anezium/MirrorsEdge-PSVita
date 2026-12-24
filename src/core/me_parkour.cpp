@@ -2309,6 +2309,10 @@ void find_ledge_in_front(Vm& vm, Frame& f, Object* move, uint8_t* result) {
         std::memcpy(ledge_normal, &lip.up, sizeof(Vec3));
         std::memcpy(move_normal, &lip.normal, sizeof(Vec3));
         w.set_object(pawn, "MovementActor", lip.actor);
+        // The moves ask these three next. Without them they answer for the ledge of the search before.
+        w.set_object(pawn, "MovementExclusionVolume", volume_at(w, lip.edge, "TdGame.TdMovementExclusionVolume"));
+        w.set_bool(pawn, "bFoundLedgeExcludesHandMoves", lip.excludes_hands);
+        w.set_bool(pawn, "bFoundLedgeExcludesFootMoves", lip.excludes_feet);
     }
     if (result) std::memcpy(result, &found, sizeof found);
 }
