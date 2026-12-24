@@ -59,7 +59,7 @@ struct Above {
     static bool deactivate(ui::Runtime&, Object*, Object*, int32_t) { return say("above deactivate"), above_answer; }
     static bool key(ui::Runtime&, Object*, const ui::InputEvent&) { return say("above key"), above_answer; }
     static void changed(ui::Runtime&, Object*, int32_t, int32_t) { say("above changed"); }
-    static Object* sender(ui::Runtime&, Object*, Object* from) { return say("navigate"), from; }
+    static bool navigate(ui::Runtime&, Object*, Object*, ui::Face face, int32_t) { return say("navigate " + std::to_string(face)), true; }
 };
 
 // The questions and the locks of UIList.uc, and what the bench hears of the rest.
@@ -103,7 +103,7 @@ int ui_list_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int cou
     above.deactivate_state = Above::deactivate;
     above.input_key = Above::key;
     above.value_changed = Above::changed;
-    above.focus_sender = Above::sender;
+    above.navigate = Above::navigate;
     ui::widget_class(runtime, "Engine.UIObject", above);
     ui::StoreOps list;
     list.rows = [](ui::Runtime&, Object*, const std::string&, std::vector<int32_t>& out) {

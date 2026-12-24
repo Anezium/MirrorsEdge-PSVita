@@ -139,7 +139,7 @@ def compare(path):
     # ---- the list ----
     pc.type(LIST)
     table = pc.new('<220I', *pc.read(pc.native[LIST]['vtable'], '<220I'))
-    for at, words, answer in ((0x218, 2, lambda a: say('above changed')), (0x158, 3, lambda a: say('navigate')), (0x190, 4, lambda a: 0),
+    for at, words, answer in ((0x218, 2, lambda a: say('above changed')), (0x158, 3, lambda a: say('navigate', a[1] & 0xFF)), (0x190, 4, lambda a: 0),
                               (0x17C, 0, lambda a: scene), (0x2AC, 1, lambda a: -1), (0x124, 3, lambda a: 1)):
         pc.write(table + at, '<I', pc.thunk(words, answer, 4 * words))
     side = pc.alloc(0x40)
