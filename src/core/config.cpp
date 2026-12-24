@@ -693,17 +693,59 @@ bool load_pc_config(const std::string& game_root, const std::string& language,
         }
         return true;
     };
-    if (!iequals(language, "INT") && !iequals(language, "FRA"))
-        return fail("unsupported PC language: " + language);
+    if (language.size() != 3 || language.find_first_not_of(
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") != std::string::npos)
+        return fail("not a PC language: " + language);
     if (!load("Engine/Config", "base", ".ini") || !load("TdGame/Config", "default", ".ini"))
         return false;
-    for (std::string lang : {"INT", "FRA"}) {
+    for (std::string lang : {std::string("INT"), language}) {
         for (std::string owner : {"Engine", "TdGame"})
             if (!load(owner + "/Localization/" + lang, "", "." + lower_copy(lang))) return false;
         if (iequals(lang, language)) break;
     }
     *db = std::move(merged);
     return true;
+}
+
+std::string localized_text(const std::string& value) {
+    std::string text;
+    for (size_t at = 0; at < value.size();) {
+        if (value.compare(at, 6, "%GAME%") == 0) { text += "Td"; at += 6; }
+        else text += value[at++];
+    }
+    if (text.empty() || text[0] != '"') return text;
+    text.erase(0, 1);
+    if (!text.empty() && text.back() == '"') text.pop_back();
+    auto digit = [&](size_t at) {
+        const int c = at < text.size() ? uint8_t(text[at]) : 0;
+        return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10
+             : c >= 'A' && c <= 'F' ? c - 'A' + 10 : 0;
+    };
+    std::string out;
+    for (size_t at = 0; at < text.size();) {
+        if (text[at] != '\\') { out += text[at++]; continue; }
+        const char next = at + 1 < text.size() ? text[at + 1] : 0;
+        if (next == '\\' || next == '"') { out += next; at += 2; continue; }
+        // Two hexadecimal digits; what is no digit counts as 0, so "\n" is lost with the letter after it.
+        if (const int c = digit(at + 1) * 16 + digit(at + 2)) IniReader::append_utf8(out, uint32_t(c));
+        at += 3;
+    }
+    return out;
+}
+
+std::string localize(const ConfigDb& db, const std::string& section, const std::string& key,
+                     const std::string& package) {
+    const auto* file = db.localization_file(package);
+    const auto* found = file ? file->section(section) : nullptr;
+    if (!found) return {};
+    // The PC finds the last of two lines with the same key.
+    for (auto it = found->keys.rbegin(); it != found->keys.rend(); ++it)
+        if (iequals(it->key, key)) {
+            auto text = localized_text(it->value);
+            const auto note = text.find("###");
+            return note == std::string::npos ? text : text.substr(0, note);
+        }
+    return {};
 }
 
 bool parse_coalesced(const void* data, size_t size, ConfigDb* db, std::string* err) {

@@ -87,8 +87,15 @@ bool parse_coalesced(const void* data, size_t size, ConfigDb* db, std::string* e
 // A selected translation overlays INT by key, not by replacing whole files.
 bool merge_pc_config(const std::string& path, const std::string& bytes,
                      ConfigDb* db, std::string* err);
+// `language` is a folder of the player's Localization folders: INT, FRA, DEU, JPN...
 bool load_pc_config(const std::string& game_root, const std::string& language,
                     ConfigDb* db, std::string* err);
+
+// The text behind a value of a localisation file, quotes and escapes taken off as the PC does (0113ab20).
+std::string localized_text(const std::string& value);
+// Core.Object.Localize (010e41d0): the text in the chosen language, else in INT, else nothing.
+std::string localize(const ConfigDb& db, const std::string& section, const std::string& key,
+                     const std::string& package);
 
 struct ConfigStats {
     int classes = 0;              // classes with a CDO whose values were visited

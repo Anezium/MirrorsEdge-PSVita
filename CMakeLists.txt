@@ -438,6 +438,8 @@ else()
   target_link_libraries(amr_me_ui PRIVATE amr_core)
   add_executable(ui_text_host EXCLUDE_FROM_ALL tools/ui_text_bench/host.cpp)
   target_link_libraries(ui_text_host PRIVATE amr_core)
+  add_executable(amr_me_ui_data src/host/amr_me_ui_data.cpp)
+  target_link_libraries(amr_me_ui_data PRIVATE amr_core)
   add_executable(me_smoke src/host/me_smoke.cpp)
   add_executable(me_boot tools/me_boot.cpp)
   target_link_libraries(me_boot PRIVATE amr_core)
@@ -560,9 +562,11 @@ else()
   add_executable(amr_skin_cost tools/skin_cost.cpp)
   target_sources(amr_skin_cost PRIVATE src/vita/npc_file.cpp src/vita/npc_light.cpp)
   target_link_libraries(amr_skin_cost amr_skin)
+  add_executable(ui_data_tests EXCLUDE_FROM_ALL tests/unit/test_main.cpp tests/unit/test_ui_data.cpp)
+  target_link_libraries(ui_data_tests PRIVATE amr_core)
   add_executable(amr_unit_tests tests/unit/test_main.cpp tests/unit/test_name_block.cpp tests/unit/test_lock_retry.cpp tests/unit/test_package.cpp
     tests/unit/test_props.cpp tests/unit/test_vm.cpp tests/unit/test_natives_core.cpp
-    tests/unit/test_world_data.cpp tests/unit/test_config.cpp tests/unit/test_game.cpp
+    tests/unit/test_world_data.cpp tests/unit/test_config.cpp tests/unit/test_ui_data.cpp tests/unit/test_game.cpp
     tests/unit/test_player.cpp tests/unit/test_kismet.cpp tests/unit/test_scenario.cpp
     tests/unit/test_checkpoint.cpp
     tests/unit/test_detmath.cpp
