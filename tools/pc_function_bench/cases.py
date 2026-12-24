@@ -1199,3 +1199,5 @@ case('under_the_place', 0x1234660, 0x12347B5, 'src/core/me_path.cpp:out_of_reach
      title='ATdBotPawn (our name: UnderThePlace), can he get to the point on foot', args=['&point', ('aimed', 'goal'), '&delta'], ret='b', blocks={'point': 12, 'delta': 12}, readable=['point', 'delta'],
      host_args=[], refs={'self.CylinderComponent': 'cylinder', 'self.CollisionComponent': 'cylinder', 'self.Controller': 'bot'},
      stubs={0xF2E5B0: Stub('the event MoveUnreachable, empty in the scripts', 4, zero)}, note='the way is flat, as moveToward gives it: the ray to a goal high above him is then never reached')
+
+import cases_ledges
