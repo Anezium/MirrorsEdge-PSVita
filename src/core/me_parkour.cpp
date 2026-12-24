@@ -642,7 +642,11 @@ void check_valid_floor(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
 }
 
 bool is_soft_landing_hit(World& w, SweepHit& hit) {
+    // The trace of a move (0x011f3f40) leaves the plain material in the hit, not the instance that the mesh wears.
+    // A physical material that only the instance names does not count.
     auto* phys = component_hit_physical_material(w, hit);
+    hit.material_interface = material_without_instances(w, hit.material_interface);
+    if (!hit.producer_phys_material) phys = component_hit_physical_material(w, hit);
     auto* property = w.get_object(phys, "PhysicalMaterialProperty");
     return property && apt::is_a(property, "TdPhysicalMaterialProperty") &&
            w.get_bool(property, "bEnableSoftLanding");
@@ -658,7 +662,7 @@ void landing_surface(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     // counts. Height and skill-roll eligibility belong to Landing.StartMove.
     const Vec3 pos = w.get_vec(pawn, "Location");
     Vec3 end = pos;
-    end.z -= w.get_float(cylinder, "CollisionHeight") + 20.f;
+    end.z = end.z - w.get_float(cylinder, "CollisionHeight") - 20.f;
     SweepHit hit;
     uint32_t soft = 0;
     // T#14105 flattens the cylinder to five units but keeps its radius.
@@ -666,9 +670,14 @@ void landing_surface(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     if (movement_hit(w, pawn, pos, end, {r, r, 5.f}, 0x24c6, hit) && hit.normal.z > .9f &&
         is_soft_landing_hit(w, hit)) {
         w.set_bool(move, "bLastLandingWasOnSoftObject", true);
-        auto* material = hit.material_interface;
-        if (material && material->is_a(w.linker().find_class("Engine.MaterialInstance")))
-            w.set_object(move, "SoftLandingMaterialInstance", material);
+        // The instance that the script then animates: the first of the actor's mesh, else of the mesh hit. The hit holds none.
+        const auto as = [&](Object* object, const char* type) { return object && object->is_a(w.linker().find_class(type)) ? object : nullptr; };
+        Object* material = nullptr;
+        if (auto* actor = as(hit.actor, "Engine.StaticMeshActor"))
+            material = as(mesh_first_material(w, component(w, actor, "StaticMeshComponent")), "Engine.MaterialInstanceConstant");
+        if (auto* mesh = as(hit.component, "Engine.StaticMeshComponent"); mesh && !material)
+            material = as(mesh_first_material(w, mesh), "Engine.MaterialInstanceConstant");
+        w.set_object(move, "SoftLandingMaterialInstance", material);
         soft = 1;
     }
     if (result) std::memcpy(result, &soft, sizeof soft);

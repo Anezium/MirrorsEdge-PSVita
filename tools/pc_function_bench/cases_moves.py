@@ -400,6 +400,52 @@ move('climb_tick', 0x120ABE0, 0x120ACBA, 'src/core/me_ladder.cpp:123', 'TdMove_C
                        code=[(0x12A9FE0, 0x12AA073), (0x12AB3B0, 0x12AB49C)], stubs=ABOVE, note=ABOVE_NOTE)))
 
 
+# What she lands on. The world answers one trace: a material (an instance or a plain one), a physical material, an actor and a mesh, or none of them.
+def on_surface(m, this, args):
+    """UWorld::MultiLineCheck with the things that the hit names."""
+    at = many(m, this, args)
+    if at:
+        given = m.log['values']
+        for what, to in (('actor', 4), ('material', 0x28), ('touch', 0x2C), ('mesh', 0x30)):
+            which = given[f'surface.{what}']
+            m.uc.mem_write(at + to, struct.pack('<I', m.objects[what if which == 1 else f'{what}{which}'] if which else 0))
+    return at
+
+
+def as_a(*labels):
+    """A cast: only these objects are of the class."""
+    def cast(m, this, args):
+        at = on_stack(m, this, args)
+        return at if at in [m.objects[k] for k in labels] else 0
+    return cast
+
+
+def held(*fields):
+    """A virtual function that gives an object: the field of the case that holds it for each `this`."""
+    def give(m, this, args):
+        label = next(k for k, v in m.objects.items() if v == this)
+        return m.objects[fields[0]] if m.log['values'][f'{label}.{fields[1]}'] else 0
+    return give
+
+
+def upward(values, r):
+    """A floor under her looks up."""
+    values['trace1.normal+8'] &= 0x7FFFFFFF
+
+
+move('soft_landing', 0x11F9FC0, 0x11FA1B2, 'src/core/me_parkour.cpp:650', 'TdMove_Landing',
+     [*PLACE, F('pawn.bCollideWorld', 'b'), *AIR, *hits(1), F('surface.material', 'i', choices=[0, 1, 1, 2]), F('surface.touch', 'i', choices=[0, 1]), F('surface.actor', 'i', choices=[0, 1, 1, 2]), F('surface.mesh', 'i', choices=[0, 1, 1]),
+      F('material.PhysMaterial', 'r:touch'), F('material2.PhysMaterial', 'r:touch'), F('touch.PhysicalMaterialProperty', 'r:kind', choices=[0, 1, 1, 1]), F('kind.bEnableSoftLanding', 'b', choices=[0, 1, 1]), F('self.bLastLandingWasOnSoftObject', 'b'),
+      F('own.Materials[0]', 'r:first'), F('mesh.Materials[0]', 'r:second'), F('material.Parent', 'r:material2', choices=[1]), *off('material.ReentrantFlag')],
+     [('ret', 'b'), ('self.bLastLandingWasOnSoftObject', 'b'), ('self.SoftLandingMaterialInstance', 'r'), ('pawn.bCollideWorld', 'b'), *asked(1)], 'UTdMove_Landing::IsLandingOnSoftObject', args=(), ret='b', shape=upward, host='soft_landing', world=True,
+     **also(BODY, dict(objects={'material': 'MaterialInstanceConstant', 'material2': 'Material', 'touch': 'PhysicalMaterial', 'actor': 'StaticMeshActor', 'actor2': 'KActor', 'mesh': 'StaticMeshComponent', 'own': 'StaticMeshComponent',
+                                'kind': 'TdPhysicalMaterialProperty', 'first': 'MaterialInstanceConstant', 'second': 'MaterialInstanceConstant'},
+                       refs={'actor.StaticMeshComponent': 'own'}, arrays={'own.Materials': 1, 'mesh.Materials': 1}, code=[LOCAL_TRACE, (0xB93830, 0xB93870)],
+                       stubs={0xC10F70: Stub('MultiLineCheck', 7, on_surface), 0xB92990: Stub('cast', 0, on_stack), 0x11F9620: Stub('cast', 0, as_a('kind')), 0x525700: Stub('cast', 0, as_a('material', 'first', 'second')), 0x42DAE0: Stub('cast', 0, as_a('actor')),
+                              0x5682F0: Stub('cast', 0, as_a('mesh', 'own')), 0x51E2C0: Stub('cast', 0, as_a('material', 'first', 'second')), 'MaterialInstanceConstant+0x134': Stub('GetMaterial', 1, lambda m, this, args: m.objects['material2']), 'Material+0x134': Stub('GetMaterial', 1, lambda m, this, args: this),
+                              'Material+0x140': Stub('GetPhysicalMaterial', 0, held('touch', 'PhysMaterial')),
+                              'StaticMeshComponent+0x210': Stub('GetMaterial', 1, lambda m, this, args: m.objects['first' if this == m.objects['own'] else 'second'] if m.log['values']['own.Materials[0]' if this == m.objects['own'] else 'mesh.Materials[0]'] else 0)})))
+
 # From a grip to a ladder or a pipe: up to three of them on the way.
 def pipes(m, this, args):
     """UWorld::MultiLineCheck: the pipes on the way, in the order that the C library's qsort gives the hits (0x10F2DA0), nearest first."""

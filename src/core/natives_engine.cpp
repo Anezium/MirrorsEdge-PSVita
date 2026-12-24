@@ -7443,6 +7443,15 @@ Object* component_hit_physical_material(World& world, CollisionHit& hit) {
     return hit.material_interface ? render_physical_material(world, hit.material_interface) : nullptr;
 }
 
+Object* material_without_instances(World& w, Object* material) { return concrete_trace_material(w, material); }
+
+Object* mesh_first_material(World& w, Object* component) {
+    const auto* slots = object_array(component, "Materials");
+    auto* own = slots && slots->num > 0 ? object_array_at(*slots, 0) : nullptr;
+    auto* mesh = own ? nullptr : obj_ref(w, component, "StaticMesh");
+    return mesh ? static_mesh_trace_slot(w.linker(), mesh, 0) : own;
+}
+
 bool actor_checked_far_move(World& w, Object* actor, Vec3 destination) {
     return far_move_actor(w, actor, destination, false, false);
 }

@@ -62,6 +62,14 @@ struct MoveWorld final : CollisionWorld {
             hit->location = vector(b, n + ".location");
             hit->normal = vector(b, n + ".normal");
             for (const auto& [label, object] : b.objects) if (label == n + "_actor") hit->actor = object;
+            const auto surface = [&](const char* what) {  // the choices of `on_surface` in cases_moves.py
+                const auto which = b.loose(std::string("surface.") + what);
+                return which ? b.object(which == 1 ? what : std::string(what) + std::to_string(which)) : nullptr;
+            };
+            hit->material_interface = surface("material");
+            hit->producer_phys_material = surface("touch");
+            if (auto* actor = surface("actor")) hit->actor = actor;
+            hit->component = surface("mesh");
         }
         return true;
     }
@@ -156,6 +164,7 @@ pcbench::Maker wall_search(const char* name) {
 }
 const pcbench::Register wall_side("wall_side", wall_search("FindWallSide"));
 const pcbench::Register wall_forward("wall_forward", wall_search("FindWallForward"));
+const pcbench::Register soft("soft_landing", native_in_world("IsLandingOnSoftObject"));
 const pcbench::Register legs("leg_placement", in_world([](Bench& b, Object* move, Object*) { b.loose("ret") = wall_leg_placement(b.world, move); }));
 const pcbench::Register uncrouch("can_uncrouch", native_in_world("TestCanUnCrouch"));
 const pcbench::Register pre("pre_move", in_world([](Bench& b, Object* move, Object* pawn) { pre_physics_move(b.world, pawn, move, b.number("dt")); }));
