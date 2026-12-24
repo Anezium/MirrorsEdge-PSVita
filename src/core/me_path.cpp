@@ -725,14 +725,16 @@ void advance_route(World& w, Object* bot, Object* pawn) {
     if (auto* head = *static_cast<Object**>(route.data); head && w.is_live(head)) drop_head(w, bot, pawn);
 }
 
+// APawn::setMoveTimer (00F2EE30) and the one of a policeman (01232E50).
 float move_timeout(World& w, Object* bot, Object* pawn, Vec3 point) {
     float timeout = .5f;
-    const float speed = w.get_float(pawn, "DesiredSpeed") * w.get_float(pawn, "GroundSpeed");
-    if (speed > 0.f) {
-        const float fraction = w.get_bool(pawn, "bIsCrouched") ? w.get_float(pawn, "CrouchedPct") :
-            w.get_bool(pawn, "bIsWalking") ? w.get_float(pawn, "WalkingPct") : 1.f;
-        const float factor = fraction > 0.f ? std::max(2.f, 1.f / fraction) : 2.f;
-        timeout += distance(w.get_vec(pawn, "Location"), point) * factor / (.6f * speed);
+    if (const float wanted = w.get_float(pawn, "DesiredSpeed"); wanted != 0.f) {
+        const float slower = w.get_bool(pawn, "bIsCrouched") ? 1.f / w.get_float(pawn, "CrouchedPct") :
+            w.get_bool(pawn, "bIsWalking") ? 1.f / w.get_float(pawn, "WalkingPct") : 2.f;
+        const Vec3 at = w.get_vec(pawn, "Location");
+        const double x = point.x - at.x, y = point.y - at.y, z = point.z - at.z;
+        const float away = float(detmath::sqrt(y*y + z*z + x*x));
+        timeout += away * (slower > 2.f ? slower : 2.f) / (wanted * w.get_float(pawn, "GroundSpeed") * .6f);
     }
     if (w.get_bool(bot, "bPreparingMove") && w.get_object(bot, "PendingMover")) timeout += 2.f;
     return w.get_bool(pawn, "bIsSlowWalking") ? 2.f * timeout : timeout;
@@ -1045,6 +1047,49 @@ bool poll_move(World& w, Object* bot, float dt) {
     return walk_toward(w, bot, pawn, target, goal);
 }
 
+// UReachSpec::IsOnPath (00FA0C30): is a place between the two ends of a link, inside its width.
+bool on_link(World& w, Object* spec, Vec3 at, float radius) {
+    const Vec3 from = w.get_vec(w.get_object(spec, "Start"), "Location"), to = w.get_vec(endpoint(spec), "Location");
+    const Vec3 way = me_safe_normal({to.x - from.x, to.y - from.y, to.z - from.z});
+    const auto along = [&](Vec3 v) { return v.z * way.z + v.y * way.y + v.x * way.x; };
+    if (!(along(me_safe_normal({from.x - at.x, from.y - at.y, from.z - at.z})) < 0.f) ||
+        !(along(me_safe_normal({to.x - at.x, to.y - at.y, to.z - at.z})) > 0.f)) return false;
+    const float passed = along({at.x - from.x, at.y - from.y, at.z - from.z});
+    const float x = at.x - (from.x + passed * way.x), y = at.y - (from.y + passed * way.y), z = at.z - (from.z + passed * way.z);
+    const float reach = float(integer(w, spec, "CollisionRadius")) + radius;
+    return z*z + y*y + x*x <= reach * reach;
+}
+
+// AController::execMoveToward (00FA7B00): the place he goes to and the links before and after it. A link counts only while
+// he is on it; without one the place comes from the links of the leg before.
+void take_leg(World& w, Object* bot, Object* pawn, Object* goal) {
+    const auto aim = [&] {
+        const Vec3 at = destination(w, bot, pawn, goal);
+        w.set_vec(bot, "Destination", at);
+        w.set_vec(bot, "AdjustLoc", at);
+    };
+    aim();
+    auto* anchor = w.get_object(pawn, "Anchor");
+    auto* path = anchor && apt::is_a(goal, "NavigationPoint") ? reach_spec(anchor, goal) : nullptr;
+    if (path && !valid_anchor(w, pawn) && !on_link(w, path, w.get_vec(pawn, "Location"), actor_shape(w, pawn).half_extent.x))
+        path = nullptr;
+    w.set_object(bot, "CurrentPath", path);
+    w.set_object(bot, "NextRoutePath", nullptr);
+    if (!path) return;
+    if (auto* last = w.get_object(bot, "RouteGoal"); last && last != goal) {  // 00FA6560
+        const auto& route = object_array(w, bot, "RouteCache");
+        auto** nodes = static_cast<Object**>(route.data);
+        for (int i = 0; i + 1 < route.num && nodes[i]; ++i) {
+            if (nodes[i] != goal) continue;
+            if (nodes[i + 1]) w.set_object(bot, "NextRoutePath", reach_spec(goal, nodes[i + 1]));
+            break;
+        }
+    }
+    const Vec3 from = w.get_vec(w.get_object(path, "Start"), "Location"), to = w.get_vec(goal, "Location");
+    w.set_vec(bot, "CurrentPathDir", me_safe_normal({to.x - from.x, to.y - from.y, to.z - from.z}));
+    aim();
+}
+
 template<bool toward>
 void start_move(Vm& vm, Object* bot, Object* pawn, Object* goal, Vec3 target, Object* focus,
                 float offset, bool strafe) {
@@ -1058,27 +1103,20 @@ void start_move(Vm& vm, Object* bot, Object* pawn, Object* goal, Vec3 target, Ob
     w.set_vec(bot, "AdjustLoc", target);
     w.set_float(pawn, "DestinationOffset", offset);
     w.set_float(pawn, "NextPathRadius", 0.f);
-    auto* path = toward ? reach_spec(w.get_object(pawn, "Anchor"), goal) : nullptr;
-    w.set_object(bot, "CurrentPath", path);
-    Object* next = nullptr;
-    if (path) {
-        const auto route = apt::property(bot, "RouteCache");
-        if (route.array().num > 1 && route.element(0).object() == goal)
-            next = reach_spec(goal, route.element(1).object());
-        w.set_vec(bot, "CurrentPathDir", direction(w.get_vec(w.get_object(pawn, "Anchor"), "Location"), target));
-    }
-    w.set_object(bot, "NextRoutePath", next);
+    // The time that he has is for the way to the goal itself (00FA7CE4), not to the side of it.
+    const float timeout = toward && apt::is_a(goal, "Pawn") ? 1.2f : move_timeout(w, bot, pawn, target);
     if (toward) {
-        target = destination(w, bot, pawn, goal);
-        w.set_vec(bot, "Destination", target);
-        w.set_vec(bot, "AdjustLoc", target);
+        take_leg(w, bot, pawn, goal);
+        target = w.get_vec(bot, "Destination");
+    } else {
+        w.set_object(bot, "CurrentPath", nullptr);
+        w.set_object(bot, "NextRoutePath", nullptr);
     }
     if (!w.get_bool(bot, "bIgnoreMovementFocus")) {
         w.set_object(bot, "Focus", focus ? focus : goal);
         if (!focus && !goal) w.set_vec(bot, "FocalPoint", target);
     }
     if (strafe && w.get_bool(pawn, "bCanStrafe")) w.set_bool(bot, "bAdvancedTactics", true);
-    const float timeout = toward && apt::is_a(goal, "Pawn") ? 1.2f : move_timeout(w, bot, pawn, target);
     w.set_float(bot, "MoveTimer", timeout);
     auto& sf = vm.state_of(bot);
     sf.latent_id = toward ? 503 : 501;
