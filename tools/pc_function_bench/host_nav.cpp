@@ -69,6 +69,9 @@ std::function<void()> reaches(Bench& b) {
 }
 const pcbench::Register reach_pawn("reach_pawn", reaches<false>);
 const pcbench::Register reach_node("reach_node", reaches<true>);
+const pcbench::Register shield("shield_node", [](Bench& b) {
+    return [&b] { me_update_shield_node(b.world, b.object("manager"), b.object("team")); };
+});
 const pcbench::Register nearby("nearby_node", [](Bench& b) {
     return [&b] {
         b.loose("sweeps") = b.loose("rays") = 0;

@@ -1274,6 +1274,7 @@ case('helicopter_flight', 0x1230990, 0x1231784, 'src/core/me_helicopter.cpp:MeHe
       F('self.AimWithThisSide', 'y', 0, 4), F('self.Rotation+0', 'i', choices=[0, 900, 0xFFFFF000]), F('self.Rotation+4', 'i', -70000, 70000), F('self.Rotation+8', 'i', choices=[0, 1500, 0xFFFFF900]),
       *[F(f'self.RotationVelocity+{4 * k}', 'i', choices=[0, 0, 150, 4000, 0xFFFFF448, 0xFFFFFFFD]) for k in range(3)], F('self.HoveringNoiceDirection+0', 'i', 0, 65535), F('self.HoveringNoiceDirection+4', 'i', choices=[0]), F('self.HoveringNoiceDirection+8', 'i', 0, 65535)],
      [(f'self.{k}+{4 * a}', t) for k, t in (('Location', 'f'), ('Velocity', 'f'), ('Acceleration', 'f'), ('Rotation', 'i'), ('RotationVelocity', 'i'), ('HoveringNoiceDirection', 'i')) for a in range(3)],
+     near={**{f'self.{k}+{4 * a}': .001 for k in ('Velocity', 'Acceleration', 'Location') for a in range(3)}, **{f'self.{k}+{4 * a}': 1 for k in ('RotationVelocity', 'Rotation') for a in range(3)}},
      title='ATdVehicle_Helicopter::vf_454, one step of its flight', args=['dt'], host_args=[], shape=flies, note='nothing is in its way', **{**HELI_MATH, 'stubs': {
          0x1311720: Stub('pow', 0, lambda m, this, args: math.pow(number_on_top(m, 1), number_on_top(m)), 'd', 2), 0x13118EA: Stub('asin', 0, lambda m, this, args: math.asin(number_on_top(m)), 'd', 1),
          0xEEDBF0: Stub('move', 3, move_there), 0xEEF970: Stub('turn', 3, turn_there)}})
@@ -1298,3 +1299,25 @@ case('helicopter_way', 0x122F8A0, 0x122FB80, 'src/core/me_helicopter_route.cpp:a
      [('ret', 'b'), ('event.SkipPathNode', 'i'), *[(f'self.WantedPosition+{4 * k}', 'f') for k in range(3)]], title='ATdVehicle_Helicopter::moveToward', args=[0, '&goal'], ret='b', host_args=[], shape=along_the_way,
      refs={'self.myController': 'bot', 'self.Controller': 'bot', 'bot.Pawn': 'self', 'self.CylinderComponent': 'cylinder'}, globals={0x1F75D40: bits(700.), 0x2055A34: 0x1003, 0x2055A38: 0},
      stubs={0x122F020: Stub('skip the node', 0, skip_event), 0x11090D0: Stub('find a script function', 3, lambda m, this, args: args[0]), 0xB8E5D0: Stub('run it', 3, skip_event)})
+
+
+def heard(m, args, number, name):
+    if args[0] != number:
+        raise BenchFailure(f'event {args[0]:x}')
+    m.log['event.' + name] = m.log.get('event.' + name, 0) + 1
+
+
+# The wall of shields: the node of the player among the ends of the wide links.
+def wall(v, r):
+    on_the_map(v, r)
+    for k in range(3):
+        v[f'manager.LastSeenLocation+{4 * k}'] = v[f'at+{4 * k}']
+
+
+case('shield_node', 0x1247ED0, 0x12480B3, 'src/core/me_navigation.cpp:me_update_shield_node', {**_a[4], 'team': 'AITeam', 'master': 'TdAI_Riot'},
+     _a[5] + [*axes('manager.LastSeenLocation', -800, 800, far=False), F('master.FormationCollisionRadius', 'f', choices=[0, bits(30.), bits(40.), bits(60.)]), F('manager.PlayerNavigationPointForShieldWall', 'r:n0')],
+     [('manager.PlayerNavigationPointForShieldWall', 'r:n0'), ('event.NotifyNewPlayerNavigationPointForShieldWall', 'i')],
+     **{**_k, 'title': 'ATdAIManager::UpdatePlayerNavigationPointForShieldWall', 'this': 'manager', 'args': ['&team'], 'ret': None, 'host': 'shield_node', 'shape': wall, 'near': {}, 'refs': {**_k['refs'], 'team.ShieldFormationMaster': 'master'},
+        'globals': {**_k['globals'], 0x2055994: 0x1004, 0x2055998: 0}, 'code': _k['code'] + [(0x1247ED0, 0x12480B3)],
+        'stubs': {**_k['stubs'], 0x11090D0: Stub('find a script function', 3, lambda m, this, args: args[0]), 0xB8E5D0: Stub('run it', 3, lambda m, this, args: heard(m, args, 0x1004, 'NotifyNewPlayerNavigationPointForShieldWall'))},
+        'note': 'four nodes and three links'})
