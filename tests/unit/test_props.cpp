@@ -828,54 +828,56 @@ TEST(instance_fills_struct_defaults_without_archetype) {
     struct_destroy(o->cls, o->props);
 }
 
-TEST(instance_lighting_channels_keep_the_channels_of_the_class) {
-    TaggedPackage t;
-    PkgBuilder& b = t.b;
-    const int32_t s = b.add_export(t.struct_cls, 0, 0, "LightingChannelContainer");
-    const int32_t dynamic = b.add_export(t.intp, 0, s, "Dynamic");
-    const int32_t composite = b.add_export(t.intp, 0, s, "CompositeDynamic");
-    const int32_t light = b.add_export(0, 0, 0, "LightKind");
-    const int32_t channels = b.add_export(t.structp, 0, light, "LightingChannels");
-    const int32_t cdo = b.add_export(light, 0, 0, "Default__LightKind", 0x200ull);
-    const int32_t inst = b.add_export(light, 0, 0, "Sky0");
-    t.prop_field(dynamic, composite, 0x1);
-    t.prop_field(composite, 0, 0x1);
-    Bytes none;
-    b.put_name(none, "None");
-    t.struct_body(s, 0, dynamic, 0, &none);
-    t.prop_field(channels, 0, 0x1, s);
-    t.class_body(light, 0, channels, cdo);
-    auto tags = [&](std::initializer_list<std::pair<const char*, int>> fields) {
-        Bytes out;
-        t.tag_struct_with(out, "LightingChannels", "LightingChannelContainer", [&] {
-            for (const auto& f : fields) t.tag_with(out, f.first, "IntProperty", 0, [&] { out.i32(f.second); });
-            b.put_name(out, "None");
-        });
-        return out;
-    };
-    t.object_body(cdo, tags({{"Dynamic", 1}, {"CompositeDynamic", 1}}));
-    t.object_body(inst, tags({{"Dynamic", 0}}));
-
-    Linker lk;
-    lk.add_package(Package::load("T", b.build(), nullptr));
-    lk.link();
-    instantiate_all(lk, nullptr);
-    Object* o = lk.find("T.Sky0");
-    CHECK(o && o->props != nullptr);
-    if (!o || !o->props) return;
-    Property* p = o->cls->find_prop(names().make("LightingChannels"));
-    const Struct* type = p ? prop_struct_type(p) : nullptr;
-    CHECK(type != nullptr);
-    if (type) {
-        auto field = [&](const char* name) {
-            int32_t v;
-            std::memcpy(&v, o->props + p->offset + type->find_prop(names().make(name))->offset, 4);
-            return v;
+TEST(instance_structs_keep_the_members_of_the_class) {
+    for (const char* kind : {"LightingChannelContainer", "AttackProperties"}) {
+        TaggedPackage t;
+        PkgBuilder& b = t.b;
+        const int32_t s = b.add_export(t.struct_cls, 0, 0, kind);
+        const int32_t dynamic = b.add_export(t.intp, 0, s, "Dynamic");
+        const int32_t composite = b.add_export(t.intp, 0, s, "CompositeDynamic");
+        const int32_t light = b.add_export(0, 0, 0, "LightKind");
+        const int32_t channels = b.add_export(t.structp, 0, light, "LightingChannels");
+        const int32_t cdo = b.add_export(light, 0, 0, "Default__LightKind", 0x200ull);
+        const int32_t inst = b.add_export(light, 0, 0, "Sky0");
+        t.prop_field(dynamic, composite, 0x1);
+        t.prop_field(composite, 0, 0x1);
+        Bytes none;
+        b.put_name(none, "None");
+        t.struct_body(s, 0, dynamic, 0, &none);
+        t.prop_field(channels, 0, 0x1, s);
+        t.class_body(light, 0, channels, cdo);
+        auto tags = [&](std::initializer_list<std::pair<const char*, int>> fields) {
+            Bytes out;
+            t.tag_struct_with(out, "LightingChannels", kind, [&] {
+                for (const auto& f : fields) t.tag_with(out, f.first, "IntProperty", 0, [&] { out.i32(f.second); });
+                b.put_name(out, "None");
+            });
+            return out;
         };
-        CHECK_EQ(field("Dynamic"), 0);
-        CHECK_EQ(field("CompositeDynamic"), 1);
+        t.object_body(cdo, tags({{"Dynamic", 1}, {"CompositeDynamic", 1}}));
+        t.object_body(inst, tags({{"Dynamic", 0}}));
+
+        Linker lk;
+        lk.add_package(Package::load("T", b.build(), nullptr));
+        lk.link();
+        instantiate_all(lk, nullptr);
+        Object* o = lk.find("T.Sky0");
+        CHECK(o && o->props != nullptr);
+        if (!o || !o->props) return;
+        Property* p = o->cls->find_prop(names().make("LightingChannels"));
+        const Struct* type = p ? prop_struct_type(p) : nullptr;
+        CHECK(type != nullptr);
+        if (type) {
+            auto field = [&](const char* name) {
+                int32_t v;
+                std::memcpy(&v, o->props + p->offset + type->find_prop(names().make(name))->offset, 4);
+                return v;
+            };
+            CHECK_EQ(field("Dynamic"), 0);
+            CHECK_EQ(field("CompositeDynamic"), 1);
+        }
+        struct_destroy(o->cls, o->props);
     }
-    struct_destroy(o->cls, o->props);
 }
 
 TEST(instance_inherited_struct_owns_its_default_string) {
