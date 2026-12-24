@@ -44,7 +44,7 @@ void standing_size(Bench& b) {
     b.world.set_float(b.world.get_object(self->cls->cdo, "CylinderComponent"), "CollisionRadius", b.world.get_float(b.object("tall"), "CollisionRadius"));
 }
 
-const pcbench::Register walk("walk", [](Bench& b) {
+const pcbench::Register walk("reach_walk", [](Bench& b) {
     return [&b] {
         b.loose("sweeps") = 0;
         standing_size(b);

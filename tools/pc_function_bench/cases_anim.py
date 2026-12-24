@@ -49,7 +49,7 @@ def state(name, cls, code, objects=None, inputs=(), refs=None, stubs=None, title
 
 state('wall_state', 'TdAnimNodeAgainstWallState', [(0x120E450, 0x120E465)], inputs=[F('pawn.AgainstWallState', 'y', 0, 7)],
       title='UTdAnimNodeAgainstWallState::GetState')
-state('walking_state', 'TdAnimNodeWalkingState', [(0x120E470, 0x120E485)], inputs=[F('pawn.CurrentWalkingState', 'y', 0, 7)],
+state('walking_node', 'TdAnimNodeWalkingState', [(0x120E470, 0x120E485)], inputs=[F('pawn.CurrentWalkingState', 'y', 0, 7)],
       title='UTdAnimNodeWalkingState::GetState')
 state('weapon_state', 'TdAnimNodeWeaponState', [(0x120E490, 0x120E4A5)], inputs=[F('pawn.WeaponAnimState', 'y', 0, 7)],
       title='UTdAnimNodeWeaponState::GetState')
@@ -58,7 +58,7 @@ state('weapon_type', 'TdAnimNodeWeaponTypeState', [(0x120E4B0, 0x120E4C6), (0x12
 MIND = {'anim': 'TdAIAnimationController'}
 state('ai_animation', 'TdAnimNodeAiAnimationState', [(0x1210E50, 0x1210E80), (0x120CF60, 0x120CF70)], MIND,
       [F('pawn.myAnimationController', 'r:anim'), F('anim.AnimationState', 'y', 0, 7)], stubs=CASTS, title='UTdAnimNodeAiAnimationState::GetState')
-state('cover_direction', 'TdAnimNodeCoverDirection', [(0x1210ED0, 0x1210F00), (0x120CFE0, 0x120CFF0)], MIND,
+state('cover_direction_node', 'TdAnimNodeCoverDirection', [(0x1210ED0, 0x1210F00), (0x120CFE0, 0x120CFF0)], MIND,
       [F('pawn.myAnimationController', 'r:anim'), F('anim.CoverDirection', 'y', 0, 7)], stubs=CASTS, title='UTdAnimNodeCoverDirection::GetState')
 state('cover_state', 'TdAnimNodeCoverState', [(0x1210F00, 0x1210F46), (0x120CFD0, 0x120CFE0)], {**MIND, 'ai': 'TdAIController'},
       [F('pawn.myAnimationController', 'r:anim'), F('pawn.myController', 'r:ai'), F('ai.IsInCover', 'b'), F('anim.CoverState', 'y', 0, 7)],
@@ -281,7 +281,7 @@ def rand(m, this, args):
 
 
 RAND, RAND_IMPORT = 0x131173E, 0x1A8B7C8  # the import of rand() leads to a jump of another import, answered here
-whole('balance_tick', 0x12135C0, 0x121374E, 'TdAnimNodeBalanceBlend', [], {'balance': 'TdMove_Balance'},
+whole('balance_node', 0x12135C0, 0x121374E, 'TdAnimNodeBalanceBlend', [], {'balance': 'TdMove_Balance'},
       [F('seed', 'i', 0, 2000000000), F('self.RandomLeanTarget', 'f', -1, 1), F('self.RandomLean', 'f', -.5, .5), F('self.BalanceFactor', 'f', -1, 1),
        F('balance.BalanceFactor', 'f', -1, 1)], {'pawn.Moves[29]': 'balance'}, children=3, enums=False, arrays={'pawn.Moves': 30},
       stubs={0x120E810: cast(), RAND: Stub('rand', 0, rand)}, more_globals={RAND_IMPORT: RAND}, ignored={}, ours='src/core/animtree.cpp:2952',

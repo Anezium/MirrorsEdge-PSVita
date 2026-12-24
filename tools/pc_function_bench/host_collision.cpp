@@ -19,4 +19,12 @@ const pcbench::Register seen("should_trace", [](Bench& b) {
         b.loose("ret") = pawns && (!second || second_cylinder(pawn, source, false).valid());
     };
 });
+// Which volumes stop whom.
+const pcbench::Register volume("volume_trace", [](pcbench::Bench& b) {
+    auto* volume = b.object("self");
+    auto* source = b.objects.count("source") ? b.object("source") : nullptr;
+    return [&b, volume, source] {
+        b.loose("ret") = td_volume_allows_trace(collision_class(volume->cls), volume, source, b.loose("flags"));
+    };
+});
 }  // namespace

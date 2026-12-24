@@ -23,6 +23,7 @@ struct SlotTree {
     }
     void set_position(amr::Object* seq, float at, bool notify) { tree->set_position(seq, at, notify); }
     float playback_length(amr::Object* seq) { return tree->playback_length(seq); }
+    template<class... A> auto set_active_move(A... a) { return tree->set_active_move(a...); }
     template<class... A> auto set_active_child(A... a) { return tree->set_active_child(a...); }
 };
 }  // namespace pcbench

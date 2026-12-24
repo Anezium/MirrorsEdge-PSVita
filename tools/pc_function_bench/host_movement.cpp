@@ -1,5 +1,6 @@
 // The movement of the pawns (cases_walk.py). The class that moves them is private to the file.
 #include "core/movement.cpp"
+#include "core/me_parkour.h"
 #include "host.h"
 
 using namespace amr;
@@ -184,3 +185,7 @@ const pcbench::Register set_base("set_base", [](Bench& b) {
     };
 });
 }  // namespace
+
+namespace walls {
+#include "host_wall.inc"
+}

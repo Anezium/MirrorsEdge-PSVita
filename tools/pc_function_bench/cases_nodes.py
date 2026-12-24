@@ -85,7 +85,7 @@ def hang(name, pc, end, cls, move, at, inputs, children, caster, title, code=(),
 
 
 hang('ledge_walk', 0x1213350, 0x12133CF, 'TdAnimNodeLedgeWalk', 'TdMove_LedgeWalk', 30, [F('move.StrafeFactor', 'f', -1, 1)], 2, 0x120E870, 'UTdAnimNodeLedgeWalk::TickAnim')
-hang('grab_transfer', 0x1211B60, 0x1211BDD, 'TdAnimNodeGrabTransfer', 'TdMove_GrabTransfer', 31, [F('move.TransferHint', 'y', 0, 3)], 3, 0x120E750, 'UTdAnimNodeGrabTransfer::TickAnim')
+hang('grab_transfer_node', 0x1211B60, 0x1211BDD, 'TdAnimNodeGrabTransfer', 'TdMove_GrabTransfer', 31, [F('move.TransferHint', 'y', 0, 3)], 3, 0x120E750, 'UTdAnimNodeGrabTransfer::TickAnim')
 hang('swing', 0x1213950, 0x1213A43, 'TdAnimNodeSwing', 'TdMove_Swing', 60, [F('move.SwingAngle', 'f', -2, 2)], 3, 0x120E8D0, 'UTdAnimNodeSwing::TickAnim')
 SIDES = [x for k in ('MoveNormal', 'MoveLedgeNormal') for x in [F(f'pawn.{k}+{4 * n}', 'f', -1, 1, far=False) for n in range(3)]]
 
@@ -123,7 +123,7 @@ hang('custom_blend', 0x1214090, 0x12140F4, 'TdAnimNodeCustomBlend', None, 0, [F(
      extra=activated, more_outputs=[('self.Duration', 'f')])
 case('slot_blend_out', 0x120DEB0, 0x120DEC1, 'src/core/me_parkour.cpp:set_slot_blend_out_time', {'self': 'TdAnimNodeSlot'}, [F('seconds', 'f', 0, 2)], [('self.PendingBlendOutTime', 'f')],
      args=['seconds'], host='native:SetBlendOutTime', title='UTdAnimNodeSlot::SetBlendOutTime')
-CASES += [c for c in anim.CASES if c.name in ('ledge_walk', 'grab_transfer', 'swing', 'grab_slope', 'grabbing', 'custom_blend')]
+CASES += [c for c in anim.CASES if c.name in ('ledge_walk', 'grab_transfer_node', 'swing', 'grab_slope', 'grabbing', 'custom_blend')]
 
 
 # The direction of the legs, and what the node gives to the bones after it: turned over when bInvertXAxis says so.
@@ -260,7 +260,6 @@ case('rest_names', 0x12178E0, 0x1217917, 'src/core/animtree.cpp:bind_ignored_tra
      stubs={0xCF51A0: Stub('InitAnim of the base class', 2, lambda *a: 0), 0xD2D970: Stub('the bone of a name', 2, lambda m, this, args: args[0] - 100 if args[0] < 106 else 0xFFFFFFFF), 0x10DC290: Stub('room for an array', 1, lambda *a: 8),
             0x404330: Stub('more room', 3, lambda m, *a: m.spans_by_label['numbers']), 0x10F2DA0: Stub('sort', 0, lambda m, this, args: sort_numbers(m, this, [anim.stack(m, n) for n in range(2)]))},
      title='UTdAnimNodeIgnoreTransforms::InitAnim', note='bHierarchicalInclusion is false in every object of the packages')
-CASES += [c for c in anim.CASES if c.name == 'lean_tick']
 
 
 # The nodes of a playing sound. The PC keeps numbers for each node in a block of the component; the first run makes it.

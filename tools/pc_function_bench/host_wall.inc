@@ -1,8 +1,4 @@
-// The physics of the run and the climb along a wall. The file is included, not linked, to reach its local functions.
-#include "core/movement.cpp"
-#include "core/me_parkour.h"
-
-#include "host.h"
+// The physics of the run and the climb along a wall. Part of host_movement.cpp: a program can hold movement.cpp once.
 
 using namespace amr;
 using pcbench::Bench;

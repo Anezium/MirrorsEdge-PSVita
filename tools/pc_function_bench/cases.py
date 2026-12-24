@@ -939,7 +939,7 @@ def on_strips(v, r):
             v[f'self.Location+{4 * k}'] = v[f'at+{4 * k}']
 
 
-case('walk', 0xF38370, 0xF38B45, 'src/core/me_navigation.cpp:ReachWalk', WALKER, [F('aimed', 'b'), *axes('at', -800, 800, far=False), *axes('point', -800, 800, far=False), *axes('goal.Location', -800, 800, far=False), *axes('self.Location', -800, 800, far=False), *WALKER_SIZE, *GROUND],
+case('reach_walk', 0xF38370, 0xF38B45, 'src/core/me_navigation.cpp:ReachWalk', WALKER, [F('aimed', 'b'), *axes('at', -800, 800, far=False), *axes('point', -800, 800, far=False), *axes('goal.Location', -800, 800, far=False), *axes('self.Location', -800, 800, far=False), *WALKER_SIZE, *GROUND],
      [('ret', 'b'), ('sweeps', 'i')], title='APawn::walkReachable, can he walk there', args=['&point', '&at', 0, ('aimed', 'goal')], ret='b', blocks={'at': 12, 'point': 12}, readable=['at', 'point'], host_args=[], shape=on_strips, arrays={'manager.AIControllers': 1},
      classes={'self': 0}, refs=WALKER_REFS, globals={0x1FFBCA4: 0, 0x2020740: 0, 0x1FFBE04: 1}, code=WALK_CODE, stubs=WALK_STUBS, note='on a ground of eight strips; water, ladders, places that hurt and jumps not compared')
 
@@ -1169,7 +1169,7 @@ LAND_IN = [*axes('self.Location', -3000, 3000, far=False), F('self.Rotation+0', 
            *[x for n in STEPS for x in axes(n + '.Location', -3000, 3000, far=False)], *[few(f'clear{k}', 0, 1, 1, 1) for k in range(3)]]
 DROP_OUT = [('dropped', 'i'), ('anchored', 'i'), ('bot.MoveTarget', 'r:node0'), ('bot.OldMoveTarget', 'r:old'), ('bot.bSkipPathFind', 'b'), ('self.bForceKeepAnchor', 'b'), ('self.bRunPastNode', 'b'),
             ('bot.UpdatePathInFrames', 'i'), *[(f'{n}.UsageCount', 'i') for n in STEPS]]
-ROUTE = dict(arrays={'bot.RouteCache': 3, 'node0.PathList': 1, 'node1.PathList': 1, 'node2.PathList': 0},
+ON_ROUTE = dict(arrays={'bot.RouteCache': 3, 'node0.PathList': 1, 'node1.PathList': 1, 'node2.PathList': 0},
              refs={'self.myController': 'bot', 'bot.Pawn': 'self', 'bot.myPawn': 'self', 'node0.PathList[0]': 'spec0', 'node1.PathList[0]': 'spec1',
                    'spec0.Start': 'node0', 'spec0.End': 'node1', 'spec1.Start': 'node1', 'spec1.End': 'node2', **{f'bot.RouteCache[{k}]': n for k, n in enumerate(STEPS)}}, setup=route_of,
              tables={SINES: SINE_TABLE}, code=[(0x11EF480, 0x11EF575), (0x11EE920, 0x11EE9EE), (0x11EFCA0, 0x11EFDF9), (0xEAB0B0, 0xEAB0F7), (0x1172060, 0x1172130), (0x4A0D70, 0x4A0F10),
@@ -1178,11 +1178,11 @@ ROUTE = dict(arrays={'bot.RouteCache': 3, 'node0.PathList': 1, 'node1.PathList':
                     0x11EB900: cast_of('node0', 'node2'), 0x11EB8A0: cast_of('spec0'), 0x5960A0: cast_of(*STEPS), 0x12B1760: Stub('no custom animation', 1, zero),
                     0x11090D0: Stub('find a script function', 3, lambda m, this, args: args[0]), 0xB8E5D0: Stub('run it', 3, crouch_event)})
 case('skip_node', 0x11EE920, 0x11EE9EE, 'src/core/me_path.cpp:can_skip_node', GUARD, [F('marked', 'b'), *ROUTE_IN], [('ret', 'b')], title='ATdAIController::CanSkipPathNode',
-     this='bot', args=['marked'], ret='b', host_args=[], **ROUTE)
+     this='bot', args=['marked'], ret='b', host_args=[], **ON_ROUTE)
 case('drop_node', 0x11EF480, 0x11EF575, 'src/core/me_path.cpp:drop_node', GUARD, [F('count', 'i', choices=[0, 1, 2, 3]), *DROP_IN], DROP_OUT, title='ATdAIController (our name: DropNode), the first node of the route is done',
-     this='bot', host_args=[], **ROUTE)
+     this='bot', host_args=[], **ON_ROUTE)
 case('landed_nodes', 0x11EFCA0, 0x11EFDF9, 'src/core/me_path.cpp:drop_landed_nodes', GUARD, [*ROUTE_IN, *DROP_IN, *LAND_IN], DROP_OUT, title='ATdAIController (our name: DropLandedNodes), the nodes that a landing has passed',
-     this='bot', host_args=[], shape=along_route, note='the two rays of the way are an answer of the case', **ROUTE)
+     this='bot', host_args=[], shape=along_route, note='the two rays of the way are an answer of the case', **ON_ROUTE)
 case('move_orders', 0x1238760, 0x1238DD5, 'src/core/me_path.cpp:walk_toward', GUARD,
      [*ROUTE_IN, *DROP_IN, *LAND_IN, F('self.ThisTick', 'f', choices=[0, bits(5e-7), bits(.033), bits(.033), bits(.016)]), F('animation.AnimationState', 'y', choices=[0, 0, 0, 1, 2]),
       F('self.Controller', 'r:bot', choices=[1, 1, 1, 1, 0]), few('self.bAIIgnoreMoveInput', 0, 0, 0, 0, 1), few('self.bCanDoTakedownMoves', 0), few('bot.bForceMoveTowardToReturn', 0, 0, 0, 0, 1),
@@ -1193,7 +1193,7 @@ case('move_orders', 0x1238760, 0x1238DD5, 'src/core/me_path.cpp:walk_toward', GU
       'bClearFirstMoveTowards', 'bStopMoveToGoal')], ('self.bHasStoppedAtFinalGoal', 'b'), ('bot.MoveTimer', 'f')],
      title='ATdBotPawn::moveToward, the orders before the walk', args=['&point', '&node0'], ret='b', blocks={'point': 12}, readable=['point'], host_args=[], shape=along_route,
      globals={0x20558B4: 0x1002, 0x20558B8: 0}, classes={'self': 0}, note='he does not walk yet (Physics 0 or 2): each step of the walk has its own case. He is never on his way down or up',
-     **{**ROUTE, 'refs': {**ROUTE['refs'], 'self.myAnimationController': 'animation', 'animation.AiPawn': 'self'}})
+     **{**ON_ROUTE, 'refs': {**ON_ROUTE['refs'], 'self.myAnimationController': 'animation', 'animation.AiPawn': 'self'}})
 case('under_the_place', 0x1234660, 0x12347B5, 'src/core/me_path.cpp:out_of_reach', {'self': 'TdBotPawn', 'bot': 'TdAIController', 'cylinder': 'CylinderComponent', 'goal': 'NavigationPoint'},
      [F('aimed', 'b'), *[F(f'delta+{k}', 'f', -60, 60, edges=[34]) for k in (0, 4)], F('delta+8', 'f', choices=[0]), *axes('point', -3000, 3000, far=False), F('cylinder.CollisionRadius', 'f', choices=[bits(34.), bits(20.)]),
       F('cylinder.CollisionHeight', 'f', choices=[bits(90.)]), F('self.MaxStepHeight', 'f', choices=[bits(35.)]), F('self.Physics', 'y', choices=[1])], [('ret', 'b')],

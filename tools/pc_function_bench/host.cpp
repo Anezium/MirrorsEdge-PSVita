@@ -49,7 +49,9 @@ std::map<std::string, Maker>& makers() {
     static std::map<std::string, Maker> all;
     return all;
 }
-Register::Register(const char* name, Maker make) { makers()[name] = std::move(make); }
+Register::Register(const char* name, Maker make) {
+    if (!makers().emplace(name, std::move(make)).second) std::fprintf(stderr, "two host functions have the name %s\n", name), std::exit(2);
+}
 
 Object* Bench::object(const std::string& label) const {
     auto it = objects.find(label);

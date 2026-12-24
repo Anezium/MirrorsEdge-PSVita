@@ -155,7 +155,4 @@ const pcbench::Register step("step_scripts", [](Bench& b) {
         for (auto& [o, props] : kept) std::memcpy(o->props, props.data(), props.size());
     };
 });
-const pcbench::Register gait("bot_gait", [](Bench& b) {
-    return [&b] { me_tick_bot_gait(b.world, b.object("pawn"), b.object("self"), b.number("dt")); };
-});
 }  // namespace
