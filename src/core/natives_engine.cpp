@@ -408,16 +408,14 @@ void me_fall_impact(Vm& vm, Object* pawn) {
 }
 
 void n_SetLocation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
-    // SP00 PreventDeath resets the same pawn synchronously inside Landed.
-    // Health has already been restored when Landed tests it for Death_Impact.
-    // Play that cue at the old location, before ResetPlayer moves the pawn.
+    // SP00 PreventDeath resets the same pawn synchronously inside Landed. Her health is back when Landed asks for the
+    // sound of the impact, so the training has none.
     if (vm.me_state && f.node && f.node->name == names().make("ResetPlayer") &&
         f.node->outer == vm.linker().find_class("TdGame.TdSPTutorialGame") &&
         vm.world->get_byte(self, "MovementState") == me_uncontrolled_fall) {
         // The script has just started its own blink, black at once.
         if (auto* hud = vm.me_state->hud) white_fades_off ? hud->checkpoint_blackout() : hud->clear_death();
         me_fall_pose(*vm.world, self, false);
-        me_fall_impact(vm, self);
     }
     set_location(vm, f, self, r, "Engine.Actor.SetLocation", false);
 }

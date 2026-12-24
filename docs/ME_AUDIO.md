@@ -51,7 +51,8 @@ Vorbis in FRA and INT; the language comparison uses Celeste's Hint 5.
   FaceFX and two ambience graphs have no connected wave. These are not
   failed imports. No SP00 cue has a music group; the cooker separately
   includes the original `A_M_Menu.Menu.Menu` loop to test music. It does
-  not assign music to SP00 or load the menu graph in the game.
+  not assign music to SP00 or load the menu graph in the game. The training
+  has no music, as on the PC: none of its seven packages names a music cue.
 - PC `SoundGroup` leaves route to `Music`, `SFX` or `VO`. Modulation and
   delays use the authored uniform distributions. The existing plan has
   scalar radii and loop counts, so those use distribution midpoints.
