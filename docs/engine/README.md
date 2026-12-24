@@ -167,7 +167,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 221)
+## Behaviour of the original engine (`rule`, 222)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -227,6 +227,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The menus read and write settings, choose chapters and start a game with the operations of the PC](rule-interface-data-actions.md) | engine | host-proven | Eight operations of the menus had no code: the chapter page could not say which chapter it starts, and the sliders of the options could not publish their value. |
 | [The menus start a game with the console commands of the PC](rule-interface-start-commands.md) | engine | host-proven | New Game and the chapter pages ran their scripts to the end, and nothing started. |
 | [The nearly flat top of a hull does not answer for its side](rule-hull-top-is-not-its-side.md) | engine | host-proven | A wall run stopped by itself after a third of a second, at the height where the player should have run on. |
+| [The pedestrians are drawn, everybody of one mesh in one draw, as a quality setting](rule-pedestrians-drawn.md) | engine | host-proven | With crowd.flag the people of the station, the plaza and the street of the Flight walked, and nobody saw them. |
 | [The pedestrians of the streets and the station walk](rule-pedestrians-walk.md) | engine | host-proven | The people of the station and of the plaza stood still where they were born, without an animation tree. |
 | [The rise of a tuck jump is a step like the others](rule-tuck-jump-rise.md) | engine | host-proven | - Under a ceiling, a tuck jump rose a little further than on the PC. |
 | [The sine table of rotations is the one of the PC](rule-sine-table.md) | engine | host-proven | Every rotation reads a table of 16,384 sines. |
