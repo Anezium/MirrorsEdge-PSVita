@@ -1628,11 +1628,18 @@ TEST(watched_fields_hear_every_store) {
         return p;
     };
     auto *life = at("LifeSpan"), *frozen = at("bStatic");
-    CHECK(life->watched && frozen->watched);
-    CHECK_EQ(watched_fields_are_scalars(f.lk), 2u);
+    auto *collides = at("bCollideActors"), *component = at("CollisionComponent");
+    CHECK(life->watched && frozen->watched && collides->watched && component->watched);
+    CHECK_EQ(watched_fields_are_scalars(f.lk), 4u);
     StoreForms forms{f.vm, world, actor, f.lk.find_function(actor->cls, names().make("GiveFloat"))};
     forms.floats(life);
     forms.bools(frozen);
+    forms.bools(collides);
+    forms.objects(component);
+    const auto flag = [&](bool on) { return [&, on] { world.set_bool(actor, "bCollideActors", on); }; };
+    world.set_bool(actor, "bCollideActors", false);
+    forms.heard("set_bool of a literal", collides, 1, flag(true));
+    forms.heard("next set_bool of a literal", collides, 1, flag(false));
     forms.unwatched(at("GroundSpeed"), at("bCollideWorld"));
     const auto literal = [&] { world.set_float(actor, "LifeSpan", 1.f); };
     forms.heard("first set_float of a literal", life, 1, literal);
@@ -1640,32 +1647,39 @@ TEST(watched_fields_hear_every_store) {
     forms.heard("restored clock", life, 0, [&] { world.restore_checkpoint_clock(3, 1.); });
 
     // An out parameter: the caller names the field, the callee stores.
-    for (auto* field : {life, frozen}) {
-        auto* give = f.lk.find_function(actor->cls, names().make(field == life ? "GiveFloat" : "GiveFlag"));
-        const auto call = [&] {
-            forms.t(EX_FinalFunction).object(give).instance(field).t(EX_EndFunctionParms);
-        };
-        static float given;
-        given = 0.f;
-        f.vm.register_native(field == life ? "Engine.Actor.GiveFloat" : "Engine.Actor.GiveFlag",
-                             [](Vm& vm, Frame& frame, Object*, uint8_t*) {
+    const auto giver = [&](const Property* field) {
+        return f.lk.find_function(actor->cls, names().make(field == life ? "GiveFloat" : "GiveFlag"));
+    };
+    const auto call = [&](const Property* field) {
+        forms.t(EX_FinalFunction).object(giver(field)).instance(field).t(EX_EndFunctionParms);
+    };
+    static float given;
+    for (const char* path : {"Engine.Actor.GiveFloat", "Engine.Actor.GiveFlag"})
+        f.vm.register_native(path, [](Vm& vm, Frame& frame, Object*, uint8_t*) {
             float discarded = 0.f;
-            auto* out = vm.get_ref(frame, reinterpret_cast<uint8_t*>(&discarded));
+            Property* lent = nullptr;
+            auto* out = vm.get_ref(frame, reinterpret_cast<uint8_t*>(&discarded), &lent);
             vm.finish(frame);
-            CHECK(out != reinterpret_cast<uint8_t*>(&discarded));
+            CHECK(lent && out != reinterpret_cast<uint8_t*>(&discarded));
             const float v = ++given;
-            std::memcpy(out, &v, sizeof v);
+            if (lent && lent->pk == PropKind::Bool) bool_set(lent, out, true);  // its word holds other flags
+            else std::memcpy(out, &v, sizeof v);
         });
-        call();
+    for (auto* field : {life, frozen, collides}) {
+        given = 0.f;
+        call(field);
         forms.run("out parameter of a native", field);
         CHECK_EQ(given, 40.f);
+    }
+    for (auto* field : {life, frozen, collides}) {
+        auto* give = giver(field);
         give->func_flags = FUNC_Defined | FUNC_HasOutParms;
         give->native_fn = nullptr;
         const auto* p = give->own_props.front();
         if (field == life) forms.t(EX_Let).t(EX_LocalOutVariable).object(p).number(7.f);
         else forms.t(EX_LetBool).t(EX_BoolVariable).t(EX_LocalOutVariable).object(p).t(EX_False);
         give->script = forms.function()->script;
-        call();
+        call(field);
         forms.run("out parameter of a script", field);
         if (field == life) CHECK_EQ(world.get_float(actor, "LifeSpan"), 7.f);
     }

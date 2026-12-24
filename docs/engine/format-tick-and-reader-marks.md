@@ -1,0 +1,55 @@
+---
+title: Marks of a long tick, of the lock waits and of the level readers
+kind: format
+scope: engine
+status: host-proven
+commits: [672810bc, dd0fe800]
+files: [src/core/async_package_loader.cpp, src/core/async_package_loader.h, src/core/level_stream_gate.h, src/core/streaming.cpp, src/core/thread_layout.cpp, src/core/thread_layout.h, src/vita/level_resident.cpp, src/vita/level_resident.h, src/vita/lock_waits.cpp, src/vita/lock_waits.h, src/vita/me_sp01_vita.cpp, src/vita/scene_app.cpp, tests/unit/test_level_resident_faults.cpp, tests/unit/test_me_sp01_vita.cpp]
+games: [Mirror's Edge]
+---
+## Problem
+In trial 10 the show of the last level of R1 took 67 to 98 ms to bind in eleven launches and 19.5 ms in one, for the same
+work. The tick after it had 39 to 48 ms in no phase. No mark told a thread that works from one that waits.
+
+## Cause
+The wall time of a part says nothing about the thread. The two readers wrote how long they worked, not when.
+
+## Change
+All times come from `engine_clock_us`. Lines with `frame=` are written only while the frame record is on.
+
+| Line | When | What |
+| --- | --- | --- |
+| `tick_run` | tick of 40 ms or more, 3 ms or more off the core, or one of the two after a show | wall and run time of the game thread, core, moves, and the parts of the tick |
+| `snapshot_run` | snapshot of 15 ms or more, or a show | the same, with the parts publish, materials, view, cast |
+| `stream_publish_clock` | a show | start of the update, the bind and the commit, and the end |
+| `lock_wait` | with one of these, when there was a wait | waits of the game thread for a lock of the C library: total, heap, longest, holder |
+| `stream_reader` | a display chunk was read | begin, read, decode, end, run time, core, priority of `level_display` |
+| `stream reader` | a package or its meshes were read, printed at the end | begin, `open_us`, `tags_us`, end, run time, core, priority of `amr_package` |
+
+Wall time much longer than run time means that the thread waited. `preempted` separates a lost core from a wait.
+
+### The lock of the heap
+newlib guards `malloc` with one `SceKernelLwMutex`, made with the attribute 2 (recursive). It has neither the order of
+priority nor the ceiling. `me_vita` links `sceKernelLockLwMutex` through `lock_waits.cpp`, which tries the lock first.
+A free lock costs no clock read. A held one is timed on the game thread only. Before the first recorded frame every call
+goes straight to the kernel. The kernel gives a program no way to ask for the holder: the mark looks for the number of a
+known thread in the work area of the lock, and prints `-` without one.
+
+### Trial switch
+`reads_after_show.flag` (host: `ME_READS_AFTER_SHOW`), off by default. The display chunk and the package of a level ahead
+start two ticks after a show, not in its tick. A read that the game asked for never waits. The switch tests one guess: that the
+readers slow the bind.
+
+## Why it is safe
+The marks change no state of the game. A lock taken by the first try is the lock that the real call would have taken, and
+every refusal goes on to the real call with the arguments of the caller. The numbers of a reader are written before the flag
+that says it has ended, and the game reads them after it.
+
+## Proof
+- `level_resident_guesses_can_wait_after_a_show` and `me_flight_package_ahead_can_wait_after_a_show` run with the switch off and
+  on, and count the reads and the ticks.
+- The linked program sends `__malloc_lock` to the wrapper (read in the disassembly).
+
+## Limits and reuse
+The marks of the Vita are not read yet. Mutexes of the kernel and those of `std::mutex` are not timed: their waits show only as
+wall time without run time.

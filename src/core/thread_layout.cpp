@@ -107,6 +107,28 @@ int create_thread(ThreadRole role, int (*entry)(unsigned int, void*), unsigned i
 void reset_threads_for_test() { pinned.store(false, std::memory_order_relaxed); }
 #endif
 
+ThreadMark ThreadMark::now() {
+#ifdef __vita__
+    SceKernelThreadInfo info{};
+    info.size = sizeof info;
+    if (sceKernelGetThreadInfo(sceKernelGetThreadId(), &info) >= 0)
+        return {info.runClocks, unsigned(info.threadPreemptCount), unsigned(info.changeCpuCount),
+                sceKernelGetCpuId(), int(info.currentPriority)};
+#endif
+    return {};
+}
+
+const char* thread_name(int id) {
+#ifdef __vita__
+    if (id > 0)
+        for (const auto& row : thread_table)
+            if (ids[int(row.role)].load(std::memory_order_acquire) == id) return row.name;
+#else
+    (void)id;
+#endif
+    return nullptr;
+}
+
 void report_threads(const std::function<void(const char*)>& line) {
 #ifdef __vita__
     for (const auto& row : thread_table) {

@@ -997,6 +997,12 @@ int main() {
         std::fprintf(file, "ME skel_ball_slow=%d\n", amr::skel_ball_slow);
         amr::actor_scan_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/actor_scan_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME actor_scan_slow=%d\n", amr::actor_scan_slow);
+        amr::arrival_index_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/arrival_index_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME arrival_index_slow=%d\n", amr::arrival_index_slow);
+        amr::departure_index_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/departure_index_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME departure_index_slow=%d\n", amr::departure_index_slow);
+        amr::touch_gates_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/touch_gates_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME touch_gates_slow=%d\n", amr::touch_gates_slow);
         amr::me_mover_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/mover_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME mover_slow=%d\n", amr::me_mover_slow);
         amr::travel_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/travel_slow.flag", &mode_stat) == 0;
@@ -1063,6 +1069,8 @@ int main() {
         std::fprintf(file, "ME parse_slow=%d\n", amr::parse_slow);
         amr::paths_at_once = sceIoGetstat(AMR_VITA_DATA_ROOT "/paths_at_once.flag", &mode_stat) == 0;
         std::fprintf(file, "ME paths_at_once=%d\n", amr::paths_at_once);
+        amr::reads_after_show = sceIoGetstat(AMR_VITA_DATA_ROOT "/reads_after_show.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME reads_after_show=%d\n", amr::reads_after_show);
         amr::begin_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/begin_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME begin_slow=%d\n", amr::begin_slow);
         amr::events_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/events_slow.flag", &mode_stat) == 0;

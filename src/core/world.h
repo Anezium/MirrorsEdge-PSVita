@@ -185,7 +185,7 @@ public:
     void wake(Object* actor) { if (actor && (actor->lifetime & kAsleep)) rouse(actor); }
     // A store of the engine into field `p` of `owner`. Those of scripts come from Vm::wrote.
     void stored(Object* owner, const Property* p) { if (p->watched) field_stored(owner, p); }
-    void field_stored(Object* owner, const Property* p);
+    void field_stored(Object* owner, const Property* p, bool lent = false);
     // Counts the stores into bSkipTickWhenZeroWeight of any animation node.
     uint32_t skip_zero_stores() const { return skip_zero_stores_; }
     size_t watched_stores() const { return watched_stores_; }
@@ -492,6 +492,8 @@ private:
     Property* life_span_ = nullptr;
     Property* timers_prop_ = nullptr;
     Property* static_prop_ = nullptr;
+    // What says that an actor cannot be touched: bCollideActors, bWorldGeometry and CollisionComponent.
+    std::array<const Property*, 3> collision_props_{};
     Property* no_delete_prop_ = nullptr;
     SlomoSubmission last_slomo_submission_;
     uint64_t slomo_submissions_ = 0;
