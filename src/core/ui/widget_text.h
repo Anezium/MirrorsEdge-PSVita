@@ -140,7 +140,7 @@ void draw_text(const TextMetrics& m, float x, float y, std::u16string_view text,
 // component, a widest size, or a clamp region other than a part of the height: these are not here.
 struct StringPlace {
     float edges[4] = {};          // left, top, right, bottom of the widget, in pixels
-    bool pixels[4] = {};          // whether the position of the face is stored in pixels
+    bool docked[4] = {};           // whether the face hangs on another one
     uint8_t resolved = 0;         // a bit for each face that the scene has resolved
     float viewport[2] = {};
     bool auto_width = false;      // AutoSizeParameters[0]

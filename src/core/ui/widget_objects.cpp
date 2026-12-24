@@ -1,0 +1,578 @@
+// The components of the widgets: a text, UIComp_DrawString, and a picture, UIComp_DrawImage. The numbers come from
+// widget_text and widget_image; here is what they take from the objects, and when.
+#include "core/ui/widget_objects.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+
+#include "core/audio_data.h"
+#include "core/ui/widget_markup.h"
+#include "core/ui/widget_style.h"
+
+namespace amr::ui {
+namespace {
+
+constexpr uint8_t kUndocked = 4;  // UIFACE_MAX
+
+template <class T>
+T& in(Object* o, const Property* p) {
+    return *reinterpret_cast<T*>(o->props + p->offset);
+}
+const Property* need(const Object* o, const char* name) { return apt::find_property(o->cls, name); }
+
+// Our scripts have strings of bytes: UTF-8 from the localization files, Latin-1 from the packages.
+std::u16string widen(std::string_view text) {
+    std::u16string out;
+    out.reserve(text.size());
+    for (size_t i = 0; i < text.size(); ++i) {
+        const auto c = uint8_t(text[i]);
+        const size_t more = c >= 0xE0 && c < 0xF0 ? 2 : c >= 0xC2 && c < 0xE0 ? 1 : 0;
+        uint32_t code = more == 2 ? c & 0x0Fu : more ? c & 0x1Fu : c;
+        bool whole = i + more < text.size();
+        for (size_t k = 1; k <= more && whole; ++k) {
+            const auto next = uint8_t(text[i + k]);
+            whole = (next & 0xC0) == 0x80;
+            code = code << 6 | (next & 0x3Fu);
+        }
+        out.push_back(char16_t(whole ? code : c));
+        if (whole) i += more;
+    }
+    return out;
+}
+std::string narrow(std::u16string_view text) {
+    std::string out;
+    out.reserve(text.size());
+    for (const char16_t c : text) {
+        if (c >= 0x800) out.push_back(char(0xE0 | c >> 12));
+        if (c >= 0x80) out.push_back(char(c >= 0x800 ? 0x80 | (c >> 6 & 0x3F) : 0xC0 | c >> 6));
+        out.push_back(char(c >= 0x80 ? 0x80 | (c & 0x3F) : c));
+    }
+    return out;
+}
+
+// The size of a Texture2D. A Material has none: it takes the place that it is given.
+bool picture_size(const Object* picture, float* size) {
+    size[0] = float(apt::property(picture, "SizeX").as<int32_t>(PropKind::Int));
+    size[1] = float(apt::property(picture, "SizeY").as<int32_t>(PropKind::Int));
+    return size[0] > 0.f && size[1] > 0.f;
+}
+
+// UIComp_DrawComponents, 0x00c8f4b0: true when the component has a fade, `alpha` is then its opacity now.
+bool run_fade(Runtime& r, Object* component, float* alpha) {
+    const auto* kind = need(component, "FadeType");
+    if (!kind) return false;
+    auto& type = in<uint8_t>(component, kind);
+    if (!type) return false;
+    Fade state;
+    state.kind = Fade::Kind(type);
+    float* const values[] = {&state.alpha, &state.target, &state.left, &state.last, &state.rate};
+    static const char* const kNames[] = {"FadeAlpha", "FadeTarget", "FadeTime", "LastRenderTime", "FadeRate"};
+    for (int i = 0; i < 5; ++i) *values[i] = r.world.get_float(component, kNames[i]);
+    auto* info = r.world.world_info();
+    bool done = false;
+    const bool on = fade(state, r.world.get_float(info, "RealTimeSeconds"), r.world.get_float(info, "TimeDilation"), alpha, &done);
+    type = state.kind;
+    for (int i = 0; i < 5; ++i) r.world.set_float(component, kNames[i], *values[i]);
+    if (done) delegate_call(r, component, "OnFadeComplete", {component});
+    return on;
+}
+// 0x00c42ba0. True when it is another opacity.
+bool set_opacity(StyleOverride& own, float value) {
+    if ((own.flags & 2) && own.opacity == value) return false;
+    own.opacity = value;
+    own.flags |= 2;
+    return true;
+}
+
+// 0x00c8fc90, 0x00c8f6b0, 0x012790b0: the style of the component, or the one of the widget when the component names none.
+bool component_style(Runtime& r, Object* component, const char* name, StyleValue& out) {
+    const auto own = apt::property(component, name);
+    if (!own.data) return false;
+    const auto id = own.field("AssignedStyleID");
+    int32_t words[4] = {};
+    if (id.data) std::memcpy(words, id.data, sizeof words);
+    const bool named = words[0] || words[1] || words[2] || words[3] || own.field("ResolvedStyle").object() ||
+                       !own.field("DefaultStyleTag").as<Name>(PropKind::Name).none();
+    return named ? r.style(component->outer, own.data, out) : r.style(component->outer, "PrimaryStyle", out);
+}
+
+// A style of the skin by its name, for the state of this widget.
+bool style_named(Runtime& r, Object* component, const std::string& tag, StyleValue& out) {
+    const auto own = apt::property(component, "StringStyle");
+    const auto name = own.field("DefaultStyleTag");
+    Name wanted;
+    if (!own.data || !name.data || !apt::existing_name(tag.c_str(), &wanted)) return false;
+    std::vector<uint8_t> reference(size_t(own.property->elem_size), 0);
+    std::memcpy(reference.data() + (name.data - own.data), &wanted, sizeof wanted);
+    return r.style(component->outer, reference.data(), out);
+}
+
+// 0x00c8fd20
+bool string_style(Runtime& r, Object* component, StyleValue& out) {
+    if (!component_style(r, component, "StringStyle", out)) return false;
+    if (const auto* own = need(component, "TextStyleCustomization")) customize(in<TextOverride>(component, own), out);
+    return true;
+}
+
+// ---- the text ----
+
+// UUIStringNodeModifier: what <Styles:>, <Fonts:> and <Color:> change for the rest of the text.
+struct Modifier {
+    struct Group {
+        StyleValue style;
+        std::vector<Object*> fonts;
+    };
+    std::vector<Group> groups;
+    StyleValue now;
+    explicit Modifier(const StyleValue& base) : groups{{base, {}}}, now(base) {}
+
+    bool styles(Runtime& r, Object* component, const std::string& field) {  // 0x00c50ea0
+        if (field == "/") {
+            if (groups.size() > 1) groups.pop_back();
+            now = groups.back().style;
+            if (!groups.back().fonts.empty()) now.font = groups.back().fonts.back();
+            return true;
+        }
+        StyleValue style;
+        if (!style_named(r, component, field, style)) return false;
+        groups.push_back({style, {}});
+        now = style;
+        return true;
+    }
+    bool fonts(Runtime& r, const std::string& field) {  // 0x00cb5b40
+        auto& stack = groups.back().fonts;
+        if (field == "/") {
+            if (stack.empty()) return true;
+            stack.pop_back();
+            if (stack.empty()) now = groups.back().style;
+            else now.font = stack.back();
+            return true;
+        }
+        auto* font = r.world.linker().find(field);
+        if (!apt::is_a(font, "Font")) return false;
+        if (std::find(stack.begin(), stack.end(), font) == stack.end()) {  // 0x00caa8d0
+            stack.push_back(font);
+            now.font = font;
+        }
+        return true;
+    }
+    bool color(const std::string& field) {  // 0x00cb33c0
+        static const char* const kParts[] = {"R=", "G=", "B=", "A="};
+        for (int i = 0; i < 4; ++i)
+            if (const auto at = field.find(kParts[i]); at != std::string::npos)
+                now.text_color[i] = float(std::atof(field.c_str() + at + 2));
+        return true;
+    }
+    bool apply(Runtime& r, Object* component, const Chunk& chunk) {
+        const auto field = narrow(chunk.field);
+        if (chunk.store == u"Styles") return styles(r, component, field);
+        if (chunk.store == u"Fonts") return fonts(r, field);
+        return chunk.store == u"Color" && color(field);
+    }
+};
+
+struct Parser {
+    Runtime& r;
+    Object* component;
+    StringState& state;
+    Modifier style;
+    bool plain;
+
+    void add(std::u16string text, Object* picture = nullptr) {  // 0x00cbaf60
+        TextNode node;
+        node.text = std::move(text);
+        node.source = int(state.source.size());
+        if (picture) {
+            node.picture = true;
+            picture_size(picture, node.image);
+        }
+        const auto& look = style.now;
+        const auto* font = load_font(r, look.font);
+        node.style.font = font ? &font->font : nullptr;
+        std::copy(look.text_spacing, look.text_spacing + 2, node.style.spacing);
+        std::copy(look.align, look.align + 2, node.style.align);
+        node.style.clip_align = look.clip_align;
+        state.source.push_back(std::move(node));
+        state.looks.push_back(look);
+        state.pictures.push_back(picture);
+    }
+    void parse(std::u16string_view text, int depth = 0) {  // 0x00cae8c0
+        for (const auto& chunk : chunks(text, plain)) {
+            if (!chunk.markup) {
+                add(chunk.source);
+                continue;
+            }
+            if (!chunk.usable()) continue;
+            if (style.apply(r, component, chunk)) continue;  // an empty node on the PC
+            FieldValue value;
+            if (!r.read(narrow(chunk.source), scene_of(r, component->outer), value)) {
+                // The PC shows the markup when the store exists and has nothing to say, and nothing without a store.
+                if (r.store(narrow(chunk.source), scene_of(r, component->outer), nullptr)) add(chunk.source);
+                continue;
+            }
+            const auto shown = widen(value.text);
+            if (!value.image && depth < 8 && has_markup(shown, plain)) parse(shown, depth + 1);
+            else add(shown, value.image);
+        }
+    }
+};
+
+StringPlace place_of(Runtime& r, Object* component, const StyleValue& style) {
+    StringPlace place;
+    auto* widget = component->outer;
+    const auto& dock = dock_of(r, widget);
+    std::copy_n(bounds_of(r, widget), 4, place.edges);
+    for (int i = 0; i < 4; ++i) {
+        place.docked[i] = dock.target_face[i] < kUndocked;
+        place.resolved |= uint8_t((dock.resolved[i] != 0) << i);
+    }
+    viewport_size(r, widget, place.viewport);
+    const auto size = apt::property(component, "AutoSizeParameters");  // [0]: across
+    place.auto_width = size.field("bAutoSizeEnabled").flag();
+    if (place.auto_width) {
+        const auto least = size.field("Extent");
+        const float value = least.field("Value").as<float>(PropKind::Float);
+        const auto unit = least.field("EvalType").as<uint8_t>(PropKind::Byte);  // EUIExtentEvalType
+        auto* base = unit == 1 ? widget : unit == 2 ? parent_of(r, widget) : scene_of(r, widget);  // 0x00c1f490
+        place.least_width = !unit ? value : unit == 4 ? value * place.viewport[0]
+                                                      : value * get_extent(r, base, false, Scale::PixelViewport);
+    }
+    if (auto region = apt::property(component, "ClampRegion"); region.data) {
+        region.data += region.property->elem_size;  // [1]: down
+        if (region.field("bSubregionEnabled").flag())
+            place.clamp = region.field("ClampRegionSize").field("Value").as<float>(PropKind::Float);
+    }
+    if (const auto* font = load_font(r, style.font)) place.font = &font->font;
+    std::copy(style.text_padding, style.text_padding + 2, place.padding);
+    return place;
+}
+
+TextRules rules_of(Runtime& r, const StyleValue& style, const float* viewport) {
+    TextRules rules;
+    if (const auto* font = load_font(r, style.font)) rules.font = &font->font;
+    rules.clip = Clip(style.clip);
+    rules.clip_align = style.clip_align;
+    rules.align_x = style.align[0];
+    rules.auto_scale = AutoScale(style.auto_scale);
+    rules.minimum_scale = style.auto_scale_minimum;
+    std::copy(viewport, viewport + 2, rules.viewport);
+    return rules;
+}
+
+// 0x00c931a0
+void size_widget(Runtime& r, Object* component, const StringPlace& place, float text) {
+    if (!place.auto_width || (place.docked[Left] && place.docked[Right])) return;
+    auto* widget = component->outer;
+    auto* bounds = bounds_of(r, widget);
+    const float width = string_width(place, text);
+    const bool left = !place.docked[Left] && place.docked[Right];
+    const Face face = left ? Left : Right;
+    const float value = left ? bounds[Right] - width : width;
+    change_face(r, widget, value, face, left ? Scale::PixelViewport : Scale::PixelOwner);
+    bounds[face] = left ? value : bounds[Left] + width;
+    position_of(r, widget).invalid[face] = 0;
+    dock_of(r, widget).resolved[face] = 1;
+}
+
+void quad(const Object* texture, float x, float y, float w, float h, const float* uv, const float* color, float alpha,
+          DrawList& out) {
+    Quad q;
+    q.texture = const_cast<Object*>(texture);
+    q.x[0] = q.x[3] = x;
+    q.x[1] = q.x[2] = x + w;
+    q.y[0] = q.y[1] = y;
+    q.y[2] = q.y[3] = y + h;
+    q.u0 = uv[0];
+    q.v0 = uv[1];
+    q.u1 = uv[2];
+    q.v1 = uv[3];
+    std::copy_n(color, 4, q.color);
+    q.color[3] *= alpha;
+    q.blend = 2;  // BLEND_Translucent
+    out.quads.push_back(q);
+}
+
+// `color` null: each piece has the one of its own style.
+void draw_nodes(Runtime& r, const StringState& state, const TextBox& box, const TextRules& rules, bool whole,
+                const float* color, float alpha, DrawList& out) {
+    std::vector<TextRun> runs;
+    std::vector<Glyph> glyphs;
+    place(rules, box, state.nodes, runs);
+    for (const auto& run : runs) {
+        const auto& node = *run.node;
+        const auto& look = state.looks[size_t(node.source)];
+        if (node.picture) {
+            const float all[4] = {0.f, 0.f, 1.f, 1.f};
+            quad(state.pictures[size_t(node.source)], run.x, run.y, node.w, node.h, all, look.image_color, alpha, out);
+            continue;
+        }
+        const auto* font = load_font(r, look.font);
+        if (!font) continue;
+        TextMetrics m;
+        m.font = &font->font;
+        std::copy(node.scale, node.scale + 2, m.scale);
+        std::copy(node.style.spacing, node.style.spacing + 2, m.spacing);
+        m.height = box.height;
+        glyphs.clear();
+        draw_text(m, run.x, run.y, node.text, whole, glyphs);
+        for (const auto& glyph : glyphs) {
+            const auto& c = *glyph.character;
+            const auto* page = c.texture < font->pages.size() ? font->pages[c.texture] : nullptr;
+            float size[2];
+            if (!page || !picture_size(page, size) || !(glyph.w > 0.f) || !(glyph.h > 0.f)) continue;
+            const float uv[4] = {float(c.u) / size[0], float(c.v) / size[1], float(c.u + c.w) / size[0],
+                                 float(c.v + c.h) / size[1]};
+            quad(page, glyph.x, glyph.y, glyph.w, glyph.h, uv, color ? color : look.text_color, alpha, out);
+        }
+    }
+}
+
+bool same(const StyleValue& a, const StyleValue& b) {
+    auto equal = [](const auto& x, const auto& y) { return std::equal(std::begin(x), std::end(x), std::begin(y)); };
+    return a.font == b.font && a.image == b.image && a.attributes == b.attributes && a.clip == b.clip &&
+           a.clip_align == b.clip_align && a.auto_scale == b.auto_scale && a.auto_scale_minimum == b.auto_scale_minimum &&
+           equal(a.text_color, b.text_color) && equal(a.image_color, b.image_color) && equal(a.align, b.align) &&
+           equal(a.text_scale, b.text_scale) && equal(a.text_spacing, b.text_spacing) &&
+           equal(a.text_padding, b.text_padding);
+}
+
+}  // namespace
+
+Drawn& drawn(Runtime& r) {
+    auto& one = r.impl().drawn;
+    if (!one) one = std::make_shared<Drawn>();
+    return *one;
+}
+
+// UFont. The tables of the characters are properties, the three that follow them are not: CharRemap, KerningPairs and
+// KerningPairPageStarts.
+const LoadedFont* load_font(Runtime& r, const Object* object) {
+    if (!object) return nullptr;
+    auto& fonts = drawn(r).fonts;
+    if (const auto it = fonts.find(object); it != fonts.end()) return it->second.font.count ? &it->second : nullptr;
+    auto& made = fonts[object];
+    auto fail = [&](const std::string& why) -> const LoadedFont* {
+        r.vm.log().push_back(object->path() + ": " + why);
+        made.font.count = 0;
+        return nullptr;
+    };
+    auto& font = made.font;
+    const auto characters = apt::property(object, "Characters");
+    for (int32_t i = 0; i < characters.array().num; ++i) {
+        const auto c = characters.element(i);
+        auto number = [&](const char* name) { return int16_t(c.field(name).as<int32_t>(PropKind::Int)); };
+        font.characters.push_back({number("StartU"), number("StartV"), number("USize"), number("VSize"),
+                                   number("VerticalOffset"), c.field("TextureIndex").as<uint8_t>(PropKind::Byte)});
+    }
+    const auto pages = apt::property(object, "Textures");
+    for (int32_t i = 0; i < pages.array().num; ++i) {
+        made.pages.push_back(pages.element(i).object());
+        font.textures.push_back(made.pages.back() != nullptr);
+    }
+    const auto resolutions = apt::property(object, "ResolutionTestTable");
+    for (int32_t i = 0; i < resolutions.array().num; ++i)
+        font.resolutions.push_back(resolutions.element(i).as<float>(PropKind::Float));
+    font.count = apt::property(object, "NumCharacters").as<int32_t>(PropKind::Int);
+    font.kerning = apt::property(object, "Kerning").as<int32_t>(PropKind::Int);
+    font.remapped = apt::property(object, "IsRemapped").as<int32_t>(PropKind::Int) != 0;
+
+    size_t at = 0;
+    std::string error;
+    if (!object->package || object->export_index < 0) return fail("a font of no package");
+    if (!audio_native_tail_offset(*object->package, object->export_index, &at, &error)) return fail(error);
+    const auto& entry = object->package->exports()[size_t(object->export_index)];
+    std::vector<uint8_t> bytes(size_t(entry.serial_size) - at);
+    if (!object->package->read_range(uint64_t(entry.serial_offset) + at, bytes.data(), bytes.size()))
+        return fail("cannot read the font");
+    Reader in(bytes.data(), bytes.size(), object->package->summary().big_endian());
+    auto count = [&](size_t size) {
+        const int32_t n = in.remaining() >= 4 ? in.i32() : 0;
+        return n < 0 || size_t(n) > in.remaining() / size ? size_t(0) : size_t(n);
+    };
+    for (size_t n = count(4); n; --n) {
+        const char16_t from = in.u16();
+        font.remap.emplace_back(from, char16_t(in.u16()));
+    }
+    std::sort(font.remap.begin(), font.remap.end());
+    for (size_t n = count(8); n; --n) {
+        const uint32_t key = in.u32();
+        font.pairs.push_back({key, in.f32()});
+    }
+    for (size_t n = count(4); n; --n) font.pages.push_back(in.i32());
+    font.prepare();
+    return font.count ? &made : fail("no characters");
+}
+
+void set_text(Runtime& r, Object* component, const std::string& value) {
+    auto& state = drawn(r).strings[component];
+    state.value = widen(value);
+    state.parsed = false;
+    relayout_text(r, component);
+}
+
+std::string text_of(Runtime& r, Object* component, bool processed) {
+    const auto& strings = drawn(r).strings;
+    const auto it = strings.find(component);
+    if (it == strings.end()) return {};
+    if (!processed) return narrow(it->second.value);  // 0x00ca9790
+    std::string out;
+    for (const auto& node : it->second.source) out += narrow(node.text);
+    return out;
+}
+
+void relayout_text(Runtime& r, Object* component) {
+    drawn(r).strings[component].waiting = true;
+    r.request(component->outer, Runtime::Positions);
+}
+
+void restyle_text(Runtime& r, Object* component) {
+    StyleValue style;
+    string_style(r, component, style);
+    if (!same(style, drawn(r).strings[component].style)) relayout_text(r, component);
+}
+
+void resolve_text(Runtime& r, Object* component) {
+    auto& state = drawn(r).strings[component];
+    if (!state.waiting) return;
+    StyleValue style;
+    string_style(r, component, style);
+    const auto place = place_of(r, component, style);
+    TextBox box;
+    if (!string_box(place, box)) return;
+    if (!state.parsed || !same(style, state.style)) {
+        state.source.clear();
+        state.looks.clear();
+        state.pictures.clear();
+        const bool plain = r.world.get_bool(component, "bIgnoreMarkup");
+        Parser{r, component, state, Modifier(style), plain}.parse(state.value);
+        state.style = style;
+        state.parsed = true;
+    }
+    std::copy(style.text_scale, style.text_scale + 2, box.scale);
+    state.waiting = false;
+    state.extent = format(rules_of(r, style, place.viewport), box, state.source, state.nodes);
+    state.box = box;
+    size_widget(r, component, place, state.extent.w);
+}
+
+void draw_string(Runtime& r, Object* component, float alpha, DrawList& out) {
+    auto& state = drawn(r).strings[component];
+    if (state.nodes.empty() && !(state.extent.w != 0.f || state.extent.h != 0.f)) {
+        if (!state.value.empty() && !state.parsed) relayout_text(r, component);
+        return;
+    }
+    if (float now; run_fade(r, component, &now))
+        if (const auto* own = need(component, "TextStyleCustomization");
+            own && set_opacity(in<TextOverride>(component, own), now))
+            restyle_text(r, component);
+    StyleValue style;
+    if (!string_style(r, component, style)) return;
+    const auto where = place_of(r, component, style);
+    const auto rules = rules_of(r, style, where.viewport);
+    const float text[2] = {state.extent.w, state.extent.h};
+    float origin[4];
+    string_origin(where, style.align, text, origin);
+    TextBox box = state.box;
+    box.x = origin[0];
+    box.y = origin[1];
+    box.w = origin[2];
+    box.h = origin[3];
+    const bool whole = !r.world.get_bool(component, "bDisablePixelAligning");
+    StyleValue shadow;
+    if (need(component, "DropShadowStyle") && component_style(r, component, "DropShadowStyle", shadow)) {  // 0x0127bac0
+        if (const auto* font = load_font(r, shadow.font)) {
+            const float parts[2] = {r.world.get_float(component, "HorizontalPctOffset"),
+                                    r.world.get_float(component, "VerticalPctOffset")};
+            TextBox under = box;
+            shadow_origin(font->font, box.height, parts, whole, &under.x, &under.y);
+            draw_nodes(r, state, under, rules, false, shadow.text_color, alpha, out);
+        }
+    }
+    draw_nodes(r, state, box, rules, whole, nullptr, alpha, out);
+}
+
+// The faces that a text needs before it can be laid out. With an automatic width the free side comes after all the
+// others; without one the order is height, then width. False for a circle.
+bool text_docking(Runtime& r, Object* component, std::vector<DockingNode>& stack, Face face) {
+    auto* widget = component->outer;
+    for (const auto& node : stack)
+        if (node.widget == widget && node.face == face) return true;
+    auto& dock = dock_of(r, widget);
+    if (dock.linking[face]) return false;  // a circle
+    dock.linking[face] = 1;
+    const auto docked = [&](int f) { return dock.target_face[f] < kUndocked; };
+    const Face across = docked(Right) && !docked(Left) ? Right : Left, far_across = across == Left ? Right : Left;
+    const Face down = docked(Bottom) && !docked(Top) ? Bottom : Top, far_down = down == Top ? Bottom : Top;
+    const bool both_across = docked(Left) && docked(Right), both_down = docked(Top) && docked(Bottom);
+    bool ok = true;
+    const auto after = [&](std::initializer_list<Face> faces) {
+        for (const Face f : faces) ok = ok && text_docking(r, component, stack, f);
+    };
+    if (apt::property(component, "AutoSizeParameters").field("bAutoSizeEnabled").flag()) {
+        if (face == far_across && !both_across) after({far_down, down, across});
+        else if (face == far_down && !both_down && !docked(face)) after({down});
+    } else if (face == far_down && !docked(face)) {
+        after({down});
+    } else if (face == down && !docked(face)) {
+        after({far_across});
+    } else if (face == far_across && !both_across && !docked(face)) {
+        after({across});
+    }
+    if (docked(face))
+        if (auto* target = dock.target[face] == dock.owner ? nullptr : dock.target[face])
+            ok = r.ops(target).add_docking_node(r, target, stack, Face(dock.target_face[face])) && ok;
+    stack.push_back({widget, face});
+    dock.linking[face] = 0;
+    return ok;
+}
+
+// ---- the picture ----
+
+void set_image(Runtime& r, Object* component, Object* picture) {
+    auto* reference = r.world.get_object(component, "ImageRef");
+    if (!reference) {
+        auto* type = r.world.linker().find_class("Engine.UITexture");
+        if (!type) return;
+        reference = r.vm.new_object(type, component, names().make("ImageRef"));
+        r.vm.note_lifetime(reference);
+        r.world.set_object(component, "ImageRef", reference);
+    }
+    r.world.set_object(reference, "ImageTexture", picture);
+}
+
+void draw_image(Runtime& r, Object* component, const ImageBox& place, float alpha, DrawList& out) {
+    // 0x00c8f770 makes the reference as soon as there is a style: without one the picture is the one of the style.
+    auto* reference = r.world.get_object(component, "ImageRef");
+    const auto* own = need(component, "StyleCustomization");
+    if (!own) return;
+    auto& custom = in<ImageOverride>(component, own);
+    if (float now; run_fade(r, component, &now)) set_opacity(custom, now);
+    StyleValue style;
+    if (!component_style(r, component, "ImageStyle", style)) return;
+    customize(custom, style);
+    auto* picture = reference ? r.world.get_object(reference, "ImageTexture") : nullptr;
+    const bool mine = picture != nullptr;
+    if (!mine) picture = style.image;
+    if (!picture) return;
+    ImageBox box = place;
+    if (custom.set & 1) std::copy_n(custom.coordinates, 4, box.coordinates);  // 0x00c43210
+    box.whole = !r.world.get_bool(component, "bDisablePixelAligning");
+    ImageLook look;
+    for (int i = 0; i < 2; ++i) {
+        look.adjust[i] = Adjust(style.image_adjust[i]);
+        look.align[i] = style.image_align[i];
+        look.padding[i] = style.image_padding[i];
+    }
+    std::copy_n(style.coordinates, 4, look.coordinates);
+    float size[2];
+    if (!picture_size(picture, size)) size[0] = size[1] = 1.f;
+    std::vector<Tile> tiles;
+    image_tiles(size, mine, look, box, tiles);
+    for (const auto& t : tiles) {
+        const float uv[4] = {t.u, t.v, t.u + t.ul, t.v + t.vl};
+        quad(picture, t.x, t.y, t.w, t.h, uv, style.image_color, alpha, out);
+    }
+}
+
+}  // namespace amr::ui

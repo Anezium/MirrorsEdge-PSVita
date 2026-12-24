@@ -110,6 +110,7 @@ struct Quad {
 };
 struct DrawList {
     std::vector<Quad> quads;
+    float alpha = 1.f;  // of the widget that draws now, with the ones of its owners
     void clear() { quads.clear(); }
 };
 

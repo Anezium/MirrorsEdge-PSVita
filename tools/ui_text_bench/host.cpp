@@ -128,7 +128,7 @@ int main() {
             place.font = &fonts.at(size_t(whole(in)));
             for (float& v : place.viewport) v = number(in);
             for (float& v : place.edges) v = number(in);
-            for (bool& v : place.pixels) v = whole(in) != 0;
+            for (bool& v : place.docked) v = whole(in) != 0;
             place.resolved = uint8_t(whole(in));
             place.auto_width = whole(in) != 0;
             place.least_width = number(in);

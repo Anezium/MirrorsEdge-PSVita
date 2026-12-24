@@ -104,7 +104,10 @@ const Object* parent_style(const Object* style) {
 
 // The template that a state of a widget was made from: the tables of the styles name those.
 const Object* template_of(const Object* state) {
+    // An object that the game made keeps no archetype here; on the PC it is the default object of its class.
+    const auto* made = state;
     while (state && (state->flags & kTemplate) == 0) state = apt::is_a(state->archetype, "UIState") ? state->archetype : nullptr;
+    if (!state && made) return made->cls->cdo;
     return state;
 }
 

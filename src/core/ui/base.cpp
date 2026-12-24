@@ -38,6 +38,7 @@ bool Runtime::start(std::string* error) {
     if (!bind_layout(error)) return false;
     add_base(*this);
     add_data(*this);
+    add_widgets(*this);
     const auto made = [&](const char* path, Object* outer) {
         auto* type = vm.linker().find_class(path);
         if (!type) *error = std::string("no class ") + path;

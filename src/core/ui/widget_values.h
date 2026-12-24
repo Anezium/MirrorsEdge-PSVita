@@ -42,4 +42,6 @@ bool option_has_next(int index, int count, bool wrap);      // 0x0126C220
 int option_previous(int index, int count, bool wrap);       // 0x0126C260, -1: no move
 int option_next(int index, int count, bool wrap);           // 0x0126C2C0, -1: no move
 
+float cosine_blend(float from, float to, float part);  // TdUtils.CosineInterp 0x011B3B80
+
 }  // namespace amr::ui

@@ -11,7 +11,8 @@ NAMES = {'I': 'picture 0xC250C0, 0xC1FA70, 0xC24A90, 0xC24510', 'F': 'fade 0xC8F
          'T': 'own settings of a text 0xC8D870', 'P': 'own settings of a picture 0xC8D5C0',
          'K': 'markup of a text 0xCAAF90, 0xC87350',
          'G': 'draw of a slider 0xC5C480, option button 0x0126A7F0, image 0xC5B4F0, button 0xC5B630, label 0xC5B350, label button 0xC5B7A0',
-         'V': 'value of a slider 0xC5C3B0, its keys 0xC849E0', 'N': 'choice of an option button 0x0126C1F0, C220, C260, C2C0'}
+         'V': 'value of a slider 0xC5C3B0, its keys 0xC849E0', 'N': 'choice of an option button 0x0126C1F0, C220, C260, C2C0',
+         'E': 'slow start and end 0x011B3B80'}
 LOCAL = pathlib.Path('E:/PSVita/Mirrors-Edge/MirrorsEdge-Data/game/TdGame/Localization')
 # UICombinedStyleData and the two UIStyleOverride: offset, kind of value. f float, i 32 bits, b byte.
 STYLE = [(0, 'ffffffffffff'), (0x30, 'i'), (0x38, 'ffff'), (0x48, 'ibbbb'), (0x5C, 'bb'), (0x6C, 'bb'), (0x70, 'fb'), (0x78, 'ffff')]
@@ -166,6 +167,13 @@ class Bench:
             return self.run_widget(c)
         if c[0] == 'N':
             return self.run_choice(c)
+        if c[0] == 'E':
+            # The values of the script come one by one from the reader of a code byte.
+            frame, out, left = pc.alloc(0x40), pc.alloc(16), list(c[1:])
+            pc.write(frame + 0xC, '<I', pc.alloc(16))
+            pc.write(0x20504E0, '<I', pc.thunk(2, lambda a: pc.write(a[1], '<f', left.pop(0)) or 0, 8))
+            pc.call(0x11B3B80, 0, frame, out)
+            return '%08x' % pc.read(out, '<I')
         if c[0] == 'K':
             _, plain, text = c
             string, list_ = pc.new('<3I', *pc.string(text)), pc.alloc(32)
@@ -231,6 +239,9 @@ def cases(rows, seed):
         yield (kind, r.randint(0, 5) if kind == 'G' else r.randint(0, 1), r.randint(0, 1), [x, y, x + span(1, 500), y + span(1, 90)],
                [span(1, 40) for _ in 'abc'], spread, r.randint(0, 1), span(-20, 900) if kind == 'G' else r.uniform(low - 1, high + 1))
     for i in range(rows):
+        if i % 10 == 0:
+            yield 'E', span(-2, 2), span(-2, 2), r.choice([0., 1., r.uniform(-.1, 1.1)])
+            continue
         if i % 5 == 2:
             text = r.choice(lines)[:400] if lines and i % 2 else ''.join(r.choice('<<<>>>::\\ab/;\x02\x03\x02\x03') for _ in range(r.randint(1, 24)))
             yield 'K', r.choice([0, 0, 1]), text
@@ -257,6 +268,8 @@ def cases(rows, seed):
 def line(c):
     if c[0] == 'N':
         return ' '.join(map(str, c))
+    if c[0] == 'E':
+        return ' '.join(['E', *map(bits, c[1:])])
     if c[0] in 'GV':
         kind, which, more, edges, sizes, spread, whole, value = c
         return ' '.join([kind, str(which), str(more), *map(bits, [*edges, *sizes, *spread]), str(whole), bits(value)])

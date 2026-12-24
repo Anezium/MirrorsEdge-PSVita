@@ -101,4 +101,10 @@ int option_next(int index, int count, bool wrap) {
     return count > 1 && wrap ? 0 : -1;
 }
 
+// Its half turn is 3.14 (0x01CE8080), not pi: the ends are not quite reached.
+float cosine_blend(float from, float to, float part) {
+    const double weight = (std::cos((1. - double(part)) * double(3.14f)) + 1.) * .5;
+    return float((double(to) - double(from)) * weight + double(from));
+}
+
 }  // namespace amr::ui

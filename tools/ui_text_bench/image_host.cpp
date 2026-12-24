@@ -96,6 +96,9 @@ int main() {
             const bool wrap = n[2] != 0;
             std::printf("%d %d %d %d ", option_has_previous(n[0], n[1], wrap), option_has_next(n[0], n[1], wrap),
                         option_previous(n[0], n[1], wrap), option_next(n[0], n[1], wrap));
+        } else if (kind == "E") {
+            const float a = number(), b = number(), t = number();
+            put(cosine_blend(a, b, t));
         } else if (kind == "K") {
             std::cin >> n[0];
             const auto s = text();

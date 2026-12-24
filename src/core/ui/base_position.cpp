@@ -523,6 +523,8 @@ float get_extent(Runtime& r, Object* o, bool vertical, Scale scale, bool no_padd
     return raw_extent(r, o, vertical, scale, no_padding);
 }
 
+void change_face(Runtime& r, Object* o, float value, Face face, Scale scale) { change_value(r, o, value, face, scale); }
+
 // 0x00c21740
 float get_padding(Runtime& r, Object* widget, Face face, PadScale scale) {
     const auto& dock = dock_of(r, widget);

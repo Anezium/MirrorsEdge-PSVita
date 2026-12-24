@@ -49,9 +49,11 @@ struct Delayed {  // USequence.DelayedActivatedOps
 };
 
 struct Input;  // base_input.cpp
+struct Drawn;  // widget_objects.h
 
 struct Runtime::Impl {
     std::shared_ptr<Input> input;
+    std::shared_ptr<Drawn> drawn;                     // the texts and the fonts of the open scenes
     std::function<void(std::vector<Name>&)> pressed;  // the keys that are down when a menu opens
     std::vector<Delayed> delayed;
     Types types;
@@ -104,6 +106,7 @@ float get_position(Runtime& r, Object* o, Face face, Scale scale, bool zero_orig
 float get_extent(Runtime& r, Object* o, bool vertical, Scale scale, bool no_padding = false);
 void set_position(Runtime& r, Object* o, float value, Face face, Scale scale, bool zero_origin = false);
 bool viewport_size(Runtime& r, Object* o, float* size);
+void change_face(Runtime& r, Object* o, float value, Face face, Scale scale);  // 0x00c23f80, SetPositionValue
 // The value of a padding of a docked face, in this unit.
 float get_padding(Runtime& r, Object* widget, Face face, PadScale scale = PadScale::Pixels);
 

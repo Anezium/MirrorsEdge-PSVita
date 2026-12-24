@@ -10,6 +10,8 @@
 // the focus, the native functions that are missing and the script errors.
 //   amr_me_ui <dir> drive <Package.Scene> <seed> <orders>
 // writes random orders to the widgets and what they did, for tools/ui_tree_bench.
+// With ME_PICTURE=<file.ppm> it draws them too, and lists every quad. ME_GAME is then the folder of the PC game,
+// ME_FRAMES the number of updates before the keys, and again before the drawing.
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -30,13 +32,15 @@
 #include "core/ui/data.h"
 #include "core/vm.h"
 #include "core/world.h"
+#include "host/ui_picture.h"
 
 using namespace amr;
 
 namespace {
 
 const char* const kCode[] = {"Core", "Engine", "GameFramework", "IpDrv", "Ts", "Tp", "Fp", "TdGame"};
-const char* const kInterface[] = {"UI_Fonts_Final", "DefaultUISkin", "UI_Skins", "TdUIResources", "TdUI", "TdUI_FrontEnd",
+const char* const kInterface[] = {"EngineFonts", "DefaultUISkin", "UI_Fonts_Final", "UI_Skins", "TdUIResources", "TdUI",
+                                  "TdUI_FrontEnd",
                                   "TdUI_InGame", "TdUI_InGame_Tutorial", "TdUI_Options"};
 
 bool under(const Object* object, const Object* top) {
@@ -227,6 +231,11 @@ int open(Linker& linker, const ConfigDb& config, float width, float height, cons
         describe(runtime, scene, 1);
         if (auto* focus = runtime.focused(scene)) std::printf("focus\t%s\n", names().str(focus->name).c_str());
     }
+    const auto wait = [&] {
+        const char* frames = std::getenv("ME_FRAMES");
+        for (int i = frames ? std::atoi(frames) : 0; i > 0; --i) runtime.tick(1.f / 30.f);
+    };
+    wait();
     for (const auto& key : keys) {
         for (const auto kind : {ui::KeyEvent::Pressed, ui::KeyEvent::Released}) {
             const bool used = runtime.key(names().make(key), kind, 1.f, 1.f / 30.f);
@@ -239,6 +248,17 @@ int open(Linker& linker, const ConfigDb& config, float width, float height, cons
                         focus ? names().str(focus->name).c_str() : "-");
         }
     }
+    if (!keys.empty()) wait();
+    if (const char* file = std::getenv("ME_PICTURE")) {
+        ui::DrawList list;
+        runtime.draw(list);
+        for (const auto& q : list.quads)
+            std::printf("quad\t%s\t%g %g %g %g\t%g %g %g %g\t%g %g %g %g\n", q.texture ? q.texture->path().c_str() : "",
+                        q.x[0], q.y[0], q.x[2], q.y[2], q.u0, q.v0, q.u1, q.v1, q.color[0], q.color[1], q.color[2], q.color[3]);
+        const char* game = std::getenv("ME_GAME");
+        if (!write_ui_picture(list, int(width), int(height), game ? game : "", file)) std::fprintf(stderr, "no picture\n");
+    }
+    for (const auto& line : vm.log()) std::fprintf(stderr, "log\t%s\n", line.c_str());
     for (const auto& name : vm.missing_natives()) std::printf("missing\t%s\n", name.c_str());
     for (const auto& name : runtime.impl().unwritten) std::printf("unwritten\t%s\n", name.c_str());
     for (const auto& item : world.event_errors()) std::printf("error\t%s\t%d\n", item.first.c_str(), int(item.second));

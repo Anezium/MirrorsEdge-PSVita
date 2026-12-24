@@ -541,11 +541,11 @@ float clamped(const StringPlace& p, float top, float h) {
 bool string_box(const StringPlace& p, TextBox& box) {
     enum { Left, Top, Right, Bottom };
     const auto resolved = [&](int face) { return (p.resolved >> face & 1) != 0; };
-    // The face that a text gives a size to is the one stored in pixels, else the second one.
-    const int side = p.pixels[Right] && !p.pixels[Left] ? Right : Left;
+    // The face that a text gives a size to is the free one: the right one, unless only that one is docked.
+    const int side = p.docked[Right] && !p.docked[Left] ? Right : Left;
     const int other = Right - side;
     if (!resolved(Top) || !resolved(Bottom) || !resolved(side)) return false;
-    if ((!p.auto_width || (p.pixels[Left] && p.pixels[Right])) && !resolved(other)) return false;
+    if ((!p.auto_width || (p.docked[Left] && p.docked[Right])) && !resolved(other)) return false;
 
     const double scale = resolution_scale(p.font, p.viewport);
     const float pad_x = float(double(p.padding[0]) * scale), pad_y = float(double(p.padding[1]) * scale);
@@ -555,8 +555,8 @@ bool string_box(const StringPlace& p, TextBox& box) {
     box.x = float(double(pad_x) + double(left));
     box.y = float(double(pad_y) + double(top));
     if (p.auto_width) {
-        if (!p.pixels[Left] || !p.pixels[Right]) {
-            if (!p.pixels[Right]) {
+        if (!p.docked[Left] || !p.docked[Right]) {
+            if (!p.docked[Right]) {
                 w = p.viewport[0] - left;
             } else {
                 box.x = 0.f;

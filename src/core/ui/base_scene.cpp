@@ -295,12 +295,27 @@ bool Runtime::close(Object* scene) {  // 0x00c22e90, 0x011e6d70
     return open != nullptr;
 }
 
+// UIScene 1DC, 0x00c64870: every text is laid out again.
+void refresh_formatting(Runtime& r, Object* o) {
+    for (int32_t i = 0; i < children_of(r, o).num; ++i) {
+        auto* child = child_of(r, o, i);
+        if (!child) continue;
+        if (const auto& ops = r.ops(child); ops.refresh_formatting) ops.refresh_formatting(r, child);
+        refresh_formatting(r, child);
+    }
+}
+
 // What a scene asked for since the last time, UIScene 19C. Then the operations that take time.
 void update_scene(Runtime& r, Object* scene) {
     const auto& f = r.impl().fields;
     if (const auto& ops = r.ops(scene); ops.pre_render && !scene_flag(scene, f.pre_rendered)) {
         ops.pre_render(r, scene);
         set_scene_flag(scene, f.pre_rendered, true);
+    }
+    if (scene_flag(scene, f.formatting)) {
+        refresh_formatting(r, scene);
+        set_scene_flag(scene, f.formatting, false);
+        set_scene_flag(scene, f.positions, true);
     }
     if (scene_flag(scene, f.docking)) {
         rebuild_docking(r, scene);
@@ -330,8 +345,14 @@ void Runtime::tick(float dt) {
     pass_time(*this, dt);
     update_input(*this);
     for (auto* scene : scenes) tick_widgets(*this, scene, dt);
-    for (auto* scene : scenes)
+    for (auto* scene : scenes) {
+        const bool game = apt::is_a(scene, "TdUIScene");  // 0x0129eae0: the scenes of the game, with a call before and after
+        const bool top = list.num && scene == scenes.back();
+        if (game) event_call(*this, scene, "OnPreTick", {dt, top});
         if (scene_active(*this, scene)) update_scene(*this, scene);
+        if (game) event_call(*this, scene, "OnPostTick", {dt, top});
+        if (apt::is_a(scene, "TdUIScene_MainMenu")) event_call(*this, scene, "Tick", {dt});  // 0x0129f070
+    }
 }
 
 Object* Runtime::focused(const Object* container, int32_t player) const {

@@ -41,7 +41,7 @@ languages, 5,578 in the others). 62 other texts end the PC program itself (a col
 two line breaks); ours goes on with the next word there.
 Box, width and shadow: 600 random cases each, 1,800 of 1,800 the same bit for bit. The styles, the scene and the faces of
 the widget are answered by the bench there; the applied width is not proven yet, only its value.
-Markups: 800 of 800 texts are cut the same (`tools/ui_text_bench/image.py`), half of them from the player's own files.
+Markups: 800 of 800 texts are cut the same (`tools/ui_text_bench/image.py`), 373 of them from the player's own files.
 Check of the check: without the pairs on our side, 43 of 300 texts differ.
 
 ## Limits and reuse
