@@ -245,6 +245,21 @@ static bool is_loose_asset(World& w, Object* actor, Object* asset) {
     return true;
 }
 
+// Half the largest box of a physics asset, in the units of the mesh.
+static Vec3 largest_box(Object* asset) {
+    Vec3 half{};
+    const auto bodies = apt::property(asset, "BodySetup");
+    for (int i = 0; i < bodies.array().num; ++i) {
+        const auto boxes = apt::property(bodies.element(i).object(), "AggGeom").field("BoxElems");
+        for (int k = 0; k < boxes.array().num; ++k) {
+            const auto side = [&](const char* name) { return .5f * boxes.element(k).field(name).as<float>(PropKind::Float); };
+            const Vec3 box{side("X"), side("Y"), side("Z")};
+            if (box.x * box.y * box.z > half.x * half.y * half.z) half = box;
+        }
+    }
+    return half;
+}
+
 MeRigidBodies::Body* MeRigidBodies::of(World& w, Object* component, Object* whole) {
     if (auto* body = find(component)) return body;
     auto* actor = whole ? whole : component ? w.get_object(component, "Owner") : nullptr;
@@ -252,6 +267,16 @@ MeRigidBodies::Body* MeRigidBodies::of(World& w, Object* component, Object* whol
     const bool stiff = whole && asset && is_loose_asset(w, actor, asset);
     if (!asset || !(stiff || drives(w, actor))) return nullptr;
     const auto* mesh = animtree_cached_mesh(w.linker(), w.get_object(component, "SkeletalMesh"));
+    if (stiff) {
+        Entry entry;
+        entry.actor = actor;
+        entry.drawn = Quat{0, 0, 0, 1};
+        // The skeleton of the mesh is not on the console, so the place of each shape is unknown: the largest one stands for all.
+        if (!entry.body.read(nullptr, w.get_float(component, "Scale") * w.get_vec(component, "Scale3D").x, {}, largest_box(asset))) return nullptr;
+        entry.body.rotation = quat_normalize(quat_mul(quat_from_rot(w.get_rot(actor, "Rotation")), quat_from_rot(w.get_rot(component, "Rotation"))));
+        entry.body.position = add(mul(w.get_vec(actor, "Location"), 1.f / kUnits), quat_rotate(entry.body.rotation, entry.body.center));
+        return &bodies_.emplace(component, std::move(entry)).first->second.body;
+    }
     if (!mesh || mesh->bones.empty()) return nullptr;
     // The packages of the weapons are not on the console: their asset is a name without content. The box of the drawn
     // mesh is close to the box of the asset. The importer of the engine made that box twice as large, but added only a
@@ -259,7 +284,7 @@ MeRigidBodies::Body* MeRigidBodies::of(World& w, Object* component, Object* whol
     const Vec3 middle = mesh->bounds_origin, wide = mesh->bounds_extent;
     const float half_y = wide.y / 1.55f;
     const Vec3 drawn_middle{middle.x, middle.y + wide.y - 2.f * half_y, middle.z}, drawn_half{.5f * wide.x, half_y, .5f * wide.z};
-    auto* setup = stiff ? nullptr : apt::property(asset, "BodySetup").element(0).object();
+    auto* setup = apt::property(asset, "BodySetup").element(0).object();
     Entry entry;
     entry.actor = actor;
     const Vec3 scale = w.get_vec(component, "Scale3D");

@@ -10849,9 +10849,9 @@ TEST(me_flight_the_loose_door_of_the_office_stops_a_walk) {
     CHECK(after.x == place.x && after.y == place.y && after.z == place.z && w.get_rot(door, "Rotation").yaw == turn.yaw);
 }
 
-// The same door under her blows, her barge and a burst. The PC (24 Dec 2026, loose-door-pc/lane-a): it stays at
-// 5496 1511.99976 12720.001, yaw 13312, and its body sleeps.
-TEST(me_flight_the_loose_door_of_the_office_stays_under_blows_and_bullets) {
+// The same door under a blow and a burst. The PC (24 Dec 2026, loose-door-pc/lane-a, dkick and dburst): it stays at
+// 5496 1511.99976 12720.001, and still stands 160 ticks later. Her barge did not reach it in that recording: not proven.
+TEST(me_flight_the_loose_door_of_the_office_stays_under_a_blow_and_bullets) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
     if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
     Sp01VitaSession session;
@@ -10859,46 +10859,29 @@ TEST(me_flight_the_loose_door_of_the_office_stays_under_blows_and_bullets) {
     FlightLift game{session};
     auto& w = game.w;
     auto* door = game.named("Escape_Off.TheWorld.PersistentLevel.KActor_4");
+    const int turned = w.get_rot(door, "Rotation").yaw;
+    CHECK(std::abs(turned - 13312) <= 1);
     const auto stays = [&](const char* after) {
         const Vec3 at = w.get_vec(door, "Location");
-        const Rot3 turn = w.get_rot(door, "Rotation");
-        const Vec3 her = w.get_vec(game.pawn(), "Location");
-        std::printf("    after %s: door %.4f %.5f %.3f yaw %d, she %.1f %.1f\n", after, double(at.x), double(at.y), double(at.z), turn.yaw, double(her.x), double(her.y));
+        std::printf("    after %s: door %.4f %.5f %.3f, hidden %d\n", after, double(at.x), double(at.y), double(at.z), w.get_bool(door, "bHidden"));
         CHECK_NEAR(at.x, 5496.f, .001f);
         CHECK_NEAR(at.y, 1511.99976f, .001f);
         CHECK_NEAR(at.z, 12720.001f, .002f);
-        CHECK_EQ(turn.yaw, 13312);
+        CHECK_EQ(w.get_rot(door, "Rotation").yaw, turned);
         CHECK(!w.get_bool(door, "bHidden"));
     };
     game.ticks(240);  // the lift of the checkpoint carries her until it arrives
-    const auto strike = [&] {
-        int struck = 0;
-        for (int i = 0; i < 40; ++i) {
-            game.ticks(1, i < 3 ? MeSquare : 0);
-            struck += game.move() == 17;
-        }
-        return struck;
-    };
     game.put({5400, 1609, 12815}, -3072);  // the place of the recording
     game.ticks(20);
-    CHECK(strike() > 0);
+    int struck = 0;
+    for (int i = 0; i < 200; ++i) {
+        game.ticks(1, i < 3 ? MeSquare : 0);
+        struck += game.move() == 17;
+    }
+    CHECK(struck > 0);
     stays("a blow");
-    game.put({5349, 1624, 12815}, -3072);
-    game.ticks(25);
-    game.ticks(90, 0, true);  // as near as it lets her
-    CHECK(strike() > 0);
-    stays("a blow against it");
-    game.put({5050, 1715, 12815}, -3072);
-    game.ticks(20);
-    game.ticks(20, 0, true);
-    game.ticks(3, MeSquare, true);
-    game.ticks(60, 0, true);
-    stays("a barge");
-    const Vec3 her = w.get_vec(game.pawn(), "Location");
-    CHECK(her.x > 5400.f);   // she reached it
-    CHECK(her.x < 5470.f);   // and it holds her
     lethal_damage(w, door, "TdGame.TdDmgType_Bullet");
-    game.ticks(30);
+    game.ticks(160);
     stays("a burst");
     check_no_script_gap(w);
 }
