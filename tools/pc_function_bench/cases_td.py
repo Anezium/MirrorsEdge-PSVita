@@ -1113,3 +1113,30 @@ case('landing', 0xEFF5A0, 0xEFFBBF, 'src/core/movement.cpp:landed', {'self': 'Td
             0xE07830: Stub('TakeDamage', 17, hurt), 0xEF9F50: Stub('NotifyLanded', 4, heard('NotifyLanded', 1)), 0xEF9960: Stub('Landed', 4, heard('Landed', 2)), 0x12B2550: Stub('SetBase', 8, lambda m, this, args: 0), 0xEF02E0: Stub('ClearTimer', 3, lambda m, this, args: 0), 0x12B0960: Stub('startNewPhysics', 2, lambda m, this, args: 0),
             0x11090D0: Stub('find the event', 3, lambda m, this, args: args[0]), 0xB8E5D0: Stub('run it', 3, told('NotifyPostLanded')), 0x114AB80: Stub('run it', 3, told('NotifyPostLanded'))},
      note='the places of the world, the random numbers and what the scripts do are answers of the case. What the pawn does with the rest of the tick is another function')
+
+
+def looked_at_crate(m, this, args):
+    looked(m, this, args)
+    if m.log['values'][f"t{m.log['event.traces'] - 1}.hit"]:
+        m.uc.mem_write(args[0] + 4, struct.pack('<I', m.objects['crate']))
+    return 0
+
+
+def stands_on(m, this, args):
+    """APawn::SetBase: the actor and the floor. The rest of it has its own case."""
+    m.log['event.BaseChange'] = m.log.get('event.BaseChange', 0) + 1
+    m.uc.mem_write(this + 0x74, struct.pack('<I', args[0]))
+    at = m.layout.fields('TdPlayerPawn')['Floor'][0]
+    m.uc.mem_write(this + at, struct.pack('<3I', *args[1:4]))
+
+
+case('find_base', 0x12B0CA0, 0x12B0D56, 'src/core/movement.cpp:pawn_find_base', {'self': 'TdPlayerPawn', 'cylinder': 'CylinderComponent', 'thing': 'StaticMeshActor', 'crate': 'StaticMeshActor'},
+     [F('to', 'y', choices=[0, 1, 1, 1, 2, 2, 3, 4, 5, 7, 8, 9]), F('given', 'b', choices=[0, 0, 1]), *axes('normal', -1, 1, far=False), F('self.Physics', 'y', choices=[0, 1, 2, 2, 2, 4, 7, 12, 13]), F('self.Base', 'r:thing'), *axes('self.Floor', -1, 1, far=False),
+      F('t0.hit', 'b', choices=[0, 1, 1]), F('t0.time', 'f', 0, 1, far=False), *axes('t0.normal', -1, 1, far=False), *axes('self.Location', -3000, 3000, far=False), *axes('self.Velocity', -900, 900, far=False), *axes('self.Acceleration', -3000, 3000, far=False),
+      F('self.AnimLockRefCount', 'y', choices=[0, 3]), F('self.NewFloorSmooth', 'f', 0, 1, far=False), F('self.bIsWallWalking', 'b'), F('self.EnterFallingHeight', 'f', 0, 100, far=False), F('self.bLockBase', 'b', choices=[0]), F('self.bDeleteMe', 'b', choices=[0]), F('self.bStatic', 'b', choices=[0]), F('self.bMovable', 'b', choices=[1]), *[F(f'{n}.bWorldGeometry', 'b', choices=[1]) for n in ('thing', 'crate')],
+      F('self.bCollideWorld', 'b', choices=[1]), F('self.bCollideComplex', 'b', choices=[0]), F('self.PhysicsVolume', 'r:thing', choices=[0]), F('cylinder.CollisionRadius', 'f', 20, 40, far=False), F('cylinder.CollisionHeight', 'f', 40, 95, far=False), *axes('cylinder.Translation', -5, 5, far=False)],
+     [('self.Physics', 'y'), ('self.Base', 'r:thing'), ('event.BaseChange', 'i'), *out3('self.Floor'), *out3('self.Velocity'), *out3('self.Acceleration'), ('self.AnimLockRefCount', 'y'), ('self.NewFloorSmooth', 'f'), ('self.bIsWallWalking', 'b'), ('self.EnterFallingHeight', 'f'),
+      ('event.traces', 'i'), *out3('t0.start'), *out3('t0.end'), *out3('t0.extent')], title='ATdPawn::setPhysics, AActor::setPhysics and FindBase', args=['to', ('given', 'thing'), 'normal+0', 'normal+4', 'normal+8'], host_args=[],
+     refs={'self.CylinderComponent': 'cylinder', 'self.CollisionComponent': 'cylinder'}, code=[(0xEFA9E0, 0xEFABAA), (0xEFA860, 0xEFA9DD)], globals={0x1FFBCA4: 0x3000, 0x20567F4: 0x7400, 0x20567F8: 0},
+     stubs={0xC14910: Stub('SingleLineCheck', 7, looked_at_crate), 0xB93830: Stub('the box of the pawn', 1, cylinder), 0x12B2550: Stub('SetBase', 8, stands_on), 0xEF02E0: Stub('ClearTimer', 3, lambda m, this, args: 0)},
+     note='what SetBase does with the old and the new base has its own case')

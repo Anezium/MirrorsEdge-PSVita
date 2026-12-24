@@ -3052,6 +3052,20 @@ struct TdPhysics {
     }
 };
 
+}  // namespace
+
+// AActor::FindBase (PC 0x00efa860): the floor that stops the pawn within eight units, a lift or a crate as well as the
+// world. The walk asks for its floor in the same way, so both name the same actor.
+void pawn_find_base(World& w, Object* pawn) {
+    const auto shape = pawn_shape(w, pawn);
+    const auto from = vadd(w.get_vec(pawn, "Location"), w.get_vec(pawn_component(w, pawn), "Translation"));
+    SweepHit hit{};
+    if (!collision_world() || !me_trace::movement_hit(w, pawn, from, vsub(from, {0, 0, 8}),
+            {shape.radius, shape.radius, shape.half_height}, 0x20df, hit, true, true, SweepContact::Blocking)) hit = {};
+    if (w.get_object(pawn, "Base") != hit.actor) pawn_set_slide_base(w, pawn, hit.actor, hit.normal);
+}
+
+namespace {
 float phys_float(World&, Object*, float, const PawnShape&, PawnMovementInfo*, int);
 
 float phys_slide(World& w, Object* pawn, float dt, const PawnShape& shape,
