@@ -808,6 +808,7 @@ case('wide_wall', 0x11EAF30, 0x11EAF4B, 'src/core/me_sp01.cpp:334', {'self': 'Td
      title='ATdAI_Riot::IsWide', ret='b', host='native:IsWide', arrays={'self.Clients': 5})
 
 
+
 def script_events(names):
     """Script functions of an object, by the global that holds their name: found, counted, answered from `answer.NAME`."""
     numbered = {n + 0x1000: (va, name) for n, (va, name) in enumerate(names.items())}
@@ -1226,3 +1227,5 @@ import cases_kismet
 CASES += cases_kismet.CASES
 import cases_writer  # noqa: E402  the weapon, the flinch, the scripted sounds, how far a guard fights
 CASES += cases_writer.CASES
+import controller_cases  # the controller of the policemen, the legs of a route, the groups of cover
+controller_cases.cases(case, {SINES: SINE_TABLE}, CASES)

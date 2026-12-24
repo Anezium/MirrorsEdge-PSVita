@@ -1,6 +1,7 @@
 // The cost of a link for a guard. The file is included, and not only linked, to reach its local functions: the library's
 // copy is then never taken.
 #include "core/actor_collision.h"
+#include "core/me_navigation.h"
 #include "core/me_trace.h"
 #include "terrain.h"
 
@@ -23,47 +24,35 @@ bool given_floor(World& w, Object* pawn, Vec3 from, Vec3 to, Vec3 size, uint32_t
 }
 #include "core/me_navigation.h"
 #include "host.h"
-namespace amr {
-// The anchor and the two rays of a clear way have their own cases: here the anchors are recorded and the way is an answer.
-inline int step_of(const std::function<bool(Object*)>& is) {
-    for (int k = 0; k < 3; ++k) if (is(pcbench::current->object("node" + std::to_string(k)))) return k;
-    throw std::runtime_error("not a node of the route");
-}
-inline void given_anchor(World&, Object*, Object* node) {
-    auto& past = pcbench::current->loose("anchored");
-    past = 4 * past + 1 + step_of([&](Object* o) { return o == node; });
-}
-inline bool given_way(World& w, Object*, Vec3 to, RouteRays*) {
-    return pcbench::current->loose("clear" + std::to_string(step_of([&](Object* o) { const Vec3 at = w.get_vec(o, "Location"); return at.x == to.x && at.y == to.y && at.z == to.z; })));
-}
-}
-#define movement_hit given_floor
-#define me_set_bot_anchor given_anchor
-#define me_bot_clear_way given_way
-// What it asks of the map is answered by the case.
-#include "core/me_navigation.h"
+// What the rules of a route ask of the map. Three kinds of cases answer it themselves: the search of a whole route (bot_path),
+// the nodes that he lets go ("anchored" is the record), and the route that a search leaves ("ways" is the rule of the clear ways).
 namespace amr {
 Object* noted_nearby(World& w, Object* pawn, Vec3 point, bool start, float* away = nullptr, RouteRays* rays = nullptr, Object* goal = nullptr);
 Object* noted_on_link(World& w, Object* pawn, const std::vector<Object*>& route);
 bool noted_clear_way(World& w, Object* pawn, Vec3 to, RouteRays* rays = nullptr);
 bool noted_sight(World& w, Object* bot, Object* other);
+void noted_anchor(World& w, Object* pawn, Object* node);
 }
+#define movement_hit given_floor
 #define me_nearby_node noted_nearby
 #define me_node_on_link noted_on_link
 #define me_bot_clear_way noted_clear_way
 #define me_controller_sees noted_sight
+#define me_set_bot_anchor noted_anchor
 #include "core/me_path.cpp"
+#undef movement_hit
 #undef me_nearby_node
 #undef me_node_on_link
 #undef me_bot_clear_way
 #undef me_controller_sees
-#undef me_bot_clear_way
 #undef me_set_bot_anchor
-#undef movement_hit
-#include "host.h"
 
 namespace {
-bool route_case = false;  // the other cases ask the map itself
+bool route_case = false;
+int step_of(const std::function<bool(amr::Object*)>& is) {
+    for (int k = 0; k < 3; ++k) if (is(pcbench::current->object("node" + std::to_string(k)))) return k;
+    throw std::runtime_error("not a node of the route");
+}
 amr::Object* numbered(const std::string& key) {
     const int n = int(pcbench::current->loose(key));
     return n < 0 ? nullptr : pcbench::current->object("n" + std::to_string(n));
@@ -78,13 +67,30 @@ amr::Object* amr::noted_nearby(World& w, Object* pawn, Vec3 point, bool start, f
     return node;
 }
 amr::Object* amr::noted_on_link(World& w, Object* pawn, const std::vector<Object*>& route) {
-    return route_case ? nullptr : me_node_on_link(w, pawn, route);
+    return route_case || pcbench::current->has("ways") ? nullptr : me_node_on_link(w, pawn, route);
 }
-bool amr::noted_clear_way(World& w, Object* pawn, Vec3 to, RouteRays* rays) { return !route_case && me_bot_clear_way(w, pawn, to, rays); }
+bool amr::noted_clear_way(World& w, Object* pawn, Vec3 to, RouteRays* rays) {
+    auto& b = *pcbench::current;
+    if (route_case) return false;
+    if (b.has("ways")) {
+        uint32_t at[3];
+        std::memcpy(at, &to, sizeof at);
+        return ((at[0] ^ at[1] ^ at[2] ^ b.loose("ways")) * 2654435761u >> 13 & 3) != 0;
+    }
+    if (!b.has("clear0")) return me_bot_clear_way(w, pawn, to, rays);
+    return b.loose("clear" + std::to_string(step_of([&](Object* o) { const Vec3 at = w.get_vec(o, "Location"); return at.x == to.x && at.y == to.y && at.z == to.z; })));
+}
 bool amr::noted_sight(World& w, Object* bot, Object* other) {
     if (!route_case) return me_controller_sees(w, bot, other);
     pcbench::current->event("sight");
     return pcbench::current->loose("seen") != 0;
+}
+void amr::noted_anchor(World& w, Object* pawn, Object* node) {
+    auto& b = *pcbench::current;
+    if (b.has("ways")) return w.set_object(pawn, "Anchor", node);
+    if (!b.has("anchored")) return me_set_bot_anchor(w, pawn, node);
+    auto& past = b.loose("anchored");
+    past = 4 * past + 1 + step_of([&](Object* o) { return o == node; });
 }
 
 using pcbench::Bench;
@@ -251,6 +257,42 @@ const pcbench::Register way_there("bot_path", [](Bench& b) {
         for (auto* p = end; p && at < 8; p = w.get_object(p, "previousPath")) through |= uint32_t(index(p) + 1) << 4 * at++;
         b.loose("through") = through;
         w.set_float(b.object("pawn"), "NextPathRadius", 0.f);  // set on the PC by the function that cuts the route
+    };
+});
+const pcbench::Register corner("node_destination", [](Bench& b) {
+    return [&b] {
+        const Vec3 at = destination(b.world, b.object("bot"), b.object("pawn"), b.object("self"));
+        b.number("out+0") = at.x;
+        b.number("out+4") = at.y;
+        b.number("out+8") = at.z;
+    };
+});
+const pcbench::Register leg("take_leg", [](Bench& b) {
+    return [&b] {
+        auto& w = b.world;
+        auto *self = b.object("self"), *pawn = b.object("pawn"), *goal = b.object("node0");
+        start_move<true>(b.vm, self, pawn, goal, w.get_vec(goal, "Location"), nullptr, b.number("offset"), false);
+        b.vm.state_of(self).latent = nullptr;
+    };
+});
+const pcbench::Register route("set_route", [](Bench& b) {
+    return [&b] {
+        auto& w = b.world;
+        auto *self = b.object("self"), *pawn = b.object("pawn");
+        auto& cache = object_array(w, self, "RouteCache");
+        const auto whole = cache;
+        cache.num = 0;
+        RouteRays rays(w.get_vec(pawn, "Location"));
+        set_route(w, self, pawn, b.object("node3"), b.number("start_away"), b.number("end_away"), rays);
+        b.loose("count") = uint32_t(cache.num);
+        for (int n = 0; n < 4; ++n) {
+            uint32_t who = 9;
+            for (uint32_t k = 0; n < cache.num && k < 4; ++k)
+                if (static_cast<Object**>(cache.data)[n] == b.object("node" + std::to_string(k))) who = k;
+            b.loose("way" + std::to_string(n)) = who;
+        }
+        if (cache.data != whole.data) throw std::runtime_error("the route has moved");
+        cache.num = whole.num;
     };
 });
 }  // namespace

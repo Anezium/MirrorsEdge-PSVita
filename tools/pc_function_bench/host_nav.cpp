@@ -58,6 +58,13 @@ const pcbench::Register reachable("point_reachable", [](Bench& b) {
         b.loose("ret") = point_reachable(b.world, b.object("self"), b.world.get_vec(b.object("self"), "Location"), place(b, "point"), b.loose("seen"));
     };
 });
+const pcbench::Register best("best_anchor", [](Bench& b) {
+    return [&b] {
+        b.loose("sweeps") = b.loose("rays") = 0;
+        standing_size(b);
+        me_find_bot_anchor(b.world, b.object("bot"));
+    };
+});
 const pcbench::Register nearby("nearby_node", [](Bench& b) {
     return [&b] {
         b.loose("sweeps") = b.loose("rays") = 0;

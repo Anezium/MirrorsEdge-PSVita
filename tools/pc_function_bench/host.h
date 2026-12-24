@@ -31,6 +31,8 @@ struct Bench {
     std::function<void(const char* name)> seen;  // for a script function without arguments: what it does to the case
     // Optional: sees the parameters of an event. The bench counts it all the same.
     std::function<void(const std::string& name, amr::Object* self, const Write& fill)> heard;
+    // What stands for the script of an event, with its parameters.
+    std::map<std::string, std::function<void(amr::Object*, amr::Function*, const uint8_t*)>> scripts;
     float& number(const std::string& key) { return reinterpret_cast<float&>(loose(key)); }
 
 private:

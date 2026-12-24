@@ -349,6 +349,14 @@ PC_BENCH_EVENT Object*, const char* name, void (*)(Function*, uint8_t*, const vo
 PC_BENCH_EVENT_PARMS Object* self, const char* name, const std::function<void(Function*, uint8_t*)>& in,
     const std::function<void(Function*, const uint8_t*)>& out, bool native) {
     auto& b = *pcbench::current;
+    if (auto it = b.scripts.find(name); it != b.scripts.end()) {  // what stands for the script, with its parameters
+        Function* script = b.world.linker().find_function(self->cls, names().make(name));
+        if (!script) throw std::runtime_error(std::string("no script function ") + name);
+        std::vector<uint8_t> parms(size_t(std::max(1, script->props_size)), 0);
+        if (in) in(script, parms.data());
+        it->second(self, script, parms.data());
+        return true;
+    }
     if (b.given("real." + std::string(name))) return PC_BENCH_REAL_PARMS(self, name, in, out, native);  // a native function of ours, which runs
     if (b.heard) b.heard(name, self, in);
     // An output "given.NAME" is the first byte of the first parameter of the script.
