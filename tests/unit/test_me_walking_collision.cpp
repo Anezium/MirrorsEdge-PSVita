@@ -133,6 +133,7 @@ TEST(me_walking_refreshes_mover_batch_after_native_hit_wall) {
         const Vec3 p = r.pos();
         w.set_vec(door, "Location", p);
         w.set_bool(door, "bCollideActors", true);
+        w.set_bool(door, "bBlockActors", true);
         scene.geometry.add_box({p.x, p.y, p.z - 97}, {500, 500, 5});
         scene.geometry.add_box({p.x + 37, p.y, p.z}, {5, 500, 500}, door, nullptr, CollisionSource::Box);
         scene.geometry.finalize();
