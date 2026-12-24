@@ -62,6 +62,7 @@ public:
 #else
     void check(World&, const StreamingState*) const {}
 #endif
+    size_t placed_actors() const;  // rows of the scene that name an actor, so without the bodies
     size_t questions() const { return questions_; }  // bindings searched by path so far
 
 private:

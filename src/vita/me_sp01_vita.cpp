@@ -2261,9 +2261,10 @@ bool Sp01VitaSession::commit_zone_swap(int zone, SceneBindingPlan& plan, std::st
     };
     std::optional<SceneBindingPlan> copy;
     if (zone_commit_slow) copy.emplace(plan);
-    const auto& states = (copy ? *copy : plan).sync(story_->scene.world, &story_->streaming->state());
+    auto& movers = copy ? *copy : plan;
+    const auto& states = movers.sync(story_->scene.world, &story_->streaming->state());
     const size_t resolved = size_t(std::count_if(states.begin(), states.end(), [](const auto& b) { return b.resolved; }));
-    const bool incomplete = edge() ? states.size() != 80 || !resolved
+    const bool incomplete = edge() ? movers.placed_actors() != 80 || !resolved
                                    : states.empty() || resolved != states.size();
     if (incomplete) {
         error = "story mover binding mismatch: " + std::to_string(resolved) + "/" + std::to_string(states.size());

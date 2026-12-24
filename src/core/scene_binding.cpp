@@ -232,6 +232,10 @@ SceneBindingPlan::SceneBindingPlan(const std::vector<SceneBinding>& bindings)
     }
 }
 
+size_t SceneBindingPlan::placed_actors() const {
+    return size_t(std::count_if(targets_.begin(), targets_.begin() + std::ptrdiff_t(placed_), [](const Target& t) { return !t.body; }));
+}
+
 // A mesh change is rare next to the frames, so the wearers are listed anew. Each keeps what is known of it.
 void SceneBindingPlan::follow_swaps(World& w) {
     std::unordered_map<std::string, Target> known;
@@ -291,7 +295,8 @@ struct BindingCheck {
 }
 void SceneBindingPlan::check(World& w, const StreamingState* stream) const {
     if (!binding_check.on) return;
-    const auto expected = sync_scene_bindings(bindings_, w, stream);
+    const std::vector<SceneBinding> scene(bindings_.begin(), bindings_.begin() + std::ptrdiff_t(placed_));
+    const auto expected = sync_scene_bindings(scene, w, stream);
     ++binding_check.syncs;
     if (expected.size() != states_.size()) {
         if (!binding_check.wrong++) std::fprintf(stderr, "ME_CHECK_MOVER_BIND differs: %zu states, not %zu\n",
