@@ -80,7 +80,7 @@ class F:
 
 class Case:
     def __init__(self, name, pc, end, ours, objects, inputs, outputs, host=None, args=(), ret=None, refs=None, arrays=None,
-                 blocks=None, code=(), stubs=None, globals=None, scratch=None, title='', this='self', thresholds=(), shape=None,
+                 blocks=None, readable=(), code=(), stubs=None, globals=None, scratch=None, title='', this='self', thresholds=(), shape=None,
                  note=''):
         self.__dict__.update({k: v for k, v in locals().items() if k != 'self'})
         self.host, self.refs, self.arrays = host or name, refs or {}, arrays or {}
@@ -101,7 +101,9 @@ class PcSide:
         for label, cls in case.objects.items():
             m.object(label, cls)
         for label, size in case.blocks.items():
-            self.memory[label] = m.block(size, label)
+            at = self.memory[label] = m.spans_by_label[label] = m.block(size, label)
+            if label in case.readable:
+                m.allow(at, size)
         for key, count in case.arrays.items():
             at, _, _ = self.address(key)
             data = m.block(4 * count, key) if count else 0
@@ -112,8 +114,7 @@ class PcSide:
             at, _, _ = self.address(key)
             m.uc.mem_write(at, struct.pack('<I', m.objects[label]))
             m.allow(at, 4)
-        for va, value in case.globals.items():
-            m.uc.mem_write(va, struct.pack('<I', value & 0xFFFFFFFF))
+        for va in case.globals:
             m.allow(va, 4)
         for va, size in case.scratch.items():
             m.compare(va, size)
@@ -162,6 +163,8 @@ class PcSide:
     def run(self, row):
         m, case, uc = self.m, self.case, self.m.uc
         m.restore()
+        for va, value in case.globals.items():
+            uc.mem_write(va, struct.pack('<I', value & 0xFFFFFFFF))
         for at, mask in self.noise.items():
             word = self.rng.getrandbits(32) & ~mask
             uc.mem_write(at, struct.pack('<I', word))
@@ -221,8 +224,9 @@ def make_rows(case, pc, count):
                 row[n] = e
                 rows.append(row)
     while len(rows) < count:
-        row = [r.choice(f.edges) if r.random() < .15 else f.draw(r) for f in case.inputs]
-        if len(floats) > 1 and r.random() < .1:
+        share = .15 if len(rows) % 2 else 0.  # every other row stays inside the range of the game
+        row = [r.choice(f.edges) if r.random() < share else f.draw(r) for f in case.inputs]
+        if share and len(floats) > 1 and r.random() < .1:
             a, b = r.sample(floats, 2)  # two fields that hold the same number
             if case.inputs[a].far:
                 row[a] = row[b]

@@ -178,7 +178,7 @@ class Machine:
         self.jumps = {a for a, _ in self.edges}
         self.reached, self.last = set(), None
         self.fail, self.objects, self.heap = None, {}, HEAP
-        self.spans, self.starts = [], []
+        self.spans, self.starts, self.spans_by_label = [], [], {}
         self.readable, self.writable, self.written = set(), set(), {}
         self.globals, self.outputs = {}, set()
         self.stubs = {}
@@ -231,6 +231,10 @@ class Machine:
             if at < b:
                 return f'{label}.{self.layout.name_at(cls, at - a)}' if cls else f'{label}+0x{at - a:x}'
         return f'global {at:08x}'
+
+    def set_global(self, va, value):
+        """For a stub that stands for a function that changes a global variable of the case."""
+        self.uc.mem_write(va, struct.pack('<I', value))
 
     # Hooks.
     def stop(self, why):

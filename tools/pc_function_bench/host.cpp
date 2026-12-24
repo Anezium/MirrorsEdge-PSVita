@@ -121,9 +121,11 @@ int main() try {
         else if (word == "rows") rows = std::stoul(a);
         else throw std::runtime_error("cannot read " + line);
     }
-    auto it = makers().find(fn);
+    auto it = makers().find(fn.substr(0, fn.find('~')));
     if (it == makers().end()) throw std::runtime_error("no function " + fn);
     const auto call = it->second(b);
+    // Proof of the comparison: one wrong bit, in one value, on the last row (selftest.py).
+    const bool flip = fn.size() > 5 && fn.compare(fn.size() - 5, 5, "~flip") == 0;
     std::vector<uint32_t> given(in.size()), got(out.size());
     for (size_t r = 0; r < rows; ++r) {
         if (!std::cin.read(reinterpret_cast<char*>(given.data()), std::streamsize(given.size() * 4)))
@@ -137,6 +139,7 @@ int main() try {
             throw std::runtime_error("row " + std::to_string(r) + ": " + e.message);
         }
         for (size_t i = 0; i < out.size(); ++i) got[i] = out[i].get();
+        if (flip && r + 1 == rows) got[0] ^= 1;
         std::fwrite(got.data(), 4, got.size(), stdout);
     }
     std::fflush(stdout);
