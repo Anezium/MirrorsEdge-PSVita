@@ -484,7 +484,7 @@ void add_stores(Runtime& rt) {
 }
 
 // 00ccd750: the stores of the configuration, in its order. The players' ones wait for a player.
-void start_stores(Runtime& rt, Object* client, Object* player) {
+void start_stores(Runtime& rt, Object* client, Object* player) {  // 00ccd750
     auto make_all = [&](const char* list, Object* owner) {
         const auto names_of = apt::property(client, list);
         std::vector<std::string> types;
@@ -492,7 +492,8 @@ void start_stores(Runtime& rt, Object* client, Object* player) {
             types.push_back(str_get(names_of.element(i).as<ScriptArray>(PropKind::Str)));
         for (const auto& type : types)
             if (auto* cls = rt.world.linker().find_class(type))
-                if (auto* made = create_store(rt, client, cls)) add_store(rt, client, made, owner);
+                if (auto* made = create_store(rt, client, cls); made && !same_text(names().str(tag_of(made)), "None"))
+                    add_store(rt, client, made, owner);
     };
     make_all("GlobalDataStoreClasses", nullptr);
     if (player) make_all("PlayerDataStoreClassNames", player);

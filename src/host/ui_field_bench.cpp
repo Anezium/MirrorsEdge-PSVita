@@ -99,6 +99,27 @@ int ui_text_store_bench(Linker& linker, uint32_t seed, int count) {
         return out;
     };
     for (int n = 0; n < count; ++n) {
+        if (n % 10 == 0) {  // the stores that a client makes from its list of classes
+            static const char* const kClasses[] = {"Engine.UIDataStore_Strings", "Engine.UIDataStore_Images", "Engine.UIDataStore_Fonts", "Engine.UIDataStore",
+                                                   "TdGame.UIDataStore_TdStringList", "Engine.UIDataStore_Nothing", "Engine.UIDataStore_StringAliasMap"};
+            auto* client = vm.new_object(linker.find_class("Engine.DataStoreClient"), nullptr, names().make("Client"));
+            auto& list = array_at(apt::property(client, "GlobalDataStoreClasses").data);
+            array_resize(list, int32_t(dice(8)), sizeof(ScriptArray));
+            std::printf("client");
+            for (int32_t i = 0; i < list.num; ++i) {
+                const std::string type = pick(kClasses);
+                str_set(static_cast<ScriptArray*>(list.data)[i], type);
+                auto* found = linker.find_class(type);
+                auto* made = found ? vm.new_object(found, nullptr, names().make("Probe")) : nullptr;
+                std::printf("\t%s|%s", type.c_str(), made ? names().str(apt::property(made, "Tag").as<Name>(PropKind::Name)).c_str() : "-");
+            }
+            std::printf("\n");
+            ui::start_stores(runtime, client, nullptr);
+            const auto stores = apt::property(client, "GlobalDataStores");
+            std::printf("stores");
+            for (int32_t i = 0; i < stores.array().num; ++i) std::printf("\t%s", stores.element(i).object()->cls->path().c_str());
+            std::printf("\n");
+        }
         for (int step = 0; step < 20; ++step) {
             std::string field = dice(3) ? "Menu.Titles." + pick(kWords) : pick(kWords);
             for (uint32_t more = dice(4); more; --more) field += "." + pick(kWords);
