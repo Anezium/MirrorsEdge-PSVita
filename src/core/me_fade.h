@@ -33,7 +33,10 @@ struct MeHitPicture {
 };
 // hit_pictures.flag: draw them. Off, the values are not even read.
 inline bool hit_pictures = false;
+// near_focus.flag: draw the lens when the display focuses by itself, on a near thing or on what a scene asks for.
+inline bool near_focus = false;
 MeHitPicture me_hit_picture(World& w);
+MeHitPicture me_hit_picture(World& w, Object* manager);  // the TdHudEffectManager of a display
 
 // The fade of TdHUD as the last step on the picture, under the HUD and the menus.
 struct MeScreenFade {

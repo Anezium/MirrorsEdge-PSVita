@@ -780,7 +780,7 @@ bool Renderer::create_pipelines(LogFn log) {
         if (independent && table && (!create_fade_shader(log) || !create_death_shader(log))) return false;
         if (independent && table && speed_blur && scene_target_) create_speed_blur(log);
         if (independent && table && (sun_haze || bloom)) create_light_pass(log);
-        if (independent && table && hit_pictures) create_hit_pass(log);
+        if (independent && table && (hit_pictures || near_focus)) create_hit_pass(log);
 #endif
     }
     const SceGxmProgramParameter* lit_pos =

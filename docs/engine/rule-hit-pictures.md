@@ -17,7 +17,7 @@ On the PC each of these is a full-screen pass of its own on a picture with a wid
 as the whole last pass, and the scene is stored in 8 bits, already on its curve.
 
 ## Change
-Key `hit_pictures.flag`, off by default. The PC draws the lens and the death on the light of the scene, then the grade, then the wound, the
+Key `hit_pictures.flag`, off by default (the near focus of the lens: rule-the-lens-focuses-on-what-is-near). The PC draws the lens and the death on the light of the scene, then the grade, then the wound, the
 blow, the landing and the flash on the colours of the screen. The materials of Startup_INT (`M_FX_FullScreenFX_*`) all come down to one thing: a part of
 each channel stays, and that part changes slowly over the screen. So:
 - a grid of 32x16 squares holds that part, computed on the CPU for 561 corners in a frame with a hit (the border of a wound for one quarter only);

@@ -683,6 +683,153 @@ struct Map {
 
 }  // namespace
 
+// The blur of a hit, tick by tick, with the values of the PC. A struct that a class of the game states in part keeps the
+// other members of its parent (0x01154cb0): fade in .2, focus -500, blur 1. They are given here by hand, whatever the
+// loader reads.
+TEST(me_hurt_pictures_over_time) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    const std::string name = "Edge_Pt1_Bac3";
+    if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/" + name + ".upk")) {
+        amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN with %s", name.c_str());
+        return;
+    }
+    Map map(name, data, plain);
+    auto& w = *map.world;
+    const auto make = [&](const char* type, const char* as) {
+        return map.rt.vm->new_object(map.rt.linker.find_class(type), w.world_info()->outer, names().make(as));
+    };
+    auto* hud = make("TdGame.TdSPHUD", "TestHud");
+    // The scripts look for the display as the owner of the manager.
+    auto* manager = map.rt.vm->new_object(map.rt.linker.find_class("TdGame.TdHudEffectManager"), hud, names().make("TestEffects"));
+    auto* lens = make("Engine.DOFAndBloomEffect", "TestLens");
+    auto* player = make("TdGame.TdPlayerController", "TestPlayer");
+    std::printf("  lens of the class: autofocus %d, reach %g, up %g, down %g, focus %g\n", w.get_bool(lens, "bAutofocus"),
+                w.get_float(lens, "AutofocusMaxDistance"), w.get_float(lens, "AutofocusSpeedUp"), w.get_float(lens, "AutofocusSpeedDown"),
+                w.get_float(lens, "FocusDistance"));
+    auto* pawn = make("TdGame.TdPlayerPawn", "TestPawn");
+    w.set_object(hud, "EffectManager", manager);
+    w.set_object(manager, "DOFAndBloomPP", lens);
+    w.set_object(manager, "ThePlayerPawn", pawn);
+    w.set_object(hud, "PlayerOwner", player);
+    w.set_object(player, "Pawn", pawn);
+    // The values of the PC's own chain (Startup_INT.FX_PostProcess).
+    w.set_float(lens, "AutofocusMaxDistance", 150);
+    w.set_float(lens, "AutofocusSpeedDown", 6);
+    w.set_float(hud, "TargetingHitDistance", 5000);
+    for (const char* off : {"bEnableHitEffectPP", "bEnableHealthEffect", "bEnableReactionTimeEffect", "bEnableDeathEffect", "bEnableSaturationEffect"})
+        w.set_bool(manager, off, false);
+    CHECK(w.get_bool(manager, "bEnableHitEffect") && w.get_bool(manager, "bEnableHitEffectBlur"));
+    struct Hit {
+        const char *name, *type, *effect, *blur;
+        uint8_t kind;
+        float in, peak, out, amount;
+    };
+    const Hit hits[] = {
+        {"bullet", "TdHudEffect_Bullet", "BulletHitEffect", "Blur", 0, .03f, .25f, .15f, .95f},
+        {"taser", "TdHudEffect_Taser", "TaserHitEffect", "Blur", 1, .2f, .7f, 2.5f, 1},
+        {"fence", "TdHudEffect_ElectricShock", "ElectricShockHitEffect", "Blur", 2, .2f, .7f, 2.5f, .75f},
+        {"explosion", "TdHudEffect_ExplosionDamage", "ExplosionDamageEffect", "Blur", 3, .2f, .7f, 2, 1},
+        {"landing", "TdHudEffect_FallDamage", "FallDamageEffect", "Blur", 4, .2f, .12f, .75f, 1},
+        {"blow", "TdHudEffect_Melee", "MeleeHitEffect", "Blur", 5, .06f, .3f, .85f, 1},
+        {"flash far", "TdHudEffect_Flashbang", "FlashbangEffect", "Blur", 6, .2f, 1.5f, 3, 1},
+        {"flash near", "TdHudEffect_Flashbang", "FlashbangEffect", "BlurHeavy", 7, 1.2f, 3, 5, 1},
+    };
+    constexpr float step = 1.f / 30;
+    // One frame as in the game: the script of the display first, with its automatic focus, then the native part.
+    const auto frame = [&] {
+        CHECK(w.event_parms(manager, "UpdateDOF", [&](Function* fn, uint8_t* args) {
+            for (Property* p : fn->own_props)
+                if (p->pk == PropKind::Float) { std::memcpy(args + p->offset, &step, 4); break; }
+        }));
+        me_step_hud_effects(w, hud, step, step);
+    };
+    const auto run = [&](const Hit& hit, float seconds) {
+        std::vector<std::pair<float, float>> shots;
+        w.set_float(manager, "SpazzElapse", 0);
+        me_start_hit(w, manager, 20, hit.kind, 0);
+        for (float t = 0; t < seconds; t += step) {
+            frame();
+            shots.push_back({w.get_float(lens, "MaxFarBlurAmount"), w.get_float(lens, "FocusDistance")});
+        }
+        return shots;
+    };
+    for (const auto& hit : hits) {
+        auto* effect = make((std::string("TdGame.") + hit.type).c_str(), hit.name);
+        w.set_object(manager, hit.effect, effect);
+        auto* p = w.prop_of(effect, hit.blur);
+        const std::pair<const char*, float> values[] = {{"FadeInDuration", hit.in}, {"Duration", hit.peak}, {"FadeOutDuration", hit.out},
+                                                        {"FocusDistance", -500}, {"MaxFarBlurAmount", hit.amount}};
+        std::printf("  %-10s loader / PC:", hit.name);
+        for (const auto& [member, value] : values) {
+            auto* at = effect->props + p->offset + prop_struct_type(p)->find_prop(names().make(member))->offset;
+            float old;
+            std::memcpy(&old, at, 4);
+            std::printf(" %g/%g", old, value);
+            std::memcpy(at, &value, 4);
+        }
+        // A weaker blur never takes the place of a stronger one: each kind starts here on a clean manager.
+        w.set_float(manager, "HitEffectMaxFarBlurAmount", 0);
+        w.set_float(lens, "MaxFarBlurAmount", 0);
+        w.set_float(lens, "FocusDistance", 1600);
+        const auto shots = run(hit, hit.in + hit.peak + hit.out + .4f);
+        float most = 0, whole = 0;
+        for (const auto& [blur, focus] : shots) {
+            most = std::max(most, blur);
+            if (blur > .01f && focus <= -400) whole += step;  // even what she holds is blurred: 400 units stay sharp round the focus
+        }
+        std::printf("; whole picture %.2f s;", whole);
+        for (size_t i = 0; i < shots.size(); i += std::max<size_t>(2, shots.size() / 9)) std::printf(" %.2f@%.0f", shots[i].first, shots[i].second);
+        std::printf("\n");
+        CHECK_NEAR(most, hit.amount, 1e-5f);
+        CHECK(whole >= hit.peak - step);
+        CHECK(shots.back().first == 0.f);  // the automatic focus takes the last bit away, as in the PC pictures at rest
+        if (hit.kind) continue;
+        // The PC program after a shot, 3, 7 and 12 ticks on: values read beside three pictures. The 12th is in the fade out.
+        CHECK_NEAR(shots[2].first, .95f, 1e-4f);
+        CHECK_NEAR(shots[2].second, -500, .01f);
+        CHECK_NEAR(shots[6].first, .95f, 1e-4f);
+        bool same = false;
+        for (size_t i = 10; i < 14; ++i) same |= std::fabs(shots[i].first - .5538f) < 2e-3f && std::fabs(shots[i].second - 463) < 3;
+        CHECK(same);
+    }
+    // As on the PC, a bullet (.95) after a blow (1) blurs nothing any more: the strongest is kept.
+    w.set_float(manager, "HitEffectMaxFarBlurAmount", 1);
+    float most = 0;
+    for (const auto& [blur, focus] : run(hits[0], .5f)) most = std::max(most, blur);
+    CHECK(most < .01f);
+    // She stands with her eyes on a thing at 60 units, then turns to a far view, then stands there again and runs.
+    const auto look = [&](const char* name, float distance, float speed) {
+        w.set_float(hud, "TargetingHitDistance", distance);
+        w.set_float(pawn, "VelocityMagnitude", speed);
+        std::printf("  %-10s", name);
+        for (int i = 0; i < 75; ++i) {
+            frame();
+            if (i % 8 == 4) std::printf(" %.2f@%.0f", w.get_float(lens, "MaxFarBlurAmount"), w.get_float(lens, "FocusDistance"));
+        }
+        std::printf("\n");
+        return w.get_float(lens, "MaxFarBlurAmount");
+    };
+    // Half of the blur in a second, all of it in two; gone in a sixth of a second.
+    CHECK(look("near", 60, 0) > .99f);
+    // Each use of the lens has its key: this one is not of a hit.
+    const auto drawn = [&](bool hit, bool focus) {
+        hit_pictures = hit, near_focus = focus;
+        const float blur = me_hit_picture(w, manager).blur;
+        hit_pictures = near_focus = false;
+        return blur;
+    };
+    CHECK(drawn(false, true) > .99f && drawn(true, true) > .99f);
+    CHECK(drawn(true, false) == 0.f && drawn(false, false) == 0.f);
+    CHECK(look("far", 5000, 0) == 0.f);
+    w.set_float(manager, "HitEffectMaxFarBlurAmount", 0);
+    run(hits[5], .3f);
+    CHECK(drawn(true, false) > .99f && drawn(true, true) > .99f);
+    CHECK(drawn(false, true) == 0.f && drawn(false, false) == 0.f);
+    run(hits[5], 2);
+    CHECK(look("near again", 60, 0) > .99f);
+    CHECK(look("running", 60, 400) <= 0.f);
+}
+
 TEST(me_kismet_graphs_for_the_pc_bench) {
     const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN"), *wish = std::getenv("ME_KISMET_GRAPHS");
     if (!data || !plain || !wish) {
