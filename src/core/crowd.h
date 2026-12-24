@@ -12,7 +12,8 @@ extern bool crowd_on;
 // For a trial: they walk, and nothing of the drawing is loaded or runs. ME_CROWD_WALK_ONLY=1, crowd_walk_only.flag.
 extern bool crowd_walk_only;
 inline bool crowd_drawn() { return crowd_on && !crowd_walk_only; }
-// Who is near and which path is the nearest, asked anew each time as the PC does. ME_CROWD_SLOW=1, crowd_slow.flag.
+// The walk as the PC does it: who is near and which path is the nearest are asked anew each time, and everybody makes a
+// step in each tick, seen or not. ME_CROWD_SLOW=1, crowd_slow.flag.
 extern bool crowd_slow;
 // Asks both ways and counts. The unit tests set it.
 struct CrowdCheck { bool on = false; uint64_t asked = 0, different = 0; };

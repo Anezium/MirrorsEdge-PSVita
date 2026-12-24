@@ -4,6 +4,7 @@
 #include "actor_collision.h"
 #include "animtree.h"
 #include "kismet.h"
+#include "player.h"
 #include "me_navigation.h"
 #include "me_parkour.h"
 #include "me_path_fields.h"
@@ -105,6 +106,8 @@ struct Member {
     Rot3 turn{};
     Vec3 middle{}, half{};
     float seen = -1.f;         // the time of his own last step
+    uint8_t turn_of = 255;       // which of kUnseenTicks he walks in when nobody sees him
+    uint8_t waited = 0;        // ticks since his last step
     CrowdLinks links;
 };
 struct Seat {
@@ -133,6 +136,12 @@ struct Rows {
     std::unordered_map<Object*, Member> members;
     std::vector<Seats> seats;           // in the order of the spawners
     float now = -1.f, before = -1.f;    // this tick and the last one
+    uint32_t tick = 0;
+    uint8_t next_turn = 0;
+    // The eye of the player in this tick, and the cone around all that he sees.
+    bool watched = false;
+    Vec3 eye{}, ahead{}, player{};
+    float cosine = -1.f;
 };
 // A new world has new classes.
 Rows& rows() {
@@ -349,14 +358,50 @@ void slow_near(World& w, Object* agent, Vec3 at, float radius, std::vector<Objec
                 found.push_back(other);
     }
 }
+// Our own rule, not the PC's: he whom nobody sees walks one tick in four, four times as far.
+constexpr int kUnseenTicks = 4;
+constexpr float kUnseenDistance = 2000.f;  // 20 m
+constexpr float kViewMargin = 500.f;       // more than the drawing adds around a person
+void crowd_clock(World& w) {
+    auto& all = rows();
+    const float now = crowd_time(w);
+    if (now == all.now) return;
+    all.before = all.now;
+    all.now = now;
+    ++all.tick;
+    if (all.members.size() > 512) all.seats.clear(), all.members.clear();  // most of them have left
+    PlayerCameraPOV view;
+    auto* player = w.local_player();
+    all.watched = player && player->camera_pov(&view);
+    if (!all.watched) return;
+    all.eye = view.location;
+    auto* pawn = w.get_object(player->controller(), "Pawn");
+    all.player = pawn ? w.get_vec(pawn, "Location") : view.location;
+    float ahead[3];
+    rot_to_vector(view.rotation.pitch, view.rotation.yaw, ahead);
+    all.ahead = {ahead[0], ahead[1], ahead[2]};
+    // The corner of a picture of 16 to 9, and ten degrees.
+    const float side = std::tan(std::min(view.fov, 150.f) * (3.14159265f / 360.f));
+    all.cosine = std::cos(std::atan(side * 1.1474f) + .1745f);
+}
+// Nobody can see him make a long step: he is far, out of the view, and no picture of the last second had him. The last
+// one holds for any camera. Those who are laid on the ground count their ticks, so they make all of them.
+bool crowd_unseen(World& w, Object* spawner, const AgentRow& a, Object* agent) {
+    const auto& all = rows();
+    if (crowd_slow || crowd_check.on || !all.watched || value<float>(a.seen, agent) > all.now - 1.f) return false;
+    const auto& s = rows().spawner(spawner);
+    if (on(s.to_world, spawner) || on(s.to_bsp, spawner)) return false;
+    const Vec3 at = value<Vec3>(a.at, agent);
+    const auto from = [&](Vec3 p) { return Vec3{at.x - p.x, at.y - p.y, at.z - p.z}; };
+    const Vec3 d = from(all.eye);
+    const float far = square(d);
+    if (far < kUnseenDistance * kUnseenDistance || square(from(all.player)) < kUnseenDistance * kUnseenDistance) return false;
+    return d.x * all.ahead.x + d.y * all.ahead.y + d.z * all.ahead.z + kViewMargin < all.cosine * std::sqrt(far);
+}
 // He makes a step: what the others may trust about him in this tick and the next.
 Member& crowd_member(World& w, Object* agent, const AgentRow& a) {
     auto& all = rows();
-    if (const float now = crowd_time(w); now != all.now) {
-        all.before = all.now;
-        all.now = now;
-        if (all.members.size() > 512) all.seats.clear(), all.members.clear();  // most of them have left
-    }
+    crowd_clock(w);
     auto& m = all.members[agent];
     settle(w, agent, a, m);
     m.seen = all.now;
@@ -425,7 +470,8 @@ void start_action(World& w, Object* spawner, const SpawnerRow& s, Object* agent,
 }
 
 // USeqAct_CrowdSpawner::UpdateAgent (0x00fbefd0)
-void step(World& w, Object* spawner, Object* agent, float dt) {
+// `ticks` is 1 but for somebody unseen.
+void step(World& w, Object* spawner, Object* agent, float dt, int ticks) {
     const auto& s = rows().spawner(spawner);
     const auto& a = rows().agent(agent);
     auto& me = crowd_member(w, agent, a);
@@ -561,6 +607,7 @@ void step(World& w, Object* spawner, Object* agent, float dt) {
         }
     }
     const float speed = std::sqrt(square(v)), damping = value<float>(a.damping, agent);
+    const float free_x = push_x, free_y = push_y;
     push_x -= (speed * v.x) * damping;
     push_y -= (speed * v.y) * damping;
 
@@ -602,13 +649,22 @@ void step(World& w, Object* spawner, Object* agent, float dt) {
         if (on(a.turning, agent)) {
             Rot3 turn = value<Rot3>(a.rotation, agent);
             const int32_t left = short_way(value<Rot3>(a.turn, agent).yaw - turn.yaw);
-            turn.yaw += int32_t(std::nearbyint(float(left) * value<float>(s.turn_speed, spawner)));
+            float share = value<float>(s.turn_speed, spawner);
+            if (ticks > 1) share = 1.f - std::pow(std::max(1.f - share, 0.f), float(ticks));
+            turn.yaw += int32_t(std::nearbyint(float(left) * share));
             crowd_turn(w, agent, turn);
         }
     } else {
         v = {(push_x + pull_x) * dt + v.x, (push_y + pull_y) * dt + v.y, dt * 0.f + v.z};
-        w.set_vec(agent, "Velocity", v);
         Vec3 to{dt * v.x + at.x, v.y * dt + at.y, at.z + v.z * dt};
+        // The other ticks of somebody unseen: what pushes him stays, his own speed brakes him each time.
+        for (int k = 1; k < ticks; ++k) {
+            const float brake = std::sqrt(square(v)) * damping;
+            v.x += (free_x - brake * v.x + pull_x) * dt;
+            v.y += (free_y - brake * v.y + pull_y) * dt;
+            to = {to.x + v.x * dt, to.y + v.y * dt, to.z + v.z * dt};
+        }
+        w.set_vec(agent, "Velocity", v);
         const int traces = value<int32_t>(a.traces, agent) + 1;
         put(a.traces, agent, traces);
         const bool world = on(s.to_world, spawner);
@@ -632,7 +688,7 @@ void step(World& w, Object* spawner, Object* agent, float dt) {
         }
         Rot3 turn = me_vector_rotation(v);
         const int32_t yaw = value<Rot3>(a.rotation, agent).yaw;
-        const int32_t most = int32_t(std::nearbyint(value<float>(s.yaw_rate, spawner) * dt));
+        const int32_t most = int32_t(std::nearbyint(value<float>(s.yaw_rate, spawner) * dt * float(ticks)));
         turn.yaw = yaw + std::min(std::max(short_way(turn.yaw - yaw), -most), most);
         crowd_move(w, agent, {to.x - at.x, to.y - at.y, to.z - at.z}, turn);
     }
@@ -665,8 +721,23 @@ void me_tick_crowd_agent(World& w, Object* agent, float dt) {
     const auto& a = rows().agent(agent);
     // TickAuthoritative (0x00b5641e) skips performPhysics for None and for a simulated proxy.
     if (value<uint8_t>(a.physics, agent) == 0 || value<uint8_t>(a.role, agent) == 2) return;
-    if (auto* spawner = value<Object*>(a.spawner, agent); spawner && w.is_live(spawner)) step(w, spawner, agent, dt);
-    else return w.destroy(agent), void();
+    auto* spawner = value<Object*>(a.spawner, agent);
+    if (!spawner || !w.is_live(spawner)) return w.destroy(agent), void();
+    crowd_clock(w);
+    int ticks = 1;
+    auto& all = rows();
+    auto& me = all.members[agent];
+    if (me.turn_of == 255) me.turn_of = all.next_turn++ % kUnseenTicks;
+    if (crowd_unseen(w, spawner, a, agent)) {
+        if (all.tick % kUnseenTicks != me.turn_of && me.waited < kUnseenTicks - 1) {
+            ++me.waited;
+            me.seen = all.now;  // he stands where he was, and so does his box
+            return;
+        }
+        ticks += me.waited;
+    }
+    me.waited = 0;  // whoever comes into the view goes on from where he stands
+    step(w, spawner, agent, dt, ticks);
     // His components tick after him (0x00b54910). A tree that nobody has seen for a second waits.
     auto* mesh = value<Object*>(a.mesh, agent);
     if (mesh && w.is_live(agent) && value<float>(a.seen, agent) > crowd_time(w) - 1.f)

@@ -5492,6 +5492,71 @@ TEST(me_sp01_kismet_ai_flight_no_crowd_by_default) {
     });
 }
 
+// Our own rule: he whom nobody sees walks one tick in four, four times as far. The street under the start of the Flight.
+TEST(me_sp01_kismet_ai_flight_crowd_unseen) {
+    struct Walk { double way = 0, longest = 0; int moves = 0, alive = 0, busiest = 0; };
+    const auto walk = [](World& w, int ticks, bool drawn) {
+        Walk out;
+        std::vector<CrowdPerson> all;
+        std::map<Object*, Vec3> last;
+        for (int i = 0; i < ticks; ++i) {
+            w.tick(1.f / 60);
+            me_crowd_people(w, all);
+            int moved = 0;
+            for (const auto& who : all) {
+                if (const auto it = last.find(who.agent); it != last.end()) {
+                    const double way = std::hypot(who.at.x - it->second.x, who.at.y - it->second.y);
+                    out.way += way, out.longest = std::max(out.longest, way), moved += way > 0;
+                }
+                last[who.agent] = who.at;
+                if (drawn) me_crowd_seen(w, who.agent);
+            }
+            out.moves += moved, out.busiest = std::max(out.busiest, moved);
+        }
+        out.alive = int(all.size());
+        return out;
+    };
+    Walk every, unseen;
+    for (const bool slow : {true, false}) {
+        crowd_slow = slow;
+        flight_world(0, [&](sp01::Session& session, const GameStartup& game) {
+            auto& w = session.scene.world;
+            PlayerCameraPOV view;
+            CHECK(w.local_player() && w.local_player()->camera_pov(&view));
+            for (int i = 0; i < 600; ++i) w.tick(1.f / 60);
+            (slow ? every : unseen) = walk(w, 600, false);
+            if (slow) return;
+            // Drawn by any camera: from the next tick on he makes all his steps, and none has the length of four.
+            std::vector<CrowdPerson> all;
+            me_crowd_people(w, all);
+            for (const auto& who : all) me_crowd_seen(w, who.agent);
+            const auto seen = walk(w, 120, true);
+            std::printf("    seen: longest step %.2f, moves %d of %d\n", seen.longest, seen.moves, 119 * seen.alive);
+            CHECK(seen.longest < every.longest * 1.5 && seen.moves > 119 * seen.alive * 9 / 10);
+            // Near the player nobody waits, seen or not.
+            for (int i = 0; i < 70; ++i) w.tick(1.f / 60);
+            const auto near = all.front();
+            if (!w.is_live(near.agent)) return;
+            int moved = 0;
+            for (int i = 0; i < 20; ++i) {
+                const Vec3 at = w.get_vec(near.agent, "Location");
+                w.set_vec(game.pawn, "Location", {at.x + 500, at.y, at.z + 100});
+                w.tick(1.f / 60);
+                const Vec3 now = w.get_vec(near.agent, "Location");
+                moved += std::hypot(now.x - at.x, now.y - at.y) > 0;
+            }
+            CHECK(moved >= 18);
+        });
+    }
+    crowd_slow = false;
+    std::printf("    every tick: way %.0f, longest %.2f, moves %d, alive %d\n", every.way, every.longest, every.moves, every.alive);
+    std::printf("    unseen:     way %.0f, longest %.2f, moves %d, alive %d, busiest tick %d\n", unseen.way, unseen.longest, unseen.moves, unseen.alive, unseen.busiest);
+    CHECK(std::abs(unseen.alive - every.alive) <= 2);
+    CHECK(unseen.way > every.way * .95 && unseen.way < every.way * 1.05);
+    CHECK(unseen.moves < every.moves * .3);
+    CHECK(unseen.busiest <= every.alive / 2);
+}
+
 // The picture of the station and of the plaza, from the middle of its people. ME_CROWD_CHARACTERS is what
 // me_cook_characters --crowd wrote. Every spawner is started by hand here too.
 TEST(me_sp01_kismet_ai_flight_crowd_drawn) {
