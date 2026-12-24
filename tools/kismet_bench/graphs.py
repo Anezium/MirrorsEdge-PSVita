@@ -189,6 +189,7 @@ class Run:
     def join(self):
         """Links the actions of a graph, when all of them exist."""
         pc, ops, rows_of = self.pc, self.ops, collections.defaultdict(list)
+        pc.data = {at: ops[number][0] for at, number in pc.data.items()}
         for op, field, *row in self.links:
             rows_of[int(op), field].append(row)
         for (op, field), rows in rows_of.items():
@@ -257,7 +258,7 @@ class Run:
         else:
             at, name, _ = self.ops[int(v[0])]
             if kind == 'data':
-                pc.data[at] = self.ops[int(v[1])][0]  # the packages save no InterpData: the action finds it
+                pc.data[at] = int(v[1])  # the packages save no InterpData: the action finds it
                 return
             if kind == 'targets':
                 return pc.array(at, name, 'Targets', [self.pool[int(x)][0] if int(x) >= 0 else 0 for x in v[1:]])
