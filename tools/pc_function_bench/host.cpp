@@ -146,7 +146,9 @@ void disturb(World& w, const Leaf& leaf) {
         std::memcpy(&o, leaf.at, sizeof o);
         if (o) return;
         auto* type = leaf.prop->ref && leaf.prop->ref->kind == ObjKind::Class ? static_cast<Class*>(leaf.prop->ref) : nullptr;
-        if (type) o = w.new_subobject(type, nullptr);
+        try {
+            if (type) o = w.new_subobject(type, nullptr);
+        } catch (...) {}  // a class that cannot be made: the reference stays empty
         std::memcpy(leaf.at, &o, sizeof o);
         return;
     }
@@ -380,7 +382,7 @@ int main() try {
         std::vector<const Leaf*> which;
         for (const auto& leaf : all) if (leaf.is_reference() == references && !written.count(leaf.name)) which.push_back(&leaf);
         if (!changes(which, 0, rows)) continue;
-        const size_t row = shared->row;
+        const size_t row = std::min(shared->row, rows - 1);  // past the end: an object could not even be put in its place
         std::string seen;
         // Halve the list until single fields are left.
         std::vector<std::vector<const Leaf*>> todo{which};
