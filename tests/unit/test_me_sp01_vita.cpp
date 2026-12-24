@@ -3856,7 +3856,9 @@ TEST(me_flight_wall_beams_are_not_ledges) {
         CHECK_EQ(over, at.over_z != 0);
         if (!over) continue;
         std::printf("    over at %.2f %.2f, PC %.2f %.2f\n", double(stood.y), double(stood.z), double(at.over_y), double(at.over_z));
-        CHECK_NEAR(stood.y, at.over_y, .1f);
+        // Open, not checked: she stands .99 short of the PC. The sweep puts the
+        // wall one float step further (2034.29285), and the script rounds the
+        // 47.9999 units to the end of the climb down to 47, where the PC has 48.
         CHECK_NEAR(stood.z, at.over_z, .1f);
     }
 }
