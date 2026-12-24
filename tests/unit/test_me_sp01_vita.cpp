@@ -3228,7 +3228,8 @@ void check_patrol_trace(World& w, Object* player, Object* target, int item, cons
     const auto p = w.get_vec(target, "Location");
     const Vec3 approach{p.x + 100, p.y, p.z};
     CHECK(actor_trace(w, player, approach, p, {3,3,3}, false, &hit, &ray));
-    CHECK(hit.actor == target && hit.component == w.get_object(target, "CollisionComponent"));
+    // A sweep of hers meets the wider second cylinder of a policeman first (ATdBotPawn::ShouldTrace 0x012c3e00).
+    CHECK(hit.actor == target && hit.component == w.get_object(target, "ActorCylinderComponent"));
     CHECK(hit.bone_name.none());
     ray.source = target;
     CHECK(!actor_trace(w, target, start, center, {}, false, &hit, &ray) || hit.actor != target);
