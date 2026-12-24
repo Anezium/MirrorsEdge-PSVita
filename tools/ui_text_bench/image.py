@@ -12,7 +12,7 @@ NAMES = {'I': 'picture 0xC250C0, 0xC1FA70, 0xC24A90, 0xC24510', 'F': 'fade 0xC8F
          'K': 'markup of a text 0xCAAF90, 0xC87350',
          'G': 'draw of a slider 0xC5C480, option button 0x0126A7F0, image 0xC5B4F0, button 0xC5B630, label 0xC5B350, label button 0xC5B7A0',
          'V': 'value of a slider 0xC57100, 0xC5C3B0, its keys 0xC849E0', 'N': 'choice of an option button 0x0126C1F0, C220, C260, C2C0',
-         'O': 'keys of an option button 0x0126E060, its arrows 0x012681C0, its rows 0x0126AA10',
+         'O': 'keys of an option button 0x0126E060, its arrows 0x012681C0, its rows 0x0126AA10, its value 0x0126C330',
          'E': 'slow start and end 0x011B3B80'}
 LOCAL = pathlib.Path('E:/PSVita/Mirrors-Edge/MirrorsEdge-Data/game/TdGame/Localization')
 # UICombinedStyleData and the two UIStyleOverride: offset, kind of value. f float, i 32 bits, b byte.
@@ -134,7 +134,7 @@ class Bench:
     # An option button with a list of its own. What it calls is logged, and answered here.
     def run_option(self, c):
         pc = self.pc
-        _, key, event, focused, more, now, until, height, count, all_rows, enabled = c
+        _, key, event, focused, more, now, until, height, count, all_rows, enabled, index = c
         if not hasattr(self, 'option'):
             say = lambda *w: self.log.append(w) or 0
             table = self.option = pc.alloc(0x400)
@@ -177,6 +177,9 @@ class Bench:
         for _, face, target, side, padding, unit, _ in self.log:
             assert target == at and not unit
             out += '%d %d %08x ' % (face, side, padding)
+        pc.write(at + 0x454, '<i', index)
+        value = pc.call(0x126C330, at)
+        out += '%d ' % (value - (value >> 31 << 32))
         rows = pc.alloc(16)
         pc.call(0x126AA10, at, 0, 0, rows, all_rows)
         data, n = pc.read(rows, '<2I')
@@ -309,7 +312,7 @@ def cases(rows, seed):
         if i % 20 == 10:
             now = float(round(span(0, 99) * 64)) / 64  # the same number in a float and in a double
             yield ('O', r.randint(0, 3), r.choice([0, 0, 1, 2, 2]), r.randint(0, 1), r.randint(0, 1), now, r.choice([now, span(0, 99)]),
-                   span(1, 90), r.randint(0, 12), r.randint(0, 1), r.getrandbits(12))
+                   span(1, 90), r.randint(0, 12), r.randint(0, 1), r.getrandbits(12), r.randint(-2, 13))
             continue
         if i % 10 == 0:
             yield 'E', span(-2, 2), span(-2, 2), r.choice([0., 1., r.uniform(-.1, 1.1)])

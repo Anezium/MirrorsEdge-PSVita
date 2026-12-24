@@ -63,6 +63,10 @@ void option_rows(std::vector<int32_t>& rows, bool with_disabled, const Enabled& 
     for (size_t i = rows.size(); !with_disabled && i-- > 0;)
         if (!enabled(rows[i])) rows.erase(rows.begin() + long(i));
 }
+// 0x0126C330: the row of the present choice, over all the rows. -1: none.
+inline int32_t option_value(const std::vector<int32_t>& rows, int32_t index) {
+    return index >= 0 && index < int32_t(rows.size()) ? rows[size_t(index)] : -1;
+}
 
 float cosine_blend(float from, float to, float part);  // TdUtils.CosineInterp 0x011B3B80
 

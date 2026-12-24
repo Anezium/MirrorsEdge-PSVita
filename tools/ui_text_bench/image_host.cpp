@@ -113,9 +113,10 @@ int main() {
                 for (const auto& d : side) std::printf("%d %d ", d.face, d.target), put(d.padding);
             int count, with_disabled;
             unsigned enabled;
-            std::cin >> count >> with_disabled >> enabled;
+            std::cin >> count >> with_disabled >> enabled >> n[0];
             std::vector<int32_t> rows;
             for (int i = 0; i < count; ++i) rows.push_back(10 + i);
+            std::printf("%d ", option_value(rows, n[0]));
             option_rows(rows, with_disabled != 0, [&](int32_t row) { return enabled >> (row - 10) & 1; });
             for (int32_t row : rows) std::printf("%d ", row);
         } else if (kind == "C") {

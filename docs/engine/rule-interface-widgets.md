@@ -52,7 +52,7 @@ The style given to a text is the input here: rule-interface-styles proves that o
 
 MEASURED, columns: `tools/ui_text_bench/column.py`, 2,000 pixels against the three compiled programs of the material found in the
 game's shader file: at most 1.6e-5 on the masks and 1e-7 on the colour.
-MEASURED, option button and slider: `image.py`, 6,000 random cases, the same bit for bit for the rows, keys, arrows and values.
+MEASURED, option button and slider: `image.py`, 6,000 random cases, the same bit for bit for the rows, keys, arrows and values, GetCurrentValue (0x0126C330) too.
 Texts of the Options column, the Difficulty page and the Controls page: 25, 32 and 21, the same bit for bit (`scene.py`).
 
 ## Limits and reuse

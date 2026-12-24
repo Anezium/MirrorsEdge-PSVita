@@ -422,8 +422,7 @@ void SetCurrentIndex(Vm& vm, Frame& f, Object* self, uint8_t*) {
 }
 int32_t current_value(Runtime& r, Object* o) {  // 0x0126c330: the row in the store, over all of them
     std::vector<int32_t> rows;
-    const int32_t index = current_of(o);
-    return rows_of(r, choice_of(r, o), rows) && index >= 0 && index < int32_t(rows.size()) ? rows[size_t(index)] : -1;
+    return rows_of(r, choice_of(r, o), rows) ? option_value(rows, current_of(o)) : -1;
 }
 void GetCurrentValue(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.finish(f);
