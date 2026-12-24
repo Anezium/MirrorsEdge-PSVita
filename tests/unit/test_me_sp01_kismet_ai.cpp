@@ -1524,6 +1524,34 @@ TEST(me_sp01_bot_idle_turn_tracks_pawn_focus) {
     });
 }
 
+// 01236450. A recording of the PC: at 120 units a second a policeman starts to stop, and he stops with the clip of a run.
+TEST(me_sp01_bot_walks_or_runs_by_his_order) {
+    patrol_case([](World& w, sp01::Session& s, Object*) {
+        CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
+        patrol_ticks(s, 7 + kSetup);
+        auto* pawn = w.get_object(pt2(w, 8521), "ObjValue");
+        if (!pawn) throw std::runtime_error("missing SP01 policeman");
+        const auto state = [&](uint8_t order, bool walking, bool accelerating, float speed) {
+            w.set_byte(pawn, "OverrideWalkingState", order);
+            w.set_bool(pawn, "bIsWalking", walking);
+            w.set_bool(pawn, "bIsAccelerating", accelerating);
+            w.set_float(pawn, "VelocityMagnitude", speed);
+            w.set_vec(pawn, "Velocity", {speed, 0.f, 0.f});
+            CHECK(w.event_parms(pawn, "UpdateWalkingState", {}, {}, true));
+            return int(w.get_byte(pawn, "CurrentWalkingState"));
+        };
+        w.set_float(pawn, "AnimationWalkSpeed", 140.f);
+        for (float speed : {1.f, 120.f, 500.f}) {
+            CHECK_EQ(state(6, false, false, speed), 4);
+            CHECK_EQ(state(6, true, false, speed), 2);
+        }
+        CHECK_EQ(state(6, false, false, .1f), 0);
+        CHECK_EQ(state(6, false, true, 240.f), 2);
+        CHECK_EQ(state(6, true, true, 241.f), 4);
+        CHECK_EQ(state(3, true, false, 0.f), 3);
+    });
+}
+
 TEST(me_sp01_bot_stride_uses_controller_tick) {
     patrol_case([](World& w, sp01::Session& s, Object*) {
         CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));

@@ -92,10 +92,8 @@ void empty_no_parm_native(Vm& vm, Frame& f, Object*, uint8_t*) {
     vm.finish(f);
 }
 
-// TdBotPawn's PC wrappers are byte-identical virtual forwarders to the same
-// implementation pointers used by TdPawn. Reuse the already ported TdPawn
-// bodies through their registered native, rather than duplicating movement
-// object construction or walking-state selection here.
+// The PC wrapper of TdBotPawn.InitMoveObjects is a virtual forwarder to the
+// implementation of TdPawn. Reuse the ported body through its registered native.
 void forward_td_pawn_native(Vm& vm, Frame& f, Object* self, uint8_t* result,
                             const char* base_path) {
     Object* obj = vm.linker().find(base_path, "Function");
@@ -111,8 +109,19 @@ void td_bot_init_move_objects(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     forward_td_pawn_native(vm, f, self, result, "TdGame.TdPawn.InitMoveObjects");
 }
 
-void td_bot_update_walking_state(Vm& vm, Frame& f, Object* self, uint8_t* result) {
-    forward_td_pawn_native(vm, f, self, result, "TdGame.TdPawn.UpdateWalkingState");
+// ATdBotPawn::UpdateWalkingState, 01236450. A policeman walks (2) or runs (4): the speeds of the player do not count, so
+// he runs from his first step and stops with the clip of a run.
+void td_bot_update_walking_state(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    auto state = w.get_byte(self, "OverrideWalkingState");
+    if (state == 6) {  // WAS_None
+        const float speed = w.get_float(self, "VelocityMagnitude");
+        const bool walks = w.get_bool(self, "bIsAccelerating") ? speed <= w.get_float(self, "AnimationWalkSpeed") + 100.f
+                                                               : w.get_bool(self, "bIsWalking");
+        state = !(speed > .1f) ? 0 : walks ? 2 : 4;
+    }
+    w.set_byte(self, "CurrentWalkingState", state);
 }
 
 int32_t read_int(World& w, Object* object, const char* name) {
