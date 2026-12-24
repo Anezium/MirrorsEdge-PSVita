@@ -40,7 +40,7 @@ One program, both orders, against the PC recordings of the starts at a checkpoin
 | Objects moved by a script, chapter 1, 13 starts | 1 to 3 late | 0 |
 | Policemen and helicopters that appear, chapter 1 | up to 3 later | inside the 6 ticks between two PC samples |
 | Prologue, 8 starts after the intro | | nearly every event that changes is one tick earlier |
-| Patrol of the prologue, men who start their arrival | 0 of 4 | 4 of 4, as on the PC |
+| Patrol of the prologue, distance of the four men from their places on the PC | 117 to 548 units | 0 |
 | Office, fifth guard ends his order (PC 12.63 to 12.83 s), 8 seeds | 13.00 to 13.17 s | 12.83 to 13.00 s |
 | Office, she dies (PC 15.3 to 16.5 s), 8 seeds | 15.6 to 16.6 s | 15.5 to 16.6 s |
 | Office, share of rounds that hit, 10 seeds | 18.6 % | 18.7 % |
@@ -62,5 +62,7 @@ One program, both orders, against the PC recordings of the starts at a checkpoin
 - The tutorial starts and runs here, but there is no PC recording of its script to compare with.
 - In the prologue the clock of the tool is 32 ticks ahead, for it plays the intro first. Without them the cars appear
   within 6 ticks of the PC in both orders. The PC was read every 6 ticks, so one tick more or less is not decided there.
-- Policemen can now arrive where they did not. A case that lets her stand still there sees her die.
+- Policemen can now arrive where they did not. A case that lets her stand still at the patrol sees her die, as on the PC.
+- The places of the patrol were compared with the clock of the world set to zero at the start, as on the PC. The game does
+  not do that yet when it resumes a checkpoint.
 - Do not count a late script by adding a constant: the delay grew with the number of links.
