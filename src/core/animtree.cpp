@@ -4270,6 +4270,13 @@ void bind_aim(AnimTreeRuntime::Impl* im, AnimTreeRuntime::Impl::AimNode& aim, in
 }
 
 // Where a policeman's body points: from his legs to his chest, and up or down.
+// FInterpTo of the PC program, 01171a70. It arrives within a hundredth, the one of the scripts within a tenth of that.
+float interp_to(float from, float to, float dt, float speed) {
+    if (speed == 0.f || from == to) return from;
+    const double left = double(to) - double(from);
+    return left * left < .0001 ? to : float(left * std::clamp(dt * speed, 0.f, 1.f) + from);
+}
+
 void tick_aim(AnimTreeRuntime::Impl* im, int ni, float dt) {
     using Source = AnimTreeRuntime::Impl::AimNode::Source;
     auto found = std::find_if(im->aims.begin(), im->aims.end(), [&](const auto& a) { return a.node == ni; });
@@ -4284,11 +4291,25 @@ void tick_aim(AnimTreeRuntime::Impl* im, int ni, float dt) {
     const auto turned = w.get_rot(pawn, "Rotation");
     Object* ai = w.get_object(pawn, "Controller");
     const bool aims = ai && apt::is_a(ai, "TdAIController");
-    const auto want = aims ? w.get_rot(ai, "AimingRotation") : ai ? w.get_rot(ai, "Rotation") : Rot3{0, turned.yaw, 0};
+    // A body without a controller keeps the pitch of its last view.
+    const auto want = aims ? w.get_rot(ai, "AimingRotation") : ai ? w.get_rot(ai, "Rotation")
+        : Rot3{int(w.get_byte(pawn, "RemoteViewPitch")) << 8, turned.yaw, 0};
+    // A policeman who fires from his cover aims from the direction of the cover, which his body does not follow.
+    const auto body = [&] {
+        constexpr uint8_t EAimState_Cover = 2;
+        auto* anim = aims ? read_object(pawn, im->owner_anim_controller) : nullptr;
+        if (anim && read_byte(anim, im->aim_state.resolve(anim, "AimState")) == EAimState_Cover)
+            if (auto* cover = read_object(ai, im->current_cover.resolve(ai, "CurrentCover"))) {
+                const auto way = w.get_vec(cover, "Direction");
+                int32_t rotation[3];
+                vector_to_rot(&way.x, rotation);
+                return std::pair{Rot3{rotation[0], rotation[1], 0}, true};
+            }
+        return std::pair{turned, false};
+    };
     switch (aim.source) {
     case Source::Legs: {
-        // 01212E30. Here the pitch of an aiming policeman is not made
-        // relative to his body, which never leans.
+        // 01212E30. The pitch of an aiming policeman is not made relative to his body.
         const auto whole = [&](const char* name) { return apt::property(pawn, name).as<int32_t>(PropKind::Int); };
         const int low = whole("GoBackLegAngleLimitMin"), high = whole("GoBackLegAngleLimitMax");
         const int legs = std::min(std::max(int(int16_t(whole("LegRotation") - turned.yaw)), low), high);
@@ -4301,7 +4322,7 @@ void tick_aim(AnimTreeRuntime::Impl* im, int ni, float dt) {
     case Source::Run: {
         // 012100B0, he leans into a curve and against a slope.
         const float to = w.get_float(pawn, "CurveSteepness");
-        aim.steepness += (to - aim.steepness) * std::clamp(dt * 7.f, 0.f, 1.f);
+        aim.steepness = interp_to(aim.steepness, to, dt, 7.f);
         aim.x = -aim.steepness;
         aim.y = -.04f * w.get_float(pawn, "InterpolatedSlope");
         break;
@@ -4315,13 +4336,11 @@ void tick_aim(AnimTreeRuntime::Impl* im, int ni, float dt) {
     case Source::Follow: {
         // 01212040 asks the angle once a tick, 01211E50 goes there in two steps: the PC reads the aim twice.
         if (ai) {
-            const int from = aim.from_legs ? apt::property(pawn, "LegRotation").as<int32_t>(PropKind::Int) : turned.yaw;
-            aim.wanted = quarter(want.yaw - from);
+            const auto [from, covered] = body();
+            const bool legs = aim.from_legs && !covered;
+            aim.wanted = quarter(want.yaw - (legs ? apt::property(pawn, "LegRotation").as<int32_t>(PropKind::Int) : from.yaw));
         }
-        for (int step = 0; step < 2; ++step) {
-            const float left = aim.wanted - aim.value;
-            aim.value = left * left < 1e-4f ? aim.wanted : aim.value + left * std::clamp(dt * aim.speed, 0.f, 1.f);
-        }
+        for (int step = 0; step < 2; ++step) aim.value = interp_to(aim.value, aim.wanted, dt, aim.speed);
         aim.x = aim.value;
         aim.y = apt::property(node, "Aim").field("Y").as<float>(PropKind::Float);
         break;
@@ -4350,10 +4369,12 @@ void tick_aim(AnimTreeRuntime::Impl* im, int ni, float dt) {
         }
         break;
     }
-    case Source::Angles:  // 01211E50
-        aim.x = quarter(want.yaw - turned.yaw);
-        aim.y = quarter(want.pitch - turned.pitch);
+    case Source::Angles: {  // 01211E50
+        const auto from = ai ? body().first : Rot3{0, turned.yaw, 0};
+        aim.x = quarter(want.yaw - from.yaw);
+        aim.y = quarter(want.pitch - from.pitch);
         break;
+    }
     }
     const int profile = apt::property(node, "CurrentProfileIndex").as<int32_t>(PropKind::Int);
     if (profile != aim.profile) bind_aim(im, aim, profile);
