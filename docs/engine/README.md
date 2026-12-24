@@ -161,7 +161,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 110)
+## Behaviour of the original engine (`rule`, 111)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -211,6 +211,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [What plays in a level never keeps another level loaded](rule-detach-live-instances.md) | engine | host-proven | Stormdrain, after the sluice valve: `Stormdrain_All_SPT` refused to leave on every tick, 184 times, and the next levels waited behind it. |
 | [Which actors tick, and in which order one actor does its work](rule-actor-tick-filters-and-order.md) | engine | host-proven | Input arrived one frame late, and disabled actors kept running their timers, because the steps of a tick were in the wrong order. |
 | [Which levels are loaded at the start and how volumes select them](rule-streaming-start-set.md) | engine | host-proven | Starting at the map's `PlayerStart` loads the wrong rooms, and some levels never load. |
+| [Widgets of the interface are docked and placed as on the PC](rule-interface-positions.md) | engine | host-proven | The real menus have no list of positions: a widget says to which face of which other widget each of its four faces is docked, with a padding, and the engine finds the pixels. |
 | [A checkpoint that is resumed starts the clock of the world at zero](rule-resumed-checkpoint-starts-the-clock.md) | engine-in-game-file | host-proven | Prologue, checkpoint "Cops": she falls 7.8 m. |
 | [A clip starts again when its node becomes relevant](rule-clip-restart-on-relevance.md) | engine-in-game-file | host-proven | A clip that came back into the tree went on from where it had been left. |
 | [A factory of policemen stays active until its men have died](rule-factory-active-until-its-men-die.md) | engine-in-game-file | host-proven | In After_Office both squads came twice at the same places: 14 policemen, 7 on the PC. |
@@ -276,10 +277,11 @@ Inside a kind, what any UE3 game can use comes first.
 | [The pause menu refuses the restart only while a lift holds the player, not whenever the PC does](rule-menu-restart-refused.md) | game | host-proven | A restart from the menu during the second lift of Flight, while the next level loads, left the player unable to change move: she ran, but could not barge the first door. |
 | [The zip line sweeps the full box of the player](rule-zip-line-sweeps-the-full-box.md) | game | host-proven | At the end of a cable the player hung 8.8 units inside the wall and fell along it from there. |
 
-## File formats (`format`, 13)
+## File formats (`format`, 14)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
+| [An enum value saved as None is the last value of the enum](format-enum-none.md) | engine | host-proven | Every face of a widget that is docked to nothing read as docked to the left side of the scene: 255 of 272 widgets of the real menus had a wrong place. |
 | [Cook one display chunk per streaming level](format-sublevel-scenes.md) | engine | host-proven | Two checkpoint scenes can draw the same surface with different triangles at a distance. |
 | [How animation keys are packed and played](format-animation-keys.md) | engine | host-proven | Characters fold on themselves or slide by one key when a detail of the key format is wrong. |
 | [Keep the better of the two passes of the BC1 encoder](format-bc1-encoder-pass.md) | engine | host-proven | Small coloured or pale squares, 4 by 4 texels, in cooked images that are nearly plain. |
