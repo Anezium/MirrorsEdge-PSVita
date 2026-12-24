@@ -45,6 +45,10 @@ extern bool begin_slow;  // trial switch: read the templates and the class field
 // ME_PARTICLE_ORDER_SLOW=1 on the host, particle_order_slow.flag on the console.
 extern bool particle_order_slow;
 
+// Trial switch: no particle meets the world. Read with the templates, so only at the start:
+// ME_NO_PARTICLE_HITS=1 on the host, no_particle_hits.flag on the console.
+extern bool particle_hits_off;
+
 class ParticleLife {
 public:
     ParticleLife(World& world, Vm& vm, ParticleLifeConfig config = {});

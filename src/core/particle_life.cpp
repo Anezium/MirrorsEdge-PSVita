@@ -361,6 +361,7 @@ struct ParticleLife::TickCache {
 };
 
 bool particle_order_slow = std::getenv("ME_PARTICLE_ORDER_SLOW") != nullptr;
+bool particle_hits_off = std::getenv("ME_NO_PARTICLE_HITS") != nullptr;
 
 ParticleLife::ParticleLife(World& world, Vm& vm, ParticleLifeConfig config)
     : world_(world), vm_(vm), config_(config), programs_(std::make_unique<Programs>()),
