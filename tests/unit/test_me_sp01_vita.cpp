@@ -7386,7 +7386,8 @@ TEST(me_lids_blink_as_on_the_pc) {
 }
 
 // The eyes of a policeman are on her, and his head follows by 0.6 of the angle from his chest (012275B0). Both numbers come
-// from the PC: 380 poses of three men in the Office, 0.02 degree for the eyes and 2 units of 65536 for the head.
+// from the PC: 380 poses of three men in the Office, 0.02 degree for the eyes and 2 units of 65536 for the head. Those men
+// stand still: one who walks or turns has left the pose of this tick behind when it is measured.
 TEST(me_flight_policemen_look_at_her) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
     if (!data || !stage) {
@@ -7403,10 +7404,17 @@ TEST(me_flight_policemen_look_at_her) {
         auto& w = game.w;
         game.corridor();
         game.enter();
+        std::map<Object*, std::pair<Vec3, int>> before;
         for (int tick = 0; tick < 240; ++tick) {
             w.set_float(game.pawn(), "Health", 100.f);
             game.ticks(1);
             for (auto* bot : game.policemen()) {
+                const auto at = w.get_vec(bot, "Location");
+                const int facing = w.get_rot(bot, "Rotation").yaw;
+                const auto [was, fresh] = before.try_emplace(bot, at, facing);
+                const bool still = !fresh && std::hypot(at.x - was->second.first.x, at.y - was->second.first.y) < .2f &&
+                                   std::abs(int16_t(facing - was->second.second)) < 10;
+                was->second = {at, facing};
                 auto* ai = w.get_object(bot, "Controller");
                 auto* focus = ai ? w.get_object(ai, "HeadFocus") : nullptr;
                 auto* control = focus ? w.get_object(focus, "HeadControl") : nullptr;
@@ -7415,9 +7423,9 @@ TEST(me_flight_policemen_look_at_her) {
                 ++men;
                 if (!yaw || !sight || !w.get_bool(focus, "bIsActivated")) continue;
                 ++asked;
-                if (w.get_float(yaw, "ControlStrength") < 1.f || w.get_float(sight, "ControlStrength") < 1.f) continue;
+                if (!still || w.get_float(yaw, "ControlStrength") < 1.f || w.get_float(sight, "ControlStrength") < 1.f) continue;
                 auto* tree = animtree_runtime(w, w.get_object(bot, "Mesh"));
-                const auto target = w.get_vec(focus, "PointOfInterest"), at = w.get_vec(bot, "Location");
+                const auto target = w.get_vec(focus, "PointOfInterest");
                 Quat chest{}, head{}, eye{};
                 Vec3 from{};
                 if (!tree || !tree->bone_transform(names().make("Spine1"), 0, nullptr, &chest) ||
@@ -7426,8 +7434,9 @@ TEST(me_flight_policemen_look_at_her) {
                 const auto axis = [](const Quat& q) { return quat_rotate(q, Vec3{0, 0, 1}); };
                 const auto side = [](Vec3 v) { return std::atan2(v.y, v.x) * 57.29578f; };
                 const Vec3 to{target.x - from.x, target.y - from.y, target.z - from.z}, looks = axis(eye);
-                const float size = std::sqrt(to.x * to.x + to.y * to.y + to.z * to.z);
-                eyes.push_back(std::acos(std::min(1.f, (to.x * looks.x + to.y * looks.y + to.z * looks.z) / size)) * 57.29578f);
+                const Vec3 off{to.y * looks.z - to.z * looks.y, to.z * looks.x - to.x * looks.z, to.x * looks.y - to.y * looks.x};
+                eyes.push_back(std::atan2(std::sqrt(off.x * off.x + off.y * off.y + off.z * off.z),
+                                          to.x * looks.x + to.y * looks.y + to.z * looks.z) * 57.29578f);
                 const float offset = std::remainder(side({target.x - at.x, target.y - at.y, 0}) - side(axis(chest)), 360.f);
                 heads.push_back(std::fabs(std::remainder(side(axis(head)) - side(axis(chest)) - .6f * offset, 360.f)));
             }
@@ -7440,8 +7449,8 @@ TEST(me_flight_policemen_look_at_her) {
     if (eyes.size() <= 100) return;
     const auto part = [](const std::vector<float>& v, float share) { return v[size_t(share * float(v.size() - 1))]; };
     std::printf("    eyes to her %.2f / %.2f degrees, head from .6 %.2f / %.2f (half, nine tenths)\n", double(part(eyes, .5f)), double(part(eyes, .9f)), double(part(heads, .5f)), double(part(heads, .9f)));
-    CHECK(part(eyes, .5f) < .5f);
-    CHECK(part(heads, .5f) < 1.f);
+    CHECK(part(eyes, .5f) < .1f);
+    CHECK(part(heads, .5f) < .5f);
 }
 
 // A policeman turns his chest, and with it his rifle, to where he aims (01212E30,
