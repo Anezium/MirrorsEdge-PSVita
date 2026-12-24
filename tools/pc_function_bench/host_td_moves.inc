@@ -62,6 +62,7 @@ struct MoveWorld final : CollisionWorld {
             hit->location = vector(b, n + ".location");
             hit->normal = vector(b, n + ".normal");
             for (const auto& [label, object] : b.objects) if (label == n + "_actor") hit->actor = object;
+            if (b.objects.count("victim")) hit->actor = b.object(b.loose("struck") ? "victim" : "floor");
             const auto surface = [&](const char* what) {  // the choices of `on_surface` in cases_moves.py
                 const auto which = b.loose(std::string("surface.") + what);
                 return which ? b.object(which == 1 ? what : std::string(what) + std::to_string(which)) : nullptr;
@@ -102,6 +103,15 @@ struct MoveWorld final : CollisionWorld {
     const CollisionStats& stats() const override { return none; }
 };
 
+// Which object of the case, in the order of their names.
+uint32_t number(Bench& b, const void* at) {
+    Object* given = nullptr;
+    std::memcpy(&given, at, sizeof given);
+    uint32_t n = 0;
+    for (const auto& [label, object] : b.objects) if (++n; object == given) return n;
+    return given ? 0xFFFFFFFFu : 0;
+}
+
 // Keeps the arguments of the script functions, and gives the answers of the case.
 void answer(Bench& b, Object* object, const char* name, const Bench::Write& write, const Bench::Read& read) {
     auto* fn = b.world.linker().find_function(object->cls, names().make(name));
@@ -111,7 +121,7 @@ void answer(Bench& b, Object* object, const char* name, const Bench::Write& writ
     for (const Property* p : fn->own_props) {
         if (!(p->prop_flags & CPF_Parm) || p->prop_flags & CPF_ReturnParm) continue;
         const auto* at = parms.data() + p->offset;
-        b.loose(std::string("event.") + name + "." + names().str(p->name)) = p->pk == PropKind::Bool ? bool_get(p, at) : word(at, p->pk);
+        b.loose(std::string("event.") + name + "." + names().str(p->name)) = p->pk == PropKind::Bool ? bool_get(p, at) : p->pk == PropKind::Object ? number(b, at) : word(at, p->pk);
     }
     if (auto* p = fn->return_prop; p && read) {
         const uint32_t v = b.loose(std::string("answer.") + name);

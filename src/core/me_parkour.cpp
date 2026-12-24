@@ -2070,8 +2070,11 @@ void melee_pre_move(World& w, Object* move) {
         hit = actor;
         blocked = true;
     }
-    if (blocked) w.call_with_object(move, names().make("TriggerDamage"),
-                                    apt::is_a(hit.actor, "TdPawn") ? hit.actor : nullptr, "TriggerDamage");
+    if (blocked) w.event_parms(move, "TriggerDamage", [&](Function* fn, uint8_t* args) {
+        auto* victim = apt::is_a(hit.actor, "TdPawn") ? hit.actor : nullptr;
+        for (const Property* p : fn->own_props)
+            if ((p->prop_flags & CPF_Parm) && p->pk == PropKind::Object) std::memcpy(args + p->offset, &victim, sizeof victim);
+    });
     w.set_vec(move, "HitDetectionLastStart", w.get_vec(move, "HitDetectionStart"));
 }
 

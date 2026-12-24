@@ -21,7 +21,7 @@ EVENTS = {
 }
 # The arguments that a case compares, and where a script function finds them.
 ARGUMENTS = {'SetMove': {'NewMove': (0, 'y'), 'bCheckCanDo': (8, 'b')}, 'AbortShimmy': {'bForceVelStop': (0, 'b')}, 'SetPawnRotation': {'RadAngle': (0, 'f')},
-             'StartShimmyAroundCorner': {'ShimmyAction': (0, 'y')}, 'CanShimmyAroundCorner': {'ShimmyAction': (0, 'y')}, 'UpdateGrabType': {'bMovingLeft': (0, 'b')}}
+             'StartShimmyAroundCorner': {'ShimmyAction': (0, 'y')}, 'CanShimmyAroundCorner': {'ShimmyAction': (0, 'y')}, 'UpdateGrabType': {'bMovingLeft': (0, 'b')}, 'TriggerDamage': {'TdPawnVictim': (0, 'r')}}
 ANSWERS = {'CanShimmyAroundCorner': 4}
 BASE, PHYSICS_BASE = 0x11FCE10, 0x1206DF0  # UTdMove::TickMove and UTdPhysicsMove::TickMove
 LOCAL_TRACE, BLOCKING_TRACE, CAN_UNCROUCH = (0x11F3F40, 0x11F4047), (0x11F97E0, 0x11F9857), (0x11FA8D0, 0x11FA9CF)
@@ -57,7 +57,7 @@ def fire(m, this, args):
     m.log[key] = m.log.get(key, 0) + 1
     for argument, (at, kind) in ARGUMENTS.get(name, {}).items():
         v = struct.unpack('<I', m.uc.mem_read(args[1] + at, 4))[0]
-        m.log[f'{key}.{argument}'] = v & 0xFF if kind == 'y' else v & 1 if kind == 'b' else v
+        m.log[f'{key}.{argument}'] = v & 0xFF if kind == 'y' else v & 1 if kind == 'b' else 1 + sorted(m.objects).index(next(k for k, o in m.objects.items() if o == v)) if kind == 'r' and v else v
     if name in ANSWERS:
         m.uc.mem_write(args[1] + ANSWERS[name], struct.pack('<I', m.log['values'][f'answer.{name}']))
 
@@ -661,3 +661,29 @@ move('barge_targets', 0x11FA370, 0x11FA564, 'src/core/me_parkour.cpp:117', 'TdMo
      [('list+4', 'i'), *[(f'rows+{0x20 * n + 4 * k}', 'f' if 0 < k < 7 else 'i' if k else 'r') for n in THINGS for k in range(8)], *asked(1)], 'UTdMove_Barge::FindAdditionalTargets',
      args=[*[f'{w}+{4 * k}' for w in ('start', 'end') for k in range(3)], ('besides', 'thing1'), '&list'], host='barge_targets', world=True, objects={f'thing{n}': 'KActor' for n in THINGS},
      blocks={'list': 12, 'rows': 0x60, 'records': 3 * 0x4C}, readable=['records', 'rows'], lists={'list': ('rows', 0)}, stubs={0xC10F70: Stub('MultiLineCheck', 7, on_the_way), 0x40ADC0: Stub('FArray::Add', 3, grow)})
+
+
+# A blow. The hand is at the origin of the world: the place of a bone is another function.
+def struck(m, this, args):
+    """UWorld::SingleLineCheck, which adds the flag of a single result by itself."""
+    free = one(m, this, args)
+    m.log['trace1.flags'] |= 0x400
+    if not free:
+        which = m.log['values']['struck']
+        m.uc.mem_write(args[0] + 4, struct.pack('<I', m.objects[('floor', 'victim')[which]]))
+    return free
+
+
+def at_origin(m, this, args):
+    m.uc.mem_write(args[0], bytes(12))
+    return args[0]
+
+
+BLOW = ['TriggerDamage']
+move('melee_tick', 0x1208A10, 0x1208D1F, 'src/core/me_parkour.cpp:2030', 'TdMove_MeleeBase',
+     [DT, F('pawn.Controller', 'r:controller', choices=[0, 1, 1, 1, 1]), F('self.bTargeting', 'b'), F('self.TargetPawn', 'r:victim', choices=[1]), F('self.bHitDetection', 'b', choices=[0, 1, 1, 1]), *axes('self.TraceOffset', -100, 100), *angles('pawn.Rotation'),
+      *axes('self.HitDetectionLastStart', -100, 100), *axes('self.TraceExtent', 0, 30), *off('self.HitDetectionBone+0', 'self.HitDetectionBone+4', kind='i'), *off('pawn.Mesh1p', kind='r:self'), *hits(1), F('struck', 'i', choices=[0, 1]), *QUIET_PHYSICS],
+     [*[(f'self.{n}+{4 * k}', 'f') for n in ('HitDetectionStart', 'HitDetectionLastStart') for k in range(3)], *asked(1), *fired('TriggerDamage')], 'UTdMove_MeleeBase::TickMove', events=BLOW, host='pre_move', world=True,
+     objects={'controller': 'TdPlayerController', 'victim': 'TdBotPawn', 'floor': 'StaticMeshActor'}, tables=SINES, note=ABOVE_NOTE + '. The bone is at the origin, and she has her target already',
+     stubs={**ABOVE, 0xC14910: Stub('SingleLineCheck', 7, struck), 0xB82C30: Stub('the net mode', 0, lambda m, this, args: 0), 0xD1A9D0: Stub('GetBoneLocation', 4, at_origin), 0x11C3390: Stub('cast', 0, as_a('victim'))},
+     code=[(0xF2E010, 0xF2E05B), (0x1172090, 0x11720B8), (0x116F1C0, 0x116F3DD), (0x695D40, 0x695E94), (0x11F2EB0, 0x11F309C), (0x1172060, 0x117208E), (0x4250E0, 0x42519E), UNIT_AXES])
