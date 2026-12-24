@@ -70,7 +70,7 @@ struct Runtime::Impl {
     std::string (*label_text)(Runtime&, Object* widget, const std::string& text) = nullptr;  // given by the data part
     void (*scene_shown)(Runtime&, Object* scene) = nullptr;  // before the first focus, given by the data part
     void (*play)(Runtime&, Object* cue, int32_t player) = nullptr;
-    NativeFn console_before = nullptr;  // PlayerController.ConsoleCommand of the game, given back at the end
+    std::vector<std::pair<const char*, NativeFn>> before;  // natives of the game that this replaces, given back at the end
     Object* player = nullptr;      // the Engine.LocalPlayer that the menus belong to
     Class* widget_type = nullptr;  // Engine.UIObject
     Class* scene_type = nullptr;   // Engine.UIScene
@@ -214,6 +214,9 @@ Object* find_child(Runtime& r, Object* o, Name tag, bool deep);
 Object* copy_scene(Runtime& r, Object* source);  // runtime.cpp
 void own_components(Runtime& r, Object* made);   // for a widget made while the menu runs
 Object* scene_by_tag(Runtime& r, Name tag, Object* player);
+bool open_disk_scene(Runtime& r, Object* source, Object** opened);
+bool close_disk_scene(Runtime& r);
+void tell_pause(Runtime& r);  // the game must stand still, or go on
 Object* initialize_scene(Runtime& r, Object* source, Object* player);
 void activate_scene(Runtime& r, Object* scene);
 bool deactivate_scene(Runtime& r, Object* scene);

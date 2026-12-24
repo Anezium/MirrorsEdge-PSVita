@@ -44,7 +44,7 @@ int32_t offset_of(const Class* type, const char* name, int32_t size, std::string
 
 Runtime::Runtime(World& world, Vm& vm) : world(world), vm(vm), impl_(std::make_unique<Impl>()) {}
 Runtime::~Runtime() {
-    if (impl_->console_before) vm.register_native("Engine.PlayerController.ConsoleCommand", impl_->console_before);
+    for (const auto& native : impl_->before) vm.register_native(native.first, native.second);
 }
 
 void widget_class(Runtime& r, const char* path, const WidgetOps& ops) {

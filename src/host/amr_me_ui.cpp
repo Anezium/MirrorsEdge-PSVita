@@ -993,10 +993,13 @@ int stack(Linker& linker, uint32_t seed, int count) {
         array_resize(*reinterpret_cast<ScriptArray*>(const_cast<uint8_t*>(apt::property(runtime.client, "ActiveScenes").data)), 0,
                      sizeof(Object*));
         runtime.impl().pause_due = false;
+        world.set_object(runtime.client, "DiskAccessScene", nullptr);
         std::vector<Object*> scenes;
         std::printf("round\n");
-        for (int i = 0; i < 6; ++i) {
-            auto* scene = vm.new_object(linker.find_class("TdGame.TdUIScene"), runtime.client, names().make("Scene"));
+        for (int i = 0; i < 8; ++i) {  // the last two for the place beside the stack
+            auto* scene = vm.new_object(linker.find_class(i == 6 ? "TdGame.TdUIScene_LoadIndicator" : "TdGame.TdUIScene"), runtime.client,
+                                        names().make("Scene"));
+            if (i == 6) world.set_bool(scene, "bIsLoadingLevel", dice(2) != 0);
             number[scene] = i;
             scenes.push_back(scene);
             const std::string tag = "Tag" + std::to_string(i == 5 ? 0 : i);  // two of them have the same tag
@@ -1023,6 +1026,7 @@ int stack(Linker& linker, uint32_t seed, int count) {
                             &bound, sizeof bound);
                 std::printf("\t%d", int(bound.object != nullptr));
             }
+            std::printf("\t%d", i == 6 ? int(world.get_bool(scene, "bIsLoadingLevel")) : -1);
             std::printf("\n");
         }
         // The start of a game closes what is open. It comes last, and in some rounds a second scene opens before its end.
@@ -1057,8 +1061,11 @@ int stack(Linker& linker, uint32_t seed, int count) {
         for (int step = 0; step < 14; ++step) {
             if (step == 13) start();
             auto* scene = scenes[dice(6)];
-            const uint32_t what = dice(5);
-            std::printf("%s\t%d\n", what < 3 ? "open" : what < 4 ? "close" : "tick", who(scene));
+            const uint32_t what = dice(8);
+            static const char* const kOrders[] = {"open", "open", "open", "close", "tick", "tick", "disk", "undisk"};
+            // The sign of the disk is a scene of its own, which the stack does not hold.
+            if (what == 6) scene = scenes[6 + dice(2)];
+            std::printf("%s\t%d\n", kOrders[what], who(scene));
             bool done = true;
             if (what < 3) {
                 Object* made = nullptr;
@@ -1066,12 +1073,15 @@ int stack(Linker& linker, uint32_t seed, int count) {
                 done = made != nullptr;
             } else if (what < 4) {
                 done = runtime.close(scene);
+            } else if (what == 6) {
+                Object* made = nullptr;
+                done = ui::open_disk_scene(runtime, scene, &made) && made;
+            } else if (what == 7) {
+                done = ui::close_disk_scene(runtime);
             } else if (runtime.impl().pause_due) {
-                runtime.impl().pause_due = false;
-                runtime.impl().given = nullptr;
-                std::printf("call\t-1\tConditionalPause %d\n", int(ui::interface_active(runtime, 4)));
+                ui::tell_pause(runtime);
             }
-            std::printf("done\t%d\nstack", done);
+            std::printf("done\t%d\ndisk_is\t%d\nstack", done, who(world.get_object(runtime.client, "DiskAccessScene")));
             const auto list = apt::property(runtime.client, "ActiveScenes").array();
             for (int32_t i = 0; i < list.num; ++i) std::printf("\t%d", who(static_cast<Object**>(list.data)[i]));
             std::printf("\nactive\t%d", int(world.get_bool(runtime.interaction, "bProcessInput")));

@@ -203,6 +203,7 @@ void Runtime::draw(DrawList& out) {  // 0x011e6eb0
         // The scenes under one that shows its parents are dimmed, 0x00c55a80. No scene has the delegate of it.
         if (world.get_bool(scenes[i], "bRenderParentScenes")) shade *= world.get_float(client, "OverlaySceneAlphaModulation");
     }
+    if (auto* disk = world.get_object(client, "DiskAccessScene")) scenes.push_back(disk), shades.push_back(1.f);
     for (size_t i = 0; i < scenes.size(); ++i) {
         auto* scene = scenes[i];
         if (world.get_bool(scene, "bHidden")) continue;

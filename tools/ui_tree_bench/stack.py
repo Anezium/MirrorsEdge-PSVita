@@ -11,7 +11,8 @@ import pathlib, sys
 from bench import ENGINE, Tree, PROCESS_EVENT, PROCESS_DELEGATE
 
 OPEN, CLOSE, PAUSE, IS_ACTIVE = 0x154, 0x114, 0x1A0, 0xC237A0
-OUTER_MOST, TRANSIENT, DISK_SCENE, CURSOR = 0x11020D0, 0x1101A90, 0x11E6D10, 0x11E6870
+OUTER_MOST, TRANSIENT, CURSOR = 0x11020D0, 0x1101A90, 0x11E6870
+OPEN_DISK, CLOSE_DISK, DISK = 0x1B8, 0x11E6810, 0x1C4  # a slot, a function, and where the client keeps the scene
 SOUND, FIND_NAME = 0xC30BD0, 0x1117920
 VALUES = {'SceneActivated': 'f', 'OnSceneActivated': 'of', 'OnSceneDeactivated': 'o', 'OnTopSceneChanged': 'o',
           'ActivateBGSaturation': 'ff', 'ConditionalPause': 'f'}
@@ -25,7 +26,6 @@ def compare(path):
     pc.write(client + 0x28, '<I', pc.interaction)
     pc.answer(OUTER_MOST, 1, lambda a: 0, 0)
     pc.answer(TRANSIENT, 1, lambda a: 0, 0)
-    pc.answer(DISK_SCENE, 1, lambda a: 0, 0)
     pc.answer(CURSOR, 1, lambda a: 0, 0)
     scenes, checked, wrong, order = [], 0, 0, None
 
@@ -60,8 +60,11 @@ def compare(path):
             scenes = []
             pc.put(client, 'UGameUISceneClient', 'ActiveScenes', '<III', 0, 0, 0)
             pc.write(client + 0x108, '<I', pc.read(client + 0x108, '<I') & ~0x10)
+            pc.write(client + DISK, '<I', 0)
         elif kind == 'scene':
-            at = pc.object('UTdUIScene')
+            at = pc.object('UTdUIScene' if v[11] == '-1' else 'UTdUIScene_LoadIndicator')
+            if v[11] != '-1':
+                pc.put(at, 'UTdUIScene_LoadIndicator', 'bIsLoadingLevel', '<I', int(v[11]))
             scenes.append(at)
             pc.write(at + 0x5C, '<I', 2)  # made already
             pc.write(at + 0x160, '<II', pc.name(v[0]), 0)
@@ -69,13 +72,18 @@ def compare(path):
             pc.write(at + 0x24C, '<B', int(v[4]))
             pc.write(at + 0x1EC, '<B', int(v[5]))
             pc.write(at + 0x1F8, '<IIII', pc.name(v[6]), 0, pc.name(v[7]), 0)
-            for name, bound in zip(('OnSceneActivated', 'OnSceneDeactivated', 'OnTopSceneChanged'), v[8:]):
+            for name, bound in zip(('OnSceneActivated', 'OnSceneDeactivated', 'OnTopSceneChanged'), v[8:11]):
                 if int(bound):
                     pc.put(at, 'UUIScene', '__%s__Delegate' % name, '<III', at, pc.name(name), 0)
-        elif kind in ('open', 'close', 'tick'):
+        elif kind in ('open', 'close', 'tick', 'disk', 'undisk'):
             order, pc.calls = (number + 1, *row), []
             at, slots = scenes[int(v[0])], pc.read(client, '<I')
-            if kind == 'open':
+            if kind == 'disk':
+                made = pc.new('<I', 0)
+                done = pc.call(pc.read(slots + OPEN_DISK, '<I'), client, at, made) != 0 and pc.read(made, '<I') != 0
+            elif kind == 'undisk':
+                done = pc.call(CLOSE_DISK, client) != 0
+            elif kind == 'open':
                 made = pc.new('<I', 0)
                 pc.call(pc.read(slots + OPEN, '<I'), client, at, pc.player, made)
                 done = pc.read(made, '<I') != 0
@@ -109,6 +117,8 @@ def compare(path):
                 mine = pc.calls.pop(0) if pc.calls else ('-', 'nothing')
             elif kind == 'done':
                 mine = (int(done), *pc.calls)
+            elif kind == 'disk_is':
+                mine = [who(pc.read(client + DISK, '<I'))]
             elif kind == 'stack':
                 data, count = pc.read(client + 0xF8, '<II')
                 mine = [who(pc.read(data + 4 * i, '<I')) for i in range(count)]

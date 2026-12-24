@@ -251,6 +251,18 @@ Object* initialize_scene(Runtime& r, Object* source, Object* player) {  // clien
     return scene;
 }
 
+// What an opened scene does before it takes keys: 0x00c643a0, then its first focus.
+void enter_scene(Runtime& r, Object* scene) {
+    auto& w = r.world;
+    set_number(scene, "LastPlayerIndex", 0);
+    track_players(r, scene);
+    rebuild_navigation(r, scene);
+    load_values(r, scene);
+    event_call(r, scene, "SceneActivated", {true});
+    if (r.impl().scene_shown) r.impl().scene_shown(r, scene);
+    r.sound(w.get_name(scene, "SceneOpenedCue"), 0);
+}
+
 void activate_scene(Runtime& r, Object* scene) {  // client 194, 0x00c22ee0
     auto& w = r.world;
     auto& scenes = list_of(r.client, "ActiveScenes");
@@ -258,13 +270,7 @@ void activate_scene(Runtime& r, Object* scene) {  // client 194, 0x00c22ee0
         if (auto* top = static_cast<Object**>(scenes.data)[scenes.num - 1]) cover(r, top, scene);
     array_resize(scenes, scenes.num + 1, sizeof(Object*));
     static_cast<Object**>(scenes.data)[scenes.num - 1] = scene;
-    set_number(scene, "LastPlayerIndex", 0);
-    track_players(r, scene);  // 0x00c643a0
-    rebuild_navigation(r, scene);
-    load_values(r, scene);
-    event_call(r, scene, "SceneActivated", {true});
-    if (r.impl().scene_shown) r.impl().scene_shown(r, scene);
-    r.sound(w.get_name(scene, "SceneOpenedCue"), 0);
+    enter_scene(r, scene);
     const auto& ops = r.ops(scene);
     for (int32_t player = 0; player < std::max(1, supported_players(r, scene)); ++player) {
         set_number(scene, "LastPlayerIndex", player);
@@ -298,6 +304,40 @@ bool deactivate_scene(Runtime& r, Object* scene) {  // client 198, 0x00c2c8c0
     if (depth == 1 && scenes.num) uncover(r, static_cast<Object**>(scenes.data)[scenes.num - 1], false);
     --depth;
     return true;
+}
+
+// The sign that the disk is at work has a place of its own beside the stack: always above, and never closed with the rest.
+bool open_disk_scene(Runtime& r, Object* source, Object** opened) {  // client 1B8, 0x011e6740
+    auto* scene = r.world.get_object(r.client, "DiskAccessScene");
+    if (!scene) {
+        scene = initialize_scene(r, source, nullptr);
+        if (!scene) return false;
+        r.world.set_object(r.client, "DiskAccessScene", scene);
+        if (opened) *opened = scene;
+        enter_scene(r, scene);
+        if (const auto& ops = r.ops(scene); ops.can_accept_focus(r, scene, 0)) ops.set_focus(r, scene, nullptr, 0);
+        r.impl().pause_due = true;
+        uncover(r, scene, true);
+        return true;
+    }
+    if (opened) *opened = scene;
+    return true;
+}
+bool close_disk_scene(Runtime& r) {  // 0x011e6810
+    if (auto* scene = r.world.get_object(r.client, "DiskAccessScene")) {
+        r.world.set_object(r.client, "DiskAccessScene", nullptr);
+        leave(r, scene);
+        forget_input(r, scene);
+        r.impl().pause_due = true;
+    }
+    return true;
+}
+
+void tell_pause(Runtime& r) {  // 1A0, 0x011e74f0
+    auto* disk = r.world.get_object(r.client, "DiskAccessScene");
+    const bool loading = disk && apt::is_a(disk, "TdUIScene_LoadIndicator") && r.world.get_bool(disk, "bIsLoadingLevel");
+    r.impl().pause_due = false;
+    event_call(r, r.client, "ConditionalPause", {interface_active(r, 4) || loading});
 }
 
 bool Runtime::open(Object* source, int32_t, Object** opened) {  // 0x00c22e00, 0x011e66c0
@@ -404,20 +444,20 @@ void tick_game_scene(Runtime& r, Object* scene, bool top, float dt) {
 
 void Runtime::tick(float dt) {
     const auto list = apt::property(client, "ActiveScenes").array();
-    const std::vector<Object*> scenes(static_cast<Object**>(list.data), static_cast<Object**>(list.data) + list.num);
+    std::vector<Object*> scenes(static_cast<Object**>(list.data), static_cast<Object**>(list.data) + list.num);
+    auto* disk = world.get_object(client, "DiskAccessScene");  // 0x011e6b50: last, and never the top one
+    auto* const last = scenes.empty() ? nullptr : scenes.back();
+    if (disk) scenes.push_back(disk);
     pass_time(*this, dt);
     update_input(*this);
-    if (impl_->pause_due) {  // 0x011e74f0
-        impl_->pause_due = false;
-        event_call(*this, client, "ConditionalPause", {interface_active(*this, 4)});
-    }
+    if (impl_->pause_due) tell_pause(*this);
     for (auto* scene : scenes)  // 0x00c55a40
         if (sequence_of(scene)) tick_widgets(*this, scene, dt);
     for (auto* scene : scenes) {
         const bool game = apt::is_a(scene, "TdUIScene");  // 0x0129eae0: the scenes of the game, with a call before and after
-        const bool top = list.num && scene == scenes.back();
+        const bool top = scene == last;
         if (game) event_call(*this, scene, "OnPreTick", {dt, top});
-        if (scene_active(*this, scene)) update_scene(*this, scene);
+        if (scene == disk ? disk == world.get_object(client, "DiskAccessScene") : scene_active(*this, scene)) update_scene(*this, scene);
         if (game) event_call(*this, scene, "OnPostTick", {dt, top});
         if (game) tick_game_scene(*this, scene, top, dt);
     }

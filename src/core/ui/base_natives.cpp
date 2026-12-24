@@ -262,6 +262,19 @@ UI_NATIVE(CloseScene) {
     const bool done = running->close(scene);
     if (out) put_bool(out, done);
 }
+UI_NATIVE(OpenDiskAccessScene) {
+    auto* scene = vm.get_object(f);
+    Object* spare = nullptr;
+    auto** opened = object_out(vm, f, &spare);
+    vm.finish(f);
+    const bool done = open_disk_scene(*running, scene, opened);
+    if (out) put_bool(out, done);
+}
+UI_NATIVE(CloseDiskAccessScene) {
+    vm.finish(f);
+    const bool done = close_disk_scene(*running);
+    if (out) put_bool(out, done);
+}
 UI_NATIVE(FindSceneByTag) {
     const Name tag = vm.get_name(f);
     auto* player = vm.get_object(f);
@@ -447,11 +460,16 @@ void PlayerConsoleCommand(Vm& vm, Frame& f, Object* self, uint8_t* out) {
 
 void add_natives(Runtime& r) {
     running = &r;
-    if (const auto* own = r.world.linker().find("Engine.PlayerController.ConsoleCommand", "Function")) {
-        const auto before = r.vm.native_of(static_cast<const Function*>(own));
-        if (before != PlayerConsoleCommand) r.impl().console_before = before;
-        r.vm.register_native("Engine.PlayerController.ConsoleCommand", PlayerConsoleCommand);
-    }
+    const struct { const char* path; NativeFn run; } replaced[] = {
+        {"Engine.PlayerController.ConsoleCommand", PlayerConsoleCommand},
+        {"TdGame.TdGameUISceneClient.OpenDiskAccessScene", OpenDiskAccessScene},
+        {"TdGame.TdGameUISceneClient.CloseDiskAccessScene", CloseDiskAccessScene}};
+    for (const auto& native : replaced)
+        if (const auto* own = r.world.linker().find(native.path, "Function")) {
+            const auto before = r.vm.native_of(static_cast<const Function*>(own));
+            if (before && before != native.run) r.impl().before.push_back({native.path, before});
+            r.vm.register_native(native.path, native.run);
+        }
     const struct { const char* path; NativeFn run; } natives[] = {
         {"Engine.UIScreenObject.ActivateState", ActivateState},
         {"Engine.UIScreenObject.DeactivateState", DeactivateState},
