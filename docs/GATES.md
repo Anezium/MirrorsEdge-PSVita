@@ -8,7 +8,7 @@ printed and it is never green. The game file holds the names; the tool holds non
 | --- | --- | --- |
 | `list` | before a build | nothing: it writes `expected.tsv`, what the build must prove |
 | `commit` | after a build, called by `tools/deploy/release.py` | a planned case that is absent, skipped, partial or red; an old failure without an end date; a path that nobody declared |
-| `needs` | every merge | a new `note_once(` or `stop(` text without a row, a state that falls, a row that disappears, one more `__vita__` conditional, a "not needed" that the PC contradicts |
+| `needs` | every merge | a new `note_once(` or `stop(` text without a row, a state that falls, a row that disappears, one more `__vita__` conditional, a "not needed" that the PC contradicts, a new rule of our own under a PC address, a new native with neither address nor reason |
 | `play`, `night` | each night | a fight that differs from the PC, a skip without its seek, a film that nobody watched to its end |
 | `proofs` | each night and each merge | a check that stays green on the fault kept for it |
 | `merge` | before every merge | `needs`, `proofs`, and a commit that changes a checker with what it expects |
@@ -27,6 +27,20 @@ you change it, since the gate compares it with its last commit. `tools/gates/nee
 "Not needed" takes one of three reasons, and the program checks each: `empty-body`, `editor`, `stripped`. A function
 that our recordings never call is grey, not exempt. `accepted` and `compared` need a proof: `compare:<scene>`,
 `knock-out:<file>` or `owner:<date>`.
+
+## Rules of our own
+
+A function that names a PC address may only use the numbers and the game fields that the PC function uses. `needs`
+refuses a new or changed function that uses others, until `MirrorsEdge-Data/needs/own-rules.tsv` has a row for its
+present code: `harmless` with the reason, or `fault` when the function already differed before. A new native names its
+PC address, or a row `native/<path>` says why it has none. What was there before is the stock: counted, not refused.
+
+The check cannot see a PC test that we forgot. The column `read` says whether somebody read the PC function to its end;
+a new function without `whole` stays grey. To see what differs, with the hash for the row:
+
+    python MirrorsEdge-Data/needs/tools/own_rules.py TREE
+
+`tools/gates/own_rules.py` gives the columns.
 
 ## Kept faults
 
