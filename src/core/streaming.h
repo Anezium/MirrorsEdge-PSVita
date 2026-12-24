@@ -281,7 +281,7 @@ public:
     void set_held_slice_time(unsigned microseconds) { held_slice_us_ = microseconds; }
     // Or the moment, on this object's clock, at which the frame of the coming
     // tick is full. Work for later levels then uses only what is left before it.
-    // `wanted_us` is what a level that the game waits for gets at least.
+    // `wanted_us` is what a level that the game waits for gets, unless the room is nine tenths of it or more.
     void set_tick_end(uint64_t when, unsigned wanted_us = 0) {
         room_end_ = when ? when : 1;
         wanted_us_ = wanted_us;

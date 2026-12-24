@@ -1130,7 +1130,9 @@ void Streaming::open_slice(bool held, bool wanted) {
     late_deadline_ = 0;
     if (room_end_) {
         const auto room = room_us_ = unsigned(room_end_ > now ? std::min<uint64_t>(room_end_ - now, kFullSlice) : 0);
-        const auto least = std::clamp(wanted ? wanted_us_ : 0, std::min(kFullSlice, kLeastSlice * (1 + waited_ / 60)), kFullSlice);
+        // A room that nearly holds that time is enough: the rest would make the frame late.
+        const bool short_of_it = wanted && uint64_t(room) * 10 < uint64_t(wanted_us_) * 9;
+        const auto least = std::clamp(short_of_it ? wanted_us_ : 0, std::min(kFullSlice, kLeastSlice * (1 + waited_ / 60)), kFullSlice);
         slice_us_ = held ? kFullSlice : std::max(room, least);
         ahead_deadline_ = held ? now + kFullSlice : room >= kLeastSlice ? now + room : 0;
     } else if (budget_us_ && wait_most_us_) {

@@ -482,7 +482,7 @@ Object* map_export(World& world, int id) {
 
 // Use the retail directory and real package linker, with injectable phase
 // callbacks and no gameplay. The full Session exchange is exercised below.
-enum class BatchCase { Slice, Room, Visit, Wait, Ahead, Code, CodeCold, Held, HeldCold, Stress, ReadFailure, Close, Flush, Mixed, MixedThrow, FinishThrow, ObserverThrow, Flags, Duplicate };
+enum class BatchCase { Slice, Room, Visit, Share, Wait, Ahead, Code, CodeCold, Held, HeldCold, Stress, ReadFailure, Close, Flush, Mixed, MixedThrow, FinishThrow, ObserverThrow, Flags, Duplicate };
 
 void batch_case(BatchCase mode, int binding_steps = 0) try {
     const auto* data = std::getenv("ME_SP01_DATA");
@@ -645,6 +645,26 @@ void batch_case(BatchCase mode, int binding_steps = 0) try {
         CHECK(first_bind <= transferred + 1);
         CHECK_EQ(steps, 3);
         CHECK_EQ(finished, transferred + 11);  // the next visit, as when the bind begins in the tick of the transfer
+        return;
+    }
+    if (mode == BatchCase::Share) {
+        auto model = std::make_shared<StreamModel>();
+        model->reader[first] = {};
+        stream.simulate(model);
+        stream.set_stock_kismet_actions(true);
+        stream.set_slice_units(8192);
+        stream.set_display_gate(gate);
+        stream.set_package_files({{first, (fs::path(plain) / (first + ".upk")).string()}});
+        const auto time = [&](int frame, unsigned room) {
+            stream.set_tick_end(uint64_t(model->now_us) + room, 10000);
+            stream.tick(frame);
+            return stream.slice_time();
+        };
+        CHECK_EQ(time(1, 8000), 8000u);  // nothing is asked for
+        CHECK(stream.request(first, true));
+        CHECK_EQ(time(2, 8000), 10000u);
+        CHECK_EQ(time(3, 9500), 9500u);
+        CHECK_EQ(time(4, 12000), 12000u);
         return;
     }
     if (mode == BatchCase::Wait) {
@@ -1801,6 +1821,7 @@ TEST(me_campaign_slice_keeps_binding_private) { batch_case(BatchCase::Slice, 4);
 TEST(me_campaign_slice_keeps_startup_eligible_after_long_bind) { batch_case(BatchCase::Slice, 12); }
 TEST(me_campaign_preparation_waits_for_a_tick_with_room) { batch_case(BatchCase::Room); }
 TEST(me_campaign_bind_begins_in_the_visit_of_the_transfer) { batch_case(BatchCase::Visit); }
+TEST(me_campaign_requested_level_stays_in_a_room_that_nearly_holds_its_time) { batch_case(BatchCase::Share); }
 TEST(me_campaign_budget_rises_while_the_game_waits) { batch_case(BatchCase::Wait); }
 TEST(me_campaign_private_preparation) { batch_case(BatchCase::Ahead); }
 TEST(me_campaign_prepared_code_gets_its_final_slots) {
