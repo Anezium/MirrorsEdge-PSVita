@@ -173,16 +173,13 @@ struct Modifier : TextLook {
     using TextLook::TextLook;
     bool apply(Runtime& r, const Writer& writer, const Chunk& chunk) {
         const auto field = narrow(chunk.field);
-        if (chunk.store == u"Styles") {  // 0x00c50ea0
-            if (field == "/") return close_style(), true;
-            StyleValue style;
-            return style_named(r, writer, field, style) && open_style(style);
-        }
-        if (chunk.store == u"Fonts") {  // 0x00cb5b40
-            if (field == "/") return close_font(), true;
-            auto* font = r.world.linker().find(field);
-            return apt::is_a(font, "Font") && (open_font(font), true);
-        }
+        if (chunk.store == u"Styles")
+            return style_markup(field, [&](const std::string& name, StyleValue& out) { return style_named(r, writer, name, out); });
+        if (chunk.store == u"Fonts")
+            return font_markup(field, [&](const std::string& name) {
+                auto* font = r.world.linker().find(name);
+                return apt::is_a(font, "Font") ? font : nullptr;
+            });
         return chunk.store == u"Color" && color(field);
     }
 };
@@ -417,6 +414,21 @@ bool TextLook::open_style(const StyleValue& style) {  // 0x00ca9ae0
     groups.push_back({style, {}});
     now = style;
     return true;
+}
+bool TextLook::style_markup(const std::string& field, const std::function<bool(const std::string&, StyleValue&)>& find) {  // 0x00c50ea0
+    if (field.empty()) return false;
+    if (field == "/") return close_style(), true;
+    StyleValue style;
+    if (!find(field, style) || !style.data) return false;  // no such style, or nothing in it for this state
+    open_style(style);
+    return true;  // also when it was open
+}
+bool TextLook::font_markup(const std::string& field, const std::function<Object*(const std::string&)>& find) {  // 0x00cb5b40
+    if (field.empty()) return false;
+    if (field == "/") return close_font(), true;
+    auto* font = find(field);
+    if (font) open_font(font);
+    return font != nullptr;
 }
 void TextLook::close_style() {  // 0x00cabc30
     if (groups.size() < 2) return;

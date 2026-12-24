@@ -208,16 +208,30 @@ int ui_text_store_bench(Linker& linker, uint32_t seed, int count) {
         ui::TextLook look(style(0));
         std::printf("look\n");
         for (int step = 0; step < 40; ++step) {
-            const uint32_t what = dice(7), number = 1 + dice(5);
+            const uint32_t what = dice(9), number = 1 + dice(5);
             std::string field;
+            int done = 1;
             if (what < 2) look.open_style(style(number));
             else if (what == 2) look.close_style();
             else if (what < 5) look.open_font(reinterpret_cast<Object*>(things + 110 + number));
             else if (what == 5) look.close_font();
-            else look.color(field = pieces(8));
+            else if (what == 6) look.color(field = pieces(8));
+            else {  // a number is a name here: 1 to 5 are there, 6 is a style without data for the state
+                static const char* const kFields[] = {"/", "/", "1", "2", "3", "4", "5", "6", "7", "", "None"};
+                field = pick(kFields);
+                const uint32_t known = field.size() == 1 && field[0] >= '1' && field[0] <= '6' ? uint32_t(field[0] - '0') : 0;
+                if (what == 7)
+                    done = look.style_markup(field, [&](const std::string&, ui::StyleValue& out) {
+                        out = style(known);
+                        if (known == 6) out.data = nullptr;
+                        return known != 0;
+                    });
+                else
+                    done = look.font_markup(field, [&](const std::string&) { return known && known < 6 ? reinterpret_cast<Object*>(things + 110 + known) : nullptr; });
+            }
             std::printf("change\t%u\t%u\t'%s", what, number, field.c_str());
             for (const float part : look.now.text_color) std::printf("\t%u", bits(part));
-            std::printf("\t%d\n", int(reinterpret_cast<uint8_t*>(look.now.font) - things));
+            std::printf("\t%d\t%d\n", int(reinterpret_cast<uint8_t*>(look.now.font) - things), done);
         }
     }
     return 0;
