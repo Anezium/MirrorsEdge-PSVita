@@ -175,6 +175,7 @@ def release(config, commit):
     out, logs, receipt_path = Path(config["out"]).expanduser(), work / "logs", work / "receipt.json"
     logs.mkdir(parents=True, exist_ok=True)
     receipt_path.unlink(missing_ok=True)  # an interrupted run leaves no receipt
+    (work / "tests.json").unlink(missing_ok=True)
     for name in (RECEIPT, MANIFEST):
         (out / name).unlink(missing_ok=True)
     full = export(str(Path(config["repo"]).expanduser()), commit, work / "src")
@@ -229,6 +230,11 @@ def release(config, commit):
                 receipt["gates"].append(job.result())
             except Refused as e:
                 red.append(str(e))
+    tests = work / "tests.json"  # the programs that ran the cases, linked by the recipe from this commit
+    if tests.is_file():
+        receipt["tests"] = json.loads(tests.read_text(encoding="utf-8"))
+        if receipt["tests"]["commit"] != full:
+            red.append(f"the test programs are of {receipt['tests']['commit'][:12]}")
     # The verdict also names what each red gate hides, so it comes before the refusal.
     verdict = commit_gate.check(game, work, src, config, gates=[g["name"] for g in receipt["gates"]])
     if "needs" in config:

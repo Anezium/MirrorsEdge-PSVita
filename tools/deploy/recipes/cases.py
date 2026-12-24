@@ -2,12 +2,15 @@
 
     cases.py EXPECTED.tsv WORK PROGRAM_FOLDER...
 
-Outputs go to WORK/cases/<program>/<case>.txt. The first program folder that holds a program is used. When the
-same commit runs again, the output of a case that failed before moves to WORK/first-failures: a retry that
-passes does not hide it. A case that fails runs once more at the end, with nothing beside it, into WORK/alone: some
+Outputs go to WORK/cases/<program>/<case>.txt. The first program folder that holds a program is used, and it must be
+the program that WORK/tests.json names (relink.py --tests): a program of another commit runs nothing. When the same
+program of the same commit runs again, the output of a case that failed before moves to WORK/first-failures: a retry
+that passes does not hide it. Notes about another program say nothing about this one: they go, and their names are printed. A case that fails runs once more at the end, with nothing beside it, into WORK/alone: some
 runs depend on how fast a streamed level arrives. The gate prints both results and stays red. TEST_JOBS is the number of processes, TEST_TIMEOUT the seconds for one case.
 """
 import concurrent.futures
+import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -18,29 +21,51 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from gates import commit, plan  # noqa: E402
 
 
-def keep_failures(work, sha):
-    done, mark = work / "cases", work / "cases.commit"
-    if mark.is_file() and mark.read_text().strip() == sha:
-        for path in done.glob("*/*.txt"):
-            first = work / "first-failures" / path.parent.name / path.name
-            if commit.judge_output(plan.read(path), path.stem) == "FAIL" and not first.exists():
-                first.parent.mkdir(parents=True, exist_ok=True)
-                path.replace(first)
-    else:
-        shutil.rmtree(work / "first-failures", ignore_errors=True)
+def keep_failures(work, tests):
+    done, notes, mark = work / "cases", work / "first-failures", work / "cases.commit"
+    try:
+        before = json.loads(mark.read_text())
+    except (OSError, ValueError):  # no run before, or one that noted its commit only
+        before = {}
+    same = {p for p, sha in tests["programs"].items()
+            if before.get("commit") == tests["commit"] and before["programs"].get(p) == sha}
+    for path in done.glob("*/*.txt"):
+        first = notes / path.parent.name / path.name
+        if path.parent.name in same and commit.judge_output(plan.read(path), path.stem) == "FAIL" and not first.exists():
+            first.parent.mkdir(parents=True, exist_ok=True)
+            path.replace(first)
+    for path in sorted(notes.glob("*/*.txt")):
+        if path.parent.name not in same:
+            print(f"{path.parent.name}/{path.stem}: the first failure was of another program or commit, note removed")
+            path.unlink()
     shutil.rmtree(done, ignore_errors=True)
-    mark.write_text(sha)
+    mark.write_text(json.dumps(tests))
+
+
+def programs(work, sha, rows, folders):
+    """{program: path} of the test programs of this commit. Another program ends the run."""
+    tests = json.loads((work / "tests.json").read_text())
+    if tests["commit"] != sha:
+        sys.exit(f"the test programs are of {tests['commit'][:12]}, the plan is of {sha[:12]}")
+    found = {}
+    for name in sorted({r["id"].split("/")[1] for r in rows if r["kind"] == "case"}):
+        path = next((f / name for f in folders if (f / name).is_file()), None)
+        if path and hashlib.sha256(path.read_bytes()).hexdigest() != tests["programs"].get(name):
+            sys.exit(f"{path} is not the program that was linked from {sha[:12]}")
+        found[name] = path
+    return tests, found
 
 
 def main():
     work, folders = Path(sys.argv[2]), [Path(p) for p in sys.argv[3:]]
     sha, rows = plan.load(sys.argv[1])
-    keep_failures(work, sha)
+    tests, paths = programs(work, sha, rows, folders)
+    keep_failures(work, tests)
     limit = float(os.environ.get("TEST_TIMEOUT", 1500))
 
     def one(row, folder="cases"):
         _, program, case = row["id"].split("/")
-        path = next((f / program for f in folders if (f / program).is_file()), None)
+        path = paths[program]
         if not path:
             return "no program"
         out = work / folder / program / (case + ".txt")
