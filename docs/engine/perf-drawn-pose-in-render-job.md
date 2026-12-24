@@ -3,7 +3,7 @@ title: Evaluate the poses of the drawn characters in the render job
 kind: perf
 scope: engine-in-game-file
 status: host-proven
-commits: [33cd4d70]
+commits: [33cd4d70, 342af09e]
 files: [src/core/drawn_poses.cpp, src/core/drawn_poses.h, src/core/pose_plan.cpp, src/core/animtree.cpp, src/vita/me_sp01_vita.cpp, tools/me_auto_player.cpp]
 games: [Mirror's Edge]
 ---

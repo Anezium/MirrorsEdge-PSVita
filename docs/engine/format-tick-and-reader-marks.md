@@ -3,7 +3,7 @@ title: Marks of a long tick, of the lock waits and of the level readers
 kind: format
 scope: engine
 status: host-proven
-commits: [672810bc, dd0fe800, 848e1fa5]
+commits: [672810bc, dd0fe800, 848e1fa5, c2d05d01, 5f147830]
 files: [src/core/async_package_loader.cpp, src/core/async_package_loader.h, src/core/level_stream_gate.h, src/core/streaming.cpp, src/core/thread_layout.cpp, src/core/thread_layout.h, src/vita/level_resident.cpp, src/vita/level_resident.h, src/vita/lock_waits.cpp, src/vita/lock_waits.h, src/vita/me_sp01_vita.cpp, src/vita/scene_app.cpp, tests/unit/test_lock_retry.cpp, tests/unit/test_level_resident_faults.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
@@ -43,6 +43,11 @@ readers slow the bind.
 `lock_retry.flag`, off by default. When another thread holds the heap, the game thread tries again for up to 50 us before it
 sleeps. The 50 us are a guess. It works from the first recorded frame on, like the marks. It can help only when the holder
 runs on another core.
+
+Vita, MEASURED, trial 12, run 2, 24 December, 2,700 ticks from `Office_AfterCS`, three launches with the flag and three
+without. It stays off: no median, p90 or time under 20 FPS changes by more than twice the spread of identical launches.
+Time under 20 FPS 2.05 to 2.16 % with it, 2.24 to 2.39 % without (spread 0.15). Picture 1952 takes 47 ms with it and 65 to 85 ms without,
+and one of its three launches has a picture of 157 ms.
 
 ## Why it is safe
 The marks change no state of the game. A lock taken by the first try is the lock that the real call would have taken, and

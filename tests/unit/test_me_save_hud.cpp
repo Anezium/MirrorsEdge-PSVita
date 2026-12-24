@@ -605,19 +605,20 @@ TEST(me_save_profile_loads_after_the_program_ends_at_any_step) {
 
 #ifndef _WIN32
 TEST(card_log_keeps_the_last_lines_of_a_program_that_dies) {
-    for (const int way : {0, 1, 2}) {
+    for (const int way : {0, 1, 2, 3, 4, 5}) {  // from 3 on the thread of the card has nothing else to do
         amrtest::TempDir root("card-last-XXXXXX");
         const auto path = root.path + "/boot.log";
         const pid_t child = fork();
         if (!child) {
             std::fclose(stderr);
             new (&CardWriter::shared()) CardWriter;  // a fork has no thread of its parent
+            card_log_gather_ms = 60000;  // the end of the program must not wait for it
             std::FILE* log = open_card_log(path.c_str(), "a");
             keep_last_lines(log);
-            CardWriter::shared().post([] { std::this_thread::sleep_for(std::chrono::milliseconds(50)); });
+            if (way < 3) CardWriter::shared().post([] { std::this_thread::sleep_for(std::chrono::milliseconds(50)); });
             std::fprintf(log, "the last line\n");
-            if (way == 0) std::abort();
-            if (way == 1) [] () noexcept { throw std::runtime_error("nobody catches it"); }();
+            if (way % 3 == 0) std::abort();
+            if (way % 3 == 1) [] () noexcept { throw std::runtime_error("nobody catches it"); }();
             std::thread([] { throw std::runtime_error("on another thread"); }).join();
             _exit(0);
         }
@@ -628,6 +629,52 @@ TEST(card_log_keeps_the_last_lines_of_a_program_that_dies) {
     }
 }
 #endif
+
+TEST(card_log_gathers_lines_and_never_keeps_them) {
+    amrtest::TempDir root("card-gather-XXXXXX");
+    const auto path = root.path + "/boot.log";
+    const auto now = [] { return std::chrono::steady_clock::now(); };
+    const auto on_card = [&] { return read_bytes(path).size(); };
+    const auto until = [&](size_t size) {
+        const auto start = now();
+        while (on_card() < size && now() - start < std::chrono::seconds(20)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return on_card() >= size;
+    };
+    struct Restore { unsigned ms = card_log_gather_ms; ~Restore() { card_log_gather_ms = ms; } } restore;
+    std::FILE* log = open_card_log(path.c_str(), "a");
+    CHECK(log != nullptr);
+    if (!log) return;
+    card_log_gather_ms = 60000;
+    std::fprintf(log, "one\n");
+    std::fprintf(log, "two\n");
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK_EQ(on_card(), size_t(0));
+    // Who waits for the card gets the lines at once.
+    const auto start = now();
+    CHECK(finish_card_log(log, 5000));
+    CHECK(now() - start < std::chrono::seconds(5));
+    CHECK_EQ(on_card(), size_t(8));
+    // So does another job, and it finds them on the card.
+    std::fprintf(log, "three\n");
+    size_t before_save = 0;
+    CardWriter::shared().post([&] { before_save = on_card(); });
+    CHECK(CardWriter::shared().wait(5000));
+    CHECK_EQ(before_save, size_t(14));
+    // A full block does not wait.
+    const std::string wide(16 << 10, 'w');
+    std::fprintf(log, "%s\n", wide.c_str());
+    CHECK(until(14 + wide.size()));
+    CHECK(finish_card_log(log, 5000));
+    // The last line before a silence comes by itself.
+    const size_t size = on_card();
+    card_log_gather_ms = 30;
+    std::fprintf(log, "four\n");
+    CHECK(until(size + 5));
+    card_log_gather_ms = 60000;
+    std::fprintf(log, "five\n");
+    CHECK_EQ(std::fclose(log), 0);
+    CHECK_EQ(on_card(), size + 10);
+}
 
 TEST(card_log_prints_without_the_card_and_loses_no_line) {
     amrtest::TempDir root("card-log-XXXXXX");

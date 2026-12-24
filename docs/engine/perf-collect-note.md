@@ -2,8 +2,8 @@
 title: Collect destroyed actors from a note, not from a search
 kind: perf
 scope: engine
-status: host-proven
-commits: [057a8b6d]
+status: vita-measured
+commits: [057a8b6d, 1c9c9641]
 files: [src/core/dead_actors.cpp, src/core/world.cpp, src/core/world.h, src/core/vm.h, src/vita/me_main.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
@@ -41,6 +41,21 @@ took 27.4 ms after the policemen of `Escape_Off_Spt`.
 
 Same binary on the host, new and old arm at the same time, two rounds. Both arms of `rule-collect-destroyed-actors` are
 in it: about 670 us of the first line come from the seven policemen that a sound no longer holds.
+
+### Vita, trial 12
+MEASURED, trial 12, run 2, 24 December, 2,700 ticks from the checkpoint `Office_AfterCS`, three launches with `collect_slow.flag`, `events_slow.flag` and `leave_slow.flag` and
+three without. The spread is the largest difference between launches of the same arm. A change under twice the spread is
+"not proven". The three changes were measured together: this one, [the events](perf-destroy-events.md) and [the lists](perf-destroy-lists.md).
+
+| Figure | Before | Change | Spread |
+| --- | --- | --- | --- |
+| Frames 1700 to 1715, tick, total | 428 ms | -38 ms | 3 ms |
+| The same frames, time on screen, total | 600 ms | -48 ms | 0.5 ms |
+| Frames 2555 to 2570, tick, total | 354 ms | -31 ms | 1 ms |
+| The same frames, time on screen, total | 534 ms | 0 ms | 0.4 ms |
+| Frames 960 to 975, tick, total | 371 ms | -8 ms | 2 ms |
+| Whole window, tick, median and p90 | 19.34 and 30.18 ms | not proven | 0.08 and 0.14 ms |
+| Worst second | 22.2 to 22.3 FPS | 23.5 to 23.6 FPS | 0.1 FPS |
 
 ## Limits and reuse
 `collect_slow.flag` on the Vita and `ME_COLLECT_SLOW` on the host search and copy as before.

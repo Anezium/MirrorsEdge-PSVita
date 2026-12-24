@@ -109,9 +109,9 @@ public:
     void lock() { sceKernelLockMutex(mutex_, 1, nullptr); }
     void unlock() { sceKernelUnlockMutex(mutex_, 1); }
     void signal(bool producer = false) { sceKernelSignalSema(producer ? space_ : work_, 1); }
-    bool wait_releasing(bool producer = false, bool timed = false) {
+    bool wait_releasing(bool producer = false, bool timed = false, unsigned limit_us = 10000) {
         unlock();
-        SceUInt timeout = timed ? 10000 : 20000;
+        SceUInt timeout = timed ? limit_us : 20000;
         const int rc = sceKernelWaitSema(producer ? space_ : work_, 1,
                                          two_way_ && !timed ? nullptr : &timeout);
         lock();
@@ -143,11 +143,11 @@ public:
     void lock() { mutex_.lock(); }
     void unlock() { mutex_.unlock(); }
     void signal(bool producer = false) { (producer ? space_ : work_).notify_all(); }
-    bool wait_releasing(bool producer = false, bool timed = false) {
+    bool wait_releasing(bool producer = false, bool timed = false, unsigned limit_us = 10000) {
         std::unique_lock<std::mutex> guard(mutex_, std::adopt_lock);
         auto& cv = producer ? space_ : work_;
         if (!timed) cv.wait(guard);
-        const bool timeout = timed && cv.wait_for(guard, std::chrono::milliseconds(10)) ==
+        const bool timeout = timed && cv.wait_for(guard, std::chrono::microseconds(limit_us)) ==
                                       std::cv_status::timeout;
         guard.release();
         return timeout;

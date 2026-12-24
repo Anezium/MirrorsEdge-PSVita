@@ -3,7 +3,7 @@ title: Find names and fields of a literal by its address
 kind: perf
 scope: engine
 status: vita-measured
-commits: [904c1c24, d7b4e702, 40509317, 549069bd]
+commits: [904c1c24, d7b4e702, 40509317, 549069bd, 02619e15]
 files: [src/core/literal.h, src/core/names.h, src/core/particle_source.h, src/core/world.cpp, src/core/world.h, src/core/linker.cpp, src/core/linker.h, tests/unit/test_player.cpp, tests/unit/test_vm.cpp]
 games: [Mirror's Edge, Alice]
 ---

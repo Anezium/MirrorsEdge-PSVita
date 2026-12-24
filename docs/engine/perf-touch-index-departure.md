@@ -2,7 +2,7 @@
 title: Release only the actors that leave from the touch index
 kind: perf
 scope: engine
-status: host-proven
+status: vita-measured
 commits: [c974f13d, 35443559, f6f78556, 3eaafcfd]
 files: [src/core/linker.h, src/core/linker.cpp, src/core/actor_collision.h, src/core/actor_collision.cpp, src/core/world.cpp, src/core/kismet.cpp, src/vita/me_main.cpp, tests/unit/test_actor_collision.cpp]
 games: [Mirror's Edge]
@@ -46,7 +46,23 @@ The departure itself pays 0.10 to 0.45 for the release.
 
 COMPUTED at 5.4 ms per million: 13 to 23 ms less in each of the six frames, before the cost of the release.
 
-Vita: not measured.
+### Vita, trial 12
+MEASURED, trial 12, run 2, 24 December, 2,700 ticks from the checkpoint `Office_AfterCS`, three launches with `arrival_index_slow.flag` and `departure_index_slow.flag` and
+three without. The spread is the largest difference between launches of the same arm. A change under twice the spread is
+"not proven". The two changes were measured together: this one and [the arrivals](perf-touch-index-arrival.md).
+"Held at 30" is the share of play time in seconds with 29 pictures or more.
+
+| Figure | Before | Change | Spread |
+| --- | --- | --- | --- |
+| Frames 1680 to 2000 (levels leave and arrive), collision, total | 932 ms | -277 ms | 5 ms |
+| The same frames, tick, total | 5,550 ms | -287 ms | 40 ms |
+| The same frames, time on screen, total | 11,109 ms | -162 ms | 33 ms |
+| Longest picture of these frames | 110 to 116 ms | 97 to 98 ms | 6 ms |
+| Whole window, collision, own time, p90 | 8.92 ms | -0.28 ms | 0.06 ms |
+| Whole window, tick, p90 | 30.58 ms | -0.14 ms, not proven | 0.16 ms |
+| Whole window, picture interval, p90 | 35.80 ms | -0.06 ms, not proven | 0.13 ms |
+| Worst second | 22.4 to 22.8 FPS | 23.5 to 23.6 FPS | 0.4 FPS |
+| Held at 30 | 94.0 to 94.8 % | 95.7 to 95.9 % | 0.8 %, not proven |
 
 ## Limits and reuse
 The actor lists of the traces are made again after a departure, 0.14 to 0.39 million. After a spawn or a destroy they
