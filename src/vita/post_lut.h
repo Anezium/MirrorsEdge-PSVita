@@ -103,7 +103,9 @@ public:
         };
         const bool shared[] = {false, same_levels(1), same_levels(2)};
         const MePostCurve curve(s);
+        // Says too which channels are cut, at black or at white: a line may not cross the bend there.
         const auto row = [&](unsigned i, float out[3]) {
+            unsigned cut = 0;
             const float linear = xbox_gamma_to_linear_fast(float(i) / (size - 1)) * peak;
             float first = 0;
             for (int k = 0; k < 3; ++k) {
@@ -111,24 +113,33 @@ public:
                 if (!shared[k]) {
                     x = me_level(s, linear, k);
                     if (fades) x = x * (1 - fade.amount) + fade.color[k] * fade.amount;
+                    cut |= (x >= 1 ? 1u : x <= .0001f ? 2u : 0u) << (2 * k);
                     x = std::pow(std::max(.0001f, x), 1.f / g);
                 }
                 if (k == 0) first = x;
                 out[k] = curve.evaluate(x, k);
             }
+            return cut;
+        };
+        const auto store = [&](unsigned i, const float value[3]) {
+            for (int k = 0; k < 3; ++k) data[i][k] = half(value[k]);
+            data[i][3] = half(1.f);
         };
         // A fade makes a new table in each frame: every entry in the dark, every eighth above it.
-        float at[3], next[3];
-        for (unsigned i = 0; i < size;) {
-            const unsigned step = fades && i >= 256 && i + 8 < size ? 8 : 1;
-            if (step == 1 || i == 256) row(i, at);
-            if (step > 1) row(i + step, next);
-            for (unsigned j = 0; j < step; ++j) {
-                for (int k = 0; k < 3; ++k) data[i + j][k] = half(j ? at[k] + (next[k] - at[k]) * (float(j) / float(step)) : at[k]);
-                data[i + j][3] = half(1.f);
+        const unsigned fine = fades ? 256 : size;
+        float at[3], next[3], mid[3];
+        for (unsigned i = 0; i < fine; ++i) row(i, at), store(i, at);
+        for (unsigned i = fine, cut = fine < size ? row(fine, at) : 0; i < size; i += 8) {
+            const unsigned after = row(std::min(i + 8, size - 1), next);
+            const bool line = after == cut && i + 8 < size;
+            store(i, at);
+            for (unsigned j = 1; j < 8; ++j) {
+                if (line) for (int k = 0; k < 3; ++k) mid[k] = at[k] + (next[k] - at[k]) * (float(j) / 8);
+                else row(i + j, mid);
+                store(i + j, mid);
             }
-            if (step > 1) std::copy_n(next, 3, at);
-            i += step;
+            std::copy_n(next, 3, at);
+            cut = after;
         }
         faded = fade;
         cached = s;

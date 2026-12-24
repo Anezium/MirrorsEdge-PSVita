@@ -3,7 +3,7 @@ title: The fade of the camera is a part of the colour table, and costs the GPU n
 kind: rule
 scope: engine
 status: host-proven
-commits: []
+commits: [c0ad98fc]
 files: [src/vita/post_lut.h, src/vita/render.h, src/core/me_world.cpp]
 games: [Mirror's Edge]
 ---
@@ -21,7 +21,8 @@ the display gamma and the colour curves. A sheet would darken the middle tones t
 - The PC cuts at white after the mix, so a light at twice white is still white in a half fade to black. The table now
   holds more light during a fade: the scene is stored lower by `1 / (1 - amount)`, 16 times at most. The table then
   multiplies by `1 - amount`, so no step is lost in the dark.
-- A fade makes a new table in each frame. Above entry 256 it computes every eighth entry and fills the others by lines.
+- A fade makes a new table in each frame. Above entry 256 it computes every eighth entry and fills the others by lines, but where
+  a channel gets cut at black or at white.
 
 ## Why it is safe
 At amount 0 the table is the same, bit for bit, and no code of the frame changes. The table is replaced after
@@ -29,10 +30,11 @@ At amount 0 the table is the same, bit for bit, and no code of the frame changes
 
 ## Proof
 `me_transfer_camera_fade_is_in_the_colour_table`: three colours, seven amounts and 2001 lights up to the most that the
-table holds, against the formula of the PC: WORST of 255 at most. Without a fade: the same bytes.
+table holds, against the formula of the PC: 0.46 of 255 at most up to 90 %, as
+without a fade, and 1.05 at 97 % black. Without a fade: the same bytes.
 
 ## Cost
-GPU: none. CPU: none without a fade. During a fade, one table in each frame: 736 entries of 4096. The time on the console
+GPU: none. CPU: none without a fade. During a fade, one table in each frame: about 740 entries of 4096. The time on the console
 is not measured.
 
 ## Limits and reuse
