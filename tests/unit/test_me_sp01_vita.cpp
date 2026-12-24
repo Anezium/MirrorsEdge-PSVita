@@ -127,11 +127,11 @@ bool tick_until_sp01_levels(Sp01VitaSession& session, const sp01::Levels& want) 
     return false;
 }
 
-void lethal_damage(World& w, Object* victim) {
+void lethal_damage(World& w, Object* victim, const char* kind = "Engine.DamageType") {
     CHECK(w.event_parms(victim, "TakeDamage", [&](Function* fn, uint8_t* args) {
         const int damage = 10000;
         const Vec3 loc = w.get_vec(victim, "Location");
-        Object* type = w.linker().find_class("Engine.DamageType");
+        Object* type = w.linker().find_class(kind);
         for (auto* p : fn->own_props) {
             const auto key = names().str(p->name);
             if (key == "Damage" || key == "DamageAmount") std::memcpy(args + p->offset, &damage, sizeof damage);
@@ -10432,7 +10432,11 @@ TEST(me_flight_a_missed_disarm_carries_her_forward) {
         game.ticks(1);
     }
     std::printf("    %d ticks: %.2f forward, %.2f right, %.2f up, then state %d\n", missed, double(forward), double(side), double(up), game.move());
-    CHECK(forward > 20.f);
+    // The PC with the same call (recording of 24 Dec 2026, 30 Hz): 45.54 forward and nothing else, 23 ticks in the move.
+    CHECK_NEAR(forward, 45.54f, .02f);
+    CHECK_NEAR(side, 0.f, .02f);
+    CHECK_NEAR(up, 0.f, .02f);
+    CHECK(missed >= 22 && missed <= 24);
     CHECK_EQ(game.move(), 1);
 }
 
@@ -10587,4 +10591,259 @@ TEST(me_flight_a_flash_does_not_pass_a_wall) {
     CHECK(away > 0 && away < seen);
     CHECK(walled == 0);
     check_no_script_gap(w);
+}
+
+namespace {
+// A move whose clip carries her: where it takes her, in the frame she starts it in.
+struct Carried {
+    FlightLift& game;
+    Vec3 from{};
+    float yaw = 0;
+    float forward = 0, right = 0, up = 0;
+    int ticks = 0;
+
+    explicit Carried(FlightLift& g) : game(g) { start(); }
+    void start() {
+        from = game.w.get_vec(game.pawn(), "Location");
+        std::printf("    from %.4f %.4f %.4f\n", double(from.x), double(from.y), double(from.z));
+        yaw = game.w.get_rot(game.pawn(), "Rotation").yaw * (3.14159265f / 32768.f);
+        ticks = 0;
+    }
+    void look(Object* pawn) {
+        const auto at = game.w.get_vec(pawn, "Location");
+        forward = (at.x - from.x) * std::cos(yaw) + (at.y - from.y) * std::sin(yaw);
+        right = (at.y - from.y) * std::cos(yaw) - (at.x - from.x) * std::sin(yaw);
+        up = at.z - from.z;
+    }
+    void print(const char* what, Object* pawn) const {
+        auto& w = game.w;
+        auto* mesh = w.get_object(pawn, "Mesh");
+        const auto v = w.get_vec(mesh, "RootMotionVelocity");
+        std::string clip;
+        for (const char* key : {"CustomCannedNode1p", "CustomFullBodyNode1p", "CustomFullBodyDirNode1p"})
+            if (auto* slot = w.get_object(pawn, key))
+                if (auto* tree = animtree_runtime_for_object(w, slot)) clip += " " + names().str(tree->played_animation(slot));
+        std::printf("    %s %3d: %7.2f forward %7.2f right %7.2f up, turned %6d, move %d, physics %d, root mode %d speed %.0f %.0f %.0f,%s\n", what,
+                    ticks, double(forward), double(right), double(up),
+                    int(int16_t(w.get_rot(pawn, "Rotation").yaw - int(yaw * 32768.f / 3.14159265f))), w.get_byte(pawn, "MovementState"),
+                    w.get_byte(pawn, "Physics"), w.get_byte(mesh, "RootMotionMode"), double(v.x), double(v.y), double(v.z), clip.c_str());
+    }
+};
+void set_move(World& w, Object* pawn, uint8_t move) {
+    w.event_parms(pawn, "SetMove", [move](Function* fn, uint8_t* args) {
+        for (Property* p : fn->own_props)
+            if ((p->prop_flags & CPF_Parm) && names().str(p->name) == "NewMove") args[p->offset] = move;
+    });
+}
+}  // namespace
+
+// TdMove_MeleeAirAbove.PlayCannedAnim: the kick on the head of a policeman below her takes her over him to the ground.
+TEST(me_flight_the_kick_from_above_carries_her_down) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_SP01_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_SP01_STAGE"); return; }
+    Sp01VitaSession session;
+    Sp01VitaOptions opt;
+    opt.root = data;
+    opt.stage = stage;
+    opt.language = "FRA";
+    std::string why;
+    SceneData zone;
+    if (!session.boot(opt, why) || !session.start(why) || !session.advance_to_playable_start(why) ||
+        !session.resume_checkpoint("Rooftop_Action", why) ||
+        !load_scene_file(session.zone_scene_path(Sp01RenderZone::Zone2), &zone, &why) ||
+        !session.commit_zone_swap(Sp01RenderZone::Zone2, SceneBindingPlan(zone.bindings), why) || !session.load_characters(why))
+        throw std::runtime_error(why);
+    FlightLift game{session};
+    game.ticks(20);
+    auto& w = game.w;
+    w.set_bool(game.pc, "bGodMode", true);
+    for (auto* o : w.linker().objects())
+        if (o && o->export_index + 1 == 8162 && o->package && o->package->name() == "Edge_Pt2_Spt")
+            CHECK(w.kismet()->activate_input(o, 0));
+    game.ticks(30);
+    Object* cop = nullptr;
+    for (const auto& pair : w.kismet()->spawned())
+        if (w.is_live(pair.pawn) && apt::is_a(pair.pawn, "TdBotPawn"))
+            if (const auto at = w.get_vec(pair.pawn, "Location"); std::hypot(at.x + 8947.f, at.y + 2016.f) < 60) cop = pair.pawn;
+    // The policeman of the recording stands beside the stairs. She is right over him.
+    if (cop) {
+        w.set_vec(cop, "Location", {-8947.0166f, -2016.0844f, 7261.f});
+        w.set_rot(cop, "Rotation", {0, 32407, 0});
+    }
+    CHECK(cop != nullptr);
+    if (!cop) return;
+    game.put({-8947.0166f, -2016.0844f, 7451.f}, -384);  // 190 over him
+    auto* pawn = game.pawn();
+    auto* move = apt::property(pawn, "Moves").element(82).object();
+    CHECK(move != nullptr);
+    if (!move) return;
+    w.set_object(move, "TargetPawn", cop);
+    set_move(w, pawn, 82);
+    // The PC with the same calls over PatrolCop_4 of Rooftop_Action (recording of 24 Dec 2026, 30 Hz): where the clip has
+    // taken her after each of its ticks, forward, right and up.
+    const Vec3 pc[]{
+        {-1.38f, -0.00f, 0.00f}, {-4.11f, -0.00f, 0.00f}, {-6.19f, -0.01f, 0.00f}, {-5.63f, 0.01f, -0.71f}, {-0.42f, 0.21f, -7.33f}, {9.64f, 0.58f, -20.16f},
+        {22.86f, 1.06f, -37.03f}, {38.22f, 1.09f, -56.63f}, {54.78f, 1.13f, -77.73f}, {71.59f, 1.16f, -99.08f}, {87.69f, 1.19f, -119.46f}, {102.14f, 1.22f, -137.63f},
+        {114.65f, 1.24f, -154.20f}, {125.54f, 1.26f, -169.38f}, {134.80f, 1.28f, -179.94f}, {142.33f, 1.29f, -180.15f}, {144.77f, 0.58f, -180.62f}, {143.32f, -0.43f, -180.63f},
+        {142.62f, -0.82f, -180.63f}, {142.56f, -0.92f, -180.63f}, {142.54f, -0.94f, -180.63f}, {142.55f, -0.92f, -180.63f}, {142.59f, -0.87f, -180.63f}, {142.63f, -0.81f, -180.63f},
+        {142.67f, -0.75f, -180.63f}, {142.70f, -0.72f, -180.63f}, {142.66f, -0.71f, -180.63f}, {142.53f, -0.71f, -180.63f}, {142.29f, -0.71f, -180.63f}, {141.97f, -0.71f, -180.63f},
+        {141.57f, -0.71f, -180.63f}, {141.11f, -0.71f, -180.63f}, {140.62f, -0.71f, -180.63f}, {140.10f, -0.72f, -180.63f}, {139.57f, -0.72f, -180.63f}, {139.05f, -0.72f, -180.63f},
+        {138.55f, -0.72f, -180.63f}, {138.10f, -0.72f, -180.63f}, {137.70f, -0.72f, -180.63f}, {137.37f, -0.72f, -180.63f}, {137.13f, -0.72f, -180.63f}, {136.99f, -0.72f, -180.63f},
+        {136.98f, -0.72f, -180.63f}, {137.10f, -0.72f, -180.63f}, {137.37f, -0.72f, -180.63f}, {137.81f, -0.72f, -180.63f}, {138.44f, -0.72f, -180.63f}, {139.27f, -0.72f, -180.63f},
+        {140.31f, -0.72f, -180.63f}, {141.59f, -0.71f, -180.63f}, {143.26f, -0.71f, -180.63f}, {145.88f, -0.71f, -180.63f}, {149.73f, -0.70f, -180.63f}, {154.58f, -0.69f, -180.63f},
+        {160.23f, -0.68f, -180.63f}, {165.56f, -0.54f, -179.73f}, {165.71f, 0.44f, -179.73f}, {165.89f, 1.52f, -179.73f}, {166.11f, 2.68f, -179.73f}, {166.35f, 3.87f, -179.73f},
+        {166.59f, 4.94f, -179.73f}, {166.59f, 4.94f, -179.73f}, {166.59f, 4.94f, -179.73f}, {166.59f, 4.94f, -179.73f}, {166.59f, 4.94f, -179.73f}, {166.59f, 4.94f, -179.73f}};
+    game.ticks(3);
+    Carried way(game);
+    int played = 0;
+    for (; way.ticks < 120 && (way.ticks < 3 || game.move() == 82); ++way.ticks) {
+        game.ticks(1);
+        auto* slot = w.get_object(pawn, "CustomFullBodyNode1p");
+        if (!played && animtree_runtime_for_object(w, slot)->played_animation(slot) != names().make("MarioMove")) continue;
+        if (!played++) {  // the clip moves her from the next tick on
+            way.from = w.get_vec(pawn, "Location");
+            continue;
+        }
+        way.look(pawn);
+        way.print("kick", pawn);
+        if (played > 51) continue;  // the next policeman stops her
+        const auto& at = pc[played - 2];
+        CHECK_NEAR(way.forward, at.x, .2f);
+        CHECK_NEAR(way.right, at.y, 1.5f);
+        CHECK_NEAR(way.up, at.z, .2f);
+    }
+    std::printf("    %d ticks with the clip\n", played);
+    CHECK(played >= 64 && played <= 70);
+}
+
+// TdMove_AirBarge.PlayLanded: she runs out of the landing.
+TEST(me_flight_the_landing_of_an_air_barge_carries_her) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "after_intro_flight");
+    FlightLift game{session};
+    game.ticks(60);
+    auto& w = game.w;
+    auto* pawn = game.pawn();
+    game.put({17578.5059f, -7849.5947f, 12072.f}, 31844);  // the start of the recording
+    set_move(w, pawn, 85);
+    game.ticks(6);
+    w.event(apt::property(pawn, "Moves").element(85).object(), "PlayLanded");
+    // The PC with the same calls on the same floor (recording of 24 Dec 2026, 30 Hz): how far forward after each tick.
+    const float pc[]{0.00f, 10.37f, 23.21f, 34.46f, 49.15f, 62.15f, 71.61f, 79.51f, 86.67f, 93.28f, 99.53f, 105.60f, 111.57f, 117.34f, 122.86f, 128.29f, 133.78f};
+    Carried way(game);
+    for (; way.ticks < 90 && (way.ticks < 3 || game.move() == 85); ++way.ticks) {
+        game.ticks(1);
+        way.look(pawn);
+        way.print("land", pawn);
+        if (way.ticks < int(std::size(pc))) CHECK_NEAR(way.forward, pc[way.ticks], .1f);
+        CHECK_NEAR(way.right, 0.f, .1f);
+    }
+    CHECK_NEAR(way.forward, 133.78f, .1f);
+    CHECK(way.ticks >= 16 && way.ticks <= 18);
+}
+
+namespace {
+void death_carries_her(bool crouched) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "after_intro_flight");
+    FlightLift game{session};
+    game.ticks(60);
+    ConsolePad pad{game};
+    auto& w = game.w;
+    auto* pawn = game.pawn();
+    if (crouched) {
+        pad.frames(20, me_key::r);
+        CHECK_EQ(game.move(), 15);
+    }
+    Carried way(game);
+    way.print("start", pawn);
+    lethal_damage(w, pawn, "TdGame.TdDmgType_Bullet");
+    // Where she is `tick` ticks after the first one in which she flies: the PC with the same call, on the same floor
+    // (recordings of 24 Dec 2026, 30 Hz). All of it is to her right, the height does not change.
+    const std::map<int, float> pc = crouched ? std::map<int, float>{{1, .84f}, {5, 3.65f}, {10, 6.78f}, {15, 10.90f}, {65, 88.88f}}
+                                             : std::map<int, float>{{1, .60f}, {5, 2.76f}, {10, 5.47f}, {15, 9.10f}, {25, 18.69f},
+                                                                    {35, 42.48f}, {45, 64.60f}, {55, 64.73f}, {65, 62.52f}};
+    int flies = -1;
+    for (; way.ticks < 200; ++way.ticks) {
+        pad.frames(1, crouched ? uint32_t(me_key::r) : 0u);
+        if (game.pawn() != pawn || !w.is_live(pawn)) break;
+        way.look(pawn);
+        way.print("death", pawn);
+        if (flies < 0 && w.get_byte(pawn, "Physics") == 4) flies = way.ticks;
+        if (const auto at = pc.find(way.ticks - flies); flies >= 0 && at != pc.end()) CHECK_NEAR(way.right, at->second, .1f);
+    }
+    std::printf("    she flies from tick %d, a new pawn at tick %d\n", flies, way.ticks);
+    CHECK_NEAR(way.forward, 0.f, .1f);
+    CHECK_NEAR(way.right, crouched ? 88.88f : 62.52f, .1f);
+    CHECK_NEAR(way.up, 0.f, .1f);
+    CHECK(flies >= 14 && flies <= 16);
+    CHECK_EQ(way.ticks, 91);
+}
+}  // namespace
+// TdPlayerPawn.PlayDeathAnim: `die` and `diecrouch` move her as she falls.
+TEST(me_flight_a_death_on_her_feet_carries_her) { death_carries_her(false); }
+TEST(me_flight_a_death_crouched_carries_her) { death_carries_her(true); }
+
+// The clip of a death goes 65 to her right. Something solid there stops her: here the loose door of the office.
+TEST(me_flight_a_death_beside_something_solid_stays_on_her_side) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office");
+    FlightLift game{session};
+    auto& w = game.w;
+    auto* pawn = game.pawn();
+    game.ticks(240);  // the lift of the checkpoint carries her until it arrives
+    game.put({5349, 1624, 12815}, -3072);
+    game.ticks(25);
+    game.ticks(90, 0, true);
+    game.put(w.get_vec(pawn, "Location"), -3072 - 16384);  // the door is to her right now
+    game.ticks(20);
+    Carried way(game);
+    lethal_damage(w, pawn, "TdGame.TdDmgType_Bullet");
+    float most = 0;
+    int flies = 0;
+    for (; way.ticks < 200; ++way.ticks) {
+        game.ticks(1);
+        if (game.pawn() != pawn || !w.is_live(pawn)) break;
+        way.look(pawn);
+        way.print("beside", pawn);
+        flies += w.get_byte(pawn, "Physics") == 4;
+        most = std::max(most, way.right);
+    }
+    CHECK(flies > 50);
+    CHECK(most < 1.f);
+    CHECK_EQ(way.ticks, 91);
+}
+
+// Escape_Off.KActor_4, a door that lies in the office. A walk does not move it on the PC (recordings of 24 Dec
+// 2026): it stops her. A barge opens the gate of its script, which is another matter.
+TEST(me_flight_the_loose_door_of_the_office_stops_a_walk) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office");
+    FlightLift game{session};
+    auto& w = game.w;
+    auto* door = game.named("Escape_Off.TheWorld.PersistentLevel.KActor_4");
+    const auto place = w.get_vec(door, "Location");
+    const auto turn = w.get_rot(door, "Rotation");
+    CHECK(!w.get_bool(door, "bHidden"));
+    const auto walk = [&](Vec3 from, int yaw, Vec3 stop) {
+        game.put(from, yaw);
+        game.ticks(25);
+        game.ticks(90, 0, true);
+        const auto at = w.get_vec(game.pawn(), "Location");
+        std::printf("    stops at %.2f %.2f %.2f, PC %.2f %.2f\n", double(at.x), double(at.y), double(at.z), double(stop.x), double(stop.y));
+        CHECK_NEAR(at.x, stop.x, 2.f);
+        CHECK_NEAR(at.y, stop.y, 2.f);
+    };
+    walk({5349, 1624, 12815}, -3072, {5465.50f, 1588.65f, 0});
+    walk({5590, 1550, 12815}, 29674, {5554.18f, 1561.73f, 0});
+    const auto after = w.get_vec(door, "Location");
+    CHECK(after.x == place.x && after.y == place.y && after.z == place.z && w.get_rot(door, "Rotation").yaw == turn.yaw);
 }

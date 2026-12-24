@@ -1348,6 +1348,7 @@ struct AnimTreeRuntime::Impl {
         RootProps root;
         Property* leg_space = nullptr;
         Property* no_weapon_pose = nullptr;
+        Property* ignore_root_offset = nullptr;
         Property* camera_delta = nullptr;
     };
     std::vector<NodeProps> node_props;
@@ -2474,6 +2475,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
         if (im->td_bot || (im->td_player && im->new_poses)) {
             if (im->kinds[ni] == Kind::Sequence) {
                 im->node_props[ni].no_weapon_pose = prop(n, "bForceNoWeaponPose");
+                im->node_props[ni].ignore_root_offset = prop(n, "bIgnoreRootOffset");
                 im->node_props[ni].camera_delta = prop(n, "bDeltaCameraAnimation");
             }
             if (class_is(n, "TdAnimNodeWeaponPoseOffset") && get_name(n, "NodeName") == names().make("WeaponPoseOffset"))
@@ -5135,6 +5137,7 @@ struct ClipInputs {
     const float (*legs)[4] = nullptr;  // in the live node
     float prev_time = 0.f, applied_rate = 1.f;
     bool playback = false, turn = false;
+    bool less_first = false;  // bIgnoreRootOffset
     bool moves() const {
         return (pose.options[0] == 2 || pose.options[1] == 2 || pose.options[2] == 2 || turn) && prev_time != pose.time;
     }
@@ -5158,6 +5161,7 @@ ClipInputs clip_inputs(AnimTreeRuntime::Impl* im, int ni, const SeqBinding& entr
         pose.copy_from = im->eye_joint, pose.copy_to = im->camera_joint;
     in.prev_time = st.prev_time;
     in.applied_rate = st.applied_rate;
+    in.less_first = read_bool(node, im->node_props[size_t(ni)].ignore_root_offset);
     if (const Property* p = im->node_props[size_t(ni)].root_bone_option; p && node->props)
         std::memcpy(pose.options, node->props + p->offset, 3);
     const bool extract = pose.options[0] == 2 || pose.options[1] == 2 || pose.options[2] == 2;
@@ -5195,6 +5199,12 @@ ClipMotion clip_root_motion(AnimTreeRuntime::Impl* im, const ClipInputs& in) {
         const Vec3 last = pose.root_at(pose.length).pos, first = pose.root_at(0.0f).pos;
         delta = Vec3{last.x - start.x + end.x - first.x, last.y - start.y + end.y - first.y,
                      last.z - start.z + end.z - first.z};
+    }
+    // 0x00d052d0 takes the place of the first frame off the pose, and 0x00d03200 compares that pose with the last place as
+    // it is in the clip: the first place comes off at each tick. The slot of a death has the setting, and `die` starts at .37.
+    if (in.less_first) {
+        const Vec3 first = pose.root_at(0.0f).pos;
+        delta = Vec3{delta.x - first.x, delta.y - first.y, delta.z - first.z};
     }
     Vec3 comp = quat_rotate(pose.mesh_to_comp, delta);
     if (pose.options[0] != 2) comp.x = 0.0f;
@@ -5236,6 +5246,19 @@ int forwarded_child(const AnimTreeRuntime::Impl* im, int child, int& level) {
 float child2_weight(const AnimTreeRuntime::Impl* im, int ni) {
     return std::max(0.0f, std::min(1.0f,
         read_float(im->nodes[size_t(ni)], im->node_props[size_t(ni)].child2_weight, 0.0f)));
+}
+
+// UAnimNodeBlendPerBone::GetBoneAtoms (0x00cf8d40, the root at 0x00cf9b00): the movement of the clips follows the share
+// that the second child has of the root bone. When only one child has a movement, it goes on whole.
+float root_mask(const AnimTreeRuntime::Impl* im, int ni, float child2) {
+    const auto& per_bone = im->masks[size_t(ni)]->weight;
+    const auto root = size_t(im->mesh_entry->mesh.root_motion_bone);
+    return child2 * (root < per_bone.size() ? per_bone[root] : 1.f);
+}
+std::pair<float, float> root_shares(float has_a, float has_b, float second) {
+    if (has_b <= 0.f || (has_a > 0.f && second <= 1e-5f)) return {has_a > 0.f ? 1.f : 0.f, 0.f};
+    if (has_a <= 0.f || second >= .99999f) return {0.f, 1.f};
+    return {1.f - second, second};
 }
 
 // The same sum over the bones of the limbs alone.
@@ -5381,14 +5404,13 @@ void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float we
         }
         for (const auto& l : a.leaves) acc->leaf(l.first) += l.second * (1.0f - trace_mix) * weight;
         for (const auto& l : b.leaves) acc->leaf(l.first) += l.second * trace_mix * weight;
-        for (const auto* part : {&a, &b}) {
-            const float k = (part == &a ? 1.0f - child2 : child2) * weight;
-            if (part->root_weight <= 0.0f || k <= 0.0f) continue;
-            acc->root_delta.x += part->root_delta.x * k;
-            acc->root_delta.y += part->root_delta.y * k;
-            acc->root_delta.z += part->root_delta.z * k;
-            acc->root_yaw += part->root_yaw * k;
-            acc->root_weight += part->root_weight * k;
+        const auto share = root_shares(a.root_weight, b.root_weight, root_mask(im, ni, child2));
+        for (const auto& [part, k] : {std::pair{&a, share.first}, std::pair{&b, share.second}}) {
+            if (k <= 0.0f) continue;
+            const float each = k / part->root_weight;
+            acc->add_root({part->root_delta.x * each, part->root_delta.y * each, part->root_delta.z * each},
+                          part->root_yaw * each, weight);
+            acc->root_weight += weight * (k - 1.0f);
         }
         break;
     }
@@ -5922,9 +5944,10 @@ struct PlanWriter {
             mask.b = int16_t(b);
             mask.child2 = child2;
             mask.mask = im->masks[size_t(ni)].get();
-            add_root(into, a, (1.0f - child2) * weight);
-            // Two sides that forward the same pose count its movement as the first.
-            add_root(into, b, (b == a ? 1.0f - child2 : child2) * weight);
+            const float has_a = memory.sums[size_t(a)].weight, has_b = memory.sums[size_t(b)].weight;
+            const auto share = root_shares(has_a, has_b, root_mask(im, ni, child2));
+            if (share.first > 0.0f) add_root(into, a, share.first / has_a * weight);
+            if (share.second > 0.0f) add_root(into, b, share.second / has_b * weight);
             break;
         }
         case Kind::IgnoreTransforms: {
@@ -6168,43 +6191,6 @@ const SkelMesh* AnimTreeRuntime::mesh() const {
 namespace {
 constexpr uint8_t kRmmTranslate = 0, kRmmVelocity = 1, kRmmIgnore = 2, kRmmAccel = 3;
 
-// The first-person slot of a roll or of a stumble may be masked out of
-// the body's blended root. Its authored delta must still reach the solver.
-void recover_slot_root(AnimTreeRuntime::Impl* im) {
-    auto* pawn = im->owner;
-    const auto state = get_byte(pawn, "MovementState");
-    if ((state != 26 && state != 35 && state != 55 && state != 91) || get_object(pawn, "Mesh") != im->component ||
-        cached_bool(im, im->component, "bForceDiscardRootMotion")) return;
-    auto* move = apt::property(pawn, "Moves").element(state).object();
-    if (state == 26 && !im->world->get_bool(move, "bIsDoingBackRoll")) return;
-    auto* node = get_object(move, "CurrentCustomAnimNode");
-    if (!node) return;
-    const auto clip = get_name(node, "AnimSeqName");
-    if (state == 26 && clip != names().make("EvadeRoll")) return;
-    const int ni = node_index(im, node);
-    if (ni < 0 || !im->has_sequence[size_t(ni)] ||
-        im->node_sequence_name[size_t(ni)] != clip) return;
-    const auto* entry = im->sequence_entries[size_t(ni)];
-    const auto& st = im->seq_states[size_t(ni)];
-    if (!entry || entry->seq.tracks.empty() || st.time <= st.prev_time) return;
-    const auto& root = entry->seq.tracks[0];
-    Vec3 a{}, b{};
-    Quat rot{};
-    sample_track(root, st.prev_time, st.length, false, &a, &rot, AnimBasis::PcRoot);
-    sample_track(root, st.time, st.length, false, &b, &rot, AnimBasis::PcRoot);
-    // The PC sequence stores forward travel on +Z. Apply the mesh's
-    // RotOrigin before process_root_motion rotates the component and pawn.
-    im->root_motion = quat_rotate(im->mesh_to_comp, {b.x - a.x, b.y - a.y, b.z - a.z});
-    im->has_root_motion = true;
-}
-
-// USkeletalMeshComponent::ProcessRootMotion (reference UnSkeletalComponent.cpp):
-// apply a pending RootMotionMode, move the extracted mesh-space delta to world
-// space with the component and owner rotation and scale, scale it by
-// RootMotionAccelScale, accumulate it in RootMotionDelta (cleared by physics)
-// and set RootMotionVelocity. In RMM_Accel the physics of a pawn who does not
-// tick with his mesh runs here, right after extraction. RMM_Translate, RMM_Relative
-// and root rotation are not used by the W1 combat clips and are not applied.
 void process_root_motion(AnimTreeRuntime::Impl* im, float dt) {
     Object* mesh = im->component;
     World* world = im->world;
@@ -6220,7 +6206,6 @@ void process_root_motion(AnimTreeRuntime::Impl* im, float dt) {
     Vec3 accumulated{0, 0, 0};
     if (translation) std::memcpy(&accumulated, mesh->props + atom->offset + translation->offset, sizeof accumulated);
     Vec3 velocity{0, 0, 0};
-    if (mode == kRmmAccel && im->td_player && !im->has_root_motion) recover_slot_root(im);
     // Disabled-collision TdAIPlayAnimation takes movement from the rig.
     // The accumulator holds mesh-space samples. Apply RotOrigin once,
     // before component and pawn rotation, including the rig's +Z forward.
@@ -6241,7 +6226,8 @@ void process_root_motion(AnimTreeRuntime::Impl* im, float dt) {
                         v.x * x[2] + v.y * y[2] + v.z * z[2]};
         };
         auto scaled = [](Vec3 v, Vec3 s, float k) { return Vec3{v.x * s.x * k, v.y * s.y * k, v.z * s.z * k}; };
-        const auto motion = im->td_bot ? quat_rotate(im->mesh_to_comp, im->root_motion) : im->root_motion;
+        // A clip keeps its movement in the axes of the mesh, forward on +Z: RotOrigin turns it to those of the component.
+        const auto motion = im->td_bot || im->td_player ? quat_rotate(im->mesh_to_comp, im->root_motion) : im->root_motion;
         Vec3 delta = scaled(motion, cached_vec(im, mesh, "Scale3D"), cached_float(im, mesh, "Scale", 1.0f));
         // A policeman who starts to run turns while the clip carries him: his
         // path follows the legs' matrix, not the yaw of his body.
