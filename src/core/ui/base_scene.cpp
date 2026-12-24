@@ -103,26 +103,39 @@ void game_widget_initialize(Runtime& r, Object* o, Object* scene, Object* owner)
     widget_initialize(r, o, scene, owner);
 }
 
-// 0x00c63e60
-void load_values(Runtime& r, Object* o) {
-    for (int32_t i = 0; i < children_of(r, o).num; ++i) {
-        auto* child = child_of(r, o, i);
-        if (!child) continue;
-        if (const auto& ops = r.ops(child); ops.refresh_value) ops.refresh_value(r, child, -1);
-        load_values(r, child);
-    }
+// UIScreenObject.GetChildren 0x00c62e30, with the ones of the ones: a whole row, then what is under each of them.
+void add_children(Runtime& r, Object* o, std::vector<Object*>& out) {
+    const size_t first = out.size();
+    for (int32_t i = 0; i < children_of(r, o).num; ++i)
+        if (auto* child = child_of(r, o, i)) out.push_back(child);
+    for (size_t i = first, end = out.size(); i < end; ++i) add_children(r, out[i], out);
+}
+std::vector<Object*> all_children(Runtime& r, Object* o) {
+    std::vector<Object*> out;
+    add_children(r, o, out);
+    return out;
 }
 
-// UIScene.SaveSceneDataValues, or 0x00c641f0 when nothing is to be kept.
+// 0x00c63e60
+void load_values(Runtime& r, Object* o) {
+    for (auto* child : all_children(r, o))
+        if (const auto& ops = r.ops(child); ops.refresh_value) ops.refresh_value(r, child, -1);
+}
+
+}  // namespace
+
+void save_values(Runtime& r, Object* o) {
+    for (auto* child : all_children(r, o))
+        if (const auto& ops = r.ops(child); ops.save_value) ops.save_value(r, child, -1);
+}
+
+namespace {
+
+// 0x00c641f0, behind the save when the scene wants it.
 void leave_values(Runtime& r, Object* o, bool save) {
-    for (int32_t i = 0; i < children_of(r, o).num; ++i) {
-        auto* child = child_of(r, o, i);
-        if (!child) continue;
-        const auto& ops = r.ops(child);
-        if (save && ops.save_value) ops.save_value(r, child, -1);
-        if (ops.clear_stores) ops.clear_stores(r, child);
-        leave_values(r, child, save);
-    }
+    if (save) save_values(r, o);
+    for (auto* child : all_children(r, o))
+        if (const auto& ops = r.ops(child); ops.clear_stores) ops.clear_stores(r, child);
 }
 
 void release_pressed(Runtime& r, Object* o) {

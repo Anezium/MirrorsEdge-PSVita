@@ -11,6 +11,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -192,6 +193,7 @@ public:
     Object* client = nullptr;       // TdGame.TdGameUISceneClient
     Object* stores = nullptr;       // Engine.DataStoreClient
     Object* skin = nullptr;         // the active Engine.UISkin
+    std::function<void(const std::string&)> command;  // "open takedown_p?LoadSaveGame=1?quiet": the game runs it
 
     // The merged table of a class. The address stays good until the class leaves.
     const WidgetOps& ops(const Object* widget);

@@ -166,6 +166,8 @@ const apt::Value checkpoint(const Object* store, int32_t map, int32_t index) {
     if (!maps || map < 0 || size_t(map) >= maps->size()) return {};
     return apt::property(maps->at(size_t(map)), "Checkpoints").element(index);
 }
+}  // namespace
+
 int32_t checkpoint_count(const Object* store, int32_t map) {
     const auto* maps = rows_of(store, "TdMaps");
     return maps && map >= 0 && size_t(map) < maps->size()
@@ -175,6 +177,11 @@ std::string map_text(const Object* store, int32_t map, const char* name) {
     const auto* maps = rows_of(store, "TdMaps");
     return maps && map >= 0 && size_t(map) < maps->size() ? get_text(maps->at(size_t(map)), name) : std::string();
 }
+std::string checkpoint_text(const Object* store, int32_t index, const char* name) {
+    return text_of(checkpoint(store, get_int(store, "CurrentMapForCheckpoints"), index).field(name));
+}
+
+namespace {
 
 class GameData : public Resources {
     static bool points(const std::string& field) { return same_text(field, "CheckpointsForMap"); }

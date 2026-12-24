@@ -4,15 +4,15 @@
 
 Open 0x011e66c0, close 0x011e6d70, what a step of time says about the pause 0x011e74f0, and the functions behind them.
 The order of the calls to script with their values, the sounds, the scenes that stay and the keys that are wanted must be
-the same. The scenes have no widget, and are not copied.
+the same, and so must the start of a game 0x0127f020, 0x0127f220, which closes them all. The scenes have no widget, and are not copied.
 """
 import pathlib, sys
 
-from bench import Tree, PROCESS_EVENT, PROCESS_DELEGATE
+from bench import ENGINE, Tree, PROCESS_EVENT, PROCESS_DELEGATE
 
 OPEN, CLOSE, PAUSE, IS_ACTIVE = 0x154, 0x114, 0x1A0, 0xC237A0
 OUTER_MOST, TRANSIENT, DISK_SCENE, CURSOR = 0x11020D0, 0x1101A90, 0x11E6D10, 0x11E6870
-SOUND = 0xC30BD0
+SOUND, FIND_NAME = 0xC30BD0, 0x1117920
 VALUES = {'SceneActivated': 'f', 'OnSceneActivated': 'of', 'OnSceneDeactivated': 'o', 'OnTopSceneChanged': 'o',
           'ActivateBGSaturation': 'ff', 'ConditionalPause': 'f'}
 
@@ -33,7 +33,7 @@ def compare(path):
         return scenes.index(at) if at in scenes else -1
 
     def heard(name, at):
-        if name in VALUES or name.startswith('Scene'):
+        if name in VALUES or name.startswith('Scene') or name == 'PreventClose':
             given = [pc.read(at + 4 * i, '<I') for i in range(len(VALUES.get(name, '')))]
             text = ''.join(' %d' % (who(v) if k == 'o' else v & 1) for k, v in zip(VALUES.get(name, ''), given))
             pc.calls.append((who(pc.this()), name + text))
@@ -50,6 +50,10 @@ def compare(path):
 
     pc.answer(pc.read(table + PROCESS_DELEGATE, '<I'), 5, delegate, 20)
     pc.answer(SOUND, 3, lambda a: pc.calls.append((-1, 'sound ' + pc.names.get(a[0], 'None'))) or 1, 12)
+    # The console of the engine, and the store that the start of a game asks for and never uses.
+    engine = pc.read(ENGINE, '<I')
+    pc.write(engine + 0x3C, '<I', pc.new('<I', pc.thunk(2, lambda a: pc.calls.append((-2, pc.text(a[0]))) or 1, 8)))
+    pc.answer(FIND_NAME, 3, lambda a: pc.write(pc.this(), '<II', 0, 0) or pc.this(), 12)
     for number, row in enumerate(rows):
         kind, v = row[0], row[1:]
         if kind == 'round':
@@ -82,8 +86,26 @@ def compare(path):
                 if flags & 0x10:
                     pc.write(client + 0x108, '<I', flags & ~0x10)
                     pc.call(pc.read(slots + PAUSE, '<I'), client)
+        elif kind == 'start':
+            order, pc.calls, op = (number + 1, *row), [], pc.object('UUIAction_TdCreateGame')
+            links = pc.alloc(0x58)
+            pc.put(op, 'USequenceOp', 'OutputLinks', '<III', links, 2, 2)
+            pc.write(op + 0x104, '<I', int(v[0]))
+            pc.write(op + 0xEC, '<III', *pc.string(v[1][1:]))
+            pc.write(op + 0xF8, '<III', *pc.string(v[2][1:]))
+            pc.call(pc.read(pc.read(op, '<I') + 0x15C, '<I'), op)
+        elif kind == 'before':
+            pc.call(pc.read(pc.read(client, '<I') + OPEN, '<I'), client, scenes[int(v[0])], pc.player, pc.new('<I', 0))
+        elif kind == 'update':
+            over = pc.call(pc.read(pc.read(op, '<I') + 0x158, '<I'), op, 0) != 0
         else:
-            if kind == 'call':
+            if kind == 'text':
+                data, count = pc.read(op + 0x108, '<II')
+                mine = ["'" + (pc.text(data) if count else ''), *pc.calls]
+            elif kind == 'over':
+                flags = pc.read(op + 0x104, '<I')
+                mine = [int(over), flags >> 1 & 1, flags >> 2 & 1, *(pc.read(links + 0x2C * i + 0x18, '<I') & 1 for i in (0, 1)), *pc.calls]
+            elif kind == 'call':
                 mine = pc.calls.pop(0) if pc.calls else ('-', 'nothing')
             elif kind == 'done':
                 mine = (int(done), *pc.calls)

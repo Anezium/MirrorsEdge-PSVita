@@ -170,6 +170,10 @@ bool level_event(Runtime& r, Name event);  // the remote events of the level, tr
 void action_class(Runtime& r, const char* path, const ActionOps& ops);
 Object* owner_of_sequence(Runtime& r, Object* op);  // UIAction.GetOwner
 void add_actions(Runtime& r);
+void add_data_actions(Runtime& r);  // base_actions.cpp
+const ActionOps& action_ops(Runtime& r, const Object* op);
+void action_activated(Runtime& r, Object* op);  // what every operation of the interface does first
+void raise_output(Object* op, int32_t i);
 
 // ---- animations, base_animation.cpp ----
 void tick_animation(Runtime& r, Object* o, float dt);
@@ -208,6 +212,7 @@ void add_natives(Runtime& r);
 void add_bindings(Runtime& r);  // base_binding.cpp
 bool set_dock_parameters(Runtime& r, Object* o, Face face, Object* target, Face target_face, float padding);  // in pixels
 bool scene_active(Runtime& r, Object* scene);
+void save_values(Runtime& r, Object* scene);  // UIScene.SaveSceneDataValues 0x00c63f50, and the widgets stay subscribed
 inline void restyle(Runtime& r, Object* widget) {
     if (r.impl().probe && r.impl().probe(widget, "restyle", nullptr)) return;
     if (r.impl().restyle) r.impl().restyle(r, widget);

@@ -33,6 +33,7 @@
 #include "core/ui/data.h"
 #include "core/vm.h"
 #include "core/world.h"
+#include "host/ui_action_bench.h"
 #include "host/ui_picture.h"
 
 using namespace amr;
@@ -816,7 +817,7 @@ int stack(Linker& linker, uint32_t seed, int count) {
     runtime.impl().probe = [&](Object* o, const std::string& what, bool* result) {
         if (result) *result = true;
         if (what.rfind("On", 0) != 0 && what.rfind("Scene", 0) != 0 && what.rfind("sound", 0) != 0 &&
-            what != "ActivateBGSaturation" && what != "ConditionalPause") return true;
+            what != "ActivateBGSaturation" && what != "ConditionalPause" && what != "PreventClose") return true;
         std::string given;
         if (what.rfind("sound", 0) != 0)
             for (const auto& arg : *runtime.impl().given)
@@ -862,7 +863,37 @@ int stack(Linker& linker, uint32_t seed, int count) {
             }
             std::printf("\n");
         }
+        // The start of a game closes what is open. It comes last, and in some rounds a second scene opens before its end.
+        const auto start = [&] {
+            auto* op = vm.new_object(linker.find_class("TdGame.UIAction_TdCreateGame"), nullptr, names().make("Start"));
+            const auto outputs = apt::property(op, "OutputLinks");
+            array_resize(*reinterpret_cast<ScriptArray*>(const_cast<uint8_t*>(outputs.data)), 2,
+                         prop_element_stride(prop_inner(outputs.property)));
+            world.set_bool(op, "attemptLoad", dice(2) != 0);
+            ui::set_text(op, "startLevelName", dice(2) ? "edge_p" : "");
+            ui::set_text(op, "startCheckpointName", dice(2) ? "Start_of_level" : "");
+            std::printf("start\t%d\t'%s\t'%s\n", int(world.get_bool(op, "attemptLoad")), ui::get_text(op, "startLevelName").c_str(),
+                        ui::get_text(op, "startCheckpointName").c_str());
+            runtime.command = [](const std::string& text) { std::printf("call\t-2\t%s\n", text.c_str()); };
+            ui::action_ops(runtime, op).activated(runtime, op);
+            std::printf("text\t'%s\n", ui::get_text(op, "ExecCmd").c_str());
+            for (int i = 0; i < 2; ++i) {
+                if (dice(3) == 0) {
+                    Object* made = nullptr;
+                    std::printf("before\t%d\n", 1);
+                    runtime.open(scenes[1], 0, &made);
+                }
+                std::printf("update\n");
+                const bool over = ui::action_ops(runtime, op).update(runtime, op, 0.f);
+                std::printf("over\t%d", int(over));
+                for (const char* name : {"done", "Success"}) std::printf("\t%d", int(world.get_bool(op, name)));
+                for (int32_t k = 0; k < 2; ++k)
+                    std::printf("\t%d", int(apt::property(op, "OutputLinks").element(k).field("bHasImpulse").flag()));
+                std::printf("\n");
+            }
+        };
         for (int step = 0; step < 14; ++step) {
+            if (step == 13) start();
             auto* scene = scenes[dice(6)];
             const uint32_t what = dice(5);
             std::printf("%s\t%d\n", what < 3 ? "open" : what < 4 ? "close" : "tick", who(scene));
@@ -889,15 +920,34 @@ int stack(Linker& linker, uint32_t seed, int count) {
     return 0;
 }
 
+// The operations of these classes in the packages: the variables tied to them, and the outputs that lead somewhere.
+int wires(Linker& linker, const std::vector<std::string>& types) {
+    for (const Object* op : linker.objects()) {
+        if (!op || !op->cls || op->path().find("Default__") != std::string::npos) continue;
+        if (std::find(types.begin(), types.end(), names().str(op->cls->name)) == types.end()) continue;
+        std::printf("%s\t%s", names().str(op->cls->name).c_str(), op->path().c_str());
+        const auto variables = apt::property(op, "VariableLinks");
+        for (int32_t i = 0; i < variables.array().num; ++i)
+            if (const int32_t n = variables.element(i).field("LinkedVariables").array().num)
+                std::printf("\t%s:%d", names().str(variables.element(i).field("PropertyName").as<Name>(PropKind::Name)).c_str(), n);
+        const auto outputs = apt::property(op, "OutputLinks");
+        for (int32_t i = 0; i < outputs.array().num; ++i)
+            if (const int32_t n = outputs.element(i).field("Links").array().num) std::printf("\tout %d:%d", i, n);
+        std::printf("\n");
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     const std::string command = argc > 3 ? argv[2] : "";
-    if (command != "reach" && !((command == "places" || command == "open" || command == "press") && argc > 5) &&
-        !(command == "drive" && argc > 5) && !((command == "anim" || command == "sequences" || command == "stack") && argc > 4)) {
+    if (command != "reach" && command != "wires" && !((command == "places" || command == "open" || command == "press") && argc > 5) &&
+        !(command == "drive" && argc > 5) && !((command == "anim" || command == "sequences" || command == "stack" || command == "actions") && argc > 4)) {
         std::fprintf(stderr, "usage: %s <dir> reach <Package.Scene>...\n"
                              "       %s <dir> places|open <width> <height> <Package.Scene>...\n"
-                             "       %s <dir> drive <Package.Scene> <seed> <orders>\n", argv[0], argv[0], argv[0]);
+                             "       %s <dir> drive <Package.Scene> <seed> <orders>\n"
+                             "       %s <dir> wires <class of operations>...\n", argv[0], argv[0], argv[0], argv[0]);
         return 2;
     }
     Linker linker;
@@ -934,9 +984,12 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "%s\n", instances.errors.empty() ? "instances" : instances.errors.front().c_str());
         return 1;
     }
+    if (command == "wires") return wires(linker, std::vector<std::string>(argv + 3, argv + argc));
     if (command == "drive")
         return drive(linker, argv[3], uint32_t(std::strtoul(argv[4], nullptr, 10)), std::atoi(argv[5]));
     if (command == "stack") return stack(linker, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
+    if (command == "actions")
+        return ui_action_bench(linker, config, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
     if (command == "sequences")
         return sequences(linker, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
     if (command == "anim") return animate(linker, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));

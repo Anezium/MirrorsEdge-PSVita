@@ -162,6 +162,8 @@ void write_variables(Object* op) {  // USequenceOp 150, 0x00e0e300
 
 // ---- operations ----
 
+}  // namespace
+
 const ActionOps& action_ops(Runtime& r, const Object* op) {
     auto& i = r.impl();
     auto& found = i.actions[op->cls];
@@ -174,6 +176,8 @@ const ActionOps& action_ops(Runtime& r, const Object* op) {
         }
     return *found;
 }
+
+namespace {
 
 // USequenceAction 0x00e12820: OnTdOpenScene for UIAction_TdOpenScene, on each target.
 void call_handler(Runtime& r, Object* op) {
@@ -196,12 +200,17 @@ void action_variables(Object* op) {  // UIAction 16C, 0x00e60160
     put_all(op, "Gamepad Id", PropKind::Int, apt::property(op, "GamepadID").as<int32_t>(PropKind::Int));
 }
 
+}  // namespace
+
 void action_activated(Runtime& r, Object* op) {  // UIAction 0x00e6ce60
     if (r.world.get_bool(op, "bAutoTargetOwner") && !apt::property(op, "Targets").array().num)
         if (auto* owner = owner_of_sequence(r, op)) append(op, "Targets", owner);
     action_variables(op);
     call_handler(r, op);
 }
+void raise_output(Object* op, int32_t i) { raise(op, "OutputLinks", i); }
+
+namespace {
 
 void action_over(Runtime& r, Object* op) {  // UIAction 0x00e6ceb0, SequenceOp 0x00e07f60
     if (op->is_a(r.impl().types.action) && r.world.get_bool(op, "bAutoTargetOwner")) {
@@ -250,11 +259,6 @@ void set_focus_action(Runtime& r, Object* op) {  // UIAction_SetFocus 0x00e6e4b0
 void activate_level_event(Runtime& r, Object* op) {  // UIAction_ActivateLevelEvent 0x00e6e900
     action_activated(r, op);
     raise(op, "OutputLinks", level_event(r, r.world.get_name(op, "EventName")) ? 1 : 0);
-}
-
-void unwritten(Runtime& r, Object* op) {
-    r.impl().unwritten.insert(op->cls->path());
-    action_activated(r, op);
 }
 
 // ---- running ----
@@ -572,12 +576,7 @@ void add_actions(Runtime& r) {
     action_class(r, "Engine.UIAction_ActivateState", {change_state});
     action_class(r, "Engine.UIAction_SetFocus", {set_focus_action});
     action_class(r, "Engine.UIAction_ActivateLevelEvent", {activate_level_event});
-    for (const char* path : {"Engine.UIAction_GetDatafieldValue", "Engine.UIAction_SetDatafieldValue",
-                             "Engine.UIAction_PublishValue", "TdGame.UIAction_TdCreateGame",
-                             "TdGame.UIAction_TdGetCheckpointData", "TdGame.UIAction_TdGetMapData",
-                             "TdGame.UIAction_TdGetOptionButtonCellValue", "TdGame.UIAction_TdGetOptionButtonIndex",
-                             })
-        action_class(r, path, {unwritten});
+    add_data_actions(r);
 }
 
 }  // namespace amr::ui

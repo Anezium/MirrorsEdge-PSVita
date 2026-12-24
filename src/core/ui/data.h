@@ -84,6 +84,11 @@ void pad_page_shown(Runtime& rt, Object* scene);
 bool same_text(const std::string& a, const std::string& b);  // letters of any case
 Object* make(Runtime&, const char* type, Object* outer, const char* name = nullptr);
 
+// The maps and the checkpoints that the store TdGameData knows. An empty text or 0 past the end.
+std::string map_text(const Object* store, int32_t map, const char* name);
+std::string checkpoint_text(const Object* store, int32_t index, const char* name);  // of CurrentMapForCheckpoints
+int32_t checkpoint_count(const Object* store, int32_t map);
+
 // The stores of a client, the script object Engine.DataStoreClient.
 Object* find_store(const Object* client, const std::string& tag);
 bool add_store(Runtime&, Object* client, Object* store, Object* player);
