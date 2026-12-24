@@ -952,6 +952,22 @@ bool pass_node(World& w, Object* bot, Object* pawn, Vec3 at, Vec3 point, float a
     return true;
 }
 
+// 011EFCA0, after a jump: the nodes behind him or less than 200 units away, if the way to them is free, are done.
+void pass_landed_nodes(World& w, Object* bot, Object* pawn) {
+    const auto at = w.get_vec(pawn, "Location");
+    float front[3];
+    const auto facing = w.get_rot(pawn, "Rotation");
+    rot_to_vector(facing.pitch, facing.yaw, front);
+    RouteRays rays(at);
+    while (can_skip_node(w, bot, pawn, true)) {
+        const auto to = w.get_vec(route_node(w, bot, 0), "Location");
+        const Vec3 d{to.x - at.x, to.y - at.y, to.z - at.z};
+        if (d.x * front[0] + d.y * front[1] + d.z * front[2] >= 0.f && d.x * d.x + d.y * d.y + d.z * d.z >= 40000.f) return;
+        if (!me_bot_clear_way(w, pawn, to, &rays)) return;
+        advance_route(w, bot, pawn);
+    }
+}
+
 // Ordinary walking path through ATdBotPawn::moveToward (01238760).
 bool walk_toward(World& w, Object* bot, Object* pawn, Vec3 point, Object* goal) {
     const float dt = w.get_float(pawn, "ThisTick");
@@ -964,6 +980,12 @@ bool walk_toward(World& w, Object* bot, Object* pawn, Vec3 point, Object* goal) 
         w.set_bool(bot, "bMoveJustFinished", false);
         advance_route(w, bot, pawn);
         return true;
+    }
+    if (w.get_bool(bot, "bLandingDone")) {
+        w.set_bool(bot, "bLandingDone", false);
+        const int nodes = object_array(w, bot, "RouteCache").num;
+        pass_landed_nodes(w, bot, pawn);
+        if (nodes != object_array(w, bot, "RouteCache").num) return true;
     }
     if (w.get_bool(pawn, "bHasStoppedAtFinalGoal")) {
         w.set_bool(pawn, "bHasStoppedAtFinalGoal", false);

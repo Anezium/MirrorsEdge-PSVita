@@ -1734,6 +1734,60 @@ TEST(me_sp01_bot_latent_motion) {
     });
 }
 
+// 01238760 and 011EFCA0. The script marks a landing. In the next tick of the walk the mark goes, and with it the nodes that he
+// passed in the air. A node far in front of him stays.
+TEST(me_a_policeman_who_landed_drops_the_nodes_he_passed) {
+    patrol_case([](World& w, sp01::Session& s, Object*) {
+        CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
+        patrol_ticks(s, 7 + kSetup);
+        auto* pawn = w.get_object(pt2(w, 8521), "ObjValue");
+        auto* bot = w.get_object(pawn, "Controller");
+        if (!pawn || !bot) throw std::runtime_error("missing patrol bot");
+        auto* start = pt2(w, 7717);
+        auto* end = pt2(w, 7850);
+        w.set_vec(pawn, "Location", w.get_vec(start, "Location"));
+        w.set_vec(pawn, "Velocity", {});
+        w.set_byte(pawn, "MovementState", 1);
+        w.set_byte(pawn, "Physics", 1);
+        w.set_bool(pawn, "bAIIgnoreMoveInput", false);
+        w.set_float(pawn, "ThisTick", 1.f / 30.f);
+        w.set_object(bot, "PathLimits", nullptr);
+        me_set_bot_anchor(w, pawn, start);
+        w.set_object(bot, "MoveGoal", end);
+        auto* first = bot_query<Object*>(w, bot, "FindPathToward", end);
+        const auto cache = apt::property(bot, "RouteCache");
+        const int nodes = cache.array().num;
+        CHECK(first && nodes > 2);
+        if (!first || nodes <= 2) return;
+        // The third one may not be passed, so he keeps the second.
+        for (int i = 0; i < nodes; ++i) w.set_bool(cache.element(i).object(), "bIsSkippable", i != 2);
+        auto* second = cache.element(1).object();
+        CHECK(w.event_parms(bot, "MoveToward", [&](Function* fn, uint8_t* args) {
+            std::memcpy(args + fn->find_prop(names().make("NewTarget"))->offset, &first, sizeof first);
+        }, {}, true));
+        const auto lands = [&](float before, Object* faces) {  // so far before the first node, on the way to the second one
+            const auto a = w.get_vec(first, "Location"), b = w.get_vec(second, "Location");
+            const float x = b.x - a.x, y = b.y - a.y, n = std::sqrt(x * x + y * y);
+            const Vec3 at{a.x - x / n * before, a.y - y / n * before, a.z}, to = w.get_vec(faces, "Location");
+            w.set_vec(pawn, "Location", at);
+            w.set_rot(pawn, "Rotation", {0, int(std::atan2(to.y - at.y, to.x - at.x) * 10430.378f), 0});
+            w.set_bool(bot, "bLandingDone", true);
+            const auto* frame = w.vm().current_state_frame(bot);
+            if (!frame || !frame->latent || frame->latent_id != 503) throw std::runtime_error("missing move poll");
+            const bool done = frame->latent(1.f / 30.f);
+            CHECK(!w.get_bool(bot, "bLandingDone"));
+            std::printf("    %.0f before the node: done %d, %d nodes of %d\n", double(before), done, cache.array().num, nodes);
+            return done;
+        };
+        CHECK(!lands(300.f, first));
+        CHECK_EQ(cache.array().num, nodes);
+        CHECK(lands(-60.f, second));
+        CHECK_EQ(cache.array().num, nodes - 1);
+        CHECK(w.get_object(pawn, "Anchor") == first);
+        CHECK(w.get_object(bot, "MoveTarget") == second);
+    });
+}
+
 TEST(me_sp01_bot_directed_routes_and_usage) {
     patrol_case([](World& w, sp01::Session& s, Object*) {
         CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
