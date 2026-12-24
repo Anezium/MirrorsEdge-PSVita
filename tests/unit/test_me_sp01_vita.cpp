@@ -10848,3 +10848,42 @@ TEST(me_flight_the_loose_door_of_the_office_stops_a_walk) {
     const auto after = w.get_vec(door, "Location");
     CHECK(after.x == place.x && after.y == place.y && after.z == place.z && w.get_rot(door, "Rotation").yaw == turn.yaw);
 }
+
+// The rat of the intro: she touches its trigger, it runs, dies on the wires, and two blasts of the level throw its body.
+TEST(me_flight_two_blasts_throw_the_dead_rat) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "after_intro_flight");
+    FlightLift game{session};
+    auto& w = game.w;
+    game.ticks(240);  // the opening lock of the checkpoint
+    auto* rat = game.named("Escape_Intro_Spt.TheWorld.PersistentLevel.KAsset_0");
+    const Vec3 lay = w.get_vec(rat, "Location");
+    game.put({14739, -2865, 11476}, 16384);
+    float top = lay.z;
+    int thrown = 0, still = 0;
+    Vec3 at = lay;
+    for (int i = 1; i <= 600 && still < 60; ++i) {
+        game.ticks(1);
+        const Vec3 now = w.get_vec(rat, "Location");
+        const bool moves = now.x != at.x || now.y != at.y || now.z != at.z;
+        if (moves && !thrown) {
+            thrown = i;
+            CHECK(!w.get_bool(rat, "bHidden"));
+        }
+        if (thrown) {
+            still = moves ? 0 : still + 1;
+            if (moves && (i - thrown) % 5 == 0) std::printf("    tick %d: %.1f %.1f %.1f\n", i - thrown, double(now.x), double(now.y), double(now.z));
+        }
+        top = std::max(top, now.z);
+        at = now;
+    }
+    std::printf("    lay at %.1f %.1f %.1f, thrown in tick %d, top +%.1f, rests at %.1f %.1f %.1f\n", double(lay.x), double(lay.y), double(lay.z), thrown,
+                double(top - lay.z), double(at.x), double(at.y), double(at.z));
+    CHECK(thrown > 0);
+    CHECK(still == 60);          // the body comes to rest
+    CHECK(top > lay.z + 5.f);
+    CHECK(std::fabs(at.z - lay.z) < 200.f);
+    check_no_script_gap(w);
+}

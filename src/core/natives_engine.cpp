@@ -7098,14 +7098,35 @@ void n_PutRigidBodyToSleep(Vm& vm, Frame& f, Object* self, uint8_t*) {
              "no rigid body exists (the engine's GetNxActor is null)");
 }
 
-// The host has no rigid bodies to receive the impulse. UE3 also forwards
-// the optional fracture event to overlapping fracture actors.
+// RB_RadialImpulseComponent.FireImpulse (PC 0x00d4a100): AddRadialImpulse for every component in the radius. Only a
+// KAsset has a body here, one for all its parts. UE3 also forwards the optional fracture event.
 void n_FireRadialImpulse(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Vec3 origin{};
     vm.get_struct(f, &origin, sizeof origin);
     vm.finish(f);
     auto& w = W(vm, f);
     Object* owner = obj_ref(w, self, "Owner");
+    auto* kind = vm.me_state ? w.linker().find_class("Engine.KAsset") : nullptr;
+    size_t cursor = 0;
+    while (auto* actor = kind ? w.next_actor_of_class(kind, &cursor) : nullptr) {
+        auto* component = w.get_object(actor, "SkeletalMeshComponent");
+        if (!component || w.get_bool(component, "bIgnoreRadialImpulse") || !w.get_bool(self, "bVelChange")) continue;
+        auto& bodies = vm.me_state->rigid_bodies;
+        const float radius = w.get_float(self, "ImpulseRadius"), reach = 2.f * radius;
+        const Vec3 at = w.get_vec(actor, "Location"), d{at.x - origin.x, at.y - origin.y, at.z - origin.z};
+        if (!(d.x * d.x + d.y * d.y + d.z * d.z < reach * reach)) continue;
+        const bool lies = !bodies.find(component);
+        if (auto* body = bodies.of(w, component, actor)) {
+            const Vec3 push = me_radial_impulse(origin, radius, w.get_float(self, "ImpulseStrength"), w.get_byte(self, "ImpulseFalloff") == 1, body->position);
+            if (push.x == 0.f && push.y == 0.f && push.z == 0.f) {
+                body->asleep |= lies;
+                continue;
+            }
+            change_speed(body->velocity, push, true);
+            body->asleep = false;
+            body->quiet = 0;
+        }
+    }
     if (!owner || !w.get_bool(self, "bCauseFracture")) return;
     auto* fractured = w.linker().find_class("Engine.FracturedStaticMeshActor");
     if (!fractured) return;

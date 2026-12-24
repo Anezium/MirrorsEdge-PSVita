@@ -232,20 +232,34 @@ MeRigidBodies::Body* MeRigidBodies::find(Object* component) {
     return it == bodies_.end() ? nullptr : &it->second.body;
 }
 
-MeRigidBodies::Body* MeRigidBodies::of(World& w, Object* component) {
+// A KAsset lies where the level put it until a blast reaches it. One that hangs on the world stays: as a box it would fall.
+static bool is_loose_asset(World& w, Object* actor, Object* asset) {
+    const auto* kind = w.linker().find_class("Engine.KAsset");
+    if (!kind || !actor->is_a(kind) || w.get_byte(actor, "Physics") != 10) return false;
+    const auto joints = apt::property(asset, "ConstraintSetup"), bodies = apt::property(asset, "BodySetup");
+    for (int i = 0; i < joints.array().num; ++i)
+        for (const char* side : {"ConstraintBone1", "ConstraintBone2"})
+            if (w.get_name(joints.element(i).object(), side).none()) return false;
+    for (int i = 0; i < bodies.array().num; ++i)
+        if (w.get_bool(bodies.element(i).object(), "bFixed")) return false;
+    return true;
+}
+
+MeRigidBodies::Body* MeRigidBodies::of(World& w, Object* component, Object* whole) {
     if (auto* body = find(component)) return body;
-    auto* actor = component ? w.get_object(component, "Owner") : nullptr;
-    if (!w.is_live(actor) || !drives(w, actor)) return nullptr;
-    auto* asset = w.get_object(component, "PhysicsAsset");
+    auto* actor = whole ? whole : component ? w.get_object(component, "Owner") : nullptr;
+    auto* asset = w.is_live(actor) ? w.get_object(component, "PhysicsAsset") : nullptr;
+    const bool stiff = whole && asset && is_loose_asset(w, actor, asset);
+    if (!asset || !(stiff || drives(w, actor))) return nullptr;
     const auto* mesh = animtree_cached_mesh(w.linker(), w.get_object(component, "SkeletalMesh"));
-    if (!asset || !mesh || mesh->bones.empty()) return nullptr;
+    if (!mesh || mesh->bones.empty()) return nullptr;
     // The packages of the weapons are not on the console: their asset is a name without content. The box of the drawn
     // mesh is close to the box of the asset. The importer of the engine made that box twice as large, but added only a
     // tenth below (Y in the axes of the mesh). The second body of the Minimi, on a joint, is left out.
     const Vec3 middle = mesh->bounds_origin, wide = mesh->bounds_extent;
     const float half_y = wide.y / 1.55f;
     const Vec3 drawn_middle{middle.x, middle.y + wide.y - 2.f * half_y, middle.z}, drawn_half{.5f * wide.x, half_y, .5f * wide.z};
-    auto* setup = apt::property(asset, "BodySetup").element(0).object();
+    auto* setup = stiff ? nullptr : apt::property(asset, "BodySetup").element(0).object();
     Entry entry;
     entry.actor = actor;
     const Vec3 scale = w.get_vec(component, "Scale3D");

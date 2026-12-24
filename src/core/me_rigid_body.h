@@ -8,7 +8,8 @@
 namespace amr {
 class World;
 
-// Actors that the physics library of the PC moves (PHYS_RigidBody), one body each: a thrown grenade, a dropped weapon.
+// Actors that the physics library of the PC moves (PHYS_RigidBody), one body each: a thrown grenade, a dropped weapon,
+// a dead rat that a blast throws.
 // The scene steps once a frame, after the actors. A body that sleeps costs one test.
 class MeRigidBodies {
 public:
@@ -40,7 +41,8 @@ public:
     };
 
     // The body of a component, made at the pose the component has now. Null for an actor that does not move this way.
-    Body* of(World& world, Object* component);
+    // `whole` is the KAsset of the component, taken as one stiff box: its joints are not simulated.
+    Body* of(World& world, Object* component, Object* whole = nullptr);
     Body* find(Object* component);
     void place(World& world, Object* component, const Vec3* at, const Rot3* rotation);
     void step(World& world, float dt);
