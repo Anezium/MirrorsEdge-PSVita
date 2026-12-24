@@ -615,12 +615,8 @@ void movement_trace(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     const auto state = w.get_byte(pawn, "MovementState");
     const bool upward = end.z > start.z && start.x == end.x && start.y == end.y &&
                         extent.x > 0 && extent.z > 1.f;
-    // 0x011f9787 calls the same local trace as FindWall. A wall jump
-    // needs the mesh's box policy here or decorative trim acts as a ceiling.
-    const auto sweep = [&] {
-        if (state == 12 && upward) return pc_local_trace(w, pawn, hit, end, start, extent, flags);
-        return movement_hit(w, pawn, start, end, extent, flags, hit);
-    };
+    // 0x011f9787 calls the same local trace as FindWall: the simple body of a mesh, and the place pulled back from the contact.
+    const auto sweep = [&] { return pc_local_trace(w, pawn, hit, end, start, extent, flags); };
     uint32_t found = sweep();
     // At 30 Hz the first wall contact can already overlap the side of
     // the cylinder. Wall runs and push-offs need vertical clearance
@@ -3530,6 +3526,8 @@ static void advance_traversal(World& w, Object* pawn, Object* move, uint8_t stat
 void me_tick_player_move(World& w, Object* pawn, float dt) {
     if (!w.is_live(pawn)) return;
     const bool mounting = w.get_byte(pawn, "MovementState") == 27;
+    auto* aimed = active_move(w, pawn);
+    if (aimed && !w.get_bool(aimed, "bUsePreciseLocation")) aimed = nullptr;
     tick_move(w, pawn, dt);
     if (w.get_bool(pawn, "bIsPlayingSlideEffect")) {
         const float left = w.get_float(pawn, "SlideEffectUpdateTimer")-dt;
@@ -3546,6 +3544,10 @@ void me_tick_player_move(World& w, Object* pawn, float dt) {
     // A cable that she has just caught flies this tick too: its own tick starts at the next one (0x012b2d9b).
     if ((current && w.get_bool(current, "bUsePreciseLocation")) || (mounting && w.get_byte(pawn, "MovementState") == 28) ||
         (apt::is_a(current, "TdMove_Grab") && w.get_byte(current, "CurrentShimmyMove") != 2))
+        me_fly(w, pawn, dt);
+    // The goal of this tick was reached before the physics, which then fly on once with the speed she has.
+    else if (current && current == aimed && !w.get_bool(pawn, "bForceRMVelocity") &&
+             w.get_byte(w.get_object(pawn, "Mesh"), "RootMotionMode") == 2)
         me_fly(w, pawn, dt);
 }
 

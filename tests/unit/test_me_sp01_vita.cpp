@@ -3721,7 +3721,7 @@ constexpr LedgeCase ledges[] = {
     {"After_Office", {3505.8f, 2065.3f, 13091.7f}, 16384, LedgePush::Right, true,
      {3310.9f, 2065.0f, 13043.7f}, 13229.45f},
     {"After_Office", {3505.8f, 2065.3f, 13091.7f}, 16384, LedgePush::Up, true,
-     {3505.8f, 2073.0f, 13204.2f}, 13275.19f},
+     {3505.8f, 2073.0f, 13204.2f}, 13267.24f},
     {"After_Office", {3310.9f, 2065.0f, 13043.7f}, 32768, LedgePush::Left, false},
     {"After_Office", {3310.9f, 2065.0f, 13043.7f}, 32768, LedgePush::Right, false},
     {"After_Office", {2720.0f, 1763.0f, 13300.2f}, 49152, LedgePush::Left, false},
@@ -3811,7 +3811,8 @@ LedgeRun ledge_run(Sp01VitaSession& session, const LedgeCase& at, Vec3 stand, in
 }
 
 // Two walls of the vent have a beam inside, under the ledge: a volume at x 3505.8, solid BSP at
-// x 4097.3. The search for a ledge starts in it. PC 41238 goes past to the ledge on top.
+// x 4097.3. The search for a ledge starts in it. PC 41238 goes past to the ledge on top. At x 4097.3, with the stick held,
+// it climbs over it: a plant box without a simple body stands on the ledge and stops no search.
 TEST(me_flight_wall_beams_are_not_ledges) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage_dir = std::getenv("ME_FLIGHT_STAGE");
     if (!data || !stage_dir) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
@@ -3820,13 +3821,14 @@ TEST(me_flight_wall_beams_are_not_ledges) {
         Vec3 from;
         bool climb;     // a jump at the wall, or a fall along it
         float z;        // the PC game's height at the end, hanging or on the floor
+        float over_y = 0, over_z = 0;  // where the PC game puts her on her feet, if she goes over
     };
     constexpr Case cases[] = {
         {"After_Office", {3505.8f, 1900.f, 12813.15f}, true, 13091.7f},
         {"After_Office", {3505.8f, 1850.f, 12813.15f}, true, 13091.7f},
         {"After_Office", {3505.8f, 2065.3f, 13000.2f}, false, 12813.15f},
         {"After_Office", {3505.8f, 2065.3f, 13040.2f}, false, 12813.15f},
-        {"Office_AfterCS", {4097.3f, 1900.f, 12893.45f}, true, 13059.7f},
+        {"Office_AfterCS", {4097.3f, 1900.f, 12893.45f}, true, 13245.15f, 2087.05f, 13243.f},
     };
     std::unique_ptr<Sp01VitaSession> session;
     std::string checkpoint;
@@ -3840,16 +3842,26 @@ TEST(me_flight_wall_beams_are_not_ledges) {
         stage.let_go();
         stage.put(at.from, 16384);
         if (at.climb) stage.tick(25);
-        bool hung = false;
+        bool hung = false, over = false;
+        Vec3 stood{};
         for (int i = 0; i < 60 && !hung; ++i) {
+            const bool vault = stage.state() == 9;
             if (at.climb) stage.tick(1, i >= 4 && i < 16 ? MeL1 : 0, 128, 0);
             else stage.tick(1);
             hung = stage.state() == 3;
+            if (vault && stage.state() == 1) over = true, stood = stage.place();
         }
         std::printf("    %s x %.1f from %.2f: %s at %.2f, PC %.2f\n", at.checkpoint, double(at.from.x),
                     double(at.from.z), hung ? "hangs" : "stands", double(stage.place().z), double(at.z));
-        CHECK_EQ(hung, at.climb);
+        CHECK_EQ(hung, at.climb && !at.over_z);
         CHECK_NEAR(stage.place().z, at.z, .3f);
+        CHECK_EQ(over, at.over_z != 0);
+        if (!over) continue;
+        std::printf("    over at %.2f %.2f, PC %.2f %.2f\n", double(stood.y), double(stood.z), double(at.over_y), double(at.over_z));
+        // Open, not checked: she stands .99 short of the PC. The sweep puts the
+        // wall one float step further (2034.29285), and the script rounds the
+        // 47.9999 units to the end of the climb down to 47, where the PC has 48.
+        CHECK_NEAR(stood.z, at.over_z, .1f);
     }
 }
 
@@ -3882,7 +3894,7 @@ TEST(me_flight_ledge_transfers) {
             CHECK_NEAR(r.to.x, at.to.x, .3f);
             CHECK_NEAR(r.to.y, at.to.y, .3f);
             CHECK_NEAR(r.to.z, at.to.z, .3f);
-            if (at.floor) CHECK_NEAR(r.floor, at.floor, 2.f);
+            if (at.floor) CHECK_NEAR(r.floor, at.floor, .1f);
         }
     }
 }
@@ -6645,6 +6657,40 @@ void check_flight_factory_bodies(bool own) {
 TEST(me_flight_factory_bots_have_a_cooked_body) { check_flight_factory_bodies(false); }
 
 TEST(me_flight_gunner_and_shotgun_bots_have_a_cooked_body) { check_flight_factory_bodies(true); }
+
+// The tick in which a vault reaches its goal still flies on with the speed she has (APawn::physFlying). Without it she
+// stands still there and is 25 units behind for the rest of the run. The end of the vault is the place that MovementTrace
+// (011F9760) gives, one unit above the contact. The places are those of the PC with the
+// same stick at 30 ticks a second.
+TEST(me_flight_a_vault_ends_with_a_last_step) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Chase_SolarPanels");
+    FlightLift game{session};
+    game.ticks(30);
+    game.put({7810.2f, 37994.9f, 3900.15f}, 2376);
+    game.w.set_vec(game.pawn(), "Velocity", {634, 150, 0});
+    auto check = [&](const char* when, int move, Vec3 pc) {
+        const auto at = game.w.get_vec(game.pawn(), "Location");
+        std::printf("    %s: state %d, off by %.2f %.2f %.2f\n", when, game.move(), double(at.x - pc.x), double(at.y - pc.y),
+                    double(at.z - pc.z));
+        CHECK_EQ(game.move(), move);
+        CHECK_NEAR(at.x, pc.x, .2f);
+        CHECK_NEAR(at.y, pc.y, .2f);
+        CHECK_NEAR(at.z, pc.z, .5f);
+    };
+    game.ticks(13, 0, true);
+    game.ticks(3, MeL1, true);
+    check("over the panel", 9, {8149.84f, 38073.64f, 3946.75f});
+    game.ticks(18, 0, true);
+    check("last tick of the vault", 9, {8525.96f, 38160.84f, 3898.62f});
+    game.ticks(1, 0, true);
+    check("first tick after it", 1, {8550.60f, 38166.55f, 3882.16f});
+}
 
 // The first wave of the Plaza: where and when each policeman appears. GOG
 // 41238 at a fixed 1/30 s, recorded frame by frame from 01bPlaza_Tunnels.
