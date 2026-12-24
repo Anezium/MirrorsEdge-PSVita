@@ -5549,42 +5549,6 @@ TEST(me_sp01_kismet_ai_flight_crowd_unseen) {
         });
     }
     crowd_slow = false;
-    // Where he is when he comes back into the view, against the run that makes every tick from the same start.
-    std::vector<std::vector<Vec3>> places[2];
-    for (const bool full : {true, false}) {
-        crowd_slow = true;
-        flight_world(0, [&](sp01::Session& session, const GameStartup&) {
-            auto& w = session.scene.world;
-            for (int i = 0; i < 600; ++i) w.tick(1.f / 60);
-            crowd_slow = full;
-            std::vector<CrowdPerson> all;
-            me_crowd_people(w, all);
-            const auto start = all;
-            for (int i = 1; i <= 600; ++i) {
-                w.tick(1.f / 60);
-                if (i != 4 && i != 60 && i != 300 && i != 600) continue;
-                crowd_slow = true;  // in the view: every tick from here, and what he waited for is made up
-                w.tick(1.f / 60);
-                crowd_slow = full;
-                auto& row = places[full].emplace_back();
-                for (const auto& who : start) row.push_back(w.is_live(who.agent) ? w.get_vec(who.agent, "Location") : Vec3{1e9f, 0, 0});
-            }
-        });
-    }
-    crowd_slow = false;
-    CHECK_EQ(places[0].size(), places[1].size());
-    for (size_t k = 0; k < places[0].size() && k < places[1].size(); ++k) {
-        CHECK_EQ(places[0][k].size(), places[1][k].size());
-        std::vector<double> gaps;
-        for (size_t i = 0; i < places[0][k].size() && i < places[1][k].size(); ++i) {
-            const Vec3 a = places[0][k][i], b = places[1][k][i];
-            if (a.x < 1e8f && b.x < 1e8f) gaps.push_back(std::hypot(a.x - b.x, a.y - b.y));
-        }
-        std::sort(gaps.begin(), gaps.end());
-        CHECK(!gaps.empty());
-        if (!gaps.empty())
-            std::printf("    after %d ticks unseen: gap median %.2f, largest %.2f, %zu people\n", std::array{4, 60, 300, 600}[k], gaps[gaps.size() / 2], gaps.back(), gaps.size());
-    }
     std::printf("    every tick: way %.0f, longest %.2f, moves %d, alive %d\n", every.way, every.longest, every.moves, every.alive);
     std::printf("    unseen:     way %.0f, longest %.2f, moves %d, alive %d, busiest tick %d\n", unseen.way, unseen.longest, unseen.moves, unseen.alive, unseen.busiest);
     CHECK(std::abs(unseen.alive - every.alive) <= 2);

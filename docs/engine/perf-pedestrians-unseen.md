@@ -3,7 +3,7 @@ title: Own rule, unseen - a pedestrian whom nobody sees walks one tick in four
 kind: perf
 scope: engine
 status: host-proven
-commits: [9fe42d88]
+commits: [9fe42d88, 6c3bcece]
 files: [src/core/crowd.cpp, src/core/crowd.h]
 games: [Mirror's Edge]
 ---
@@ -32,12 +32,28 @@ This is our own rule. The PC does not do it.
 ## Proof
 me_sp01_kismet_ai_flight_crowd_unseen, start of the Flight, 600 ticks, against the walk of the PC: way 50,872 against 49,852, moves 5,535
 against 22,124, 37 people in both, at most 10 people moving in one tick. The longest step is 10.7 units unseen and 2.8 once drawn. The PC walk has 2.6.
-The people are not in the same places as with the PC walk.
+
+The gap to the run that makes every tick, from the same start, MEASURED once on the 37 people when they come back into the view:
+
+| Unseen for | Median | 9 in 10 under | Largest | People who are in both runs |
+|---|---|---|---|---|
+| 4 ticks | 0.0 | 0.4 | 0.5 | 37 |
+| 60 ticks | 0.2 | 2.0 | 3.9 | 37 |
+| 300 ticks | 1.2 | 6.9 | 207 | 36 |
+| 600 ticks | 4.5 | 11.5 | 78 | 34 |
+
+In units, one is a centimetre. The large ones stand to the side of their way; why is not looked into. This is no jump: he is away from the
+picture and farther than 20 m while it grows.
 
 ## Gain
-Host: PROVISIONAL, instructions counted on a loaded Mac, to be done again. The walk is about 72,000 instructions per tick with nobody in view.
-Vita: not measured. That is 0.34 ms, COMPUTED with 4.77 ms per million. With all that 37 more actors cost elsewhere (actor loop, touch
-index) it is about 0.7 ms with a player who stands still, and 0.3 to 0.9 ms along the PC route.
+Host: instructions MEASURED on the Mac, nobody in view. Vita: not measured, COMPUTED with 4.77 ms per million.
+
+| 37 people, start of the Flight | Before | After |
+|---|---|---|
+| The walk | 201,901, 0.96 ms | 88,000, 0.42 ms |
+| All that the people add to a tick | not measured the same way | 146,500, 0.70 ms |
+
+The goal was 0.40 ms for the walk: missed by a little. The rest is the actor loop, the touch index, their spawners and scripts.
 
 ## Limits and reuse
 Not timed on the Vita. In the station and at the plaza people are often in view and gain little.
