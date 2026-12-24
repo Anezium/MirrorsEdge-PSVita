@@ -325,10 +325,11 @@ class Pc:
         return hits
 
     @staticmethod
-    def stops_player(row):
+    def stops_player(row, line=False):
+        """line: also what lets a box through and stops a line."""
         c = row['component']
         return bool(row['class'] != 'TdAIPawnBlockingVolume' and row['bCollideActors'] and row['bBlockActors'] and
-                    c['CollideActors'] and c['BlockActors'] and c['BlockNonZeroExtent'])
+                    c['CollideActors'] and c['BlockActors'] and (c['BlockNonZeroExtent'] or line and c['BlockZeroExtent']))
 
     def grown(self):
         """The world with its levels and its octree. The PC's own functions add the things (0x0102e700), level after level in
@@ -381,9 +382,9 @@ class Pc:
             at = self.component(n)
             actor, = struct.unpack('<I', uc.mem_read(at + 0x4C, 4))
             uc.mem_write(actor, words(SMALL + 0x3000))
-            uc.mem_write(actor + 0x3C, words(8 if row['bStatic'] else 0, 0x40000000 if self.stops_player(row) else 0))
+            uc.mem_write(actor + 0x3C, words(8 if row['bStatic'] else 0, 0x40000000 if self.stops_player(row, True) else 0))
             uc.mem_write(at, words(SMALL + (0x4000 if 'mesh' in row else 0x5000)))
-            uc.mem_write(at + 0x10C, words(0x24 | (0x10 if row['component']['BlockZeroExtent'] else 0)))
+            uc.mem_write(at + 0x10C, words(0x04 | (0x20 if row['component']['BlockNonZeroExtent'] else 0) | (0x10 if row['component']['BlockZeroExtent'] else 0)))
             self.call(0x102E700, tree, [at])
         self.memory = self.room(0x40000)
         self.tree = world

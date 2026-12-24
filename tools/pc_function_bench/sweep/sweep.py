@@ -3,6 +3,7 @@
   sweep.py --host PC_SWEEP_HOST --packages DIR --work DIR --levels A,B [--rows N] [--mode move|trace|any|ray|point|spot] [--complex] [--near X,Y,Z,R]
            [--only NAME] [--show N] [--expect red|green]
   sweep.py --host ... --packages ... --work ... --levels A --rounds N     N rows against upright cylinders
+  sweep.py --host ... --packages ... --work ... --levels A,B --rays FILE --rows N     N of the lines that a run of the game asked
   sweep.py --host ... --packages ... --work ... --places     the places of PLACES, where the game showed a difference
 
 Each row is one box and one move, near a face of a thing that blocks. Two questions: one component alone, and all of them
@@ -15,6 +16,7 @@ from pc_sweep import Pc, MOVE, f32, bits
 ROW = np.dtype([('component', '<i4'), ('mode', '<u4'), ('start', '<f4', 3), ('end', '<f4', 3), ('extent', '<f4', 3)])
 ANSWER = np.dtype([('hit', '<i4'), ('raw', '<f4'), ('time', '<f4'), ('location', '<f4', 3), ('normal', '<f4', 3), ('inside', '<i4'), ('component', '<i4'), ('source', '<i4')])
 ROUND = np.dtype([('center', '<f4', 3), ('radius', '<f4'), ('half', '<f4'), ('point', '<i4'), ('start', '<f4', 3), ('end', '<f4', 3), ('extent', '<f4', 3)])
+RAY = np.dtype([('start', '<f4', 3), ('end', '<f4', 3), ('kind', '<i4'), ('purpose', '<i4'), ('complex', '<i4'), ('simple', '<i4'), ('material', '<i4')])
 CONTACT = np.dtype([('hit', '<i4'), ('time', '<f4'), ('location', '<f4', 3), ('normal', '<f4', 3)])
 TRACE = 0x24CE  # UTdMove's own check 0x011f3f40, when the script asks for the closest
 ANY = 0x26CE  # the same when it does not: the first hull that is met, then the first thing (0x200)
@@ -302,11 +304,47 @@ def spots(host, pc, scene, ids, a, near):
     return len(rows) - count['same'] - count['near']
 
 
+PURPOSES = ('sight', 'visibility', 'obstruction', 'line of sight', 'ground', 'reach', 'route')
+
+
+def rays(host, pc, scene, a):
+    """The lines of a run: a recording of our game, asked again of both. 'blocked' lines want yes or no, the others the contact."""
+    all_of = np.unique(np.fromfile(a.rays, RAY))
+    order = np.random.default_rng(a.seed).permutation(len(all_of))
+    names = np.array([PURPOSES[q['purpose']] if q['kind'] == 9 else 'a shot (triangles)' if q['complex'] else 'the simple shape' if q['simple'] else 'neither asked' for q in all_of])
+    red = 0
+    for name in sorted(set(names)):
+        mine = [k for k in order if names[k] == name][:a.rows]
+        yes = all_of[mine[0]]['kind'] == 9
+        flags = [(ANY if yes else TRACE) | (0x20000 if q['complex'] else 0) for q in all_of[mine]]
+        rows = np.array([(-1, f | (1 << 30 if yes else 0) | (0 if q['simple'] or q['complex'] else 1 << 31), q['start'], q['end'], (0, 0, 0)) for f, q in zip(flags, all_of[mine])], ROW)
+        got, count, hits, shown = host.ask(rows), collections.Counter(), 0, collections.Counter()
+        for row, f, ours in zip(rows, flags, got):
+            want, equal = pc.world(row['start'].tobytes(), row['end'].tobytes(), row['extent'].tobytes(), f)
+            hits += want is not None
+            if yes:
+                say = 'same' if (want is not None) == bool(ours['hit']) else 'ours alone hits' if want is None else 'PC alone hits'
+            else:
+                say = compare(want, ours, float(np.linalg.norm(row['end'].astype(float) - row['start'])))
+                if len(equal) > 1 and say == 'another normal':
+                    say = 'another of equal times'
+            count[say] += 1
+            if say not in ('same', 'near') and shown[say] < a.show:
+                shown[say] += 1
+                print(f"  {say}: {name} start {row['start'].tolist()} end {row['end'].tolist()}")
+                told(scene, want, ours)
+        differ = sum(count.values()) - count['same'] - count['near']
+        red += differ
+        print(f'{name}: {len(mine)} of {int((names == name).sum())} rays, the PC hits {hits}; same bits {count["same"]}, near {count["near"]}, DIFFERENT {differ}: ' +
+              ', '.join(f'{v} {k}' for k, v in count.most_common() if k not in ('same', 'near')), flush=True)
+    return red
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--host', required=True), p.add_argument('--packages', required=True), p.add_argument('--work', required=True), p.add_argument('--levels'), p.add_argument('--places', action='store_true'), p.add_argument('--complex', action='store_true')
     p.add_argument('--rows', type=int, default=2000), p.add_argument('--mode', choices=MODES, default='move'), p.add_argument('--near'), p.add_argument('--only')
-    p.add_argument('--rounds', type=int, default=0)
+    p.add_argument('--rounds', type=int, default=0), p.add_argument('--rays')
     p.add_argument('--show', type=int, default=0), p.add_argument('--seed', type=int, default=1), p.add_argument('--expect', choices=('red', 'green'))
     a = p.parse_args()
     if a.places:
@@ -318,6 +356,9 @@ def main():
         red = rounds(host, pc, a.rounds, a.show, a.seed)
         sys.exit(0 if not a.expect or (red > 0) == (a.expect == 'red') else 1)
     scene, r = Scene(pc), random.Random(a.seed)
+    if a.rays:
+        red = rays(host, pc, scene, a)
+        sys.exit(0 if not a.expect or (red > 0) == (a.expect == 'red') else 1)
     near = np.array([float(x) for x in a.near.split(',')]) if a.near else None
     ids = scene.ids
     if a.only:

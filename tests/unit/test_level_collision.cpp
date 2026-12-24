@@ -2113,18 +2113,44 @@ TEST(alc3_box_asks_the_tree_of_a_level_not_its_faces) {
     // 29 units in the floor and on the way up: the PC lets her stand up. The face in the box is not a contact.
     for (const auto contact : {SweepContact::Any, SweepContact::Blocking})
         CHECK(!loaded.line_trace({100, 64, 61}, {100, 64, 119}, tall, nullptr, -2.f, false, contact).hit);
-    bsp_triangles = true;
-    CHECK(loaded.line_trace({100, 64, 61}, {100, 64, 119}, tall).hit);
-    bsp_triangles = false;
     // The move ends .05 above the floor, less than the pull-back.
     LineTraceQuery query;
     CHECK(!loaded.line_trace({100, 64, 66}, {100, 64, 61.05f}, crouched, nullptr, -2.f, false, SweepContact::Any, nullptr, &query).hit);
     query.past_end = true;
     const auto late = loaded.line_trace({100, 64, 66}, {100, 64, 61.05f}, crouched, nullptr, -2.f, false, SweepContact::Any, nullptr, &query);
     CHECK(late.hit && late.time > 1.f && box_bsp_time(late.time, 4.95f) < 1.f);
+    bsp_triangles = true;  // its faces do not know that end
+    CHECK(!loaded.line_trace({100, 64, 66}, {100, 64, 61.05f}, crouched, nullptr, -2.f, false, SweepContact::Any, nullptr, &query).hit);
+    bsp_triangles = false;
     // The crate still answers.
     const auto side = loaded.line_trace({500, 0, 0}, {600, 0, 0}, crouched, nullptr, -2.f, false, SweepContact::Any, nullptr, &query);
     CHECK(side.hit && side.source == CollisionSource::Convex);
+}
+
+TEST(alc3_line_asks_the_tree_and_the_hull) {
+    SolidLevel level;
+    CollisionGeometry loaded;
+    Linker linker;
+    File file;
+    std::string error;
+    CHECK(level.flat.save_level_instanced(file.path, linker, solids_key(), {}, &error, &level.cook));
+    CHECK(loaded.load_level_cooked(file.path, linker, solids_key(), {}, &error, 3));
+    const auto down = loaded.line_trace({100, 64, 66}, {100, 64, -34});
+    CHECK(down.hit && down.source == CollisionSource::Bsp && down.normal.z == 1.f);
+    CHECK_NEAR(down.time, .66f, 1e-6f);
+    CHECK(down.triangle == 2 || down.triangle == 3);
+    // In the solid it touches at once, whichever way it goes, also when it ends there.
+    for (const float to : {-34.f, 66.f, -20.f}) {
+        const auto in = loaded.line_trace({100, 64, -10}, {100, 64, to});
+        CHECK(in.hit && in.source == CollisionSource::Bsp);
+        CHECK_EQ(in.time, 0.f);
+        CHECK(in.normal.z * (to + 10.f) <= 0.f);
+    }
+    CHECK(!loaded.line_trace({100, 64, 66}, {100, 64, 1}).hit);
+    CHECK(!loaded.line_trace({-1, 64, 66}, {-1, 64, -66}).hit);
+    ray_triangles = true;  // the faces alone let the short one go
+    CHECK(!loaded.line_trace({100, 64, -10}, {100, 64, -20}).hit);
+    ray_triangles = false;
 }
 
 TEST(alc3_cook_of_another_version_stops_with_a_clear_line) {

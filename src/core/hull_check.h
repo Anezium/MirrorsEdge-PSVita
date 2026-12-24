@@ -37,6 +37,10 @@ HullAnswer box_hull_check(const HullView& hull, const Vec3 (&box_axes)[3], const
 // points out of the hull, in its space. The PC compares no two hulls: the last one that the box touches gives the answer.
 bool box_hull_point(const HullView& hull, const Vec3 (&box_axes)[3], const Vec3& at, const Vec3& half, float* depth, Vec3* normal);
 
+// A line against the hull, the branch without a size (0x00dd2060). The PC clips it by the planes of the package. We take each
+// direction of a face, on both sides, through the corner that lies furthest out.
+HullAnswer ray_hull_check(const HullView& hull, const Vec3& start, const Vec3& end);
+
 // A box element of a mesh (FKBoxElem). turn: its axes and its middle in the world. half: its half size.
 struct BoxElement {
     Vec3 turn[4];
@@ -45,6 +49,8 @@ struct BoxElement {
 // 0x00dcfb80, box branch, in the world. The normal has length 1, but for Close, where the PC forgets to turn it out of the
 // space of the element.
 HullAnswer box_element_check(const BoxElement& element, const Vec3& start, const Vec3& end, const Vec3& half);
+// The same for a line (0x0116f870). A start inside looks up in the space of the element, whichever way the line goes.
+HullAnswer ray_element_check(const BoxElement& element, const Vec3& start, const Vec3& end);
 // 0x00dd0d20, for a box that stands still. Here `depth` only goes out.
 bool box_element_point(const BoxElement& element, const Vec3& at, const Vec3& half, float* depth, Vec3* normal);
 

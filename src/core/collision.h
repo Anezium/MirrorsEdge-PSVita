@@ -37,6 +37,7 @@ extern bool wide_window_slow;
 // A/B control: the box of a pawn meets the triangles of a hull again, one by one.
 extern bool hull_triangles;
 extern bool bsp_triangles;  // A/B control: boxes meet the faces of the level BSP, as before, not its solids
+extern bool ray_triangles;  // A/B control: lines meet triangles everywhere, as before, not the hulls and the BSP tree
 
 class Linker;
 struct PcHullSpace;
@@ -476,6 +477,7 @@ private:
     mutable std::unique_ptr<SweepCache> sweep_cache_;
     struct HullSpaces;  // of the fixed things that a pawn came near
     PcHullSpace hull_space(const alc3::Instance& in, const Group& group) const;
+    int32_t node_triangle(int32_t node, const Vec3& place) const;
     mutable std::unique_ptr<HullSpaces> hull_spaces_;
     uint32_t vertex_index(const Vec3& p);
     uint32_t group_index(Object* actor, Object* component, CollisionSource source,

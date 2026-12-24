@@ -24,6 +24,7 @@
 using namespace amr;
 namespace {
 
+constexpr uint32_t kNoShape = 1u << 31, kBlocked = 1u << 30;  // of a recorded ray: asked with neither shape bit; yes or no
 struct Row { int32_t component; uint32_t mode; Vec3 start, end, extent; };
 struct Answer { int32_t hit; float raw, time; Vec3 location, normal; int32_t inside, component, source; };
 struct Round { UprightCylinder cylinder; int32_t point; Vec3 start, end, extent; };
@@ -196,7 +197,7 @@ struct Levels {
         if (move) query.retail_move_extent = query.td_move_extent = true;  // trace_move() for TdPhysics
         else {  // me_trace::movement_hit() for a trace of a move
             query.material = true;
-            query.simple_box = query.simple_line = !(row.mode & 0x20100u);
+            query.simple_box = query.simple_line = !(row.mode & (0x20100u | kNoShape));
             query.complex = (row.mode & 0x20000u) != 0;
         }
         // The one who moves is the player: volumes for policemen let them through. -2 asks the BSP alone.
@@ -207,6 +208,12 @@ struct Levels {
         query.past_end = true;  // component_contact() follows, as in the game
         const bool bsp = row.component == -2;
         query.context = &bsp;
+        if (row.mode & kBlocked) {
+            Answer out{};
+            out.component = -1;
+            out.hit = world.ray_blocked(row.start, row.end, &query, nullptr, RayPurpose::Route, nullptr);
+            return out;
+        }
         CollisionHit best;
         world.line_trace(row.start, row.end, row.extent, &best, only, -2.f, move, move ? SweepContact::Blocking : SweepContact::Any, &query);
         Answer out{};

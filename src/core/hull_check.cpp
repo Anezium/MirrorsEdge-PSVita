@@ -120,6 +120,44 @@ HullAnswer box_hull_check(const HullView& hull, const Vec3 (&box_axes)[3], const
     return {HullAnswer::Inside, 0.f, minus(way)};
 }
 
+HullAnswer ray_hull_check(const HullView& hull, const Vec3& start, const Vec3& end) {
+    const Vec3 move{end.x - start.x, end.y - start.y, end.z - start.z};
+    float enter = -3.4e38f, leave = 3.4e38f;
+    Vec3 normal{0, 0, 0};
+    if (!hull.point_count) return {};
+    for (uint32_t i = 0; i < hull.face_count; ++i) {
+        const Vec3& f = hull.faces[i];
+        float low = 3.4e38f, high = -3.4e38f;
+        for (uint32_t k = 0; k < hull.point_count; ++k) {
+            const Vec3& p = hull.points[k];
+            const float at = (p.x * f.x + p.y * f.y) + p.z * f.z;
+            low = std::min(low, at);
+            high = std::max(high, at);
+        }
+        for (const bool other : {false, true}) {
+            const Vec3 n = other ? minus(f) : f;
+            const float distance = ((n.z * start.z + n.y * start.y) + n.x * start.x) - (other ? -low : high);
+            const Extended speed = (Extended(n.x) * move.x + Extended(n.z) * move.z) + Extended(n.y) * move.y;
+            if (1.e-8 > std::fabs(speed)) {
+                if (distance > 0.f) return {};
+                continue;
+            }
+            const float at = -(distance / float(speed));
+            if (float(speed) > 0.f) leave = std::min(leave, at);
+            else if (at > enter) {
+                enter = at;
+                normal = n;
+            }
+            if (enter > leave || 0.f > leave) return {};
+        }
+    }
+    if (enter > 1.f) return {};
+    if (enter >= 0.f) return {HullAnswer::Entry, enter, normal};
+    const Vec3 back = minus(unit(move));  // 0x00dd2218: a start inside
+    const bool still = 1.e-8 > (Extended(back.x) * back.x + Extended(back.y) * back.y) + Extended(back.z) * back.z;
+    return {HullAnswer::Inside, 0.f, still ? Vec3{0, 0, 1} : back};
+}
+
 bool box_hull_point(const HullView& hull, const Vec3 (&box)[3], const Vec3& at, const Vec3& half, float* depth, Vec3* normal) {
     *depth = 3.4e38f;
     // 0x00dd3270 and 0x00dd2f50
@@ -256,6 +294,42 @@ HullAnswer box_element_check(const BoxElement& e, const Vec3& start, const Vec3&
     return {HullAnswer::Inside, 0.f,
             normalized({((n.x * t[0].x + n.z * t[2].x) + n.y * t[1].x) + 0.f, ((n.z * t[2].y + n.x * t[0].y) + n.y * t[1].y) + 0.f,
                         ((n.z * t[2].z + n.x * t[0].z) + n.y * t[1].z) + 0.f})};
+}
+
+HullAnswer ray_element_check(const BoxElement& e, const Vec3& start, const Vec3& end) {
+    const auto& t = e.turn;
+    const Vec3 d{start.x - t[3].x, start.y - t[3].y, start.z - t[3].z};
+    const auto first = [&](const Vec3& a) { return (a.x * d.x + a.y * d.y) + a.z * d.z; };
+    const Vec3 to = across(e, end);
+    const float from[3] = {first(t[0]), first(t[1]), first(t[2])}, size[3] = {e.half.x, e.half.y, e.half.z};
+    const float way[3] = {to.x - from[0], to.y - from[1], to.z - from[2]};
+    float at[3] = {0, 0, 0}, side[3] = {1, 1, 1};
+    bool inside = true;
+    for (int a = 0; a < 3; ++a) {
+        if (-size[a] > from[a]) {
+            if (0.f >= way[a]) return {};
+            side[a] = -1.f;
+            at[a] = (-size[a] - from[a]) / way[a];
+        } else if (from[a] > size[a]) {
+            if (way[a] >= 0.f) return {};
+            at[a] = (size[a] - from[a]) / way[a];
+        } else continue;
+        inside = false;
+    }
+    int axis = 2;
+    if (!inside) {
+        axis = at[1] > at[2] ? 1 : 2;
+        if (at[0] > at[axis]) axis = 0;
+        if (!(at[axis] >= 0.f && 1.f >= at[axis])) return {};
+        for (int a = 0; a < 3; ++a) {
+            const float met = from[a] + at[axis] * way[a];
+            if (!(met > -size[a] - .1f && size[a] + .1f > met)) return {};
+        }
+    }
+    const Vec3 n{axis == 0 ? side[0] : 0.f, axis == 1 ? side[1] : 0.f, axis == 2 ? side[2] : 0.f};
+    return {inside ? HullAnswer::Inside : HullAnswer::Entry, at[axis],
+            {((n.z * t[2].x + n.y * t[1].x) + n.x * t[0].x) + 0.f, ((n.z * t[2].y + n.x * t[0].y) + n.y * t[1].y) + 0.f,
+             ((n.z * t[2].z + n.x * t[0].z) + n.y * t[1].z) + 0.f}};
 }
 
 bool box_element_point(const BoxElement& e, const Vec3& at, const Vec3& half, float* depth, Vec3* normal) {

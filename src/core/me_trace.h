@@ -85,7 +85,7 @@ inline bool movement_hit(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 exte
     // Two-sided ALC3 rays retain the triangle's winding. TdMove needs
     // the contact facing the cast origin (the vent and rail have opposite
     // winding to their walkable side).
-    const bool as_on_pc = component_time && collision_world()->component_sweeps() && (extent.x != 0.f || extent.y != 0.f || extent.z != 0.f);
+    const bool as_on_pc = component_time && collision_world()->component_sweeps() && (!ray_triangles || extent.x != 0.f || extent.y != 0.f || extent.z != 0.f);
     if (found && !as_on_pc && hit.normal.x * (end.x - start.x) + hit.normal.y * (end.y - start.y) +
                  hit.normal.z * (end.z - start.z) > 0.f)
         hit.normal = {-hit.normal.x, -hit.normal.y, -hit.normal.z};

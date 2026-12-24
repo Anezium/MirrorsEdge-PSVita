@@ -70,6 +70,7 @@ bool probe_batch_slow = false;
 bool wide_window_slow = false;
 bool hull_triangles = false;
 bool bsp_triangles = false;
+bool ray_triangles = false;
 #else
 bool pose_slow = std::getenv("ME_POSE_SLOW") != nullptr;
 bool mover_tree_slow = std::getenv("ME_MOVER_TREE_SLOW") != nullptr;
@@ -78,6 +79,7 @@ bool probe_batch_slow = std::getenv("ME_PROBE_BATCH_SLOW") != nullptr;
 bool wide_window_slow = std::getenv("ME_WIDE_WINDOW_SLOW") != nullptr;
 bool hull_triangles = std::getenv("ME_HULL_TRIANGLES") != nullptr;
 bool bsp_triangles = std::getenv("ME_BSP_TRIANGLES") != nullptr;
+bool ray_triangles = std::getenv("ME_RAY_TRIANGLES") != nullptr;
 #endif
 
 struct MeshData {
@@ -2898,6 +2900,8 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
 #ifdef AMR_TEST_SWITCHES
     if (test_switch::exit_per_triangle) by_hull = false;  // that fault is one of the triangles
 #endif
+    // So does a line (ray_hull_check), and the tree of the level answers for its BSP.
+    const bool by_ray = view.solids && ray && !point && !hull_triangles && !ray_triangles && min_z <= -2.f;
     const Vec3 grown = by_hull ? add(extent, {.1f, .1f, .1f}) : extent;
     auto intersects = [&](const alc3::Box& box) {
         if (contact != SweepContact::Any)
@@ -2912,13 +2916,24 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
     };
     // The PC asks the tree of a level, not its faces. A query that wants floors only is ours, so it keeps the faces.
     const bool by_tree = view.solids && !only && !bsp_triangles &&
-                         (point || (!any && !ray && min_z <= -2.f && contact != SweepContact::Clearance));
+                         (point || by_ray || (!any && !ray && min_z <= -2.f && contact != SweepContact::Clearance));
     const Group* tree = by_tree && view.bsp_group != alc3::kNoGroup ? &level_groups_[view.bsp_group] : nullptr;
     if (tree && point) {
         if (trace_group_enabled(*tree, block, only, query)) {
             Vec3 aside, normal;
             if (alc3::bsp_point(view, start, extent, &aside, &normal))
                 return {true, 0.f, aside, normal, tree->actor, tree->component, CollisionSource::Bsp, -1};
+        }
+    } else if (tree && ray && part != LineTraceQuery::Part::Things && trace_group_enabled(*tree, block, only, query)) {
+        const auto met = alc3::bsp_ray(view, start, add(start, motion));
+        if (met.hit) {
+            hit = {true, met.time, add(start, mul(dir, met.time)), met.normal, tree->actor, tree->component,
+                   CollisionSource::Bsp, any ? -1 : node_triangle(met.node, add(start, mul(dir, met.time)))};
+            if (any) return hit;
+            if (collect) query->collect(hit);
+            best = std::min(met.time, 1.f);
+            best_rank = met.time < 1.f ? 0 : UINT32_MAX;
+            if (part == LineTraceQuery::Part::All) first_time = best;
         }
     } else if (tree && part != LineTraceQuery::Part::Things && trace_group_enabled(*tree, block, only, query)) {
         const auto met = alc3::bsp_box(view, start, motion, extent, query && query->past_end);
@@ -3041,7 +3056,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             const auto* component = level_groups_[brush].component;
             pc_brush = component && component->package && component->package->summary().is_me();
         }
-        if (brush_ray && pc_brush && alc3::encloses(in.box, {start, start})) {
+        if (brush_ray && pc_brush && !(by_ray && view.mesh_hulls[in.mesh()].count) && alc3::encloses(in.box, {start, start})) {
             // A brush placement has no other source, so every triangle belongs to the volume.
             const auto corners = [&](size_t i, Vec3* out) {
                 const auto& tri = view.triangles[mesh.triangle + i];
@@ -3062,7 +3077,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                 return any;
             }
         }
-        if ((pawn_sweep || movement_trace || by_hull) && mesh_group != alc3::kNoGroup) {
+        if ((pawn_sweep || movement_trace || by_hull || by_ray) && mesh_group != alc3::kNoGroup) {
             const auto& group = level_groups_[mesh_group];
             const auto* component = group.component;
             if (!(group.blocks & Group::MeshPolicy) && component && component->package &&
@@ -3081,7 +3096,14 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                 }
             }
         }
-        if (by_hull && (pc_body || pc_brush)) {
+        // A line meets both sides of a mesh triangle, and the normal is that of the triangle (0x00dafd80), also when it
+        // points along the line. The PC winds them the other way round; 0x00dbb4d9 turns it for a reflected placement.
+        if (by_ray) {
+            const auto* m = in.matrix;
+            reverse_pc_faces = in.identity() || dot(v3(m[0], m[1], m[2]), cross(v3(m[3], m[4], m[5]), v3(m[6], m[7], m[8]))) *
+                                                    in.scale.x * in.scale.y * in.scale.z > 0.f;
+        }
+        if ((by_hull || by_ray) && (pc_body || pc_brush)) {
             const auto& set = view.mesh_hulls[in.mesh()];
             uint32_t listed = 0;
             for (uint32_t h = set.first; h < set.first + set.count; ++h) listed |= 1u << view.hulls[h].source;
@@ -3126,7 +3148,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                             first.normal = n;
                             which = h;
                         } else {
-                            const auto contact = box_element_check(box, start, finish, extent);
+                            const auto contact = ray ? ray_element_check(box, start, finish) : box_element_check(box, start, finish, extent);
                             if (contact.kind == HullAnswer::Miss || !(contact.time < first.time)) continue;
                             first = contact;
                             which = h;
@@ -3141,7 +3163,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                             first.normal = space.world_normal(n);
                             which = h;
                         } else {
-                            const auto contact = box_hull_check(hull, space.axes, from, to, extent);
+                            const auto contact = ray ? ray_hull_check(hull, from, to) : box_hull_check(hull, space.axes, from, to, extent);
                             if (contact.kind == HullAnswer::Miss || !(contact.time < first.time)) continue;
                             first = contact;
                             first.normal = space.world_normal(contact.normal);
@@ -3152,7 +3174,11 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                         pass = 2;
                         break;
                     }
-                    if (point && any) { hit.hit = true; return true; }
+                    if (any) {
+                        const auto& group = group_of(h->source);
+                        hit = {true, point ? 0.f : first.time, start, first.normal, group.actor, group.component, CollisionSource(h->source), -1};
+                        return true;
+                    }
                 }
                 if (which) {
                     const auto facing = [&](uint32_t i) {
@@ -3170,7 +3196,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                     CollisionHit contact{true, point ? 0.f : first.time, point ? aside : add(start, mul(dir, first.time)), first.normal,
                                          group.actor, group.component, CollisionSource(which->source), int32_t(in.first_id + ordinal)};
                     contact.mesh_triangle = int32_t(ordinal);
-                    contact.start_penetrating = first.kind == HullAnswer::Inside;
+                    contact.start_penetrating = !ray && first.kind == HullAnswer::Inside;
                     if (point) {
                         hit = contact;
                         return true;
@@ -3665,6 +3691,32 @@ void CollisionGeometry::each_hull(const Vec3& lo, const Vec3& hi, const LineTrac
         });
     for (const auto& mover : instanced_movers_)
         if (mover.valid && mover.shared_collision.read(mover.actor, true)) instance(mover.placed);
+}
+
+// The face that a line met on a plane of the BSP: of those that share the plane, the one around the place.
+int32_t CollisionGeometry::node_triangle(int32_t at, const Vec3& place) const {
+    const auto& view = *instanced_;
+    int32_t found = -1;
+    float best = -3.4e38f;
+    for (int steps = 0; at >= 0 && steps < 4096; at = view.bsp_nodes[at].coplanar, ++steps) {
+        const auto& node = view.bsp_nodes[at];
+        for (uint32_t i = 0; i < node.triangles >> 24; ++i) {
+            const uint32_t id = (node.triangles & 0xffffff) + i;
+            Vec3 p[3];
+            if (!triangle_vertices(id, p)) continue;
+            const Vec3 n = normalize(cross(sub(p[1], p[0]), sub(p[2], p[0])));
+            float within = 3.4e38f;  // how far inside its nearest edge
+            for (int k = 0; k < 3; ++k) {
+                const Vec3 edge = normalize(sub(p[(k + 1) % 3], p[k]));
+                within = std::min(within, dot(cross(n, edge), sub(place, p[k])));
+            }
+            if (within > best) {
+                best = within;
+                found = int32_t(id);
+            }
+        }
+    }
+    return found;
 }
 
 CollisionHit CollisionGeometry::line_trace(const Vec3& start, const Vec3& end,

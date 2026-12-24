@@ -44,8 +44,7 @@ void me_trace::component_contact(CollisionHit& hit, Vec3 start, Vec3 end, Vec3 e
     }
     const bool ray = extent.x == 0.f && extent.y == 0.f && extent.z == 0.f;
     const float t = ComponentTimes(delta, ray).of(hit.time, hit.source);
-    // UModel::LineCheck stores the raw time of a ray at 0x00f0c58f. Only the place uses the half unit (0x00f0c594..0x00f0c615).
-    if (!(ray && hit.source == CollisionSource::Bsp)) hit.time = t;
+    hit.time = t;  // UModel::LineCheck stores the raw time of a ray at 0x00f0c58f, and this one over it at 0x00f0c610
     hit.location = {start.x + delta.x * t, start.y + delta.y * t, start.z + delta.z * t};
 }
 

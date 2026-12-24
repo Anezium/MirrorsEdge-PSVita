@@ -15,9 +15,11 @@
 #include "pkg_builder.h"
 
 #include "core/collision.h"
+#include "core/hull_check.h"
 #include "core/level_collision.h"
 #include "core/linker.h"
 #include "core/me_placement.h"
+#include "core/pc_placement.h"
 #include "core/me_runtime.h"
 #include "core/mesh.h"
 #include "core/test_switch.h"
@@ -568,6 +570,7 @@ struct HullLevel {
     CollisionGeometry level;
     std::unique_ptr<CollisionGeometry> spare;  // a second copy, for a world of levels
     std::vector<hull_reference::Hull> hulls;
+    std::vector<alc3::LocalHull> lists;
     Meshes shapes;
     std::vector<Object*> actors;
 
@@ -585,6 +588,17 @@ struct HullLevel {
                     sides.push_back({v(p[t[0]]), v(p[t[1]]), v(p[t[2]])});
                 }
             hulls.push_back(hr::hull_of(sides));
+            // The lists that the cook takes from the package.
+            auto& hull = lists.emplace_back();
+            const auto copy = [](const std::vector<hr::V>& from, std::vector<Vec3>* to) { for (const auto& d : from) to->push_back({d.x, d.y, d.z}); };
+            copy(hulls.back().points, &hull.points), copy(hulls.back().faces, &hull.faces), copy(hulls.back().edges, &hull.edges);
+            hull.box = {p[0], p[0]};
+            for (const auto& c : p) {
+                hull.box.lo = {std::min(hull.box.lo.x, c.x), std::min(hull.box.lo.y, c.y), std::min(hull.box.lo.z, c.z)};
+                hull.box.hi = {std::max(hull.box.hi.x, c.x), std::max(hull.box.hi.y, c.y), std::max(hull.box.hi.z, c.z)};
+            }
+            for (uint32_t t = 0; t < 12; ++t) hull.triangles.push_back(t);
+            hull.source = CollisionSource::Brush;
         }
         cook(1024.f);
     }
@@ -593,7 +607,14 @@ struct HullLevel {
 
     void cook(float apart) {
         const auto source = dir.path + "/Hull.upk", path = dir.path + "/hull.alc";
-        const std::vector<uint8_t> key{1,2,3,4,5,6,7,8};
+        // The key says which version of the file it is: with the lists of the hulls, as the cook of a level writes it.
+        std::vector<uint8_t> key{1,2,3,4,5,6,7,8};
+        if (!lists.empty()) {
+            key.assign(4, 0);
+            key[0] = uint8_t(std::strlen(alc3::kSolidsAlgorithm));
+            key.insert(key.end(), alc3::kSolidsAlgorithm, alc3::kSolidsAlgorithm + key[0]);
+            while (key.size() % 8) key.push_back(0);
+        }
         amrtest::PkgBuilder pkg;
         const int core = pkg.import("Core", "Package", 0, "Core");
         const int object = pkg.import("Core", "Class", core, "Object");
@@ -629,6 +650,7 @@ struct HullLevel {
             cook.placements.push_back({first, uint32_t(mesh.size()), uint32_t(cook.meshes.size()), {1,0,0, 0,1,0, 0,0,1, at,0,0}, {1,1,1}});
             first += uint32_t(mesh.size());
             cook.meshes.push_back(std::move(mesh));
+            if (!lists.empty()) cook.hulls.push_back({lists[i]});
         }
         flat.finalize();
         const std::vector<std::string> sources{package->name()};
@@ -943,7 +965,6 @@ TEST(collision_recorded_sweeps_neither_sink_nor_hold) {
 // A pawn's move (TdMove, MoveActor) meets a hull as a whole. Every answer is compared with the model of the PC: the box
 // comes from outside, starts within a few hundredths of a side, or starts inside.
 TEST(collision_pawn_move_meets_a_hull_like_the_pc) {
-    namespace hr = hull_reference;
     std::mt19937 dice(11);
     const auto roll = [&](float a, float b) { return std::uniform_real_distribution<float>(a, b)(dice); };
     std::vector<std::array<Vec3, 8>> shapes(40);
@@ -960,6 +981,7 @@ TEST(collision_pawn_move_meets_a_hull_like_the_pc) {
     LineTraceQuery query;
     query.td_move_extent = true;
     int kinds[4]{}, wrong[4]{}, flag = 0;
+    float farthest = 0;
     for (int n = 0; n < 40000; ++n) {
         const size_t i = n % shapes.size();
         const Vec3 corner = shapes[i][7];
@@ -968,23 +990,28 @@ TEST(collision_pawn_move_meets_a_hull_like_the_pc) {
             from = {corner.x * roll(-1, 1), corner.y + half.y + roll(-.05f, .05f), roll(-40, 40)};
             move = {roll(-22, 22), n % 2 ? roll(-.02f, .02f) : roll(-1, 1), 0};
         }
-        // The place in the level, and the hull seen from there without the 1024 i of its place.
+        // The place in the level, and the hull seen from there: through the inverse of its matrix, with the rounding of the PC.
         const float at = i * 1024.f;
         const Vec3 start{from.x + at, from.y, from.z}, end{start.x + move.x, start.y + move.y, start.z + move.z};
-        const Vec3 near{start.x - at, start.y, start.z}, far{end.x - at, end.y, end.z};
-        const auto pc = hr::line_check(scene.hulls[i], HullLevel::v(near), HullLevel::v(far), HullLevel::v(half));
+        const PcHullSpace space({{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {at, 0, 0, 1}}}, {1, 1, 1});
+        const Vec3 near = space.local(start), far = space.local(end);
+        farthest = std::max(farthest, std::fabs(near.x - (start.x - at)));
+        // hull_check_agrees_with_the_model_on_turned_hulls holds the function, and the bench holds it against the PC. A close
+        // start hangs on the last bit of two parallel axes, so the model of the tests cannot stand here.
+        const auto& list = scene.lists[i];
+        const auto pc = box_hull_check({list.points.data(), uint32_t(list.points.size()), list.faces.data(), uint32_t(list.faces.size()),
+                                        list.edges.data(), uint32_t(list.edges.size())}, space.axes, near, far, half);
+        const Vec3 side = pc.kind == HullAnswer::Miss ? Vec3{} : space.world_normal(pc.normal);
         const auto hit = scene.level.line_trace(start, end, half, nullptr, -2.f, true, SweepContact::Blocking, &move, &query);
         ++kinds[pc.kind];
-        const bool agree = pc.kind == hr::Hit::Miss
-            ? !hit.hit
-            : hit.hit && std::fabs(hit.time - pc.time) < 1e-4f &&
-                  hit.normal.x * pc.normal.x + hit.normal.y * pc.normal.y + hit.normal.z * pc.normal.z > .999f;
+        const bool agree = pc.kind == HullAnswer::Miss
+            ? !hit.hit : hit.hit && hit.time == pc.time && hit.normal.x == side.x && hit.normal.y == side.y && hit.normal.z == side.z;
         // An entry at the very end of the move is no contact for a level.
-        wrong[pc.kind] += !agree && !(pc.kind == hr::Hit::Entry && pc.time > .9999f);
-        flag += hit.hit && hit.start_penetrating != (pc.kind == hr::Hit::Inside);
+        wrong[pc.kind] += !agree && !(pc.kind == HullAnswer::Entry && pc.time > .9999f);
+        flag += hit.hit && hit.start_penetrating != (pc.kind == HullAnswer::Inside);
     }
-    std::printf("  %d pass, %d enter, %d close, %d inside; other answer: %d %d %d %d, flag %d\n", kinds[0], kinds[1], kinds[2],
-                kinds[3], wrong[0], wrong[1], wrong[2], wrong[3], flag);
+    std::printf("  %d pass, %d enter, %d close, %d inside; other answer: %d %d %d %d, flag %d; the matrix moves a place by up to %g\n", kinds[0],
+                kinds[1], kinds[2], kinds[3], wrong[0], wrong[1], wrong[2], wrong[3], flag, farthest);
     CHECK(kinds[1] > 1000 && kinds[2] > 50 && kinds[3] > 1000);
     CHECK_EQ(wrong[0] + wrong[1] + wrong[2] + wrong[3], 0);
     CHECK_EQ(flag, 0);

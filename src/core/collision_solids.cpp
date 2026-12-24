@@ -202,6 +202,64 @@ BspContact bsp_box(const View& view, const Vec3& start, const Vec3& motion, cons
 
 namespace {
 
+struct RayWalk {
+    const View& view;
+    Vec3 met{0, 0, 0};
+    int32_t node = 0;
+
+    bool blocked(int32_t parent, int32_t at, const Vec3& to, Vec3 from, bool outside) {
+        while (at != -1) {
+            const auto& here = view.bsp_nodes[at];
+            const Vec3& n = here.plane.normal;
+            const float a = ((n.z * from.z + n.x * from.x) + n.y * from.y) - here.plane.w;
+            const float b = ((n.y * to.y + n.x * to.x) + n.z * to.z) - here.plane.w;
+            const bool divides = here.divides();
+            if (a > -.001f && b > -.001f) {
+                outside = outside || divides;
+                at = here.child[1];
+                continue;
+            }
+            if (.001f > a && .001f > b) {
+                outside = outside && !divides;
+                at = here.child[0];
+                continue;
+            }
+            const float part = a / (b - a);
+            const Vec3 cut{(from.x - to.x) * part + from.x, (from.y - to.y) * part + from.y, (from.z - to.z) * part + from.z};
+            const int side = a > 0.f;
+            const bool open[2] = {outside && !divides, outside || divides};
+            if (blocked(parent, here.child[side], cut, from, open[side])) return true;
+            from = cut;
+            parent = at;
+            outside = open[1 - side];
+            at = here.child[1 - side];
+        }
+        if (outside) return false;
+        met = from;
+        node = parent;
+        return true;
+    }
+};
+
+}  // namespace
+
+BspRay bsp_ray(const View& view, const Vec3& start, const Vec3& end) {
+    if (!view.solids || !view.solids->leaves) return {};
+    const Box line{{std::min(start.x, end.x) - 1.f, std::min(start.y, end.y) - 1.f, std::min(start.z, end.z) - 1.f},
+                   {std::max(start.x, end.x) + 1.f, std::max(start.y, end.y) + 1.f, std::max(start.z, end.z) + 1.f}};
+    if (BoxWalk::apart(line, view.bsp_box)) return {};
+    RayWalk w{view};
+    if (!w.blocked(0, 0, end, start, (view.solids->flags & SolidCounts::RootOutside) != 0)) return {};
+    const Vec3 d{end.x - start.x, end.y - start.y, end.z - start.z}, way{w.met.x - start.x, w.met.y - start.y, w.met.z - start.z};
+    const float square = (d.z * d.z + d.y * d.y) + d.x * d.x;
+    BspRay out{true, ((way.z * d.z + way.y * d.y) + way.x * d.x) / square, view.bsp_nodes[w.node].plane.normal, w.node};
+    Vec3& n = out.normal;
+    if (0.f > (n.z * -d.z + n.y * -d.y) + n.x * -d.x) n = {-n.x, -n.y, -n.z};  // 0x00f0c7c7
+    return out;
+}
+
+namespace {
+
 // 0x00f09f20: the front of a node first, and all that the box reaches.
 struct PlaceWalk {
     const View& view;
