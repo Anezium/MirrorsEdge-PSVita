@@ -685,8 +685,9 @@ bool in_grenade_area(World& w, Object* area, Object* pawn) {
     const auto inside = [&](Object* a) {
         if (!a || !w.get_bool(a, "bUsedAsTrigger")) return false;
         const auto c = w.get_vec(a, "Location");
-        return std::hypot(c.x - at.x, c.y - at.y) <= w.get_float(a, "Radius") &&
-               std::fabs(at.z - c.z) < w.get_float(a, "Height");
+        const double x = double(c.x) - at.x, y = double(c.y) - at.y;
+        const float height = w.get_float(a, "Height");
+        return std::sqrt(x*x + y*y) <= w.get_float(a, "Radius") && c.z - height < at.z && at.z < c.z + height;
     };
     if (inside(area)) return true;
     const auto triggers = apt::property(area, "TriggerAreas");

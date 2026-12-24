@@ -23,6 +23,7 @@
 #include "me_training.h"
 #include "me_matinee.h"
 #include "me_navigation.h"
+#include "me_parkour.h"
 #include "me_bot_motion.h"
 #include "me_ai.h"
 #include "natives_engine.h"
@@ -335,16 +336,18 @@ void td_weapon_loi_notify(Vm& vm, Frame& f, Object*, uint8_t*) {
     vm.finish(f);
 }
 
-// TdPawn.CanDropWeapon's PC exec wrapper only forwards to the virtual at
-// vtable+0x448 whose body is not published. Its TossWeapon caller uses it to
-// pick the drop position: when true the weapon leaves from the hand joint,
-// when false it is left at the pawn's feet. Pawns that die holding a weapon
-// (the only retail death path that reaches TossWeapon, since TossWeapon
-// returns early without a TdWeapon) take the joint branch, so true is the
-// faithful answer for every caller that can reach it.
-void td_pawn_can_drop_weapon(Vm& vm, Frame& f, Object*, uint8_t* result) {
+// 0x012badd0: a weapon leaves the hand only when a box of 30 units beside the pawn is free of the world.
+// TossWeapon leaves it at his feet otherwise.
+void td_pawn_can_drop_weapon(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     vm.finish(f);
-    if (result) put_bool(result, true);
+    auto& w = *vm.world;
+    const auto at = w.get_vec(self, "Location");
+    const auto turn = w.get_rot(self, "Rotation");
+    float x[3], y[3], z[3];
+    rot_axes(turn.pitch, turn.yaw, turn.roll, x, y, z);
+    const Vec3 center{at.x + x[0]*20.f + y[0]*30.f + z[0]*20.f, at.y + x[1]*20.f + y[1]*30.f + z[1]*20.f,
+                      at.z + x[2]*20.f + y[2]*30.f + z[2]*20.f};
+    if (result) put_bool(result, !me_box_meets_world(w, self, center, {30, 30, 30}));
 }
 
 void td_bot_set_anchor(Vm& vm, Frame& f, Object* self, uint8_t*) {

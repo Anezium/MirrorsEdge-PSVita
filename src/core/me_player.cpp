@@ -392,7 +392,7 @@ uint8_t equipment_type(World& w, Object* pawn);
 
 Vec3 sprint_acceleration(World& w, Object* pawn, Vec3 dir, int turn, float dt) {
     const Vec3 v = w.get_vec(pawn, "Velocity");
-    const float speed = detmath::sqrt(v.x*v.x + v.y*v.y);
+    const float speed = float(std::sqrt(double(v.x)*v.x + double(v.y)*v.y));
     w.set_float(pawn, "SpeedSprintEnergy", std::max(0.f, speed - w.get_float(pawn, "SpeedMaxBaseVelocity")));
     const bool limited = equipment_type(w, pawn) == 1;
     PawnCurve curve(pawn, limited ? "AccelCurve_HeavyWeapon" : "AccelCurve_LightWeapon");
@@ -729,22 +729,7 @@ constexpr struct { const char* first; const char* third; } custom_slots[] = {
     {nullptr, "CustomFaceNode"},
 };
 
-void stop_all_custom_animations(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
-    const float blend = vm.get_float(f);
-    vm.finish(f);
-    auto& w = *vm.world;
-    for (const auto& slot : custom_slots) {
-        for (const char* key : {slot.first, slot.third}) {
-            auto* node = key ? w.get_object(pawn, key) : nullptr;
-            if (node && w.get_bool(node, "bIsPlayingCustomAnim")) stop_slot(w, node, blend);
-        }
-    }
-}
-
-void stop_custom_anim(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
-    const auto type = vm.get_byte(f);
-    const float blend = vm.get_float(f);
-    vm.finish(f);
+void stop_custom(Vm& vm, Frame& f, Object* pawn, uint8_t type, float blend) {
     auto& w = *vm.world;
     // TdPawn 0x012bab30: stop both views, but notify the current move
     // once, preferring the first-person sequence when both are present.
@@ -764,6 +749,20 @@ void stop_custom_anim(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
             auto* seq = field(fn, "SeqNode", PropKind::Object);
             std::memcpy(args + seq->offset, &sequence, sizeof sequence);
         }, {})) vm.fail(&f, "OnAnimationStopped failed");
+}
+
+void stop_custom_anim(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
+    const auto type = vm.get_byte(f);
+    const float blend = vm.get_float(f);
+    vm.finish(f);
+    stop_custom(vm, f, pawn, type, blend);
+}
+
+// 0x012b2370: StopCustomAnim for each kind in turn, but not for the lower body. The move hears of each one.
+void stop_all_custom_animations(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
+    const float blend = vm.get_float(f);
+    vm.finish(f);
+    for (const uint8_t type : {0, 1, 2, 3, 4, 6, 7, 8}) stop_custom(vm, f, pawn, type, blend);
 }
 
 template<bool Skip>
@@ -1223,13 +1222,14 @@ void get_preferred_combat_distance_internal(Vm& vm, Frame& f, Object* pawn, uint
     get_preferred_combat_distance(vm, f, pawn, result, true);
 }
 
-// No forced/temporary minimum exists in the cooked data (there is no
-// CombatRange_Min_CHASE either), so the minimum is the weapon's plain value.
 void get_min_combat_distance(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
     vm.finish(f);
     auto& w = *vm.world;
+    // 0x01236dc0: the least range of the weapon, but never past the distance that he prefers.
     float distance = kDefaultCombatDistance;
-    if (Object* weapon = bot_weapon(w, pawn)) distance = w.get_float(weapon, "CombatRange_Min");
+    if (w.get_bool(pawn, "bUseTemporaryCombatRange")) distance = w.get_float(pawn, "TemporaryCombatRange");
+    else if (Object* weapon = bot_weapon(w, pawn))
+        distance = std::min(w.get_float(weapon, "CombatRange_Min"), combat_distance(w, pawn, true, false));
     if (result) std::memcpy(result, &distance, sizeof distance);
 }
 

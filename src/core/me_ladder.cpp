@@ -17,7 +17,7 @@ namespace {
 struct Rungs {
     const Vec3* points;
     int count, last;
-    Vec3 offset;
+    Vec3 up, out;
 
     Rungs(World& w, Object* ladder) {
         auto* p = w.prop_of(ladder, "PawnLadderLocations");
@@ -36,13 +36,14 @@ struct Rungs {
         const auto n = w.get_vec(ladder, "WallNormal"), d = w.get_vec(ladder, "MoveDirection");
         const float xy = w.get_float(ladder, type == 1 ? "XYOffsetPipe" : "XYOffsetLadder");
         const float z = w.get_float(ladder, type == 1 ? "ZOffsetPipe" : "ZOffsetLadder");
-        offset = {d.x*z - n.x*xy, d.y*z - n.y*xy, d.z*z - n.z*xy};
+        up = {d.x*z, d.y*z, d.z*z};
+        out = {n.x*xy, n.y*xy, n.z*xy};
     }
 
     Vec3 location(int i) const {
         // 0x012ab3b0 clamps to the whole array even for a pipe.
         const auto p = points[std::clamp(i, 0, count - 1)];
-        return {p.x + offset.x, p.y + offset.y, p.z + offset.z};
+        return {p.x + up.x - out.x, p.y + up.y - out.y, p.z + up.z - out.z};
     }
 
     int closest(float z) const {

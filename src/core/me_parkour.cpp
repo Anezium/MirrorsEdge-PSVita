@@ -41,27 +41,50 @@ float me_closest_spline_point(const Vec3* points, int count, Vec3 pos, Vec3& clo
         closest = {};
         return -1;
     }
-    const int first = std::clamp(hint, 0, std::max(0, count - 2));
-    float param = float(first), best = -1;
-    Vec3 nearest = points[first];
-    for (int i = first; i + 1 < count; ++i) {
-        const auto a = points[i], b = points[i+1];
-        const float x = b.x - a.x, y = b.y - a.y, z = b.z - a.z;
-        const float len2 = x*x + y*y + z*z;
-        if (len2 <= 0) continue;
-        const float dot = (pos.x - a.x)*x + (pos.y - a.y)*y + (pos.z - a.z)*z;
-        const float t = std::clamp(dot / len2, 0.f, 1.f);
-        const Vec3 p{a.x + t*x, a.y + t*y, a.z + t*z};
-        const float dx = pos.x-p.x, dy = pos.y-p.y, dz = pos.z-p.z;
-        const float d2 = dx*dx + dy*dy + dz*dz;
-        if (best < 0 || d2 < best) {
-            best = d2;
-            nearest = p;
-            param = float(i) + t;
-        }
+    if (count < 2) {
+        closest = points[0];
+        return 0;
     }
-    closest = nearest;
-    return param;
+    const auto squared = [](float x, float y, float z) { return z*z + y*y + x*x; };
+    const auto distance2 = [&](int i) { return squared(points[i].x - pos.x, points[i].y - pos.y, points[i].z - pos.z); };
+    const int segments = count - 1;
+    int nearest = 0;
+    float best = std::numeric_limits<float>::max();
+    const auto nearer = [&](int i) {
+        const float d = distance2(i);
+        if (!(d < best)) return false;
+        best = d;
+        nearest = i;
+        return true;
+    };
+    if (hint < 0) {
+        for (int i = 0; i < segments; ++i) nearer(i);
+    } else {
+        for (int i = hint; i < segments && nearer(i); ++i) {}
+        for (int i = std::min(hint, count) - 1; i >= 0 && nearer(i); --i) {}
+    }
+    if (!nearest) nearest = 1;
+    if (nearest != segments && distance2(nearest + 1) < distance2(nearest - 1)) ++nearest;
+    const auto a = points[nearest-1], b = points[nearest];
+    const float x = b.x - a.x, y = b.y - a.y, z = b.z - a.z, length2 = squared(x, y, z);
+    const float t = ((pos.z - a.z)*z + (pos.y - a.y)*y + (pos.x - a.x)*x) / length2;
+    const Vec3 step{x * t, y * t, z * t};
+    // The point can lie past the ends of the curve, or behind the segment. The parameter cannot.
+    closest = {a.x + step.x, a.y + step.y, a.z + step.z};
+    const double moved2 = double(step.z)*step.z + double(step.y)*step.y + double(step.x)*step.x;
+    const float param = float(std::sqrt(moved2 / length2));
+    return float(nearest - 1) + (param >= 0.f ? std::min(param, 1.f) : 0.f);
+}
+
+// GOG 0x00c13b00: a box that does not move against the world and the movers, never the pawns.
+bool me_box_meets_world(World& w, Object* pawn, Vec3 center, Vec3 ext) {
+    SweepHit hit{};
+    if (collision_world() && collision_world()->point_check(center, ext, &hit, true))
+        return true;
+    ActorLineTrace policy{pawn, ActorTraceTargets::Blocking};
+    policy.flags = 0x222c6;
+    policy.skip_pawns = true;
+    return actor_trace(w, pawn, center, center, ext, true, &hit, &policy);
 }
 
 namespace {
@@ -309,9 +332,14 @@ void set_custom_anims_blend_out_time(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
     vm.finish(f);
     if (type >= std::size(slots)) return;
     auto& w = *vm.world;
-    for (auto* key : {slots[type].first, slots[type].third})
-        if (auto* node = key ? w.get_object(pawn, key) : nullptr)
-            w.set_float(node, "PendingBlendOutTime", seconds);
+    const auto set = [&](size_t kind) {
+        for (auto* key : {slots[kind].first, slots[kind].third})
+            if (auto* node = key ? w.get_object(pawn, key) : nullptr) w.set_float(node, "PendingBlendOutTime", seconds);
+    };
+    set(type);
+    // 0x012b2200: the face (8) goes on into the canned kind (0), and that one into the canned upper body (1).
+    if (type == 8) set(0);
+    if (type == 8 || type == 0) set(1);
 }
 
 void play_custom_anim(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
@@ -1843,16 +1871,6 @@ void barge_abort_check(World& w, Object* move) {
         w.event(move, "AbortBarge");
 }
 
-bool airbarge_point_hit(World& w, Object* pawn, Vec3 center, Vec3 ext) {
-    SweepHit hit{};
-    if (collision_world() && collision_world()->point_check(center, ext, &hit, true))
-        return true;
-    ActorLineTrace policy{pawn, ActorTraceTargets::Blocking};
-    policy.flags = 0x222c6;
-    policy.skip_pawns = true;
-    return actor_trace(w, pawn, center, center, ext, true, &hit, &policy);
-}
-
 // UTdMove_AirBarge::PrePerformPhysics (PC 0x01209110..0x012093fd).
 void airbarge_pre_move(World& w, Object* pawn, Object* move, float dt) {
     physics_pre_move(w, pawn, move, dt);
@@ -1871,7 +1889,7 @@ void airbarge_pre_move(World& w, Object* pawn, Object* move, float dt) {
                                         w.get_float(cyl, "CollisionRadius"),
                                         w.get_float(cyl, "CollisionHeight")}
                                  : Vec3{};
-            if (!airbarge_point_hit(w, p, center, ext)) {
+            if (!me_box_meets_world(w, p, center, ext)) {
                 move_actor_delta(w, p, {0.f, 0.f, dz});
             } else {
                 Vec3 v = w.get_vec(p, "Velocity");
