@@ -34,6 +34,7 @@ struct MeZiplineStep;
 // APawn::physFlying (0x00f00c30). The first gives the pawn the speed of this tick and returns the way to go.
 Vec3 me_flight(World& world, Object* pawn, Object* move, const MeZiplineStep& step, float dt);
 void me_fly(World& world, Object* pawn, float dt);  // the whole tick, with what a wall does to her
+void me_fly_with_clip(World& world, Object* pawn, float dt);  // the same with the speed of the clip of her slot
 long double me_pawn_gravity_wide(World& world, Object* pawn);  // before the rounding to a float
 bool me_precise_walk_velocity(World& w, Object* pawn, Vec3& velocity, Vec3 acc, float speed, float dt);
 float me_slide_friction(World& world, Object* pawn);
@@ -84,6 +85,7 @@ public:
     bool tick(MeWorld& session, const PadSample& sample);
     // True when her clip has just let her go and she flies on with its speed.
     bool move_by_clip(World& w, Object* pawn, float dt);
+    bool samples_clip() const { return last_clip_ != nullptr; }  // take_root_motion reads the clip of this move itself
     // The pawn whose checkpoint touches the next tick may still undo.
     Object* checkpoint_pawn() const { return checkpoint_pawn_; }
 

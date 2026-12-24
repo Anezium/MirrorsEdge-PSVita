@@ -3199,8 +3199,7 @@ MeParkourInput::MeParkourInput(Linker& linker) {
                         names().make("HangHeaveUp"), names().make("HangFreeHeaveUp"),
                         names().make("HangFoldedHeaveUp"), names().make("HangHeaveUpToCrouch"),
                         names().make("HangFreeHeaveUpToCrouch"), names().make("HangHeaveOver"),
-                        names().make("HangFreeHeaveOver"),
-                        names().make("SnatchFail")};
+                        names().make("HangFreeHeaveOver")};
     // Taking a weapon switches both meshes to animation sets outside the
     // unarmed pawn defaults. Keep the snatch and equip clips before release:
     // OnCustomAnimEnd must fire to leave MOVE_Disarm and equip the weapon.
@@ -3265,8 +3264,7 @@ void MeParkourInput::take_root_motion(World& w, Object* pawn) {
     const bool ladder = state == 21 || state == 22;
     const bool balance_fall = state == 29 && w.get_bool(active_move(w, pawn), "bHasFallen");
     const bool corner = state == 3 && w.get_byte(active_move(w, pawn), "CurrentShimmyMove") == 2;
-    const bool missed = state == 18;  // TdMOVE_Disarm.StartMiss: the grab at nothing carries her too
-    if (!turning && !((state == 10 || ladder || corner || balance_fall || missed) &&
+    if (!turning && !((state == 10 || ladder || corner || balance_fall) &&
                       mesh && w.get_byte(mesh, "RootMotionMode") == 3)) {
         last_clip_ = nullptr;
         return;
@@ -3276,7 +3274,6 @@ void MeParkourInput::take_root_motion(World& w, Object* pawn) {
     // StartShimmyAroundCorner sets root motion before its timer replaces
     // the previous strafe. Only integrate the pending corner sequence.
     if (!node || (corner && w.get_name(node, "AnimSeqName") != w.get_name(move, "PendingShimmyCornerAnimation")) ||
-        (missed && w.get_name(node, "AnimSeqName") != names().make("SnatchFail")) ||
         (state == 25 && w.get_name(node, "AnimSeqName") != names().make("JumpTurnFly")) ||
         (state == 50 && w.get_name(node, "AnimSeqName") != names().make("wallrunvertical180turn"))) {
         last_clip_ = nullptr;
@@ -3302,7 +3299,7 @@ void MeParkourInput::take_root_motion(World& w, Object* pawn) {
         const auto v = w.get_vec(mesh, "RootMotionVelocity");
         if (balance_fall && !w.get_bool(node, "bPlaying") && w.get_bool(node, "bCauseActorCeaseRelevant"))
             w.event(node, "OnCeaseRelevant");  // TdMove_Balance schedules GoIntoFalling. The event clears the flag.
-        if ((balance_fall || missed) && (v.x || v.y || v.z)) return;
+        if (balance_fall && (v.x || v.y || v.z)) return;
         // LadderEnterTop's translation stays in its starting frame as the
         // root turns the pawn through 180 degrees to face the ladder.
         auto yaw = state == 22 ? w.get_rot(w.get_object(move, "Ladder"), "Rotation").yaw + 32768
@@ -3311,8 +3308,8 @@ void MeParkourInput::take_root_motion(World& w, Object* pawn) {
         // towards the left. Remove the rotation already applied to the pawn.
         if (corner) yaw -= root_yaw(q0);
         const float x = UeMath::get().cos_u(yaw), y = UeMath::get().sin_u(yaw);
-        // The fall clips and the missed grab use Faith's mesh RotOrigin (0,-16384,16384): +X is left.
-        const float forward = to.z - from.z, right = (corner || balance_fall || missed) ? from.x - to.x : to.x - from.x;
+        // The fall clips use Faith's mesh RotOrigin (0,-16384,16384): +X is left.
+        const float forward = to.z - from.z, right = (corner || balance_fall) ? from.x - to.x : to.x - from.x;
         const Vec3 delta{x*forward - y*right, y*forward + x*right, from.y - to.y};
         step_ = {step_.x + delta.x, step_.y + delta.y, step_.z + delta.z};
         step_state_ = state;
@@ -3606,8 +3603,11 @@ void me_tick_player_move(World& w, Object* pawn, float dt) {
             w.event(pawn, "UpdateSlideEffect");
         }
     }
-    bool clip_ended = false;
-    if (auto* q = ParkourTick::current; q && q->pawn == pawn && w.is_live(pawn)) clip_ended = q->input.move_by_clip(w, pawn, dt);
+    bool clip_ended = false, sampled = false;
+    if (auto* q = ParkourTick::current; q && q->pawn == pawn && w.is_live(pawn)) {
+        sampled = q->input.samples_clip();
+        clip_ended = q->input.move_by_clip(w, pawn, dt);
+    }
     // tick_pawn skips PHYS_Flying. Integrate once after both move slots
     // and the slide timer, never from UpdateShimmy or BasePre.
     if (!(dt > 0) || !w.is_live(pawn) || w.get_byte(pawn, "Physics") != PHYS_Flying) return;
@@ -3620,6 +3620,9 @@ void me_tick_player_move(World& w, Object* pawn, float dt) {
     else if (current && current == aimed && !w.get_bool(pawn, "bForceRMVelocity") &&
              w.get_byte(w.get_object(pawn, "Mesh"), "RootMotionMode") == 2)
         me_fly(w, pawn, dt);
+    // Any other clip that a script plays with root motion carries her: a missed disarm, a kick from above, a death.
+    else if (!sampled && w.get_byte(w.get_object(pawn, "Mesh"), "RootMotionMode") == 3)
+        me_fly_with_clip(w, pawn, dt);
 }
 
 void MeParkourInput::release(uint32_t buttons, const Send& send) {
