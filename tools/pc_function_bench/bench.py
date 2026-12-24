@@ -213,6 +213,8 @@ class PcSide:
         for key, kind in case.outputs:
             if key == 'ret':
                 v = int(ret != 0) if kind == 'b' else ret & 0xFF if kind == 'y' else ret
+            elif key.startswith('ret='):  # which object it gives
+                v = int(ret == m.objects[key[4:]])
             elif not self.stored(key):
                 v = self.log.get(key, preset(key, kind))
             else:

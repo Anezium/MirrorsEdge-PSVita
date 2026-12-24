@@ -18,6 +18,7 @@ struct Bench {
     amr::Object* object(const std::string& label) const;
     // An argument, a return value or the record of a call. The reference stays valid.
     uint32_t& loose(const std::string& key);
+    const uint32_t* given(const std::string& key) const;
     void event(const std::string& name);
     float& number(const std::string& key) { return reinterpret_cast<float&>(loose(key)); }
 

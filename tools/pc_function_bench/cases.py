@@ -140,14 +140,19 @@ case('update_dispersion', 0x12537F0, 0x1253992, 'src/core/me_ai.cpp:396',
      [F('dt', 'f', .001, .1)] + AIM + [F(f'self.{k}', 'f', a, b) for k, a, b in (
          ('BaseDispersion', 0, 500), ('MinDispersion', 0, 50), ('MaxDispersion', 50, 500), ('BaseOffset', 0, 500), ('MinOffset', 0, 50),
          ('BaseYOffset', 0, 500), ('MinYOffset', 0, 50), ('MaxYOffset', 50, 500))] + axes('template.HorizontalOffset_Max', 50, 500),
-     [(f'self.{k}', 'f') for k in ('BaseDispersion', 'BaseOffset', 'BaseYOffset', 'ImprovementRate')],
-     title='UTdAimBot::UpdateDispersion', args=['dt'], host='native:UpdateDispersion', outer={'self': 'bot'},
+     [(f'self.{k}', 'f') for k in ('BaseDispersion', 'BaseOffset', 'BaseYOffset')],
+     ignored={'self.ImprovementRate': 'compared in improvement_rate; with a rate of Kismet the PC keeps a product there that nothing reads'}, title='UTdAimBot::UpdateDispersion', args=['dt'], host='native:UpdateDispersion', outer={'self': 'bot'},
      refs={'bot.myPawn': 'pawn', 'bot.Pawn': 'pawn', 'bot.myEnemy': 'enemy', 'bot.myTemplate': 'template',
            **{f'enemy.Moves[{n}]': f'move{n}' for n in range(3)}}, arrays={'enemy.Moves': 3},
      code=[(0x1252610, 0x1252977), (0x12BA8B0, 0x12BA8C4), (0x12BA8D0, 0x12BA8F1), (0x1233480, 0x1233487), (0x11E7F90, 0x11E7FA5)])
+case('improvement_rate', 0x1252610, 0x1252977, 'src/core/me_ai.cpp:371',
+     {'self': 'TdAimBot', 'bot': 'TdAIController', 'pawn': 'TdBotPawn', 'enemy': 'TdPlayerPawn', **MOVES}, [F('bot.Enemy', 'r:enemy', choices=[1])] + AIM[1:],
+     [('ret', 'f'), ('self.ImprovementRate', 'f')], title='UTdAimBot::GetImprovementRate', ret='f', host='native:GetImprovementRate', outer={'self': 'bot'},
+     refs={'bot.myPawn': 'pawn', 'bot.Pawn': 'pawn', 'bot.myEnemy': 'enemy', **{f'enemy.Moves[{n}]': f'move{n}' for n in range(3)}}, arrays={'enemy.Moves': 3},
+     code=[(0x12BA8B0, 0x12BA8C4), (0x1233480, 0x1233487)])
 
 # The moves.
-NAME = {0x1000: 'OnMoveTimer'}
+NAME = {0x1000: 'OnMoveTimer', 0x1001: 'CeaseFire'}
 
 
 def find_event(m, this, args):
@@ -340,3 +345,93 @@ case('viewpoint', 0x12333A0, 0x123345F, 'src/core/me_sp01.cpp:600', {'self': 'Td
      [(f'ret+{4 * k}', 'f') for k in range(3)], title='ATdBotPawn::GetViewpointLocation', args=['&ret', 'crouched'], blocks={'ret': 12}, host_args=['crouched'],
      host='native:GetViewpointLocation', code=[(0x1232F80, 0x1232FB4), (0x120CF90, 0x120CF9D), (0x120D170, 0x120D1CA)], note='out of cover, no custom animation',
      **CROUCHING)
+
+
+# The eyes and the gun of a guard.
+def logged(name, answer=None):
+    """A script function, called: counted, and answered from the input `answer`."""
+    def run(m, this, args):
+        m.log['event.' + name] = m.log.get('event.' + name, 0) + 1
+        return m.log['values'][answer] if answer else 0
+    return Stub(name, 0, run)
+
+
+for name, at, field in (('min_keep_firing', 0x120C830, 'MinKeepFiringTime'), ('max_keep_firing', 0x120C860, 'MaxKeepFiringTime')):
+    case(name, at, at + 0x2C, 'src/core/me_ai.cpp:188', {'self': 'TdWeapon', 'pawn': 'TdBotPawn'},
+         [F('pawn.bChaseAI', 'b'), F(f'self.{field}', 'f', 0, 9), F(f'self.{field}_CHASE', 'f', 0, 9), F('self.Owner', 'r:pawn')], [('ret', 'f')],
+         title=f'ATdWeapon::Get{field}', ret='f', host=f'native:Get{field}', stubs={0x11F3660: path_cast('TdBotPawn', 'pawn')})
+case('max_offset', 0x12525C0, 0x125260B, 'src/core/me_ai.cpp:327', {'self': 'TdAimBot', 'bot': 'TdAIController', 'pawn': 'TdBotPawn', 'template': 'AITemplate'},
+     [F('pawn.FiringRange', 'y', 0, 3)] + axes('template.HorizontalOffset_Max', 0, 900), [('ret', 'f')], title='UTdAimBotBase::GetMaxOffset', ret='f',
+     host='native:GetMaxOffset', outer={'self': 'bot'}, refs={'bot.myPawn': 'pawn', 'bot.myTemplate': 'template'}, code=[(0x1233480, 0x1233487)])
+PEERS = {f'bot{n}': 'TdAIController' for n in range(5)}
+case('closest_friend', 0x11EAD00, 0x11EAF2F, 'src/core/me_ai.cpp:49',
+     {'self': 'TdAIController', 'manager': 'TdAIManager', 'pawn': 'TdBotPawn', **PEERS, **{f'pawn{n}': 'TdBotPawn' for n in range(5)}},
+     [F('self.Pawn', 'r:pawn', choices=[1] * 9 + [0]), *[x for n in ('', *range(5)) for x in axes(f'pawn{n}.Location', -5000, 5000)]] +
+     [F(f'bot{n}.Pawn', f'r:pawn{n}') for n in range(5)], [('ret', 'b')] + [(f'ret=bot{n}', 'b') for n in range(5)], title='ATdAIController::ClosestFriend', ret='i',
+     host='native:ClosestFriend', arrays={'manager.AIControllers': 6},
+     refs={'self.AIManager': 'manager', 'manager.AIControllers[2]': 'self', **{f'manager.AIControllers[{k}]': f'bot{n}' for n, k in enumerate((0, 1, 3, 4, 5))}})
+SIGHT = [F('self.EnemyVisible', 'b'), F('self.FireWeapon', 'b'), F('self.WantedFocus', 'y', 0, 4, choices=[2, 2, 2, 0, 1, 3]), F('self.IsInCover', 'b'),
+         F('self.EnemyNotVisibleTimeStamp', 'f', -4, .5), F('template.SuppressionTime', 'f', 0, 6), F('latent', 'i', choices=[0, 501, 503, 7]),
+         F('pawn.CurrentWalkingState', 'y', 0, 5), F('info.TimeSeconds', 'f', choices=[0]), *axes('self.LastActuallySeenLocation', -3000, 3000, edges=[0])]
+GUARD = {'self': 'TdAIController', 'pawn': 'TdBotPawn', 'template': 'AITemplate', 'info': 'WorldInfo'}
+GUARD_REFS = {'self.myPawn': 'pawn', 'self.Pawn': 'pawn', 'self.myTemplate': 'template', 'self.WorldInfo': 'info'}
+LATENT = {0xFA3780: Stub('InLatentExecution', 1, lambda m, this, args: int(args[0] == m.log['values']['latent']))}
+
+
+def nowhere(v, r):
+    if r.random() < .1:
+        for k in (0, 4, 8):
+            v[f'self.LastActuallySeenLocation+{k}'] = 0
+    if r.random() < .5:
+        v.update({'self.EnemyVisible': 0, 'self.FireWeapon': 1, 'self.WantedFocus': 2, 'self.IsInCover': 0})
+
+
+case('suppression', 0x11E9F80, 0x11EA062, 'src/core/me_ai.cpp:256', GUARD, SIGHT, [('ret', 'b')], title='ATdAIController::OkToLaySuppressionFire', ret='b',
+     host='suppression', host_args=[], refs=GUARD_REFS, stubs=LATENT, shape=nowhere, note='the clock of the level is at 0')
+case('fire_condition', 0x11EA200, 0x11EA642, 'src/core/me_ai.cpp:474', {**GUARD, 'weapon': 'TdWeapon', 'manager': 'TdAIManager', 'animation': 'TdAIAnimationController'},
+     SIGHT + axes('pawn.Location', -3000, 3000) + [F('pawn.Rotation', 'i', choices=[0]), F('pawn.Rotation+4', 'i', -32768, 32767),
+      F('self.bForceFire', 'b', choices=[0] * 7 + [1]), F('template.CanUseSuppressionFire', 'b'), F('template.CosHalfAttackAngle', 'f', 0, 1), F('self.EnemyDot', 'f', -1, 1),
+      F('pawn.Weapon', 'r:weapon', choices=[1, 1, 1, 0]), F('weapon.WeaponRange', 'f', 500, 9000), F('self.EnemyDistance', 'f', 0, 6000), F('self.KeepFiringTime', 'f', 0, 4),
+      F('self.CheckedBlockingPawnTimeStamp', 'f', -1.5, 0), F('self.BlockingPawn', 'r:pawn'), F('pawn.bCanFire', 'b'), F('pawn.bWantsToFire', 'b'),
+      F('animation.AnimationState', 'y', 0, 2), F('self.bFirstShot', 'b'), F('answer.AllowFire', 'i', choices=[0, 1, 1]),
+      *[F(f'self.{k}', 'b') for k in ('bIsOkToFire', 'bCanFireFromHere', 'bIsWithinAttackAngle', 'bHasLineOfFire', 'bIsWithinFiringDistance')]],
+     [(f'self.{k}', 'b') for k in ('bFirstShot', 'bIsOkToFire', 'bCanFireFromHere', 'bIsWithinAttackAngle', 'bHasLineOfFire', 'bIsWithinFiringDistance')] +
+     [('self.BlockingPawn', 'r:pawn'), ('self.CheckedBlockingPawnTimeStamp', 'f')] + [(f'event.{k}', 'i') for k in ('AllowFire', 'FireWhenReady', 'CeaseFire')],
+     title='ATdAIController::CheckFireCondition', host='fire_condition', host_args=[], refs={**GUARD_REFS, 'self.AIManager': 'manager', 'pawn.myAnimationController': 'animation',
+     'animation.AiPawn': 'pawn', 'manager.AIControllers[0]': 'self', 'manager.WorldInfo': 'info'}, arrays={'manager.AIControllers': 1}, shape=nowhere,
+     code=[(0x11E9F80, 0x11EA062), (0x11E7F60, 0x11E7F88), (0x120CF90, 0x120CF9D), (0x120D170, 0x120D1CA), (0x1246E00, 0x12474AE)],
+     stubs={**LATENT, 0x1172060: Stub('facing', 1, facing), 0x12B1760: Stub('no custom animation', 1, zero), 0x11E7850: logged('AllowFire', 'answer.AllowFire'),
+            0x11E7770: logged('FireWhenReady'), **EVENTS, 0xB8E5D0: Stub('run a script function', 3, fire_event)}, globals={0x20554D8: 0x1001, 0x20554DC: 0}, note='alone in his squad; the clock of the level is at 0')
+
+
+def in_line(v, r):
+    """Colleagues close to the line of the shot, before and behind him."""
+    a, b = r.uniform(-math.pi, math.pi), r.uniform(-.6, .6)
+    d = (math.cos(a) * math.cos(b), math.sin(a) * math.cos(b), math.sin(b))
+    for k in range(3):
+        v[f'self.EnemyDir+{4 * k}'] = bits(d[k])
+    eye = 'pawn.ViewPointLocation_Crouching' if v['crouch'] else 'pawn.ViewPointLocation'
+    for k in range(3):
+        v[f'pawn.Location+{4 * k}'] = bits(real(v[f'{eye}+{4 * k}']) - (50 if k == 2 else 0))
+    for n in range(2):
+        t, side = r.uniform(-200, 2500), r.choice((20, 60, 120, 400))
+        for k in range(3):
+            at = real(v[f'{eye}+{4 * k}']) + t * d[k] + r.uniform(-side, side) + (25 if k == 2 else 0)
+            v[f'pawn{n}.ViewPointLocation+{4 * k}'] = bits(at)
+            v[f'pawn{n}.Location+{4 * k}'] = bits(at - (50 if k == 2 else 0))
+
+
+for name, me, other in (('blocking_pawn', 'TdAIController', 'TdAIController'), ('blocking_pawn_riot', 'TdAIController', 'TdAI_Riot'), ('blocking_pawn_squad', 'TdAI_Riot', 'TdAI_Riot')):
+    case(name, 0x1246E00, 0x12474AE, 'src/core/me_ai.cpp:275',
+         {'self': me, 'manager': 'TdAIManager', 'pawn': 'TdBotPawn', 'weapon': 'TdWeapon', 'info': 'WorldInfo', 'bot0': other, 'bot1': 'TdAIController', 'pawn0': 'TdBotPawn', 'pawn1': 'TdBotPawn'},
+         [F('crouch', 'b'), F('update', 'b'), F('info.TimeSeconds', 'f', choices=[0]), F('weapon.WeaponRange', 'f', 500, 5000, far=False), F('self.EnemyDistance', 'f', 200, 4000, far=False),
+          F('self.CurrentAimDispersion', 'f', 0, 200), F('self.MaxDistFromLineToBlock', 'i', 20, 90), F('self.LineOfFireMoveDir', 'y', 0, 2), *axes('self.EnemyDir', -1, 1),
+          *[x for f in ('Location', 'ViewPointLocation', 'ViewPointLocation_Crouching') for x in axes(f'pawn.{f}', -2000, 2000, far=False)],
+          *[x for n in range(2) for f in ('Location', 'ViewPointLocation') for x in axes(f'pawn{n}.{f}', -2000, 2000, far=False)],
+          *[F(f'pawn{n}.Health', 'i', choices=[100, 100, 100, 0]) for n in range(2)], *[F(f'bot{n}.Pawn', f'r:pawn{n}', choices=[1, 1, 1, 0]) for n in range(2)]],
+         [('ret', 'b'), ('ret=pawn0', 'b'), ('ret=pawn1', 'b'), ('self.LineOfFireMoveDir', 'y'), ('self.CheckedBlockingPawnTimeStamp', 'f')], title='ATdAIManager::vf_318, a colleague in the line of fire', this='manager',
+         args=['&self', 'crouch', 'update'], ret='b', host='native:manager.GetBlockingPawn', host_args=['&self', 'crouch', 'update'], shape=in_line, arrays={'manager.AIControllers': 3},
+         refs={'manager.AIControllers[0]': 'bot0', 'manager.AIControllers[1]': 'self', 'manager.AIControllers[2]': 'bot1', 'manager.WorldInfo': 'info', 'self.Pawn': 'pawn', 'self.myPawn': 'pawn',
+               'pawn.Weapon': 'weapon', 'bot0.myPawn': 'pawn0', 'bot1.myPawn': 'pawn1'},
+         code=[(0x409400, 0x409426)], stubs={0x1117920: Stub('a name', 3, zero), 0x119D1B0: Stub('the class', 0, zero), 0x119D360: Stub('the class', 0, zero),
+                                              0x408930: Stub('is a riot policeman', 1, lambda m, this, args, riot=(me, other): int(m.objects['self'] == this and 'Riot' in riot[0] or m.objects['bot0'] == this and 'Riot' in riot[1]))})

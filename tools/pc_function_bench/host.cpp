@@ -52,6 +52,11 @@ Object* Bench::object(const std::string& label) const {
 
 uint32_t& Bench::loose(const std::string& key) { return loose_[key]; }
 
+const uint32_t* Bench::given(const std::string& key) const {
+    auto it = loose_.find(key);
+    return it == loose_.end() ? nullptr : &it->second;
+}
+
 void Bench::event(const std::string& name) {
     auto it = loose_.find("event." + name);
     if (it == loose_.end()) fired.insert(name);
@@ -167,8 +172,10 @@ void disturb(World& w, const Leaf& leaf) {
 }
 
 // A native of the scripts, called the way a script calls it.
-std::function<void()> native(Bench& b, const std::string& name, const std::vector<std::string>& args) {
-    auto* self = b.object("self");
+std::function<void()> native(Bench& b, const std::string& whole, const std::vector<std::string>& args) {
+    const auto dot = whole.find('.');  // LABEL.Name for another object than self
+    const std::string name = whole.substr(dot + 1);
+    auto* self = b.object(dot == std::string::npos ? "self" : whole.substr(0, dot));
     Function* fn = b.world.linker().find_function(self->cls, names().make(name.c_str()));
     if (!fn) throw std::runtime_error("no script function " + name);
     if (!(fn->func_flags & FUNC_Native)) throw std::runtime_error(name + " is not a native");
@@ -225,9 +232,17 @@ extern "C" bool __wrap__ZN3amr5World5eventEPNS_6ObjectEPKcPFvPNS_8FunctionEPhPKv
     return true;
 }
 extern "C" bool __wrap__ZN3amr5World11event_parmsEPNS_6ObjectEPKcRKSt8functionIFvPNS_8FunctionEPhEERKS5_IFvS7_PKhEEb(
-    World*, Object*, const char* name, const std::function<void(Function*, uint8_t*)>&,
-    const std::function<void(Function*, const uint8_t*)>&, bool) {
+    World* world, Object* self, const char* name, const std::function<void(Function*, uint8_t*)>&,
+    const std::function<void(Function*, const uint8_t*)>& after, bool) {
     pcbench::current->event(name);
+    // An input "answer.NAME" is what the script says: yes or no.
+    const uint32_t* answer = pcbench::current->given("answer." + std::string(name));
+    Function* fn = answer && after ? world->linker().find_function(self->cls, names().make(name)) : nullptr;
+    if (fn && fn->return_prop) {
+        std::vector<uint8_t> parms(size_t(std::max(1, fn->props_size)), 0);
+        bool_set(fn->return_prop, parms.data() + fn->return_prop->offset, *answer);
+        after(fn, parms.data());
+    }
     return true;
 }
 
