@@ -164,7 +164,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 213)
+## Behaviour of the original engine (`rule`, 214)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -255,6 +255,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Compute beams of light per pixel and add them to the decoded frame](rule-light-beams.md) | engine-in-game-file | host-proven | In the corridors and the office of Flight, pale wedges with hard diagonal edges hung in the air beside the lamps and over the doors. |
 | [Draw a lit surface black when no light reached it](rule-surface-without-light.md) | engine-in-game-file | host-proven | The outer walls and roofs of level rooms showed as a bright grey checkerboard, the default texture of the engine. |
 | [Draw every animated actor and pawn, and report the ones that cannot be drawn](rule-list-every-animated-actor.md) | engine-in-game-file | host-proven | Flags, hanging sheets, strip curtains and a sheet of paper were missing on the console, and nothing said so. |
+| [Draw the pictures of a hit in the last pass, with one grid and one table](rule-hit-pictures.md) | engine-in-game-file | host-proven | When she is hit, the PC blurs what is far, takes the colours away as she loses blood, turns the side of a blow red, and turns a hard landing dark red. |
 | [Draw the plastic strip doors although PhysX is off](rule-plastic-strip-doors.md) | engine-in-game-file | host-proven | At the end of Flight, by the lift `Elev_R1-St1`, the PC shows doors of translucent plastic strips, and the player sees the policemen through them. |
 | [Faith's arms follow her view, and her clips move her view](rule-arms-and-camera-follow.md) | engine-in-game-file | host-proven | - When she looked up or down with a weapon or in a run, her arms stayed level. |
 | [Faith's hands on a wall go apart as she looks down](rule-wall-hands-look-down.md) | engine-in-game-file | host-proven | - With her hands on a wall, a look down changed nothing. |

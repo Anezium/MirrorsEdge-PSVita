@@ -37,8 +37,7 @@ MEASURED on four views (i01, i07, j09, j11), mean gap of 255, beside what the hi
 wound at 20: 1.5 to 3.7 (16 to 29); blow: .4 to 1.3 (16 to 49); hard landing: .4 to 1.6 (66 to 166); lens: 2.9 to 3.3 where something is far (5 to 6);
 all together: 1.0 to 4.8. Test `me_transfer_hit_pictures_match_the_materials_of_the_pc`. Not compared with a capture of the PC game while hit.
 
-## Cost
-COMPUTED from the compiled programs: last pass 20 instructions and 5 reads instead of 13 and 4, about 1.0 ms; the lens 0.6 ms more while it
+Cost: COMPUTED from the compiled programs: last pass 20 instructions and 5 reads instead of 13 and 4, about 1.0 ms; the lens 0.6 ms more while it
 blurs; the depth of the scene is stored then (2 MB a frame). Only while a hit shows: a wound lasts until she has healed. 512 KB of video memory when the key is on (330 used, the block is a multiple of 256).
 
 ## Limits and reuse
