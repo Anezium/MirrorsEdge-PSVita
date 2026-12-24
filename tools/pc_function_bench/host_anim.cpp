@@ -305,6 +305,57 @@ const pcbench::Register synch("tick_synch", [](Bench& b) {
     };
 });
 
+const pcbench::Register groups("group_tick", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    auto& im = tree->im;
+    auto* node = b.object("self");
+    auto* mesh = b.object("mesh");
+    im.component = mesh;
+    im.component_owner = prop(mesh, "Owner");
+    im.global_scale = prop(mesh, "GlobalAnimRateScale");
+    im.use_raw = prop(mesh, "bUseRawData");
+    im.force_refpose = prop(mesh, "ForceRefposeCount");
+    im.owner_mesh = prop(im.owner, "Mesh");
+    im.kinds = {Kind::Other, Kind::Sequence, Kind::Sequence, Kind::Sequence};
+    im.child_indices.resize(4);
+    im.node_props.resize(4);
+    im.node_sequences.resize(4);
+    im.node_sequence_name.resize(4);
+    im.sequence_entries.resize(4);
+    for (int n = 0; n < 3; ++n) {
+        auto* seq = b.object("seq" + std::to_string(n));
+        auto& at = im.node_props[size_t(n) + 1];
+        im.nodes.push_back(seq);
+        at.tick = new AnimTreeRuntime::Impl::TickProps(seq);
+        at.clip = new AnimTreeRuntime::Impl::ClipProps(b.object("clip" + std::to_string(n)));
+        at.anim_seq_name = prop(seq, "AnimSeqName");
+        im.node_indices[seq] = n + 1;
+        im.node_sequences[size_t(n) + 1] = b.object("clip" + std::to_string(n));
+        im.node_sequence_name[size_t(n) + 1] = read_name(seq, at.anim_seq_name);
+    }
+    im.has_sequence = {0, 1, 1, 1};
+    im.seq_states.resize(4);
+    im.node_relevant = {1, 1, 1, 1};
+    im.node_issuing_notifies = {0, 0, 0, 0};
+    im.weight_acc = im.tick_weights = {0.f, 0.f, 0.f, 0.f};
+    im.tree_root = node;
+    im.anim_groups = prop(node, "AnimGroups");
+    const auto* row = prop_inner(im.anim_groups);
+    const auto* type = prop_struct_type(row);
+    im.group_name = type->find_prop(names().make("GroupName"));
+    im.group_rate = type->find_prop(names().make("RateScale"));
+    im.group_stride = prop_element_stride(row);
+    im.tick_sequences = {1, 2, 3};
+    return [&b, tree] {
+        auto& im = tree->im;
+        for (size_t n = 1; n < 4; ++n) {
+            im.tick_weights[n] = read_float(im.nodes[n], im.node_props[n].tick->weight);
+            im.node_relevant[n] = b.world.get_bool(im.nodes[n], "bRelevant");
+        }
+        me_tick_anim_groups(&im, b.number("dt"));
+    };
+});
+
 // One tick of a slot, with the clip of its second child.
 const pcbench::Register slot("tick_slot", [](Bench& b) {
     auto tree = std::make_shared<OneNode>(b);

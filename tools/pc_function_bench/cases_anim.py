@@ -312,6 +312,38 @@ case('synch_tick', 0xCF2480, 0xCF26F4, 'src/core/animtree.cpp:me_tick_synch_node
      title='UAnimNodeSynch::TickAnim with its master, the relative place and AdvanceBy of each clip', ignored={f'seq{n}.CachedBoneAtoms+4': 'the pose of the last frame, ours keeps none in the node' for n in range(3)})
 
 
+# The clips of a tree that play in step: which one leads, which one may fire its marks, and how far each goes.
+ROW = 'self.AnimGroups[0]'
+
+
+def in_group(v, r):
+    in_step(v, r)
+    level = r.choice([0., .5, 1.])  # often the same weight twice: then the PC keeps the leader of the tick before
+    for n in range(3):
+        if r.random() < .6:
+            v[f'seq{n}.NodeTotalWeight'] = bits(level)
+    if r.random() < .7:
+        for n in range(3):
+            v[f'seq{n}.bForceAlwaysMaster'] = 0
+
+
+case('group_tick', 0xCF17F0, 0xCF1B57, 'src/core/animtree.cpp:me_tick_anim_groups',
+     {'self': 'AnimTree', 'mesh': 'TdSkeletalMeshComponent', 'pawn': 'TdBotPawn', **{k: 'TdAnimNodeSequence' for k in STEP}, **{f'clip{n}': 'AnimSequence' for n in range(3)}},
+     [F('dt', 'f', .001, .1, far=False), F(f'{ROW}.SynchMaster', 'r:seq0,seq1'), F(f'{ROW}.NotifyMaster', 'r:seq0,seq1'), F(f'{ROW}.RateScale', 'f', .5, 2, edges=[1.]), F(f'{ROW}.GroupName+0', 'i', choices=[1]), F(f'{ROW}.GroupName+4', 'i', choices=[0]),
+      F('mesh.GlobalAnimRateScale', 'f', .5, 2, edges=[1.]), F('mesh.bUseRawData', 'b', choices=[0]), F('pawn.Mesh', 'r:mesh')] +
+     [f for n in range(3) for f in (F(f'seq{n}.NodeTotalWeight', 'f', 0, 1, edges=[0., .99999, 1.], far=False), F(f'seq{n}.CurrentTime', 'f', 0, 3, far=False), F(f'seq{n}.PreviousTime', 'f', 0, 3), F(f'seq{n}.Rate', 'f', -2, 2, edges=[1., 0.], far=False),
+                                    F(f'seq{n}.SynchPosOffset', 'f', 0, 1, edges=[0., .5], far=False), F(f'seq{n}.bForceAlwaysSlave', 'b', choices=[0, 0, 1]), F(f'seq{n}.bForceAlwaysMaster', 'b', choices=[0, 0, 1]), F(f'seq{n}.bSynchronize', 'b', choices=[1, 1, 1, 0]), F(f'seq{n}.bRelevant', 'b', choices=[1, 1, 0]),
+                                    F(f'seq{n}.bPlaying', 'b', choices=[1, 1, 1, 0]), F(f'seq{n}.bLooping', 'b', choices=[1, 1, 1, 0]), F(f'seq{n}.bNoNotifies', 'b'), F(f'seq{n}.bLoopingWithNotify', 'b', choices=[0]), F(f'seq{n}.NotifyWeightThreshold', 'f', 0, 1), F(f'seq{n}.bCauseActorAnimEnd', 'b', choices=[0]),
+                                    F(f'seq{n}.bForceRefposeWhenNotPlaying', 'b', choices=[0]), F(f'seq{n}.bHasLockedAnimation', 'b', choices=[0]), F(f'seq{n}.bCached', 'b', choices=[1]), F(f'seq{n}.SynchGroupName+0', 'i', choices=[1]), F(f'seq{n}.SynchGroupName+4', 'i', choices=[0]),
+                                    F(f'clip{n}.SequenceLength', 'f', .1, 3, far=False), F(f'clip{n}.RateScale', 'f', .5, 2, edges=[1.], far=False))],
+     [(f'{ROW}.SynchMaster', 'r'), (f'{ROW}.NotifyMaster', 'r')] + [(f'seq{n}.{k}', t) for n in range(3) for k, t in (('CurrentTime', 'f'), ('PreviousTime', 'f'), ('bPlaying', 'b'))],
+     args=['dt'], host_args=[], shape=in_group, blocks={'members': 12}, readable=['members'], arrays={'self.AnimGroups': (1, 'Engine.AnimTree.AnimGroup'), **{f'clip{n}.Notifies': 0 for n in range(3)}, **{f'seq{n}.ParentNodes': 0 for n in range(3)}},
+     lists={f'{ROW}.SeqNodes': ('members', 3)}, refs={'self.SkelComponent': 'mesh', 'mesh.Owner': 'pawn', **{f'members+{4 * n}': f'seq{n}' for n in range(3)}, **{f'seq{n}.SkelComponent': 'mesh' for n in range(3)}, **{f'seq{n}.TdPawnOwner': 'pawn' for n in range(3)}, **{f'seq{n}.AnimSeq': f'clip{n}' for n in range(3)}},
+     code=[(0xCEEDB0, 0xCEEF47), (0xCEED00, 0xCEEDAD), (0x12101B0, 0x12101F8), (0xD02FB0, 0xD031FB), (0xD02990, 0xD02C03), (0x41E0B0, 0x41E0CF), (0x120E040, 0x120E07C), (0xD028D0, 0xD0298D)],
+     stubs={0x1311738: Stub('fmod', 0, fmod, '2'), 0x131172C: Stub('floor', 0, floor, 'd')}, globals={0x1F75D30: 0x3D088889, 0x2020740: 0},
+     title='UAnimTree::UpdateAnimGroups with the two leaders of a group', ignored={f'seq{n}.CachedBoneAtoms+4': 'the pose of the last frame, ours keeps none in the node' for n in range(3)})
+
+
 # Blends that write the weights themselves.
 def rand(m, this, args):
     seed = (m.log['values']['seed'] * 214013 + 2531011) & 0xFFFFFFFF
