@@ -51,6 +51,8 @@
 #include "vita/scene_texture_stream.h"
 #include "vita/texture_pack.h"
 #include "vita/level_pack.h"
+#include "vita/level_resident.h"
+#include "vita/lock_waits.h"
 #include "vita/scene_prefetch.h"
 #include "vita/frame_pipeline.h"
 #include "vita/frame_probe.h"
@@ -1080,6 +1082,14 @@ int main() {
         std::fprintf(file, "ME events_slow=%d\n", amr::events_slow);
         amr::leave_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/leave_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME leave_slow=%d\n", amr::leave_slow);
+        amr::vita::levels::bind_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/bind_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME bind_slow=%d\n", amr::vita::levels::bind_slow);
+        amr::vita::lock_retry = sceIoGetstat(AMR_VITA_DATA_ROOT "/lock_retry.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME lock_retry=%d\n", amr::vita::lock_retry);
+        amr::vita::display_apart = sceIoGetstat(AMR_VITA_DATA_ROOT "/display_apart.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME display_apart=%d\n", amr::vita::display_apart);
+        amr::names_apart = sceIoGetstat(AMR_VITA_DATA_ROOT "/names_apart.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME names_apart=%d\n", amr::names_apart);
         amr::me_save_inline = sceIoGetstat(AMR_VITA_DATA_ROOT "/save_inline.flag", &mode_stat) == 0;
         std::fprintf(file, "ME save_inline=%d log_inline=%d log_wait=%d\n", amr::me_save_inline, log_inline, log_wait);
         amr::collect_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/collect_slow.flag", &mode_stat) == 0;

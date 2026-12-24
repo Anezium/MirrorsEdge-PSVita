@@ -21,12 +21,19 @@ struct LodView {
     LodArray<uint16_t> relative{};
 };
 
+// Every group of a level, and every text of one that is streamed, gets memory of its own when the level is
+// read, as before. display_apart.flag on the console, ME_DISPLAY_APART on the host.
+extern bool display_apart;
+
 // One retired GXM index buffer, partitioned by each group's LOD0 capacity.
 // Selection history is independent of upload history: deferral must not change
 // hysteresis. A draw is published only after all its indices are resident.
 class SceneLodStream {
 public:
     static constexpr size_t kFrameBytes = 128 * 1024;
+    SceneLodStream() = default;
+    SceneLodStream(SceneLodStream&&) = default;  // A copy would share the members of the groups.
+    SceneLodStream& operator=(SceneLodStream&&) = default;
     struct Update {
         size_t bytes = 0, groups = 0;
     };
@@ -60,8 +67,20 @@ private:
     struct Range { uint32_t lo = UINT32_MAX, hi = 0, min_high = UINT32_MAX; };
     struct Group {
         SceneDraw draw;
-        std::vector<uint32_t> members;
-        std::vector<SceneDraw> draws;
+        // Its clusters: a part of members_, or `own` with display_apart.
+        struct Members {
+            uint32_t* first = nullptr;
+            size_t count = 0;
+            uint32_t* begin() const { return first; }
+            uint32_t* end() const { return first + count; }
+            size_t size() const { return count; }
+        } members;
+        std::vector<uint32_t> own;
+        // Nearly all groups show one draw: it needs no memory of its own.
+        bool single = false;
+        SceneDraw only;
+        std::array<float, 3> only_center{};
+        std::vector<SceneDraw> draws;  // The others.
         std::vector<float> centers;
         std::array<float, 3> center{};
         uint32_t start = 0, capacity = 0, wanted = 0, differences = 0;
@@ -114,6 +133,7 @@ private:
     Camera camera_;
     float width_ = 0, aspect_ = 0, bias_ = 0;
     size_t cursor_ = 0, pending_ = 0, capacity_bytes_ = 0, max_group_bytes_ = 0;
+    std::vector<uint32_t> members_;
     std::vector<Group> groups_;
     std::vector<uint32_t> bucket_; // Cluster -> stream group, independent of cooked group.
     std::vector<int8_t> resident_; // Levels in fixed windows, including hidden slices.

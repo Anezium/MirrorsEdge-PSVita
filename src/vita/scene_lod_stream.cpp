@@ -3,10 +3,13 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 
 namespace amr { namespace vita {
+bool display_apart = std::getenv("ME_DISPLAY_APART") != nullptr;
+
 namespace {
 
 void grow(SceneBounds& b, const SceneBounds& other) {
@@ -147,6 +150,17 @@ bool SceneLodStream::reset_view(LodView lods, const std::vector<SceneDraw>& sour
         *this = SceneLodStream{};
         return false;
     };
+    if (!display_apart) {
+        members_.resize(lods.clusters.size());
+        spatial_.reserve(lods.clusters.size());
+        for (size_t i = 0; i < lods.clusters.size(); ++i) ++groups_[lods.clusters[i].group].members.count;
+        auto* first = members_.data();
+        for (auto& g : groups_) {
+            g.members.first = first;
+            first += g.members.count;
+            g.members.count = 0;
+        }
+    }
     uint64_t total = 0;
     uint32_t biggest = 0;
     for (uint32_t i = 0; i < lods.clusters.size(); ++i) {
@@ -154,7 +168,8 @@ bool SceneLodStream::reset_view(LodView lods, const std::vector<SceneDraw>& sour
         total += c.count[0];
         if (total > index_bytes / stride || total > UINT32_MAX) return fail();
         auto& group = groups_[c.group];
-        group.members.push_back(i);
+        if (display_apart) group.own.push_back(i);
+        else group.members.first[group.members.count++] = i;
         group.capacity += c.count[0];
         if (source[c.draw].binding_index < 0) spatial_.push_back(i);
         for (int l = 0; l < 3; ++l) {
@@ -171,6 +186,7 @@ bool SceneLodStream::reset_view(LodView lods, const std::vector<SceneDraw>& sour
         }
     }
     if (total && !buffer_) return fail();
+    if (display_apart) for (auto& g : groups_) g.members = {g.own.data(), g.own.size()};
     if (!spatial_.empty()) build_node(0, uint32_t(spatial_.size()));
     if (options.index16 && options.merge && options.merge_extent == 0) partition_groups();
     uint32_t start = 0;
@@ -237,6 +253,12 @@ bool SceneLodStream::reset_view(LodView lods, const std::vector<SceneDraw>& sour
     for (auto i : spatial_) desired_[i] = -2;
     spatial_.clear();
     spatial_.shrink_to_fit();
+    if (!display_apart) {
+        size_t draws = 0;
+        for (const auto& g : groups_) draws += g.single + g.draws.size();
+        draws_.reserve(draws);
+        centers_.reserve(draws*3);
+    }
     flatten();
     return true;
 }
@@ -271,10 +293,13 @@ void SceneLodStream::partition_groups() {
                 auto& part = groups_.back();
                 part.draw = g.draw;
                 part.center = g.center;
+                const auto from = it;
                 do {
                     part.capacity += lods_.clusters[*it].count[0];
-                    part.members.push_back(*it++);
+                    if (display_apart) part.own.push_back(*it);
+                    ++it;
                 } while (it != end && part.capacity + lods_.clusters[*it].count[0] <= limit);
+                part.members = {display_apart ? part.own.data() : from, size_t(it - from)};
             }
         }
     }
@@ -483,8 +508,16 @@ void SceneLodStream::pack(const uint32_t* src, uint32_t count, uint32_t at, uint
 void SceneLodStream::emit(Group& g, SceneDraw d, Range vertices, const float* sum, size_t n) {
     d.first_vertex = options_.index16 ? vertices.lo : 0;
     d.first_index += g.start;
+    std::array<float, 3> center;
+    for (int k = 0; k < 3; ++k) center[k] = has_centers_ ? g.center[k] : sum[k]/float(n);
+    if (!g.single && !display_apart) {
+        g.single = true;
+        g.only = d;
+        g.only_center = center;
+        return;
+    }
     g.draws.push_back(d);
-    for (int k = 0; k < 3; ++k) g.centers.push_back(has_centers_ ? g.center[k] : sum[k]/float(n));
+    g.centers.insert(g.centers.end(), center.begin(), center.end());
 }
 
 // Legacy greedy windows preserve triangle order inside each window. After a
@@ -697,6 +730,7 @@ size_t SceneLodStream::update_fixed_window(Group& g) {
 
 size_t SceneLodStream::rebuild(Group& g) {
     assert(g.wanted <= g.capacity);
+    g.single = false;
     g.draws.clear();
     g.centers.clear();
     if (g.force) g.resident_count = 0;
@@ -714,6 +748,10 @@ void SceneLodStream::flatten() {
     draws_.clear();
     centers_.clear();
     for (const auto& g : groups_) {
+        if (g.single) {
+            draws_.push_back(g.only);
+            centers_.insert(centers_.end(), g.only_center.begin(), g.only_center.end());
+        }
         draws_.insert(draws_.end(), g.draws.begin(), g.draws.end());
         centers_.insert(centers_.end(), g.centers.begin(), g.centers.end());
     }

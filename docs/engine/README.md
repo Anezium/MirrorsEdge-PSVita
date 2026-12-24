@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 128)
+## Optimisations (`perf`, 131)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -34,6 +34,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Ask only the leaving level what its code still needs](perf-departure-code-check.md) | engine | host-proven | A level with code stops the console for up to 658 ms when it leaves. |
 | [Bind Kismet fields once and scan outputs only after a write](perf-kismet-output-scan.md) | engine | host-proven | Kismet has almost nothing to do on most ticks, yet it was the largest user of name lookups: 2,906,177 calls of `find_prop` out of 3,402,517 over 900 ticks of Alice L1, 2,093,772 of them in Matinee (`docs/TICK_COST.md`). |
 | [Bind particle fields once and never create names while looking up](perf-particle-bindings.md) | engine | host-proven | The particle clock runs for each component on each tick, and spent its time searching fields by name and sorting. |
+| [Bind the shown levels without a copy of their texts](perf-level-bind-texts.md) | engine | host-proven | Each time a level appears or goes away, the frame that shows the change binds all the shown levels again. |
 | [Bound a guard's bodies from his hips before posing him](perf-skeletal-body-balls.md) | engine | host-proven | TdPawn.PlayFootStepSound casts a box and then a ray straight down for 80 units. |
 | [Build an animation tree from one row per node class](perf-anim-node-classes.md) | engine | host-proven | After [the copy plans](perf-object-copy-plan.md), the arrival of one guard still cost about 3.3 million host instructions in one tick. |
 | [Build the scenery list on the second skinning lane](perf-scenery-list-lane.md) | engine | host-proven | After the skin, the render thread chose the visible scenery clusters alone: 6 to 10 ms per frame in E3 (median, 22 December, no switch). |
@@ -74,6 +75,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Keep an object's owner, class and properties in one cache line](perf-object-cache-line.md) | engine | host-proven | On the console the Office collision costs about 9 ms per million host instructions against 4.8 for the whole tick. |
 | [Keep the animations of an arriving level in steps](perf-retain-animations-in-steps.md) | engine | host-proven | The first tick that binds a level took 23 to 54 ms on the Vita. |
 | [Keep the drawn movers resolved when packages come or go](perf-mover-bindings-kept.md) | engine | host-proven | On 156 of the 18,024 frames of Flight the picture searched all its moving parts by path again, about 95 at a time. |
+| [Keep the names of a package reader in one block](perf-package-names-in-one-block.md) | engine | host-proven | A reader thread prepares each level ahead of the game. |
 | [Keep the non-static tick order between actor changes](perf-static-tick-list.md) | engine | vita-measured | Thousands of static actors enter the snapshot each frame and fail the tick eligibility check. |
 | [Keep the steps to copy the subobjects of a template](perf-template-copy-list.md) | engine | host-proven | A guard who appears gets his own copy of an animation tree of 90 nodes, and two more trees for his weapon. |
 | [Keep the touch index when the private linker of an arrived level goes](perf-touch-index-arrival.md) | engine | host-proven | In the frame after each of the seven levels that arrive after the Office, collision took 21 to 28 ms more than in the frames around it (trial 8, three runs). |
@@ -102,6 +104,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Read the frame and the bones of a mesh without decoding it](perf-mesh-frame-from-kept-bytes.md) | engine | host-proven | On two frames of Flight, ticks 10,077 and 17,210, the picture capture cost 16.7 M host instructions instead of 0.7 M. |
 | [Read the next zone while the current one is played](perf-scene-prefetch.md) | engine | host-proven | At a zone change the player waits for the scene file, its LOD file and its textures to be read from the card. |
 | [Read the particle templates of a level before its actors start](perf-particle-templates-ahead.md) | engine | host-proven | All actors of an arriving level start in one tick. |
+| [Read the texts and the clusters of a display level in one block each](perf-display-level-in-blocks.md) | engine | host-proven | The thread that reads the display half of a level shares the heap with the game thread. |
 | [Rebuild the collision of a mover only when its transform bits change](perf-mover-collision-poses.md) | engine | host-proven | Doors, lifts and other `InterpActor` meshes must collide at their live position, and each sweep computed it. |
 | [Record every frame of a run in memory and write it outside of play](perf-frame-probe.md) | engine | host-proven | An average frame time does not show where a run was slow, and writing a log line per frame makes the run slower. |
 | [Release only the actors that leave from the touch index](perf-touch-index-departure.md) | engine | host-proven | In the frame after each of the six levels that leave when the Office ends, collision took 16 to 30 ms more than in the frames around it (trial 8, three runs). |

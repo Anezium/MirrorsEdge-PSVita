@@ -221,6 +221,8 @@ public:
         }
     }
 
+    size_t slots() const { return slots_.size(); }  // materials that have looks
+
     // True when the paint of this material is a look, not a tint.
     bool runner(size_t material, float strength) {
         const int at = material < slot_of_.size() ? slot_of_[material] : -1;

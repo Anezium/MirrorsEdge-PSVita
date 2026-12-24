@@ -3,7 +3,7 @@ title: Write the log on another thread
 kind: perf
 scope: engine
 status: host-proven
-commits: [af3d4643]
+commits: [af3d4643, a72d86fe]
 files: [src/core/card_writer.cpp, src/core/card_writer.h, src/vita/me_main.cpp, tests/unit/test_me_save_hud.cpp]
 games: [Mirror's Edge]
 ---
@@ -33,6 +33,18 @@ printed while the card is held. Nothing is on the card then, and the whole text 
 Host: not measured. Vita: not measured, COMPUTED from the record: up to 6 to 8 ms of frame 1687.
 
 ## Limits and reuse
-`log_inline.flag` brings back the old way. If the console kills the program, the lines that the thread has not written are
-lost. Before, up to 16 KB were. The table `flight.tsv` of an automatic run is still written on the game thread, by trial
+`log_inline.flag` brings back the old way. What a program that dies leaves:
+
+| End | Lines on the card |
+| --- | --- |
+| A message with "failed", an exception that `main` catches | all |
+| An exception that nobody catches, on any thread | all (`keep_last_lines`) |
+| `abort` on the game thread | all |
+| `abort` on another thread, a fault of the processor, a hang that the player ends | not the lines of the last write |
+
+A fault ends the program at once and no code of ours runs. To hunt for one, use `log_wait.flag`: the game waits for the
+card on each line, so the last line printed is on the card. It costs frame time, so no time of such a run counts.
+`log_inline.flag` does not serve for this: it keeps up to 16 KB in its buffer.
+
+The table `flight.tsv` of an automatic run is still written on the game thread, by trial
 builds only.

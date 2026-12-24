@@ -77,9 +77,10 @@ void log_line(LogFn log, const char* fmt, ...) {
 #ifdef ME_VITA
 // The waits of the game thread for a lock of the C library. No line without a wait.
 void log_lock_waits(LogFn log, unsigned frame, const char* part, const LockWaits& w) {
-    if (w.count) log_line(log, "lock_wait frame=%u part=%s ms=%.3f heap_ms=%.3f waits=%u longest_ms=%.3f lock=%s holder=%s",
-                          frame, part, w.us/1000., w.heap_us/1000., w.count, w.longest_us/1000.,
-                          w.longest_heap ? "heap" : "other", w.holder ? w.holder : "-");
+    if (w.count || w.caught)
+        log_line(log, "lock_wait frame=%u part=%s ms=%.3f heap_ms=%.3f waits=%u longest_ms=%.3f lock=%s holder=%s caught=%u",
+                 frame, part, w.us/1000., w.heap_us/1000., w.count, w.longest_us/1000.,
+                 w.longest_heap ? "heap" : "other", w.holder ? w.holder : "-", w.caught);
 }
 
 bool live_view_me(const SceneAppOptions& options, SceneBindingPlan& plan, Renderer& renderer,
@@ -411,7 +412,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             runner_materials = MeRunnerMaterials(current);
             material_states = MeMaterialStates(current);
             dressed = now_us();
-            if (!renderer.bind_levels(current, textures)) {
+            if (!renderer.bind_levels(std::move(current), textures)) {
                 log_line(log, "stream bind failed: %s", renderer.error());
                 return false;
             }

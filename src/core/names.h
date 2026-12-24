@@ -4,11 +4,14 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
 #include "literal.h"
+#include "name_block.h"
 #include "perf.h"
 
 namespace amr {
@@ -21,10 +24,19 @@ struct Name {
     bool none() const { return index == 0 && number == 0; }
 };
 
+// Each package reader gives every name its own strings, as before.
+// names_apart.flag on the console, ME_NAMES_APART on the host.
+extern bool names_apart;
+
 class NameTable {
 public:
-    explicit NameTable(bool profile = true) : profile_(profile) { intern("None"); }
+    // `block` is for the table of one package on its reader thread.
+    explicit NameTable(bool profile = true, bool block = false) : profile_(profile) {
+        if (block) block_.emplace();
+        intern("None");
+    }
     uint32_t intern(const std::string& s) {
+        if (block_) return block_->intern(s);
         std::string k = lower(s);
         auto it = map_.find(k);
         if (it != map_.end()) return it->second;
@@ -33,6 +45,24 @@ public:
         map_.emplace(std::move(k), id);
         return id;
     }
+    // Same, for text without a string of its own. `key` is scratch of the caller.
+    uint32_t intern(std::string_view s, std::string& key) {
+        if (block_) return block_->intern(s);
+        key.assign(s);
+        for (char& c : key)
+            if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+        auto it = map_.find(key);
+        if (it != map_.end()) return it->second;
+        const uint32_t id = uint32_t(text_.size());
+        text_.emplace_back(s);
+        map_.emplace(key, id);
+        return id;
+    }
+    // Before the names of a package. Only a block takes the hint.
+    void reserve(size_t names, size_t bytes) {
+        if (block_) block_->reserve(names, bytes);
+    }
+    bool in_block() const { return block_.has_value(); }
     // Same, for the string literals that dominate the per-tick lookups (the
     // engine's property and event names). A hit costs one comparison of the
     // address. The memo behind it re-checks the text, so it is correct for
@@ -40,6 +70,11 @@ public:
     uint32_t intern(const char* s) {
         const uint32_t known = literal(s);
         if (known != UINT32_MAX) return known;
+        if (block_) {
+            const uint32_t id = block_->intern(s);
+            keep_literal(s, id);
+            return id;
+        }
         auto it = literal_memo_.find(s);
         if (it != literal_memo_.end() && it->second.text == s) {
             keep_literal(s, it->second.index);
@@ -96,19 +131,28 @@ public:
     }
     // Returns index or UINT32_MAX when the name was never interned.
     uint32_t find(const std::string& s) const {
+        if (block_) return block_->find(s);
         auto it = map_.find(lower(s));
         return it == map_.end() ? UINT32_MAX : it->second;
     }
+    // Not for a block: it has no strings.
     const std::string& text(uint32_t index) const { return text_[index]; }
+    // Until the next name.
+    std::string_view view(uint32_t index) const {
+        return block_ ? block_->text(index) : std::string_view(text_[index]);
+    }
     std::string str(const Name& n) const {
-        if (n.index >= text_.size()) return "<bad-name>";
-        if (n.number == 0) return text_[n.index];
+        if (n.index >= size()) return "<bad-name>";
+        std::string text(view(n.index));
+        if (n.number == 0) return text;
         // The largest accepted decimal suffix uses the high bit of the
         // raw instance number in the cook. Decode it without signed overflow.
         const int32_t suffix = n.number == INT32_MIN ? INT32_MAX : n.number - 1;
-        return text_[n.index] + "_" + std::to_string(suffix);
+        text += '_';
+        text += std::to_string(suffix);
+        return text;
     }
-    size_t size() const { return text_.size(); }
+    size_t size() const { return block_ ? block_->size() : text_.size(); }
 
     // Resident bytes: the display spellings, the lower-case map keys and the
     // map itself. Counters for the memory report, not a behaviour.
@@ -120,6 +164,11 @@ public:
     };
     Memory memory() const {
         Memory m;
+        if (block_) {
+            m.text = block_->text_bytes();
+            m.map = block_->index_bytes();
+            return m;
+        }
         m.text = text_.capacity() * sizeof(std::string);
         for (const std::string& s : text_)
             if (s.capacity() >= 32) m.text += s.capacity() + 1;
@@ -150,6 +199,7 @@ private:
     static constexpr unsigned kLiteralBits = 11;
     std::array<Literal, size_t(1) << kLiteralBits> literals_{};
     bool profile_;
+    std::optional<NameBlock> block_;  // Then the strings and the map stay empty.
     std::vector<std::string> text_;
     std::unordered_map<std::string, uint32_t> map_;
     std::unordered_map<const char*, Memo> literal_memo_;

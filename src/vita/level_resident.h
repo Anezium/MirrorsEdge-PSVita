@@ -66,6 +66,21 @@ private:
     std::map<uint32_t, uint32_t> occupied_[PoolCount];
 };
 
+// The texts of a level in one block: name and runner actor of each material, then actor, component and level
+// of each binding. Empty with display_apart, whose texts are in the scene.
+struct LevelTexts {
+    std::vector<char> bytes;
+    std::vector<uint32_t> ends;
+    void add(const uint8_t* text, size_t n) {
+        bytes.insert(bytes.end(), text, text + n);
+        ends.push_back(uint32_t(bytes.size()));
+    }
+    void copy(size_t i, std::string& to) const {
+        const auto at = i ? ends[i - 1] : 0;
+        to.assign(bytes.data() + at, ends[i] - at);
+    }
+};
+
 // Where the tables of a level start in the scene on screen.
 struct LevelTables {
     int material = 0, binding = 0, light = 0;
@@ -76,10 +91,14 @@ struct LevelTables {
     }
 };
 // Adds the tables of `level` to `scene`. image(i) gives the image i of the level as an image of the scene.
-LevelTables join_level(SceneData& scene, const SceneData& level, const std::function<int(int)>& image);
+// Its texts are in `texts`, or in `level` itself.
+LevelTables join_level(SceneData& scene, const SceneData& level, const std::function<int(int)>& image,
+                       const LevelTexts* texts = nullptr);
+extern bool bind_slow;  // name the images of the scene and copy its texts at each change, as before
 
 struct Chunk : LevelTables {
     SceneData scene;
+    LevelTexts texts;
     SceneLodStream stream;
     uint32_t level = 0;
     Span vertices, indices, lod;  // Actual claims. The on-disk directory keeps the preferred ranges.
@@ -105,6 +124,7 @@ public:
     bool update(const Names& visible, const Names& ahead, const Retire& retire, std::string& why,
                 const Requests& requests = {});
     void clear(const Retire& retire);
+    // The images of `scene` are places in `textures`. It names them, and its lights, with bind_slow only.
     void assemble(SceneData& scene, std::vector<unsigned>& textures);
     void select(const Camera& camera, float pixels, float aspect, float bias);
     void upload(std::vector<SceneDraw>& draws, std::vector<float>& centers);
@@ -140,6 +160,7 @@ private:
     std::vector<std::unique_ptr<Chunk>> chunks_;
     std::vector<Chunk*> visible_;
     std::vector<unsigned> refs_, fresh_;
+    std::vector<int> place_;  // of each image in the scene that assemble() makes, -1
     std::vector<uint8_t> failed_;  // predictions not to read again until they are demanded or dropped
     std::vector<Span> image_spans_;  // One claim per shared image until its last owner leaves.
     std::map<std::string, unsigned> by_name_;

@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <numeric>
 #include <stdexcept>
 #include <utility>
 
@@ -1617,12 +1618,17 @@ void Renderer::bind_airliner_trail(size_t material) {
 bool Renderer::bind_scene_textures(const SceneData& scene, const std::vector<std::string>& names,
                                     const std::vector<int>& slot_of_name) {
     tables_.publish(scene, names, slot_of_name);
-    for (size_t m = 0; m < scene.materials.size(); ++m) {
+    return bind_material_views();
+}
+
+bool Renderer::bind_material_views() {
+    const auto& materials = tables_.materials();
+    for (size_t m = 0; m < materials.size(); ++m) {
         const int slot = tables_.base(m);
         // A constant Opacity pin replaces sampled alpha. Make a
         // descriptor over the same bytes so other uses of the
         // diffuse (including masked draws) keep their own alpha.
-        if (slot < 0 || !(scene.materials[m].flags & kMaterialConstantOpacity)) continue;
+        if (slot < 0 || !(materials[m].flags & kMaterialConstantOpacity)) continue;
         Texture view = textures_[size_t(slot)];
         auto format = sceGxmTextureGetFormat(&view.gxm);
         switch (format) {
@@ -1634,15 +1640,15 @@ bool Renderer::bind_scene_textures(const SceneData& scene, const std::vector<std
         default: break;
         }
         if (sceGxmTextureSetFormat(&view.gxm, format) < 0) {
-            error_ = "could not bind constant opacity: " + scene.materials[m].name;
+            error_ = "could not bind constant opacity: " + materials[m].name;
             return false;
         }
         tables_.set_base(m, int(textures_.size()));
         textures_.push_back(view);
     }
 #ifdef ME_VITA
-    for (size_t m = 0; m < scene.materials.size(); ++m)
-        if (MeAirlinerTrail::matches(scene.materials[m])) bind_airliner_trail(m);
+    for (size_t m = 0; m < materials.size(); ++m)
+        if (MeAirlinerTrail::matches(materials[m])) bind_airliner_trail(m);
 #endif
     return true;
 }
@@ -1861,7 +1867,7 @@ bool Renderer::open_levels(const std::string& path, size_t video_limit, bool phy
 
 // The owner has retired the previous display list. Only descriptors and
 // offsets change here. Shared texture pages stay in place across a reveal.
-bool Renderer::bind_levels(const SceneData& scene, const std::vector<unsigned>& ids) {
+bool Renderer::bind_levels(SceneData&& scene, const std::vector<unsigned>& ids) {
     const auto start = sceKernelGetProcessTimeWide();
     if (!make_material_shaders(scene, log_)) return false;
     const auto shaded = sceKernelGetProcessTimeWide();
@@ -1869,9 +1875,7 @@ bool Renderer::bind_levels(const SceneData& scene, const std::vector<unsigned>& 
     airliner_slot_ = -1;
     textures_.clear();
     textures_.resize(ids.size());
-    std::vector<int> slots(ids.size());
     for (size_t i = 0; i < ids.size(); ++i) {
-        slots[i] = int(i);
         const auto& image = levels_->directory().images[ids[i]];
         const auto& t = image.desc;
         auto& tex = textures_[i];
@@ -1888,7 +1892,14 @@ bool Renderer::bind_levels(const SceneData& scene, const std::vector<unsigned>& 
     }
     stats_.textures = int(textures_.size());
     const auto described = sceKernelGetProcessTimeWide();
-    if (!bind_scene_textures(scene, scene.textures, slots)) return false;
+    if (levels::bind_slow) {
+        std::vector<int> slots(ids.size());
+        std::iota(slots.begin(), slots.end(), 0);
+        if (!bind_scene_textures(scene, scene.textures, slots)) return false;
+    } else {
+        tables_.publish_levels(std::move(scene), ids.size());
+        if (!bind_material_views()) return false;
+    }
     bind_times_ = {shaded - start, described - shaded, sceKernelGetProcessTimeWide() - described};
 #ifdef AMR_TEST_SWITCHES
     if (test_switch::streamed_zone_without_looks) tables_.lose_looks();

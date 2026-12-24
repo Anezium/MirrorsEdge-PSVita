@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <string_view>
 
 namespace amr {
 
@@ -85,6 +86,21 @@ public:
     // FString: int32 length including the terminator; negative means UTF-16.
     // UTF-16 is narrowed to Latin-1 with '?' for anything above 0xFF; the
     // runtime keeps script strings as 8-bit (see docs/KNOWN_DIVERGENCES.md).
+    // The same text without a string of its own: in the bytes of the reader, or
+    // in `wide` when the file holds UTF-16.
+    std::string_view fstring_view(std::string& wide) {
+        const Reader start = *this;
+        const int32_t n = i32();
+        if (n <= 0) {
+            *this = start;
+            return wide = fstring();
+        }
+        if (!need(size_t(n))) return {};
+        std::string_view s(reinterpret_cast<const char*>(d_ + p_), size_t(n));
+        p_ += size_t(n);
+        while (!s.empty() && s.back() == '\0') s.remove_suffix(1);
+        return s;
+    }
     std::string fstring() {
         int32_t n = i32();
         std::string s;

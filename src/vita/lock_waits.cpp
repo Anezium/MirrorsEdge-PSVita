@@ -49,6 +49,16 @@ int lock(SceKernelLwMutexWork* work, int count, unsigned int* timeout) {
     if (sceKernelGetThreadId() != thread) return __real_sceKernelLockLwMutex(work, count, timeout);
     const char* holder = holder_of(work);
     const auto start = engine_clock_us();
+    // Reads of the lock word in a tight loop would slow the holder that has to write it.
+    const auto pause = [] { for (int i = 0; i < 64; ++i) __asm__ volatile("yield"); };
+    if (lock_retry && work == heap &&
+        try_for(kLockRetryUs, [&] { return sceKernelTryLockLwMutex(work, count) >= 0; }, engine_clock_us, pause)) {
+        const auto us = engine_clock_us() - start;
+        ++waits.caught;
+        waits.us += us;
+        waits.heap_us += us;
+        return 0;
+    }
     const int rc = __real_sceKernelLockLwMutex(work, count, timeout);
     const auto us = engine_clock_us() - start;
     ++waits.count;

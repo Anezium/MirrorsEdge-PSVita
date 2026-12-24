@@ -283,6 +283,7 @@ public:
     struct NameTransfer {
         size_t next = 0;
         std::vector<uint32_t> ids;
+        std::string key;  // The lower case of the last name.
     };
     bool transfer_names(NameTransfer& transfer, unsigned& units);
     const PreparedTag* prepared_tag(const uint8_t* address) const;

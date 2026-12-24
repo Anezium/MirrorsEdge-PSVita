@@ -180,6 +180,16 @@ TEST(scene_tables_show_the_same_for_a_zone_and_for_its_levels) {
         whole.publish(zone, names, slots);
         streamed.publish(scene, scene.textures, places);
         compare();  // a new scene starts with the authored looks
+        // The same levels again, by the number of each image. The missing one is not in memory.
+        SceneTables numbered;
+        auto taken = scene;
+        const auto lost = std::find(scene.textures.begin(), scene.textures.end(), "missing") - scene.textures.begin();
+        for (auto& m : taken.materials) if (m.texture_index == int(lost)) m.texture_index = int(scene.textures.size());
+        const auto* text = taken.materials.data();
+        numbered.publish_levels(std::move(taken), scene.textures.size());
+        CHECK(&numbered.materials()[0] == text);  // no copy of the texts
+        CHECK(numbered.movers().size() == streamed.movers().size() && numbered.bindings().size() == streamed.bindings().size());
+        for (const auto& d : draws) CHECK(shown(numbered, d, scene.textures) == shown(streamed, d, scene.textures));
 #ifdef AMR_TEST_SWITCHES
         // The fault that this file is for: a zone whose looks nobody filled. No draw has a material.
         streamed.lose_looks();
@@ -200,6 +210,149 @@ struct Memory : levels::Allocator {
     }
     void give(levels::Block& b) override { delete[] b.base; }
 };
+
+TEST(scene_tables_of_a_pack_are_the_same_without_the_texts) {
+    const char* pack = std::getenv("ME_LEVEL_PACK");
+    if (!pack) {
+        amrtest::skip("set ME_LEVEL_PACK to bind the levels of each zone both ways");
+        return;
+    }
+    const auto& spec = *amr::campaign::chapter_for_id("SP01b");
+    Memory memory;
+    levels::Resident display(memory);
+    SceneLodOptions options;
+    options.enabled = options.index16 = options.index_cdram = true;
+    std::string why;
+    if (!display.open(pack, 80 * levels::MiB, true, options, nullptr, why)) throw std::runtime_error(why);
+    struct Restore { bool prior = levels::bind_slow; ~Restore() { levels::bind_slow = prior; } } restore;
+    SceneTables old, now;  // the same two all along, as in the renderer
+    size_t looks = 0, compared = 0;
+    for (const auto& zone : spec.zones) {
+        const levels::Resident::Names names(zone.begin(), zone.end());
+        if (!display.update(names, {}, [] {}, why)) throw std::runtime_error(why);
+        SceneData scene, light;
+        std::vector<unsigned> images, same_images;
+        levels::bind_slow = true;
+        display.assemble(scene, images);
+        const auto* first = display.visible().back();
+        const levels::LevelTables at = *first;
+        std::vector<int> slots(images.size());
+        std::iota(slots.begin(), slots.end(), 0);
+        old.publish(scene, scene.textures, slots);
+        levels::bind_slow = false;
+        display.assemble(light, same_images);
+        CHECK(images == same_images);
+        CHECK(at.material == first->material && at.binding == first->binding && at.light == first->light);
+        CHECK_EQ(MeMaterialStates(light).slots(), MeMaterialStates(scene).slots());
+        now.publish_levels(std::move(light), same_images.size());
+        CHECK(old.materials().size() == now.materials().size() && old.movers().size() == now.movers().size());
+        for (size_t i = 0; i < std::min(old.materials().size(), now.materials().size()); ++i) {
+            const auto &a = old.materials()[i], &b = now.materials()[i];
+            CHECK(a.name == b.name && a.runner_actor == b.runner_actor && a.flags == b.flags &&
+                  !std::memcmp(a.loi_color, b.loi_color, sizeof a.loi_color) && old.base(i) == now.base(i));
+            MeMaterialLook look;
+            std::string path;
+            size_t slot = 0;
+            looks += look.parse(b.name, &path, &slot);
+        }
+        for (const auto* chunk : display.visible())
+            for (auto d : chunk->scene.draws) {
+                chunk->move(d);
+                const auto a = old.picture(d), b = now.picture(d);
+                CHECK(a.base == b.base && a.light == b.light && !a.material == !b.material);
+                if (d.binding_index >= 0) {
+                    const auto &m = old.bindings().at(size_t(d.binding_index)), &n = now.bindings().at(size_t(d.binding_index));
+                    CHECK(m.actor == n.actor && m.component == n.component && m.level == n.level &&
+                          !std::memcmp(m.baked_actor, n.baked_actor, sizeof m.baked_actor));
+                }
+                ++compared;
+            }
+    }
+    std::printf("    %zu draws, %zu looks\n", compared, looks);
+    CHECK(compared > 0);
+}
+
+// display_apart: the levels read with one block of texts and one list of clusters, and as before. The same
+// scene, and for a walk through each zone the same draws and the same bytes of indices.
+TEST(scene_levels_read_in_blocks_are_the_same) {
+    const char* pack = std::getenv("ME_LEVEL_PACK");
+    if (!pack) {
+        amrtest::skip("set ME_LEVEL_PACK to compare its levels read both ways");
+        return;
+    }
+    struct Restore { bool prior = display_apart; ~Restore() { display_apart = prior; } } restore;
+    struct Side {
+        Memory memory;
+        levels::Resident display{memory};
+        SceneData scene;
+        std::vector<unsigned> images;
+        std::vector<SceneDraw> draws;
+        std::vector<float> centers;
+    } old, now;
+    SceneLodOptions options;
+    options.enabled = options.index16 = options.index_cdram = options.merge = true;
+    options.cull_pixels = 14;
+    std::string why;
+    size_t texts = 0, draws = 0, bytes = 0;
+    for (const auto& zone : amr::campaign::chapter_for_id("SP01b")->zones) {
+        for (Side* s : {&old, &now}) {
+            display_apart = s == &old;
+            if (s->display.directory().levels.empty() && !s->display.open(pack, 80 * levels::MiB, true, options, nullptr, why))
+                throw std::runtime_error(why);
+            if (!s->display.update({zone.begin(), zone.end()}, {}, [] {}, why)) throw std::runtime_error(why);
+            s->display.assemble(s->scene, s->images);
+        }
+        CHECK(old.images == now.images);
+        const auto &a = old.scene, &b = now.scene;
+        CHECK(a.materials.size() == b.materials.size() && a.bindings.size() == b.bindings.size() &&
+              a.lightmaps.size() == b.lightmaps.size());
+        for (size_t i = 0; i < std::min(a.materials.size(), b.materials.size()); ++i) {
+            const auto &m = a.materials[i], &n = b.materials[i];
+            CHECK(m.name == n.name && m.runner_actor == n.runner_actor && m.flags == n.flags &&
+                  m.texture_index == n.texture_index && !std::memcmp(m.loi_color, n.loi_color, sizeof m.loi_color));
+            texts += m.name.size() + m.runner_actor.size();
+        }
+        for (size_t i = 0; i < std::min(a.bindings.size(), b.bindings.size()); ++i) {
+            const auto &m = a.bindings[i], &n = b.bindings[i];
+            CHECK(m.actor == n.actor && m.component == n.component && m.level == n.level &&
+                  !std::memcmp(m.baked_actor, n.baked_actor, sizeof m.baked_actor));
+            texts += m.actor.size() + m.component.size() + m.level.size();
+        }
+        CHECK(old.display.visible().size() == now.display.visible().size());
+        Camera camera;
+        camera.fov_y = 1.2f;
+        for (int step = 0; step < 24; ++step) {
+            display_apart = false;
+            if (step) {
+                const auto& groups = old.centers;  // Stand near one thing that the zone draws, then near another.
+                const size_t at = groups.empty() ? 0 : (size_t(step) * 7919 % (groups.size() / 3)) * 3;
+                if (!groups.empty()) { camera.x = groups[at]; camera.y = groups[at + 1]; camera.z = groups[at + 2] + 100; }
+                camera.yaw = float(step);
+            }
+            for (Side* s : {&old, &now}) {
+                display_apart = s == &old;
+                if (step) s->display.select(camera, 960, 16.f / 9, 0);
+                s->display.upload(s->draws, s->centers);
+            }
+            CHECK(old.centers == now.centers);
+            CHECK(old.draws.size() == now.draws.size() &&
+                  !std::memcmp(old.draws.data(), now.draws.data(), std::min(old.draws.size(), now.draws.size()) * sizeof(SceneDraw)));
+            draws += now.draws.size();
+        }
+        for (size_t c = 0; c < std::min(old.display.visible().size(), now.display.visible().size()); ++c) {
+            const auto *x = old.display.visible()[c], *y = now.display.visible()[c];
+            CHECK(x->texts.ends.empty() && y->texts.ends.size() == y->scene.materials.size()*2 + y->scene.bindings.size()*3);
+            for (const auto& m : y->scene.materials) CHECK(m.name.empty() && m.runner_actor.empty());
+            CHECK(x->stream.applied() == y->stream.applied() && x->stream.pending() == y->stream.pending());
+            const size_t n = x->indices.bytes;
+            CHECK(n == y->indices.bytes && !std::memcmp(old.display.pools().address(levels::Index, x->indices),
+                                                        now.display.pools().address(levels::Index, y->indices), n));
+            bytes += n;
+        }
+    }
+    std::printf("    %zu bytes of text, %zu draws, %zu bytes of indices\n", texts, draws, bytes);
+    CHECK(texts > 0 && draws > 0 && bytes > 0);
+}
 
 TEST(scene_tables_of_the_flight_levels_show_what_the_zones_show) {
     const char* pack = std::getenv("ME_LEVEL_PACK");
@@ -243,9 +396,10 @@ TEST(scene_tables_of_the_flight_levels_show_what_the_zones_show) {
         std::vector<unsigned> images;
         if (!display.update(names, {}, [] {}, why)) throw std::runtime_error(why);
         display.assemble(scene, images);
-        slots.resize(images.size());
-        std::iota(slots.begin(), slots.end(), 0);
-        streamed.publish(scene, scene.textures, slots);
+        std::vector<std::string> places;
+        for (const unsigned id : images) places.push_back(std::to_string(id));
+        CHECK(scene.textures.empty());
+        streamed.publish_levels(std::move(scene), images.size());
 
         // Batches differ, so compare the set of things that the draws show.
         using Row = std::tuple<std::string, uint32_t, std::string, bool>;
@@ -261,7 +415,7 @@ TEST(scene_tables_of_the_flight_levels_show_what_the_zones_show) {
         for (const auto* c : display.visible())
             for (auto d : c->scene.draws) {
                 c->move(d);
-                note(got, streamed, d, scene.textures);
+                note(got, streamed, d, places);
             }
         size_t absent = 0, extra = 0, other_image = 0;
         for (const auto& [row, image] : want) {

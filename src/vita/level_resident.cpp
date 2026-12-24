@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 #ifdef __vita__
@@ -40,6 +41,13 @@ struct Reader {
         value.resize(count());
         read(value.data(), value.size());
     }
+    void text(LevelTexts& texts) {
+        const size_t n = count();
+        if (n > left) throw std::runtime_error("truncated chunk metadata");
+        texts.add(p, n);
+        p += n;
+        left -= n;
+    }
 };
 
 bool decode(char version, const Level& l, const std::vector<uint8_t>& meta, const uint8_t* payload,
@@ -65,18 +73,25 @@ bool decode(char version, const Level& l, const std::vector<uint8_t>& meta, cons
             !valid(d.binding_index, scene.bindings.size()) || !valid(d.material_index, scene.materials.size()) ||
             !valid(d.lightmap_index, scene.lightmaps.size())) return false;
     }
+    if (!display_apart) {
+        chunk.texts.ends.reserve(scene.materials.size()*2 + scene.bindings.size()*3);
+        // What is left are the texts, their lengths and the numbers read below.
+        const size_t numbers = scene.materials.size()*28 + scene.bindings.size()*76 + scene.lightmaps.size()*4;
+        chunk.texts.bytes.reserve(r.left - std::min(r.left, numbers));
+    }
+    const auto text = [&](std::string& value) { display_apart ? r.text(value) : r.text(chunk.texts); };
     for (auto& m : scene.materials) {
         r.scalar(m.texture_index);
         r.scalar(m.flags);
         r.scalar(m.loi_color);
-        r.text(m.name);
-        r.text(m.runner_actor);
+        text(m.name);
+        text(m.runner_actor);
         if (!valid(m.texture_index, l.count)) return false;
     }
     for (auto& b : scene.bindings) {
-        r.text(b.actor);
-        r.text(b.component);
-        r.text(b.level);
+        text(b.actor);
+        text(b.component);
+        text(b.level);
         r.scalar(b.baked_actor);
     }
     for (auto& lm : scene.lightmaps) {
@@ -601,13 +616,22 @@ bool Resident::update(const Names& visible, const Names& ahead, const Retire& re
     return true;
 }
 
-LevelTables join_level(SceneData& scene, const SceneData& level, const std::function<int(int)>& image) {
+bool bind_slow = std::getenv("ME_BIND_SLOW") != nullptr;
+
+LevelTables join_level(SceneData& scene, const SceneData& level, const std::function<int(int)>& image,
+                       const LevelTexts* texts) {
+    if (texts && texts->ends.empty()) texts = nullptr;
+    size_t text = 0;
     LevelTables at;
     at.material = int(scene.materials.size());
     at.binding = int(scene.bindings.size());
     at.light = int(scene.lightmaps.size());
     scene.bindings.insert(scene.bindings.end(), level.bindings.begin(), level.bindings.end());
     for (auto m : level.materials) {
+        if (texts) {
+            texts->copy(text++, m.name);
+            texts->copy(text++, m.runner_actor);
+        }
         m.texture_index = image(m.texture_index);
         // A look names the slot of its material, which moves with the level.
         MeMaterialLook look;
@@ -616,6 +640,15 @@ LevelTables join_level(SceneData& scene, const SceneData& level, const std::func
         if (at.material && look.parse(m.name, &path, &slot))
             m.name = look.name(path, slot + size_t(at.material));
         scene.materials.push_back(std::move(m));
+    }
+    if (texts) for (size_t i = size_t(at.binding); i < scene.bindings.size(); ++i) {
+        auto& b = scene.bindings[i];
+        for (auto* value : {&b.actor, &b.component, &b.level}) texts->copy(text++, *value);
+    }
+    if (!bind_slow) {
+        for (const auto& lm : level.lightmaps)
+            scene.lightmaps.emplace_back().texture_index = image(lm.texture_index);
+        return at;
     }
     for (auto lm : level.lightmaps) {
         lm.texture_index = image(lm.texture_index);
@@ -627,6 +660,32 @@ LevelTables join_level(SceneData& scene, const SceneData& level, const std::func
 void Resident::assemble(SceneData& scene, std::vector<unsigned>& textures) {
     scene = {};
     textures.clear();
+    if (!bind_slow) {
+        size_t materials = 0, bindings = 0, lights = 0;
+        for (const auto* chunk : visible_) {
+            materials += chunk->scene.materials.size();
+            bindings += chunk->scene.bindings.size();
+            lights += chunk->scene.lightmaps.size();
+        }
+        scene.materials.reserve(materials);
+        scene.bindings.reserve(bindings);
+        scene.lightmaps.reserve(lights);
+        place_.resize(dir_.images.size(), -1);
+        for (auto* chunk : visible_) {
+            const auto first = dir_.levels[chunk->level].first;
+            static_cast<LevelTables&>(*chunk) = join_level(scene, chunk->scene, [&](int local) {
+                if (local < 0) return -1;
+                const unsigned global = dir_.refs[first + local];
+                if (place_[global] < 0) {
+                    place_[global] = int(textures.size());
+                    textures.push_back(global);
+                }
+                return place_[global];
+            }, &chunk->texts);
+        }
+        for (const unsigned global : textures) place_[global] = -1;
+        return;
+    }
     std::map<unsigned, int> slots;
     for (auto* chunk : visible_) {
         auto& l = dir_.levels[chunk->level];
@@ -640,7 +699,7 @@ void Resident::assemble(SceneData& scene, std::vector<unsigned>& textures) {
             }
             return entry.first->second;
         };
-        static_cast<LevelTables&>(*chunk) = join_level(scene, chunk->scene, remap);
+        static_cast<LevelTables&>(*chunk) = join_level(scene, chunk->scene, remap, &chunk->texts);
     }
 }
 
