@@ -199,11 +199,10 @@ const pcbench::Register coil("coil", in_world([](Bench& b, Object* move, Object*
     me_advance_coil(b.world, pawn, move, b.number("dt"));
 }));
 const pcbench::Register climb("climb_tick", in_world([](Bench& b, Object* move, Object* pawn) { me_climb_flies(b.world, pawn, move, b.number("dt")); }));
-const pcbench::Register slide_flight("climb_flight", in_world([](Bench& b, Object* move, Object* pawn) { me_climb_flight(b.world, pawn, move, b.number("dt")); }));
-const pcbench::Register precise_flight("precise_flight", in_world([](Bench& b, Object* move, Object* pawn) { advance_precise_flight(b.world, pawn, move, b.number("dt")); }));
+const pcbench::Register slide_flight("climb_flight", in_world([](Bench& b, Object* move, Object* pawn) { me_fly(b.world, pawn, b.number("dt")); }));
+const pcbench::Register precise_flight("precise_flight", in_world([](Bench& b, Object* move, Object* pawn) { me_fly(b.world, pawn, b.number("dt")); }));
 const pcbench::Register zip_flight("zipline_flight", in_world([](Bench& b, Object*, Object* pawn) {
-    fly_zipline(b.world, pawn, b.world.get_vec(pawn, "Location"), actor_shape(b.world, pawn).half_extent,
-                {b.world.get_vec(pawn, "Velocity"), b.world.get_vec(pawn, "Acceleration"), {}, true}, b.number("dt"));
+    me_fly(b.world, pawn, b.number("dt"));
 }));
 const pcbench::Register to_pipe("transfer_to_ladder", in_world([](Bench& b, Object* move, Object* pawn) {
     std::vector<MeLadderBrush> brushes;

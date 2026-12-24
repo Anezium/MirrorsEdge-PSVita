@@ -151,24 +151,8 @@ bool me_climb_flies(World& w, Object* pawn, Object* move, float dt) {
     return climbs_down_fast(w, pawn, move, dt) && !w.get_bool(move, "bUsePreciseLocation");
 }
 
-void me_climb_flight(World& w, Object* pawn, Object* move, float dt) {
-    const auto pos = w.get_vec(pawn, "Location");
-    const auto delta = me_flight(w, pawn, move, {w.get_vec(pawn, "Velocity"), w.get_vec(pawn, "Acceleration")}, dt);
-    const Vec3 next{pos.x + delta.x, pos.y + delta.y, pos.z + delta.z};
-    const auto extent = actor_shape(w, pawn).half_extent;
-    SweepHit hit;
-    if (w.get_bool(pawn, "bCollideWorld") &&
-        collision_world()->sweep_cylinder(pos, next, extent.x, extent.z, &hit)) {
-        w.set_vec(pawn, "Location", hit.location);
-        w.event(move, "Landed");
-        return;
-    }
-    w.set_vec(pawn, "Location", next);
-    me_flown(w, pawn, pos, next, dt);
-}
-
 void me_tick_climb(World& w, Object* pawn, Object* move, float dt) {
-    if (me_climb_flies(w, pawn, move, dt)) me_climb_flight(w, pawn, move, dt);
+    if (me_climb_flies(w, pawn, move, dt)) me_fly(w, pawn, dt);
 }
 
 bool MeLadders::transfer(MeWorld& session, Object* pawn, Object* move, uint8_t hint, Vec3 (&out)[3]) const {

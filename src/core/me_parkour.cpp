@@ -1755,26 +1755,6 @@ void aim_precise(World& w, Object* pawn, Object* move, float dt) {
     w.set_vec(pawn, "Acceleration", {});
 }
 
-void advance_precise_flight(World& w, Object* pawn, Object* move, float dt) {
-    const auto pos = w.get_vec(pawn, "Location");
-    const auto delta = me_flight(w, pawn, move, {w.get_vec(pawn, "Velocity"), w.get_vec(pawn, "Acceleration")}, dt);
-    const Vec3 next{pos.x + delta.x, pos.y + delta.y, pos.z + delta.z};
-    if (w.get_bool(pawn, "bCollideWorld")) {
-        const auto extent = actor_shape(w, pawn).half_extent;
-        SweepHit hit;
-        if (collision_world()->sweep_cylinder(pos, next, extent.x, extent.z, &hit)) {
-            w.set_bool(move, "bUsePreciseLocation", false);
-            if (w.get_byte(pawn, "MovementState") == 21) {
-                w.set_vec(pawn, "Location", hit.location);
-                w.event(move, "HitWall");
-            } else w.event(move, "FailedToReachPreciseLocation");
-            return;
-        }
-    }
-    w.set_vec(pawn, "Location", next);
-    me_flown(w, pawn, pos, next, dt);
-}
-
 void tick_move_timer(World& w, Object* move, float dt, bool landing = false) {
     // TdMove 0x011f2cf0 decrements Timer, zeroes it and dispatches OnMoveTimer
     // when 0 >= left, then reloads and increments MoveActiveTime.
@@ -2383,7 +2363,7 @@ void me_tick_bot_move(World& w, Object* pawn, float dt) {
         if (apt::is_a(move, "TdMove_EnterCover")) enter_cover_pre_move(w, pawn, move, dt);
         else tick_precise(w, pawn, move, dt);
         if (w.get_byte(pawn, "Physics") == PHYS_Flying && move == active_move(w, pawn) &&
-            w.get_bool(move, "bUsePreciseLocation")) advance_precise_flight(w, pawn, move, dt);
+            w.get_bool(move, "bUsePreciseLocation")) me_fly(w, pawn, dt);
         if (!w.is_live(pawn) || move != active_move(w, pawn)) return;
         if (w.get_byte(pawn, "MovementState") == 45) sp01::tick_bot_turn(w, pawn, move, dt);
         else me_tick_bot_gait(w, pawn, move, dt);
@@ -2568,11 +2548,6 @@ Vec3 me_flight(World& w, Object* pawn, Object* move, const MeZiplineStep& step, 
     w.set_vec(pawn, "Velocity", v);
     w.set_bool(pawn, "bJustTeleported", false);  // 0x00f00e06, before MoveActor
     return {(v.x + zone.x) * dt, (v.y + zone.y) * dt, (v.z + zone.z) * dt};
-}
-void me_flown(World& w, Object* pawn, Vec3 from, Vec3 to, float dt) {
-    // 0x00f01445 writes the up vector after a clear flight and shares one rounded reciprocal.
-    w.set_vec(pawn, "Floor", {0.f, 0.f, 1.f});
-    w.set_vec(pawn, "Velocity", times(minus(to, from), 1.f / dt));
 }
 Vec3 me_normal(Vec3 v, float square) { return pc_normal(v, square); }
 Vec3 me_safe_normal(Vec3 v, bool planar) { return planar ? pc_flat_normal(v) : pc_safe_normal(v, false); }
@@ -3076,33 +3051,6 @@ void finish_balance(World& w, Object* pawn, Object* move, float dt) {
 // The selected PhysicsVolume calls PawnEnteredVolume and PawnLeavingVolume.
 // TdPawn.Tick invokes PawnUpdate for a latent volume. Each script checks
 // CanDoMove and supplies the volume to the move, including a consumed grip.
-static void fly_zipline(World& w, Object* pawn, Vec3 pos, Vec3 extent,
-                        const MeZiplineStep& step, float dt) {
-    const auto delta = me_flight(w, pawn, active_move(w, pawn), step, dt);
-    SweepHit hit;
-    const Vec3 end{pos.x + delta.x, pos.y + delta.y, pos.z + delta.z};
-    const auto filter = blocking_volume_trace_filter(pawn);
-    LineTraceQuery query{};
-    query.filter = &filter;
-    // 00C123E2: MoveActor sweeps the whole cylinder box, (R,R,H).
-    query.td_move_extent = true;
-    if (step.on_cable && w.get_bool(pawn, "bCollideWorld") &&
-        collision_world()->sweep_cylinder(pos, end, extent.x, extent.z, &hit, &delta, &query)) {
-        w.set_vec(pawn, "Location", hit.location);
-        w.event_parms(pawn, "HitWall", [&](Function* fn, uint8_t* args) {
-            auto* normal = fn->find_prop(names().make("HitNormal"));
-            auto* wall = fn->find_prop(names().make("Wall"));
-            auto* comp = fn->find_prop(names().make("WallComp"));
-            if (normal && normal->size() == sizeof(Vec3)) std::memcpy(args + normal->offset, &hit.normal, sizeof(Vec3));
-            if (wall && wall->pk == PropKind::Object) std::memcpy(args + wall->offset, &hit.actor, sizeof hit.actor);
-            if (comp && comp->pk == PropKind::Object) std::memcpy(args + comp->offset, &hit.component, sizeof hit.component);
-        });
-        return;
-    }
-    w.set_vec(pawn, "Location", end);
-    me_flown(w, pawn, pos, end, dt);
-}
-
 // UTdMove_ZipLine::TickMove (0x01209400). It does not call the tick of the class above.
 void me_tick_zipline(World& w, Object* pawn, Object* move, float dt) {
     auto* volume = w.get_object(move, "ZipLine");
@@ -3146,8 +3094,7 @@ static void advance_traversal(World& w, Object* pawn, Object* move, uint8_t stat
     if (state == 28) {
         me_tick_zipline(w, pawn, move, dt);
         if (!w.is_live(pawn) || w.get_byte(pawn, "MovementState") != 28) return;
-        fly_zipline(w, pawn, w.get_vec(pawn, "Location"), actor_shape(w, pawn).half_extent,
-                    {w.get_vec(pawn, "Velocity"), w.get_vec(pawn, "Acceleration"), {}, true}, dt);
+        me_fly(w, pawn, dt);
     } else if (state == 29) {
         update_balance(w, pawn, move, dt);
     } else if (state == 30) {
@@ -3172,17 +3119,10 @@ void me_tick_player_move(World& w, Object* pawn, float dt) {
     // and the slide timer, never from UpdateShimmy or BasePre.
     if (!(dt > 0) || !w.is_live(pawn) || w.get_byte(pawn, "Physics") != PHYS_Flying) return;
     auto* current = active_move(w, pawn);
-    if (current && w.get_bool(current, "bUsePreciseLocation"))
-        advance_precise_flight(w, pawn, current, dt);
-    else if (apt::is_a(current, "TdMove_Grab") && w.get_byte(current, "CurrentShimmyMove") != 2)
+    // A cable that she has just caught flies this tick too: its own tick starts at the next one (0x012b2d9b).
+    if ((current && w.get_bool(current, "bUsePreciseLocation")) || (mounting && w.get_byte(pawn, "MovementState") == 28) ||
+        (apt::is_a(current, "TdMove_Grab") && w.get_byte(current, "CurrentShimmyMove") != 2))
         me_fly(w, pawn, dt);
-    else if (mounting && w.is_live(pawn) && w.get_byte(pawn, "MovementState") == 28) {
-        // The mount callback has already selected the tangent and entry
-        // velocity. Run PHYS_Flying for this tick. ZipLine's own projection
-        // and acceleration start at the next pre-physics call (0x012b2d9b).
-        const MeZiplineStep entry{w.get_vec(pawn, "Velocity"), w.get_vec(pawn, "Acceleration"), {}, true};
-        fly_zipline(w, pawn, w.get_vec(pawn, "Location"), actor_shape(w, pawn).half_extent, entry, dt);
-    }
 }
 
 void MeParkourInput::release(uint32_t buttons, const Send& send) {
