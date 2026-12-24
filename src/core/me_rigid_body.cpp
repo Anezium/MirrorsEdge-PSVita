@@ -271,8 +271,10 @@ MeRigidBodies::Body* MeRigidBodies::of(World& w, Object* component, Object* whol
         Entry entry;
         entry.actor = actor;
         entry.drawn = Quat{0, 0, 0, 1};
-        // The skeleton of the mesh is not on the console, so the place of each shape is unknown: the largest one stands for all.
-        if (!entry.body.read(nullptr, w.get_float(component, "Scale") * w.get_vec(component, "Scale3D").x, {}, largest_box(asset))) return nullptr;
+        // The skeleton of the mesh is not on the console, so the place of each shape is unknown: the largest one stands for all,
+        // on the origin of the actor. The level puts that origin on the floor.
+        const Vec3 half = largest_box(asset);
+        if (!entry.body.read(nullptr, w.get_float(component, "Scale") * w.get_vec(component, "Scale3D").x, {0, 0, half.z}, half)) return nullptr;
         entry.body.rotation = quat_normalize(quat_mul(quat_from_rot(w.get_rot(actor, "Rotation")), quat_from_rot(w.get_rot(component, "Rotation"))));
         entry.body.position = add(mul(w.get_vec(actor, "Location"), 1.f / kUnits), quat_rotate(entry.body.rotation, entry.body.center));
         return &bodies_.emplace(component, std::move(entry)).first->second.body;
