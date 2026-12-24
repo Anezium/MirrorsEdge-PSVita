@@ -4,7 +4,7 @@ The unit test me_kismet_graphs_for_the_pc_bench writes the sequences and what ou
 sequences are built in the memory of the emulated PC program, with the vtables of its own classes, and its own code gets
 the same events and the same steps of time: the event 0x00e123d0, the sequence 0x00e12300 with its run 0x00e11ae0, the
 queue 0x00e0e530, and the actions: Toggle 0x00e1c7d0, the common part 0x00e12820, Delay, Switch, Gate, Increment, Compare,
-Finish and the sequence inside a sequence. Compared after each step: the order in which actions start, the actors whose
+Finish, PlaySound and the sequence inside a sequence. Compared after each step: the order in which actions start, the actors whose
 handler runs, every flag, count, variable, impulse and disabled link.
 
     python graphs.py FILE [...]    (KISMET_BENCH_PC names the folder of ui_tree_bench)
@@ -18,6 +18,7 @@ sys.path.insert(0, os.environ.get('KISMET_BENCH_PC', str(HERE.parent / 'ui_tree_
 import bench, pc as program  # noqa: E401,E402
 from bench import Tree, PROCESS_EVENT  # noqa: E402
 from unicorn import UC_HOOK_CODE  # noqa: E402
+from unicorn.x86_const import UC_X86_REG_ESP  # noqa: E402
 
 if 'PC_BENCH_EXE' in os.environ:
     program.EXE = pathlib.Path(os.environ['PC_BENCH_EXE'])
@@ -25,9 +26,11 @@ if 'PC_BENCH_CLASSES' in os.environ:
     bench.TABLE = os.environ['PC_BENCH_CLASSES']
 
 FIND_OR_NONE, WORLD, SECONDS, INFO = 0x1109010, 0x1FFBCA4, 0xB83190, 0xB822C0
+RUN_STARTS = 0xE11D42  # the run comes back here from the start of an action
 FIRE, STEP, ACTIVATED, GONE = 0x18C, 0x158, 0x15C, 0x44  # slots
 FUNCTIONS = {0xE1C7D0: 'Toggle', 0xE12820: 'the common part of an action', 0xE123D0: 'an event', 0xE12300: 'the step of a sequence',
-             0xE11AE0: 'the run of its actions', 0xE0E530: 'the queue', 0xE37C50: 'a sequence starts', 0xE12CA0: 'Finish'}
+             0xE11AE0: 'the run of its actions', 0xE0E530: 'the queue', 0xE37C50: 'a sequence starts', 0xE12CA0: 'Finish',
+             0xE27EA0: 'PlaySound', 0xE282E0: 'the step of PlaySound'}
 IN, OUT, VAR, EVENTS = 0x20, 0x2C, 0x40, 0x24  # sizes of a link
 
 
@@ -37,6 +40,7 @@ class Pc(Tree):
         self.bits, self.made, self.order, self.scripts, self.who = {}, {}, [], {}, {}
         self.world, self.info = self.alloc(0x100), self.alloc(0x1000)
         self.write(WORLD, '<I', self.world)
+        self.write(self.info + 0xC2C, '<f', 1.)  # TimeDilation
         self.uc.mem_write(SECONDS, b'\xd9\x05' + struct.pack('<I', self.info + 0xC34) + b'\xc3')
         self.answer(INFO, 1, lambda a: self.info, 0)
         self.answer(FIND_OR_NONE, 3, self.find, 12)
@@ -82,9 +86,11 @@ class Pc(Tree):
         if name == 'Indices':
             data, count = self.read(at + self.offset(kind, name), '<II')
             return '[' + ','.join(str(self.read(data + 4 * i, '<i')) for i in range(count))
-        return self.read(at + self.offset(kind, name), '<I' if name == 'RemainingTime' else '<i')
+        return self.read(at + self.offset(kind, name), '<I' if name in ('RemainingTime', 'SoundDuration') else '<i')
 
     def set(self, at, kind, name, text):
+        if name == 'cue':
+            return self.write(at + self.offset(kind, 'PlaySound'), '<I', self.make('SoundCue')[0] if text == '1' else 0)
         if name[0] == 'b' and name[1].isupper() and name != 'bValue':
             word, bit = self.flag(kind, name)
             old = self.read(at + word, '<I')
@@ -123,6 +129,8 @@ class Pc(Tree):
         this = self.this()
         if this in self.who and not self.who[this][1].startswith('USeqEvent') and self.read(self.read(this, '<I') + ACTIVATED, '<I') == at:
             number, kind = self.who[this]
+            if kind == 'USeqAct_PlaySound' and self.read(uc.reg_read(UC_X86_REG_ESP), '<I') != RUN_STARTS:
+                return  # its own step starts the sound again
             data, count = self.read(this + 0x88, '<II')
             # A sequence starts once for all its inputs; ours calls it once for each.
             inputs = sum(self.read(data + IN * i + 0xC, '<I') & 1 for i in range(count)) if kind == 'USequence' else 1
@@ -138,7 +146,7 @@ def up(pc, kind):
 class Run:
     """One file. A graph that differs goes on from another state, so only its first step that differs counts."""
     KINDS = ('Sequence', 'SeqAct_Toggle', 'SeqAct_Delay', 'SeqAct_Switch', 'SeqAct_Gate', 'SeqCond_Increment', 'SeqCond_CompareBool',
-             'SeqAct_FinishSequence', 'SeqEvent_RemoteEvent', 'SeqEvent_SequenceActivated', 'SeqVar_Bool')
+             'SeqAct_FinishSequence', 'SeqEvent_RemoteEvent', 'SeqEvent_SequenceActivated', 'SeqVar_Bool', 'SeqAct_PlaySound')
 
     def __init__(self):
         pc = self.pc = Pc()
