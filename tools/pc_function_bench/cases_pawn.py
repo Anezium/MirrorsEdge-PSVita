@@ -186,12 +186,12 @@ BASE = {0x1206DF0: Stub('tick of the class above', 1, count('base')), 0x11FCE10:
 BODY = [F(f'pawn.Rotation+{k}', 'i', **YAW) for k in (0, 4, 8)] + [F('pawn.LegRotation', 'i', **YAW), F('dt', 'f', .001, .4, far=False)]
 BODY_OUT = [('pawn.Rotation+0', 'i'), ('pawn.Rotation+4', 'i'), ('pawn.Rotation+8', 'i'), ('pawn.LegRotation', 'i')]
 case('bot_turn_standing', 0x120B690, 0x120B763, 'src/core/me_sp01.cpp:658', {'self': 'TdMove_BotTurnStanding', 'pawn': 'TdBotPawn'},
-     [*BODY, F('self.TimeIntoRotation', 'f', 0, 2), F('self.RotationTime', 'f', .1, 2, far=False), F('self.bRotatePawn', 'b'),
+     [*BODY, F('self.TimeIntoRotation', 'f', 0, 2, far=False), F('self.RotationTime', 'f', .1, 2, far=False), F('self.bRotatePawn', 'b'),
       *[F(f'self.{k}', 'i', **YAW) for k in ('DeltaRotationYaw', 'DeltaLegRotationYaw', 'InitialPawnRotationYaw', 'InitialLegRotationYaw')]],
      [*BODY_OUT, ('self.TimeIntoRotation', 'f')], title='UTdMove_BotTurnStanding::TickMove', args=['dt'], host='bot_turn', host_args=[],
      refs={'self.PawnOwner': 'pawn'}, stubs=BASE, note='the tick of TdPhysicsMove is answered')
 case('bot_stop', 0x11FDFD0, 0x11FE0C5, 'src/core/me_path.cpp:1131', {'self': 'TdMove_BotStop', 'pawn': 'TdBotPawn'},
-     [*BODY, F('pawn.MovementState', 'y', choices=[41]), F('self.TimeIntoRotation', 'f', 0, 2), F('self.RotationTime', 'f', .1, 2, far=False),
+     [*BODY, F('pawn.MovementState', 'y', choices=[41]), F('self.TimeIntoRotation', 'f', 0, 2, far=False), F('self.RotationTime', 'f', .1, 2, far=False),
       F('self.bStopAnimationStarted', 'b', choices=[1]), F('self.bUseLegRotation', 'b'), F('self.bUsePawnRotation', 'b'),
       *[F(f'self.{k}', 'i', **YAW) for k in ('DeltaPawnRotationYaw', 'DeltaLegRotationYaw', 'InitialPawnRotationYaw', 'InitialLegRotationYaw')]],
      [*BODY_OUT, ('self.TimeIntoRotation', 'f')], title='UTdMove_BotStop::TickMove', args=['dt'], host='bot_gait', host_args=[], refs={'self.PawnOwner': 'pawn'}, stubs=BASE,
@@ -199,12 +199,14 @@ case('bot_stop', 0x11FDFD0, 0x11FE0C5, 'src/core/me_path.cpp:1131', {'self': 'Td
 
 
 def destination(m, this, args):
+    m.log['event.GetMoveToDestination'] = m.log.get('event.GetMoveToDestination', 0) + 1
     m.uc.mem_write(args[0], struct.pack('<3I', *(m.log['values'][f'to+{4 * k}'] for k in range(3))))
     return args[0]
 
 
 def tracked(m, this, args):
     m.log['track'] = args[0]
+    m.log['event.UpdateLegToWorldMatrix'] = m.log.get('event.UpdateLegToWorldMatrix', 0) + 1
 
 
 def toward(v, r):
@@ -217,14 +219,16 @@ def toward(v, r):
 
 case('bot_start', 0x120B3B0, 0x120B684, 'src/core/me_path.cpp:1138', {'self': 'TdMove_BotStart', 'pawn': 'TdBotPawn', 'bot': 'TdAIController', 'world': 'WorldInfo', 'game': 'GameInfo'},
      [*BODY, F('pawn.MovementState', 'y', choices=[42, 43]), *axes('pawn.Location', -9000, 9000, far=False), *axes('to', -9000, 9000, far=False), F('pawn.bGoingForward', 'b'),
-      F('self.TimeIntoAnimation', 'f', 0, 2), F('self.AnimationLength', 'f', .1, 2, far=False), F('self.bUseLegRotation', 'b'), F('self.bUsePawnRotation', 'b'),
+      F('self.TimeIntoAnimation', 'f', 0, 2, far=False), F('self.AnimationLength', 'f', .1, 2, far=False), F('self.bUseLegRotation', 'b'), F('self.bUsePawnRotation', 'b'),
       F('self.bDrawDebug', 'b', choices=[0]), *[F(f'self.WantedRotation+{k}', 'i', -32768, 32767) for k in (0, 4, 8)],
       *[F(f'self.{k}', 'i', **YAW) for k in ('DeltaPawnRotationYaw', 'DeltaLegRotationYaw', 'InitialPawnRotationYaw', 'InitialLegRotationYaw', 'AnimationTurnAngle')]],
      [*BODY_OUT, ('self.TimeIntoAnimation', 'f'), ('self.DeltaPawnRotationYaw', 'i'), ('self.DeltaLegRotationYaw', 'i'), ('track', 'i'),
-      *[(f'self.WantedRotation+{k}', 'i') for k in (0, 4, 8)]], title='UTdMove_BotStart::TickMove', args=['dt'], host='bot_gait', host_args=['to+0', 'to+4', 'to+8', 'dt'],
+      ('self.WantedRotation+4', 'i'), ('event.GetMoveToDestination', 'i'), ('event.UpdateLegToWorldMatrix', 'i')], title='UTdMove_BotStart::TickMove', args=['dt'], host='bot_gait', host_args=['to+0', 'to+4', 'to+8', 'dt'],
      refs={'self.PawnOwner': 'pawn', 'self.BotOwner': 'pawn', 'pawn.myController': 'bot', 'world.Game': 'game'}, globals={0x1FFBCA4: 0}, code=[(0x11FA870, 0x11FA8D0), (0x116E670, 0x116E6CE)], shape=toward,
      stubs={**BASE, 0xB822C0: Stub('GetWorldInfo', 0, lambda m, this, args: m.objects['world']), 0x11F37F0: Stub('GetMoveToDestination', 1, destination),
-            0xEEDEE0: Stub('IsPaused', 0, lambda m, this, args: 0), 0x12BA830: Stub('UpdateLegToWorldMatrix', 1, tracked)}, note='the tick of TdPhysicsMove is answered, the game is not paused')
+            0xEEDEE0: Stub('IsPaused', 0, lambda m, this, args: 0), 0x12BA830: Stub('UpdateLegToWorldMatrix', 1, tracked)}, note='the tick of TdPhysicsMove is answered, the game is not paused',
+     ignored={'self.WantedRotation+0': 'nobody reads the pitch', 'self.WantedRotation+8': 'nobody reads the roll'},
+     near={k: 1 for k in ('self.WantedRotation+4', 'pawn.Rotation+4', 'pawn.LegRotation', 'self.DeltaPawnRotationYaw', 'self.DeltaLegRotationYaw', 'track')})
 
 # The second cylinder of a pawn. The source is a number, only the two casts look at it:
 # 1 nobody, 2 another actor, 3 a TdPawn, 4 a guard, 5 the player.

@@ -3,7 +3,7 @@ title: The functions of the pawn, compared with the PC program
 kind: rule
 scope: game
 status: host-proven
-commits: []
+commits: [cbdb226f, 42b8d18f]
 files: [src/core/me_parkour.cpp, src/core/me_player.cpp]
 games: [Mirror's Edge]
 ---
@@ -19,8 +19,15 @@ A reading misses what looks like a mistake in the PC code, and those are the pla
 | Function | PC | Ours before | In the game |
 |---|---|---|---|
 | `GetCustomAnimation` for a clip of the lower body | no answer, 012b1760 | the clip | no script asks for that kind |
-| `PlayCustomAnim`, root motion of a weapon clip on the third person node | asks whether the pawn shows her first person mesh, 012b1a40 | asked after the third person mesh | a policeman's weapon clip never moves his body, whatever the script asks |
+| `PlayCustomAnim`, root motion of a weapon clip on the third person node | asks whether the pawn shows her first person mesh, 012b1a40 | asked after the third person mesh | nothing today, every script that starts a weapon clip asks for no root motion |
+
+## Why it is safe
+No script reaches either of the two differences, so nothing changes on the screen. A later chapter gets the answer of the PC.
 
 ## Proof
 `python bench.py NAME` in [tools/pc_function_bench](../../tools/pc_function_bench/README.md), the cases of
 `cases_pawn.py`. Each repair was red there before the change.
+
+## Limits and reuse
+`leg_matrix` differs by up to 0.0003, one step of the sine table. `UTdMove_BotStart::TickMove` also keeps the pitch and
+the roll of the way on the PC. Ours keeps the yaw alone, which is all that is read.
