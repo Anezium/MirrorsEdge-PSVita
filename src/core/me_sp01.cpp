@@ -333,7 +333,8 @@ void td_ai_best_anchor(Vm& vm, Frame& f, Object* self, uint8_t*) {
 
 void td_ai_nearest_anchor(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     vm.finish(f);
-    if (result) put_object(result, me_nearest_anchor(*vm.world, self));
+    auto& w = *vm.world;
+    if (result) put_object(result, me_nearest_anchor(w, self, w.get_object(w.world_info(), "NavigationPointList")));
 }
 
 void td_riot_is_wide(Vm& vm, Frame& f, Object* self, uint8_t* result) {

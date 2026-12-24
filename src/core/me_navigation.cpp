@@ -597,8 +597,8 @@ void me_update_bot_anchor(World& w, Object* controller) {
 }
 
 // TdAIController::GetNearestAnchor (011EAC10): the nearest usable node of the
-// level in a straight line, in the network where the pawn stood last.
-Object* me_nearest_anchor(World& w, Object* controller) {
+// list in a straight line, in the network where the pawn stood last.
+Object* me_nearest_anchor(World& w, Object* controller, Object* first) {
     auto* pawn = w.get_object(controller, "Pawn");
     if (!pawn) return nullptr;
     const auto number = [](Object* o, const char* name) { return apt::property(o, name).as<int32_t>(PropKind::Int); };
@@ -608,7 +608,7 @@ Object* me_nearest_anchor(World& w, Object* controller) {
     path::Rows<AnchorFields> rows{me_path_slow};
     Object* best = nullptr;
     float nearest = 0.f;
-    for (auto* node = w.get_object(w.world_info(), "NavigationPointList"); node;) {
+    for (auto* node = first; node;) {
         const auto& row = rows(node);
         if (usable_anchor(w, node, pawn, row) && (!network || (number(node, "NetworkID") & mask) == (mask & network))) {
             const Vec3 d = minus(row.position.location(w, node), at);
