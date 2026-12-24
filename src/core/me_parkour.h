@@ -33,6 +33,7 @@ struct MeZiplineStep;
 // this tick and returns the way to go, the second takes the speed from the way that she went.
 Vec3 me_flight(World& world, Object* pawn, Object* move, const MeZiplineStep& step, float dt);
 void me_flown(World& world, Object* pawn, Vec3 from, Vec3 to, float dt);
+void me_fly(World& world, Object* pawn, float dt);  // the whole tick, with what a wall does to her
 long double me_pawn_gravity_wide(World& world, Object* pawn);  // before the rounding to a float
 bool me_precise_walk_velocity(World& w, Object* pawn, Vec3& velocity, Vec3 acc, float speed, float dt);
 float me_slide_friction(World& world, Object* pawn);

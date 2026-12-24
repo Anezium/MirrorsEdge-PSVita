@@ -3,6 +3,7 @@
 #include "movement.h"
 #include "bound_reads.h"
 #include "me_parkour.h"
+#include "me_zipline.h"
 #include "me_trace.h"
 #include "me_world.h"
 #include "level_collision.h"
@@ -2913,6 +2914,40 @@ struct TdPhysics {
         w.set_vec(pawn,"Acceleration",saved);
     }
 
+    // APawn::physFlying (0x00f00c30).
+    void fly(float dt) {
+        auto start = loc();
+        const auto delta = me_flight(w, pawn, me_current_move(w, pawn), {velocity(), w.get_vec(pawn, "Acceleration")}, dt);
+        auto h = move(delta);
+        if (h.time < 1) {
+            w.set_vec(pawn, "Floor", h.normal);
+            const auto way = me_normal(delta, (delta.z*delta.z + delta.y*delta.y) + delta.x*delta.x);
+            const auto v = velocity();
+            const float sinks = -me_normal(v, (v.x*v.x + v.y*v.y) + v.z*v.z).z;
+            if (std::fabs(h.normal.z) < .2f && sinks < .5f && sinks > -.2f) {
+                const float height = loc().z;
+                step_up(way, vmul(delta, 1 - h.time), h);
+                start.z = (start.z - height) + loc().z;  // the height of a step gives no speed
+            } else {
+                hit_wall(h);
+                const auto n = h.normal;
+                const float into = (n.y*delta.y + n.x*delta.x) + delta.z*n.z;
+                const auto along = vmul(vsub(delta, vmul(n, into)), 1 - h.time);
+                if ((along.z*delta.z + along.y*delta.y) + along.x*delta.x >= 0) {
+                    h = move(along);
+                    if (h.time < 1) {
+                        hit_wall(h);
+                        move(two_walls(along, way, n, h));
+                    }
+                }
+            }
+        } else {
+            w.set_vec(pawn, "Floor", {0, 0, 1});
+        }
+        if (w.is_live(pawn) && !w.get_bool(pawn, "bJustTeleported"))
+            w.set_vec(pawn, "Velocity", vmul(vsub(loc(), start), 1.f/dt));
+    }
+
     void dispatch(float dt,int iteration) {
         end_sweeps();
         if (dt < .0003f || iteration > 7) return;
@@ -3374,6 +3409,10 @@ bool predict_jump_landing(World& world, Object* pawn, Object* move, float dt) {
 }  // namespace
 
 void alice_lockon_walking_tail(World& w, Object* pawn) { lockon_walking_tail(w, pawn); }
+
+void me_fly(World& w, Object* pawn, float dt) {
+    TdPhysics{w, pawn, pawn_shape(w, pawn), g_pawn_info[pawn]}.fly(dt);
+}
 
 bool me_move_pawn(World& w, Object* pawn, Vec3 delta, bool ignore_bases) {
     TdPhysics td{w, pawn, pawn_shape(w, pawn), g_pawn_info[pawn]};

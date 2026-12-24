@@ -3175,7 +3175,7 @@ void me_tick_player_move(World& w, Object* pawn, float dt) {
     if (current && w.get_bool(current, "bUsePreciseLocation"))
         advance_precise_flight(w, pawn, current, dt);
     else if (apt::is_a(current, "TdMove_Grab") && w.get_byte(current, "CurrentShimmyMove") != 2)
-        move_actor_delta(w, pawn, times(w.get_vec(pawn, "Velocity"), dt));
+        me_fly(w, pawn, dt);
     else if (mounting && w.is_live(pawn) && w.get_byte(pawn, "MovementState") == 28) {
         // The mount callback has already selected the tangent and entry
         // velocity. Run PHYS_Flying for this tick. ZipLine's own projection
