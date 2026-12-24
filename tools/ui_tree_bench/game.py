@@ -25,6 +25,10 @@ GAME_SEQUENCE, ROOT, FIND_EVENTS = 0xEEDB40, 0xE331D0, 0xE348B0
 CHECK_ACTIVATE, LINK = 0x180, 0x2C  # a slot, and the size of a link
 CONTROLLER, SCENE = 'ATdPlayerController', 'UTdUIScene_LoadIndicator'
 FORMATTING, FACES_DONE, FACE_DONE = 0x194, 0x1C4, 0x1C8  # slots
+TAKE_FOR_WIDGET, TAKE_FOR_SCENE, NAME_TEXT, FIND_NAME = 0x129D680, 0x129F5A0, 0x42E730, 0x1117920
+WIDGET_CLASS = 0x1FFC8C8  # where the program keeps UIObject
+EVENT_CLASS, OWN_EVENTS = 0x1FFD7D0, 0xE6A4F0
+REFRESH, REFRESH_SCENE, GET_CHILDREN, NO_SCENES = 0x1DC, 0xC64870, 0xC62FB0, 0x11E6700
 FLAGS = ('bShouldBeLoaded', 'bHasLoadRequestPending', 'bHasUnloadRequestPending', 'bIsVisible')
 
 
@@ -113,10 +117,142 @@ def compare(path):
                     print('  line', line + 1, order, row[1], 'ours', row[2], 'PC', answer)
     more = events(pc, [row for row in rows if row[0] in ('events', 'raise', 'raised')])
     checked, wrong = checked + more[0], wrong + more[1]
+    more = takers(pc, [row for row in rows if row[0] in ('taker', 'holds', 'child', 'before', 'took', 'below')])
+    checked, wrong = checked + more[0], wrong + more[1]
+    apart = 0
+    for row in rows:
+        if row[0] == 'kept':  # what a package leaves apart, the start puts below
+            checked += 1
+            apart += int(row[4])
+    more = chains(pc)
+    checked, wrong = checked + more[0], wrong + more[1]
     signed = [pc.call(SIGNED_IN, 0, pad) for pad in range(4)]
     checked, wrong = checked + 4, wrong + sum(s != 1 for s in signed)
     print(pathlib.Path(path).name, checked, 'values,', wrong, 'different,', sum(r[0] == 'heard' for r in rows), 'told the player')
     return wrong or not checked
+
+
+def takers(pc, rows):
+    """Script variables that take the widgets of their names, 0x0129d680 for a widget and 0x0129f5a0 for a scene."""
+    checked = wrong = moved = 0
+    if not rows:
+        return 0, 0
+    kind_of_property = pc.alloc(0x200)
+    pc.write(kind_of_property + 0xE4, '<I', 0x10000)
+
+    def copy(a):
+        pc.write(a[0], '<I', pc.read(a[1], '<I'))
+        return 0
+    table = pc.alloc(0x200)
+    pc.write(table + 0x154, '<I', pc.thunk(5, copy, 20))
+    pc.answer(NAME_TEXT, 1, lambda a: pc.write(a[0], '<III', *pc.string(pc.names[pc.read(pc.this() + 0x2C, '<I')])) or a[0], 4)
+    pc.answer(FIND_NAME, 3, lambda a: pc.write(pc.this(), '<II', pc.name(pc.text(a[0])), 0) or pc.this(), 12)
+    classes = {}
+
+    def type_of(chain):
+        first, _, rest = chain.partition(',')
+        if first not in classes:
+            classes[first] = pc.alloc(0x200)
+            pc.write(classes[first] + 0x3C, '<I', type_of(rest) if rest else 0)
+        return classes[first]
+    static = pc.read(WIDGET_CLASS, '<I') or pc.type('UUIObject')
+    pc.write(WIDGET_CLASS, '<I', static)
+    classes['UIObject'] = static
+    for row in rows:
+        v = row[1:]
+        if row[0] == 'taker':
+            kind, deep, name = v
+            holds, things, kids = [], {}, {}
+            at = things[1] = pc.object(kind)
+            slots = pc.alloc(4 * 256)
+        elif row[0] == 'holds':
+            holds.append(v)
+        elif row[0] == 'child':
+            # A real widget with its real table; only its class is ours.
+            things[int(v[0])] = child = pc.object('UUIObject')
+            pc.write(child + 0x34, '<I', type_of(v[3]))
+            pc.put(child, 'UUIObject', 'WidgetTag', '<II', pc.name(v[2]), 0)
+            pc.write(child + 0x28, '<I', at)
+            kids.setdefault(int(v[1]), []).append(child)
+        elif row[0] == 'before':
+            for above, mine in kids.items():
+                pc.array(things[above], 'UUIScreenObject', 'Children', mine)
+            real, above, place = pc.alloc(0x200), 0, slots
+            pc.write(real, '<I', pc.new('<100I', *[pc.thunk(0, lambda a: 0, 0)] * 100))
+            count = 0
+            for prop, flags, dim, chain in reversed(holds):
+                p = pc.alloc(0x100)
+                count += int(dim)
+                pc.write(p, '<I', table)
+                pc.write(p + 0x2C, '<II', pc.name(prop), 0)
+                pc.write(p + 0x34, '<I', kind_of_property)
+                pc.write(p + 0x40, '<III', above, int(dim), 4)
+                pc.write(p + 0x4C, '<Q', int(flags))
+                pc.write(p + 0x64, '<I', slots - at + 4 * (len(v) - count))
+                pc.write(p + 0x84, '<I', type_of(chain))
+                above = p
+            pc.write(real + 0x4C, '<I', above)
+            pc.write(at + 0x34, '<I', real)
+            for i, x in enumerate(v):
+                pc.write(slots + 4 * i, '<I', things.get(int(x), 0))
+        elif row[0] == 'below':
+            if kind == 'UTdUIObject':
+                mine = [str(next((k for k, t in things.items() if t == x), 0)) for x in pc.items(at, 'Children')]
+                checked += 1
+                moved += mine != [str(next(k for k, t in things.items() if t == x)) for x in kids.get(1, [])]
+                if mine != v:
+                    wrong += 1
+                    print('  below', name, 'ours', v, 'PC', mine)
+        else:
+            if kind == 'UTdUIScene' and int(deep):
+                pc.call(TAKE_FOR_SCENE, at)
+            elif kind == 'UTdUIObject':
+                pc.call(TAKE_FOR_WIDGET, 0, at)
+            else:
+                continue
+            mine = [str(next((k for k, t in things.items() if t == x), 0)) for x in pc.read(slots, '<%dI' % len(v))] if v else []
+            checked += 1
+            if mine != v:
+                wrong += 1
+                if wrong < 9:
+                    print('  taker', name, 'ours', v, 'PC', mine)
+    print('  widgets put below another by its fields:', moved)
+    return checked, wrong
+
+
+def chains(pc):
+    """Functions that only hand on to others: the text of every widget below a scene 0x00c64870, in the order in which the
+    program lists them, whether the list of scenes is empty 0x011e6700, and the events of a sequence 0x00e6a4f0."""
+    scene, told = pc.object('UUIScene'), []
+    table = pc.new('<220I', *pc.read(pc.read(pc.object('UUIObject'), '<I'), '<220I'))
+    pc.write(table + REFRESH, '<I', pc.thunk(0, lambda a: told.append(pc.this()) or 0, 0))
+    widgets = [pc.object('UUIObject') for _ in range(9)]
+    for at in widgets:
+        pc.write(at, '<I', table)
+    # 0 (1 (4 5) 2 3 (6 (7 8)))
+    for above, mine in ((scene, [0, 1, 2, 3]), (widgets[1], [4, 5]), (widgets[3], [6]), (widgets[6], [7, 8])):
+        pc.array(above, 'UUIScreenObject', 'Children', [widgets[i] for i in mine])
+    pc.call(REFRESH_SCENE, scene)
+    listed = pc.alloc(16)
+    pc.call(GET_CHILDREN, scene, listed, 1, 0)
+    data, count = pc.read(listed, '<II')
+    wrong = int(told != list(pc.read(data, '<%dI' % count)) or count != 9)
+    client = pc.object('UTdGameUISceneClient')
+    for scenes in ([], [scene], [scene, scene]):
+        pc.array(client, 'UTdGameUISceneClient', 'ActiveScenes', scenes)
+        wrong += int(pc.call(NO_SCENES, client) != (not scenes))
+    # The events of a sequence: its own, in their order, none of a sequence inside.
+    sequence, inside = pc.object('UUISequence'), pc.object('UUISequence')
+    ops = [pc.object(k) for k in ('UUIEvent', 'UUIAction_ActivateLevelEvent', 'UUIEvent_ProcessInput', 'USeqVar_Int', 'UUIEvent')]
+    pc.array(sequence, 'USequence', 'SequenceObjects', [*ops[:4], inside, ops[4]])
+    pc.array(inside, 'USequence', 'SequenceObjects', [pc.object('UUIEvent')])
+    pc.write(EVENT_CLASS, '<I', pc.type('UUIEvent'))
+    pc.call(OWN_EVENTS, sequence)
+    data, count = pc.read(sequence + pc.offset('UUISequence', 'UIEvents'), '<II')
+    wrong += int(list(pc.read(data, '<%dI' % count)) != [ops[0], ops[2], ops[4]] if count else 1)
+    if wrong:
+        print('  chains', wrong, 'different', len(told), count)
+    return 5, wrong
 
 
 def events(pc, rows):

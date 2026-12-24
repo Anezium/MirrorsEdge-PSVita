@@ -1500,6 +1500,7 @@ int fields(Linker& linker, const std::string& type, const std::vector<std::strin
                 else if (kind == PropKind::Int) std::printf("%d", x.as<int32_t>(kind));
                 else if (kind == PropKind::Float) std::printf("%g", x.as<float>(kind));
                 else if (kind == PropKind::Name) std::printf("%s", names().str(x.as<Name>(kind)).c_str());
+                else if (kind == PropKind::Str) std::printf("'%s'", str_get(*reinterpret_cast<const ScriptArray*>(x.data)).c_str());
                 else if (kind == PropKind::Struct)
                     for (int32_t i = 0; i < x.property->elem_size; ++i) std::printf("%02x", x.data[i]);
                 else if (x.object()) std::printf("%s", names().str(x.object()->name).c_str());
@@ -1514,10 +1515,17 @@ int fields(Linker& linker, const std::string& type, const std::vector<std::strin
     return 0;
 }
 
+// "menus" stands for every operation of a sequence of the interface.
 int wires(Linker& linker, const std::vector<std::string>& types) {
+    const auto of_menus = [&](const Object* op) {
+        if (types[0] != "menus" || !apt::is_a(op, "SequenceOp")) return false;
+        for (; op; op = op->outer)
+            if (apt::is_a(op, "UISequence")) return true;
+        return false;
+    };
     for (const Object* op : linker.objects()) {
         if (!op || !op->cls || op->path().find("Default__") != std::string::npos) continue;
-        if (std::find(types.begin(), types.end(), names().str(op->cls->name)) == types.end()) continue;
+        if (std::find(types.begin(), types.end(), names().str(op->cls->name)) == types.end() && !of_menus(op)) continue;
         std::printf("%s\t%s", names().str(op->cls->name).c_str(), op->path().c_str());
         const auto variables = apt::property(op, "VariableLinks");
         for (int32_t i = 0; i < variables.array().num; ++i)
@@ -1526,6 +1534,10 @@ int wires(Linker& linker, const std::vector<std::string>& types) {
                 const auto* expected = variables.element(i).field("ExpectedType").object();
                 std::printf("\t%s:%d %s", names().str(variables.element(i).field("PropertyName").as<Name>(PropKind::Name)).c_str(), n,
                             expected ? names().str(expected->name).c_str() : "nothing");
+                for (int32_t k = 0; k < n; ++k) {
+                    const auto* held = variables.element(i).field("LinkedVariables").element(k).object();
+                    std::printf(" <%s", held ? names().str(held->cls->name).c_str() : "none");
+                }
             }
         const auto outputs = apt::property(op, "OutputLinks");
         for (int32_t i = 0; i < outputs.array().num; ++i)
