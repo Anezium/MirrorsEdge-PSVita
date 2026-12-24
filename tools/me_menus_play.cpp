@@ -203,9 +203,9 @@ int main(int argc, char** argv) try {
             while (frames-- > 0 && !order) order = frame();
             say(menus, w, step);
             if (order) {
+                goes_on();
                 std::cout << "order\t" << go_name(order.go) << '\t' << me_chapter_id(order.chapter) << '\t'
                           << order.checkpoint << '\t' << order.options << '\n';
-                goes_on();
                 break;
             }
         }
