@@ -3,7 +3,7 @@ title: The base of a pawn comes from a blocking check
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: []
+commits: [09f81c55]
 files: [src/core/natives_engine.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
