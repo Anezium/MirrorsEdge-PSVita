@@ -312,4 +312,43 @@ const pcbench::Register turn("tick_turn", [](Bench& b) {
         write_float(node, prop(node, "LegTurnPerSecond"), im.turns[0].legs_per_second);
     };
 });
+
+// The pull of a hand on five bones: the shoulder, the arm, the forearm, the hand, and one that the hand can follow.
+const pcbench::Register limb("limb", [](Bench& b) {
+    return [&b] {
+        const auto number = [&](const char* name, int n) -> float& { return b.number(name + std::string("+") + std::to_string(4 * n)); };
+        auto* c = b.object("self");
+        SkelMesh mesh;
+        BoneXform local[5];
+        for (int n = 0; n < 5; ++n) {
+            SkelBone bone;
+            bone.parent = n == 0 ? -1 : n == 4 ? 0 : n - 1;
+            mesh.bones.push_back(bone);
+            auto& x = local[n];
+            float* parts[] = {&x.rot.x, &x.rot.y, &x.rot.z, &x.rot.w, &x.pos.x, &x.pos.y, &x.pos.z};
+            for (int k = 0; k < 7; ++k) *parts[k] = number("local", 8 * n + k);
+        }
+        LimbPull pull;
+        pull.arm = 1, pull.forearm = 2, pull.hand = 3;
+        pull.from = int(b.loose("from"));
+        pull.place = get_vec(c, "EffectorLocation");
+        pull.elbow = get_vec(c, "JointTargetLocation");
+        pull.elbow_on_arm = b.loose("on_arm");
+        pull.strength = 1.f;
+        pull.from_hand = get_bool(c, "bInvertBoneAxis");
+        pull.joint_flipped = get_bool(c, "bInvertJointAxis");
+        pull.keeps_roll = get_bool(c, "bDisableRotationAdjustment");
+        pull.takes_turn = get_bool(c, "bTakeRotationFromEffectorSpace");
+        pull.apply(mesh, local);
+        BoneXform now = local[0];
+        for (int n = 0; n < 3; ++n) {
+            now = xform_mul(now, local[n + 1]);
+            const Vec3 rows[] = {quat_rotate(now.rot, {1, 0, 0}), quat_rotate(now.rot, {0, 1, 0}), quat_rotate(now.rot, {0, 0, 1}), now.pos};
+            for (int r = 0; r < 4; ++r) {
+                const float v[] = {rows[r].x, rows[r].y, rows[r].z, r == 3 ? 1.f : 0.f};
+                for (int k = 0; k < 4; ++k) number("out", 16 * n + 4 * r + k) = v[k];
+            }
+        }
+    };
+});
 }  // namespace

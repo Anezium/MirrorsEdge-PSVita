@@ -489,3 +489,83 @@ case('turn_over', 0x1213540, 0x12135B4, 'src/core/animtree.cpp:4431', TURN, [F('
 case('base_speed', 0x12103A0, 0x12103EE, 'src/core/me_ai.cpp:663', {'self': 'TdAnimNodeSequence', 'mesh': 'TdSkeletalMeshComponent', 'pawn': 'TdBotPawn'},
      [F('self.ScalePlayRateBySpeed', 'b'), F('self.AnimationType', 'y', 0, 12), F('pawn.AnimationWalkSpeed', 'f', 0, 300), F('pawn.AnimationRunSpeed', 'f', 0, 600), F('self.BaseSpeed', 'f', 0, 500)],
      [('self.BaseSpeed', 'f')], host='native:UpdateBaseSpeed', refs={'self.SkelComponent': 'mesh', 'mesh.Owner': 'pawn'}, stubs=CASTS, title='UTdAnimNodeSequence::UpdateBaseSpeed')
+
+
+# The pull of a hand: the arm and the forearm turn so that the hand is where the control wants it. The matrices of the five
+# bones of `limb` in host_anim.cpp are made here from their local places, as the engine makes them.
+def rows_of(q, at):
+    """The matrix of a place, by rows."""
+    m = turn_matrix(q)
+    return [m[0], m[4], m[8], 0, m[1], m[5], m[9], 0, m[2], m[6], m[10], 0, *at, 1]
+
+
+def product(a, b):
+    return [sum(a[4 * r + k] * b[4 * k + c] for k in range(4)) for r in range(4) for c in range(4)]
+
+
+PARENT = (0, 0, 1, 2, 0)
+
+
+def limb_shape(v, r):
+    world = []
+    for n in range(5):
+        q = [real(bits(a)) for a in any_turn(r)]
+        size = (30, 15, 27, 25, 40)[n] * r.uniform(.8, 1.2)
+        way = [r.gauss(0, 1) for _ in range(3)]
+        length = math.sqrt(sum(a * a for a in way))
+        at = [real(bits(a * size / length)) for a in way]
+        v.update({f'local+{32 * n + 4 * k}': bits(a) for k, a in enumerate(q + at)})
+        own = rows_of(q, at)
+        world.append(product(own, world[PARENT[n]]) if n else own)
+    v.update({f'bases+{64 * n + 4 * k}': bits(a) for n, m in enumerate(world) for k, a in enumerate(m)})
+    # Most hands go to a place within reach of the shoulder. The control names it in the space of `from`.
+    reach = r.uniform(5, 60)
+    way = any_turn(r)[:3]
+    goal = [world[1][12 + k] + way[k] * reach for k in range(3)]
+    if v['from'] == 4:
+        d = [goal[k] - world[4][12 + k] for k in range(3)]
+        goal = [sum(d[k] * world[4][4 * c + k] for k in range(3)) for c in range(3)]
+    v.update({f'self.EffectorLocation+{4 * k}': bits(goal[k]) for k in range(3)})
+    v['self.EffectorLocationSpace'] = 5 if v['from'] == 4 else 2
+    v['self.JointTargetLocationSpace'] = 3 if v['on_arm'] else 0
+    if v['from'] != 4:
+        v['self.bTakeRotationFromEffectorSpace'] = 0
+
+
+def space_of(m, this, args):
+    """The matrix from the component to a space, for the hand and then for the elbow."""
+    import numpy as np
+    v = m.log['values']
+    n = {2: None, 0: None, 5: 4, 3: 2}[args[2] & 0xFF]
+    own = np.eye(4) if n is None else np.linalg.inv(np.array([real(v[f'bases+{64 * n + 4 * k}']) for k in range(16)]).reshape(4, 4))
+    m.uc.mem_write(args[0], struct.pack('<16f', *own.ravel()))
+    return args[0]
+
+
+def arm_turn(m, this, args):
+    """The rotation of the arm in the component."""
+    v = m.log['values']
+    q = [real(v[f'local+{4 * k}']) for k in range(4)]
+    a = [real(v[f'local+{32 + 4 * k}']) for k in range(4)]
+    w = [q[3] * a[0] + q[0] * a[3] + q[1] * a[2] - q[2] * a[1], q[3] * a[1] - q[0] * a[2] + q[1] * a[3] + q[2] * a[0],
+         q[3] * a[2] + q[0] * a[1] - q[1] * a[0] + q[2] * a[3], q[3] * a[3] - q[0] * a[0] - q[1] * a[1] - q[2] * a[2]]
+    m.uc.mem_write(args[0], struct.pack('<4f', *w))
+    return args[0]
+
+
+LIMB_OUT = [(f'out+{4 * k}', 'f') for k in range(48)]
+for keeps in (0, 1):
+    case('limb' + '_keeps_roll' * keeps, 0x12229D0, 0x1222B5A, 'src/core/pose_plan.cpp:336', {'self': 'TdSkelControlLimb', 'mesh': 'TdSkeletalMeshComponent', 'skin': 'SkeletalMesh'},
+         [F('from', 'i', choices=[4, 0xFFFFFFFF]), F('on_arm', 'i', choices=[0, 1])] + [F(f'local+{32 * n + 4 * k}', 'f', choices=[0]) for n in range(5) for k in range(8)] + [
+             F(f'bases+{4 * k}', 'f', choices=[0]) for k in range(80)] + [F(f'bones+{0x48 * n + 0x38}', 'i', choices=[PARENT[n]]) for n in range(5)] + [F(f'bones+{0x48 * n + k}', 'i', choices=[n]) for n in range(5) for k in (0, 4)] +
+         vectors('self.EffectorLocation', -60, 60) + vectors('self.JointTargetLocation', -60, 60) + [F('self.EffectorLocationSpace', 'y', 0, 6), F('self.JointTargetLocationSpace', 'y', 0, 6),
+             F('self.BoneAxis', 'y', choices=[1]), F('self.JointAxis', 'y', choices=[2]), F('self.bInvertBoneAxis', 'b'), F('self.bInvertJointAxis', 'b'), F('self.bMaintainEffectorRelRot', 'b', choices=[0]),
+             F('self.bTakeRotationFromEffectorSpace', 'b'), F('self.bDisableRotationAdjustment', 'b', choices=[keeps]), F('self.bInterpolateLocation', 'b', choices=[0]), F('self.bClampLocation', 'b', choices=[0]),
+             F('self.EffectorSpaceBoneName', 'i', choices=[4]), F('self.EffectorSpaceBoneName+4', 'i', choices=[0]), F('self.JointTargetSpaceBoneName', 'i', choices=[2]), F('self.JointTargetSpaceBoneName+4', 'i', choices=[0]), F('hand', 'i', choices=[3])],
+         LIMB_OUT, host='limb', args=['hand', '&mesh', '&result'], host_args=[], refs={'mesh.SkeletalMesh': 'skin'}, blocks={'result': 12, 'out': 192, 'local': 160, 'bases': 320, 'bones': 5 * 0x48},
+         lists={'result': ('out', 3), 'mesh.SpaceBases': ('bases', 5), 'mesh.LocalAtoms': ('local', 5), 'skin.RefSkeleton': ('bones', 5)}, shape=limb_shape,
+         code=[(0xD15120, 0xD1624D), (0x4465B0, 0x4466D0), (0x116E730, 0x116E96F), (0x4250E0, 0x4251C0), (0xD101E0, 0xD10640), (0x4A0D70, 0x4A0F00), (0x4814E0, 0x481621), (0x116F0A0, 0x116F1C0), (0x1172000, 0x1172058)],
+         stubs={0xB822C0: Stub('the world info', 0, lambda *a: 0), 0x40ADC0: Stub('make room', 3, lambda *a: 0), 0x44A940: Stub('inverse of a matrix', 1, inverse), 0xD1B6B0: Stub('the matrix of a space', 5, space_of),
+                0xD1A900: Stub('the rotation of a bone', 4, arm_turn), 0x1311908: Stub('acos', 0, lambda m, this, args: math.acos(m.x87(0)), '1')},
+         globals={0x1FFBCA4: 0}, tables={**SINES, 0x1F734E0: struct.pack('<16f', *(float(k % 5 == 0) for k in range(16)))},
+         near={k: 4e-3 if n % 16 > 11 else 4e-4 for n, (k, _) in enumerate(LIMB_OUT)}, note='the PC goes through matrices and the angle of the elbow', title='UTdSkelControlLimb::CalculateNewBoneTransforms' + ', the arm keeps its roll' * keeps)
