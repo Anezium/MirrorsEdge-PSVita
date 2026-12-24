@@ -1628,13 +1628,8 @@ void ParticleLife::birth(Record& r, size_t slot, float spawn_time, float interpo
         }
         case Kind::Sphere: case Kind::Cylinder: {
             const Vec3 center = m.value.value(e.time, rng, params);
+            Vec3 dir = primitive_direction(m.axes, rng);
             const float radius = m.extra.scalar(e.time, rng, params);
-            auto axis = [&](unsigned k) {
-                const bool pos = (m.axes & (1u << (k * 2))) != 0, neg = (m.axes & (2u << (k * 2))) != 0;
-                const float u = rng.draw();
-                return pos && neg ? u * 2.f - 1.f : pos ? u : neg ? -u : 0.f;
-            };
-            Vec3 dir{axis(0), axis(1), axis(2)};
             Vec3 offset;
             if (m.kind == Kind::Sphere) {
                 if (m.flag1 || dot(dir, dir) > 1.f) dir = safe_normal(dir);

@@ -1,8 +1,10 @@
+#include "core/particle_cylinder.h"
 #include "core/particle_visual.h"
 #include "vita/skin_workers.h"
 #include "test.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 using namespace amr;
@@ -166,6 +168,29 @@ TEST(particle_visual_primitive_and_emitter_location) {
     const auto c = sample(s,1,2);
     CHECK_NEAR(c.position.y,7.5,1e-5);
     CHECK_NEAR(c.position.z,0,1e-5);
+}
+
+// PC 0x00d6b830: a direction is drawn once. In the corners of the square, 1 - pi/4 of them, it is longer than one, and the
+// particle is born on the rim. An axis that is not used takes a number too.
+TEST(particle_visual_cylinder_birth_draws_once) {
+    auto p = effect(2000);
+    auto cylinder = op(Kind::Cylinder,vector(0,0,0),scalar(10),scalar(4));
+    cylinder.mode = 2;
+    cylinder.axes = 63;
+    p->slots[0].lods[0].modules.push_back(cylinder);
+    VisualSimulator s;
+    s.advance({start(p),step()});
+    int rim = 0;
+    for (size_t i = 0; i < 2000; ++i) {
+        const Vec3 at = sample(s,1,0,i).position;
+        rim += std::hypot(at.x,at.y) > 9.999f;
+    }
+    CHECK(rim > 370 && rim < 490);  // 429 of 2000 are expected, 18 is one standard deviation
+    Random a{7}, b{7};
+    const Vec3 none = primitive_direction(0,a);
+    CHECK(none.x == 0 && none.y == 0 && none.z == 0);
+    for (int i = 0; i < 3; ++i) b.draw();
+    CHECK(a.seed == b.seed);
 }
 
 // PC 0x00d6f746: the curve multiplies the speed axis by axis in the space of the speed. The effect is turned by a quarter here.
