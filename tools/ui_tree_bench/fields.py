@@ -9,7 +9,7 @@ import pathlib, struct, sys
 
 from bench import Tree
 
-KIND = 'UUIDynamicFieldProvider'
+KIND, FIELDS = 'UUIDynamicFieldProvider', 0xCB5E70
 # The function, and what it is given: n a name, s a text, a texts, o an empty array of names, i a number, b yes or no, p where a number goes.
 CALLS = {'InitializeRuntimeFields': (0xCC1B20, ''), 'AddField': (0xCBB9E0, 'nibp'), 'RemoveField': (0xCC6C60, 'n'), 'FindFieldIndex': (0xCB3750, 'nb'),
          'ClearFields': (0xCC6CC0, 'b'), 'GetCollectionValueSchema': (0xCD42A0, 'nob'), 'GetCollectionValueArray': (0xCCB000, 'nabn'),
@@ -31,6 +31,13 @@ def compare(path):
     pc.answer(0x1117920, 3, find_name, 12)
     pc.type(KIND), pc.table(KIND)
     pc.name('Alpha'), pc.name('Beta'), pc.name('Gamma'), pc.name('Delta')
+    made, ran = [], []
+
+    def make(a):  # the class, the store that owns it...
+        made[:] = [pc.kinds[a[0]][1:]]
+        return o
+    pc.answer(0x1110DD0, 10, make, 0)
+    pc.uc.hook_add(4, lambda uc, address, size, data: ran.append(address), None, 0xCC1B20, 0xCC1B20)
     pc.mark()
 
     def cut(at):
@@ -79,10 +86,15 @@ def compare(path):
             pc.models.clear()
             o = pc.object(KIND)
             store, scene = pc.object('UUIDataStore_Registry'), pc.object('USceneDataStore')
-            pc.write(store + pc.offset('UUIDataStore_Registry', 'RegistryDataProvider'), '<I', o)
-            pc.write(scene + pc.offset('USceneDataStore', 'SceneDataProvider'), '<I', o)
+            starts = []  # 0xCD75D0 and 0xCD7550: a store without its provider makes one, and has its fields copied
+            for address, at, place in ((0xCD75D0, store, pc.offset('UUIDataStore_Registry', 'RegistryDataProvider')),
+                                       (0xCD7550, scene, pc.offset('USceneDataStore', 'SceneDataProvider'))):
+                ran.clear()
+                pc.call(address, at)
+                starts.append(made[0] if pc.read(at + place, '<I') == o and ran else 'None')
             doors = {'get': (0xCC2350, o), 'set': (0xCBBB80, o), 'get registry': (0xCB1340, store), 'set registry': (0xCB34F0, store),
                      'get scene': (0xCB1280, scene), 'set scene': (0xCB12A0, scene)}
+            assert pc.call(0xCB12C0, scene) == o  # the provider that answers for a scene
             continue
         if what == 'run':
             order, name = (line + 1, *v), v[0]
@@ -98,14 +110,18 @@ def compare(path):
             answer = pc.call(address, o, *sum((words for words, _ in given), []))
             outs = [out for _, out in given if out]
             continue
-        if what == 'answer':
+        if what == 'start':
+            mine = starts
+        elif what == 'answer':
             mine = [answer - (answer >> 31 << 32) if 'Index' in order[1] and order[1].startswith('Find') else int(answer != 0)]
         elif what == 'out':
             mine = ["'" + outs.pop(0)()]
         elif what == 'value':
             mine = value(held)
         elif what == 'fields':
-            mine = ['%s:%d' % (pc.names[n], t) for n, _, t in numbers(o + pc.offset(KIND, 'RuntimeDataFields'), 'IIB', 0x3C)]
+            at = pc.new('<III', 0, 0, 0)
+            pc.call(FIELDS, o, at)
+            mine = ['%s:%d' % (pc.names[n], t) for n, _, t in numbers(at, 'IIB', 24)]
         checked += 1
         if [str(m).lower() for m in mine] != [m.lower() for m in v]:
             wrong += 1
