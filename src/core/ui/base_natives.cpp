@@ -361,11 +361,8 @@ UI_NATIVE(IsMenuLevel) {
         while (top->outer) top = top->outer;
         map = names().str(top->name);
     }
-    const size_t folder = map.find_last_of("/\\");
-    if (folder != std::string::npos) map.erase(0, folder + 1);
-    map.erase(std::min(map.find_last_of('.'), map.size()));
     const auto* menu = engine_setting("URL", "LocalMap");
-    if (out) put_bool(out, menu && names().make(map) == names().make(menu->value));
+    if (out) put_bool(out, menu && same_map(map, menu->value));
 }
 UI_NATIVE(StopMovie) {  // 0x0129efe0
     vm.finish(f);
@@ -401,6 +398,16 @@ UI_NATIVE(SetParent) {
 #undef UI_NATIVE
 
 }  // namespace
+
+bool same_map(std::string map, std::string menu) {  // the test of 0x00c31e10, on names cut by 0x010e6e60
+    for (auto* name : {&map, &menu}) {
+        const size_t folder = name->find_last_of("/\\");
+        if (folder != std::string::npos) name->erase(0, folder + 1);
+        name->erase(std::min(name->find_last_of('.'), name->size()));
+        for (char& c : *name) c = char(std::tolower(uint8_t(c)));
+    }
+    return map == menu;
+}
 
 bool interface_active(Runtime& r, uint32_t flags) {  // 0x00c237a0
     auto& w = r.world;

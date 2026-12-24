@@ -167,6 +167,7 @@ bool activate_event(Runtime& r, Object* event, int32_t player, Object* owner, Ob
 std::vector<Object*> events_of(Runtime& r, Object* o, const Class* type, Object* state = nullptr);
 void tick_sequence(Runtime& r, Object* sequence, float dt);
 void make_events(Runtime& r, Object* o);  // 0x00c9f3f0
+bool same_map(std::string map, std::string menu);  // whatever their folder, extension and case
 bool level_event(Runtime& r, Name event);  // the remote events of the level, true when there is one
 void action_class(Runtime& r, const char* path, const ActionOps& ops);
 Object* owner_of_sequence(Runtime& r, Object* op);  // UIAction.GetOwner

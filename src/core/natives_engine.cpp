@@ -7260,14 +7260,16 @@ void n_CanBecomeDynamic(Vm& vm, Frame& f, Object* self, uint8_t* result) {
 
 // 011c32e0 tests bit 7 and bits 1/2 or a clear bit 0 at descriptor +60.
 // Reflected bools need not share the retail x86 storage layout.
+bool me_level_on_its_way(World& w, Object* level) {
+    return level && w.get_bool(level, "bShouldBeLoaded") &&
+           (w.get_bool(level, "bHasLoadRequestPending") || w.get_bool(level, "bHasUnloadRequestPending") ||
+            !w.get_bool(level, "bIsVisible"));
+}
 bool me_loading_level(World& w) {
     bool loading = false;
     if (auto* levels = object_array(w.world_info(), "StreamingLevels")) {
         for (int i = 0; i < levels->num && !loading; ++i) {
-            auto* d = object_array_at(*levels, i);
-            loading = d && w.get_bool(d, "bShouldBeLoaded") &&
-                (w.get_bool(d, "bHasLoadRequestPending") || w.get_bool(d, "bHasUnloadRequestPending") ||
-                 !w.get_bool(d, "bIsVisible"));
+            loading = me_level_on_its_way(w, object_array_at(*levels, i));
         }
     }
     if (auto* stream = streaming_instance(); stream && !loading) {

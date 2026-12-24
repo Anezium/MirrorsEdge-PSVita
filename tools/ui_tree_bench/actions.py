@@ -4,17 +4,19 @@
 
 Get, set and publish a value 0x00e6dc00, 0x00e6d9f0, 0x00e6d580 with the choice of the scene 0x00e617a0 and the save of
 a whole scene 0x00c63f50, the data of a checkpoint and of a map 0x0127fc60, 0x0127fdd0 with the functions of the store
-behind them, and the option button 0x012800b0, 0x01280c80. The variables that feed them, 0x00e0e240 and 0x00e0e300. What they write, ask and raise must be the same.
+behind them, and the option button 0x012800b0, 0x01280c80. Then two questions of the scripts: the map of the menus 0x00c31e10 and a level on its
+way 0x0129e780. The variables that feed them, 0x00e0e240 and 0x00e0e300. What they write, ask and raise must be the same.
 Left out: the cut of the markup 0x00caaf90 and the markup of a cell, which no package of the game uses.
 """
 import pathlib, sys
 
-from bench import Tree
+from bench import ENGINE, Tree
 
 PARSE, SCENE_CLIENT_STORES, FIND_STORE, ROWS_OF, FIND_NAME = 0xCAAF90, 0xC365B0, 0xCB56C0, 0xCCFF40, 0x1117920
 FIND_PROPERTY = 0xE0C430
 INTERFACE, FIND_FUNCTION_OR_NONE, FREE_CHUNKS = 0x110E500, 0x1109010, 0xCA9030
 OUT = 0x2C
+IS_MENU_LEVEL, MENU_MAP, LAST_MAP, IS_STREAMING, WORLD_INFO = 0xC31E10, 0x1FFB0D0, 0x3CC, 0x129E780, 0xB822C0
 
 
 def compare(path):
@@ -303,6 +305,28 @@ def compare(path):
                 pc.uc.ctl_remove_cache(target_of, target_of + 16)
                 pc.calls = []
             pc.call(pc.read(pc.read(op, '<I') + 0x15C, '<I'), op)
+        elif what == 'opened':  # an empty one is the map of the last start
+            map_, menu = v[0][1:], v[1][1:]
+            engine = pc.read(ENGINE, '<I')
+            pc.write(engine + 0x34, '<I', pc.type('UGameEngine'))
+            pc.write(MENU_MAP, '<III', *pc.string(menu))
+            pc.write(engine + LAST_MAP, '<III', *pc.string(map_))
+            asked = pc.string(map_ if number // 4 % 4 else '')
+            answer = int(pc.call(IS_MENU_LEVEL, pc.interaction, *asked) != 0)
+        elif what == 'level':
+            level, info = pc.object('ULevelStreaming'), pc.object('AWorldInfo')
+            bits = [int(x) for x in v]
+            pc.write(level + 0x60, '<I', bits[0] | bits[1] << 1 | bits[2] << 2 | bits[3] << 7 | bits[4] << 8)
+            pc.array(info, 'AWorldInfo', 'StreamingLevels', [level])
+            pc.answer(WORLD_INFO, 0, lambda a: info, 0)
+            pc.uc.ctl_remove_cache(WORLD_INFO, WORLD_INFO + 16)
+            answer = pc.call(IS_STREAMING, 0)
+        elif what in ('same', 'coming'):
+            done.add(what)
+            checked += 1
+            if int(v[0]) != answer:
+                wrong += 1
+                print('  line', number + 1, rows[number - 1], 'ours', v, 'PC', answer)
         else:
             if what == 'call':
                 mine = pc.calls.pop(0) if pc.calls else ['nothing']

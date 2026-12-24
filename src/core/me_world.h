@@ -31,6 +31,7 @@ void me_tutorial_message_action(World& world, MeHud& hud, Object* op, int input)
 bool me_cutscene_menu(World& world, MeHudKey key, MeHudMenu menu);
 // TdPlayerController.IsLoadingLevel: a wanted level is not visible yet.
 bool me_loading_level(World& world);
+bool me_level_on_its_way(World& world, Object* level);  // the test of one of them
 // The native Tick of TdUIScene_LoadIndicator (GOG 0x0129f3c0). It alone gives
 // the controls back after TdHUD.NotifyDiskAccess(true, 10).
 void me_tick_load_indicator(World& world);

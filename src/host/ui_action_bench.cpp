@@ -6,6 +6,7 @@
 
 #include "core/config.h"
 #include "core/linker.h"
+#include "core/me_world.h"
 #include "core/ui/base.h"
 #include "core/ui/data.h"
 
@@ -415,6 +416,25 @@ int ui_action_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int c
         }
         if (type == 5) told_int(op, "CurrentIndex"), told_int(op, "CurrentListIndex");
         if (type == 6) told_value("CellField", false);
+    }
+    // Is this map the one of the menus, and is a level on its way?
+    const char* const parts[] = {"TdMainMenu", "tdmainmenu", "edge_p", "a.b", "", "Maps", "..", "x"};
+    const char* const joints[] = {"/", "\\", ".", ".me1"};
+    const auto path = [&] {
+        std::string out = parts[dice(8)];
+        for (uint32_t left = dice(4); left; --left) out += std::string(joints[dice(4)]) + parts[dice(8)];
+        return out;
+    };
+    auto* level = made("Engine.LevelStreaming");
+    for (int i = 0; i < count; ++i) {
+        const std::string menu = path(), map = dice(2) ? path() : parts[dice(4)] + std::string(dice(2) ? ".me1" : "");
+        std::printf("opened\t'%s\t'%s\nsame\t%d\n", map.c_str(), menu.c_str(), ui::same_map(map, menu));
+        std::printf("level");
+        for (const char* name : {"bIsVisible", "bHasLoadRequestPending", "bHasUnloadRequestPending", "bShouldBeLoaded", "bShouldBeVisible"}) {
+            world.set_bool(level, name, dice(2) != 0);
+            std::printf("\t%d", world.get_bool(level, name));
+        }
+        std::printf("\ncoming\t%d\n", me_level_on_its_way(world, level));
     }
     return 0;
 }
