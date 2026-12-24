@@ -630,6 +630,27 @@ TEST(me_transfer_decal_is_pulled_as_on_the_pc) {
     }
 }
 
+TEST(me_transfer_decal_multiplies_the_light_of_the_frame) {
+    // The short form against the light itself, for every code of the frame and factors from 0 to 4.
+    float dark = 0, bright = 0, root_alone = 0;
+    for (int code = 0; code < 256; ++code) {
+        const float frame = code / 255.f;
+        CHECK_EQ(int(std::lround(darken_frame(frame, 1) * 255)), code);
+        CHECK_EQ(int(std::lround(brighten_frame(frame, 1) * 255)), code);
+        for (float root = 0; root <= 2; root += .05f) {
+            const float pc = std::min(1.f, xbox_linear_to_gamma_fast(xbox_gamma_to_linear_fast(frame) * root * root));
+            if (root <= 1) {
+                dark = std::max(dark, std::abs(darken_frame(frame, root) - pc) * 255);
+                if (frame < .25f) root_alone = std::max(root_alone, std::abs(frame * root - pc) * 255);
+            } else {
+                bright = std::max(bright, std::abs(brighten_frame(frame, root) - pc) * 255);
+            }
+        }
+    }
+    std::printf("  decal: darker %.1f, brighter %.1f, the root alone in the dark %.1f\n", dark, bright, root_alone);
+    CHECK(dark < 13 && root_alone > 15);
+}
+
 TEST(me_transfer_decal_on_glass_takes_the_place_of_the_glass) {
     std::vector<SceneDraw> draws(5);
     draws[2].flags = draws[3].flags = kSceneDecal | kSceneDecalOnGlass;

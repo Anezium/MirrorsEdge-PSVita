@@ -182,6 +182,8 @@ int main(void) {
         compile_file("tex_beam_slow_f", SHARK_FRAGMENT_SHADER);
         compile_file("tex_beam_noise_slow_f", SHARK_FRAGMENT_SHADER);
         compile_file("tex_add_f", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_decal_f", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_decal_bright_f", SHARK_FRAGMENT_SHADER);
 
     }
     log_line("done");

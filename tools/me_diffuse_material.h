@@ -1116,7 +1116,7 @@ inline float fit_emission(std::vector<float>& base, const std::vector<float>& gl
 template<class Load>
 Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh = nullptr,
             unsigned first = 0, unsigned count = 0, Vec factor = scalar(1), bool vertex_lit = false,
-            bool shaded = true, float least_emission = 0, float light = .5f) {
+            bool shaded = true, float least_emission = 0, float light = .5f, std::vector<float>* linear = nullptr) {
     Result out;
     Program p = source;
     if (!p.complete() || (p.color < 0 && p.alpha < 0)) return out;
@@ -1237,6 +1237,7 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
     const bool pack = p.alpha >= 0 && (p.masked || p.code[p.alpha].streams);
     std::vector<Vec> reg;
     std::vector<float> rgb(w*h*3), alpha(pack ? w*h : 0), glow(p.glow >= 0 ? w*h*3 : 0);
+    if (linear) linear->resize(rgb.size());  // the colour before the factor, the limit at one and BC1
     for (int y=0;y<h;++y) for (int x=0;x<w;++x) {
         int i=y*w+x;
         Streams uv;
@@ -1248,6 +1249,7 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
             if (!std::isfinite(color[k])) return {};
             out.solid[k]=std::max(0.f,color[k]);
             out.peak[k]=std::max(out.peak[k],color[k]);
+            if (linear) (*linear)[i*3+k]=out.solid[k];
             // Preserve a separable uniform multiplier in the renderer's
             // linear tint, so values above one survive BC1 quantization.
             rgb[i*3+k]=factor[k] > 0 ? std::clamp(color[k]/factor[k],0.f,1.f) : 0.f;

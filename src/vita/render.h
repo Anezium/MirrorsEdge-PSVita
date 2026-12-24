@@ -379,6 +379,7 @@ private:
         const SceGxmProgram* gxm = nullptr;
         SceGxmShaderPatcherId id = nullptr;
     };
+    struct { Program program; SceGxmFragmentProgram* fs = nullptr; } decal_light_[2];  // on the light of the frame; 1: brightens
     struct Texture {
         SceGxmTexture gxm{};
         int width = 0;
