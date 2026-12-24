@@ -23,7 +23,7 @@ WALKS = {  # the place, a save, and what the player does: buttons and numbers of
     "continue": ("title", "SP01a:News_Chopper", "150 cross 90 cross 60"),
     "pause": ("story", "", "60 start 30 circle 30 start 30"),
     "options": ("story", "", "60 start 30 down 20 cross 60 cross 60 down 20 circle 40 circle 40 circle 60 30 start 40"),
-    "twenty visits": ("story", "", "60 " + 20 * VISIT),
+    "fifty visits": ("story", "", "60 " + 50 * VISIT),
     "no room": ("story", "", "60 room:1000000 start 30 room:6000000 60 start 30"),
     "volume thrown away": ("story", "", f"{SOFTER} circle 60 cross 60 circle 40"),
     "volume kept": ("story", "", f"{SOFTER} cross 60 circle 40", f"{SOFTER} circle 60 cross 60"),  # then a second program
@@ -117,11 +117,11 @@ class Menus(unittest.TestCase):
         self.assertIn(("", "-", "runs"), seen[4:])
         self.assertEqual(seen[-1][::2], ("TdSPPause", "paused"))
 
-    def test_twenty_visits_give_everything_back(self):
-        held = [int(r[1]) for r in self.rows("twenty visits") if r[0] == "heap"]
-        self.assertEqual(len(held), 20)
+    def test_fifty_visits_give_everything_back(self):
+        held = [int(r[1]) for r in self.rows("fifty visits") if r[0] == "heap"]
+        self.assertEqual(len(held), 50)
         # The first visits fill tables that stay. Then each page leaves the two objects its scripts make outside of it.
-        self.assertLess(held[-1] - held[5], 80000, held)
+        self.assertLess((held[-1] - held[5]) / 44, 4500, held)
 
     def test_without_room_the_plain_pause_is_asked_for(self):
         rows = self.rows("no room")

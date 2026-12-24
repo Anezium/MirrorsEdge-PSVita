@@ -16,6 +16,7 @@
 #include "me_route_people.h"
 #include "me_route_aircraft.h"
 #include "me_route_limit.h"
+#include "me_route_menus.h"
 #include "me_route_cost.h"
 #include "me_route_work.h"
 #include "me_console_stream.h"
@@ -399,9 +400,11 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     AudioRuntimeOptions::host_waits = !late_sounds;
     // The voice manager draws the take of every line once, while its level loads.
     if (const char* seed = std::getenv("ME_ROUTE_BOOT_SEED")) core_natives_seed(uint32_t(std::strtoul(seed,nullptr,0)));
+    RouteMenus menus;
     Sp01VitaSession game;
     std::string why;
     if (!game.boot(opt,why)) throw std::runtime_error(why);
+    menus.enable(game);
     auto& w = game.story().scene.world;
     StreamWatch watch;
     watch.open(std::getenv("ME_STREAM_WATCH"), stderr, game);
@@ -520,6 +523,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
             hulls->frame = frame;
         }
         heap.sample(w,frame,game.active_zone_index());
+        if (menus.visit(game,frame)) return 0;
         auto v = observe(game,player.needs_film());
         const auto input = watch.drive(game, player, v);
         const bool skip_key = input.key == route::Key::Skip;

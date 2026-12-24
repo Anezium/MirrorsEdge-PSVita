@@ -32,23 +32,31 @@ heap left in Flight (`docs/FLIGHT_HEAP.md`). Each visit to the pause and its opt
 ## Why it is safe
 The PC program loads the same copies from the same packages. A closed scene is not on any list of the interface any more;
 a reference that a script kept becomes None, which the PC does not do. The 18 walks through the menus show no script that
-needs one.
+needs one, and 19 menu runs with the address checker on the interface, the script machine and the linker found no use of a
+freed page; a use put in on purpose was found.
 
 ## Proof
 READ: the export tables of `TdGame` and of the ten maps of the story. MEASURED on the host: 18 walks of
-`tests/test_me_menus_play.py`, among them twenty visits and a pause without room.
+`tests/test_me_menus_play.py`, among them fifty visits and a pause without room.
 
 ## Gain
 | Prologue, 60 frames in | Host, MEASURED | Vita, COMPUTED (0.844) |
 |---|---|---|
 | Kept in play by the menus | 172.17 - 169.34 = 2.83 MB | 2.4 MB |
-| Pause, options and a page of them, the most at any time | 1.1 MB | 0.9 MB |
+| The same in Flight, before the first pause | 2.90 to 2.93 MB | 2.5 MB |
+| The same in Flight, after a first visit | 3.18 MB | 2.7 MB |
+| Pause, options and four pages in Flight, the most at any time | 1.19 MB | 1.0 MB |
+| Pause, options and a page of them in the prologue, the most at any time | 1.1 MB | 0.9 MB |
 | Left behind by one visit | 730 KB before, 4 KB now | 3 KB |
 
 With a real limit of 8 MB on the heap from the first frame on (a `malloc` that refuses more), the pause and the four pages
-of its options opened one after the other, and nothing was refused. Freeing a page takes 1 to 4 ms on the host.
+of its options opened one after the other, and nothing was refused. The same in Flight, with the limit put on in play.
+Freeing a page takes 1 to 4 ms on the host; right after the loading of Flight 9 and 24 ms, once each.
 
 ## Limits and reuse
 The scripts of a page make a `TdMenuPostProcesWrapper` and a `MaterialInstanceConstant` that belong to nobody. The PC
-collects them; here they stay until the level ends, and they are most of the 4 KB. Flight itself was not measured.
+collects them; here they stay until the level ends, and they are most of the 4 KB.
+The first visit of a level leaves 0.12 to 0.26 MB more, once. Flight was measured on the host with `me_auto_player`
+(`ME_ROUTE_PAUSE`, `ME_ROUTE_MENUS`) at `Avenue` (150, 300, 900 ticks) and `01bPlaza_Tunnels` (150, 300), one run each, not in
+its other zones. The difference is between two runs on the same route, without and with the menus.
 No run on the console yet. A game whose maps were not cooked for the PC may not hold the copies: read the export table first.
