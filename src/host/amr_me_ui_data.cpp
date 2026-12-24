@@ -560,6 +560,7 @@ int menus(const std::string& folder, const std::string& game, const std::string&
             for (const auto& field : fields) all.emplace("<OnlinePlayerData:ProfileData." + field.name + ">", "");
         }
     if (std::getenv("CHANGE") && !change_settings(runtime, save)) return 1;
+    std::set<std::string> inner;
     for (const auto& [markup, widget] : all) {
         ui::FieldValue value;
         std::string field;
@@ -581,13 +582,22 @@ int menus(const std::string& folder, const std::string& game, const std::string&
             std::printf("%s{\"row\":%d", i ? "," : "", rows[i]);
             for (const Name tag : tags) {
                 ui::FieldValue cell;
-                if (ui::provider(list).cell(runtime, list, field, rows[i], tag, cell) && !cell.text.empty())
+                if (ui::provider(list).cell(runtime, list, field, rows[i], tag, cell) && !cell.text.empty()) {
+                    inner.insert(cell.text);
                     std::printf(",%s:%s", quoted(names().str(tag)).c_str(), quoted(cell.text).c_str());
+                }
             }
             std::printf("}");
         }
+        inner.insert(value.text);
         std::printf("]}\n");
     }
+    // The names that a value or a cell holds in its turn: the words that the player reads.
+    for (const std::string& text : inner)
+        if (ui::FieldValue value; text.size() > 1 && text.front() == '<' && text.back() == '>') {
+            const bool good = runtime.read(text, nullptr, value);
+            std::printf("{\"inner\":%s,\"read\":%d,\"text\":%s}\n", quoted(text).c_str(), good, quoted(value.text).c_str());
+        }
     for (const auto& [what, times] : world.event_errors())
         std::fprintf(stderr, "script error, %llu times: %s\n", static_cast<unsigned long long>(times), what.c_str());
     return 0;
