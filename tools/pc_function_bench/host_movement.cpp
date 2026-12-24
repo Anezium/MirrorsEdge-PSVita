@@ -198,6 +198,19 @@ const pcbench::Register set_base("set_base", [](Bench& b) {
         b.loose("event.listed") = now != old && !list(wall).empty();
     };
 });
+const auto tied = [](Bench& b) -> std::function<void()> {
+    auto *self = b.object("self"), *guard = b.object("guard");
+    return [&b, self, guard] {
+        auto* list = b.world.prop_of(guard, "Attached");
+        array_resize(*reinterpret_cast<ScriptArray*>(guard->props + list->offset), 0, sizeof(Object*));
+        const auto* fn = b.world.linker().find_function(self->cls, names().make("SetHardAttach"));
+        std::vector<uint8_t> parms(size_t(fn->props_size) + 16, 0);
+        for (const Property* p : fn->own_props) bool_set(p, parms.data() + p->offset, b.loose("tie") != 0);
+        b.vm.call(self, const_cast<Function*>(fn), parms.data(), true);
+    };
+};
+const pcbench::Register pull("world_gravity", [](Bench& b) -> std::function<void()> { return [&b] { b.number("ret") = actor_gravity_z(b.world, b.object("who")); }; });
+const pcbench::Register hard("hard_attach", tied), hard_pawn("hard_attach_pawn", tied);
 }  // namespace
 
 namespace walls {
