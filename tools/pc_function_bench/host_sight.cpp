@@ -17,6 +17,7 @@ namespace amr { inline uint32_t half_draw() { return 0x80000000u; } }
 #undef call_with_object
 #undef world_ray
 #undef core_natives_random_draw
+#include "core/me_world.h"
 #include "host.h"
 
 using namespace amr;
@@ -48,6 +49,15 @@ const pcbench::Register last("last_seen", [](Bench& b) {
         b.loose("rays") = 0;
         me_set_last_seen(b.world, b.object("self"), b.loose("known") ? b.object("enemy") : nullptr,
                          {b.number("place+0"), b.number("place+4"), b.number("place+8")});
+    };
+});
+const pcbench::Register manager("manager_tick", [](Bench& b) {
+    static MeNativeState state;
+    b.vm.me_state = &state;
+    return [&b] {
+        state.bot_turn_delay = b.number("@020563f4");
+        me_tick_ai_manager(b.world, b.object("self"), b.number("dt"));
+        b.number("@020563f4") = state.bot_turn_delay;
     };
 });
 }  // namespace

@@ -348,12 +348,12 @@ case('viewpoint', 0x12333A0, 0x123345F, 'src/core/me_sp01.cpp:600', {'self': 'Td
 
 
 # The eyes and the gun of a guard.
-def logged(name, answer=None):
+def logged(name, answer=None, args=0):
     """A script function, called: counted, and answered from the input `answer`."""
     def run(m, this, args):
         m.log['event.' + name] = m.log.get('event.' + name, 0) + 1
         return m.log['values'][answer] if answer else 0
-    return Stub(name, 0, run)
+    return Stub(name, args, run)
 
 
 for name, at, field in (('min_keep_firing', 0x120C830, 'MinKeepFiringTime'), ('max_keep_firing', 0x120C860, 'MaxKeepFiringTime')):
@@ -796,3 +796,50 @@ for name, goal in (('reached', 'PathNode'), ('reached_pawn', 'TdPlayerPawn')):
 
 case('wide_wall', 0x11EAF30, 0x11EAF4B, 'src/core/me_sp01.cpp:334', {'self': 'TdAI_Riot', 'client': 'TdAI_Riot'}, [F(f'self.Clients[{n}]', 'r:client', choices=[0, 0, 1]) for n in range(5)], [('ret', 'b')],
      title='ATdAI_Riot::IsWide', ret='b', host='native:IsWide', arrays={'self.Clients': 5})
+
+
+def script_events(names):
+    """Script functions of an object, by the global that holds their name: found, counted, answered from `answer.NAME`."""
+    numbered = {n + 0x1000: (va, name) for n, (va, name) in enumerate(names.items())}
+
+    def find(m, this, args):
+        if args[0] not in numbered or args[1]:
+            raise BenchFailure(f'looks for the script function {args[0]:x}, {args[1]}')
+        return args[0]
+
+    def run(m, this, args):
+        name = numbered[args[0]][1]
+        m.log['event.' + name] = m.log.get('event.' + name, 0) + 1
+        if name == 'SetRotationReduction':  # its body: RotationRate.Yaw = RotationSpeedCFG * reduction
+            speed, = struct.unpack('<i', m.uc.mem_read(this + 1264, 4))
+            part, = struct.unpack('<f', m.uc.mem_read(args[1], 4))
+            m.uc.mem_write(this + 376 + 4, struct.pack('<i', int(real(bits(speed * part)))))
+        if 'answer.' + name in m.log['values']:
+            m.uc.mem_write(args[1] + 4, struct.pack('<I', m.log['values']['answer.' + name]))
+        return 0
+    return dict(globals={k: v for n, (va, _) in numbered.items() for k, v in ((va, n), (va + 4, 0))},
+                stubs={0x11090D0: Stub('find a script function', 3, find), 0xB8E5D0: Stub('run it', 3, run)})
+
+
+def near_her(v, r):
+    for label in ('pawn0', 'pawn1', 'area'):
+        for k in (0, 4, 8):
+            v[f'{label}.Location+{k}'] = bits(real(v[f'player.Location+{k}']) + r.uniform(-450, 450))
+
+
+for name, cls in (('manager_grenade', 'TdGrenadeTargetArea'), ('manager_barrel', 'TdExplosiveTargetArea')):
+    said = script_events({0x2055950 - 4: 'GrenadeTick', 0x2055914: 'ForceShootAt', 0x2055A9C: 'ThrowGrenadeRequest', 0x205590C: 'ForceGrenadeThrow', 0x2055A24: 'SetRotationReduction'})
+    case(name, 0x1248110, 0x12481EF, 'src/core/me_ai.cpp:872', {'self': 'TdAIManager', 'player': 'TdPlayerPawn', 'area': cls, 'bot0': 'TdAIController', 'bot1': 'TdAIController',
+          'pawn0': 'TdBotPawn', 'pawn1': 'TdBotPawn'},
+         [F('dt', 'f', .001, .1, far=False), F('@020563f4', 'f', -.1, 5, edges=[0], far=False), F('self.Player', 'r:player', choices=[0, 1, 1, 1]), F('self.ActiveGrenade', 'r:pawn1', choices=[0, 0, 0, 1]),
+          F('self.GrenadeThrowingBot', 'r:bot1', choices=[0, 0, 0, 1]), F('player.MovementState', 'y', 0, 12), *axes('player.Location', -5000, 5000, far=False),
+          *[f for n in range(2) for f in (F(f'bot{n}.myPawn', f'r:pawn{n}', choices=[1]), F(f'bot{n}.RotationSpeedCFG', 'i', choices=[45000, 60000, 65536, 30001]), *axes(f'pawn{n}.Location', -5000, 5000, far=False))],
+          F('self.AIControllers[0]', 'r:bot0', choices=[0, 1, 1, 1]), *axes('area.Location', -5000, 5000, far=False), F('area.Radius', 'f', 0, 600, far=False), F('area.Height', 'f', 0, 600, far=False),
+          *[F('area.' + k, 'b') for k in ('bUsedAsTrigger', 'bForceAIThrow', 'bOnlyUseOnce')], *[F('answer.' + k, 'b') for k in ('ForceShootAt', 'ThrowGrenadeRequest')]],
+         [('@020563f4', 'f'), ('self.GrenadeThrowingBot', 'r:bot0'), ('bot0.RotationRate+4', 'i'), ('bot1.RotationRate+4', 'i')] +
+         [('event.' + k, 'i') for k in ('GrenadeTick', 'ForceShootAt', 'ThrowGrenadeRequest', 'ForceGrenadeThrow', 'RemoveGrenadeArea')],
+         title='ATdAIManager::vf_16C, the tick of the guards' + (' (a barrel)' if 'barrel' in name else ''), args=['dt', 2], host='manager_tick', host_args=[], shape=near_her,
+         arrays={'self.AIControllers': 2, 'self.GrenadeTargetAreas': 1, 'area.GrenadeNodes': 1, 'area.TriggerAreas': 0}, refs={'self.AIControllers[1]': 'bot1', 'self.GrenadeTargetAreas[0]': 'area', 'area.GrenadeNodes[0]': 'pawn0'},
+         classes={'area': 0x2056400 if 'barrel' in name else 0}, scratch={0x1F75D48: 4}, globals={**said['globals'], **({} if 'barrel' in name else {0x2056400: 1})},
+         stubs={**said['stubs'], 0x12478E0: logged('RemoveGrenadeArea', args=1), 0xB56BC0: Stub('the tick of an actor', 2, zero)},
+         code=[(0x1247D50, 0x1247EBC), (0x1247C20, 0x1247D41), (0x1247A60, 0x1247AB5), (0x12462C0, 0x124630D), (0x1246310, 0x124635D), (0x124A0A0, 0x124A1F6)], note='the lists hold one area and two guards; both sides run the script of the turning speed by its body')

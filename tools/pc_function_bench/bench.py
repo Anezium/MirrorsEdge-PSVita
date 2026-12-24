@@ -173,9 +173,11 @@ class PcSide:
 
     def stored(self, key):
         """In memory, and not an argument, the return or a record of a call."""
-        return key.split('.')[0].split('[')[0].split('+')[0] in (*self.case.objects, *self.case.blocks)
+        return key[0] == '@' or key.split('.')[0].split('[')[0].split('+')[0] in (*self.case.objects, *self.case.blocks)
 
     def address(self, key):
+        if key[0] == '@':  # '@020563f4', a global variable of the PC; loose("@020563f4") for ours
+            return int(key[1:], 16), 4, 0
         path, _, plus = key.partition('+')
         path, _, index = path.partition('[')
         if path in self.memory:
