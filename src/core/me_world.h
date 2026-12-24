@@ -68,6 +68,8 @@ struct MeNativeState {
     float near_clip = 10.f;
     double hit_flash_time = -1.0;
     float bot_turn_delay = 0.f;  // 020563F4: seconds before every bot turns at full speed again
+    // Client+44 and Client+48, zero until the profile is applied. The screen does not follow them yet.
+    float display_gamma = 0.f, display_contrast = 0.f;
 };
 
 struct MeHudLiveTelemetry {

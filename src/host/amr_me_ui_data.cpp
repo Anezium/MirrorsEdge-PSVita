@@ -160,6 +160,47 @@ void raw_styles(ui::Runtime& rt) {
 // Calls the natives of a profile as the lines of a file say, "function<tab>argument<tab>...", one argument for each
 // parameter: numbers and floats by their bits, lists of floats with commas. For the comparison with the PC.
 // STORE= plays them on a data store, and "rows<tab>field" and "levels<tab>mask" are two more lines then.
+// SCREEN=1: what the natives behind the applied profile leave, for a comparison with the functions of the PC.
+int play_screen(ui::Runtime& rt, Object* controller) {
+    auto call = [&](const char* name, float number, bool yes) {
+        int answer = -1;
+        const bool ran = rt.world.event_parms(controller, name, [&](Function* fn, uint8_t* parms) {
+            if (fn->own_props.empty()) return;
+            const auto* p = fn->own_props[0];
+            const uint32_t bit = yes;
+            if (p->pk == PropKind::Float) std::memcpy(parms + p->offset, &number, sizeof number);
+            else std::memcpy(parms + p->offset, &bit, sizeof bit);
+        }, [&](Function* fn, const uint8_t* parms) {
+            if (!fn->own_props.empty()) answer = parms[fn->own_props[0]->offset] & 1;
+        });
+        if (!ran) std::fprintf(stderr, "%s did not run\n", name);
+        return answer;
+    };
+    auto& state = *rt.vm.me_state;
+    for (int i = -20; i <= 120; ++i) {
+        const float value = float(i) / 10.f;
+        call("SetGamma", value, false);
+        call("SetContrast", value, false);
+        uint32_t bits[3];
+        std::memcpy(bits, &value, 4);
+        std::memcpy(bits + 1, &state.display_gamma, 4);
+        std::memcpy(bits + 2, &state.display_contrast, 4);
+        std::printf("screen\t%u\t%u\t%u\n", bits[0], bits[1], bits[2]);
+    }
+    auto* engine = rt.world.game_engine();
+    for (int i = 0; i < 16; ++i) {
+        rt.world.set_bool(engine, "bSubtitlesEnabled", i & 1);
+        rt.world.set_bool(engine, "bSubtitlesForcedOff", i & 2);
+        auto* player = rt.world.get_object(controller, "Player");
+        if (!(i & 8)) rt.world.set_object(controller, "Player", nullptr);
+        call("SetShowSubtitles", 0.f, i & 4);
+        rt.world.set_object(controller, "Player", player);
+        std::printf("subtitles\t%d\t%d\t%d\n", i, rt.world.get_bool(engine, "bSubtitlesEnabled"),
+                    call("IsShowingSubtitles", 0.f, false));
+    }
+    return 0;
+}
+
 int play_profile(ui::Runtime& rt, const char* path) {
     const char* tag = std::getenv("STORE");
     auto* type = rt.world.linker().find_class("TdGame.TdProfileSettings");
@@ -384,6 +425,7 @@ int menus(const std::string& folder, const std::string& game, const std::string&
     vm.register_core_natives();
     World world(linker, vm);
     world.set_game_config(config);
+    register_me_pc_startup_natives(vm);
     ui::Runtime runtime(world, vm);
     ui::add_data(runtime);
     // The places that the scripts walk through: the client of the scenes up to the engine, and its one player.
@@ -406,6 +448,7 @@ int menus(const std::string& folder, const std::string& game, const std::string&
     Object* player = ui::make(runtime, "Engine.LocalPlayer", engine);
     Object* controller = ui::make(runtime, "TdGame.TdPlayerController", nullptr);
     world.set_object(player, "Actor", controller);
+    world.set_object(controller, "Player", player);
     const Property* players = nullptr;
     auto* held = reinterpret_cast<ScriptArray*>(ui::slot(engine, "GamePlayers", &players));
     array_resize(*held, 1, sizeof player);
@@ -417,6 +460,7 @@ int menus(const std::string& folder, const std::string& game, const std::string&
     if (auto* store = ui::find_store(runtime.stores, "OnlinePlayerData")) world.set_object(controller, "OnlinePlayerData", store);
     for (const auto& line : vm.log()) std::fprintf(stderr, "%s\n", line.c_str());
 
+    if (std::getenv("SCREEN")) return play_screen(runtime, controller);
     if (const char* calls = std::getenv("CALLS")) return play_profile(runtime, calls);
     if (only_styles) {
         runtime.skin = linker.find("UI_Skins.UI_Skins_TDUISkins2");
