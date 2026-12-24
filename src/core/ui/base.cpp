@@ -2,6 +2,8 @@
 #include "core/ui/base.h"
 #include "core/ui/data.h"
 
+#include <cstring>
+
 namespace amr::ui {
 
 void add_base(Runtime& r) {
@@ -14,6 +16,23 @@ void add_base(Runtime& r) {
     add_bindings(r);
 }
 
+// The scripts walk from the scene client up to the engine, and from there to its one player.
+Object* viewport_of(Runtime& r, Object* player) {
+    auto* engine = r.world.game_engine();
+    auto* viewport = r.world.get_object(engine, "GameViewport");
+    if (!viewport) {
+        viewport = make(r, "Engine.GameViewportClient", engine);
+        r.world.set_object(engine, "GameViewport", viewport);
+    }
+    const Property* property = nullptr;
+    auto* players = reinterpret_cast<ScriptArray*>(slot(engine, "GamePlayers", &property));
+    if (player && players && !players->num) {
+        array_resize(*players, 1, sizeof player);
+        std::memcpy(players->data, &player, sizeof player);
+    }
+    return viewport;
+}
+
 bool Runtime::start(std::string* error) {
     if (!bind_layout(error)) return false;
     add_base(*this);
@@ -23,7 +42,9 @@ bool Runtime::start(std::string* error) {
         if (!type) *error = std::string("no class ") + path;
         return type ? vm.new_object(type, outer, type->name) : nullptr;
     };
-    if (!(interaction = made("Engine.UIInteraction", nullptr))) return false;
+    auto* viewport = viewport_of(*this, impl_->player);
+    if (!(interaction = made("Engine.UIInteraction", viewport))) return false;
+    world.set_object(viewport, "UIController", interaction);
     if (!(client = made("TdGame.TdGameUISceneClient", interaction))) return false;
     world.set_object(interaction, "SceneClient", client);
     if (const auto name = apt::property(interaction, "UISkinName"); name.data && name.property->pk == PropKind::Str) {
@@ -37,6 +58,8 @@ bool Runtime::start(std::string* error) {
     if (!start_data(*this, impl_->player, error)) return false;
     world.set_object(interaction, "DataStoreManager", stores);
     world.set_object(client, "DataStoreManager", stores);
+    if (auto* controller = world.get_object(impl_->player, "Actor"))
+        world.set_object(controller, "OnlinePlayerData", find_store(stores, "OnlinePlayerData"));
     return true;
 }
 

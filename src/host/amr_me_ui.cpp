@@ -23,9 +23,11 @@
 #include "core/config.h"
 #include "core/instance.h"
 #include "core/linker.h"
+#include "core/me_save.h"
 #include "core/natives_engine.h"
 #include "core/script.h"
 #include "core/ui/base.h"
+#include "core/ui/data.h"
 #include "core/vm.h"
 #include "core/world.h"
 
@@ -207,11 +209,8 @@ int open(Linker& linker, const ConfigDb& config, float width, float height, cons
     world.set_object(controller, "Player", player);
     runtime.impl().player = player;
     runtime.resize(width, height);
-    // Without a platform behind it the engine has no online part.
-    vm.register_native("Engine.GameEngine.GetOnlineSubsystem", [](Vm& vm, Frame& f, Object*, uint8_t* out) {
-        vm.finish(f);
-        if (out) put_object(out, nullptr);
-    });
+    MeProfile profile = default_me_profile();
+    ui::set_save(runtime, &profile, ".");
     std::string error;
     if (!runtime.start(&error)) return std::fprintf(stderr, "%s\n", error.c_str()), 1;
     for (const auto& path : scenes) {
