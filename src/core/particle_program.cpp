@@ -390,6 +390,12 @@ template<class V> void module(Lod& lod, const std::string& type, const V& fields
         m.flag1 = flag(fields, "bFloor");
         m.flag2 = flag(fields, "bAbsolute");
         m.flag3 = flag(fields, "bApplyPSysScale");
+    } else if (type == "ParticleModuleKillBox") {
+        m.kind = Kind::KillBox;
+        m.value = raw("LowerLeftCorner");
+        m.extra = raw("UpperRightCorner");
+        m.flag1 = flag(fields, "bKillInside");
+        m.flag2 = flag(fields, "bAbsolute");
     } else if (type == "ParticleModuleLocationEmitter") {
         m.kind = Kind::Sibling;
         if (visual) {
@@ -679,7 +685,7 @@ float Distribution::scalar(float time, Random& rng, const Parameters& params) co
 bool Lod::spatial() const {
     if (trail.render_as_blade) return true;
     for (const Module& m : modules)
-        if (m.kind == Kind::KillHeight || m.kind == Kind::Sibling || m.kind == Kind::Collision)
+        if (m.kind == Kind::KillHeight || m.kind == Kind::KillBox || m.kind == Kind::Sibling || m.kind == Kind::Collision)
             return true;
     return false;
 }

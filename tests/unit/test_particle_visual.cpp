@@ -217,6 +217,21 @@ TEST(particle_visual_size_by_speed_and_rate_by_life) {
     CHECK_NEAR(sample(pieces).mesh_rotation.z,1.5,1e-6);
 }
 
+TEST(particle_visual_kill_box) {
+    for (const bool inside : {true,false}) for (const float x : {10.f,30.f}) {
+        auto p = effect();
+        auto& l = p->slots[0].lods[0];
+        l.local = false;
+        l.modules.push_back(op(Kind::Location,vector(x,0,0)));
+        auto kill = op(Kind::KillBox,vector(-20,-20,-20),vector(20,20,20));  // it moves with the effect
+        kill.flag1 = inside;
+        l.modules.push_back(kill);
+        VisualSimulator s;
+        s.advance({start(p),step()});
+        CHECK_EQ(s.stats().live, inside == (x < 20) ? 0u : 1u);
+    }
+}
+
 TEST(particle_visual_color_size_rotation) {
     const auto p = effect();
     auto& mods = p->slots[0].lods[0].modules;

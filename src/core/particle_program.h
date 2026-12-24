@@ -72,7 +72,7 @@ struct Distribution {
 
 enum class Kind : uint8_t {
     Lifetime, Location, Sphere, Cylinder, Velocity, Acceleration,
-    AccelerationOverLife, VelocityOverLife, AttractorPoint, KillHeight, Sibling,
+    AccelerationOverLife, VelocityOverLife, AttractorPoint, KillHeight, KillBox, Sibling,
     Color, ColorLife, ColorScale, Size, SizeLife, SizeScale, SizeTime, SizeSpeed,
     Rotation, RotationRate, RotationRateLife, SubUV, Orbit, Dynamic, MeshRotation, MeshRotationRate, MeshRotationRateLife,
     Collision

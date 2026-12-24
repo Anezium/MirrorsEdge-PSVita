@@ -1,4 +1,5 @@
 #include "particle_cylinder.h"
+#include "particle_kill_box.h"
 #include "particle_visual.h"
 #include "ue_math.h"
 
@@ -668,7 +669,7 @@ void apply_module(Emitter& e, const Component& c, size_t j, size_t i, bool birth
         }
         break;
     }
-    case Kind::KillHeight: case Kind::Collision:
+    case Kind::KillHeight: case Kind::KillBox: case Kind::Collision:
         break; // emitter-wide limits sampled once in the update pass; the clock side meets the world
     }
 }
@@ -793,6 +794,14 @@ void simulate(Component& c, Emitter& e, size_t births) {
                 const Vec3 pos = p.position.get(i);
                 const float z = l.local ? normal(c.pose,pos).z : pos.z;
                 return m.flag1 ? z < height : z > height;
+            });
+        } else if (m.kind == Kind::KillBox) {
+            const Parameters params{nullptr,&c.parameters};
+            Vec3 low = m.value.value(e.time,e.rng,params), high = m.extra.value(e.time,e.rng,params);
+            if (!m.flag2) { low = add(low,c.pose.origin); high = add(high,c.pose.origin); }
+            e.cull([&](size_t i) {
+                const Vec3 pos = p.position.get(i);
+                return box_kills(l.local ? normal(c.pose,pos) : pos,low,high,m.flag1);
             });
         } else {
             if (m.kind == Kind::AttractorPoint) {

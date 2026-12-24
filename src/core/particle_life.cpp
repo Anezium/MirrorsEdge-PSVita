@@ -24,6 +24,7 @@
 #include "package.h"
 #include "particle_collision.h"
 #include "particle_cylinder.h"
+#include "particle_kill_box.h"
 #include "particle_program.h"
 #include "particle_source.h"
 #include "ue_math.h"
@@ -1756,6 +1757,15 @@ void ParticleLife::spatial_update(Record& r, size_t slot, float dt) {
                 const Vec3 at = lod.local ? r.pose.normal(e.live[k].location) : e.live[k].location;
                 if (!killed_by_height(at.z, height, m.flag1)) continue;
                 e.remove(k);
+            }
+            break;
+        }
+        case Kind::KillBox: {
+            Vec3 low = m.value.value(e.time, rng, params), high = m.extra.value(e.time, rng, params);
+            if (!m.flag2) low = add(low, r.pose.origin), high = add(high, r.pose.origin);
+            for (size_t k = e.live.size(); k-- > 0;) {
+                const Vec3 at = lod.local ? r.pose.normal(e.live[k].location) : e.live[k].location;
+                if (box_kills(at, low, high, m.flag1)) e.remove(k);
             }
             break;
         }
