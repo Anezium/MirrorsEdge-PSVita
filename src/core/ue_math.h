@@ -17,8 +17,11 @@ struct UeMath {
     static constexpr int kAngles = 16384;
     float sin_tab[kAngles];
     UeMath() {
+        // PC 0x0116e630: the angle and its sine in 53 bits, then a float.
         for (int i = 0; i < kAngles; ++i)
-            sin_tab[i] = detmath::sin(float(i) * 2.f * 3.1415926535897932f / float(kAngles));
+            sin_tab[i] = float(detmath::sin_double(double(i) * 2. * (3.1415926535897932 / kAngles)));
+        // The sine of half a turn is what is left of pi: the processor of the PC keeps fewer digits of it.
+        sin_tab[kAngles / 2] = 0x1.1a6p-53f;
     }
     float sin_u(int32_t a) const { return sin_tab[(a >> 2) & (kAngles - 1)]; }
     float cos_u(int32_t a) const { return sin_tab[((a + 16384) >> 2) & (kAngles - 1)]; }
