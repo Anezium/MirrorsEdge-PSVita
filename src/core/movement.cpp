@@ -2066,10 +2066,18 @@ struct TdPhysics {
         w.set_vec(pawn, "Velocity", measured);
     }
 
+    // The sums of the PC here go y, z, x.
+    static float dot_yzx(Vec3 a, Vec3 b) { return (a.y*b.y+a.z*b.z)+a.x*b.x; }
+    static float dot_zyx(Vec3 a, Vec3 b) { return (a.z*b.z+a.y*b.y)+a.x*b.x; }
+    static Vec3 unit_zyx(Vec3 v) {
+        const auto n = me_safe_normal({v.z,v.y,v.x});
+        return {n.z,n.y,n.x};
+    }
+
     // 012B0EC0. Undo the lateral move after testing the forward path.
     // The change in position determines whether visual compensation is owed.
     bool side_probe(Vec3 side, Vec3& delta, SweepHit& h, bool custom, bool check) {
-        if (vdot(side,side) == 0 || -vdot(me_safe_normal(delta), h.normal) < .707f) return false;
+        if ((side.x == 0 && side.y == 0 && side.z == 0) || -dot_yzx(me_safe_normal(delta), h.normal) < .707f) return false;
         const auto start = loc();
         const auto shift = vmul(side,32);
         const auto lateral = move(shift);
@@ -2079,17 +2087,18 @@ struct TdPhysics {
         } else {
             if (!check || trace(loc(),vadd(loc(),vmul(me_safe_normal(delta,true),34)),extent()).time >= 1) {
                 delta = vmul(delta,1-h.time);
-                auto next = move(delta);
-                if (next.time <= .05f && custom) {
-                    const auto down = move({0,0,-max_step_height(w,pawn)});
-                    if (down.time > .05f) {
-                        const auto retry = move(delta);
-                        if (retry.time <= .05f) move({0,0,max_step_height(w,pawn)*down.time});
-                        else next = retry;
+                h = move(delta);
+                success = h.time >= 1;
+                if (h.time <= .05f && custom) {
+                    // 012B13F1 keeps the contact of the last of these moves, also when it is the way down that is blocked.
+                    const Vec3 down{0,0,-max_step_height(w,pawn)};
+                    h = move(down);
+                    if (const float lowered = h.time; lowered > .05f) {
+                        h = move(delta);
+                        success = h.time >= 1;
+                        if (h.time <= .05f) move(vmul(down,-lowered));
                     }
                 }
-                success = next.time >= 1;
-                h = next;
             }
             move(vmul(shift,-1));
         }
@@ -2126,6 +2135,7 @@ struct TdPhysics {
     void step_up(Vec3 desired, Vec3 delta, SweepHit& h) {
         const Vec3 down{0,0,-(max_step_height(w,pawn)+2)};
         const float walkable = walkable_floor_z(w,pawn);
+        const auto part_along = [](Vec3 d, Vec3 n) { return vsub(d,vmul(n,dot_yzx(d,n))); };
         for (;;) {
             bool side_allowed = true;
             if (h.normal.z < .08f || h.normal.z >= walkable) {
@@ -2149,33 +2159,34 @@ struct TdPhysics {
                 delta = vmul(delta,1-h.time);
                 continue;
             }
-            const auto tangent = me_safe_normal(vsub(delta,vmul(h.normal,vdot(delta,h.normal))),true);
-            auto candidate = delta;
-            if (side_allowed && h.normal.z < walkable && may_sidestep(h) &&
-                side_probe(tangent,candidate,h,w.get_bool(current(),"bUseCustomCollision"),false)) break;
+            bool blocked = true;
+            if (side_allowed && h.normal.z < walkable && may_sidestep(h)) {
+                auto candidate = delta;
+                blocked = !side_probe(me_safe_normal(part_along(delta,h.normal),true),candidate,h,
+                                      w.get_bool(current(),"bUseCustomCollision"),false);
+                if (!blocked) break;
+            }
             hit_wall(h);
             if (mode() == PHYS_Falling) return;
-            const auto n = me_safe_normal(h.normal,true);
-            auto along = vmul(vsub(delta,vmul(n,vdot(n,delta))),1-h.time);
-            const auto along_dir = me_safe_normal(along);
-            if (vdot(along_dir,me_safe_normal(delta)) > .707f)
-                along = vmul(along_dir,vlen(delta)*(1-h.time));
-            if (vdot(along,desired) < 0) break;
-            h = move(along);
-            if (h.time < 1) {
-                const auto second = me_safe_normal(h.normal,true);
-                const float alignment = vdot(n,second);
-                if (!side_allowed || h.normal.z >= 1) break; // 012B858A: any slope here, not only a steep one
-                if (vdot(me_safe_normal(along,true),second) < -.707 && may_sidestep(h)) {
-                    const auto lateral = me_safe_normal(vsub(along,vmul(h.normal,vdot(along,h.normal))),true);
-                    if (side_probe(vmul(lateral,-1),along,h,false,true)) break;
-                }
-                hit_wall(h);
-                if (mode() == PHYS_Falling) return;
-                const auto rest = vmul(along,1-h.time);
-                const auto adjusted = alignment <= 0 ? slide_between(rest,n,second) : slide_on(rest,second);
-                if (vdot(adjusted,desired) >= 0) move(adjusted);
+            const auto n = me_safe_normal({h.normal.x,h.normal.y,0});
+            auto along = vmul(part_along(delta,n),1-h.time);
+            const auto along_dir = unit_zyx(along);
+            if (dot_zyx(along_dir,me_safe_normal(delta)) > .707f) {
+                const long double x = delta.x, y = delta.y, z = delta.z;
+                along = vmul(vmul(along_dir,float(std::sqrt((x*x+y*y)+z*z))),1-h.time);
             }
+            if ((along.x*delta.x+along.z*delta.z)+along.y*delta.y < 0) break;
+            h = move(along);
+            if (!side_allowed || h.time >= 1) break; // 012B858A reads the time, not the slope: a floor she meets is a wall too
+            const auto flat = me_safe_normal(along,true), facing_wall = me_safe_normal(h.normal,true);
+            if ((long double)flat.y*facing_wall.y+(long double)flat.x*facing_wall.x < -.707 && may_sidestep(h)) {
+                const auto lateral = me_safe_normal(vsub(along,vmul(h.normal,dot_zyx(along,h.normal))),true);
+                blocked = !side_probe(vmul(lateral,-1),along,h,false,true);
+            }
+            if (!blocked) break;
+            hit_wall(h);
+            if (mode() == PHYS_Falling) return;
+            move(two_walls(along,desired,n,h));
             break;
         }
         h = move(down);
@@ -2741,16 +2752,17 @@ struct TdPhysics {
         return slide;
     }
 
+    // 00EF9AA0. What is left of a slide between the wall `first` and the one it met.
     static Vec3 two_walls(Vec3 d, Vec3 desired, Vec3 first, const SweepHit& h) {
         const auto n = h.normal;
-        if (vdot(first,n)<=0) {
-            const auto axis = me_safe_normal({n.y*first.z-n.z*first.y,n.z*first.x-n.x*first.z,
+        if (dot_yzx(first,n)<=0) {
+            const auto axis = unit_zyx({n.y*first.z-n.z*first.y,n.z*first.x-n.x*first.z,
                                               n.x*first.y-n.y*first.x});
-            const auto along = vmul(axis,((d.y*axis.y+d.z*axis.z)+d.x*axis.x)*(1-h.time));
-            return vdot(desired,along)<0 ? vmul(along,-1) : along;
+            const auto along = vmul(axis,dot_yzx(d,axis)*(1-h.time));
+            return dot_yzx(desired,along)<0 ? vmul(along,-1) : along;
         }
-        const auto along = vmul(vsub(d,vmul(n,vdot(d,n))),1-h.time);
-        return vdot(desired,along)<0 ? Vec3{} : along;
+        const auto along = vmul(vsub(d,vmul(n,dot_yzx(d,n))),1-h.time);
+        return dot_zyx(desired,along)<=0 ? Vec3{} : along;
     }
 
     void fall_wall(const SweepHit& hit) {

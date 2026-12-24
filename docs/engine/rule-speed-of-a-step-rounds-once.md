@@ -3,7 +3,7 @@ title: The speed of a step rounds its limit and its rate once
 kind: rule
 scope: game
 status: host-proven
-commits: [dd134a43]
+commits: [8cb102c0]
 files: [src/core/movement.cpp, tools/pc_function_bench/cases_walk.py, tools/pc_function_bench/host_movement.cpp]
 games: [Mirror's Edge]
 ---
