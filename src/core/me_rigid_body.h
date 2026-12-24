@@ -63,4 +63,8 @@ private:
     size_t rays_ = 0;
 };
 
+// What a blast gives to a body: AddRadialImpulse, 0x00d44fb0. The place of the centre of mass and the answer are in
+// metres, `origin` and `radius` in world units. Nothing beyond the radius.
+Vec3 me_radial_impulse(Vec3 origin, float radius, float strength, bool fades, Vec3 centre);
+
 }  // namespace amr

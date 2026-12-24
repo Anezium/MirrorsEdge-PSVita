@@ -6859,6 +6859,34 @@ void change_speed(Vec3& speed, Vec3 value, bool add) {
     speed = add ? Vec3{speed.x + value.x, speed.y + value.y, speed.z + value.z} : value;
 }
 
+// PrimitiveComponent.AddRadialImpulse (00D45C80).
+void n_AddRadialImpulse(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Vec3 origin{};
+    vm.get_struct(f, &origin, sizeof origin);
+    const float radius = vm.get_float(f), strength = vm.get_float(f);
+    const uint8_t falloff = vm.get_byte(f);
+    bool speed = vm.get_bool(f);
+    if (!vm.last_parm_given()) speed = false;
+    vm.finish(f);
+    auto* body = rigid_body(vm, f, self);
+    if (!body) return;  // as on the PC when the component has no body
+    if (!speed) {
+        log_once(vm, "Engine.PrimitiveComponent.AddRadialImpulse", "a body has no mass here, so only a change of speed moves it");
+        return;
+    }
+    change_speed(body->velocity, me_radial_impulse(origin, radius, strength, falloff == 1, body->position), true);
+    body->asleep = false;
+    body->quiet = 0;
+}
+
+// StaticMeshComponent.DisableRBCollisionWithSMC (00D437E0) tells the scene that two bodies pass through each other.
+// Bodies here meet the level alone.
+void n_DisableRBCollisionWithSMC(Vm& vm, Frame& f, Object*, uint8_t*) {
+    (void)vm.get_object(f);
+    (void)vm.get_bool(f);
+    vm.finish(f);
+}
+
 void n_SetRBLinearVelocity(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Vec3 vel{};
     vm.get_struct(f, &vel, sizeof vel);
@@ -7982,6 +8010,8 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.PhysicsAssetInstance.SetNamedRBBoneSprings", n_SetNamedRBBoneSprings),
         NATIVE_CASE("Engine.PlayerController.GetViewTarget", n_GetViewTarget),
         NATIVE_CASE("Engine.PrimitiveComponent.AddImpulse", n_AddImpulse),
+        NATIVE_CASE("Engine.PrimitiveComponent.AddRadialImpulse", n_AddRadialImpulse),
+        NATIVE_CASE("Engine.StaticMeshComponent.DisableRBCollisionWithSMC", n_DisableRBCollisionWithSMC),
         NATIVE_CASE("Engine.PrimitiveComponent.SetCullDistance", n_SetCullDistance),
         NATIVE_CASE("Engine.PrimitiveComponent.SetRBChannel", n_SetRBChannel),
         NATIVE_CASE("Engine.PrimitiveComponent.SetRBCollidesWithChannel",

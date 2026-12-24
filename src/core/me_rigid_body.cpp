@@ -341,4 +341,13 @@ void MeRigidBodies::write(World& w, Object* component, Entry& entry) {
     entry.moving = !body.asleep;
 }
 
+Vec3 me_radial_impulse(Vec3 origin, float radius, float strength, bool fades, Vec3 centre) {
+    const Vec3 way = sub(centre, mul(origin, .02f));
+    const float far = float(std::sqrt(double(way.x) * way.x + double(way.y) * way.y + double(way.z) * way.z)), units = far * kUnits;
+    if (units > radius) return {};
+    const float inverse = far != 0 ? 1.f / far : 1.f;
+    const float much = fades ? (1.f - units / radius) * (strength * .02f) : strength * .02f;
+    return {way.x * inverse * much, way.y * inverse * much, way.z * inverse * much};
+}
+
 }  // namespace amr
