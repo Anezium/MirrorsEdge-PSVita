@@ -3,8 +3,8 @@ title: The base of a pawn comes from a blocking check
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [09f81c55]
-files: [src/core/natives_engine.cpp, tests/unit/test_me_sp01_vita.cpp]
+commits: [09f81c55, 9ea7f6d9]
+files: [src/core/movement.cpp, src/core/natives_engine.cpp, src/core/natives_engine.h, tools/pc_function_bench/cases_td.py, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -21,7 +21,12 @@ friction of the tick to 0.4.
 
 ## Change
 The search for a base is now a blocking check of the pawn itself, with the
-flags 0x20DF. It uses the same volume filter and actor check as movement.
+flags 0x20DF. It uses the same volume filter and actor check as movement, so a
+lift or a crate can be the base too. `pawn_find_base` does it, and the trace of
+the walk names the same actor.
+
+A movement that stands on nothing (falling, flying, a ladder) leaves its base,
+whatever floor the caller gave.
 
 ## Why it is safe
 This is what the PC does. `SetPhysics` (0x00efa9e0) calls `FindBase`
@@ -30,6 +35,9 @@ cylinder of the pawn and an end eight units lower. The path is only taken by
 pawns of Mirror's Edge, when they change physics and no floor is given.
 
 ## Proof
+Bench case `find_base`: `SetPhysics` and `FindBase` of the PC run for real above
+a floor and a crate, 4,000 inputs, the same bit for bit.
+
 MEASURED on the host with the 14 ledge cycles of the PC recording
 `vent1222/ledges/Office_AfterCS`, 60 steps a second, on a trial build that also
 has the root motion order of the PC:
