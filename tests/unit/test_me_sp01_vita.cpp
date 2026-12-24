@@ -6433,6 +6433,96 @@ TEST(me_flight_player_takes_and_drops_the_shotgun) {
         if (w.is_live(o) && o->is_a(pickup)) shells = apt::property(o, "AmmoCount").as<int>(PropKind::Int);
     CHECK_EQ(shells, 5);
     CHECK(cast.undrawn().empty());
+
+    // It lies on the ground. The same button, beside it, puts it back in her hands with its shells.
+    Object* lying = nullptr;
+    for (auto* o : w.actors())
+        if (w.is_live(o) && o->is_a(pickup)) lying = o;
+    if (!lying) { CHECK(false); return; }
+    // The button disarms first, so no other officer may stand in reach.
+    const auto* officer = w.linker().find_class("TdGame.TdBotPawn");
+    for (int i = 0; i < 90; ++i) {
+        for (auto* o : w.actors())
+            if (w.is_live(o) && o->is_a(officer)) w.set_vec(o, "Location", {15056, 54880, 928});
+        game.tick();
+    }
+    CHECK(w.is_live(lying));
+    const auto at = w.get_vec(lying, "Location"), her = w.get_vec(game.player(), "Location");
+    const auto touches = [&](Object* o) {
+        auto list = apt::property(game.player(), "Touching");
+        for (int i = 0; i < list.array().num; ++i)
+            if (list.element(i).object() == o) return true;
+        return false;
+    };
+    std::printf("    pickup at %.1f %.1f %.1f, she at %.1f %.1f %.1f, collides %d, touched %d\n", double(at.x), double(at.y), double(at.z),
+                double(her.x), double(her.y), double(her.z), w.get_bool(lying, "bCollideActors"), int(touches(lying)));
+    int back = -1;
+    for (int i = 0; i < 60 && back < 0; ++i) {
+        game.tick(i < 3 ? MeTriangle : 0);
+        if (holds_shotgun(game)) back = i;
+    }
+    std::printf("    shotgun picked up at tick %d\n", back);
+    CHECK(back >= 0);
+    if (back >= 0) CHECK_EQ(apt::property(w.get_object(game.player(), "Weapon"), "AmmoCount").as<int>(PropKind::Int), 5);
+}
+
+// The weapon of a dead officer lies where he fell. She takes it with the same button.
+TEST(me_flight_player_takes_the_weapon_of_a_dead_officer) {
+    const char *data, *stage;
+    if (!flight_data(data, stage)) return;
+    ShotgunOfficers game(data, stage, "Elev_R1-St1", "", 0);
+    auto& w = *game.w;
+    for (int i = 0; i < 30; ++i) game.tick();
+    game.put({15056, 54880, 928}, 16384);
+    for (int i = 0; i < 135; ++i) game.tick();
+    game.put({15500, 62250, 1400}, 16384);
+    for (int i = 0; i < 45; ++i) game.tick();
+    auto* dead = game.bot();
+    if (!dead) { CHECK(false); return; }
+    // A policeman takes no harm from a blow without an author, and the story keeps this one alive.
+    if (auto* mind = w.get_object(dead, "Controller")) w.set_bool(mind, "bGodMode", false);
+    auto* bullet = w.linker().find_class("TdGame.TdDmgType_Bullet");
+    CHECK(bullet != nullptr);
+    CHECK(w.event_parms(dead, "TakeDamage", [&](Function* fn, uint8_t* args) {
+        const int damage = 10000;
+        const Vec3 at = w.get_vec(dead, "Location");
+        auto* by = w.get_object(game.player(), "Controller");
+        for (auto* p : fn->own_props) {
+            const auto key = names().str(p->name);
+            if (key == "Damage" || key == "DamageAmount") std::memcpy(args + p->offset, &damage, sizeof damage);
+            if (key == "HitLocation") std::memcpy(args + p->offset, &at, sizeof at);
+            if (key == "DamageType") std::memcpy(args + p->offset, &bullet, sizeof bullet);
+            if (key == "InstigatedBy") std::memcpy(args + p->offset, &by, sizeof by);
+        }
+    }));
+    const auto *pickup = w.linker().find_class("TdGame.TdPickup"), *officer = w.linker().find_class("TdGame.TdBotPawn");
+    CHECK(apt::property(dead, "Health").as<int>(PropKind::Int) <= 0);
+    Object* lying = nullptr;
+    for (int i = 0; i < 90; ++i) {
+        for (auto* o : w.actors()) {
+            if (!w.is_live(o)) continue;
+            if (o->is_a(pickup)) lying = o;
+            else if (o != dead && o->is_a(officer)) w.set_vec(o, "Location", {15056, 54880, 928});
+        }
+        game.tick();
+    }
+    CHECK(lying && w.is_live(lying));
+    if (!lying) return;
+    const auto at = w.get_vec(lying, "Location"), body = w.get_vec(dead, "Location");
+    std::printf("    body at %.1f %.1f %.1f, weapon at %.1f %.1f %.1f, body collides %d\n", double(body.x), double(body.y), double(body.z),
+                double(at.x), double(at.y), double(at.z), w.is_live(dead) && w.get_bool(dead, "bCollideActors"));
+    CHECK(!w.get_object(game.player(), "Weapon"));
+    game.put({at.x + 60, at.y, body.z}, 0);
+    for (int i = 0; i < 20; ++i) game.tick();
+    const int shells = apt::property(lying, "AmmoCount").as<int>(PropKind::Int);
+    int back = -1;
+    for (int i = 0; i < 60 && back < 0; ++i) {
+        game.tick(i < 3 ? MeTriangle : 0);
+        if (w.get_object(game.player(), "Weapon")) back = i;
+    }
+    std::printf("    weapon picked up at tick %d with %d shells\n", back, shells);
+    CHECK(back >= 0);
+    if (back >= 0) CHECK_EQ(apt::property(w.get_object(game.player(), "Weapon"), "AmmoCount").as<int>(PropKind::Int), shells);
 }
 
 // Avenue opens on Plaza while Faith still holds it. Its level leaves the game,

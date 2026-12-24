@@ -1000,9 +1000,9 @@ void n_SetHasPhysicsAssetInstance(Vm& vm, Frame& f, Object* self, uint8_t*) {
              "physics assets are not instantiated; the flag is written");
 }
 
-// UPrimitiveComponent::SetActorCollision: this cook's declaration has exactly
-// two bool parameters (no AlwaysCheckCollision). Retail applies the flags to
-// the component and its owner actor.
+// UPrimitiveComponent::SetActorCollision (PC 0x00d32520): this cook's declaration has exactly two bool parameters
+// (no AlwaysCheckCollision). Mirror's Edge writes the flags of the component alone: a weapon thrown away turns off
+// its mesh and the pickup keeps touching with its cylinder.
 void n_PrimitiveSetActorCollision(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const bool collide = vm.get_bool(f);
     const bool block = vm.get_bool(f);
@@ -1010,6 +1010,7 @@ void n_PrimitiveSetActorCollision(Vm& vm, Frame& f, Object* self, uint8_t*) {
     if (!self || !self->props) return;
     set_bool_on(self, "CollideActors", collide);
     set_bool_on(self, "BlockActors", block);
+    if (vm.linker().profile() == GameProfile::MirrorsEdge) return;
     if (Object* owner = W(vm, f).get_object(self, "Owner")) {
         W(vm, f).set_bool(owner, "bCollideActors", collide);
         set_bool_on(owner, "bBlockActors", block);
