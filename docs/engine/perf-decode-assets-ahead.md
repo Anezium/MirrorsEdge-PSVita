@@ -3,8 +3,8 @@ title: Decode clips and guard meshes on a reader thread before their first use
 kind: perf
 scope: engine
 status: host-proven
-commits: [bb5cbffa, a6189c86, 7b7ec5ba, 95280318]
-files: [src/core/decode_ahead.cpp, src/core/decode_ahead.h, src/core/animtree.cpp, src/core/streaming.cpp, src/core/me_sp01.cpp, src/core/me_matinee.cpp, src/core/matinee.cpp, src/core/package.cpp, src/core/skelmesh.cpp, src/core/anim.cpp, src/core/thread_layout.cpp, src/vita/me_main.cpp, tests/unit/test_decode_ahead.cpp, tests/unit/test_me_campaign.cpp]
+commits: [bb5cbffa, a6189c86, 7b7ec5ba, 95280318, 98abe95e]
+files: [src/core/decode_ahead.cpp, src/core/decode_ahead.h, src/core/animtree.cpp, src/core/streaming.cpp, src/core/me_sp01.cpp, src/core/me_matinee.cpp, src/core/matinee.cpp, src/core/package.cpp, src/core/skelmesh.cpp, src/core/anim.cpp, src/core/me_sp01.h, src/core/thread_layout.cpp, src/vita/me_main.cpp, tests/unit/test_decode_ahead.cpp, tests/unit/test_me_campaign.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -29,10 +29,15 @@ bytes, shared with the package, and the description of the clip or the place whe
 thread sees no object, no package and no name. The first use takes the result, gives a mesh its names, bones and
 materials, and frees the kept bytes.
 
-- Clips: the tick after the bind of a level asks for the clips of its cut scenes. The start of the level waits for them.
-  It waits between two visits, and then at most two seconds.
-- Meshes: when a level has started, the game looks for the guards that its Kismet can make, and asks for their bodies
-  and weapons, one per tick. Nothing waits for them.
+- What to ask for: nobody searches for it. The bind already reads every object of a level, in steps against the clock.
+  On its way it now writes down the Matinee actions and the meshes of the guards that the Kismet can make.
+- When to ask: in the ticks after the bind, in the same steps. A step is one scene, one track or one mesh, and then the
+  game looks at the clock. When the time of the tick is over, the next tick goes on.
+- Clips: the start of the level waits for them. It waits between two visits, and then at most two seconds.
+- Meshes: nothing waits for them.
+
+A package that keeps a mesh also keeps the place where the native data of that mesh begins. So the question about a mesh
+decompresses nothing on the game thread.
 
 `Matinee::skeletal_targets` now finds the Matinee actions of a level by the class number in the export table. Before, it
 read every object of the level.
@@ -48,13 +53,15 @@ read every object of the level.
 ## Proof
 - `decode_ahead_every_asset_of_the_tutorial`, `_of_edge` and `_of_flight`: 4,574 clips and 149 meshes, each one decoded
   both ways and compared bit by bit. The first one also tests a late thread and a level that leaves.
-- `me_campaign_start_*`: the start waits between two visits, gives up after two seconds, and stays in its visit when
-  nothing limits the time of a tick.
+- `decode_ahead_asks_about_a_level_in_steps`: with a clock that is always over, `Escape_St1_Spt` takes 115 steps, and
+  the thread gets the same 13 requests as in one step.
+- `me_campaign_start_*`: the questions go on tick after tick, the start waits between two visits, gives up after two
+  seconds, and stays in its visit when nothing limits the time of a tick.
 - Whole Flight on seeds 1 to 3 and the route with deaths: the same state every tick, also with
   `ME_DECODE_AHEAD_CHECK`, `ME_DECODE_AHEAD_SLOW` and `ME_DECODE_AHEAD_LATE`. All nine meshes came from the thread.
-- Eight wrong programs fail: one wrong bit in a clip, one in a mesh, a mesh without names, a start that does not wait, a
-  start that waits for ever, a start before its visit, a request for a mesh whose level left, and a wrong list of Matinee
-  actions.
+- Eight wrong programs fail before 98abe95e: one wrong bit in a clip, one in a mesh, a mesh without names, a start that
+  does not wait, a start that waits for ever, a start before its visit, a request for a mesh whose level left, and a wrong
+  list of Matinee actions.
 
 ## Gain
 | Part | Host | Vita |
@@ -70,7 +77,7 @@ that the level can make.
 ## Limits and reuse
 - `decode_ahead_slow.flag` on the Vita and `ME_DECODE_AHEAD_SLOW` on the host bring back the decode at the first use.
 - The thread and `ArrivalHooks::ready` know no game. Another game gives its own list of clips and meshes.
-- The game thread still reads the first 16 KB of each mesh twice, 0.1 to 0.3 ms each time on the host. The search for
-  the clips of a level takes up to 0.6 ms there, in a tick that has no other work for the arrival.
+- One step of the questions, a scene, a track or a mesh, cannot be cut.
+- The first use of a mesh still reads its first 16 KB on the game thread, 0.1 to 0.3 ms on the host.
 - `ME_STREAM_CONSOLE` takes no time for the wait.
 - Meshes of characters that no factory of a level makes are not asked for.
