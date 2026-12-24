@@ -64,10 +64,8 @@ template<StateChange Change> void ChangeStateByClass(Vm& vm, Frame& f, Object* s
     if (done) *which = found;
     if (out) put_bool(out, done);
 }
-// 0x00c598f0
-void HasActiveStateOfClass(Vm& vm, Frame& f, Object* self, uint8_t* out) {
-    auto* type = static_cast<Class*>(vm.get_object(f));
-    const int32_t player = vm.get_int(f);
+// The end of three functions: the state, and its place in the stack for the script (0x00c59870).
+void answer_state(Vm& vm, Frame& f, Object* self, uint8_t* out, const Class* type, int32_t player, bool owners) {
     int32_t spare = 0;
     auto* index = reinterpret_cast<int32_t*>(vm.get_ref(f, reinterpret_cast<uint8_t*>(&spare)));
     vm.finish(f);
@@ -77,20 +75,23 @@ void HasActiveStateOfClass(Vm& vm, Frame& f, Object* self, uint8_t* out) {
         for (int32_t i = 0; i < stack.num; ++i)
             if (static_cast<Object**>(stack.data)[i] == state) *index = i;
     }
-    if (out) put_bool(out, state != nullptr);
+    if (out) put_bool(out, state && (!owners || enabled(*running, self, player, true)));
 }
-// 0x00c63650
+// 0x00c598f0
+void HasActiveStateOfClass(Vm& vm, Frame& f, Object* self, uint8_t* out) {
+    const auto* type = static_cast<Class*>(vm.get_object(f));
+    const int32_t player = vm.get_int(f);
+    answer_state(vm, f, self, out, type, player, false);
+}
+// 0x00c63650: no widget is enabled below one that is not (0x00c5a050, asked with 1)
 void IsEnabled(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const int32_t player = player_or_best(vm, f, self);
-    const bool owners = flag_or(vm, f, false);
-    vm.finish(f);
-    if (out) put_bool(out, enabled(*running, self, player, owners));
+    answer_state(vm, f, self, out, running->impl().types.enabled, player, true);
 }
 // 0x00c63770
 void IsFocused(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const int32_t player = player_or_best(vm, f, self);
-    vm.finish(f);
-    if (out) put_bool(out, active_state(self, running->impl().types.focused, player) != nullptr);
+    answer_state(vm, f, self, out, running->impl().types.focused, player, false);
 }
 // 0x00adcbd0
 void SetEnabled(Vm& vm, Frame& f, Object* self, uint8_t* out) {
@@ -226,8 +227,8 @@ void PlaySceneSound(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const Name cue = vm.get_name(f);
     const int32_t player = vm.get_int(f);
     vm.finish(f);
-    running->sound(cue, player);
-    if (out) put_bool(out, !cue.none());
+    const bool known = running->sound(cue, player);
+    if (out) put_bool(out, known);
 }
 // 0x00c54850
 void RequestSceneUpdate(Vm& vm, Frame& f, Object* self, uint8_t* out) {

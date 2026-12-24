@@ -620,16 +620,17 @@ Object* Runtime::focused(const Object* container, int32_t player) const {
 }
 
 // UIInteraction.PlayUISound 0x00c30bd0
-void Runtime::sound(Name cue, int32_t player) {
-    if (impl_->probe && impl_->probe(nullptr, "sound " + names().str(cue), nullptr)) return;
-    if (!skin || cue.none()) return;
+bool Runtime::sound(Name cue, int32_t player) {
+    if (impl_->probe && impl_->probe(nullptr, "sound " + names().str(cue), nullptr)) return true;
+    if (!skin || cue.none()) return false;
     const auto cues = apt::property(skin, "SoundCues");
     for (int32_t i = 0; i < cues.array().num; ++i)
         if (cues.element(i).field("SoundName").as<Name>(PropKind::Name) == cue) {
             auto* found = cues.element(i).field("SoundToPlay").object();
             if (found && impl_->play) impl_->play(*this, found, player);
-            return;
+            return true;
         }
+    return false;
 }
 
 void add_scenes(Runtime& r) {
