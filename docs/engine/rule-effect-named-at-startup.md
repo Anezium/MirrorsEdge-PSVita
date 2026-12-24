@@ -3,7 +3,7 @@ title: An effect that a startup class names is found in the level that carries i
 kind: rule
 scope: engine
 status: host-proven
-commits: []
+commits: [c0e8bf00]
 files: [src/core/linker.cpp, src/core/linker.h, src/core/particle_life.cpp, src/core/particle_life.h, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
