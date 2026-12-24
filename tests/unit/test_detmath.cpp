@@ -129,3 +129,17 @@ TEST(ue_int_conversion_is_defined_for_nonfinite_and_overflow) {
     CHECK_EQ(amr::ue_round(nan), 0);
     CHECK_EQ(amr::ue_round(1.5f), 2);
 }
+
+// The checksum is of the table that the instructions of the PC (0x0116e630) leave on a real x86 processor in 53 bits.
+TEST(ue_sine_table_is_the_one_of_the_pc) {
+    const auto& math = amr::UeMath::get();
+    uint64_t hash = 14695981039346656037ull;
+    for (float v : math.sin_tab) {
+        uint32_t bits = 0;
+        std::memcpy(&bits, &v, 4);
+        hash = (hash ^ bits) * 1099511628211ull;
+    }
+    CHECK_EQ(hash, 0xe6f440501db56a65ull);
+    CHECK_EQ(math.sin_u(16384), 1.f);
+    CHECK_EQ(math.cos_u(32768), -1.f);
+}

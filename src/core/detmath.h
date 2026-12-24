@@ -36,6 +36,7 @@ inline float sqrt(float x) { return std::sqrt(x); }
 inline double sqrt(double x) { return std::sqrt(x); }
 inline float sin(float x) { return std::sin(x); }
 inline float cos(float x) { return std::cos(x); }
+inline double sin_double(double x) { return std::sin(x); }
 inline float tan(float x) { return std::tan(x); }
 inline float asin(float x) { return std::asin(x); }
 inline float acos(float x) { return std::acos(x); }
@@ -59,6 +60,8 @@ double sqrt(double x);
 #endif
 float sin(float x);
 float cos(float x);
+// For tables that are filled once. Not an overload: a caller with a double must not get it by accident.
+double sin_double(double x);
 float tan(float x);
 float asin(float x);
 float acos(float x);
