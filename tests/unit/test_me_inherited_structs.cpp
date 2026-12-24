@@ -278,13 +278,29 @@ TEST(me_inherited_structs_of_a_session_equal_the_pc) {
 #ifdef AMR_TEST_SWITCHES
     if (const char* fault = std::getenv("ME_TEST_SWITCH")) CHECK(test_switch::set(fault));
 #endif
-    Sp01VitaSession session;
-    Sp01VitaOptions options;
+    vita::Sp01VitaSession session;
+    vita::Sp01VitaOptions options;
     options.root = data;
     options.stage = stage;
     options.language = "FRA";
     std::string why;
     if (!session.boot(options, why) || !session.start(why)) throw std::runtime_error(why);
+    if (const char* to = std::getenv("ME_STRUCT_DUMP")) {
+        // Every member of every struct, to compare two processes: with the fault and without.
+        std::ofstream out(to);
+        const auto write = [&](auto&& self, const std::string& key, const Struct* s, const uint8_t* at) -> void {
+            for (const Property* p : s->all_props) {
+                if (!p) continue;
+                const auto name = key + "." + names().str(p->name);
+                if (p->pk != PropKind::Struct) out << name << '\t' << text({p, at + p->offset}) << '\n';
+                else if (const Struct* inner = prop_struct_type(p)) self(self, name, inner, at + p->offset);
+            }
+        };
+        for (const Object* o : session.story().scene.world.linker().objects())
+            for (const Property* p : o && o->props && o->cls ? o->cls->all_props : std::vector<Property*>{})
+                if (p && p->pk == PropKind::Struct && prop_struct_type(p))
+                    write(write, names().str(o->cls->name) + "\t" + o->path() + "\t" + names().str(p->name), prop_struct_type(p), o->props + p->offset);
+    }
     const auto now = compare_live(session.story().scene.world.linker(), live, true);
     CHECK(now.rows > now.absent);
     CHECK_EQ(now.different, 0u);

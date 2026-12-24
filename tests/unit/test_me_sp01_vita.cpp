@@ -10092,6 +10092,78 @@ TEST(me_edge_a_policemans_blow_hits_as_on_the_pc) {
     CHECK_EQ(aside.health, 40);
 }
 
+// What a living policeman takes from his gun when he aims: shots of a burst and pause after it, near, mid and far. Values
+// of the running PC game (pc-live.tsv). ME_TEST_SWITCH=structs_lose_inherited turns the case red.
+TEST(me_policemen_pause_between_bursts_as_on_the_pc) {
+    const char *data = std::getenv("ME_SP01_DATA"), *edge = std::getenv("ME_SP01_STAGE"), *flight = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !edge || !flight) return amrtest::skip("set ME_SP01_DATA, ME_SP01_STAGE and ME_FLIGHT_STAGE");
+#ifdef AMR_TEST_SWITCHES
+    if (const char* fault = std::getenv("ME_TEST_SWITCH")) CHECK(test_switch::set(fault));
+#endif
+    struct Burst { int least, most; float shortest, longest; };
+    const auto check = [](World& w, Object* bot, const char* gun, const Burst (&pc)[3]) {
+        auto* weapon = w.get_object(bot, "MyWeapon");
+        CHECK(weapon && names().str(weapon->cls->name) == gun);
+        std::printf("    %s, %s:\n", bot->path().c_str(), weapon ? names().str(weapon->cls->name).c_str() : "no gun");
+        const auto number = [&](const char* name) { return apt::property(bot, name).as<int32_t>(PropKind::Int); };
+        bool seen[3]{};
+        for (float distance = 200; distance < 12000; distance += 200) {
+            w.set_byte(bot, "FiringMood", 1);
+            w.event_parms(bot, "SetAIFiringState", [&](Function* fn, uint8_t* args) {
+                for (Property* p : fn->own_props) {
+                    if (!(p->prop_flags & CPF_Parm)) continue;
+                    if (p->pk == PropKind::Byte) args[p->offset] = 0;
+                    const float squared = distance * distance;
+                    if (p->pk == PropKind::Float) std::memcpy(args + p->offset, &squared, 4);
+                }
+            });
+            const int range = w.get_byte(bot, "FiringRange");
+            if (range > 2 || seen[range]) continue;
+            seen[range] = true;
+            const Burst now{number("CurrentBurstMin"), number("CurrentBurstMax"), w.get_float(bot, "BurstDelayMin"), w.get_float(bot, "BurstDelayMax")};
+            const auto& want = pc[range];
+            std::printf("      %s: %d-%d shots, pause %.2f-%.2f s (PC %d-%d, %.2f-%.2f)\n", range == 0 ? "near" : range == 1 ? "mid" : "far", now.least,
+                        now.most, double(now.shortest), double(now.longest), want.least, want.most, double(want.shortest), double(want.longest));
+            CHECK_EQ(now.least, want.least);
+            CHECK_EQ(now.most, want.most);
+            CHECK_NEAR(now.shortest, want.shortest, 1e-4f);
+            CHECK_NEAR(now.longest, want.longest, 1e-4f);
+        }
+        CHECK(seen[0] && seen[1] && seen[2]);
+    };
+    {
+        Sp01VitaSession session;
+        Sp01VitaOptions options;
+        options.root = data;
+        options.stage = edge;
+        options.language = "FRA";
+        std::string why;
+        if (!session.boot(options, why) || !session.start(why) || !session.advance_to_playable_start(why) ||
+            !session.resume_checkpoint("Cops", why)) throw std::runtime_error(why);
+        FlightLift game{session};
+        game.ticks(60);
+        Object* cop = nullptr;
+        for (auto* o : game.w.actors())
+            if (!cop && o && game.w.is_live(o) && o->cls->name == names().make("TdBotPawn_PatrolCop")) cop = o;
+        if (!cop) throw std::runtime_error("no policeman");
+        check(game.w, cop, "TdWeapon_Pistol_Colt1911", {{1, 1, .3f, .5f}, {1, 1, .5f, 1.f}, {1, 1, 1.f, 1.5f}});
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, flight, "01bPlaza_Tunnels");
+    FlightLift game{session};
+    auto& w = game.w;
+    game.ticks(5);
+    for (auto* o : w.kismet()->find_seq_objects_by_class(w.kismet()->game_sequence(w.world_info()),
+             w.linker().find_class("TdGame.SeqAct_TdActorFactory"), true))
+        if (o->path() == "Escape_St1-Plaza_Spt.TheWorld.PersistentLevel.Main_Sequence.SeqAct_TdActorFactory_4") CHECK(w.kismet()->activate_input(o, 0));
+    game.ticks(30);
+    Object* scar = nullptr;
+    for (auto* bot : game.policemen())
+        if (auto* gun = w.get_object(bot, "MyWeapon"); !scar && gun && gun->cls->name == names().make("TdWeapon_AssaultRifle_FNSCARL")) scar = bot;
+    if (!scar) throw std::runtime_error("no FNSCARL");
+    check(w, scar, "TdWeapon_AssaultRifle_FNSCARL", {{6, 9, .3f, .8f}, {3, 6, .5f, 1.f}, {2, 4, 1.f, 2.f}});
+}
+
 // The PC opens the map again to resume a checkpoint, so its clock starts at zero. A reload after a death goes on in the
 // same world. At "Cops" she falls 7.8 m at once: the game lets her roll without a button in the first 1.2 s of a world.
 TEST(me_sp01_a_resumed_checkpoint_starts_the_clock_at_zero) {
