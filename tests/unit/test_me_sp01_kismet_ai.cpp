@@ -1632,6 +1632,61 @@ TEST(me_sp01_bot_heading_follows_a_set_rotation) {
     });
 }
 
+// 00EFE520. A policeman who walks backwards into a wall gives up that walk (TdAIController.NotifyHitWall). He does not when he
+// walks forward, nor when the wall is beside his way: AIController.MinHitWall is -0.5.
+TEST(me_a_policeman_who_backs_into_a_wall_gives_up_the_walk) {
+    struct Case { int action; float side; bool given_up; };
+    for (const Case c : {Case{2, 0, true}, Case{0, 0, false}, Case{2, 900, false}}) patrol_case([&](World& w, sp01::Session& s, Object*) {
+        CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
+        patrol_ticks(s, 7 + kSetup);
+        auto* pawn = w.get_object(pt2(w, 8521), "ObjValue");
+        auto* bot = w.get_object(pawn, "Controller");
+        Object* owner = nullptr;
+        for (auto* a : w.actors())
+            if (!owner && a && w.get_bool(a, "bWorldGeometry") && w.get_bool(a, "bCollideActors") && !w.get_bool(a, "bDeleteMe")) owner = a;
+        if (!pawn || !bot || !owner) throw std::runtime_error("missing patrol bot");
+        const auto from = w.get_vec(pt2(w, 7717), "Location");
+        const auto half = actor_shape(w, pawn).half_extent;
+        GeometryCollisionWorld scene;
+        scene.geometry.add_box({from.x, from.y, from.z - half.z - 7.f}, {3000, 3000, 5}, owner, nullptr, CollisionSource::Box);
+        scene.geometry.add_box({from.x + half.x + 45.f, from.y, from.z}, {5, 3000, 500}, owner, nullptr, CollisionSource::Box);
+        scene.geometry.finalize();
+        struct Restore {
+            CollisionWorld* prev = collision_world();
+            ~Restore() { set_collision_world(prev); }
+        } restore;
+        set_collision_world(&scene);
+        const float length = std::sqrt(300.f * 300.f + c.side * c.side);
+        const Vec3 way{300.f / length, c.side / length, 0};
+        w.set_vec(pawn, "Location", from);
+        w.set_vec(pawn, "Velocity", {way.x * 300.f, way.y * 300.f, 0});
+        w.set_byte(pawn, "CurrentWalkingState", 2);
+        w.set_vec(pawn, "DirectionOfMovement", way);
+        w.set_byte(pawn, "MovementState", 1);
+        w.set_byte(pawn, "Physics", 1);
+        w.set_bool(pawn, "bAIIgnoreMoveInput", false);
+        w.set_object(bot, "PathLimits", nullptr);
+        w.set_byte(bot, "CurrentAdvanceAction", uint8_t(c.action));
+        const Vec3 point{from.x + 300.f, from.y + c.side, from.z};
+        CHECK(w.event_parms(bot, "MoveTo", [&](Function* fn, uint8_t* args) {
+            std::memcpy(args + fn->find_prop(names().make("NewDestination"))->offset, &point, sizeof point);
+        }, {}, true));
+        CHECK(bot_query<int32_t>(w, bot, "InLatentExecution", 501));
+        bool walks = true, lowered = false;
+        for (int i = 0; i < 12 && walks; ++i) {
+            tick_pawn(w, pawn, 1.f / 30.f);
+            for (const auto& step : pawn_movement_info(pawn).moves) lowered |= step.delta.x == 0 && step.delta.z == -w.get_float(pawn, "MaxStepHeight");
+            walks = bot_query<int32_t>(w, bot, "InLatentExecution", 501) != 0;
+        }
+        const auto at = w.get_vec(pawn, "Location");
+        std::printf("    action %d side %.0f: went %.1f %.1f %.1f, walks %d, lowered %d\n", c.action, double(c.side), double(at.x - from.x),
+                    double(at.y - from.y), double(at.z - from.z), int(walks), int(lowered));
+        CHECK(at.x - from.x > 30.f);  // he met the wall
+        CHECK_EQ(walks, !c.given_up);
+        CHECK_EQ(lowered, c.action == 0);  // 00EFEF3E: the step that met the wall comes down, unless the controller took it
+    });
+}
+
 TEST(me_sp01_bot_latent_motion) {
     patrol_case([](World& w, sp01::Session& s, Object* player) {
         CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
