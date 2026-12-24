@@ -245,6 +245,20 @@ void me_offset_mesh_xy(World& w, Object* pawn, Vec3 offset, bool world_space) {
     }
 }
 
+// The PC asks for both events for every clip. The script of the sequence clears bCauseActorCeaseRelevant when it calls
+// the pawn, and the pawn passes the call on only for the clip of its move.
+void me_set_custom_anim_options(World& w, Object* slot, Object* sequence, bool root_motion, bool root_rotation) {
+    const auto options = [&](const char* field, uint8_t option) {
+        auto* p = w.prop_of(sequence, field);
+        if (p && p->pk == PropKind::Byte && p->size() == 3) std::memset(sequence->props + p->offset, option, 3);
+    };
+    options("RootBoneOption", root_motion ? 2 : 0);
+    options("RootRotationOption", root_rotation ? 2 : 1);
+    w.set_bool(sequence, "bCauseActorCeaseRelevant", true);
+    w.set_bool(sequence, "bCauseActorAnimEnd", true);
+    w.set_bool(slot, "bIsPlayingCustomAnim", true);
+}
+
 namespace {
 void set_target_mesh_z(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
     const float target = vm.get_float(f);
@@ -341,19 +355,8 @@ void play_custom_anim(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
         // SwingStrafe uses the same clip in reverse along the other side.
         if (rate < 0 && name == names().make("SwingStrafe") && w.get_float(seq, "CurrentTime") == 0.f)
             rt->set_position(seq, rt->playback_length(seq) * -rate, false);
-        const auto options = [&](const char* field, uint8_t option) {
-            auto* p = w.prop_of(seq, field);
-            if (p && p->pk == PropKind::Byte && p->size() == 3)
-                std::memset(seq->props + p->offset, option, 3);
-        };
         const bool active = component(w, pawn, "Mesh") == component(w, pawn, mesh);
-        options("RootBoneOption", motion && active ? 2 : 0);
-        options("RootRotationOption", rotation ? 2 : 1);
-        const auto state = w.get_byte(pawn, "MovementState");
-        if (motion && active && (state == 21 || state == 29))
-            w.set_bool(seq, "bCauseActorCeaseRelevant", true);
-        w.set_bool(seq, "bCauseActorAnimEnd", true);
-        w.set_bool(node, "bIsPlayingCustomAnim", true);
+        me_set_custom_anim_options(w, node, seq, motion && active, rotation);
     };
     play(slots[type].first, "Mesh1p");
     play(slots[type].third, "Mesh3p");
@@ -2775,7 +2778,7 @@ void MeParkourInput::apply_root_motion(World& w, Object* pawn) {
         // the missing slot delta, in the PC rig's (+Z forward, -Y up) axes.
         const auto v = w.get_vec(mesh, "RootMotionVelocity");
         if (balance_fall && !w.get_bool(node, "bPlaying") && w.get_bool(node, "bCauseActorCeaseRelevant"))
-            w.event(node, "OnCeaseRelevant");  // TdMove_Balance schedules GoIntoFalling.
+            w.event(node, "OnCeaseRelevant");  // TdMove_Balance schedules GoIntoFalling. The event clears the flag.
         if (balance_fall && (v.x || v.y || v.z)) return;
         // LadderEnterTop's translation stays in its starting frame as the
         // root turns the pawn through 180 degrees to face the ladder.
@@ -2817,8 +2820,9 @@ void MeParkourInput::apply_root_motion(World& w, Object* pawn) {
     }
     // The slot player dispatches OnAnimEnd. The pawn's separate root-motion
     // callback also checks the active mesh and sequence before reversing grip.
-    if ((state == 60 || state == 25) && !w.get_bool(node, "bPlaying"))
-        w.call_with_object(pawn, names().make("OnCeaseRelevantRootMotion"), node, "OnCeaseRelevantRootMotion");
+    // The event clears the flag, so the loss of weight does not call it again.
+    if ((state == 60 || state == 25) && !w.get_bool(node, "bPlaying") && w.get_bool(node, "bCauseActorCeaseRelevant"))
+        w.event(node, "OnCeaseRelevant");
 }
 
 namespace {
