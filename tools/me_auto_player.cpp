@@ -92,6 +92,7 @@ class WrongGame {
             auto* pawn = w.get_object(a,"Pawn");
             const auto* health = pawn && w.is_live(pawn) ? number(w,pawn,"Health") : nullptr;
             if (!health || *health <= 0 || !number(w,w.get_object(pawn,"Weapon"),"AmmoCount")) continue;
+            if (w.bot_in_setup(pawn)) continue;  // his controller does not tick yet, so a missed tick would change nothing
             if (!timer || first_timer(w,a)) return a;
         }
         return nullptr;
@@ -105,7 +106,7 @@ public:
     }
     void before(World& w, int frame) {
         if (tick < 0 || frame < tick || !is("skip")) return;
-        if ((skipped = guard(w,false))) w.set_bool(skipped,"bTickIsDisabled",true);
+        if ((skipped = guard(w,true))) w.set_bool(skipped,"bTickIsDisabled",true);
     }
     void after(World& w, int frame) {
         if (tick < 0 || frame < tick) return;
