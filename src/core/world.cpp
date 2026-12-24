@@ -1821,6 +1821,8 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
     // Keep the viewport dispatch for other game profiles and for local
     // input drivers without a controller in this frame's actor snapshot.
     if (!player_dispatched && local_player_) dispatch_player();
+    // The physics scene steps after the actors (PC 0x00ac2da0, called at 0x00b5bba6).
+    if (vm_.me_state && vm_.me_state->rigid_bodies.size()) vm_.me_state->rigid_bodies.step(*this, dt);
     {
         perf::RootZone<perf::RootAnimTree> root;
         perf::Zone z(perf::kAnimTree);
