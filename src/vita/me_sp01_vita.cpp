@@ -1715,6 +1715,7 @@ bool Sp01VitaSession::boot(const Sp01VitaOptions& options, std::string& error) {
             throw std::runtime_error("wrong chapter startup manifest");
         if (zone_texture_dir(0).empty()) throw std::runtime_error("invalid chapter texture directory");
         sp01::boot(runtime_, options.root, first + "/plain", levels_, options.language);
+        runtime_.vm->set_strict(options.strict_scripts);
         if (!read_me_post(runtime_.linker, chapter_->persistent, post_, error)) return false;
         story_ = std::make_unique<sp01::Session>(runtime_);
         audio_.set_heard(options.heard);

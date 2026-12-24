@@ -943,8 +943,9 @@ void Vm::call(Object* self, Function* fn, uint8_t* parms, bool native_buffer) {
     if (fn->func_flags & FUNC_Native) {
         NativeFn nf = native_of(fn);
         if (!nf) {
-            missing_.insert(fn->path());
-            fail(nullptr, "native not implemented: " + fn->path());
+            missing_native(nullptr, fn);
+            if (auto* p = fn->return_prop) zero_result(p, 0, parms + p->offset);
+            return;
         }
         Frame f;
         if (perf::on) perf::bump(perf::kVmFrames);
@@ -1015,8 +1016,8 @@ void Vm::call(Object* self, Function* fn, uint8_t* parms, bool native_buffer) {
 void Vm::call_native(Frame& caller, Object* self, Function* fn, uint8_t* result) {
     NativeFn nf = native_of(fn);
     if (!nf) {
-        missing_.insert(fn->path());
-        fail(&caller, "native not implemented: " + fn->path());
+        missing_native(&caller, fn);
+        return answer_nothing(caller, self, fn, result);
     }
     ++stats_.native_calls;
     if (perf::on) perf::bump(perf::kNativeCalls);
@@ -1301,7 +1302,7 @@ void Vm::step_native(Frame& f, Object* ctx, uint8_t* result) {
         idx = ((t - EX_ExtendedNative) << 8) | f.code[f.ip++];
     }
     NativeFn nf = idx < int(by_index_.size()) ? by_index_[size_t(idx)] : nullptr;
-    if (!nf) missing_indexed_native(f, idx);
+    if (!nf) return missing_indexed_native(f, ctx, idx, result);
     ++stats_.native_calls;
     const bool profiling = perf::on;
     if (profiling) perf::bump(perf::kNativeCalls);
@@ -1930,11 +1931,43 @@ void Vm::copy_struct_member(Frame& f, Object* ctx, uint8_t* result,
     prop_addr = nullptr;
 }
 
-void Vm::missing_indexed_native(Frame& f, int index) {
+void Vm::missing_indexed_native(Frame& f, Object* self, int index, uint8_t* result) {
     auto it = lk_.natives_by_index().find(index);
-    std::string what = it != lk_.natives_by_index().end() ? it->second->path() : std::to_string(index);
-    missing_.insert(what);
-    fail(&f, "native not implemented: " + what);
+    if (it == lk_.natives_by_index().end()) {
+        missing_.insert(std::to_string(index));
+        fail(&f, "native not implemented: " + std::to_string(index));  // nobody knows its arguments
+    }
+    missing_native(&f, it->second);
+    answer_nothing(f, self, it->second, result);
+}
+
+void Vm::missing_native(const Frame* f, const Function* fn) {
+    missing_.insert(fn->path());
+    if (strict_) fail(f, "native not implemented: " + fn->path());
+    if (absent_at_ != now) {
+        absent_at_ = now;
+        absent_calls_ = 0;
+    }
+    if (++absent_calls_ <= kAbsentCalls) return;
+    absent_calls_ = 0;
+    fail(f, "the script waits for " + fn->path());
+}
+
+// Takes the arguments of the call, so that the script goes on behind them. An out parameter keeps
+// its value and the result is zero.
+void Vm::answer_nothing(Frame& f, Object* self, const Function* fn, uint8_t* result) {
+    if (!f.parm_buffer) {
+        for (Property* p : fn->own_props) {
+            if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm)) continue;
+            if (f.ip >= f.code_size || f.code[f.ip] == EX_EndFunctionParms) break;
+            Temp unused(p, p->size());
+            step(f, f.object, unused.data());
+        }
+        finish(f);
+    }
+    if (result && fn->return_prop) zero_result(fn->return_prop, 0, result);
+    // State code goes on at the next tick: a loop that waits there must not hold this one.
+    if (&f == state_frame_ && self) state_of(self).latent = [](float) { return true; };
 }
 
 void Vm::missing_virtual(Frame& f, Object* self, Name name) {

@@ -334,6 +334,18 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.assertNotIn(path + "flight.route", self.ftp.files)
         self.assertEqual(self.ftp.writes[-1], path + "build.receipt")
 
+    def test_a_run_with_a_script_error_is_a_failure(self):
+        quick, work, plan = self.trial_fixture()
+        self.play_trial(quick, work, plan, "base")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.play_trial(quick, work, plan, "trial", (), b"script error: native not implemented: A.B.C\n" * 2)
+        stats = quick.read(work / "runs" / plan["id"] / "trial" / "numbers.json")
+        self.assertEqual(stats["result"], "script")
+        self.assertEqual(stats["script_errors"], ["native not implemented: A.B.C"])
+        self.assertIn("FAILED trial: script error: native not implemented: A.B.C\n", out.getvalue())
+        self.assertIn("Do not count", out.getvalue())
+
     def test_trial_switches_leave_with_the_run_that_asked_for_them(self):
         quick, work, plan = self.trial_fixture()
         path = "ux0:/data/me/"

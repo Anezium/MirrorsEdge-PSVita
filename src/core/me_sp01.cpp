@@ -2400,8 +2400,9 @@ bool Session::tick(const PadSample& pad) {
 
 bool Session::player_view(PlayerCameraPOV& view, std::string& error) const {
     auto& w = scene.world;
-    if (!w.event_errors().empty()) error = w.event_errors().begin()->first;
-    else if (!w.vm().missing_natives().empty()) error = "missing " + *w.vm().missing_natives().begin();
+    const bool strict = w.vm().strict();
+    if (strict && !w.event_errors().empty()) error = w.event_errors().begin()->first;
+    else if (strict && !w.vm().missing_natives().empty()) error = "missing " + *w.vm().missing_natives().begin();
     else if (auto failures = take_native_export_errors(); !failures.empty()) error = failures.front();
     else if (!player_ || w.local_player() != player_.get() || !player_->camera_pov(&view) ||
              !std::isfinite(near_clip()) || near_clip() <= 0) error = "invalid story camera";
