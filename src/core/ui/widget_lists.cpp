@@ -313,6 +313,12 @@ std::string cell_text(Runtime& r, Object* o, ListState& state, int32_t i, int32_
     if (!state.cells[size_t(i)][size_t(c)].parsed) prepare(r, o, state, i);
     return free_text(state.cells[size_t(i)][size_t(c)]);
 }
+std::u16string wide_text(Runtime& r, Object* o, ListState& state, int32_t i, int32_t c) {
+    cell_text(r, o, state, i, c);  // reads the markup
+    std::u16string out;
+    for (const auto& node : state.cells[size_t(i)][size_t(c)].source) out += node.text;
+    return out;
+}
 bool scene_shown(Runtime& r, Object* o) {
     auto* scene = scene_of(r, o);
     return scene && scene_flag(scene, r.impl().fields.pre_rendered);
@@ -329,8 +335,12 @@ void sort_rows(Runtime& r, Object* o, ListState& state, const Source& from) {  /
     if (order.secondary >= columns) order.secondary = -1;
     order.reverse[0] = r.world.get_bool(sorter, "bReversePrimarySorting");
     order.reverse[1] = r.world.get_bool(sorter, "bReverseSecondarySorting");
+    // The texts as they show, with what their markup stands for.
+    std::vector<std::vector<std::u16string>> texts(list.rows.size());
+    for (int32_t i = 0; i < list.count(); ++i)
+        for (int32_t c = 0; c < columns; ++c) texts[size_t(i)].push_back(wide_text(r, o, state, i, c));
     const auto text = [&](int32_t i, int32_t c) {
-        return c < 0 ? std::u16string() : state.cells[size_t(i)][size_t(c)].value;
+        return c < 0 ? std::u16string() : texts[size_t(i)][size_t(c)];
     };
     const int32_t column[] = {order.primary, order.secondary};
     for (int i = 0; i < 2; ++i) order.kind[i] = list_kind(text(0, column[i]));
@@ -344,6 +354,7 @@ void sort_rows(Runtime& r, Object* o, ListState& state, const Source& from) {  /
     list_sort(list.count(), compare, [&](int32_t a, int32_t b) {
         std::swap(list.rows[size_t(a)], list.rows[size_t(b)]);
         std::swap(state.cells[size_t(a)], state.cells[size_t(b)]);
+        std::swap(texts[size_t(a)], texts[size_t(b)]);
     });
     const int32_t top = list.top;
     list.sorted(chosen, scene_shown(r, o));

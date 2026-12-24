@@ -2,6 +2,8 @@
 // "[TdGame.UIDataStore_TdGameData] ElementProviderTypes=(ProviderTag="TdMaps",...)" names a class, and each
 // section "[SP01a UIDataProvider_TdMaps]" of its configuration is one row.
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
@@ -49,6 +51,7 @@ std::string text_of(const apt::Value& value) {
 
 // One row: its properties by name.
 class Resource : public Provider {
+public:
     static bool shown(const Property* p) { return p->pk != PropKind::Array && p->pk != PropKind::Delegate; }
 
     void fields(Runtime&, Object* self, std::vector<Field>& out) const override {  // 00ccdde0
@@ -159,10 +162,172 @@ public:
     }
 };
 
+// ---- the races ----
+
+// 012d9ae0
+std::string race_time(float seconds) {
+    seconds = std::fabs(seconds);
+    const int32_t whole = int32_t(seconds);
+    char text[48];
+    std::snprintf(text, sizeof text, "%02d:%02d:%02d", whole / 60, whole % 60,
+                  int(std::lrintf(float((double(seconds) - whole) * 100.0))));
+    return text;
+}
+
+// A row of the race menus: UIDataProvider_TdTimeTrialStretch and UIDataProvider_TdLevelRaceStretch.
+class Stretch : public Resource {
+    bool trial_;
+
+public:
+    explicit Stretch(bool trial) : trial_(trial) {}
+    void fields(Runtime& rt, Object* self, std::vector<Field>& out) const override {  // 0128c990, 0128c8c0
+        Resource::fields(rt, self, out);
+        out.push_back({"FormattedQualifyingTime", FieldType::Property, {}});
+        out.push_back({"FriendlyNameWLock", FieldType::Property, {}});
+        if (trial_) out.push_back({"Image", FieldType::Property, {}});
+    }
+    bool cell(Runtime& rt, Object* self, const std::string& field, int32_t row, Name tag, FieldValue& out) const override;  // 0129cb10, 0128a6f0
+};
+
 class TimeTrials : public Resources {
+    static const Object* result_of(const Object* self) {
+        const auto* online = apt::property(self, "TTOnlineResult").object();
+        return online ? online : apt::property(self, "TTOfflineResult").object();
+    }
+    static std::string number(const apt::Value& data, const char* name) {
+        return std::to_string(data.field(name).as<int32_t>(PropKind::Int));
+    }
+    // What a TTData or a TTDataLight says. False without such data.
+    static bool of_data(Runtime& rt, const apt::Value& data, const std::string& field, FieldValue& out) {
+        if (!data.data) return false;
+        out.type = FieldType::Property;
+        out.set = true;
+        if (same_text(field, "PlayerName")) out.text = text_of(data.field("PlayerName"));
+        else if (same_text(field, "TotalRating")) out.text = number(data, "TotalRating");
+        else if (same_text(field, "TotalTime")) {
+            const float time = data.field("TotalTime").as<float>(PropKind::Float);
+            out.text = time < 3599.99f ? race_time(time) : rt.localize("TdTimeTrial", "UndefinedTime", "TdGameUI");
+        }
+        return true;
+    }
+    // 012979c0. The first of the records that this run has beaten.
+    static bool special(Runtime& rt, Object* self, const std::string& markup, FieldValue& out) {
+        std::string rest = markup, first;
+        if (cut_provider(rest, first)) cut_index(first);
+        if (const auto* result = first.find("Result") != std::string::npos ? result_of(self) : nullptr) {
+            static const struct { const char *flag, *text, *record, *data; } beaten[] = {
+                {"bBeatWorldRecord", "WorldWinText", "WorldRecord", "WorldsBest"},
+                {"bBeatWorldMonthlyRecord", "WorldMonthlyWinText", "WorldRecord", "WorldsMonthlyBest"},
+                {"bBeatWorldWeeklyRecord", "WorldWeeklyWinText", "WorldRecord", "WorldsWeeklyBest"},
+                {"bBeatFriendsRecord", "FriendWinText", "FriendRecord", "FriendsBest"},
+                {"bBeatPersonalRecord", "PersonalWinText", "OldRecord", "OldPlayerBest"},
+                {"bBeatTargetTime", "TargetWinText", "TargetRecord", "TargetTime"},
+                {nullptr, nullptr, "TargetRecord", "TargetTime"}};
+            const auto* best = beaten;
+            while (best->flag && !apt::property(result, best->flag).flag()) ++best;
+            if (same_text(first, "ResultString") || same_text(first, "ResultTimeDesc")) {
+                const char* key = same_text(first, "ResultString") ? best->text : best->record;
+                if (key) out.text = rt.localize("TdNewRecord", key, "TdGameUI"), out.set = true;
+                return true;
+            }
+            static const std::pair<const char*, const char*> datas[] = {
+                {"TargetResult", "TargetTime"}, {"WorldsBestResult", "WorldsBest"}, {"FriendsBestResult", "FriendsBest"},
+                {"PlayerBestResult", "OldPlayerBest"}, {"OldRecordResult", nullptr}, {"CurrentResult", "CurrentTime"}};
+            for (const auto& [name, data] : datas)
+                if (same_text(first, name)) return of_data(rt, apt::property(result, data ? data : best->data), rest, out);
+            return false;
+        }
+        if (first.find("Result") != std::string::npos) return false;
+        if (first.find("TimeData") != std::string::npos) {
+            const auto all = apt::property(self, "ProviderData");
+            const int32_t now = get_int(self, "CurrentStretchId");
+            if (now >= all.field("PlayerBest").array().num) return false;
+            for (const auto& [name, data] : {std::pair("PlayerBestTimeData", "PlayerBest"), std::pair("WorldBestTimeData", "WorldsBest"),
+                                             std::pair("FriendBestTimeData", "FriendsBest")})
+                if (same_text(first, name)) return of_data(rt, all.field(data).element(now), rest, out);
+            return false;
+        }
+        if (!same_text(first, "CurrentTrack")) return false;
+        std::string tag;
+        cut_provider(rest, tag);
+        const auto* rows = rows_of(self, tag);
+        const int32_t row = get_int(self, "CurrentStretchProviderIndex");
+        if (tag.empty() || rest.empty() || !rows || row < 0 || size_t(row) >= rows->size()) return false;
+        auto* one = rows->at(size_t(row));
+        return provider(one).cell(rt, one, tag, row, names().make_split(rest), out);
+    }
+
 public:
     bool sorts(const std::string& field) const override { return !same_text(field, "TdLevelRaceStretches"); }  // 01297960
+    bool parse(Runtime& rt, Object* self, const std::string& markup, Target& out) const override {
+        std::string rest = markup, first;
+        cut_provider(rest, first);
+        if (first.find("Result") == std::string::npos && first.find("TimeData") == std::string::npos && !same_text(first, "CurrentTrack"))
+            return Resources::parse(rt, self, markup, out);
+        out = {self, markup, -1};
+        return true;
+    }
+    bool get(Runtime& rt, Object* self, const std::string& field, int32_t index, FieldValue& out) const override {
+        return special(rt, self, field, out) || Resources::get(rt, self, field, index, out);
+    }
+
+    static const Object* row(const Object* self, Name tag, int32_t index) {
+        const auto* rows = rows_of(self, names().str(tag));
+        return rows && index >= 0 && size_t(index) < rows->size() ? rows->at(size_t(index)) : nullptr;
+    }
+    static int32_t id_of(const Object* self, Name stretch) {  // 01286340
+        const auto all = apt::property(self, "StretchIdMapping");
+        for (int32_t i = 0; i < all.array().num; ++i)
+            if (all.element(i).as<Name>(PropKind::Name) == stretch) return i;
+        return -1;
+    }
+    static Name name_of(const Object* row) { return apt::property(row, "StretchNameId").as<Name>(PropKind::Name); }
 };
+
+// 0129c960: the bit of the race in the setting 1150 of the player.
+bool race_open(Runtime& rt, const Object* row) {
+    auto* store = find_store(rt.stores, "OnlinePlayerData");
+    auto* shown = store ? rt.world.get_object(store, "ProfileProvider") : nullptr;
+    auto* profile = shown ? rt.world.get_object(shown, "Profile") : nullptr;
+    const auto* races = find_store(rt.stores, "TdTimeTrialData");
+    float value = 0.f;
+    if (!profile || !races || !setting_number(profile, 1150, value)) return false;
+    return (uint32_t(int32_t(value)) >> (uint32_t(TimeTrials::id_of(races, TimeTrials::name_of(row)) - 1) & 31u) & 1u) != 0;
+}
+
+bool Stretch::cell(Runtime& rt, Object* self, const std::string& field, int32_t row, Name tag, FieldValue& out) const {
+    const auto name = names().str(tag);
+    const auto say = [&](const std::string& text) {
+        out.type = FieldType::Property;
+        out.text = text;
+        return out.set = true;
+    };
+    const auto time = [&](const char* which) { return apt::property(self, which).as<float>(PropKind::Float); };
+    if (same_text(name, "FormattedQualifyingTime")) return say(race_time(time("QualifyingTime")));
+    if (same_text(name, "FriendlyNameWLock")) {
+        if (!Resource::cell(rt, self, field, row, names().make("FriendlyName"), out)) return false;
+        if (trial_ && !race_open(rt, self)) out.text += " <Strings:TdGameUI.TdSymbols.Locked>";
+        return true;
+    }
+    if (trial_ && same_text(name, "Image")) {
+        if (auto* images = find_store(rt.stores, "Images"))
+            if (const auto& ops = rt.store_ops(images); ops.get) ops.get(rt, images, get_text(self, "ImageMarkup"), out);
+        return true;
+    }
+    if (!trial_ || !same_text(name, "StretchFlags")) return Resource::cell(rt, self, field, row, tag, out);
+    auto* races = find_store(rt.stores, "TdTimeTrialData");
+    if (!races) return say("Editor");
+    const auto best = apt::property(races, "ProviderData").field("AllPersonalBestTimes").element(
+        TimeTrials::id_of(races, TimeTrials::name_of(self)));
+    if (!best.data) return say("Error");
+    const float mine = best.as<float>(PropKind::Float);
+    const char* sign = mine < 0.f                    ? "Locked"
+                       : mine < time("Rating3Time") ? "Star_3"
+                       : mine < time("Rating2Time") ? "Star_2"
+                       : mine < time("Rating1Time") ? "Star"
+                                                    : "UnLocked";
+    return say(std::string("<Strings:TdGameUI.TdSymbols.") + sign + ">");
+}
 
 // ---- the maps of the story ----
 
@@ -676,6 +841,40 @@ GAME(SetActiveSubObjective) {  // 012997b0
     update_objectives(*vm.world, self, names().str(field));
 }
 
+// The races: a row, the number of a race over both lists, and its map.
+GAME(StretchId) {  // 01298650
+    const int32_t index = vm.get_int(f);
+    const Name tag = vm.get_name(f);
+    vm.finish(f);
+    const auto* row = TimeTrials::row(self, tag, index);
+    if (r) put_int(r, row ? TimeTrials::id_of(self, TimeTrials::name_of(row)) : -1);
+}
+GAME(StretchIdOfName) {  // 01286340
+    const Name name = vm.get_name(f);
+    vm.finish(f);
+    if (r) put_int(r, TimeTrials::id_of(self, name));
+}
+GAME(StretchRow) {  // 01298730
+    const int32_t id = vm.get_int(f);
+    const Name tag = vm.get_name(f);
+    vm.finish(f);
+    int32_t found = -1;
+    const auto wanted = apt::property(self, "StretchIdMapping").element(id);
+    for (int32_t i = 0; wanted.data && found < 0; ++i) {
+        const auto* row = TimeTrials::row(self, tag, i);
+        if (!row) break;
+        if (TimeTrials::name_of(row) == wanted.as<Name>(PropKind::Name)) found = i;
+    }
+    if (r) put_int(r, found);
+}
+GAME(StretchMap) {  // 01298570
+    const int32_t index = vm.get_int(f);
+    const Name tag = vm.get_name(f);
+    vm.finish(f);
+    const auto* row = TimeTrials::row(self, tag, index);
+    TEXT(row ? get_text(row, "MapFileName") : std::string());
+}
+
 #undef TEXT
 #undef GAME
 
@@ -685,6 +884,8 @@ void add_resources(Runtime& rt) {
     provider_class("UIResourceDataProvider", std::make_unique<Resource>());
     provider_class("UIDataStore_GameResource", std::make_unique<Resources>());
     provider_class("UIDataStore_TdGameData", std::make_unique<GameData>());
+    provider_class("UIDataProvider_TdTimeTrialStretch", std::make_unique<Stretch>(true));
+    provider_class("UIDataProvider_TdLevelRaceStretch", std::make_unique<Stretch>(false));
     provider_class("UIDataStore_TdTimeTrialData", std::make_unique<TimeTrials>());
     provider_class("UIDataStore_TdStringList", std::make_unique<StringList>());
     provider_class("UIDataStore_TdUnlocksData", std::make_unique<Unlocks>());
@@ -706,6 +907,10 @@ void add_resources(Runtime& rt) {
         {"UIDataStore_TdGameObjectivesData.GetActiveSubObjective", ActiveSubObjective},
         {"UIDataStore_TdGameObjectivesData.SetActiveSubObjective", SetActiveSubObjective},
         {"TdUIScene_ControlsSettings.GetKeyBindingsData", KeyBindingsData},
+        {"UIDataStore_TdTimeTrialData.GetStretchId", StretchId},
+        {"UIDataStore_TdTimeTrialData.GetStretchIdFromName", StretchIdOfName},
+        {"UIDataStore_TdTimeTrialData.GetStretchProviderIndexFromId", StretchRow},
+        {"UIDataStore_TdTimeTrialData.GetStretchMapFilename", StretchMap},
         {"UIDataStore_TdStringList.FindStr", FindText},
         {"UIDataStore_TdStringList.GetFieldIndex", FieldIndex}};
     for (const auto& native : natives) rt.vm.register_native(std::string("TdGame.") + native.name, native.run);
