@@ -61,13 +61,13 @@ MeGroupActors me_group_actors(Object* op) {
             if (!apt::is_a(actor, "Actor")) continue;
             auto& actors = groups[desc];
             if (std::find(actors.begin(), actors.end(), actor) != actors.end()) continue;
-            // Keep the original first actor for non-skeletal groups. Player
-            // variables resolve separately at activation and never replace a rig.
-            if (actors.empty()) actors.push_back(actor);
-            else if (apt::is_a(actor, "SkeletalMeshActor") && !apt::is_a(actors.front(), "SkeletalMeshActor"))
-                actors.front() = actor;
-            else if (apt::is_a(actor, "SkeletalMeshActorMAT")) actors.insert(actors.begin(), actor);
-            else if (apt::is_a(actor, "SkeletalMeshActor")) actors.push_back(actor);
+            // 0x00e4f380 moves each actor of the group. Player variables resolve
+            // separately at activation and never replace a rig: a group with one
+            // keeps its rigs alone. No map has another actor in such a group.
+            const bool rig = apt::is_a(actor, "SkeletalMeshActor"), rigs = !actors.empty() && apt::is_a(actors.front(), "SkeletalMeshActor");
+            if (rigs && !rig) continue;
+            if (rig && !rigs) actors.clear();
+            actors.insert(apt::is_a(actor, "SkeletalMeshActorMAT") ? actors.begin() : actors.end(), actor);
         }
     }
     return groups;
