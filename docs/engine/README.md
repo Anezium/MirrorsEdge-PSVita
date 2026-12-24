@@ -163,7 +163,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 117)
+## Behaviour of the original engine (`rule`, 118)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -261,6 +261,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A pursuit helicopter can change its target between air nodes](rule-pursuit-helicopter.md) | game | host-proven | The pursuit helicopter could stay between the roofs for the rest of the chase after the pilot changed targets. |
 | [A running policeman leans into the curve](rule-policeman-leans-into-the-curve.md) | game | host-proven | A policeman who turned while he ran leaned to the outside of the curve. |
 | [A running policeman passes beside another one](rule-policeman-sidestep.md) | game | host-proven | A policeman who touched a colleague stopped against him, then started again. |
+| [A sniper aims with a point that searches, comes back and calibrates](rule-aim-point-of-a-sniper.md) | game | host-proven | The aim of a sniper did nothing. |
 | [A wall jump checks headroom on the free side of the wall](rule-wall-jump-clearance.md) | game | host-proven | A jump off a wall run can lose all upward speed beside a thin wall in Flight. |
 | [Faith's body follows her aim, her turns, her landings and her moves](rule-faith-pose-nodes.md) | game | host-proven | In a turn on the spot Faith's hips and feet turned with the view: her feet slid on the ground. |
 | [Faith's hands reach the weapon, the wall, the ledge and the place of the script](rule-hand-controls.md) | game | host-proven | Faith's left hand floated up to 7 units beside her rifle, and a policeman held his with one hand. |
