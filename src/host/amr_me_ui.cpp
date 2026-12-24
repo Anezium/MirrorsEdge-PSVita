@@ -41,7 +41,8 @@ namespace {
 const char* const kCode[] = {"Core", "Engine", "GameFramework", "IpDrv", "Ts", "Tp", "Fp", "TdGame"};
 const char* const kInterface[] = {"EngineFonts", "DefaultUISkin", "UI_Fonts_Final", "UI_Skins", "TdUIResources", "TdUI",
                                   "TdUI_FrontEnd",
-                                  "TdUI_InGame", "TdUI_InGame_Tutorial", "TdUI_Options"};
+                                  "TdUI_InGame", "TdUI_InGame_Tutorial", "TdUI_Options",
+                                  "TdUI_FrontEnd_TimeTrial", "TdUIResources_CheckpointImages", "TdMenuContent"};
 
 bool under(const Object* object, const Object* top) {
     for (; object; object = object->outer)
