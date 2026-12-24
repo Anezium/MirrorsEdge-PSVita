@@ -1201,3 +1201,4 @@ case('under_the_place', 0x1234660, 0x12347B5, 'src/core/me_path.cpp:out_of_reach
      stubs={0xF2E5B0: Stub('the event MoveUnreachable, empty in the scripts', 4, zero)}, note='the way is flat, as moveToward gives it: the ray to a goal high above him is then never reached')
 
 import cases_ledges
+import guard_moves  # the moves of the policemen
