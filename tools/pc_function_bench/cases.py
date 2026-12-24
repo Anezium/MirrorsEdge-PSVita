@@ -344,3 +344,5 @@ case('viewpoint', 0x12333A0, 0x123345F, 'src/core/me_sp01.cpp:600', {'self': 'Td
 
 import cases_pawn  # noqa: E402  the functions of the pawn
 CASES += cases_pawn.CASES
+import cases_walk  # noqa: E402  how the pawns move
+CASES += cases_walk.CASES

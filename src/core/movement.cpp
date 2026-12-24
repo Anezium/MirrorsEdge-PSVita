@@ -1039,7 +1039,8 @@ RootMotionDrive take_root_motion(World& w, Object* pawn, float dt) {
     std::memcpy(mesh->props + atom->offset + translation->offset, &zero, sizeof zero);
     drive.accel_mode = mode == 3;
     drive.velocity_mode = mode == 1;
-    drive.magnitude = vlen(drive.translation) / dt;
+    const long double x = drive.translation.x, y = drive.translation.y, z = drive.translation.z;
+    drive.magnitude = float(std::sqrt((x*x + y*y) + z*z) / dt);  // 00EFC573..00EFC5B5, rounded once
     return drive;
 }
 }  // namespace
@@ -1756,6 +1757,26 @@ struct TdPhysics {
         if (walking && mode() == PHYS_Walking) begin_sweeps();
     }
 
+    Vec3 facing() const {
+        const auto r = fields->rotation(w, pawn);
+        float forward[3];
+        rot_to_vector(r.pitch,r.yaw,forward);
+        return {forward[0],forward[1],forward[2]};
+    }
+    // 012B36BE and 00EFCC5E: she brakes in parts of 0.03 s and gets the mean of the speeds after each part.
+    static Vec3 brake_speed(Vec3 v, float dt, float friction, float strength) {
+        const auto original = v;
+        const auto along = [&](Vec3 at) { return (at.y*original.y+at.z*original.z)+at.x*original.x; };
+        Vec3 average{};
+        for (float left = dt; left > 0;) {
+            const float part = std::min(.03f, left);
+            left -= part;
+            v = vsub(v, vmul(vmul(vmul(vmul(v, 2.f), part), friction), strength));
+            if (along(v) > 0) average = vadd(average, vmul(vmul(v, part), 1.f/dt));
+        }
+        return along(average) < 0 || vdot(average, average) < 100.f ? Vec3{} : average;
+    }
+
     // 012B3050. Walking and both wall modes pass bFluid=bBuoyant=false.
     Vec3 calc_velocity(float dt, float limit, float friction, bool brake) {
         // The TdBotPawn override (01233C10) supplies its own time and
@@ -1788,8 +1809,9 @@ struct TdPhysics {
                 float rate = fields->accel_rate(w, pawn)*modifier;
                 limit *= modifier;
                 if (root.velocity_mode) {
+                    // 00EFC601: the rate that gives the speed of the animation within this step.
                     limit = root.magnitude;
-                    rate = std::max(rate,limit);
+                    rate = std::max(rate,limit/dt);
                 }
                 if (w.get_bool(controller(),"bPreciseDestination")) {
                     const auto d = vsub(w.get_vec(controller(),"Destination"),loc());
@@ -1803,22 +1825,18 @@ struct TdPhysics {
                     } else v = vmul(d,1.f/dt);
                 } else {
                     auto dir = me_safe_normal(a);
-                    if (fields->b_force_max_accel(w, pawn)) {
-                        if (stationary(a)) {
-                            if (stationary(v)) {
-                                const auto r = fields->rotation(w, pawn);
-                                float forward[3];
-                                rot_to_vector(r.pitch,r.yaw,forward);
-                                dir = {forward[0],forward[1],forward[2]};
-                            } else dir = me_safe_normal(v);
-                        }
+                    if (fields->b_force_max_accel(w, pawn) && stationary(a)) {
+                        a = vmul(stationary(v) ? facing() : me_safe_normal(v),rate);
+                        dir = me_safe_normal(a);
+                    } else if ((fields->b_force_max_accel(w, pawn) || root.velocity_mode) && !stationary(a))
                         a = vmul(dir,rate);
-                    }
                     if (brake && a.x==0 && a.y==0 && a.z==0)
-                        v = brake_walking_velocity(v,dt,friction);
+                        v = brake_speed(v,dt,friction,1.f);
                     else {
-                        if (vdot(a,a)>rate*rate) a = vmul(dir,rate);
-                        v = vsub(v,vmul(vmul(vsub(v,vmul(dir,vlen(v))),dt),friction));
+                        if (vdot(a,a)>rate*rate) a = vmul(me_safe_normal(a),rate);
+                        const long double x = v.x, y = v.y, z = v.z;
+                        const float speed = float(std::sqrt((y*y+x*x)+z*z));
+                        v = vsub(v,vmul(vmul(vsub(v,vmul(dir,speed)),dt),friction));
                     }
                     v = vadd(v,vmul(a,dt));
                 }
@@ -1831,33 +1849,23 @@ struct TdPhysics {
                 v = {v.x*scale.x, v.y*scale.y, v.z*scale.z};
             }
         } else {
-            const float scale = me_move_speed_scale(w, pawn, current());
-            const float rate = fields->accel_rate(w, pawn)*scale;
-            limit *= scale;
+            // 012B3160..012B3194 keeps the product of the two factors in a register: it is rounded once, with the rate and with the limit.
+            auto* active = current();
+            const long double scale = (long double)me_move_speed_scale(w, pawn, nullptr) * (active ? w.get_float(active, "SpeedModifier") : 1.f);
+            const float rate = float(fields->accel_rate(w, pawn)*scale);
+            limit = float(scale*limit);
             if (fields->b_force_max_accel(w, pawn) || fields->b_force_max_accel_one_frame(w, pawn)) {
                 w.set_bool(pawn, "bForceMaxAccelOneFrame", false);
-                auto dir = stationary(a) ? v : a;
-                if (stationary(dir)) {
-                    const auto rot = fields->rotation(w, pawn);
-                    float x[3], y[3], z[3];
-                    rot_axes(rot.pitch, rot.yaw, rot.roll, x, y, z);
-                    dir = {x[0],x[1],x[2]};
-                }
-                a = vmul(me_safe_normal(dir), rate);
+                Vec3 dir;
+                if (!stationary(a)) dir = me_safe_normal(a);
+                else if (!stationary(v)) dir = me_safe_normal(v);
+                else dir = facing();
+                a = vmul(dir, rate);
                 w.set_vec(pawn, "Acceleration", a);
             }
             if (!w.get_bool(current(), "bUsePreciseLocation")) {
                 if (brake && a.x == 0 && a.y == 0 && a.z == 0) {
-                    const auto original = v;
-                    Vec3 average{};
-                    const float strength = fields->braking_friction_strength(w, pawn);
-                    for (float left = dt; left > 0;) {
-                        const float step = std::min(.03f, left);
-                        left -= step;
-                        v = vsub(v, vmul(vmul(vmul(vmul(v, 2.f), step), friction), strength));
-                        if (vdot(v, original) > 0) average = vadd(average, vmul(vmul(v, step), 1.f/dt));
-                    }
-                    v = vdot(average, original) < 0 || vdot(average, average) < 100.f ? Vec3{} : average;
+                    v = brake_speed(v, dt, friction, fields->braking_friction_strength(w, pawn));
                 } else {
                     if (vdot(a,a) > rate*rate) {
                         a = vmul(me_safe_normal(a), rate);
