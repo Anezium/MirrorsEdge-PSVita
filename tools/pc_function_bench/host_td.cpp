@@ -70,6 +70,10 @@ const pcbench::Register drop("can_drop_weapon", [](Bench& b) {
         b.loose("ret") = bool_get(fn->return_prop, parms.data() + fn->return_prop->offset);
     };
 });
+const pcbench::Register tick("pawn_tick", [](Bench& b) {
+    auto* self = b.object("self");
+    return [&b, self] { me_tick_pawn_special(b.world, self, b.number("dt")); };
+});
 const pcbench::Register fires("sniper_fires_at_area", [](Bench& b) {
     auto* self = b.object("self");
     return [&b, self] { me_check_bot_fire(b.world, self); };
@@ -121,4 +125,7 @@ Maker leaves(const char* gone) {
 }
 const pcbench::Register leaves_one("team_remove_one", leaves("one")), leaves_two("team_remove_two", leaves("two")),
     leaves_three("team_remove_three", leaves("three"));
+const pcbench::Register cone("sight_cone", [](Bench& b) {
+    return [&b, him = b.object("self"), her = b.object("her")] { b.loose("ret") = me_bot_may_see(b.world, him, her); };
+});
 }  // namespace
