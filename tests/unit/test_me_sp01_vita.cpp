@@ -7513,7 +7513,9 @@ TEST(me_flight_policemen_aim_with_their_chest) {
                 if (!stands || !aims ||
                     std::abs(int16_t(w.get_rot(ai, "AimingRotation").yaw - w.get_rot(bot, "Rotation").yaw)) > 8192)
                     continue;
-                float expected = pc[at].rifle;
+                // A body turned away from the aim lowers the rifle: 1.8 degrees at 15 on the PC, 4.0 at 30.
+                const float aside = std::abs(int16_t(w.get_rot(ai, "AimingRotation").yaw - w.get_rot(bot, "Rotation").yaw)) * 360.f / 65536.f;
+                float expected = pc[at].rifle - (aside < 15.f ? aside * 1.8f / 15.f : 1.8f + (aside - 15.f) * 2.2f / 15.f);
                 if (fire) {
                     // A shot that began in a walk plays on his arms alone (Custom_Weapon). Those of the PC are of men who
                     // stand: their whole upper body plays it. This leaves out 4 rows of 162 over the six seeds.
