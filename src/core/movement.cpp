@@ -2853,10 +2853,10 @@ struct TdPhysics {
             };
             const bool glancing = vdot(me_safe_normal(wanted_way(c)),hit.normal)>w.get_float(c,"MinHitWall");
             if (!glancing) {
-                if (notify_hit_wall(c,hit.normal,hit.actor)) return;
+                if (notify_hit_wall(c,hit.normal,hit.actor) || !w.is_live(pawn)) return;
             }
             c = controller();
-            if (mode()==2 && w.get_bool(c,"bNotifyFallingHitWall")) {
+            if (mode()==2 && c && w.get_bool(c,"bNotifyFallingHitWall")) {
                 const auto old = velocity();
                 w.event_parms(c,"NotifyFallingHitWall",fill);
                 const auto v = velocity();
