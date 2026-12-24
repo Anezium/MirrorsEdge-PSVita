@@ -163,7 +163,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 113)
+## Behaviour of the original engine (`rule`, 115)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -272,6 +272,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The actions of a leaving level end the policemen they made](rule-actions-clean-up-their-level.md) | game | host-proven | Policemen stayed alive when the level that had made them left. |
 | [The aim of a policeman closes in on the player he sees](rule-policeman-aim.md) | game | host-proven | No bullet of an ordinary policeman could hurt the player, in any chapter. |
 | [The arms stay behind a turn of the view, and sway](rule-arm-springs.md) | game | host-proven | Faith's arms and her weapon were glued to the view. |
+| [The breath of a clip goes in and out by its own flag](rule-breath-in-out.md) | game | host-proven | A clip with breaths takes one cue of a pair, in or out. |
 | [The breath of the player follows the speed](rule-breath-follows-speed.md) | game | host-proven | Faith did not breathe, at rest or in a run. |
 | [The clips of a scene call their steps, breath and blows](rule-scene-clip-events.md) | game | host-proven | The scenes played with the engine had their music and their voices, but not the sounds of their clips: no steps, no breath and no rustle of clothes of the player, no steps and no blows of the men. |
 | [The fades of the HUD are drawn in the final colour pass, and a respawn opens from white](rule-hud-fades-in-the-colour-pass.md) | game | host-proven | The PC opens a respawn, a chapter and many cuts from white. |
@@ -280,6 +281,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The pause menu refuses the restart only while a lift holds the player, not whenever the PC does](rule-menu-restart-refused.md) | game | host-proven | A restart from the menu during the second lift of Flight, while the next level loads, left the player unable to change move: she ran, but could not barge the first door. |
 | [The picture of a death goes dark over three seconds, as the effect of the PC](rule-death-goes-dark-in-three-seconds.md) | game | host-proven | A death took 0.75 s to a black screen, with a red tint. |
 | [The zip line sweeps the full box of the player](rule-zip-line-sweeps-the-full-box.md) | game | host-proven | At the end of a cable the player hung 8.8 units inside the wall and fell along it from there. |
+| [What a link costs a policeman who looks for a way](rule-link-cost-guards.md) | game | host-proven | A policeman could choose another way than on the PC when floors, cover or colleagues count. |
 
 ## File formats (`format`, 13)
 
