@@ -44,10 +44,8 @@ On the host, Flight with the seed 1. Red with the fault and green without it, fo
 | Cell | Red | Green |
 |---|---|---|
 | White after two planned deaths, at the start of the chapter, after the skip in the Office | `ME_WHITE_FADES_OFF=1`: `cover-absent`, 0.00 of the colour, four times | same program: white for 0.03, 0.03, 0.30 and 1.10 s |
-| Voices of the policemen in the Office, with `me/police-voices` merged | `silent_voices`: `voice-silent` | same program: 3 voices |
+| Voices of the policemen in the Office ([their queue](rule-policeman-voices.md)) | `silent_voices`: `voice-silent` | same program: 3 voices |
 
-- At this head the voices are red without any fault: the branch that makes the policemen speak is not in yet. Nothing else is
-  red in these three replays.
 - The deaths and the skip, 1,800 ticks each: the hash of every actor is the same after each tick with the record, without
   it, and with the work counters instead of the hull watch.
 - The record takes 7.3 us of a tick on the host on average. Not measured on the console.

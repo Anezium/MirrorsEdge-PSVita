@@ -164,7 +164,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 167)
+## Behaviour of the original engine (`rule`, 169)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -224,6 +224,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A respawn loads the script levels again](rule-script-level-reload.md) | engine-in-game-file | host-proven | Flight, the lift after the rooftops. |
 | [A respawn releases the keys that the player holds](rule-reset-releases-keys.md) | engine-in-game-file | host-proven | The player slides or crouches with R, opens the pause menu, lets R go and restarts from the last checkpoint. |
 | [A roll steps through her walk, and she keeps its speed when it ends](rule-roll-keeps-its-speed.md) | engine-in-game-file | host-proven | At the checkpoint "Cops" of the prologue, a player who does nothing dies 3.4 s after the start on the PC. |
+| [A sound played at the place of its actor goes with him](rule-sound-at-its-actor-follows.md) | engine-in-game-file | host-proven | A policeman runs at 5 m/s while he speaks. |
 | [A trace without the Pawns flag does not see pawns](rule-trace-pawns-flag.md) | engine-in-game-file | host-proven | Flight, the lift button. |
 | [Bake a material graph over the period of its slowest layer](rule-bake-material-graph.md) | engine-in-game-file | host-proven | Walls lost their paint, floors showed stretched blocks, black pipes were white and blue statues were grey. |
 | [Bake each look that a material can take in the game](rule-material-looks.md) | engine-in-game-file | host-proven | Flight, the first lift. |
@@ -321,6 +322,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The nodes of a hang, a climb and a weapon in the hands, compared with the PC program](rule-hang-and-climb-nodes.md) | game | host-proven | [The first group](rule-animation-nodes-against-the-pc.md) left the nodes that Faith uses on a ledge, a swing, a ladder and a pipe, and the start of each node, without a comparison. |
 | [The pause menu refuses the restart only while a lift holds the player, not whenever the PC does](rule-menu-restart-refused.md) | game | host-proven | A restart from the menu during the second lift of Flight, while the next level loads, left the player unable to change move: she ran, but could not barge the first door. |
 | [The picture of a death goes dark over three seconds, as the effect of the PC](rule-death-goes-dark-in-three-seconds.md) | game | host-proven | A death took 0.75 s to a black screen, with a red tint. |
+| [The policemen speak when the queue of the PC lets them](rule-policeman-voices.md) | game | host-proven | No policeman ever spoke, and the pursuit helicopter gave no order over its radio. |
 | [The policemen take cover](rule-guards-take-cover.md) | game | host-proven | On PC a policeman goes to cover when Faith holds a weapon, or when he is under fire, and she is far enough. |
 | [The pursuit cop runs on after a jump, climbs with his clip and ends his slide](rule-pursuit-cop-moves.md) | game | host-proven | The pursuit cop has moves that no other guard has. |
 | [The second cylinder of a pawn stops other pawns](rule-second-cylinder-of-a-pawn.md) | game | host-proven | Faith could walk up to 60 units from the middle of a policeman. |

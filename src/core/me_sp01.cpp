@@ -28,6 +28,7 @@
 #include "me_parkour.h"
 #include "me_bot_motion.h"
 #include "me_ai.h"
+#include "me_voice.h"
 #include "natives_engine.h"
 #include "particle_life.h"
 #include "particle_source.h"
@@ -513,27 +514,6 @@ void td_ai_set_last_seen_location(Vm& vm, Frame& f, Object* self, uint8_t*) {
     me_set_last_seen(*vm.world, self, enemy, place);
 }
 
-// 012466E0. The other policemen with a body, nearer than the radius on the flat.
-void td_ai_friends_within_radius2d(Vm& vm, Frame& f, Object* self, uint8_t* result) {
-    Object* controller = vm.get_object(f);
-    Vec3 center{};
-    vm.get_struct(f, &center, sizeof center);
-    const float radius = vm.get_float(f);
-    vm.finish(f);
-    auto& w = *vm.world;
-    int32_t count = 0;
-    const auto bots = apt::property(self, "AIControllers");
-    for (int i = 0, n = bots.array().num; i < n; ++i) {
-        Object* other = bots.element(i).object();
-        Object* pawn = other && other != controller ? w.get_object(other, "Pawn") : nullptr;
-        if (!pawn) continue;
-        const Vec3 at = w.get_vec(pawn, "Location");
-        const float x = at.x - center.x, y = at.y - center.y;
-        if (radius * radius > x*x + y*y) ++count;
-    }
-    if (result) std::memcpy(result, &count, sizeof count);
-}
-
 // T#2238, 011E7E40 tests mask 0x60000. Merely having a MoveTarget
 // does not imply that the controller is walking toward a node.
 void td_ai_is_walking_to_node(Vm& vm, Frame& f, Object* self, uint8_t* r) {
@@ -924,7 +904,7 @@ void register_bot_natives(Vm& vm) {
         {"TdGame.TdAIController.IsWalkingToNode", td_ai_is_walking_to_node},
         {"TdGame.TdWeapon.LOINotify", td_weapon_loi_notify},
         {"TdGame.TdPawn.CanDropWeapon", td_pawn_can_drop_weapon},
-        {"TdGame.TdAIManager.GetNumberOfFriendsWithinRadius2D", td_ai_friends_within_radius2d},
+        {"TdGame.TdAIManager.GetNumberOfFriendsWithinRadius2D", me_voice_friends},
         {"TdGame.TdAIManager.SetLastSeenLocation", td_ai_set_last_seen_location},
         {"TdGame.AITeam.AddMember", td_ai_team_member<true>},
         {"TdGame.AITeam.RemoveMember", td_ai_team_member<false>},

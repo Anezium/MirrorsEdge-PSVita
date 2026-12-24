@@ -9356,3 +9356,48 @@ TEST(me_a_policeman_of_the_plaza_takes_cover_and_leaves_it) {
     if (!session.resume_checkpoint("Start", why)) throw std::runtime_error(why);
     CHECK(!w.get_object(w.world_info(), "CoverList"));
 }
+
+// Exercise the real TriggerVO -> native tick -> Speak chain with an isolated
+// possessed pawn. Use the short non-radio emotes with no friend requirement.
+TEST(me_flight_voice_queue_reaches_mixer) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "after_intro_flight");
+    auto& w = session.story().scene.world;
+    // No game time passes while the levels of the start arrive.
+    for (int i = 0; i < 6000 && w.time() < 1; ++i) idle_tick(session, i);
+    CHECK(w.time() >= 1);
+    Object* manager = w.get_object(w.get_object(w.world_info(), "Game"), "VoiceOverManager");
+    Object* speaker = w.get_object(w.local_player()->controller(), "Pawn");
+    if (!speaker || !manager) throw std::runtime_error("missing voice manager or speaker");
+    w.set_bool(manager, "bMuted", false);
+    const auto queue = apt::property(manager, "ChatterQueue");
+    const auto history = apt::property(manager, "DebugHistory");
+    const auto submit = [&](uint8_t id) {
+        CHECK(w.event_parms(manager, "TriggerVO", [&](Function* fn, uint8_t* args) {
+            put_object(args + fn->find_prop(names().make("Bot"))->offset, speaker);
+            args[fn->find_prop(names().make("VO"))->offset] = id;
+            put_int(args + fn->find_prop(names().make("answer"))->offset, 33);  // VO_None
+        }));
+    };
+    Voices voices(session);
+    CHECK_EQ(queue.array().num, 0);
+    CHECK_EQ(history.array().num, 0);
+    // Same priority: the later one stands first in the queue and wins. The other waits
+    // for the end of that line, longer than the 0.1 s it lives.
+    submit(10);
+    submit(11);
+    CHECK_EQ(queue.array().num, 2);
+    idle_tick(session, 0);
+    CHECK_EQ(queue.array().num, 1);
+    CHECK_EQ(history.array().num, 1);
+    CHECK_EQ(w.get_byte(manager, "LastVo"), 11);
+    CHECK(w.get_object(manager, "LastSpeaker") == speaker);
+    CHECK(w.get_float(manager, "NextTriggerDelay") > 0);
+    CHECK(voices.has("A_VO_AI_Success_"));
+    for (int i = 1; i <= 4; ++i) idle_tick(session, i);
+    CHECK_EQ(queue.array().num, 0);
+    CHECK_EQ(history.array().num, 1);
+    check_no_script_gap(w);
+}

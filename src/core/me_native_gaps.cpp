@@ -22,7 +22,6 @@ struct Gap {
 constexpr Gap kTicks[] = {
     {"TdVehicle_Helicopter", "TickSpecial", 0x0122FB80, "the dust under the rotor"},
     {"TdAIManager", "Tick", 0x01248110, "grenades and the slower turns near a melee"},
-    {"TdAIVoiceOverManager", "TickSpecial", 0x012491C0, "the queue of the policemen's voice lines"},
     {"TdBotPawn", "TickSpecial", 0x01233B30, "the leg yaw and the root of a turn animation"},
     {"TdHUD", "TickSpecial", 0x012679D0, "the focus distance, and the full-screen effects other than the fade and the death"},
     {"TdDirectionalFlareEmitter", "TickSpecial", 0x011B3270, "the brightness of the flare"},

@@ -104,6 +104,7 @@ set(AMR_CORE_SOURCES
   src/core/template_copy.cpp
   src/core/ai_arrival.cpp
   src/core/me_native_gaps.cpp
+  src/core/me_voice.cpp
   src/core/dead_actors.cpp
   src/core/kismet.cpp
   src/core/matinee.cpp
@@ -1032,7 +1033,7 @@ else()
     src/vita/me_hud_gxm.cpp src/vita/me_audio_bridge.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_sp01_vita.cpp src/vita/me_sp01_vita.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_fall_death_1to1.cpp)
-  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_fade.cpp)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_fade.cpp tests/unit/test_me_voice.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_respawn_reload.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_training.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_weapon_visual.cpp)
