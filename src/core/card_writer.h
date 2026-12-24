@@ -43,8 +43,9 @@ private:
 };
 
 // Opens a text file whose lines reach the card on the thread of the CardWriter. Print to it as to
-// any other file, from any thread. fclose waits until everything is written. Null when it cannot open.
-std::FILE* open_card_log(const char* path, const char* mode);
+// any other file, from any thread. fclose waits until everything is written, and fails when the card refused some of it.
+// Null when it cannot open. Without `gather` no line waits for more of them.
+std::FILE* open_card_log(const char* path, const char* mode, bool gather = true);
 // Lines wait this long for more of them, so that the card gets one write for many lines. 0: each line goes at once.
 inline unsigned card_log_gather_ms = 250;
 // Until all that was printed is on the card, for a line that may be the last one.

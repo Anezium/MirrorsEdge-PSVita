@@ -1,6 +1,7 @@
 #pragma once
 #include "automation/me_route.h"
 #include "automation/present.h"
+#include "core/card_writer.h"
 #include "core/vita_paths.h"
 #include <psp2/display.h>
 #include <psp2/gxm.h>
@@ -18,8 +19,10 @@ class VitaRoute {
     std::string capture;
     std::set<std::string> photographed;
 public:
-    VitaRoute(const std::vector<route::Step>& steps, const std::string& start, int frames)
-        : output(std::fopen(AMR_VITA_DATA_ROOT "/flight.tsv","w"),std::fclose),
+    // The rows go to the card on its own thread, each one at once. `inline_rows`: the game waits for the card, as before.
+    VitaRoute(const std::vector<route::Step>& steps, const std::string& start, int frames, bool inline_rows)
+        : output(inline_rows ? std::fopen(AMR_VITA_DATA_ROOT "/flight.tsv","w")
+                             : open_card_log(AMR_VITA_DATA_ROOT "/flight.tsv","w",false),std::fclose),
           player(steps,30,start),
           report(output.get(),30,steps,start), limit(frames) {
         // Reading back the display queue and writing a PPM stalls the timed route.
@@ -35,7 +38,12 @@ public:
         watch_actions(report,game,nullptr,&watch);
     }
     bool done() const { return timed || player.done(); }
-    bool passed() const { return !report.failed(player,timed) && capture.empty() && !std::ferror(output.get()); }
+    // Closes the table: only then is it known that every row is on the card.
+    bool passed() {
+        const bool sound = output && !std::ferror(output.get());
+        const bool written = output && !std::fclose(output.release());
+        return !report.failed(player,timed) && capture.empty() && sound && written;
+    }
     PadSample next(Sp01VitaSession& game) {
         if (game.story().awaits_levels()) {  // no game time passes, so the route does not move on
             PadSample idle{};
@@ -49,6 +57,7 @@ public:
         if (report.zone != game.active_zone_index()) {
             if (report.zone >= 0) {
                 report.gap = route_gap.load();
+                report.count_ms = 0;  // the counts of the last row, again
                 report.row(v,player,false);
             }
             route_gap = 0;

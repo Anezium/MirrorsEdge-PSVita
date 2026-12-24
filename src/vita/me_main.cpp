@@ -498,7 +498,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     std::unique_ptr<amr::vita::VitaRoute> driver;
     if (route_boot) {
         driver = std::make_unique<amr::vita::VitaRoute>(
-            path, window.frames ? window.start : path.front().name, window.frames);
+            path, window.frames ? window.start : path.front().name, window.frames, log_inline);
         driver->observe_actions(session, watch);
     } else if (!watch.markers.empty()) {
         session.story().set_action_observer([&](amr::Object* op, int pin) { watch.action(session, op, pin); });
@@ -775,7 +775,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
         exit_log = file;
         exit_start = sceKernelGetProcessTimeWide();
         amr::exit_step = log_exit_step;
-        amr::begin_exit_step("result table, a file write");
+        amr::begin_exit_step("route");
         driver.reset();
         amr::begin_exit_step("zone reads");
         return passed;

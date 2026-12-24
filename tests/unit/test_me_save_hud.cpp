@@ -676,6 +676,30 @@ TEST(card_log_gathers_lines_and_never_keeps_them) {
     CHECK_EQ(on_card(), size + 10);
 }
 
+TEST(card_log_table_sends_each_row_at_once) {
+    amrtest::TempDir root("card-table-XXXXXX");
+    const auto path = root.path + "/flight.tsv";
+    struct Restore { unsigned ms = card_log_gather_ms; ~Restore() { card_log_gather_ms = ms; } } restore;
+    card_log_gather_ms = 60000;
+    std::FILE* table = open_card_log(path.c_str(), "w", false);
+    CHECK(table != nullptr);
+    if (!table) return;
+    for (size_t rows = 1; rows <= 3; ++rows) {
+        std::fprintf(table, "row\n");
+        std::fflush(table);
+        const auto start = std::chrono::steady_clock::now();
+        while (read_bytes(path).size() < 4 * rows && std::chrono::steady_clock::now() - start < std::chrono::seconds(20))
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        CHECK_EQ(read_bytes(path).size(), 4 * rows);
+    }
+    CHECK_EQ(std::fclose(table), 0);
+#ifdef __linux__
+    std::FILE* full = open_card_log("/dev/full", "w", false);
+    std::fprintf(full, "a card without room\n");
+    CHECK(std::fclose(full) != 0);
+#endif
+}
+
 TEST(card_log_prints_without_the_card_and_loses_no_line) {
     amrtest::TempDir root("card-log-XXXXXX");
     const auto path = root.path + "/boot.log";
