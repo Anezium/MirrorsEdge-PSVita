@@ -6813,6 +6813,16 @@ TEST(me_flight_a_hit_turns_her_view) {
     CHECK(names().make(clip().c_str()) == names().make("gethitback"));
 }
 
+// Starts a factory by hand and closes its Spawn input. The level starts the same factory a little later by
+// itself. A start of an action that runs makes no second wave, but it runs the action once more in that tick,
+// in the queue of the PC too (00e11ae0): the next man would come a tick early. The recordings have one start.
+static void start_factory_once(World& w, Object* op) {
+    CHECK(w.kismet()->activate_input(op, 0));
+    const auto off = apt::property(op, "InputLinks").element(0).field("bDisabled");
+    if (!off.property || !off.data) throw std::runtime_error("no Spawn input on " + op->path());
+    bool_set(off.property, const_cast<uint8_t*>(off.data), true);
+}
+
 // The first wave of the Plaza: where and when each policeman appears. GOG
 // 41238 at a fixed 1/30 s, recorded frame by frame from 01bPlaza_Tunnels.
 // A bot is created hidden and stands still for eleven ticks of setup. Only
@@ -6862,7 +6872,7 @@ TEST(me_flight_plaza_first_wave_spawns_as_on_the_pc) {
             for (auto* bot : game.policemen()) known.insert(bot);
             Object* bot = nullptr;
             int created = 0, first = 0, wave = 0;
-            CHECK(w.kismet()->activate_input(op, 0));
+            start_factory_once(w, op);
             for (int tick = 0; tick < 100 && wave < 3; ++tick) {
                 game.ticks(1);
                 for (auto* a : game.policemen()) {
@@ -7697,7 +7707,7 @@ TEST(me_flight_plaza_policemen_start_and_stop_as_on_the_pc) {
              w.linker().find_class("TdGame.SeqAct_TdActorFactory"), true))
         if (o->path() == "Escape_St1-Plaza_Spt.TheWorld.PersistentLevel.Main_Sequence.SeqAct_TdActorFactory_4") op = o;
     if (!op) throw std::runtime_error("first squad");
-    CHECK(w.kismet()->activate_input(op, 0));
+    start_factory_once(w, op);
     struct Change { int tick, move; Vec3 at; };
     std::vector<Object*> squad;
     std::vector<std::vector<Change>> seen;
