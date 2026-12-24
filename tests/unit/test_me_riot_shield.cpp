@@ -10,7 +10,6 @@
 #include "core/instance.h"
 #include "core/kismet.h"
 #include "core/me_world.h"
-#include "core/natives_anim.h"
 #include "core/natives_engine.h"
 #include "core/particle_image.h"
 #include "core/props.h"
