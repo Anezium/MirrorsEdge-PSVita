@@ -225,6 +225,109 @@ void BoneTurn::apply(BoneXform& bone) const {
     bone.rot = strength >= 1.f ? target : anim_rotation(bone.rot, target, strength, true);
 }
 
+namespace {
+Vec3 sub(Vec3 a, Vec3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+Vec3 along(Vec3 a, Vec3 d, float s) { return {a.x + d.x * s, a.y + d.y * s, a.z + d.z * s}; }
+float dot(Vec3 a, Vec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+Vec3 cross(Vec3 a, Vec3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+Quat inverse(const Quat& q) { return {-q.x, -q.y, -q.z, q.w}; }
+
+BoneXform in_component(const SkelMesh& mesh, const BoneXform* local, int bone) {
+    BoneXform out;
+    for (int b = bone; b >= 0; b = b ? mesh.bones[size_t(b)].parent : -1) out = xform_mul(local[b], out);
+    return out;
+}
+}  // namespace
+
+// GOG 00D134C0: the space of the bone is the one it had before its own rotation.
+void BoneShift::apply(const SkelMesh& mesh, BoneXform* local) const {
+    auto& bone = local[this->bone];
+    const auto turn = own_space ? bone.rot : inverse(in_component(mesh, local, mesh.bones[this->bone].parent).rot);
+    bone.pos = along(bone.pos, quat_rotate(turn, shift), std::min(strength, 1.f));
+}
+
+// USkelControlLimb::CalculateNewBoneTransforms, 00D15120, and what UTdSkelControlLimb adds to it at 012229D0. The result
+// blends into the pose of before as in 00D1E430: bone by bone, each on its parent.
+void LimbPull::apply(const SkelMesh& mesh, BoneXform* local) const {
+    constexpr float least = 1e-4f;
+    const auto above = in_component(mesh, local, mesh.bones[arm].parent);
+    const auto high = xform_mul(above, local[arm]), low = xform_mul(high, local[forearm]), wrist = xform_mul(low, local[hand]);
+    const auto space = from < 0 ? BoneXform{} : size_t(from) == hand ? wrist : in_component(mesh, local, from);
+    const auto end = sub(along(space.pos, quat_rotate(space.rot, place), 1.f), high.pos);
+    const auto target = sub(elbow_on_arm ? along(low.pos, quat_rotate(low.rot, elbow), 1.f) : elbow, high.pos);
+    const float upper = std::sqrt(dot(local[forearm].pos, local[forearm].pos));
+    const float lower = std::sqrt(dot(local[hand].pos, local[hand].pos));
+    if (upper <= 0.f) return;
+    float reach = std::sqrt(dot(end, end));
+    Vec3 way{1, 0, 0}, side{0, 1, 0}, normal{0, 0, 1};
+    if (reach >= least) way = along({}, end, 1.f / reach);
+    else reach = least;
+    if (dot(target, target) >= least * least) {
+        normal = cross(way, target);
+        side = along(target, way, -dot(target, way));
+        if (dot(normal, normal) < least * least) {  // a straight arm has no plane: 0116E730 chooses one
+            const bool high_way = std::abs(way.z) > std::abs(way.x) && std::abs(way.z) > std::abs(way.y);
+            normal = high_way ? Vec3{1, 0, 0} : Vec3{0, 0, 1};
+            normal = along(normal, way, -dot(normal, way));
+            side = cross(normal, way);
+        }
+        normal = along({}, normal, 1.f / std::sqrt(dot(normal, normal)));
+        side = along({}, side, 1.f / std::sqrt(dot(side, side)));
+    }
+    if (joint_flipped) normal = along({}, normal, -1.f);
+    Vec3 joint = along({}, way, upper), tip = along({}, way, reach);
+    if (reach > upper + lower) {
+        tip = along({}, way, upper + lower);
+    } else {
+        const float c = (reach * reach + upper * upper - lower * lower) / (2.f * upper * reach);
+        if (std::abs(c) > 1.f) {
+            // Too close for a triangle: the shorter bone folds back.
+            if (upper <= lower) joint = along({}, way, -upper), tip = along(joint, way, lower);
+            else tip = along(joint, way, -lower);
+        } else {
+            joint = along(along({}, way, upper * c), side, upper * std::sqrt(1.f - c * c));
+        }
+    }
+    const float sign = from_hand ? -1.f : 1.f;
+    BoneXform bones[] = {{quat_from_axes(along({}, joint, sign), normal), high.pos},
+                         {quat_from_axes(along({}, sub(tip, joint), sign), normal), along(high.pos, joint, 1.f)},
+                         {takes_turn && from >= 0 ? space.rot : wrist.rot, along(high.pos, tip, 1.f)}};
+    if (keeps_roll) {
+        // The direction of the solution with the roll of before, in the three angles of the engine.
+        auto turned = rot_from_quat(bones[0].rot);
+        turned.roll = rot_from_quat(high.rot).roll;
+        bones[0].rot = quat_from_rot(turned);
+    }
+    const size_t index[] = {arm, forearm, hand};
+    for (int i = 0; i < 3; ++i) {
+        const auto& parent = i ? bones[i - 1] : above;
+        const auto undo = inverse(parent.rot);
+        BoneXform now{quat_mul(undo, bones[i].rot), quat_rotate(undo, sub(bones[i].pos, parent.pos))};
+        auto& was = local[index[i]];
+        if (strength < .99999f)
+            now = {anim_rotation(was.rot, now.rot, strength, true), along(was.pos, sub(now.pos, was.pos), strength)};
+        was = now;
+    }
+}
+
+void apply_controls(const std::vector<BoneShift>& shifts, const std::vector<LimbPull>& limbs, const std::vector<BoneTurn>& turns, const SkelMesh& mesh,
+                    const BoneSet* bones, BoneXform* local) {
+    const auto wanted = [&](size_t bone) { return !bones || bones->has(bone); };
+    const auto of_hand = [&](size_t bone) {
+        return std::any_of(limbs.begin(), limbs.end(), [&](const auto& limb) { return limb.hand == bone; });
+    };
+    for (const auto& shift : shifts)
+        if (wanted(shift.bone)) shift.apply(mesh, local);
+    for (const auto& turn : turns)
+        if (wanted(turn.bone) && !of_hand(turn.bone)) turn.apply(local[turn.bone]);
+    for (const auto& limb : limbs)
+        if (limb.before_springs && wanted(limb.hand)) limb.apply(mesh, local);
+    for (const auto& turn : turns)
+        if (wanted(turn.bone) && of_hand(turn.bone)) turn.apply(local[turn.bone]);
+    for (const auto& limb : limbs)
+        if (!limb.before_springs && wanted(limb.hand)) limb.apply(mesh, local);
+}
+
 void SwingPose::apply(BoneXform& bone, const Quat& comp_to_mesh) const {
     auto add_translation = [&](Vec3 offset, float alpha) {
         bone.pos.x += offset.x * alpha;
@@ -256,6 +359,8 @@ void PosePlan::clear() {
     aims.clear();
     legs.clear();
     turns.clear();
+    shifts.clear();
+    limbs.clear();
     poses = 0;
     discard_root = swings = false;
 }
@@ -359,8 +464,7 @@ void evaluate_pose(const PosePlan& plan, const BoneSet& bones, PoseWork& work, B
         out[b] = plan.discard_root && b == root ? reference[b].ref : result.bone(b, reference[b].ref);
         if (!b && plan.swings) plan.swing.apply(out[b], plan.comp_to_mesh);
     });
-    for (const auto& turn : plan.turns)
-        if (bones.has(turn.bone)) turn.apply(out[turn.bone]);
+    apply_controls(plan.shifts, plan.limbs, plan.turns, *plan.mesh, &bones, out);
 }
 
 void compose_pose(const SkelMesh& mesh, const std::vector<BoneXform>& local, std::vector<BoneXform>& out) {

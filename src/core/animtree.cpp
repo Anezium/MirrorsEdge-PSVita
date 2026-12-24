@@ -1533,6 +1533,35 @@ struct AnimTreeRuntime::Impl {
         std::vector<int> strength_nodes;  // its strength is the weight of these nodes
     };
     std::vector<TurnControl> turn_controls;  // in the order of the tree
+    // A control that moves one bone by what the script writes in it: the hips when she looks down, the right shoulder with
+    // a weapon for one hand.
+    struct ShiftControl {
+        Object* object;
+        size_t bone;
+        bool own_space, turns;
+        TickOffset<PropKind::Struct> translation, rotation;
+    };
+    std::vector<ShiftControl> shift_controls;
+    TickOffset<PropKind::Struct> component_turn;
+    // A control that pulls a hand. The recoil comes home by itself, a hand on a wall follows it, the script moves the others.
+    struct LimbControl {
+        enum class Kind : uint8_t { Script, Grip, Recoil, Wall };
+        Object* object;
+        Kind kind;
+        LimbPull pull;       // what stays the same
+        bool left, eased;
+        TickOffset<PropKind::Struct> effector;
+        TickOffset<PropKind::Byte> space;
+        Vec3 elbow;
+        std::vector<int> strength_nodes;
+        float blend_in, blend_out;
+        TickOffset<PropKind::Float> delay{};    // of a recoil
+        TickOffset<PropKind::Struct> target{};  // of a wall, held in the box from `low` to `high`
+        Vec3 low{}, high{}, offset{};
+    };
+    std::vector<LimbControl> limb_controls;  // right hand first: the left one holds what the right one carries
+    int grip_node = -1;                      // the UTdAnimNodeIKEffectorController
+    TickBool grip_off;
     std::vector<float> scale_rate_base;    // sequence -> BaseSpeed
     std::vector<float> scale_rate_value;   // sequence -> ScaleByValue
     std::vector<uint8_t> has_scale_rate;
@@ -1771,10 +1800,85 @@ bool init_graph(AnimTreeRuntime::Impl* im) {
     return true;
 }
 
+std::vector<int> nodes_of_strength(AnimTreeRuntime::Impl* im, Object* control) {
+    std::vector<int> out;
+    if (!get_bool(control, "bSetStrengthFromAnimNode")) return out;
+    const auto wanted = plain_array<Name>(control, "StrengthAnimNodeNameList");
+    for (size_t ni = 0; ni < im->nodes.size(); ++ni)
+        if (std::find(wanted.begin(), wanted.end(), get_name(im->nodes[ni], "NodeName")) != wanted.end()) out.push_back(int(ni));
+    return out;
+}
+
+// A control of a hand. False for every other class.
+bool bind_limb(AnimTreeRuntime::Impl* im, Object* control, size_t hand) {
+    using Kind = AnimTreeRuntime::Impl::LimbControl::Kind;
+    const bool recoil = class_is(control, "TdSkelControlRecoil"), wall = class_is(control, "TdSkelControlAgainstWall");
+    if (!recoil && !wall && !class_is(control, "TdSkelControlLimb")) return false;
+    const auto& bones = im->mesh_entry->mesh.bones;
+    const int forearm = bones[hand].parent, arm = forearm > 0 ? bones[size_t(forearm)].parent : 0;
+    const auto bone_named = [&](const char* field) {
+        const auto found = im->mesh_entry->bone_by_name.find(names().str(get_name(control, field)));
+        return found == im->mesh_entry->bone_by_name.end() ? -1 : int(found->second);
+    };
+    const auto elbow_space = get_byte(control, "JointTargetLocationSpace"), space = get_byte(control, "EffectorLocationSpace");
+    const bool on_arm = elbow_space == 3 || (elbow_space == 5 && bone_named("JointTargetSpaceBoneName") == forearm);
+    if (get_byte(control, "BoneAxis") != 1 || get_byte(control, "JointAxis") != 2 || arm <= 0 ||
+        (!on_arm && elbow_space != 0) || (space == 5 && bone_named("EffectorSpaceBoneName") < 0) ||
+        get_bool(control, "bMaintainEffectorRelRot") || get_bool(control, "bInterpolateLocation") ||
+        get_bool(control, "bClampLocation")) {
+        im->world->note_once("animtree: the bones of " + control->path() + " are left alone");
+        return true;
+    }
+    LimbPull pull;
+    pull.arm = size_t(arm);
+    pull.forearm = size_t(forearm);
+    pull.hand = hand;
+    pull.elbow_on_arm = on_arm;
+    pull.from_hand = get_bool(control, "bInvertBoneAxis");
+    pull.joint_flipped = get_bool(control, "bInvertJointAxis");
+    pull.keeps_roll = get_bool(control, "bDisableRotationAdjustment");
+    pull.takes_turn = get_bool(control, "bTakeRotationFromEffectorSpace");
+    pull.before_springs = recoil;
+    if (space == 5) pull.from = bone_named("EffectorSpaceBoneName");
+    const bool grips = get_name(control, "ControlName") == names().make("LeftHandLocalIKController");
+    im->limb_controls.push_back({control, recoil ? Kind::Recoil : wall ? Kind::Wall : grips ? Kind::Grip : Kind::Script, pull,
+                                 wall && get_bool(control, "bLeftHand"), get_bool(control, "bEnableEaseInOut"),
+                                 prop(control, "EffectorLocation"), prop(control, "EffectorLocationSpace"),
+                                 get_vec(control, "JointTargetLocation"), nodes_of_strength(im, control),
+                                 std::max(get_float(control, "BlendInTime"), 0.f), std::max(get_float(control, "BlendOutTime"), 0.f)});
+    auto& c = im->limb_controls.back();
+    if (recoil) c.delay = prop(control, "RecoverDelay");
+    if (wall) {
+        c.target = prop(control, "TargetLocation");
+        c.low = get_vec(control, "MinLocation"), c.high = get_vec(control, "MaxLocation");
+        c.offset = get_vec(control, "HandOffset");
+    }
+    im->control_fields.strength = prop(control, "ControlStrength");
+    im->control_fields.target = prop(control, "StrengthTarget");
+    im->control_fields.left = prop(control, "BlendTimeToGo");
+    return true;
+}
+
+// The hips and the right shoulder of Faith. SwingPose has the two controls of the root.
+bool bind_shift(AnimTreeRuntime::Impl* im, Object* control, size_t bone) {
+    if (!im->td_player || !bone || control->cls->name != names().make("SkelControlSingleBone") ||
+        !get_bool(control, "bApplyTranslation") || !get_bool(control, "bAddTranslation")) return false;
+    const auto space = get_byte(control, "BoneTranslationSpace");
+    const bool turns = get_bool(control, "bApplyRotation");
+    if ((space != 1 && space != 4) || (turns && get_byte(control, "BoneRotationSpace") != 4)) return false;
+    im->shift_controls.push_back({control, bone, space == 4, turns, prop(control, "BoneTranslation"),
+                                  prop(control, "BoneRotation")});
+    im->component_turn = prop(im->component, "Rotation");
+    return true;
+}
+
 // The controls of these two classes. Of Faith: the view leans in a turn and shakes, the arms and the right hand stay
 // behind, the arms swing as she walks, and her head moves a little. Of a policeman: the chest runs ahead of his turn.
 void bind_turn_controls(AnimTreeRuntime::Impl* im) {
     im->turn_controls.clear();
+    im->limb_controls.clear();
+    im->shift_controls.clear();
+    im->grip_node = -1;
     auto* noise = im->world->linker().find_class("TdGame.TdSkelControlRandom");
     auto* spring = im->world->linker().find_class("TdGame.TdSkelControlLazySpring");
     if ((!im->td_player && !im->td_bot && !im->td_training) || !noise || !spring) return;
@@ -1794,18 +1898,14 @@ void bind_turn_controls(AnimTreeRuntime::Impl* im) {
         if (found == im->mesh_entry->bone_by_name.end()) continue;
         if (!im->new_poses && (!im->td_player || name != names().make("EyeJoint"))) continue;
         for (int length = 0; control && length < 8; ++length, control = get_object(control, "NextControl")) {
+            if (im->new_poses && (bind_limb(im, control, size_t(found->second)) ||
+                                  bind_shift(im, control, size_t(found->second)))) continue;
             const bool springs = control->is_a(spring);
             if ((!springs && !control->is_a(noise)) || !get_bool(control, "bApplyRotation") ||
                 get_byte(control, "BoneRotationSpace") != 4) continue;
             const auto same = [&](const auto& other) { return other.object == control; };
             const bool ticks = std::none_of(im->turn_controls.begin(), im->turn_controls.end(), same);
-            im->turn_controls.push_back({control, size_t(found->second), springs, ticks, {}});
-            if (get_bool(control, "bSetStrengthFromAnimNode")) {
-                const auto wanted = plain_array<Name>(control, "StrengthAnimNodeNameList");
-                for (size_t ni = 0; ni < im->nodes.size(); ++ni)
-                    if (std::find(wanted.begin(), wanted.end(), get_name(im->nodes[ni], "NodeName")) != wanted.end())
-                        im->turn_controls.back().strength_nodes.push_back(int(ni));
-            }
+            im->turn_controls.push_back({control, size_t(found->second), springs, ticks, nodes_of_strength(im, control)});
             auto* n = control;
             im->control_fields = {prop(n, "ControlStrength"), prop(n, "StrengthTarget"), prop(n, "BlendTimeToGo"),
                                   prop(n, "BoneRotation")};
@@ -1822,6 +1922,19 @@ void bind_turn_controls(AnimTreeRuntime::Impl* im) {
                                     prop(n, "LastSign"), prop(n, "AffectedAxis"), prop(n, "bAlwaysSwitchSign"),
                                     prop(n, "bScaleByVelocity")};
         }
+    }
+    // The branch of LeftHand_GameIK is composed first (PrioritizedSkelBranches), and it hangs from the right hand.
+    if (!im->limb_controls.empty()) {
+        const auto grip = im->mesh_entry->bone_by_name.find("LeftHand_GameIK");
+        const auto carries = [&](const auto& control) {
+            int b = grip == im->mesh_entry->bone_by_name.end() ? -1 : int(grip->second);
+            while (b > 0 && size_t(b) != control.pull.hand) b = im->mesh_entry->mesh.bones[size_t(b)].parent;
+            return b > 0;
+        };
+        std::stable_partition(im->limb_controls.begin(), im->limb_controls.end(), carries);
+        for (size_t ni = 0; ni < im->nodes.size(); ++ni)
+            if (class_is(im->nodes[ni], "TdAnimNodeIKEffectorController"))
+                im->grip_node = int(ni), im->grip_off = prop(im->nodes[ni], "bDisable");
     }
     im->real_delta = prop(im->world->world_info(), "SavedDeltaSeconds");
 }
@@ -1921,6 +2034,74 @@ void tick_noise(AnimTreeRuntime::Impl* im, Object* control, float dt) {
     auto rotation = im->control_fields.rotation.read(control, Rot3{});
     axis_of(rotation, f.axis.read(control, uint8_t{})) = next;
     im->control_fields.rotation.write(control, rotation);
+}
+
+// UTdSkelControlRecoil::TickSkelControl (GOG 01222B60), after the strength of its parent. AddImpulse, a script, puts the
+// hand back at a shot. It waits, then comes home.
+void tick_recoil(AnimTreeRuntime::Impl::LimbControl& c, float dt) {
+    const float delay = read_float(c.object, c.delay);
+    if (delay > 0.f) return write_float(c.object, c.delay, delay - dt);
+    auto effector = c.effector.read(c.object, Vec3{});
+    if (effector.x <= 0.f) return;
+    effector.x -= std::max(get_float(c.object, "InterpFactor") * effector.x * dt, get_float(c.object, "MinInterpValue"));
+    c.effector.write(c.object, effector);
+}
+
+// From the world to the space of the bones.
+Vec3 to_component(AnimTreeRuntime::Impl* im, Vec3 p) {
+    const auto& mesh = im->mesh_entry->mesh;
+    const Quat basis = quat_from_rot({mesh.rot_origin[0], mesh.rot_origin[1], mesh.rot_origin[2]});
+    Vec3 at[4] = {{}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    for (auto& v : at) {
+        const auto& o = mesh.mesh_origin;
+        v = quat_rotate(basis, {v.x + o.x, v.y + o.y, v.z + o.z});
+        if (!animtree_component_to_world(*im->world, im->component, im->owner, &v, false)) return {};
+    }
+    const auto axis = [&](const Vec3& tip) {
+        const Vec3 d{tip.x - at[0].x, tip.y - at[0].y, tip.z - at[0].z};
+        return ((p.x - at[0].x) * d.x + (p.y - at[0].y) * d.y + (p.z - at[0].z) * d.z) / (d.x * d.x + d.y * d.y + d.z * d.z);
+    };
+    return {axis(at[1]), axis(at[2]), axis(at[3])};
+}
+
+// UTdSkelControlAgainstWall::TickSkelControl (GOG 012246B0), after the strength of its parent.
+void tick_wall_hand(AnimTreeRuntime::Impl* im, AnimTreeRuntime::Impl::LimbControl& c, float dt) {
+    const auto inside = [&](Vec3 v) {
+        const auto axis = [](float x, float a, float b) { return std::min(std::max(x, a), b); };
+        return Vec3{axis(v.x, c.low.x, c.high.x), axis(v.y, c.low.y, c.high.y), axis(v.z, c.low.z, c.high.z)};
+    };
+    const int state = cached_byte(im, im->owner, "AgainstWallState");
+    if (state == 1 || state == (c.left ? 2 : 3)) {
+        auto touched = get_vec(im->owner, c.left ? "AgainstWallLeftHand" : "AgainstWallRightHand");
+        touched = {touched.x + c.offset.x, touched.y + c.offset.y, touched.z + c.offset.z};
+        c.target.write(c.object, inside(to_component(im, touched)));
+    }
+    const auto target = c.target.read(c.object, Vec3{});
+    auto now = c.effector.read(c.object, Vec3{});
+    const Vec3 d{target.x - now.x, target.y - now.y, target.z - now.z};
+    if (d.x * d.x + d.y * d.y + d.z * d.z < 1e-4f) {
+        now = target;
+    } else {
+        const float part = std::min(std::max(dt * 6.f, 0.f), 1.f);
+        now = {now.x + part * d.x, now.y + part * d.y, now.z + part * d.z};
+    }
+    c.effector.write(c.object, now);
+    c.space.write(c.object, uint8_t(2));
+}
+
+// UTdAnimNodeIKEffectorController::TickAnim (GOG 012128C0): who holds a weapon with the left hand too. The request of each
+// tick (00D0FCA0) starts the whole blend again, so the hand comes near its place quickly and then slowly.
+void tick_grip(AnimTreeRuntime::Impl* im, AnimTreeRuntime::Impl::LimbControl& c) {
+    if (im->grip_node < 0) return;
+    auto* weapon = read_object(im->owner, im->owner_weapon);
+    const bool off = !weapon || read_bool(im->nodes[size_t(im->grip_node)], im->grip_off);
+    const bool holds = !off && (im->td_bot ? cached_bool(im, im->owner, "bEnableInverseKinematics")
+                                           : read_byte(weapon, im->weapon_type.resolve(weapon, "WeaponType")) != 2 &&
+                                                 cached_byte(im, im->owner, "WeaponAnimState") != 4);
+    const float time = holds ? c.blend_in : c.blend_out;
+    write_float(c.object, im->control_fields.target, holds ? 1.f : 0.f);
+    write_float(c.object, im->control_fields.left, time);
+    if (time <= 0.f) write_float(c.object, im->control_fields.strength, holds ? 1.f : 0.f);
 }
 
 // The bones around the edge of a mask, on the skeleton of the moment: a
@@ -4897,6 +5078,50 @@ void bone_turns(AnimTreeRuntime::Impl* im, std::vector<BoneTurn>& out) {
         const auto r = im->control_fields.rotation.read(control.object, Rot3{});
         out.push_back({control.bone, quat_from_rot({r.pitch & ~3, r.yaw & ~3, r.roll & ~3}), strength});
     }
+    for (const auto& control : im->shift_controls) {
+        const float strength = control.turns ? read_float(control.object, im->control_fields.strength) : 0.f;
+        const auto r = control.rotation.read(control.object, Rot3{});
+        if (strength <= 1.e-5f || !((r.pitch | r.yaw | r.roll) & ~3)) continue;
+        out.push_back({control.bone, quat_from_rot({r.pitch & ~3, r.yaw & ~3, r.roll & ~3}), strength});
+    }
+}
+
+void bone_shifts(AnimTreeRuntime::Impl* im, std::vector<BoneShift>& out) {
+    out.clear();
+    for (const auto& control : im->shift_controls) {
+        const float strength = read_float(control.object, im->control_fields.strength);
+        if (strength <= 1.e-5f) continue;
+        auto shift = control.translation.read(control.object, Vec3{});
+        if (!shift.x && !shift.y && !shift.z) continue;
+        if (!control.own_space) {  // the axes of the actor
+            const auto q = quat_from_rot(im->component_turn.read(im->component, Rot3{}));
+            shift = quat_rotate(im->comp_to_mesh, quat_rotate({-q.x, -q.y, -q.z, q.w}, shift));
+        }
+        out.push_back({control.bone, shift, control.own_space, strength});
+    }
+}
+
+// The recoil of the package starts at -2.4: until the first shot the hand is that far in front of its clip.
+void limb_pulls(AnimTreeRuntime::Impl* im, std::vector<LimbPull>& out) {
+    out.clear();
+    for (const auto& control : im->limb_controls) {
+        float strength = read_float(control.object, im->control_fields.strength);
+        if (control.eased) strength = strength * strength * (3.f - 2.f * strength);
+        if (strength <= 1.e-5f) continue;
+        out.push_back(control.pull);
+        auto& pull = out.back();
+        pull.strength = strength;
+        pull.place = control.effector.read(control.object, Vec3{});
+        pull.elbow = pull.elbow_on_arm ? control.elbow : to_component(im, control.elbow);
+        switch (control.space.read(control.object, uint8_t(0))) {
+        case 0: pull.place = to_component(im, pull.place), pull.from = -1; break;
+        case 2: pull.from = -1; break;
+        case 3: pull.from = int(pull.forearm); break;
+        case 4: pull.from = int(pull.hand); break;
+        case 5: break;
+        default: out.pop_back(); im->world->note_once("animtree: a hand is pulled in the space of its actor");
+        }
+    }
 }
 
 // Both attached weapon components request this. Their shared clip
@@ -4933,8 +5158,10 @@ void build_pose_now(AnimTreeRuntime::Impl* im) {
     const size_t root = size_t(mesh.root_motion_bone);
     if (discard && root < im->local_pose.size()) im->local_pose[root] = im->reference(root);
     if (im->swing && !im->local_pose.empty()) swing_of(im).apply(im->local_pose.front(), im->comp_to_mesh);
+    bone_shifts(im, im->plan.shifts);
+    limb_pulls(im, im->plan.limbs);
     bone_turns(im, im->plan.turns);
-    for (const auto& turn : im->plan.turns) turn.apply(im->local_pose[turn.bone]);
+    apply_controls(im->plan.shifts, im->plan.limbs, im->plan.turns, mesh, nullptr, im->local_pose.data());
     im->has_root_motion = !discard && acc.root_weight > 0.0f;
     im->root_motion = im->has_root_motion
         ? Vec3{acc.root_delta.x / acc.root_weight, acc.root_delta.y / acc.root_weight, acc.root_delta.z / acc.root_weight}
@@ -5239,6 +5466,8 @@ bool plan_pose(AnimTreeRuntime::Impl* im, bool root) {
     plan.discard_root = discards_root(im);
     plan.swings = im->swing != nullptr;
     if (plan.swings) plan.swing = swing_of(im);
+    bone_shifts(im, plan.shifts);
+    limb_pulls(im, plan.limbs);
     bone_turns(im, plan.turns);
     im->playback_yaw = 0;
     auto& memory = im->anim_cache->planning;
@@ -5267,7 +5496,20 @@ bool plan_pose(AnimTreeRuntime::Impl* im, bool root) {
 const BoneXform* local_bones(AnimTreeRuntime::Impl* im, const BoneSet& bones) {
     if (pose_whole(im)) return im->local_pose.data();
     if (!im->planned) return nullptr;
-    const auto missing = bones.without(im->part_known);
+    auto missing = bones.without(im->part_known);
+    // A hand that is pulled needs its arm, all above it, and the bone it goes to.
+    for (auto limb = im->plan.limbs.rbegin(); limb != im->plan.limbs.rend(); ++limb) {
+        if (!missing.has(limb->arm) && !missing.has(limb->forearm) && !missing.has(limb->hand)) continue;
+        missing.set(limb->arm), missing.set(limb->forearm), missing.set(limb->hand);
+        for (int bone : {limb->from, int(limb->arm)})
+            for (int b = bone; b >= 0; b = b ? im->mesh_entry->mesh.bones[size_t(b)].parent : -1)
+                if (!im->part_known.has(size_t(b))) missing.set(size_t(b));
+    }
+    for (const auto& shift : im->plan.shifts)
+        for (int b = missing.has(shift.bone) ? int(shift.bone) : 0; b > 0;) {
+            b = im->mesh_entry->mesh.bones[size_t(b)].parent;
+            if (b >= 0 && !im->part_known.has(size_t(b))) missing.set(size_t(b));
+        }
     if (missing.any()) {
         AMR_COUNT_WORK(n->add_bones(missing.count(), im->part.size()));
         perf::RootZone<perf::RootPose> zone;
@@ -5558,16 +5800,34 @@ void AnimTreeRuntime::tick(float dt) {
         for (auto* control : {impl_->swing, impl_->swing_root})
             if (control) tick_control(control, impl_->swing_strength, impl_->swing_target, impl_->swing_left);
         const auto& fields = impl_->control_fields;
+        const auto weight_of = [&](const std::vector<int>& strength_nodes) {  // 00D132A0
+            float weight = 0.f;
+            for (const int ni : strength_nodes)
+                if (impl_->node_relevant[size_t(ni)])
+                    weight += read_float(impl_->nodes[size_t(ni)], impl_->node_props[size_t(ni)].tick->weight);
+            return std::min(weight, 1.f);
+        };
+        for (auto& control : impl_->limb_controls) {
+            using Kind = Impl::LimbControl::Kind;
+            if (control.kind == Kind::Grip) tick_grip(impl_, control);
+            if (!control.strength_nodes.empty()) {
+                const float weight = weight_of(control.strength_nodes);
+                write_float(control.object, fields.strength, weight);
+                write_float(control.object, fields.target, weight);
+            }
+            tick_control(control.object, fields.strength, fields.target, fields.left);
+            if (control.kind == Kind::Recoil) tick_recoil(control, dt);
+            if (control.kind == Kind::Wall) tick_wall_hand(impl_, control, dt);
+        }
+        for (const auto& control : impl_->shift_controls)
+            tick_control(control.object, fields.strength, fields.target, fields.left);
         for (const auto& control : impl_->turn_controls) {
             if (!control.ticks) continue;
             (control.spring ? tick_spring : tick_noise)(impl_, control.object, dt);
-            if (!control.strength_nodes.empty()) {  // 00D132A0
-                float weight = 0.f;
-                for (const int ni : control.strength_nodes)
-                    if (impl_->node_relevant[size_t(ni)])
-                        weight += read_float(impl_->nodes[size_t(ni)], impl_->node_props[size_t(ni)].tick->weight);
-                write_float(control.object, fields.strength, std::min(weight, 1.f));
-                write_float(control.object, fields.target, std::min(weight, 1.f));
+            if (!control.strength_nodes.empty()) {
+                const float weight = weight_of(control.strength_nodes);
+                write_float(control.object, fields.strength, weight);
+                write_float(control.object, fields.target, weight);
             }
             tick_control(control.object, fields.strength, fields.target, fields.left);
         }
@@ -6322,8 +6582,24 @@ Name AnimTreeRuntime::played_animation(Object* node) const {
     return seq ? get_name(seq, "AnimSeqName") : Name{};
 }
 
+namespace {
+bool moves_bones(AnimTreeRuntime::Impl* im, Object* control) {
+    const auto& all = im->limb_controls;
+    const auto& shifts = im->shift_controls;
+    return std::any_of(all.begin(), all.end(), [&](const auto& c) { return c.object == control; }) ||
+           std::any_of(shifts.begin(), shifts.end(), [&](const auto& c) { return c.object == control; });
+}
+}  // namespace
+
 bool AnimTreeRuntime::set_control_active(Object* control, bool active) {
     if (!init_runtime(impl_)) return false;
+    if (moves_bones(impl_, control)) {  // 00D0FCA0
+        const float time = std::max(0.f, get_float(control, active ? "BlendInTime" : "BlendOutTime"));
+        set_float(control, "StrengthTarget", active ? 1.f : 0.f);
+        set_float(control, "BlendTimeToGo", time);
+        if (!time) set_float(control, "ControlStrength", active ? 1.f : 0.f);
+        return true;
+    }
     const int ni = node_index(impl_, control);
     if (ni >= 0) impl_->control_active[size_t(ni)] = active ? 1 : 0;
     set_bool(control, "bSetStrengthFromAnimNode", active);
@@ -6334,7 +6610,7 @@ bool AnimTreeRuntime::set_control_strength(Object* control, float strength, floa
     if (!init_runtime(impl_)) return false;
     strength = std::max(0.0f, std::min(1.0f, strength));
     const auto& turns = impl_->turn_controls;
-    if (control && (control == impl_->swing || control == impl_->swing_root ||
+    if (control && (control == impl_->swing || control == impl_->swing_root || moves_bones(impl_, control) ||
                     std::any_of(turns.begin(), turns.end(), [&](const auto& c) { return c.object == control; }))) {
         me_set_control_strength(*impl_->world, control, strength, blend_time);
         return true;

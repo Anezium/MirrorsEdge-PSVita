@@ -237,6 +237,31 @@ struct BoneTurn {
     void apply(BoneXform& bone) const;
 };
 
+// A control that moves a bone, in its own space or in the space of its component.
+struct BoneShift {
+    size_t bone;
+    Vec3 shift;
+    bool own_space;
+    float strength;
+    void apply(const SkelMesh& mesh, BoneXform* local) const;
+};
+
+// A control that puts a hand somewhere: the recoil, the grip of the left hand, the hands on a ledge or on a wall. The two
+// bones above the hand turn to reach that place.
+struct LimbPull {
+    size_t arm = 0, forearm = 0, hand = 0;
+    int from = -1;     // the bone in whose space `place` is; -1: the space of the component
+    Vec3 place{};
+    Vec3 elbow{};      // the side of the bend
+    bool elbow_on_arm = true;  // in the space of the forearm, otherwise of the component
+    float strength = 0.f;
+    bool from_hand = false, joint_flipped = false;  // the axis of the bones and of the bend, turned around
+    bool keeps_roll = false;   // the upper arm keeps its roll
+    bool takes_turn = false;   // the hand turns like `from`
+    bool before_springs = false;
+    void apply(const SkelMesh& mesh, BoneXform* local) const;
+};
+
 struct PosePlan {
     enum class Do : uint8_t { Clip, Mask, Aim, Hide, Bind };
     struct Step {
@@ -259,6 +284,8 @@ struct PosePlan {
     bool discard_root = false;
     bool swings = false;
     SwingPose swing;
+    std::vector<BoneShift> shifts;
+    std::vector<LimbPull> limbs;  // in the order of the tree
     std::vector<BoneTurn> turns;
     Quat comp_to_mesh;
 
@@ -273,6 +300,9 @@ struct PoseWork {
     std::vector<BoneXform> aim;
 };
 
+// The controls of a pose, in the order of the tree. Null `bones` for all of them.
+void apply_controls(const std::vector<BoneShift>& shifts, const std::vector<LimbPull>& limbs, const std::vector<BoneTurn>& turns, const SkelMesh& mesh, const BoneSet* bones,
+                    BoneXform* local);
 // Writes the local transforms of `bones` to `out`, indexed by bone.
 void evaluate_pose(const PosePlan& plan, const BoneSet& bones, PoseWork& work, BoneXform* out);
 
