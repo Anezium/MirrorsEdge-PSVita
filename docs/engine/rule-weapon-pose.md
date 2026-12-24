@@ -28,6 +28,7 @@ turns those in the space of the parent: seen from the bone, the side is the othe
 
 ## Why it is safe
 - A profile is built once, when its weapon is first drawn. A clip of the weapon's own set costs one test.
+  Measured on two fights: 0.01 % and 0.08 % more instructions, at most 0.1 ms a tick on the console by the usual rule.
 - Only the trees of Mirror's Edge have this node.
 - `ME_CHECK_POSE_CHAIN=1` builds each pose both ways: 2270 plans and 4184 bones, none different.
 - **A bone drives the game in three places**: `turn_bot_aim` (0x012329D0) reads `RightWeapon` to aim the shot of a policeman, and
