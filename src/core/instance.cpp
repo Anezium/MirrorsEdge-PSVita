@@ -195,11 +195,13 @@ bool parse_value(Ctx& c, Property* pr, Reader& r, uint8_t* dst, int depth, int32
                 break;
             }
         if (!found && !n.none()) {
-            // NAME_None is how the writer encodes a byte that does not name one
-            // of the Enum's values; keep 0 and only report real misses.
+            // Only report real misses: see below for NAME_None.
             ++c.st->enum_value_missing;
             record_error(c.st, "enum value " + names().str(n) + " missing on " + en->path());
         }
+        // The writer puts NAME_None for the last value (UIFACE_MAX) and above, and the reader gives the last
+        // value to any name that the Enum does not have: UByteProperty::SerializeItem, GOG 0x011551a0.
+        if (!found && !en->values.empty()) v = uint8_t(en->values.size() - 1);
         *dst = v;
         return r.ok();
     }
