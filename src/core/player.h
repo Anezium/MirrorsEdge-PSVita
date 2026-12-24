@@ -152,6 +152,7 @@ private:
 
 struct PlayerCameraPOV { Vec3 location{}; Rot3 rotation{}; float fov = 0.f; };
 bool read_camera_cache(Object* camera, PlayerCameraPOV* out);
+bool read_view_target(Object* camera, PlayerCameraPOV* out);  // ViewTarget.POV, before the cache is filled
 bool is_first_person_view(Vm& vm, Object* controller);
 void register_ability_camera_natives(Vm& vm);
 void register_live_camera_natives(Vm& vm);

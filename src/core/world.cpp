@@ -1374,7 +1374,7 @@ enum TickRole : uint32_t {
     TickPepperProjectile = 1u << 6, TickCamera = 1u << 7, TickTdAI = 1u << 8,
     TickHelicopter = 1u << 9, TickPilot = 1u << 10, TickAnchor = 1u << 11,
     TickTdAIManager = 1u << 12, TickTdHud = 1u << 13, TickHeliSniper = 1u << 14, TickTdWeapon = 1u << 15,
-    TickTdVoice = 1u << 16,
+    TickTdVoice = 1u << 16, TickFlare = 1u << 17,
 };
 }
 
@@ -1401,6 +1401,7 @@ uint32_t World::tick_class_roles(const Class* cls) {
         if (base == td_hud_class_) roles |= TickTdHud;
         if (base == td_weapon_class_) roles |= TickTdWeapon;
         if (base == td_voice_manager_class_) roles |= TickTdVoice;
+        if (base == flare_class_) roles |= TickFlare;
     }
     entry = {cls, roles};
     if (iterating_me_actors_ && gap_classes_.insert(cls).second) me_note_tick_gaps(*this, cls);
@@ -1644,6 +1645,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         td_hud_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdHUD") : nullptr;
         td_weapon_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdWeapon") : nullptr;
         td_voice_manager_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdAIVoiceOverManager") : nullptr;
+        flare_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdDirectionalFlareEmitter") : nullptr;
         fight_binding_revision_ = lk_.binding_revision();
         tick_class_bindings_.fill({});
     }
@@ -1809,6 +1811,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         if ((roles & TickAnchor) && is_live(a)) me_tick_dynamic_anchor(*this, a);
         if ((roles & TickTdHud) && is_live(a)) me_tick_hud(vm_, a, dt);
         if ((roles & TickTdWeapon) && is_live(a)) me_tick_weapon(*this, a, dt);
+        if ((roles & TickFlare) && is_live(a) && local_player_) me_tick_flare(*this, a, local_player_->player_camera());
         // The PC ticks the components of an actor before the next actor: a
         // clip his controller starts later in this frame moves from the next.
         if (iterating_me_actors_ && (roles & TickPawn) && is_live(a) && animtree_ticks_with_actor(*this, a)) {
