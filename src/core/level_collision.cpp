@@ -744,8 +744,8 @@ bool CollisionGeometry::prepare_level_cooked(const std::string& path,
     if(!f && !image)return fail("file absent");
     if(image){if(image_bytes<header_size)return fail("image header");std::memcpy(h,image.get(),header_size);}
     if(!native_little() || (!image && collision_read(h,1,header_size,f.get())!=header_size) || std::memcmp(h,format==3 ? "ALC3" : "ALC1",4) ||
-       !alc3::valid_version(format, u32(h+4))) return fail("header/version");
-    if (format == 3 && alc3::key_wants_solids(key) != (u32(h+4) == alc3::kSolidsVersion)) {
+       (!alc3::valid_version(format, u32(h+4)) && !(format == 3 && u32(h+4) == 5))) return fail("header/version");
+    if (format == 3 && (u32(h+4) == 5 || alc3::key_wants_solids(key) != (u32(h+4) == alc3::kSolidsVersion))) {
         clear();
         if (error) *error = "ALC3: this collision was cooked as version " + std::to_string(u32(h+4)) +
             ", this program needs version " + (alc3::key_wants_solids(key) ? std::to_string(alc3::kSolidsVersion) : "3") +
@@ -930,7 +930,7 @@ bool CollisionGeometry::same_triangles(const CollisionGeometry& other,std::strin
                     }
                 }
                 flat.triangle_vertices(id, want);
-                const uint32_t rank = alc3::rank_at(view.rank, in.rank + i);
+                const uint32_t rank = alc3::rank_at(view.rank, in.first_id + i);
                 if (std::memcmp(corners, want, sizeof want) || flat.order_data()[rank] != id ||
                     a.actor != b.actor || a.component != b.component || a.source != b.source ||
                     a.blocks != b.blocks || a.actor_collision != b.actor_collision ||

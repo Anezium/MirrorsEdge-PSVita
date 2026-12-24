@@ -37,7 +37,7 @@ bool prepare_solids(View& view, size_t& at, size_t end, const uint8_t* image, ui
     if (n.bytes > end - at || n.bytes % 4 || n.flags > 3 || n.nodes > INT16_MAX || n.leaves > INT16_MAX) return fail("counts");
     uint64_t want = sizeof n + uint64_t(n.nodes) * sizeof(BspNode) + uint64_t(n.leaves) * sizeof(BspLeaf) +
                     uint64_t(meshes) * sizeof(MeshHulls) + uint64_t(n.hulls) * sizeof(Hull) +
-                    uint64_t(n.vectors) * sizeof(Vec3) + (uint64_t(n.planes) + n.triangles) * 2;
+                    uint64_t(n.vectors) * sizeof(Vec3) + uint64_t(n.material_words) * 4 + (uint64_t(n.planes) + n.triangles) * 2;
     if (((want + 3) & ~uint64_t(3)) != n.bytes) return fail("section length");
     size_t next = at + sizeof n;
     const auto array = [&](auto& pointer, uint32_t count) {
@@ -50,8 +50,36 @@ bool prepare_solids(View& view, size_t& at, size_t end, const uint8_t* image, ui
     array(view.mesh_hulls, meshes);
     array(view.hulls, n.hulls);
     array(view.hull_vectors, n.vectors);
+    array(view.materials, n.material_words);
     array(view.bsp_planes, n.planes);
     array(view.hull_triangles, n.triangles);
+
+    // Every list lies behind the one before it, and what points at one finds its start and all the sections it needs.
+    std::vector<uint32_t> lists;
+    constexpr uint32_t head = sizeof(MeshMaterials) / 4;
+    for (uint32_t i = 0; i < n.material_words;) {
+        if (n.material_words - i < head) return fail("material list");
+        const auto& list = *reinterpret_cast<const MeshMaterials*>(view.materials + i);
+        if (list.mesh < (i ? 0 : -1) || (!i && list.mesh != -1) || (i && list.count > MeshMaterials::kMost) ||
+            list.count > n.material_words - i - head) return fail("material list");
+        lists.push_back(i);
+        i += head + list.count;
+    }
+    if (lists.empty()) return fail("no list of the BSP");
+    const uint32_t bsp_materials = reinterpret_cast<const MeshMaterials*>(view.materials)->count;
+    std::vector<uint8_t> most(meshes);
+    for (uint32_t m = 0; m < meshes; ++m)
+        for (uint32_t i = 0; i < view.meshes[m].triangles; ++i)
+            most[m] = std::max(most[m], view.triangles[view.meshes[m].triangle + i].section);
+    for (uint32_t i = 0; i < view.instance_count; ++i) {
+        const auto& in = view.instances[i];
+        if (in.materials == kNoGroup) {
+            if (most[in.mesh()]) return fail("section without a material list");
+        } else if (!in.materials || !std::binary_search(lists.begin(), lists.end(), in.materials) ||
+                   (most[in.mesh()] && most[in.mesh()] >= reinterpret_cast<const MeshMaterials*>(view.materials + in.materials)->count)) {
+            return fail("materials of a placement");
+        }
+    }
 
     // One way to each node: the walks end.
     std::vector<bool> reached(n.nodes);
@@ -59,7 +87,7 @@ bool prepare_solids(View& view, size_t& at, size_t end, const uint8_t* image, ui
         const auto& node = view.bsp_nodes[i];
         const uint32_t first = node.triangles & 0xffffff, count = node.triangles >> 24;
         if (!finite(node.plane.normal) || !std::isfinite(node.plane.w) || first > level_triangles ||
-            count > level_triangles - first || node.leaf < -1 || node.leaf >= int32_t(n.leaves)) return fail("BSP node");
+            count > level_triangles - first || node.material >= bsp_materials || node.leaf < -1 || node.leaf >= int32_t(n.leaves)) return fail("BSP node");
         for (const int16_t to : {node.child[0], node.child[1], node.coplanar}) {
             if (to == -1) continue;
             if (to <= 0 || to >= int32_t(n.nodes) || reached[size_t(to)]) return fail("BSP tree");

@@ -79,6 +79,7 @@ inline bool movement_hit(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 exte
     query.simple_box = simple_box && !(flags & 0x20100u);
     query.simple_line = component_time && !(flags & 0x20100u);
     query.material = true;
+    query.bsp_material = (flags & 0x800u) != 0;
     query.past_end = component_time;
     query.first_found = component_time && (flags & 0x200u);
     const auto filter = blocking_volume_trace_filter(pawn, flags);

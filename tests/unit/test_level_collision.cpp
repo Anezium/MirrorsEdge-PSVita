@@ -2059,6 +2059,7 @@ struct SolidLevel {
             cook.solids.nodes.push_back({sides[i], {int16_t(i < 5 ? i + 1 : -1), -1}, -1, int16_t(i < 5 ? -1 : 0),
                                          i ? 0u : 2u | 2u << 24, uint16_t(i), 4, 0});
         cook.solids.root_outside = true;
+        cook.solids.materials = {-11, -12, -13, -14, -15, -16};
         cook.solids.planes = {0, 1, 2, 3, 4, 5};
         cook.solids.leaves.push_back({{{0, 0, -32}, {200, 128, 0}}, 0, 6});
         auto& mesh = cook.meshes.emplace_back();
@@ -2306,9 +2307,102 @@ TEST(alc3_cook_of_another_version_stops_with_a_clear_line) {
     CHECK_EQ(unsigned(file.read()[4]), 3u);
     CHECK(loaded.load_level_cooked(file.path, linker, key, {}, &error, 3));
     CHECK(!loaded.load_level_cooked(file.path, linker, solids_key(), {}, &error, 3));
-    CHECK(error == "ALC3: this collision was cooked as version 3, this program needs version 5: cook the chapter again");
+    CHECK(error == "ALC3: this collision was cooked as version 3, this program needs version 6: cook the chapter again");
     CHECK(!loaded.resident_block());
     CHECK(level.flat.save_level_instanced(file.path, linker, solids_key(), {}, &error, &level.cook));
     CHECK(!loaded.load_level_cooked(file.path, linker, key, {}, &error, 3));
-    CHECK(error == "ALC3: this collision was cooked as version 5, this program needs version 3: cook the chapter again");
+    CHECK(error == "ALC3: this collision was cooked as version 6, this program needs version 3: cook the chapter again");
+    // The solids of version 5 had no materials.
+    auto old = file.read();
+    old[4] = 5;
+    rehash(old);
+    file.write(old);
+    CHECK(!loaded.load_level_cooked(file.path, linker, solids_key(), {}, &error, 3));
+    CHECK(error == "ALC3: this collision was cooked as version 5, this program needs version 6: cook the chapter again");
+}
+
+// What the PC writes into a hit: the element of a mesh that a line met, the body of a hull, the surface of the BSP. A box names
+// no element.
+TEST(alc3_contact_names_its_material) {
+    SolidLevel level;
+    const Vec3 half{16, 16, 16}, at{900, 0, 0};
+    level.flat.add_box(at, half, nullptr, nullptr, CollisionSource::StaticMesh);
+    level.flat.finalize();
+    auto& mesh = level.cook.meshes.emplace_back();
+    level.cook.hulls.emplace_back();
+    for (uint32_t i = 0; i < 12; ++i) {
+        Vec3 p[3];
+        level.flat.triangle_vertices(24 + i, p);
+        for (auto& v : p) v.x -= at.x;
+        mesh.push_back({{p[0], p[1], p[2]}, CollisionSource::StaticMesh, uint8_t(i / 2)});  // an element for each side
+    }
+    level.cook.placements.push_back({24, 12, 1, {1, 0, 0, 0, 1, 0, 0, 0, 1, at.x, at.y, at.z}, {1, 1, 1}, 1});
+    level.cook.placements[0].materials = 0;
+    level.cook.materials = {{5, 40, 1, -7}, {6, 0, 6, -30, -31, -32, -33, -34, -35}};
+    Linker linker;
+    File file;
+    std::string error;
+    CollisionGeometry loaded;
+    CHECK(level.flat.save_level_instanced(file.path, linker, solids_key(), {}, &error, &level.cook));
+    CHECK(loaded.load_level_cooked(file.path, linker, solids_key(), {}, &error, 3));
+    if (!loaded.resident_block()) return;
+    CHECK(level.flat.same_triangles(loaded, &error));
+    LineTraceQuery query;
+    query.material = query.bsp_material = true;
+    const auto ask = [&](Vec3 from, Vec3 to, Vec3 box = {}) {
+        return loaded.line_trace(from, to, box, nullptr, -2.f, false, SweepContact::Any, nullptr, &query);
+    };
+    // Each side of the box by a line.
+    unsigned seen = 0;
+    for (const Vec3 way : {Vec3{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}}) {
+        const auto hit = ask({at.x + 50 * way.x, 3 + 50 * way.y, 5 + 50 * way.z}, {at.x, 3, 5});
+        CHECK(hit.hit && hit.source == CollisionSource::StaticMesh && hit.materials && hit.materials->mesh == 6 && hit.materials->count == 6);
+        if (!hit.materials) return;
+        CHECK_EQ(hit.section, (hit.triangle - 24) / 2);
+        seen |= 1u << hit.section;
+    }
+    CHECK_EQ(seen, 63u);
+    const auto box = ask({at.x, 0, 90}, at, {10, 10, 10});
+    CHECK(box.hit && box.source == CollisionSource::StaticMesh && box.section == -1);
+    for (const Vec3 size : {Vec3{}, Vec3{10, 10, 10}}) {
+        const auto crate = ask({600, 0, 90}, {600, 0, 0}, size);
+        CHECK(crate.hit && crate.source == CollisionSource::Convex && crate.materials && crate.materials->body == 40 && crate.section == -1);
+    }
+    // The top of the floor is node 0 with the first material, its side x = 200 is node 2 with the third.
+    const auto floor = ask({100, 64, 66}, {100, 64, -34}), side = ask({300, 64, -16}, {150, 64, -16});
+    CHECK(floor.hit && floor.source == CollisionSource::Bsp && floor.materials && floor.materials->count == 6);
+    if (floor.materials) CHECK_EQ(floor.materials->list()[floor.section], -11);
+    if (side.materials) CHECK_EQ(side.materials->list()[side.section], -13);
+    CHECK(!ask({100, 64, 66}, {100, 64, -34}, {10, 10, 10}).materials);
+    query.bsp_material = false;
+    CHECK(!ask({100, 64, 66}, {100, 64, -34}).materials);
+    query.material = false;
+    CHECK(!ask({600, 0, 90}, {600, 0, 0}).materials);
+
+    // A list that is damaged is no file.
+    const auto image = file.read();
+    const size_t begin = solids_offset(image);
+    const int32_t first[3] = {6, 0, 6};  // the head of the second mesh
+    const auto found = std::search(image.begin() + long(begin), image.end(), reinterpret_cast<const uint8_t*>(first), reinterpret_cast<const uint8_t*>(first + 3));
+    CHECK(found != image.end());
+    const auto word_of = [&](size_t offset) { uint32_t v; std::memcpy(&v, image.data() + offset, 4); return size_t(v); };
+    const size_t instances = alc3::kHeader + word_of(12) + word_of(136) * sizeof(alc3::Mesh) + word_of(16) * sizeof(Vec3) + word_of(144) * sizeof(alc3::Node);
+    const struct { size_t offset; uint32_t value; } damage[] = {
+        {size_t(found - image.begin()), 0xfffffffeu},                        // a mesh that is none
+        {size_t(found - image.begin()) + 8, 5},                              // an element less than its triangles name
+        {size_t(found - image.begin()) + 8, 100},                            // past the end of the lists
+        {instances + offsetof(alc3::Instance, materials), 3},                // inside a list
+        {instances + offsetof(alc3::Instance, materials), 0},                // the list of the BSP
+        {begin + sizeof(alc3::SolidCounts) + offsetof(alc3::BspNode, material), 6},
+    };
+    for (const auto& d : damage) {
+        auto bad = image;
+        std::memcpy(bad.data() + d.offset, &d.value, d.offset == damage[5].offset ? 2 : 4);
+        rehash(bad);
+        file.write(bad);
+        CollisionGeometry other;
+        CHECK(!other.load_level_cooked(file.path, linker, solids_key(), {}, &error, 3));
+        if (error.rfind("ALC3 solids: ", 0)) std::printf("    damage %zu: %s\n", size_t(&d - damage), error.c_str());
+        CHECK(error.rfind("ALC3 solids: ", 0) == 0);
+    }
 }

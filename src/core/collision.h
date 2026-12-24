@@ -20,6 +20,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "objects.h"
@@ -42,7 +43,7 @@ extern bool ray_triangles;  // A/B control: lines meet triangles everywhere, as 
 class Linker;
 struct PcHullSpace;
 struct OctreeThing;
-namespace alc3 { struct Cook; struct View; struct Instance; struct ProjectionCache; struct WindowClip; }
+namespace alc3 { struct Cook; struct View; struct Instance; struct ProjectionCache; struct WindowClip; struct MeshMaterials; }
 using CollisionActorFilter = std::function<bool(const Object*)>;
 
 enum class CollisionSource : uint8_t {
@@ -98,6 +99,10 @@ struct CollisionHit {
     float depth = 0.0f;
     // Local kDOP triangle in the cooked mesh's collision order, when known.
     int32_t mesh_triangle = -1;
+    int32_t place = -1;  // of that triangle in the packed arrays of its level, when known
+    // What the cook knows of the materials of the mesh, or of the BSP, and the element that a line met (-1: none, or a box).
+    const alc3::MeshMaterials* materials = nullptr;
+    int32_t section = -1;
     Object* material_interface = nullptr;
     Object* producer_phys_material = nullptr;
     int32_t item = -1;
@@ -127,7 +132,8 @@ struct LineTraceQuery {
     // the order of the octree counts, and in a mesh the order of its hulls. Only with past_end, and only for a caller that
     // reads the contact: yes or no is the same.
     bool first_found = false;
-    bool material = false;
+    bool material = false;       // fill `materials` and `section` of the contacts
+    bool bsp_material = false;   // TRACE_Material (0x800): also for the level BSP
     bool retail_kdop = false;
     // TdMove extent checks use simple collision even with two-sided hits.
     bool simple_box = false;
@@ -482,7 +488,9 @@ private:
     mutable std::unique_ptr<SweepCache> sweep_cache_;
     struct HullSpaces;  // of the fixed things that a pawn came near
     PcHullSpace hull_space(const alc3::Instance& in, const Group& group) const;
-    int32_t node_triangle(int32_t node, const Vec3& place) const;
+    int32_t node_triangle(int32_t node, const Vec3& place, int32_t* of = nullptr) const;
+    // Names the materials of a contact that this geometry found.
+    void name_materials(CollisionHit& hit, bool ray) const;
     // Where the triangles of the BSP nodes lie in the view, by id from bsp_first_ on. Made by the first line that needs it.
     bool bsp_triangle(uint32_t id, Vec3 out[3]) const;
     mutable std::vector<uint32_t> bsp_places_;
@@ -528,6 +536,8 @@ private:
     Group* level_groups_ = nullptr;
     std::vector<Vec3> vertices_;
     std::vector<Triangle> triangles_;
+    std::vector<uint8_t> sections_;  // of the triangles, up to the last that belongs to a mesh
+    std::unordered_map<const Object*, std::vector<int32_t>> materials_;  // by component: the words of a MeshMaterials
     std::vector<Group> groups_;
     Vec3 bmin_{0, 0, 0};
     Vec3 bmax_{0, 0, 0};

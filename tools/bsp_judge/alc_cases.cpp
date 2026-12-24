@@ -25,7 +25,10 @@ struct Level {
         if (word(4) != alc3::kSolidsVersion) return false;
         size_t at = alc3::kHeader + word(12);
         view.meshes = reinterpret_cast<const alc3::Mesh*>(d + at);
-        at += word(136) * sizeof(alc3::Mesh) + word(16) * sizeof(Vec3) + word(28) * sizeof(alc3::Node) + word(148) * (sizeof(alc3::Instance) + 4);
+        at += word(136) * sizeof(alc3::Mesh) + word(16) * sizeof(Vec3) + word(144) * sizeof(alc3::Node);
+        view.instances = reinterpret_cast<const alc3::Instance*>(d + at);
+        view.instance_count = uint32_t(word(148));
+        at += word(148) * (sizeof(alc3::Instance) + 4) + word(152) * sizeof(alc3::Node);
         view.triangles = reinterpret_cast<const alc3::Triangle*>(d + at);
         at += word(140) * sizeof(alc3::Triangle) + word(20) * 3;
         bool terrain;
