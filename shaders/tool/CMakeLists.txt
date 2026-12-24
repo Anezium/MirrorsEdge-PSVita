@@ -37,6 +37,14 @@ vita_create_vpk(amr_shadertool.vpk AMRV00002 eboot.bin VERSION 01.00 NAME "AMR s
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_w1_lut_death_f.cg shaders/grade_w1_lut_death_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_w1_lut_death_flat_f.cg shaders/grade_w1_lut_death_flat_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../sun_haze_f.cg shaders/sun_haze_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../haze_mesh_v.cg shaders/haze_mesh_v.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../haze_mesh_f.cg shaders/haze_mesh_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../taps_v.cg shaders/taps_v.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../glow_f.cg shaders/glow_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../glow_blur_f.cg shaders/glow_blur_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../glow_root_f.cg shaders/glow_root_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../glow_join_f.cg shaders/glow_join_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_light_direct_f.cg shaders/grade_light_direct_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../speed_v.cg shaders/speed_v.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_speed_f.cg shaders/grade_speed_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_light_speed_f.cg shaders/grade_light_speed_f.cg

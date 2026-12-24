@@ -143,6 +143,14 @@ int main(void) {
         compile_file("grade_post_lut_f", SHARK_FRAGMENT_SHADER);
         compile_file("grade_w1_lut_f", SHARK_FRAGMENT_SHADER);
         compile_file("grade_direct_f", SHARK_FRAGMENT_SHADER);
+        compile_file("haze_mesh_v", SHARK_VERTEX_SHADER);
+        compile_file("haze_mesh_f", SHARK_FRAGMENT_SHADER);
+        compile_file("taps_v", SHARK_VERTEX_SHADER);
+        compile_file("glow_f", SHARK_FRAGMENT_SHADER);
+        compile_file("glow_blur_f", SHARK_FRAGMENT_SHADER);
+        compile_file("glow_root_f", SHARK_FRAGMENT_SHADER);
+        compile_file("glow_join_f", SHARK_FRAGMENT_SHADER);
+        compile_file("grade_light_direct_f", SHARK_FRAGMENT_SHADER);
         compile_file("grade_w1_lut_fade_f", SHARK_FRAGMENT_SHADER);
         compile_file("grade_w1_lut_death_f", SHARK_FRAGMENT_SHADER);
         compile_file("grade_w1_lut_death_flat_f", SHARK_FRAGMENT_SHADER);

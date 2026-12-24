@@ -647,6 +647,34 @@ private:
     void draw_light_picture();
     void draw_light_step(LightPass::Which which);
     void bind_light_grade(bool fades);
+    // The same light the cheap way (render_cheap.cpp). Empty without effects_cheap.flag.
+    struct CheapLight {
+        enum Which { kHaze, kGlow, kBlur, kRoot, kJoin, kGrade, kPrograms };
+        struct Step {
+            Program fragment;
+            SceGxmFragmentProgram* fs = nullptr;
+            const SceGxmProgramParameter* constant[4]{};
+            unsigned unit[3]{};
+        } programs[kPrograms];
+        Program mesh_vertex, taps_vertex;
+        SceGxmVertexProgram *mesh_vs = nullptr, *taps_vs = nullptr;
+        const SceGxmProgramParameter *corner[4]{}, *tap = nullptr;
+        MemBlock memory, mesh;  // the table and the small picture; the mesh of the haze
+        uint32_t* table_pixels = nullptr;
+        uint16_t* indices = nullptr;
+        SceGxmRenderTarget* target = nullptr;
+        SceGxmColorSurface surface{};
+        SceGxmTexture picture{}, table_texture{};
+        bool ready = false, stale = true;
+        bool direct = false;  // the last pass of the frame reads the table of its own, and the light is written for it
+    } cheap_;
+    bool create_cheap_light(LogFn log);
+    void release_cheap_light();
+    void draw_cheap_light();
+    void draw_cheap_step(CheapLight::Which which, const SunHazeMesh* mesh = nullptr);
+    // The added light of the frame: the small picture when it is the glare alone, the cheap way.
+    bool light_is_small() const { return cheap_.ready && !light_.haze.seen; }
+    const SceGxmTexture* light_texture() const { return light_is_small() ? &cheap_.picture : &light_.picture[0]; }
     // The blur of a fast run, in the colour pass. A fade and the picture of a death show without it.
     struct SpeedBlur {
         Program vertex, fragment;

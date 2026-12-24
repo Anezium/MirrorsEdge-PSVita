@@ -217,7 +217,7 @@ void Renderer::draw_hit_step(HitPass::Which which) {
                                  hit_.now.lens() ? &hit_.picture[1] : &hit_.black);
         if (!across) {
             sceGxmSetFragmentTexture(context_, p.unit[HitPass::kSharp], &scene_texture_);
-            sceGxmSetFragmentTexture(context_, p.unit[HitPass::kLight], light_.seen ? &light_.picture[0] : &hit_.black);
+            sceGxmSetFragmentTexture(context_, p.unit[HitPass::kLight], light_.seen ? light_texture() : &hit_.black);
         }
     }
     sceGxmSetVertexStream(context_, 0, upscale_vertices_);

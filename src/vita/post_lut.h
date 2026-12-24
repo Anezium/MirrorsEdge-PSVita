@@ -39,6 +39,7 @@ public:
         // The light that the last pass added to it, as square roots of linear light (added_light.h). Null without it.
         const void* light;
         int light_width, light_height;
+        bool light_moved;  // it holds places in the table, LightTable::code
 
         float luminance(float gain) const {
             if (!pixels || width <= 0 || height <= 0 || !(gain > 0)) return .25f;
@@ -57,7 +58,8 @@ public:
                     const size_t place = (y*light_height/height)*light_width + x*light_width/width;
                     std::memcpy(&word, static_cast<const uint8_t*>(light) + place*4, sizeof word);
                     for (int k = 0; k < 3; ++k) {
-                        const float root = ((word >> (8*k)) & 255) / 255.f;
+                        float root = ((word >> (8*k)) & 255) / 255.f;
+                        if (light_moved) root = std::max(0.f, (root * 64 - .5f) / 63);
                         sum[k] += root * root;
                     }
                 }

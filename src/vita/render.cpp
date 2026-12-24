@@ -789,7 +789,7 @@ bool Renderer::create_pipelines(LogFn log) {
 #ifdef ME_VITA
         if (independent && table && (!create_fade_shader(log) || !create_death_shader(log))) return false;
         if (independent && table && speed_blur && scene_target_) create_speed_blur(log);
-        if (independent && table && (sun_haze || bloom)) create_light_pass(log);
+        if (independent && table && (sun_haze || bloom) && create_light_pass(log) && effects_cheap) create_cheap_light(log);
         if (independent && table && hit_pictures) create_hit_pass(log);
 #endif
     }
@@ -3932,7 +3932,12 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         PostLut::SceneSample before{finished_frames_ == frame_index_ ? scene_color_mem_.base : nullptr, scene_width_,
                                     scene_height_};
 #ifdef ME_VITA
-        if (light_.seen) before.light = light_.memory.base, before.light_width = kLightWidth, before.light_height = kLightHeight;
+        if (light_.seen) {
+            const bool small = light_is_small();
+            before.light = small ? sceGxmTextureGetData(&cheap_.picture) : light_.memory.base;
+            before.light_width = small ? GlowTerms::width : kLightWidth, before.light_height = small ? GlowTerms::height : kLightHeight;
+            before.light_moved = cheap_.direct;
+        }
 #endif
         const bool new_colours = post_lut_.me_curves ? post_lut_.adapt_me(sceKernelGetProcessTimeWide(), display_gamma_,
             exposure_, vertex_exposure_, before) : post_lut_.rebuild(display_gamma_, post_volume_);
@@ -4751,6 +4756,7 @@ void Renderer::shutdown() {
         if (fade_.fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher_, fade_.fragment.id);
         if (death_.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, death_.fs);
         if (death_.fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher_, death_.fragment.id);
+        release_cheap_light();
         release_light_pass();
         release_hit_pass();
         release_speed_blur();
