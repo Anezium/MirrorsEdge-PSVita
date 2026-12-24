@@ -27,4 +27,12 @@ const pcbench::Register volume("volume_trace", [](pcbench::Bench& b) {
         b.loose("ret") = td_volume_allows_trace(collision_class(volume->cls), volume, source, b.loose("flags"));
     };
 });
+// Which volumes stop a policeman.
+const pcbench::Register volume("ai_volume", [](pcbench::Bench& b) {
+    return [&b] {
+        CollisionClass cls{};
+        cls.types[TdAIPawnBlocking] = true;
+        b.loose("ret") = !td_volume_allows_trace(cls, nullptr, b.object("pawn"), 0);
+    };
+});
 }  // namespace

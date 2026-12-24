@@ -40,11 +40,52 @@ inline bool given_way(World& w, Object*, Vec3 to, RouteRays*) {
 #define movement_hit given_floor
 #define me_set_bot_anchor given_anchor
 #define me_bot_clear_way given_way
+// What it asks of the map is answered by the case.
+#include "core/me_navigation.h"
+namespace amr {
+Object* noted_nearby(World& w, Object* pawn, Vec3 point, bool start, float* away = nullptr, RouteRays* rays = nullptr, Object* goal = nullptr);
+Object* noted_on_link(World& w, Object* pawn, const std::vector<Object*>& route);
+bool noted_clear_way(World& w, Object* pawn, Vec3 to, RouteRays* rays = nullptr);
+bool noted_sight(World& w, Object* bot, Object* other);
+}
+#define me_nearby_node noted_nearby
+#define me_node_on_link noted_on_link
+#define me_bot_clear_way noted_clear_way
+#define me_controller_sees noted_sight
 #include "core/me_path.cpp"
+#undef me_nearby_node
+#undef me_node_on_link
+#undef me_bot_clear_way
+#undef me_controller_sees
 #undef me_bot_clear_way
 #undef me_set_bot_anchor
 #undef movement_hit
 #include "host.h"
+
+namespace {
+bool route_case = false;  // the other cases ask the map itself
+amr::Object* numbered(const std::string& key) {
+    const int n = int(pcbench::current->loose(key));
+    return n < 0 ? nullptr : pcbench::current->object("n" + std::to_string(n));
+}
+}
+amr::Object* amr::noted_nearby(World& w, Object* pawn, Vec3 point, bool start, float* away, RouteRays* rays, Object* goal) {
+    if (!route_case) return me_nearby_node(w, pawn, point, start, away, rays, goal);
+    const std::string side = start ? "near" : "far";
+    pcbench::current->event(side);
+    auto* node = numbered(side);
+    if (away) *away = node ? pcbench::current->number(side + "_away") : 0.f;
+    return node;
+}
+amr::Object* amr::noted_on_link(World& w, Object* pawn, const std::vector<Object*>& route) {
+    return route_case ? nullptr : me_node_on_link(w, pawn, route);
+}
+bool amr::noted_clear_way(World& w, Object* pawn, Vec3 to, RouteRays* rays) { return !route_case && me_bot_clear_way(w, pawn, to, rays); }
+bool amr::noted_sight(World& w, Object* bot, Object* other) {
+    if (!route_case) return me_controller_sees(w, bot, other);
+    pcbench::current->event("sight");
+    return pcbench::current->loose("seen") != 0;
+}
 
 using pcbench::Bench;
 using namespace amr;
@@ -162,5 +203,54 @@ const pcbench::Register should("should_force_speed", [](Bench& b) {
 });
 const pcbench::Register takes_off("forced_speed", [](Bench& b) {
     return [&b] { tell(b, takeoff(b.world, b.object("bot"), b.object("self"), b.number("gravity")).value()); };
+});
+// The end of 0x01233C10, as calc_velocity asks for it.
+void leap_speed(World& w, Object* pawn) {
+    auto* info = w.world_info();
+    w.set_vec(pawn, "Velocity", me_runner_velocity(w, pawn, w.get_vec(pawn, "Velocity"), w.get_float(info, "TimeSeconds"), actor_gravity_z(w, info)));
+}
+const pcbench::Register leap("bot_leap", [](Bench& b) {
+    return [&b] { leap_speed(b.world, b.object("pawn")); };
+});
+const pcbench::Register timeout("move_timeout", [](Bench& b) {
+    return [&b] {
+        const Vec3 way = vector(b, "way");
+        b.world.set_float(b.object("bot"), "MoveTimer", move_timeout(b.world, b.object("bot"), b.object("pawn"), way));
+    };
+});
+// 0 no route, 1 a route, 2 and more one node alone. The end of a route, its length, and the nodes it comes through.
+const pcbench::Register way_there("bot_path", [](Bench& b) {
+    return [&b] {
+        auto& w = b.world;
+        auto *bot = b.object("bot"), *goal = b.loose("free") == 1 ? nullptr : b.object(b.loose("free") ? "n5" : "goal");
+        const std::vector<uint8_t> kept(bot->props, bot->props + bot->cls->props_size);  // the caller, on the PC, writes there
+        route_case = true;
+        w.set_object(bot, "RouteGoal", nullptr);
+        auto* first = find_path(w, bot, goal, vector(b, "point"), int(b.loose("limit")));
+        route_case = false;
+        auto* end = w.get_object(bot, "RouteGoal");
+        const auto index = [&](Object* o) { for (int n = 0; n < 6; ++n) if (o == b.object("n" + std::to_string(n))) return n; return -2; };
+        const auto held = [&](const char* who, const char* field) { auto* o = w.get_object(b.object(who), field); return o ? uint32_t(index(o) + 1) & 0xFF : 0u; };
+        b.loose("stand") = held("pawn", "Anchor");
+        b.loose("last") = held("pawn", "LastAnchor");
+        if (!b.loose("free")) b.loose("prey_last") = held("goal", "LastAnchor");
+        for (int n = 0; n < 6; ++n) {
+            auto* o = w.get_object(b.object("n" + std::to_string(n)), "AnchoredPawn");
+            if (!n) b.loose("held") = 0;
+            b.loose("held") |= uint32_t(!o ? 0 : o == b.object("corpse") ? 1 : o == b.object("pawn") ? 2 : 3) << 4 * n;
+        }
+        b.loose("found") = !first ? 0 : end ? 1 : 2 + index(first);
+        const float length = w.get_float(bot, "RouteDist");
+        array_resize(object_array(w, bot, "RouteCache"), 0, sizeof(Object*));
+        std::memcpy(bot->props, kept.data(), kept.size());
+        for (int n = 0; n < 6; ++n) w.set_object(b.object("n" + std::to_string(n)), "nextOrdered", nullptr);
+        if (!first || !end) return;
+        b.number("long") = length;
+        uint32_t through = 0;
+        int at = 0;
+        for (auto* p = end; p && at < 8; p = w.get_object(p, "previousPath")) through |= uint32_t(index(p) + 1) << 4 * at++;
+        b.loose("through") = through;
+        w.set_float(b.object("pawn"), "NextPathRadius", 0.f);  // set on the PC by the function that cuts the route
+    };
 });
 }  // namespace

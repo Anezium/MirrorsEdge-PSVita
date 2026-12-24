@@ -85,14 +85,21 @@ class F:
         return True
 
 
+def reasons(ignored):
+    """Each reason once: the first field that has it, and how many have it."""
+    words = list(ignored.values())
+    return [(v, next(k for k in ignored if ignored[k] == v), words.count(v)) for v in dict.fromkeys(words)]
+
+
 class Case:
     def __init__(self, name, pc, end, ours, objects, inputs, outputs, host=None, args=(), ret=None, refs=None, arrays=None,
                  blocks=None, readable=(), code=(), stubs=None, globals=None, scratch=None, title='', this='self', host_args=None, thresholds=(), shape=None,
                  note='', outer=None, ignored=None, tables=None, rows=None, elements=None, near=None, lists=None, turns=(), classes=None, same_estimate=False,
-                 setup=None, sample=0, finish=None, read_after=(), edges=True, words=None, pointers=None, then=(), after=None, empty=(), missing=''):
+                 setup=None, sample=0, finish=None, read_after=(), edges=True, words=None, pointers=None, then=(), after=None, empty=(), missing='', once=None):
         self.missing = missing  # what the case needs and this machine does not have: it cannot run, and is red
         self.sample = sample  # a slow case: this many of its inputs, drawn at random
         self.setup = setup  # called before each run of the PC with the machine: writes what the inputs cannot say, an octree
+        self.once = once  # called one time with the machine, when all the memory of the case is there
         self.after = after  # called after each run of the PC with the machine: turns what it left in memory into records
         self.finish = finish  # the same with this side of the bench, which knows the arrays
         self.__dict__.update({k: v for k, v in locals().items() if k != 'self'})
@@ -110,7 +117,7 @@ class Case:
         self.words = words or {}  # a number in the memory of the case, the same on every row
         self.pointers = pointers or {}  # global that holds the address of a block
         self.near = near or {}  # output: the largest difference that is accepted; it is always shown
-        self.note = '. '.join([x for x in [note] if x] + [f'not compared: {k} ({v})' for k, v in self.ignored.items()])
+        self.note = '. '.join([x for x in [note] if x] + [f'not compared: {k if n == 1 else f"{k} and {n - 1} more"} ({v})' for v, k, n in reasons(self.ignored)])
 
 
 class PcSide:
@@ -120,7 +127,7 @@ class PcSide:
         if case.missing:
             raise BenchFailure(case.missing)
         m = self.m = Machine(layout, image, WORK / 'estimate.dll')
-        m.same_estimate = case.same_estimate
+        m.same_estimate, m.kinds = case.same_estimate, case.objects
         # 'Class+0x16c' is the virtual function at that place of the class.
         virtual = lambda c, at: struct.unpack('<I', image.read(layout.of(c)[0]['vtable'] + int(at, 16), 4))[0]
         m.load(case.pc, case.end, case.code, {virtual(*k.split('+')) if isinstance(k, str) else k: v for k, v in case.stubs.items()})
@@ -175,6 +182,8 @@ class PcSide:
             if va:
                 m.uc.mem_write(va, struct.pack('<I', at))
                 m.allow(va, 4)
+        if case.once:
+            case.once(m)
         for key in case.empty:  # 0, and only the PC has it
             m.allow(self.address(key)[0], 4)
         for key in case.ignored:

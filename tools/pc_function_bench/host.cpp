@@ -329,9 +329,16 @@ uint32_t preset(const std::string& key, char kind) {
 #ifdef __APPLE__  // no --wrap there: host_world.cpp holds the rest of the world and leaves these two to us
 #define PC_BENCH_EVENT bool World::event(
 #define PC_BENCH_EVENT_PARMS bool World::event_parms(
+namespace pcbench {
+bool real_event_parms(World&, Object*, const char*, const std::function<void(Function*, uint8_t*)>&, const std::function<void(Function*, const uint8_t*)>&, bool);
+}
+#define PC_BENCH_REAL_PARMS(...) pcbench::real_event_parms(*this, __VA_ARGS__)
 #else
 #define PC_BENCH_EVENT extern "C" bool __wrap__ZN3amr5World5eventEPNS_6ObjectEPKcPFvPNS_8FunctionEPhPKvES9_(World*,
-#define PC_BENCH_EVENT_PARMS extern "C" bool __wrap__ZN3amr5World11event_parmsEPNS_6ObjectEPKcRKSt8functionIFvPNS_8FunctionEPhEERKS5_IFvS7_PKhEEb(World*,
+#define PC_BENCH_EVENT_PARMS extern "C" bool __wrap__ZN3amr5World11event_parmsEPNS_6ObjectEPKcRKSt8functionIFvPNS_8FunctionEPhEERKS5_IFvS7_PKhEEb(World* world,
+extern "C" bool __real__ZN3amr5World11event_parmsEPNS_6ObjectEPKcRKSt8functionIFvPNS_8FunctionEPhEERKS5_IFvS7_PKhEEb(
+    World*, Object*, const char*, const std::function<void(Function*, uint8_t*)>&, const std::function<void(Function*, const uint8_t*)>&, bool);
+#define PC_BENCH_REAL_PARMS(...) __real__ZN3amr5World11event_parmsEPNS_6ObjectEPKcRKSt8functionIFvPNS_8FunctionEPhEERKS5_IFvS7_PKhEEb(world, __VA_ARGS__)
 #endif
 PC_BENCH_EVENT Object*, const char* name, void (*)(Function*, uint8_t*, const void*), const void*) {
     pcbench::current->event(name);
@@ -340,8 +347,9 @@ PC_BENCH_EVENT Object*, const char* name, void (*)(Function*, uint8_t*, const vo
 }
 // The case can answer a script that returns a vector: say.GetBoneLocation+0, +4 and +8.
 PC_BENCH_EVENT_PARMS Object* self, const char* name, const std::function<void(Function*, uint8_t*)>& in,
-    const std::function<void(Function*, const uint8_t*)>& out, bool) {
+    const std::function<void(Function*, const uint8_t*)>& out, bool native) {
     auto& b = *pcbench::current;
+    if (b.given("real." + std::string(name))) return PC_BENCH_REAL_PARMS(self, name, in, out, native);  // a native function of ours, which runs
     if (b.heard) b.heard(name, self, in);
     // An output "given.NAME" is the first byte of the first parameter of the script.
     if (b.has("given." + std::string(name)) && in)
@@ -356,7 +364,8 @@ PC_BENCH_EVENT_PARMS Object* self, const char* name, const std::function<void(Fu
         Function* fn = out ? b.world.linker().find_function(self->cls, names().make(name)) : nullptr;
         if (fn && fn->return_prop) {
             std::vector<uint8_t> parms(size_t(std::max(1, fn->props_size)), 0);
-            bool_set(fn->return_prop, parms.data() + fn->return_prop->offset, *said);
+            if (fn->return_prop->pk == PropKind::Int) std::memcpy(parms.data() + fn->return_prop->offset, said, 4);
+            else bool_set(fn->return_prop, parms.data() + fn->return_prop->offset, *said);
             out(fn, parms.data());
         }
         return true;

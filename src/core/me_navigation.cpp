@@ -577,6 +577,14 @@ bool me_place_taken(World& w, Object* controller, Vec3 place) {
 
 namespace {
 
+// ATdBotPawn::vf_3AC (01232D60). One move of the test: to the end, or to the contact.
+bool probe_step(World& w, Object* pawn, Vec3& pos, Vec3 to, Vec3 size, SweepHit& hit, uint64_t batch, me_trace::WalkBlockers* blockers) {
+    const bool blocked = me_trace::movement_hit(w, pawn, pos, to, size, 0x1020de, hit, false, false, SweepContact::Any, batch,
+                                                blockers, batch && !probe_batch_slow);
+    pos = blocked ? hit.location : to;
+    return blocked;
+}
+
 // APawn::walkReachable (00F38370) and walkMove (00F33350). Every sweep moves a temporary position: a path query must not
 // move the pawn, change Base, or fire Touch. Not here: water, ladders, places that hurt and jumps, which no policeman has.
 class ReachWalk {
@@ -590,14 +598,9 @@ class ReachWalk {
     me_trace::WalkBlockers blockers;
     const uint64_t batch = me_path_slow ? 0 : collision_world()->next_sweep_batch();
 
-    // ATdBotPawn::vf_3AC (01232D60).
     bool sweep(Vec3 by) {
-        const Vec3 to = along(pos, by, 1.f);
-        const bool blocked = me_trace::movement_hit(w, pawn, pos, to, size, 0x1020de, hit, false, false,
-                                                    SweepContact::Any, batch, me_path_slow ? nullptr : &blockers,
-                                                    batch && !probe_batch_slow);
+        const bool blocked = probe_step(w, pawn, pos, along(pos, by, 1.f), size, hit, batch, me_path_slow ? nullptr : &blockers);
         if (!blocked) hit.time = 1.f;
-        pos = blocked ? hit.location : to;
         return blocked;
     }
     bool stands() const { return hit.time < 1.f && !(hit.normal.z < floor_z); }

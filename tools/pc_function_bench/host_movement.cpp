@@ -189,3 +189,6 @@ const pcbench::Register set_base("set_base", [](Bench& b) {
 namespace walls {
 #include "host_wall.inc"
 }
+namespace contact {
+#include "host_contact.inc"
+}
