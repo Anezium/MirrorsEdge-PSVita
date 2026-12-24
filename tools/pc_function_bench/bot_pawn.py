@@ -1,13 +1,9 @@
 """The policemen: their moves, armour, volumes, leaps. Read at the end of cases.py."""
 from cases import *
-from cases import axes, logged, BenchFailure, NAME, SINES, SINE_TABLE, case, path_cast, vector, zero
+from cases import axes, logged, BenchFailure, NAME, SINES, PC_SINES, case, path_cast, vector, zero
 from guard_moves import set_rotation
 
 PAWN = {'pawn': 'TdBotPawn'}
-
-
-# As the processor of the PC fills it: it keeps fewer digits of pi, seen in the sine of half a turn (0116E630).
-PC_SINES = SINE_TABLE[:4 * 8192] + struct.pack('<f', float.fromhex('0x1.1a6p-53')) + SINE_TABLE[4 * 8193:]
 
 
 def on_stack(m, n):
@@ -544,3 +540,56 @@ case('physx_gate', 0x125E6A0, 0x125E6E0, 'src/core/kismet.cpp run_native_activat
      title='USeqAct_TdPhysXGate::Activated, without PhysX hardware', this='op', args=[], host_args=[], setup=lambda m: links_of_factory(m, ('Out',), 1), after=lambda m: pins_fired(m, 1), blocks={'pins': 32, 'outs': 44}, readable=['pins', 'outs'], globals={0x1FFA8A8: 0, 0x2020740: 0},
      ignored={'op.bAutoActivateOutputLinks': 'a note of ours for the scheduler'})
 
+
+# What is under the crosshair: the aim help of a gun, the focus, the Runner Vision. The trace is answered.
+def looked_at(m, this, args):
+    v = m.log['values']
+    for name, at in (('end', args[2]), ('start', args[3])):
+        m.log.update({f'trace.{name}+{4 * k}': struct.unpack('<I', m.uc.mem_read(at + 4 * k, 4))[0] for k in range(3)})
+    m.log['trace.flags'] = args[4] | 0x400
+    m.log.update({f'trace.extent+{4 * k}': struct.unpack('<I', m.uc.mem_read(args[5] + 4 * k, 4))[0] for k in range(3)})
+    if v['seen']:
+        m.uc.mem_write(args[0] + 4, struct.pack('<4I', m.objects[('level', 'man', 'thing')[v['seen'] - 1]], *(v[f'contact+{4 * k}'] for k in range(3))))
+    return int(not v['seen'])
+
+
+def hud_ready(m):
+    game = m.block(0x40, 'game')
+    m.uc.mem_write(game + 0x2C, struct.pack('<2I', 0x51, 0))
+    m.allow(game, 0x40)
+    m.uc.mem_write(m.objects['gri'] + 0x1C0, struct.pack('<I', game))
+    m.allow(m.objects['gri'] + 0x1C0, 4)
+
+
+def game_name(m, this, args):
+    m.uc.mem_write(this, struct.pack('<2I', 0x51 if m.log['values']['time_trial'] else 0x52, 0))
+    return this
+
+
+def target_kept(m):
+    at = struct.unpack('<I', m.uc.mem_read(m.objects['hud'] + 0x488, 4))[0]
+    m.log.update({f'target.{k}': int(at == m.objects[k]) for k in ('man', 'thing')})
+
+
+def flare_ready(m):
+    m.uc.mem_write(0x1FF8B20, struct.pack('<I', m.objects['engine']))
+    m.allow(0x1FF8B20, 4)
+    of_class(m, 'player', 0x7770)
+
+
+VIEW = [*[F(f'camera.ViewTarget+{8 + 4 * k}', 'f', -900, 900) for k in range(3)], F('camera.ViewTarget+20', 'i', -16384, 16384), F('camera.ViewTarget+24', 'i', -40000, 40000), F('camera.ViewTarget+28', 'i', choices=[0])]
+case('look_ahead', 0x1267670, 0x12679CA, 'src/core/me_player.cpp me_look_ahead', {'hud': 'TdHUD', 'plain': 'TdHUD', 'player': 'TdPlayerController', 'camera': 'Camera', 'pawn': 'TdPlayerPawn', 'man': 'TdBotPawn', 'thing': 'InterpActor', 'level': 'WorldInfo', 'gri': 'GameReplicationInfo', 'bot': 'TdAIController', 'mine': 'PlayerReplicationInfo', 'his': 'PlayerReplicationInfo', 'team1': 'TeamInfo', 'team2': 'TeamInfo'},
+     [*VIEW, F('plain.TargetingMaxDistance', 'f', choices=[bits(10000.)]), F('seen', 'i', choices=[0, 1, 2, 2, 2, 3]), *axes('contact', -900, 900), F('hud.TargetingMaxDistance', 'f', choices=[bits(x) for x in (5000., 10000., 20000.,)]), F('hud.bCrosshairOnEnemy', 'b'), F('hud.bAnimatedFocusDistance', 'b', choices=[0]), F('player.Pawn', 'r:pawn', choices=[0] + [1] * 9), F('player.bCanSeeLOI', 'b'), F('time_trial', 'i', choices=[0, 0, 1]), F('man.bLOIObject', 'b'), F('thing.bLOIObject', 'b'), F('level.bLOIObject', 'b', choices=[0]),
+      F('man.Health', 'i', choices=[0, 1, 100, 100]), F('thing.bIsStickyWhenAimedAt', 'b'), F('team1.TeamIndex', 'i', 0, 1, far=False), F('team2.TeamIndex', 'i', 0, 1, far=False), F('his.Team', 'r:team2', choices=[0, 1, 1]), F('mine.Team', 'r:team1', choices=[0, 1, 1]), F('hud.TargetingActor', 'r:man', choices=[0]), *[F(f'hud.TargetingHitLocation+{4 * k}', 'f', choices=[0]) for k in range(3)], F('hud.TargetingHitDistance', 'f', choices=[0])],
+     [('hud.TargetingHitDistance', 'f'), *[(f'hud.TargetingHitLocation+{4 * k}', 'f') for k in range(3)], ('target.man', 'i'), ('target.thing', 'i'), ('hud.bCrosshairOnEnemy', 'b'), ('event.ActivateLOI', 'i'), *[(f'trace.{n}+{4 * k}', 'f') for n in ('start', 'end') for k in range(3)], ('trace.flags', 'i')],
+     title='ATdHUD::TickSpecial, what is under the crosshair', this='hud', args=[], host_args=[], setup=hud_ready, after=target_kept, ignored={'hud.TargetingActor': 'compared as target.man and target.thing'}, tables={SINES: PC_SINES}, code=[(0x1172060, 0x117208E), (0x4A0D70, 0x4A0F10), (0xF2E4C0, 0xF2E516), (0xFA45A0, 0xFA45C1)],
+     refs={'hud.PlayerOwner': 'player', 'hud.WorldInfo': 'level', 'player.PlayerCamera': 'camera', 'level.GRI': 'gri', 'man.Controller': 'bot', 'pawn.Controller': 'player', 'bot.PlayerReplicationInfo': 'his', 'player.PlayerReplicationInfo': 'mine'}, globals={0x1FFBCA4: 0x3000, 0x20564DC: 1},
+     stubs={0xC14910: Stub('the trace', 7, looked_at), 0x84D560: path_cast('Pawn', 'man'), 0x596890: path_cast('InterpActor', 'thing'), 0x1117920: Stub('a name', 3, game_name), 0x1261590: logged('ActivateLOI'), 0x10FC960: Stub('the default object', 1, lambda m, this, args: m.objects['plain'])},
+     note='the trace is answered')
+
+# The size of a flare. The parent function and the notice to the component are answered.
+case('flare', 0x11B3270, 0x11B37A5, 'src/core/me_player.cpp me_tick_flare', {'flare': 'TdDirectionalFlareEmitter', 'camera': 'Camera', 'player': 'TdPlayerController', 'light': 'Light', 'glow': 'ParticleSystemComponent', 'local': 'LocalPlayer', 'engine': 'GameEngine'},
+     [*VIEW, F('engine.GamePlayers[0]', 'r:local', choices=[1]), *[F(f'flare.Location+{4 * k}', 'f', -900, 900) for k in range(3)], F('flare.Rotation', 'i', -16384, 16384), F('flare.Rotation+4', 'i', -40000, 40000), F('flare.Rotation+8', 'i', choices=[0]), F('flare.Light', 'r:light', choices=[0, 1]), *[F(f'light.Location+{4 * k}', 'f', -900, 900) for k in range(3)], F('flare.Cone', 'f', choices=[bits(x) for x in (0., 1., 2., 3.7, 5., 8., 16., 33., -1., -3.,)]), F('flare.MaxScale', 'f', 0, 4), F('glow.Scale', 'f', 0, 2)],
+     [('flare.FlareScale', 'f'), ('glow.Scale', 'f')], title='ATdDirectionalFlareEmitter::TickSpecial', this='flare', args=[0], host_args=[], tables={SINES: PC_SINES}, code=[(0x1172060, 0x117208E), (0x4A0D70, 0x4A0F10)],
+     refs={'flare.ParticleSystemComponent': 'glow', 'player.PlayerCamera': 'camera', 'local.Actor': 'player'}, arrays={'engine.GamePlayers': 1}, setup=flare_ready, globals={0x1FFBE54: 0x7770},
+     stubs={0xB51800: Stub('the parent', 1, zero), 0xC16A00: Stub('the component is told', 0, zero)}, note='the parent function is answered')

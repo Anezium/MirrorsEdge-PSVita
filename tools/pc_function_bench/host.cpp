@@ -124,7 +124,19 @@ Place place(Bench& b, const std::string& key, const std::string& kind) {
             p.at = static_cast<uint8_t*>(a.data) + n * prop_element_stride(prop_inner(p.prop));
         } else p.at += n * p.prop->elem_size;
     }
-    if (plus != std::string::npos) p.at += std::stoi(key.substr(plus + 1));
+    if (plus != std::string::npos) {
+        // The number is the place on the PC, where a reference takes four bytes.
+        const int n = std::stoi(key.substr(plus + 1));
+        p.at += n;
+        int on_pc = 0;
+        if (auto* type = pk == PropKind::Struct ? prop_struct_type(p.prop) : nullptr)
+            for (const Property* member : type->all_props) {
+                if (on_pc >= n) break;
+                if (member->pk != PropKind::Object && member->pk != PropKind::Component) break;
+                on_pc += 4;
+                p.at += sizeof(Object*) - 4;
+            }
+    }
     if ((p.kind == 'b') != (pk == PropKind::Bool) || (p.kind == 'y') != (pk == PropKind::Byte))
         throw std::runtime_error("another kind of field: " + key);
     if (p.kind == 'r' && kind.size() > 2) p.target = b.object(kind.substr(2));
