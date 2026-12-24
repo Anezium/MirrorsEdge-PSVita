@@ -3,7 +3,7 @@ title: The tutorial has the same rules as the chapters
 kind: rule
 scope: game
 status: host-proven
-commits: [fe818b65]
+commits: [fe818b65, aacad522]
 files: [src/core/me_world.cpp, src/core/me_world.h, src/core/me_sp01.cpp, src/core/me_sp01.h, src/core/kismet.cpp, tools/pc_function_bench/host.cpp, tests/unit/test_me_walking_collision.cpp]
 games: [Mirror's Edge]
 ---
