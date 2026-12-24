@@ -37,6 +37,18 @@ ThreadPlace thread_place(ThreadRole role);
 // Moves it if the layout is pinned.
 void adopt_thread(ThreadRole role);
 
+// What the kernel says about the calling thread. Wall time without run time was spent waiting, or
+// another thread had the core. Zeros on a host.
+struct ThreadMark {
+    unsigned long long run_us = 0;
+    unsigned preempted = 0, moved = 0;
+    int core = -1, priority = 0;
+    static ThreadMark now();
+};
+
+// The name of a thread of the table that exists now, null for any other number.
+const char* thread_name(int id);
+
 // One line per thread that exists, with what the kernel says about it.
 void report_threads(const std::function<void(const char*)>& line);
 

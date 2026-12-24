@@ -27,6 +27,7 @@
 #include "vita/frame_pipeline.h"
 #include "vita/frame_probe.h"
 #include "vita/probes.h"
+#include "vita/lock_waits.h"
 #include "vita/me_audio_bridge.h"
 #include "vita/me_characters.h"
 #include "vita/me_hud_gxm.h"
@@ -73,17 +74,12 @@ void log_line(LogFn log, const char* fmt, ...) {
 }
 
 #ifdef ME_VITA
-// How long this thread has run: time without it was spent waiting, or another thread had the core.
-struct ThreadTime {
-    unsigned long long run_us = 0;
-    unsigned preempted = 0, moved = 0;
-    static ThreadTime now() {
-        SceKernelThreadInfo info{};
-        info.size = sizeof info;
-        if (sceKernelGetThreadInfo(sceKernelGetThreadId(), &info) < 0) return {};
-        return {info.runClocks, unsigned(info.threadPreemptCount), unsigned(info.changeCpuCount)};
-    }
-};
+// The waits of the game thread for a lock of the C library. No line without a wait.
+void log_lock_waits(LogFn log, unsigned frame, const char* part, const LockWaits& w) {
+    if (w.count) log_line(log, "lock_wait frame=%u part=%s ms=%.3f heap_ms=%.3f waits=%u longest_ms=%.3f lock=%s holder=%s",
+                          frame, part, w.us/1000., w.heap_us/1000., w.count, w.longest_us/1000.,
+                          w.longest_heap ? "heap" : "other", w.holder ? w.holder : "-");
+}
 
 bool live_view_me(const SceneAppOptions& options, SceneBindingPlan& plan, Renderer& renderer,
                   Camera& camera, LogFn log, size_t* sp01_last_resolved,
@@ -349,6 +345,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                  (unsigned long long)seen.no_material, (unsigned long long)seen.no_texture,
                  seen.lacks() ? seen.first.c_str() : "-");
     };
+    unsigned published_frame = 0;
     auto publish_levels = [&](unsigned frame, uint64_t tick) {
         auto& session = *options.me_sp01;
         auto& resident = *renderer.resident();
@@ -397,7 +394,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             return false;
         }
         const auto updated = now_us();
-        const auto began = ThreadTime::now();
+        const auto began = ThreadMark::now();
+        const auto update_waits = take_lock_waits();
         auto assembled = updated, lit = updated, planned = updated, dressed = updated;
         if (resident.generation() != before) {
             SceneData current;
@@ -417,14 +415,17 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             }
         }
         const auto bound = now_us();
-        const auto bind_time = ThreadTime::now();
+        const auto bind_time = ThreadMark::now();
+        const auto bind_waits = take_lock_waits();
         if (from != zone && !session.commit_zone_swap(zone, plan, why)) {
             log_line(log, "stream validate failed: %s", why.c_str());
             return false;
         }
         const auto committed = now_us();
-        const auto commit_time = ThreadTime::now();
+        const auto commit_time = ThreadMark::now();
+        const auto commit_waits = take_lock_waits();
         if (resident.generation() != before || from != zone) {
+            published_frame = frame;
             log_materials(from);
             renderer.mark_publication(from, zone);
             log_line(log, "stream_publish frame=%u from=E%d to=E%d visible=%u wait_ms=%.3f",
@@ -444,6 +445,12 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                      "preempted=%u moved=%u", frame, turned.sync_ms, turned.weapons_ms, turned.sounds_ms,
                      (commit_time.run_us-bind_time.run_us)/1000., commit_time.preempted-bind_time.preempted,
                      commit_time.moved-bind_time.moved);
+            log_line(log, "stream_publish_clock frame=%u start_us=%llu bind_us=%llu commit_us=%llu end_us=%llu core=%d",
+                     frame, (unsigned long long)start, (unsigned long long)updated, (unsigned long long)bound,
+                     (unsigned long long)committed, commit_time.core);
+            log_lock_waits(log, frame, "update", update_waits);
+            log_lock_waits(log, frame, "bind", bind_waits);
+            log_lock_waits(log, frame, "commit", commit_waits);
             stream_memory("published");
             const auto& pools = resident.pools();
             log_line(log, "stream_usage frame=%u heap=%u vertex=%u index=%u texture=%u light=%u lod=%u",
@@ -708,8 +715,13 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         if (cost) {
             cost->start = tick;
             cost->frame = uint32_t(frames + 1);
+            count_lock_waits();
+            take_lock_waits();
         }
         if (last_cost) last_cost->interval = uint32_t(tick - last_cost->start);
+        const auto thread_start = cost ? ThreadMark::now() : ThreadMark{};
+        ThreadMark thread_joined;
+        uint64_t joined_at = 0, published_at = 0, dressed_at = 0, viewed_at = 0;
         if (live_me) {
             if (cost || streamed) previous_phases = phases;
             if (frames) record_interval(wall_ms);
@@ -798,6 +810,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                          live_tag, frames + 1, previous_prompt.c_str(), previous_subtitle.c_str());
             }
             const auto simulated = now_us();
+            const auto thread_ticked = cost ? ThreadMark::now() : ThreadMark{};
+            const auto tick_waits = cost ? take_lock_waits() : LockWaits{};
             // N+1 may simulate during N's skin and submission. Do not mutate
             // any render-owned snapshot or read renderer stats until it joins.
             render_owner.wait();
@@ -811,6 +825,21 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 log_line(log, format, args...);
                 if (cost) cost->logging += uint32_t(now_us() - begin);
             };
+            if (cost) {
+                // A long tick, one that waited, and the two after a show.
+                const auto wall = simulated - tick, ran = uint64_t(thread_ticked.run_us - thread_start.run_us);
+                if (wall >= 40000 || wall > ran + 3000 || (published_frame && unsigned(frames) < published_frame + 2)) {
+                    const auto laps = options.me_sp01 ? options.me_sp01->tick_laps() : Sp01VitaSession::TickLaps{};
+                    snapshot_log("tick_run frame=%d at_us=%llu tick_ms=%.3f run_ms=%.3f preempted=%u moved=%u core=%d "
+                                 "start_ms=%.3f story_ms=%.3f hud_ms=%.3f events_ms=%.3f sounds_ms=%.3f", frames + 1,
+                                 (unsigned long long)tick, wall/1000., ran/1000., thread_ticked.preempted - thread_start.preempted,
+                                 thread_ticked.moved - thread_start.moved, thread_ticked.core, laps.start_us/1000.,
+                                 laps.story_us/1000., laps.hud_us/1000., laps.events_us/1000., laps.sounds_us/1000.);
+                    log_lock_waits(log, unsigned(frames + 1), "tick", tick_waits);
+                }
+                thread_joined = ThreadMark::now();
+                joined_at = joined;
+            }
             if (auto* kismet = options.me_sp01 ? options.me_sp01->story().scene.world.kismet() : nullptr) {
                 kismet->slow_op_us = cost ? 10000 : -1;  // for the next tick
                 for (const auto& op : kismet->take_slow_ops())
@@ -860,6 +889,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     snapshot_log("SP01 zone loading=%d frame=%d", int(requested), frames + 1);
                 }
             }
+            if (cost) published_at = now_us();
             auto& live_world = options.me_sp01 ? options.me_sp01->story().scene.world : options.me_world->world;
             if (const auto* state = live_world.vm().me_state) {
                 runner_materials.capture(state->runner_vision, [&](size_t i, float strength) {
@@ -869,6 +899,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     renderer.set_material_look(i, look);
                 });
             }
+            if (cost) dressed_at = now_us();
             if (const auto* profile = hud->profile()) {
                 const auto next = me_present_interval(profile->perf_mode);
                 if (present_interval != next) {
@@ -902,6 +933,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 const auto elapsed = uint32_t(now_us() - view_start);
                 const auto capture = cost->player + cost->guards + cost->props + cost->weapons;
                 cost->bindings = elapsed - std::min(elapsed, capture);
+                viewed_at = now_us();
             }
             if (options.me_sp01) {
                 auto& sp01_cast = options.me_sp01->characters();
@@ -1110,6 +1142,16 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         if (hud) {
             const auto staged = now_us();
             if (cost) cost->snapshot = uint32_t(staged - tick) - cost->tick - cost->join;
+            if (cost && joined_at && (cost->snapshot >= 15000 || published_frame == unsigned(frames + 1))) {
+                const auto thread = ThreadMark::now();
+                log_line(log, "snapshot_run frame=%d at_us=%llu snapshot_ms=%.3f run_ms=%.3f preempted=%u moved=%u "
+                         "publish_ms=%.3f materials_ms=%.3f view_ms=%.3f cast_ms=%.3f", frames + 1,
+                         (unsigned long long)joined_at, (staged - joined_at)/1000.,
+                         (thread.run_us - thread_joined.run_us)/1000., thread.preempted - thread_joined.preempted,
+                         thread.moved - thread_joined.moved, (published_at - joined_at)/1000.,
+                         (dressed_at - published_at)/1000., (viewed_at - dressed_at)/1000., (staged - viewed_at)/1000.);
+                log_lock_waits(log, unsigned(frames + 1), "snapshot", take_lock_waits());
+            }
             // The wait for the renderer is not work of this thread.
             if (stream_end) frame_room.sample(unsigned(staged - stream_end - joined_for));
             stream_end = 0;

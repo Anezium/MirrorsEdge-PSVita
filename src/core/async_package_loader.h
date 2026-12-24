@@ -9,6 +9,15 @@ class AsyncPackageLoader {
 public:
     static constexpr size_t kBudget = 32u * 1024u * 1024u;
     struct CollisionFiles { std::string main, volumes; };
+    // One finished piece of work of the reader, on the engine clock.
+    struct ReadMark {
+        std::string level;
+        bool meshes = false;
+        uint64_t begin_us = 0, open_us = 0, tags_us = 0, end_us = 0;  // the clock, two lengths, the clock
+        uint64_t run_us = 0;
+        unsigned preempted = 0, moved = 0;
+        int core = -1, priority = 0;
+    };
     struct Result {
         std::unique_ptr<Package> package;
         std::shared_ptr<PrivateCollision> collision;
@@ -33,6 +42,8 @@ public:
     bool poll_meshes(Package& package, bool speculative);
     void release_cancelled();
     void cancel(const std::string& level);
+    // Every read that ended since the last call, a cancelled one too.
+    std::vector<ReadMark> take_marks();
     // True while a request holds the reader. A host can wait for a cancelled one.
     bool busy(bool wait = false);
 private:

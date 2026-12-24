@@ -1171,10 +1171,24 @@ uint64_t Streaming::patience_deadline(const Slice& job) {
     return late_deadline_;
 }
 
+// The marks of the two readers, for a frame that was long while one of them worked.
+void Streaming::note_reads() {
+    for (auto* reader : {package_worker_.get(), mesh_worker_.get()}) {
+        if (!reader) continue;
+        for (const auto& r : reader->take_marks())
+            package_diagnostics_.push_back(format("stream reader f%d %s %s thread=amr_package begin_us=%llu open_us=%llu "
+                "tags_us=%llu end_us=%llu run_us=%llu core=%d priority=%d preempted=%u moved=%u", frame_, r.level.c_str(),
+                r.meshes ? "meshes" : "bodies", (unsigned long long)r.begin_us, (unsigned long long)r.open_us,
+                (unsigned long long)r.tags_us, (unsigned long long)r.end_us, (unsigned long long)r.run_us,
+                r.core, r.priority, r.preempted, r.moved));
+    }
+}
+
 // Between two visits, and while no level arrives, the time that the frame has
 // left goes to the levels that come next: those that the game already asked for,
 // then those of a hint. One reader serves them in that order.
 void Streaming::prepare_ahead() {
+    note_reads();
     constexpr size_t kHeld = 32u * 1024u * 1024u;
     if (!mesh_worker_ || !lk_.tracks_departures()) return;
     const auto& levels = state_.levels();

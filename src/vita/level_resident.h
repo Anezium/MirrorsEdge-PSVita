@@ -11,6 +11,7 @@
 #endif
 
 #include "core/level_stream_gate.h"
+#include "core/thread_layout.h"
 #include "vita/level_pack.h"
 #include "vita/scene_lod_stream.h"
 
@@ -141,6 +142,8 @@ private:
     std::vector<Span> image_spans_;  // One claim per shared image until its last owner leaves.
     std::map<std::string, unsigned> by_name_;
     size_t generation_ = 0, reads_ = 0;
+    struct ReadMark { uint64_t begin = 0, read = 0, decoded = 0, end = 0; ThreadMark start, finish; };
+    ReadMark mark_;  // of the reader until done_
     Chunk* job_ = nullptr;
     std::atomic<bool> cancel_{false}, done_{false};
 #ifdef __vita__
