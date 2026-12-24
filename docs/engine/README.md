@@ -166,7 +166,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 240)
+## Behaviour of the original engine (`rule`, 241)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -372,6 +372,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The clips of a scene call their steps, breath and blows](rule-scene-clip-events.md) | game | host-proven | The scenes played with the engine had their music and their voices, but not the sounds of their clips: no steps, no breath and no rustle of clothes of the player, no steps and no blows of the men. |
 | [The closest point of a movement volume starts from where the move is](rule-closest-sample-of-a-spline.md) | game | host-proven | On 2601 of 4000 inputs `FindClosestPointOnDSpline` gave another point than the PC, up to 3565 units away, and `GetSlopeOnSpline` differed on 3073. |
 | [The controller of a policeman stops with him, cuts his corners and remembers his route as on the PC](rule-guard-controller.md) | game | host-proven | The functions of `TdAIController` and `TdAIAnimationController` that the PC calls in chapters 0 and 1 had no comparison with the PC. |
+| [The death clip of the player stops moving her after two seconds](rule-root-axis-option.md) | game | host-proven | `AnimNodeSlot.SetRootBoneAxisOption` did nothing. |
 | [The end of a guard's landing asks six natives, and his two side rays look from the far end](rule-what-a-landing-asks.md) | game | host-proven | When a guard lands from a jump, the script TdMove_BotLanding.StartMove asks how far his way goes on, and TdAIController.ShouldStopAfterMove whether he stops there. |
 | [The fades of the HUD are drawn in the final colour pass, and a respawn opens from white](rule-hud-fades-in-the-colour-pass.md) | game | host-proven | The PC opens a respawn, a chapter and many cuts from white. |
 | [The first checkpoint event, the focus track and the end of the tutorial follow the PC](rule-story-nodes-that-wait.md) | game | host-proven | Three nodes of the levels did less than on the PC: - `SeqEvt_TdCheckpointActivated` was not sent when a map starts. |

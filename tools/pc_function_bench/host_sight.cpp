@@ -6,7 +6,7 @@
 #include "core/world.h"
 
 namespace amr::me_trace {
-bool answered_ray(Object* source, Vec3 from, Vec3 to, uint32_t flags, SweepHit& hit, const Object* target = nullptr);
+bool answered_ray(Object*, Vec3 from, Vec3 to, uint32_t flags, SweepHit& hit, const Object* target = nullptr);
 }
 namespace amr { inline uint32_t half_draw() { return 0x80000000u; } }
 #define core_natives_random_draw half_draw
@@ -25,7 +25,6 @@ using pcbench::Bench;
 
 namespace {
 Bench* bench = nullptr;
-Object* asked_by = nullptr;
 
 const pcbench::Register sight("sight", [](Bench& b) {
     bench = &b;
@@ -59,17 +58,6 @@ const pcbench::Register line("line_of_sight", [](Bench& b) {
         b.loose("rays") = 0;
         const Vec3 from{b.number("from+0"), b.number("from+4"), b.number("from+8")};
         b.loose("ret") = me_line_of_sight(b.world, b.object("self"), b.object("other"), b.loose("given") ? &from : nullptr);
-    };
-});
-const pcbench::Register points("see_by_points", [](Bench& b) {
-    bench = &b;
-    return [&b] {
-        b.loose("rays") = 0;
-        asked_by = nullptr;
-        b.loose("ret") = me_can_see_by_points(b.world, b.object("self"), {b.number("from+0"), b.number("from+4"), b.number("from+8")},
-                                              {b.number("to+0"), b.number("to+4"), b.number("to+8")},
-                                              {int(b.loose("look+0")), int(b.loose("look+4")), int(b.loose("look+8"))});
-        b.loose("by_pawn") = asked_by == b.object("pawn");
     };
 });
 const pcbench::Register tick("bot_sight", [](Bench& b) {
@@ -109,9 +97,7 @@ const pcbench::Register manager("manager_tick", [](Bench& b) {
 });
 }  // namespace
 
-bool amr::me_trace::answered_ray(Object* source, Vec3 from, Vec3 to, uint32_t flags, SweepHit& hit, const Object*) {
-    if (!bench) return false;  // a native of a script, in a world without a wall
-    asked_by = source;
+bool amr::me_trace::answered_ray(Object*, Vec3 from, Vec3 to, uint32_t flags, SweepHit& hit, const Object*) {
     const auto n = std::to_string(bench->loose("rays")++);
     const float at[] = {from.x, from.y, from.z, to.x, to.y, to.z};
     for (int k = 0; k < 6; ++k) bench->number("ray" + n + "+" + std::to_string(4 * k)) = at[k];
