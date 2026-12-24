@@ -3,7 +3,7 @@ title: What a pawn does at an obstacle in her walk
 kind: rule
 scope: game
 status: host-proven
-commits: [pending]
+commits: [8e85ff33]
 files: [src/core/movement.cpp, tools/pc_function_bench/cases_walk.py, tools/pc_function_bench/host_movement.cpp]
 games: [Mirror's Edge]
 ---
@@ -37,4 +37,4 @@ both programs must ask the same things in the same order. All moves, contacts an
 before this change is red in it.
 
 ## Limits and reuse
-The PC has one more way for a pawn who is not walking and meets a slope. Ours has no caller that could take it.
+The way of a pawn who no longer walks came with [the walk of a tick](rule-walk-of-a-tick.md).

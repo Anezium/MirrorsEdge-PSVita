@@ -31,20 +31,22 @@ struct NumberedWorld final : CollisionWorld {
     Bench& b;
     CollisionStats none{};
     explicit NumberedWorld(Bench& bench) : b(bench) {}
-    bool ask(SweepHit* hit) {
+    static constexpr float near[] = {0, 128, 209, 213, 265, 267};
+    bool ask(SweepHit* hit, double x, double y, double z) {
         uint32_t h = b.loose("world") + ++b.loose("event.asks") * 0x9E3779B9u;
         const auto draw = [&] { h = h * 0x0019660Du + 0x3C6EF35Fu; return h >> 16; };
         draw();
         if (draw() % 8 >= b.loose("world.often")) return false;
-        const uint32_t kind = draw() % 4;
+        const uint32_t kind = draw() % 8;
         const float time = float(draw() % 65) / 64.f;
         const auto wall = "world.wall" + std::to_string(draw() % 4);
         const bool guard = draw() % 8 == 0;
         if (!hit) return true;
         *hit = {};
         hit->hit = true;
-        hit->time = kind == 0 ? 0.f : kind == 1 ? .03125f : time;
-        hit->normal = vector(b, wall);
+        hit->time = kind < 6 ? near[kind] / 4096.f : time;
+        const auto n = vector(b, wall);
+        hit->normal = 0. + n.x * x + n.y * y + n.z * z > 0. ? vmul(n, -1) : n;  // the wall looks at the one who comes
         hit->actor = b.object(guard ? "guard" : "wall");
         return true;
     }
@@ -52,13 +54,13 @@ struct NumberedWorld final : CollisionWorld {
         if (delta->x == 0 && delta->y == 0 && delta->z == 0) return false;
         const auto n = ++b.loose("event.moves");
         if (n <= 12) keep(b, "event.move" + std::to_string(n), *delta);
-        return ask(hit);
+        return ask(hit, delta->x, delta->y, delta->z);
     }
     bool line_trace(const Vec3& start, const Vec3& end, const Vec3& extent, SweepHit* hit, const Object*, float, bool, SweepContact, const LineTraceQuery*) override {
         keep(b, "event.look.start", start);
         keep(b, "event.look.end", end);
         keep(b, "event.look.extent", extent);
-        return ask(hit);
+        return ask(hit, double(end.x) - start.x, double(end.y) - start.y, double(end.z) - start.z);
     }
     bool point_check(const Vec3&, const Vec3&, SweepHit*, bool, const CollisionActorFilter*) const override { return false; }
     const CollisionStats& stats() const override { return none; }
@@ -71,17 +73,28 @@ pcbench::Maker among_walls(std::function<void(Bench&, TdPhysics&)> call) {
         set_collision_world(world.get());
         auto* pawn = b.object("self");
         b.world.set_bool(pawn, "bCollideActors", false);
+        b.seen = [&b, pawn](const char* name) {
+            const uint32_t after = b.loose("after_fall");
+            if (!std::strcmp(name, "MayFall") && b.loose("may_jump")) b.world.set_bool(pawn, "bCanJump", b.loose("may_jump") == 1);
+            if (!std::strcmp(name, "Falling") && after != 1) b.world.set_byte(pawn, "Physics", uint8_t(after));
+        };
         b.answer = [&b, pawn](Object*, const char* name, const Bench::Write& write, const Bench::Read&) {
-            if (std::strcmp(name, "HitWall")) return;
+            const bool wall = !std::strcmp(name, "HitWall");
+            if (!wall && std::strcmp(name, "SetMove")) return;
             auto* fn = b.world.linker().find_function(pawn->cls, names().make(name));
             std::vector<uint8_t> parms(size_t(fn->props_size) + 16, 0);
             write(fn, parms.data());
+            if (!wall) {
+                auto* check = fn->find_prop(names().make("bCheckCanDo"));
+                b.loose("event.SetMove.NewMove") = parms[fn->find_prop(names().make("NewMove"))->offset];
+                b.loose("event.SetMove.bCheckCanDo") = bool_get(check, parms.data() + check->offset);
+                return;
+            }
             Vec3 normal;
             std::memcpy(&normal, parms.data() + fn->find_prop(names().make("HitNormal"))->offset, sizeof normal);
             keep(b, "event.wall", normal);
-            if (b.loose("event.HitWall") == b.loose("falls_at")) b.world.set_byte(pawn, "Physics", PHYS_Falling);
+            if (b.loose("event.HitWall") == b.loose("falls_at")) b.world.set_byte(pawn, "Physics", uint8_t(b.loose("falls_to")));
         };
-        for (const auto* it : {"wall", "guard"}) b.world.set_bool(b.object(it), "bWorldGeometry", true);  // a move tells him of a bump: another case
         return [&b, call, pawn] {
             Mover m;
             m.shape.radius = 30;
@@ -102,4 +115,17 @@ const pcbench::Register step_up("step_up", among_walls([](Bench& b, TdPhysics& t
     b.number("hit+32") = h.time;
     keep(b, "hit", h.normal, 20);
 }));
+// What is left of the tick goes to the next kind of movement. The case compares it.
+const pcbench::Register walk("walk", among_walls([](Bench& b, TdPhysics& td) {
+    int iteration = int(b.loose("iteration"));
+    float left = 0;
+    b.loose("event.goes_on") = td.walk_steps(b.number("dt"), iteration, left);
+    b.number("event.left") = b.loose("event.goes_on") ? left : 0;
+    b.loose("event.iteration") = b.loose("event.goes_on") ? iteration : 0;
+}));
+const pcbench::Register start_physics("start_physics", among_walls([](Bench& b, TdPhysics& td) { td.dispatch(b.number("dt"), int(b.loose("iteration"))); }));
+const pcbench::Register perform_physics("perform_physics", [](Bench& b) {
+    auto* pawn = b.object("self");
+    return [&b, pawn] { me_tick_player_move(b.world, pawn, b.number("dt")); };
+});
 }  // namespace

@@ -243,6 +243,7 @@ uint32_t preset(const std::string& key, char kind) {
 #endif
 PC_BENCH_EVENT Object*, const char* name, void (*)(Function*, uint8_t*, const void*), const void*) {
     pcbench::current->event(name);
+    if (pcbench::current->seen) pcbench::current->seen(name);
     return true;
 }
 PC_BENCH_EVENT_PARMS Object* object, const char* name, const std::function<void(Function*, uint8_t*)>& write,

@@ -23,6 +23,7 @@ struct Bench {
     using Write = std::function<void(amr::Function*, uint8_t*)>;
     using Read = std::function<void(amr::Function*, const uint8_t*)>;
     std::function<void(amr::Object*, const char* name, const Write&, const Read&)> answer;
+    std::function<void(const char* name)> seen;  // For a script function without arguments: what it does to the case.
     float& number(const std::string& key) { return reinterpret_cast<float&>(loose(key)); }
 
 private:
