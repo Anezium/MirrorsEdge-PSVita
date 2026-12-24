@@ -90,7 +90,7 @@ class Pc:
         uc.mem_write(0x1F69338, f32(1, 0, 0, 0, 1, 0, 0, 0, 1))
         uc.mem_write(0x1F734E0, f32(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1))
         sines = [math.sin(i * 2 * math.pi / 16384) for i in range(16384)]
-        sines[8192] = float.fromhex('0x1.1a62633145c07p-53')
+        sines[8192] = float.fromhex('0x1.1a6p-53')  # what the fsin of a real processor leaves of pi (docs/engine/rule-sine-table.md)
         uc.mem_write(0x2028088, f32(*sines))
         uc.hook_add(unicorn.UC_HOOK_MEM_INVALID, self.invalid)
         uc.hook_add(unicorn.UC_HOOK_CODE, self.on_inverse, begin=0x148E49C, end=0x148E49C)
