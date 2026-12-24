@@ -1,4 +1,6 @@
-// Particles that meet the world (core/particle_collision.cpp).
+// Particles that meet the world (core/particle_collision.cpp), and what a module makes of one (core/particle_visual.cpp,
+// included to reach its local functions).
+#include "core/particle_visual.cpp"
 #include "core/particle_collision.h"
 #include "core/particle_cylinder.h"
 #include "core/world.h"
@@ -94,6 +96,89 @@ const pcbench::Register cylinder("particle_cylinder", [](Bench& b) {
         const Vec3 v = cylinder_speed(offset, centre, rules);
         const float s = b.number("VelocityScale");
         plus(0x20, {v.x * s, v.y * s, v.z * s}), plus(0x30, {v.x * s, v.y * s, v.z * s});
+    };
+});
+
+// One particle of one emitter with one module, as the case gives them.
+Distribution constant(Vec3 v) {
+    Distribution d;
+    d.source = Distribution::Source::Constant, d.vector = true, d.a = v;
+    return d;
+}
+struct One {
+    Lod lod;
+    Component component;
+    Emitter emitter;
+    One(Bench& b, bool mesh) {
+        lod.enabled = true, lod.mesh = mesh, lod.local = b.has("required+92") && (b.loose("required+92") & 1);
+        lod.visual = std::make_shared<VisualLod>();
+        if (mesh) lod.visual->mesh_triangles.resize(3);
+        lod.modules.resize(1);
+        emitter.level = &lod;
+        emitter.acceleration.resize(1), emitter.orbits.resize(1);
+        emitter.resize(1);
+        component.dt = b.number("dt");
+        if (!b.has("mesh")) return;
+        auto* comp = b.object("comp");
+        float m[4][4];
+        std::memcpy(m, comp->props + b.world.prop_of(comp, "LocalToWorld")->offset, sizeof m);
+        for (int i = 0; i < 3; ++i) {
+            const Vec3 row{m[i][0], m[i][1], m[i][2]};
+            const float size = length(row);
+            (&component.pose.scale.x)[i] = size, component.pose.axes[i] = mul(row, 1 / size);
+        }
+        component.pose.origin = {m[3][0], m[3][1], m[3][2]};
+    }
+};
+const pcbench::Register one_module("particle_module", [](Bench& b) {
+    return [&b] {
+        auto& w = b.world;
+        auto* self = b.object("self");
+        const std::string type = names().str(self->cls->name);
+        One one(b, b.loose("mesh") != 0);
+        auto& p = one.emitter.live;
+        auto& m = one.lod.modules[0];
+        m.value = constant(three(b, "by"));
+        p.relative[0] = b.number("data+12");
+        const auto vector = [&](XYZ& v, int at) { if (b.has("data+" + std::to_string(at))) v.set(0, three(b, "data", at)); };
+        vector(p.velocity, 0x30), vector(p.base_velocity, 0x20), vector(p.size, 0x50);
+        if (b.has("data+76")) p.rotation_rate[0] = b.number("data+76");
+        if (one.lod.mesh) p.mesh_rotation_rate[0] = three(b, "data", 0x94);
+        if (type == "ParticleModuleVelocityOverLifetime") {
+            m.kind = Kind::VelocityOverLife, m.flag3 = w.get_bool(self, "Absolute");
+        } else if (type == "ParticleModuleSizeMultiplyVelocity") {
+            m.kind = Kind::SizeSpeed;
+            m.flag1 = w.get_bool(self, "MultiplyX"), m.flag2 = w.get_bool(self, "MultiplyY"), m.flag3 = w.get_bool(self, "MultiplyZ");
+        } else {
+            m.kind = type == "ParticleModuleRotationRateMultiplyLife" ? Kind::RotationRateLife : Kind::MeshRotationRateLife;
+        }
+        apply_module(one.emitter, one.component, 0, 0, b.loose("birth") != 0);
+        const auto back = [&](const XYZ& v, int at) { if (b.has("data+" + std::to_string(at))) put(b, "data", at, v.get(0)); };
+        back(p.velocity, 0x30), back(p.base_velocity, 0x20), back(p.size, 0x50);
+        if (b.has("data+76")) b.number("data+76") = p.rotation_rate[0];
+        if (one.lod.mesh) put(b, "data", 0x94, p.mesh_rotation_rate[0]);
+    };
+});
+const pcbench::Register box("particle_kill_box", [](Bench& b) {
+    return [&b] {
+        One one(b, false);
+        auto& m = one.lod.modules[0];
+        m.kind = Kind::KillBox, m.value = constant(three(b, "low")), m.extra = constant(three(b, "high"));
+        m.flag1 = b.world.get_bool(b.object("self"), "bKillInside"), m.flag2 = b.world.get_bool(b.object("self"), "bAbsolute");
+        one.emitter.live.position.set(0, three(b, "data", 0x10));
+        simulate(one.component, one.emitter, 0);
+        if (!one.emitter.live.count()) b.loose("killed") = 1;
+    };
+});
+const pcbench::Register piece("particle_piece_tick", [](Bench& b) {
+    return [&b] {
+        One one(b, true);
+        auto& p = one.emitter.live;
+        one.lod.modules[0].kind = Kind::MeshRotationRateLife, one.lod.modules[0].value = constant(three(b, "by"));
+        p.mesh_rotation[0] = three(b, "data", 0x88), p.mesh_rotation_rate[0] = three(b, "data", 0x94);
+        p.base_mesh_rotation_rate[0] = three(b, "data", 0xA0);
+        simulate(one.component, one.emitter, 0);
+        put(b, "data", 0x88, p.mesh_rotation[0]), put(b, "data", 0x94, p.mesh_rotation_rate[0]);
     };
 });
 }  // namespace
