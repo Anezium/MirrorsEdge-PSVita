@@ -86,6 +86,10 @@ about 26 searches and 1,940 slots a second; 31,000 to 81,000 instructions a sear
 COMPUTED for the console with 5.4 ms per million: 0.17 to 0.44 ms a search, about 0.2 ms a tick on average, and 1.3 ms at
 the very most in a tick with three searches. Not measured on the console.
 
+Test changed after the merge with the shots of the policemen: he left the place with her 580 to 748 away, by the moment he had taken
+it. The place turns bad when she is nearer than the greater of 500 and 1.5 s of her run (0x012d8a30), and the script asks every 0.3 s
+(`ClaimCover`). The test now asks that he leaves within 10 ticks after that, with her 500 to 800 away. The recording `cover1` has 620.
+
 ## Limits and reuse
 - Not played yet on the console.
 - `IsValidClaim` has neither the test of the team nor the one of overlapping slots: its only caller skips both.

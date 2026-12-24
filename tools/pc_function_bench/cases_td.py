@@ -393,6 +393,7 @@ def left(m, this, args):
     m.log['count'] = count
     for i in range(2):
         m.log[f'member{i}'] = CREW.index(label(m, row[i])) if i < count else 9
+    m.log['event.OnMemberRemoved'] = m.log.get('event.OnMemberRemoved', 0) + 1
     m.uc.mem_write(this + 0x1CC, struct.pack('<i', 3))  # the next row starts with three men
 
 

@@ -61,6 +61,11 @@ Ours is within one degree at every step of five (median +0.09, 5 to 95 % within 
 - The difficulty does not move. Hits on the player: Plaza 14 of 152 (15 of 152 before), last lift 20 of 73 (20 of 71).
   On the PC, Office: 23 of 152 with fresh poses, 24 of 152 with frozen ones.
 
+Older tests changed: `me_flight_policemen_aim_with_their_chest`, `me_flight_policemen_look_at_her`,
+`me_flight_shared_clips_take_the_grip_of_the_weapon` and `me_flight_policemen_do_not_stand_like_boxers` kept her alive with
+`set_float` on `Health`, which is an int, so nothing was written and the policemen now shoot her down. They use `bGodMode`. The last
+one plays up to eight seeds until it has seen 60 rows of a standing man. The numbers of the PC in them are the same as before.
+
 ## Limits and reuse
 - The cost on the console is not measured. On the PC host no difference is visible.
 - Not compared with the PC: the poses with a pistol or a heavy weapon, and the crouched poses.
