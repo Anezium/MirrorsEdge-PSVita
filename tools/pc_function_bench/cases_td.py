@@ -838,3 +838,160 @@ case('no_physics', 0x12334D0, 0x12334F8, 'src/core/natives_engine.cpp:7466', {'s
      [('self.Physics', 'y'), ('self.bIsWallWalking', 'b'), ('self.NewFloorSmooth', 'f'), ('self.EnterFallingHeight', 'f'), ('self.AnimLockRefCount', 'y')], title='ATdBotPawnNoPhysics::setPhysics', args=['to', 0, 0, 0, bits(1.)],
      refs={'self.CylinderComponent': 'cylinder', 'self.CollisionComponent': 'cylinder'}, code=[(0x12B0CA0, 0x12B0D56)], globals={0x20567F8: 0, 0x20567F4: 0},
      stubs={0xEF02E0: Stub('ClearTimer', 3, lambda m, this, args: 0), 0xEFA9E0: Stub('AActor::setPhysics', 5, lambda m, this, args: m.uc.mem_write(this + 0x68, bytes([args[0] & 255])))}, note='what AActor::setPhysics does with the base is not part of it')
+
+
+# What a guard does when he starts a link with a move: he prepares the move and the script starts it.
+HEARD = {0x7600: ('TdShortJump', 0x2055A7C, ()), 0x7601: ('TdMediumJump', 0x2055A74, ()), 0x7602: ('TdLongJump', 0x2055A6C, ()), 0x7603: ('TdGrabHeave', 0x2055A5C, ()),
+         0x7604: ('TdVaultOver', 0x2055A8C, ()), 0x7605: ('SwitchHeavyLightWeapon', 0x20555E8, ()), 0x7606: ('StopSlide', 0x2055A4C, ()),
+         0x7607: ('SetPreciseLocation', 0x205575C, [*[(f'PreciseLocationToReach+{n}', n, 'f') for n in XYZ], ('InterpMode', 12, 'y'), ('PreciseLocationSpeedToUse', 16, 'f')]),
+         0x7608: ('SetPreciseRotation', 0x2055764, [*[(f'PreciseRotationToReach+{n}', n, 'i') for n in XYZ], ('PreciseRotationTimeToUse', 12, 'f')]),
+         0x7609: ('Slide', 0x2055A3C, [(f'EndTarget+{n}', n, 'f') for n in XYZ]), 0x760A: ('SetMove', 0x20555D0, [('NewMove', 0, 'y')])}
+
+
+def hears(m, this, args):
+    name, _, parms = HEARD[args[0]]
+    m.log[f'event.{name}'] = m.log.get(f'event.{name}', 0) + 1
+    for key, at, kind in parms:
+        size = 1 if kind == 'y' else 4
+        m.log[f'event.{name}.{key}'] = int.from_bytes(m.uc.mem_read(args[1] + at, size), 'little')
+
+
+def heard(*names):
+    return [x for name, _, parms in HEARD.values() if name in names for x in [(f'event.{name}', 'i'), *[(f'event.{name}.{key}', kind) for key, _, kind in parms]]]
+
+
+def wall_ahead(m, this, args):
+    looked(m, this, args)
+    return 0 if m.log['values']['t0.hit'] else 1
+
+
+def on_the_way(v, r):
+    """The guard is near the start of the link and looks at its end."""
+    turn, far, rise = r.uniform(-math.pi, math.pi), r.choice([r.uniform(50, 1000), r.uniform(440, 520), r.uniform(600, 700)]), r.choice([r.uniform(-12, 12), r.uniform(-600, 600), 0.])
+    base = [r.uniform(-3000, 3000) for _ in XYZ]
+    end = [base[0] + far * math.cos(turn), base[1] + far * math.sin(turn), base[2] + rise]
+    for keys, place in ((('pawn.Location', 'node.Location', 'spec.StartLocation', 'node.StartLocation'), base), (('goal.Location', 'spec.EndLocation', 'node.EndLocation'), end)):
+        for key in keys:
+            for n, x in zip(XYZ, place):
+                if f'{key}+{n}' in v:
+                    v[f'{key}+{n}'] = bits(x + (0 if key == 'pawn.Location' or key == 'goal.Location' else r.uniform(-30, 30)))
+    if 't0.time' in v:
+        lean = turn + math.pi + r.uniform(-.6, .6)
+        up = r.choice([0., 0., r.uniform(-.2, .2)])
+        v.update({f't0.normal+{n}': bits(x) for n, x in zip(XYZ, (math.cos(lean) * math.cos(up), math.sin(lean) * math.cos(up), math.sin(up)))})
+
+
+def link(name, at, end, node, moves, inputs, outputs, says, **k):
+    """`moves`: the number of a move, its label and its class. The script tells only the classes of the moves, so the casts answer by label."""
+    casts = k.pop('casts')
+    objects = {'spec': f'TdReachSpec_{name}', 'bot': 'TdAIController', 'pawn': 'TdBotPawn', 'node': node, 'goal': 'NavigationPoint', 'weapon': 'TdWeapon', 'cylinder': 'CylinderComponent', 'post': 'CylinderComponent',
+               **{label: cls for _, label, cls in moves}}
+    case(f'link_{name.lower()}', at, end, 'src/core/me_parkour.cpp:2543', objects,
+         [F('bot.bSliding', 'b'), F('bot.bCheckForLedges', 'b'), F('pawn.MyWeapon', 'r:weapon', choices=[0, 1, 1]), F('weapon.WeaponType', 'y', 0, 2), F('node.bStopAfterMove', 'b'), F('pawn.VelocityMagnitude2D', 'f', 60, 800, far=False),
+          F('cylinder.CollisionRadius', 'f', 20, 40, far=False), F('cylinder.CollisionHeight', 'f', 40, 95, far=False), *inputs],
+         [('bot.bCheckForLedges', 'b'), *outputs, *heard(*says)], title=f'UTdReachSpec_{name}::vf_11C', this='spec', args=['&bot'], host_args=[], host='guard_link', shape=on_the_way,
+         refs={'spec.Start': 'node', 'spec.End': 'goal', 'bot.Pawn': 'pawn', 'bot.myPawn': 'pawn', 'pawn.CylinderComponent': 'cylinder', 'pawn.CollisionComponent': 'cylinder', 'node.CylinderComponent': 'post', **{f'pawn.Moves[{n}]': label for n, label, _ in moves}},
+         arrays={'pawn.Moves': 72}, code=[(0x12B0900, 0x12B0914), (0x1239C10, 0x1239C9E), (0x1239BE0, 0x1239C0E), (0x1239CA0, 0x1239CCE), (0x123A0D0, 0x123A162), (0x123A190, 0x123A1EE), (0x123A1F0, 0x123A255),
+                                          (0x123D620, 0x123D68E), (0x116E670, 0x116E6CE), (0x48DAB0, 0x48DB0D), (0xF96420, 0xF9644A), *k.pop('code', [])],
+         globals={0x1FFBCA4: 0x3000, **{a: n for n, (_, a, _) in HEARD.items()}, **{a + 4: 0 for _, a, _ in HEARD.values()}},
+         stubs={0x11F1CE0: is_a('TdAIController', 'bot'), 0x11C3390: is_a('TdPawn', 'pawn'), **{cast: is_a(labels[0], *labels) for cast, *labels in casts}, 0xC14910: Stub('SingleLineCheck', 7, wall_ahead),
+                0x11090D0: Stub('find a script function', 3, lambda m, this, args: args[0]), 0xB8E5D0: Stub('run a script function', 3, hears), 0x114AB80: Stub('run a script function', 3, hears),
+                0xFA1FD0: Stub('UReachSpec::vf_11C', 1, lambda m, this, args: 1)}, **k)
+
+
+PULL = [(f'pull.{key}+{n}', 'f') for key in ('MoveStartLocation', 'MoveIntermediateLocation', 'MoveEndLocation') for n in XYZ] + [('pull.bStopAfterMove', 'b')]
+PLACES = [*axes('pawn.Location', -3000, 3000), *axes('goal.Location', -3000, 3000)]
+WALL_AHEAD = [*axes('pawn.Location', -3000, 3000), *[F(f't0.normal+{n}', 'f', -1, 1, far=False) for n in XYZ], F('t0.time', 'f', 0, .9, far=False), F('t0.hit', 'b', choices=[1, 1, 1, 0])]
+SEES = [('event.traces', 'i'), *out3('t0.start'), *out3('t0.end')]
+ESTIMATE = {**{k: 1e-3 for k, t in PULL + SEES + [(f'{m}.{key}+{n}', 'f') for m in ('leap', 'run') for key in ('MoveStartLocation', 'MoveEndLocation') for n in XYZ] if t == 'f'},
+            **{f'event.SetPreciseLocation.PreciseLocationToReach+{n}': 1e-3 for n in XYZ}, 'event.SetPreciseRotation.PreciseRotationToReach+4': 1, 'event.SetPreciseRotation.PreciseRotationTimeToUse': 1e-5}
+link('Jump', 0x1243D00, 0x1244019, 'TdJumpNode', [(20, 'landing', 'TdMove_BotLanding'), (64, 'short', 'TdMove_JumpBot_Base'), (65, 'medium', 'TdMove_JumpBot_Base'), (66, 'long', 'TdMove_JumpBot_Base')],
+     [*PLACES, F('spec.MustJump', 'b', choices=[1, 1, 1, 0]), *axes('pawn.Velocity', -500, 500), F('landing.bStopAfterMove', 'b'), *[F(f'{k}.bDoAnticipation', 'b') for k in ('short', 'medium', 'long')], F('node.MaxShortJump', 'f', choices=[bits(480.)]), F('node.MaxMediumJump', 'f', choices=[bits(650.)]), F('node.ForcedSpeed', 'f', choices=[bits(720.), bits(500.)])],
+     [('landing.JumpLength', 'y'), ('landing.bStopAfterMove', 'b'), *[(f'{k}.{f}', t) for k in ('short', 'medium', 'long') for f, t in (('bDoAnticipation', 'b'), ('ForcedSpeed', 'f'))]],
+     ('TdShortJump', 'TdMediumJump', 'TdLongJump', 'SwitchHeavyLightWeapon', 'StopSlide'), casts=[(0x11EB840, 'node'), (0x123CD50, 'landing'), (0x123CDB0, 'short', 'medium', 'long')],
+     code=[(0x1239FA0, 0x1239FA8), (0x1240E00, 0x1240E07)])
+OVER = [(f'over.{key}+{n}', 'f') for key in ('StartLocation', 'EndLocation', 'HandLocation') for n in XYZ] + [('over.bVaultOnto', 'b'), ('over.bHighVault', 'b'), ('over.bStopAfterMove', 'b')]
+link('Vault', 0x12442A0, 0x124440C, 'TdMoveNode_Vault', [(9, 'over', 'TdMove_VaultBot')],
+     [*axes('node.Location', -3000, 3000), *axes('spec.HandPlantLocation', -3000, 3000), *axes('spec.LandingLocation', -3000, 3000), F('spec.bVaultOnto', 'b'), F('spec.bHighVault', 'b'), F('over.bVaultOnto', 'b'), F('over.bHighVault', 'b'), F('over.bStopAfterMove', 'b'), F('post.CollisionHeight', 'f', 20, 100, far=False)], OVER,
+     ('TdVaultOver', 'SwitchHeavyLightWeapon', 'StopSlide'), casts=[(0x1243290, 'node'), (0x123CE10, 'over')])
+SPEC_ENDS = [*axes('spec.StartLocation', -3000, 3000, far=False), *axes('spec.EndLocation', -3000, 3000, far=False)]
+link('GrabHeave', 0x1244460, 0x124485B, 'TdMoveNode_GrabHeave', [(10, 'pull', 'TdMove_GrabPullUpBot'), (68, 'reach', 'TdMove_StandGrabHeaveBot')],
+     [*SPEC_ENDS, *axes('spec.HandPlantLocation', -3000, 3000, far=False), F('reach.WallDistance', 'f', 100, 180, far=False), F('pull.bStopAfterMove', 'b')],
+     [*[(f'reach.{key}+{n}', 'f') for key in ('GrabLocation', 'StartLocation', 'EndLocation') for n in XYZ], *PULL], ('TdGrabHeave', 'SwitchHeavyLightWeapon', 'StopSlide'),
+     casts=[(0x11EB960, 'node'), (0x123CE70, 'reach'), (0x123CED0, 'pull')], near={k: 5e-4 for k, t in PULL if t == 'f'})
+link('JumpIntoGrab', 0x12459C0, 0x1246277, 'TdMoveNode_JumpIntoGrab', [(10, 'pull', 'TdMove_GrabPullUpBot'), (67, 'leap', 'TdMove_JumpIntoGrabBot')],
+     [*WALL_AHEAD, *SPEC_ENDS, F('node.bForceSpeed', 'b'), F('node.InitialSpeed', 'f', 300, 720, far=False), F('leap.bDebugMove', 'b', choices=[0]), F('pull.bDebugMove', 'b', choices=[0]), F('pull.bStopAfterMove', 'b')],
+     [*[(f'leap.{key}+{n}', 'f') for key in ('MoveStartLocation', 'MoveEndLocation') for n in XYZ], *PULL, *SEES], ('SetPreciseLocation', 'SetPreciseRotation', 'SetMove', 'StopSlide'),
+     near=ESTIMATE, casts=[(0x1243350, 'node'), (0x123CF90, 'leap'), (0x123CED0, 'pull')])
+link('Wallrun', 0x1244D80, 0x1245754, 'TdMoveNode_WallRun', [(10, 'pull', 'TdMove_GrabPullUpBot'), (40, 'run', 'TdMove_WallRunBot')],
+     [*WALL_AHEAD, *axes('node.StartLocation', -3000, 3000, far=False), *axes('node.EndLocation', -3000, 3000, far=False), F('bot.MoveTimer', 'f', 0, 9), F('run.bDebugMove', 'b', choices=[0]), F('pull.bDebugMove', 'b', choices=[0]), F('pull.bStopAfterMove', 'b')],
+     [*[(f'run.{key}+{n}', 'f') for key in ('MoveStartLocation', 'MoveEndLocation') for n in XYZ], *PULL, *SEES, ('bot.MoveTimer', 'f')], ('SetPreciseLocation', 'SetPreciseRotation', 'SetMove', 'StopSlide'),
+     near=ESTIMATE, casts=[(0x12432F0, 'node'), (0x123CF30, 'run'), (0x123CED0, 'pull')])
+link('Slide', 0x1244020, 0x124408E, 'TdMoveNode_Slide', [], PLACES, [], ('Slide', 'StopSlide'), casts=[(0x1243230, 'node')])
+
+case('link_walk', 0x123D620, 0x123D68E, 'src/core/me_parkour.cpp:2543', {'spec': 'TdReachSpec', 'bot': 'TdAIController', 'pawn': 'TdBotPawn', 'node': 'NavigationPoint', 'goal': 'NavigationPoint'}, [F('bot.bSliding', 'b'), F('bot.bCheckForLedges', 'b')],
+     [('bot.bCheckForLedges', 'b'), *heard('StopSlide')], title='UTdReachSpec::vf_11C, a link without a move', this='spec', args=['&bot'], host_args=[], host='guard_link', refs={'spec.Start': 'node', 'spec.End': 'goal'},
+     globals={0x2055A4C: 0x7606, 0x2055A50: 0}, stubs={0x11F1CE0: is_a('TdAIController', 'bot'), 0x11090D0: Stub('find a script function', 3, lambda m, this, args: args[0]), 0xB8E5D0: Stub('run a script function', 3, hears),
+                                                      0xFA1FD0: Stub('UReachSpec::vf_11C', 1, lambda m, this, args: 1)}, note='what UReachSpec::vf_11C does about something in the way, 0x00fa1fd0, is not part of it')
+
+
+# The speed of a runner who comes to the end of a roof, or to a node of a move.
+def to_the_edge(v, r):
+    turn, far, gone = r.uniform(-math.pi, math.pi), r.uniform(150, 1500), r.uniform(0, 1.2)
+    a = [r.uniform(-3000, 3000) for _ in XYZ]
+    b = [a[0] + far * math.cos(turn), a[1] + far * math.sin(turn), a[2] - r.uniform(60, 700)]
+    here = [x + (y - x) * gone + r.uniform(-20, 20) for x, y in zip(a, b)]
+    for key, place in (('from.Location', a), ('to.Location', b), ('self.Location', here), ('node.Location', [x + r.uniform(-90, 90) for x in b])):
+        v.update({f'{key}+{n}': bits(x) for n, x in zip(XYZ, place)})
+    for key in ('link', 'next', 'path'):
+        v[f'{key}.DropOffDistance'] = bits(r.uniform(.3, 1) * far)
+    start, last = r.uniform(0, 100), r.uniform(.05, 1.5)
+    v['now'] = bits(start + r.uniform(-.1, 1.2) * last if r.random() < .9 else start)
+    first, goal = r.uniform(0, 600), r.uniform(200, 900)
+    so_far = r.uniform(0, 1)
+    v.update({f'self.InterpolationInformation+{n}': bits(x) for n, x in zip(range(0, 20, 4), (first + (goal - first) * so_far, start, start + last, first, goal))})
+
+
+RUNNER = {'self': 'TdBotPawn', 'bot': 'TdAIController', 'from': 'NavigationPoint', 'to': 'NavigationPoint', 'node': 'TdJumpNode', 'link': 'TdReachSpec', 'next': 'TdReachSpec', 'path': 'TdReachSpec'}
+RUNNER_REFS = {'self.myController': 'bot', 'bot.myPawn': 'self', 'bot.Pawn': 'self', 'bot.RouteCache[0]': 'node', 'bot.RouteCache[1]': 'to', 'link.Start': 'from', 'link.End': 'to', 'next.Start': 'node', 'next.End': 'to', 'path.Start': 'from', 'path.End': 'to',
+           'from.PathList[0]': 'link', 'node.PathList[0]': 'next'}
+RUNNER_LISTS = {'bot.RouteCache': 2, 'from.PathList': 1, 'node.PathList': 1}
+RUNNER_CODE = [(0x11ECC20, 0x11ECE21), (0x11ECE30, 0x11ECF2E), (0x123B7F0, 0x123B93E), (0x1239F90, 0x1239F9C), (0x1232570, 0x123261E), (0xEAB0B0, 0xEAB0F7), (0x1239FA0, 0x1239FA8), (0x1240E00, 0x1240E07)]
+RUNNER_STUBS = {0x11EB8A0: is_a('TdReachSpec', 'link', 'next', 'path'), 0x11EB900: is_a('TdMoveNode', 'node'), 0x5960A0: is_a('NavigationPoint', 'to'),
+                0xB83190: Stub('time', 0, lambda m, this, args: real(m.log['values']['now']), 'f'), 0xB822D0: Stub('gravity', 0, lambda m, this, args: real(m.log['values']['gravity']), 'f')}
+RUNNING = [F('now', 'f', 0, 100), F('gravity', 'f', choices=[bits(-520.), bits(-1040.)]), F('limit', 'f', choices=[bits(720.)]), F('self.ThisTick', 'f', choices=[bits(.02)]), F('self.bCanDoTakedownMoves', 'b', choices=[1, 1, 1, 1, 1, 0]), F('self.Physics', 'y', choices=[1, 1, 1, 1, 2]), F('self.MovementState', 'y', choices=[1, 1, 1, 1, 20, 42, 43]),
+      *axes('self.Velocity', -700, 700, far=False), F('self.VelocityMagnitude2D', 'f', 0, 700), F('self.bIsAccelerating', 'b'), *[F(f'self.InterpolationInformation+{n}', 'f', 0, 900, far=False) for n in range(0, 20, 4)],
+      F('self.Anchor', 'r:from', choices=[0, 1, 1]), F('bot.MoveTarget', 'r:to', choices=[0, 1, 1, 1]), F('bot.CurrentPath', 'r:path', choices=[0, 1, 1]), F('node.ForcedSpeed', 'f', choices=[bits(720.), bits(500.)]), F('node.Destination', 'r:to', choices=[0, 1, 1]),
+      *[F(f'{k}.reachFlags', 'i', choices=[1, 9, 9]) for k in ('link', 'next')], *[F(f'{k}.DropOffDistance', 'f', 0, 900, far=False) for k in ('link', 'next', 'path')], *[x for k in ('self', 'from', 'to', 'node') for x in axes(f'{k}.Location', -3000, 3000, far=False)]]
+case('runner_velocity', 0x1233C10, 0x1233F0F, 'src/core/me_path.cpp:1287',
+     RUNNER,
+     RUNNING,
+     [*out3('self.Velocity'), ('self.bIsAccelerating', 'b'), *[(f'self.InterpolationInformation+{n}', 'f') for n in range(0, 20, 4)]], title='ATdBotPawn::vf_410, the speed of a runner at an edge', args=[bits(.02), 'limit', 0, 0, 0, 0, 0], host_args=[], shape=to_the_edge,
+     refs=RUNNER_REFS, arrays=RUNNER_LISTS,
+     code=RUNNER_CODE, globals={0x1FFBCA4: 0x3000},
+     stubs={0x12B3050: Stub('ATdPawn::vf_410', 7, lambda m, this, args: 0), **RUNNER_STUBS},
+     near={f'self.Velocity+{n}': 2e-4 for n in XYZ}, note='the velocity of every pawn, 0x012b3050, is another row')
+
+
+def fixed(**k):
+    """The inputs of the runner, with some of them held."""
+    held = {a.replace('__', '.'): v for a, v in k.items()}
+    return [F(f.key, f.kind, choices=[held[f.key]]) if f.key in held else f for f in RUNNING if not f.key.startswith(('self.Interpolation', 'self.Velocity+', 'self.ThisTick')) and f.key not in ('limit', 'now', 'self.bIsAccelerating')]
+
+
+def to_a_link(v, r):
+    row = {}
+    to_the_edge(row, r)
+    v.update({k: x for k, x in row.items() if k in v})
+
+
+AT_THE_EDGE = dict(refs=RUNNER_REFS, arrays=RUNNER_LISTS, code=RUNNER_CODE, globals={0x1FFBCA4: 0x3000}, stubs=RUNNER_STUBS, shape=to_a_link)
+case('should_force_speed', 0x11ECC20, 0x11ECE21, 'src/core/me_path.cpp:1073', RUNNER, fixed(), [('ret', 'b')], title='ATdAIController::ShouldForceSpeed', this='bot', args=[], host_args=[], ret='b', **AT_THE_EDGE)
+case('forced_speed', 0x11ECE30, 0x11ECF2E, 'src/core/me_path.cpp:1073', RUNNER,
+     fixed(self__bCanDoTakedownMoves=1, self__Physics=1, self__MovementState=1, bot__CurrentPath=0, node__Destination=1), [('ret', 'f'), *out3('place')], title='ATdAIController::GetForcedSpeed', this='bot',
+     args=['&place'], host_args=[], ret='f', blocks={'place': 12}, note='asked only when ShouldForceSpeed says yes', **AT_THE_EDGE)
+FALL = [F('gravity', 'f', choices=[bits(-520.), bits(-1040.)]), F('link.DropOffDistance', 'f', 0, 900, far=False), *axes('from.Location', -3000, 3000, far=False), *axes('to.Location', -3000, 3000, far=False)]
+FALLS = {k: RUNNER[k] for k in ('link', 'from', 'to')}
+case('link_speed', 0x123B7F0, 0x123B93E, 'src/core/me_path.cpp:1058', FALLS, FALL, [('ret', 'f'), *out3('place')], title='UTdReachSpec::vf_148, the speed for a fall', this='link', args=['&place'], host_args=[], ret='f', blocks={'place': 12},
+     refs={'link.Start': 'from', 'link.End': 'to'}, globals={0x1FFBCA4: 0x3000}, stubs={0xB822D0: RUNNER_STUBS[0xB822D0]}, shape=to_a_link)
+case('link_falls', 0x1239F90, 0x1239F9C, 'src/core/me_path.cpp:1053', {'link': 'TdReachSpec'}, [F('link.reachFlags', 'i', 0, 255)], [('ret', 'b')], title='UTdReachSpec::vf_144, a link that goes down', this='link', args=[0], host_args=[], ret='b')

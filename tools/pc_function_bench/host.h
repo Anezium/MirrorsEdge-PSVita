@@ -20,6 +20,8 @@ struct Bench {
     uint32_t& loose(const std::string& key);
     bool has(const std::string& key) const { return loose_.count(key) != 0; }
     void event(const std::string& name);
+    // The numbers that a script receives: event.SetMove.NewMove, event.Slide.EndTarget+4. The case names those it compares.
+    void arguments(amr::Object* self, const std::string& name, const std::function<void(amr::Function*, uint8_t*)>& in);
     std::function<void(const std::string&)> on_event;  // what a script does when it hears it
     float& number(const std::string& key) { return reinterpret_cast<float&>(loose(key)); }
 

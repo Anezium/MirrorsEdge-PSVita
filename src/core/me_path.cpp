@@ -1042,6 +1042,71 @@ bool poll_move(World& w, Object* bot, float dt) {
     return walk_toward(w, bot, pawn, target, goal);
 }
 
+// The speed that a runner needs at the end of a roof, and where he must have it. ATdAIController::ShouldForceSpeed (0x011ecc20) and
+// GetForcedSpeed (0x011ece30) look in the same order: the link to the target, the first link of the route, the node of a move.
+struct Takeoff {
+    Vec3 at{};
+    float speed = 0;
+};
+
+// UTdReachSpec::vf_144 (0x01239f90): the link goes down by a fall. The links of a move say no (0x0123db80).
+bool falls_down(Object* spec) {
+    return spec && apt::is_a(spec, "TdReachSpec") && !apt::is_a(spec, "TdMoveReachSpec") && (apt::property(spec, "reachFlags").as<int32_t>(PropKind::Int) & 8);
+}
+
+// UTdReachSpec::vf_148 (0x0123b7f0): he covers what is left after the edge in the time of the fall.
+Takeoff off_the_edge(World& w, Object* spec, float gravity) {
+    const Vec3 a = w.get_vec(w.get_object(spec, "Start"), "Location"), b = w.get_vec(endpoint(spec), "Location");
+    const float twice = float((long double)(a.z - (long double)b.z) * -2);
+    const float seconds = float(std::sqrt((long double)twice / gravity));
+    const long double x = (long double)b.x - a.x, y = (long double)b.y - a.y;
+    const long double root = std::sqrt(y*y + x*x);
+    const float span = float(root), edge = w.get_float(spec, "DropOffDistance");
+    Vec3 way{float(x), float(y), 0};
+    if (root > 1) {
+        const float k = 1.f / span;
+        way = {k*way.x, way.y*k, 0};
+    }
+    return {{a.x + edge*way.x, a.y + way.y*edge, edge*way.z + a.z}, (span - edge) / seconds};
+}
+
+std::optional<Takeoff> takeoff(World& w, Object* bot, Object* pawn, float gravity) {
+    if (!bot || !w.get_bool(pawn, "bCanDoTakedownMoves") || w.get_byte(pawn, "Physics") != 1) return {};
+    const auto route = apt::property(bot, "RouteCache");
+    const int count = route.array().num;
+    if (!count) return {};
+    if (auto* path = w.get_object(bot, "CurrentPath"); path && apt::is_a(path, "TdReachSpec")) {
+        const auto flat = [](Vec3 a, Vec3 b) {
+            const long double x = (long double)a.x - b.x, y = (long double)a.y - b.y;
+            return std::sqrt(x*x + y*y);
+        };
+        const Vec3 start = w.get_vec(w.get_object(path, "Start"), "Location");
+        if (flat(w.get_vec(pawn, "Location"), start) - flat(start, w.get_vec(endpoint(path), "Location")) + w.get_float(path, "DropOffDistance") > 200) return {};
+    }
+    const int state = w.get_byte(pawn, "MovementState");
+    if (state == 43 || state == 42 || state == 20) return {};
+    auto *anchor = w.get_object(pawn, "Anchor"), *target = w.get_object(bot, "MoveTarget");
+    if (anchor && target != anchor)
+        if (auto* spec = reach_spec(anchor, target && apt::is_a(target, "NavigationPoint") ? target : nullptr); falls_down(spec))
+            return off_the_edge(w, spec, gravity);
+    auto *node = route.element(0).object(), *next = count > 1 ? route.element(1).object() : nullptr;
+    if (auto* spec = next ? reach_spec(node, next) : nullptr; falls_down(spec)) return off_the_edge(w, spec, gravity);
+    // The nodes with a speed: slot 0x36c says yes in 0x01239fa0, 0x012411f0 and 0x01241110, and slot 0x370 gives ForcedSpeed.
+    if (!node || !next || !(apt::is_a(node, "TdJumpNode") || apt::is_a(node, "TdMoveNode_WallRun") || apt::is_a(node, "TdMoveNode_Vault")) ||
+        w.get_object(node, "Destination") != next) return {};
+    return Takeoff{w.get_vec(node, "Location"), w.get_float(node, "ForcedSpeed")};
+}
+
+// 0x01232570: slow, fast, slow between two speeds.
+float ease(float now, float start, float end, float from, float to) {
+    const float t = (now - start) / (end - start), middle = (to - from)*.5f + from;
+    if (t - .5f >= 0.f) {
+        const float u = (t - .5f)*2.f;
+        return middle - (to - middle)*(u - 2.f)*u;
+    }
+    return (middle - from)*(t*2.f)*(t*2.f) + from;
+}
+
 template<bool toward>
 void start_move(Vm& vm, Object* bot, Object* pawn, Object* goal, Vec3 target, Object* focus,
                 float offset, bool strafe) {
@@ -1072,7 +1137,7 @@ void start_move(Vm& vm, Object* bot, Object* pawn, Object* goal, Vec3 target, Ob
     if (strafe && w.get_bool(pawn, "bCanStrafe")) w.set_bool(bot, "bAdvancedTactics", true);
     const float timeout = toward && apt::is_a(goal, "Pawn") ? 1.2f : move_timeout(w, bot, pawn, target);
     w.set_float(bot, "MoveTimer", timeout);
-    if (path && apt::is_a(path, "TdMoveReachSpec"))
+    if (path && apt::is_a(path, "TdReachSpec"))
         me_prepare_bot_path(w, bot, pawn, path, goal);
     auto& sf = vm.state_of(bot);
     sf.latent_id = toward ? 503 : 501;
@@ -1216,6 +1281,40 @@ bool me_bot_reached_destination(World& w, Object* pawn, Object* goal) {
     if (!reached(w, pawn, point, goal)) return false;
     if (apt::is_a(goal, "NavigationPoint")) me_set_bot_anchor(w, pawn, goal);
     return true;
+}
+
+// ATdBotPawn::vf_410 (0x01233c10), after the velocity of every pawn: a runner comes to the edge with the speed of his jump.
+Vec3 me_runner_velocity(World& w, Object* pawn, Vec3 v, float now, float gravity) {
+    const auto edge = takeoff(w, w.get_object(pawn, "myController"), pawn, gravity);
+    const bool started = w.get_bool(pawn, "bIsAccelerating");
+    if (!edge) {
+        if (started) w.set_bool(pawn, "bIsAccelerating", false);
+        return v;
+    }
+    const auto kept = apt::property(pawn, "InterpolationInformation");
+    const auto field = [&](const char* name) -> float& {
+        const auto at = kept.field(name);
+        if (!at.data || at.property->pk != PropKind::Float) throw std::runtime_error("TdBotPawn.InterpolationInformation has another shape");
+        return *reinterpret_cast<float*>(const_cast<uint8_t*>(at.data));
+    };
+    if (!started) {
+        w.set_bool(pawn, "bIsAccelerating", true);
+        const Vec3 at = w.get_vec(pawn, "Location");
+        const long double x = (long double)edge->at.x - at.x, y = (long double)edge->at.y - at.y;
+        const float speed = w.get_float(pawn, "VelocityMagnitude2D");
+        const float seconds = float(std::sqrt(y*y + x*x) / (((long double)speed + edge->speed)*.5f));
+        field("StartTime") = now;
+        field("EndTime") = float((long double)now + seconds);
+        field("StartValue") = speed;
+        field("EndValue") = edge->speed;
+        field("Value") = speed;
+    }
+    const float goal = field("EndValue");
+    const float step = ease(now, field("StartTime"), field("EndTime"), field("StartValue"), goal);
+    if (std::fabs((long double)goal - step) < std::fabs((long double)goal - field("Value"))) field("Value") = step;
+    const float speed = field("Value");
+    const Vec3 way = me_safe_normal(v);
+    return {way.x*speed, way.y*speed, way.z*speed};
 }
 
 void me_start_move_toward(Vm& vm, Object* controller, Object* pawn, Object* goal,

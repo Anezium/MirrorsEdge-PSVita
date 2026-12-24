@@ -1,5 +1,6 @@
 // The Td* natives of the pawns, the controllers, the volumes and the path nodes that need something set up first.
 #include "core/me_ai.h"
+#include "core/me_navigation.h"
 #include "core/me_parkour.h"
 #include "core/me_sp01.h"
 #include "core/natives_engine.h"
@@ -135,5 +136,11 @@ const pcbench::Register rider("heli_sniper", [](Bench& b) {
 });
 const pcbench::Register no_physics("no_physics", [](Bench& b) {
     return [&b, him = b.object("self")] { actor_set_physics(b.world, him, uint8_t(b.loose("to"))); };
+});
+const pcbench::Register runner("runner_velocity", [](Bench& b) {
+    return [&b, pawn = b.object("self")] {
+        const auto v = me_runner_velocity(b.world, pawn, b.world.get_vec(pawn, "Velocity"), b.number("now"), b.number("gravity"));
+        b.world.set_vec(pawn, "Velocity", v);
+    };
 });
 }  // namespace

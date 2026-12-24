@@ -37,6 +37,8 @@ bool me_inside_path_limits(World& w, Object* limits, Vec3 pos);
 void register_me_path_natives(Vm& vm);
 void me_start_move_toward(Vm& vm, Object* controller, Object* pawn, Object* goal,
                           Object* focus, float offset, bool strafe);
+// The velocity of a guard who runs to the end of a roof or to a node of a move. `now` is WorldInfo.TimeSeconds.
+Vec3 me_runner_velocity(World& w, Object* pawn, Vec3 velocity, float now, float gravity);
 // One tick of a start (42, 43) or a stop (41), before the physics.
 void me_tick_bot_gait(World& w, Object* pawn, Object* move, float dt);
 bool me_bot_reached_destination(World& w, Object* pawn, Object* actor);

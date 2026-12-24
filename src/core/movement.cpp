@@ -19,6 +19,7 @@
 
 #include "linker.h"
 #include "names.h"
+#include "me_navigation.h"
 #include "natives_engine.h"
 #include "props.h"
 #include "player.h"
@@ -53,6 +54,12 @@ bool retail_step_recurse(float approach, float time, float length_squared) {
 
 float retail_step_pullback(float distance, bool accurate) {
     return accurate || distance <= 0.f ? 0.f : std::clamp(.1f * distance, .1f, 1.f);
+}
+
+static Vec3 runner_velocity(World& w, Object* pawn, Vec3 v) {
+    if (!w.get_bool(pawn, "bCanDoTakedownMoves")) return v;  // 0x011ecc31, only the runners of the pursuit
+    auto* info = w.world_info();
+    return me_runner_velocity(w, pawn, v, w.get_float(info, "TimeSeconds"), actor_gravity_z(w, info));
 }
 
 namespace {
@@ -1099,6 +1106,7 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
         // Already aimed by UTdMove::PrePerformPhysics, including walking Barge.
     } else if (me_player_walk || me_bot_walk) {
         vel = me_walk_velocity(w, pawn, vel, acc, info->floor_normal, ground_speed, dt, me_bot_walk);
+        if (me_bot_walk && w.get_float(pawn, "ThisTick") > 0) vel = runner_velocity(w, pawn, vel);
     } else if (acc_size > 0.0001f) {
         // Acceleration is a force in uu/s^2, as APawn::physWalking integrates
         // it. The script already capped its size at Pawn.AccelRate.
@@ -1756,7 +1764,14 @@ struct TdPhysics {
             dt = fields->this_tick(w, pawn);
             if (dt == 0) return velocity();
             if (mode()==PHYS_Walking) friction = 8.f;
+            const auto v = pawn_velocity(dt, limit, friction, brake);
+            const auto ran = runner_velocity(w, pawn, v);
+            if (std::memcmp(&ran, &v, sizeof v)) w.set_vec(pawn, "Velocity", ran);
+            return ran;
         }
+        return pawn_velocity(dt, limit, friction, brake);
+    }
+    Vec3 pawn_velocity(float dt, float limit, float friction, bool brake) {
         auto v = velocity(), a = fields->acceleration(w, pawn);
         auto* mesh = pawn_component(w,pawn,"Mesh");
         const bool force_rm = fields->b_force_rm_velocity(w, pawn);

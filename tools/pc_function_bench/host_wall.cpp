@@ -154,4 +154,14 @@ const pcbench::Register drop("falling", [](Bench& b) {
         b.loose("event.timer") = b.world.is_timer_active(pawn, slide, pawn);
     };
 });
+// The links of a guard. Object "spec" is the link and "goal" the node where it ends.
+const pcbench::Register link("guard_link", [](Bench& b) {
+    auto world = std::make_shared<CannedWorld>(b);
+    set_collision_world(world.get());
+    return [&b, world] {
+        world->moves = world->traces = 0;
+        me_prepare_bot_path(b.world, b.object("bot"), b.object("pawn"), b.object("spec"), b.object("goal"));
+        if (b.has("event.traces")) b.loose("event.traces") = uint32_t(world->traces);
+    };
+});
 }  // namespace
