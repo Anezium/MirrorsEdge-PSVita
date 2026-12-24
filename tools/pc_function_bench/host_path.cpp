@@ -352,4 +352,30 @@ const pcbench::Register route("set_route", [](Bench& b) {
         cache.num = whole.num;
     };
 });
+// As the script asks: through the native, with its offset.
+const pcbench::Register walks("forced_walk_native", [](Bench& b) {
+    auto* bot = b.object("bot");
+    auto* fn = b.world.linker().find_function(bot->cls, names().make("IsForcedToWalkToNextNode"));
+    if (!fn || !fn->return_prop) throw std::runtime_error("no IsForcedToWalkToNextNode");
+    return [&b, bot, fn] {
+        std::vector<uint8_t> parms(size_t(fn->props_size) + 16, 0);
+        std::memcpy(parms.data() + fn->own_props.front()->offset, &b.loose("offset"), 4);
+        b.vm.call(bot, fn, parms.data(), true);
+        b.loose("ret") = bool_get(fn->return_prop, parms.data() + fn->return_prop->offset);
+    };
+});
+const pcbench::Register left("points_left", [](Bench& b) {
+    auto* bot = b.object("self");
+    auto* fn = b.world.linker().find_function(bot->cls, names().make("PointsLeftInPath"));
+    if (!fn || !fn->return_prop) throw std::runtime_error("no PointsLeftInPath");
+    return [&b, bot, fn] {
+        array_resize(object_array(b.world, bot, "RouteCache"), int(b.loose("route+548")), sizeof(Object*));
+        b.world.set_object(bot, "MoveGoal", b.loose("route+1268") ? b.object("goal") : nullptr);
+        std::vector<uint8_t> parms(size_t(fn->props_size) + 16, 0);
+        b.vm.call(bot, fn, parms.data(), true);
+        std::memcpy(&b.loose("ret"), parms.data() + fn->return_prop->offset, 4);
+        b.world.set_object(bot, "MoveGoal", nullptr);  // both fields were the input
+        array_resize(object_array(b.world, bot, "RouteCache"), 0, sizeof(Object*));
+    };
+});
 }  // namespace

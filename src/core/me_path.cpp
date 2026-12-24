@@ -1087,12 +1087,6 @@ bool pass_node(World& w, Object* bot, Object* pawn, Vec3 at, Vec3 point, float a
 Vec3 minus(Vec3 a, Vec3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
 float dot(Vec3 a, Vec3 b) { return (a.z*b.z + a.y*b.y) + a.x*b.x; }
 
-// 011E7C00. A corner too sharp for the length of the leg that follows.
-bool sharp_corner(float cosine, float length) {
-    constexpr std::pair<float, float> kSharp[] = {{500.f, -.5f}, {450.f, -.3f}, {400.f, -.1f}, {350.f, .2f}, {300.f, .5f}};
-    return std::any_of(std::begin(kSharp), std::end(kSharp), [&](auto& k) { return length < k.first && cosine < k.second; });
-}
-
 // 011ED320. He must walk to node i of his route, because the next one is a jump or a vault that wants a straight run.
 bool forced_to_walk(World& w, Object* bot, int i) {
     auto *node = route_node(w, bot, i), *next = route_node(w, bot, i + 1);
@@ -1116,7 +1110,7 @@ bool forced_to_walk(World& w, Object* bot, int i) {
     const float after_length = exact_length(after), a = 1.f / length, b = 1.f / after_length;
     const float cosine = dot({b*after.x, b*after.y, b*after.z}, {a*leg.x, a*leg.y, a*leg.z});
     if (!i && ((length < 300.f && walking != 4 && cosine < .7f) || (length < 400.f && !walking && cosine < .2f))) return true;
-    return sharp_corner(cosine, after_length);
+    return short_run(cosine, after_length);
 }
 
 // 011EE270.
@@ -1230,6 +1224,12 @@ bool runs_unseen(World& w, Object* bot, Object* pawn) {
     w.set_bool(bot, "bWaitForRotation", false);
     w.set_bool(bot, "bMoveJustFinished", false);
     return true;
+}
+
+void td_forced_walk(Vm& vm, Frame& f, Object* bot, uint8_t* result) {
+    const int offset = vm.get_int(f);
+    vm.finish(f);
+    if (result) put_bool(result, forced_to_walk(*vm.world, bot, offset));
 }
 
 // Ordinary walking path through ATdBotPawn::moveToward (01238760).
@@ -1491,6 +1491,17 @@ void td_move_to(Vm& vm, Frame& f, Object* bot, uint8_t*) {
     start_move<false>(vm, bot, pawn, nullptr, dest, focus, 0.f, false);
 }
 
+void td_controller_move_to(Vm& vm, Frame& f, Object* bot, uint8_t* result) {
+    // 011E7DA0 runs both script callbacks before execMoveTo reads its arguments.
+    auto& w = *vm.world;
+    w.event(bot, "ClearMovementFlags");
+    w.event(bot, "ClearRouteCache");
+    w.set_bool(bot, "bFirstDestination", true);
+    if (auto* pawn = w.get_object(bot, "Pawn"))
+        w.set_vec(bot, "StartingLocation", w.get_vec(pawn, "Location"));
+    td_move_to(vm, f, bot, result);
+}
+
 }  // namespace
 
 namespace {
@@ -1714,6 +1725,8 @@ void register_me_path_natives(Vm& vm) {
         {"TdGame.TdAIController.UpdateCurrentRouteDist", td_update_distance},
         {"TdGame.TdAIController.EnoughSpaceForStartMove", td_enough_space},
         {"TdGame.TdAIController.CheckRemainingPathLength", td_remaining_path},
+        {"TdGame.TdAIController.IsForcedToWalkToNextNode", td_forced_walk},
+        {"TdGame.TdAIController.TdMoveTo", td_controller_move_to},
     };
     for (auto& entry : entries)
         if (!vm.register_native(entry.path, entry.fn))
