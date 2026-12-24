@@ -35,6 +35,8 @@ WALKS = {  # the place, a save, and what the player does: buttons and numbers of
     "whole new game": ("whole", "", "150 cross 90 cross 60 cross 60 60 start 60 up 20 cross 60 cross 60 cross 60 150"),
     "whole continue": ("whole", "SP01a:Before_Balance_Walk", "150 cross 90 cross 60 60 start 60 circle 60 "
                        "start 60 up 20 cross 60 cross 60 cross 60 150 cross 90 cross 60 60"),
+    "whole path": ("whole", "SP01a:Before_Balance_Walk", "150 cross 90 cross 60 60 start 60 down 20 cross 60 circle 60 circle 60 "
+                   "start 60 up 20 cross 60 cross 60 cross 60 150"),
     "whole chapter": ("whole", "SP01a:Before_Balance_Walk", "150 cross 90 down 20 cross 60 right 30 cross 60 right 30 cross 60 60"),
 }
 runs = {}
@@ -166,6 +168,20 @@ class Menus(unittest.TestCase):
         seen = self.scenes("whole new game")
         self.assertIn(("TdTutorialPause", "ResumeGameButton", "paused"), seen)
         self.assertEqual(seen[-1][::2], ("tdstart", "runs"))
+
+    def test_the_path_of_a_player_from_the_title_and_back(self):
+        """Title, main menu, continue, game, pause, options, pause, game, pause, title: one program, in this order."""
+        seen = self.scenes("whole path")
+        wanted = [("tdstart", "runs"), ("tdstart>TdMainMenu", "runs"), ("", "runs"), ("TdSPPause", "paused"),
+                  ("TdSPPause>TdPauseOptions", "paused"), ("TdSPPause", "paused"), ("", "runs"), ("TdSPPause", "paused"),
+                  ("TdSPPause>TdMessageBox", "paused"), ("tdstart", "runs")]
+        for scene, state in wanted:
+            place = next((i for i, row in enumerate(seen) if row[0].startswith(scene) and bool(row[0]) == bool(scene)
+                          and row[0].count(">") == scene.count(">") and row[2] == state), None)
+            self.assertIsNotNone(place, (scene, state, seen))
+            seen = seen[place:]
+        self.assertEqual({row[0] for row in seen}, {"tdstart"})  # no scene of the level is left
+        self.assertEqual([o[0] for o in self.orders("whole path")], ["play", "main menu"])
 
     def test_continue_pause_quit_and_continue_again(self):
         there = ["play", "SP01a", "Before_Balance_Walk"]
