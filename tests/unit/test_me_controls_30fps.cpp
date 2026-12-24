@@ -9,6 +9,7 @@
 #include <string>
 #include <unistd.h>
 
+#include "automation/me_route.h"
 #include "core/actor_collision.h"
 #include "core/me_sp01.h"
 #include "core/props.h"
@@ -305,6 +306,31 @@ TEST(me_controls_30fps_vita_stick_response) {
     // Standalone bindings retain their specified axial cut and Y convention.
     CHECK_EQ(float(pad_binding_axis(160, false, .3f)), 0.f);
     CHECK_EQ(float(pad_binding_axis(0, true, .3f)), 1.f);
+}
+
+// A route compared with a recording of the PC: the script has to get the values of the PC, a cut of 30% on each axis.
+TEST(me_controls_30fps_route_stick_as_on_pc) {
+    const auto on_pc = [](int v) {
+        const float raw = (v - 128) / 128.f;
+        return std::abs(raw) <= .3f ? 0.f : std::copysign((std::abs(raw) - .3f) / .7f, raw);
+    };
+    float without = 0;
+    for (int x = 0; x < 256; ++x) for (int y = 0; y < 256; ++y) {
+        const float want_x = on_pc(x), want_y = on_pc(y);
+        if (std::hypot(want_x, want_y) > 1.f) continue;  // a corner: the port keeps the pair inside the unit circle
+        PadSample pad{};
+        pad.lx = pad.rx = x;
+        pad.ly = pad.ry = y;
+        const auto got = [](int bx, int by) { return me_stick(pad_binding_axis(bx, false, 0).raw, pad_binding_axis(by, false, 0).raw); };
+        const auto plain = got(pad.lx, pad.ly);
+        without = std::max(without, std::hypot(plain[0] - want_x, plain[1] - want_y));
+        vita::stick_as_on_pc(pad);
+        for (const auto& v : {got(pad.lx, pad.ly), got(pad.rx, pad.ry)}) {
+            CHECK_NEAR(v[0], want_x, .007f);
+            CHECK_NEAR(v[1], want_y, .007f);
+        }
+    }
+    CHECK(without > .15f);  // the same bytes give another walk without it
 }
 
 // Use the same physical samples and script path in both maps. UE3 measures

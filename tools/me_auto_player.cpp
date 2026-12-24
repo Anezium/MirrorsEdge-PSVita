@@ -265,6 +265,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     // ME_ROUTE_LATE_SOUNDS=N: the mix does not wait for a late sound, as on the console, and no read
     // begins during every other N ticks. 0: the card always answers.
     const char* late_sounds = std::getenv("ME_ROUTE_LATE_SOUNDS");
+    const bool pc_stick = std::getenv("ME_ROUTE_PC_STICK") != nullptr;
     const int card_ticks = late_sounds ? std::atoi(late_sounds) : 0;
     AudioRuntimeOptions::host_waits = !late_sounds;
     Sp01VitaSession game;
@@ -352,6 +353,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         skipping = skip_key;
         skip.update(game,input.key);
         auto pad = controls(input);
+        if (pc_stick) stick_as_on_pc(pad);
         limit.sample(frame,game.active_zone_index(),v.checkpoint,-1,player.done());
         timed = frames && report.frame >= frames;
         record(report,game,v,player,timed);
