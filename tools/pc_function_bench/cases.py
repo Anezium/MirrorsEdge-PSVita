@@ -947,6 +947,20 @@ case('reached_node', 0xEAE760, 0xEAEB4C, 'src/core/me_path.cpp:margins_of', WALK
      [('ret', 'b')], title='ANavigationPoint::vf_294, has he arrived at a node', this='goal', args=['&self', '&at', '&point'], ret='b', blocks={'at': 12, 'point': 12}, readable=['at', 'point'], host='reached', host_args=[], shape=lambda v, r: (on_strips(v, r), stand_near(v, r)),
      arrays={'manager.AIControllers': 1}, classes={'self': 0}, refs=WALKER_REFS, globals={0x1FFBCA4: 0, 0x2020740: 0}, code=WALK_CODE, stubs=WALK_STUBS, note='on a ground of eight strips; a node that must be touched not compared')
 
+case('point_reachable', 0x12355E0, 0x12359B1, 'src/core/me_navigation.cpp:point_reachable', {**WALKER, 'air': 'PhysicsVolume'},
+     [F('aimed', 'b', choices=[0]), F('seen', 'b'), *axes('at', -800, 800, far=False), *axes('point', -800, 800, far=False), *axes('goal.Location', -800, 800, far=False), *axes('self.Location', -800, 800, far=False), *WALKER_SIZE, *GROUND, F('air.bWaterVolume', 'b', choices=[0]),
+      F('self.CMaxPathDistSq', 'f', choices=[bits(1440000.), bits(250000.)]), F('self.BaseEyeHeight', 'f', choices=[bits(60.)]), F('self.MaxJumpHeight', 'f', choices=[bits(60.)]), F('self.MaxFallSpeed', 'f', choices=[bits(1200.)]), F('self.AIMaxFallSpeedFactor', 'f', choices=[bits(1.)]), F('self.bCanWalk', 'b', choices=[1])],
+     [('ret', 'b')], title='ATdBotPawn::pointReachable', args=['point+0', 'point+4', 'point+8', 'seen'], ret='b', blocks={'at': 12, 'point': 12}, readable=['at', 'point'], host_args=[], shape=lambda v, r: from_there(v, r), sample=4000,
+     arrays={'manager.AIControllers': 1}, classes={'self': 0, 'air': 0}, refs={**WALKER_REFS, 'self.PhysicsVolume': 'air'}, globals={0x1FFBCA4: 0, 0x2020740: 0, 0x1FFBE80: 1}, code=WALK_CODE + [(0xF38370, 0xF38B45), (0xF38CD0, 0xF390B9), (0xB99630, 0xB99633), (0xB5F7A0, 0xB5F7A3)],
+     stubs={**WALK_STUBS, 0xC15290: Stub('move him', 5, lambda m, this, args: stand_there(m, this, args))}, note='on a ground of eight strips')
+
+
+def from_there(v, r):
+    on_strips(v, r)
+    for k in (0, 4, 8):
+        v[f'self.Location+{k}'] = v[f'at+{k}']
+
+
 # The node of a place.
 NODES = [f'n{k}' for k in range(4)]
 LINKS = {'s0': ('n0', 'n1'), 's1': ('n1', 'n0'), 's2': ('n2', 'n3')}
@@ -974,39 +988,36 @@ def box_of(v, held):
     return [min(p[k], q[k]) - wide[k] for k in range(2)] + [low], [max(p[k], q[k]) + wide[k] for k in range(2)] + [high]
 
 
-def give_entries(m, array, found):
-    at = m.spans_by_label['octree']
-    m.set_global(0x2018708, at)
-    m.uc.mem_write(at, struct.pack('<I', at + 0x10))
-    m.uc.mem_write(at + 0x1C, struct.pack('<I', 0x404320))
-    for n, held in enumerate(found):
-        m.uc.mem_write(at + 0x40 + 4 * n, struct.pack('<I', m.spans_by_label['held_' + held]))
-    m.uc.mem_write(array, struct.pack('<3I', at + 0x40 if found else 0, len(found), len(found)))
-    return 0
-
-
-def held_boxes(m):
-    v, boxes = m.log['values'], {}
-    for held in HELD:
-        box = boxes[held] = box_of(v, held)
+def one_cell(m):
+    """The octree of the PC with one cell, and a memory for its answers."""
+    v, at, held = m.log['values'], m.spans_by_label['octree'], []
+    for h in HELD:
+        box = box_of(v, h)
         if box:
-            m.uc.mem_write(m.spans_by_label['held_' + held], struct.pack('<6f', *box[0], *box[1]) + bytes(20) + struct.pack('<2I', m.objects[held], 1 if held in NODES else 2))
-    return boxes
+            m.uc.mem_write(m.spans_by_label['held_' + h], struct.pack('<6f', *box[0], *box[1]) + bytes(20) + struct.pack('<2I', m.objects[h], 1 if h in NODES else 2))
+            held.append(m.spans_by_label['held_' + h])
+    # the octree -> its root cell: no children, the entries. Then the memory manager: grow, free.
+    m.uc.mem_write(at, struct.pack('<4I', at + 4, 0, at + 0x40, len(held)) + struct.pack('<5I', at + 0x14, 0, 0, 0x40ADD0, 0x404320))
+    m.uc.mem_write(at + 0x40, struct.pack(f'<{len(held)}I', *held))
+    m.uc.mem_write(m.spans_by_label['gworld'] + 0x124, struct.pack('<I', at))
+    m.set_global(0x2018708, at + 0x10)
+    m.writable.update(range(at + 0x80, at + 0x140))
 
 
-def touched(m, this, args):
-    at, half = ([real(x) for x in vector(m, p)] for p in args[:2])
-    return give_entries(m, args[2], [h for h, box in held_boxes(m).items() if box and all(box[0][k] <= at[k] + half[k] and at[k] - half[k] <= box[1][k] for k in range(3))])
+def one_more(m, this, args):
+    """FArray::Add of one entry."""
+    data, count = struct.unpack('<2I', m.uc.mem_read(this, 8))
+    m.uc.mem_write(this, struct.pack('<3I', data or m.spans_by_label['octree'] + 0x80, count + 1, 16))
+    return count
 
 
-def within(m, this, args):
-    at, radius = [real(x) for x in vector(m, args[0])], real(args[1])
-    return give_entries(m, args[2], [h for h, box in held_boxes(m).items() if box and h in NODES and sum(max(box[0][k] - at[k], 0., at[k] - box[1][k]) ** 2 for k in range(3)) <= radius * radius])
+OCTREE_CODE = [(0xEEEBB0, 0xEEEC6B), (0xEC3340, 0xEC3459), (0xEAA8A0, 0xEAA95D), (0xEC31A0, 0xEC3338), (0xFA0820, 0xFA0C29)]
+OCTREE_STUBS = {0x40ADC0: Stub('one entry more', 3, one_more), 0x10DC290: Stub('room for more', 1, lambda m, this, args: 16), 0x40ADD0: Stub('grow', 3, lambda m, this, args: m.spans_by_label['octree'] + 0x100), 0x404320: Stub('free', 1, zero)}
 
 
 def stand_there(m, this, args):
     """AActor FarMoveActor as a test: there is always room."""
-    m.uc.mem_write(args[0] + 0xE8, m.uc.mem_read(args[1], 12))
+    m.uc.mem_write(args[0] + 0xE8, bytes(m.uc.mem_read(args[1], 12)))
     return 1
 
 
@@ -1025,6 +1036,12 @@ def corner_box(m, this, args):
     r, h = (real(v[f'{"body" if who == "goal" else "cylinder"}.Collision{k}']) for k in ('Radius', 'Height'))
     m.uc.mem_write(args[0], struct.pack('<6fI', *(at[k] - (r, r, h)[k] for k in range(3)), *(at[k] + (r, r, h)[k] for k in range(3)), 1))
     return args[0]
+
+
+def cost_of_link(m, this, args):
+    """UReachSpec::CostFor, for its only use here: is its end blocked."""
+    link = next(k for k in LINKS if m.objects[k] == this)
+    return 10000000 if m.log['values'][LINKS[link][1] + '.bBlocked'] else 1
 
 
 def cast_of(*kinds):
@@ -1052,26 +1069,26 @@ def on_the_map(v, r):
 
 
 for name, goal, sense in (('start_node', None, 1), ('goal_node_pawn', 'TdPlayerPawn', 0), ('goal_node_place', None, 0)):
-    who = dict(WALKER, **{'goal': 'TdPlayerPawn', 'player': 'TdPlayerController', 'level': 'WorldInfo'}, **{n: 'PathNode' for n in NODES}, **{'c' + n: 'CylinderComponent' for n in NODES}, **{s: 'ReachSpec' for s in LINKS})
+    who = dict(WALKER, **{'goal': 'TdPlayerPawn', 'player': 'TdPlayerController', 'level': 'WorldInfo', 'air': 'PhysicsVolume'}, **{n: 'PathNode' for n in NODES}, **{'c' + n: 'CylinderComponent' for n in NODES}, **{s: 'ReachSpec' for s in LINKS})
     case(name, 0xFB2340, 0xFB37C8, 'src/core/me_navigation.cpp:me_nearby_node', who,
          [F('start', 'b', choices=[sense]), F('aimed', 'b', choices=[int(bool(goal))]), F('look', 'b', choices=[0]), *axes('at', -800, 800, far=False), *axes('point', -800, 800, far=False), *axes('goal.Location', -800, 800, far=False), *axes('self.Location', -800, 800, far=False),
-          *[f for f in WALKER_SIZE if not f.key.startswith('goal.')], *GROUND, *[f for a in (0, 4) for f in [F(f'self.Velocity+{a}', 'f', choices=[bits(0.), bits(0.), bits(300.)])]], F('goal.Physics', 'y', choices=[1, 1, 4]),
+          *[f for f in WALKER_SIZE if not f.key.startswith('goal.')], *GROUND, *[f for a in (0, 4) for f in [F(f'self.Velocity+{a}', 'f', choices=[bits(0.), bits(0.), bits(300.)])]], F('goal.Physics', 'y', choices=[1, 1, 4]), F('goal.PhysicsVolume', 'r:n0', choices=[0]), F('goal.bDeleteMe', 'b', choices=[0]), F('air.bWaterVolume', 'b', choices=[0]),
           F('self.CMaxPathDistSq', 'f', choices=[bits(1440000.)]), F('self.BaseEyeHeight', 'f', choices=[bits(60.)]), F('self.MeleeRange', 'f', choices=[0, bits(40.)]), F('self.MaxJumpHeight', 'f', choices=[bits(60.)]), F('self.MaxFallSpeed', 'f', choices=[bits(1200.)]), F('self.AIMaxFallSpeedFactor', 'f', choices=[bits(1.)]),
           F('self.bCanWalk', 'b', choices=[1]), F('self.bCanDoTakedownMoves', 'b', choices=[0]), F('self.Anchor', 'r:n0', choices=[0, 0, 1] if goal else [0]), F('self.bForceKeepAnchor', 'b', choices=[1]), *axes('player.FailedPathStart', 9000, 9001, far=False),
           *[x for n in NODES for x in (*axes(f'{n}.Location', -800, 800, far=False), F(f'c{n}.CollisionRadius', 'f', choices=[bits(50.)]), F(f'c{n}.CollisionHeight', 'f', choices=[bits(50.)]),
                                        *[F(f'{n}.{k}', 'b', choices=c) for k, c in (('bBlocked', [0, 0, 0, 0, 1]), ('bFlyingPreferred', [0]), ('bDestinationOnly', [0, 0, 0, 0, 1]), ('bSourceOnly', [0, 0, 0, 0, 1]), ('bMakeSourceOnly', [0]), ('bSpecialMove', [0, 0, 0, 0, 1]),
-                                                                                     ('bCollideActors', [0]), ('bBlockActors', [0]), ('bMustTouchToReach', [0]), ('bCanWalkOnToReach', [0]), ('bDeleteMe', [0]))])],
+                                                                                     ('bCollideActors', [0]), ('bBlockActors', [0]), ('bMustTouchToReach', [0]), ('bCanWalkOnToReach', [0]), ('bDeleteMe', [0]))], F(f'{n}.Physics', 'y', choices=[0]), F(f'{n}.PhysicsVolume', 'r:n0', choices=[0]))],
           *[x for s in LINKS for x in (F(f'{s}.CollisionRadius', 'i', choices=[40, 40, 40, 25]), F(f'{s}.CollisionHeight', 'i', choices=[100]), F(f'{s}.reachFlags', 'i', choices=[1, 1, 1, 9]), F(f'{s}.MaxLandingVelocity', 'i', choices=[0]), F(f'{s}.Distance', 'i', choices=[300]), F(f'{s}.bAddToNavigationOctree', 'b', choices=[1]))],
-          F('n3.nextNavigationPoint', 'r:n0', choices=[0])],
-         [('ret', 'b'), *[('ret=' + n, 'i') for n in NODES], ('away+0', 'f')], title='APawn::GetBestNode (our name), the node ' + {'start_node': 'where he starts', 'goal_node_pawn': 'near a pawn', 'goal_node_place': 'near a place'}[name],
-         args=['&goal' if goal else ('aimed', 'goal') if not sense else '&self', '&at', 'start', 'look', '&away'], ret='b', host='nearby_node', host_args=[], shape=on_the_map, near={'away+0': .01},
-         blocks={'at': 12, 'point': 12, 'away': 4, 'octree': 0x80, 'gworld': 0x130, **{'held_' + h: 0x40 for h in HELD}}, readable=['at', 'octree', 'gworld', *['held_' + h for h in HELD]],
-         arrays={'manager.AIControllers': 1, 'n0.PathList': 1, 'n1.PathList': 1, 'n2.PathList': 1, 'n3.PathList': 0}, classes={'self': 0, 'goal': 0, **{n: 0 for n in NODES}},
-         refs={**WALKER_REFS, 'goal.Controller': 'player', 'level.NavigationPointList': 'n0', **{f'n{k}.nextNavigationPoint': f'n{k + 1}' for k in range(3)}, **{f'{n}.{c}': 'c' + n for n in NODES for c in ('CylinderComponent', 'CollisionComponent')},
+          F('n3.nextNavigationPoint', 'r:n0', choices=[0]), F('level.TimeSeconds', 'f', choices=[0])],
+         [('ret', 'b'), *[('ret=' + n, 'i') for n in NODES], ('away+0', 'f'), ('self.LastAnchor', 'r:n0'), ('self.LastValidAnchorTime', 'f')], title='APawn::GetBestNode (our name), the node ' + {'start_node': 'where he starts', 'goal_node_pawn': 'near a pawn', 'goal_node_place': 'near a place'}[name],
+         args=['&goal' if goal else ('aimed', 'goal') if not sense else '&self', '&at', 'start', 'look', '&away'], ret='b', host='nearby_node', host_args=[], shape=on_the_map, setup=one_cell, sample=4000, near={'away+0': .01},
+         blocks={'at': 12, 'point': 12, 'away': 4, 'octree': 0x140, 'gworld': 0x130, **{'held_' + h: 0x40 for h in HELD}}, readable=['at', 'octree', 'gworld', *['held_' + h for h in HELD]],
+         arrays={'manager.AIControllers': 1, 'n0.PathList': 1, 'n1.PathList': 1, 'n2.PathList': 1, 'n3.PathList': 0}, classes={'self': 0, 'goal': 0, 'air': 0, **{n: 0 for n in NODES}},
+         refs={**WALKER_REFS, 'goal.Controller': 'player', 'self.PhysicsVolume': 'air', 'level.NavigationPointList': 'n0', **{f'n{k}.nextNavigationPoint': f'n{k + 1}' for k in range(3)}, **{f'{n}.{c}': 'c' + n for n in NODES for c in ('CylinderComponent', 'CollisionComponent')},
                **{f'{s}.{k}': e for s, ends in LINKS.items() for k, e in zip(('Start', 'End'), ends)}, 'n0.PathList[0]': 's0', 'n1.PathList[0]': 's1', 'n2.PathList[0]': 's2', 's0.NavOctreeObject': 'held_s0', 's2.NavOctreeObject': 'held_s2'},
-         globals={0x1FFBCA4: 'gworld', 0x2020740: 0, 0x1FFBE04: 1, 0x1FFD9B8: 1, 0x1F78AA0: 0, 0x2018708: 0}, scratch={0: 4},
-         code=WALK_CODE + [(0xF2E610, 0xF2E645), (0xFAF1A0, 0xFAF299), (0xFB0540, 0xFB071E), (0xFB0720, 0xFB0B24), (0xEAEC30, 0xEAEC99), (0x1232680, 0x12326B5), (0xEAB0B0, 0xEAB100), (0x1233200, 0x12332DA), (0x1237D70, 0x12385B8), (0x12355E0, 0x12359B1),
-                           (0xF38CD0, 0xF390B9), (0xFA0820, 0xFA0C29), (0xFA94D0, 0xFA9519), (0xF316F0, 0xF317FB), (0x545E70, 0x545EC1), (0xB99630, 0xB99633), (0xB5F7A0, 0xB5F7A3)],
-         stubs={**WALK_STUBS, 0xEEEBB0: Stub('the links around', 3, touched), 0xEAA8A0: Stub('the nodes around', 3, within), 0xC15290: Stub('move him', 5, stand_there), 0x404320: Stub('free', 1, zero), 0x408930: Stub('is a', 1, zero), 0xAE3F60: Stub('a class', 0, zero),
-                0x1112BB0: Stub('a class', 0, zero), 0xC156A0: Stub('make an anchor', 13, spawned), 0xFB1EA0: Stub('join the anchor', 4, zero), 0xEB00E0: cast_of(), 0x5960A0: cast_of(*NODES), 0xEB0320: cast_of(), 0xB938B0: Stub('his box', 2, corner_box), 0xF36D80: Stub('his size', 2, size_of_goal),
-                0xB83190: Stub('time', 0, zero, 'f')}, note='four nodes and three links on a ground of eight strips. Where the PC makes an anchor on a link, the nearer end is compared')
+         globals={0x1FFBCA4: 'gworld', 0x2020740: 0, 0x1FFBE04: 1, 0x1FFBE5C: 1, 0x1FFBE80: 1, 0x1FFD9B8: 1, 0x1F78AA0: 0, 0x2018708: 0}, scratch={0: 4},
+         code=WALK_CODE + [(0xF38370, 0xF38B45), (0xF2E610, 0xF2E645), (0xFAF1A0, 0xFAF299), (0xFB0540, 0xFB071E), (0xFB0720, 0xFB0B24), (0xEAEC30, 0xEAEC99), (0x1232680, 0x12326B5), (0xEAB0B0, 0xEAB100), (0x1233200, 0x12332DA), (0x1237D70, 0x12385B8), (0x12355E0, 0x12359B1),
+                           (0xF38CD0, 0xF390B9), *OCTREE_CODE, (0xFA94D0, 0xFA9519), (0xF316F0, 0xF317FB), (0x545E70, 0x545EC1), (0xB99630, 0xB99633), (0xB5F7A0, 0xB5F7A3)],
+         stubs={**WALK_STUBS, 0xF9FAF0: Stub('cost of a link', 1, cost_of_link), **OCTREE_STUBS, 0xC15290: Stub('move him', 5, stand_there), 0x408930: Stub('is a', 1, zero), 0xAE3F60: Stub('a class', 0, zero),
+                0x1112BB0: Stub('a class', 0, zero), 0xC156A0: Stub('make an anchor', 11, spawned), 0xFB1EA0: Stub('join the anchor', 4, zero), 0xEB00E0: cast_of(), 0x5960A0: cast_of(*NODES), 0xEB0320: cast_of(), 0xB938B0: Stub('his box', 2, corner_box), 0xF36D80: Stub('his size', 2, size_of_goal),
+                0x1232810: Stub('take the anchor', 1, zero), 0xB83190: Stub('time', 0, zero, 'f')}, note='four nodes and three links on a ground of eight strips. Where the PC makes an anchor on a link, the nearer end is compared')

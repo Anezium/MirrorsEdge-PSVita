@@ -64,7 +64,7 @@ const pcbench::Register nearby("nearby_node", [](Bench& b) {
         auto* found = me_nearby_node(b.world, b.object("self"), place(b, "at"), b.loose("start"), &away, nullptr,
                                      b.loose("aimed") ? b.object("goal") : nullptr);
         b.loose("ret") = found != nullptr;
-        for (auto& [label, object] : b.objects) if (object == found) b.loose("ret=" + label) = 1;
+        for (auto& [label, object] : b.objects) if (label[0] == 'n') b.loose("ret=" + label) = object == found;
         if (found) b.number("away+0") = away;
     };
 });
