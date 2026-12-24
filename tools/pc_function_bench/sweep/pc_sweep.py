@@ -220,6 +220,20 @@ class Pc:
             return None
         return Hit(bytes(self.uc.mem_read(HIT, HIT_WORDS)), n)
 
+    def cylinder(self, center, radius, half, start, end, extent, point):
+        """UCylinderComponent: LineCheck 0x00d33630, or PointCheck 0x00d33260 of the place `start`. None is a miss."""
+        if 'round' not in self.placed:
+            at = self.placed['round'] = self.room(0x210)
+            self.uc.mem_write(at + 0x4C, words(SMALL + 0x2000))
+        at = self.placed['round']
+        self.uc.mem_write(at + 0xA0, center)
+        self.uc.mem_write(at + 0x1BC, half + radius)
+        self.uc.mem_write(HIT, bytes(HIT_WORDS))
+        self.uc.mem_write(HIT + 0x20, f32(1.))
+        for offset, v in ((0x100, start), (0x110, end), (0x120, extent)):
+            self.uc.mem_write(HIT + offset, v)
+        missed = self.call(0xD33260, at, [HIT, HIT + 0x100, HIT + 0x120, 0]) if point else self.call(0xD33630, at, [HIT, HIT + 0x110, HIT + 0x100, HIT + 0x120, 0])
+        return None if missed else Hit(bytes(self.uc.mem_read(HIT, HIT_WORDS)), -1)
 
     def solid(self, start, end, extent, flags=MOVE):
         """The BSP of the levels: UModel::LineCheck 0x00f0c3b0 for each, the first that is earlier stays (0x00c10440)."""

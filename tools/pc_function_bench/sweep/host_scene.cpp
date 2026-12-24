@@ -1,7 +1,8 @@
 // Our side of the sweep bench (sweep.py). host_scene OUT PACKAGE_DIR LEVEL... links the levels from the packages, then
 // writes OUT.json and OUT.bin: each placed mesh and brush with the numbers of the package, nothing worked out. Then it
 // answers lines of the standard input:
-//   sweep IN OUT   rows of the struct Row, answers of the struct Answer, by the same reader as the game (ALC3)
+//   sweep IN OUT      rows of the struct Row, answers of the struct Answer, by the same reader as the game (ALC3)
+//   cylinder IN OUT   rows of the struct Round, answers of the struct Contact: the checks of an upright cylinder
 #include <algorithm>
 #include <cinttypes>
 #include <cstdio>
@@ -13,6 +14,7 @@
 #include <stdexcept>
 
 #include "core/collision.cpp"
+#include "core/cylinder_check.h"
 #include "core/level_collision.h"
 #include "core/me_runtime.h"
 #include "core/me_trace.h"
@@ -23,7 +25,21 @@ namespace {
 
 struct Row { int32_t component; uint32_t mode; Vec3 start, end, extent; };
 struct Answer { int32_t hit; float raw, time; Vec3 location, normal; int32_t inside, component, source; };
-static_assert(sizeof(Row) == 44 && sizeof(Answer) == 48);
+struct Round { UprightCylinder cylinder; int32_t point; Vec3 start, end, extent; };
+struct Contact { int32_t hit; CylinderAnswer answer; };
+static_assert(sizeof(Row) == 44 && sizeof(Answer) == 48 && sizeof(Round) == 60 && sizeof(Contact) == 32);
+
+template <class In, class Ask>
+size_t answer(const std::string& from, const std::string& to, Ask ask) {
+    std::ifstream f(from, std::ios::binary);
+    std::ofstream t(to, std::ios::binary);
+    size_t n = 0;
+    for (In row; f.read(reinterpret_cast<char*>(&row), sizeof row); ++n) {
+        const auto a = ask(row);
+        t.write(reinterpret_cast<const char*>(&a), sizeof a);
+    }
+    return n;
+}
 
 std::ofstream blobs;
 size_t blob_at = 0;
@@ -267,15 +283,14 @@ int main(int argc, char** argv) try {
         std::istringstream in(line);
         std::string what, from, to;
         in >> what >> from >> to;
-        if (what != "sweep") throw std::runtime_error("unknown order " + line);
-        std::ifstream f(from, std::ios::binary);
-        std::ofstream t(to, std::ios::binary);
         size_t n = 0;
-        for (Row row; f.read(reinterpret_cast<char*>(&row), sizeof row); ++n) {
-            const auto a = ours.ask(row);
-            t.write(reinterpret_cast<const char*>(&a), sizeof a);
-        }
-        t.close();
+        if (what == "sweep") n = answer<Row>(from, to, [&](const Row& row) { return ours.ask(row); });
+        else if (what == "cylinder") n = answer<Round>(from, to, [](const Round& r) {
+            Contact c{};
+            c.hit = r.point ? cylinder_point_check(r.cylinder, r.start, r.extent, &c.answer) : cylinder_line_check(r.cylinder, r.start, r.end, r.extent, &c.answer);
+            return c;
+        });
+        else throw std::runtime_error("unknown order " + line);
         std::printf("done %zu\n", n);
         std::fflush(stdout);
     }

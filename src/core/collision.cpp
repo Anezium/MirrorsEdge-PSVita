@@ -2752,8 +2752,8 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
     const bool collect = query && query->hits;
     const bool filter_normal = cull || min_z > -2.0f;
     const SlabDirection slabs(dir);
-    // The box of a pawn meets a hull as a whole, like on the PC (box_hull_check), which grows its boxes by .1.
-    bool by_hull = view.solids && !hull_triangles && pawn_sweep && contact == SweepContact::Blocking && !ray && !collect && min_z <= -2.f;
+    // A box meets a hull as a whole, like on the PC (box_hull_check), which grows its boxes by .1.
+    bool by_hull = view.solids && !hull_triangles && !ray && (point || (!any && contact != SweepContact::Clearance && min_z <= -2.f));
 #ifdef AMR_TEST_SWITCHES
     if (test_switch::exit_per_triangle) by_hull = false;  // that fault is one of the triangles
 #endif
@@ -2890,7 +2890,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         const auto brush = in.groups[uint8_t(CollisionSource::Brush)];
         bool pc_brush = false;
         const bool brush_ray = ray && !point && (eligible & (1u << uint8_t(CollisionSource::Brush)));
-        if (brush_ray || (pawn_sweep && brush != alc3::kNoGroup && !(query && query->complex))) {
+        if (brush_ray || ((pawn_sweep || by_hull) && brush != alc3::kNoGroup && !(query && query->complex))) {
             const auto* component = level_groups_[brush].component;
             pc_brush = component && component->package && component->package->summary().is_me();
         }
@@ -2916,7 +2916,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                 return any;
             }
         }
-        if ((pawn_sweep || movement_trace) && mesh_group != alc3::kNoGroup) {
+        if ((pawn_sweep || movement_trace || by_hull) && mesh_group != alc3::kNoGroup) {
             const auto& group = level_groups_[mesh_group];
             const auto* component = group.component;
             if (!(group.blocks & Group::MeshPolicy) && component && component->package &&
@@ -2947,6 +2947,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                                  std::fabs(space.axes[0].y) * extent.x + std::fabs(space.axes[1].y) * extent.y + std::fabs(space.axes[2].y) * extent.z + .1f,
                                  std::fabs(space.axes[0].z) * extent.x + std::fabs(space.axes[1].z) * extent.y + std::fabs(space.axes[2].z) * extent.z + .1f};
                 HullAnswer first;
+                float depth = 3.4e38f;  // of a point check, with the normal in `first`
                 const alc3::Hull* which = nullptr;
                 for (const auto* h = view.hulls + set.first; h != view.hulls + set.first + set.count; ++h) {
                     // 0x00dd4071..0x00dd40d5
@@ -2955,7 +2956,14 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                         lo.y > std::max(from.y, to.y) + reach.y || std::min(from.y, to.y) - reach.y > hi.y ||
                         lo.z > std::max(from.z, to.z) + reach.z || std::min(from.z, to.z) - reach.z > hi.z) continue;
                     const Vec3 *points = view.hull_vectors + h->vectors, *faces = points + h->points, *edges = faces + h->faces;
-                    const auto contact = box_hull_check({points, h->points, faces, h->faces, edges, h->edges}, space.axes, from, to, extent);
+                    const HullView hull{points, h->points, faces, h->faces, edges, h->edges};
+                    if (point) {
+                        if (!box_hull_point(hull, space.axes, from, extent, &depth, &first.normal)) continue;
+                        if (any) { hit.hit = true; return true; }
+                        which = h;
+                        continue;
+                    }
+                    const auto contact = box_hull_check(hull, space.axes, from, to, extent);
                     if (contact.kind == HullAnswer::Miss || !(contact.time < first.time)) continue;
                     first = contact;
                     which = h;
@@ -2972,13 +2980,22 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                         if (facing(triangles[i]) > facing(side) + 1e-4f) side = triangles[i];
                     const auto ordinal = view.triangles[mesh.triangle + side].ordinal;
                     const uint32_t rank = alc3::rank_at(view.rank, in.rank + side);
+                    CollisionHit contact{true, first.time, add(start, mul(dir, first.time)), space.world_normal(first.normal),
+                                         group.actor, group.component, source, int32_t(in.first_id + ordinal)};
+                    contact.mesh_triangle = int32_t(ordinal);
+                    contact.start_penetrating = first.kind == HullAnswer::Inside;
+                    if (point) {
+                        const Vec3& n = first.normal;
+                        contact.time = 0.f;
+                        contact.location = space.world({n.x * depth + from.x, n.y * depth + from.y, n.z * depth + from.z});
+                        hit = contact;
+                        return true;
+                    }
+                    if (collect) query->collect(contact);
                     if (first.time < best || (first.time == best && rank < best_rank)) {
                         best = first.time;
                         best_rank = rank;
-                        hit = {true, best, add(start, mul(dir, best)), space.world_normal(first.normal),
-                               group.actor, group.component, source, int32_t(in.first_id + ordinal)};
-                        hit.mesh_triangle = int32_t(ordinal);
-                        hit.start_penetrating = first.kind == HullAnswer::Inside;
+                        hit = contact;
                     }
                 }
                 if (!eligible) return false;

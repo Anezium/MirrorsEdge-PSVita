@@ -2,6 +2,7 @@
 
   sweep.py --host PC_SWEEP_HOST --packages DIR --work DIR --levels A,B [--rows N] [--mode move|trace|ray] [--near X,Y,Z,R]
            [--only NAME] [--show N] [--expect red|green]
+  sweep.py --host ... --packages ... --work ... --levels A --rounds N     N rows against upright cylinders
   sweep.py --host ... --packages ... --work ... --places     the places of PLACES, where the game showed a difference
 
 Each row is one box and one move, near a face of a thing that blocks. Two questions: one component alone, and all of them
@@ -13,6 +14,8 @@ from pc_sweep import Pc, MOVE, f32, bits
 
 ROW = np.dtype([('component', '<i4'), ('mode', '<u4'), ('start', '<f4', 3), ('end', '<f4', 3), ('extent', '<f4', 3)])
 ANSWER = np.dtype([('hit', '<i4'), ('raw', '<f4'), ('time', '<f4'), ('location', '<f4', 3), ('normal', '<f4', 3), ('inside', '<i4'), ('component', '<i4'), ('source', '<i4')])
+ROUND = np.dtype([('center', '<f4', 3), ('radius', '<f4'), ('half', '<f4'), ('point', '<i4'), ('start', '<f4', 3), ('end', '<f4', 3), ('extent', '<f4', 3)])
+CONTACT = np.dtype([('hit', '<i4'), ('time', '<f4'), ('location', '<f4', 3), ('normal', '<f4', 3)])
 TRACE = 0x26CE  # UTdMove's own check, 0x011f3f40
 MODES = {'move': (0, MOVE), 'trace': (TRACE, TRACE), 'ray': (TRACE, TRACE)}
 # Boxes at places where a recording of the PC and our game parted.
@@ -41,13 +44,13 @@ class Host:
                 return line
         raise SystemExit('the host stopped')
 
-    def ask(self, rows):
+    def ask(self, rows, order='sweep', answer=ANSWER):
         a, b = self.work / f'rows.{self.child.pid}', self.work / f'answers.{self.child.pid}'
         rows.tofile(a)
-        self.child.stdin.write(f'sweep {a} {b}\n')
+        self.child.stdin.write(f'{order} {a} {b}\n')
         self.child.stdin.flush()
         self.wait('done')
-        got = np.fromfile(b, ANSWER)
+        got = np.fromfile(b, answer)
         a.unlink(), b.unlink()
         assert len(got) == len(rows)
         return got
@@ -184,10 +187,48 @@ def places(a):
     return red
 
 
+def rounds(host, pc, count, show, seed):
+    """An upright cylinder (a policeman, a trigger) against a box or a line that comes near it."""
+    r, rows = random.Random(seed), np.zeros(count, ROUND)
+    for k in range(count):
+        row = rows[k]
+        row['center'] = [r.uniform(-20000, 20000) for _ in range(3)]
+        row['radius'], row['half'] = r.choice(((30, 90), (40, 80), (22, 44), (45, 88), (r.uniform(5, 300), r.uniform(5, 300))))
+        row['point'] = r.random() < .3
+        row['extent'] = r.choice(BOXES) if r.random() < .8 else (0, 0, 0)
+        wide, high = float(row['radius'] + row['extent'][0]), float(row['half'] + row['extent'][2])
+        turn, beside = r.uniform(0, 2 * math.pi), r.choice((wide, wide + r.uniform(-.02, .02), wide * r.uniform(0, 1.5)))
+        up = r.choice((high, -high, r.uniform(-high, high), r.uniform(-high, high), high * r.uniform(-1.4, 1.4)))
+        row['start'] = row['center'] + np.array([math.cos(turn) * beside, math.sin(turn) * beside, up], '<f4')
+        inward = row['center'] - row['start']
+        move = inward * r.uniform(-.5, 2) if r.random() < .6 else np.array([r.uniform(-60, 60) for _ in range(3)])
+        move[2] = r.choice((0, move[2], r.uniform(-200, 200)))
+        if r.random() < .15:
+            move[:2] = 0
+        row['end'] = row['start'] + move.astype('<f4')
+    got = host.ask(rows, 'cylinder', CONTACT)
+    red = 0
+    for point, name in ((0, 'a sweep against a cylinder'), (1, 'a point in a cylinder')):
+        bad, hits, mine = 0, 0, np.flatnonzero(rows['point'] == point)
+        for k in mine:
+            row = rows[k]
+            want = pc.cylinder(row['center'].tobytes(), row['radius'].tobytes(), row['half'].tobytes(), row['start'].tobytes(), row['end'].tobytes(), row['extent'].tobytes(), point)
+            hits += want is not None
+            one = bool(got[k]['hit']), got[k]['location'].tobytes(), got[k]['normal'].tobytes(), b'' if point else got[k]['time'].tobytes()
+            if (want is not None) != one[0] or want and one[1:] != (f32(*want.location), f32(*want.normal), b'' if point else f32(want.time)):
+                bad += 1
+                if bad <= show:
+                    print('  ', row, '\n     PC  ', want and (want.time, want.location, want.normal), '\n     ours', got[k])
+        red += bad
+        print(f'{name}: {len(mine)} rows, the PC hits {hits}; DIFFERENT bits {bad}')
+    return red
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--host', required=True), p.add_argument('--packages', required=True), p.add_argument('--work', required=True), p.add_argument('--levels'), p.add_argument('--places', action='store_true')
     p.add_argument('--rows', type=int, default=2000), p.add_argument('--mode', choices=MODES, default='move'), p.add_argument('--near'), p.add_argument('--only')
+    p.add_argument('--rounds', type=int, default=0)
     p.add_argument('--show', type=int, default=0), p.add_argument('--seed', type=int, default=1), p.add_argument('--expect', choices=('red', 'green'))
     a = p.parse_args()
     if a.places:
@@ -195,6 +236,9 @@ def main():
         sys.exit(0 if not a.expect or (red > 0) == (a.expect == 'red') else 1)
     host = Host(a.host, a.packages, pathlib.Path(a.work), a.levels.split(','))
     pc = Pc(host.scene)
+    if a.rounds:
+        red = rounds(host, pc, a.rounds, a.show, a.seed)
+        sys.exit(0 if not a.expect or (red > 0) == (a.expect == 'red') else 1)
     scene, r = Scene(pc), random.Random(a.seed)
     near = np.array([float(x) for x in a.near.split(',')]) if a.near else None
     ids = scene.ids

@@ -5,8 +5,6 @@
 
 namespace amr {
 
-class Object;
-
 struct PcMatrix {
     float m[4][4];
 };
@@ -30,11 +28,13 @@ struct PcHullSpace {
     Vec3 axes[3];  // of the world, in the space of the hulls
     Vec3 origin;
     Vec3 normal[3];  // rows of the matrix that takes a normal back
+    Vec3 forth[4];   // the matrix itself, from the hulls to the world
     bool valid = false, mirrored = false;
 
     PcHullSpace() = default;
     PcHullSpace(const PcMatrix& component, const Vec3& scale);
     Vec3 local(const Vec3& world) const;
+    Vec3 world(const Vec3& local) const;
     Vec3 world_normal(const Vec3& n) const;  // of length 1
 };
 

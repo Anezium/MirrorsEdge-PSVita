@@ -120,4 +120,46 @@ HullAnswer box_hull_check(const HullView& hull, const Vec3 (&box_axes)[3], const
     return {HullAnswer::Inside, 0.f, minus(way)};
 }
 
+bool box_hull_point(const HullView& hull, const Vec3 (&box)[3], const Vec3& at, const Vec3& half, float* depth, Vec3* normal) {
+    // 0x00dd3270 and 0x00dd2f50
+    const auto overlaps = [&](const Vec3& n) {
+        if (1.e-4 > (Extended(n.x) * n.x + Extended(n.y) * n.y) + Extended(n.z) * n.z) return true;
+        const auto along = [&](const Vec3& a) {
+            return std::fabs((Extended(a.y) * n.y + Extended(a.z) * n.z) + Extended(a.x) * n.x);
+        };
+        const float reach = float((along(box[2]) * half.z + along(box[1]) * half.y) + along(box[0]) * half.x);
+        const float place = (at.y * n.y + at.z * n.z) + at.x * n.x;
+        float low = 3.4e38f, high = -3.4e38f;
+        const uint32_t fours = hull.point_count & ~3u;
+        for (uint32_t i = 0; i < hull.point_count; ++i) {
+            const Vec3& p = hull.points[i];
+            const float v = i < fours && i % 4 < 2 ? (p.x * n.x + p.z * n.z) + p.y * n.y : (p.y * n.y + p.z * n.z) + p.x * n.x;
+            low = std::min(low, v);
+            high = std::max(high, v);
+        }
+        low -= reach;
+        high += reach;
+        if (!(place >= low) || !(high >= place)) return false;
+        const float q = (n.y * n.y + n.z * n.z) + n.x * n.x, rs = 1.f / std::sqrt(q);
+        const float by = (3.f - ((rs * q) * rs)) * (rs * .5f);
+        const float best = *depth / by, below = place - low, above = high - place;
+        if (best > below) {
+            *depth = by * below;
+            *normal = {-n.x * by, -n.y * by, -n.z * by};
+        }
+        if (best > above) {
+            *depth = by * above;
+            *normal = {n.x * by, n.y * by, n.z * by};
+        }
+        return true;
+    };
+    if (!overlaps(cross(box[0], box[1])) || !overlaps(cross(box[1], box[2])) || !overlaps(cross(box[2], box[0]))) return false;
+    for (uint32_t i = 0; i < hull.face_count; ++i)
+        if (!overlaps(hull.faces[i])) return false;
+    for (uint32_t i = 0; i < hull.edge_count; ++i)
+        for (const Vec3& a : box)
+            if (!overlaps(cross(hull.edges[i], a))) return false;
+    return true;
+}
+
 }  // namespace amr

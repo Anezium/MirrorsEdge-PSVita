@@ -157,6 +157,7 @@ PcHullSpace::PcHullSpace(const PcMatrix& component, const Vec3& scale) {
     for (int i = 0; i < 3; ++i) axes[i] = {back.m[i][0], back.m[i][1], back.m[i][2]};
     origin = {back.m[3][0], back.m[3][1], back.m[3][2]};
     const auto& m = whole.m;  // 0x005a5490
+    for (int i = 0; i < 4; ++i) forth[i] = {m[i][0], m[i][1], m[i][2]};
     normal[0] = {m[1][1] * m[2][2] - m[1][2] * m[2][1], m[2][0] * m[1][2] - m[1][0] * m[2][2], m[1][0] * m[2][1] - m[2][0] * m[1][1]};
     normal[1] = {m[0][2] * m[2][1] - m[0][1] * m[2][2], m[0][0] * m[2][2] - m[0][2] * m[2][0], m[0][1] * m[2][0] - m[0][0] * m[2][1]};
     normal[2] = {m[0][1] * m[1][2] - m[0][2] * m[1][1], m[0][2] * m[1][0] - m[0][0] * m[1][2], m[0][0] * m[1][1] - m[0][1] * m[1][0]};
@@ -168,6 +169,12 @@ Vec3 PcHullSpace::local(const Vec3& p) const {
     return {((p.x * axes[0].x + p.z * axes[2].x) + p.y * axes[1].x) + origin.x,
             ((p.z * axes[2].y + p.y * axes[1].y) + p.x * axes[0].y) + origin.y,
             ((p.z * axes[2].z + p.y * axes[1].z) + p.x * axes[0].z) + origin.z};
+}
+
+Vec3 PcHullSpace::world(const Vec3& p) const {
+    return {((p.x * forth[0].x + p.y * forth[1].x) + p.z * forth[2].x) + forth[3].x,
+            ((p.z * forth[2].y + p.y * forth[1].y) + p.x * forth[0].y) + forth[3].y,
+            ((p.z * forth[2].z + p.y * forth[1].z) + p.x * forth[0].z) + forth[3].z};
 }
 
 Vec3 PcHullSpace::world_normal(const Vec3& n) const {

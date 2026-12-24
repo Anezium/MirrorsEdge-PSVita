@@ -94,7 +94,9 @@ set(AMR_CORE_SOURCES
   src/core/detmath.cpp
   src/core/movement.cpp
   src/core/bsp_check.cpp
+  src/core/cylinder_check.cpp
   src/core/hull_check.cpp
+  src/core/pc_placement.cpp
   src/core/collision.cpp
   src/core/collision_instanced.cpp
   src/core/collision_solids.cpp
