@@ -274,7 +274,9 @@ int ui_tab_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int coun
             world.set_object(key_one, "TabPage", holds ? one : nullptr);
             list(scene, "StateStack", {state(scene, true)});
             run("may", on | owner_on << 1 | holds << 2 | targeted << 3);
-            ui::event_call(runtime, key_one, "CanActivateButton", {0}, &result);
+            world.event_parms(key_one, "CanActivateButton", [](Function*, uint8_t*) {}, [&](Function* fn, const uint8_t* parms) {
+                result = bool_get(fn->return_prop, parms + fn->return_prop->offset);
+            });
             quiet = true;
             std::printf("answer\t%d\n", int(result));
             world.set_object(one, "TabButton", key_one);

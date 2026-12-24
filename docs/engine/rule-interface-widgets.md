@@ -4,7 +4,7 @@ kind: rule
 scope: engine
 status: host-proven
 commits: [b300ee0b, 7ba16eba, b0414e89, 0470237d, 5a0de269, 9093390f, faa4d22b, b6c2017e, 3f72ce68, 2fb58c0d]
-files: [tools/ui_text_bench/capture.py, src/core/ui/widget_tabs.cpp, src/core/ui/data_online.cpp, src/host/ui_tab_bench.cpp, src/core/ui/widget_column.cpp, src/core/ui/widget_choice.cpp, src/core/instance.cpp, src/core/ui/widget_objects.h, src/core/ui/widget_objects.cpp, src/core/ui/widget_controls.cpp, src/host/ui_picture.cpp, src/core/texture.cpp, src/core/ui/base_scene.cpp, src/core/ui/widget_values.cpp, src/core/ui/runtime.cpp, tools/ui_text_bench/scene.py, src/core/ui/widget_style.cpp, src/core/ui/draw_batches.h, src/core/ui/draw_batches.cpp, src/host/ui_widget_bench.cpp, tools/ui_tree_bench/widgets.py, tools/ui_text_bench/image.py]
+files: [tools/ui_tree_bench/tabs.py, tools/ui_text_bench/capture.py, src/core/ui/widget_tabs.cpp, src/core/ui/data_online.cpp, src/host/ui_tab_bench.cpp, src/core/ui/widget_column.cpp, src/core/ui/widget_choice.cpp, src/core/instance.cpp, src/core/ui/widget_objects.h, src/core/ui/widget_objects.cpp, src/core/ui/widget_controls.cpp, src/host/ui_picture.cpp, src/core/texture.cpp, src/core/ui/base_scene.cpp, src/core/ui/widget_values.cpp, src/core/ui/runtime.cpp, tools/ui_text_bench/scene.py, src/core/ui/widget_style.cpp, src/core/ui/draw_batches.h, src/core/ui/draw_batches.cpp, src/host/ui_widget_bench.cpp, tools/ui_tree_bench/widgets.py, tools/ui_text_bench/image.py]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -63,6 +63,8 @@ MEASURED, option button and slider: `image.py`, 6,000 random cases, the same bit
 MEASURED, widgets as a whole: `tools/ui_tree_bench/widgets.py` runs the functions of seven classes on both sides with random parts,
 stores and values and compares each call to a part or the store, the answers and the state left: 52 pairs of call and class,
 seeds 1 to 6, about 1,150 calls each, 0 different. The super classes and the components answer nothing there, their own benches prove them.
+MEASURED, tabs: `tools/ui_tree_bench/tabs.py`, seeds 1 to 3, 1,500 rounds each: docking of the buttons, order of their sides, the
+width they share, new screen, key, start of a page and five script functions, 22,639 values, 0 different.
 MEASURED, by script: colour, opacity and alignment, 375 cases, the same bit for bit (`image.py`).
 Texts of the pages pause, video, audio and game: 6, 10, 12 and 16, the same bit for bit.
 Texts of the Options column, the Difficulty page and the Controls page: 25, 32 and 21, the same bit for bit (`scene.py`).
