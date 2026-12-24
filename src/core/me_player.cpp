@@ -1190,14 +1190,14 @@ void get_player_target(Vm& vm, Frame& f, Object* pc, uint8_t* result) {
 //   0x01236340 ClassifyAIFiringRange, 0x01236380 SetAIFiringState,
 //   0x011ee3e0 TdAIController::PostSuperTick enemy vector maintenance.
 
-Object* bot_weapon(World& w, Object* pawn) {
-    if (Object* weapon = w.get_object(pawn, "MyWeapon")) return weapon;
-    return w.get_object(pawn, "Weapon");
+// The weapon asks the pawn that owns it if he chases her: 011F3660, 0120C890, 0120C8C0, 0120C8F0, 0120C920, 0120C950.
+bool weapon_chases(World& w, Object* weapon) {
+    auto* owner = w.get_object(weapon, "Owner");
+    return owner && owner->is_a(w.linker().find_class("TdGame.TdBotPawn")) && w.get_bool(owner, "bChaseAI");
 }
 
-// 0x0120c890/0x0120c8c0: a weapon owned by a chase-AI bot reads the _CHASE
-// combat values; everyone else reads the base ones.
-float weapon_combat_range(World& w, Object* weapon, bool chase, bool preferred) {
+float weapon_combat_range(World& w, Object* weapon, bool preferred) {
+    const bool chase = weapon_chases(w, weapon);
     if (preferred)
         return w.get_float(weapon, chase ? "CombatRange_Preferred_CHASE" : "CombatRange_Preferred");
     return w.get_float(weapon, chase ? "CombatRange_Max_CHASE" : "CombatRange_Max");
@@ -1211,8 +1211,7 @@ float combat_distance(World& w, Object* pawn, bool preferred, bool internal) {
         return w.get_float(pawn, "TemporaryCombatRange");
     if (w.get_bool(pawn, preferred ? "bForceCombatRange_Preferred" : "bForceCombatRange_Max"))
         return w.get_float(pawn, preferred ? "ForcedCombatRange_Preferred" : "ForcedCombatRange_Max");
-    if (Object* weapon = bot_weapon(w, pawn))
-        return weapon_combat_range(w, weapon, w.get_bool(pawn, "bChaseAI"), preferred);
+    if (Object* weapon = w.get_object(pawn, "MyWeapon")) return weapon_combat_range(w, weapon, preferred);
     return kDefaultCombatDistance;
 }
 
@@ -1249,9 +1248,9 @@ void get_min_combat_distance(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
     auto& w = *vm.world;
     // 0x01236dc0: the least range of the weapon, but never past the distance that he prefers.
     float distance = kDefaultCombatDistance;
+    Object* weapon = w.get_object(pawn, "Weapon") ? w.get_object(pawn, "MyWeapon") : nullptr;
     if (w.get_bool(pawn, "bUseTemporaryCombatRange")) distance = w.get_float(pawn, "TemporaryCombatRange");
-    else if (Object* weapon = bot_weapon(w, pawn))
-        distance = std::min(w.get_float(weapon, "CombatRange_Min"), combat_distance(w, pawn, true, false));
+    else if (weapon) distance = std::min(w.get_float(weapon, "CombatRange_Min"), combat_distance(w, pawn, true, false));
     if (result) std::memcpy(result, &distance, sizeof distance);
 }
 
@@ -1260,8 +1259,7 @@ void get_min_combat_distance(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
 // Combat(1).
 uint8_t classify_firing_range(World& w, Object* pawn, float distance_squared) {
     float range = kDefaultCombatDistance;
-    if (Object* weapon = bot_weapon(w, pawn))
-        range = weapon_combat_range(w, weapon, w.get_bool(pawn, "bChaseAI"), false);
+    if (Object* weapon = w.get_object(pawn, "MyWeapon")) range = weapon_combat_range(w, weapon, false);
     if (range * range < distance_squared) return 2;
     if (distance_squared < kNearDistanceSquared) return 0;
     return 1;
@@ -1276,35 +1274,35 @@ void classify_ai_firing_range(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
 
 // 0x01236380: only the aimed mood (0) is accepted, and only when something
 // changed. The burst timing tables of the weapon for the new range are
-// copied onto the pawn; the mood is then stored as aimed.
+// copied onto the pawn; the mood is then stored as aimed. A guard without a
+// weapon is judged later: a range stored now would hide the change.
 void set_ai_firing_state(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
     const uint8_t mood = vm.get_byte(f);
     const float distance_squared = vm.get_float(f);
     vm.finish(f);
     auto& w = *vm.world;
-    if (!w.get_object(pawn, "Controller")) return;
+    Object* weapon = w.get_object(pawn, "Weapon") ? w.get_object(pawn, "MyWeapon") : nullptr;
+    if (!weapon) return;
     const uint8_t range = classify_firing_range(w, pawn, distance_squared);
     if (w.get_byte(pawn, "FiringMood") == mood && w.get_byte(pawn, "FiringRange") == range) return;
     if (mood != 0) return;
-    if (Object* weapon = bot_weapon(w, pawn)) {
-        const bool chase = w.get_bool(pawn, "bChaseAI");
-        const char* table = range == 0 ? "AimedBurst_Near" : range == 1 ? "AimedBurst_Mid" : "AimedBurst_Far";
-        std::string name(table);
-        if (chase) name += "_CHASE";
-        auto* burst = field(weapon->cls, name.c_str(), PropKind::Struct);
-        // AIBurstInfo layout: int BurstMin, int BurstMax, float DelayMin,
-        // float DelayMax (16 bytes, PC 0x0120c8f0/920/950 element order).
-        if (burst->elem_size != 16) vm.fail(&f, "unexpected AIBurstInfo layout");
-        const uint8_t* src = weapon->props + burst->offset;
-        auto store = [&](const char* key, int at) {
-            auto* dest = field(pawn->cls, key, at < 8 ? PropKind::Int : PropKind::Float);
-            std::memcpy(pawn->props + dest->offset, src + at, 4);
-        };
-        store("CurrentBurstMin", 0);
-        store("CurrentBurstMax", 4);
-        store("BurstDelayMin", 8);
-        store("BurstDelayMax", 12);
-    }
+    const bool chase = weapon_chases(w, weapon);
+    const char* table = range == 0 ? "AimedBurst_Near" : range == 1 ? "AimedBurst_Mid" : "AimedBurst_Far";
+    std::string name(table);
+    if (chase) name += "_CHASE";
+    auto* burst = field(weapon->cls, name.c_str(), PropKind::Struct);
+    // AIBurstInfo layout: int BurstMin, int BurstMax, float DelayMin,
+    // float DelayMax (16 bytes, PC 0x0120c8f0/920/950 element order).
+    if (burst->elem_size != 16) vm.fail(&f, "unexpected AIBurstInfo layout");
+    const uint8_t* src = weapon->props + burst->offset;
+    auto store = [&](const char* key, int at) {
+        auto* dest = field(pawn->cls, key, at < 8 ? PropKind::Int : PropKind::Float);
+        std::memcpy(pawn->props + dest->offset, src + at, 4);
+    };
+    store("CurrentBurstMin", 0);
+    store("CurrentBurstMax", 4);
+    store("BurstDelayMin", 8);
+    store("BurstDelayMax", 12);
     w.set_byte(pawn, "FiringMood", 0);
     w.set_byte(pawn, "FiringRange", range);
 }
