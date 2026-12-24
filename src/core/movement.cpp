@@ -3384,6 +3384,41 @@ bool me_move_pawn(World& w, Object* pawn, Vec3 delta, bool ignore_bases) {
     return end.x != start.x || end.y != start.y || end.z != start.z;
 }
 
+// APawn::physFlying 00F00F3E..00F014FA. A glancing impact can step
+// over a lip. Exclude the lift from the measured flight velocity.
+void me_bot_flight_step(World& w, Object* pawn, Vec3 delta, float dt) {
+    TdPhysics td{w, pawn, pawn_shape(w, pawn), g_pawn_info[pawn]};
+    auto start = td.loc();
+    auto hit = td.move(delta);
+    if (hit.time >= 1.f) {
+        w.set_vec(pawn, "Floor", {0, 0, 1});
+    } else {
+        w.set_vec(pawn, "Floor", hit.normal);
+        const auto dir = me_safe_normal(delta);
+        const float down = -me_safe_normal(td.velocity()).z;
+        const auto rest = vmul(delta, 1.f - hit.time);
+        if (std::abs(hit.normal.z) < .2f && down < .5f && down > -.2f) {
+            const float before = td.loc().z;
+            td.step_up(dir, rest, hit);
+            start.z += td.loc().z - before;
+        } else {
+            td.hit_wall(hit);
+            const auto along = slide_on(rest, hit.normal);
+            if (vdot(along, delta) >= 0.f) {
+                auto second = td.move(along);
+                if (second.time < 1.f) {
+                    td.hit_wall(second);
+                    const auto tail = vmul(along, 1.f - second.time);
+                    td.move(vdot(hit.normal, second.normal) <= 0.f ?
+                            slide_between(tail, hit.normal, second.normal) : slide_on(tail, second.normal));
+                }
+            }
+        }
+    }
+    if (!w.get_bool(pawn, "bJustTeleported"))
+        w.set_vec(pawn, "Velocity", vmul(vsub(td.loc(), start), 1.f / dt));
+}
+
 void me_advance_coil(World& w, Object* pawn, Object* move, float dt) {
     // TdMove_Coil::PrePerformPhysics (0x0120bf70). Consume a full step
     // even on the last tick or under a ceiling. Falling still integrates

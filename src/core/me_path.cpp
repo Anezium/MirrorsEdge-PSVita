@@ -6,6 +6,7 @@
 #include "me_navigation.h"
 #include "me_path_fields.h"
 #include "me_bot_motion.h"
+#include "me_parkour.h"
 
 #include "actor_collision.h"
 #include "particle_source.h"
@@ -1071,6 +1072,8 @@ void start_move(Vm& vm, Object* bot, Object* pawn, Object* goal, Vec3 target, Ob
     if (strafe && w.get_bool(pawn, "bCanStrafe")) w.set_bool(bot, "bAdvancedTactics", true);
     const float timeout = toward && apt::is_a(goal, "Pawn") ? 1.2f : move_timeout(w, bot, pawn, target);
     w.set_float(bot, "MoveTimer", timeout);
+    if (path && apt::is_a(path, "TdMoveReachSpec"))
+        me_prepare_bot_path(w, bot, pawn, path, goal);
     auto& sf = vm.state_of(bot);
     sf.latent_id = toward ? 503 : 501;
     sf.latent = [&w, bot](float dt) { return poll_move<toward>(w, bot, dt); };

@@ -5940,8 +5940,12 @@ void process_root_motion(AnimTreeRuntime::Impl* im, float dt) {
     // Disabled-collision TdAIPlayAnimation takes movement from the rig.
     // The accumulator holds mesh-space samples. Apply RotOrigin once,
     // before component and pawn rotation, including the rig's +Z forward.
+    // Flying bots also use the rig during collision-free pull-ups. The
+    // script switches back to regular movement at the end of the clip.
     const bool playback = im->td_bot && mode == kRmmAccel &&
-                          world->get_byte(im->owner, "MovementState") == 74 &&
+                          (world->get_byte(im->owner, "MovementState") == 74 ||
+                           (world->get_byte(im->owner, "Physics") == 4 &&
+                            world->get_bool(im->owner, "bIsUsingRootMotion"))) &&
                           !world->get_bool(im->owner, "bCollideWorld") &&
                           world->get_object(im->owner, "Mesh") == mesh;
     if (im->has_root_motion && mode != kRmmIgnore) {
