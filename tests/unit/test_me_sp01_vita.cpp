@@ -1467,6 +1467,44 @@ TEST(me_sp00_tutorial_camera_survives_death) {
     CHECK(w.vm().missing_natives().empty());
 }
 
+// The table of names shows the spelling it met first. A cooked skeleton whose
+// bones have other capitals is the same skeleton.
+TEST(me_sp01_vita_takes_a_skeleton_with_other_capitals) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data || !stage) { amrtest::skip("set ME_SP01_DATA and ME_SP01_STAGE"); return; }
+    Sp01VitaSession session;
+    Sp01VitaOptions options;
+    options.root = data;
+    options.stage = stage;
+    options.language = "FRA";
+    std::string why;
+    if (!session.boot(options, why) || !session.start(why) || !session.advance_to_playable_start(why))
+        throw std::runtime_error(why);
+    amrtest::TempDir copy("amr-capitals-XXXXXX");
+    size_t changed = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(session.character_directory())) {
+        std::ifstream in(entry.path(), std::ios::binary);
+        std::string bytes((std::istreambuf_iterator<char>(in)), {});
+        if (entry.path().extension() == ".vsk")
+            for (const std::string from : {"root", "Neck", "Hips"}) {
+                std::string to = from;
+                for (char& c : to) c = char(c ^ 0x20);
+                const std::string old = '\0' + from + '\0';
+                for (size_t at = 0; (at = bytes.find(old, at)) != std::string::npos; ++at, ++changed)
+                    bytes.replace(at + 1, to.size(), to);
+            }
+        std::ofstream(copy.path + "/" + entry.path().filename().string(), std::ios::binary) << bytes;
+    }
+    CHECK(changed > 30);
+    auto& cast = session.characters();
+    auto& world = session.story().scene.world;
+    const bool loaded = cast.load(world, copy.path, why);
+    if (!loaded) std::printf("    %s\n", why.c_str());
+    CHECK(loaded);
+    CHECK_EQ(cast.upper.bones.empty(), false);
+}
+
 TEST(me_sp01_vita_death_and_checkpoint_respawn) {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* stage = std::getenv("ME_SP01_STAGE");

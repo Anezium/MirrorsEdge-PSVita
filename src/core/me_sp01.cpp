@@ -1185,7 +1185,7 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
     auto scan = [&](Object* o) {
         if (!o || !o->props || !o->cls || o->kind != ObjKind::Object) return;
         // Script selects these by name, even in maps with no local bot class.
-        if (o->is_a(anim_set) && names().str(o->name).find("AS_AI") == 0) keep_set(o);
+        if (o->is_a(anim_set) && same_name(names().str(o->name).substr(0, 5), "AS_AI")) keep_set(o);
         if (o->is_a(group)) collect(o, "GroupAnimSets", keep_set);
         // The weapon class is in a startup package, but its mesh can be an
         // export of the level whose bots hold it.

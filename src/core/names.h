@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -20,6 +21,17 @@ struct Name {
     bool operator!=(const Name& o) const { return !(*this == o); }
     bool none() const { return index == 0 && number == 0; }
 };
+
+// The text of two names, as UE3 compares them. The table shows the spelling it
+// has met first, so the text of a live name can differ from the text in a cooked
+// file, or from a literal, in its capitals. Compare two live names with ==.
+inline bool same_name(std::string_view a, std::string_view b) {
+    const auto low = [](char c) { return c >= 'A' && c <= 'Z' ? char(c - 'A' + 'a') : c; };
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i)
+        if (low(a[i]) != low(b[i])) return false;
+    return true;
+}
 
 class NameTable {
 public:

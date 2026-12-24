@@ -2163,7 +2163,7 @@ std::string lower(std::string s) {
 bool class_has(const Object* o, const char* name) {
     if (!o || !o->cls) return false;
     for (const Class* c = o->cls; c; c = c->super_class())
-        if (names().str(c->name) == name) return true;
+        if (same_name(names().str(c->name), name)) return true;
     return false;
 }
 

@@ -49,7 +49,7 @@ void MePhysicsBounds::read(Object* asset, const AliceMesh& mesh) {
         auto* setup = setups.element(i).object();
         const auto name = names().str(apt::property(setup, "BoneName").as<Name>(PropKind::Name));
         const auto bone = std::find_if(mesh.bones.begin(), mesh.bones.end(),
-                                       [&](const AliceBone& b) { return b.name == name; });
+                                       [&](const AliceBone& b) { return same_name(b.name, name); });
         if (!setup || bone == mesh.bones.end()) continue;
         const auto geom = apt::property(setup, "AggGeom");
         for (const char* kind : {"SphereElems", "BoxElems", "SphylElems"}) {

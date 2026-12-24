@@ -271,7 +271,7 @@ bool load_alice_mesh(const std::string& path, AliceMesh* out, std::string* error
             if (error) *error = "VSK1 bone parent order broken at " + std::to_string(i);
             return false;
         }
-        if (b.name == "Bip01") out->root_bone = int(i);
+        if (same_name(b.name, "Bip01")) out->root_bone = int(i);
     }
     out->vertices.resize(vertex_count);
     for (uint32_t i = 0; i < vertex_count; ++i) {
@@ -386,7 +386,7 @@ bool alice_mesh_from_skel(Linker& linker, const SkelMesh& mesh, AliceMesh* out,
         b.parent = int16_t(mesh.bones[i].parent);
         b.flags = 0;
         b.ref = mesh.bones[i].ref;
-        if (b.name == "Bip01") out->root_bone = int(i);
+        if (same_name(b.name, "Bip01")) out->root_bone = int(i);
     }
     out->bind_world.resize(mesh.bones.size());
     for (size_t i = 0; i < mesh.bones.size(); ++i) {

@@ -240,7 +240,7 @@ Distribution distribution(const Reflected& field, bool visual) {
     Distribution d;
     const auto* structure = field.property ? prop_struct_type(field.property) : nullptr;
     if (!structure) return d;
-    d.vector = names().str(structure->name) == "RawDistributionVector";
+    d.vector = same_name(names().str(structure->name), "RawDistributionVector");
     field.field("LookupTable").each([&](const Reflected& v) {
         d.lookup.push_back(v.as<float>(PropKind::Float));
     });

@@ -131,7 +131,7 @@ bool load_me_weapon_mesh(World& w, Object* asset, const std::string& dir,
     if (!rig || mesh.bones.size() != rig->bones.size() ||
         !std::equal(mesh.bones.begin(), mesh.bones.end(), rig->bones.begin(),
                     [](const auto& a, const auto& b) {
-                        return a.name == b.name && a.parent == b.parent;
+                        return same_name(a.name, b.name) && a.parent == b.parent;
                     })) {
         error = "incompatible weapon skeleton in " + file;
         return false;
@@ -246,14 +246,14 @@ bool MeCharacters::load(World& w, const std::string& dir, std::string& error) {
     }
     const auto& skeleton = w.vm().me_state->matinee_cast->celeste()->mesh().bones;
     for (size_t i = 0; i < skeleton.size(); ++i) {
-        if (npcs[0].bones[i].name != skeleton[i].name || npcs[0].bones[i].parent != skeleton[i].parent) {
+        if (!same_name(npcs[0].bones[i].name, skeleton[i].name) || npcs[0].bones[i].parent != skeleton[i].parent) {
             error = "incompatible Celeste bone " + std::to_string(i);
             return false;
         }
     }
     for (size_t i = 0; i < mesh->bones.size(); ++i) {
         for (const auto* m : {&upper, &parts[0]}) {
-            if (m->bones[i].name != mesh->bones[i].name || m->bones[i].parent != mesh->bones[i].parent) {
+            if (!same_name(m->bones[i].name, mesh->bones[i].name) || m->bones[i].parent != mesh->bones[i].parent) {
                 error = "incompatible first-person bone " + std::to_string(i);
                 return false;
             }

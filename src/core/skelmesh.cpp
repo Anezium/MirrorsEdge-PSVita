@@ -879,7 +879,7 @@ static void mark_root_motion_bone(const Object* mesh, SkelMesh* out) {
     Property* flag = mesh->cls ? mesh->cls->find_prop(names().make("bUseRefBoxBone")) : nullptr;
     if (flag && flag->pk == PropKind::Bool && mesh->props && bool_get(flag, mesh->props + flag->offset))
         for (size_t i = 0; i < out->bones.size(); ++i)
-            if (out->bones[i].name == "RefBox") out->root_motion_bone = int32_t(i);
+            if (same_name(out->bones[i].name, "RefBox")) out->root_motion_bone = int32_t(i);
 }
 
 constexpr size_t kSkeletonPrefix = 16*1024;

@@ -219,7 +219,7 @@ constexpr float kSp01NpcMidSq = 4000.f * 4000.f;
 bool cooked_skeleton_matches(const AliceMesh& cooked, const SkelMesh& live) {
     if (cooked.bones.size() != live.bones.size()) return false;
     for (size_t i = 0; i < cooked.bones.size(); ++i)
-        if (cooked.bones[i].name != live.bones[i].name || cooked.bones[i].parent != live.bones[i].parent)
+        if (!same_name(cooked.bones[i].name, live.bones[i].name) || cooked.bones[i].parent != live.bones[i].parent)
             return false;
     return true;
 }
@@ -679,7 +679,7 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
     }
     for (size_t i = 0; i < mesh->bones.size(); ++i) {
         for (const auto* m : {&upper, &parts[0]}) {
-            if (m->bones[i].name != mesh->bones[i].name || m->bones[i].parent != mesh->bones[i].parent) {
+            if (!same_name(m->bones[i].name, mesh->bones[i].name) || m->bones[i].parent != mesh->bones[i].parent) {
                 error = "incompatible SP01 first-person bone " + std::to_string(i);
                 return false;
             }
@@ -703,7 +703,7 @@ bool Sp01VitaCharacters::load_levels(size_t row, const std::string& detailed, st
         if (mesh.level != level || mesh.levels != count || mesh.vertices.size() > full.vertices.size() ||
             !std::equal(mesh.bones.begin(), mesh.bones.end(), full.bones.begin(), full.bones.end(),
                         [](const AliceBone& a, const AliceBone& b) {
-                            return a.name == b.name && a.parent == b.parent &&
+                            return same_name(a.name, b.name) && a.parent == b.parent &&
                                    !std::memcmp(&a.inv_bind, &b.inv_bind, sizeof a.inv_bind);
                         })) {
             error = "not a level of its mesh: " + file;
