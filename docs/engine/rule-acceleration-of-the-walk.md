@@ -3,7 +3,7 @@ title: The acceleration that the stick asks for in a walk
 kind: rule
 scope: game
 status: host-proven
-commits: [pending]
+commits: [4cd43d26]
 files: [src/core/me_player.cpp, src/core/ue_math.h, src/core/detmath.h, tools/pc_function_bench/cases_walk.py]
 games: [Mirror's Edge]
 ---
