@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <map>
 #include <set>
 #include <string>
@@ -48,6 +49,7 @@ const char* const kInterface[] = {"EngineFonts", "DefaultUISkin", "UI_Fonts_Fina
                                   "TdUI_FrontEnd",
                                   "TdUI_InGame", "TdUI_InGame_Tutorial", "TdUI_Options",
                                   "TdUI_FrontEnd_TimeTrial", "TdUIResources_CheckpointImages", "TdMenuContent"};
+const char* const kIfThere[] = {"TdUI_FrontEnd_LevelRace", "TdUI_InGame_LevelRace", "TdUI_InGame_TimeTrial"};
 
 bool under(const Object* object, const Object* top) {
     for (; object; object = object->outer)
@@ -1013,6 +1015,8 @@ int main(int argc, char** argv) {
         if (!load(name)) return 1;
     for (const char* name : kInterface)
         if (!load(name)) return 1;
+    for (const char* name : kIfThere)
+        if (std::ifstream(std::string(argv[1]) + "/" + name + ".upk").good() && !load(name)) return 1;
     linker.link();
     const auto& stats = linker.stats();
     std::fprintf(stderr, "exports %d, unresolved imports %d, scripts %d of %d\n", stats.exports,
