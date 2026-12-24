@@ -1483,3 +1483,26 @@ for _n, _a, _z, _c, _k, _code in (
         ('step_charge', 0x1262DB0, 0x1262F7E, 'TdHudEffect_ReactionTime', ['charged'], [])):
     hud_case('hud_' + _n, _a, _z, f'U{_c}::Tick', _c, _k, 'hud_step', [], _code, note=WAITS)
 hud_case('hud_step_saturation', 0x1263760, 0x1263898, 'UTdHudEffect_Saturation::Tick', 'TdHudEffect_Saturation', ['plain'], 'hud_saturation', note=WAITS)
+
+
+# The arms of Faith in first person, and what decides which one follows her view.
+MOVES = {'walk': 'TdMove:TdMove_Walking', 'jump': 'TdMove_Jump', 'ledge': 'TdMove_Grab', 'ladder': 'TdMove_Climb'}
+MOVE_AT = {**{n: k for n, k in enumerate(MOVES)}, 17: 'walk', 47: 'walk', 63: 'walk'}
+AIMS = [F('pawn.MovementState', 'y', choices=[0, 0, 1, 2, 2, 3, 3, 17, 47, 63]), F('pawn.WeaponAnimState', 'y', 0, 5), F('pawn.CurrentWalkingState', 'y', 0, 5), F('pawn.AgainstWallState', 'y', 0, 3),
+        F('pawn.MyWeapon', 'r:weapon', choices=[1, 1, 0]), F('weapon.WeaponType', 'y', 0, 2), F('walk.AimMode', 'y', choices=[4, 4, 4, 0, 1, 2, 3]), F('jump.AimMode', 'y', choices=[4, 3]),
+        F('ledge.AimMode', 'y', choices=[3, 4]), F('ladder.AimMode', 'y', choices=[3, 4]), F('ledge.GrabType', 'y', choices=[0, 1, 1, 2]), F('ledge.bSlopedLedge', 'b'),
+        F('ledge.StartTurningAngle', 'f', choices=[bits(8192.), bits(6000.5)]), F('ladder.StartTurningAngle', 'i', choices=[8192, 5000]), *[F(f'{o}.Rotation+{k}', 'i', -70000, 70000) for o in ('view', 'pawn') for k in (4, 0, 8)]]
+ARMS = dict(objects={'pawn': 'TdPlayerPawn', 'view': 'TdPlayerController', 'weapon': 'TdWeapon', **MOVES}, arrays={'pawn.Moves': 64},
+            refs={'pawn.Controller': 'view', **{f'pawn.Moves[{n}]': k for n, k in MOVE_AT.items()}, **{f'{k}.PawnOwner': 'pawn' for k in MOVES}})
+ARM_CODE = [(0xBA4980, 0xBA4983), (0xF2DFE0, 0xF2E006), (0x11F2D70, 0x11F2D76), (0x11F3640, 0x11F3645), (0x11F2DD0, 0x11F2E82), (0x11F2E90, 0x11F2EA9), (0x11F30E0, 0x11F316D), (0xEEDC30, 0xEEDC93)]
+case('aim_mode', 0x12BA920, 0x12BAA50, 'src/core/animtree.cpp:td_view_mode', ARMS['objects'], [F('looks', 'b'), *AIMS], [('ret', 'y')], title='ATdPawn::GetAimMode, which arms aim', args=['looks'], ret='y', this='pawn', host_args=[],
+     arrays=ARMS['arrays'], refs=ARMS['refs'], code=ARM_CODE, note='with the answers of the moves: 0x011f2d70, 0x011f3640 (a jump), 0x011f2dd0 (a ledge), 0x011f30e0 (a ladder)')
+case('arm_strength', 0x1222D50, 0x1222E1B, 'src/core/animtree.cpp:tick_arms', {'self': 'TdSkelControlAim1p', 'mesh': 'TdSkeletalMeshComponent', **ARMS['objects']},
+     [F('dt', 'f', 0, .07), *AIMS, F('self.AimingType', 'y', choices=[2, 3]), F('self.bSetStrengthFromAnimNode', 'b', choices=[0]), F('self.ControlStrength', 'f', 0, 1, edges=[0, 1]), F('self.StrengthTarget', 'f', choices=[0, bits(1.)]),
+      F('self.BlendTimeToGo', 'f', 0, .5, edges=[0, .1], far=False)], [(f'self.{k}', 'f') for k in ('ControlStrength', 'StrengthTarget', 'BlendTimeToGo')], ignored={'self.SkelComponent': 'the component that he hands in'}, title='UTdSkelControlAim1p::TickSkelControl', args=['dt', '&mesh'],
+     host_args=[], arrays=ARMS['arrays'], refs={**ARMS['refs'], 'mesh.Owner': 'pawn'}, code=[(0x12BA920, 0x12BAA50), (0xD10650, 0xD106B5), (0xD132A0, 0xD134B1), *ARM_CODE], stubs={0x11C3390: path_cast('TdPawn', 'pawn')}, globals={0x1F78AA0: 0})
+case('arm_way', 0x12220C0, 0x12221F4, 'src/core/animtree.cpp:arm_order', {'self': 'TdSkelControlAim1p', 'pawn': 'TdPlayerPawn', 'view': 'TdPlayerController', 'neck': 'TdSwanNeck'},
+     [*[F(f'{o}.Rotation+{4 * k}', 'i', -70000, 70000) for o in ('view', 'pawn') for k in range(3)], *[F(f'pawn.PlayerCameraRotation+{4 * k}', 'i', -70000, 70000) for k in range(3)], *axes('neck.Translation', -60, 60, far=False),
+      F('self.AimingType', 'y', choices=[2, 3])], [('self.BoneRotation+0', 'i'), ('self.BoneRotation+8', 'i'), *[(f'self.BoneTranslation+{4 * k}', 'f') for k in range(3)]], title='UTdSkelControlAim1p::UpdateTransformation', args=['&pawn'], host_args=[],
+     refs={'pawn.Controller': 'view', 'pawn.SwanNeck1p': 'neck'}, code=[(0xEEDC30, 0xEEDC93), (0x11B3A00, 0x11B3A57), (0x4A0D70, 0x4A0F10)], tables={SINES: SINE_TABLE}, near={f'self.BoneTranslation+{4 * k}': 4e-5 for k in range(3)},
+     ignored={'self.BoneRotationSpace': 'always the space of the component, as ours', 'self.BoneTranslationSpace': 'always the space of the world, as ours'})

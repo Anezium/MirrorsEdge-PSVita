@@ -97,6 +97,7 @@ class Code:
         self.start, self.end = start, end
         self.edges, self.constants, self.calls = set(), set(), set()
         self.estimates, self.library, self.instructions = {}, set(), {}
+        self.handler = False  # it sets an exception handler, the first word of the thread
         md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32)
         md.detail = True
         raw = image.read(start, end - start)
@@ -109,6 +110,7 @@ class Code:
                     raise BenchFailure(f'cannot read the instruction at {at:08x}')
                 seen[at] = (i.mnemonic, i.size)
                 name = i.mnemonic
+                self.handler |= any(op.type == cx.X86_OP_MEM and op.mem.segment == cx.X86_REG_FS for op in i.operands)
                 for op in i.operands:
                     if op.type == cx.X86_OP_MEM and not op.mem.base and not op.mem.index:
                         va = op.mem.disp & 0xFFFFFFFF
@@ -196,6 +198,9 @@ class Machine:
         for c in self.codes:
             for at in c.estimates:
                 uc.hook_add(unicorn.UC_HOOK_CODE, self.on_estimate, begin=at, end=at)
+        if any(c.handler for c in self.codes):  # the segment of the thread starts at 0 here
+            uc.mem_map(0, 0x1000)
+            uc.hook_add(unicorn.UC_HOOK_MEM_READ | unicorn.UC_HOOK_MEM_WRITE, self.on_thread, begin=4, end=0xFFF)
         uc.hook_add(unicorn.UC_HOOK_BLOCK, self.on_block)
         uc.hook_add(unicorn.UC_HOOK_MEM_READ, self.on_read, begin=HEAP, end=HEAP + HEAP_SIZE - 1)
         uc.hook_add(unicorn.UC_HOOK_MEM_WRITE, self.on_write, begin=HEAP, end=HEAP + HEAP_SIZE - 1)
@@ -272,6 +277,9 @@ class Machine:
             if at + k not in self.writable:
                 return self.stop(f'writes {self.place(at)}, {size} bytes, which the case does not compare')
             self.written.setdefault(at + k, old[k])
+
+    def on_thread(self, uc, access, at, size, value, user):
+        self.stop(f'touches {at:08x}, a field of no object')
 
     def on_invalid(self, uc, access, at, size, value, user):
         self.stop(f'touches {at:08x}, an address that does not exist')

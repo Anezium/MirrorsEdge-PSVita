@@ -130,7 +130,6 @@ class PcSide:
             m.uc.mem_write(at, struct.pack('<I', m.objects[b]))
             m.allow(at, 4)
         if 0 in case.scratch:  # fs:[0], the list of handlers of a function that owns an array
-            m.uc.mem_map(0, 0x1000)
             m.allow(0, 4)
         same = {}
         for label, va in case.classes.items():

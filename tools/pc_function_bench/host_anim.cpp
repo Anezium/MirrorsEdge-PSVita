@@ -73,4 +73,45 @@ const pcbench::Register active("set_active_move", [](Bench& b) {
         b.loose("ret") = read_int(node, f.active_child) != before;
     };
 });
+
+// The arms of Faith in first person: which one follows the view, how much, and where to.
+struct Arms {
+    AnimTreeRuntime::Impl im;
+    explicit Arms(Bench& b) {
+        auto* pawn = b.object("pawn");
+        im.world = &b.world;
+        im.owner = pawn;
+        im.owner_moves = prop(pawn, "Moves");
+        im.owner_weapon = prop(pawn, "MyWeapon");
+        im.walking_state = prop(pawn, "CurrentWalkingState");
+        im.weapon_state = prop(pawn, "WeaponAnimState");
+        im.against_wall = prop(pawn, "AgainstWallState");
+    }
+};
+const pcbench::Register aim_mode("aim_mode", [](Bench& b) {
+    auto arms = std::make_shared<Arms>(b);
+    return [&b, arms] { b.loose("ret") = uint32_t(b.loose("looks") ? td_view_mode(&arms->im) : td_aim_mode(&arms->im, false)); };
+});
+const pcbench::Register arm_strength("arm_strength", [](Bench& b) {
+    auto arms = std::make_shared<Arms>(b);
+    auto& fields = arms->im.control_fields;
+    auto* control = b.object("self");
+    fields.strength = prop(control, "ControlStrength");
+    fields.target = prop(control, "StrengthTarget");
+    fields.left = prop(control, "BlendTimeToGo");
+    return [&b, arms, control] {
+        arms->im.arm_controls = {{control, 1, b.world.get_byte(control, "AimingType") == 2}};
+        tick_arms(&arms->im, b.number("dt"));
+    };
+});
+const pcbench::Register arm_way("arm_way", [](Bench& b) {
+    return [&b] {
+        const auto order = arm_order(b.world, b.object("pawn"), b.object("view"));
+        auto* control = b.object("self");
+        auto turn = b.world.get_rot(control, "BoneRotation");
+        turn.pitch = order.turn.pitch, turn.roll = order.turn.roll;
+        b.world.set_rot(control, "BoneRotation", turn);
+        b.world.set_vec(control, "BoneTranslation", order.reach);
+    };
+});
 }  // namespace
