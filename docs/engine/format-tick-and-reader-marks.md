@@ -3,8 +3,8 @@ title: Marks of a long tick, of the lock waits and of the level readers
 kind: format
 scope: engine
 status: host-proven
-commits: [672810bc, dd0fe800]
-files: [src/core/async_package_loader.cpp, src/core/async_package_loader.h, src/core/level_stream_gate.h, src/core/streaming.cpp, src/core/thread_layout.cpp, src/core/thread_layout.h, src/vita/level_resident.cpp, src/vita/level_resident.h, src/vita/lock_waits.cpp, src/vita/lock_waits.h, src/vita/me_sp01_vita.cpp, src/vita/scene_app.cpp, tests/unit/test_level_resident_faults.cpp, tests/unit/test_me_sp01_vita.cpp]
+commits: [672810bc, dd0fe800, 848e1fa5]
+files: [src/core/async_package_loader.cpp, src/core/async_package_loader.h, src/core/level_stream_gate.h, src/core/streaming.cpp, src/core/thread_layout.cpp, src/core/thread_layout.h, src/vita/level_resident.cpp, src/vita/level_resident.h, src/vita/lock_waits.cpp, src/vita/lock_waits.h, src/vita/me_sp01_vita.cpp, src/vita/scene_app.cpp, tests/unit/test_lock_retry.cpp, tests/unit/test_level_resident_faults.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -22,7 +22,7 @@ All times come from `engine_clock_us`. Lines with `frame=` are written only whil
 | `tick_run` | tick of 40 ms or more, 3 ms or more off the core, or one of the two after a show | wall and run time of the game thread, core, moves, and the parts of the tick |
 | `snapshot_run` | snapshot of 15 ms or more, or a show | the same, with the parts publish, materials, view, cast |
 | `stream_publish_clock` | a show | start of the update, the bind and the commit, and the end |
-| `lock_wait` | with one of these, when there was a wait | waits of the game thread for a lock of the C library: total, heap, longest, holder |
+| `lock_wait` | with one of these, when there was a wait | waits of the game thread for a lock of the C library: total, heap, longest, holder, and `caught` for those that the retry ended |
 | `stream_reader` | a display chunk was read | begin, read, decode, end, run time, core, priority of `level_display` |
 | `stream reader` | a package or its meshes were read, printed at the end | begin, `open_us`, `tags_us`, end, run time, core, priority of `amr_package` |
 
@@ -35,10 +35,14 @@ A free lock costs no clock read. A held one is timed on the game thread only. Be
 goes straight to the kernel. The kernel gives a program no way to ask for the holder: the mark looks for the number of a
 known thread in the work area of the lock, and prints `-` without one.
 
-### Trial switch
+### Trial switches
 `reads_after_show.flag` (host: `ME_READS_AFTER_SHOW`), off by default. The display chunk and the package of a level ahead
 start two ticks after a show, not in its tick. A read that the game asked for never waits. The switch tests one guess: that the
 readers slow the bind.
+
+`lock_retry.flag`, off by default. When another thread holds the heap, the game thread tries again for up to 50 us before it
+sleeps. The 50 us are a guess. It works from the first recorded frame on, like the marks. It can help only when the holder
+runs on another core.
 
 ## Why it is safe
 The marks change no state of the game. A lock taken by the first try is the lock that the real call would have taken, and
@@ -48,6 +52,7 @@ that says it has ended, and the game reads them after it.
 ## Proof
 - `level_resident_guesses_can_wait_after_a_show` and `me_flight_package_ahead_can_wait_after_a_show` run with the switch off and
   on, and count the reads and the ticks.
+- `lock_retry_ends_with_the_lock_or_at_its_limit` checks the loop of the retry. The lock itself exists only on the Vita.
 - The linked program sends `__malloc_lock` to the wrapper (read in the disassembly).
 
 ## Limits and reuse
