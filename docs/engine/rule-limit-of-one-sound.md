@@ -3,15 +3,17 @@ title: How many times one sound may play at once
 kind: rule
 scope: engine
 status: host-proven
-commits: [COMMIT]
+commits: [589a0d29]
 files: [src/core/audio_limit.h, src/core/audio_runtime.cpp, src/core/audio_runtime.h, src/core/audio_data.cpp, src/core/audio_data.h, tools/pc_function_bench/cases_sounds.py, tools/pc_function_bench/host_sound.cpp, tests/unit/test_me_audio.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
-Cries of Faith, a wire fence or shells on the ground could play over themselves many times. The game read the limit of a
-sound and used it nowhere.
+Cries of Faith, a wire fence or shells on the ground could play over themselves many times.
 
-## Rule
+## Cause
+The game read the limit of a sound and used it nowhere.
+
+## Change
 Each start of a sound (`UAudioComponent::Play` 0x00B6A240) goes through 0x00B7DA60.
 - The sound cue keeps the sounds that play in slots. A new sound takes the slot that was given back last. A component that
   plays again keeps its slot, with a new start time.
@@ -23,7 +25,6 @@ Each start of a sound (`UAudioComponent::Play` 0x00B6A240) goes through 0x00B7DA
 
 A placed ambient sound counts from the start of its level, heard or not.
 
-## What it does in the game
 | Sound | At once | Time |
 | --- | --- | --- |
 | Faith: hard, medium and soft cries | 1, never 2 | 0.8 s |
@@ -36,7 +37,8 @@ Four levels place one sound more than 20 times: the hard wind of the tutorial (2
 air conditioners of the Mall (25) and the vehicles of the Convoy (22). On the PC the emitters above 20 are silent from the
 start, and so are they here now. The 39 small machines of the Scraper have a limit of 40.
 
-Story lines are safe: all but one have the default limit of 16. `A_VO_Combat_C2_1_Merc_Cue` has the limit 1, so only the
+## Why it is safe
+Story lines stay: all but one have the default limit of 16. `A_VO_Combat_C2_1_Merc_Cue` has the limit 1, so only the
 same line over itself stops it.
 
 ## Proof
@@ -44,10 +46,8 @@ same line over itself stops it.
 - `me_audio_sp00_first_course_has_no_cold_wave_variants`: four winds of the tutorial stop, the first one and then three new ones.
 - `me_audio_limit_of_one_sound`: the case of a cry without game data.
 
-## Cost
-A walk over at most 40 slots when a sound starts. Not measured on the console.
-
 ## Limits and reuse
+- Cost: a walk over at most 40 slots when a sound starts. Not measured on the console.
 - On the PC an ambient sound starts again when the components of its actor are updated and it does not play (0x00B6A4D0). An
   emitter that moves could come back this way after the limit stopped it. Here it stays silent. No case was looked for.
 - A sound that the PC starts without a wave to play counts there until its next update, and never here.
