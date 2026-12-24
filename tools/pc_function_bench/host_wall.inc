@@ -150,6 +150,16 @@ const pcbench::Register drop("falling", [](Bench& b) {
         b.loose("event.timer") = b.world.is_timer_active(pawn, slide, pawn);
     };
 });
+const pcbench::Register find_base("find_base", [](Bench& b) {
+    auto world = std::make_shared<CannedWorld>(b);
+    set_collision_world(world.get());
+    world->actor = b.object("crate");
+    return [&b, world, pawn = b.object("self")] {
+        world->moves = world->traces = 0;
+        actor_set_physics(b.world, pawn, uint8_t(b.loose("to")), b.loose("given") ? b.object("thing") : nullptr, vector(b, "normal"));
+        b.loose("event.traces") = uint32_t(world->traces);
+    };
+});
 const pcbench::Register flight("flight_blows", [](Bench& b) -> std::function<void()> {
     auto world = std::make_shared<CannedWorld>(b);
     set_collision_world(world.get());
