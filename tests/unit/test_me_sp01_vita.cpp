@@ -2296,7 +2296,7 @@ TEST(me_scene_fades_into_her_body_and_out_of_it) {
         struct { int ticks = 0; uint64_t poses = 0, chains = 0, bones = 0; } cost[3];  // before, in and after the scene
         struct Counting { ~Counting() { work::counts = nullptr; } } counting;
 #endif
-        std::string worst;
+        std::string worst, worst_during, worst_after;
         Vec3 place{}, eye{};
         int yaw = 0;
         bag_handoff(hz, skip, [&](Sp01VitaSession& session, Object* pawn, int, bool over) {
@@ -2347,7 +2347,8 @@ TEST(me_scene_fades_into_her_body_and_out_of_it) {
                             if (bone->first == "RightWeapon" && std::hypot(a.x - hand.x, a.y - hand.y, a.z - hand.z) > 1000.f) continue;
                             ++pc_bones;
                             float& most = over ? pc_after : pc_during;
-                            most = std::max(most, std::hypot(all[b].pos.x - a.x, all[b].pos.y - a.y, all[b].pos.z - a.z));
+                            const float off = std::hypot(all[b].pos.x - a.x, all[b].pos.y - a.y, all[b].pos.z - a.z);
+                            if (off > most) most = off, (over ? worst_after : worst_during) = bone->first + " at " + std::to_string(row->first);
                         }
             }
             // 0x00d1d770: the bag hangs on the bone of WeaponSocket, in the hands that she sees.
@@ -2447,8 +2448,8 @@ TEST(me_scene_fades_into_her_body_and_out_of_it) {
         std::printf("    %d Hz%s: rising %d, full %d, falling %d; from the clip %.4f degrees (%s), %.4f units, %d bones; moved %.4f at the end\n", hz,
                     skip ? ", skipped" : "", rising, full, falling, turn, worst.c_str(), move, compared, left);
         if (pc_first >= 0 && !recorded.ticks.empty()) {
-            std::printf("    against the PC: %d ticks, eyes %.4f units and %d of 65536, %d bones, %.4f units in the scene and %.4f after it\n",
-                        pc_ticks, pc_eye, pc_turn, pc_bones, pc_during, pc_after);
+            std::printf("    against the PC: %d ticks, eyes %.4f units and %d of 65536, %d bones, %.4f units in the scene (%s) and %.4f after it (%s)\n",
+                        pc_ticks, pc_eye, pc_turn, pc_bones, pc_during, worst_during.c_str(), pc_after, worst_after.c_str());
             CHECK(pc_ticks > 60 && pc_bones > 1000);
             CHECK(pc_eye < .02f && pc_turn <= 2 && pc_during < .2f && pc_after < .2f);
         }
