@@ -282,7 +282,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Record audio and snapshot phases in MEFP version 2](format-frame-probe-v2.md) | engine-in-game-file | host-proven | The live frame probe always reported zero audio. |
 | [Separate display cadence and ten nested costs in MEFP version 3](format-frame-probe-v3.md) | engine-in-game-file | host-proven | A long tick can be absorbed by the display queue. |
 
-## Vita constraints (`platform`, 16)
+## Vita constraints (`platform`, 17)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -301,6 +301,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Respect the texture layouts that GXM really accepts](platform-gxm-texture-layout.md) | engine | host-proven | Textures that are right in the cooked file appear black, with red and blue swapped, or opaque on the console. |
 | [Set the clocks and thread priorities that the Vita accepts](platform-clocks-and-priorities.md) | engine | host-proven | The console starts below its maximum clocks, and it refuses some values without stopping the program. |
 | [Show frames with three buffers and wait for the GPU, not for the display queue](platform-presentation.md) | engine | vita-measured | Turning on vertical sync made every frame last two vblanks, even when the work took less than one. |
+| [Show the first picture of a start after its two longest ticks](platform-first-picture.md) | engine | host-proven | The first tick after a load is the longest of a start: 146 ms at `Office_AfterCS` (MEASURED on the Vita, trial 12). |
 | [Split the 365 MiB of the Vita between heap, GPU and system](platform-memory-budget.md) | engine | host-proven | A UE3 level fits while it is played but not while it is loaded, and an allocation can fail with 80 MiB free. |
 
 ## Tried or studied, not kept (`rejected`, 13)

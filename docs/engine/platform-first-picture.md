@@ -3,7 +3,7 @@ title: Show the first picture of a start after its two longest ticks
 kind: platform
 scope: engine
 status: host-proven
-commits: [HEADSHA]
+commits: [94bca4ec]
 files: [src/core/audio_runtime.h, src/core/audio_runtime.cpp, src/vita/scene_app.h, src/vita/scene_app.cpp, src/vita/me_audio_bridge.h, src/vita/me_main.cpp, tests/unit/test_audio_runtime.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
