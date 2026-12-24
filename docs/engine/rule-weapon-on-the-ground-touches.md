@@ -47,7 +47,7 @@ The button looks for a weapon among the actors that touch her. Two faults kept t
 - `me_parkour_sp00_component_switched_off_keeps_its_owner` asserted the old rule. It now asserts the one of the PC.
 
 ## Limits and reuse
-- The weapon does not fall: it stays at the height of the hand, 18 units above her in the test. Nothing moves physics 10 in ours.
+- The weapon falls since the sheet `rule-grenade-and-dropped-weapon-body`. Before, it stayed at the height of the hand.
 - On the PC a touch starts in a move. Ours compares the shapes each tick, so she touches a weapon that appears around her while she
   stands still. Not compared.
 - Any UE3 game: ask all the components of an actor when its primary one has no shape.
