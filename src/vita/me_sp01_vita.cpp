@@ -369,6 +369,84 @@ int Sp01VitaCharacters::bot_rig(const std::string& body, const std::string& head
     return -1;
 }
 
+std::vector<size_t> choose_rows(const std::vector<RowClaim>& claims, size_t rows) {
+    std::vector<size_t> order(claims.size());
+    for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+    const auto before = [&](size_t a, size_t b) {
+        const auto &x = claims[a], &y = claims[b];
+        if (x.in_picture != y.in_picture) return x.in_picture;
+        if (x.in_picture) {
+            const float far_x = x.distance_sq * (x.holds ? 1.f : 1.2f * 1.2f), far_y = y.distance_sq * (y.holds ? 1.f : 1.2f * 1.2f);
+            if (far_x != far_y) return far_x < far_y;
+            return a < b;
+        }
+        if (x.holds != y.holds) return x.holds;
+        if (x.shown != y.shown) return x.shown;
+        if (x.distance_sq != y.distance_sq) return x.distance_sq < y.distance_sq;
+        return a < b;
+    };
+    std::sort(order.begin(), order.end(), before);
+    order.resize(std::min(rows, order.size()));
+    std::sort(order.begin(), order.end());
+    return order;
+}
+
+bool Sp01VitaCharacters::in_frustum(World& w, const Sp01LiveNpc& row, Vec3 at, float distance_sq, const Mat4* frame) const {
+    // Preserve close interactions even when a scripted camera
+    // separates from the pawn. Use the same rolled view as GXM.
+    if (!picture_.camera || distance_sq <= 300.f * 300.f) return true;
+    float radius = cast_radius(row.kind);
+    if (frame) {
+        radius = npc_world_sphere({{}, radius}, *frame).radius;
+    } else {
+        const auto axes = w.get_vec(row.actor, "DrawScale3D");
+        radius *= std::abs(w.get_float(row.actor, "DrawScale")) *
+                  std::max({std::abs(axes.x), std::abs(axes.y), std::abs(axes.z)});
+    }
+    return sphere_in_frustum(picture_.frustum, at, radius);
+}
+
+RowClaim Sp01VitaCharacters::claim_row(World& w, Sp01LiveNpc& guard, bool holds) const {
+    RowClaim claim;
+    const Vec3 at = w.get_vec(guard.actor, "Location");
+    const float x = at.x - picture_.anchor.x, y = at.y - picture_.anchor.y, z = at.z - picture_.anchor.z;
+    claim.distance_sq = guard.distance_sq = x*x + y*y + z*z;
+    claim.holds = holds;
+    claim.shown = !hidden_npc(w, guard.actor, guard.component);
+    claim.in_picture = claim.shown && claim.distance_sq <= kSp01NpcDrawSq && in_frustum(w, guard, at, claim.distance_sq, nullptr);
+    return claim;
+}
+
+std::vector<size_t> Sp01VitaCharacters::choose_guards(World& w, std::vector<Sp01LiveNpc>& guards,
+                                                      const std::vector<Sp01LiveNpc>& holders, size_t rows) const {
+    std::vector<RowClaim> claims;
+    for (auto& guard : guards)
+        claims.push_back(claim_row(w, guard, std::any_of(holders.begin(), holders.end(), [&](const auto& row) {
+            return row.actor == guard.actor && row.component == guard.component && row.mesh == guard.mesh && !row.matinee; })));
+    return choose_rows(claims, rows);
+}
+
+// Between two searches for the actors, when a guard without a row comes into the picture. On most
+// captures only the guards without a row are looked at.
+void Sp01VitaCharacters::share_guard_rows(World& w) {
+    const auto first = live_npcs_.begin() + first_guard_, last = first + guard_rows_;
+    const auto has_row = [&](const Sp01LiveNpc& guard) {
+        return std::any_of(first, last, [&](const auto& row) { return row.actor == guard.actor; }); };
+    if (std::none_of(guards_.begin(), guards_.end(), [&](auto& guard) {
+            return !has_row(guard) && claim_row(w, guard, false).in_picture; })) return;
+    const auto chosen = choose_guards(w, guards_, live_npcs_, guard_rows_);
+    std::vector<size_t> waiting, free;
+    for (const size_t i : chosen)
+        if (!has_row(guards_[i])) waiting.push_back(i);
+    for (size_t row = first_guard_; row < first_guard_ + guard_rows_; ++row)
+        if (std::none_of(chosen.begin(), chosen.end(), [&](size_t i) { return live_npcs_[row].actor == guards_[i].actor; }))
+            free.push_back(row);
+    for (size_t i = 0; i < std::min(waiting.size(), free.size()); ++i) {
+        live_npcs_[free[i]] = guards_[waiting[i]];
+        npc_runtime_[free[i]] = NpcRuntime{};
+    }
+}
+
 void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
     if (!force && revision_ == w.actor_list_revision()) {
         // Visibility events switch the cast without spawning an actor. A
@@ -388,6 +466,7 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
     props_.clear();
     auto previous = std::move(live_npcs_);
     live_npcs_.clear();
+    guards_.clear();
     live_npcs_.reserve(kMaxLiveNpcs);
     if (npcs.empty()) {
         npc_runtime_.clear();
@@ -534,8 +613,15 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
         if (c.kind != Sp01NpcMeshKind::Pigeon && live_npcs_.size() < capacity)
             live_npcs_.push_back(c);
     const size_t bot_capacity = std::min(kMaxLiveBots, capacity - live_npcs_.size());
-    const size_t bound_bots = std::min(bot_capacity, bots.size());
-    live_npcs_.insert(live_npcs_.end(), bots.begin(), bots.begin() + bound_bots);
+    const size_t found_bots = bots.size(), bound_bots = std::min(bot_capacity, found_bots);
+    first_guard_ = live_npcs_.size();
+    guard_rows_ = bound_bots;
+    if (bots.size() > bot_capacity) {
+        for (const size_t i : choose_guards(w, bots, previous, bot_capacity)) live_npcs_.push_back(bots[i]);
+        guards_ = std::move(bots);
+    } else {
+        live_npcs_.insert(live_npcs_.end(), bots.begin(), bots.end());
+    }
     // The flyover level also holds a flock. Keep its extra actors
     // from evicting interactive patrols when both levels are resident.
     for (const auto& c : staged)
@@ -546,7 +632,7 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
     const size_t wanted_bots = std::min(potential_bots, bot_capacity);
     const bool helicopter_missing = potential_helicopters != 0 && helicopters.empty() && !stage_helicopter;
     if (bound_bots < wanted_bots || helicopter_missing) npc_rescan_frames_ = 30;
-    else npc_rescan_frames_ = potential_bots > kMaxLiveBots ? 300 : 0;
+    else npc_rescan_frames_ = potential_bots > found_bots ? 300 : 0;
     // Actor-list revisions can be unrelated to this cast. Preserve poses and
     // world-space vertices across distance reordering, never across rig swaps.
     auto old_runtime = std::move(npc_runtime_);
@@ -671,6 +757,7 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
     cast_clips_.clear();
     undrawn_.clear();
     live_npcs_.clear();
+    guards_.clear();
     npc_runtime_.clear();
     npc_cursor_ = 0;
     last_npc_skin_vertices_ = 0;
@@ -1042,7 +1129,6 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
         return true;
     }
 
-    bind_npcs(w);
     const double now = w.time();
     Vec3 anchor{placement_.m[12], placement_.m[13], placement_.m[14]};
     auto* player = w.local_player();
@@ -1062,6 +1148,9 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
         frustum = frustum_from_camera(eye, 960.f / 544.f);
         level_view_ = LevelView::from(eye, 544.f);
     }
+    picture_ = {camera, frustum, anchor};
+    bind_npcs(w);
+    share_guard_rows(w);
     std::array<bool, kMaxLiveNpcs> due{};
     std::array<const MeMatineeActor*, kMaxLiveNpcs> staged{};
     std::array<Mat4, kMaxLiveNpcs> frames;
@@ -1091,19 +1180,7 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
             }
             const float x = p.x - anchor.x, y = p.y - anchor.y, z = p.z - anchor.z;
             row.distance_sq = x*x + y*y + z*z;
-            // Preserve close interactions even when a scripted camera
-            // separates from the pawn. Use the same rolled view as GXM.
-            if (camera && row.distance_sq > 300.f * 300.f) {
-                float radius = cast_radius(row.kind);
-                if (staged[i]) {
-                    radius = npc_world_sphere({{}, radius}, frames[i]).radius;
-                } else {
-                    const auto axes = w.get_vec(row.actor, "DrawScale3D");
-                    radius *= std::abs(w.get_float(row.actor, "DrawScale")) *
-                              std::max({std::abs(axes.x), std::abs(axes.y), std::abs(axes.z)});
-                }
-                in_view = sphere_in_frustum(frustum, p, radius);
-            }
+            in_view = in_frustum(w, row, p, row.distance_sq, staged[i] ? &frames[i] : nullptr);
         }
         row.live_pose = !runtime.pose.empty() && (runtime.component_pose || row.matinee);
         row.fallback_pose = !runtime.pose.empty() && !row.live_pose;

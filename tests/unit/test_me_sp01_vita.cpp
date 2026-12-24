@@ -5722,6 +5722,142 @@ TEST(me_flight_helicopter_is_drawn_where_it_flies) {
     CHECK(aircraft.poses < aircraft.ticks * 2 / 3 && aircraft.stale > 50.f);
 }
 
+namespace {
+// Twelve guards of the plaza, placed before or behind the camera at will. No tick between two
+// pictures: nobody arrives or leaves, so the list of the actors does not change either.
+struct GuardPictures {
+    Sp01VitaSession& session;
+    World& w;
+    Sp01VitaCharacters& cast;
+    std::vector<Object*> guards;
+    Object* pawn;
+    std::vector<AliceDrawVertex> arms, legs;
+    std::vector<std::vector<AliceDrawVertex>> buffers;
+    std::vector<AliceDrawVertex*> outputs;
+
+    explicit GuardPictures(Sp01VitaSession& s) : session(s), w(s.story().scene.world), cast(s.characters()) {
+        std::string why;
+        if (!session.load_characters(why)) throw std::runtime_error(why);
+        auto* factory_class = w.linker().find_class("TdGame.SeqAct_TdActorFactory");
+        // Without the --bots bodies the pack cannot draw the crew of a helicopter.
+        const auto cooked = [&](Object* bot) {
+            Object* body = w.get_object(bot, "Mesh3p");
+            Object* mesh = body ? w.get_object(body, "SkeletalMesh") : nullptr;
+            return mesh && cast.bot_rig(NameTable::lower(mesh->path()), "") >= 0;
+        };
+        // From as many actions as it takes.
+        for (auto* o : std::vector<Object*>(w.linker().objects().begin(), w.linker().objects().end())) {
+            if (guards.size() >= 12) break;
+            if (!o || !factory_class || !o->is_a(factory_class) || !o->package) continue;
+            w.kismet()->activate_input(o, 0);
+            for (int i = 0; i < 14; ++i) idle_tick(session, 0);
+            guards.clear();
+            auto* bots = w.linker().find_class("TdGame.TdBotPawn");
+            for (auto* a : w.actors())
+                if (a && w.is_live(a) && a->is_a(bots) && !w.get_bool(a, "bHidden") && cooked(a)) guards.push_back(a);
+        }
+        if (guards.size() < 12) throw std::runtime_error("only " + std::to_string(guards.size()) + " guards");
+        pawn = w.get_object(w.local_player()->controller(), "Pawn");
+        arms.resize(cast.upper.vertices.size());
+        legs.resize(cast.parts[0].vertices.size());
+        for (auto size : cast.draw_capacities()) buffers.emplace_back(size);
+        for (auto& row : buffers) outputs.push_back(row.data());
+    }
+    int row_of(const Object* actor) const {
+        for (size_t i = 0; i < cast.live_npc_count(); ++i)
+            if (cast.live_npc(i).actor == actor) return int(i);
+        return -1;
+    }
+    // Guards from..to stand 1500 units before the camera and the others 600 behind it.
+    std::vector<Object*> place(size_t from, size_t to) {
+        PlayerCameraPOV view;
+        std::string why;
+        if (!session.player_view(view, why)) throw std::runtime_error(why);
+        float ahead[3];
+        rot_to_vector(0, view.rotation.yaw, ahead);
+        const Vec3 at = w.get_vec(pawn, "Location");
+        int before = 0, behind = 0;
+        for (size_t i = 0; i < guards.size(); ++i) {
+            const bool shown = i >= from && i < to;
+            const float along = shown ? 1500.f : -600.f, side = 60.f * float(shown ? before++ : behind++) - 200.f;
+            w.set_vec(guards[i], "Location", {at.x + along * ahead[0] - side * ahead[1],
+                                              at.y + along * ahead[1] + side * ahead[0], at.z});
+        }
+        return {guards.begin() + from, guards.begin() + to};
+    }
+    void picture() {
+        std::string why;
+        if (!session.capture_characters(why)) throw std::runtime_error(why);
+        CHECK(cast.skin_multi(arms.data(), legs.data(), outputs.data(), outputs.size()));
+    }
+    // The budget skins three bodies per picture.
+    void pictures() { for (int i = 0; i < 5; ++i) picture(); }
+};
+}  // namespace
+
+// The cast has eight rows for guards. Nine or more live at a time in Flight, and a guard behind the
+// player once kept his row while one in front of her had none.
+TEST(me_flight_a_guard_in_the_picture_always_has_a_row) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "01bPlaza_Tunnels");
+    GuardPictures scene(session);
+    // Other men each time: 4, then 8, then 4 others.
+    for (const auto& [from, to] : {std::pair{0, 4}, {0, 8}, {8, 12}}) {
+        const auto front = scene.place(size_t(from), size_t(to));
+        scene.pictures();
+        int drawn = 0;
+        for (auto* guard : front) {
+            const int row = scene.row_of(guard);
+            const bool shown = row >= 0 && scene.cast.draw_mesh(size_t(row)) >= 0;
+            if (!shown) std::printf("    not drawn: %s, row %d\n", names().str(guard->name).c_str(), row);
+            drawn += shown;
+        }
+        std::printf("    %zu guards before the camera, %d drawn\n", front.size(), drawn);
+        CHECK_EQ(drawn, int(front.size()));
+    }
+    // Nine before the camera: eight rows, and two men at nearly the same distance do not take a row
+    // from each other in turn.
+    const auto front = scene.place(0, 9);
+    scene.pictures();
+    std::vector<bool> without;
+    for (auto* guard : front) without.push_back(scene.row_of(guard) < 0);
+    CHECK_EQ(std::count(without.begin(), without.end(), true), 1);
+    const Vec3 home = scene.w.get_vec(scene.pawn, "Location");
+    int changes = 0;
+    for (int i = 0; i < 20; ++i) {
+        scene.w.set_vec(scene.pawn, "Location", {home.x + (i % 2 ? 40.f : 0.f), home.y + (i % 2 ? 0.f : 40.f), home.z});
+        scene.picture();
+        for (size_t j = 0; j < front.size(); ++j) changes += (scene.row_of(front[j]) < 0) != without[j];
+    }
+    scene.w.set_vec(scene.pawn, "Location", home);
+    CHECK_EQ(changes, 0);
+}
+
+TEST(me_rows_go_to_the_guards_in_the_picture) {
+    const auto far = [](float distance) { return distance * distance; };
+    using Rows = std::vector<size_t>;
+    // In the picture before outside, even when he is further away.
+    CHECK(choose_rows({{false, true, true, far(100)}, {true, false, true, far(5000)}}, 1) == Rows{1});
+    // The nearest in the picture, and a holder until another one is a fifth nearer.
+    CHECK(choose_rows({{true, false, true, far(1000)}, {true, false, true, far(900)}}, 1) == Rows{1});
+    CHECK(choose_rows({{true, true, true, far(1000)}, {true, false, true, far(900)}}, 1) == Rows{0});
+    CHECK(choose_rows({{true, true, true, far(1000)}, {true, false, true, far(800)}}, 1) == Rows{1});
+    CHECK(choose_rows({{true, false, true, far(800)}, {true, true, true, far(1000)}}, 1) == Rows{0});
+    // Outside: a holder keeps his row, then the men who are not hidden, then the nearest.
+    CHECK(choose_rows({{false, false, true, far(100)}, {false, true, true, far(4000)}}, 1) == Rows{1});
+    CHECK(choose_rows({{false, false, false, far(100)}, {false, false, true, far(4000)}}, 1) == Rows{1});
+    CHECK(choose_rows({{false, false, true, far(200)}, {false, false, true, far(100)}}, 1) == Rows{1});
+    // As many as there are, in their order.
+    CHECK(choose_rows({{false, false, true, 1}, {true, false, true, 9}, {false, true, true, 4}}, 2) == (Rows{1, 2}));
+    CHECK(choose_rows({{false, false, true, 1}}, 8) == Rows{0});
+    CHECK(choose_rows({}, 8).empty());
+}
+
 // A pawn that the pack cannot draw still has its collision. It must leave a
 // line for the console log, whatever the template that gave it its mesh.
 TEST(me_flight_bot_without_a_cooked_mesh_is_reported) {
