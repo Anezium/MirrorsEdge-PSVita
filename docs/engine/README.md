@@ -164,7 +164,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 214)
+## Behaviour of the original engine (`rule`, 215)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -225,6 +225,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The menus read and write settings, choose chapters and start a game with the operations of the PC](rule-interface-data-actions.md) | engine | host-proven | Eight operations of the menus had no code: the chapter page could not say which chapter it starts, and the sliders of the options could not publish their value. |
 | [The menus start a game with the console commands of the PC](rule-interface-start-commands.md) | engine | host-proven | New Game and the chapter pages ran their scripts to the end, and nothing started. |
 | [The nearly flat top of a hull does not answer for its side](rule-hull-top-is-not-its-side.md) | engine | host-proven | A wall run stopped by itself after a third of a second, at the height where the player should have run on. |
+| [The red help and the smoke of a shot go with a thing that moves](rule-follow-a-moving-thing.md) | engine | host-proven | Two things stayed where a moving object was at the start: - the place from which the red help of the runner measures how near she is; - the smoke and dust of a shot on a man, a lift, a door or a car, which hung in the air behind it. |
 | [The rise of a tuck jump is a step like the others](rule-tuck-jump-rise.md) | engine | host-proven | - Under a ceiling, a tuck jump rose a little further than on the PC. |
 | [The sine table of rotations is the one of the PC](rule-sine-table.md) | engine | host-proven | Every rotation reads a table of 16,384 sines. |
 | [The turn of a clip turns the policeman who plays it](rule-clip-turns-policeman.md) | engine | host-proven | Two of the three guards who come out of the lift of the Office kept the heading of the lift. |

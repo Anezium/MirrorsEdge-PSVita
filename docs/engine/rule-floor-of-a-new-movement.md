@@ -28,5 +28,8 @@ stops whom. A movement that stands on nothing (falling, flying, a ladder) leaves
 Bench cases `find_base` (`SetPhysics` and `FindBase` run for real, above a floor and a crate), `set_physics`, `landing` and
 `falling`: the same bit for bit.
 
+Recording of the PC (Office, ledges) played again on the host at 60 Hz: the ten climbs of `c013059_left_1_up` are within
+0.01 unit of the PC, they were 2.15 away.
+
 ## Limits and reuse
-That this ends the 2.15 units is read from the code. The recording has to be played again to prove it.
+A second landing of the same recording (`c1313235_right_2_up`) comes one tick late. It has another cause, not found yet.
