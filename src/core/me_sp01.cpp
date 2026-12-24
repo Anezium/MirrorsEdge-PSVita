@@ -1534,6 +1534,7 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
         if (!matinee_cast_->prepare_level(w, level, why)) throw std::runtime_error(why);
     state_.matinee_cast = matinee_cast_.get();
     {  // how levels come and go: all of a request together, their classes too
+        arrived_.assign(levels.begin(), levels.end());
         unsigned units = 0;
 #ifdef __vita__
         std::ifstream setting(root + "/stream-units.txt");
@@ -1662,9 +1663,9 @@ void Session::stream_changed(const StreamingEvent& change) {
 }
 
 // The meshes of the guards that a new level can make, and of what they hold. A guard and his weapon need them in
-// one tick each, far too late to begin. One level per tick, after the one in which it starts.
+// one tick each, far too late to begin. One level or one mesh per tick, after the one in which the level starts.
 void Session::decode_bot_meshes() {
-    if (arrived_.empty()) return;
+    if (arrived_.empty()) return animtree_next_ahead(scene.world.linker());
     const auto name = std::move(arrived_.front());
     arrived_.pop_front();
     auto& lk = scene.world.linker();

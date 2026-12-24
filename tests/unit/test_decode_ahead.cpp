@@ -133,9 +133,15 @@ TEST(decode_ahead_every_asset_of_the_tutorial) {
     std::vector<Object*> some(assets.meshes.begin(), assets.meshes.begin() + 4);
     for (auto* mesh : some) leaving.insert(mesh);
     animtree_decode_ahead(rt.linker, some, false);
+    animtree_decode_ahead(rt.linker, some, false);
+    CHECK_EQ(animtree_ahead_work(rt.linker).asked, 0u);
+    for (int tick = 0; tick < 3; ++tick) animtree_next_ahead(rt.linker);  // the fourth has not been handed over
     animtree_decode_ahead(rt.linker, {assets.clips.front()}, true);
+    CHECK_EQ(animtree_ahead_work(rt.linker).asked, 4u);
     animtree_remove_level(world, leaving);
-    CHECK_EQ(animtree_ahead_work(rt.linker).dropped, 4u);
+    animtree_next_ahead(rt.linker);
+    CHECK_EQ(animtree_ahead_work(rt.linker).asked, 4u);
+    CHECK_EQ(animtree_ahead_work(rt.linker).dropped, 3u);
     std::string error;
     CHECK(animtree_decoded_ahead(rt.linker, true));
     CHECK(animtree_ahead_work(rt.linker).waiting_bytes > 0);

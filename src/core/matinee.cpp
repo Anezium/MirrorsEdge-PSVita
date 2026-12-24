@@ -1055,9 +1055,21 @@ std::vector<Matinee::SkeletalTarget> Matinee::skeletal_targets(const std::string
     auto* skeletal = lk_.find_class("Engine.SkeletalMeshActor");
     if (!interp_class_ || !skeletal) return targets;
     for (size_t i = 0; i < lk_.packages().size(); ++i) {
-        if (lk_.packages()[i]->name() != level) continue;
-        for (auto* op : lk_.package_exports(i)) {
-            if (!op || !op->props || !op->is_a(interp_class_)) continue;
+        const auto& package = *lk_.packages()[i];
+        if (package.name() != level) continue;
+        // A large level has thousands of objects and a few of these actions. The class of each stands in the
+        // table of the package, so the others are not read from memory.
+        enum Answer : uint8_t { Unknown, No, Yes };
+        std::vector<uint8_t> imported(package.imports().size(), Unknown);
+        const auto& objects = lk_.package_exports(i);
+        for (size_t at = 0; at < objects.size(); ++at) {
+            auto* op = objects[at];
+            const int64_t cls = at < package.exports().size() ? package.exports()[at].class_index : 0;
+            uint8_t* known = cls < 0 && size_t(-cls) <= imported.size() ? &imported[size_t(-cls) - 1] : nullptr;
+            if (!op || (known && *known == No)) continue;
+            const bool action = op->is_a(interp_class_);
+            if (known && op->cls) *known = action ? Yes : No;
+            if (!action || !op->props) continue;
             auto* data = resolve_data(op);
             if (!data) continue;
             Play binding;

@@ -711,20 +711,27 @@ void batch_case(BatchCase mode, int binding_steps = 0) try {
         // Another thread has work between the bind of a level and its start.
         const bool at_once = mode == BatchCase::ReaderAtOnce, never = mode == BatchCase::ReaderLate;
         constexpr int visit = 11;
-        for (const int needs : {3, visit, visit + 1, visit + 7}) {
-            const auto name = needs == 3 ? first : needs == visit ? last : needs == visit + 1 ? "Escape_Off_Aud" : "Escape_Off_Lgts";
-            if (never && needs != 3) break;
+        constexpr unsigned kVisitUs = 200000;
+        // The bind takes the whole time of its visit, or leaves some for the start.
+        struct Arrival { std::string name; int needs; bool room; };
+        for (const auto& [name, needs, room] : std::vector<Arrival>{{first, 3, false}, {last, visit, false},
+                 {"Escape_Off_Aud", visit + 1, false}, {"Escape_Off_Lgts", visit + 7, false}, {"Escape_Off_LW", 3, true}}) {
+            if (never && name != first) break;
             stream.set_stock_kismet_actions(true);
             stream.set_slice_units(1u << 20);  // no level is cut by its size
-            stream.set_slice_time(at_once ? 0 : 100000);
+            stream.set_slice_time(at_once ? 0 : room ? 60 * kVisitUs : kVisitUs);
             int frame = int(stream.stats().loaded) * 1000 + 1, bound = 0, started = 0, asked = 0;
             const auto wall = std::chrono::steady_clock::now();
             stream.set_arrival_hooks({
                 [&](const Levels&) { bound = frame; },
                 [&](const Levels&) { started = frame; },
                 ignore,
-                [&](const Levels&, uint64_t) { bound = frame; return true; },
-                [&](const Levels& batch, bool begin, bool wait) {
+                [&, room = room](const Levels&, uint64_t) {
+                    bound = frame;
+                    if (!room) std::this_thread::sleep_for(std::chrono::microseconds(kVisitUs));
+                    return true;
+                },
+                [&, name = name, needs = needs](const Levels& batch, bool begin, bool wait) {
                     CHECK(batch == Levels{name} && !started);
                     CHECK_EQ(begin, !asked);
                     CHECK_EQ(wait, at_once && !begin);
@@ -739,10 +746,10 @@ void batch_case(BatchCase mode, int binding_steps = 0) try {
             }
             CHECK(stream.level_visible(name));
             const auto waited = std::chrono::steady_clock::now() - wall;
-            // The visit that would have started it is the first to find out, and the next ticks go on with it.
+            // The visit that would have started it waits, and the next ticks go on with it.
             if (at_once) CHECK_EQ(started, bound);
             else if (never) CHECK(waited > std::chrono::seconds(2) && waited < std::chrono::seconds(4));
-            else CHECK_EQ(started, bound + std::max(needs, visit));
+            else CHECK_EQ(started, bound + (room ? needs : std::max(needs, visit)));
             CHECK(stream.release_request(name));
             for (int i = 0; i < 60 && stream.level_loaded(name); ++i) stream.tick(++frame);
         }

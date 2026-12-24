@@ -7904,6 +7904,8 @@ void animtree_decode_ahead(Linker& lk, const std::vector<Object*>& assets, bool 
 
 bool animtree_decoded_ahead(Linker& lk, bool wait) { return cache(lk).ahead.settled(wait); }
 
+void animtree_next_ahead(Linker& lk) { cache(lk).ahead.next(); }
+
 AheadWork animtree_ahead_work(const Linker& lk) {
     const auto* c = find_cache(lk);
     return c ? c->ahead.work() : AheadWork{};

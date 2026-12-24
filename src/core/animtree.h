@@ -243,9 +243,12 @@ inline constexpr const char* blade_probe_clips[] = {
 void animtree_preload_particle_sockets(Linker& lk, const std::vector<Object*>& objects);
 // Asks the reader thread for clips and meshes that this level or a later one will use. The first use takes the
 // result, or decodes as before if it is not there. `soon`: a level waits for them, see animtree_decoded_ahead.
+// Else they go to the thread one by one, see animtree_next_ahead.
 void animtree_decode_ahead(Linker& lk, const std::vector<Object*>& assets, bool soon);
 // Nothing that was asked with `soon` is left to do. `wait`: come back only then.
 bool animtree_decoded_ahead(Linker& lk, bool wait);
+// Once per tick: hands over one of the assets that can wait.
+void animtree_next_ahead(Linker& lk);
 struct AheadWork;  // decode_ahead.h
 AheadWork animtree_ahead_work(const Linker& lk);
 // Decode once, sharing the tree cache even if no live component exists yet.
