@@ -214,6 +214,7 @@ struct SlideReplay {
             const auto& vertex = mesh.vertices[i];
             const int j = int(std::max_element(vertex.weight, vertex.weight + 4) - vertex.weight);
             const auto& bone = mesh.bones[vertex.bone[j]].name;
+            // No PC value: no recording has a slide just after a landing. This edge is not a proof of her pose.
             // After a landing her body dips, and a few vertices of the hips come up along the lower edge.
             const bool edge = dot(up) < -.9f * depth*tangent*544.f/960.f;
             if ((bone == "Hips" || bone.find("Spine") == 0) && !edge) ++torso;
@@ -453,6 +454,7 @@ static void sp01_slide(bool material_change) {
             if (i >= 88 && i <= 90) pad.rx = 255;
             if (i >= 89) pad.buttons = MeL2;
             if (!session.tick(pad)) throw std::runtime_error("SP01 slide tick failed");
+            // No PC value: this case checks that the emitter starts again on a new surface, not the tick of the PC.
             // The trace starts at a bone that passes under the roof at the start of the slide. It is out again by now.
             if (w.get_byte(pawn, "MovementState") != 16 || ++ticks != 14) continue;
             auto* emitter = w.get_object(pawn, "SlideEffectEmitter");
