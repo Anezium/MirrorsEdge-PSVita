@@ -311,8 +311,10 @@ public:
     // Each store of a script into a field of an object goes through here, and so does each
     // address of a field that a callee may write to. Any new form of store has to call it, see
     // the unit case watched_fields_hear_every_store.
-    void wrote(Object* owner, const Property* p) { if (p && p->watched) field_written(owner, p); }
-    [[gnu::noinline, gnu::cold]] void field_written(Object* owner, const Property* p);
+    void wrote(Object* owner, const Property* p) { if (p && p->watched) field_written(owner, p, false); }
+    // An out parameter: the function that borrows the field stores into it later, while it runs.
+    void lent(Object* owner, const Property* p) { if (p && p->watched) field_written(owner, p, true); }
+    [[gnu::noinline, gnu::cold]] void field_written(Object* owner, const Property* p, bool lent);
     MeNativeState* me_state = nullptr;  // owned by the active PC session only
 
 private:

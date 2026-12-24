@@ -153,6 +153,9 @@ Property* Struct::find_prop(Name n) const {
 }
 
 uint64_t g_linker_generation = 0;
+uint64_t g_object_generation = 0, g_class_generation = 0;
+bool departure_index_slow = std::getenv("ME_DEPARTURE_INDEX_SLOW") != nullptr;
+bool arrival_index_slow = std::getenv("ME_ARRIVAL_INDEX_SLOW") != nullptr;
 namespace {
 Collector g_collector = Collector::Indexed;
 
@@ -201,11 +204,17 @@ Linker::~Linker() {
             if (!ss->defaults.empty()) struct_destroy(ss, ss->defaults.data());
         }
     };
+    const bool owner = !shims_.empty() ||
+        std::any_of(objects_.begin(), objects_.end(), [](const Object* o) { return o != nullptr; });
     for (const auto& shim : shims_) clear(shim.get());
     for (Object* o : objects_) clear(o);
     for (Object* o : objects_) delete o;
     perf::native_slot.clear();
     ++g_linker_generation;
+    if (owner || arrival_index_slow) {
+        ++g_object_generation;
+        ++g_class_generation;
+    }
 }
 
 Class* Linker::own_class_shim(std::unique_ptr<Class> shim) {
@@ -1267,9 +1276,11 @@ void Linker::link_inner_props() {
 }
 
 // The fields World::field_stored() answers for. All are scalars of a class.
-static bool watched_field(const std::string& name) {
-    return name == "LifeSpan" || name == "bStatic" || name == "bTickIsDisabled" ||
-           name == "bSkipTickWhenZeroWeight";
+static bool watched_field(const Struct& owner, const std::string& name) {
+    if (name == "LifeSpan" || name == "bStatic" || name == "bTickIsDisabled" ||
+        name == "bSkipTickWhenZeroWeight") return true;
+    return (name == "bCollideActors" || name == "bWorldGeometry" || name == "CollisionComponent") &&
+           owner.path() == "Engine.Actor";
 }
 
 bool Linker::link_struct(Struct* s, int depth) {
@@ -1303,7 +1314,7 @@ bool Linker::link_struct(Struct* s, int depth) {
             align = std::max(align, ea);
         }
         pr->header = HeaderProperty::None;
-        pr->watched = s->kind == ObjKind::Class && watched_field(names().str(pr->name));
+        pr->watched = s->kind == ObjKind::Class && watched_field(*s, names().str(pr->name));
         const bool pc_object = pr->pk == PropKind::Object && pr->package && pr->package->summary().is_me();
         if ((pr->pk == PropKind::Class || pr->pk == PropKind::Name || pc_object) &&
             pr->outer && pr->outer->path() == "Core.Object") {
@@ -2428,6 +2439,10 @@ bool Linker::relink_detached_package(std::unique_ptr<Package> incoming, uint64_t
     last_outer_ = last_child_ = nullptr;
     ++binding_revision_;
     ++g_linker_generation;
+    if (arrival_index_slow) {
+        ++g_object_generation;
+        ++g_class_generation;
+    }
     if (exports) *exports = link.exports;
     return true;
 }
@@ -2813,9 +2828,13 @@ void Linker::clear_departed(const std::vector<std::string>& names, const ObjectS
     // Allocation pops from the back. Recycle in the exact order of serial
     // unloads, including omitted exports, even after a reload interleaves IDs.
     std::vector<uint32_t> ids;
+    bool classes = departure_index_slow;
     for (size_t n = 0; n < names.size(); ++n) {
         ids.clear();
-        for (Object* o : dead[n]) ids.push_back(o->id);
+        for (Object* o : dead[n]) {
+            ids.push_back(o->id);
+            classes |= o->kind == ObjKind::Class;
+        }
         if (at[n] != SIZE_MAX && packages_[at[n]].get() != retain) {
             const auto& omitted = links_[at[n]].omitted_ids;
             ids.insert(ids.end(), omitted.begin(), omitted.end());
@@ -2858,6 +2877,8 @@ void Linker::clear_departed(const std::vector<std::string>& names, const ObjectS
     }
     for (size_t i = 0; i < packages_.size(); ++i) packages_[i]->link_slot_ = i;
     g_linker_generation += names.size();
+    ++g_object_generation;
+    if (classes) ++g_class_generation;
     binding_revision_ += names.size();
 
     if (indexed && collector_ == Collector::Check) {

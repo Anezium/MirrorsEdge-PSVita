@@ -29,7 +29,7 @@ Every store that can give it work wakes it:
 
 All of them call `World::wake`.
 
-The linker marks the fields the tick relies on, `LifeSpan`, `bStatic` and `bTickIsDisabled` (`Property::watched`). [The animation nodes](perf-idle-anim-nodes.md) add `bSkipTickWhenZeroWeight`. A script store reports through `Vm::wrote`, a store of the engine through `World::stored`. Both end in `World::field_stored`. The decoder gives a marked field none of its short stores, so those stores carry no test.
+The linker marks the fields the tick relies on, `LifeSpan`, `bStatic` and `bTickIsDisabled` (`Property::watched`). [The animation nodes](perf-idle-anim-nodes.md) add `bSkipTickWhenZeroWeight`. [The touch gates](perf-touch-gates-counted.md) add `bCollideActors`, `bWorldGeometry` and `CollisionComponent` of the actors. A script that lends a marked field as an `out` parameter reports through `Vm::lent`. A script store reports through `Vm::wrote`, a store of the engine through `World::stored`. Both end in `World::field_stored`. The decoder gives a marked field none of its short stores, so those stores carry no test.
 
 An actor that joins or leaves the list changes the list at its place. It no longer builds the list again.
 
@@ -62,7 +62,7 @@ The unit case `world_sleeping_actor_wakes_with_every_store` compares the two wal
 
 The case `watched_fields_hear_every_store` writes the marked fields in every form, with the original and the decoded scripts: a constant, a computed value, through a context, `*=`, `+=` and `-=`, a flag, an `out` parameter of a native and of a script, `set_float` of a literal and of another name, `set_bool`, and the flags of a route search. `watched_fields_of_the_game_hear_every_store` does the same with the packages of the game, whose operands have four bytes. `matinee_property_track_reports_a_watched_field` covers a track. Thirteen mutations, one for each place that reports or that keeps a marked field out of a short store, make them fail at the form they break.
 
-A marked field is a scalar that a class declares, and the case checks that. So no store reaches it as a part of a struct, as an element of an array or in the copy of a struct.
+A marked field is a scalar or a reference that a class declares, and the case checks that. So no store reaches it as a part of a struct, as an element of an array or in the copy of a struct.
 
 ## Gain
 

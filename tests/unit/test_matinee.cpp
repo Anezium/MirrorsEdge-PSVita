@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "core/actor_collision.h"
 #include "core/checkpoint_store.h"
 #include "core/instance.h"
 #include "core/collision.h"
@@ -866,13 +867,125 @@ TEST(watched_fields_of_the_game_hear_every_store) {
     CHECK(actor);
     if (!actor) return;
     const auto at = [&](const char* name) { return actor->cls->find_prop(names().make(name)); };
-    CHECK_EQ(amrtest::watched_fields_are_scalars(f.lk), 3u);
+    CHECK_EQ(amrtest::watched_fields_are_scalars(f.lk), 6u);
     CHECK(f.lk.natives_by_index().count(184));
     amrtest::StoreForms forms{*f.vm, world, actor, f.lk.find_function(actor->cls, names().make("PostBeginPlay"))};
     CHECK_EQ(forms.width, 4);
     forms.floats(at("LifeSpan"));
     forms.bools(at("bStatic"));
+    forms.bools(at("bCollideActors"));
+    forms.bools(at("bWorldGeometry"));
+    forms.objects(at("CollisionComponent"));
     forms.unwatched(at("NetPriority"), at("bCollideWorld"));
+}
+
+// The touch check looks at the flags of the actors again only after a store into
+// one of them. Touch checks of every kind of store, against a scan of all actors.
+TEST(touch_check_of_the_game_hears_every_store) {
+    const auto* root = configured_dir("ME_CAMPAIGN_PLAIN");
+    if (!root) { amrtest::skip("set ME_CAMPAIGN_PLAIN to unpacked game data"); return; }
+    Fixture f;
+    std::string err;
+    for (auto name : {"Core", "Engine"}) {
+        auto package = Package::load_file(std::string(root) + "/" + name + ".upk", &err);
+        if (!package) throw std::runtime_error(err);
+        f.lk.add_package(std::move(package));
+    }
+    if (!f.load({})) { CHECK(false); return; }
+    auto& w = *f.world;
+    actor_collision_reset();
+    actor_collision_bind(f.lk);
+    w.configure_touch_broadphase(TouchBroadphaseMode::On);
+    auto* pawn = w.spawn(f.lk.find_class("Engine.Scout"), nullptr, {}, {}, {}, nullptr, nullptr);
+    auto* other = w.spawn(f.lk.find_class("Engine.Trigger"), nullptr, {}, {}, {}, nullptr, nullptr);
+    CHECK(pawn && other);
+    if (!pawn || !other) return;
+    auto* cylinder = w.get_object(other, "CollisionComponent");
+    CHECK(cylinder);
+    w.set_bool(pawn, "bCollideActors", true);
+    w.set_bool(other, "bCollideActors", false);
+    w.set_bool(other, "bWorldGeometry", false);
+    const auto touches = [&] {
+        tick_actor_collision(w, pawn);
+        const auto now = actor_contacts(w, pawn).touching;
+        return std::find(now.begin(), now.end(), other) != now.end();
+    };
+    CHECK(!touches());
+    CHECK(!touches());
+    const auto at = [&](const char* name) { return other->cls->find_prop(names().make(name)); };
+    amrtest::StoreForms forms{*f.vm, w, other, f.lk.find_function(other->cls, names().make("PostBeginPlay"))};
+    const auto let = [&](const char* name, bool on) {
+        forms.t(EX_LetBool).t(EX_BoolVariable).instance(at(name)).t(on ? EX_True : EX_False);
+        auto fn = forms.function();
+        uint8_t parms[64]{};
+        f.vm->call(other, fn.get(), parms);
+    };
+    for (const bool engine : {false, true}) {
+        const auto set = [&](const char* name, bool on) {
+            if (engine) w.set_bool(other, name, on);
+            else let(name, on);
+        };
+        set("bCollideActors", true);
+        CHECK(touches());
+        set("bWorldGeometry", true);
+        CHECK(!touches());
+        set("bWorldGeometry", false);
+        CHECK(touches());
+        set("bCollideActors", false);
+        CHECK(!touches());
+    }
+    // No component and no size of its own: nothing to touch until it gets one.
+    w.set_bool(other, "bCollideActors", true);
+    CHECK(touches());
+    for (const char* name : {"CollisionCylinder", "CylinderComponent"})
+        if (at(name)) w.set_object(other, name, nullptr);
+    w.set_object(other, "CollisionComponent", nullptr);
+    CHECK(!touches());
+    w.set_object(other, "CollisionComponent", cylinder);
+    CHECK(touches());
+    // A checkpoint puts the fields back without a store that anyone sees.
+    const auto* flag = at("bCollideActors");
+    w.set_bool(other, "bCollideActors", false);
+    CHECK(!touches());
+    bool_set(flag, other->props + flag->offset, true);
+    w.restore_checkpoint_clock(7, 1.);
+    CHECK(touches());
+    w.set_bool(other, "bCollideActors", false);
+    CHECK(!touches());
+
+    // An actor that joins the list is watched from then on. Nobody reports a move.
+    auto* late = w.spawn(f.lk.find_class("Engine.Trigger"), nullptr, {}, {9000.f, 0.f, 0.f}, {}, nullptr, nullptr);
+    CHECK(late);
+    if (!late) return;
+    CHECK(!touches());
+    w.set_vec(late, "Location", {});
+    CHECK(!touches());
+    const auto now = actor_contacts(w, pawn).touching;
+    CHECK(std::find(now.begin(), now.end(), late) != now.end());
+
+    // A function that borrows the flag reports it before it stores. A check in between must not settle it.
+    auto* lend = f.lk.find_function(other->cls, names().make("PlayerCanSeeMe"));
+    CHECK(lend);
+    if (!lend) return;
+    static World* world;
+    static Object* walker;
+    world = &w, walker = pawn;
+    CHECK(f.vm->register_native("Engine.Actor.PlayerCanSeeMe", [](Vm& vm, Frame& frame, Object*, uint8_t*) {
+        uint32_t unused = 0;
+        Property* lent = nullptr;
+        auto* out = vm.get_ref(frame, reinterpret_cast<uint8_t*>(&unused), &lent);
+        vm.finish(frame);
+        CHECK(lent != nullptr);
+        tick_actor_collision(*world, walker);
+        if (lent) bool_set(lent, out, true);
+    }));
+    forms.t(EX_FinalFunction).object(lend).t(EX_BoolVariable).instance(flag).t(EX_EndFunctionParms);
+    auto fn = forms.function();
+    uint8_t parms[64]{};
+    f.vm->call(other, fn.get(), parms);
+    CHECK(w.get_bool(other, "bCollideActors"));
+    CHECK(touches());
+    actor_collision_reset();
 }
 
 // The door of a cabin opens while the cabin goes up and turns. Its track starts from
