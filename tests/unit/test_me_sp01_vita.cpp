@@ -7782,21 +7782,39 @@ TEST(me_flight_policemen_turn_at_the_speed_of_their_template) {
 
     // His turns while she runs around him: 60000/30 in a tick, 45000/30 before.
     int full = 0, slow = 0;
+    // He leans into the turn, as in all the 694 ticks with a lean of two recordings of the PC.
+    // OldYaw is his yaw at the time of the lean; he can turn again later in the tick.
+    int leans = 0, outward = 0;
+    auto lean_yaw = [&](Object* bot) {
+        int32_t yaw = 0;
+        std::memcpy(&yaw, bot->props + w.prop_of(bot, "OldYaw")->offset, sizeof yaw);
+        return yaw;
+    };
     game.enter();
-    std::map<Object*, int> before;
+    std::map<Object*, int> before, leaned;
     for (int tick = 0; tick < 120; ++tick) {
-        for (auto* bot : squad) before[bot] = w.is_live(bot) ? w.get_rot(bot, "Rotation").yaw : 0;
+        for (auto* bot : squad) {
+            before[bot] = w.is_live(bot) ? w.get_rot(bot, "Rotation").yaw : 0;
+            leaned[bot] = w.is_live(bot) ? lean_yaw(bot) : 0;
+        }
         game.ticks(1);
         for (auto* bot : squad)
             if (w.is_live(bot)) {
                 const int turn = std::abs(int(int16_t(w.get_rot(bot, "Rotation").yaw - before[bot])));
                 full += turn == 2000;
                 slow += turn == 1500;
+                const int left = int16_t(leaned[bot] - lean_yaw(bot));
+                const float lean = w.get_float(bot, "CurveSteepness");
+                leans += left && lean != 0.f;
+                outward += left && lean != 0.f && (left > 0) != (lean > 0.f);
             }
     }
     std::printf("    %d turns of 2000 in 1/30 s, %d of 1500\n", full, slow);
     CHECK(full > 10);
     CHECK(slow < 3);  // the end of a turn can have any length
+    std::printf("    %d ticks with a lean, %d to the outside\n", leans, outward);
+    CHECK(leans > 10);
+    CHECK_EQ(outward, 0);
 
     auto* manager = w.get_object(w.get_object(squad.front(), "myController"), "AIManager");
     auto* player = game.pawn();
