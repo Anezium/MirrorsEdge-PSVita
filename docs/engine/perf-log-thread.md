@@ -3,7 +3,7 @@ title: Write the log on another thread
 kind: perf
 scope: engine
 status: vita-measured
-commits: [af3d4643, a72d86fe, 2e98745d, 29bb735c]
+commits: [af3d4643, a72d86fe, 2e98745d, 29bb735c, 88bd0e59]
 files: [src/core/card_writer.cpp, src/core/card_writer.h, src/vita/me_main.cpp, src/automation/vita_route.h, src/automation/me_route.h, src/automation/report.h, tests/unit/test_me_save_hud.cpp]
 games: [Mirror's Edge]
 ---
