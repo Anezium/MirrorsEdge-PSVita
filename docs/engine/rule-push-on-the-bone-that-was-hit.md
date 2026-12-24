@@ -3,7 +3,7 @@ title: A dead policeman is pushed at the bone that was hit
 kind: rule
 scope: game
 status: host-proven
-commits: [COMMIT]
+commits: [aa00c4f6]
 files: [src/core/me_ragdoll.cpp, src/core/me_ragdoll.h, src/core/animtree.cpp, src/core/animtree.h, src/core/me_sp01.cpp, src/core/natives_engine.cpp, tests/unit/test_me_sp01_kismet_ai.cpp]
 games: [Mirror's Edge]
 ---

@@ -165,7 +165,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 187)
+## Behaviour of the original engine (`rule`, 189)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -269,6 +269,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A bump is told by the move, and to the controller first](rule-bump-asks-the-controller.md) | game | host-proven | A policeman whom Faith touched did nothing about it. |
 | [A chain of script actions runs to its end in the tick it starts](rule-script-chains.md) | game | host-proven | Doors, lifts, films and arrivals started one to three ticks later than on the PC, one tick for each link of the script. |
 | [A colleague who stands on a node holds it, and one metre is near enough](rule-policeman-taken-place.md) | game | host-proven | A policeman sent to a node where a colleague already stood pushed against him until his order timed out. |
+| [A dead policeman is pushed at the bone that was hit](rule-push-on-the-bone-that-was-hit.md) | game | host-proven | The body of a policeman who was shot fell as if every bullet had hit the middle of it. |
 | [A factory sets its policeman up over eleven hidden ticks](rule-factory-bot-setup.md) | game | host-proven | Plaza, end of chapter 1. |
 | [A fresh TdActorFactoryAI spawn resolves the default template to Assault](rule-default-assault.md) | game | host-proven | At 01bPlaza_Tunnels six officers spawned without weapons. |
 | [A guard who chases her starts the move of his link, and takes a run-up](rule-the-links-of-a-runner.md) | game | host-proven | The runners who chase Faith (TdBotPawn_PursuitCop) go over the roofs of chapters 6 and 8 on links that hold a move. |
@@ -349,6 +350,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The steps of a run along a wall](rule-steps-of-a-wall-run.md) | game | host-proven | In a long frame Faith ran along a wall for one step more than on the PC. |
 | [The time a policeman gets for a move comes from its length and his speed](rule-policeman-move-time.md) | game | host-proven | A policeman with no wanted speed, or one that flies or swims, got a wrong time before his move was given up. |
 | [The turn of a policeman's legs keeps the signs of the PC](rule-policeman-legs-zeros.md) | game | host-proven | The matrix that turns the legs under the body had zeros with another sign than on the PC. |
+| [The tutorial has the same rules as the chapters](rule-one-set-of-rules-for-every-level.md) | game | host-proven | Some Kismet actions did nothing in the tutorial and worked in every chapter. |
 | [The walk of one tick, piece by piece](rule-walk-of-a-tick.md) | game | host-proven | The walk splits a tick into pieces of 0.05 s and looks for the floor after each. |
 | [The zip line sweeps the full box of the player](rule-zip-line-sweeps-the-full-box.md) | game | host-proven | At the end of a cable the player hung 8.8 units inside the wall and fell along it from there. |
 | [What a link costs a policeman who looks for a way](rule-link-cost-guards.md) | game | host-proven | A policeman could choose another way than on the PC when floors, cover or colleagues count. |
