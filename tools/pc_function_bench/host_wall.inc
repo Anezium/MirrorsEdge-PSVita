@@ -127,7 +127,7 @@ const pcbench::Register floor("valid_floor", [](Bench& b) {
         b.loose("event.traces") = uint32_t(world->traces);
     };
 });
-const pcbench::Register drop("falling", [](Bench& b) {
+std::function<void()> any_fall(Bench& b) {
     auto world = std::make_shared<CannedWorld>(b);
     set_collision_world(world.get());
     auto* pawn = b.object("self");
@@ -138,7 +138,7 @@ const pcbench::Register drop("falling", [](Bench& b) {
     return [&b, world, pawn] {
         const Name slide = names().make("SlideOffLedge");
         world->moves = world->traces = 0;
-        world->actor = b.object("thing");
+        world->actor = b.object(b.has("meets") && b.loose("meets") ? "other" : "thing");
         world->component = b.object("solid");
         b.world.set_float(b.world.linker().find_class("TdGame.TdMove_Landing")->cdo, "HardLandingHeight", b.world.get_float(b.object("landing"), "HardLandingHeight"));
         b.world.clear_timer(pawn, slide, pawn);
@@ -148,6 +148,33 @@ const pcbench::Register drop("falling", [](Bench& b) {
         b.loose("event.moves") = uint32_t(world->moves);
         b.loose("event.traces") = uint32_t(world->traces);
         b.loose("event.timer") = b.world.is_timer_active(pawn, slide, pawn);
+    };
+}
+const pcbench::Register drop("falling", any_fall);
+const pcbench::Register guard_drop("bot_falling", any_fall);
+const pcbench::Register landing("landing", [](Bench& b) {
+    auto world = std::make_shared<CannedWorld>(b);
+    set_collision_world(world.get());
+    auto* pawn = b.object("self");
+    b.on_event = [&b, pawn](const std::string& name) {
+        if (b.loose("stops") == (name == "NotifyLanded" ? 1u : name == "Landed" ? 2u : 9u)) b.world.set_byte(pawn, "Physics", uint8_t(b.loose("becomes")));
+    };
+    // The bench answers a script that says yes or no without telling on_event.
+    b.heard = [&b](const std::string& name, Object*, const Bench::Write&) {
+        if (name == "NotifyLanded") b.on_event(name);
+    };
+    return [&b, world, pawn] {
+        world->moves = world->traces = 0;
+        SweepHit hit;
+        hit.actor = b.object("thing");
+        hit.normal = vector(b, "normal");
+        auto& info = g_pawn_info[pawn];
+        auto& count = *reinterpret_cast<int32_t*>(pawn->props + b.world.prop_of(pawn, "FailedLandingCount")->offset);
+        info.failed_landings = count;
+        TdPhysics td{b.world, pawn, pawn_shape(b.world, pawn), info};
+        td.landed(hit, b.number("left"), int(b.loose("iteration")));
+        count = info.failed_landings;
+        b.loose("event.traces") = uint32_t(world->traces);
     };
 });
 const pcbench::Register flight("flight_blows", [](Bench& b) -> std::function<void()> {
