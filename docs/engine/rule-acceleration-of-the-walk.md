@@ -26,7 +26,8 @@ Read in `ATdPawn::GetWalkAcceleration` (0x012b57f0):
 The player sees no difference. The speed of a run moves by some millionths of a unit.
 
 ## Why it is safe
-The sprint shares only the unit vector and the "at rest" test, which `GetSprintAcceleration` receives from the same script.
+The sprint takes the new matrix, unit vector and "at rest" test too. `GetSprintAcceleration` (0x012bd920) starts with the
+same three on the PC.
 
 ## Proof
 The bench case `walk_acceleration` runs the whole PC function on 4,000 inputs, with 19 of 20 branches. Acceleration and
