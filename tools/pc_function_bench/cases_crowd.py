@@ -126,7 +126,7 @@ AGENT = [F('agent.AwareUpdateFrameCount', 'i', 0, 6), F('agent.VelDamping', 'f',
          F('agent.InterpZTranslation', 'f', -10, 10), F('agent.LifeSpan', 'f', **some(0)), *axes('agent.CurrentMoveTargetPos', -20000, 20000), *axes('agent.Velocity', -300, 300, far=False),
          *[F(f'agent.{x}+{4 * k}', 'i', -m, m, far=False) for x in ('Rotation', 'ToTargetRot') for k, m in enumerate((16384, 40000, 16384))],
          *axes('agent.Location', -20000, 20000), F('agent.NearestPath', 'r:path'), F('agent.SpeedBlendNode', 'r:speed', choices=[1, 1, 0]), F('agent.ActionBlendNode', 'r:action', choices=[1, 1, 0]),
-         F('agent.ActionSeqNode', 'r:clip', choices=[1, 1, 0]), F('agent.SkeletalMeshComponent', 'r:mesh', choices=[1])]
+         F('agent.ActionSeqNode', 'r:clip', choices=[1, 1, 0]), F('agent.SkeletalMeshComponent', 'r:mesh', choices=[1]), F('mesh.SkeletalMesh', 'i', choices=[0])]  # ours measures his box; the walk does not need it
 AROUND = [*[f for n, x in enumerate(OTHERS) for f in (F(f'agent.NearbyAgents[{n}]', f'r:{x}'), *axes(x + '.Location', -20000, 20000), *axes(x + '.Velocity', -300, 300, far=False))],
           *[f for n, x in enumerate(PLACES) for f in (F(f'self.AssignedMoveTargets[{n}]', f'r:{x}'), *axes(x + '.Location', -20000, 20000), F(x + '.Attraction', 'f', **some(1, 1, -1, 2, .5)), F(x + '.bAttractorEnabled', 'b', choices=[1, 1, 0]),
             F(x + '.bAttractionFalloff', 'b'), F(x + '.bActionAtThisAttractor', 'b', choices=[0, 0, 1]), F(x + '.bKillWhenReached', 'b'), F(x + '.ActionRadiusScale', 'f', **some(1, 4)), F(x + '.KillDist', 'f', **some(256, 1000)),
@@ -174,6 +174,10 @@ crowd('crowd_step_plain', 'USeqAct_CrowdSpawner::UpdateAgent, without clips for 
 MEMBERS = {'a0': 'm0', 'a1': 'm1', 'a2': 'm2', 'agent': 'm3'}
 MARKS = [c + '.Tag' for c in MEMBERS.values()] + [a + '.OverlapTag' for a in MEMBERS]
 
+# The PC reads the box in the world. Ours makes it from the box of the mesh: here with no scale, shift or turn of its own.
+SIZES = [f for x in OTHERS for scale in (f'm{x[1]}.Scale', x + '.DrawScale') for f in (F(scale, 'f', **some(1)), *axes(scale + '3D', 1, 1, **some(1)))] + \
+    [F(f'{key}+{4 * k}', 'i', choices=[0]) for x in OTHERS for key in (f'm{x[1]}.Translation', f'm{x[1]}.Rotation', x + '.PrePivot', x + '.Location', x + '.Rotation') for k in range(3)]
+
 
 def cell_of_actors(m):
     at, held = m.spans_by_label['hash'], m.spans_by_label['cell']
@@ -206,7 +210,7 @@ def around_him(v, r):
 
 CASES.append(Case('crowd_near', 0x102D620, 0x102D729, SRC + ':crowd_touches', {**{a: 'CrowdAgent' for a in MEMBERS}, **{c: 'SkeletalMeshComponent' for c in MEMBERS.values()}, **{f'k{n}': 'SkeletalMesh' for n in range(3)}},
     [*axes('at', -20000, 20000, far=False), F('radius', 'f', **some(25, 25, 80, 400)), *[f for x in OTHERS for f in (F(x + '.bCollideActors', 'b', choices=[1, 1, 1, 0]), F(f'm{x[1]}.CollideActors', 'b', choices=[1]),
-     *axes(f'm{x[1]}.Bounds.Origin', -20000, 20000, far=False), *axes(f'm{x[1]}.Bounds.BoxExtent', 0, 200, far=False))], *[F(x, 'i', choices=[0]) for x in MARKS]], [('found.' + x, 'i') for x in OTHERS],
+     *axes(f'm{x[1]}.Bounds.Origin', -20000, 20000, far=False), *axes(f'm{x[1]}.Bounds.BoxExtent', 0, 200, far=False))], *[F(x, 'i', choices=[0]) for x in MARKS], *SIZES], [('found.' + x, 'i') for x in OTHERS],
     title='FPrimitiveOctree::ActorRadiusCheck (our name)', this='hash', args=['&results', '&agent', '&at', 'radius'], host_args=[], shape=around_him, setup=cell_of_actors, after=found_members,
     refs={**{f'{c}.Owner': a for a, c in MEMBERS.items()}, **{f'{x}.SkeletalMeshComponent': f'm{x[1]}' for x in OTHERS}, **{f'm{n}.SkeletalMesh': f'k{n}' for n in range(3)}},
     blocks={'at': 12, 'hash': 0x90, 'cell': 0x40, 'results': 0x140}, readable=['at', 'cell', 'hash', 'results'], scratch={'hash': 0x90, 'results': 0x140, 0x1F65EA0: 4}, globals={0x1F65EA0: 100}, code=[(0x102C540, 0x102C7AE)],
