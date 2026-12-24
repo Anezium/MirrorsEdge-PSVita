@@ -3,7 +3,7 @@ title: The decals of a level are drawn from the pieces that its package stores
 kind: rule
 scope: engine
 status: host-proven
-commits: [a198cb01, 87b8ab71, 893fd933, 8c0e4180, a7b090d1, 82b5c96d]
+commits: [a198cb01, 87b8ab71, 893fd933, 8c0e4180, a7b090d1, 82b5c96d, acccc50d]
 files: [src/core/mesh.cpp, src/vita/decal.h, src/vita/scene_file.h, src/vita/render.cpp, src/vita/me_main.cpp, shaders/tex_decal_f.cg, shaders/tex_decal_bright_f.cg, tools/me_decal_cook.h, tools/me_sp01_cook.cpp, tools/me_cook_scene.cpp, tools/me_diffuse_material.h, tools/scene_lod_cook.h, tools/me_path_view.h]
 games: [Mirror's Edge]
 ---
@@ -46,6 +46,8 @@ corners 46 of them differed. The cook stops if the stored texture place and the 
 - PC pictures of the Office: the logo of the green floor, likeness 0.95 with and 0.86 without. Over 13 views 8 are nearer and
   5 a little further: small signs, and the cameras of the captures are about 30 pixels off.
 - `me_transfer_decal_is_pulled_as_on_the_pc`, `me_transfer_decal_on_glass_takes_the_place_of_the_glass`.
+- The short form against the exact one (`me_path_view --decals-exact 1`), 16 views of the Office and 2 of street signs: at most 14
+  steps of 255 on one channel, on average 0.18 in the worst view, more than 4 steps on 2.4 % of its pixels at most.
 - Cost, computed: 11 steps a pixel, 14 where it brightens. Office 0.19 ms of GPU on average and 0.46 at most, counted without the walls in front; at most 34 draws
   in view, 0.07 to 0.17 ms of CPU. Not measured on the console.
 - Chapters 2, 3 and 9, not cooked yet, counted from the PC files at eye height on their path nodes. Walls are ignored, so it is an

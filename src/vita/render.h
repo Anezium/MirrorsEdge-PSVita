@@ -346,7 +346,6 @@ private:
     bool scene_mips_ = true;
     bool hsr_opaque_ = false, active_hsr_ = false;
     SceGxmFragmentProgram* fragment_decal_ = nullptr;  // frame * (colour + alpha)
-    struct { Program program; SceGxmFragmentProgram* fs = nullptr; } decal_light_[2];  // on the light of the frame; 1: brightens
     std::string lightmap_format_ = "rgb9e5";
     std::string grade_mode_ = "fragment";
     float display_gamma_ = 2.2f;
@@ -367,6 +366,7 @@ private:
         const SceGxmProgram* gxm = nullptr;
         SceGxmShaderPatcherId id = nullptr;
     };
+    struct { Program program; SceGxmFragmentProgram* fs = nullptr; } decal_light_[2];  // on the light of the frame; 1: brightens
     struct Texture {
         SceGxmTexture gxm{};
         int width = 0;
