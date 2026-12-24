@@ -3509,7 +3509,7 @@ void me_fly(World& w, Object* pawn, float dt) {
 void me_fly_with_clip(World& w, Object* pawn, float dt) {
     // APawn::CalcVelocity (0x00efc460) in mode 3: the speed of the clip as it is, without friction or a highest speed.
     const auto root = take_root_motion(w, pawn, dt);
-    if (!root.accel_mode) return;
+    if (!root.accel_mode) return me_fly(w, pawn, dt);  // the clip has not moved yet in its first tick: she keeps her speed
     const auto slide = take_slide_velocity(w, pawn, dt);
     const Vec3 v{root.translation.x / dt + slide.x, root.translation.y / dt + slide.y, root.translation.z / dt + slide.z};
     w.set_vec(pawn, "Velocity", v);
