@@ -276,8 +276,16 @@ extern "C" bool __wrap__ZN3amr5World5eventEPNS_6ObjectEPKcPFvPNS_8FunctionEPhPKv
     return true;
 }
 extern "C" bool __wrap__ZN3amr5World11event_parmsEPNS_6ObjectEPKcRKSt8functionIFvPNS_8FunctionEPhEERKS5_IFvS7_PKhEEb(
-    World* world, Object* self, const char* name, const std::function<void(Function*, uint8_t*)>&,
+    World* world, Object* self, const char* name, const std::function<void(Function*, uint8_t*)>& fill,
     const std::function<void(Function*, const uint8_t*)>& after, bool) {
+    if (auto it = pcbench::current->scripts.find(name); it != pcbench::current->scripts.end()) {
+        Function* script = world->linker().find_function(self->cls, names().make(name));
+        if (!script) throw std::runtime_error(std::string("no script function ") + name);
+        std::vector<uint8_t> parms(size_t(std::max(1, script->props_size)), 0);
+        if (fill) fill(script, parms.data());
+        it->second(self, script, parms.data());
+        return true;
+    }
     pcbench::current->event(name);
     // An input "answer.NAME" is what the script says: yes or no.
     const uint32_t* answer = pcbench::current->given("answer." + std::string(name));

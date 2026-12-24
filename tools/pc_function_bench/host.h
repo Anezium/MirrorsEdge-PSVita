@@ -20,6 +20,8 @@ struct Bench {
     uint32_t& loose(const std::string& key);
     const uint32_t* given(const std::string& key) const;
     void event(const std::string& name);
+    // What stands for the script of an event, with its parameters.
+    std::map<std::string, std::function<void(amr::Object*, amr::Function*, const uint8_t*)>> scripts;
     float& number(const std::string& key) { return reinterpret_cast<float&>(loose(key)); }
 
 private:

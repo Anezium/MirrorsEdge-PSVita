@@ -801,3 +801,5 @@ case('wide_wall', 0x11EAF30, 0x11EAF4B, 'src/core/me_sp01.cpp:334', {'self': 'Td
 
 import cover_cases
 cover_cases.cases(case, {SINES: SINE_TABLE})
+import controller_cases
+controller_cases.cases(case, {SINES: SINE_TABLE})
