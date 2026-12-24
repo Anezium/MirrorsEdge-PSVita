@@ -836,6 +836,7 @@ TEST(me_ladder_flight_12037_contact_mix) {
         auto* ladder = runtime.linker.find("Escape_Intro.TheWorld.PersistentLevel.TdLadderVolume_0");
         if (!ladder || !game.pawn || !game.error.empty()) throw std::runtime_error("Flight start " + game.error);
         CHECK_EQ(ladder->export_index + 1, 12037);
+        me_keep_input_in_opening(world, "Escape_Intro_Spt.TheWorld.PersistentLevel.Main_Sequence", {"SeqAct_TdDisablePlayerInput_1"});
         if (hz == 60) {
             for (const char* cue : {"TdGame.A_Material_Footstep.Metal_Ladder._02_Female_FootStepWalk",
                                     "TdGame.A_Material_Handstep.Metal_Ladder._21_Female_HandStepSoft"})

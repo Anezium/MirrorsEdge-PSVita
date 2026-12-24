@@ -1930,7 +1930,10 @@ TEST(me_sp01_vita_continue_story) {
         }
         const auto moved = location();
         CHECK(std::hypot(moved.x - start.x, moved.y - start.y) > 1.f);
-        CHECK(story.active_checkpoint() == name);
+        // The level makes SWAT_Response active when SWAT_Response2 loads: same weight, so the script accepts it.
+        const std::string held = std::string(name) == "SWAT_Response2" ? "SWAT_Response" : name;
+        CHECK(story.active_checkpoint() == held);
+        const auto again = w.get_vec(sp01::checkpoint(w, held), "Location");
         auto* victim = pawn();
         CHECK(victim);
         if (!victim) return;
@@ -1939,9 +1942,9 @@ TEST(me_sp01_vita_continue_story) {
         for (int i = 0; i < 300 && (!pawn() || pawn() == victim); ++i) CHECK(session.tick_pad(pad));
         CHECK(pawn() && pawn() != victim);
         if (!pawn()) return;
-        CHECK_NEAR(location().x, start.x, 1.f);
-        CHECK_NEAR(location().y, start.y, 1.f);
-        CHECK(story.active_checkpoint() == name);
+        CHECK_NEAR(location().x, start.x + again.x - marker.x, 1.f);
+        CHECK_NEAR(location().y, start.y + again.y - marker.y, 1.f);
+        CHECK(story.active_checkpoint() == held);
         CHECK(!session.pending_zone_swap());
         const auto& late = audio->cold_waves();
         if (late.size() != known) throw std::runtime_error(std::string(name) + ": read late: " + late.back());
@@ -7171,9 +7174,24 @@ TEST(me_flight_a_hit_turns_her_view) {
     game.ticks(5);
     hit(facing(-1, 0, 0), 0);
     CHECK(names().make(clip().c_str()) == names().make("gethitfront"));
+    // The manager takes each tick from 0.2 (0x01265490), and a hit asks for exactly zero (0x01264410). Six ticks of 1/30
+    // leave 7e-9 in a float, so the seventh is the first that lets a bullet through.
+    game.ticks(1);
+    hit(facing(-1, 0, 0), 0);
+    CHECK(names().make(clip().c_str()) == names().make("gethitfront"));
     game.ticks(1);
     hit(facing(-1, 0, 0), 0);
     CHECK(names().make(clip().c_str()) == names().make("gethitback"));
+}
+
+// Starts a factory by hand and closes its Spawn input. The level starts the same factory a little later by
+// itself. A start of an action that runs makes no second wave, but it runs the action once more in that tick,
+// in the queue of the PC too (00e11ae0): the next man would come a tick early. The recordings have one start.
+static void start_factory_once(World& w, Object* op) {
+    CHECK(w.kismet()->activate_input(op, 0));
+    const auto off = apt::property(op, "InputLinks").element(0).field("bDisabled");
+    if (!off.property || !off.data) throw std::runtime_error("no Spawn input on " + op->path());
+    bool_set(off.property, const_cast<uint8_t*>(off.data), true);
 }
 
 // The first wave of the Plaza: where and when each policeman appears. GOG
@@ -7225,7 +7243,7 @@ TEST(me_flight_plaza_first_wave_spawns_as_on_the_pc) {
             for (auto* bot : game.policemen()) known.insert(bot);
             Object* bot = nullptr;
             int created = 0, first = 0, wave = 0;
-            CHECK(w.kismet()->activate_input(op, 0));
+            start_factory_once(w, op);
             for (int tick = 0; tick < 100 && wave < 3; ++tick) {
                 game.ticks(1);
                 for (auto* a : game.policemen()) {
@@ -8102,7 +8120,7 @@ TEST(me_flight_plaza_policemen_start_and_stop_as_on_the_pc) {
              w.linker().find_class("TdGame.SeqAct_TdActorFactory"), true))
         if (o->path() == "Escape_St1-Plaza_Spt.TheWorld.PersistentLevel.Main_Sequence.SeqAct_TdActorFactory_4") op = o;
     if (!op) throw std::runtime_error("first squad");
-    CHECK(w.kismet()->activate_input(op, 0));
+    start_factory_once(w, op);
     struct Change { int tick, move; Vec3 at; };
     std::vector<Object*> squad;
     std::vector<std::vector<Change>> seen;
@@ -8375,7 +8393,8 @@ TEST(me_flight_policemen_turn_at_the_speed_of_their_template) {
     };
     game.enter();
     std::map<Object*, int> before, leaned;
-    for (int tick = 0; tick < 120; ++tick) {
+    // In the first 4 s they mostly turn in the run (move 44, up to 3121 a tick) or strike her, so 10 s are measured.
+    for (int tick = 0; tick < 300; ++tick) {
         for (auto* bot : squad) {
             before[bot] = w.is_live(bot) ? w.get_rot(bot, "Rotation").yaw : 0;
             leaned[bot] = w.is_live(bot) ? lean_yaw(bot) : 0;
@@ -8393,7 +8412,7 @@ TEST(me_flight_policemen_turn_at_the_speed_of_their_template) {
             }
     }
     std::printf("    %d turns of 2000 in 1/30 s, %d of 1500\n", full, slow);
-    CHECK(full > 10);
+    CHECK(full > 25);
     CHECK(slow < 3);  // the end of a turn can have any length
     std::printf("    %d ticks with a lean, %d to the outside\n", leans, outward);
     CHECK(leans > 10);

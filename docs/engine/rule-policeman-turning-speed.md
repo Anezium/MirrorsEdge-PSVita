@@ -35,6 +35,8 @@ kept the default of the class.
   is of 1,452, 45,000 per second.
 - `me_flight_policemen_turn_at_the_speed_of_their_template`: the full turns of ours are of 2,000 units at 30 Hz, none of
   1,500. A vault nearby slows them to a tenth, and five seconds later the speed is back.
+  With me/guard-controller 5a051447 (three recordings of the PC, rule-guard-controller) they reach her sooner and turn more in the
+  run (move 44): 7 full turns in 4 s, 13 before. The test measures 10 s and asks for more than 25: MEASURED 33, none of 1,500.
 - `me_flight_policeman_answers_a_grenade_area`.
 - Policemen who circle, come back or spin, per 100 s of life, 8 seeds, with [the hips](rule-policeman-hips.md):
 

@@ -14,7 +14,10 @@ bool ground_sweep(World& w, Object* pawn, Vec3 from, Vec3 to, Vec3 size, uint32_
     return pcbench::Ground::sweep(from, to, size, hit);
 }
 template<class... Rest>
-bool ground_ray(Object*, Vec3 from, Vec3 to, uint32_t, RayPurpose, Rest&&...) { return pcbench::Ground::ray(from, to); }
+bool ground_ray(Object* pawn, Vec3 from, Vec3 to, uint32_t flags, RayPurpose purpose, Rest&&... rest) {
+    if (!pcbench::Ground::here()) return world_blocks(pawn, from, to, flags, purpose, std::forward<Rest>(rest)...);
+    return pcbench::Ground::ray(from, to);
+}
 }
 namespace amr {
 // There is always room at the place: the search for a free spot is another function.
