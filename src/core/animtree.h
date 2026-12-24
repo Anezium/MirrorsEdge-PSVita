@@ -54,6 +54,8 @@ extern bool reach_walk_slow;
 // Mirror's Edge, to compare: the bodies that keep the poses of before docs/engine/rule-faith-pose-nodes.md. 1 the arms
 // and legs of the first person, 2 the outer body of Faith, 4 the policemen. faith_pose_old.flag puts all three.
 extern int old_poses;
+// A/B control: the head and the eyes of a policeman keep the pose of his clip. bot_heads_off.flag, ME_BOT_HEADS_OFF
+extern bool bot_heads_off;
 
 // --- pure state helpers (unit tested) --------------------------------------
 

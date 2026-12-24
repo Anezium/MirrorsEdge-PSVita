@@ -77,6 +77,50 @@ float blink(World& w, Object* control) {
     }
 }
 
+// bot_heads_off: the angles alone, as before the look had a pose.
+void head_focus_angles(World& w, Object* focus) {
+    w.set_bool(focus, "bHasBeenUpdatedThisFrame", false);
+    auto* control = w.get_object(focus, "HeadControl");
+    auto* pawn = w.get_object(focus, "AiPawn");
+    if (!control || !w.get_bool(control, "bInitialized") || !w.is_live(pawn)) return;
+    if (!w.get_bool(focus, "bIsActivated")) {
+        w.set_rot(focus, "HeadOffset", {});
+        return;
+    }
+    Vec3 point{};
+    if (auto* actor = w.get_object(focus, "FocusActor"); actor && w.is_live(actor)) {
+        auto at = w.get_vec(actor, "Location");
+        auto offset = w.get_vec(focus, "ActorOffset");
+        point = {at.x + offset.x, at.y + offset.y, at.z + offset.z};
+    } else if (auto* player = w.get_object(focus, "FocusPlayer"); player && w.is_live(player)) {
+        point = w.get_vec(player, "Location");
+        point.z += w.get_float(player, "BaseEyeHeight");
+    } else {
+        return;
+    }
+    w.set_vec(focus, "PointOfInterest", point);
+    for (const char* key : {"EyeControl", "LeftEyeControl", "RightEyeControl"})
+        if (auto* eye = w.get_object(control, key)) w.set_vec(eye, "TargetLocation", point);
+
+    // Use eye height for the head origin so this pre-pose tick does not build
+    // a second skeletal pose. Initialize converts the template limits to UU.
+    auto at = w.get_vec(pawn, "Location");
+    at.z += w.get_float(pawn, "BaseEyeHeight");
+    const auto facing = w.get_rot(pawn, "Rotation");
+    const float dir[] = {point.x - at.x, point.y - at.y, point.z - at.z};
+    int32_t aim[3];
+    vector_to_rot(dir, aim);
+    auto limit = [&](int32_t delta, const char* low, const char* high) {
+        auto min = apt::property(focus, low).as<int32_t>(PropKind::Int);
+        auto max = apt::property(focus, high).as<int32_t>(PropKind::Int);
+        if (min > max) std::swap(min, max);
+        return std::clamp(int32_t(int16_t(delta)), min, max);
+    };
+    w.set_rot(focus, "HeadOffset", {
+        limit(aim[0] - facing.pitch, "MinPitchLimit", "MaxPitchLimit"),
+        limit(aim[1] - facing.yaw, "MinYawLimit", "MaxYawLimit"), 0});
+}
+
 // TdHeadFocusHandler.Tick (GOG 01227930, 01227270). The head and the eyes of a policeman follow an actor or the view of the
 // player. The pose measures the rest: how far the clip already turns his head from his chest.
 void head_focus(World& w, Object* focus) {
@@ -171,7 +215,7 @@ void head_focus(World& w, Object* focus) {
 void tick_head_focus(Vm& vm, Frame& frame, Object* focus, uint8_t*) {
     vm.get_float(frame);
     vm.finish(frame);
-    head_focus(*vm.world, focus);
+    (bot_heads_off ? head_focus_angles : head_focus)(*vm.world, focus);
 }
 
 void is_child_bone_of(Vm& vm, Frame& frame, Object* component, uint8_t* result) {

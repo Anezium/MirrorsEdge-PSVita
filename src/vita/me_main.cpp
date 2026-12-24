@@ -1056,6 +1056,8 @@ int main() {
         std::fprintf(file, "ME nodes_slow=%d\n", amr::nodes_slow);
         amr::old_poses = sceIoGetstat(AMR_VITA_DATA_ROOT "/faith_pose_old.flag", &mode_stat) == 0 ? 7 : 0;
         std::fprintf(file, "ME old_poses=%d faith_pose_old=%d\n", amr::old_poses, amr::old_poses != 0);
+        amr::bot_heads_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/bot_heads_off.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME bot_heads_off=%d\n", amr::bot_heads_off);
         amr::reach_walk_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/reach_walk_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME reach_walk_slow=%d\n", amr::reach_walk_slow);
         amr::ledge_order_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/ledge_order_slow.flag", &mode_stat) == 0;
