@@ -2965,6 +2965,7 @@ Vec3 me_flight(World& w, Object* pawn, Object* move, const MeZiplineStep& step, 
     return {(v.x + zone.x) * dt, (v.y + zone.y) * dt, (v.z + zone.z) * dt};
 }
 Vec3 me_normal(Vec3 v, float square) { return pc_normal(v, square); }
+float me_inv_sqrt(float square) { return pc_inv_sqrt(square); }
 Vec3 me_safe_normal(Vec3 v, bool planar) { return planar ? pc_flat_normal(v) : pc_safe_normal(v, false); }
 Vec3 me_safe_normal_zyx(Vec3 v) { return pc_safe_normal(v, true); }
 

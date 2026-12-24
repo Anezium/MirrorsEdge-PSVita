@@ -1,6 +1,7 @@
 // GOG 41238 player natives. The reflected host layouts are not the PC offsets.
 #include "me_world.h"
 #include "me_ai.h"
+#include "me_cover.h"
 #include "me_matinee.h"
 #include "me_navigation.h"
 #include "me_trace.h"
@@ -1522,8 +1523,7 @@ void td_ai_update_combat_distances(Vm& vm, Frame& f, Object* controller, uint8_t
 // 0x011e7e60 forwards to GetMaxCombatDistance of the pawn.
 void td_ai_get_combat_distance(Vm& vm, Frame& f, Object* controller, uint8_t* result) {
     vm.finish(f);
-    Object* pawn = vm.world->get_object(controller, "myPawn");
-    const float distance = pawn ? combat_distance(*vm.world, pawn, false, false) : kDefaultCombatDistance;
+    const float distance = me_bot_combat_distance(*vm.world, controller);
     if (result) std::memcpy(result, &distance, sizeof distance);
 }
 }  // namespace
@@ -1549,6 +1549,11 @@ void me_pawn_begin(World& w, Object* pawn) {
         if (a.num != count) throw VmError{"cannot allocate TdPawn speed history"};
         std::fill_n(static_cast<float*>(a.data), count, key[2] == 'T' ? interval : 0.f);
     }
+}
+
+float me_bot_combat_distance(World& w, Object* controller) {
+    Object* pawn = w.get_object(controller, "myPawn");
+    return pawn ? combat_distance(w, pawn, false, false) : kDefaultCombatDistance;
 }
 
 void me_track_player_without_team(World& w, Object* controller) {

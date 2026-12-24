@@ -28,7 +28,7 @@ void enter_octree(World& w, NavOctree& tree);
 // was stripped (Edge_p). The v536 ULevel footer preserves the first and last
 // nodes even then. Its last array contains the cross-level actor references.
 Object* level_list_start(Object* level, const std::vector<Object*>& starts,
-                         const std::unordered_set<Object*>& nodes) {
+                         const std::unordered_set<Object*>& nodes, int32_t* cover_start = nullptr) {
     auto& pkg = *level->package;
     if (level->export_index < 0 || size_t(level->export_index) >= pkg.exports().size()) return nullptr;
     const auto& ex = pkg.exports()[level->export_index];
@@ -40,12 +40,16 @@ Object* level_list_start(Object* level, const std::vector<Object*>& starts,
     for (size_t count = 0; count <= words - 5; ++count) {
         Reader r(footer.data() + (words - 5 - count) * 4, 20, false);
         const int32_t first = r.i32(), last = r.i32();
-        r.skip(8);  // cover list endpoints
+        const int32_t cover = r.i32();
+        r.skip(4);  // the last cover link
         if (r.i32() != int32_t(count) || first <= 0 || last <= 0) continue;
         for (auto* start : starts) {
             if (start->export_index + 1 != first) continue;
             for (auto* end : nodes)
-                if (end->export_index + 1 == last) return start;
+                if (end->export_index + 1 == last) {
+                    if (cover_start) *cover_start = cover;
+                    return start;
+                }
         }
     }
     return nullptr;
@@ -138,6 +142,49 @@ void link_crossings(World& w) {
     });
 }
 
+// PC 00B82C80 puts the cover links of a level before those that are there, with the links of the level in their cooked
+// order. `first` is the export number of the first one in the footer of the level: a cut chain has several starts.
+void link_covers(World& w, Object* level, const std::vector<Object*>& actors, int32_t first) {
+    auto* type = w.linker().find_class("Engine.CoverLink");
+    std::unordered_set<Object*> links, incoming;
+    for (auto* a : actors) {
+        if (!a || !type || a->outer != level || !a->is_a(type) || !w.is_live(a)) continue;
+        links.insert(a);
+        if (auto* next = w.get_object(a, "NextCoverLink")) incoming.insert(next);
+    }
+    if (links.empty()) return;
+    auto* old = w.get_object(w.world_info(), "CoverList");
+    Object *head = nullptr, *tail = nullptr;
+    const auto append = [&](Object* start) {
+        if (!links.count(start)) return;
+        if (tail) w.set_object(tail, "NextCoverLink", start);
+        else head = start;
+        for (auto* p = start; links.erase(p); p = w.get_object(p, "NextCoverLink")) tail = p;
+    };
+    for (const bool footer : {true, false})
+        for (auto* a : actors)
+            if (a && links.count(a) && !incoming.count(a) && (!footer || a->export_index + 1 == first)) append(a);
+    if (!tail) return;
+    w.set_object(tail, "NextCoverLink", old);
+    w.set_object(w.world_info(), "CoverList", head);
+}
+
+// 00B82D20: takes the removed objects out of a list of the world.
+void unlink(World& w, const ObjectSet& removed, const char* list, const char* next_field) {
+    auto* owner = w.world_info();
+    const char* field = list;
+    for (auto* p = w.get_object(owner, field); p;) {
+        auto* next = w.get_object(p, next_field);
+        if (removed.count(p)) {
+            w.set_object(owner, field, next);
+        } else {
+            owner = p;
+            field = next_field;
+        }
+        p = next;
+    }
+}
+
 // 00FA4E70. A controller drops its anchor and its whole route when one of
 // their nodes leaves, and its script goes on as if the move had ended.
 void forget_nodes(World& w, Object* bot, const ObjectSet& removed) {
@@ -181,8 +228,9 @@ void me_link_navigation(World& w, Object* level, const std::vector<Object*>& act
     for (auto* a : actors)
         if (nodes.count(a) && !incoming.count(a)) starts.push_back(a);
     if (starts.empty()) return;
+    int32_t first_cover = 0;
+    auto* head = level_list_start(level, starts, nodes, &first_cover);
     if (starts.size() > 1) {
-        auto* head = level_list_start(level, starts, nodes);
         auto first = std::find(starts.begin(), starts.end(), head);
         if (first != starts.end()) std::iter_swap(starts.begin(), first);
     }
@@ -203,6 +251,7 @@ void me_link_navigation(World& w, Object* level, const std::vector<Object*>& act
     if (tail) {
         w.set_object(tail, "nextNavigationPoint", old);
         w.set_object(w.world_info(), "NavigationPointList", starts.front());
+        link_covers(w, level, actors, first_cover);
         link_crossings(w);
         if (auto* state = w.vm().me_state) enter_octree(w, state->navigation);
     }
@@ -222,18 +271,8 @@ void me_unlink_navigation(World& w, const ObjectSet& removed) {
     });
     // 00B82D20. Unlink before VM reference cleanup would cut the chain
     // shared by the remaining levels. A batch can span several levels.
-    auto* owner = w.world_info();
-    const char* field = "NavigationPointList";
-    for (auto* p = w.get_object(owner, field); p;) {
-        auto* next = w.get_object(p, "nextNavigationPoint");
-        if (removed.count(p)) {
-            w.set_object(owner, field, next);
-        } else {
-            owner = p;
-            field = "nextNavigationPoint";
-        }
-        p = next;
-    }
+    unlink(w, removed, "NavigationPointList", "nextNavigationPoint");
+    unlink(w, removed, "CoverList", "NextCoverLink");
 }
 
 // TdBotPawn::SetAnchor (01232810) saves the full network id before the
@@ -480,9 +519,9 @@ bool me_inside_path_limits(World& w, Object* limits, Vec3 pos) {
     if (!(radius > 0.f)) return false;
     const float height = w.get_float(limits, "LimitHeight");
     const auto at = w.get_vec(limits, "Location");
-    if (height > 0.f && std::fabs(pos.z - at.z) > height) return false;
-    const float dx = pos.x - at.x, dy = pos.y - at.y;
-    return dx*dx + dy*dy < radius*radius;
+    if (height > 0.f && std::fabs(double(pos.z) - at.z) > height) return false;
+    const double dx = double(pos.x) - at.x, dy = double(pos.y) - at.y;
+    return radius > detmath::sqrt(dx*dx + dy*dy);
 }
 
 // 011E91F0. Two rays, one along each side of the pawn.

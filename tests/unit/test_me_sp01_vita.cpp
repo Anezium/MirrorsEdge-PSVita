@@ -35,6 +35,7 @@
 #include "core/kismet.h"
 #include "core/level_collision.h"
 #include "core/me_ai.h"
+#include "core/me_cover.h"
 #include "core/me_sp01.h"
 #include "core/me_trace.h"
 #include "core/me_matinee.h"
@@ -9262,4 +9263,96 @@ TEST(me_sp01_a_resumed_checkpoint_starts_the_clock_at_zero) {
     CHECK_EQ(seconds(), before);
     CHECK(session.tick_pad(idle));
     CHECK(seconds() > before);
+}
+
+// The first policeman of the Plaza goes to cover, fires from it and leaves it when she comes. The numbers are those of the
+// PC game with the same keys (recordings cover1 to cover3 of 24 Dec 2026): CoverLink_4, slot 0, taken from 1247 away; still
+// there while she stays 1150 away; he leaves with her 620 away.
+TEST(me_a_policeman_of_the_plaza_takes_cover_and_leaves_it) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Plaza");
+    FlightLift game{session};
+    auto& w = game.w;
+    w.set_bool(game.pc, "bGodMode", true);
+    int links = 0;
+    for (auto* link = w.get_object(w.world_info(), "CoverList"); link; link = w.get_object(link, "NextCoverLink")) ++links;
+    CHECK_EQ(links, 63);
+
+    game.ticks(20);
+    auto* gun = w.linker().find_class("TdSharedContent.TdWeapon_Pistol_Colt1911");
+    CHECK(gun);
+    w.event_parms(game.pawn(), "CreateInventory", [gun](Function* fn, uint8_t* parms) {
+        if (auto* p = fn->find_prop(names().make("NewInvClass"))) std::memcpy(parms + p->offset, &gun, sizeof gun);
+    });
+
+    struct Row { int tick; std::string state, link; int slot; float away; };
+    std::map<Object*, std::vector<Row>> seen;
+    const auto watch = [&] {
+        const auto her = w.get_vec(game.pawn(), "Location");
+        for (auto* a : w.actors()) {
+            if (!w.is_live(a) || !apt::is_a(a, "TdBotPawn")) continue;
+            auto* bot = w.get_object(a, "Controller");
+            auto* cover = bot ? w.get_object(bot, "CurrentCover") : nullptr;
+            if (!cover) continue;
+            auto* link = w.get_object(cover, "Link");
+            auto* state = const_cast<Vm&>(w.vm()).state_of(bot).state;
+            const auto at = w.get_vec(a, "Location");
+            Row row{game.now, state ? names().str(state->name) : "", link ? names().str(link->name) : "",
+                    apt::property(cover, "SlotIdx").as<int32_t>(PropKind::Int), std::hypot(at.x - her.x, at.y - her.y)};
+            auto& rows = seen[a];
+            if (!rows.empty() && rows.back().state == row.state && rows.back().link == row.link && rows.back().slot == row.slot) continue;
+            std::printf("    %4d %s %-24s %s/%d at %.0f %.0f, %.0f away\n", row.tick, names().str(a->name).c_str(),
+                        row.state.c_str(), row.link.c_str(), row.slot, double(at.x), double(at.y), double(row.away));
+            rows.push_back(row);
+        }
+    };
+    const auto play = [&](int count, bool forward) {
+        for (int i = 0; i < count; ++i) {
+            game.ticks(1, 0, forward);
+            watch();
+        }
+    };
+    play(30, false);
+    play(270, true);
+    const auto stopped = w.get_vec(game.pawn(), "Location");
+    std::printf("    she stands at %.0f %.0f %.0f\n", double(stopped.x), double(stopped.y), double(stopped.z));
+    play(100, false);
+
+    // Who fires from a cover now?
+    Object* cop = nullptr;
+    for (auto& [a, rows] : seen)
+        if (rows.back().state == "SubAction_FireFromCover") cop = a;
+    CHECK(cop);
+    if (!cop) return;
+    CHECK(seen[cop].back().link == "CoverLink_4");
+    CHECK_EQ(seen[cop].back().slot, 0);
+
+    // She runs at him.
+    const size_t before = seen[cop].size();
+    for (int i = 0; i < 110; ++i) {
+        const auto to = w.get_vec(cop, "Location"), from = w.get_vec(game.pawn(), "Location");
+        const Rot3 view{0, int(std::atan2(to.y - from.y, to.x - from.x)*32768.f/3.14159265f), 0};
+        w.set_rot(game.pc, "Rotation", view);
+        play(1, true);
+    }
+    CHECK(seen[cop].size() > before);
+    const auto& after = seen[cop];
+    if (after.size() > before) CHECK(after[before].away < 700.f);
+    CHECK(after.back().state.find("Cover") == std::string::npos);
+
+    std::printf("    searches %llu, slots %llu, notes %llu in %d ticks\n", (unsigned long long)me_cover_count.searches,
+                (unsigned long long)me_cover_count.slots, (unsigned long long)me_cover_count.qualities, game.now);
+    for (const auto& e : w.event_errors()) std::printf("    event-error %dx %s\n", e.second, e.first.c_str());
+    for (const auto& m : w.vm().missing_natives()) std::printf("    missing-native %s\n", m.c_str());
+    CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+
+    // The Plaza leaves: so do its places.
+    std::string why;
+    if (!session.resume_checkpoint("Start", why)) throw std::runtime_error(why);
+    CHECK(!w.get_object(w.world_info(), "CoverList"));
 }
