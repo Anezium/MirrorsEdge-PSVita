@@ -53,10 +53,8 @@ the host; 29 % of its voice samples fade or are muffled, which is far more than 
 Vita: not measured on the console yet. COMPUTED for 32 heard voices at 24 kHz, 1,600 samples per tick, 444 MHz, 0.8 instruction per cycle (a guess,
 the console decides): one channel 7.9 to 1.4 million instructions, 22 to 3.8 ms of 33.3; two channels 10.1 to 2.0 million, 28 to 5.6 ms.
 
-## Trial
-With `mixer_slow.flag` beside the data, the console takes the voice loop and the decoder of before from its start, and writes `ME mixer_slow=1`.
-It goes when the console has decided.
-
 ## Limits and reuse
 Generic. Voices that fade, are muffled, have 3 or more channels, or play Vorbis take the old loop. `amr::mixer_slow` sends
 every voice through the old loop.
+With `mixer_slow.flag` beside the data, the console takes the voice loop and the decoder of before from its start, and writes `ME mixer_slow=1`.
+It goes when the console has decided.
