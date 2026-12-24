@@ -4877,6 +4877,56 @@ TEST(me_flight_menu_frees_a_player_whom_the_lift_holds_for_good) {
     });
 }
 
+// The pause of the PC has no restart: a player whom the lift holds for good leaves for the menu and continues.
+TEST(me_flight_quit_and_continue_free_a_player_whom_the_lift_holds_for_good) {
+    std::string saved;
+    at_flight_lift([&](FlightLift& lift) {
+        auto& story = lift.session.story();
+        lift.corridor();
+        lift.enter();
+        lift.ticks(3, MeCross);
+        for (int i = 0; i < 300 && story.active_checkpoint() != "Elev_R1-St1"; ++i) lift.ticks(1);
+        lift.ticks(20);
+        story.streaming->set_slice_units(512);
+        lift.die();
+        for (int wait = 0; wait < 9000 && story.active_checkpoint() != "Avenue"; ++wait) lift.ticks(1);
+        lift.ticks(300);
+        CHECK(!lift.w.get_bool(lift.pawn(), "bAllowMoveChange"));  // held for good
+        saved = story.active_checkpoint();
+    });
+    if (saved.empty()) return;
+    CHECK(saved == "Avenue");  // DefaultGame.ini lists it, so the PC saves it
+    // She starts in the cabin and the lift goes up again. The level above comes sooner, then later than the lift.
+    for (const int units : {0, 512}) {
+        Sp01VitaSession session;
+        flight_at(session, std::getenv("ME_SP01_DATA"), std::getenv("ME_FLIGHT_STAGE"), saved);
+        if (units) session.story().streaming->set_slice_units(units);
+        FlightLift lift{session};
+        const auto held = [&] { return !lift.w.get_bool(lift.pawn(), "bAllowMoveChange"); };
+        int first = -1, last = -1, calm = 0, until = 0;
+        for (; until < 9000 && calm < 300; ++until) {
+            lift.ticks(1);
+            if (held()) first = first < 0 ? until : first, last = until;
+            calm = last >= 0 && !held() && session.story().streaming->arrivals_idle() ? calm + 1 : 0;
+        }
+        const auto from = lift.w.get_vec(lift.pawn(), "Location");
+        std::printf("    units %d: held from tick %d to %d, stopped at %d, now at %.0f %.0f %.0f\n", units, first, last, until, double(from.x),
+                    double(from.y), double(from.z));
+        CHECK(until < 9000);
+        CHECK(from.z > 3800.f);
+        lift.put(from, -16384);
+        float far = 0.f, high = from.z;
+        for (int i = 0; i < 90; ++i) {
+            lift.ticks(1, i >= 45 && i < 50 ? MeL1 : 0, true);
+            const auto at = lift.w.get_vec(lift.pawn(), "Location");
+            far = std::max(far, std::hypot(at.x - from.x, at.y - from.y)), high = std::max(high, at.z);
+        }
+        std::printf("    went %.0f, rose %.0f\n", double(far), double(high - from.z));
+        CHECK(far > 200.f);
+        CHECK(high > from.z + 30.f);  // another move than running: the lift forbids it to a held player
+    }
+}
+
 TEST(me_flight_menu_offers_the_restart_at_every_checkpoint) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
     if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
