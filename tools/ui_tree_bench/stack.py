@@ -9,13 +9,16 @@ the same, and so must the start of a game 0x0127f020, 0x0127f220, which closes t
 import pathlib, sys
 
 from bench import ENGINE, Tree, PROCESS_EVENT, PROCESS_DELEGATE
+from pc import f32
 
 OPEN, CLOSE, PAUSE, IS_ACTIVE = 0x154, 0x114, 0x1A0, 0xC237A0
 OUTER_MOST, TRANSIENT, CURSOR = 0x11020D0, 0x1101A90, 0x11E6870
 OPEN_DISK, CLOSE_DISK, DISK = 0x1B8, 0x11E6810, 0x1C4  # a slot, a function, and where the client keeps the scene
+STEP = 0x18C  # a slot of the client
+FLAGS = (1, 2, 4, 0x10, 0x20, 0x40)  # of a scene: ties, positions, navigation, styles, texts, told before the first drawing
 SOUND, FIND_NAME = 0xC30BD0, 0x1117920
 VALUES = {'SceneActivated': 'f', 'OnSceneActivated': 'of', 'OnSceneDeactivated': 'o', 'OnTopSceneChanged': 'o',
-          'ActivateBGSaturation': 'ff', 'ConditionalPause': 'f'}
+          'OnPreTick': 'rf', 'OnPostTick': 'rf', 'ActivateBGSaturation': 'ff', 'ConditionalPause': 'f'}
 
 
 def compare(path):
@@ -32,11 +35,27 @@ def compare(path):
     def who(at):
         return scenes.index(at) if at in scenes else -1
 
+    later = []
+
+    def change(place, extra):
+        """What a script may do to the list of the scenes while the program reads it."""
+        data, count = pc.read(client + 0xF8, '<II')
+        now = list(pc.read(data, '<%dI' % count)) if count > 1 else [pc.read(data, '<I')] if count else []
+        if place < count:
+            del now[place]
+        elif scenes[extra] not in now:
+            now.append(scenes[extra])
+        pc.array(client, 'UTdGameUISceneClient', 'ActiveScenes', now)
+
     def heard(name, at):
         if name in VALUES or name.startswith('Scene') or name == 'PreventClose':
             given = [pc.read(at + 4 * i, '<I') for i in range(len(VALUES.get(name, '')))]
-            text = ''.join(' %d' % (who(v) if k == 'o' else v & 1) for k, v in zip(VALUES.get(name, ''), given))
+            text = ''.join(' %d' % (who(v) if k == 'o' else v if k == 'r' else v & 1) for k, v in zip(VALUES.get(name, ''), given))
             pc.calls.append((who(pc.this()), name + text))
+        if name in ('OnPreTick', 'OnPostTick') and later:
+            later[0] -= 1
+            if later[0] == 0:
+                change(*later[1:])
         return 0
 
     table = pc.native['UUIScreenObject']['vtable']
@@ -67,6 +86,7 @@ def compare(path):
                 pc.put(at, 'UTdUIScene_LoadIndicator', 'bIsLoadingLevel', '<I', int(v[11]))
             scenes.append(at)
             pc.write(at + 0x5C, '<I', 2)  # made already
+            pc.write(at + 0x168, '<I', client)
             pc.write(at + 0x160, '<II', pc.name(v[0]), 0)
             pc.write(at + 0x1E4, '<I', int(v[1]) << 12 | int(v[2]) << 13 | int(v[3]) << 15)
             pc.write(at + 0x24C, '<B', int(v[4]))
@@ -94,6 +114,15 @@ def compare(path):
                 if flags & 0x10:
                     pc.write(client + 0x108, '<I', flags & ~0x10)
                     pc.call(pc.read(slots + PAUSE, '<I'), client)
+        elif kind == 'flags':
+            for at, bits in zip(scenes, v):
+                other = pc.read(at + 0x1E4, '<I') & ~sum(FLAGS)
+                pc.write(at + 0x1E4, '<I', other | sum(flag for k, flag in enumerate(FLAGS) if int(bits) >> k & 1))
+        elif kind == 'step':
+            order, pc.calls, done = (number + 1, *row), [], True
+            later[:] = [int(n) for n in v[1:]]
+            pc.call(pc.read(pc.read(client, '<I') + STEP, '<I'), client, f32(float(v[0])))
+            later.clear()
         elif kind == 'start':
             order, pc.calls, op = (number + 1, *row), [], pc.object('UUIAction_TdCreateGame')
             links = pc.alloc(0x58)
@@ -119,6 +148,8 @@ def compare(path):
                 mine = (int(done), *pc.calls)
             elif kind == 'disk_is':
                 mine = [who(pc.read(client + DISK, '<I'))]
+            elif kind == 'flagged':
+                mine = [sum((pc.read(at + 0x1E4, '<I') & flag != 0) << k for k, flag in enumerate(FLAGS)) for at in scenes]
             elif kind == 'stack':
                 data, count = pc.read(client + 0xF8, '<II')
                 mine = [who(pc.read(data + 4 * i, '<I')) for i in range(count)]

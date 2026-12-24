@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <utility>
 
 namespace amr::ui {
 namespace {
@@ -247,6 +248,13 @@ bool scene_active(Runtime& r, Object* scene) {  // UIScene.IsSceneActive 0x00c5f
     return false;
 }
 
+void all_below(Runtime& r, Object* o, std::vector<Object*>& out) {  // the children, then what is below each of them
+    const int32_t count = children_of(r, o).num;
+    for (int32_t i = 0; i < count; ++i) out.push_back(child_of(r, o, i));
+    for (int32_t i = 0; i < count; ++i)
+        if (auto* child = child_of(r, o, i)) all_below(r, child, out);
+}
+
 Object* scene_by_tag(Runtime& r, Name tag, Object* player) {
     const auto& list = list_of(r.client, "ActiveScenes");
     for (int32_t i = 0; i < list.num; ++i) {
@@ -393,7 +401,7 @@ void refresh_formatting(Runtime& r, Object* o) {
 }
 
 // What a scene asked for since the last time, UIScene 19C. Then the operations that take time.
-void update_scene(Runtime& r, Object* scene) {
+void update_scene(Runtime& r, Object* scene) {  // 0x00c837e0
     const auto& f = r.impl().fields;
     if (const auto& ops = r.ops(scene); ops.pre_render && !scene_flag(scene, f.pre_rendered)) {
         ops.pre_render(r, scene);
@@ -403,6 +411,13 @@ void update_scene(Runtime& r, Object* scene) {
         refresh_formatting(r, scene);
         set_scene_flag(scene, f.formatting, false);
         set_scene_flag(scene, f.positions, true);
+    }
+    if (scene_flag(scene, f.styles)) {  // 0x00c82a20
+        set_scene_flag(scene, f.styles, false);
+        std::vector<Object*> widgets;
+        all_below(r, scene, widgets);
+        for (auto* widget : widgets)
+            if (widget) restyle(r, widget);
     }
     if (scene_flag(scene, f.docking)) {
         rebuild_docking(r, scene);
@@ -502,26 +517,32 @@ void tick_game_scene(Runtime& r, Object* scene, bool top, float dt) {
     if (apt::is_a(scene, "TdUIScene_LoadIndicator")) me_tick_load_indicator(w, scene);  // 0x0129f3c0
 }
 
+void tick_scene(Runtime& r, Object* scene, float dt) {  // 0x00c55a30, 0x0129eae0
+    if (!apt::is_a(scene, "TdUIScene")) return update_scene(r, scene);
+    const auto& list = list_of(r.client, "ActiveScenes");
+    const bool top = list.num && static_cast<Object**>(list.data)[list.num - 1] == scene;
+    event_call(r, scene, "OnPreTick", {dt, top});
+    update_scene(r, scene);
+    event_call(r, scene, "OnPostTick", {dt, top});
+    tick_game_scene(r, scene, top, dt);
+}
+
+// 0x011e6b50, 0x00c2e000. A script opens and closes scenes while the list is read, and the PC goes on by number: a scene
+// behind one that closes itself waits for the next step, and one that opens is reached in this one.
 void Runtime::tick(float dt) {
-    const auto list = apt::property(client, "ActiveScenes").array();
-    std::vector<Object*> scenes(static_cast<Object**>(list.data), static_cast<Object**>(list.data) + list.num);
-    auto* disk = world.get_object(client, "DiskAccessScene");  // 0x011e6b50: last, and never the top one
-    auto* const last = scenes.empty() ? nullptr : scenes.back();
-    if (disk) scenes.push_back(disk);
     pass_time(*this, dt);
-    update_input(*this);
+    if (std::exchange(impl_->input_due, false)) update_input(*this);
     if (impl_->pause_due) tell_pause(*this);
-    for (auto* scene : scenes)  // 0x00c55a40
-        if (sequence_of(scene)) tick_widgets(*this, scene, dt);
-    for (auto* scene : scenes) {
-        const bool game = apt::is_a(scene, "TdUIScene");  // 0x0129eae0: the scenes of the game, with a call before and after
-        const bool top = scene == last;
-        if (game) event_call(*this, scene, "OnPreTick", {dt, top});
-        if (scene == disk ? disk == world.get_object(client, "DiskAccessScene") : scene_active(*this, scene)) update_scene(*this, scene);
-        if (game) event_call(*this, scene, "OnPostTick", {dt, top});
-        if (game) tick_game_scene(*this, scene, top, dt);
-    }
+    const auto& list = list_of(client, "ActiveScenes");
+    const auto at = [&](int32_t i) { return static_cast<Object**>(list.data)[i]; };
+    for (int32_t i = 0; i < list.num; ++i)  // 0x00c55a40
+        if (auto* scene = at(i); scene && sequence_of(scene)) tick_widgets(*this, scene, dt);
+    for (int32_t i = 0; i < list.num; ++i)
+        if (auto* scene = at(i)) tick_scene(*this, scene, dt);
     tick_animations(*this, dt);
+    // The sign of the disk comes last, and is never the top one.
+    if (auto* disk = world.get_object(client, "DiskAccessScene"); disk && sequence_of(disk)) tick_widgets(*this, disk, dt);
+    if (auto* disk = world.get_object(client, "DiskAccessScene")) tick_scene(*this, disk, dt);
 }
 
 Object* Runtime::focused(const Object* container, int32_t player) const {

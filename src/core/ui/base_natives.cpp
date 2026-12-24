@@ -291,8 +291,11 @@ UI_NATIVE(CanUnpauseInternalUI) {  // 0x00c1edb0
     vm.finish(f);
     if (out) put_bool(out, !interface_active(*running, 4));
 }
-// The mouse cursor and the input flags of the PC follow the scenes; here the runtime asks the scenes each time.
-UI_NATIVE(Nothing) { vm.finish(f); }
+UI_NATIVE(Nothing) { vm.finish(f); }  // the mouse cursor of the PC
+UI_NATIVE(RequestInputProcessingUpdate) {  // 0x00adb3e0
+    vm.finish(f);
+    running->impl().input_due = true;
+}
 
 UI_NATIVE(GetSceneClient) {
     vm.finish(f);
@@ -407,13 +410,6 @@ UI_NATIVE(TextureFullyStreamed) {
 UI_NATIVE(RequestFormattingUpdate) {  // 0x00c62650, 0x00c55ee0, 0x00c7c340
     vm.finish(f);
     running->request(self, Runtime::Formatting);
-}
-// 0x00c62e30: the children, then what is below each of them.
-void all_below(Runtime& r, Object* o, std::vector<Object*>& out) {
-    const int32_t count = children_of(r, o).num;
-    for (int32_t i = 0; i < count; ++i) out.push_back(child_of(r, o, i));
-    for (int32_t i = 0; i < count; ++i)
-        if (auto* child = child_of(r, o, i)) all_below(r, child, out);
 }
 // Every widget below takes the state of this one: always when it is wanted, else for a widget that says so.
 UI_NATIVE(ConditionalPropagateEnabledState) {  // 0x00c63370, 0x00c65340
@@ -564,7 +560,7 @@ void add_natives(Runtime& r) {
         {"Engine.GameUISceneClient.FindSceneByTag", FindSceneByTag},
         {"Engine.GameUISceneClient.CanUnpauseInternalUI", CanUnpauseInternalUI},
         {"Engine.GameUISceneClient.RequestCursorRenderUpdate", Nothing},
-        {"Engine.GameUISceneClient.RequestInputProcessingUpdate", Nothing},
+        {"Engine.GameUISceneClient.RequestInputProcessingUpdate", RequestInputProcessingUpdate},
         {"Engine.UIRoot.GetSceneClient", GetSceneClient},
         {"Engine.UIRoot.GetCurrentUIController", GetCurrentUIController},
         {"Engine.UIInteraction.GetPlayerIndex", PlayerIndexOfPad},

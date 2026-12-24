@@ -1119,6 +1119,8 @@ int stack(Linker& linker, uint32_t seed, int count) {
     runtime.interaction = vm.new_object(linker.find_class("TdGame.TdUIInteraction"), nullptr, names().make("Interaction"));
     std::map<const Object*, int> number;
     const auto who = [&](const Object* o) { return o && number.count(o) ? number[o] : -1; };
+    int left = 0;  // calls until a script changes the list of scenes
+    std::function<void()> change;
     runtime.impl().probe = [&](Object* o, const std::string& what, bool* result) {
         if (result) *result = true;
         if (what.rfind("On", 0) != 0 && what.rfind("Scene", 0) != 0 && what.rfind("sound", 0) != 0 &&
@@ -1128,7 +1130,13 @@ int stack(Linker& linker, uint32_t seed, int count) {
             for (const auto& arg : *runtime.impl().given)
                 if (arg.kind == ui::Arg::Flag) given += arg.number ? " 1" : " 0";
                 else if (arg.kind == ui::Arg::Reference) given += " " + std::to_string(who(arg.object));
+                else if (arg.kind == ui::Arg::Real) {
+                    uint32_t bits;
+                    std::memcpy(&bits, &arg.real, sizeof bits);
+                    given += " " + std::to_string(bits);
+                }
         std::printf("call\t%d\t%s%s\n", who(o), what.c_str(), given.c_str());
+        if ((what == "OnPreTick" || what == "OnPostTick") && left && --left == 0) change();
         return true;
     };
     for (int n = 0; n < count; ++n) {
@@ -1204,11 +1212,14 @@ int stack(Linker& linker, uint32_t seed, int count) {
         for (int step = 0; step < 14; ++step) {
             if (step == 13) start();
             auto* scene = scenes[dice(6)];
-            const uint32_t what = dice(8);
+            uint32_t what = dice(8);
+            // The game opens a copy, never a scene that is open: then the PC reads behind the end of its list.
+            if (what < 3 && ui::scene_active(runtime, scene)) what = 3;
             static const char* const kOrders[] = {"open", "open", "open", "close", "tick", "tick", "disk", "undisk"};
             // The sign of the disk is a scene of its own, which the stack does not hold.
             if (what == 6) scene = scenes[6 + dice(2)];
-            std::printf("%s\t%d\n", kOrders[what], who(scene));
+            const bool passes = (what == 4 || what == 5) && step % 2 == 0;
+            if (!passes) std::printf("%s\t%d\n", kOrders[what], who(scene));
             bool done = true;
             if (what < 3) {
                 Object* made = nullptr;
@@ -1221,8 +1232,42 @@ int stack(Linker& linker, uint32_t seed, int count) {
                 done = ui::open_disk_scene(runtime, scene, &made) && made;
             } else if (what == 7) {
                 done = ui::close_disk_scene(runtime);
-            } else if (runtime.impl().pause_due) {
-                ui::tell_pause(runtime);
+            } else if (!passes) {
+                if (runtime.impl().pause_due) ui::tell_pause(runtime);
+            } else {
+                // A step of time. After some calls the list loses a scene, or gets one more.
+                static const char* const kFlags[] = {"bUpdateDockingStack", "bUpdateScenePositions", "bUpdateNavigationLinks",
+                                                     "bRefreshWidgetStyles", "bRefreshStringFormatting", "bIssuedPreRenderCallback"};
+                const auto stand = [&](const char* kind) {
+                    std::printf("%s", kind);
+                    for (auto* one : scenes) {
+                        int bits = 0;
+                        for (int k = 0; k < 6; ++k) bits |= int(world.get_bool(one, kFlags[k])) << k;
+                        std::printf("\t%d", bits);
+                    }
+                    std::printf("\n");
+                };
+                for (auto* one : scenes)
+                    for (const char* flag : kFlags) world.set_bool(one, flag, dice(3) == 0);
+                stand("flags");
+                const float dt = float(1 + dice(400)) / 1000.f;
+                const int place = int(dice(4)), extra = int(dice(6));
+                left = int(dice(5));
+                change = [&, place, extra] {
+                    auto& list = *reinterpret_cast<ScriptArray*>(const_cast<uint8_t*>(apt::property(runtime.client, "ActiveScenes").data));
+                    auto** at = static_cast<Object**>(list.data);
+                    if (place < list.num) {
+                        std::memmove(at + place, at + place + 1, size_t(list.num - place - 1) * sizeof *at);
+                        array_resize(list, list.num - 1, sizeof(Object*));
+                    } else if (std::find(at, at + list.num, scenes[size_t(extra)]) == at + list.num) {
+                        array_resize(list, list.num + 1, sizeof(Object*));
+                        static_cast<Object**>(list.data)[list.num - 1] = scenes[size_t(extra)];
+                    }
+                };
+                std::printf("step\t%.9g\t%d\t%d\t%d\n", dt, left, place, extra);
+                runtime.tick(dt);
+                left = 0;
+                stand("flagged");
             }
             std::printf("done\t%d\ndisk_is\t%d\nstack", done, who(world.get_object(runtime.client, "DiskAccessScene")));
             const auto list = apt::property(runtime.client, "ActiveScenes").array();

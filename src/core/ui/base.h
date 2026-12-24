@@ -66,6 +66,7 @@ struct Runtime::Impl {
     // For the bench: hears every call of a script, and answers it in place of the script when it returns true.
     std::function<bool(Object* self, const std::string& what, bool* result)> probe;
     const std::vector<struct Arg>* given = nullptr;  // what the call that the probe hears was given
+    bool input_due = false;  // a script changed what a scene wants of the keys: 0x00c2ddc0 at the next step
     bool pause_due = false;  // the scenes changed: the game is told at the next step whether it must stand still
     std::set<std::string> unwritten;       // classes of operations that wait for their code
     void (*restyle)(Runtime&, Object* widget) = nullptr;  // 0x00c81910, given by the data part
@@ -218,6 +219,7 @@ void add_input(Runtime& r);
 int32_t player_count(Runtime& r);              // 0x00c2f990
 void track_players(Runtime& r, Object* o);     // the lists with one entry per player
 int32_t best_player(Runtime& r, Object* o);    // UIScreenObject.GetBestPlayerIndex
+void all_below(Runtime& r, Object* o, std::vector<Object*>& out);  // UIScreenObject.GetChildren 0x00c62e30
 Object* find_child(Runtime& r, Object* o, Name tag, bool deep);
 Object* copy_scene(Runtime& r, Object* source);  // runtime.cpp
 void own_components(Runtime& r, Object* made);   // for a widget made while the menu runs
