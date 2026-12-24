@@ -1614,13 +1614,12 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
                 const auto* current = chapter_->checkpoint(active_checkpoint());
                 if (next && next->can_follow(current)) {
                     select_checkpoint(target);
-                    // The handler of the action: SetNewCheckpoint writes the furthest checkpoint, with the counts of
-                    // the player, into the profile. Our own menus save by themselves. The PC opens the map at the place
-                    // that was asked for: the ones that we pass on the way there are not reached by the player.
                     if (active_checkpoint() == going_to_) going_to_.clear();
-                    if (menus_ && going_to_.empty())
-                        scene.world.call_with_object(target, names().make("OnTdCheckpoint"), op, "OnTdCheckpoint");
                 }
+                // Kismet then calls the handler of the action, OnTdCheckpoint: SetNewCheckpoint writes the furthest
+                // checkpoint, with the counts of the player, into the profile. The PC opens the map at the place that
+                // was asked for: the player does not reach the ones that we pass on the way there.
+                if (!going_to_.empty()) scene.world.kismet()->leave_handler_out();
             }
         }
         tutorial_action(op, pin);

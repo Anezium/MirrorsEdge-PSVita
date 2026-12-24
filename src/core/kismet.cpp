@@ -1623,6 +1623,7 @@ bool Kismet::activate_input(Object* op, int input_index) {
     ++activations_;
     ++op_class_counts_[op->cls ? op->cls->path() : "?"];
     if (trace_on_) trace("f" + std::to_string(frame_) + " activate " + op_label(op));
+    handler_out_ = false;
     if (action_observer_) action_observer_(op, input_index);
     // USequenceOp: the activated input carries bHasImpulse while the op runs
     // its Activated step (scripts such as SeqAct_Checkpoint.Activated branch
@@ -3695,7 +3696,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         // Whatever else the PC does for this class, a target with a handler gets it (00e12820).
         if (lk_.profile() == GameProfile::MirrorsEdge) {
             world_.note_native_gap(cls, "action without native code of ours", op->path());
-            dispatch_action_handlers(op);
+            if (!handler_out_) dispatch_action_handlers(op);
         }
         stop(op, "action " + cls + " is not simulated");
     }

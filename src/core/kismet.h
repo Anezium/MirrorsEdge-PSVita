@@ -113,6 +113,8 @@ public:
 
     void set_bink_backend(BinkMovieBackend* backend);
     void set_action_observer(std::function<void(Object*, int)> fn) { action_observer_ = std::move(fn); }
+    // For the observer: the handler of the action that starts now is not called. The menus use it on the way to a checkpoint.
+    void leave_handler_out() { handler_out_ = true; }
     void request_bink_skip() { bink_skip_requested_ = true; }
 
     void set_tutorial_standin(bool enabled) { tutorial_standin_ = enabled; }
@@ -587,6 +589,7 @@ private:
     std::map<std::string, int> op_class_counts_;
     std::vector<std::pair<int, std::string>> trace_lines_;
     std::function<void(Object*, int)> action_observer_;
+    bool handler_out_ = false;
     std::vector<Spawned> spawned_;
     std::vector<std::string> log_;
 };
