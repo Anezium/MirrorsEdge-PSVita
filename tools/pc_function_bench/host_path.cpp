@@ -28,6 +28,16 @@ const pcbench::Register colleague("colleague_stands", [](Bench& b) {
     return [&b] { b.loose("ret") = me_colleague_stands_at(b.world, b.object("self"), vector(b, "point")); };
 });
 #endif
+Vec3 aim_of(Vec3 (*f)(World&, Object*, Object*, Vec3, Vec3, float), Bench& b) {
+    return f(b.world, b.object("bot"), b.object("pawn"), b.world.get_vec(b.object("pawn"), "Location"), vector(b, "point"), b.number("away"));
+}
+// Before me/guard-moves the kind of the goal counted. None is a free point.
+Vec3 aim_of(Vec3 (*f)(World&, Object*, Object*, Vec3, Vec3, Object*), Bench& b) {
+    return f(b.world, b.object("bot"), b.object("pawn"), b.world.get_vec(b.object("pawn"), "Location"), vector(b, "point"), nullptr);
+}
+const pcbench::Register aim("path_aim", [](Bench& b) {
+    return [&b] { b.world.set_vec(b.object("pawn"), "aimPos", aim_of(&path_aim, b)); };
+});
 // The whole step of a policeman. Only what it asks of the scripts is kept: his fields are put back.
 const pcbench::Register step("step_scripts", [](Bench& b) {
     return [&b] {

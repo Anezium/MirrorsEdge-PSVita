@@ -1,4 +1,5 @@
 """The moves of the policemen: turning in a run, the blow, the fall, the stop. Read at the end of cases.py."""
+import numpy as np
 from cases import *
 from cases import axes, logged, BenchFailure, NAME, SINES, SINE_TABLE, case, path_cast, vector, zero
 
@@ -197,3 +198,67 @@ case('colleague_stands', 0x1247790, 0x124783B, 'src/core/me_navigation.cpp me_co
      [('ret', 'b')], title='ATdAIManager::IsPointOccupied (our name), a colleague stands there', this='manager', args=['&point', '&self'], host_args=[], ret='b', shape=neighbours, arrays={'manager.AIControllers': 3},
      refs={'manager.AIControllers[0]': 'bot0', 'manager.AIControllers[1]': 'self', 'manager.AIControllers[2]': 'bot1', 'self.AIManager': 'manager',
            **{f'bot{n}.{k}': f'pawn{n}' for n in range(2) for k in ('Pawn', 'myPawn')}}, blocks={'point': 12})
+
+
+# The wall in front of a policeman who walks.
+def notify_hit_wall(m, this, args):
+    m.log['event.NotifyHitWall'] = m.log.get('event.NotifyHitWall', 0) + 1
+    return m.log['values']['answer.NotifyHitWall']
+
+
+def move_pawn(m, this, args):
+    at = m.objects['pawn'] + m.layout.fields('TdBotPawn')['Location'][0]
+    m.uc.mem_write(at, struct.pack('<3f', *(np.float32(real(a)) + np.float32(real(b)) for a, b in zip(vector(m, at), vector(m, args[1])))))
+    return 1
+
+
+def against_wall(v, r):
+    """The wall across his way, at an angle near the limit of MinHitWall, sometimes a slope."""
+    if r.random() < .1:
+        return
+    a = r.uniform(-math.pi, math.pi)
+    b = a + r.choice((math.pi, 2 * math.pi / 3 + r.uniform(-1e-4, 1e-4), r.uniform(-math.pi, math.pi)))
+    d, up = r.uniform(1, 2000), r.choice((0., 0., r.uniform(-.6, .6)))
+    for k, (x, n) in enumerate(((math.cos(a) * d, math.cos(b)), (math.sin(a) * d, math.sin(b)), (r.choice((0., r.uniform(-300, 300))), 0.))):
+        v[f'bot.Destination+{4 * k}'] = bits(real(v[f'pawn.Location+{4 * k}']) + x)
+        v[f'normal+{4 * k}'] = bits(n * math.sqrt(1 - up * up) if k < 2 else up)
+    v['bot.MinHitWall'] = bits(-.5)
+
+
+case('hit_wall', 0xEFE520, 0xEFF102, 'src/core/movement.cpp walk_into_wall', {'pawn': 'TdBotPawn', 'bot': 'TdAIController', 'wall': 'StaticMeshActor'},
+     [*axes('normal', -1, 1, far=False), *axes('pawn.Location', -5000, 5000, far=False), *axes('bot.Destination', -5000, 5000, far=False), F('pawn.Acceleration+0', 'f', choices=[bits(0.), bits(300.), bits(300.), bits(300.)]),
+      *[F(f'pawn.Acceleration+{k}', 'f', choices=[0]) for k in (4, 8)], F('bot.MinHitWall', 'f', -1, 1, far=False), F('answer.NotifyHitWall', 'i', choices=[0, 1]), F('pawn.MaxStepHeight', 'f', choices=[bits(35.)]), F('pawn.Physics', 'y', choices=[1]),
+      F('pawn.bDirectHitWall', 'b', choices=[0, 0, 0, 1]), F('pawn.bCanCrouch', 'b', choices=[0]), F('bot.bAdjustFromWalls', 'b', choices=[0]), F('bot.bNotifyFallingHitWall', 'b'), F('wall.bWorldGeometry', 'b'), F('pawn.bDeleteMe', 'b', choices=[0])],
+     [('event.NotifyHitWall', 'i'), ('event.HitWall', 'i'), *[(f'pawn.Location+{4 * k}', 'f') for k in range(3)]],
+     title='APawn::processHitWall, a policeman who walks', this='pawn', args=['normal+0', 'normal+4', 'normal+8', '&wall', 0], host_args=[], shape=against_wall,
+     refs={'pawn.Controller': 'bot', 'bot.Pawn': 'pawn'},
+     code=[(0xFA4440, 0xFA448B), (0x4250A0, 0x4250D5), (0x48DAB0, 0x48DB0D), (0xF2DFE0, 0xF2E006), (0xB5F780, 0xB5F783), (0xB5F7A0, 0xB5F7A3), (0xB5F800, 0xB5F803)],
+     stubs={0xEF9ED0: Stub('NotifyHitWall', 4, notify_hit_wall), 0xEF9A20: Stub('HitWall', 5, logged('HitWall').answer), 0xC12050: Stub('MoveActor', 5, move_pawn), 0xFA9520: Stub('AdjustFromWall', 4, zero)}, globals={0x1FFBCA4: 0},
+     note='the move is made in an empty world; the pawn branch, the vehicles and the falling part are not asked')
+
+
+# The place he steers to.
+def on_his_leg(v, r):
+    """A leg, and he is somewhere along it, often near its end."""
+    if r.random() < .1:
+        return
+    a, length, run = r.uniform(-math.pi, math.pi), r.choice((0., r.uniform(20, 2000), r.uniform(20, 300))), real(v['pawn.AnimationRunSpeed'])
+    v['pawn.VelocityMagnitude2D'] = bits(r.choice((0., 150., run, r.uniform(0, run))))
+    along = r.choice((r.uniform(-50, length + 50), length - r.uniform(0, 400)))
+    side = r.uniform(-60, 60)
+    for f, d, e in (('point', length, 0), ('pawn.Location', along, side)):
+        for k, x in enumerate((math.cos(a) * d - math.sin(a) * e, math.sin(a) * d + math.cos(a) * e, r.uniform(-50, 50) if length else 0.)):
+            for start in ('bot.StartingLocation', 'anchor.Location'):
+                v[f'{f}+{4 * k}'] = bits(real(v[f'{start}+{4 * k}']) + x)
+    for k in range(3):
+        v[f'anchor.Location+{4 * k}'] = v[f'bot.StartingLocation+{4 * k}']
+    v['away'] = bits(math.dist(*([real(v[f'{f}+{4 * k}']) for k in range(3)] for f in ('point', 'pawn.Location'))))
+
+
+case('path_aim', 0x12349E0, 0x1234D10, 'src/core/me_path.cpp path_aim', {'pawn': 'TdBotPawn', 'bot': 'TdAIController', 'anchor': 'PathNode', 'path': 'ReachSpec', 'node': 'PathNode'},
+     [*[x for a in ('point', 'pawn.Location', 'bot.StartingLocation', 'anchor.Location') for x in axes(a, -5000, 5000, far=False)], F('away', 'f', 0, 2000, far=False), F('pawn.Anchor', 'r:anchor'), F('bot.CurrentPath', 'r:path'),
+      F('path.CollisionRadius', 'i', 30, 200, edges=[100, 101]), F('pawn.MaxLookAhead', 'i', 50, 400), F('pawn.VelocityMagnitude2D', 'f', 0, 600, far=False), F('pawn.AnimationRunSpeed', 'f', 350, 600, far=False),
+      F('bot.bFirstMoveTowards', 'b'), F('bot.bFirstDestination', 'b'), F('pawn.bRunPastNode', 'b'), F('node.bIsSkippable', 'b'), F('node.bNeedsVelocityToTrigger', 'b')],
+     [(f'pawn.aimPos+{4 * k}', 'f') for k in range(3)], title='ATdBotPawn::GetAimPos (our name), the place he steers to', this='pawn', args=['&yaw', '&point', 'away'], host_args=[], shape=on_his_leg,
+     refs={'pawn.myController': 'bot', 'bot.Pawn': 'pawn', 'bot.RouteCache[0]': 'node'}, arrays={'bot.RouteCache': 1}, blocks={'point': 12, 'yaw': 4}, code=[(0x11E7FD0, 0x11E800E), (0x116E670, 0x116E6CE)],
+     ignored={'yaw+0': 'the yaw of the way to the place, which ours takes later'}, note='ours writes the place in walk_toward')
