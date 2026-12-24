@@ -7977,11 +7977,6 @@ TEST(me_flight_policemen_look_at_her) {
         std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
         return;
     }
-    struct Look {
-        bool before = bot_heads;
-        Look() { bot_heads = true; }
-        ~Look() { bot_heads = before; }
-    } look;
     std::vector<float> eyes, heads;
     int men = 0, asked = 0;
     for (uint32_t seed = 1; seed <= 2; ++seed) {

@@ -53,12 +53,11 @@ All of it follows the machine code of the PC (GOG addresses).
 - The 67 cases of the movement pass. The cases of the policemen give the same list as before the change.
 
 ## Limits and reuse
-It is off. `bot_heads.flag` (`ME_BOT_HEADS`) turns it on. Without it only the angles are worked out: no control of the head or
-of the eyes has a pose.
+`bot_heads_off.flag` (`ME_BOT_HEADS_OFF`) brings back the angles alone: no control of the head or of the eyes has a pose.
 
-- **Why it is off**: with it, a fight goes another way. Whole Flight, with against without: the play is the same on seed 3 and on
-  the route with two deaths, but on seeds 1 and 2 Faith is at another place from about tick 14,400. The point a policeman in cover
-  sees from and the boxes that stop bullets follow the bones of the head, as on the PC. Which of them moves the fight is open.
+- **It changes a fight.** On seeds 1 and 2 of the whole Flight Faith is at another place from about tick 14,400. The point a
+  policeman in cover sees from and the boxes that stop bullets follow the bones of the head, as on the PC. The share of the
+  rounds that hit stays: Office 24.1 % with it and 24.7 % without (24 seeds), lift 34.6 % and 34.2 % (48 seeds).
 
 - The PC is at 0.02 degree where we are at 0.12. When she moves, the eyes are one tick behind her, about 0.05. The rest is not explained.
 - The side to which the yaw turns comes from the machine code alone: the men recorded on the PC turn the head too little to tell.
