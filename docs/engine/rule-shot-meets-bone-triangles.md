@@ -39,6 +39,7 @@ its mesh is loaded, not in a shot. **It moves the game, as on the PC: a riot pol
   same first root, and the inverse of the matrix is computed in double and rounded once. The PC asks D3DX for it.
 - MEASURED, unit case `me_riot_shield_stops_a_shot_from_the_front`: a policeman holds the real shield, and 56 of 56 shots, from
   both sides, meet it. A shot that asks for no triangles finds no shield.
+- MEASURED, 267 neighbour cases of the player that ran (shots, meshes, weapons, streams): 246 pass, the same 21 fail without this change.
 - READ, not measured: `TakeDamage` then takes the damage away.
 
 ## Limits and reuse
