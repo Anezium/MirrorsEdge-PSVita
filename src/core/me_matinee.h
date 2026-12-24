@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "anim.h"
+#include "pose_plan.h"
 
 namespace amr {
 class World;
@@ -14,6 +15,10 @@ class World;
 using MeGroupActors = std::map<std::string, std::vector<Object*>>;
 MeGroupActors me_group_actors(Object* op);
 Object* me_bone_parent(Object* actor);
+// USkeletalMeshComponent::UpdateTransform 0x00d1d770: what hangs on a bone of this component goes where the bone is, and
+// what hangs on that goes with it. `attached` is the Attached list of the owner. Null component: any of its components.
+bool me_place_on_bone(World& world, Object* child, const Object* component);
+void me_place_attached(World& world, const ScriptArray& attached, const Object* component, int depth = 0);
 Object* me_cast_mesh(Object* component);
 bool me_first_person_rig(const Object* mesh);
 Object* me_matinee_clip(Object* group, Name name, const Object* mesh);
@@ -57,9 +62,6 @@ public:
     float time() const { return time_; }
     bool looping() const { return looping_; }
     int bone_index(Name name) const;
-    // The local pose can already include the entire motion of its carrier.
-    // In that case both the renderer and world bone queries use the
-    // original level frame, even when Kismet has since attached the prop.
     bool mesh_matrix(World& world, Mat4& result) const;
     bool bone_transform(World& world, Name name, int space, BoneXform& out) const;
 
@@ -87,11 +89,8 @@ private:
     std::map<Object*, std::vector<Key>> tracks_;
     std::vector<BoneXform> pose_;
     std::vector<Object*> bone_children_;
-    Mat4 placed_frame_;
-    Quat placed_rotation_;
-    bool shared_motion_ = false;
-    int root_track_ = -1;
-    void follow_player_bone();
+    Property* attached_ = nullptr;
+    RootRules rules_;  // of its clip node
     const AnimSequence* sequence_ = nullptr;
     float time_ = 0;
     bool looping_ = false;

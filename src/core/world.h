@@ -343,6 +343,7 @@ private:
     friend AnimTreeRuntime* animtree_runtime_for_object(World&, Object*);
     friend void animtree_reset_component(World&, Object*);
     friend void animtree_release_world(World&);
+    friend void animtree_world_tick(World&, float, Object*);
     friend void animtree_remove_level(World&, const ObjectSet&);
     friend size_t animtree_runtime_count(const World&);
     friend bool animtree_visual_socket(World&, const Object*, Name, Vec3*, Rot3*);

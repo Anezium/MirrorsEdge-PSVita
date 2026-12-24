@@ -286,6 +286,7 @@ public:
     Object* component() const;
     Object* owner() const;
     const SkelMesh* mesh() const;
+    void place_attached();  // what hangs on its bones
     void tick(float dt);
     void reset_trace_clock();
     void clear_trace_weights();

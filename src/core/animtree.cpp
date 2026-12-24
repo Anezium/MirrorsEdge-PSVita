@@ -1433,6 +1433,7 @@ struct AnimTreeRuntime::Impl {
     ClassField grab_turn, grab_type, grab_before, grab_turn_angle, grab_sloped, wall_normal, ledge_normal;
     Property* owner_anim_controller = nullptr;
     Property* owner_forward = nullptr;
+    Property* owner_attached = nullptr;
     Property* old_movement = nullptr;
     Property* walking_state = nullptr;
     Property* weapon_state = nullptr;
@@ -1784,10 +1785,10 @@ const NodeClass& node_kinds(AnimCache& c, Object* node, const Class* control) {
     row.selector = selector_kind_of(node);
     return row;
 }
-const NodeClass& node_fields(AnimCache& c, Object* node) {
 RootProps root_props(Object* node) {
     return {prop(node, "bIgnoreRootOffset"), prop(node, "bZeroRootRotation"), prop(node, "bZeroRootTranslation")};
 }
+const NodeClass& node_fields(AnimCache& c, Object* node) {
     NodeClass& row = node_class(c, node);
     if (row.bound) return row;
     row.bound = true;
@@ -1797,8 +1798,8 @@ RootProps root_props(Object* node) {
     row.anim_seq_name = prop(node, "AnimSeqName");
     row.root_bone_option = prop(node, "RootBoneOption");
     row.root_rotation_option = prop(node, "RootRotationOption");
-    return row;
     row.root = root_props(node);
+    return row;
 }
 
 bool init_graph(AnimTreeRuntime::Impl* im) {
@@ -2272,6 +2273,7 @@ bool bind_skeleton(AnimTreeRuntime::Impl* im, Object* mesh) {
     // CustomNPC selects the body component's alternate ref skeleton from
     // the selected Head row only when the bone counts agree.
     if (!im->owner) im->owner = find_owner(*im->world, im->component);
+    im->owner_attached = im->is_me() && im->owner ? prop(im->owner, "Attached") : nullptr;
     if (get_object(im->owner, "Mesh") == im->component) {
         Object* head = get_object(im->owner, "HeadComponent");
         Object* alternate = get_object(head, "SkeletalMesh");
@@ -2426,18 +2428,18 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
             named.anim_seq_name = prop(n, "AnimSeqName");
             named.root_bone_option = prop(n, "RootBoneOption");
             named.root_rotation_option = prop(n, "RootRotationOption");
+            named.root = root_props(n);
         }
         const NodeClass& row = nodes_slow || !n->cls ? named : node_fields(*im->anim_cache, n);
-            named.root = root_props(n);
         im->node_props[ni].blend_times = row.blend_times;
         im->node_props[ni].blend_time = row.blend_time;
         im->node_props[ni].child2_weight = row.child2_weight;
         im->node_props[ni].anim_seq_name = row.anim_seq_name;
         im->node_props[ni].root_bone_option = row.root_bone_option;
         im->node_props[ni].root_rotation_option = row.root_rotation_option;
+        im->node_props[ni].root = row.root;
         if (im->td_bot || (im->td_player && im->new_poses)) {
             if (im->kinds[ni] == Kind::Sequence) {
-        im->node_props[ni].root = row.root;
                 im->node_props[ni].no_weapon_pose = prop(n, "bForceNoWeaponPose");
                 im->node_props[ni].camera_delta = prop(n, "bDeltaCameraAnimation");
             }
@@ -5063,10 +5065,10 @@ ClipInputs clip_inputs(AnimTreeRuntime::Impl* im, int ni, const SeqBinding& entr
         pose.still = turn[0] && turn[1] && turn[2];  // discarded or given away
     }
     pose.still |= im->training_root == node || in.turn;
-    if (const auto* p = im->node_props[size_t(ni)].leg_space; p && get_bool(node, "bUseLegRotationHack2"))
-        in.legs = reinterpret_cast<const float (*)[4]>(node->props + p->offset);
     const auto& root = im->node_props[size_t(ni)].root;
     pose.rules = {read_bool(node, root.from_first), read_bool(node, root.no_turn), read_bool(node, root.no_place)};
+    if (const auto* p = im->node_props[size_t(ni)].leg_space; p && get_bool(node, "bUseLegRotationHack2"))
+        in.legs = reinterpret_cast<const float (*)[4]>(node->props + p->offset);
     return in;
 }
 
@@ -6239,6 +6241,13 @@ void me_tick_controls(AnimTreeRuntime::Impl* im, float dt) {
 }
 }  // namespace
 
+// The look point on the neck of the sparring partner, the lamp of a policeman, the bag in her hand.
+void AnimTreeRuntime::place_attached() {
+    if (!impl_->owner_attached || !impl_->world->is_live(impl_->owner)) return;
+    const auto& attached = *reinterpret_cast<const ScriptArray*>(impl_->owner->props + impl_->owner_attached->offset);
+    if (attached.num) me_place_attached(*impl_->world, attached, impl_->component);
+}
+
 void AnimTreeRuntime::tick(float dt) {
     if (!init_runtime(impl_)) return;
     post_init_tree(impl_);
@@ -6309,19 +6318,8 @@ void AnimTreeRuntime::tick(float dt) {
             w.set_rot(pawn, "DesiredRotation", rotation);
         }
         impl_->playback_yaw = 0;
-        // Engine.Pawn.DoKismetAttachment +432/+554 binds the look point
-        // to the spawned sparring partner's Neck. Follow the animated
-        // bone after root motion, just as the placed Matinee actor does.
-        const auto attached = apt::property(pawn, "Attached");
-        for (int i = 0; i < attached.array().num; ++i) {
-            auto* point = attached.element(i).object();
-            if (!w.is_live(point) || !apt::is_a(point, "TdLookAtPoint") ||
-                apt::property(point, "BaseSkelComponent").object() != mesh) continue;
-            BoneXform bone;
-            if (bone_transform(w.get_name(point, "BaseBoneName"), 0, &bone.pos, &bone.rot))
-                w.set_vec(point, "Location", xform_point(bone, w.get_vec(point, "RelativeLocation")));
-        }
     }
+    place_attached();
     if (frame_observer()) {
         const int every = trace_every();
         if (every <= 0 || impl_->frame == 1 || impl_->frame % every == 0) {
@@ -8457,6 +8455,8 @@ void animtree_world_tick(World& world, float dt, Object* only) {
     }
     seen.clear();
     seen.swap(cache(world.linker()).seen_components);
+    // An actor can move after its bones did. The PC places what hangs on them each time the component moves (0x00d1d770).
+    if (!only) for (const auto& [component, tree] : world.animtree_runtimes_) tree->place_attached();
 }
 
 size_t animtree_runtime_count(const World& world) { return world.animtree_runtimes_.size(); }
