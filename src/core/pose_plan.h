@@ -335,6 +335,7 @@ struct HeadLook {
     std::vector<LidMove> lid_moves;  // with the head only: they are measured from it
     Lids lids;
     size_t eye_joint = 0;
+    mutable BoneXform unturned;      // the head before its turn, for lids that are asked for after it
     Vec3 target{};                   // in the space of the bones
     void clear() { head.head = 0, eyes.clear(), lid_moves.clear(); }
 };

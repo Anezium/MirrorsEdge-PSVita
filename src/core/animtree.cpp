@@ -5766,15 +5766,10 @@ const BoneXform* local_bones(AnimTreeRuntime::Impl* im, const BoneSet& bones) {
     };
     for (const auto& eye : im->plan.look.eyes)
         if (missing.has(eye.bone)) from_root(int(eye.bone));
-    // The lids are measured from the head before it turns, so they come with it.
     if (const auto& look = im->plan.look; look.head.head) {
         if (std::any_of(look.lid_moves.begin(), look.lid_moves.end(), [&](const auto& lid) { return missing.has(lid.bone); }))
-            missing.set(look.head.head);
-        if (missing.has(look.head.head)) {
-            from_root(int(look.head.head)), from_root(int(look.head.chest));
-            if (!look.lid_moves.empty()) from_root(int(look.eye_joint));
-            for (const auto& lid : look.lid_moves) from_root(int(lid.bone));
-        }
+            from_root(int(look.head.head)), from_root(int(look.eye_joint));
+        if (missing.has(look.head.head)) from_root(int(look.head.head)), from_root(int(look.head.chest));
     }
     for (const auto& shift : im->plan.shifts)
         for (int b = missing.has(shift.bone) ? int(shift.bone) : 0; b > 0;) {

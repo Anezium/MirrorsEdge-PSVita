@@ -414,10 +414,16 @@ void apply_controls(const std::vector<BoneShift>& shifts, const std::vector<Limb
     for (const auto& limb : limbs)
         if (!limb.before_springs && wanted(limb.hand)) limb.apply(mesh, local);
     if (look.head.head && wanted(look.head.head)) {
-        const float lift = look.lid_moves.empty() ? 0.f : look.head.lift(mesh, local, look.eye_joint, look.target);
+        look.unturned = local[look.head.head];
         look.head.apply(mesh, local);
+    }
+    if (std::any_of(look.lid_moves.begin(), look.lid_moves.end(), [&](const auto& lid) { return wanted(lid.bone); })) {
+        std::swap(look.unturned, local[look.head.head]);
+        const float lift = look.head.lift(mesh, local, look.eye_joint, look.target);
+        std::swap(look.unturned, local[look.head.head]);
         for (const auto& lid : look.lid_moves)
-            BoneShift{lid.bone, {0, lid.side * look.lids.place(lid.lower, lift), 0}, true, lid.strength}.apply(mesh, local);
+            if (wanted(lid.bone))
+                BoneShift{lid.bone, {0, lid.side * look.lids.place(lid.lower, lift), 0}, true, lid.strength}.apply(mesh, local);
     }
     for (const auto& eye : look.eyes)
         if (wanted(eye.bone)) eye.apply(mesh, local);
