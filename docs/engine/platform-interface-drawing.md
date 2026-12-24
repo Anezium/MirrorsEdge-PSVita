@@ -43,6 +43,7 @@ that the GPU gets, against the same list drawn with the rule of the PC (0x01047e
 | options from the pause | 6 and the veil | 157 | 512 KB | 0.07 |
 | main menu | 9 | 94 | 512 KB | 0.21 |
 | audio, video, game | 7 to 10 | 185 to 233 | 512 KB | 0.02 |
+| title page (TdStart) | 2 | 57 | 512 KB | 0.08 |
 | controls | 14 | 684 | 512 KB | 0.10 |
 | objectives, bonuses | 14 and 9 | 274 and 84 | 1 MB | 0.20 |
 
@@ -61,5 +62,4 @@ Any game of the engine: the pack is keyed by the path of the texture, the list o
 - `ui_column_f` and `ui_veil_f` are not compiled to GXP: that needs a run of `shaders/tool`. Until then columns and veil are not drawn.
 - Nothing was seen on the console. To watch there: the time of the first page (10 reads, 0.5 MB) and the cost of the two programs.
 - The PC also blurs the menu during the first eighth of a second of that fade. That is left out: it needs a copy of the picture.
-- TdStartScreen gives no rectangle on the host, before and after this work: not looked at yet.
 - The game does not open the scenes yet.
