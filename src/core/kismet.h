@@ -102,6 +102,7 @@ public:
         float start = 0.f, duration = 0.f, priority = 0.f;
         bool manual_wrap = false;
         Object* source = nullptr;
+        bool translation = false;  // shown with the subtitles off as well
     };
     const Subtitle* subtitle() const;
     bool subtitles_forced_off() const;
