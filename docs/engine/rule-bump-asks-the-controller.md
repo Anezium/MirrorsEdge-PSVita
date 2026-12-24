@@ -37,7 +37,18 @@ The bump can run script, so the walk starts another batch of sweeps after it, as
 ## Proof
 `me_bump_asks_the_controller_first` lets Faith fall against a policeman. He hears of it before she does, and his own
 `Bump` only runs when his controller says false. Before the change the list was empty. A wall of brushes tells nobody: the
-PC gives it the `WorldInfo`, which is world geometry. Not played yet.
+PC gives it the `WorldInfo`, which is world geometry.
+
+MEASURED on the PC, events of the two recordings of a person in reports/pc-human-1224 (`Start` is the session of 22 Dec
+20:28, `After_Office` the test of 23:57). They show `Bump` and `HitWall` in one tick, `Bump` first:
+
+| Move | Recording and first tick | Events of the contact |
+|---|---|---|
+| Barge of a door | `Start` 10631 and 16412, `After_Office` 2068 | `Bump+Bump+HitWall` |
+| Kick in the air | `Start` 10583, `After_Office` 1973 | `Bump+HitWall` |
+| Barge in the air | `Start` 5013 | `Bump+HitWall` |
+
+Open: nobody has played these tapes on our side since this change. They are the check of the barge and of the kick. Not played yet.
 
 ## Limits and reuse
 The moves that do not go through `TdPhysics::move`, such as the climbs and the zip line, still send no bump.
