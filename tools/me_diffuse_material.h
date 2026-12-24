@@ -419,6 +419,28 @@ struct Compiler {
         return settings.runner == 0;
     }
 
+    // The screens on the walls change their picture with the time, through a Cosine. Those materials, and no other,
+    // are baked as they are at the time 0: one of their pictures, not a mix.
+    std::optional<bool> screen;
+    bool is_screen() {
+        if (!screen) {
+            screen = false;
+            const auto list = apt::property(inputs.base,"Expressions");
+            for (int i = 0; i < list.array().num; ++i)
+                if (auto* e = list.element(i).object(); e && apt::type_name(e) == "MaterialExpressionCosine") screen = true;
+        }
+        return *screen;
+    }
+    // The value of a register that holds one number everywhere.
+    std::optional<float> number_of(int id) const {
+        const auto& n = p.code[id];
+        if (n.op == Op::Constant) return n.value[0];
+        if (n.op != Op::Multiply && n.op != Op::Add) return {};
+        const auto a = number_of(n.a), b = number_of(n.b);
+        if (!a || !b) return {};
+        return n.op == Op::Add ? *a + *b : *a * *b;
+    }
+
     static float number(Object* o, const char* key, float fallback = 0) {
         return apt::property(o,key).as<float>(PropKind::Float,fallback);
     }
@@ -571,6 +593,17 @@ struct Compiler {
             // Equal expressions with different pin masks are not identical.
             if (a == b) return a;
             return p.emit({Op::Lerp,a,b,pin(e,"Alpha",.5f)});
+        }
+        if (type == "Time" && !live && is_screen()) {
+            trace << "=0";
+            return p.constant(0);
+        }
+        if ((type == "Sine" || type == "Cosine") && !live && is_screen()) {
+            // Nothing else than the time may move it: a wave over the surface is not one picture.
+            if (const auto x = number_of(pin(e,"Input"))) {
+                const float period = number(e,"Period",1), angle = period > 0 ? *x * 6.28318531f / period : *x;
+                return p.constant(type == "Sine" ? std::sin(angle) : std::cos(angle));
+            }
         }
         if (type == "SquareRoot")
             return p.emit({Op::Power,pin(e,"Input"),p.constant(.5f)});
