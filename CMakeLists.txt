@@ -216,7 +216,7 @@ target_sources(amr_core PRIVATE src/core/me_runtime.cpp src/core/me_world.cpp sr
 # The interface of the PC game: base_*, data_* and widget_* files.
 file(GLOB AMR_UI_SOURCES CONFIGURE_DEPENDS "src/core/ui/*.cpp")
 target_sources(amr_core PRIVATE ${AMR_UI_SOURCES})
-target_sources(amr_core PRIVATE src/core/me_ladder.cpp)
+target_sources(amr_core PRIVATE src/core/me_ladder.cpp src/core/crowd.cpp)
 target_sources(amr_core PRIVATE src/core/me_swing.cpp src/core/me_zipline.cpp)
 if(NOT AMR_VITA)
   target_sources(amr_core PRIVATE src/core/script_profile.cpp)
@@ -265,7 +265,7 @@ endif()
 set(AMR_SKIN_WORKERS 3 CACHE STRING "Skin participants including main (1..3)")
 add_library(amr_skin STATIC src/vita/skin_workers.cpp)
 target_sources(amr_skin PRIVATE src/vita/frame_pipeline.cpp src/vita/frame_probe.cpp src/vita/skin_kernel.cpp
-               src/vita/me_mesh_level.cpp)
+               src/vita/me_mesh_level.cpp src/vita/me_crowd_draw.cpp)
 target_link_libraries(amr_skin PUBLIC amr_core)
 target_compile_definitions(amr_skin PUBLIC AMR_SKIN_WORKERS=${AMR_SKIN_WORKERS})
 if(AMR_VITA)
@@ -294,7 +294,7 @@ if(AMR_VITA)
   endif()
   set(vita_scene_sources src/vita/scene_app.cpp src/vita/render.cpp src/vita/particle_render.cpp
     src/vita/scene_file.cpp src/vita/camera.cpp src/vita/npc_light.cpp src/vita/npc_cull.cpp
-    src/vita/skin_ring.cpp src/vita/gpu_timing.cpp src/vita/scene_batch.cpp src/vita/render_light.cpp src/vita/render_hit.cpp)
+    src/vita/skin_ring.cpp src/vita/crowd_render.cpp src/vita/gpu_timing.cpp src/vita/scene_batch.cpp src/vita/render_light.cpp src/vita/render_hit.cpp)
   if(ME_VITA)
     set(vita_app me_vita)
     add_executable(me_vita src/vita/me_main.cpp ${vita_scene_sources})

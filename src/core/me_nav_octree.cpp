@@ -47,6 +47,7 @@ void NavOctree::remove(const ObjectSet& nodes) {
         list.erase(std::remove_if(list.begin(), list.end(), [&](const Entry& e) { return nodes.count(e.node); }),
                    list.end());
     }
+    changed();
 }
 
 size_t NavOctree::size() const {

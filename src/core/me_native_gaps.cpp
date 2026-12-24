@@ -27,7 +27,6 @@ constexpr Gap kTicks[] = {
     {"TdGhostManager", "Tick", 0x011BC890, "the recording of a time trial ghost"},
     {"DecalManager", "TickSpecial", 0x00FC3940, "the lifetime of decals"},
     {"PortalTeleporter", "TickSpecial", 0x00F9A9D0, "sight through the portal"},
-    {"CrowdAgent", "performPhysics", 0x00FC0240, "the walk of a crowd member"},
     {"RB_Thruster", "Tick", 0x00EA0DF0, "the thrust on a rigid body"},
     {"RB_RadialForceActor", "TickSpecial", 0x00EA7360, "the force on rigid bodies"},
     {"RB_CylindricalForceActor", "TickSpecial", 0x00EA8250, "the force on rigid bodies"},

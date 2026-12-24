@@ -18,10 +18,13 @@
 #include <string>
 #include <vector>
 
+#include "vita/me_crowd_draw.h"
 #include "core/actor_collision.h"
 #include "core/animtree.h"
+#include "core/crowd.h"
 #include "core/kismet.h"
 #include "core/me_ai.h"
+#include "core/mesh.h"
 #include "core/me_bot_motion.h"
 #include "core/me_campaign.h"
 #include "core/me_navigation.h"
@@ -36,8 +39,12 @@
 #include "me_opening_locks.h"
 #include "test.h"
 #include "vita/me_sp01_vita.h"
+#include "suite_fixture.h"
 
 using namespace amr;
+
+// The people of the streets are off in the game while nobody draws them. Each case of this program has them.
+static amrtest::EachCase with_crowds([] { crowd_on = true; });
 
 namespace {
 
@@ -5406,4 +5413,333 @@ TEST(me_campaign_walks_out_of_the_unit_beside_the_pipes) {
     test_switch::exit_per_triangle = false;
     CHECK(!out);
 #endif
+}
+
+// Who starts the people of chapter 1. The street of the start and the plaza have them as soon as their level is
+// there. The station has nobody until the player touches its triggers, and never everybody at once.
+TEST(me_sp01_kismet_ai_flight_crowd_starts) {
+    const auto spawned = [](World& w, const char* package, std::vector<int> only) {
+        int people = 0;
+        auto* type = w.linker().find_class("Engine.SeqAct_CrowdSpawner");
+        for (auto* o : w.linker().objects()) {
+            if (!o || !o->cls || !o->props || !o->is_a(type) || !o->package || o->package->name() != package) continue;
+            const auto path = o->path();
+            const int number = std::atoi(path.c_str() + path.rfind('_') + 1);
+            if (!only.empty() && std::find(only.begin(), only.end(), number) == only.end()) continue;
+            const auto list = apt::property(o, "SpawnedList");
+            for (int i = 0; i < list.array().num; ++i) people += w.is_live(list.element(i).object());
+        }
+        return people;
+    };
+    const auto spawning = [](World& w, const char* package) {
+        int on = 0;
+        auto* type = w.linker().find_class("Engine.SeqAct_CrowdSpawner");
+        for (auto* o : w.linker().objects())
+            if (o && o->cls && o->props && o->is_a(type) && o->package && o->package->name() == package) on += w.get_bool(o, "bSpawningActive");
+        return on;
+    };
+    const auto run = [](World& w, float seconds) { for (int i = 0; i < int(seconds * 60); ++i) w.tick(1.f / 60); };
+
+    const auto cross = [](World& w, Object* player, const char* package, const char* trigger) {
+        Object* found = nullptr;
+        const std::string end = std::string("PersistentLevel.") + trigger;
+        for (auto* o : w.linker().objects()) {
+            if (!o || !o->cls || !o->props || !o->package || o->package->name() != package) continue;
+            const auto path = o->path();
+            if (path.size() > end.size() && !path.compare(path.size() - end.size(), end.size(), end)) found = o;
+        }
+        CHECK(found);
+        if (!found) return;
+        const Vec3 back = w.get_vec(player, "Location");
+        w.set_vec(player, "Location", actor_shape(w, found).location);
+        tick_actor_collision(w, player);
+        w.set_vec(player, "Location", back);
+        tick_actor_collision(w, player);
+    };
+
+    flight_world(7, [&](sp01::Session& session, const GameStartup& game) {
+        auto& w = session.scene.world;
+        const auto touch = [&](const char* trigger) { cross(w, game.pawn, "Escape_St1_LW", trigger); };
+        const auto people = [&](std::vector<int> only) { return spawned(w, "Escape_St1_LW", std::move(only)); };
+        run(w, 20);
+        CHECK_EQ(live_count(w, "Engine.CrowdAgent"), 0);
+        touch("Trigger_1");  // the way to the station: the street, and the two bridges
+        run(w, 6);
+        CHECK_EQ(people({16}), 10);
+        CHECK_EQ(people({17}), 4);
+        CHECK_EQ(people({18}), 4);
+        CHECK_EQ(people({19}), 2);
+        CHECK_EQ(live_count(w, "Engine.CrowdAgent"), 20);
+        touch("Trigger_2");  // the street stops, and is empty half a second later
+        run(w, 1);
+        CHECK_EQ(people({16, 17}), 0);
+        CHECK_EQ(people({18, 19}), 6);
+        touch("Trigger_4");
+        run(w, .1f);
+        CHECK_EQ(live_count(w, "Engine.CrowdAgent"), 0);
+        touch("Trigger_11");  // the two bridges under the player
+        run(w, 3.5f);
+        CHECK_EQ(people({23}), 5);
+        CHECK_EQ(people({24}), 5);
+        CHECK_EQ(live_count(w, "Engine.CrowdAgent"), 10);
+        touch("Trigger_5");  // one bridge at once, the other after three seconds
+        run(w, .1f);
+        CHECK_EQ(people({24}), 0);
+        CHECK_EQ(people({23}), 5);
+        run(w, 3.5f);
+        CHECK_EQ(live_count(w, "Engine.CrowdAgent"), 0);
+        touch("Trigger_1");  // each trigger works one time
+        run(w, 2);
+        CHECK_EQ(live_count(w, "Engine.CrowdAgent"), 0);
+    });
+    // The PC has the same twelve at the plaza: six in the street, six under the bridge.
+    flight_world(8, [&](sp01::Session& session, const GameStartup& game) {
+        auto& w = session.scene.world;
+        run(w, 10);
+        std::vector<CrowdPerson> all;
+        me_crowd_people(w, all);
+        int street = 0, below = 0;
+        for (const auto& who : all) {
+            street += std::fabs(who.at.x + 5480) < 60 && who.at.y > 76000 && who.at.y < 81600 && who.at.z == 224;
+            below += who.at.x > -900 && who.at.x < 5200 && std::fabs(who.at.y - 83420) < 120 && who.at.z == -1424;
+        }
+        CHECK_EQ(all.size(), 12u);
+        CHECK_EQ(street, 6);
+        CHECK_EQ(below, 6);
+        // The fall into the shaft sends Stop and Kill in one frame. 0x00fbde44 looks at Kill only without Stop:
+        // nobody new comes, and those who are there stay.
+        cross(w, game.pawn, "Escape_Plaza_LW", "Trigger_7");
+        run(w, .1f);
+        CHECK_EQ(live_count(w, "Engine.CrowdAgent"), 12);
+        CHECK_EQ(spawning(w, "Escape_Plaza_LW"), 0);
+    });
+    flight_world(0, [&](sp01::Session& session, const GameStartup& game) {
+        auto& w = session.scene.world;
+        run(w, 10);
+        const int people = spawned(w, "Escape_Intro_LW", {});
+        CHECK(people >= 35 && people <= 37);  // one who reached his goal is replaced a moment later
+        CHECK_EQ(spawning(w, "Escape_Intro_LW"), 5);
+        cross(w, game.pawn, "Escape_Intro_LW", "Trigger_0");  // the roofs above the street, Stop and Kill again
+        run(w, .1f);
+        CHECK_EQ(spawned(w, "Escape_Intro_LW", {}), people);
+        CHECK_EQ(spawning(w, "Escape_Intro_LW"), 0);
+    });
+}
+
+// Chapter 1, the station: its people walk along the paths, turn to their way and mix the walk and the run.
+// Every spawner is started here by hand, which the game never does: this is the most the walk can meet.
+TEST(me_sp01_kismet_ai_flight_station_crowd_walks) {
+    flight_world(7, [](sp01::Session& session, const GameStartup&) {
+        auto& w = session.scene.world;
+        auto* spawner_class = w.linker().find_class("Engine.SeqAct_CrowdSpawner");
+        std::vector<Object*> spawners;
+        for (auto* o : w.linker().objects())
+            if (o && o->cls && o->props && o->is_a(spawner_class) && o->package && o->package->name() == "Escape_St1_LW") spawners.push_back(o);
+        CHECK(!spawners.empty());
+        for (auto* o : spawners) w.kismet()->activate_input(o, 0);
+        std::map<Object*, Vec3> start;
+        const auto people = [&] {
+            std::vector<Object*> found;
+            for (auto* o : spawners) {
+                const auto list = apt::property(o, "SpawnedList");
+                for (int i = 0; i < list.array().num; ++i)
+                    if (auto* agent = list.element(i).object(); agent && w.is_live(agent)) found.push_back(agent);
+            }
+            return found;
+        };
+        size_t most = 0, walked = 0, turned = 0;
+        crowd_check = {true};  // who is near and which path, with and without what is kept between two ticks
+        for (int i = 0; i < 300; ++i) {
+            w.tick(1.f / 60);
+            const auto now = people();
+            most = std::max(most, now.size());
+            for (auto* agent : now) start.emplace(agent, w.get_vec(agent, "Location"));
+        }
+        for (auto* agent : people()) {
+            // The others keep away from his box, not from a point.
+            auto* component = apt::property(agent, "SkeletalMeshComponent").object();
+            const auto* box = animtree_mesh_box(w.linker(), w.get_object(component, "SkeletalMesh"));
+            CHECK(box && box->extent.z > 50.f);
+            const Vec3 at = w.get_vec(agent, "Location"), from = start[agent], v = w.get_vec(agent, "Velocity");
+            walked += std::hypot(at.x - from.x, at.y - from.y) > 50.f;
+            const int off = int16_t(w.get_rot(agent, "Rotation").yaw - int(std::atan2(v.y, v.x) * 32768.f / 3.14159265f));
+            turned += std::abs(off) < 2000;
+            CHECK(at.z == from.z);  // no spawner of the game lays its people on the ground
+        }
+        std::printf("    most people %zu, walked %zu, turned to their way %zu\n", most, walked, turned);
+        std::printf("    asked twice %llu, different %llu\n", (unsigned long long)crowd_check.asked, (unsigned long long)crowd_check.different);
+        CHECK(crowd_check.asked > 10000 && !crowd_check.different);
+        crowd_check = {};
+        CHECK(most == 32 && walked * 10 >= most * 8 && turned * 10 >= most * 8);
+    });
+}
+
+TEST(me_sp01_kismet_ai_flight_no_crowd_by_default) {
+    crowd_on = false;  // no crowd.flag
+    flight_world(7, [](sp01::Session& session, const GameStartup&) {
+        auto& w = session.scene.world;
+        auto* spawner_class = w.linker().find_class("Engine.SeqAct_CrowdSpawner");
+        for (auto* o : w.linker().objects())
+            if (o && o->cls && o->props && o->is_a(spawner_class)) w.kismet()->activate_input(o, 0);
+        for (int i = 0; i < 60; ++i) w.tick(1.f / 60);
+        CHECK_EQ(live_count(w, "Engine.CrowdAgent"), 0);
+    });
+}
+
+// Our own rule: he whom nobody sees walks one tick in four, four times as far. The street under the start of the Flight.
+TEST(me_sp01_kismet_ai_flight_crowd_unseen) {
+    struct Walk { double way = 0, longest = 0; int moves = 0, alive = 0, busiest = 0; };
+    const auto walk = [](World& w, int ticks, bool drawn) {
+        Walk out;
+        std::vector<CrowdPerson> all;
+        std::map<Object*, Vec3> last;
+        for (int i = 0; i < ticks; ++i) {
+            w.tick(1.f / 60);
+            me_crowd_people(w, all);
+            int moved = 0;
+            for (const auto& who : all) {
+                if (const auto it = last.find(who.agent); it != last.end()) {
+                    const double way = std::hypot(who.at.x - it->second.x, who.at.y - it->second.y);
+                    out.way += way, out.longest = std::max(out.longest, way), moved += way > 0;
+                }
+                last[who.agent] = who.at;
+                if (drawn) me_crowd_seen(w, who.agent);
+            }
+            out.moves += moved, out.busiest = std::max(out.busiest, moved);
+        }
+        out.alive = int(all.size());
+        return out;
+    };
+    Walk every, unseen;
+    for (const bool slow : {true, false}) {
+        crowd_slow = slow;
+        flight_world(0, [&](sp01::Session& session, const GameStartup& game) {
+            auto& w = session.scene.world;
+            PlayerCameraPOV view;
+            CHECK(w.local_player() && w.local_player()->camera_pov(&view));
+            for (int i = 0; i < 600; ++i) w.tick(1.f / 60);
+            (slow ? every : unseen) = walk(w, 600, false);
+            if (slow) return;
+            // Drawn by any camera: from the next tick on he makes all his steps, and none has the length of four.
+            std::vector<CrowdPerson> all;
+            me_crowd_people(w, all);
+            for (const auto& who : all) me_crowd_seen(w, who.agent);
+            const auto seen = walk(w, 120, true);
+            std::printf("    seen: longest step %.2f, moves %d of %d\n", seen.longest, seen.moves, 119 * seen.alive);
+            CHECK(seen.longest < every.longest * 1.5 && seen.moves > 119 * seen.alive * 9 / 10);
+            // Near the player nobody waits, seen or not.
+            for (int i = 0; i < 70; ++i) w.tick(1.f / 60);
+            const auto near = all.front();
+            if (!w.is_live(near.agent)) return;
+            int moved = 0;
+            for (int i = 0; i < 20; ++i) {
+                const Vec3 at = w.get_vec(near.agent, "Location");
+                w.set_vec(game.pawn, "Location", {at.x + 500, at.y, at.z + 100});
+                w.tick(1.f / 60);
+                const Vec3 now = w.get_vec(near.agent, "Location");
+                moved += std::hypot(now.x - at.x, now.y - at.y) > 0;
+            }
+            CHECK(moved >= 18);
+        });
+    }
+    crowd_slow = false;
+    std::printf("    every tick: way %.0f, longest %.2f, moves %d, alive %d\n", every.way, every.longest, every.moves, every.alive);
+    std::printf("    unseen:     way %.0f, longest %.2f, moves %d, alive %d, busiest tick %d\n", unseen.way, unseen.longest, unseen.moves, unseen.alive, unseen.busiest);
+    CHECK(std::abs(unseen.alive - every.alive) <= 2);
+    CHECK(unseen.way > every.way * .95 && unseen.way < every.way * 1.05);
+    CHECK(unseen.moves < every.moves * .3);
+    CHECK(unseen.busiest <= every.alive / 2);
+}
+
+// The picture of the station and of the plaza, from the middle of its people. ME_CROWD_CHARACTERS is what
+// me_cook_characters --crowd wrote. Every spawner is started by hand here too.
+TEST(me_sp01_kismet_ai_flight_crowd_drawn) {
+    const char* cooked = std::getenv("ME_CROWD_CHARACTERS");
+    if (!cooked) return;
+    crowd_walk_only = false;
+    flight_world(7, [&](sp01::Session& session, const GameStartup&) {
+        auto& w = session.scene.world;
+        auto* type = w.linker().find_class("Engine.SeqAct_CrowdSpawner");
+        for (auto* o : w.linker().objects())
+            if (o && o->cls && o->props && o->is_a(type) && o->package && o->package->name() == "Escape_St1_LW") w.kismet()->activate_input(o, 0);
+        for (int i = 0; i < 120; ++i) w.tick(1.f / 60);
+        vita::MeCrowdDraw street;
+        std::string why;
+        CHECK(street.load(cooked, why));
+        CHECK_EQ(street.meshes().size(), 4u);
+        std::vector<CrowdPerson> all;
+        me_crowd_people(w, all);
+        CHECK(all.size() > 20);
+        const size_t trees = animtree_runtime_count(w);
+        vita::Camera eye;
+        eye.znear = 0.f, eye.zfar = 1000000.f;
+        const auto look = [&](Vec3 at, int yaw) {
+            vita::camera_set_view(eye, at, {0, yaw, 0}, 90.f, 960.f / 544.f);
+            return vita::frustum_from_camera(eye, 960.f / 544.f);
+        };
+        // Nobody is above the clouds: no pose, no draw, and the walk goes on.
+        DrawnPoses bodies;
+        street.capture(w, look({0, 0, 500000.f}, 0), vita::LevelView::from(eye, 544.f), bodies);
+        CHECK(!street.people() && street.groups().empty());
+        CHECK_EQ(animtree_runtime_count(w), trees);
+
+        std::vector<vita::AliceDrawVertex> bank(street.vertex_capacity());
+        std::vector<Vec3> before, after;
+        size_t most = 0, moved = 0, apart = 0, wrong = 0;
+        const Vec3 at = all.front().at;
+        for (int frame = 0; frame < 60; ++frame) {
+            w.tick(1.f / 60);
+            const auto view = look({at.x, at.y, at.z + 60.f}, (frame / 15) * 16384);
+            bodies.settle();
+            street.capture(w, view, vita::LevelView::from(eye, 544.f), bodies);
+            bodies.finish();
+            std::fill(bank.begin(), bank.end(), vita::AliceDrawVertex{});
+            street.begin_skin(bank.data());
+            street.run_lane();
+            CHECK_EQ(street.left_out(), 0u);
+            most = std::max(most, street.people());
+            size_t people = 0, first = 0;
+            for (const auto& g : street.groups()) {
+                CHECK_EQ(g.first_vertex, first);
+                first += g.people * street.meshes()[g.mesh].vertices.size();
+                people += g.people;
+            }
+            CHECK(people == street.people() && first == street.vertices() && first <= bank.size());
+            // Every vertex is near somebody, and his clothes stay inside one square of the picture.
+            me_crowd_people(w, all);
+            for (const auto& g : street.groups()) {
+                const auto& mesh = street.meshes()[g.mesh];
+                for (size_t p = 0; p < g.people; ++p) {
+                    const auto* v = bank.data() + g.first_vertex + p * mesh.vertices.size();
+                    float near = 1e9f;
+                    for (const auto& who : all) near = std::min(near, std::hypot(who.at.x - v->x, who.at.y - v->y));
+                    apart += near > 80.f;
+                    float lo[2] = {9, 9}, hi[2] = {-9, -9};
+                    for (uint32_t k = 0; k < mesh.sections[0].index_count; ++k) {
+                        const auto& c = v[mesh.indices[mesh.sections[0].first_index + k]];
+                        const float uv[] = {half_to_float(c.u), half_to_float(c.v)};
+                        for (int a : {0, 1}) lo[a] = std::min(lo[a], uv[a]), hi[a] = std::max(hi[a], uv[a]);
+                    }
+                    // The light level of the game itself leaves its square.
+                    if (mesh.level == 0) for (int a : {0, 1}) wrong += std::floor(lo[a] * 4 + .02f) != std::floor(hi[a] * 4 - .02f);
+                }
+            }
+        }
+        // The legs of somebody who is seen move against his body.
+        for (const auto& who : all) {
+            auto* tree = animtree_runtime(w, who.component);
+            std::vector<BoneXform> one, two;
+            if (!tree || w.get_float(who.agent, "LastRenderTime") < w.time() - .5) continue;
+            tree->render_bones(&one);
+            w.tick(1.f / 60);
+            tree->render_bones(&two);
+            for (size_t b = 1; b < one.size() && b < two.size(); ++b)
+                if (std::hypot(one[b].pos.x - two[b].pos.x, one[b].pos.y - two[b].pos.y, one[b].pos.z - two[b].pos.z) > .05f) { ++moved; break; }
+            if (moved == 3) break;
+        }
+        std::printf("    most in one picture %zu, vertices %zu, apart %zu, wrong square %zu, moved %zu, memory %zu\n", most, street.vertices(), apart, wrong,
+                    moved, street.bytes());
+        for (const auto& line : street.undrawn()) std::printf("    %s\n", line.c_str());
+        CHECK(most > 5 && !apart && !wrong && moved == 3 && street.undrawn().empty());
+    });
 }

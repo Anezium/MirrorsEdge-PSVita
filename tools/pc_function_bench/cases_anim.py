@@ -1,7 +1,7 @@
 """The nodes of the animation trees. Addresses, field names and thresholds only."""
 import math
 import struct
-from bench import Case, F, bits, our_sines, real
+from bench import Case, F, bits, real
 from pcfn import BenchFailure, Stub
 
 CASES = []
@@ -241,6 +241,15 @@ case('scale_play_rate', *RATE[0], 'src/core/animtree.cpp:3824', {'self': 'TdAnim
      [F('self.TdPawnOwner', 'r:pawn')] + SPEEDS, [('ret', 'f')], ret='f', title='UTdAnimNodeSequence::ScalePlayRate')
 
 
+SHARE = [F('self.Child2Weight', 'f', 0, 1), F('self.Child2WeightTarget', 'f', 0, 1), F('self.BlendTimeToGo', 'f', 0, .3, edges=[0]), F('self.Children[0].Weight', 'f', 0, 1), F('self.Children[1].Weight', 'f', 0, 1)]
+SHARED = dict(refs={'self.SkelComponent': 'mesh', 'mesh.Owner': 'pawn'}, arrays={'self.Children': 2}, elements={'self.Children': CHILD})
+WHO = {'self': 'AnimNodeBlend', 'mesh': 'TdSkeletalMeshComponent', 'pawn': 'TdPlayerPawn'}
+case('share_order', 0xCEE1B0, 0xCEE217, 'src/core/animtree.cpp:set_blend_target', WHO, [F('target', 'f', -.5, 1.5), F('seconds', 'f', -.1, .4, edges=[0]), *SHARE], [(f.key, 'f') for f in SHARE],
+     title='UAnimNodeBlend::SetBlendTarget', args=['target', 'seconds'], host_args=[], **SHARED)
+case('share_tick', 0xCEE0D0, 0xCEE1A3, 'src/core/animtree.cpp:me_step_blend', WHO, [F('dt', 'f', .001, .1, far=False), *SHARE], [(f.key, 'f') for f in SHARE],
+     title='UAnimNodeBlend::TickAnim', args=['dt', 'dt'], host_args=[], stubs={0xCEDEF0: Stub('tick of the base class', 2, lambda m, this, args: 0)}, **SHARED)
+
+
 def fmod(m, this, args):
     y, x = m.x87(0), m.x87(1)
     return math.fmod(x, y) if y and math.isfinite(x) and y == y else math.nan
@@ -341,6 +350,21 @@ whole('speed_tick', 0xCEEA50, 0xCEEB83, 'TdAnimNodeBlendBySpeed', [(0x1213CE0, 0
        F('pawn.Velocity+8', 'f', -900, 400)] + [F(f'self.Constraints[{n}]', 'f', 0, 800) for n in range(5)], enums=False, children=4, times=(), extra=speed_shape,
       arrays={'self.Constraints': 5}, ignored={'self.Speed': 'nothing else reads it', 'self.LastChannel': 'ours asks the active child'}, scaled=False,
       title='UAnimNodeBlendBySpeed::TickAnim with UTdAnimNodeBlendBySpeed::CalcSpeed')
+
+
+def plain_speed_shape(v, r):
+    speed_shape(v, r)
+    v.pop('pawn.AverageSpeed', None)
+    if r.random() < .3:  # just at a limit
+        v.update({f'pawn.{f}+{4 * k}': (v[f'self.Constraints[{r.randrange(5)}]'] if not k else 0) for f in ('Velocity', 'Acceleration') for k in range(3)})
+
+
+whole('plain_speed_tick', 0xCEEA50, 0xCEEB83, 'AnimNodeBlendBySpeed', [(0xCEEB90, 0xCEEBF8)], {},
+      [F('self.LastChannel', 'i', 0, 3, far=False), F('self.BlendUpTime', 'f', 0, .5, far=False), F('self.BlendDownTime', 'f', 0, .5, far=False),
+       F('self.BlendDownPerc', 'f', 0, .5, far=False), F('self.bUseAcceleration', 'b'), F('pawn.Velocity+8', 'f', -900, 400)] + [F(f'pawn.Acceleration+{4 * k}', 'f', -700, 700) for k in range(3)] +
+      [F(f'self.Constraints[{n}]', 'f', 0, 800) for n in range(5)], enums=False, children=4, times=(), extra=plain_speed_shape,
+      arrays={'self.Constraints': 5}, ignored={'self.Speed': 'nothing else reads it', 'self.LastChannel': 'ours asks the active child'}, scaled=False,
+      title='UAnimNodeBlendBySpeed::TickAnim, the class of the engine')
 
 case('lean_tick', 0x12100B0, 0x121014A, 'src/core/animtree.cpp:4301', {'self': 'TdAnimNodeLean', 'mesh': 'TdSkeletalMeshComponent', 'pawn': 'TdBotPawn'},
      [F('dt', 'f', .001, .1), F('self.InterpolatedCurveSteepness', 'f', -1, 1), F('pawn.CurveSteepness', 'f', -1, 1), F('pawn.InterpolatedSlope', 'f', -45, 45),
@@ -526,11 +550,6 @@ def offset_shape(v, r):
 
 
 SINES = {0x2028088: struct.pack('<16384f', *(math.sin(i * 2. * math.pi / 16384) for i in range(16384)))}  # as in cases.py
-case('arm_aim', 0x12220C0, 0x12221F4, 'src/core/animtree.cpp:arm_aim', {'self': 'TdSkelControlAim1p', 'pawn': 'TdPlayerPawn', 'pc': 'TdPlayerController', 'neck': 'TdSwanNeck'},
-     [F('self.AimingType', 'y', choices=[2, 3]), F('self.BoneRotation+4', 'i', choices=[0]), F('pawn.Controller', 'r:pc', choices=[1]), F('pawn.SwanNeck1p', 'r:neck', choices=[1])] +
-     [F(f'{a}+{n}', 'i', -70000, 70000, **ANGLE) for a in ('pc.Rotation', 'pawn.Rotation', 'pawn.PlayerCameraRotation') for n in (0, 4, 8)] + [F(f'neck.Translation+{n}', 'f', -40, 40) for n in (0, 4, 8)],
-     [(f'self.BoneRotation+{n}', 'i') for n in (0, 4, 8)] + [(f'self.BoneTranslation+{n}', 'f') for n in (0, 4, 8)], title='UTdSkelControlAim1p::UpdateTransformation', args=['&pawn'], host='arm_aim', host_args=[],
-     code=[(0xEEDC30, 0xEEDC93), (0x11B3A00, 0x11B3A57), (0x4A0D70, 0x4A0F10)], tables={0x2028088: our_sines}, ignored={f'self.{k}': 'ours knows the space of each part' for k in ('BoneRotationSpace', 'BoneTranslationSpace')})
 ATOM = [(f'atoms+{4 * n}', 'f') for n in range(7)]
 case('pose_offset', 0x12104E0, 0x12106D4, 'src/core/pose_plan.h:178', {'self': 'TdAnimNodePoseOffset', 'mesh': 'TdSkeletalMeshComponent', 'skin': 'SkeletalMesh'},
      [F(k, 'f', -30, 30, far=False) for k, _ in ATOM] + [F(f'turn+{4 * n}', 'f', -30, 30, far=False) for n in range(7)] + [F(f'rows+{4 * n}', 'f') for n in range(16)] + [

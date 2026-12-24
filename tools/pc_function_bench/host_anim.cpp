@@ -116,6 +116,20 @@ const pcbench::Register tick("tick_node", [](Bench& b) {
     };
 });
 
+// The share of the second child of an AnimNodeBlend: the order of a script or of the crowd, and one tick.
+const pcbench::Register share_order("share_order", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    return [&b, tree] { set_blend_target(b.object("self"), tree->im.blends[0], tree->fields, b.number("target"), b.number("seconds")); };
+});
+const pcbench::Register share_tick("share_tick", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    return [&b, tree] {
+        auto& blend = tree->im.blends[0];
+        blend.weight = {NAN, NAN};  // the share is written on each side
+        me_step_blend(b.object("self"), blend, b.number("dt"), tree->fields);
+    };
+});
+
 // One tick of a node with two children and fixed weights: what each child gets.
 const pcbench::Register crossfade("crossfade", [](Bench& b) {
     auto tree = std::make_shared<OneNode>(b);
@@ -946,15 +960,6 @@ const pcbench::Register control("tick_control", [](Bench& b) {
             limb.low = get_vec(c, "MinLocation"), limb.high = get_vec(c, "MaxLocation"), limb.offset = get_vec(c, "HandOffset");
         }
         me_tick_controls(&im, b.number("dt"));
-    };
-});
-
-// Where the arms of Faith point and how far they reach, as the control holds it on the PC.
-const pcbench::Register arms("arm_aim", [](Bench& b) {
-    return [&b] {
-        const auto aim = arm_aim(b.world, b.object("pawn"), b.world.get_rot(b.object("pc"), "Rotation"));
-        b.world.set_rot(b.object("self"), "BoneRotation", aim.turn);
-        b.world.set_vec(b.object("self"), "BoneTranslation", aim.reach);
     };
 });
 

@@ -24,6 +24,7 @@
 #include "core/me_runtime.h"
 #include "core/me_sp01.h"
 #include "core/texture.h"
+#include "host/bc3_alpha.h"
 #include "host/vsk_write.h"
 #include "vita/alice_file.h"
 #include "vita/skin_neon.h"
@@ -1098,6 +1099,154 @@ void cook_bots(const fs::path& data, const fs::path& zone, const fs::path& outpu
     std::puts(cook.report.str().c_str());
 }
 
+// The pedestrians of the crowd spawners of some zones: their bodies with the lighter level, the picture of the
+// clothes at half its size, the flat shadow at their feet, and crowd.list. The clothes are one square of the
+// picture each: M_PedsMaterial reads it at UV / 4 + (UV_V, meshType) and multiplies it by .35.
+void cook_crowd(const fs::path& data, const fs::path& output, const std::vector<fs::path>& zones) {
+    fs::create_directories(output);
+    std::map<std::string, std::string> meshes;  // path, file
+    std::map<std::string, std::array<float, 2>> clothes;
+    std::map<std::string, std::set<std::string>> worn;  // clothes, the bodies that wear them
+    std::set<std::string> textures;
+    std::ostringstream report;
+    const auto short_name = [](Object* o) { return "crowd-" + NameTable::lower(names().str(o->name)); };
+    size_t bytes = 0;
+    for (const auto& zone : zones) {
+        MeRuntime runtime;
+        boot_cast(runtime, data, zone);
+        auto& lk = runtime.linker;
+        Cook cook(lk, data / "game/TdGame/CookedPC", output, 512, "Pedestrians " + zone.string(), false);
+        std::string why;
+        const auto save = [&](Object* texture, const std::string& id, bool shadow) {
+            if (!textures.insert(id).second) return;
+            TextureData image, check;
+            if (!load_texture(texture, cook.owners, 512, &image, &why)) throw std::runtime_error(texture->path() + ": " + why);
+            if (shadow) {
+                // Black over the picture, with R * .55 of cover. The PC covers linear light and the console the encoded
+                // picture: over black the two are the same with the power of the encoding on what is left.
+                std::array<uint8_t, 256> curve{};
+                for (size_t i = 0; i < curve.size(); ++i) {
+                    const double r = image.srgb ? std::pow(double(i) / 255., 2.2) : double(i) / 255.;
+                    curve[i] = uint8_t(std::lround(255. * (1. - std::pow(1. - .55 * r, 1. / 2.2))));
+                }
+                for (auto& mip : image.mips) {
+                    std::vector<uint8_t> pixels;
+                    if (!decode_texture_mip(mip, image.format, &pixels, &why)) throw std::runtime_error(why);
+                    const int bw = (mip.width + 3) / 4, bh = (mip.height + 3) / 4;
+                    mip.data.assign(size_t(bw * bh) * 16, 0);
+                    for (int b = 0; b < bw * bh; ++b) {
+                        uint8_t alpha[16];
+                        for (int i = 0; i < 16; ++i) {
+                            const int x = std::min(mip.width - 1, (b % bw) * 4 + i % 4), y = std::min(mip.height - 1, (b / bw) * 4 + i / 4);
+                            alpha[i] = curve[pixels[size_t(y * mip.width + x) * 4]];
+                        }
+                        encode_bc3_alpha(alpha, mip.data.data() + b * 16);
+                    }
+                }
+                image.format = TextureFormat::DXT5;
+            }
+            const auto path = (output / (id + ".vtex")).string();
+            if (!write_vita_texture(image, path, &why) || !read_vita_texture(path, &check, &why) || check.format != image.format ||
+                check.mips.empty() || check.mips.front().data != image.mips.front().data) throw std::runtime_error(id + ": " + why);
+            bytes += fs::file_size(path);
+            report << id << " " << check.mips.front().width << 'x' << check.mips.front().height << " levels=" << check.mips.size()
+                   << " bytes=" << fs::file_size(path) << '\n';
+        };
+        const auto body = [&](Object* mesh) {
+            if (!mesh || meshes.count(mesh->path())) return;
+            const auto file = short_name(mesh) + ".vsk";
+            SkelMesh detailed;
+            if (!load_skeletal_mesh(lk, mesh, &detailed, &why)) throw std::runtime_error(mesh->path() + ": " + why);
+            for (uint32_t level = 0; level < detailed.levels; ++level) {
+                SkelMesh part;
+                if (!load_skeletal_mesh(lk, mesh, &part, &why, SkelPlatform::Xenon, level)) throw std::runtime_error(mesh->path() + ": " + why);
+                check_skeleton(detailed, part);
+                std::vector<VitaMeshMaterial> table;
+                for (auto* material : part.materials) {
+                    const auto info = resolve_material(lk, material);
+                    const bool shadow = info.blend == MaterialBlend::Translucent;
+                    auto* texture = shadow ? apt::property(material, "ReferencedTextures").element(0).object() : info.texture;
+                    if (!texture) throw std::runtime_error(mesh->path() + ": a material without a picture");
+                    save(texture, short_name(texture), shadow);
+                    table.push_back({material->path(), short_name(texture), info.two_sided, false, shadow});
+                }
+                for (const auto& section : part.sections)
+                    for (uint32_t i = 0; i < section.index_count; ++i) {
+                        const auto& v = part.vertices.at(part.indices.at(section.first_index + i));
+                        if (v.weight[0] != 255) throw std::runtime_error(mesh->path() + ": a vertex with two bones");
+                    }
+                VitaMeshLevel rule{uint16_t(level), uint16_t(detailed.levels > 1 ? detailed.levels : 0)};
+                if (level) {
+                    const auto info = apt::property(mesh, "LODInfo").element(int(level));
+                    rule.factor = info.field("DisplayFactor").as<float>(PropKind::Float);
+                    rule.hysteresis = info.field("LODHysteresis").as<float>(PropKind::Float);
+                }
+                const auto name = level ? vita::alice_level_file(file, int(level)) : file;
+                vita::AliceMesh check;
+                if (!write_vita_mesh(part, table, (output / name).string(), &why, rule) ||
+                    !vita::load_alice_mesh((output / name).string(), &check, &why, vita::BindNormals::Authored, vita::SkinLayout::Lines) ||
+                    check.indices != part.indices || check.vertices.size() != part.vertices.size())
+                    throw std::runtime_error(name + ": " + why);
+                bytes += check.file_bytes;
+                report << name << " source=" << mesh->path() << " bones=" << part.bones.size() << " vertices=" << part.vertices.size()
+                       << " triangles=" << part.indices.size() / 3 << " below=" << rule.factor << " bytes=" << check.file_bytes << " sections";
+                for (const auto& section : check.sections) report << ' ' << table.at(size_t(section.material)).texture << ':' << section.index_count / 3;
+                report << '\n';
+            }
+            meshes.emplace(mesh->path(), file);
+        };
+        const auto wear = [&](Object* material, Object* mesh) {
+            if (material && mesh) worn[material->path()].insert(mesh->path());
+            if (!material || clothes.count(material->path())) return;
+            auto* parent = apt::property(material, "Parent").object();
+            if (!parent || parent->path() != "CH_Materials.M_PedsMaterial") throw std::runtime_error(material->path() + ": not the material of the pedestrians");
+            std::array<float, 2> corner{};  // UV_V goes to U and meshType to V
+            const auto values = apt::property(material, "ScalarParameterValues");
+            for (int i = 0; i < values.array().num; ++i) {
+                const auto name = names().str(values.element(i).field("ParameterName").as<Name>(PropKind::Name));
+                const float value = values.element(i).field("ParameterValue").as<float>(PropKind::Float);
+                if (name == "UV_V") corner[0] = value;
+                else if (name == "meshType") corner[1] = value;
+                else throw std::runtime_error(material->path() + ": unknown value " + name);
+            }
+            const auto pictures = apt::property(material, "TextureParameterValues");
+            auto* picture = pictures.array().num ? pictures.element(0).field("ParameterValue").object() : nullptr;
+            if (!picture || !textures.count(short_name(picture))) throw std::runtime_error(material->path() + ": another picture");
+            clothes.emplace(material->path(), corner);
+        };
+        for (auto* op : lk.objects()) {
+            if (!exported_asset(op) || (op->flags & RF_ClassDefaultObject) || !apt::is_a(op, "SeqAct_CrowdSpawner")) continue;
+            const auto kinds = apt::property(op, "RandomAgents");
+            for (int i = 0; i < kinds.array().num; ++i) {
+                body(kinds.element(i).field("FlockMesh").object());
+                const auto materials = kinds.element(i).field("RandomMaterials");
+                for (int k = 0; k < materials.array().num; ++k) wear(materials.element(k).object(), kinds.element(i).field("FlockMesh").object());
+            }
+            const auto bodies = apt::property(op, "FlockMeshes"), materials = apt::property(op, "RandomMaterials");
+            for (int i = 0; i < bodies.array().num; ++i) body(bodies.element(i).object());
+            auto* single = apt::property(op, "FlockMesh").object();
+            body(single);
+            for (int i = 0; i < materials.array().num; ++i) {
+                wear(materials.element(i).object(), single);
+                for (int k = 0; k < bodies.array().num; ++k) wear(materials.element(i).object(), bodies.element(k).object());
+            }
+        }
+    }
+    if (meshes.empty()) throw std::runtime_error("no pedestrian in these zones");
+    std::ofstream list(output / "crowd.list");
+    list.exceptions(std::ios::badbit | std::ios::failbit);
+    list << std::setprecision(9);
+    for (const auto& [path, file] : meshes) list << "mesh\t" << path << '\t' << file << '\n';
+    for (const auto& [path, corner] : clothes) {
+        list << "clothes\t" << path << '\t' << corner[0] << '\t' << corner[1];
+        for (const auto& mesh : worn[path]) list << '\t' << mesh;
+        list << '\n';
+    }
+    report << "meshes=" << meshes.size() << " clothes=" << clothes.size() << " bytes=" << bytes << '\n';
+    std::ofstream(output / "crowd-report.txt") << report.str();
+    std::puts(report.str().c_str());
+}
+
 // Joins the cast-*.tsv tables of a characters directory into the cast.list the
 // game reads. Fails when an actor needs a mesh that was not cooked.
 void write_cast_list(const fs::path& dir) {
@@ -1156,6 +1305,10 @@ int main(int argc, char** argv) try {
     }
     if (argc == 5 && std::string(argv[1]) == "--bots") {
         cook_bots(argv[2], argv[3], argv[4]);
+        return 0;
+    }
+    if (argc >= 5 && std::string(argv[1]) == "--crowd") {
+        cook_crowd(argv[2], argv[3], {argv + 4, argv + argc});
         return 0;
     }
     if (argc == 3 && std::string(argv[1]) == "--cast-list") {
