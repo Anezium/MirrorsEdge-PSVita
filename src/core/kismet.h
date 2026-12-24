@@ -165,6 +165,7 @@ public:
     std::vector<Object*> linked_ops(Object* op, Class* want, bool recurse);
     void populate_variables(Object* op);
     void delay_switch_activated(Object* op);
+    void radial_damage(Object* op);
     bool delay_switch_update(Object* op, float dt, bool* produced_output);
     void publish_variables(Object* op);
     void abort_for(Object* actor);

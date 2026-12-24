@@ -2966,6 +2966,8 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         }
     } else if (cls == "Engine.SeqAct_DelaySwitch" && lk_.profile() == GameProfile::MirrorsEdge) {
         delay_switch_activated(op);
+    } else if (cls == "Engine.SeqAct_CauseDamageRadial" && lk_.profile() == GameProfile::MirrorsEdge) {
+        radial_damage(op);
     } else if (cls == "Engine.SeqAct_Delay" || cls == "Engine.SeqAct_WaitForLevelsVisible") {
         // The action starts on activation; the wait or countdown runs in Update.
     } else if (cls == "AliceGame.SeqAct_Checkpoint") {
@@ -6324,6 +6326,32 @@ void Kismet::delay_switch_activated(Object* op) {
     int_put(kprop(op, KCurrentIdx), op->props, 0);
     float_put(kprop(op, KSwitchDelay), op->props, delay);
     float_put(kprop(op, KNextLinkTime), op->props, delay);
+}
+
+// 0x00e2a7a0. Each linked target is a centre and is not hurt itself. The place of the hit is the centre.
+void Kismet::radial_damage(Object* op) {
+    Object* instigator = kobject(op, KInstigator);
+    if (instigator && !has_class(instigator, controller_class_))
+        instigator = instigator->is_a(world_.pawn_class()) ? kobject(instigator, KController) : nullptr;
+    Object* const type = world_.get_object(op, "DamageType");
+    for (Object* centre : var_objects(op, "Target")) {
+        if (!has_class(centre, world_.actor_class()) || !world_.is_live(centre)) continue;
+        const Vec3 place = world_.get_vec(centre, "Location");
+        for (const RadialHit& hit : radial_hits(world_, centre, world_.get_float(op, "DamageRadius"), world_.get_float(op, "DamageAmount"),
+                                                world_.get_float(op, "Momentum"), world_.get_bool(op, "bDamageFalloff"))) {
+            if (trace_on_) trace("f" + std::to_string(frame_) + " radial damage " + std::to_string(hit.damage) + " " + hit.actor->path());
+            world_.event_parms(hit.actor, "TakeDamage", [&](Function* fn, uint8_t* parms) {
+                const auto put = [&](const char* name, const auto& value) {
+                    if (Property* p = fn->find_prop(names().make(name))) std::memcpy(parms + p->offset, &value, sizeof value);
+                };
+                put("DamageAmount", hit.damage);
+                put("EventInstigator", instigator);
+                put("HitLocation", place);
+                put("Momentum", hit.momentum);
+                put("DamageType", type);
+            });
+        }
+    }
 }
 
 // 0x00e1ecd0. One output each time the clock runs out, the first one too. An output that is switched off keeps its
