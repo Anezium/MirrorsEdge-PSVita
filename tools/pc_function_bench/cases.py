@@ -135,16 +135,17 @@ AIM = [F('bot.Enemy', 'r:enemy'), F('bot.EnemyVisible', 'b'), F('bot.Suppression
     [F(f'self.ImprovementRate_{k}', 'f', 0, 500) for k in ('Far', 'Medium', 'Near')] + \
     [F(f'self.Move{k}Multiplier', 'f', 0, 2) for k in ('Sideways', 'Away', 'Toward')] + \
     [F('self.ImprovementRate', 'f', 0, 500), F('self.OverriddenImprovementRate', 'f', choices=[0, bits(-1.), bits(50.), bits(.5)])]
-case('update_dispersion', 0x12537F0, 0x1253992, 'src/core/me_ai.cpp:396',
-     {'self': 'TdAimBot', 'bot': 'TdAIController', 'pawn': 'TdBotPawn', 'enemy': 'TdPlayerPawn', 'template': 'AITemplate', **MOVES},
-     [F('dt', 'f', .001, .1)] + AIM + [F(f'self.{k}', 'f', a, b) for k, a, b in (
-         ('BaseDispersion', 0, 500), ('MinDispersion', 0, 50), ('MaxDispersion', 50, 500), ('BaseOffset', 0, 500), ('MinOffset', 0, 50),
-         ('BaseYOffset', 0, 500), ('MinYOffset', 0, 50), ('MaxYOffset', 50, 500))] + axes('template.HorizontalOffset_Max', 50, 500),
-     [(f'self.{k}', 'f') for k in ('BaseDispersion', 'BaseOffset', 'BaseYOffset')],
-     ignored={'self.ImprovementRate': 'compared in improvement_rate; with a rate of Kismet the PC keeps a product there that nothing reads'}, title='UTdAimBot::UpdateDispersion', args=['dt'], host='native:UpdateDispersion', outer={'self': 'bot'},
-     refs={'bot.myPawn': 'pawn', 'bot.Pawn': 'pawn', 'bot.myEnemy': 'enemy', 'bot.myTemplate': 'template',
-           **{f'enemy.Moves[{n}]': f'move{n}' for n in range(3)}}, arrays={'enemy.Moves': 3},
-     code=[(0x1252610, 0x1252977), (0x12BA8B0, 0x12BA8C4), (0x12BA8D0, 0x12BA8F1), (0x1233480, 0x1233487), (0x11E7F90, 0x11E7FA5)])
+for name, pc, end, title, more in (('update_dispersion', 0x12537F0, 0x1253992, 'UTdAimBot::UpdateDispersion', []), ('aim_tick', 0x1252040, 0x1252055, 'UTdAimBot::vf_118, the tick of his aim', [(0x12537F0, 0x1253992)])):
+    case(name, pc, end, 'src/core/me_ai.cpp:396',
+         {'self': 'TdAimBot', 'bot': 'TdAIController', 'pawn': 'TdBotPawn', 'enemy': 'TdPlayerPawn', 'template': 'AITemplate', **MOVES},
+         [F('dt', 'f', .001, .1)] + AIM + [F(f'self.{k}', 'f', a, b) for k, a, b in (
+             ('BaseDispersion', 0, 500), ('MinDispersion', 0, 50), ('MaxDispersion', 50, 500), ('BaseOffset', 0, 500), ('MinOffset', 0, 50),
+             ('BaseYOffset', 0, 500), ('MinYOffset', 0, 50), ('MaxYOffset', 50, 500))] + axes('template.HorizontalOffset_Max', 50, 500),
+         [(f'self.{k}', 'f') for k in ('BaseDispersion', 'BaseOffset', 'BaseYOffset')],
+         ignored={'self.ImprovementRate': 'compared in improvement_rate; with a rate of Kismet the PC keeps a product there that nothing reads'}, title=title, args=['dt'], host='native:UpdateDispersion', outer={'self': 'bot'},
+         refs={'bot.myPawn': 'pawn', 'bot.Pawn': 'pawn', 'bot.myEnemy': 'enemy', 'bot.myTemplate': 'template',
+               **{f'enemy.Moves[{n}]': f'move{n}' for n in range(3)}}, arrays={'enemy.Moves': 3},
+         code=more + [(0x1252610, 0x1252977), (0x12BA8B0, 0x12BA8C4), (0x12BA8D0, 0x12BA8F1), (0x1233480, 0x1233487), (0x11E7F90, 0x11E7FA5)])
 case('improvement_rate', 0x1252610, 0x1252977, 'src/core/me_ai.cpp:371',
      {'self': 'TdAimBot', 'bot': 'TdAIController', 'pawn': 'TdBotPawn', 'enemy': 'TdPlayerPawn', **MOVES}, [F('bot.Enemy', 'r:enemy', choices=[1])] + AIM[1:],
      [('ret', 'f'), ('self.ImprovementRate', 'f')], title='UTdAimBot::GetImprovementRate', ret='f', host='native:GetImprovementRate', outer={'self': 'bot'},
@@ -461,6 +462,37 @@ for name, me, other in (('blocking_pawn', 'TdAIController', 'TdAIController'), (
                'pawn.Weapon': 'weapon', 'bot0.myPawn': 'pawn0', 'bot1.myPawn': 'pawn1'},
          code=[(0x409400, 0x409426)], stubs={0x1117920: Stub('a name', 3, zero), 0x119D1B0: Stub('the class', 0, zero), 0x119D360: Stub('the class', 0, zero),
                                               0x408930: Stub('is a riot policeman', 1, lambda m, this, args, riot=(me, other): int(m.objects['self'] == this and 'Riot' in riot[0] or m.objects['bot0'] == this and 'Riot' in riot[1]))})
+
+def two_cylinders(m, this, args):
+    """The box of the two cylinders of a body, of which one may not collide; around the origin, as ours counts it."""
+    v = m.log['values']
+    on = [c for c in ('cylinder', 'outer') if v[f'{c}.CollideActors']]
+    ends = [[f32(real(v[f'{c}.Translation+{4 * k}']) + side * real(v[f'{c}.' + ('CollisionHeight' if k == 2 else 'CollisionRadius')])) for c in on] for side in (-1, 1) for k in range(3)]
+    m.uc.mem_write(args[0], struct.pack('<6f', *map(min, ends[:3]), *map(max, ends[3:])))
+    return args[0]
+
+
+def looked_at(v, r):
+    d = r.choice((30, 60, 300, 1500, 3000, 6000, 9000))
+    for k in range(3):
+        at = real(v[f'player.Location+{4 * k}']) + r.uniform(-d, d) / 1.6
+        v[f'from+{4 * k}'] = bits(at)
+        v[f'pawn.Location+{4 * k}'] = bits(at)
+
+
+for name, place in (('pilot_sight', 0), ('sight_from_a_place', '&from')):
+    case(name, 0xFA8A90, 0xFA9199, 'src/core/me_ai.cpp:me_line_of_sight',
+         {'self': 'TdAI_HeliController', 'pawn': 'TdVehicle_Helicopter', 'player': 'TdPlayerPawn', 'cylinder': 'CylinderComponent', 'outer': 'CylinderComponent', 'wall': 'Actor'},
+         [*axes('from', -5000, 5000, far=False), *axes('player.Location', -5000, 5000, far=False), *axes('pawn.Location', -5000, 5000, far=False), F('self.Enemy', 'r:player'), F('self.bIsPlayer', 'b'),
+          F('pawn.BaseEyeHeight', 'f', -100, 100, far=False), F('player.BaseEyeHeight', 'f', -100, 100, far=False), F('outer.CollideActors', 'b'), F('cylinder.CollideActors', 'b', choices=[1]), *[F(f'{c}.Translation+{4 * k}', 'f', choices=xs) for c, xs in (('cylinder', [0]), ('outer', [0, 0, bits(-7.25)])) for k in range(3)],
+          *[F(f'{c}.{f}', 'f', choices=[bits(x) for x in xs]) for c, f, xs in (('cylinder', 'CollisionRadius', (30., 28.7)), ('cylinder', 'CollisionHeight', (90., 48.3)), ('outer', 'CollisionRadius', (45.,)), ('outer', 'CollisionHeight', (90., 48.3)))],
+          *[F(f'wall{n}', 'i', choices=[0, 1, 1, 1]) for n in range(4)]],
+         [('ret', 'b'), ('rays', 'i'), ('flags', 'i')] + [(f'ray{n}+{4 * k}', 'f') for n in range(4) for k in range(6)], title='AController::LineOfSightTo, ' + ('from a given place' if place else 'the look of the pilot of the helicopter'),
+         args=['&player', 0, place, 0], ret='b', host_args=[], blocks={'from': 12}, readable=['from'], shape=looked_at, arrays={'player.Components': 2},
+         code=[(0xB8EC40, 0xB8EC61), (0xB99640, 0xB99643), (0xFA3C20, 0xFA3C2D), (0xF36D80, 0xF36DD7), (0xB965E0, 0xB96655)],
+         refs={'self.Pawn': 'pawn', 'player.CollisionComponent': 'cylinder', 'player.CylinderComponent': 'cylinder', 'player.Components[0]': 'cylinder', 'player.Components[1]': 'outer'}, globals={0x1FFBCA4: 0},
+         stubs={0xC14910: Stub('ray', 7, sight_ray), 0xB938B0: Stub('box', 2, two_cylinders), 0xB976C0: Stub('nothing', 1, zero), 0xB92990: Stub('a collision component', 0, path_cast('', 'cylinder').answer)},
+         note='the walls are inputs: which one a ray hits is not compared; the box of the body is that of its cylinders, without its mesh')
 
 case('sight', 0x11EBAA0, 0x11EC190, 'src/core/me_ai.cpp:201',
      {'self': 'TdAIController', 'pawn': 'TdBotPawn', 'player': 'TdPlayerPawn', 'manager': 'TdAIManager', 'cylinder': 'CylinderComponent', 'wall': 'Actor'},
