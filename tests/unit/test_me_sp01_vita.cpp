@@ -37,6 +37,7 @@
 #include "core/engine_events.h"
 #include "core/kismet.h"
 #include "core/level_collision.h"
+#include "core/me_weapon_tick.h"
 #include "core/me_ai.h"
 #include "core/me_cover.h"
 #include "core/me_sp01.h"
@@ -3190,6 +3191,37 @@ static void factory_npcs(SkinLayout layout) {
                 CHECK(cast.skin_multi(arms.data(), legs.data(), outputs.data(), outputs.size(), &bank));
             }
             CHECK_EQ(rendered(), count);
+            // The gun of one officer turns red for half a second. The renderer gets the value of that gun,
+            // on each frame, and 0 for all the others. It fades with the cube of the time gone (0120c770).
+            auto* red_gun = gun_mesh->outer;
+            auto* owner = w.get_object(red_gun, "Owner");
+            const auto reds = [&] {
+                CHECK(session.capture_characters(why));
+                std::vector<float> values;
+                for (size_t j = 0; j < Cast::kMaxDraws; ++j)
+                    if (cast.draw_red(j) != 0.f) {
+                        CHECK(j > Cast::kPlayerWeapon && j < Cast::kFirstProp && cast.draw_mesh(j) >= 0);
+                        values.push_back(cast.draw_red(j));
+                    }
+                return values;
+            };
+            CHECK(reds().empty());
+            CHECK(w.event_parms(owner, "WeaponLOINotifyON", [&](Function* fn, uint8_t* args) {
+                const float time = .5f;
+                std::memcpy(args + apt::find_property(fn, "EffectDisplayTime")->offset, &time, sizeof time);
+            }));
+            CHECK(reds() == std::vector<float>{1.f});
+            me_tick_weapon(w, red_gun, .25f);
+            CHECK(reds() == std::vector<float>{.875f});
+            me_tick_weapon(w, red_gun, .25f);
+            CHECK(reds().empty());
+            CHECK(w.event_parms(owner, "WeaponLOINotifyON", [&](Function* fn, uint8_t* args) {
+                const float time = 400.f;  // the state of the bot takes it away again
+                std::memcpy(args + apt::find_property(fn, "EffectDisplayTime")->offset, &time, sizeof time);
+            }));
+            CHECK_EQ(reds().size(), 1u);
+            CHECK(w.event(owner, "WeaponLOINotifyOFF"));
+            CHECK(reds().empty());
         }
     }
 

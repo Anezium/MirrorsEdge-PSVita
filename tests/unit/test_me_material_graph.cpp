@@ -641,6 +641,55 @@ TEST(me_material_graph_runner_vision_keeps_the_authored_paint) {
     CHECK_NEAR(out.solid[1],.25,1e-6);
 }
 
+// The red of a gun that she can take: the emission of every weapon of the game has this graph.
+TEST(me_material_loi_glow_reads_the_red_of_a_weapon) {
+    Class texture_type;
+    texture_type.name=names().make("Texture2D");
+    Object paint, shine;
+    paint.cls=shine.cls=&texture_type;
+    Expression uv("MaterialExpressionTextureCoordinate"), other("MaterialExpressionTextureCoordinate");
+    uv.field("CoordinateIndex",PropKind::Int,2);
+    Expression d("MaterialExpressionTextureSample"), s("MaterialExpressionTextureSample");
+    d.field("Texture",PropKind::Object,&paint); d.pin("Coordinates",&uv);
+    s.field("Texture",PropKind::Object,&shine); s.pin("Coordinates",&uv);
+    Expression five("MaterialExpressionConstant"), red("MaterialExpressionConstant3Vector");
+    five.field("R",PropKind::Float,5.f);
+    red.field("R",PropKind::Float,1.f);
+    Expression strength("MaterialExpressionScalarParameter"), clamp("MaterialExpressionConstantClamp");
+    strength.field("ParameterName",PropKind::Name,names().make("LOI_Strength"));
+    clamp.pin("Input",&strength);
+    Expression bright("MaterialExpressionMultiply"), tinted("MaterialExpressionMultiply");
+    Expression half("MaterialExpressionMultiply"), glow("MaterialExpressionAdd"), material("Material");
+    bright.pin("A",&s); bright.pin("B",&five);
+    tinted.pin("A",&bright); tinted.pin("B",&red);
+    half.pin("A",&tinted); half.pin("B",&clamp);
+    glow.pin("A",&half); glow.pin("B",&half);
+    material.pin("DiffuseColor",&d);
+    material.pin("EmissiveColor",&glow);
+    MaterialInfo info;
+    info.material=&material;
+    info.texture=&paint;
+    CHECK(!me_loi_glow(info).texture);  // no strength parameter, no light
+    info.has_loi_strength=true;
+    auto light=me_loi_glow(info);
+    CHECK(light.texture==&shine);
+    CHECK_EQ(light.colour[0],10.f);
+    CHECK_EQ(light.colour[1],0.f);
+    CHECK_EQ(light.colour[2],0.f);
+    // A vertex keeps one coordinate pair, the one of the paint.
+    Expression moved("MaterialExpressionTextureSample"), once("MaterialExpressionMultiply"), elsewhere("Material");
+    moved.field("Texture",PropKind::Object,&shine); moved.pin("Coordinates",&other);
+    once.pin("A",&moved); once.pin("B",&clamp);
+    elsewhere.pin("DiffuseColor",&d); elsewhere.pin("EmissiveColor",&once);
+    info.material=&elsewhere;
+    CHECK(!me_loi_glow(info).texture);
+    // A light that is always on is not this one.
+    Expression lamp("Material");
+    lamp.pin("DiffuseColor",&d); lamp.pin("EmissiveColor",&bright);
+    info.material=&lamp;
+    CHECK(!me_loi_glow(info).texture);
+}
+
 // The lamps of the Flight office are switched off by an instance colour that has no parameter name.
 TEST(me_material_graph_instance_colour_without_a_parameter_name) {
     for (const char* key : {"None","Tint"}) {

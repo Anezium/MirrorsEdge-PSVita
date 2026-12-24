@@ -195,6 +195,13 @@ std::string alice_level_file(const std::string& file, int level) {
     return file.substr(0, file.rfind('.')) + ".l" + std::to_string(level) + ".vsk";
 }
 
+int loi_glow_row(const std::vector<AliceMaterial>& materials, int material) {
+    if (material < 0 || size_t(material) >= materials.size() || materials[size_t(material)].flags & kMeLoiGlow) return -1;
+    for (size_t i = 0; i < materials.size(); ++i)
+        if (materials[i].flags & kMeLoiGlow && materials[i].name == materials[size_t(material)].name) return int(i);
+    return -1;
+}
+
 bool load_alice_mesh(const std::string& path, AliceMesh* out, std::string* error,
                      BindNormals normals, SkinLayout layout) {
     *out = AliceMesh{};
