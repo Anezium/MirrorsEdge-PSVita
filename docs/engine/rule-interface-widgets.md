@@ -78,7 +78,12 @@ within 1 to 5 of 255 where the ground is flat. The bands of the closed columns s
 Two answers of the services were wrong and are fixed by it: a pad is there (`LastInputDeviceConnectedMask`, 0x011CECD0:
 no red band behind the keys, CHOISIR in the pause) and the local profile is signed in (0x011CDB10: REGLAGES SAUV.).
 
+MEASURED: the sign that the disk is at work takes the text of its kind (`UILabel.SetValue`, 0x00c5fe40, was still a stub that kept the
+text where nobody read it, so it always said LOADING), test `test_the_sign_of_the_disk_has_the_text_of_its_kind`.
+
 ## Limits and reuse
+The picture of that sign is a material that turns or slides with the time (`AnimationLoading`, `AnimationSaving`): it is not drawn, on the
+host or on the console. No picture of it on the PC exists.
 `widget_race`: the bar of a time trial (0x01278E30, 0x0127A450, 0x01279360), four corners that lie on their side in `Quad`. No race runs
 in the host: `ME_RACE=1` gives it four stretches for a picture. The tabs of the game send their key to the plain button (0x012687E0).
 READ, not run against the PC: which style a component takes (0x00C8FC90, 0x00C8F6B0, 0x012790B0) and the subscriptions of a widget

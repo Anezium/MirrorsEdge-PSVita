@@ -168,7 +168,7 @@ void GetValue(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.finish(f);
     if (out) put_str(out, text_of(*running, self, processed));
 }
-// 0x00c5ff80
+// 0x00c5ff80, and 0x00c5fe40 for the SetValue of a label: only another text is written
 void SetCaption(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const auto text = vm.get_str(f);
     vm.finish(f);
@@ -227,7 +227,9 @@ void render_children(Runtime& r, Object* o, DrawList& out) {
 
 void write_caption(Runtime& r, Object* o, const std::string& text) {
     auto* part = text_part(r, o);
-    if (part && !same_text(text_of(r, part, true), text)) set_text(r, part, text);
+    if (!part) return;
+    // The PC cuts a text as soon as it is given, ours when it is drawn: before that there is nothing to compare with.
+    if (!drawn(r).strings[part].parsed || !same_text(text_of(r, part, true), text)) set_text(r, part, text);
 }
 
 // 0x011e6eb0
@@ -323,6 +325,7 @@ void add_widgets(Runtime& r) {
     r.vm.register_native("Engine.UIComp_DrawString.SetValue", SetValue);
     r.vm.register_native("Engine.UIComp_DrawString.GetValue", GetValue);
     r.vm.register_native("Engine.UILabelButton.SetCaption", SetCaption);
+    r.vm.register_native("Engine.UILabel.SetValue", SetCaption);
     r.vm.register_native("TdGame.TdUtils.CosineInterp", CosineInterp);
 }
 

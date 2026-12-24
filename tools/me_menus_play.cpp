@@ -20,7 +20,10 @@
 #include "core/me_language.h"
 #include "core/me_title.h"
 #include "core/player.h"
+#include "core/me_campaign.h"
 #include "core/ui/base.h"
+#include "core/ui/data.h"
+#include "core/ui/widget_objects.h"
 #include "host/ui_picture.h"
 #include "vita/me_ui_gxm.h"
 #include "me_settings_effects.h"
@@ -118,7 +121,7 @@ int problems(MeRuntime& rt, World& w) {
 }
 
 const char* go_name(MeMenuOrder::Go go) {
-    static const char* const text[] = {"none", "play", "main menu", "quit", "unknown"};
+    static const char* const text[] = {"none", "play", "main menu", "quit", "unknown", "absent"};
     return text[int(go)];
 }
 }  // namespace
@@ -295,6 +298,12 @@ int main(int argc, char** argv) try {
         shown = now;
         film_seconds += pad.dt;
     };
+    const auto cut = [](const std::string& list) {
+        std::vector<std::string> out;
+        std::istringstream in(list);
+        for (std::string one; std::getline(in, one, ':');) out.push_back(one);
+        return out;
+    };
     const auto play = [&](MeMenus& menus, World& w, const std::function<MeMenuOrder()>& next_frame) {
         menus.runtime().resize(1280.f, 720.f);
         say(menus, w, "start");
@@ -410,10 +419,32 @@ int main(int argc, char** argv) try {
                 std::cout << step << '\t' << int(player && w.get_bool(player->controller(), step.substr(5).c_str())) << '\n';
                 continue;
             }
-            if (step.rfind("op:", 0) == 0) {  // op:SeqAct_TdTutorialCompleted: the first operation of this class gets its impulse
+            if (step.rfind("disk:", 0) == 0) {  // disk:<EDiskAccessType>: the sign that the disk is at work, by the script of the display
+                auto* hud = w.get_object(w.local_player()->controller(), "myHUD");
+                const uint8_t kind = uint8_t(std::atoi(step.c_str() + 5));
+                w.event_parms(hud, "NotifyDiskAccess", [&](Function* fn, uint8_t* parms) {
+                    const int32_t yes = 1;
+                    std::memcpy(parms + fn->own_props[0]->offset, &yes, sizeof yes);
+                    parms[fn->own_props[1]->offset] = kind;
+                }, [](Function*, const uint8_t*) {});
+                auto& r = menus.runtime();
+                auto* sign = w.get_object(w.get_object(r.client, "DiskAccessScene"), "IndicatorWidget");
+                auto* label = w.get_object(sign, "IndicatorLabel");
+                std::cout << "sign\t'" << ui::text_of(r, w.get_object(label, "StringRenderComponent"), false) << '\n';
+                continue;
+            }
+            // op:SeqAct_TdTutorialCompleted: the first operation of this class gets its impulse.
+            // op:SeqAct_TdLevelCompleted:<map>:<checkpoint>: with another chapter to go to.
+            if (step.rfind("op:", 0) == 0) {
+                const auto words = cut(step);
                 for (auto* op : w.linker().objects())
-                    if (op && op->cls && names().str(op->cls->name) == step.substr(3) && op->path().find("Default__") == std::string::npos) {
+                    if (op && op->cls && names().str(op->cls->name) == words.at(1) && op->path().find("Default__") == std::string::npos) {
                         std::cout << "op\t" << op->path() << '\n';
+                        if (words.size() == 4) {  // the runner checks both against its table
+                            const_cast<campaign::ChapterSpec*>(campaign::chapter_for_map("Edge_p"))->completion = {words[2], words[3]};
+                            ui::set_text(op, "NextLevelName", words[2]);
+                            ui::set_text(op, "NextCheckpointName", words[3]);
+                        }
                         w.kismet()->activate_input(op, 0);
                         break;
                     }
@@ -455,12 +486,6 @@ int main(int argc, char** argv) try {
             if (const int asked = std::atoi(step.c_str())) frames = asked, ++next;
             for (; frames-- > 0 && films->playing(); film_news("ends")) films->step(pad.dt);
         }
-    };
-    const auto cut = [](const std::string& list) {
-        std::vector<std::string> out;
-        std::istringstream in(list);
-        for (std::string one; std::getline(in, one, ':');) out.push_back(one);
-        return out;
     };
     const char* asked = std::getenv("ME_LANGUAGE");
     const std::string language = asked ? asked : "FRA";
