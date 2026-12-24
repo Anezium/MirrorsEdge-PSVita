@@ -278,8 +278,8 @@ TEST(me_inherited_structs_of_a_session_equal_the_pc) {
 #ifdef AMR_TEST_SWITCHES
     if (const char* fault = std::getenv("ME_TEST_SWITCH")) CHECK(test_switch::set(fault));
 #endif
-    Sp01VitaSession session;
-    Sp01VitaOptions options;
+    vita::Sp01VitaSession session;
+    vita::Sp01VitaOptions options;
     options.root = data;
     options.stage = stage;
     options.language = "FRA";
