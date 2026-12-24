@@ -6,7 +6,6 @@
 #include "core/world.h"
 #include "terrain.h"
 #include "host.h"
-#ifndef BENCH_BEFORE_REPAIRS
 
 namespace amr::me_trace {
 template<class... Rest>
@@ -71,4 +70,3 @@ const pcbench::Register nearby("nearby_node", [](Bench& b) {
     };
 });
 }  // namespace
-#endif

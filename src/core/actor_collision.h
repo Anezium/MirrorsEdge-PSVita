@@ -107,6 +107,11 @@ struct VolumeModelBounds {
 
 // Reads the shape of `actor`; `None` when it has no supported primitive.
 ActorShape actor_shape(World& world, Object* actor);
+// AActor::GetBoundingCylinder (00B965E0): half the diagonal and half the height of the box around the
+// cylinders of the actor that collide. The PC counts the mesh of a body too; its bounds are not kept here.
+struct BoundingCylinder { float radius = 0.f, height = 0.f; };
+BoundingCylinder actor_bounding_cylinder(World& world, Object* actor);
+bool is_cylinder(const Object* component);
 // Zero-extent line check against this actor's actual CollisionComponent.
 bool actor_component_line_hit(World& world, Object* actor, Object* component,
                               const Vec3& start, const Vec3& end);

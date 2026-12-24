@@ -1,6 +1,7 @@
 #pragma once
 
 namespace amr {
+struct Vec3;
 class Vm;
 class World;
 struct Object;
@@ -15,13 +16,17 @@ void me_keep_guard_places(World& world, int count);
 // The guard who came last takes the empty place that has `before` others in front.
 void me_take_guard_place(World& world, Object* controller, int before);
 void me_check_bot_fire(World& world, Object* controller);
+void me_set_last_seen(World& world, Object* manager, Object* enemy, Vec3 place);
 // ATdBotPawn::IsCrouching: down, or on his way down or up.
 // 011E8850: is this pawn near enough and in front of him, so that the lines of sight are worth a look.
 bool me_bot_may_see(World& world, Object* controller, Object* target);
 bool me_bot_crouches(World& world, Object* pawn);
+bool me_bot_busy_crouching(World& world, Object* pawn); // only on his way
 void me_tick_bot_aim(World& world, Object* controller, float dt);
 void me_tick_bot_sight(World& world, Object* controller);
 void me_tick_pilot_sight(World& world, Object* controller);
+// AController::LineOfSightTo, from his eyes or from a given place.
+bool me_line_of_sight(World& world, Object* controller, Object* other, const Vec3* from = nullptr);
 // EnemyDistance, EnemyDir and EnemyDot for the training partner, who has no Team.
 void me_track_player_without_team(World& world, Object* controller);
 void me_update_route_distance(World& world, Object* controller);

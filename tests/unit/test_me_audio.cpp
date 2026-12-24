@@ -658,11 +658,11 @@ TEST(me_audio_sp01_radio_delays_parkour_and_door) {
     CHECK(ai && ai->cdo);
     if (!ai || !ai->cdo) return;
     auto* controller = w.get_object(pawn, "Controller");
-    const bool alternate = w.get_bool(pawn, "bCharacterInhaling");
+    const bool inhaling = w.get_bool(pawn, "bCharacterInhaling");
     const auto requests = audio->stats().requests;
     w.set_object(pawn, "Controller", ai->cdo);
     CHECK(audio_anim_notify(w, pawn, mesh, breath, nullptr));
-    CHECK_EQ(w.get_bool(pawn, "bCharacterInhaling"), alternate);
+    CHECK_EQ(w.get_bool(pawn, "bCharacterInhaling"), inhaling);
     CHECK_EQ(audio->stats().requests, requests);
     w.set_object(pawn, "Controller", controller);
     w.set_bool(pawn, "bDeleteMe", true);
@@ -671,7 +671,7 @@ TEST(me_audio_sp01_radio_delays_parkour_and_door) {
     CHECK(audio_anim_notify(w, pawn, mesh, vault, nullptr));
     CHECK(audio_anim_notify(w, nullptr, mesh, vault, nullptr));
     w.set_bool(pawn, "bDeleteMe", false);
-    CHECK_EQ(w.get_bool(pawn, "bCharacterInhaling"), alternate);
+    CHECK_EQ(w.get_bool(pawn, "bCharacterInhaling"), inhaling);
     CHECK_EQ(audio->stats().requests, requests);
 
     const std::string door = "Edge_Pt1-Pt2_Slc.TheWorld.PersistentLevel.Main_Sequence.Prefabs.SPT_OnewayDoor_Seq.";

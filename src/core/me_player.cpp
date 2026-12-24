@@ -2,6 +2,7 @@
 #include "me_world.h"
 #include "me_ai.h"
 #include "me_matinee.h"
+#include "me_navigation.h"
 #include "me_trace.h"
 #include "me_training.h"
 
@@ -512,8 +513,11 @@ void update_arms(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
 void update_player_navigation(Vm& vm, Frame& f, Object* manager, uint8_t*) {
     vm.finish(f);
     auto& w = *vm.world;
-    if (read_int(manager, "ShieldFormations") > 0)
-        vm.fail(&f, "team navigation requires formation updates");
+    if (read_int(manager, "ShieldFormations") > 0) {
+        Array teams(manager, "Teams", PropKind::Object);
+        for (int i = 0; i < teams.values.num; ++i)
+            me_update_shield_node(w, manager, static_cast<Object**>(teams.values.data)[i]);
+    }
     auto* current = w.get_object(manager, "PlayerNavigationPoint");
     auto* cursor = w.get_object(manager, "CurrentNavPointToCheck");
     auto* head = w.get_object(w.world_info(), "NavigationPointList");
@@ -1500,15 +1504,7 @@ void td_ai_post_super_tick(Vm& vm, Frame& f, Object* controller, uint8_t*) {
         }
         if (auto* mine = w.get_object(controller, "myEnemy"); mine && w.get_byte(mine, "MovementState") == 1) {
             if (w.get_bool(controller, "EnemyVisible")) w.set_vec(controller, "LastActuallySeenLocation", eye);
-            // SetLastSeenLocation 0x01248940: once per tick for the whole squad.
-            if (now > w.get_float(manager, "LSLTimeStamp")) {
-                w.set_object(manager, "Enemy", mine);
-                if (w.get_byte(mine, "Physics") == 1)
-                    w.set_vec(manager, "LastSeenLocation", w.get_vec(mine, "Location"));
-                w.set_vec(manager, "LastSeenHeadLocation", eye);
-                w.set_bool(manager, "CheckedLastSeenLocation", false);
-                w.set_float(manager, "LSLTimeStamp", now);
-            }
+            me_set_last_seen(w, manager, mine, {});
         }
     }
 

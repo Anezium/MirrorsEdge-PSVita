@@ -60,7 +60,6 @@ const pcbench::Register cost("path_cost", [](Bench& b) {
         b.loose("ret") = uint32_t(travel.cost(spec, path::SpecFields(nullptr), leaving, to, named));
     };
 });
-#ifndef BENCH_BEFORE_REPAIRS
 const pcbench::Register arrived("reached", [](Bench& b) {
     return [&b] {
         auto& w = b.world;
@@ -70,7 +69,6 @@ const pcbench::Register arrived("reached", [](Bench& b) {
         b.loose("ret") = reached(w, self, {b.number("point+0"), b.number("point+4"), b.number("point+8")}, goal);
     };
 });
-#endif
 // The route has its `count` nodes again before each row.
 template<class Run>
 auto on_route(Bench& b, Run run) {
@@ -87,28 +85,22 @@ auto on_route(Bench& b, Run run) {
 const pcbench::Register skip("skip_node", [](Bench& b) {
     return on_route(b, [](Bench& b, World& w, Object* bot, Object* self) { b.loose("ret") = can_skip_node(w, bot, self, b.loose("marked")); });
 });
-#ifndef BENCH_BEFORE_NODES
 const pcbench::Register drop("drop_node", [](Bench& b) {
     return on_route(b, [](Bench&, World& w, Object* bot, Object* self) { drop_node(w, bot, self); });
 });
-#endif
-#ifndef BENCH_BEFORE_NODES
 const pcbench::Register landed("landed_nodes", [](Bench& b) {
     return on_route(b, [](Bench&, World& w, Object* bot, Object* self) { drop_landed_nodes(w, bot, self); });
 });
-#endif
 const pcbench::Register orders("move_orders", [](Bench& b) {
     return on_route(b, [](Bench& b, World& w, Object* bot, Object* self) {
         b.loose("ret") = walk_toward(w, bot, self, {b.number("point+0"), b.number("point+4"), b.number("point+8")}, b.object("node0"));
     });
 });
-#ifndef BENCH_BEFORE_REPAIRS
 const pcbench::Register under("under_the_place", [](Bench& b) {
     return [&b] {
         b.loose("ret") = !out_of_reach(b.world, b.object("self"), {b.number("delta+0"), b.number("delta+4"), b.number("delta+8")}, b.loose("aimed") ? b.object("goal") : nullptr);
     };
 });
-#endif
 const pcbench::Register anchor("valid_anchor", [](Bench& b) {
     return [&b] { b.loose("ret") = valid_anchor(b.world, b.object("self")); };
 });
@@ -116,7 +108,6 @@ const pcbench::Register anchor("valid_anchor", [](Bench& b) {
 // The moves of the policemen (guard_moves.py).
 Vec3 vector(Bench& b, const std::string& key) { return {b.number(key + "+0"), b.number(key + "+4"), b.number(key + "+8")}; }
 
-#ifndef BENCH_BEFORE_GUARD_MOVES
 const pcbench::Register turn("turn_running", [](Bench& b) {
     return [&b] { b.loose("ret") = turn_running(b.world, b.object("bot"), b.object("pawn"), vector(b, "point"), b.number("away")); };
 });
@@ -135,7 +126,6 @@ const pcbench::Register passed("passed_move_node", [](Bench& b) {
 const pcbench::Register facing("facing_wanted", [](Bench& b) {
     return [&b] { b.loose("ret") = facing_wanted(b.world, b.object("pawn")); };
 });
-#endif
 Vec3 aim_of(Vec3 (*f)(World&, Object*, Object*, Vec3, Vec3, float), Bench& b) {
     return f(b.world, b.object("bot"), b.object("pawn"), b.world.get_vec(b.object("pawn"), "Location"), vector(b, "point"), b.number("away"));
 }

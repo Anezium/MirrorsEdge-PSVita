@@ -75,7 +75,6 @@ const pcbench::Register timer("move_timer", [](Bench& b) {
     return [&b] { tick_move_timer(b.world, b.object("self"), b.number("dt")); };
 });
 
-#ifndef BENCH_BEFORE_GUARD_MOVES
 const pcbench::Register melee("melee_turn", [](Bench& b) {
     return [&b] { tick_bot_melee(b.world, b.object("pawn"), b.object("self"), b.number("dt")); };
 });
@@ -87,7 +86,6 @@ const pcbench::Register fall("falling_bot", [](Bench& b) {
         tick_bot_fall(b.world, b.object("pawn"), b.object("self"));
     };
 });
-#endif
 // The ground that the look for a soft landing finds, or none.
 struct SoftGround final : CollisionWorld {
     Bench& b;

@@ -1,9 +1,6 @@
 #pragma once
 // Functions of the policemen that this branch does not have yet. Their cases are red, "no function". Drop a line when the
 // branch that holds the functions is merged.
-#define BENCH_BEFORE_REPAIRS       // me/bench-repairs
-#define BENCH_BEFORE_NODES         // drop_node, drop_landed_nodes
-#define BENCH_BEFORE_GUARD_MOVES   // me/guard-moves
 #include <functional>
 #include <map>
 #include <string>

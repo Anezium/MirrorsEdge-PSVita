@@ -461,8 +461,13 @@ struct Air {
     // along the path and drops a node of the route when the aircraft comes near.
     bool aim_along(Object* goal) {
         const Vec3 to = at(goal);
-        const float reach = std::max(700.f, 1.5f * length(w.get_vec(pawn, "Velocity")));
-        const float gap = length(minus(here, to));
+        // Lengths in 64 bits, as on the PC.
+        const auto far = [](Vec3 a, Vec3 b) {
+            const double x = double(a.x) - b.x, y = double(a.y) - b.y, z = double(a.z) - b.z;
+            return std::sqrt((x*x + y*y) + z*z);
+        };
+        const float reach = std::max(700.f, float(far(w.get_vec(pawn, "Velocity"), {}) * 1.5));
+        const double gap = far(here, to);
         if (w.get_object(bot, "ScriptedMoveTarget") == goal) {
             w.set_vec(pawn, "WantedPosition", to);
             return gap < reach;
@@ -474,9 +479,10 @@ struct Air {
             if (node) {
                 const Vec3 from = at(node);
                 Vec3 dir = minus(to, from);
-                const float len = length(dir);
-                if (len > 1.f) dir = {dir.x / len, dir.y / len, dir.z / len};
-                const float along = dot(minus(here, from), dir) + reach;
+                const float len = float(far(to, from));
+                if (const float scale = 1.f / len; len > 1.f) dir = {dir.x * scale, dir.y * scale, dir.z * scale};
+                const Vec3 past = minus(here, from);
+                const float along = ((past.z*dir.z + past.y*dir.y) + past.x*dir.x) + reach;
                 skip = along > len;
                 wanted = {from.x + dir.x * along, from.y + dir.y * along, from.z + dir.z * along};
             }

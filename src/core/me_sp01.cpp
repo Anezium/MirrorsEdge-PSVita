@@ -357,11 +357,58 @@ void td_bot_set_anchor(Vm& vm, Frame& f, Object* self, uint8_t*) {
     me_set_bot_anchor(*vm.world, self, anchor);
 }
 
-template<bool update>
-void td_ai_best_anchor(Vm& vm, Frame& f, Object* self, uint8_t*) {
+void td_ai_set_best_anchor(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
-    if (update && vm.world->get_bool(self, "scriptingActivated")) return;
     me_find_bot_anchor(*vm.world, self);
+}
+
+// 011EAF30. Somebody holds the fourth or the fifth place of the wall.
+bool wide_wall(Object* master) {
+    const auto clients = apt::property(master, "Clients");
+    for (int i = 3; i < std::min(clients.array().num, 5); ++i)
+        if (clients.element(i).object()) return true;
+    return false;
+}
+
+void td_riot_is_wide(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    if (result) put_bool(result, wide_wall(self));
+}
+
+// 011E8040. The master of a wide shield wall looks for a node with the width of the wall.
+void td_riot_set_best_anchor(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    const bool wide = w.get_bool(self, "IAmShieldMaster") && wide_wall(self);
+    Object* body = wide ? w.get_object(w.get_object(self, "myPawn"), "CylinderComponent") : nullptr;
+    const float radius = body ? w.get_float(body, "CollisionRadius") : 0.f;
+    if (body) w.set_float(body, "CollisionRadius", w.get_float(self, "FormationCollisionRadius"));
+    me_find_bot_anchor(w, self);
+    if (body) w.set_float(body, "CollisionRadius", radius);
+}
+
+// 011E7EC0. Without a node in reach the script takes over: he goes back to the nearest one while she looks away.
+void td_ai_update_anchor(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    if (w.get_bool(self, "scriptingActivated")) return;
+    w.event(self, "SetBestAnchor");
+    auto* pawn = w.get_object(self, "Pawn");
+    auto* bot = w.get_object(self, "myPawn");
+    if (pawn && bot && !w.get_object(pawn, "Anchor") && w.get_byte(bot, "MovementState") == 1)
+        w.event(self, "NoReachableAnchor");
+}
+
+void td_ai_get_nearest_anchor(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    Object* node = me_nearest_anchor(*vm.world, self);
+    if (result) std::memcpy(result, &node, sizeof node);
+}
+
+void td_ai_can_be_anchor(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    Object* node = vm.get_object(f);
+    vm.finish(f);
+    if (result) put_bool(result, me_can_be_anchor(*vm.world, self, node));
 }
 
 // PointInside of an attack node (0123C690) and of a sniper spot (0123C7A0): a
@@ -406,17 +453,19 @@ void td_ai_team_member(Vm& vm, Frame& f, Object* self, uint8_t*) {
     auto& list = *reinterpret_cast<ScriptArray*>(self->props + members->offset);
     auto** values = static_cast<Object**>(list.data);
     int32_t count = 0;
+    bool member = false;
     for (int32_t i = 0; i < list.num; ++i) {
-        if (values[i] == controller) {
-            if (add) return;
-        } else if (!add) values[count++] = values[i];
+        if (values[i] == controller) member = true;
+        else if (!add) values[count++] = values[i];
     }
     if (add) {
-        const int32_t index = list.num;
-        array_resize(list, index + 1, sizeof(Object*));
-        static_cast<Object**>(list.data)[index] = controller;
-        note_reference(self, controller);
         if (!w.get_object(self, "Leader")) w.set_object(self, "Leader", controller);
+        if (!member) {
+            const int32_t index = list.num;
+            array_resize(list, index + 1, sizeof(Object*));
+            static_cast<Object**>(list.data)[index] = controller;
+            note_reference(self, controller);
+        }
         w.call_with_object(controller, names().make("OnNewTeam"), self, "OnNewTeam");
         w.call_with_object(self, names().make("OnMemberAdded"), controller, "OnMemberAdded");
     } else {
@@ -436,48 +485,29 @@ void td_ai_team_member(Vm& vm, Frame& f, Object* self, uint8_t*) {
 // this cook.
 void td_ai_set_last_seen_location(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Object* enemy = vm.get_object(f);
-    Vec3 override_loc{};
-    vm.get_struct(f, &override_loc, sizeof override_loc);
-    const bool has_override = vm.last_parm_given();
+    Vec3 place{};
+    vm.get_struct(f, &place, sizeof place);
     vm.finish(f);
-    auto& w = *vm.world;
-    Vec3 loc = override_loc;
-    if (!has_override && enemy) loc = w.get_vec(enemy, "Location");
-    w.set_vec(self, "LastSeenLocation", loc);
-    w.set_bool(self, "CheckedLastSeenLocation", false);
+    me_set_last_seen(*vm.world, self, enemy, place);
 }
 
-// TdAIManager.GetNumberOfFriendsWithinRadius2D is a pure retail native whose
-// body is not published. Its only cooked caller (TriggerVO) passes a bot's
-// controller, the bot's location and a radius, then compares the count
-// against per-voice-over minimum-friend thresholds, so it measures how many
-// AI allies stand near the speaker. Mirror's Edge fields a single hostile
-// faction per encounter, so friends of a bot are the other live bot pawns;
-// the 2D in the name excludes the vertical axis from the radius test.
-void td_ai_friends_within_radius2d(Vm& vm, Frame& f, Object*, uint8_t* result) {
+// 012466E0. The other policemen with a body, nearer than the radius on the flat.
+void td_ai_friends_within_radius2d(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     Object* controller = vm.get_object(f);
     Vec3 center{};
     vm.get_struct(f, &center, sizeof center);
     const float radius = vm.get_float(f);
     vm.finish(f);
-    int32_t count = 0;
     auto& w = *vm.world;
-    auto* bot_class = vm.linker().find_class("TdGame.TdBotPawn");
-    Object* own_pawn = controller ? w.get_object(controller, "Pawn") : nullptr;
-    if (bot_class && radius > 0.f) {
-        size_t next = 0;
-        for (;;) {
-            Object* pawn = w.next_actor_of_class(bot_class, &next);
-            if (!pawn) break;
-            if (pawn == own_pawn || !w.is_live(pawn)) continue;
-            int32_t health = 0;
-            if (Property* hp = w.prop_of(pawn, "Health"))
-                std::memcpy(&health, pawn->props + hp->offset, sizeof health);
-            if (health <= 0) continue;
-            const Vec3 loc = w.get_vec(pawn, "Location");
-            const float dx = loc.x - center.x, dy = loc.y - center.y;
-            if (dx * dx + dy * dy <= radius * radius) ++count;
-        }
+    int32_t count = 0;
+    const auto bots = apt::property(self, "AIControllers");
+    for (int i = 0, n = bots.array().num; i < n; ++i) {
+        Object* other = bots.element(i).object();
+        Object* pawn = other && other != controller ? w.get_object(other, "Pawn") : nullptr;
+        if (!pawn) continue;
+        const Vec3 at = w.get_vec(pawn, "Location");
+        const float x = at.x - center.x, y = at.y - center.y;
+        if (radius * radius > x*x + y*y) ++count;
     }
     if (result) std::memcpy(result, &count, sizeof count);
 }
@@ -760,7 +790,9 @@ void turn_bot_aim(World& w, Object* bot, Object* pawn, Vec3 to) {
     const float dt = w.get_float(pawn, "ThisTick") * 2.f;
     const auto turn = [dt](int now, int to, int speed) {
         const int step = std::abs(int(std::nearbyint(float(speed) * dt)));
-        return (now + std::clamp(int(int16_t(to - now)), -step, step)) & 65535;
+        int way = int16_t(to - now);
+        if (way == -32768 && (now & 65535) > (to & 65535)) way = 32768;  // 00EFAF60: half a turn goes on past zero
+        return (now + std::clamp(way, -step, step)) & 65535;
     };
     const auto aim = w.get_rot(bot, "AimingRotation");
     w.set_rot(bot, "AimingRotation", {turn(aim.pitch, want[0], rate.pitch), turn(aim.yaw, want[1], rate.yaw),
@@ -812,8 +844,13 @@ void register_bot_natives(Vm& vm) {
         // No native AI timeline is allocated here. Let Destroyed continue
         // through the scripted manager, team and cover-controller cleanup.
         {"TdGame.TdAIController.RemoveFromTimeline", empty_no_parm_native},
-        {"TdGame.TdAIController.SetBestAnchor", td_ai_best_anchor<false>},
-        {"TdGame.TdAIController.UpdateAnchor", td_ai_best_anchor<true>},
+        {"TdGame.TdAIController.SetBestAnchor", td_ai_set_best_anchor},
+        {"TdGame.TdAI_Riot.SetBestAnchor", td_riot_set_best_anchor},
+        {"TdGame.TdAI_Riot.IsWide", td_riot_is_wide},
+        {"TdGame.TdAI_Tutorial.SetBestAnchor", empty_no_parm_native},
+        {"TdGame.TdAIController.GetNearestAnchor", td_ai_get_nearest_anchor},
+        {"TdGame.TdAIController.CanBeAnchor", td_ai_can_be_anchor},
+        {"TdGame.TdAIController.UpdateAnchor", td_ai_update_anchor},
         // 011E8010, 011E8020 and 011E8030 only return: these bots do not walk.
         {"TdGame.TdAI_HeliSniper.UpdateAnchor", empty_no_parm_native},
         {"TdGame.TdAI_Gunner.UpdateAnchor", empty_no_parm_native},
@@ -2355,6 +2392,8 @@ bool Session::player_view(PlayerCameraPOV& view, std::string& error) const {
     return false;
 }
 }  // namespace amr::sp01
+
+bool amr::me_bot_busy_crouching(World& w, Object* pawn) { return sp01::busy_crouching(w, pawn) != 0; }
 
 // 01232F80: the state script keeps in the animation controller, or either
 // direction of the crouch transition.
