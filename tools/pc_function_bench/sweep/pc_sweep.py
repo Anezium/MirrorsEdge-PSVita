@@ -161,7 +161,12 @@ class Pc:
         hulls = [h for h in convex if 'VertexData' in h]
         at = self.room(0x64 * len(hulls) + 16)
         for k, h in enumerate(hulls):
-            data = b''.join(self.array(h[n]) for n in ('VertexData', 'PermutedVertexData', 'FaceTriData', 'EdgeDirections', 'FaceNormalDirections', 'FacePlaneData'))
+            data = b''.join(self.array(h[n]) for n in ('VertexData', 'PermutedVertexData', 'FaceTriData', 'EdgeDirections', 'FaceNormalDirections'))
+            # A package holds W before X, Y and Z: a Plane writes its own field before those of Vector.
+            planes = np.frombuffer(self.raw(h['FacePlaneData']), '<f4').reshape(-1, 4)[:, [1, 2, 3, 0]].tobytes()
+            where = self.room(len(planes) + 16)
+            self.uc.mem_write(where, planes)
+            data += words(where if planes else 0, len(planes) // 16, len(planes) // 16)
             self.uc.mem_write(at + 0x64 * k, data + self.raw(h['ElemBox']))
         out = b''
         for name in ('SphereElems', 'BoxElems', 'SphylElems'):
