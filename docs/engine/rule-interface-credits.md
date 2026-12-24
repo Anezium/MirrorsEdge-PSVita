@@ -3,7 +3,7 @@ title: The credits read their names a few blocks at a time and move them with th
 kind: rule
 scope: game
 status: host-proven
-commits: [28b2a278]
+commits: [6074acb6]
 files: [src/core/ui/widget_credits.cpp, src/core/ui/widget_credits.h, src/host/ui_action_bench.cpp, tools/ui_tree_bench/actions.py]
 games: [Mirror's Edge]
 ---
