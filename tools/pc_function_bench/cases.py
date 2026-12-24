@@ -75,6 +75,32 @@ def movement_trace(name, note):
 movement_trace('trace_for_blocking', 'known wrong rule (the 30-unit check), the red case of the bench')
 movement_trace('trace_for_blocking_plain', 'the same function called with allow_walking_cap=false')
 
+# The same trace asked by a disarm: a thin box, against the fixed world alone.
+case('trace_between_actors', 0x11F9920, 0x11F9961, 'src/core/me_parkour.cpp:554',
+     {'self': 'TdMove:TdMOVE_Disarm', 'pawn': 'TdPlayerPawn'},
+     [*axes('start', -5000, 5000), *axes('end', -5200, 5200), F('pawn.bCollideWorld', 'b'), F('hit', 'b'), F('component', 'b'),
+      F('new_chunk', 'b')],
+     [(f'trace.{n}+{4 * k}', 'f') for n in ('start', 'end', 'extent') for k in range(3)] +
+     [('trace.flags', 'i'), ('trace.any_contact', 'b'), ('pawn.bCollideWorld', 'b'), ('ret', 'b')],
+     title='UTdMove::MovementTraceForBlockingBetweenActors', ret='b', refs={'self.PawnOwner': 'pawn'},
+     args=[f'{n}+{4 * k}' for n in ('end', 'start') for k in range(3)], code=[(0x11F3F40, 0x11F4047)], blocks={'record': 0x4C},
+     readable=['record'],
+     stubs={0xC10F70: Stub('trace', 7, blocking_trace), 0x11731B0: Stub('free the chunks', 1, lambda m, this, args: 0),
+            OWNER_OF_HIT: Stub('owner of the component', 1, lambda m, this, args: this)},
+     globals={0x20186E0: 0x1000, 0x20186EC: 0x2000, 0x1FFBCA4: 0x3000, 0x1FFA334: 0x4000}, scratch={0x20186E0: 4, 0x1F75CE0: 0x4C})
+
+# What that trace may hit: the filter of each kind of actor, with the flags of the case above.
+for kind, cls, at, end, title in (('actor', 'StaticMeshActor', 0xB92180, 0xB921F8, 'AActor'),
+                                  ('mover', 'InterpActor', 0xB92200, 0xB9225E, 'AInterpActor'),
+                                  ('volume', 'BlockingVolume', 0xB92260, 0xB922D2, 'AVolume'),
+                                  ('kactor', 'KActor', 0xEA0CB0, 0xEA0D0F, 'AKActor')):
+    case(f'fixed_world_{kind}', at, end, 'src/core/me_parkour.cpp:543',
+         {'self': cls, 'pawn': 'TdPlayerPawn', 'mesh': 'StaticMeshComponent'},
+         [F('flags', 'i', choices=[0x480]), F('self.bWorldGeometry', 'b'), F('self.bProjTarget', 'b'), F('self.bBlockActors', 'b'),
+          F('self.bCollideActors', 'b'), F('self.bIgnoreForAITraces', 'b')],
+         [('ret', 'b')], title=f'{title}::ShouldTrace, flags 0x480 only', args=['&mesh', '&pawn', 'flags'], host_args=[], ret='b',
+         host='fixed_world')
+
 case('average_speed', 0x12BA620, 0x12BA829, 'src/core/me_parkour.cpp:774', {'self': 'TdPawn'},
      [F('duration', 'f', 0, 1.5, edges=[.15]), F('self.ASFilterTime', 'f', .5, 2, far=False),
       F('self.ASPollSlots', 'i', choices=[13]), F('self.ASSlotPointer', 'i', 0, 12, far=False)] +
