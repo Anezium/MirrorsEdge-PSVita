@@ -3,8 +3,8 @@
     amr_me_ui <dir> tabs <seed> <count> > file ; python tabs.py file [...]
 
 Each round is one control with up to four pages and random sizes, places and owners, and one call: the docking of
-the buttons, the order of their sides, the width they share, a new screen, a key, a page that starts, and the
-functions of the scripts. What the super classes and the components are asked must be the same, in the same order,
+the buttons, the order of their sides, the width they share, a new screen, a key, a control or a page that starts, the
+names of its keys, and the functions of the scripts. What the super classes and the components are asked must be the same, in the same order,
 and so must what is left in the widgets.
 """
 import pathlib, struct, sys
@@ -17,6 +17,8 @@ NODE, NODE_BASE, RESOLVE, RESOLVE_BASE, MOVE = 0xE9BB00, 0xC5FAE0, 0xE99E30, 0xC
 RESOLUTION, RESOLUTION_BASE, KEY_BASE = 0xE98830, 0xC7D910, 0xC83BE0
 PAGE_START, PAGE_BASE, FIND_NAME = 0xE9B000, 0xC83890, 0x1117920
 OWNER, MAY, TARGETED, ENABLED = 0xE9DD20, 0xE98990, 0xE99DA0, 0xC5A050
+START, NAMES, NAMES_BASE = 0xE99FA0, 0xE9BC50, 0xC6CCB0
+NEXT, PREVIOUS = 0x1FFC7C4, 0x1FFC7CC  # filled at 0xc2feb3 and 0xc2fed6 when the program starts
 KINDS = (CONTROL, 'UUIPanel', CONTROL)
 
 
@@ -43,12 +45,24 @@ def compare(path):
     pc.answer(RESOLUTION_BASE, 2, lambda a: this('above resolution'), 8)
     pc.answer(KEY_BASE, 1, lambda a: this('above key'), 4)
     pc.answer(PAGE_BASE, 2, lambda a: this('above initialize'), 8)
+
+    def names_above(a):
+        this('above names')
+        add_name(a[0], 'FromAbove')
+        return 0
+    pc.answer(NAMES_BASE, 1, names_above, 4)
     pc.answer(MOVE, 5, lambda a: say(a[0], 'move %d %d %d' % (a[2], a[1], a[3])), 20)
 
     def find_name(a):
         pc.write(pc.this(), '<II', pc.name(pc.text(a[0])), 0)
         return pc.this()
     pc.answer(FIND_NAME, 3, find_name, 12)
+
+    def add_name(array, text):
+        data, count, room = pc.read(array, '<III')
+        assert count < room
+        pc.write(data + 8 * count, '<II', pc.name(text), 0)
+        pc.write(array + 4, '<I', count + 1)
 
     def script(a):
         name = pc.names.get(a[0], '?')
@@ -78,6 +92,16 @@ def compare(path):
             return pc.call(NODE, control, pc.new('<III', pc.new('%ds' % len(data), data) if n else 0, n, n), a)
         if what == 'resolve':
             return pc.call(RESOLVE, control, a)
+        if what == 'start':  # the lists of parts to restyle that the buttons make here have no counterpart in ours
+            return pc.call(START, control, at['Scene'], 0)
+        if what == 'names':
+            pc.write(NEXT, '<II', pc.name('NextPage'), 0)
+            pc.write(PREVIOUS, '<II', pc.name('PreviousPage'), 0)
+            array = pc.new('<III', pc.alloc(8 * 16), 0, 16)
+            for one in text.split():
+                add_name(array, one)
+            pc.call(NAMES, control, array)
+            return array
         if what == 'key':
             one = add('One', BUTTON if b else 'UUITabButton', control if a else add('Panel', 'UUIPanel'))
             event = pc.alloc(0x40)
@@ -178,6 +202,9 @@ def compare(path):
                 mine = [named(answer) if answer else 'None']
             elif what == 'answer':
                 mine = [int(answer != 0)]
+            elif what == 'names':
+                data, count = pc.read(answer, '<II')
+                mine = [pc.names[pc.read(data + 8 * i, '<I')] for i in range(count)]
             elif what == 'button':
                 mine = [named(pc.read(at['One'] + pc.offset(PAGE, 'TabButton'), '<I'))]
             elif what == 'bound':

@@ -153,8 +153,8 @@ struct Writer {
 bool style_named(Runtime& r, const Writer& writer, const std::string& tag, StyleValue& out) {
     const auto& own = writer.reference;
     const auto name = own.field("DefaultStyleTag");
-    Name wanted;
-    if (!own.data || !name.data || !apt::existing_name(tag.c_str(), &wanted)) return false;
+    const Name wanted{names().find(tag), 0};  // not by the memo of existing_name, which would keep this text for good
+    if (!own.data || !name.data || wanted.index == UINT32_MAX) return false;
     std::vector<uint8_t> reference(size_t(own.property->elem_size), 0);
     std::memcpy(reference.data() + (name.data - own.data), &wanted, sizeof wanted);
     return r.style(writer.widget, reference.data(), out);

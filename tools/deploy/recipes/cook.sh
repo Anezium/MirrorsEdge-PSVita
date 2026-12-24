@@ -29,15 +29,19 @@ if [ -n "${COOK_AUDIO:-}" ]; then for l in $VOICES; do room; rm -rf $O/sp01b/aud
  ( $H/me_cook_audio "$C" "$S/audio-$l" --plain "$S/audio-plain" --loc "$S/audio-plain" --chapter sp01b --sets all --format vap --lang $l >audio-$l.log 2>&1
    mv audio-$l/$l $O/sp01b/audio/$l; echo audio-$l-ok ) & pids+=($!); done; fi
 # the pictures of the menus, from the player's packages of the interface; the scenes and their scripts are read as they are
-room; ( rm -rf menus; mkdir menus; ln -s $C/plain/*.upk menus/; python3 "$SRC/tools/me_unpack.py" -o "$S/menus" $(ls $C/game/TdGame/CookedPC/{UI/*,EngineFonts,EngineResources}.upk | grep -vE "_(CHS|CHT|CZE|HUN|JPN|KOR|POL|RUS)") \
+room; ( rm -rf menus; mkdir menus; python3 "$SRC/tools/me_unpack.py" -o "$S/menus" $(ls $C/game/TdGame/CookedPC/{UI/*,EngineFonts,EngineResources}.upk | grep -vE "_(CHS|CHT|CZE|HUN|JPN|KOR|POL|RUS)") $C/game/TdGame/CookedPC/{IpDrv,Fp,TdMenuContent}.u \
     $(for l in $LETTERS; do echo "$C/game/TdGame/CookedPC/UI/UI_Fonts_Final_$l.upk"; done)
+  for f in $C/plain/*.upk; do [ -e menus/${f##*/} ] || ln -s $f menus/; done  # last: never written through
   $L/me_cook_menus "$S/menus" "$C/game" "$O/menus.meup" $LETTERS
   # what me_menu_packages and MeTitle open (src/core/me_menus.cpp, me_title.cpp), beside the packages in plain
   python3 "$SRC/tools/me_unpack.py" -o "$S/menus" "$C/game/TdGame/CookedPC/Maps/Menu/TdMainMenu.me1"; mkdir -p $O/menus
   for n in EngineFonts DefaultUISkin UI_Fonts_Final UI_Skins TdUIResources TdUI TdUI_FrontEnd TdUI_InGame TdUI_InGame_Tutorial TdUI_Options UI_Fonts_PS3 UI_Menus \
     TdUI_FrontEnd_TimeTrial TdUIResources_CheckpointImages TdMenuContent TdMainMenu IpDrv Fp; do cp -L menus/$n.upk $O/menus/; done
   # the floor of the title map, with the samples that spare the console a full read of the packages
-  rm -f title.sources; ME_ALC_SEED_OUT=$S/title.sources $H/me_cook_collision title "$C" "$O/menus:$C/plain" "$O/menus" && cp title.sources $O/menus/alc3.sources ) >menus.log 2>&1 & pids+=($!)
+  rm -f title.sources; ME_ALC_SEED_OUT=$S/title.sources $H/me_cook_collision title "$C" "$O/menus:$C/plain" "$O/menus" && cp title.sources $O/menus/alc3.sources
+  # the city behind the main menu (docs/engine/format-backdrop-map.md), one scene of 14 MB
+  mkdir -p city/plain city/light-planes; for f in $C/plain/{Core,Engine,GameFramework,Ts,Tp,TdGame,TdSharedContent,TdSpContent}.upk $S/menus/TdMainMenu.upk; do ln -sfn $f city/plain/; done
+  $L/me_sp01_cook "$C" "$S/city" --backdrop TdMainMenu --light 512 --max-diffuse 256 --only scene && mkdir -p $O/menus/city && cp city/tdmainmenu/E0/scene/*.{vsc,vsl,vtex} $O/menus/city/ ) >menus.log 2>&1 & pids+=($!)
 room; ( $L/me_sp01_cook "$T" "$G" --chapter sp01b --set E0 --shared-textures --only boot,collision,scene >zone0.log 2>&1; echo zone0-ok ) & pids+=($!)
 rc=0; for p in "${pids[@]}"; do wait "$p" || rc=1; done; [ "$rc" = 0 ] || exit 1; pids=()
 # each zone cooks in its own input directory, because the cooks write their light planes there

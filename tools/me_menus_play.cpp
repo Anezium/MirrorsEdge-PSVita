@@ -6,8 +6,12 @@
 #include <cstring>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <sstream>
 #include <stdexcept>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 #include "core/audio_runtime.h"
 #include "core/kismet.h"
@@ -55,6 +59,8 @@ void say(MeMenus& menus, World& w, const std::string& step) {
             line += text;
         }
     std::cout << line << '\n';
+    for (const auto& note : menus.take_notes()) std::cout << "note\t" << note << '\n';
+    if (menus.take_plain_pause()) std::cout << "plain pause\t\n";
 }
 
 // An event of the scripts, without parameters: event:pawn:Suicide, event:game:RestartFromLastCheckpoint.
@@ -137,8 +143,16 @@ void picture(MeMenus& menus, const std::string& file) {
         for (const auto& q : list.quads)
             std::cout << "quad\t" << (q.texture ? q.texture->path() : "") << '\t' << q.x[0] << ' ' << q.y[0] << ' ' << q.x[2] << ' ' << q.y[2]
                       << '\t' << q.color[0] << ' ' << q.color[1] << ' ' << q.color[2] << ' ' << q.color[3] << '\t' << q.column << '\n';
-    std::cout << "picture\t" << file << '\t' << list.quads.size() << " quads\n";
+    std::cout << "picture\t" << file << '\t' << list.quads.size() << " quads, pale " << ui::background_pale(r) << '\n';
     if (!write_ui_picture(list, ui::menu_fade(r), 1280, 720, game ? game : "", file, &r.world.linker())) std::cout << "no picture\n";
+}
+
+// What the program holds now, on glibc.
+void heap() {
+#ifdef __GLIBC__
+    const auto m = mallinfo2();
+    std::cout << "heap\t" << m.uordblks + m.hblkhd << '\n';
+#endif
 }
 
 // The interface calls the events of the running level by random names, some of them switched off: which ones are told, and
@@ -214,9 +228,9 @@ void voices(MeTitle& title, const std::string& root, MeHudLanguage language) {
     std::cout << '\n';
 }
 
-// Steps: a button, a number of frames to wait, memory, picture:<file.ppm>, list:<word of a class name>, event:<game, pawn,
-// player>:<name>, to:<widget>, which goes down until that one has the focus, playable, which goes to where the pad rules,
-// effects, which reads what the options have done to a chapter, or save, which reads where profile.sav goes on.
+// Steps: a button, a number of frames to wait, memory, camera, heap, made, room:<bytes>, picture:<file.ppm>, list:<word of a class
+// name>, event:<game, pawn, player>:<name>, to:<widget>, which goes down until that one has the focus, playable, which goes to
+// where the pad rules, effects, which reads what the options have done to a chapter, or save, which reads where profile.sav goes on.
 int main(int argc, char** argv) try {
     if (argc < 5) {
         std::cerr << "usage: me_menus_play title <data> <save> <folder:folder...> [step...]\n"
@@ -262,11 +276,16 @@ int main(int argc, char** argv) try {
         shown = now;
         film_seconds += pad.dt;
     };
-    const auto play = [&](MeMenus& menus, World& w, const std::function<MeMenuOrder()>& frame) {
+    const auto play = [&](MeMenus& menus, World& w, const std::function<MeMenuOrder()>& next_frame) {
         menus.runtime().resize(1280.f, 720.f);
         say(menus, w, "start");
         if (auto* audio = audio_instance())
             audio->on_group_volume = [](const std::string& group, float gain) { std::cout << "volume\t" << group << '\t' << gain << '\n'; };
+        const auto frame = [&] {
+            const auto wanted = next_frame();
+            menus.give_back();
+            return wanted;
+        };
         size_t told = 0;
         while (next < argc) {
             const std::string step = argv[next++];
@@ -280,6 +299,13 @@ int main(int argc, char** argv) try {
             }
             if (step.rfind("list:", 0) == 0) {
                 list(w, step.substr(5));
+                continue;
+            }
+            if (step == "camera") {  // where the player looks from: place, yaw, pitch, roll, field of view
+                PlayerCameraPOV view;
+                if (auto* player = w.local_player(); player && player->camera_pov(&view))
+                    std::cout << "camera\t" << view.location.x << ' ' << view.location.y << ' ' << view.location.z << ' ' << view.rotation.yaw << ' '
+                              << view.rotation.pitch << ' ' << view.rotation.roll << ' ' << view.fov << '\n';
                 continue;
             }
             if (step == "save") {
@@ -316,6 +342,26 @@ int main(int argc, char** argv) try {
                 const auto at = step.find(':', 6);
                 call(w, step.substr(6, at - 6), step.substr(at + 1));
                 say(menus, w, step);
+                continue;
+            }
+            if (step == "made") {  // what the scripts made since the last time and is still there, by class and owner
+                static std::map<std::string, int> before;
+                std::map<std::string, int> now;
+                menus.runtime().vm.for_each_created([&](Object& o) { ++now[names().str(o.cls->name) + " " + std::to_string(o.props_size) + " of " + (o.outer && o.outer->cls ? names().str(o.outer->cls->name) : "-")]; });
+                for (const auto& row : now)
+                    if (row.second != before[row.first]) std::cout << "made\t" << row.first << '\t' << row.second - before[row.first] << '\n';
+                before = std::move(now);
+                std::cout << "log lines\t" << menus.runtime().vm.log().size() << '\n';
+                continue;
+            }
+            if (step == "heap") {
+                heap();
+                continue;
+            }
+            if (step.rfind("room:", 0) == 0) {  // the free bytes that the pages find
+                static size_t room;
+                room = size_t(std::atoll(step.c_str() + 5));
+                me_menu_room = [] { return room; };
                 continue;
             }
             if (step == "kismet") {  // what the level's script did since the last time this was asked
@@ -441,7 +487,14 @@ int main(int argc, char** argv) try {
         if (me_real_menus) session.enable_menus(&profile, save, options);
         const auto game = session.start();
         if (!game.error.empty()) throw std::runtime_error(game.error);
-        if (!me_real_menus) return MeMenuOrder{};
+        if (!me_real_menus) {
+            heap();
+            PadSample sample;
+            sample.dt = pad.dt;
+            for (int i = 0; i < 60; ++i) session.tick(sample);
+            heap();
+            return MeMenuOrder{};
+        }
         if (!checkpoint.empty() && (!session.advance_to_playable_start(error) || !session.resume_checkpoint(checkpoint, error)))
             throw std::runtime_error(error);
         auto& w = session.scene.world;

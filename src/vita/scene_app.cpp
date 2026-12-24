@@ -741,7 +741,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 clipped_ms += wall_ms - 50.;
             }
             const auto previous_menu = hud->state().menu;
-            const bool was_paused = menus ? menus->paused() : previous_menu != MeHudMenu::None;
+            // Our own pause stands in when the page of the game had no room.
+            const bool plain = menus && previous_menu != MeHudMenu::None;
+            const bool was_paused = (menus && menus->paused()) || previous_menu != MeHudMenu::None;
             auto menu_key = [&](MeHudKey key) {
                 const auto action = options.me_sp01 ? options.me_sp01->press_hud(key)
                                                     : options.me_world->press_hud(key);
@@ -753,7 +755,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     done = true;
                 }
             };
-            if (menus) {
+            if (menus && !plain) {
                 // An order of the last frame: every scene is closed, the world goes away.
                 if (const auto order = menus->take_order()) {
                     log_line(log, "%s menu order go=%d chapter=%s checkpoint=%s", live_tag, int(order.go),
@@ -769,6 +771,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     pad.dt = dt;
                     menus->keys(pad);
                     live_pad.input.menu_consumed |= menus->taken();
+                    if (menus->take_plain_pause()) menu_key(MeHudKey::Start);
                 }
             } else {
                 live_pad.menu(was_paused, menu_key);
@@ -777,7 +780,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 options.me_audio->set_paused(true);
                 break;
             }
-            const bool paused = menus ? menus->paused() : hud->state().menu != MeHudMenu::None;
+            const bool paused = (menus && menus->paused()) || hud->state().menu != MeHudMenu::None;
             if (paused != was_paused) {
                 options.me_audio->set_paused(paused);
                 log_line(log, "%s live pause=%d", live_tag, int(paused));
@@ -827,7 +830,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             // A sequence may open the completion or objectives panel
             // during the world tick, after the pad menu has been processed.
             const auto menu = hud->state().menu;
-            const bool still = menus ? menus->paused() : menu != MeHudMenu::None;
+            const bool still = (menus && menus->paused()) || menu != MeHudMenu::None;
             if (options.me_audio->paused() != still) options.me_audio->set_paused(still);
             if (menu != previous_menu)
                 log_line(log, "%s live menu frame=%d sample=%u from=%d to=%d complete=%d",
@@ -1083,6 +1086,11 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 if (log_audio) report_threads([&](const char* line) { snapshot_log("%s", line); });
             }
             hud_stream.stage(*hud);
+            if (menus) {
+                // The thread that draws has joined.
+                menus->give_back();
+                for (const auto& note : menus->take_notes()) log_line(log, "%s menu %s", live_tag, note.c_str());
+            }
             if (menus) menu_draw.stage(menus->scene_open() ? &menus->runtime() : nullptr, float(simulated / 1000 % 3600000) / 1000.f);
             tick_us += simulated - tick;
             const auto staged = now_us();

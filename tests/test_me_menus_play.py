@@ -16,6 +16,7 @@ import unittest
 PROGRAM, PACKAGES, FRONT, STAGE = (os.environ.get("ME_MENUS_" + n) for n in ("PROGRAM", "PACKAGES", "FRONT", "STAGE"))
 STORY = "?AllowCPSaving=TRUE?AllowLevelAchievements=TRUE"
 END = "op:SeqAct_TdTutorialCompleted"
+VISIT = "start 20 down 15 cross 40 cross 40 circle 30 circle 30 circle 30 heap "  # the pause, the options, a page of them, back
 SOFTER = "60 start 30 down 20 cross 60 down 20 down 20 cross 60 down 20 left 20"  # the music, one step down
 WALKS = {  # the place, a save, and what the player does: buttons and numbers of frames
     "new game": ("title", "", "150 cross 90 cross 60 cross 60"),
@@ -23,6 +24,8 @@ WALKS = {  # the place, a save, and what the player does: buttons and numbers of
     "continue": ("title", "SP01a:News_Chopper", "150 cross 90 cross 60"),
     "pause": ("story", "", "60 start 30 circle 30 start 30"),
     "options": ("story", "", "60 start 30 down 20 cross 60 cross 60 down 20 circle 40 circle 40 circle 60 30 start 40"),
+    "fifty visits": ("story", "", "60 " + 50 * VISIT),
+    "no room": ("story", "", "60 room:1000000 start 30 room:6000000 60 start 30"),
     "volume thrown away": ("story", "", f"{SOFTER} circle 60 cross 60 circle 40"),
     "volume kept": ("story", "", f"{SOFTER} cross 60 circle 40", f"{SOFTER} circle 60 cross 60"),  # then a second program
     "quit": ("story", "", "60 start 30 up 20 cross 40 cross 40 cross 40"),
@@ -31,6 +34,7 @@ WALKS = {  # the place, a save, and what the player does: buttons and numbers of
     "end of chapter": ("story", "", "60 op:SeqAct_TdLevelCompleted 120 60"),
     "stay in training": ("training", "", f"60 kismet {END} 90 kismet circle 60 60 kismet start 30 circle 30"),
     "leave training": ("training", "", f"60 {END} 90 cross 60 60"),
+    "city": ("title", "", "150 camera cross 60 camera 300 camera"),
     "no network": ("title", "", "150 down 30 cross 90 right 60 cross 60 30 circle 60 60 cross 60 circle 60"),
     # One program from the title to the level and back, as on the console.
     "whole new game": ("whole", "", "150 cross 90 cross 60 cross 60 60 start 60 up 20 cross 60 cross 60 cross 60 150"),
@@ -111,6 +115,14 @@ class Menus(unittest.TestCase):
         self.assertIn(("tdstart>TdMainMenu", "LoadGameButton", "runs"), self.scenes("continue"))
         self.assertEqual(self.order("continue")[:3], ["play", "SP01a", "News_Chopper"])
 
+    def test_the_map_holds_the_camera_behind_the_menu(self):
+        pawn, *seen = [[float(x) for x in r[1].split()] for r in self.rows("city") if r[0] == "camera"]
+        self.assertEqual(len(seen), 2)
+        self.assertNotEqual(pawn[6], seen[0][6])  # the lens of the director, not the one of the player who falls
+        self.assertEqual(seen[0][6], seen[1][6])
+        self.assertLess(abs(seen[0][2] - seen[1][2]), 1)
+        self.assertGreater(abs(seen[0][0] - seen[1][0]) + abs(seen[0][1] - seen[1][1]), 10)  # it goes round the city
+
     def test_pause_stops_the_game_and_resume_gives_it_back(self):
         seen = self.scenes("pause")
         self.assertEqual(seen[3], ("TdSPPause", "ResumeGameButton", "paused"))
@@ -122,6 +134,20 @@ class Menus(unittest.TestCase):
         self.assertTrue(any(">" in scene for scene, _, _ in seen), seen)
         self.assertIn(("", "-", "runs"), seen[4:])
         self.assertEqual(seen[-1][::2], ("TdSPPause", "paused"))
+
+    def test_fifty_visits_give_everything_back(self):
+        held = [int(r[1]) for r in self.rows("fifty visits") if r[0] == "heap"]
+        self.assertEqual(len(held), 50)
+        # The first visits fill tables that stay. Then each page leaves the two objects its scripts make outside of it.
+        self.assertLess((held[-1] - held[5]) / 44, 4500, held)
+
+    def test_without_room_the_plain_pause_is_asked_for(self):
+        rows = self.rows("no room")
+        self.assertEqual(sum(r[0] == "plain pause" for r in rows), 1)
+        self.assertEqual(sum(r[0] == "note" and "no room" in r[1] for r in rows), 1)
+        seen = self.scenes("no room")
+        self.assertEqual(seen[3], ("", "-", "runs"))
+        self.assertEqual(seen[-1], ("TdSPPause", "ResumeGameButton", "paused"))  # with room for it
 
     def music(self, name):
         return [r[2] for r in self.rows(name) if r[0] == "volume" and r[1] == "Music"]

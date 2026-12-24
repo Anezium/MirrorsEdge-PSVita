@@ -327,6 +327,9 @@ for a tick that he misses. A check that stays green on such a run proves nothing
 another core. `ME_ROUTE_PART_STAGE=1` plays it all the same. A run ends with exit 1 when the zones that it entered are not
 those of its checkpoints.
 
+`ME_ROUTE_PAUSE=0,300` prints the heap in play at these ticks of `me_auto_player`, and ends the run at the last. With
+`ME_ROUTE_MENUS=FOLDER:FOLDER` (the packages of the real menus) it also opens the pause, its options and four pages there.
+
 `ME_ROUTE_DUMP=1441,2000` writes the whole world after these ticks to `TABLE.1441.dump`, 125 MB each.
 Take the ticks around the first difference and delete the files after that.
 `tools/world_pairs.py A.dump B.dump` pairs the objects of two of them, the loaded ones and those that the game made, and

@@ -1531,6 +1531,70 @@ void Matinee::start_director(Play& play) {
     directors_.push_back(&play);
 }
 
+// The two calls that both functions below make: PlayerController.SetViewTarget and the event NotifyDirectorControl.
+void Matinee::look_at(Object* target, float blend, bool directed, bool turn) {
+    auto* pc = directed_player;
+    const auto notify = [&] {
+        world_.event_parms(pc, "NotifyDirectorControl", [&](Function* fn, uint8_t* args) {
+            if (auto* now = fn->find_prop(names().make("bNowControlling"))) bool_set(now, args + now->offset, directed);
+        });
+    };
+    if (directed && turn) notify();
+    if (target)
+        world_.event_parms(pc, "SetViewTarget", [&](Function* fn, uint8_t* args) {
+            if (auto* to = fn->find_prop(names().make("NewViewTarget"))) std::memcpy(args + to->offset, &target, sizeof target);
+            auto* params = fn->find_prop(names().make("TransitionParams"));
+            auto* type = params ? prop_struct_type(params) : nullptr;
+            if (!type) return;
+            const float exponent = 2.f;
+            if (auto* time = type->find_prop(names().make("BlendTime"))) std::memcpy(args + params->offset + time->offset, &blend, sizeof blend);
+            if (auto* how = type->find_prop(names().make("BlendFunction"))) args[params->offset + how->offset] = 1;
+            if (auto* exp = type->find_prop(names().make("BlendExp"))) std::memcpy(args + params->offset + exp->offset, &exponent, sizeof exponent);
+        });
+    if (!directed && turn) notify();
+}
+
+static Object* view_target_of(Object* pc) {
+    auto* camera = get_object(pc, "PlayerCamera");
+    return camera ? apt::property(camera, "ViewTarget").field("Target").object() : get_object(pc, "ViewTarget");
+}
+
+// UInterpTrackDirector::UpdateTrack (0x00e42290), with the group of a cut from 0x00e3ce70: the last one that has begun. At
+// the very time of the first cut nothing has begun yet, but a later cut begins at its own time.
+void Matinee::direct_view(Play& play, float time) {
+    if (!directed_player || !play.director || apt::property(play.director, "bDisableTrack").flag()) return;
+    Object* actor = nullptr;
+    float blend = 0.f;
+    const auto cuts = apt::property(play.director, "CutTrack");
+    for (int i = 0; i < cuts.array().num; ++i) {
+        const auto cut = cuts.element(i);
+        const float at = cut.field("Time").as<float>(PropKind::Float, INFINITY);
+        if (i ? at > time : at >= time) break;
+        const auto group = play.group_by_name.find(name_key(cut.field("TargetCamGroup").as<Name>(PropKind::Name)));
+        actor = group == play.group_by_name.end() ? nullptr : play.groups[group->second].actor;
+        blend = cut.field("TransitionTime").as<float>(PropKind::Float);
+    }
+    auto* now = view_target_of(directed_player);
+    if (actor && actor != directed_player && !apt::property(actor, "bDeleteMe").flag()) {
+        if (now == actor) return;
+        const bool first = !play.view_before;
+        if (first) play.view_before = now;
+        look_at(actor, blend, true, first);
+    } else if (play.view_before) {
+        look_at(apt::property(play.view_before, "bDeleteMe").flag() ? nullptr : play.view_before, blend, false, true);
+        play.view_before = nullptr;
+    }
+}
+
+// UInterpTrackInstDirector::TermTrackInst (0x00e424a0): the player looks where he looked before.
+void Matinee::end_direct_view(Play& play) {
+    if (!directed_player || !play.director) return;
+    auto* before = play.view_before;
+    if (before && (apt::property(before, "bDeleteMe").flag() || view_target_of(directed_player) == before)) before = nullptr;
+    look_at(before, 0.f, false, true);
+    play.view_before = nullptr;
+}
+
 Matinee::DirectorView Matinee::director_view(Vec3& location, Object** target,
                                              DirectorSample* sample) const {
     if (sample) *sample = {};
@@ -1708,6 +1772,7 @@ void Matinee::stop_play(Play* play, bool restore) {
 void Matinee::terminate(Play* play, bool restore) {
     if (!play) return;
     stop_sounds(play, true);
+    end_direct_view(*play);
     std::set<Object*> finished;
     for (GroupInst& gi : play->groups) {
         for (TrackInst& ti : gi.tracks) {
@@ -1864,6 +1929,7 @@ void Matinee::update_tracks(Play* play, float time, float prev, bool jump, bool 
         if (gi.anim_control && gi.actor && !jump && time > prev && vm_.me_state && vm_.me_state->matinee_cast)
             vm_.me_state->matinee_cast->play_events(world_, gi.actor, gi.anim_control, prev, time);
     }
+    direct_view(*play, time);
 }
 
 Object* Matinee::lookup_actor(const Play& play, const TrackInst& ti, float time,
@@ -2320,6 +2386,7 @@ void Matinee::visit_objects(const std::function<void(Object*)>& visit) const {
     for (const auto& [op, play] : plays_) {
         // A destroyed actor leaves its group, as when its level leaves.
         visit(play.director);
+        visit(play.view_before);
         for (const auto& group : play.groups) visit(group.anim_control);
     }
 }

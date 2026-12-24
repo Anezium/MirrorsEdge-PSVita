@@ -9,6 +9,7 @@
 #include <utility>
 
 #include <psp2/apputil.h>
+#include <psp2/appmgr.h>
 #include <psp2/ctrl.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
@@ -69,6 +70,7 @@
 #include "vita/frame_probe.h"
 #include "automation/device_record.h"
 #include "vita/scene_app.h"
+#include "vita/me_title_city.h"
 #include "core/test_switch.h"
 #include "vita/scene_file.h"
 
@@ -79,13 +81,14 @@ unsigned int sceUserMainThreadStackSize = 1024u * 1024u;
 
 namespace {
 #if ME_TRIAL
-constexpr const char* profile_dir = "ux0:data/me/trial-save";
+const char* profile_dir = "ux0:data/me/trial-save";
 #else
-constexpr const char* profile_dir = amr::kMeVitaSaveDir;
+const char* profile_dir = amr::kMeVitaSaveDir;
 #endif
 constexpr const char* root = AMR_VITA_DATA_ROOT;
 constexpr const char* film_folder = AMR_VITA_DATA_ROOT "/films";
 constexpr const char* menu_pack = AMR_VITA_DATA_ROOT "/menus.meup";
+constexpr const char* title_city = AMR_VITA_DATA_ROOT "/menus/city/TdMainMenu";  // the map behind the menu
 FILE* scene_log = nullptr;
 bool log_inline = false;  // write the log on the thread that prints, as before
 bool log_wait = false;    // hunt for a crash: each line is on the card before the game goes on
@@ -463,30 +466,74 @@ void show_film(FILE* file, FilmShow& show, const std::string& name, amr::vita::L
 // An empty order leaves the program. False: they cannot start, the caller shows ours.
 bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame& loading, amr::MeMenuOrder& order, FilmShow& show) {
     scene_log = file;
-    amr::vita::Renderer renderer;
+    const char* word = amr::me_loading_banner(profile.language);
+    std::unique_ptr<amr::vita::Renderer> renderer;
+    std::unique_ptr<amr::vita::TitleCity> city;
     amr::vita::MenuDraw draw(menu_pack, amr::me_language_code(profile.language));
     const auto leave = [&](const std::string& why) {
         if (!why.empty()) report(file, "Real title: " + why);
         scene_log = nullptr;
         return why.empty();
     };
+    const auto plain = [&] {  // without a scene behind the menu
+        renderer = std::make_unique<amr::vita::Renderer>();
+        renderer->set_presentation(true, 3, 1u);
+        return renderer->init(960, 544, render_log, &loading);
+    };
+    const auto city_memory = [&](const char* when) {
+        const auto heap = mallinfo();
+        report(file, std::string("play_heap title_city=") + when + " uordblks=" + std::to_string(heap.uordblks) +
+                     " arena=" + std::to_string(heap.arena));
+    };
+    // The plain ground takes the place of the city; the previous frame has retired.
+    const auto drop_city = [&](const std::string& why) {
+        draw.stage(nullptr, 0.f);  // forgets its refusal
+        draw.close(*renderer);
+        renderer->show_loading(loading, word);
+        show.detach();
+        renderer.reset();
+        city.reset();
+        city_memory(("off (" + why + ")").c_str());
+        if (!plain()) return false;
+        show.attach(*renderer);
+        return true;
+    };
     if (!amr::vita::set_scene_sampling_mode(render_log)) return leave("sampling");
-    renderer.set_presentation(true, 3, 1u);
-    if (!renderer.init(960, 544, render_log)) return leave(renderer.error());
-    renderer.show_loading(loading, amr::me_loading_banner(profile.language));
+    if (!plain()) return leave(renderer->error());
+    renderer->show_loading(loading, word);
     std::string why;
+    bool with_city = false;
     try {
         const auto begin = sceKernelGetProcessTimeWide();
         amr::MeTitle title(root, {std::string(root) + "/menus/" + amr::me_language_code(profile.language),
                             std::string(root) + "/menus", std::string(root) + "/plain"},
                            amr::me_language_code(profile.language));
         show.films.settings(title.runtime().config);
-        show.attach(renderer);
+        show.attach(*renderer);
         title.start(&profile, profile_dir);
         title.menus().runtime().resize(960.f, 544.f);
         log_phase(file, "real_title_ms", begin);
         const auto heap = mallinfo();
         report(file, "Real title heap=" + std::to_string(heap.uordblks));
+        SceIoStat st{};
+        if (sceIoGetstat(AMR_VITA_DATA_ROOT "/no_city.flag", &st) == 0) report(file, "title city: switched off");
+        else {
+            const auto city_begin = sceKernelGetProcessTimeWide();
+            city_memory("before");
+            with_city = true;
+            city = std::make_unique<amr::vita::TitleCity>();
+            std::string reason;
+            if (!city->read(title_city, title, reason)) {
+                city.reset();
+                city_memory(("off (" + reason + ")").c_str());
+            } else {
+                show.detach();
+                renderer = std::make_unique<amr::vita::Renderer>();
+                if (city->open(*renderer, loading, render_log, reason)) show.attach(*renderer), city_memory("open");
+                else if (!drop_city(reason)) throw std::runtime_error(renderer->error());
+            }
+            log_phase(file, "title_city_ms", city_begin);
+        }
         amr::MeLivePad<SceCtrlData> input;
         uint64_t last = sceKernelGetProcessTimeWide();
         while (!order) {
@@ -500,12 +547,20 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
             pad.dt = std::min(.1f, float(now - last) / 1e6f);
             last = now;
             order = title.frame(pad);
-            // A film covers the menus: they give their memory back while it plays.
-            draw.stage(order || show.films.playing() ? nullptr : &title.menus().runtime(), float(now / 1000 % 3600000) / 1000.f);
-            renderer.wait_previous_frame();
+            title.menus().give_back();
+            title.menus().take_notes();
+            // A film covers the menus and the city: the menus give their memory back while it plays.
+            const bool film = show.films.playing();
+            draw.stage(order || film ? nullptr : &title.menus().runtime(), float(now / 1000 % 3600000) / 1000.f);
+            renderer->wait_previous_frame();
             show.frame();
-            if (!draw.flush(renderer)) throw std::runtime_error(draw.error());
-            renderer.present_me_hud_frame();
+            if (!draw.flush(*renderer)) {
+                if (!city) throw std::runtime_error(draw.error());
+                if (!drop_city(draw.error())) throw std::runtime_error(renderer->error());
+                continue;  // the next list goes to the new renderer
+            }
+            if (city && !film) city->draw(*renderer, title);
+            else renderer->present_me_hud_frame();
         }
         report(file, "Real title order go=" + std::to_string(int(order.go)) + " chapter=" +
                      amr::me_chapter_id(order.chapter) + " checkpoint=" + order.checkpoint);
@@ -514,11 +569,13 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
     } catch (const std::exception& error) {
         why = error.what();
     }
-    renderer.wait_previous_frame();
+    renderer->wait_previous_frame();
     show.detach();
-    draw.close(renderer);
-    if (why.empty()) renderer.show_loading(loading, amr::me_loading_banner(profile.language));
-    renderer.shutdown();
+    draw.close(*renderer);
+    if (why.empty()) renderer->show_loading(loading, word);
+    renderer.reset();
+    city.reset();
+    if (with_city) city_memory("released");
     return leave(why);
 }
 
@@ -1138,6 +1195,14 @@ int main() {
     log_wait = !log_inline && sceIoGetstat(AMR_VITA_DATA_ROOT "/log_wait.flag", &log_stat) == 0;
     auto log = [file](const std::string& message) { report(file, message); };
     log("MEDG00001 boot v536/43");
+    {
+        uint64_t total = 0, free = 0;
+        const int rc = sceAppMgrGetDevInfo("ux0:", &total, &free);
+        std::fprintf(file, "card ux0: rc=%x free=%llu total=%llu bytes\n", unsigned(rc), (unsigned long long)free, (unsigned long long)total);
+    }
+    // The tests play with saves of their own: with this file the folder of the owner is neither read nor written.
+    if (sceIoGetstat(AMR_VITA_DATA_ROOT "/test_save.flag", &log_stat) == 0) profile_dir = "ux0:data/me/test-save";
+    log(std::string("save folder: ") + profile_dir);
 #if ME_TRIAL
     log("ME_TRIAL_ONLY_V1 trial installed=" ME_TRIAL_REVISION " current=" AMR_COLLISION_REVISION);
 #endif
@@ -1414,6 +1479,10 @@ int main() {
     }
     const auto chapters = installed_chapters();
     SceIoStat st{};
+    amr::me_menu_room = [] {
+        const auto used = size_t(mallinfo().uordblks);
+        return used < _newlib_heap_size_user ? size_t(_newlib_heap_size_user - used) : size_t(0);
+    };
     amr::me_real_menus = sceIoGetstat(AMR_VITA_DATA_ROOT "/real_menus.flag", &st) == 0;
     log(std::string("real menus: ") + (amr::me_real_menus ? "on" : "off"));
     // The last chapter with a live.flag starts at once.

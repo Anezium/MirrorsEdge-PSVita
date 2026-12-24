@@ -2,6 +2,7 @@
 // The packages tie nothing to CellFieldMarkup, so TdGetOptionButtonCellValue leaves it empty.
 #include "core/ui/base.h"
 #include "core/ui/data.h"
+#include "core/ui/text_property.h"
 #include "core/ui/widget_markup.h"
 
 namespace amr::ui {
@@ -35,7 +36,7 @@ bool has_range(const FieldValue& v) {
 void put_value(Runtime& r, Object* op, const std::string& start, const FieldValue& value) {
     set_text(op, (start + "StringValue").c_str(), value.text);
     r.world.set_object(op, (start + "ImageValue").c_str(), value.image);
-    const auto range = apt::property(op, (start + "RangeValue").c_str());
+    const auto range = property_named(op, start + "RangeValue");
     const std::pair<const char*, float> parts[] = {{"CurrentValue", value.current}, {"MinValue", value.minimum},
                                                    {"MaxValue", value.maximum}, {"NudgeValue", value.nudge}};
     for (const auto& part : parts)
