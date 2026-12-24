@@ -3,6 +3,7 @@
 #include "activation_timing.h"
 #include "activation_bundle.h"
 #include "level_collision.h"
+#include "step_watch.h"
 #include "collision_instanced.h"
 #include "cache_hash.h"
 #include "body_blob.h"
@@ -448,7 +449,7 @@ bool level_collision_identity(Linker& lk,const std::string& level,const std::str
     auto& sources = w.sources;
     auto& exports = w.exports;
     auto& wide_indices = w.wide_indices;
-    auto expired = [&] { return deadline && activation_clock() >= deadline; };
+    auto expired = [&](const char* what) { return step_watch.mark(what) >= deadline && deadline; };
     const auto begin=wall_us();
     LevelCollisionSourceHashes local;
     if (!hashes) hashes=&local;
@@ -481,6 +482,7 @@ bool level_collision_identity(Linker& lk,const std::string& level,const std::str
         }
         w.cursor = exports ? exports->size() : 0;
         w.phase = LevelCollisionWalk::Graph;
+        step_watch.mark("sources");
     }
     // Only the target package's linked exports seed the walk. Re-read live
     // properties for each arrival, including links out of the package.
@@ -502,7 +504,7 @@ bool level_collision_identity(Linker& lk,const std::string& level,const std::str
         unsigned batch = 0;
         while (w.cursor || !pending.empty()) {
             if (batch == 64) {
-                if (expired()) {
+                if (expired("collision graph")) {
                     out->cost.traversal_us += wall_us() - begin;
                     return true;
                 }
@@ -560,6 +562,7 @@ bool level_collision_identity(Linker& lk,const std::string& level,const std::str
         if (!coalesced.empty() && !hashes->hash(coalesced,&n,&hash,out->cost,true)) return fail("cannot hash collision config");
         source(key,n,hash);put(key,uint32_t(sources.size()));
         w.phase = LevelCollisionWalk::Sources;
+        step_watch.mark("terrain");
     }
     if (w.phase == LevelCollisionWalk::Sources) {
         uint64_t n = 0;
@@ -579,7 +582,7 @@ bool level_collision_identity(Linker& lk,const std::string& level,const std::str
             if (n!=package->file_size()) return fail("collision source changed: "+name);
             text(key,name);source(key,n,hash);out->sources.push_back(name);
             ++w.cursor;
-            if (expired()) return true;
+            if (expired("source hash")) return true;
         }
         w.cursor = 0;
         w.phase = LevelCollisionWalk::Inputs;
@@ -590,7 +593,7 @@ bool level_collision_identity(Linker& lk,const std::string& level,const std::str
         const auto batch = deadline ? std::min<size_t>(64, count - w.cursor) : count - w.cursor;
         collision_cache_inputs(lk, {level}, &key, true, w.cursor, batch);
         w.cursor += batch;
-        if (w.cursor < count && expired()) {
+        if (expired("collision key") && w.cursor < count) {
             out->cost.key_us += wall_us() - key_start;
             return true;
         }
@@ -602,6 +605,7 @@ bool level_collision_identity(Linker& lk,const std::string& level,const std::str
     Sha256 sha;sha.update(key.data(),key.size());out->digest=hex(sha.digest());
     out->cost.key_us += wall_us()-key_start;
     w.phase = LevelCollisionWalk::Done;
+    step_watch.mark("key digest");
     if(error)error->clear();return true;
 }
 
@@ -861,7 +865,7 @@ bool CollisionGeometry::bind_level_cooked(Linker& lk,
     };
     const size_t start = i;
     for (; i < stats_.groups; ++i) {
-        if (deadline && i != start && i % 16 == 0 && activation_clock() >= deadline) return true;
+        if (deadline && i != start && i % 16 == 0 && step_watch.mark("groups") >= deadline) return true;
         const size_t at = level_relocations_ + i * 20;
         Group g;g.actor=resolve(b+at);g.component=resolve(b+at+8);
         if(!valid)return fail();
@@ -875,7 +879,7 @@ bool CollisionGeometry::bind_level_cooked(Linker& lk,
         bind_group_properties(g);
         level_groups_[i]=g;
     }
-    if (deadline && i != start && activation_clock() >= deadline) return true;
+    if (deadline && i != start && step_watch.mark("groups") >= deadline) return true;
     if (!bind_instanced_movers(progress.instance, deadline)) return true;
     progress.done = true;
     if(error)error->clear();return true;

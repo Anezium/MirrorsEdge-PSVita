@@ -1,6 +1,7 @@
 #include "arrival_timing.h"
 #include "engine_clock.h"
 #include "activation_timing.h"
+#include "step_watch.h"
 #include "activation_bundle.h"
 // Level streaming (streaming.h).
 #include "streaming.h"
@@ -1335,6 +1336,11 @@ void Streaming::log_slice(const char* step, const std::string& name, unsigned un
     package_diagnostics_.push_back(std::move(line));
 }
 
+void Streaming::note_step(const char* work, const std::string& name) {
+    package_diagnostics_.push_back(format("stream step f%d %s %s longest=%s us=%llu", frame_, name.c_str(), work,
+                                          step_watch.longest, (unsigned long long)step_watch.longest_us));
+}
+
 void Streaming::cancel_slice() {
     if (!slice_) return;
     auto& job = *slice_;
@@ -1963,7 +1969,9 @@ void Streaming::publish_slice(unsigned remaining, uint64_t deadline) {
             const auto after = wall_us();
             if (arrivals_.prepare_step && (deadline || job.binding)) {
                 // The console model has its own clock and charges the whole bind below.
+                step_watch.begin();
                 job.binding = !arrivals_.prepare_step(levels, model_ ? 0 : deadline);
+                note_step("bind", name);
                 if (job.binding) {
                     log_slice("binding", name, 0, after);
                     return;

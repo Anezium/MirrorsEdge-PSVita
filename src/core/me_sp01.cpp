@@ -13,6 +13,7 @@
 #include <utility>
 
 #include "activation_timing.h"
+#include "step_watch.h"
 #include "actor_collision.h"
 #include "animtree.h"
 #include "audio_runtime.h"
@@ -1024,7 +1025,7 @@ bool read_collision(const campaign::ChapterSpec& chapter, MeWorld& scene,
                                       &load.walk, deadline))
             throw std::runtime_error(level + ": " + why);
         if (load.walk.phase != LevelCollisionWalk::Done ||
-            (deadline && activation_clock() >= deadline)) return false;
+            (deadline && step_watch.mark("identity") >= deadline)) return false;
     }
     auto bind = [&](const char* suffix, PrivateCollision* prepared,
                     std::unique_ptr<CollisionGeometry>& destination) {
@@ -1091,12 +1092,12 @@ bool retain_whole = std::getenv("ME_RETAIN_WHOLE") != nullptr;
 void retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates* cache) {
     StoryTemplates scratch;
     StoryRetention work;
-    retain_story_animations(lk, packages, cache ? *cache : scratch, work, [] { return false; });
+    retain_story_animations(lk, packages, cache ? *cache : scratch, work, [](const char*) { return false; });
 }
 
 bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates& templates, StoryRetention& work,
-                             const std::function<bool()>& over) {
-    const auto expired = [&] { return !retain_whole && over(); };
+                             const std::function<bool(const char*)>& over) {
+    const auto expired = [&](const char* what) { return !retain_whole && over(what); };
     const auto* anim_set = lk.find_class("Engine.AnimSet");
     const auto* skel_mesh = lk.find_class("Engine.SkeletalMesh");
     const auto* bot = lk.find_class("TdGame.TdBotPawn");
@@ -1223,15 +1224,16 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
         for (const auto* field : {"AnimationSetCharacter1p", "AnimationSetFemale3p", "AnimationSetMale3p"})
             keep_set(apt::property(o, field).object());
     };
-    if (!std::exchange(work.listed, true) && expired()) return false;
+    if (!std::exchange(work.listed, true) && expired("templates")) return false;
     for (; work.package < lk.packages().size(); ++work.package, work.cursor = 0) {
         if (!packages.empty() && !contains(packages, lk.packages()[work.package]->name())) continue;
         const auto& exports = lk.package_exports(work.package);
         while (work.cursor < exports.size()) {
             scan(exports[work.cursor++]);
-            if (work.cursor % 64 == 0 && expired()) return false;
+            if (work.cursor % 64 == 0 && expired("story objects")) return false;
         }
     }
+    if (!work.kept) step_watch.mark("story objects");
     const auto by = packages.empty() ? std::string("story startup") : packages.front();
     // The animation cache owns decoded entries through respawn. Unload drops
     // them with their exports, so a detached package must run this pass again.
@@ -1241,9 +1243,10 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
         const auto count = std::min<size_t>(packages.empty() ? SIZE_MAX : 4, assets.size() - work.kept);
         animtree_retain_native_assets(lk, {first, first + ptrdiff_t(count)}, by, true);
         work.kept += count;
-        if (expired()) return false;
+        if (expired("clips")) return false;
     }
     if (!roots.empty()) animtree_retain_level_assets(lk, roots, {}, by, true);
+    step_watch.mark("level assets");
     const auto failures = take_native_export_errors();
     if (!failures.empty()) throw std::runtime_error(failures.front());
     return true;
@@ -1606,7 +1609,7 @@ bool Session::prepare_arrivals(const Levels& levels, uint64_t deadline) {
     auto& inherited = work.inherited;
     auto& volumes = work.volumes;
     auto& images = work.images;
-    auto expired = [&] { return deadline && activation_clock() >= deadline; };
+    auto expired = [&](const char* what) { return step_watch.mark(what) >= deadline && deadline; };
     auto* volume = lk.find_class("Engine.Volume");
     for (auto& i = work.package; i < lk.packages().size(); ++i) {
         const auto& name = lk.packages()[i]->name();
@@ -1627,7 +1630,7 @@ bool Session::prepare_arrivals(const Levels& levels, uint64_t deadline) {
                     me_placed_actor(object)) inherited.push_back(object);
                 if (object->is_a(volume)) volumes.push_back(object);
             }
-            if (work.cursor % 64 == 0 && expired()) return false;
+            if (work.cursor % 64 == 0 && expired("actors")) return false;
         }
         work.cursor = 0;
     }
@@ -1636,15 +1639,15 @@ bool Session::prepare_arrivals(const Levels& levels, uint64_t deadline) {
                   [](const Object* a, const Object* b) { return a->id < b->id; });
         instance_me_meshes(w, inherited);
         work.instanced = true;
-        if (expired()) return false;
+        if (expired("meshes")) return false;
     }
     if (!work.retained) {
         // Without a deadline it stops at every point and goes on in this tick.
-        const auto over = [&] { return !deadline || expired(); };
+        const auto over = [&](const char* what) { return expired(what) || !deadline; };
         while (!retain_story_animations(lk, levels, templates_, work.retention, over))
-            if (expired()) return false;
+            if (deadline) return false;
         work.retained = true;
-        if (expired()) return false;
+        if (expired("retention end")) return false;
     }
     // Their actors start all in one tick. Read the particle templates before it.
     if (auto* particles = w.particle_life())
@@ -1653,7 +1656,7 @@ bool Session::prepare_arrivals(const Levels& levels, uint64_t deadline) {
             const auto& exports = lk.package_exports(i);
             while (work.cursor < exports.size()) {
                 particles->prepare(exports[work.cursor++]);
-                if (work.cursor % 16 == 0 && expired()) return false;
+                if (work.cursor % 16 == 0 && expired("particles")) return false;
             }
         }
     ArrivalZone collision(ArrivalPhase::Collision);
@@ -1678,7 +1681,7 @@ bool Session::prepare_arrivals(const Levels& levels, uint64_t deadline) {
                     " sample_bytes=" + std::to_string(cost.sample_bytes));
             else streaming->record_publication("stream collision " + name + " bound");
         }
-        if (expired()) return false;
+        if (expired("image")) return false;
     }
     w.capture_volume_model_bounds(volumes);
     for (auto& image : images) {
@@ -1688,6 +1691,7 @@ bool Session::prepare_arrivals(const Levels& levels, uint64_t deadline) {
         image.attach(scene);
     }
     arrival_.reset();
+    step_watch.mark("attach");
     return true;
 }
 

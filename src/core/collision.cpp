@@ -1,4 +1,5 @@
 #include "activation_timing.h"
+#include "step_watch.h"
 // Collision geometry: cooked level data -> world-space triangles -> BVH.
 //
 // Layouts implemented (package version 690, engine 6759, Xenon and CookedPS3):
@@ -2277,7 +2278,7 @@ bool CollisionGeometry::bind_instanced_movers(uint32_t& index, uint64_t deadline
     if (!instanced_) return true;
     const auto start = index;
     for (; index < instanced_->instance_count; ++index) {
-        if (deadline && index != start && index % 32 == 0 && activation_clock() >= deadline) return false;
+        if (deadline && index != start && index % 32 == 0 && step_watch.mark("movers") >= deadline) return false;
         const auto& instance = instanced_->instances[index];
         // Identity placements can be baked world-space runs with no local
         // mesh. Local placements retain coordinates suitable for a new pose.
