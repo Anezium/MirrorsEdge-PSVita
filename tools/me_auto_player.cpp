@@ -106,14 +106,16 @@ public:
     }
     void before(World& w, int frame) {
         if (tick < 0 || frame < tick || !is("skip")) return;
-        if ((skipped = guard(w,true))) w.set_bool(skipped,"bTickIsDisabled",true);
+        if (!(skipped = guard(w,true))) return;
+        w.set_bool(skipped,"bStatic",true);  // the engine ticks no static actor
+        if (!w.get_bool(skipped,"bStatic")) throw std::runtime_error("ME_ROUTE_WRONG: his tick cannot be stopped");
     }
     void after(World& w, int frame) {
         if (tick < 0 || frame < tick) return;
         auto* a = is("skip") ? skipped : guard(w,is("timer"));
         if (!a) return;
         auto* pawn = w.get_object(a,"Pawn");
-        if (is("skip")) w.set_bool(a,"bTickIsDisabled",false);
+        if (is("skip")) w.set_bool(a,"bStatic",false);
         else if (is("timer")) *first_timer(w,a) += 0.001f;
         else if (is("weapon")) ++*number(w,w.get_object(pawn,"Weapon"),"AmmoCount");
         else w.set_object(a,"Enemy",pawn);
