@@ -111,11 +111,16 @@ void add_children(Runtime& r, Object* o, std::vector<Object*>& out) {
         if (auto* child = child_of(r, o, i)) out.push_back(child);
     for (size_t i = first, end = out.size(); i < end; ++i) add_children(r, out[i], out);
 }
+
+}  // namespace
+
 std::vector<Object*> all_children(Runtime& r, Object* o) {
     std::vector<Object*> out;
     add_children(r, o, out);
     return out;
 }
+
+namespace {
 
 // 0x00c63e60
 void load_values(Runtime& r, Object* o) {

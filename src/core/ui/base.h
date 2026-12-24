@@ -111,6 +111,7 @@ inline Face opposite(Face face) { return Face((face + 2) & 3); }  // 0x00c54200
 // which is always zero here: there is one player and no split screen.
 float get_position(Runtime& r, Object* o, Face face, Scale scale, bool zero_origin = false, bool no_padding = false);
 float get_extent(Runtime& r, Object* o, bool vertical, Scale scale, bool no_padding = false);
+float extent_unit(Runtime& r, Object* o, bool vertical, Scale scale);  // the pixels of one unit of an extent
 void set_position(Runtime& r, Object* o, float value, Face face, Scale scale, bool zero_origin = false);
 bool viewport_size(Runtime& r, Object* o, float* size);
 void change_face(Runtime& r, Object* o, float value, Face face, Scale scale);  // 0x00c23f80, SetPositionValue
@@ -189,9 +190,8 @@ void add_animation(Runtime& r);
 // ---- navigation, base_navigation.cpp ----
 void rebuild_navigation(Runtime& r, Object* o);
 bool navigate(Runtime& r, Object* o, Object* sender, Face face, int32_t player);
-bool focus_first(Runtime& r, Object* o, int32_t player, bool first);       // of its class
-bool focus_first_here(Runtime& r, Object* o, int32_t player, bool first);  // of every class
 bool next_control(Runtime& r, Object* o, Object* sender, int32_t player, bool forward);
+bool focus_first(Runtime& r, Object* o, Object* sender, int32_t player, bool first);
 void add_navigation(Runtime& r);
 
 // ---- keys, base_input.cpp ----
@@ -219,6 +219,7 @@ bool deactivate_scene(Runtime& r, Object* scene);
 void add_scenes(Runtime& r);
 void add_natives(Runtime& r);
 void add_bindings(Runtime& r);  // base_binding.cpp
+std::vector<Object*> all_children(Runtime& r, Object* o);  // a whole row, then what is under each of them
 bool set_dock_parameters(Runtime& r, Object* o, Face face, Object* target, Face target_face, float padding);  // in pixels
 bool dock_to(Runtime& r, Object* o, Face face, Object* target, Face target_face, float padding);  // in the unit that the face has
 bool scene_active(Runtime& r, Object* scene);

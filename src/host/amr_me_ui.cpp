@@ -968,6 +968,38 @@ int stack(Linker& linker, uint32_t seed, int count) {
 }
 
 // The operations of these classes in the packages: the variables tied to them, and the outputs that lead somewhere.
+// The fields of every object of a class, as the packages hold them.
+int fields(Linker& linker, const std::string& type, const std::vector<std::string>& wanted) {
+    const auto* cls = linker.find_class(type.c_str());
+    if (!cls) return 1;
+    for (const Object* o : linker.objects()) {
+        if (!o || !o->props || !o->is_a(cls)) continue;
+        std::printf("%s\t%s", names().str(o->cls->name).c_str(), o->path().c_str());
+        for (const auto& name : wanted) {
+            const auto v = apt::property(o, name.c_str());
+            std::printf("\t%s=", name.c_str());
+            const auto show = [](const apt::Value& x) {
+                if (!x.data) return void(std::printf("?"));
+                const auto kind = x.property->pk;
+                if (kind == PropKind::Bool) std::printf("%d", x.flag());
+                else if (kind == PropKind::Byte) std::printf("%d", *x.data);
+                else if (kind == PropKind::Int) std::printf("%d", x.as<int32_t>(kind));
+                else if (kind == PropKind::Float) std::printf("%g", x.as<float>(kind));
+                else if (kind == PropKind::Name) std::printf("%s", names().str(x.as<Name>(kind)).c_str());
+                else if (kind == PropKind::Struct)
+                    for (int32_t i = 0; i < x.property->elem_size; ++i) std::printf("%02x", x.data[i]);
+                else if (x.object()) std::printf("%s", names().str(x.object()->name).c_str());
+                else std::printf("-");
+            };
+            if (v.data && v.property->pk == PropKind::Array)
+                for (int32_t i = 0; i < v.array().num; ++i) show(v.element(i)), std::printf(" ");
+            else show(v);
+        }
+        std::printf("\n");
+    }
+    return 0;
+}
+
 int wires(Linker& linker, const std::vector<std::string>& types) {
     for (const Object* op : linker.objects()) {
         if (!op || !op->cls || op->path().find("Default__") != std::string::npos) continue;
@@ -993,7 +1025,7 @@ int wires(Linker& linker, const std::vector<std::string>& types) {
 
 int main(int argc, char** argv) {
     const std::string command = argc > 3 ? argv[2] : "";
-    if (command != "reach" && command != "wires" && !((command == "places" || command == "open" || command == "press") && argc > 5) &&
+    if (command != "reach" && command != "wires" && command != "fields" && !((command == "places" || command == "open" || command == "press") && argc > 5) &&
         !(command == "drive" && argc > 5) && !((command == "anim" || command == "sequences" || command == "stack" || command == "actions" || command == "widgets") &&
           argc > 4)) {
         std::fprintf(stderr, "usage: %s <dir> reach <Package.Scene>...\n"
@@ -1039,6 +1071,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     if (command == "wires") return wires(linker, std::vector<std::string>(argv + 3, argv + argc));
+    if (command == "fields") return fields(linker, argv[3], std::vector<std::string>(argv + 4, argv + argc));
     if (command == "drive")
         return drive(linker, argv[3], uint32_t(std::strtoul(argv[4], nullptr, 10)), std::atoi(argv[5]));
     if (command == "stack") return stack(linker, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));

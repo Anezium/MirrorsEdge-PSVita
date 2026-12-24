@@ -2,7 +2,8 @@
 // places of the buttons, the look they take from their control, and the way of the focus.
 //
 // Every TdUITabControl turns bAllowPagePreviews off when it starts, and every one in the packages has TabSizeMode
-// Fill: a targeted tab without its page, and buttons as wide as their text, never happen and are not written.
+// Fill: buttons as wide as their text never happen and are not written. A targeted tab without its page is there, as
+// the bench gives it to the PC functions too.
 #include <cstring>
 #include <tuple>
 
@@ -32,6 +33,8 @@ Object* page_at(Object* o, int32_t i) {
 }
 Object* button_of(Runtime& r, Object* page) { return page ? r.world.get_object(page, "TabButton") : nullptr; }
 bool is_control(const Object* o) { return apt::is_a(o, "UITabControl"); }
+Object* linked(const Object* o, const char* name) { return apt::property(o, name).object(); }
+bool previews(Runtime& r, Object* o) { return r.world.get_bool(o, "bAllowPagePreviews"); }
 uint8_t dock_face(Runtime& r, Object* o) { return r.world.get_byte(o, "TabDockFace"); }
 bool fills(Runtime& r, Object* o) { return r.world.get_byte(o, "TabSizeMode") == kFill && dock_face(r, o) < FaceCount; }
 
@@ -50,6 +53,13 @@ void dock(Runtime& r, Object* o, Face face, Object* target, Face target_face, fl
 void move(Runtime& r, Object* o, float value, Face face, Scale scale) {
     if (r.impl().probe && told(r, o, "move " + std::to_string(face) + " " + std::to_string(bits(value)) + " " + std::to_string(int(scale)))) return;
     change_face(r, o, value, face, scale);
+}
+
+Object* targeted_tab(Runtime& r, Object* o, int32_t player) {  // 0x00e99da0
+    const auto* targeted = r.vm.linker().find_class("Engine.UIState_TargetedTab");
+    for (int32_t i = 0; i < page_count(o); ++i)
+        if (auto* button = button_of(r, page_at(o, i)); button && active_state(button, targeted, player)) return button;
+    return nullptr;
 }
 
 void ask_layout(Runtime& r, Object* o) {  // 0x00e987b0
@@ -159,16 +169,68 @@ void control_initialize(Runtime& r, Object* o, Object* scene, Object* owner) {  
 }
 void control_style(Runtime& r, Object* o, Object*, bool) { style_buttons(r, o); }
 
-bool control_focus(Runtime& r, Object* o, int32_t player, bool first) {  // 0x00e9a0c0, 0x00e9a170
-    auto* page = r.world.get_object(o, "ActivePage");
-    if (told(r, page ? page : o, first ? "first" : "last")) return true;
-    return page ? focus_first(r, page, player, first) : focus_first_here(r, o, player, first);
+// ---- the focus ----
+
+void show_page(Runtime& r, Object* o, Object* button, int32_t player) {  // 0x00e98290
+    r.ops(o).gain_focus(r, o, nullptr, player, false);
+    event_call(r, o, "ActivatePage", {linked(button, "TabPage"), player, false});
 }
-// 0x00e9a220, 0x00e9a2b0, 0x00e9a340: from one of its buttons the focus leaves the control.
-Object* control_sender(Runtime& r, Object* o, Object* sender) {
-    return apt::is_a(sender, "UITabButton") && parent_of(r, sender) == o ? o : sender;
+bool control_focus_first(Runtime& r, Object* o, Object* sender, int32_t player, bool first) {  // 148, 14C: 0x00e9a0c0, 0x00e9a170
+    auto* tab = targeted_tab(r, o, player);
+    if (!previews(r, o) || !tab) {
+        if (auto* page = linked(o, "ActivePage")) return focus_first(r, page, nullptr, player, first);
+        const auto up = above(r, &WidgetOps::focus_first);
+        return up && up(r, o, sender, player, first);
+    }
+    if (tab != focused_control(o, false, player)) return show_page(r, o, tab, player), true;
+    deactivate_class(r, tab, targeted_state(r), player);
+    return focus_first(r, tab, o, player, first);
+}
+// A key of one of the tabs: the control answers in its place, or the tab only becomes the one that is aimed at.
+bool from_tab(Runtime& r, Object* o, Object*& sender, int32_t player) {
+    if (!apt::is_a(sender, "UITabButton") || parent_of(r, sender) != o) return false;
+    if (!previews(r, o)) return sender = o, false;
+    r.ops(o).gain_focus(r, o, nullptr, player, false);
+    activate_class(r, sender, targeted_state(r), player);
+    return true;
+}
+bool control_next(Runtime& r, Object* o, Object* sender, int32_t player, bool forward) {  // 150, 154: 0x00e9a220, 0x00e9a2b0
+    if (from_tab(r, o, sender, player)) return true;
+    const auto up = above(r, &WidgetOps::next_control);
+    return up && up(r, o, sender, player, forward);
+}
+bool control_navigate(Runtime& r, Object* o, Object* sender, Face face, int32_t player) {  // 158, 0x00e9a340
+    if (from_tab(r, o, sender, player)) return true;
+    const auto up = above(r, &WidgetOps::navigate);
+    return up && up(r, o, sender, face, player);
+}
+bool control_set_focus(Runtime& r, Object* o, Object* sender, int32_t player) {  // 160, 0x00e9a000
+    auto* tab = targeted_tab(r, o, player);
+    if (previews(r, o) && tab && !r.world.get_bool(o, "bHidden") && r.ops(o).can_accept_focus(r, o, player) &&
+        (!sender || sender == parent_of(r, o))) {
+        if (tab == focused_control(o, false, player)) return focus_first(r, tab, o, player, true);
+        return show_page(r, o, tab, player), true;
+    }
+    const auto up = above(r, &WidgetOps::set_focus);
+    return up && up(r, o, sender, player);
 }
 
+// ---- the keys ----
+
+void control_names(Runtime& r, Object* o, std::vector<Name>& out) {  // 1B0, 0x00e9bc50
+    if (const auto up = above(r, &WidgetOps::action_names)) up(r, o, out);
+    for (const char* name : {"NextPage", "PreviousPage"}) out.push_back(names().make(name));
+}
+bool control_key(Runtime& r, Object* o, const InputEvent& event) {  // 200, 0x00e98870
+    const auto& alias = names().str(event.alias);
+    if (alias != "NextPage" && alias != "PreviousPage") {
+        const auto up = above(r, &WidgetOps::input_key);
+        return up && up(r, o, event);
+    }
+    if (event.event == KeyEvent::Pressed || event.event == KeyEvent::Repeat)
+        event_call(r, o, alias == "NextPage" ? "ActivateNextPage" : "ActivatePreviousPage", {event.player, true, true});
+    return true;
+}
 bool button_input(Runtime& r, Object* o, const InputEvent& input) {  // 0x00e9dcd0: only the control opens a page
     if (is_control(parent_of(r, o)) && names().str(input.alias) == "Clicked") return false;
     const auto& tables = r.impl().widget_tables;
@@ -207,15 +269,10 @@ void GetPageAtIndex(Vm& vm, Frame& f, Object* self, uint8_t* out) {  // 0x00e99d
     vm.finish(f);
     if (out) put_object(out, page_at(self, i));
 }
-void FindTargetedTab(Vm& vm, Frame& f, Object* self, uint8_t* out) {  // 0x00e99da0
+void FindTargetedTab(Vm& vm, Frame& f, Object* self, uint8_t* out) {  
     const int32_t player = vm.get_int(f);
     vm.finish(f);
-    Object* found = nullptr;
-    const auto* targeted = vm.linker().find_class("Engine.UIState_TargetedTab");
-    for (int32_t i = 0; !found && i < page_count(self); ++i)
-        if (auto* button = button_of(*running, page_at(self, i)); button && active_state(button, targeted, player))
-            found = button;
-    if (out) put_object(out, found);
+    if (out) put_object(out, targeted_tab(*running, self, player));
 }
 void CanActivateButton(Vm& vm, Frame& f, Object* self, uint8_t* out) {  // 0x00e98990
     const int32_t player = vm.get_int(f);
@@ -260,8 +317,12 @@ void add_tabs(Runtime& r) {
     control.add_docking_node = docking_node;
     control.resolve_face = resolve_face;
     control.before_docking = before_docking;
-    control.focus_end = control_focus;
-    control.focus_sender = control_sender;
+    control.focus_first = control_focus_first;
+    control.next_control = control_next;
+    control.navigate = control_navigate;
+    control.set_focus = control_set_focus;
+    control.input_key = control_key;
+    control.action_names = control_names;
     widget_class(r, "Engine.UITabControl", control);
     WidgetOps button;
     button.input_key = button_input;

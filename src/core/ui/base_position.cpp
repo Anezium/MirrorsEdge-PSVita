@@ -99,6 +99,8 @@ float value_of(Runtime& r, Object* o, Face face, Scale scale, bool no_padding) {
     return resolve(r, o, face, scale, no_padding, no_padding);
 }
 
+}  // namespace
+
 // 0x00c1f490: the pixels of one unit of an extent.
 float extent_unit(Runtime& r, Object* o, bool vertical, Scale scale) {
     if (scale == Scale::PercentViewport) {
@@ -109,6 +111,8 @@ float extent_unit(Runtime& r, Object* o, bool vertical, Scale scale) {
     if (!base || scale == Scale::PixelOwner) base = scene_of(r, o);
     return raw_extent(r, base, vertical, Scale::PixelViewport, false);
 }
+
+namespace {
 
 // 0x00c21520. An extent has its own list of units (EUIExtentEvalType), here by their numbers.
 float raw_extent(Runtime& r, Object* o, bool vertical, Scale scale, bool no_padding) {

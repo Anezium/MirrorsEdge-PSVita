@@ -125,6 +125,9 @@ struct WidgetOps {
     bool (*deactivate_state)(Runtime&, Object* self, Object* state, int32_t player) = nullptr;           // 134
     bool (*can_accept_focus)(Runtime&, Object* self, int32_t player) = nullptr;                          // 15C
     bool (*set_focus)(Runtime&, Object* self, Object* sender, int32_t player) = nullptr;                 // 160
+    bool (*focus_first)(Runtime&, Object* self, Object* sender, int32_t player, bool first) = nullptr;   // 148, 14C
+    bool (*next_control)(Runtime&, Object* self, Object* sender, int32_t player, bool next) = nullptr;   // 150, 154
+    bool (*navigate)(Runtime&, Object* self, Object* sender, Face face, int32_t player) = nullptr;       // 158
     bool (*set_focus_to_child)(Runtime&, Object* self, Object* child, int32_t player) = nullptr;         // 164
     bool (*kill_focus)(Runtime&, Object* self, Object* sender, int32_t player) = nullptr;                // 168
     void (*skin_changed)(Runtime&, Object* self) = nullptr;                                              // 1AC
@@ -145,8 +148,6 @@ struct WidgetOps {
     void (*render)(Runtime&, Object* self, DrawList& out) = nullptr;                                     // 260
     void (*style_subscribers)(Runtime&, Object* self) = nullptr;                                         // 26C
     void (*before_docking)(Runtime&, Object* self) = nullptr;                                            // 288, before its faces
-    bool (*focus_end)(Runtime&, Object* self, int32_t player, bool first) = nullptr;                     // 148, 14C
-    Object* (*focus_sender)(Runtime&, Object* self, Object* sender) = nullptr;  // 150, 154, 158: from where the focus leaves
     void (*style_resolved)(Runtime&, Object* self, Object* style, bool changed) = nullptr;               // 270
     bool (*add_docking_node)(Runtime&, Object* self, std::vector<DockingNode>& stack, Face face) = nullptr;  // 28C
     void (*resolve_face)(Runtime&, Object* self, Face face) = nullptr;                                   // 290
