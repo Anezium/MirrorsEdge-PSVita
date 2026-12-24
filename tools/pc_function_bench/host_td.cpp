@@ -1,6 +1,8 @@
 // The Td* natives of the pawns, the controllers, the volumes and the path nodes that need something set up first.
 #include "core/me_ai.h"
 #include "core/me_parkour.h"
+#include "core/me_sp01.h"
+#include "core/natives_engine.h"
 #include "core/linker.h"
 #include "core/script.h"
 #include "core/vm.h"
@@ -127,5 +129,11 @@ const pcbench::Register leaves_one("team_remove_one", leaves("one")), leaves_two
     leaves_three("team_remove_three", leaves("three"));
 const pcbench::Register cone("sight_cone", [](Bench& b) {
     return [&b, him = b.object("self"), her = b.object("her")] { b.loose("ret") = me_bot_may_see(b.world, him, her); };
+});
+const pcbench::Register rider("heli_sniper", [](Bench& b) {
+    return [&b, him = b.object("self")] { sp01::tick_bot_focus(b.world, him, true); };
+});
+const pcbench::Register no_physics("no_physics", [](Bench& b) {
+    return [&b, him = b.object("self")] { actor_set_physics(b.world, him, uint8_t(b.loose("to"))); };
 });
 }  // namespace

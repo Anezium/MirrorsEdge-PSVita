@@ -416,6 +416,7 @@ private:
     Class* td_ai_controller_class_ = nullptr;
     Class* helicopter_class_ = nullptr;
     Class* pilot_class_ = nullptr;
+    Class* heli_sniper_class_ = nullptr;
     Class* dynamic_anchor_class_ = nullptr;
     Class* td_ai_manager_class_ = nullptr;
     Class* td_hud_class_ = nullptr;

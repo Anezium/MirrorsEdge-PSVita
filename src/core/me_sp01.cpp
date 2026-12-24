@@ -769,10 +769,26 @@ void turn_bot_aim(World& w, Object* bot, Object* pawn, Vec3 to) {
 // ATdAIController's 011E8FE0, which AController::Tick (00B51950) calls last.
 // An aiming bot wants to face its focus, whatever it is standing on; the
 // pawn's rotation physics then turns it.
-void tick_bot_focus(World& w, Object* bot) {
+void tick_bot_focus(World& w, Object* bot, bool in_helicopter) {
     if (!w.get_object(bot, "Pawn")) return;
     auto* pawn = w.get_object(bot, "myPawn");
     if (!pawn || !w.is_live(pawn)) return;
+    if (in_helicopter) {
+        // ATdAI_HeliSniper 011EB420: he aims straight at her from 50 units above his centre. The helicopter turns
+        // him, so he wants the rotation that he has, legs too.
+        auto* her = w.get_object(bot, "Player");
+        if (!her) return;
+        const auto at = w.get_vec(pawn, "Location"), to = w.get_vec(her, "Location");
+        const float way[3] = {to.x - at.x, to.y - at.y, to.z - (at.z + 50.f)};
+        int32_t aim[3];
+        vector_to_rot(way, aim);
+        w.set_rot(bot, "AimingRotation", {aim[0], aim[1] & 65535, 0});
+        const auto now = w.get_rot(pawn, "Rotation");
+        w.set_rot(pawn, "DesiredRotation", now);
+        write_int(w, pawn, "LegRotation", now.yaw);
+        w.set_rot(bot, "Rotation", now);
+        return;
+    }
     auto* focus = w.get_object(bot, "PawnFocus");
     if (!has_focus(w, focus) || !w.get_bool(bot, "bAllowFocus")) {
         w.set_rot(pawn, "DesiredRotation", w.get_rot(pawn, "Rotation"));

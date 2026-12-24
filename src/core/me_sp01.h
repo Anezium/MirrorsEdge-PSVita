@@ -34,7 +34,7 @@ Object* weapon_mesh(Linker& lk, const Class* bot_template, bool local);
 void register_bot_natives(Vm& vm);
 void tick_bot_turn(World& w, Object* pawn, Object* move, float dt);
 void tick_bot_legs(World& w, Object* pawn);
-void tick_bot_focus(World& w, Object* bot);
+void tick_bot_focus(World& w, Object* bot, bool in_helicopter = false);
 Levels parse_levels(std::istream& stream);
 Levels read_levels(const std::string& file);
 Levels packages(const Levels& levels);

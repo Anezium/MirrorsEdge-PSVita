@@ -7472,6 +7472,8 @@ bool actor_set_physics(World& w, Object* actor, uint8_t physics) {
 bool actor_set_physics(World& w, Object* actor, uint8_t physics, Object* floor_actor, Vec3 floor_normal) {
     if (!actor || !w.is_live(actor)) return false;
     if (w.linker().profile() == GameProfile::MirrorsEdge && actor->is_a(w.linker().find_class("TdGame.TdPawn"))) {
+        // 012334D0: the pawn of the man in the helicopter never gets any physics.
+        if (physics && actor->is_a(w.linker().find_class("TdGame.TdBotPawnNoPhysics"))) physics = PHYS_None;
         // 012B0CA0 applies these effects even when the base setter returns early.
         if (physics != PHYS_Walking) w.clear_timer(actor, names().make("SlideOffLedge"), actor);
         else if (get_byte(w, actor, "Physics", 0) != PHYS_Walking) {
