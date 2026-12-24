@@ -100,6 +100,30 @@ struct Place {
     uint32_t mask() const { return kind == 'b' ? prop->bool_mask : ~0u; }
 };
 
+// A field inside a structure: LABEL.Struct.Field or LABEL.Array[n].Field.
+bool inner_field(Bench& b, const std::string& path, int plus, Place& p) {
+    const auto first = path.find('.'), last = path.rfind('.');
+    if (first == last) return false;
+    const auto bracket = path.find('[');
+    const std::string name = path.substr(first + 1, std::min(bracket, last) - first - 1), field = path.substr(last + 1);
+    auto* object = b.object(path.substr(0, first));
+    const Property* outer = b.world.prop_of(object, name.c_str());
+    if (!outer) throw std::runtime_error("our class has no field " + path);
+    p.at = object->props + outer->offset;
+    if (bracket != std::string::npos) {
+        const auto& a = *reinterpret_cast<ScriptArray*>(p.at);
+        const int n = std::stoi(path.substr(bracket + 1));
+        outer = prop_inner(outer);
+        if (n >= a.num) throw std::runtime_error("short array " + path);
+        p.at = static_cast<uint8_t*>(a.data) + n * prop_element_stride(outer);
+    }
+    const auto* type = prop_struct_type(outer);
+    p.prop = type ? type->find_prop(names().make(field.c_str())) : nullptr;
+    if (!p.prop) throw std::runtime_error("our structure has no field " + path);
+    p.at += p.prop->offset + plus;
+    return true;
+}
+
 Place place(Bench& b, const std::string& key, const std::string& kind) {
     const auto plus = key.find('+'), bracket = key.find('['), dot = key.find('.');
     const std::string path = key.substr(0, std::min(plus, bracket)), label = path.substr(0, dot);
@@ -107,6 +131,10 @@ Place place(Bench& b, const std::string& key, const std::string& kind) {
     p.kind = kind[0];
     if (!b.objects.count(label)) {
         p.word = &b.loose(key);
+        return p;
+    }
+    if (inner_field(b, key.substr(0, plus), plus == std::string::npos ? 0 : std::stoi(key.substr(plus + 1)), p)) {
+        if (p.kind == 'r' && kind.size() > 2) p.target = b.object(kind.substr(2));
         return p;
     }
     auto* object = b.object(label);
@@ -283,6 +311,7 @@ int main() try {
     std::vector<std::pair<Place, uint32_t>> fresh;  // records and returns, set again before each row
     std::set<std::string> given_keys;
     size_t rows = 0;
+    std::vector<Leaf> all;
     while (!rows && std::getline(std::cin, line)) {
         std::istringstream text(line);
         std::string a, c;
@@ -302,6 +331,10 @@ int main() try {
             auto& array = *reinterpret_cast<ScriptArray*>(object->props + p->offset);
             array_resize(array, 0, prop_element_stride(prop_inner(p)));
             array_resize(array, std::stoi(c), prop_element_stride(prop_inner(p)));
+            if (auto* type = prop_struct_type(prop_inner(p)))
+                for (int i = 0; i < array.num; ++i)
+                    leaves(type, static_cast<uint8_t*>(array.data) + i * prop_element_stride(prop_inner(p)),
+                           a + "[" + std::to_string(i) + "]", all);
         } else if (word == "ref") place(b, a, "r:" + c).put(1);
         else if (word == "outer") b.object(a)->outer = b.object(c);
         else if (word == "arg") args.push_back(a);
@@ -340,7 +373,6 @@ int main() try {
         for (size_t i = 0; i < out.size(); ++i) got[i] = out[i].get();
     };
 
-    std::vector<Leaf> all;
     for (auto& [label, object] : b.objects) leaves(object->cls, object->props, label, all);
     // Take away what the case names.
     std::vector<Place> named = in;

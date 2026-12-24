@@ -38,9 +38,12 @@ def around(x):
 
 class F:
     """One input. `lo`..`hi` is what the game can give; the edges go outside it on purpose."""
-    def __init__(self, key, kind='f', lo=0., hi=1., edges=(), choices=None, far=True):
+    def __init__(self, key, kind='f', lo=0., hi=1., edges=(), choices=None, far=True, fixed=None):
         self.key, self.kind, self.lo, self.hi, self.choices = key, kind, lo, hi, choices
         self.given, self.far, self.edges = list(edges), far, []
+        self.fixed = fixed is not None  # the same bits in every row: the data of a level
+        if self.fixed:
+            self.choices = [fixed]
 
     def prepare(self, constants):
         if self.choices is not None:
@@ -85,7 +88,7 @@ class F:
 class Case:
     def __init__(self, name, pc, end, ours, objects, inputs, outputs, host=None, args=(), ret=None, refs=None, arrays=None,
                  blocks=None, readable=(), code=(), stubs=None, globals=None, scratch=None, title='', this='self', host_args=None, thresholds=(), shape=None,
-                 note='', outer=None, ignored=None, tables=None, rows=None, near=None):
+                 note='', outer=None, ignored=None, tables=None, rows=None, near=None, after=None):
         self.__dict__.update({k: v for k, v in locals().items() if k != 'self'})
         self.host, self.refs, self.arrays = host or name, refs or {}, arrays or {}
         # 'A:B' is a class A of the executable, for a class B that only the scripts know.
@@ -105,7 +108,7 @@ class PcSide:
         self.case = case
         m = self.m = Machine(layout, image, WORK / 'estimate.dll')
         m.load(case.pc, case.end, case.code, case.stubs)
-        self.memory, self.arrays = {}, {}
+        self.memory, self.arrays, self.rows_of, self.placed = {}, {}, {}, False
         for label, cls in case.objects.items():
             m.object(label, cls)
         for label, size in case.blocks.items():
@@ -114,7 +117,11 @@ class PcSide:
                 m.allow(at, size)
         for key, count in case.arrays.items():
             at, _, _ = self.address(key)
-            data = m.block(4 * count, key) if count else 0
+            size = 4
+            if isinstance(count, tuple):  # an array of structures: (count, structure)
+                count, self.rows_of[key] = count
+                size = layout.struct_fields(self.rows_of[key])[1]
+            data = m.block(size * count, key) if count else 0
             m.uc.mem_write(at, struct.pack('<Iii', data, count, count))
             m.allow(at, 12)
             self.arrays[key] = data
@@ -161,6 +168,21 @@ class PcSide:
         return key.split('.')[0].split('[')[0].split('+')[0] in (*self.case.objects, *self.case.blocks)
 
     def address(self, key):
+        inner = re.match(r'(\w+\.\w+)(?:\[(\d+)\])?\.(\w+)(?:\+(\d+))?$', key)
+        if inner:  # a field inside a structure: LABEL.Struct.Field or LABEL.Array[n].Field
+            path, index, field, plus = inner.groups()
+            if index is None:
+                label, _, name = path.partition('.')
+                off, _, kind, _ = self.m.layout.fields(self.case.objects[label])[name]
+                at = self.m.objects[label] + off
+            else:
+                kind = self.rows_of[path]
+                at = self.arrays[path] + int(index) * self.m.layout.struct_fields(kind)[1]
+            fields = self.m.layout.struct_fields(kind)[0]
+            if field not in fields:
+                raise BenchFailure(f'{kind} has no field {field}')
+            off, size, _, bit = fields[field]
+            return at + off + int(plus or 0), 4 if size > 4 else size, bit
         path, _, plus = key.partition('+')
         path, _, index = path.partition('[')
         if path in self.memory:
@@ -187,9 +209,9 @@ class PcSide:
             word = self.rng.getrandbits(32) & ~mask
             uc.mem_write(at, struct.pack('<I', word))
         values = {}
-        for (key, kind), v in zip(self.columns, row):
+        for n, ((key, kind), v) in enumerate(zip(self.columns, row)):
             values[key] = v
-            if key not in self.where:
+            if key not in self.where or self.placed and n < self.inputs and kind != 'b' and case.inputs[n].fixed:
                 continue
             at, size, bit = self.where[key]
             if kind == 'b':
@@ -200,6 +222,7 @@ class PcSide:
             else:
                 uc.mem_write(at, v.to_bytes(4, 'little')[:size])
         before = {at: struct.unpack('<I', uc.mem_read(at, 4))[0] for at in self.noise}
+        self.placed = True
         self.log = {'values': values}
         m.log = self.log
         args = [values[a] if a in values else m.objects.get(a[1:], self.memory.get(a[1:])) if isinstance(a, str) else a
@@ -209,6 +232,8 @@ class PcSide:
             now = struct.unpack('<I', uc.mem_read(at, 4))[0]
             if (now ^ before[at]) & ~mask:
                 raise BenchFailure(f'changes a flag of {m.place(at)} that the case does not name: {(now ^ before[at]) & ~mask:08x}')
+        if case.after:
+            case.after(self)
         out = []
         for key, kind in case.outputs:
             if key == 'ret':
@@ -238,7 +263,7 @@ def make_rows(case, pc, count):
     floats = [n for n, f in enumerate(case.inputs) if f.kind == 'f' and f.choices is None]
     rows = []
     for n, f in enumerate(case.inputs):
-        for e in f.edges:
+        for e in () if f.fixed else f.edges:
             for _ in range(3):
                 row = [g.draw(r) for g in case.inputs]
                 row[n] = e
@@ -265,8 +290,8 @@ def make_rows(case, pc, count):
 def run_host(case, pc, rows):
     lines = [f'fn {case.host}']
     lines += [f'obj {a} {b}' for a, b in case.host_objects.items()]
-    lines += [f'arr {a} {n}' for a, n in case.arrays.items()]
-    lines += [f'ref {a} {b}' for a, b in case.refs.items()]
+    lines += [f'arr {a} {n[0] if isinstance(n, tuple) else n}' for a, n in case.arrays.items()]
+    lines += [f'ref {a} {b}' for a, b in case.refs.items() if b not in case.blocks]
     lines += [f'outer {a} {b}' for a, b in case.outer.items()]
     for a in case.host_args if case.host_args is not None else [a for a in case.args if a != '&ret' and not isinstance(a, int)]:
         lines.append(f'arg {a}')
@@ -378,7 +403,7 @@ def largest(r):
 
 def first_text(r):
     _, row, differs = r.first
-    given = ' '.join(f'{f.key}={show(f.kind, v)}' for f, v in zip(r.case.inputs, row))
+    given = ' '.join(f'{f.key}={show(f.kind, v)}' for f, v in zip(r.case.inputs, row) if not f.fixed)
     return f'{given} => ' + ', '.join(f'{k}: PC {show(t, a)} ours {show(t, b)}' for k, t, a, b in differs[:LISTED])
 
 

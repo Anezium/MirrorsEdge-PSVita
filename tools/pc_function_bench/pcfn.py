@@ -30,7 +30,7 @@ class Layout:
     """Field names of the PC classes, recovered by UE3-RE."""
     def __init__(self):
         data = json.loads(CLASSES.read_text(encoding='utf-8'))
-        self.classes, self.functions = data['classes'], data['functions']
+        self.classes, self.functions, self.structs = data['classes'], data['functions'], data['structs']
         self.by_name = {k[1:]: k for k in self.classes}
         self.cache = {}
 
@@ -54,6 +54,18 @@ class Layout:
                 key = self.classes[key]['super']
             self.cache[name] = out
         return self.cache[name]
+
+    def struct_fields(self, name):
+        """The fields of a script structure, and its size."""
+        name = name.removeprefix('struct ')
+        if name not in self.structs:
+            raise BenchFailure(f'no PC structure {name}')
+        out = {}
+        for off, size, dim, kind, field in self.structs[name]['fields']:
+            bits = re.findall(r'(\w+):(\d+)', field)
+            for f, b in bits or [(field, 0)]:
+                out[f] = (off, size, 'bool' if bits else kind, int(b))
+        return out, self.structs[name]['size']
 
     def name_at(self, name, offset):
         for f, (off, size, _, bit) in self.fields(name).items():
