@@ -395,6 +395,13 @@ struct Settings {
     std::optional<float> depth;           // the distance to the eye, for a graph that reads it
 };
 
+// What stands for a reflection, which has no direction in a baked image. The sky and the city are the mean of that cube
+// picture over the half in front of the surface: they are blue and lighter than the neutral grey of all others.
+inline Vec reflected_light(const std::string& cube) {
+    if (cube == "M_GenericCubemaps.Outdoors.CM_GenericOutdoors") return {.293f,.357f,.583f,1};
+    return {.18f,.18f,.18f,1};
+}
+
 struct Compiler {
     // Runner Vision adds its colour at run time, so its strength is zero in the
     // cooked base. The player's controller raises it on the actors it lights.
@@ -417,6 +424,28 @@ struct Compiler {
         if (!runner_strength(e)) return false;
         p.runner = true;
         return settings.runner == 0;
+    }
+
+    // The screens on the walls change their picture with the time, through a Cosine. Those materials, and no other,
+    // are baked as they are at the time 0: one of their pictures, not a mix.
+    std::optional<bool> screen;
+    bool is_screen() {
+        if (!screen) {
+            screen = false;
+            const auto list = apt::property(inputs.base,"Expressions");
+            for (int i = 0; i < list.array().num; ++i)
+                if (auto* e = list.element(i).object(); e && apt::type_name(e) == "MaterialExpressionCosine") screen = true;
+        }
+        return *screen;
+    }
+    // The value of a register that holds one number everywhere.
+    std::optional<float> number_of(int id) const {
+        const auto& n = p.code[id];
+        if (n.op == Op::Constant) return n.value[0];
+        if (n.op != Op::Multiply && n.op != Op::Add) return {};
+        const auto a = number_of(n.a), b = number_of(n.b);
+        if (!a || !b) return {};
+        return n.op == Op::Add ? *a + *b : *a * *b;
     }
 
     static float number(Object* o, const char* key, float fallback = 0) {
@@ -522,7 +551,7 @@ struct Compiler {
                 // Neutral incident radiance proxy. Keep the actual graph's
                 // reflection weights, tint, exponent and desaturation.
                 p.reflection = true;
-                return p.emit({Op::Cube,0,0,0,{.18f,.18f,.18f,1},4});
+                return p.emit({Op::Cube,0,0,0,reflected_light(t->path()),4});
             }
             if (!is_level_texture(t)) throw std::runtime_error("non-2D texture");
             int uv = inputs.pin(e,"Coordinates") ? pin(e,"Coordinates") :
@@ -571,6 +600,17 @@ struct Compiler {
             // Equal expressions with different pin masks are not identical.
             if (a == b) return a;
             return p.emit({Op::Lerp,a,b,pin(e,"Alpha",.5f)});
+        }
+        if (type == "Time" && !live && is_screen()) {
+            trace << "=0";
+            return p.constant(0);
+        }
+        if ((type == "Sine" || type == "Cosine") && !live && is_screen()) {
+            // Nothing else than the time may move it: a wave over the surface is not one picture.
+            if (const auto x = number_of(pin(e,"Input"))) {
+                const float period = number(e,"Period",1), angle = period > 0 ? *x * 6.28318531f / period : *x;
+                return p.constant(type == "Sine" ? std::sin(angle) : std::cos(angle));
+            }
         }
         if (type == "SquareRoot")
             return p.emit({Op::Power,pin(e,"Input"),p.constant(.5f)});

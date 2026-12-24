@@ -166,7 +166,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 226)
+## Behaviour of the original engine (`rule`, 228)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -255,7 +255,9 @@ Inside a kind, what any UE3 game can use comes first.
 | [A trace without the Pawns flag does not see pawns](rule-trace-pawns-flag.md) | engine-in-game-file | host-proven | Flight, the lift button. |
 | [An event whose count is -1 never runs](rule-event-count-minus-one.md) | engine-in-game-file | host-proven | Seven touch events of two maps have a MaxTriggerCount of -1. |
 | [Bake a material graph over the period of its slowest layer](rule-bake-material-graph.md) | engine-in-game-file | host-proven | Walls lost their paint, floors showed stretched blocks, black pipes were white and blue statues were grey. |
+| [Bake a wall screen as it is at the time 0](rule-screens-baked-at-one-moment.md) | engine-in-game-file | host-proven | Every TV, lift and lobby screen was plain grey. |
 | [Bake each look that a material can take in the game](rule-material-looks.md) | engine-in-game-file | host-proven | Flight, the first lift. |
+| [Bake the reflection of the sky with its own mean colour](rule-sky-reflection-colour.md) | engine-in-game-file | host-proven | City towers, the plaza and outdoor metal were too grey and too dark beside the PC. |
 | [Bind and load a weapon that only one zone exports](rule-weapon-of-one-zone.md) | engine-in-game-file | host-proven | The officers of Flight E7 held an invisible shotgun, and nothing said so. |
 | [Blend the wire fence, and put its fade over distance into the mips](rule-fade-over-distance-in-mips.md) | engine-in-game-file | host-proven | The high wire fences (`M_TestFence_01`, `MI_TestFence_01`), like the one by the lift at the end of Flight, turned into dots from 450 units on and were gone at 700. |
 | [Can a bot walk to a point: four cases of the original that are missing](rule-bot-walk-test.md) | engine-in-game-file | proposed | `can_walk_to` answers for a bot if it can walk in a straight line to a point. |

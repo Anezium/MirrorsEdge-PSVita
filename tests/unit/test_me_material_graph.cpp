@@ -52,6 +52,61 @@ struct Expression : Object {
     void pin(const char* key, Object* value) { field(key,PropKind::Struct,value); }
 };
 
+TEST(me_material_graph_only_the_outdoor_reflection_is_blue) {
+    for (const char* cube : {"M_GenericCubemaps.Indoors.CM_GenericIndoors","M_GenericCubemaps.Materials.CM_Chrome_01",""})
+        for (int k=0;k<3;++k) CHECK_NEAR(reflected_light(cube)[k],.18f,1e-6f);
+    const auto sky=reflected_light("M_GenericCubemaps.Outdoors.CM_GenericOutdoors");
+    CHECK(sky[0]>.18f && sky[2]>sky[1] && sky[1]>sky[0]);
+}
+
+// A screen shows its pictures in turn, by the sign of a wave of the time. The cook takes the one of the time 0.
+TEST(me_material_graph_screen_is_baked_at_the_time_zero) {
+    Expression time("MaterialExpressionTime"), speed("MaterialExpressionScalarParameter"), clock("MaterialExpressionMultiply");
+    speed.field("DefaultValue",PropKind::Float,3.f);
+    speed.field("ParameterName",PropKind::Name,names().make("SpeedMultiplier"));
+    clock.pin("A",&time);
+    clock.pin("B",&speed);
+    Expression first("MaterialExpressionConstant"), second("MaterialExpressionConstant"), zero("MaterialExpressionConstant");
+    first.field("R",PropKind::Float,.7f);
+    second.field("R",PropKind::Float,.2f);
+    for (const bool cosine : {true,false}) {
+        Expression wave(cosine ? "MaterialExpressionCosine" : "MaterialExpressionSine"), choice("MaterialExpressionIf");
+        wave.pin("Input",&clock);
+        wave.field("Period",PropKind::Float,20.f);
+        choice.pin("A",&wave);
+        choice.pin("B",&zero);
+        choice.pin("AGreaterThanB",&first);
+        choice.pin("AEqualsB",&first);
+        choice.pin("ALessThanB",&second);
+        Expression base("Material");
+        base.pin("EmissiveColor",&choice);
+        Object* all[]={&time,&wave};
+        Property one;
+        one.kind=ObjKind::Property;
+        one.pk=PropKind::Object;
+        one.elem_size=sizeof(Object*);
+        base.field("Expressions",PropKind::Array,ScriptArray{all,2,2});
+        base.fields.back().ref=&one;
+        const auto p=Compiler(&base).compile(MaterialBlend::Opaque);
+        // Only a graph with a Cosine is a screen: a lamp that blinks by a Sine stays refused.
+        CHECK_EQ(p.complete(),cosine);
+        if (!cosine) { CHECK(p.error.find("unsupported")!=std::string::npos); continue; }
+        const auto out=bake(p,[](Object*) { return TextureData{}; },4);
+        CHECK(out.valid);
+        CHECK_NEAR(out.solid[0],.7f,1e-5f);
+
+        // A wave over the surface is not one picture.
+        Expression place("MaterialExpressionTextureCoordinate");
+        Expression ripple("MaterialExpressionCosine"), sea("Material");
+        ripple.pin("Input",&place);
+        sea.pin("EmissiveColor",&ripple);
+        all[1]=&ripple;
+        sea.field("Expressions",PropKind::Array,ScriptArray{all,2,2});
+        sea.fields.back().ref=&one;
+        CHECK(!Compiler(&sea).compile(MaterialBlend::Opaque).complete());
+    }
+}
+
 TEST(me_material_graph_atomic_pins_cycles_and_limits) {
     Expression literal("MaterialExpressionConstant"), cycle("MaterialExpressionOneMinus");
     cycle.pin("Input",&cycle);
