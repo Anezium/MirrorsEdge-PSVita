@@ -5468,9 +5468,10 @@ void update_owner_state(AnimTreeRuntime::Impl* im) {
             auto& d = im->td_direction;
             d.right = c*v.y - s*v.x;
             d.ahead = c*v.x + s*v.y;
-            // TickSpecial owns hysteresis and speed sampling.
-            d.forward = read_bool(owner, im->owner_forward, d.forward);
         }
+        // The flag of the pawn at any speed, as TdAnimNodeDirSwitch asks for it (PC 0x01212e00).
+        // TickSpecial owns hysteresis and speed sampling.
+        im->td_direction.forward = read_bool(owner, im->owner_forward, im->td_direction.forward);
         return;
     }
     int m = int(cached_byte(im, owner, "BasicMovementState", 0));
