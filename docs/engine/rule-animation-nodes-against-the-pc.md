@@ -48,7 +48,8 @@ Four more differences are too small to notice, or need an unusual state:
 - A lazy spring and its strength stand still while the pawn has no controller, 01223210.
 - The place of the hand on a wall was up to 0.07 units wrong far from the middle of the level. The axes are now turned as
   directions, and the error is 0.003.
-- `LegRotation` keeps 16 bits, 01214b80.
+- `LegRotation` keeps 16 bits, 01214b80. So it can be a whole turn away from the rotation of the body, and
+  `me_faith_steps_when_she_turns_on_the_spot` compares the two within one turn. Proven by the function, not by a recording.
 - The lean and the smoothed aim stop within 0.01 of the target, as `FInterpTo` does, 01171a70.
 
 ## Why it is safe

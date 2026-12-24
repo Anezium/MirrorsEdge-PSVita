@@ -56,6 +56,10 @@ the numbers of the PC in the function bench (`UTdSkelControlLazySpring::TickSkel
 out a man whose spring bends his chest by more than one degree, 25 rows in six seeds, and its limit for the others went from
 4.5 to 3.5 degrees.
 
+Three older tests swept a box of Faith at a policeman and expected the 30 wide cylinder: `me_training_sp00_combat_from_checkpoint`,
+its 60 Hz form and `me_sp01_patrol_disarm_fire_and_drop`. They now expect the second one first, by the function above and
+the 75 units measured on the PC, and the 30 wide one when its flag is off.
+
 ## Limits and reuse
 Touches and the check of a place before a teleport still use the first cylinder alone. When both cylinders are hit at the
 same time, as from above, ours names the first one. The order of the PC was not read.
