@@ -1753,6 +1753,76 @@ TEST(me_sp01_bot_flinches_from_a_shot) {
     });
 }
 
+// The death clip of a policeman pushes the bone that was hit (TdBotPawn.GiveBoneImpulse). The PC pushes only a body that the
+// scripts have let go: a clip that asks for it too early (DeathFrontHard) or a bone of the hips gets nothing.
+TEST(me_sp01_bot_dead_body_is_pushed_at_the_bone_that_was_hit) {
+    patrol_case([](World& w, sp01::Session& s, Object*) {
+        CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
+        patrol_ticks(s, 7 + kSetup);
+        auto* pawn = w.get_object(pt2(w, 8521), "ObjValue");
+        if (!pawn) throw std::runtime_error("missing patrol bot");
+        auto* mesh = w.get_object(pawn, "Mesh3p");
+        auto* tree = animtree_runtime(w, mesh);
+        CHECK(tree && tree->mesh());
+        auto call = [&](const char* name) { CHECK(w.event_parms(pawn, name, [](Function*, uint8_t*) {}, {}, true)); };
+        // What the push adds to the fastest body, over the speed that all of them start with.
+        const auto pushed = [&](const char* bone, bool let_go, bool whole) {
+            w.set_float(mesh, "PhysicsWeight", 0.f);
+            patrol_ticks(s, 1);
+            CHECK(!tree->ragdoll());
+            const Vec3 at = w.get_vec(pawn, "Location"), way{0, 3, 0};
+            const Name hit = names().make(bone);
+            const auto put = [&](const char* data, const char* field, const void* value, size_t size) {
+                const auto* p = w.prop_of(pawn, data);
+                const auto* q = p ? apt::find_property(prop_struct_type(p), field) : nullptr;
+                if (!q) throw std::runtime_error(field);
+                std::memcpy(pawn->props + p->offset + q->offset, value, size);
+            };
+            const float amount = 400.f;
+            put("LastPhysHitInfo", "HitLocation", &at, sizeof at);
+            put("LastPhysHitInfo", "Momentum", &way, sizeof way);
+            put("LastPhysHitInfo", "HitBone", &hit, sizeof hit);
+            put("DeathAnim", "BoneImpulse", &amount, sizeof amount);
+            tree->hold_bodies(true);
+            if (let_go) call("EnableRagdoll");
+            call("GiveBoneImpulse");
+            if (whole) tree->hold_bodies(false);
+            w.set_float(mesh, "PhysicsWeight", 1.f);
+            patrol_ticks(s, 1);
+            const auto* bodies = tree->ragdoll();
+            CHECK(bodies && bodies->body_count() == 16);
+            if (!bodies || bodies->body_count() != 16) return 0.f;
+            float most = 0.f;
+            size_t moved = 0;
+            const auto y = [&](size_t body) { return bodies->body_velocity(body).y; };
+            const float rest = y(1) == y(2) ? y(1) : y(0);
+            for (size_t i = 0; i < bodies->body_count(); ++i) {
+                const float push = y(i) - rest;
+                if (std::abs(push) < 1e-3f && std::abs(bodies->body_spin(i).x) < 1e-6f) continue;
+                ++moved;
+                most = push;
+                std::printf("    %s: %.1f units/s, body of %.2f kg, spin %.2f %.2f\n", bone, push,
+                            bodies->body_mass(i), bodies->body_spin(i).x, bodies->body_spin(i).z);
+                const auto setups = apt::property(w.get_object(mesh, "PhysicsAsset"), "BodySetup");
+                CHECK(w.get_name(setups.element(int(i)).object(), "BoneName") == hit);
+                CHECK_NEAR(push * bodies->body_mass(i), amount, .1f);
+                CHECK(bodies->body_mass(i) > .5f && bodies->body_mass(i) < 60.f);
+            }
+            CHECK(moved < 2);
+            return most;
+        };
+        const int health = read_int_prop(w, pawn, "Health");
+        CHECK(health > 0);
+        const int32_t none = 0;
+        std::memcpy(pawn->props + w.prop_of(pawn, "Health")->offset, &none, sizeof none);
+        CHECK(pushed("Spine2", true, false) > 1.f);
+        CHECK(pushed("RightLeg", true, false) > 1.f);
+        CHECK_EQ(pushed("Hips", true, false), 0.f);    // held until the whole body falls
+        CHECK_EQ(pushed("Spine2", false, false), 0.f);  // the push comes before the scripts let go
+        CHECK_EQ(pushed("Spine2", false, true), 0.f);   // and does not wait for it
+    });
+}
+
 // ATdBotPawn::TdSetRotation (01232EE0) sets the way he walks and stops his
 // turn before the body turns: the end of a turn on the spot relies on both.
 TEST(me_sp01_bot_heading_follows_a_set_rotation) {

@@ -82,6 +82,9 @@ public:
         return const_cast<CollisionWorld*>(this)->line_trace(location, location, extent, hit, nullptr,
                                                             -2.f, false, SweepContact::Any, &query);
     }
+    // One mover alone: the box it fills now, and whether a box at `location` is in it.
+    virtual bool component_box(const Object*, Vec3*, Vec3*) const { return false; }
+    virtual bool overlaps_component(const Object*, const Vec3&, const Vec3&) const { return false; }
     // True when `p` is inside this world's geometry bounds (for probes and
     // callers that need a coarse bounds check; movement never selects by it).
     virtual bool contains(const Vec3& p, float margin) const {
@@ -112,6 +115,12 @@ public:
     bool point_check(const Vec3& location, const Vec3& extent, SweepHit* hit, bool complex,
                      const CollisionActorFilter* filter = nullptr) const override {
         return geometry.point_check(location, extent, hit, complex, filter);
+    }
+    bool component_box(const Object* component, Vec3* low, Vec3* high) const override {
+        return geometry.component_box(component, low, high);
+    }
+    bool overlaps_component(const Object* component, const Vec3& location, const Vec3& extent) const override {
+        return geometry.overlaps_component(component, location, extent);
     }
     bool contains(const Vec3& p, float margin) const override {
         return geometry.contains(p, margin);
@@ -196,6 +205,8 @@ float retail_step_pullback(float distance, bool accurate);
 // Engine.Actor.Move on a pawn: the same MoveActor as the walking code, with
 // its contact pull-back and base offset. False if the pawn did not move.
 bool me_move_pawn(World& w, Object* pawn, Vec3 delta, bool ignore_bases = false);
+// AActor::MoveSmooth (PC 0x00efa280) on a pawn: move, then step up or slide at a contact.
+void me_move_pawn_smooth(World& w, Object* pawn, Vec3 delta);
 constexpr float retail_step_height(float max_step) { return max_step + 2.f; }
 
 // Shared by the PC landing check and the delayed SlideOffLedge script.

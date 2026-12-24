@@ -50,6 +50,41 @@ inline PcMatrix pc_inverse_rotation(const Rot3& r) {
     return yaw * pitch * roll;
 }
 
+// The pose of an actor with its scale and its pivot.
+struct PcPose {
+    Vec3 location;
+    Rot3 rotation;
+    Vec3 scale{1, 1, 1};  // DrawScale3D times DrawScale
+    Vec3 pivot;
+};
+
+// AActor::LocalToWorld (0x00b5f1f0): the products written out, not made of matrices.
+inline PcMatrix pc_local_to_world(const PcPose& p) {
+    const auto& u = UeMath::get();
+    const float sp = u.sin_u(p.rotation.pitch), cp = u.cos_u(p.rotation.pitch), sy = u.sin_u(p.rotation.yaw), cy = u.cos_u(p.rotation.yaw);
+    const float sr = u.sin_u(p.rotation.roll), cr = u.cos_u(p.rotation.roll);
+    const Vec3 &s = p.scale;
+    PcMatrix out;
+    out.m[0][0] = s.x * cy * cp, out.m[0][1] = s.x * cp * sy, out.m[0][2] = s.x * sp;
+    out.m[1][0] = (cy * sp * sr - cr * sy) * s.y, out.m[1][1] = (sy * sp * sr + cy * cr) * s.y, out.m[1][2] = -(s.y * cp * sr);
+    out.m[2][0] = -((cy * cr * sp + sy * sr) * s.z), out.m[2][1] = (cy * sr - cr * sy * sp) * s.z, out.m[2][2] = s.z * cp * cr;
+    const float a = s.x * p.pivot.x, b = s.y * p.pivot.y, c = s.z * p.pivot.z, side = b * cr + c * sr;
+    out.m[3][0] = (((p.location.x - a * cy * cp) + c * cy * cr * sp) - b * cy * sp * sr) + side * sy;
+    out.m[3][1] = p.location.y - (((a * cp * sy + side * cy) - c * cr * sy * sp) + b * sy * sp * sr);
+    out.m[3][2] = p.location.z - ((c * cp * cr + a * sp) - b * cp * sr);
+    return out;
+}
+
+// AActor::WorldToLocal (0x00b5f870)
+inline PcMatrix pc_world_to_local(const PcPose& p, float draw_scale, const Vec3& draw_scale3d) {
+    PcMatrix move, scale, pivot;
+    move.m[3][0] = -p.location.x, move.m[3][1] = -p.location.y, move.m[3][2] = -p.location.z;
+    const float whole = 1.f / draw_scale;
+    scale.m[0][0] = whole * (1.f / draw_scale3d.x), scale.m[1][1] = 1.f / draw_scale3d.y * whole, scale.m[2][2] = 1.f / draw_scale3d.z * whole;
+    pivot.m[3][0] = p.pivot.x, pivot.m[3][1] = p.pivot.y, pivot.m[3][2] = p.pivot.z;
+    return move * pc_inverse_rotation(p.rotation) * scale * pivot;
+}
+
 // 0x0116f0a0
 inline Rot3 pc_rotator(const PcMatrix& a) {
     const auto units = [](double y, double x) {

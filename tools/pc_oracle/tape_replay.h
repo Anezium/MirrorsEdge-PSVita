@@ -94,7 +94,7 @@ struct TapeReplay {
     uint32_t held = 0;  // MeButton bits
     Vec3 anchor{};
     std::unique_ptr<TapeBoxes> boxes{};
-    static constexpr float dt = 1.f / 30;
+    float dt = 1.f / 30;
 
     Vec3 vec(const char* name) { return w.get_vec(game.pawn, name); }
 
@@ -107,7 +107,7 @@ struct TapeReplay {
         pad.ly = stick(-forward);
         pad.buttons = held;
         const Vec3 pre = vec("Location");
-        hud.tick(33);
+        hud.tick(uint32_t(dt * 1000.f));
         if (!session.tick_pad(pad)) throw std::runtime_error("tape replay paused");
         ++frame;
         if (label && sample) sample(label, index, forward, strafe, pre);

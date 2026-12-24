@@ -3298,6 +3298,42 @@ bool CollisionGeometry::point_check(const Vec3& location, const Vec3& extent,
     return false;
 }
 
+bool CollisionGeometry::component_box(const Object* component, Vec3* low, Vec3* high) const {
+    for (const auto& mover : instanced_movers_) {
+        if (mover.component != component) continue;
+        const auto& box = live_instance(mover).box;
+        *low = box.lo;
+        *high = box.hi;
+        return true;
+    }
+    for (const auto& brush : moving_brushes_) {
+        if (brush->component != component) continue;
+        const auto& placed = brush->geometry();
+        *low = placed.bounds_min();
+        *high = placed.bounds_max();
+        return true;
+    }
+    return false;
+}
+
+bool CollisionGeometry::overlaps_component(const Object* component, const Vec3& location, const Vec3& extent) const {
+    if (instanced_ && !instanced_movers_.empty()) {
+        LineTraceQuery query;
+        // The shapes of point_check. The box and the triangles of the same mesh differ.
+        query.simple_line = query.simple_box = true;
+        query.context = component;
+        query.accept = [](const void* wanted, Object*, Object* part, CollisionSource) { return part == wanted; };
+        // No static instance, so only the movers. A query for any hit would stop before them.
+        const uint32_t none = 0;
+        if (query_instanced(location, {}, extent, nullptr, -2.0f, false, true, false, SweepContact::Any,
+                            nullptr, &query, &none, 0).hit) return true;
+    }
+    for (const auto& brush : moving_brushes_)
+        if (brush->component == component && brush->admits(component, extent) &&
+            brush->geometry().point_check(location, extent)) return true;
+    return false;
+}
+
 bool CollisionGeometry::triangle_vertices(size_t index, Vec3 out[3]) const {
     if (index >= triangle_count()) return false;
     if (instanced_) return instanced_triangle(index, out);

@@ -17,6 +17,7 @@
 #include "me_placement.h"
 #include "me_runtime.h"
 #include "me_training.h"
+#include "movement.h"
 #include "natives_engine.h"
 #include "props.h"
 #include "ue_math.h"
@@ -451,8 +452,10 @@ void instance_me_meshes(World& world, const std::vector<Object*>& objects) {
     }
 }
 
+// Every start of a Mirror's Edge level goes through here, the tutorial as the chapters.
 MeWorld::MeWorld(MeRuntime& runtime)
-    : world(runtime.linker, *runtime.vm), runtime_(runtime) {
+    : world(runtime.linker, *runtime.vm), runtime_(runtime), previous_extent_(retail_extent_enabled()) {
+    set_retail_extent(true);
     world.set_game_config(runtime.config);
 }
 
@@ -470,6 +473,7 @@ MeWorld::~MeWorld() {
         set_collision_world(nullptr);
         actor_collision_reset();
     }
+    set_retail_extent(previous_extent_);
 }
 
 bool MeWorld::prepare(const std::string& directory, std::string& error) {

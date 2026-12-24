@@ -18,7 +18,7 @@ thread that reads sounds existed.
 ## Change
 - The cook treats the tutorial as one zone with all its levels, and adds the package of its score.
 - The game asks for that plan. The list by hand is gone, and `test_me_zone_audio.py` refuses a new one.
-- With the reader the score plays from its first chunk, as the other music does. Without the reader it is read whole before play.
+- The plan holds the first chunk of the score of the menu. Nothing plays it any more: [the training has no music](rule-training-without-impact-and-music.md).
 
 ## Why it is safe
 The waves and what plays them are the same. A bank without a plan still plays, with late reads.

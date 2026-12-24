@@ -4,7 +4,10 @@
 #include <stdexcept>
 
 #include "core/actor_collision.h"
+#include "core/kismet.h"
+#include "core/me_parkour.h"
 #include "core/me_sp01.h"
+#include "core/mover_push.h"
 #include "core/movement.h"
 #include "core/natives_engine.h"
 #include "me_opening_locks.h"
@@ -100,6 +103,27 @@ void on_sp00(Replay replay, int hz = 30) {
     CHECK(w.vm().missing_natives().empty());
 }
 
+// The rules of the retail game were on in the chapters only: the start of a chapter set them, and the tutorial has its own.
+// Each MeWorld sets them now and gives back what was there.
+TEST(me_walking_sp00_the_tutorial_has_the_rules_of_the_chapters) {
+    const bool before = retail_extent_enabled();
+    set_retail_extent(false);
+    on_sp00([](Walk& r) {
+        CHECK(retail_extent_enabled());
+        // The delay before the picture comes back on the first reset of a lesson: Kismet sets it to .1 s.
+        const std::string sequence = "Tutorial_p.TheWorld.PersistentLevel.Main_Sequence.";
+        auto* set = r.w.linker().find(sequence + "SeqAct_SetFloat_0");
+        auto* delay = r.w.linker().find(sequence + "SeqVar_Float_1");
+        if (!set || !delay || !r.w.kismet()) throw std::runtime_error("missing SP00 delay");
+        CHECK(r.w.get_float(delay, "FloatValue") == 0.f);
+        CHECK(r.w.kismet()->activate_input(set, 0));
+        for (int i = 0; i < 2; ++i) r.tick(128, 128);
+        CHECK(r.w.get_float(delay, "FloatValue") == .1f);
+    });
+    CHECK(!retail_extent_enabled());
+    set_retail_extent(before);
+}
+
 // A native HitWall can move a door without executing a script instruction.
 // Observe the IDs passed to collision on both sides of that same contact.
 TEST(me_walking_refreshes_mover_batch_after_native_hit_wall) {
@@ -190,6 +214,167 @@ TEST(me_walking_sp00_planks_ramp_and_open_edge) {
         CHECK_EQ(r.w.get_byte(r.game.pawn, "Physics"), PHYS_Falling);
         CHECK(r.velocity().z < 0);
     }, hz);
+}
+
+// The barge door that is kicked open in the tutorial, with her in the way of the leaf.
+TEST(me_walking_sp00_a_door_that_opens_pushes_her) {
+    on_sp00([](Walk& r) {
+        auto& w = r.w;
+        const std::string level = "Tutorial_p.TheWorld.PersistentLevel.";
+        auto* door = w.linker().find(level + "InterpActor_4");
+        auto* open = w.linker().find(level + "Main_Sequence.Prefabs.SPT_OnewayDoor_Seq.SeqAct_Interp_0");
+        if (!door || !open || !w.kismet()) throw std::runtime_error("missing SP00 door");
+        auto* part = w.get_object(door, "CollisionComponent");
+        auto& scene = *collision_world();
+        Vec3 low, high;
+        CHECK(scene.component_box(part, &low, &high));
+        const Vec3 hinge = w.get_vec(door, "Location");
+        const int shut = w.get_rot(door, "Rotation").yaw;
+        r.start({low.x - 37, (low.y + high.y) * .5f, low.z + 100}, 0);
+        const Vec3 before = r.pos();
+        const auto inside = [&] {
+            const auto shape = actor_shape(w, r.game.pawn);
+            return scene.overlaps_component(part, shape.location, shape.half_extent);
+        };
+        CHECK(!inside());
+        CHECK(w.kismet()->activate_input(open, 0));
+        for (int i = 0; i < 24; ++i) {
+            r.tick(128, 128);
+            CHECK(!inside());
+        }
+        // The leaf turned by more than a quarter and took her round the hinge.
+        CHECK(shut - w.get_rot(door, "Rotation").yaw > 16384);
+        CHECK(before.y < hinge.y - 40 && r.pos().y > hinge.y + 40);
+        CHECK_NEAR(r.pos().z, before.z, 4.f);
+        // It rests now, so a jump off it gets no speed.
+        const Vec3 speed = w.get_vec(door, "Velocity");
+        CHECK(speed.x == 0 && speed.y == 0 && speed.z == 0);
+    });
+}
+
+// What the PC does with a mover that cannot push her any further (0x00c12f50 and InterpActor.EncroachingOn).
+// With bStopOnEncroach the mover stays where it is. Any other goes on through her, and none hurts her. With
+// bNoEncroachCheck nobody is asked and nobody is moved. The pushes are sweeps, so she never enters the wall.
+TEST(me_walking_sp00_a_mover_that_cannot_push_her_further) {
+    enum Kind { Stops, GoesOn, AsksNobody };
+    for (Kind kind : {Stops, GoesOn, AsksNobody}) on_sp00([&](Walk& r) {
+        auto& w = r.w;
+        auto* door = w.linker().find("Tutorial_p.TheWorld.PersistentLevel.InterpActor_4");
+        if (!door) throw std::runtime_error("missing SP00 door");
+        auto* part = w.get_object(door, "CollisionComponent");
+        auto& scene = *collision_world();
+        // A flat wall of a hall, 60 units behind her.
+        constexpr float kWall = -8443;
+        r.start({-1530, kWall + 60, 5910}, 0);
+        const Vec3 before = r.pos();
+        w.set_bool(door, "bStopOnEncroach", kind == Stops);
+        w.set_bool(door, "bNoEncroachCheck", kind == AsksNobody);
+        // The leaf stands across her way out, 40 units from her, and closes on the wall.
+        const Rot3 turn{0, w.get_rot(door, "Rotation").yaw + 16384, 0};
+        w.set_rot(door, "Rotation", turn);
+        auto put = [&](Vec3 at) { w.set_vec(door, "Location", at); actor_refresh_collision_components(door); };
+        Vec3 at = w.get_vec(door, "Location"), low, high;
+        put(at);
+        CHECK(scene.component_box(part, &low, &high));
+        at = {at.x + before.x - (low.x + high.x) * .5f, at.y + before.y + 70 - low.y, at.z + before.z - 90 - low.z};
+        put(at);
+        const float start = at.y;
+        const float health = w.get_float(r.game.pawn, "Health");
+        w.set_vec(door, "Velocity", {0, -180, 0});
+        const auto inside = [&] {
+            const auto shape = actor_shape(w, r.game.pawn);
+            return scene.overlaps_component(part, shape.location, shape.half_extent);
+        };
+        CHECK(!inside());
+        bool caught = false;
+        int stopped = 0;
+        for (int i = 0; i < 30; ++i) {
+            const Vec3 old = at;
+            at.y -= 6;
+            put(at);
+            if (mover_check_encroachment(w, door, old, turn)) {
+                put(at = old);
+                ++stopped;
+            }
+            caught |= inside();
+            r.tick(128, 128);
+            CHECK(r.pos().y > kWall + 30 && r.pos().y < before.y + .5f && std::fabs(r.pos().x - before.x) < .5f);
+            CHECK_NEAR(r.pos().z, before.z, 3.2f);  // each floor check may lift her by 2.15
+        }
+        std::printf("    kind %d: the leaf came %.0f, stopped %d times, she went from %.1f to %.1f before the wall, caught %d\n", int(kind),
+                    double(start - at.y), stopped, double(before.y - kWall), double(r.pos().y - kWall), caught);
+        CHECK(w.get_float(r.game.pawn, "Health") == health);
+        CHECK_EQ(w.get_byte(r.game.pawn, "MovementState"), 1);
+        const float came = start - at.y, from_wall = r.pos().y - kWall;
+        // InterpActor.EncroachingOn answers with bStopOnEncroach: the leaf waits with her between it and the wall.
+        if (kind == Stops) CHECK(came == 78 && stopped == 17 && !caught && from_wall < 30.2f);
+        // Without it the leaf goes on through her. She is let go on its other side.
+        if (kind == GoesOn) CHECK(came == 180 && !stopped && caught && !inside() && from_wall > 50);
+        if (kind == AsksNobody) CHECK(came == 180 && !stopped && caught && !inside() && from_wall == before.y - kWall);
+    });
+}
+
+// The last leg of a vault is as long as the timer of the move. A frame that left a little of that time
+// gave her a tick with no way to go, and the script then turned her whole speed down the wall.
+TEST(me_walking_sp00_a_vault_keeps_its_speed_at_any_frame) {
+    struct Step {
+        Step() { me_fall_step = 1.f / 60; }
+        ~Step() { me_fall_step = 0.f; me_vault_keeps_speed = true; }
+    } console;
+    // The seeds of the frames that are up to 2 ms longer or shorter than the mean.
+    struct { float ms; unsigned seed; } frames[]{{16.6667f, 0}, {33.3333f, 0}, {33.1f, 0}, {33.367f, 0}, {28, 0}, {40, 0},
+                                                 {52, 0}, {33.367f, 1}, {33.367f, 2}, {33.367f, 3}, {33.367f, 4},
+                                                 {25, 5}, {25, 6}, {16.683f, 7}, {16.683f, 8}};
+    auto run = [&](float ms, unsigned seed) { on_sp00([&](Walk& r) {
+        unsigned random = seed;
+        r.start({2782.2f, -7899, 5900}, 90);
+        bool vaulted = false;
+        Vec3 after{};
+        float leg = 0;  // forward in the last leg
+        for (float t = 0; t < 3; t += r.dt) {
+            r.dt = ms * .001f;
+            if (random) {
+                random = random * 1103515245u + 12345u;
+                r.dt += (float((random >> 16) % 4001) - 2000.f) * 1.e-6f;
+            }
+            // L at the rail: at 60 Hz she does not vault by herself.
+            r.tick(128, 0, r.pos().y > -7660 ? MeL1 : 0);
+            const int move = r.w.get_byte(r.game.pawn, "MovementState");
+            if (vaulted && move != 9) { after = r.velocity(); break; }
+            if (move == 9 && !vaulted && me_vault_keeps_speed) {
+                auto* vault = me_current_move(r.w, r.game.pawn);
+                const float timer = r.w.get_float(vault, "Timer");
+                const auto part = [&](float left) { r.w.set_float(vault, "Timer", left); return me_fall_part(r.w, r.game.pawn, .016f); };
+                CHECK(part(.3f) == .016f && part(.007f) == .007f && part(.01601f) == .01601f);
+                CHECK(part(0) == .016f && part(1.e-6f) == .016f);  // no timer, or no time in which she could move
+                // Other moves with a place and a timer keep their whole step: a climb here.
+                auto* climb = me_move_at(r.w, r.game.pawn, 6);
+                CHECK(climb != nullptr);
+                r.w.set_byte(r.game.pawn, "MovementState", 6);
+                r.w.set_bool(climb, "bUsePreciseLocation", true);
+                r.w.set_float(climb, "Timer", .007f);
+                CHECK(me_fall_part(r.w, r.game.pawn, .016f) == .016f);
+                r.w.set_bool(climb, "bUsePreciseLocation", false);
+                r.w.set_float(climb, "Timer", 0);
+                r.w.set_byte(r.game.pawn, "MovementState", 9);
+                r.w.set_float(vault, "Timer", timer);
+            }
+            vaulted |= move == 9;
+            leg = std::max(leg, r.velocity().y);
+        }
+        CHECK(vaulted);
+        std::printf("    frames of %.2f ms, seed %u: %.1f in the leg, then %.1f forward and %.1f down\n",
+                    double(ms), seed, double(leg), double(after.y), double(after.z));
+        if (!me_vault_keeps_speed) {
+            CHECK(leg > 400 && after.y < 10);
+            return;
+        }
+        // At 60 Hz the leg ends with 573 forward and 453 down: 573 / 731 is .78, and gravity follows.
+        CHECK(leg > 400 && after.y > .68f * leg && after.y < .85f * leg);
+    }); };
+    for (const auto& f : frames) run(f.ms, f.seed);
+    me_vault_keeps_speed = false;  // the PC at 30 Hz, me_pc_oracle_sp00_rail_flat
+    run(33.3333f, 0);
 }
 
 TEST(me_walking_sp00_checkpoint_entry_after_offset_slide) {

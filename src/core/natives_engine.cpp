@@ -408,16 +408,14 @@ void me_fall_impact(Vm& vm, Object* pawn) {
 }
 
 void n_SetLocation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
-    // SP00 PreventDeath resets the same pawn synchronously inside Landed.
-    // Health has already been restored when Landed tests it for Death_Impact.
-    // Play that cue at the old location, before ResetPlayer moves the pawn.
+    // SP00 PreventDeath resets the same pawn synchronously inside Landed. Her health is back when Landed asks for the
+    // sound of the impact, so the training has none.
     if (vm.me_state && f.node && f.node->name == names().make("ResetPlayer") &&
         f.node->outer == vm.linker().find_class("TdGame.TdSPTutorialGame") &&
         vm.world->get_byte(self, "MovementState") == me_uncontrolled_fall) {
         // The script has just started its own blink, black at once.
         if (auto* hud = vm.me_state->hud) white_fades_off ? hud->checkpoint_blackout() : hud->clear_death();
         me_fall_pose(*vm.world, self, false);
-        me_fall_impact(vm, self);
     }
     set_location(vm, f, self, r, "Engine.Actor.SetLocation", false);
 }
@@ -7002,7 +7000,7 @@ void n_SetRBCollidesWithChannel(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     log_once(vm, "Engine.PrimitiveComponent.SetRBCollidesWithChannel",
              "no physics body exists; the RBCollideWithChannels bit is written and no body is updated");
 }
-void n_AddImpulse(Vm& vm, Frame& f, Object*, uint8_t* r) {
+void n_AddImpulse(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Vec3 impulse{};
     vm.get_struct(f, &impulse, sizeof impulse);
     Vec3 pos{};
@@ -7014,10 +7012,10 @@ void n_AddImpulse(Vm& vm, Frame& f, Object*, uint8_t* r) {
     if (!vm.last_parm_given()) vel_change = false;
     vm.finish(f);
     (void)r;
-    (void)impulse;
-    (void)pos;
-    (void)bone;
-    (void)vel_change;
+    if (vm.me_state && vm.world && vm.world->find_animtree_runtime(self)) {
+        animtree_runtime(*vm.world, self)->push_body(bone, pos, impulse, vel_change);
+        return;
+    }
     log_once(vm, "Engine.PrimitiveComponent.AddImpulse",
              "no rigid body exists (the engine's GetNxActor is null); the impulse is dropped");
 }

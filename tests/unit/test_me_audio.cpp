@@ -485,8 +485,9 @@ TEST(me_audio_sp00_first_course_has_no_cold_wave_variants) {
             ++radio;
         }
         CHECK_EQ(radio, 1);
-        CHECK(audible_music(*audio, "A_M_Menu|RAW.A_M_Menu"));
-        CHECK(!audio->checkpoint_music().empty());
+        // No level of the training has a music cue or a music action.
+        CHECK(!audible_music(*audio, "A_M_Menu|RAW.A_M_Menu"));
+        CHECK(audio->checkpoint_music().empty());
         if (lang == "FRA") {
             // Move outside every placed emitter, then back to one of the
             // overlapping VehiclePack radii. Use mixer time, independent of
@@ -517,7 +518,7 @@ TEST(me_audio_sp00_first_course_has_no_cold_wave_variants) {
             for (tick = 1; tick <= 480; ++tick) audio->tick(.1f);
             audio->set_voice_observer({});
             CHECK(starts >= 2 && waves.size() >= 2);
-            CHECK(!audio->checkpoint_music().empty());
+            CHECK(audio->checkpoint_music().empty());
         }
         CHECK_EQ(audio->mixer().stats().voice_steals, 0);
         CHECK_EQ(audio->stats().errors, 0);

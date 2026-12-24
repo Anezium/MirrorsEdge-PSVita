@@ -26,6 +26,7 @@
 #include "core/kismet.h"
 #include "core/me_parkour.h"
 #include "core/me_training.h"
+#include "core/movement.h"
 #include "core/natives_engine.h"
 #include "core/vm.h"
 #include "host.h"
@@ -421,6 +422,7 @@ int main() try {
     World world(runtime.linker, *runtime.vm);
     runtime.vm->world = &world;
     // As MeWorld does it, without the level and the sound.
+    set_retail_extent(true);
     register_kismet_natives(*runtime.vm, world);
     world.register_natives();
     register_engine_actor_natives(*runtime.vm, world);

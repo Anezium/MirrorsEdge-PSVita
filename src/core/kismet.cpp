@@ -152,8 +152,6 @@ bool uses_stock_action_handler(const Object* op, GameProfile profile) {
         cls == "TdGame.SeqAct_TdSetPathLimits" ||
         cls == "TdGame.SeqAct_TdGiveFullReactionEnergy")
         return true;
-    if ((cls == "Engine.SeqAct_AttachToActor" || cls == "Engine.SeqAct_Teleport") &&
-        op->package && op->package->name() == "Tutorial_p") return true;
     if (cls == "AliceGame.SeqAct_ForceResetCamera" ||
         cls == "AliceGame.SeqAct_UpgradeHealth" ||
         cls == "AliceGame.SeqAct_JumpPadGrowing") return true;
@@ -4093,6 +4091,7 @@ void Kismet::tick(float dt) {
         ticking_ = true;
         tick_sequences(dt);
     }
+    if (matinee_) matinee_->rest_movers();
     if (flush_requested_) flush_level_streaming();
     if (perf::on) {
         perf::rows[perf::kKismetFind].calls += perf::rows[perf::kFindProp].calls - find0;

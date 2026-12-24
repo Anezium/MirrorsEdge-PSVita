@@ -122,7 +122,32 @@ void td_bot_init_move_objects(Vm& vm, Frame& f, Object* self, uint8_t* result) {
         w.set_object(mesh, "PhysicsAssetInstance", vm.new_object(cls, mesh, Name{}));
 }
 
-// What the scripts ask of that instance when he dies. The letters are the kinds of the parameters.
+AnimTreeRuntime* tree_of_bodies(Vm& vm, Object* instance) {
+    Object* mesh = instance ? instance->outer : nullptr;
+    return vm.world->find_animtree_runtime(mesh) ? animtree_runtime_for_object(*vm.world, mesh) : nullptr;
+}
+
+void set_all_bodies_fixed(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const bool fixed = vm.get_bool(f);
+    vm.finish(f);
+    if (auto* tree = tree_of_bodies(vm, self)) tree->hold_bodies(fixed);
+}
+
+void set_named_bodies_fixed(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const bool fixed = vm.get_bool(f);
+    ScriptArray names{};
+    (void)vm.get_ref(f, reinterpret_cast<uint8_t*>(&names));
+    (void)vm.get_object(f);
+    const bool others = vm.get_bool(f);
+    const bool others_given = vm.last_parm_given();
+    vm.finish(f);
+    std::vector<Name> bones(names.data ? names.num : 0);
+    if (!bones.empty()) std::memcpy(bones.data(), names.data, bones.size() * sizeof(Name));
+    array_free(names);
+    if (auto* tree = tree_of_bodies(vm, self)) tree->hold_bodies(fixed, bones, others && others_given);
+}
+
+// What else the scripts ask of that instance when he dies. The letters are the kinds of the parameters.
 template<char... Kinds>
 void no_bodies(Vm& vm, Frame& f, Object*, uint8_t*) {
     const auto skip = [&](char kind) {
@@ -896,7 +921,8 @@ void register_bot_natives(Vm& vm) {
         {"TdGame.TdAIController.IsMoving", td_ai_is_moving},
         {"TdGame.TdBotPawn.GetIgnoreMoveInput", td_bot_ignores_move_input},
         {"TdGame.TdBotPawn.UpdateHitReaction", td_bot_update_hit_reaction},
-        {"Engine.PhysicsAssetInstance.SetAllBodiesFixed", no_bodies<'b'>},
+        {"Engine.PhysicsAssetInstance.SetAllBodiesFixed", set_all_bodies_fixed},
+        {"Engine.PhysicsAssetInstance.SetNamedBodiesFixed", set_named_bodies_fixed},
         {"Engine.PhysicsAssetInstance.SetAngularDriveScale", no_bodies<'f', 'f', 'f'>},
         {"Engine.PhysicsAssetInstance.SetAllMotorsAngularDriveStrength", no_bodies<'f', 'f', 'f', 'o'>},
         {"Engine.PhysicsAssetInstance.SetNamedMotorsAngularPositionDrive", no_bodies<'b', 'b', 'n', 'o', 'b'>},
@@ -1099,7 +1125,7 @@ Levels restore_levels(World& world, Object* start) {
 }
 
 Session::Session(MeRuntime& runtime)
-    : scene(runtime), runtime_(runtime), previous_extent_(retail_extent_enabled()) {}
+    : scene(runtime), runtime_(runtime) {}
 
 Session::~Session() {
     // Flush legacy unseeded Pt2 additions once, outside the activation tick.
@@ -1115,7 +1141,6 @@ Session::~Session() {
     player_.reset();
     streaming.reset();
     begin_exit_step("session members and world");
-    set_retail_extent(previous_extent_);
     if (runtime_.vm->me_state == &state_) runtime_.vm->me_state = nullptr;
 }
 
@@ -1446,7 +1471,6 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
         throw std::invalid_argument("chapter zone directory count");
     zone_roots_ = std::move(zone_roots);
     const auto begin = activation_clock();
-    set_retail_extent(true);  // one-based SeqAct_Switch indices, not legacy replay slots
     std::string why;
     instance_me_meshes(w);
     if (!w.adopt_levels(levels, &why)) throw std::runtime_error(why);

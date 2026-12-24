@@ -159,6 +159,8 @@ void tick_actor_collision(World& world, Object* pawn);
 // FarMoveActor uses destination queries and does not generate swept move hits.
 bool actor_destination_encroached(World& world, Object* actor, const Vec3& destination);
 bool actor_is_based_on(Object* actor, const Object* base);
+// AActor::IsBlockedBy (PC 0x00b91db0): `actor` with this component stops `source`.
+bool actor_blocked_by(Object* source, Object* actor, Object* component);
 bool retail_move_blocker(const Object* mover, Object* actor, Object* component);
 void actor_clear_collision_touches(World& world, Object* actor);
 void actor_refresh_collision_components(Object* actor);

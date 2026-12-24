@@ -1,6 +1,7 @@
 #include "me_ragdoll.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 
 #include "animtree.h"
@@ -19,6 +20,9 @@ constexpr float kUnits = 50.f;
 constexpr float kSkinWidth = .025f * kUnits;
 constexpr float kWakeSeconds = .4f;
 constexpr int kPasses = 8;
+// The masses here come from volumes in world units. The PC measures them in physics metres before it raises them to .75:
+// 1 / (50^3)^.75. Only an impulse needs the difference.
+constexpr float kMass = 1.f / 6647.8705f;
 
 Vec3 add(Vec3 a, Vec3 b) { return {a.x+b.x, a.y+b.y, a.z+b.z}; }
 Vec3 sub(Vec3 a, Vec3 b) { return {a.x-b.x, a.y-b.y, a.z-b.z}; }
@@ -42,6 +46,12 @@ bool mesh_frame(World& w, Object* component, const SkelMesh& mesh, BoneXform& fr
         return false;
     frame = {quat_from_axes(x,y), {m.m[12],m.m[13],m.m[14]}};
     return true;
+}
+
+bool same_name(const std::string& a, const std::string& b) {
+    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](unsigned char x, unsigned char y) {
+        return std::tolower(x) == std::tolower(y);
+    });
 }
 
 float half_tangent(float degrees) {
@@ -178,6 +188,27 @@ bool MeRagdoll::start(World& w, Object* component, const SkelMesh& mesh,
     }
     active_ = true;
     return true;
+}
+
+float MeRagdoll::body_mass(size_t body) const { return kMass / bodies_[body].inverse_mass; }
+
+// UPrimitiveComponent::AddImpulse (PC 00D459E0) with the body of 00D46450. Impulse and lever lose the same factor .02 on
+// the way to the physics, so world units stay in the formula.
+void MeRagdoll::add_impulse(const SkelMesh& mesh, const std::string& bone, Vec3 point, Vec3 impulse,
+                            bool velocity_change) {
+    if (!active_) return;
+    int index = -1;
+    for (size_t i = 0; i < by_bone_.size() && index < 0; ++i)
+        if (by_bone_[i] >= 0 && (bone.empty() || same_name(mesh.bones[i].name, bone))) index = by_bone_[i];
+    if (index < 0) return;
+    auto& body = bodies_[index];
+    body.velocity = add(body.velocity, velocity_change ? impulse : mul(impulse, body.inverse_mass / kMass));
+    if (!velocity_change && square(point) > 0) {
+        const Vec3 lever = sub(sub(point, origin_), body.position);
+        body.angular = add(body.angular, mul(cross(lever, impulse), body.inverse_inertia / kMass));
+    }
+    asleep_ = false;
+    quiet_time_ = 0;
 }
 
 // Probe the streamed level per rigid body, including both sides of a

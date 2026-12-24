@@ -3770,6 +3770,10 @@ bool actor_destination_encroached(World& world, Object* actor, const Vec3& desti
     return false;
 }
 
+bool actor_blocked_by(Object* source, Object* actor, Object* component) {
+    return blocks_source(source, actor, component);
+}
+
 bool actor_is_based_on(Object* actor, const Object* base) {
     return is_based_on(actor, base);
 }

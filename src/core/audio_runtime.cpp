@@ -2455,12 +2455,6 @@ bool AudioRuntime::initialize(const AudioRuntimeOptions& options, std::string* e
     if (ready_ && options.threaded && mixer_.bank_ && !sound_inline && !options.level_trace &&
         !mixer_.start_feed(options.wait_for_sound))
         world_.note_once("audio: no read thread; the game reads late sounds");
-    // Without the reader, load the training score during preparation. With it the plan of the zone has it, as a stream.
-    auto* info = world_.world_info();
-    if (ready_ && mix_ && !mixer_.feed_ && info && info->package && info->package->name() == "Tutorial_p") {
-        const auto* score = lookup_asset("A_M_Menu", "RAW.A_M_Menu");
-        if (score && score->bytes <= AudioPrefetch::kMaxBankWarm) load_encoded(*score);
-    }
     if (options.capture) set_capture(true);
     if (!ready_) {
         error_ = "audio-manifest.txt has no wave rows";
@@ -4157,36 +4151,12 @@ void AudioRuntime::kismet_stop_sound(Object* op) {
 void AudioRuntime::start_level_music() {
     auto* package = world_.world_info()->package;
     if (!package || !mix_ || !checkpoint_music().empty()) return;
-    if (package->name() == "Tutorial_p") {
-        // Tutorial has no music sequence. The only score supplied by its
-        // bank is the standalone menu wave (no loaded SoundCue export).
-        const auto* asset = lookup_asset("A_M_Menu", "RAW.A_M_Menu");
-        if (!asset || !load_encoded(*asset)) return;
-        AudioLeaf leaf;
-        leaf.asset_key = asset->key();
-        leaf.loop_count = 0;
-        leaf.spatial = leaf.attenuate = false;
-        leaf.volume = asset->volume;
-        AudioPlan plan;
-        plan.leaves.push_back(leaf);
-        const std::string label = "A_M_Menu.Menu.Menu";
-        const auto id = mixer_.play(plan, label, "Music", nullptr);
-        if (!id) return;
-        auto& binding = bindings_[id];
-        binding.instance = id;
-        binding.cue_label = label;
-        binding.sound_class = "Music";
-        // Keep the training prompts clear over the fallback score.
-        mixer_.fade_in(id, 5.f, .5f);
-        ++stats_.requests;
-    } else {
-        Object* action = nullptr;
-        auto* cue = resumed_music_track(lk_, world_, &action);
-        if (!cue) return;
-        // The action believes that its track plays, and later fades it.
-        collect_music();
-        music_start(action, cue, {0.f, 1.f, 0.f, 0.f});
-    }
+    Object* action = nullptr;
+    auto* cue = resumed_music_track(lk_, world_, &action);
+    if (!cue) return;
+    // The action believes that its track plays, and later fades it.
+    collect_music();
+    music_start(action, cue, {0.f, 1.f, 0.f, 0.f});
 }
 
 void AudioRuntime::adjust_music(float duration, float level) {

@@ -1300,6 +1300,16 @@ bool LevelCollisionWorld::replace_static_mesh(Linker& lk, Object* component) {
     return true; // The level has no baked collider to replace.
 }
 
+bool LevelCollisionWorld::component_box(const Object* component, Vec3* low, Vec3* high) const {
+    for (const auto& e : levels_)
+        if (e.geometry->component_box(component, low, high)) return true;
+    return false;
+}
+bool LevelCollisionWorld::overlaps_component(const Object* component, const Vec3& at, const Vec3& extent) const {
+    for (const auto& e : levels_)
+        if (e.geometry->overlaps_component(component, at, extent)) return true;
+    return false;
+}
 bool LevelCollisionWorld::point_check(const Vec3& at,const Vec3& extent,CollisionHit* out,bool complex,
                                       const CollisionActorFilter* filter) const {
     AMR_COUNT_WORK(++n->overlaps);
