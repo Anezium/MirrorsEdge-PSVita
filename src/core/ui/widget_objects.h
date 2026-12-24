@@ -69,11 +69,36 @@ bool plan_string(Runtime& r, Object* component, StringPlan& out);
 void draw_string(Runtime& r, Object* component, float alpha, DrawList& out);  // 0x00c93600
 bool text_docking(Runtime& r, Object* component, std::vector<DockingNode>& stack, Face face);  // 0x00c92790
 
+// ---- a text without a component: the cells of a list ----
+// `reference` is the UIStyleReference that `style` comes from. A picture stands in place of the text.
+void set_free_text(StringState& state, const std::string& value);
+std::string free_text(const StringState& state);
+void read_free_text(Runtime& r, Object* widget, const uint8_t* reference, const StyleValue& style, Object* picture,
+                    StringState& state);
+float line_of(Runtime& r, const StringState& state, float height);  // 0x00cad4d0, once it is read
+void lay_out_free_text(Runtime& r, Object* widget, const TextBox& box, StringState& state);  // 0x00cad8a0
+void draw_free_text(Runtime& r, Object* widget, const StringState& state, const TextBox& place, bool whole, float alpha,
+                    DrawList& out);  // 0x00cafea0
+
 // ---- UIComp_DrawImage ----
 void set_image(Runtime& r, Object* component, Object* picture);             // 0x00c8f5d0
 void draw_image(Runtime& r, Object* component, const ImageBox& box, float alpha, DrawList& out);  // 0x00c92710
 
 void write_caption(Runtime& r, Object* button, const std::string& text);  // 0x00c5ff80: nothing when it is the same text
+// The same without a component. `mine`: not the picture of the style.
+void draw_picture(Runtime& r, Object* picture, bool mine, const StyleValue& style, const ImageBox& box, float alpha, DrawList& out);
+
+// A UIScreenValue_Extent of `widget` in pixels, 0x00c1f560 and 0x00c1f490.
+float extent_pixels(Runtime& r, Object* widget, const apt::Value& extent);
+
+// ---- UIScrollbar, for its list ----
+bool scrollbar_shown(Runtime& r, Object* bar);
+float scrollbar_width(Runtime& r, Object* bar);
+void scrollbar_marker(Runtime& r, Object* bar, int32_t count, int32_t visible, int32_t top);
+void scrollbar_fit(Runtime& r, Object* bar, Object* list, bool wanted, int32_t count, int32_t visible, int32_t top);
+
+void add_lists(Runtime& r);    // widget_lists.cpp
+void add_scrollbars(Runtime& r);  // widget_scrollbar.cpp
 void add_choices(Runtime& r);  // widget_choice.cpp: the option button and the slider
 
 }  // namespace amr::ui

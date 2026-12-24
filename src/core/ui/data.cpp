@@ -143,6 +143,10 @@ bool enabled(Runtime& rt, Object* self, const std::string& field, int32_t row) {
     auto* list = provider(self).resolve_list(rt, self, field);
     return !list || provider(list).enabled(rt, list, field, row);
 }
+bool sorts(Runtime& rt, Object* self, const std::string& field) {
+    auto* list = provider(self).resolve_list(rt, self, field);
+    return list && provider(list).sorts(field);
+}
 void registered(Runtime& rt, Object* self, Object* player) { provider(self).registered(rt, self, player); }
 void unregistered(Runtime& rt, Object* self, Object* player) { provider(self).unregistered(rt, self, player); }
 
@@ -215,6 +219,7 @@ void add_data(Runtime& rt) {
     ops.rows = rows;
     ops.enabled = enabled;
     ops.cell = cell;
+    ops.sorts = sorts;
     ops.registered = registered;
     ops.unregistered = unregistered;
     store_class(rt, "Engine.UIDataProvider", ops);

@@ -92,6 +92,8 @@ struct ListOrder {
 ListOrder::Kind list_kind(const std::u16string& value);  // 0xC9A630, from the first element
 // 0xC95980. Of two elements, with the text of each of the two columns.
 int list_compare(const ListOrder& order, const std::u16string (&a)[2], const std::u16string (&b)[2]);
+// 0x12877F0, the time trials: those with the flag "B" last, the others and those among themselves as the store has them.
+int stretch_compare(const std::u16string& flag_a, int32_t a, const std::u16string& flag_b, int32_t b);
 // 0xC9CD40. Not a stable sort: elements that are equal end where the PC leaves them.
 void list_sort(int32_t count, const std::function<int(int32_t, int32_t)>& compare, const std::function<void(int32_t, int32_t)>& swap);
 

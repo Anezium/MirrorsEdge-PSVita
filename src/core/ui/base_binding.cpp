@@ -136,12 +136,13 @@ void add_bindings(Runtime& r) {
     ops.refresh_value = refresh;
     ops.clear_stores = clear;
     for (const char* path : {"Engine.UILabel", "Engine.UILabelButton", "Engine.UIImage"}) widget_class(r, path, ops);
-    for (const std::string path : {"Engine.UILabel.", "Engine.UILabelButton.", "Engine.UIImage.", "Engine.UISlider.",
+    for (const std::string path : {"Engine.UILabel.", "Engine.UILabelButton.", "Engine.UIImage.", "Engine.UISlider.", "Engine.UIList.",
                                    "TdGame.UITdOptionButton."}) {
         r.vm.register_native(path + "SetDataStoreBinding", SetDataStoreBinding);
         r.vm.register_native(path + "GetDataStoreBinding", GetDataStoreBinding);
         r.vm.register_native(path + "RefreshSubscriberValue", RefreshSubscriberValue);
-        r.vm.register_native(path + "NotifyDataStoreValueUpdated", NotifyDataStoreValueUpdated);
+        if (path != "Engine.UIList.")  // widget_lists.cpp has it
+            r.vm.register_native(path + "NotifyDataStoreValueUpdated", NotifyDataStoreValueUpdated);
         r.vm.register_native(path + "SaveSubscriberValue", SaveSubscriberValue);
     }
     r.vm.register_native("Engine.UIObject.SetDockParameters", SetDockParameters);
