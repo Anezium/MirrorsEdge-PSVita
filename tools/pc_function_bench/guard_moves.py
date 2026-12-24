@@ -337,3 +337,75 @@ case('facing_wanted', 0xF2E980, 0xF2E9BB, 'src/core/me_path.cpp facing_wanted', 
      [F('pawn.DesiredRotation+4', 'i', -70000, 70000), F('pawn.Rotation+4', 'i', -70000, 70000), F('pawn.AllowedYawError', 'i', 0, 4000)], [('ret', 'b')],
      title='APawn::ReachedDesiredRotation', this='pawn', args=[], ret='b', host_args=[],
      shape=lambda v, r: v.update({'pawn.DesiredRotation+4': (v['pawn.Rotation+4'] + r.choice((1, -1)) * v['pawn.AllowedYawError'] + r.choice((0, 1, -1, 65536))) & 0xFFFFFFFF}) if r.random() < .7 else None)
+
+
+# He starts, and he stops: the clip that carries him into his walk, his run, or a turn on the spot. What the scripts are asked, and what they are given.
+NAME.update({0x1020: 'SetFocusPoint', 0x1021: 'SetMoveDestination', 0x1022: 'PreStopMove'})
+
+
+def carried_call(m, this, args):
+    """A script function, run: counted, with the point it is given; one of them says yes or no."""
+    script_call(m, this, args)
+    name = NAME[args[0]]
+    if name in ('SetFocusPoint', 'SetMoveDestination'):
+        for k in range(3):
+            m.log[f'to.{name}+{4 * k}'] = struct.unpack('<I', m.uc.mem_read(args[1] + 4 * k, 4))[0]
+    if name == 'PreStopMove':
+        m.uc.mem_write(args[1], struct.pack('<I', m.log['values']['may.stop']))
+
+
+def may_do(m, this, args):
+    m.log['event.CanDoMove'] = m.log.get('event.CanDoMove', 0) + 1
+    m.log['given.CanDoMove'] = args[0] & 0xFF
+    return m.log['values'][f'may.{args[0] & 0xFF}']
+
+
+def about_to_start(v, r):
+    """A goal round him, often close to straight ahead; at rest, slow, or already at his pace."""
+    yaw = (v['pawn.Rotation+4'] ^ 0x80000000) - 0x80000000
+    a = yaw * math.pi / 32768 + r.choice((0., .3176, -.3176, r.uniform(-3.1, 3.1))) + r.choice((0., r.uniform(-.02, .02)))
+    d = r.choice((9., 11., 300., r.uniform(12, 3000)))
+    v.update({'delta+0': bits(math.cos(a) * d), 'delta+4': bits(math.sin(a) * d), 'delta+8': 0, 'away': bits(d)})
+    speed = r.choice((0., 0., r.uniform(0, 160), real(v['pawn.AnimationWalkSpeed']) + r.choice((-15.5, -14.5, 4.5, 5.5)), 500.))
+    b = r.uniform(-3.1, 3.1)
+    v.update({'pawn.Velocity+0': bits(math.cos(b) * speed), 'pawn.Velocity+4': bits(math.sin(b) * speed)})
+    if r.random() < .7:
+        v['pawn.MovementState'] = 1
+    if r.random() < .5:
+        v['pawn.CurrentWalkingState'] = 0
+    v['pawn.StartedRunningTimeStamp'] = bits(real(v['level.TimeSeconds']) - r.choice((.4, .6, .5, 10.)))
+    if v['bot.MoveGoal'] == 0 or r.random() < .5:
+        for k in range(3):
+            v[f'bot.MovePoint+{4 * k}'] = bits(real(v[f'pawn.Location+{4 * k}']) + real(v[f'delta+{4 * k}']) + r.choice((0., 0., 2., 4.)))
+
+
+def about_to_stop(v, r):
+    about_to_start(v, r)
+    if r.random() < .6:
+        v.update({'pawn.Velocity+0': bits(500.), 'pawn.MovementState': 1, 'bot.IsMovingToCover': 0, 'bot.HaltAfterMoveToGoal': 1, 'may.41': 1})
+        if v['bot.MoveGoal'] and r.random() < .5:
+            v['bot.MoveTarget'] = 1
+
+
+CARRIED = {**RUN, 'animation': 'TdAIAnimationController', 'turning': 'TdMove_BotTurnStanding', 'stopping': 'TdMove_BotStop', 'level': 'WorldInfo'}
+ON_HIS_FEET = [F(f'delta+{k}', 'f', choices=[0]) for k in (0, 4, 8)] + [F('away', 'f', choices=[0]), *axes('pawn.Location', -5000, 5000, far=False), F('pawn.Rotation+0', 'i', choices=[0]), F('pawn.Rotation+4', 'i', -70000, 70000),
+    F('pawn.Rotation+8', 'i', choices=[0]), *axes('pawn.Velocity', 0, 0, far=False), *axes('pawn.Acceleration', -900, 900, far=False), F('pawn.CurrentWalkingState', 'y', 0, 5), F('pawn.bIsWalking', 'b'), F('pawn.bIsCrouched', 'b', choices=[0]),
+    F('pawn.MovementState', 'y', 0, 3), F('pawn.CurrentRotationSpeed', 'i', -9000, 9000), F('pawn.MaxRotationSpeed', 'i', 0, 9000), F('pawn.AnimationWalkSpeed', 'f', 60, 200, far=False), F('pawn.StartedRunningTimeStamp', 'f', 0, 1),
+    F('level.TimeSeconds', 'f', 20, 900, far=False), F('animation.AnimationState', 'y', choices=[0, 0, 0, 1, 2]), F('bot.MoveGoal', 'r:goal'), F('bot.MoveTarget', 'r:goal'), *axes('bot.MovePoint', -5000, 5000, far=False),
+    F('bot.IsMovingToCover', 'b', choices=[0, 0, 0, 1]), F('bot.HaltAfterMoveToGoal', 'b', choices=[1, 1, 1, 0]), *[F(f'may.{n}', 'i', choices=[0, 1]) for n in (41, 42, 43, 45)], F('may.stop', 'i', choices=[0, 1, 1])]
+SCRIPTS_SEEN = [('ret', 'b'), *[(f'{a}.{n}', 'i') for n in ('CanDoMove', 'SetMove') for a in ('event', 'given')]]
+CARRY = dict(this='pawn', args=['&delta', 'away'], host_args=[], ret='b', shape=about_to_start, blocks={'delta': 12}, arrays={'pawn.Moves': 46}, tables={SINES: SINE_TABLE},
+             refs={'pawn.myController': 'bot', 'pawn.myAnimationController': 'animation', 'animation.AiPawn': 'pawn', 'pawn.WorldInfo': 'level', 'pawn.Moves[45]': 'turning', 'pawn.Moves[41]': 'stopping'},
+             globals={**SET_MOVE, 0x2055744: 0x1020, 0x2055748: 0, 0x205574C: 0x1021, 0x2055750: 0, 0x20559E4: 0x1022, 0x20559E8: 0})
+PLACES = {f'to.{n}+{k}': .01 for n in ('SetFocusPoint', 'SetMoveDestination') for k in (0, 4, 8)}
+CARRY_STUBS = {**{at: s for at, s in SCRIPT.items() if at != 0x114AB80 and at != 0xB8E5D0}, 0xB8E5D0: Stub('run a script function', 3, carried_call), 0x114AB80: Stub('run a script function', 3, carried_call), 0x12337C0: Stub('CanDoMove', 1, may_do),
+               0x1236E90: path_cast('turn on the spot', 'turning'), 0x1236EF0: path_cast('stop', 'stopping'), 0x12B1760: Stub('no custom animation', 1, zero)}
+IN_A_CROUCH = [(0x1232F80, 0x1232FB4), (0x120CF90, 0x120CF9D), (0x120D170, 0x120D1CA)]
+case('start_moving', 0x1237600, 0x1237B9A, 'src/core/me_path.cpp start_moving', CARRIED, ON_HIS_FEET,
+     [*SCRIPTS_SEEN, ('event.SetFocusPoint', 'i'), *[(f'to.SetFocusPoint+{k}', 'f') for k in (0, 4, 8)], ('pawn.StartedRunningTimeStamp', 'f'), *[(f'pawn.{a}+{k}', 'f') for a in ('Velocity', 'Acceleration') for k in (0, 4, 8)]],
+     title='ATdBotPawn (our name: StartMoving), the walk, the run or the turn that begins his way', near={k: x for k, x in PLACES.items() if 'Focus' in k}, stubs=CARRY_STUBS,
+     code=[(0x12B1730, 0x12B1742), (0x1233960, 0x12339B2), (0x1172060, 0x117208E), (0x4A0D70, 0x4A0F10), *IN_A_CROUCH], **CARRY)
+case('stop_moving', 0x1237BA0, 0x1237D6E, 'src/core/me_path.cpp stop_moving', CARRIED, ON_HIS_FEET,
+     [*SCRIPTS_SEEN, ('event.SetMoveDestination', 'i'), *[(f'to.SetMoveDestination+{k}', 'f') for k in (0, 4, 8)], ('event.PreStopMove', 'i')],
+     title='ATdBotPawn (our name: StopMoving), the stop at the end of his way', near={k: x for k, x in PLACES.items() if 'Dest' in k}, stubs=CARRY_STUBS,
+     code=[(0x12B1730, 0x12B1742), (0x12338F0, 0x1233942), (0x1232490, 0x12324D0)], **{**CARRY, 'shape': about_to_stop})
