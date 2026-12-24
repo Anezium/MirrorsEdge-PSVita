@@ -28,11 +28,15 @@ Only the drawing side changes: no random number, birth, end of an effect or soun
 
 ## Proof
 Bench cases `particle_locked_axis`, `particle_piece_along` and `particle_piece_along_birth`: 4,000 inputs each, the same bits.
-The left and down of the axis lock, and the clockwise turn, come from the shaders of the PC (SM3 cache), read and not run.
+The left and down of the axis lock come from the shaders of the PC (SM3 cache), read and not run.
+The clockwise turn was read there too, then seen in the PC game: one smoke sprite held at 0 and at 0.5 rad, with a long shape.
+The corners we draw lie on it; those of the rule before are its mirror image.
 Four unit tests, seen red without the changes. A test on the objects of the Flight finds the helper, the sprites on an axis
 and the pieces.
 
 ## Limits and reuse
+The two `particle_piece_along` cases need one maths library on both sides (both on the Mac: the same bits). With the PC side on
+Windows and ours on Linux, 46 of 4,000 inputs differ: asin, sin and cos differ there in the last bit for one number in five.
 Not seen in the game, cost not measured. RotateX, RotateY and RotateZ (7 to 9) still face the camera: no emitter of chapters
 0 and 1 has them. An axis lock on an emitter of pieces is not used. Both faces of a sprite on an axis are drawn; whether the
 PC hides the back was not checked.
