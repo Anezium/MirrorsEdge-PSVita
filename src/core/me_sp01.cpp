@@ -327,8 +327,18 @@ void td_bot_set_anchor(Vm& vm, Frame& f, Object* self, uint8_t*) {
 template<bool update>
 void td_ai_best_anchor(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
-    if (update && vm.world->get_bool(self, "scriptingActivated")) return;
-    me_find_bot_anchor(*vm.world, self);
+    if (update) me_update_bot_anchor(*vm.world, self);
+    else me_find_bot_anchor(*vm.world, self);
+}
+
+void td_ai_nearest_anchor(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    if (result) put_object(result, me_nearest_anchor(*vm.world, self));
+}
+
+void td_riot_is_wide(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    if (result) put_bool(result, me_wall_is_wide(self));
 }
 
 // PointInside of an attack node (0123C690) and of a sniper spot (0123C7A0): a
@@ -805,10 +815,13 @@ void register_bot_natives(Vm& vm) {
         {"TdGame.TdAIController.RemoveFromTimeline", empty_no_parm_native},
         {"TdGame.TdAIController.SetBestAnchor", td_ai_best_anchor<false>},
         {"TdGame.TdAIController.UpdateAnchor", td_ai_best_anchor<true>},
-        // 011E8010, 011E8020 and 011E8030 only return: these bots do not walk.
+        {"TdGame.TdAIController.GetNearestAnchor", td_ai_nearest_anchor},
+        {"TdGame.TdAI_Riot.IsWide", td_riot_is_wide},
+        // 011E8010, 011E8020, 011E8030 and 011E80D0 only return: these bots do not walk.
         {"TdGame.TdAI_HeliSniper.UpdateAnchor", empty_no_parm_native},
         {"TdGame.TdAI_Gunner.UpdateAnchor", empty_no_parm_native},
         {"TdGame.TdAI_Tutorial.UpdateAnchor", empty_no_parm_native},
+        {"TdGame.TdAI_Tutorial.SetBestAnchor", empty_no_parm_native},
         {"TdGame.TdAttackPathNode.PointInside", td_point_inside<false>},
         {"TdGame.TdSniperSpot.PointInside", td_point_inside<true>},
         {"TdGame.TdAIController.SetMoveTarget", td_ai_set_move_target},
