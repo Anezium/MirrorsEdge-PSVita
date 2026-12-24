@@ -111,6 +111,29 @@ void forward_td_pawn_native(Vm& vm, Frame& f, Object* self, uint8_t* result,
 
 void td_bot_init_move_objects(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     forward_td_pawn_native(vm, f, self, result, "TdGame.TdPawn.InitMoveObjects");
+    // The PC gives his body a physics instance when it attaches it. Ours stays empty, me_ragdoll.cpp moves the dead: the
+    // scripts ask if it is there before he flinches from a shot (TdPawn.PlayPhysicsBodyImpact).
+    auto& w = *vm.world;
+    Object* mesh = w.get_object(self, "Mesh3p");
+    if (!mesh || !w.get_bool(mesh, "bHasPhysicsAssetInstance") || w.get_object(mesh, "PhysicsAssetInstance")) return;
+    if (auto* cls = vm.linker().find_class("Engine.PhysicsAssetInstance"))
+        w.set_object(mesh, "PhysicsAssetInstance", vm.new_object(cls, mesh, Name{}));
+}
+
+// What the scripts ask of that instance when he dies. The letters are the kinds of the parameters.
+template<char... Kinds>
+void no_bodies(Vm& vm, Frame& f, Object*, uint8_t*) {
+    const auto skip = [&](char kind) {
+        ScriptArray names{};
+        switch (kind) {
+        case 'b': (void)vm.get_bool(f); break;
+        case 'f': (void)vm.get_float(f); break;
+        case 'o': (void)vm.get_object(f); break;
+        case 'n': (void)vm.get_ref(f, reinterpret_cast<uint8_t*>(&names)); array_free(names); break;
+        }
+    };
+    (skip(Kinds), ...);
+    vm.finish(f);
 }
 
 // ATdBotPawn::UpdateWalkingState, 01236450. A policeman walks (2) or runs (4): the speeds of the player do not count, so
@@ -719,22 +742,62 @@ void td_bot_td_set_rotation(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     if (result) std::memcpy(result, &applied, sizeof applied);
 }
 
-// TdBotPawn::UpdateHitReaction advances the two hit-reaction relay weights
-// the aim-offset nodes consume. Scripts never read the relays; the visible
-// flinch itself is combat animation, which this runtime documents as a
-// boundary. The certain part of the contract is the decay: both relays fall
-// back to zero over the blend-out time once the hit impulse ends.
+// ATdBotPawn::UpdateHitReaction 01236510: a policeman who is shot flinches. The aim of two nodes
+// bends his body: the second goes to the side of the hit, the first follows it. The hit pushes them for the time of the
+// blend in, then they die away.
 void td_bot_update_hit_reaction(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const float dt = vm.get_float(f);
     vm.finish(f);
     auto& w = *vm.world;
-    for (const char* key : {"HitReactionRelay1", "HitReactionRelay2"}) {
-        const float relay = w.get_float(self, key);
-        if (relay == 0.f) continue;
-        float next = relay - dt / 0.6f * (relay > 0.f ? 1.f : -1.f);
-        if ((relay > 0.f) != (next > 0.f)) next = 0.f;
-        w.set_float(self, key, next);
+    const auto aim_of = [&](const char* key) {
+        const auto at = apt::property(w.get_object(self, key), "Aim");
+        return reinterpret_cast<float*>(const_cast<uint8_t*>(at.data));
+    };
+    float* const slow = aim_of("HitReactionNode");
+    float* const quick = aim_of("HitReactionNode2");
+    if (!slow || !quick) return;
+    if (w.get_float(self, "PhysicsHitReactionBlendTimer") > 0.f) {
+        const auto hit = apt::property(self, "LastPhysHitInfo");
+        Vec3 place{}, push{};
+        std::memcpy(&place, hit.field("HitLocation").data, sizeof place);
+        std::memcpy(&push, hit.field("Momentum").data, sizeof push);
+        const Rot3 turned = w.get_rot(self, "Rotation");
+        // The first two axes of rot_axes, with the products in the order of the PC (004A0D70).
+        const auto& m = UeMath::get();
+        const float sp = m.sin_u(turned.pitch), sy = m.sin_u(turned.yaw), sr = m.sin_u(turned.roll);
+        const float cp = m.cos_u(turned.pitch), cy = m.cos_u(turned.yaw), cr = m.cos_u(turned.roll);
+        const float ahead[3] = {cp * cy, cp * sy, sp};
+        const float side[3] = {cy * sp * sr - cr * sy, sy * sp * sr + cr * cy, -(cp * sr)};
+        const auto against = [&](const float* axis) { return axis[2] * -push.z + axis[1] * -push.y + axis[0] * -push.x; };
+        float to[2] = {against(side), against(ahead)};
+        // A hit below his middle bends him the other way.
+        if (w.get_vec(self, "Location").z > place.z - 30.f) to[1] = -to[1];
+        const float scale = w.get_float(self, "PhysicsHitReactionScale");
+        for (int i = 0; i < 2; ++i) {
+            const char* const key = i ? "HitReactionRelay2" : "HitReactionRelay1";
+            const float relay = w.get_float(self, key), next = (to[i] - relay) * (dt * 12.5f) + relay;
+            w.set_float(self, key, next);
+            quick[i] = scale * next;
+            slow[i] += (quick[i] - slow[i]) * (dt * 6.6666665f);
+        }
+        w.set_float(self, "PhysicsHitReactionBlendOut", 1.f);
+        return;
     }
+    const float left = w.get_float(self, "PhysicsHitReactionBlendOut");
+    if (!(left > 0.f)) return;
+    // 01171B10 is an ease in and out, but its second half takes the power of a negative base. With a power of 3 the slow
+    // node changes sides at each tick while it dies. With 1.5 the aim of the quick node is no longer a number until the
+    // next hit. Nothing shows it: in AT_Cop that node (HitReaction2) follows his weapon and does not read its Aim.
+    const float a = 1.f - left;
+    const double base = a < .5f ? a + a : (a - 1.f) + (a - 1.f);
+    const auto ease = [&](double power) { return a < .5f ? .5 * power : -.5 * power + 1.; };
+    const double slows = ease(base * base * base), quicks = ease(base * std::sqrt(base));
+    for (int i = 0; i < 2; ++i) {
+        slow[i] = float(slow[i] - slows * slow[i]);
+        quick[i] = float(quick[i] - quicks * quick[i]);
+    }
+    const float time = w.get_float(self, "PhysicsHitReactionBlendOutTime");
+    w.set_float(self, "PhysicsHitReactionBlendOut", time > 0.f ? left - dt / time : 0.f);
 }
 
 }  // namespace
@@ -887,6 +950,10 @@ void register_bot_natives(Vm& vm) {
         {"TdGame.TdAI_Riot.IsWide", td_riot_is_wide},
         {"TdGame.TdAI_Riot.SetBestAnchor", td_riot_best_anchor},
         {"TdGame.TdBotPawn.UpdateHitReaction", td_bot_update_hit_reaction},
+        {"Engine.PhysicsAssetInstance.SetAllBodiesFixed", no_bodies<'b'>},
+        {"Engine.PhysicsAssetInstance.SetAngularDriveScale", no_bodies<'f', 'f', 'f'>},
+        {"Engine.PhysicsAssetInstance.SetAllMotorsAngularDriveStrength", no_bodies<'f', 'f', 'f', 'o'>},
+        {"Engine.PhysicsAssetInstance.SetNamedMotorsAngularPositionDrive", no_bodies<'b', 'b', 'n', 'o', 'b'>},
     };
     for (const auto& entry : entries)
         if (!vm.register_native(entry.path, entry.fn))
