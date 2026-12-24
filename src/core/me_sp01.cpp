@@ -21,6 +21,7 @@
 #include "kismet.h"
 #include "me_placement.h"
 #include "me_training.h"
+#include "me_weapon_tick.h"
 #include "me_matinee.h"
 #include "me_navigation.h"
 #include "me_bot_motion.h"
@@ -267,12 +268,10 @@ void td_ai_set_move_target(Vm& vm, Frame& f, Object* self, uint8_t*) {
     w.set_object(self, "MoveTarget", target);
 }
 
-// TdWeapon.LOINotify's cooked script stub is empty and its retail native body
-// is not published; the notification is incidental to the combat scripts
-// (no caller consumes a result), so it is consumed and dropped.
-void td_weapon_loi_notify(Vm& vm, Frame& f, Object*, uint8_t*) {
-    vm.get_object(f);
+void td_weapon_loi_notify(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const bool on = vm.get_bool(f);
     vm.finish(f);
+    me_weapon_loi_notify(*vm.world, self, on);
 }
 
 // TdPawn.CanDropWeapon's PC exec wrapper only forwards to the virtual at
