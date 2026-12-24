@@ -104,7 +104,7 @@ void memory(MeMenus& menus) {
     if (!pack || !gxm.init(pack)) return void(std::cout << "memory\tno pack " << gxm.error() << '\n');
     gxm.stage(list, {});
     gxm.flush();
-    size_t letters = 0, pages = 0, all = 0, missing = 0;
+    size_t letters = 0, pages = 0, all = 0, missing = 0, strangers = 0;
     for (const auto& p : gxm.loaded()) {
         if (p.source < 0) {
             ++missing;
@@ -112,10 +112,14 @@ void memory(MeMenus& menus) {
         }
         const auto bytes = gxm.pack()[size_t(p.source)].bytes;
         all += bytes;
-        if (std::string(gxm.pack().name(size_t(p.source))).find("UI_Fonts_Final.") != std::string::npos) letters += bytes, ++pages;
+        if (std::string(gxm.pack().name(size_t(p.source))).find("UI_Fonts_Final.") != std::string::npos) {
+            letters += bytes, ++pages;
+            // TdGame holds western letters under the same names: a language with its own must not show them.
+            strangers += !p.texture->package || p.texture->package->name() != "UI_Fonts_Final";
+        }
     }
     std::cout << "memory\tletters " << letters << " in " << pages << " pages\tall " << all << "\theld " << gxm.counts().video_bytes
-              << "\twithout picture " << missing << '\n';
+              << "\twithout picture " << missing << "\tof another package " << strangers << '\n';
 }
 
 // The scenes that are open, over a grey ground. ME_GAME is the folder of the PC game, for the textures.
