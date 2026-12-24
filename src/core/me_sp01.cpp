@@ -1354,13 +1354,18 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
             // His box for the walk. The body and its clips only when he is drawn.
             const auto body = [&](Object* mesh) {
                 animtree_keep_mesh_box(lk, mesh);
-                if (crowd_drawn()) keep_mesh(mesh);
+                if (!mesh || !crowd_drawn()) return;
+                keep_mesh(mesh);
+                work.people.push_back(mesh);
             };
             const auto kinds = apt::property(o, "RandomAgents");
             for (int i = 0; i < kinds.array().num; ++i) body(kinds.element(i).field("FlockMesh").object());
             body(apt::property(o, "FlockMesh").object());
             collect(o, "FlockMeshes", body);
-            if (crowd_drawn()) collect(o, "FlockAnimSets", keep_set);
+            if (crowd_drawn()) collect(o, "FlockAnimSets", [&](Object* set) {
+                keep_set(set);
+                collect(set, "Sequences", [&](Object* seq) { work.people.push_back(seq); });
+            });
             return;
         }
         if (!o->is_a(bot) && !o->is_a(vehicle) && !o->is_a(weapon) && !o->is_a(factory)) return;
@@ -1393,6 +1398,15 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
         animtree_retain_native_assets(lk, {first, first + ptrdiff_t(count)}, by, true);
         work.kept += count;
         if (expired("clips")) return false;
+    }
+    // A trigger can start a street in front of the player. Its bodies and clips are decoded now, and not then.
+    while (work.decoded < work.people.size()) {
+        auto* item = work.people[work.decoded++];
+        if (std::find(work.people.begin(), work.people.begin() + ptrdiff_t(work.decoded) - 1, item) != work.people.begin() + ptrdiff_t(work.decoded) - 1)
+            continue;
+        std::string why;
+        if (!animtree_cached_mesh(lk, item)) animtree_cached_sequence(lk, item, why);
+        if (expired("pedestrians")) return false;
     }
     if (!roots.empty()) animtree_retain_level_assets(lk, roots, {}, by, true);
     step_watch.mark("level assets");

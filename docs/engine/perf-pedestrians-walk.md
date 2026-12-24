@@ -50,6 +50,9 @@ Vita: not measured. The milliseconds are COMPUTED with 4.77 ms per million.
 | Plaza | 11 | 129,083 | 54,402 | 0.62 ms | 0.26 ms |
 | Start of the Flight | 37 | 612,179 | 201,901 | 2.92 ms | 0.96 ms |
 
+The 32 people of the station are all spawners started by hand. The game never has more than 22 there (route of a human player), and nobody before
+the first trigger. The walk then costs 0.36 ms on average along that route, and 1.0 ms at most.
+
 ## Limits and reuse
 Not timed on the Vita. The factor comes from other code, and cache misses can differ. The trees of the people and their drawing are not in it.
 The method serves any search that every actor repeats each tick: a sure rejection first, the exact answer for the rest.

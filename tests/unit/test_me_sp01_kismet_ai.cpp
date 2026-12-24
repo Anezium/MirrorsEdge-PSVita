@@ -5337,28 +5337,36 @@ TEST(me_sp01_kismet_ai_flight_crowd_starts) {
         }
         return people;
     };
+    const auto spawning = [](World& w, const char* package) {
+        int on = 0;
+        auto* type = w.linker().find_class("Engine.SeqAct_CrowdSpawner");
+        for (auto* o : w.linker().objects())
+            if (o && o->cls && o->props && o->is_a(type) && o->package && o->package->name() == package) on += w.get_bool(o, "bSpawningActive");
+        return on;
+    };
     const auto run = [](World& w, float seconds) { for (int i = 0; i < int(seconds * 60); ++i) w.tick(1.f / 60); };
+
+    const auto cross = [](World& w, Object* player, const char* package, const char* trigger) {
+        Object* found = nullptr;
+        const std::string end = std::string("PersistentLevel.") + trigger;
+        for (auto* o : w.linker().objects()) {
+            if (!o || !o->cls || !o->props || !o->package || o->package->name() != package) continue;
+            const auto path = o->path();
+            if (path.size() > end.size() && !path.compare(path.size() - end.size(), end.size(), end)) found = o;
+        }
+        CHECK(found);
+        if (!found) return;
+        const Vec3 back = w.get_vec(player, "Location");
+        w.set_vec(player, "Location", actor_shape(w, found).location);
+        tick_actor_collision(w, player);
+        w.set_vec(player, "Location", back);
+        tick_actor_collision(w, player);
+    };
 
     flight_world(7, [&](sp01::Session& session, const GameStartup& game) {
         auto& w = session.scene.world;
+        const auto touch = [&](const char* trigger) { cross(w, game.pawn, "Escape_St1_LW", trigger); };
         const auto people = [&](std::vector<int> only) { return spawned(w, "Escape_St1_LW", std::move(only)); };
-        const auto touch = [&](const char* trigger) {
-            Object* found = nullptr;
-            const std::string end = std::string("PersistentLevel.") + trigger;
-            for (auto* o : w.linker().objects()) {
-                if (!o || !o->cls || !o->props || !o->package || o->package->name() != "Escape_St1_LW") continue;
-                const auto path = o->path();
-                if (path.size() > end.size() && !path.compare(path.size() - end.size(), end.size(), end)) found = o;
-            }
-            CHECK(found);
-            if (!found) return;
-            const auto shape = actor_shape(w, found);
-            const Vec3 back = w.get_vec(game.pawn, "Location");
-            w.set_vec(game.pawn, "Location", shape.location);
-            tick_actor_collision(w, game.pawn);
-            w.set_vec(game.pawn, "Location", back);
-            tick_actor_collision(w, game.pawn);
-        };
         run(w, 20);
         CHECK_EQ(live_count(w, "Engine.CrowdAgent"), 0);
         touch("Trigger_1");  // the way to the station: the street, and the two bridges
@@ -5391,7 +5399,7 @@ TEST(me_sp01_kismet_ai_flight_crowd_starts) {
         CHECK_EQ(live_count(w, "Engine.CrowdAgent"), 0);
     });
     // The PC has the same twelve at the plaza: six in the street, six under the bridge.
-    flight_world(8, [&](sp01::Session& session, const GameStartup&) {
+    flight_world(8, [&](sp01::Session& session, const GameStartup& game) {
         auto& w = session.scene.world;
         run(w, 10);
         std::vector<CrowdPerson> all;
@@ -5404,12 +5412,23 @@ TEST(me_sp01_kismet_ai_flight_crowd_starts) {
         CHECK_EQ(all.size(), 12u);
         CHECK_EQ(street, 6);
         CHECK_EQ(below, 6);
+        // The fall into the shaft sends Stop and Kill in one frame. 0x00fbde44 looks at Kill only without Stop:
+        // nobody new comes, and those who are there stay.
+        cross(w, game.pawn, "Escape_Plaza_LW", "Trigger_7");
+        run(w, .1f);
+        CHECK_EQ(live_count(w, "Engine.CrowdAgent"), 12);
+        CHECK_EQ(spawning(w, "Escape_Plaza_LW"), 0);
     });
-    flight_world(0, [&](sp01::Session& session, const GameStartup&) {
+    flight_world(0, [&](sp01::Session& session, const GameStartup& game) {
         auto& w = session.scene.world;
         run(w, 10);
         const int people = spawned(w, "Escape_Intro_LW", {});
         CHECK(people >= 35 && people <= 37);  // one who reached his goal is replaced a moment later
+        CHECK_EQ(spawning(w, "Escape_Intro_LW"), 5);
+        cross(w, game.pawn, "Escape_Intro_LW", "Trigger_0");  // the roofs above the street, Stop and Kill again
+        run(w, .1f);
+        CHECK_EQ(spawned(w, "Escape_Intro_LW", {}), people);
+        CHECK_EQ(spawning(w, "Escape_Intro_LW"), 0);
     });
 }
 

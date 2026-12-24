@@ -22,6 +22,9 @@ No body, no clothes and no picture of them were cooked, and the ten rows of the 
 - Switches: crowd.flag has the walk and the drawing. crowd_walk_only.flag beside it keeps the walk alone, for a trial.
   On the host ME_CROWD and ME_CROWD_WALK_ONLY. Without crowd.flag no body, clip, picture or buffer is loaded.
 
+- Loading: the bodies and clips are decoded when their level arrives. The station starts its people from a trigger in front of the
+  player, and the first of them made that picture 14.7 ms longer. It is 3.1 ms now, for 12 new people at once.
+
 ## Why it is safe
 Off by default. Without crowd.list the people are not drawn and the log says so; a broken file of the pack does the same.
 The walk does not read the drawing: the hash of all places over the cameras of three zones is the same with and without it.
@@ -33,10 +36,14 @@ Walk with and without the drawing, 20 ticks at each PC camera: E7 72d2e5aa44a1e4
 Pictures of the host: MirrorsEdge-Data/reports/crowd-pictures.
 crowd_render.cpp has only been checked for types with the headers of the SDK. It has not run on a console.
 
+Who starts the people: me_sp01_kismet_ai_flight_crowd_starts. The station has nobody until the player touches Trigger_1. The plaza has 12,
+at the places of a PC record (reports/crowd-pc/ped11-1.actors.tsv). A Stop and a Kill in one frame only stop (0x00fbde44).
+
 ## Gain
 None, it is a cost. Host: instructions MEASURED on the Mac at the 83 PC cameras. Vita: not measured, COMPUTED with 4.77 ms per million.
-A person in view costs about 40,000 instructions: 0.19 ms. The worst cameras: 15 people of the station 2.5 ms,
-12 of the plaza 2.1 ms, 16 of the street 2.8 ms. About a third is on the game thread, the rest in the render job on two threads.
+A person in view costs about 40,000 instructions: 0.19 ms. About a third is on the game thread, the rest in the render job on two threads.
+Along the route of a human player on the PC, with the triggers he touched: 0.34 ms on average in the station and 0.69 ms from the
+tunnels to the plaza, at most 2.1 ms in one picture. The walk comes on top. The start of the Flight has no such run: 18 people in view cost 3.1 ms.
 Memory with the key on: 864,256 bytes of RAM and 262,144 of video memory for the picture, and at most 430 KB for bodies, clips and poses.
 
 ## Limits and reuse
