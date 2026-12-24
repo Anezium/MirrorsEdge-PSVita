@@ -3,7 +3,7 @@ title: The director track of a Matinee moves the view of the player and gives it
 kind: rule
 scope: engine
 status: host-proven
-commits: [d178e9d4]
+commits: [d178e9d4, 98a9ca48]
 files: [src/host/director_bench.cpp, src/core/matinee.cpp, src/core/matinee.h, src/core/me_title.cpp]
 games: [Mirror's Edge]
 ---
