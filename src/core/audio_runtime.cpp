@@ -3708,6 +3708,7 @@ uint32_t AudioRuntime::play_director_cue(Object* cue, float volume, float pitch,
 }
 
 void AudioRuntime::set_group_volume(const std::string& group, float gain) {
+    if (on_group_volume) on_group_volume(group, gain);
     if (lk_.profile() == GameProfile::MirrorsEdge) {
         const auto name = names().make(group);
         const bool master = name == names().make("Master");

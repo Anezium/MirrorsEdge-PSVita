@@ -7,6 +7,7 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "core/audio_runtime.h"
 #include "core/kismet.h"
 #include "core/me_sp01.h"
 #include "core/me_title.h"
@@ -186,6 +187,8 @@ int main(int argc, char** argv) try {
     const auto play = [&](MeMenus& menus, World& w, const std::function<MeMenuOrder()>& frame) {
         menus.runtime().resize(1280.f, 720.f);
         say(menus, w, "start");
+        if (auto* audio = audio_instance())
+            audio->on_group_volume = [](const std::string& group, float gain) { std::cout << "volume\t" << group << '\t' << gain << '\n'; };
         while (next < argc) {
             const std::string step = argv[next++];
             if (step.rfind("picture:", 0) == 0) {

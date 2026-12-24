@@ -1500,6 +1500,7 @@ int fields(Linker& linker, const std::string& type, const std::vector<std::strin
                 else if (kind == PropKind::Int) std::printf("%d", x.as<int32_t>(kind));
                 else if (kind == PropKind::Float) std::printf("%g", x.as<float>(kind));
                 else if (kind == PropKind::Name) std::printf("%s", names().str(x.as<Name>(kind)).c_str());
+                else if (kind == PropKind::Str) std::printf("'%s'", str_get(*reinterpret_cast<const ScriptArray*>(x.data)).c_str());
                 else if (kind == PropKind::Struct)
                     for (int32_t i = 0; i < x.property->elem_size; ++i) std::printf("%02x", x.data[i]);
                 else if (x.object()) std::printf("%s", names().str(x.object()->name).c_str());
