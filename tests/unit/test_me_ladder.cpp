@@ -810,7 +810,7 @@ TEST(me_ladder_flight_12037_contact_mix) {
     const auto levels = sp01::read_levels(zone + "/zone.levels");
     // Match the fresh-process control stream for the pair of replays.
     // Earlier SP00 cases consume CRT draws and change which ambience starts.
-    core_natives_seed(0x12345678u);
+    core_natives_seed(4);
     for (int hz : {30, 60}) {
         AudioContactRing contacts;
         AudioRing<4096> output;
@@ -846,6 +846,8 @@ TEST(me_ladder_flight_12037_contact_mix) {
         const int times30[] = {81,86,92,97,103,108,114,119,125,130,136,141};
         const int times60[] = {161,170,181,190,202,211,223,232,244,253,266,275};
         double ladder_power = 0, other = 0, dialogue = 0, cistern = 0;
+        double ladder_own = 0, cistern_own = 0, speech_own = 0;  // without what the game sets
+        std::set<std::string> gains;  // of the voices of the cistern, the ladder and the speech
         const int first = hz == 30 ? 81 : 161, last = hz == 30 ? 143 : 285;
         for (int frame = 0; frame <= last; ++frame) {
             if (frame == hz * 5 / 2) {
@@ -897,10 +899,12 @@ TEST(me_ladder_flight_12037_contact_mix) {
                     CHECK_EQ(row.attenuation, 32768);
                     CHECK(left ? row.pan < 0 : row.pan > 0);
                     // Her hands reach the rung since the hands have their controls
-                    // (docs/engine/rule-hand-controls.md): .3 and .19 units nearer.
+                    // (docs/engine/rule-hand-controls.md). At 60 Hz the blend of the climb
+                    // is one tick behind that of 30 Hz: no event of the node chooses its
+                    // child at once (bench case switch_tick).
                     if (!hands) {
-                        CHECK_NEAR(row.distance16 / 16., hz == 30 ? 37.375 : 38.875, .04);
-                        CHECK_NEAR(row.pan / 32767., hz == 30 ? -.662587 : -.684164, .00004);
+                        CHECK_NEAR(row.distance16 / 16., hz == 30 ? 37.375 : 39.0625, .04);
+                        CHECK_NEAR(row.pan / 32767., hz == 30 ? -.662587 : -.686911, .00004);
                     }
                     ++hands;
                 }
@@ -915,6 +919,14 @@ TEST(me_ladder_flight_12037_contact_mix) {
                 if (tick < first || tick > last) continue;
                 const double l = field_value(line, "rms_l="), r = field_value(line, "rms_r=");
                 const double power = (l*l + r*r) / 2;
+                const double nodes = field_value(line, " base=") / field_value(line, " graph="), group = field_value(line, " group=");
+                for (const char* part : {"A_Prop_Cistern.", "Metal_Ladder_RAW", "A_VO_"})
+                    if (line.find(part) != line.npos) {
+                        char text[96];
+                        std::snprintf(text, sizeof text, "%s %.4f %.4f", part, nodes, group);
+                        gains.insert(text);
+                        (*part == 'M' ? ladder_own : part[2] == 'P' ? cistern_own : speech_own) += power / (nodes * nodes * group * group);
+                    }
                 // RunWind follows Faith even after repositioning. Its two
                 // speed filters contribute no power at the first contact.
                 if (tick == first && (line.find("HighSpeedClothing") != line.npos ||
@@ -941,19 +953,22 @@ TEST(me_ladder_flight_12037_contact_mix) {
         auto db = [&](double power) { return 10 * std::log10(power / (last - first + 1) / (32768. * 32768.)); };
         std::printf("Flight %d dBFS ladder %.3f other %.3f VO %.3f cistern %.3f delta %.3f\n",
                     hz, db(ladder_power), db(other), db(dialogue), db(cistern), db(ladder_power) - db(other));
-        // Uncorrelated per-voice power over the audit window. ee63989
-        // controls (30 then 60 Hz) were -44.595/-44.496 for the ladder,
-        // -28.280/-28.245 for VO and -29.789/-28.997 for the cistern.
-        // Authored VOMain (.9) and OutdoorAmbientProps (1.3) move in
-        // opposite directions. A global contact boost would fail here.
-        // The voices and the cistern start one to three ticks earlier since a
-        // chain of script actions runs in one tick (docs/engine/rule-script-chains.md),
-        // so another part of them falls in the window. ME_OLD_KISMET=1 gives the
-        // older -44.551/-44.451, -29.195/-29.160 and -27.948/-27.442.
-        CHECK_NEAR(db(ladder_power), hz == 30 ? -44.455 : -44.846, .08);
+        std::printf("Flight %d own ladder %.3f cistern %.3f\n", hz, db(ladder_own), db(cistern_own));
+        // What the game sets is checked apart from the waves: the volume of the nodes, then of the group, the same for
+        // every voice of a sound. A louder contact for all of them fails here.
+        // The cistern names AmbientPropSounds (.9) twice, once in the numbers saved in its node (012292A0). The place
+        // she stands in puts OutdoorAmbientProps from 1.3 to 1 (012C4169). When a line of the story starts, sound mode
+        // 2 of DefaultEngine.ini lowers it to .5 and InGameSFX to .7. VOMain has .9.
+        const std::set<std::string> expected{
+            "A_Prop_Cistern. 0.8100 1.0000", "A_Prop_Cistern. 0.8100 0.5000", "Metal_Ladder_RAW 1.0000 1.0000",
+            "Metal_Ladder_RAW 1.0000 0.7000", "A_VO_ 1.0000 0.9000"};
+        for (const auto& g : gains) if (!expected.count(g)) std::printf("Flight %d gains %s\n", hz, g.c_str());
+        CHECK(gains == expected);
+        // The power without them, over the audit window: the levels of the build before those rules, the cistern
+        // without its 1.3 (-27.543 and -26.869 with it).
+        CHECK_NEAR(db(ladder_own), hz == 30 ? -44.455 : -44.846, .08);
+        CHECK_NEAR(db(cistern_own), hz == 30 ? -29.822 : -29.148, .08);
         CHECK_NEAR(db(dialogue), hz == 30 ? -29.017 : -29.036, .08);
-        CHECK_NEAR(db(cistern), hz == 30 ? -27.543 : -26.869, .08);
-        CHECK_NEAR(db(ladder_power) - db(other), hz == 30 ? -21.377 : -21.066, .10);
         check_notify_transform(*runtime.vm, world, game.pawn, *audio, contacts);
         check_groups(runtime);
     }

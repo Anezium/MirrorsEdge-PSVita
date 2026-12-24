@@ -3,7 +3,7 @@ title: The body of a pawn ticks right after the pawn, and the step of a clip mov
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [a0526e0c, e21c973c]
+commits: [a0526e0c, e21c973c, 70fe30b9]
 files: [src/core/animtree.cpp, src/core/animtree.h, src/core/me_parkour.cpp, src/core/me_parkour.h, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---

@@ -26,10 +26,6 @@ public:
     // `share`: the names of one payload count as one wave, read once.
     static bool plan_bank(std::vector<AudioAsset>& candidates,
                           const std::set<std::string>& required, size_t resident, bool share = false);
-    // Adds, in their order, the waves of `last` that fit beside the whole plan.
-    // A plan that is over the cap gets none.
-    static void fill_room(std::vector<AudioAsset>& plan, const std::vector<AudioAsset>& last, size_t resident,
-                          bool share = false);
     static std::shared_ptr<AudioPrefetch> start_bank(std::shared_ptr<AudioBank> bank,
                                                      std::vector<AudioAsset> assets, bool share = false);
     uint32_t reserved() const;
