@@ -9325,3 +9325,31 @@ TEST(me_sp01_a_resumed_checkpoint_starts_the_clock_at_zero) {
     CHECK(session.tick_pad(idle));
     CHECK(seconds() > before);
 }
+
+TEST(tmp_missed_disarm) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "after_intro_flight");
+    FlightLift game{session};
+    game.ticks(60);
+    auto& w = game.w;
+    auto* pawn = game.pawn();
+    for (int state : {18, 8}) {
+        auto* move = apt::property(pawn, "Moves").element(state).object();
+        std::printf("move %d %s\n", state, move ? move->path().c_str() : "none");
+        if (!move) continue;
+        const uint8_t to = uint8_t(state);
+        if (state == 18) w.set_bool(move, "bForceMiss", true);
+        w.event_parms(pawn, "SetMove", [to](Function* fn, uint8_t* args) { for (Property* p : fn->own_props) if ((p->prop_flags & CPF_Parm) && names().str(p->name) == "NewMove") args[p->offset] = to; });
+        const auto from = w.get_vec(pawn, "Location");
+        for (int i = 0; i < 45; ++i) {
+            auto* mesh = w.get_object(pawn, "Mesh");
+            const auto l = w.get_vec(pawn, "Location"), v = w.get_vec(pawn, "Velocity"), r = w.get_vec(mesh, "RootMotionVelocity");
+            auto* node = w.get_object(move, "CurrentCustomAnimNode");
+            std::printf("%d state %d phys %d rmm %d at %.2f %.2f %.2f v %.1f %.1f %.1f root %.1f %.1f %.1f clip %s %.3f\n", i, game.move(), w.get_byte(pawn, "Physics"), w.get_byte(mesh, "RootMotionMode"),
+                double(l.x - from.x), double(l.y - from.y), double(l.z - from.z), double(v.x), double(v.y), double(v.z), double(r.x), double(r.y), double(r.z),
+                node ? names().str(w.get_name(node, "AnimSeqName")).c_str() : "-", node ? double(w.get_float(node, "CurrentTime")) : 0.);
+            game.ticks(1);
+        }
+    }
+}
