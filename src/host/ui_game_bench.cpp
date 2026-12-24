@@ -11,6 +11,7 @@
 #include "core/me_world.h"
 #include "core/natives_engine.h"
 #include "core/ui/base.h"
+#include "core/ui/data.h"
 #include "host/ui_widget_bench.h"
 
 namespace amr {
@@ -33,6 +34,10 @@ int ui_game_bench(Linker& linker, uint32_t seed, int count) {
     std::string error;
     if (!runtime.bind_layout(&error)) return std::fprintf(stderr, "%s\n", error.c_str()), 1;
     ui::add_base(runtime);
+    ui::add_data(runtime);
+    MeNativeState state;
+    vm.me_state = &state;
+    ui::set_save(runtime, nullptr, "");
     const auto dice = [&](uint32_t sides) {
         seed = seed * 1664525u + 1013904223u;
         return (seed >> 8) % sides;
@@ -54,7 +59,11 @@ int ui_game_bench(Linker& linker, uint32_t seed, int count) {
     auto* level = make("Engine.LevelStreamingKismet", "Level");
     auto* info = linker.find("Engine.Default__WorldInfo");  // the one that every program has
     world.set_object(controller, "myHUD", hud);
-    const auto who = [&](Object* o) { return !o ? "none" : o == controller ? "controller" : o == info ? "info" : "other"; };
+    auto* engine = world.game_engine();
+    auto* op = make("TdGame.SeqAct_TdLevelCompleted", "Op");
+    auto* service = make("Tp.TpUoSystem", "Service");
+    auto* saver = make("Ts.TsSystem", "Files");
+    const auto who = [&](Object* o) { return !o ? "none" : o == controller ? "controller" : o == info ? "info" : o == service ? "service" : o == saver ? "files" : "other"; };
     const auto asked = [&](const char* what, Object* o, const char* function, const int* index) {
         Object* answer = nullptr;
         const bool ran = world.event_parms(o, function, [&](Function* fn, uint8_t* parms) {
@@ -96,6 +105,17 @@ int ui_game_bench(Linker& linker, uint32_t seed, int count) {
         asked("widget player", widget, "GetTdPlayerController", &first);
         asked("scene level", scene, "GetWorldInfo", nullptr);
         asked("widget level", widget, "GetWorldInfo", nullptr);
+        asked("operation level", op, "GetWorldInfo", nullptr);
+        asked("engine level", engine, "GetCurrentWorldInfo", nullptr);
+        const bool serves = dice(2) != 0, holds = dice(2) != 0;
+        std::printf("services\t%d\t%d\n", int(serves), int(holds));
+        world.set_object(engine, "OnlineSubsystem", serves ? service : nullptr);
+        asked("service", engine, "GetOnlineSubsystem", nullptr);
+        world.event_parms(saver, "SetTsSystem", [&](Function* fn, uint8_t* parms) {
+            auto* given = holds ? saver : nullptr;
+            std::memcpy(parms + fn->own_props[0]->offset, &given, sizeof given);
+        }, [](Function*, const uint8_t*) {});
+        asked("files", saver, "GetTsSystem", nullptr);
         const bool moved = dice(2) != 0, inside = dice(4) != 0;
         world.set_bool(scene, "bUpdateScenePositions", moved);
         world.set_bool(scene, "bRefreshStringFormatting", false);

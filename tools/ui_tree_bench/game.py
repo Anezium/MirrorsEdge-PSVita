@@ -4,7 +4,8 @@
 
 The tick of the load indicator 0x0129f3c0, which gives the player back when no level is on its way (0x011c32e0), the
 player's controller for a scene 0x0129ee40 and for a widget 0x0129d590, the level for both, 0x00c55890 and 0x0129d1b0,
-whether the player is signed in, 0x011cdb10, the wish of a widget to have its text laid out again 0x00c55ee0, and what a
+the level for an operation and for the engine, 0x00e06650 and 0x00afd290, the services and the files, 0x00ec6650 and
+0x01198700, whether the player is signed in, 0x011cdb10, the wish of a widget to have its text laid out again 0x00c55ee0, and what a
 scene says of its own places, 0x00c7c250 and 0x00c7c270.
 
     me_menus_play title <data> <save> <folders> 150 cross 90 events:<seed>:<count> > file
@@ -30,6 +31,10 @@ WIDGET_CLASS = 0x1FFC8C8  # where the program keeps UIObject
 MAP_NAME, FILE_OF_LEVEL, FIND_TEXT = 0xB8B680, 0xB8B540, 0x1A8B834
 EVENT_CLASS, OWN_EVENTS = 0x1FFD7D0, 0xE6A4F0
 REFRESH, REFRESH_SCENE, GET_CHILDREN, NO_SCENES = 0x1DC, 0xC64870, 0xC62FB0, 0x11E6700
+# Script functions of one line: they take the stack of the script, and leave their answer at the second address.
+LEVEL_OF_OPERATION, LEVEL_OF_ENGINE, SERVICE, FILES = 0xE06650, 0xAFD290, 0xEC6650, 0x1198700
+FILES_KEPT = 0x20553D0
+IS_GAME_ENGINE, GAME_ENGINE = 0x409880, 0x1FF8B20
 FLAGS = ('bShouldBeLoaded', 'bHasLoadRequestPending', 'bHasUnloadRequestPending', 'bIsVisible')
 
 
@@ -55,7 +60,17 @@ def compare(path):
     pc.write(world + 0x50, '<I', pc.alloc(0x100))
     pc.write(pc.read(world + 0x50, '<I') + 0x3C, '<I', pc.new('<I', info))
     engine = pc.read(ENGINE, '<I')
-    names = {0: 'none', controller: 'controller', info: 'info'}
+    service, files = pc.object('UObject'), pc.object('UObject')
+    names = {0: 'none', controller: 'controller', info: 'info', service: 'service', files: 'files'}
+    operation = pc.object('USeqAct_Latent')
+    pc.write(GAME_ENGINE, '<I', engine)
+    pc.answer(IS_GAME_ENGINE, 1, lambda a: a[0], 0)
+
+    def script(address):
+        frame, answer = pc.alloc(0x40), pc.new('<I', 0x5A5A5A5A)
+        pc.write(frame + 0xC, '<I', pc.new('<8B', *[0x16] * 8))
+        pc.call(address, engine, frame, answer)
+        return pc.read(answer, '<I')
 
     def flag(at, kind, field, on):
         for f in kind_fields(pc, kind):
@@ -83,7 +98,9 @@ def compare(path):
                 pc.call(TICK, scene, 0.03)
             index = v[9]
             asked = {'scene player': (PLAYER_OF_SCENE, scene, index), 'widget player': (PLAYER_OF_WIDGET, widget, min(index, 0)),
-                     'scene level': (LEVEL_OF_SCENE, scene), 'widget level': (LEVEL_OF_WIDGET, widget)}
+                     'scene level': (LEVEL_OF_SCENE, scene), 'widget level': (LEVEL_OF_WIDGET, widget),
+                     'operation level': (LEVEL_OF_OPERATION, operation)}
+            asked_script = {'engine level': LEVEL_OF_ENGINE, 'service': SERVICE, 'files': FILES}
             ours = []
         elif row[0] == 'heard':
             ours.append(row)
@@ -107,11 +124,15 @@ def compare(path):
                 wrong += 1
                 if wrong < 9:
                     print('  line', line + 1, row, 'PC', done, count, told)
+        elif row[0] == 'services':
+            pc.write(engine + 0x458, '<I', service if int(row[1]) else 0)
+            pc.write(FILES_KEPT, '<I', files if int(row[2]) else 0)
         elif row[0] == 'answer':
-            if row[1] == 'scene level' and not v[0]:
+            if row[1] in ('scene level', 'engine level') and not v[0]:
                 continue  # the PC reads through nothing there
             checked += 1
-            answer = names.get(pc.call(*asked[row[1]]), 'other')
+            found = script(asked_script[row[1]]) if row[1] in asked_script else pc.call(*asked[row[1]])
+            answer = names.get(found, 'other')
             if answer != row[2]:
                 wrong += 1
                 if wrong < 9:

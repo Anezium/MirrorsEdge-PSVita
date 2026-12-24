@@ -17,6 +17,7 @@ OPEN, CLOSE, PAUSE, IS_ACTIVE = 0x154, 0x114, 0x1A0, 0xC237A0
 OUTER_MOST, TRANSIENT, CURSOR = 0x11020D0, 0x1101A90, 0x11E6870
 OPEN_DISK, CLOSE_DISK, DISK = 0x1B8, 0x11E6810, 0x1C4  # a slot, a function, and where the client keeps the scene
 STEP, CLOSE_ALL = 0x18C, 0x1B0  # slots of the client
+CAN_UNPAUSE = 0xC1EDB0
 BIND, UNBIND = 0xCB13E0, 0xCB1470
 CURSOR_AT = 0xC54330
 FLAGS = (1, 2, 4, 0x10, 0x20, 0x40)  # of a scene: ties, positions, navigation, styles, texts, told before the first drawing
@@ -198,7 +199,7 @@ def compare(path):
                 mine = [who(pc.read(data + 4 * i, '<I')) for i in range(count)]
             else:
                 keys = pc.read(pc.interaction + pc.offset('UUIInteraction', 'bProcessInput'), '<I') & 1
-                mine = [keys, *(int(pc.call(IS_ACTIVE, client, f) != 0) for f in (1, 2, 4, 0x20))]
+                mine = [keys, *(int(pc.call(IS_ACTIVE, client, f) != 0) for f in (1, 2, 4, 0x20)), pc.call(CAN_UNPAUSE, client)]
             checked += 1
             if [str(m).lower() for m in mine] != [m.lower() for m in v]:
                 wrong += 1
