@@ -3115,39 +3115,49 @@ void update_td_selector(AnimTreeRuntime::Impl* im, size_t ni, bool relevant) {
     Object* n = im->nodes[ni];
     const int old = blend.target;
     const auto* mapping = read_array(n, fields.mapping);
-    const int previous = array_value<int32_t>(mapping, old - 1, 0);
+    // The state that chose the present child stays in the node, 01210870. A node that gained weight and was not ticked
+    // before keeps an older one: its event chooses the child and does not write the state.
+    const int previous = read_int(n, fields.current_enum);
     const int current = array_value<int32_t>(mapping, child - 1, 0);
     if (!relevant) {
         // OnBecomeRelevant selects the current state immediately. A custom
         // slot may have completely covered this subtree for several seconds.
         blend.reset(blend.child_count, child);
+    } else if (im->selector_kinds[ni] == SelectorKind::TdSpeed) {
+        blend.set_target(child, read_float(n, child < old ? fields.down_time : fields.up_time));
     } else {
         float seconds = 0.0f;
-        if (im->selector_kinds[ni] == SelectorKind::TdMovement && read_bool(n, fields.custom_blend)) {
-            // 0x01210dd0 uses the moves for the two *mapped* enums.
-            const auto* moves = read_array(im->owner, im->owner_moves);
-            auto duration = [&](int state) {
-                Object* move = state ? array_object(moves, state) : nullptr;
-                if (!move) return 0.f;
-                if (size_t(state) >= im->move_blend_times.size())
-                    im->move_blend_times.resize(size_t(state) + 1);
-                auto& field = im->move_blend_times[size_t(state)];
-                return read_float(move, field.resolve(move, "AnimBlendTime"));
-            };
-            seconds = std::max(duration(previous), duration(current));
+        if (read_bool(n, fields.custom_blend)) {
+            // GetBlendValue of the class. At 0 the times of the node count.
+            if (im->selector_kinds[ni] == SelectorKind::TdMovement) {
+                // 0x01210dd0 uses the moves for the two *mapped* enums.
+                const auto* moves = read_array(im->owner, im->owner_moves);
+                auto duration = [&](int state) {
+                    Object* move = state ? array_object(moves, state) : nullptr;
+                    if (!move) return 0.f;
+                    if (size_t(state) >= im->move_blend_times.size())
+                        im->move_blend_times.resize(size_t(state) + 1);
+                    auto& field = im->move_blend_times[size_t(state)];
+                    return read_float(move, field.resolve(move, "AnimBlendTime"));
+                };
+                seconds = std::max(duration(previous), duration(current));
+            } else if (im->selector_kinds[ni] == SelectorKind::TdAgainstWall) {
+                // 0120e400: the hands leave the wall at once for a wall climb and a vault.
+                constexpr uint8_t MOVE_WallClimbing = 6, MOVE_VaultOver = 9;
+                const uint8_t move = cached_byte(im, im->owner, "MovementState");
+                if (move == MOVE_WallClimbing || move == MOVE_VaultOver) seconds = .1f;
+            } else if (im->selector_kinds[ni] == SelectorKind::TdAimNode) {
+                auto* anim = read_object(im->owner, im->owner_anim_controller);  // 01211190
+                seconds = read_float(anim, im->aim_blend.resolve(anim, "AimStateBlendValue"), .2f);
+            }
         }
-        if (im->selector_kinds[ni] == SelectorKind::TdSpeed) {
-            seconds = read_float(n, child < old ? fields.down_time : fields.up_time);
-        } else if (im->selector_kinds[ni] == SelectorKind::TdAimNode) {
-            auto* anim = read_object(im->owner, im->owner_anim_controller);
-            seconds = read_float(anim, im->aim_blend.resolve(anim, "AimStateBlendValue"), .2f);
-        } else if (seconds <= 0.0f)
+        if (seconds == 0.0f)
             seconds = std::max(array_value(read_array(n, fields.blend_in), child, 0.2f),
                                array_value(read_array(n, fields.blend_out), old, 0.2f));
         blend.set_target(child, seconds);
     }
     write_int(n, fields.active_child, child);
-    if (mapping) {
+    if (mapping && (relevant || !read_bool(n, fields.skip_zero))) {
         write_int(n, fields.prev_enum, previous);
         write_int(n, fields.current_enum, current);
     }
@@ -4720,7 +4730,9 @@ void me_tick_anim_nodes(AnimTreeRuntime::Impl* im, float dt) {
         case Kind::Random: {
             if (im->has_blend[i]) {
                 auto& blend = im->blends[i];
-                if (im->node_relevant[i] && im->selector_kinds[i] >= SelectorKind::TdMovement)
+                if (im->selector_kinds[i] == SelectorKind::TdClimb || im->selector_kinds[i] == SelectorKind::TdBalanceWalk)
+                    update_td_selector(im, i, true);  // no event of these classes chooses the child at once
+                else if (im->node_relevant[i] && im->selector_kinds[i] >= SelectorKind::TdMovement)
                     update_td_selector(im, i, !im->node_just_became_relevant[i]);
                 if (im->node_relevant[i] && !im->turns.empty()) tick_turn(im, ni, dt, w);
                 if (im->selector_kinds[i] == SelectorKind::TdCustomBlend) tick_custom_blend(im, i, dt);
@@ -4728,7 +4740,8 @@ void me_tick_anim_nodes(AnimTreeRuntime::Impl* im, float dt) {
                 // 012117e0: some blends last longer for a slow pawn.
                 if (blend.blend_left > 0.f && im->new_poses && read_bool(node, fields.speed_blend) && read_int(node, fields.active_child)) {
                     const auto v = get_vec(im->owner, "Velocity");
-                    step *= std::clamp(std::sqrt(v.x * v.x + v.y * v.y) * .01f, .1f, 1.f);
+                    const float speed = float(std::sqrt(double(v.x) * v.x + double(v.y) * v.y));
+                    step *= std::clamp(speed * .01f, .1f, 1.f);
                 }
                 me_step_linear_blend(node, blend, step, fields);
                 if (im->node_relevant[i]) {

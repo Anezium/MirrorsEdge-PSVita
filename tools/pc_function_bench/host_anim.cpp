@@ -67,6 +67,50 @@ const pcbench::Register child("child", [](Bench& b) {
     };
 });
 
+// One tick of a node that has weight, by the same walk that ticks a tree. What the PC keeps in the node, ours keeps in the
+// blend beside it. The node had weight before unless `came` is given.
+const pcbench::Register tick("tick_node", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    auto& im = tree->im;
+    im.kinds = {Kind::BlendList};
+    im.child_indices.resize(1);
+    im.child_indices[0].assign(im.children[0].size(), -1);
+    im.root_index = 0;
+    im.tick_order = {{b.object("self"), &tree->fields, 0}};
+    im.tick_place = {0};
+    im.node_just_became_relevant = {0};
+    im.node_tick_tag = {0};
+    im.weight_acc = im.tick_weights = {0.f};
+    im.visit_all();
+    auto* mesh = b.object("mesh");
+    im.tick_tag = prop(mesh, "TickTag");
+    im.pause_anims = prop(mesh, "bPauseAnims");
+    return [&b, tree, mesh] {
+        auto& im = tree->im;
+        auto* node = b.object("self");
+        const auto& f = tree->fields;
+        auto& blend = im.blends[0];
+        blend.reset(blend.child_count, 0);
+        blend.target = read_int(node, f.active_child);
+        blend.blend_left = blend.blend_time = read_float(node, f.blend_left);
+        const auto* children = read_array(node, f.children);
+        const int stride = prop_element_stride(prop_inner(f.children));
+        for (int c = 0; c < blend.child_count; ++c)
+            std::memcpy(&blend.weight[size_t(c)], static_cast<uint8_t*>(children->data) + c * stride + f.child_weight->offset, 4);
+        im.node_relevant = {1};
+        tree->read_owner();
+        im.component = mesh;
+        // The walk writes these on the PC too, around the function that is compared.
+        const float weight = read_float(node, f.weight);
+        const int tag = read_int(node, f.tag), tick = read_int(mesh, im.tick_tag);
+        me_tick_anim_nodes(&im, b.number("dt"));
+        write_float(node, f.weight, weight);
+        write_int(node, f.tag, tag);
+        write_int(mesh, im.tick_tag, tick);
+        me_sync_blend_targets(node, blend, f.targets);
+    };
+});
+
 const pcbench::Register scale("scale_play_rate", [](Bench& b) {
     auto tree = std::make_shared<OneNode>(b);
     return [&b, tree] {

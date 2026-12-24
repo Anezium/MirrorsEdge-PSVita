@@ -124,3 +124,72 @@ ticked('climb', 0x1213850, 0x1213943, 'TdAnimNodeClimb', {'climb': 'TdMove_Climb
         F('pawn.RemoteViewYaw', 'i', -40000, 40000, **YAWS), F('climb.StartTurningAngle', 'i', 0, 20000), F('pawn.LadderType', 'y', 0, 2),
         F('pawn.bClimbDownFast', 'b'), F('pawn.bClimbLeftHand', 'b')], {'pawn.Moves[21]': 'climb'}, 8, 'UTdAnimNodeClimb::TickAnim',
        {0x1206AF0: cast()}, {'pawn.Moves': 22})
+
+
+# One whole tick of a node that has weight: choose the child, start the blend, move it on. The script event of a node that
+# gains weight is not part of the function.
+BLEND = [(0x1210870, 0x121095B), (0x12117E0, 0x121189E), (0xCEE970, 0xCEEA4D), (0xCEDEF0, 0xCEDF3E), (0xCF13A0, 0xCF147E)]
+
+
+def blend_shape(states, children, extra=None):
+    def shape(v, r):
+        n = v['self.ActiveChildIndex'] = r.randrange(children)
+        for c in range(children):
+            v[f'self.TargetWeight[{c}]'] = bits(float(c == n))
+        if not real(v['self.BlendTimeToGo']) > 0:  # a blend that is over has its child at 1
+            v['self.BlendTimeToGo'] = 0
+            for c in range(children):
+                v[f'self.Children[{c}].Weight'] = v[f'self.TargetWeight[{c}]']
+        if states:
+            v.update(zip([f'self.StateMapping[{c}]' for c in range(children - 1)], r.sample(range(states), children - 1)))
+        if extra:
+            extra(v, r)
+    return shape
+
+
+def whole(name, pc, end, cls, code, objects, inputs, refs=None, children=4, states=6, stubs=None, title='', ignored=None, arrays=None,
+          enums=True, extra=None, times=('BlendWeight', 'BlendOutWeight'), **k):
+    kids = range(children)
+    blend = [F('self.BlendTimeToGo', 'f', 0, .8), F('self.ActiveChildIndex', 'i', 0, children - 1, far=False)]
+    blend += [F(f'self.Children[{c}].Weight', 'f', 0, 1, far=False) for c in kids]
+    fixed = [F(f'self.TargetWeight[{c}]', 'f', choices=[0]) for c in kids] + [F(f'self.Children[{c}].Anim', 'r:self', choices=[0]) for c in kids]
+    fixed += [F('self.bPlayActiveChild', 'b', choices=[0]), F('self.bRelevant', 'b', choices=[1])]
+    enum = [F('self.CurrentUsedEnum', 'i', 0, states - 1, far=False), F('self.PreviousUsedEnum', 'i', 0, states - 1, far=False)] if enums else []
+    maps = [F(f'self.StateMapping[{c}]', 'i', 0, states - 1, far=False) for c in range(children - 1)] if enums else []
+    lengths = [F(f'self.{t}[{c}]', 'f', 0, .8, far=False) for t in times for c in range(children - 1)]
+    speed = [F('self.bScaleBlendTimeBySpeed', 'b'), F('pawn.Velocity+0', 'f', -700, 700), F('pawn.Velocity+4', 'f', -700, 700)]
+    outputs = [('self.BlendTimeToGo', 'f'), ('self.ActiveChildIndex', 'i')] + [(f'self.Children[{c}].Weight', 'f') for c in kids]
+    outputs += [(f'self.TargetWeight[{c}]', 'f') for c in kids] + ([('self.CurrentUsedEnum', 'i'), ('self.PreviousUsedEnum', 'i')] if enums and not ignored else [])
+    sizes = {'self.Children': children, 'self.TargetWeight': children, **{f'self.{t}': children - 1 for t in ('BlendWeight', 'BlendOutWeight')}}
+    if enums:
+        sizes['self.StateMapping'] = children - 1
+    case(name, pc, end, k.pop('ours', 'src/core/animtree.cpp:3099'), {'self': cls, 'mesh': 'TdSkeletalMeshComponent', 'pawn': 'TdBotPawn', **objects},
+         [F('dt', 'f', .001, .1, far=False)] + blend + fixed + enum + maps + lengths + speed + list(inputs), outputs, host='tick_node', title=title,
+         args=['dt', 'dt'], host_args=['dt'], refs={'self.TdPawnOwner': 'pawn', 'self.SkelComponent': 'mesh', 'mesh.Owner': 'pawn', **(refs or {})},
+         arrays={**sizes, **(arrays or {})}, elements={'self.Children': CHILD}, code=[*BLEND, *code], stubs={**CASTS, 0x1211470: PAWN, **(stubs or {})},
+         globals={0x2020740: 0, **k.pop('more_globals', {})}, ignored=ignored if ignored is not None else {'self.SavedEnum': 'only the choice of the same tick reads it'},
+         shape=blend_shape(states if enums else 0, children, extra), **k)
+
+
+STATE = (0x12130E0, 0x1213142)
+whole('walking_tick', *STATE, 'TdAnimNodeWalkingState', [ACTIVE, (0x120E470, 0x120E485), (0x120E240, 0x120E249)], {},
+      [F('pawn.CurrentWalkingState', 'y', 0, 6), F('self.bUseCustomBlend', 'b', choices=[0])], title='UTdAnimNodeState::TickAnim')
+whole('wall_tick', *STATE, 'TdAnimNodeAgainstWallState', [ACTIVE, (0x120E450, 0x120E465), (0x120E400, 0x120E435)], {},
+      [F('pawn.AgainstWallState', 'y', 0, 6), F('self.bUseCustomBlend', 'b'), F('pawn.MovementState', 'y', 0, 12)],
+      title='UTdAnimNodeState::TickAnim with UTdAnimNodeAgainstWallState::GetBlendValue')
+MOVES = {f'move{n}': 'TdMove:TdMove_Walking' for n in range(6)}
+whole('movement_tick', *STATE, 'TdAnimNodeMovementState', [(0x1210D40, 0x1210DC5), (0x1210DD0, 0x1210E42)], MOVES,
+      [F('self.bUseCustomBlend', 'b'), F('self.bUseOldState', 'b'), F('pawn.OldMovementState', 'y', 0, 6), F('pawn.AnimationMovementState', 'y', 0, 6),
+       F('pawn.MovementState', 'y', 0, 6)] + [F(f'{m}.AnimBlendTime', 'f', 0, .5, far=False) for m in MOVES],
+      {f'pawn.Moves[{n}]': f'move{n}' for n in range(6)}, title='UTdAnimNodeState::TickAnim with UTdAnimNodeMovementState::GetBlendValue',
+      arrays={'pawn.Moves': 6})
+whole('aim_node_tick', *STATE, 'TdAnimNodeAimNodeState', [(0x1211110, 0x1211188), (0x1211190, 0x12111C5), (0x120CF70, 0x120CF90)], MIND,
+      [F('self.bUseCustomBlend', 'b'), F('pawn.myAnimationController', 'r:anim'), F('anim.AimState', 'y', 0, 6), F('anim.AimStateBlendValue', 'f', 0, .5, far=False),
+       F('self.SavedEnum', 'i', choices=[0])],
+      title='UTdAnimNodeState::TickAnim with UTdAnimNodeAimNodeState::GetBlendValue',
+      ignored={f'self.{n}UsedEnum': 'nothing reads it in this class' for n in ('Current', 'Previous')})
+whole('switch_tick', 0x1213210, 0x12132A8, 'TdAnimNodeIsInCoverSwitch', [SWITCH, (0x12111D0, 0x1211212), (0x120CFF0, 0x120CFFC), (0x1210020, 0x12100AA)], MIND,
+      [F('pawn.myAnimationController', 'r:anim'), F('anim.bIsInCover', 'b'), F('pawn.bDyingFromCover', 'b')], children=2, enums=False,
+      stubs={0x11090D0: Stub('find the event StateSwitched', 3, lambda m, this, args: 0), 0x114AB80: Stub('run it', 3, lambda m, this, args: 0)},
+      title='UTdAnimNodeSwitch::TickAnim', ignored={}, more_globals={0x2055850: 0, 0x2055854: 0},
+      note='the script event StateSwitched is not sent by ours; only TdAnimNodeIsReloadingSwitch gives it a body, and no tree of chapters 0 and 1 has that node')
