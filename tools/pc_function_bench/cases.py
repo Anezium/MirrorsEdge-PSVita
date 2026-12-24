@@ -110,11 +110,14 @@ case('regenerate_health', 0x12B18F0, 0x12B1A33, 'src/core/me_player.cpp:235', {'
 SPEEDS = [F('self.ASFilterTime', 'f', .5, 2, far=False), F('self.ASPollSlots', 'i', choices=[13]), F('self.ASSlotPointer', 'i', 0, 12, far=False)] + \
     [F(f'self.ASTimeData[{n}]', 'f', .01, .2, far=False) for n in range(13)] + [F(f'self.ASDistanceData[{n}]', 'f', 0, 120, far=False) for n in range(13)]
 case('update_leaning', 0x1236220, 0x12362E0, 'src/core/me_sp01.cpp:232', {'self': 'TdBotPawn'},
-     [F('dt', 'f', .001, .1), F('self.OldYaw', 'i', -70000, 70000, edges=[32768, -32768]), F('self.Rotation+4', 'i', -70000, 70000),
-      F('self.AnimationRunSpeed', 'f', 100, 600), F('self.RotationSpeedForMaxLean', 'f', 1, 200000)] + SPEEDS,
+     [F('dt', 'f', .001, .1, far=False), F('self.OldYaw', 'i', -70000, 70000, edges=[32768, -32768]), F('self.Rotation+4', 'i', -70000, 70000),
+      F('self.AnimationRunSpeed', 'f', 100, 600, far=False),
+      F('self.RotationSpeedForMaxLean', 'f', 1, 200000, far=False)] + SPEEDS,
      [('self.OldYaw', 'i'), ('self.CurveSteepness', 'f')],
      title='ATdBotPawn::UpdateLeaning', args=['dt'], host='native:UpdateLeaning', code=[(0x12BA620, 0x12BA829)],
-     arrays={'self.ASTimeData': 13, 'self.ASDistanceData': 13}, note='covers the second copy of average_speed, me_sp01.cpp:198')
+     arrays={'self.ASTimeData': 13, 'self.ASDistanceData': 13}, near={'self.CurveSteepness': 2e-7},
+     note='covers the second copy of average_speed, me_sp01.cpp:198. Ours rounds each step to a float. A time, a run speed or a turn '
+          'for the full lean of 0 or less, not in the game, gives no lean in ours and the PC divides')
 
 MOVES = {f'move{n}': 'TdMove:TdMove_Walking' for n in range(3)}
 PENALTIES = [F(f'move{n}.AiAimOneShotPenalty', 'f', 0, 300) for n in range(3)]
