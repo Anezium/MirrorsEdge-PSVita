@@ -3,7 +3,7 @@ title: The walk of one tick, piece by piece
 kind: rule
 scope: game
 status: host-proven
-commits: [pending]
+commits: [cc301b7b]
 files: [src/core/movement.cpp, tools/pc_function_bench/cases_walk.py, tools/pc_function_bench/host_movement.cpp]
 games: [Mirror's Edge]
 ---
