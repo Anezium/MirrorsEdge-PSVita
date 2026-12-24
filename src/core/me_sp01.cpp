@@ -2101,6 +2101,8 @@ bool Session::resume_checkpoint(const std::string& name, std::string& error) {
         error = "Unsupported story checkpoint levels";
         return false;
     }
+    // The PC opens the map again here. A reload after a death stays in its world and keeps the time.
+    w.restart_clock();
     streaming->settle_for_restore();
     Levels outgoing;
     for (const auto& level : chapter_->sublevels)
@@ -2148,6 +2150,7 @@ bool Session::advance_to_playable_start(std::string& error) {
     for (int i = 0; i < 120; ++i) {
         if (!tick(pad) || streaming->stats().failed || streaming->stats().tags_failed) break;
         if (active_checkpoint() != chapter_->playable_checkpoint || scene.collision.level(chapter_->intro_level)) continue;
+        w.restart_clock();
         script_levels_fresh_ = true;
         const bool reset = reload_last_checkpoint();
         script_levels_fresh_ = false;

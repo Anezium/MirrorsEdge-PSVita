@@ -265,6 +265,8 @@ public:
     const CheckpointSnapshot* checkpoint_boot = nullptr; // startup only
     bool checkpoint_available = false;
     void restore_checkpoint_clock(int frame, double seconds);
+    // A map that opens starts at zero: the PC clears the three clocks in UWorld::BeginPlay (0x00b885d0).
+    void restart_clock() { restore_checkpoint_clock(frame_, 0.); }
     double time() const { return time_; }
     int frame() const { return frame_; }
     const StateFrame* script_state(const Object* o) const { return vm_.current_state_frame(o); }
