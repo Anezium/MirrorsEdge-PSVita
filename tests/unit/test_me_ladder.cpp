@@ -828,6 +828,13 @@ TEST(me_ladder_flight_12037_contact_mix) {
             if (frame == hz * 5 / 2) {
                 LadderRun run{story.scene, world, game.pawn, game.player_controller, hz, nullptr, {}};
                 run.start(ladder, 55, 0, 11330, 0, false);
+                // This puts her there in one tick. The spring that leans her view in a
+                // turn would still roll her ears at the first contact.
+                auto* tree = animtree_runtime_for_object(world, world.get_object(game.pawn, "CustomFullBodyNode1p"));
+                auto* spring = tree ? tree->find_skel_control(names().make("CameraRoll")) : nullptr;
+                if (!spring) throw std::runtime_error("no spring of the view");
+                const int32_t yaw = int16_t(world.get_rot(game.player_controller, "Rotation").yaw);
+                std::memcpy(spring->props + world.prop_of(spring, "LazyRotation")->offset, &yaw, sizeof yaw);
                 pad.ly = 0;
             }
             audio->clear_trace();
