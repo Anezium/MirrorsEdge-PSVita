@@ -904,6 +904,8 @@ int main() {
     constexpr const char* log_path = AMR_VITA_DATA_ROOT "/boot.log";
     FILE* file = log_inline ? std::fopen(log_path, "a") : amr::open_card_log(log_path, "a");
     if (!file) return 1;
+    const bool log_lines = sceIoGetstat(AMR_VITA_DATA_ROOT "/log_lines.flag", &log_stat) == 0;
+    if (log_lines) amr::card_log_gather_ms = 0;  // each line to the card at once
     static char log_buffer[16384];
     if (log_inline) std::setvbuf(file, log_buffer, _IOFBF, sizeof log_buffer);
     else amr::keep_last_lines(file);
@@ -1077,7 +1079,7 @@ int main() {
         amr::leave_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/leave_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME leave_slow=%d\n", amr::leave_slow);
         amr::me_save_inline = sceIoGetstat(AMR_VITA_DATA_ROOT "/save_inline.flag", &mode_stat) == 0;
-        std::fprintf(file, "ME save_inline=%d log_inline=%d log_wait=%d\n", amr::me_save_inline, log_inline, log_wait);
+        std::fprintf(file, "ME save_inline=%d log_inline=%d log_wait=%d log_lines=%d\n", amr::me_save_inline, log_inline, log_wait, log_lines);
         amr::collect_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/collect_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME collect_slow=%d\n", amr::collect_slow);
         amr::dead_sounds_stay = sceIoGetstat(AMR_VITA_DATA_ROOT "/dead_sounds_stay.flag", &mode_stat) == 0;

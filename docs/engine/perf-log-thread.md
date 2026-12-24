@@ -24,6 +24,9 @@ are printed between stages and when an error ends the program. `fclose` waits fo
 An exception that nobody catches and an abort write the last lines before the program ends (`keep_last_lines`). A fault of
 the processor ends it without a word.
 
+Lines are gathered. The first one waits up to 250 ms for more (`card_log_gather_ms`), then all go to the card in one write.
+The wait ends early when 16 KB have come, when another job such as a save is posted, and when somebody waits for the card.
+
 ## Why it is safe
 Lines keep their order: one lock orders the prints, one thread writes. If the card stops, the game waits once 1 MB is
 pending, instead of filling the memory.
@@ -31,6 +34,10 @@ pending, instead of filling the memory.
 ## Proof
 `card_log_prints_without_the_card_and_loses_no_line`: 3,000 lines, one of 5,000 characters and one without an end are
 printed while the card is held. Nothing is on the card then, and the whole text after.
+
+`card_log_gathers_lines_and_never_keeps_them`: two lines stay off the card while the wait lasts. A wait for the card, a job, a
+full block, the time and `fclose` each bring them there. `card_log_keeps_the_last_lines_of_a_program_that_dies` sets the wait
+to 60 seconds: an abort and an exception, on the game thread and on another one, still leave the last line on the card.
 
 ## Gain
 Host: not measured. COMPUTED from the record: up to 6 to 8 ms of frame 1687.
@@ -57,7 +64,9 @@ The tick pays 0.27 ms in the median for the two changes. The time on screen does
 handed over line by line and `CardLog::write` empties its buffer to the card each time, where the old way wrote 16 KB at a
 time. To be tested alone, with its own arm.
 
+The gathering is not measured yet. `log_lines.flag` sends each line at once, as in trial 12.
+
 ## Limits and reuse
 `log_inline.flag` brings back the old way. If the console kills the program, the lines that the thread has not written are
-lost. Before, up to 16 KB were. The table `flight.tsv` of an automatic run is still written on the game thread, by trial
+lost: those of the last 250 ms at most. Before, up to 16 KB were. To hunt a fault of the processor use `log_wait.flag`. The table `flight.tsv` of an automatic run is still written on the game thread, by trial
 builds only.

@@ -58,11 +58,11 @@ bool CardWriter::start() {
     return started_ = true;
 }
 
-void CardWriter::post(Job job) {
+void CardWriter::post(Job job, unsigned later_ms) {
     sync_.lock();
     const bool ready = start();
     if (ready) {
-        jobs_.push_back(std::move(job));
+        jobs_.push_back({std::move(job), later_ms ? engine_clock_us() + uint64_t(later_ms) * 1000 : 0});
         ++posted_;
     }
     sync_.unlock();
@@ -74,6 +74,8 @@ bool CardWriter::wait(unsigned limit_ms) {
     const auto end = engine_clock_us() + uint64_t(limit_ms) * 1000;
     sync_.lock();
     const uint64_t last = posted_;
+    awaited_ = last;
+    if (ended_ < last) sync_.signal();
     while (ended_ < last && engine_clock_us() < end) sync_.wait_releasing(true, true);
     const bool done = ended_ >= last;
     sync_.unlock();
@@ -83,10 +85,18 @@ bool CardWriter::wait(unsigned limit_ms) {
 void CardWriter::run() {
     sync_.lock();
     for (;;) {
-        while (jobs_.empty() && !closing_) sync_.wait_releasing();
+        while (!closing_) {
+            if (jobs_.empty()) {
+                sync_.wait_releasing();
+                continue;
+            }
+            const uint64_t due = jobs_.front().due_us, now = due ? engine_clock_us() : 0;
+            if (now >= due || jobs_.size() > 1 || awaited_ > ended_) break;
+            sync_.wait_releasing(false, true, unsigned(due - now));
+        }
         if (jobs_.empty()) break;
         {
-            Job job = std::move(jobs_.front());
+            Job job = std::move(jobs_.front().job);
             jobs_.pop_front();
             sync_.unlock();
             try { job(); } catch (const std::exception&) {}  // a job reports its own failures
@@ -106,19 +116,23 @@ public:
     ~CardLog() { std::fclose(card_); }
 
     bool print(const char* text, size_t size) {
-        bool first = false, full = false;
+        bool first = false, block = false, full = false;
         sync_.lock();
         try {
             waiting_.append(text, size);
             first = !posted_;
             posted_ = true;
+            block = !blocked_ && waiting_.size() >= kBlock;
+            blocked_ |= block;
             full = waiting_.size() > kMost;
         } catch (const std::exception&) {
             sync_.unlock();
             return false;
         }
         sync_.unlock();
-        if (first) CardWriter::shared().post([this] { write(); });
+        // A second job behind the first ends its wait.
+        if (first) CardWriter::shared().post([this] { write(); }, block ? 0 : card_log_gather_ms);
+        if (block && !first) CardWriter::shared().post([] {});
         // A card that stopped must not fill the memory.
         if (full) CardWriter::shared().wait(kCloseMs);
         return true;
@@ -131,13 +145,13 @@ public:
     }
 
 private:
-    static constexpr size_t kMost = 1 << 20;
+    static constexpr size_t kBlock = 16 << 10, kMost = 1 << 20;
     static constexpr unsigned kCloseMs = 10000;
     void write() {
         sync_.lock();
         writing_.clear();
         writing_.swap(waiting_);
-        posted_ = false;
+        posted_ = blocked_ = false;
         sync_.unlock();
         std::fwrite(writing_.data(), 1, writing_.size(), card_);
         std::fflush(card_);
@@ -145,7 +159,7 @@ private:
     std::FILE* card_;
     WorkerSync sync_{true};
     std::string waiting_, writing_;
-    bool posted_ = false;
+    bool posted_ = false, blocked_ = false;
 };
 }  // namespace
 
