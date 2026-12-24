@@ -1460,6 +1460,8 @@ struct AnimTreeRuntime::Impl {
     Property* anim_groups = nullptr;
     Property* group_name = nullptr;
     Property* group_rate = nullptr;
+    Property* group_synch = nullptr;
+    Property* group_notify = nullptr;
     int group_stride = 0;
     // Stream the node and class binding in the original topological order.
     struct TickEntry {
@@ -2464,6 +2466,8 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
                 im->anim_groups = groups;
                 im->group_name = st->find_prop(names().make("GroupName"));
                 im->group_rate = st->find_prop(names().make("RateScale"));
+                im->group_synch = st->find_prop(names().make("SynchMaster"));
+                im->group_notify = st->find_prop(names().make("NotifyMaster"));
                 im->group_stride = prop_element_stride(inner);
             }
         }
@@ -4255,13 +4259,59 @@ float group_place(double place) {
     return part < 0.f ? part + 1.f : part;
 }
 
+// 00CEEDB0: the clip a group follows and the clip that may fire its marks. Both stay from tick to tick; another
+// member takes the place only with a larger weight, so two clips of the same weight never swap.
+std::pair<int, int> group_masters(AnimTreeRuntime::Impl* im, const std::vector<int>& members, uint8_t* row) {
+    const auto fields = [im](int ni) -> const auto& { return *im->node_props[size_t(ni)].tick; };
+    const auto flag = [&](int ni, const auto& bit, bool preset = false) {
+        return read_bool(im->nodes[size_t(ni)], bit, preset);
+    };
+    const auto plays = [im](int ni) { return im->node_relevant[size_t(ni)] && sequence_for_node(im, ni); };
+    const auto weight = [im](int ni) { return ni < 0 ? 0.f : im->tick_weights[size_t(ni)]; };
+    const auto kept = [&](Property* place) {
+        Object* node = nullptr;
+        std::memcpy(&node, row + place->offset, sizeof node);
+        for (int ni : members)
+            if (node && im->nodes[size_t(ni)] == node) return plays(ni) ? ni : -1;
+        return -1;
+    };
+    const auto keep = [&](Property* place, int ni) {
+        Object* node = ni < 0 ? nullptr : im->nodes[size_t(ni)];
+        std::memcpy(row + place->offset, &node, sizeof node);
+        if (node) note_reference(im->tree_root, node);
+    };
+    int synch = kept(im->group_synch), notify = kept(im->group_notify);
+    if (synch >= 0 && (flag(synch, fields(synch).force_slave) || !flag(synch, fields(synch).synchronize, true))) synch = -1;
+    if (notify >= 0 && flag(notify, fields(notify).no_notifies)) notify = -1;
+
+    constexpr float kFull = 0.9999899864196777f;  // 01C555F8
+    if (synch < 0 || notify < 0 || weight(synch) < kFull || weight(notify) < kFull ||
+        !flag(synch, fields(synch).force_master)) {
+        int forced = -1;
+        for (int ni : members) {
+            if (!plays(ni)) continue;
+            const auto& f = fields(ni);
+            const float w = weight(ni);
+            if (flag(ni, f.synchronize, true)) {
+                if (w > weight(forced) && flag(ni, f.force_master)) forced = ni;
+                if (w > weight(synch) && !flag(ni, f.force_slave)) synch = ni;
+            }
+            if (w > weight(notify) && !flag(ni, f.no_notifies)) notify = ni;
+        }
+        if (forced >= 0) synch = forced;
+    }
+    keep(im->group_synch, synch);
+    keep(im->group_notify, notify);
+    return {synch, notify};
+}
+
 // UAnimTree::UpdateAnimGroups (PC 0x00cf17f0).
 void me_tick_anim_groups(AnimTreeRuntime::Impl* im, float dt) {
     if (read_bool(im->component, im->pause_anims)) return;
     ScriptArray* groups = read_array(im->tree_root, im->anim_groups);
     Property* p_name = im->group_name;
     Property* p_rate = im->group_rate;
-    if (!groups || !groups->data || groups->num <= 0 || !p_name || !p_rate) return;
+    if (!groups || !groups->data || groups->num <= 0 || !p_name || !p_rate || !im->group_synch || !im->group_notify) return;
     const int stride = im->group_stride;
     const float global_scale = read_float(im->component, im->global_scale, 1.f);
     const bool allow_notifies = !read_bool(im->component, im->use_raw);
@@ -4270,7 +4320,7 @@ void me_tick_anim_groups(AnimTreeRuntime::Impl* im, float dt) {
     std::vector<int> members;
     members.swap(im->group_members);  // Keep the scratch buffer local across callbacks.
     for (int g = 0; g < groups->num; ++g) {
-        const uint8_t* row = static_cast<const uint8_t*>(groups->data) + size_t(g) * stride;
+        uint8_t* row = static_cast<uint8_t*>(groups->data) + size_t(g) * stride;
         Name group_name;
         float group_rate = 1.f;
         std::memcpy(&group_name, row + p_name->offset, sizeof group_name);
@@ -4284,32 +4334,7 @@ void me_tick_anim_groups(AnimTreeRuntime::Impl* im, float dt) {
         }
         if (members.empty()) continue;
 
-        int synch_master = -1;
-        float best_synch_w = -1.f;
-        bool best_forced = false;
-        int notify_master = -1;
-        float best_notify_w = -1.f;
-        for (int ni : members) {
-            Object* node = im->nodes[size_t(ni)];
-            const auto& fields = *im->node_props[size_t(ni)].tick;
-            if (!im->node_relevant[size_t(ni)]) continue;
-            const float w = im->tick_weights[size_t(ni)];
-            if (w > best_notify_w) {
-                best_notify_w = w;
-                notify_master = ni;
-            }
-            Object* q = sequence_for_node(im, ni);
-            if (!q || !(me_seq_length(im, ni, q) > 0.f)) continue;
-            if (!read_bool(node, fields.synchronize, true) || read_bool(node, fields.force_slave)) continue;
-            const bool forced = read_bool(node, fields.force_master);
-            if (synch_master < 0 || (forced && !best_forced) ||
-                (forced == best_forced && w > best_synch_w)) {
-                synch_master = ni;
-                best_synch_w = w;
-                best_forced = forced;
-            }
-        }
-
+        const auto [synch_master, notify_master] = group_masters(im, members, row);
         const float group_scale = (global_scale * group_rate) * dt;
         if (synch_master < 0) {
             for (int ni : members) {
@@ -4338,16 +4363,11 @@ void me_tick_anim_groups(AnimTreeRuntime::Impl* im, float dt) {
         ms.time = read_float(mnode, master_fields.time, ms.time);
         ms.prev_time = ms.time;
         write_float(mnode, master_fields.previous, ms.prev_time);
-        float master_delta = 0.f;
-        if (ms.playing) {
-            if (Object* mq = sequence_for_node(im, synch_master)) {
-                master_delta = (read_float(mq, im->node_props[size_t(synch_master)].clip->rate, 1.f) *
-                                read_float(mnode, master_fields.rate, 1.f)) * group_scale;
-                me_advance_by(im, synch_master, master_delta, dt,
-                              allow_notifies && synch_master == notify_master);
-            }
-        }
         Object* mq = sequence_for_node(im, synch_master);
+        const float master_delta = (read_float(mq, im->node_props[size_t(synch_master)].clip->rate, 1.f) *
+                                    read_float(mnode, master_fields.rate, 1.f)) * group_scale;
+        if (ms.playing) me_advance_by(im, synch_master, master_delta, dt, allow_notifies && synch_master == notify_master);
+        mq = sequence_for_node(im, synch_master);
         const float mlen = mq ? me_seq_length(im, synch_master, mq) : 0.f;
         const float mtime = read_float(mnode, master_fields.time, ms.time);
         const float phase =

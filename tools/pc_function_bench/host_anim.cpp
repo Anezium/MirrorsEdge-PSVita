@@ -344,6 +344,8 @@ const pcbench::Register groups("group_tick", [](Bench& b) {
     const auto* type = prop_struct_type(row);
     im.group_name = type->find_prop(names().make("GroupName"));
     im.group_rate = type->find_prop(names().make("RateScale"));
+    im.group_synch = type->find_prop(names().make("SynchMaster"));
+    im.group_notify = type->find_prop(names().make("NotifyMaster"));
     im.group_stride = prop_element_stride(row);
     im.tick_sequences = {1, 2, 3};
     return [&b, tree] {
