@@ -117,7 +117,9 @@ Without delays the game is the same with and without it, tick by tick. The displ
 sixth and of the seventh zone already have their places side by side. The console has not played it.
 
 ## Limits and reuse
-A row can end with `trial`: `ahead_trial_off.flag` (`ME_AHEAD_TRIAL_OFF`) leaves it out, so that a trial compares the two.
+A row can end with `trial`. It is followed only with `ahead_trial.flag` (`ME_AHEAD_TRIAL`). `Escape_St1` before the second lift is
+such a row: it stays off until the Vita has shown its gain and the memory that is free while the level waits. The host cannot
+tell that memory.
 
 The figures of the model come from two plays of one route. The hints are for the way through Flight without a detour: a
 player who runs a shorter way can still meet a wait. For another chapter, write hints whose trigger is visible at least
