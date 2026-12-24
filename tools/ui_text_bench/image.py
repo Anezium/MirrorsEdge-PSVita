@@ -13,6 +13,7 @@ NAMES = {'I': 'picture 0xC250C0, 0xC1FA70, 0xC24A90, 0xC24510', 'F': 'fade 0xC8F
          'G': 'draw of a slider 0xC5C480, option button 0x0126A7F0, image 0xC5B4F0, button 0xC5B630, label 0xC5B350, label button 0xC5B7A0',
          'V': 'value of a slider 0xC57100, 0xC5C3B0, its keys 0xC849E0', 'N': 'choice of an option button 0x0126C1F0, C220, C260, C2C0, the choice it takes 0x01273210, the state of its arrows 0x0126AAD0',
          'O': 'keys of an option button 0x0126E060, its arrows 0x012681C0, its rows 0x0126AA10, its value 0x0126C330',
+         'A': 'a colour, an opacity or an alignment given by a script 0xC8DAC0, 0xC92500, 0xC8DAF0, 0xC92530, 0xC8DC10',
          'E': 'slow start and end 0x011B3B80'}
 LOCAL = pathlib.Path('E:/PSVita/Mirrors-Edge/MirrorsEdge-Data/game/TdGame/Localization')
 # UICombinedStyleData and the two UIStyleOverride: offset, kind of value. f float, i 32 bits, b byte.
@@ -250,6 +251,25 @@ class Bench:
             return self.run_choice(c)
         if c[0] == 'O':
             return self.run_option(c)
+        if c[0] == 'A':
+            _, which, picture, own, new, down, align = c
+            if not hasattr(self, 'custom'):
+                self.custom = True
+                for a in (0xC8D960, 0xC8F770):  # the component takes its style again
+                    pc.answer(a, 0, lambda a: self.log.append('1') or 0, 0)
+            self.log, at = [], pc.alloc(0x200)
+            place = at + (0x80 if picture else 0xF4)
+            pc.write(place, '<4ff', *own[:5])
+            pc.write(place + 0x1C, '<I', own[5])
+            pc.write(place + 0x28, '<2B', *own[6:8])
+            pc.write(place + 0x44, '<I', own[8])
+            if which == 0:
+                pc.call(0xC92500 if picture else 0xC8DAC0, at, *new)
+            elif which == 1:
+                pc.call(0xC92530 if picture else 0xC8DAF0, at, new[0])
+            else:
+                pc.call(0xC8DC10, at, down, align)
+            return ' '.join([str(len(self.log)), *['%08x' % v for v in pc.read(place, '<5I')], *[str(pc.read(place + o, k)) for o, k in ((0x1C, '<I'), (0x28, '<B'), (0x29, '<B'), (0x44, '<I'))]])
         if c[0] == 'E':
             # The values of the script come one by one from the reader of a code byte.
             frame, out, left = pc.alloc(0x40), pc.alloc(16), list(c[1:])
@@ -327,6 +347,12 @@ def cases(rows, seed):
             yield ('O', r.randint(0, 3), r.choice([0, 0, 1, 2, 2]), r.randint(0, 1), r.randint(0, 1), now, r.choice([now, span(0, 99)]),
                    span(1, 90), r.randint(0, 12), r.randint(0, 1), r.getrandbits(12), r.randint(-2, 13))
             continue
+        if i % 40 == 0:
+            own = [r.choice([0., .5, 1.]) for _ in range(5)] + [r.randint(0, 7), r.randint(0, 3), r.randint(0, 3), r.randint(0, 255)]
+            which = r.randint(0, 2)
+            new = [r.choice([0., .5, 1.]) for _ in 'rgba'] if r.randint(0, 1) else own[:4] if which == 0 else [own[4]] * 4
+            yield 'A', which, r.randint(0, 1) if which < 2 else 0, own, new, r.randint(0, 2), r.randint(0, 5)
+            continue
         if i % 10 == 0:
             yield 'E', span(-2, 2), span(-2, 2), r.choice([0., 1., r.uniform(-.1, 1.1)])
             continue
@@ -358,6 +384,9 @@ def line(c):
         return ' '.join(map(str, c))
     if c[0] == 'O':
         return ' '.join(['O', *map(str, c[1:5]), *map(bits, c[5:8]), *map(str, c[8:])])
+    if c[0] == 'A':
+        _, which, picture, own, new, down, align = c
+        return ' '.join(['A', str(which), str(picture), *map(bits, own[:5]), *map(str, own[5:]), *map(bits, new), str(down), str(align)])
     if c[0] == 'E':
         return ' '.join(['E', *map(bits, c[1:])])
     if c[0] in 'GV':

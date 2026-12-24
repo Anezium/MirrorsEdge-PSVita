@@ -1,5 +1,7 @@
 #include "core/ui/widget_style.h"
 
+#include <algorithm>
+
 namespace amr::ui {
 namespace {
 
@@ -41,6 +43,26 @@ void customize(const ImageOverride& own, StyleValue& s) {
         s.image_adjust[i] = own.formatting[i].type;
         s.image_align[i] = own.formatting[i].align;
     }
+}
+
+bool set_opacity(StyleOverride& own, float value) {
+    if ((own.flags & 2) && own.opacity == value) return false;
+    own.opacity = value;
+    own.flags |= 2;
+    return true;
+}
+bool set_color(StyleOverride& own, const float (&color)[4]) {
+    if ((own.flags & 1) && std::equal(color, color + 4, own.color)) return false;
+    std::copy(color, color + 4, own.color);
+    own.flags |= 1;
+    return true;
+}
+bool set_alignment(TextOverride& own, int down, uint8_t align) {
+    if (down < 0 || down > 1 || align > 3) return false;  // 0x00c8dc10
+    if ((own.set & 4) && own.align[down] == align) return false;
+    own.align[down] = align;
+    own.set |= 4;
+    return true;
 }
 
 }  // namespace amr::ui

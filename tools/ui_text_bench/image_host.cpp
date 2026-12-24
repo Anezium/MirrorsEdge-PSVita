@@ -105,6 +105,21 @@ int main() {
             else std::printf("- - %d ", n[0]);
             for (const bool more : {option_has_previous(n[0], n[1], wrap), option_has_next(n[0], n[1], wrap)})
                 std::printf("%d ", int(option_arrow(more, focused != 0)));
+        } else if (kind == "A") {
+            TextOverride own{};
+            std::cin >> n[0] >> n[1];
+            for (float& v : own.color) v = number();
+            own.opacity = number();
+            std::cin >> own.flags >> n[2] >> n[3] >> own.set;
+            own.align[0] = uint8_t(n[2]), own.align[1] = uint8_t(n[3]);
+            float color[4];
+            for (float& v : color) v = number();
+            std::cin >> n[2] >> n[3];
+            const bool other = n[0] == 0 ? set_color(own, color) : n[0] == 1 ? set_opacity(own, color[0]) : set_alignment(own, n[2], uint8_t(n[3]));
+            std::printf("%d ", other);
+            for (float v : own.color) put(v);
+            put(own.opacity);
+            std::printf("%u %d %d %u ", own.flags, own.align[0], own.align[1], own.set);
         } else if (kind == "E") {
             const float a = number(), b = number(), t = number();
             put(cosine_blend(a, b, t));

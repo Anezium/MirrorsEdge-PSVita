@@ -10,6 +10,8 @@
 // the focus, the native functions that are missing and the script errors.
 //   amr_me_ui <dir> drive <Package.Scene> <seed> <orders>
 // writes random orders to the widgets and what they did, for tools/ui_tree_bench.
+//   amr_me_ui <dir> widgets <seed> <count>
+// calls the functions of random widgets and lists what they ask, for tools/ui_tree_bench/widgets.py.
 // With ME_PICTURE=<file.ppm> it draws them too, and lists every quad. ME_GAME is then the folder of the PC game,
 // ME_TIME the clock of the renderer in seconds, ME_FRAMES the number of updates before the keys, and again before the drawing.
 #include <algorithm>
@@ -34,6 +36,7 @@
 #include "core/vm.h"
 #include "core/world.h"
 #include "host/ui_action_bench.h"
+#include "host/ui_widget_bench.h"
 #include "host/ui_picture.h"
 
 using namespace amr;
@@ -987,7 +990,8 @@ int wires(Linker& linker, const std::vector<std::string>& types) {
 int main(int argc, char** argv) {
     const std::string command = argc > 3 ? argv[2] : "";
     if (command != "reach" && command != "wires" && !((command == "places" || command == "open" || command == "press") && argc > 5) &&
-        !(command == "drive" && argc > 5) && !((command == "anim" || command == "sequences" || command == "stack" || command == "actions") && argc > 4)) {
+        !(command == "drive" && argc > 5) && !((command == "anim" || command == "sequences" || command == "stack" || command == "actions" || command == "widgets") &&
+          argc > 4)) {
         std::fprintf(stderr, "usage: %s <dir> reach <Package.Scene>...\n"
                              "       %s <dir> places|open <width> <height> <Package.Scene>...\n"
                              "       %s <dir> drive <Package.Scene> <seed> <orders>\n"
@@ -1034,6 +1038,8 @@ int main(int argc, char** argv) {
     if (command == "stack") return stack(linker, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
     if (command == "actions")
         return ui_action_bench(linker, config, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
+    if (command == "widgets")
+        return ui_widget_bench(linker, config, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
     if (command == "sequences")
         return sequences(linker, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
     if (command == "anim") return animate(linker, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));

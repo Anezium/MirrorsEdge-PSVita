@@ -36,4 +36,9 @@ struct ImageOverride : StyleOverride {
 void customize(const TextOverride& own, StyleValue& style);   // 0xC8D870
 void customize(const ImageOverride& own, StyleValue& style);  // 0xC8D5C0
 
+// 0x00c42ba0, 0x00c42b10, 0x00c42df0. True when the component has another look then.
+bool set_opacity(StyleOverride& own, float value);
+bool set_color(StyleOverride& own, const float (&color)[4]);
+bool set_alignment(TextOverride& own, int down, uint8_t align);
+
 }  // namespace amr::ui

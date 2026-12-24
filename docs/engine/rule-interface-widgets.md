@@ -4,7 +4,7 @@ kind: rule
 scope: engine
 status: host-proven
 commits: [b300ee0b, 7ba16eba, b0414e89, 0470237d, 5a0de269, 9093390f, faa4d22b]
-files: [src/core/ui/widget_column.cpp, src/core/ui/widget_choice.cpp, src/core/instance.cpp, src/core/ui/widget_objects.h, src/core/ui/widget_objects.cpp, src/core/ui/widget_controls.cpp, src/host/ui_picture.cpp, src/core/texture.cpp, src/core/ui/base_scene.cpp, src/core/ui/widget_values.cpp, src/core/ui/runtime.cpp, tools/ui_text_bench/scene.py]
+files: [src/core/ui/widget_column.cpp, src/core/ui/widget_choice.cpp, src/core/instance.cpp, src/core/ui/widget_objects.h, src/core/ui/widget_objects.cpp, src/core/ui/widget_controls.cpp, src/host/ui_picture.cpp, src/core/texture.cpp, src/core/ui/base_scene.cpp, src/core/ui/widget_values.cpp, src/core/ui/runtime.cpp, tools/ui_text_bench/scene.py, src/core/ui/widget_style.cpp, src/core/ui/draw_batches.h, src/core/ui/draw_batches.cpp, src/host/ui_widget_bench.cpp, tools/ui_tree_bench/widgets.py, tools/ui_text_bench/image.py]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -33,6 +33,13 @@ The rules of texts, pictures and styles existed as functions on numbers. No obje
   0x012681C0, keys 0x0126E060, save 0x01270530, refresh 0x01273140) and the slider (GetValue 0xC57100, SetValue 0xC5C3B0, refresh
   0xC6DA80, save 0xC688A0), with their natives.
 - The picture of the host writes the colours as the PC does (0x01047E30): texel read as sRGB, times the colour, power 1/2.2.
+- `SetColor`, `SetOpacity`, `SetAlignment` of the components and the functions of the widgets that use them (`widget_style`).
+- Found by running the PC functions beside ours: names in a store compare without case (0x45ADD0); a material counts as 272x272
+  (0x00D5F530); the button bar wears `TdImageButtonBarBackground` (0x01268600), its red band was missing; a clamp region that
+  is switched on asks for a new layout; an unknown field shows nothing, not its markup; a range inside a text prints as a number;
+  UIEvent_SliderValueChanged gets its value; the option button reads `Field.CellTag` only when the first read fails.
+- `draw_batches`: the list of rectangles as few draws, grouped by texture where the order allows it, with the colour per vertex.
+  The host tests it; nothing draws with it on the console yet.
 - A structure of the interface that a package saves in part keeps the other members of its class (`keeps_inherited_fields`). The
   slider of the mouse had lost its step of 1 and did not move.
 
@@ -53,9 +60,16 @@ The style given to a text is the input here: rule-interface-styles proves that o
 MEASURED, columns: `tools/ui_text_bench/column.py`, 2,000 pixels against the three compiled programs of the material found in the
 game's shader file: at most 1.6e-5 on the masks and 1e-7 on the colour.
 MEASURED, option button and slider: `image.py`, 6,000 random cases, the same bit for bit for the rows, keys, arrows and values, GetCurrentValue (0x0126C330) and SetCurrentIndex (0x01273210) too.
+MEASURED, widgets as a whole: `tools/ui_tree_bench/widgets.py` runs the functions of seven classes on both sides with random parts,
+stores and values and compares each call to a part or the store, the answers and the state left: 52 pairs of call and class,
+seeds 1 to 6, about 1,150 calls each, 0 different. The super classes and the components answer nothing there, their own benches prove them.
+MEASURED, by script: colour, opacity and alignment, 375 cases, the same bit for bit (`image.py`).
+Texts of the pages pause, video, audio and game: 6, 10, 12 and 16, the same bit for bit.
 Texts of the Options column, the Difficulty page and the Controls page: 25, 32 and 21, the same bit for bit (`scene.py`).
 
 ## Limits and reuse
-READ, not run against the PC: 0x01270290, 0x01272C60, 0x01270530, 0x01273140, and the save and refresh of the slider.
-The colours were never compared with a picture of the PC: none exists. UIEvent_SliderValueChanged does not get its value.
+READ, not run against the PC: which style a component takes (0x00C8FC90, 0x00C8F6B0, 0x012790B0) and the subscriptions of a widget
+to its store (0x0126E1F0, 0x01276730, 0x00C68840, 0x00C800F0). An option button without arrows only runs its `Initialize`: the PC stops there.
+The empty race time of the chapter page is not compared, the bench cannot run it. The slider does not follow a mouse.
+The colours were never compared with a picture of the PC: none exists.
 The lists do not draw yet. Nothing was tried on the console.

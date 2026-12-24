@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "core/ui/data.h"
 #include "core/ui/widget_objects.h"
 #include "core/ui/widget_values.h"
 
@@ -96,7 +97,7 @@ void find_choice(Runtime& r, Object* o) {
     if (!c.store) return;
     const auto source = source_of(o);
     FieldValue value;
-    if (!r.read(source, scene_of(r, o), value) || !value.set) {
+    if (!r.read(source, scene_of(r, o), value)) {
         const Name tag = apt::property(o, "CellTag").as<Name>(PropKind::Name);
         if (tag.none()) return;
         auto other = source;
@@ -104,12 +105,13 @@ void find_choice(Runtime& r, Object* o) {
         if (closed) other.pop_back();
         other += "." + names().str(tag) + (closed ? ">" : "");
         value = {};
-        if (!r.read(other, scene_of(r, o), value) || !value.set) return;
+        if (!r.read(other, scene_of(r, o), value)) return;
     }
+    if (!value.set) return;
     const auto rows = elements(r, o, c);
     std::string text;
     for (int32_t i = 0; i < int32_t(rows.size()); ++i)
-        if (text.clear(), element_text(r, o, c, rows, i, text) && text == value.text) return set_number(o, "CurrentIndex", i);
+        if (text.clear(), element_text(r, o, c, rows, i, text) && same_text(text, value.text)) return set_number(o, "CurrentIndex", i);
 }
 void show_choice(Runtime& r, Object* o) {  // 0x01270480
     std::string text;
@@ -128,7 +130,7 @@ void arrow_state(Runtime& r, Object* o, bool right, const Class* state = nullptr
         const Class* const states[] = {types.disabled, types.enabled, types.focused};
         state = states[int(option_arrow(more, has_focus(r, o)))];
     }
-    if (!arrow) return;
+    if (!arrow || told(r, arrow, "state " + names().str(state->name))) return;
     if (state != types.focused) deactivate_class(r, arrow, types.focused, 0);
     if (state != types.pressed) deactivate_class(r, arrow, types.pressed, 0);
     if (state != types.disabled)
@@ -177,7 +179,10 @@ void option_initialize(Runtime& r, Object* o, Object* scene, Object* owner) {  /
         if (auto region = apt::property(text, "ClampRegion"); region.data) {
             region.data += region.property->elem_size;  // [1]: down
             const auto on = region.field("bSubregionEnabled");
-            if (on.data) bool_set(on.property, const_cast<uint8_t*>(on.data), true);
+            if (on.data && !on.flag()) {
+                bool_set(on.property, const_cast<uint8_t*>(on.data), true);
+                relayout_text(r, text);
+            }
         }
     make_arrow(r, o, "ArrowLeftButton", "DecrementButton", "DecrementStyle");
     make_arrow(r, o, "ArrowRightButton", "IncrementButton", "IncrementStyle");
@@ -320,6 +325,18 @@ void slider_changed(Runtime& r, Object* o, int32_t player, int32_t) {  // 0x00c6
     if (player == -1) player = best_player(r, o);
     delegate_call(r, o, "OnValueChanged", {o, player});
     r.fire(o, "Engine.UIEvent_SliderValueChanged", player, o);
+    // Its variable Value, before the operations behind it run.
+    const float value = range_value(range_of(o));
+    for (auto* event : events_of(r, o, r.vm.linker().find_class("Engine.UIEvent_SliderValueChanged"))) {
+        const auto links = apt::property(event, "VariableLinks");
+        for (int32_t i = 0; i < links.array().num; ++i) {
+            const auto name = links.element(i).field("LinkDesc");
+            if (!name.data || !same_text(str_get(*reinterpret_cast<const ScriptArray*>(name.data)), "Value")) continue;
+            const auto variables = links.element(i).field("LinkedVariables");
+            for (int32_t k = 0; k < variables.array().num; ++k)
+                if (auto* one = variables.element(k).object(); one && apt::is_a(one, "SeqVar_Float")) r.world.set_float(one, "FloatValue", value);
+        }
+    }
 }
 void slider_names(Runtime&, Object*, std::vector<Name>& out) {  // 0x00c6dc20. The mouse has DragSlider: not here
     for (const char* name : {"Clicked", "IncrementSliderValue", "DecrementSliderValue"}) out.push_back(key_name(name));

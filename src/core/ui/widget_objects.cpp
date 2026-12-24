@@ -3,12 +3,14 @@
 #include "core/ui/widget_objects.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
 #include "core/audio_data.h"
 #include "core/ui/widget_markup.h"
 #include "core/ui/widget_style.h"
+#include "core/ui/widget_values.h"
 
 namespace amr::ui {
 namespace {
@@ -51,8 +53,12 @@ std::string narrow(std::u16string_view text) {
     return out;
 }
 
-// The size of a Texture2D. A Material has none: it takes the place that it is given.
+// The size of a Texture2D. The PC gives the same one to every material, 0x00d5f530.
 bool picture_size(const Object* picture, float* size) {
+    if (apt::is_a(picture, "MaterialInterface")) {
+        size[0] = size[1] = 272.f;
+        return true;
+    }
     size[0] = float(apt::property(picture, "SizeX").as<int32_t>(PropKind::Int));
     size[1] = float(apt::property(picture, "SizeY").as<int32_t>(PropKind::Int));
     return size[0] > 0.f && size[1] > 0.f;
@@ -122,13 +128,6 @@ bool run_fade(Runtime& r, Object* component, float* alpha) {
     if (done) delegate_call(r, component, "OnFadeComplete", {component});
     return on;
 }
-// 0x00c42ba0. True when it is another opacity.
-bool set_opacity(StyleOverride& own, float value) {
-    if ((own.flags & 2) && own.opacity == value) return false;
-    own.opacity = value;
-    own.flags |= 2;
-    return true;
-}
 
 // 0x00c8fc90, 0x00c8f6b0, 0x012790b0: the style of the component, or the one of the widget when the component names none.
 bool component_style(Runtime& r, Object* component, const char* name, StyleValue& out) {
@@ -138,8 +137,10 @@ bool component_style(Runtime& r, Object* component, const char* name, StyleValue
     int32_t words[4] = {};
     if (id.data) std::memcpy(words, id.data, sizeof words);
     const bool named = words[0] || words[1] || words[2] || words[3] || own.field("ResolvedStyle").object() ||
-                       !own.field("DefaultStyleTag").as<Name>(PropKind::Name).none();
-    return named ? r.style(component->outer, own.data, out) : r.style(component->outer, "PrimaryStyle", out);
+                       own.field("RequiredStyleClass").object();
+    // 0x00c49d70: a tag resolves by itself; without one the widget's own style serves, but never for a shadow.
+    if (r.style(component->outer, own.data, out)) return true;
+    return !named && std::strcmp(name, "DropShadowStyle") != 0 && r.style(component->outer, "PrimaryStyle", out);
 }
 
 // A style of the skin by its name, for the state of this widget.
@@ -252,9 +253,17 @@ struct Parser {
             if (style.apply(r, component, chunk)) continue;  // an empty node on the PC
             FieldValue value;
             if (!r.read(narrow(chunk.source), scene_of(r, component->outer), value)) {
-                // The PC shows the markup when the store exists and has nothing to say, and nothing without a store.
-                if (r.store(narrow(chunk.source), scene_of(r, component->outer), nullptr)) add(chunk.source);
+                // An empty piece when the store exists and has nothing to say, none without a store.
+                if (r.store(narrow(chunk.source), scene_of(r, component->outer), nullptr)) add({});
                 continue;
+            }
+            if (value.type == FieldType::RangeProperty && (value.current != 0.f || value.minimum != 0.f || value.maximum != 0.f ||
+                                                           value.nudge != 0.f || value.whole_numbers)) {
+                char number[64];  // 0x00cbaf60
+                std::snprintf(number, sizeof number, "%f", double(range_value({value.current, value.minimum, value.maximum,
+                                                                               value.nudge, value.whole_numbers})));
+                value.text = number;
+                value.image = nullptr;
             }
             const auto shown = widen(value.text);
             if (!value.image && depth < 8 && has_markup(shown, plain)) parse(shown, depth + 1);
@@ -384,6 +393,13 @@ bool same(const StyleValue& a, const StyleValue& b) {
 
 }  // namespace
 
+bool told(Runtime& r, Object* component, const std::string& what) {
+    return r.impl().probe && r.impl().probe(component, what, nullptr);
+}
+bool told(Runtime& r, Object* component, const char* what, int number) {
+    return r.impl().probe && r.impl().probe(component, what + (" " + std::to_string(number)), nullptr);
+}
+
 Drawn& drawn(Runtime& r) {
     auto& one = r.impl().drawn;
     if (!one) one = std::make_shared<Drawn>();
@@ -450,6 +466,7 @@ const LoadedFont* load_font(Runtime& r, const Object* object) {
 }
 
 void set_text(Runtime& r, Object* component, const std::string& value) {
+    if (told(r, component, "value " + value)) return;
     auto& state = drawn(r).strings[component];
     state.value = widen(value);
     state.parsed = false;
@@ -467,6 +484,7 @@ std::string text_of(Runtime& r, Object* component, bool processed) {
 }
 
 void relayout_text(Runtime& r, Object* component) {
+    if (told(r, component, "layout")) return;
     drawn(r).strings[component].waiting = true;
     r.request(component->outer, Runtime::Positions);
 }
@@ -477,7 +495,19 @@ void restyle_text(Runtime& r, Object* component) {
     if (!same(style, drawn(r).strings[component].style)) relayout_text(r, component);
 }
 
+void parse_text(Runtime& r, Object* component, const StyleValue& style) {
+    auto& state = drawn(r).strings[component];
+    state.source.clear();
+    state.looks.clear();
+    state.pictures.clear();
+    const bool plain = r.world.get_bool(component, "bIgnoreMarkup");
+    Parser{r, component, state, Modifier(style), plain}.parse(state.value);
+    state.style = style;
+    state.parsed = true;
+}
+
 void resolve_text(Runtime& r, Object* component) {
+    if (told(r, component, "resolve")) return;
     auto& state = drawn(r).strings[component];
     if (!state.waiting) return;
     StyleValue style;
@@ -486,13 +516,7 @@ void resolve_text(Runtime& r, Object* component) {
     TextBox box;
     if (!string_box(place, box)) return;
     if (!state.parsed || !same(style, state.style)) {
-        state.source.clear();
-        state.looks.clear();
-        state.pictures.clear();
-        const bool plain = r.world.get_bool(component, "bIgnoreMarkup");
-        Parser{r, component, state, Modifier(style), plain}.parse(state.value);
-        state.style = style;
-        state.parsed = true;
+        parse_text(r, component, style);
     }
     std::copy(style.text_scale, style.text_scale + 2, box.scale);
     state.waiting = false;
@@ -546,6 +570,7 @@ void draw_string(Runtime& r, Object* component, float alpha, DrawList& out) {
 // The faces that a text needs before it can be laid out. With an automatic width the free side comes after all the
 // others; without one the order is height, then width. False for a circle.
 bool text_docking(Runtime& r, Object* component, std::vector<DockingNode>& stack, Face face) {
+    if (told(r, component, "docking", face)) return true;
     auto* widget = component->outer;
     for (const auto& node : stack)
         if (node.widget == widget && node.face == face) return true;
@@ -581,6 +606,7 @@ bool text_docking(Runtime& r, Object* component, std::vector<DockingNode>& stack
 // ---- the picture ----
 
 void set_image(Runtime& r, Object* component, Object* picture) {
+    if (told(r, component, "image", picture != nullptr)) return;
     auto* reference = r.world.get_object(component, "ImageRef");
     if (!reference) {
         auto* type = r.world.linker().find_class("Engine.UITexture");

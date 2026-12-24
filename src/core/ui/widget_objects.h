@@ -40,6 +40,10 @@ struct Drawn {
 };
 Drawn& drawn(Runtime& r);
 
+// For a bench: true when it takes the call that a widget makes to its component.
+bool told(Runtime& r, Object* component, const std::string& what);
+bool told(Runtime& r, Object* component, const char* what, int number);
+
 const LoadedFont* load_font(Runtime& r, const Object* font);
 
 // ---- UIComp_DrawString ----
@@ -47,6 +51,7 @@ void set_text(Runtime& r, Object* component, const std::string& value);     // 0
 std::string text_of(Runtime& r, Object* component, bool processed);         // 0x00c93c80
 void restyle_text(Runtime& r, Object* component);                           // 0x00c8d960
 void relayout_text(Runtime& r, Object* component);                          // 0x00c90090
+void parse_text(Runtime& r, Object* component, const StyleValue& style);    // 0x00cae8c0, the pieces of its value
 void resolve_text(Runtime& r, Object* component);                           // 0x00c8fa20, after a face of the widget
 // Where a text that is laid out goes, with all that decides it.
 struct StringPlan {
@@ -68,6 +73,7 @@ bool text_docking(Runtime& r, Object* component, std::vector<DockingNode>& stack
 void set_image(Runtime& r, Object* component, Object* picture);             // 0x00c8f5d0
 void draw_image(Runtime& r, Object* component, const ImageBox& box, float alpha, DrawList& out);  // 0x00c92710
 
+void write_caption(Runtime& r, Object* button, const std::string& text);  // 0x00c5ff80: nothing when it is the same text
 void add_choices(Runtime& r);  // widget_choice.cpp: the option button and the slider
 
 }  // namespace amr::ui

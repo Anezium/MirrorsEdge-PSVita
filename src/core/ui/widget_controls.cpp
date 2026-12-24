@@ -1,7 +1,9 @@
 // Labels, buttons and images: what each class gives to its components, the script functions of those components, and
 // the walk over the scenes that makes the list of what to draw.
 #include <algorithm>
+#include <cstring>
 
+#include "core/ui/data.h"
 #include "core/ui/widget_objects.h"
 #include "core/ui/widget_style.h"
 #include "core/ui/widget_values.h"
@@ -67,6 +69,15 @@ void image_show(Runtime& r, Object* o) {
     if (image && !source.empty() && r.read(source, scene_of(r, o), value) && value.image) set_image(r, image, value.image);
 }
 
+// TdUIButtonBarButton, 0x01268600: its background has a style of its own.
+void bar_button_initialize(Runtime& r, Object* o, Object* scene, Object* owner) {
+    static const Name kBar = names().make("TdImageButtonBarBackground");
+    if (auto* back = background_part(r, o))
+        if (const auto tag = apt::property(back, "ImageStyle").field("DefaultStyleTag"); tag.data)
+            std::memcpy(const_cast<uint8_t*>(tag.data), &kBar, sizeof kBar);
+    plain(r).initialize(r, o, scene, owner);
+}
+
 void button_names(Runtime&, Object*, std::vector<Name>& out) { out.push_back(names().make("Clicked")); }  // 0x00c6cef0
 
 // ---- the functions of the scripts ----
@@ -81,11 +92,35 @@ StyleOverride* custom_of(Object* component) {
 void SetOpacity(Vm& vm, Frame& f, Object* self, uint8_t*) {  // 0x00c92530, 0x00c8daf0
     const float value = vm.get_float(f);
     vm.finish(f);
-    auto* own = custom_of(self);
-    if (!own || ((own->flags & 2) && own->opacity == value)) return;
-    own->opacity = value;
-    own->flags |= 2;
-    changed(self);
+    if (auto* own = custom_of(self); own && set_opacity(*own, value)) changed(self);
+}
+void SetColor(Vm& vm, Frame& f, Object* self, uint8_t*) {  // 0x00c92500, 0x00c8dac0
+    float color[4] = {};
+    vm.get_struct(f, color, sizeof color);
+    vm.finish(f);
+    if (auto* own = custom_of(self); own && set_color(*own, color)) changed(self);
+}
+void align_text(Object* component, int down, uint8_t align) {  // 0x00c8dc10
+    if (auto* own = static_cast<TextOverride*>(custom_of(component)); own && set_alignment(*own, down, align)) changed(component);
+}
+void SetAlignment(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const uint8_t down = vm.get_byte(f), align = vm.get_byte(f);
+    vm.finish(f);
+    align_text(self, down, align);
+}
+void SetTextAlignment(Vm& vm, Frame& f, Object* self, uint8_t*) {  // 0x00c56a60, 0x00c568f0: 4 leaves a direction as it is
+    const uint8_t align[2] = {vm.get_byte(f), vm.get_byte(f)};
+    vm.finish(f);
+    auto* text = text_part(*running, self);
+    for (int i = 0; text && i < 2; ++i)
+        if (align[i] != 4) align_text(text, i, align[i]);
+}
+void SetWidgetImage(Vm& vm, Frame& f, Object* self, uint8_t*) {  // 0x00c569b0, 0x00c56920
+    auto* picture = vm.get_object(f);
+    vm.finish(f);
+    auto* image = background_part(*running, self);
+    if (!image) image = running->world.get_object(self, "ImageComponent");
+    if (image) set_image(*running, image, picture);
 }
 void SetImage(Vm& vm, Frame& f, Object* self, uint8_t*) {  // 0x00c8f5d0
     auto* picture = vm.get_object(f);
@@ -108,12 +143,10 @@ void GetValue(Vm& vm, Frame& f, Object* self, uint8_t* out) {  // 0x00c93c80
     vm.finish(f);
     if (out) put_str(out, text_of(*running, self, processed));
 }
-// UILabelButton.SetCaption 0x00c5ff80: nothing when it is the same text.
 void SetCaption(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const auto text = vm.get_str(f);
     vm.finish(f);
-    auto* part = text_part(*running, self);
-    if (part && text_of(*running, part, true) != text) set_text(*running, part, text);
+    write_caption(*running, self, text);
 }
 
 void CosineInterp(Vm& vm, Frame& f, Object*, uint8_t* out) {
@@ -146,6 +179,11 @@ void render_children(Runtime& r, Object* o, DrawList& out) {  // 0x00c79a70
 }
 
 }  // namespace
+
+void write_caption(Runtime& r, Object* o, const std::string& text) {
+    auto* part = text_part(r, o);
+    if (part && !same_text(text_of(r, part, true), text)) set_text(r, part, text);
+}
 
 void Runtime::draw(DrawList& out) {  // 0x011e6eb0
     if (!client) return;
@@ -199,6 +237,10 @@ void add_widgets(Runtime& r) {
     label_button.render = label_button_render;
     widget_class(r, "Engine.UILabelButton", label_button);
 
+    WidgetOps bar_button;
+    bar_button.initialize = bar_button_initialize;
+    widget_class(r, "TdGame.TdUIButtonBarButton", bar_button);
+
     WidgetOps image;
     image.render = image_render;
     image.show_value = image_show;
@@ -208,6 +250,13 @@ void add_widgets(Runtime& r) {
 
     r.vm.register_native("Engine.UIComp_DrawImage.SetOpacity", SetOpacity);
     r.vm.register_native("Engine.UIComp_DrawString.SetOpacity", SetOpacity);
+    r.vm.register_native("Engine.UIComp_DrawImage.SetColor", SetColor);
+    r.vm.register_native("Engine.UIComp_DrawString.SetColor", SetColor);
+    r.vm.register_native("Engine.UIComp_DrawString.SetAlignment", SetAlignment);
+    r.vm.register_native("Engine.UILabel.SetTextAlignment", SetTextAlignment);
+    r.vm.register_native("Engine.UILabelButton.SetTextAlignment", SetTextAlignment);
+    r.vm.register_native("Engine.UIButton.SetImage", SetWidgetImage);
+    r.vm.register_native("Engine.UIImage.SetValue", SetWidgetImage);
     r.vm.register_native("Engine.UIComp_DrawImage.SetImage", SetImage);
     r.vm.register_native("Engine.UIComp_DrawImage.GetImage", GetImage);
     r.vm.register_native("Engine.UIComp_DrawString.SetValue", SetValue);
