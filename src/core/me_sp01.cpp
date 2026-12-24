@@ -178,7 +178,7 @@ uint32_t busy_crouching(World& w, Object* pawn) {
     if (!pawn) return 0;
     Object* mesh = w.get_object(pawn, "Mesh");
     Object* mesh1p = w.get_object(pawn, "Mesh1p");
-    const bool first_person = mesh && mesh == mesh1p;
+    const bool first_person = mesh == mesh1p;
     Object* slot = w.get_object(pawn, first_person ? "CustomFullBodyNode1p" : "CustomFullBodyNode3p");
     Object* sequence = active_slot_sequence(w, slot);
     uint32_t busy = 0;
