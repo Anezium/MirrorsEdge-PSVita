@@ -470,6 +470,14 @@ TEST(me_sp01_one_bone_has_the_bytes_of_the_whole_pose) {
     std::printf("    one bone: %u bones, %u meshes by their chain\n", unsigned(bones), unsigned(chains));
 }
 
+// The first tick of the chapter starts the intro, which hangs her on a helicopter (0x00d1d770 puts her on its bone). A test of
+// the roof plays without it.
+static void without_intro(World& w) {
+    for (auto* seq : w.kismet()->sequences())
+        for (auto* op : w.kismet()->sequence_objects(seq))
+            if (op && apt::is_a(op, "SeqEvent_RemoteEvent") && w.get_name(op, "EventName") == names().make("IntroCS")) w.set_bool(op, "bEnabled", false);
+}
+
 TEST(me_sp01_td_factory_reuses_pawn_controller_and_inventory) {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* stage = std::getenv("ME_SP01_STAGE");
@@ -486,6 +494,7 @@ TEST(me_sp01_td_factory_reuses_pawn_controller_and_inventory) {
     CHECK(game.error.empty());
     auto& w = session.scene.world;
     auto& k = *w.kismet();
+    without_intro(w);
     auto node = [&](int id) -> Object* {
         for (auto* o : w.linker().objects())
             if (o && o->export_index + 1 == id && o->package && o->package->name() == "Edge_Pt2_Spt")
@@ -1946,6 +1955,7 @@ TEST(me_sp01_bot_latent_motion) {
 // 011E7EC0 and 011EAC10. No node within 1200: he goes back to the nearest one if the player does not look, and only from the ground.
 TEST(me_sp01_bot_lost_far_from_the_nodes_comes_back) {
     patrol_case([](World& w, sp01::Session& s, Object* player) {
+        without_intro(w);
         CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
         patrol_ticks(s, 7 + kSetup);
         auto* pawn = w.get_object(pt2(w, 8521), "ObjValue");
@@ -2165,14 +2175,6 @@ TEST(me_sp01_bot_directed_routes_and_usage) {
 // controller must produce the distances/directions the scripts consume, and
 // the firing-state classification must follow the PC rules (combat range at
 // 800 units with the default combat weapon table).
-// The first tick of the chapter starts the intro, which hangs her on a helicopter (0x00d1d770 puts her on its bone). A test of
-// the roof plays without it.
-static void without_intro(World& w) {
-    for (auto* seq : w.kismet()->sequences())
-        for (auto* op : w.kismet()->sequence_objects(seq))
-            if (op && apt::is_a(op, "SeqEvent_RemoteEvent") && w.get_name(op, "EventName") == names().make("IntroCS")) w.set_bool(op, "bEnabled", false);
-}
-
 TEST(me_sp01_bot_combat_distances_and_firing_state) {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* stage = std::getenv("ME_SP01_STAGE");
