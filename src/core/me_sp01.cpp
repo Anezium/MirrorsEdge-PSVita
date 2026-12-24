@@ -132,6 +132,7 @@ void set_all_bodies_fixed(Vm& vm, Frame& f, Object* self, uint8_t*) {
     if (auto* tree = tree_of_bodies(vm, self)) tree->hold_bodies(fixed);
 }
 
+// UPhysicsAssetInstance::SetNamedBodiesFixed (0x00bd8780)
 void set_named_bodies_fixed(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const bool fixed = vm.get_bool(f);
     ScriptArray names{};
