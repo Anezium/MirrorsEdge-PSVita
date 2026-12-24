@@ -6644,8 +6644,8 @@ TEST(me_flight_factory_bots_have_a_cooked_body) { check_flight_factory_bodies(fa
 
 TEST(me_flight_gunner_and_shotgun_bots_have_a_cooked_body) { check_flight_factory_bodies(true); }
 
-// A clip carries her with the delta of the tick before, as on the PC: the first tick after a vault still moves by the clip.
-// Without it she stands still there and is 25 units behind for the rest of the run. The places are those of the PC with the
+// The tick in which a vault reaches its goal still flies on with the speed she has (APawn::physFlying). Without it she
+// stands still there and is 25 units behind for the rest of the run. The places are those of the PC with the
 // same stick at 30 ticks a second.
 TEST(me_flight_a_vault_ends_with_a_last_step) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
