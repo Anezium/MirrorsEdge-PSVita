@@ -7179,6 +7179,63 @@ TEST(me_flight_policemen_mix_their_chest_in_the_space_of_the_body) {
     }
 }
 
+// 01214B80. The save of the Chase puts her body on the spot with her legs left behind. She steps once before the player can
+// do anything: on the PC her legs rest at 26608.
+TEST(me_flight_chase_starts_with_a_step_of_her_legs) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Chase");
+    FlightLift game{session};
+    const auto legs = [&] { return apt::property(game.pawn(), "LegRotation").as<int32_t>(PropKind::Int); };
+    std::printf("    body %d, legs %d", game.w.get_rot(game.pawn(), "Rotation").yaw, legs());
+    for (int i = 0; i < 12; ++i) {
+        game.ticks(10);
+        std::printf(" %d", legs());
+    }
+    std::printf("\n");
+    CHECK_EQ(legs(), 26608);
+}
+
+// 012B4F10. A recording of the PC: Faith runs at a wall. Before it stand a BlockingVolume that is not for her and a mesh
+// that stops no move. Her hands come up when they can reach the wall.
+TEST(me_flight_hands_pass_a_volume_and_find_the_wall) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Chase");
+    FlightLift game{session};
+    game.ticks(10);
+    auto& w = game.w;
+    auto* pawn = game.pawn();
+    // Place and speed of four ticks of the PC, and what it found in the next one.
+    const struct { float y, speed; int state; } pc[] = {
+        {3626.471f, 470.977f, 0}, {3658.536f, 484.307f, 0}, {3691.49f, 497.637f, 0}, {3708.3f, 504.302f, 1}};
+    for (const auto& row : pc) {
+        w.set_vec(pawn, "Location", {842.f, row.y, 12509.f});
+        w.set_vec(pawn, "Velocity", {0.f, row.speed, 0.f});
+        w.set_rot(pawn, "Rotation", {0, 16384, 0});
+        w.set_byte(pawn, "AgainstWallState", 0);
+        CHECK(w.call_with_object(pawn, names().make("UpdateAgainstWall"), nullptr, "UpdateAgainstWall"));
+        const auto left = w.get_vec(pawn, "AgainstWallLeftHand"), right = w.get_vec(pawn, "AgainstWallRightHand");
+        std::printf("    y %.0f: state %d, hands %.1f %.1f\n", double(row.y), w.get_byte(pawn, "AgainstWallState"),
+                    double(left.y), double(right.y));
+        CHECK_EQ(int(w.get_byte(pawn, "AgainstWallState")), row.state);
+        if (!row.state) continue;
+        CHECK_NEAR(left.x, 856.f, .1f);
+        CHECK_NEAR(right.x, 828.f, .1f);
+        CHECK_NEAR(left.y, 3837.f, .01f);
+        CHECK_NEAR(right.y, 3837.f, .01f);
+        CHECK_NEAR(left.z, 12577.f, .1f);
+    }
+}
+
 // A policeman turns his chest, and with it his rifle, to where he aims (01212E30,
 // 00CFA8B0, 012329D0). The angles of the rifle come from the PC, his aim imposed
 // there as it is here. Whether he shoots in this time is random, and the recoil

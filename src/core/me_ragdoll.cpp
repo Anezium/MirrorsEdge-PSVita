@@ -32,20 +32,6 @@ Vec3 cross(Vec3 a, Vec3 b) {
 Quat inverse(Quat q) { return {-q.x, -q.y, -q.z, q.w}; }
 Vec3 angle_delta(Quat q) { return mul({q.x, q.y, q.z}, q.w < 0.f ? -2.f : 2.f); }
 
-// Recover the rotation from the primary and secondary axes of a joint.
-// The frames can point in opposite directions on the left and right limbs.
-Quat basis(Vec3 x, Vec3 y) {
-    x = unit(x);
-    Vec3 z = unit(cross(x, y));
-    y = cross(z, x);
-    const float trace = x.x + y.y + z.z;
-    if (trace > 0) return quat_normalize({y.z-z.y, z.x-x.z, x.y-y.x, 1.f+trace});
-    if (x.x > y.y && x.x > z.z)
-        return quat_normalize({1.f+x.x-y.y-z.z, x.y+y.x, x.z+z.x, y.z-z.y});
-    if (y.y > z.z) return quat_normalize({x.y+y.x, 1.f+y.y-x.x-z.z, y.z+z.y, z.x-x.z});
-    return quat_normalize({x.z+z.x, y.z+z.y, 1.f+z.z-x.x-y.y, x.y-y.x});
-}
-
 bool mesh_frame(World& w, Object* component, const SkelMesh& mesh, BoneXform& frame) {
     const auto* r = mesh.rot_origin;
     Mat4 m;
@@ -54,7 +40,7 @@ bool mesh_frame(World& w, Object* component, const SkelMesh& mesh, BoneXform& fr
     // The prologue's physics bodies are authored at unit pawn scale.
     if (std::abs(square(x)-1) > .001f || std::abs(square(y)-1) > .001f || std::abs(square(z)-1) > .001f)
         return false;
-    frame = {basis(x,y), {m.m[12],m.m[13],m.m[14]}};
+    frame = {quat_from_axes(x,y), {m.m[12],m.m[13],m.m[14]}};
     return true;
 }
 
@@ -181,8 +167,8 @@ bool MeRagdoll::start(World& w, Object* component, const SkelMesh& mesh,
         // translations are in world units. The PC conversion is 0.02.
         j.a = sub(mul(w.get_vec(setup, "Pos1"), kUnits), bodies_[j.child].center);
         j.b = sub(mul(w.get_vec(setup, "Pos2"), kUnits), bodies_[j.parent].center);
-        j.frame_a = basis(w.get_vec(setup, "PriAxis1"), w.get_vec(setup, "SecAxis1"));
-        j.frame_b = basis(w.get_vec(setup, "PriAxis2"), w.get_vec(setup, "SecAxis2"));
+        j.frame_a = quat_from_axes(w.get_vec(setup, "PriAxis1"), w.get_vec(setup, "SecAxis1"));
+        j.frame_b = quat_from_axes(w.get_vec(setup, "PriAxis2"), w.get_vec(setup, "SecAxis2"));
         const bool swing = w.get_bool(setup, "bSwingLimited");
         const bool twist = w.get_bool(setup, "bTwistLimited");
         j.limits = {half_tangent(twist ? w.get_float(setup, "TwistLimitAngle") : 180.f),

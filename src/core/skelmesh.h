@@ -71,6 +71,8 @@ Quat quat_normalize(const Quat& q);
 Quat quat_mul(const Quat& a, const Quat& b);
 // Shortest-arc spherical interpolation, clamped at t in [0, 1].
 Quat quat_slerp(const Quat& a, const Quat& b, float t);
+// The rotation whose X axis is `x` and whose Y axis is `y`, as far as it is square to `x`.
+Quat quat_from_axes(Vec3 x, Vec3 y);
 Vec3 quat_rotate(const Quat& q, const Vec3& v);
 
 // Parent-to-world composition: parent * child, both local transforms.
