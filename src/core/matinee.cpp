@@ -1604,7 +1604,13 @@ void Matinee::give_input(Object* op, Play& play, unsigned pulse) {
         }
         play.activated(pulse, r, move);
     }
-    play.input(pulse, r, move);
+    if (play.no_scene) {  // 0x00e3c340 sets no position without a scene
+        const float stays = play.position;
+        play.input(pulse, r, [](MatineeClock::Act, float) {});
+        play.position = stays;
+    } else {
+        play.input(pulse, r, move);
+    }
     if (play.playing && !was_playing) {
         ++starts_;
         play.finished = false;
