@@ -150,7 +150,7 @@ def notified(m, this, args):
 
 case('stop_all_animations', 0x12B2370, 0x12B2425, 'src/core/me_player.cpp:762',
      {'self': 'TdPlayerPawn', 'move': 'TdMove', **{n: 'TdAnimNodeSlot' for n in NODES}, **{s: 'AnimNodeSequence' for s in CLIPS.values()}},
-     [F('blend', 'f', 0, 1), *[F(f'self.{name}', f'r:{n}', choices=[0, 1, 1, 1]) for n, name in NODES.items()], F('self.MovementState', 'y', choices=[0]), F('self.Base', 'r:brain', choices=[0]),
+     [F('blend', 'f', 0, 1), *[F(f'self.{name}', f'r:{n}', choices=[0, 1, 1, 1]) for n, name in NODES.items()], F('self.MovementState', 'y', choices=[0]),
       F('move.CurrentCustomAnimName', 'i', 1, 3, far=False), F('move.CurrentCustomAnimName+4', 'i', choices=[0]),
       *[F(f'{s}.AnimSeqName', 'i', 1, 3, far=False) for s in CLIPS.values()], *[F(f'{s}.AnimSeqName+4', 'i', choices=[0]) for s in CLIPS.values()],
       *[F(f'{n}.bIsPlayingCustomAnim', 'b') for n in NODES], *[F(f'{n}.Children[{k}].Weight', 'f', 0, 1) for n in NODES for k in (0, 1)],
