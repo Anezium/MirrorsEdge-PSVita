@@ -3,7 +3,7 @@ title: A respawn loads the script levels again
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [c1de1ffa, c89696b9, 85041817, dd26337d, e0f10dbf]
+commits: [c1de1ffa, c89696b9, 85041817, dd26337d, e0f10dbf, 82597354]
 files: [src/core/me_sp01.cpp, src/core/kismet.cpp, src/core/streaming.cpp, src/core/streaming.h]
 games: [Mirror's Edge]
 ---
