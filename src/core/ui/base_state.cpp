@@ -139,6 +139,7 @@ void state_entered(Runtime& r, Object* state, Object* o, int32_t player, bool pu
         states[at] = state;
     }
     fire(r, o, player, t.enter, state);
+    state_keys(r, o, state, player, true);
     Class* other = state->is_a(t.enabled) ? t.disabled : state->is_a(t.disabled) ? t.enabled : nullptr;
     if (!other) return;
     if (auto* active = active_state(o, other, player)) r.ops(o).deactivate_state(r, o, active, player);
@@ -157,6 +158,7 @@ void state_left(Runtime& r, Object* state, Object* o, int32_t player, bool poppe
             array_resize(stack, stack.num - 1, sizeof(Object*));
         }
     }
+    state_keys(r, o, state, player, false);
     if (state->is_a(t.focused)) deactivate_class(r, o, t.pressed, player);  // 0x00c2d2b0
     if (state->is_a(t.active) && popped && !active_state(o, t.active, player))
         set_active_control(r, o, nullptr);  // 0x00c2e940

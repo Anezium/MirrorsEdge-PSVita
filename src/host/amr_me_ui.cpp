@@ -195,7 +195,9 @@ void describe(ui::Runtime& r, Object* o, int depth) {
     }
 }
 
-int open(Linker& linker, const ConfigDb& config, float width, float height, const std::vector<std::string>& scenes) {
+// With keys, they are pressed and let go one after the other, and the focus is told each time.
+int open(Linker& linker, const ConfigDb& config, float width, float height, const std::vector<std::string>& scenes,
+         const std::vector<std::string>& keys = {}) {
     Vm vm(linker);
     vm.register_core_natives();
     World world(linker, vm);
@@ -224,6 +226,18 @@ int open(Linker& linker, const ConfigDb& config, float width, float height, cons
         std::printf("scene\t%s\n", path.c_str());
         describe(runtime, scene, 1);
         if (auto* focus = runtime.focused(scene)) std::printf("focus\t%s\n", names().str(focus->name).c_str());
+    }
+    for (const auto& key : keys) {
+        for (const auto kind : {ui::KeyEvent::Pressed, ui::KeyEvent::Released}) {
+            const bool used = runtime.key(names().make(key), kind, 1.f, 1.f / 30.f);
+            runtime.tick(1.f / 30.f);
+            const auto list = apt::property(runtime.client, "ActiveScenes").array();
+            auto* top = list.num ? static_cast<Object**>(list.data)[list.num - 1] : nullptr;
+            auto* focus = top ? runtime.focused(top) : nullptr;
+            std::printf("key\t%s\t%s\t%s\t%s\t%s\n", key.c_str(), kind == ui::KeyEvent::Pressed ? "down" : "up",
+                        used ? "used" : "-", top ? names().str(world.get_name(top, "SceneTag")).c_str() : "no scene",
+                        focus ? names().str(focus->name).c_str() : "-");
+        }
     }
     for (const auto& name : vm.missing_natives()) std::printf("missing\t%s\n", name.c_str());
     for (const auto& name : runtime.impl().unwritten) std::printf("unwritten\t%s\n", name.c_str());
@@ -404,7 +418,7 @@ int drive(Linker& linker, const std::string& path, uint32_t seed, int count) {
 
 int main(int argc, char** argv) {
     const std::string command = argc > 3 ? argv[2] : "";
-    if (command != "reach" && !((command == "places" || command == "open") && argc > 5) &&
+    if (command != "reach" && !((command == "places" || command == "open" || command == "press") && argc > 5) &&
         !(command == "drive" && argc > 5)) {
         std::fprintf(stderr, "usage: %s <dir> reach <Package.Scene>...\n"
                              "       %s <dir> places|open <width> <height> <Package.Scene>...\n"
@@ -450,6 +464,9 @@ int main(int argc, char** argv) {
     if (command == "open")
         return open(linker, config, std::strtof(argv[3], nullptr), std::strtof(argv[4], nullptr),
                     std::vector<std::string>(argv + 5, argv + argc));
+    if (command == "press")
+        return open(linker, config, std::strtof(argv[3], nullptr), std::strtof(argv[4], nullptr), {argv[5]},
+                    std::vector<std::string>(argv + 6, argv + argc));
     return places(linker, std::strtof(argv[3], nullptr), std::strtof(argv[4], nullptr),
                   std::vector<std::string>(argv + 5, argv + argc));
 }

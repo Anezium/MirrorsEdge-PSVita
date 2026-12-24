@@ -119,6 +119,54 @@ void find_neighbours(Runtime& r, Object* o) {
 
 }  // namespace
 
+// 0x00c1fa10: the neighbour that the scene gives, else the nearest one.
+Object* neighbour(Object* widget, Face face) {
+    const auto data = apt::property(widget, "NavigationTargets");
+    const auto* links = reinterpret_cast<const Navigation*>(data.data);
+    if (links->forced[face]) return links->forced[face];
+    if (data.field("bNullOverride").data[face]) return nullptr;
+    return links->target[face];
+}
+
+bool holds(Runtime& r, Object* o, const Object* child) {  // UIScreenObject.ContainsChild 0x00c59300, with all below
+    for (int32_t i = 0; child && i < children_of(r, o).num; ++i)
+        if (auto* one = child_of(r, o, i); one && (one == child || holds(r, one, child))) return true;
+    return false;
+}
+
+bool focus_first(Runtime& r, Object* o, int32_t player, bool first) {  // 148, 0x00c5a4a0 and 14C, 0x00c5a510
+    const auto* links = targets(o, player);
+    auto* child = links ? first ? links->first : links->last : nullptr;
+    return child && (focus_first(r, child, player, first) || r.ops(o).set_focus_to_child(r, o, child, player));
+}
+
+bool navigate(Runtime& r, Object* o, Object* sender, Face face, int32_t player) {  // UIScreenObject 158, 0x00c744c0
+    if (sender && is_widget(r, sender) && holds(r, o, sender)) {
+        auto* next = neighbour(sender, face);
+        auto* ahead = next;
+        while (next && !r.ops(next).can_accept_focus(r, next, player)) {
+            for (int step = 0; ahead && step < 2; ++step)
+                if ((ahead = neighbour(ahead, face)) == next) next = nullptr;  // they turn in a circle
+            if (next) next = neighbour(next, face);
+        }
+        if (next && r.ops(next).set_focus(r, next, nullptr, player)) return true;
+    }
+    auto* parent = parent_of(r, o);
+    return parent && navigate(r, parent, o, face, player);
+}
+
+// UIScreenObject 150, 0x00c74360 and 154, 0x00c74410
+bool next_control(Runtime& r, Object* o, Object* sender, int32_t player, bool forward) {
+    if (is_widget(r, sender) && holds(r, o, sender)) {
+        const auto* links = targets(sender, player);
+        auto* next = links ? forward ? links->next : links->previous : nullptr;
+        if (next && (focus_first(r, next, player, forward) || r.ops(o).set_focus_to_child(r, o, next, player))) return true;
+    }
+    auto* parent = parent_of(r, o);
+    if (parent && sender != parent && next_control(r, parent, o, player, forward)) return true;
+    return focus_first(r, o, player, forward);
+}
+
 void rebuild_navigation(Runtime& r, Object* o) {  // 128, 0x00c5a1d0
     number_children(r, o);
     chain_children(r, o);

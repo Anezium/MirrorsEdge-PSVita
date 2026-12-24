@@ -376,6 +376,23 @@ std::vector<Object*> events_of(Runtime& r, Object* o, const Class* type, Object*
     return out;
 }
 
+// UIRoot.InputEventParameters, and SubscribedInputEventParameters with the alias.
+void write_input(const apt::Value& to, const InputEvent& event) {
+    const auto put = [&](const char* name, const void* from, size_t size) {
+        if (const auto field = to.field(name); field.data) std::memcpy(writable(field), from, size);
+    };
+    put("PlayerIndex", &event.player, 4);
+    put("ControllerId", &event.controller, 4);
+    put("InputKeyName", &event.key, sizeof event.key);
+    put("EventType", &event.event, 1);
+    put("InputDelta", &event.delta, 4);
+    put("DeltaTime", &event.dt, 4);
+    const char* const flags[] = {"bAltPressed", "bCtrlPressed", "bShiftPressed"};
+    for (int i = 0; i < 3; ++i)
+        if (const auto field = to.field(flags[i]); field.data) set_flag(field, event.modifiers >> i & 1);
+    put("InputAliasName", &event.alias, sizeof event.alias);
+}
+
 void write_args(const Function* fn, uint8_t* parms, const std::vector<Arg>& args) {
     size_t i = 0;
     for (auto* field = fn->children; field && i < args.size(); field = field->next) {
@@ -391,6 +408,7 @@ void write_args(const Function* fn, uint8_t* parms, const std::vector<Arg>& args
         case PropKind::Bool: bool_set(p, to, arg.number != 0); break;
         case PropKind::Name: std::memcpy(to, &arg.name, sizeof arg.name); break;
         case PropKind::Float: std::memcpy(to, &arg.real, sizeof arg.real); break;
+        case PropKind::Struct: write_input(apt::Value{p, to}, arg.input); break;
         default: break;
         }
     }
@@ -423,6 +441,13 @@ Object* owner_of_sequence(Runtime& r, Object* op) {
 }
 
 // UIEvent 194: 0x00e61070 asks, 0x00e6ca60 runs.
+bool queue_operation(Runtime& r, Object* op) {
+    auto* sequence = running_sequence(r, op);
+    if (!sequence || find_in(sequence, "ActiveSequenceOps", op) >= 0) return false;
+    queue(sequence, op, false);
+    return true;
+}
+
 bool activate_event(Runtime& r, Object* event, int32_t player, Object* owner, Object* activator) {
     auto& w = r.world;
     const int32_t count = apt::property(event, "TriggerCount").as<int32_t>(PropKind::Int);

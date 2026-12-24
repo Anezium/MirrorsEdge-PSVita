@@ -48,7 +48,11 @@ struct Delayed {  // USequence.DelayedActivatedOps
     float left;
 };
 
+struct Input;  // base_input.cpp
+
 struct Runtime::Impl {
+    std::shared_ptr<Input> input;
+    std::function<void(std::vector<Name>&)> pressed;  // the keys that are down when a menu opens
     std::vector<Delayed> delayed;
     Types types;
     std::unordered_map<std::string, ActionOps> action_tables;
@@ -117,7 +121,7 @@ void add_positions(Runtime& r);
 // ---- calls of the scripts ----
 // One parameter, given in the order of the declaration.
 struct Arg {
-    enum Kind { Reference, Number, Flag, Text, Real } kind;
+    enum Kind { Reference, Number, Flag, Text, Real, Key } kind;
     Object* object = nullptr;
     int32_t number = 0;
     Name name;
@@ -127,6 +131,8 @@ struct Arg {
     Arg(bool on) : kind(Flag), number(on) {}
     Arg(Name n) : kind(Text), name(n) {}
     Arg(float f) : kind(Real), real(f) {}
+    InputEvent input;
+    Arg(const InputEvent& i) : kind(Key), input(i) {}
 };
 void write_args(const Function* fn, uint8_t* parms, const std::vector<Arg>& args);
 bool event_call(Runtime& r, Object* o, const char* name, const std::vector<Arg>& args, bool* result = nullptr);
@@ -146,6 +152,7 @@ void add_states(Runtime& r);
 // ---- events and sequences, base_sequence.cpp ----
 // UIScreenObject.ActivateEventByClass 0x00c634b0. The operations behind the event run before it returns.
 void fire(Runtime& r, Object* o, int32_t player, const Class* event, Object* activator = nullptr);
+bool queue_operation(Runtime& r, Object* op);  // from outside the run of its sequence
 bool activate_event(Runtime& r, Object* event, int32_t player, Object* owner, Object* activator);
 // The events of a widget and of its present states, or of one state only.
 std::vector<Object*> events_of(Runtime& r, Object* o, const Class* type, Object* state = nullptr);
@@ -158,7 +165,17 @@ void add_actions(Runtime& r);
 
 // ---- navigation, base_navigation.cpp ----
 void rebuild_navigation(Runtime& r, Object* o);
+bool navigate(Runtime& r, Object* o, Object* sender, Face face, int32_t player);
+bool next_control(Runtime& r, Object* o, Object* sender, int32_t player, bool forward);
 void add_navigation(Runtime& r);
+
+// ---- keys, base_input.cpp ----
+void state_keys(Runtime& r, Object* o, Object* state, int32_t player, bool on);  // a state comes or goes
+std::vector<Object*> key_listeners(Runtime& r, Object* scene, Name key, int32_t player);
+void forget_input(Runtime& r, Object* scene);
+void update_input(Runtime& r);
+void pass_time(Runtime& r, float dt);
+void add_input(Runtime& r);
 
 // ---- scenes, base_scene.cpp ----
 int32_t player_count(Runtime& r);              // 0x00c2f990

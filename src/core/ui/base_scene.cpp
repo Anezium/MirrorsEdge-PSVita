@@ -265,6 +265,7 @@ bool deactivate_scene(Runtime& r, Object* scene) {  // client 198, 0x00c2c8c0
         std::memmove(list + i, list + i + 1, size_t(scenes.num - i - 1) * sizeof(Object*));
         array_resize(scenes, scenes.num - 1, sizeof(Object*));
         leave(r, above);
+        forget_input(r, above);
     }
     if (depth == 1 && scenes.num) uncover(r, static_cast<Object**>(scenes.data)[scenes.num - 1], false);
     --depth;
@@ -282,13 +283,14 @@ bool Runtime::open(Object* source, int32_t, Object** opened) {  // 0x00c22e00, 0
             done = true;
         }
     set_saturation(*this);
+    if (done) update_input(*this);
     return done;
 }
 
 bool Runtime::close(Object* scene) {  // 0x00c22e90, 0x011e6d70
     auto* open = scene ? scene_by_tag(*this, world.get_name(scene, "SceneTag"), world.get_object(scene, "PlayerOwner"))
                        : nullptr;
-    if (open) deactivate_scene(*this, open);
+    if (open) deactivate_scene(*this, open), update_input(*this);
     set_saturation(*this);
     return open != nullptr;
 }
@@ -325,6 +327,8 @@ void tick_widgets(Runtime& r, Object* o, float dt) {
 void Runtime::tick(float dt) {
     const auto list = apt::property(client, "ActiveScenes").array();
     const std::vector<Object*> scenes(static_cast<Object**>(list.data), static_cast<Object**>(list.data) + list.num);
+    pass_time(*this, dt);
+    update_input(*this);
     for (auto* scene : scenes) tick_widgets(*this, scene, dt);
     for (auto* scene : scenes)
         if (scene_active(*this, scene)) update_scene(*this, scene);

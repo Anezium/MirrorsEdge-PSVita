@@ -10,6 +10,7 @@ void add_base(Runtime& r) {
     add_positions(r);
     add_states(r);
     add_navigation(r);
+    add_input(r);
     add_actions(r);
     add_scenes(r);
     add_natives(r);
