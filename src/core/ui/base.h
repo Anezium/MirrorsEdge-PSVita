@@ -68,6 +68,7 @@ struct Runtime::Impl {
     std::string (*label_text)(Runtime&, Object* widget, const std::string& text) = nullptr;  // given by the data part
     void (*scene_shown)(Runtime&, Object* scene) = nullptr;  // before the first focus, given by the data part
     void (*play)(Runtime&, Object* cue, int32_t player) = nullptr;
+    NativeFn console_before = nullptr;  // PlayerController.ConsoleCommand of the game, given back at the end
     Object* player = nullptr;      // the Engine.LocalPlayer that the menus belong to
     Class* widget_type = nullptr;  // Engine.UIObject
     Class* scene_type = nullptr;   // Engine.UIScene

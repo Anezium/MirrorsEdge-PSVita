@@ -26,6 +26,11 @@ Object* viewport_of(Runtime& r, Object* player) {
         viewport = make(r, "Engine.GameViewportClient", engine);
         r.world.set_object(engine, "GameViewport", viewport);
     }
+    // GameViewportClient.Init: the menus start a game, and leave it, with a command to this console.
+    if (!r.world.get_object(viewport, "ViewportConsole")) {
+        const auto* type = r.world.linker().find_class(get_text(engine, "ConsoleClassName"));
+        r.world.set_object(viewport, "ViewportConsole", make(r, type ? type->path().c_str() : "Engine.Console", viewport));
+    }
     const Property* property = nullptr;
     auto* players = reinterpret_cast<ScriptArray*>(slot(engine, "GamePlayers", &property));
     if (player && players && !players->num) {

@@ -209,6 +209,8 @@ int open(Linker& linker, const ConfigDb& config, float width, float height, cons
     vm.register_core_natives();
     World world(linker, vm);
     register_engine_actor_natives(vm, world);
+    register_me_player_natives(vm);
+    register_me_pc_startup_natives(vm);
     world.set_game_config(config);
     MeNativeState state;  // the materials that the scripts make keep their parameters
     vm.me_state = &state;
@@ -224,6 +226,7 @@ int open(Linker& linker, const ConfigDb& config, float width, float height, cons
     ui::set_save(runtime, &profile, ".");
     std::string error;
     if (!runtime.start(&error)) return std::fprintf(stderr, "%s\n", error.c_str()), 1;
+    runtime.command = [](const std::string& text) { std::printf("command\t%s\n", text.c_str()); };
     for (const auto& path : scenes) {
         auto* source = linker.find(path);
         Object* scene = nullptr;

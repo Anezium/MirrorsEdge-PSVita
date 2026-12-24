@@ -193,7 +193,9 @@ public:
     Object* client = nullptr;       // TdGame.TdGameUISceneClient
     Object* stores = nullptr;       // Engine.DataStoreClient
     Object* skin = nullptr;         // the active Engine.UISkin
-    std::function<void(const std::string&)> command;  // "open takedown_p?LoadSaveGame=1?quiet": the game runs it
+    // What the menus ask of the engine, as the game must run it: "start edge_p?LoadCheckpoint=After_Intro?Game=...",
+    // "open takedown_p?LoadSaveGame=1?quiet", "disconnect", "quit".
+    std::function<void(const std::string&)> command;
 
     // The merged table of a class. The address stays good until the class leaves.
     const WidgetOps& ops(const Object* widget);

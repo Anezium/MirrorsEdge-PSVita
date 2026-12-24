@@ -3,6 +3,7 @@
 
 #include "core/config.h"
 #include "core/me_world.h"
+#include "core/player.h"
 #include "core/ui/base.h"
 
 namespace amr::ui {
@@ -417,8 +418,32 @@ bool interface_active(Runtime& r, uint32_t flags) {  // 0x00c237a0
     }
     return false;
 }
+namespace {
+
+// The console of the engine takes the commands that change the map or end the game, before the scripts of the player.
+void PlayerConsoleCommand(Vm& vm, Frame& f, Object* self, uint8_t* out) {
+    const auto command = vm.get_str(f);
+    vm.get_bool(f);
+    vm.finish(f);
+    auto word = command.substr(0, command.find(' '));
+    std::transform(word.begin(), word.end(), word.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    const bool engine = word == "open" || word == "start" || word == "disconnect" || word == "quit" || word == "exit";
+    if (engine && running->command)
+        running->command(command);
+    else if (!player_script_exec(running->world, self, command))
+        vm.log().push_back("interface: no script has the command " + command);
+    if (out) put_str(out, "");
+}
+
+}  // namespace
+
 void add_natives(Runtime& r) {
     running = &r;
+    if (const auto* own = r.world.linker().find("Engine.PlayerController.ConsoleCommand", "Function")) {
+        const auto before = r.vm.native_of(static_cast<const Function*>(own));
+        if (before != PlayerConsoleCommand) r.impl().console_before = before;
+        r.vm.register_native("Engine.PlayerController.ConsoleCommand", PlayerConsoleCommand);
+    }
     const struct { const char* path; NativeFn run; } natives[] = {
         {"Engine.UIScreenObject.ActivateState", ActivateState},
         {"Engine.UIScreenObject.DeactivateState", DeactivateState},
