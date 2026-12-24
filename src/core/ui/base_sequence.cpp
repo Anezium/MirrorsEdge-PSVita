@@ -399,6 +399,7 @@ void write_args(const Function* fn, uint8_t* parms, const std::vector<Arg>& args
 bool event_call(Runtime& r, Object* o, const char* name, const std::vector<Arg>& args, bool* result) {
     if (result) *result = false;
     if (!o) return false;
+    if (r.impl().probe && r.impl().probe(o, name, result)) return true;
     return r.world.event_parms(
         o, name, [&](Function* fn, uint8_t* parms) { write_args(fn, parms, args); },
         [&](Function* fn, const uint8_t* parms) {
@@ -461,6 +462,7 @@ bool activate_event(Runtime& r, Object* event, int32_t player, Object* owner, Ob
 }
 
 void fire(Runtime& r, Object* o, int32_t player, const Class* event, Object* activator) {
+    if (r.impl().probe && r.impl().probe(o, names().str(event->name), nullptr)) return;
     for (auto* found : events_of(r, o, event)) activate_event(r, found, player, o, activator);
     for (auto* parent = parent_of(r, o); parent; parent = parent_of(r, parent))  // 0x00c5ee40
         for (auto* found : events_of(r, parent, event))

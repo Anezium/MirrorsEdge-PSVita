@@ -8,6 +8,8 @@
 //   amr_me_ui <dir> open <width> <height> <Package.Scene>...
 // opens the scenes one above the other, runs their scripts, and lists the states,
 // the focus, the native functions that are missing and the script errors.
+//   amr_me_ui <dir> drive <Package.Scene> <seed> <orders>
+// writes random orders to the widgets and what they did, for tools/ui_tree_bench.
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -230,13 +232,165 @@ int open(Linker& linker, const ConfigDb& config, float width, float height, cons
     return vm.missing_natives().empty() && world.event_errors().empty() ? 0 : 1;
 }
 
+// The tree of a scene and a list of random orders to its widgets, with the state of every widget after each order.
+// tools/ui_tree_bench gives the same tree and the same orders to the functions of the PC program.
+struct Drive {
+    ui::Runtime& r;
+    std::vector<Object*> list;  // the scene, then its widgets, each before its children
+    std::map<const Object*, int> number;
+    uint32_t answers = 0;
+
+    void collect(Object* o) {
+        number[o] = int(list.size());
+        list.push_back(o);
+        for (int32_t i = 0; i < ui::children_of(r, o).num; ++i)
+            if (auto* child = ui::child_of(r, o, i)) collect(child);
+    }
+    int id(const Object* o) const {
+        const auto it = number.find(o);
+        return it == number.end() ? -1 : it->second;
+    }
+    std::vector<Object*> objects(Object* o, const char* name) const {
+        const auto a = apt::property(o, name).array();
+        return {static_cast<Object**>(a.data), static_cast<Object**>(a.data) + a.num};
+    }
+    int32_t number_of(Object* o, const char* name) const { return apt::property(o, name).as<int32_t>(PropKind::Int); }
+    static std::string name(const Object* o) { return names().str(o->cls->name); }
+    std::string who(const Object* o) const {  // a widget, or a state of one
+        if (const int at = id(o); at >= 0) return std::to_string(at);
+        return std::to_string(id(o->outer)) + "." + name(o);
+    }
+    void tree() {
+        std::set<const Class*> kinds;
+        for (auto* o : list)
+            for (auto* state : objects(o, "InactiveStates")) kinds.insert(state->cls);
+        for (const auto* type : kinds)
+            std::printf("state\t%s\t%s\t%d\n", names().str(type->name).c_str(), names().str(type->super_class()->name).c_str(),
+                        r.world.get_byte(type->cdo, "StackPriority"));
+        for (auto* o : list) {
+            const bool widget = ui::is_widget(r, o);
+            std::string chain;
+            for (const auto* type = static_cast<const Class*>(o->cls); type; type = type->super_class())
+                chain += (chain.empty() ? "" : "<") + names().str(type->name);
+            std::printf("node\t%d\t%s\t%d\t%d\t%d\t%d\t%u\t%d\t%.9g", id(o), chain.c_str(), id(ui::parent_of(r, o)),
+                        r.world.get_bool(o, "bHidden"), r.world.get_bool(o, "bNeverFocus"),
+                        r.world.get_byte(o, "PlayerInputMask"), widget ? uint32_t(number_of(o, "PrivateFlags")) : 0u,
+                        widget ? number_of(o, "TabIndex") : 0, r.world.get_float(o, "ZDepth"));
+            for (int face = 0; face < ui::FaceCount; ++face)
+                std::printf("\t%.9g", widget ? r.edges(o)[face] : face < 2 ? 0.f : r.viewport()[face - 2]);
+            for (auto* state : objects(o, "InactiveStates")) std::printf("\t%s", name(state).c_str());
+            std::printf("\n");
+            const auto bound = apt::property(o, "__NotifyActiveStateChanged__Delegate").as<ScriptDelegate>(PropKind::Delegate);
+            if (!bound.function.none())
+                std::printf("bound\t%d\t%d\t%s\n", id(o), id(bound.object ? bound.object : o), names().str(bound.function).c_str());
+        }
+    }
+    void show() {
+        for (auto* o : list) {
+            std::printf("is\t%d", id(o));
+            for (auto* state : objects(o, "StateStack"))
+                std::printf("\t%s:%d:%d", name(state).c_str(), r.world.get_byte(state, "StackPriority"),
+                            r.world.get_byte(state, "PlayerIndexMask"));
+            Object* focus[2] = {};
+            std::memcpy(focus, apt::property(o, "FocusControls").array().data, sizeof focus);
+            std::printf("\tfocus:%d:%d\n", id(focus[0]), id(focus[1]));
+        }
+    }
+    void links() {
+        for (auto* o : list) {
+            Object* chain[4] = {};
+            std::memcpy(chain, apt::property(o, "FocusPropagation").array().data, sizeof chain);
+            Object* near[4] = {};
+            if (ui::is_widget(r, o)) std::memcpy(near, apt::property(o, "NavigationTargets").data, sizeof near);
+            std::printf("links\t%d\t%d\t%d %d %d %d\t%d %d %d %d\n", id(o), ui::is_widget(r, o) ? number_of(o, "TabIndex") : 0,
+                        id(chain[0]), id(chain[1]), id(chain[2]), id(chain[3]), id(near[0]), id(near[1]), id(near[2]), id(near[3]));
+        }
+    }
+};
+
+int drive(Linker& linker, const std::string& path, uint32_t seed, int count) {
+    Vm vm(linker);
+    vm.register_core_natives();
+    World world(linker, vm);
+    ui::Runtime runtime(world, vm);
+    std::string error;
+    auto* source = linker.find(path);
+    if (!source || !runtime.bind_layout(&error)) return std::fprintf(stderr, "%s %s\n", path.c_str(), error.c_str()), 1;
+    ui::add_base(runtime);
+    runtime.client = vm.new_object(linker.find_class("TdGame.TdGameUISceneClient"), nullptr, names().make("Client"));
+    runtime.impl().player = vm.new_object(linker.find_class("Engine.LocalPlayer"), nullptr, names().make("Player"));
+    Drive d{runtime, {}, {}};
+    bool telling = false;
+    runtime.impl().probe = [&](Object* o, const std::string& what, bool* result) {
+        // One answer in eleven is no: the way back must be the same too.
+        if (result) *result = ++d.answers * 2654435761u % 11 != 0;
+        if (telling) std::printf("call\t%s\t%s\n", d.who(o).c_str(), what.c_str());
+        return true;
+    };
+    auto* scene = runtime.place(source, 1280.f, 720.f);
+    d.collect(scene);
+    for (auto* o : d.list) ui::track_players(runtime, o), ui::make_states(runtime, o);
+    d.tree();
+    auto next = [&](uint32_t below) {
+        seed = seed * 1664525u + 1013904223u;
+        return (seed >> 12) % below;
+    };
+    const auto& types = runtime.impl().types;
+    Class* const kinds[] = {types.enabled, types.disabled, types.focused, types.active, types.pressed};
+    telling = true;
+    d.answers = 0;
+    for (auto* o : d.list) {
+        std::printf("do\tactivate\t%d\t%s\n", d.id(o), names().str(types.enabled->name).c_str());
+        ui::activate_class(runtime, o, types.enabled, 0);
+    }
+    d.show();
+    std::printf("do\tnavigation\t0\n");
+    ui::rebuild_navigation(runtime, scene);
+    d.links();
+    for (int i = 0; i < count; ++i) {
+        auto* o = d.list[next(uint32_t(d.list.size()))];
+        const auto& ops = runtime.ops(o);
+        const uint32_t what = next(16);
+        if (what < 6) {
+            auto* type = kinds[next(5)];
+            std::printf("do\t%s\t%d\t%s\n", what < 4 ? "activate" : "deactivate", d.id(o), names().str(type->name).c_str());
+            const bool done = what < 4 ? ui::activate_class(runtime, o, type, 0) : ui::deactivate_class(runtime, o, type, 0);
+            std::printf("answer\t%d\n", done);
+        } else if (what < 11) {
+            std::printf("do\tfocus\t%d\n", d.id(o));
+            std::printf("answer\t%d\n", ops.set_focus(runtime, o, nullptr, 0));
+        } else if (what < 13) {
+            const auto count = ui::children_of(runtime, o).num;
+            auto* child = count ? ui::child_of(runtime, o, int32_t(next(uint32_t(count)))) : nullptr;
+            std::printf("do\tfocus_child\t%d\t%d\n", d.id(o), d.id(child));
+            std::printf("answer\t%d\n", ops.set_focus_to_child(runtime, o, child, 0));
+        } else if (what < 14) {
+            std::printf("do\tkill_focus\t%d\n", d.id(o));
+            std::printf("answer\t%d\n", ops.kill_focus(runtime, o, nullptr, 0));
+        } else {
+            const bool on = next(3) != 0;
+            std::printf("do\tenable\t%d\t%d\n", d.id(o), on);
+            std::printf("answer\t%d\n", ops.set_enabled(runtime, o, on, 0));
+        }
+        d.show();
+        if (i % 16 == 15) {
+            std::printf("do\tnavigation\t0\n");
+            ui::rebuild_navigation(runtime, scene);
+            d.links();
+        }
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     const std::string command = argc > 3 ? argv[2] : "";
-    if (command != "reach" && !((command == "places" || command == "open") && argc > 5)) {
+    if (command != "reach" && !((command == "places" || command == "open") && argc > 5) &&
+        !(command == "drive" && argc > 5)) {
         std::fprintf(stderr, "usage: %s <dir> reach <Package.Scene>...\n"
-                             "       %s <dir> places|open <width> <height> <Package.Scene>...\n", argv[0], argv[0]);
+                             "       %s <dir> places|open <width> <height> <Package.Scene>...\n"
+                             "       %s <dir> drive <Package.Scene> <seed> <orders>\n", argv[0], argv[0], argv[0]);
         return 2;
     }
     Linker linker;
@@ -273,6 +427,8 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "%s\n", instances.errors.empty() ? "instances" : instances.errors.front().c_str());
         return 1;
     }
+    if (command == "drive")
+        return drive(linker, argv[3], uint32_t(std::strtoul(argv[4], nullptr, 10)), std::atoi(argv[5]));
     if (command == "open")
         return open(linker, config, std::strtof(argv[3], nullptr), std::strtof(argv[4], nullptr),
                     std::vector<std::string>(argv + 5, argv + argc));

@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstring>
+#include <functional>
 #include <set>
 
 #include "core/ui/ui.h"
@@ -52,6 +53,8 @@ struct Runtime::Impl {
     Types types;
     std::unordered_map<std::string, ActionOps> action_tables;
     std::unordered_map<const Class*, std::unique_ptr<ActionOps>> actions;
+    // For the bench: hears every call of a script, and answers it in place of the script when it returns true.
+    std::function<bool(Object* self, const std::string& what, bool* result)> probe;
     std::set<std::string> unwritten;       // classes of operations that wait for their code
     void (*restyle)(Runtime&, Object* widget) = nullptr;  // 0x00c81910, given by the data part
     void (*play)(Runtime&, Object* cue, int32_t player) = nullptr;
@@ -172,6 +175,7 @@ void add_natives(Runtime& r);
 void add_bindings(Runtime& r);  // base_binding.cpp
 bool scene_active(Runtime& r, Object* scene);
 inline void restyle(Runtime& r, Object* widget) {
+    if (r.impl().probe && r.impl().probe(widget, "restyle", nullptr)) return;
     if (r.impl().restyle) r.impl().restyle(r, widget);
 }
 

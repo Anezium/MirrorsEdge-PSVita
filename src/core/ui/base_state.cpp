@@ -321,7 +321,7 @@ bool screen_gain_focus(Runtime& r, Object* o, Object* child, int32_t player, boo
     bool lost = true;
     auto* parent = parent_of(r, o);
     auto* targets = targets_of(o, player);
-    if (!parent || (active_state(parent, t.focused, player) && focused_child(parent, player) == o)) {
+    if (!parent || (active_state(o, t.focused, player) && focused_child(parent, player) == o)) {
         auto* scene = scene_of(r, o);
         if (!scene) scene = o;
         if (targets) targets->pending = (targets->pending & ~1u) | (active_state(o, t.focused, player) ? 1u : 0u);
