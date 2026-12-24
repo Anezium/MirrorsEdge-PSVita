@@ -823,3 +823,18 @@ case('sight_cone', 0x11E8850, 0x11E8B19, 'src/core/me_ai.cpp:842', {'self': 'TdA
       F('pawn.Rotation+8', 'i', choices=[0]), F('pawn.SightRadius', 'f', choices=[bits(9000.), bits(5000.)]), F('pawn.PeripheralVision', 'f', choices=[bits(-.2), bits(-1.), bits(.5)])],
      [('ret', 'b'), ('self.bLOSflag', 'b')], title='ATdAIController::vf_344, may he see her', args=['&her', 0], host_args=[], ret='b', shape=before_him, refs={'self.myPawn': 'pawn'},
      code=[(0xFA3850, 0xFA3855), (0xF2E060, 0xF2E063), TURNED, MATRIX, (0x4250E0, 0x42519E)], tables=SINES, stubs={0x11EBAA0: Stub('the lines of sight', 4, lambda m, this, args: 1)}, note='answers whether the lines of sight are asked, 0x011ebaa0')
+
+
+# The man who shoots from the helicopter of the last chapter: he aims at her from 50 units above his centre.
+case('heli_sniper', 0x11EB420, 0x11EB528, 'src/core/me_sp01.cpp:777', {'self': 'TdAI_HeliSniper', 'pawn': 'TdBotPawn:TdBotPawnNoPhysics', 'her': 'TdPlayerPawn'},
+     [*axes('pawn.Location', -5000, 5000, far=False), *axes('her.Location', -5000, 5000, far=False), F('pawn.Rotation', 'i', -9000, 9000), F('pawn.Rotation+4', 'i', -70000, 70000), F('pawn.Rotation+8', 'i', -9000, 9000), F('pawn.bDeleteMe', 'b', choices=[0])],
+     [(f'{k}+{n}', 'i') for k in ('self.AimingRotation', 'pawn.DesiredRotation', 'self.Rotation') for n in XYZ] + [('pawn.LegRotation', 'i')], title='ATdAI_HeliSniper::vf_398, his aim', args=[], host_args=[],
+     refs={'self.myPawn': 'pawn', 'self.Pawn': 'pawn', 'self.Player': 'her'}, code=[(0x116E670, 0x116E6CE)], near={'self.AimingRotation+0': 1, 'self.AimingRotation+4': 1})
+
+# His pawn never gets any physics.
+case('no_physics', 0x12334D0, 0x12334F8, 'src/core/natives_engine.cpp:7466', {'self': 'TdBotPawn:TdBotPawnNoPhysics', 'cylinder': 'CylinderComponent'},
+     [F('to', 'y', 0, 15), F('self.Physics', 'y', 0, 15), F('self.bStatic', 'b', choices=[0]), F('self.bDeleteMe', 'b', choices=[0]), F('self.Location+8', 'f', -9000, 9000), F('cylinder.CollisionHeight', 'f', 0, 100),
+      F('self.bIsWallWalking', 'b'), F('self.NewFloorSmooth', 'f', -9, 9), F('self.EnterFallingHeight', 'f', -9, 9), F('self.AnimLockRefCount', 'y', 0, 9)],
+     [('self.Physics', 'y'), ('self.bIsWallWalking', 'b'), ('self.NewFloorSmooth', 'f'), ('self.EnterFallingHeight', 'f'), ('self.AnimLockRefCount', 'y')], title='ATdBotPawnNoPhysics::setPhysics', args=['to', 0, 0, 0, bits(1.)],
+     refs={'self.CylinderComponent': 'cylinder', 'self.CollisionComponent': 'cylinder'}, code=[(0x12B0CA0, 0x12B0D56)], globals={0x20567F8: 0, 0x20567F4: 0},
+     stubs={0xEF02E0: Stub('ClearTimer', 3, lambda m, this, args: 0), 0xEFA9E0: Stub('AActor::setPhysics', 5, lambda m, this, args: m.uc.mem_write(this + 0x68, bytes([args[0] & 255])))}, note='what AActor::setPhysics does with the base is not part of it')
