@@ -32,7 +32,7 @@ if tests:
  run(['ninja','-C',str(h),*sorted({*TESTS,*programs})])
 obj=lzo('/src/core/texture.cpp','me_sp01_cook')
 ui=lzo('/tools/me_cook_ui.cpp','me_cook_ui')
-for target in TESTS if tests else ['me_sp01_cook','me_cook_scene','me_cook_characters',*TESTS]:
+for target in TESTS if tests else ['me_sp01_cook','me_cook_scene','me_cook_characters','me_cook_menus',*TESTS]:
  (out/target).unlink(missing_ok=True)
  cmd=shlex.split(commands(target)[-1])[2:-2]
  cmd[cmd.index('-o')+1]=str(out/target)

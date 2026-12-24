@@ -13,6 +13,9 @@
 //   amr_me_ui <dir> widgets <seed> <count>
 //   amr_me_ui <dir> tabs <seed> <count>
 // call the functions of random widgets, or of random tab controls, and list what they ask, for tools/ui_tree_bench/widgets.py and tabs.py.
+//   amr_me_ui <dir> chapter <SP01a|SP01b|SP02> <new folder for a save>
+// goes from a save of that chapter to the name above the pause, with <dir>/maps/<its map>.upk, and compares it with the text
+// of the player's own language.
 // With ME_PICTURE=<file.ppm> it draws them too, and lists every quad. ME_GAME is then the folder of the PC game,
 // ME_BATCHES draws the picture from the list of draws of the console and gives the difference,
 // ME_LAYER lists what happens to the whole layer at each update,
@@ -32,6 +35,7 @@
 
 #include "core/config.h"
 #include "core/instance.h"
+#include "core/me_campaign.h"
 #include "core/linker.h"
 #include "core/me_save.h"
 #include "core/me_world.h"
@@ -373,6 +377,46 @@ int open(Linker& linker, const ConfigDb& config, float width, float height, cons
     for (const auto& name : runtime.impl().unwritten) std::printf("unwritten\t%s\n", name.c_str());
     for (const auto& item : world.event_errors()) std::printf("error\t%s\t%d\n", item.first.c_str(), int(item.second));
     return vm.missing_natives().empty() && world.event_errors().empty() ? 0 : 1;
+}
+
+// The scripts of the pause ask the world for the name of its map, the list of chapters for the name of that map, and keep what is
+// after the dash.
+int chapter_name(Linker& linker, const ConfigDb& config, const std::string& id, const std::string& map) {
+    Vm vm(linker);
+    vm.register_core_natives();
+    World world(linker, vm);
+    register_engine_actor_natives(vm, world);
+    register_me_player_natives(vm);
+    register_me_pc_startup_natives(vm);
+    world.set_game_config(config);
+    MeNativeState state;
+    vm.me_state = &state;
+    std::string error;
+    if (!world.adopt_levels({map}, &error)) return std::fprintf(stderr, "%s\n", error.c_str()), 1;
+    ui::Runtime runtime(world, vm);
+    auto* player = vm.new_object(linker.find_class("Engine.LocalPlayer"), nullptr, names().make("Player"));
+    auto* controller = vm.new_object(linker.find_class("TdGame.TdPlayerController"), nullptr, names().make("Controller"));
+    world.set_object(player, "Actor", controller);
+    world.set_object(controller, "Player", player);
+    runtime.impl().player = player;
+    runtime.resize(960.f, 544.f);
+    MeProfile profile = default_me_profile();
+    ui::set_save(runtime, &profile, ".");
+    Object* scene = nullptr;
+    auto* source = linker.find("TdUI_InGame.TdSPPause");
+    if (!runtime.start(&error) || !source || !runtime.open(source, 0, &scene) || !scene)
+        return std::fprintf(stderr, "the pause did not open %s\n", error.c_str()), 1;
+    runtime.tick(1.f / 30.f);
+    ui::DrawList list;
+    runtime.draw(list);
+    std::string shown;
+    for (const auto& [component, text] : ui::drawn(runtime).strings)
+        if (component->outer && names().str(component->outer->name) == "TitleLabel") shown = ui::free_text(text);
+    std::string wanted = localize(config, id + " UIDataProvider_TdMaps", "MapName", "TdGame");
+    if (const auto dash = wanted.find('-'); dash != std::string::npos) wanted.erase(0, wanted.find_first_not_of(' ', dash + 1));
+    const bool same = !wanted.empty() && shown == wanted;
+    std::printf("%s\t%s\t%s\t%s\t%s\n", same ? "same" : "DIFFERENT", id.c_str(), map.c_str(), shown.c_str(), wanted.c_str());
+    return same ? 0 : 1;
 }
 
 // The tree of a scene and a list of random orders to its widgets, with the state of every widget after each order.
@@ -1394,7 +1438,7 @@ int wires(Linker& linker, const std::vector<std::string>& types) {
 int main(int argc, char** argv) {
     const std::string command = argc > 3 ? argv[2] : "";
     if (command != "reach" && command != "wires" && command != "fields" && !((command == "places" || command == "open" || command == "press") && argc > 5) &&
-        !(command == "drive" && argc > 5) && !((command == "anim" || command == "sequences" || command == "stack" || command == "actions" || command == "widgets" || command == "tabs" || command == "lists" || command == "providers" || command == "race" || command == "paths" || command == "texts" || command == "rows" || command == "draw") &&
+        !(command == "drive" && argc > 5) && !((command == "anim" || command == "sequences" || command == "stack" || command == "actions" || command == "widgets" || command == "tabs" || command == "lists" || command == "providers" || command == "race" || command == "paths" || command == "texts" || command == "rows" || command == "draw" || command == "chapter") &&
           argc > 4)) {
         std::fprintf(stderr, "usage: %s <dir> reach <Package.Scene>...\n"
                              "       %s <dir> places|open <width> <height> <Package.Scene>...\n"
@@ -1419,6 +1463,18 @@ int main(int argc, char** argv) {
         if (!load(name)) return 1;
     for (const char* name : kIfThere)
         if (std::ifstream(std::string(argv[1]) + "/" + name + ".upk").good() && !load(name)) return 1;
+    std::string map;
+    if (command == "chapter") {  // written to a save and read again, as the console does
+        MeProfile profile = default_me_profile(), read;
+        std::string error;
+        if (!me_chapter_for_id(argv[3], profile.current_chapter) || !ensure_me_save_dir(argv[4], error) ||
+            !save_me_profile(argv[4], profile, error) || !load_me_profile(argv[4], read, error))
+            return std::fprintf(stderr, "no save of %s %s\n", argv[3], error.c_str()), 1;
+        const auto* chapter = campaign::chapter_for_id(me_chapter_id(read.current_chapter));
+        if (!chapter) return std::fprintf(stderr, "%s is not in the table of chapters\n", argv[3]), 1;
+        map = chapter->persistent;
+        if (!load(("maps/" + map).c_str())) return 1;
+    }
     linker.link();
     const auto& stats = linker.stats();
     std::fprintf(stderr, "exports %d, unresolved imports %d, scripts %d of %d\n", stats.exports,
@@ -1438,6 +1494,7 @@ int main(int argc, char** argv) {
     }
     if (command == "reach")
         return reach(linker, config, std::vector<std::string>(argv + 3, argv + argc));
+    if (command == "chapter") return chapter_name(linker, config, argv[3], map);
     if (command == "wires") return wires(linker, std::vector<std::string>(argv + 3, argv + argc));
     if (command == "fields") return fields(linker, argv[3], std::vector<std::string>(argv + 4, argv + argc));
     if (command == "drive")

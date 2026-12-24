@@ -154,6 +154,11 @@ int main() {
             std::cout << out.str() << '\n';
             continue;
         }
+        if (kind == "P") {
+            const float width = number(in), height = number(in), x = number(in), y = number(in), away = number(in);
+            std::cout << hex(seen(x, width * .5f, away, width)) << ' ' << hex(seen(y, height * .5f, away, width)) << '\n';
+            continue;
+        }
         if (kind == "K") {
             bool docked[4], done[4] = {};
             for (bool& v : docked) v = whole(in) != 0;
