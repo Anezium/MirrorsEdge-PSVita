@@ -112,8 +112,7 @@ namespace {
 // The game side fills `waiting`. The card side swaps it out, so both strings keep their room.
 class CardLog {
 public:
-    explicit CardLog(std::FILE* card) : card_(card) {}
-    ~CardLog() { std::fclose(card_); }
+    CardLog(std::FILE* card, bool gather) : card_(card), gather_(gather) {}
 
     bool print(const char* text, size_t size) {
         bool first = false, block = false, full = false;
@@ -131,7 +130,7 @@ public:
         }
         sync_.unlock();
         // A second job behind the first ends its wait.
-        if (first) CardWriter::shared().post([this] { write(); }, block ? 0 : card_log_gather_ms);
+        if (first) CardWriter::shared().post([this] { write(); }, block || !gather_ ? 0 : card_log_gather_ms);
         if (block && !first) CardWriter::shared().post([] {});
         // A card that stopped must not fill the memory.
         if (full) CardWriter::shared().wait(kCloseMs);
@@ -140,8 +139,9 @@ public:
     static int close(CardLog* log) {
         // The thread can still hold a log that the card did not take in time.
         if (!CardWriter::shared().wait(kCloseMs)) return -1;
+        const bool lost = std::fclose(log->card_) || log->failed_;
         delete log;
-        return 0;
+        return lost ? -1 : 0;
     }
 
 private:
@@ -153,23 +153,25 @@ private:
         writing_.swap(waiting_);
         posted_ = blocked_ = false;
         sync_.unlock();
-        std::fwrite(writing_.data(), 1, writing_.size(), card_);
-        std::fflush(card_);
+        if (std::fwrite(writing_.data(), 1, writing_.size(), card_) != writing_.size() || std::fflush(card_)) failed_ = true;
     }
     std::FILE* card_;
+    const bool gather_;
+    bool failed_ = false;  // of the thread of the card until close has waited for it
     WorkerSync sync_{true};
     std::string waiting_, writing_;
     bool posted_ = false, blocked_ = false;
 };
 }  // namespace
 
-std::FILE* open_card_log(const char* path, const char* mode) {
+std::FILE* open_card_log(const char* path, const char* mode, bool gather) {
     std::FILE* card = std::fopen(path, mode);
 #ifdef _WIN32
+    (void)gather;
     return card;
 #else
     if (!card) return nullptr;
-    auto* log = new CardLog(card);
+    auto* log = new CardLog(card, gather);
 #if defined(__APPLE__) || defined(__vita__)
     std::FILE* file = funopen(log, nullptr, [](void* to, const char* text, int size) {
         return static_cast<CardLog*>(to)->print(text, size_t(size)) ? size : -1;
@@ -182,7 +184,7 @@ std::FILE* open_card_log(const char* path, const char* mode) {
     io.close = [](void* to) { return CardLog::close(static_cast<CardLog*>(to)); };
     std::FILE* file = fopencookie(log, "w", io);
 #endif
-    if (!file) delete log;
+    if (!file) CardLog::close(log);
     else std::setvbuf(file, nullptr, _IOLBF, 1024);
     return file;
 #endif

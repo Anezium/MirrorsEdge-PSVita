@@ -3,8 +3,8 @@ title: Write the log on another thread
 kind: perf
 scope: engine
 status: vita-measured
-commits: [af3d4643, a72d86fe, 2e98745d, 29bb735c]
-files: [src/core/card_writer.cpp, src/core/card_writer.h, src/vita/me_main.cpp, tests/unit/test_me_save_hud.cpp]
+commits: [af3d4643, a72d86fe, 2e98745d, 29bb735c, 88bd0e59]
+files: [src/core/card_writer.cpp, src/core/card_writer.h, src/vita/me_main.cpp, src/automation/vita_route.h, src/automation/me_route.h, src/automation/report.h, tests/unit/test_me_save_hud.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -80,5 +80,14 @@ A fault ends the program at once and no code of ours runs. To hunt for one, use 
 card on each line, so the last line printed is on the card. It costs frame time, so no time of such a run counts.
 `log_inline.flag` does not serve for this: it keeps up to 16 KB in its buffer.
 
-The table `flight.tsv` of an automatic run is still written on the game thread, by trial
-builds only.
+### The table of an automatic run
+Trial builds write a row of `flight.tsv` at each checkpoint, each change of zone and every 1,800 ticks. The game thread counted
+the actors and then waited for the card: 14 to 60 ms per row, once 167 ms (MEASURED by the lane of the long pictures, trials 12 and
+13). A player never has that time, and it fell on the changes of zone, which these trials judge.
+
+Now the thread of the card writes the rows, each at once (`open_card_log` without `gather`), so a crash finds them there. The counts
+stay in the tick. The column `count_ms` says what they took, -1 on the host. The time left on the Vita is not measured yet.
+`log_inline.flag` brings back the old way here too.
+
+A run counts as passed only when `fclose` has found every row on the card. `card_log_table_sends_each_row_at_once`: three rows
+arrive one by one while the log would wait 60 seconds, and a full card makes `fclose` fail.

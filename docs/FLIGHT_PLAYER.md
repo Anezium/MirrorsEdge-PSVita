@@ -269,7 +269,8 @@ A cost in this list cannot show in a trial.
 | Trophies | the game has none here | none |
 
 It also does more: the route reads the state of the game on each tick, writes `flight.tsv`, and the marks of
-`flight.watch` go to the log.
+`flight.watch` go to the log. The column `count_ms` holds what the counts for a row added to its frame. Rows appear at
+checkpoints, changes of zone and every 1,800 ticks.
 
 ## Timed checkpoint runs
 
