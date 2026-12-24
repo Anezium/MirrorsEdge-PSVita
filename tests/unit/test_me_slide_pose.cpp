@@ -171,11 +171,12 @@ struct SlideReplay {
         throw std::runtime_error(std::string("missing node for ") + clip);
     }
 
-    // The roll that the camera bone adds to the eye, in degrees.
+    // The roll that the camera bone adds to the eye, in degrees. Both in the space of
+    // the mesh: the two bones have different parents.
     float camera_roll() const {
         Quat e{}, c{};
-        CHECK(tree->bone_transform(names().make("EyeJoint"), 2, nullptr, &e));
-        CHECK(tree->bone_transform(names().make("CameraJoint"), 2, nullptr, &c));
+        CHECK(tree->bone_transform(names().make("EyeJoint"), 1, nullptr, &e));
+        CHECK(tree->bone_transform(names().make("CameraJoint"), 1, nullptr, &c));
         const Quat q = quat_normalize(quat_mul({-e.x, -e.y, -e.z, e.w}, c));
         return std::asin(std::clamp(2.f * (q.y * q.z - q.w * q.x), -1.f, 1.f)) * 57.29578f;
     }
