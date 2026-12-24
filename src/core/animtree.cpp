@@ -1366,6 +1366,7 @@ struct AnimTreeRuntime::Impl {
         float legs_per_second = 0.f;
     };
     std::vector<TurnNode> turns;
+    std::vector<int> random_nodes;  // UTdAnimNodeRandom: each end of its clip draws the next one
     // The UTdAnimNodeWeaponPoseOffset of the tree and what each of its profiles changes.
     struct WeaponPose {
         Object* node = nullptr;
@@ -2297,6 +2298,8 @@ void list_weapon_poses(AnimTreeRuntime::Impl* im, Object* node) {
     fill(apt::property(node, "ActivePoseProfile"), source.element(read_int(node, pose.index)));
 }
 
+void choose_next_clip(AnimTreeRuntime::Impl* im, int ni);
+
 bool init_runtime(AnimTreeRuntime::Impl* im) {
     if (im->init_done) {
         // The patrol factory builds its animation tree on the default body.
@@ -2443,6 +2446,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
             im->aims.back().from_legs = get_bool(n, "bAimSourceIsLegRotation");
             im->aims.back().speed = get_float(n, "HorizontalInterpolationSpeed");
         }
+        if (im->td_player && im->new_poses && class_is(n, "TdAnimNodeRandom")) im->random_nodes.push_back(int(ni));
         if (turn) im->turns.push_back({int(ni), get_float(n, "ExtendedRegionLimit"), prop(n, "PlayingTurnAnimation")});
         im->base_weights[ni] = w;
         if (im->kinds[ni] == Kind::PerBone) {
@@ -2652,7 +2656,9 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
         b.blend_time = blend;
         im->blends[ni] = b;
         im->has_blend[ni] = 1;
-        if (k == Kind::Random) {
+        if (k == Kind::Random && class_is(n, "TdAnimNodeRandom")) {
+            choose_next_clip(im, int(ni));  // InitAnim, 01214370
+        } else if (k == Kind::Random) {
             // AliceAnimNodeRandom asks the game for a random idle variant. The
             // baked active child (AliceW_Idle_Random_1) is a playing, looping
             // sequence; child 0 is the stopped editor reference pose. The choice
@@ -3862,6 +3868,7 @@ float me_td_scale_rate(AnimTreeRuntime::Impl* im, Object* node, Object* td_pawn,
 }
 
 void end_turn(AnimTreeRuntime::Impl* im, int clip);
+void end_random_clip(AnimTreeRuntime::Impl* im, int clip);
 
 // UAnimNodeSequence::OnAnimEnd (0x00d028d0) + UTdAnimNodeSequence::OnAnimEnd (0x0120e040).
 void me_on_anim_end(AnimTreeRuntime::Impl* im, int ni, float played, float excess) {
@@ -3875,6 +3882,7 @@ void me_on_anim_end(AnimTreeRuntime::Impl* im, int ni, float played, float exces
     if (read_bool(node, fields.actor_end) && im->owner)
         fire_actor_anim_end(im, node, played, excess);
     if (!im->turns.empty()) end_turn(im, ni);
+    if (!im->random_nodes.empty()) end_random_clip(im, ni);
     if (fields.td_sequence && read_bool(node, fields.loop_notify)) {
         auto& st = im->seq_states[size_t(ni)];
         st.playing = true;
@@ -4394,6 +4402,20 @@ void turn_to_child(AnimTreeRuntime::Impl* im, int ni, int child) {
     me_sync_blend_targets(im->nodes[size_t(ni)], im->blends[size_t(ni)], im->node_props[size_t(ni)].tick->targets);
 }
 
+// UAnimNodeSequence::PlayAnim(false, 1, 0) on a child that no pawn listens to.
+void play_child_once(AnimTreeRuntime::Impl* im, int clip) {
+    Object* node = im->nodes[size_t(clip)];
+    const auto& fields = *im->node_props[size_t(clip)].tick;
+    auto& state = im->seq_states[size_t(clip)];
+    state.playing = true;
+    state.looping = false;
+    state.time = state.prev_time = 0.f;
+    write_bool(node, fields.playing, true);
+    write_bool(node, fields.looping, false);
+    write_float(node, fields.rate, state.rate = 1.f);
+    write_float(node, fields.time, 0.f);
+    write_float(node, fields.previous, 0.f);
+}
 // 01214B80: Faith stands and looks away. Past the outer limit she steps with a clip of 45 or 90 degrees, and her
 // legs follow at the pace of that clip. (A policeman also steps past the inner limit, after a wait.)
 void tick_turn(AnimTreeRuntime::Impl* im, int ni, float dt, float weight) {
@@ -4418,17 +4440,50 @@ void tick_turn(AnimTreeRuntime::Impl* im, int ni, float dt, float weight) {
     write_bool(im->nodes[size_t(ni)], turn.playing, true);
     turn.legs_per_second = (angle < 0.f ? -16384.f : 16384.f) / length;
     turn_to_child(im, ni, child);
-    Object* node = im->nodes[size_t(clip)];
-    const auto& fields = *im->node_props[size_t(clip)].tick;
-    auto& state = im->seq_states[size_t(clip)];
-    state.playing = true;
-    state.looping = false;
-    state.time = state.prev_time = 0.f;
-    write_bool(node, fields.playing, true);
-    write_bool(node, fields.looping, false);
-    write_float(node, fields.rate, state.rate = 1.f);
-    write_float(node, fields.time, 0.f);
-    write_float(node, fields.previous, 0.f);
+    play_child_once(im, clip);
+}
+
+// UTdAnimNodeRandom::ChooseNextAnimation, 012122A0. A clip that has turns left stays. Otherwise the chances of the children
+// share one draw, and the chosen one draws how many more times it plays.
+void choose_next_clip(AnimTreeRuntime::Impl* im, int ni) {
+    Object* node = im->nodes[size_t(ni)];
+    const auto& fields = *im->node_props[size_t(ni)].tick;
+    const auto& children = im->child_indices[size_t(ni)];
+    const auto info = apt::property(node, "RandomInfo");
+    const int known = info.array().num, count = std::min(int(children.size()), known);
+    if (children.empty()) return;
+    const auto loops = [&](int n, const char* name) -> uint8_t& { return *const_cast<uint8_t*>(info.element(n).field(name).data); };
+    int active = read_int(node, fields.active_child);
+    if (active >= 0 && active < known && loops(active, "LoopCount")) {
+        --loops(active, "LoopCount");
+    } else if (count > 0) {
+        const auto chance = [&](int n) { return info.element(n).field("Chance").as<float>(PropKind::Float); };
+        float total = 0.f;
+        for (int n = 0; n < count; ++n) total = chance(n) + total;
+        const float share = 1.f / total;
+        float drawn = float(core_natives_crt_rand()) * (1.f / 32767.f);
+        int next = 0;
+        while (next < count - 1 && drawn > chance(next) * share) drawn -= chance(next++) * share;
+        const int least = loops(next, "LoopCountMin"), most = loops(next, "LoopCountMax");
+        loops(next, "LoopCount") = uint8_t(most > least ? int(core_natives_crt_rand()) % (most - least + 1) + least : least);
+        turn_to_child(im, ni, next);
+        active = read_int(node, fields.active_child);
+    }
+    if (active < 0 || active >= int(children.size()) || !read_bool(node, prop(node, "bCallPlayOnChild"))) return;
+    if (const int clip = children[size_t(active)]; clip >= 0 && im->has_sequence[size_t(clip)]) play_child_once(im, clip);
+}
+
+// UTdAnimNodeRandom::OnChildAnimEnd, 01212210. The clip that is over starts once more, so it moves on while it fades out.
+void end_random_clip(AnimTreeRuntime::Impl* im, int clip) {
+    for (const int ni : im->random_nodes) {
+        Object* node = im->nodes[size_t(ni)];
+        const int active = read_int(node, im->node_props[size_t(ni)].tick->active_child);
+        const auto& children = im->child_indices[size_t(ni)];
+        if (active < 0 || active >= int(children.size()) || read_bool(node, prop(node, "bRunOnce"))) continue;
+        if (children[size_t(active)] != clip) continue;
+        if (read_bool(node, prop(node, "bCallPlayOnChild"))) play_child_once(im, clip);
+        choose_next_clip(im, ni);
+    }
 }
 
 // 01213540: the step is over, she stands again.

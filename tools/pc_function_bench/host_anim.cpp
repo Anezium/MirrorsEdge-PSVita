@@ -501,6 +501,39 @@ const pcbench::Register turn("tick_turn", [](Bench& b) {
     };
 });
 
+// A node that draws one of its clips. `ended` is the child whose clip is over, or -1 to draw at once.
+const pcbench::Register random_clip("random_clip", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    auto& im = tree->im;
+    im.component = b.object("mesh");
+    im.random_nodes = {0};
+    im.child_indices.resize(1);
+    im.node_props.resize(4);
+    im.has_sequence = {0, 1, 1, 1};
+    im.seq_states.resize(4);
+    for (int n = 0; n < 3; ++n) {
+        im.nodes.push_back(b.object("clip" + std::to_string(n)));
+        im.child_indices[0].push_back(n + 1);
+        im.node_props[size_t(n) + 1].tick = new AnimTreeRuntime::Impl::TickProps(im.nodes.back());
+    }
+    return [&b, tree] {
+        auto& im = tree->im;
+        auto* node = b.object("self");
+        const auto& f = tree->fields;
+        auto& blend = im.blends[0];
+        blend.target = read_int(node, f.active_child);
+        blend.blend_left = blend.blend_time = read_float(node, f.blend_left);
+        const auto* children = read_array(node, f.children);
+        const int stride = prop_element_stride(prop_inner(f.children));
+        for (int c = 0; c < 3; ++c)
+            std::memcpy(&blend.weight[size_t(c)], static_cast<uint8_t*>(children->data) + c * stride + f.child_weight->offset, 4);
+        core_natives_seed(b.loose("seed"));
+        if (const int ended = int(b.loose("ended")); ended < 0) choose_next_clip(&im, 0);
+        else end_random_clip(&im, ended + 1);
+        sync_td_slot_weights(node, blend, &f);
+    };
+});
+
 // The pull of a hand on five bones: the shoulder, the arm, the forearm, the hand, and one that the hand can follow.
 const pcbench::Register limb("limb", [](Bench& b) {
     return [&b] {

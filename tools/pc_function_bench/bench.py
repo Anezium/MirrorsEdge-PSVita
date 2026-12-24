@@ -92,7 +92,7 @@ class Case:
         self.objects = {k: v.split(':')[0] for k, v in objects.items()}
         self.host_objects = {k: v.split(':')[-1] for k, v in objects.items()}
         self.blocks, self.stubs, self.globals = blocks or {}, stubs or {}, globals or {}
-        self.scratch = scratch or {}  # global memory that the function may write, not compared
+        self.scratch = scratch or {}  # global memory, or a block, that the function may write, not compared
         self.outer, self.tables = outer or {}, tables or {}  # who owns an object; bytes of a table that the game fills
         self.elements = elements or {}  # array of structures: the name of the structure
         self.ignored = ignored or {}  # field that the PC writes and ours leaves on purpose: the reason, shown in the table
@@ -141,7 +141,7 @@ class PcSide:
         for va in case.globals:
             m.allow(va, 4)
         for va, size in case.scratch.items():
-            m.compare(va, size)
+            m.compare(self.memory.get(va, va), size)
         self.noise = {}
         given = {f.key for f in case.inputs}
         self.columns = [(f.key, f.kind) for f in case.inputs] + [(k, t) for k, t in case.outputs if k not in given and self.stored(k)]
@@ -217,7 +217,7 @@ class PcSide:
         before = {at: struct.unpack('<I', uc.mem_read(at, 4))[0] for at in self.noise}
         self.log = {'values': values}
         m.log = self.log
-        args = [values[a] if a in values else m.objects.get(a[1:], self.memory.get(a[1:])) if isinstance(a, str) else a
+        args = [a(m) if callable(a) else values[a] if a in values else m.objects.get(a[1:], self.memory.get(a[1:])) if isinstance(a, str) else a
                 for a in case.args]
         ret = m.run(m.objects.get(case.this) or self.memory.get(case.this, 0), args, case.ret and ('f' if case.ret == 'f' else 'i'))
         for at, mask in self.noise.items():
@@ -281,7 +281,7 @@ def run_host(case, pc, rows):
     lines += [f'arr {a} {n}' for a, n in case.arrays.items()]
     lines += [f'ref {a} {b}' for a, b in case.refs.items()]
     lines += [f'outer {a} {b}' for a, b in case.outer.items()]
-    for a in case.host_args if case.host_args is not None else [a for a in case.args if a != '&ret' and not isinstance(a, int)]:
+    for a in case.host_args if case.host_args is not None else [a for a in case.args if a != '&ret' and isinstance(a, str)]:
         lines.append(f'arg {a}')
     lines += [f'in {k} {t}' for k, t in pc.columns]
     lines += [f'out {k} {t}' for k, t in case.outputs]

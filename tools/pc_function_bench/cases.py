@@ -343,3 +343,5 @@ case('viewpoint', 0x12333A0, 0x123345F, 'src/core/me_sp01.cpp:600', {'self': 'Td
 
 import cases_anim  # noqa: E402  the nodes of the animation trees
 CASES += cases_anim.CASES
+import cases_nodes  # noqa: E402  nodes, bone controls, sequence actions, sounds and HUD effects
+CASES += cases_nodes.CASES
