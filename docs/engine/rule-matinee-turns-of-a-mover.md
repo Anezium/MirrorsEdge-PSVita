@@ -3,7 +3,7 @@ title: How a move track of a Matinee turns its actor
 kind: rule
 scope: engine
 status: host-proven
-commits: [COMMIT]
+commits: [f376136f]
 files: [src/core/matinee.cpp, src/core/matinee.h, src/core/animtree.cpp, src/core/animtree.h, tools/pc_function_bench/cases_matinee.py, tools/pc_function_bench/host_matinee.cpp, tests/unit/test_matinee.cpp]
 games: [Mirror's Edge]
 ---

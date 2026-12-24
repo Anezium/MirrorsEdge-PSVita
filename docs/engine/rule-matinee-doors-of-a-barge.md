@@ -3,7 +3,7 @@ title: Sparks, dust and sound of the doors that a Matinee breaks open
 kind: rule
 scope: engine
 status: host-proven
-commits: [COMMIT]
+commits: [9af50667]
 files: [src/core/matinee.cpp, src/core/matinee.h, src/core/me_matinee.cpp, src/core/particle_life.cpp, src/core/particle_life.h, tools/pc_function_bench/cases_matinee.py, tools/pc_function_bench/host_matinee.cpp, tests/unit/test_matinee.cpp, tests/unit/test_me_barge.cpp, tests/unit/test_me_audio.cpp]
 games: [Mirror's Edge]
 ---
