@@ -764,7 +764,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             const auto* me = (options.me_sp01 ? options.me_sp01->story().scene.world : options.me_world->world).vm().me_state;
             const auto sample =
 #ifdef ME_AUTO_PLAYER
-                options.route ? options.route->next(*options.me_sp01) :
+                options.route ? (options.me_sp01 ? options.route->next(*options.me_sp01) : options.route->next(*options.me_world)) :
 #endif
                 live_pad.gameplay(dt, paused, was_paused, hud->profile(), me && me->input && me->input->sticks_swapped());
             perf::TickTimers timers(cost ? &cost->timers : nullptr);

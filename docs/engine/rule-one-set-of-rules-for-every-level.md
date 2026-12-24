@@ -52,5 +52,5 @@ The levels of the other game do not create a `MeWorld`.
 ## Limits and reuse
 - `MeWorld` puts the old value back when it goes. Two of them alive at once must go in the reverse order. The console and the
   tools destroy a level before they make the next one.
-- There is no run of the whole tutorial from start to end. The course goes from the start to the meeting with Celeste. The
-  lessons after it have their own cases.
+- The course goes from the start to the meeting with Celeste. The automatic player goes through every lesson to the question
+  at the end (`tools/routes/tutorial.route`, [Automatic player](../FLIGHT_PLAYER.md)).

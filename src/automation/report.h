@@ -27,12 +27,14 @@ struct Report {
     int actors = 0, enemies = 0, scripts = 0, natives = 0, actions = 0, streaming = 0;
     // Count fallback diagnostics separately from missing implementations.
     std::map<std::string,int> dispatched;
+    std::set<std::string> left_out;  // actions that the engine skips by decision
     int handled_actions = 0, missing_draws = -1;
     // Sweeps of a pawn that end deeper in a hull, or that a hull stops although the way out is free (tools/hull_watch.h).
     int hull_sinks = -1, hull_held = -1;
     void action_counts(const std::map<std::string,std::map<std::string,int>>& stops) {
         actions = handled_actions = 0;
         for (const auto& entry : stops) {
+            if (left_out.count(entry.first)) continue;
             int raw = 0, latent = 0;
             for (const auto& reason : entry.second) {
                 if (reason.first == "action " + entry.first + " is not simulated") raw += reason.second;

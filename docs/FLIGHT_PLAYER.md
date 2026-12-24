@@ -1,4 +1,4 @@
-# Flight automatic player
+# Automatic player
 
 The same controller reads a route at runtime on the host, Vita and GOG 41238.
 It observes the live pawn and checkpoint and supplies pad samples. It never sets
@@ -137,8 +137,8 @@ other guards, such as the one with the 600-second wait, needs no targets of its 
 ## Route grammar
 
 One operation per line, whitespace separated. A hash starts a comment. All
-time limits are in simulated seconds. The first and last operations must be
-`check`. The interpreter evaluates the current point before emitting a sample.
+time limits are in simulated seconds. The first operation must be `check`, the last
+`check` or `event complete`. The interpreter evaluates the current point before emitting a sample.
 
 | Operation | Meaning |
 | --- | --- |
@@ -153,12 +153,59 @@ time limits are in simulated seconds. The first and last operations must be
 | `jump`, `climb`, `slide`, `barge` with the same five arguments | Apply jump, repeated jump, crouch or repeated attack while steering. Place a run point at the take-off. |
 | `face X Y LIMIT` | Turn on the spot until the view points at X Y. |
 | `mount X Y Z R LIMIT` | `climb` that counts only once she stands or crouches within R. A pass through the air does not. |
+| `check NAME LIMIT from OTHER` | The same, but a restart in this lesson stands at the start of the checkpoint OTHER, so the steps after OTHER run again. |
+| `until SIGNAL LIMIT` | Wait for something that the game shows. The signals are below. |
+| `press KEYS SECONDS` | Hold one or two buttons and leave the sticks alone. `slide+attack` is two. The names are jump, slide, use, attack, select, turn, react, weapon. |
+| `ahead KEYS SECONDS` | The same with the stick forward and the view left to the game. `-` is no button. |
+| `hold KEYS X Y Z SECONDS` | The same, steering towards the target. |
+| `go KEYS STATE X Y Z LIMIT` | The same, until her movement state is STATE. |
+| `straight` as the last word of `jump`, `climb`, `hold` or `go` | On the ground the stick is straight ahead and the view alone steers. The game takes the sideways part of the stick into the jump, so a small correction at the edge sends her off to the side. |
+| `foe DISTANCE LIMIT` | Run to the partner or the enemy of the lesson and turn to him. |
+| `swing X Y Z R LIMIT` | Swing on a bar and let it go on the way up, in front of it. |
+| `edge X Y Z R LIMIT` | Move along a ledge with her face to the wall. |
+| `roll X Y Z R LIMIT` | `run` that presses crouch once, 0.15 s before the ground. |
+| `cross X Y Z R LIMIT` | `run` that also ends when the game has given the next checkpoint. |
 | `die`, `fatal_jump` with the same five arguments | Run or jump towards a hazard. Only observed death completes the step. Waiting within the radius for the hazard does not count as a stall. The deadline still applies. |
 
 The game performs respawns. A planned fatal leg is consumed once. Two retries
 are allowed after unexpected deaths, which still count against a pass. A
 checkpoint event and a target's capture radius are independent. The usual roof
 line activates RPA_Lower and does not enter the alternate ChaseFlyby start.
+
+## The training
+
+`tools/routes/tutorial.route` plays the whole training, from the opening to the question at its end. A checkpoint is the
+number of a lesson: `C2` is lesson 2. The line `chapter SP00` at the top selects the chapter, on the host and on the console.
+
+~~~sh
+export ME_CHARACTER_DIR=COOK/characters   # without the bodies no blow lands
+for seed in 1 2 3; do
+  ME_ROUTE_SEED=$seed ME_ROUTE_JITTER=$seed "$P" "$ME_SP00_DATA" "$ME_SP00_COOK" tools/routes/tutorial.route tutorial-$seed.tsv
+done
+~~~
+
+Every wait of the route asks the game, because the player at the console may load faster or slower:
+
+| Signal of `until` | True when |
+| --- | --- |
+| `[L]`, `[R]`, `[SELECT]` | the prompt on the screen shows this button |
+| `free` | walking, looking and the buttons are allowed, and no menu is open |
+| `look` | looking and the buttons are allowed |
+| `objectives` | the objectives are open |
+| `disarm` | the weapon of the partner can be taken now |
+| `charged` | the reaction time is full |
+
+While the game holds the controls to show something, the clock of a step stands still, for 90 s at the most.
+
+She cannot die in the training. The game puts her back to the start of the lesson, after a fall or a failed blow. The player
+counts both as a death, so a clean run has 0. `tools/routes/tutorial-falls.route` falls three times on purpose, at two
+places, and then has to finish the lesson each time.
+
+On a ledge the game wants the stick let go once before "up" counts (`bLeftThumbStickPassedDeadZone` of the PC
+scripts). A route that holds the stick from the wall climb on can leave her hanging there: wait for `free`, then 0.3 s without
+the stick, then `ahead jump`.
+
+To start in the middle, name the lesson last, after the table: `... tutorial.tsv C12`. The host plays the opening first, then asks the game for that lesson.
 
 ## Tick table
 
@@ -273,7 +320,7 @@ A cost in this list cannot show in a trial.
 | Profile | loaded at the start, with its video mode | defaults, 30 FPS mode, never loaded |
 | Profile save | at each checkpoint | since `save_inline.flag` exists: at each checkpoint, in `route-save`. Before: never |
 | End of the chapter | goes on to the next one, or to the title | the program ends |
-| Chapter | any | Flight (`SP01b`) |
+| Chapter | any | the one that the route names, Flight (`SP01b`) without a name |
 | Fall step, push off an edge | the flags `fall_frame` and `edge_evade` can change them | always the console's values |
 | Trophies | the game has none here | none |
 
