@@ -240,7 +240,8 @@ class TimeTrials : public Resources {
         const int32_t row = get_int(self, "CurrentStretchProviderIndex");
         if (tag.empty() || rest.empty() || !rows || row < 0 || size_t(row) >= rows->size()) return false;
         auto* one = rows->at(size_t(row));
-        return provider(one).cell(rt, one, tag, row, names().make_split(rest), out);
+        provider(one).cell(rt, one, tag, row, names().make_split(rest), out);
+        return true;  // whatever the row answers
     }
 
 public:

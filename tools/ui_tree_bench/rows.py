@@ -11,6 +11,9 @@ import pathlib, re, struct, sys
 from bench import Tree
 
 KIND, FIELDS, GET, EXPORT = 'UUIResourceDataProvider', 0xCCDDE0, 0xCB36B0, 0x140
+SPECIAL, RESULT = 0x12979C0, 'UTdTTResult'
+BEATEN = (2, 4, 8, 0x10, 0x20, 0x40)
+DATAS = ('WorldsBest', 'WorldsMonthlyBest', 'WorldsWeeklyBest', 'FriendsBest', 'TargetTime', 'CurrentTime', 'OldPlayerBest')
 STRETCHES = {'UIDataProvider_TdTimeTrialStretch': 0x129CB10, 'UIDataProvider_TdLevelRaceStretch': 0x128A6F0}
 RACES, ONLINE, CLIENT = 'UUIDataStore_TdTimeTrialData', 0x101, 0x102
 TRACK = {'track_GetStretchId': 0x1298650, 'track_GetStretchProviderIndexFromId': 0x1298730, 'track_GetStretchMapFilename': 0x1298570}
@@ -91,10 +94,24 @@ def compare(path):
     pc.answer(0x119FE40, 0, lambda a: 1, 0)
     pc.answer(0x10FC960, 1, lambda a: races[0], 4)
     races = [0]
+    texts = {tuple(r[1:4]): r[4] for r in rows if r[0] == 'text'}
+    pc.answer(0x10E41D0, 6, lambda a: give(a[0], texts.get((pc.text(a[3]), pc.text(a[1]), pc.text(a[2])), '?')), 0)
+    pc.answer(0xCB5950, 2, lambda a: 0, 8)  # the way of the class above, compared by paths.py
+
+    def track_cell(a):  # field, tag, row, value, -1: a row of a list is compared on its own
+        asked.append(pc.names.get(pc.read(a[2], '<I'), 'None'))
+        return 0
+    asked, track_table = [], pc.new('<5I', 0, 0, 0, 0, pc.thunk(6, track_cell, 24))
+
+    def fill(at, name, text):
+        who, time, rating = text[1:].rsplit('|', 2)
+        put = at if name == 'full' else at + 4
+        pc.write(put, '<III', *(pc.string(who) if who else (0, 0, 0)))
+        pc.write(at + (0x14 if name == 'full' else 0x10), '<I', int(time)), pc.write(at + (0x2C if name == 'full' else 0x14), '<I', int(rating))
     pc.answer(0xCCFF40, 3, lambda a: pc.write(a[1], '<III', pc.new('<%dI' % len(tracks), *tracks) if tracks else 0, len(tracks), len(tracks)) or 0, 12)
     pc.mark()
 
-    fresh = True
+    fresh, lists = True, {}
     checked, wrong, kinds, o, last, place, link = 0, 0, {}, 0, 0, 0, 0
     for line, row in enumerate(rows):
         if row[0] == 'races':
@@ -108,11 +125,33 @@ def compare(path):
             times = list(map(int, row[4].split(',')))
             pc.write(races[0] + 0xEC, '<III', pc.new('<%dI' % len(times), *times), len(times), len(times))
             continue
+        if row[0] == 'text':
+            continue
+        if row[0] == 'result':
+            at = 0
+            if len(row) > 3:
+                at = pc.object(RESULT)
+                pc.write(at + 0x3C, '<I', sum(b for b, c in zip(BEATEN, row[2]) if c == '1'))
+                for name, text in zip(DATAS, row[3:]):
+                    fill(at + pc.offset(RESULT, name), 'full', text)
+            pc.write(races[0] + pc.offset(RACES, row[1]), '<I', at)
+            continue
+        if row[0] == 'bests':
+            at = pc.alloc(24 * len(row) + 24)
+            for i, text in enumerate(row[2:]):
+                fill(at + 24 * i, 'light', text)
+            pc.write(races[0] + {'PlayerBest': 0xC8, 'WorldsBest': 0xD4, 'FriendsBest': 0xE0}[row[1]], '<III', at, len(row) - 2, len(row) - 2)
+            continue
+        if row[0] == 'now':
+            pc.write(races[0] + 0x100, '<i', int(row[1])), pc.write(races[0] + 0xFC, '<i', int(row[2]))
+            tracks = lists[row[3]]
+            continue
         if row[0] == 'track':
-            tracks = []
+            tracks = lists[row[1]] = []
             for one in row[2:]:
                 name, file = one.split('|')
                 tracks.append(pc.alloc(0x100))
+                pc.write(tracks[-1] + 0x64, '<I', track_table)
                 pc.write(tracks[-1] + 0x90, '<II', pc.name(name), 0)
                 pc.write(tracks[-1] + 0x84, '<III', *(pc.string(file) if file else (0, 0, 0)))
             continue
@@ -178,6 +217,16 @@ def compare(path):
             mine = [str(int(answer != 0)), str(pc.read(value + 8, '<B')), str(int(pc.read(value + 0x18, '<I') != 0)),
                     "'" + (pc.text(data) if size else '')]
             theirs = row[2:]
+        elif row[0] == 'special':
+            value = pc.alloc(0x40)
+            pc.uc.mem_write(value, bytes(0x40))
+            asked.clear()
+            answer = pc.call(SPECIAL, races[0], pc.new('<III', *pc.string(row[1])), value)
+            text_at, size = pc.read(value + 0xC, '<II')
+            mine = [str(int(answer != 0)), "'" + (pc.text(text_at) if size else '')]
+            theirs = row[2:]
+            if asked:  # the row was asked for the right column; its text is compared with the cells
+                mine, theirs = [mine[0], asked[0]], [row[2], row[1].split('.')[2]]
         elif row[0] in TRACK:
             tag, index = pc.name('AnyList'), int(row[1])
             if row[0].endswith('Filename'):

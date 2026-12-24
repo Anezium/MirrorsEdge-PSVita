@@ -310,6 +310,68 @@ int ui_row_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int coun
             }
         }
     };
+    // The result of a run and the best times: a race of random numbers, and every name the pages ask.
+    static const char* const kDatas[] = {"WorldsBest", "WorldsMonthlyBest", "WorldsWeeklyBest", "FriendsBest", "TargetTime", "CurrentTime", "OldPlayerBest"};
+    static const char* const kBeaten[] = {"bBeatWorldRecord", "bBeatWorldMonthlyRecord", "bBeatWorldWeeklyRecord", "bBeatFriendsRecord", "bBeatPersonalRecord", "bBeatTargetTime"};
+    static const char* const kBests[] = {"PlayerBest", "WorldsBest", "FriendsBest"};
+    static const char* const kAsked[] = {"ResultString", "ResultTimeDesc", "TargetResult", "WorldsBestResult", "FriendsBestResult", "PlayerBestResult", "OldRecordResult",
+                                         "CurrentResult", "NoResult", "PlayerBestTimeData", "WorldBestTimeData", "FriendBestTimeData", "NoTimeData", "CurrentTrack"};
+    static const char* const kPart[] = {"PlayerName", "TotalTime", "TotalRating", "Other"};
+    static const char* const kColumns[] = {"FormattedQualifyingTime", "FriendlyNameWLock", "StretchFlags", "FriendlyName"};
+    for (const char* key : {"WorldWinText", "WorldMonthlyWinText", "WorldWeeklyWinText", "FriendWinText", "PersonalWinText", "TargetWinText", "WorldRecord", "FriendRecord", "OldRecord", "TargetRecord"})
+        std::printf("text\tTdGameUI\tTdNewRecord\t%s\t%s\n", key, runtime.localize("TdNewRecord", key, "TdGameUI").c_str());
+    std::printf("text\tTdGameUI\tTdTimeTrial\tUndefinedTime\t%s\n", runtime.localize("TdTimeTrial", "UndefinedTime", "TdGameUI").c_str());
+    const auto fill_data = [&](const apt::Value& data) {  // name, bits of the time, rating
+        const std::string who = kTexts[dice(5)];
+        const float time = dice(5) ? float(dice(30000)) / 7.f : 3600.f;
+        const int32_t rating = int32_t(dice(5));
+        uint32_t raw;
+        std::memcpy(&raw, &time, 4);
+        str_set(array_at(data.field("PlayerName").data), who);
+        std::memcpy(const_cast<uint8_t*>(data.field("TotalTime").data), &time, 4);
+        std::memcpy(const_cast<uint8_t*>(data.field("TotalRating").data), &rating, 4);
+        std::printf("\t'%s|%u|%d", who.c_str(), raw, rating);
+    };
+    const auto put_whole = [](Object* o, const char* name, int32_t value) { std::memcpy(const_cast<uint8_t*>(apt::property(o, name).data), &value, sizeof value); };
+    const auto run_results = [&] {
+        for (int which = 0; which < 2; ++which) {
+            auto* result = dice(3) ? vm.new_object(linker.find_class("TdGame.TdTTResult"), nullptr, names().make("Result")) : nullptr;
+            world.set_object(races, which ? "TTOnlineResult" : "TTOfflineResult", result);
+            std::printf("result\t%s\t", which ? "TTOnlineResult" : "TTOfflineResult");
+            for (const char* flag : kBeaten) {
+                const bool on = !dice(5);
+                if (result) bool_set(apt::property(result, flag).property, const_cast<uint8_t*>(apt::property(result, flag).data), on);
+                std::printf("%d", int(result && on));
+            }
+            if (result)
+                for (const char* name : kDatas) fill_data(apt::property(result, name));
+            std::printf("\n");
+        }
+        for (const char* name : kBests) {
+            const auto list = apt::property(races, "ProviderData").field(name);
+            array_resize(array_at(list.data), int32_t(dice(4)), prop_element_stride(prop_inner(list.property)));
+            std::printf("bests\t%s", name);
+            for (int32_t i = 0; i < list.array().num; ++i) fill_data(list.element(i));
+            std::printf("\n");
+        }
+        // The lists of the three have one size in the game; here none reads behind its end.
+        int32_t least = 4;
+        for (const char* name : kBests) least = std::min(least, apt::property(races, "ProviderData").field(name).array().num);
+        const int32_t most = apt::property(races, "ProviderData").field("PlayerBest").array().num;
+        const int32_t now = least && dice(3) ? int32_t(dice(uint32_t(least))) : most;
+        const auto& list = tracks[dice(uint32_t(tracks.size()))];
+        const int32_t track = int32_t(dice(uint32_t(list.providers.size()) + 2)) - 1;
+        put_whole(races, "CurrentStretchId", now), put_whole(races, "CurrentStretchProviderIndex", track);
+        std::printf("now\t%d\t%d\t%s\n", now, track, list.name.c_str());
+        for (const char* first : kAsked)
+            for (int i = 0; i < 4; ++i) {
+                const bool column = !std::strcmp(first, "CurrentTrack");
+                const std::string field = column ? std::string(first) + "." + list.name + "." + kColumns[i] : std::string(first) + "." + kPart[i];
+                ui::FieldValue value;
+                const bool done = ui::provider(races).get(runtime, races, field, -1, value);
+                std::printf("special\t%s\t%d\t'%s\n", field.c_str(), int(done), value.text.c_str());
+            }
+    };
     // What a script gets in its UIProviderFieldValue.
     const auto told = [](Function* fn, const uint8_t* parms) {
         int32_t done = 0;
@@ -330,7 +392,7 @@ int ui_row_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int coun
         if (!o) continue;
         auto* type = o->cls;
         const bool stretch = apt::property(o, "StretchNameId").data != nullptr;
-        if (stretch) prepare_races();
+        if (stretch) prepare_races(), run_results();
         std::printf("row\t%s\n", names().str(type->name).c_str());
         std::vector<std::string> tags;
         for (auto* c = type; c; c = c->super_class()) {
