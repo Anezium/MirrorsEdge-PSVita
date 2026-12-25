@@ -93,8 +93,19 @@ The first difference in time is the first spawn. Factories 4 and 5 of `Escape_St
 | First melee hit, frame | 999 to 1041 | 1032 to 1070 |
 | Death, frame | 1108 to 1125 (three of five recordings last long enough) | 1182 to 1220 |
 
-  The last hits still differ: after three blows the PC policemen shoot the player at close range (16 to 25 points), ours
-  give a fourth blow. The closest approach is counted until the death, which is later here.
+  The last hits differed then: ours gave a fourth blow where the PC policemen shot at close range. Measured again on
+  25 Dec 2026, after `rule-clip-carries-her` (same route, `ME_ROUTE_PC_STICK=1`, `ME_ROUTE_SEED`): no difference is left
+  in the kind of the hits.
+
+| | PC, 5 seeds | Ours, 23 seeds |
+|---|---|---|
+| First blow, frame | 999 to 1041, mean 1018 | 961 to 1029, mean 993 |
+| Ticks between the first two blows | 50 to 54 | 50 to 54 |
+| Runs with a shot at close range (17 points) | 3 | 18 |
+| Runs with four blows | 2 | 1 |
+| Death, frame | 1108 to 1125 (3 runs) | 1048 to 1111 (14 runs) |
+
+  The first blow comes 25 ticks earlier in the mean. Cause not known.
 - The look matters: a policeman who is looked at walks (`UpdateWalking`). With the player looking elsewhere the first
   blow came 5 s late, a fault of the test and not of the game.
 - The gunners of the ambush helicopter see the player and shoot on the PC. Here they never do.

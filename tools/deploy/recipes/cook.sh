@@ -73,7 +73,7 @@ room; ( c=$O/sp01_z0/scene/characters; { people --sp01 "$T" "$T/sp01_z0" $c; peo
   people --cast-list $c; people --marks "$T" $c "$T/sp01_z0"; } >characters-edge.log 2>&1; echo characters-edge-ok
   people --crowd "$T" $c "$T/sp01_z0" >pedestrians-edge.log 2>&1; echo pedestrians-edge-ok ) & job characters-edge.log pedestrians-edge.log
 room; ( c=$O/sp01b/characters; { people --sp01 "$T" "$T/sp01_z0" $c; streamed_cast "$T" $c F "${E[@]}"
-  for z in "${E[@]}"; do people --check-weapons "$T" $z $c; done; people --marks "$T" $c "${E[@]}"; } >characters-flight.log 2>&1; echo characters-flight-ok
+  people --marks "$T" $c "${E[@]}"; } >characters-flight.log 2>&1; echo characters-flight-ok
   people --crowd "$T" $c "${E[@]}" >pedestrians-flight.log 2>&1; echo pedestrians-flight-ok ) & job characters-flight.log pedestrians-flight.log
 gather
 # the texts, the letters and the captions; the captions stand in every bank, under the English voices where a language has none

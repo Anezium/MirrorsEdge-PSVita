@@ -36,5 +36,6 @@ people() { $L/me_cook_characters "$@"; }
 # streamed_cast DATA OUT TAG FOLDER...: the enemies and the people of the cut scenes of each zone folder. The report of zone n is cast-TAGn.tsv.
 streamed_cast() { local data=$1 out=$2 tag=$3 n=0 z; shift 3
  for z in "$@"; do people --bots "$data" $z $out; people --cast "$data" $z $out; mv $out/cast.tsv $out/cast-$tag$n.tsv; n=$((n+1)); done
- people --cast-list $out; }
+ people --cast-list $out
+ for z in "$@"; do people --check-weapons "$data" $z $out; done; }
 ZONE_OPTIONS= BANK_OPTIONS=

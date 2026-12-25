@@ -42,6 +42,13 @@ struct GivenWeapon {
 // PC script TdBotPawn.SetupTemplate: MainWeaponClass, then each of OtherWeaponClasses.
 void template_weapons(Linker& lk, const Class* bot_template, std::vector<GivenWeapon>& out);
 std::vector<GivenWeapon> given_weapons(Linker& lk, size_t package);
+// What a template makes its man look like. Null for a part that he does not have or that no package in memory holds.
+struct BotLook {
+    Object *body = nullptr, *head = nullptr;
+    Object* shield = nullptr;  // the mesh in his other hand
+    bool complete = true;      // no part is named and absent
+};
+BotLook template_look(Linker& lk, const Class* bot_template);
 
 // SP00's sparring partner uses the same TdBotPawn and AI setup as story bots.
 void register_bot_natives(Vm& vm);
