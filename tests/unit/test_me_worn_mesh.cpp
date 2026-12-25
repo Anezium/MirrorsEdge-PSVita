@@ -7,12 +7,14 @@
 #include <random>
 
 #include "core/actor_collision.h"
+#include "core/animtree.h"
 #include "core/collision.h"
 #include "core/level_collision.h"
 #include "core/me_mesh_bodies.h"
 #include "core/me_sp01.h"
 #include "core/me_campaign.h"
 #include "core/movement.h"
+#include "core/particle_source.h"
 #include "me_one_map.h"
 #include "temp_dir.h"
 #include "test.h"
@@ -143,9 +145,9 @@ TEST(me_campaign_bars_of_the_tunnel_hurt_her) {
     int hits = 0, others = 0, worn = 0;
     size_t swaps = 0;
     for (int frame = 0; frame < 900 && w.is_live(her); ++frame) {
-        const int before = w.get_int(her, "Health");
+        const int before = apt::property(her, "Health").as<int32_t>(PropKind::Int);
         if (!game.tick(pad)) throw std::runtime_error("the ride stopped");
-        const int lost = before - w.get_int(her, "Health");
+        const int lost = before - apt::property(her, "Health").as<int32_t>(PropKind::Int);
         hits += lost == 20;
         others += lost > 0 && lost != 20;
         swaps = std::max(swaps, w.mesh_swaps().size());
