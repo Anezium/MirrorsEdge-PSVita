@@ -339,10 +339,25 @@ TEST(me_campaign_table_adds_chapters) {
     CHECK(!add(head + "level\tloft_a\t1\n" + rest));       // same file twice
     CHECK(!add(head + "level\tLoft_C\t2\n" + rest));       // no such zone
     CHECK(!add(head + "unload\tLoft_C\n" + rest));
+    CHECK(!add(head + rest + "live\t1\tLoft_A\n"));
+    CHECK(!add(head + rest + "live\t0\tLoft_C\n"));
+    CHECK(!add(head + rest + "load\t1\tLoft_A\tLoft_A\n"));
     CHECK(!chapter_for_id("SP77"));                        // a bad table adds nothing
-    CHECK(add("# comment\r\n" + head + rest + "completion\tNext_p\tStart\nunload\tLoft_A\nasset\tFX\nvolumes\tLoft_B\n"));
+    CHECK(add("# comment\r\n" + head + "level\tLoft_C\n" + rest +
+              "completion\tNext_p\tStart\nunload\tLoft_A\nasset\tFX\nvolumes\tLoft_B\n"
+              "load\t5\tLoft_C\nvolume\t9\tLoft_A\tLoft_C\nlive\t0\tLoft_A\tLoft_C\n"));
     const auto* spec = chapter_for_map("loft_P");
     CHECK(spec && spec == chapter_for_id("sp77"));
+    if (!spec) return;
+    CHECK_EQ(spec->provider_count(), 3u);
+    CHECK(spec->provider_dir(2) == "L0");
+    CHECK(spec->providers(2) == Levels({"Loft_p", "Loft_A", "Loft_C"}));
+    CHECK_EQ(spec->loads.at(0).export_number, 5u);
+    CHECK_EQ(spec->streaming_volumes.at(0).export_number, 9u);
+    CHECK(chapter_packages(spec->providers(2)).back() == "Loft_C");
+    bool rejected_live = false;
+    try { chapter_levels(spec->providers(2)); } catch (const std::runtime_error&) { rejected_live = true; }
+    CHECK(rejected_live);
     CHECK(spec->zones == std::vector<Levels>({{"Loft_p", "Loft_A", "Loft_B"}, {"Loft_p", "Loft_B"}}));
     CHECK(spec->checkpoint("roof top")->zone == 1 && spec->default_checkpoint == "Roof Top");
     CHECK(spec->completion.map == "Next_p" && spec->unload_groups == std::vector<Levels>{{"Loft_A"}});

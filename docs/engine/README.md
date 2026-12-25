@@ -539,6 +539,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Name every part of the game tick in MEFP version 4](format-frame-probe-v4.md) | engine-in-game-file | host-proven | In the Office fight the console spent up to 5 ms of a tick in "world without a phase". |
 | [Record audio and snapshot phases in MEFP version 2](format-frame-probe-v2.md) | engine-in-game-file | host-proven | The live frame probe always reported zero audio. |
 | [Separate display cadence and ten nested costs in MEFP version 3](format-frame-probe-v3.md) | engine-in-game-file | host-proven | A long tick can be absorbed by the display queue. |
+| [Live level sets and collision variants in the chapter table](format-live-level-sets.md) | game | host-proven | Some sublevels requested during play never appear in a restore manifest, so the cooker has no directory for them. |
 
 ## Vita constraints (`platform`, 21)
 

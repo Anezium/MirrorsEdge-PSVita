@@ -433,6 +433,26 @@ void add_chapters(std::istream& table) {
             spec.default_checkpoint = spec.playable_checkpoint = rest[0];
         } else if (key == "completion" && rest.size() == 2) {
             spec.completion = {rest[0], rest[1]};
+        } else if ((key == "live" || key == "load" || key == "volume") && rest.size() >= 2) {
+            const auto id = number(rest[0]);
+            Levels members;
+            auto next = spec.sublevels.begin();
+            for (size_t i = 1; i < rest.size(); ++i) {
+                next = std::find(next, spec.sublevels.end(), rest[i]);
+                if (next == spec.sublevels.end()) throw bad("unknown, unordered or duplicate member " + rest[i]);
+                members.push_back(*next++);
+            }
+            if (key == "live") {
+                if (id != spec.live_sets.size()) throw bad("nonsequential live set");
+                members.insert(members.begin(), spec.persistent);
+                spec.live_sets.push_back(std::move(members));
+            } else {
+                auto& requests = key == "load" ? spec.loads : spec.streaming_volumes;
+                if (!id || std::any_of(requests.begin(), requests.end(), [&](const auto& r) {
+                        return r.export_number == id;
+                    })) throw bad("invalid request export");
+                requests.push_back({id, std::move(members)});
+            }
         } else if (key == "unload" && !rest.empty()) {
             spec.unload_groups.emplace_back();
             for (const auto& name : rest) spec.unload_groups.back().push_back(level(name));
@@ -447,8 +467,19 @@ void add_chapters(std::istream& table) {
     if (table.bad()) throw std::runtime_error("chapter table read failed");
     for (const auto& spec : read)
         if (spec.default_checkpoint.empty()) throw std::runtime_error(spec.id + ": no default checkpoint");
-    for (auto& spec : read)
-        if (!chapter_for_id(spec.id) && !chapter_for_map(spec.persistent)) chapters().push_back(std::move(spec));
+    for (auto& spec : read) {
+        auto* known = chapter_for_id(spec.id);
+        if (!known && !chapter_for_map(spec.persistent)) chapters().push_back(std::move(spec));
+        else if (known && known->persistent == spec.persistent && known->sublevels == spec.sublevels &&
+                 known->live_sets.empty() && known->loads.empty() && known->streaming_volumes.empty()) {
+            // Enrich an existing description without changing its restore indices.
+            for (auto& chapter : chapters()) if (&chapter == known) {
+                chapter.live_sets = std::move(spec.live_sets);
+                chapter.loads = std::move(spec.loads);
+                chapter.streaming_volumes = std::move(spec.streaming_volumes);
+            }
+        }
+    }
 }
 
 const Checkpoint* ChapterSpec::checkpoint(const std::string& name) const {
@@ -493,8 +524,10 @@ Levels startup_packages() {
 }
 
 Levels chapter_packages(const Levels& levels) {
-    const auto& zone = chapter_levels(levels);
-    const auto& assets = chapter_for_map(zone.front())->assets;
+    const auto* spec = levels.empty() ? nullptr : chapter_for_map(levels.front());
+    const bool live = spec && std::find(spec->live_sets.begin(), spec->live_sets.end(), levels) != spec->live_sets.end();
+    const auto& zone = live ? levels : chapter_levels(levels);
+    const auto& assets = spec->assets;
     auto names = startup_packages();
     names.insert(names.end(), assets.begin(), assets.end());
     names.insert(names.end(), zone.begin(), zone.end());

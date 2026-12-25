@@ -1956,16 +1956,16 @@ std::vector<CookSet> selected_sets(const campaign::ChapterSpec& spec, const std:
     std::set<unsigned> seen;
     for (const auto& token : split_list(list.empty() ? spec.default_checkpoint : list)) {
         const auto* cp = spec.checkpoint(token);
-        unsigned zone = cp ? cp->zone : unsigned(spec.zones.size());
+        unsigned zone = cp ? cp->zone : unsigned(spec.provider_count());
         if (!cp) {
             const auto key = NameTable::lower(token);
-            for (unsigned i = 0; i < spec.zones.size(); ++i)
-                if (key == "e" + std::to_string(i)) zone = i;
+            for (unsigned i = 0; i < spec.provider_count(); ++i)
+                if (key == NameTable::lower(spec.provider_dir(i))) zone = i;
             for (const auto& entry : spec.checkpoints) {
                 if (entry.zone == zone) { cp = &entry; break; }
             }
         }
-        require(zone < spec.zones.size() && seen.insert(zone).second, "unknown or duplicate set: " + token);
+        require(zone < spec.provider_count() && seen.insert(zone).second, "unknown or duplicate set: " + token);
         result.push_back({zone, cp ? cp->name : ""});
     }
     return result;
@@ -2030,8 +2030,10 @@ fs::path stage_set(const fs::path& data, const fs::path& input, const fs::path& 
     std::ofstream out(dir / "zone.levels");
     for (const auto& level : levels) out << level << '\n';
     out.close();
-    require(out && campaign::read_chapter_levels((dir / "zone.levels").string()) == levels,
-            "set manifest mismatch");
+    std::ifstream check(dir / "zone.levels");
+    Levels reread;
+    for (std::string value; std::getline(check, value);) reread.push_back(value);
+    require(out && check.eof() && reread == levels, "set manifest mismatch");
     return fs::exists(stamp) ? plain : input / "plain";
 }
 
@@ -2201,11 +2203,10 @@ void cook_scene(MeRuntime& rt, World& w, const fs::path& data, const fs::path& i
             if (!start && actor && apt::is_a(actor, "CameraActor")) start = actor;
         require(start, "a map behind a menu needs a camera");
     } else if (story && checkpoint_name.empty()) {
-        // A zone-only restore (Stormdrain #1157) has a StreamingLevels
-        // array but no spawn. Verify the operation and use a nearby authored
-        // checkpoint solely as the representative view for the LOD writer.
+        // Live and zone-only providers have no spawn. Use the closest
+        // authored checkpoint solely as the view for the LOD writer.
         const auto* spec = campaign::chapter_for_map(levels.front());
-        bool matched = false;
+        bool matched = std::find(spec->live_sets.begin(), spec->live_sets.end(), levels) != spec->live_sets.end();
         for (auto* obj : lk.objects()) {
             if (obj && obj->package == w.world_info()->package && apt::is_a(obj, "SeqAct_StreamingZone") &&
                 sp01::restore_levels(w, obj) == levels) { matched = true; break; }
@@ -2374,7 +2375,7 @@ int main(int argc, char** argv) try {
     if (argc < 3) {
         std::cerr << "usage: me_sp01_cook <data root> <graph output> [--max-diffuse 128|256|512] "
                      "[--only boot,link,collision,scene[,audio]] [--chapters table] [--survey file] [--zone z0|pt2|all | "
-                     "--chapter id [--set E0,E2|checkpoint] [--shared-textures] | --backdrop map [--light 512]] [--no-highlights]\n";
+                     "--chapter id [--set E0,E2,L0|checkpoint] [--shared-textures] | --backdrop map [--light 512]] [--no-highlights]\n";
         return 2;
     }
     std::cout << std::unitbuf;
@@ -2435,15 +2436,16 @@ int main(int argc, char** argv) try {
             survey.run(spec->persistent, "lighting", "", [&] { lights = chapter_lights(*spec, data, input); });
         }
         for (const auto& set : selection) {
-            const auto& levels = spec->zones.at(set.zone);
-            const auto dir = root / ("E" + std::to_string(set.zone));
+            const auto& levels = spec->providers(set.zone);
+            const auto label = spec->provider_dir(set.zone);
+            const auto dir = root / label;
             const auto packages = campaign::chapter_packages(levels);
-            std::cout << spec->id << " E" << set.zone << ' ' << set.checkpoint << " maps=" << levels.size()
+            std::cout << spec->id << ' ' << label << ' ' << set.checkpoint << " maps=" << levels.size()
                       << " packages=" << packages.size() << '\n';
             const auto files = stage_set(data, input, dir, levels, packages, run("boot"), staged);
             const auto before = body_blob_counters();
             MeRuntime rt;
-            survey.zone = spec->id + " E" + std::to_string(set.zone);
+            survey.zone = spec->id + " " + label;
             if (!survey.run(levels.front(), "boot", set.checkpoint, [&] {
                     sp01::boot(rt, data.string(), files.string(), levels, "INT");
                 })) {

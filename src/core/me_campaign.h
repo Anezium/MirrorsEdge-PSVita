@@ -24,11 +24,21 @@ struct Destination {
 };
 
 struct ChapterSpec {
+    struct Request { unsigned export_number; Levels levels; };
     std::string id, title, persistent, default_checkpoint;
     Destination completion;
     Levels assets;
     Levels sublevels;  // WorldInfo order, disk spelling
     std::vector<Levels> zones;  // persistent first, including zone-only restores
+    std::vector<Request> loads, streaming_volumes;
+    std::vector<Levels> live_sets;  // additional provider sets, never valid restores
+    size_t provider_count() const { return zones.size() + live_sets.size(); }
+    const Levels& providers(size_t i) const {
+        return i < zones.size() ? zones.at(i) : live_sets.at(i - zones.size());
+    }
+    std::string provider_dir(size_t i) const {
+        return i < zones.size() ? "E" + std::to_string(i) : "L" + std::to_string(i - zones.size());
+    }
     std::vector<Checkpoint> checkpoints;  // story order, independent of zone number
     std::vector<Levels> unload_groups;
     Levels volume_levels, cast_levels;

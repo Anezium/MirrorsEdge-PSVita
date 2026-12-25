@@ -1669,6 +1669,20 @@ void Sp01VitaSession::prepare_chapter_content() {
         // Keep this provider stable even when another zone owns its collision.
         for (const auto& level : zone) files.emplace(level, dir + "/plain/" + level + ".upk");
     }
+    for (size_t i = chapter_->zones.size(); i < chapter_->provider_count(); ++i) {
+        const auto dir = stage_ + "/" + chapter_->provider_dir(i);
+        std::ifstream manifest(dir + "/zone.levels");
+        if (!manifest) {
+            staged.emplace_back();
+            continue;
+        }
+        campaign::Levels levels;
+        for (std::string value; manifest >> value;) levels.push_back(value);
+        if (manifest.bad() || levels != chapter_->providers(i))
+            throw std::runtime_error("live provider manifest mismatch: " + dir);
+        staged.push_back(dir);
+        for (const auto& level : levels) files.emplace(level, dir + "/plain/" + level + ".upk");
+    }
     story_->prepare(levels_, zone_root(0), std::move(staged));
     if (story_->streaming->sliced()) {
         auto& stream = *story_->streaming;

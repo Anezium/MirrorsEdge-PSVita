@@ -523,10 +523,11 @@ campaign::Levels chapter_maps(const campaign::ChapterSpec& chapter, const std::s
         std::istringstream input(sets);
         for (std::string token; std::getline(input, token, ',');) {
             size_t i = 0;
-            while (i < chapter.zones.size() && token != "E" + std::to_string(i) &&
-                   !(chapter.id == "SP02" && token == "J" + std::to_string(i))) ++i;
-            require(i < chapter.zones.size(), "invalid " + chapter.id + " set: " + token);
-            selected.insert(chapter.zones[i].begin(), chapter.zones[i].end());
+            while (i < chapter.provider_count() && token != chapter.provider_dir(i) &&
+                   !(chapter.id == "SP02" && i < chapter.zones.size() && token == "J" + std::to_string(i))) ++i;
+            require(i < chapter.provider_count(), "invalid " + chapter.id + " set: " + token);
+            const auto& levels = chapter.providers(i);
+            selected.insert(levels.begin(), levels.end());
         }
     }
     campaign::Levels maps{chapter.persistent};
@@ -855,10 +856,11 @@ int main(int argc, char** argv) try {
     if (argc < 3) {
         std::fprintf(stderr, "usage: me_cook_audio <data root> <output root> [--loc <expanded LOC dir>] "
                              "[--sample] [--lang INT|FRA|DEU|ESN|ITA|POL|RUS] ... [--levels <SP01 zone.levels>] [--plain <dir>] "
-                             "[--chapter sp01b|sp02 --sets E0,E2|J0,J1|all] [--format vap|loose|vst] [--rate 24000|native]\n");
+                             "[--chapters FILE] [--chapter ID --sets E0,E2|J0,J1|all] [--format vap|loose|vst] [--rate 24000|native]\n");
         return 2;
     }
     Options options;
+    std::string chapter_id;
     options.root = argv[1];
     options.output = argv[2];
     options.plain = options.root / "plain";
@@ -871,10 +873,11 @@ int main(int argc, char** argv) try {
         require(i + 1 < argc, "missing value for " + key);
         const std::string value = argv[++i];
         if (key == "--levels") options.levels = value;
-        else if (key == "--chapter") {
-            options.chapter = campaign::chapter_for_id(value);
-            require(options.chapter && (options.chapter->id == "SP01b" || options.chapter->id == "SP02"),
-                    "expected sp01b or sp02");
+        else if (key == "--chapter") chapter_id = value;
+        else if (key == "--chapters") {
+            std::ifstream table(value);
+            require(bool(table), "cannot open chapter table " + value);
+            campaign::add_chapters(table);
         } else if (key == "--sets") options.sets = value;
         else if (key == "--plain") options.plain = value;
         else if (key == "--format" && (value == "loose" || value == "vap" || value == "vst")) {
@@ -890,6 +893,10 @@ int main(int argc, char** argv) try {
             options.languages.push_back(language);
         }
         else throw std::runtime_error("invalid option: " + key + " " + value);
+    }
+    if (!chapter_id.empty()) {
+        options.chapter = campaign::chapter_for_id(chapter_id);
+        require(options.chapter, "unknown chapter " + chapter_id);
     }
     if (!options.captions_only && !options.chapter)
         for (const auto& lang : options.languages)

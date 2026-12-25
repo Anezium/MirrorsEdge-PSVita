@@ -61,12 +61,23 @@ def describe(path):
         if wanted not in zones and wanted not in other:
             other.append(wanted)
     unload, load = [], []
-    for i in graph.of_type("SeqAct_MultiLevelStreaming"):
-        names = [disk[graph.name_of(c["LevelName"]).lower()] for c in graph.structs(graph.nodes[i]["Levels"])]
+    for i in graph.of_type("SeqAct_MultiLevelStreaming") + graph.of_type("SeqAct_LevelStreaming"):
+        node = graph.nodes[i]
+        links = graph.structs(node["Levels"]) if "Levels" in node else [node]
+        names = [disk[graph.name_of(c["LevelName"]).lower()] for c in links if "LevelName" in c]
         pins = {index for _, _, index in graph.incoming[i]}
         for pin, group in ((0, load), (1, unload)):
             if pin in pins:
                 group.append(dict(node=i, levels=ordered(set(names))))
+    volumes = [dict(node=i, levels=ordered(level_set(graph.nodes[i])))
+               for i in graph.of_type("LevelStreamingVolume")]
+    # A wired group can be requested together even when no restore contains
+    # it. Retain groups separately from checkpoint membership and order.
+    live = []
+    for request in load + volumes:
+        group = frozenset(request["levels"])
+        if group and group not in live and not any(group <= z for z in zones + other):
+            live.append(group)
     ends = [(text(graph.nodes[i]["NextLevelName"]), text(graph.nodes[i]["NextCheckpointName"]))
             for i in graph.of_type("SeqAct_TdLevelCompleted") if "NextLevelName" in graph.nodes[i]
             and "NextCheckpointName" in graph.nodes[i]]
@@ -76,7 +87,8 @@ def describe(path):
     return dict(id=chapter, persistent=path.stem, problems=problems, folder=path.parent.name, sublevels=list(levels.values()),
                 default_checkpoint=default, completion=sorted(set(ends)), checkpoints=checkpoints,
                 zones=[ordered(z) for z in zones], other_zones=[ordered(z) for z in other],
-                unload=unload, load=load,
+                unload=unload, load=load, volume=volumes, live=[ordered(z) for z in live],
+                unrequested=ordered(set(levels.values()) - set().union(*zones, *other, *live)),
                 # Levels that no arrival names: only a script or a volume brings them in.
                 outside=ordered(set(levels.values()) - set().union(*zones, *other)))
 
@@ -92,6 +104,9 @@ def table(made, assets={}, volumes={}):
         rows.append(("default", c["default_checkpoint"] or c["checkpoints"][0]["name"]))
         rows += [("completion", *end) for end in c["completion"][:1]]
         rows += [("unload", *group["levels"]) for group in c["unload"] if group["levels"]]
+        for key in ("load", "volume"):
+            rows += [(key, group["node"], *group["levels"]) for group in c.get(key, ()) if group["levels"]]
+        rows += [("live", i, *members) for i, members in enumerate(c.get("live", ()))]
         rows += [("asset", a) for a in assets.get(name, ())]
         rows += [("volumes", v) for v in volumes.get(name, ())]
         out += ["\t".join(map(str, row)) + "\n" for row in rows]
