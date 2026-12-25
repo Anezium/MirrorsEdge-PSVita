@@ -1,5 +1,6 @@
 #include "arrival_timing.h"
 #include "me_sp01.h"
+#include "field_row.h"
 #include "crowd.h"
 
 #include <algorithm>
@@ -207,8 +208,12 @@ Property* struct_field(Struct* type, const char* name, PropKind kind) {
 // PC 0x00cf3270 reads the active child of an AnimNodeSlot and dynamic-casts
 // it to AnimNodeSequence. The first child is the default pose, hence the
 // strict `index > 0` test in retail.
+FieldRows<2> slot_rows{{{{"Children", PropKind::Array}, {"CustomChildIndex", PropKind::Int}}}};
 Object* active_slot_sequence(World& w, Object* slot) {
     if (!slot) return nullptr;
+    // Most slots play nothing, and their list does not matter then.
+    const auto* at = slot_rows.of(w, slot, move_test_slow);
+    if (at && at[1].read<int32_t>(slot) <= 0) return nullptr;
     auto* children_prop = w.prop_of(slot, "Children");
     if (!children_prop || children_prop->pk != PropKind::Array) return nullptr;
     auto* inner = prop_inner(children_prop);
@@ -229,19 +234,24 @@ Object* active_slot_sequence(World& w, Object* slot) {
 }
 
 // PC 0x0120d170 and 0x0120d1d0: the custom clip of a slot is playing and is one of two transitions. That is not the
-// state of the pawn itself. `slot` names the nodes without their view.
-uint32_t busy_with(World& w, Object* pawn, const char* slot, const char* one, const char* two) {
+// state of the pawn itself. The slot is the one of his full or of his upper body.
+enum { WearMesh, WearMesh1p, FullBody1p, FullBody3p, UpperBody1p, UpperBody3p, WearCount };
+FieldRows<WearCount> wear_rows{{{{"Mesh", PropKind::Object}, {"Mesh1p", PropKind::Object}, {"CustomFullBodyNode1p", PropKind::Object},
+    {"CustomFullBodyNode3p", PropKind::Object}, {"CustomUpperBodyNode1p", PropKind::Object}, {"CustomUpperBodyNode3p", PropKind::Object}}}};
+FieldRows<2> clip_rows{{{{"bPlaying", PropKind::Bool}, {"AnimSeqName", PropKind::Name}}}};
+uint32_t busy_with(World& w, Object* pawn, bool full, const char* one, const char* two) {
     if (!pawn) return 0;
-    Object* mesh = w.get_object(pawn, "Mesh");
-    const bool first_person = mesh == w.get_object(pawn, "Mesh1p");
-    Object* sequence = active_slot_sequence(w, w.get_object(pawn, (std::string(slot) + (first_person ? "1p" : "3p")).c_str()));
-    if (!sequence || !w.get_bool(sequence, "bPlaying")) return 0;
-    const Name animation = w.get_name(sequence, "AnimSeqName");
+    const FieldView wear(wear_rows, w, pawn, move_test_slow);
+    const bool first_person = wear.link(WearMesh) == wear.link(WearMesh1p);
+    Object* sequence = active_slot_sequence(w, wear.link((full ? FullBody1p : UpperBody1p) + !first_person));
+    const FieldView clip(clip_rows, w, sequence, move_test_slow);
+    if (!sequence || !clip.flag(0)) return 0;
+    const Name animation = clip.at ? clip.at[1].read<Name>(sequence) : w.get_name(sequence, "AnimSeqName");
     return animation == names().make(one) || animation == names().make(two);
 }
 
 uint32_t busy_crouching(World& w, Object* pawn) {
-    return busy_with(w, pawn, "CustomFullBodyNode", "CrouchIntoStand", "StandIntoCrouch");
+    return busy_with(w, pawn, true, "CrouchIntoStand", "StandIntoCrouch");
 }
 
 void td_bot_is_busy_crouching(Vm& vm, Frame& f, Object* self, uint8_t* result) {
@@ -262,7 +272,7 @@ void td_ai_anim_is_busy_crouching(Vm& vm, Frame& f, Object* self, uint8_t* resul
 void td_ai_anim_is_busy_melee(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     vm.finish(f);
     auto& w = *vm.world;
-    if (result) put_bool(result, busy_with(w, w.get_object(self, "AiPawn"), "CustomUpperBodyNode", "StandToMeleeStand", "StandMeleeToStand"));
+    if (result) put_bool(result, busy_with(w, w.get_object(self, "AiPawn"), false, "StandToMeleeStand", "StandMeleeToStand"));
 }
 
 // 0x0120cfa0
@@ -2486,6 +2496,9 @@ bool amr::me_bot_busy_crouching(World& w, Object* pawn) { return sp01::busy_crou
 // 01232F80: the state script keeps in the animation controller, or either
 // direction of the crouch transition.
 bool amr::me_bot_crouches(World& w, Object* pawn) {
+    return me_bot_crouch_state(w, pawn) || sp01::busy_crouching(w, pawn);
+}
+bool amr::me_bot_crouch_state(World& w, Object* pawn) {
     auto* animation = w.get_object(pawn, "myAnimationController");
-    return (animation && w.get_byte(animation, "AnimationState") == 1) || sp01::busy_crouching(w, pawn);
+    return animation && w.get_byte(animation, "AnimationState") == 1;
 }
