@@ -3,7 +3,7 @@ title: Levels in memory together hold one copy of a collision mesh
 kind: perf
 scope: engine-in-game-file
 status: host-proven
-commits: [324b0c52]
+commits: [324b0c52, e25f6f95]
 files: [src/core/collision_instanced.cpp, src/core/collision_instanced.h, src/core/level_collision.cpp, src/core/level_collision.h, src/core/async_package_loader.cpp, src/core/me_sp01.cpp, src/vita/me_main.cpp, tests/unit/test_level_collision.cpp]
 games: [Mirror's Edge]
 ---
