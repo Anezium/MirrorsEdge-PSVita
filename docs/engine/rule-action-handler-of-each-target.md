@@ -31,9 +31,8 @@ branch at all: they said "is not simulated" and skipped their targets.
 - A target that is skipped, as on the PC, leaves one line for each pair of action and class.
 - `LensFlareComponent.SetIsActive` keeps its state. Lens flares are still not drawn.
 
-- `SkeletalMeshComponent.PlayFaceFXAnim` exists and answers that nothing starts: no face moves in ours. The handler of the action asks for it
-  since the common way calls it, also in the training level, and the missing native ended a strict run there. 5aca4a58 and a7ed5f1a are the same
-  change on two branches. The PC function moves the face; this one does not copy it.
+- `SkeletalMeshComponent.PlayFaceFXAnim` exists. The handler of the action asks for it since the common way calls it, also in the training
+  level, and the missing native ended a strict run there. It moves the face since [the sheet of the faces](rule-face-clips.md).
 
 ## Why it is safe
 The other game keeps its branch and its list. The conditions of the call are those of the original: the switch of the action
@@ -47,7 +46,7 @@ This changes the game, not only the picture: volumes, blocking actors, wind, fai
 - `me_kismet_each_linked_target_runs_its_handler`: on every map of all chapters each linked target runs its handler. Before the
   change none of 1,815 did. `me_kismet_actions_on_the_player_run_their_handler`: the actions on the player.
 
-- `me_training_sp00_combat_from_checkpoint` ends again since `PlayFaceFXAnim` answers. The animation of the face itself: not done, not proven.
+- `me_training_sp00_combat_from_checkpoint` ends again since `PlayFaceFXAnim` answers. The face itself has [its own proof](rule-face-clips.md).
 
 ## Limits and reuse
 Three actions could not be shown on a map, because their targets are made while the game runs: `SetHeliSpeed`,
