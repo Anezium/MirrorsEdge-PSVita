@@ -181,13 +181,15 @@ chapter then never changes because of the second.
   `streamed.sh`, which `cook.sh` uses for the Flight too, so there is one way for both.
 - A live set (`L0`, `L1`, ...) holds the packages and the collision of zones that play together. It has no scene: the
   picture comes from the pack.
-- `chapter.tsv` goes on the card: it is the table of the chapter, and the game and the tools read the same one.
+- `chapter.tsv` goes on the card: it is the table of the chapter, and the game and the tools read the same one. The maps give its
+  levels and checkpoints. `me_campaign_survey.py --tasks collision` adds a row `asset` for each package that the levels need besides
+  the startup ones and a row `volumes` for each level with movement volumes. Without them the game opens no `*.volumes.alc`: no ladder.
 
 Its gates:
 
 | Gate | Red when |
 | --- | --- |
-| `chapter-presence.sh` | a file that this commit can cook for the chapter is missing: levels, sounds, draw distances, films of screens, marks of shots, weapons, pedestrians |
+| `chapter-presence.sh` | a file that this commit can cook for the chapter is missing: levels, sounds, draw distances, films of screens, rows of `chapter.tsv` for movement volumes and loose packages, marks of shots, weapons, pedestrians |
 | `chapter-play.sh` | the automatic player does not reach the last checkpoint, at the speed of the console, without a fault and without a wait for a level |
 | `chapter-memory.sh` | the heap of a place, with the real menus open, is over the line that Flight gave on the console |
 

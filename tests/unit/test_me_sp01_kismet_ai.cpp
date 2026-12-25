@@ -4712,51 +4712,101 @@ TEST(me_flight_level_reset_leaves_shut_lift_doors_shut) {
     });
 }
 
+// The class in a field of an object.
+Object** class_slot(World& w, Object* o, const char* field) { return reinterpret_cast<Object**>(o->props + w.prop_of(o, field)->offset); }
+
+// A spawner of this zone gets a factory that lays `weapon` down, and runs. Answers the pickup.
+Object* lay_weapon_down(sp01::Session& session, Object* weapon) {
+    auto& w = session.scene.world;
+    auto& k = *w.kismet();
+    auto* base = w.linker().find_class("TdGame.SeqAct_TdActorFactory");
+    auto* pickup_class = w.linker().find_class("TdGame.TdPickup");
+    Object* op = nullptr;
+    for (auto* seq : k.sequences())
+        for (auto* node : k.sequence_objects(seq))
+            if (!op && node && node->is_a(base) && node->cls == base) op = node;
+    CHECK(op && weapon && pickup_class);
+    if (!op || !weapon || !pickup_class) return nullptr;
+    auto* factory = const_cast<Vm&>(w.vm()).new_object(w.linker().find_class("TdGame.TdActorFactoryPickup"), op, names().make("LayDown"));
+    CHECK(factory);
+    if (!factory) return nullptr;
+    store_reference(factory, w.prop_of(factory, "InventoryClass")->offset, weapon);
+    w.set_bool(factory, "bLiveForever", true);
+    w.set_object(op, "Factory", factory);
+    flight_int(op, "SpawnCount", 1);
+    for (const char* field : {"MainWeaponAmmoDrop_Easy", "MainWeaponAmmoDrop_Medium", "MainWeaponAmmoDrop_Hard"})
+        flight_int(op, field, 3);
+    const auto how = ai_arrival;
+    ai_arrival = AiArrival::Stages;  // the way of the console for policemen, a weapon does not take it
+    const auto find = [&] {
+        Object* found = nullptr;
+        for (auto* actor : w.actors())
+            if (w.is_live(actor) && actor->is_a(pickup_class)) found = actor;
+        return found;
+    };
+    CHECK(!find());
+    CHECK(k.activate_input(op, 0));
+    for (int i = 0; i < 120 && !find(); ++i) k.tick(1.f / 30);
+    ai_arrival = how;
+    auto* pickup = find();
+    CHECK(pickup);
+    return pickup;
+}
+
 // 011bd460: a spawner whose factory is a TdActorFactoryPickup lays a weapon down. The convoy gets its sniper rifle this way.
 TEST(me_flight_spawner_lays_a_weapon_down) {
     flight_world(2, [](sp01::Session& session, const GameStartup&) {
         auto& w = session.scene.world;
-        auto& k = *w.kismet();
-        auto* base = w.linker().find_class("TdGame.SeqAct_TdActorFactory");
-        auto* pickup_class = w.linker().find_class("TdGame.TdPickup");
         auto* weapon = w.linker().find_class("TdSharedContent.TdWeapon_AssaultRifle_FNSCARL");
-        Object* op = nullptr;
-        for (auto* seq : k.sequences())
-            for (auto* node : k.sequence_objects(seq))
-                if (!op && node && node->is_a(base) && node->cls == base) op = node;
-        CHECK(op && weapon && pickup_class);
-        if (!op || !weapon || !pickup_class) return;
-        auto* factory = const_cast<Vm&>(w.vm()).new_object(w.linker().find_class("TdGame.TdActorFactoryPickup"), op, names().make("LayDown"));
-        CHECK(factory);
-        if (!factory) return;
-        const auto class_at = [&](Object* o, const char* field) { return reinterpret_cast<Object**>(o->props + w.prop_of(o, field)->offset); };
-        *class_at(factory, "InventoryClass") = weapon;
-        w.set_bool(factory, "bLiveForever", true);
-        w.set_object(op, "Factory", factory);
-        flight_int(op, "SpawnCount", 1);
-        for (const char* field : {"MainWeaponAmmoDrop_Easy", "MainWeaponAmmoDrop_Medium", "MainWeaponAmmoDrop_Hard"})
-            flight_int(op, field, 3);
-        const auto how = ai_arrival;
-        ai_arrival = AiArrival::Stages;  // the way of the console for policemen, a weapon does not take it
-        const auto find = [&] {
-            Object* found = nullptr;
-            for (auto* actor : w.actors())
-                if (w.is_live(actor) && actor->is_a(pickup_class)) found = actor;
-            return found;
-        };
-        CHECK(!find());
-        CHECK(k.activate_input(op, 0));
-        for (int i = 0; i < 120 && !find(); ++i) k.tick(1.f / 30);
-        ai_arrival = how;
-        auto* pickup = find();
-        CHECK(pickup);
+        auto* pickup = lay_weapon_down(session, weapon);
         if (!pickup) return;
         auto* inside = w.get_object(pickup, "Inventory");
         CHECK(inside && inside->cls == weapon);
-        CHECK(*class_at(pickup, "InventoryClass") == weapon);
+        CHECK(*class_slot(w, pickup, "InventoryClass") == weapon);
         CHECK(w.get_object(pickup, "PickMesh"));
         CHECK_EQ(w.get_float(pickup, "LifeSpan"), 0.f);
         CHECK_EQ(apt::property(pickup, "AmmoCount").as<int32_t>(PropKind::Int), 3);
+    });
+}
+
+// The class of the weapon can come with a level, as the Barrett M95 of the convoy does. The level leaves while the pickup
+// lies there. Its classes and what their defaults need stay in memory, only their paths go, so the pickup is still whole.
+// The check behind the list of holders (ME_GC=check) throws for a reference that did leave and that nobody reported.
+TEST(me_flight_level_leaves_while_its_weapon_lies_there) {
+    flight_world(4, [](sp01::Session& session, const GameStartup& game) {
+        auto& w = session.scene.world;
+        auto& lk = w.linker();
+        const char* level = "Escape_R1_Spt";
+        const auto mode = lk.collector();
+        lk.set_collector(Collector::Check);
+        auto* base = lk.find_class("TdGame.TdWeapon");
+        Class* weapon = nullptr;
+        for (auto* o : lk.objects()) {
+            if (!o || o->kind != ObjKind::Class || !o->package || o->package->name() != level) continue;
+            auto* type = static_cast<Class*>(o);
+            if (!weapon && type->cdo && type->cdo->is_a(base)) weapon = type;
+        }
+        CHECK(weapon && (weapon->lifetime & kMayLeave));
+        if (!weapon) return;
+        std::printf("    %s of %s\n", names().str(weapon->name).c_str(), level);
+        auto* pickup = lay_weapon_down(session, weapon);
+        if (!pickup) return;
+        auto* inside = w.get_object(pickup, "Inventory");
+        CHECK(inside && *class_slot(w, pickup, "InventoryClass") == weapon);
+
+        auto& stream = *session.streaming;
+        PadSample pad;
+        pad.dt = 1.f / 30;
+        CHECK(stream.release_request(level));
+        for (int i = 0; i < 300 && stream.level_loaded(level); ++i) CHECK(session.tick(pad));
+        CHECK(!stream.level_loaded(level));
+        CHECK(w.is_live(pickup) && w.is_live(game.pawn));
+        CHECK(*class_slot(w, pickup, "InventoryClass") == weapon && !(weapon->lifetime & kLeft));
+        CHECK(w.get_object(pickup, "Inventory") == inside && w.is_live(inside) && inside->cls == weapon);
+        CHECK(w.get_object(pickup, "PickMesh") && !(w.get_object(pickup, "PickMesh")->lifetime & kLeft));
+        for (int i = 0; i < 70; ++i) CHECK(session.tick(pad));  // the check looks at everything every 60 ticks
+        CHECK_EQ(lk.missed_references(), size_t(0));
+        lk.set_collector(mode);
     });
 }
 

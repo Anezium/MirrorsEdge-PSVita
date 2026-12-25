@@ -3665,6 +3665,16 @@ void AudioRuntime::tick(float dt, bool paused) {
     stats_.frames = mixer_.stats().frames;
 }
 
+// The game thread of the PC blocks in UGameEngine::Tick (0x00ecde90) until the levels are in. Its sounds play on, and
+// what script hears of their end comes with the next tick of the world.
+void AudioRuntime::play_on(float dt) {
+    if (!ready_) return;
+    paused_ = true;
+    mixer_.tick(dt);
+    if (caption_observer_) caption_observer_(mixer_, world_.kismet());
+    stats_.frames = mixer_.stats().frames;
+}
+
 void AudioRuntime::hold_output(bool on) { mixer_.hold_output(on); }
 
 void AudioRuntime::flush_output() {
@@ -4051,6 +4061,19 @@ void AudioRuntime::set_group_volume(const std::string& group, float gain) {
     }
     if (group == "Master") mixer_.set_master_volume(gain);
     else mixer_.set_sound_class_volume(group, gain);
+}
+
+SoundDeviceState AudioRuntime::device_state() const {
+    return {device_object_, groups_, mixer_.group_gains_, mixer_.group_high_, mix_groups_, mixer_.master_volume()};
+}
+
+void AudioRuntime::continue_from(const SoundDeviceState& state) {
+    device_object_ = state.object;
+    groups_ = state.groups;
+    mixer_.group_gains_ = state.gains;
+    mixer_.group_high_ = state.high;
+    mix_groups_ = state.mix;
+    mixer_.set_master_volume(state.master);
 }
 
 void AudioRuntime::stop_group(Name group, float fade_seconds) {
@@ -4587,6 +4610,11 @@ AudioRuntimeOptions g_options;
 std::function<void(const int16_t*, size_t)> g_output_sink;
 }  // namespace
 
+void core_start_random(uint32_t counter) {
+    core_natives_seed(counter);
+    AudioRuntimeOptions::start_seed = counter;
+}
+
 void audio_set_options(const AudioRuntimeOptions& options) { g_options = options; }
 const AudioRuntimeOptions& audio_options() { return g_options; }
 std::shared_ptr<AudioPrefetch> start_audio_prefetch() {
@@ -4624,6 +4652,10 @@ void register_audio_runtime(Vm& vm, World& world) {
 void audio_tick(float dt, bool paused) {
     if (g_audio) g_audio->tick(dt, paused);
     if (!paused && g_audio && g_audio->needs_kismet_poll()) audio_poll_kismet();
+}
+
+void audio_play_on(float dt) {
+    if (g_audio) g_audio->play_on(dt);
 }
 
 void audio_remove_level(const World& world, const ObjectSet& removed) {

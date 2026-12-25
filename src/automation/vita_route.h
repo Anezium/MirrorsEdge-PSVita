@@ -59,7 +59,7 @@ public:
             idle.dt = 1.f / 30;
             return idle;
         }
-        const auto v = observe(game,player.needs_film());
+        const auto v = observe(game,player.needs_film(),player.needs_foe());
         const auto input = signals->drive(game, player, v);
         skip.update(game,input.key);
         auto pad = controls(input);
