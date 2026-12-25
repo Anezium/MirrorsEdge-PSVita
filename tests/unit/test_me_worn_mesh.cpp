@@ -1,9 +1,11 @@
 // A mover whose mesh Kismet changes has the collision of the new mesh (PC 0x00be5380: out of the level and in again).
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <random>
 #include <set>
 
@@ -157,6 +159,10 @@ TEST(me_campaign_bars_of_the_tunnel_hurt_her) {
     int hits = 0, others = 0, worn = 0, riding = 0;
     std::set<Object*> rings;
     bool on_roof = false;
+    // The blow throws her: where she is in each tick after one that no other follows, and her move.
+    struct Step { float along, across; int move; };
+    std::vector<Step> path, kept;
+    Vec3 from{};
     for (int frame = 0; frame < 1700 && w.is_live(her); ++frame) {
         if (frame == 5) w.set_vec(her, "Location", w.get_vec(leave, "Location"));
         Vec3 lo{}, hi{};
@@ -165,11 +171,20 @@ TEST(me_campaign_bars_of_the_tunnel_hurt_her) {
             on_roof = true;
             w.set_vec(her, "Location", {at_x, at_y, hi.z + 100});
             w.set_vec(her, "Velocity", {});
+            w.set_rot(her, "Rotation", {0, 16384, 0});  // along the train, as in the recording
+            w.set_rot(w.local_player()->controller(), "Rotation", {0, 16384, 0});
         }
         const int before = apt::property(her, "Health").as<int32_t>(PropKind::Int);
         if (!game.tick(pad)) throw std::runtime_error("the ride stopped");
         const int lost = before - apt::property(her, "Health").as<int32_t>(PropKind::Int);
         hits += lost == 20;
+        const Vec3 now = w.get_vec(her, "Location");
+        if (lost == 20) {
+            path.clear();
+            from = now;
+        }
+        if (hits && path.size() < 31) path.push_back({now.y - from.y, now.x - from.x, int(w.get_byte(her, "MovementState"))});
+        if (path.size() == 31 && kept.empty()) kept = path;
         others += lost > 0 && lost != 20;
         riding += on_roof && w.get_object(her, "Base") == car;
         for (const auto& swap : w.mesh_swaps()) {
@@ -184,4 +199,21 @@ TEST(me_campaign_bars_of_the_tunnel_hurt_her) {
     CHECK(worn > 0);
     CHECK(hits > 0);
     CHECK_EQ(others, 0);
+    // One blow of the PC at the same place of the train, reports/train-ride-pc, trb.csv from frame 598, 30 ticks a second.
+    static const float pc[] = {0.00f, 11.90f, 27.11f, 42.31f, 57.51f, 72.71f, 87.92f, 103.12f, 124.54f, 147.93f, 171.32f, 194.71f, 218.10f, 241.49f, 251.97f, 251.97f, 251.97f, 251.97f, 251.97f, 251.97f, 251.97f, 251.97f, 251.97f, 251.97f, 251.97f, 251.97f, 251.97f, 251.97f, 251.97f, 251.97f};
+    CHECK_EQ(kept.size(), size_t(31));
+    if (kept.size() != 31) return;
+    float worst = 0, across = 0;
+    int stumbles = 0;
+    for (size_t i = 0; i < kept.size(); ++i) {
+        if (i < std::size(pc)) worst = std::max(worst, std::fabs(kept[i].along - pc[i]));
+        across = std::max(across, std::fabs(kept[i].across));
+        stumbles += kept[i].move == 35;
+        if (std::getenv("ME_TRAIN_PATH")) std::printf("      %zu: %.2f across %.2f move %d\n", i, double(kept[i].along), double(kept[i].across), kept[i].move);
+    }
+    std::printf("    thrown %.1f units in %d ticks of move 35, at most %.2f from the PC, %.2f across\n", double(kept.back().along), stumbles, double(worst), double(across));
+    CHECK_EQ(kept.front().move, 35);
+    CHECK_EQ(stumbles, 29);
+    CHECK(worst < 1);
+    CHECK(across < 1);
 }
