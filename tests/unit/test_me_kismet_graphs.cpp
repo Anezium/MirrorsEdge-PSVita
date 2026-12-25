@@ -21,6 +21,8 @@
 #include <string>
 #include <vector>
 
+#include "core/collision_instanced.h"
+#include "hull_reference.h"
 #include "core/actor_collision.h"
 #include "core/animtree.h"
 #include "core/audio_data.h"
@@ -2128,4 +2130,98 @@ TEST(me_scene_that_runs_draws_its_speed_again) {
         CHECK_EQ(w.get_float(s.scene, "PlayRate"), rate);
         CHECK_NEAR(w.get_float(s.scene, "Position") - before, rate / 30.f, 1e-4f);  // used in the same step
     }
+}
+
+// Two gates of the storm drain are blocking volumes that her touch of a trigger switches on, and she still stands in the gate
+// then. The PC takes the brush as a whole: she may leave by the nearer side and by no other. Every depth in both halves of
+// the gate, and every place of a running tick at which the switch can find her.
+TEST(me_gate_that_shuts_around_her_lets_her_out_like_the_pc) {
+    namespace hr = hull_reference;
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    const std::string name = "Stormdrain_p";
+    if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/" + name + ".upk")) {
+        amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN with %s", name.c_str());
+        return;
+    }
+    Map map(name, data, plain);
+    auto& w = *map.world;
+    const Vec3 body{30, 30, 90};
+    const auto v = [](const Vec3& p) { return hr::V{p.x, p.y, p.z}; };
+    int gates = 0;
+    for (auto* gate : w.actors()) {
+        if (!gate || !apt::is_a(gate, "DynamicBlockingVolume") || !gate->package || gate->package->name() != name) continue;
+        ++gates;
+        set_collision_type(w, gate, 2);  // COLLIDE_BlockAll, as the script does
+        CollisionGeometry level;
+        level.bind_moving_brushes(map.rt.linker, name);
+        auto* component = w.get_object(gate, "BrushComponent");
+        std::vector<alc3::LocalHull> lists;
+        CHECK(alc3::read_hulls(component, "BrushAggGeom", CollisionSource::Brush, &lists));
+        CHECK_EQ(lists.size(), size_t(1));
+        Vec3 lo{}, hi{};
+        CHECK(level.component_box(component, &lo, &hi));
+        if (lists.size() != 1) return;
+        hr::Hull pc;
+        for (const auto& p : lists[0].points) pc.points.push_back(v(p));
+        for (const auto& p : lists[0].faces) pc.faces.push_back(v(p));
+        for (const auto& p : lists[0].edges) pc.edges.push_back(v(p));
+        const Vec3 place = w.get_vec(gate, "Location"), pivot = w.get_vec(gate, "PrePivot");
+        const Vec3 origin{place.x - pivot.x, place.y - pivot.y, place.z - pivot.z};
+        const auto reference = [&](const Vec3& at, const Vec3& move) {
+            const Vec3 from{at.x - origin.x, at.y - origin.y, at.z - origin.z};
+            return hr::line_check(pc, v(from), v({from.x + move.x, from.y + move.y, from.z + move.z}), v(body));
+        };
+        const float x = (lo.x + hi.x) * .5f, z = lo.z + 92;
+        // Her own move leaves out the faces that look along it (GeometryCollisionWorld::sweep_cylinder). The traces of
+        // the scripts do not. The PC has one answer for both.
+        for (const bool her_move : {true, false}) {
+        int ways = 0, closed = 0, stops = 0, open = 0, unmarked = 0, stands = 0, missed = 0;
+        for (float y = lo.y - 60; y <= hi.y + 60; y += 1.7f)
+            for (int turn = 0; turn < 360; turn += 14)
+                for (float step : {3.f, 11.f, 24.f}) {
+                    const float yaw = turn * .0174533f;
+                    const Vec3 at{x, y, z}, move{std::sin(yaw) * step, std::cos(yaw) * step, 0};
+                    const auto want = reference(at, move);
+                    const auto hit = level.line_trace(at, {at.x + move.x, at.y + move.y, at.z}, body, nullptr, -2.f, her_move,
+                                                      SweepContact::Blocking, &move);
+                    if (want.kind == hr::Hit::Miss) {
+                        ++ways;
+                        // A touch at the very end of the move is rounding, as for the stops below.
+                        if (hit.hit && hit.time < 1 - 2e-3f && !closed++)
+                            std::printf("    closed: y %.4f turn %d step %g, stopped at %.6f, normal %.4f %.4f, began inside %d\n", y, turn,
+                                        step, hit.time, hit.normal.x, hit.normal.y, hit.start_penetrating);
+                    } else {
+                        ++stops;
+                        open += !hit.hit || std::fabs(hit.time - want.time) > 2e-3f;
+                        unmarked += hit.start_penetrating != (want.kind == hr::Hit::Inside);
+                    }
+                }
+        for (float y = lo.y - 28; y <= hi.y + 28; y += 1.7f) {
+            ++stands;
+            missed += !level.point_check({x, y, z}, body);
+        }
+        CHECK(!level.point_check({x, lo.y - 31, z}, body) && !level.point_check({x, hi.y + 31, z}, body));
+        // She runs north at 24 a tick, and the switch finds her anywhere from the middle of the gate on.
+        int held = 0;
+        for (int late = 0; late < 24; ++late) {
+            Vec3 at{x, (lo.y + hi.y) * .5f + 1 + late, z};
+            const Vec3 move{0, 24, 0};
+            for (int tick = 0; tick < 6; ++tick) {
+                const auto hit = level.line_trace(at, {at.x, at.y + 24, at.z}, body, nullptr, -2.f, her_move, SweepContact::Blocking, &move);
+                if (hit.hit) break;
+                at.y += 24;
+            }
+            held += at.y < hi.y + 30;
+        }
+        std::printf("    %s y %g..%g, %s: %d of %d ways out closed, %d of %d stops wrong, %d not marked, stands unseen %d of %d, held %d of 24\n",
+                    gate->path().c_str(), lo.y, hi.y, her_move ? "her move" : "a trace", closed, ways, open, stops, unmarked, missed, stands, held);
+        CHECK(ways > 500 && stops > 500);
+        CHECK_EQ(closed, 0);
+        CHECK_EQ(open, 0);
+        CHECK_EQ(unmarked, 0);
+        CHECK_EQ(missed, 0);
+        CHECK_EQ(held, 0);
+        }
+    }
+    CHECK_EQ(gates, 2);
 }
