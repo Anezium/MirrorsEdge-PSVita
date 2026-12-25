@@ -233,6 +233,25 @@ TEST(particle_visual_primitive_and_emitter_location) {
     CHECK_NEAR(c.position.z,0,1e-5);
 }
 
+// PC 0x00d71e80: in turn, from the second particle of the source on.
+TEST(particle_visual_emitter_location_in_turn_starts_at_the_second) {
+    auto p = effect(3);
+    auto sphere = op(Kind::Sphere,vector(0,0,0),scalar(30),scalar(0));
+    sphere.axes = 63;
+    p->slots[0].lods[0].modules.push_back(sphere);
+    p->slots.push_back(effect(3)->slots[0]);
+    auto sibling = op(Kind::Sibling,{});
+    sibling.mode = 1;
+    sibling.visual = std::make_shared<VisualModule>();
+    sibling.visual->source_key = "source";
+    p->slots[1].visual_name = "destination";
+    p->slots[1].lods[0].modules.push_back(sibling);
+    VisualSimulator s;
+    s.advance({start(p),step()});
+    CHECK(std::fabs(sample(s,1,0,0).position.x-sample(s,1,0,1).position.x) > .01f);
+    for (size_t i = 0; i < 3; ++i) CHECK_NEAR(sample(s,1,1,i).position.x,sample(s,1,0,(i+1)%3).position.x,1e-4);
+}
+
 // PC 0x00d6b830: a direction is drawn once. In the corners of the square, 1 - pi/4 of them, it is longer than one, and the
 // particle is born on the rim. An axis that is not used takes a number too.
 TEST(particle_visual_cylinder_birth_draws_once) {

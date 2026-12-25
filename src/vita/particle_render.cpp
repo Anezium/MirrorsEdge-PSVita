@@ -429,12 +429,11 @@ void Renderer::prewarm_particle_textures() {
 
 particles::VisualView Renderer::particle_view(const Camera& c) const {
     particles::VisualView view;
-    const float sn=std::sin(c.yaw), cs=std::cos(c.yaw);
-    const float sp=std::sin(c.pitch), cp=std::cos(c.pitch);
+    const auto axes = camera_axes(c);  // with the roll of the wall run: the places on the screen must be those of the projection
     view.camera.origin = {c.x,c.y,c.z};
-    view.camera.axes[0] = {cp*cs,cp*sn,sp};
-    view.camera.axes[1] = {-sn,cs,0};
-    view.camera.axes[2] = {-sp*cs,-sp*sn,cp};
+    view.camera.axes[0] = axes.forward;
+    view.camera.axes[1] = axes.right;
+    view.camera.axes[2] = axes.up;
     view.tan_half_vertical = std::tan(c.fov_y*.5f);
     view.aspect = float(width_)/float(height_);
     view.near = c.znear;

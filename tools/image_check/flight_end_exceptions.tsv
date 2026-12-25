@@ -25,9 +25,9 @@ st1_plaza	B_C_02.M_C_02_Facade_02	0.259	not examined
 st1_plaza	B_C_02.MI_C_02_storefrontb_BLUE	0.235	not examined
 st1_plaza	G_PlazaTemplates.MI_PlazaWallPlates_02_BLUE	0.199	not examined
 st1_plaza	G_PlazaTemplates.M_PlazaFlowerBed_01	0.170	too light. Seen since the cameras have the field of view of the captures, and red with the bake before the highlights too: PC 0.29 0.22 0.38, before 0.38 0.37 0.43, now 0.39 0.39 0.44
-st1_plaza	P_SP01.WaterSculpture_01.M_WaterSculpture_02	0.159	not examined
 st1_plaza2	G_Vegetation.M_TreeA_Bark_01	0.172	not examined
 st1_plaza2	G_PlazaTemplates.M_PlazaGroundTiles_01	0.154	not examined
+st1_plaza2	P_SP01.WaterSculpture_01.M_WaterSculpture_02	0.196	too light in a small view, 75 pixels, since a surface that slides has a still picture (rule-sliding-pictures): PC 0.41 0.36 0.56, before 0.41 0.39 0.43 (0.132), now 0.58 0.55 0.61. The large view of the same water, st1_plaza with 1732 pixels, went from 0.154 to 0.099
 st1_b3	P_SP01.BSPMaterials.M_OfficePlasterWall_05	0.193	Seen since the cameras have the field of view of the captures, and red with the bake before the highlights too: PC 0.81 0.81 0.68, before 1.00 0.99 0.68, now 1.00 1.00 0.79
 mall3_90	i_Mall.MallDoorRollup.M_MallDoorRollup_Open_02	0.177	reflection taken as one grey
 mall3_90	i_SubWay.SubWayPillarRound_01.MI_SubWayPillarRound_01_White	0.176	not examined

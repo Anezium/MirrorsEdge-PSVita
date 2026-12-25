@@ -306,6 +306,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Loops over the controllers and the pawns meet the newest first](rule-newest-controller-first.md) | engine | host-proven | A script that takes the first guard that fits took the oldest one, the PC takes the newest: the friend who answers a voice (`TdAIVoiceOverManager.FindFriendWithVoice`) and the shield bearer a team follows (`AITeam.GetShieldMasterAll`). |
 | [Loose bodies push each other, and a mover pushes them](rule-loose-bodies-push-each-other.md) | engine | host-proven | A loose thing met the level alone. |
 | [Names from two sources are equal without their capitals](rule-names-ignore-capitals.md) | engine | host-proven | The unit group `checkpoint_` stopped with "incompatible SP01 first-person bone 0". |
+| [No blur when a menu opens](rule-no-blur-when-a-menu-opens.md) | engine | host-proven | The list of what is missing said that a menu is blurred for an eighth of a second when it opens. |
 | [No widget is enabled below a disabled one](rule-interface-enabled.md) | engine | host-proven | A script that asked if a widget can be used heard yes for a button on a disabled panel. |
 | [Normalise a blended normal before the shader can take it for none](rule-short-skin-normal.md) | engine | host-proven | A few vertices of a skinned character were lit from above, whatever the light of the room. |
 | [One call fills every table of a scene, for a whole zone and for streamed levels](rule-streamed-materials.md) | engine | host-proven | Flight, streamed build 462a0b34 on the Vita. |
@@ -363,6 +364,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The room of a beam of light does not depend on the zone that is cooked](rule-beam-room-of-the-chapter.md) | engine | host-proven | The level pack of SP02 stopped with "E1 changed Stormdrain_All-std_Slc_Lgts". |
 | [The sine table of rotations is the one of the PC](rule-sine-table.md) | engine | host-proven | Every rotation reads a table of 16,384 sines. |
 | [The small films turn while a level loads, with the words of the game's script, drawn by a thread without the GPU](rule-films-while-loading.md) | engine | host-proven | While a level loads the PC turns a small film: red figures that fight on a white ground. |
+| [The start of the match reaches every level that is in](rule-match-start-asks-every-level.md) | engine | host-proven | A graph can wait for `SeqEvent_LevelStartup` or `SeqEvent_LevelBeginning`. |
 | [The stores behind the menus answer as the PC stores do](rule-interface-stores.md) | engine | host-proven | The widgets name what they show with a text such as `<Store:list;2.field>`. |
 | [The turn of a clip turns the policeman who plays it](rule-clip-turns-policeman.md) | engine | host-proven | Two of the three guards who come out of the lift of the Office kept the heading of the lift. |
 | [The turn of a clip turns whoever owns the mesh, Faith too](rule-clip-turns-its-owner.md) | engine | host-proven | In the kick from above (move 82) Faith kept her heading. |
@@ -392,6 +394,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A respawn loads the script levels again](rule-script-level-reload.md) | engine-in-game-file | host-proven | Flight, the lift after the rooftops. |
 | [A respawn releases the keys that the player holds](rule-reset-releases-keys.md) | engine-in-game-file | host-proven | The player slides or crouches with R, opens the pause menu, lets R go and restarts from the last checkpoint. |
 | [A roll steps through her walk, and she keeps its speed when it ends](rule-roll-keeps-its-speed.md) | engine-in-game-file | host-proven | At the checkpoint "Cops" of the prologue, a player who does nothing dies 3.4 s after the start on the PC. |
+| [A screen that rolls a text gets a picture that can be read](rule-screens-that-roll-a-text.md) | engine-in-game-file | host-proven | The news on the screen of the first lift of Flight could not be read. |
 | [A sound played at the place of its actor goes with him](rule-sound-at-its-actor-follows.md) | engine-in-game-file | host-proven | A policeman runs at 5 m/s while he speaks. |
 | [A stick up to 30 degrees off is still "forward" for her moves, as on the PC, with forward_hint.flag](rule-forward-hint-of-the-stick.md) | engine-in-game-file | host-proven | On the Edge, before Rooftop_Action, she jumps at a wall. |
 | [A taser tears the picture with two layers of clouds in the last pass](rule-taser-tears-the-picture.md) | engine-in-game-file | host-proven | A taser or an electric fence hurts Faith. |
@@ -550,6 +553,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The actors around a place that can be seen from it](rule-visible-colliding-actors.md) | game | host-proven | `foreach VisibleCollidingActors` (native 312) gave every actor in the radius, also those behind a wall or a door. |
 | [The aim of a policeman closes in on the player he sees](rule-policeman-aim.md) | game | host-proven | No bullet of an ordinary policeman could hurt the player, in any chapter. |
 | [The arms stay behind a turn of the view, and sway](rule-arm-springs.md) | game | host-proven | Faith's arms and her weapon were glued to the view. |
+| [The arrow of the save sign](rule-save-sign-arrow.md) | game | host-proven | At each save the sign of the real interface showed its word and no picture. |
 | [The birth of the men answers as on the PC](rule-team-made-when-read.md) | game | host-proven | Three small answers of the factory actions differed from the PC: - An action that read the variable of a team before the first policeman of that team was born got nothing. |
 | [The body of a policeman keeps its place until its own tick is over](rule-body-keeps-its-place-for-a-tick.md) | game | host-proven | The second policeman of the Plaza ran beside his way on the PC: up to 100 units off at 30 steps a second, 88 at 60, and he stopped seven ticks late. |
 | [The bone masks of an animation tree are made for the body that uses it](rule-bone-masks-of-each-body.md) | game | host-proven | Changes the game, not played yet. |
@@ -638,10 +642,11 @@ Inside a kind, what any UE3 game can use comes first.
 | [Live level sets and collision variants in the chapter table](format-live-level-sets.md) | game | host-proven | Some sublevels requested during play never appear in a restore manifest, so the cooker has no directory for them. |
 | [What the console gets of a particle material, one picture and a line of numbers](format-particle-looks.md) | game | proposed | No particle of Mirror's Edge was drawn. |
 
-## Vita constraints (`platform`, 21)
+## Vita constraints (`platform`, 22)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
+| [A chapter package that is cut or of another build is not offered, and the player reads why](platform-chapter-of-another-build.md) | engine | host-proven | The chapters are separate packages. |
 | [A late mixer counts the ticks that wait, and a surplus of sound leaves the queue](platform-late-mixer-fills-the-queue.md) | engine | host-proven | Vita, build 9f229c7f, Flight, frames 512 to 1776, two plays: the output queue became full and 14,881 and 11,545 frames were refused (0.31 and 0.24 s of sound lost). |
 | [Ask the console whether the tick computes or waits on memory](platform-memory-and-counters.md) | engine | vita-measured | [Compiler options](perf-compiler-options.md) took 8 % of the code away and no time. |
 | [Attach native threads to pthread before they run C++ code](platform-threads-and-tls.md) | engine | host-proven | A worker started with `sceKernelCreateThread` shares its `thread_local` variables with the main thread, leaks memory, or crashes when it ends. |

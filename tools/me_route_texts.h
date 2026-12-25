@@ -52,7 +52,7 @@ public:
         if (auto* menus = game.menus(); pictures && menus && tick == due) {
             amr::ui::DrawList list;
             menus->runtime().draw(list);
-            write_ui_picture(list, amr::ui::menu_fade(menus->runtime()), 960, 544, "", std::string(pictures) + "/" + std::to_string(tick) + ".ppm",
+            write_ui_picture(list, 1.f, 960, 544, "", std::string(pictures) + "/" + std::to_string(tick) + ".ppm",
                              &menus->runtime().world.linker());
         }
         open = std::move(now);

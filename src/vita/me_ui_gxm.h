@@ -76,7 +76,7 @@ public:
         float width = 960, height = 544;
         float seconds = 0;  // the clock of the renderer, for the columns
         bool veil = false;  // the game behind the menu turns pale: ui::background_pale
-        float fade = 1;     // ui::menu_fade
+        float fade = 1;     // the opacity of all of it
     };
     void stage(const ui::DrawList& list, const View& view);
     void stage(const LoadingWords& words, const View& view);  // the texts over a film, which stay the same: once is enough

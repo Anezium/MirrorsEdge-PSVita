@@ -3,7 +3,7 @@ title: Broad smoke is drawn at half its size, one quad for the sprites that lie 
 kind: rule
 scope: engine
 status: proposed
-commits: [2c1b286b3, 7a1625686]
+commits: [2c1b286b3, 7a1625686, 7c8e0d99c]
 files: [src/core/particle_half.h, src/vita/particle_render.cpp, src/vita/render.cpp, shaders/particle_smoke_f.cg, shaders/particle_smoke2_f.cg, shaders/particle_join_v.cg, shaders/particle_join_f.cg, shaders/particle_clear_f.cg]
 games: [Mirror's Edge]
 ---
@@ -54,4 +54,6 @@ It is not enough by itself in Chase. No time on the console was measured yet.
 - At full size a sprite reads the frame with the sprites before it already in it, so a dense effect that multiplies the light behind
   gets brighter than on the PC (COMPUTED: a splash four sprites deep, 2.5 times). The small picture does not have this fault. Effects
   under an eighth of the screen still do.
+- The sprites and the places on the screen take the axes of the camera with its roll. The first version left the roll out: in a wall run
+  the rectangles would not have lain where the sprites are. READ in a review, not seen on the console.
 - The eighth, the 50 units, the tenth and the 0.7 are choices. The memory is 1 MiB of video memory, only when particles are on.

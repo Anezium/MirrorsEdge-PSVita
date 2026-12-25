@@ -9,6 +9,7 @@
 #include <cstring>
 
 #include "core/audio_data.h"
+#include "core/ui/save_sign.h"
 #include "core/ui/widget_markup.h"
 #include "core/ui/widget_style.h"
 #include "core/ui/widget_values.h"
@@ -788,21 +789,21 @@ void draw_image(Runtime& r, Object* component, const ImageBox& place, float alph
 // AnimationLoading, the picture of the sign that the disk is at work: a white circle that turns over its own shadow. Its
 // expressions: the place times 1.05, less .04 for the shadow, turned around the middle by -5 radians a second of real time
 // (the rows of the turn: 0x00bf1a40); the opacity is c + .5 (1 - c) s. The picture turns here and not its coordinates.
-const Object* turning_circle(const Object* picture) {
-    static const auto kLoading = names().make("AnimationLoading");
-    if (picture->name != kLoading || apt::type_name(picture) != "Material") return nullptr;
-    const auto nodes = apt::property(picture, "Expressions");
+// AnimationLoadingBlack, for the signs with black words, is the same circle in black and without a shadow.
+const Object* sign_picture(const Object* material, Name name) {  // among the pictures that its expressions read
+    const auto nodes = apt::property(material, "Expressions");
     for (int32_t i = 0; nodes.data && i < nodes.array().num; ++i)
         if (const auto* node = nodes.element(i).object(); node && apt::is_a(node, "MaterialExpressionTextureSample"))
-            return apt::property(node, "Texture").object();
+            if (const auto* picture = apt::property(node, "Texture").object(); picture && picture->name == name) return picture;
     return nullptr;
 }
-void draw_circle(const Object* circle, const Tile& t, float seconds, float alpha, DrawList& out) {
+void draw_circle(const Object* circle, bool black, const Tile& t, float seconds, float alpha, DrawList& out) {
     const double turn = std::fmod(double(seconds) * -5., 2. * 3.14159265358979323846);
     const float s = float(std::sin(turn)), c = float(std::cos(turn)), whole[4] = {0, 0, 1, 1};
-    static const float shadow[4] = {0.f, .31f, .51f, .5f}, white[4] = {1, 1, 1, 1};
+    static const float shadow[4] = {0.f, .31f, .51f, .5f}, white[4] = {1, 1, 1, 1}, dark[4] = {0, 0, 0, 1};
     for (const bool under : {true, false}) {
-        quad(circle, 0, 0, 1, 1, whole, under ? shadow : white, alpha, out);
+        if (under && black) continue;
+        quad(circle, 0, 0, 1, 1, whole, under ? shadow : black ? dark : white, alpha, out);
         auto& q = out.quads.back();
         q.opacity = true;
         for (int i = 0; i < 4; ++i) {
@@ -810,6 +811,18 @@ void draw_circle(const Object* circle, const Tile& t, float seconds, float alpha
             q.x[i] = t.x + ((c * x + s * y + off) / 1.05f - t.u) / t.ul * t.w;
             q.y[i] = t.y + ((c * y - s * x + off) / 1.05f - t.v) / t.vl * t.h;
         }
+    }
+}
+void draw_save_sign(const Object* const* pictures, const Tile& t, float seconds, float alpha, DrawList& out) {
+    static const float shadow[4] = {0.f, .31f, .51f, .5f}, white[4] = {1, 1, 1, 1};
+    static std::vector<SignPiece> pieces;
+    pieces.clear();
+    save_sign(seconds, pieces);
+    for (const auto& p : pieces) {
+        const float uv[4] = {p.u0, p.v0, p.u1, p.v1};
+        quad(pictures[p.arrow], t.x + (p.x0 - t.u) / t.ul * t.w, t.y + (p.y0 - t.v) / t.vl * t.h, (p.x1 - p.x0) / t.ul * t.w,
+             (p.y1 - p.y0) / t.vl * t.h, uv, p.shadow ? shadow : white, alpha, out);
+        out.quads.back().opacity = true;
     }
 }
 
@@ -827,10 +840,17 @@ void draw_picture(Runtime& r, Object* picture, bool mine, const StyleValue& styl
     image_tiles(size, mine, look, box, tiles);
     int16_t column = -1;
     if (Column c; read_column(picture, c)) column = int16_t(out.columns.size()), out.columns.push_back(c);
-    if (const auto* circle = turning_circle(picture)) {
-        const float seconds = r.world.get_float(r.world.world_info(), "RealTimeSeconds");
-        for (const auto& t : tiles) draw_circle(circle, t, seconds, style.image_color[3] * alpha, out);
-        return;
+    static const auto kLoading = names().make("AnimationLoading"), kBlack = names().make("AnimationLoadingBlack"), kSaving = names().make("AnimationSaving"),
+                      kCircle = names().make("LoadingCircle"), kRing = names().make("SavingRing"), kArrow = names().make("SavingArrow");
+    if ((picture->name == kLoading || picture->name == kBlack || picture->name == kSaving) && apt::type_name(picture) == "Material") {
+        const bool saving = picture->name == kSaving;
+        const Object* parts[] = {sign_picture(picture, saving ? kRing : kCircle), saving ? sign_picture(picture, kArrow) : nullptr};
+        const float seconds = r.world.get_float(r.world.world_info(), "RealTimeSeconds"), seen = style.image_color[3] * alpha;
+        if (parts[0] && (parts[1] || !saving)) {
+            for (const auto& t : tiles)
+                saving ? draw_save_sign(parts, t, seconds, seen, out) : draw_circle(parts[0], picture->name == kBlack, t, seconds, seen, out);
+            return;
+        }
     }
     for (const auto& t : tiles) {
         const float uv[4] = {t.u, t.v, t.u + t.ul, t.v + t.vl};

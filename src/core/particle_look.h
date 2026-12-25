@@ -34,9 +34,15 @@ struct Look {
     // Four pictures, two by two, and the particle keeps one: its red chooses the column and its green the row, from a half
     // on. Its blue is then its light. The flames of the guns.
     bool pick = false;
+    // The side x side pictures are no moments but steps of the fade: the particle's alpha chooses, the first for 0, the last for 1,
+    // by its square root, and between two steps both are mixed. For smoke that the alpha changes in a way that no Fade says. Only for sprites.
+    bool steps = false;
     // On a mesh. Less of it where it is seen from the side: x (1 - rim x (1 - n.v)^rim_power). And the side that faces away.
     float rim = 0, rim_power = 1;
     bool two_sided = true;
+    // And its light, for a cloth that shines at its edges: x (edge_least + (1 - edge_least) x (1 - n.v)^edge_power). 1: it does not.
+    float edge_least = 1, edge_power = 1;
+    bool edge_white = false;  // the PC takes no colour from the particle. The vertex carries the edge alone, and `tint_picture` is set
     float close = 0; // it thins on its way to the eye, from this distance on, and is gone at the near plane. 0: it does not
     // A beam of light on crossed planes along x: from this distance on to the eye it gets narrower with the way that is left, so
     // it is never a broad band on the screen. 0: it does not.
@@ -73,6 +79,11 @@ inline bool shows(const Look& l, float alpha) {
 inline float rim_of(const Look& l, float facing) {
     if (!(l.rim > 0)) return 1;
     return std::fmax(0.f,1-l.rim*std::pow(1-std::fmin(std::fmax(facing,0.f),1.f),l.rim_power));
+}
+
+inline float edge_of(const Look& l, float facing) {
+    if (l.edge_least >= 1) return 1;
+    return l.edge_least+(1-l.edge_least)*std::pow(1-std::fmin(std::fmax(facing,0.f),1.f),l.edge_power);
 }
 
 // `depth`: along the view. The PC divides the third part of the place on the screen, which starts at the near plane (10).
@@ -129,6 +140,13 @@ inline Flip flip(const Look& l, double seconds) {
     const int first = int(at) < n ? int(at) : n-1;
     if (l.jumps) return {uint8_t(first),uint8_t(first),0};
     return {uint8_t(first),uint8_t((first+1)%n),float(at-first)};
+}
+
+inline Flip step_of(const Look& l, float alpha) {
+    const int last = l.side*l.side-1;
+    const float at = std::sqrt(std::fmin(std::fmax(alpha,0.f),1.f))*float(last);
+    const int first = int(at) < last ? int(at) : last;
+    return {uint8_t(first),uint8_t(first < last ? first+1 : last),at-float(first)};
 }
 
 inline uint8_t picked(float red, float green) { return uint8_t((red >= .5f)+2*(green >= .5f)); }

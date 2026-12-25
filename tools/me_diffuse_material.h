@@ -259,6 +259,7 @@ struct Program {
     bool timed = false;                   // reads the time, taken from the settings
     Object* film = nullptr;               // the TextureMovie that it shows
     bool distant = false;                 // a still picture that reads the distance to the eye, Settings::away
+    bool rolls = false;                   // a still picture of one that a Panner moves behind a frame that stands
     std::map<int,std::array<float,2>> pans;  // the nodes that a Panner has moved to Settings::clock, and its speed
     std::vector<Program> moments;         // the same graph at other times, when its coverage is a mean over them
     std::string trace, error;
@@ -417,6 +418,11 @@ struct Program {
 // descriptor at +0x1e8 + 12*NumTexCoords, i.e. the last real stream.
 inline int stream(int requested, int count) {
     return std::min(requested, std::max(0,count-1));
+}
+
+// A screen that rolls a picture behind its frame, as the news in the lifts does: it is there to be read from near.
+inline bool rolling_text(Object* material, MaterialBlend blend, const Program& p) {
+    return p.rolls && blend == MaterialBlend::Opaque && material && diffuse::only_emits(material);
 }
 
 // What a graph is compiled for. The default is the authored look.
@@ -580,6 +586,18 @@ struct Compiler {
             for (int k=0;k<4;++k) if (bits & (1<<k)) trace << "RGBA"[k];
         }
         return p.select(it->second,bits);
+    }
+
+    // Two pictures, of which a Panner moves one, and a third that says where each is seen.
+    bool rolls_behind_a_frame(Object* lerp) const {
+        const auto moved = [&](const char* side) {
+            auto* picture = inputs.pin(lerp,side);
+            if (!picture || !apt::is_a(picture,"MaterialExpressionTextureSample")) return -1;
+            auto* at = inputs.pin(picture,"Coordinates");
+            return int(at && apt::is_a(at,"MaterialExpressionPanner") && (number(at,"SpeedX") || number(at,"SpeedY")));
+        };
+        const int a = moved("A"), b = moved("B");
+        return a >= 0 && b >= 0 && a != b && moved("Alpha") == 0;
     }
 
     int expression(Object* e) {
@@ -760,6 +778,7 @@ struct Compiler {
             int a=pin(e,"A"), b=pin(e,"B",1);
             // Equal expressions with different pin masks are not identical.
             if (a == b) return a;
+            p.rolls |= settings.still && rolls_behind_a_frame(e);
             return p.emit({Op::Lerp,a,b,pin(e,"Alpha",.5f)});
         }
         // In a particle a number that only the time changes, the pulse of a lamp, stands still.
