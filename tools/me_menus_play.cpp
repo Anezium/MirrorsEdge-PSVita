@@ -627,6 +627,8 @@ int main(int argc, char** argv) try {
             else if (now.chapter == MeChapter::SP00) order = training(stage + "/sp00", stage + "/sp00/collision", folders, now.options);
             else if (now.chapter == MeChapter::SP01) order = story(stage, stage + "/sp01_z0", folders, now.options, now.checkpoint);
             else throw std::runtime_error(std::string("not on the stage: ") + me_chapter_id(now.chapter));
+            // The place is gone. Its menus must leave nothing behind: the next skin may lie at the address of the old one.
+            if (ui::data_runtime()) std::cerr << "the menus of a place that is gone are still kept\n", ++faults;
         }
         return faults ? 1 : 0;
     }

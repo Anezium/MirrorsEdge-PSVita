@@ -3,7 +3,7 @@ title: A mover pushes who stands in its way
 kind: rule
 scope: engine
 status: host-proven
-commits: [574ea50c, 7e9c30cd, fcc7a6f0, 0e8d9fd6, 32439075]
+commits: [574ea50c, 7e9c30cd, fcc7a6f0, 0e8d9fd6, 32439075, b7912461]
 files: [src/core/mover_push.cpp, src/core/mover_push.h, src/core/matinee.cpp, src/core/matinee.h, src/core/movement.cpp, src/core/collision.cpp, src/core/level_collision.cpp, src/core/pc_matrix.h, tools/pc_function_bench/cases_movers.py, tests/unit/test_matinee.cpp, tests/unit/test_me_walking_collision.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
@@ -49,6 +49,10 @@ Two faults showed when this met the new clock of a Matinee and the hulls of the 
   mover that stops blocking for a moment therefore still held her when she had to step up during the push. Triangles hid it,
   because a box inside a leaf crosses no face.
 
+One more fault, found by a case that failed once in some 180 runs on Linux. The three flags of a mover were kept for the
+address of its class. A later game can get the memory of that class for a class of its own, with its properties elsewhere.
+Then the flag was read by a dead property, and the mover pushed nobody. Now `class_generation()` clears what was kept.
+
 ## Why it is safe
 A mover that touches no pawn costs one box test per pawn in each tick in which it moves, and changes nothing. MEASURED on
 the Mac with the door of the tutorial: 0.2 microseconds. Seeks, resets and a Matinee that is stopped do
@@ -60,6 +64,9 @@ bit for bit but the sign of a rest in a corner. Wrong programs that are red: ano
 the normal, the way back turned round, the script asked too early, the mover that keeps blocking.
 
 Unit cases on boxes: a push, a squeeze with and without `bStopOnEncroach`, a lift under a ceiling, a seek of the track.
+
+`matinee_me_a_mover_of_a_later_game_pushes_with_a_class_at_an_old_address` opens games until a class comes back at the old
+address. MEASURED on the Mac: that happens in 4 of 5 tries, and without the change she is not pushed in any of the four.
 
 Unit cases on the data of the game:
 

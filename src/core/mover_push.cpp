@@ -25,14 +25,17 @@ struct ReachCheck {
 } reach_check;
 #endif
 
+// Kept for the class of the last one, until a class is freed: a later one can get its address.
 struct Flag {
     const char* name;
     Class* owner = nullptr;
     Property* prop = nullptr;
+    uint64_t generation = 0;
     bool of(Object* o) {
         if (!o || !o->props || !o->cls) return false;
-        if (owner != o->cls) {
+        if (owner != o->cls || generation != class_generation()) {
             owner = o->cls;
+            generation = class_generation();
             prop = owner->find_prop(names().make(name));
             if (prop && prop->pk != PropKind::Bool) prop = nullptr;
         }
