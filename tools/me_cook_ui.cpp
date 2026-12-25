@@ -26,6 +26,7 @@
 #include "core/stream.h"
 #include "core/texture.h"
 #include "vita/taser_picture.h"
+#include "me_flare_cook.h"
 
 namespace fs = std::filesystem;
 
@@ -624,11 +625,50 @@ bool cook_taser(Package& pkg, TextureCacheSet& caches, const fs::path& path, std
     return to ? true : (*error = "cannot write " + path.string(), false);
 }
 
+// flares.fx: all the flares of the lens that a level can place (tools/me_flare_cook.h).
+bool cook_flares(const fs::path& plain, const fs::path& cooked, TextureCacheSet& caches, const fs::path& path, std::string* error) {
+    Linker lk;
+    for (const auto& file : {plain / "Core.upk", plain / "Engine.upk", cooked / "Effects/FX_TextureGeneric.upk", cooked / "Effects/FX_LightEffects.upk"}) {
+        auto pkg = Package::load_file(file.string(), Package::Mode::kStream, error);
+        if (!pkg) return *error = file.string() + ": " + *error, false;
+        lk.add_package(std::move(pkg));
+    }
+    if (!lk.link()) return *error = "the flares do not link", false;
+    InstanceStats made;
+    instantiate_all(lk, &made);
+    me::FlareCook cook([&](Object* texture) {
+        TextureData data;
+        std::string why;
+        if (!texture || !texture->package || !load_texture_pc_direct(*texture->package, texture->export_index, caches, 0, &data, &why))
+            throw std::runtime_error("no picture " + (texture ? names().str(texture->name) : std::string("None")) + " " + why);
+        // A texture that does not say so is sRGB.
+        const auto coded = apt::property(texture, "SRGB");
+        data.srgb = !coded.property || coded.flag();
+        return data;
+    });
+    const Package* light = lk.packages().back().get();
+    for (size_t i = 0; light && i < light->exports().size(); ++i)
+        if (auto* o = lk.resolve(light, int32_t(i) + 1); o && apt::type_name(o) == "LensFlare") cook.add(o);
+    cook.finish();
+    for (const auto& why : cook.refused) std::printf("me_cook_ui: flare left out: %s\n", why.c_str());
+    const auto file = cook.file.write();
+    vita::FlareFile again;
+    if (cook.file.looks.empty() || !again.read(file)) return *error = "no flares, or a file that does not read back", false;
+    size_t bytes = 0;
+    for (const auto& i : cook.file.images) bytes += i.blocks.size();
+    std::printf("me_cook_ui: flares=%zu materials=%zu pictures=%zu picture_bytes=%zu file=%zu\n", cook.file.looks.size(),
+                cook.file.materials.size(), cook.file.images.size(), bytes, file.size());
+    std::ofstream to(path, std::ios::binary);
+    to.write(reinterpret_cast<const char*>(file.data()), std::streamsize(file.size()));
+    to.close();
+    return to ? true : (*error = "cannot write " + path.string(), false);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 3) {
-        std::fprintf(stderr, "usage: me_cook_ui <data root> <output ui directory>\n");
+    if (argc != 3 && !(argc == 4 && std::string(argv[3]) == "--effects")) {
+        std::fprintf(stderr, "usage: me_cook_ui <data root> <output ui directory> [--effects]\n");
         return 2;
     }
     const fs::path root = argv[1];
@@ -678,6 +718,11 @@ int main(int argc, char** argv) {
         fail("taser: " + error);
         return 1;
     }
+    if (!cook_flares(plain, cooked, caches, out_dir / "flares.fx", &error)) {
+        fail("flares: " + error);
+        return 1;
+    }
+    if (argc == 4) return 0;
 
     std::vector<ParsedFont> parsed_fonts;
     std::vector<TextureJob> jobs;

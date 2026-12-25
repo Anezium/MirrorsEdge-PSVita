@@ -12,5 +12,5 @@ half4 main(float2 uv : TEXCOORD0, uniform sampler2D depth, uniform sampler2D lig
     half root = a * b, left = b * b;
     half3 sum = half3(uLight[0].rgb) * (left - root * root) + half3(uLight[1].rgb) * (half(1.0) - left);
     half3 h = tex2D(light, uv).rgb;
-    return half4(sqrt(sum + h * h) * uCode.x + uCode.y, max(half(1.0 / 255.0), root));
+    return half4(sqrt(sum + h * h) * uCode.x + uCode.y, max(half(1.0 / 255.0), min(root, root * root * half(2.1))));
 }

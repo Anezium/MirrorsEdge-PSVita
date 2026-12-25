@@ -3,7 +3,7 @@ title: The fog of a level is drawn, behind a key
 kind: rule
 scope: engine
 status: host-proven
-commits: [d1b76c73]
+commits: [d1b76c73, 120f64df]
 files: [src/core/me_post.h, src/core/me_runtime.cpp, src/core/me_screen_light.cpp, src/vita/added_light.h, src/vita/render_cheap.cpp, src/vita/render_light.cpp, shaders/fog_f.cg, shaders/fog2_f.cg, shaders/fog4_f.cg, shaders/grade_light_fog_f.cg, tools/me_path_view.cpp]
 games: [Mirror's Edge]
 ---
@@ -22,8 +22,11 @@ Nobody read `HeightFogComponent`. `SetEnabled` of that component had no native e
 - `HeightFogTerms` drops the layers that cannot change a step of the picture of this camera. With none left, the frame
   runs the programs of before.
 - One more step in 240x136 after the haze and the glare, with the depth that they read. It adds the light of the fog, and
-  its alpha holds the root of what the fog leaves of the scene. The last pass multiplies the stored scene by it. A hit, a
-  fade, a death and the blur of speed do the same.
+  its alpha holds the number by which the last pass multiplies the stored scene. A hit, a fade, a death and the blur of speed
+  do the same.
+- That number is the smaller of the root of what is left and 2.1 times what is left. The scene is stored near a root of its
+  light, but its darkest part is a straight line. With the root alone, the middle of the shaft was 33 where the PC has 16.
+  The two meet at .23 left: the roofs, where more is left, have the numbers of the root.
 - The exposure measures the scene under the fog, as on the PC, where the fog belongs to the scene.
 - `HeightFogComponent.SetEnabled` is the native of 0x00fe1b90; `HeightFog.OnToggle` calls it.
 
@@ -58,18 +61,20 @@ of the level. A wall of 120 of 255, seen from 6000 under zero:
 | 2000 | 120 | 120 |
 | 3000 | 104 | 102 |
 | 4000 | 73 | 73 |
-| 6000 | 16 | 33 |
-| 9000 | 2 | 9 |
+| 6000 | 16 | 18 |
+| 9000 | 2 | 2 |
 | 14000 | 1 | 2 |
+
+From 7200 under zero the widest gap is at 4000: 46 on the PC, 51 in ours.
 
 ## Gain
 A picture nearer to the PC. Cost on the graphics chip, COMPUTED at 0.13 ms for an instruction on the full screen: one layer
-0.55 ms, two 0.75 ms, none seen 0. Memory: 128 KB.
+0.57 ms, two 0.77 ms, none seen 0. Memory: 128 KB.
 
 ## Limits and reuse
 - Not run on a console.
-- The scene is stored near a root of its light, so one product is not exact: 2 steps of 255 on average where more than .7
-  is left, 5 over all, 18 at worst. The dark part of the shaft is lighter than on the PC by up to 17 steps.
+- One product for a curve of four lines is not exact: 2 steps of 255 on average where more than .7 is left, 4.5 over all.
+  It is set for a middle grey. A white surface of which little is left is up to 30 steps too dark.
 - An edge of the picture is as wide as four pixels in the fog. Glass and smoke get the fog of what lies behind them. The
   glare is measured before the fog. Volumes of fog (`FogVolumeDensityInfo`) are not drawn.
 - Three or four layers in one view cost about 0.9 ms (COMPUTED); only chapter 2 has so many.

@@ -51,9 +51,12 @@ room; ( rm -rf menus; mkdir menus; python3 "$SRC/tools/me_unpack.py" -o "$S/menu
   # the city behind the main menu (docs/engine/format-backdrop-map.md), one scene of 14 MB
   mkdir -p city/plain city/light-planes; for f in $C/plain/{Core,Engine,GameFramework,Ts,Tp,TdGame,TdSharedContent,TdSpContent}.upk $S/menus/TdMainMenu.upk; do ln -sfn $f city/plain/; done
   $L/me_sp01_cook "$C" "$S/city" --backdrop TdMainMenu --light 512 --max-diffuse 256 --only scene && mkdir -p $O/menus/city && cp city/tdmainmenu/E0/scene/*.{vsc,vsl,vtex} $O/menus/city/ ) >menus.log 2>&1 & job menus.log
-streamed_zones sp01b "$T" "$G" E0 E1 E2 E3 E4 E5 E6 E7 E8
+# The surfaces whose pattern stands apart (docs/engine/rule-pattern-apart.md), computed from a route. Without the lists: the usual pictures.
+ln -sfn "$D/patterns" patterns; pattern() { if [ -s patterns/$1.tsv ]; then echo "--patterns $S/patterns/$1.tsv"; else echo "no patterns/$1.tsv" >&2; fi; }
+EDGE=$(pattern edge) ZONE_OPTIONS=$(pattern flight)
+streamed_zones sp01b "$T" "$G" E0 E1 E2 E3 E4 E5 E6 E7 E8; ZONE_OPTIONS=
 gather
-room; ( ME_ALC_SEED_OUT=$T/sp01_z0/alc3.sources $L/me_sp01_cook "$T" "$T" --zone all --max-diffuse 128 --only collision,scene >edge.log 2>&1
+room; ( ME_ALC_SEED_OUT=$T/sp01_z0/alc3.sources $L/me_sp01_cook "$T" "$T" $EDGE --zone all --max-diffuse 128 --only collision,scene >edge.log 2>&1
   cp -al $T/sp01_z0/{zone0,zone2,alc3.sources,zone*.levels} $O/sp01_z0/; cp -al $T/sp01_z0/scene/. $O/sp01_z0/scene/; cp -al $T/sp01_z2/{scene,zone2.levels} $O/sp01_z2/
   $H/me_pack_textures $O/sp01_z0/scene/Edge_p.vsc $O/sp01_z2/scene/Edge_Pt2.vsc >edgepack.log 2>&1; echo edge-ok ) & job edge.log edgepack.log
 room; ( $L/me_cook_scene "$C" "$C/sp00-vtex" "$S/tutorial" >tutorial.log 2>&1
@@ -76,5 +79,7 @@ gather
 # the texts, the letters and the captions; the captions stand in every bank, under the English voices where a language has none
 banks=(); for d in audio sp01_z0/audio sp01_z2/audio sp01b/audio; do [ ! -d $O/$d ] || banks+=(--voices $O/$d); done
 languages card "$C/game" "$O" --fonts "$S/menus" --captions "$L/me_cook_captions" "${banks[@]}" >languages.log 2>&1
+# the letters and signs of the HUD, the blood of a hit, and the pictures that an effect of the screen reads as numbers
+rm -rf $O/ui; $L/me_cook_ui "$D" "$O/ui" >ui-cook.log 2>&1; echo ui-ok
 # last: the collision files of this cook, so that the package takes none of another program
 python3 "$RECIPE/signed.py" note "$H" "$S" relink.log

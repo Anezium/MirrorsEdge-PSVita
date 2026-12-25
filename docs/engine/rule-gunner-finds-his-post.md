@@ -31,3 +31,4 @@ Chapter 5 was not played again with it by this lane.
 
 ## Limits and reuse
 The walk to the post and the fire from it are those of his script, not looked at in a level yet.
+The script reaches 0x011ec350 through a small function that reads its arguments. That this one is at 0x011adbc0 is a GUESS: it was not decompiled.

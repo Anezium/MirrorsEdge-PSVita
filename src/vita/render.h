@@ -13,6 +13,7 @@
 #include "vita/contact_shadow.h"
 #ifdef ME_VITA
 #include "vita/added_light.h"
+#include "vita/flare_picture.h"
 #include "vita/hit_picture.h"
 #endif
 
@@ -35,6 +36,7 @@
 #include "vita/me_crowd_draw.h"
 #include "vita/me_mark_draw.h"
 #ifdef ME_VITA
+#include "vita/lamp_light.h"
 #include "vita/me_scene_material.h"
 #ifdef ME_VITA
 #include "vita/me_screen_films.h"
@@ -43,6 +45,7 @@
 #endif
 #include "automation/device_record.h"
 #include "vita/camera.h"
+#include "vita/gpu_scenes_gxm.h"
 #include "vita/gpu_timing.h"
 #include "vita/present_timing.h"
 #include "vita/presentation_options.h"
@@ -89,7 +92,7 @@ public:
 
 struct RenderStats {
     uint64_t textures_us = 0;
-    int scene_draws = 0, scene_triangles = 0;
+    int scene_draws = 0, scene_triangles = 0, lamp_draws = 0;
     int draws = 0;
     int triangles = 0;
     int textures = 0;
@@ -160,6 +163,10 @@ public:
     void set_zone_loading(const char* word) { zone_loading_ = word; }  // null: no picture
 #endif
     const GpuTiming& gpu_timing() const { return gpu_timing_; }
+    // gpu_measure.flag, before init: every scene of a frame is timed, nobody waits for the screen, and GpuTiming stays off.
+    void measure_scenes(GpuFrames* frames, bool empty) { gpu_frames_ = frames; empty_.wanted = frames && empty; }
+    void set_measured_frame(uint32_t frame) { measured_frame_ = frame; }
+    void collect_scenes() { gpu_scenes_.collect(); }
     double display_wait_ms() const { return display_wait_ms_; }
     double finish_wait_ms() const { return finish_wait_ms_; }
     struct DrawPhaseUs { uint64_t select = 0, lod = 0, sort = 0, submit = 0, end = 0; };
@@ -192,6 +199,11 @@ public:
 #ifdef ME_VITA
     void set_film_states(const MeMaterialParams& params, bool runs) { films_.state(params, runs); }
 #endif
+    // The lamps of a scene that give light in this picture. `surface`: the lighting channels of a wall. Only with scene_lamps.
+    void set_scene_lamps(const std::vector<me::PlacedLight>& lamps, uint32_t surface) {
+        scene_lamps_ = lamps;
+        lamp_surface_ = surface;
+    }
     void set_me_post(const MePost& post) {
         me_post_enabled_ = true;
         grade_mode_ = "post";
@@ -213,6 +225,7 @@ public:
     void set_speed_blur(float amount) { speed_.amount = amount; }
     // True when the console draws them (render_hit.cpp).
     bool set_hit_picture(const MeHitPicture& hit);
+    void set_flares(const std::vector<MeFlare>& flares);  // the flares of the lens of this frame, nothing without their key
 #endif
     void set_lightmap_format(const std::string& format) { lightmap_format_ = format; }
     void set_post_impl(const std::string& impl, const std::string& scene_path) {
@@ -399,6 +412,11 @@ private:
     int draw_percent_=100;
     std::vector<SceneBounds> scene_bounds_;
     GpuTiming gpu_timing_;
+    GpuScenes gpu_scenes_;
+    GpuFrames* gpu_frames_ = nullptr;
+    uint32_t measured_frame_ = 0;
+    bool create_empty_scene(LogFn log);
+    void end_scene(GpuScene::Id id, bool last = false, const SceGxmNotification* vertex = nullptr, const SceGxmNotification* fragment = nullptr);
     std::string scene_audit_ = "normal";
     bool scene_cull_ = true, scene_cull_flip_ = false;
     bool runner_vision_ = false;
@@ -624,6 +642,26 @@ private:
     // scene_half: family 1 in half, without and with the curve of an sRGB image. Same picture, cheaper pixels.
     HsrFragment half_[2];
     bool half_ready_ = false;
+    // The scene under one lamp more than its baked light: on a light map, on an sRGB image with a light map, on vertex light.
+    struct LampPrograms {
+        struct Vertex {
+            Program program;
+            SceGxmVertexProgram* vs = nullptr;
+            const SceGxmProgramParameter *wvp = nullptr, *place = nullptr, *emission = nullptr;
+        } vertex[2];  // 1: vertex light
+        struct Fragment {
+            Program program;
+            SceGxmFragmentProgram* fs = nullptr;
+            const SceGxmProgramParameter *tint = nullptr, *direction = nullptr, *colour = nullptr, *cone = nullptr;
+        } fragment[3];
+        bool ready = false;
+    } lamp_;
+    std::vector<me::PlacedLight> scene_lamps_;
+    uint32_t lamp_surface_ = 0;
+    void create_lamp_programs(LogFn log);
+    int lamp_for(size_t draw, uint32_t channels);
+    void set_lamp(const me::PlacedLight& lamp, bool vertex_light, bool srgb, const float wvp[16], float emission,
+                  const float tint[4]);
     const HsrFragment* lit_ = &hsr_[1];  // what family 1 uses for this draw
     void create_half_scene(const SceGxmBlendInfo* const* blends, LogFn log);
     void choose_lit(bool srgb, bool audit) { lit_ = half_ready_ && !audit ? &half_[srgb] : &hsr_[1]; }
@@ -835,6 +873,35 @@ private:
     void draw_hit_step(HitPass::Which which);
     void draw_hit_grade(bool fades);
     void set_taser_vertices();
+    // The flares of the lens (render_flare.cpp). Empty when their key is off.
+    struct Flares {
+        struct Slot {
+            std::vector<const void*> owners;  // whose box each number counts
+            unsigned serial = 0;              // the frame that wrote it, plus 1; 0 once read
+        } slots[2];
+        FlareFile file;
+        FlarePicture picture;
+        std::vector<MeFlare> now;
+        std::vector<std::pair<const void*, float>> seen;
+        std::vector<SceGxmTexture> textures;
+        MemBlock pictures, ring;
+        Program vertex, fragment[2];
+        SceGxmVertexProgram* vs = nullptr;
+        SceGxmFragmentProgram* fs[2]{};
+        const SceGxmProgramParameter* wvp = nullptr;
+        unsigned unit[2][2]{};
+        Slot* used = nullptr;
+    } flares_;
+    bool create_flares(LogFn log);
+    void release_flares();
+    void prepare_flares(const Camera& camera, double seconds);
+    void draw_flares(const float wvp[16]);
+    struct EmptyScene {  // 16 by 16 without a triangle: what the timing itself costs
+        bool wanted = false;
+        SceGxmRenderTarget* target = nullptr;
+        SceGxmColorSurface surface{};
+        MemBlock memory;
+    } empty_;
     struct HazeShader {
         Program vertex, fragment;
         SceGxmVertexProgram* vs = nullptr;
