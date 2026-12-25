@@ -33,7 +33,7 @@ struct CannedWorld final : CollisionWorld {
         return answer(key, hit);
     }
     bool line_trace(const Vec3& start, const Vec3& end, const Vec3& extent, SweepHit* hit, const Object*, float, bool, SweepContact,
-                    const LineTraceQuery*) override {
+                    const LineTraceQuery* query) override {
         SweepHit unread;
         if (!hit) hit = &unread;
         if (landing_box != 0 && extent.x == landing_box) {
@@ -50,6 +50,7 @@ struct CannedWorld final : CollisionWorld {
         if (hits && toward > 0) hit->normal = {-hit->normal.x, -hit->normal.y, -hit->normal.z};  // it faces the start
         if (hits) {
             hit->location = {start.x + (end.x - start.x) * hit->time, start.y + (end.y - start.y) * hit->time, start.z + (end.z - start.z) * hit->time};
+            pcbench::bare_contact(*hit, extent, query);
         }
         return hits;
     }

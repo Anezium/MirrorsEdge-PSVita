@@ -2,6 +2,7 @@
 #include "core/me_parkour.h"
 #include "core/mover_push.h"
 #include "core/natives_engine.h"
+#include "contacts.h"
 #include "host.h"
 
 namespace amr {

@@ -6,6 +6,7 @@
 
 #include "core/actor_collision.h"
 #include "core/ue_math.h"
+#include "contacts.h"
 #include "host.h"
 
 using namespace amr;

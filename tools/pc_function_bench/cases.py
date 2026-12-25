@@ -1,5 +1,6 @@
 """The functions under the bench. Addresses, field names and thresholds only."""
 from bench import Case, F, bits, our_sines, real
+import contacts
 from pcfn import BenchFailure, Stub
 import hulls
 import math, pathlib, struct
@@ -818,7 +819,10 @@ case('friends', 0x12466E0, 0x12468CC, 'src/core/me_sp01.cpp:430', {'self': 'TdAI
      host='native:GetNumberOfFriendsWithinRadius2D', arrays={'self.AIControllers': 6}, refs={f'self.AIControllers[{n}]': f'bot{n}' for n in range(6)})
 
 
-# Has he arrived.
+# Has he arrived. The floor under him is a mesh when the lowest bit of its height is set.
+HALF_OF_A_MESH = bits(.5) | 1
+
+
 def slope_ray(m, this, args):
     result, source, end, start, flags, extent, light = args
     v = m.log['values']
@@ -831,6 +835,9 @@ def slope_ray(m, this, args):
         m.uc.mem_write(result + 0x10, struct.pack('<I', v['floor']))
         m.uc.mem_write(result + 0x1C, struct.pack('<I', v['slope']))
         m.uc.mem_write(result + 0x20, struct.pack('<f', .5))
+        if contact := contacts.reported(HALF_OF_A_MESH if v['floor'] & 1 else 0, vector(m, start), vector(m, end), flags):
+            m.uc.mem_write(result + 8, struct.pack('<3I', *contact[1]))
+            m.uc.mem_write(result + 0x20, struct.pack('<I', contact[0]))
     return int(not v['wall'])
 
 
@@ -1213,6 +1220,8 @@ def on_the_ground_or_under(m, this, args):
     hit = Ground(m.log['values']).sweep(a, b, 0.)
     t, at, slope = hit or (1., b, 0.)
     m.uc.mem_write(args[0] + 4, struct.pack('<I7f', m.objects['wall'] if hit else 0, *at, 0., 0., slope, t))
+    if hit:  # a mesh, always
+        m.uc.mem_write(args[0] + 8, struct.pack('<3I', *contacts.reported(bits(t) | 1, vector(m, args[3]), vector(m, args[2]), args[4])[1]))
     return int(not hit)
 
 
@@ -1470,6 +1479,9 @@ def floor_below(m, this, args):
     m.log['flags'] = flags
     if given['hit']:
         m.uc.mem_write(hit + 8, struct.pack('<7I', *(given[f'floor+{4 * k}'] for k in range(3)), 0, 0, bits(1.), given['time']))
+        if contact := contacts.reported(given['time'], vector(m, start), vector(m, end), flags):
+            m.uc.mem_write(hit + 8, struct.pack('<3I', *contact[1]))
+            m.uc.mem_write(hit + 0x20, struct.pack('<I', contact[0]))
     return int(not given['hit'])
 
 
