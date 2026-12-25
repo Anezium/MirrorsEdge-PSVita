@@ -1,4 +1,6 @@
 #include "particle_cylinder.h"
+#include "particle_kill_box.h"
+#include "particle_turn.h"
 #include "particle_visual.h"
 #include "ue_math.h"
 
@@ -63,34 +65,35 @@ struct OrbitPayload {
 
 struct Live {
     XYZ position, velocity, base_velocity, size, base_size, color, base_color, orbit;
-    std::vector<float> rotation, rotation_rate, age, lifetime, relative, alpha, base_alpha;
+    std::vector<float> rotation, rotation_rate, base_rotation_rate, age, lifetime, relative, alpha, base_alpha;
     std::vector<float> subuv_time, blend;
     std::vector<uint8_t> first, second;
     std::vector<std::array<float,4>> dynamic;
-    std::vector<Vec3> mesh_rotation, mesh_rotation_rate;
+    std::vector<Vec3> mesh_rotation, mesh_rotation_rate, base_mesh_rotation_rate;
     size_t count() const { return age.size(); }
     auto vectors() { return std::tie(position,velocity,base_velocity,size,base_size,color,base_color,orbit); }
     auto scalars() {
-        return std::tie(rotation,rotation_rate,age,lifetime,relative,alpha,base_alpha,
-                        subuv_time,blend,first,second,dynamic,mesh_rotation,mesh_rotation_rate);
+        return std::tie(rotation,rotation_rate,base_rotation_rate,age,lifetime,relative,alpha,base_alpha,
+                        subuv_time,blend,first,second,dynamic,mesh_rotation,mesh_rotation_rate,base_mesh_rotation_rate);
     }
     void reserve(size_t n, bool has_dynamic, bool mesh) {
         std::apply([&](auto&... c) { (c.reserve(n), ...); }, vectors());
         std::apply([&](auto&... c) { (c.reserve(n), ...); },
-                   std::tie(rotation,rotation_rate,age,lifetime,relative,alpha,base_alpha,
+                   std::tie(rotation,rotation_rate,base_rotation_rate,age,lifetime,relative,alpha,base_alpha,
                             subuv_time,blend,first,second));
         if (has_dynamic) dynamic.reserve(n);
-        if (mesh) { mesh_rotation.reserve(n); mesh_rotation_rate.reserve(n); }
+        if (mesh) { mesh_rotation.reserve(n); mesh_rotation_rate.reserve(n); base_mesh_rotation_rate.reserve(n); }
     }
     void resize(size_t n, bool has_dynamic, bool mesh) {
         std::apply([&](auto&... c) { (c.resize(n), ...); }, vectors());
         const size_t nd = has_dynamic ? n : 0;
         std::apply([&](auto&... c) { (c.resize(n), ...); },
-                   std::tie(rotation,rotation_rate,age,lifetime,relative,alpha,base_alpha,
+                   std::tie(rotation,rotation_rate,base_rotation_rate,age,lifetime,relative,alpha,base_alpha,
                             subuv_time,blend,first,second));
         dynamic.resize(nd);
         mesh_rotation.resize(mesh ? n : 0);
         mesh_rotation_rate.resize(mesh ? n : 0);
+        base_mesh_rotation_rate.resize(mesh ? n : 0);
     }
     void copy(size_t dst, size_t src) {
         std::apply([&](auto&... c) { (c.copy(dst,src), ...); }, vectors());
@@ -419,25 +422,6 @@ Vec3 force_space(const Module& m, const Component& c, const Lod& l, Vec3 v) {
     return m.flag2 ? mul(v,c.pose.scale) : v;
 }
 
-Vec3 primitive_direction(const Module& m, Random& rng, unsigned axis) {
-    Vec3 dir{};
-    for (unsigned attempt = 0; attempt < 64; ++attempt) {
-        float v[3]{};
-        for (unsigned i = 0; i < 3; ++i) {
-            const unsigned flags = (m.axes >> (i*2)) & 3u;
-            if (flags) {
-                const float u = rng.draw();
-                v[i] = flags == 3 ? 2*u-1 : flags == 1 ? u : -u;
-            }
-        }
-        dir = {v[0],v[1],v[2]};
-        if (axis == 3) return dir; // the sphere clamps by normalized direction
-        v[axis] = 0;
-        if (dot({v[0],v[1],v[2]}, {v[0],v[1],v[2]}) <= 1) return dir;
-    }
-    return unit(dir);
-}
-
 void add_velocity(Live& p, size_t i, Vec3 v, bool base) {
     p.velocity.set(i,add(p.velocity.get(i),v));
     if (base) p.base_velocity.set(i,add(p.base_velocity.get(i),v));
@@ -500,9 +484,9 @@ void apply_module(Emitter& e, const Component& c, size_t j, size_t i, bool birth
             const bool sphere = m.kind == Kind::Sphere;
             const unsigned axis = sphere ? 3 : std::min<unsigned>(m.mode,2);
             const Vec3 center = value(m.value,t);
+            const Vec3 dir = primitive_direction(m.axes,rng);
             const float radius = scalar(m.extra,t);
             const float height = sphere ? 0 : scalar(m.third,t);
-            const Vec3 dir = primitive_direction(m,rng,axis);
             const CylinderRules rules{axis,m.flag1,m.flag3};
             const Vec3 offset = sphere ? add(center,mul(m.flag1 || dot(dir,dir)>1 ? unit(dir) : dir,radius))
                                        : cylinder_offset(dir,center,radius,height,rules);
@@ -562,8 +546,8 @@ void apply_module(Emitter& e, const Component& c, size_t j, size_t i, bool birth
             p.velocity.set(i,output);
             if (birth) p.base_velocity.set(i,output);
         } else if (!birth) {
-            const Vec3 v = force_space(m,c,l,value(m.value,life,one));
-            p.velocity.set(i,mul(p.velocity.get(i),v));
+            // PC 0x00d6f746: the plain value, in whatever space the speed is. Only an absolute speed is turned.
+            p.velocity.set(i,mul(p.velocity.get(i),value(m.value,life,one)));
         }
         break;
     case Kind::AttractorPoint:
@@ -593,6 +577,12 @@ void apply_module(Emitter& e, const Component& c, size_t j, size_t i, bool birth
     case Kind::SizeScale:
         if (!birth) p.size.set(i,mul(p.base_size.get(i),value(m.value,life,one)));
         break;
+    case Kind::SizeSpeed: {  // PC 0x00d6bea0 at birth, 0x00d6bf70 in a tick
+        const Vec3 way = p.velocity.get(i), by = value(m.value,life,one);
+        const float speed = float(std::sqrt(double(way.x)*way.x+double(way.y)*way.y+double(way.z)*way.z));
+        p.size.set(i,mul(p.size.get(i),{m.flag1?by.x*speed:1,m.flag2?by.y*speed:1,m.flag3?by.z*speed:1}));
+        break;
+    }
     case Kind::Color: case Kind::ColorLife:
         if (birth || m.kind == Kind::ColorLife) {
             const float clock = m.kind == Kind::Color ? t : life;
@@ -613,13 +603,19 @@ void apply_module(Emitter& e, const Component& c, size_t j, size_t i, bool birth
         if (birth) p.rotation[i] += scalar(m.value,t)*tau;
         break;
     case Kind::RotationRate:
-        if (birth) p.rotation_rate[i] += scalar(m.value,t)*tau;
+        if (birth) p.base_rotation_rate[i] = p.rotation_rate[i] += scalar(m.value,t)*tau;
+        break;
+    case Kind::RotationRateLife:  // PC 0x00d6c550, 0x00d6c590
+        p.rotation_rate[i] *= scalar(m.value,life,1);
         break;
     case Kind::MeshRotation:
         if (birth && l.mesh) p.mesh_rotation[i] = value(m.value,t);
         break;
     case Kind::MeshRotationRate:
-        if (birth && l.mesh) p.mesh_rotation_rate[i] = value(m.value,t);
+        if (birth && l.mesh) p.base_mesh_rotation_rate[i] = p.mesh_rotation_rate[i] = value(m.value,t);
+        break;
+    case Kind::MeshRotationRateLife:  // PC 0x00d764d0, 0x00d76590: nothing on a sprite
+        if (l.mesh) p.mesh_rotation_rate[i] = mul(p.mesh_rotation_rate[i],value(m.value,life,one));
         break;
     case Kind::SubUV:
         select_subuv(l,m,p,i,m.flag1?life/c.world_dilation:life,rng,params,birth);
@@ -655,8 +651,8 @@ void apply_module(Emitter& e, const Component& c, size_t j, size_t i, bool birth
         }
         break;
     }
-    case Kind::KillHeight:
-        break; // emitter-wide threshold sampled once in the update pass
+    case Kind::KillHeight: case Kind::KillBox: case Kind::Collision:
+        break; // emitter-wide limits sampled once in the update pass; the clock side meets the world
     }
 }
 
@@ -738,6 +734,10 @@ void simulate(Component& c, Emitter& e, size_t births) {
     const size_t burst_births = std::min(births,e.spawn.births-e.spawn.rate_births);
     const size_t continuous_births = births-burst_births;
     const size_t old_count = p.count();
+    // PC 0x01096b30: before the births, so the first tick of a piece multiplies its rate twice.
+    if (l.mesh) p.mesh_rotation_rate = p.base_mesh_rotation_rate;
+    const bool along = l.mesh && l.visual->alignment == 2;  // a piece points where it flew in the last tick
+    for (size_t i = 0; along && i < old_count; ++i) p.mesh_rotation[i] = turn_along(p.velocity.get(i));
     if (births) e.resize(old_count+births);
     for (size_t n = 0; n < births; ++n) {
         const size_t i = old_count+n;
@@ -755,11 +755,12 @@ void simulate(Component& c, Emitter& e, size_t births) {
             p.position.set(i,add(p.position.get(i),mul(travel,interpolation)));
         }
         p.position.set(i,add(p.position.get(i),mul(p.velocity.get(i),age)));
+        if (along) p.mesh_rotation[i] = add(p.mesh_rotation[i],turn_along(p.velocity.get(i)));  // PC 0x01093b10
     }
     e.old_origin = c.pose.origin;
     for (size_t i = 0; i < p.count(); ++i) {
         p.age[i] += c.dt;
-        if (l.mesh) p.mesh_rotation[i] = add(p.mesh_rotation[i],mul(p.mesh_rotation_rate[i],c.dt));
+        p.rotation_rate[i] = p.base_rotation_rate[i];
         if (p.lifetime[i] > 0) p.relative[i] += c.dt/p.lifetime[i];
         p.velocity.set(i,p.base_velocity.get(i));
         p.size.set(i,p.base_size.get(i));
@@ -778,6 +779,14 @@ void simulate(Component& c, Emitter& e, size_t births) {
                 const Vec3 pos = p.position.get(i);
                 const float z = l.local ? normal(c.pose,pos).z : pos.z;
                 return m.flag1 ? z < height : z > height;
+            });
+        } else if (m.kind == Kind::KillBox) {
+            const Parameters params{nullptr,&c.parameters};
+            Vec3 low = m.value.value(e.time,e.rng,params), high = m.extra.value(e.time,e.rng,params);
+            if (!m.flag2) { low = add(low,c.pose.origin); high = add(high,c.pose.origin); }
+            e.cull([&](size_t i) {
+                const Vec3 pos = p.position.get(i);
+                return box_kills(l.local ? normal(c.pose,pos) : pos,low,high,m.flag1);
             });
         } else {
             if (m.kind == Kind::AttractorPoint) {
@@ -798,6 +807,8 @@ void simulate(Component& c, Emitter& e, size_t births) {
     integrate(p.position.y,p.velocity.y,c.dt);
     integrate(p.position.z,p.velocity.z,c.dt);
     integrate(p.rotation,p.rotation_rate,c.dt);
+    for (size_t i = 0; i < p.mesh_rotation.size(); ++i)
+        p.mesh_rotation[i] = add(p.mesh_rotation[i],mul(p.mesh_rotation_rate[i],c.dt));
 }
 } // namespace
 
@@ -1149,7 +1160,8 @@ bool VisualSimulator::sample(uint32_t id, size_t slot, size_t i, Sample* out) co
     if (i >= p.count()) return false;
     *out = {p.position.get(i),p.velocity.get(i),p.size.get(i),p.color.get(i),p.orbit.get(i),
             p.alpha[i],p.age[i],p.lifetime[i],p.rotation[i],p.rotation_rate[i],p.blend[i],
-            p.first[i],p.second[i],p.dynamic.empty()?std::array<float,4>{}:p.dynamic[i]};
+            p.first[i],p.second[i],p.dynamic.empty()?std::array<float,4>{}:p.dynamic[i],
+            p.mesh_rotation.empty()?Vec3{}:p.mesh_rotation[i]};
     return true;
 }
 
@@ -1195,9 +1207,12 @@ uint8_t color_exponent(Vec3 rgb) {
     return exponent;
 }
 
+Vec3 corner(const Quad& q, unsigned k) {
+    return add(q.center,add(mul(q.right,k&1?1.f:-1.f),mul(q.up,k&2?-1.f:1.f)));
+}
 void append_quad(const Quad& q, VisualFrame& frame) {
     for (unsigned k = 0; k < 4; ++k) {
-        const Vec3 p = add(q.center,add(mul(q.right,k&1?1.f:-1.f),mul(q.up,k&2?-1.f:1.f)));
+        const Vec3 p = corner(q,k);
         frame.vertices.push_back({p,{q.rgba[0],q.rgba[1],q.rgba[2],q.rgba[3]},
                                   q.first,q.second,uint8_t(k | (q.exponent << 2)),q.blend});
     }
@@ -1412,6 +1427,7 @@ void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
             if (!e.live.count()) continue;
             const auto& m = e.level->visual->material;
             if (m.distortion || m.texture.empty()) continue;
+            if (e.level->visual->render_mode && !e.level->mesh) continue;  // PC 0x00d9b820
             Vec3 center{};
             Vec3 orbit{};
             for (size_t i = 0; i < e.live.count(); ++i) {
@@ -1455,30 +1471,33 @@ void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
         const float warp = tangent > 0 ? (v.tan_half_vertical*v.aspect)/tangent : 1;
         auto fov_vector = [&](Vec3 at) { return add(at,mul(sub(at,mul(forward,dot(at,forward))),warp-1)); };
         const uint32_t first = uint32_t(frame.vertices.size()/4);
+        const bool locked = info.lock_axis >= 1 && info.lock_axis <= 6;
+        const SpriteAxes screen = locked ? locked_axes(info.lock_axis,[&](Vec3 axis) { return l.local ? normal(c.pose,axis) : axis; }) :
+                                           SpriteAxes{right,up};
         for (size_t i = 0; i < p.count(); ++i) {
             if (!(p.alpha[i] > 0)) continue;
             const Vec3 at = p.position.get(i);
             Vec3 center = add(l.local ? point(c.pose,at) : at,normal(c.pose,p.orbit.get(i)));
             if (warp != 1) center = add(v.camera.origin,fov_vector(sub(center,v.camera.origin)));
             const float depth = dot(sub(center,v.camera.origin),forward);
-            if (!(depth >= v.near && depth <= v.far)) continue;
+            if (!locked && !(depth >= v.near && depth <= v.far)) continue;
             const Vec3 size = mul(p.size.get(i),c.pose.scale);
             const float x = .5f*size.x, y = .5f*(info.alignment==0?size.x:size.y);
             if (!(std::fabs(x) > 0 && std::fabs(y) > 0)) continue;
-            Vec3 r = right, u = up;
-            if (info.alignment == 2) {
+            Vec3 r = screen.right, u = screen.up;
+            if (info.alignment == 2 && !locked) {
                 Vec3 velocity = p.velocity.get(i);
                 if (l.local) velocity = normal(c.pose,velocity);
                 const Vec3 planar = sub(velocity,mul(forward,dot(velocity,forward)));
                 if (dot(planar,planar) > .0001f) { u = unit(planar); r = cross(u,forward); }
             } else {
                 const float sn = std::sin(p.rotation[i]), cs = std::cos(p.rotation[i]);
-                r = add(mul(right,cs),mul(up,sn));
-                u = sub(mul(up,cs),mul(right,sn));
+                r = sub(mul(screen.right,cs),mul(screen.up,sn));  // clockwise, as the vertex shader of the PC
+                u = add(mul(screen.up,cs),mul(screen.right,sn));
             }
             Quad q{center,mul(r,x),mul(u,y),{},p.first[i],p.second[i],byte(p.blend[i])};
             if (warp != 1) { q.right = fov_vector(q.right); q.up = fov_vector(q.up); }
-            const float pixels = covered_pixels(q,v,depth);
+            const float pixels = locked ? geometry_pixels(4,[&](size_t k) { return corner(q,unsigned(k)); },v) : covered_pixels(q,v,depth);
             if (!(pixels > 0)) continue;
             frame.pixels += pixels;
             const Vec3 color = p.color.get(i);

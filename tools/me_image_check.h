@@ -18,6 +18,7 @@
 #include "core/me_beam.h"
 #include "core/mesh.h"
 #include "core/texture.h"
+#include "vita/decal.h"
 #include "vita/scene_file.h"
 
 namespace amr::me::image_check {
@@ -34,6 +35,7 @@ struct Camera {
 struct Texels {
     int w = 0, h = 0;
     std::vector<float> rgba;  // linear
+    bool srgb = false;        // as stored
     void sample(float u, float v, float out[4]) const {
         if (!w || !h) { std::fill_n(out, 4, 1.f); return; }
         const int x = std::min(w - 1, int((u - std::floor(u)) * w));
@@ -42,11 +44,14 @@ struct Texels {
     }
 };
 
+inline float encode_srgb(float x) { return x <= .0031308f ? x * 12.92f : 1.055f * std::pow(x, 1 / 2.4f) - .055f; }
+
 inline bool decode_texels(const TextureData& tex, Texels* out, std::string* why) {
     if (tex.mips.empty()) { *why = "no mip"; return false; }
     const auto& mip = tex.mips[0];
     out->w = mip.width;
     out->h = mip.height;
+    out->srgb = tex.srgb;
     out->rgba.resize(size_t(out->w) * out->h * 4);
     if (tex.format == TextureFormat::RGB9E5) {
         if (mip.data.size() < size_t(out->w) * out->h * 4) { *why = "short mip"; return false; }
@@ -73,7 +78,7 @@ inline bool decode_texels(const TextureData& tex, Texels* out, std::string* why)
 struct Layer {
     float depth, rgb[3], alpha;
     int draw;
-    char blend;  // o opaque, a alpha, + additive, * modulate
+    char blend;  // o opaque, a alpha, + additive, * modulate, m darken and b brighten by a decal
 };
 
 struct Frame {
@@ -153,7 +158,8 @@ inline Frame shade(const vita::SceneData& scene, const TextureSource& texture, c
                             for (int k = 0; k < 3; ++k) s += w[k] * half_to_float(p[k]->*a);
                             return s;
                         };
-                        Layer layer{depth, {}, 1, int(di), 'o'};
+                        // A decal lies in the plane of its wall, and the depth test sees it a little nearer.
+                        Layer layer{d.flags & vita::kSceneDecal ? vita::decal_distance(depth) : depth, {}, 1, int(di), 'o'};
                         if (m.has_depth_gain()) {
                             layer.blend = '*';
                             for (float& v : layer.rgb) v = 1 + m.loi_color[0] * std::max(depth - m.loi_color[1], 0.f);
@@ -196,7 +202,13 @@ inline Frame shade(const vita::SceneData& scene, const TextureSource& texture, c
                                 layer.rgb[k] = m.has_added_light() ? base[k] * m.loi_color[k] :
                                                base[k] * m.base_color(k, textured) * m.diffuse_gain() * light[k];
                             if (m.flags & vita::kMaterialAdditive) layer.blend = '+';
-                            else if (m.flags & vita::kMaterialModulate) layer.blend = '*';
+                            else if (vita::multiplies_frame(m, d)) {
+                                // The picture holds the root of the factor, and for a decal that brightens a part of it in the alpha.
+                                const bool brightens = d.flags & vita::kSceneDecalBrightens;
+                                layer.blend = brightens ? 'b' : 'm';
+                                for (int k = 0; k < 3; ++k)
+                                    layer.rgb[k] = (texture(m.texture_index).srgb ? encode_srgb(base[k]) : base[k]) + (brightens ? base[3] : 0.f);
+                            } else if (m.flags & vita::kMaterialModulate) layer.blend = '*';
                             else if (m.flags & vita::kMaterialTranslucent) {
                                 layer.blend = 'a';
                                 layer.alpha = m.flags & vita::kMaterialConstantOpacity ? m.opacity() : base[3];
@@ -213,6 +225,11 @@ inline Frame shade(const vita::SceneData& scene, const TextureSource& texture, c
                 float* rgb = &out.rgb[size_t(i) * 3];
                 for (size_t n = l.size(); n-- > 0;) for (int k = 0; k < 3; ++k) {
                     const float s = l[n].rgb[k];
+                    if (l[n].blend == 'm' || l[n].blend == 'b') {  // on the exposed colour of the 8-bit frame, as the console does it
+                        const float frame = beam::encode(rgb[k] * cam.exposure);
+                        rgb[k] = beam::decode(l[n].blend == 'm' ? vita::darken_frame(frame, s) : vita::brighten_frame(frame, s)) / cam.exposure;
+                        continue;
+                    }
                     rgb[k] = l[n].blend == 'o' ? s : l[n].blend == '+' ? rgb[k] + s : l[n].blend == '*' ? rgb[k] * s :
                              s * l[n].alpha + rgb[k] * (1 - l[n].alpha);
                 }

@@ -247,8 +247,10 @@ TEST(me_audio_pc_random_keeps_weights_aligned_across_empty_and_shared_slots) {
     CHECK(audio_capture_cue(&cue, &captured));
     CHECK(!captured.nodes.empty());
     if (captured.nodes.empty()) return;
-    CHECK_EQ(captured.nodes[0].children.size(), 2u);
-    CHECK(captured.nodes[0].weights == std::vector<float>({1.f, 3.f}));
+    // 00B7F0EF: the empty slot keeps its place and its weight. When it is picked, nothing plays.
+    CHECK_EQ(captured.nodes[0].children.size(), 3u);
+    CHECK(captured.nodes[0].children[0] > 0 && captured.nodes[0].children[1] == -1 && captured.nodes[0].children[2] > 0);
+    CHECK(captured.nodes[0].weights == std::vector<float>({1.f, 100.f, 3.f}));
 }
 
 TEST(me_audio_ambient_nonloop_reads_cooked_slots_and_distributions) {
@@ -485,8 +487,9 @@ TEST(me_audio_sp00_first_course_has_no_cold_wave_variants) {
             ++radio;
         }
         CHECK_EQ(radio, 1);
-        CHECK(audible_music(*audio, "A_M_Menu|RAW.A_M_Menu"));
-        CHECK(!audio->checkpoint_music().empty());
+        // No level of the training has a music cue or a music action.
+        CHECK(!audible_music(*audio, "A_M_Menu|RAW.A_M_Menu"));
+        CHECK(audio->checkpoint_music().empty());
         if (lang == "FRA") {
             // Move outside every placed emitter, then back to one of the
             // overlapping VehiclePack radii. Use mixer time, independent of
@@ -517,7 +520,7 @@ TEST(me_audio_sp00_first_course_has_no_cold_wave_variants) {
             for (tick = 1; tick <= 480; ++tick) audio->tick(.1f);
             audio->set_voice_observer({});
             CHECK(starts >= 2 && waves.size() >= 2);
-            CHECK(!audio->checkpoint_music().empty());
+            CHECK(audio->checkpoint_music().empty());
         }
         CHECK_EQ(audio->mixer().stats().voice_steals, 0);
         CHECK_EQ(audio->stats().errors, 0);

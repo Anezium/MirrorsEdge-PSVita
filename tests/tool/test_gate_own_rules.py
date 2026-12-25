@@ -34,10 +34,14 @@ def functions(text):
 
 
 class OwnRules(unittest.TestCase):
-    def judge(self, now, before=CLIMB, rows=(), program=deviations):
+    def judge(self, now, before=CLIMB, rows=(), program=deviations, named=()):
         v = Verdict()
-        own_rules.check(v, rows, {FILE: now}, None if before is None else {FILE: before}, {"Game"}, program)
+        own_rules.check(v, rows, {FILE: now}, None if before is None else {FILE: before}, {"Game"}, program, named)
         return v
+
+    def accepted(self, *judged, **how):
+        """The red items of a first package, as a person accepts them by name."""
+        return [dict(code=code, item=item, detail=detail) for code, items in self.judge(*judged, **how).reds.items() for item, detail in items.items()]
 
     def row(self, text, name, state="harmless", read="whole", reason="seen on both sides"):
         f = functions(text)[name]
@@ -98,6 +102,36 @@ class OwnRules(unittest.TestCase):
         reason = dict(id="native/Game.Flyer.Rest", hash="", state="harmless", read="part", reason="the PC body is empty")
         self.assertEqual(self.judge(now, rows=[reason]).reds, {})
         self.assertEqual(self.judge(CLIMB + HELPER + table.replace("Game.", "Other.") % ("Rest", "helper")).reds, {}, "another game")
+
+    def test_what_was_accepted_in_the_parent_is_asked_again_though_nothing_changed(self):
+        now = CLIMB + LAND % 7 + HELPER + 'const Row rows[] = {{"Game.Flyer.Rest", helper}};\n'
+        named = self.accepted(now)
+        self.assertEqual({(e["code"], e["item"]) for e in named}, {("own-rule", "fly.cpp:land"), ("native-without-rule", "Game.Flyer.Rest")})
+        self.assertEqual(self.judge(now, now).reds, {}, "the parent alone does not tell")
+        self.assertEqual(self.accepted(now, now, named=named), named)
+        again = self.judge(now, now, [self.row(now, "land", "fault")], named=named)
+        self.assertEqual(set(again.reds), {"own-rule-new-fault", "native-without-rule"}, "a known fault is no repair")
+        repaired = now.replace("speed = 7", "speed = 3").replace("void helper", "// 00400100\nvoid helper").replace("speed = 9", "speed = 5")
+        self.assertEqual(self.judge(repaired, now, named=named).reds, {})
+        reason = dict(id="native/Game.Flyer.Rest", hash="", state="harmless", read="part", reason="the PC body is empty")
+        self.assertEqual(self.judge(now, now, [self.row(now, "land"), reason], named=named).reds, {})
+
+    def test_a_stock_fault_of_the_same_name_does_not_clear_an_accepted_one(self):
+        other = LAND.replace("World& w", "World& w, int") % "2 * 7"
+        now = CLIMB + other + LAND % 7
+        named = self.accepted(now, CLIMB + other)
+        self.assertEqual(len(named), 1)
+        rows = [dict(id=f.id, hash=f.hash, state="fault", read="whole", reason="seen") for f in own_rules.functions(FILE, now) if f.name == "land"]
+        self.assertEqual(self.judge(now, now, rows).reds, {})
+        self.assertEqual(set(self.judge(now, now, rows, named=named).reds), {"own-rule-new-fault"})
+
+    def test_an_accepted_item_that_is_not_in_the_parent_is_red(self):
+        now = CLIMB + LAND % 7
+        named = self.accepted(now)
+        for change in (dict(detail="another text"), dict(detail="line 5, hash 0123456789ab: other"), dict(item="fly.cpp:climb"),
+                       dict(code="native-without-rule", item="Game.Flyer.Rest")):
+            with self.subTest(change):
+                self.assertIn("parent-receipt", self.judge(now, now, named=[named[0] | change]).reds)
 
     def test_a_row_needs_a_known_state_and_a_reason(self):
         for change in (dict(state="fine"), dict(read="most"), dict(reason=" ")):

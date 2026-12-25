@@ -1,6 +1,7 @@
 // The nodes of the animation trees. The file is included, not linked, to reach its local functions.
 #include "core/animtree.cpp"
 
+#include "core/audio_runtime.h"
 #include "core/me_parkour.h"
 #include "host.h"
 
@@ -113,6 +114,20 @@ const pcbench::Register tick("tick_node", [](Bench& b) {
         if (im.selector_kinds[0] == SelectorKind::TdCustomBlend) return;  // it keeps all of it in the node
         me_sync_blend_targets(node, blend, f.targets);
         sync_td_slot_weights(node, blend, &f);  // ours writes the node only while a blend runs
+    };
+});
+
+// The share of the second child of an AnimNodeBlend: the order of a script or of the crowd, and one tick.
+const pcbench::Register share_order("share_order", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    return [&b, tree] { set_blend_target(b.object("self"), tree->im.blends[0], tree->fields, b.number("target"), b.number("seconds")); };
+});
+const pcbench::Register share_tick("share_tick", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    return [&b, tree] {
+        auto& blend = tree->im.blends[0];
+        blend.weight = {NAN, NAN};  // the share is written on each side
+        me_step_blend(b.object("self"), blend, b.number("dt"), tree->fields);
     };
 });
 
@@ -808,6 +823,96 @@ const pcbench::Register blend_pose("blend_pose", [](Bench& b) {
     };
 });
 
+// Two clips under a mask, with one key for each bone and two for the root.
+const pcbench::Register masked_clips("mask_pose", [](Bench& b) {
+    constexpr int kBones = 4;
+    struct Parts {
+        MeshEntry mesh;
+        std::array<AnimSequence, 2> sequences;
+        std::vector<std::unique_ptr<SeqBinding>> clips;
+    };
+    auto tree = std::make_shared<OneNode>(b);
+    auto parts = std::make_shared<Parts>();
+    auto& im = tree->im;
+    parts->mesh.mesh.bones.resize(kBones);
+    for (auto& sequence : parts->sequences) {
+        sequence.tracks.resize(kBones);
+        parts->clips.push_back(std::make_unique<SeqBinding>(sequence));
+        auto& clip = *parts->clips.back();
+        clip.bone_track_offsets = {0};
+        for (int n = 0; n < kBones; ++n) {
+            sequence.tracks[size_t(n)].pos.resize(n ? 1 : 2);
+            sequence.tracks[size_t(n)].rot.resize(1);
+            clip.tracks_of_bone.push_back({n});
+            clip.bone_tracks.push_back(n);
+            clip.bone_track_offsets.push_back(n + 1);
+        }
+    }
+    im.mesh_entry = &parts->mesh;
+    im.kinds = {kind_of(im.nodes[0])};
+    im.child_indices = {{1, 2}, {}, {}};
+    im.node_props.resize(3);
+    im.node_props[0].child2_weight = prop(im.nodes[0], "Child2Weight");
+    im.blends.resize(3);
+    im.has_blend = {0, 0, 0};
+    im.has_sequence = {0, 1, 1};
+    im.node_sequences = {nullptr};
+    im.node_sequence_name.resize(1);
+    im.sequence_entries = {nullptr};
+    im.seq_states.resize(3);
+    im.masks.resize(3);
+    im.masks[0] = std::make_unique<BoneMask>();
+    for (int c = 0; c < 2; ++c) {
+        auto* leaf = b.object("clip" + std::to_string(c));
+        auto& fields = im.node_props[size_t(1 + c)];
+        fields.anim_seq_name = prop(leaf, "AnimSeqName");
+        fields.root_bone_option = prop(leaf, "RootBoneOption");
+        im.nodes.push_back(leaf);
+        im.kinds.push_back(Kind::Sequence);
+        im.node_sequences.push_back(leaf);
+        im.node_sequence_name.push_back(read_name(leaf, fields.anim_seq_name));
+        im.sequence_entries.push_back(parts->clips[size_t(c)].get());
+        auto& state = im.seq_states[size_t(1 + c)];
+        state.prev_time = 0.f, state.time = state.length = 1.f, state.looping = false;
+    }
+    return [&b, tree, parts, &im] {
+        const auto at = [&](const std::string& name, int n) -> float& { return b.number(name + "+" + std::to_string(n)); };
+        for (int c = 0; c < 2; ++c) {
+            for (int n = 0; n < kBones; ++n) {
+                auto& track = parts->sequences[size_t(c)].tracks[size_t(n)];
+                const int key = 128 * c + 32 * n;
+                // A clip keeps the opposite turn, sample_track gives it back.
+                track.rot[0] = {-at("pose", key), -at("pose", key + 4), -at("pose", key + 8), at("pose", key + 12)};
+                if (n) track.pos[0] = {at("pose", key + 16), at("pose", key + 20), at("pose", key + 24)};
+                else track.pos[0] = {}, track.pos[1] = {at("way", 12 * c), at("way", 12 * c + 4), at("way", 12 * c + 8)};
+            }
+        }
+        const auto shares = apt::property(im.nodes[0], "Child2PerBoneWeight");
+        auto& mask = *im.masks[0];
+        mask.weight.resize(kBones);
+        for (int n = 0; n < kBones; ++n) mask.weight[size_t(n)] = shares.element(n).as<float>(PropKind::Float);
+        mask.sort_bones();
+        decltype(AnimCache::planning) memory;
+        memory.masks.assign(3, PoseScratch::unused);
+        PosePlan plan;
+        plan.mesh = plan.reference = &parts->mesh.mesh;
+        PlanWriter writer{&im, true, plan, memory};
+        writer.visit(0, 1.f, writer.acquire(), 0);
+        PoseWork work;
+        BoneXform out[kBones];
+        evaluate_pose(plan, BoneSet::first(kBones), work, out);
+        for (int n = 1; n < kBones; ++n) {
+            const auto& x = out[n];
+            const float values[] = {x.rot.x, x.rot.y, x.rot.z, x.rot.w, x.pos.x, x.pos.y, x.pos.z};
+            for (int k = 0; k < 7; ++k) at("out", 32 * n + 4 * k) = values[k];
+        }
+        const auto& sum = memory.sums.front();
+        b.loose("flag") = sum.weight > 0.f;
+        const float way[] = {sum.delta.x, sum.delta.y, sum.delta.z};
+        for (int k = 0; k < 3; ++k) at("root", 16 + 4 * k) = sum.weight > 0.f ? way[k] / sum.weight : 0.f;
+    };
+});
+
 // A clip of two bones with two keys each, at its start and at its end.
 const pcbench::Register clip_root("clip_root", [](Bench& b) {
     auto tree = std::make_shared<OneNode>(b);
@@ -932,15 +1037,6 @@ const pcbench::Register control("tick_control", [](Bench& b) {
             limb.low = get_vec(c, "MinLocation"), limb.high = get_vec(c, "MaxLocation"), limb.offset = get_vec(c, "HandOffset");
         }
         me_tick_controls(&im, b.number("dt"));
-    };
-});
-
-// Where the arms of Faith point and how far they reach, as the control holds it on the PC.
-const pcbench::Register arms("arm_aim", [](Bench& b) {
-    return [&b] {
-        const auto aim = arm_aim(b.world, b.object("pawn"), b.world.get_rot(b.object("pc"), "Rotation"));
-        b.world.set_rot(b.object("self"), "BoneRotation", aim.turn);
-        b.world.set_vec(b.object("self"), "BoneTranslation", aim.reach);
     };
 });
 
@@ -1124,5 +1220,55 @@ const pcbench::Register arm_way("arm_way", [](Bench& b) {
         b.world.set_rot(control, "BoneRotation", turn);
         b.world.set_vec(control, "BoneTranslation", order.reach);
     };
+});
+// A slot "self" with the clip "seq" as its channel, or "seq" alone. The tree is the one of the mesh, as in a scene.
+AnimTreeRuntime* tree_of_clip(Bench& b, bool slot) {
+    auto* runtime = animtree_runtime(b.world, b.object("mesh"));
+    auto& im = *runtime->impl();
+    auto* seq = b.object("seq");
+    const size_t at = slot ? 1 : 0;
+    im.nodes.assign(at + 1, nullptr);
+    im.nodes[0] = b.object(slot ? "self" : "seq");
+    im.nodes[at] = seq;
+    im.node_indices.clear();
+    for (size_t n = 0; n <= at; ++n) im.node_indices[im.nodes[n]] = int(n);
+    im.kinds.assign(at + 1, Kind::Sequence);
+    im.children.assign(at + 1, {});
+    if (slot) im.kinds[0] = Kind::Slot, im.children[0] = {nullptr, seq};
+    im.node_props.resize(at + 1);
+    im.node_props[at].tick = new AnimTreeRuntime::Impl::TickProps(seq);
+    im.node_props[at].anim_seq_name = prop(seq, "AnimSeqName");
+    im.seq_states.assign(at + 1, {});
+    im.has_sequence.assign(at + 1, 0);
+    im.has_sequence[at] = 1;
+    im.tick_weights.assign(at + 1, 0.f);
+    im.node_issuing_notifies.assign(at + 1, 0);
+    im.node_sequences.assign(at + 1, nullptr);
+    im.node_sequence_name.assign(at + 1, {});
+    im.sequence_entries.assign(at + 1, nullptr);
+    im.init_done = im.init_ok = true;
+    return runtime;
+}
+Name loose_name(Bench& b, const char* key) {
+    Name name;
+    std::memcpy(&name, &b.loose(std::string(key) + "+0"), 4);
+    std::memcpy(reinterpret_cast<uint8_t*>(&name) + 4, &b.loose(std::string(key) + "+4"), 4);
+    return name;
+}
+const pcbench::Register set_clip("set_anim", [](Bench& b) {
+    auto* runtime = tree_of_clip(b, false);
+    return [&b, runtime] { runtime->set_anim(b.object("seq"), loose_name(b, "name")); };
+});
+const pcbench::Register scene_slot("scene_slot", [](Bench& b) {
+    auto* runtime = tree_of_clip(b, true);
+    return [&b, runtime] {
+        auto* seq = b.object("seq");
+        runtime->set_anim(seq, get_name(seq, "AnimSeqName"));
+        runtime->scene_clip(b.object("self"), int(b.loose("channel")), loose_name(b, "name"), b.number("place"), b.loose("loops") != 0);
+    };
+});
+const pcbench::Register notify_sound("notify_sound", [](Bench& b) {
+    auto* sound = b.object("sound");
+    return [&b, sound] { write_bool(sound, prop(sound, "bUseOwnerLocation"), me_notify_follows(b.world, b.object("self"))); };
 });
 }  // namespace

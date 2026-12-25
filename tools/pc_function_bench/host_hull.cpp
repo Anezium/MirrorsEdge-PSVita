@@ -32,14 +32,14 @@ const pcbench::Register box_hull("box_hull", [](Bench& b) {
             axes[k] = {at(0), at(1), at(2)};
         }
         const auto got = box_hull_check(hull, axes, *in->start.read(), *in->end.read(), *in->extent.read(), b.number("hit+32"));
-        b.loose("ret") = got.kind == HullContact::Miss;
+        b.loose("ret") = got.kind == HullAnswer::Miss;
         b.number("hit+32") = got.time;
-        if (got.kind == HullContact::Miss) return;
+        if (got.kind == HullAnswer::Miss) return;
         b.number("hit+20") = got.normal.x;
         b.number("hit+24") = got.normal.y;
         b.number("hit+28") = got.normal.z;
-        if (got.kind == HullContact::Inside) b.loose("hit+68") = 1;
-        if (got.kind == HullContact::Close) b.loose("hit+72") = 1;
+        if (got.kind == HullAnswer::Inside) b.loose("hit+68") = 1;
+        if (got.kind == HullAnswer::Close) b.loose("hit+72") = 1;
     };
 });
 }  // namespace

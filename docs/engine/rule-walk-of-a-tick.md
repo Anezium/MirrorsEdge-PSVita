@@ -40,5 +40,4 @@ program.
 
 ## Limits and reuse
 The bench answers the look for a ledge, the material of an uncontrolled slide, `SetBase` and `setPhysics`. The one test
-that only guards take, before they fall from an edge, is not in the case. Nobody swims in this game. The plank test
-`me_walking_sp00_plank_edge_and_railings` is red with this change and was red without it.
+that only guards take, before they fall from an edge, is not in the case. Nobody swims in this game.

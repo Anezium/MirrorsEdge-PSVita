@@ -664,12 +664,14 @@ void movement_trace(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     const bool upward = end.z > start.z && start.x == end.x && start.y == end.y &&
                         extent.x > 0 && extent.z > 1.f;
     // 0x011f9787 calls the same local trace as FindWall: the simple body of a mesh, and the place pulled back from the contact.
+    // With the sweep of the PC nothing below is needed.
+    const bool as_on_pc = collision_world()->component_sweeps() && (extent.x != 0.f || extent.y != 0.f || extent.z != 0.f);
     const auto sweep = [&] { return pc_local_trace(w, pawn, hit, end, start, extent, flags); };
     uint32_t found = sweep();
     // At 30 Hz the first wall contact can already overlap the side of
     // the cylinder. Wall runs and push-offs need vertical clearance
     // from the aligned wall distance, or they see zero headroom.
-    if (found && upward && (state == 4 || state == 5 || state == 12)) {
+    if (found && !as_on_pc && upward && (state == 4 || state == 5 || state == 12)) {
         // At the seam of a slanted panel, a box overlapping the wall
         // can hit a triangle edge a little later with a downward normal.
         // Confirm the same wall at the pawn centre before projecting the
@@ -732,6 +734,7 @@ bool is_soft_landing_hit(World& w, SweepHit& hit) {
     // A physical material that only the instance names does not count.
     auto* phys = component_hit_physical_material(w, hit);
     hit.material_interface = material_without_instances(w, hit.material_interface);
+    if (!hit.material_interface) hit.section = -1;  // named once: the instance must not come back
     if (!hit.producer_phys_material) phys = component_hit_physical_material(w, hit);
     auto* property = w.get_object(phys, "PhysicalMaterialProperty");
     return property && apt::is_a(property, "TdPhysicalMaterialProperty") &&
@@ -760,9 +763,9 @@ void landing_surface(Vm& vm, Frame& f, Object* move, uint8_t* result) {
         const auto as = [&](Object* object, const char* type) { return object && object->is_a(w.linker().find_class(type)) ? object : nullptr; };
         Object* material = nullptr;
         if (auto* actor = as(hit.actor, "Engine.StaticMeshActor"))
-            material = as(mesh_first_material(w, component(w, actor, "StaticMeshComponent")), "Engine.MaterialInstanceConstant");
+            material = as(mesh_first_material(w, component(w, actor, "StaticMeshComponent"), hit), "Engine.MaterialInstanceConstant");
         if (auto* mesh = as(hit.component, "Engine.StaticMeshComponent"); mesh && !material)
-            material = as(mesh_first_material(w, mesh), "Engine.MaterialInstanceConstant");
+            material = as(mesh_first_material(w, mesh, hit), "Engine.MaterialInstanceConstant");
         w.set_object(move, "SoftLandingMaterialInstance", material);
         soft = 1;
     }
@@ -3004,6 +3007,15 @@ void me_tick_pawn_special(World& w, Object* pawn, float dt) {
     }
 }
 
+float me_fall_part(World& w, Object* pawn, float step) {
+    constexpr uint8_t MOVE_VaultOver = 9;
+    if (!me_vault_keeps_speed || w.get_byte(pawn, "MovementState") != MOVE_VaultOver) return step;
+    auto* move = active_move(w, pawn);
+    if (!move || !w.get_bool(move, "bUsePreciseLocation")) return step;
+    const float timer = w.get_float(move, "Timer");
+    return timer > kMeShortStep && timer < step + kMeShortStep ? timer : step;
+}
+
 Object* me_current_move(World& w, Object* pawn) { return active_move(w, pawn); }
 Rot3 me_vector_rotation(Vec3 v) { return pc_rotation(v); }
 Object* me_move_at(World& w, Object* pawn, uint8_t state) { return move_at(w, pawn, state); }
@@ -3460,7 +3472,7 @@ void pull_to_volume(World& w, Object* pawn, Vec3 pos, Vec3 delta, bool td_extent
     const auto filter = blocking_volume_trace_filter(pawn);
     LineTraceQuery query{};
     query.filter = &filter;
-    query.td_move_extent = td_extent;
+    query.td_move_extent = query.past_end = td_extent;
     SweepHit hit;
     if (collision_world()->sweep_cylinder(pos, end, extent.x, extent.z, &hit, &delta, &query)) {
         if (td_extent) {

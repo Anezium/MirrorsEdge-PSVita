@@ -9,6 +9,7 @@ belong here: it is our bug.
 |---|---|---|---|
 | 1 | Slide stops on the spot after a springboard | Kept, as on the PC | Owner, 2026-12-22 |
 | 2 | No grab for 0.2 s after the feet clip a ledge (big jump of Flight) | Partly fixed on the Vita, PC behaviour behind a switch | Owner, 2026-12-22 |
+| 3 | A vault over a rail with a drop behind it loses all its speed, by chance of the frame | Fixed on the Vita, PC behaviour behind a switch | Pilot, 2026-12-24 |
 
 ## 1. Slide stops on the spot after a springboard
 
@@ -69,3 +70,32 @@ every comparison with the PC. The console application clears it, unless `ux0:dat
 
 **Tests.** `me_flight_big_jump_grabs_after_the_feet_clip_the_edge` for the fix,
 `me_flight_big_jump_grabs_like_a_60hz_pc` for the PC behaviour. Register: `docs/engine/rule-edge-push-grab.md`.
+
+## 3. A vault loses all its speed
+
+**What the player sees.** Faith vaults a rail at the edge of a roof and drops straight down behind it instead of
+flying on.
+
+**When.** The vault begins on flat ground, the top of the rail is about 47 units or more above the middle of her
+body, and there is no floor behind. Then it depends on the length of the frames: always at an even 30 Hz, never at
+an even 60, by chance with frames of uneven length.
+
+**Proof on the PC** (tape `sp00_rail_flat`, the rail at the planks of the tutorial, 10 runs): at an even 30 Hz the
+speed goes from 463 forward and 480 down to 0.09 forward and 517 down in one tick. With frames up to 1 ms longer or
+shorter, one of eight vaults after a jump ends with 24 forward. The others end with 166 to 527, and the one from flat ground with 332.
+
+**Cause.** The last leg lasts 0.3 s. `TdMove_SpeedVault` sets a timer of that length and a speed that brings her to
+the end in the same time. If a frame leaves a little of the time, one more tick has almost no way to go, so her
+speed points down. The timer then ends the move, and the script gives her the whole old speed in that direction.
+At 1/30 s, 2.2e-8 s is left after nine ticks. When she is already below the end of the leg, the move gives up one tick
+earlier and nothing is lost.
+
+**Fix.** On the Vita the step of her fall is cut where the timer ends. See
+`docs/engine/rule-a-vault-keeps-its-speed.md`.
+
+**Switch.** `me_vault_keeps_speed` (`src/core/me_parkour.h`). It works only with the 60 Hz step of the console
+(`me_fall_step`), so every comparison with a recording at 30 Hz has the PC behaviour, and so has the console with
+`ux0:data/me/fall_frame.flag`.
+
+**Tests.** `me_walking_sp00_a_vault_keeps_its_speed_at_any_frame` for the fix, `me_pc_oracle_sp00_rail_flat` for the
+PC behaviour.

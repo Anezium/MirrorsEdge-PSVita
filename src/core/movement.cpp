@@ -33,9 +33,11 @@ namespace amr {
 #ifdef __vita__
 bool me_names_slow = false;
 bool me_mover_slow = false;
+bool me_no_hull_push = false;
 #else
 bool me_names_slow = std::getenv("ME_NAMES_SLOW") != nullptr;
 bool me_mover_slow = std::getenv("ME_MOVER_SLOW") != nullptr;
+bool me_no_hull_push = std::getenv("ME_NO_HULL_PUSH") != nullptr;
 #endif
 
 namespace { bool use_retail_extent = false; }
@@ -362,7 +364,7 @@ bool trace_move(World& w, CollisionWorld* cw, Object* pawn, const Vec3& start,
     const auto filter = blocking_volume_trace_filter(pawn);
     auto query = pawn_collision_query(w, pawn, filter, s.sweep_batch);
     query.retail_move_extent = retail;
-    query.td_move_extent = td_move;
+    query.td_move_extent = query.past_end = td_move;
     query.nearby_movers = td_move && s.sweep_batch;
     // 00C1231A adds TRACE_Material (0x800) for MOVE_Material (4).
     if (td_move && (move_flags & 4)) query.material = true;
@@ -1706,11 +1708,22 @@ struct TdPhysics {
     SweepHit move(Vec3 d, unsigned flags = 0) {
         auto pos = loc();
         SweepHit h{};
+        // 00C1230B: a move of no length asks nobody, not even the hull she stands in.
+        if (d.x == 0 && d.y == 0 && d.z == 0) {
+            h.time = 1;
+            h.location = pos;
+            return h;
+        }
         auto* geometry = fields->b_collide_world(w, pawn) ? movement_collision_for(pos) : nullptr;
         if (!trace_move(w, geometry, pawn, pos, d, shape, &h, true, flags)) {
             h.time = 1;
             h.location = vadd(pos, d);
         } else {
+            // 00C12494..00C12545: a player who began inside a hull goes one unit up and against the move, if she fits there.
+            if (h.start_penetrating && player() && !me_no_hull_push) {
+                actor_checked_far_move(w, pawn, vadd(pos, me_safe_normal({h.normal.x, h.normal.y, h.normal.z + 2.f})));
+                pos = loc();
+            }
             // 00C1254A..00C125D3 applies hit.Time to the requested delta,
             // not the rounded trace endpoint or the component hit location.
             h.location = vadd(pos, vmul(d, h.time));
@@ -2839,6 +2852,24 @@ struct TdPhysics {
         return dot_zyx(desired,along)<=0 ? Vec3{} : along;
     }
 
+    // AActor::MoveSmooth (PC 0x00efa280).
+    void move_smooth(Vec3 delta) {
+        auto h = move(delta);
+        if (h.time >= 1 || !w.is_live(pawn)) return;
+        const auto way = me_safe_normal(delta);
+        const Vec3 n = h.normal;
+        if (std::fabs(n.z) < .2f && -way.z < .5f && -way.z > -.2f) {
+            step_up(way, vmul(delta, 1-h.time), h);
+            return;
+        }
+        const auto slide = vmul(vsub(delta, vmul(n, (n.y*delta.y + n.x*delta.x) + n.z*delta.z)), 1-h.time);
+        if (dot_zyx(slide, delta) < 0) return;
+        h = move(slide);
+        if (h.time >= 1 || !w.is_live(pawn)) return;
+        hit_wall(h);
+        if (w.is_live(pawn)) move(two_walls(slide, way, n, h));
+    }
+
     void fall_wall(const SweepHit& hit) {
         // 00EFE520, falling path. The two actual +3BC implementations
         // (01CEC270 and 01CF1BB8) both return false at 00B97720.
@@ -3538,6 +3569,10 @@ bool me_move_pawn(World& w, Object* pawn, Vec3 delta, bool ignore_bases) {
     td.move(delta, ignore_bases ? 1u : 0u);
     const auto end = td.loc();
     return end.x != start.x || end.y != start.y || end.z != start.z;
+}
+
+void me_move_pawn_smooth(World& w, Object* pawn, Vec3 delta) {
+    TdPhysics{w, pawn, pawn_shape(w, pawn), g_pawn_info[pawn]}.move_smooth(delta);
 }
 
 void me_advance_coil(World& w, Object* pawn, Object* move, float dt) {

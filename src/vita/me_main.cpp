@@ -18,10 +18,13 @@
 #include "core/cache_hash.h"
 #include "core/ai_arrival.h"
 #include "core/actor_collision.h"
+#include "core/component_time.h"
 #include "core/pose_blocks.h"
 #include "core/matinee.h"
+#include "core/crowd.h"
 #include "core/me_navigation.h"
 #include "core/movement.h"
+#include "core/natives_engine.h"
 #include "core/me_parkour.h"
 #include "core/animtree.h"
 #include "core/audio_runtime.h"
@@ -35,6 +38,7 @@
 #include "core/me_save.h"
 #include "collision_revision.h"
 #include "core/me_sp01.h"
+#include "core/me_ragdoll.h"
 #include "core/particle_life.h"
 #include "core/template_copy.h"
 #include "core/me_world.h"
@@ -782,6 +786,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
         const bool passed = rc == 0 && driver->passed();
         if (window.frames) report(file, passed ? "Flight window complete" : "Flight window failed");
         else report(file, passed ? "Flight route passed" : "Flight route failed");
+        if (const auto line = driver->left_out(); !line.empty()) std::fprintf(file, "%s\n", line.c_str());
         exit_log = file;
         exit_start = sceKernelGetProcessTimeWide();
         amr::exit_step = log_exit_step;
@@ -795,7 +800,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
 }
 
 bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudAction* exit_action,
-                 amr::vita::LoadingFrame& loading, amr::vita::MePadReplay* replay = nullptr) {
+                 amr::vita::LoadingFrame& loading, amr::vita::MePadReplay* replay = nullptr, bool route_boot = false) {
     SceneClocks clocks(file);
     auto log = [file](const std::string& message) { report(file, message); };
     amr::MeRuntime runtime;
@@ -887,7 +892,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
         }
         options.me_audio = &audio;
         options.me_hud = &session->enable_hud(profile.language);
-        options.me_hud->bind_profile(&profile, replay ? "" : profile_dir);
+        options.me_hud->bind_profile(&profile, route_boot ? route_save_dir : replay ? "" : profile_dir);
         show_save_error(*options.me_hud);
         options.me_hud->set_chapter_id("SP00");
         options.me_hud->set_resume_only(false);
@@ -913,6 +918,18 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
         options.me_world = session.get();
         options.me_geometry = initial.join(file, "boot", options.scene_path);
     }
+#ifdef ME_AUTO_PLAYER
+    std::unique_ptr<amr::vita::VitaRoute> driver;
+    if (live && route_boot) {
+        std::ifstream input(AMR_VITA_DATA_ROOT "/flight.route");
+        route::Window window;
+        const auto path = route::read(input, &window);
+        if (window.frames) throw std::runtime_error("the training has no window");
+        driver = std::make_unique<amr::vita::VitaRoute>(path, path.front().name, 0, log_inline);
+        driver->observe_actions(*session);
+        options.route = driver.get();
+    }
+#endif
     log_phase(file, "start_ms", start);
     scene_log = file;
     const int rc = amr::vita::run_scene_app(options, render_log, nullptr);
@@ -927,6 +944,13 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
                      " underruns=" + std::to_string(out.underruns) +
                      " errors=" + std::to_string(out.output_errors));
     }
+#ifdef ME_AUTO_PLAYER
+    if (driver) {
+        const bool passed = rc == 0 && driver->passed();
+        report(file, passed ? "Flight route passed" : "Flight route failed");
+        return passed;
+    }
+#endif
     return rc == 0;
 }
 }  // namespace
@@ -1020,7 +1044,8 @@ int main() {
         amr::vita::bloom = sceIoGetstat(AMR_VITA_DATA_ROOT "/bloom.flag", &mode_stat) == 0;
         std::fprintf(file, "ME bloom=%d\n", amr::vita::bloom);
         amr::hit_pictures = sceIoGetstat(AMR_VITA_DATA_ROOT "/hit_pictures.flag", &mode_stat) == 0;
-        std::fprintf(file, "ME hit_pictures=%d\n", amr::hit_pictures);
+        amr::near_focus = sceIoGetstat(AMR_VITA_DATA_ROOT "/near_focus.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME hit_pictures=%d near_focus=%d\n", amr::hit_pictures, amr::near_focus);
         amr::vita::keep_depth = sceIoGetstat(AMR_VITA_DATA_ROOT "/keep_depth.flag", &mode_stat) == 0;
         std::fprintf(file, "ME keep_depth=%d\n", amr::vita::keep_depth);
         amr::white_fades_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/white_fades_off.flag", &mode_stat) == 0;
@@ -1060,6 +1085,17 @@ int main() {
         std::fprintf(file, "ME trace_lists_slow=%d\n", amr::trace_lists_slow);
         amr::me_mover_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/mover_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME mover_slow=%d\n", amr::me_mover_slow);
+        amr::hull_triangles = sceIoGetstat(AMR_VITA_DATA_ROOT "/hull_triangles.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME hull_triangles=%d\n", amr::hull_triangles);
+        amr::bsp_triangles = sceIoGetstat(AMR_VITA_DATA_ROOT "/bsp_triangles.flag", &mode_stat) == 0;
+        amr::ray_triangles = sceIoGetstat(AMR_VITA_DATA_ROOT "/ray_triangles.flag", &mode_stat) == 0;
+        amr::first_contact_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/first_contact_slow.flag", &mode_stat) == 0;
+        amr::check_parts_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/check_parts_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME bsp_triangles=%d ray_triangles=%d first_contact_slow=%d check_parts_slow=%d\n", amr::bsp_triangles,
+                     amr::ray_triangles, amr::first_contact_slow, amr::check_parts_slow);
+        amr::me_no_hull_push = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_hull_push.flag", &mode_stat) == 0;
+        amr::no_hit_materials = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_hit_materials.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME no_hull_push=%d no_hit_materials=%d\n", amr::me_no_hull_push, amr::no_hit_materials);
         amr::travel_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/travel_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME travel_slow=%d\n", amr::travel_slow);
         amr::copy_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/copy_slow.flag", &mode_stat) == 0;
@@ -1080,6 +1116,10 @@ int main() {
         std::fprintf(file, "ME particle_order_slow=%d\n", amr::particle_order_slow);
         amr::particle_hits_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_particle_hits.flag", &mode_stat) == 0;
         std::fprintf(file, "ME no_particle_hits=%d\n", amr::particle_hits_off);
+        amr::crowd_on = sceIoGetstat(AMR_VITA_DATA_ROOT "/crowd.flag", &mode_stat) == 0;
+        amr::crowd_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/crowd_slow.flag", &mode_stat) == 0;
+        amr::crowd_walk_only = sceIoGetstat(AMR_VITA_DATA_ROOT "/crowd_walk_only.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME crowd=%d slow=%d walk_only=%d\n", amr::crowd_on, amr::crowd_slow, amr::crowd_walk_only);
         amr::template_list_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/template_list_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME template_list_slow=%d\n", amr::template_list_slow);
         amr::nodes_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/nodes_slow.flag", &mode_stat) == 0;
@@ -1175,12 +1215,16 @@ int main() {
         std::fprintf(file, "ME sources_slow=%d\n", amr::sources_slow);
         amr::templates_together = sceIoGetstat(AMR_VITA_DATA_ROOT "/templates_together.flag", &mode_stat) == 0;
         std::fprintf(file, "ME templates_together=%d\n", amr::templates_together);
+        amr::ragdoll_open = sceIoGetstat(AMR_VITA_DATA_ROOT "/ragdoll_open.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME ragdoll_open=%d\n", amr::ragdoll_open);
         experiments.stream_fixed = sceIoGetstat(AMR_VITA_DATA_ROOT "/stream_elastic.flag", &mode_stat) != 0;
         std::fprintf(file, "ME stream_fixed_budget=%d stream_elastic=%d\n", experiments.stream_fixed, !experiments.stream_fixed);
         experiments.stream_wait_flat = sceIoGetstat(AMR_VITA_DATA_ROOT "/stream_wait_flat.flag", &mode_stat) == 0;
         std::fprintf(file, "ME stream_wait_flat=%d\n", experiments.stream_wait_flat);
         amr::sound_inline = sceIoGetstat(AMR_VITA_DATA_ROOT "/sound_inline.flag", &mode_stat) == 0;
         std::fprintf(file, "ME sound_inline=%d\n", amr::sound_inline);
+        amr::sound_far_tones_stay = sceIoGetstat(AMR_VITA_DATA_ROOT "/sound_far_tones_off.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME sound_far_tones_off=%d\n", amr::sound_far_tones_stay);
         experiments.teleport_full = sceIoGetstat(AMR_VITA_DATA_ROOT "/teleport_full.flag", &mode_stat) == 0;
         amr::teleport_full = experiments.teleport_full;
         experiments.fall_frame = sceIoGetstat(AMR_VITA_DATA_ROOT "/fall_frame.flag", &mode_stat) == 0;
@@ -1254,7 +1298,7 @@ int main() {
     }
 #endif
     const bool direct_story = chapter != amr::MeChapter::SP00;
-    const bool direct_sp00 = sceIoGetstat(AMR_VITA_DATA_ROOT "/sp00/live.flag", &st) == 0;
+    const bool direct_sp00 = (route_boot && !direct_story) || sceIoGetstat(AMR_VITA_DATA_ROOT "/sp00/live.flag", &st) == 0;
     const bool direct_qual = sceIoGetstat(AMR_VITA_DATA_ROOT "/sp00/qual.flag", &st) == 0;
 
     enum class Target { Title, SP00Live, SP00Qual, Story, Exit };
@@ -1339,7 +1383,7 @@ int main() {
                 // Tutorial practice updates its own progress at pause and
                 // completion. Keep Continue on the current story checkpoint.
                 log("SP00 live stick mode");
-                ok = render_sp00(file, true, profile, &exit_action, loading, replay);
+                ok = render_sp00(file, true, profile, &exit_action, loading, replay, route_boot);
                 log(ok ? "SP00 renderer finished" : "SP00 renderer failed");
             } else {
                 log("SP00 loader / fixed views");

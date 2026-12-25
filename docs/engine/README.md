@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 138)
+## Optimisations (`perf`, 140)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -99,6 +99,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [One table for all threads, and the game alone on its core](perf-thread-layout.md) | engine | vita-measured | The slow frames wait for the game tick. |
 | [One walk of the class graph for all levels that leave together](perf-detach-shared-walk.md) | engine | host-proven | The script levels that leave after a death stopped the console for 15.4 and 10.2 s. |
 | [Overlap bound mover checks with character capture](perf-snapshot-bindings.md) | engine | vita-measured | After the render join, character capture waited for all mover checks to finish. |
+| [Own rule, unseen - a pedestrian whom nobody sees walks one tick in four](perf-pedestrians-unseen.md) | engine | host-proven | At the start of the Flight 37 people walk in the street far below. |
 | [Pack the sounds of a level in one bank and warm it in the background](perf-audio-bank.md) | engine | host-proven | Registering the sounds of a level took 3,795.505 ms on the Vita (direct start, build Q11), and a sound played for the first time stopped the game while its file was read. |
 | [Pack the textures of a scene in the GPU's own layout](perf-texture-pack.md) | engine | host-proven | A scene opened hundreds of small texture files and rearranged each one in memory order for the GPU while loading. |
 | [Per-struct property table and memoised names](perf-property-lookup-table.md) | engine | host-proven | Native code asked for script properties by name on every tick, and that lookup was most of the world tick. |
@@ -136,6 +137,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Take a context and a call by name without a detour](perf-vm-context-and-name.md) | engine | host-proven | In the Office fight of Flight, scripts make about 300 calls to scripts and 230 calls to natives by name per tick. |
 | [Take the paths of a leaving zone out of the index one by one](perf-path-index-removal.md) | engine | host-proven | A level drop spent 12.6 of its 77.9 million instructions in the path index, although most paths stay. |
 | [The encoded sounds of a zone leave with it](perf-release-zone-sounds.md) | engine | host-proven | On the console the encoded sounds took 22.3 MB in the second zone of Flight and 40.4 MB in the sixth, of a heap of 250 MB. |
+| [The walk of the pedestrians, the same answers for a third of the cost](perf-pedestrians-walk.md) | engine | host-proven | The 32 people of the station cost 0.62 M instructions per tick on the Mac host: 2.9 ms of the game thread on the Vita, COMPUTED. |
 | [Unlink the navigation of a leaving level by class, not by name](perf-unload-navigation.md) | engine | host-proven | A departure spends about a tenth of its time in the navigation: 3.5 of 31.9 ms on the host, over 41 departures of a Flight run. |
 | [Unload a group of levels with one garbage collection](perf-level-unload-batch.md) | engine | host-proven | Leaving a zone freezes the game: at build Q12 the unload actions of Mirror's Edge took 2,707.248 ms, of which 1,835.829 ms were garbage collection (`q12-2a9307c/hardware-report.md`). |
 | [Visit each node of a guard's graph once to bound his waiting pose](perf-pose-reach-walk.md) | engine | host-proven | A footstep ray asks 6.7 guards how far their bodies can reach. |
@@ -167,21 +169,26 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 264)
+## Behaviour of the original engine (`rule`, 291)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
 | [A blend of clips inside another blend makes its own pose first](rule-blend-inside-a-blend.md) | engine | host-proven | While two changes of animation play at the same time, a bone could be turned a little wrong, for as long as they last. |
+| [A box asks the BSP tree of the level, not its faces](rule-box-asks-the-bsp-tree.md) | engine | host-proven | Near walls and floors made of BSP a box passed or stopped where the PC does the opposite. |
+| [A box meets the hulls and boxes of the package as whole solids](rule-box-meets-hulls-of-the-package.md) | engine | host-proven | We swept the box of a body against each triangle of a hull. |
 | [A BSP triangle may only move by whole repeats of its own texture](rule-bsp-texture-phase.md) | engine | host-proven | In the last corridor of Flight the red band at the foot of the walls was on top, and moved from wall to wall. |
 | [A clip node can take the root of its clip away](rule-root-settings-of-a-clip.md) | engine | host-proven | Some clips are made at a place of their own, away from the actor that plays them. |
 | [A clip with root motion carries her, whatever the move](rule-clip-carries-her.md) | engine | host-proven | On the PC, some clips move her: a grab at nothing, the kick on a policeman from above, the landing of an air barge, a death. |
 | [A crossfader mixes its two clips even when no blend runs](rule-crossfader-shares.md) | engine | host-proven | While Faith hung under a bar, her legs were in the wrong place: the left foot up to 38 units, the right foot up to 24, the hands about 1. |
+| [A cylinder that nobody carries is round for a sweep](rule-upright-cylinder-check.md) | engine | host-proven | A box or a line that passed the corner of a cylinder was stopped by the square around it. |
 | [A destroyed actor is freed at the next collection](rule-collect-destroyed-actors.md) | engine | host-proven | A story played from its start to the Avenue lift stopped with `std::bad_alloc`. |
 | [A hard-attached pawn that blocks actors moves as any other rider](rule-hard-attached-pawn-swept.md) | engine | host-proven | After a film that attaches the player to a mover (`bHardAttach`), a walking player who later stood on another moving floor was no longer carried by it as the PC carries her. |
 | [A level leaves without a script call](rule-level-leaves-without-script.md) | engine | host-proven | A level that left called `Destroyed`, `LostChild`, `Detach` and `BaseChange` for each of its placed actors. |
 | [A lighting channel that is not written comes from the class](rule-inherited-lighting-channels.md) | engine | host-proven | Security cameras, police cars and lift buttons came out black in the shade: no sky light reached them. |
+| [A line meets the hulls and the BSP tree, and triangles keep their own normal](rule-line-meets-solids.md) | engine | host-proven | Lines carry sight, shots and the search for floors and ledges. |
+| [A mesh without simple collision answers with its triangles](rule-mesh-without-simple-collision.md) | engine | host-proven | A floor of the storm drain let every box through, and a glass wall of the lobby let boxes and lines through. |
 | [A move touches the volumes it crosses](rule-volumes-along-a-move.md) | engine | host-proven | In Jacknife the player lands on a girder that must turn under her. |
-| [A movement that starts looks for its floor as the walk does](rule-floor-of-a-new-movement.md) | engine | host-proven | At the end of a climb the player stood up to 2.15 units too low for one tick, seen by the lane that replays recordings of the PC in the Office. |
+| [A mover pushes who stands in its way](rule-a-mover-pushes-who-stands-in-its-way.md) | engine | host-proven | A door that opened went through her, and a lift door closed on her without a word. |
 | [A particle born in a cylinder keeps no speed along its axis, in every space](rule-particle-born-in-a-cylinder.md) | engine | host-proven | The dust of a landing flew up or down as well as outwards. |
 | [A point check tests one shape of a static mesh](rule-point-check-one-shape.md) | engine | host-proven | In the canals of Jacknife the player grabbed a ledge and hung 90 units too low. |
 | [A policeman's controller hears of a wall before he does](rule-controller-hears-of-walls.md) | engine | host-proven | - A policeman who walked into a wall (backing away from Faith, for example) kept pushing against it. |
@@ -196,6 +203,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A struct that a package saves in part keeps the other members of its class](rule-inherited-struct-members.md) | engine | host-proven | Values of the class defaults were 0 after loading: particles had no random size, speed or rotation, the picture effect of the slow motion had no fades. |
 | [A text of the player's files reads as on the PC, in every language](rule-localised-texts.md) | engine | host-proven | The real menus name their texts by file, section and key. |
 | [A thrown grenade and a dropped weapon are moved by one rigid body](rule-grenade-and-dropped-weapon-body.md) | engine | host-proven | A grenade thrown by a policeman went off in his hand. |
+| [A trace names the material of the thing that it met](rule-trace-names-the-material.md) | engine | host-proven | `Actor.Trace` gave a physical material only when the component had one of its own. |
 | [A trace that stands for a move skips the inner side of a hull](rule-blocking-trace-skips-back-faces.md) | engine | host-proven | Leaning on a parapet at 60 Hz, the player was thrown 17 units off it now and then. |
 | [A two-sided box trace crosses the hull edges with the box axes](rule-two-sided-box-trace-axes.md) | engine | host-proven | In the silo of Jacknife the player jumps at a hanging container and never catches its edge. |
 | [A virtual call through a missing PC receiver still has a return type](rule-pc-none-virtual.md) | engine | host-proven | With the street officer and crowd actions enabled, a full Flight run failed on frame 14758 in TdAimBot.GetTargetViewpointLocation at bytecode offset 102. |
@@ -209,8 +217,11 @@ Inside a kind, what any UE3 game can use comes first.
 | [Apply PrePivot before actor scale and rotation when placing brushes](rule-brush-prepivot.md) | engine | host-proven | Flight skipped RPA_Lower. |
 | [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md) | engine | host-proven | Actors were started in an order that the original never uses, so an actor could look for another one that was not ready. |
 | [Dispatch callbacks in stable object and activation order](rule-script-order.md) | engine | host-proven | Two runs of the same host executable destroyed different crowd agents first on the same streaming tick. |
+| [Distant sounds lose their high tones](rule-distant-sounds-lose-high-tones.md) | engine | host-proven | Steps, shots, sirens and trains far away were as clear as near ones, only not as loud. |
 | [Do not trust the stored skip length when a script calls on None](rule-bytecode-none-context.md) | engine | host-proven | After `None.Something`, the interpreter continued in the middle of another instruction. |
+| [Does a standing box touch anything: the point check, and the search for a free place](rule-still-box-point-check.md) | engine | host-proven | A place beside a wall was free for us and taken on the PC, or the other way round. |
 | [Each component works on its own copy of the animation tree](rule-animtree-copy-per-component.md) | engine | host-proven | In Jacknife the unload of `Stormdrain_All-std_Slc_Spt` was refused after the player had used the first valve: "unsafe metadata reference". |
+| [Each turn of a sound loop draws its wave and its wait again](rule-sound-loops-draw-again.md) | engine | host-proven | A sound with a loop that Kismet starts repeated its first wave without an end and without a silence: the squeak of the train wheels, the sirens, the metal gates, some winds. |
 | [Events of the interface run their operations at the next step of time, as on the PC](rule-interface-sequences.md) | engine | host-proven | What hangs on a click ran inside the click. |
 | [Guards who come together are made over their hidden ticks](rule-guards-arrive-in-parts.md) | engine | host-proven | Three factories of the Office fire in one tick. |
 | [How a Kismet impulse travels, and when delays and nested sequences fire](rule-kismet-impulse-order.md) | engine | host-proven | A prefab sequence fired "NPC Spawned", "NPC Dead" and "tutorial done" at the same moment, and saves did nothing. |
@@ -226,6 +237,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Names from two sources are equal without their capitals](rule-names-ignore-capitals.md) | engine | host-proven | The unit group `checkpoint_` stopped with "incompatible SP01 first-person bone 0". |
 | [Normalise a blended normal before the shader can take it for none](rule-short-skin-normal.md) | engine | host-proven | A few vertices of a skinned character were lit from above, whatever the light of the room. |
 | [One call fills every table of a scene, for a whole zone and for streamed levels](rule-streamed-materials.md) | engine | host-proven | Flight, streamed build 462a0b34 on the Vita. |
+| [Particle helpers stay unseen, sprites lie on their axis and turn clockwise, pieces point along their speed](rule-particle-axis-helper-direction.md) | engine | host-proven | Grey dots showed at the electric fence, the air duct, the subway map and the banged door. |
 | [Particle systems must finish at the right tick because script waits for them](rule-particle-finish-and-pool.md) | engine | host-proven | Effects look like decoration, but gameplay stops if `OnSystemFinished` never comes or comes too early. |
 | [Particles that meet the world: shells and glass bounce, stop and are heard](rule-particles-meet-the-world.md) | engine | host-proven | A shell that leaves a weapon fell through the floor and made no sound. |
 | [Paths join the streamed parts of a level](rule-paths-between-level-parts.md) | engine | host-proven | No policeman could walk from one streamed part of a level to another. |
@@ -235,21 +247,27 @@ Inside a kind, what any UE3 game can use comes first.
 | [SeqAct_ChangeCollision writes the flags of the mesh too](rule-change-collision-writes-the-mesh.md) | engine | host-proven | Resuming Jacknife at the checkpoint `construction` dropped the player through a girder, three times in a row. |
 | [Sliders, option buttons and the boxes of widgets follow the PC](rule-interface-values.md) | engine | host-proven | A widget gives a box to each of its pictures and texts, and a slider or an option button changes a value with a key. |
 | [Sparks, dust and sound of the doors that a Matinee breaks open](rule-matinee-doors-of-a-barge.md) | engine | host-proven | The doors that Faith breaks open were twice as loud as on the PC, and had no sparks and no dust. |
+| [Speed curve, size by speed, spin by life and kill box of the particles, as on the PC](rule-particle-speed-size-spin.md) | engine | host-proven | Debris, dust and smoke of a turned effect flew the wrong way, into the wall for some. |
 | [States, focus, navigation and keys of the interface follow the PC](rule-interface-input.md) | engine | host-proven | The scripts of the real menus expect the engine to say which widget has the focus, where a direction leads, and which widget hears a key. |
 | [Static meshes use their simple collision unless the package says no](rule-static-mesh-simple-collision.md) | engine | host-proven | With the wrong choice of shape, a player is stopped by details that the original ignores, or goes through others. |
 | [Text of the interface is measured, cut and placed as on the PC](rule-interface-text.md) | engine | host-proven | The real menus run in our VM. |
 | [The blur of a fast run is drawn, behind a key](rule-speed-blur-picture.md) | engine | host-proven | Above 400 units a second the PC blurs the border of the picture. |
 | [The bones of a mesh do not depend on who asked before](rule-mesh-bones-asked-twice.md) | engine | host-proven | In Jacknife the game stops when Stormdrain_StdP_Spt arrives: "native export is unavailable after package release". |
+| [The bytes that a closed package kept are there for one read](rule-kept-bytes-one-read.md) | engine | host-proven | The riot shield stopped no shot when its package was closed, as it is on the console. |
 | [The chest keeps its own direction when the legs play another clip](rule-chest-in-body-space.md) | engine | host-proven | A body that walks or turns with one clip and holds a gun with another one had its chest, arms and gun turned by its hips. |
 | [The decals of a level are drawn from the pieces that its package stores](rule-decals-from-stored-pieces.md) | engine | host-proven | Signs, letters, floor plans, stripes on glass, stains and puddles were missing. |
+| [The direction of a particle born in a sphere or a cylinder is drawn once, as on the PC](rule-particle-birth-direction.md) | engine | host-proven | Dust and sparks born in a cylinder filled the circle evenly. |
 | [The fade of the camera is a part of the colour table, and costs the GPU nothing](rule-camera-fade-in-the-colour-table.md) | engine | host-proven | The world gives the fade of the camera (`rule-scene-camera-fade`), and no code drew it. |
 | [The fade track of a scene moves the fade of the camera, as SeqAct_CameraFade does](rule-scene-camera-fade.md) | engine | host-proven | Four scenes fade the picture to or from black, and ours showed the bare scene: the end of the canals (`Stormdrain_Std`, black in 3 of its 10 seconds), two scenes of `Stormdrain_StdE`, and the end of the convoy chase (`Convoy_Chase`, 5 seconds). |
+| [The first contact: BSP first, then times that are already pulled back](rule-first-contact-of-a-check.md) | engine | host-proven | Each thing alone gave the right contact, and the check of the world still chose another one. |
 | [The graph of a prefab is a template, only the graph of a level runs](rule-prefab-graph-is-a-template.md) | engine | host-proven | A level package also holds the prefabs it places, each with its own Kismet graph. |
 | [The haze toward the sun is drawn, behind a key](rule-added-light-haze.md) | engine | host-proven | Toward the sun the PC fills the air with light. |
 | [The invisible volumes answer who passes them as on the PC](rule-volumes-that-let-pass.md) | engine | host-proven | Nobody had compared the rule that says which actor stops which. |
 | [The menus read and write settings, choose chapters and start a game with the operations of the PC](rule-interface-data-actions.md) | engine | host-proven | Eight operations of the menus had no code: the chapter page could not say which chapter it starts, and the sliders of the options could not publish their value. |
 | [The menus start a game with the console commands of the PC](rule-interface-start-commands.md) | engine | host-proven | New Game and the chapter pages ran their scripts to the end, and nothing started. |
 | [The nearly flat top of a hull does not answer for its side](rule-hull-top-is-not-its-side.md) | engine | host-proven | A wall run stopped by itself after a third of a second, at the height where the player should have run on. |
+| [The pedestrians are drawn, everybody of one mesh in one draw, as a quality setting](rule-pedestrians-drawn.md) | engine | host-proven | With crowd.flag the people of the station, the plaza and the street of the Flight walked, and nobody saw them. |
+| [The pedestrians of the streets and the station walk](rule-pedestrians-walk.md) | engine | host-proven | The people of the station and of the plaza stood still where they were born, without an animation tree. |
 | [The red help and the smoke of a shot go with a thing that moves](rule-follow-a-moving-thing.md) | engine | host-proven | Two things stayed where a moving object was at the start: - the place from which the red help of the runner measures how near she is; - the smoke and dust of a shot on a man, a lift, a door or a car, which hung in the air behind it. |
 | [The rise of a tuck jump is a step like the others](rule-tuck-jump-rise.md) | engine | host-proven | - Under a ceiling, a tuck jump rose a little further than on the PC. |
 | [The sine table of rotations is the one of the PC](rule-sine-table.md) | engine | host-proven | Every rotation reads a table of 16,384 sines. |
@@ -279,6 +297,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A sound played at the place of its actor goes with him](rule-sound-at-its-actor-follows.md) | engine-in-game-file | host-proven | A policeman runs at 5 m/s while he speaks. |
 | [A taser tears the picture with two layers of clouds in the last pass](rule-taser-tears-the-picture.md) | engine-in-game-file | host-proven | A taser or an electric fence hurts Faith. |
 | [A trace without the Pawns flag does not see pawns](rule-trace-pawns-flag.md) | engine-in-game-file | host-proven | Flight, the lift button. |
+| [A vault keeps its speed at any frame rate](rule-a-vault-keeps-its-speed.md) | engine-in-game-file | host-proven | Faith vaults the rail at the end of the planks in the tutorial and drops straight down behind it. |
 | [An event whose count is -1 never runs](rule-event-count-minus-one.md) | engine-in-game-file | host-proven | Seven touch events of two maps have a MaxTriggerCount of -1. |
 | [Bake a material graph over the period of its slowest layer](rule-bake-material-graph.md) | engine-in-game-file | host-proven | Walls lost their paint, floors showed stretched blocks, black pipes were white and blue statues were grey. |
 | [Bake a wall screen as it is at the time 0](rule-screens-baked-at-one-moment.md) | engine-in-game-file | host-proven | Every TV, lift and lobby screen was plain grey. |
@@ -312,12 +331,15 @@ Inside a kind, what any UE3 game can use comes first.
 | [Select a pursuit taser position and its fallback destination](rule-pursuit-taser-position.md) | engine-in-game-file | proposed | A pursuit cop asks where to stand to fire a taser (`TdAIManager.FindBestTaserSpot`) and, when there is no such place, for the nearest node (`TdAIController.GetNavpointClosestToPoint`). |
 | [Start bot traversal from the selected reach spec](rule-pursuit-moves.md) | engine-in-game-file | proposed | Pursuers walked off jump nodes or ran into walls. |
 | [Step the player's fall at 60 Hz when the console draws at 30](rule-fall-steps-60hz.md) | engine-in-game-file | host-proven | At the big jump of Flight, Faith fell along the parapet without grabbing it. |
+| [The base of a pawn comes from a blocking check](rule-find-base-blocking-trace.md) | engine-in-game-file | host-proven | At the end of a climb onto the ledge of Office_AfterCS, Faith kept too much speed. |
+| [The body of a fallen policeman stops at walls and railings](rule-fallen-body-meets-walls.md) | engine-in-game-file | host-proven | A policeman who was shot beside a wall fell into it. |
 | [The body of a pawn ticks right after the pawn, and the step of a clip moves her one tick later](rule-pawn-body-before-next-actor.md) | engine-in-game-file | host-proven | - The third shot of a burst pointed 0.26 to 0.29 degrees away from the PC. |
 | [The camera shake, from its action to the eye bone, and the streaming zone action](rule-camera-shake-action.md) | engine-in-game-file | host-proven | A run of Jacknife from its first checkpoint to its end counted two actions that nothing handles: `SeqAct_StreamingZone` at a checkpoint and `SeqAct_TdCameraShake` in a chute. |
 | [The damage around the target of a CauseDamageRadial](rule-radial-damage-action.md) | engine-in-game-file | host-proven | The action did nothing. |
 | [The death of a crowd member, and the state of a film on a screen](rule-crowd-member-death.md) | engine-in-game-file | proposed | `CrowdAgent.TakeDamage` calls `PlayDeath` when the health is gone, and takes the collision away after it. |
 | [The first person view leans when she turns](rule-camera-lean-in-a-turn.md) | engine-in-game-file | host-proven | The view stayed level in every turn. |
 | [The gamma of the picture is the brightness setting of the game](rule-display-gamma.md) | engine-in-game-file | host-proven | The console showed the picture with a gamma of 2.2, a value kept from the other game. |
+| [The lens focuses by itself on a near thing, with the values of the PC and a key of its own](rule-the-lens-focuses-on-what-is-near.md) | engine-in-game-file | host-proven | On the PC the far view gets blurred when she stands still with her eyes on something near, and what a hit leaves of its blur goes away at once. |
 | [The levels of a checkpoint are a set](rule-checkpoint-level-set.md) | engine-in-game-file | host-proven | Zone E6 of Subway_p did not cook: `invalid checkpoint level`. |
 | [The skip of a cutscene fades the sounds of the player controller](rule-cutscene-skip-ends-controller-sounds.md) | engine-in-game-file | host-proven | After the skip of a cutscene, its dialogue and its subtitles went on. |
 | [The tick that reaches the goal of a move still flies, and a move finds its floor where the PC does](rule-last-flying-step.md) | engine-in-game-file | host-proven | - At the end of a vault Faith stood still for one tick, 25 units (a thirtieth of a second) behind the PC for the rest of the run. |
@@ -330,12 +352,14 @@ Inside a kind, what any UE3 game can use comes first.
 | [A chain of script actions runs to its end in the tick it starts](rule-script-chains.md) | game | host-proven | Doors, lifts, films and arrivals started one to three ticks later than on the PC, one tick for each link of the script. |
 | [A checkpoint of the same weight replaces the active one](rule-checkpoint-of-equal-weight.md) | game | host-proven | A start from the last checkpoint of the first chapter, `SWAT_Response2`, kept that checkpoint active. |
 | [A colleague who stands on a node holds it, and one metre is near enough](rule-policeman-taken-place.md) | game | host-proven | A policeman sent to a node where a colleague already stood pushed against him until his order timed out. |
+| [A dead policeman is pushed at the bone that was hit](rule-push-on-the-bone-that-was-hit.md) | game | host-proven | The body of a policeman who was shot fell as if every bullet had hit the middle of it. |
 | [A factory sets its policeman up over eleven hidden ticks](rule-factory-bot-setup.md) | game | host-proven | Plaza, end of chapter 1. |
 | [A fresh TdActorFactoryAI spawn resolves the default template to Assault](rule-default-assault.md) | game | host-proven | At 01bPlaza_Tunnels six officers spawned without weapons. |
 | [A guard who chases her starts the move of his link, and takes a run-up](rule-the-links-of-a-runner.md) | game | host-proven | The runners who chase Faith (TdBotPawn_PursuitCop) go over the roofs of chapters 6 and 8 on links that hold a move. |
 | [A link with a move costs a guard more than a walk](rule-link-with-a-move-costs-more.md) | game | host-proven | A policeman who chases Faith can jump, vault, slide and run on walls between two path nodes. |
 | [A move that flies meets the air and the walls as on the PC](rule-flight-of-a-move-against-the-pc.md) | game | host-proven | Faith climbed sideways along a ledge at 60 units per second. |
 | [A new pawn has a history of rest](rule-new-pawn-has-rested.md) | game | host-proven | In the first three seconds after a start or a respawn, `AverageSpeed` of a pawn was too high. |
+| [A player whose move begins inside a hull is put out of it first](rule-a-start-inside-a-hull-is-left-first.md) | game | host-proven | A box that begins inside a hull meets it at time 0, whatever the direction, unless it leaves by the nearer side. |
 | [A policeman follows the line of his leg toward a pawn or a free point too](rule-policeman-leg-line.md) | game | host-proven | A policeman who walked to a pawn or to a free point steered straight at it. |
 | [A policeman has arrived when a colleague stands on the place, and on a slope](rule-guard-has-arrived.md) | game | host-proven | A policeman kept walking against a colleague who already stood on his node, and could miss a node on a slope. |
 | [A policeman is carried by a clip when he starts and stops, and turns before his node](rule-bot-start-stop.md) | game | host-proven | Policemen went round in circles, or turned on the spot, before the lift `Elev_R1-St1` (end of E6) and in the Plaza. |
@@ -369,6 +393,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Every effect of the HUD moves in one tick, as on the PC](rule-screen-effects-of-the-hud.md) | game | host-proven | Only the impact, the saturation and the charge of the slowed time moved. |
 | [Faith's body follows her aim, her turns, her landings and her moves](rule-faith-pose-nodes.md) | game | host-proven | In a turn on the spot Faith's hips and feet turned with the view: her feet slid on the ground. |
 | [Faith's hands reach the weapon, the wall, the ledge and the place of the script](rule-hand-controls.md) | game | host-proven | Faith's left hand floated up to 7 units beside her rifle, and a policeman held his with one hand. |
+| [Hands on a wall end the zoom](rule-hands-on-a-wall-end-the-zoom.md) | game | host-proven | She looks through the sight of a rifle and walks up to a wall. |
 | [Hits on fixed objects take effect later, and a guard's gun turns red before a disarm](rule-weapon-tick.md) | game | host-proven | A bullet on a wall left no dust and no sound. |
 | [How far a guard fights and the times of his bursts come from the weapon in his hand](rule-guard-weapon-ranges.md) | game | host-proven | A guard judged before he held his weapon kept the burst times of his class until his range changed. |
 | [LineOfSightTo looks at the middle, the head and two corners of a body](rule-controller-line-of-sight.md) | game | host-proven | The pilot of a helicopter saw the player later than on the PC when she was partly hidden. |
@@ -385,6 +410,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Suppression fire on the move, and a colleague in the line of fire](rule-guards-suppression-and-colleagues.md) | game | host-proven | Two small rules of the guns of the policemen were not those of the PC. |
 | [The acceleration that the stick asks for in a walk](rule-acceleration-of-the-walk.md) | game | host-proven | On one input in eleven the acceleration or the rest of the sprint energy was not the one of the PC. |
 | [The actions of a leaving level end the policemen they made](rule-actions-clean-up-their-level.md) | game | host-proven | Policemen stayed alive when the level that had made them left. |
+| [The actors around a place that can be seen from it](rule-visible-colliding-actors.md) | game | host-proven | `foreach VisibleCollidingActors` (native 312) gave every actor in the radius, also those behind a wall or a door. |
 | [The aim of a policeman closes in on the player he sees](rule-policeman-aim.md) | game | host-proven | No bullet of an ordinary policeman could hurt the player, in any chapter. |
 | [The arms stay behind a turn of the view, and sway](rule-arm-springs.md) | game | host-proven | Faith's arms and her weapon were glued to the view. |
 | [The birth of the men answers as on the PC](rule-team-made-when-read.md) | game | host-proven | Three small answers of the factory actions differed from the PC: - An action that read the variable of a team before the first policeman of that team was born got nothing. |
@@ -424,9 +450,12 @@ Inside a kind, what any UE3 game can use comes first.
 | [The squad looks for her on the ground, not at a place in the air](rule-guards-last-seen-place.md) | game | host-proven | Policemen who noticed, heard or touched her while she jumped, climbed or crossed an obstacle ran to her place in the air. |
 | [The steps of a run along a wall](rule-steps-of-a-wall-run.md) | game | host-proven | In a long frame Faith ran along a wall for one step more than on the PC. |
 | [The time a policeman gets for a move comes from its length and his speed](rule-policeman-move-time.md) | game | host-proven | A policeman with no wanted speed, or one that flies or swims, got a wrong time before his move was given up. |
+| [The training has no sound of the impact and no music](rule-training-without-impact-and-music.md) | game | host-proven | After a deadly fall in the training the body hit the ground with the sound of a death. |
 | [The turn of a policeman's legs keeps the signs of the PC](rule-policeman-legs-zeros.md) | game | host-proven | The matrix that turns the legs under the body had zeros with another sign than on the PC. |
+| [The tutorial has the same rules as the chapters](rule-one-set-of-rules-for-every-level.md) | game | host-proven | Some Kismet actions did nothing in the tutorial and worked in every chapter. |
 | [The Vita sticks use one round dead zone of 15 % instead of the PC's 30 % per axis](rule-vita-stick-dead-zone.md) | game | host-proven | The PC game ignores the first 30 % of each stick axis, one axis at a time (`DeadZone=0.3` of its gamepad bindings). |
 | [The walk of one tick, piece by piece](rule-walk-of-a-tick.md) | game | host-proven | The walk splits a tick into pieces of 0.05 s and looks for the floor after each. |
+| [The walk test of a policeman stops a little before a surface](rule-bot-walk-test-stops-before-a-surface.md) | game | host-proven | The first policeman of the Plaza began to run one tick late once boxes met whole hulls. |
 | [The zip line sweeps the full box of the player](rule-zip-line-sweeps-the-full-box.md) | game | host-proven | At the end of a cable the player hung 8.8 units inside the wall and fell along it from there. |
 | [What a hit does to the screen, which effect it starts and its strength tick by tick](rule-hud-hit-effects.md) | game | host-proven | When she is hit, the PC game shows a material over the picture: blood, a taser, a fall, a blow, a flash grenade, a loss of colour. |
 | [What a link costs a policeman who looks for a way](rule-link-cost-guards.md) | game | host-proven | A policeman could choose another way than on the PC when floors, cover or colleagues count. |
@@ -436,7 +465,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Whether a policeman can walk to an actor is the whole question of the PC](rule-guard-can-walk-to-an-actor.md) | game | host-proven | A policeman asked for a path to somebody he could walk to, or walked straight at somebody he could not reach. |
 | [Which arms follow her view in a jump, on a ledge and on a ladder](rule-arms-in-a-jump.md) | game | host-proven | In a jump at low speed, her arms did not follow her view. |
 
-## File formats (`format`, 14)
+## File formats (`format`, 15)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -447,6 +476,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Marks of a long tick, of the lock waits and of the level readers](format-tick-and-reader-marks.md) | engine | host-proven | In trial 10 the show of the last level of R1 took 67 to 98 ms to bind in eleven launches and 19.5 ms in one, for the same work. |
 | [Record what the screen showed and what was heard around the events of a run](format-device-record.md) | engine | host-proven | Four faults reached a player although each part of the code said it was right: a death without its white screen, a fight without voices, a chapter whose scenery had no textures, and a game without any particle. |
 | [Static meshes with four texture channels](format-static-mesh-four-uv.md) | engine | host-proven | `P_SP07.Clusters.S_SP07_Cluster_CatwalkSplit_01` did not load: `PC attribute stream`. |
+| [The cooked collision names the materials of its meshes and of the BSP](format-collision-materials.md) | engine | host-proven | A contact did not know what the thing it met is made of. |
 | [What differs between package 536 and package 690](format-package-versions.md) | engine | host-proven | Two UE3 games three years apart do not share the same file layout, and one wrong field shifts everything after it. |
 | [What every cooked file must say about its origin](format-cooked-file-identity.md) | engine | host-proven | A cooked file from yesterday's code or from another copy of the game loads without error and gives a wrong game. |
 | [Where the light maps of BSP surfaces are stored](format-bsp-light-maps.md) | engine | host-proven | Floors and walls made of BSP were white, because their surface record contains no light map. |

@@ -20,6 +20,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "objects.h"
@@ -34,9 +35,15 @@ extern bool mover_rows_slow;
 // no script between them: ledges, hands against a wall, a walk to a point.
 extern bool probe_batch_slow;
 extern bool wide_window_slow;
+// A/B control: the box of a pawn meets the triangles of a hull again, one by one.
+extern bool hull_triangles;
+extern bool bsp_triangles;  // A/B control: boxes meet the faces of the level BSP, as before, not its solids
+extern bool ray_triangles;  // A/B control: lines meet triangles everywhere, as before, not the hulls and the BSP tree
 
 class Linker;
-namespace alc3 { struct Cook; struct View; struct Instance; struct ProjectionCache; struct WindowClip; }
+struct PcHullSpace;
+struct OctreeThing;
+namespace alc3 { struct Cook; struct View; struct Instance; struct ProjectionCache; struct WindowClip; struct MeshMaterials; }
 using CollisionActorFilter = std::function<bool(const Object*)>;
 
 enum class CollisionSource : uint8_t {
@@ -92,12 +99,17 @@ struct CollisionHit {
     float depth = 0.0f;
     // Local kDOP triangle in the cooked mesh's collision order, when known.
     int32_t mesh_triangle = -1;
+    int32_t place = -1;  // of that triangle in the packed arrays of its level, when known
+    // What the cook knows of the materials of the mesh, or of the BSP, and the element that a line met (-1: none, or a box).
+    const alc3::MeshMaterials* materials = nullptr;
+    int32_t section = -1;
     Object* material_interface = nullptr;
     Object* producer_phys_material = nullptr;
     int32_t item = -1;
     int32_t level_index = -1;
     Name bone_name{};
     bool start_penetrating = false;
+    bool component_time = false;  // time and location are those of the PC's component, not the raw contact
 };
 
 // Optional eligibility and multi-hit output for script line checks. The
@@ -110,7 +122,18 @@ struct LineTraceQuery {
     const CollisionActorFilter* filter = nullptr;
     bool retail_move_extent = false;
     bool td_move_extent = false;
-    bool material = false;
+    // The caller applies the pull-back to the time (me_trace::component_contact). A box can then meet the level BSP up to
+    // one pull-back past its end, with a time from 1 on.
+    bool past_end = false;
+    // The PC asks the level BSP first and the other things on what is left of the line (0x00c10f70). A part compares the
+    // pulled back times of the components (ComponentTimes).
+    enum class Part : uint8_t { All, Bsp, Things } part = Part::All;
+    // TRACE_StopAtFirstHit (0x200): the first contact that is found, not the nearest. The BSP goes before all things, then
+    // the order of the octree counts, and in a mesh the order of its hulls. Only with past_end, and only for a caller that
+    // reads the contact: yes or no is the same.
+    bool first_found = false;
+    bool material = false;       // fill `materials` and `section` of the contacts
+    bool bsp_material = false;   // TRACE_Material (0x800): also for the level BSP
     bool retail_kdop = false;
     // TdMove extent checks use simple collision even with two-sided hits.
     bool simple_box = false;
@@ -220,6 +243,13 @@ public:
                               const std::vector<std::string>& sources, std::string* error,
                               const alc3::Cook* cook = nullptr) const;
     bool is_instanced() const { return bool(instanced_); }
+    // For the order of the octree (octree_order.h): how many placements touch a cell, and what the octree knows of one.
+    size_t count_touching(const Vec3& lo, const Vec3& hi, size_t enough) const;
+    bool octree_thing(const Object* component, OctreeThing* out) const;
+    void read_actor_order(const Linker& lk);
+    // Can a check inside this box reach the level BSP at all.
+    bool near_tree(const Vec3& lo, const Vec3& hi) const;
+    bool has_solids() const;  // the cook carries the level BSP and the hulls as the PC asks them
     bool has_terrain_section() const;
     static size_t native_group_size();
     void bind_moving_brushes(Linker& lk, const std::string& level);
@@ -289,6 +319,9 @@ public:
     bool point_check(const Vec3& location, const Vec3& extent,
                      CollisionHit* out = nullptr, bool complex = false,
                      const CollisionActorFilter* filter = nullptr) const;
+    // One mover alone, in the place its actor has now: its box, and a point_check against nothing else.
+    bool component_box(const Object* component, Vec3* low, Vec3* high) const;
+    bool overlaps_component(const Object* component, const Vec3& location, const Vec3& extent) const;
 
     // The hulls and brushes that stop this query and whose instance meets the box lo..hi, in world space. For checks: a
     // mover has the place that the last sweep gave it.
@@ -351,6 +384,7 @@ private:
     mutable std::vector<uint64_t> mover_batches_;  // the sweep batch that last checked each pose
     void capture_mover(const InstancedMover& mover) const;
     std::vector<uint8_t> instanced_mover_mask_;
+    std::vector<uint16_t> actor_order_;  // of each placement: the place of its actor in ULevel::Actors
     struct MoverWindow {
         uint64_t batch = 0;
         Vec3 lo{}, hi{};
@@ -393,9 +427,12 @@ private:
         static constexpr uint8_t KdopRay = 4;
         static constexpr uint8_t KdopBox = 8;
         static constexpr uint8_t MeshPolicy = 16;
+        // A mesh of the PC without UseSimpleLineCollision, or without UseSimpleBoxCollision: its triangles answer, not its
+        // body (0x00dbaf6d). A marked group has this in the bits above.
+        static constexpr uint8_t RayFaces = 32;
+        static constexpr uint8_t BoxFaces = 64;
         static bool valid_policy(uint8_t bits) {
-            return (bits & ~(Ray | Box | KdopRay | KdopBox | MeshPolicy)) == 0 &&
-                   ((bits & MeshPolicy) || !(bits & (KdopRay | KdopBox)));
+            return bits < 128 && !(bits & ((bits & MeshPolicy) ? RayFaces | BoxFaces : KdopRay | KdopBox));
         }
         uint8_t blocks = 0;
         bool replaced_brush = false;  // Live overlay supersedes an older cached pose.
@@ -405,6 +442,9 @@ private:
                 return (blocks & (ray ? KdopRay : KdopBox)) != 0;
             return (blocks & (ray ? Ray : Box)) != 0;
         }
+        bool by_faces(bool ray) const { return (blocks & (ray ? RayFaces : BoxFaces)) != 0; }
+        // Whether a check that is not complex passes this shape of a PC mesh, because the mesh answers with its other one.
+        bool unused_shape(bool ray) const;
     };
     // 32 bytes. Leaf: `start` is the first order entry, `count` the number of
     // triangles (non-zero). Internal: `count` is 0, `start` is the right child
@@ -452,6 +492,16 @@ private:
     void clear_sweep_cache();
     struct SweepCache;
     mutable std::unique_ptr<SweepCache> sweep_cache_;
+    struct HullSpaces;  // of the fixed things that a pawn came near
+    PcHullSpace hull_space(const alc3::Instance& in, const Group& group) const;
+    int32_t node_triangle(int32_t node, const Vec3& place, int32_t* of = nullptr) const;
+    // Names the materials of a contact that this geometry found.
+    void name_materials(CollisionHit& hit, bool ray) const;
+    // Where the triangles of the BSP nodes lie in the view, by id from bsp_first_ on. Made by the first line that needs it.
+    bool bsp_triangle(uint32_t id, Vec3 out[3]) const;
+    mutable std::vector<uint32_t> bsp_places_;
+    mutable uint32_t bsp_first_ = 0;
+    mutable std::unique_ptr<HullSpaces> hull_spaces_;
     uint32_t vertex_index(const Vec3& p);
     uint32_t group_index(Object* actor, Object* component, CollisionSource source,
                          uint8_t blocks);
@@ -492,6 +542,8 @@ private:
     Group* level_groups_ = nullptr;
     std::vector<Vec3> vertices_;
     std::vector<Triangle> triangles_;
+    std::vector<uint8_t> sections_;  // of the triangles, up to the last that belongs to a mesh
+    std::unordered_map<const Object*, std::vector<int32_t>> materials_;  // by component: the words of a MeshMaterials
     std::vector<Group> groups_;
     Vec3 bmin_{0, 0, 0};
     Vec3 bmax_{0, 0, 0};

@@ -15,9 +15,11 @@
 #include "core/particle_source.h"
 #include "core/script.h"
 #include "core/props.h"
+#include "me_opening_locks.h"
 #include "synthetic_package.h"
 #include "temp_dir.h"
 #include "test.h"
+#include "vita/me_sp01_vita.h"
 
 using namespace amr;
 
@@ -333,6 +335,9 @@ std::vector<int> flight(const std::string& data, const std::string& stage, int h
     const auto game = session.start();
     auto* pawn = game.pawn;
     if (!pawn) throw std::runtime_error(game.error);
+    // The opening of Flight locks her input on the first tick and takes no damage while it runs.
+    me_keep_input_in_opening(w, "Escape_Intro_Spt.TheWorld.PersistentLevel.Main_Sequence",
+                             {"SeqAct_TdDisablePlayerInput_1", "SeqAct_AttachToActor_3"});
     auto* fence = placed(w, "Escape_Intro", 8253);
     auto* weak = placed(w, "Escape_Intro", 8254);
     auto* ladder = placed(w, "Escape_Intro", 12037);
@@ -447,6 +452,7 @@ void edge(const std::string& data, const std::string& root, bool pt2) {
     auto game = session.start();
     Object* pawn = game.pawn;
     if (!pawn) throw std::runtime_error(game.error);
+    me_keep_story_input(w);  // the opening of Edge takes no damage either
     PadSample pad{};
     pad.dt = 1.f / 30;
     for (int i = 0; i < 30; ++i) CHECK(session.tick(pad));
@@ -678,4 +684,47 @@ TEST(test_me_pain_edge) {
     const auto* data = std::getenv("ME_SP01_DATA");
     const auto* stage = std::getenv("ME_SP01_STAGE");
     if (data && stage) for (bool pt2 : {false, true}) edge(data, stage, pt2);
+}
+
+// The whole game, nothing left out. The opening of Flight holds her for the 17 s of its scene, in god mode by the script.
+// In the tick that gives her back the wire hurts.
+TEST(me_pain_wire_hurts_her_when_the_opening_of_flight_ends) {
+    const auto *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) return;
+    amr::vita::Sp01VitaOptions opt;
+    opt.chapter = "SP01b";
+    opt.language = "FRA";
+    opt.root = data;
+    opt.stage = stage;
+    amr::vita::Sp01VitaSession session;
+    std::string why;
+    if (!session.boot(opt, why) || !session.start(why)) throw std::runtime_error(why);
+    auto& w = session.story().scene.world;
+    auto* pc = w.local_player()->controller();
+    auto* pawn = w.get_object(pc, "Pawn");
+    auto* wire = placed(w, "Escape_Intro", 8253);
+    const auto lost = [&] {
+        const int before = hp(pawn);
+        const auto place = w.get_vec(pawn, "Location"), speed = w.get_vec(pawn, "Velocity");
+        w.set_vec(pawn, "Location", actor_shape(w, wire).location);
+        tick_actor_collision(w, pawn);
+        const int after = hp(pawn);
+        w.set_vec(pawn, "Location", place);
+        w.set_vec(pawn, "Velocity", speed);
+        tick_actor_collision(w, pawn);
+        return before - after;
+    };
+    PadSample pad{};
+    pad.dt = 1.f / 30;
+    int held = 0;
+    for (; held < 600; ++held) {
+        CHECK(session.tick_pad(pad));
+        const bool scene = w.get_bool(pc, "bCinematicMode");
+        CHECK_EQ(w.get_bool(pc, "bGodMode"), scene);
+        CHECK_EQ(w.get_byte(pc, "bIgnoreMoveInput") != 0, scene);
+        if (!scene) break;
+        if (held % 60 == 0) CHECK_EQ(lost(), 0);
+    }
+    CHECK_EQ(held, 510);
+    CHECK_EQ(lost(), 25);
 }

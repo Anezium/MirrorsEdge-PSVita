@@ -1,5 +1,6 @@
 // Usage: me_path_view --scenes <chapter dir> --cameras <tsv> [--captures <dir>]
 //                     [--report <tsv>] [--pictures <dir>] [--threads 6]
+//                     [--depths <tsv>]
 //                     [--data <game data> --plain <dir> --chapter SP01b [--haze 1] [--bloom 1] [--hit health=.3,blur=.75]]
 //
 // Follows a camera path through cooked scenes with the geometry the console
@@ -7,6 +8,7 @@
 // compared with full detail, and with the PC game when a capture of the same
 // name exists. Exits with 1 when a level of detail changes the colour of a
 // surface.
+#include <array>
 #include <atomic>
 #include <cstdio>
 #include <filesystem>
@@ -450,6 +452,8 @@ int run(int argc, char** argv) {
     if (!pictures.empty()) fs::create_directories(pictures);
     std::ofstream report;
     if (arg.count("--report")) report.open(arg["--report"]);
+    std::ofstream depths;  // --depths: only the distance at the middle of each view and the share of it that lies 400, 800, 2000 behind
+    if (arg.count("--depths")) depths.open(arg["--depths"]);
     report << "camera\tagainst\tdraw\tmaterial\tlight_map\tlevels\tpixels\tbad\tworst\tours\treference\tlight\treference_light\tat\n";
 
     int red = 0, against_pc = 0;
@@ -516,7 +520,19 @@ int run(int argc, char** argv) {
                     if (hazy && !grade.empty()) add_haze(grade[job.view - first].haze, view, p);
                     return p;
                 };
-                const auto ours = made(job.geometry, v), full = made(zone.full, v);
+                const auto ours = made(job.geometry, v);
+                if (depths.is_open()) {
+                    // What the eye rests on, and how much of the picture is well behind it.
+                    const float eye = ours.depth[size_t(kHeight / 2) * kWidth + kWidth / 2];
+                    size_t behind[3]{};
+                    for (float z : ours.depth) for (int k = 0; k < 3; ++k) behind[k] += z > eye + std::array{400.f, 800.f, 2000.f}[k];
+                    std::lock_guard<std::mutex> lock(order);
+                    depths << v.zone << '\t' << v.name << '\t' << eye;
+                    for (size_t n : behind) depths << '\t' << double(n) / ours.depth.size();
+                    depths << std::endl;
+                    continue;
+                }
+                const auto full = made(zone.full, v);
                 const bool has_pc = !captures.empty() && fs::exists(captures / (v.name + ".bmp"));
                 const auto pc = has_pc ? capture(captures / (v.name + ".bmp")) : std::vector<float>{};
                 std::ostringstream text;

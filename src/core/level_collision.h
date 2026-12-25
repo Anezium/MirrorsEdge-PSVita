@@ -119,6 +119,7 @@ public:
     bool replace_static_mesh(Linker& lk, Object* component);
     void drop(const std::string& level);
     void forget_objects(const ObjectSet& removed);
+    bool component_sweeps() const override;
     bool sweep_cylinder(const Vec3&, const Vec3&, float, float, SweepHit*,
                         const Vec3* requested_delta = nullptr,
                         const LineTraceQuery* query = nullptr) override;
@@ -133,6 +134,8 @@ public:
                        const LineTraceQuery* query = nullptr) const;
     bool point_check(const Vec3&, const Vec3&, CollisionHit* = nullptr, bool complex = false,
                      const CollisionActorFilter* filter = nullptr) const override;
+    bool component_box(const Object*, Vec3*, Vec3*) const override;
+    bool overlaps_component(const Object*, const Vec3&, const Vec3&) const override;
     const CollisionStats& stats() const override { return stats_; }
     bool contains(const Vec3&, float) const override;
     bool triangle_vertices(size_t index, Vec3 out[3]) const;
@@ -172,6 +175,10 @@ private:
     };
     std::array<RayHint,64> ray_hints_{};
     bool all_instanced_ = false;
+    bool all_solids_ = false;
+    CollisionHit first_contact(const Vec3& a, const Vec3& b, const Vec3& extent, const Object* only, float min_z, bool cull,
+                               SweepContact contact, const LineTraceQuery& query) const;
+    size_t first_in_octree(const std::vector<CollisionHit>& hits, const Vec3& a, const Vec3& b, const Vec3& extent) const;
     void clear_windows();
     CollisionStats stats_;
     size_t fallbacks_ = 0;

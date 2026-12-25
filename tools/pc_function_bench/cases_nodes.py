@@ -1,5 +1,6 @@
 """Nodes of the animation trees, controls of the bones, sequence actions, sounds and HUD effects. Addresses, field names and
 thresholds only."""
+import math
 import struct
 import cases_anim as anim
 from bench import Case, F, bits, real
@@ -471,3 +472,38 @@ node_case('sound_side', 0x122B7D0, 0x122B8EF, 'TdSoundNodeInsideOutside', [F('fr
           stubs={0xC0F170: Stub('the reverb volume of a place', 1, lambda m, *a: m.objects['zone'] if m.log['values']['found'] else 0), 0x1229240: Stub('a cast', 0, lambda m, *a: m.objects['zone']), 0x410D50: Stub('a cast, always first', 0, lambda m, *a: m.log.update(child=0) or 0),
                  0xB77880: Stub('a child plays', 5, played)}, code=[],
           ours='src/core/audio_runtime.cpp:PlanBuilder::build', note='a missing child cannot be asked for: every node of the packages has two', title='UTdSoundNodeInsideOutside::ParseNodes')
+
+
+# A child is drawn by its weight. The PC keeps the list of the children that have played in the node itself.
+def once_each(v, r):
+    v['self.NumRandomUsed'] = sum(v[f'spent+{4 * n}'] for n in range(5))
+
+
+node_case('sound_random', 0xB7EF20, 0xB7F11F, 'SoundNodeRandom',
+          [F('fresh', 'i', choices=[1]), F('draw', 'i', 0, 32767), F('self.bRandomizeWithoutReplacement', 'b', choices=[1, 1, 1, 0]), F('self.NumRandomUsed', 'i', choices=[0]), *[F(f'self.Weights[{n}]', 'f', choices=[bits(1.), bits(1.), bits(.5), bits(3.), 0]) for n in range(5)],
+           *[F(f'spent+{4 * n}', 'i', choices=[0, 1]) for n in range(5)], *[F(f'self.ChildNodes[{n}]', f'r:wave{n}') for n in range(5)]],
+          [('child', 'i'), ('self.NumRandomUsed', 'i'), *[(f'spent+{4 * n}', 'i') for n in range(5)]], words=2, objects={f'wave{n}': 'SoundNodeWave' for n in range(5)},
+          arrays={'self.ChildNodes': 5, 'self.Weights': 5}, blocks={'spent': 20}, lists={'self.HasBeenUsed': ('spent', 5)}, readable=['spent'], shape=once_each, globals={RAND_IMPORT: RAND}, code=[(0xB77DF0, 0xB77E42)],
+          ignored={'sound.CurrentUseSeamlessLooping': 'the wave plays once, and the loop above starts it again'},
+          stubs={RAND: Stub('rand', 0, lambda m, *a: m.log.setdefault('child', 0) or m.log['values']['draw']),
+                 0xB77880: Stub('a child plays', 5, lambda m, this, args: m.log.update(child=1 + [m.objects[f'wave{n}'] for n in range(5)].index(this)) or 0)},
+          ours='src/core/sound_nodes.cpp:sound_random_child', note='the number of rand is given', title='USoundNodeRandom::ParseNodes')
+node_case('sound_oscillator', 0xB7E2E0, 0xB7E46C, 'SoundNodeOscillator',
+          HEARD + [F('data+0', 'i', choices=[0]), F('data+4', 'f', 0, 1, far=False), F('data+8', 'f', 0, 20, far=False), F('data+12', 'f', 0, 6, far=False), F('data+16', 'f', 0, 2, far=False), F('sound.PlaybackTime', 'f', 0, 900, far=False),
+                   F('self.bModulateVolume', 'b'), F('self.bModulatePitch', 'b')],
+          SOUND, words=5, ours='src/core/sound_nodes.cpp:SoundOscillator::at', note='the four numbers are given: they are drawn when the sound starts', title='USoundNodeOscillator::ParseNodes')
+
+
+def rising(v, r):
+    for a, b in ((4, 8), (12, 16)):
+        lo, hi = sorted((v[f'data+{a}'], v[f'data+{b}']), key=real)
+        v[f'data+{a}'], v[f'data+{b}'] = lo, hi
+
+
+node_case('sound_attenuation', 0xB7DD60, 0xB7E12B, 'SoundNodeAttenuation',
+          [HEARD[0], F('sound.CurrentHighFrequencyGain', 'f', 0, 1, far=False), F('data+0', 'i', choices=[0]), *[F(f'data+{n}', 'f', 0, hi, far=False) for n, hi in ((4, 1500), (8, 6000), (12, 1500), (16, 6000))],
+           F('sound.bAllowSpatialization', 'b', choices=[1, 1, 1, 0]), F('sound.CurrentUseSpatialization', 'i', choices=[0]), F('self.bAttenuate', 'b', choices=[1, 1, 0]), F('self.bSpatialize', 'b'), F('self.bAttenuateWithLowPassFilter', 'b', choices=[1, 1, 0]),
+           F('self.DistanceModel', 'y', 0, 4), F('self.dBAttenuationAtMax', 'f', -90, 0, far=False),
+           *[F(f'{o}+{n}', 'f', -2500, 2500, far=False) for o, at in (('sound.CurrentLocation', 0), ('listener', 4)) for n in (at, at + 4, at + 8)]],
+          [SOUND[0], ('sound.CurrentHighFrequencyGain', 'f')], words=5, refs={'sound.Listener': 'listener'}, blocks={'listener': 64}, shape=rising, stubs={0x1311720: Stub('pow', 0, lambda x, y: math.pow(x, y), 'x87')},
+          ignored={'sound.CurrentUseSpatialization': 'the leaf of the plan has it'}, ours='src/core/sound_nodes.cpp:SoundFalloff', note='the four radii are given: they are drawn when the sound starts', title='USoundNodeAttenuation::ParseNodes')

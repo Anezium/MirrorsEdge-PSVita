@@ -58,3 +58,7 @@ mall3_180	G_PlazaTemplates.M_PlazaWallPlates_01	0.220	not examined
 mall3_180	i_SubWay.SubWayRailingHand_01.M_SubwayRailingHand_01	0.169	not examined
 mall3_180	i_SubWay.SubWayPillarRound_01.MI_SubWayPillarRound_01_White	0.159	not examined
 mall3_180	i_SubWay.SubWayFlowerOrnament_01.M_SubWayFlowerOrnament_01	0.151	not examined
+r1_white	M_GenericDecals.Stains.MD_Stains_06	0.226	the black pipe under the stain is too light, 0.228 at the same pixels without the decal. The decal itself is right: its factor was read in the material of the PC on 25 December 2026.
+r1_white2	M_GenericDecals.Dirt.MD_ShoePrints_03	0.203	the concrete under the prints is too dark, 0.198 at the same pixels without the decal. The decal itself is right: its factor was read in the material of the PC on 25 December 2026.
+r1_slc	M_GenericDecals.Dirt.MD_RunningDirt_03	0.252	the bricks under the dirt are too dark, 0.247 at the same pixels without the decal. The decal itself is right: its factor was read in the material of the PC on 25 December 2026.
+st1_plaza	P_SP01.Decals.MD_SnowdenPlaza_02	0.170	the board under the letters is too light, 0.182 at the same pixels without the decal. The decal itself is right: its factor was read in the material of the PC on 25 December 2026.

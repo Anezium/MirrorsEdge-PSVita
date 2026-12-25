@@ -1,7 +1,8 @@
 # Every planned case of every test program, alone in its process, with the files of this release and --no-skip.
 # This step only runs them. gate.py judges the outputs against expected.tsv, which was written before the build.
 source $RECIPE/env.sh
-for l in sp01_z0/scene/characters sp01_z2/audio; do [ -e $T/$l ] || ln -s $O/$l $T/$l; done
+# The Edge gets the characters and the sound banks of this release. A link that an earlier stage left to its own bank goes.
+for l in sp01_z0/scene/characters sp01_z0/audio sp01_z2/audio; do [ ! -L $T/$l ] || rm $T/$l; ln -sT $O/$l $T/$l; done
 mkdir -p $WORK/char-root $WORK/campaign-root; ln -sfn $CAMPAIGN_PLAIN $WORK/campaign-root/plain; ln -sfn $T/game $WORK/campaign-root/game
 ln -sf $O/sp00/characters/* $WORK/char-root/; [ -e $O/sp00/characters/celeste-stand.van ] || ln -sfn $O/sp01b/characters/celeste-stand.van $WORK/char-root/
 rm -rf $S/ui; $S/lzo/me_cook_ui $D $S/ui > ui.log 2>&1 || { cat ui.log; exit 1; }

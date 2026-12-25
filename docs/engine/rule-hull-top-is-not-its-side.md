@@ -72,3 +72,5 @@ Plaza, seeds 1 to 5: no death, 16501 to 16556 frames.
   leans). `ATdPawn::stepUp` (0x012b7860) tries a step, refuses it, and scales the rest of the move by the remaining time
   a second time. Our code does the same as the PC there. Not compared with a recording of the PC game yet.
 - For another UE3 game: a wall run or a climb that lets go under the top of a wall is this rule.
+- A chapter cooked with its solids meets each hull as a whole ([a box meets the hulls of the package](rule-box-meets-hulls-of-the-package.md)).
+  This rule is left for collision that is built without a cook, and behind `ME_HULL_TRIANGLES`.

@@ -24,6 +24,7 @@
 #include "animtree.h"
 #include "audio_runtime.h"
 #include "config.h"
+#include "crowd.h"
 #include "matinee.h"
 #include "me_ai.h"
 #include "me_fade.h"
@@ -151,8 +152,6 @@ bool uses_stock_action_handler(const Object* op, GameProfile profile) {
         cls == "TdGame.SeqAct_TdSetPathLimits" ||
         cls == "TdGame.SeqAct_TdGiveFullReactionEnergy")
         return true;
-    if ((cls == "Engine.SeqAct_AttachToActor" || cls == "Engine.SeqAct_Teleport") &&
-        op->package && op->package->name() == "Tutorial_p") return true;
     if (cls == "AliceGame.SeqAct_ForceResetCamera" ||
         cls == "AliceGame.SeqAct_UpgradeHealth" ||
         cls == "AliceGame.SeqAct_JumpPadGrowing") return true;
@@ -412,6 +411,7 @@ const KClassFields& kismet_class(Class* cls) {
 // existing action dispatch and actor allocation order.
 uint8_t update_kind(Object* op) {
     const auto kind = kismet_class(op->cls).update_kind;
+    if (kind == KindCrowd && !crowd_on) return KindOther;
     if (kind == KindCrowd && op->package) {
         const auto& level = op->package->name();
         if (level.rfind("Edge_", 0) == 0 || level.rfind("Tutorial_", 0) == 0) return KindOther;
@@ -4091,6 +4091,7 @@ void Kismet::tick(float dt) {
         ticking_ = true;
         tick_sequences(dt);
     }
+    if (matinee_) matinee_->rest_movers();
     if (flush_requested_) flush_level_streaming();
     if (perf::on) {
         perf::rows[perf::kKismetFind].calls += perf::rows[perf::kFindProp].calls - find0;

@@ -230,10 +230,52 @@ const pcbench::Register sound_side("sound_side", [](Bench& b) {
         b.loose("child") = plan.leaves.empty() ? 0 : plan.leaves.size() > 1 ? 3 : plan.leaves[0].asset_key == waves[1].key() ? 2 : 1;
     };
 });
+const pcbench::Register sound_random("sound_random", [](Bench& b) {
+    return [&b] {
+        auto* node = b.object("self");
+        const auto* gains = static_cast<const float*>(apt::property(node, "Weights").as<ScriptArray>(PropKind::Array, {}).data);
+        const auto spent = [&](int n) -> uint32_t& { return b.loose("spent+" + std::to_string(4 * n)); };
+        const bool once = b.world.get_bool(node, "bRandomizeWithoutReplacement");
+        SoundRandomMemory memory;
+        std::vector<float> weights;
+        for (int n = 0; n < 5; ++n) memory.used.push_back(int(spent(n))), weights.push_back(gains[n]);
+        auto& count = *reinterpret_cast<int32_t*>(node->props + node->cls->find_prop(names().make("NumRandomUsed"))->offset);
+        memory.count = count;
+        const int pick = sound_random_child(weights, 5, once ? &memory : nullptr, float(int(b.loose("draw"))) / 32767.f);
+        auto* const* below = static_cast<Object* const*>(apt::property(node, "ChildNodes").as<ScriptArray>(PropKind::Array, {}).data);
+        b.loose("child") = below[pick] ? uint32_t(pick) + 1 : 0;
+        for (int n = 0; n < 5; ++n) spent(n) = uint32_t(memory.used[size_t(n)]);
+        count = memory.count;
+    };
+});
+const pcbench::Register sound_oscillator("sound_oscillator", [](Bench& b) {
+    return [&b] {
+        auto node = audio_node_info(b.object("self")).oscillator;
+        node.amplitude = b.number("data+4"), node.frequency = b.number("data+8"), node.offset = b.number("data+12"), node.center = b.number("data+16");
+        SoundLeafNodes nodes;
+        float high = 1.f;
+        nodes.oscillators = {node};
+        nodes.apply({}, b.world.get_float(b.object("sound"), "PlaybackTime"), 1.f, field(b, "sound", "CurrentVolume"), field(b, "sound", "CurrentPitch"), high);
+    };
+});
+const pcbench::Register sound_attenuation("sound_attenuation", [](Bench& b) {
+    return [&b] {
+        const auto node = audio_node_info(b.object("self"));
+        AudioPlan plan;
+        plan.leaves.resize(1);
+        auto& leaf = plan.leaves[0];
+        leaf.attenuate = node.attenuate, leaf.low_pass = node.low_pass, leaf.distance_model = node.distance_model, leaf.db_at_max = node.db_attenuation_at_max;
+        leaf.radius_min = b.number("data+4"), leaf.radius_max = b.number("data+8"), leaf.lpf_radius_min = b.number("data+12"), leaf.lpf_radius_max = b.number("data+16");
+        audio_plan_allow_spatialization(&plan, b.world.get_bool(b.object("sound"), "bAllowSpatialization"));
+        const double d = sound_distance(b.world.get_vec(b.object("sound"), "CurrentLocation"), {b.number("listener+4"), b.number("listener+8"), b.number("listener+12")});
+        field(b, "sound", "CurrentVolume") *= leaf.falloff().level(d);
+        field(b, "sound", "CurrentHighFrequencyGain") *= leaf.falloff().high(d);
+    };
+});
 const pcbench::Register sound_far("sound_far", [](Bench& b) {
     return [&b] {
         const Vec3 from = b.world.get_vec(b.object("sound"), "CurrentLocation");
-        const float distance = sound_distance(from, {b.number("listener+4"), b.number("listener+8"), b.number("listener+12")});
+        const float distance = float(sound_distance(from, {b.number("listener+4"), b.number("listener+8"), b.number("listener+12")}));
         if (b.world.get_bool(b.object("self"), "bAttenuate"))
             field(b, "sound", "CurrentVolume") *= sound_start_level(b.number("nearest"), b.number("farthest"), distance);
     };

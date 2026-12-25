@@ -1,3 +1,5 @@
+#include "component_time.h"
+#include "octree_order.h"
 #include "arrival_timing.h"
 #include "engine_clock.h"
 #include "activation_timing.h"
@@ -561,9 +563,11 @@ bool level_collision_identity(Linker& lk,const std::string& level,const std::str
     if (w.phase == LevelCollisionWalk::Graph) {
         // Change the algorithm name with collision parsing, math or eligibility.
         out->cost.traversal_us += wall_us()-begin;
-        text(key, format == 3 ? (level_has_terrain(lk, level) ? alc3::kTerrainAlgorithm : "level-collision-3") :
-                               "level-collision-1");
-        if (lk.profile() == GameProfile::MirrorsEdge) text(key, "pc-placed-components-2");
+        const bool me = lk.profile() == GameProfile::MirrorsEdge, terrain = format == 3 && level_has_terrain(lk, level);
+        text(key, format != 3 ? "level-collision-1" :
+                  me ? (terrain ? alc3::kSolidsTerrainAlgorithm : alc3::kSolidsAlgorithm) :
+                  terrain ? alc3::kTerrainAlgorithm : "level-collision-3");
+        if (me) text(key, "pc-placed-components-2");
         text(key,level);
         uint64_t n=0;Sha256 empty;Sha256Digest hash=empty.digest();
         if (!coalesced.empty() && !hashes->hash(coalesced,&n,&hash,out->cost,true)) return fail("cannot hash collision config");
@@ -740,8 +744,15 @@ bool CollisionGeometry::prepare_level_cooked(const std::string& path,
     if(!f && !image)return fail("file absent");
     if(image){if(image_bytes<header_size)return fail("image header");std::memcpy(h,image.get(),header_size);}
     if(!native_little() || (!image && collision_read(h,1,header_size,f.get())!=header_size) || std::memcmp(h,format==3 ? "ALC3" : "ALC1",4) ||
-       !alc3::valid_version(format, u32(h+4))) return fail("header/version");
-    const bool terrain = u32(h+4) == alc3::kTerrainVersion;
+       (!alc3::valid_version(format, u32(h+4)) && !(format == 3 && u32(h+4) == 5))) return fail("header/version");
+    if (format == 3 && (u32(h+4) == 5 || alc3::key_wants_solids(key) != (u32(h+4) == alc3::kSolidsVersion))) {
+        clear();
+        if (error) *error = "ALC3: this collision was cooked as version " + std::to_string(u32(h+4)) +
+            ", this program needs version " + (alc3::key_wants_solids(key) ? std::to_string(alc3::kSolidsVersion) : "3") +
+            ": cook the chapter again";
+        return false;
+    }
+    const bool terrain = u32(h+4) >= alc3::kTerrainVersion;  // or the solids, which say whether there is terrain
     const uint32_t total=u32(h+8),nk=u32(h+12),nv=u32(h+16),nt=u32(h+20),ng=u32(h+24),nn=u32(h+28);
     const uint64_t expected=uint64_t(header_size)+nk+uint64_t(nv)*12+uint64_t(ng)*20+
         (format==3 ? uint64_t(u32(h+136))*sizeof(alc3::Mesh)+uint64_t(u32(h+140))*sizeof(alc3::Triangle)+
@@ -888,6 +899,7 @@ bool CollisionGeometry::bind_level_cooked(Linker& lk,
     }
     if (deadline && i != start && step_watch.mark("groups") >= deadline) return true;
     if (!bind_instanced_movers(progress.instance, deadline)) return true;
+    read_actor_order(lk);
     progress.done = true;
     if(error)error->clear();return true;
 }
@@ -918,7 +930,7 @@ bool CollisionGeometry::same_triangles(const CollisionGeometry& other,std::strin
                     }
                 }
                 flat.triangle_vertices(id, want);
-                const uint32_t rank = alc3::rank_at(view.rank, in.rank + i);
+                const uint32_t rank = alc3::rank_at(view.rank, in.first_id + i);
                 if (std::memcmp(corners, want, sizeof want) || flat.order_data()[rank] != id ||
                     a.actor != b.actor || a.component != b.component || a.source != b.source ||
                     a.blocks != b.blocks || a.actor_collision != b.actor_collision ||
@@ -1160,6 +1172,8 @@ void LevelCollisionWorld::update_stats() {
     clear_windows();
     all_instanced_ = !levels_.empty() && std::all_of(levels_.begin(), levels_.end(),
         [](const Entry& entry) { return entry.geometry->is_instanced(); });
+    all_solids_ = all_instanced_ && std::all_of(levels_.begin(), levels_.end(),
+        [](const Entry& entry) { return entry.geometry->has_solids(); });
     stats_={};for(const auto& e:levels_){const auto& s=e.geometry->stats();
 #define SUM(n) stats_.n+=s.n;
     COUNTERS(SUM) STORAGE(SUM)
@@ -1223,23 +1237,108 @@ const LevelCollisionWorld::TraceWindow* LevelCollisionWorld::nearby(
     return &win;
 }
 
+bool LevelCollisionWorld::component_sweeps() const {
+    return all_solids_ && !first_contact_slow && !hull_triangles && !bsp_triangles;
+}
+
+size_t LevelCollisionWorld::first_in_octree(const std::vector<CollisionHit>& hits, const Vec3& a, const Vec3& b,
+                                            const Vec3& extent) const {
+    std::vector<OctreeThing> things;
+    for (const auto& hit : hits) {
+        // One that no level knows by its placement went in last.
+        const Vec3& p = hit.location;
+        OctreeThing thing{{p.x - extent.x, p.y - extent.y, p.z - extent.z}, {p.x + extent.x, p.y + extent.y, p.z + extent.z}, UINT64_MAX, true};
+        for (size_t i = 0; i < levels_.size(); ++i)
+            if (levels_[i].geometry->octree_thing(hit.component, &thing)) {
+                thing.order |= uint64_t(i) << 32;
+                break;
+            }
+        things.push_back(thing);
+    }
+    return amr::first_in_octree(things, a, b, extent, [&](const Vec3& lo, const Vec3& hi, size_t enough) {
+        size_t count = 0;
+        for (const auto& level : levels_)
+            if ((count += level.geometry->count_touching(lo, hi, enough - count)) >= enough) break;
+        return count;
+    });
+}
+
+// UWorld::MultiLineCheck 0x00c10f70: the BSP of all levels first. What it leaves of the line, and five units, is what the
+// other things are asked. The times of both are those of the whole line.
+CollisionHit LevelCollisionWorld::first_contact(const Vec3& a, const Vec3& b, const Vec3& extent, const Object* only, float min_z,
+                                                bool cull, SweepContact contact, const LineTraceQuery& query) const {
+    auto part = query;
+    part.part = LineTraceQuery::Part::Bsp;
+    auto bsp = trace(a, b, extent, only, min_z, cull, contact, nullptr, &part);
+    Vec3 end = b;
+    float rest = 1.f;
+    if (bsp.hit) {
+        me_trace::component_contact(bsp, a, b, extent);
+        if (query.first_found) {  // 0x00c11330
+            bsp.component_time = true;
+            return bsp;
+        }
+        rest = rest_of_line(a, bsp);
+        end = {a.x + (b.x - a.x) * rest, a.y + (b.y - a.y) * rest, a.z + (b.z - a.z) * rest};
+    }
+    CollisionHit first;
+    if (double(rest) > 1e-8) {
+        part.part = LineTraceQuery::Part::Things;
+        std::vector<CollisionHit> hits;
+        if (query.first_found) part.hits = &hits;
+        first = trace(a, end, extent, only, min_z, cull, contact, nullptr, &part);
+        if (hits.size() > 1) first = hits[first_in_octree(hits, a, end, extent)];
+        if (first.hit) {
+            me_trace::component_contact(first, a, end, extent);
+            first.time *= rest;
+        }
+    }
+    if (bsp.hit && (!first.hit || bsp.time < first.time)) first = bsp;
+    first.component_time = first.hit;
+    return first;
+}
+
 CollisionHit LevelCollisionWorld::trace(const Vec3& a,const Vec3& b,const Vec3& extent,
                                         const Object* only,float min_z,bool cull,
                                         SweepContact contact, const Vec3* requested_delta,
                                         const LineTraceQuery* query) const {
+    const auto part = query ? query->part : LineTraceQuery::Part::All;
+    if (query && query->past_end && part == LineTraceQuery::Part::All && !query->hits && min_z <= -2.f && component_sweeps() &&
+        (a.x != b.x || a.y != b.y || a.z != b.z))
+        return first_contact(a, b, extent, only, min_z, cull, contact, *query);
     AMR_COUNT_WORK(++(extent.x || extent.y || extent.z ? n->boxes : n->rays)[int(contact)]);
     perf::RootZone<perf::RootCollision> root;
     perf::Zone zone(perf::kCollision);
     CollisionHit best;
+    const Vec3 line{b.x-a.x, b.y-a.y, b.z-a.z};
+    const ComponentTimes times(part == LineTraceQuery::Part::All ? Vec3{1, 0, 0} : line, !extent.x && !extent.y && !extent.z);
+    const auto time_of = [&](const CollisionHit& h) {
+        return part == LineTraceQuery::Part::All ? h.time : times.of(h.time, h.source);
+    };
     auto visit = [&](const CollisionGeometry& geometry, size_t base, const uint32_t* list, size_t count) {
         const auto hit = geometry.trace_level(a, b, extent, only, min_z, cull, contact, requested_delta,
                                               query, list, count, list ? projections_.get() : nullptr);
-        if (hit.hit && (!best.hit || hit.time < best.time)) {
+        if (hit.hit && (!best.hit || time_of(hit) < time_of(best))) {
             best = hit;
             if (best.triangle >= 0) best.triangle += int32_t(base);
         }
     };
-    if (all_instanced_ && !visiting_window_ && !only && !(query && query->hits)) {
+    const bool ray = std::fabs(extent.x) + std::fabs(extent.y) + std::fabs(extent.z) < 1e-6f;
+    if (part == LineTraceQuery::Part::Bsp && !check_parts_slow && !only && (ray ? !ray_triangles : contact != SweepContact::Clearance)) {
+        // Only the trees answer (query_instanced), and few levels have theirs near. The margin is that of bsp_box or more.
+        const float more = 1.f + .1f * std::sqrt(line.x * line.x + line.y * line.y + line.z * line.z);
+        const Vec3 reach{extent.x + more, extent.y + more, extent.z + more};
+        const Vec3 lo{std::min(a.x, b.x) - reach.x, std::min(a.y, b.y) - reach.y, std::min(a.z, b.z) - reach.z};
+        const Vec3 hi{std::max(a.x, b.x) + reach.x, std::max(a.y, b.y) + reach.y, std::max(a.z, b.z) + reach.z};
+        size_t base = 0;
+        for (const auto& e : levels_) {
+            if (e.geometry->near_tree(lo, hi)) visit(*e.geometry, base, nullptr, 0);
+            base += e.geometry->triangle_count();
+        }
+        return best;
+    }
+    // A check that takes the first found (first_contact) collects one contact of each thing and orders them itself.
+    if (all_instanced_ && !visiting_window_ && !only && !(query && query->hits && (!query->first_found || check_parts_slow))) {
         const Vec3 d = requested_delta ? *requested_delta : Vec3{b.x-a.x, b.y-a.y, b.z-a.z};
         if (const auto* win = nearby(a, d, extent)) {
             // A live actor filter may perform another trace.
@@ -1269,7 +1368,18 @@ CollisionHit LevelCollisionWorld::trace(const Vec3& a,const Vec3& b,const Vec3& 
                 static thread_local Audit audit;
                 ++audit.casts;
                 // The guard forces full traversal, including levels absent from the window.
-                const auto ref = trace(a,b,extent,only,min_z,cull,contact,requested_delta,query);
+                std::vector<CollisionHit> all;
+                LineTraceQuery again = query ? *query : LineTraceQuery{};
+                if (again.hits) again.hits = &all;
+                const auto ref = trace(a,b,extent,only,min_z,cull,contact,requested_delta,query ? &again : nullptr);
+                if (again.hits) {
+                    const auto& got = *query->hits;
+                    bool same = all.size() == got.size();
+                    for (size_t i = 0; same && i < all.size(); ++i)
+                        same = all[i].component == got[i].component && all[i].time == got[i].time && all[i].source == got[i].source &&
+                               !std::memcmp(&all[i].normal, &got[i].normal, sizeof(Vec3));
+                    if (!same) throw std::logic_error("clipped collision window changed the contacts that were found");
+                }
                 if (ref.hit != best.hit || ref.triangle != best.triangle || ref.mesh_triangle != best.mesh_triangle ||
                     ref.actor != best.actor || ref.component != best.component || ref.source != best.source ||
                     ref.time != best.time || ref.depth != best.depth ||
@@ -1300,6 +1410,16 @@ bool LevelCollisionWorld::replace_static_mesh(Linker& lk, Object* component) {
     return true; // The level has no baked collider to replace.
 }
 
+bool LevelCollisionWorld::component_box(const Object* component, Vec3* low, Vec3* high) const {
+    for (const auto& e : levels_)
+        if (e.geometry->component_box(component, low, high)) return true;
+    return false;
+}
+bool LevelCollisionWorld::overlaps_component(const Object* component, const Vec3& at, const Vec3& extent) const {
+    for (const auto& e : levels_)
+        if (e.geometry->overlaps_component(component, at, extent)) return true;
+    return false;
+}
 bool LevelCollisionWorld::point_check(const Vec3& at,const Vec3& extent,CollisionHit* out,bool complex,
                                       const CollisionActorFilter* filter) const {
     AMR_COUNT_WORK(++n->overlaps);

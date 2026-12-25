@@ -2,6 +2,7 @@
 #include "automation/me_route.h"
 #include "me_census.h"
 #include "me_route_events.h"
+#include "me_tutorial_run.h"
 #include "me_route_jitter.h"
 #include "me_route_men.h"
 #include "me_host_audio.h"
@@ -607,6 +608,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     if (w.kismet()) for (const auto& cls : w.kismet()->stops())
         for (const auto& reason : cls.second) std::fprintf(stderr,"stop %d %s %s\n",
             reason.second,cls.first.c_str(),reason.first.c_str());
+    if (const auto line = report.left_out_line(); !line.empty()) std::fprintf(stderr,"%s\n",line.c_str());
     if (!player.failure.empty()) std::fprintf(stderr,"%s\n",player.failure.c_str());
     for (const auto& name : report.moved) std::fprintf(stderr,"moved %s\n",name.c_str());
     if (snapshot) std::fprintf(stderr,"mover bindings: full syncs %llu, searched by path %llu, path entries forced %llu\n",
@@ -649,6 +651,10 @@ int main(int argc, char** argv) try {
     route::Window window;
     const auto steps = route::read(file, &window);
     if (chapter.empty()) chapter = window.chapter;
+    if (chapter == "SP00") {
+        if (window.frames || argc == 8) throw std::runtime_error("the training has no window and no Continue");
+        return run_tutorial(argv[1],argv[2],steps,argv[4],argc == 6 ? argv[5] : steps.front().name);
+    }
     if (window.frames) {
         if (argc != 5) throw std::runtime_error("window already specifies a checkpoint");
         report_left_open();

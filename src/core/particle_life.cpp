@@ -24,6 +24,7 @@
 #include "package.h"
 #include "particle_collision.h"
 #include "particle_cylinder.h"
+#include "particle_kill_box.h"
 #include "particle_program.h"
 #include "particle_source.h"
 #include "ue_math.h"
@@ -1627,13 +1628,8 @@ void ParticleLife::birth(Record& r, size_t slot, float spawn_time, float interpo
         }
         case Kind::Sphere: case Kind::Cylinder: {
             const Vec3 center = m.value.value(e.time, rng, params);
+            Vec3 dir = primitive_direction(m.axes, rng);
             const float radius = m.extra.scalar(e.time, rng, params);
-            auto axis = [&](unsigned k) {
-                const bool pos = (m.axes & (1u << (k * 2))) != 0, neg = (m.axes & (2u << (k * 2))) != 0;
-                const float u = rng.draw();
-                return pos && neg ? u * 2.f - 1.f : pos ? u : neg ? -u : 0.f;
-            };
-            Vec3 dir{axis(0), axis(1), axis(2)};
             Vec3 offset;
             if (m.kind == Kind::Sphere) {
                 if (m.flag1 || dot(dir, dir) > 1.f) dir = safe_normal(dir);
@@ -1756,6 +1752,15 @@ void ParticleLife::spatial_update(Record& r, size_t slot, float dt) {
                 const Vec3 at = lod.local ? r.pose.normal(e.live[k].location) : e.live[k].location;
                 if (!killed_by_height(at.z, height, m.flag1)) continue;
                 e.remove(k);
+            }
+            break;
+        }
+        case Kind::KillBox: {
+            Vec3 low = m.value.value(e.time, rng, params), high = m.extra.value(e.time, rng, params);
+            if (!m.flag2) low = add(low, r.pose.origin), high = add(high, r.pose.origin);
+            for (size_t k = e.live.size(); k-- > 0;) {
+                const Vec3 at = lod.local ? r.pose.normal(e.live[k].location) : e.live[k].location;
+                if (box_kills(at, low, high, m.flag1)) e.remove(k);
             }
             break;
         }

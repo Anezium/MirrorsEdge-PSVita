@@ -1,5 +1,5 @@
 """The functions under the bench. Addresses, field names and thresholds only."""
-from bench import Case, F, bits, real
+from bench import Case, F, bits, our_sines, real
 from pcfn import BenchFailure, Stub
 import hulls
 import math, pathlib, struct
@@ -1063,12 +1063,12 @@ def spot(v, key):
     return [real(v[f'{key}.Location+{4 * k}']) for k in range(3)]
 
 
-def box_of(v, held):
+def box_of(v, held, nodes=NODES, links=LINKS):
     """00FA1520: the box of a node, or the box of a link."""
-    if held in NODES:
+    if held in nodes:
         at, half = spot(v, held), (real(v[f'c{held}.CollisionRadius']),) * 2 + (real(v[f'c{held}.CollisionHeight']),)
         return [at[k] - half[k] for k in range(3)], [at[k] + half[k] for k in range(3)]
-    a, b = LINKS[held]
+    a, b = links[held]
     p, q = spot(v, a), spot(v, b)
     way = [q[k] - p[k] for k in range(3)]
     length = math.sqrt(sum(x * x for x in way))
@@ -1080,13 +1080,13 @@ def box_of(v, held):
     return [min(p[k], q[k]) - wide[k] for k in range(2)] + [low], [max(p[k], q[k]) + wide[k] for k in range(2)] + [high]
 
 
-def one_cell(m):
+def one_cell(m, cell=HELD, nodes=NODES, links=LINKS):
     """The octree of the PC with one cell, and a memory for its answers."""
     v, at, held = m.log['values'], m.spans_by_label['octree'], []
-    for h in HELD:
-        box = box_of(v, h)
+    for h in cell:
+        box = box_of(v, h, nodes, links)
         if box:
-            m.uc.mem_write(m.spans_by_label['held_' + h], struct.pack('<6f', *box[0], *box[1]) + bytes(20) + struct.pack('<2I', m.objects[h], 1 if h in NODES else 2))
+            m.uc.mem_write(m.spans_by_label['held_' + h], struct.pack('<6f', *box[0], *box[1]) + bytes(20) + struct.pack('<2I', m.objects[h], 1 if h in nodes else 2))
             held.append(m.spans_by_label['held_' + h])
     # the octree -> its root cell: no children, the entries. Then the memory manager: grow, free.
     m.uc.mem_write(at, struct.pack('<4I', at + 4, 0, at + 0x40, len(held)) + struct.pack('<5I', at + 0x14, 0, 0, 0x40ADD0, 0x404320))
@@ -1651,6 +1651,8 @@ import cases_walk  # noqa: E402  how the pawns move
 CASES += cases_walk.CASES
 import cases_masks  # noqa: E402  masks of bones, rotations in a clip
 CASES += cases_masks.CASES
+import cases_movers  # noqa: E402  movers that push a pawn
+CASES += cases_movers.CASES
 import cases_anim  # noqa: E402  the nodes of the animation trees
 CASES += list(cases_anim.CASES)
 import cases_nodes  # noqa: E402  nodes, bone controls, sequence actions, sounds and HUD effects
@@ -1659,6 +1661,8 @@ import cases_kismet
 CASES += cases_kismet.CASES
 import cases_particles  # noqa: E402  particles that meet the world
 CASES += cases_particles.CASES
+import cases_crowd  # noqa: E402  the pedestrians
+CASES += cases_crowd.CASES
 import cases_writer  # noqa: E402  the weapon, the flinch, the scripted sounds, how far a guard fights
 CASES += cases_writer.CASES
 import controller_cases  # the controller of the policemen, the legs of a route, the groups of cover
@@ -1774,8 +1778,10 @@ case('arm_strength', 0x1222D50, 0x1222E1B, 'src/core/animtree.cpp:tick_arms', {'
 case('arm_way', 0x12220C0, 0x12221F4, 'src/core/animtree.cpp:arm_aim', {'self': 'TdSkelControlAim1p', 'pawn': 'TdPlayerPawn', 'view': 'TdPlayerController', 'neck': 'TdSwanNeck'},
      [*[F(f'{o}.Rotation+{4 * k}', 'i', -70000, 70000) for o in ('view', 'pawn') for k in range(3)], *[F(f'pawn.PlayerCameraRotation+{4 * k}', 'i', -70000, 70000) for k in range(3)], *axes('neck.Translation', -60, 60, far=False),
       F('self.AimingType', 'y', choices=[2, 3])], [('self.BoneRotation+0', 'i'), ('self.BoneRotation+8', 'i'), *[(f'self.BoneTranslation+{4 * k}', 'f') for k in range(3)]], title='UTdSkelControlAim1p::UpdateTransformation', args=['&pawn'], host_args=[],
-     refs={'pawn.Controller': 'view', 'pawn.SwanNeck1p': 'neck'}, code=[(0xEEDC30, 0xEEDC93), (0x11B3A00, 0x11B3A57), (0x4A0D70, 0x4A0F10)], tables={SINES: SINE_TABLE}, near={f'self.BoneTranslation+{4 * k}': 4e-5 for k in range(3)},
+     refs={'pawn.Controller': 'view', 'pawn.SwanNeck1p': 'neck'}, code=[(0xEEDC30, 0xEEDC93), (0x11B3A00, 0x11B3A57), (0x4A0D70, 0x4A0F10)], tables={SINES: our_sines},
      ignored={'self.BoneRotationSpace': 'always the space of the component, as ours', 'self.BoneTranslationSpace': 'always the space of the world, as ours'})
+import cases_sight  # what a script sees around a place
+CASES += cases_sight.CASES
 
 
 # Which actors touch. The box of the first comes from its cylinder, as in the game.

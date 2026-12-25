@@ -1,6 +1,7 @@
 #pragma once
 
 // ALC3 disk records and host-only cook input. All disk references are indices.
+#include "bsp_check.h"
 #include "collision.h"
 #include <algorithm>
 #include <array>
@@ -19,9 +20,16 @@ namespace alc3 {
 constexpr uint32_t kHeader = 160;
 constexpr uint32_t kTerrainVersion = 4;
 constexpr const char* kTerrainAlgorithm = "level-collision-3-terrain-1";
+// The levels of Mirror's Edge also carry the solids that the PC checks a box against: SolidCounts and its arrays.
+// Version 6 adds the materials: MeshMaterials and the three fields that point at them. Version 5 had the solids only.
+constexpr uint32_t kSolidsVersion = 6;
+constexpr const char* kSolidsAlgorithm = "level-collision-6";
+constexpr const char* kSolidsTerrainAlgorithm = "level-collision-6-terrain-1";
 inline bool valid_version(unsigned format, uint32_t version) {
-    return version == format || (format == 3 && version == kTerrainVersion);
+    return version == format || (format == 3 && (version == kTerrainVersion || version == kSolidsVersion));
 }
+// The key says which version its image must have.
+bool key_wants_solids(const std::vector<uint8_t>& key);
 constexpr uint32_t kCornerHashOffset = 120;
 constexpr uint32_t kCountShift = 29;
 constexpr uint32_t kIndexMask = (1u << kCountShift) - 1;
@@ -37,7 +45,8 @@ struct Node {
     uint32_t index() const { return link & kIndexMask; }
     uint32_t count() const { return link >> kCountShift; }
 };
-struct Triangle { uint16_t vertex[3], ordinal; uint8_t source, reserved; };
+// `section`: the element of the mesh that a kDOP triangle belongs to, 0 for the others.
+struct Triangle { uint16_t vertex[3], ordinal; uint8_t source, section; };
 struct Mesh {
     uint8_t hash[16];
     uint32_t vertex, vertices, triangle, triangles, node, nodes;
@@ -46,7 +55,8 @@ struct Instance {
     Box box;
     float matrix[12];
     Vec3 scale;
-    uint32_t mesh_flags, first_id, rank;
+    uint32_t mesh_flags, first_id;  // first_id: also the place of its first rank
+    uint32_t materials;             // word in the material lists, kNoGroup without one. Before version 6 a second first_id
     uint32_t groups[kSources];
     bool identity() const { return (mesh_flags & kIdentity) != 0; }
     uint32_t mesh() const { return mesh_flags & ~kIdentity; }
@@ -95,11 +105,72 @@ inline uint32_t rank_at(const uint8_t* ranks, uint32_t i) {
     return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16;
 }
 
-struct LocalTriangle { Vec3 p[3]; CollisionSource source; };
+// What a mesh of the package wears by itself: references of that package, as its file has them. The live component may
+// override each of them. The first list of a level is that of its BSP (mesh -1), which the nodes point into.
+struct MeshMaterials {
+    static constexpr uint32_t kMost = 255;
+    int32_t mesh, body;  // the export of the StaticMesh and its RB_BodySetup
+    uint32_t count;      // of the elements of its first level of detail; their references follow
+    const int32_t* list() const { return reinterpret_cast<const int32_t*>(this + 1); }
+};
+static_assert(sizeof(MeshMaterials) == 12, "ALC3 materials disk ABI");
+
+struct SolidCounts {
+    enum : uint32_t { RootOutside = 1, Terrain = 2 };
+    uint32_t bytes, flags;  // bytes: of the whole section
+    uint32_t nodes, leaves, planes, hulls, vectors, triangles;
+    // For the report of a cook. The first is of placements whose triangles are baked, or whose hulls could not be read:
+    // they have none here and are checked by triangle.
+    uint32_t placements_without_hulls, hulls_without_triangle;
+    uint32_t material_words;  // of all lists
+};
+// Node of the level BSP. Children and coplanar: -1 none.
+struct BspNode {
+    BspPlane plane;
+    int16_t child[2], coplanar, leaf;  // behind and in front of the plane; the hull of the solid leaf below, -1 none
+    uint32_t triangles;                // id of the first in the level, count above bit 24
+    uint16_t material;                 // in the list of the BSP
+    uint8_t vertices, flags;
+    bool divides() const { return vertices && !(flags & 0x21); }  // solid behind, open in front (PC 0x00f0b460)
+};
+struct BspLeaf { Box box; uint32_t first, count; };  // in the list of planes
+constexpr uint16_t kTurned = 0x8000;                 // plane of a leaf: a node, with this bit its other side
+struct MeshHulls { uint32_t first, count; };
+// One ConvexElem of a body or a brush, with the numbers of the package. Points, faces and edges follow each other in
+// the vectors. When a mesh has hulls it has all of them.
+struct Hull {
+    Box box;
+    uint32_t vectors, triangle;  // the first of each
+    uint16_t points, faces, edges, triangles;
+    uint8_t source, reserved[3];
+};
+static_assert(sizeof(SolidCounts) == 44 && sizeof(BspNode) == 32 && sizeof(BspLeaf) == 32 && sizeof(Hull) == 44,
+              "ALC3 solids disk ABI");
+
+struct LocalHull {
+    Box box;
+    std::vector<Vec3> points, faces, edges;
+    std::vector<std::array<int32_t, 3>> sides;  // FaceTriData
+    std::vector<uint32_t> triangles;            // of the mesh
+    CollisionSource source;
+    bool flat = false;  // it has no planes
+};
+// Every ConvexElem in the aggregate `property` of a BodySetup or a BrushComponent, then every BoxElem of a
+// mesh. False when one cannot be read.
+bool read_hulls(const Object* holder, const char* property, CollisionSource source, std::vector<LocalHull>* out);
+struct HullLists {
+    std::vector<Hull> hulls;
+    std::vector<Vec3> vectors;
+    std::vector<uint16_t> triangles;
+    bool add(const LocalHull& hull);  // false: more than the counts can say
+};
+
+struct LocalTriangle { Vec3 p[3]; CollisionSource source; uint8_t section = 0; };
 struct Placement {
     uint32_t first_id, count, local_mesh;
     float matrix[12];
     Vec3 scale;
+    uint32_t materials = UINT32_MAX;  // of Cook::materials
 };
 // Full-resolution cooked component grid, split into small tiles for world
 // broad phase. Two bits per cell (hole and diagonal), and either uint16
@@ -140,9 +211,21 @@ struct TerrainInput {
     std::vector<uint8_t> data;
 };
 
+struct SolidsInput {
+    bool root_outside = false;
+    std::vector<BspNode> nodes;
+    std::vector<BspLeaf> leaves;
+    std::vector<uint16_t> planes;
+    std::vector<int32_t> materials;  // references of the level
+    uint32_t placements_without_hulls = 0;
+};
+
 struct Cook {
     std::vector<std::vector<LocalTriangle>> meshes;
+    std::vector<std::vector<LocalHull>> hulls;  // of the mesh with the same index
+    SolidsInput solids;
     std::vector<Placement> placements;
+    std::vector<std::vector<int32_t>> materials;  // the words of a MeshMaterials each
     TerrainInput terrain;
 };
 
@@ -238,6 +321,17 @@ struct View {
     const TerrainTile* tiles = nullptr;
     const uint8_t* terrain_data = nullptr;
     uint32_t tile_count = 0;
+    const SolidCounts* solids = nullptr;  // null: an image without the section
+    const BspNode* bsp_nodes = nullptr;
+    const BspLeaf* bsp_leaves = nullptr;
+    const uint16_t* bsp_planes = nullptr;
+    const MeshHulls* mesh_hulls = nullptr;
+    const Hull* hulls = nullptr;
+    const Vec3* hull_vectors = nullptr;
+    const uint16_t* hull_triangles = nullptr;
+    const int32_t* materials = nullptr;  // the lists
+    Box bsp_box{};                  // around all leaf hulls
+    uint32_t bsp_group = kNoGroup;  // of the triangles of the level BSP
 };
 } // namespace alc3
 

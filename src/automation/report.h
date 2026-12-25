@@ -27,17 +27,24 @@ struct Report {
     int actors = 0, enemies = 0, scripts = 0, natives = 0, actions = 0, streaming = 0;
     // Count fallback diagnostics separately from missing implementations.
     std::map<std::string,int> dispatched;
+    std::set<std::string> left_out;  // actions that the engine skips by decision
+    std::map<std::string,int> left_out_seen;
     int handled_actions = 0, missing_draws = -1;
     // Sweeps of a pawn that end deeper in a hull, or that a hull stops although the way out is free (tools/hull_watch.h).
     int hull_sinks = -1, hull_held = -1;
     void action_counts(const std::map<std::string,std::map<std::string,int>>& stops) {
         actions = handled_actions = 0;
+        left_out_seen.clear();
         for (const auto& entry : stops) {
             int raw = 0, latent = 0;
             for (const auto& reason : entry.second) {
                 if (reason.first == "action " + entry.first + " is not simulated") raw += reason.second;
                 if (reason.first == "latent action needs a system this runtime does not have")
                     latent += reason.second;
+            }
+            if (left_out.count(entry.first)) {
+                if (const int seen = std::max(raw,latent)) left_out_seen[entry.first] = seen;
+                continue;
             }
             // One activation can take both fallbacks. An unimplemented latent
             // update still fails even if the activation itself was handled.
@@ -46,6 +53,17 @@ struct Report {
             handled_actions += covered;
             actions += std::max(raw-covered,latent);
         }
+    }
+    // The pedestrians are off by default (core/crowd.h). Only then their spawners do not fail a route, and the end of the
+    // route says so.
+    static constexpr const char* kCrowdSpawner = "TdGame.SeqAct_TdCrowdSpawner";
+    void crowd(bool on) { if (!on) left_out.insert(kCrowdSpawner); }
+    std::string left_out_line() const {
+        std::string line;
+        for (const auto& [name, times] : left_out_seen)
+            line += (line.empty() ? "left out: " : ", ") + std::string(name == kCrowdSpawner ? "crowd off, " : "") + name + " " +
+                    std::to_string(times);
+        return line;
     }
     int order = 0, frame = 0, zone = -1, hz;
     bool was_dead = false;

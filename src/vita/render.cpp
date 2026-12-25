@@ -780,7 +780,7 @@ bool Renderer::create_pipelines(LogFn log) {
         if (independent && table && (!create_fade_shader(log) || !create_death_shader(log))) return false;
         if (independent && table && speed_blur && scene_target_) create_speed_blur(log);
         if (independent && table && (sun_haze || bloom)) create_light_pass(log);
-        if (independent && table && hit_pictures) create_hit_pass(log);
+        if (independent && table && (hit_pictures || near_focus)) create_hit_pass(log);
 #endif
     }
     const SceGxmProgramParameter* lit_pos =
@@ -4612,6 +4612,12 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
     }
 
+    // Bodies with the opaque class, shadows with the blended one. Legacy submission has one pass for both.
+    if (!crowd_groups_.empty()) {
+        if (!hsr_opaque_ || material_pass == 0) draw_crowd(wvp, 0);
+        if (!hsr_opaque_ || material_pass == 2) draw_crowd(wvp, 1);
+    }
+
     } // material class passes
 
     if (contact && contact_vertices_) draw_contacts(*contact, wvp);
@@ -4854,6 +4860,7 @@ void Renderer::shutdown() {
     ui_vertices_[0] = ui_vertices_[1] = nullptr;
     ui_indices_ = clear_indices_ = nullptr;
     reset_character();
+    reset_crowd();
     for (auto& program : particle_programs_) std::free(program.data);
     free_block(&particle_ring_);
     free_block(&particle_indices_);

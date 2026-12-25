@@ -159,6 +159,8 @@ void tick_actor_collision(World& world, Object* pawn);
 // FarMoveActor uses destination queries and does not generate swept move hits.
 bool actor_destination_encroached(World& world, Object* actor, const Vec3& destination);
 bool actor_is_based_on(Object* actor, const Object* base);
+// AActor::IsBlockedBy (PC 0x00b91db0): `actor` with this component stops `source`.
+bool actor_blocked_by(Object* source, Object* actor, Object* component);
 bool retail_move_blocker(const Object* mover, Object* actor, Object* component);
 void actor_clear_collision_touches(World& world, Object* actor);
 void actor_refresh_collision_components(Object* actor);
@@ -246,6 +248,10 @@ bool volume_contains_point(World& world, Object* volume, Vec3 point);
 // ranges) and by SeqEvent_Used.
 std::vector<Object*> overlapping_actors(World& world, Object* self, Class* base, float radius,
                                         const Vec3* loc, bool ignore_hidden);
+// AActor::execVisibleCollidingActors (00EF0C50), the test of one actor that the radius gave: a line from the place to
+// the middle of the box around what collides of it meets nothing of the world and no mover, or meets that actor.
+bool colliding_actor_in_sight(World& world, Object* self, Object* actor, const Class* base, Vec3 from,
+                              bool ignore_hidden);
 
 // SeqAct_CauseDamageRadial, 0x00e2a7a0: what one centre does to the actors around it.
 struct RadialHit {

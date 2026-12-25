@@ -391,16 +391,16 @@ class Machine:
             self.uc.mem_write(at, bytes((b,)))
         self.written.clear()
 
-    def run(self, this, args, kind, start=None):
+    def run(self, this, args, kind, start=None, eax=0xDEAD0001):
         """One call. `args` are 32-bit words, `kind` the return: 'f' (ST0), 'xmm0', 'i' (EAX) or None. `start` is another
-        function, of `code`, that runs on what the first one left."""
+        function, of `code`, that runs on what the first one left. `eax`: a function of the compiler can take an argument there."""
         uc = self.uc
         if self.written and not start:
             raise BenchFailure('restore() was not called after the last run')
         self.fail = self.last = None
         esp = STACK + STACK_SIZE - 0x1000
         uc.mem_write(esp, struct.pack(f'<{1 + len(args)}I', STOP, *args))
-        for r, v in (('ESP', esp), ('ECX', this), ('EAX', 0xDEAD0001), ('EDX', 0xDEAD0002), ('EBX', 0xDEAD0003),
+        for r, v in (('ESP', esp), ('ECX', this), ('EAX', eax), ('EDX', 0xDEAD0002), ('EBX', 0xDEAD0003),
                      ('ESI', 0xDEAD0004), ('EDI', 0xDEAD0005), ('EBP', 0xDEAD0006), ('EFLAGS', 0x202)):
             uc.reg_write(getattr(ux, 'UC_X86_REG_' + r), v)
         uc.reg_write(ux.UC_X86_REG_FPSW, 0)

@@ -34,6 +34,21 @@ struct SoundSlowMotion {
     float at(float dilation) const;  // the curves of sound_curve in single precision, as this node has its own copy of them
 };
 
+// USoundNodeOscillator 00B7E2E0: the level swings around a center while the sound plays.
+struct SoundOscillator {
+    bool volume = false, pitch = false;
+    float amplitude = 0.f, frequency = 0.f, offset = 0.f, center = 0.f;  // drawn when the sound starts
+    float at(float played) const;
+};
+
+// USoundNodeRandom 00B7EF20. `once`: a child that has played waits until all the others have.
+struct SoundRandomMemory {
+    std::vector<int32_t> used;
+    int32_t count = 0;
+};
+// `draw` from 0 to 1. The number of a child, also of an empty one.
+int sound_random_child(const std::vector<float>& weights, size_t children, SoundRandomMemory* once, float draw);
+
 // UTdSoundNodeRelativePosition 0122B8F0: the sound is beside its actor, or beside the eyes of its actor.
 struct SoundPlace {
     bool once = false, eyes = false;
@@ -84,8 +99,20 @@ public:
 };
 
 // UTdSoundNodeAttenuation 0122B057: a straight fall over the distance at the start.
-float sound_distance(Vec3 from, Vec3 to);
+double sound_distance(Vec3 from, Vec3 to);
 float sound_start_level(float nearest, float farthest, float distance);
+
+// USoundNodeAttenuation 00B7DD60: how loud a sound is at a distance, and how much of its high tones is left. Several of
+// these nodes over one wave multiply.
+struct SoundFalloff {
+    bool attenuate = false;
+    float radius_min = 0.f, radius_max = 0.f, db_at_max = 0.f;
+    int model = 0;  // linear, logarithmic, inverse, reverse logarithmic, natural
+    bool low_pass = false;
+    float lpf_radius_min = 0.f, lpf_radius_max = 0.f;
+    double level(double distance) const;
+    float high(double distance) const;
+};
 
 // What the nodes on the way to one wave do to it while it plays.
 struct SoundLeafNodes {
@@ -94,8 +121,11 @@ struct SoundLeafNodes {
     std::vector<SoundEnvelope> envelopes;
     std::vector<float> envelope_seconds;
     std::vector<SoundSlowMotion> slow;
+    std::vector<SoundOscillator> oscillators;
     std::optional<SoundPlace> place;
-    bool empty() const { return groups.empty() && !no_group && envelopes.empty() && slow.empty() && !place; }
+    bool empty() const {
+        return groups.empty() && !no_group && envelopes.empty() && slow.empty() && oscillators.empty() && !place;
+    }
     void apply(const SoundMixGroups& mix, float played, float dilation, float& volume, float& pitch, float& high) const;
 };
 

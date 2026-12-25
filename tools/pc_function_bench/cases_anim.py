@@ -1,7 +1,7 @@
 """The nodes of the animation trees. Addresses, field names and thresholds only."""
 import math
 import struct
-from bench import Case, F, bits, our_sines, real
+from bench import Case, F, bits, real
 from pcfn import BenchFailure, Stub
 
 CASES = []
@@ -241,6 +241,15 @@ case('scale_play_rate', *RATE[0], 'src/core/animtree.cpp:3824', {'self': 'TdAnim
      [F('self.TdPawnOwner', 'r:pawn')] + SPEEDS, [('ret', 'f')], ret='f', title='UTdAnimNodeSequence::ScalePlayRate')
 
 
+SHARE = [F('self.Child2Weight', 'f', 0, 1), F('self.Child2WeightTarget', 'f', 0, 1), F('self.BlendTimeToGo', 'f', 0, .3, edges=[0]), F('self.Children[0].Weight', 'f', 0, 1), F('self.Children[1].Weight', 'f', 0, 1)]
+SHARED = dict(refs={'self.SkelComponent': 'mesh', 'mesh.Owner': 'pawn'}, arrays={'self.Children': 2}, elements={'self.Children': CHILD})
+WHO = {'self': 'AnimNodeBlend', 'mesh': 'TdSkeletalMeshComponent', 'pawn': 'TdPlayerPawn'}
+case('share_order', 0xCEE1B0, 0xCEE217, 'src/core/animtree.cpp:set_blend_target', WHO, [F('target', 'f', -.5, 1.5), F('seconds', 'f', -.1, .4, edges=[0]), *SHARE], [(f.key, 'f') for f in SHARE],
+     title='UAnimNodeBlend::SetBlendTarget', args=['target', 'seconds'], host_args=[], **SHARED)
+case('share_tick', 0xCEE0D0, 0xCEE1A3, 'src/core/animtree.cpp:me_step_blend', WHO, [F('dt', 'f', .001, .1, far=False), *SHARE], [(f.key, 'f') for f in SHARE],
+     title='UAnimNodeBlend::TickAnim', args=['dt', 'dt'], host_args=[], stubs={0xCEDEF0: Stub('tick of the base class', 2, lambda m, this, args: 0)}, **SHARED)
+
+
 def fmod(m, this, args):
     y, x = m.x87(0), m.x87(1)
     return math.fmod(x, y) if y and math.isfinite(x) and y == y else math.nan
@@ -373,6 +382,21 @@ whole('speed_tick', 0xCEEA50, 0xCEEB83, 'TdAnimNodeBlendBySpeed', [(0x1213CE0, 0
        F('pawn.Velocity+8', 'f', -900, 400)] + [F(f'self.Constraints[{n}]', 'f', 0, 800) for n in range(5)], enums=False, children=4, times=(), extra=speed_shape,
       arrays={'self.Constraints': 5}, ignored={'self.Speed': 'nothing else reads it', 'self.LastChannel': 'ours asks the active child'}, scaled=False,
       title='UAnimNodeBlendBySpeed::TickAnim with UTdAnimNodeBlendBySpeed::CalcSpeed')
+
+
+def plain_speed_shape(v, r):
+    speed_shape(v, r)
+    v.pop('pawn.AverageSpeed', None)
+    if r.random() < .3:  # just at a limit
+        v.update({f'pawn.{f}+{4 * k}': (v[f'self.Constraints[{r.randrange(5)}]'] if not k else 0) for f in ('Velocity', 'Acceleration') for k in range(3)})
+
+
+whole('plain_speed_tick', 0xCEEA50, 0xCEEB83, 'AnimNodeBlendBySpeed', [(0xCEEB90, 0xCEEBF8)], {},
+      [F('self.LastChannel', 'i', 0, 3, far=False), F('self.BlendUpTime', 'f', 0, .5, far=False), F('self.BlendDownTime', 'f', 0, .5, far=False),
+       F('self.BlendDownPerc', 'f', 0, .5, far=False), F('self.bUseAcceleration', 'b'), F('pawn.Velocity+8', 'f', -900, 400)] + [F(f'pawn.Acceleration+{4 * k}', 'f', -700, 700) for k in range(3)] +
+      [F(f'self.Constraints[{n}]', 'f', 0, 800) for n in range(5)], enums=False, children=4, times=(), extra=plain_speed_shape,
+      arrays={'self.Constraints': 5}, ignored={'self.Speed': 'nothing else reads it', 'self.LastChannel': 'ours asks the active child'}, scaled=False,
+      title='UAnimNodeBlendBySpeed::TickAnim, the class of the engine')
 
 case('lean_tick', 0x12100B0, 0x121014A, 'src/core/animtree.cpp:4301', {'self': 'TdAnimNodeLean', 'mesh': 'TdSkeletalMeshComponent', 'pawn': 'TdBotPawn'},
      [F('dt', 'f', .001, .1), F('self.InterpolatedCurveSteepness', 'f', -1, 1), F('pawn.CurveSteepness', 'f', -1, 1), F('pawn.InterpolatedSlope', 'f', -45, 45),
@@ -558,11 +582,6 @@ def offset_shape(v, r):
 
 
 SINES = {0x2028088: struct.pack('<16384f', *(math.sin(i * 2. * math.pi / 16384) for i in range(16384)))}  # as in cases.py
-case('arm_aim', 0x12220C0, 0x12221F4, 'src/core/animtree.cpp:arm_aim', {'self': 'TdSkelControlAim1p', 'pawn': 'TdPlayerPawn', 'pc': 'TdPlayerController', 'neck': 'TdSwanNeck'},
-     [F('self.AimingType', 'y', choices=[2, 3]), F('self.BoneRotation+4', 'i', choices=[0]), F('pawn.Controller', 'r:pc', choices=[1]), F('pawn.SwanNeck1p', 'r:neck', choices=[1])] +
-     [F(f'{a}+{n}', 'i', -70000, 70000, **ANGLE) for a in ('pc.Rotation', 'pawn.Rotation', 'pawn.PlayerCameraRotation') for n in (0, 4, 8)] + [F(f'neck.Translation+{n}', 'f', -40, 40) for n in (0, 4, 8)],
-     [(f'self.BoneRotation+{n}', 'i') for n in (0, 4, 8)] + [(f'self.BoneTranslation+{n}', 'f') for n in (0, 4, 8)], title='UTdSkelControlAim1p::UpdateTransformation', args=['&pawn'], host='arm_aim', host_args=[],
-     code=[(0xEEDC30, 0xEEDC93), (0x11B3A00, 0x11B3A57), (0x4A0D70, 0x4A0F10)], tables={0x2028088: our_sines}, ignored={f'self.{k}': 'ours knows the space of each part' for k in ('BoneRotationSpace', 'BoneTranslationSpace')})
 ATOM = [(f'atoms+{4 * n}', 'f') for n in range(7)]
 case('pose_offset', 0x12104E0, 0x12106D4, 'src/core/pose_plan.h:178', {'self': 'TdAnimNodePoseOffset', 'mesh': 'TdSkeletalMeshComponent', 'skin': 'SkeletalMesh'},
      [F(k, 'f', -30, 30, far=False) for k, _ in ATOM] + [F(f'turn+{4 * n}', 'f', -30, 30, far=False) for n in range(7)] + [F(f'rows+{4 * n}', 'f') for n in range(16)] + [
@@ -930,15 +949,15 @@ def shares(r, n):
     return [a / total for a in w] if total else [1.] + [0.] * (n - 1)
 
 
-def mix_shape(v, r):
-    for name, n in (('self', 3), ('inner', 2)):
+def mix_shape(v, r, blends=(('self', 3), ('inner', 2)), clips=4):
+    for name, n in blends:
         v.update({f'{name}.Children[{k}].Weight': bits(a) for k, a in enumerate(shares(r, n))})
-    for c in range(4):
+    for c in range(clips):
         v[f'clip{c}.RootBoneOption[1]'] = v[f'clip{c}.RootBoneOption[2]'] = v[f'clip{c}.RootBoneOption[0]']
     spread = r.choice([.1, .5, 1.2, 3.])  # how far the clips are from each other
     for b in range(MIXED):
         base = any_turn(r)
-        for c in range(4):
+        for c in range(clips):
             angle, axis = r.uniform(-spread, spread), any_turn(r)[:3]
             size = math.sqrt(sum(a * a for a in axis)) or 1.
             q = quat_product(base, [a / size * math.sin(angle / 2) for a in axis] + [math.cos(angle / 2)])
@@ -1001,6 +1020,37 @@ case('blend_pose', 0xCFD770, 0xCFE20F, 'src/core/animtree.cpp:5845', {'self': 'A
      setup=mix_memory, after=no_way, note='the place of the root is compared apart, and no bone of ours has a size; ours divides a place by the weights that were counted, which leaves out a child of 0.00001',
      near={**{f'out+{32 * n + 4 * k}': 1e-6 if k < 4 else 1e-3 for n in range(1, MIXED) for k in range(7)}, **{f'root+{16 + 4 * k}': 2e-6 for k in range(3)}},
      title='UAnimNodeBlendBase::GetBoneAtoms')
+
+
+# Two clips under a mask. Bone 0 is the root: its share decides which clip carries the body.
+def mask_shape(v, r):
+    mix_shape(v, r, (), 2)
+    child2 = r.choice([0., 1., 5e-6, 2e-5, .99998, .999995]) if r.random() < .5 else r.random()
+    v['self.Child2Weight'] = v['self.Children[1].Weight'] = bits(child2)
+    v['self.Children[0].Weight'] = bits(1. - real(bits(child2)))
+    for b in range(MIXED):
+        v[f'self.Child2PerBoneWeight[{b}]'] = bits(r.choice([0., 1.]) if r.random() < .7 else r.random())
+
+
+def mask_memory(m):
+    m.compare(m.spans_by_label['out'], 128), m.compare(m.spans_by_label['root'], 32), m.allow(m.spans_by_label['root'], 32)
+
+
+MASK_FREE = 0xCF9E94  # the space after the function, for the way back into the allocator
+case('mask_pose', 0xCF8D40, 0xCF9E94, 'src/core/animtree.cpp:root_shares', {'self': 'AnimNodeBlendPerBone', 'mesh': 'TdSkeletalMeshComponent', 'skin': 'SkeletalMesh', 'pawn': 'TdBotPawn', 'clip0': 'TdAnimNodeSequence', 'clip1': 'TdAnimNodeSequence', 'clip2': 'TdAnimNodeSequence', 'clip3': 'TdAnimNodeSequence'},
+     [F(f'pose+{128 * c + 32 * b + 4 * k}', 'f', choices=[0]) for c in range(2) for b in range(MIXED) for k in range(7)] + [F(f'clip{c}.RootBoneOption[{k}]', 'y', choices=[0, 2]) for c in range(2) for k in range(3)] +
+     [F(f'way+{4 * k}', 'f', -9, 9, far=False) for k in range(6)] + [F(f'self.Children[{c}].Anim', f'r:clip{c}', choices=[1]) for c in range(2)] + [F(f'self.Children[{c}].Weight', 'f', 0, 1) for c in range(2)] +
+     [F(f'self.Children[{c}].bMirrorSkeleton', 'b', choices=[0]) for c in range(2)] + [F('self.Child2Weight', 'f', 0, 1), F('self.bForceLocalSpaceBlend', 'b', choices=[1])] +
+     [F(f'self.Child2PerBoneWeight[{b}]', 'f', 0, 1) for b in range(MIXED)] + [F('need', 'i', choices=[0x03020100]), F('table+12', 'i', choices=[MASK_FREE])],
+     [(k, 'f') for k in MIX_OUT] + [('flag', 'i')] + [(f'root+{16 + 4 * k}', 'f') for k in range(3)], args=['&atoms', '&wanted', '&root', '&flag'], host_args=[], refs={'self.SkelComponent': 'mesh', 'mesh.SkeletalMesh': 'skin', 'allocator+0': 'table'},
+     arrays={'self.Children': 2, 'self.Child2PerBoneWeight': MIXED, 'self.LocalToCompReqBones': 0}, elements={'self.Children': CHILD}, shape=mask_shape, edges=False, turns=[f'out+{32 * n}' for n in range(1, MIXED)],
+     blocks={'atoms': 12, 'out': 128, 'wanted': 12, 'need': 4, 'root': 32, 'flag': 4, 'bones': MIXED * 0x48, 'space': 512, 'allocator': 4, 'table': 16, 'pose': 512, 'way': 48}, lists={'atoms': ('out', MIXED), 'wanted': ('need', MIXED), 'skin.RefSkeleton': ('bones', MIXED)},
+     read_after=['space'], globals={0x1F78AA0: 0x1234, 0x2018708: 0}, tables={0x1F659E4: struct.pack('<8f', 0, 0, 0, 1, 0, 0, 0, 1)}, same_estimate=True, code=[(0x695C40, 0x695D40)],
+     stubs={0xCF7DF0: Stub('the pose kept from before', 3, lambda *a: 0), 0xCF7E50: Stub('keep the pose', 3, lambda *a: 0), 0x40ADC0: Stub('make room', 3, mix_room), 0x1212590: Stub('the pose of the clip', 4, mix_clip),
+            MASK_FREE: Stub('free', 1, lambda *a: 0), 0x404320: Stub('the allocator', 0, lambda m, t, a: m.set_global(0x2018708, m.spans_by_label['allocator']))},
+     setup=mask_memory, after=no_way, note='the bones are mixed against their parent here, the edge in the space of the body has its unit case',
+     near={**{f'out+{32 * n + 4 * k}': 1e-6 if k < 4 else 1e-3 for n in range(1, MIXED) for k in range(7)}, **{f'root+{16 + 4 * k}': 2e-6 for k in range(3)}},
+     title='UAnimNodeBlendPerBone::GetBoneAtoms, with the movement of the root')
 
 
 # The first bone of a clip, and the settings of its node. The clip has two keys, at its start and at its end.

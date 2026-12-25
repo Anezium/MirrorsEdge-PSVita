@@ -1,5 +1,6 @@
 // The movement of the pawns (cases_walk.py). The class that moves them is private to the file.
 #include "core/me_parkour.h"
+#include "core/mover_push.h"
 #include "core/natives_engine.h"
 #include "host.h"
 
@@ -130,6 +131,68 @@ const pcbench::Register step_up("step_up", among_walls([](Bench& b, TdPhysics& t
     b.number("hit+32") = h.time;
     keep(b, "hit", h.normal, 20);
 }));
+const pcbench::Register move_smooth("move_smooth", among_walls([](Bench& b, TdPhysics& td) { td.move_smooth(vector(b, "delta")); }));
+// The world of a mover that comes to stand in two pawns. It answers by the number of the pawn.
+struct NumberedPush final : PushSteps {
+    Bench& b;
+    explicit NumberedPush(Bench& bench) : b(bench) {}
+    std::string of(Object* pawn) const { return pawn == b.object("she") ? "she" : "he"; }
+    void told(int what, Object* pawn) {
+        auto& trail = b.loose("event.trail");
+        trail = trail * 31 + uint32_t(what) * 2 + (pawn == b.object("she"));
+    }
+    bool has(Object* pawn) const { return b.loose(of(pawn) + "_reached") && b.loose(of(pawn) + "_blocked") && !b.world.get_object(pawn, "Base"); }
+    std::vector<Object*> reached(Object*) override {
+        std::vector<Object*> list;
+        for (const char* name : {"she", "he"})
+            if (has(b.object(name))) list.push_back(b.object(name));
+        return list;
+    }
+    bool blocked(Object*, Object* pawn) override { return has(pawn); }
+    bool overlaps(Object* pawn, Object*) override {
+        told(1, pawn);
+        return b.loose(of(pawn) + (++b.loose("event.asked." + of(pawn)) == 1 ? "_still" : "_held"));
+    }
+    bool line(Object*, const Vec3& start, const Vec3& end, Vec3* normal) override {
+        keep(b, "event.line.start", start);
+        keep(b, "event.line.end", end);
+        *normal = vector(b, "normal");
+        return b.loose("met");
+    }
+    void moved(int what, Object* pawn, const Vec3& delta) {
+        told(what, pawn);
+        const auto name = "event." + of(pawn) + ".move" + std::to_string(++b.loose("event.moves." + of(pawn)));
+        keep(b, name, delta);
+        b.loose("event.open") = b.loose("event.open") * 2 + b.world.get_bool(b.object("self"), "bBlockActors");
+        const auto at = b.world.get_vec(pawn, "Location");
+        b.world.set_vec(pawn, "Location", {at.x + delta.x, at.y + delta.y, at.z + delta.z});
+    }
+    void move_smooth(Object* pawn, const Vec3& delta) override { moved(2, pawn, delta); }
+    void move(Object* pawn, const Vec3& delta) override { moved(3, pawn, delta); }
+    bool encroaching_on(Object*, Object* pawn) override {
+        told(4, pawn);
+        return b.loose(of(pawn) + "_no");
+    }
+    void ran_into(Object*, Object* pawn) override { told(5, pawn); }
+    void encroached_by(Object* pawn, Object*) override { told(6, pawn); }
+};
+const pcbench::Register mover_push("mover_push", [](Bench& b) {
+    return [&b] {
+        auto* mover = b.object("self");
+        for (const char* key : {"trail", "open", "asked.she", "asked.he", "moves.she", "moves.he"}) b.loose(std::string("event.") + key) = 0;
+        const Vec3 from = b.world.get_vec(mover, "Location"), to = vector(b, "to");
+        const Rot3 old = b.world.get_rot(mover, "Rotation");
+        b.world.set_vec(mover, "Location", to);
+        b.world.set_rot(mover, "Rotation", {int(b.loose("turn+0")), int(b.loose("turn+4")), int(b.loose("turn+8"))});
+        NumberedPush steps(b);
+        const bool no = push_reached_pawns(b.world, mover, from, old, steps);
+        b.loose("ret") = no;
+        // Without collision the PC leaves the new pose to its caller.
+        if (!no && b.world.get_bool(mover, "bCollideActors")) return;
+        b.world.set_vec(mover, "Location", from);
+        b.world.set_rot(mover, "Rotation", old);
+    };
+});
 // What is left of the tick goes to the next kind of movement. The case compares it.
 const pcbench::Register walk("walk", among_walls([](Bench& b, TdPhysics& td) {
     int iteration = int(b.loose("iteration"));

@@ -8,7 +8,8 @@
 namespace amr {
 class World;
 
-// Actors that the physics library of the PC moves (PHYS_RigidBody), one body each: a thrown grenade, a dropped weapon.
+// Actors that the physics library of the PC moves (PHYS_RigidBody), one body each: a thrown grenade, a dropped weapon,
+// a dead rat that a blast throws, a loose door that she barges.
 // The scene steps once a frame, after the actors. A body that sleeps costs one test.
 class MeRigidBodies {
 public:
@@ -22,8 +23,10 @@ public:
         Quat rotation{0, 0, 0, 1};  // of the bone
         Vec3 position{};            // of the centre of mass
         Vec3 velocity{}, angular{};
+        Vec3 pushed{}, twisted{};   // the part of both that an impulse gave since the last step: nothing bounces with it
         Vec3 center{};              // centre of mass seen from the bone
         float inertia[9]{};         // inverse, for a mass of one
+        float mass = 1;             // only an impulse asks for it: one body on a still world
         float reach = 0;            // from the centre of mass to the farthest point
         float friction = .7f, restitution = .3f, linear_damping = .01f, angular_damping = 0;
         float sleep_energy = .5f, quiet = 0;
@@ -34,13 +37,18 @@ public:
         // A surface that the body may meet: a point on it and its normal, towards the body.
         struct Plane {
             Vec3 at{}, normal{};
+            const Vec3* arm = nullptr;  // the one point of the body that touches, seen from the centre of mass; all corners without
+            float skin = 0;             // a shape of the world has one too: the touch starts that much earlier
         };
         void step(float gravity, float dt, const std::vector<Plane>& planes);
         Vec3 bone() const;
+        // An impulse in world units, at a place in world units.
+        void push(Vec3 impulse, Vec3 at, bool speed);
     };
 
     // The body of a component, made at the pose the component has now. Null for an actor that does not move this way.
-    Body* of(World& world, Object* component);
+    // `whole` is the KAsset of the component, taken as one stiff box: its joints are not simulated. Or the KActor.
+    Body* of(World& world, Object* component, Object* whole = nullptr);
     Body* find(Object* component);
     void place(World& world, Object* component, const Vec3* at, const Rot3* rotation);
     void step(World& world, float dt);
@@ -55,8 +63,10 @@ private:
         Quat drawn{};  // from the axes of the drawn mesh to those of the bone
         bool before_scene = false;  // a pickup ticks before the scene, so its place is one frame behind
         bool moving = true;
+        bool prop = false;  // a KActor: the actor turns with its body, and each corner meets what is around it
     };
     void write(World& world, Object* component, Entry& entry);
+    void touch(Entry& entry, std::vector<Vec3>& arms);
     std::unordered_map<Object*, Entry> bodies_;
     std::vector<Body::Plane> planes_;
     std::vector<Object*> order_;

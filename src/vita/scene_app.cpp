@@ -498,6 +498,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 log_line(log, "SP01 characters failed: %s %s", why.c_str(), renderer.error());
                 return 1;
             }
+            if (const auto* street = sp01_cast.people(); street && !renderer.upload_crowd(*street, dir, log))
+                log_line(log, "SP01 people in the street are not drawn: %s", renderer.error());
             renderer.set_character_visible(true);
             sp01_rows.assign(dynamic_caps.size(), {});
             sp01_npc_vis.assign(dynamic_caps.size(), 0);
@@ -762,7 +764,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             const auto* me = (options.me_sp01 ? options.me_sp01->story().scene.world : options.me_world->world).vm().me_state;
             const auto sample =
 #ifdef ME_AUTO_PLAYER
-                options.route ? options.route->next(*options.me_sp01) :
+                options.route ? (options.me_sp01 ? options.route->next(*options.me_sp01) : options.route->next(*options.me_world)) :
 #endif
                 live_pad.gameplay(dt, paused, was_paused, hud->profile(), me && me->input && me->input->sticks_swapped());
             perf::TickTimers timers(cost ? &cost->timers : nullptr);
@@ -1192,6 +1194,10 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                             npc_out[i] = renderer.npc_skin_buffer(i, 0);
                             alternate[i] = renderer.npc_skin_buffer(i, 1);
                         }
+                    }
+                    if (auto* street = sp01->characters().people()) {
+                        street->begin_skin(renderer.crowd_vertices(slot));
+                        renderer.set_crowd(slot, street->groups());
                     }
                     skinned = sp01->characters().skin_multi(
                         renderer.character_vertices(), renderer.character_part_vertices(0),

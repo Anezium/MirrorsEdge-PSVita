@@ -65,6 +65,170 @@ TEST(route_corrects_the_lean_on_a_beam) {
     CHECK_EQ(player.tick(view).lx, 128);
 }
 
+static route::Player route_of(const std::string& lines) {
+    std::istringstream file("check A 1\n" + lines + "check B 1\n");
+    return route::Player(route::read(file),30,"A");
+}
+
+TEST(route_presses_two_buttons_for_a_fixed_time) {
+    auto player = route_of("press slide+attack 0.1\nahead jump 0.1\nhold - 0 100 0 0.1\n");
+    route::View view{0,0,0,0,1,false,"A"};
+    for (int i = 0; i < 3; ++i) {
+        const auto pad = player.tick(view);
+        CHECK(pad.key == route::Key::Slide && pad.also == route::Key::Attack && pad.lx == 128 && pad.ly == 128);
+    }
+    for (int i = 0; i < 3; ++i) {
+        const auto pad = player.tick(view);
+        CHECK(pad.key == route::Key::Jump && pad.ly == 0 && pad.lx == 128 && pad.rx == 128);
+    }
+    const auto pad = player.tick(view);
+    CHECK(pad.key == route::Key::None && pad.lx > 200 && pad.rx > 200);
+    for (const std::string wrong : {"press - 1\n", "press jump+slide+use 1\n", "press fly 1\n", "go jump 0 1 2 3 1\n",
+                                    "foe 0 1\n", "hold jump 1 2 1\n", "check C 1 from\n"}) {
+        bool refused = false;
+        try { route_of(wrong); } catch (const std::runtime_error&) { refused = true; }
+        CHECK(refused);
+    }
+}
+
+// The PC takes the sideways part of the stick into a jump.
+TEST(route_leaves_the_ground_straight_ahead) {
+    for (const std::string line : {"jump 1000 200 0 50 2", "climb 1000 200 0 50 2", "hold jump 1000 200 0 2", "go jump 11 1000 200 0 2"}) {
+        route::View view{0,0,0,0,1,false,"A"};
+        auto as_before = route_of(line + "\n"), straight = route_of(line + " straight\n");
+        CHECK(as_before.tick(view).lx > 160);
+        auto pad = straight.tick(view);
+        CHECK(pad.lx == 128 && pad.ly == 0 && pad.rx > 160 && pad.key == route::Key::Jump);
+        view.move = 2;  // in the air the stick steers again
+        CHECK(straight.tick(view).lx > 160);
+        view.move = 1;
+        view.yaw = 16384;  // she looks far to the side
+        CHECK(straight.tick(view).ly > 40);
+    }
+    for (const std::string wrong : {"jump 1000 200 0 50 2 crooked\n", "jump 1000 200 0 50 straight\n", "jump 1000 200 0 50 2 straight 1\n",
+                                    "run 1000 200 0 50 2 straight\n"}) {
+        bool refused = false;
+        try { route_of(wrong); } catch (const std::runtime_error&) { refused = true; }
+        CHECK(refused);
+    }
+}
+
+TEST(route_goes_until_the_move_and_not_until_the_place) {
+    auto player = route_of("go jump 14 100 0 0 1\nwait 1\n");
+    route::View view{100,0,0,0,11,false,"A"};
+    for (int i = 0; i < 10; ++i) CHECK(player.tick(view).key == route::Key::Jump);
+    view.move = 14;
+    CHECK(player.tick(view).key == route::Key::None);
+    CHECK_EQ(player.line(), 3);
+    auto late = route_of("go jump 14 100 0 0 1\n");
+    view.move = 11;
+    for (int i = 0; i < 31; ++i) late.tick(view);
+    CHECK(late.failure == "timeout line 2");
+}
+
+TEST(route_walks_to_the_partner_and_turns_to_him) {
+    auto player = route_of("foe 100 1\npress attack 0.1\n");
+    route::View view{0,0,0,0,1,false,"A"};
+    view.foe = true;
+    view.foe_x = 500;
+    CHECK(player.tick(view).ly < 10);
+    view.x = 420;
+    view.yaw = 4000;  // near, but she looks past him
+    const auto pad = player.tick(view);
+    CHECK(pad.ly == 128 && pad.lx == 128 && pad.rx < 128 && pad.key == route::Key::None);
+    view.yaw = 200;
+    CHECK(player.tick(view).key == route::Key::Attack);
+    auto alone = route_of("foe 100 1\n");
+    view.foe = false;
+    for (int i = 0; i < 31; ++i) alone.tick(view);
+    CHECK(alone.failure == "no partner line 2");
+}
+
+TEST(route_lets_the_bar_go_in_front_of_it_on_the_way_up) {
+    auto player = route_of("swing 1000 0 0 50 3\n");
+    route::View view{0,0,0,0,60,false,"A"};
+    const auto at = [&](float angle) { view.swing = angle; return player.tick(view).key == route::Key::Jump; };
+    CHECK(!at(-.8f) && !at(.2f) && at(.7f));
+    CHECK(!at(.65f));  // the same angle on the way back
+    CHECK_EQ(player.tick(view).ly, 0);
+}
+
+TEST(route_walks_a_ledge_sideways) {
+    auto player = route_of("edge 0 300 0 50 3\n");
+    route::View view{0,0,0,32768,3,false,"A"};  // she looks at the wall, to -x, and +y is on her left
+    const auto pad = player.tick(view);
+    CHECK(pad.lx == 1 && pad.ly == 128 && pad.rx == 128);
+}
+
+TEST(route_presses_once_just_before_the_ground) {
+    auto player = route_of("roll 0 0 0 5 3\n");
+    route::View view{0,0,1000,0,2,false,"A"};
+    int presses = 0;
+    float first = 0;
+    bool down = false;
+    for (; view.z > 10; view.z -= 40) {  // 1200 units a second
+        const bool key = player.tick(view).key == route::Key::Slide;
+        if (key && !down) { ++presses; first = view.z; }
+        down = key;
+    }
+    CHECK_EQ(presses, 1);
+    CHECK(first > 120 && first <= 180);
+}
+
+TEST(route_restarts_a_lesson_from_the_start_that_the_game_gives) {
+    std::istringstream file("check A 1\nwait 0.1\ncheck B 1\nrun 10 0 0 5 1\ncheck C 1 from B\nrun 90 0 0 5 5\ncheck D 1\n");
+    route::Player player(route::read(file),30,"B");
+    route::View view{0,0,0,0,1,false,"B"};
+    player.tick(view);
+    view.x = 10;
+    player.tick(view);
+    view.checkpoint = "C";
+    player.tick(view);
+    CHECK_EQ(player.line(), 6);
+    view.dead = true;
+    player.tick(view);
+    view.dead = false;
+    view.x = 0;
+    player.tick(view);
+    CHECK_EQ(player.line(), 4);  // the way to C again, although C is reached
+    view.x = 10;
+    player.tick(view);
+    CHECK_EQ(player.line(), 6);
+}
+
+TEST(route_stands_still_while_the_game_holds_the_controls) {
+    auto player = route_of("run 100 0 0 5 1\n");
+    route::View view{0,0,0,0,1,false,"A"};
+    CHECK(player.tick(view).ly < 10);
+    view.held = true;
+    for (int i = 0; i < 300; ++i) CHECK_EQ(player.tick(view).ly, 128);
+    view.held = false;
+    CHECK(player.tick(view).ly < 10 && player.failure.empty());
+    view.held = true;
+    for (int i = 0; i < 90*30+2; ++i) player.tick(view);
+    CHECK(player.failure == "the controls do not come back line 2");
+}
+
+// The game can place her in the next lesson while she still runs to the end of this one.
+TEST(route_cross_ends_at_the_next_checkpoint_too) {
+    auto player = route_of("cross 100 0 0 5 1\n");
+    route::View view{0,0,0,0,1,false,"A"};
+    CHECK(player.tick(view).ly < 10);
+    view.checkpoint = "B";
+    player.tick(view);
+    CHECK(player.done() && player.failure.empty());
+    auto run = route_of("run 100 0 0 5 1\n");
+    view.checkpoint = "A";
+    run.tick(view);
+    view.checkpoint = "B";
+    for (int i = 0; i < 31; ++i) run.tick(view);
+    CHECK(run.failure == "timeout line 2");
+    auto there = route_of("cross 100 0 0 5 1\nwait 1\n");
+    view = {99,0,0,0,1,false,"A"};
+    there.tick(view);
+    CHECK_EQ(there.line(), 3);
+}
+
 TEST(route_timed_window_validates_checkpoint_and_duration) {
     const std::string path = "check A 1\nwait 30\ncheck B 2\ncheck C 2\n";
     for (const std::string prefix : {"window X 5", "window B -1", "window B 0", "window B 2.5",
@@ -198,6 +362,45 @@ TEST(route_fallbacks_need_a_dispatch_for_each_handled_call) {
     report.dispatched["Y"] = 2;
     report.action_counts(stops);
     CHECK(report.actions == 1 && report.handled_actions == 7);
+    report.left_out = {"Z"};
+    report.action_counts(stops);
+    CHECK(report.actions == 0 && report.handled_actions == 7);
+    std::fclose(out);
+}
+
+// The pedestrians are off by default: their spawners do not fail a route then, the report names them, and nothing else goes through.
+TEST(route_leaves_out_the_crowd_only_while_it_is_off) {
+    std::istringstream file("check A 1\ncheck B 2\n");
+    FILE* out = std::tmpfile();
+    CHECK(out);
+    if (!out) return;
+    const auto steps = route::read(file);
+    route::Player player(steps,30,"A");
+    for (auto name : {"A","B"}) player.tick({0,0,0,0,1,false,name});
+    const std::string crowd = "TdGame.SeqAct_TdCrowdSpawner", other = "TdGame.SeqAct_TdOther";
+    const auto stop = [](const std::string& cls, int times) {
+        return std::map<std::string,int>{{"action " + cls + " is not simulated",times}};
+    };
+    const auto judge = [&](bool on, bool beside, std::string& line) {
+        route::Report report(out,30,steps,"A");
+        report.memory = report.actors = 1;
+        for (auto name : {"A","B"}) report.checkpoint(name);
+        std::map<std::string,std::map<std::string,int>> stops{{crowd,stop(crowd,2)}};
+        if (beside) stops[other] = stop(other,1);
+        report.crowd(on);
+        report.action_counts(stops);
+        report.action_counts(stops);  // each row counts again from the start
+        line = report.left_out_line();
+        CHECK_EQ(report.actions,(on ? 2 : 0) + (beside ? 1 : 0));
+        return report.failed(player);
+    };
+    std::string line;
+    CHECK(!judge(false,false,line));
+    CHECK(line == "left out: crowd off, " + crowd + " 2");
+    CHECK(judge(true,false,line));  // the crowd is on and its spawner has no code
+    CHECK(line.empty());
+    CHECK(judge(false,true,line));  // another action without code beside it
+    CHECK(line == "left out: crowd off, " + crowd + " 2");
     std::fclose(out);
 }
 
