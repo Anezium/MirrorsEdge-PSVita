@@ -6284,6 +6284,59 @@ TEST(me_flight_a_wall_jump_on_the_last_tick_of_the_wall_run_as_on_the_pc) {
     }
 }
 
+// Three jumps while she goes round the outside corner of a ledge (Chase_SolarPanels), recorded in the real game at 30 Hz.
+// The pull up starts on top of the corner clip, and for five ticks the weights of both mix the way that she goes. The first
+// jump comes so early that this lets her fall in front of the ledge. With the pull up alone she stands on the roof.
+TEST(me_flight_a_jump_in_a_ledge_corner_as_on_the_pc) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) return amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE");
+    struct Seen { int tick, move; Vec3 at; };  // the tick after the jump key goes down
+    const struct { int press; Seen pc[3]; } jumps[] = {
+        {29, {{6, 10, {9031.6123f, 38458.9727f, 4141.44824f}}, {18, 10, {9025.1875f, 38390.3164f, 4177.55957f}}, {32, 2, {9025.03711f, 38386.4453f, 4089.08252f}}}},
+        {41, {{4, 10, {9036.72168f, 38511.3047f, 4122.43262f}}, {19, 10, {9036.72168f, 38497.4844f, 4209.44873f}}, {44, 10, {9040.61719f, 38454.8594f, 4290}}}},
+        {53, {{2, 10, {9062.29395f, 38530.2656f, 4110.97656f}}, {22, 10, {9062.29297f, 38510.7305f, 4228.36133f}}, {42, 10, {9062.27344f, 38473.9453f, 4293.80371f}}}}};
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Chase_SolarPanels");
+    FlightLift game{session};
+    auto& w = game.w;
+    const auto tick = [&](bool right, bool jump) {
+        take_zone_swap(session, "corner");
+        PadSample pad{};
+        pad.dt = 1.f / 30;
+        pad.lx = right ? 255 : 128;
+        pad.buttons = jump ? MeL1 : 0;
+        CHECK(session.tick_pad(pad));
+        std::vector<Object*> shooters;  // the man in the helicopter is not part of the record
+        for (auto* a : w.actors())
+            if (w.is_live(a) && a != game.pawn() && a->path().find("BotPawn") != std::string::npos) shooters.push_back(a);
+        for (auto* a : shooters) w.destroy(a);
+    };
+    for (int i = 0; i < 60; ++i) tick(false, false);
+    for (const auto& jump : jumps) {
+        actor_set_physics(w, game.pawn(), 2);
+        w.event_parms(game.pawn(), "SetMove", [&](Function* fn, uint8_t* args) { args[fn->find_prop(names().make("NewMove"))->offset] = 2; });
+        game.put({9025.3f, 38430, 4125.2f}, 0);
+        w.set_rot(game.pc, "Rotation", {0, 0, 0});
+        w.set_float(game.pawn(), "EnterFallingHeight", 4125.2f);
+        w.set_vec(game.pawn(), "Velocity", {});
+        for (int i = 0; i < 30; ++i) tick(false, false);
+        CHECK_EQ(game.move(), 3);
+        for (int i = 0; i < jump.press; ++i) tick(true, false);
+        const auto* want = std::begin(jump.pc);
+        for (int i = 0; want != std::end(jump.pc); ++i) {
+            tick(i < 6, i < 6);
+            if (i != want->tick) continue;
+            const Vec3 now = w.get_vec(game.pawn(), "Location");
+            const float off = std::max({std::fabs(now.x - want->at.x), std::fabs(now.y - want->at.y), std::fabs(now.z - want->at.z)});
+            std::printf("    jump at %d, tick %d: %.3f %.3f %.3f move %d, on the PC %.3f %.3f %.3f move %d\n", jump.press, i, double(now.x),
+                        double(now.y), double(now.z), game.move(), double(want->at.x), double(want->at.y), double(want->at.z), want->move);
+            CHECK_EQ(game.move(), want->move);
+            CHECK(off < .1f);
+            ++want;
+        }
+    }
+}
+
 // She climbs over the fence of the roof with the cranes (Escape_St1) and looks to her left, recorded in the real game at 30 Hz.
 // Her body follows the view when the script lets the camera go. Her path stays straight while the mesh follows her legs. After
 // that it turns with her body, two ticks behind, and a wall lets her slide.
