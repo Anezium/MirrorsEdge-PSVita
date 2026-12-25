@@ -5467,6 +5467,48 @@ TEST(me_sp01_bot_rejects_proscribed_reach_spec) {
     });
 }
 
+// A mantle over a cover needs bCanMantle (0x00f9fe60). No guard has it, so the link is as good as closed, even to the goal.
+TEST(me_sp01_bot_takes_no_mantle_link) {
+    patrol_case([](World& w, sp01::Session& s, Object*) {
+        CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
+        patrol_ticks(s, 7 + kSetup);
+        auto* pawn = w.get_object(pt2(w, 8521), "ObjValue");
+        auto* bot = w.get_object(pawn, "Controller");
+        auto* mantle = w.linker().find_class("Engine.MantleReachSpec");
+        if (!pawn || !bot || !mantle) throw std::runtime_error("missing patrol bot");
+        w.set_vec(pawn, "Velocity", {});
+        w.set_object(bot, "PathLimits", nullptr);
+        int tried = 0, taken = 0;
+        for (auto* from = w.get_object(w.world_info(), "NavigationPointList"); from && tried < 20;
+             from = w.get_object(from, "nextNavigationPoint")) {
+            const auto links = apt::property(from, "PathList");
+            for (int i = 0; i < links.array().num && tried < 20; ++i) {
+                auto* spec = links.element(i).object();
+                auto* to = spec ? apt::property(spec, "End").field("Nav").object() : nullptr;
+                if (!to || to == from) continue;
+                w.set_vec(pawn, "Location", w.get_vec(from, "Location"));
+                me_set_bot_anchor(w, pawn, from);
+                w.set_object(bot, "MoveGoal", to);
+                const auto direct = [&] {
+                    bot_query<Object*>(w, bot, "FindPathToward", to);
+                    const auto route = apt::property(bot, "RouteCache");
+                    return route.array().num == 1 && route.element(0).object() == to;
+                };
+                if (!direct()) continue;
+                ++tried;
+                auto* kind = spec->cls;
+                spec->cls = mantle;
+                taken += direct();
+                spec->cls = kind;
+                CHECK(direct());
+            }
+        }
+        std::printf("    links %d taken as a mantle %d\n", tried, taken);
+        CHECK(tried > 0);
+        CHECK_EQ(taken, 0);
+    });
+}
+
 // 0x011ec350: a support gunner takes the nearest post that is free, on his network and inside his limits.
 TEST(me_sp01_support_gunner_finds_his_post) {
     patrol_path_case([](World& w, Object* pawn, Object* bot, Object*) {
