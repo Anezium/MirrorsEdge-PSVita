@@ -200,6 +200,8 @@ public:
 #ifdef ME_VITA
     void set_film_states(const MeMaterialParams& params, bool runs) { films_.state(params, runs); }
 #endif
+    // The draws of a material that its surface does not wear now are off.
+    void turn_material(size_t material, bool on) { tables_.turn(material, on); }
     // The lamps of a scene that give light in this picture. `surface`: the lighting channels of a wall. Only with scene_lamps.
     void set_scene_lamps(const std::vector<me::PlacedLight>& lamps, uint32_t surface) {
         scene_lamps_ = lamps;

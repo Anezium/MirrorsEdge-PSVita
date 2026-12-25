@@ -11,10 +11,10 @@
 
 namespace amr::me {
 
-// The placed actors that a SeqAct_SetStaticMesh names, in the order of its links.
-inline std::vector<Object*> mesh_targets(Object* op) {
+// The placed actors that an op of this class names, in the order of its links.
+inline std::vector<Object*> kismet_targets(Object* op, const char* kind) {
     std::vector<Object*> out;
-    if (!op || !op->cls || !op->props || (op->flags & RF_ArchetypeObject) || !apt::is_a(op, "SeqAct_SetStaticMesh"))
+    if (!op || !op->cls || !op->props || (op->flags & RF_ArchetypeObject) || !apt::is_a(op, kind))
         return out;
     const auto links = apt::property(op, "VariableLinks");
     for (int i = 0; i < links.array().num; ++i) {
@@ -26,5 +26,6 @@ inline std::vector<Object*> mesh_targets(Object* op) {
     }
     return out;
 }
+inline std::vector<Object*> mesh_targets(Object* op) { return kismet_targets(op, "SeqAct_SetStaticMesh"); }
 
 }  // namespace amr::me

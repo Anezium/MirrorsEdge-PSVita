@@ -6,8 +6,11 @@
 
 namespace amr {
 
+struct Object;
+
 // Scalar parameters that Kismet or script set on a material instance, by the
-// path of the instance. Renderers copy values, never VM pointers.
+// path of the instance, and the materials that they put on a mesh of a level.
+// Renderers copy values, never VM pointers.
 class MeMaterialParams {
 public:
     // Parameter names have no case.
@@ -25,10 +28,32 @@ public:
         const auto it = values_.find(full_key);
         return it == values_.end() ? fallback : it->second;
     }
+    // A section of a mesh, by "<level>|<component>|<section>", wears `material` ("None" for no material).
+    void wear(Object* component, const std::string& where, const std::string& material) {
+        auto& now = worn_[where];
+        if (now.component == component && now.material == material) return;
+        now = {component, material};
+        ++revision_;
+    }
+    // Null when the section still has the material of its level.
+    const std::string* worn(const std::string& where) const {
+        const auto it = worn_.find(where);
+        return it == worn_.end() ? nullptr : &it->second.material;
+    }
+    // A level that comes back has its own materials again.
+    template<class Objects> void remove(const Objects& removed) {
+        for (auto it = worn_.begin(); it != worn_.end();) {
+            if (!removed.count(it->second.component)) { ++it; continue; }
+            it = worn_.erase(it);
+            ++revision_;
+        }
+    }
     uint64_t revision() const { return revision_; }
 
 private:
+    struct Worn { Object* component = nullptr; std::string material; };
     std::unordered_map<std::string, float> values_;
+    std::unordered_map<std::string, Worn> worn_;
     uint64_t revision_ = 1;
 };
 

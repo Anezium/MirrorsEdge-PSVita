@@ -47,6 +47,7 @@
 #include "me_diffuse_material.h"
 #include "me_material_states.h"
 #include "me_screens.h"
+#include "me_worn_materials.h"
 #include "me_lightmaps.h"
 #include "me_spread_layer.h"
 #include "me_mesh_bodies.h"
@@ -333,6 +334,9 @@ struct Cook {
     std::map<Object*, graph::Program> programs, still_programs;
     inline static bool highlights = true;  // --no-highlights: the images without SpecularColor, for a comparison
     std::optional<SettableScalars> settable;
+    std::optional<WornMaterials> worn;
+    vita::WornMaterial wearing;  // the surface that is cooked now, when Kismet changes its material
+    int worn_draws = 0;
     float least_emission = 0;  // what the other looks of the surface need
     float surface_light = .5f;  // the light that the image is exact at
     static inline ScreenFrames screens;  // --screens
@@ -344,7 +348,7 @@ struct Cook {
     std::function<float()> moving_light;  // the light of the moving section that is cooked now
     int looks = 0;
     std::map<Object*, std::optional<beam::Match>> beams;  // what the additive materials are
-    std::map<std::tuple<Object*, bool, bool, Object*, unsigned, const RenderMesh*, unsigned>, int> slots;
+    std::map<std::tuple<Object*, bool, bool, Object*, unsigned, const RenderMesh*, unsigned, std::string>, int> slots;
     std::map<int, MaterialCoordinates> baked_uv;
     std::map<int, Stain> stains;  // by material: what its light charts are multiplied by
     // --pattern-size, --patterns: keep a pattern that repeats apart from what is spread over the surface, for all surfaces
@@ -1016,7 +1020,8 @@ struct Cook {
         const bool mixed = (used & graph::vertex_input) || (used & (used-1)) != 0;
         // The renderer shows a surface without light at full brightness.
         const bool lightless = !lit && !shaded && !special && takes_light(obj);
-        auto key = std::make_tuple(obj,lit,shaded || (p.glow < 0 && !lightless),loi ? loi_actor : nullptr,used | (multiplies ? 1u << 31 : 0u) | (pattern_size && mixed && shaded && !lit ? 1u << 30 : 0u),mixed ? mesh : nullptr,mixed ? first : 0);
+        auto key = std::make_tuple(obj,lit,shaded || (p.glow < 0 && !lightless),loi ? loi_actor : nullptr,used | (multiplies ? 1u << 31 : 0u) | (pattern_size && mixed && shaded && !lit ? 1u << 30 : 0u),mixed ? mesh : nullptr,mixed ? first : 0,
+                                   wearing.where.empty() ? std::string() : wearing.where + '|' + wearing.asked);
         auto [it, fresh] = slots.emplace(key,int(scene.materials.size()));
         if (!fresh) return it->second;
         if (ad.mask) ads.insert(obj);
@@ -1149,6 +1154,11 @@ struct Cook {
         // A simplified material cooks, but does not look like the PC one.
         if (const auto at = rule.find("diagnostic="); survey && at != std::string::npos)
             survey.add(obj && obj->package ? obj->package->name() : "-", "material", mat.name, rule.substr(at));
+        if (!wearing.where.empty()) {
+            auto name = wearing;
+            name.path = mat.name;
+            mat.name = name.name();
+        }
         scene.materials.push_back(std::move(mat));
         if (compiled) add_looks(states,info,mesh,first,count,shaded,loi);
         if (compiled && !film_file.empty()) {
@@ -1366,6 +1376,7 @@ struct Cook {
             replacements.emplace_back(box, obj->path());
         }
         size_t waiting = 0;
+        std::vector<size_t> other_draws;  // of the materials that the surface does not start with
         const bool loi_actor = flag(obj->outer, "bLOIObject");
         if (loi_actor) ++loi_actors;
         for (const auto& s : mesh.sections) {
@@ -1390,25 +1401,45 @@ struct Cook {
             }
             if (campaign && !body && s.index_count && (mobile || apt::is_a(mat, "MaterialInstance")))
                 list_mutable(obj, mat, s.source_index, hidden_game);
-            RenderMesh local;
-            const auto& src = dome_section_mesh(mat, mesh, local);
-            const auto* used = light;
-            Mover mover;
-            MeLightMap dark;
-            if (mobile && s.index_count && (!light || light->type == MeLightMap::Type::None) && takes_light(mat)) {
-                dark = black_light(src.vertices.size());
-                used = &dark;
-                mover = {lit_actor(obj, mesh, pose), scene.vertices.size(), {}, obj->package->name(), obj->path()};
-                emitted_normals = &mover.normals;
-                moving_light = [&] {
-                    std::vector<Vec3> at, normals;
-                    for (uint32_t i = s.first_index; i < s.first_index + s.index_count; ++i) {
-                        const auto& v = src.vertices[src.indices[i]];
-                        at.push_back(pose.point(v.pos));
-                        normals.push_back(pose.normal(v.normal));
-                    }
-                    return typical_light(mover, at, normals);
-                };
+            const auto draw_section = [&](Object* mat) {
+                RenderMesh local;
+                const auto& src = dome_section_mesh(mat, mesh, local);
+                const auto* used = light;
+                Mover mover;
+                MeLightMap dark;
+                if (mobile && s.index_count && (!light || light->type == MeLightMap::Type::None) && takes_light(mat)) {
+                    dark = black_light(src.vertices.size());
+                    used = &dark;
+                    mover = {lit_actor(obj, mesh, pose), scene.vertices.size(), {}, obj->package->name(), obj->path()};
+                    emitted_normals = &mover.normals;
+                    moving_light = [&] {
+                        std::vector<Vec3> at, normals;
+                        for (uint32_t i = s.first_index; i < s.first_index + s.index_count; ++i) {
+                            const auto& v = src.vertices[src.indices[i]];
+                            at.push_back(pose.point(v.pos));
+                            normals.push_back(pose.normal(v.normal));
+                        }
+                        return typical_light(mover, at, normals);
+                    };
+                }
+                if (mobile && s.index_count) moving_draws.insert(scene.draws.size());
+                emit(obj->package->name(), src.vertices, src.indices, s.first_index, s.index_count,
+                     mat, &pose, used, channel, &src, loi_actor ? obj->outer : nullptr);
+                if (s.index_count) reach({obj});
+                if (emitted_normals) movers.push_back(std::move(mover));
+                emitted_normals = nullptr;
+                moving_light = nullptr;
+            };
+            const auto* asked = mobile && s.index_count && !body ? wears(obj, s.source_index) : nullptr;
+            if (asked) wearing = {{}, obj->package->name() + '|' + obj->path() + '|' + std::to_string(s.source_index), {}};
+            draw_section(mat);
+            if (asked) for (auto* other : *asked) {
+                Object* worn_material = other ? other : s.material;
+                if (worn_material == mat) continue;
+                wearing.asked = other ? other->path() : "None";
+                draw_section(worn_material);
+                other_draws.push_back(scene.draws.size() - 1);
+                ++worn_draws;
             }
             if (mobile && s.index_count) moving_draws.insert(scene.draws.size());
             drawn_mesh = asset;
@@ -1419,6 +1450,7 @@ struct Cook {
             if (emitted_normals) movers.push_back(std::move(mover));
             emitted_normals = nullptr;
             moving_light = nullptr;
+            wearing = {};
         }
         if (gathering) return;
         if (scene.draws.size() == first_draw && !waiting) throw std::runtime_error(obj->path() + ": empty mesh");
@@ -1450,7 +1482,16 @@ struct Cook {
             ++atlas_lit;
         }
         if (!body) decals.follow(obj, first_draw, bound ? int32_t(scene.bindings.size()) - 1 : -1);
+        for (const auto j : other_draws) scene.draws[j].flags |= vita::kSceneInitiallyHidden;
         ++placed;
+    }
+
+    // The materials that Kismet puts on this section, null when it leaves it alone.
+    const std::vector<Object*>* wears(Object* mesh, int section) {
+        if (!campaign) return nullptr;
+        if (!worn) worn = worn_materials(lk);
+        const auto it = worn->find({mesh, section});
+        return it == worn->end() ? nullptr : &it->second;
     }
 
     void list_mutable(Object* obj, Object* mat, int section, bool hidden_game) {
@@ -1977,7 +2018,7 @@ struct Cook {
         bind_late_levels();
         levels.close(); reach_rows.close(); views.close(); provenance.close();
         std::cout << "graph_bakes=" << baked << " emissive=" << glowing << " translucent_BC3=" << coverage
-                  << " scalar_opacity=" << scalar_alpha << " looks=" << looks << " beams=" << beam_materials << " added_light=" << added_light << " diagnostics=" << diagnostics << '\n';
+                  << " scalar_opacity=" << scalar_alpha << " looks=" << looks << " worn=" << worn_draws << " beams=" << beam_materials << " added_light=" << added_light << " diagnostics=" << diagnostics << '\n';
         if (campaign) {
             mutable_draws.close();
             std::ofstream inventory;

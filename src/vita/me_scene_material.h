@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -15,6 +16,7 @@
 #include "core/me_runner_vision.h"
 #include "core/texture.h"
 #include "vita/scene_file.h"
+#include "vita/scene_worn.h"
 
 namespace amr::vita {
 
@@ -227,7 +229,7 @@ public:
                 slot_of_[base] = int(slots_.size());
                 slots_.push_back({base, base});
                 for (const auto& s : look.scalars)
-                    slots_.back().live.push_back({MeMaterialParams::key(path, s.name), s.authored, s.authored});
+                    slots_.back().live.push_back({MeMaterialParams::key(WornMaterial::material(path), s.name), s.authored, s.authored});
             }
             auto& slot = slots_[size_t(slot_of_[base])];
             slot.paint |= look.runner;
@@ -291,6 +293,44 @@ private:
     };
     std::vector<int> slot_of_;
     std::vector<Slot> slots_;
+    uint64_t revision_ = 0;
+};
+
+// Shows, of the draws of a surface whose material Kismet changes, the ones with the material that it wears now.
+class MeWornMaterials {
+public:
+    explicit MeWornMaterials(const SceneData& scene) {
+        std::map<std::string, size_t> places;
+        WornMaterial worn;
+        for (size_t i = 0; i < scene.materials.size(); ++i) {
+            if (!worn.parse(scene.materials[i].name)) continue;
+            const auto [it, fresh] = places.emplace(worn.where, surfaces_.size());
+            if (fresh) surfaces_.push_back({worn.where, {}});
+            surfaces_[it->second].materials.push_back({i, worn.asked});
+        }
+    }
+
+    size_t surfaces() const { return surfaces_.size(); }
+
+    // publish(material, on). A material that the cook did not know leaves the one of the level on.
+    template<class Publish>
+    void capture(const MeMaterialParams& params, Publish publish) {
+        if (revision_ == params.revision()) return;
+        revision_ = params.revision();
+        for (const auto& s : surfaces_) {
+            const auto* asked = params.worn(s.where);
+            const bool known = asked && std::any_of(s.materials.begin(), s.materials.end(),
+                                                    [&](const auto& m) { return m.second == *asked; });
+            for (const auto& [material, name] : s.materials) publish(material, known ? name == *asked : name.empty());
+        }
+    }
+
+private:
+    struct Surface {
+        std::string where;
+        std::vector<std::pair<size_t, std::string>> materials;
+    };
+    std::vector<Surface> surfaces_;
     uint64_t revision_ = 0;
 };
 
