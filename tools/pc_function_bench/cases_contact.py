@@ -221,3 +221,48 @@ CASES.append(Case('helicopter_time', 0x1024020, 0x10240D7, 'src/core/me_helicopt
      *[F(k, 'b', choices=[0]) for k in ('self.bIsCrouched', 'self.bIsWalking', 'bot.bPreparingMove')]],
     [('bot.MoveTimer', 'f')], refs={'self.Controller': 'bot'}, args=['way+0', 'way+4', 'way+8'], host_args=[], title='AVehicle::setMoveTimer', code=[(0xF2EE30, 0xF2EF4C), (0x1172060, 0x117208E), (0x4A0D70, 0x4A0F10)],
     tables={SINES: PC_SINES}))
+
+# A contact with a static mesh. Its LineCheck finds the surface, then steps back before it: one unit at most in front of the
+# simple shape, four in front of the triangles. Both searches for the surface are answered.
+def simple_surface(m, this, args):
+    m.uc.mem_write(args[0] + 0x20, struct.pack('<I', m.log['values']['raw']))
+    return 0  # a contact
+
+
+def triangles(ray):
+    def make(m, this, args):
+        m.uc.mem_write(this, struct.pack('<I', args[-2]))  # who gives the matrix
+        m.uc.mem_write(this + 0x50, struct.pack('<3f', 0., 0., 1.))
+        m.log['result'] = args[-1]
+        return this
+    return Stub('look among the triangles', 5 if ray else 6, make)
+
+
+def triangle_found(m, this, args):
+    m.uc.mem_write(m.log['result'] + 0x20, struct.pack('<I', m.log['values']['raw']))
+    return 1
+
+
+def no_turn(m, this, args):
+    m.uc.mem_write(args[0], struct.pack('<16f', *[float(k % 5 == 0) for k in range(16)]))
+    return args[0]
+
+
+def a_way(v, r):
+    v['mesh+196'], v['mesh+200'] = r.randint(0, 1), r.randint(0, 1)
+    a, up, far = r.uniform(-math.pi, math.pi), r.choice((0, 0, r.uniform(-1.5, 1.5), math.pi / 2, -math.pi / 2)), r.choice((r.uniform(.05, 6), r.uniform(6, 90), r.uniform(90, 2500)))
+    way = far * math.cos(up) * math.cos(a), far * math.cos(up) * math.sin(a), far * math.sin(up)
+    if abs(up) == math.pi / 2:
+        way = 0., 0., far * math.copysign(1, up)
+    v.update({f'to+{4 * k}': bits(real(v[f'from+{4 * k}']) + way[k]) for k in range(3)})
+
+
+CASES.append(Case('mesh_contact', 0xDBAEF0, 0xDBB678, 'src/core/me_trace.h:component_contact', {'self': 'StaticMeshComponent', 'owner': 'StaticMeshActor'},
+    [F('raw', 'f', 0, 1, far=False), F('flags', 'i', choices=[0x1020DE, 0x2086, 0x2086 | 0x20000, 0x2086 | 0x100]), *[F(f'from+{4 * k}', 'f', -20000, 20000, far=False) for k in range(3)], *[F(f'to+{4 * k}', 'f', 0, 1, far=False) for k in range(3)],
+     *[F(f'box+{4 * k}', 'f', choices=[bits(a)] ) for k, a in ((0, 30.), (4, 30.))], F('box+8', 'f', choices=[bits(a) for a in (88., 62.)]), F('self.LocalToWorldDeterminant', 'f', choices=[bits(1.), bits(-1.)]), F('mesh+196', 'i', choices=[0, 1]), F('mesh+200', 'i', choices=[0, 1])],
+    [(f'hit+{k}', 'f') for k in (8, 12, 16, 32)], title='UStaticMeshComponent::LineCheck, the step back before a surface', args=['&hit', '&to', '&from', '&box', 'flags', 0], host_args=[], shape=a_way, edges=False,
+    refs={'self.Owner': 'owner', 'self.StaticMesh': 'mesh', 'mesh+60': 'lods', 'lods+0': 'lod', 'mesh+140': 'body'}, words={'mesh+120': 1},
+    blocks={'hit': 0x40, 'from': 12, 'to': 12, 'box': 12, 'mesh': 0x100, 'lods': 4, 'lod': 0x40, 'body': 0x90}, readable=['mesh', 'lods', 'lod', 'body'],
+    code=[(0x446CD0, 0x446D05)], same_estimate=True, ignored={**{f'hit+{k}': 'its normal' for k in (20, 24, 28)}, **{f'hit+{k}': 'who it is' for k in (4, 44, 48)}},
+    stubs={0xD31F80: Stub('its matrix and its size', 2, lambda *a: 0), 0xDD3A30: Stub('look among the simple shapes', 8, simple_surface), 0xDB0B00: triangles(True), 0xDBA010: triangles(False),
+           0xDB1B30: Stub('found', 1, triangle_found), 0xDBAB60: Stub('found', 1, triangle_found), 0xDAF6A0: Stub('the matrix', 1, no_turn)}))

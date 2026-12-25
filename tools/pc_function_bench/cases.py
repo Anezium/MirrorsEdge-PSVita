@@ -975,6 +975,18 @@ class Ground:
         return None
 
 
+def pulled_back(t, a, b):
+    """What the LineCheck of a static mesh does to a contact (0x00DBB52B, the case mesh_contact)."""
+    d = [f32(y - x) for x, y in zip(a, b)]
+    way = math.sqrt(d[2] * d[2] + d[1] * d[1] + d[0] * d[0])
+    if not way:
+        return t, a
+    low, high = f32(f32(.1) / way), f32(4. / way)
+    back = min(high, max(f32(.1), low))
+    t = min(max(f32(t - back), 0.), 1.)
+    return t, tuple(f32(x + f32(y * t)) for x, y in zip(a, d))
+
+
 def on_the_ground(m, this, args):
     result, source, end, start, flags, extent, light = args
     a, b, size = ([real(x) for x in vector(m, at)] for at in (start, end, extent))
@@ -983,6 +995,10 @@ def on_the_ground(m, this, args):
     m.log[kind] = m.log.get(kind, 0) + 1
     hit = ground.sweep(a, b, size[2]) if any(size) else ground.ray(a, b)
     t, at, slope = hit or (1., b, 0.)
+    if hit and any(size):
+        t, at = pulled_back(t, a, b)
+    if flags == 0x1020DE:  # a move of the walk, not the look under a goal
+        m.log.update({f'stands+{4 * k}': bits(x) for k, x in enumerate(at)})
     m.uc.mem_write(result + 4, struct.pack('<I7f', m.objects['wall'] if hit else 0, *at, 0., 0., slope, t))
     return int(not hit)
 
@@ -1024,8 +1040,8 @@ def on_strips(v, r):
 
 
 case('reach_walk', 0xF38370, 0xF38B45, 'src/core/me_navigation.cpp:ReachWalk', WALKER, [F('aimed', 'b'), *axes('at', -800, 800, far=False), *axes('point', -800, 800, far=False), *axes('goal.Location', -800, 800, far=False), *axes('self.Location', -800, 800, far=False), *WALKER_SIZE, *GROUND],
-     [('ret', 'b'), ('sweeps', 'i')], title='APawn::walkReachable, can he walk there', args=['&point', '&at', 0, ('aimed', 'goal')], ret='b', blocks={'at': 12, 'point': 12}, readable=['at', 'point'], host_args=[], shape=on_strips, arrays={'manager.AIControllers': 1},
-     classes={'self': 0}, refs=WALKER_REFS, globals={0x1FFBCA4: 0, 0x2020740: 0, 0x1FFBE04: 1}, code=WALK_CODE, stubs=WALK_STUBS, note='on a ground of eight strips; water, ladders, places that hurt and jumps not compared')
+     [('ret', 'b'), ('sweeps', 'i'), *[(f'stands+{4 * k}', 'f') for k in range(3)]], title='APawn::walkReachable, can he walk there', args=['&point', '&at', 0, ('aimed', 'goal')], ret='b', blocks={'at': 12, 'point': 12}, readable=['at', 'point'], host_args=[], shape=on_strips, arrays={'manager.AIControllers': 1},
+     same_estimate=True, classes={'self': 0}, refs=WALKER_REFS, globals={0x1FFBCA4: 0, 0x2020740: 0, 0x1FFBE04: 1}, code=WALK_CODE, stubs=WALK_STUBS, note='on a ground of eight strips; water, ladders, places that hurt and jumps not compared')
 
 
 # Has he arrived at a node: its own margins.

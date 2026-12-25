@@ -9,6 +9,9 @@
 namespace amr {
 // Boot experiment. Keep the unbound search and independent mover sweeps.
 inline bool me_path_slow = false;
+// A/B control: the walk in thought of a policeman stops at the bare contact, as before docs/engine/rule-guard-walk-contact.md.
+// walk_contact_off.flag, ME_WALK_CONTACT_OFF
+extern bool walk_contact_off;
 extern bool travel_slow;
 // Boot experiment. Test every field of a search on each access, look at every
 // mover on each of its rays and cast the ray of a way again.

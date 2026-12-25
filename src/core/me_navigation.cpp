@@ -17,11 +17,14 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <cstdint>
 #include <unordered_map>
 
 namespace amr {
+bool walk_contact_off = std::getenv("ME_WALK_CONTACT_OFF") != nullptr;
+
 namespace {
 void enter_octree(World& w, NavOctree& tree);
 
@@ -578,11 +581,11 @@ bool me_place_taken(World& w, Object* controller, Vec3 place) {
 
 namespace {
 
-// ATdBotPawn::vf_3AC (01232D60). One move of the test: to the end, or to the contact. The contact is the one a component of
-// the PC reports, a little before the surface: from the exact one, the next move would begin inside the hull under his feet.
+// ATdBotPawn::vf_3AC (01232D60). One move of the test: to the end, or to the contact as the component gives it, a little
+// before the surface (00DBB52B). He then stands over the floor and the next stride is free.
 bool probe_step(World& w, Object* pawn, Vec3& pos, Vec3 to, Vec3 size, SweepHit& hit, uint64_t batch, me_trace::WalkBlockers* blockers) {
-    const bool blocked = me_trace::movement_hit(w, pawn, pos, to, size, 0x1020de, hit, true, true, SweepContact::Any, batch,
-                                                blockers, batch && !probe_batch_slow);
+    const bool blocked = me_trace::movement_hit(w, pawn, pos, to, size, 0x1020de, hit, !walk_contact_off, !walk_contact_off,
+                                                SweepContact::Any, batch, blockers, batch && !probe_batch_slow);
     pos = blocked ? hit.location : to;
     return blocked;
 }
@@ -651,8 +654,10 @@ public:
             const Vec3 from = pos;
             const float x = point.x - pos.x, y = point.y - pos.y, xy = x*x + y*y;
             const bool last = stride * stride > xy;
-            const float t = last ? 1.f : stride / std::sqrt(xy);
-            const auto result = move({x * t, y * t, 0.f}, last ? 8.2f : 4.1f);
+            Vec3 way{x, y, 0.f};
+            if (!last && walk_contact_off) way = along({}, way, stride / std::sqrt(xy));
+            else if (!last) way = along({}, me_normal(way, xy), stride);  // 00F386D6: the unit way first
+            const auto result = move(way, last ? 8.2f : 4.1f);
             if (result == Move::Fell && stride > step) {
                 pos = from;
                 stride = step;

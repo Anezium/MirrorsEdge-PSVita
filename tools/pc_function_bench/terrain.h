@@ -17,6 +17,7 @@ struct Ground {
 
     static bool sweep(amr::Vec3 from, amr::Vec3 to, amr::Vec3 half, amr::SweepHit& hit) {
         ++current->loose("sweeps");
+        hit.source = amr::CollisionSource::StaticMesh;
         const float bottom = from.z - half.z;
         if (from.x == to.x && from.y == to.y) {
             const float top = high(from.x), end = to.z - half.z;
