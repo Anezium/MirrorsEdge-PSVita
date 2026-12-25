@@ -24,7 +24,7 @@ struct AudioWave {
     explicit AudioWave(std::vector<uint8_t> data) : bytes(std::move(data)), state(State::Ready) {}
     std::vector<uint8_t> bytes;  // the reader writes it before state leaves Pending
     std::atomic<State> state{State::Pending};
-    std::vector<uint8_t> whole;
+    std::vector<uint8_t> whole;  // what comes after `bytes`, channel by channel
     std::atomic<State> whole_state{State::Pending};
     // Game thread: how many assets of the mixer have this wave, and the bytes
     // it counts for them together.
@@ -54,7 +54,7 @@ public:
     bool wants() const;
     bool starved() const { return tail_.load(std::memory_order_relaxed) == head_.load(std::memory_order_relaxed); }
     bool fill(const AudioBank& bank);
-    size_t bytes() const { return size_t(kChunks) * chunk_bytes_; }
+    size_t bytes() const { return size_t(used_) * chunk_bytes_; }
 
 private:
     void advance();
@@ -63,7 +63,7 @@ private:
         uint32_t chunk = 0;
     };
     AudioAsset asset_;
-    uint32_t first_ = 0, last_ = 0, chunk_bytes_ = 0;
+    uint32_t first_ = 0, last_ = 0, chunk_bytes_ = 0, used_ = 0;
     uint32_t want_ = 0, loops_ = 1;  // reader
     bool end_ = false;               // reader
     bool freed_ = false;             // output
@@ -87,8 +87,9 @@ public:
 
     // The wave for the game, and what is missing of it on its way. `have` is
     // its first part when another reader already had it. All the keys of a
-    // payload get the same wave.
-    std::shared_ptr<AudioWave> take(const AudioAsset& asset, bool& warm, std::vector<uint8_t>* have = nullptr);
+    // payload get the same wave. Without `rest` the voices read on through a stream.
+    std::shared_ptr<AudioWave> take(const AudioAsset& asset, bool& warm, std::vector<uint8_t>* have = nullptr,
+                                    bool rest = true);
     void forget(const AudioAsset& asset);  // the game let go what it took
     void set_held(size_t bytes);          // what the game holds
 

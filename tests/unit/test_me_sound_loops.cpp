@@ -13,6 +13,7 @@
 #include "core/linker.h"
 #include "core/vm.h"
 #include "core/world.h"
+#include "read_progress.h"
 #include "test.h"
 
 using namespace amr;
@@ -45,7 +46,8 @@ struct Stage {
     std::vector<Turn> turns;
     int tick = 0;
 
-    bool open(const char* level, const char* path) {
+    // `reader`: the waves come from the thread of the reader, as on the console, and not in the tick that asks.
+    bool open(const char* level, const char* path, bool reader = false) {
         const char* root = std::getenv("ME_CAMPAIGN_PLAIN");
         if (!root || !std::filesystem::exists(std::string(root) + "/" + level + ".upk")) {
             amrtest::skip("set ME_CAMPAIGN_PLAIN to unpacked game data");
@@ -85,6 +87,8 @@ struct Stage {
         audio = std::make_unique<AudioRuntime>(lk, *world, *vm);
         AudioRuntimeOptions options;
         options.asset_dir = dir.path;
+        options.threaded = reader;
+        options.wait_for_sound = false;
         const bool ready = audio->initialize(options, &error);
         if (!ready) std::printf("    %s\n", error.c_str());
         CHECK(ready);
@@ -98,6 +102,17 @@ struct Stage {
     }
     void run(int seconds) {
         for (int i = 0; i < seconds * 30; ++i, ++tick) audio->tick(1.f / 30.f);
+    }
+    // Here a tick takes microseconds. The reader gets the time that it has in the game.
+    void run_with_reader(int seconds) {
+        for (int i = 0; i < seconds * 30; ++i, ++tick) {
+            audio->tick(1.f / 30.f);
+            CHECK(amrtest::wait_for_reads([&] {
+                return std::none_of(info.nodes.begin(), info.nodes.end(), [&](const auto& n) {
+                    return !n.wave_object.empty() && audio->mixer().on_its_way(n.wave_package + "|" + n.wave_object);
+                });
+            }));
+        }
     }
     int waves() const {
         std::set<std::string> names;
@@ -155,4 +170,37 @@ TEST(me_sound_loop_sirens_change_their_tone) {
         if (turn.end >= 0) lengths.insert((turn.end - turn.start + 4) / 7);  // turns of a quarter of a second, about
     std::printf("    %d turns, lengths of %d kinds\n", int(stage.turns.size()), int(lengths.size()));
     CHECK(lengths.size() > 3);
+}
+
+// The wave of the next turn is asked for while the last one plays. It is late when it is not there at its own turn, and not
+// because the reader had to read it: the cistern of the Edge after a checkpoint.
+TEST(me_sound_loop_asks_for_the_next_wave_a_turn_ahead) {
+    Stage stage;
+    if (!stage.open("Escape_Plaza_Spt", "A_SP04.Trains.Wheel_Squeak", true)) return;
+    auto& audio = *stage.audio;
+    CHECK(audio.mixer().feed() != nullptr);
+    if (!audio.mixer().feed()) return;
+    CHECK(audio.play_director_cue(stage.cue, 1.f, 1.f) != 0);
+    CHECK_EQ(audio.cold_waves().size(), 1u);  // the first wave plays at once, and no plan held it
+    stage.run_with_reader(60);
+    CHECK_EQ(stage.waves(), 6);
+    CHECK_EQ(audio.cold_waves().size(), 1u);
+    CHECK_EQ(audio.stats().bank_fallback_reads, 1);
+    CHECK_EQ(audio.stats().game_thread_reads, 0);
+    // Six waves were heard, and only their first parts stay. The rest of a turn leaves with its voice.
+    CHECK_EQ(audio.mixer().stats().rest_bytes, 0u);
+    std::printf("    %zu KB held after %d turns\n", audio.mixer().stats().encoded_bytes / 1024, int(stage.turns.size()));
+    audio.shutdown_output();
+
+    // A card that does not answer: the turn comes and its wave is not there.
+    Stage slow;
+    if (!slow.open("Escape_Plaza_Spt", "A_SP04.Trains.Wheel_Squeak", true)) return;
+    CHECK(slow.audio->play_director_cue(slow.cue, 1.f, 1.f) != 0);
+    slow.run_with_reader(1);
+    slow.audio->mixer().feed()->pause(true);
+    const size_t known = slow.audio->cold_waves().size();
+    for (int i = 0; i < 600 && slow.audio->cold_waves().size() == known; ++i, ++slow.tick) slow.audio->tick(1.f / 30.f);
+    CHECK_EQ(slow.audio->cold_waves().size(), known + 1);
+    slow.audio->mixer().feed()->pause(false);
+    slow.audio->shutdown_output();
 }
