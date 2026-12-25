@@ -19,24 +19,24 @@ struct Looks::Table { std::map<std::string,Look> rows; std::map<std::string,Shap
 
 std::string look_line(const std::string& material, const Look& l) {
     char text[512];
-    std::snprintf(text,sizeof text,"\t%s\t%d\t%d\t%d\t%d\t%d\t%.6g\t%.6g\t%.6g\t%.6g\t%.6g\t%.6g\t%.6g\t%.6g\t%.6g\t%.6g\t%.6g\t%d\t%.6g\t%.6g\t%.6g\t%.6g\t%d\t%d\t%d\t%.6g\t%.6g",l.texture.c_str(),
+    std::snprintf(text,sizeof text,"\t%s\t%d\t%d\t%d\t%d\t%d\t%.6g\t%.6g\t%.6g\t%.6g\t%.6g\t%.6g\t%.6g\t%.6g\t%.6g\t%.6g\t%.6g\t%d\t%.6g\t%.6g\t%.6g\t%.6g\t%d\t%d\t%d\t%.6g\t%.6g\t%.6g\t%.6g\t%d",l.texture.c_str(),
                   int(l.add),int(l.fade),int(l.alpha_from),int(l.tint_picture),int(l.tint_behind),double(l.picture[0]),double(l.picture[1]),
                   double(l.picture[2]),double(l.picture_behind),double(l.behind[0]),double(l.behind[1]),double(l.behind[2]),
                   double(l.strength),double(l.clip),double(l.opacity),double(l.opacity_behind),l.side,double(l.step),double(l.soft),
-                  double(l.rim),double(l.rim_power),int(l.two_sided),int(l.jumps),int(l.pick),double(l.close),double(l.line));
+                  double(l.rim),double(l.rim_power),int(l.two_sided),int(l.jumps),l.steps ? 2 : int(l.pick),double(l.close),double(l.line),double(l.edge_least),double(l.edge_power),int(l.edge_white));
     return material+text;
 }
 
 bool read_look(const std::string& line, std::string* material, Look* out) {
     std::istringstream in(line);
     Look l;
-    int add = 0, fade = 0, from = 0, tint = 0, tint_behind = 0, sides = 0, jumps = 0, pick = 0;
+    int add = 0, fade = 0, from = 0, tint = 0, tint_behind = 0, sides = 0, jumps = 0, pick = 0, white = 0;
     if (!std::getline(in,*material,'\t') || !std::getline(in,l.texture,'\t') || material->empty() || l.texture.empty()) return false;
     in >> add >> fade >> from >> tint >> tint_behind >> l.picture[0] >> l.picture[1] >> l.picture[2] >> l.picture_behind >>
         l.behind[0] >> l.behind[1] >> l.behind[2] >> l.strength >> l.clip >> l.opacity >> l.opacity_behind >> l.side >> l.step >> l.soft >>
-        l.rim >> l.rim_power >> sides >> jumps >> pick >> l.close >> l.line;
-    if (!in || (pick && l.side != 2) || l.side < 1 || l.side > 16 || fade < 0 || fade > int(Fade::Erode) || from < 0 || from > 3) return false;
-    l.add = add != 0; l.fade = Fade(fade); l.alpha_from = uint8_t(from); l.tint_picture = tint != 0; l.tint_behind = tint_behind != 0; l.two_sided = sides != 0; l.jumps = jumps != 0; l.pick = pick != 0;
+        l.rim >> l.rim_power >> sides >> jumps >> pick >> l.close >> l.line >> l.edge_least >> l.edge_power >> white;
+    if (!in || (pick == 1 && l.side != 2) || pick < 0 || pick > 2 || (pick == 2 && l.side < 2) || l.side < 1 || l.side > 16 || fade < 0 || fade > int(Fade::Erode) || from < 0 || from > 3) return false;
+    l.add = add != 0; l.fade = Fade(fade); l.alpha_from = uint8_t(from); l.tint_picture = tint != 0; l.tint_behind = tint_behind != 0; l.two_sided = sides != 0; l.jumps = jumps != 0; l.pick = pick == 1; l.steps = pick == 2; l.edge_white = white != 0;
     *out = l;
     return true;
 }
@@ -76,7 +76,7 @@ bool read_shape(const std::string& line, std::string* mesh, Shape* out) {
 bool Looks::load(const std::string& file, std::string* error) {
     std::ifstream in(file);
     std::string line;
-    if (!std::getline(in,line) || line != "looks 3") return *error = file + ": not a list of particle looks", false;
+    if (!std::getline(in,line) || line != "looks 4") return *error = file + ": not a list of particle looks", false;
     auto table = std::make_shared<Table>();
     while (std::getline(in,line)) {
         if (line.empty() || line[0] == '#') continue;
@@ -85,7 +85,7 @@ bool Looks::load(const std::string& file, std::string* error) {
         if (!read_look(line,&material,&look)) return *error = file + ": " + line, false;
         table->rows[lower(material)] = look;
     }
-    const std::string beside = file.substr(0,file.find_last_of('/')+1)+"shapes.tsv";
+    const std::string beside = file.substr(0,file.find_last_of("/\\")+1)+"shapes.tsv";
     if (std::ifstream shapes{beside}) {
         if (!std::getline(shapes,line) || line != "shapes 2") return *error = beside + ": not a list of shapes", false;
         while (std::getline(shapes,line)) {

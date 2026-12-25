@@ -40,7 +40,7 @@ private:
     struct Row { int y, h, x; };
     struct Sprite { float depth, x0, y0, x1, y1; uint32_t quad; };
     std::vector<Sprite> sprites_;
-    std::vector<Row> rows_;
+    std::vector<Row> rows_, rows_before_;
     int used_ = 0;
     bool place(HalfPart& p) {
         for (auto& r : rows_)
@@ -133,7 +133,7 @@ inline void HalfPlan::make(const VisualFrame& frame, const VisualView& v) {
         if (covered < kFew*v.width*v.height) continue;
         std::stable_sort(sprites_.begin(),sprites_.end(),[](const Sprite& a, const Sprite& c) { return a.depth > c.depth; });
         const size_t kept = parts.size();
-        const auto rows = rows_;
+        rows_before_ = rows_;
         const int used = used_;
         double in_picture = 0, in_frame = 0;
         bool fits = true;
@@ -160,7 +160,7 @@ inline void HalfPlan::make(const VisualFrame& frame, const VisualView& v) {
             in_frame += double(right-left)*(bottom-top)*4;
         }
         if (!fits || in_picture+in_frame > .7*covered) {  // GUESS: the change of the target costs a little too
-            parts.resize(kept); rows_ = rows; used_ = used;
+            parts.resize(kept); rows_ = rows_before_; used_ = used;
             continue;
         }
         taken.push_back({batch.first,batch.count});

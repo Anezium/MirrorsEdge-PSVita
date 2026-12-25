@@ -527,7 +527,11 @@ void apply_module(Emitter& e, const Component& c, size_t j, size_t i, bool birth
             const Emitter& src = c.emitters[e.sibling_slot[j]];
             const size_t count = &src == &e ? i : src.live.count();
             if (!count) break;
-            const size_t k = m.mode ? e.sibling_cursor[j]++ % count : size_t(rng.draw()*float(count));
+            size_t k;
+            if (m.mode) {  // PC 0x00d71e80 counts before it takes one, so the first turn is that of the second particle
+                if (++e.sibling_cursor[j] >= count) e.sibling_cursor[j] = 0;
+                k = e.sibling_cursor[j];
+            } else k = size_t(rng.draw()*float(count));
             Vec3 pos = src.live.position.get(k);
             Vec3 vel = src.live.velocity.get(k);
             if (src.level->local && !l.local) { pos = point(c.pose,pos); vel = normal(c.pose,vel); }
@@ -1566,7 +1570,7 @@ void append_batch(const VisualMaterial& material, size_t first, uint16_t columns
     frame.batch_pixels = frame.pixels;
     if (!frame.batches.empty()) {
         auto& prev = frame.batches.back();
-        if (prev.material->key == material.key && prev.material->texture == material.texture &&
+        if (prev.material->key == material.key && prev.material->look == material.look && prev.material->texture == material.texture &&
             prev.material->blend == material.blend && prev.two_tap == two_tap &&
             prev.columns == columns && prev.rows == rows && prev.peak == peak && prev.mesh == mesh) {
             prev.count += count;
@@ -1690,12 +1694,13 @@ bool draw_mesh(const Component& c, const Emitter& e, size_t i, const VisualView&
     const bool pick = look && look->pick;
     const uint8_t chosen = pick ? picked(color.x,color.y) : 0;
     if (pick) color = {color.z,color.z,color.z};
+    if (look && look->edge_white) color = {1,1,1};
     // The corner in the sheet of two by two, two steps of 255 away from the picture beside it.
     const auto in_sheet = [](uint8_t place, int cell) { return uint8_t((255*cell+std::clamp<int>(place,4,251))/2); };
     const auto tint = geometry_tint(color,look ? presence(look->fade,fading(*look,e.live,i))/peak : e.live.alpha[i]);
     const auto& triangles = e.level->visual->mesh_triangles;
     // The second triangle of each stream quad is degenerate.
-    const bool rim = look && look->rim > 0, one_sided = look && !look->two_sided;
+    const bool rim = look && look->rim > 0, edge = look && look->edge_least < 1, one_sided = look && !look->two_sided;
     const auto place = [&](Vec3 local) {
         if (!look || !(look->line > 0)) return transform(local);
         // Not cut at 0: from an end behind the eye the width then grows as it should along the triangle.
@@ -1705,7 +1710,7 @@ bool draw_mesh(const Component& c, const Emitter& e, size_t i, const VisualView&
     for (size_t t = 0; t < triangles.size(); t += 3) {
         const Vec3 at[3] = {place(triangles[t].position),place(triangles[t+1].position),place(triangles[t+2].position)};
         float facing[3] = {1,1,1};
-        if (rim || one_sided) {
+        if (rim || edge || one_sided) {
             Vec3 sum{};
             for (size_t k = 0; k < 3; ++k) {
                 const Vec3 n = unit(rotated(turned,triangles[t+k].normal));
@@ -1722,6 +1727,8 @@ bool draw_mesh(const Component& c, const Emitter& e, size_t i, const VisualView&
             auto& made = frame.vertices.back();
             if (pick) made.first = in_sheet(v.u,chosen&1), made.second = in_sheet(v.v,chosen>>1);
             else if (look) made.first = v.u, made.second = v.v;
+            if (edge)
+                for (int channel = 0; channel < 3; ++channel) made.rgba[channel] = byte(tint.rgba[channel]/255.f*edge_of(*look,facing[k]));
             if (rim || (look && look->close > 0))
                 made.rgba[3] = byte(tint.rgba[3]/255.f*(rim ? rim_of(*look,facing[k]) : 1)*
                                     close_of(*look,dot(sub(at[k],view.camera.origin),view.camera.axes[0])));
@@ -1840,7 +1847,7 @@ void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
         const auto fades = [&](size_t i) { return fading(*look,p,i); };
         const float peak = look ? peak_of(*look,p) : 1;
         const bool moves = look && look->side > 1;
-        const Flip clock = moves ? flip(*look,v.seconds) : Flip{};
+        const Flip clock = moves && !look->steps ? flip(*look,v.seconds) : Flip{};
         for (size_t i = 0; i < p.count(); ++i) {
             if (look ? !shows(*look,fades(i)) : !(p.alpha[i] > 0)) continue;
             const Vec3 at = p.position.get(i);
@@ -1864,7 +1871,10 @@ void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
             }
             Quad q{center,mul(r,x),mul(u,y),{},p.first[i],p.second[i],byte(p.blend[i])};
             if (warp != 1) { q.right = fov_vector(q.right); q.up = fov_vector(q.up); }
-            if (moves) q.first = clock.first, q.second = clock.second, q.blend = byte(clock.blend);
+            if (moves) {
+                const Flip at = look->steps ? step_of(*look,fades(i)) : clock;
+                q.first = at.first, q.second = at.second, q.blend = byte(at.blend);
+            }
             const float pixels = locked ? geometry_pixels(4,[&](size_t k) { return corner(q,unsigned(k)); },v) : covered_pixels(q,v,depth);
             if (!(pixels > 0)) continue;
             const float thin = look && !look->add && !locked ? thinned(std::fmax(std::fabs(x),std::fabs(y))/(depth*v.tan_half_vertical)) : 1.f;
