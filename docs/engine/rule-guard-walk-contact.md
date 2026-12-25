@@ -3,7 +3,7 @@ title: A guard who tests a walk stands a little before what he meets
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [65292168]
+commits: [2bdbe35d, 04d106de]
 files: [src/core/me_navigation.cpp, src/core/me_navigation.h, src/vita/me_main.cpp, tools/pc_function_bench/cases.py, tools/pc_function_bench/cases_contact.py, tools/pc_function_bench/host_nav.cpp, tools/pc_function_bench/host_contact.inc, tools/pc_function_bench/terrain.h]
 games: [Mirror's Edge]
 ---
@@ -18,6 +18,8 @@ This is a change of rule, not only of speed. A guard asks if he can walk straigh
 `APawn::walkReachable` (00F38370) also makes the way a unit vector first and then multiplies it by the stride. We divided the stride by the distance, which gives other last bits.
 
 ## Change
+
+The step back itself came with 04d106de, without a switch and without a comparison with the PC. This work found it a second time on an older program, and adds the switch, the order of the stride and the cases of the bench.
 
 `probe_step` asks for the simple shapes and for the place as the component gives it. `ReachWalk::to` makes the stride in the order of the PC.
 
@@ -41,7 +43,7 @@ With the old rule `reach_walk` differs on 252 inputs: 84 have another answer, th
 
 109 walks of the Office fight, each asked both ways at the same place: 86 yes both times, no answer differs, 4,222 sweeps before and 1,854 after.
 
-Whole routes on the host, the old rule beside the new one, with this program:
+Whole routes on the host, the old rule beside the new one, with the program 703544f2:
 
 | Route | Seed | Same game until | Deaths old, new | Hits old, new | Both end |
 | --- | --- | --- | --- | --- | --- |

@@ -3,7 +3,7 @@ title: Evaluate the steps of a pose without the work that nobody reads
 kind: perf
 scope: engine-in-game-file
 status: host-proven
-commits: [3fd623f3]
+commits: [9936fe09]
 files: [src/core/pose_plan.cpp, src/core/pose_plan.h, src/vita/me_main.cpp, tests/unit/test_pose_plan.cpp]
 games: [Mirror's Edge]
 ---
