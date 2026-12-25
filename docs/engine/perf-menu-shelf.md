@@ -48,6 +48,9 @@ MEASURED on the host, on the source of the g16 rehearsal (264d7daa) with this ch
 - What a page draws, rectangle by rectangle (`drawn` of `me_route_menus.h`): 21 pages and empty screens and one window, the
   same as before. With skins that stay away, 19 of 22 differ.
 - `tests/test_me_menus_play.py`: 31 of 32. The other one, the floor of the title, fails without this change too.
+- With the address checker: the 32 menu tests and Flight up to tick 15,900 with the pause and its pages at 60, 900, 4,000 and
+  15,900: no use of freed memory. A read put in after the release was found.
+- Unit tests ui, menu, package, instance, linker, streaming, config, vm, world: 0 failed. The program of the console links.
 - Fifty visits: the same number of pieces left behind, 143 KB before and 146 KB after for 38 visits.
 
 ## Gain
