@@ -9,6 +9,7 @@
 
 #include "game.h"
 #include "level_collision.h"
+#include "me_flare.h"
 #include "me_hud.h"
 #include "me_menus.h"
 #include "me_nav_octree.h"
@@ -95,6 +96,7 @@ struct MeHudLiveTelemetry {
     MeScreenFade fade;
     MeCameraFade camera_fade;
     MeHitPicture hit;
+    std::vector<MeFlare> flares;
     float speed_blur = 0.f;  // what MeSpeedBlur gives to the shader
     float display_gamma = 0.f;  // 0: the profile has not spoken, the renderer keeps its own
     std::string active_objective_id;

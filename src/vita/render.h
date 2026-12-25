@@ -13,6 +13,7 @@
 #include "vita/contact_shadow.h"
 #ifdef ME_VITA
 #include "vita/added_light.h"
+#include "vita/flare_picture.h"
 #include "vita/hit_picture.h"
 #endif
 
@@ -44,6 +45,7 @@
 #endif
 #include "automation/device_record.h"
 #include "vita/camera.h"
+#include "vita/gpu_scenes.h"
 #include "vita/gpu_timing.h"
 #include "vita/present_timing.h"
 #include "vita/presentation_options.h"
@@ -161,6 +163,10 @@ public:
     void set_zone_loading(const char* word) { zone_loading_ = word; }  // null: no picture
 #endif
     const GpuTiming& gpu_timing() const { return gpu_timing_; }
+    // gpu_measure.flag, before init: every scene of a frame is timed, nobody waits for the screen, and GpuTiming stays off.
+    void measure_scenes(GpuFrames* frames, bool empty) { gpu_frames_ = frames; empty_.wanted = frames && empty; }
+    void set_measured_frame(uint32_t frame) { measured_frame_ = frame; }
+    void collect_scenes() { gpu_scenes_.collect(); }
     double display_wait_ms() const { return display_wait_ms_; }
     double finish_wait_ms() const { return finish_wait_ms_; }
     struct DrawPhaseUs { uint64_t select = 0, lod = 0, sort = 0, submit = 0, end = 0; };
@@ -219,6 +225,7 @@ public:
     void set_speed_blur(float amount) { speed_.amount = amount; }
     // True when the console draws them (render_hit.cpp).
     bool set_hit_picture(const MeHitPicture& hit);
+    void set_flares(const std::vector<MeFlare>& flares);  // the flares of the lens of this frame, nothing without their key
 #endif
     void set_lightmap_format(const std::string& format) { lightmap_format_ = format; }
     void set_post_impl(const std::string& impl, const std::string& scene_path) {
@@ -405,6 +412,11 @@ private:
     int draw_percent_=100;
     std::vector<SceneBounds> scene_bounds_;
     GpuTiming gpu_timing_;
+    GpuScenes gpu_scenes_;
+    GpuFrames* gpu_frames_ = nullptr;
+    uint32_t measured_frame_ = 0;
+    bool create_empty_scene(LogFn log);
+    void end_scene(GpuScene::Id id, bool last = false, const SceGxmNotification* vertex = nullptr, const SceGxmNotification* fragment = nullptr);
     std::string scene_audit_ = "normal";
     bool scene_cull_ = true, scene_cull_flip_ = false;
     bool runner_vision_ = false;
@@ -861,6 +873,35 @@ private:
     void draw_hit_step(HitPass::Which which);
     void draw_hit_grade(bool fades);
     void set_taser_vertices();
+    // The flares of the lens (render_flare.cpp). Empty when their key is off.
+    struct Flares {
+        struct Slot {
+            std::vector<const void*> owners;  // whose box each number counts
+            unsigned serial = 0;              // the frame that wrote it, plus 1; 0 once read
+        } slots[2];
+        FlareFile file;
+        FlarePicture picture;
+        std::vector<MeFlare> now;
+        std::vector<std::pair<const void*, float>> seen;
+        std::vector<SceGxmTexture> textures;
+        MemBlock pictures, ring;
+        Program vertex, fragment[2];
+        SceGxmVertexProgram* vs = nullptr;
+        SceGxmFragmentProgram* fs[2]{};
+        const SceGxmProgramParameter* wvp = nullptr;
+        unsigned unit[2][2]{};
+        Slot* used = nullptr;
+    } flares_;
+    bool create_flares(LogFn log);
+    void release_flares();
+    void prepare_flares(const Camera& camera, double seconds);
+    void draw_flares(const float wvp[16]);
+    struct EmptyScene {  // 16 by 16 without a triangle: what the timing itself costs
+        bool wanted = false;
+        SceGxmRenderTarget* target = nullptr;
+        SceGxmColorSurface surface{};
+        MemBlock memory;
+    } empty_;
     struct HazeShader {
         Program vertex, fragment;
         SceGxmVertexProgram* vs = nullptr;

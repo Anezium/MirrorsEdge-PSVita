@@ -11,6 +11,7 @@
 // once, per native, when a system this runtime does not have (collision,
 // physics simulation, render/attached components, level streaming, local
 // players) would have done more. Nothing is silently stubbed.
+#include "me_flare.h"
 #include "natives_engine.h"
 #include "me_trace.h"
 #include "projectile.h"
@@ -2858,12 +2859,12 @@ void n_LensFlareSourceSetTemplate(Vm& vm, Frame& f, Object* self, uint8_t*) {
     world.set_bool(component, "bNeedsReattach", true);
 }
 
-// 00af28a0 -> 00da04d0: the flag, and the render copy of it. Nothing of ours draws a lens flare yet.
+// 00af28a0 -> 00da04d0: the flag, and the render copy of it. me_flares reads it every frame.
 void n_LensFlareSetIsActive(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const bool active = vm.get_bool(f);
     vm.finish(f);
     if (self && self->props) W(vm, f).set_bool(self, "bIsActive", active);
-    W(vm, f).note_native_gap("Engine.LensFlareComponent.SetIsActive", "lens flares are not drawn", self ? self->path() : "?");
+    if (!lens_flares) W(vm, f).note_native_gap("Engine.LensFlareComponent.SetIsActive", "lens flares are not drawn", self ? self->path() : "?");
 }
 
 // 00ad3000 -> 00fc7bb0: change bit 0 of +58, then BeginDeferredReattach
