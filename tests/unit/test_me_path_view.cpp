@@ -105,3 +105,24 @@ TEST(me_path_view_picks_the_mip_of_a_console_pixel) {
     c.sample(.3f, .3f, two, still, out);
     CHECK_NEAR(out[0], 4, 1e-5f);
 }
+
+TEST(me_path_view_tells_the_steps_of_the_waves_with_their_tiles) {
+    auto scene = room();
+    auto& m = scene.materials[1];
+    m.flags |= vita::kMaterialAdditive;
+    m.texture_index = 0;
+    for (size_t i = 4; i < 8; ++i) scene.vertices[i].u = float_to_half(scene.vertices[i].y / 900), scene.vertices[i].v = float_to_half(scene.vertices[i].z / 900);
+    const Chain c = flat(64, 1);
+    const auto longest = [&](const std::string& name) {
+        m.name = name;
+        float most = 0;
+        draw(scene, whole(scene), [&](int) -> const Chain& { return c; }, View{}, 32, 18, 960, {},
+             [&](const TextureFragment& f) { most = std::max(most, f.longer); });
+        return most;
+    };
+    const float plain = longest("water");
+    CHECK(plain > 0);
+    // The read with the smaller steps picks the picture, on whichever side it is.
+    CHECK_NEAR(longest(me::waves::name("water", {{3, 3, 0, 0}, {5, 5, 0, 0}})), 3 * plain, 1e-3f * plain);
+    CHECK_NEAR(longest(me::waves::name("water", {{5, 5, 0, 0}, {3, 3, 0, 0}})), 3 * plain, 1e-3f * plain);
+}

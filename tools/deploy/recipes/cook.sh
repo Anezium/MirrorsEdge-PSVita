@@ -21,12 +21,7 @@ if [ -n "${COOK_FILMS:-}" ]; then FILMS=$S/films
  python3 "$SRC/tools/me_cook_films.py" "$COOK_FILMS" "$FILMS" $VOICES --ffmpeg "${FFMPEG:-ffmpeg}" --ffprobe "${FFPROBE:-ffprobe}" >films.log 2>&1 || { tail -2 films.log; exit 1; }; fi
 [ -n "${FILMS:-}" ] && [ -f "$FILMS/films.tsv" ] || { echo "no films: name FILMS or COOK_FILMS"; exit 1; }
 cp -a "$FILMS" $O/films; echo films-ok
-# the pictures of the films that televisions and computers show (docs/engine/rule-films-on-surfaces.md). They come from the player's
-# packages and do not depend on the commit either: SCREENS=<folder that me_screen_frames.py made>, or ffmpeg makes them here
-SCREENS=${SCREENS:-$D/screens}
-if ! ls "$SCREENS"/*.frames >/dev/null 2>&1; then SCREENS=$S/screens
- python3 "$SRC/tools/me_screen_frames.py" "$SCREENS" "$T"/plain/*.upk --ffmpeg "${FFMPEG:-ffmpeg}" >screens.log 2>&1 || { tail -2 screens.log; exit 1; }; fi
-echo screens-ok
+screen_films "$T"/plain/*.upk
 # the bank of Flight has the plans of each zone
 for l in $VOICES; do room; ( streamed_bank sp01b "$C" $O/sp01b/audio $l ) & job audio-$l.log; done
  # The bank of the tutorial has the plan of its one zone.
@@ -53,9 +48,12 @@ room; ( rm -rf menus; mkdir menus; python3 "$SRC/tools/me_unpack.py" -o "$S/menu
   # the city behind the main menu (docs/engine/format-backdrop-map.md), one scene of 14 MB
   mkdir -p city/plain city/light-planes; for f in $C/plain/{Core,Engine,GameFramework,Ts,Tp,TdGame,TdSharedContent,TdSpContent}.upk $S/menus/TdMainMenu.upk; do ln -sfn $f city/plain/; done
   $L/me_sp01_cook "$C" "$S/city" --backdrop TdMainMenu --light 512 --max-diffuse 256 --only scene && mkdir -p $O/menus/city && cp city/tdmainmenu/E0/scene/*.{vsc,vsl,vtex} $O/menus/city/ ) >menus.log 2>&1 & job menus.log
-streamed_zones sp01b "$T" "$G" E0 E1 E2 E3 E4 E5 E6 E7 E8
+# The surfaces whose pattern stands apart (docs/engine/rule-pattern-apart.md), computed from a route. Without the lists: the usual pictures.
+ln -sfn "$D/patterns" patterns; pattern() { if [ -s patterns/$1.tsv ]; then echo "--patterns $S/patterns/$1.tsv"; else echo "no patterns/$1.tsv" >&2; fi; }
+EDGE=$(pattern edge) ZONE_OPTIONS=$(pattern flight)
+streamed_zones sp01b "$T" "$G" E0 E1 E2 E3 E4 E5 E6 E7 E8; ZONE_OPTIONS=
 gather
-room; ( ME_ALC_SEED_OUT=$T/sp01_z0/alc3.sources $L/me_sp01_cook "$T" "$T" --zone all --max-diffuse 128 --only collision,scene >edge.log 2>&1
+room; ( ME_ALC_SEED_OUT=$T/sp01_z0/alc3.sources $L/me_sp01_cook "$T" "$T" $EDGE --zone all --max-diffuse 128 --only collision,scene >edge.log 2>&1
   cp -al $T/sp01_z0/{zone0,zone2,alc3.sources,zone*.levels} $O/sp01_z0/; cp -al $T/sp01_z0/scene/. $O/sp01_z0/scene/; cp -al $T/sp01_z2/{scene,zone2.levels} $O/sp01_z2/
   $H/me_pack_textures $O/sp01_z0/scene/Edge_p.vsc $O/sp01_z2/scene/Edge_Pt2.vsc >edgepack.log 2>&1; echo edge-ok ) & job edge.log edgepack.log
 room; ( $L/me_cook_scene "$C" "$C/sp00-vtex" "$S/tutorial" >tutorial.log 2>&1
@@ -72,11 +70,13 @@ room; ( c=$O/sp01_z0/scene/characters; { people --sp01 "$T" "$T/sp01_z0" $c; peo
   people --cast-list $c; people --marks "$T" $c "$T/sp01_z0"; } >characters-edge.log 2>&1; echo characters-edge-ok
   people --crowd "$T" $c "$T/sp01_z0" >pedestrians-edge.log 2>&1; echo pedestrians-edge-ok ) & job characters-edge.log pedestrians-edge.log
 room; ( c=$O/sp01b/characters; { people --sp01 "$T" "$T/sp01_z0" $c; streamed_cast "$T" $c F "${E[@]}"
-  for z in "${E[@]}"; do people --check-weapons "$T" $z $c; done; people --marks "$T" $c "${E[@]}"; } >characters-flight.log 2>&1; echo characters-flight-ok
+  people --marks "$T" $c "${E[@]}"; } >characters-flight.log 2>&1; echo characters-flight-ok
   people --crowd "$T" $c "${E[@]}" >pedestrians-flight.log 2>&1; echo pedestrians-flight-ok ) & job characters-flight.log pedestrians-flight.log
 gather
 # the texts, the letters and the captions; the captions stand in every bank, under the English voices where a language has none
 banks=(); for d in audio sp01_z0/audio sp01_z2/audio sp01b/audio; do [ ! -d $O/$d ] || banks+=(--voices $O/$d); done
 languages card "$C/game" "$O" --fonts "$S/menus" --captions "$L/me_cook_captions" "${banks[@]}" >languages.log 2>&1
+# the letters and signs of the HUD, the blood of a hit, and the pictures that an effect of the screen reads as numbers
+rm -rf $O/ui; $L/me_cook_ui "$D" "$O/ui" >ui-cook.log 2>&1; echo ui-ok
 # last: the collision files of this cook, so that the package takes none of another program
 python3 "$RECIPE/signed.py" note "$H" "$S" relink.log

@@ -92,6 +92,7 @@ def main():
     parser.add_argument("chapters", nargs="*")
     parser.add_argument("--jobs", type=int, default=4, help="zones at the same time, about 1 GiB each")
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--tasks", default="scene,collision", help="what to cook; collision alone is enough for chapters.tsv")
     a = parser.parse_args()
     maps = [p for p in persistent_maps(a.data / "game/TdGame/CookedPC/Maps") if not a.chapters or p.stem in a.chapters]
     if a.chapters and len(maps) != len(set(a.chapters)):
@@ -100,7 +101,7 @@ def main():
     with ThreadPoolExecutor(a.jobs) as pool:
         chapters = list(pool.map(lambda p: Chapter(a, p), maps))
         list(pool.map(Chapter.link, chapters))
-        jobs = [(c, pool.submit(c.cook, zone, "scene,collision")) for c in chapters for zone in c.providers]
+        jobs = [(c, pool.submit(c.cook, zone, a.tasks)) for c in chapters for zone in c.providers]
         found = [(c, r) for c, job in jobs for r in job.result()]
     volumes, problems = defaultdict(set), []
     for c, r in found:

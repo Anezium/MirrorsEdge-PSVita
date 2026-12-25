@@ -20,6 +20,9 @@
 namespace amr::sp01 {
 using Levels = std::vector<std::string>;
 
+// ME_LIFT_RESTART_OFF: a death or a restart while a lift holds the player leaves the level exchange running, as on the PC.
+extern bool lift_restart_off;
+
 // Resolve the equipped meshes through the same templates at cook and load.
 // The pawn receiving a disarmed weapon is not necessarily a patrol bot.
 inline constexpr const char* kArmedTemplates[] = {
@@ -42,6 +45,13 @@ struct GivenWeapon {
 // PC script TdBotPawn.SetupTemplate: MainWeaponClass, then each of OtherWeaponClasses.
 void template_weapons(Linker& lk, const Class* bot_template, std::vector<GivenWeapon>& out);
 std::vector<GivenWeapon> given_weapons(Linker& lk, size_t package);
+// What a template makes its man look like. Null for a part that he does not have or that no package in memory holds.
+struct BotLook {
+    Object *body = nullptr, *head = nullptr;
+    Object* shield = nullptr;  // the mesh in his other hand
+    bool complete = true;      // no part is named and absent
+};
+BotLook template_look(Linker& lk, const Class* bot_template);
 
 // SP00's sparring partner uses the same TdBotPawn and AI setup as story bots.
 void register_bot_natives(Vm& vm);
@@ -73,11 +83,12 @@ void retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates*
 // The same work for levels that arrive, in steps. The levels stay linked
 // until the last step: the cursor holds their objects.
 struct StoryRetention {
-    size_t package = 0, cursor = 0, kept = 0, decoded = 0;
+    size_t package = 0, cursor = 0, kept = 0, decoded = 0, figured = 0;
     bool listed = false;
     std::set<std::string_view> template_paths;  // of StoryTemplates::paths
     std::set<Object*> sets, meshes, components;
     std::vector<Object*> roots, assets, people;  // people: bodies and clips of the pedestrians
+    std::vector<Object*> figures;               // meshes of the figures that stand in a level
 };
 // False when the time was `over` before the last step.
 bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates& templates, StoryRetention& work,
@@ -164,6 +175,10 @@ private:
     bool finish_checkpoint_reload(bool wait = true);
     // The levels of the active checkpoint that are wanted and not there yet.
     Levels missing_checkpoint_levels();
+    // The last word of the lift scripts (SeqAct_TdInElevator): it holds the
+    // player, also when she is dead and no pawn hears it.
+    bool lift_holds_ = false;
+    bool end_lift_script(std::string& error);
     std::vector<Levels> unload_groups() const;
     bool drop_levels(const Levels& levels, std::string& error, bool checked = false);
     bool load_levels(const Levels& levels, std::string& error);

@@ -947,6 +947,40 @@ void Kismet::leave_new_levels_out(bool out) {
     }
 }
 
+void Kismet::end_persistent_work() {
+    const auto* persistent = world_.world_info()->package;
+    for (auto& [seq, running] : active_ops_) {
+        if (seq->package != persistent) continue;
+        running.erase(std::remove_if(running.begin(), running.end(), [&](const ActiveOp& action) {
+            if (!action.op) return true;
+            const auto kind = update_kind(action.op);
+            if (kind != KindDelay && kind != KindMultiLevelStreaming && kind != KindLevelStreaming) return false;
+            trace("f" + std::to_string(frame_) + " end unfinished " + op_label(action.op));
+            if (kind == KindDelay) kset_bool(action.op, KbDelayActive, false);
+            kset_bool(action.op, KbActive, false);
+            return true;
+        }), running.end());
+    }
+    delayed_inputs_.erase(std::remove_if(delayed_inputs_.begin(), delayed_inputs_.end(), [&](const DelayedInput& input) {
+        return input.target->package == persistent;
+    }), delayed_inputs_.end());
+    // An event that came after the last tick waits here, not on its links.
+    for (auto& [seq, chain] : chains_)
+        if (seq->package == persistent) chain.clear();
+    queued_events_.erase(std::remove_if(queued_events_.begin(), queued_events_.end(), [&](const QueuedEvent& late) {
+        return late.event->package == persistent;
+    }), queued_events_.end());
+    for (Object* seq : sequences_) {
+        if (seq->package != persistent) continue;
+        for (const auto& output : objects_of_[seq].outputs) {
+            if (!output.op->props) continue;
+            const auto* links = reinterpret_cast<const ScriptArray*>(output.op->props + output.offset);
+            for (int32_t i = 0; links->data && i < links->num; ++i)
+                bool_put(n_.ol_impulse, static_cast<uint8_t*>(links->data) + size_t(i) * size_t(output.stride), false);
+        }
+    }
+}
+
 void Kismet::forget_spent_touches(const std::vector<std::string>& packages) {
     for (auto it = spent_movie_touches_.begin(); it != spent_movie_touches_.end();) {
         const auto package = it->substr(0, it->find('.'));
@@ -4834,23 +4868,21 @@ bool Kismet::actor_factory_update(Object* op, float dt, bool* produced_output) {
     }
     if (points.size() > 1) {
         const uint8_t selection = world_.get_byte(op, "PointSelection");
-        if (selection == 0) {  // PS_Normal
-        } else if (selection == 2) {  // PS_Reverse: reverse the property array
-            Property* p = world_.prop_of(op, "SpawnPoints");
-            Property* inner = prop_inner(p);
-            const int32_t es = prop_element_stride(inner);
-            auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
-            for (int32_t i = 0; i < arr->num / 2; ++i) {
-                Object* a = points[size_t(i)];
-                Object* b = points[size_t(arr->num - 1 - i)];
-                std::memcpy(static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es), &b, sizeof b);
-                std::memcpy(static_cast<uint8_t*>(arr->data) + size_t(arr->num - 1 - i) * size_t(es),
-                            &a, sizeof a);
-            }
-            points = object_array(world_, op, "SpawnPoints");
-        } else {
-            log_once("factory-random", "Kismet actor factory: PS_Random point selection is not "
-                                       "implemented; points are used in order");
+        Property* p = world_.prop_of(op, "SpawnPoints");
+        const size_t stride = size_t(prop_element_stride(prop_inner(p)));
+        auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
+        // Both orders stay in the array of the action.
+        const auto swap = [&](int32_t a, int32_t b) {
+            auto* data = static_cast<uint8_t*>(arr->data);
+            std::memcpy(data + size_t(a) * stride, &points[size_t(b)], sizeof(Object*));
+            std::memcpy(data + size_t(b) * stride, &points[size_t(a)], sizeof(Object*));
+            std::swap(points[size_t(a)], points[size_t(b)]);
+        };
+        if (selection == 1) {  // PS_Random, 0x0125b7d9 and 0x00e08799: shuffled before each creation, then the first
+            for (int32_t i = 0; i < arr->num; ++i) swap(i + int32_t(core_natives_crt_rand() % uint32_t(arr->num - i)), i);
+            set_int_field(world_, op, "LastSpawnIdx", -1);
+        } else if (selection == 2) {  // PS_Reverse
+            for (int32_t i = 0; i < arr->num / 2; ++i) swap(i, arr->num - 1 - i);
         }
     }
     Object* spawned = nullptr;
@@ -5306,7 +5338,7 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
             return nullptr;
         }
         world_.set_object(pickup, "Inventory", inside);
-        if (auto* p = world_.prop_of(pickup, "InventoryClass")) std::memcpy(pickup->props + p->offset, &type, sizeof type);
+        if (auto* p = world_.prop_of(pickup, "InventoryClass")) store_reference(pickup, p->offset, type);  // its level can leave
         world_.call_with_object(pickup, names().make("SetPickupMesh"), world_.get_object(inside, "DroppedPickupMesh"),
                                 "TdPickup.SetPickupMesh");
         world_.set_float(pickup, "LifeSpan", world_.get_bool(factory, "bLiveForever")

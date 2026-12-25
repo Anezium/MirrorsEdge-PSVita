@@ -136,6 +136,12 @@ public:
     void assemble(SceneData& scene, std::vector<unsigned>& textures);
     void select(const Camera& camera, float pixels, float aspect, float bias);
     void upload(std::vector<SceneDraw>& draws, std::vector<float>& centers);
+    // Where the draw `i` of the last upload comes from.
+    std::pair<SceneLodStream*, size_t> source(size_t i) const {
+        size_t c = 0;
+        while (c + 1 < starts_.size() && starts_[c + 1] <= i) ++c;
+        return {&visible_[c]->stream, i - starts_[c]};
+    }
     const auto& visible() const { return visible_; }
     const auto& directory() const { return dir_; }
     const auto& pools() const { return pools_; }
@@ -179,6 +185,7 @@ private:
     std::shared_ptr<LevelStreamGate> chapter_;
     std::vector<std::unique_ptr<Chunk>> chunks_;
     std::vector<Chunk*> visible_;
+    std::vector<size_t> starts_;  // the first draw of each visible level in the last upload
     std::vector<unsigned> refs_, fresh_;
     std::vector<int> place_;  // of each image in the scene that assemble() makes, -1
     std::vector<uint8_t> named_;  // levels that do not fit beside the others, once in the log until they come or go
