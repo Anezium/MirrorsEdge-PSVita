@@ -1173,6 +1173,63 @@ TEST(me_material_graph_retail_selected_permutations) {
     }
 }
 
+// The outdoor cube of a material is a stand-in: each map shows its own CubeMapOverride there. One material cooked for two
+// maps takes two values, and a cube of a room stays the same on both.
+TEST(me_material_graph_outdoor_cube_is_the_one_of_the_map) {
+    constexpr const char* sides[]={"FacePosX","FaceNegX","FacePosY","FaceNegY","FacePosZ","FaceNegZ"};
+    const auto named=[&](Expression& cube, const char* name) {
+        cube.name=names().make(name);
+        for (const char* side : sides) cube.field(side,PropKind::Object,static_cast<Object*>(&cube));
+    };
+    Expression stand_in("TextureCube"), room("TextureCube"), first("TextureCube"), second("TextureCube");
+    named(stand_in,"CM_GenericOutdoors");
+    named(room,"CM_GenericIndoors");
+    named(first,"CM_First");
+    named(second,"CM_Second");
+    const auto level=[&](Object* t) { return t==&stand_in ? 10 : t==&room ? 60 : t==&first ? 120 : 240; };
+    const auto shown=[&](Object* cube, Object* sky) {
+        Expression sample("MaterialExpressionTextureSample"), material("Material");
+        sample.field("Texture",PropKind::Object,cube);
+        material.pin("DiffuseColor",&sample);
+        Settings settings;
+        settings.sky=sky;
+        settings.load=[&](Object* t) {
+            TextureData face;
+            face.format=TextureFormat::A8R8G8B8;
+            auto& mip=face.mips.emplace_back();
+            mip.width=mip.height=1;
+            mip.data.assign(4,uint8_t(level(t)));
+            return face;
+        };
+        const auto p=Compiler(&material,settings).compile(MaterialBlend::Opaque);
+        CHECK(p.complete() && p.reflection);
+        std::vector<Vec> reg;
+        CHECK(p.evaluate({},{},reg));
+        return reg.at(p.color)[1];
+    };
+    CHECK_NEAR(shown(&stand_in,&first),120/255.f,1e-4f);
+    CHECK_NEAR(shown(&stand_in,&second),240/255.f,1e-4f);
+    CHECK_NEAR(shown(&stand_in,nullptr),10/255.f,1e-4f);  // a map without a cube of its own keeps the stand-in
+    CHECK_NEAR(shown(&room,&first),60/255.f,1e-4f);
+}
+
+// A power of zero is one from everywhere, not the middle between the front and the edge.
+TEST(me_material_graph_fresnel_of_power_zero_is_one) {
+    const auto shown=[](float exponent) {
+        Expression edge("MaterialExpressionFresnel"), material("Material");
+        edge.field("Exponent",PropKind::Float,exponent);
+        material.pin("DiffuseColor",&edge);
+        const auto p=Compiler(&material,Settings{}).compile(MaterialBlend::Opaque);
+        CHECK(p.complete());
+        CHECK_EQ(p.fresnel,exponent!=0);
+        std::vector<Vec> reg;
+        CHECK(p.evaluate({},{},reg));
+        return reg.at(p.color)[0];
+    };
+    CHECK_NEAR(shown(0),1.f,1e-6f);
+    CHECK_NEAR(shown(3),.5f,1e-6f);
+}
+
 // The far facades are grey paint under a reflection of the sky: (red + green) / 2 of their picture, plus blue x the sky. So
 // all their colour is the hue of the sky, times the strength of the material. `tint` is how far the mean code of blue
 // and of green is above red in the image, before BC1.

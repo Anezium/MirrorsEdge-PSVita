@@ -60,4 +60,10 @@ A wave that was dropped was never read ahead again when room came back.
 - `AudioFeed::take` says `warm` for a wave that is still being read. It means that the wave was asked for before, not that it is
   here. A voice that comes before its data stands still, and `late_voices` counts it with the length of the gap
   (`audio_stream_late_voice_keeps_the_game_clock_and_its_end`). `bank_fallback_reads` counts only waves that no list had.
-- The console has not played this.
+- MEASURED on the console, 66 trials of Flight that log `sound_late`, 23 to 25 December: 392 late sounds, 8 to 12 in each of
+  three whole flights. All are machines and the ambience of the town but two: one line of radio chatter (33 ms) and one gap in
+  the music. 373 of the 392 come at most 43 ms late, a tick of the game or a little more, and 11 come more than 100 ms late.
+  Nine of these are one stall of the card, up to 0.9 s, which cut the music for 330 ms. No shot, no step and no line of a story
+  was late. So the order of the reader is right, and nothing is changed.
+- A wave that has played stays in memory until its level leaves. At the end of the Edge these hold 11 of the 16 MB (host), and the
+  waves read ahead lose that room. If a line or a shot is ever late on the console, let the waves that have played go first.

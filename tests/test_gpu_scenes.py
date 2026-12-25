@@ -9,16 +9,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import gpu_scenes
 
 
-def frame(number, scenes, waited):
-    pad = [0] * (11 - len(scenes))
+def frame(number, scenes, waited, layout=gpu_scenes.FRAME, most=gpu_scenes.MOST):
+    pad = [0] * (most - len(scenes))
     column = lambda k: [s[k] for s in scenes] + pad
-    return gpu_scenes.FRAME.pack(5000000, number, sum(1 << s[0] for s in scenes), *column(1), *column(2), *column(3), waited,
+    return layout.pack(5000000, number, sum(1 << s[0] for s in scenes), *column(1), *column(2), *column(3), waited,
                                  *column(0), len(scenes))
 
 
-def chunk(*frames, lost=0, version=1):
+def chunk(*frames, lost=0, version=1, layout=gpu_scenes.FRAME):
     names = b"".join(n.ljust(16, b"\0") for n in (b"world", b"haze", b"last")).ljust(512, b"\0")
-    return gpu_scenes.HEADER.pack(b"MEGS", version, gpu_scenes.FRAME.size, len(frames), lost, 3, b"E1", b"Avenue", names) + b"".join(frames)
+    return gpu_scenes.HEADER.pack(b"MEGS", version, layout.size, len(frames), lost, 3, b"E1", b"Avenue", names) + b"".join(frames)
 
 
 class SceneTest(unittest.TestCase):
@@ -29,7 +29,7 @@ class SceneTest(unittest.TestCase):
             return gpu_scenes.read(path)
 
     def test_work_of_each_scene(self):
-        self.assertEqual(gpu_scenes.FRAME.size, 168)
+        self.assertEqual((gpu_scenes.FRAME.size, gpu_scenes.OLDER.size), (192, 168))
         self.assertEqual(gpu_scenes.HEADER.size, 640)
         # id, submit, vertex, fragment. The vertices of the last scene end after the haze: they are no work of its pixels.
         one = frame(7, [(0, 9000, 4000, 20000), (1, 9100, 20000, 23000), (2, 9500, 24000, 25000)], 0b101 << 16 | 0b101)
@@ -40,6 +40,11 @@ class SceneTest(unittest.TestCase):
         self.assertEqual([s["fragment_waited"] for s in got["scenes"]], [True, False, True])
         rows = {r[0]: r for r in gpu_scenes.summary(second["frames"])}
         self.assertEqual((rows["all"][2], rows["haze"][5]), (20., 1.))
+
+    def test_a_file_of_before_the_fog_was_timed(self):
+        old = gpu_scenes.OLDER
+        both = self.read(chunk(frame(1, [(0, 1, 2, 30), (2, 3, 4, 50)], 0, old, 11), layout=old) + chunk(frame(2, [(0, 1, 2, 30)], 0)))
+        self.assertEqual([[s["work"] for s in c["frames"][0]["scenes"]] for c in both], [[28, 20], [28]])
 
     def test_a_broken_file_is_refused(self):
         whole = chunk(frame(1, [(0, 1, 2, 3)], 0))

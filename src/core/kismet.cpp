@@ -948,6 +948,40 @@ void Kismet::leave_new_levels_out(bool out) {
     }
 }
 
+void Kismet::end_persistent_work() {
+    const auto* persistent = world_.world_info()->package;
+    for (auto& [seq, running] : active_ops_) {
+        if (seq->package != persistent) continue;
+        running.erase(std::remove_if(running.begin(), running.end(), [&](const ActiveOp& action) {
+            if (!action.op) return true;
+            const auto kind = update_kind(action.op);
+            if (kind != KindDelay && kind != KindMultiLevelStreaming && kind != KindLevelStreaming) return false;
+            trace("f" + std::to_string(frame_) + " end unfinished " + op_label(action.op));
+            if (kind == KindDelay) kset_bool(action.op, KbDelayActive, false);
+            kset_bool(action.op, KbActive, false);
+            return true;
+        }), running.end());
+    }
+    delayed_inputs_.erase(std::remove_if(delayed_inputs_.begin(), delayed_inputs_.end(), [&](const DelayedInput& input) {
+        return input.target->package == persistent;
+    }), delayed_inputs_.end());
+    // An event that came after the last tick waits here, not on its links.
+    for (auto& [seq, chain] : chains_)
+        if (seq->package == persistent) chain.clear();
+    queued_events_.erase(std::remove_if(queued_events_.begin(), queued_events_.end(), [&](const QueuedEvent& late) {
+        return late.event->package == persistent;
+    }), queued_events_.end());
+    for (Object* seq : sequences_) {
+        if (seq->package != persistent) continue;
+        for (const auto& output : objects_of_[seq].outputs) {
+            if (!output.op->props) continue;
+            const auto* links = reinterpret_cast<const ScriptArray*>(output.op->props + output.offset);
+            for (int32_t i = 0; links->data && i < links->num; ++i)
+                bool_put(n_.ol_impulse, static_cast<uint8_t*>(links->data) + size_t(i) * size_t(output.stride), false);
+        }
+    }
+}
+
 void Kismet::forget_spent_touches(const std::vector<std::string>& packages) {
     for (auto it = spent_movie_touches_.begin(); it != spent_movie_touches_.end();) {
         const auto package = it->substr(0, it->find('.'));

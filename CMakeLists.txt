@@ -678,8 +678,6 @@ else()
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_skin_perf.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_level_file.cpp src/host/vsk_write.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_mesh_level.cpp)
-  target_compile_definitions(amr_unit_tests PRIVATE
-    AMR_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
   target_sources(amr_unit_tests PRIVATE tests/unit/test_scene_qualification.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_scene_material.cpp)
   add_test(NAME scene_material_classification COMMAND amr_unit_tests scene_material_opacity_only_rgb)
@@ -687,8 +685,15 @@ else()
   target_sources(amr_unit_tests PRIVATE tests/unit/test_frame_pipeline.cpp tests/unit/test_frame_probe.cpp tests/unit/test_gpu_scenes.cpp tests/unit/test_skin_ring_layout.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_live_pad.cpp tests/unit/test_route.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_reference_stores.cpp)
-  set_source_files_properties(tests/unit/test_reference_stores.cpp PROPERTIES
-    COMPILE_DEFINITIONS AMR_BUILD_DIR="${CMAKE_BINARY_DIR}")
+  # The absolute path of the checkout goes only to the files that read it. Given to the whole program, it
+  # makes ccache run the preprocessor on each test file before it finds the object of another checkout.
+  set_property(SOURCE tests/unit/test_checkpoint.cpp tests/unit/test_heap_log.cpp tests/unit/test_live_pad.cpp
+    tests/unit/test_matinee.cpp tests/unit/test_me_pc_oracle.cpp tests/unit/test_reference_stores.cpp
+    tests/unit/test_route.cpp tests/unit/test_scenario.cpp tests/unit/test_thread_layout.cpp
+    tests/unit/test_vita_printf.cpp
+    APPEND PROPERTY COMPILE_DEFINITIONS AMR_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+  set_property(SOURCE tests/unit/test_reference_stores.cpp
+    APPEND PROPERTY COMPILE_DEFINITIONS AMR_BUILD_DIR="${CMAKE_BINARY_DIR}")
   target_sources(amr_unit_tests PRIVATE tests/unit/test_collision_cook.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_body_blob.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_morph_natives.cpp)
