@@ -54,10 +54,7 @@ None measured. In the retail levels little is seen: the sound and the dust of on
 
 ## Limits and reuse
 - Cloth, dead figures and her hair are not pushed.
-- Particles are not pushed yet. The PC pushes them also with PhysX off, because it then runs its PhysX particles in software. 0x00e84a50 asks each field
-  once for each particle, in world units, and adds the pushes. 0x00e82e30 hands the sum over as an acceleration in metres (READ by the chapters lane).
-  `MeForceFields::active` and `MeForceField::push` are made for this: the list is filled before the particles tick, and `push` gives the number of the
-  PC function as it is, without mass, units or time.
+- Particles take the push too, see [the fluid](rule-particle-fluid-moves-smoke.md).
 - Exclude volumes are not read. No package has one.
 - The default material of the engine is left out. It is in no package.
 - `World::tick` itself does not apply stasis, see [the list of differences](../KNOWN_DIVERGENCES.md).

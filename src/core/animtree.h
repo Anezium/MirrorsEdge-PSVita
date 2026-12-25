@@ -448,6 +448,8 @@ void me_scene_weights(const float* channels, int count, float* weights, int chil
 AnimTreeRuntime* animtree_runtime_for_object(World& world, Object* object);
 // Read the existing pose, or the bind pose for an unanimated weapon mesh.
 // Does not create, initialize or tick a runtime.
+// The bone is one of the skeleton of the mesh.
+bool animtree_has_bone(World& world, const Object* component, Name bone);
 bool animtree_visual_socket(World& world, const Object* component, Name socket, Vec3* location,
                             Rot3* rotation);
 // Live socket pose including component scale, its attachment (if any), and the actor.

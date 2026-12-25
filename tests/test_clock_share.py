@@ -15,8 +15,8 @@ def window(path, tick, script, pose, x=1.):
     for frame in range(1, 21):
         row = dict.fromkeys(frame_probe.FIELDS, 0)
         row.update(interval=40000, tick=tick, frame=frame, x=x + frame, own_script=script // 2, own_pose=pose // 2)
-        body += frame_probe.RECORD.pack(*(row[name] for name in frame_probe.FIELDS), *[0] * (24 - len(frame_probe.OWN)))
-    path.write_bytes(struct.pack("<4sIIII64s44s", b"MEFP", 4, frame_probe.RECORD.size, 20, 0, b"E3", b"Office") + body)
+        body += frame_probe.RECORD.pack(*(row[name] for name in frame_probe.FIELDS))
+    path.write_bytes(struct.pack("<4sIIII64s44s", b"MEFP", frame_probe.VERSION, frame_probe.RECORD.size, 20, 0, b"E3", b"Office") + body)
     return path
 
 

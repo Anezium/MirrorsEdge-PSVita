@@ -231,7 +231,10 @@ struct ParticleLife::Record {
     bool axes_valid = false, absolute_rotation = false;
     Object* visual_mesh = nullptr;
     Name visual_socket;
+    VisualPose visual_offset;
     bool visual_published = false;
+    bool visual_shown = true;  // what the visual side was told last
+    bool visual_by_distance = false;
     float visual_fov = 0;
     std::vector<float> warmup_steps;
     std::vector<size_t> kill_calls;
@@ -287,6 +290,8 @@ struct ParticleLife::TickProperties {
           bJustAttached(apt::find_property(cls, "bJustAttached")),
           bWasCompleted(apt::find_property(cls, "bWasCompleted")),
           TimeDilation(apt::find_property(cls, "TimeDilation")),
+          bHidden(apt::find_property(cls, "bHidden")),
+          HiddenGame(apt::find_property(cls, "HiddenGame")),
           ReplayState(apt::find_property(cls, "ReplayState")),
           bWasDeactivated(apt::find_property(cls, "bWasDeactivated")) {}
 
@@ -311,6 +316,8 @@ struct ParticleLife::TickProperties {
     const Property* bJustAttached;
     const Property* bWasCompleted;
     const Property* TimeDilation;
+    const Property* bHidden;
+    const Property* HiddenGame;
     const Property* ReplayState;
     const Property* bWasDeactivated;
 };
@@ -362,6 +369,17 @@ struct ParticleLife::TickCache {
 
 bool particle_order_slow = std::getenv("ME_PARTICLE_ORDER_SLOW") != nullptr;
 bool particle_hits_off = std::getenv("ME_NO_PARTICLE_HITS") != nullptr;
+namespace particles {
+namespace {
+bool fluid_without(const char* part) {
+    const char* off = std::getenv("ME_FLUID_OFF");
+    return off && std::strstr(off, part);
+}
+}  // namespace
+int fluid_steps = 1;
+bool fluid_clock_off = fluid_without("clock"), fluid_move_off = fluid_without("move"), fluid_push_off = fluid_without("push"),
+     fluid_limit_off = fluid_without("limit");
+}  // namespace particles
 
 ParticleLife::ParticleLife(World& world, Vm& vm, ParticleLifeConfig config)
     : world_(world), vm_(vm), config_(config), programs_(std::make_unique<Programs>()),
@@ -495,7 +513,7 @@ void ParticleLife::visual_activate(Record& r) {
     cmd.program = r.program->visual;
     cmd.image = r.program->visual_image;
     cmd.template_id = r.program->visual_id;
-    r.visual_published = true;
+    r.visual_published = r.visual_shown = true;
     r.visual_fov = get_real(r.component, "FOV");
     visual_parameters(r);
 }
@@ -732,6 +750,7 @@ void ParticleLife::activate(Object* component, bool just_attached) {
     } else if (r.lod != 0) {
         set_lod(c, 0);
     }
+    r.visual_by_distance = config_.level_by_distance && !direct;
     if (just_attached) set_flag(c, "bJustAttached", true);
     set_flag(c, "bSuppressSpawning", false);
     set_flag(c, "bWasCompleted", false);
@@ -826,6 +845,7 @@ void ParticleLife::rewind_emitters(Object* component) {
         instance->loops = 0;
         instance->reset_bursts();
     }
+    if (r->visual_published) visual_command(*r, VisualAction::Rewind);
     event(r, "rewind");
 }
 
@@ -1086,7 +1106,8 @@ void ParticleLife::detach_record(Record& r) {
     tick_cache_->order.owner_changed(r.serial);
 }
 
-void ParticleLife::attached(Object* component, Object* owner, Object* mesh, Name socket) {
+void ParticleLife::attached(Object* component, Object* owner, Object* mesh, Name socket,
+                            const particles::VisualPose& offset) {
     Record* rp = record(component);
     if (!rp) return;
     Record& r = *rp;
@@ -1096,6 +1117,7 @@ void ParticleLife::attached(Object* component, Object* owner, Object* mesh, Name
     if (config_.visual && mesh) {
         r.visual_mesh = mesh;
         r.visual_socket = socket;
+        r.visual_offset = offset;
     }
     if (!r.system) {
         if (Object* t = get_ref(component, "Template")) bind_template(r, t);
@@ -1150,6 +1172,23 @@ bool ParticleLife::prepare(const std::vector<Object*>& objects, size_t& cursor, 
         if ((look || cursor % 16 == 0) && over()) return false;
     }
     return true;
+}
+
+VisualSimulator& ParticleLife::pictures() {
+    if (!pictures_) pictures_ = std::make_unique<VisualSimulator>();
+    return *pictures_;
+}
+
+std::vector<std::string> ParticleLife::picture_files() const {
+    std::vector<std::string> files;
+    for (const auto& [system, program] : programs_->by_system)
+        if (program->visual)
+            for (const auto& slot : program->visual->slots)
+                for (const auto& lod : slot.lods)
+                    if (lod.visual && !lod.visual->material.texture.empty()) files.push_back(lod.visual->material.texture);
+    std::sort(files.begin(), files.end());
+    files.erase(std::unique(files.begin(), files.end()), files.end());
+    return files;
 }
 
 size_t ParticleLife::templates() const { return programs_->by_system.size(); }
@@ -1334,6 +1373,20 @@ void ParticleLife::tick(float dt) {
     // Eligibility is snapshotted before any component callback, as before.
     // Attachment/actor mutations only dirty the order for the next tick.
     for (auto& group : order) group.eligible = world_.ticks_actor(group.actor);
+    // The PC does not draw a hidden effect, and a level that is not visible has no components at all. The clock of a
+    // hidden effect goes on when its actor ticks.
+    if (config_.visual) for (const auto& group : order) {
+        const bool seen = world_.actor_render_visible(group.actor);
+        for (uint32_t serial : *group.serials) {
+            Record* r = records_[serial].get();
+            if (!r || !r->visual_published || !r->owner || !world_.is_live(r->owner)) continue;
+            const bool shown = seen && !TickFields{r->owner}.flag(tick_properties(r->owner, TickRole::Owner).bHidden) &&
+                !TickFields{r->component}.flag(tick_properties(r->component, TickRole::Component).HiddenGame);
+            if (shown == r->visual_shown) continue;
+            r->visual_shown = shown;
+            visual_command(*r, VisualAction::Show).shown = shown;
+        }
+    }
     for (const auto& group : order) {
         if (!group.eligible) continue;
         for (uint32_t serial : *group.serials) {
@@ -1403,6 +1456,7 @@ void ParticleLife::tick_component(Record& r, float dt) {
     const bool just_attached = component.flag(cp.bJustAttached);
     if (r.visual_published) {
         auto& cmd = visual_command(r, VisualAction::Step);
+        cmd.by_distance = r.visual_by_distance;
         cmd.pose = {r.pose.origin,{r.pose.axes[0],r.pose.axes[1],r.pose.axes[2]},r.pose.scale};
         cmd.owner_scale = owner_scale;
         if (r.visual_mesh) {
@@ -1424,6 +1478,11 @@ void ParticleLife::tick_component(Record& r, float dt) {
                                  mesh_fields.real(mp.Scale,1.f));
                 rotation_axes(socket,rotation);
                 socket.origin = origin;
+                socket.origin = socket.point(r.visual_offset.origin);
+                Vec3 turned[3];
+                for (size_t k = 0; k < 3; ++k) turned[k] = socket.normal(r.visual_offset.axes[k]);
+                std::copy(turned,turned+3,socket.axes);
+                socket.scale = r.visual_offset.scale;
                 rotation_axes(relative,component.read<Rot3>(cp.Rotation, PropKind::Struct));
                 relative.origin = component.read<Vec3>(cp.Translation, PropKind::Struct);
                 const auto visual_pose = [](const Pose& p) {
@@ -1459,7 +1518,8 @@ void ParticleLife::tick_component(Record& r, float dt) {
         Instance* e = r.instances[i].get();
         if (!e) continue;
         if (!r.program->slots[i].lods[size_t(e->lod)].enabled) continue;
-        tick_instance(r, i, dt, suppress, just_attached);
+        const bool fluid = r.program->slots[i].lods[size_t(e->lod)].fluid.has_value();
+        tick_instance(r, i, fluid ? particles::fluid_time(dt) : dt, suppress, just_attached);
     }
     r.clock += dt;
     component.set_flag(cp.bJustAttached, false);

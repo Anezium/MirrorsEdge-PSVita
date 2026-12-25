@@ -25,6 +25,8 @@
 #include "core/kismet.h"
 #include "core/thread_layout.h"
 #include "core/me_world.h"
+#include "core/particle_life.h"
+#include "core/particle_look.h"
 #include "core/perf.h"
 #include "core/spawn_cost.h"
 #include "vita/frame_pipeline.h"
@@ -494,6 +496,12 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         }
         return true;
     };
+    std::vector<particles::VisualCommand> effect_commands;
+    particles::VisualFrame effect_frame;
+    bool draw_effects = false;
+    const auto particle_world = [&]() -> World& {
+        return options.me_sp01 ? options.me_sp01->story().scene.world : options.me_world->world;
+    };
     if (live_me) {
         if (scripted || options.qualification ||
             (!streamed && !live_view_me(options, plan, renderer, camera, log, &sp01_last_resolved))) return 1;
@@ -558,6 +566,11 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             log_line(log, "SP00 live rigs upper=%u lower=%u celeste=%u",
                      unsigned(cast.upper.vertices.size()), unsigned(cast.parts[0].vertices.size()),
                      unsigned(cast.npcs[0].vertices.size()));
+        }
+        // Without them the game is as before, so nothing here stops it.
+        if (auto* life = particle_world().particle_life(); life && particles::looks().size()) {
+            draw_effects = renderer.init_particle_looks(AMR_VITA_DATA_ROOT "/particles/textures", life->picture_files(), log);
+            if (!draw_effects) log_line(log, "%s particles are not drawn: %s", live_tag, renderer.error());
         }
         // Allocate the second vertex buffer while the loading frame still
         // owns the display. Slot zero is now reserved for the first submit.
@@ -1304,11 +1317,20 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 joined_for += waited;
                 if (cost) cost->join += uint32_t(waited);
             }
+            // The effects belong to the job from here to its end. Without a renderer for them the commands go nowhere.
+            particles::VisualSimulator* effects = nullptr;
+            const double effects_at = particles::looks().size() ? particle_world().time() : 0;
+            if (particles::looks().size())
+                if (auto* life = particle_world().particle_life()) {
+                    life->take_visual_commands(effect_commands);
+                    if (draw_effects) effects = &life->pictures();
+                    if (const auto& me = particle_world().vm().me_state; effects && me) effects->pushed_by(me->force_fields.active());
+                }
             if (plain_play) {
                 pad_room.sample(unsigned(pad_wait + joined_for));
                 pad_waits = arrivals->arrivals_idle();  // a level that arrives needs the time itself
             }
-            render_owner.submit([cost, last_cost, device_frame, &render_owner, &renderer, &rs, &cast, &hud_stream, &menu_draw, &skin_us, &draw_us,
+            render_owner.submit([effects, effects_at, &effect_commands, &effect_frame, cost, last_cost, device_frame, &render_owner, &renderer, &rs, &cast, &hud_stream, &menu_draw, &skin_us, &draw_us,
                                  &draw_sel_us, &draw_lod_us, &draw_sort_us, &draw_submit_us, &draw_end_us, &previous_wait_ms,
                                  sp01 = options.me_sp01, &sp01_skin_rows, &copy_rows,
                                  copy = options.skin_copy, serial_list = options.serial_list, camera, frames] {
@@ -1356,6 +1378,23 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 const auto skinned_at = now_us();
                 skin_us += skinned_at - skin_start;
                 if (!beside) renderer.prepare_lod(camera);
+                bool show_effects = false;
+                if (effects) {
+                    const auto effects_start = now_us();
+                    auto view = renderer.particle_view(camera);
+                    view.seconds = effects_at;
+                    effects->look_from(view);
+                    effects->advance(effect_commands);
+                    effects->build(view, effect_frame);
+                    const bool blink = particles_blink && frames % 32 == 0;
+                    show_effects = !blink && !effect_frame.vertices.empty();
+                    if (cost) {
+                        cost->particles = uint32_t(now_us() - effects_start);
+                        cost->sprites = uint16_t(effect_frame.vertices.size() / 4);
+                        cost->covered = uint16_t(std::min(effect_frame.pixels * 100 / (double(view.width) * view.height), 65535.));
+                        if (blink) cost->flags |= FrameProbe::NoParticles;
+                    }
+                }
                 const auto prepared_at = cost ? now_us() : 0;
                 renderer.wait_previous_frame();
                 previous_wait_ms += renderer.finish_wait_ms() + renderer.display_wait_ms();
@@ -1381,7 +1420,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     render_owner.release();
                 });
                 renderer.set_measured_frame(cost ? cost->frame : 0);
-                renderer.draw_frame(camera, nullptr);
+                renderer.draw_frame(camera, nullptr, show_effects ? &effect_frame : nullptr);
                 const auto submitted_at = now_us();
                 draw_us += submitted_at - draw_start;
                 if (cost) {

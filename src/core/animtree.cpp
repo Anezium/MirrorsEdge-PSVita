@@ -8165,6 +8165,13 @@ void animtree_preload_particle_sockets(Linker& lk, const std::vector<Object*>& o
     }
 }
 
+bool animtree_has_bone(World& world, const Object* component, Name bone) {
+    auto* mesh = apt::property(component,"SkeletalMesh").object();
+    if (!mesh || bone.none()) return false;
+    const auto& bones = particle_socket_skeleton(world.linker(), mesh)->bones;
+    return bones.find(names().str(bone)) != bones.end();
+}
+
 bool animtree_visual_socket(World& world, const Object* component, Name socket, Vec3* location,
                             Rot3* rotation) {
     auto* mesh = apt::property(component,"SkeletalMesh").object();
