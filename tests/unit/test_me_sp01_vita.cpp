@@ -7592,6 +7592,30 @@ TEST(me_flight_prefab_graphs_stay_templates) {
     CHECK(templates && events && roots && copies && fired);
 }
 
+// 0x00c108f0 asks every graph of every level that is in when the match starts. Counted on the PC with its calls while each
+// point loads: 43 graphs at the start, 126 in the office, 75 on the plaza, 84 on the roofs.
+TEST(me_flight_match_starts_with_the_levels_of_the_checkpoint) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    for (const auto& [point, graphs] : std::vector<std::pair<const char*, size_t>>{{"after_intro_flight", 43}, {"Office", 126}, {"Plaza", 75}, {"Chase", 84}}) {
+        Sp01VitaSession session;
+        flight_at(session, data, stage, point);
+        auto& w = session.story().scene.world;
+        for (int i = 0; i < 5; ++i) idle_tick(session, i);  // the first one starts the match
+        size_t startups = 0;
+        for (Object* event : w.kismet()->events()) {
+            if (event->cls->path() != "Engine.SeqEvent_LevelStartup") continue;
+            ++startups;
+            CHECK_EQ(apt::property(event, "TriggerCount").as<int32_t>(PropKind::Int), 1);
+        }
+        const float light = w.vm().me_state->material_params.get("P_SP01.SP01_Bonger_01.MI_SP01_BongerLight_01:bonger", -1);
+        std::printf("    %s: %zu graphs, the last start asked %zu, %zu startup events, progress light %g\n", point,
+                    w.kismet()->sequences().size(), w.kismet()->match_sequences(), startups, light);
+        CHECK_EQ(w.kismet()->match_sequences(), graphs);  // more can stream in just after
+        CHECK_EQ(startups, size_t(std::string(point) == "Office"));
+    }
+}
+
 // A destroyed actor goes at the next collection of a level: its references
 // are None in a property, an array and a delegate. A part that something
 // alive still uses keeps it.
