@@ -410,6 +410,11 @@ or missing rig on a visible actor still fails the check. This tests the CPU
 display list. A shader, texture or depth failure on the GPU still needs a
 device capture.
 
+The vertex rows of these tools are in `tools/me_skin_rows.h`. Without a level pack a change of the zone gives the weapons
+rows of other sizes, so the rows are compared before each picture. A mesh larger than its row ends the run with a message.
+Until 2026-12-25 the tools kept the rows of the start: in the lobby of chapter 9 a weapon of 10,748 vertices went into a
+row for 6,425, and 4 of 24 runs crashed. The console does not do this when it streams (`keep_weapons`).
+
 The sibling `.draws.tsv` has one row per expected pawn per frame, including
 the skeletal mesh path and visibility flags. The cumulative `missing_draws`
 column in the run table is -1 without this audit. One missing row fails the

@@ -146,6 +146,7 @@ class MappedStreams {
     AliceDrawVertex *arms = nullptr, *legs = nullptr;
     std::array<AliceDrawVertex*,2*Sp01VitaCharacters::kMaxDraws> rows{};
     size_t count = 0;
+    std::vector<size_t> sizes;
     Sp01VitaCharacters::NpcSkinSlot kept;
     std::unique_ptr<FILE,decltype(&std::fclose)> hashes{nullptr,std::fclose};
     std::unique_ptr<FramePipeline> render;
@@ -174,7 +175,10 @@ public:
     bool wanted() const { return hashes || render; }
     void join() { if (render) render->wait(); }
     void open(const Sp01VitaCharacters& cast) {
-        const auto sizes = cast.draw_capacities();
+        if (base) munmap(base,bytes);
+        base = nullptr;
+        kept = {};
+        sizes = cast.draw_capacities();
         size_t total = cast.upper.vertices.size() + cast.parts.at(0).vertices.size();
         for (auto n : sizes) total += 2*n;
         bytes = total*sizeof(AliceDrawVertex);
@@ -191,6 +195,8 @@ public:
     ~MappedStreams() { render.reset(); if (base) munmap(base,bytes); }
     void skin(Sp01VitaCharacters& cast, int frame) {
         if (!base) return;
+        if (sizes != cast.draw_capacities()) join(), open(cast);  // as in me_skin_rows.h
+        SkinRows::check(cast,sizes);
         const auto work = [this,&cast,frame] {
             if (render) std::this_thread::sleep_for(std::chrono::milliseconds(frame%4*(frame%4)));
             if (!cast.skin_multi(arms,legs,rows.data(),count,&kept,rows.data()+count))
