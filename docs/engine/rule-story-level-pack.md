@@ -4,7 +4,7 @@ kind: rule
 scope: engine-in-game-file
 status: host-proven
 commits: [267155bc, 9acf1e12, 9c86df3f]
-files: [src/vita/me_level_display.h, src/vita/me_main.cpp, src/vita/scene_app.cpp, src/core/me_campaign.h, src/core/me_campaign.cpp, tools/chapter_argument.h, tools/me_stream_cook.cpp, tools/me_stream_pack.cpp, tools/me_host_display.h, tools/level_sets.py, tests/tool/test_level_sets.py]
+files: [src/vita/me_level_display.h, src/vita/me_main.cpp, src/vita/scene_app.cpp, src/core/me_campaign.h, src/core/me_campaign.cpp, tools/chapter_argument.h, tools/level_budget.h, tools/scene_chunk_cook.h, tests/unit/test_scene_chunk_cook.cpp, tools/me_stream_cook.cpp, tools/me_stream_pack.cpp, tools/me_host_display.h, tools/level_sets.py, tests/tool/test_level_sets.py]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -25,6 +25,16 @@ nothing changes: whole scenes, as before.
 - `tools/level_sets.py` takes the sets of levels held together from the log of a run. They are the rows of
   `me_stream_pack`: levels of one row get places that do not meet. `tools/routes/jacknife.level-sets.txt` holds
   those of Jacknife: its route, 37 starts, 28 restarts in the middle of a change of levels.
+- A level with a mesh that no scene holds stops the cook. If no zone, load action or streaming volume names it, the cook
+  leaves it out and prints its name. `Cranes_Bake` is one: black cards for the light builder, listed by `Cranes_p` and by
+  nothing else. It stopped the pack of chapter 3.
+- A live set that brings a level with a picture which no zone holds needs a scene of its own (`live_sets_with_new_pictures`),
+  and `me_stream_cook` takes the level from there. It stops and names the set when that scene is missing. In chapters 2 to 9
+  this is one place, the last roof of the Mall. `me_sp01_cook` does not cook such a scene yet.
+- The overlaps of `me_stream_cook` may name levels, like the rows of `me_stream_pack`.
+- A level without a picture needs no row in a pack. One with a picture and without a row stops it, by name.
+- Whether runner materials have an actor is a bit of the scene of a zone. A level carries it only for its own materials, so
+  that it is the same from every zone.
 
 ## Why it is safe
 Flight with its pack gives the same ticks and skins as the program before this change, whole and in slices.

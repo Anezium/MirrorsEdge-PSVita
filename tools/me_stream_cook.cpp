@@ -35,8 +35,7 @@ void bounds(SceneData& scene) {
 void extract(const fs::path& root, const fs::path& out, const std::string& zone,
              const campaign::ChapterSpec& spec, const Levels& restore, Chunks& chunks, DrawReaches& reaches) {
     auto dir = root / zone;
-    require(campaign::read_chapter_levels((dir / "zone.levels").string()) == restore,
-            zone + " restore set mismatch");
+    require(campaign::holds_levels((dir / "zone.levels").string(), restore), zone + " restore set mismatch");
     // The scene of a zone also holds the levels that Kismet brings later. In the pack each stands on its own.
     const auto levels = campaign::scene_levels(spec, restore);
     dir /= "scene";
@@ -116,19 +115,6 @@ fs::path find_package(const fs::path& root, const campaign::ChapterSpec& spec, c
         if (fs::exists(file)) return file;
     }
     throw std::runtime_error(level + " is in no scene, and its package is not here");
-}
-
-// The first class of the package that puts something in a picture, or nothing.
-std::string drawn_class(const fs::path& file) {
-    std::string why;
-    const auto package = Package::load_file(file.string(), &why);
-    require(bool(package), why);
-    for (size_t i = 0; i < package->exports().size(); ++i) {
-        const auto name = package->class_name_of_export(i);
-        for (const char* drawn : {"MeshComponent", "ModelComponent", "DecalComponent", "TerrainComponent"})
-            if (name.find(drawn) != std::string::npos) return name;
-    }
-    return {};
 }
 
 void finish(const fs::path& root, const fs::path& out, const std::string& level, Chunk& c,
@@ -240,7 +226,7 @@ int main(int argc, char** argv) try {
     amr::campaign::take_chapter_table(argc, argv);
     if (argc < 5) {
         std::cerr << "usage: me_stream_cook [--chapters FILE] <chapter> <stage> <new directory> <overlap>... [--verify]\n"
-                     "Include one overlap per transition, e.g. 0+2 2+3. Restores are automatic.\n";
+                     "Include one overlap per transition, e.g. 0+2 2+3, or the names of levels held together. Restores are automatic.\n";
         return 2;
     }
     const auto* spec = amr::campaign::chapter_for_id(argv[1]);
@@ -259,11 +245,23 @@ int main(int argc, char** argv) try {
         sources.push_back(digest(root / names.back() / "scene" / (sets[i].front()+".vsc")));
         extract(root, out, names.back(), *spec, spec->zones[i], chunks, reaches);
     }
+    // A level that only a live set brings has its picture in the scene of that set.
+    const auto drawn_level = [&](const std::string& level) { return !campaign::drawn_class(find_package(root, *spec, level)).empty(); };
+    for (const size_t i : campaign::live_sets_with_new_pictures(*spec, drawn_level)) {
+        const auto& levels = spec->live_sets[i];
+        const auto name = spec->provider_dir(spec->zones.size() + i);
+        require(fs::exists(root / name / "scene" / (levels.front() + ".vsc")), name + " brings a level of its own: cook its scene too");
+        extract(root, out, name, *spec, levels, chunks, reaches);
+        names.push_back(name);
+        sets.push_back(levels);
+    }
+    const size_t scenes = names.size();
     // A level that no scene holds takes no room on the screen. Its package must say so.
     for (const auto& level : spec->sublevels) {
         if (chunks.count(level)) continue;
-        const auto drawn = drawn_class(find_package(root, *spec, level));
-        require(drawn.empty(), level + " has a " + drawn + " and is in no scene");
+        const auto drawn = campaign::drawn_class(find_package(root, *spec, level));
+        require(drawn.empty() || !campaign::may_load(*spec, level), level + " has a " + drawn + " and is in no scene");
+        if (!drawn.empty()) std::cerr << level << " has a " << drawn << ", but nothing loads it: left out\n";
         chunks.emplace(level, Chunk{});
     }
     const bool verify = std::string(argv[argc-1]) == "--verify";
@@ -271,13 +269,20 @@ int main(int argc, char** argv) try {
         std::istringstream row(argv[i]);
         std::set<std::string> levels;
         std::string label;
-        unsigned id;
         for (;;) {
-            require(bool(row >> id) && id < spec->zones.size(), "invalid overlap");
-            levels.insert(sets[id].begin(), sets[id].end());
-            label += (label.empty() ? "" : "+") + names[id];
+            std::string part;
+            require(bool(std::getline(row, part, '+')) && !part.empty(), "invalid overlap");
+            if (spec->sublevel(part) && *spec->sublevel(part) == part) {
+                levels.insert(part);
+                label += (label.empty() ? "" : "+") + part;
+            } else {
+                size_t read = 0;
+                const auto id = std::isdigit(static_cast<unsigned char>(part[0])) ? std::stoul(part, &read) : spec->zones.size();
+                require(read == part.size() && id < spec->zones.size(), "invalid overlap " + part);
+                levels.insert(sets[id].begin(), sets[id].end());
+                label += (label.empty() ? "" : "+") + names[id];
+            }
             if (row.eof()) break;
-            require(row.get() == '+', "invalid separator");
         }
         sets.emplace_back(levels.begin(), levels.end());
         names.push_back(label);
@@ -310,7 +315,7 @@ int main(int argc, char** argv) try {
     emit("pool_max", peaks);
     report.close();
     if (verify)
-        for (size_t i = 0; i < spec->zones.size(); ++i) {
+        for (size_t i = 0; i < scenes; ++i) {
             verify_lods(root, out, names[i], sets[i], chunks);
             std::cerr << names[i] << " LOD verified with and without neighbour locks\n";
         }
