@@ -534,6 +534,36 @@ TEST(package_release_bodies_rereads_without_double_counting) {
     CHECK_EQ(gone.loaded(), size_t(0));
 }
 
+TEST(package_keep_bodies_frees_the_others_and_counts_a_late_read) {
+    auto bytes = build_instance_package(64);
+    TempPackage file("amr_stream_keep", bytes);
+    std::string err;
+    auto p = Package::load_file(file.path(), Package::Mode::kStream, &err);
+    CHECK(p != nullptr);
+    if (!p) return;
+    const auto body = [&](size_t e) {
+        Reader r = p->export_reader(e);
+        CHECK(r.ok() && r.loaded() > 0);
+        return std::vector<uint8_t>(r.data(), r.data() + r.loaded());
+    };
+    const auto field = body(1), instance = body(2);
+    const auto before = p->memory().bodies;
+    p->keep_bodies({2});
+    CHECK_EQ(p->memory().bodies, uint64_t(instance.size()));
+    CHECK(p->memory().bodies < before);
+    // The kept body is served from memory, the other one from the file, once.
+    const auto read = p->file_bytes_read();
+    CHECK(body(2) == instance);
+    CHECK_EQ(p->file_bytes_read(), read);
+    CHECK_EQ(p->late_bodies(), 0u);
+    CHECK(body(1) == field);
+    CHECK_EQ(p->late_bodies(), 1u);
+    CHECK(body(1) == field && body(2) == instance);
+    CHECK_EQ(p->late_bodies(), 1u);
+    p->release_bytes();
+    CHECK_EQ(p->export_reader(2).loaded(), size_t(0));
+}
+
 TEST(package_io_counters_separate_card_bytes_from_served_bytes) {
     auto bytes = build_instance_package(64 * 1024);
     TempPackage file("amr_io_counters", bytes);

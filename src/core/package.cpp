@@ -994,6 +994,10 @@ const Package::BodyRef& Package::body(size_t e) const {
         io_error_ = "read after release: " + name_ + " export " + std::to_string(e);
         return ref;
     }
+    if (bodies_kept_) {
+        ++late_bodies_;
+        if (late_body) late_body(*this, e);
+    }
     scratch_.clear();
     const size_t want = size_t(ex.serial_size > 0 ? ex.serial_size : 0);
     const uint64_t before = bodies_released_ ? file_->bytes_read() : 0;
@@ -1153,8 +1157,44 @@ void Package::release_bytes() {
     released_ = true;
 }
 
+void (*Package::late_body)(const Package&, size_t) = nullptr;
+
+void Package::keep_bodies(const std::vector<size_t>& exports) {
+    if (mode_ == Mode::kWhole || released_ || bodies_released_ || bodies_kept_) return;
+    // A copy comes first: the bodies lie in the sections and blocks that go.
+    std::vector<std::pair<size_t, std::vector<uint8_t>>> kept;
+    kept.reserve(exports.size());
+    for (size_t e : exports)
+        if (e < bodies_.size())
+            if (const BodyRef ref = body(e); ref.data) kept.emplace_back(e, std::vector<uint8_t>(ref.data, ref.data + ref.size));
+    decltype(prepared_tags_)().swap(prepared_tags_);
+    if (blob_) blob_->release();
+    decltype(body_blocks_)().swap(body_blocks_);
+    std::vector<uint32_t>().swap(body_block_bytes_);
+    body_block_used_ = 0;
+    std::vector<uint8_t>().swap(scratch_);
+    for (BodyRef& ref : bodies_) ref = BodyRef{};
+    size_t bytes = 0;
+    for (const auto& row : kept) bytes += row.second.size();
+    // One block of the right size. It counts as full, so a late body opens its own.
+    if (bytes) {
+        body_blocks_.push_back(std::unique_ptr<uint8_t[]>(new uint8_t[bytes]));
+        body_block_bytes_.push_back(uint32_t(bytes));
+        uint8_t* out = body_blocks_.back().get();
+        for (const auto& [e, data] : kept) {
+            std::copy(data.begin(), data.end(), out);
+            bodies_[e].data = out;
+            bodies_[e].size = uint32_t(data.size());
+            out += data.size();
+        }
+    }
+    body_block_used_ = summary_.is_me() ? kRunWindow : 256 * 1024;
+    bodies_kept_ = true;
+}
+
 void Package::release_bodies() {
     decltype(prepared_tags_)().swap(prepared_tags_);
+    bodies_kept_ = false;  // each later read is meant from here on
     body_blocks_.clear();
     std::vector<uint32_t>().swap(body_block_bytes_);
     body_block_used_ = 0;

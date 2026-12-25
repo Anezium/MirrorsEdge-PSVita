@@ -307,6 +307,13 @@ public:
     // the body into the one parser scratch buffer instead of a per-export
     // arena. Only one reader may be alive at a time after this call.
     void release_bodies();
+    // The body cache of a package whose objects are complete. It keeps the bodies of
+    // these exports and frees the others. The file stays open, so a body that nobody
+    // foresaw is still read, from the card, and late_bodies() counts it.
+    void keep_bodies(const std::vector<size_t>& exports);
+    // One line for each such body. Null when nobody looks.
+    static void (*late_body)(const Package& package, size_t export_index);
+    uint32_t late_bodies() const { return late_bodies_; }
 
     // Releases the file image and cached body prefixes and closes the file.
     // Retained native exports, the maps and the linker's own copies survive.
@@ -497,6 +504,8 @@ private:
     mutable std::vector<uint32_t> body_block_bytes_;
     // release_bodies(): later bodies are read into scratch_ only.
     bool bodies_released_ = false;
+    bool bodies_kept_ = false;  // keep_bodies() ran
+    mutable uint32_t late_bodies_ = 0;
     // Bytes re-read by those later passes. They were already counted when the
     // cache filled, so file_bytes_read() does not add them twice. Only exports
     // that had been read before the release are discounted (reread_known_).

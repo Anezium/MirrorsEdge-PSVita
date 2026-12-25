@@ -11013,6 +11013,8 @@ void interrupt_preparation(bool death, bool ready) {
         wait([&] { return stream.level_visible(target); });
         CHECK(!stream.preparing() && !stream.aborted() && !stream.stats().failed);
         CHECK(code || story.scene.collision.level(target) != nullptr);
+        for (const auto& p : lift.w.linker().packages())
+            if (p->name() == target) CHECK_EQ(p->late_bodies(), 0u);  // keep_bodies foresaw all that the arrival reads
     });
 }
 // reads_after_show: the package of a level ahead is not read in the tick that shows its trigger, nor in the next.

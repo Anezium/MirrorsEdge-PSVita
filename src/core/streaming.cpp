@@ -32,6 +32,7 @@
 #include "matinee.h"
 #include "player.h"
 #include "props.h"
+#include "host_checks.h"
 #include "ue_math.h"
 #include "world.h"
 #include "nav/navigation.h"
@@ -1770,6 +1771,7 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline, 
                 }
                 if (job.started && !mesh_worker_->poll_meshes(pkg, ahead && !model_)) break;
                 job.started = false;
+                if (!level_bodies) keep_late_bodies(pkg, exports);
                 job.next();
                 continue;
             }
@@ -1900,6 +1902,30 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline, 
     }
     if (!job.prediction && step != Slice::Ready)
         log_slice(Slice::label(step), name, allowance - units, start);
+}
+
+bool level_bodies = std::getenv("ME_LEVEL_BODIES") != nullptr;
+
+// The objects of the level are complete, and nothing reads their tag lists again. A level made ahead waits for
+// minutes with them. The arrival reads three kinds of bodies more: the actor list of the level, the brush models
+// and the meshes that move. They stay, so that it reads nothing from the card that it did not read before.
+void Streaming::keep_late_bodies(Package& package, const std::vector<Object*>& objects) {
+    const Class* kinds[] = {lk_.find_class("Engine.Level"), lk_.find_class("Engine.Model"),
+                            lk_.find_class("Engine.StaticMesh")};
+    std::vector<size_t> kept;
+    for (size_t i = 0; i < objects.size(); ++i)
+        if (const auto* o = objects[i])
+            if (std::any_of(std::begin(kinds), std::end(kinds), [&](const Class* kind) { return kind && o->is_a(kind); }))
+                kept.push_back(i);
+#if ME_HOST_CHECKS
+    static const bool check = std::getenv("ME_CHECK_LATE_BODIES") != nullptr;
+    if (check && !Package::late_body)
+        Package::late_body = [](const Package& from, size_t e) {
+            std::fprintf(stderr, "ME_CHECK_LATE_BODIES read again: %s %s %s\n", from.name().c_str(),
+                         from.path_of(from.exports()[e].class_index).c_str(), names().str(from.exports()[e].name).c_str());
+        };
+#endif
+    package.keep_bodies(kept);
 }
 
 void Streaming::publish_slice(unsigned remaining, uint64_t deadline) {

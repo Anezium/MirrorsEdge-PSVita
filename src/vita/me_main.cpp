@@ -1483,6 +1483,8 @@ int main() {
         std::fprintf(file, "ME save_inline=%d log_inline=%d log_wait=%d log_lines=%d\n", amr::me_save_inline, log_inline, log_wait, log_lines);
         amr::aim_copies = sceIoGetstat(AMR_VITA_DATA_ROOT "/aim_copies.flag", &mode_stat) == 0;
         std::fprintf(file, "ME aim_copies=%d\n", amr::aim_copies);
+        amr::level_bodies = sceIoGetstat(AMR_VITA_DATA_ROOT "/level_bodies.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME level_bodies=%d\n", amr::level_bodies);
         amr::collect_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/collect_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME collect_slow=%d\n", amr::collect_slow);
         amr::dead_sounds_stay = sceIoGetstat(AMR_VITA_DATA_ROOT "/dead_sounds_stay.flag", &mode_stat) == 0;
