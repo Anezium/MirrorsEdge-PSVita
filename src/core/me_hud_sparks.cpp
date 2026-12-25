@@ -6,6 +6,7 @@
 
 #include "detmath.h"
 #include "names.h"
+#include "field_row.h"
 #include "pc_placement.h"
 #include "props.h"
 #include "ue_math.h"
@@ -26,15 +27,24 @@ struct Slot {
 };
 
 bool slot_of(World& w, Object* manager, int index, Slot& out) {
-    const auto* row = w.prop_of(manager, "DirectionalParticleSystemSlots");
+    static FieldRows<1> rows{{{{"DirectionalParticleSystemSlots", PropKind::Struct}}}};
+    const auto* fields = rows.of(w, manager, false);
+    const auto* row = fields ? fields->prop : nullptr;
     if (!row || index < 0 || index >= kSlots || index >= row->array_dim) return false;
-    const auto* type = prop_struct_type(row);
-    for (const auto* p : type->own_props) {
-        const auto name = names().str(p->name);
-        if (name == "EffectEmitter") out.emitter = p->offset;
-        else if (name == "Direction") out.direction = p->offset;
-        else if (name == "EmitterOrigin") out.origin = p->offset;
+    static const Property* previous = nullptr;
+    static uint64_t generation = 0;
+    static Slot offsets;
+    if (generation != class_generation() || previous != row) {
+        const auto* type = prop_struct_type(row);
+        const auto* emitter = apt::find_property(type, "EffectEmitter");
+        const auto* direction = apt::find_property(type, "Direction");
+        const auto* origin = apt::find_property(type, "EmitterOrigin");
+        if (!emitter || !direction || !origin) return false;
+        offsets = {nullptr, emitter->offset, direction->offset, origin->offset};
+        previous = row;
+        generation = class_generation();
     }
+    out = offsets;
     out.at = manager->props + row->offset + index * row->elem_size;
     return true;
 }
@@ -129,8 +139,10 @@ void me_step_hit_sparks(World& w, Object* manager) {
         Slot slot;
         if (!slot_of(w, manager, i, slot)) return;
         auto* emitter = slot.thing();
-        auto* sparks = emitter ? w.get_object(emitter, "ParticleSystemComponent") : nullptr;
-        if (!sparks) continue;
+        static FieldRows<1> components{{{{"ParticleSystemComponent", PropKind::Object}}}};
+        static FieldRows<1> active{{{{"bIsActive", PropKind::Bool}}}};
+        auto* sparks = emitter ? FieldView<1>(components, w, emitter, false).link(0) : nullptr;
+        if (!sparks || !FieldView<1>(active, w, sparks, false).flag(0)) continue;
         float side;
         Vec3 origin;
         std::memcpy(&side, slot.at + slot.direction, sizeof side);
