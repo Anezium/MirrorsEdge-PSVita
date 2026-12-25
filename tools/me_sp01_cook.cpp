@@ -28,6 +28,7 @@
 #include <unistd.h>
 #endif
 
+#include "chapter_argument.h"
 #include "core/animtree.h"
 #include "core/audio_data.h"
 #include "core/audio_runtime.h"
@@ -361,6 +362,7 @@ struct Cook {
     // --pattern-size, --patterns: keep a pattern that repeats apart from what is spread over the surface, for all surfaces
     // where it works or for those of a list, with the size of each. See docs/engine/rule-pattern-apart.md.
     inline static int pattern_size = 0;
+    inline static bool streamed = false;  // intermediate scene for me_stream_pack
     inline static bool no_budget = false;  // a scene to compare with, for no console
     inline static std::map<std::string, int> chosen;
     std::map<int, std::string> pattern_keys;  // by material, of those that are apart
@@ -2413,7 +2415,12 @@ struct Cook {
                   << " dedup=" << texture_dedups << '\n';
         // With every pattern apart the scene is only measured: no console gets it.
         const bool measured = (pattern_size && chosen.empty()) || no_budget;
-        if (!measured && max_diffuse == 128 && gpu > 85u * 1024 * 1024)
+        // The level pack puts vertices in user memory. Its final bank check includes
+        // all the levels that can be resident together, with their lights and LODs.
+        if (streamed) {
+            if (!measured && gpu_user_vb > 80u * 1024 * 1024)
+                throw std::runtime_error("streamed zone texture+index CDRAM exceeds 80 MiB");
+        } else if (!measured && max_diffuse == 128 && gpu > 85u * 1024 * 1024)
             throw std::runtime_error("static scene exceeds 85 MiB CDRAM budget: " + std::to_string(gpu >> 20) + " MiB");
         if (!measured && max_diffuse > 128 && gpu_user_vb > 85u * 1024 * 1024)
             throw std::runtime_error("HD texture+index CDRAM exceeds 85 MiB budget");
@@ -2681,15 +2688,26 @@ void lod(const fs::path& bin, const fs::path& scene, const std::string& stem) {
 #endif
 }
 
+// The live sets that need a scene of their own.
+std::vector<size_t> live_scenes(const campaign::ChapterSpec& spec, const fs::path& plain) {
+    return campaign::live_sets_with_new_pictures(spec, [&](const std::string& level) {
+        return !campaign::drawn_class((plain / (level + ".upk")).string()).empty();
+    });
+}
+
 // Even a single --set invocation must see the same lights and the same walls. Keep
 // this linker separate from the zone used for collision, materials and checkpoints.
 me::story_cook::ChapterLights chapter_lights(const campaign::ChapterSpec& spec, const fs::path& data,
-                                            const fs::path& input, bool late) {
+                                            const fs::path& input, bool late,
+                                            const std::vector<size_t>& live) {
     me::story_cook::ChapterLights result;
     // Visit each source map once, in its first authored restore. A union of two
     // restores is not itself a valid world and may contain incompatible scripts.
     std::vector<Levels> sets;
     for (const auto& zone : spec.zones) sets.push_back(late ? campaign::scene_levels(spec, zone) : zone);
+    // Keep the neighbours of existing scenes unchanged when a live set adds a new light source.
+    const auto scenes = sets;
+    for (size_t i : live) sets.push_back(spec.live_sets.at(i));
     for (const auto& levels : sets) {
         if (std::all_of(levels.begin(), levels.end(), [&](const auto& name) { return result.maps.count(name); }))
             continue;
@@ -2704,9 +2722,10 @@ me::story_cook::ChapterLights chapter_lights(const campaign::ChapterSpec& spec, 
             const auto& name = rt.linker.packages()[n]->name();
             if (std::find(levels.begin(), levels.end(), name) == levels.end() || result.maps.count(name)) continue;
             // The movers of a checkpoint's levels keep the lights of those; a late level sees all that is there with it.
-            const bool listed = std::any_of(spec.zones.begin(), spec.zones.end(),
-                [&](const auto& zone) { return std::find(zone.begin(), zone.end(), name) != zone.end(); });
-            result.neighbours[name] = me::mover_levels(listed ? spec.zones : sets, name);
+            auto& neighbours = result.neighbours[name];
+            neighbours = me::mover_levels(spec.zones, name);
+            if (neighbours.empty()) neighbours = me::mover_levels(scenes, name);
+            if (neighbours.empty()) neighbours = me::mover_levels(sets, name);
             cook.gathering = &result.maps[name];
             for (auto* obj : rt.linker.package_exports(n)) cook.collect(obj);
         }
@@ -2906,7 +2925,7 @@ int main(int argc, char** argv) try {
     if (argc < 3) {
         std::cerr << "usage: me_sp01_cook <data root> <graph output> [--max-diffuse 128|256|512] [--no-budget] [--pattern-size 128|256|512] "
                      "[--only boot,link,collision,scene[,audio]] [--chapters table] [--survey file] [--zone z0|pt2|all | "
-                     "--chapter id [--set E0,E2,L0|checkpoint] [--shared-textures] | --backdrop map [--light 512]] [--no-highlights] [--no-beams-behind] [--no-late-levels] [--screens <me_screen_frames.py>] [--no-screen-times]\n";
+                     "--chapter id [--set E0,E2,L0|checkpoint] [--shared-textures] [--streamed] | --backdrop map [--light 512]] [--no-highlights] [--no-beams-behind] [--no-late-levels] [--screens <me_screen_frames.py>] [--no-screen-times]\n";
         return 2;
     }
     std::cout << std::unitbuf;
@@ -2922,6 +2941,7 @@ int main(int argc, char** argv) try {
         const std::string key = argv[i];
         if (key == "--shared-textures") { shared = true; continue; }
         if (key == "--no-late-levels") { late_too = false; continue; }  // the zones as before docs/engine/rule-late-levels.md
+        if (key == "--streamed") { me::story_cook::Cook::streamed = true; continue; }
         if (key == "--no-budget") { me::story_cook::Cook::no_budget = true; continue; }
         if (key == "--no-screen-times") { me::story_cook::Cook::screen_times = false; continue; }
         if (key == "--no-beams-behind") { me::story_cook::Cook::beams_behind = false; continue; }
@@ -2977,6 +2997,8 @@ int main(int argc, char** argv) try {
         else if (key == "--zone" && (value == "z0" || value == "pt2" || value == "all")) zone = value;
         else throw std::runtime_error("invalid option: " + key + " " + value);
     }
+    require(!me::story_cook::Cook::streamed || (shared && !chapter.empty() && !backdrop),
+            "--streamed requires --chapter and --shared-textures");
     const auto run = [&](const char* task) { return tasks.empty() || tasks.count(task); };
     if (!chapter.empty()) {
         const auto* spec = campaign::chapter_for_id(chapter);
@@ -2989,9 +3011,15 @@ int main(int argc, char** argv) try {
         StagedPackages staged;
         const auto selection = selected_sets(*spec, sets);
         me::story_cook::ChapterLights lights;
-        if (run("scene") && spec->zones.size() > 1) {
+        const auto live = run("scene") ? live_scenes(*spec, input / "plain") : std::vector<size_t>{};
+        const auto needs_scene = [&](const CookSet& set) {
+            return set.zone < spec->zones.size() ||
+                   std::find(live.begin(), live.end(), set.zone - spec->zones.size()) != live.end();
+        };
+        if (run("scene") && spec->zones.size() + live.size() > 1 &&
+            std::any_of(selection.begin(), selection.end(), needs_scene)) {
             survey.zone = spec->id;
-            survey.run(spec->persistent, "lighting", "", [&] { lights = chapter_lights(*spec, data, input, late_too); });
+            survey.run(spec->persistent, "lighting", "", [&] { lights = chapter_lights(*spec, data, input, late_too, live); });
         }
         for (const auto& set : selection) {
             const auto& levels = spec->providers(set.zone);
@@ -3023,7 +3051,12 @@ int main(int argc, char** argv) try {
                 campaign::prepare_collision_cook(world);
                 collisions(rt.linker, levels, dir / "collision", true);
             }
-            const auto late = late_too ? campaign::late_levels(*spec, levels) : Levels{};
+            if (run("scene") && !needs_scene(set)) {
+                std::cout << label << " needs no scene: all pictures already covered\n";
+                continue;
+            }
+            // Live sets already describe the whole load action. Only a restore can gain late levels.
+            const auto late = late_too && set.zone < spec->zones.size() ? campaign::late_levels(*spec, levels) : Levels{};
             if (run("scene")) survey.run(levels.front(), "scene", set.checkpoint, [&] {
                 const auto cook = [&](MeRuntime& runtime, World& w) {
                     cook_scene(runtime, w, data, input, dir / "scene", levels, limit, set.checkpoint,

@@ -33,11 +33,10 @@ void bounds(SceneData& scene) {
 }
 
 void extract(const fs::path& root, const fs::path& out, const std::string& zone,
-             const campaign::ChapterSpec& spec, const Levels& restore, Chunks& chunks, DrawReaches& reaches) {
+             const Levels& restore, const Levels& levels, Chunks& chunks, DrawReaches& reaches) {
     auto dir = root / zone;
     require(campaign::holds_levels((dir / "zone.levels").string(), restore), zone + " restore set mismatch");
     // The scene of a zone also holds the levels that Kismet brings later. In the pack each stands on its own.
-    const auto levels = campaign::scene_levels(spec, restore);
     dir /= "scene";
     SceneData src;
     std::string error, line;
@@ -243,7 +242,7 @@ int main(int argc, char** argv) try {
     for (size_t i = 0; i < spec->zones.size(); ++i) {
         names.push_back("E" + std::to_string(i));
         sources.push_back(digest(root / names.back() / "scene" / (sets[i].front()+".vsc")));
-        extract(root, out, names.back(), *spec, spec->zones[i], chunks, reaches);
+        extract(root, out, names.back(), spec->zones[i], sets[i], chunks, reaches);
     }
     // A level that only a live set brings has its picture in the scene of that set.
     const auto drawn_class = [&](const std::string& level) { return campaign::drawn_class(find_package(root, *spec, level)); };
@@ -252,7 +251,7 @@ int main(int argc, char** argv) try {
         const auto& levels = spec->live_sets[i];
         const auto name = spec->provider_dir(spec->zones.size() + i);
         require(fs::exists(root / name / "scene" / (levels.front() + ".vsc")), name + " brings a level of its own: cook its scene too");
-        extract(root, out, name, *spec, levels, chunks, reaches);
+        extract(root, out, name, levels, levels, chunks, reaches);
         names.push_back(name);
         sets.push_back(levels);
     }
