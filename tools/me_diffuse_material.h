@@ -230,6 +230,9 @@ inline Vec scalar(float v) { return {v,v,v,v}; }
 struct Program {
     std::vector<Node> code;
     std::vector<Object*> textures;
+    std::vector<Object*> cubes;  // what the reflections of the graph read
+    Object* bump = nullptr;      // the normal map that bends them
+    Vec bump_uv{};               // channel, tiling
     // Channel provenance is transactional with its pin; never treat a texture
     // as control-only if DiffuseColor/EmissiveColor failed and rolled back.
     std::set<Object*> controls, rgb_inputs;
@@ -612,6 +615,7 @@ struct Compiler {
                 // Neutral incident radiance proxy. Keep the actual graph's
                 // reflection weights, tint, exponent and desaturation.
                 p.reflection = true;
+                if (std::find(p.cubes.begin(),p.cubes.end(),t) == p.cubes.end()) p.cubes.push_back(t);
                 return p.emit({Op::Cube,0,0,0,settings.load ? mean_reflection(t,settings.load) : reflected_light(t->path()),4});
             }
             if (!is_level_texture(t)) throw std::runtime_error("non-2D texture");
@@ -850,6 +854,21 @@ struct Compiler {
             control_root = true;
             p.alpha = root(p.masked ? "OpacityMask" : "Opacity",p.alpha_error);
             control_root = false;
+        }
+        {
+            const auto saved = p;
+            const auto saved_registers = registers;
+            auto written = std::exchange(trace,std::ostringstream());
+            bool failed = false;
+            if (root("Normal",failed) >= 0) for (size_t i = saved.code.size(); i < p.code.size(); ++i)
+                if (const auto& n = p.code[i]; !p.bump && n.op == Op::Sample && p.code[n.a].op == Op::Coord) {
+                    p.bump = p.textures[n.b];
+                    p.bump_uv = {float(p.code[n.a].a),p.code[n.a].value[0],p.code[n.a].value[1]};
+                }
+            auto* const bump = p.bump; const auto at = p.bump_uv;
+            p = saved; p.bump = bump; p.bump_uv = at;
+            registers = saved_registers;
+            trace = std::move(written);
         }
         p.color = root("DiffuseColor",p.color_error);
         if (settings.load && p.color >= 0 && !p.color_error) shine();

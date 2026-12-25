@@ -561,6 +561,69 @@ struct Cook {
         return out;
     }
 
+    // Host only: what a drawn reflection needs, beside the scene. me_path_view --reflect 1 reads it.
+    std::map<Object*, int> cubes, bumps;
+    std::ofstream mirrors, mirror_gains;
+    struct Frame { Vec3 normal, tangent; float side = 1; };
+    std::vector<Frame> frames;  // of each vertex
+    void reflect(int slot, const MaterialInfo& info, const graph::Program& p, const RenderMesh* mesh, unsigned first, unsigned count) {
+        const auto uv = baked_uv.find(slot);
+        if (p.cubes.empty() || !p.complete() || p.color < 0 || uv == baked_uv.end()) return;
+        const int cap = info.material && info.material->package &&
+                        is_backdrop_texture(info.material->package->name(),scene.materials[slot].name) ? max_backdrop : max_diffuse;
+        graph::Vec mean{};
+        std::vector<float> part[3];
+        graph::Result made;
+        for (int on = 0; on < 3; ++on) {
+            auto q = p;
+            q.glow = -1;
+            for (auto& n : q.code) if (n.op == graph::Op::Cube) {
+                mean = n.value;
+                for (int k = 0; k < 3; ++k) n.value[k] *= float(on);
+            }
+            made = graph::bake(q,[&](Object* tex) { return source(tex,cap); },cap,mesh,first,count,graph::scalar(1),false,true,0,.5f,&part[on]);
+            if (!made.valid || made.uv.channel != uv->second.channel || made.uv.u != uv->second.u || made.uv.v != uv->second.v) return;
+        }
+        if (part[0].size() != part[1].size() || part[0].size() != part[2].size()) return;
+        if (!mirrors.is_open()) { mirrors.open(dst / "reflect.tsv"); mirror_gains.open(dst / "reflect.gain", std::ios::binary); }
+        auto [it, fresh] = cubes.emplace(p.cubes.front(),int(cubes.size()));
+        if (fresh) {
+            const char* sides[] = {"FacePosX","FaceNegX","FacePosY","FaceNegY","FacePosZ","FaceNegZ"};
+            std::ofstream out(dst / ("reflect-" + std::to_string(it->second) + ".f32"), std::ios::binary);
+            for (auto* side : sides) {
+                const ads::Plane plane(source(apt::property(it->first,side).object(),256));
+                const int32_t n = plane.w;
+                out.write(reinterpret_cast<const char*>(&n),4);
+                for (int y = 0; y < plane.h; ++y) for (int x = 0; x < plane.w; ++x)
+                    for (int k = 0; k < 3; ++k) { const float c = plane.at(x,y,k); out.write(reinterpret_cast<const char*>(&c),4); }
+            }
+        }
+        const int w = made.image.mips.empty() ? 1 : made.image.mips[0].width, h = made.image.mips.empty() ? 1 : made.image.mips[0].height;
+        for (int i = 0; i < w*h; ++i) for (int k = 0; k < 3; ++k) {
+            // The colour is a + b c + d c c of the reflected colour c.
+            const float a = part[0][i*3+k], m = part[1][i*3+k]-a, t = part[2][i*3+k]-a, u = mean[k];
+            const float g[2] = {u > 0 ? (4*m-t)/(2*u) : 0.f, u > 0 ? (t-2*m)/(2*u*u) : 0.f};
+            mirror_gains.write(reinterpret_cast<const char*>(g),8);
+        }
+        mirrors << slot << '\t' << it->second << '\t' << it->first->path() << '\t' << p.cubes.size() << '\t' << p.fresnel << '\t' << w << '\t' << h;
+        for (int k = 0; k < 3; ++k) mirrors << '\t' << mean[k];
+        int bump = -1;
+        if (p.bump && int(p.bump_uv[0]) == uv->second.channel) {
+            auto [at, first_time] = bumps.emplace(p.bump,int(bumps.size()));
+            bump = at->second;
+            if (first_time) {
+                auto data = source(p.bump,cap);
+                const ads::Plane plane(data);
+                std::ofstream out(dst / ("reflect-n" + std::to_string(bump) + ".f32"), std::ios::binary);
+                const int32_t size[2] = {plane.w,plane.h};
+                out.write(reinterpret_cast<const char*>(size),8);
+                for (int y = 0; y < plane.h; ++y) for (int x = 0; x < plane.w; ++x)
+                    for (int k = 0; k < 4; ++k) { const float c = plane.at(x,y,k); out.write(reinterpret_cast<const char*>(&c),4); }
+            }
+        }
+        mirrors << '\t' << bump << '\t' << p.bump_uv[1]/uv->second.u << '\t' << p.bump_uv[2]/uv->second.v << '\t' << (p.bump ? p.bump->path() : "-") << '\n';
+    }
+
     // The other looks of the material in `slot` follow it. No draw uses them: the game swaps them in.
     void add_looks(const std::vector<MaterialState>& states, const MaterialInfo& info, const RenderMesh* mesh,
                    unsigned first, unsigned count, bool shaded, bool runner) {
@@ -998,6 +1061,7 @@ struct Cook {
         if (const auto at = rule.find("diagnostic="); survey && at != std::string::npos)
             survey.add(obj && obj->package ? obj->package->name() : "-", "material", mat.name, rule.substr(at));
         scene.materials.push_back(std::move(mat));
+        if (compiled) reflect(int(scene.materials.size())-1,info,p,mesh,first,count);
         if (compiled) add_looks(states,info,mesh,first,count,shaded,loi);
         least_emission = 0;
         surface_light = .5f;
@@ -1080,6 +1144,24 @@ struct Cook {
                     v.v2 = float_to_half(pair(channel)[1]);
                 }
                 scene.vertices.push_back(v);
+                Frame frame;
+                frame.normal = pose ? pose->normal(src.normal) : src.normal;
+                frame.tangent = pose ? pose->direction(src.tangent) : src.tangent;
+                {   // The binormal points along V of the first channel.
+                    const auto* t = &indices[j - (j - first) % 3];
+                    const auto at = [&](int c) { const auto q = verts[t[c]].pos; return pose ? pose->point(q) : q; };
+                    const auto a = at(0), b = at(1), c = at(2);
+                    const float e[3] = {b.x-a.x,b.y-a.y,b.z-a.z}, f[3] = {c.x-a.x,c.y-a.y,c.z-a.z};
+                    const auto &p = verts[t[0]], &q = verts[t[1]], &r = verts[t[2]];
+                    const float s1 = q.u-p.u, t1 = q.v-p.v, s2 = r.u-p.u, t2 = r.v-p.v, area = s1*t2-s2*t1;
+                    const auto &n = frame.normal, &x = frame.tangent;
+                    const float y[3] = {n.y*x.z-n.z*x.y,n.z*x.x-n.x*x.z,n.x*x.y-n.y*x.x};
+                    float dot = 0;
+                    for (int k = 0; k < 3; ++k) dot += (f[k]*s1-e[k]*s2)*(area < 0 ? -1.f : 1.f)*y[k];
+                    frame.side = dot < 0 ? -1.f : 1.f;
+                }
+                frames.resize(scene.vertices.size());
+                frames.back() = frame;
                 if (emitted_normals) emitted_normals->push_back(pose ? pose->normal(src.normal) : src.normal);
             }
             scene.indices.push_back(uint16_t(index));
@@ -1888,6 +1970,11 @@ struct Cook {
                 a.first_index != b.first_index || a.index_count != b.index_count ||
                 a.first_vertex != b.first_vertex || a.vertex_count != b.vertex_count)
                 throw std::runtime_error("changed draw: " + std::to_string(i));
+        }
+        if (mirrors.is_open()) {
+            frames.resize(scene.vertices.size());
+            std::ofstream out(dst / "reflect.frames", std::ios::binary);
+            out.write(reinterpret_cast<const char*>(frames.data()),std::streamsize(frames.size()*sizeof(Frame)));
         }
         size_t arena = 0, bytes = 0;
         for (const auto& name : reread.textures)

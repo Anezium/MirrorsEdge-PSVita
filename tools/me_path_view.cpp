@@ -176,6 +176,33 @@ void add_haze(const MeHaze& haze, const View& v, Picture& p) {
     }
 }
 
+// The star of the sun, as a square of the screen: half its side as a part of half the width, and its strength.
+struct SunStar { std::vector<float> rgb; int side = 0; float half = 0, strength = 0; float at[3]{}; };
+void add_star(const SunStar& star, const View& v, Picture& p) {
+    if (!star.side) return;
+    const float tx = std::tan(v.fov * 3.14159265f / 360), f = kWidth / 2 / tx;
+    const float cy = std::cos(v.yaw), sy = std::sin(v.yaw), cp = std::cos(v.pitch), sp = std::sin(v.pitch);
+    const float to[3] = {star.at[0] - v.eye[0], star.at[1] - v.eye[1], star.at[2] - v.eye[2]};
+    const float ahead = to[0] * cy * cp + to[1] * sy * cp + to[2] * sp;
+    if (ahead <= 0) return;
+    const float mx = kWidth / 2 + (to[1] * cy - to[0] * sy) / ahead * f;
+    const float my = kHeight / 2 - (to[2] * cp - to[0] * cy * sp - to[1] * sy * sp) / ahead * f;
+    const float half = star.half * kWidth / 2; const float dx = mx / (kWidth / 2) - 1, dy = 1 - my / (kHeight / 2); const float strength = std::abs(star.strength) * (star.strength < 0 ? std::clamp(1 - std::max(std::sqrt(dx * dx + dy * dy), .1f), 0.f, 1.f) : 1);
+    int open = 0, all = 0;
+    for (int y = -8; y <= 8; ++y) for (int x = -8; x <= 8; ++x) {
+        const int a = int(mx) + x, b = int(my) + y;
+        if (a < 0 || b < 0 || a >= kWidth || b >= kHeight) continue;
+        ++all; open += p.vertex[size_t(b) * kWidth + a] < 0 || p.depth[size_t(b) * kWidth + a] > 100000;
+    }
+    std::printf("star %s at %.0f %.0f free %d of %d\n", v.name.c_str(), mx, my, open, all);
+    for (int y = 0; y < kHeight; ++y) for (int x = 0; x < kWidth; ++x) {
+        const float u = (x + .5f - mx) / half * .5f + .5f, w = (y + .5f - my) / half * .5f + .5f;
+        if (u < 0 || w < 0 || u >= 1 || w >= 1) continue;
+        const size_t at = (size_t(w * star.side) * star.side + size_t(u * star.side)) * 3;
+        for (int k = 0; k < 3; ++k) p.rgb[(size_t(y) * kWidth + x) * 3 + k] += star.rgb[at + k] * strength;
+    }
+}
+
 // One way of the blur of the glare, over a picture of 8 bits.
 std::vector<float> glare_blur(const std::vector<float>& from, const float step[2]) {
     using namespace vita;
@@ -594,6 +621,15 @@ int run(int argc, char** argv) {
     decals_exact = arg.count("--decals-exact") && arg["--decals-exact"] != "0";
     const int threads = arg.count("--threads") ? std::stoi(arg["--threads"]) : 6;
     const float screen_gamma = arg.count("--gamma") ? std::stof(arg["--gamma"]) : kMeDisplayGamma;
+    SunStar star;
+    if (arg.count("--star")) {  // file, half side, strength, place
+        std::istringstream in(arg["--star"]);
+        std::string file;
+        in >> file >> star.half >> star.strength >> star.at[0] >> star.at[1] >> star.at[2];
+        star.side = 512;
+        star.rgb.resize(512 * 512 * 3);
+        std::ifstream(file, std::ios::binary).read(reinterpret_cast<char*>(star.rgb.data()), std::streamsize(star.rgb.size() * 4));
+    }
     const bool hazy = arg.count("--haze") && arg["--haze"] != "0", glows = arg.count("--bloom") && arg["--bloom"] != "0";
     const fs::path root = arg["--scenes"], pictures = arg["--pictures"], captures = arg["--captures"];
     if (!pictures.empty()) fs::create_directories(pictures);
@@ -626,6 +662,12 @@ int run(int argc, char** argv) {
                 !zone.open(std::move(scene), std::move(lods), &why)) fail(file.string() + ": " + why);
         }
         const auto& scene = zone.scene;
+        Reflections mirrors;
+        reflections = nullptr;
+        if (arg.count("--reflect") && arg["--reflect"] != "0") {
+            if (!mirrors.read(dir, std::stoi(arg["--reflect"])) || mirrors.frames.size() != scene.vertices.size()) fail("no reflections of " + views[first].zone);
+            reflections = &mirrors;
+        }
         std::vector<Chain> chains(scene.textures.size());
         {
             std::atomic<size_t> next{0};
@@ -671,6 +713,7 @@ int run(int argc, char** argv) {
                 const auto made = [&](const Geometry& geometry, const View& view) {
                     auto p = draw(scene, geometry, texture, view, kWidth, kHeight);
                     if (hazy && !grade.empty()) add_haze(grade[job.view - first].haze, view, p);
+                    add_star(star, view, p);
                     return p;
                 };
                 const auto ours = made(job.geometry, v);
@@ -849,7 +892,7 @@ int run(int argc, char** argv) {
                 std::vector<float> air;
                 if (surfaces.is_open() && has_pc && !grade.empty()) {
                     if (hazy || glows) air = console_picture(grade[job.view - first], v,
-                        [&](const View& view) { return draw(scene, job.geometry, texture, view, kWidth, kHeight); }, hazy, glows);
+                        [&](const View& view) { auto p = draw(scene, job.geometry, texture, view, kWidth, kHeight); add_star(star, view, p); return p; }, hazy, glows);
                     struct Row { size_t n = 0, pc_white = 0, white = 0; double pc[3]{}, ours[3]{}, air[3]{}, plain[3]{}, linear[3]{}, light[3]{}; };
                     std::map<int, Row> rows;
                     for (int y = 1; y + 1 < kHeight; ++y) for (int x = 1; x + 1 < kWidth; ++x) {
@@ -892,7 +935,7 @@ int run(int argc, char** argv) {
                 }
                 if (!pictures.empty() && (hazy || glows) && !grade.empty()) {
                     const auto shown = console_picture(grade[job.view - first], v,
-                        [&](const View& view) { return draw(scene, job.geometry, texture, view, kWidth, kHeight); }, hazy, glows);
+                        [&](const View& view) { auto p = draw(scene, job.geometry, texture, view, kWidth, kHeight); add_star(star, view, p); return p; }, hazy, glows);
                     write_ppm(pictures / (v.name + ".console.ppm"), [&](size_t i, int k) { return shown[i * 3 + k]; });
                 }
                 if (!pictures.empty()) {

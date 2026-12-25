@@ -9,13 +9,18 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <functional>
+#include <map>
+#include <sstream>
 #include <string>
 #include <vector>
 
 #include "core/me_beam.h"
 #include "core/mesh.h"
 #include "core/texture.h"
+#include "host/me_aircraft.h"
 #include "vita/beam_sides.h"
 #include "vita/decal.h"
 #include "vita/scene_batch.h"
@@ -137,6 +142,94 @@ struct Picture {
         return std::pow(std::clamp(rgb[pixel * 3 + k] * v.exposure, 0.f, 1.f), 1 / v.gamma);
     }
 };
+
+// What a drawn reflection needs, from the sidecar of the cook.
+struct Reflections {
+    struct Row { int cube = -1; float mean[3]{}; bool edge = false; Chain gain, square; int bump = -1; float tile[2]{}; };
+    struct Frame { float normal[3], tangent[3], side; };
+    std::map<int, Row> rows;  // by material
+    std::vector<MeCubeImage> cubes;
+    std::map<int, Chain> bumps;
+    static Chain smaller(Chain::Level l) {
+        Chain c;
+        c.levels.push_back(l);
+        while (l.w > 1 && l.h > 1) {
+            Chain::Level m{l.w / 2, l.h / 2, std::vector<float>(size_t(l.w / 2) * (l.h / 2) * 4)};
+            for (int y = 0; y < m.h; ++y) for (int x = 0; x < m.w; ++x) for (int k = 0; k < 4; ++k)
+                for (int n = 0; n < 4; ++n) m.rgba[(size_t(y) * m.w + x) * 4 + k] += l.rgba[(size_t(y * 2 + (n >> 1)) * l.w + x * 2 + (n & 1)) * 4 + k] / 4;
+            c.levels.push_back(m);
+            l = std::move(m);
+        }
+        return c;
+    }
+    std::vector<Frame> frames;  // by vertex
+    float strength = 1;
+    bool swapped = true;  // the pictures of the PC fit with the binormal first
+    bool read(const std::filesystem::path& dir, int side) {
+        std::ifstream in(dir / "reflect.tsv"), gains(dir / "reflect.gain", std::ios::binary), all(dir / "reflect.frames", std::ios::binary);
+        for (std::string line; std::getline(in, line);) {
+            std::istringstream s(line);
+            int slot, count, w, h; std::string path;
+            Row r;
+            s >> slot >> r.cube >> path >> count >> r.edge >> w >> h >> r.mean[0] >> r.mean[1] >> r.mean[2] >> r.bump >> r.tile[0] >> r.tile[1];
+            if (!s) return false;
+            Chain::Level l{w, h, std::vector<float>(size_t(w) * h * 4)}, l2 = l;
+            for (size_t i = 0; i < size_t(w) * h; ++i) for (int k = 0; k < 3; ++k) {
+                gains.read(reinterpret_cast<char*>(&l.rgba[i * 4 + k]), 4);
+                gains.read(reinterpret_cast<char*>(&l2.rgba[i * 4 + k]), 4);
+            }
+            r.gain = smaller(l);
+            r.square = smaller(l2);
+            if (r.bump >= 0 && !bumps.count(r.bump)) {
+                std::ifstream file(dir / ("reflect-n" + std::to_string(r.bump) + ".f32"), std::ios::binary);
+                int32_t size[2]{};
+                file.read(reinterpret_cast<char*>(size), 8);
+                Chain::Level b{size[0], size[1], std::vector<float>(size_t(size[0]) * size[1] * 4)};
+                file.read(reinterpret_cast<char*>(b.rgba.data()), std::streamsize(b.rgba.size() * 4));
+                bumps[r.bump] = smaller(b);
+            }
+            while (int(cubes.size()) <= r.cube) {
+                MeCubeImage image;
+                std::ifstream file(dir / ("reflect-" + std::to_string(cubes.size()) + ".f32"), std::ios::binary);
+                for (auto& f : image.faces) {
+                    int32_t n = 0;
+                    file.read(reinterpret_cast<char*>(&n), 4);
+                    f.side = n; f.pixels.resize(size_t(n) * n);
+                    file.read(reinterpret_cast<char*>(f.pixels.data()), std::streamsize(f.pixels.size() * 12));
+                    for (; f.side > side; f.side /= 2) {
+                        std::vector<std::array<float, 3>> half(size_t(f.side / 2) * (f.side / 2));
+                        for (int y = 0; y < f.side / 2; ++y) for (int x = 0; x < f.side / 2; ++x) for (int k = 0; k < 3; ++k)
+                            for (int q = 0; q < 4; ++q) half[size_t(y) * (f.side / 2) + x][k] += f.pixels[size_t(y * 2 + (q >> 1)) * f.side + x * 2 + (q & 1)][k] / 4;
+                        f.pixels = std::move(half);
+                    }
+                }
+                std::printf("cube %zu %s side %d\n", cubes.size(), path.c_str(), image.faces[0].side);
+                cubes.push_back(std::move(image));
+            }
+            rows[slot] = std::move(r);
+        }
+        all.seekg(0, std::ios::end);
+        frames.resize(size_t(all.tellg()) / sizeof(Frame));
+        all.seekg(0);
+        all.read(reinterpret_cast<char*>(frames.data()), std::streamsize(frames.size() * sizeof(Frame)));
+        return !rows.empty() && all;
+    }
+    // Eye seen from the surface, in its frame, mirrored at its normal.
+    std::array<float, 3> seen(const Row& r, const vita::SceneData& scene, const uint32_t v[3], const float w[3], const float eye[3], const float bend[3]) const {
+        float d[3]{};
+        for (int j = 0; j < 3; ++j) {
+            const auto& p = scene.vertices[v[j]];
+            const auto& f = frames[v[j]];
+            const float to[3] = {eye[0] - p.x, eye[1] - p.y, eye[2] - p.z}, *n = f.normal, *t = f.tangent;
+            const float b[3] = {(n[1] * t[2] - n[2] * t[1]) * f.side, (n[2] * t[0] - n[0] * t[2]) * f.side, (n[0] * t[1] - n[1] * t[0]) * f.side};
+            for (int k = 0; k < 3; ++k) { d[0] += w[j] * to[k] * t[k]; d[1] += w[j] * to[k] * b[k]; d[2] += w[j] * to[k] * n[k]; }
+        }
+        const float in = 2 * (d[0] * bend[0] + d[1] * bend[1] + d[2] * bend[2]);
+        const float x = in * bend[0] - d[0], y = in * bend[1] - d[1], z = in * bend[2] - d[2];
+        return swapped ? cubes[r.cube].sample({y, x, z}) : cubes[r.cube].sample({x, y, z});
+    }
+};
+inline const Reflections* reflections = nullptr;
 
 using Textures = std::function<const Chain&(int)>;
 
@@ -276,6 +369,28 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
         // The vertex-lit shader multiplies encoded colours, by the gain too.
         const float gain = m.flags & kMaterialVertexLight ? std::pow(m.diffuse_gain(), 2.2f) : m.diffuse_gain();
         for (int k = 0; k < 3; ++k) rgb[k] = base[k] * m.base_color(k, textured) * gain * light[k];
+        if (reflections) if (const auto row = reflections->rows.find(d.material_index); row != reflections->rows.end()) {
+            const auto uv = [&](const float q[3], int k) {
+                float s = 0;
+                for (int j = 0; j < 3; ++j) s += q[j] * half_to_float(k ? scene.vertices[v[j]].v : scene.vertices[v[j]].u);
+                return s;
+            };
+            const float u0 = uv(w, 0), v0 = uv(w, 1);
+            const float du[2] = {uv(near_[0], 0) - u0, uv(near_[1], 0) - u0}, dv[2] = {uv(near_[0], 1) - v0, uv(near_[1], 1) - v0};
+            float much[4], twice[4], bend[4] = {0, 0, 1, 0};
+            const auto& r = row->second;
+            r.gain.sample(u0, v0, du, dv, much);
+            r.square.sample(u0, v0, du, dv, twice);
+            if (r.bump >= 0) {
+                const float su[2] = {du[0] * r.tile[0], du[1] * r.tile[0]}, sv[2] = {dv[0] * r.tile[1], dv[1] * r.tile[1]};
+                reflections->bumps.at(r.bump).sample(u0 * r.tile[0], v0 * r.tile[1], su, sv, bend);
+                float l = 0;
+                for (int k = 0; k < 3; ++k) { bend[k] = bend[k] * 2 - 1; l += bend[k] * bend[k]; }
+                for (int k = 0; k < 3; ++k) bend[k] /= std::sqrt(std::max(l, 1e-6f));
+            }
+            const auto c = reflections->seen(r, scene, v, w, view.eye, bend);
+            for (int k = 0; k < 3; ++k) rgb[k] = std::max(0.f, rgb[k] + (much[k] * (c[k] - r.mean[k]) + twice[k] * (c[k] * c[k] - r.mean[k] * r.mean[k])) * light[k] * reflections->strength);
+        }
         if (m.has_added_light()) {
             *blend = '+';
             for (int k = 0; k < 3; ++k) rgb[k] = base[k] * m.loi_color[k];
