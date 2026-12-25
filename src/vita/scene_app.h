@@ -76,6 +76,9 @@ struct SceneAppOptions {
     class VitaRoute* route = nullptr;
 #endif
     class FrameProbe* frame_probe = nullptr;
+    class GpuFrames* gpu_frames = nullptr;  // gpu_measure.flag
+    bool gpu_empty_scene = false;
+    std::string gpu_frames_path;
     class DeviceRecord* device_record = nullptr;
     std::string frame_probe_path;
     class Sp01VitaSession* me_sp01 = nullptr;

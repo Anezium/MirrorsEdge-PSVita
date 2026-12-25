@@ -28,8 +28,9 @@ What the PC does, READ in the scripts:
 ## Change
 1. `me_dropped_weapons` lists the pickups that have a body and are in the picture, the nearest first, and sets their
    `LastRenderTime`. Before, an empty weapon went even while she looked at it. `Body::bounds` gives the box and the sphere of the PC.
-2. The nearest four, up to 12,000 units away, get a row. These are the last rows of the policemen's weapons, which fill theirs from the first and
-   come before them. No new memory.
+2. The nearest four, up to 12,000 units away, get a row of the weapons of the policemen, who fill theirs from the first and come before them. No
+   new memory. The rows have different sizes: a weapon keeps its row while that is free and large enough, else it takes the last free one with room, with
+   a lighter level when only that fits. A mesh that is not cooked, or that finds no room, is named in the log once, as for a weapon in a hand.
 3. A row keeps its weapon while it is chosen. The vertices are made again only when the weapon moves or changes its level of detail.
 4. The light is read when it leaves the hand and again when it rests.
 5. In the prologue there is one row more, for one weapon, of the only mesh there.

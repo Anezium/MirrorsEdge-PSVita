@@ -14,6 +14,7 @@
 #include "me_world.h"
 #include "natives_engine.h"
 #include "particle_source.h"
+#include "screen_film.h"
 #include "pose_plan.h"
 #include "ue_math.h"
 
@@ -83,20 +84,26 @@ void play_crowd_death(Vm& vm, Frame& frame, Object* agent, uint8_t*) {
     w.set_bool(agent, "bRotateToTargetRot", false);
 }
 
-// UTextureMovie::Play (0x00f3e060), Pause (0x00f3e140) and Stop (0x00f3e200). The film itself is not decoded here: the
-// screens of the levels show no picture. The state is the one of the PC.
+// The state of a film for the renderer, which plays it (core/screen_film.h): the parameter "film" of the TextureMovie.
+void film_state(Vm& vm, Object* movie, float state) {
+    if (vm.me_state) vm.me_state->material_params.set(movie->path(), "film", state);
+}
+// UTextureMovie::Play (0x00f3e060), Pause (0x00f3e140) and Stop (0x00f3e200).
 void movie_play(Vm& vm, Frame& frame, Object* movie, uint8_t*) {
     vm.finish(frame);
     vm.world->set_bool(movie, "Paused", false);
     vm.world->set_bool(movie, "Stopped", false);
+    film_state(vm, movie, kFilmPlays);
 }
 void movie_pause(Vm& vm, Frame& frame, Object* movie, uint8_t*) {
     vm.finish(frame);
     vm.world->set_bool(movie, "Paused", true);
+    film_state(vm, movie, kFilmPaused);
 }
 void movie_stop(Vm& vm, Frame& frame, Object* movie, uint8_t*) {
     vm.finish(frame);
     vm.world->set_bool(movie, "Stopped", true);
+    film_state(vm, movie, kFilmStopped);
 }
 
 void set_lighting_channels(Vm& vm, Frame& frame, Object* component, uint8_t*) {

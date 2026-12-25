@@ -366,6 +366,14 @@ TEST(me_beam_light_ends_on_the_wall_it_goes_through) {
     CHECK_NEAR(c[3],-30,1.f);
 }
 
+TEST(me_beam_counts_a_beam_that_a_wall_cuts) {
+    const auto r = box({0,0,0},{600,400,300});
+    CHECK_NEAR(r.free_part({540,200,150},{640,200,150}),.6f,1e-4f);
+    CHECK_EQ(r.free_part({540,200,150},{590,200,150}),1.f);
+    // The back of a wall lets the light in, as for the rooms.
+    CHECK_EQ(r.free_part({700,200,150},{540,200,150}),1.f);
+}
+
 TEST(me_beam_room_is_the_one_under_the_lamp) {
     // A lamp above the ceiling lights the wall x = 600. Most of its cone is behind that wall.
     const auto r = box({0,0,0},{600,400,300});

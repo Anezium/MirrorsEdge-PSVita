@@ -9,7 +9,7 @@ continuous playthrough or a hardware result.
 
 ## Integration
 
-`MeWorld::prepare` retains the turn, roll and pull-up root tracks before
+`MeWorld::prepare` retains the root tracks of the ladders, the rolls and the falls from a beam before
 releasing package bytes, then registers the v536 natives. After a successful
 `session.start()`, the one gameplay call per unpaused frame is:
 
