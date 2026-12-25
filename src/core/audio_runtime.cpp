@@ -4063,6 +4063,19 @@ void AudioRuntime::set_group_volume(const std::string& group, float gain) {
     else mixer_.set_sound_class_volume(group, gain);
 }
 
+SoundDeviceState AudioRuntime::device_state() const {
+    return {device_object_, groups_, mixer_.group_gains_, mixer_.group_high_, mix_groups_, mixer_.master_volume()};
+}
+
+void AudioRuntime::continue_from(const SoundDeviceState& state) {
+    device_object_ = state.object;
+    groups_ = state.groups;
+    mixer_.group_gains_ = state.gains;
+    mixer_.group_high_ = state.high;
+    mix_groups_ = state.mix;
+    mixer_.set_master_volume(state.master);
+}
+
 void AudioRuntime::stop_group(Name group, float fade_seconds) {
     // Mixer stop events can erase the binding synchronously.
     std::vector<uint32_t> ids;

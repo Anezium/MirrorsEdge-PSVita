@@ -280,6 +280,7 @@ public:
     void set_sound_class_volume(const std::string& name, float volume);
     float sound_class_volume(const std::string& name) const;
     void set_master_volume(float volume) { master_ = volume; }
+    float master_volume() const { return master_; }
     void set_level_sink(std::function<void(const std::string&)> sink) { level_sink_ = std::move(sink); }
 
     // Adds an asset; `encoded` must stay with the mixer (it moves it).
@@ -610,6 +611,17 @@ constexpr float me_notify_subtitle_priority = 10000.f;
 // action from the player. `controllers` is WorldInfo.ControllerList: the newest first.
 Object* me_sound_speaker(World& world, Object* op, const std::vector<Object*>& controllers);
 
+// What the game has set on the sound device: the volumes of the player, the sound mode, how loud the street is from a
+// room. The PC has one device from start to end (0x00fa2e7b writes in it), we make a runtime for every bank. The one that
+// takes the place of another in the same world goes on from the state of the old one.
+struct SoundDeviceState {
+    Object* object = nullptr;
+    AudioGroups groups;
+    AudioGroups::Gains gains{}, high{};
+    SoundMixGroups mix;
+    float master = 1.f;
+};
+
 class AudioRuntime final : public ZoneSounds {
 public:
     AudioRuntime(Linker& lk, World& world, Vm& vm);
@@ -748,6 +760,9 @@ public:
     // released when its world is destroyed.
     Object* device_object() const { return device_object_; }
     void set_device_object(Object* o) { device_object_ = o; }
+
+    SoundDeviceState device_state() const;
+    void continue_from(const SoundDeviceState& state);
 
 private:
     friend bool audio_anim_notify(World&, Object*, Object*, Object*, Object*, int);
