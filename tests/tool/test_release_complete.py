@@ -181,7 +181,9 @@ class Recipe(unittest.TestCase):
     def test_the_presence_gate_asks_for_the_whole_package(self):
         text = (RECIPE / "presence.sh").read_text(encoding="utf-8")
         self.assertIn("python3 $RECIPE/complete.py $SRC $O", text)
-        self.assertEqual(text.count("|| rc=1"), 3)
+        for check in ("me_chapter_table.py", "loose_meshes.py", "presence_check.py"):
+            self.assertRegex(text, rf"(?m)^python3 (?:\S*/)?{re.escape(check)} .*\|\| rc=1$")
+        self.assertEqual(text.count("|| rc=1"), 5)
         self.assertTrue(text.rstrip().endswith("exit $rc"))
         cases = (RECIPE / "cases.sh").read_text(encoding="utf-8")
         for name in ("ME_FILMS=$O/films", "ME_GAME=", "ME_CROWD_CHARACTERS=$O/"):
