@@ -51,5 +51,10 @@ In the picture: the same number of cars, 21.2 thousand triangles in all of them 
 ## Limits and reuse
 - Cook the scenes and their texture packs again, else nothing changes in the picture.
 - A copy has the baked light of one car. MEASURED: .21 to .24 grey, as the placed cars.
-- The collision of a car stays that of its placed mesh. The PC builds it again.
+- Open: the collision of an actor stays that of its placed mesh. READ on the PC: `SetStaticMesh` (0x00be5380) ends the physics body (slot
+  0x144, 0x00d437a0), takes the component out of the level and puts it back with the new mesh (0x004a2960, 0x004a0f60), and makes a
+  new physics body from that mesh (slot 0x13c, 0x00d4d360). So traces and physics meet the new body there.
+  For the traffic it changes nothing. MEASURED: all 63 cars of the Edge have `CollideActors` and `bCollideActors` off in our running
+  game. READ in the packages: the changed actors of 22 other levels override `CollideActors` too. Those of `Subway_Roof_Spt` (3)
+  and `Subway_Train_Spt` (4) do not, and have a `bCollideActors` of their own: look there first when that chapter is played.
 - Not played yet.
