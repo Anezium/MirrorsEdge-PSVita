@@ -463,7 +463,7 @@ run 2330 -9210 -7271 60 6
 run 2570 -9210 -7271 25 6
 wait 0.4
 run 2650 -9040 -7271 40 6
-jump 2760 -8640 -7304 60 5
+jump 2790 -8470 -7304 110 5
 run 2800 -8450 -7304 60 3
 wait 3
 face 3300 -8210 3
@@ -471,7 +471,7 @@ run 3300 -8210 -7225 280 5
 jump 3300 -8210 -7225 50 4
 run 3380 -8100 -7225 40 5
 run 3410 -7600 -7225 40 6
-run 3385 -7440 -7225 30 6
+run 3386 -7480 -7225 30 6
 # Straight to the pipe of the way out. Aimed at the ledge below, she caught the pipe or the ledge by half a unit.
 climb 3240 -7000 -6970 80 5
 ascend -6175 15
