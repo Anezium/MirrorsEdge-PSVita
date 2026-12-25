@@ -1489,14 +1489,16 @@ int main() {
         std::fprintf(file, "ME forward_hint=%d keep_ours=%d\n", amr::me_forward_hint, amr::me_forward_hint_keep_ours);
         amr::me_auto_kick_glitch = sceIoGetstat(AMR_VITA_DATA_ROOT "/auto_kick_glitch.flag", &mode_stat) == 0;
         std::fprintf(file, "ME auto_kick_glitch=%d\n", amr::me_auto_kick_glitch);
-        amr::vita::effects_cheap = sceIoGetstat(AMR_VITA_DATA_ROOT "/effects_cheap.flag", &mode_stat) == 0;
+        amr::vita::uber_post = sceIoGetstat(AMR_VITA_DATA_ROOT "/uber_post.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME uber_post=%d\n", amr::vita::uber_post);
+        amr::vita::effects_cheap = amr::vita::uber_post || sceIoGetstat(AMR_VITA_DATA_ROOT "/effects_cheap.flag", &mode_stat) == 0;
         std::fprintf(file, "ME effects_cheap=%d\n", amr::vita::effects_cheap);
         amr::vita::keep_depth = sceIoGetstat(AMR_VITA_DATA_ROOT "/keep_depth.flag", &mode_stat) == 0;
         std::fprintf(file, "ME keep_depth=%d\n", amr::vita::keep_depth);
-        amr::vita::mid_flush_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/mid_flush_off.flag", &mode_stat) == 0;
-        amr::vita::last_table = sceIoGetstat(AMR_VITA_DATA_ROOT "/last_table.flag", &mode_stat) == 0;
+        amr::vita::mid_flush_off = amr::vita::uber_post || sceIoGetstat(AMR_VITA_DATA_ROOT "/mid_flush_off.flag", &mode_stat) == 0;
+        amr::vita::last_table = amr::vita::uber_post || sceIoGetstat(AMR_VITA_DATA_ROOT "/last_table.flag", &mode_stat) == 0;
         amr::vita::open_ui = sceIoGetstat(AMR_VITA_DATA_ROOT "/open_ui.flag", &mode_stat) == 0;
-        amr::vita::depth_when_read = sceIoGetstat(AMR_VITA_DATA_ROOT "/depth_when_read.flag", &mode_stat) == 0;
+        amr::vita::depth_when_read = amr::vita::uber_post || sceIoGetstat(AMR_VITA_DATA_ROOT "/depth_when_read.flag", &mode_stat) == 0;
         std::fprintf(file, "ME mid_flush_off=%d last_table=%d open_ui=%d depth_when_read=%d\n", amr::vita::mid_flush_off,
                      amr::vita::last_table, amr::vita::open_ui, amr::vita::depth_when_read);
         amr::ui::menu_shelf = sceIoGetstat(AMR_VITA_DATA_ROOT "/menu_shelf.flag", &mode_stat) == 0;

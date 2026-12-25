@@ -682,6 +682,19 @@ bool Renderer::create_ui_pipeline(LogFn log) {
 
 bool Renderer::load_program(const char* name, const std::string& shader_dir, bool vertex,
                             Program* out, LogFn log) {
+#ifdef ME_VITA
+    // Each consumer of the compact table must use its 256 column coordinates.
+    std::string compact;
+    if (uber_post && !vertex) {
+        for (const char* direct : {"grade_light_direct_f", "grade_light_fog_f", "light_speed_direct_f",
+                                  "light_speed3_direct_f", "light_speed_fog_f", "light_speed3_fog_f", "over_fall_light_f"})
+            if (!std::strcmp(name, direct)) {
+                compact = std::string("uber_") + name;
+                name = compact.c_str();
+                break;
+            }
+    }
+#endif
     std::string paths[2] = {shader_dir + "/" + name + ".gxp",
                             std::string(AMR_VITA_DATA_ROOT "/shaders/") + name + ".gxp"};
     std::FILE* f = nullptr;
@@ -828,6 +841,7 @@ bool Renderer::create_pipelines(LogFn log) {
         if (independent && table && (hit_pictures || near_focus)) create_hit_pass(log);
         if (independent && table && screen_effects && scene_target_) create_over(log);
         if (lens_flares) create_flares(log);
+        if (uber_post && cheap_.ready && !create_uber(log)) return false;
         if (small_pictures) create_second(small_.picture, 32, 32, 48 * 1024, log);
         if (mirror_lines && !create_mirror(log)) release_mirror();
         if (effects_cheap && (hit_.target || speed_.fs)) create_cheap_grade(log);
@@ -4115,6 +4129,11 @@ void Renderer::draw_upscale_quad() {
 #ifdef AMR_TEST_SWITCHES
     fades = fades && !test_switch::fade_not_drawn;
 #endif
+    uber_.folded = false;
+    if (uber_.ready && !fades && !death_.shows(screen_fade_) && !hit_.seen && !speed_.shows() && draw_uber_over()) {
+        uber_.folded = true;
+        return;
+    }
     if (hit_.seen) {
         if (hit_is_cheap()) draw_cheap_hit();
         else draw_hit_grade(fades);
@@ -4483,8 +4502,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             before.light = small ? sceGxmTextureGetData(&cheap_.picture) : light_.memory.base;
             before.light_width = small ? GlowTerms::width : kLightWidth, before.light_height = small ? GlowTerms::height : kLightHeight;
             before.light_moved = cheap_.direct;
-            if (fog_.terms.seen() || charged_.terms.seen()) {
-                before.light = charged_.terms.seen() ? charged_.memory.base : fog_.memory.base;
+            if (uber_.key) before.fogged = fog_.terms.seen();
+            else if (fog_.terms.seen() || charged_.terms.seen()) {
+                before.light = sceGxmTextureGetData(charged_.terms.seen() ? &charged_.picture : &fog_.picture);
                 before.light_width = kLightWidth, before.light_height = kLightHeight;
                 before.fogged = fog_.terms.seen();
             }
@@ -4600,6 +4620,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
 #ifdef ME_VITA
     // The depth leaves the tiles only for the picture of a death and the light of the air, which read it.
     const bool keeps_depth = keep_depth || light_reads_depth() || (hit_.seen && hit_.now.lens()) || (death_.depth_terms && death_.shows(screen_fade_));
+    // When a later pass needs depth anyway, use it for the glow too and save the two mask draws.
+    uber_.sky_mask = scaled && uber_.key && bloom && !keeps_depth;
     if (scaled) sceGxmDepthStencilSurfaceSetForceStoreMode(
         &scene_depth_, keeps_depth ? SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED
                                    : SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED);
@@ -5203,6 +5225,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         draw_particles(*particle_frame,wvp,particle_probe);
 #ifdef ME_VITA
     draw_flares(wvp);
+    if (uber_.sky_mask) draw_sky_mask();
 #endif
 
     // Render scale: one linear-filtered quad takes the scene target to the
@@ -5227,7 +5250,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         sceGxmSetDefaultRegionClipAndViewport(context_, unsigned(width_), unsigned(height_));
         draw_upscale_quad();
 #ifdef ME_VITA
-        draw_over();
+        if (!uber_.folded) draw_over();
 #endif
     }
 
@@ -5368,6 +5391,7 @@ void Renderer::shutdown() {
         release_fog();
         release_charged();
         release_over();
+        release_uber();
         release_cheap_light();
         for (auto* fs : {me_ui_.pictures, me_ui_.column_fs, me_ui_.veil_fs})
             if (fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fs);

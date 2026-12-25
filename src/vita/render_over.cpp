@@ -43,6 +43,23 @@ bool Renderer::load_over(const char* name, SceGxmProgram const* vertex, bool dar
     return step.unit[0] >= 0;
 }
 
+bool Renderer::fall_vertex(const char* name, Program& vertex, SceGxmVertexProgram** vs, LogFn log) {
+    if (!load_program(name, "app0:shaders", true, &vertex, log)) return false;
+    const auto *place = sceGxmProgramFindParameterByName(vertex.gxm, "aPosition"), *at = sceGxmProgramFindParameterByName(vertex.gxm, "aAt");
+    if (!place || !at) return false;
+    SceGxmVertexAttribute inputs[2]{};
+    for (int i = 0; i < 2; ++i) {
+        inputs[i].offset = uint16_t(i * 2 * sizeof(float));
+        inputs[i].format = SCE_GXM_ATTRIBUTE_FORMAT_F32;
+        inputs[i].componentCount = 2;
+        inputs[i].regIndex = uint16_t(sceGxmProgramParameterGetResourceIndex(i ? at : place));
+    }
+    SceGxmVertexStream stream{};
+    stream.stride = sizeof(FallGrid::Vertex);
+    stream.indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
+    return sceGxmShaderPatcherCreateVertexProgram(patcher_, vertex.id, inputs, 2, &stream, 1, vs) >= 0;
+}
+
 bool Renderer::create_over(LogFn log) {
     auto& o = over_;
     if (!o.clouds.read(small_file(AMR_VITA_DATA_ROOT "/ui/taser.fx", TaserPicture::bytes))) {
@@ -50,23 +67,10 @@ bool Renderer::create_over(LogFn log) {
     } else {
         constexpr size_t grid = FallGrid::points * sizeof(FallGrid::Vertex);
         o.falls = [&] {
-            if (!load_program("over_fall_v", "app0:shaders", true, &o.vertex, log) ||
+            if (!fall_vertex("over_fall_v", o.vertex, &o.vs, log) ||
                 !alloc_block(&o.mesh, grid * 2 + FallGrid::corners * sizeof(uint16_t), SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
                              SCE_GXM_MEMORY_ATTRIB_READ, "me_fall_grid", log)) return false;
-            const auto *place = sceGxmProgramFindParameterByName(o.vertex.gxm, "aPosition"), *at = sceGxmProgramFindParameterByName(o.vertex.gxm, "aAt");
-            if (!place || !at) return false;
-            SceGxmVertexAttribute inputs[2]{};
-            for (int i = 0; i < 2; ++i) {
-                inputs[i].offset = uint16_t(i * 2 * sizeof(float));
-                inputs[i].format = SCE_GXM_ATTRIBUTE_FORMAT_F32;
-                inputs[i].componentCount = 2;
-                inputs[i].regIndex = uint16_t(sceGxmProgramParameterGetResourceIndex(i ? at : place));
-            }
-            SceGxmVertexStream stream{};
-            stream.stride = sizeof(FallGrid::Vertex);
-            stream.indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
-            if (sceGxmShaderPatcherCreateVertexProgram(patcher_, o.vertex.id, inputs, 2, &stream, 1, &o.vs) < 0 ||
-                !load_over("over_fall_f", o.vertex.gxm, false, o.fall, log) || !load_over("over_fall_light_f", o.vertex.gxm, false, o.lit_fall, log)) return false;
+            if (!load_over("over_fall_f", o.vertex.gxm, false, o.fall, log) || !load_over("over_fall_light_f", o.vertex.gxm, false, o.lit_fall, log)) return false;
             if (o.fall.unit[1] < 0 || !o.fall.much || o.lit_fall.unit[1] < 0 || o.lit_fall.unit[2] < 0 || !o.lit_fall.much) return false;
             auto* mesh = static_cast<uint8_t*>(o.mesh.base);
             for (int i = 0; i < 2; ++i) o.vertices[i] = reinterpret_cast<FallGrid::Vertex*>(mesh + grid * i);
@@ -111,16 +115,48 @@ void Renderer::release_over() {
     o = {};
 }
 
+FallGrid::Vertex* Renderer::fill_fall() {
+    auto& o = over_;
+    // Two copies: the frame before may still read its own.
+    auto* vertices = o.vertices[o.frame ^= 1];
+    const auto from = sceKernelGetProcessTimeWide();
+    FallGrid::fill(FallTerms(o.now.fall, o.now.time, o.clouds), o.clouds, vertices);
+    const auto spent = unsigned(sceKernelGetProcessTimeWide() - from);
+    ++o.grids, o.grid_us += spent, o.grid_most = std::max(o.grid_most, spent);
+    return vertices;
+}
+
+// Speed, hit, death and fade retain their own last programs and the separate overlay.
+bool Renderer::draw_uber_over() {
+    const auto& o = over_;
+    const bool fall = o.falls && o.now.fall > 0;
+    const bool scope = o.scopes && o.now.scope;
+    if ((!fall && !scope) || !(light_.seen ? cheap_.direct : post_direct_)) return false;
+    const auto& step = uber_.over[unsigned(fall) | (unsigned(scope) << 1) | (unsigned(light_.seen) << 2)];
+    if (!step.fs) return false;
+    sceGxmSetFragmentProgram(context_, step.fs);
+    if (fall) {
+        sceGxmSetVertexProgram(context_, uber_.vs);
+        void* uniforms = nullptr;
+        sceGxmReserveFragmentDefaultUniformBuffer(context_, &uniforms);
+        sceGxmSetUniformDataF(uniforms, step.constants[0], 0, 1, &o.now.fall);
+    }
+    const SceGxmTexture* textures[] = {&scene_texture_, light_.seen ? &cheap_.table_texture : &post_direct_texture_,
+                                       light_texture(), &o.glass};
+    for (int i = 0; i < 4; ++i)
+        if (step.units[i] >= 0) sceGxmSetFragmentTexture(context_, unsigned(step.units[i]), textures[i]);
+    sceGxmSetVertexStream(context_, 0, fall ? fill_fall() : upscale_vertices_);
+    sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
+               fall ? o.indices : ui_indices_, fall ? FallGrid::corners : 6);
+    ++draw_calls_;
+    return true;
+}
+
 // After draw_upscale_quad, which has set the states. The fade and the picture of a death cover a fall.
 void Renderer::draw_over() {
     auto& o = over_;
     if (o.falls && o.now.fall > 0 && !(fade_.fs && screen_fade_.amount > 0.f) && !death_.shows(screen_fade_)) {
-        // Two copies: the frame before may still read its own.
-        auto* vertices = o.vertices[o.frame ^= 1];
-        const auto from = sceKernelGetProcessTimeWide();
-        FallGrid::fill(FallTerms(o.now.fall, o.now.time, o.clouds), o.clouds, vertices);
-        const auto spent = unsigned(sceKernelGetProcessTimeWide() - from);
-        ++o.grids, o.grid_us += spent, o.grid_most = std::max(o.grid_most, spent);
+        auto* vertices = fill_fall();
         const bool lit = light_.seen && cheap_.direct;
         const auto& p = lit ? o.lit_fall : o.fall;
         sceGxmSetVertexProgram(context_, o.vs);

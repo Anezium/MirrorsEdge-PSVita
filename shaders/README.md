@@ -215,3 +215,20 @@ and the font keep the original programs. Default is 0 pending a console A/B.
 The offline tool packages/compiles all nine and logs the actual discard flag.
 See [OPAQUE_HSR.md](../docs/OPAQUE_HSR.md) for sizes, instructions, state,
 class/coverage census, image-parity limits and coordinator-only session kits.
+
+## Experimental post processing
+
+`uber_post.flag` enables the merged light pass and direct swizzled colour table at native scene resolution.
+It also selects cheap effects, the last table, depth storage only for readers and no mid-scene flush.
+Each effect still uses its own enable flag. Remove `uber_post.flag` to return to the individual switches.
+
+Run `python3 tools/uber_shaders.py` from the repository root before rebuilding the offline compiler.
+It writes the Cg sources and `shaders/tool/uber.inc`. Copy the compiled `light_uber_240_*.gxp` and
+`uber_*.gxp` back into `shaders/` with the matching sources. The application packages both sets.
+
+For a console comparison record the same camera path with and without the flag using `gpu_measure.flag`.
+With bloom, the usual sequence is `world`, `cheap_glow`, `cheap_blur`, `light_uber_240`, `last`.
+The frame can also include secondary views, particles or lens effects. A haze outside the mesh's range
+retains separate passes. Check the sky boundary, wide veils and transitions into fog, flash, scope and
+long falls. The fall blends the scene samples before grading, so expect differences near high contrast edges.
+Hit, speed, fade and death keep their specialized final programs and overlays.

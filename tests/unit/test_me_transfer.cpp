@@ -4,6 +4,7 @@
 #include <limits>
 #include <random>
 #include "test.h"
+#include "core/gxm_swizzle.h"
 #include "core/me_sp01.h"
 #include "core/mesh.h"
 #include "vita/added_light.h"
@@ -868,6 +869,20 @@ TEST(me_transfer_scene_in_half_gives_the_same_picture) {
             }
     std::printf("scene in half: worst %d of 255, %.2f %% of %d one step apart\n", worst, 100. * moved / count, count);
     CHECK(worst <= 1);
+}
+
+TEST(me_transfer_light_table_morton_parity) {
+    PostLut lut;
+    CHECK(lut.rebuild_me(edge(), 2.f));
+    LightTable table;
+    std::vector<uint32_t> linear(LightTable::bytes / 4), tiled(linear.size());
+    table.build(lut, linear.data());
+    table.build_swizzled(lut, tiled.data());
+    for (uint32_t i = 0; i < tiled.size(); ++i) {
+        uint32_t x = 0, y = 0;
+        CHECK(gxm_swizzle_element(i, LightTable::columns, LightTable::rows, &x, &y));
+        CHECK_EQ(tiled[i], linear[y * LightTable::columns + x]);
+    }
 }
 
 TEST(me_transfer_added_light_table_and_exposure) {

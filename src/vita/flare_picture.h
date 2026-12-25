@@ -261,7 +261,7 @@ constexpr uint16_t flare_box_sides[36] = {0, 1, 2, 2, 1, 3, 4, 6, 5, 5, 6, 7, 0,
 // Triangles for the screen, all of them in front of everything.
 struct FlarePicture {
     struct Vertex { float x, y, z, uv[2][2], light[4]; };  // light: colour, and the most it may become
-    struct Batch { int image[2]; uint32_t first, count; };
+    struct Batch { int image[2]; uint32_t first, count; bool veil; };
     static constexpr int most_flares = 32, most_vertices = 1024, most_indices = 3072;
     // The pixels cost, not the corners: a sun in the middle of the screen draws 1.55 screens, one lamp of a train 1.2.
     // What would go over this is left out, so the largest lights have to come first.
@@ -271,6 +271,7 @@ struct FlarePicture {
     std::vector<uint16_t> indices;
     std::vector<Batch> batches;
 
+    bool split_veils = false;
     void clear() { vertices.clear(), indices.clear(), batches.clear(), screens = 0; }
 
     // `seen`: the share of the screen that its box fills, in front of the scene. `gain`: from linear light to the stored scene.
@@ -362,8 +363,9 @@ private:
         area = std::abs(area) / 8;
         if (screens + area > most_screens) return vertices.resize(first);
         screens += area;
-        if (batches.empty() || batches.back().image[0] != m.image[0] || batches.back().image[1] != m.image[1])
-            batches.push_back({{m.image[0], m.image[1]}, uint32_t(indices.size()), 0});
+        const bool veil = split_veils && area > .25f;
+        if (batches.empty() || batches.back().veil != veil || batches.back().image[0] != m.image[0] || batches.back().image[1] != m.image[1])
+            batches.push_back({{m.image[0], m.image[1]}, uint32_t(indices.size()), 0, veil});
         for (int i = 2; i < corners; ++i)
             for (int k : {0, i - 1, i}) indices.push_back(uint16_t(first + k));
         batches.back().count = uint32_t(indices.size()) - batches.back().first;

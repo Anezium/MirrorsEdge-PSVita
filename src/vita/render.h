@@ -826,15 +826,37 @@ private:
         bool ready = false, stale = true;
         bool direct = false;  // the last pass of the frame reads the table of its own, and the light is written for it
     } cheap_;
+    struct UberPass {
+        struct Step {
+            Program program;
+            SceGxmFragmentProgram* fs = nullptr;
+            const SceGxmProgramParameter* constants[10]{};
+            int units[4] = {-1, -1, -1, -1};
+        };
+        Program vertex;
+        SceGxmVertexProgram* vs = nullptr;
+        Step light[32], veil[2], mask, over[8];
+        unsigned key = 0;
+        bool ready = false, folded = false, sky_mask = false;
+    } uber_;
+    bool create_uber(LogFn log);
+    bool load_uber(UberPass::Step& step, const char* name, const SceGxmProgram* vertex,
+                   const char* const* constants, const char* const* samplers, LogFn log, bool veil = false);
+    void release_uber();
+    void draw_uber();
+    void draw_sky_mask();
+    bool draw_uber_over();
+    bool fall_vertex(const char* name, Program& vertex, SceGxmVertexProgram** vs, LogFn log);
+    FallGrid::Vertex* fill_fall();
     bool create_cheap_light(LogFn log);
     void release_cheap_light();
     void draw_cheap_light();
     void draw_cheap_step(CheapLight::Which which, const SunHazeMesh* mesh = nullptr);
     // The added light of the frame: the small picture when it is the glare alone, the cheap way.
-    bool light_is_small() const { return cheap_.ready && !light_.haze.seen; }
+    bool light_is_small() const { return !uber_.key && cheap_.ready && !light_.haze.seen; }
     const SceGxmTexture* light_below() const { return light_is_small() ? &cheap_.picture : &light_.picture[0]; }
     const SceGxmTexture* light_unflashed() const { return fog_.terms.seen() ? &fog_.picture : light_below(); }
-    const SceGxmTexture* light_texture() const { return charged_.terms.seen() ? &charged_.picture : light_unflashed(); }
+    const SceGxmTexture* light_texture() const { return uber_.key ? &light_.picture[0] : charged_.terms.seen() ? &charged_.picture : light_unflashed(); }
     // The fog of a level over that light (render_cheap.cpp). Empty without height_fog.flag or without the cheap way.
     struct FogPass {
         enum Which { kOne, kTwo, kFour, kPrograms };
@@ -1044,7 +1066,7 @@ private:
     bool create_flares(LogFn log);
     void release_flares();
     void prepare_flares(const Camera& camera, double seconds);
-    void draw_flares(const float wvp[16]);
+    void draw_flares(const float wvp[16], bool veils = false);
     struct EmptyScene {  // 16 by 16 without a triangle: what the timing itself costs
         bool wanted = false;
         SceGxmRenderTarget* target = nullptr;
