@@ -29,6 +29,7 @@ public:
         Vec3 position{};            // of the centre of mass
         Vec3 velocity{}, angular{};
         Vec3 pushed{}, twisted{};   // the part of both that an impulse gave since the last step: nothing bounces with it
+        Vec3 driven{}, turned{};    // what the fields of this tick give: metres, and radians, a second a second
         Vec3 center{};              // centre of mass seen from the bone
         float inertia[9]{};         // inverse, for a mass of one
         float mass = 1;             // only an impulse asks for it: one body on a still world
@@ -49,6 +50,8 @@ public:
         };
         void step(float gravity, float dt, std::vector<Plane>& planes);
         Vec3 bone() const;
+        // The change of the spin that a torque gives to a mass of one, both in the axes of the world.
+        Vec3 turn(Vec3 torque) const;
         // An impulse in world units, at a place in world units.
         void push(Vec3 impulse, Vec3 at, bool speed);
     };
@@ -68,6 +71,9 @@ public:
     void remove(const Object* actor);
     void remove(const ObjectSet& unloaded);
     void place(World& world, Object* component, const Vec3* at, const Rot3* rotation);
+    // The fields push the bodies that stand in them, and wake them (0x00d45fa0, 0x00d45220). A prop of the
+    // level that a field reaches gets its body here.
+    void drive(World& world, const std::vector<struct MeForceField>& fields);
     void step(World& world, float dt);
     bool drives(World& world, const Object* actor);
     // Whether something here moves this actor of physics 10.
@@ -85,6 +91,7 @@ private:
         bool moving = true;
         bool prop = false;  // a KActor: the actor turns with its body, and each corner meets what is around it
         bool listed = false;
+        uint32_t number = 0;  // in the order in which they were made
         // The speeds of the last two scenes, in world units, as the actor read them (0x00ea3980). A contact asks the older one.
         Vec3 last{}, before{};
     };
@@ -103,6 +110,8 @@ private:
     std::vector<Object*> awake_, order_;
     std::vector<Touch> touches_;
     size_t rays_ = 0;
+    uint32_t made_ = 0;
+    bool driven_ = false;  // a field pushed something in the last tick
 };
 
 // A contact, 0x00ea6840. The speed of one side is the one that its actor kept, or that of the point of contact when it kept none.
@@ -116,6 +125,9 @@ inline bool me_script_hears(float threshold, float closing) { return threshold >
 // fast it slides, both in world units a second. `apart` and `spin` are the difference of the two speeds and of the two spins.
 struct MePropContact { float hard = 0, slides = 0; };
 MePropContact me_prop_contact(Vec3 apart, Vec3 spin, Vec3 normal);
+// The material that a loose prop hits with, 0x00ea0d10: of its component, else of its mesh. The PC then takes the
+// default of the engine (EngineMaterials.DefaultPhysicalMaterial). No package of the game has it, so it could only be an empty one.
+Object* me_prop_material(World& world, Object* prop);
 // Its sound and its sparks. `at` and `normal` are those of the contact in the world, `one` when the prop is the first of the two.
 void me_prop_heard(World& world, Object* prop, MePropContact contact, Vec3 at, Vec3 normal, bool one);
 void me_prop_tick(World& world, Object* prop);

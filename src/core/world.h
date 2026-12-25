@@ -190,6 +190,8 @@ public:
     bool ticks_actor(const Object* actor) const;
     // A bot of Mirror's Edge in the deferred setup of its factory.
     bool bot_in_setup(Object* pawn);
+    // An actor in stasis without a move of its own, that nobody has seen for five seconds: the PC skips its whole tick.
+    bool rests_in_stasis(Object* actor);
     void filter_static_ticks(bool enabled) { filter_static_ = enabled; tick_dirty_ = true; }
     // An actor whose tick does nothing leaves the actor loop: no script state,
     // no timer, no LifeSpan, an empty Tick and no engine role, or a disabled

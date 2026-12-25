@@ -1,4 +1,5 @@
 #include "me_rigid_body.h"
+#include "me_force_field.h"
 
 #include <algorithm>
 #include <cmath>
@@ -165,12 +166,17 @@ bool MeRigidBodies::Body::read(Object* setup, float scale, Vec3 drawn_middle, Ve
 
 Vec3 MeRigidBodies::Body::bone() const { return sub(position, quat_rotate(rotation, center)); }
 
-void MeRigidBodies::Body::push(Vec3 impulse, Vec3 at, bool speed) {
-    const Vec3 change = mul(impulse, speed ? 1.f / kUnits : 1.f / (kUnits * mass)), torque = cross(sub(mul(at, 1.f / kUnits), position), change);
+Vec3 MeRigidBodies::Body::turn(Vec3 torque) const {
     const Vec3 local = quat_rotate(inverse(rotation), torque);
     const float* m = inertia;
-    const Vec3 spin = quat_rotate(rotation, {m[0] * local.x + m[1] * local.y + m[2] * local.z, m[3] * local.x + m[4] * local.y + m[5] * local.z,
-                                             m[6] * local.x + m[7] * local.y + m[8] * local.z});
+    return quat_rotate(rotation, {m[0] * local.x + m[1] * local.y + m[2] * local.z,
+                                  m[3] * local.x + m[4] * local.y + m[5] * local.z,
+                                  m[6] * local.x + m[7] * local.y + m[8] * local.z});
+}
+
+void MeRigidBodies::Body::push(Vec3 impulse, Vec3 at, bool speed) {
+    const Vec3 change = mul(impulse, speed ? 1.f / kUnits : 1.f / (kUnits * mass)), torque = cross(sub(mul(at, 1.f / kUnits), position), change);
+    const Vec3 spin = turn(torque);
     velocity = add(velocity, change);
     angular = add(angular, spin);
     pushed = add(pushed, change);
@@ -184,6 +190,8 @@ void MeRigidBodies::Body::push(Vec3 impulse, Vec3 at, bool speed) {
 void MeRigidBodies::Body::step(float gravity, float dt, std::vector<Plane>& planes) {
     if (const float spin = length(angular); spin > kFastestSpin) angular = mul(angular, kFastestSpin / spin);
     velocity.z += gravity * dt;
+    if (driven.x != 0 || driven.y != 0 || driven.z != 0) velocity = add(velocity, mul(driven, dt));
+    if (turned.x != 0 || turned.y != 0 || turned.z != 0) angular = add(angular, mul(turned, dt));
     velocity = mul(velocity, 1.f - linear_damping * dt);
     angular = mul(angular, 1.f - angular_damping * dt);
 
@@ -193,13 +201,6 @@ void MeRigidBodies::Body::step(float gravity, float dt, std::vector<Plane>& plan
     int count = 0;
     Vec3 correction{};
     struck = false;
-    const auto turn = [&](Vec3 torque) {
-        const Vec3 local = quat_rotate(inverse(rotation), torque);
-        const float* m = inertia;
-        return quat_rotate(rotation, {m[0] * local.x + m[1] * local.y + m[2] * local.z,
-                                      m[3] * local.x + m[4] * local.y + m[5] * local.z,
-                                      m[6] * local.x + m[7] * local.y + m[8] * local.z});
-    };
     const auto speed_at = [&](Vec3 arm) { return add(velocity, cross(angular, arm)); };
     for (auto& plane : planes) {
         plane.pushed = 0;
@@ -297,6 +298,7 @@ void MeRigidBodies::list(Object* component, Entry& entry) {
 MeRigidBodies::Body* MeRigidBodies::keep(Object* component, Entry&& entry) {
     entry.last = entry.before = mul(entry.body.velocity, kUnits);
     entry.body.asleep = length(entry.body.velocity) <= .0001f;
+    entry.number = ++made_;
     auto& made = bodies_.emplace(component, std::move(entry)).first->second;
     if (!made.body.asleep) list(component, made);
     return &made.body;
@@ -523,6 +525,48 @@ void MeRigidBodies::touch(Entry& entry, std::vector<Vec3>& arms) {
     }
 }
 
+// What 0x00d45220 does with each body in the box of a field. The place goes in in world units, but the speed in metres a second
+// and the answer is a force in newtons: the PC converts neither (0x00f8c9a0, 0x00f8c4f0).
+void MeRigidBodies::drive(World& w, const std::vector<MeForceField>& fields) {
+    if (loose_old) return;
+    if (driven_) for (auto& [component, entry] : bodies_) entry.body.driven = entry.body.turned = {};
+    driven_ = false;
+    if (std::none_of(fields.begin(), fields.end(), [](const MeForceField& f) { return f.bodies; })) return;
+    // A prop has its body from the start on the PC. Ours gets it when the field first reaches it.
+    size_t cursor = 0;
+    const auto* prop = w.linker().find_class("Engine.KActor");
+    while (auto* actor = prop ? w.next_actor_of_class(prop, &cursor) : nullptr) {
+        auto* component = w.get_object(actor, "StaticMeshComponent");
+        if (!component || find(component) || w.get_byte(actor, "Physics") != 10) continue;
+        const Vec3 at = w.get_vec(actor, "Location");
+        const auto near = [&](const MeForceField& f) {
+            // The centre of mass can be away from the place of the actor, never by more than this.
+            constexpr float kFar = 500;
+            return f.bodies && at.x > f.low.x - kFar && at.y > f.low.y - kFar && at.z > f.low.z - kFar && at.x < f.high.x + kFar && at.y < f.high.y + kFar && at.z < f.high.z + kFar;
+        };
+        if (std::any_of(fields.begin(), fields.end(), near)) of(w, component, actor);
+    }
+    std::vector<std::pair<uint32_t, Object*>> woken;
+    for (const auto& field : fields) {
+        if (!field.bodies) continue;
+        for (auto& [component, entry] : bodies_) {
+            const auto channel = w.get_byte(component, "RBChannel");
+            if (channel == 1 || channel > 12 || !(field.channels >> channel & 1) || !w.is_live(entry.actor) || !w.get_bool(entry.actor, "bCollideActors") ||
+                !w.get_bool(component, "CollideActors") || w.get_bool(component, "bIgnoreForceField") ||
+                (field.round && w.get_bool(component, "bIgnoreRadialForce"))) continue;
+            auto& body = entry.body;
+            Vec3 force;
+            if (!field.push(mul(body.position, kUnits), body.velocity, &force)) continue;
+            body.driven = add(body.driven, mul(force, 1.f / body.mass));
+            if (field.torque != 0) body.turned = add(body.turned, mul(body.turn({0, 0, field.torque}), 1.f / body.mass));
+            driven_ = true;
+            woken.emplace_back(entry.number, component);
+        }
+    }
+    std::sort(woken.begin(), woken.end());
+    for (const auto& one : woken) wake(one.second);
+}
+
 void MeRigidBodies::step(World& w, float dt) {
     rays_ = 0;
     if (awake_.empty() || !(dt > 0)) return;
@@ -664,7 +708,8 @@ MePropContact me_prop_contact(Vec3 apart, Vec3 spin, Vec3 n) {
     return out;
 }
 
-static Object* prop_material(World& w, Object* component) {
+Object* me_prop_material(World& w, Object* prop) {
+    auto* component = w.get_object(prop, "StaticMeshComponent");
     if (auto* own = w.get_object(component, "PhysMaterialOverride")) return own;
     if (auto* mesh = w.get_object(component, "StaticMesh"))
         if (auto* setup = w.linker().find_export_child(mesh, names().make("RB_BodySetup")))
@@ -673,7 +718,7 @@ static Object* prop_material(World& w, Object* component) {
 }
 
 void me_prop_heard(World& w, Object* prop, MePropContact contact, Vec3 at, Vec3 normal, bool one) {
-    auto* material = prop_material(w, w.get_object(prop, "StaticMeshComponent"));
+    auto* material = me_prop_material(w, prop);
     const float now = float(w.time());
     const auto limit = [&](const char* name) { return material ? w.get_float(material, name) : 0.f; };
     const auto tell = [&](Object* part, const char* what, float value) {

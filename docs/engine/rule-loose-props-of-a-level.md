@@ -18,7 +18,8 @@ The body of [the grenade](rule-grenade-and-dropped-weapon-body.md) knew two clas
 ## Change
 1. **Who has a body.** Any actor with physics 10 that is not a pawn, made when something first asks: `WakeRigidBody` (so also `bWakeOnLevelStart`),
    `AddImpulse`, `AddRadialImpulse`, `FireImpulse`, `SetRBLinearVelocity`, `SetRBAngularVelocity`. A new body sleeps when its actor has no speed (0x00bd9c20).
-   A prop that hangs on an `RB_ConstraintActor` gets none, because joints are not simulated and it would fall.
+   A prop that hangs on an `RB_ConstraintActor`, or on any class made from it such as `RB_BSJointActor`, gets none. Joints are not simulated, so it
+   would wake and fall. It stays as the level placed it.
 2. **What it costs.** The scene walks the list of the bodies that are awake. A body leaves the list when it rests, and an actor that leaves
    physics 10 or the world loses its body.
 3. **A push and a change of speed.** `AddRadialImpulse` without `bVelChange` is divided by the mass (mode 1 of the library), with it is not (mode 2).
@@ -78,11 +79,27 @@ Whole chapters played by the host with the switch off and on, one program, one s
 Both Jacknife runs play every step of the route. They end red for one death that the route does not plan, a jump of the route itself, as the run of
 the merge lane without this change does.
 
-@@PROOF@@
+On the final code, all MEASURED on the host:
+
+- Full suite not run. It was stopped at 892 of 2,413 cases by the load rule of the Mac: 773 pass, 95 skip, 24 are not in this program, none fails.
+  Two had no result, because the stop cut them.
+- Touched cases, 79: 74 pass and 5 skip. Those 5 only write input files for the PC bench and need its folders.
+- Vita: touched objects compile with the timed player off and on, not linked.
+- `amr_w1_health_tests`, `amr_audio_level_tests` and `amr_particle_cook_tests` need the data of the other game: not checked.
+- The three chapters above were played before the last two commits. The same routes with every `ME_CHECK_` mode on the final code: not run yet.
+- Not run on the console.
 
 ## Limits and reuse
 - A body meets the level alone: no other body, no pawn. The PC has no push by a pawn either.
-- `RB_RadialForceActor` and `RB_CylindricalForceActor` do nothing.
+- The two force fields push a body that is there and never make one: [their sheet](rule-force-fields-push-loose-bodies.md).
+- One joint of a level exists in all 641 packages: the `RB_BSJointActor` 7654 of `Cranes_Plaza_Spt`, chapter 3, between the crane hook (`KActor` 3761)
+  and the world (READ). The other 166 joints belong to physics assets, the bodies of figures and animals. The PC wakes the hook with the level. Here it
+  keeps still until the joint (0x00dc3ac0) exists. That loses little:
+  - It hangs 1,040 units straight below the joint. The centre of the hull of its mesh is .38 unit off that line, so by its own weight it leans
+    .02 degree and moves about .4 unit (COMPUTED).
+  - She cannot push it, `BlockNonZeroExtent` and `BlockRigidBody` are off. No force field of chapter 3 reaches it. The impulse actor 7671 stands 82 units
+    away, but nothing in the package fires it (READ).
+  - A bullet can still move it on the PC, free to 15 degrees. Nobody has recorded it there.
 - The material of a contact is that of the component or of its mesh. Of the two sounds of a prop the first plays first, then they take turns.
 - The rat is one stiff box, as in the sheet of the grenade.
 - The mesh of a factory costs no memory in chapters 1 and 2: the rat was already in the cook of both. The third rat, made in `Subway_MoPu_Spt` of

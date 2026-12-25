@@ -101,6 +101,6 @@ any distance and behind his back.
   order in which the PhysX solver takes its contacts was not read. Other frictions and more passes did not bring the PC's place, so none was put in.
 - No body moves another one. The eight props of The Edge were not tried.
 - The blast of a flashbang does not pass walls: `HurtRadius` takes `CollidingActors` (native 321), and the script then asks `CanSeeByPoints` or `LineOfSightTo`. Test `me_flight_a_flash_does_not_pass_a_wall`: 40 damage in view, 12 with her back turned, 0 behind a wall.
-- Left out by decision: `RB_CylindricalForceActor` (the funnels) and the `KActor`s of the group `PhysXOnly`. A funnel pushes rigid bodies and
-  cloth only, so it does nothing without them. The actors of the group are extra decoration of the PhysX setting of the PC. Nobody checked each one.
+- Left out by decision: the `KActor`s of the group `PhysXOnly`. The script of the game shuts them down when PhysX is off. The funnels
+  (`RB_CylindricalForceActor`) push a thrown or dropped thing: [their sheet](rule-force-fields-push-loose-bodies.md).
 - `VisibleCollidingActors` (native 312) still has no sight test in ours. The flashbang does not use it.

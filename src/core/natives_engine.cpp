@@ -3396,8 +3396,14 @@ void n_SetDecalMaterial(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 
 // AKActor::GetKActorPhysMaterial (SUB_824F0430): the physical material the
 // rigid body's contact would use; there is no body or physics material here.
-void n_GetKActorPhysMaterial(Vm& vm, Frame& f, Object*, uint8_t* r) {
+// Mirror's Edge has bodies: its script makes the sound and the dust of the prop from the answer (0x00af8fe0).
+void n_GetKActorPhysMaterial(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
+    World& w = W(vm, f);
+    if (w.linker().profile() == GameProfile::MirrorsEdge && !loose_old) {
+        if (r) put_object(r, me_prop_material(w, self));
+        return;
+    }
     log_once(vm, "Engine.KActor.GetKActorPhysMaterial",
              "physics bodies are not simulated; no physical material is resolved");
     if (r) put_object(r, nullptr);
