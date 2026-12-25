@@ -14,8 +14,8 @@
 #include <malloc.h>
 #endif
 
+#include "automation/me_route.h"
 #include "automation/menu_hint.h"
-#include "core/me_campaign.h"
 #include "core/me_menus.h"
 #include "core/me_save.h"
 #include "core/me_world.h"
@@ -74,8 +74,7 @@ public:
         close_windows(menus, frame);
         if (const auto order = menus ? menus->take_order() : amr::MeMenuOrder{}) {
             std::printf("order\t%d\tgo %d map %s checkpoint %s\n", frame, int(order.go), order.map.c_str(), order.checkpoint.c_str());
-            const auto* chapter = amr::campaign::chapter_for_map(game.story().scene.world.world_info()->package->name());
-            over |= chapter && order.map == amr::NameTable::lower(chapter->completion.map);
+            over |= amr::vita::chapter_over(game.story().scene.world, order);
         }
         if (std::find(stops.begin(), stops.end(), frame) == stops.end()) return false;
         heap("play", frame);
