@@ -406,9 +406,16 @@ struct Settings {
     bool keep_dark = false;               // keep a glow that is black in this look
     std::optional<float> depth;           // the distance to the eye, for a graph that reads it
     std::function<TextureData(Object*)> load;  // with it, reflections and highlights take the values of their pictures
+    Object* sky = nullptr;                     // CubeMapOverride of the map that is cooked
     std::function<bool(Object*)> film;  // true for a TextureMovie whose pictures the cook has
     float time = 0;                     // of a screen that changes its picture with the time
 };
+
+// The cube that a material shows. The PC marks a cube with "CM_GenericOutdoor" in its name (0x00e9fd24) and reads the
+// CubeMapOverride of the main map in its place (0x00ecd751, 0x00f7ba29). The marked picture is only a stand-in.
+inline Object* shown_cube(Object* cube, Object* sky) {
+    return sky && NameTable::lower(names().str(cube->name)).find("cm_genericoutdoor") != std::string::npos ? sky : cube;
+}
 
 // What stands for a reflection, which has no direction in a baked image. The sky and the city are the mean of that cube
 // picture over the half in front of the surface: they are blue and lighter than the neutral grey of all others.
@@ -626,8 +633,10 @@ struct Compiler {
             return p.emit({Op::Constant,0,0,0,{0,0,1,0},3});
         }
         if (type == "Fresnel") {
+            const float exponent = number(e,"Exponent",3);
+            if (exponent == 0) return p.emit({Op::Constant,0,0,0,scalar(1)});  // the same from everywhere
             p.fresnel = true;
-            return p.emit({Op::Fresnel,0,live,0,{number(e,"Exponent",3)}});
+            return p.emit({Op::Fresnel,0,live,0,{exponent}});
         }
         if (apt::is_a(e,"MaterialExpressionTextureSample")) {
             auto* t = inputs.value(e,"TextureParameterValues","Texture").object();
@@ -637,7 +646,7 @@ struct Compiler {
                 // Neutral incident radiance proxy. Keep the actual graph's
                 // reflection weights, tint, exponent and desaturation.
                 p.reflection = true;
-                return p.emit({Op::Cube,0,0,0,settings.load ? mean_reflection(t,settings.load) : reflected_light(t->path()),4});
+                return p.emit({Op::Cube,0,0,0,settings.load ? mean_reflection(shown_cube(t,settings.sky),settings.load) : reflected_light(t->path()),4});
             }
             const bool film = settings.film && settings.film(t);
             if (film) {

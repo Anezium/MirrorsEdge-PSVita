@@ -27,6 +27,7 @@
 #include "core/audio_runtime.h"
 #include "core/instance.h"
 #include "core/kismet.h"
+#include "core/live_camera.h"
 #include "core/matinee.h"
 #include "core/particle_life.h"
 #include "core/me_campaign.h"
@@ -1037,6 +1038,68 @@ TEST(me_scene_fades_the_camera_of_the_player) {
     CHECK_EQ(run(180).amount, 1.f);  // it stays to the end of the scene
     CHECK_EQ(run(30).amount, 0.f);
     CHECK(!w.get_bool(camera, "bEnableFading"));
+}
+
+// The last scene of the game: its director track gives the view to the camera of the scene for 65 seconds, then back (0x00e42290,
+// 0x00e424a0). No other scene of the level takes the view.
+TEST(me_scene_director_holds_the_view_to_the_end_of_the_game) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
+    const std::string name = "Scraper_Heli_Spt";
+    if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/" + name + ".upk")) {
+        amrtest::skip("requires ME_SP01_DATA and ME_MATERIAL_CAMPAIGN_PLAIN with %s", name.c_str());
+        return;
+    }
+    Map map(name, data, plain);
+    auto& w = *map.world;
+    auto& k = *w.kismet();
+    auto& lk = map.rt.linker;
+    auto* pc = map.rt.vm->new_object(lk.find_class("TdGame.TdPlayerController"), w.world_info()->outer, names().make("Scene_PC"));
+    auto* camera = map.rt.vm->new_object(lk.find_class("Engine.Camera"), w.world_info()->outer, names().make("Scene_Camera"));
+    CHECK(pc && camera);
+    if (!pc || !camera) return;
+    LocalPlayer player(w, *map.rt.vm);
+    std::string why;
+    (void)player.create(pc, &why);  // no game: only the link to the controller counts here
+    w.set_object(pc, "PlayerCamera", camera);
+    w.set_object(camera, "PCOwner", pc);
+    w.set_local_player(&player);
+    CHECK(k.initialize({name}, &why));
+    const auto looks_at = [&] { return apt::property(camera, "ViewTarget").field("Target").object(); };
+    CHECK(w.event_parms(pc, "SetViewTarget", [&](Function* fn, uint8_t* args) {
+        std::memcpy(args + fn->find_prop(names().make("NewViewTarget"))->offset, &pc, sizeof pc);
+    }));
+    CHECK(looks_at() == pc);
+    if (!director_tracks_off) k.matinee()->directed_player = pc;
+    int scenes = 0;
+    for (auto* o : lk.objects()) {
+        if (!o || !o->props || !o->package || o->package->name() != name || !o->is_a(lk.find_class("Engine.SeqAct_Interp"))) continue;
+        Object* clock = nullptr;
+        const auto links = apt::property(o, "VariableLinks");
+        for (int i = 0; i < links.array().num; ++i)
+            for (int j = 0; j < links.element(i).field("LinkedVariables").array().num; ++j)
+                if (auto* v = links.element(i).field("LinkedVariables").element(j).object(); v && v->is_a(lk.find_class("Engine.InterpData"))) clock = v;
+        bool cut = false;
+        const auto groups = apt::property(clock, "InterpGroups");
+        for (int i = 0; clock && i < groups.array().num; ++i)
+            for (int j = 0; j < apt::property(groups.element(i).object(), "InterpTracks").array().num; ++j)
+                cut |= apt::property(apt::property(groups.element(i).object(), "InterpTracks").element(j).object(), "CutTrack").array().num > 0;
+        if (!cut) continue;
+        ++scenes;
+        const float length = w.get_float(clock, "InterpLength");
+        CHECK(k.activate_input(o, 0));
+        int held = 0, tick = 0;
+        for (; tick < 70 * 30; ++tick) {
+            k.tick(1.f / 30);
+            if (looks_at() != pc) ++held;
+            else if (held) break;
+            if (held == 1) CHECK(apt::is_a(looks_at(), "CameraActor"));
+        }
+        std::printf("    %s: %.1f s, the camera has the view for %d ticks, from tick %d\n", names().str(o->name).c_str(), double(length), held, tick - held);
+        CHECK_NEAR(length, 65.f, 1.f);
+        CHECK(std::abs(held - int(length * 30)) <= 2);
+        CHECK(looks_at() == pc);
+    }
+    CHECK_EQ(scenes, 1);
 }
 
 // Lights, fogs, materials and particles that a scene moves. Each scene of these maps with such a track runs alone, and at three

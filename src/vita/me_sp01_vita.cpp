@@ -28,11 +28,13 @@
 #include "core/engine_clock.h"
 #include "core/exit_step.h"
 #include "core/kismet.h"
+#include "core/live_camera.h"
 #include "core/me_helicopter.h"
 #include "core/particle_source.h"
 #include "core/me_matinee.h"
 #include "core/player.h"
 #include "core/world.h"
+#include "core/zone_ambience.h"
 
 namespace amr::vita {
 bool zone_commit_slow = std::getenv("ME_ZONE_COMMIT_SLOW") != nullptr;
@@ -1178,7 +1180,7 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
             placement_ = placement;
             if (plan) drawn_.add(*plan, pose_);
             else pose_.swap(next_pose_);
-            first_person_visible_ = true;
+            first_person_visible_ = me_owner_looks(w, component);
         }
     }
     if (people_) people_->hide();
@@ -2386,7 +2388,7 @@ std::string Sp01VitaSession::zone_audio_dir(Sp01RenderZone zone) const {
     return zone_audio_dir(zone == Sp01RenderZone::Zone2 ? 2 : 0);
 }
 
-bool Sp01VitaSession::restart_audio(const std::string& dir, std::string& error) {
+bool Sp01VitaSession::restart_audio(const std::string& dir, const SoundDeviceState* before, std::string& error) {
     if (!story_) {
         error = "missing SP01 story";
         return false;
@@ -2419,6 +2421,9 @@ bool Sp01VitaSession::restart_audio(const std::string& dir, std::string& error) 
         error = "SP01 zone audio bind failed: " + (mix ? mix->error() : std::string("missing mixer"));
         return false;
     }
+    if (before) mix->continue_from(*before);  // after bind, which sets the main volume
+    if (auto* player = story_->scene.world.local_player(); player && player->controller())
+        if (auto* pawn = story_->scene.world.get_object(player->controller(), "Pawn")) me_zone_in_new_mixer(story_->scene.world, pawn, *mix);
     install_caption_observer();
     swap_timing_.shutdown_ms = Millis(stopped - start).count();
     swap_timing_.init_ms = Millis(opened - stopped).count();
@@ -2515,9 +2520,10 @@ bool Sp01VitaSession::commit_zone_swap(int zone, SceneBindingPlan& plan, std::st
         if (mix->needs_kismet_poll()) audio_poll_kismet();
         if (!edge() && !sound_inline && unsigned(zone) != audio_zone_ && mix->preload_zone(unsigned(zone)))
             audio_zone_ = unsigned(zone);
-    } else if (!restart_audio(next_audio, audio_error)) {
+    } else if (const auto before = audio_instance(*runtime_.vm) ? std::make_optional(audio_instance(*runtime_.vm)->device_state()) : std::nullopt;
+               !restart_audio(next_audio, before ? &*before : nullptr, audio_error)) {
         std::string rollback_error;
-        const bool rolled_back = restart_audio(previous_audio, rollback_error);
+        const bool rolled_back = restart_audio(previous_audio, before ? &*before : nullptr, rollback_error);
         error = audio_error;
         if (!rolled_back) error += "; Zone0 audio rollback failed: " + rollback_error;
         return false;

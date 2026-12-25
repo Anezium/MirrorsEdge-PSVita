@@ -630,7 +630,7 @@ private:
     bool zone_has_no_movers_ = false;
     SwapTiming swap_timing_;
     TickLaps laps_;
-    bool restart_audio(const std::string& dir, std::string& error);
+    bool restart_audio(const std::string& dir, const SoundDeviceState* before, std::string& error);
     void install_caption_observer();
 };
 

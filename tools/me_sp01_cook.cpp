@@ -333,6 +333,7 @@ struct Cook {
     std::map<Object*, bool> emitters;
     std::set<int> glowing_slots;
     std::map<Object*, graph::Program> programs, still_programs;
+    Object* sky = nullptr;  // the cube that stands for the outdoors on this map
     inline static bool highlights = true;  // --no-highlights: the images without SpecularColor, for a comparison
     std::optional<SettableScalars> settable;
     float least_emission = 0;  // what the other looks of the surface need
@@ -1001,6 +1002,7 @@ struct Cook {
              info.blend == MaterialBlend::Additive)) {
             graph::Settings settings;
             settings.keep_dark = settable->count(obj) != 0;  // Kismet may light it
+            settings.sky = sky;
             settings.film = [](Object* t) { return screens.find(t) != nullptr; };
             if (highlights) settings.load = [this](Object* tex) { return source(tex,64); };
             prog->second = graph::Compiler(obj,settings).compile(info.blend);
@@ -1011,6 +1013,7 @@ struct Cook {
             // A decal is one stored picture, so one that slides over its wall (foam on water) stands where it begins.
             graph::Settings settings;
             settings.still = true;
+            settings.sky = sky;
             still_programs.emplace(obj, graph::Compiler(obj, settings).compile(info.blend));
         }
         const auto& p = still ? still_programs.at(obj) : prog->second;
@@ -1086,6 +1089,7 @@ struct Cook {
             } else if (!special && info.blend != MaterialBlend::Modulate) {
                 const auto live = settable->find(obj);
                 graph::Settings pictures;
+                pictures.sky = sky;
                 if (highlights) pictures.load = [this](Object* tex) { return source(tex,64); };
                 states = material_states(obj,info.blend,p,live == settable->end() ? nullptr : &live->second,loi,8,pictures);
                 least_emission = 0;
@@ -1465,11 +1469,11 @@ struct Cook {
         if (gathering) return;
         if (scene.draws.size() == first_draw && !waiting) throw std::runtime_error(obj->path() + ": empty mesh");
         // The lamps of a scene ask for the channels while the game runs. Most meshes have the ones of a common wall, and the
-        // PC gives those to a mesh whose channels nobody set.
-        const uint32_t channels = lighting_channels(obj), common = channel_bits(obj, {"BSP", "Static"});
-        if (!apt::property(obj, "LightingChannels").field("bInitialized").flag()) {
-            ++unset_channels;
-        } else if (!channels || channels & ~common) {
+        // PC gives those to a mesh whose channels nobody set, unless it moves.
+        const uint32_t channels = mobile ? moving_channels(obj) : lighting_channels(obj), common = channel_bits(obj, {"BSP", "Static"});
+        const bool unset = !apt::property(obj, "LightingChannels").field("bInitialized").flag();
+        unset_channels += unset;
+        if ((mobile || !unset) && (!channels || channels & ~common)) {
             if (channels >> 24) throw std::runtime_error(obj->path() + ": lighting channels past the flags of a draw");
             for (size_t j = first_draw; j < scene.draws.size(); ++j) scene.draws[j].flags |= vita::scene_channel_flags(channels);
             own_channels += scene.draws.size() - first_draw;
@@ -1659,6 +1663,7 @@ struct Cook {
         if (!base || value<uint8_t>(base, "BlendMode", PropKind::Byte) != uint8_t(MaterialBlend::Translucent)) return info;
         graph::Settings settings;
         settings.depth = 0;
+        settings.sky = sky;
         auto mesh = graph::Compiler(mat, settings).compile(MaterialBlend::Translucent);
         if (!mesh.complete() || !mesh.fades || mesh.alpha < 0 || !mesh.code[mesh.alpha].streams ||
             (graph::streams(mesh, 4) & (graph::view_input | graph::vertex_input))) return info;
@@ -1699,7 +1704,7 @@ struct Cook {
 
     LitActor lit_actor(Object* component, const RenderMesh& mesh, const Transform& pose) const {
         LitActor out;
-        out.channels = lighting_channels(component);
+        out.channels = moving_channels(component);
         const auto* environment = value<Object*>(component, "LightEnvironment", PropKind::Component);
         if (!environment) environment = value<Object*>(component, "LightEnvironment", PropKind::Object);
         out.environment = environment && flag(environment, "bEnabled");
@@ -2473,6 +2478,8 @@ void cook_scene(MeRuntime& rt, World& w, const fs::path& data, const fs::path& i
     me::story_cook::Cook cook(lk, input / "light-planes", scene, data / "game/TdGame/CookedPC",
                           limit, start, stem, story, catalog);
     cook.chapter = lights;
+    cook.sky = apt::property(w.world_info(), "CubeMapOverride").object();
+    std::cout << "sky cube " << (cook.sky ? cook.sky->path() : "none") << '\n';
     cook.pages.limit(light_side);
     cook.late = late;
     auto drawn = levels;
