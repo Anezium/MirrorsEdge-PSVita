@@ -2,16 +2,22 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
 
 #include "animtree.h"
 #include "collision.h"
 #include "detmath.h"
+#include "kismet.h"
+#include "me_parkour.h"
 #include "me_trace.h"
 #include "natives_engine.h"
 #include "particle_source.h"
 #include "world.h"
 
 namespace amr {
+bool loose_old = std::getenv("ME_LOOSE_OLD") != nullptr;
+
 namespace {
 // Read in the PC executable 58de3df2 unless marked. PhysX default: known from the documentation of the library.
 constexpr float kUnits = 50.f;             // world units in a metre
@@ -175,13 +181,13 @@ void MeRigidBodies::Body::push(Vec3 impulse, Vec3 at, bool speed) {
 
 // One step of the scene. The order was found with two recordings of a grenade: speed first, then place. The contacts
 // are those at the start of the step, and the turn of the step is the one the contact gives, not yet cut to the limit.
-void MeRigidBodies::Body::step(float gravity, float dt, const std::vector<Plane>& planes) {
+void MeRigidBodies::Body::step(float gravity, float dt, std::vector<Plane>& planes) {
     if (const float spin = length(angular); spin > kFastestSpin) angular = mul(angular, kFastestSpin / spin);
     velocity.z += gravity * dt;
     velocity = mul(velocity, 1.f - linear_damping * dt);
     angular = mul(angular, 1.f - angular_damping * dt);
 
-    struct Contact { Vec3 arm, normal; float target, pushed; Vec3 rubbed; };
+    struct Contact { Vec3 arm, normal; float target, pushed; Vec3 rubbed; Plane* plane; };
     constexpr int kContacts = 64;
     Contact contacts[kContacts];
     int count = 0;
@@ -195,7 +201,8 @@ void MeRigidBodies::Body::step(float gravity, float dt, const std::vector<Plane>
                                       m[6] * local.x + m[7] * local.y + m[8] * local.z});
     };
     const auto speed_at = [&](Vec3 arm) { return add(velocity, cross(angular, arm)); };
-    for (const auto& plane : planes) {
+    for (auto& plane : planes) {
+        plane.pushed = 0;
         float deepest = 0;
         const float middle = dot(sub(position, plane.at), plane.normal);
         const bool passes = !plane.arm && middle + dot(velocity, plane.normal) * dt < 0;  // the PC could go through
@@ -206,7 +213,7 @@ void MeRigidBodies::Body::step(float gravity, float dt, const std::vector<Plane>
             const float closing = -dot(speed_at(arm), plane.normal);
             if (closing > kSlowestBounce) struck = true;
             const float arriving = closing + dot(add(pushed, cross(twisted, arm)), plane.normal);
-            contacts[count++] = {arm, plane.normal, arriving > kSlowestBounce ? restitution * arriving : 0.f, 0, {}};
+            contacts[count++] = {arm, plane.normal, arriving > kSlowestBounce ? restitution * arriving : 0.f, 0, {}, &plane};
         };
         if (plane.arm) meet(*plane.arm);
         else for (const auto& s : shapes) {
@@ -245,6 +252,7 @@ void MeRigidBodies::Body::step(float gravity, float dt, const std::vector<Plane>
             push(c, sub(rubbed, c.rubbed));
             c.rubbed = rubbed;
         }
+    for (int i = 0; i < count; ++i) contacts[i].plane->pushed += contacts[i].pushed;
 
     position = add(position, mul(velocity, dt));
     // An overlap as deep as the skin stays. A deeper one is pushed out slowly, a bounce ends it by itself. Not read.
@@ -266,7 +274,6 @@ void MeRigidBodies::Body::step(float gravity, float dt, const std::vector<Plane>
 bool MeRigidBodies::drives(World& w, const Object* actor) {
     if (!actor || w.get_byte(const_cast<Object*>(actor), "Physics") != 10) return false;
     const auto& lk = w.linker();
-    // A KActor gets its body from its first impulse, see of(): the touch of a pawn does not wake it yet.
     const auto *grenade = lk.find_class("TdGame.TdProj_Grenade"), *pickup = lk.find_class("TdGame.TdPickup");
     return (grenade && actor->is_a(grenade)) || (pickup && actor->is_a(pickup));
 }
@@ -276,10 +283,77 @@ MeRigidBodies::Body* MeRigidBodies::find(Object* component) {
     return it == bodies_.end() ? nullptr : &it->second.body;
 }
 
+Object* MeRigidBodies::part(const Object* actor) const {
+    for (const auto& [component, entry] : bodies_)
+        if (entry.actor == actor) return component;
+    return nullptr;
+}
+
+void MeRigidBodies::list(Object* component, Entry& entry) {
+    if (!entry.listed) awake_.push_back(component);
+    entry.listed = true;
+}
+
+MeRigidBodies::Body* MeRigidBodies::keep(Object* component, Entry&& entry) {
+    entry.last = entry.before = mul(entry.body.velocity, kUnits);
+    entry.body.asleep = length(entry.body.velocity) <= .0001f;
+    auto& made = bodies_.emplace(component, std::move(entry)).first->second;
+    if (!made.body.asleep) list(component, made);
+    return &made.body;
+}
+
+void MeRigidBodies::wake(Object* component) {
+    const auto it = bodies_.find(component);
+    if (it == bodies_.end()) return;
+    auto& entry = it->second;
+    if (!entry.listed) entry.last = entry.before = {};
+    entry.body.asleep = false;
+    entry.body.quiet = 0;
+    entry.moving = true;
+    list(component, entry);
+}
+
+void MeRigidBodies::sleep(Object* component) {
+    const auto it = bodies_.find(component);
+    if (it == bodies_.end()) return;
+    auto& entry = it->second;
+    entry.body.asleep = true;
+    entry.body.velocity = entry.body.angular = {};
+    if (entry.prop) entry.moving = false;  // the actor already stands where the body does
+}
+
+void MeRigidBodies::remove(const Object* actor) {
+    for (auto it = bodies_.begin(); it != bodies_.end();) {
+        if (it->second.actor != actor) {
+            ++it;
+            continue;
+        }
+        awake_.erase(std::remove(awake_.begin(), awake_.end(), it->first), awake_.end());
+        it = bodies_.erase(it);
+    }
+}
+
+void MeRigidBodies::remove(const ObjectSet& unloaded) {
+    const auto gone = [&](Object* component) {
+        const auto it = bodies_.find(component);
+        return it == bodies_.end() || unloaded.count(component) || unloaded.count(it->second.actor);
+    };
+    awake_.erase(std::remove_if(awake_.begin(), awake_.end(), gone), awake_.end());
+    for (auto it = bodies_.begin(); it != bodies_.end();) it = gone(it->first) ? bodies_.erase(it) : std::next(it);
+}
+
+void MeRigidBodies::blast(World& w, Object* component, Object* whole, Vec3 origin, float radius, float strength, bool fades, bool speed) {
+    if (w.get_bool(component, "bIgnoreRadialImpulse")) return;
+    auto* body = of(w, component, whole);
+    if (!body) return;
+    const Vec3 push = me_radial_impulse(origin, radius, strength, fades, body->position);
+    if (push.x == 0.f && push.y == 0.f && push.z == 0.f) return;
+    body->velocity = add(body->velocity, speed ? push : mul(push, 1.f / body->mass));
+    wake(component);
+}
+
 // A KAsset lies where the level put it until a blast reaches it. One that hangs on the world stays: as a box it would fall.
-static bool is_loose_asset(World& w, Object* actor, Object* asset) {
-    const auto* kind = w.linker().find_class("Engine.KAsset");
-    if (!kind || !actor->is_a(kind) || w.get_byte(actor, "Physics") != 10) return false;
+static bool is_loose_asset(World& w, Object* asset) {
     const auto joints = apt::property(asset, "ConstraintSetup"), bodies = apt::property(asset, "BodySetup");
     for (int i = 0; i < joints.array().num; ++i)
         for (const char* side : {"ConstraintBone1", "ConstraintBone2"})
@@ -304,11 +378,41 @@ static Vec3 largest_box(Object* asset) {
     return half;
 }
 
+// A prop that hangs on a joint of the level would fall: joints are not simulated.
+static bool is_jointed(World& w, const Object* actor) {
+    const auto* kind = w.linker().find_class("Engine.RB_ConstraintActor");
+    size_t cursor = 0;
+    while (auto* joint = kind ? w.next_actor_of_class(kind, &cursor) : nullptr)
+        if (w.get_object(joint, "ConstraintActor1") == actor || w.get_object(joint, "ConstraintActor2") == actor) return true;
+    return false;
+}
+
+// The actor that a component of a loose prop belongs to. A component of a level does not have its Owner set.
+static Object* prop_of(World& w, Object* component) {
+    auto* owner = component ? w.get_object(component, "Owner") : nullptr;
+    const auto* actor = w.linker().find_class("Engine.Actor");
+    if (!owner && component && component->outer && actor && component->outer->is_a(actor)) owner = component->outer;
+    return owner && !owner->is_a(w.pawn_class()) ? owner : nullptr;
+}
+
+bool MeRigidBodies::moves(World& w, const Object* actor) {
+    if (drives(w, actor)) return true;
+    if (loose_old || !actor || w.get_byte(const_cast<Object*>(actor), "Physics") != 10) return false;
+    const auto &lk = w.linker();
+    const auto *prop = lk.find_class("Engine.KActor"), *asset = lk.find_class("Engine.KAsset");
+    return (prop && actor->is_a(prop)) || (asset && actor->is_a(asset));
+}
+
 MeRigidBodies::Body* MeRigidBodies::of(World& w, Object* component, Object* whole) {
     if (auto* body = find(component)) return body;
+    if (!whole && !loose_old) {
+        whole = prop_of(w, component);
+        if (whole && drives(w, whole)) whole = nullptr;
+    }
     auto* actor = whole ? whole : component ? w.get_object(component, "Owner") : nullptr;
+    if (whole && (!w.is_live(whole) || w.get_byte(whole, "Physics") != 10 || (!loose_old && is_jointed(w, whole)))) return nullptr;
     auto* asset = w.is_live(actor) ? w.get_object(component, "PhysicsAsset") : nullptr;
-    if (const auto* prop = w.linker().find_class("Engine.KActor"); whole && prop && actor->is_a(prop) && w.get_byte(actor, "Physics") == 10) {
+    if (whole && w.prop_of(component, "StaticMesh")) {
         // A loose thing of the level: the shapes are those of its static mesh, the actor stands where the mesh does.
         auto* mesh = w.get_object(component, "StaticMesh");
         auto* setup = mesh ? w.linker().find_export_child(mesh, names().make("RB_BodySetup")) : nullptr;
@@ -326,9 +430,10 @@ MeRigidBodies::Body* MeRigidBodies::of(World& w, Object* component, Object* whol
         }
         body.rotation = quat_normalize(quat_from_rot(w.get_rot(actor, "Rotation")));
         body.position = add(mul(w.get_vec(actor, "Location"), 1.f / kUnits), quat_rotate(body.rotation, body.center));
-        return &bodies_.emplace(component, std::move(entry)).first->second.body;
+        body.velocity = mul(w.get_vec(actor, "Velocity"), 1.f / kUnits);
+        return keep(component, std::move(entry));
     }
-    const bool stiff = whole && asset && is_loose_asset(w, actor, asset);
+    const bool stiff = whole && asset && is_loose_asset(w, asset);
     if (!asset || !(stiff || drives(w, actor))) return nullptr;
     if (stiff) {
         Entry entry;
@@ -341,7 +446,8 @@ MeRigidBodies::Body* MeRigidBodies::of(World& w, Object* component, Object* whol
         if (!entry.body.read(nullptr, w.get_float(component, "Scale") * w.get_vec(component, "Scale3D").x, {0, 0, half.z}, half)) return nullptr;
         entry.body.rotation = quat_normalize(quat_mul(quat_from_rot(w.get_rot(actor, "Rotation")), quat_from_rot(w.get_rot(component, "Rotation"))));
         entry.body.position = add(mul(w.get_vec(actor, "Location"), 1.f / kUnits), quat_rotate(entry.body.rotation, entry.body.center));
-        return &bodies_.emplace(component, std::move(entry)).first->second.body;
+        entry.body.velocity = mul(w.get_vec(actor, "Velocity"), 1.f / kUnits);
+        return keep(component, std::move(entry));
     }
     const auto* mesh = animtree_cached_mesh(w.linker(), w.get_object(component, "SkeletalMesh"));
     if (!mesh || mesh->bones.empty()) return nullptr;
@@ -371,7 +477,7 @@ MeRigidBodies::Body* MeRigidBodies::of(World& w, Object* component, Object* whol
     entry.body.velocity = mul(w.get_vec(actor, "Velocity"), 1.f / kUnits);
     const auto* pickup = w.linker().find_class("TdGame.TdPickup");
     entry.before_scene = pickup && actor->is_a(pickup);
-    return &bodies_.emplace(component, std::move(entry)).first->second.body;
+    return keep(component, std::move(entry));
 }
 
 // SetRBPosition and SetRBRotation move the bone. A turn leaves the bone where it is.
@@ -381,6 +487,14 @@ void MeRigidBodies::place(World& w, Object* component, const Vec3* at, const Rot
     Vec3 bone = at ? mul(*at, 1.f / kUnits) : body->bone();
     if (rotation) body->rotation = quat_from_rot(*rotation);
     body->position = add(bone, quat_rotate(body->rotation, body->center));
+    auto& entry = bodies_.find(component)->second;
+    if (entry.prop) {  // as the script gave it: a turn that goes through the body and back loses a unit
+        if (at) w.set_vec(entry.actor, "Location", *at);
+        if (rotation) w.set_rot(entry.actor, "Rotation", *rotation);
+        return;
+    }
+    entry.moving = true;  // one that sleeps shows its new place once
+    list(component, entry);
 }
 
 // What the corners and the edges of a prop run into: a ray from its middle to each point. A door in its frame touches walls
@@ -405,17 +519,16 @@ void MeRigidBodies::touch(Entry& entry, std::vector<Vec3>& arms) {
         if (!me_trace::world_ray(entry.actor, from, add(from, mul(arm, kUnits * (1.f + 3.f * kSkin / length(arm)))), 0x86, hit)) continue;
         if (dot(hit.normal, arm) > 0) hit.normal = mul(hit.normal, -1);
         const bool hull = hit.source == CollisionSource::Convex || hit.source == CollisionSource::Box;
-        planes_.push_back({mul(hit.location, 1.f / kUnits), hit.normal, &arm, hull ? kSkin : 0.f});
+        planes_.push_back({mul(hit.location, 1.f / kUnits), hit.normal, &arm, hull ? kSkin : 0.f, hit.actor, hit.component});
     }
 }
 
 void MeRigidBodies::step(World& w, float dt) {
     rays_ = 0;
-    if (bodies_.empty() || !(dt > 0)) return;
+    if (awake_.empty() || !(dt > 0)) return;
     dt = std::min(dt, .3333f);
     const int steps = std::clamp(int(std::ceil(dt / kStep)), 1, 5);
-    order_.clear();
-    for (const auto& [component, entry] : bodies_) order_.push_back(component);
+    order_ = awake_;
     for (auto* component : order_) {  // the sound of a bounce can make or end a body
         const auto it = bodies_.find(component);
         if (it == bodies_.end()) continue;
@@ -425,12 +538,16 @@ void MeRigidBodies::step(World& w, float dt) {
             continue;
         }
         auto& body = entry.body;
-        if (entry.before_scene) write(w, component, entry);
-        if (body.asleep) continue;
+        if (entry.before_scene || body.asleep) write(w, component, entry);
+        if (body.asleep) {
+            if (entry.prop && !loose_old) me_prop_tick(w, entry.actor);
+            continue;
+        }
         const float gravity = actor_gravity_z(w, entry.actor) / kUnits, h = dt / steps;
         const bool collides = w.get_bool(component, "BlockRigidBody");
         bool struck = false;
         std::vector<Vec3> arms;
+        touches_.clear();
         for (int i = 0; i < steps && !body.asleep; ++i) {
             planes_.clear();
             if (collides && entry.prop) {
@@ -445,21 +562,68 @@ void MeRigidBodies::step(World& w, float dt) {
                     if (dot(hit.normal, way) > 0) hit.normal = mul(hit.normal, -1);
                     for (const auto& p : planes_)
                         if (dot(p.normal, hit.normal) > .99f) return;
-                    planes_.push_back({mul(hit.location, 1.f / kUnits), hit.normal});
+                    planes_.push_back({mul(hit.location, 1.f / kUnits), hit.normal, nullptr, 0.f, hit.actor, hit.component});
                 };
                 look({0, 0, -1}, body.reach + std::max(0.f, -body.velocity.z) * h + kSkin);
                 if (speed > .1f) look(mul(body.velocity, 1.f / speed), 3.f * body.reach + speed * h);
             }
             body.step(gravity, h, planes_);
             struck |= body.struck;
+            // One call for each two that push each other, in each step (0x00f8d5c0).
+            for (size_t k = 0, first = touches_.size(); k < planes_.size(); ++k) {
+                const auto& p = planes_[k];
+                if (!(p.pushed * body.mass > .01f * h)) continue;
+                if (std::any_of(touches_.begin() + std::ptrdiff_t(first), touches_.end(), [&](const Touch& t) { return t.component == p.component && t.actor == p.actor; })) continue;
+                touches_.push_back({p.actor, p.component, mul(p.at, kUnits), p.normal, p.arm ? *p.arm : sub(p.at, body.position)});
+            }
         }
         entry.moving = true;
         if (!entry.before_scene) write(w, component, entry);
-        if (struck && w.get_bool(component, "bNotifyRigidBodyCollision")) {
-            // The PC compares a force with the threshold. Not read: ours asks for a real bounce.
-            w.event(entry.actor, "RigidBodyCollision");
+        if (!w.get_bool(component, "bNotifyRigidBodyCollision")) touches_.clear();
+        if (loose_old) {
+            if (struck && w.get_bool(component, "bNotifyRigidBodyCollision")) w.event(entry.actor, "RigidBodyCollision");
+            continue;
+        }
+        const auto touches = touches_;  // a script that hears one can start another body
+        for (const auto& touch : touches) report(w, component, touch);
+        // The actor reads the speed after the contacts were told.
+        if (const auto kept = bodies_.find(component); kept != bodies_.end()) {
+            kept->second.before = kept->second.last;
+            kept->second.last = mul(kept->second.body.velocity, kUnits);
+            if (kept->second.prop) me_prop_tick(w, kept->second.actor);
         }
     }
+    const auto rests = [&](Object* component) {
+        const auto it = bodies_.find(component);
+        if (it == bodies_.end()) return true;
+        auto& entry = it->second;
+        entry.listed = !entry.body.asleep || entry.moving || (entry.prop && w.get_bool(entry.actor, "bSlideActive"));
+        return !entry.listed;
+    };
+    awake_.erase(std::remove_if(awake_.begin(), awake_.end(), rests), awake_.end());
+}
+
+// 0x00ea6840, called for each contact after the scene (0x00ac1b00). The level does not move, so the other speed is zero.
+void MeRigidBodies::report(World& w, Object* component, const Touch& touch) {
+    const auto it = bodies_.find(component);
+    if (it == bodies_.end()) return;
+    auto* actor = it->second.actor;
+    const auto& body = it->second.body;
+    const Vec3 speed = me_contact_speed(it->second.before, mul(add(body.velocity, cross(body.angular, touch.arm)), kUnits));
+    const Vec3 spin = body.angular;
+    const float closing = me_closing_speed(speed, {}, touch.normal);
+    if (me_script_hears(w.get_float(component, "ScriptRigidBodyCollisionThreshold"), closing))
+        w.event_parms(actor, "RigidBodyCollision", [&](Function* fn, uint8_t* parms) {
+            const Object* parts[] = {component, touch.component};
+            size_t next = 0;
+            for (auto* p : fn->own_props)
+                if ((p->prop_flags & CPF_Parm) && p->pk == PropKind::Object && next < 2) std::memcpy(parms + p->offset, &parts[next++], sizeof(Object*));
+        });
+    if (!w.is_live(actor)) return;
+    if (auto* kismet = w.kismet()) kismet->notify_rigid_collision(actor, touch.actor, closing, touch.at);
+    const auto* prop = w.linker().find_class("Engine.KActor");
+    if (w.is_live(actor) && prop && actor->is_a(prop))
+        me_prop_heard(w, actor, me_prop_contact(mul(speed, -1.f), mul(spin, -1.f), touch.normal), touch.at, touch.normal, true);
 }
 
 void MeRigidBodies::write(World& w, Object* component, Entry& entry) {
@@ -479,6 +643,116 @@ void MeRigidBodies::write(World& w, Object* component, Entry& entry) {
     w.set_rot(component, "Rotation", rot_from_quat(quat_mul(inverse(quat_from_rot(w.get_rot(actor, "Rotation"))),
                                                           quat_mul(body.rotation, inverse(entry.drawn)))));
     entry.moving = !body.asleep;
+}
+
+Vec3 me_contact_speed(Vec3 kept, Vec3 point) { return kept.x == 0.f && kept.y == 0.f && kept.z == 0.f ? point : kept; }
+
+float me_closing_speed(Vec3 one, Vec3 other, Vec3 n) {
+    // The PC keeps the whole sum in its wide registers.
+    const double x = double(other.x) - one.x, y = double(other.y) - one.y, z = double(other.z) - one.z;
+    return float(std::fabs(z * n.z + n.y * y + n.x * x));
+}
+
+MePropContact me_prop_contact(Vec3 apart, Vec3 spin, Vec3 n) {
+    const float along = n.y * apart.y + n.z * apart.z + n.x * apart.x;
+    const Vec3 slip{apart.x - n.x * along, apart.y - n.y * along, apart.z - n.z * along};
+    const double turns = std::sqrt(double(spin.x * spin.x + spin.y * spin.y + spin.z * spin.z)) * 70.;
+    MePropContact out;
+    out.slides = float(std::sqrt(double(slip.x * slip.x + slip.y * slip.y + slip.z * slip.z)));
+    out.hard = std::fabs(along);
+    if (turns > double(out.hard)) out.hard = float(turns);
+    return out;
+}
+
+static Object* prop_material(World& w, Object* component) {
+    if (auto* own = w.get_object(component, "PhysMaterialOverride")) return own;
+    if (auto* mesh = w.get_object(component, "StaticMesh"))
+        if (auto* setup = w.linker().find_export_child(mesh, names().make("RB_BodySetup")))
+            return w.get_object(setup, "PhysMaterial");
+    return nullptr;
+}
+
+void me_prop_heard(World& w, Object* prop, MePropContact contact, Vec3 at, Vec3 normal, bool one) {
+    auto* material = prop_material(w, w.get_object(prop, "StaticMeshComponent"));
+    const float now = float(w.time());
+    const auto limit = [&](const char* name) { return material ? w.get_float(material, name) : 0.f; };
+    const auto tell = [&](Object* part, const char* what, float value) {
+        w.event_parms(part, "SetFloatParameter", [&](Function* fn, uint8_t* parms) {
+            const Name name = names().make(what);
+            for (auto* p : fn->own_props) {
+                if (!(p->prop_flags & CPF_Parm)) continue;
+                if (p->pk == PropKind::Name) std::memcpy(parms + p->offset, &name, sizeof name);
+                if (p->pk == PropKind::Float) std::memcpy(parms + p->offset, &value, sizeof value);
+            }
+        });
+    };
+    const auto put = [&](Object* part) {  // the part hangs on the prop
+        const Quat back = inverse(quat_from_rot(w.get_rot(prop, "Rotation")));
+        Vec3 way = quat_rotate(back, normal);
+        if (!one) way = mul(way, -1.f);
+        w.set_vec(part, "Translation", quat_rotate(back, sub(at, w.get_vec(prop, "Location"))));
+        w.set_rot(part, "Rotation", me_vector_rotation(way));
+    };
+    const bool sliding = w.get_bool(prop, "bSlideActive");
+    const bool hits = contact.hard > limit("ImpactThreshold") && now - w.get_float(prop, "LastImpactTime") > limit("ImpactReFireDelay") && !sliding;
+    if (hits) {
+        if (auto* sparks = w.get_object(prop, "ImpactEffectComponent")) {
+            put(sparks);
+            tell(sparks, "ImpactVel", contact.hard);
+            w.event(sparks, "ActivateSystem");
+        }
+        auto *first = w.get_object(prop, "ImpactSoundComponent"), *second = w.get_object(prop, "ImpactSoundComponent2");
+        if (first && second) {  // one still rings when the next hit comes
+            static bool turn = true;
+            auto* sound = turn ? first : second;
+            turn = !turn;
+            tell(sound, "ImpactVel", contact.hard);
+            w.event(sound, "Play");
+        }
+        w.set_float(prop, "LastImpactTime", now);
+    }
+    // While it slides no hit is heard. The slide ends in the first tick without one, see MeRigidBodies::step.
+    const bool slides = contact.slides > limit("SlideThreshold");
+    w.set_bool(prop, "bCurrentSlide", slides);
+    if (!sliding && slides && now - w.get_float(prop, "LastSlideTime") > limit("SlideReFireDelay") && !hits) {
+        for (const char* name : {"SlideEffectComponent", "SlideSoundComponent"})
+            if (auto* part = w.get_object(prop, name)) {
+                tell(part, "SlideVel", contact.slides);
+                if (name[5] == 'E') w.event(part, "ActivateSystem");
+                else w.event_parms(part, "FadeIn", [](Function* fn, uint8_t* parms) {
+                    float values[] = {.5f, 1.f};
+                    size_t next = 0;
+                    for (auto* p : fn->own_props)
+                        if ((p->prop_flags & CPF_Parm) && p->pk == PropKind::Float && next < 2) std::memcpy(parms + p->offset, &values[next++], sizeof(float));
+                });
+            }
+        w.set_bool(prop, "bSlideActive", true);
+    }
+    if (!w.get_bool(prop, "bSlideActive")) return;
+    if (auto* sparks = w.get_object(prop, "SlideEffectComponent")) {
+        tell(sparks, "SlideVel", contact.slides);
+        put(sparks);
+    }
+    if (auto* sound = w.get_object(prop, "SlideSoundComponent")) tell(sound, "SlideVel", contact.slides);
+}
+
+// The slide of a KActor in its own tick, 0x00ea44c0: without one since the last tick its sound fades.
+void me_prop_tick(World& w, Object* prop) {
+    if (!w.get_bool(prop, "bCurrentSlide") && w.get_bool(prop, "bSlideActive")) {
+        if (auto* sparks = w.get_object(prop, "SlideEffectComponent")) w.event(sparks, "DeactivateSystem");
+        if (auto* sound = w.get_object(prop, "SlideSoundComponent"))
+            w.event_parms(sound, "FadeOut", [](Function* fn, uint8_t* parms) {
+                const float seconds = .4f;
+                for (auto* p : fn->own_props)
+                    if ((p->prop_flags & CPF_Parm) && p->pk == PropKind::Float) {
+                        std::memcpy(parms + p->offset, &seconds, sizeof seconds);
+                        return;
+                    }
+            });
+        w.set_float(prop, "LastSlideTime", float(w.time()));
+        w.set_bool(prop, "bSlideActive", false);
+    }
+    w.set_bool(prop, "bCurrentSlide", false);
 }
 
 Vec3 me_radial_impulse(Vec3 origin, float radius, float strength, bool fades, Vec3 centre) {

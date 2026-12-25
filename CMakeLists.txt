@@ -219,7 +219,7 @@ list(APPEND AMR_CORE_SOURCES
 add_library(amr_core STATIC ${AMR_CORE_SOURCES} third_party/stb_vorbis_amr.c)
 target_sources(amr_core PRIVATE src/core/me_runtime.cpp src/core/me_world.cpp src/core/me_player.cpp
   src/core/me_training.cpp src/core/me_matinee.cpp src/core/me_runner_vision.cpp src/core/me_scene_lamps.cpp src/core/me_navigation.cpp src/core/me_nav_octree.cpp
-  src/core/me_path.cpp src/core/me_ai.cpp src/core/me_cover.cpp src/core/me_ragdoll.cpp src/core/me_rigid_body.cpp src/core/me_helicopter.cpp
+  src/core/me_path.cpp src/core/me_ai.cpp src/core/me_cover.cpp src/core/me_ragdoll.cpp src/core/me_rigid_body.cpp src/core/me_factories.cpp src/core/me_helicopter.cpp
   src/core/me_helicopter_route.cpp
   src/core/me_fade.cpp src/core/me_weapon_tick.cpp src/core/me_hud_effects.cpp src/core/me_hud_sparks.cpp src/core/me_screen_light.cpp src/core/me_flare.cpp src/core/me_hud.cpp src/core/me_ui_pack.cpp src/core/me_menus.cpp src/core/me_films.cpp src/core/screen_film.cpp src/core/me_title.cpp src/core/me_save.cpp src/core/me_language.cpp src/core/me_texts.cpp src/core/card_writer.cpp src/core/me_parkour.cpp
   src/core/me_campaign.cpp src/core/me_sp01.cpp)
@@ -678,8 +678,6 @@ else()
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_skin_perf.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_level_file.cpp src/host/vsk_write.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_mesh_level.cpp)
-  target_compile_definitions(amr_unit_tests PRIVATE
-    AMR_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
   target_sources(amr_unit_tests PRIVATE tests/unit/test_scene_qualification.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_scene_material.cpp)
   add_test(NAME scene_material_classification COMMAND amr_unit_tests scene_material_opacity_only_rgb)
@@ -687,8 +685,15 @@ else()
   target_sources(amr_unit_tests PRIVATE tests/unit/test_frame_pipeline.cpp tests/unit/test_frame_probe.cpp tests/unit/test_gpu_scenes.cpp tests/unit/test_skin_ring_layout.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_live_pad.cpp tests/unit/test_route.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_reference_stores.cpp)
-  set_source_files_properties(tests/unit/test_reference_stores.cpp PROPERTIES
-    COMPILE_DEFINITIONS AMR_BUILD_DIR="${CMAKE_BINARY_DIR}")
+  # The absolute path of the checkout goes only to the files that read it. Given to the whole program, it
+  # makes ccache run the preprocessor on each test file before it finds the object of another checkout.
+  set_property(SOURCE tests/unit/test_checkpoint.cpp tests/unit/test_heap_log.cpp tests/unit/test_live_pad.cpp
+    tests/unit/test_matinee.cpp tests/unit/test_me_pc_oracle.cpp tests/unit/test_reference_stores.cpp
+    tests/unit/test_route.cpp tests/unit/test_scenario.cpp tests/unit/test_thread_layout.cpp
+    tests/unit/test_vita_printf.cpp
+    APPEND PROPERTY COMPILE_DEFINITIONS AMR_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+  set_property(SOURCE tests/unit/test_reference_stores.cpp
+    APPEND PROPERTY COMPILE_DEFINITIONS AMR_BUILD_DIR="${CMAKE_BINARY_DIR}")
   target_sources(amr_unit_tests PRIVATE tests/unit/test_collision_cook.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_body_blob.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_morph_natives.cpp)
@@ -1091,7 +1096,7 @@ else()
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_sp01_vita.cpp src/vita/me_sp01_vita.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_fall_death_1to1.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_fade.cpp tests/unit/test_me_glass.cpp tests/unit/test_me_voice.cpp
-    tests/unit/test_me_kismet_handlers.cpp tests/unit/test_me_kismet_graphs.cpp)
+    tests/unit/test_me_kismet_handlers.cpp tests/unit/test_me_kismet_graphs.cpp tests/unit/test_me_loose_bodies.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_respawn_reload.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_training.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_weapon_visual.cpp tests/unit/test_me_decal_marks.cpp)

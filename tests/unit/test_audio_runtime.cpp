@@ -1386,3 +1386,22 @@ TEST(audio_runtime_mono_24khz_ima_interpolates_across_blocks_and_repeats_loop) {
     }
     CHECK(std::equal(out.begin() + 2 * 1024, out.begin() + 2 * 3072, out.begin() + 2 * 3072));
 }
+
+// UEngine::Init (0x00b101ad, 0x00b101c1) seeds the random numbers from the performance counter of the PC.
+TEST(audio_and_script_draw_other_numbers_at_each_start_of_the_game) {
+    const auto start = [](uint32_t counter) {
+        core_start_random(counter);
+        std::vector<uint32_t> out;
+        for (int i = 0; i < 4; ++i) out.push_back(core_natives_crt_rand()), out.push_back(core_natives_random_draw());
+        for (int level = 0; level < 2; ++level) out.push_back(AudioRuntimeOptions{}.seed);
+        return out;
+    };
+    const auto fixed = AudioRuntimeOptions{}.seed;
+    CHECK_EQ(fixed, AudioRuntimeOptions{}.seed);  // tests and routes: every level the same
+    const auto a = start(1000), b = start(1001);
+    CHECK(start(1000) == a);
+    for (size_t i = 1; i < a.size(); ++i) CHECK(a[i] != b[i]);
+    CHECK(a[8] != a[9]);  // two levels of one start
+    AudioRuntimeOptions::start_seed.reset();
+    core_natives_seed(0x12345678u);
+}

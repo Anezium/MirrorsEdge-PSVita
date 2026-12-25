@@ -11973,6 +11973,13 @@ TEST(me_flight_block_while_loading_holds_the_world_in_slices) {
         CHECK_EQ(p.buttons_locked(), p.locks + 1);
         int held = 0;
         size_t worst = 0, last = p.missing();
+        CHECK(audio_instance() && audio_instance()->ready());
+        const auto heard = [] {
+            audio_instance()->flush_output();
+            return audio_instance()->stats().voice_frames;
+        };
+        const auto sound = heard();
+        CHECK(sound > 0u);
         while (p.missing() && held < 3000) {
             p.lift.ticks(1, 0, true);
             ++held;
@@ -11988,6 +11995,8 @@ TEST(me_flight_block_while_loading_holds_the_world_in_slices) {
                     place.what, before, held, worst);
         CHECK_EQ(p.missing(), 0u);
         CHECK_EQ(worst, 1u);
+        // The sounds of the place play on, at least one of them in each held tick.
+        CHECK(heard() - sound >= uint64_t(held - 1) * 48000 / 60);
         p.lift.ticks(1);
         CHECK_EQ(p.w.frame(), frame + 1);
         CHECK_EQ(p.buttons_locked(), p.locks);
@@ -13449,10 +13458,16 @@ TEST(me_flight_two_blasts_throw_the_dead_rat) {
     const Vec3 lay = w.get_vec(rat, "Location");
     game.put({14739, -2865, 11476}, 16384);
     float top = lay.z;
-    int thrown = 0, still = 0;
+    int thrown = 0, still = 0, drawn = 0;
     Vec3 at = lay;
+    auto& cast = session.characters();
+    std::string why;
+    CHECK(session.load_characters(why));
     for (int i = 1; i <= 600 && still < 60; ++i) {
         game.ticks(1);
+        CHECK(session.capture_characters(why));
+        for (size_t row = Sp01VitaCharacters::kFirstProp; row < Sp01VitaCharacters::kMaxDraws; ++row)
+            drawn += cast.prop_component(row) == w.get_object(rat, "SkeletalMeshComponent");
         const Vec3 now = w.get_vec(rat, "Location");
         const bool moves = now.x != at.x || now.y != at.y || now.z != at.z;
         if (moves && !thrown) {
@@ -13469,6 +13484,9 @@ TEST(me_flight_two_blasts_throw_the_dead_rat) {
     std::printf("    lay at %.1f %.1f %.1f, thrown in tick %d, top +%.1f, rests at %.1f %.1f %.1f\n", double(lay.x), double(lay.y), double(lay.z), thrown,
                 double(top - lay.z), double(at.x), double(at.y), double(at.z));
     CHECK(thrown > 0);
+    std::printf("    drawn on %d ticks\n", drawn);
+    CHECK(drawn > 60);
+    for (const auto& line : cast.undrawn()) CHECK(line.find("SK_Rat") == std::string::npos);
     CHECK(still == 60);          // the body comes to rest
     CHECK(top > lay.z + 5.f);
     CHECK(std::fabs(at.z - lay.z) < 200.f);
