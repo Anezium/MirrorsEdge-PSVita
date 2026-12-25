@@ -2106,7 +2106,7 @@ void Session::select_checkpoint(Object* start) {
 void Session::tutorial_action(Object* op, int input) {
     if ((!hud_ && !menus_) || !op || !op->cls || !op->props) return;
     // With the real menus the script of the action opens its own scene.
-    if (me_player_input_action(scene.world, op) || menus_ || op->cls != tutorial_messages_) return;
+    if (menus_ || op->cls != tutorial_messages_) return;
     me_tutorial_message_action(scene.world, *hud_, op, input);
 }
 

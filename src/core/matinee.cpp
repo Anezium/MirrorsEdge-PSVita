@@ -1817,9 +1817,7 @@ void Matinee::bind_cast(Object* op, Play& play) {
         channel = {op, group.anim_control};
         // The player can be a second participant on the rig's connector.
         // Resolve it at activation, after Kismet has filled the variable.
-        // The live sessions install the TdDisable/EnablePlayerInput
-        // observers with their HUD. A simulation without that presenter
-        // keeps driving the pawn.
+        // A simulation without a HUD keeps driving the pawn.
         if (!vm_.me_state || !vm_.me_state->hud || !vm_.me_state->matinee_cast || !world_.local_player() ||
             !me_first_person_rig(me_cast_mesh(apt::property(group.actor, "SkeletalMeshComponent").object())))
             continue;

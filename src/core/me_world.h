@@ -30,7 +30,6 @@ class MeMatineeCast;
 void register_me_pc_startup_natives(Vm& vm);
 void register_me_player_natives(Vm& vm);
 // Shared TdGame actions for both the tutorial and the story HUD.
-bool me_player_input_action(World& world, Object* op);
 uint32_t me_hud_milliseconds(double seconds);
 void me_tutorial_message_action(World& world, MeHud& hud, Object* op, int input);
 bool me_cutscene_menu(World& world, MeHudKey key, MeHudMenu menu);

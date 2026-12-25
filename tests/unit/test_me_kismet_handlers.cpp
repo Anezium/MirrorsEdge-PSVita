@@ -179,6 +179,28 @@ TEST(me_kismet_actions_on_the_player_run_their_handler) {
         std::printf("    %s on %s: %zu\n", row.type, row.receiver->cls->path().c_str(), n);
         CHECK_EQ(n, size_t(1));
     }
+    // The locks of the input are counters, so the number of runs shows. With a HUD the handler once ran twice.
+    const auto input = [&](const char* type) {
+        auto* op = w.new_subobject(w.linker().find_class(type), sequence);
+        w.set_object(op, "ParentSequence", sequence);
+        if (w.prop_of(op, "bSetCinematicMode")) w.set_bool(op, "bSetCinematicMode", false);
+        auto& targets = *reinterpret_cast<ScriptArray*>(op->props + w.prop_of(op, "Targets")->offset);
+        array_resize(targets, 1, sizeof(Object*));
+        std::memcpy(targets.data, &pawn, sizeof pawn);
+        CHECK(kismet.activate_input(op, 0));
+    };
+    w.set_bool(pc, "bCinematicMode", false);
+    for (const char* lock : {"bIgnoreMoveInput", "bIgnoreButtonInput"}) w.set_byte(pc, lock, 0);
+    struct Step { const char* type; int buttons, move; };
+    for (const Step& s : {Step{"TdGame.SeqAct_TdDisablePlayerInput", 1, 1}, Step{"TdGame.SeqAct_TdDisablePlayerInput", 2, 2},
+                          Step{"TdGame.SeqAct_TdEnablePlayerInput", 1, 2}, Step{"TdGame.SeqAct_TdEnablePlayerInput", 0, 0},
+                          Step{"TdGame.SeqAct_TdEnablePlayerInput", 0, 0}}) {
+        input(s.type);
+        const int buttons = w.get_byte(pc, "bIgnoreButtonInput"), move = w.get_byte(pc, "bIgnoreMoveInput");
+        std::printf("    %s: buttons %d move %d\n", s.type, buttons, move);
+        CHECK_EQ(buttons, s.buttons);
+        CHECK_EQ(move, s.move);
+    }
     for (const auto& e : w.event_errors()) std::printf("    error %s\n", e.first.c_str());
     CHECK(w.event_errors().empty());
 }
