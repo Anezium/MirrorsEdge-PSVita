@@ -13,6 +13,7 @@
 #include "detmath.h"
 #include "kismet.h"
 #include "me_parkour.h"
+#include "me_ragdoll.h"
 #include "me_trace.h"
 #include "natives_engine.h"
 #include "particle_source.h"
@@ -922,7 +923,20 @@ void MeRigidBodies::drive(World& w, const std::vector<MeForceField>& fields) {
     if (loose_old) return;
     if (driven_) for (auto& [component, entry] : bodies_) entry.body.driven = entry.body.turned = {};
     driven_ = false;
-    if (std::none_of(fields.begin(), fields.end(), [](const MeForceField& f) { return f.bodies; })) return;
+    const bool some = std::any_of(fields.begin(), fields.end(), [](const MeForceField& f) { return f.bodies; });
+    if (some || figures_driven_) {
+        figures_driven_ = false;
+        size_t cursor = 0;
+        while (auto* pawn = w.next_actor_of_class(w.pawn_class(), &cursor)) {
+            auto* mesh = w.is_live(pawn) ? w.get_object(pawn, w.prop_of(pawn, "Mesh3p") ? "Mesh3p" : "Mesh") : nullptr;
+            auto* parts = mesh && w.find_animtree_runtime(mesh) ? animtree_runtime(w, mesh)->ragdoll() : nullptr;
+            if (!parts) continue;
+            static const std::vector<MeForceField> none;
+            const bool takes = w.get_bool(pawn, "bCollideActors") && w.get_bool(mesh, "CollideActors") && !w.get_bool(mesh, "bIgnoreForceField");
+            figures_driven_ |= parts->drive(takes ? fields : none, w.get_byte(mesh, "RBChannel"), w.get_bool(mesh, "bIgnoreRadialForce"));
+        }
+    }
+    if (!some) return;
     // A prop has its body from the start on the PC. Ours gets it when the field first reaches it.
     size_t cursor = 0;
     const auto* prop = w.linker().find_class("Engine.KActor");

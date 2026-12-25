@@ -22,6 +22,14 @@ public:
                  std::vector<BoneXform>& local);
     // A push of a script on the body of one bone. The point is a place in the world, zero is the middle of the body.
     void add_impulse(const SkelMesh& mesh, const std::string& bone, Vec3 point, Vec3 impulse, bool velocity_change);
+    // AddRadialImpulse on a figure that fell, 0x00d48ab0: each part takes its own share. The arguments are those of a loose body.
+    void blast(Vec3 origin, float radius, float strength, bool fades, bool speed);
+    // The fields of this tick on each part, 0x00d4b930. `channel` is that of the component. True when something was pushed.
+    bool drive(const std::vector<struct MeForceField>& fields, uint8_t channel, bool ignores_round);
+    // SetRBLinearVelocity, 0x00d46af0: every part takes the speed. World units.
+    void set_velocity(Vec3 velocity, bool add);
+    void sleep();
+    void wake();
     size_t body_count() const { return bodies_.size(); }
     size_t joint_count() const { return joints_.size(); }
     Vec3 body_velocity(size_t body) const { return bodies_[body].velocity; }
@@ -39,6 +47,7 @@ private:
     struct Body {
         Quat rotation{}, previous_rotation{};
         Vec3 center{}, position{}, previous{}, velocity{}, angular{};
+        Vec3 driven{};  // what the fields give, world units a second a second
         float inverse_mass = 0, inverse_inertia = 0;
         float friction = 0, restitution = 0, linear_damping = 0, angular_damping = 0;
         float sleep_energy = 0;

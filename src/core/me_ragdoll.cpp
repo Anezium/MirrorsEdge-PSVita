@@ -1,4 +1,6 @@
 #include "me_ragdoll.h"
+#include "me_force_field.h"
+#include "me_rigid_body.h"
 
 #include <algorithm>
 #include <cctype>
@@ -224,6 +226,49 @@ void MeRagdoll::add_impulse(const SkelMesh& mesh, const std::string& bone, Vec3 
     quiet_time_ = resting_time_ = 0;
 }
 
+void MeRagdoll::wake() {
+    asleep_ = false;
+    quiet_time_ = resting_time_ = 0;
+}
+
+void MeRagdoll::sleep() {
+    if (!active_) return;
+    for (auto& body : bodies_) body.velocity = body.angular = {};
+    asleep_ = true;
+}
+
+void MeRagdoll::blast(Vec3 origin, float radius, float strength, bool fades, bool speed) {
+    if (!active_) return;
+    for (auto& body : bodies_) {
+        const Vec3 push = me_radial_impulse(origin, radius, strength, fades, mul(add(origin_, body.position), .02f));
+        if (push.x == 0 && push.y == 0 && push.z == 0) continue;
+        body.velocity = add(body.velocity, mul(push, speed ? 50.f : 50.f * body.inverse_mass / kMass));
+        wake();
+    }
+}
+
+bool MeRagdoll::drive(const std::vector<MeForceField>& fields, uint8_t channel, bool ignores_round) {
+    bool pushed = false;
+    for (auto& body : bodies_) {
+        body.driven = {};
+        for (const auto& field : fields) {
+            Vec3 force;
+            if (!field.bodies || channel == 1 || channel > 12 || !(field.channels >> channel & 1) || (field.round && ignores_round) ||
+                !field.push(add(origin_, body.position), mul(body.velocity, .02f), &force)) continue;
+            body.driven = add(body.driven, mul(force, 50.f * body.inverse_mass / kMass));
+            pushed = true;
+        }
+    }
+    if (pushed) wake();
+    return pushed;
+}
+
+void MeRagdoll::set_velocity(Vec3 velocity, bool more) {
+    if (!active_) return;
+    for (auto& body : bodies_) body.velocity = more ? add(body.velocity, velocity) : velocity;
+    wake();
+}
+
 // Probe the streamed level per rigid body, including both sides of a
 // step. Keep the last tangent plane while resting on the same patch.
 void MeRagdoll::Body::support(Object* pawn, Vec3 origin) {
@@ -408,6 +453,7 @@ void MeRagdoll::step(Object* pawn, float gravity, float dt) {
         body.previous = body.position;
         body.previous_rotation = body.rotation;
         body.velocity.z += gravity * dt;
+        if (body.driven.x != 0 || body.driven.y != 0 || body.driven.z != 0) body.velocity = add(body.velocity, mul(body.driven, dt));
         body.velocity = mul(body.velocity, std::max(0.f, 1.f - body.linear_damping * dt));
         body.angular = mul(body.angular, std::max(0.f, 1.f - body.angular_damping * dt));
         body.position = add(body.position, mul(body.velocity, dt));

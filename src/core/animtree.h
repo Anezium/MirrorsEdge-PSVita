@@ -316,6 +316,7 @@ public:
     // Pushes one body, as the PC only when no script holds it. It moves with the next tick of the tree.
     void push_body(Name bone, const Vec3& point, const Vec3& impulse, bool velocity_change);
     const MeRagdoll* ragdoll() const;
+    MeRagdoll* ragdoll();
     void reset_trace_clock();
     void clear_trace_weights();
 

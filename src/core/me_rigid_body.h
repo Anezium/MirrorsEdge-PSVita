@@ -191,6 +191,7 @@ private:
     struct Cost { uint32_t ticks = 0; uint64_t awake = 0, most_awake = 0, rays = 0, tests = 0, ns = 0, most_ns = 0; } cost_;
     void step_all(World& world, float dt);
     uint32_t made_ = 0;
+    bool figures_driven_ = false;
     bool driven_ = false;  // a field pushed something in the last tick
 };
 

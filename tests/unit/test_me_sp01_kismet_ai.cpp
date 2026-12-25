@@ -46,6 +46,8 @@
 #include "test.h"
 #include "vita/me_sp01_vita.h"
 #include "suite_fixture.h"
+#include "core/me_force_field.h"
+#include "loose_new_way.h"
 #include "../../tools/hull_watch.h"
 
 using namespace amr;
@@ -2386,6 +2388,71 @@ TEST(me_sp01_bot_dead_body_is_pushed_at_the_bone_that_was_hit) {
         CHECK_EQ(pushed("Hips", true, false), 0.f);    // held until the whole body falls
         CHECK_EQ(pushed("Spine2", false, false), 0.f);  // the push comes before the scripts let go
         CHECK_EQ(pushed("Spine2", false, true), 0.f);   // and does not wait for it
+    });
+}
+
+// A blast and a field take a figure that fell part by part (0x00d48ab0, 0x00d4b930), and one that stands not at all.
+TEST(me_sp01_bot_dead_body_is_blown_part_by_part) {
+    patrol_case([](World& w, sp01::Session& s, Object*) {
+        LooseNewWay way;
+        CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
+        patrol_ticks(s, 7 + kSetup);
+        auto* pawn = w.get_object(pt2(w, 8521), "ObjValue");
+        if (!pawn) throw std::runtime_error("missing patrol bot");
+        auto* mesh = w.get_object(pawn, "Mesh3p");
+        auto* tree = animtree_runtime(w, mesh);
+        const auto blast = [&](Vec3 origin, float radius, float strength, bool speed) {
+            CHECK(w.event_parms(mesh, "AddRadialImpulse", [&](Function* fn, uint8_t* args) {
+                float numbers[] = {radius, strength};
+                size_t next = 0;
+                for (auto* p : fn->own_props) {
+                    if (!(p->prop_flags & CPF_Parm)) continue;
+                    if (p->pk == PropKind::Struct) std::memcpy(args + p->offset, &origin, sizeof origin);
+                    if (p->pk == PropKind::Float && next < 2) std::memcpy(args + p->offset, &numbers[next++], sizeof(float));
+                    if (p->pk == PropKind::Bool) bool_set(p, args + p->offset, speed);
+                }
+            }));
+        };
+        const Vec3 at = w.get_vec(pawn, "Location");
+        blast(at, 500, 300, true);
+        CHECK(!tree->ragdoll());
+        const int32_t none = 0;
+        std::memcpy(pawn->props + w.prop_of(pawn, "Health")->offset, &none, sizeof none);
+        w.set_float(mesh, "PhysicsWeight", 1.f);
+        patrol_ticks(s, 1);
+        auto* parts = tree->ragdoll();
+        CHECK(parts && parts->body_count() == 16);
+        if (!parts) return;
+        std::vector<Vec3> was;
+        const auto keep = [&] { was.clear(); for (size_t i = 0; i < parts->body_count(); ++i) was.push_back(parts->body_velocity(i)); };
+        const auto gain = [&](size_t i) { const Vec3 v = parts->body_velocity(i); return std::sqrt((v.x-was[i].x)*(v.x-was[i].x) + (v.y-was[i].y)*(v.y-was[i].y) + (v.z-was[i].z)*(v.z-was[i].z)); };
+        keep();
+        blast({at.x - 100, at.y, at.z}, 1000, 300, true);
+        for (size_t i = 0; i < parts->body_count(); ++i) CHECK_NEAR(gain(i), 300.f, .01f);  // a change of speed, the same for each
+        CHECK(parts->body_velocity(0).x > was[0].x);
+        keep();
+        blast({at.x - 100, at.y, at.z}, 1000, 300, false);
+        for (size_t i = 0; i < parts->body_count(); ++i) CHECK_NEAR(gain(i) * parts->body_mass(i), 300.f, .05f);
+        keep();
+        blast({at.x - 5000, at.y, at.z}, 1000, 300, true);
+        for (size_t i = 0; i < parts->body_count(); ++i) CHECK_EQ(gain(i), 0.f);
+        // A lift of 50 newtons on every part, for its own channel.
+        MeForceField field;
+        field.bodies = true;
+        field.channels = 1u << 2;
+        field.cylinder.base = {at.x, at.y, at.z - 1000};
+        field.cylinder.axis = {0, 0, 2000};
+        field.cylinder.radius = field.cylinder.top_radius = 2000;
+        field.cylinder.lift = 50;
+        CHECK(!parts->drive({field}, 3, false));
+        CHECK(parts->drive({field}, 2, false));
+        CHECK(!parts->drive({}, 2, false));
+        parts->set_velocity({10, 20, 30}, false);
+        for (size_t i = 0; i < parts->body_count(); ++i) CHECK_EQ(parts->body_velocity(i).y, 20.f);
+        parts->sleep();
+        CHECK(parts->asleep());
+        parts->wake();
+        CHECK(!parts->asleep());
     });
 }
 

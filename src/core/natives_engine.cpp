@@ -52,6 +52,7 @@
 #include "me_native_gaps.h"
 #include "me_ai.h"
 #include "me_navigation.h"
+#include "me_ragdoll.h"
 #include "me_world.h"
 #include "movement.h"
 #include "npc_notifies.h"
@@ -7108,7 +7109,13 @@ bool change_speed(Vm& vm, Frame& f, Object* component, Vec3 MeRigidBodies::Body:
     return true;
 }
 
-// PrimitiveComponent.AddRadialImpulse (00D45C80).
+// The parts of a figure that fell. Null while it stands: its bodies are held by the pose, and a push passes them by.
+MeRagdoll* fallen(Vm& vm, Object* component) {
+    if (!vm.me_state || loose_old || !component || !vm.world || !vm.world->find_animtree_runtime(component)) return nullptr;
+    return animtree_runtime(*vm.world, component)->ragdoll();
+}
+
+// PrimitiveComponent.AddRadialImpulse (00D45C80), and 00D48AB0 for a mesh with a skeleton.
 void n_AddRadialImpulse(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Vec3 origin{};
     vm.get_struct(f, &origin, sizeof origin);
@@ -7117,6 +7124,10 @@ void n_AddRadialImpulse(Vm& vm, Frame& f, Object* self, uint8_t*) {
     bool speed = vm.get_bool(f);
     if (!vm.last_parm_given()) speed = false;
     vm.finish(f);
+    if (auto* parts = fallen(vm, self)) {
+        if (!W(vm, f).get_bool(self, "bIgnoreRadialImpulse")) parts->blast(origin, radius, strength, falloff == 1, speed);
+        return;
+    }
     if (vm.me_state && (speed || !loose_old)) vm.me_state->rigid_bodies.blast(W(vm, f), self, nullptr, origin, radius, strength, falloff == 1, speed);
 }
 
@@ -7135,6 +7146,7 @@ void n_SetRBLinearVelocity(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (!vm.last_parm_given()) add = false;
     vm.finish(f);
     (void)r;
+    if (auto* parts = fallen(vm, self)) return parts->set_velocity(vel, add);
     if (change_speed(vm, f, self, &MeRigidBodies::Body::velocity, {vel.x * .02f, vel.y * .02f, vel.z * .02f}, add)) return;
     log_once(vm, "Engine.PrimitiveComponent.SetRBLinearVelocity",
              "no rigid body exists; the velocity is dropped");
@@ -7145,6 +7157,7 @@ void n_WakeRigidBody(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     (void)vm.get_name(f);
     vm.finish(f);
     (void)r;
+    if (auto* parts = fallen(vm, self)) return parts->wake();
     if (rigid_body(vm, f, self)) {
         vm.me_state->rigid_bodies.wake(self);
         return;
@@ -7157,6 +7170,7 @@ void n_WakeRigidBody(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 void n_PutRigidBodyToSleep(Vm& vm, Frame& f, Object* self, uint8_t*) {
     (void)vm.get_name(f);
     vm.finish(f);
+    if (auto* parts = fallen(vm, self)) return parts->sleep();
     if (vm.me_state && vm.me_state->rigid_bodies.find(self)) {
         vm.me_state->rigid_bodies.sleep(W(vm, f), self);
         return;
@@ -7190,6 +7204,14 @@ void n_FireRadialImpulse(Vm& vm, Frame& f, Object* self, uint8_t*) {
     if (!loose_old)
         for (const auto& [name, part] : {std::pair<const char*, const char*>{"Engine.KActor", "StaticMeshComponent"}, {"TdGame.TdPickup", nullptr}, {"TdGame.TdProj_Grenade", nullptr}})
             blow(name, part);
+    if (!loose_old && vm.me_state) {  // and those who fell, part by part
+        size_t cursor = 0;
+        while (auto* pawn = w.next_actor_of_class(w.pawn_class(), &cursor)) {
+            auto* mesh = w.get_object(pawn, w.prop_of(pawn, "Mesh3p") ? "Mesh3p" : "Mesh");
+            auto* parts = mesh && w.get_bool(pawn, "bCollideActors") && w.get_bool(mesh, "CollideActors") && !w.get_bool(mesh, "bIgnoreRadialImpulse") ? fallen(vm, mesh) : nullptr;
+            if (parts) parts->blast(origin, wide, much, fades, speed);
+        }
+    }
     if (!owner || !w.get_bool(self, "bCauseFracture")) return;
     auto* fractured = w.linker().find_class("Engine.FracturedStaticMeshActor");
     if (!fractured) return;

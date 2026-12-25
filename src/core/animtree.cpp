@@ -6552,6 +6552,7 @@ void push_bodies(AnimTreeRuntime::Impl* im, const SkelMesh& mesh) {
 }  // namespace
 
 const MeRagdoll* AnimTreeRuntime::ragdoll() const { return impl_->ragdoll.get(); }
+MeRagdoll* AnimTreeRuntime::ragdoll() { return impl_->ragdoll.get(); }
 
 // UPhysicsAssetInstance::SetAllBodiesFixed (PC 00BD7590)
 void AnimTreeRuntime::hold_bodies(bool hold) {
