@@ -1,27 +1,16 @@
 # camera	material	error	reason
-office_lobby	P_SP01.SP01_LobbyFloor_01.M_SP01_LobbyFloor_02	0.239	not examined
-office_lobby	P_SP01.BSPMaterials.M_OfficeForstedGlassMasked_04	0.228	not examined
-office_lobby	P_SP01.SP01_CeilingDetail_01.M_SP01_CeilingDetail_04	0.181	not examined
-office_lobby	P_SP01.BSPMaterials.M_SP01_FloorTexture_01	0.164	not examined
-office_lobby	P_SP01.SP01_CorridorSupport_01.M_SP01_CorridorSupport_02	0.161	darker than the PC; specular and reflections are not cooked
-office_entry	P_SP01.SP01_CorridorSupport_01.M_SP01_CorridorSupport_02	0.305	darker than the PC; specular and reflections are not cooked
-office_entry	P_SP01.Instances.M_OfficeRailings_01B	0.155	darker than the PC; specular and reflections are not cooked
-office_stairs	i_Office.BSPMaterials.M_OfficeBrushedMetal_01	0.692	darker than the PC; specular and reflections are not cooked
-office_stairs	P_SP01.SP01_CeilingDetail_01.MI_SP01_CeilingDetail_10	0.643	thin edge of a lamp; seen in full it is white in both
-office_stairs	P_SP01.Instances.M_OfficeRailings_01B	0.270	darker than the PC; specular and reflections are not cooked
-office_stairs	P_SP01.Materials.M_OfficeWindows_01	0.170	not examined
-office_stairs	P_SP01.BSPMaterials.M_SP01_CeilingTiles_06	0.164	not examined
-office_stairs	P_SP01.BSPMaterials.M_SP01_FloorTexture_02	0.164	not examined
-office_landing	P_SP01.Instances.M_OfficeRailings_01B	0.463	darker than the PC; specular and reflections are not cooked
-office_landing	i_Office.BSPMaterials.M_OfficeBrushedMetal_01	0.381	darker than the PC; specular and reflections are not cooked
-office_landing	P_SP01.Instances.M_OfficeMetalGrey_01	0.238	darker than the PC; specular and reflections are not cooked
-office_landing	P_SP01.BSPMaterials.M_SP01_CeilingTiles_06	0.196	not examined
-office_landing	P_SP01.BSPMaterials.M_SP01_ConcreteWall_01	0.177	not examined
-office_landing	P_SP01.SP01_Railing_01.M_Glass03	0.176	not examined
-office_desk	P_SP01.SP01_PopePlatform_01.M_PopePlatformMetal_01	0.424	darker than the PC; specular and reflections are not cooked
-office_desk	P_SP01.SP01_DisplayCase_01.M_SP01_DisplayCase_01	0.358	not examined
-office_desk	P_SP01.Instances.M_Blinds_01	0.219	not examined
-office_desk	P_SP01.Instances.MI_OfficeCeilingTiles_08	0.202	not examined
-office_desk	P_Office.Computer_01.M_Computer_01	0.182	darker than the PC; specular and reflections are not cooked
-office_desk	P_Office.DeskOffice_01.M_DeskOffice_01	0.177	darker than the PC; specular and reflections are not cooked
-office_lobby	P_SP01.Decals.MD_OfficeGlassStripes	0.323	the lobby floor behind the glass is too dark, 0.321 at the same pixels without the decal. The decal itself is right: its factor was read in the material of the PC on 25 December 2026.
+office_entry	P_SP01.Instances.MI_OfficeCeilingTiles_03	0.190	85 pixels. Seen since the cameras have the field of view of the captures, and red with the bake before the highlights too: PC 0.89 0.80 0.21, before 0.66 0.59 0.27, now 0.70 0.63 0.28
+office_stairs	i_Office.BSPMaterials.M_OfficeBrushedMetal_01	0.532	darker than the PC; specular and reflections are not cooked
+office_stairs	P_SP01.Instances.M_OfficeRailings_01B	0.312	darker than the PC; the highlight follows the view there. Seen since the cameras have the field of view of the captures, and red with the bake before the highlights too: PC 0.48 0.48 0.39, before 0.15 0.14 0.08, now 0.17 0.17 0.09
+office_stairs	P_SP01.BSPMaterials.M_SP01_FloorTexture_02	0.192	not examined
+office_stairs	P_SP01.BSPMaterials.M_OfficePlasterWall_05	0.191	Seen since the cameras have the field of view of the captures, and red with the bake before the highlights too: PC 0.70 0.68 0.59, before 0.67 0.63 0.54, now 0.78 0.75 0.63
+office_stairs	P_SP01.BSPMaterials.M_SP01_ConcreteWall_01	0.177	Seen since the cameras have the field of view of the captures, and red with the bake before the highlights too: PC 0.83 0.81 0.66, before 0.64 0.63 0.52, now 0.65 0.64 0.53
+office_stairs	P_SP01.Materials.M_OfficeWindows_01	0.160	not examined
+office_landing	i_Office.BSPMaterials.M_OfficeBrushedMetal_01	0.369	darker than the PC; specular and reflections are not cooked
+office_landing	P_SP01.Instances.M_OfficeRailings_01B	0.352	darker than the PC; specular and reflections are not cooked
+office_landing	P_SP01.Decals.MD_OfficeGlassStripes	0.168	what is behind the glass. Seen since the cameras have the field of view of the captures, and red with the bake before the highlights too: PC 0.73 0.77 0.51, before 0.58 0.60 0.45, now 0.58 0.60 0.45
+office_landing	P_SP01.BSPMaterials.M_SP01_ConcreteWall_01	0.157	not examined
+office_landing	P_SP01.BSPMaterials.M_SP01_CeilingTiles_06	0.153	not examined
+office_desk	P_SP01.SP01_PopePlatform_01.M_PopePlatformMetal_01	0.371	darker than the PC; specular and reflections are not cooked
+office_desk	P_SP01.SP01_DisplayCase_01.M_SP01_DisplayCase_01	0.246	not examined
+office_desk	P_SP01.Instances.M_Blinds_01	0.230	not examined

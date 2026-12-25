@@ -273,7 +273,9 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
             chain.bilinear(chain.levels.front(), uv[0], uv[1], s);
             std::copy_n(s, 3, light);
         }
-        for (int k = 0; k < 3; ++k) rgb[k] = base[k] * m.base_color(k, textured) * m.diffuse_gain() * light[k];
+        // The vertex-lit shader multiplies encoded colours, by the gain too.
+        const float gain = m.flags & kMaterialVertexLight ? std::pow(m.diffuse_gain(), 2.2f) : m.diffuse_gain();
+        for (int k = 0; k < 3; ++k) rgb[k] = base[k] * m.base_color(k, textured) * gain * light[k];
         if (m.has_added_light()) {
             *blend = '+';
             for (int k = 0; k < 3; ++k) rgb[k] = base[k] * m.loi_color[k];

@@ -3,7 +3,7 @@ title: Put the highlight of the light map in the baked colour
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [a2d85f5b]
+commits: [a2d85f5b, 74648b4f]
 files: [tools/me_diffuse_material.h, tools/me_material_states.h, tools/me_sp01_cook.cpp]
 games: [Mirror's Edge]
 ---
@@ -22,10 +22,15 @@ Also, each reflection became grey .18, whatever its cube picture shows, except f
 - A reflection becomes the mean of its own cube picture over the same views.
 - The pattern of SpecularColor stays where it has the coordinates of the colour. Elsewhere it gives its mean, so no image grows.
 - Light without a direction (`LightingModel` other than Phong) has no highlight.
+- An image stops at one, and colour plus highlight goes over it on half of the materials: the maintenance stair, 1.5 times its picture on
+  the PC, was flat white on 78% of its texels. So each image is divided by what its own brightest texel needs, and the gain of the
+  material (`SceneMaterial::diffuse_gain`, hundredths, at most 2.55) gives it back. A tint over one stays in its slot. A vertex-lit
+  surface multiplies encoded colours: there the gain divides the code of the texel, not its light, or dark tones sink.
 - `me_sp01_cook --no-highlights` gives the old images, for a comparison.
 
 ## Why it is safe
-A baked colour only: same meshes, draws and shaders, no work at run time. Texture memory of a zone: E0 32,518,656 to 32,478,336 bytes,
+A baked colour and a field that the shader already multiplies: same meshes, draws and shaders, no work at run time. The gain costs
+0.3 to 0.6 MB of images per zone, because two surfaces with different gains no longer share one. Before the gain: Texture memory of a zone: E0 32,518,656 to 32,478,336 bytes,
 E2 40,766,752 to 40,666,656, E6 40,596,352 to 40,567,424, E7 37,195,696 to 37,084,864.
 
 ## Proof
@@ -33,6 +38,10 @@ E2 40,766,752 to 40,666,656, E6 40,596,352 to 40,567,424, E7 37,195,696 to 37,08
   the highlight and the three directions. The exponent 16 is the most frequent one, the others are the authored power plus one.
 - 82 views beside the PC in E0, E2, E6 and E7, with the colour curve and the exposure of the PC. Mean gap, 0 to 1: .0512 to .0463.
   Mean difference with its sign: -.019 to -.008. Eighteen views of the end of Flight: .0380 to .0290.
+- With the gain: .0460. Materials with texels over one: E0 362 to 18, E2 369 to 44. What is left is glass, surfaces that glow, and four
+  materials over 2.55. The darkest tenth of the texels of the 56 most scaled images moves by .4 of 255 on average.
+- `me_image_check` with the field of view of the captures, office and end of Flight: .112 and .125 before the highlights, .101 and .115
+  with them, .095 and .113 with the gain.
 - Black pipe .496 to .191 (PC .117). Corridor bricks: gap .030 to .013. Red bricks: .049 to .010.
 - Unit test `me_material_graph_highlight_of_the_light_map_is_in_the_image`.
 - Pixels at full white over the 82 views, of 15.9 million: 441,190 to 574,199. The PC has 722,639.

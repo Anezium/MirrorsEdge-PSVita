@@ -585,12 +585,13 @@ struct Cook {
     }
 
     graph::Result bake(const MaterialInfo& info, const graph::Program& p, const std::string& name,
-                       const RenderMesh* mesh, unsigned first, unsigned count, graph::Vec factor, bool encoded, bool shaded) {
+                       const RenderMesh* mesh, unsigned first, unsigned count, graph::Vec factor, bool encoded, bool shaded,
+                       graph::Headroom headroom = graph::Headroom::None) {
         const int cap = info.material && info.material->package &&
                         is_backdrop_texture(info.material->package->name(),name) ? max_backdrop : max_diffuse;
         const auto run = [&](const graph::Program& program) {
             return graph::bake(program,[&](Object* tex) { return source(tex,cap); },
-                               cap,mesh,first,count,factor,encoded,shaded,least_emission,surface_light);
+                               cap,mesh,first,count,factor,encoded,shaded,least_emission,surface_light,nullptr,headroom);
         };
         auto out = run(p);
         if (p.fades && mesh && out.valid)
@@ -705,10 +706,17 @@ struct Cook {
                     if ((same_sample(root.a) && same_color(root.b)) ||
                         (same_sample(root.b) && same_color(root.a))) return false;
                     std::copy_n(tinted.loi_color,3,factor.begin());
+                } else if (highlights && !runner) {
+                    // Diffuse colour plus highlight: the slot keeps the part of the tint that no image can hold.
+                    for (int k = 0; k < 3; ++k) factor[k] = std::max(1.f,tinted.loi_color[k]);
                 }
             }
         }
-        auto out = bake(info,p,mat.name,mesh,first,count,factor,vertex_lit || runner,shaded);
+        // The mips of a program that fades are images of their own: they cannot share a gain.
+        const bool room = highlights && !p.fades &&
+                          (info.blend == MaterialBlend::Opaque || info.blend == MaterialBlend::Masked);
+        const auto headroom = !room ? graph::Headroom::None : vertex_lit ? graph::Headroom::Encoded : graph::Headroom::Linear;
+        auto out = bake(info,p,mat.name,mesh,first,count,factor,vertex_lit || runner,shaded,headroom);
         if (p.glow >= 0 && (!out.valid || (shaded && out.emission == 0))) {
             // Nothing to add, or the base colour alone may still fit the
             // UVs of this mesh.
@@ -741,6 +749,16 @@ struct Cook {
             if (factor != graph::scalar(1)) {
                 mat.flags |= vita::SceneMaterial::kBaseTint;
                 std::copy_n(factor.begin(),3,mat.loi_color);
+            }
+            char light[48];
+            if (out.gain > 1) {
+                mat.flags = (mat.flags & ~0xff0000u) | uint32_t(out.gain*100+.5f)<<16;
+                std::snprintf(light,sizeof light," gain=%.2f",out.gain);
+                rule += light;
+            }
+            if (out.over > 0) {
+                std::snprintf(light,sizeof light," over-one=%.3f",out.over);
+                rule += light;
             }
             const bool bc3 = out.image.format == TextureFormat::DXT5;
             rule += bc3 ? " BC3" : " BC1";

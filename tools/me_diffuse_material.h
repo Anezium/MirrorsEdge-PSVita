@@ -19,6 +19,7 @@
 #include "host/me_aircraft.h"
 #include "me_ad_material.h"
 #include "me_material_parameters.h"
+#include "vita/lightmap_math.h"
 #include "vita/scene_file.h"
 
 namespace amr::me {
@@ -1212,6 +1213,8 @@ struct Result {
     float emission = 0;  // add to the irradiance of the surface
     Vec solid{};
     Vec peak{};          // the largest value of each channel
+    float gain = 1;      // the image holds the colour divided by it, see Headroom
+    float over = 0;      // the share of the texels that still goes over one, and stops there
     bool valid = false;
 };
 
@@ -1270,10 +1273,30 @@ inline float fit_emission(std::vector<float>& base, const std::vector<float>& gl
     return amount;
 }
 
+// An image stops at one, and a colour with its highlight goes over. The gain of the material, in the hundredths of
+// SceneMaterial::diffuse_gain(), takes the rest back. It multiplies linear light, or on a vertex-lit surface the encoded
+// colour (material_tint and vertex_exposure_ in render.cpp).
+enum class Headroom { None, Linear, Encoded };
+inline float headroom_scale(float gain, Headroom to) { return to == Headroom::Encoded ? std::pow(gain,2.2f) : gain; }
+// The linear colour of the image whose shown colour, with the gain, is x. The code of an image is not a power near black,
+// so the encoded gain divides the code itself.
+inline float under_gain(float x, float gain, Headroom to) {
+    if (to != Headroom::Encoded) return std::min(x/gain,1.f);
+    const float code = x > 1 ? std::pow(x,1/2.2f) : vita::xbox_linear_to_gamma_fast(x);
+    return vita::xbox_gamma_to_linear_fast(code/gain);
+}
+inline float headroom_gain(const std::vector<float>& rgb, Headroom to) {
+    const float top = rgb.empty() || to == Headroom::None ? 0.f : *std::max_element(rgb.begin(),rgb.end());
+    if (top <= 1.02f) return 1.f;
+    const float gain = to == Headroom::Encoded ? std::pow(top,1/2.2f) : top;
+    return std::ceil(std::min(gain,2.55f)*100.f-.01f)/100.f;
+}
+
 template<class Load>
 Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh = nullptr,
             unsigned first = 0, unsigned count = 0, Vec factor = scalar(1), bool vertex_lit = false,
-            bool shaded = true, float least_emission = 0, float light = .5f, std::vector<float>* linear = nullptr) {
+            bool shaded = true, float least_emission = 0, float light = .5f, std::vector<float>* linear = nullptr,
+            Headroom headroom = Headroom::None) {
     Result out;
     Program p = source;
     if (!p.complete() || (p.color < 0 && p.alpha < 0)) return out;
@@ -1394,6 +1417,8 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
     const bool pack = p.alpha >= 0 && (p.masked || p.code[p.alpha].streams);
     std::vector<Vec> reg;
     std::vector<float> rgb(w*h*3), alpha(pack ? w*h : 0), glow(p.glow >= 0 ? w*h*3 : 0);
+    if (p.glow >= 0) headroom=Headroom::None;
+    const float over = headroom == Headroom::None ? 1.f : headroom_scale(2.55f,headroom);  // the most that the gain of a material holds
     if (linear) linear->resize(rgb.size());  // the colour before the factor, the limit at one and BC1
     for (int y=0;y<h;++y) for (int x=0;x<w;++x) {
         int i=y*w+x;
@@ -1402,6 +1427,7 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
         else uv.fill({(x+.5f)/w/out.uv.u,(y+.5f)/h/out.uv.v});
         if (!p.evaluate(uv,sources,reg,-1,vertex ? colors[i] : scalar(1))) return {};
         auto color=p.color>=0 ? reg[p.color] : scalar(1);
+        float most=0;
         for (int k=0;k<3;++k) {
             if (!std::isfinite(color[k])) return {};
             out.solid[k]=std::max(0.f,color[k]);
@@ -1409,13 +1435,15 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
             if (linear) (*linear)[i*3+k]=out.solid[k];
             // Preserve a separable uniform multiplier in the renderer's
             // linear tint, so values above one survive BC1 quantization.
-            rgb[i*3+k]=factor[k] > 0 ? std::clamp(color[k]/factor[k],0.f,1.f) : 0.f;
+            rgb[i*3+k]=factor[k] > 0 ? std::clamp(color[k]/factor[k],0.f,over) : 0.f;
+            if (factor[k] > 0) most=std::max(most,color[k]/factor[k]);
             if (p.glow >= 0) {
                 const float e=reg[p.glow][k];
                 if (!std::isfinite(e)) return {};
                 glow[i*3+k]=std::max(0.f,e);
             }
         }
+        if (most > over*1.02f) out.over+=1.f/(w*h);
         if (p.alpha >= 0) {
             float a=reg[p.alpha][0];
             if (!std::isfinite(a)) return {};
@@ -1430,6 +1458,9 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
         out.emission=fit_emission(rgb,glow,shaded,least_emission,light);
         std::copy_n(rgb.begin(),3,out.solid.begin());
         for (auto& c : rgb) c=std::min(c,1.f);
+    } else if (headroom != Headroom::None) {
+        out.gain=headroom_gain(rgb,headroom);
+        if (out.gain > 1) for (auto& c : rgb) c=under_gain(c,out.gain,headroom);
     }
     if (used || pack || vertex_lit) {
         out.image=encode_linear_bc1("Graph",std::move(rgb),w,h);
