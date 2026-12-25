@@ -12,6 +12,7 @@
 #include "core/player.h"
 #include "core/ui/base.h"
 #include "core/ui/data.h"
+#include "core/ui/shelf.h"
 #include "core/world.h"
 
 namespace amr {
@@ -24,7 +25,7 @@ MeFilms* me_films = nullptr;
 namespace {
 
 constexpr const char* kTutorialMap = "tutorial_p";
-// The pause with a page of its options takes 1.2 MB on the host; the rest is for the game (docs/engine/perf-menu-memory.md).
+// The pause with a page of its options takes 2.1 MB on the host; the rest is for the game (docs/engine/perf-menu-shelf.md).
 constexpr size_t kPauseRoom = 3u << 20;
 
 const struct { uint32_t bit; const char* key; } kKeys[] = {
@@ -107,6 +108,13 @@ void add_me_menu_packages(Linker& linker, const std::string& data) {
     }
 }
 
+void release_me_packages(Linker& linker) {
+    for (const auto& package : linker.packages())
+        if (me_menu_package(package->name())) package->rest();
+        else package->release_bytes();
+    ui::shelve_scenes(linker);
+}
+
 MeMenus::MeMenus(World& world, Vm& vm, LocalPlayer& player) : world_(world), vm_(vm), player_(player) {}
 
 MeMenus::~MeMenus() {
@@ -143,6 +151,20 @@ bool MeMenus::start(MeProfile* profile, const std::string& save_dir, std::string
     number("InitialButtonRepeatDelay", first_repeat_);
     number("ButtonRepeatDelay", next_repeat_);
     return true;
+}
+
+void MeMenus::save_memory() {
+    save_memory_ = true;
+    runtime_->impl().scene_wanted = [this] {
+        std::string why;
+        if (!skins_.take_out(vm_.linker(), why)) vm_.log().push_back("interface: " + why);
+    };
+    put_skins_away();
+}
+
+void MeMenus::put_skins_away() {
+    if (save_memory_ && !scene_open() && !world_.get_object(runtime_->client, "DiskAccessScene"))
+        skins_.put_away(vm_.linker(), me_menu_package);
 }
 
 void MeMenus::login() {
@@ -220,6 +242,8 @@ void MeMenus::keys(const MeMenuPad& pad) {
 void MeMenus::step(float dt) {
     if (me_films) me_films->step(dt);
     runtime_->tick(dt);
+    if (const auto loan = std::exchange(ui::last_loan, {}); loan.objects)
+        notes_.push_back("scenes read: " + std::to_string(loan.objects) + " objects us=" + std::to_string(loan.us) + " for " + loan.scene);
 }
 
 void MeMenus::give_back() {
@@ -234,6 +258,9 @@ void MeMenus::give_back() {
     linker.clear_departed({}, removed);
     linker.purge_departed();
     linker.reclaim(UINT64_MAX);
+    for (const auto& package : linker.packages())
+        if (me_menu_package(package->name())) package->rest();
+    put_skins_away();
     notes_.push_back("scenes given back: " + std::to_string(removed.size()) + " objects us=" + std::to_string(activation_clock() - begin));
 }
 

@@ -83,4 +83,8 @@ void take_template_name(Linker& lk, Object* o, Reader record);
 bool instantiate_all(Linker& lk, InstanceStats* st,
                      const std::function<void()>& after_defaults = {});
 
+// Builds the property buffers of these objects again, after they were given back. What they start from (their class
+// defaults and archetypes) must still be there, and the packages awake. False when one of them did not build.
+bool build_again(Linker& lk, const std::vector<Object*>& objects, InstanceStats* st);
+
 }  // namespace amr

@@ -563,8 +563,7 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
         error = failures.front();
         return false;
     }
-    for (const auto& package : lk.packages())
-        if (!me_menu_package(package->name())) package->release_bytes();
+    release_me_packages(lk);
 
     actor_collision_reset();
     actor_collision_bind(lk);

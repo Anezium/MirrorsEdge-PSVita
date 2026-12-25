@@ -508,6 +508,7 @@ public:
     Instancer(Linker& lk, InstanceStats* st) : lk_(lk), st_(st) {}
     void defaults_for(ScriptStruct* ss) { build_defaults(ss, 0); }
     bool ensure(Object* o, int depth);
+    bool keep_built = false;  // what has its values already is not built again
 
 private:
     bool build(Object* o, int depth);
@@ -582,6 +583,7 @@ void Instancer::copy_from(const Struct* src_cls, const Struct* dst_cls, uint8_t*
 
 bool Instancer::ensure(Object* o, int depth) {
     if (!o || o->kind != ObjKind::Object) return false;
+    if (keep_built && o->props) return true;
     auto it = state_.find(o);
     if (it != state_.end()) {
         if (it->second == 2) return o->props != nullptr;
@@ -829,6 +831,14 @@ bool instantiate_all(Linker& lk, InstanceStats* st, const std::function<void()>&
     }
     s->us_objects = now() - t;
     return s->failures == 0;
+}
+
+bool build_again(Linker& lk, const std::vector<Object*>& objects, InstanceStats* st) {
+    Instancer inst(lk, st);
+    inst.keep_built = true;
+    bool all = true;
+    for (Object* o : objects) all = inst.ensure(o, 0) && all;
+    return all;
 }
 
 }  // namespace amr
