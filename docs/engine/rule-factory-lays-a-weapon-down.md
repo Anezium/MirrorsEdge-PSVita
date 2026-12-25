@@ -40,3 +40,8 @@ It costs two actors, once for each such spawner.
 
 The PC function is read, not run on the bench, because it makes actors. The two levels were not run. Nobody has compared
 the place where the weapon lies with the PC.
+
+The store of the weapon's class in the pickup is not reported to the list of holders. A level package carries such classes
+itself (`Convoy_Chase_Spt` has the Barrett), so the class can leave with its level. Today the report of `Inventory`, two
+lines before, puts the pickup on the list, and a drop clears all its references. `tools/reference_stores.txt` names the
+line as a debt until it has a report of its own. It must have one before chapter 3 is built.
