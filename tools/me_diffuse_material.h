@@ -401,7 +401,14 @@ struct Settings {
     bool keep_dark = false;               // keep a glow that is black in this look
     std::optional<float> depth;           // the distance to the eye, for a graph that reads it
     std::function<TextureData(Object*)> load;  // with it, reflections and highlights take the values of their pictures
+    Object* sky = nullptr;                     // CubeMapOverride of the map that is cooked
 };
+
+// The cube that a material shows. The PC marks a cube with "CM_GenericOutdoor" in its name (0x00e9fd24) and reads the
+// CubeMapOverride of the main map in its place (0x00ecd751, 0x00f7ba29). The marked picture is only a stand-in.
+inline Object* shown_cube(Object* cube, Object* sky) {
+    return sky && NameTable::lower(names().str(cube->name)).find("cm_genericoutdoor") != std::string::npos ? sky : cube;
+}
 
 // What stands for a reflection, which has no direction in a baked image. The sky and the city are the mean of that cube
 // picture over the half in front of the surface: they are blue and lighter than the neutral grey of all others.
@@ -615,8 +622,9 @@ struct Compiler {
                 // Neutral incident radiance proxy. Keep the actual graph's
                 // reflection weights, tint, exponent and desaturation.
                 p.reflection = true;
-                if (std::find(p.cubes.begin(),p.cubes.end(),t) == p.cubes.end()) p.cubes.push_back(t);
-                return p.emit({Op::Cube,0,0,0,settings.load ? mean_reflection(t,settings.load) : reflected_light(t->path()),4});
+                auto* cube = shown_cube(t,settings.sky);
+                if (std::find(p.cubes.begin(),p.cubes.end(),cube) == p.cubes.end()) p.cubes.push_back(cube);
+                return p.emit({Op::Cube,0,0,0,settings.load ? mean_reflection(cube,settings.load) : reflected_light(t->path()),4});
             }
             if (!is_level_texture(t)) throw std::runtime_error("non-2D texture");
             int uv = inputs.pin(e,"Coordinates") ? pin(e,"Coordinates") :
