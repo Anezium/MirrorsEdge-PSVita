@@ -26,6 +26,8 @@
 #include "core/kismet.h"
 #include "core/matinee.h"
 #include "core/crowd.h"
+#include "core/me_decal_marks.h"
+#include "core/me_hud_sparks.h"
 #include "core/me_navigation.h"
 #include "core/movement.h"
 #include "core/mover_push.h"
@@ -79,6 +81,7 @@
 #include "vita/scene_prefetch.h"
 #include "vita/frame_pipeline.h"
 #include "vita/frame_probe.h"
+#include "vita/gpu_scenes.h"
 #include "vita/heap_log.h"
 #include "automation/device_record.h"
 #include "vita/scene_app.h"
@@ -107,6 +110,8 @@ bool log_wait = false;    // hunt for a crash: each line is on the card before t
 constexpr const char* route_save_dir = AMR_VITA_DATA_ROOT "/route-save";
 amr::vita::FrameProbe frame_probe;
 std::string frame_probe_path;
+amr::vita::GpuFrames gpu_frames;  // gpu_measure.flag
+bool gpu_empty_scene = false;
 amr::vita::DeviceRecord device_record;
 struct Experiments {
     bool path_slow;
@@ -750,6 +755,8 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     const bool checkpoint_replay = replay && !replay->checkpoint().empty();
     // The menus of the PC name the checkpoint; the save keeps the furthest one, which can be another.
     auto checkpoint = checkpoint_replay ? replay->checkpoint() : order ? order.checkpoint : profile.last_checkpoint_name;
+    // Its own letters: a chapter ends with "Kates_convoy" where the next map has "kates_convoy".
+    if (const auto* known = spec.checkpoint(checkpoint)) checkpoint = known->name;
 #ifdef ME_AUTO_PLAYER
     route::Window window;
     std::vector<route::Step> path;
@@ -900,6 +907,9 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     options.route = driver.get();
 #endif
     options.frame_probe = &frame_probe;
+    options.gpu_frames = &gpu_frames;
+    options.gpu_empty_scene = gpu_empty_scene;
+    options.gpu_frames_path = frame_probe_path.empty() ? std::string() : frame_probe_path.substr(0, frame_probe_path.size() - 4) + ".gpu";
     options.device_record = &device_record;
     options.frame_probe_path = frame_probe_path;
     options.scene_path = startup_path;
@@ -986,7 +996,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
         if (rc != 0 || !zone_swap) break;
         if (const auto* destination = session.story().level_completed()) {
             *exit_action = amr::MeHudAction::QuitToMenu;
-            if (continues && destination->map == next_spec->persistent) {
+            if (continues && amr::campaign::chapter_for_map(destination->map) == next_spec) {  // "mall_p" is Mall_p
                 profile.current_chapter = following;
                 profile.last_checkpoint_name = destination->checkpoint;
                 profile.saved_pawn_pos = {};
@@ -1121,6 +1131,9 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
     options.loading_frame = &loading;
     options.me_replay = replay;
     options.frame_probe = &frame_probe;
+    options.gpu_frames = &gpu_frames;
+    options.gpu_empty_scene = gpu_empty_scene;
+    options.gpu_frames_path = frame_probe_path.empty() ? std::string() : frame_probe_path.substr(0, frame_probe_path.size() - 4) + ".gpu";
     options.device_record = &device_record;
     options.frame_probe_path = frame_probe_path;
     options.scene_path = std::string(root) + "/sp00/SP00.vsc";
@@ -1304,6 +1317,13 @@ int main() {
     // The pictures and events that tools/device_check.py judges, in this log. device.off leaves them out.
     if (sceIoGetstat(AMR_VITA_DATA_ROOT "/device.off", &probe_stat) != 0) device_record.reserve(true);
     log(std::string("device record: ") + (device_record.on() ? "on" : "off"));
+    if (std::FILE* key = frame_probe.on() ? std::fopen(AMR_VITA_DATA_ROOT "/gpu_measure.flag", "rb") : nullptr) {
+        char word[8] = {};
+        gpu_empty_scene = std::fread(word, 1, 5, key) == 5 && !std::strcmp(word, "empty");
+        std::fclose(key);
+        gpu_frames.reserve(amr::vita::GpuFrames::kFrames);
+    }
+    if (gpu_frames.on()) log("ME gpu_measure=1, no picture waits for the screen: no figure of this run is a frame rate");
     amr::perf::phase_timers = frame_probe.on();
     log(std::string("phase timers: ") + (amr::perf::phase_timers ? "on" : "off"));
     amr::MeProfile profile = amr::default_me_profile();
@@ -1332,12 +1352,21 @@ int main() {
         std::fprintf(file, "ME names_slow=%d\n", amr::me_names_slow);
         amr::vita::decals = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_decals.flag", &mode_stat) != 0;
         std::fprintf(file, "ME decals=%d\n", amr::vita::decals);
+        amr::no_bullet_marks = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_bullet_marks.flag", &mode_stat) == 0;
+        if (std::ifstream limit(AMR_VITA_DATA_ROOT "/bullet_marks.txt"); limit && !(limit >> amr::bullet_mark_limit)) amr::bullet_mark_limit = -1;
+        amr::no_hit_sparks = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_hit_sparks.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME hit_sparks=%d\n", !amr::no_hit_sparks);
+        std::fprintf(file, "ME bullet_marks=%d limit=%d\n", !amr::no_bullet_marks, amr::bullet_mark_limit);
+        amr::vita::screen_films = sceIoGetstat(AMR_VITA_DATA_ROOT "/screens_off.flag", &mode_stat) != 0;
+        std::fprintf(file, "ME screen_films=%d\n", amr::vita::screen_films);
         amr::vita::beam_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/beam_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME beam_slow=%d\n", amr::vita::beam_slow);
         amr::vita::beam_backs = sceIoGetstat(AMR_VITA_DATA_ROOT "/beam_backs.flag", &mode_stat) == 0;
         std::fprintf(file, "ME beam_backs=%d\n", amr::vita::beam_backs);
         amr::vita::sun_haze = sceIoGetstat(AMR_VITA_DATA_ROOT "/sun_haze.flag", &mode_stat) == 0;
         std::fprintf(file, "ME sun_haze=%d\n", amr::vita::sun_haze);
+        amr::height_fog = sceIoGetstat(AMR_VITA_DATA_ROOT "/height_fog.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME height_fog=%d\n", amr::height_fog);
         amr::vita::draw_distance = sceIoGetstat(AMR_VITA_DATA_ROOT "/draw_distance_off.flag", &mode_stat) < 0;
         std::fprintf(file, "ME draw_distance=%d\n", amr::vita::draw_distance);
         amr::vita::table_shift = sceIoGetstat(AMR_VITA_DATA_ROOT "/table_shift_off.flag", &mode_stat) < 0;
@@ -1346,11 +1375,18 @@ int main() {
         std::fprintf(file, "ME speed_blur=%d\n", amr::speed_blur);
         amr::vita::scene_half = sceIoGetstat(AMR_VITA_DATA_ROOT "/scene_half.flag", &mode_stat) == 0;
         std::fprintf(file, "ME scene_half=%d\n", amr::vita::scene_half);
+        amr::vita::scene_lamps = sceIoGetstat(AMR_VITA_DATA_ROOT "/scene_lamps.flag", &mode_stat) == 0;
+        amr::vita::scene_lamps_turned = sceIoGetstat(AMR_VITA_DATA_ROOT "/scene_lamps_turned.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME scene_lamps=%d turned=%d\n", amr::vita::scene_lamps, amr::vita::scene_lamps_turned);
+        amr::lens_flares = sceIoGetstat(AMR_VITA_DATA_ROOT "/lens_flares.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME lens_flares=%d\n", amr::lens_flares);
         amr::vita::bloom = sceIoGetstat(AMR_VITA_DATA_ROOT "/bloom.flag", &mode_stat) == 0;
         std::fprintf(file, "ME bloom=%d\n", amr::vita::bloom);
         amr::hit_pictures = sceIoGetstat(AMR_VITA_DATA_ROOT "/hit_pictures.flag", &mode_stat) == 0;
         amr::near_focus = sceIoGetstat(AMR_VITA_DATA_ROOT "/near_focus.flag", &mode_stat) == 0;
         std::fprintf(file, "ME hit_pictures=%d near_focus=%d\n", amr::hit_pictures, amr::near_focus);
+        amr::physx_gate_shots = sceIoGetstat(AMR_VITA_DATA_ROOT "/physx_gate_shots.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME physx_gate_shots=%d\n", amr::physx_gate_shots);
         amr::me_forward_hint = sceIoGetstat(AMR_VITA_DATA_ROOT "/forward_hint.flag", &mode_stat) == 0;
         if (FILE* flag = amr::me_forward_hint ? std::fopen(AMR_VITA_DATA_ROOT "/forward_hint.flag", "r") : nullptr) {
             char word[16]{};
@@ -1358,6 +1394,8 @@ int main() {
             std::fclose(flag);
         }
         std::fprintf(file, "ME forward_hint=%d keep_ours=%d\n", amr::me_forward_hint, amr::me_forward_hint_keep_ours);
+        amr::me_auto_kick_glitch = sceIoGetstat(AMR_VITA_DATA_ROOT "/auto_kick_glitch.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME auto_kick_glitch=%d\n", amr::me_auto_kick_glitch);
         amr::vita::effects_cheap = sceIoGetstat(AMR_VITA_DATA_ROOT "/effects_cheap.flag", &mode_stat) == 0;
         std::fprintf(file, "ME effects_cheap=%d\n", amr::vita::effects_cheap);
         amr::vita::keep_depth = sceIoGetstat(AMR_VITA_DATA_ROOT "/keep_depth.flag", &mode_stat) == 0;
@@ -1572,6 +1610,8 @@ int main() {
         std::fprintf(file, "ME sound_inline=%d\n", amr::sound_inline);
         amr::sound_far_tones_stay = sceIoGetstat(AMR_VITA_DATA_ROOT "/sound_far_tones_off.flag", &mode_stat) == 0;
         std::fprintf(file, "ME sound_far_tones_off=%d\n", amr::sound_far_tones_stay);
+        amr::sound_no_echo = sceIoGetstat(AMR_VITA_DATA_ROOT "/sound_echo_off.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME sound_echo_off=%d\n", amr::sound_no_echo);
         experiments.teleport_full = sceIoGetstat(AMR_VITA_DATA_ROOT "/teleport_full.flag", &mode_stat) == 0;
         amr::teleport_full = experiments.teleport_full;
         amr::destinations_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/destinations_slow.flag", &mode_stat) == 0;

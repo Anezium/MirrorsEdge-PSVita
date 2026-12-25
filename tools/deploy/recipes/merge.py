@@ -30,7 +30,7 @@ out, *folders = map(pathlib.Path, sys.argv[1:])
 for folder in folders:
     zones = [z for z in folder.iterdir() if re.fullmatch(r"[EL]\d+", z.name)]
     assert zones, folder
-    for part in [*zones, folder / "textures"]:
+    for part in [*zones, folder / "textures", folder / "screens"]:
         if part in zones and part.name[0] == "E":  # a live set has no scene
             assert next((part / "scene").glob("*.vsc.vsl"), None), part
         for p in part.rglob('*'):

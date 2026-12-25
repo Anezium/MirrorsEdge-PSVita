@@ -14,6 +14,7 @@ from pathlib import Path
 
 BANKS = ("audio", "sp01_z0/audio", "sp01_z2/audio", "sp01b/audio")
 CROWDS = ("sp01b/characters", "sp01_z0/scene/characters")
+MARKS = ("sp00/characters", *CROWDS)
 
 
 def filled(path):
@@ -115,6 +116,21 @@ def reach(out, chapter="sp01b"):
         yield f"draw distances: {chapter}/levels.reach is of other scenes"
 
 
+def screens(out):
+    """The films of televisions and computers. Without its file a screen shows one still picture, or nothing at all."""
+    for table in sorted(out.glob("sp*/E*/scene/materials.tsv")):
+        where = table.relative_to(out).as_posix().split("/scene/")[0]
+        for row in table.read_text(encoding="utf-8").splitlines():
+            name, *_, rule = row.split("\t")
+            if "=non-2D texture" in rule:
+                yield f"screens: {where} {name} has a film that the cook did not get"
+            for word in rule.split():
+                if word.startswith("film=") and not filled(table.parents[2] / "screens" / f"{word[5:]}.film"):
+                    yield f"screens: {where} {name}: {word[5:]}.film is not there"
+                elif word.startswith("diagnostic=film-"):
+                    yield f"screens: {where} {name}: {word}"
+
+
 def crowd(out):
     for folder in CROWDS:
         rows = out / folder / "crowd.list"
@@ -124,6 +140,35 @@ def crowd(out):
         for row in meshes:
             if len(row) < 3 or not filled(out / folder / row[2]):
                 yield f"crowd: {folder}/{row[2] if len(row) > 2 else '?'} is not there"
+
+
+def marks(out):
+    """The pictures of the bullet marks: a sheet for each chapter, and a table that gives at least one cell."""
+    for folder in MARKS:
+        table = out / folder / "marks.tsv"
+        rows = [r.split("\t") for r in table.read_text(encoding="utf-8").splitlines()] if filled(table) else []
+        if not any(len(r) == 2 and r[1].isdigit() for r in rows):
+            yield f"marks: {folder}/marks.tsv names no picture"
+        for row, sheet in (("sheet", "marks.vtex"), ("shines", "shines.vtex")):
+            if (row == "sheet" or any(r[0] == row for r in rows)) and not filled(out / folder / sheet):
+                yield f"marks: {folder}/{sheet} is not there"
+
+
+def placed(out):
+    """A body that stands in a level fits its row of the console. The game leaves out a larger one, and only the log says so."""
+    row = 1200  # kPropVertices of src/vita/me_sp01_vita.h
+    for table in sorted(out.rglob("characters/cast.list")):
+        seen = set()
+        for cells in (line.split("\t") for line in table.read_text(encoding="utf-8").splitlines()):
+            if len(cells) < 5 or cells[4] != "placed" or cells[2] in seen:
+                continue
+            seen.add(cells[2])
+            head = (table.parent / cells[2]).read_bytes()[:20] if filled(table.parent / cells[2]) else b""
+            name = f"placed bodies: {table.parent.relative_to(out)}/{cells[2]} ({cells[3]})"
+            if head[:4] != b"VSK1" or len(head) < 20:
+                yield name + " is not there"
+            elif int.from_bytes(head[16:20], "little") > row:
+                yield f"{name} has {int.from_bytes(head[16:20], 'little')} vertices, a row holds {row}"
 
 
 def zones(folder):
@@ -173,15 +218,19 @@ def bodies(folder):
 
 
 def check(src, out, game, languages):
-    missing = list(voices(out, languages))
+    missing = [*voices(out, languages), *placed(out)]
     if (src / "tools/me_cook_films.py").is_file():
         missing += films(out, game, languages)
     if (src / "tools/me_cook_menus.cpp").is_file():
         missing += [*menus(out), *settings(out, game, languages)]
     if (src / "src/vita/draw_reach.h").is_file():
         missing += reach(out)
+    if (src / "tools/me_screens.h").is_file():
+        missing += screens(out)
     if '"--crowd"' in (src / "tools/me_cook_characters.cpp").read_text(encoding="utf-8"):
         missing += crowd(out)
+    if '"--marks"' in (src / "tools/me_cook_characters.cpp").read_text(encoding="utf-8"):
+        missing += marks(out)
     if '"--check-weapons"' in (src / "tools/me_cook_characters.cpp").read_text(encoding="utf-8"):
         missing += weapons(out)
     if (src / "src/host/me_view_material.h").is_file():
@@ -192,7 +241,7 @@ def check(src, out, game, languages):
 def main(argv):
     if argv[1:2] == ["--chapter"] and len(argv) > 4:
         chapter, out, languages = argv[2], Path(argv[3]), argv[4:]
-        missing = [*voices(out, languages, (chapter + "/audio",)), *reach(out, chapter), *zones(out / chapter),
+        missing = [*voices(out, languages, (chapter + "/audio",)), *reach(out, chapter), *zones(out / chapter), *placed(out),
                    *bodies(out / chapter / "characters")]
         for line in missing:
             print("RED    ", line)

@@ -22,7 +22,7 @@ gather
 # Everybody in a live set also stands in a zone, so the zones give the whole cast.
 E=($G/$CHAPTER/E0 $(for ((n=1;n<zones;n++)); do echo $S/zone$n/$CHAPTER/E$n; done))
 mkdir -p $F/characters; B=$BASE/stage/legacy  # Faith, the enemies and the weapons come from the first maps of the game, for every chapter
-{ people --sp01 "$B" "$B/sp01_z0" $F/characters; streamed_cast "$X" $F/characters Z "${E[@]}"; } >characters.log 2>&1; echo characters-ok
+{ people --sp01 "$B" "$B/sp01_z0" $F/characters; streamed_cast "$X" $F/characters Z "${E[@]}"; people --marks "$X" $F/characters "${E[@]}"; } >characters.log 2>&1; echo characters-ok
 people --crowd "$X" $F/characters "${E[@]}" >pedestrians.log 2>&1; echo pedestrians-ok
 languages card "$C/game" $S/card --captions "$L/me_cook_captions" --voices $F/audio >languages.log 2>&1
 python3 "$RECIPE/signed.py" note "$H" "$S" cook.started

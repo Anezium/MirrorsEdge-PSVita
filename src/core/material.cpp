@@ -682,6 +682,55 @@ MeLoiGlow me_loi_glow(const MaterialInfo& info) {
     return glow;
 }
 
+namespace {
+// The value of a static switch for this material: the nearest instance that overrides it, or the default of
+// the graph. An instance keeps its switches behind its properties, as name, value, override, GUID.
+bool static_switch(Object* material, Object* node) {
+    const auto* guid = find_prop(node, "ExpressionGUID");
+    for (int i = 0; guid && material && i < 16 && !class_named(material, "Material"); ++i, material = parent_of(material)) {
+        const auto* pkg = material->package;
+        if (!pkg || material->export_index < 0) continue;
+        const auto& ex = pkg->exports()[size_t(material->export_index)];
+        if (ex.serial_size <= 0 || ex.serial_offset < 0) continue;
+        std::vector<uint8_t> body(size_t(ex.serial_size));
+        if (!pkg->read_range(uint64_t(ex.serial_offset), body.data(), body.size())) continue;
+        const auto* id = node->props + guid->offset;
+        const auto at = std::search(body.begin(), body.end(), id, id + 16);
+        if (at == body.end() || at - body.begin() < 8) continue;
+        int32_t word[2];  // value, override
+        std::memcpy(word, &*(at - 8), sizeof word);
+        if (word[1] == 1 && (word[0] == 0 || word[0] == 1)) return word[0] != 0;
+    }
+    return get_bool(node, "DefaultValue", false);
+}
+}  // namespace
+
+MeLoiTint me_loi_tint(const MaterialInfo& info) {
+    MeLoiTint tint;
+    if (!info.has_loi_strength || !info.has_loi_color) return tint;
+    auto* material = info.material;
+    for (int i = 0; material && i < 16 && !class_named(material, "Material"); ++i)
+        material = parent_of(material);
+    auto* diffuse = pc_input(material, "DiffuseColor");
+    if (!class_named(diffuse, "MaterialExpressionLinearInterpolate")) return tint;
+    auto* alpha = pc_input(diffuse, "Alpha");
+    for (int i = 0; i < 4 && class_named(alpha, "MaterialExpressionStaticSwitchParameter"); ++i)
+        alpha = pc_input(alpha, static_switch(info.material, alpha) ? "A" : "B");
+    if (!class_named(alpha, "MaterialExpressionScalarParameter") ||
+        lower(expression_parameter(alpha)) != "loi_strength") return tint;
+    auto* paint = pc_input(diffuse, "A");
+    auto* red = pc_input(diffuse, "B");
+    if (!paint || !class_named(red, "MaterialExpressionMultiply")) return tint;
+    auto* a = pc_input(red, "A");
+    auto* b = pc_input(red, "B");
+    if (b != paint) std::swap(a, b);
+    if (b != paint || !class_named(a, "MaterialExpressionVectorParameter") ||
+        lower(expression_parameter(a)) != "loi_color") return tint;
+    tint.on = true;
+    std::copy_n(info.loi_color, 3, tint.colour);
+    return tint;
+}
+
 bool me_roof_inputs(const MaterialInfo& info, Object*& dirt, Object*& mask) {
     auto* enabled = pc_input(info.material, "DiffuseColor");
     auto* lerp = pc_input(enabled, "A");

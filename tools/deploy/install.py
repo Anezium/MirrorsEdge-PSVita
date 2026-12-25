@@ -445,6 +445,8 @@ def stale_zone_files(console, owned):
                     zone(chapter + "/" + name, r"zone\.levels")
             if "textures" in dirs:
                 scan(chapter + "/textures", r"textures\.gen")
+            if "screens" in dirs:
+                scan(chapter + "/screens", r"[0-9a-f]{16}\.film")
             if "characters" in dirs:
                 scan(chapter + "/characters", CHARACTERS)
         if "audio" in dirs:

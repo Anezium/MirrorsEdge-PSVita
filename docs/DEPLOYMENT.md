@@ -11,6 +11,9 @@
    commit and hashes. The case step runs no other program, and the receipt keeps the file as `tests`.
 3. The gates, on the host: every planned test case, cook check, presence check, image check. What must
    run is written before the build, and `tools/gate.py` refuses the receipt when something did not (docs/GATES.md).
+   `tools/gates/opened.py` reads from the sources which files the program opens on the card. Each one is in the package, or has
+   a line with its reason under `opens` in the game file. The game goes on without such a file, so nothing else would tell:
+   the folder `ui/` was on the card of the owner since 19 December and in no package.
 4. When every gate passes, the receipt records the commit, cook tool hashes, results, manifest
    hash and the size and SHA-256 of each app file in `app_files`.
 
@@ -126,7 +129,8 @@ are in `tools/deploy/recipes` of the commit that is built:
 
 The recipe cooks everything that the package holds and copies nothing from an earlier release. `external` names the game
 data, the test data and `FILMS`, the folder that `me_cook_films.py` made: the films do not depend on the commit, but
-`cook.inputs` lists them. `env.LANGUAGES` holds the languages of the card, the first one first. The game goes on without
+`cook.inputs` lists them. `SCREENS` is the same for the films of televisions and computers (`me_screen_frames.py`): without
+it the recipe takes `DATA_ROOT/screens`, or makes them with ffmpeg. `env.LANGUAGES` holds the languages of the card, the first one first. The game goes on without
 its films, menus or pedestrians, so the presence gate runs `complete.py`: whatever a cook of this commit can make and
 the package lacks is red, and so is a film or a sound bank without one of the languages.
 

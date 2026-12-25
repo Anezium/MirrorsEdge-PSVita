@@ -34,7 +34,7 @@ class Complete(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.src, self.out, self.game = (Path(folder.name) / n for n in ("src", "out", "game"))
         self.put(self.game / "TdGame/Config/DefaultEngine.ini", SETTINGS)
-        for name, text in (("me_cook_films.py", "x"), ("me_cook_menus.cpp", "x"), ("me_cook_characters.cpp", 'if (a == "--crowd" || a == "--check-weapons")')):
+        for name, text in (("me_cook_films.py", "x"), ("me_cook_menus.cpp", "x"), ("me_cook_characters.cpp", 'if (a == "--crowd") if (a == "--marks") if (a == "--check-weapons")')):
             self.put(self.src / "tools" / name, text)
         for bank in complete.BANKS:
             for language in ("FRA", "INT"):
@@ -54,6 +54,10 @@ class Complete(unittest.TestCase):
         for folder in complete.CROWDS:
             self.put(self.out / folder / "crowd.list", "mesh\tPeds.Man\tcrowd-man.vsk\nclothes\tPeds.A\t0\t0\n")
             self.put(self.out / folder / "crowd-man.vsk", "x")
+        for folder in complete.MARKS:
+            self.put(self.out / folder / "marks.tsv", "sheet\t8\t1\nshines\t2\t.6\nFx.Metal\t0\nFx.Glass\t0\t.5\nFx.None\t-1\n")
+            self.put(self.out / folder / "marks.vtex", "x")
+            self.put(self.out / folder / "shines.vtex", "x")
         self.put(self.out / "sp01b/characters/weapons.list", "weapon-A-1.vsk\t2\n")
         self.put(self.out / "sp01b/characters/weapon-A-1.vsk", "x")
         self.put(self.src / "src/host/me_view_material.h", "x")
@@ -80,7 +84,8 @@ class Complete(unittest.TestCase):
                      "menus/city", "game", "game/Engine/Config/BaseEngine.ini", "game/TdGame/Config", "game/TdGame/Localization/FRA", "sp01_z0/audio/FRA", "sp01_z2/audio/INT/audio.vst", "audio/FRA/audio.vap", "sp01b/characters/crowd.list",
                      "sp01b/characters/weapons.list", "sp01b/characters/weapon-A-1.vsk",
                      "sp01b/characters/bodies.list", "sp01b/characters/body-a-c.vsk", "sp01b/characters/weapon-S-1.vsk",
-                     "sp01_z0/scene/characters/crowd.list", "sp01_z0/scene/characters/crowd-man.vsk"):
+                     "sp01_z0/scene/characters/crowd.list", "sp01_z0/scene/characters/crowd-man.vsk", "sp00/characters/marks.tsv",
+                     "sp01b/characters/marks.vtex", "sp01_z0/scene/characters/shines.vtex"):
             with self.subTest(path):
                 kept, gone = self.out / path, self.out.parent / "gone"
                 shutil.move(kept, gone)
@@ -106,6 +111,19 @@ class Complete(unittest.TestCase):
         self.put(self.out / "sp01b/E1/scene/Escape_p.vsc", "cooked again")
         self.assertEqual(self.missing(), ["draw distances: sp01b/levels.reach is of other scenes"])
 
+    def test_a_sheet_of_marks_without_a_cell_is_red(self):
+        self.put(self.out / "sp00/characters/marks.tsv", "sheet\t1\t0\nFx.None\t-1\n")
+        self.assertEqual(self.missing(), ["marks: sp00/characters/marks.tsv names no picture"])
+
+    def test_a_screen_has_its_film(self):
+        self.put(self.src / "tools/me_screens.h", "x")
+        self.put(self.out / "sp01b/E7/scene/materials.tsv", "material\tflags\ttexture\trule\nTv\t0\ta.vtex\tgraph BC1 film=12ab\n")
+        self.assertEqual(self.missing(), ["screens: sp01b/E7 Tv: 12ab.film is not there"])
+        self.put(self.out / "sp01b/screens/12ab.film", "x")
+        self.assertEqual(self.missing(), [])
+        self.put(self.out / "sp01b/E7/scene/materials.tsv", "Tv\t0\t-\tno texture expression diagnostic=EmissiveColor=non-2D texture \n")
+        self.assertEqual(self.missing(), ["screens: sp01b/E7 Tv has a film that the cook did not get"])
+
     def test_an_empty_file_is_a_missing_one(self):
         self.put(self.out / "films/scene_01_FRA.mp4", "")
         self.assertEqual(self.missing(), ["films: scene_01_FRA.mp4 is not there", "films: scene_01 has no voices in FRA"])
@@ -126,6 +144,7 @@ class Complete(unittest.TestCase):
         for name in ("films", "menus"):
             shutil.rmtree(self.out / name)
         (self.out / complete.CROWDS[0] / "crowd.list").unlink()
+        (self.out / complete.MARKS[0] / "marks.tsv").unlink()
         self.assertEqual(self.missing(), [])
 
 
@@ -150,6 +169,7 @@ class Recipe(unittest.TestCase):
 
     def test_the_characters_and_the_pedestrians_come_from_this_cook(self):
         self.assertEqual(re.findall(r'people --crowd "\$T" \$c (.*?) >', self.cook), ['"$T/sp01_z0"', '"${E[@]}"'])
+        self.assertEqual(re.findall(r'people --marks (.*?); }', self.cook), ['"$C" $c "$T/sp00"', '"$T" $c "$T/sp01_z0"', '"$T" $c "${E[@]}"'])
         self.assertLess(self.cook.index('people --cast "$C"'), self.cook.index('people "$C" $c'), "--cast shrinks two pictures of the tutorial")
         for name in ("cook.sh", "env.sh", "streamed.sh"):
             self.assertNotRegex((RECIPE / name).read_text(encoding="utf-8"), "PREVIOUS_OUT|CAST_ROOT")
@@ -225,6 +245,20 @@ class Chapter(unittest.TestCase):
         self.assertEqual(self.missing(), ["zones: no package of Drain_B, asked by L0"])
         (self.out / "sp02/L0/zone.levels").unlink()
         self.assertEqual(self.missing(), ["zones: L0/zone.levels is not there"])
+
+    def test_a_placed_body_larger_than_its_row_is_named(self):
+        def body(name, vertices):
+            self.put("characters/" + name, "")
+            (self.out / "sp02/characters" / name).write_bytes(b"VSK1" + bytes(12) + vertices.to_bytes(4, "little") + bytes(92))
+        self.put("characters/cast.list", "Drain_p\t1\tbag.vsk\tBag.SK_Bag\tplaced\t\t1\n"
+                 "Drain_p\t2\tbag.vsk\tBag.SK_Bag\tplaced\t\t1\nDrain_p\t3\tman.vsk\tA.SK_Man\tdriven\t\t1\n")
+        body("bag.vsk", 1200)
+        body("man.vsk", 9000)
+        self.assertEqual(self.missing(), [])
+        body("bag.vsk", 3235)
+        self.assertEqual(self.missing(), ["placed bodies: sp02/characters/bag.vsk (Bag.SK_Bag) has 3235 vertices, a row holds 1200"])
+        (self.out / "sp02/characters/bag.vsk").unlink()
+        self.assertEqual(self.missing(), ["placed bodies: sp02/characters/bag.vsk (Bag.SK_Bag) is not there"])
 
     def test_the_table_the_pack_and_the_sounds_are_asked_for(self):
         for name, said in (("levels.vlp", "zones: levels.vlp is not there"), ("audio/FRA/audio.vst", "voices: sp02/audio/FRA/audio.vst is not there"),

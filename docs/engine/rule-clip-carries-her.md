@@ -70,5 +70,6 @@ PC recordings of 24 Dec 2026 (30 Hz, same calls and same floor, `reports/body-mo
 - A flight does not look for an edge, on the PC neither: a clip that goes past a roof takes her past it. READ in the code, not played.
 - When both inputs of a nested mask move and none is whole, our shares are normalised a little differently.
 - The kick is compared for 50 of its 67 ticks: then the next policeman stands in her way, and he is not at the same place in both.
-- The ladders, the corner of a shimmy, the pull up and the fall from a beam still read their clip themselves (`MeParkourInput`).
+- The ladders and the fall from a beam still read their clip themselves (`MeParkourInput`). The pull up and the corner of a shimmy
+  [no longer do](rule-native-clears-the-empty-argument.md).
 - For another UE3 game: rules 1 and 2 are those of the engine. Check first that its `AnimNodeBlendPerBone` has the same code.

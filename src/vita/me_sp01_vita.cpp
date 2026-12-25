@@ -788,6 +788,11 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
             people_.reset();
         }
     }
+    marks_ = std::make_unique<MeMarkDraw>();
+    if (std::string why; !marks_->load(w, dir, why)) {
+        undrawn_.push_back("the marks of shots: " + why);
+        marks_.reset();
+    }
 
     struct Spec {
         Sp01NpcMeshKind kind;
@@ -1170,6 +1175,7 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
         }
     }
     if (people_) people_->hide();
+    if (marks_) marks_->capture(w);
     if (pose_.empty()) return false;
     if (cost) cost->player = lap();
     if (!npc_available()) {
@@ -1280,6 +1286,9 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
         row.visible = row.visible && (runtime.selected || (!runtime.needs_refresh && runtime.skinned_serial));
         visible[i] = row.visible;
         if (!row.visible) continue;
+        const auto& paints = npcs[size_t(row.mesh)].materials;
+        row.red = w.vm().me_state && std::any_of(paints.begin(), paints.end(), [](const auto& m) { return m.flags & kMeLoiTint; })
+            ? w.vm().me_state->runner_vision.strength_of(row.actor) : 0.f;
         // Feed rendered NPC visibility back to UnrealScript's MaintainEnemyList /
         // GetHumanTarget (needed for live disarm targeting on Vita).
         w.set_float(row.actor, "LastRenderTime", float(now));
@@ -1488,6 +1497,7 @@ const Mat4* Sp01VitaCharacters::draw_carry(size_t slot) const {
 }
 
 float Sp01VitaCharacters::draw_red(size_t slot) const {
+    if (slot < live_npcs_.size() && slot < kMaxLiveNpcs) return live_npcs_[slot].red;
     if (slot < kPlayerWeapon || slot >= kFirstProp) return 0.f;
     const auto* pose = weapons_[slot - kPlayerWeapon].pose;
     return pose ? pose->red : 0.f;

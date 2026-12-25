@@ -14,6 +14,7 @@
 #include "core/particle_program.h"
 #include "../../src/core/work_counts.h"
 
+#include <random>
 #include <algorithm>
 #include <chrono>
 #include <thread>
@@ -2514,6 +2515,7 @@ TEST(me_sp01_vita_stair_handoff_to_prologue_completion) {
             if (id == 8046) helicopter = frame;
         });
 
+        float skids = 0;
         bool bag_pose = false, heli_pose = false, camera_moved = false, grounded = false;
         int phase = 0, held = 0, seeks = 0;
         for (; frame < 70 * hz && session.hud()->state().menu != MeHudMenu::Complete; ++frame) {
@@ -2578,6 +2580,16 @@ TEST(me_sp01_vita_stair_handoff_to_prologue_completion) {
             CHECK(rig->sequence()->name == (final ? "sp01_helicopter_hang" : "sp01_baghandoff_faith"));
             if (drawn)
                 check_staged_pose(session, final ? Sp01NpcMeshKind::Helicopter : Sp01NpcMeshKind::Celeste);
+            if (drawn && final) {
+                // Its skids are red as she hangs there: the actor of the level is an object of Runner Vision.
+                const auto& cast = session.characters();
+                for (size_t i = 0; i < cast.live_npcs().size(); ++i) {
+                    const auto& row = cast.live_npcs()[i];
+                    if (row.kind != Sp01NpcMeshKind::Helicopter || !row.visible) continue;
+                    CHECK_EQ(cast.draw_red(i), w.vm().me_state->runner_vision.strength_of(row.actor));
+                    skids = std::max(skids, cast.draw_red(i));
+                }
+            }
             PlayerCameraPOV view;
             if (!session.player_view(view, why)) throw std::runtime_error(why);
             if (std::abs(int16_t(view.rotation.pitch)) > 500) camera_moved = true;
@@ -2587,6 +2599,7 @@ TEST(me_sp01_vita_stair_handoff_to_prologue_completion) {
         story.set_action_observer({});
         CHECK(bag_pose && heli_pose && grounded && camera_moved);
         CHECK(handoff > 0 && released > handoff && helicopter > released);
+        if (drawn && !skip) CHECK_NEAR(skids, 1.f, 0.f);
         CHECK_EQ(seeks, skip ? 2 : 0);
         CHECK_EQ(complete, 1);
         CHECK(story.level_completed() && story.level_completed()->map == "Escape_p" &&
@@ -6286,6 +6299,342 @@ TEST(me_flight_a_wall_jump_on_the_last_tick_of_the_wall_run_as_on_the_pc) {
         std::printf("    tick %d at %.3f %.3f %.3f move %d, on the PC z %.2f move %d\n", tick++, double(at.x), double(at.y), double(at.z), game.move(), double(t.z), t.move);
         CHECK_NEAR(at.z, t.z, .1f);
         CHECK_EQ(game.move(), t.move);
+    }
+}
+
+// The kick glitch of the speedrunners. TdMove_MeleeWallrun ends with SetMove(MOVE_Walking) and asks for no ground. So for one
+// tick she walks on nothing, and a jump that is pressed for the next tick is a jump from the ground. Recorded in the real
+// game: the whole of it hangs on one tick, at 30 Hz and at 60 Hz. Whatever finds out sooner that there is no floor, reads the
+// button later or puts two ticks together takes it away.
+struct KickGlitch {
+    FlightLift& game;
+    int hz;
+    bool console = false;  // she falls in steps of 1/60 s, as me_main.cpp sets it
+    uint32_t held = 0;
+    float frame = 0;  // seconds, when the frames have no even length
+    float kept = me_fall_step;
+    KickGlitch(FlightLift& g, int rate, bool as_console) : game(g), hz(rate), console(as_console) { me_fall_step = console ? 1.f / 60 : 0.f; }
+    ~KickGlitch() { me_fall_step = kept; }
+    void set(uint8_t physics, uint8_t move) {
+        actor_set_physics(game.w, game.pawn(), physics);
+        game.w.event_parms(game.pawn(), "SetMove", [&](Function* fn, uint8_t* args) { args[fn->find_prop(names().make("NewMove"))->offset] = move; });
+    }
+    void ticks(int count, bool forward = true) {
+        for (int i = 0; i < count; ++i) {
+            take_zone_swap(game.session, "kick");
+            PadSample pad{};
+            pad.dt = frame > 0 ? frame : 1.f / hz;
+            pad.buttons = held;
+            pad.ly = forward ? 0 : 128;
+            CHECK(game.session.tick_pad(pad));
+            std::vector<Object*> cops;  // nobody shoots at her in the record
+            for (auto* a : game.w.actors())
+                if (game.w.is_live(a) && a != game.pawn() && a->path().find("BotPawn") != std::string::npos) cops.push_back(a);
+            for (auto* a : cops) game.w.destroy(a);
+        }
+    }
+    // A notch of the mouse wheel: the PC reads its press and its release before the same tick (0x00417d08).
+    void notch() {
+        player_script_exec(game.w, game.pc, "Jump");
+        player_script_exec(game.w, game.pc, "StopJump");
+        ticks(1);
+    }
+    bool is(const char* what, int move, uint8_t physics, Vec3 at, float speed, float within) const {
+        const Vec3 now = game.w.get_vec(game.pawn(), "Location"), v = game.w.get_vec(game.pawn(), "Velocity");
+        const float off = std::max({std::fabs(now.x - at.x), std::fabs(now.y - at.y), std::fabs(now.z - at.z)});
+        const int mode = game.w.get_byte(game.pawn(), "Physics");
+        const bool good = game.move() == move && mode == physics && off < within && std::fabs(v.z - speed) < within * 30;
+        std::printf("    %d Hz%s %s: move %d physics %d at %.3f %.3f %.3f speed %.2f, on the PC %d %d %.3f %.3f %.3f %.2f%s\n", hz, console ? " console" : "",
+                    what, game.move(), mode, double(now.x), double(now.y), double(now.z), double(v.z), move, physics, double(at.x), double(at.y), double(at.z), double(speed), good ? "" : " <<");
+        return good;
+    }
+};
+
+TEST(me_flight_a_wall_kick_lets_her_jump_in_the_air_for_one_tick_as_on_the_pc) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) return amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Elev_R1-St1");
+    FlightLift game{session};
+    for (int i = 0; i < 480; ++i) game.ticks(1);
+    // The place on the tick on which she walks on nothing, and one tick later without and with a jump.
+    const struct { int hz; bool console; int walks; Vec3 at; float speed; Vec3 falls; float falls_at; Vec3 jumps; float jumps_at; float within; } records[] = {
+        {30, false, 24, {11361.1162f, 47604.6523f, 2918.52026f}, -1685.41785f, {11374.999f, 47604.6289f, 2918.25537f}, -29.1088562f,
+         {11375.2197f, 47604.5273f, 2938.63159f}, 576.679565f, .02f},
+        {60, false, 50, {11366.499f, 47604.168f, 2909.92822f}, -1690.13062f, {11372.1172f, 47603.7539f, 2909.92822f}, 0,
+         {11373.5908f, 47603.8867f, 2920.20605f}, 603.339722f, .02f},
+        {30, true, 24, {11361.1162f, 47604.6523f, 2918.52026f}, -1685.41785f, {11374.999f, 47604.6289f, 2918.25537f}, -29.1088562f,
+         {11375.2197f, 47604.5273f, 2938.63159f}, 576.679565f, 25.f}};  // the fall in shorter steps ends some units beside the record
+    for (const auto& pc : records) {
+        KickGlitch her(game, pc.hz, pc.console);
+        const int m = pc.hz / 30;
+        for (const int press : {pc.walks - 1, pc.walks, pc.walks + 1, pc.walks + 2, -1}) {  // ticks after the kick, -1 the wheel
+            her.held = 0;
+            her.set(2, 2);
+            game.put({11108, 48830, 3700}, -17500);
+            game.w.set_float(game.pawn(), "EnterFallingHeight", 3700);
+            her.ticks(45 * m, false);
+            const int32_t health = 100;
+            std::memcpy(game.pawn()->props + game.pawn()->cls->find_prop(names().make("Health"))->offset, &health, sizeof health);
+            game.w.set_vec(game.pawn(), "Velocity", {-62, -555, 0});
+            her.ticks(10 * m);
+            const bool wheel = press < 0, taken = wheel || press == pc.walks + 1;
+            int kicks = 0;
+            for (int t = 0; t < 18 * m + pc.walks + 2; ++t) {  // from the jump on
+                const int k = t - 18 * m;                      // from the kick on
+                her.held = (t < 2 * m || (!wheel && k >= press) ? MeL1 : 0) | (k >= 0 && k < 3 * m ? MeSquare : 0);
+                if (wheel && k > 0) her.notch();
+                else her.ticks(1);
+                kicks += game.move() == 62;
+                if (k == pc.walks) CHECK(her.is("on nothing", 1, 1, pc.at, pc.speed, pc.within));
+            }
+            CHECK_EQ(kicks, pc.walks);
+            const std::string what = wheel ? "the wheel" : "jump at " + std::to_string(press);
+            CHECK(her.is(what.c_str(), taken ? 11 : 2, 2, taken ? pc.jumps : pc.falls, taken ? pc.jumps_at : pc.falls_at, pc.within));
+        }
+    }
+}
+
+// Two of them between the glass towers of The Edge, as in the runs: wall, kick, jump, the other wall, kick, jump, the first wall.
+TEST(me_edge_two_wall_kicks_and_jumps_between_the_towers_as_on_the_pc) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_SP01_STAGE");
+    if (!data || !stage) return amrtest::skip("needs ME_SP01_DATA and ME_SP01_STAGE");
+    Sp01VitaSession session;
+    Sp01VitaOptions options;
+    options.root = data;
+    options.stage = stage;
+    options.language = "FRA";
+    std::string why;
+    if (!session.boot(options, why) || !session.start(why) || !session.advance_to_playable_start(why) ||
+        !session.resume_checkpoint("SWAT_Response", why)) throw std::runtime_error(why);
+    FlightLift game{session};
+    struct Seen { int tick, move; uint8_t physics; Vec3 at; float speed; };
+    const Seen pc[] = {
+        {7, 4, 12, {-25314.9766f, 1820.11023f, 7280.10889f}, -140.00975f}, {8, 62, 2, {-25289.9512f, 1807.49292f, 7273.61963f}, -221.343735f},
+        {30, 1, 1, {-24739.3926f, 1529.90942f, 6681.06445f}, -1394.71265f}, {31, 11, 2, {-24711.4082f, 1515.75403f, 6701.17578f}, 576.679565f},
+        {34, 5, 12, {-24627.4492f, 1473.28601f, 6749.56836f}, 405.055359f}, {38, 62, 2, {-24510.959f, 1466.58679f, 6795.67383f}, 334.325714f},
+        {62, 1, 1, {-23754.3496f, 1825.16187f, 6551.12988f}, -945.654663f}, {63, 11, 2, {-23719.8672f, 1825.56702f, 6571.24072f}, 576.650269f},
+        {64, 4, 12, {-23685.3848f, 1825.97217f, 6586.80713f}, 466.992157f}, {80, 4, 12, {-23173.5625f, 1825.98877f, 6697.90479f}, 29.6484356f}};
+    KickGlitch settle(game, 30, false);
+    settle.ticks(200, false);
+    for (const bool console : {false, true}) {
+        KickGlitch her(game, 30, console);
+        const Vec3 start{-25500, 1800, 7270};
+        her.held = 0;
+        her.set(2, 2);
+        game.put(start, 1100);
+        game.w.set_float(game.pawn(), "EnterFallingHeight", start.z);
+        her.set(2, 11);
+        actor_set_physics(game.w, game.pawn(), 2);
+        game.w.set_vec(game.pawn(), "Location", start);
+        game.w.set_vec(game.pawn(), "Velocity", {690, 75, 250});
+        const auto* want = std::begin(pc);
+        for (int t = 0; want != std::end(pc); ++t) {
+            if (t == 31 || t == 63) game.w.set_rot(game.pc, "Rotation", {0, t == 31 ? -5000 : 5000, 0});
+            her.held = ((t >= 31 && t < 35) || (t >= 63 && t < 67) ? MeL1 : 0) | ((t >= 8 && t < 11) || (t >= 38 && t < 41) ? MeSquare : 0);
+            her.ticks(1);
+            if (t != want->tick) continue;
+            const std::string what = "tick " + std::to_string(t);
+            // In the shorter steps of the console she can meet the next wall in the tick of the jump. She flies as far.
+            if (console && (t == 34 || t == 63)) {
+                CHECK(game.w.get_vec(game.pawn(), "Velocity").z > 350);
+                her.is(what.c_str(), want->move, want->physics, want->at, want->speed, 25.f);
+            } else CHECK(her.is(what.c_str(), want->move, want->physics, want->at, want->speed, console ? 25.f : .02f));
+            ++want;
+        }
+    }
+}
+
+// The assist auto_kick_glitch: a jump button that is held through the kick counts as pressed in that one tick, and in no other.
+struct AutoKickGlitch {
+    explicit AutoKickGlitch(bool on) { me_auto_kick_glitch = on; }
+    ~AutoKickGlitch() { me_auto_kick_glitch = false; }
+};
+
+TEST(me_flight_auto_kick_glitch_presses_a_held_jump_in_the_one_tick) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) return amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Elev_R1-St1");
+    FlightLift game{session};
+    for (int i = 0; i < 240; ++i) game.ticks(1);
+    KickGlitch her(game, 30, true);
+    struct Try { int walks = -1, kicks = 0, jumps = 0, wall_jumps = 0; double window = 0, after = 0; float up = 0; Vec3 at{}; };
+    // Jump off the roof, kick after .6 s. The jump button: held all the time, let go and pressed at a tick of the kick (press >= 0),
+    // or let go (-1). Seed 0: even frames. Else each frame takes 33, 34, 50 or 67 ms, as when the console drops one.
+    constexpr int Held = -2;
+    const auto play = [&](int press, unsigned seed) {
+        Try out;
+        her.frame = 0;
+        her.held = 0;
+        her.set(2, 2);
+        game.put({11108, 48830, 3700}, -17500);
+        game.w.set_float(game.pawn(), "EnterFallingHeight", 3700);
+        her.ticks(45, false);
+        const int32_t health = 100;
+        std::memcpy(game.pawn()->props + game.pawn()->cls->find_prop(names().make("Health"))->offset, &health, sizeof health);
+        game.w.set_vec(game.pawn(), "Velocity", {-62, -555, 0});
+        her.ticks(10);
+        std::minstd_rand dice(seed);
+        double clock = 0, kicked = 0;
+        for (int t = 0, k = -1; t < 60 && (out.walks < 0 || k < out.walks + 1); ++t) {
+            if (k < 0 && clock > .59 && game.move() == 5) k = 0, kicked = clock;
+            else if (k >= 0) ++k;
+            constexpr float lengths[] = {.033f, .034f, .050f, .067f};
+            her.frame = seed ? lengths[dice() >> 8 & 3] : 0;
+            her.held = (t < 2 || press == Held || (press >= 0 && k >= press) ? MeL1 : 0) | (k >= 0 && k < 3 ? MeSquare : 0);
+            const int before = game.move();
+            her.ticks(1);
+            const double length = seed ? her.frame : 1. / 30;
+            clock += length;
+            out.kicks += game.move() == 62;
+            if (out.walks >= 0 && k == out.walks + 1) out.window = length;
+            if (out.walks < 0 && before == 62 && game.move() == 1) out.walks = k, out.after = clock - kicked;
+            if (k > 0 && before != 11 && game.move() == 11) ++out.jumps;
+            if (game.move() == 12) ++out.wall_jumps;
+        }
+        out.up = game.w.get_vec(game.pawn(), "Velocity").z;
+        out.at = game.w.get_vec(game.pawn(), "Location");
+        return out;
+    };
+    const auto same = [](const Try& a, const Try& b) { return a.at.x == b.at.x && a.at.y == b.at.y && a.at.z == b.at.z && a.up == b.up; };
+    double shortest = 1, longest = 0;
+    int least = 99, most = 0;
+    for (unsigned seed = 0; seed < 13; ++seed) {
+        const auto held = play(Held, seed);
+        CHECK(held.walks > 0);
+        CHECK_EQ(held.jumps, 0);  // without the assist a held button stays a held button
+        const auto exact = play(held.walks + 1, seed), early = play(held.walks, seed), late = play(held.walks + 2, seed);
+        AutoKickGlitch on(true);
+        const auto helped = play(Held, seed), open = play(-1, seed), pressed = play(held.walks + 1, seed);
+        std::printf("    seed %u: she walks at tick %d, %.0f ms after the kick, the window is %.0f ms: jumps held %d, early %d, exact %d, late %d; assist: held %d, let go %d, up %.1f\n",
+                    seed, held.walks, held.after * 1000, held.window * 1000, held.jumps, early.jumps, exact.jumps, late.jumps, helped.jumps, open.jumps, double(helped.up));
+        CHECK_EQ(early.jumps, 0);
+        CHECK_EQ(exact.jumps, 1);
+        CHECK_EQ(late.jumps, 0);
+        CHECK_EQ(helped.jumps, 1);
+        CHECK_EQ(open.jumps, 0);
+        CHECK(same(helped, exact));  // the same jump as with the button
+        CHECK(same(pressed, exact));
+        CHECK_EQ(helped.wall_jumps, 0);
+        shortest = std::min(shortest, held.window), longest = std::max(longest, held.window);
+        least = std::min(least, held.walks), most = std::max(most, held.walks);
+    }
+    std::printf("    windows of %.0f to %.0f ms, %d to %d ticks after the kick\n", shortest * 1000, longest * 1000, least, most);
+    CHECK(shortest < .04 && longest > .06);  // the frames of all lengths were in the one tick
+}
+
+TEST(me_edge_auto_kick_glitch_chains_with_the_jump_held) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_SP01_STAGE");
+    if (!data || !stage) return amrtest::skip("needs ME_SP01_DATA and ME_SP01_STAGE");
+    Sp01VitaSession session;
+    Sp01VitaOptions options;
+    options.root = data;
+    options.stage = stage;
+    options.language = "FRA";
+    std::string why;
+    if (!session.boot(options, why) || !session.start(why) || !session.advance_to_playable_start(why) ||
+        !session.resume_checkpoint("SWAT_Response", why)) throw std::runtime_error(why);
+    FlightLift game{session};
+    KickGlitch settle(game, 30, false);
+    settle.ticks(200, false);
+    // Jump is held from before the first wall to the end. The player only kicks on each wall and looks at the other one.
+    for (const bool assist : {false, true}) for (const bool console : {false, true}) for (const unsigned seed : {0u, 1u, 2u, 3u}) {
+        AutoKickGlitch on(assist);
+        KickGlitch her(game, 30, console);
+        const Vec3 start{-25500, 1800, 7270};
+        her.held = 0;
+        her.ticks(1);  // a new pawn does not take a button that was down before her
+        her.set(2, 2);
+        game.put(start, 1100);
+        game.w.set_float(game.pawn(), "EnterFallingHeight", start.z);
+        her.set(2, 11);
+        actor_set_physics(game.w, game.pawn(), 2);
+        game.w.set_vec(game.pawn(), "Location", start);
+        game.w.set_vec(game.pawn(), "Velocity", {690, 75, 250});
+        std::minstd_rand dice(seed);
+        int kicks = 0, chained = 0, wall_jumps = 0, last_side = 0;
+        std::string way;
+        for (int t = 0, on_wall = 0; t < 170; ++t) {
+            const int before = game.move();
+            if (before == 4 || before == 5) last_side = before;
+            on_wall = before == 4 || before == 5 ? on_wall + 1 : 0;
+            constexpr float lengths[] = {.033f, .034f, .050f, .067f};
+            her.frame = seed ? lengths[dice() >> 8 & 3] : 0;
+            her.held = MeL1 | (on_wall == (kicks ? 3 : 1) ? MeSquare : 0);
+            her.ticks(1);
+            const int now = game.move();
+            if (now == before) continue;
+            way += " " + std::to_string(now) + "@" + std::to_string(t);
+            kicks += now == 62;
+            wall_jumps += now == 12;
+            if (now == 2 && kicks) break;  // past the walls, or without the jump
+            if (before == 1 && kicks) {
+                const float up = game.w.get_vec(game.pawn(), "Velocity").z;
+                if (up < 350) break;
+                ++chained;
+                game.w.set_rot(game.pc, "Rotation", {0, last_side == 4 ? -5000 : 5000, 0});
+            }
+        }
+        const Vec3 at = game.w.get_vec(game.pawn(), "Location");
+        std::printf("    assist %d%s seed %u: %d kicks, %d jumps in the air, %d wall jumps, to %.0f %.0f %.0f:%s\n", assist, console ? " console" : "", seed,
+                    kicks, chained, wall_jumps, double(at.x), double(at.y), double(at.z), way.c_str());
+        if (assist) CHECK(chained >= 2);
+        else CHECK_EQ(chained, 0);
+        CHECK_EQ(wall_jumps, 0);
+    }
+}
+
+// Three jumps while she goes round the outside corner of a ledge (Chase_SolarPanels), recorded in the real game at 30 Hz.
+// The pull up starts on top of the corner clip, and for five ticks the weights of both mix the way that she goes. The first
+// jump comes so early that this lets her fall in front of the ledge. With the pull up alone she stands on the roof.
+TEST(me_flight_a_jump_in_a_ledge_corner_as_on_the_pc) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) return amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE");
+    struct Seen { int tick, move; Vec3 at; };  // the tick after the jump key goes down
+    const struct { int press; Seen pc[3]; } jumps[] = {
+        {29, {{6, 10, {9031.6123f, 38458.9727f, 4141.44824f}}, {18, 10, {9025.1875f, 38390.3164f, 4177.55957f}}, {32, 2, {9025.03711f, 38386.4453f, 4089.08252f}}}},
+        {41, {{4, 10, {9036.72168f, 38511.3047f, 4122.43262f}}, {19, 10, {9036.72168f, 38497.4844f, 4209.44873f}}, {44, 10, {9040.61719f, 38454.8594f, 4290}}}},
+        {53, {{2, 10, {9062.29395f, 38530.2656f, 4110.97656f}}, {22, 10, {9062.29297f, 38510.7305f, 4228.36133f}}, {42, 10, {9062.27344f, 38473.9453f, 4293.80371f}}}}};
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Chase_SolarPanels");
+    FlightLift game{session};
+    auto& w = game.w;
+    const auto tick = [&](bool right, bool jump) {
+        take_zone_swap(session, "corner");
+        PadSample pad{};
+        pad.dt = 1.f / 30;
+        pad.lx = right ? 255 : 128;
+        pad.buttons = jump ? MeL1 : 0;
+        CHECK(session.tick_pad(pad));
+        std::vector<Object*> shooters;  // the man in the helicopter is not part of the record
+        for (auto* a : w.actors())
+            if (w.is_live(a) && a != game.pawn() && a->path().find("BotPawn") != std::string::npos) shooters.push_back(a);
+        for (auto* a : shooters) w.destroy(a);
+    };
+    for (int i = 0; i < 60; ++i) tick(false, false);
+    for (const auto& jump : jumps) {
+        actor_set_physics(w, game.pawn(), 2);
+        w.event_parms(game.pawn(), "SetMove", [&](Function* fn, uint8_t* args) { args[fn->find_prop(names().make("NewMove"))->offset] = 2; });
+        game.put({9025.3f, 38430, 4125.2f}, 0);
+        w.set_rot(game.pc, "Rotation", {0, 0, 0});
+        w.set_float(game.pawn(), "EnterFallingHeight", 4125.2f);
+        w.set_vec(game.pawn(), "Velocity", {});
+        for (int i = 0; i < 30; ++i) tick(false, false);
+        CHECK_EQ(game.move(), 3);
+        for (int i = 0; i < jump.press; ++i) tick(true, false);
+        const auto* want = std::begin(jump.pc);
+        for (int i = 0; want != std::end(jump.pc); ++i) {
+            tick(i < 6, i < 6);
+            if (i != want->tick) continue;
+            const Vec3 now = w.get_vec(game.pawn(), "Location");
+            const float off = std::max({std::fabs(now.x - want->at.x), std::fabs(now.y - want->at.y), std::fabs(now.z - want->at.z)});
+            std::printf("    jump at %d, tick %d: %.3f %.3f %.3f move %d, on the PC %.3f %.3f %.3f move %d\n", jump.press, i, double(now.x),
+                        double(now.y), double(now.z), game.move(), double(want->at.x), double(want->at.y), double(want->at.z), want->move);
+            CHECK_EQ(game.move(), want->move);
+            CHECK(off < .1f);
+            ++want;
+        }
     }
 }
 

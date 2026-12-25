@@ -19,9 +19,10 @@ languages() { python3 "$SRC/tools/me_languages.py" "$@" --languages "$LANGUAGES"
 # one. The first zone cooks in GRAPH. Each other one cooks in its own directory, because the cooks write their light planes there.
 # A live set (L0) gives packages and collision only: its levels stand in the scenes of the zones that they join.
 # ZONE_OPTIONS: more options of the cook, such as --chapters TABLE.
+# SCREENS: the folder with the pictures of the films on screens, when the chapter has some (cook.sh).
 zone_dir() { [[ $1 == E* ]] && echo $S/zone${1#E} || echo $S/zone-$1; }  # E3: zone3, L3: zone-L3
 streamed_zone() { local only=boot,collision,scene; [[ $4 != L* ]] || only=boot,collision
- $L/me_sp01_cook "$2" "$3" --chapter $1 $ZONE_OPTIONS --set $4 --shared-textures --only $only >$S/zone${4#E}.log 2>&1; echo zone${4#E}-ok; }
+ $L/me_sp01_cook "$2" "$3" --chapter $1 $ZONE_OPTIONS --set $4 --shared-textures --only $only ${SCREENS:+--screens "$SCREENS"} >$S/zone${4#E}.log 2>&1; echo zone${4#E}-ok; }
 streamed_zones() { local id=$1 data=$2 graph=$3 first=$4 z d; shift 4
  room; streamed_zone $id "$data" "$graph" $first & job $S/zone${first#E}.log
  gather
