@@ -45,6 +45,23 @@ inline float speed_of(const graph::Program& p) {
         else if (n.op == graph::Op::Turn) most = std::max(most,std::abs(n.value[2])*.5f);  // at the edge
     return most;
 }
+// The flip-book of the graph: how many pictures, and the seconds that each stands. No pictures: there is none.
+struct Book { int columns = 0, rows = 0; float step = 0; };
+inline Book book_of(const graph::Program& p) {
+    for (const auto& n : p.code)
+        if (n.op == graph::Op::Page) return {int(n.value[0]),int(n.value[1]),n.value[2]};
+    return {};
+}
+// True when the red and the green of the particle choose among pictures, each at a half.
+inline bool picks(const graph::Program& p) {
+    int found = 0;
+    for (const auto& n : p.code) {
+        if (n.op != graph::Op::Greater) continue;
+        const auto &a = p.code[n.a], &b = p.code[n.b];
+        if (a.op == graph::Op::Mask && p.code[a.a].op == graph::Op::Vertex && b.op == graph::Op::Constant && b.value[0] == .5f) found |= a.b;
+    }
+    return found == 3;
+}
 // Where a surface stands this close behind, the PC makes the particle thinner. 0: it does not.
 inline float soft_of(const graph::Program& p) {
     for (const auto& n : p.code)
@@ -63,7 +80,9 @@ class Measure {
 public:
     explicit Measure(const Graph& g) : g_(g) {}
     float time = 0, facing = 1;
-    Seen operator()(float u, float v, const Rgba& particle, const Rgb& behind) {
+    std::optional<std::array<float,2>> chosen;  // the red and the green of every particle, whatever is asked
+    Seen operator()(float u, float v, Rgba particle, const Rgb& behind) {
+        if (chosen) particle[0] = (*chosen)[0], particle[1] = (*chosen)[1];
         graph::Look look;
         look.time = time;
         look.gap = 1e6f;
@@ -142,18 +161,22 @@ struct Picture { int w = 0, h = 0; std::vector<float> rgb, alpha; };
 struct Fitted {
     Look look;
     Picture picture;
+    size_t compared = 0;       // 0: nothing of the picture is seen, and no difference says nothing
     float mean = 0, high = 0;  // difference of the frame, in codes of 255: mean and the 95th of 100
 };
 
-// `side` x `side` pictures, one after the other `step` seconds apart, in a picture of w x h.
-inline Fitted fit(const Graph& g, int w, int h, int side = 1, float step = 0) {
+// `side` x `side` pictures, one after the other `step` seconds apart, in a picture of w x h. With `pick` the four of Look::pick.
+inline Fitted fit(const Graph& g, int w, int h, int side = 1, float step = 0, bool pick = false) {
     Measure see(g);
     Fitted out;
     Look& l = out.look;
     l.add = g.blend == MaterialBlend::Additive;
+    l.side = side, l.step = step, l.pick = pick;
+    std::array<float,2> off_on{0,1};
     const auto place = [&](size_t i) {
         const float x = (i%w+.5f)/w*side, y = (i/w+.5f)/h*side;
         see.time = (std::floor(y)*side+std::floor(x))*step;
+        if (pick) see.chosen = {off_on[size_t(x)],off_on[size_t(y)]};
         return std::pair<float,float>{x-std::floor(x),y-std::floor(y)};
     };
     const size_t texels = size_t(w)*h;
@@ -269,6 +292,7 @@ inline Fitted fit(const Graph& g, int w, int h, int side = 1, float step = 0) {
     // Which of the two parts takes the colour of the particle, and how far the whole is from the graph.
     const Rgba particles_[] = {{1,1,1,.9f},{.7f,.5f,.3f,.6f},{.25f,.3f,.4f,.8f},{1,.8f,.5f,.3f}};
     std::vector<float> off;
+    off_on = {.2f,.8f};  // other numbers than those that made the picture
     const auto distance = [&](const Look& look) {
         off.clear();
         for (const size_t i : some) {
@@ -278,7 +302,7 @@ inline Fitted fit(const Graph& g, int w, int h, int side = 1, float step = 0) {
             for (const auto& p : particles_) for (const auto& s : lights) {
                 auto want = see(u,v,p,s);
                 want.opacity = l.clip > 0 ? want.opacity >= l.clip : cut(want.opacity);
-                const auto got = shade(look,texel,p,s);
+                const auto got = shade(look,texel,pick ? Rgba{p[2],p[2],p[2],p[3]} : p,s);
                 float worst = 0;
                 for (int k = 0; k < 3; ++k) {
                     const float pc = l.add ? s[k]+want.opacity*want.light[k] : s[k]*(1-want.opacity)+want.opacity*want.light[k];
@@ -301,6 +325,7 @@ inline Fitted fit(const Graph& g, int w, int h, int side = 1, float step = 0) {
     }
     l = chosen;
     distance(l);
+    out.compared = off.size();
     if (!off.empty()) {
         const auto place95 = off.begin()+std::ptrdiff_t(off.size()*95/100);
         std::nth_element(off.begin(),place95,off.end());

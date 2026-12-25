@@ -28,6 +28,7 @@ Look sample_look() {
     l.side = 4;
     l.step = .125f;
     l.soft = 32;
+    l.jumps = true;
     return l;
 }
 
@@ -86,7 +87,7 @@ TEST(particle_look_line_keeps_every_number) {
     CHECK(look_line(material,back) == look_line(material,l));
     CHECK(back.fade == Fade::Erode && back.alpha_from == 1 && back.tint_picture && !back.tint_behind && !back.add);
     CHECK_NEAR(back.opacity_behind,.5f,1e-6);
-    CHECK(back.side == 4 && back.step == .125f && back.soft == 32);
+    CHECK(back.side == 4 && back.step == .125f && back.soft == 32 && back.jumps);
     CHECK(!read_look("Pack.M\tp.vtex\t0\t1\t3",&material,&back));      // cut short
     auto wrong = l;
     wrong.alpha_from = 4;
@@ -128,6 +129,11 @@ TEST(particle_moving_picture_follows_the_clock) {
     CHECK_NEAR(flip(l,.75).blend,.5f,1e-6);
     CHECK(flip(l,7.75).first == 15 && flip(l,7.75).second == 0);  // the last goes over into the first
     CHECK(flip(l,8).first == 0);
+    l.jumps = true;  // the pictures of a flip-book do not mix
+    CHECK(flip(l,.75).first == 1 && flip(l,.75).second == 1 && flip(l,.75).blend == 0);
+    CHECK(flip(l,1).first == 2);
+    l.jumps = false;
+    CHECK(picked(.4f,.4f) == 0 && picked(.5f,0) == 1 && picked(0,.5f) == 2 && picked(1,1) == 3);
 
     // The sprites of an effect show the pictures of the clock of the frame, and a mesh its own corners.
     auto p = fountain(0);
@@ -150,6 +156,33 @@ TEST(particle_moving_picture_follows_the_clock) {
     CHECK(sprites.batches[0].columns == 4 && sprites.batches[0].rows == 4 && !sprites.batches[0].mesh);
     CHECK(sprites.vertices[0].first == 3 && sprites.vertices[0].second == 4);
     CHECK_NEAR(sprites.vertices[0].blend,128,1);
+
+    // The flame of a gun keeps the picture that its red and green chose. Its blue is its light.
+    Look flame;
+    flame.side = 2, flame.pick = true;
+    lod.visual->material.look = std::make_shared<Look>(flame);
+    Module colour;
+    colour.kind = Kind::Color;
+    colour.value.source = Distribution::Source::Constant;
+    colour.value.a = {.2f,.7f,.5f};
+    colour.value.vector = true;
+    lod.modules.push_back(colour);
+    const auto chosen = draw();
+    CHECK_EQ(chosen.batches.size(),size_t(1));
+    if (chosen.batches.empty()) return;
+    CHECK(chosen.batches[0].columns == 2 && chosen.vertices[0].first == 2 && chosen.vertices[0].second == 2);
+    for (int k = 0; k < 3; ++k) CHECK_NEAR(chosen.vertices[0].rgba[k],128,1);
+    lod.mesh = true;
+    lod.visual->mesh_triangles = {{{0,-50,0},{},0,0},{{0,50,0},{},255,0},{{0,0,50},{},128,255}};
+    const auto worn = draw();
+    CHECK_EQ(worn.batches.size(),size_t(1));
+    if (worn.batches.empty()) return;
+    CHECK(worn.batches[0].columns == 1 && worn.batches[0].flip.second == 0);
+    CHECK(worn.vertices[0].first == 2 && worn.vertices[0].second == 129);  // the left column, the lower row
+    CHECK(worn.vertices[1].first == 125 && worn.vertices[2].second == 253);
+    lod.mesh = false;
+    lod.modules.pop_back();
+    lod.visual->material.look = std::make_shared<Look>(l);
 
     lod.mesh = true;
     lod.visual->mesh_triangles = {{{0,-50,0},{},0,0},{{0,50,0},{},255,0},{{0,0,50},{},128,255}};

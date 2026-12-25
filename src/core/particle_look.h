@@ -30,6 +30,10 @@ struct Look {
     // Textures that move, cooked as side x side pictures, `step` seconds apart. The last one goes over into the first.
     int side = 1;
     float step = 0;
+    bool jumps = false;  // a flip-book: one picture takes the place of the other at once
+    // Four pictures, two by two, and the particle keeps one: its red chooses the column and its green the row, from a half
+    // on. Its blue is then its light. The flames of the guns.
+    bool pick = false;
     // On a mesh. Less of it where it is seen from the side: x (1 - rim x (1 - n.v)^rim_power). And the side that faces away.
     float rim = 0, rim_power = 1;
     bool two_sided = true;
@@ -96,8 +100,11 @@ inline Flip flip(const Look& l, double seconds) {
     if (n < 2 || !(l.step > 0)) return {};
     const double at = std::fmod(std::fmax(seconds,0.)/l.step,double(n));
     const int first = int(at) < n ? int(at) : n-1;
+    if (l.jumps) return {uint8_t(first),uint8_t(first),0};
     return {uint8_t(first),uint8_t((first+1)%n),float(at-first)};
 }
+
+inline uint8_t picked(float red, float green) { return uint8_t((red >= .5f)+2*(green >= .5f)); }
 
 // A mesh that particles wear, three corners for a triangle, with the material that it has of itself.
 struct Shape {

@@ -201,7 +201,8 @@ enum class Op {
     Invert, Clamp, Power, Dot, Desaturate, Min, Max, Abs, Frac, Fresnel, Cube, Vertex, View, Greater, Equal,
     Reflect, Fade, Pan,  // only in additive materials and particles, see Look
     Scene,               // the light behind, only in particles
-    Turn                 // a coordinate that turns with the time, only in particles
+    Turn,                // a coordinate that turns with the time, only in particles
+    Page                 // a coordinate in one picture of a flip-book, another as the time goes on, only in particles
 };
 
 constexpr unsigned vertex_input = 1u << 4;
@@ -262,7 +263,7 @@ struct Program {
         case Op::View: n.width = 4; n.streams = view_input; break;
         case Op::Reflect: case Op::Scene: n.width = 3; n.streams = view_input; break;
         case Op::Fade: n.width = 1; n.streams = pin(n.a).streams | pin(n.b).streams | view_input; break;
-        case Op::Pan: case Op::Turn: n.width = 2; n.streams = pin(n.a).streams | view_input; break;
+        case Op::Pan: case Op::Turn: case Op::Page: n.width = 2; n.streams = pin(n.a).streams | view_input; break;
         case Op::Fresnel: n.streams = n.b ? view_input : 0; break;
         case Op::Constant: case Op::Cube: break;
         case Op::Coord: n.width = 2; n.streams = 1u << n.a; break;
@@ -319,11 +320,18 @@ struct Program {
                 continue;
             }
             const auto& a = reg[n.a];
-            if (n.op == Op::Reflect || n.op == Op::Fade || n.op == Op::Pan || n.op == Op::Scene || n.op == Op::Turn) {
+            if (n.op == Op::Reflect || n.op == Op::Fade || n.op == Op::Pan || n.op == Op::Scene || n.op == Op::Turn ||
+                n.op == Op::Page) {
                 if (!look) throw std::logic_error("view-dependent graph evaluated offline");
                 if (n.op == Op::Reflect) out = look->reflection;
                 else if (n.op == Op::Scene) out = look->behind;
                 else if (n.op == Op::Fade) out = scalar(a[0]*std::clamp(look->gap/(reg[n.b][0]*n.value[0]),0.f,1.f));
+                else if (n.op == Op::Page) {
+                    // Columns, rows and the time of one picture: left to right, then the next row.
+                    const int columns = int(n.value[0]), rows = int(n.value[1]);
+                    const int at = int(std::floor(look->time/n.value[2]+1e-3f))%(columns*rows);
+                    out = {(a[0]+at%columns)/columns,(a[1]+at/columns)/rows,0,0};
+                }
                 else if (n.op == Op::Turn) {
                     const float s = std::sin(n.value[2]*look->time), c = std::cos(n.value[2]*look->time);
                     const float x = a[0]-n.value[0], y = a[1]-n.value[1];
@@ -502,7 +510,7 @@ struct Compiler {
     static std::vector<int> inputs_of(const Node& n) {
         switch (n.op) {
         case Op::Constant: case Op::Coord: case Op::Cube: case Op::Fresnel: case Op::Vertex: case Op::View: case Op::Reflect: case Op::Scene: return {};
-        case Op::Sample: case Op::Mask: case Op::Invert: case Op::Abs: case Op::Frac: case Op::Pan: case Op::Turn: return {n.a};
+        case Op::Sample: case Op::Mask: case Op::Invert: case Op::Abs: case Op::Frac: case Op::Pan: case Op::Turn: case Op::Page: return {n.a};
         case Op::Lerp: case Op::Clamp: return {n.a,n.b,n.c};
         default: return {n.a,n.b};
         }
@@ -631,6 +639,13 @@ struct Compiler {
             if (!is_level_texture(t)) throw std::runtime_error("non-2D texture");
             int uv = inputs.pin(e,"Coordinates") ? pin(e,"Coordinates") :
                 p.emit({Op::Coord,0,0,0,{1,1}});
+            if (settings.scene && type == "FlipBookSample") {
+                const Vec book{float(property(t,"HorizontalImages").as<int>(PropKind::Int,1)),
+                               float(property(t,"VerticalImages").as<int>(PropKind::Int,1)),number(t,"FrameTime",.25f)};
+                if (!(book[0] >= 1) || !(book[1] >= 1) || !(book[2] > 0) ||
+                    property(t,"FBMovementMethod").as<uint8_t>(PropKind::Byte)) throw std::runtime_error("another order of the pictures");
+                uv = p.emit({Op::Page,uv,0,0,book});
+            }
             auto it = std::find(p.textures.begin(),p.textures.end(),t);
             int i = int(it-p.textures.begin());
             if (it == p.textures.end()) p.textures.push_back(t);

@@ -62,7 +62,7 @@ int main(int argc, char** argv) {
     if (!instantiate_all(linker,&instances)) return std::fprintf(stderr,"the objects cannot be read\n"),1;
 
     // The materials that particles wear, sprites and meshes, with an effect that uses each.
-    struct Use { Object* material; std::string by; bool pieces = false, sprites = false; std::set<std::string> meshes; };  // pieces: a picture of several
+    struct Use { Object* material; std::string by; bool pieces = false, sprites = false; std::set<std::string> meshes, all; };  // pieces: a picture of several
     std::map<std::string,Use> wanted;
     std::map<std::string,look::Worn> shapes;
     for (const Object* system : linker.objects()) {
@@ -86,6 +86,7 @@ int main(int argc, char** argv) {
                     Object* material = apt::mesh_material(level,type,0,shape.own);
                     if (!material) continue;
                     auto& use = wanted.try_emplace(material->path(),Use{material,system->path()}).first->second;
+                    use.all.insert(system->path());
                     use.meshes.insert(mesh->path());
                     continue;
                 }
@@ -93,8 +94,11 @@ int main(int argc, char** argv) {
                 Object* material = required ? apt::property(required,"Material").object() : nullptr;
                 if (!material || apt::property(required,"EmitterRenderMode").as<uint8_t>(PropKind::Byte)) continue;
                 auto& use = wanted.try_emplace(material->path(),Use{material,system->path()}).first->second;
+                use.all.insert(system->path());
                 use.sprites = true;
-                use.pieces |= apt::property(required,"InterpolationMethod").as<uint8_t>(PropKind::Byte) != 0;
+                const int pieces = apt::property(required,"SubImages_Horizontal").as<int>(PropKind::Int,1)*
+                                   apt::property(required,"SubImages_Vertical").as<int>(PropKind::Int,1);
+                use.pieces |= pieces > 1 && apt::property(required,"InterpolationMethod").as<uint8_t>(PropKind::Byte) != 0;
             }
         }
     }
@@ -105,8 +109,10 @@ int main(int argc, char** argv) {
     size_t bytes = 0, drawn = 0;
     std::map<std::string,int> reasons;
     std::set<std::string> worn;  // the meshes of the materials that we draw
+    const char* one = std::getenv("ME_PARTICLE_GRAPH");  // a part of a path: only these materials, with their graphs
     for (const auto& row : wanted) {
         const std::string& path = row.first;
+        if (one && path.find(one) == std::string::npos) continue;
         const Use& use = row.second;
         const auto refuse = [&](const std::string& why) {
             left << path << '\t' << why << '\t' << use.by << '\n';
@@ -132,7 +138,9 @@ int main(int argc, char** argv) {
             const char* pin = g.blend == MaterialBlend::Masked ? "OpacityMask" : "Opacity";
             if (compiler.inputs.pin(base,pin)) g.opacity = compiler.pin(base,pin,1);
             g.program = std::move(compiler.p);
-            if (const char* one = std::getenv("ME_PARTICLE_GRAPH"); one && path.find(one) != std::string::npos) {
+            if (one) {
+                for (const auto& by : use.all) std::printf("used by %s\n",by.c_str());
+                std::printf("sprites %d pieces %d meshes %zu\n",use.sprites,use.pieces,use.meshes.size());
                 std::printf("%s: emission r%d opacity r%d\n",path.c_str(),g.emission,g.opacity);
                 for (size_t i = 0; i < g.program.code.size(); ++i) {
                     const auto& n = g.program.code[i];
@@ -143,7 +151,6 @@ int main(int argc, char** argv) {
             int w = 16, h = 16;
             bool srgb = true;
             for (Object* t : g.program.textures) {
-                if (apt::type_name(t) == "TextureFlipBook") throw std::runtime_error("a picture of several pictures, "+t->path());
                 TextureData data;
                 if (!load_texture(t,caches,size,&data,&error)) throw std::runtime_error(t->path()+" "+error);
                 g.images.emplace_back(data);
@@ -154,17 +161,35 @@ int main(int argc, char** argv) {
             // Textures that move: 16 moments, a sixteenth of the way of the fastest one apart. A picture of several pictures
             // stands still: its particles fly, turn and take another piece each.
             const float speed = look::speed_of(g.program);
-            const bool moves = speed > 0 && !use.pieces;
-            const int side = moves ? 4 : 1;
-            const float step = moves ? 1/(16*speed) : 0;
-            if (moves) w = h = side*std::min({tile,w,h});
-            auto fitted = look::fit(g,w,h,side,step);
-            fitted.look.side = side, fitted.look.step = step, fitted.look.soft = look::soft_of(g.program);
+            // The pictures of a flip-book are the moments themselves, and one takes the place of the other at once.
+            const auto book = look::book_of(g.program);
+            const bool pick = look::picks(g.program);
+            const bool moves = speed > 0 && !use.pieces && !pick;
+            int side = moves ? 4 : 1;
+            float step = moves ? 1/(16*speed) : 0;
+            if (pick) {
+                if (book.columns || use.pieces) { refuse("chooses among other pictures"); continue; }
+                side = 2, w = h = side*std::min({2*tile,w,h});
+            } else if (book.columns) {
+                side = int(std::lround(std::sqrt(float(book.columns*book.rows)))), step = book.step;
+                if (moves || side*side != book.columns*book.rows) { refuse("a flip-book of another size"); continue; }
+                w = h = side*std::min(tile,std::max(w/book.columns,h/book.rows));
+            } else if (moves) w = h = side*std::min({tile,w,h});
+            auto fitted = look::fit(g,w,h,side,step,pick);
+            fitted.look.jumps = book.columns > 0, fitted.look.soft = look::soft_of(g.program);
             // A light of 12 codes of 255 too much or too little, in the mean, is another effect.
+            if (one && fitted.mean > 12) std::printf("mean %g\n",double(fitted.mean));
             if (fitted.mean > 12) { refuse("no fit"); continue; }
             if (!look::fit_rim(g,&fitted.look)) { refuse("changes with the side"); continue; }
             if (use.meshes.empty()) fitted.look.rim = 0;  // a sprite looks at us
             fitted.look.two_sided = apt::property(base,"TwoSided").flag();
+            if (one) {
+                size_t there = 0;
+                for (const float a : fitted.picture.alpha) there += a*fitted.look.strength > .02f;
+                std::printf("fit mean %g p95 %g strength %g there %zu of %zu, compared %zu: %s\n",double(fitted.mean),double(fitted.high),
+                            double(fitted.look.strength),there,fitted.picture.alpha.size(),fitted.compared,particles::look_line(path,fitted.look).c_str());
+                for (const auto& m : use.meshes) std::printf("on mesh %s %s\n",m.c_str(),shapes[m].why.c_str());
+            }
             size_t can = 0;
             for (const auto& m : use.meshes) if (shapes[m].why.empty()) worn.insert(m), ++can;
             if (!use.meshes.empty() && !can && !use.sprites) { refuse("mesh: "+shapes[*use.meshes.begin()].why); continue; }

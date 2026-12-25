@@ -1573,7 +1573,13 @@ bool draw_mesh(const Component& c, const Emitter& e, size_t i, const VisualView&
     // projecting every triangle twice between CPU culling and the GPU draw.
     frame.pixels += pixels;
     const Look* const look = e.level->visual->material.look.get();
-    const auto tint = geometry_tint(e.live.color.get(i),look ? presence(look->fade,fading(*look,e.live,i))/peak : e.live.alpha[i]);
+    Vec3 color = e.live.color.get(i);
+    const bool pick = look && look->pick;
+    const uint8_t chosen = pick ? picked(color.x,color.y) : 0;
+    if (pick) color = {color.z,color.z,color.z};
+    // The corner in the sheet of two by two, two steps of 255 away from the picture beside it.
+    const auto in_sheet = [](uint8_t place, int cell) { return uint8_t((255*cell+std::clamp<int>(place,4,251))/2); };
+    const auto tint = geometry_tint(color,look ? presence(look->fade,fading(*look,e.live,i))/peak : e.live.alpha[i]);
     const auto& triangles = e.level->visual->mesh_triangles;
     // The second triangle of each stream quad is degenerate.
     const bool rim = look && look->rim > 0, one_sided = look && !look->two_sided;
@@ -1595,7 +1601,8 @@ bool draw_mesh(const Component& c, const Emitter& e, size_t i, const VisualView&
             const auto& v = triangles[t+k];
             frame.vertices.push_back(geometry_vertex(at[k],v.uv,tint));
             auto& made = frame.vertices.back();
-            if (look) made.first = v.u, made.second = v.v;
+            if (pick) made.first = in_sheet(v.u,chosen&1), made.second = in_sheet(v.v,chosen>>1);
+            else if (look) made.first = v.u, made.second = v.v;
             if (rim) made.rgba[3] = byte(tint.rgba[3]/255.f*rim_of(*look,facing[k]));
         }
         const auto last = frame.vertices.back();
@@ -1686,9 +1693,11 @@ void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
                     if (look ? shows(*look,fading(*look,p,i)) : p.alpha[i] > 0) draw_mesh(c,e,i,v,frame,peak);
             if (e.mesh_cue && first == frame.vertices.size()/4)
                 draw_mesh_contact(c,e,v,frame);
-            else if (look)
-                append_batch(info.material,first,uint16_t(look->side),uint16_t(look->side),look->side > 1,e.priority,frame,peak,true,
-                             flip(*look,v.seconds));
+            else if (look) {
+                const int side = look->pick ? 1 : look->side;  // a corner that chose is in the whole sheet
+                append_batch(info.material,first,uint16_t(side),uint16_t(side),side > 1,e.priority,frame,peak,true,
+                             look->pick ? Flip{} : flip(*look,v.seconds));
+            }
             else
                 append_batch(info.material,first,geometry_uv_grid,geometry_uv_grid,false,e.priority,frame);
             continue;
@@ -1733,7 +1742,8 @@ void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
             const float pixels = locked ? geometry_pixels(4,[&](size_t k) { return corner(q,unsigned(k)); },v) : covered_pixels(q,v,depth);
             if (!(pixels > 0)) continue;
             frame.pixels += pixels;
-            const Vec3 color = p.color.get(i);
+            Vec3 color = p.color.get(i);
+            if (look && look->pick) q.first = q.second = picked(color.x,color.y), q.blend = 0, color = {color.z,color.z,color.z};
             q.exponent = color_exponent(color);
             const float inv_scale = 1.f/float(1u << q.exponent);
             q.rgba = {byte(color.x*inv_scale),byte(color.y*inv_scale),byte(color.z*inv_scale),
