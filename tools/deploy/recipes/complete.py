@@ -131,8 +131,8 @@ def screens(out):
                     yield f"screens: {where} {name}: {word}"
 
 
-def crowd(out):
-    for folder in CROWDS:
+def crowd(out, folders=CROWDS):
+    for folder in folders:
         rows = out / folder / "crowd.list"
         meshes = [r.split("\t") for r in rows.read_text(encoding="utf-8").splitlines() if r.startswith("mesh\t")] if filled(rows) else []
         if not meshes:
@@ -142,9 +142,9 @@ def crowd(out):
                 yield f"crowd: {folder}/{row[2] if len(row) > 2 else '?'} is not there"
 
 
-def marks(out):
+def marks(out, folders=MARKS):
     """The pictures of the bullet marks: a sheet for each chapter, and a table that gives at least one cell."""
-    for folder in MARKS:
+    for folder in folders:
         table = out / folder / "marks.tsv"
         rows = [r.split("\t") for r in table.read_text(encoding="utf-8").splitlines()] if filled(table) else []
         if not any(len(r) == 2 and r[1].isdigit() for r in rows):
@@ -193,15 +193,28 @@ def zones(folder):
             yield f"zones: {name} is not there"
 
 
-def weapons(out):
+def weapons(out, folder="sp01b/characters"):
     """How many guards hold each weapon. Without this list every weapon row of the renderer takes the largest one."""
-    rows = out / "sp01b/characters/weapons.list"
+    rows = out / folder / "weapons.list"
     if not filled(rows):
-        yield "weapons: sp01b/characters/weapons.list is not there"
+        yield f"weapons: {folder}/weapons.list is not there"
         return
     for row in rows.read_text(encoding="utf-8").splitlines():
         if not filled(rows.parent / row.split("\t")[0]):
             yield f"weapons: {row.split(chr(9))[0]} is not there"
+
+
+def bodies(folder):
+    """Every man that the levels make has a body, and a shield when he carries one. bodies.list names them."""
+    rows = folder / "bodies.list"
+    if not filled(rows):
+        yield f"bodies: {folder.parent.name}/characters/bodies.list is not there"
+        return
+    for row in rows.read_text(encoding="utf-8").splitlines():
+        cells = row.split("\t")
+        for name in [cells[2], *(c for c in cells[4:] if c != "-")]:
+            if not filled(folder / name):
+                yield f"bodies: {name} is not there"
 
 
 def check(src, out, game, languages):
@@ -220,13 +233,20 @@ def check(src, out, game, languages):
         missing += marks(out)
     if '"--check-weapons"' in (src / "tools/me_cook_characters.cpp").read_text(encoding="utf-8"):
         missing += weapons(out)
+    if (src / "src/host/me_view_material.h").is_file():
+        missing += bodies(out / "sp01b/characters")
     return missing
 
 
 def main(argv):
     if argv[1:2] == ["--chapter"] and len(argv) > 4:
         chapter, out, languages = argv[2], Path(argv[3]), argv[4:]
-        missing = [*voices(out, languages, (chapter + "/audio",)), *reach(out, chapter), *zones(out / chapter), *placed(out)]
+        people = chapter + "/characters"
+        crowds = out / people / "crowd.list"
+        nobody = crowds.is_file() and not crowds.stat().st_size  # the cook looked, and the chapter has no pedestrian
+        missing = [*voices(out, languages, (chapter + "/audio",)), *reach(out, chapter), *zones(out / chapter), *placed(out),
+                   *screens(out), *([] if nobody else crowd(out, (people,))), *marks(out, (people,)), *weapons(out, people),
+                   *bodies(out / people)]
         for line in missing:
             print("RED    ", line)
         print(f"package of {chapter}: {len(missing)} things missing, languages {' '.join(languages)}")

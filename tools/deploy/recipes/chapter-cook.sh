@@ -4,6 +4,7 @@ source $RECIPE/env.sh; source $RECIPE/streamed.sh; L=$S/lzo; F=$O/$CHAPTER
 ID=${CHAPTER^^}; X=$S/data
 rm -rf out lzo graph data zone* audio-[A-Z]*; : > cook.started
 python3 "$RECIPE/relink.py" me_sp01_cook me_cook_characters me_cook_captions > relink.log 2>&1
+[ -x "$L/amr_scene_lod_build" ] || { echo "no amr_scene_lod_build beside me_sp01_cook: every scene cook needs it"; exit 1; }
 mkdir -p $F $X/plain
 # The part of the table of this chapter also goes on the card (src/vita/me_chapter_table.h).
 python3 "$SRC/tools/me_chapter_table.py" $C/game/TdGame/CookedPC/Maps --table table.tsv > table.log 2>&1
@@ -13,6 +14,7 @@ ALL=$(for ((n=0;n<zones;n++)); do echo E$n; done; for ((n=0;n<live;n++)); do ech
 python3 "$SRC/tools/me_sp01_graph.py" $C $G --chapter $CHAPTER > graph.log 2>&1
 # the data root of the cooks: the game, the packages of the chapter, and those that all chapters share
 ln -s $C/game $X/game; for f in $G/plain/*.upk $S/audio-plain/*.upk; do [ -e $X/plain/${f##*/} ] || ln -s $f $X/plain/; done
+screen_films $X/plain/*.upk
 echo inputs-ok zones $zones live $live
 VOICES=$(languages voices "$C/game")
 ZONE_OPTIONS="--chapters $T" BANK_OPTIONS="--chapters $T"

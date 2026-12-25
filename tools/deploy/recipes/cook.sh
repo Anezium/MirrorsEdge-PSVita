@@ -21,12 +21,7 @@ if [ -n "${COOK_FILMS:-}" ]; then FILMS=$S/films
  python3 "$SRC/tools/me_cook_films.py" "$COOK_FILMS" "$FILMS" $VOICES --ffmpeg "${FFMPEG:-ffmpeg}" --ffprobe "${FFPROBE:-ffprobe}" >films.log 2>&1 || { tail -2 films.log; exit 1; }; fi
 [ -n "${FILMS:-}" ] && [ -f "$FILMS/films.tsv" ] || { echo "no films: name FILMS or COOK_FILMS"; exit 1; }
 cp -a "$FILMS" $O/films; echo films-ok
-# the pictures of the films that televisions and computers show (docs/engine/rule-films-on-surfaces.md). They come from the player's
-# packages and do not depend on the commit either: SCREENS=<folder that me_screen_frames.py made>, or ffmpeg makes them here
-SCREENS=${SCREENS:-$D/screens}
-if ! ls "$SCREENS"/*.frames >/dev/null 2>&1; then SCREENS=$S/screens
- python3 "$SRC/tools/me_screen_frames.py" "$SCREENS" "$T"/plain/*.upk --ffmpeg "${FFMPEG:-ffmpeg}" >screens.log 2>&1 || { tail -2 screens.log; exit 1; }; fi
-echo screens-ok
+screen_films "$T"/plain/*.upk
 # the bank of Flight has the plans of each zone
 for l in $VOICES; do room; ( streamed_bank sp01b "$C" $O/sp01b/audio $l ) & job audio-$l.log; done
  # The bank of the tutorial has the plan of its one zone.
@@ -73,7 +68,7 @@ room; ( c=$O/sp01_z0/scene/characters; { people --sp01 "$T" "$T/sp01_z0" $c; peo
   people --cast-list $c; people --marks "$T" $c "$T/sp01_z0"; } >characters-edge.log 2>&1; echo characters-edge-ok
   people --crowd "$T" $c "$T/sp01_z0" >pedestrians-edge.log 2>&1; echo pedestrians-edge-ok ) & job characters-edge.log pedestrians-edge.log
 room; ( c=$O/sp01b/characters; { people --sp01 "$T" "$T/sp01_z0" $c; streamed_cast "$T" $c F "${E[@]}"
-  for z in "${E[@]}"; do people --check-weapons "$T" $z $c; done; people --marks "$T" $c "${E[@]}"; } >characters-flight.log 2>&1; echo characters-flight-ok
+  people --marks "$T" $c "${E[@]}"; } >characters-flight.log 2>&1; echo characters-flight-ok
   people --crowd "$T" $c "${E[@]}" >pedestrians-flight.log 2>&1; echo pedestrians-flight-ok ) & job characters-flight.log pedestrians-flight.log
 gather
 # the texts, the letters and the captions; the captions stand in every bank, under the English voices where a language has none

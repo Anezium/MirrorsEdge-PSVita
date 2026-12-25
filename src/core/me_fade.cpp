@@ -7,8 +7,10 @@
 #include <iterator>
 #include <limits>
 #include <string>
+#include <vector>
 
 #include "linker.h"
+#include "me_post.h"
 #include "names.h"
 #include "player.h"
 #include "props.h"
@@ -80,14 +82,25 @@ void me_give_screen_effects(World& w, Vm& vm, Object* local_player) {
     auto* inner = list && list->pk == PropKind::Array ? prop_inner(list) : nullptr;
     if (!inner || inner->pk != PropKind::Object) throw VmError{"unexpected post process chain"};
     // The order of the PC. The fade and the death are drawn, me_hit_picture has the values of the others.
-    const char* const held[] = {nullptr, "DeathEffect", "HealthEffect", "TaserEffect", "MeleeEffect", "FallDamageEffect",
-                                "FlashbangEffect", "FadeInEffect", "SaturationFilter"};
-    const int count = int(std::size(held));
+    std::vector<const char*> held{nullptr, "DeathEffect", "HealthEffect", "TaserEffect", "MeleeEffect", "FallDamageEffect",
+                                  "FlashbangEffect", "FadeInEffect", "SaturationFilter"};
+    if (screen_effects) {
+        held.insert(held.begin() + 2, "ReactionTimeEffect");
+        held.insert(held.end() - 2, {"UncontrolledFallingEffect", "ScopeEffect"});
+    }
+    // Without a picture of its own: the scripts hold the blur of a fast run in it, and me_speed_blur_settings reads that.
+    const int count = int(held.size()) + screen_effects;
     ScriptArray effects{};
     array_resize(effects, count, prop_element_stride(inner));
     if (effects.num != count) throw VmError{"post process chain allocation failed"};
     std::memcpy(chain->props + list->offset, &effects, sizeof effects);
-    for (int i = 0; i < count; ++i) {
+    const auto put = [&](int i, Object* effect) {
+        auto* at = static_cast<uint8_t*>(effects.data) + size_t(i) * prop_element_stride(inner);
+        std::memcpy(at, &effect, sizeof effect);
+        note_reference(chain, effect);
+    };
+    if (screen_effects) put(count - 1, make("TdGame.TdMotionBlurPostProcess", chain, "TdMotionBlurPostProcess"));
+    for (int i = 0; i < int(held.size()); ++i) {
         auto* effect = held[i] ? make("Engine.MaterialEffect", chain, held[i])
                                : make("Engine.DOFAndBloomEffect", chain, "DOFAndBloomEffect");
         if (held[i]) {
@@ -102,9 +115,7 @@ void me_give_screen_effects(World& w, Vm& vm, Object* local_player) {
             w.set_float(effect, "AutofocusMaxDistance", 150.f);
             w.set_float(effect, "AutofocusSpeedDown", 6.f);
         }
-        auto* at = static_cast<uint8_t*>(effects.data) + size_t(i) * prop_element_stride(inner);
-        std::memcpy(at, &effect, sizeof effect);
-        note_reference(chain, effect);
+        put(i, effect);
     }
     w.set_object(local_player, "PlayerPostProcess", chain);
 }
@@ -185,9 +196,57 @@ MeScreenFade me_screen_fade(World& w) {
     return fade;
 }
 
+// M_FX_FullScreenFX_Reactiontime_01: lerp(scene, scene * (1, 1.2, 1.75), FXFScreen_ReactionTime) and the flash of a full one,
+// before the tone mapping.
+void me_slow_time_picture(World& w, Object* manager, MeCameraFade& out) {
+    auto* effect = manager ? w.get_object(manager, "ReactionTimeEffect") : nullptr;
+    if (!effect || !w.get_bool(w.get_object(effect, "Effect"), "bShowInGame")) return;
+    auto* instance = w.get_object(effect, "MaterialInstance");
+    const auto value = [&](const char* name) { return std::clamp(me_material_scalar(w, instance, name), 0.f, 1.f); };
+    const float slow = value("FXFScreen_ReactionTime");
+    out.scene[1] = 1.f + .2f * slow, out.scene[2] = 1.f + .75f * slow;
+    out.charged = value("FXFScreen_ReactionTimeCharged");
+}
+
+MeOverPicture me_over_picture(World& w, Object* player_controller) {
+    MeOverPicture out;
+    auto* manager = w.get_object(w.get_object(player_controller, "myHUD"), "EffectManager");
+    const auto shows = [&](Object* effect) { return effect && w.get_bool(effect, "bShowInGame"); };
+    if (manager && shows(w.get_object(manager, "UncontrolledFallingEffect"))) {
+        const float fall = me_material_scalar(w, w.get_object(manager, "UncontrolledFallingMaterialInstance"), "FXFScreen_UncontrolledFalling");
+        out.fall = std::clamp(fall, 0.f, 1.f);
+        out.time = w.get_float(w.world_info(), "TimeSeconds");
+    }
+    // The rifle shows this one by itself, without the manager.
+    auto* chain = w.get_object(w.get_object(player_controller, "Player"), "PlayerPostProcess");
+    auto* list = chain ? w.prop_of(chain, "Effects") : nullptr;
+    if (!list || list->pk != PropKind::Array) return out;
+    ScriptArray effects{};
+    std::memcpy(&effects, chain->props + list->offset, sizeof effects);
+    const Name scope = names().make("ScopeEffect");
+    for (int i = 0; effects.data && i < effects.num; ++i) {
+        auto* effect = static_cast<Object* const*>(effects.data)[i];
+        if (effect && w.get_name(effect, "EffectName") == scope) out.scope = shows(effect);
+    }
+    return out;
+}
+
+MeSpeedBlurSettings me_speed_blur_settings(World& w, Object* manager) {
+    MeSpeedBlurSettings s;
+    auto* effect = manager ? w.get_object(manager, "MotionBlur") : nullptr;
+    s.forced = effect && w.get_bool(effect, "TdMotionBlurForce");
+    if (!s.forced) return s;
+    s.forced_amount = w.get_float(effect, "TdMotionBlurForcedAmount");
+    const auto way = w.get_vec(effect, "TdMotionBlurForcedDirection");
+    s.forced_way[0] = way.x, s.forced_way[1] = way.y, s.forced_way[2] = way.z;
+    return s;
+}
+
 MeCameraFade me_camera_fade(World& w) {
     MeCameraFade fade;
     auto* player = w.local_player();
+    if (screen_effects && player)
+        me_slow_time_picture(w, w.get_object(w.get_object(player->controller(), "myHUD"), "EffectManager"), fade);
     auto* camera = player ? w.get_object(player->controller(), "PlayerCamera") : nullptr;
     if (white_fades_off || !camera || !w.get_bool(camera, "bEnableFading")) return fade;
     fade.amount = std::clamp(w.get_float(camera, "FadeAmount"), 0.f, 1.f);
