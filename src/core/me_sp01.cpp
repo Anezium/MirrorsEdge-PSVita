@@ -1165,9 +1165,17 @@ struct PreparedCollision {
     std::unique_ptr<CollisionGeometry> collision, volumes;
     LevelCollisionIdentity::Cost cost;
 
-    void attach(MeWorld& scene) {
+    // The cooked file holds what stands still. A blocking volume that moves (the one on the van of the convoy) is read from its level.
+    void attach(MeWorld& scene, const std::vector<Object*>& level_volumes) {
         std::string error;
         if (!collision->require_solids(level, &error)) throw std::runtime_error(error);
+        auto& lk = scene.world.linker();
+        const auto* blocking = lk.find_class("Engine.BlockingVolume");
+        std::vector<Object*> moving;
+        for (auto* volume : level_volumes)
+            if (volume->package && volume->package->name() == level && volume->is_a(blocking) &&
+                !scene.world.get_bool(volume, "bStatic")) moving.push_back(volume);
+        if (!moving.empty() && !collision->bind_moving_brushes(lk, std::move(moving), &error)) throw std::runtime_error(error);
         if (!scene.collision.adopt(level, std::move(collision)) ||
             (volumes && !scene.volumes.adopt(level, std::move(volumes))))
             throw std::runtime_error("cannot attach collision: " + level);
@@ -1247,7 +1255,15 @@ LevelCollisionIdentity::Cost adopt_collision(const campaign::ChapterSpec& chapte
                                             const Levels& zones) {
     CollisionLoad load;
     read_collision(chapter, scene, hashes, level, directory, zones, load);
-    load.result.attach(scene);
+    std::vector<Object*> volumes;
+    auto& lk = scene.world.linker();
+    const auto* volume = lk.find_class("Engine.Volume");
+    for (size_t i = 0; i < lk.packages().size(); ++i) {
+        if (lk.packages()[i]->name() != level) continue;
+        for (auto* object : lk.package_exports(i))
+            if (object && !(object->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) && object->is_a(volume)) volumes.push_back(object);
+    }
+    load.result.attach(scene, volumes);
     return load.result.cost;
 }
 }  // namespace
@@ -1965,7 +1981,7 @@ bool Session::prepare_arrivals(const Levels& levels, uint64_t deadline) {
         // Both destinations were empty at preflight. Record ownership before
         // attach so a failed volume insertion also undoes its collision row.
         attached_arrivals_.push_back(image.level);
-        image.attach(scene);
+        image.attach(scene, volumes);
     }
     arrival_.reset();
     step_watch.mark("attach");
