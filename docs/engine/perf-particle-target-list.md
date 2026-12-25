@@ -4,7 +4,7 @@ kind: perf
 scope: engine-in-game-file
 status: host-proven
 commits: [cfa793f2]
-files: [src/core/actor_collision.h, src/core/actor_collision.cpp, src/core/linker.cpp, src/core/world.cpp, src/core/kismet.cpp, src/vita/me_main.cpp, tests/unit/test_actor_collision.cpp]
+files: [src/core/actor_collision.h, src/core/actor_collision.cpp, src/core/linker.cpp, src/core/world.cpp, src/core/kismet.cpp, src/vita/me_main.cpp, tests/unit/test_actor_collision.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -30,7 +30,9 @@ use `World::set_bool`.
 `ME_CHECK_PARTICLE_SCAN=1` compares each list and each answer with the walk of all actors and stops at the first difference. Whole
 Flight: 8,914 lists, 2,107,474 actors, 0 differences. State hash every 60 ticks and skin hash of every tick are the same with
 and without the flag (17,149 ticks). `actor_collision_particles_find_the_targets_of_now` compares both ways over 300 random
-stores and spawns. It fails when the report of the two flags is taken out.
+stores and spawns. It fails when the report of the two flags is taken out. `me_sp01_patrol_disarm_fire_and_drop` wrote the
+two flags straight into the memory of the actor, which no script and no native of ours does, so it failed with this list. It
+now stores them with `World::set_bool`, and it too fails without the report.
 
 ## Gain
 Host, instructions per tick (MEASURED), whole Flight, one seed:

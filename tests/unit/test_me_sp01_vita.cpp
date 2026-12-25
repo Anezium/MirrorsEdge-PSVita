@@ -3649,10 +3649,10 @@ void check_change_between_traces(World& w, Object* player) {
             CHECK(quick.actor == whole.actor && quick.time == whole.time && quick.component == whole.component);
             return some && quick.actor == actor;
         };
-        const auto raw = [&](const char* flag, bool on) {
-            const auto* p = w.prop_of(actor, flag);
-            CHECK(p != nullptr);
-            bool_set(p, actor->props + p->offset, on);
+        // As a script stores: with the report that the list of the projectile targets needs (perf-particle-target-list.md).
+        const auto store = [&](const char* flag, bool on) {
+            CHECK(w.prop_of(actor, flag) != nullptr);
+            w.set_bool(actor, flag, on);
         };
         const bool target = w.get_bool(actor, "bProjTarget"), blocks = w.get_bool(actor, "bBlockActors");
         // The brush of a trigger volume may refuse rays.
@@ -3661,20 +3661,20 @@ void check_change_between_traces(World& w, Object* player) {
         w.set_bool(component, "BlockZeroExtent", true);
         w.set_bool(component, "CollideActors", true);
         const auto restore = [&] {
-            raw("bProjTarget", target);
-            raw("bBlockActors", blocks);
+            store("bProjTarget", target);
+            store("bBlockActors", blocks);
             w.set_bool(component, "BlockZeroExtent", rays);
             w.set_bool(component, "CollideActors", solid);
         };
-        if (!change([&] { raw("bProjTarget", true); })) {  // something else is in the way
+        if (!change([&] { store("bProjTarget", true); })) {  // something else is in the way
             restore();
             continue;
         }
         ++(volume ? volumes : triggers);
-        CHECK(!change([&] { raw("bProjTarget", false); raw("bBlockActors", false); }));
-        change([&] { raw("bBlockActors", true); });
-        CHECK(!change([&] { raw("bBlockActors", false); }));
-        CHECK(change([&] { raw("bProjTarget", true); }));
+        CHECK(!change([&] { store("bProjTarget", false); store("bBlockActors", false); }));
+        change([&] { store("bBlockActors", true); });
+        CHECK(!change([&] { store("bBlockActors", false); }));
+        CHECK(change([&] { store("bProjTarget", true); }));
         CHECK(!change([&] { w.set_bool(actor, "bCollideActors", false); }));
         CHECK(change([&] { w.set_bool(actor, "bCollideActors", true); }));
         // The component that the class gives him, taken away and given back.
