@@ -5565,7 +5565,8 @@ TEST(me_sp01_kismet_ai_flight_crowd_starts) {
     // The PC has the same twelve at the plaza: six in the street, six under the bridge.
     flight_world(8, [&](sp01::Session& session, const GameStartup& game) {
         auto& w = session.scene.world;
-        run(w, 10);
+        // He stands still under the fire of the policemen, and a dead player touches nothing.
+        for (int i = 0; i < 20; ++i) flight_int(game.pawn, "Health", 100), run(w, .5f);
         std::vector<CrowdPerson> all;
         me_crowd_people(w, all);
         int street = 0, below = 0;
@@ -5719,6 +5720,36 @@ TEST(me_sp01_kismet_ai_flight_crowd_unseen) {
     CHECK(unseen.way > every.way * .95 && unseen.way < every.way * 1.05);
     CHECK(unseen.moves < every.moves * .3);
     CHECK(unseen.busiest <= every.alive / 2);
+}
+
+// Who walks in which tick belongs to the world alone. Levels that arrive in slices renew the tables beside it at another
+// tick than levels that arrive at once, and nobody may walk otherwise for it.
+TEST(me_sp01_kismet_ai_flight_crowd_unseen_keeps_nothing_beside_the_world) {
+    std::vector<Vec3> places[2];
+    int moves[2] = {};
+    for (const bool renewed : {false, true}) {
+        core_natives_seed(20081111);
+        flight_world(0, [&](sp01::Session& session, const GameStartup&) {
+            auto& w = session.scene.world;
+            std::vector<CrowdPerson> all;
+            for (int i = 0; i < 400; ++i) {
+                if (renewed && (i == 301 || i == 333 || i == 350)) ++g_class_generation;
+                w.tick(1.f / 60);
+                if (i < 300) continue;
+                me_crowd_people(w, all);
+                for (const auto& who : all) {
+                    places[renewed].push_back(who.at);
+                    moves[renewed] += w.is_live(who.agent) && apt::property(who.agent, "AwareUpdateFrameCount").as<int32_t>(PropKind::Int) == 0;
+                }
+            }
+        });
+    }
+    size_t different = places[0].size() != places[1].size();
+    for (size_t i = 0; i < places[0].size() && i < places[1].size(); ++i)
+        different += std::memcmp(&places[0][i], &places[1][i], sizeof(Vec3)) != 0;
+    std::printf("    places %zu, different %zu, steps %d and %d\n", places[0].size(), different, moves[0], moves[1]);
+    CHECK(!places[0].empty() && !different);
+    CHECK(moves[0] == moves[1] && moves[0] * 3 < int(places[0].size()));
 }
 
 // The picture of the station and of the plaza, from the middle of its people. ME_CROWD_CHARACTERS is what
