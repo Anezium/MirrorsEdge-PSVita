@@ -366,7 +366,7 @@ struct Cook {
     std::vector<float> emission;
     std::map<Object*, bool> emitters;
     std::set<int> glowing_slots;
-    std::map<Object*, graph::Program> programs;
+    std::map<Object*, graph::Program> programs, still_programs;
     inline static bool highlights = true;  // --no-highlights: the images without SpecularColor, for a comparison
     std::optional<SettableScalars> settable;
     float least_emission = 0;  // what the other looks of the surface need
@@ -897,9 +897,16 @@ struct Cook {
             if (highlights) settings.load = [this](Object* tex) { return source(tex,64); };
             prog->second = graph::Compiler(obj,settings).compile(info.blend);
         }
-        const auto& p = prog->second;
-        const unsigned used = graph::streams(p,mesh ? mesh->num_tex_coords : 2);
         const bool multiplies = decals.drawing && info.blend == MaterialBlend::Modulate;
+        const bool still = multiplies && !prog->second.complete();
+        if (still && !still_programs.count(obj)) {
+            // A decal is one stored picture, so one that slides over its wall (foam on water) stands where it begins.
+            graph::Settings settings;
+            settings.still = true;
+            still_programs.emplace(obj, graph::Compiler(obj, settings).compile(info.blend));
+        }
+        const auto& p = still ? still_programs.at(obj) : prog->second;
+        const unsigned used = graph::streams(p,mesh ? mesh->num_tex_coords : 2);
         const bool mixed = (used & graph::vertex_input) || (used & (used-1)) != 0;
         // The renderer shows a surface without light at full brightness.
         const bool lightless = !lit && !shaded && !special && takes_light(obj);
@@ -951,6 +958,7 @@ struct Cook {
             info.rule = "emissive cloud and dome vertex gradient";
         } else if (multiplies) {
             compiled = lower_decal(info,p,mesh,first,count,mat,rule);
+            if (still) rule += " diagnostic=still-picture";
             if (!compiled) throw std::runtime_error(mat.name + ": decal not baked" + rule);
         } else if (gain) {
             compiled = true;

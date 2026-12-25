@@ -1232,6 +1232,33 @@ TEST(me_material_graph_flight_readback_and_budget) {
     }
 }
 
+// The foam of the storm drain slides over the water. A decal is one stored picture, so it stands where it begins.
+TEST(me_material_graph_a_decal_that_slides_has_a_still_picture) {
+    auto dir=std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
+    if (!dir) return;
+    Linker lk;
+    std::vector<std::string> maps;
+    for (auto& f : fs::directory_iterator(dir)) {
+        auto stem=f.path().stem().string();
+        if (f.path().extension()==".upk" && stem.find("Stormdrain_StdP")==0) maps.push_back(stem);
+    }
+    std::sort(maps.begin(),maps.end());
+    load(lk,dir,maps);
+    Object* foam=nullptr;
+    for (auto* o : lk.objects())
+        if (o && o->package && o->path().find("StormDrainWater_01.MD_WaterFoam_01")!=std::string::npos && is_material_object(o) &&
+            names().str(o->name)=="MD_WaterFoam_01") foam=o;
+    CHECK(foam!=nullptr);
+    if (!foam) return;
+    const auto blend=resolve_material(lk,foam).blend;
+    CHECK(blend==MaterialBlend::Modulate);
+    const auto moving=Compiler(foam).compile(blend);
+    CHECK(!moving.complete() && moving.error.find("Panner")!=std::string::npos);
+    Settings settings;
+    settings.still=true;
+    CHECK(Compiler(foam,settings).compile(blend).complete());
+}
+
 TEST(me_material_graph_campaign_opacity_and_ads) {
     auto dir=std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
     if (!dir) return;
