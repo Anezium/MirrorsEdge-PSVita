@@ -15,8 +15,6 @@
 #include <string>
 #include <vector>
 
-#include "meshoptimizer.h"
-
 #include "core/cache_hash.h"
 #include "core/kismet.h"
 #include "core/material.h"
@@ -31,6 +29,10 @@
 #include "host/vsk_write.h"
 #include "vita/alice_file.h"
 #include "vita/skin_neon.h"
+
+// Compiled in this tool, not named in CMakeLists.txt: a package on top of a release keeps the build files of its program.
+#include "../third_party/meshoptimizer/allocator.cpp"
+#include "../third_party/meshoptimizer/simplifier.cpp"
 
 namespace fs = std::filesystem;
 using namespace amr;
