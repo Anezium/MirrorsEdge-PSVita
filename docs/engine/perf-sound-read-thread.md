@@ -25,6 +25,7 @@ weapons and the steps of level packages near its end, so they never fitted.
 - A wave longer than two chunks is kept as its first chunk, 64 blocks per channel, 0.7 s at 48 kHz. When it plays, the
   thread brings the rest. A long wave goes through a ring of four chunks per voice. A wave of up to six chunks, or one
   with a short loop, is read whole, in pieces of 64 KB, because a ring would read the same chunks again and again.
+  A turn of a loop that draws again is the exception: [the room of played sounds](perf-room-of-played-sounds.md).
 - Order of the reads: a voice without data, a new wave, the rest of the waves that play, the read-ahead of the streams,
   then the warm list.
 - The warm list changes when the story asks for a level that the drawn zone does not have (`arriving_zone`). The waves

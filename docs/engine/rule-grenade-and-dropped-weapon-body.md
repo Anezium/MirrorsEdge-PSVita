@@ -3,7 +3,7 @@ title: A thrown grenade and a dropped weapon are moved by one rigid body
 kind: rule
 scope: engine
 status: host-proven
-commits: [3c6cb2e3, 7ceece6c, 4b395524, b9589a8a, 8dd1ddc8, d5c47809, 42a52a32, 423731ed, 9d0c57e8, b803766e, 213fbf4b, 811c0d23, e7dd5005, 5c3835f1, 512cc01f, 9fc7a957, b430c566]
+commits: [3c6cb2e3, 7ceece6c, 4b395524, b9589a8a, 8dd1ddc8, d5c47809, 42a52a32, 423731ed, 9d0c57e8, b803766e, 213fbf4b, 811c0d23, e7dd5005, 5c3835f1, 512cc01f, 9fc7a957, b430c566, aea81ed9]
 files: [src/core/me_rigid_body.cpp, src/core/me_rigid_body.h, src/core/natives_engine.cpp, src/core/world.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
@@ -85,8 +85,9 @@ any distance and behind his back.
 - READ, who asks for a mesh or a clip late (every caller of `ensure_mesh`, `animtree_cached_mesh` and `read_native_export` in `src/core` and
   `src/vita`). Only skeletal meshes and clips write the error that stops the game. A static mesh of a loose prop, the riot shield and a body of the
   level come from the collision, which writes none. A dropped weapon and a grenade ask the same cache that
-  drew them. `warm_bot_meshes` and the sockets of effects look at the kept bytes first. One caller is left without such a look: a sound in a clip
-  without a bone, played at its place (`audio_runtime.cpp`). No route has met it.
+  drew them. `warm_bot_meshes` and the sockets of effects look at the kept bytes first. The last caller without such a
+  look was a sound in a clip without a bone, played at its place (`audio_runtime.cpp`). It now asks `animtree_kept_mesh`, and without the mesh
+  the sound has the place of the component. No route has met it. `me_flight_a_sound_without_a_bone_asks_no_closed_package` plays one on the rat.
 - The dropped shotgun rests on the ground after 43 ticks, and she picks it up.
 - Cases of the player, against the branch below: 324 cases, none changed, 16 red with both. The two new ones pass.
 
