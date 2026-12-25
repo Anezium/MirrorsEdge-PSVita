@@ -33,6 +33,7 @@
 #include "core/me_fade.h"
 #include "core/me_matinee.h"
 #include "core/me_parkour.h"
+#include "core/me_post.h"
 #include "core/me_runtime.h"
 #include "core/me_sp01.h"
 #include "core/me_training.h"
@@ -835,6 +836,133 @@ TEST(me_hurt_pictures_over_time) {
     CHECK(look("running", 60, 400) <= 0.f);
 }
 
+// screen_effects.flag: the scripts of the display find their effects in the chain and drive them; the picture follows.
+TEST(me_slow_time_and_its_flash_reach_the_picture) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    const std::string name = "Edge_Pt1_Bac3";
+    if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/" + name + ".upk")) {
+        amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN with %s", name.c_str());
+        return;
+    }
+    Map map(name, data, plain);
+    MeNativeState session;  // the scripts ask the running game
+    map.rt.vm->me_state = &session;
+    auto& w = *map.world;
+    const auto make = [&](const char* type, const char* as, Object* outer = nullptr) {
+        return map.rt.vm->new_object(map.rt.linker.find_class(type), outer ? outer : w.world_info()->outer, names().make(as));
+    };
+    w.set_object(w.world_info(), "Game", make("TdGame.TdSPGame", "Slow_Game"));  // without one the scripts leave the slow time out
+    constexpr float step = 1.f / 30;
+    for (const bool on : {false, true}) {
+        auto* hud = make("TdGame.TdSPHUD", "Slow_Hud");
+        auto* manager = make("TdGame.TdHudEffectManager", "Slow_Effects", hud);
+        auto* controller = make("TdGame.TdPlayerController", "Slow_Controller");
+        auto* pawn = make("TdGame.TdPlayerPawn", "Slow_Pawn");
+        auto* player = make("Engine.LocalPlayer", "Slow_Player");
+        screen_effects = on;
+        me_give_screen_effects(w, *map.rt.vm, player);
+        screen_effects = false;
+        w.set_object(controller, "Player", player);
+        w.set_object(controller, "Pawn", pawn);
+        w.set_object(controller, "WorldInfo", w.world_info());
+        w.set_object(controller, "myHUD", hud);
+        w.set_object(hud, "PlayerOwner", controller);
+        w.set_object(hud, "WorldInfo", w.world_info());
+        w.set_object(pawn, "WorldInfo", w.world_info());
+        w.set_object(hud, "EffectManager", manager);
+        CHECK(w.event_parms(manager, "StartUp", [](Function*, uint8_t*) {}));
+        for (const auto& [what, times] : w.event_errors()) std::printf("  script error: %s (%d)\n", what.c_str(), times);
+        w.set_object(manager, "ThePlayerPawn", pawn);
+        w.set_object(manager, "TheHUD", hud);
+        const auto seen = [&] {
+            MeCameraFade out;
+            me_slow_time_picture(w, manager, out);
+            return out;
+        };
+        CHECK(!seen().tints() && seen().charged == 0);
+        if (!on) {
+            CHECK(!w.get_object(w.get_object(manager, "ReactionTimeEffect"), "Effect"));
+            CHECK(!w.get_object(manager, "MotionBlur"));
+            continue;
+        }
+        // The flash: up in half a second, half a second at its most, down in half a second.
+        CHECK(w.event_parms(manager, "ActivateReactionTimeTeaser", [](Function*, uint8_t*) {}));
+        float most = 0, shown = 0, whole = 0;
+        constexpr float fine = 1.f / 240;  // a phase ends with a frame: at 30 pictures a second each is up to a frame longer
+        for (int i = 0; i < 480; ++i) {
+            me_step_hud_effects(w, hud, fine, fine);
+            const auto now = seen();
+            CHECK(!now.tints());
+            most = std::max(most, now.charged);
+            shown += now.charged > 0 ? fine : 0, whole += now.charged > .99999f ? fine : 0;
+        }
+        std::printf("  flash: most %.3f, shown %.2f s, whole %.2f s\n", most, shown, whole);
+        CHECK_NEAR(most, 1, 1e-4f);
+        CHECK_NEAR(shown, 1.5f, .02f);
+        CHECK_NEAR(whole, .5f, .02f);
+        CHECK_EQ(seen().charged, 0.f);
+        // The slow time: as strong as the time is slow.
+        w.set_bool(manager, "bReactionTimeActivated", true);
+        for (float speed : {.8f, .3f}) {
+            w.set_float(w.world_info(), "TimeDilation", speed);
+            me_step_hud_effects(w, hud, step, step);
+            CHECK_NEAR(seen().scene[0], 1, 1e-6f);
+            CHECK_NEAR(seen().scene[1], 1 + .2f * (1 - speed), 1e-5f);
+            CHECK_NEAR(seen().scene[2], 1 + .75f * (1 - speed), 1e-5f);
+            CHECK_EQ(seen().charged, 0.f);
+        }
+        w.set_float(w.world_info(), "TimeDilation", 1);
+        w.set_bool(manager, "bReactionTimeActivated", false);
+        me_step_hud_effects(w, hud, step, step);
+        CHECK(!seen().tints());
+        // A scene holds the blur in one direction, with the values of chapter 4, then lets it go.
+        CHECK(!me_speed_blur_settings(w, manager).forced);
+        CHECK(w.event_parms(manager, "ActivateForcedMotionBlur", [&](Function* fn, uint8_t* args) {
+            const float amount = 1, way[3] = {10, 128, 10};
+            for (Property* p : fn->own_props) {
+                if (p->pk == PropKind::Float) std::memcpy(args + p->offset, &amount, 4);
+                if (p->pk == PropKind::Struct) std::memcpy(args + p->offset, way, sizeof way);
+            }
+        }));
+        const auto held = me_speed_blur_settings(w, manager);
+        CHECK(held.forced && held.forced_amount == 1 && held.forced_way[0] == 10 && held.forced_way[1] == 128 && held.forced_way[2] == 10);
+        CHECK(w.event_parms(manager, "DeActivateForcedMotionBlur", [](Function*, uint8_t*) {}));
+        CHECK(!me_speed_blur_settings(w, manager).forced);
+        // A long fall: above 2000 units in a second the picture is pulled, half of the way in each second.
+        const auto fall = [&](float down, int frames) {
+            const Vec3 speed{0, 0, down};
+            w.set_vec(pawn, "Velocity", speed);
+            for (int i = 0; i < frames; ++i)
+                CHECK(w.event_parms(manager, "UpdateUncontrolledFalling", [&](Function* fn, uint8_t* args) {
+                    for (Property* p : fn->own_props)
+                        if (p->pk == PropKind::Float) { std::memcpy(args + p->offset, &step, 4); break; }
+                }));
+            return me_over_picture(w, controller).fall;
+        };
+        const float slow = fall(-1500, 5), half = fall(-2500, 30), full = fall(-2500, 60), after = fall(0, 90);
+        std::printf("  fall: slow %.3f, after a second %.3f, after three %.3f, on the ground %.3f\n", slow, half, full, after);
+        CHECK_EQ(slow, 0.f);
+        CHECK_NEAR(half, .5f, .04f);
+        CHECK_NEAR(full, .99f, .01f);
+        CHECK(after < .02f);
+        // The rifle finds its scope in the chain and shows it.
+        CHECK(!me_over_picture(w, controller).scope);
+        if (auto* type = map.rt.linker.find_class("TdSharedContent.TdWeapon_Sniper_BarretM95")) {
+            auto* rifle = map.rt.vm->new_object(type, w.world_info()->outer, names().make("Slow_Rifle"));
+            w.set_object(pawn, "Controller", controller);
+            w.set_object(rifle, "Instigator", pawn);
+            CHECK(w.event_parms(rifle, "InitiateScopeEffect", [](Function*, uint8_t*) {}));
+            auto* effect = w.get_object(rifle, "ScopeEffect");
+            CHECK(effect);
+            std::printf("  scope: the rifle has its effect: %d, shown %d\n", effect != nullptr, me_over_picture(w, controller).scope);
+            w.set_bool(effect, "bShowInGame", true);
+            CHECK(me_over_picture(w, controller).scope);
+            w.set_bool(effect, "bShowInGame", false);
+            CHECK(!me_over_picture(w, controller).scope);
+        } else CHECK(false);
+    }
+}
+
 TEST(me_kismet_graphs_for_the_pc_bench) {
     const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN"), *wish = std::getenv("ME_KISMET_GRAPHS");
     if (!data || !plain || !wish) {
@@ -1011,6 +1139,92 @@ TEST(me_scenes_move_components_materials_and_particles) {
         std::printf("    %s: %d lights, %d scalars, %d vectors, %d particles, %d wrong\n", name.c_str(), lights, scalars, vectors, particles, wrong);
         CHECK_EQ(wrong, 0);
         CHECK(lights >= want.lights && scalars >= want.scalars && vectors >= want.vectors && particles >= want.particles);
+    }
+}
+
+// What the renderer gets of the lamps that a scene switches, moves or fades, against the actors read by name.
+TEST(me_scene_lamps_follow_their_scenes) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    const struct { const char* map; bool fades, moves; } maps[] = {
+        {"Subway_Train_Spt", true, true}, {"Subway_FanP_Spt", true, false}, {"Stormdrain_boss_Slc_spt", false, false},
+        {"Boat_Deck_Spt", true, false}, {"Scraper_Heli_Spt", true, false}};  // the flash of a barrel, the helicopter on the roof
+    for (const auto& want : maps) {
+        const std::string name = want.map;
+        if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/" + name + ".upk")) {
+            amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN with %s", name.c_str());
+            return;
+        }
+        Map map(name, data, plain);
+        auto& w = *map.world;
+        auto& k = *w.kismet();
+        auto& lk = map.rt.linker;
+        MeNativeState state;
+        map.rt.vm->me_state = &state;
+        std::string why;
+        CHECK(k.initialize({name}, &why));
+        std::vector<Object*> actors, scenes;
+        for (auto* a : w.actors())
+            if (a->is_a(lk.find_class("Engine.PointLightMovable")) || a->is_a(lk.find_class("Engine.SpotLightMovable"))) actors.push_back(a);
+        for (auto* o : lk.objects())
+            if (o && o->props && o->package && o->package->name() == name && o->is_a(lk.find_class("Engine.SeqAct_Interp"))) scenes.push_back(o);
+        CHECK(!actors.empty());
+        int wrong = 0;
+        size_t most = 0;
+        std::map<Object*, std::set<float>> strengths, places;
+        const auto look = [&] {
+            state.scene_lamps.update(w);
+            const auto& live = state.scene_lamps.live();
+            size_t next = 0;
+            for (auto* a : actors) {
+                auto* c = w.get_object(a, "LightComponent");
+                const float brightness = w.get_float(c, "Brightness"), radius = w.get_float(c, "Radius");
+                const auto colour = apt::property(c, "LightColor");
+                const uint8_t rgb[] = {colour.field("R").as<uint8_t>(PropKind::Byte), colour.field("G").as<uint8_t>(PropKind::Byte),
+                                       colour.field("B").as<uint8_t>(PropKind::Byte)};
+                if (!w.get_bool(c, "bEnabled") || brightness <= 0 || radius <= 0 || !(rgb[0] | rgb[1] | rgb[2])) continue;
+                if (next == live.size()) { ++wrong; continue; }
+                const auto& l = live[next++];
+                const Vec3 at = w.get_vec(a, "Location");
+                wrong += l.origin.x != at.x || l.origin.y != at.y || l.origin.z != at.z || l.radius != radius ||
+                         l.falloff != w.get_float(c, "FalloffExponent");
+                for (int i = 0; i < 3; ++i) {
+                    const float want = std::pow(rgb[i] / 255.f, 2.2f) * brightness;
+                    wrong += std::abs(l.color[size_t(i)] - want) > 1e-5f * want;
+                }
+                const bool spot = a->is_a(lk.find_class("Engine.SpotLightMovable"));
+                wrong += spot != (l.kind == me::PlacedLight::Kind::Spot) || !l.channels;
+                if (spot) wrong += std::abs(l.outer - std::cos(std::min(w.get_float(c, "OuterConeAngle"), 89.f) * 3.14159265f / 180)) > 1e-6f;
+                strengths[a].insert(brightness);
+                places[a].insert(at.x + at.y + at.z);
+            }
+            wrong += next != live.size();
+            most = std::max(most, live.size());
+        };
+        look();
+        // An explosion is switched on by its script, then its scene makes it grow.
+        for (auto* o : lk.objects())
+            if (o && o->props && o->package && o->package->name() == name && o->is_a(lk.find_class("Engine.SeqAct_Toggle"))) k.activate_input(o, 0);
+        k.tick(1.f / 30);
+        look();
+        for (auto* scene : scenes) {
+            w.set_bool(scene, "bLooping", false);
+            CHECK(k.activate_input(scene, 0));
+            for (int step = 0; step < 60; ++step) {
+                k.tick(1.f / 30);
+                look();
+            }
+        }
+        const auto changed = [](const auto& seen) {
+            return std::count_if(seen.begin(), seen.end(), [](const auto& s) { return s.second.size() > 1; });
+        };
+        std::printf("    %s: %zu placed, %zu on at once, %td change strength, %td move, %d wrong\n", name.c_str(), actors.size(),
+                    most, changed(strengths), changed(places), wrong);
+        CHECK_EQ(wrong, 0);
+        CHECK_EQ(state.scene_lamps.placed(), actors.size());
+        CHECK(most > 0);
+        CHECK(!want.fades || changed(strengths) > 0);
+        CHECK(!want.moves || changed(places) > 0);
+        map.rt.vm->me_state = nullptr;
     }
 }
 

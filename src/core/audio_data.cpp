@@ -1436,6 +1436,7 @@ void AudioGroups::load(const Object* device) {
         const auto props = row.field("Properties");
         local[i] = props.field("Volume").as<float>(PropKind::Float, 1.f);
         max_distance[i] = props.field("MaxUpdateDistance").as<float>(PropKind::Float);
+        if (props.field("bNoReverb").flag()) dry |= 1u << i;
     }
     // 0xb6db90 -> 0xb6b208 recursively multiplies child by parent.
     for (int i = 1; i <= count; ++i) {

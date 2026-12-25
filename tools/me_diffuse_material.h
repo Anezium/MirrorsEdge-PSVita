@@ -219,9 +219,10 @@ struct Node {
     int width = 1;
     unsigned streams = 0;
     bool clamp_u = false, clamp_v = false;
+    bool nearest = false;  // the texture is not filtered: one texel, one tile
     bool operator==(const Node& n) const {
         return op == n.op && a == n.a && b == n.b && c == n.c && value == n.value && width == n.width &&
-               streams == n.streams && clamp_u == n.clamp_u && clamp_v == n.clamp_v;
+               streams == n.streams && clamp_u == n.clamp_u && clamp_v == n.clamp_v && nearest == n.nearest;
     }
 };
 
@@ -250,6 +251,8 @@ struct Program {
     std::map<std::string,float> scalars;  // authored value of each scalar parameter, lower-case
     bool runner = false;                  // reads the strength of Runner Vision
     bool fades = false;                   // reads the distance to the eye, taken from the settings
+    bool timed = false;                   // reads the time, taken from the settings
+    Object* film = nullptr;               // the TextureMovie that it shows
     std::string trace, error;
 
     int emit(Node n) {
@@ -332,6 +335,11 @@ struct Program {
                 const auto& p = images.at(n.b);
                 float u = n.clamp_u ? a[0] : a[0]-std::floor(a[0]);
                 float v = n.clamp_v ? a[1] : a[1]-std::floor(a[1]);
+                if (n.nearest) {
+                    const int x = std::clamp(int(std::floor(u*p.w)),0,p.w-1), y = std::clamp(int(std::floor(v*p.h)),0,p.h-1);
+                    for (int k = 0; k < 4; ++k) out[k] = p.at(x,y,k);
+                    continue;
+                }
                 for (int k = 0; k < 4; ++k)
                     out[k] = p.sample(u,v,k,n.clamp_u,n.clamp_v);
                 continue;
@@ -398,6 +406,8 @@ struct Settings {
     bool keep_dark = false;               // keep a glow that is black in this look
     std::optional<float> depth;           // the distance to the eye, for a graph that reads it
     std::function<TextureData(Object*)> load;  // with it, reflections and highlights take the values of their pictures
+    std::function<bool(Object*)> film;  // true for a TextureMovie whose pictures the cook has
+    float time = 0;                     // of a screen that changes its picture with the time
 };
 
 // What stands for a reflection, which has no direction in a baked image. The sky and the city are the mean of that cube
@@ -577,6 +587,21 @@ struct Compiler {
             return p.emit({Op::Fade,pin(e,"Alpha",1),pin(e,"Bias",number(e,"Bias")),0,{number(e,"BiasScale",1)}});
         if (settings.still && type == "Panner")
             return inputs.pin(e,"Coordinate") ? pin(e,"Coordinate") : p.emit({Op::Coord,0,0,0,{1,1}});
+        if (settings.still && type == "Rotator") {
+            // It stands at the angle of time 0, or of its own clock when that is a number (the shadow of the fan in the subway).
+            const int at = inputs.pin(e,"Coordinate") ? pin(e,"Coordinate") : p.emit({Op::Coord,0,0,0,{1,1}});
+            const auto clock = inputs.pin(e,"Time") ? number_of(pin(e,"Time")) : std::optional<float>(0);
+            if (clock) {
+                const float angle = *clock * number(e,"Speed",.25f);
+                if (angle == 0) return at;
+                const auto pair = [&](float x, float y) { return p.emit({Op::Constant,0,0,0,{x,y,0,0},2}); };
+                const int centre = pair(number(e,"CenterX",.5f),number(e,"CenterY",.5f));
+                const int from = p.emit({Op::Subtract,at,centre});
+                const int x = p.emit({Op::Dot,from,pair(std::cos(angle),-std::sin(angle))});
+                const int y = p.emit({Op::Dot,from,pair(std::sin(angle),std::cos(angle))});
+                return p.emit({Op::Add,p.emit({Op::Append,x,y}),centre});
+            }
+        }
         if (live && type == "Panner")
             return p.emit({Op::Pan,inputs.pin(e,"Coordinate") ? pin(e,"Coordinate") : p.emit({Op::Coord,0,0,0,{1,1}}),
                            0,0,{number(e,"SpeedX"),number(e,"SpeedY")}});
@@ -614,23 +639,28 @@ struct Compiler {
                 p.reflection = true;
                 return p.emit({Op::Cube,0,0,0,settings.load ? mean_reflection(t,settings.load) : reflected_light(t->path()),4});
             }
-            if (!is_level_texture(t)) throw std::runtime_error("non-2D texture");
+            const bool film = settings.film && settings.film(t);
+            if (film) {
+                if (p.film && p.film != t) throw std::runtime_error("two films");
+                p.film = t;
+            } else if (!is_level_texture(t)) throw std::runtime_error("non-2D texture");
             int uv = inputs.pin(e,"Coordinates") ? pin(e,"Coordinates") :
                 p.emit({Op::Coord,0,0,0,{1,1}});
             auto it = std::find(p.textures.begin(),p.textures.end(),t);
             int i = int(it-p.textures.begin());
             if (it == p.textures.end()) p.textures.push_back(t);
-            auto clamps = [&](const char* axis) {
+            auto is = [&](const char* axis, const char* mode) {
                 auto* prop = t->cls->find_prop(names().make(axis));
                 if (!prop || prop->pk != PropKind::Byte || !prop->ref ||
                     prop->ref->kind != ObjKind::Enum || !t->props) return false;
                 const auto& modes = static_cast<const Enum*>(prop->ref)->values;
                 const auto index = t->props[prop->offset];
-                return index < modes.size() && modes[index] == names().make("TA_Clamp");
+                return index < modes.size() && modes[index] == names().make(mode);
             };
             Node sample{Op::Sample,uv,i};
-            sample.clamp_u = clamps("AddressX");
-            sample.clamp_v = clamps("AddressY");
+            sample.clamp_u = is("AddressX","TA_Clamp");
+            sample.clamp_v = is("AddressY","TA_Clamp");
+            sample.nearest = is("Filter","TF_Nearest");
             return p.emit(sample);
         }
         if (runner_strength(e)) {
@@ -663,8 +693,9 @@ struct Compiler {
             return p.emit({Op::Lerp,a,b,pin(e,"Alpha",.5f)});
         }
         if (type == "Time" && !live && is_screen()) {
-            trace << "=0";
-            return p.constant(0);
+            trace << '=' << settings.time;
+            p.timed = true;
+            return p.constant(settings.time);
         }
         if ((type == "Sine" || type == "Cosine") && !live && is_screen()) {
             // Nothing else than the time may move it: a wave over the surface is not one picture.
@@ -899,10 +930,11 @@ inline Streams vertex_uv(const RenderMesh& mesh, unsigned i) {
     return result;
 }
 
-// Rasterize in the non-overlapping lightmap chart. Other UVs are attributes,
+// Rasterize in the non-overlapping lightmap chart, or in a window of it: `origin` and `size`. Other UVs are attributes,
 // never substituted for each other. Extend chart edges into the padding.
 inline std::vector<Streams> chart(const RenderMesh& mesh, unsigned first, unsigned count,
-                                  int channel, int w, int h, std::vector<Vec>* colors = nullptr) {
+                                  int channel, int w, int h, std::vector<Vec>* colors = nullptr,
+                                  UV origin = {0,0}, UV size = {1,1}, bool window = false) {
     if (channel < 0 || channel >= 4 || w <= 0 || h <= 0 ||
         w > std::numeric_limits<int>::max()/h || count%3 ||
         first > mesh.indices.size() || count > mesh.indices.size()-first) return {};
@@ -913,8 +945,10 @@ inline std::vector<Streams> chart(const RenderMesh& mesh, unsigned first, unsign
             (mesh.num_tex_coords >= 4 && i >= mesh.more_uvs[1].size()) ||
             (colors && i >= mesh.vertex_colors.size())) return {};
         const auto uv = vertex_uv(mesh,i);
-        for (auto x : uv[channel])
-            if (!std::isfinite(x) || x < -1e-4f || x > 1.f+1e-4f) return {};
+        for (int k=0;k<2;++k) {
+            const float x = (uv[channel][k]-origin[k])/size[k];
+            if (!std::isfinite(x) || (!window && (x < -1e-4f || x > 1.f+1e-4f))) return {};
+        }
     }
     std::vector<Streams> table(w*h);
     if (colors) colors->resize(w*h);
@@ -925,6 +959,7 @@ inline std::vector<Streams> chart(const RenderMesh& mesh, unsigned first, unsign
         const auto b = vertex_uv(mesh,mesh.indices.at(j+1));
         const auto c = vertex_uv(mesh,mesh.indices.at(j+2));
         auto u = a[channel], v = b[channel], t = c[channel];
+        for (auto* corner : {&u,&v,&t}) for (int k=0;k<2;++k) (*corner)[k] = ((*corner)[k]-origin[k])/size[k];
         float dx = v[0]-u[0], dy = v[1]-u[1], ex = t[0]-u[0], ey = t[1]-u[1];
         float det = dx*ey-dy*ex;
         if (std::abs(det) < 1e-12f) continue;
@@ -937,6 +972,7 @@ inline std::vector<Streams> chart(const RenderMesh& mesh, unsigned first, unsign
             float f=(s*ey-r*ex)/det, g=(dx*r-dy*s)/det;
             if (f < -1e-6f || g < -1e-6f || f+g > 1.f+1e-6f) continue;
             int id=y*w+x;
+            if (window && filled[id]) continue;  // on the edge of two pieces that touch in the chart
             auto assign = [&](float& dest, float value) {
                 if (!std::isfinite(value) || (filled[id] && std::abs(dest-value)>1e-4f)) return false;
                 dest=value;
@@ -1256,7 +1292,7 @@ inline std::optional<DepthGain> depth_gain(const Program& p) {
 // under a middling light, and everywhere when E has the hue of D.
 // `least` is an emission that another look of the same surface needs: they share the light map.
 inline float fit_emission(std::vector<float>& base, const std::vector<float>& glow, bool shaded, float least = 0,
-                          float light = .5f) {
+                          float light = .5f, bool exact = false) {
     constexpr float most = 8;
     float d=0, e=0, peak=0;
     for (size_t i=0;i<base.size();++i) {
@@ -1269,7 +1305,7 @@ inline float fit_emission(std::vector<float>& base, const std::vector<float>& gl
         // Keep the base bright enough for BC1, and at most one.
         amount=std::min(e/std::max(d,1e-3f),(d*light+e)/.1f-light);
         amount=std::ceil(std::clamp(std::max(amount,peak-light),0.f,most)*16)/16;
-        amount=std::max(amount,least);
+        amount=exact ? least : std::max(amount,least);  // the pictures of a film share it
     }
     for (size_t i=0;i<base.size();++i)
         base[i]=shaded ? (base[i]*light+glow[i])/(light+amount) : base[i]+glow[i];
@@ -1299,7 +1335,7 @@ template<class Load>
 Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh = nullptr,
             unsigned first = 0, unsigned count = 0, Vec factor = scalar(1), bool vertex_lit = false,
             bool shaded = true, float least_emission = 0, float light = .5f, std::vector<float>* linear = nullptr,
-            Headroom headroom = Headroom::None) {
+            Headroom headroom = Headroom::None, bool exact_emission = false) {
     Result out;
     Program p = source;
     if (!p.complete() || (p.color < 0 && p.alpha < 0)) return out;
@@ -1458,7 +1494,7 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
         }
     }
     if (p.glow >= 0) {
-        out.emission=fit_emission(rgb,glow,shaded,least_emission,light);
+        out.emission=fit_emission(rgb,glow,shaded,least_emission,light,exact_emission);
         std::copy_n(rgb.begin(),3,out.solid.begin());
         for (auto& c : rgb) c=std::min(c,1.f);
     } else if (headroom != Headroom::None) {

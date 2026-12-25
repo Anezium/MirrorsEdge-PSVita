@@ -10,8 +10,8 @@ class Linker; class World; class StreamingState; struct Object;
 struct SceneBinding {
     std::string actor, component, level;
     float baked_actor[16] = {};
-    // A body: a mesh that Kismet can give to actors of the level (SeqAct_SetStaticMesh). It is cooked once,
-    // where one of them stands. `actor` is this mark and `component` the path of the mesh.
+    // A body: a mesh that Kismet can give to actors of the level (SeqAct_SetStaticMesh), or that a factory of the level
+    // makes a loose piece of. It is cooked once, where one of them stands or is made. `actor` is this mark and `component` the path of the mesh.
     static constexpr const char* any_actor = "*";
     bool body() const { return actor == any_actor; }
     // All that stands still in a level that arrives after its zone is drawn, for example a backdrop. `actor` is this mark

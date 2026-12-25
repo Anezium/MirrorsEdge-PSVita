@@ -1005,7 +1005,7 @@ TEST(me_material_states_follow_the_parameters_and_the_paint) {
     amr::MeMaterialParams params;
     size_t shown = 1;
     auto capture = [&] {
-        states.capture(params, [&](size_t slot, size_t now) { CHECK_EQ(slot, 1u); shown = now; });
+        states.capture(params, 0, [&](size_t slot, size_t now) { CHECK_EQ(slot, 1u); shown = now; });
         return shown;
     };
     CHECK_EQ(capture(), 1u);

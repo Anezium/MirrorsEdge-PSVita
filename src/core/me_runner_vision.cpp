@@ -141,6 +141,12 @@ float MeRunnerVision::strength(int index) const {
     return size_t(index) < entries_.size() ? entries_[size_t(index)].strength : 0.f;
 }
 
+float MeRunnerVision::strength_of(const Object* actor) const {
+    for (const auto& e : entries_)
+        if (e.actor == actor) return e.strength;
+    return 0.f;
+}
+
 void MeRunnerVision::update(World& w, float dt) {
     if (dirty_) refresh(w);
     if (!controller_ || entries_.empty()) return;

@@ -148,6 +148,14 @@ public:
                    const std::function<void(const CollisionGeometry::WorldHull&)>& visit) const {
         for (const auto& e : levels_) e.geometry->each_hull(lo, hi, query, visit);
     }
+    bool mesh_faces(const Object* component, const Vec3& lo, const Vec3& hi, const CollisionGeometry::FaceVisit& visit) const override {
+        for (const auto& e : levels_) if (e.geometry->mesh_faces(component, lo, hi, visit)) return true;
+        return false;
+    }
+    bool bsp_faces(const Vec3& from, const Vec3& to, const CollisionGeometry::FaceVisit& visit) const override {
+        for (const auto& e : levels_) if (e.geometry->bsp_faces(from, to, visit)) return true;
+        return false;
+    }
     const CollisionGeometry* level(const std::string&) const;
     size_t size() const { return levels_.size(); }
     size_t fallbacks() const { return fallbacks_; }
