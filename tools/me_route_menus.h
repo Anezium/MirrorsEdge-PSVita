@@ -116,7 +116,12 @@ public:
             };
             press(Pad::Start);
             heap(top().c_str(), frame), drawn(*menus, top(), frame);
-            if (!menus->paused()) throw std::runtime_error("the pause did not open");
+            if (!menus->paused()) {
+                // A film may refuse it. With ME_ROUTE_PAUSE_REFUSED the route says so and goes on.
+                if (!std::getenv("ME_ROUTE_PAUSE_REFUSED")) throw std::runtime_error("the pause did not open");
+                std::printf("pause\t%d\trefused\t0\n", frame);
+                return frame == stops.back();
+            }
             press(Pad::Down), press(Pad::Cross);
             heap(top().c_str(), frame), drawn(*menus, top(), frame);
             for (int page = 0; page < 4; ++page) {
