@@ -58,6 +58,8 @@ inline bool me_edge_push_stops_grab = true;
 // forward_hint.flag: a stick that the bindings of the PC read as "forward" is "forward" for her moves too. Read when the
 // natives are registered. Off: docs/engine/rule-forward-hint-of-the-stick.md.
 inline bool me_forward_hint = false;
+// The word slide_ours in forward_hint.flag: a slide keeps the steering of the port.
+inline bool me_forward_hint_slide_ours = false;
 void me_advance_coil(World& world, Object* pawn, Object* move, float dt);
 void me_tick_bot_move(World& world, Object* pawn, float dt);
 void me_prepare_bot_path(World& world, Object* bot, Object* pawn, Object* spec, Object* goal);

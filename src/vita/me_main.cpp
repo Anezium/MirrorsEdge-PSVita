@@ -1321,7 +1321,12 @@ int main() {
         amr::near_focus = sceIoGetstat(AMR_VITA_DATA_ROOT "/near_focus.flag", &mode_stat) == 0;
         std::fprintf(file, "ME hit_pictures=%d near_focus=%d\n", amr::hit_pictures, amr::near_focus);
         amr::me_forward_hint = sceIoGetstat(AMR_VITA_DATA_ROOT "/forward_hint.flag", &mode_stat) == 0;
-        std::fprintf(file, "ME forward_hint=%d\n", amr::me_forward_hint);
+        if (FILE* flag = amr::me_forward_hint ? std::fopen(AMR_VITA_DATA_ROOT "/forward_hint.flag", "r") : nullptr) {
+            char word[16]{};
+            amr::me_forward_hint_slide_ours = std::fscanf(flag, "%15s", word) == 1 && std::strcmp(word, "slide_ours") == 0;
+            std::fclose(flag);
+        }
+        std::fprintf(file, "ME forward_hint=%d slide_ours=%d\n", amr::me_forward_hint, amr::me_forward_hint_slide_ours);
         amr::vita::keep_depth = sceIoGetstat(AMR_VITA_DATA_ROOT "/keep_depth.flag", &mode_stat) == 0;
         std::fprintf(file, "ME keep_depth=%d\n", amr::vita::keep_depth);
         amr::white_fades_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/white_fades_off.flag", &mode_stat) == 0;
