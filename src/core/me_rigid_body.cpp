@@ -366,6 +366,7 @@ void MeRigidBodies::remove(const Object* actor) {
 }
 
 void MeRigidBodies::remove(const ObjectSet& unloaded) {
+    moved_.clear();
     const auto gone = [&](Object* component) {
         const auto it = bodies_.find(component);
         return it == bodies_.end() || unloaded.count(component) || unloaded.count(it->second.actor);
@@ -566,7 +567,18 @@ void MeRigidBodies::touch(Member& member) {
 void MeRigidBodies::look(Member& member, float h) {
     member.planes.clear();
     if (!member.collides) return;
-    if (member.entry->prop) return touch(member);
+    if (member.entry->prop) touch(member);
+    else look_ahead(member, h);
+    // The surface of a mover pushes with the way that its place in this tick took.
+    for (auto& p : member.planes)
+        for (const auto& m : moved_) {
+            if (m.actor != p.actor) continue;
+            const Vec3 at = mul(p.at, kUnits), was = add(m.was, quat_rotate(m.back, sub(at, m.now)));
+            p.speed = mul(sub(at, was), 1.f / (kUnits * tick_seconds_));
+        }
+}
+
+void MeRigidBodies::look_ahead(Member& member, float h) {
     const auto& body = member.entry->body;
     const Vec3 from = mul(body.position, kUnits);
     const float speed = length(body.velocity);
@@ -612,6 +624,11 @@ void MeRigidBodies::near_props(World& w, float dt) {
     }
 }
 
+static MeBodyShape shape_at(const MeRigidBodies::Body& body, const MeRigidBodies::Body::Shape& s) {
+    const auto turn = [&](Vec3 v) { return quat_rotate(body.rotation, v); };
+    return {add(body.position, turn(s.center)), turn(s.x), turn(s.y), turn(s.z), s.radius};
+}
+
 // Each of the two takes the channel of the other, 0x00f8c6b0.
 static bool channels_agree(World& w, Object* one, Object* other) {
     const auto takes = [&](Object* a, Object* b) {
@@ -621,6 +638,52 @@ static bool channels_agree(World& w, Object* one, Object* other) {
         return channel < 32 && (mask >> channel & 1);
     };
     return takes(one, other) && takes(other, one);
+}
+
+void MeRigidBodies::moved(Object* actor, Vec3 at, const Rot3& rotation) {
+    for (const auto& m : moved_)
+        if (m.actor == actor) return;  // a loop moves its actor twice in one tick
+    moved_.push_back({actor, at, quat_normalize(quat_from_rot(rotation)), {}, {}});
+}
+
+// What sleeps where a mover goes wakes.
+void MeRigidBodies::wake_by_movers(World& w) {
+    const auto still = [&](Moved& m) {
+        if (!w.is_live(m.actor)) return true;
+        m.now = w.get_vec(m.actor, "Location");
+        const Quat now = quat_normalize(quat_from_rot(w.get_rot(m.actor, "Rotation")));
+        m.back = quat_mul(m.turn, inverse(now));
+        const Vec3 d = sub(m.now, m.was);
+        return dot(d, d) < 1e-8f && std::fabs(m.back.w) > .9999999f;
+    };
+    moved_.erase(std::remove_if(moved_.begin(), moved_.end(), still), moved_.end());
+    if (moved_.empty()) return;
+    struct Sleeper { Object *actor, *component; Vec3 at; };
+    std::vector<Sleeper> sleepers;
+    size_t cursor = 0;
+    const auto* prop = w.linker().find_class("Engine.KActor");
+    while (auto* actor = prop ? w.next_actor_of_class(prop, &cursor) : nullptr)
+        if (w.get_byte(actor, "Physics") == 10) sleepers.push_back({actor, nullptr, w.get_vec(actor, "Location")});
+    for (const auto& m : moved_) {
+        const auto shape = actor_shape(w, m.actor);
+        if (!shape.valid() || !shape.component || !w.get_bool(shape.component, "BlockRigidBody")) continue;
+        const Vec3 half = shape.half_extent;
+        for (auto& s : sleepers) {
+            constexpr float kFar = 500;  // no loose prop of the game reaches farther from its place
+            const Vec3 d = sub(s.at, shape.location);
+            if (std::fabs(d.x) > half.x + kFar || std::fabs(d.y) > half.y + kFar || std::fabs(d.z) > half.z + kFar) continue;
+            if (!s.component) s.component = w.get_object(s.actor, "StaticMeshComponent");
+            if (!s.component || !w.get_bool(s.component, "BlockRigidBody") || !channels_agree(w, s.component, shape.component)) continue;
+            const bool had = find(s.component);
+            const auto* body = of(w, s.component, s.actor);
+            if (!body || !body->asleep) continue;
+            const float k = 1.f / kUnits;
+            const MeBodyShape box{mul(shape.location, k), {half.x * k, 0, 0}, {0, half.y * k, 0}, {0, 0, half.z * k}, 0};
+            MeShapeContact found[kMeShapeContacts];
+            if (std::any_of(body->shapes.begin(), body->shapes.end(), [&](const Body::Shape& one) { return me_shape_contacts(shape_at(*body, one), box, found) > 0; })) wake(s.component);
+            else if (!had) leave(s.component);
+        }
+    }
 }
 
 // Puts a body in the group of this tick.
@@ -678,15 +741,12 @@ void MeRigidBodies::meet(Member& one, Member& other, float h) {
     if (a.asleep && b.asleep) return;
     const Vec3 between = sub(a.position, b.position);
     if (dot(between, between) > (a.reach + b.reach) * (a.reach + b.reach)) return;
-    const auto world_shape = [](const Body& body, const Body::Shape& s) {
-        return MeBodyShape{add(body.position, quat_rotate(body.rotation, s.center)), quat_rotate(body.rotation, s.x), quat_rotate(body.rotation, s.y), quat_rotate(body.rotation, s.z), s.radius};
-    };
     for (const auto& s : a.shapes) {
-        const auto first = world_shape(a, s);
+        const auto first = shape_at(a, s);
         for (const auto& t : b.shapes) {
             ++pair_tests_;
             MeShapeContact found[kMeShapeContacts];
-            const int count = me_shape_contacts(first, world_shape(b, t), found);
+            const int count = me_shape_contacts(first, shape_at(b, t), found);
             for (int i = 0; i < count; ++i) {
                 Pair p;
                 p.one = &one;
@@ -849,7 +909,10 @@ void MeRigidBodies::drive(World& w, const std::vector<MeForceField>& fields) {
 
 void MeRigidBodies::step(World& w, float dt) {
     rays_ = pair_tests_ = 0;
-    if (awake_.empty() || !(dt > 0)) return;
+    if (!(dt > 0)) return;
+    tick_seconds_ = dt;
+    if (!moved_.empty()) wake_by_movers(w);
+    if (awake_.empty()) return moved_.clear();
     dt = std::min(dt, .3333f);
     const int steps = std::clamp(int(std::ceil(dt / kStep)), 1, 5);
     ++tick_;
@@ -908,6 +971,7 @@ void MeRigidBodies::step(World& w, float dt) {
         return !entry.listed;
     };
     awake_.erase(std::remove_if(awake_.begin(), awake_.end(), rests), awake_.end());
+    moved_.clear();
 }
 
 // 0x00ea6840, called for each contact after the scene (0x00ac1b00). The level does not move, so its speed is zero.

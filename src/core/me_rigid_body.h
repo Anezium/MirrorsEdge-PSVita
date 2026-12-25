@@ -94,6 +94,8 @@ public:
     // The fields push the bodies that stand in them, and wake them (0x00d45fa0, 0x00d45220). A prop of the
     // level that a field reaches gets its body here.
     void drive(World& world, const std::vector<struct MeForceField>& fields);
+    // An actor that a track moved pushes what is loose, 0x00d46230. The pose is the one before the move.
+    void moved(Object* actor, Vec3 at, const Rot3& rotation);
     void step(World& world, float dt);
     bool drives(World& world, const Object* actor);
     // Whether something here moves this actor of physics 10.
@@ -149,7 +151,9 @@ private:
     void report(World& world, Object* component, const Touch& touch);
     void touch(Member& member);
     void look(Member& member, float h);
+    void look_ahead(Member& member, float h);
     void near_props(World& world, float dt);
+    void wake_by_movers(World& world);
     void join(World& world, Object* component, Entry& entry);
     void gather(World& world, Object* component, Entry& entry, float dt);
     void meet(Member& one, Member& other, float h);
@@ -159,6 +163,15 @@ private:
     std::vector<Object*> awake_, order_;
     std::vector<std::unique_ptr<Member>> group_;  // the first `members_`; the rest are kept for later ticks
     size_t members_ = 0;
+    struct Moved {
+        Object* actor = nullptr;
+        Vec3 was{};
+        Quat turn{};             // before the move
+        Vec3 now{};              // read at the start of the step
+        Quat back{};             // from the axes of now to those of before
+    };
+    std::vector<Moved> moved_;   // in this tick
+    float tick_seconds_ = 0;
     std::vector<Pair> pairs_;
     size_t rays_ = 0, pair_tests_ = 0;
     uint32_t tick_ = 0;

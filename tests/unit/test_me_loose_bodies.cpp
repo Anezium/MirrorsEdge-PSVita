@@ -8,6 +8,7 @@
 #include <functional>
 
 #include "core/animtree.h"
+#include "core/me_body_pairs.h"
 #include "core/me_factories.h"
 #include "core/me_force_field.h"
 #include "core/me_level_factories.h"
@@ -904,4 +905,116 @@ TEST(me_actors_that_need_physx_are_shut_down) {
     }
     std::printf("    %d shut down, %d of the group that nothing reaches, %d of the other group, %d fields still on at the start\n", shut, still, stay, pushing);
     CHECK(shut > 0 && still > 0 && stay > 0 && pushing > 0);
+}
+
+// Two shapes that touch: where, which way, how deep. The answers are known by hand.
+TEST(me_body_pairs_find_where_two_shapes_touch) {
+    MeShapeContact c[kMeShapeContacts];
+    const MeBodyShape low{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, .5f}, 0};
+    MeBodyShape high{{.5f, 0, .9f}, {1, 0, 0}, {0, 1, 0}, {0, 0, .5f}, 0};
+    CHECK_EQ(me_shape_contacts(high, low, c), 4);
+    for (int i = 0; i < 4; ++i) {
+        CHECK_NEAR(c[i].normal.z, 1.f, 1e-6f);
+        CHECK_NEAR(c[i].depth, .1f, 1e-5f);
+        CHECK_NEAR(c[i].at.z, .45f, 1e-5f);
+        CHECK(c[i].at.x > -.51f && c[i].at.x < 1.01f);
+    }
+    CHECK_EQ(me_shape_contacts(low, high, c), 4);
+    CHECK_NEAR(c[0].normal.z, -1.f, 1e-6f);
+    high.center.z = 1.01f;
+    CHECK_EQ(me_shape_contacts(high, low, c), 0);
+    // An edge across an edge: two bars, turned a quarter and standing on their edges.
+    const float r = std::sqrt(.5f) * .1f;
+    const MeBodyShape bar{{0, 0, 0}, {1, 0, 0}, {0, r, r}, {0, -r, r}, 0}, across{{0, 0, .27f}, {0, 1, 0}, {r, 0, r}, {-r, 0, r}, 0};
+    CHECK_EQ(me_shape_contacts(across, bar, c), 1);
+    CHECK_NEAR(c[0].normal.z, 1.f, 1e-5f);
+    CHECK_NEAR(c[0].depth, 4 * r - .27f, 1e-5f);
+    CHECK_NEAR(c[0].at.x, 0.f, 1e-5f);
+    // A ball beside a box, over a box, and two balls.
+    const MeBodyShape ball{{1.2f, 0, 0}, {}, {}, {}, .25f};
+    CHECK_EQ(me_shape_contacts(ball, low, c), 1);
+    CHECK_NEAR(c[0].normal.x, 1.f, 1e-6f);
+    CHECK_NEAR(c[0].depth, .05f, 1e-5f);
+    CHECK_EQ(me_shape_contacts(low, ball, c), 1);
+    CHECK_NEAR(c[0].normal.x, -1.f, 1e-6f);
+    CHECK_EQ(me_shape_contacts(ball, MeBodyShape{{1.6f, 0, 0}, {}, {}, {}, .25f}, c), 1);
+    CHECK_NEAR(c[0].normal.x, -1.f, 1e-6f);
+    CHECK_NEAR(c[0].depth, .1f, 1e-5f);
+    // A capsule that lies on a box touches with its middle and both ends.
+    CHECK_EQ(me_shape_contacts(MeBodyShape{{0, 0, .7f}, {}, {}, {.5f, 0, 0}, .25f}, low, c), 3);
+    for (int i = 0; i < 3; ++i) CHECK_NEAR(c[i].depth, .05f, 1e-5f);
+}
+
+// The pile of the storm drain, recorded on the PC without PhysX hardware (ME_PILE_PC): six blocks, a board and a pole that overlap
+// when they wake. Two blocks are thrown off the roof, the rest settles.
+TEST(me_body_pairs_the_pile_jumps_as_on_the_pc) {
+    const char* recorded = std::getenv("ME_PILE_PC");
+    if (!recorded) return amrtest::skip("requires ME_PILE_PC");
+    if (!has("Stormdrain_boss_Spt") || !has("Stormdrain_boss")) return;
+    struct Row { Vec3 at, speed; bool awake; };
+    std::vector<std::vector<Row>> pc(8);
+    std::ifstream file(recorded);
+    std::string line;
+    std::getline(file, line);
+    while (std::getline(file, line)) {
+        int since = 0, frame = 0, who = -1, rot[3], physics = 0, awake = 0;
+        float time = 0;
+        char mesh[64];
+        Row row{};
+        Vec3 spin{};
+        if (std::sscanf(line.c_str(), "%d\t%d\t%f\tKActor_%d\t%63s\t%f\t%f\t%f\t%d\t%d\t%d\t%f\t%f\t%f\t%f\t%f\t%f\t%d\t%d", &since, &frame, &time, &who, mesh, &row.at.x, &row.at.y, &row.at.z,
+                        &rot[0], &rot[1], &rot[2], &row.speed.x, &row.speed.y, &row.speed.z, &spin.x, &spin.y, &spin.z, &physics, &awake) != 19 || who < 0 || who > 7 || since < 0) continue;
+        row.awake = awake;
+        pc[size_t(who)].push_back(row);
+    }
+    CHECK(pc[7].size() > 100);
+    Loose game("Stormdrain_boss_Spt,Stormdrain_boss");
+    auto& w = game.w;
+    instance_me_meshes(w);
+    std::string why;
+    CHECK(game.ground.geometry.build(w.linker(), {"Stormdrain_boss_Spt", "Stormdrain_boss"}, &why));
+    std::vector<Object*> pile;
+    std::vector<Vec3> start;
+    std::vector<float> top(8, -1e9f), pc_top(8, -1e9f);
+    for (int i = 0; i < 8; ++i) {
+        auto* o = game.placed("Stormdrain_boss_Spt", ("KActor_" + std::to_string(i)).c_str());
+        CHECK(o != nullptr);
+        if (!o) return;
+        pile.push_back(o);
+        start.push_back(w.get_vec(o, "Location"));
+        w.set_byte(o, "Physics", 10);
+    }
+    for (auto* o : pile) {
+        CHECK(game.bodies.of(w, game.part(o), o) != nullptr);
+        game.bodies.wake(game.part(o));
+    }
+    size_t rays = 0, tests = 0, most = 0, most_tests = 0;
+    int ticks = 0;
+    for (; ticks < 200; ++ticks) {
+        game.bodies.step(w, kTick);
+        rays += game.bodies.rays();
+        tests += game.bodies.pair_tests();
+        most = std::max(most, game.bodies.rays());
+        most_tests = std::max(most_tests, game.bodies.pair_tests());
+        for (size_t i = 0; i < 8; ++i) {
+            const Vec3 now = w.get_vec(pile[i], "Location"), v = w.get_vec(pile[i], "Velocity");
+            top[i] = std::max(top[i], now.z);
+            if (size_t(ticks) < pc[i].size()) pc_top[i] = std::max(pc_top[i], pc[i][size_t(ticks)].at.z);
+            if (ticks < 3) {
+                const auto& r = pc[i][size_t(ticks)];
+                std::printf("      tick %d %zu: ours %.1f %.1f %.1f speed %.0f %.0f %.0f | PC %.1f %.1f %.1f speed %.0f %.0f %.0f\n", ticks, i, double(now.x), double(now.y), double(now.z), double(v.x), double(v.y), double(v.z),
+                            double(r.at.x), double(r.at.y), double(r.at.z), double(r.speed.x), double(r.speed.y), double(r.speed.z));
+            }
+        }
+        if (!game.bodies.awake()) break;
+    }
+    int off = 0, pc_off = 0;
+    for (size_t i = 0; i < 8; ++i) {
+        const Vec3 now = w.get_vec(pile[i], "Location");
+        const Vec3 then = pc[i][std::min(pc[i].size() - 1, size_t(ticks))].at;
+        off += now.z < start[i].z - 100;
+        pc_off += then.z < start[i].z - 100;
+        std::printf("      %zu: ours top %.0f end %.0f %.0f %.0f | PC top %.0f end %.0f %.0f %.0f\n", i, double(top[i]), double(now.x), double(now.y), double(now.z), double(pc_top[i]), double(then.x), double(then.y), double(then.z));
+    }
+    std::printf("    %d ticks, awake %zu, rays %zu (most %zu), tests of shapes %zu (most %zu), off the roof %d, PC %d\n", ticks, game.bodies.awake(), rays, most, tests, most_tests, off, pc_off);
 }
