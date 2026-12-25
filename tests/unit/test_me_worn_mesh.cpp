@@ -3,12 +3,15 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <random>
 
 #include "core/actor_collision.h"
 #include "core/collision.h"
 #include "core/level_collision.h"
 #include "core/me_mesh_bodies.h"
+#include "core/me_sp01.h"
+#include "core/me_campaign.h"
 #include "core/movement.h"
 #include "me_one_map.h"
 #include "temp_dir.h"
@@ -104,4 +107,55 @@ TEST(me_worn_mesh_gives_its_collision) {
     CHECK_EQ(train.wrong, 0);
     CHECK_EQ(roof.wrong, 0);
     CHECK_EQ(train.other + roof.other, 0);
+}
+
+// The ride on the roof of the train, chapter 4. The rings of the tunnel run past her, and Kismet gives each one a bar or none at
+// every round. She stands still: a bar that comes by must touch her, and the level takes 20 for it (SeqEvent_Touch, SeqAct_CauseDamage).
+TEST(me_campaign_bars_of_the_tunnel_hurt_her) {
+    const char *data = std::getenv("ME_CAMPAIGN_DATA_ROOT"), *stage = std::getenv("ME_STORY_STAGE"), *table = std::getenv("ME_STORY_TABLE");
+    if (!data || !stage || !table) {
+        amrtest::skip("needs campaign data, ME_STORY_STAGE and ME_STORY_TABLE");
+        return;
+    }
+    const std::filesystem::path root(stage);
+    std::ifstream input(table);
+    campaign::add_chapters(input);
+    auto* spec = campaign::chapter_for_id("SP04");
+    auto* cp = spec ? spec->checkpoint("Train_Ride") : nullptr;
+    if (!cp) throw std::runtime_error("missing checkpoint Train_Ride");
+    sp01::Levels providers;
+    for (size_t i = 0; i < spec->zones.size(); ++i) {
+        const auto dir = root / "sp04" / ("E" + std::to_string(i));
+        providers.push_back(std::filesystem::exists(dir / "collision") ? dir.string() : "");
+    }
+    MeRuntime rt;
+    const auto& levels = spec->zones.at(cp->zone);
+    sp01::boot(rt, data, (root / "plain").string(), levels, "INT");
+    sp01::Session game(rt);
+    game.prepare(levels, root.string(), providers);
+    auto& w = game.scene.world;
+    const auto start = game.start();
+    std::string why = start.error;
+    if (!why.empty() || !game.resume_checkpoint("Train_Ride", why)) throw std::runtime_error(why);
+    auto* her = w.get_object(w.local_player()->controller(), "Pawn");
+    PadSample pad{};
+    pad.dt = 1.f / 30;
+    int hits = 0, others = 0, worn = 0;
+    size_t swaps = 0;
+    for (int frame = 0; frame < 900 && w.is_live(her); ++frame) {
+        const int before = w.get_int(her, "Health");
+        if (!game.tick(pad)) throw std::runtime_error("the ride stopped");
+        const int lost = before - w.get_int(her, "Health");
+        hits += lost == 20;
+        others += lost > 0 && lost != 20;
+        swaps = std::max(swaps, w.mesh_swaps().size());
+        for (const auto& swap : w.mesh_swaps()) {
+            Vec3 lo, hi;
+            worn += w.get_bool(swap.actor, "bCollideActors") && level_collision_world()->component_box(swap.component, &lo, &hi);
+        }
+    }
+    std::printf("    %zu rings changed, solid in %d ticks, %d blows of 20, %d others\n", swaps, worn, hits, others);
+    CHECK(swaps == 4);
+    CHECK(worn > 0);
+    CHECK(hits > 0);
 }
