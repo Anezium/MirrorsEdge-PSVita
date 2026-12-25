@@ -189,7 +189,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 331)
+## Behaviour of the original engine (`rule`, 335)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -208,6 +208,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A hard-attached pawn that blocks actors moves as any other rider](rule-hard-attached-pawn-swept.md) | engine | host-proven | After a film that attaches the player to a mover (`bHardAttach`), a walking player who later stood on another moving floor was no longer carried by it as the PC carries her. |
 | [A level leaves without a script call](rule-level-leaves-without-script.md) | engine | host-proven | A level that left called `Destroyed`, `LostChild`, `Detach` and `BaseChange` for each of its placed actors. |
 | [A level opens and closes the scenes of the menus, and starts and ends with them](rule-interface-in-a-level.md) | engine | host-proven | The scenes ran beside the game. |
+| [A level that finds no room in the display does not end the game](rule-level-without-room.md) | engine | host-proven | The pools of a [level pack](rule-story-level-pack.md) are cut for the sets of levels that were foreseen. |
 | [A lighting channel that is not written comes from the class](rule-inherited-lighting-channels.md) | engine | host-proven | Security cameras, police cars and lift buttons came out black in the shade: no sky light reached them. |
 | [A line meets the hulls and the BSP tree, and triangles keep their own normal](rule-line-meets-solids.md) | engine | host-proven | Lines carry sight, shots and the search for floors and ledges. |
 | [A mesh without simple collision answers with its triangles](rule-mesh-without-simple-collision.md) | engine | host-proven | A floor of the storm drain let every box through, and a glass wall of the lobby let boxes and lines through. |
@@ -306,6 +307,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The pedestrians of the streets and the station walk](rule-pedestrians-walk.md) | engine | host-proven | The people of the station and of the plaza stood still where they were born, without an animation tree. |
 | [The red help and the smoke of a shot go with a thing that moves](rule-follow-a-moving-thing.md) | engine | host-proven | Two things stayed where a moving object was at the start: - the place from which the red help of the runner measures how near she is; - the smoke and dust of a shot on a man, a lift, a door or a car, which hung in the air behind it. |
 | [The rise of a tuck jump is a step like the others](rule-tuck-jump-rise.md) | engine | host-proven | - Under a ceiling, a tuck jump rose a little further than on the PC. |
+| [The room of a beam of light does not depend on the zone that is cooked](rule-beam-room-of-the-chapter.md) | engine | host-proven | The level pack of SP02 stopped with "E1 changed Stormdrain_All-std_Slc_Lgts". |
 | [The sine table of rotations is the one of the PC](rule-sine-table.md) | engine | host-proven | Every rotation reads a table of 16,384 sines. |
 | [The stores behind the menus answer as the PC stores do](rule-interface-stores.md) | engine | host-proven | The widgets name what they show with a text such as `<Store:list;2.field>`. |
 | [The turn of a clip turns the policeman who plays it](rule-clip-turns-policeman.md) | engine | host-proven | Two of the three guards who come out of the lift of the Office kept the heading of the lift. |
@@ -339,6 +341,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A taser tears the picture with two layers of clouds in the last pass](rule-taser-tears-the-picture.md) | engine-in-game-file | host-proven | A taser or an electric fence hurts Faith. |
 | [A trace without the Pawns flag does not see pawns](rule-trace-pawns-flag.md) | engine-in-game-file | host-proven | Flight, the lift button. |
 | [A vault keeps its speed at any frame rate](rule-a-vault-keeps-its-speed.md) | engine-in-game-file | host-proven | Faith vaults the rail at the end of the planks in the tutorial and drops straight down behind it. |
+| [A zone comes although the game destroyed one of its movers](rule-zone-without-a-destroyed-mover.md) | engine-in-game-file | host-proven | If the game destroys a mover and the scene of a zone with that mover comes later, the change of zone fails with "story mover binding mismatch" and the game stops. |
 | [An event whose count is -1 never runs](rule-event-count-minus-one.md) | engine-in-game-file | host-proven | Seven touch events of two maps have a MaxTriggerCount of -1. |
 | [Bake a material graph over the period of its slowest layer](rule-bake-material-graph.md) | engine-in-game-file | host-proven | Walls lost their paint, floors showed stretched blocks, black pipes were white and blue statues were grey. |
 | [Bake a wall screen as it is at the time 0](rule-screens-baked-at-one-moment.md) | engine-in-game-file | host-proven | Every TV, lift and lobby screen was plain grey. |
@@ -355,6 +358,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Draw every animated actor and pawn, and report the ones that cannot be drawn](rule-list-every-animated-actor.md) | engine-in-game-file | host-proven | Flags, hanging sheets, strip curtains and a sheet of paper were missing on the console, and nothing said so. |
 | [Draw the pictures of a hit in the last pass, after the grade, with one grid](rule-hit-pictures.md) | engine-in-game-file | host-proven | When she is hit, the PC blurs what is far, takes the colours away as she loses blood, turns the side of a blow red, and turns a hard landing dark red. |
 | [Draw the plastic strip doors although PhysX is off](rule-plastic-strip-doors.md) | engine-in-game-file | host-proven | At the end of Flight, by the lift `Elev_R1-St1`, the PC shows doors of translucent plastic strips, and the player sees the policemen through them. |
+| [Every chapter can have a level pack, read in the order of its story](rule-story-level-pack.md) | engine-in-game-file | host-proven | Only Flight had a [level pack](platform-level-residency.md). |
 | [Every line check of the game gives a place before the contact](rule-contact-of-a-line-steps-back.md) | engine-in-game-file | host-proven | The hang and the wall run of a policeman's link, his place before a vault and the dust under the helicopter were computed from the contact itself. |
 | [Faith's arms follow her view, and her clips move her view](rule-arms-and-camera-follow.md) | engine-in-game-file | host-proven | - When she looked up or down with a weapon or in a run, her arms stayed level. |
 | [Faith's hands on a wall go apart as she looks down](rule-wall-hands-look-down.md) | engine-in-game-file | host-proven | - With her hands on a wall, a look down changed nothing. |
@@ -386,7 +390,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The gamma of the picture is the brightness setting of the game](rule-display-gamma.md) | engine-in-game-file | host-proven | The console showed the picture with a gamma of 2.2, a value kept from the other game. |
 | [The lens focuses by itself on a near thing, with the values of the PC and a key of its own](rule-the-lens-focuses-on-what-is-near.md) | engine-in-game-file | host-proven | On the PC the far view gets blurred when she stands still with her eyes on something near, and what a hit leaves of its blur goes away at once. |
 | [The levels of a checkpoint are a set](rule-checkpoint-level-set.md) | engine-in-game-file | host-proven | Zone E6 of Subway_p did not cook: `invalid checkpoint level`. |
-| [The picture of a zone holds the levels that arrive with it and that no checkpoint names](rule-late-levels.md) | engine-in-game-file | host-proven | In chapter 2 the plaza far below the roof of the last fight, the houses behind the drain and the garage doors of its exit are in memory and not in the picture. |
+| [The picture of a zone holds the levels that arrive with it and that no checkpoint names](rule-late-levels.md) | engine-in-game-file | host-proven | In chapter 2 the ceiling lamps of a corridor before the roofs, parts of the skyline at the exit of the drain, a wall near the last fight and the houses behind the drain are in memory and not in the picture. |
 | [The skip of a cutscene fades the sounds of the player controller](rule-cutscene-skip-ends-controller-sounds.md) | engine-in-game-file | host-proven | After the skip of a cutscene, its dialogue and its subtitles went on. |
 | [The tick that reaches the goal of a move still flies, and a move finds its floor where the PC does](rule-last-flying-step.md) | engine-in-game-file | host-proven | - At the end of a vault Faith stood still for one tick, 25 units (a thirtieth of a second) behind the PC for the rest of the run. |
 | [Three ledge searches answer what the PC answers](rule-ledge-answers.md) | engine-in-game-file | host-proven | - A jump in front of a ledge kept the exclusions of the search before: a vault could be refused, or allowed where the level forbids it. |

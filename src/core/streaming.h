@@ -160,7 +160,8 @@ public:
     void consume();
     // A flush visits the levels without the stride (GOG 0x00b8bb10, flag 0x01ffbca8).
     void skip_wait() { wait_ = 0; }
-    void select(std::vector<Action>& plan);
+    // make_room: a level waits for the memory of the display. Then all that must hide goes before the first clear.
+    void select(std::vector<Action>& plan, bool make_room = false);
     bool visit(bool unload, bool ready);
     unsigned counter() const { return counter_; }
 
@@ -374,6 +375,11 @@ public:
     bool flush_pending() const { return flush_pending_; }
     bool settled() const;
     void flush_step();
+    // The level that waits for the memory of the display, while some level is still to leave the screen. Else empty.
+    const std::string& waits_for_room() const;
+    // Nothing leaves, and the display could hold all if it read them again. grant_reload: the loading picture is up.
+    bool reload_for_room() const { return gate_->reload_wanted && waits_for_room().empty(); }
+    void grant_reload() { gate_->reload_now = true; }
     // While it lives, a tick answers the requests of these levels only. The
     // other requests stay, and go on in slices afterwards.
     class Only {

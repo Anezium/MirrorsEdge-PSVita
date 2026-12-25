@@ -72,3 +72,4 @@ the packages wire to such an input, read from the packages and not played:
 - With `bClientSideOnly` and `bSkipUpdateIfNotVisible` the PC skips the step while nobody has drawn the actors for a
   second. That is not done. No action of the first two chapters saves these flags.
 - The rules are those of the engine. Another game can use `MatineeClock` after its own check against its program.
+- `matinee_me_relative_move_follows_a_translating_hard_base` stops a panel that shakes on a rising lift. It stays where it is on the lift, and the lift takes it along. The case is red when a relative move forgets its base. 35 movers of chapter 2 hang on another mover this way.

@@ -18,6 +18,14 @@ def trial(route):
     return route
 
 
+def skipping_films(route):
+    """The route of a player who skips the films: `#skip event film LIMIT` marks one, with the wait for its end."""
+    route, films = re.subn(r"^#skip (event film .*)\n(?:wait .*\n)?", r"\1\nskip\n", route, flags=re.M)
+    if not films:
+        raise ValueError("no film to skip")
+    return route
+
+
 def patient(route):
     """Double the time limit of every step. With the console's delays the doors open later."""
     return re.sub(r"^((?:run|climb|jump|slide|enter|check|until) .*?)(\d+)( resumed)?$",

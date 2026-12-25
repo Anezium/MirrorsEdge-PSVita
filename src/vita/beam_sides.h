@@ -35,7 +35,7 @@ public:
             const auto kind = me::beam::unpack(m.flags).kind;
             if (kind != me::beam::Kind::Shaft && kind != me::beam::Kind::Card) continue;
             // An actor can stretch or mirror its mesh, and the rule holds for the shape that was cooked.
-            if (draw.binding_index >= 0) continue;
+            if (scene_draw_moves(draw)) continue;
             Beam beam{uint32_t(d)};
             copy.assign(vertices + draw.first_vertex, vertices + draw.first_vertex + draw.vertex_count);
             for (const auto& v : copy) {

@@ -329,8 +329,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     HintReader hint_reader;
 #endif
     size_t sp01_last_resolved = SIZE_MAX;
-    FlightDisplay display;
-    const auto* flight = streamed ? campaign::chapter_for_id("SP01b") : nullptr;
+    LevelDisplay display;
+    const auto* chapter = streamed ? &options.me_sp01->chapter() : nullptr;
     auto stream_memory = [&](const char* phase) {
         SceKernelFreeMemorySizeInfo mem{};
         mem.size = sizeof mem;
@@ -369,7 +369,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         const auto& levels = story.streaming->state().levels();
         const bool boot = needs.empty();
         const auto& checkpoint = story.active_checkpoint();
-        const auto* reached = checkpoint == last_checkpoint ? nullptr : flight->checkpoint(checkpoint);
+        const auto* reached = checkpoint == last_checkpoint ? nullptr : chapter->checkpoint(checkpoint);
         last_checkpoint = checkpoint;
         needs.resize(levels.size());
         for (size_t i = 0; i < levels.size(); ++i) {
@@ -378,9 +378,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             const bool load = l.kismet_load || l.volume_load;
             if (!boot && load != prev.load) renderer.begin_exchange(tick);
             const bool entered = l.volume_visible && !prev.volume;
-            const bool required = reached && reached->zone < flight->zones.size() &&
-                std::find(flight->zones[reached->zone].begin(), flight->zones[reached->zone].end(),
-                          l.package) != flight->zones[reached->zone].end();
+            const bool required = reached && reached->zone < chapter->zones.size() &&
+                std::find(chapter->zones[reached->zone].begin(), chapter->zones[reached->zone].end(),
+                          l.package) != chapter->zones[reached->zone].end();
             if (prev.demand.observe(tick, load || l.pending, l.visible, entered || required) && !boot)
                 demands.push_back({i, frame, prev.demand});
             if (!boot && !prev.since && !l.visible && (entered || required)) {
@@ -398,9 +398,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             prev.load = load;
             prev.volume = l.volume_visible;
         }
-        const bool changed = display.sample(*flight, session, resident);
+        const bool changed = display.sample(*chapter, session, resident);
         const bool waited = resident.wait_ended();
-        if (!changed && !waited && !resident.completed()) return true;
+        if (!changed && !waited && !resident.completed() && !resident.reload_due()) return true;
         const auto start = now_us();
         const auto before = resident.generation();
         if (!resident.update(display.visible, display.ahead, [&] { renderer.wait_previous_frame(); },

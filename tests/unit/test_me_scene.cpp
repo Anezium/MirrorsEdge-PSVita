@@ -82,6 +82,102 @@ TEST(me_scene_flight_mover_vertices_match_across_zones) {
     std::printf("    %zu repeated mover vertices compared\n", compared);
 }
 
+TEST(me_scene_beam_room_does_not_depend_on_the_zone) {
+    // The lamp of `Lamp` lights a floor of its own. One zone adds the wall of `Hall` behind it, the other a mirrored
+    // wall of `Yard` on the other side.
+    using amr::me::story_cook::Cook;
+    namespace beam = amr::me::beam;
+    const auto sheet = [](float x, bool flipped) {
+        std::vector<Vec3> at{{x, -500, -500}, {x, 500, -500}, {x, 0, 500}};
+        if (flipped) std::swap(at[1], at[2]);
+        return at;
+    };
+    amr::me::story_cook::ChapterLights chapter;
+    const std::map<std::string, std::vector<Vec3>> walls{
+        {"Lamp", {{-500, -500, -300}, {0, 500, -300}, {500, -500, -300}}},
+        {"Hall", sheet(120, false)}, {"Yard", sheet(-90, true)}};
+    const std::vector<std::vector<std::string>> zones{{"Lamp", "Hall"}, {"Yard", "Lamp"}};
+    for (const auto& [name, at] : walls) {
+        const bool mirrored = name == "Yard";
+        chapter.maps[name].add(3, [&](size_t i) { return at[mirrored && i ? 3 - i : i]; }, false, mirrored);
+        chapter.neighbours[name] = amr::me::mover_levels(zones, name);
+    }
+    const auto cook = [&](const std::vector<std::string>& levels, const amr::me::story_cook::ChapterLights* lights) {
+        amr::Linker linker;
+        Cook c(linker);
+        c.chapter = lights;
+        c.scene.materials.resize(2);
+        c.scene.materials[1].flags = *beam::pack(beam::Light{}) | kMaterialAdditive | kMaterialVertexLight;
+        const auto draw = [&](const std::string& level, const std::vector<Vec3>& at, uint32_t material) {
+            SceneDraw d;
+            d.first_vertex = uint32_t(c.scene.vertices.size());
+            d.first_index = uint32_t(c.scene.indices.size());
+            d.vertex_count = d.index_count = uint32_t(at.size());
+            d.material_index = material;
+            d.binding_index = -1;
+            for (size_t i = 0; i < at.size(); ++i) {
+                SceneVertex v{};
+                v.x = at[i].x; v.y = at[i].y; v.z = at[i].z;
+                const auto packed = beam::pack(beam::Corner{0, i ? 1.f : 0.f, {0, 0, 1}, {1, 0, 0}, {}});
+                if (material) std::memcpy(reinterpret_cast<uint8_t*>(&v) + 12, packed.data(), packed.size());
+                c.scene.vertices.push_back(v);
+                c.scene.indices.push_back(uint16_t(i));
+            }
+            if (material) c.beam_draws.push_back(c.scene.draws.size());
+            c.scene.draws.push_back(d);
+            c.draw_levels.push_back(level);
+        };
+        draw("Lamp", {{0, 0, 100}, {20, 0, -200}, {-20, 10, -200}}, 1);
+        for (const auto& level : levels) draw(level, walls.at(level), 0);
+        c.fill_beam_rooms();
+        std::vector<std::array<float, 6>> rooms;
+        for (int i = 0; i < 3; ++i)
+            rooms.push_back(beam::unpack(reinterpret_cast<const uint8_t*>(&c.scene.vertices[i]) + 12).room);
+        return rooms;
+    };
+    const auto near = [](float a, float b) { return std::abs(a - b) <= beam::room_most / 64; };
+    const auto alone = cook(zones[0], nullptr);
+    CHECK(alone != cook(zones[1], nullptr));  // the walls of one zone only
+    const auto first = cook(zones[0], &chapter);
+    CHECK(first == cook(zones[1], &chapter));
+    CHECK(near(first[0][0], 90) && near(first[0][1], 120) && near(first[0][4], 400));
+}
+
+TEST(me_scene_flight_beam_vertices_match_across_zones) {
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) { amrtest::skip("ME_FLIGHT_STAGE is not set"); return; }
+    std::map<std::string, std::vector<SceneVertex>> reference;
+    size_t compared = 0;
+    for (unsigned zone = 0; zone < amr::campaign::chapter_for_id("sp01b")->zones.size(); ++zone) {
+        const auto dir = std::string(stage) + "/E" + std::to_string(zone) + "/scene/";
+        if (!std::filesystem::exists(dir + "Escape_p.vsc")) continue;
+        SceneData scene;
+        std::string error, line, level;
+        if (!load_scene_file(dir + "Escape_p.vsc", &scene, &error)) throw std::runtime_error(error);
+        std::ifstream owners(dir + "source-map.csv");
+        std::getline(owners, line);
+        std::map<std::string, std::vector<SceneVertex>> current;
+        for (const auto& d : scene.draws) {
+            if (!std::getline(owners, line)) throw std::runtime_error(dir + ": a draw without its level");
+            if (!scene.materials.at(d.material_index).is_beam()) continue;
+            auto& out = current[line.substr(line.rfind(',') + 1)];
+            const auto* start = scene.vertices.data() + d.first_vertex;
+            out.insert(out.end(), start, start + d.vertex_count);
+        }
+        for (auto& [name, vertices] : current) {
+            const auto [it, first] = reference.try_emplace(name, std::move(vertices));
+            if (first) continue;
+            const bool same = vertices.size() == it->second.size() &&
+                !std::memcmp(vertices.data(), it->second.data(), vertices.size() * sizeof(SceneVertex));
+            if (!same) std::printf("    %s changed %s\n", dir.c_str(), name.c_str());
+            CHECK(same);
+            compared += vertices.size();
+        }
+    }
+    CHECK(compared > 0);
+    std::printf("    %zu repeated beam vertices compared\n", compared);
+}
+
 TEST(me_scene_campaign_sets_and_backdrops) {
     using amr::me::story_cook::Cook;
     CHECK(Cook::is_backdrop_texture("Escape_bac", "Other"));

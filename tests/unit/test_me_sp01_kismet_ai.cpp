@@ -719,6 +719,24 @@ void patrol_ticks(sp01::Session& s, int count) {
 
 }  // namespace
 
+// Nobody plays it: the next update ends it (0x012596a1), and the report of the gaps does not name it.
+TEST(me_campaign_animation_without_a_guard_ends) {
+    patrol_case([](World& w, sp01::Session& s, Object*) {
+        auto* seq = w.get_object(pt2(w, 8169), "ParentSequence");
+        auto* action = w.new_subobject(w.linker().find_class("TdGame.SeqAct_TdAIPlayAnimation"), seq);
+        if (!action) throw std::runtime_error("missing AI animation action");
+        w.set_object(action, "ParentSequence", seq);
+        auto& k = *w.kismet();
+        CHECK(k.activate_input(action, 0));
+        CHECK(w.get_bool(action, "bActive"));
+        patrol_ticks(s, 2);
+        CHECK(!w.get_bool(action, "bActive"));
+        for (const auto& [kind, reasons] : k.stops())
+            for (const auto& reason : reasons)
+                CHECK(kind != "TdGame.SeqAct_TdAIPlayAnimation" || reason.first.find("not simulated") == std::string::npos);
+    });
+}
+
 TEST(me_sp01_targeting_uses_visible_list_pawn_and_camera_frames) {
     patrol_case([](World& w, sp01::Session& s, Object* player) {
         auto* pc = w.get_object(player, "Controller");

@@ -1,5 +1,5 @@
 // Split a shared-texture campaign cook into independently resident sublevels.
-#include "core/me_campaign.h"
+#include "chapter_argument.h"
 #include "me_scene_writer.h"
 #include "scene_chunk_cook.h"
 #include "scene_lod_cook.h"
@@ -33,10 +33,12 @@ void bounds(SceneData& scene) {
 }
 
 void extract(const fs::path& root, const fs::path& out, const std::string& zone,
-             const Levels& levels, Chunks& chunks, DrawReaches& reaches) {
+             const campaign::ChapterSpec& spec, const Levels& restore, Chunks& chunks, DrawReaches& reaches) {
     auto dir = root / zone;
-    require(campaign::read_chapter_levels((dir / "zone.levels").string()) == levels,
+    require(campaign::read_chapter_levels((dir / "zone.levels").string()) == restore,
             zone + " restore set mismatch");
+    // The scene of a zone also holds the levels that Kismet brings later. In the pack each stands on its own.
+    const auto levels = campaign::scene_levels(spec, restore);
     dir /= "scene";
     SceneData src;
     std::string error, line;
@@ -57,7 +59,7 @@ void extract(const fs::path& root, const fs::path& out, const std::string& zone,
         require((row >> first >> a >> count >> b) && a == ',' && b == ',' &&
                 first == d.first_index && count == d.index_count &&
                 std::getline(row, level) && parts.count(level), zone + " invalid owner " + line);
-        parts.at(level).append(src, d);
+        parts.at(level).append(src, on_its_own(d));
         places.emplace_back(level, reach[level].draws++);
     }
     require(!std::getline(csv, line) && csv.eof(), zone + " bad source map length");
@@ -106,6 +108,27 @@ void extract(const fs::path& root, const fs::path& out, const std::string& zone,
             chunks.emplace(level, std::move(chunk));
         }
     }
+}
+
+fs::path find_package(const fs::path& root, const campaign::ChapterSpec& spec, const std::string& level) {
+    for (size_t i = 0; i < spec.provider_count(); ++i) {
+        const auto file = root / spec.provider_dir(i) / "plain" / (level + ".upk");
+        if (fs::exists(file)) return file;
+    }
+    throw std::runtime_error(level + " is in no scene, and its package is not here");
+}
+
+// The first class of the package that puts something in a picture, or nothing.
+std::string drawn_class(const fs::path& file) {
+    std::string why;
+    const auto package = Package::load_file(file.string(), &why);
+    require(bool(package), why);
+    for (size_t i = 0; i < package->exports().size(); ++i) {
+        const auto name = package->class_name_of_export(i);
+        for (const char* drawn : {"MeshComponent", "ModelComponent", "DecalComponent", "TerrainComponent"})
+            if (name.find(drawn) != std::string::npos) return name;
+    }
+    return {};
 }
 
 void finish(const fs::path& root, const fs::path& out, const std::string& level, Chunk& c,
@@ -214,8 +237,9 @@ void print(std::ostream& out, const std::string& name, const Cost& c) {
 
 int main(int argc, char** argv) try {
     using namespace amr::vita::chunk;
+    amr::campaign::take_chapter_table(argc, argv);
     if (argc < 5) {
-        std::cerr << "usage: me_stream_cook <chapter> <stage> <new directory> <overlap>... [--verify]\n"
+        std::cerr << "usage: me_stream_cook [--chapters FILE] <chapter> <stage> <new directory> <overlap>... [--verify]\n"
                      "Include one overlap per transition, e.g. 0+2 2+3. Restores are automatic.\n";
         return 2;
     }
@@ -224,7 +248,8 @@ int main(int argc, char** argv) try {
     const fs::path root(argv[2]), out(argv[3]);
     require(fs::create_directories(out), "output must be a new directory");
     fs::create_directory(out / "textures");
-    std::vector<Levels> sets = spec->zones;
+    std::vector<Levels> sets;
+    for (const auto& zone : spec->zones) sets.push_back(campaign::scene_levels(*spec, zone));
     Levels names;
     Chunks chunks;
     DrawReaches reaches;
@@ -232,7 +257,14 @@ int main(int argc, char** argv) try {
     for (size_t i = 0; i < spec->zones.size(); ++i) {
         names.push_back("E" + std::to_string(i));
         sources.push_back(digest(root / names.back() / "scene" / (sets[i].front()+".vsc")));
-        extract(root, out, names.back(), sets[i], chunks, reaches);
+        extract(root, out, names.back(), *spec, spec->zones[i], chunks, reaches);
+    }
+    // A level that no scene holds takes no room on the screen. Its package must say so.
+    for (const auto& level : spec->sublevels) {
+        if (chunks.count(level)) continue;
+        const auto drawn = drawn_class(find_package(root, *spec, level));
+        require(drawn.empty(), level + " has a " + drawn + " and is in no scene");
+        chunks.emplace(level, Chunk{});
     }
     const bool verify = std::string(argv[argc-1]) == "--verify";
     for (int i = 4; i < argc - int(verify); ++i) {

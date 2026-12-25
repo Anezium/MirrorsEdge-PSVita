@@ -721,7 +721,7 @@ bool CollisionGeometry::prepare_instanced_arrays(std::string* error, const Image
             if (!fresh) return fail("payload hash");
             own = fresh.get();
             part = Part(own->bytes.get(), mesh);
-            stats_.bytes += size;
+            if (known) fresh->count_in(known->held());
             shared_meshes_.push_back(std::move(fresh));
         }
         const auto* vertices = part.vertices;

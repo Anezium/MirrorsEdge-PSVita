@@ -10,6 +10,7 @@
 #include "host/world_state_hash.h"
 #include "route_stage.h"
 #include "world_dump.h"
+#include "core/natives_engine.h"
 #include "core/me_fade.h"
 #include "core/test_switch.h"
 #include "hull_watch.h"
@@ -512,7 +513,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     RouteMen men;
     bool skipping = false;
     const bool level_report = std::getenv("ME_ROUTE_LEVELS");
-    std::string left_undrawn;
+    std::string left_undrawn, held;
     std::vector<std::string> late;  // levels that the drawn scene holds and shows once they are loaded
     for (int frame = 0; ; ++frame) {
         if (script_trace && w.kismet()) w.kismet()->set_trace(true);
@@ -534,6 +535,13 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
                 !game.commit_zone_swap(zone,SceneBindingPlan(rows),why)) throw std::runtime_error(why);
             late.clear();
             for (const auto& row : rows) if (row.late()) late.push_back(row.component);
+        }
+        // The levels that a pack must hold at once: those in memory and those on their way.
+        if (level_report && game.story().streaming) {
+            std::string out;
+            for (const auto& l : game.story().streaming->state().levels()) if (l.loaded || l.pending) out += "+"+l.name;
+            if (out != held) std::fprintf(stderr,"held frame=%d E%d %s %s\n",frame,game.active_zone_index(),
+                game.story().active_checkpoint().c_str(),(held = out).c_str());
         }
         // ME_ROUTE_LEVELS=1: the levels in memory that the drawn zone leaves out, each time the list changes.
         if (level_report && game.story().streaming) {
@@ -600,6 +608,44 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
             sounds->mixer().feed()->pause(frame/card_ticks%2 == 0);
         work.begin(w);
         wrong.before(w,frame);
+        // ME_ROUTE_KILL="M R K": of the changes of the levels, number R of every M: the player dies K ticks after it begins.
+        if (static const char* kill = std::getenv("ME_ROUTE_KILL"); kill && game.story().streaming) {
+            static int every = 1, which = 0, after = 0, changes = -1, left = -1;
+            static bool before = false;
+            if (changes < 0) std::sscanf(kill,"%d %d %d",&every,&which,&after);
+            const auto& levels = game.story().streaming->state();
+            const bool changing = std::any_of(levels.levels().begin(),levels.levels().end(),[&](const auto& l) {
+                return l.loaded != levels.wants_loaded(l.name) || l.visible != levels.wants_visible(l.name);
+            });
+            if (changing && !before && ++changes%every == which) left = after;
+            before = changing;
+            if (left >= 0 && left-- == 0) {
+                const auto* player = w.local_player();
+                auto* pawn = player && player->controller() ? w.get_object(player->controller(),"Pawn") : nullptr;
+                if (pawn && w.is_live(pawn)) {
+                    std::fprintf(stderr,"kill frame=%d change=%d changing=%d\n",frame,changes,int(changing));
+                    w.event(pawn,"Suicide");
+                }
+            }
+        }
+        // ME_ROUTE_PUT="FRAME X Y Z;...": the player stands there from that frame on, to see what a detour brings.
+        if (static const char* put = std::getenv("ME_ROUTE_PUT"); put) {
+            int at = 0, read = 0;
+            Vec3 to{};
+            for (const char* p = put; std::sscanf(p,"%d %f %f %f%n",&at,&to.x,&to.y,&to.z,&read) == 4; p += read+1) {
+                const auto* player = w.local_player();
+                auto* pawn = player && player->controller() ? w.get_object(player->controller(),"Pawn") : nullptr;
+                if (at == frame && pawn && w.is_live(pawn)) {
+                    pawn_set_slide_base(w,pawn,nullptr,{0,0,1});
+                    w.set_bool(pawn,"bJustTeleported",true);
+                    w.set_vec(pawn,"Location",to);
+                    for (const char* still : {"Velocity","Acceleration"}) w.set_vec(pawn,still,{});
+                    w.set_float(pawn,"EnterFallingHeight",to.z);
+                    std::fprintf(stderr,"put frame=%d at=%.0f,%.0f,%.0f\n",frame,to.x,to.y,to.z);
+                }
+                if (!p[read]) break;
+            }
+        }
         const bool ticked = game.tick_pad(pad);
         if (ticked) work.end(w,frame,game.story().active_checkpoint(),display.enabled ? long(display.draws().size()) : -1);
         events.after(w,frame);
@@ -657,6 +703,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     streams.join();
     if (std::ferror(table.get())) throw std::runtime_error("cannot write table");
     draws.finish();
+    display.report();
     if (std::getenv("ME_ROUTE_EXIT_STEPS"))
         exit_step = [](const char* name) { std::fprintf(stderr, "exit_step %s\n", name); };
     const auto gap = spec && !timed ? zone_gap(*spec,steps,start,zones) : std::string();

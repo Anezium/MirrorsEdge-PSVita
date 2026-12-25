@@ -219,7 +219,7 @@ struct Play {
     std::vector<uint64_t> card;  // bytes read in the tick of each respawn
     int now = 0;
 
-    Play(const char* point, bool as_before) {
+    Play(const char* point, bool as_before, const std::function<void(Play&)>& before_swap = {}) {
         natives_reread = restore_slow = as_before;
         core_natives_seed(20081111);
         Sp01VitaOptions opt;
@@ -230,6 +230,7 @@ struct Play {
         std::string why;
         if (!session.boot(opt, why) || !session.start(why) || !session.advance_to_playable_start(why) ||
             !session.resume_checkpoint(point, why)) throw std::runtime_error(std::string(point) + ": " + why);
+        if (before_swap) before_swap(*this);
         swap_zone();
     }
     ~Play() { natives_reread = restore_slow = false; }
@@ -432,4 +433,44 @@ TEST(me_respawn_reload_during_an_arrival) {
                     last);
         CHECK(last);
     });
+}
+
+// The scene of a zone comes after the game has destroyed one of its movers. The mover is hidden and the zone comes. A
+// binding whose actor no package places is still an error of the cook.
+TEST(me_zone_swap_after_a_mover_was_destroyed) {
+    if (!std::getenv("ME_FLIGHT_STAGE") || !std::getenv("ME_SP01_DATA")) return amrtest::skip("needs ME_FLIGHT_STAGE and ME_SP01_DATA");
+    int swaps = 0;
+    Play play("Avenue", false, [&](Play& p) {
+        CHECK(p.session.pending_zone_swap());
+        const int zone = p.session.target_zone_index();
+        const auto* stream = &p.session.story().streaming->state();
+        std::vector<SceneBinding> rows;
+        std::string why;
+        if (!load_scene_bindings(p.session.zone_scene_path(zone), &rows, &why)) throw std::runtime_error(why);
+        SceneBindingPlan plan(rows);
+        const auto before = plan.sync(p.w(), stream);
+        size_t at = 0;
+        while (at < rows.size() && (rows[at].body() || rows[at].late() || !before[at].resolved)) ++at;
+        if (at == rows.size()) throw std::runtime_error("no mover in this zone");
+        auto* mover = p.w().linker().find(rows[at].actor);
+        // The class of every mover of the game says bNoDelete. Only a level that takes the mark away can lose one.
+        CHECK(mover && !p.w().destroy(mover));
+        p.w().set_bool(mover, "bNoDelete", false);
+        CHECK(p.w().destroy(mover));
+        CHECK(!plan.sync(p.w(), stream).at(at).visible);
+        std::printf("    destroyed %s\n", rows[at].actor.c_str());
+
+        auto wrong = rows;
+        wrong[at].actor += "9";
+        SceneBindingPlan unknown(wrong);
+        CHECK(!p.session.commit_zone_swap(zone, unknown, why));
+        CHECK(why.find("mover binding mismatch") != std::string::npos);
+        why.clear();
+        CHECK(p.session.commit_zone_swap(zone, plan, why));
+        if (!why.empty()) std::printf("    %s\n", why.c_str());
+        CHECK_EQ(p.session.target_zone_index(), zone);
+        ++swaps;
+    });
+    CHECK_EQ(swaps, 1);
+    play.run(30);
 }

@@ -3,8 +3,8 @@ title: Prepare the next levels in the free time of a frame and keep them across 
 kind: platform
 scope: engine
 status: host-proven
-commits: [71ee733a, 586fb982, 21fe0a79, 658351ad, 04368c66, 4bb93867, a519732b]
-files: [src/core/streaming.h, src/core/streaming.cpp, src/core/linker.cpp, src/core/linker.h, src/core/async_package_loader.cpp, src/core/async_package_loader.h, src/core/me_sp01.cpp, src/vita/me_sp01_vita.cpp, src/vita/scene_app.cpp, tools/console_stream_model.py, tools/me_console_stream.h, tools/flight_stream_route.py, tools/routes/flight.stream-ahead.txt, tools/routes/flight.console-stream.txt, tests/tool/test_flight_departures.py, tests/unit/test_me_campaign.cpp, tests/unit/test_me_sp01_vita.cpp]
+commits: [71ee733a, 586fb982, 21fe0a79, 658351ad, 04368c66, 4bb93867, a519732b, 34e2a9c3]
+files: [src/core/streaming.h, src/core/streaming.cpp, src/core/linker.cpp, src/core/linker.h, src/core/async_package_loader.cpp, src/core/async_package_loader.h, src/core/me_sp01.cpp, src/vita/me_sp01_vita.cpp, src/vita/scene_app.cpp, tools/console_stream_model.py, tools/me_console_stream.h, tools/flight_stream_route.py, tools/stream_ahead.py, tools/routes/jacknife.stream-ahead.txt, tools/routes/jacknife.console-stream.txt, tests/tool/test_stream_ahead.py, tools/routes/flight.stream-ahead.txt, tools/routes/flight.console-stream.txt, tests/tool/test_flight_departures.py, tests/unit/test_me_campaign.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -98,6 +98,46 @@ older cast that is 5 MB smaller, it was 211 and 218 MB. The heap has 285 MB
 (272 MiB). The estimate for the console's last run was 216 MB, and the console measured 216. Hints for the levels of the
 second lift as well cost 260 MB and saved 230 ticks in that lift: left out.
 
+### Other chapters: computed lists
+
+The console has played only Flight, so the times of another chapter are COMPUTED. `tools/stream_ahead.py` does it in
+three steps. T is the output of `me_chapter_table.py --table`, which reads the Kismet and the streaming volumes of the
+maps, P the folder of the chapter's packages and F that of Flight.
+
+```sh
+python3 tools/stream_ahead.py figures T SP02 P F > tools/routes/jacknife.console-stream.txt
+# Play the watching and the skipping route (skipping_films() of flight_stream_route.py), without a model or a list:
+AMR_STREAM_UNITS=8192 AMR_TRACE_ARRIVALS=1 ME_ROUTE_UNHURT=1 me_auto_player ... 2> watch.log
+python3 tools/stream_ahead.py plan T SP02 tools/routes/jacknife.console-stream.txt watch.log skip.log > tools/routes/jacknife.stream-ahead.txt
+```
+
+- A level takes 49 ticks to read and 5.4 more per megabyte. That line covers 90 % of the 43 levels measured in Flight.
+- 2,807 us per tick are free for streaming. Three quarters of Flight's ticks leave more.
+- Every checkpoint needs a `mark` in the figures. Without one the model gives it the 18 ms of an idle console.
+- The plan works backwards from the first checkpoint after each request whose restore set has the level. It takes off
+  the visits of the game, the building and the reading, each 1.3 times as long, and 150 ticks more.
+- The trigger is the last level that leaves this time. It is visible before the request and stays until then on every
+  route, and a respawn on the way brings back the trigger or the level itself.
+
+| Jacknife with the computed delays | No list | 53 hints |
+|---|---|---|
+| Story held at Container | 587 ticks | 0 |
+| After that | shut in at Gate1, the next zone comes too late | the end of the chapter |
+| Level waits, watching or skipping the films | 1 each, up to Gate1 | 0 |
+| Level waits with everything 1.3 times slower | | 0 |
+| Discarded preparations | | 0 |
+
+Eight seeds with damage reach the end with no level wait, through ten deaths. Only the respawns drop preparations there.
+
+The estimate of the heap peaks at 257.0 MB in E3, where the levels of StdE wait, against 254 MB for Flight and
+an arena of 268.4 MB. A plan that has each level ready at its request, and not at its need, peaks at 260.9.
+The list was computed again on 34e2a9c3, with the levels as they are drawn from the pack and the shared collision: 54 rows.
+The estimate then peaks at 234.3 MB in E7 (two passes), and 4 to 6 MB more with the pause menu open. At both speeds no
+level is waited for. Two levels are read twice, and still in time. `Stormdrain_StdE_Lgts` is dropped when the level
+that triggers it leaves before the request. `Stormdrain_boss_Slc_spt` is prepared before a package that it takes
+objects from, and starts again when that one arrives. The test allows these two by name.
+`test_stream_ahead.py` checks the rules on a toy chapter and plays Jacknife both ways at both speeds.
+
 ## Gain
 No wait in the middle of the map on the host with the console's delays. The free cores are not in that figure. The
 console has not played it yet.
@@ -123,5 +163,5 @@ such a row: it stays off until the Vita has shown its gain and the memory that i
 tell that memory.
 
 The figures of the model come from two plays of one route. The hints are for the way through Flight without a detour: a
-player who runs a shorter way can still meet a wait. For another chapter, write hints whose trigger is visible at least
-as long before the request as the model needs, and run the same test.
+player who runs a shorter way can still meet a wait. For another chapter, compute them as above. A route
+that no log shows is not covered.

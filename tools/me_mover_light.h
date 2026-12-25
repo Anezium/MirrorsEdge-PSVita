@@ -107,6 +107,56 @@ inline bool crosses(const Vec3& a, const Vec3& b, const Vec3& p, const Vec3& q, 
     return t > 1e-3f && t < 1-1e-3f;
 }
 
+// The opaque walls of one level that do not move. They hide a lamp from a mesh and end a beam of light.
+struct Casters {
+    struct Caster { Vec3 lo, hi; size_t first, end; bool two_sided, flipped; };
+    std::vector<Caster> casters;
+    std::vector<Vec3> points;
+
+    // `flipped`: the pose mirrors the mesh, so its triangles turn the other way.
+    template<class Point>
+    void add(size_t count, Point at, bool two_sided = false, bool flipped = false) {
+        Caster c{{INFINITY, INFINITY, INFINITY}, {-INFINITY, -INFINITY, -INFINITY},
+                 points.size(), points.size() + count, two_sided, flipped};
+        for (size_t i = 0; i < count; ++i) {
+            const auto p = at(i);
+            c.lo = {std::min(c.lo.x, p.x), std::min(c.lo.y, p.y), std::min(c.lo.z, p.z)};
+            c.hi = {std::max(c.hi.x, p.x), std::max(c.hi.y, p.y), std::max(c.hi.z, p.z)};
+            points.push_back(p);
+        }
+        casters.push_back(c);
+    }
+
+    // Each triangle in the order that the scene draws it.
+    template<class See> void triangles(See see) const {
+        for (const auto& c : casters)
+            for (size_t i = c.first; i < c.end; i += 3)
+                see(points[i], points[i + (c.flipped ? 2 : 1)], points[i + (c.flipped ? 1 : 2)], c.two_sided);
+    }
+
+    bool blocked(const Vec3& a, const Vec3& b) const {
+        const float from[] = {a.x, a.y, a.z}, to[] = {b.x, b.y, b.z};
+        for (const auto& c : casters) {
+            float enter = 0, leave = 1;
+            const float lo[] = {c.lo.x, c.lo.y, c.lo.z}, hi[] = {c.hi.x, c.hi.y, c.hi.z};
+            for (int k = 0; k < 3; ++k) {
+                const float d = to[k]-from[k];
+                if (std::abs(d) < 1e-6f) {
+                    if (from[k] < lo[k] || from[k] > hi[k]) leave = -1;
+                    continue;
+                }
+                const float s = (lo[k]-from[k])/d, t = (hi[k]-from[k])/d;
+                enter = std::max(enter, std::min(s, t));
+                leave = std::min(leave, std::max(s, t));
+            }
+            if (enter > leave) continue;
+            for (size_t i = c.first; i < c.end; i += 3)
+                if (crosses(a, b, points[i], points[i+1], points[i+2])) return true;
+        }
+        return false;
+    }
+};
+
 // Only levels that can be visible with this mesh may contribute. Separate parts of a
 // chapter can reuse a channel for unrelated sky lights. Count each level only once.
 inline std::set<std::string> mover_levels(const std::vector<std::vector<std::string>>& zones,

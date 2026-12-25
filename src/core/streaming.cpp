@@ -563,8 +563,16 @@ void StreamVisits::consume() {
     wait_ = 10;
 }
 
-void StreamVisits::select(std::vector<Action>& plan) {
+void StreamVisits::select(std::vector<Action>& plan, bool make_room) {
     using Kind = StreamingState::ActionKind;
+    if (make_room) {
+        const auto hide = std::find_if(plan.begin(), plan.end(), [](const auto& a) { return a.kind == Kind::kHide; });
+        if (hide != plan.end()) {
+            const auto next = *hide;
+            plan.assign(eligible_ ? 1 : 0, next);
+            return;
+        }
+    }
     // The GC safe point is outside the throttled descriptor walk. Once a
     // level is hidden, the next tick can clear it even during the wait.
     auto clear = std::find_if(plan.begin(), plan.end(), [](const auto& action) {
@@ -1557,7 +1565,7 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions, bool 
     visits_.begin_tick();
     auto load = std::find_if(actions.begin(), actions.end(), [](const auto& a) { return a.kind == Kind::kLoad; });
     const auto index = load == actions.end() ? state_.size() : load->index;
-    visits_.select(actions);
+    visits_.select(actions, slice_ && !gate_->no_room.empty());
     if (!actions.empty() && actions.front().kind != Kind::kLoad) {
         if (actions.front().kind != Kind::kUnload || !slice_) return;
         // A hide overtook an in-flight load. The private import table can
@@ -1582,6 +1590,7 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions, bool 
         job.index = index;
         job.visible = state_.wants_visible(row.name);
         job.gate = gate_->request(row.package);
+        gate_->quiet_for(job.gate, !job.visible);
 #ifndef __vita__
         if (gate_ == &host_gate_) gate_->display_ready(job.gate);
 #else
@@ -1627,6 +1636,14 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions, bool 
     if (job.phase != Slice::Ready) return;
     gate_->game_ready(job.gate);
     if (!visits_.eligible()) return;
+    if (gate_->entries().at(job.gate).no_room && !gate_->reload_wanted && waits_for_room().empty()) {
+        // No level leaves, and all of them do not fit even side by side. The script may wait for this one, and its ground must be there. It comes
+        // without its picture, which follows as soon as there is room.
+        const auto line = format("stream without picture f%d %s", frame_, name.c_str());
+        package_diagnostics_.push_back(line);
+        std::printf("%s\n", line.c_str());
+        gate_->display_ready(job.gate);
+    }
     if (!gate_->ready(job.gate)) {
         if (!job.waiting) job.waiting = wall_us();
         return;
@@ -2491,6 +2508,15 @@ bool Streaming::settled() const {
     for (const auto& action : state_.plan())
         if (action.kind != StreamingState::ActionKind::kUnload) return false;
     return true;
+}
+
+const std::string& Streaming::waits_for_room() const {
+    static const std::string none;
+    const auto& levels = state_.levels();
+    const bool leaves = !gate_->no_room.empty() && std::any_of(levels.begin(), levels.end(), [&](const auto& level) {
+        return level.visible && !state_.wants_visible(level.name);
+    });
+    return leaves ? gate_->no_room : none;
 }
 
 void Streaming::flush_step() {

@@ -189,7 +189,7 @@ struct CollisionStats {
     size_t groups = 0;           // actor/component/source/flags runs
     size_t bvh_nodes = 0;
     size_t bvh_leaves = 0;
-    size_t bytes = 0;            // vertex + triangle + order + BVH + group storage
+    size_t bytes = 0;            // vertex + triangle + order + BVH + group storage. A level without its shared meshes, a world with them
     // The same total split by structure, for the host report.
     size_t vertex_bytes = 0;
     size_t triangle_bytes = 0;

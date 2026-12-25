@@ -3,7 +3,7 @@ title: Keep display resources across sublevel changes
 kind: platform
 scope: engine
 status: host-proven
-commits: [4cfd54b0, 09688499, 2293c895, eb8bc3e3]
+commits: [4cfd54b0, 09688499, 2293c895, eb8bc3e3, 9acf1e12]
 files: [src/vita/level_pack.h, src/vita/level_resident.h, src/vita/level_resident.cpp, src/vita/me_level_display.h, src/vita/me_sp01_vita.h, src/vita/me_main.cpp, tools/me_host_display.h, tests/unit/test_me_sp01_vita.cpp, src/vita/render.cpp, src/vita/scene_app.cpp, tools/me_stream_pack.cpp, tests/unit/test_level_resident.cpp, tests/unit/test_level_resident_faults.cpp]
 games: [Mirror's Edge]
 ---
@@ -29,6 +29,9 @@ state need separate allocations. The renderer builds descriptors and offsets for
 keeps the existing HUD and cast, and maintains separate LOD history per chunk. The chapter mixer
 keeps its voices. No zone geometry prefetch, large scene-array fallback or texture staging runs
 alongside the level pools. A cold restore still reads the zone binding table for validation.
+
+Any chapter can have a pack ([how](rule-story-level-pack.md)). A set of levels that the pack did not foresee
+[does not end the game](rule-level-without-room.md).
 
 ## Why it is safe
 A prediction cannot show a level. The owner samples committed loaded and visible flags after the

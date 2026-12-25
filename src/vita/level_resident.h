@@ -1,11 +1,13 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <functional>
 #include <map>
 #include <memory>
 #include <set>
+#include <utility>
 #ifndef __vita__
 #include <thread>
 #endif
@@ -52,6 +54,10 @@ public:
     bool init(const Header& sizes, size_t video_limit, bool phy_lights, Log log);
     bool claim(unsigned pool, Span s);
     bool claim_free(unsigned pool, Span& s);
+    // Everything out for a trial, and back.
+    using Held = std::array<std::map<uint32_t, uint32_t>, PoolCount>;
+    Held lift() { return std::exchange(occupied_, {}); }
+    void lower(Held held) { occupied_ = std::move(held); }
     void release(unsigned pool, Span s);
     uint8_t* address(unsigned pool, Span s) const;
     size_t largest(unsigned pool) const;
@@ -64,7 +70,7 @@ private:
     const Block* find(unsigned pool, Span s) const;
     Allocator& allocator_;
     std::vector<Block> blocks_;
-    std::map<uint32_t, uint32_t> occupied_[PoolCount];
+    Held occupied_;
 };
 
 // The texts of a level in one block: name and runner actor of each material, then actor, component and level
@@ -143,10 +149,17 @@ public:
     const char* reading() const { return job_ ? dir_.levels[job_->level].name : ""; }  // the level of the pending read
 #if ME_HOST_CHECKS
     bool held = false;  // the read goes on for the game although its bytes are there: a slow card
+    uint32_t cut[PoolCount]{};  // bytes that each pool has less than the pack asks for
 #endif
     // Once per frame. True when the wait after a show (reads_after_show) ends: update has guesses to read.
     bool wait_ended() { return show_wait_ && !--show_wait_; }
     void (*before_read)() = nullptr;  // on the reader thread, for a test that plays a slow card
+    // The level that the game wants and that has no place yet. It comes when another leaves. The game never stops for it.
+    const std::string& no_room() const { return no_room_; }
+    // How often a level found its place taken: put elsewhere, in the place of a hidden one, by reading all again, not at all yet, and in no way.
+    struct Shortages { unsigned elsewhere = 0, hidden = 0, reloaded = 0, waited = 0, too_big = 0; };
+    const Shortages& shortages() const { return shortages_; }
+    bool reload_due() const { return chapter_ && chapter_->reload_wanted && chapter_->reload_now; }
     LevelStreamGate& gate() { return chapter_ ? *chapter_ : local_; }
     std::shared_ptr<LevelStreamGate> share_gate() {
         if (!chapter_) chapter_ = std::make_shared<LevelStreamGate>();
@@ -157,7 +170,7 @@ private:
     Directory dir_;
     DrawReaches reaches_;  // empty: no distance
     Pools pools_;
-    std::string path_, read_error_;
+    std::string path_, read_error_, no_room_;
     SceneLodOptions options_;
     Log log_ = nullptr;
     // Boot loads and guesses have no game owner. Their publication must
@@ -168,10 +181,12 @@ private:
     std::vector<Chunk*> visible_;
     std::vector<unsigned> refs_, fresh_;
     std::vector<int> place_;  // of each image in the scene that assemble() makes, -1
+    std::vector<uint8_t> named_;  // levels that do not fit beside the others, once in the log until they come or go
     std::vector<uint8_t> failed_;  // predictions not to read again until they are demanded or dropped
     std::vector<Span> image_spans_;  // One claim per shared image until its last owner leaves.
     std::map<std::string, unsigned> by_name_;
     size_t generation_ = 0, reads_ = 0;
+    Shortages shortages_;
     int show_wait_ = 0;  // frames
     struct ReadMark { uint64_t begin = 0, read = 0, decoded = 0, end = 0; ThreadMark start, finish; };
     ReadMark mark_;  // of the reader until done_
@@ -189,9 +204,18 @@ private:
 #else
     std::thread worker_;
 #endif
-    bool start(unsigned i, std::string& why, LevelStreamGate::Ticket request = 0, bool fallback = false);
+    // Planned: the ranges of the directory. Free: any hole when those are taken. Packed: the first hole.
+    enum class Place { Planned, Free, Packed };
+    bool claim(unsigned i, Chunk& chunk, Place place);
+    bool start(unsigned i, std::string& why, LevelStreamGate::Ticket request = 0, Place place = Place::Planned);
+    bool fit(const std::vector<unsigned>& levels);
+    bool pack(std::vector<unsigned>& levels);
+    std::string missing(const std::vector<unsigned>& levels) const;
+    bool reload(const std::vector<unsigned>& levels, unsigned fresh, LevelStreamGate::Ticket request,
+                const Retire& retire, std::string& why);
     bool join(bool cancel, std::string& why);
     void remove(unsigned i);
+    void give_back(unsigned i, const Chunk& chunk, unsigned images);
     bool share_memory(unsigned a, unsigned b) const;
     void work();
     bool load(Chunk& chunk);

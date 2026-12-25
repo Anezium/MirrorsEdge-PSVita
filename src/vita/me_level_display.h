@@ -7,9 +7,9 @@
 
 namespace amr::vita {
 
-// Flight can show only part of an authored set during Kismet exchanges.
+// The game can show only part of an authored set during Kismet exchanges.
 // The route predicts reads only. It never grants visibility.
-struct FlightDisplay {
+struct LevelDisplay {
     campaign::Levels visible, ahead, keys;
     int zone = -1;
     std::vector<uint8_t> previous;
@@ -69,9 +69,9 @@ struct FlightDisplay {
             if (previous[i] == 2) visible.push_back(keys[i]);
             if (previous[i] == 1) ahead.push_back(keys[i]);
         }
-        const unsigned next = zone == 0 ? 2 : (zone == 1 || zone == 4) ? 6 : unsigned(zone + 1);
-        if (next < chapter.zones.size()) {
-            const auto& preload = chapter.zones[next];
+        const int next = campaign::zone_to_read(chapter, zone);
+        if (next >= 0) {
+            const auto& preload = chapter.zones.at(size_t(next));
             ahead.insert(ahead.end(), preload.begin(), preload.end());
         }
         return true;

@@ -75,6 +75,14 @@ inline void lock_seams(std::map<std::string, Chunk>& chunks, const std::vector<L
     }
 }
 
+// A draw of a level that comes after its zone is bound to the whole level there. In a chunk the level itself says when.
+inline SceneDraw on_its_own(SceneDraw d) {
+    if (!(d.flags & kSceneStandsStill)) return d;
+    d.flags &= ~kSceneStandsStill;
+    d.binding_index = -1;
+    return d;
+}
+
 struct Extract {
     Chunk chunk;
     std::map<int, int> materials, bindings, textures, lights;

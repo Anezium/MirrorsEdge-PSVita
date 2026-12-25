@@ -2520,7 +2520,6 @@ bool alc3::WindowClip::touches(Vec3 center, Vec3 span, Vec3 a, Vec3 b, Vec3 c) {
 }
 
 void alc3::WindowClip::build(Slot& slot, const View& view, const Instance& in) {
-    const auto& mesh = view.meshes[in.mesh()];
     const auto& part = view.parts[in.mesh()];
     const auto* positions = part.vertices;
     const size_t first = leaves.size();
@@ -4015,7 +4014,6 @@ bool CollisionGeometry::bsp_triangle(uint32_t id, Vec3 out[3]) const {
     if (slot >= bsp_places_.size() || bsp_places_[slot] == UINT32_MAX) return false;
     const auto& in = *(std::upper_bound(instances, instances + view.instance_count, id,
                                         [](size_t i, const alc3::Instance& inst) { return i < inst.first_id; }) - 1);
-    const auto& mesh = view.meshes[in.mesh()];
     const auto& part = view.parts[in.mesh()];
     for (int c = 0; c < 3; ++c) out[c] = in.world(part.vertices[part.triangles[bsp_places_[slot]].vertex[c]]);
     return true;

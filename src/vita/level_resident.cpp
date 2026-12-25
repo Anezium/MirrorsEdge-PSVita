@@ -283,12 +283,17 @@ bool Resident::open(const std::string& path, size_t video_limit, bool phy_lights
     if (log) log(("draw distance: " + std::string(reach ? "on" : "off") + ", levels " +
                   std::to_string(reaches_.levels.size())).c_str());
     options_ = options;
-    if (!pools_.init(dir_.header, video_limit, phy_lights, log)) {
+    auto sizes = dir_.header;
+#if ME_HOST_CHECKS
+    for (unsigned pool = 0; pool < PoolCount; ++pool) sizes.capacity[pool] -= std::min(sizes.capacity[pool], cut[pool]);
+#endif
+    if (!pools_.init(sizes, video_limit, phy_lights, log)) {
         why = "stream pool allocation failed";
         return false;
     }
     chunks_.resize(dir_.levels.size());
     failed_.resize(dir_.levels.size());
+    named_.resize(dir_.levels.size());
     refs_.resize(dir_.images.size());
     for (unsigned i = 0; i < chunks_.size(); ++i) by_name_[dir_.levels[i].name] = i;
     image_spans_.resize(dir_.images.size());
@@ -351,7 +356,140 @@ int Resident::entry(unsigned, void* arg) {
 }
 #endif
 
-bool Resident::start(unsigned i, std::string& why, LevelStreamGate::Ticket request, bool fallback) {
+void Resident::give_back(unsigned i, const Chunk& chunk, unsigned images) {
+    // A claim that failed half way holds only some of them.
+    if (chunk.vertices.bytes) pools_.release(Vertex, chunk.vertices);
+    if (chunk.indices.bytes) pools_.release(Index, chunk.indices);
+    if (chunk.lod.bytes) pools_.release(Lod, chunk.lod);
+    const auto& l = dir_.levels[i];
+    for (unsigned j = 0; j < images; ++j) {
+        const unsigned id = dir_.refs[l.first+j];
+        const auto& img = dir_.images[id];
+        if (!--refs_[id]) pools_.release(img.light ? Light : Texture, image_spans_[id]);
+    }
+}
+
+// Takes the memory of a level, or nothing. The images that it alone brings are in fresh_.
+bool Resident::claim(unsigned i, Chunk& chunk, Place place) {
+    const auto& l = dir_.levels[i];
+    fresh_.clear();
+    const auto take = [&](unsigned pool, const Span& planned, Span& s) {
+        s = planned;
+        if (place != Place::Packed && pools_.claim(pool, s)) return true;
+        if (place != Place::Planned && pools_.claim_free(pool, s)) return true;
+        s = {};
+        return false;
+    };
+    if (!take(Vertex, l.vertices, chunk.vertices)) return false;
+    unsigned count = 0;
+    bool ok = take(Index, l.indices, chunk.indices) && take(Lod, l.lod, chunk.lod);
+    for (; ok && count < l.count; ++count) {
+        const auto id = dir_.refs[l.first + count];
+        const auto& img = dir_.images[id];
+        if (!refs_[id]) {
+            if (!take(img.light ? Light : Texture, img.span, image_spans_[id])) { ok = false; break; }
+            fresh_.push_back(id);
+        }
+        ++refs_[id];
+    }
+    if (!ok) give_back(i, chunk, count);
+    return ok;
+}
+
+// Do these levels fit in this order in empty pools? Nothing moves.
+bool Resident::fit(const std::vector<unsigned>& levels) {
+    auto held = pools_.lift();
+    const auto refs = refs_;
+    const auto spans = image_spans_;
+    std::fill(refs_.begin(), refs_.end(), 0);
+    const bool fits = std::all_of(levels.begin(), levels.end(), [&](unsigned i) {
+        Chunk place;
+        return claim(i, place, Place::Packed);
+    });
+    pools_.lower(std::move(held));
+    refs_ = refs;
+    image_spans_ = spans;
+    return fits;
+}
+
+// An order in which these levels fit side by side from the start of each pool: the biggest first, by one pool or another.
+bool Resident::pack(std::vector<unsigned>& levels) {
+    levels.erase(std::remove_if(levels.begin(), levels.end(),
+                                [&](unsigned i) { return !dir_.levels[i].vertices.bytes; }), levels.end());
+    const auto size = [&](unsigned pool, unsigned i) {
+        const auto& l = dir_.levels[i];
+        if (pool == Vertex) return l.vertices.bytes;
+        if (pool == Index) return l.indices.bytes;
+        if (pool == Lod) return l.lod.bytes;
+        uint32_t bytes = 0;
+        for (unsigned j = 0; j < l.count; ++j) {
+            const auto& image = dir_.images[dir_.refs[l.first+j]];
+            if (bool(image.light) == (pool == Light)) bytes += image.span.bytes;
+        }
+        return bytes;
+    };
+    for (const unsigned pool : {Vertex, Light, Texture, Lod, Index}) {
+        std::stable_sort(levels.begin(), levels.end(), [&](unsigned a, unsigned b) { return size(pool, a) > size(pool, b); });
+        if (fit(levels)) return true;
+    }
+    return false;
+}
+
+// What these levels need more than each pool has.
+std::string Resident::missing(const std::vector<unsigned>& levels) const {
+    size_t need[PoolCount]{};
+    std::vector<bool> seen(dir_.images.size());
+    for (const unsigned i : levels) {
+        const auto& l = dir_.levels[i];
+        need[Vertex] += l.vertices.bytes;
+        need[Index] += l.indices.bytes;
+        need[Lod] += l.lod.bytes;
+        for (unsigned j = 0; j < l.count; ++j) {
+            const auto id = dir_.refs[l.first+j];
+            if (seen[id]) continue;
+            seen[id] = true;
+            need[dir_.images[id].light ? Light : Texture] += dir_.images[id].span.bytes;
+        }
+    }
+    std::string out;
+    static constexpr const char* names[PoolCount]{"vertices", "indices", "textures", "light", "lod"};
+    for (unsigned pool = 0; pool < PoolCount; ++pool) {
+        size_t has = 0;
+        for (const auto& block : pools_.blocks()) if (block.pool == pool) has += block.bytes;
+        if (need[pool] > has) out += std::string(" ") + names[pool] + "=" + std::to_string(need[pool]-has);
+    }
+    return out.empty() ? " in pieces" : out;
+}
+
+// Empties the pools and reads these levels again, with the new one, in an order that pack() found.
+bool Resident::reload(const std::vector<unsigned>& levels, unsigned fresh, LevelStreamGate::Ticket request,
+                      const Retire& retire, std::string& why) {
+    retire();
+    struct Owner { LevelStreamGate::Ticket ticket; bool game, published, visible; };
+    std::map<unsigned, Owner> owners;
+    for (const unsigned i : levels) {
+        if (!chunks_[i]) continue;
+        const auto& c = *chunks_[i];
+        owners[i] = {c.game_owned ? c.ticket : 0, c.game_owned, c.published, c.visible};
+        remove(i);
+    }
+    for (const unsigned i : levels) {
+        const auto owner = i == fresh ? Owner{request, request != 0, false, false} : owners.at(i);
+        if (!start(i, why, owner.ticket, Place::Packed) || !join(false, why)) return false;
+        auto& c = *chunks_[i];
+        if (owner.published && !owner.game) {
+            local_.game_ready(c.ticket);
+            local_.publish(c.ticket);
+        }
+        c.published = owner.published;
+        c.visible = owner.visible;
+    }
+    ++shortages_.reloaded;
+    if (log_) log_(("stream_reloaded levels=" + std::to_string(owners.size())).c_str());
+    return true;
+}
+
+bool Resident::start(unsigned i, std::string& why, LevelStreamGate::Ticket request, Place place) {
     const auto& l = dir_.levels[i];
     auto chunk = std::make_unique<Chunk>();
     chunk->level = i;
@@ -363,37 +501,15 @@ bool Resident::start(unsigned i, std::string& why, LevelStreamGate::Ticket reque
         chunks_[i] = std::move(chunk);
         return true;
     }
-    fresh_.clear();
-    std::vector<std::pair<unsigned, Span>> claimed;
-    auto claim = [&](unsigned pool, Span& s) {
-        if (!pools_.claim(pool, s) && !(fallback && pools_.claim_free(pool, s))) return false;
-        claimed.emplace_back(pool, s);
-        return true;
-    };
-    chunk->vertices = l.vertices;
-    chunk->indices = l.indices;
-    chunk->lod = l.lod;
-    bool ok = claim(Vertex, chunk->vertices) && claim(Index, chunk->indices) && claim(Lod, chunk->lod);
-    unsigned count = 0;
-    while (ok && count < l.count) {
-        const auto id = dir_.refs[l.first + count];
-        const auto& img = dir_.images[id];
-        if (!refs_[id]) {
-            image_spans_[id] = img.span;
-            if (!claim(img.light ? Light : Texture, image_spans_[id])) { ok = false; break; }
-            fresh_.push_back(id);
-        }
-        ++refs_[id];
-        ++count;
-    }
-    if (!ok) {
-        for (auto& pair : claimed) pools_.release(pair.first, pair.second);
-        for (unsigned j = 0; j < count; ++j) --refs_[dir_.refs[l.first+j]];
+    if (!claim(i, *chunk, place)) {
         if (!request) local_.cancel(chunk->ticket);
         why = std::string("full display pool at ") + l.name;
         return false;
     }
-    if (fallback && log_) log_((std::string("stream_relocated level=") + l.name).c_str());
+    if (place == Place::Free) {
+        ++shortages_.elsewhere;
+        if (log_) log_((std::string("stream_relocated level=") + l.name).c_str());
+    }
     job_ = chunk.get();
     chunks_[i] = std::move(chunk);
     read_error_.clear();
@@ -469,18 +585,8 @@ void Resident::remove(unsigned i) {
         if (chunk->published) local_.release(chunk->ticket);
         else local_.cancel(chunk->ticket);
     }
-    if (chunk->vertices.bytes) {
-        pools_.release(Vertex, chunk->vertices);
-        pools_.release(Index, chunk->indices);
-        pools_.release(Lod, chunk->lod);
-    }
+    give_back(i, *chunk, dir_.levels[i].count);
     chunk.reset();
-    const auto& l = dir_.levels[i];
-    for (unsigned j = 0; j < l.count; ++j) {
-        const unsigned id = dir_.refs[l.first+j];
-        const auto& img = dir_.images[id];
-        if (!--refs_[id]) pools_.release(img.light ? Light : Texture, image_spans_[id]);
-    }
 }
 
 bool Resident::share_memory(unsigned a, unsigned b) const {
@@ -602,19 +708,70 @@ bool Resident::update(const Names& visible, const Names& ahead, const Retire& re
         if (!released || !start(i, why, ticket(i))) {
             for (unsigned j = 0; j < wanted.size(); ++j)
                 if (wanted[j] == Guess && chunks_[j]) remove(j);
-            if (!start(i, why, ticket(i), true)) return false;
+            if (!start(i, why, ticket(i), Place::Free)) return false;
         }
         why.clear();
         return true;
     };
-    if (moving) {
-        for (unsigned i = 0; i < wanted.size(); ++i) {
-            if (wanted[i] != Show || chunks_[i]) continue;
-            if (!required_read(i)) return false;
-            if (job_ && job_->level == i && !join(false, why)) return false;
+    // The game has a level and does not show it: its picture can be read when it shows.
+    const auto entry = [&](unsigned i) { return ticket(i) ? &chapter_->entries().at(ticket(i)) : nullptr; };
+    const auto published = [&](unsigned i) { return wanted[i] == Arrival && entry(i) && entry(i)->published; };
+    const auto quiet = [&](unsigned i) { return wanted[i] == Arrival && entry(i) && entry(i)->quiet; };
+    const auto hidden = [&](unsigned i) { return published(i) || quiet(i); };
+    const auto shortage = [&](unsigned i) { return why.rfind("full display pool", 0) == 0 && dir_.levels[i].vertices.bytes; };
+    std::string full;
+    bool reload_wanted = false;
+    std::vector<bool> waiting(chapter_ ? wanted.size() : 0);
+    // What to do when the guesses have left and it is not enough: the hidden levels give their place. Then the level
+    // waits for one of the others to leave. When none leaves and they fit side by side, the game shows the loading
+    // picture and all are read again. Only a read that fails is an error, or a level too big for the empty pools.
+    enum class Room { Found, Waits, Failed };
+    const auto required_room = [&](unsigned i) {
+        if (required_read(i)) return Room::Found;
+        if (!shortage(i)) return Room::Failed;
+        if (quiet(i)) {
+            why.clear();
+            chapter_->display_ready(ticket(i));
+            return Room::Waits;
         }
+        for (unsigned j = 0; j < wanted.size(); ++j) {
+            if (j == i || !chunks_[j] || !dir_.levels[j].vertices.bytes || !hidden(j)) continue;
+            remove(j);
+            ++shortages_.hidden;
+            if (log_) log_((std::string("stream_hidden_dropped level=") + dir_.levels[j].name + " for=" +
+                            dir_.levels[i].name).c_str());
+            why.clear();
+            if (start(i, why, ticket(i), Place::Free)) return Room::Found;
+            if (!shortage(i)) return Room::Failed;
+        }
+        std::vector<unsigned> together{i};
+        for (unsigned j = 0; j < wanted.size(); ++j) if (j != i && chunks_[j]) together.push_back(j);
+        why.clear();
+        const auto lack = missing(together);
+        if (pack(together)) {
+            if (!chapter_ || chapter_->reload_now) {
+                if (!reload(together, i, ticket(i), retire, why)) return Room::Failed;
+                changing = true;
+                visible_.clear();
+                return Room::Found;
+            }
+            reload_wanted = true;
+        } else if (!fit({i})) {
+            why = std::string("the display pools can never hold ") + dir_.levels[i].name;
+            return Room::Failed;
+        } else if (!named_[i]) {
+            named_[i] = true;
+            ++shortages_.too_big;
+            if (log_) log_((std::string("stream_too_big level=") + dir_.levels[i].name + " missing" + lack).c_str());
+        }
+        if (full.empty()) full = dir_.levels[i].name;
+        if (chapter_) waiting[i] = true;
+        return Room::Waits;
+    };
+    // The levels that the game shows, once their bytes are there.
+    const auto show = [&] {
         for (unsigned i = 0; i < wanted.size(); ++i) {
-            if (wanted[i] != Show) continue;
+            if (wanted[i] != Show || !chunks_[i]) continue;
             auto& c = *chunks_[i];
             if (!c.published) {
                 if (!c.game_owned) local_.game_ready(c.ticket);
@@ -631,14 +788,45 @@ bool Resident::update(const Names& visible, const Names& ahead, const Retire& re
             ++generation_;
             if (reads_after_show) show_wait_ = kReadsAfterShow;
         }
+        return true;
+    };
+    if (moving) {
+        for (unsigned i = 0; i < wanted.size(); ++i) {
+            if (wanted[i] != Show || chunks_[i]) continue;
+            const auto room = required_room(i);
+            if (room == Room::Failed) return false;
+            if (job_ && job_->level == i && !join(false, why)) return false;
+        }
+        if (!show()) return false;
     }
     if (!job_) {
+        changing = false;
         for (unsigned i = 0; i < wanted.size(); ++i) {
-            if (wanted[i] != Arrival || chunks_[i]) continue;
-            if (!required_read(i)) return false;
+            if (wanted[i] != Arrival || chunks_[i] || published(i)) continue;
+            const auto room = required_room(i);
+            if (room == Room::Failed) return false;
             if (job_) break;
         }
+        if (changing && !show()) return false;  // those on the screen have moved
     }
+    for (unsigned i = 0; i < waiting.size(); ++i) if (ticket(i)) chapter_->no_room_for(ticket(i), waiting[i]);
+    if (chapter_) {
+        chapter_->reload_wanted = reload_wanted;
+        chapter_->reload_now = false;
+    }
+    for (unsigned i = 0; i < named_.size(); ++i) if (chunks_[i] || wanted[i] < Arrival) named_[i] = false;
+    if (full != no_room_) {
+        if (!full.empty()) ++shortages_.waited;
+        if (log_) log_((full.empty() ? "stream_room_found level=" + no_room_ : "stream_no_room level=" + full).c_str());
+        no_room_ = full;
+        if (chapter_) chapter_->no_room = full;
+    }
+    if (!full.empty()) return true;  // no guess takes what the next departure frees
+    if (!job_)
+        for (unsigned i = 0; i < wanted.size() && !job_; ++i) {
+            std::string deferred;
+            if (wanted[i] == Arrival && !chunks_[i]) start(i, deferred, ticket(i), Place::Free);
+        }
     if (!job_ && !show_wait_) {
         for (unsigned i = 0; i < wanted.size(); ++i) {
             if (wanted[i] != Guess || chunks_[i] || failed_[i]) continue;

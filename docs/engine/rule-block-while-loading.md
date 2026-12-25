@@ -49,6 +49,9 @@ What we do:
 
 Without slices nothing changes: the flush still runs at the end of the Kismet tick.
 
+The world is held the same way, with the loading picture, while a level has
+[no room in the display](rule-level-without-room.md).
+
 ## Why it is safe
 Script cannot tell a wait of many frames from one long tick, because its clock, its actors and its
 events do not move. The slices are the ordinary ones: same order, same start of the actors, same

@@ -30,6 +30,7 @@ struct ChapterSpec {
     Levels assets;
     Levels sublevels;  // WorldInfo order, disk spelling
     std::vector<Levels> zones;  // persistent first, including zone-only restores
+    std::vector<unsigned> reads_after;  // of each zone, the one to read ahead. Empty: the order of the story says it
     std::vector<Request> loads, streaming_volumes;
     std::vector<Levels> live_sets;  // additional provider sets, never valid restores
     size_t provider_count() const { return zones.size() + live_sets.size(); }
@@ -53,8 +54,9 @@ const ChapterSpec* chapter_for_id(const std::string& id);
 const ChapterSpec* chapter_for_map(const std::string& persistent);
 
 // Add the chapters of a table written by tools/me_chapter_table.py --table. A chapter that this
-// file or an earlier table already describes keeps its first description.
-void add_chapters(std::istream& table);
+// file or an earlier table already describes keeps its first description. Returns the chapters of the table that name
+// another map or other levels than that description: nothing of theirs was taken.
+Levels add_chapters(std::istream& table);
 
 // Require a complete authored set. The file may list sublevels in any order.
 // Returned levels always follow WorldInfo order.
@@ -62,6 +64,8 @@ const Levels& chapter_levels(const Levels& levels);
 Levels read_chapter_levels(std::istream& stream);
 Levels read_chapter_levels(const std::string& file);
 Levels chapter_packages(const Levels& levels);
+// The zone whose picture to read while `zone` is drawn, -1: none. A guess: the game alone loads and shows levels.
+int zone_to_read(const ChapterSpec& spec, int zone);
 // The levels that Kismet loads together with those of a zone and that no checkpoint lists for it, such as the city behind
 // a roof. They are in memory while the zone is drawn. In WorldInfo order.
 Levels late_levels(const ChapterSpec& spec, const Levels& zone);

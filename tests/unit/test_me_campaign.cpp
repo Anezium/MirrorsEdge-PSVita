@@ -366,6 +366,12 @@ TEST(me_campaign_table_adds_chapters) {
     // A written chapter keeps its description, and older pointers stay valid.
     CHECK(add("chapter\tSP02\tOther\tOther_p\t1\ncheckpoint\tA\t0\t0\ndefault\tA\n"));
     CHECK(chapter_for_id("SP02")->title == "Jacknife" && !chapter_for_map("Other_p"));
+    // The caller hears of it. The same levels again are no quarrel, one letter is.
+    std::string known = "chapter\tSP02\tOther\t" + chapter_for_id("SP02")->persistent + "\t1\n";
+    for (const auto& level : chapter_for_id("SP02")->sublevels) known += "level\t" + level + "\n";
+    std::istringstream same(known + "checkpoint\tA\t0\t0\ndefault\tA\n"), other(known + "level\tExtra\ncheckpoint\tA\t0\t0\ndefault\tA\n");
+    CHECK(add_chapters(same).empty());
+    CHECK(add_chapters(other) == Levels{"SP02"});
     CHECK(spec == chapter_for_id("SP77"));
 }
 

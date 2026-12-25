@@ -3700,8 +3700,10 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                (lk_.profile() == GameProfile::MirrorsEdge && cls.find(".UIAction_") != std::string::npos)) {
         // Whatever else the PC does for this class, a target with a handler gets it (00e12820).
         if (lk_.profile() == GameProfile::MirrorsEdge) {
-            world_.note_native_gap(cls, "action without native code of ours", op->path());
+            const bool ours = update_kind(op) == KindTdAIPlayAnimation;  // activate_input starts it after this
+            if (!ours) world_.note_native_gap(cls, "action without native code of ours", op->path());
             if (!handler_out_) dispatch_action_handlers(op);
+            if (ours) return;
         }
         stop(op, "action " + cls + " is not simulated");
     }

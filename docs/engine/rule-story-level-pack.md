@@ -1,0 +1,55 @@
+---
+title: Every chapter can have a level pack, read in the order of its story
+kind: rule
+scope: engine-in-game-file
+status: host-proven
+commits: [267155bc, 9acf1e12, 9c86df3f]
+files: [src/vita/me_level_display.h, src/vita/me_main.cpp, src/vita/scene_app.cpp, src/core/me_campaign.h, src/core/me_campaign.cpp, tools/chapter_argument.h, tools/me_stream_cook.cpp, tools/me_stream_pack.cpp, tools/me_host_display.h, tools/level_sets.py, tests/tool/test_level_sets.py]
+games: [Mirror's Edge]
+---
+## Problem
+Only Flight had a [level pack](platform-level-residency.md). Any other chapter exchanges whole scenes: the game stands
+still while the next one is read. Jacknife stops seven times.
+
+## Cause
+The display path, the order in which it reads ahead and the cook named Flight and its zones.
+
+## Change
+A chapter has a pack when `levels.vlp` lies in its folder. Then its levels come and go one by one. Without the file
+nothing changes: whole scenes, as before.
+
+- The cook takes the chapter from the [chapter table](../../tools/me_chapter_table.py) (`--chapters FILE`).
+- The zone to read ahead comes from the table. A chapter without a list of its own reads the zone after the one it is in.
+  Flight has a list, since its story does not go through its zones in order.
+- A level that the zones do not name, but that can still be in memory in them, keeps its own movers and lights.
+- `tools/level_sets.py` takes the sets of levels held together from the log of a run. They are the rows of
+  `me_stream_pack`: levels of one row get places that do not meet. `tools/routes/jacknife.level-sets.txt` holds
+  those of Jacknife: its route, 37 starts, 28 restarts in the middle of a change of levels.
+
+## Why it is safe
+Flight with its pack gives the same ticks and skins as the program before this change, whole and in slices.
+
+## Proof
+- `level_display_reads_ahead_in_the_order_of_the_story` failed before. `level_display_keeps_the_order_of_flight`.
+- Flight against c9922558, both with the pack: 16,452 frames, two shorter routes, and 17,016 frames in slices are equal.
+- Jacknife plays to its end with its pack, in slices, with the seeds 2, 3, 4, 6 and 7. Seed 5 loses its first fight, with
+  the pack or without.
+- `tests/tool/test_level_sets.py`.
+
+Reserve for the display, computed by `me_stream_pack`:
+
+| MB | video | contiguous | user | free banks in the log of Flight |
+|---|---|---|---|---|
+| Jacknife, rows of the route only | 66.8 | 10.5 | 37.0 | |
+| Jacknife, with the restarts | 71.8 | 11.5 | 38.9 | 86.0 / 27.3 / 56.6 |
+| Flight | 81.8 | 19.9 | 37.5 | |
+
+Whole neighbour zones of Jacknife side by side would need 83.4 MB of video memory. That is why its rows are the sets that
+a run holds.
+
+## Limits and reuse
+- All 17 streaming volumes of Jacknife are disabled in its map. Script alone loads its levels, so the sets are few. A
+  chapter with live volumes needs its detours through them (`ME_ROUTE_PUT`).
+- Not built for the Vita yet, and not run there. The heap is an estimate (`ME_ROUTE_LIMIT=measure`): 234.3 MB at most in
+  Jacknife, in E7, without the pause menu.
+- No pack of SP03 to SP09 was made.

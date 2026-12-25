@@ -3,7 +3,7 @@ title: Cook one display chunk per streaming level
 kind: format
 scope: engine
 status: host-proven
-commits: [fd7369ad, 5f66c082]
+commits: [fd7369ad, 5f66c082, 267155bc]
 files: [src/core/level_stream_gate.h, tools/scene_chunk_cook.h, tools/scene_lod_cook.h, tools/me_stream_cook.cpp, tests/test_scene_chunks.py, tools/scene_lod_build.cpp, src/vita/scene_lod.cpp, src/vita/scene_lod_stream.cpp, src/vita/level_pack.h, tests/unit/test_scene_lod.cpp]
 games: [Mirror's Edge]
 ---
@@ -30,6 +30,9 @@ The display-only gate lives beside the resident display code. Adding a header un
 `src/core` changes the revision compiled into ALC and AMB readers even when the game code
 and the asset format are identical. Compare the generated revision with the staged release
 before installing a display-only build.
+
+A chapter of the [chapter table](../../tools/me_chapter_table.py) is cooked with `--chapters FILE`
+([pack of a chapter](rule-story-level-pack.md)).
 
 ## Why it is safe
 A missing owner, changed chart, binding or material, invalid sidecar or unexpected overlap input stops the cook.

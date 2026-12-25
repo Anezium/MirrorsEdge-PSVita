@@ -3,7 +3,7 @@ title: Levels in memory together hold one copy of a collision mesh
 kind: perf
 scope: engine-in-game-file
 status: host-proven
-commits: [324b0c52, e25f6f95]
+commits: [324b0c52, 6e8cca93, e25f6f95]
 files: [src/core/collision_instanced.cpp, src/core/collision_instanced.h, src/core/level_collision.cpp, src/core/level_collision.h, src/core/async_package_loader.cpp, src/core/me_sp01.cpp, src/vita/me_main.cpp, tests/unit/test_level_collision.cpp]
 games: [Mirror's Edge]
 ---
@@ -72,6 +72,14 @@ Not measured.
 
 ## Limits and reuse
 
+The length of an image that comes from a bundle must be the one in its header (`alc3_an_image_of_another_length_is_refused`). The bytes that a collision world reports hold every mesh as long as one level or a loader has it, whoever brought it (`alc3_the_world_counts_a_shared_mesh_while_it_stays`).
+
 All collision of Mirror's Edge has to be cooked again. A file of version 5 or 6 stops with a line that says so.
 
-The host cannot say what 700 more blocks of 4 to 500 kB do to the console's heap. Compare the largest free block there with `own_meshes.flag`. That flag keeps the many blocks, so compare with the build before as well. If the blocks hurt, a larger `kSharedBytes` lowers their number: the median shared mesh has 11 kB.
+The host cannot say what 700 more blocks of 4 to 500 kB do to the console's heap. Compare three things there, on the roofs of chapter 2 or at the Avenue, each with its own collision files:
+
+1. The build before this change.
+2. This build with `own_meshes.flag`: the many blocks without the sharing.
+3. This build without the flag.
+
+Read the largest free block and the longest unload of a level each time. If 2 is worse than 1, the blocks hurt. A larger `kSharedBytes` then lowers their number: the median shared mesh has 11 kB.

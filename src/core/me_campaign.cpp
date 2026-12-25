@@ -90,6 +90,7 @@ ChapterSpec flight() {
     s.completion = {"Stormdrain_p", "Canals"};
     s.assets = {"FX_TextureGeneric"};
     s.volume_levels = {"Escape_Intro", "Escape_Plaza", "Escape_Plaza_Spt"};
+    s.reads_after = {2, 6, 3, 4, 6, 6, 7, 8};  // E1 is a flight past the chase, and all of E5 is in E4
     populate(s, 9, {
         {"Escape_bac", {0, 1, 2, 3, 4, 5, 6, 7, 8}},
         {"Escape_Ext_Lgts", {0, 1, 2, 3, 4, 5, 6, 7, 8}},
@@ -378,7 +379,7 @@ const ChapterSpec* chapter_for_map(const std::string& persistent) {
     return lookup(persistent, &ChapterSpec::persistent);
 }
 
-void add_chapters(std::istream& table) {
+Levels add_chapters(std::istream& table) {
     std::deque<ChapterSpec> read;
     int row = 0;
     for (std::string line; std::getline(table, line);) {
@@ -467,8 +468,10 @@ void add_chapters(std::istream& table) {
     if (table.bad()) throw std::runtime_error("chapter table read failed");
     for (const auto& spec : read)
         if (spec.default_checkpoint.empty()) throw std::runtime_error(spec.id + ": no default checkpoint");
+    Levels refused;
     for (auto& spec : read) {
         auto* known = chapter_for_id(spec.id);
+        if (known && (known->persistent != spec.persistent || known->sublevels != spec.sublevels)) refused.push_back(spec.id);
         if (!known && !chapter_for_map(spec.persistent)) chapters().push_back(std::move(spec));
         else if (known && known->persistent == spec.persistent && known->sublevels == spec.sublevels &&
                  known->live_sets.empty() && known->loads.empty() && known->streaming_volumes.empty()) {
@@ -480,6 +483,7 @@ void add_chapters(std::istream& table) {
             }
         }
     }
+    return refused;
 }
 
 const Checkpoint* ChapterSpec::checkpoint(const std::string& name) const {
@@ -521,6 +525,17 @@ Levels read_chapter_levels(const std::string& file) {
 
 Levels startup_packages() {
     return {"Core", "Engine", "GameFramework", "Ts", "Tp", "TdGame", "TdSharedContent", "TdSpContent"};
+}
+
+int zone_to_read(const ChapterSpec& spec, int zone) {
+    if (zone < 0) return -1;
+    if (!spec.reads_after.empty()) return size_t(zone) < spec.reads_after.size() ? int(spec.reads_after[size_t(zone)]) : -1;
+    bool here = false;
+    for (const auto& cp : spec.checkpoints) {
+        if (int(cp.zone) == zone) here = true;
+        else if (here) return int(cp.zone);
+    }
+    return -1;
 }
 
 Levels late_levels(const ChapterSpec& spec, const Levels& zone) {

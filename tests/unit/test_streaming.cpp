@@ -123,6 +123,30 @@ TEST(streaming_departures_follow_descriptor_visits) {
     }
 }
 
+// A level waits for the memory of the display. Two others have to go: both hide before the first of them is cleared,
+// since the clear waits for the level that waits.
+TEST(streaming_a_level_without_room_lets_all_that_leave_hide_first) {
+    using Kind = StreamingState::ActionKind;
+    StreamingState state;
+    StreamVisits visits;
+    for (auto name : {"first", "second"}) state.add_level(name, name, true);
+    state.add_level("new", "new");
+    for (auto name : {"first", "second"}) state.release_request(name);
+    state.request("new", true);
+    std::vector<size_t> hidden;
+    for (unsigned tick = 0; tick < 23; ++tick) {
+        auto actions = state.plan();
+        visits.begin_tick();
+        visits.select(actions, true);
+        if (actions.empty() || actions.front().kind != Kind::kHide) continue;
+        CHECK(visits.eligible());
+        hidden.push_back(actions.front().index);
+        state.begin_action(actions.front());
+        visits.consume();
+    }
+    CHECK((hidden == std::vector<size_t>{0, 1}));
+}
+
 TEST(streaming_one_visit_per_eleven_ticks_including_after_the_last_member) {
     StreamVisits visits;
     StreamingState levels;

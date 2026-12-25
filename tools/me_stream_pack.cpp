@@ -1,6 +1,6 @@
 // Lay out the restore sets and the allowed prefetch pairs once, on the host.
 // A span never moves at runtime, even after an interrupted load or a restore.
-#include "core/me_campaign.h"
+#include "chapter_argument.h"
 #include "core/level_collision.h"
 #include "core/native_retention.h"
 #include "packed_image.h"
@@ -322,8 +322,9 @@ struct Pack {
 } // namespace
 
 int main(int argc, char** argv) try {
+    amr::campaign::take_chapter_table(argc, argv);
     if (argc < 3) throw std::runtime_error(
-        "me_stream_pack chapter chunks file 0+2[+package] ... | --check file --free VIDEO PHY USER "
+        "me_stream_pack [--chapters FILE] chapter chunks file 0+2[+package] ... | --check file --free VIDEO PHY USER "
         "[--cap bytes] [--user-lights] [--zone-blocks count] [--stage chapter dir]");
     const bool check = std::string(argv[1]) == "--check";
     auto* spec = check ? nullptr : amr::campaign::chapter_for_id(argv[1]);

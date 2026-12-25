@@ -5,6 +5,7 @@
 #include "collision.h"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <memory>
@@ -337,6 +338,11 @@ struct SharedMesh {
     uint32_t sources = 0, leaves = 0;  // what the check of the arrays found
     size_t size = 0;
     std::unique_ptr<uint8_t[]> bytes;
+    std::shared_ptr<std::atomic<size_t>> held;  // of the world that it counts for
+    SharedMesh() = default;
+    SharedMesh(SharedMesh&&) = default;
+    ~SharedMesh() { if (held) *held -= size; }
+    void count_in(const std::shared_ptr<std::atomic<size_t>>& total) { if (!held && total) held = total, *held += size; }
     bool named_like(const Mesh& other, uint64_t other_sum, size_t other_size) const {
         return sum == other_sum && size == other_size && !std::memcmp(mesh.hash, other.hash, sizeof mesh.hash) &&
                mesh.vertices == other.vertices && mesh.nodes == other.nodes && mesh.triangles == other.triangles;
@@ -378,7 +384,10 @@ public:
     std::shared_ptr<const alc3::SharedMesh> find(const alc3::Mesh& mesh, uint64_t sum, size_t size, size_t& after);
     void add(const std::shared_ptr<const alc3::SharedMesh>& mesh);
     size_t alive() const;
+    // Bytes of the meshes that levels of this world own now, each once, whichever level brought it.
+    const std::shared_ptr<std::atomic<size_t>>& held() const { return held_; }
 private:
+    std::shared_ptr<std::atomic<size_t>> held_ = std::make_shared<std::atomic<size_t>>(0);
     mutable std::mutex lock_;
     std::vector<std::weak_ptr<const alc3::SharedMesh>> known_;
     std::vector<uint64_t> sums_;  // of known_

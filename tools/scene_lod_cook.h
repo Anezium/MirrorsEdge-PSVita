@@ -31,7 +31,7 @@ inline LodTotals cook_scene_lods(const SceneData& scene, const std::vector<uint3
     for(size_t di=0;di<scene.draws.size();++di){const auto&d=scene.draws[di];if(d.flags&kSceneDecal)continue;for(unsigned j=0;j<d.vertex_count;++j){const auto&v=scene.vertices[d.first_vertex+j];auto key=std::array<float,3>{v.x,v.y,v.z};auto f=position_owner.find(key);if(f==position_owner.end())position_owner[key]=int64_t(di);else if(f->second!=int64_t(di))f->second=-1;}}
 
     for(size_t di=0;di<scene.draws.size();++di){const auto&d=scene.draws[di];auto*m=d.material_index<0?nullptr:&scene.materials[d.material_index];unsigned flags=m?m->flags:0;
-        bool exact=d.binding_index>=0||(flags&(kMaterialTranslucent|kMaterialAdditive|kMaterialModulate));
+        bool exact=scene_draw_moves(d)||(flags&(kMaterialTranslucent|kMaterialAdditive|kMaterialModulate));
         using Cell=std::tuple<uint32_t,int,int,int>;
         std::map<Cell,std::vector<unsigned>> cells;
         for(unsigned j=0;j<d.index_count;j+=3){float p[3]={};for(int k=0;k<3;++k){auto&v=scene.vertices[d.first_vertex+scene.indices[d.first_index+j+k]];p[0]+=v.x/3;p[1]+=v.y/3;p[2]+=v.z/3;}

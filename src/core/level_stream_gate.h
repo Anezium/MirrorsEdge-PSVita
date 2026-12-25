@@ -20,16 +20,23 @@ constexpr int kReadsAfterShow = 2;
 // The display can service entries() even while gameplay waits for a level.
 // At a frame boundary, publish only when the game requests visibility and
 // both payloads are complete. Published means resident, not always visible:
-// hiding a loaded level does not release it. Cancel failed/pending loads,
+// hiding a loaded level does not release it. Only its picture may leave when
+// another level finds no room, and it is read again before the level shows. Cancel failed/pending loads,
 // release published ones on unload. The renderer must still fence GPU use.
 class LevelStreamGate {
 public:
     using Ticket = uint64_t;
+    std::string no_room;  // the level that the display has no memory for while those on screen stay
+    // The display can make room when it reads all levels again side by side. That takes as long as a zone: it asks here,
+    // and does it once the game stands still behind the loading picture.
+    bool reload_wanted = false, reload_now = false;
     struct Entry {
         std::string level;
         bool game_ready = false;
         bool display_ready = false;
         bool published = false;
+        bool no_room = false;  // its picture waits for the memory of another
+        bool quiet = false;    // the game loads it and does not show it yet
     };
 
     Ticket request(const std::string& level) {
@@ -42,6 +49,14 @@ public:
 
     bool game_ready(Ticket ticket) { return mark(ticket, &Entry::game_ready); }
     bool display_ready(Ticket ticket) { return mark(ticket, &Entry::display_ready); }
+
+    void no_room_for(Ticket ticket, bool waits) {
+        if (auto it = entries_.find(ticket); it != entries_.end()) it->second.no_room = waits;
+    }
+
+    void quiet_for(Ticket ticket, bool quiet) {
+        if (auto it = entries_.find(ticket); it != entries_.end()) it->second.quiet = quiet;
+    }
 
     bool ready(Ticket ticket) const {
         auto it = entries_.find(ticket);
