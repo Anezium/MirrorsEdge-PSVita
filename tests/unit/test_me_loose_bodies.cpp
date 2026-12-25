@@ -674,6 +674,12 @@ TEST(me_loose_prop_stops_at_a_volume) {
                 const Vec3 from{c.x - to.x * far, c.y - to.y * far, c.z - to.z * far}, end{from.x + to.x * 190, from.y + to.y * 190, from.z + to.z * 190};
                 SweepHit body{}, line{};
                 const bool met = me_trace::body_ray(prop, part, from, end, body);
+                if (way == AsPlaced && met) {
+                    SweepHit thin{};
+                    const bool lined = me_trace::world_ray(prop, from, end, 0x86, thin);
+                    std::printf("      DBG %s lines %d side %.0f %.0f %.0f: body %.2f %s source %d, line %d %.2f %s source %d\n", o->path().c_str(), lines, double(to.x), double(to.y), double(to.z), double(body.time),
+                                body.actor ? body.actor->path().c_str() : "null", int(body.source), lined, double(thin.time), thin.actor ? thin.actor->path().c_str() : "null", int(thin.source));
+                }
                 if (!met || body.actor != o || body.time <= 0) continue;
                 if (me_trace::world_ray(prop, from, end, 0x86, line)) continue;
                 volume = o; brush = component; start = from; side = to; face = body.location;
@@ -726,8 +732,22 @@ TEST(me_loose_prop_the_pile_wakes_and_stays_on_its_roof) {
     const size_t woke = game.bodies.awake();
     size_t rays = 0, most = 0;
     int ticks = 0;
+    if (auto* pole = game.part(pile[1].first)) {
+        const auto* body = game.bodies.find(pole);
+        for (const auto& q : body->shapes)
+            std::printf("      DBG shape at %.1f %.1f %.1f, half %.1f %.1f %.1f / %.1f %.1f %.1f / %.1f %.1f %.1f radius %.1f\n", double(q.center.x * 50), double(q.center.y * 50), double(q.center.z * 50), double(q.x.x * 50), double(q.x.y * 50), double(q.x.z * 50), double(q.y.x * 50), double(q.y.y * 50), double(q.y.z * 50), double(q.z.x * 50), double(q.z.y * 50), double(q.z.z * 50), double(q.radius * 50));
+        const Vec3 m{body->position.x * 50, body->position.y * 50, body->position.z * 50};
+        std::printf("      DBG middle %.1f %.1f %.1f\n", double(m.x), double(m.y), double(m.z));
+        for (float up : {100.f, 20.f, 5.f, 0.f, -20.f}) for (float along : {-60.f, 0.f, 60.f}) {
+            SweepHit hit{};
+            const bool met = me_trace::body_ray(pile[1].first, pole, {m.x, m.y + along, m.z + up}, {m.x, m.y + along, m.z - 300}, hit);
+            std::printf("      DBG from %+.0f at y %+.0f: %d z %.1f normal %.2f %s\n", double(up), double(along), met, double(hit.location.z), double(hit.normal.z), hit.actor ? hit.actor->path().c_str() : "null");
+        }
+    }
     for (; ticks < 300 && game.bodies.awake(); ++ticks) {
         game.bodies.step(w, kTick);
+        if (const auto* body = game.bodies.find(game.part(pile[1].first)); body && ticks < 40)
+            std::printf("      DBG tick %d: %.1f %.1f %.1f speed %.2f %.2f %.2f\n", ticks, double(body->position.x * 50), double(body->position.y * 50), double(body->position.z * 50), double(body->velocity.x), double(body->velocity.y), double(body->velocity.z));
         rays += game.bodies.rays();
         most = std::max(most, size_t(game.bodies.rays()));
     }
