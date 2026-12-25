@@ -26,7 +26,7 @@ nothing changes: whole scenes, as before.
   `me_stream_pack`: levels of one row get places that do not meet. `tools/routes/jacknife.level-sets.txt` holds
   those of Jacknife: its route, 37 starts, 28 restarts in the middle of a change of levels.
 - A level with a mesh that no scene holds stops the cook. If no zone, load action or streaming volume names it, the cook
-  leaves it out and prints its name. `Cranes_Bake` is one: black cards for the light builder, listed by `Cranes_p` and by
+  leaves it out and prints its name, without its package, which no stage holds. `Cranes_Bake` is one: black cards for the light builder, listed by `Cranes_p` and by
   nothing else. It stopped the pack of chapter 3.
 - A live set that brings a level with a picture which no zone holds needs a scene of its own (`live_sets_with_new_pictures`),
   and `me_stream_cook` takes the level from there. It stops and names the set when that scene is missing. In chapters 2 to 9

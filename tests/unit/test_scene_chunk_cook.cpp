@@ -121,6 +121,29 @@ TEST(scene_chunk_leaves_out_only_a_level_that_nothing_loads) {
     CHECK(!may_load(spec, "Cards"));
 }
 
+// The stage of chapter 3 has the packages of its zones, and Cranes_Bake is in none of them.
+TEST(scene_chunk_asks_no_package_of_a_level_that_nothing_loads) {
+    amr::campaign::ChapterSpec spec;
+    spec.sublevels = {"Hall", "Song", "Arena", "Cards"};
+    spec.zones = {{"Start_p", "Hall"}};
+    spec.loads = {{7, {"Song", "Arena"}}};
+    std::string asked, why;
+    const auto drawn = [&](const std::string& level) {
+        asked += level + " ";
+        return std::string(level == "Song" ? "" : "StaticMeshComponent");
+    };
+    CHECK(left_out(spec, "Cards", drawn));
+    CHECK(asked.empty());
+    CHECK(!left_out(spec, "Song", drawn));
+    try {
+        left_out(spec, "Arena", drawn);
+    } catch (const std::runtime_error& e) {
+        why = e.what();
+    }
+    CHECK(why == "Arena has a StaticMeshComponent and is in no scene");
+    CHECK(asked == "Song Arena ");
+}
+
 // Mall_p has the same one draw in a zone with runner materials and in a zone without any.
 TEST(scene_chunk_of_a_level_is_the_same_from_every_zone) {
     SceneData src;

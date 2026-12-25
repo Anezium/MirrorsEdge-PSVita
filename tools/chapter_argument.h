@@ -35,6 +35,16 @@ inline bool may_load(const ChapterSpec& spec, const std::string& level) {
            std::any_of(spec.streaming_volumes.begin(), spec.streaming_volumes.end(), asks);
 }
 
+// Judges a level that no scene holds: true if nothing loads it, so that it stays out. `drawn` gives the class of its package that has
+// a picture, or nothing. It is not asked about a level that stays out: a stage has the packages of its zones and live sets alone.
+template<class Drawn>
+bool left_out(const ChapterSpec& spec, const std::string& level, Drawn drawn) {
+    if (!may_load(spec, level)) return true;
+    const std::string shown = drawn(level);
+    if (!shown.empty()) throw std::runtime_error(level + " has a " + shown + " and is in no scene");
+    return false;
+}
+
 // Whether a list of levels names those of a set, in any order. read_chapter_levels takes zones alone: nobody starts in a live set.
 inline bool holds_levels(const std::string& file, const Levels& levels) {
     std::ifstream stream(file);

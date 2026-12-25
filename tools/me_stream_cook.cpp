@@ -246,7 +246,8 @@ int main(int argc, char** argv) try {
         extract(root, out, names.back(), *spec, spec->zones[i], chunks, reaches);
     }
     // A level that only a live set brings has its picture in the scene of that set.
-    const auto drawn_level = [&](const std::string& level) { return !campaign::drawn_class(find_package(root, *spec, level)).empty(); };
+    const auto drawn_class = [&](const std::string& level) { return campaign::drawn_class(find_package(root, *spec, level)); };
+    const auto drawn_level = [&](const std::string& level) { return !drawn_class(level).empty(); };
     for (const size_t i : campaign::live_sets_with_new_pictures(*spec, drawn_level)) {
         const auto& levels = spec->live_sets[i];
         const auto name = spec->provider_dir(spec->zones.size() + i);
@@ -259,9 +260,7 @@ int main(int argc, char** argv) try {
     // A level that no scene holds takes no room on the screen. Its package must say so.
     for (const auto& level : spec->sublevels) {
         if (chunks.count(level)) continue;
-        const auto drawn = campaign::drawn_class(find_package(root, *spec, level));
-        require(drawn.empty() || !campaign::may_load(*spec, level), level + " has a " + drawn + " and is in no scene");
-        if (!drawn.empty()) std::cerr << level << " has a " << drawn << ", but nothing loads it: left out\n";
+        if (campaign::left_out(*spec, level, drawn_class)) std::cerr << level << ": nothing loads it, left out\n";
         chunks.emplace(level, Chunk{});
     }
     const bool verify = std::string(argv[argc-1]) == "--verify";
