@@ -18,6 +18,10 @@ With the view of the frame (`look_from`), an effect whose room does not touch th
 what its particles have reached so far, at least 1,000 units around its origin. When it can be seen again, it goes through the
 missed time in at most 12 steps of at least a quarter of a second, and starts one longest life before now if it missed more.
 
+An effect whose actor (`bHidden`), component (`HiddenGame`) or level is hidden is out of sight too, wherever the view goes: the PC
+does not draw it. A step of the catching up looks for `KillHeight` and `KillBox` where the step ends. Whole turns of an emitter that
+were missed are counted at once. `RewindEmitterInstances` sets the clocks of the picture back too.
+
 ## Why it is safe
 Only the picture is late. The clock side, which scripts can ask, runs on every tick as before. Without a view, as in the other
 game, every effect steps.
@@ -26,6 +30,8 @@ game, every effect steps.
 `particle_out_of_sight_costs_no_step_and_comes_back_full`: after 100 ticks behind the view a fountain has no particle and no step.
 One tick after the view turns, it has as many as one that was always seen, from the lowest to the highest, each at its place within
 0.01 units. An effect that ends while nobody looks has ended.
+
+`particle_visual_a_hidden_effect_comes_back_full`: the same with an effect that was hidden for ten seconds.
 
 ## Limits and reuse
 A particle that comes back was not stepped at the rate of the frame: drag and collisions differ a little from the PC, random draws

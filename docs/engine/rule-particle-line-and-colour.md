@@ -24,8 +24,7 @@ vents that the helicopter blows away).
 Only the picture reads the first two. An effect without these modules takes the same way as before.
 
 ## Proof
-- `particle_tape_modules_match_pc` compares the line with the calls that were recorded on the PC.
-- `particle_visual_a_line_turns_and_the_game_gives_the_colour`, `particle_visual_a_vector_parameter_steers_each_axis`.
+READ in the PC program, then tried with numbers made by hand: `particle_visual_a_line_turns_and_the_game_gives_the_colour`, `particle_visual_a_vector_parameter_steers_each_axis`.
 
 ## Limits and reuse
-The colour and the vector are read in the PC program and not recorded: no tape holds one.
+None of the three is on a tape of the PC, so nothing was compared with its numbers.

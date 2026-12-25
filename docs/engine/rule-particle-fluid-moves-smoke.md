@@ -27,6 +27,7 @@ The rule, fitted to tapes of the PC with PhysX off. They have 30 ticks a second.
     birth: speed = the speed that the modules gave
     each later tick: place += speed * h
                      speed = (speed + (gravity + ExternalAcceleration) * h) * (1 - Damping * h)
+    if |speed| * h > MaxMotionDistance: speed is cut to that way (0x00e86690: motionLimitMultiplier). A birth is not cut
     age += h / life
 
 ## Change
@@ -38,7 +39,7 @@ push"` on the host, `no_fluid_clock.flag`, `no_fluid_move.flag`, `no_fluid_push.
 - push: `VisualSimulator::pushed_by` takes the list of `MeForceFields`, `push_at` asks `MeForceField::push` for each particle in the
   box of a field and multiplies the sum by 50.
 
-An effect that comes back into sight catches up in the same steps of .02 s. Levels of other games have no `fluid`.
+An effect that comes back into sight catches up in steps of .1 s. Levels of other games have no `fluid`.
 
 ## Why it is safe
 RESULTS
@@ -56,8 +57,9 @@ MEASURED on the tapes. The age of every row is a whole number of steps of .02. T
 A place of the tape is a float of about 40,000, so .004 is its last digit there. With the acceleration one step earlier the
 errors are three to eighteen times as large. The two orders of push and damping differ by less than the tape can show.
 
-`PX_Smoke_SP04_VentHeliSmoke_02` does not follow the rule: along y it stands still and along x it is held back. It has the
-same fluid values but for `MaxMotionDistance`, so these are walls or that limit. Not looked at.
+`PX_Smoke_SP04_VentHeliSmoke_02` has a `MaxMotionDistance` of 4. MEASURED: from its second step on, every step of the tape is 4.000
+long; the first is 7.155, its speed at the birth times .02. It also slides along the walls of its duct, which ours does not know, so
+for this effect the length of a step is compared and not its direction.
 
 ## Limits and reuse
 - The births use the short step too, so the number of particles alive stays the rate times the life. MEASURED: `VentHeliSmoke_01` has a

@@ -37,6 +37,10 @@ behind it. It chooses the simplest look that follows, then measures the rest of 
   The cook measures the light over the whole width at eleven distances. It takes this only for a mesh that lies around its axis x.
 - When every emitter gives a material one colour, and that colour changes the opacity, the cook measures with it and the look holds
   it (the laser has a red of 15).
+- An opaque piece (paper, metal, shell cases) covers all of its shape. A material that multiplies the frame shows what is behind it
+  through its picture. A lit one (leaves, cloth) stands under one light for all, .6: a choice, the PC lights each piece where it is.
+  A reflection is the mean of its cube. A pulse of the time stands still.
+- The batches go between the glass and the light beams, far to near, each by the middle of its emitter.
 - `core/particle_look.h` has the reference of the shader, `shade`.
 
 ## Why it is safe
@@ -48,7 +52,8 @@ RESULTS
 
 ## Limits and reuse
 - `soft`, the fade in front of a surface, is in the file and not drawn: a sprite cuts a wall with a hard edge.
-- Not drawn: materials that are lit, bend the light, show a reflection or depend on the place on the screen. `left.tsv` names them.
+- Not drawn: materials that only bend the light, or that depend on the place on the screen. `left.tsv` names them. One that bends the
+  light and has a colour too is drawn without the bending.
 - Beam and trail emitters have no picture yet. The laser is a mesh, not one of them.
 - The PC sets the clock of a flip-book back to zero at each change, so its picture stands for a whole number of frames. Ours stands
   for the seconds of the material.
