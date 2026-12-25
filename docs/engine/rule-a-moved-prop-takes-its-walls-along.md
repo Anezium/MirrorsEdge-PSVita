@@ -33,7 +33,7 @@ Three faults of [the loose props](rule-loose-props-of-a-level.md), found by a re
 - Six factories of the 641 packages set the flag: `Boat_Deck_Spt` 140 to 142, `Factory_Roof-Lbay_Spt` 1 and 2, `Subway_MoPu_Spt` 2.
 
 ## Proof
-Measured on the host, on me/gameplay-g20 7eb1b573 with this change merged.
+Measured on the host, on me/gameplay-g20 85581025 with the bodies off by default (54d94e918).
 
 | Unit case | Without that repair | With it |
 |---|---|---|
@@ -41,20 +41,22 @@ Measured on the host, on me/gameplay-g20 7eb1b573 with this change merged.
 | `me_loose_prop_put_back_leaves_no_body_and_no_speed` | red, 2 checks: the prop keeps a body it did not need | green |
 | `me_loose_prop_of_a_factory_belongs_to_the_level_that_asks` | red, 6 checks: all three things of `Boat_Deck_Spt` stand in the persistent level | green |
 
-168 cases that touch loose props, doors, movers, factories and templates: 143 pass, 19 are skipped because their packages are not on this machine,
-2 names belong to another test program. Three fail on 7eb1b573 as well, because the cook of the trial lacks one character (`undrawn`). One was the
-first form of the door case, which is corrected. 107 cases of the collision pass. Two of them made up an `InterpActor` without a parent and failed at
-first; in `Engine.u` both `InterpActor` and `KActor` stand under `DynamicSMActor`, and the cases say so now.
+273 cases that touch loose props, doors, movers, factories, templates and the collision: 248 pass, 20 are skipped because their data is not on this
+machine, 2 names belong to another test program. Three fail without this change as well, because the cook of the trial lacks one character
+(`undrawn`). 201 of them ran again with `ME_CHECK_MOVERS`, `ME_CHECK_MOVER_MARK`, `ME_CHECK_MOVER_BIND` and `ME_CHECK_POSE`: 194 pass. One more fails
+there, `alc3_mover_rows_see_each_live_word_and_follow_removal`, and it fails with these modes without this change too.
+Two collision cases made up an `InterpActor` without a parent and were red at first. In `Engine.u` it stands under `DynamicSMActor`, as `KActor` does,
+and the cases say so now.
 
 Plays of the same route and seed, the head before against the repaired program:
 
 | Chapter | Ticks | State, skin and aircraft | Checks of the movers |
 |---|---|---|---|
-| Flight | 16,965 | the same in every tick | 451,609 casts, 4,886,052 poses, 0 differences; 13,409,636 pose probes, 0 differences |
-| Edge, up to `Rooftop_Action` | 8,876 | the same in every tick | 363,899 casts, 717,759 poses, 0 differences; 1,912,140 pose probes, 0 differences |
+| Flight | 16,346 | the same in every tick | 436,458 casts, 4,752,507 poses, 0 differences; 12,994,792 pose probes, 0 differences |
+| Edge | 10,458 | the same in every tick | 391,472 casts, 767,152 poses, 0 differences; 1,935,440 pose probes, 0 differences |
 
-Both programs die at the same ticks, once on the Flight and three times on the Edge, where the play ends. No prop moves near her in these two plays,
-so they prove that nothing else changed. The unit cases prove the repair.
+The Flight passes. The Edge arrives with one death of the route, with and without the change. No loose prop moves near her in these two plays, so they
+show that nothing else changed; the unit cases show the repair. With the bodies on, 16,965 ticks of a Flight on 7eb1b573 were the same as well.
 
 ## Gain
 None in speed. The number of shapes that are asked for their place grows by the loose props of the level. Its cost on the console is not measured.

@@ -78,7 +78,9 @@ Whole chapters played by the host with the switch off and on, one program, one s
 Both Jacknife runs play every step of the route. They end red for one death that the route does not plan, a jump of the route itself, as the run of
 the merge lane without this change does.
 
-@@PROOF@@
+The three chapters were played again on 97ed6e134 with 19 check modes of the engine on: the same state, skin and aircraft as without them in every tick
+(Flight 16,323, Edge 9,148, Jacknife 30,599), and no difference in any mode. `ME_CHECK_WINDOWS` was left out. It stops the Flight at tick 6,939
+and the Edge, with g19 as well.
 
 ## Limits and reuse
 - A body meets the level alone: no other body, no pawn. The PC has no push by a pawn either.
