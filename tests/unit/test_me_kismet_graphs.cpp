@@ -1328,17 +1328,21 @@ TEST(me_set_int_and_float_fill_their_targets) {
     World& w = *map.world;
     std::FILE* none = std::tmpfile();
     Graphs graph{none, map.rt, w, 1, false, false, false, false, false};
-    const int seq = graph.add("Engine.Sequence", -1), whole = graph.add("Engine.SeqAct_SetInt", seq), real = graph.add("Engine.SeqAct_SetFloat", seq),
+    const int seq = graph.add("Engine.Sequence", -1), whole = graph.add("Engine.SeqAct_SetInt", seq), linked = graph.add("Engine.SeqAct_SetInt", seq), real = graph.add("Engine.SeqAct_SetFloat", seq),
               song = graph.add("Engine.SeqVar_Int", seq), other = graph.add("Engine.SeqVar_Int", seq), speed = graph.add("Engine.SeqVar_Float", seq);
     const auto o = [&](int i) { return graph.ops[size_t(i)].o; };
     w.set_bool(o(seq), "bEnabled", true);
-    for (int op : {whole, real}) graph.resize(graph.at(o(op), "InputLinks"), 1);
+    for (int op : {whole, linked, real}) graph.resize(graph.at(o(op), "InputLinks"), 1);
     graph.put(graph.at(o(whole), "Value"), int32_t(10));
+    graph.put(graph.at(o(linked), "Value"), int32_t(10));
     graph.put(graph.at(o(real), "Value"), .75f);
+    graph.put(graph.at(o(other), "IntValue"), int32_t(4));
     graph.name_link(o(whole), "Value", {});
     graph.name_link(o(whole), "Target", {o(song)});
+    graph.name_link(o(linked), "Value", {o(other)});
+    graph.name_link(o(linked), "Target", {o(song)});
     graph.name_link(o(real), "Target", {o(speed)});
-    for (const auto& link : {graph.at(o(whole), "VariableLinks").element(1), graph.at(o(real), "VariableLinks").element(0)}) {
+    for (const auto& link : {graph.at(o(whole), "VariableLinks").element(1), graph.at(o(linked), "VariableLinks").element(1), graph.at(o(real), "VariableLinks").element(0)}) {
         const auto writes = link.field("bWriteable");  // as in the packages
         bool_set(writes.property, const_cast<uint8_t*>(writes.data), true);
     }
@@ -1353,10 +1357,7 @@ TEST(me_set_int_and_float_fill_their_targets) {
     run(whole), run(real);
     CHECK_EQ(graph.at(o(song), "IntValue").as<int32_t>(PropKind::Int), 10);
     CHECK_EQ(w.get_float(o(speed), "FloatValue"), .75f);
-    graph.put(graph.at(o(other), "IntValue"), int32_t(4));
-    const auto list = graph.resize(graph.at(o(whole), "VariableLinks").element(0).field("LinkedVariables"), 1);
-    graph.put(list.element(0), o(other));
-    run(whole);
+    run(linked);
     CHECK_EQ(graph.at(o(song), "IntValue").as<int32_t>(PropKind::Int), 4);
     std::fclose(none);
 }
