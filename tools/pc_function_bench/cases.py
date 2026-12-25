@@ -1398,6 +1398,49 @@ case('move_orders', 0x1238760, 0x1238DD5, 'src/core/me_path.cpp:walk_toward', GU
      title='ATdBotPawn::moveToward, the orders before the walk', args=['&point', '&node0'], ret='b', blocks={'point': 12}, readable=['point'], host_args=[], shape=along_route,
      globals={0x20558B4: 0x1002, 0x20558B8: 0}, classes={'self': 0}, note='he does not walk yet (Physics 0 or 2): each step of the walk has its own case. He is never on his way down or up',
      **{**ON_ROUTE, 'refs': {**ON_ROUTE['refs'], 'self.myAnimationController': 'animation', 'animation.AiPawn': 'self'}})
+def noted_as(name):
+    def f(m, this, args):
+        m.log['event.' + name] = m.log.get('event.' + name, 0) + 1
+        return 0
+    return f
+
+
+# The end of the step of a walk. Each step before it has its own case, and says here that he goes on.
+def aimed(m, this, args):
+    m.uc.mem_write(args[0], struct.pack('<I', m.log['values']['aim'] & 0xFFFFFFFF))
+
+
+def looks_and_walks(v, r):
+    """A place of his order at some distance, his body mostly level, on his way or turned away from it."""
+    a, d = r.uniform(-math.pi, math.pi), r.uniform(30, 1500)
+    for k, x in enumerate((d * math.cos(a), d * math.sin(a), r.choice((0., 0., r.uniform(-60, 60))))):
+        v[f'point+{4 * k}'] = bits(real(v[f'self.Location+{4 * k}']) + x)
+    v['aim'] = int((a + r.uniform(-.4, .4)) * 32768 / math.pi) & 0xFFFFFFFF
+    b, speed = r.choice((a, a + r.uniform(-1, 1), r.uniform(-math.pi, math.pi))), r.choice((0., 200., 500., r.uniform(0, 600)))
+    for k, (x, y) in enumerate(((math.cos(b), math.cos(b) * speed), (math.sin(b), math.sin(b) * speed), (0., 0.))):
+        v[f'self.DirectionOfMovement+{4 * k}'], v[f'self.Velocity+{4 * k}'] = bits(x), bits(y)
+
+
+case('walk_on', 0x1238760, 0x1238DD5, 'src/core/me_path.cpp:steer', {'self': 'TdBotPawn', 'bot': 'TdAIController', 'focus': 'TdFocusHandler', 'animation': 'TdAIAnimationController', 'goal': 'NavigationPoint'},
+     [*axes('self.Location', -3000, 3000, far=False), *axes('point', -3000, 3000, far=False), F('aim', 'i', -32768, 32767), F('focus.CurrentFocus', 'y', 0, 5), F('self.MovementState', 'y', choices=[1, 1, 1, 41, 42, 43, 44]),
+      F('self.ThisTick', 'f', choices=[bits(1 / 30), bits(1 / 60), bits(.05)]), F('self.SavedRotationTime', 'f', 0, .003, far=False), F('self.Rotation+0', 'i', choices=[0, 0, 0, 2000]), F('self.Rotation+4', 'i', 0, 65535), F('self.Rotation+8', 'i', choices=[0]),
+      *axes('self.DirectionOfMovement', -1, 1, far=False), *axes('self.Velocity', -500, 500, far=False), F('self.CurrentRotationSpeed', 'i', -20000, 20000), F('self.DeltaRotation', 'i', -1400, 1400), few('self.bIsWalking', 0, 1), few('self.bIsSlowWalking'),
+      few('bot.bFirstMoveTowards', 0, 1), few('bot.bUseMomentum', 0, 1), F('self.Physics', 'y', choices=[1]), F('animation.AnimationState', 'y', choices=[0]), *[few(k, 0) for k in ('self.bCanDoTakedownMoves', 'self.bAIIgnoreMoveInput', 'self.bHasStoppedAtFinalGoal', 'bot.bForceMoveTowardToReturn', 'bot.bMoveJustFinished', 'bot.bLandingDone', 'bot.bWaitForRotation', 'bot.bIsWalkingToNode',
+        'bot.bClearFirstMoveTowards', 'bot.bAdjusting', 'bot.bStopMoveToGoal')], F('bot.MoveTarget', 'r:goal', choices=[0]),
+      *[F('self.' + k, 'f', choices=[bits(x)]) for k, x in (('AnimationWalkSpeed', 200.), ('AnimationRunSpeed', 500.), ('StandToWalk', .35), ('WalkToRun', .5), ('RunToWalk', .5))],
+      *[F('self.' + k, 'i', choices=[x]) for k, x in (('MaxRotationSpeed', 36000), ('DiffForMaxRotationSpeed', 30), ('MinRotationAcceleration', 100000), ('MaxRotationAcceleration', 400000), ('RotationSpeedDiffForMaxAcceleration', 20000), ('TurnFrictionTweak', 7))]],
+     [('event.first', 'i'), ('event.pass', 'i'), *[(f'self.{k}+{4 * n}', 'i') for k in ('Rotation', 'DesiredRotation') for n in range(3)], *[(f'self.{k}+{4 * n}', 'f') for k in ('DirectionOfMovement', 'Acceleration') for n in range(3)],
+      ('self.CurrentRotationSpeed', 'i'), ('self.DeltaRotation', 'i'), ('self.SavedRotationTime', 'f')],
+     title='ATdBotPawn::moveToward, the end of the step: his body and his speed', near={**{f'self.{k}+{4 * n}': 4 for k in ('Rotation', 'DesiredRotation') for n in range(3)}, **{f'self.DirectionOfMovement+{4 * n}': 4e-4 for n in range(3)},
+      **{f'self.Acceleration+{4 * n}': 26 for n in range(3)}, 'self.CurrentRotationSpeed': 18, 'self.DeltaRotation': 7}, args=['&point', 0], ignored={'bot.bSkipReachableTest': 'before the walk, compared in move_orders'}, blocks={'point': 12}, readable=['point'], host_args=[], shape=looks_and_walks,
+     refs={'self.myController': 'bot', 'self.Controller': 'bot', 'bot.Pawn': 'self', 'bot.myPawn': 'self', 'bot.PawnFocus': 'focus', 'self.myAnimationController': 'animation', 'animation.AiPawn': 'self'}, classes={'self': 0},
+     tables={SINES: SINE_TABLE}, globals={0x20558B4: 0x1002, 0x20558B8: 0, 0x1F75D44: 200},
+     code=[(0x1172060, 0x1172130), (0x4A0D70, 0x4A0F10), (0x1232F80, 0x1232FB4), (0x1232FC0, 0x1232FD0), (0x120CF90, 0x120CF9D), (0x120D170, 0x120D1CA), (0x12326F0, 0x123272D), (0x1233F10, 0x12341FB), (0x11E7E40, 0x11E7E55), (0x1239820, 0x1239838),
+           (0x1234FE0, 0x12351D4), (0x12351E0, 0x12352F3), (0x1235300, 0x12355D4), (0x116E670, 0x116E6CE), (0xEEDC30, 0xEEDC93)],
+     stubs={0x12349E0: Stub('the place he steers to', 3, aimed), 0x1234200: Stub('lines up', 2, zero), 0x1237600: Stub('begins', 2, zero), 0x1237BA0: Stub('stops', 2, zero), 0x1232730: Stub('is there', 2, zero), 0x1234440: Stub('turns round', 2, zero),
+            0x1234660: Stub('can get there', 3, lambda *a: 1), 0x12347C0: Stub('the next node on the first leg', 2, noted_as('first')), 0x1234D10: Stub('the next node', 2, noted_as('pass')), 0x12B1760: Stub('no custom animation', 1, zero),
+            0xEEF970: Stub('turn', 3, lambda m, this, args: m.uc.mem_write(this + 0xF4, struct.pack('<3I', *args)) or 1)},
+     note='each step before the turn of his body answers that he goes on, and has its own case. On 4 of 4000 inputs the turn ends one place of the sine table away, and his speed with it')
 SHE_LOOKS = 0x1003  # the names of three script functions, as the case gives them
 
 

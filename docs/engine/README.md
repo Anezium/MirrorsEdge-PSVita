@@ -184,7 +184,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 318)
+## Behaviour of the original engine (`rule`, 319)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -404,6 +404,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A policeman walks to the foot of a jump or a vault that he would reach at a bad angle](rule-policeman-line-up.md) | game | host-proven | On the PC a policeman who comes to a jump or a vault from the side slows to a walk, stops at the node before it and turns to face it. |
 | [A policeman who is about to stop goes on along his speed](rule-policeman-stop-direction.md) | game | host-proven | Between the order to stop and the first step of the clip, a policeman was pushed along the way he wanted to go. |
 | [A policeman who is shot flinches](rule-policeman-flinch.md) | game | host-proven | A policeman who was shot and lived did not move at all. |
+| [A policeman who looks at something keeps his body turned to it while he walks](rule-policeman-walks-sideways.md) | game | host-proven | A policeman who walked with his eyes on the player turned his whole body to his way. |
 | [A policeman who must go back turns round in his run](rule-policeman-turn-running.md) | game | host-proven | A policeman in full run whose next point was behind him curved round to it. |
 | [A policeman who walks into a wall tells his controller](rule-policeman-wall.md) | game | host-proven | A policeman who backed away from her and met a wall kept pushing against it until his order timed out. |
 | [A policeman without a way to the goal gets no route](rule-policeman-path-search.md) | game | host-proven | When no path led to the goal, a policeman walked to the node nearest to it. |
