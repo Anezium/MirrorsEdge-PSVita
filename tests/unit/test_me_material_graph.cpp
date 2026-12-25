@@ -1441,6 +1441,68 @@ TEST(me_material_graph_a_decal_that_slides_has_a_still_picture) {
 
 // The waterfalls of the storm drain slide over their mesh. Refused, they were drawn as one grey, opaque wall. At rest they
 // have the picture and the coverage of the PC at time 0. The same for all the surfaces of the game that slide or turn.
+// The outline of a waterfall is on one UV and its water on another, and its nine sheets lie on each other in both.
+TEST(me_material_graph_sheets_on_each_other_keep_their_outline) {
+    auto dir=std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN"), game=std::getenv("ME_GAME");
+    if (!dir || !game) { amrtest::skip("set ME_MATERIAL_CAMPAIGN_PLAIN and ME_GAME"); return; }
+    std::vector<std::string> maps;
+    for (auto& f : fs::directory_iterator(dir)) {
+        auto stem=f.path().stem().string();
+        if (f.path().extension()==".upk" && stem.find("Stormdrain_StdE")==0) maps.push_back(stem);
+    }
+    if (maps.empty()) return;
+    std::sort(maps.begin(),maps.end());
+    Linker lk;
+    load(lk,dir,maps);
+    TextureCacheSet owners("",TexturePlatform::GogPC);
+    for (auto& f : fs::recursive_directory_iterator(fs::path(game)/"TdGame"/"CookedPC"))
+        if (f.path().extension()==".upk") owners.add_pc_owner(f.path().stem().string(),f.path().string());
+    for (auto* o : lk.objects()) {
+        if (!o || !o->package || !o->cls || o->path()!="P_SP02.StormDrainWater_01.S_StormDrainWater_01") continue;
+        RenderMesh mesh;
+        std::string error;
+        CHECK(load_static_mesh(lk,o,&mesh,&error));
+        const auto& s=mesh.sections.at(0);
+        Settings settings;
+        settings.still=true;
+        auto p=Compiler(s.material,settings).compile(MaterialBlend::Translucent);
+        add_moments(p,[&](float clock) {
+            settings.clock=clock;
+            return Compiler(s.material,settings).compile(MaterialBlend::Translucent);
+        });
+        CHECK_EQ(p.moments.size(),size_t(31));
+        const auto read=[&](Object* tex) {
+            TextureData t;
+            if (!load_texture(tex,owners,128,&t,&error)) throw std::runtime_error(error);
+            return t;
+        };
+        const auto out=bake(p,read,128,&mesh,s.first_index,s.index_count);
+        CHECK(out.valid && !out.image.mips.empty());
+        if (!out.valid) return;
+        CHECK(out.uv.channel==0 && out.uv.u==1 && out.uv.v==1);
+        const ads::Plane plane(out.image);
+        CHECK_EQ(plane.w,256);
+        float least=1, most=0, sum=0;
+        for (int y=0;y<plane.h;++y) for (int x=0;x<plane.w;++x) {
+            const float a=plane.at(x,y,3);
+            least=std::min(least,a);
+            most=std::max(most,a);
+            sum+=a;
+        }
+        std::printf("    coverage %.3f to %.3f, mean %.4f\n",least,most,sum/(plane.w*plane.h));
+        CHECK(least<.02f && most<.5f);  // no wall
+        CHECK(sum/(plane.w*plane.h)>.004f);
+        if (const char* path=std::getenv("ME_SHEET_PICTURE")) {
+            std::ofstream f(path,std::ios::binary);
+            f<<"P7\nWIDTH "<<plane.w<<"\nHEIGHT "<<plane.h<<"\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n";
+            for (int y=0;y<plane.h;++y) for (int x=0;x<plane.w;++x) for (int k=0;k<4;++k)
+                f.put(char(std::lround(255*std::pow(std::clamp(plane.at(x,y,k),0.f,1.f),k<3 ? 1/2.2f : 1.f))));
+        }
+        return;
+    }
+    CHECK(false);
+}
+
 TEST(me_material_graph_a_surface_that_slides_has_a_still_picture) {
     auto dir=std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
     if (!dir) return;

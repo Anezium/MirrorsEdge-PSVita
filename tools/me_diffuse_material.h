@@ -253,6 +253,8 @@ struct Program {
     bool fades = false;                   // reads the distance to the eye, taken from the settings
     bool timed = false;                   // reads the time, taken from the settings
     Object* film = nullptr;               // the TextureMovie that it shows
+    std::map<int,std::array<float,2>> pans;  // the nodes that a Panner has moved to Settings::clock, and its speed
+    std::vector<Program> moments;         // the same graph at other times, when its coverage is a mean over them
     std::string trace, error;
 
     int emit(Node n) {
@@ -403,6 +405,7 @@ struct Settings {
     std::map<std::string,float> scalars;  // instead of the authored values, lower-case
     float runner = 0;                     // strength of Runner Vision
     bool still = false;                   // a picture that slides over its mesh stands where it is at time 0
+    float clock = 0;                      // or at this time, in seconds
     bool keep_dark = false;               // keep a glow that is black in this look
     std::optional<float> depth;           // the distance to the eye, for a graph that reads it
     std::optional<Vec> mirror;            // the light that stands for a picture drawn while the game runs (a mirror)
@@ -593,8 +596,14 @@ struct Compiler {
         // constant alpha. They must never be reduced to white by a baker.
         if (live && type == "DepthBiasedAlpha")
             return p.emit({Op::Fade,pin(e,"Alpha",1),pin(e,"Bias",number(e,"Bias")),0,{number(e,"BiasScale",1)}});
-        if (settings.still && type == "Panner")
-            return inputs.pin(e,"Coordinate") ? pin(e,"Coordinate") : p.emit({Op::Coord,0,0,0,{1,1}});
+        if (settings.still && type == "Panner") {
+            const int at = inputs.pin(e,"Coordinate") ? pin(e,"Coordinate") : p.emit({Op::Coord,0,0,0,{1,1}});
+            const float x = number(e,"SpeedX"), y = number(e,"SpeedY");
+            if (!settings.clock || (!x && !y)) return at;
+            const int moved = p.emit({Op::Add,at,p.emit({Op::Constant,0,0,0,{x*settings.clock,y*settings.clock,0,0},2})});
+            p.pans[moved] = {x,y};
+            return moved;
+        }
         if (settings.still && type == "Rotator") {
             // It stands at the angle of time 0, or of its own clock when that is a number (the shadow of the fan in the subway).
             const int at = inputs.pin(e,"Coordinate") ? pin(e,"Coordinate") : p.emit({Op::Coord,0,0,0,{1,1}});
@@ -945,10 +954,11 @@ inline Streams vertex_uv(const RenderMesh& mesh, unsigned i) {
 }
 
 // Rasterize in the non-overlapping lightmap chart, or in a window of it: `origin` and `size`. Other UVs are attributes,
-// never substituted for each other. Extend chart edges into the padding.
+// never substituted for each other. Extend chart edges into the padding. With `overlap` the pieces of a mesh may lie on
+// each other in the chart, and the first one gives the texel.
 inline std::vector<Streams> chart(const RenderMesh& mesh, unsigned first, unsigned count,
                                   int channel, int w, int h, std::vector<Vec>* colors = nullptr,
-                                  UV origin = {0,0}, UV size = {1,1}, bool window = false) {
+                                  UV origin = {0,0}, UV size = {1,1}, bool window = false, bool overlap = false) {
     if (channel < 0 || channel >= 4 || w <= 0 || h <= 0 ||
         w > std::numeric_limits<int>::max()/h || count%3 ||
         first > mesh.indices.size() || count > mesh.indices.size()-first) return {};
@@ -986,7 +996,7 @@ inline std::vector<Streams> chart(const RenderMesh& mesh, unsigned first, unsign
             float f=(s*ey-r*ex)/det, g=(dx*r-dy*s)/det;
             if (f < -1e-6f || g < -1e-6f || f+g > 1.f+1e-6f) continue;
             int id=y*w+x;
-            if (window && filled[id]) continue;  // on the edge of two pieces that touch in the chart
+            if ((window || overlap) && filled[id]) continue;  // on the edge of two pieces that touch in the chart
             auto assign = [&](float& dest, float value) {
                 if (!std::isfinite(value) || (filled[id] && std::abs(dest-value)>1e-4f)) return false;
                 dest=value;
@@ -1345,6 +1355,30 @@ inline float headroom_gain(const std::vector<float>& rgb, Headroom to) {
     return std::ceil(std::min(gain,2.55f)*100.f-.01f)/100.f;
 }
 
+// Several waves that run through each other at their own speeds cover next to nothing at one instant, and much a moment later.
+// Their picture takes the mean coverage. One layer that slides (a line of text) has a true picture at time 0 and keeps it.
+template<class Compile>
+void add_moments(Program& p, Compile compile) {
+    if (!p.complete() || p.alpha < 0 || p.masked) return;
+    constexpr int count = 32;
+    std::vector<Program> moments;
+    for (int i=1;i<count;++i) {
+        moments.push_back(compile(.618034f*i));  // spreads slow and fast layers over their whole way
+        const auto& q = moments.back();
+        if (!q.complete() || q.alpha < 0 || q.textures != p.textures) return;
+        if (i > 1) continue;
+        auto coverage = q;
+        coverage.color = coverage.glow = coverage.emission = -1;
+        const auto live = reads(coverage);
+        std::set<std::array<float,2>> speeds;
+        for (size_t j=0;j<q.code.size();++j)
+            if (q.code[j].op == Op::Sample && live.bits[j])
+                if (const auto it = q.pans.find(q.code[j].a); it != q.pans.end()) speeds.insert(it->second);
+        if (speeds.size() < 2) return;
+    }
+    p.moments = std::move(moments);
+}
+
 template<class Load>
 Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh = nullptr,
             unsigned first = 0, unsigned count = 0, Vec factor = scalar(1), bool vertex_lit = false,
@@ -1365,6 +1399,8 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
     for (int i=0;i<4;++i) if (used & (1u<<i)) out.uv.channel = i;
     std::vector<Vec> colors;
     std::vector<Streams> table;
+    int side = limit;  // of a picture in a chart
+    bool sheets = false;
     if (mixed && mesh && mesh->lightmap_channel >= 0 && mesh->lightmap_channel < 4 &&
         unsigned(mesh->lightmap_channel) < mesh->num_tex_coords && limit >= 4 && !(limit&(limit-1))) {
         out.uv.channel = mesh->lightmap_channel;
@@ -1380,15 +1416,29 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
     }
     if (mixed && table.empty()) {
         const int keep = detail_channel(p,mesh,first,count,channels);
-        if (keep < 0) return out;
-        p = flatten(p,sources,[&](const Lines& l) {
-            return l[0].channel >= 0 && stream(l[0].channel,channels) != keep;
-        });
-        used = streams(p,channels);
-        if (used & (used-1)) return out;
-        mixed = false;
-        out.averaged = "second-UV";
-        out.uv.channel = keep;
+        if (keep < 0) {
+            // The coverage needs more than one UV: a sheet of water has its outline on one and its pattern on another. A mesh
+            // of several sheets lays each over the whole chart. They share the outline, and take the pattern of the first.
+            const unsigned covered = mesh && p.alpha >= 0 ? p.code[p.alpha].streams & 15 : 0;
+            side = std::min(256,limit*2);
+            for (int k=0; k<4 && table.empty(); ++k)
+                if (covered & (1u<<k)) {
+                    table = chart(*mesh,first,count,k,side,side,nullptr,{0,0},{1,1},false,true);
+                    out.uv.channel = k;
+                }
+            if (table.empty()) return out;
+            sheets = true;
+            out.averaged = "sheets-of-one-chart";
+        } else {
+            p = flatten(p,sources,[&](const Lines& l) {
+                return l[0].channel >= 0 && stream(l[0].channel,channels) != keep;
+            });
+            used = streams(p,channels);
+            if (used & (used-1)) return out;
+            mixed = false;
+            out.averaged = "second-UV";
+            out.uv.channel = keep;
+        }
     }
     // A pattern that fades with distance is fine and repeats often. Its opacity sets the repeat of the
     // image, and a stain over many repeats keeps its mean.
@@ -1464,7 +1514,7 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
         out.uv.u=shared->rate[0]; out.uv.v=shared->rate[1];
         w=grow(w,out.uv.u); h=grow(h,out.uv.v);
     }
-    if (mixed || (used && sources.empty())) w=h=limit;
+    if (mixed || (used && sources.empty())) w=h=side;
     if (w<4 || h<4 || (w&(w-1)) || (h&(h-1)) ||
         w > std::numeric_limits<int>::max()/3/h) return out;
     const bool pack = p.alpha >= 0 && (p.masked || p.code[p.alpha].streams);
@@ -1501,6 +1551,13 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
             float a=reg[p.alpha][0];
             if (!std::isfinite(a)) return {};
             a=std::clamp(a,0.f,1.f);
+            if (sheets && !p.moments.empty()) {
+                for (const auto& q : p.moments) {
+                    if (!q.evaluate(uv,sources,reg) || !std::isfinite(reg[q.alpha][0])) return {};
+                    a+=std::clamp(reg[q.alpha][0],0.f,1.f);
+                }
+                a/=float(p.moments.size()+1);
+            }
             if (p.masked && p.clip>0 && p.clip<1)
                 a=cutout_alpha(a,p.clip);
             if (pack) alpha[i]=a;

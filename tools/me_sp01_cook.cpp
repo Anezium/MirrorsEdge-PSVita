@@ -1042,7 +1042,10 @@ struct Cook {
         }
         const bool multiplies = decals.drawing && info.blend == MaterialBlend::Modulate;
         bool still = !special && obj && !prog->second.complete();
-        if (still && !still_programs.count(obj)) {
+        // An additive graph keeps its Panner for the waves. One that is no wave falls back to the still picture too.
+        const bool slides = info.blend == MaterialBlend::Additive && std::any_of(prog->second.code.begin(),prog->second.code.end(),
+                                                                                [](const auto& n) { return n.op == graph::Op::Pan; });
+        if ((still || slides) && !still_programs.count(obj)) {
             // A surface is one stored picture, so one that slides or turns over its mesh (water, foam, a fan) stands where it
             // begins. Without this a waterfall is a grey wall.
             graph::Settings settings;
@@ -1054,7 +1057,12 @@ struct Cook {
                 settings.film = [](Object* t) { return screens.find(t) != nullptr; };
                 if (highlights) settings.load = [this](Object* tex) { return source(tex,64); };
             }
-            still_programs.emplace(obj, graph::Compiler(obj, settings).compile(info.blend));
+            const auto it = still_programs.emplace(obj, graph::Compiler(obj, settings).compile(info.blend)).first;
+            if (info.blend == MaterialBlend::Translucent)
+                graph::add_moments(it->second, [&](float clock) {
+                    settings.clock = clock;
+                    return graph::Compiler(obj, settings).compile(info.blend);
+                });
         }
         still = still && (multiplies || still_programs.at(obj).complete());
         const auto& p = still ? still_programs.at(obj) : prog->second;
@@ -1126,8 +1134,11 @@ struct Cook {
                 auto [known, unseen] = beams.try_emplace(obj);
                 if (unseen) known->second = beam::match(prog->second);
                 compiled = known->second ? lower_beam(*known->second,info,p,mesh,first,count,mat,rule)
-                         : lower_waves(info,prog->second,mat,rule) ||
-                                           lower_added(info,p,mesh,first,count,mat,rule);
+                                         : lower_waves(info,prog->second,mat,rule);
+                if (!compiled && !known->second) {
+                    still |= slides;
+                    compiled = lower_added(info,still ? still_programs.at(obj) : p,mesh,first,count,mat,rule);
+                }
             } else if (!special && info.blend != MaterialBlend::Modulate) {
                 const auto live = settable->find(obj);
                 graph::Settings pictures;
