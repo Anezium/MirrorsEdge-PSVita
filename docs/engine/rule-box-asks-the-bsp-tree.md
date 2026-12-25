@@ -3,7 +3,7 @@ title: A box asks the BSP tree of the level, not its faces
 kind: rule
 scope: engine
 status: host-proven
-commits: [c39c4940, bc66a562]
+commits: [c39c4940, bc66a562, 38222db1]
 files: [src/core/bsp_check.cpp, src/core/bsp_check.h, src/core/collision_solids.cpp, src/core/collision_solids.h, src/core/collision_instanced.h, src/core/mesh.cpp, tests/unit/test_bsp_check.cpp, tests/unit/test_level_collision.cpp]
 games: [Mirror's Edge]
 ---
