@@ -138,6 +138,7 @@ set(AMR_CORE_SOURCES
   src/core/drawn_poses.cpp
   src/core/natives_anim.cpp
   src/core/audio_data.cpp
+  src/core/audio_echo.cpp
   src/core/audio_runtime.cpp
   src/core/scripted_sound.cpp
   src/core/sound_nodes.cpp
@@ -637,6 +638,7 @@ else()
     tests/unit/test_me_inherited_structs.cpp
     tests/unit/test_me_captions.cpp
     tests/unit/test_audio_runtime.cpp
+    tests/unit/test_audio_echo.cpp
     tests/unit/test_audio_prefetch.cpp
     tests/unit/test_audio_stream.cpp
     tests/unit/test_audio_ring.cpp

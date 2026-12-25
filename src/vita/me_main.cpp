@@ -1572,6 +1572,8 @@ int main() {
         std::fprintf(file, "ME sound_inline=%d\n", amr::sound_inline);
         amr::sound_far_tones_stay = sceIoGetstat(AMR_VITA_DATA_ROOT "/sound_far_tones_off.flag", &mode_stat) == 0;
         std::fprintf(file, "ME sound_far_tones_off=%d\n", amr::sound_far_tones_stay);
+        amr::sound_no_echo = sceIoGetstat(AMR_VITA_DATA_ROOT "/sound_echo_off.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME sound_echo_off=%d\n", amr::sound_no_echo);
         experiments.teleport_full = sceIoGetstat(AMR_VITA_DATA_ROOT "/teleport_full.flag", &mode_stat) == 0;
         amr::teleport_full = experiments.teleport_full;
         amr::destinations_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/destinations_slow.flag", &mode_stat) == 0;
