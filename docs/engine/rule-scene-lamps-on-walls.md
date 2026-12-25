@@ -24,8 +24,8 @@ core has held the live values since `rule-scene-component-material-tracks`; noth
 - Such a draw has its own programs. The lamp is added to the baked light before the curve of the picture, so the sum is made
   in linear light. The normal is the slope of the surface from one pixel to the next: the vertices do not change.
 - The cook writes the lighting channels of a mesh in the flags of its draws when they are not those of a common wall
-  (`kSceneOwnChannels`). Two meshes of one material with other channels do not share a group. Of 99,673 placed meshes of the
-  campaign, 65 differ this way, so at most 16 more groups. Levels cooked before have no such bit: common walls only.
+  (`kSceneOwnChannels`). Two meshes of one material with other channels do not share a group. In the 20 zones
+  of Flight and chapter 2 that makes 0 or 1 more group for a zone. Levels cooked before have no such bit: common walls only.
 - `scene_lamps.flag` turns it on. Without the flag no program is loaded and no list is made.
 - `scene_lamps_turned.flag` turns the lines of the screen over. The slope from one line to the next has a sign that no test on
   a computer can tell: if the lamps light the back of things in the first picture of a console, this flag is the answer.
