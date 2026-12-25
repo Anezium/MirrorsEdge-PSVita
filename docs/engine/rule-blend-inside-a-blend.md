@@ -33,6 +33,13 @@ Bench case `blend_pose`: three children, the second a blend of two, both levels 
 Turns within 3e-7, the root within 1e-6. Before, 2,188 of 2,500 differed, up to 1.3 on a number of a turn. `aim_pose`,
 `clip_pose` and `rest_bones` did not change.
 
+What a player sees, measured on the host at the plaza (zone 8, player still for ten seconds): the policemen run down the stairs
+without a stop. Before this rule they stopped again and again. The first one sees the player at tick 227, not 498, and
+a player who stands still is dead at tick 519, not alive with 100. Two policemen hit six times,
+17 each time. The limit of 0.00001 alone makes the
+difference: with 0.0001 put back, the old walk is back; the other parts undone one by one change nothing here. Why the
+walk stopped with the old limit was not traced, and the same ten seconds were not recorded on the PC.
+
 ## Limits and reuse
 - A place differs by up to 0.0006 units when a child of 0.00001 is left out: ours divides by the weights that remain.
 - A blend whose child is missing takes the pose of the skeleton on the PC, ours shares its weight. Not compared.
