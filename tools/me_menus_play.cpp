@@ -251,7 +251,7 @@ void voices(MeTitle& title, const std::string& root, MeHudLanguage language) {
 }
 
 // Steps: a button, a number of frames to wait, memory, camera, heap, made, bags, room:<bytes>, picture:<file.ppm>, list:<word of a class
-// name>, last, which gives this level the place of the last chapter, event:<game, pawn, player>:<name>, to:<widget>, which goes down until that one has the focus, playable, which goes to
+// name>, last, which gives this level the place of the last chapter, looks:<parameter>, event:<game, pawn, player>:<name>, to:<widget>, which goes down until that one has the focus, playable, which goes to
 // where the pad rules, effects, which reads what the options have done to a chapter, or save, which reads where profile.sav goes on.
 int main(int argc, char** argv) try {
     if (argc < 5) {
@@ -395,15 +395,23 @@ int main(int argc, char** argv) try {
             }
             if (step == "last") {  // this level takes the place of the last chapter in the list of the game's maps
                 Object *here = nullptr, *there = nullptr;
-                for (auto* row : w.linker().objects()) {
-                    if (!row || !row->cls || names().str(row->cls->name) != "UIDataProvider_TdMaps") continue;
-                    const auto file = NameTable::lower(ui::get_text(row, "Filename"));
-                    if (file == "edge_p") here = row;
-                    if (file == "scraper_p") there = row;
-                }
+                menus.runtime().vm.for_each_created([&](Object& row) {
+                    if (!row.cls || names().str(row.cls->name) != "UIDataProvider_TdMaps") return;
+                    const auto file = NameTable::lower(ui::get_text(&row, "Filename"));
+                    if (file == "edge_p") here = &row;
+                    if (file == "scraper_p") there = &row;
+                });
                 if (!here || !there) throw std::runtime_error("no list of the maps");
                 ui::set_text(here, "Filename", "Scraper_p");
                 ui::set_text(there, "Filename", "Edge_p");
+                continue;
+            }
+            if (step.rfind("looks:", 0) == 0) {  // looks:<parameter>: what the scripts gave to the materials of the map that have it
+                for (auto* o : w.linker().objects()) {
+                    if (!o || !o->cls || names().str(o->cls->name) != "MaterialInstanceConstant") continue;
+                    const float value = w.vm().me_state->material_params.get(MeMaterialParams::key(o->path(), step.substr(6)), -1.f);
+                    if (value >= 0.f) std::cout << "look\t" << o->path() << '\t' << value << '\n';
+                }
                 continue;
             }
             if (step == "heap") {
