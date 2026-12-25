@@ -4259,8 +4259,9 @@ float group_place(double place) {
     return part < 0.f ? part + 1.f : part;
 }
 
-// 00CEEDB0: the clip a group follows and the clip that may fire its marks. Both stay from tick to tick; another
-// member takes the place only with a larger weight, so two clips of the same weight never swap.
+// 00CEEDB0: the clip a group follows and the clip that may fire its marks. The second stays from tick to tick; another
+// member takes its place only with a larger weight. The first is chosen again on each tick, unless it is an
+// always-slave: the PC tests that flag the wrong way round, and its result is what the game shows.
 std::pair<int, int> group_masters(AnimTreeRuntime::Impl* im, const std::vector<int>& members, uint8_t* row) {
     const auto fields = [im](int ni) -> const auto& { return *im->node_props[size_t(ni)].tick; };
     const auto flag = [&](int ni, const auto& bit, bool preset = false) {
@@ -4281,7 +4282,7 @@ std::pair<int, int> group_masters(AnimTreeRuntime::Impl* im, const std::vector<i
         if (node) note_reference(im->tree_root, node);
     };
     int synch = kept(im->group_synch), notify = kept(im->group_notify);
-    if (synch >= 0 && (flag(synch, fields(synch).force_slave) || !flag(synch, fields(synch).synchronize, true))) synch = -1;
+    if (synch >= 0 && (!flag(synch, fields(synch).force_slave) || !flag(synch, fields(synch).synchronize, true))) synch = -1;
     if (notify >= 0 && flag(notify, fields(notify).no_notifies)) notify = -1;
 
     constexpr float kFull = 0.9999899864196777f;  // 01C555F8
