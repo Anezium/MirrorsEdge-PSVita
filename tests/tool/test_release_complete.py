@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -125,6 +126,17 @@ class Complete(unittest.TestCase):
         self.assertEqual(self.missing(), [])
         self.put(self.out / "sp01b/E7/scene/materials.tsv", "Tv\t0\t-\tno texture expression diagnostic=EmissiveColor=non-2D texture \n")
         self.assertEqual(self.missing(), ["screens: sp01b/E7 Tv has a film that the cook did not get"])
+
+    def test_a_cook_without_the_lists_of_patterns_is_red(self):
+        self.put(self.src / "tools/me_spread_layer.h", "x")
+        said = "patterns: no material of {} has its pattern apart, so the cook had no list (ME_NO_PATTERNS=1: accept that)"
+        self.assertEqual(self.missing(), [said.format("sp01b/E*"), said.format("sp01_z*")])
+        with unittest.mock.patch.dict(os.environ, ME_NO_PATTERNS="1"):
+            self.assertEqual(self.missing(), [])
+        self.put(self.out / "sp01b/E7/scene/materials.tsv", "Floor\tT_Tiles\tgraph pattern-apart=UV0*4,4\n")
+        self.assertEqual(self.missing(), [said.format("sp01_z*")])
+        self.put(self.out / "sp01_z0/scene/materials.tsv", "Roof\tT_Gravel\tgraph pattern-apart=UV0*8,8\n")
+        self.assertEqual(self.missing(), [])
 
     def test_an_empty_file_is_a_missing_one(self):
         self.put(self.out / "films/scene_01_FRA.mp4", "")
