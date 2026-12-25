@@ -5467,6 +5467,55 @@ TEST(me_sp01_bot_rejects_proscribed_reach_spec) {
     });
 }
 
+// 0x011ec350: a support gunner takes the nearest post that is free, on his network and inside his limits.
+TEST(me_sp01_support_gunner_finds_his_post) {
+    patrol_path_case([](World& w, Object* pawn, Object* bot, Object*) {
+        auto* anchor = pt2(w, 7800);
+        auto* kind = w.linker().find_class("TdGame.TdSuppressionSpot");
+        CHECK(anchor && kind);
+        if (!anchor || !kind) return;
+        const auto put = [](World& world, Object* o, const char* name, int32_t v) {
+            auto* p = world.prop_of(o, name);
+            if (!p || p->pk != PropKind::Int) throw std::runtime_error(name);
+            std::memcpy(o->props + p->offset, &v, sizeof v);
+        };
+        put(w, bot, "PathNetworkMask", -1);
+        put(w, anchor, "NetworkID", 7);
+        const Vec3 at = w.get_vec(anchor, "Location");
+        w.set_vec(pawn, "Location", at);
+        me_set_bot_anchor(w, pawn, anchor);
+        w.set_object(bot, "PathLimits", nullptr);
+        const auto find = [&] {
+            Object* found = nullptr;
+            CHECK(w.event_parms(bot, "FindSuppressionSpot", {}, [&](Function* fn, const uint8_t* args) {
+                std::memcpy(&found, args + fn->return_prop->offset, sizeof found);
+            }, true));
+            return found;
+        };
+        CHECK(!find());
+        std::vector<Object*> posts;
+        const auto post = [&](float away, int32_t network) {
+            auto* o = w.new_subobject(kind, anchor->outer);
+            w.set_vec(o, "Location", {at.x + away, at.y, at.z});
+            put(w, o, "NetworkID", network);
+            w.set_object(o, "nextNavigationPoint", w.get_object(w.world_info(), "NavigationPointList"));
+            w.set_object(w.world_info(), "NavigationPointList", o);
+            posts.push_back(o);
+        };
+        post(900.f, 7);
+        post(300.f, 7);
+        post(50.f, 8);
+        CHECK(find() == posts[1]);
+        w.set_bool(posts[1], "Occupied", true);
+        CHECK(find() == posts[0]);
+        w.set_bool(posts[0], "Occupied", true);
+        CHECK(!find());
+        w.set_bool(posts[1], "Occupied", false);
+        CHECK(find() == posts[1]);
+        w.set_object(w.world_info(), "NavigationPointList", w.get_object(posts[0], "nextNavigationPoint"));
+    });
+}
+
 TEST(me_sp01_bot_randomized_routes_and_moving_doors) {
     patrol_case([](World& w, sp01::Session& s, Object*) {
         CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
