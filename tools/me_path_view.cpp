@@ -24,6 +24,7 @@
 #include "core/me_sp01.h"
 #include "core/world.h"
 #include "me_path_view.h"
+#include "vita/speed_mesh.h"
 #include "vita/added_light.h"
 #include "vita/hit_picture.h"
 #include "vita/post_lut.h"
@@ -542,12 +543,12 @@ std::vector<float> speed_picture(const MePostSettings& s, const View& v, const P
     };
     static constexpr float place4[4] = {.05833f, .30682f, .55357f, .79167f}, weight4[4] = {.41667f, .30556f, .19444f, .08333f};
     static constexpr float place3[3] = {.1131f, .47917f, .79167f}, weight3[3] = {.58333f, .33333f, .08333f};
-    static const SpeedMesh mesh;
+    static const vita::SpeedMesh mesh;
     for (int y = 0; y < kHeight; ++y) for (int x = 0; x < kWidth; ++x) {
         const float a = (x + .5f) / kWidth * 2 - 1, b = 1 - (y + .5f) / kHeight * 2, far = std::sqrt(a * a + b * b);
-        const float line = SpeedMesh::line(a, b) * amount;
+        const float line = vita::SpeedMesh::line(a, b) * amount;
         const int ring = far < .75f ? 0 : far < .95f ? 1 : 2;
-        const int reads = way ? way : line == 0 ? 1 : SpeedMesh::reads(mesh.longest[ring] * amount);
+        const int reads = way ? way : line == 0 ? 1 : vita::SpeedMesh::reads(mesh.longest[ring] * amount);
         for (int k = 0; k < 3; ++k) {
             float c = 0;
             for (int i = 0; i < reads; ++i) {
