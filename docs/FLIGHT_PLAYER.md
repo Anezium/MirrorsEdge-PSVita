@@ -223,7 +223,8 @@ comes 0 to 2 ticks late, all drawn from N, so two builds get the same disturbanc
 compare between two builds. It is not a red by itself.
 
 Set `ME_ROUTE_LATE_SOUNDS=N` to let the sounds be late, as on the console: the mix does not wait for their data, and no
-read begins during every other N ticks (0: the card always answers). The run prints how many were late, and has to give
+read begins during every other N ticks (0: the card always answers). The run prints each late sound (`sound_late`, as in the
+log of the console) and how many were late, and has to give
 the same `ME_ROUTE_COST` table as without it. A run with `late=0` proves nothing.
 
 Set `ME_ROUTE_PC_STICK=1` before any comparison with a recording of the PC. It cuts the stick as the PC does. Without it
