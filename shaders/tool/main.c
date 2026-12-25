@@ -193,6 +193,8 @@ int main(void) {
         compile_file("tex_lit_f_opaque", SHARK_FRAGMENT_SHADER);
         compile_file("tex_lit_f_lean_opaque", SHARK_FRAGMENT_SHADER);
         compile_file("tex_lit_f_post_opaque", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_lit_half_f", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_lit_half_srgb_f", SHARK_FRAGMENT_SHADER);
         compile_file("tex_lit_f_nograde_opaque", SHARK_FRAGMENT_SHADER);
         compile_file("tex_char_f_opaque", SHARK_FRAGMENT_SHADER);
         compile_file("tex_char_f_lean_opaque", SHARK_FRAGMENT_SHADER);

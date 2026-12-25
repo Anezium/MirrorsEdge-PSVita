@@ -1,4 +1,5 @@
 #include "vita/level_resident.h"
+#include "vita/scene_order.h"
 #include "vita/me_scene_material.h"
 #include "vita/beam_sides.h"
 #include "core/cache_hash.h"
@@ -486,6 +487,7 @@ void Resident::clear(const Retire& retire) {
     std::fill(failed_.begin(), failed_.end(), false);
     for (unsigned i = 0; i < chunks_.size(); ++i) if (chunks_[i]) remove(i);
     ++generation_;
+    listed_.clear();
 }
 
 bool Resident::update(const Names& visible, const Names& ahead, const Retire& retire, std::string& why,
@@ -552,6 +554,7 @@ bool Resident::update(const Names& visible, const Names& ahead, const Retire& re
     if (changing) {
         retire();
         visible_.clear();
+        listed_.clear();
     }
     for (unsigned i = 0; i < wanted.size(); ++i) {
         if (wanted[i] != Guess) failed_[i] = false;
@@ -609,6 +612,7 @@ bool Resident::update(const Names& visible, const Names& ahead, const Retire& re
         }
         if (changing) {
             ++generation_;
+            listed_.clear();
             if (reads_after_show) show_wait_ = kReadsAfterShow;
         }
     }
@@ -674,6 +678,7 @@ LevelTables join_level(SceneData& scene, const SceneData& level, const std::func
 void Resident::assemble(SceneData& scene, std::vector<unsigned>& textures) {
     scene = {};
     textures.clear();
+    listed_.clear();
     if (!bind_slow) {
         size_t materials = 0, bindings = 0, lights = 0;
         for (const auto* chunk : visible_) {
@@ -715,6 +720,43 @@ void Resident::assemble(SceneData& scene, std::vector<unsigned>& textures) {
         };
         static_cast<LevelTables&>(*chunk) = join_level(scene, chunk->scene, remap, &chunk->texts);
     }
+}
+
+bool Resident::upload_changes(std::vector<SceneDraw>& draws, std::vector<float>& centers) {
+    bool same = !visible_.empty() && listed_.size() == visible_.size();
+    if (!same) {
+        listed_.assign(visible_.size(), {SIZE_MAX, 0});
+        draws.clear();
+    }
+    const size_t old = draws.size();
+    size_t budget = SceneLodStream::kFrameBytes, at = 0;
+    for (size_t n = 0; n < visible_.size(); ++n) {
+        auto& c = *visible_[n];
+        const auto update = c.stream.upload(budget);
+        budget -= std::min(budget, update.bytes);
+        const auto& from = c.stream.draws();
+        auto& part = listed_[n];
+        if (update.groups || part.first != at || part.count != from.size()) {
+            const size_t end = at + from.size();
+            if (draws.size() < end) draws.resize(end);
+            centers.resize(draws.size() * 3);
+            for (size_t i = 0; i < from.size(); ++i) {
+                auto d = from[i];
+                d.first_vertex += c.vertices.start / sizeof(SceneVertex);
+                d.first_index += c.indices.start / sizeof(uint16_t);
+                c.move(d);
+                same = same && at + i < old && shows_the_same(d, draws[at + i]);
+                draws[at + i] = d;
+            }
+            std::copy(c.stream.centers().begin(), c.stream.centers().end(), centers.begin() + at * 3);
+            part = {at, from.size()};
+        }
+        at += from.size();
+    }
+    same = same && at == old;
+    draws.resize(at);
+    centers.resize(at * 3);
+    return same;
 }
 
 void Resident::select(const Camera& camera, float pixels, float aspect, float bias) {

@@ -44,6 +44,7 @@
 #include "vita/npc_light.h"
 #include "vita/scene_file.h"
 #include "vita/scene_materials.h"
+#include "vita/scene_order.h"
 #include "vita/scene_lod_stream.h"
 #include "vita/scene_qualification.h"
 
@@ -55,6 +56,9 @@ using LogFn = void (*)(const char*);
 // Beams of light (core/me_beam.h), to weigh them on the console. beam_slow.flag: the first programs, and both sides
 // of every beam. beam_backs.flag: only the second, so also backs that are known to be dark (vita/beam_sides.h).
 inline bool beam_slow = false, beam_backs = false;
+
+// scene_half.flag: the pixels of the scene under a light map are computed in half (create_half_scene).
+inline bool scene_half = false;
 
 // The displayed loading buffer outlives GXM during a level change. The
 // next renderer adopts it as its front buffer without a second allocation.
@@ -230,6 +234,7 @@ public:
     // display queue is left, which may wait for the screen. After it draw_frame changes nothing but its own times.
     void on_drawn(std::function<void()> next) { drawn_ = std::move(next); }
     // What the frames since the last call lacked. Call it with no frame in flight.
+    uint64_t kept_orders() const { return order_.kept; }  // frames
     SceneMaterialAudit take_material_audit() { return std::exchange(material_audit_, {}); }
     levels::Resident* resident() { return levels_.get(); }
 #endif
@@ -578,6 +583,12 @@ private:
             *direction = nullptr, *transfer = nullptr;
     };
     HsrFragment hsr_[3];
+    // scene_half: family 1 in half, without and with the curve of an sRGB image. Same picture, cheaper pixels.
+    HsrFragment half_[2];
+    bool half_ready_ = false;
+    const HsrFragment* lit_ = &hsr_[1];  // what family 1 uses for this draw
+    void create_half_scene(const SceGxmBlendInfo* const* blends, LogFn log);
+    void choose_lit(bool srgb, bool audit) { lit_ = half_ready_ && !audit ? &half_[srgb] : &hsr_[1]; }
     SceGxmFragmentProgram* material_fragment_program(int family, bool masked, int blend = 0) const;
     void bind_material_fragment(int family, bool masked, int blend = 0);
     Program prog_tex_v_;
@@ -954,10 +965,8 @@ private:
     bool lod_selected_ = false;
     uint64_t lod_select_us_ = 0;
     DrawPhaseUs last_draw_phases_{};
-    struct SceneDrawOrder { uint64_t key; uint32_t index; };
-    std::vector<SceneDrawOrder> opaque_order_;
-    std::vector<SceneDrawOrder> masked_order_;
-    std::vector<std::pair<float, size_t>> blended_order_;
+    SceneOrder order_;
+    bool same_things_ = false;  // the draws of this frame show the same as those before (keep_order.flag)
 
     MemBlock ui_mem_;
     SceGxmTexture font_texture_{};

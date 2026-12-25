@@ -1396,6 +1396,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                  live_tag, skin_us / scale, draw_sel_us / scale, previous_wait_ms / frames, draw_us / scale,
                  draw_lod_us / scale, draw_sort_us / scale, draw_submit_us / scale, draw_end_us / scale,
                  join_us / scale, rs.scene_draws, rs.scene_triangles);
+        if (keep_order) log_line(log, "%s kept order %llu of %d frames", live_tag,
+                                 static_cast<unsigned long long>(renderer.kept_orders()), frames);
         if (options.early_snapshot)
             log_line(log, "%s early_snapshot frames=%llu of %d waited_after_ms=%.3f", live_tag, (unsigned long long)early_frames,
                      frames, early_us / 1000. / std::max<uint64_t>(early_frames, 1));

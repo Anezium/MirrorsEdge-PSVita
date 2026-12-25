@@ -83,6 +83,8 @@ vita_create_vpk(amr_shadertool.vpk AMRV00002 eboot.bin VERSION 01.00 NAME "AMR s
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_lit_f_opaque.cg shaders/tex_lit_f_opaque.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_lit_f_lean_opaque.cg shaders/tex_lit_f_lean_opaque.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_lit_f_post_opaque.cg shaders/tex_lit_f_post_opaque.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_lit_half_f.cg shaders/tex_lit_half_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_lit_half_srgb_f.cg shaders/tex_lit_half_srgb_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_lit_f_nograde_opaque.cg shaders/tex_lit_f_nograde_opaque.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_char_f_opaque.cg shaders/tex_char_f_opaque.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_char_f_lean_opaque.cg shaders/tex_char_f_lean_opaque.cg
