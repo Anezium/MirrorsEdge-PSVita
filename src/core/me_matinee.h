@@ -45,7 +45,7 @@ struct MeSceneClip {
 // skeletons. Decode only once while the package still owns the native data.
 const AnimSequence* animtree_cached_sequence(Linker&, Object* clip, std::string& error);
 
-// Placed SkeletalMeshActors use unblended AnimControl tracks. A
+// Placed SkeletalMeshActors use AnimControl tracks, one at a time. The slot of a stand-in takes the weight of its track. A
 // route's displacement between rooftops lives on the root bone.
 class MeMatineeActor {
 public:
@@ -87,6 +87,7 @@ private:
     SkelMesh mesh_;
     std::vector<Name> bone_names_;
     std::map<Object*, std::vector<Key>> tracks_;
+    std::vector<Object*> weighted_;  // the tracks that play in a slot of a SkeletalMeshActorMAT
     std::vector<BoneXform> pose_;
     std::vector<Object*> bone_children_;
     Property* attached_ = nullptr;
