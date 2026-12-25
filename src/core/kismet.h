@@ -223,6 +223,9 @@ public:
     // nothing. While `out` is set, script finds no streamed level that has not
     // ticked since it arrived, so ResetLevel leaves it as authored.
     void leave_new_levels_out(bool out);
+    // Ends the timers and level exchanges of the persistent level and takes
+    // back the impulses that wait in it. Sequence.Reset does not.
+    void end_persistent_work();
     Matinee* matinee() const { return matinee_.get(); }
     // One trace line (Matinee and the Kismet hooks share the --kismet-trace
     // buffer; the frame prefix is added by trace()).
