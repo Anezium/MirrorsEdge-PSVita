@@ -1293,7 +1293,7 @@ float AudioMixer::distance_gain(const Voice& v) const {
 }
 
 bool sound_far_tones_stay = false;
-bool own_sounds_off = std::getenv("ME_OWN_SOUNDS_OFF") != nullptr;
+bool own_sounds = std::getenv("ME_OWN_SOUNDS") != nullptr;
 bool sound_no_echo = false;
 
 float AudioMixer::distance_high(const Voice& v) const {
@@ -2670,7 +2670,7 @@ bool AudioRuntime::initialize(const AudioRuntimeOptions& options, std::string* e
     mixer_.set_output_rate(48000);
     mixer_.set_max_voices(options.max_voices);
     // MaxChannels of the PC counts waves at each update. Until then more may start.
-    own_sounds_ = lk_.profile() == GameProfile::MirrorsEdge && !own_sounds_off;
+    own_sounds_ = lk_.profile() == GameProfile::MirrorsEdge && own_sounds;
     if (own_sounds_) {
         mixer_.set_channels(options.max_voices);
         mixer_.set_max_voices(options.max_voices * 4);

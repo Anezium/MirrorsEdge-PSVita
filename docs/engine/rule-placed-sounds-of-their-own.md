@@ -28,7 +28,7 @@ their level at the ear, adds 1 for `bAlwaysPlay`, leaves out those under 0.0001,
   told, so that loop never turns again (`0x00b77a63`).
 - An emitter out of reach costs one distance per tick.
 
-`own_sounds_off.flag` on the console, `ME_OWN_SOUNDS_OFF=1` on the host, brings the old behaviour back.
+**Off by default until its cost is measured.** `own_sounds.flag` on the console, `ME_OWN_SOUNDS=1` on the host, turns it on.
 
 ## Why it is safe
 With 32 waves or fewer the choice returns at once and the samples are the same as before. Other games keep the old limit.

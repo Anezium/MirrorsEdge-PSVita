@@ -1010,7 +1010,7 @@ TEST(me_audio_sp01_sound_interrupts_and_moving_sources) {
 
 // 0x011106a0: the PC gives each loaded actor its own copy of the components of its template, so each machine of a prefab
 // is a sound of its own. The loudest 32 waves sound, and a loop that loses its channel is over for good (0x00b6b340).
-// The worst place of each zone also prints what it costs. ME_OWN_SOUNDS_OFF=1 shows the game as it was.
+// The worst place of each zone also prints what it costs. ME_AMBIENT_SHARED=1 shows the game without the switch.
 TEST(me_audio_every_placed_sound_is_its_own) {
     const char *plain = std::getenv("ME_CAMPAIGN_PLAIN"), *data = std::getenv("ME_SP01_DATA"), *sp00 = std::getenv("ME_AUDIO_BANKS"),
                *edge = std::getenv("ME_SP01_STAGE"), *flight = std::getenv("ME_FLIGHT_AUDIO_BANKS");
@@ -1018,7 +1018,12 @@ TEST(me_audio_every_placed_sound_is_its_own) {
         amrtest::skip("ME_CAMPAIGN_PLAIN or ME_SP01_DATA unset");
         return;
     }
-    const bool shared = own_sounds_off;
+    const bool shared = std::getenv("ME_AMBIENT_SHARED");
+    struct Switch {
+        bool before = own_sounds;
+        ~Switch() { own_sounds = before; }
+    } keep;
+    own_sounds = !shared;
     struct Zone { std::string chapter; size_t zone; std::string banks; };
     std::vector<Zone> zones = {{"sp00", 0, sp00 ? sp00 : ""},
                                {"sp01a", 0, edge ? std::string(edge) + "/audio" : ""},

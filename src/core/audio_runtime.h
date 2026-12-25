@@ -180,9 +180,9 @@ bool audio_plan_round(const AudioCueInfo& cue, const AudioPlan::Round& round, co
 // SoundNode's bSpatialize=false alone only suppresses panning.
 void audio_plan_allow_spatialization(AudioPlan* plan, bool allow);
 
-// own_sounds_off.flag, ME_OWN_SOUNDS_OFF: as before 25 Dec 2026, the placed sounds of a prefab are one sound, and beyond 32
-// sounds the oldest of the lowest priority stops for a new one.
-extern bool own_sounds_off;
+// own_sounds.flag, ME_OWN_SOUNDS turn it on: each placed sound is its own, and the 32 loudest waves have the channels, as on the PC.
+// Off until its cost on the console is measured: the placed sounds of a prefab are one sound, and the 33rd stops an old one.
+extern bool own_sounds;
 // Trial switch of the console: distant sounds keep their high tones, as before.
 extern bool sound_far_tones_stay;
 // The same for the places: no echo.
@@ -920,7 +920,7 @@ private:
     bool scanned_ambients_ = false;
     bool level_music_checked_ = false;
     uint64_t ambient_actor_revision_ = 0;
-    bool own_sounds_ = false;  // Mirror's Edge, without own_sounds_off
+    bool own_sounds_ = false;  // Mirror's Edge, with own_sounds
     void lose_channel(uint32_t instance, int leaf);
     void forget_placed(Object* component);
     struct RangedAmbient {
