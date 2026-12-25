@@ -5412,6 +5412,96 @@ TEST(me_flight_a_jump_in_the_second_lift_has_the_speed_of_the_lift) {
     });
 }
 
+// The roll-up door of the mall comes down behind the chase. The PC pushes her to the floor, then the script of the door
+// says stop (bStopOnEncroach), and the door waits until she is out. Without the push it sank through her, and every step
+// of hers began inside it: a player who came late stood there for 100 ticks with the stick forward.
+struct MallDoor {
+    FlightLift& game;
+    World& w = game.w;
+    Object* door = game.named("Escape_St1-Plaza_Spt.TheWorld.PersistentLevel.InterpActor_1");
+    Object* leaf = w.get_object(door, "CollisionComponent");
+
+    float edge() const {
+        Vec3 low{}, high{};
+        CHECK(game.session.story().scene.collision.component_box(leaf, &low, &high));
+        return low.z;
+    }
+    Vec3 here() const { return w.get_vec(game.pawn(), "Location"); }
+    float top() const { return here().z + w.get_float(w.get_object(game.pawn(), "CylinderComponent"), "CollisionHeight"); }
+    // She crouches in the doorway with the edge just over her head.
+    void under_it() {
+        CHECK(w.get_bool(door, "bStopOnEncroach"));
+        game.ticks(30);
+        const float open = edge();
+        game.put({11375, 65800, 349.15f}, 16384);
+        for (int i = 0; i < 90 && edge() == open; ++i) game.ticks(1, 0, i < 30);  // the touch closes it a second later
+        CHECK(edge() < open);
+        game.put({11800, 68688, 349.15f}, 0);
+        game.ticks(30, MeL2);
+        CHECK_EQ(game.move(), 15);
+        game.put({11915, 68688, 320.15f}, 0);
+        for (int i = 0; i < 300 && edge() > top() + 2; ++i) game.ticks(1, MeL2);
+    }
+};
+
+template <class Run>
+void at_mall_door(Run run) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "01bPlaza_Tunnels");
+    FlightLift game{session};
+    MallDoor mall{game};
+    mall.under_it();
+    run(mall);
+}
+
+TEST(me_flight_the_door_of_the_mall_waits_for_a_late_player) {
+    at_mall_door([](MallDoor& mall) {
+        auto& game = mall.game;
+        float deepest = 0;
+        for (int i = 0; i < 45; ++i) {
+            game.ticks(1, MeL2);
+            deepest = std::max(deepest, mall.top() - mall.edge());
+        }
+        const float held = mall.edge();
+        std::printf("    she waits at %.2f, the door at %.2f, %.3f into her at most\n", double(mall.top()), double(held), double(deepest));
+        CHECK(game.move() == 15 && mall.here().x > 11900 && mall.here().x < 11930);
+        CHECK(deepest < .1f);
+        CHECK(held > 377 && held < 379);  // her height over the floor, 256 + 2 * 61
+
+        int out = 0, still = 0;
+        for (; out < 60 && mall.here().x < 11960; ++out) {
+            const float x = mall.here().x;
+            game.ticks(1, MeL2, true);
+            still += mall.here().x - x < 1;
+        }
+        std::printf("    out after %d ticks, %d without a step\n", out, still);
+        CHECK(out < 25);
+        CHECK(still <= 3);  // from rest
+        game.ticks(5, 0, true);
+        CHECK(mall.edge() < 330);  // it goes to where its track is
+    });
+}
+
+// InterpActor.EncroachingOn stops the door only while it comes towards her: its new place (0x00c1304e, put back at
+// 0x00c13778) against hers. Its track runs on, and once the middle of the door would be under hers the script lets it go.
+TEST(me_flight_the_door_of_the_mall_waits_no_longer_than_its_script) {
+    at_mall_door([](MallDoor& mall) {
+        int waits = 0;
+        for (float before = mall.edge(); waits < 120; ++waits, before = mall.edge()) {
+            mall.game.ticks(1, MeL2);
+            if (mall.edge() < before - 10) break;
+        }
+        std::printf("    let go after %d ticks, the door at %.2f, she at %.2f\n", waits, double(mall.edge()), double(mall.here().z));
+        CHECK(waits > 50 && waits < 62);  // 61 units of her height at 1.1 units in a tick
+        CHECK_NEAR(mall.w.get_vec(mall.door, "Location").z, 317.3f, 1.2f);  // her middle on the floor
+    });
+}
+
 // A policeman follows the player into the lift and ends the game there, just
 // after the lift has given its checkpoint.
 TEST(me_flight_lift_carries_the_player_after_a_death_at_its_checkpoint) { lift_starts_again(26, true); }

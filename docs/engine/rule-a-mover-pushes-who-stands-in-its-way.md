@@ -70,6 +70,19 @@ Unit cases on the data of the game:
   script is ignored, when `bNoEncroachCheck` is ignored, and when the push is not a sweep. The case of the door is red when
   the last step does not push.
 
+The roll-up door of the mall, which closes behind the chase (Escape_St1-Plaza_Spt.InterpActor_1), with two unit cases:
+
+- `me_flight_the_door_of_the_mall_waits_for_a_late_player`: it presses her to the floor, waits over her head and lets her
+  walk out without a tick lost. Red without the push and when the answer of the script is ignored.
+- `me_flight_the_door_of_the_mall_waits_no_longer_than_its_script`: `InterpActor.EncroachingOn` says stop only while the
+  mover comes towards her. The PC asks it with the new place written (0x00c1304e, put back at 0x00c13778), and the track
+  runs on. After 59 ticks the middle of the door would be under hers, and the door goes on through her. Red when the script
+  is asked with the old place.
+
+MEASURED with the route of Flight, she 0 to 20 ticks late at that door. Without the push the door holds her inside itself
+for about 90 to 120 ticks when she is 0 to 6 ticks late (r13: 6 to 12). With it, never. From 8 ticks late on she finds it
+shut in every build. The men behind her end it, and the checkpoint opens the door again.
+
 ## Limits and reuse
 - The hull of the mover is asked with the query of `point_check`. Until the collision work on that query is merged it
   answers from triangles.
