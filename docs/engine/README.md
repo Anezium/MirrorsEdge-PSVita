@@ -196,7 +196,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 336)
+## Behaviour of the original engine (`rule`, 337)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -373,6 +373,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Give a moving mesh the lights of its channels at cook time](rule-moving-mesh-light.md) | engine-in-game-file | host-proven | Doors, lifts, cars and cameras were drawn at full brightness: a white door shone in a dark corridor. |
 | [Give the rows of the renderer to the guards in the picture](rule-guard-rows.md) | engine-in-game-file | host-proven | In the Office fight of Flight a guard in view, with no wall before him, was sometimes not drawn for up to 20 ticks. |
 | [Height above the floor, steps, ramps and base of a walking pawn](rule-walking-floor-and-steps.md) | engine-in-game-file | host-proven | Tests expected the pawn to stand exactly on the floor. |
+| [Keep a pattern that repeats apart from what is spread once over the surface](rule-pattern-apart.md) | engine-in-game-file | host-proven | The footbridge near the end of Flight has a floor of blue and yellow tiles on the PC. |
 | [Let the player grab a ledge just after a push off an edge](rule-edge-push-grab.md) | engine-in-game-file | host-proven | At the big jump of Flight, a take-off slightly before the end of the roof makes Faith touch the parapet with her feet, slide off it and fall to her death without holding on. |
 | [Name every native tick that an actor needs and the runtime does not have](rule-name-missing-native-ticks.md) | engine-in-game-file | host-proven | The pursuit helicopter of chapter 1 was missing for days, and no test saw it. |
 | [Natives that a lower class declares again, the size of an actor, the physical material of a material](rule-natives-declared-again.md) | engine-in-game-file | proposed | Four calls of a script in the first chapters ended with "native not implemented". |
