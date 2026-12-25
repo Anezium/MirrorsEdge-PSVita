@@ -5025,6 +5025,55 @@ TEST(me_edge_a_policeman_lunges_at_her_as_on_the_pc) {
     CHECK_NEAR(back, 34.7f, 1.f);
 }
 
+// She hangs at the railing over the roof of News_Chopper and lets go with the stick forward. In the real game (30 Hz) jump
+// does nothing there, a ceiling leaves no room, and she falls past the edge below it down to the roof.
+TEST(me_edge_she_lets_go_of_the_railing_and_falls_to_the_roof_as_on_the_pc) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_SP01_STAGE");
+    if (!data || !stage) return amrtest::skip("set ME_SP01_DATA and ME_SP01_STAGE");
+    Sp01VitaSession session;
+    Sp01VitaOptions options;
+    options.root = data;
+    options.stage = stage;
+    options.language = "FRA";
+    std::string why;
+    if (!session.boot(options, why) || !session.start(why) || !session.advance_to_playable_start(why) ||
+        !session.resume_checkpoint("News_Chopper", why)) throw std::runtime_error(why);
+    FlightLift game{session};
+    auto& w = game.w;
+    game.put({-7600, -4031, 6861.1f}, -1449);
+    game.ticks(60);
+    actor_set_physics(w, game.pawn(), 2);
+    w.event_parms(game.pawn(), "SetMove", [&](Function* fn, uint8_t* args) { args[fn->find_prop(names().make("NewMove"))->offset] = 2; });
+    game.put({-7595.9f, -4031.3f, 7113.9f}, -1449);
+    const auto at = [&] { return w.get_vec(game.pawn(), "Location"); };
+    const auto tick = [&](bool forward, uint32_t buttons = 0) {
+        PadSample pad{};
+        pad.dt = 1.f / 30;
+        pad.ly = forward ? 0 : 128;
+        pad.buttons = buttons;
+        CHECK(session.tick_pad(pad));
+    };
+    for (int i = 0; i < 60 && game.move() != 3; ++i) tick(true);
+    for (int i = 0; i < 18; ++i) tick(i < 3);
+    CHECK_EQ(game.move(), 3);
+    CHECK_NEAR(at().z, 7108.2f, .1f);
+    for (int i = 0; i < 45; ++i) {
+        tick(false, i % 15 < 6 ? MeL1 : 0);
+        CHECK_EQ(game.move(), 3);
+    }
+    int let_go = -1, lands = -1;
+    for (int i = 0; i < 66 && lands < 0; ++i) {
+        tick(true, i < 6 ? MeL2 : 0);
+        if (let_go < 0 && game.move() == 2) let_go = i;
+        if (let_go >= 0) std::printf("    tick %d: %.3f %.3f %.3f move %d\n", i, double(at().x), double(at().y), double(at().z), game.move());
+        if (let_go >= 0 && game.move() != 2) lands = i;
+    }
+    CHECK_EQ(let_go, 10);
+    CHECK_EQ(lands, 27);
+    CHECK_EQ(game.move(), 1);
+    CHECK_NEAR(at().z, 6861.15f, .2f);
+}
+
 // She stands still and he strikes again. PC (pc-melee-blow.tsv): the same policeman of Rooftop_Action, the same place, his
 // AI untouched. He starts to walk (move 42, 22 ticks) from 207 units and strikes from 135, 76 ticks after his first blow, twice.
 // The test for a blow runs on a timer of .1 to .4 s with a random part: ours takes 75 to 78 ticks, by the tick of the start.
@@ -5648,6 +5697,63 @@ TEST(me_flight_a_wall_jump_on_the_last_tick_of_the_wall_run_as_on_the_pc) {
         CHECK_NEAR(at.z, t.z, .1f);
         CHECK_EQ(game.move(), t.move);
     }
+}
+
+// She climbs over the fence of the roof with the cranes (Escape_St1) and looks to her left, recorded in the real game at 30 Hz.
+// Her body follows the view when the script lets the camera go. Her path stays straight while the mesh follows her legs. After
+// that it turns with her body, two ticks behind, and a wall lets her slide.
+TEST(me_flight_a_pull_up_over_a_fence_as_on_the_pc) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) return amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Elev_R1-St1");
+    FlightLift game{session};
+    auto& w = game.w;
+    game.ticks(420);  // the lift opens, before that the game refuses the moves of her hands
+    game.put({11110, 48900, 3700}, -16384);
+    game.ticks(60);
+    game.put({11038.2559f, 47603.8008f, 3639.93848f}, -16384);
+    actor_set_physics(w, game.pawn(), 2);
+    w.event_parms(game.pawn(), "SetMove", [&](Function* fn, uint8_t* args) { args[fn->find_prop(names().make("NewMove"))->offset] = 2; });
+    w.set_vec(game.pawn(), "Location", {11038.2559f, 47603.8008f, 3639.93848f});
+    w.set_vec(game.pawn(), "Velocity", {0, -656.166565f, -433.821564f});
+    const auto tick = [&](int view, bool jump) {
+        w.set_rot(game.pc, "Rotation", {0, view, 0});
+        take_zone_swap(session, "fence");
+        PadSample pad{};
+        pad.dt = 1.f / 30;
+        pad.buttons = jump ? MeL1 : 0;
+        pad.ly = 6;
+        CHECK(session.tick_pad(pad));
+        return w.get_vec(game.pawn(), "Location");
+    };
+    for (int i = 0; i < 15; ++i) tick(i ? -16384 : 48143, false);
+    CHECK_EQ(game.move(), 3);
+    w.set_vec(game.pawn(), "Location", {11038.0869f, 47604.625f, 3604.19995f});  // .17 beside it, by the way of her fall
+    constexpr int views[] = {-15440, -14496, -13552, -13280, -13039, -12819, -12617, -12429, -12251, -12084};  // from tick 9
+    constexpr struct { int tick; Vec3 at; int yaw; } pc[] = {
+        {1, {11038.0869f, 47600.8984f, 3613.39844f}, -16384}, {8, {11038.0869f, 47575.0391f, 3678.05762f}, -16384},
+        {14, {11038.0869f, 47529.0039f, 3706.97754f}, -16384}, {18, {11038.0869f, 47498.0391f, 3690.26855f}, -15811},
+        {19, {11038.0869f, 47487.082f, 3682.5874f}, -15238}, {20, {11038.7002f, 47475.9062f, 3674.00293f}, -14665},
+        {21, {11039.9473f, 47464.582f, 3674.00293f}, -14092}, {22, {11041.8408f, 47453.1758f, 3674.00293f}, -13519},
+        {23, {11044.3896f, 47441.7617f, 3674.00293f}, -12946}, {24, {11047.5869f, 47441.4961f, 3674.00293f}, -12372},
+        {25, {11051.4229f, 47441.4805f, 3674.00293f}, -12084}, {28, {11065.3936f, 47441.4492f, 3674.00293f}, -12084}};
+    float worst = 0;
+    const auto* want = std::begin(pc);
+    for (int i = 0; want != std::end(pc); ++i) {
+        const Vec3 now = tick(i < 9 ? -16384 : views[std::min(i - 9, 9)], i < 13);
+        if (i != want->tick) continue;
+        const int yaw = int(int16_t(w.get_rot(game.pawn(), "Rotation").yaw));
+        const float off = std::max({std::fabs(now.x - want->at.x), std::fabs(now.y - want->at.y), std::fabs(now.z - want->at.z)});
+        std::printf("    tick %d: %.3f %.3f %.3f yaw %d move %d, on the PC %.3f %.3f %.3f yaw %d\n", i, double(now.x), double(now.y),
+                    double(now.z), yaw, game.move(), double(want->at.x), double(want->at.y), double(want->at.z), want->yaw);
+        CHECK_EQ(game.move(), 10);
+        CHECK(off < .1f);
+        CHECK(std::abs(yaw - want->yaw) < 2);
+        worst = std::max(worst, off);
+        ++want;
+    }
+    std::printf("    at most %.4f from the PC\n", double(worst));
 }
 
 // A policeman follows the player into the lift and ends the game there, just

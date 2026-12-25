@@ -420,6 +420,15 @@ TEST(me_parkour_sp00_a_pull_up_goes_straight_at_the_wall_as_on_the_pc) {
     pulls_up_as_on_the_pc(std::begin(pc), std::end(pc));
 }
 
+// Then the script turns collision on. She is 16 units deep in the roof, and MoveActor (0x00c12494) looks for a free place:
+// on the roof, in the same tick. The clip goes on from there, along her body. Before, she stood still in the air for 18 ticks.
+TEST(me_parkour_sp00_a_pull_up_comes_out_of_the_roof_as_on_the_pc) {
+    constexpr PullUp pc[] = {{41, {-7462.40283f, -3169, 4780.68115f}}, {42, {-7462.90088f, -3169, 4797}}, {43, {-7460.45361f, -3170.2959f, 4798.7959f}},
+                             {48, {-7448.52686f, -3176.6123f, 4805.82324f}}, {54, {-7435.84131f, -3183.33032f, 4809.52686f}},
+                             {59, {-7433.34326f, -3184.65308f, 4811.625f}}, {60, {-7431.06934f, -3185.85718f, 4812.36572f}}};
+    pulls_up_as_on_the_pc(std::begin(pc), std::end(pc));
+}
+
 // The last leg of a vault is as long as the timer of the move. A frame that left a little of that time
 // gave her a tick with no way to go, and the script then turned her whole speed down the wall.
 TEST(me_walking_sp00_a_vault_keeps_its_speed_at_any_frame) {

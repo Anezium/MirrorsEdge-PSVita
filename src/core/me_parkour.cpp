@@ -3260,20 +3260,7 @@ bool MeParkourInput::move_by_clip(World& w, Object* pawn, float dt) {
     // tick later: until then she flies on with the speed of the clip (00EFC460, no root motion in mode 2).
     if (carried && w.get_byte(mesh, "RootMotionMode") == 2) return carried_ = true;
     if ((!step.x && !step.y && !step.z) || w.get_byte(mesh, "RootMotionMode") != 3) return false;
-    const auto pos = w.get_vec(pawn, "Location");
-    Vec3 end{pos.x + step.x, pos.y + step.y, pos.z + step.z};
-    if (w.get_bool(pawn, "bCollideWorld")) {
-        auto extent = actor_shape(w, pawn).half_extent;
-        const auto filter = blocking_volume_trace_filter(pawn);
-        LineTraceQuery query{};
-        query.filter = &filter;
-        SweepHit hit;
-        if (collision_world()->sweep_cylinder(pos, end, extent.x, extent.z, &hit, &step, &query))
-            end = hit.location;
-    }
-    w.set_vec(pawn, "Location", end);
-    // She keeps this speed when the clip ends.
-    w.set_vec(pawn, "Velocity", {(end.x - pos.x) / dt, (end.y - pos.y) / dt, (end.z - pos.z) / dt});
+    me_fly_by(w, pawn, dt, step);  // she keeps the speed of this step when the clip ends
     carried_ = true;
     return false;
 }

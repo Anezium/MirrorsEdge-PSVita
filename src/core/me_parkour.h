@@ -36,6 +36,7 @@ struct MeZiplineStep;
 // APawn::physFlying (0x00f00c30). The first gives the pawn the speed of this tick and returns the way to go.
 Vec3 me_flight(World& world, Object* pawn, Object* move, const MeZiplineStep& step, float dt);
 void me_fly(World& world, Object* pawn, float dt);  // the whole tick, with what a wall does to her
+void me_fly_by(World& world, Object* pawn, float dt, Vec3 step);  // the same with the speed of a step of a clip
 void me_fly_with_clip(World& world, Object* pawn, float dt);  // the same with the speed of the clip of her slot
 long double me_pawn_gravity_wide(World& world, Object* pawn);  // before the rounding to a float
 bool me_precise_walk_velocity(World& w, Object* pawn, Vec3& velocity, Vec3 acc, float speed, float dt);
