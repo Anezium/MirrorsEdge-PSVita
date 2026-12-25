@@ -24,11 +24,12 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 157)
+## Optimisations (`perf`, 158)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
 | [A level that returns is not read twice to prove it did not change](perf-respawn-source-dates.md) | engine | host-proven | After a death the console stood still for 25.4 s, and for 20.3 s after the next one. |
+| [A level that waits to be shown keeps three kinds of bodies only](perf-ready-level-drops-bodies.md) | engine | host-proven | The next levels are made ahead (`perf-elastic-preparation.md`). |
 | [A mover that meets nobody and carries nobody takes the short way](perf-mover-meets-nobody.md) | engine | host-proven | Kismet costs about twice what it did in r13 at RPA_Lower. |
 | [A played sound keeps no more memory than its wave, and a turn of a loop only the first part](perf-room-of-played-sounds.md) | engine | host-proven | After the checkpoint `After_Balance_Walk` a cistern picked a wave that was not in memory, so it started late (`me_sp01_vita_continue_story`, red since the loops draw again). |
 | [A short loop for the voices that only play](perf-audio-short-loop.md) | engine | host-proven | At the worst places of the first Edge and Flight zones the mixer runs 7 to 9 million instructions per tick on an Apple M5, for 32 heard voices. |
@@ -186,7 +187,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 321)
+## Behaviour of the original engine (`rule`, 322)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -365,6 +366,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Select a pursuit taser position and its fallback destination](rule-pursuit-taser-position.md) | engine-in-game-file | proposed | A pursuit cop asks where to stand to fire a taser (`TdAIManager.FindBestTaserSpot`) and, when there is no such place, for the nearest node (`TdAIController.GetNavpointClosestToPoint`). |
 | [Start bot traversal from the selected reach spec](rule-pursuit-moves.md) | engine-in-game-file | proposed | Pursuers walked off jump nodes or ran into walls. |
 | [Step the player's fall at 60 Hz when the console draws at 30](rule-fall-steps-60hz.md) | engine-in-game-file | host-proven | At the big jump of Flight, Faith fell along the parapet without grabbing it. |
+| [The aim poses of an animation tree stay in its template](rule-aim-poses-stay-in-the-template.md) | engine-in-game-file | host-proven | Each policeman has his own copy of the animation tree `AT_Cop`. |
 | [The base of a pawn comes from a blocking check](rule-find-base-blocking-trace.md) | engine-in-game-file | host-proven | At the end of a climb onto the ledge of Office_AfterCS, Faith kept too much speed. |
 | [The body of a fallen policeman stops at walls and railings](rule-fallen-body-meets-walls.md) | engine-in-game-file | host-proven | A policeman who was shot beside a wall fell into it. |
 | [The body of a pawn ticks right after the pawn, and the step of a clip moves her one tick later](rule-pawn-body-before-next-actor.md) | engine-in-game-file | host-proven | - The third shot of a burst pointed 0.26 to 0.29 degrees away from the PC. |

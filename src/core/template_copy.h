@@ -85,6 +85,7 @@ private:
 
     World& world_;
     uint64_t revision_ = uint64_t(-1);
+    bool copies_ = false;  // aim_copies of the lists
     std::unordered_map<Key, List, KeyHash> lists_;
     std::vector<uint8_t*> bases_;
     std::vector<Object*> owners_;  // of each base

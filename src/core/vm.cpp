@@ -573,7 +573,7 @@ uint64_t Vm::object_order(const Object* object) const {
     return (uint64_t(1) << 32) + uint64_t(it - created_.begin());
 }
 
-Object* Vm::new_object(Class* cls, Object* outer, Name name, const Object* model) {
+Object* Vm::new_object(Class* cls, Object* outer, Name name, const Object* model, const Property* left_out) {
     if (!cls || !cls->linked || cls->intrinsic) fail(nullptr, "cannot instantiate class");
     auto o = std::make_unique<Object>();
     o->kind = ObjKind::Object;
@@ -586,7 +586,8 @@ Object* Vm::new_object(Class* cls, Object* outer, Name name, const Object* model
     o->props_size = size;
     if (!model || model->cls != cls || !model->props) model = cls->cdo;
     if (model && model->props) {
-        if (!copy_slow) struct_copy(cls, o->props, model->props);
+        if (left_out) struct_copy_without(cls, o->props, model->props, left_out);
+        else if (!copy_slow) struct_copy(cls, o->props, model->props);
         else for (Property* p : cls->all_props) prop_copy(p, o->props + p->offset, model->props + p->offset);
     }
     created_.push_back(std::move(o));

@@ -803,11 +803,103 @@ Object* World::new_subobject(Class* cls, Object* owner, Object* model, Name name
     return object;
 }
 
-// The same for a model whose class properties are known by offset.
-Object* World::new_subobject_at(Object* model, Object* owner, int32_t outer_at, int32_t owner_at) {
-    Object* object = vm_.new_object(model->cls, owner, model->name, model);
+const World::AimPoses* World::aim_poses(const Class* cls) const {
+    if (aim_copies) return nullptr;
+    if (!aim_poses_known_) {
+        aim_poses_known_ = true;
+        auto* node = lk_.profile() == GameProfile::MirrorsEdge ? lk_.find_class("Engine.AnimNodeAimOffset") : nullptr;
+        const auto* profiles = node ? node->find_prop(names().make("Profiles")) : nullptr;
+        const auto* source = node ? node->find_prop(names().make("TemplateNode")) : nullptr;
+        if (profiles && source && profiles->pk == PropKind::Array && source->pk == PropKind::Object)
+            aim_poses_ = {node, profiles, source};
+    }
+    if (!aim_poses_.node) return nullptr;
+    for (; cls; cls = cls->super_class())
+        if (cls == aim_poses_.node) return &aim_poses_;
+    return nullptr;
+}
+
+#if ME_HOST_CHECKS
+namespace {
+// ME_CHECK_AIM_POSES=1: no tick writes into the poses of a template that a tree reads.
+struct AimPoseCheck {
+    const bool on = std::getenv("ME_CHECK_AIM_POSES") != nullptr;
+    struct Row { const Property* poses; std::vector<uint8_t> before; };
+    std::unordered_map<Object*, Row> rows;
+    uint32_t owner = 0;
+    uint64_t compared = 0, written = 0, ticks = 0;
+    size_t most = 0;
+    void add(uint32_t world, Object* model, const Property* poses) {
+        if (!on) return;
+        if (owner != world) rows.clear(), owner = world;
+        const auto [it, fresh] = rows.try_emplace(model);
+        if (!fresh) return;
+        it->second = {poses, std::vector<uint8_t>(sizeof(ScriptArray))};
+        prop_copy(poses, it->second.before.data(), model->props + poses->offset);
+        most = std::max(most, rows.size());
+    }
+    void leave(const ObjectSet& removed) {
+        for (auto it = rows.begin(); it != rows.end();) {
+            if (!removed.count(it->first)) { ++it; continue; }
+            prop_destroy(it->second.poses, it->second.before.data());
+            it = rows.erase(it);
+        }
+    }
+    void tick(uint32_t world) {
+        if (!on || owner != world) return;
+        for (auto& [model, row] : rows) {
+            ++compared;
+            if (prop_identical_elem(row.poses, row.before.data(), model->props + row.poses->offset)) continue;
+            ++written;
+            std::fprintf(stderr, "ME_CHECK_AIM_POSES written: %s\n", model->path().c_str());
+        }
+        if (++ticks % 500 == 0) report();
+    }
+    ~AimPoseCheck() { if (on) report(); }
+    void report() const {
+        std::fprintf(stderr, "ME_CHECK_AIM_POSES templates=%llu most=%llu compared=%llu written=%llu\n",
+            (unsigned long long)rows.size(), (unsigned long long)most, (unsigned long long)compared, (unsigned long long)written);
+    }
+} aim_pose_check;
+}  // namespace
+#endif
+
+// The node whose poses a copy of `model` reads, or null when the copy needs its own. On the PC a node keeps its template
+// alive. Here a level takes its objects along, so a tree that lies in one is copied whole.
+Object* World::aim_source(Object* model, const AimPoses* poses) const {
+    if (!poses) return nullptr;
+    Object* source;
+    std::memcpy(&source, model->props + poses->source->offset, sizeof source);
+    if (!source) source = model;
+    if (!source->package || (source->lifetime & (kMayLeave | kMayDie))) return nullptr;
+#if ME_HOST_CHECKS
+    aim_pose_check.add(generation_, source, poses->profiles);
+#endif
+    return source;
+}
+
+// A child of `model`'s tree, with the values of `model`.
+Object* World::new_tree_part(Object* model, Object* owner) {
+    const auto* poses = aim_poses(model->cls);
+    Object* source = aim_source(model, poses);
+    if (!source) return new_subobject(model->cls, owner, model);
+    Object* object = vm_.new_object(model->cls, owner, model->name, model, poses->profiles);
     object->archetype = model;
     vm_.note_lifetime(object);
+    set_object(object, "Outer", owner);
+    set_object(object, "Owner", owner);
+    store_reference(object, poses->source->offset, source);
+    return object;
+}
+
+// The same for a model whose class properties are known by offset.
+Object* World::new_subobject_at(Object* model, Object* owner, int32_t outer_at, int32_t owner_at) {
+    const auto* poses = aim_poses(model->cls);
+    Object* source = aim_source(model, poses);
+    Object* object = vm_.new_object(model->cls, owner, model->name, model, source ? poses->profiles : nullptr);
+    object->archetype = model;
+    vm_.note_lifetime(object);
+    if (source) store_reference(object, poses->source->offset, source);
     if (outer_at >= 0) store_reference(object, outer_at, owner);
     if (owner_at >= 0) store_reference(object, owner_at, owner);
     return object;
@@ -1240,6 +1332,7 @@ void World::detach_actor_components(Object* actor) {
 bool events_slow = std::getenv("ME_EVENTS_SLOW") != nullptr;
 bool leave_slow = std::getenv("ME_LEAVE_SLOW") != nullptr;
 bool collect_slow = std::getenv("ME_COLLECT_SLOW") != nullptr;
+bool aim_copies = std::getenv("ME_AIM_COPIES") != nullptr;
 bool destroy_check = std::getenv("ME_CHECK_DESTROY") != nullptr;
 DestroyReads destroy_reads;
 
@@ -1602,6 +1695,9 @@ void World::refresh_tick_list() {
 }
 
 bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
+#if ME_HOST_CHECKS
+    aim_pose_check.tick(generation_);
+#endif
     perf::TickProbeScope tick_probe;
     perf::TickAllocScope tick_allocations;
     perf::Zone tick_zone(perf::kTick);
@@ -2492,6 +2588,9 @@ void World::forget_unloaded_objects(const ObjectSet& removed) {
     kynapse_remove_objects(removed);
     gfx_forget_objects(removed);
     audio_remove_level(*this, removed);
+#if ME_HOST_CHECKS
+    aim_pose_check.leave(removed);
+#endif
     animtree_remove_level(*this, removed);
     forget_movement_objects(removed);
     if (removed.count(world_info_)) world_info_ = nullptr;

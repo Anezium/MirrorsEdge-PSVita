@@ -114,7 +114,15 @@ struct WorldStateHash {
             if (!o || !o->props || !o->cls || shelved(o)) return;
             if (psc && o->is_a(psc)) return;
             object(o); object(o->cls); object(o->outer); object(o->archetype);
-            for (Property* p : o->cls->all_props) { object(p); value(p, o->props + p->offset); }
+            // A node of a tree reads its aim poses in the template (World::aim_poses). They count as if it held them,
+            // so the sum is the one of a game with aim_copies.
+            const auto* poses = w.aim_poses(o->cls);
+            const Object* source = poses ? w.get_object(const_cast<Object*>(o), names().str(poses->source->name).c_str()) : nullptr;
+            for (Property* p : o->cls->all_props) {
+                object(p);
+                if (source && p == poses->source) object(nullptr);
+                else value(p, (source && p == poses->profiles ? source : o)->props + p->offset);
+            }
             const StateFrame* state = w.vm().current_state_frame(o);
             scalar(uint8_t(state != nullptr));
             if (state) {

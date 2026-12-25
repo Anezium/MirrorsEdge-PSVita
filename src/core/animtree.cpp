@@ -51,6 +51,7 @@
 namespace amr {
 bool pose_chain_slow = std::getenv("ME_POSE_CHAIN_SLOW") != nullptr;
 bool nodes_slow = std::getenv("ME_NODES_SLOW") != nullptr;
+bool node_rows_slow = std::getenv("ME_NODE_ROWS_SLOW") != nullptr;
 bool reach_walk_slow = std::getenv("ME_REACH_WALK_SLOW") != nullptr;
 int old_poses = std::getenv("ME_OLD_POSES") ? std::atoi(std::getenv("ME_OLD_POSES")) : 0;
 bool bot_heads_off = std::getenv("ME_BOT_HEADS_OFF") != nullptr;
@@ -465,6 +466,7 @@ void collect_nodes_by_name(AnimCache& c, Object* root, std::vector<Object*>* out
     if (!root) return;
     static const uint32_t object_scope = names().intern("Object");
     const Name component_backlink = names().make("SkelComponent");
+    const Name aim_source = names().make("TemplateNode");  // of World::aim_poses, in the template
     std::vector<Object*> stack{root};
     std::set<Object*> seen;
     while (!stack.empty()) {
@@ -478,7 +480,7 @@ void collect_nodes_by_name(AnimCache& c, Object* root, std::vector<Object*>* out
             if (x && is_anim_object(c, x) && !seen.count(x)) stack.push_back(x);
         };
         for (Property* p : o->cls->all_props) {
-            if (!p || p->name == component_backlink) continue;
+            if (!p || p->name == component_backlink || p->name == aim_source) continue;
             // Core.Object's ObjectArchetype and Outer lead out of this tree:
             // an instanced root's archetype is the cooked template, whose
             // nodes another spawn's runtime may already reference.
@@ -524,10 +526,13 @@ void collect_nodes_by_name(AnimCache& c, Object* root, std::vector<Object*>* out
 
 // The row of the class of `o`, made at its first node.
 NodeClass& node_class(AnimCache& c, Object* o) {
-    if (c.node_generation != linker_generation() || c.node_revision != c.lk->binding_revision()) {
+    // A row holds facts of one class. A level that arrives or leaves changes none of them, unless classes leave with it.
+    const uint64_t generation = node_rows_slow ? linker_generation() : class_generation();
+    const uint64_t revision = node_rows_slow ? c.lk->binding_revision() : 0;
+    if (c.node_generation != generation || c.node_revision != revision) {
         c.node_classes.clear();
-        c.node_generation = linker_generation();
-        c.node_revision = c.lk->binding_revision();
+        c.node_generation = generation;
+        c.node_revision = revision;
     }
     const auto [it, fresh] = c.node_classes.try_emplace(o->cls);
     NodeClass& row = it->second;
@@ -538,8 +543,9 @@ NodeClass& node_class(AnimCache& c, Object* o) {
     };
     static const uint32_t object_scope = names().intern("Object");
     const Name component_backlink = names().make("SkelComponent");
+    const Name aim_source = names().make("TemplateNode");  // of World::aim_poses, in the template
     for (const Property* p : o->cls->all_props) {
-        if (!p || p->name == component_backlink) continue;
+        if (!p || p->name == component_backlink || p->name == aim_source) continue;
         // Core.Object's ObjectArchetype and Outer lead out of this tree:
         // an instanced root's archetype is the cooked template, whose
         // nodes another spawn's runtime may already reference.

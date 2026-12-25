@@ -1415,6 +1415,8 @@ int main() {
         std::fprintf(file, "ME template_list_slow=%d\n", amr::template_list_slow);
         amr::nodes_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/nodes_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME nodes_slow=%d\n", amr::nodes_slow);
+        amr::node_rows_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/node_rows_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME node_rows_slow=%d\n", amr::node_rows_slow);
         amr::old_poses = sceIoGetstat(AMR_VITA_DATA_ROOT "/faith_pose_old.flag", &mode_stat) == 0 ? 7 : 0;
         std::fprintf(file, "ME old_poses=%d faith_pose_old=%d\n", amr::old_poses, amr::old_poses != 0);
         amr::bot_heads_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/bot_heads_off.flag", &mode_stat) == 0;
@@ -1510,6 +1512,10 @@ int main() {
         std::fprintf(file, "ME names_apart=%d\n", amr::names_apart);
         amr::me_save_inline = sceIoGetstat(AMR_VITA_DATA_ROOT "/save_inline.flag", &mode_stat) == 0;
         std::fprintf(file, "ME save_inline=%d log_inline=%d log_wait=%d log_lines=%d\n", amr::me_save_inline, log_inline, log_wait, log_lines);
+        amr::aim_copies = sceIoGetstat(AMR_VITA_DATA_ROOT "/aim_copies.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME aim_copies=%d\n", amr::aim_copies);
+        amr::level_bodies = sceIoGetstat(AMR_VITA_DATA_ROOT "/level_bodies.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME level_bodies=%d\n", amr::level_bodies);
         amr::collect_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/collect_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME collect_slow=%d\n", amr::collect_slow);
         amr::dead_sounds_stay = sceIoGetstat(AMR_VITA_DATA_ROOT "/dead_sounds_stay.flag", &mode_stat) == 0;

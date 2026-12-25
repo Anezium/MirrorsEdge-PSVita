@@ -58,6 +58,9 @@ constexpr uint64_t kStreamBytesPerFrame = 4ull * 1024ull * 1024ull;
 constexpr int kFirstStreamDelayFrames = 15;
 int stream_load_frames(uint64_t package_bytes);
 
+// A/B control: a level keeps all the bodies of its package until it is in the game, as before. level_bodies.flag
+extern bool level_bodies;
+
 // One package in flight. `push` queues a level with the frame count its load
 // takes; `tick` advances one frame and returns the level that completed, or
 // kNone. The queue is FIFO, so the caller's push order is the load order.
@@ -468,6 +471,7 @@ private:
     void transfer_slice();
     void settle_paths();
     void track_transfer(bool layouts_changed);
+    void keep_late_bodies(Package& package, const std::vector<Object*>& objects);
     void publish_slice(unsigned remaining, uint64_t deadline = 0);
     void log_slice(const char* step, const std::string& name, unsigned units, uint64_t start);
     void note_step(const char* work, const std::string& name);
