@@ -810,3 +810,34 @@ TEST(particle_visual_rotation_rate_over_life) {
     CHECK_NEAR(sample(s).rotation_rate,.75*6.28318531,1e-5);
     CHECK_NEAR(sample(s).rotation,.25*(.875+.75)*6.28318531,1e-5);
 }
+
+// Smoke, steam and flying paper. The numbers follow the rule that the tapes of the PC gave (test_particle_tape.cpp).
+TEST(particle_visual_a_fluid_moves_in_short_steps) {
+    const auto place_after = [](int ticks, float dt, float* relative) {
+        auto p = effect();
+        auto& l = p->slots[0].lods[0];
+        l.local = false;
+        l.fluid = Fluid{{0,0,-25},.25f};
+        l.modules.push_back(op(Kind::Velocity,vector(10,0,100)));
+        VisualSimulator sim;
+        sim.apply({start(p)});
+        for (int i = 0; i < ticks; ++i) sim.apply({step(dt)});
+        const auto s = sample(sim);
+        *relative = s.relative;
+        return s.position;
+    };
+    float relative = 0;
+    Vec3 at = place_after(1,1/30.f,&relative);
+    CHECK_NEAR(at.x,40,1e-4); CHECK_NEAR(at.z,0,1e-4);  // it does not move in the tick of its birth
+    CHECK_NEAR(relative,.01,1e-6);                      // .02 s of 2 s
+    at = place_after(5,1/30.f,&relative);
+    CHECK_NEAR(at.x,40.79402,1e-3); CHECK_NEAR(at.z,7.88077,1e-3);
+    CHECK_NEAR(relative,.05,1e-6);
+    at = place_after(9,1/60.f,&relative);               // a tick shorter than .02 s is used whole
+    CHECK_NEAR(relative,.075,1e-6);
+    CHECK(at.z > 12);
+    fluid_clock_off = fluid_move_off = true;
+    at = place_after(5,1/30.f,&relative);
+    fluid_clock_off = fluid_move_off = false;
+    CHECK_NEAR(at.z,100*5/30.,1e-3); CHECK_NEAR(relative,5/60.,1e-6);
+}

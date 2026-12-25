@@ -189,9 +189,11 @@ struct Component {
     VisualPose pose;
     Vec3 owner_scale{1,1,1};
     float dt = 0, fov = 0, world_dilation = 1;
+    float fluid_dt = 0;    // the part of dt that the fluid goes through
     size_t work_index = 0;
 
     float missed = 0;      // seconds that it was not simulated, because nobody could see it
+    float missed_fluid = 0;
     float reach = 0;       // the farthest part of it from its origin
     bool returning = false, late = false;
     int lod = 0;  // of the automatic method: kept while the effect is out of sight, as on the PC
@@ -210,6 +212,9 @@ struct Swing {
     std::deque<TrailPoint> points;
     float max_lifetime = 0, last_window = 0;
 };
+
+// The PC gives an emitter with a fluid the time of its fluid for all: its clock, the births, the modules, the age.
+float step_of(const Component& c, const Lod& l) { return l.fluid ? c.fluid_dt : c.dt; }
 
 bool spawnable(const Lod& lod) {
     if (!lod.visual) return false;
@@ -376,7 +381,7 @@ void plan(Emitter& e, const Component& c) {
     e.spawn = {};
     if (!e.level || !e.level->enabled || !spawnable(*e.level) || e.paused) return;
     const Lod& l = *e.level;
-    const float dt = c.dt;
+    const float dt = step_of(c,l);
     const bool first = e.seconds == 0;
     e.seconds += dt;
     e.loop_time += dt;
@@ -466,7 +471,7 @@ void apply_module(Emitter& e, const Component& c, size_t j, size_t i, bool birth
     const Parameters params{nullptr,&c.parameters};
     Random& rng = birth && m.seeded ? e.seeded[j] : e.rng;
     auto& p = e.live;
-    const float t = e.time, life = p.relative[i], age = p.age[i];
+    const float t = e.time, life = p.relative[i], age = p.age[i], dt = step_of(c,l);
     auto value = [&](const Distribution& d, float clock, Vec3 fallback = {}) {
         return d.valid() ? d.value(clock,rng,params) : fallback;
     };
@@ -537,13 +542,13 @@ void apply_module(Emitter& e, const Component& c, size_t j, size_t i, bool birth
             e.acceleration[j].set(i,m.flag2?mul(a,c.pose.scale):a);
         }
         const Vec3 a = e.acceleration[j].get(i);
-        add_velocity(p,i,mul(l.local&&m.flag1?inverse_normal(c.pose,a):a,birth?age:c.dt),true);
+        add_velocity(p,i,mul(l.local&&m.flag1?inverse_normal(c.pose,a):a,birth?age:dt),true);
         break;
     }
     case Kind::AccelerationOverLife:
         if (!birth) {
             const Vec3 a = value(m.value,life);
-            add_velocity(p,i,mul(l.local&&m.flag1?inverse_normal(c.pose,a):a,c.dt),true);
+            add_velocity(p,i,mul(l.local&&m.flag1?inverse_normal(c.pose,a):a,dt),true);
         }
         break;
     case Kind::VelocityOverLife:
@@ -564,7 +569,7 @@ void apply_module(Emitter& e, const Component& c, size_t j, size_t i, bool birth
             const float range = e.attractor_range;
             if (distance > 1e-6f && distance <= range) {
                 const float strength = scalar(m.third,m.flag3?(range-distance)/range:t);
-                add_velocity(p,i,mul(delta,strength*e.attractor_scale*c.dt/distance),m.flag2);
+                add_velocity(p,i,mul(delta,strength*e.attractor_scale*dt/distance),m.flag2);
             }
         }
         break;
@@ -741,16 +746,25 @@ void simulate(Component& c, Emitter& e, size_t births) {
     const size_t burst_births = std::min(births,e.spawn.births-e.spawn.rate_births);
     const size_t continuous_births = births-burst_births;
     const size_t old_count = p.count();
+    const float dt = step_of(c,l);
+    const Fluid* const fluid = l.fluid && !fluid_move_off ? &*l.fluid : nullptr;
     // PC 0x01096b30: before the births, so the first tick of a piece multiplies its rate twice.
     if (l.mesh) p.mesh_rotation_rate = p.base_mesh_rotation_rate;
     const bool along = l.mesh && l.visual->alignment == 2;  // a piece points where it flew in the last tick
     for (size_t i = 0; along && i < old_count; ++i) p.mesh_rotation[i] = turn_along(p.velocity.get(i));
+    // The fluid went through its step before the modules see the particles. A new one waits for the next step.
+    const auto flow = [&](size_t i, float seconds) {
+        Vec3 place = p.position.get(i), speed = p.velocity.get(i);
+        for (float left = seconds; left > 1e-6f; left -= .02f) fluid->move(place,speed,std::min(left,.02f));
+        p.position.set(i,place), p.velocity.set(i,speed);
+    };
+    for (size_t i = 0; fluid && i < old_count; ++i) flow(i,dt);
     if (births) e.resize(old_count+births);
     for (size_t n = 0; n < births; ++n) {
         const size_t i = old_count+n;
         const bool at_rate = n < continuous_births;
         // A birth goes through the rest of its step below, as on the PC. The large steps of catch_up would show it.
-        const float age = (at_rate ? bounded(e.spawn.start-float(n)*e.spawn.increment,c.dt) : 0)-(c.late ? c.dt : 0);
+        const float age = (at_rate ? bounded(e.spawn.start-float(n)*e.spawn.increment,dt) : 0)-(c.late ? dt : 0);
         p.position.set(i,l.local?Vec3{}:c.pose.origin);
         p.color.set(i,one); p.base_color.set(i,one);
         p.alpha[i]=p.base_alpha[i]=1;
@@ -762,15 +776,16 @@ void simulate(Component& c, Emitter& e, size_t births) {
             const float interpolation = 1.f-float(n+1)/float(e.spawn.rate_births);
             p.position.set(i,add(p.position.get(i),mul(travel,interpolation)));
         }
-        p.position.set(i,add(p.position.get(i),mul(p.velocity.get(i),age)));
+        if (fluid && c.late) flow(i,age+dt);
+        else p.position.set(i,add(p.position.get(i),mul(p.velocity.get(i),age)));
         if (along) p.mesh_rotation[i] = add(p.mesh_rotation[i],turn_along(p.velocity.get(i)));  // PC 0x01093b10
     }
     e.old_origin = c.pose.origin;
     for (size_t i = 0; i < p.count(); ++i) {
-        p.age[i] += c.dt;
+        p.age[i] += dt;
         p.rotation_rate[i] = p.base_rotation_rate[i];
-        if (p.lifetime[i] > 0) p.relative[i] += c.dt/p.lifetime[i];
-        p.velocity.set(i,p.base_velocity.get(i));
+        if (p.lifetime[i] > 0) p.relative[i] += dt/p.lifetime[i];
+        if (!fluid) p.velocity.set(i,p.base_velocity.get(i));
         p.size.set(i,p.base_size.get(i));
         p.color.set(i,p.base_color.get(i));
         p.alpha[i]=p.base_alpha[i];
@@ -810,13 +825,15 @@ void simulate(Component& c, Emitter& e, size_t births) {
             orbit |= m.kind == Kind::Orbit;
         }
     }
-    if (orbit) for (size_t i = 0; i < p.count(); ++i) orbit_update(e,i,c.dt);
-    integrate(p.position.x,p.velocity.x,c.dt);
-    integrate(p.position.y,p.velocity.y,c.dt);
-    integrate(p.position.z,p.velocity.z,c.dt);
-    integrate(p.rotation,p.rotation_rate,c.dt);
+    if (orbit) for (size_t i = 0; i < p.count(); ++i) orbit_update(e,i,dt);
+    if (!fluid) {
+        integrate(p.position.x,p.velocity.x,dt);
+        integrate(p.position.y,p.velocity.y,dt);
+        integrate(p.position.z,p.velocity.z,dt);
+    }
+    integrate(p.rotation,p.rotation_rate,dt);
     for (size_t i = 0; i < p.mesh_rotation.size(); ++i)
-        p.mesh_rotation[i] = add(p.mesh_rotation[i],mul(p.mesh_rotation_rate[i],c.dt));
+        p.mesh_rotation[i] = add(p.mesh_rotation[i],mul(p.mesh_rotation_rate[i],dt));
 }
 
 // How far the parts of an effect are from its origin.
@@ -843,8 +860,8 @@ bool can_hold(const VisualView& v, Vec3 at, float reach) {
     return inside(v.camera.axes[1],v.tan_half_vertical*v.aspect) && inside(v.camera.axes[2],v.tan_half_vertical);
 }
 
-// The longest life that the emitters give, from a few draws.
-float longest_life(const Component& c) {
+// The longest life that the emitters give, from a few draws. `share` is the part of a second that a fluid goes through.
+float longest_life(const Component& c, float share) {
     float most = 0;
     const Parameters params{nullptr,&c.parameters};
     for (const auto& e : c.emitters) {
@@ -852,20 +869,21 @@ float longest_life(const Component& c) {
         Random rng = e.rng;
         for (const auto& m : e.level->modules)
             if (m.kind == Kind::Lifetime)
-                for (int i = 0; i < 4; ++i) most = std::max(most,m.value.scalar(0,rng,params));
+                for (int i = 0; i < 4; ++i)
+                    most = std::max(most,m.value.scalar(0,rng,params)/(e.level->fluid ? share : 1));
     }
     return std::clamp(most,.25f,30.f);
 }
 
 // The clock of an effect goes on. What was born in that time has died since, so nothing is born.
-void pass_time(Component& c, float seconds) {
+void pass_time(Component& c, float seconds, float share) {
     for (auto& e : c.emitters) {
         if (!e.level) continue;
-        float left = seconds;
+        float left = e.level->fluid ? seconds*share : seconds;
         const bool turns = e.duration > .0001f;
         if (turns && !e.level->loops) left = std::fmod(left,e.duration);
         for (int n = 0; left > 0 && n < 64; ++n) {
-            c.dt = turns ? std::min(left,e.duration) : left;
+            c.dt = c.fluid_dt = turns ? std::min(left,e.duration) : left;
             plan(e,c);
             left -= c.dt;
         }
@@ -880,7 +898,7 @@ bool replay_module(const Program& program, ModuleCall& call) {
     Component c;
     c.program = {std::shared_ptr<const Program>{}, &program};
     c.pose = call.pose;
-    c.dt = call.dt;
+    c.dt = c.fluid_dt = call.dt;
     c.emitters.resize(program.slots.size());
     Emitter& e = c.emitters[call.slot];
     e.slot = &program.slots[call.slot];
@@ -1088,18 +1106,19 @@ struct VisualSimulator::Impl {
     void catch_up(const Dispatch& dispatch) {
         constexpr int steps = 12;
         constexpr float shortest = .25f;
-        struct Late { Component* c; float dt; int left; };
+        struct Late { Component* c; float dt, share; int left; };
         std::vector<Late> late;
         for (const uint32_t id : returning) {
             const auto it = components.find(id);
             if (it == components.end() || !it->second.returning) continue;
             auto& c = it->second;
             c.returning = false;
-            const float life = longest_life(c);
-            if (c.missed > life) { pass_time(c,c.missed-life); c.missed = life; }
+            const float share = std::clamp(c.missed_fluid/c.missed,.01f,1.f);
+            const float life = longest_life(c,share);
+            if (c.missed > life) { pass_time(c,c.missed-life,share); c.missed = life; }
             const int n = std::clamp(int(std::ceil(c.missed/shortest)),1,steps);
-            late.push_back({&c,c.missed/float(n),n});
-            c.missed = 0;
+            late.push_back({&c,c.missed/float(n),share,n});
+            c.missed = c.missed_fluid = 0;
             for (auto& e : c.emitters) e.old_origin = c.pose.origin;
         }
         returning.clear();
@@ -1109,6 +1128,7 @@ struct VisualSimulator::Impl {
                 if (!l.left) continue;
                 --l.left;
                 l.c->dt = l.dt;
+                l.c->fluid_dt = l.dt*l.share;
                 l.c->late = true;
                 queue(*l.c);
                 any = true;
@@ -1285,6 +1305,7 @@ void VisualSimulator::advance(const std::vector<VisualCommand>& commands, const 
             c.pose = cmd.pose;
             c.owner_scale = cmd.owner_scale;
             c.dt = bounded(cmd.dt,1);
+            c.fluid_dt = fluid_time(c.dt);
             c.fov = cmd.fov;
             c.world_dilation = cmd.world_dilation > 0 ? cmd.world_dilation : 1;
             c.player_owned = cmd.player_owned;
@@ -1302,10 +1323,10 @@ void VisualSimulator::advance(const std::vector<VisualCommand>& commands, const 
             }
             c.pose_known = true;
             if (!in_sight) {
-                c.missed += c.dt;
+                c.missed += c.dt, c.missed_fluid += c.fluid_dt;
                 c.returning = false;
             } else if (c.missed > 0) {
-                c.missed += c.dt;
+                c.missed += c.dt, c.missed_fluid += c.fluid_dt;
                 if (!c.returning) s.returning.push_back(cmd.component);
                 c.returning = true;
             } else {

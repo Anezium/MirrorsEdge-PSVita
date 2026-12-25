@@ -364,6 +364,16 @@ struct ParticleLife::TickCache {
 
 bool particle_order_slow = std::getenv("ME_PARTICLE_ORDER_SLOW") != nullptr;
 bool particle_hits_off = std::getenv("ME_NO_PARTICLE_HITS") != nullptr;
+namespace particles {
+namespace {
+bool fluid_without(const char* part) {
+    const char* off = std::getenv("ME_FLUID_OFF");
+    return off && std::strstr(off, part);
+}
+}  // namespace
+int fluid_steps = 1;
+bool fluid_clock_off = fluid_without("clock"), fluid_move_off = fluid_without("move");
+}  // namespace particles
 
 ParticleLife::ParticleLife(World& world, Vm& vm, ParticleLifeConfig config)
     : world_(world), vm_(vm), config_(config), programs_(std::make_unique<Programs>()),
@@ -1487,7 +1497,8 @@ void ParticleLife::tick_component(Record& r, float dt) {
         Instance* e = r.instances[i].get();
         if (!e) continue;
         if (!r.program->slots[i].lods[size_t(e->lod)].enabled) continue;
-        tick_instance(r, i, dt, suppress, just_attached);
+        const bool fluid = r.program->slots[i].lods[size_t(e->lod)].fluid.has_value();
+        tick_instance(r, i, fluid ? particles::fluid_time(dt) : dt, suppress, just_attached);
     }
     r.clock += dt;
     component.set_flag(cp.bJustAttached, false);

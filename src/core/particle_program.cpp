@@ -775,7 +775,7 @@ void type_data(Lod& lod, const std::string& type) {
     lod.anim_trail = type == "ParticleModuleTypeDataAnimTrail";
     lod.mesh = type == "ParticleModuleTypeDataMesh";
     if (!lod.visual) return;
-    // With PhysX off, the PC runs these two as plain sprites and plain meshes.
+    // These two are drawn like plain sprites and plain meshes. Lod::fluid moves them.
     lod.visual->sprite = type.empty() || type == "ParticleModuleTypeDataPhysX";
     lod.mesh |= type == "ParticleModuleTypeDataMeshPhysX";
     // Their particles are always in the world, whatever bUseLocalSpace says.
@@ -1234,6 +1234,20 @@ void Decoder::level(Side& s, Lod& lod, const Object* level) {
                     lod.visual->mesh_triangles.push_back({{c.x,c.y,c.z},geometry_uv(c.u,c.v),part(c.u),part(c.v),{c.nx,c.ny,c.nz}});
         }
     type_data(lod, apt::type_name(type));
+    // The other games were not compared with a tape of their PC.
+    if (type && type->package && type->package->summary().is_me() &&
+        (apt::is_a(type, "ParticleModuleTypeDataPhysX") || apt::is_a(type, "ParticleModuleTypeDataMeshPhysX"))) {
+        const Object* const system = apt::property(type, "PhysXParSys").object();
+        Fluid fluid;
+        if (system) {
+            const ObjectFields f{system};
+            if (flag(f, "bDisableGravity")) fluid.pull = {};
+            const Vec3 more = vector(f.field("ExternalAcceleration"));
+            fluid.pull = {fluid.pull.x+more.x,fluid.pull.y+more.y,fluid.pull.z+more.z};
+            fluid.damping = number(f, "Damping");
+        }
+        lod.fluid = fluid;
+    }
     if (apt::is_a(type, "ParticleModuleTypeDataTrail2")) {
         ObjectFields t{type};
         lod.trail.render_as_blade = flag(t, "RenderAsTrailOfBlade");

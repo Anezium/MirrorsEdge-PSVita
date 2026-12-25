@@ -5,7 +5,9 @@
 // original object graph. Nothing here is visual.
 #pragma once
 
+#include <algorithm>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -165,6 +167,23 @@ struct VisualLod {
     std::vector<VisualMeshVertex> mesh_triangles;
 };
 
+// The PhysX fluid that moves the particles of the two PhysX kinds, on the PC also with PhysX off.
+struct Fluid {
+    Vec3 pull{0,0,-800};  // gravity and ExternalAcceleration of the PhysXParticleSystem
+    float damping = 0;
+    void move(Vec3& place, Vec3& speed, float dt) const {
+        place = {place.x+speed.x*dt,place.y+speed.y*dt,place.z+speed.z*dt};
+        const float keep = 1-damping*dt > 0 ? 1-damping*dt : 0;
+        speed = {(speed.x+pull.x*dt)*keep,(speed.y+pull.y*dt)*keep,(speed.z+pull.z*dt)*keep};
+    }
+};
+// WorldInfo.PhysicsTimings.CompartmentTimingFluid: one step of at most .02 s in a tick. At 30 ticks a second this smoke
+// has 60 % of the speed that it has at 60. fluid_steps is the number to change if that is ever too slow.
+extern int fluid_steps;
+// Each off: ME_FLUID_OFF="clock move" on the host, no_fluid_clock.flag and no_fluid_move.flag on the console.
+extern bool fluid_clock_off, fluid_move_off;
+inline float fluid_time(float dt) { return fluid_clock_off ? dt : std::min(dt,.02f*float(fluid_steps)); }
+
 struct Lod {
     bool enabled = false, legacy = false, local = false;
     bool duration_range = false, delay_range = false, delay_first = false, recalc = false;
@@ -177,6 +196,7 @@ struct Lod {
     std::vector<Module> modules;  // enabled modules the tape needs, in order
     apt::Trail2 trail;
     std::shared_ptr<VisualLod> visual;
+    std::optional<Fluid> fluid;
     bool spatial() const;         // a module or Trail2 blade needs positions
 };
 

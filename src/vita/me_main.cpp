@@ -1448,6 +1448,9 @@ int main() {
         std::fprintf(file, "ME particle_order_slow=%d\n", amr::particle_order_slow);
         amr::particle_hits_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_particle_hits.flag", &mode_stat) == 0;
         std::fprintf(file, "ME no_particle_hits=%d\n", amr::particle_hits_off);
+        amr::particles::fluid_clock_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_fluid_clock.flag", &mode_stat) == 0;
+        amr::particles::fluid_move_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_fluid_move.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME no_fluid_clock=%d no_fluid_move=%d\n", amr::particles::fluid_clock_off, amr::particles::fluid_move_off);
         amr::crowd_on = sceIoGetstat(AMR_VITA_DATA_ROOT "/crowd.flag", &mode_stat) == 0;
         amr::crowd_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/crowd_slow.flag", &mode_stat) == 0;
         amr::crowd_walk_only = sceIoGetstat(AMR_VITA_DATA_ROOT "/crowd_walk_only.flag", &mode_stat) == 0;
