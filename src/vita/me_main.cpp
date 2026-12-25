@@ -59,6 +59,7 @@
 #include "core/vita_paths.h"
 #include "vita/decal.h"
 #include "vita/me_audio_bridge.h"
+#include "vita/me_chapter_table.h"
 #include "vita/me_film_gxm.h"
 #include "vita/me_hud_gxm.h"
 #include "vita/me_menu_draw.h"
@@ -260,6 +261,23 @@ std::vector<amr::MeChapter> installed_chapters() {
         if (sceIoGetstat((root + stage + spec->persistent + ".vsc").c_str(), &st) == 0) out.push_back(chapter);
     }
     return out;
+}
+
+// The levels that only Kismet or a streaming volume brings (docs/engine/format-live-level-sets.md). A chapter that has such
+// levels stops at the first one without its table, <chapter>/chapter.tsv. A chapter without the file needs none.
+void read_chapter_tables(FILE* file, std::vector<amr::MeChapter>& chapters) {
+    chapters.erase(std::remove_if(chapters.begin(), chapters.end(), [&](amr::MeChapter chapter) {
+        const std::string id = amr::me_chapter_id(chapter);
+        try {
+            if (amr::read_chapter_table(std::string(root) + "/" + amr::NameTable::lower(id) + "/chapter.tsv", id))
+                report(file, "chapter table: " + id + " level sets=" +
+                       std::to_string(amr::campaign::chapter_for_id(id)->provider_count()));
+            return false;
+        } catch (const std::exception& e) {
+            report(file, "chapter table refused, " + id + " is not offered: " + e.what());
+            return true;
+        }
+    }), chapters.end());
 }
 
 bool has_chapter(const std::vector<amr::MeChapter>& chapters, amr::MeChapter chapter) {
@@ -1602,7 +1620,8 @@ int main() {
             log("ME video override: perf60.flag (960x544, 60 FPS cap)");
         }
     }
-    const auto chapters = installed_chapters();
+    auto chapters = installed_chapters();
+    read_chapter_tables(file, chapters);
     SceIoStat st{};
     amr::me_menu_room = [] {
         const auto used = size_t(mallinfo().uordblks);
