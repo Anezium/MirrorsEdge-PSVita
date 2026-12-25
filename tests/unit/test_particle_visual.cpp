@@ -920,3 +920,36 @@ TEST(particle_visual_a_hidden_effect_comes_back_full) {
     CHECK_EQ(s.stats().away,0u);
     CHECK(s.stats().live+8 > full && s.stats().live < full+8);
 }
+
+// PC 0x00d70400: a particle beside the line turns about it, more so near it. PC 0x00d75030: the game gives the colour.
+TEST(particle_visual_a_line_turns_and_the_game_gives_the_colour) {
+    auto p = effect();
+    auto& l = p->slots[0].lods[0];
+    auto line = op(Kind::AttractorLine,vector(0,0,0),scalar(10),scalar(2));
+    line.value.b = {0,0,100};
+    l.modules.push_back(op(Kind::Location,vector(5,0,50)));
+    l.modules.push_back(line);
+    auto colour = op(Kind::ColorParameter,vector(.5f,.25f,1),scalar(.75f));
+    colour.visual = std::make_shared<VisualModule>();
+    colour.visual->source_key = "tint";
+    l.modules.push_back(colour);
+    VisualSimulator s;
+    auto still = step();
+    still.pose.origin = {};
+    s.advance({start(p),still});
+    auto a = sample(s);
+    CHECK_NEAR(a.velocity.y,-5*100*2*.25,1e-3);  // away x line, times the strength and the step
+    CHECK_NEAR(a.velocity.x,0,1e-6);
+    CHECK_NEAR(a.color.y,.25,1e-6);
+    CHECK_NEAR(a.alpha,.75,1e-6);
+    auto given = command(VisualAction::Parameters,1,2);
+    VisualParameter tint;
+    tint.key = "tint", tint.type = 3, tint.color = 0x80ff0040u;
+    given.parameters.push_back(tint);
+    s.advance({start(p,1,2),given,step(.25f,1,2)});
+    a = sample(s);
+    CHECK_NEAR(a.color.x,.9965,1e-3);
+    CHECK_NEAR(a.color.y,0,1e-6);
+    CHECK_NEAR(a.color.z,.2501,1e-3);
+    CHECK_NEAR(a.alpha,.5002,1e-3);
+}

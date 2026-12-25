@@ -88,8 +88,8 @@ Distribution raw_distribution(const Object* module, const char* field);
 
 enum class Kind : uint8_t {
     Lifetime, Location, Sphere, Cylinder, Velocity, Acceleration,
-    AccelerationOverLife, VelocityOverLife, AttractorPoint, KillHeight, KillBox, Sibling,
-    Color, ColorLife, ColorScale, Size, SizeLife, SizeScale, SizeTime, SizeSpeed,
+    AccelerationOverLife, VelocityOverLife, AttractorPoint, AttractorLine, KillHeight, KillBox, Sibling,
+    Color, ColorLife, ColorScale, ColorParameter, Size, SizeLife, SizeScale, SizeTime, SizeSpeed,
     Rotation, RotationRate, RotationRateLife, SubUV, Orbit, Dynamic, MeshRotation, MeshRotationRate, MeshRotationRateLife,
     Collision
 };

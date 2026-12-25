@@ -575,6 +575,37 @@ void apply_module(Emitter& e, const Component& c, size_t j, size_t i, bool birth
             }
         }
         break;
+    case Kind::AttractorLine:  // PC 0x00d70400
+        if (!birth) {
+            const Vec3 line = sub(m.value.b,m.value.a), at = sub(p.position.get(i),c.pose.origin);
+            const Vec3 foot = mul(line,dot(sub(at,m.value.a),line)/dot(line,line));
+            // The PC does not add the first end to the foot, so with an end that is not 0 the line is not where it was drawn.
+            float share = 0;
+            for (int k = 0; k < 3 && share == 0; ++k)
+                if ((&line.x)[k] != 0) share = ((&foot.x)[k]-(&m.value.a.x)[k])/(&line.x)[k];
+            if (!(share >= 0 && share <= 1)) break;
+            const float range = scalar(m.extra,share);
+            const Vec3 away = sub(at,foot);
+            const float distance = length(away);
+            if (distance > 0 && range >= distance)  // it turns about the line, it does not come nearer
+                add_velocity(p,i,mul(cross(away,line),scalar(m.third,(range-distance)/range)*dt),false);
+        }
+        break;
+    case Kind::ColorParameter:  // PC 0x00d75030: the first parameter of that name, whatever it holds
+        if (birth) {
+            Vec3 rgb = m.value.a;
+            float alpha = m.extra.a.x;
+            for (const auto& given : c.parameters) {
+                if (given.key != m.visual->source_key) continue;
+                const auto part = [&](int shift) { return std::min(float(given.color >> shift & 255)*.00390778f,1.f); };
+                rgb = {part(16),part(8),part(0)};
+                alpha = part(24);
+                break;
+            }
+            p.color.set(i,rgb), p.base_color.set(i,rgb);
+            p.alpha[i] = p.base_alpha[i] = alpha;
+        }
+        break;
     case Kind::Size:
         if (birth) {
             const Vec3 v = add(p.base_size.get(i),value(m.value,t));
@@ -731,7 +762,7 @@ void integrate(std::vector<float>& at, const std::vector<float>& rate, float dt)
 bool updates(Kind kind) {
     switch (kind) {
     case Kind::Lifetime: case Kind::Location: case Kind::Sphere: case Kind::Cylinder:
-    case Kind::Sibling: case Kind::Velocity: case Kind::Size: case Kind::Color:
+    case Kind::Sibling: case Kind::Velocity: case Kind::Size: case Kind::Color: case Kind::ColorParameter:
     case Kind::Rotation: case Kind::RotationRate: case Kind::MeshRotation: case Kind::MeshRotationRate: return false;
     default: return true;
     }

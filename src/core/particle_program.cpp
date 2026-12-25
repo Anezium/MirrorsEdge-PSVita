@@ -520,7 +520,21 @@ bool is(std::string_view type, std::string_view base) {
 
 template<class V> bool appearance(Module& m, std::string_view type, const V& f) {
     auto raw = [&](const char* key) { return raw_of(f, key, true); };
-    if (is(type, "ParticleModuleColor")) {
+    if (type == "ParticleModuleColorByParameter") {
+        m.kind = Kind::ColorParameter;
+        m.visual = std::make_shared<VisualModule>();
+        m.visual->source_key = f.field("ColorParam").name_key();
+        const auto colour = f.field("DefaultColor").structure();
+        const auto light = [&](const char* part) { return std::pow(float(byte(colour, part)) / 255.f, 2.2f); };  // PC 0x0115e240
+        m.value.a = {light("R"), light("G"), light("B")};
+        m.extra.a.x = float(byte(colour, "A")) / 255.f;
+    } else if (type == "ParticleModuleAttractorLine") {
+        m.kind = Kind::AttractorLine;
+        m.value.a = vector(f.field("EndPoint0"));
+        m.value.b = vector(f.field("EndPoint1"));
+        m.extra = raw("Range");
+        m.third = raw("Strength");
+    } else if (is(type, "ParticleModuleColor")) {
         m.kind = Kind::Color;
         m.value = raw("StartColor");
         m.extra = raw("StartAlpha");

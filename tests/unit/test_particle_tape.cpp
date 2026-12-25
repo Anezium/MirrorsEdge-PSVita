@@ -108,7 +108,7 @@ bool ours(const std::string& cls) {
         "LocationPrimitiveCylinder","Velocity","Acceleration","AccelerationOverLifetime","VelocityOverLifetime",
         "AttractorPoint","KillHeight","KillBox","SizeMultiplyVelocity","Color","ColorOverLife","ColorScaleOverLife","Size","SizeMultiplyLife",
         "SizeScale","Rotation","RotationRate","RotationRateMultiplyLife","SubUV","Orbit","MeshRotation",
-        "MeshRotationRate","MeshRotationRateMultiplyLife"};
+        "MeshRotationRate","MeshRotationRateMultiplyLife","AttractorLine","ColorByParameter"};
     return known.count(cls.substr(14)) != 0;
 }
 
