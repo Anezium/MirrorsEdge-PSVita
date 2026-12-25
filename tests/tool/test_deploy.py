@@ -170,14 +170,25 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.assertEqual(receipt["accepted_by_name"], [entry])
         self.assertEqual(json.loads((self.root / "work/receipt.json").read_text())["accepted_by_name"], receipt["accepted_by_name"])
         self.assertNotIn("Menu.Sound", json.dumps(receipt["grey"]))
-        refused("^native-without-rule: 1$", "Menu.Sound", "Menu.Focus")
-        refused("^acceptance-unused: 1$")
+        (self.root / "work/tool").unlink()
+        refused("^before the build: native-without-rule: 1$", "Menu.Sound", "Menu.Focus")
+        refused("^before the build: acceptance-unused: 1$")
+        self.assertFalse((self.root / "work/tool").exists())
         (self.root / "repo/game.json").write_text('{"programs": {}, "images": [], "gates": ["gate", "other"]}')
         self.commit()
-        refused("acceptance-other-commit: 1; gate-absent: 1; native-without-rule: 1", "Menu.Sound")
+        refused("acceptance-other-commit: 1; native-without-rule: 1", "Menu.Sound")
         entry.update(code="gate-absent", item="other", commit=subprocess.run(
             ["git", "-C", self.config["repo"], "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip())
-        refused("acceptance-unused: 1; gate-absent: 1")
+        refused("acceptance-unused: 1")
+
+    def test_a_gate_that_needs_no_build_is_judged_before_it(self):
+        self.config["gates"] += [dict(name="register", run="echo no entry; exit 1", early=True), dict(name="names", run="exit 1", early=True)]
+        with self.assertRaisesRegex(release.Refused, "^before the build: step register .*; step names "):
+            self.release()
+        self.assertFalse((self.root / "work/tool").exists())
+        for gate in self.config["gates"][1:]:
+            gate["run"] = "true"
+        self.assertEqual([g["name"] for g in self.release()["gates"]], ["register", "names", "gate"])
 
     def test_a_release_needs_its_game_and_declared_paths_before_it_builds(self):
         self.config["gates"][0]["run"] += "; cat /home/someone/old/list"

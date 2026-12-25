@@ -3,11 +3,13 @@
 `tools/deploy/release.py CONFIG COMMIT` builds a console release:
 
 1. `git archive` of the commit; a working copy is never used.
+   Then comes what needs no build, in seconds: the recipe and its paths, lineage, switches, the table of needs, and each gate that
+   the recipe marks with `"early": true` (the engine register). All of them run, and one red stops the release before the compilers.
 2. The build steps, the cook, the pack. The first failure stops the run. The cook is skipped when
    its tools, recipe and inputs are the same and its files are untouched.
    The pack links the test programs again in every run, also when the cook is skipped, and `tests.json` names their
    commit and hashes. The case step runs no other program, and the receipt keeps the file as `tests`.
-3. The gates, on the host: every planned test case, cook check, register, presence check, image check. What must
+3. The gates, on the host: every planned test case, cook check, presence check, image check. What must
    run is written before the build, and `tools/gate.py` refuses the receipt when something did not (docs/GATES.md).
 4. When every gate passes, the receipt records the commit, cook tool hashes, results, manifest
    hash and the size and SHA-256 of each app file in `app_files`.
