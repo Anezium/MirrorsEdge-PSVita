@@ -255,6 +255,8 @@ constexpr uint32_t FUNC_Const = 0x00008000;
 constexpr uint32_t FUNC_Delegate = 0x00100000;
 constexpr uint32_t FUNC_HasOutParms = 0x00400000;
 constexpr uint32_t FUNC_HasDefaults = 0x00800000;
+// Our own bit: this native moves nothing and switches no collision. See world_touches in vm_inline.h.
+constexpr uint32_t FUNC_Still = 0x80000000;
 
 // Property flags (EPropertyFlags), low bits used by the VM.
 constexpr uint64_t CPF_Edit = 0x0000000000000001ull;

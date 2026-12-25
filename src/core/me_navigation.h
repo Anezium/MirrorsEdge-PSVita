@@ -12,6 +12,10 @@ inline bool me_path_slow = false;
 // A/B control: the walk in thought of a policeman stops at the bare contact, as before docs/engine/rule-guard-walk-contact.md.
 // walk_contact_off.flag, ME_WALK_CONTACT_OFF
 extern bool walk_contact_off;
+// A/B control: a guard who asks the same walk twice in one condition sweeps it twice, see docs/engine/perf-walk-asked-twice.md.
+// walk_twice_slow.flag, ME_WALK_TWICE_SLOW
+extern bool walk_twice_slow;
+extern uint64_t walk_sweeps_kept;  // test hook: the sweeps that were not made a second time
 extern bool travel_slow;
 // Boot experiment. Test every field of a search on each access, look at every
 // mover on each of its rays and cast the ray of a way again.

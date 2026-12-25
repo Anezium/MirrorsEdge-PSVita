@@ -1134,6 +1134,8 @@ int main() {
         std::fprintf(file, "ME bot_heads_off=%d\n", amr::bot_heads_off);
         amr::walk_contact_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/walk_contact_off.flag", &mode_stat) == 0;
         std::fprintf(file, "ME walk_contact_off=%d\n", amr::walk_contact_off);
+        amr::walk_twice_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/walk_twice_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME walk_twice_slow=%d\n", amr::walk_twice_slow);
         amr::reach_walk_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/reach_walk_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME reach_walk_slow=%d\n", amr::reach_walk_slow);
         amr::ledge_order_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/ledge_order_slow.flag", &mode_stat) == 0;
