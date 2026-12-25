@@ -614,7 +614,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The menus of the packages are drawn by the console with few draws and a pack of pictures](platform-interface-drawing.md) | engine | host-proven | The scenes gave a list of rectangles, but nothing on the console could draw it: no pictures, no programs, no memory plan. |
 | [A native that is missing does not end the game of a player](platform-a-missing-native-does-not-end-the-game.md) | engine-in-game-file | host-proven | One call of a native that we do not have closed the program. |
 
-## Tried or studied, not kept (`rejected`, 14)
+## Tried or studied, not kept (`rejected`, 15)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -631,4 +631,5 @@ Inside a kind, what any UE3 game can use comes first.
 | [Skip the Kismet scan with simple write counters](rejected-kismet-scan-counters-v1.md) | engine | reverted | The scan of Kismet outputs runs on each tick, mostly for nothing. |
 | [Store the baked light maps in DXT formats](rejected-compressed-light-maps.md) | engine | rejected | Light maps in `RGB9E5` use 4 bytes per texel, 22,020,096 bytes for Alice L1 with its mips. |
 | [Reusing a placed prop bound across clip samples](rejected-prop-loop-bounds.md) | engine-in-game-file | rejected | Even a stationary prop can have a moving skeleton. |
+| [Particles keep their collisions when the game is slow](rejected-drop-detail.md) | game | rejected | The PC leaves some small things out when it runs slowly. |
 | [Warming all loaded cues exceeds the Flight budget](rejected-flight-all-cues.md) | game | rejected | Paper still has 18 bank fallbacks in the first 900 frames after warm-up. |
