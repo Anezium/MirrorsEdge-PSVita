@@ -399,6 +399,32 @@ TEST(me_loose_prop_the_level_drops_weights_and_wreck) {
     CHECK(run("Boat_Deck_Spt", {6676, 6677, 6678}, 6) == std::make_pair(size_t(3), size_t(0)));
 }
 
+// 0x00ee1a00: a StaticMeshActor is bStatic, so the one action of the levels that asks for it in play (chapter 4) gets nothing on the PC either.
+TEST(me_loose_prop_a_still_mesh_is_not_made_in_play) {
+    if (!has("Subway_Train_Spt")) return;
+    Loose game("Subway_Train_Spt");
+    auto& w = game.w;
+    std::string why;
+    CHECK(w.kismet()->initialize({"Subway_Train_Spt"}, &why));
+    Object* action = nullptr;
+    for (auto* o : w.linker().objects())
+        if (o && o->package && o->package->name() == "Subway_Train_Spt" && o->export_index + 1 == 6261) action = o;
+    auto* factory = action ? w.get_object(action, "Factory") : nullptr;
+    CHECK(factory && factory->cls->path() == "Engine.ActorFactoryStaticMesh");
+    if (!factory) return;
+    const auto still = [&] {
+        size_t cursor = 0, n = 0;
+        while (w.next_actor_of_class(w.linker().find_class("Engine.StaticMeshActor"), &cursor)) ++n;
+        return n;
+    };
+    const size_t before = still();
+    CHECK(w.kismet()->activate_input(action, 0));
+    for (int i = 0; i < 30; ++i) w.kismet()->tick(kTick);
+    CHECK_EQ(still(), before);
+    Object* made = action;
+    CHECK(me_factory_create(*game.map.rt.vm, factory, {}, {}, made) && !made);  // known, and refused
+}
+
 // A blast of the level (0x00d4a100) asks the collision tree, not a list of classes: a thrown grenade flies away as well.
 TEST(me_loose_prop_a_blast_of_the_level_reaches_a_grenade) {
     if (!has("Escape_Intro_Spt")) return;

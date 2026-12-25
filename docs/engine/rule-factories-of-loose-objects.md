@@ -3,7 +3,7 @@ title: A level can make loose objects, moving meshes and still ones
 kind: rule
 scope: game
 status: host-proven
-commits: []
+commits: [e610347c, 67bc4f63]
 files: [src/core/me_factories.cpp, src/core/me_factories.h, src/core/kismet.cpp, src/core/natives_engine.cpp, tests/unit/test_me_loose_bodies.cpp]
 games: [Mirror's Edge]
 ---
