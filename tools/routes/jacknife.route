@@ -513,6 +513,15 @@ event ground 4
 run 2980 -6830 -3980 50 6
 run 2760 -6650 -3980 50 6
 check Exit_checkpoint2 3
+# The valve beside the platform turns off the water in the shaft. Until then the water is a wall: the PC gives it a
+# collision, and the jump below goes straight through its place.
+run 2632 -6496 -3980 20 5
+wait 0.4
+face 2584 -6448 3
+use 0.3
+event interact 2
+event ground 12
+wait 2.5
 run 2680 -6600 -3980 30 5
 wait 0.4
 face 2024 -6540 3

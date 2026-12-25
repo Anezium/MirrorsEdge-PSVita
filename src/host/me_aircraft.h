@@ -156,25 +156,4 @@ inline TextureData me_glass_map(const MeAircraftGlass& glass, const MeCubeImage&
     return encode_linear_bc1(glass.texture, std::move(rgb), n, n);
 }
 
-// The lens of the sniper's M95 has no picture in its graph: .1 * (reflection + (0, 0, .07)) * (1 - sqrt(1 - N.V)).
-// It is a few pixels wide and nearly black, so one colour stands for it: the mean over the directions it can reflect.
-inline constexpr const char* kMeScopeLens = "WP_M95.M_M95_Sight";
-inline TextureData me_scope_lens_map(const MeCubeImage& highlights) {
-    constexpr int n = 64, side = 4;
-    std::array<double, 3> sum{};
-    int count = 0;
-    for (int y = 0; y < n; ++y)
-        for (int x = 0; x < n; ++x) {
-            const auto dir = me_oct_direction((2*x+1.f) / n - 1.f, (2*y+1.f) / n - 1.f);
-            if (dir.z <= 0.f) continue;
-            const auto shine = highlights.sample(dir);
-            const float facing = 1.f - std::sqrt(1.f - dir.z);
-            ++count;
-            for (int c = 0; c < 3; ++c) sum[c] += .1f * (shine[c] + (c == 2 ? .07f : 0.f)) * facing;
-        }
-    std::vector<float> rgb(side * side * 3);
-    for (size_t i = 0; i < rgb.size(); ++i) rgb[i] = float(sum[i % 3] / count);
-    return encode_linear_bc1("ScopeLens", std::move(rgb), side, side);
-}
-
 }  // namespace amr
