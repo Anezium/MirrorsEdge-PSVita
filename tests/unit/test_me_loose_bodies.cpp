@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 
 #include "core/animtree.h"
@@ -11,12 +12,22 @@
 #include "core/particle_source.h"
 #include "me_one_map.h"
 #include "test.h"
+#include "vita/me_sp01_vita.h"
 
 using namespace amr;
+using namespace amr::vita;
 
 namespace {
 
 constexpr float kTick = 1.f / 30;
+
+// Where the package of a level is: a folder of a few chapters can lack it.
+std::string folder_of(const std::string& level) {
+    const char *plain = std::getenv("ME_CAMPAIGN_PLAIN"), *root = std::getenv("ME_CAMPAIGN_DATA_ROOT");
+    for (const std::string& folder : {std::string(plain ? plain : ""), root ? std::string(root) + "/plain" : std::string()})
+        if (!folder.empty() && std::filesystem::exists(folder + "/" + level + ".upk")) return folder;
+    return {};
+}
 
 // A level alone, with a wide floor where the test wants one.
 struct Loose {
@@ -27,7 +38,7 @@ struct Loose {
     GeometryCollisionWorld ground;
     CollisionWorld* before = collision_world();
 
-    explicit Loose(const std::string& name) : map(name, std::getenv("ME_SP01_DATA"), std::getenv("ME_CAMPAIGN_PLAIN")) {
+    explicit Loose(const std::string& name) : map(name, std::getenv("ME_SP01_DATA"), folder_of(name)) {
         map.rt.vm->me_state = &state;
         set_collision_world(&ground);
     }
@@ -59,9 +70,8 @@ struct Loose {
 };
 
 bool has(const char* level) {
-    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
-    if (data && plain && std::filesystem::exists(std::string(plain) + "/" + level + ".upk")) return true;
-    amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN with %s", level);
+    if (std::getenv("ME_SP01_DATA") && !folder_of(level).empty()) return true;
+    amrtest::skip("requires ME_SP01_DATA, and ME_CAMPAIGN_PLAIN or ME_CAMPAIGN_DATA_ROOT with %s", level);
     return false;
 }
 
@@ -327,4 +337,75 @@ TEST(me_loose_prop_a_blast_of_the_level_reaches_a_grenade) {
     CHECK_NEAR(near, much / 50, .01f);
     CHECK_EQ(far, 0.f);
     CHECK_EQ(outside, 0.f);
+}
+
+// The rat of the factory is in the picture: the cook knows it by the factory, the game by its mesh.
+TEST(me_loose_prop_what_a_factory_makes_is_drawn) {
+    const char *data = std::getenv("ME_CAMPAIGN_DATA_ROOT"), *stage = std::getenv("ME_STORY_STAGE"), *table = std::getenv("ME_STORY_TABLE");
+    if (!data || !stage || !table || !std::filesystem::exists(std::string(stage) + "/sp02/characters/cast.list")) {
+        amrtest::skip("needs ME_CAMPAIGN_DATA_ROOT, ME_STORY_STAGE with the characters of SP02 and ME_STORY_TABLE");
+        return;
+    }
+    std::ifstream input(table);
+    campaign::add_chapters(input);
+    Sp01VitaSession session;
+    Sp01VitaOptions opt;
+    opt.chapter = "SP02";
+    opt.language = "FRA";
+    opt.root = data;
+    opt.stage = std::string(stage) + "/sp02";
+    std::string why;
+    if (!session.boot(opt, why) || !session.start(why) || !session.advance_to_playable_start(why) || !session.resume_checkpoint("Gate_3", why)) {
+        std::printf("    %s\n", why.c_str());
+        CHECK(false);
+        return;
+    }
+    auto& w = session.story().scene.world;
+    auto* pc = w.local_player()->controller();
+    const auto play = [&](int ticks) {
+        PadSample pad{};
+        pad.dt = kTick;
+        for (int i = 0; i < ticks; ++i) CHECK(session.tick_pad(pad));
+    };
+    play(60);
+    Object* op = nullptr;
+    const auto* kind = w.linker().find_class("Engine.ActorFactoryPhysicsAsset");
+    for (auto* o : w.linker().objects())
+        if (o && o->props && o->cls && o->cls->path() == "Engine.SeqAct_ActorFactory")
+            if (auto* f = w.get_object(o, "Factory"); f && f->is_a(kind)) op = o;
+    CHECK(op != nullptr);
+    if (!op) return;
+    // She stands on the ledge where it falls and looks at it.
+    auto* pawn = w.get_object(pc, "Pawn");
+    const Vec3 stand{2240, -21150, -5370};
+    const Rot3 look{-2000, -13000, 0};
+    CHECK(session.load_characters(why));
+    CHECK(w.kismet()->activate_input(op, 0));
+    Object* rat = nullptr;
+    int drawn = 0, vertices = 0;
+    auto& cast = session.characters();
+    for (int i = 0; i < 90; ++i) {
+        w.set_vec(pawn, "Location", stand);
+        w.set_vec(pawn, "Velocity", {});
+        w.set_rot(pc, "Rotation", look);
+        play(1);
+        const auto* assets = w.linker().find_class("Engine.KAsset");
+        size_t cursor = 0;
+        while (auto* a = w.next_actor_of_class(assets, &cursor))
+            if (a->export_index < 0) rat = a;
+        if (!rat) continue;
+        CHECK(session.capture_characters(why));
+        for (size_t row = Sp01VitaCharacters::kFirstProp; row < Sp01VitaCharacters::kMaxDraws; ++row)
+            if (cast.prop_component(row) == w.get_object(rat, "SkeletalMeshComponent")) {
+                ++drawn;
+                const auto& mesh = cast.npcs[size_t(cast.draw_mesh(row))];
+                vertices = std::max(vertices, int(mesh.vertices.size()));
+            }
+    }
+    for (const auto& line : cast.undrawn()) std::printf("    not drawn: %s\n", line.c_str());
+    if (!why.empty()) std::printf("    %s\n", why.c_str());
+    std::printf("    made %d, drawn on %d ticks with %d vertices\n", rat != nullptr, drawn, vertices);
+    CHECK(rat != nullptr);
+    CHECK(drawn > 30);
+    for (const auto& line : cast.undrawn()) CHECK(line.find("SK_Rat") == std::string::npos);
 }
