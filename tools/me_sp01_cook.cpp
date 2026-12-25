@@ -52,6 +52,7 @@
 #include "me_sky.h"
 #include "me_strip_door.h"
 #include "me_wire_mesh.h"
+#include "vita/draw_reach.h"
 #include "vita/me_scene_material.h"
 #include "vita/scene_batch.h"
 
