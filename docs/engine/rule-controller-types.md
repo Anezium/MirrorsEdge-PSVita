@@ -32,8 +32,10 @@ whether the pawn and the weapon can zoom, so the arrow does nothing with another
 
 The names of the buttons in the texts follow the type, in the hints of the present menus and in the store
 `StringAliasBindings` of the real ones. The PC looks for the key of the command (0x012BB060, 0x00C1BBA0), then for its
-picture (0x0128AB50). The buttons that the console does not have get another name: L, R, or the word of the game for an
-arrow.
+picture (0x0128AB50). The buttons that the console does not have get another name: L, R, or a word for an arrow.
+The game has no picture of an arrow, and its word is the key of a keyboard: French said "DROIT pour tourner". The word is
+ours (`core/me_texts.cpp`): "FLÈCHE DROITE" in a sentence, "DROITE" in the list of the pad. A language that is not in our
+table keeps the word of the game.
 
 The page of the pad in the options draws the pad of the PlayStation 3, with twelve labels around it. Here the drawing is
 hidden and the same labels make a list, "button: action", in the type that is chosen (decision of 24 Dec 2026; a drawing
@@ -54,6 +56,7 @@ game's own word. The game's words come from `GetKeyBindingsData` (0x0129F220).
   1,796 with a picture, 0 different (before the own names of this console). The bench answers the casts and the text files.
 - The list of the page: four types in French and English, type A in 12 other languages, 260 rows against the PC's own
   table of texts and the table above: 0 wrong, none longer than its row (1280 by 720, host).
+- The whole training with the menus, French, host: all lessons drawn, "FLÈCHE DROITE" and "FLÈCHE GAUCHE" fit their box.
 - 0x0129F220 and ours on the key bindings of the game, on an empty list and behind an object: 0 different.
 
 ## Limits and reuse

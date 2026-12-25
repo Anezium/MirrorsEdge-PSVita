@@ -9,6 +9,7 @@
 #include "core/config.h"
 #include "core/me_hud.h"
 #include "core/me_parkour.h"
+#include "core/me_texts.h"
 #include "core/me_world.h"
 #include "core/player.h"
 #include "core/ui/base.h"
@@ -182,13 +183,24 @@ std::string pad_key(const Object* input, const std::string& command) {
 
 // The button of this console that does the command, where it is not the one of the PlayStation 3. The pad has two
 // shoulders, L and R, and the arrows do what R1, R3 and the time button do there. Empty: the same button.
-std::string own_button(Runtime& rt, const std::string& command, bool swapped) {
+// The game has no picture of an arrow. Its word is the key of a keyboard ("DROIT" in French): ours says that it is an
+// arrow in a sentence, and is one word in the list of the page of the pad.
+std::string own_button(Runtime& rt, const std::string& command, bool swapped, bool sentence) {
     if (same_text(command, "GBA_Jump")) return swapped ? "R" : "L";
     if (same_text(command, "GBA_Crouch")) return swapped ? "L" : "R";
     if (same_text(command, "GBA_Fire")) return rt.localize("TdButtonFont", "PS3_X", "TdGameUI");
-    for (const auto& [name, arrow] : {std::pair{"GBA_LookBehind", "GMS_Right"}, {"GBA_ReactionTime", "GMS_Left"},
-                                      {"GBA_ZoomWeapon", "GMS_Up"}})
-        if (same_text(command, name)) return rt.localize("TdGameMappedStrings", arrow, "TdGameUI");
+    struct Arrow { const char *command, *key; MeText sentence, word; };
+    static constexpr Arrow arrows[] = {{"GBA_LookBehind", "GMS_Right", MeText::ArrowRight, MeText::Right},
+                                       {"GBA_ReactionTime", "GMS_Left", MeText::ArrowLeft, MeText::Left},
+                                       {"GBA_ZoomWeapon", "GMS_Up", MeText::ArrowUp, MeText::Up}};
+    for (const auto& arrow : arrows) {
+        if (!same_text(command, arrow.command)) continue;
+        const auto* config = rt.world.game_config();
+        MeHudLanguage language;
+        if (config && me_language_for_code(config->language, language))
+            return me_text(sentence ? arrow.sentence : arrow.word, language);
+        return rt.localize("TdGameMappedStrings", arrow.key, "TdGameUI");
+    }
     return {};
 }
 
@@ -210,7 +222,7 @@ class BindingsMap : public AliasMap {
         if (!known) return {};
         const std::string text = bound_text(rt, self, player_input(rt.world), field);
         const bool swapped = rt.vm.me_state && rt.vm.me_state->input && rt.vm.me_state->input->shoulders_swapped();
-        const std::string own = text.empty() ? text : own_button(rt, field, swapped);
+        const std::string own = text.empty() ? text : own_button(rt, field, swapped, true);
         return own.empty() ? text : own;
     }
 };
@@ -233,7 +245,7 @@ std::string bound_text(Runtime& rt, Object* store, const Object* input, const st
 }
 
 std::string button_text(Runtime& rt, const std::string& key, const std::string& command, bool swapped) {
-    const std::string own = own_button(rt, command, swapped);
+    const std::string own = own_button(rt, command, swapped, false);
     return own.empty() ? key_text(rt, find_store(rt.stores, "StringAliasBindings"), key) : own;
 }
 

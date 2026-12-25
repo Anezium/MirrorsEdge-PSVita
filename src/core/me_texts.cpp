@@ -95,6 +95,18 @@ constexpr Row kTexts[] = {
      {"Menu principal", "Main menu", "Hauptmenü", "Menú principal", "Menu principale", "Menu główne", "Главное меню",
       "Hlavní menu", "Főmenü", "Menu principal"},
      ""},
+    {// ArrowUp
+     {"FLÈCHE HAUT", "UP ARROW", "PFEIL OBEN", "FLECHA ARRIBA", "FRECCIA SU", "STRZAŁKA W GÓRĘ", "СТРЕЛКА ВВЕРХ",
+      "ŠIPKA NAHORU", "FELFELÉ NYÍL", "SETA PARA CIMA"},
+     "POL RUS HUN POR"},
+    {// ArrowLeft
+     {"FLÈCHE GAUCHE", "LEFT ARROW", "PFEIL LINKS", "FLECHA IZQUIERDA", "FRECCIA SINISTRA", "STRZAŁKA W LEWO",
+      "СТРЕЛКА ВЛЕВО", "ŠIPKA DOLEVA", "BALRA NYÍL", "SETA PARA A ESQUERDA"},
+     "POL RUS HUN POR"},
+    {// ArrowRight
+     {"FLÈCHE DROITE", "RIGHT ARROW", "PFEIL RECHTS", "FLECHA DERECHA", "FRECCIA DESTRA", "STRZAŁKA W PRAWO",
+      "СТРЕЛКА ВПРАВО", "ŠIPKA DOPRAVA", "JOBBRA NYÍL", "SETA PARA A DIREITA"},
+     "POL RUS HUN POR"},
 };
 static_assert(std::size(kTexts) == size_t(MeText::Count));
 
