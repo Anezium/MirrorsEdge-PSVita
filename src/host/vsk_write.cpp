@@ -194,7 +194,10 @@ bool write_vita_anim(const SkelMesh& mesh, const AnimSet& set, const AnimSequenc
         // VAN1 stores local rotations. Convert exactly once, after mapping.
         AnimTrack local = t;
         if (sequence.basis(size_t(bone_index)) != AnimBasis::PcRoot)
-            for (Quat& r : local.rot) r = Quat{-r.x, -r.y, -r.z, r.w};
+            for (size_t k = 0; k < local.rot.size(); ++k) {
+                const Quat r = local.rot[k];
+                local.rot.set(k, Quat{-r.x, -r.y, -r.z, r.w});
+            }
         const QuantisedTrack q = quantise_track(local);
         const int16_t bone = int16_t(bone_index);
         put_i16(&out, bone);

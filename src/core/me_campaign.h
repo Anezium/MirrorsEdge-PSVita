@@ -24,11 +24,21 @@ struct Destination {
 };
 
 struct ChapterSpec {
+    struct Request { unsigned export_number; Levels levels; };
     std::string id, title, persistent, default_checkpoint;
     Destination completion;
     Levels assets;
     Levels sublevels;  // WorldInfo order, disk spelling
     std::vector<Levels> zones;  // persistent first, including zone-only restores
+    std::vector<Request> loads, streaming_volumes;
+    std::vector<Levels> live_sets;  // additional provider sets, never valid restores
+    size_t provider_count() const { return zones.size() + live_sets.size(); }
+    const Levels& providers(size_t i) const {
+        return i < zones.size() ? zones.at(i) : live_sets.at(i - zones.size());
+    }
+    std::string provider_dir(size_t i) const {
+        return i < zones.size() ? "E" + std::to_string(i) : "L" + std::to_string(i - zones.size());
+    }
     std::vector<Checkpoint> checkpoints;  // story order, independent of zone number
     std::vector<Levels> unload_groups;
     Levels volume_levels, cast_levels;
@@ -52,6 +62,11 @@ const Levels& chapter_levels(const Levels& levels);
 Levels read_chapter_levels(std::istream& stream);
 Levels read_chapter_levels(const std::string& file);
 Levels chapter_packages(const Levels& levels);
+// The levels that Kismet loads together with those of a zone and that no checkpoint lists for it, such as the city behind
+// a roof. They are in memory while the zone is drawn. In WorldInfo order.
+Levels late_levels(const ChapterSpec& spec, const Levels& zone);
+// The levels of the picture of a zone: its own, then the late ones.
+Levels scene_levels(const ChapterSpec& spec, const Levels& zone);
 Levels startup_packages();
 
 // For a disposable host cooker world, before baking fixed collision.

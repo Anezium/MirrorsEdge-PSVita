@@ -1,4 +1,5 @@
 #include "core/scene_binding.h"
+#include "core/vm.h"
 #include "core/instance.h"
 #include "core/linker.h"
 #include "core/natives_engine.h"
@@ -145,4 +146,44 @@ TEST(scene_binding_cooked_door_live_world_and_missing) {
         CHECK_NEAR(states[0].delta[0]*v.x+states[0].delta[4]*v.y+states[0].delta[8]*v.z+states[0].delta[12],v.x+200,.02);
     }
     std::printf("    converted door: %zu draws, %zu vertices, scene %zu bytes\n",draws,vertices,converted.file_bytes);
+}
+// A backdrop that arrives after its zone is drawn: one binding for the whole level, without an actor.
+TEST(scene_binding_late_level_shows_while_it_is_loaded) {
+    Linker lk;
+    Vm vm(lk);
+    World world(lk, vm);
+    SceneBinding late, mover;
+    late.actor = SceneBinding::whole_level;
+    late.component = late.level = "Far_City";
+    mover.actor = "Far_City.TheWorld.PersistentLevel.InterpActor_1";
+    mover.component = mover.actor + ".StaticMeshComponent_1";
+    mover.level = "Far_City.TheWorld.PersistentLevel";
+    for (int k = 0; k < 4; ++k) late.baked_actor[5 * k] = mover.baked_actor[5 * k] = 1.f;
+    StreamingState stream;
+    const auto far = stream.add_level("Far_City", "");
+    SceneBindingPlan plan({late, mover});
+    const auto shows = [&](bool wanted) {
+        const auto slow = sync_scene_bindings({late, mover}, world, &stream);
+        const auto& fast = plan.sync(world, &stream);
+        CHECK(fast.at(0).visible == wanted && slow.at(0).visible == wanted);
+        CHECK(fast.at(0).resolved && !fast.at(0).count && !fast.at(1).visible);
+        for (int k = 0; k < 16; ++k) CHECK(fast.at(0).delta[k] == (k % 5 ? 0.f : 1.f));
+    };
+    shows(false);
+    // Its movers wait for it, although no checkpoint of the zone names the level. Without its binding they are an error.
+    CHECK_EQ(plan.absent(stream, {"Near"}), size_t(1));
+    SceneBindingPlan alone({mover});
+    alone.sync(world, &stream);
+    CHECK_EQ(alone.absent(stream, {"Near"}), size_t(0));
+    CHECK_EQ(plan.placed_actors(), size_t(1));
+    stream.loaded(far, true);
+    shows(true);
+    CHECK_EQ(plan.absent(stream, {"Near"}), size_t(0));
+    stream.loaded(far, false);  // in memory, not shown
+    shows(false);
+    stream.loaded(far, true);
+    shows(true);
+    stream.unloaded(far);
+    shows(false);
+    CHECK(plan.sync(world, nullptr).at(0).visible);  // a tool without streaming has all levels
 }

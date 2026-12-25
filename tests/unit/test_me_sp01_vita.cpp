@@ -438,6 +438,45 @@ TEST(me_sp01_vita_live_flag_is_opt_in) {
     CHECK(sp01_live_flag_present(root.path));
 }
 
+TEST(me_sp01_vita_checkpoint_volume_arrives_independently) {
+    campaign::ChapterSpec chapter;
+    chapter.zones = {{"World", "Shared", "Old"}, {"World", "Shared", "New", "Far"}};
+    chapter.checkpoints = {{"Start", 0, 0}, {"Next", 1, 1}};
+    StreamingState state;
+    state.add_level("Shared", "", true);
+    state.add_level("Old", "", false);
+    const auto next = state.add_level("New", "");
+    const auto far = state.add_level("Far", "");
+    const auto select = [&](const StreamingState& s, int current = 0) {
+        return committed_render_zone(chapter, s, current, &chapter.checkpoints[1], {"Far"});
+    };
+    CHECK_EQ(select(state), 0);
+    state.request("New", true);
+    state.update();
+    CHECK_EQ(select(state), 0);
+    state.loaded(next, true);
+    CHECK_EQ(committed_render_zone(chapter, state, 0, nullptr, {"Far"}), 0);
+    CHECK_EQ(committed_render_zone(chapter, state, 0, &chapter.checkpoints[1]), 0);
+    CHECK_EQ(select(state), 1);
+    CHECK_EQ(select(state, 1), 1);
+    auto still_old = state;
+    still_old.loaded(1, true);
+    CHECK_EQ(select(still_old), 0);
+    auto covered = state;
+    covered.volume_request("Far", true, true);
+    CHECK_EQ(select(covered), 0);
+    state.request("Far", true);
+    CHECK_EQ(select(state), 0);
+    state.update();
+    CHECK_EQ(select(state), 0);
+    auto failed = state;
+    failed.failed(far);
+    failed.release_request("Far");
+    CHECK_EQ(select(failed), 0);
+    state.loaded(far, true);
+    CHECK_EQ(select(state), 1);
+}
+
 TEST(me_sp01_vita_chapter_paths) {
     amrtest::TempDir root("me-flight-path-XXXXXX");
     const auto stage = root.path + "/sp01b";
@@ -520,6 +559,45 @@ TEST(me_sp01_vita_chapter_paths) {
     CHECK_EQ(committed_render_zone(storm, change, 3, storm.checkpoint("Gate1")), 3);
     CHECK_EQ(committed_render_zone(storm, change, 3, storm.checkpoint("Waterfall")), 5);
     CHECK_EQ(committed_render_zone(storm, change, 5, storm.checkpoint("Gate1")), 5);
+    // A story that begins at JKfight: the trigger that asks for the lights of the lift is behind it. At the top
+    // of the lift the roof of the boss is drawn all the same.
+    {
+    const auto* top = storm.checkpoint("after_loading_boss");
+    const auto& roof = storm.zones[8];
+    const auto& boss = storm.zones[9];
+    const auto in = [](const campaign::Levels& zone, const std::string& name) {
+        return std::find(zone.begin(), zone.end(), name) != zone.end();
+    };
+    CHECK(in(boss, "Stormdrain_boss_Slc_Lgts") && !in(roof, "Stormdrain_boss_Slc_Lgts"));
+    StreamingState lift;
+    std::map<std::string, size_t> at;
+    const auto drawn = [&](const campaign::Checkpoint* last, int current = 8, bool quiet = true) {
+        return committed_render_zone(storm, lift, current, last, {}, quiet);
+    };
+    for (const auto* zone : {&roof, &boss})
+        for (const auto& level : *zone)
+            if (level != storm.persistent && !at.count(level)) at[level] = lift.add_level(level, "", zone == &roof);
+    for (const auto& [level, index] : at) {
+        if (in(boss, level)) continue;
+        lift.release_request(level);
+        lift.update();
+        lift.unloaded(index);
+    }
+    CHECK_EQ(drawn(top), 8);
+    for (const auto& [level, index] : at) {
+        if (in(roof, level) || level == "Stormdrain_boss_Slc_Lgts") continue;
+        lift.request(level, true);
+        lift.update();
+        CHECK_EQ(drawn(top), 8);
+        lift.loaded(index, true);
+    }
+    CHECK_EQ(drawn(storm.checkpoint("JKfight")), 8);
+    CHECK_EQ(drawn(top, 8, false), 8);  // the story can still ask for the next one
+    CHECK_EQ(drawn(top), 9);
+    CHECK_EQ(drawn(top, 9), 9);
+    lift.request("Stormdrain_boss_Slc_Lgts", true);
+    CHECK_EQ(drawn(top), 8);  // it is on its way now
+    }
     StreamingState partial;
     partial.add_level("Stormdrain_Std", "", true);
     CHECK_EQ(committed_render_zone(storm, partial, 4), 4);
@@ -1033,7 +1111,7 @@ TEST(me_sp01_vita_flight_pope_exit_and_direct_restore) {
                 throw std::runtime_error(why);
             SceneBindingPlan plan(rows);
             if (!session.commit_zone_swap(zone, plan, why)) throw std::runtime_error(why);
-            const size_t bodies = size_t(std::count_if(rows.begin(), rows.end(), [](const auto& b) { return b.body(); }));
+            const size_t bodies = size_t(std::count_if(rows.begin(), rows.end(), [](const auto& b) { return b.body() || b.late(); }));
             CHECK_EQ(rows.size() - bodies, count);
             CHECK(session.sync_bindings(plan).size() >= rows.size());
             CHECK(session.bindings_complete() && session.active_zone_index() == zone);

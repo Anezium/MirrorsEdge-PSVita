@@ -3042,8 +3042,8 @@ TEST(matinee_me_fixed32_stream) {
     if (!read_anim_sequence(source, &decoded, &error)) { CHECK(false); return; }
     CHECK(decoded.ok && decoded.pc_keys && decoded.compressed_bytes == 44);
     CHECK(near(decoded.tracks.at(0).pos.at(0).x, 1.f));
-    CHECK(near(decoded.tracks.at(0).rot.at(0).w, 1.f));
-    CHECK(near(decoded.tracks.at(0).rot.at(1).x, 1.f));
+    CHECK(near(decoded.tracks.at(0).rot[0].w, 1.f));
+    CHECK(near(decoded.tracks.at(0).rot[1].x, 1.f));
     source.track_offsets[2] = 8;
     CHECK(!read_anim_sequence(source, &decoded, &error));
     source.track_offsets[2] = 12;

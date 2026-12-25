@@ -1669,6 +1669,20 @@ void Sp01VitaSession::prepare_chapter_content() {
         // Keep this provider stable even when another zone owns its collision.
         for (const auto& level : zone) files.emplace(level, dir + "/plain/" + level + ".upk");
     }
+    for (size_t i = chapter_->zones.size(); i < chapter_->provider_count(); ++i) {
+        const auto dir = stage_ + "/" + chapter_->provider_dir(i);
+        std::ifstream manifest(dir + "/zone.levels");
+        if (!manifest) {
+            staged.emplace_back();
+            continue;
+        }
+        campaign::Levels levels;
+        for (std::string value; manifest >> value;) levels.push_back(value);
+        if (manifest.bad() || levels != chapter_->providers(i))
+            throw std::runtime_error("live provider manifest mismatch: " + dir);
+        staged.push_back(dir);
+        for (const auto& level : levels) files.emplace(level, dir + "/plain/" + level + ".upk");
+    }
     story_->prepare(levels_, zone_root(0), std::move(staged));
     if (story_->streaming->sliced()) {
         auto& stream = *story_->streaming;
@@ -1779,6 +1793,22 @@ bool Sp01VitaSession::start(std::string& error) {
         if (!game.error.empty() || !game.pawn) {
             error = game.error.empty() ? "SP01 login produced no pawn" : game.error;
             return false;
+        }
+        // A disabled volume still describes a package that can arrive later.
+        // Resolve its descriptors once, including on builds without a chapter table.
+        volume_packages_.clear();
+        if (story_->streaming) {
+            for (auto* actor : story_->scene.world.actors()) {
+                if (!apt::is_a(actor, "LevelStreamingVolume")) continue;
+                const auto refs = apt::property(actor, "StreamingLevels").array();
+                for (int i = 0; refs.data && i < refs.num; ++i) {
+                    auto* descriptor = static_cast<Object**>(refs.data)[i];
+                    const auto* level = story_->streaming->descriptor_level(descriptor);
+                    if (level && std::find(volume_packages_.begin(), volume_packages_.end(), level->name) ==
+                                     volume_packages_.end())
+                        volume_packages_.push_back(level->name);
+                }
+            }
         }
         started_ = true;
         return true;
@@ -2008,12 +2038,16 @@ bool Sp01VitaSession::leaving_first_zone() const {
 
 int Sp01VitaSession::target_zone_index() const {
     if (!started_ || !story_ || !story_->streaming) return active_zone_;
-    return committed_render_zone(*chapter_, story_->streaming->state(), active_zone_,
-                                 chapter_->checkpoint(story_->active_checkpoint()));
+    // The next load of a story in several steps starts up to four frames after the last one.
+    const auto& changes = story_->changes;
+    const auto* last = chapter_->checkpoint(story_->active_checkpoint());
+    const bool quiet = last && int(last->zone) != active_zone_ && story_->streaming->settled() &&
+        (changes.empty() || story_->scene.world.frame() - changes.back().frame >= 15);
+    return committed_render_zone(*chapter_, story_->streaming->state(), active_zone_, last, volume_packages_, quiet);
 }
 
 int committed_render_zone(const campaign::ChapterSpec& chapter, const StreamingState& state, int current,
-                          const campaign::Checkpoint* active) {
+                          const campaign::Checkpoint* active, const campaign::Levels& volume_packages, bool quiet) {
     if (chapter.id == "SP01a") {
         if (current != 0) return current;
         size_t pt2 = 0;
@@ -2038,9 +2072,32 @@ int committed_render_zone(const campaign::ChapterSpec& chapter, const StreamingS
     const auto later = [&](const campaign::Checkpoint& cp) {
         return int(cp.zone) == current && cp.order > active->order;
     };
-    if (active && int(active->zone) != current && resident(chapter.zones[active->zone]) &&
-        std::none_of(chapter.checkpoints.begin(), chapter.checkpoints.end(), later))
-        current = int(active->zone);
+    if (active && int(active->zone) != current &&
+        std::none_of(chapter.checkpoints.begin(), chapter.checkpoints.end(), later)) {
+        const auto& next = chapter.zones[active->zone];
+        const auto& old = chapter.zones[current];
+        if (resident(next)) {
+            current = int(active->zone);
+        } else if ((quiet || !volume_packages.empty()) && !resident(old)) {
+            // A restore can preload a volume package outside the live exchange. A story that begins at a checkpoint
+            // can also miss a level for good, when only a trigger before the checkpoint asks for it.
+            // Require a new committed Kismet load as well as an outgoing unload.
+            // Never infer an arrival solely from the checkpoint or a shared level.
+            bool arrived = false;
+            const bool ready = std::all_of(next.begin() + 1, next.end(), [&](const auto& name) {
+                const auto* level = state.find(name);
+                if (!level || level->failed) return false;
+                if (level->loaded) {
+                    if (level->kismet_load && std::find(old.begin(), old.end(), name) == old.end())
+                        arrived = true;
+                    return true;
+                }
+                return !state.wants_loaded(name) && (quiet ||
+                       std::find(volume_packages.begin(), volume_packages.end(), name) != volume_packages.end());
+            });
+            if (ready && arrived) return int(active->zone);
+        }
+    }
     const auto& drawn = chapter.zones[current];
     const bool stays = resident(drawn);
     int best = stays ? current : -1;
@@ -2278,8 +2335,10 @@ bool Sp01VitaSession::commit_zone_swap(int zone, SceneBindingPlan& plan, std::st
     auto& movers = copy ? *copy : plan;
     const auto& states = movers.sync(story_->scene.world, &story_->streaming->state());
     const size_t resolved = size_t(std::count_if(states.begin(), states.end(), [](const auto& b) { return b.resolved; }));
+    // The movers of a level of this zone that is not in memory are found if it arrives.
+    const size_t absent = edge() ? 0 : movers.absent(story_->streaming->state(), chapter_->zones[size_t(zone)]);
     const bool incomplete = edge() ? movers.placed_actors() != 80 || !resolved
-                                   : states.empty() || resolved != states.size();
+                                   : states.empty() || resolved + absent != states.size();
     if (incomplete) {
         error = "story mover binding mismatch: " + std::to_string(resolved) + "/" + std::to_string(states.size());
         return false;

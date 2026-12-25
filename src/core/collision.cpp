@@ -71,6 +71,7 @@ bool mover_mark_slow = false;
 bool probe_batch_slow = false;
 bool wide_window_slow = false;
 bool hull_triangles = false;
+bool box_faces_old = false;
 bool bsp_triangles = false;
 bool ray_triangles = false;
 bool batch_groups_slow = false;
@@ -82,6 +83,7 @@ bool mover_mark_slow = std::getenv("ME_MOVER_MARK_SLOW") != nullptr;
 bool probe_batch_slow = std::getenv("ME_PROBE_BATCH_SLOW") != nullptr;
 bool wide_window_slow = std::getenv("ME_WIDE_WINDOW_SLOW") != nullptr;
 bool hull_triangles = std::getenv("ME_HULL_TRIANGLES") != nullptr;
+bool box_faces_old = std::getenv("ME_BOX_FACES_OLD") != nullptr;
 bool bsp_triangles = std::getenv("ME_BSP_TRIANGLES") != nullptr;
 bool ray_triangles = std::getenv("ME_RAY_TRIANGLES") != nullptr;
 bool batch_groups_slow = std::getenv("ME_BATCH_GROUPS_SLOW") != nullptr;
@@ -3253,6 +3255,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         bool pc_body = false;
         bool reverse_pc_faces = false;
         bool marked = false;
+        bool pc_mesh = false;  // of a package of the PC game
         const auto kdop = in.groups[uint8_t(CollisionSource::StaticMesh)];
         const auto convex = in.groups[uint8_t(CollisionSource::Convex)];
         const auto mesh_group = kdop != alc3::kNoGroup ? kdop : convex;
@@ -3292,6 +3295,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             const auto* component = group.component;
             if (component && component->package && component->package->summary().is_me()) {
                 // A marked cook has already left out the shape that this mesh does not use, and wound its hulls outward.
+                pc_mesh = true;
                 marked = group.blocks & Group::MeshPolicy;
                 pc_body = !marked && !(query && query->complex) && !group.by_faces(ray && !point);
                 if (pc_body) eligible &= ~(1u << uint8_t(CollisionSource::StaticMesh));
@@ -3416,6 +3420,53 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                     if (collect) query->collect(contact);
                     if (closer_than_best(first.time, rank, group)) {
                         now_best(first.time, rank, which->source);
+                        hit = contact;
+                    }
+                }
+                if (!eligible) return false;
+            }
+        }
+        // A box that meets the triangles of a mesh: 0x00dbab60, 0x00dba660 and box_triangle_check.
+        constexpr uint32_t kFaces = 1u << uint8_t(CollisionSource::StaticMesh);
+        if (by_hull && !point && (eligible & kFaces) && pc_mesh && !box_faces_old) {
+            const auto& group = level_groups_[in.groups[uint8_t(CollisionSource::StaticMesh)]];
+            const PcHullSpace space = hull_space(in, group);
+            if (space.valid) {
+                eligible &= ~kFaces;
+                const Vec3 from = space.local(start), to = space.local(add(start, motion));
+                HullAnswer first;
+                uint32_t which = UINT32_MAX;
+                visit_alc3(view.nodes + mesh.node, [&](const alc3::Box& box) { return in.project(box); }, intersects, [&](uint32_t begin, uint32_t count) {
+                    for (uint32_t i = begin; i < begin + count; ++i) {
+                        const auto& tri = view.triangles[mesh.triangle + i];
+                        if (tri.source != uint8_t(CollisionSource::StaticMesh)) continue;
+                        const Vec3 corner[3] = {positions[tri.vertex[0]], positions[tri.vertex[1]], positions[tri.vertex[2]]};
+                        const auto met = box_triangle_check(corner, space.axes, from, to, extent);
+                        if (met.kind == HullAnswer::Miss) continue;
+                        // The PC gives a start inside the time -1.
+                        const auto when = [](const HullAnswer& a) { return a.kind == HullAnswer::Inside ? -1.f : a.time; };
+                        if (when(met) > when(first) || (when(met) == when(first) &&
+                            (which == UINT32_MAX || view.triangles[mesh.triangle + which].ordinal < tri.ordinal))) continue;
+                        first = met;
+                        which = i;
+                    }
+                    return false;
+                });
+                if (which != UINT32_MAX) {
+                    const auto ordinal = view.triangles[mesh.triangle + which].ordinal;
+                    const uint32_t rank = alc3::rank_at(view.rank, in.first_id + which);
+                    CollisionHit contact{true, first.time, add(start, mul(dir, first.time)), space.world_normal(first.normal),
+                                         group.actor, group.component, CollisionSource::StaticMesh, int32_t(in.first_id + ordinal)};
+                    contact.mesh_triangle = int32_t(ordinal);
+                    contact.place = int32_t(in.first_id + which);
+                    contact.start_penetrating = first.kind == HullAnswer::Inside;
+                    if (any) {
+                        hit = contact;
+                        return true;
+                    }
+                    if (collect) query->collect(contact);
+                    if (closer_than_best(first.time, rank, group)) {
+                        now_best(first.time, rank, uint8_t(CollisionSource::StaticMesh));
                         hit = contact;
                     }
                 }
@@ -4005,7 +4056,7 @@ void CollisionGeometry::name_materials(CollisionHit& hit, bool ray) const {
     const auto& in = *(std::upper_bound(view.instances, end, id, [](uint32_t i, const alc3::Instance& one) { return i < one.first_id; }) - 1);
     if (in.materials == alc3::kNoGroup) return;
     hit.materials = reinterpret_cast<const alc3::MeshMaterials*>(view.materials + in.materials);
-    if (!triangle || !ray) return;
+    if (!triangle) return;  // 0x00dba97f names the element for a box that meets a triangle too
     // One element needs no search. Else the triangle lies where the tree of the mesh put it.
     const auto& mesh = view.meshes[in.mesh()];
     hit.section = 0;

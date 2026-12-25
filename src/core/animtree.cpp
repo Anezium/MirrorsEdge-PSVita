@@ -8701,7 +8701,7 @@ AnimAssetMemory animtree_asset_memory(const Linker& lk) {
         totals.decoded_bytes += sizeof(entry) + entry.seq.tracks.capacity() * sizeof(AnimTrack);
         for (const auto& track : entry.seq.tracks)
             totals.decoded_bytes += track.pos.capacity() * sizeof(Vec3) +
-                                    track.rot.capacity() * sizeof(Quat);
+                                    track.rot.memory();
     }
     for (const auto& pair : c->meshes) {
         auto& totals = memory.mesh;

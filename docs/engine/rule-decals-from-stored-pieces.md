@@ -3,7 +3,7 @@ title: The decals of a level are drawn from the pieces that its package stores
 kind: rule
 scope: engine
 status: host-proven
-commits: [a198cb01, 87b8ab71, 893fd933, 8c0e4180, a7b090d1, 82b5c96d, acccc50d, 92bb50ea]
+commits: [a198cb01, 87b8ab71, 893fd933, 8c0e4180, a7b090d1, 82b5c96d, acccc50d, 92bb50ea, 04c9effb]
 files: [src/core/mesh.cpp, src/vita/decal.h, src/vita/scene_file.h, src/vita/render.cpp, src/vita/me_main.cpp, shaders/tex_decal_f.cg, shaders/tex_decal_bright_f.cg, tools/me_decal_cook.h, tools/me_sp01_cook.cpp, tools/me_cook_scene.cpp, tools/me_diffuse_material.h, tools/scene_lod_cook.h, tools/me_path_view.h]
 games: [Mirror's Edge]
 ---
@@ -68,3 +68,6 @@ corners 46 of them differed. The cook stops if the stored texture place and the 
   (20,000 units) is not used; the PC does not read it either, a decal goes with [its surface](rule-scenery-has-a-draw-distance.md).
 - A decal on a pane that breaks must go with it. The binding does it, but no level cooked so far has such a pane, so it is not proven.
 - Marks made in play (bullets, blood) are another function.
+- A decal whose picture slides over the surface (a Panner, such as the foam of the storm drain in chapter 2) stands where it is at
+  time 0, with `diagnostic=still-picture` in `material-graph.tsv`. Before, it stopped the cook of three zones of chapter 2. On the
+  PC it moves. The case `me_material_graph_a_decal_that_slides_has_a_still_picture` needs `ME_MATERIAL_CAMPAIGN_PLAIN`.

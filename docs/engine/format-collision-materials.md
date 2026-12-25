@@ -49,7 +49,5 @@ MEASURED bytes of the files, version 5 and 6:
 
 ## Limits and reuse
 - A NEW COOK OF THE COLLISION OF EVERY LEVEL IS NEEDED.
-- A box that meets a triangle names nothing here, while the PC names the material of the triangle, in a move and in a trace. This
-  is met at [a mesh without simple collision](rule-mesh-without-simple-collision.md), so from chapter 2 on, and by a thick trace
-  that asks for triangles. The storm drain needs it before its slides can be judged.
+- A box that meets a triangle names its element since [the function of the PC](rule-box-meets-a-triangle.md).
 - Terrain has no material yet.

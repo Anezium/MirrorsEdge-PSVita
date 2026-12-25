@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 158)
+## Optimisations (`perf`, 159)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -166,6 +166,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Find the fields of the spread of the shots and of the combat distances once for each class](perf-guard-tick-rows.md) | engine-in-game-file | host-proven | On the console the native part of a policeman's tick (`PreSuperTick`) takes 1.65 ms a tick in the Office fight and 0.78 ms on the Avenue (MEASURED). |
 | [Give the rays of particles the short list of what they can hit](perf-particle-target-list.md) | engine-in-game-file | host-proven | Each emitter whose particles collide looked at all actors with collision, to find those near its rays. |
 | [Keep each pose as a plan and evaluate only the bones asked for](perf-pose-bone-chain.md) | engine-in-game-file | vita-measured | In the fights of Flight the bones of the characters take 57 to 65 % of the animation time. |
+| [Keep the turns of a clip in the short form of the package](perf-packed-clip-keys.md) | engine-in-game-file | host-proven | Chapter 2 keeps 16 MB more in the heap than chapter 1 at its fullest place. |
 | [Let a falling ragdoll land on simple collision](perf-ragdoll-floor.md) | engine-in-game-file | host-proven | Nine dead bots kept falling below the street during Flight's Office vent. |
 | [List the slots of her animation trees once for a scene](perf-scene-slots.md) | engine-in-game-file | host-proven | A scene with her body cost 36 k to 49 k instructions a tick before any clip was read. |
 | [Look up music banks in linker slot order](perf-music-bank-index.md) | engine-in-game-file | host-proven | Crossfades intermittently stall the game thread while resolving a named music bank. |
@@ -187,13 +188,14 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 327)
+## Behaviour of the original engine (`rule`, 329)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
 | [A blend of clips inside another blend makes its own pose first](rule-blend-inside-a-blend.md) | engine | host-proven | While two changes of animation play at the same time, a bone could be turned a little wrong, for as long as they last. |
 | [A body in flying physics flies once in every tick, whatever its move](rule-a-flying-body-flies-in-every-tick.md) | engine | host-proven | Three rules of ours do not exist on the PC. |
 | [A box asks the BSP tree of the level, not its faces](rule-box-asks-the-bsp-tree.md) | engine | host-proven | Near walls and floors made of BSP a box passed or stopped where the PC does the opposite. |
+| [A box meets a triangle of a mesh like on the PC](rule-box-meets-a-triangle.md) | engine | host-proven | In the storm drain her box met the rings, lips and door frames of the pipes at other times and with other normals than on the PC. |
 | [A box meets the hulls and boxes of the package as whole solids](rule-box-meets-hulls-of-the-package.md) | engine | host-proven | We swept the box of a body against each triangle of a hull. |
 | [A BSP triangle may only move by whole repeats of its own texture](rule-bsp-texture-phase.md) | engine | host-proven | In the last corridor of Flight the red band at the foot of the walls was on top, and moved from wall to wall. |
 | [A clip node can take the root of its clip away](rule-root-settings-of-a-clip.md) | engine | host-proven | Some clips are made at a place of their own, away from the actor that plays them. |
@@ -381,6 +383,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The gamma of the picture is the brightness setting of the game](rule-display-gamma.md) | engine-in-game-file | host-proven | The console showed the picture with a gamma of 2.2, a value kept from the other game. |
 | [The lens focuses by itself on a near thing, with the values of the PC and a key of its own](rule-the-lens-focuses-on-what-is-near.md) | engine-in-game-file | host-proven | On the PC the far view gets blurred when she stands still with her eyes on something near, and what a hit leaves of its blur goes away at once. |
 | [The levels of a checkpoint are a set](rule-checkpoint-level-set.md) | engine-in-game-file | host-proven | Zone E6 of Subway_p did not cook: `invalid checkpoint level`. |
+| [The picture of a zone holds the levels that arrive with it and that no checkpoint names](rule-late-levels.md) | engine-in-game-file | host-proven | In chapter 2 the plaza far below the roof of the last fight, the houses behind the drain and the garage doors of its exit are in memory and not in the picture. |
 | [The skip of a cutscene fades the sounds of the player controller](rule-cutscene-skip-ends-controller-sounds.md) | engine-in-game-file | host-proven | After the skip of a cutscene, its dialogue and its subtitles went on. |
 | [The tick that reaches the goal of a move still flies, and a move finds its floor where the PC does](rule-last-flying-step.md) | engine-in-game-file | host-proven | - At the end of a vault Faith stood still for one tick, 25 units (a thirtieth of a second) behind the PC for the rest of the run. |
 | [Three ledge searches answer what the PC answers](rule-ledge-answers.md) | engine-in-game-file | host-proven | - A jump in front of a ledge kept the exclusions of the search before: a vault could be refused, or allowed where the level forbids it. |
@@ -519,7 +522,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Whether a policeman can walk to an actor is the whole question of the PC](rule-guard-can-walk-to-an-actor.md) | game | host-proven | A policeman asked for a path to somebody he could walk to, or walked straight at somebody he could not reach. |
 | [Which arms follow her view in a jump, on a ledge and on a ladder](rule-arms-in-a-jump.md) | game | host-proven | In a jump at low speed, her arms did not follow her view. |
 
-## File formats (`format`, 16)
+## File formats (`format`, 17)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -539,6 +542,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Name every part of the game tick in MEFP version 4](format-frame-probe-v4.md) | engine-in-game-file | host-proven | In the Office fight the console spent up to 5 ms of a tick in "world without a phase". |
 | [Record audio and snapshot phases in MEFP version 2](format-frame-probe-v2.md) | engine-in-game-file | host-proven | The live frame probe always reported zero audio. |
 | [Separate display cadence and ten nested costs in MEFP version 3](format-frame-probe-v3.md) | engine-in-game-file | host-proven | A long tick can be absorbed by the display queue. |
+| [Live level sets and collision variants in the chapter table](format-live-level-sets.md) | game | host-proven | Some sublevels requested during play never appear in a restore manifest, so the cooker has no directory for them. |
 
 ## Vita constraints (`platform`, 21)
 

@@ -38,7 +38,7 @@ inline std::string stage_gap(const campaign::ChapterSpec& chapter, const std::st
 
 // The zones that a run entered against those of the checkpoints on its route: each of these in this order, and no other.
 // Empty when they agree. A checkpoint can come before the exchange of the levels, so a run that ends inside the chapter
-// may lack its last zone. The prologue has checkpoints in zones that it never draws alone, so it is not judged.
+// may lack its last zone. A zone inside another that was entered may be missing. The prologue has checkpoints in zones that it never draws alone, so it is not judged.
 inline std::string zone_gap(const campaign::ChapterSpec& chapter, const std::vector<::route::Step>& steps,
                             const std::string& start, const std::vector<int>& entered) {
     if (chapter.id == "SP01a") return {};
@@ -52,6 +52,19 @@ inline std::string zone_gap(const campaign::ChapterSpec& chapter, const std::vec
         whole = std::none_of(chapter.checkpoints.begin(), chapter.checkpoints.end(),
                              [&](const auto& other) { return other.order > at->order; });
     }
+    // All of a zone can be part of the one before it, which is then still drawn: nothing is left out.
+    const auto levels = [&](int zone) {
+        return size_t(zone) < chapter.zones.size() ? chapter.zones[size_t(zone)] : campaign::Levels{};
+    };
+    asked.erase(std::remove_if(asked.begin(), asked.end(), [&](int zone) {
+        const auto part = levels(zone);
+        return !part.empty() && std::find(entered.begin(), entered.end(), zone) == entered.end() &&
+               std::any_of(entered.begin(), entered.end(), [&](int other) {
+                   const auto all = levels(other);
+                   return std::all_of(part.begin(), part.end(), [&](const auto& level) {
+                       return std::find(all.begin(), all.end(), level) != all.end(); });
+               });
+    }), asked.end());
     size_t found = 0;
     bool other = false;
     for (const int zone : entered) {

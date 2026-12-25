@@ -1,5 +1,6 @@
 // Unit tests for the skeletal animation decoders, the mesh vertex layout, the
 // quaternion/skinning math and the Vita quantisation round trip.
+#include <random>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -414,5 +415,66 @@ TEST(skin_position_only_matches_full_skin_bits) {
         skin_vertex(v, palette, &full, &normal);
         const Vec3 position = skin_vertex_position(v, palette);
         CHECK(std::memcmp(&full, &position, sizeof full) == 0);
+    }
+}
+
+TEST(anim_packed_turns_read_the_same_bits) {
+    std::mt19937 random(5);
+    const bool whole = anim_whole_keys;
+    for (const uint8_t step : {uint8_t(3), uint8_t(2)}) {
+        std::vector<uint16_t> words(size_t(step) * 4096);
+        for (auto& w : words) w = uint16_t(random());
+        std::fill(words.begin(), words.begin() + step, uint16_t(0));
+        std::fill(words.begin() + step, words.begin() + 2 * step, uint16_t(0xffff));
+        QuatKeys packed, floats, pushed;
+        anim_whole_keys = false;
+        packed.pack(words.data(), 4096, step);
+        anim_whole_keys = true;
+        floats.pack(words.data(), 4096, step);
+        for (size_t i = 0; i < 4096; ++i) {
+            const uint16_t* w = words.data() + i * step;
+            pushed.push_back(step == 3 ? decode_quat_fixed48no(w[0], w[1], w[2])
+                                       : decode_quat_fixed32no(uint32_t(w[0]) | uint32_t(w[1]) << 16));
+        }
+        int different = 0;
+        for (size_t i = 0; i < 4096; ++i) {
+            const Quat a = packed[i], b = floats[i], c = pushed[i];
+            different += std::memcmp(&a, &c, sizeof a) != 0 || std::memcmp(&b, &c, sizeof b) != 0;
+        }
+        CHECK_EQ(different, 0);
+        CHECK(packed.size() == 4096 && floats.size() == 4096);
+        CHECK_EQ(packed.memory(), size_t(4096) * step * 2);
+        CHECK_EQ(floats.memory(), size_t(4096) * 16);
+        // A key that a tool changes makes all of them whole, and leaves the others alone.
+        packed.set(7, {0, 0, 0, 1});
+        const Quat a = packed[8], b = pushed[8];
+        CHECK(packed[7].w == 1.f && std::memcmp(&a, &b, sizeof a) == 0);
+    }
+    anim_whole_keys = whole;
+}
+
+// The reader of a package keeps the short form: this check is red with ME_WHOLE_KEYS=1.
+TEST(anim_pc_package_keeps_its_turns_packed) {
+    AnimSequenceSource source;
+    source.package_version = 536;
+    source.metadata.num_frames = 3;
+    source.metadata.track_count = 1;
+    source.metadata.rot_format = kAcfFixed48NoW;
+    source.track_offsets = {0, 1, 12, 3};
+    const auto word = [&](uint32_t v, int n) { for (int i = 0; i < n; ++i) source.cooked.push_back(uint8_t(v >> 8 * i)); };
+    word(12 + 24 + 18 + 2, 4);
+    for (int i = 0; i < 9; ++i) word(0, 4);  // the place and the range
+    const uint16_t keys[] = {32767, 32767, 32767, 40000, 30000, 32767, 1000, 32767, 33000};
+    for (auto k : keys) word(k, 2);
+    word(0, 2);
+    AnimSequence clip;
+    std::string error;
+    CHECK(read_anim_sequence(source, &clip, &error));
+    if (!clip.ok) return;
+    CHECK_EQ(clip.tracks[0].rot.size(), size_t(3));
+    CHECK_EQ(clip.tracks[0].rot.memory(), sizeof keys);
+    for (int i = 0; i < 3; ++i) {
+        const Quat a = clip.tracks[0].rot[size_t(i)], b = decode_quat_fixed48no(keys[3*i], keys[3*i + 1], keys[3*i + 2]);
+        CHECK(std::memcmp(&a, &b, sizeof a) == 0);
     }
 }

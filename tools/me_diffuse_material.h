@@ -394,6 +394,7 @@ inline int stream(int requested, int count) {
 struct Settings {
     std::map<std::string,float> scalars;  // instead of the authored values, lower-case
     float runner = 0;                     // strength of Runner Vision
+    bool still = false;                   // a picture that slides over its mesh stands where it is at time 0
     bool keep_dark = false;               // keep a glow that is black in this look
     std::optional<float> depth;           // the distance to the eye, for a graph that reads it
     std::function<TextureData(Object*)> load;  // with it, reflections and highlights take the values of their pictures
@@ -574,6 +575,8 @@ struct Compiler {
         // constant alpha. They must never be reduced to white by a baker.
         if (live && type == "DepthBiasedAlpha")
             return p.emit({Op::Fade,pin(e,"Alpha",1),pin(e,"Bias",number(e,"Bias")),0,{number(e,"BiasScale",1)}});
+        if (settings.still && type == "Panner")
+            return inputs.pin(e,"Coordinate") ? pin(e,"Coordinate") : p.emit({Op::Coord,0,0,0,{1,1}});
         if (live && type == "Panner")
             return p.emit({Op::Pan,inputs.pin(e,"Coordinate") ? pin(e,"Coordinate") : p.emit({Op::Coord,0,0,0,{1,1}}),
                            0,0,{number(e,"SpeedX"),number(e,"SpeedY")}});

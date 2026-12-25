@@ -33,6 +33,10 @@ struct HullAnswer {
 HullAnswer box_hull_check(const HullView& hull, const Vec3 (&box_axes)[3], const Vec3& start, const Vec3& end,
                            const Vec3& half, float limit = 1.f);
 
+// The same box against one triangle of a mesh (0x0102ece0), in the space of the mesh. Its limits are not those of a hull:
+// Close is .0001, and a start inside leaves by any side that is nearer in front.
+HullAnswer box_triangle_check(const Vec3 (&corner)[3], const Vec3 (&box_axes)[3], const Vec3& start, const Vec3& end, const Vec3& half);
+
 // Does a box that stands still reach into the hull (0x00dd3390). Its shortest way out goes into `depth` and `normal`, which
 // points out of the hull, in its space. The PC compares no two hulls: the last one that the box touches gives the answer.
 bool box_hull_point(const HullView& hull, const Vec3 (&box_axes)[3], const Vec3& at, const Vec3& half, float* depth, Vec3* normal);

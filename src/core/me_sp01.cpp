@@ -1212,7 +1212,7 @@ bool read_collision(const campaign::ChapterSpec& chapter, MeWorld& scene,
             // goes through the normal identity and payload checks directly.
             file.clear();
             for (size_t i = 0; i < zones.size(); ++i) {
-                if (zones[i].empty() || !contains(chapter.zones[i], level)) continue;
+                if (zones[i].empty() || !contains(chapter.providers(i), level)) continue;
                 if (!file.empty() && alc3_matches_key(file, id.key)) break;
                 file = zones[i] + "/collision/" + level + suffix;
             }
@@ -1475,7 +1475,8 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
     auto& vm = *runtime_.vm;
     auto& lk = runtime_.linker;
     root_ = root;
-    if (!zone_roots.empty() && zone_roots.size() != chapter_->zones.size())
+    if (!zone_roots.empty() && zone_roots.size() != chapter_->zones.size() &&
+        zone_roots.size() != chapter_->provider_count())
         throw std::invalid_argument("chapter zone directory count");
     zone_roots_ = std::move(zone_roots);
     const auto begin = activation_clock();
@@ -1613,7 +1614,7 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
         // used to select the UPK. Other field roots use the checked fallback.
         for (size_t i = 0; units && i < zone_roots_.size(); ++i) {
             if (zone_roots_[i].empty()) continue;
-            for (const auto& level : chapter_->zones[i]) {
+            for (const auto& level : chapter_->providers(i)) {
                 const auto base = zone_roots_[i] + "/collision/" + level;
                 streaming->add_collision_files(level, {base + ".alc",
                     contains(chapter_->volume_levels, level) ? base + ".volumes.alc" : std::string{}});

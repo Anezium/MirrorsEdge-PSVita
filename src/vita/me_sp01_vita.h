@@ -59,9 +59,11 @@ struct Sp01SkinBatch {
 };
 
 // Retain the current scene while a streaming exchange is incomplete.
-// The zone to draw. `active` is the last checkpoint, which the chapters after SP01b use.
+// The zone to draw. `active` is the last checkpoint, which the chapters after SP01b use. `quiet` says that no level
+// has moved for a while, so an absent level that nothing asks for is not on its way.
 int committed_render_zone(const campaign::ChapterSpec& chapter, const StreamingState& state, int current,
-                          const campaign::Checkpoint* active = nullptr);
+                          const campaign::Checkpoint* active = nullptr,
+                          const campaign::Levels& volume_packages = {}, bool quiet = false);
 // The zone whose levels the story asks for while `current` is drawn, or -1. Of
 // the zones with such a level, the one that is nearest to complete.
 int arriving_zone(const campaign::ChapterSpec& chapter, const StreamingState& state, int current);
@@ -578,6 +580,7 @@ private:
     std::string stage_;
     MeHudLanguage language_ = MeHudLanguage::FRA;
     const campaign::ChapterSpec* chapter_ = nullptr;
+    campaign::Levels volume_packages_;
     bool edge() const { return !chapter_ || chapter_->id == "SP01a"; }
     int active_zone_ = 0;
     // Zones whose scene files were found at boot. An open during play waits

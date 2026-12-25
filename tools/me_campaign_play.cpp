@@ -46,8 +46,8 @@ int main(int argc, char** argv) {
         const bool intro = !spec->intro_event.empty();
         const auto& levels = spec->zones.at(intro ? 0 : cp->zone);
         sp01::Levels zones;
-        for (size_t i = 0; i < spec->zones.size(); ++i) {
-            const auto dir = root / NameTable::lower(spec->id) / ("E" + std::to_string(i));
+        for (size_t i = 0; i < spec->provider_count(); ++i) {
+            const auto dir = root / NameTable::lower(spec->id) / spec->provider_dir(i);
             zones.push_back(fs::exists(dir / "collision") ? dir.string() : "");
         }
         sp01::boot(rt, argv[1], (root / "plain").string(), levels, "INT");
@@ -93,6 +93,9 @@ int main(int argc, char** argv) {
         code = 1;
     }
     if (!session) return code;
+    for (const auto& change : session->changes)
+        std::fprintf(stderr, "stream frame=%d level=%s loaded=%d visible=%d actors=%zu\n",
+                     change.frame, change.level.c_str(), change.loaded, change.visible, change.actors);
     const auto& w = session->scene.world;
     // No script of the story holds a colour for more than a few seconds.
     if (longest > 150) row("covered", covered == longest ? "no picture until the end" : "no picture for a time", longest);

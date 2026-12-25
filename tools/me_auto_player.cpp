@@ -288,7 +288,8 @@ static void trace_voices(World& w, int frame, int& count) {
 // ME_ROUTE_TICKS=1 writes one row per tick beside the table. The names shared
 // with the PC recorder let tools/pc_oracle/diff.py compare the two.
 class RouteTicks {
-    std::unique_ptr<FILE,decltype(&std::fclose)> out{nullptr,std::fclose}, cameras{nullptr,std::fclose};
+    std::unique_ptr<FILE,decltype(&std::fclose)> out{nullptr,std::fclose}, cameras{nullptr,std::fclose}, movers{nullptr,std::fclose};
+    std::map<const void*,Vec3> places;
 public:
     explicit RouteTicks(const std::string& table) {
         if (!std::getenv("ME_ROUTE_TICKS")) return;
@@ -296,6 +297,7 @@ public:
         if (cameras) std::fputs("# zone\tcamera\tx\ty\tz\tyaw\tpitch\tfov\texposure\tgamma\n",cameras.get());
         out.reset(std::fopen((table+".ticks.csv").c_str(),"w"));
         if (!out) throw std::runtime_error("cannot open tick trace");
+        if (std::getenv("ME_ROUTE_MOVERS")) movers.reset(std::fopen((table+".movers.tsv").c_str(),"w"));
         std::fputs("label,tick,frame,zone,loc_x,loc_y,loc_z,vel_x,vel_y,vel_z,acc_x,acc_y,acc_z,rot_yaw,input_forward,input_strafe,view_pitch,view_yaw,physics,"
                    "move_state,lx,ly,rx,ry,buttons,fov,default_fov\n",out.get());
     }
@@ -307,6 +309,21 @@ public:
         const bool live = pawn && w.is_live(pawn);
         const auto p = live ? w.get_vec(pawn,"Location") : Vec3{}, v = live ? w.get_vec(pawn,"Velocity") : Vec3{},
                    a = live ? w.get_vec(pawn,"Acceleration") : Vec3{};
+        // ME_ROUTE_MOVERS=1: the movers that changed place in this tick, up to 60 m from her.
+        if (const auto* cls = movers ? w.linker().find_class("Engine.InterpActor") : nullptr) {
+            size_t cursor = 0;
+            while (auto* m = w.next_actor_of_class(cls,&cursor)) {
+                if (!w.is_live(m)) continue;
+                const auto q = w.get_vec(m,"Location");
+                auto [it,fresh] = places.emplace(m,q);
+                const Vec3 last = it->second;
+                it->second = q;
+                if (fresh || (last.x == q.x && last.y == q.y && last.z == q.z)) continue;
+                const float dx = q.x-p.x, dy = q.y-p.y, dz = q.z-p.z;
+                if (dx*dx+dy*dy+dz*dz < 6000.f*6000.f)
+                    std::fprintf(movers.get(),"%d\t%s\t%.1f\t%.1f\t%.1f\n",frame,m->path().c_str(),double(q.x),double(q.y),double(q.z));
+            }
+        }
         auto* input = w.get_object(pc,"PlayerInput");
         const auto view = w.get_rot(pc,"Rotation");
         PlayerCameraPOV pov;
@@ -494,6 +511,9 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     RoutePoints points;
     RouteMen men;
     bool skipping = false;
+    const bool level_report = std::getenv("ME_ROUTE_LEVELS");
+    std::string left_undrawn;
+    std::vector<std::string> late;  // levels that the drawn scene holds and shows once they are loaded
     for (int frame = 0; ; ++frame) {
         if (script_trace && w.kismet()) w.kismet()->set_trace(true);
         if (census) {
@@ -512,6 +532,19 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
             std::vector<SceneBinding> rows;
             if (!load_scene_bindings(game.zone_scene_path(zone),&rows,&why) ||
                 !game.commit_zone_swap(zone,SceneBindingPlan(rows),why)) throw std::runtime_error(why);
+            late.clear();
+            for (const auto& row : rows) if (row.late()) late.push_back(row.component);
+        }
+        // ME_ROUTE_LEVELS=1: the levels in memory that the drawn zone leaves out, each time the list changes.
+        if (level_report && game.story().streaming) {
+            const auto* drawn = spec ? &spec->zones[size_t(game.active_zone_index())] : nullptr;
+            std::string out;
+            for (const auto& l : game.story().streaming->state().levels())
+                if (l.loaded && drawn && std::find(drawn->begin(),drawn->end(),l.name) == drawn->end())
+                    out += (std::find(late.begin(),late.end(),l.name) == late.end() ? " " : " late:")+l.name;
+            if (out != left_undrawn)
+                std::fprintf(stderr,"undrawn frame=%d E%d %s:%s\n",frame,game.active_zone_index(),
+                    game.story().active_checkpoint().c_str(),(left_undrawn = out).c_str());
         }
         if (frame && capture) {
             if (!(snapshot ? capture_snapshot(frame-1) : game.capture_characters(why))) throw std::runtime_error(why);
@@ -648,13 +681,20 @@ static void report_left_open() {
 
 int main(int argc, char** argv) try {
     std::string chapter;
+    if (argc > 2 && std::string(argv[1]) == "--chapters") {  // a table of tools/me_chapter_table.py
+        std::ifstream table(argv[2]);
+        if (!table) throw std::runtime_error(std::string("cannot read ") + argv[2]);
+        campaign::add_chapters(table);
+        argc -= 2;
+        argv += 2;
+    }
     if (argc > 2 && std::string(argv[1]) == "--chapter") {
         chapter = argv[2];
         argc -= 2;
         argv += 2;
     }
     if (argc != 5 && argc != 6 && !(argc == 8 && std::string(argv[5]) == "--continue"))
-        throw std::runtime_error("usage: me_auto_player [--chapter ID] DATA STAGE ROUTE TABLE [FROM | --continue AT EARLIER]");
+        throw std::runtime_error("usage: me_auto_player [--chapters TABLE] [--chapter ID] DATA STAGE ROUTE TABLE [FROM | --continue AT EARLIER]");
     std::ifstream file(argv[3]);
     route::Window window;
     const auto steps = route::read(file, &window);
