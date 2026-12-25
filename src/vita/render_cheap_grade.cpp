@@ -180,7 +180,7 @@ void Renderer::draw_cheap_grade_step(CheapGrade::Which which) {
     sceGxmSetVertexStream(context_, 0, field ? static_cast<const void*>(hit_.vertices[hit_.frame]) : upscale_vertices_);
     sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, field ? hit_.indices : ui_indices_, field ? HitGrid::corners : 6);
     ++draw_calls_;
-    sceGxmEndScene(context_, nullptr, nullptr);
+    end_scene(gather ? GpuScene::CheapLens : blur ? GpuScene::CheapLensBlur : field ? GpuScene::TaserField : GpuScene::CheapLensJoin);
 }
 
 void Renderer::draw_cheap_hit() {

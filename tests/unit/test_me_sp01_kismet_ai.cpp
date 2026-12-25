@@ -14,11 +14,13 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "vita/me_crowd_draw.h"
+#include "automation/me_route.h"
 #include "core/actor_collision.h"
 #include "core/animtree.h"
 #include "core/crowd.h"
@@ -37,6 +39,7 @@
 #include "core/particle_source.h"
 #include "core/script.h"
 #include "core/skelmesh.h"
+#include "core/natives_engine.h"
 #include "core/test_switch.h"
 #include "me_opening_locks.h"
 #include "test.h"
@@ -4709,51 +4712,101 @@ TEST(me_flight_level_reset_leaves_shut_lift_doors_shut) {
     });
 }
 
+// The class in a field of an object.
+Object** class_slot(World& w, Object* o, const char* field) { return reinterpret_cast<Object**>(o->props + w.prop_of(o, field)->offset); }
+
+// A spawner of this zone gets a factory that lays `weapon` down, and runs. Answers the pickup.
+Object* lay_weapon_down(sp01::Session& session, Object* weapon) {
+    auto& w = session.scene.world;
+    auto& k = *w.kismet();
+    auto* base = w.linker().find_class("TdGame.SeqAct_TdActorFactory");
+    auto* pickup_class = w.linker().find_class("TdGame.TdPickup");
+    Object* op = nullptr;
+    for (auto* seq : k.sequences())
+        for (auto* node : k.sequence_objects(seq))
+            if (!op && node && node->is_a(base) && node->cls == base) op = node;
+    CHECK(op && weapon && pickup_class);
+    if (!op || !weapon || !pickup_class) return nullptr;
+    auto* factory = const_cast<Vm&>(w.vm()).new_object(w.linker().find_class("TdGame.TdActorFactoryPickup"), op, names().make("LayDown"));
+    CHECK(factory);
+    if (!factory) return nullptr;
+    store_reference(factory, w.prop_of(factory, "InventoryClass")->offset, weapon);
+    w.set_bool(factory, "bLiveForever", true);
+    w.set_object(op, "Factory", factory);
+    flight_int(op, "SpawnCount", 1);
+    for (const char* field : {"MainWeaponAmmoDrop_Easy", "MainWeaponAmmoDrop_Medium", "MainWeaponAmmoDrop_Hard"})
+        flight_int(op, field, 3);
+    const auto how = ai_arrival;
+    ai_arrival = AiArrival::Stages;  // the way of the console for policemen, a weapon does not take it
+    const auto find = [&] {
+        Object* found = nullptr;
+        for (auto* actor : w.actors())
+            if (w.is_live(actor) && actor->is_a(pickup_class)) found = actor;
+        return found;
+    };
+    CHECK(!find());
+    CHECK(k.activate_input(op, 0));
+    for (int i = 0; i < 120 && !find(); ++i) k.tick(1.f / 30);
+    ai_arrival = how;
+    auto* pickup = find();
+    CHECK(pickup);
+    return pickup;
+}
+
 // 011bd460: a spawner whose factory is a TdActorFactoryPickup lays a weapon down. The convoy gets its sniper rifle this way.
 TEST(me_flight_spawner_lays_a_weapon_down) {
     flight_world(2, [](sp01::Session& session, const GameStartup&) {
         auto& w = session.scene.world;
-        auto& k = *w.kismet();
-        auto* base = w.linker().find_class("TdGame.SeqAct_TdActorFactory");
-        auto* pickup_class = w.linker().find_class("TdGame.TdPickup");
         auto* weapon = w.linker().find_class("TdSharedContent.TdWeapon_AssaultRifle_FNSCARL");
-        Object* op = nullptr;
-        for (auto* seq : k.sequences())
-            for (auto* node : k.sequence_objects(seq))
-                if (!op && node && node->is_a(base) && node->cls == base) op = node;
-        CHECK(op && weapon && pickup_class);
-        if (!op || !weapon || !pickup_class) return;
-        auto* factory = const_cast<Vm&>(w.vm()).new_object(w.linker().find_class("TdGame.TdActorFactoryPickup"), op, names().make("LayDown"));
-        CHECK(factory);
-        if (!factory) return;
-        const auto class_at = [&](Object* o, const char* field) { return reinterpret_cast<Object**>(o->props + w.prop_of(o, field)->offset); };
-        *class_at(factory, "InventoryClass") = weapon;
-        w.set_bool(factory, "bLiveForever", true);
-        w.set_object(op, "Factory", factory);
-        flight_int(op, "SpawnCount", 1);
-        for (const char* field : {"MainWeaponAmmoDrop_Easy", "MainWeaponAmmoDrop_Medium", "MainWeaponAmmoDrop_Hard"})
-            flight_int(op, field, 3);
-        const auto how = ai_arrival;
-        ai_arrival = AiArrival::Stages;  // the way of the console for policemen, a weapon does not take it
-        const auto find = [&] {
-            Object* found = nullptr;
-            for (auto* actor : w.actors())
-                if (w.is_live(actor) && actor->is_a(pickup_class)) found = actor;
-            return found;
-        };
-        CHECK(!find());
-        CHECK(k.activate_input(op, 0));
-        for (int i = 0; i < 120 && !find(); ++i) k.tick(1.f / 30);
-        ai_arrival = how;
-        auto* pickup = find();
-        CHECK(pickup);
+        auto* pickup = lay_weapon_down(session, weapon);
         if (!pickup) return;
         auto* inside = w.get_object(pickup, "Inventory");
         CHECK(inside && inside->cls == weapon);
-        CHECK(*class_at(pickup, "InventoryClass") == weapon);
+        CHECK(*class_slot(w, pickup, "InventoryClass") == weapon);
         CHECK(w.get_object(pickup, "PickMesh"));
         CHECK_EQ(w.get_float(pickup, "LifeSpan"), 0.f);
         CHECK_EQ(apt::property(pickup, "AmmoCount").as<int32_t>(PropKind::Int), 3);
+    });
+}
+
+// The class of the weapon can come with a level, as the Barrett M95 of the convoy does. The level leaves while the pickup
+// lies there. Its classes and what their defaults need stay in memory, only their paths go, so the pickup is still whole.
+// The check behind the list of holders (ME_GC=check) throws for a reference that did leave and that nobody reported.
+TEST(me_flight_level_leaves_while_its_weapon_lies_there) {
+    flight_world(4, [](sp01::Session& session, const GameStartup& game) {
+        auto& w = session.scene.world;
+        auto& lk = w.linker();
+        const char* level = "Escape_R1_Spt";
+        const auto mode = lk.collector();
+        lk.set_collector(Collector::Check);
+        auto* base = lk.find_class("TdGame.TdWeapon");
+        Class* weapon = nullptr;
+        for (auto* o : lk.objects()) {
+            if (!o || o->kind != ObjKind::Class || !o->package || o->package->name() != level) continue;
+            auto* type = static_cast<Class*>(o);
+            if (!weapon && type->cdo && type->cdo->is_a(base)) weapon = type;
+        }
+        CHECK(weapon && (weapon->lifetime & kMayLeave));
+        if (!weapon) return;
+        std::printf("    %s of %s\n", names().str(weapon->name).c_str(), level);
+        auto* pickup = lay_weapon_down(session, weapon);
+        if (!pickup) return;
+        auto* inside = w.get_object(pickup, "Inventory");
+        CHECK(inside && *class_slot(w, pickup, "InventoryClass") == weapon);
+
+        auto& stream = *session.streaming;
+        PadSample pad;
+        pad.dt = 1.f / 30;
+        CHECK(stream.release_request(level));
+        for (int i = 0; i < 300 && stream.level_loaded(level); ++i) CHECK(session.tick(pad));
+        CHECK(!stream.level_loaded(level));
+        CHECK(w.is_live(pickup) && w.is_live(game.pawn));
+        CHECK(*class_slot(w, pickup, "InventoryClass") == weapon && !(weapon->lifetime & kLeft));
+        CHECK(w.get_object(pickup, "Inventory") == inside && w.is_live(inside) && inside->cls == weapon);
+        CHECK(w.get_object(pickup, "PickMesh") && !(w.get_object(pickup, "PickMesh")->lifetime & kLeft));
+        for (int i = 0; i < 70; ++i) CHECK(session.tick(pad));  // the check looks at everything every 60 ticks
+        CHECK_EQ(lk.missed_references(), size_t(0));
+        lk.set_collector(mode);
     });
 }
 
@@ -5921,6 +5974,93 @@ TEST(me_campaign_bot_walk_and_landing) {
     });
 }
 
+// The rifle of the convoy lies on the ground, she takes it, and two shots stop the van. The second shot has to harm a blocking
+// volume that hangs on a bone of the van and lets everything but a bullet pass.
+TEST(me_convoy_stops_at_the_second_hit) {
+    const auto *data = std::getenv("ME_CAMPAIGN_DATA_ROOT"), *stage = std::getenv("ME_STORY_STAGE"), *table = std::getenv("ME_STORY_TABLE");
+    if (!data || !stage || !table) {
+        std::printf("SKIP: needs campaign data, ME_STORY_STAGE and ME_STORY_TABLE\n");
+        return;
+    }
+    const std::filesystem::path root(stage);
+    std::ifstream input(table);
+    campaign::add_chapters(input);
+    auto* spec = campaign::chapter_for_id("SP08");
+    auto* cp = spec ? spec->checkpoint("Sniper") : nullptr;
+    if (!cp) throw std::runtime_error("missing checkpoint Sniper");
+    const auto& levels = spec->zones.at(cp->zone);
+    sp01::Levels providers;
+    for (size_t i = 0; i < spec->provider_count(); ++i) {
+        const auto dir = root / "sp08" / spec->provider_dir(i);
+        providers.push_back(std::filesystem::exists(dir / "collision") ? dir.string() : "");
+    }
+    MeRuntime rt;
+    sp01::boot(rt, data, (root / "plain").string(), levels, "INT");
+    sp01::Session game(rt);
+    game.prepare(levels, root.string(), providers);
+    auto& w = game.scene.world;
+    std::string why;
+    const auto start = game.start();
+    if (!start.error.empty() || !game.resume_checkpoint("Sniper", why)) throw std::runtime_error(start.error + why);
+    w.kismet()->set_trace(true);
+    auto* controller = w.local_player()->controller();
+    const auto her = [&] { return w.get_object(controller, "Pawn"); };
+    PadSample pad{};
+    pad.dt = 1.f / 30;
+    const auto wait = [&](int ticks, uint32_t buttons = 0) {
+        pad.buttons = buttons;
+        for (int i = 0; i < ticks; ++i) if (!game.tick(pad)) throw std::runtime_error("the play stopped");
+    };
+    wait(60);
+    Object *rifle = nullptr, *target = nullptr;
+    for (auto* o : w.actors()) {
+        if (!o || !w.is_live(o)) continue;
+        if (apt::is_a(o, "TdPickup")) rifle = o;
+        if (apt::is_a(o, "DynamicBlockingVolume") && o->package && o->package->name() == "Convoy_Chase_Spt") target = o;
+    }
+    CHECK(rifle && target);
+    if (!rifle || !target) return;
+    auto at = w.get_vec(rifle, "Location");
+    CHECK(actor_checked_far_move(w, her(), {at.x - 60, at.y, at.z + 60}));
+    wait(20);
+    wait(3, MeTriangle);
+    wait(17);
+    auto* held = w.get_object(her(), "Weapon");
+    CHECK(held && apt::is_a(held, "TdWeapon_Sniper_BarretM95"));
+    if (!held) return;
+    wait(115);  // the rifle is in her hands
+    PlayerCameraPOV open;
+    game.player_view(open, why);
+    wait(3, MeUp);  // the scope: a shot from the hip scatters
+    wait(27);
+    PlayerCameraPOV scope;
+    game.player_view(scope, why);
+    CHECK(scope.fov < open.fov * .5f);
+    for (int shot = 0; shot < 3; ++shot)
+        for (int i = 0; i < 60; ++i) {
+            PlayerCameraPOV eye;
+            game.player_view(eye, why);
+            const auto place = actor_shape(w, target).location;
+            const double x = place.x - eye.location.x, y = place.y - eye.location.y, z = place.z - eye.location.z;
+            Rot3 aim{};
+            aim.yaw = int(std::atan2(y, x) * 32768 / 3.14159265358979);
+            aim.pitch = int(std::atan2(z, std::hypot(x, y)) * 32768 / 3.14159265358979);
+            w.set_rot(controller, "Rotation", aim);
+            wait(1, i >= 55 && i < 58 ? MeSquare : 0);
+        }
+    wait(400);
+    int hits = 0, crashed = 0, again = 0;
+    for (const auto& [tick, line] : w.kismet()->trace_lines()) {
+        hits += line.find("event Engine.SeqEvent_TakeDamage") != line.npos;
+        crashed += line.find("matinee event \"VO_CRASH\"") != line.npos;
+        again += tick > 1 && line.find("event TdGame.SeqEvt_TdCheckpointLoaded") != line.npos;
+    }
+    std::printf("    hits %d, crash %d, starts again %d\n", hits, crashed, again);
+    CHECK(hits >= 1);
+    CHECK_EQ(crashed, 1);
+    CHECK_EQ(again, 0);
+}
+
 namespace {
 void pursuit_obstacles(const char* chapter, const char* save, bool jumps, int expected) {
     // Use the same zone and provider list as me_campaign_play. Booting
@@ -6508,3 +6648,89 @@ TEST(me_sp01_kismet_ai_flight_crowd_drawn) {
         CHECK(most > 5 && !apart && !wrong && moved == 3 && street.undrawn().empty());
     });
 }
+
+// The story as the console plays it, from a save. False without the data.
+static bool start_story(vita::Sp01VitaSession& game, const char* chapter, const char* save) {
+    const auto* data = std::getenv("ME_CAMPAIGN_DATA_ROOT");
+    const auto* stage = std::getenv("ME_STORY_STAGE");
+    const auto* table = std::getenv("ME_STORY_TABLE");
+    if (!data || !stage || !table) {
+        std::printf("SKIP: needs campaign data, ME_STORY_STAGE and ME_STORY_TABLE\n");
+        return false;
+    }
+    std::ifstream chapters(table);
+    campaign::add_chapters(chapters);
+    vita::Sp01VitaOptions opt;
+    opt.root = data;
+    opt.stage = std::string(stage) + "/" + NameTable::lower(chapter);
+    opt.chapter = chapter;
+    opt.audio_checkpoint = save;
+    std::string why;
+    if (!game.boot(opt, why) || !game.start(why) || !game.resume_checkpoint(save, why)) throw std::runtime_error(why);
+    return true;
+}
+
+// The boss of chapter 4, by the pad alone from the save before the fight. The scene opens one window for the button that changes
+// the weapon. With a press in the window she has to walk on: the end of the fight must give the controls back. With `miss` she
+// first lets the window pass, dies and starts again.
+static void disarm_the_boss(bool miss) {
+    vita::Sp01VitaSession game;
+    if (!start_story(game, "SP04", "Subway_bossfight")) return;
+    auto& w = game.story().scene.world;
+    w.kismet()->set_trace(true);
+    std::istringstream route("check Subway_bossfight 3\nwait 1\nrun -70 -11966 7168 155 14\nwait 100\ncheck boss_fight_no_cs 4\n");
+    const auto steps = route::read(route);
+    route::Player player(steps, 30, "Subway_bossfight");
+    size_t cursor = 0;
+    int deaths = 0, failed = 0, won = 0, last = -1, pressed = 0, reached = 0;
+    bool dead = false;
+    float walked = 0;
+    Vec3 from{};
+    for (int frame = 0; frame < 4500 && walked < 100; ++frame) {
+        const auto view = vita::observe(game);
+        deaths += view.dead && !dead;
+        dead = view.dead;
+        PadSample pad = vita::controls(route::Pad{});
+        if (view.checkpoint != "boss_fight_no_cs") pad = vita::controls(player.tick(view));
+        else {
+            if (!reached) std::printf("    checkpoint after the fight at tick %d (%.0f %.0f %.0f)\n", frame, view.x, view.y, view.z);
+            if (!reached) reached = frame, from = {view.x, view.y, view.z};
+            // From here on the stick has to move her. She stands at the edge of the roof and looks over it, so she walks back.
+            pad.ly = 255;
+            if (view.move == 1) walked = std::hypot(view.x - from.x, view.y - from.y);
+        }
+        const auto& records = w.kismet()->trace_lines();
+        for (; cursor < records.size(); ++cursor) {
+            const auto& s = records[cursor].second;
+            if (deaths == miss && !pressed && s.find("\"Complete\" -> TdGame.SeqAct_TdEnablePlayerInput") != std::string::npos) {
+                pad.buttons |= MeTriangle;
+                pressed = frame;
+            }
+            if (s.find("out TdGame.SeqAct_TdDisarmRopeburn ") == std::string::npos) continue;
+            const bool success = s.find("\"Succeeded\"") != std::string::npos;
+            CHECK(success == (pressed != 0));  // never the other output too
+            if (std::exchange(last, frame) != frame) ++(success ? won : failed);  // one line for each link
+        }
+        if (!game.tick_pad(pad)) throw std::runtime_error("the game stopped at tick " + std::to_string(frame));
+    }
+    std::printf("    deaths %d, failed %d, pressed at %d, won %d, walked %.0f\n", deaths, failed, pressed, won, walked);
+    CHECK(deaths == miss && failed == miss && pressed && won == 1 && reached);
+    CHECK(walked >= 100 && !dead);
+    CHECK(w.event_errors().empty());
+    CHECK(take_native_export_errors().empty());
+}
+TEST(me_campaign_disarm_first_try) { disarm_the_boss(false); }
+TEST(me_campaign_disarm_retry_from_save) { disarm_the_boss(true); }
+
+// What a level shows some seconds after the start has to be there when its package is closed: the shield of a riot policeman,
+// whose class is a text in his template, and a figure that hangs hidden on the helicopter of the last scene.
+static void stand_for(const char* chapter, const char* save, int seconds) {
+    vita::Sp01VitaSession game;
+    if (!start_story(game, chapter, save)) return;
+    auto pad = vita::controls(route::Pad{});
+    for (int tick = 0; tick < 30 * seconds; ++tick)
+        if (!game.tick_pad(pad)) throw std::runtime_error("the game stopped at tick " + std::to_string(tick));
+    CHECK(take_native_export_errors().empty());
+}
+TEST(me_campaign_shield_of_a_riot_policeman_is_kept) { stand_for("SP05", "Mall_Ambush", 20); }
+TEST(me_campaign_hidden_figure_of_the_last_scene_is_kept) { stand_for("SP09", "End_game", 20); }

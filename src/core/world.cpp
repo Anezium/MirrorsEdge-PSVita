@@ -1078,6 +1078,7 @@ size_t World::adopt_streamed_level(Object* level, const std::vector<Object*>& ac
     if (added && vm_.me_state) {
         me_link_navigation(*this, level, ordered);
         vm_.me_state->runner_vision.level_added();
+        vm_.me_state->scene_lamps.level_added();
     }
     if (begun_play_ && original_begin_route) route_level(level);
     return added;
@@ -2619,6 +2620,7 @@ void World::prune_level_objects(const ObjectSet& removed) {
     if (vm_.me_state) {
         me_unlink_navigation(*this, removed);
         vm_.me_state->runner_vision.remove(removed);
+        vm_.me_state->scene_lamps.remove(removed);
         if (removed.count(vm_.me_state->last_movement_trace_actor))
             vm_.me_state->last_movement_trace_actor = nullptr;
     }

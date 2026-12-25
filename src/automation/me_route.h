@@ -41,7 +41,7 @@ inline bool chapter_over(World& w, const MeMenuOrder& order) {
     return chapter && order.map == NameTable::lower(chapter->completion.map);
 }
 
-inline route::View observe(Sp01VitaSession& game, bool film = false) {
+inline route::View observe(Sp01VitaSession& game, bool film = false, bool foe = false) {
     auto& w = game.story().scene.world;
     auto* pc = w.local_player()->controller();
     auto* pawn = w.get_object(pc, "Pawn");
@@ -65,7 +65,44 @@ inline route::View observe(Sp01VitaSession& game, bool film = false) {
         v.base_yaw = w.get_rot(base,"Rotation").yaw;
     }
     v.completed = game.story().level_completed() != nullptr;
+    if (foe && live) {
+        v.armed = w.get_object(pawn,"Weapon");
+        v.disarm = game.hud() && game.hud()->state().disarm_window;
+        float nearest = 0;
+        for (auto* a : w.actors()) {
+            if (!w.is_live(a) || !apt::is_a(a,"TdBotPawn") || !w.get_object(a,"Weapon") ||
+                apt::property(a,"Health").as<int>(PropKind::Int) <= 0) continue;
+            const auto at = w.get_vec(a,"Location");
+            const float dx = at.x-p.x, dy = at.y-p.y, dz = at.z-p.z, far = dx*dx+dy*dy+dz*dz;
+            if (v.foe && far >= nearest) continue;
+            v.foe = true;
+            nearest = far;
+            v.foe_x = at.x;
+            v.foe_y = at.y;
+            v.foe_z = at.z;
+        }
+    }
     return v;
+}
+
+// The console marks the enemies that it draws. Their list in the controller, and so every melee
+// target, comes from that mark. A player without a picture marks those inside the view instead.
+inline void see_enemies(Sp01VitaSession& game) {
+    auto& w = game.story().scene.world;
+    PlayerCameraPOV pov;
+    std::string why;
+    if (!game.player_view(pov,why)) return;
+    constexpr float unit = .00009587379924f;
+    const float half = pov.fov * .008726646f, yaw = pov.rotation.yaw * unit;
+    for (auto* a : w.actors()) {
+        if (!w.is_live(a) || !apt::is_a(a,"TdBotPawn")) continue;
+        const auto at = w.get_vec(a,"Location");
+        const float dx = at.x-pov.location.x, dy = at.y-pov.location.y;
+        if (dx*dx+dy*dy > 300*300 && std::fabs(std::remainder(std::atan2(dy,dx)-yaw,6.283185307f)) > half) continue;
+        w.set_float(a,"LastRenderTime",float(w.time()));
+    }
+    // The disarm window opens only on a target of the HUD, which the console sets as it draws.
+    if (auto* hud = game.hud()) hud->set_enemy_targeted(game.story().hud_telemetry().enemy_targeted);
 }
 
 inline PadSample controls(route::Pad p) {

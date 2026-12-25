@@ -81,6 +81,7 @@ struct HeightFogTerms {
     float slope[3]{}, depth[3]{};  // slope: how much the ray of a pixel rises for one unit along the view
     float ends[MeHeightFog::most][4]{}, light[MeHeightFog::most][4]{};  // top, low, half of the scale, start in the units of 1 / depth; light, reach
     int count = 0;
+    static constexpr float dark = 2.1f;
 
     HeightFogTerms() = default;
     // `gain`: from linear light to the stored scene. A layer too thin to change a step of the picture is left out.
@@ -131,7 +132,34 @@ struct HeightFogTerms {
             for (int k = 0; k < 3; ++k) sum[k] = sum[k] * left + light[i][k] * (1 - left);
         }
         for (int k = 0; k < 3; ++k) out[k] = std::min(1.f, std::sqrt(sum[k] + before[k] * before[k]));
-        out[3] = std::max(1.f / 255, root);  // never 0: a picture without fog may be all 0
+        // The scene is stored near a root of its light, but its darkest part is a straight line: a wall of which a tenth is
+        // left has less than a root of its number. 2.1 is right for a middle grey, and changes nothing above .23.
+        out[3] = std::max(1.f / 255, std::min(root, dark * root * root));  // never 0: a picture without fog may be all 0
+    }
+};
+
+// The flash when the slow time of the player is full again (screen_effects.flag), after the fog: shaders/charged_f. A spot in
+// the middle and a glow toward the edges, blue, and much stronger over what is bright: M_FX_FullScreenFX_Reactiontime_01 with
+// FXFScreen_ReactionTimeCharged. The scene comes as the square of its stored value.
+struct ChargedTerms {
+    static constexpr float dim[3] = {.1f, .25f, .5f}, more[3] = {.9f, 2.75f, 14.5f}, grey[3] = {.3f, .59f, .11f};
+    float ring[4]{}, low[3]{};
+
+    ChargedTerms() = default;
+    ChargedTerms(float charged, float gain) {
+        ring[0] = charged, ring[1] = 15000 * charged, ring[2] = .25f * charged, ring[3] = 1.777f;
+        for (int k = 0; k < 3; ++k) low[k] = dim[k] * gain;
+    }
+    bool seen() const { return ring[0] > 0; }
+
+    // `scene`: the stored colour. `before`: the small picture, and in its alpha what a fog leaves of the scene.
+    void pixel(float u, float v, const float scene[3], const float before[4], float out[4]) const {
+        const float x = (u - .5f) * ring[3], y = v - .5f, off = x * x + y * y;
+        const float much = std::clamp(ring[0] - off * ring[1], 0.f, 1.f) * ring[0] + std::min(off, 1.f) * ring[2];
+        float light = 0;
+        for (int k = 0; k < 3; ++k) light += grey[k] * scene[k] * scene[k] * before[3] * before[3];
+        for (int k = 0; k < 3; ++k) out[k] = std::min(1.f, std::sqrt((low[k] + more[k] * light) * much + before[k] * before[k]));
+        out[3] = before[3];
     }
 };
 

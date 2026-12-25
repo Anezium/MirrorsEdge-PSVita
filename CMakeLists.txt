@@ -218,10 +218,10 @@ list(APPEND AMR_CORE_SOURCES
 
 add_library(amr_core STATIC ${AMR_CORE_SOURCES} third_party/stb_vorbis_amr.c)
 target_sources(amr_core PRIVATE src/core/me_runtime.cpp src/core/me_world.cpp src/core/me_player.cpp
-  src/core/me_training.cpp src/core/me_matinee.cpp src/core/me_runner_vision.cpp src/core/me_navigation.cpp src/core/me_nav_octree.cpp
+  src/core/me_training.cpp src/core/me_matinee.cpp src/core/me_runner_vision.cpp src/core/me_scene_lamps.cpp src/core/me_navigation.cpp src/core/me_nav_octree.cpp
   src/core/me_path.cpp src/core/me_ai.cpp src/core/me_cover.cpp src/core/me_ragdoll.cpp src/core/me_rigid_body.cpp src/core/me_helicopter.cpp
   src/core/me_helicopter_route.cpp
-  src/core/me_fade.cpp src/core/me_weapon_tick.cpp src/core/me_hud_effects.cpp src/core/me_hud_sparks.cpp src/core/me_screen_light.cpp src/core/me_hud.cpp src/core/me_ui_pack.cpp src/core/me_menus.cpp src/core/me_films.cpp src/core/screen_film.cpp src/core/screen_ink.cpp src/core/me_title.cpp src/core/me_save.cpp src/core/me_language.cpp src/core/me_texts.cpp src/core/card_writer.cpp src/core/me_parkour.cpp
+  src/core/me_fade.cpp src/core/me_weapon_tick.cpp src/core/me_hud_effects.cpp src/core/me_hud_sparks.cpp src/core/me_screen_light.cpp src/core/me_flare.cpp src/core/me_hud.cpp src/core/me_ui_pack.cpp src/core/me_menus.cpp src/core/me_films.cpp src/core/screen_film.cpp src/core/me_title.cpp src/core/me_save.cpp src/core/me_language.cpp src/core/me_texts.cpp src/core/card_writer.cpp src/core/me_parkour.cpp src/core/screen_ink.cpp
   src/core/me_campaign.cpp src/core/me_sp01.cpp)
 # The interface of the PC game: base_*, data_* and widget_* files.
 file(GLOB AMR_UI_SOURCES CONFIGURE_DEPENDS "src/core/ui/*.cpp")
@@ -274,7 +274,7 @@ endif()
 # Render-only workers are also linked by the real-data host proof/benchmark.
 set(AMR_SKIN_WORKERS 3 CACHE STRING "Skin participants including main (1..3)")
 add_library(amr_skin STATIC src/vita/skin_workers.cpp)
-target_sources(amr_skin PRIVATE src/vita/frame_pipeline.cpp src/vita/frame_probe.cpp src/vita/skin_kernel.cpp
+target_sources(amr_skin PRIVATE src/vita/frame_pipeline.cpp src/vita/frame_probe.cpp src/vita/gpu_scenes.cpp src/vita/skin_kernel.cpp
                src/vita/me_mesh_level.cpp src/vita/me_crowd_draw.cpp src/vita/me_mark_draw.cpp)
 target_link_libraries(amr_skin PUBLIC amr_core)
 target_compile_definitions(amr_skin PUBLIC AMR_SKIN_WORKERS=${AMR_SKIN_WORKERS})
@@ -304,7 +304,7 @@ if(AMR_VITA)
   endif()
   set(vita_scene_sources src/vita/scene_app.cpp src/vita/render.cpp src/vita/particle_render.cpp
     src/vita/scene_file.cpp src/vita/camera.cpp src/vita/npc_light.cpp src/vita/npc_cull.cpp
-    src/vita/skin_ring.cpp src/vita/crowd_render.cpp src/vita/mark_render.cpp src/vita/gpu_timing.cpp src/vita/scene_batch.cpp src/vita/render_light.cpp src/vita/render_cheap.cpp src/vita/render_cheap_grade.cpp src/vita/render_hit.cpp)
+    src/vita/skin_ring.cpp src/vita/crowd_render.cpp src/vita/mark_render.cpp src/vita/gpu_timing.cpp src/vita/gpu_scenes_gxm.cpp src/vita/scene_batch.cpp src/vita/render_light.cpp src/vita/render_cheap.cpp src/vita/render_cheap_grade.cpp src/vita/render_hit.cpp src/vita/render_flare.cpp src/vita/render_over.cpp)
   if(ME_VITA)
     set(vita_app me_vita)
     add_executable(me_vita src/vita/me_main.cpp ${vita_scene_sources})
@@ -409,12 +409,13 @@ if(AMR_VITA)
   endif()
   if(ME_VITA)
     foreach(shader tex_air_v tex_air_f tex_glass_f tex_eye_shadow_f tex_haze_v tex_haze_f
-            tex_beam_v tex_beam_f tex_beam_noise_v tex_beam_noise_f tex_beam_slow_f tex_beam_noise_slow_f tex_add_f tex_waves_f tex_decal_f tex_decal_bright_f grade_direct_f haze_mesh_v haze_mesh_f taps_v glow_f glow_blur_f speed3_v grade_speed_direct_f grade_speed3_direct_f light_speed_direct_f light_speed3_direct_f lens_taps_f lens_blur_f lens_join_f grade_hit_direct_f grade_hit_bare_f taser_field_f grade_taser_direct_f glow_root_f glow_join_f grade_light_direct_f fog_f fog4_f fog2_f grade_light_fog_f light_speed_fog_f light_speed3_fog_f grade_w1_lut_fade_f
+            tex_beam_v tex_beam_f tex_beam_noise_v tex_beam_noise_f tex_beam_slow_f tex_beam_noise_slow_f tex_add_f tex_decal_f tex_decal_bright_f grade_direct_f haze_mesh_v haze_mesh_f taps_v glow_f glow_blur_f speed3_v grade_speed_direct_f grade_speed3_direct_f light_speed_direct_f light_speed3_direct_f lens_taps_f lens_blur_f lens_join_f grade_hit_direct_f grade_hit_bare_f taser_field_f grade_taser_direct_f glow_root_f glow_join_f grade_light_direct_f fog_f fog4_f fog2_f grade_light_fog_f light_speed_fog_f light_speed3_fog_f charged_f over_fall_v over_fall_f over_fall_light_f over_scope_f grade_w1_lut_fade_f tex_waves_f
             grade_w1_lut_death_f grade_w1_lut_death_flat_f
             glare_gather_f glare_across_f glare_down_f speed_v grade_speed_f grade_light_speed_f
             sun_haze_f grade_light_f grade_light_fade_f grade_light_death_f
-            hit_v grade_hit_f grade_hit_fade_f grade_hit_death_f hit_taser_v grade_hit_taser_f lens_gather_f lens_across_f lens_down_f
-            tex_lit_half_f tex_lit_half_srgb_f)
+            tex_flare_v tex_flare_f tex_flare_two_f hit_v grade_hit_f grade_hit_fade_f grade_hit_death_f hit_taser_v grade_hit_taser_f lens_gather_f lens_across_f lens_down_f
+            tex_lit_half_f tex_lit_half_srgb_f
+            tex_lit_lamp_v tex_vc_lamp_v tex_lit_lamp_f tex_lit_lamp_srgb_f tex_vc_lamp_f)
       list(APPEND ME_SURFACE_FILES FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}.gxp shaders/${shader}.gxp)
     endforeach()
     foreach(shader ui_column_f ui_veil_f)  # the interface draws without them, see shaders/README.md
@@ -685,7 +686,7 @@ else()
   target_sources(amr_unit_tests PRIVATE tests/unit/test_scene_material.cpp)
   add_test(NAME scene_material_classification COMMAND amr_unit_tests scene_material_opacity_only_rgb)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_tick_pmu.cpp tests/unit/test_phase_pmu.cpp)
-  target_sources(amr_unit_tests PRIVATE tests/unit/test_frame_pipeline.cpp tests/unit/test_frame_probe.cpp tests/unit/test_skin_ring_layout.cpp)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_frame_pipeline.cpp tests/unit/test_frame_probe.cpp tests/unit/test_gpu_scenes.cpp tests/unit/test_skin_ring_layout.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_live_pad.cpp tests/unit/test_route.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_reference_stores.cpp)
   set_source_files_properties(tests/unit/test_reference_stores.cpp PROPERTIES
@@ -934,6 +935,8 @@ else()
   add_test(NAME me_captions COMMAND test_me_captions)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_transfer.cpp)
   add_test(NAME test_me_transfer COMMAND amr_unit_tests me_transfer_)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_flare.cpp)
+  add_test(NAME test_me_flare COMMAND amr_unit_tests me_flare_)
   add_executable(me_auto_player tools/me_auto_player.cpp tools/me_tutorial_run.cpp src/host/ui_picture.cpp src/vita/me_ui_gxm.cpp tools/me_route_limit.cpp tools/me_route_cost.cpp tools/me_cache_model.cpp tools/me_route_work.cpp src/vita/me_audio_bridge.cpp
     src/vita/level_pack.cpp src/vita/level_resident.cpp src/vita/scene_lod_stream.cpp
     src/vita/me_sp01_vita.cpp src/vita/me_characters.cpp src/vita/scene_file.cpp
@@ -1077,11 +1080,13 @@ else()
   target_link_libraries(me_image_check PRIVATE amr_core)
   add_executable(me_path_view tools/me_path_view.cpp src/vita/scene_file.cpp src/vita/scene_batch.cpp src/vita/scene_lod.cpp src/vita/scene_lod_stream.cpp src/vita/camera.cpp)
   target_link_libraries(me_path_view PRIVATE amr_core)
+  add_executable(me_texture_need tools/me_texture_need.cpp src/vita/scene_file.cpp src/vita/scene_batch.cpp src/vita/scene_lod.cpp src/vita/scene_lod_stream.cpp src/vita/camera.cpp)
+  target_link_libraries(me_texture_need PRIVATE amr_core)
   add_executable(me_beam_cost tools/me_beam_cost.cpp src/vita/scene_file.cpp src/vita/scene_batch.cpp src/vita/scene_lod.cpp src/vita/scene_lod_stream.cpp src/vita/camera.cpp)
   target_link_libraries(me_beam_cost PRIVATE amr_core)
   target_sources(amr_unit_tests PRIVATE src/vita/texture_pack.cpp tests/unit/test_me_texture_pack.cpp)
   target_sources(amr_unit_tests PRIVATE src/vita/level_pack.cpp src/vita/level_resident.cpp tests/unit/test_level_resident.cpp tests/unit/test_level_resident_faults.cpp tests/unit/test_scene_chunk_cook.cpp tests/unit/test_scene_tables.cpp tests/unit/test_device_record.cpp tests/unit/test_heap_log.cpp tests/unit/test_scene_lod.cpp tests/unit/test_scene_lod_stream.cpp src/vita/scene_lod.cpp src/vita/scene_lod_stream.cpp src/vita/scene_file.cpp src/vita/camera.cpp)
-  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_helicopter.cpp tests/unit/test_me_image_check.cpp tests/unit/test_me_path_view.cpp tests/unit/test_me_strip_door.cpp tests/unit/test_me_wire_mesh.cpp tests/unit/test_me_beam.cpp tests/unit/test_me_waves.cpp tests/unit/test_me_menus.cpp tests/unit/test_me_films.cpp tests/unit/test_screen_film.cpp tests/unit/test_me_material_graph.cpp tests/unit/test_me_scene.cpp tests/unit/test_me_hud.cpp tests/unit/test_me_riot_shield.cpp
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_helicopter.cpp tests/unit/test_me_image_check.cpp tests/unit/test_me_path_view.cpp tests/unit/test_me_strip_door.cpp tests/unit/test_me_wire_mesh.cpp tests/unit/test_me_beam.cpp tests/unit/test_me_lamp_light.cpp third_party/meshoptimizer/simplifier.cpp third_party/meshoptimizer/allocator.cpp tests/unit/test_me_menus.cpp tests/unit/test_me_films.cpp tests/unit/test_screen_film.cpp tests/unit/test_me_material_graph.cpp tests/unit/test_me_spread_layer.cpp tests/unit/test_me_scene.cpp tests/unit/test_me_hud.cpp tests/unit/test_me_riot_shield.cpp tests/unit/test_me_waves.cpp
     tests/unit/test_me_save_hud.cpp tests/unit/test_me_ui_pack.cpp src/vita/scene_batch.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_vita_glue.cpp
     src/vita/me_hud_gxm.cpp src/vita/me_ui_gxm.cpp src/vita/me_audio_bridge.cpp tests/unit/test_me_ui_gxm.cpp)

@@ -81,6 +81,7 @@
 #include "vita/scene_prefetch.h"
 #include "vita/frame_pipeline.h"
 #include "vita/frame_probe.h"
+#include "vita/gpu_scenes.h"
 #include "vita/heap_log.h"
 #include "automation/device_record.h"
 #include "vita/scene_app.h"
@@ -109,6 +110,8 @@ bool log_wait = false;    // hunt for a crash: each line is on the card before t
 constexpr const char* route_save_dir = AMR_VITA_DATA_ROOT "/route-save";
 amr::vita::FrameProbe frame_probe;
 std::string frame_probe_path;
+amr::vita::GpuFrames gpu_frames;  // gpu_measure.flag
+bool gpu_empty_scene = false;
 amr::vita::DeviceRecord device_record;
 struct Experiments {
     bool path_slow;
@@ -941,6 +944,9 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     options.route = driver.get();
 #endif
     options.frame_probe = &frame_probe;
+    options.gpu_frames = &gpu_frames;
+    options.gpu_empty_scene = gpu_empty_scene;
+    options.gpu_frames_path = frame_probe_path.empty() ? std::string() : frame_probe_path.substr(0, frame_probe_path.size() - 4) + ".gpu";
     options.device_record = &device_record;
     options.frame_probe_path = frame_probe_path;
     options.scene_path = startup_path;
@@ -1157,6 +1163,9 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
     options.loading_frame = &loading;
     options.me_replay = replay;
     options.frame_probe = &frame_probe;
+    options.gpu_frames = &gpu_frames;
+    options.gpu_empty_scene = gpu_empty_scene;
+    options.gpu_frames_path = frame_probe_path.empty() ? std::string() : frame_probe_path.substr(0, frame_probe_path.size() - 4) + ".gpu";
     options.device_record = &device_record;
     options.frame_probe_path = frame_probe_path;
     options.scene_path = std::string(root) + "/sp00/SP00.vsc";
@@ -1336,6 +1345,13 @@ int main() {
     // The pictures and events that tools/device_check.py judges, in this log. device.off leaves them out.
     if (sceIoGetstat(AMR_VITA_DATA_ROOT "/device.off", &probe_stat) != 0) device_record.reserve(true);
     log(std::string("device record: ") + (device_record.on() ? "on" : "off"));
+    if (std::FILE* key = frame_probe.on() ? std::fopen(AMR_VITA_DATA_ROOT "/gpu_measure.flag", "rb") : nullptr) {
+        char word[8] = {};
+        gpu_empty_scene = std::fread(word, 1, 5, key) == 5 && !std::strcmp(word, "empty");
+        std::fclose(key);
+        gpu_frames.reserve(amr::vita::GpuFrames::kFrames);
+    }
+    if (gpu_frames.on()) log("ME gpu_measure=1, no picture waits for the screen: no figure of this run is a frame rate");
     amr::perf::phase_timers = frame_probe.on();
     log(std::string("phase timers: ") + (amr::perf::phase_timers ? "on" : "off"));
     amr::MeProfile profile = amr::default_me_profile();
@@ -1387,11 +1403,18 @@ int main() {
         std::fprintf(file, "ME speed_blur=%d\n", amr::speed_blur);
         amr::vita::scene_half = sceIoGetstat(AMR_VITA_DATA_ROOT "/scene_half.flag", &mode_stat) == 0;
         std::fprintf(file, "ME scene_half=%d\n", amr::vita::scene_half);
+        amr::vita::scene_lamps = sceIoGetstat(AMR_VITA_DATA_ROOT "/scene_lamps.flag", &mode_stat) == 0;
+        amr::vita::scene_lamps_turned = sceIoGetstat(AMR_VITA_DATA_ROOT "/scene_lamps_turned.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME scene_lamps=%d turned=%d\n", amr::vita::scene_lamps, amr::vita::scene_lamps_turned);
+        amr::lens_flares = sceIoGetstat(AMR_VITA_DATA_ROOT "/lens_flares.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME lens_flares=%d\n", amr::lens_flares);
         amr::vita::bloom = sceIoGetstat(AMR_VITA_DATA_ROOT "/bloom.flag", &mode_stat) == 0;
         std::fprintf(file, "ME bloom=%d\n", amr::vita::bloom);
         amr::hit_pictures = sceIoGetstat(AMR_VITA_DATA_ROOT "/hit_pictures.flag", &mode_stat) == 0;
         amr::near_focus = sceIoGetstat(AMR_VITA_DATA_ROOT "/near_focus.flag", &mode_stat) == 0;
         std::fprintf(file, "ME hit_pictures=%d near_focus=%d\n", amr::hit_pictures, amr::near_focus);
+        amr::screen_effects = sceIoGetstat(AMR_VITA_DATA_ROOT "/screen_effects.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME screen_effects=%d\n", amr::screen_effects);
         amr::physx_gate_shots = sceIoGetstat(AMR_VITA_DATA_ROOT "/physx_gate_shots.flag", &mode_stat) == 0;
         std::fprintf(file, "ME physx_gate_shots=%d\n", amr::physx_gate_shots);
         amr::me_forward_hint = sceIoGetstat(AMR_VITA_DATA_ROOT "/forward_hint.flag", &mode_stat) == 0;
