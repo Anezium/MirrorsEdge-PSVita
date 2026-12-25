@@ -121,6 +121,20 @@ std::map<std::string, int> me_weapon_holders(const std::string& dir) {
     return out;
 }
 
+std::vector<MeCookedBody> me_cooked_bodies(const std::string& dir) {
+    std::vector<MeCookedBody> out;
+    std::ifstream in(dir + "/" + kMeBodyList);
+    for (MeCookedBody row; in >> row.body >> row.head >> row.file >> row.men >> row.shield;) out.push_back(row);
+    return out;
+}
+
+void write_me_cooked_bodies(const std::string& dir, const std::vector<MeCookedBody>& bodies) {
+    std::ofstream out(dir + "/" + kMeBodyList, std::ios::binary);
+    out.exceptions(std::ios::badbit | std::ios::failbit);
+    for (const auto& row : bodies)
+        out << row.body << '\t' << row.head << '\t' << row.file << '\t' << row.men << '\t' << row.shield << '\n';
+}
+
 bool load_me_weapon_file(const std::string& dir, const std::string& file, AliceMesh& mesh, std::string& error,
                          SkinLayout layout) {
     if (!load_alice_mesh(dir + "/" + file, &mesh, &error, BindNormals::Authored, layout)) return false;
@@ -178,14 +192,15 @@ void MeCharacters::capture_weapon(World& w, size_t index, Object* body, const Ma
         visible[index + 1] = 1;
 }
 
-Object* MeWeaponPose::capture(World& w, Object* body, bool local, const Mat4& body_placement, bool refresh) {
+Object* MeWeaponPose::capture(World& w, Object* body, bool local, const Mat4& body_placement, bool refresh,
+                               const char* holder, const char* mesh) {
     const auto* saved_component = component_;
     component_ = nullptr;
-    auto* actor = w.get_object(body->outer, "Weapon");
+    auto* actor = w.get_object(body->outer, holder);
     if (!w.is_live(actor) || !w.actor_render_visible(actor)) return nullptr;
     // The local pawn also has a Mesh3p attachment. Only the active weapon
     // mesh attached to the body being drawn belongs to this view.
-    auto* component = apt::property(actor, "Mesh").object();
+    auto* component = apt::property(actor, mesh).object();
     const auto attachment = w.skeletal_attachment(component);
     if (attachment.parent != body || attachment.socket.none() || w.get_bool(component, "HiddenGame") ||
         (w.get_bool(actor, "bHidden") && !w.get_bool(component, "bIgnoreOwnerHidden")) ||

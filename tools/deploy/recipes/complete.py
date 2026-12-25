@@ -159,6 +159,19 @@ def weapons(out):
             yield f"weapons: {row.split(chr(9))[0]} is not there"
 
 
+def bodies(folder):
+    """Every man that the levels make has a body, and a shield when he carries one. bodies.list names them."""
+    rows = folder / "bodies.list"
+    if not filled(rows):
+        yield f"bodies: {folder.parent.name}/characters/bodies.list is not there"
+        return
+    for row in rows.read_text(encoding="utf-8").splitlines():
+        cells = row.split("\t")
+        for name in [cells[2], *(c for c in cells[4:] if c != "-")]:
+            if not filled(folder / name):
+                yield f"bodies: {name} is not there"
+
+
 def check(src, out, game, languages):
     missing = list(voices(out, languages))
     if (src / "tools/me_cook_films.py").is_file():
@@ -171,13 +184,16 @@ def check(src, out, game, languages):
         missing += crowd(out)
     if '"--check-weapons"' in (src / "tools/me_cook_characters.cpp").read_text(encoding="utf-8"):
         missing += weapons(out)
+    if (src / "src/host/me_view_material.h").is_file():
+        missing += bodies(out / "sp01b/characters")
     return missing
 
 
 def main(argv):
     if argv[1:2] == ["--chapter"] and len(argv) > 4:
         chapter, out, languages = argv[2], Path(argv[3]), argv[4:]
-        missing = [*voices(out, languages, (chapter + "/audio",)), *reach(out, chapter), *zones(out / chapter)]
+        missing = [*voices(out, languages, (chapter + "/audio",)), *reach(out, chapter), *zones(out / chapter),
+                   *bodies(out / chapter / "characters")]
         for line in missing:
             print("RED    ", line)
         print(f"package of {chapter}: {len(missing)} things missing, languages {' '.join(languages)}")

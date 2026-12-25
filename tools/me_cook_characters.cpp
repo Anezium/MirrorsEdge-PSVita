@@ -22,6 +22,7 @@
 #include "core/me_matinee.h"
 #include "core/particle_source.h"
 #include "host/me_aircraft.h"
+#include "host/me_view_material.h"
 #include "core/me_runtime.h"
 #include "core/me_sp01.h"
 #include "core/texture.h"
@@ -358,9 +359,9 @@ struct Cook {
         report << title << '\n';
     }
 
-    MeCubeImage cube_image(const char* path) {
+    MeCubeImage cube_image(const std::string& path) {
         auto* cube = find_export_path(lk, path, "TdGame");
-        if (!cube) throw std::runtime_error(std::string("missing cube ") + path);
+        if (!cube) throw std::runtime_error("missing cube " + path);
         MeCubeImage result;
         const char* attrs[] = {"FacePosX","FaceNegX","FacePosY","FaceNegY","FacePosZ","FaceNegZ"};
         for (size_t i = 0; i < 6; ++i) {
@@ -370,7 +371,7 @@ struct Cook {
             std::vector<uint8_t> pixels;
             if (!tex || !load_texture(tex, owners, 0, &data, &why) || data.mips.empty() ||
                 !decode_texture_mip(data.mips.front(), data.format, &pixels, &why))
-                throw std::runtime_error(std::string(path) + "." + attrs[i] + ": " + why);
+                throw std::runtime_error(path + "." + attrs[i] + ": " + why);
             auto& face = result.faces[i];
             face.side = data.mips.front().width;
             if (face.side <= 0 || data.mips.front().height != face.side)
@@ -384,6 +385,48 @@ struct Cook {
             if (!i) report << "    " << path << " side=" << face.side << " sRGB=" << data.srgb << '\n';
         }
         return result;
+    }
+
+    MeFlatImage flat_image(Object* texture) {
+        TextureData data;
+        std::string why;
+        std::vector<uint8_t> pixels;
+        if (!load_texture(texture, owners, 256, &data, &why) || data.mips.empty() ||
+            !decode_texture_mip(data.mips.front(), data.format, &pixels, &why)) throw std::runtime_error(texture->path() + ": " + why);
+        MeFlatImage out{data.mips.front().width, data.mips.front().height, {}};
+        out.pixels.resize(size_t(out.width) * out.height);
+        for (size_t i = 0; i < out.pixels.size(); ++i)
+            for (int c = 0; c < 4; ++c) {
+                const float value = pixels[4 * i + size_t(c)] / 255.f;
+                out.pixels[i][size_t(c)] = data.srgb && c < 3 ? std::pow(value, 2.2f) : value;
+            }
+        return out;
+    }
+
+    // A material without a picture for its diffuse colour: glass, a lens. The mean of what it shows.
+    VitaMeshMaterial seen_material(Object* obj, bool two_sided) {
+        std::map<Object*, MeCubeImage> cubes;
+        std::map<Object*, MeFlatImage> flats;
+        MeViewMaterial graph;
+        graph.cube = [&](Object* o) {
+            auto& image = cubes[o];
+            if (!image.faces[0].side) image = cube_image(o->path());
+            return &image;
+        };
+        graph.flat = [&](Object* o) {
+            auto* texture = canonical_export(lk, o);
+            auto& image = flats[texture];
+            if (!image.width) image = flat_image(texture);
+            return &image;
+        };
+        graph.read(obj);
+        const std::string id = "seen-" + NameTable::lower(obj->path());
+        if (textures.insert(id).second) {
+            const auto made = graph.picture(id);
+            made_texture(id, made);
+            report << "  " << obj->path() << " -> its graph, " << made.width << 'x' << made.height << " " << id << ".vtex\n";
+        }
+        return {obj->path(), id, two_sided, false, graph.translucent()};
     }
 
     // A picture that the cook computes from a material graph.
@@ -409,16 +452,9 @@ struct Cook {
             }
             return {obj->path(), id, false, false, true, vita::kMeAircraftGlass};
         }
-        if (obj->path() == kMeScopeLens) {
-            const std::string id = "ScopeLens";
-            if (textures.insert(id).second)
-                made_texture(id, me_scope_lens_map(cube_image("M_GenericCubemaps.Materials.CM_GenericHighlights_01")));
-            return {obj->path(), id, info.two_sided, false, false};
-        }
         auto* tex = info.texture;
         if (!tex || !tex->package || tex->export_index < 0) {
-            if (!allow_missing_diffuse)
-                throw std::runtime_error(obj->path() + ": missing diffuse (" + info.rule + ")");
+            if (!allow_missing_diffuse) return seen_material(obj, info.two_sided);
             report << "  " << obj->path() << " -> untextured (" << info.rule << ")\n";
             return {obj->path(), {}, info.two_sided, info.blend == MaterialBlend::Masked,
                     info.blend == MaterialBlend::Translucent};
@@ -713,6 +749,14 @@ struct Cook {
     }
 
     static std::string weapon_file(Object* asset) { return "weapon-" + asset_id(asset) + ".vsk"; }
+
+    // By the path, not by the export: every zone can carry its own copy of one body.
+    static std::string body_file(Object* body, Object* head) {
+        auto name = "body-" + lower_path(body) + (head ? "-with-" + lower_path(head) : "");
+        std::replace(name.begin(), name.end(), '.', '-');
+        return name + ".vsk";
+    }
+    static std::string lower_path(Object* asset) { return asset ? NameTable::lower(asset->path()) : "-"; }
 
     // The mesh of both views. Several weapons can use a single export.
     void weapon(const sp01::GivenWeapon& gun, std::set<Object*>& seen) {
@@ -1146,6 +1190,51 @@ struct ZoneWeapons {
     }
 };
 
+// The men that the factories of one zone can make, by what they look like.
+struct ZoneBodies {
+    struct Man {
+        sp01::BotLook look;
+        Class* type = nullptr;  // one of the templates
+        std::string from;
+        int men = 0;
+    };
+    std::map<std::pair<std::string, std::string>, Man> men;
+
+    explicit ZoneBodies(Linker& lk) {
+        for (Object* op : lk.objects()) {
+            if (!exported_asset(op) || (op->flags & RF_ClassDefaultObject) || !apt::is_a(op, "SeqAct_ActorFactory")) continue;
+            Object* factory = object_property(op, "Factory");
+            if (!factory || !apt::is_a(factory, "TdActorFactoryAI")) continue;
+            Class* type = td_factory_template(lk, op, factory);
+            const auto look = sp01::template_look(lk, type);
+            if (!look.body || !look.complete)
+                throw std::runtime_error(op->path() + ": no " + (look.body ? "head or shield" : "body") + " for " + (type ? type->path() : "null"));
+            auto& man = men[{Cook::lower_path(look.body), Cook::lower_path(look.head)}];
+            if (!man.type) man = {look, type, op->package->name() + "." + op->path(), 0};
+            if (look.shield) man.look.shield = look.shield;
+            man.men += std::max(1, apt::property(op, "SpawnCount").as<int32_t>(PropKind::Int));
+        }
+    }
+};
+
+// Every man that a level of the zone makes must have his body, and his shield, in the characters directory.
+int check_bodies(Linker& lk, const fs::path& zone, const fs::path& dir) {
+    const auto cooked = vita::me_cooked_bodies(dir.string());
+    const ZoneBodies zone_bodies(lk);
+    int missing = 0;
+    for (const auto& [key, man] : zone_bodies.men) {
+        const auto row = std::find_if(cooked.begin(), cooked.end(), [&](const auto& r) { return r.body == key.first && r.head == key.second; });
+        const bool body = row != cooked.end() && fs::is_regular_file(dir / row->file);
+        const bool shield = !man.look.shield || (body && row->shield == Cook::weapon_file(man.look.shield) && fs::is_regular_file(dir / row->shield));
+        missing += !body || !shield;
+        std::printf("%s body=%s head=%s shield=%s men=%d template=%s from=%s\n", !body ? "MISSING" : !shield ? "NO-SHIELD" : "ok",
+                    key.first.c_str(), key.second.c_str(), Cook::lower_path(man.look.shield).c_str(), man.men,
+                    man.type->path().c_str(), man.from.c_str());
+    }
+    std::printf("%s: bodies=%zu missing=%d\n", zone.string().c_str(), zone_bodies.men.size(), missing);
+    return missing;
+}
+
 // weapons.list of a characters directory: how many policemen of one zone can hold a weapon, the most of all the zones.
 void note_weapon_holders(const fs::path& dir, const std::map<std::string, int>& bots) {
     auto most = vita::me_weapon_holders(dir.string());
@@ -1186,22 +1275,15 @@ int check_weapons(const fs::path& data, const fs::path& zone, const fs::path& di
                     mesh->path().c_str(), vertices.c_str(), bots, from.at(file).c_str());
     }
     std::printf("%s: weapons=%zu missing=%d\n", zone.string().c_str(), weapons.bots.size(), missing);
+    missing += check_bodies(runtime.linker, zone, dir);
     return missing ? 1 : 0;
 }
 
 // What the factories of one zone can create and that the --sp01 cook, which only
 // sees the packages of Edge, does not write: bodies, aircraft and every weapon that
-// the zone gives. A body is drawn as one mesh: the PC game leaves out the head that
-// the shotgun template names. A weapon can be in the package of that zone alone.
+// the zone gives. Who appears and what he looks like comes from the templates (template_look), so there is no list of
+// names here: bodies.list says which bodies the directory has. A body or a weapon can be in the package of that zone alone.
 void cook_bots(const fs::path& data, const fs::path& zone, const fs::path& output) {
-    const std::map<std::string, std::string> files = {
-        {"TdGame.AITemplate_PatrolCop", ""}, {"TdGame.AITemplate_PatrolCop2", ""},
-        {"TdGame.AITemplate_PatrolCop3", ""}, {"TdGame.AITemplate_Assault", ""},
-        {"TdGame.AITemplate_Assault_MP5K", ""},
-        {"TdGame.AITemplate_Gunner", "cop-support.vsk"},
-        {"TdGame.AITemplate_PatrolCop_Remington", "cop-patrol-riot.vsk"},
-        {"TdGame.AITemplate_SniperCop", "cop-gunner.vsk"},
-    };
     const std::map<std::string, std::string> aircraft = {
         {"VH_Helicopter_01.SK_VH_Helicopter_01", ""},  // the --sp01 cook writes it
         {"SWAT_Blackhawk.SK_SWAT_Blackhawk_01", "helicopter-swat.vsk"},
@@ -1211,7 +1293,6 @@ void cook_bots(const fs::path& data, const fs::path& zone, const fs::path& outpu
     auto& lk = runtime.linker;
     Cook cook(lk, data / "game/TdGame/CookedPC", output, 256, "Flight bots " + zone.string(), false);
     cook.lighter_levels = true;
-    std::set<Class*> seen;
     std::set<Object*> flown;
     for (Object* op : lk.objects()) {
         if (!exported_asset(op) || (op->flags & RF_ClassDefaultObject) || !apt::is_a(op, "SeqAct_ActorFactory")) continue;
@@ -1225,22 +1306,28 @@ void cook_bots(const fs::path& data, const fs::path& zone, const fs::path& outpu
             Part body{entry->second, mesh};
             cook.report << '\n' << entry->first << '\n';
             cook.mesh(body);
-            continue;
-        }
-        if (!factory || !apt::is_a(factory, "TdActorFactoryAI")) continue;
-        Class* type = td_factory_template(lk, op, factory);
-        const auto entry = files.find(type ? type->path() : "");
-        if (entry == files.end()) throw std::runtime_error(op->path() + ": no body for " + (type ? type->path() : "null"));
-        if (!seen.insert(type).second) continue;
-        Object* mesh = template_asset(lk, type, "SkeletalMesh");
-        cook.report << '\n' << type->path() << '\n';
-        if (entry->second.empty()) {
-            cook.report << "body of --sp01: " << mesh->path() << '\n';
-        } else {
-            Part body{entry->second, mesh};
-            cook.mesh(body);
         }
     }
+    auto bodies = vita::me_cooked_bodies(output.string());
+    for (const auto& [key, man] : ZoneBodies(lk).men) {
+        cook.report << '\n' << man.type->path() << " x" << man.men << '\n';
+        auto row = std::find_if(bodies.begin(), bodies.end(), [&](const auto& r) { return r.body == key.first && r.head == key.second; });
+        if (row == bodies.end()) {
+            Part body{Cook::body_file(man.look.body, man.look.head), man.look.body};
+            if (man.look.head) body.attachments.push_back(man.look.head);
+            cook.mesh(body);
+            row = bodies.insert(bodies.end(), {key.first, key.second, body.file, "-", 0});
+        } else {
+            cook.report << "body " << row->file << " is there\n";
+        }
+        row->men = std::max(row->men, man.men);
+        if (!man.look.shield) continue;
+        row->shield = Cook::weapon_file(man.look.shield);
+        if (fs::is_regular_file(output / row->shield)) continue;
+        Part shield{row->shield, man.look.shield};
+        cook.mesh(shield);
+    }
+    vita::write_me_cooked_bodies(output.string(), bodies);
     // The weapons of --sp01 stay as it wrote them, and any guard can hold them.
     std::set<Object*> written;
     for (const auto* name : sp01::kArmedTemplates)
@@ -1618,6 +1705,13 @@ int main(int argc, char** argv) try {
                     << "\npatrol_animset=" << assets.patrol_set->path()
                     << "\nswat_animset=" << assets.swat_set->path()
                     << "\nhelicopter_animset=" << helicopter_set->path() << '\n';
+        // The start of bodies.list. How many men each zone makes comes from --bots.
+        std::vector<vita::MeCookedBody> bodies;
+        for (const auto* actor : {&patrol, &swat})
+            for (const auto& part : actor->parts)
+                bodies.push_back({Cook::lower_path(part.object), Cook::lower_path(part.attachments.empty() ? nullptr : part.attachments[0]),
+                                  part.file, "-", 0});
+        vita::write_me_cooked_bodies(output, bodies);
         cook.finish(true);
         return 0;
     }

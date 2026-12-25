@@ -3039,7 +3039,9 @@ TEST(me_sp01_vita_pt2_probe_and_pause_reload) {
         std::filesystem::exists(characters / "bag.vsk") + std::filesystem::exists(characters / "pigeon.vsk") +
         // Two more policemen, in the casts cooked since the lighter levels.
         std::filesystem::exists(characters / "cop-patrol-riot.vsk") +
-        std::filesystem::exists(characters / "cop-support.vsk"));
+        std::filesystem::exists(characters / "cop-support.vsk") +
+        std::filesystem::exists(characters / "body-ch_tky_cop_patrol-sk_tky_cop_patrol_pk.vsk") +
+        std::filesystem::exists(characters / "body-ch_tky_cop_support-sk_tky_cop_support_lowpoly.vsk"));
     CHECK_EQ(session.characters().live_npc_count(), 10u);
     auto* pc = w.local_player()->controller();
     auto* before = w.get_object(pc, "Pawn");
@@ -3205,7 +3207,10 @@ static void factory_npcs(SkinLayout layout) {
     // A mesh with a short bind normal takes the exact path of the skin kernel.
     // The package has an empty normal there, on triangles without a surface.
     const std::map<std::string, float> empty_normals{
-        {"cop-support.vsk", .000046f}, {"cop-patrol-riot.l1.vsk", .000046f}, {"cop-patrol-riot.l2.vsk", .000046f}};
+        {"cop-support.vsk", .000046f}, {"cop-patrol-riot.l1.vsk", .000046f}, {"cop-patrol-riot.l2.vsk", .000046f},
+        {"body-ch_tky_cop_support-sk_tky_cop_support_lowpoly.vsk", .000046f},
+        {"body-ch_tky_cop_patrol-sk_tky_cop_patrol_pk.l1.vsk", .000046f},
+        {"body-ch_tky_cop_patrol-sk_tky_cop_patrol_pk.l2.vsk", .000046f}};
     std::map<std::pair<size_t, size_t>, std::string> files;
     for (const auto& file : std::filesystem::directory_iterator(std::filesystem::path(stage) / "scene" / "characters")) {
         if (!lines || file.path().extension() != ".vsk") continue;
@@ -7666,7 +7671,8 @@ TEST(me_flight_shotgun_officer_is_drawn_with_his_own_bones) {
     CHECK(officer);
     CHECK(mesh >= 0 && live);
     if (mesh < 0) return;
-    CHECK(cast.npc_mesh_name(size_t(mesh)) == "cop-patrol-riot.vsk");
+    const auto& name = cast.npc_mesh_name(size_t(mesh));
+    CHECK(name == "body-ch_tky_cop_patrol-sk_tky_cop_patrol_pk.vsk" || name == "cop-patrol-riot.vsk");
     CHECK(cast.undrawn().empty());
     for (const auto& line : cast.undrawn()) std::printf("    not drawn: %s\n", line.c_str());
 

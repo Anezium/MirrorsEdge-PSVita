@@ -133,6 +133,7 @@ enum class Sp01NpcMeshKind {
     PatrolCopRiot,  // the officer with a shotgun
     Cast,  // a character known only from cast.list
     Prop,  // a small object known only from cast.list
+    Listed,  // a man known only from bodies.list
 };
 
 // One live actor currently occupying a skinnable NPC slot. `mesh` indexes the
@@ -224,8 +225,13 @@ public:
     static constexpr size_t kPlayerWeapon = kMaxLiveNpcs;
     // Small animated objects of a cinematic (a sheet of paper, flags) have
     // rows of their own, so that they never displace a character.
-    static constexpr size_t kFirstProp = kPlayerWeapon + 1 + kMaxLiveBots;
+    // A shield is in the other hand of a man who has a weapon too. Its rows have no size in a chapter without one.
+    static constexpr size_t kFirstShield = kPlayerWeapon + 1 + kMaxLiveBots;
+    static constexpr size_t kMaxShields = 2;  // the most that one zone of the game makes
+    static constexpr size_t kFirstProp = kFirstShield + kMaxShields;
     static constexpr size_t kLargeWeaponRows = 1;
+    // A body that is larger than the others and that at most so many men of a zone have gets one row, the first.
+    static constexpr int kRareMen = 3;
     static constexpr size_t kMaxProps = 40;
     static constexpr size_t kPropVertices = 1200;
     static constexpr size_t kMaxDraws = kFirstProp + kMaxProps;
@@ -341,7 +347,7 @@ private:
         std::vector<float> normals;
         std::vector<AliceDrawVertex> cached;
         SkinPalette bones;  // of the pose in skinned_serial, to fill another stream
-        MeWeaponPose weapon;
+        MeWeaponPose weapon, shield;
         uint64_t pose_serial = 0;
         uint64_t skinned_serial = 0;
         double next_capture = 0;
@@ -351,6 +357,7 @@ private:
         Level body, gun;
         uint64_t gun_serial = 0;
         int gun_level = 0;  // what its row had room for: gun.drawn or lighter
+        int body_level = 0;  // the same for the body
         bool relevel = false;  // the same bones move another level
         Vec3 skin_at{};
         Rot3 skin_rot{};
@@ -366,13 +373,18 @@ private:
         std::vector<AliceDrawVertex> vertices;
         uint64_t serial = 0;
     };
-    std::array<WeaponCache, kMaxLiveBots> weapon_cache_;
+    std::array<WeaponCache, kMaxLiveBots + kMaxShields> weapon_cache_;
     MeWeaponPose player_weapon_;
     std::vector<MeWeaponExport> weapon_exports_;
-    std::vector<size_t> weapon_rows_;  // vertices that fit in each weapon row, the player's first
+    std::vector<size_t> weapon_rows_;  // vertices that fit in each weapon row, the player's first and the shields last
+    std::vector<size_t> body_rows_;    // and in each body row
+    std::vector<MeCookedBody> bodies_;  // bodies.list
+    void size_body_rows();
+    int body_men(size_t rig) const;
+    void seat_large_body();
     bool keep_weapons_ = false;
     std::vector<const Object*> undrawn_weapons_;  // already in undrawn_
-    std::array<WeaponDraw, 1 + kMaxLiveBots> weapons_{};
+    std::array<WeaponDraw, 1 + kMaxLiveBots + kMaxShields> weapons_{};
     void capture_weapons(World& w, Object* player_mesh);
 
     // npcs holds the rigs, the weapons, then the lighter levels of both.

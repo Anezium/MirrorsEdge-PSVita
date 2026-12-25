@@ -1276,6 +1276,44 @@ void template_weapons(Linker& lk, const Class* bot, std::vector<GivenWeapon>& ou
     for (int i = 0; i < others.array().num; ++i) give(others.element(i));
 }
 
+// PC script TdBotPawn.SetupTemplate: only an officer of the patrol with one of two profiles gets the separate head that
+// his template names. AITemplate.ShieldClass is the inventory whose Activate puts its mesh on the ShieldSocket.
+BotLook template_look(Linker& lk, const Class* bot) {
+    BotLook look;
+    auto* cdo = bot ? bot->cdo : nullptr;
+    const auto text = [&](const char* field) {
+        const auto value = apt::property(cdo, field).as<ScriptArray>(PropKind::Str);
+        if (value.data && value.num > 1) return str_get(value);
+        const auto name = apt::property(cdo, field).as<Name>(PropKind::Name);
+        return name.none() ? std::string() : names().str(name);
+    };
+    const auto mesh = [&](const char* field) -> Object* {
+        const auto path = text(field);
+        if (path.empty()) return nullptr;
+        auto* found = lk.find(path, "SkeletalMesh");
+        if (found && found->package && found->export_index >= 0) return found;
+        // Names have no case, and a template writes some otherwise than the package of its mesh.
+        const auto wanted = NameTable::lower(path);
+        for (auto* o : lk.objects())
+            if (o && o->package && o->export_index >= 0 && apt::is_a(o, "SkeletalMesh") && NameTable::lower(o->path()) == wanted) return o;
+        look.complete = false;
+        return nullptr;
+    };
+    look.body = mesh("SkeletalMesh");
+    const auto* pawn = lk.find_class(text("PawnClass"));
+    const auto* patrol = lk.find_class("TdSpContent.TdBotPawn_PatrolCop");
+    const auto profile = NameTable::lower(text("ProfileName"));
+    if (pawn && patrol && pawn->cdo && pawn->cdo->is_a(patrol) &&
+        (profile == "patrolcoponehanded" || profile == "patrolcoponehanded-glock")) look.head = mesh("AdditionalSkeletalMesh");
+    auto* shield = apt::property(cdo, "ShieldClass").object();
+    const auto name = shield ? shield->path() : text("ShieldClass");
+    if (!name.empty()) {
+        look.shield = weapon_class_mesh(lk, lk.find_class(name), false);
+        if (!look.shield) look.complete = false;
+    }
+    return look;
+}
+
 std::vector<GivenWeapon> given_weapons(Linker& lk, size_t package) {
     std::vector<GivenWeapon> out;
     const auto* weapon = lk.find_class("TdGame.TdWeapon");
@@ -1425,6 +1463,7 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
             for (const auto& gun : guns)
                 for (bool local : {true, false}) keep_mesh(weapon_class_mesh(lk, gun.weapon, local));
             if (!guard) return;
+            keep_mesh(template_look(lk, guard).shield);
             for (const char* field : {"SkeletalMesh", "AdditionalSkeletalMesh"}) {
                 const auto path = apt::property(guard->cdo, field).as<ScriptArray>(PropKind::Str);
                 if (path.data && path.num > 1) ahead.meshes.insert(lk.find(str_get(path)));
