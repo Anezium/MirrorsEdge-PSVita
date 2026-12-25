@@ -329,6 +329,9 @@ those of its checkpoints.
 
 `ME_ROUTE_PAUSE=0,300` prints the heap in play at these ticks of `me_auto_player`, and ends the run at the last. With
 `ME_ROUTE_MENUS=FOLDER:FOLDER` (the packages of the real menus) it also opens the pause, its options and four pages there.
+A pause that a film refuses ends the run; `ME_ROUTE_PAUSE_REFUSED=1` prints a line and goes on.
+`ME_ROUTE_HEAP=1` writes the least and the most heap of each chapter part to `TABLE.live.tsv`, on Linux from every tick.
+`tools/menu_memory/README.md` is the gate that uses both.
 
 `ME_ROUTE_DUMP=1441,2000` writes the whole world after these ticks to `TABLE.1441.dump`, 125 MB each.
 Take the ticks around the first difference and delete the files after that.

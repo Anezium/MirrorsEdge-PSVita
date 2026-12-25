@@ -7,6 +7,9 @@
 #ifdef __APPLE__
 #include <malloc/malloc.h>
 #endif
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include <fstream>
 #include <map>
 #include <tuple>
@@ -38,6 +41,14 @@ public:
     // Bytes the whole process holds, least and most of each chapter part.
     // Compare two builds with it; the host's pointers are twice as wide.
     void in_use(int frame, const std::string& checkpoint) {
+#ifdef __GLIBC__
+        if (!live.is_open()) return;
+        if (checkpoint != part) { row(frame); part = checkpoint; }
+        const auto m = mallinfo2();
+        const size_t now = m.uordblks + m.hblkhd;
+        most = std::max(most, now);
+        least = seen++ ? std::min(least, now) : now;
+#endif
 #ifdef __APPLE__
         if (!live.is_open()) return;
         if (checkpoint != part) { row(frame); part = checkpoint; }

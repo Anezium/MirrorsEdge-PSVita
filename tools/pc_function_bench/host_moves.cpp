@@ -57,7 +57,7 @@ std::function<void()> movement_trace(Bench& b, bool wrong) {
         const Vec3 end = vector(b, "end"), start = vector(b, "start");
         const bool up = start.x == end.x && start.y == end.y && end.z > start.z;
         const float r = b.number("radius") * (wrong && up ? .70710678f : 1.f), h = b.number("height");
-        b.loose("ret") = me_movement_trace_for_blocking(b.world, b.object("pawn"), end, start, {r, r, h}, nullptr, true);
+        b.loose("ret") = me_movement_trace_for_blocking(b.world, b.object("pawn"), end, start, {r, r, h});
     };
 }
 const pcbench::Register trace("trace_for_blocking", [](Bench& b) { return movement_trace(b, false); });
