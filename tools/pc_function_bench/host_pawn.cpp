@@ -45,10 +45,19 @@ const pcbench::Register legs("leg_matrix", [](Bench& b) {
     if (!fn) throw std::runtime_error("no UpdateLegToWorldMatrix");
     return [&b, pawn, fn] {
         int32_t yaw = int32_t(b.loose("yaw"));
-        b.vm.call(pawn, fn, reinterpret_cast<uint8_t*>(&yaw), true);
         // Our matrix starts at the component, the one of the PC at the bones: RotOrigin (0, -16384, 16384) lies between.
         auto* mesh = b.object("mesh");
         float m[4][4];
+        auto* place = mesh->props + b.world.prop_of(mesh, "LocalToWorld")->offset;
+        std::memcpy(m, place, sizeof m);
+        for (int k = 0; k < 3; ++k) {
+            const float x = m[0][k], y = m[1][k], z = m[2][k];
+            m[0][k] = z;
+            m[1][k] = 0.f - x;
+            m[2][k] = 0.f - y;
+        }
+        std::memcpy(place, m, sizeof m);
+        b.vm.call(pawn, fn, reinterpret_cast<uint8_t*>(&yaw), true);
         auto* at = mesh->props + b.world.prop_of(mesh, "LocalToLegRotatedWorld")->offset;
         std::memcpy(m, at, sizeof m);
         for (int k = 0; k < 3; ++k) {

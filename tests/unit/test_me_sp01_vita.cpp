@@ -8601,6 +8601,7 @@ struct LiftPlay {
     const LiftThrow* throws; size_t thrown;
     const LiftMan (*men)[3]; size_t ticks;
     struct Limit { float until, away[3], speed; } limits[2];  // seconds, units, units/s on average
+    int put = 0;  // the step after which the third one is put where the PC has him
 };
 
 void lift_play(const LiftPlay& play) {
@@ -8704,6 +8705,7 @@ void lift_play(const LiftPlay& play) {
             const auto at = w.get_vec(squad[n], "Location"), v = w.get_vec(squad[n], "Velocity");
             away[n] = std::max(away[n], std::hypot(at.x - man.x / 100.f, at.y - man.y / 100.f));
             speed[n] += std::fabs(std::hypot(v.x, v.y) - man.speed / 10.f);
+            if (n == 2 && i == play.put) w.set_vec(squad[n], "Location", {man.x / 100.f, man.y / 100.f, at.z});
         }
     }
 }
@@ -8711,7 +8713,10 @@ void lift_play(const LiftPlay& play) {
 #define LIFT_PLAY(id) #id, lift_way_##id, std::size(lift_way_##id), lift_throws_##id, std::size(lift_throws_##id), \
                       lift_men_##id, std::size(lift_men_##id)
 TEST(me_flight_lift_policemen_run_as_on_the_pc_first_play) {
-    lift_play({LIFT_PLAY(t0157), {{6.3f, {1.f, 1.5f, 3.5f}, 2.f}, {0.f, {}, 0.f}}});
+    // The second and the third one push each other from step 144 on, and .02 of a unit between ours and the PC grows to 1.6.
+    // At step 179 they touch again, where less than that decides whether the third one steps aside or slides: he starts that
+    // touch from the place of the PC.
+    lift_play({LIFT_PLAY(t0157), {{6.3f, {1.f, 1.5f, 2.f}, 1.f}, {0.f, {}, 0.f}}, 175});
 }
 TEST(me_flight_lift_policemen_run_as_on_the_pc_second_play) {
     // The third one leaves his last place some ticks later than on the PC, at 4.6 s.
@@ -9049,7 +9054,7 @@ TEST(me_flight_plaza_policemen_start_and_stop_as_on_the_pc) {
         for (const auto& c : seen[n]) std::printf(" %d m%d (%.2f %.2f)", c.tick, c.move, double(c.at.x), double(c.at.y));
         std::printf("\n");
     }
-    struct Seen { size_t bot, change; int tick, move; float x, y, near; int late; float side = 0; };
+    struct Seen { size_t bot, change; int tick, move; float x, y, near; int late; };
     static const Seen pc[] = {
         {0, 1, 12, 43, 4884.82f, 63343.12f, .1f, 0}, {0, 2, 43, 1, 5018.56f, 63348.56f, .1f, 0},
         {1, 1, 40, 43, 4475.00f, 63451.00f, .1f, 0}, {1, 2, 71, 1, 4575.59f, 63539.30f, .1f, 0},
@@ -9059,12 +9064,10 @@ TEST(me_flight_plaza_policemen_start_and_stop_as_on_the_pc) {
         // him. His way and his stop are the same in ten recordings of ten seeds.
         {0, 3, 95, 41, 5884.91f, 63360.66f, .1f, 0}, {0, 4, 126, 1, 6009.85f, 63356.91f, .3f, 0},
         // The second one meets the third on the stairs and passes beside him
-        // without losing a tick (01239730). At the contact the PC slips past one
-        // tick before ours: -0.056 against a limit of -0.1 (00D33A7D), where a
-        // rounding of his place is worth 0.08. That puts him 12 units aside. A second contact of the same kind follows at
-        // the foot of the stairs: he slides along the tangent, and .04 of a unit in his place decides whether he touches
-        // the other one again and loses seven ticks. With the cylinders to the bit he does.
-        {1, 4, 186, 1, 6004.10f, 63559.41f, 4.f, 7, 12.f}};
+        // without losing a tick (01239730). He reaches that contact on the right spot only when the clip carries him
+        // from the place that his body had before he turned (012ba830). The place is that of five seeds with her at the
+        // checkpoint, 158 ticks after the first man came.
+        {1, 4, 186, 1, 6003.36f, 63549.17f, .1f, 0}};
     for (const auto& c : pc) {
         const bool there = c.bot < seen.size() && c.change < seen[c.bot].size();
         CHECK(there);
@@ -9073,7 +9076,7 @@ TEST(me_flight_plaza_policemen_start_and_stop_as_on_the_pc) {
         CHECK_EQ(got.move, c.move);
         CHECK(std::abs(got.tick - c.tick) <= c.late);
         CHECK_NEAR(got.at.x, c.x, c.near);
-        CHECK_NEAR(got.at.y, c.y, c.near + c.side);
+        CHECK_NEAR(got.at.y, c.y, c.near);
     }
     // The third one must stop at the top of the stairs. The clip would end
     // over the drop, so he freezes where he is (TdMove_BotStop.WillFallDown).

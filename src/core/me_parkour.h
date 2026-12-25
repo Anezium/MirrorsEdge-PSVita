@@ -143,6 +143,10 @@ private:
     bool shoulders_swapped_ = false, sticks_swapped_ = false;
 };
 
+// The LocalToWorld of a pawn's body, which is renewed after the tick of the body and not when the pawn turns. It starts at the
+// component: the turn of the rig (RotOrigin), which the PC has in it, is left out.
+void me_place_body(World& world, Object* pawn, Object* mesh);
+void me_body_place(World& world, Object* pawn, Object* mesh, float (&out)[4][4]);
 // What ATdPawn (012baa50) sets on a clip after a slot has started it.
 void me_set_custom_anim_options(World& world, Object* slot, Object* sequence, bool root_motion, bool root_rotation);
 void register_me_parkour_natives(World& world, Vm& vm);
