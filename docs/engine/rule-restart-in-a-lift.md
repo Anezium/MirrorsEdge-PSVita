@@ -79,6 +79,9 @@ Unit tests, all with slow levels: `me_flight_lift_lets_go_after_a_restart_on_its
 Routes without a death, seeds 1 to 5: the same rows as before.
 
 ## Limits and reuse
+
+- `ME_ROUTE_BREAK="d2350"` of `me_auto_player` makes a death (`r2350` a restart) before that tick in any route, `h0` names
+  the ticks in which a script holds her, and `tools/world_after_break.py` compares the worlds after the new start.
 - The player waits at the restart instead of in the lift: at most 1,264 ticks, 42 s with the simulated loading times, when
   she dies at the start of the second lift. The lift itself holds her for 54 s there. Not measured on the console.
 - The menu still leaves the restart out while a lift holds the player. That is no longer needed.
