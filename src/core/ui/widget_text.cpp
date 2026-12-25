@@ -529,6 +529,38 @@ void draw_text(const TextMetrics& m, float x, float y, std::u16string_view text,
     }
 }
 
+void paragraph(const Font& font, float height, float y, float width, std::u16string_view text, std::vector<ParagraphLine>& out) {
+    const int block = font.block(height);
+    const float scale = float(font.scale(height));
+    for (size_t first = 0; first < text.size();) {
+        size_t i = first, end = 0;  // `end`: the last place to break
+        bool space = false;         // one was at a space: the ones inside a word do not count any more
+        float w = 0.f, tall = 0.f, down = 0.f;
+        for (char16_t c = text[i]; c && c != u'\n';) {
+            float high = 0.f;
+            if (const auto* found = font.find(c, block)) {
+                w = float(found->w) * scale + w;
+                high = float(font.tallest[size_t(block / font.count)]);
+            }
+            const char16_t next = at(text, i + 1);
+            if (next != u' ' && next != u'\t') w = with_pair(font, block, c, next, scale, float(font.kerning) * scale + w);
+            tall = larger(tall, high * scale);
+            if (w > width) break;
+            c = at(text, ++i);
+            const bool here = c == u' ' || c == u'\n' || !c;
+            if (here || !space) {
+                end = i, down = tall;
+                space = space || here;
+            }
+            if (c == u'\n' && at(text, i + 1) == c) down *= 2.f;
+        }
+        if (end <= first) return;  // the PC stops here too: a new line in front, or a character wider than all
+        out.push_back({first, end - first, y});
+        y = down + y;
+        for (first = end; first < text.size() && (text[first] == u' ' || text[first] == u'\n');) ++first;
+    }
+}
+
 namespace {
 float clamped(const StringPlace& p, float top, float h) {
     if (p.clamp == 0.f) return h;
