@@ -1963,6 +1963,9 @@ TEST(me_gate_that_shuts_around_her_lets_her_out_like_the_pc) {
             return hr::line_check(pc, v(from), v({from.x + move.x, from.y + move.y, from.z + move.z}), v(body));
         };
         const float x = (lo.x + hi.x) * .5f, z = lo.z + 92;
+        // Her own move leaves out the faces that look along it (GeometryCollisionWorld::sweep_cylinder). The traces of
+        // the scripts do not. The PC has one answer for both.
+        for (const bool her_move : {true, false}) {
         int ways = 0, closed = 0, stops = 0, open = 0, unmarked = 0, stands = 0, missed = 0;
         for (float y = lo.y - 60; y <= hi.y + 60; y += 1.7f)
             for (int turn = 0; turn < 360; turn += 14)
@@ -1970,7 +1973,7 @@ TEST(me_gate_that_shuts_around_her_lets_her_out_like_the_pc) {
                     const float yaw = turn * .0174533f;
                     const Vec3 at{x, y, z}, move{std::sin(yaw) * step, std::cos(yaw) * step, 0};
                     const auto want = reference(at, move);
-                    const auto hit = level.line_trace(at, {at.x + move.x, at.y + move.y, at.z}, body, nullptr, -2.f, false,
+                    const auto hit = level.line_trace(at, {at.x + move.x, at.y + move.y, at.z}, body, nullptr, -2.f, her_move,
                                                       SweepContact::Blocking, &move);
                     if (want.kind == hr::Hit::Miss) {
                         ++ways;
@@ -1992,20 +1995,21 @@ TEST(me_gate_that_shuts_around_her_lets_her_out_like_the_pc) {
             Vec3 at{x, (lo.y + hi.y) * .5f + 1 + late, z};
             const Vec3 move{0, 24, 0};
             for (int tick = 0; tick < 6; ++tick) {
-                const auto hit = level.line_trace(at, {at.x, at.y + 24, at.z}, body, nullptr, -2.f, false, SweepContact::Blocking, &move);
+                const auto hit = level.line_trace(at, {at.x, at.y + 24, at.z}, body, nullptr, -2.f, her_move, SweepContact::Blocking, &move);
                 if (hit.hit) break;
                 at.y += 24;
             }
             held += at.y < hi.y + 30;
         }
-        std::printf("    %s y %g..%g: %d of %d ways out closed, %d of %d stops wrong, %d not marked, stands unseen %d of %d, held %d of 24\n",
-                    gate->path().c_str(), lo.y, hi.y, closed, ways, open, stops, unmarked, missed, stands, held);
+        std::printf("    %s y %g..%g, %s: %d of %d ways out closed, %d of %d stops wrong, %d not marked, stands unseen %d of %d, held %d of 24\n",
+                    gate->path().c_str(), lo.y, hi.y, her_move ? "her move" : "a trace", closed, ways, open, stops, unmarked, missed, stands, held);
         CHECK(ways > 500 && stops > 500);
         CHECK_EQ(closed, 0);
         CHECK_EQ(open, 0);
         CHECK_EQ(unmarked, 0);
         CHECK_EQ(missed, 0);
         CHECK_EQ(held, 0);
+        }
     }
     CHECK_EQ(gates, 2);
 }
