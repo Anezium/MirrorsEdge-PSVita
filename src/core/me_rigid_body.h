@@ -146,6 +146,7 @@ private:
         std::vector<Vec3> bars;  // points of its long faces that lie on a narrow thing, from its middle and in its axes
         Vec3 looked_from{};
         Quat looked_turn{};
+        float ahead = 0;  // how much farther than usual it looked, for the way of one tick
         int looks = 0;  // how many more steps may use them
         // The speeds of the last two scenes, in world units, as the actor read them (0x00ea3980). A contact asks the older one.
         Vec3 last{}, before{};
@@ -191,6 +192,9 @@ private:
     void wake_by_movers(World& world);
     Entry* mover(World& world, Object* actor);
     void near_movers(World& world, float dt);
+    void know_actors(World& world);
+    std::vector<Object*> props_, movers_;
+    int known_ = 0;  // ticks until the two lists are made again
     void join(World& world, Object* component, Entry& entry);
     void gather(World& world, Object* component, Entry& entry, float dt);
     void meet(Member& one, Member& other, float h);

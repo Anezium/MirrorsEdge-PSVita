@@ -22,6 +22,7 @@
 
 namespace amr {
 bool loose_old = std::getenv("ME_LOOSE_NEW") == nullptr;
+static const Vec3 kMiddle{};  // the point of a body that stands for its middle
 bool loose_rays_slow = std::getenv("ME_LOOSE_RAYS_SLOW") != nullptr;
 
 namespace {
@@ -276,7 +277,7 @@ void MeRigidBodies::Body::begin(float gravity, float dt, std::vector<Plane>& pla
         plane.pushed = 0;
         float deepest = 0;
         const float middle = dot(sub(position, plane.at), plane.normal);
-        const bool passes = !plane.arm && middle + dot(sub(velocity, plane.speed), plane.normal) * dt < 0;  // the PC could go through
+        const bool passes = (!plane.arm || plane.arm == &kMiddle) && middle + dot(sub(velocity, plane.speed), plane.normal) * dt < 0;  // the PC could go through
         const auto meet = [&](Vec3 arm) {
             const float depth = -(middle + dot(arm, plane.normal));
             if ((depth <= -plane.skin && !passes) || count == Work::kContacts) return;
@@ -432,6 +433,9 @@ void MeRigidBodies::remove(const Object* actor) {
 void MeRigidBodies::remove(const ObjectSet& unloaded) {
     moved_.clear();
     fixed_.clear();
+    props_.clear();
+    movers_.clear();
+    known_ = 0;
     near_ = 0;
     for (auto& [component, entry] : bodies_) entry.looks = 0, entry.walls.clear();
     const auto gone = [&](Object* component) {
@@ -690,10 +694,12 @@ void MeRigidBodies::touch(Member& member, float h) {
             const float far = body.reach + kAhead;
             return std::fabs(d.x) < m.half.x + far && std::fabs(d.y) < m.half.y + far && std::fabs(d.z) < m.half.z + far;
         };
-        if (way > .5f * kAhead || std::any_of(moved_.begin(), moved_.end(), close)) entry.looks = 0;
+        if (way > .5f * kAhead + .75f * entry.ahead || std::any_of(moved_.begin(), moved_.end(), close)) entry.looks = 0;
     }
     if (entry.looks <= 0 || loose_rays_slow) {
         entry.looks = kLooks;
+        // As far as its points can go in this tick, so that the second step of the tick needs no look of its own.
+        entry.ahead = loose_rays_slow ? 0.f : (length(body.velocity) + length(body.angular) * body.reach) * tick_seconds_;
         entry.looked_from = body.position;
         entry.looked_turn = body.rotation;
         entry.walls.clear();
@@ -704,7 +710,7 @@ void MeRigidBodies::touch(Member& member, float h) {
             const float far = length(arm);
             if (!(far > 0)) continue;
             ++rays_;
-            if (!me_trace::body_ray(entry.actor, member.component, from, add(from, mul(arm, kUnits * (1.f + kAhead / far))), hit, &member.filter, member.batch)) continue;
+            if (!me_trace::body_ray(entry.actor, member.component, from, add(from, mul(arm, kUnits * (1.f + (kAhead + entry.ahead) / far))), hit, &member.filter, member.batch)) continue;
             if (dot(hit.normal, arm) > 0) hit.normal = mul(hit.normal, -1);
             const bool hull = hit.source == CollisionSource::Convex || hit.source == CollisionSource::Box;
             entry.walls.push_back({mul(hit.location, 1.f / kUnits), hit.normal, i, hull ? kSkin : 0.f, hit.actor, hit.component});
@@ -727,8 +733,7 @@ void MeRigidBodies::touch(Member& member, float h) {
     ++rays_;
     const Vec3 from = mul(body.position, kUnits), way = mul(body.velocity, 1.5f * h);
     if (!me_trace::body_ray(entry.actor, member.component, from, add(from, mul(way, kUnits)), hit, &member.filter, member.batch)) return;
-    static const Vec3 middle{};
-    member.planes.push_back({mul(hit.location, 1.f / kUnits), dot(hit.normal, way) > 0 ? mul(hit.normal, -1) : hit.normal, &middle, kSkin, hit.actor, hit.component});
+    member.planes.push_back({mul(hit.location, 1.f / kUnits), dot(hit.normal, way) > 0 ? mul(hit.normal, -1) : hit.normal, &kMiddle, kSkin, hit.actor, hit.component});
 }
 
 // The surfaces of the level that a body can meet in this step.
@@ -765,10 +770,23 @@ void MeRigidBodies::look_ahead(Member& member, float h) {
     if (speed > .1f) ray(mul(body.velocity, 1.f / speed), 3.f * body.reach + speed * h);
 }
 
+// The loose props and the movers of the level. The walk over all actors is not made in each tick: a new one is known two
+// seconds later, and one that something makes in play has its own body at once.
+void MeRigidBodies::know_actors(World& w) {
+    if (known_ > 0 && !loose_rays_slow) { --known_; return; }
+    known_ = 60;
+    const auto all = [&](const char* name, std::vector<Object*>& list) {
+        list.clear();
+        const auto* kind = w.linker().find_class(name);
+        size_t cursor = 0;
+        while (auto* actor = kind ? w.next_actor_of_class(kind, &cursor) : nullptr) list.push_back(actor);
+    };
+    all("Engine.KActor", props_);
+    all("Engine.InterpActor", movers_);
+}
+
 // On the PC every loose prop has its body from the start. Ours gets it when a body that is awake comes near.
 void MeRigidBodies::near_props(World& w, float dt) {
-    const auto* prop = w.linker().find_class("Engine.KActor");
-    if (!prop) return;
     std::vector<std::pair<Vec3, float>> about;
     for (auto* component : awake_)
         if (const auto it = bodies_.find(component); it != bodies_.end() && !it->second.body.asleep) {
@@ -777,9 +795,8 @@ void MeRigidBodies::near_props(World& w, float dt) {
             about.push_back({mul(body.position, kUnits), (body.reach + length(body.velocity) * dt) * kUnits + kFar});
         }
     if (about.empty()) return;
-    size_t cursor = 0;
-    while (auto* actor = w.next_actor_of_class(prop, &cursor)) {
-        if (w.get_byte(actor, "Physics") != 10) continue;
+    for (auto* actor : props_) {
+        if (!w.is_live(actor) || w.get_byte(actor, "Physics") != 10) continue;
         const Vec3 at = w.get_vec(actor, "Location");
         if (std::none_of(about.begin(), about.end(), [&](const auto& a) { const Vec3 d = sub(at, a.first); return dot(d, d) < a.second * a.second; })) continue;
         auto* component = w.get_object(actor, "StaticMeshComponent");
@@ -846,14 +863,25 @@ MeRigidBodies::Entry* MeRigidBodies::mover(World& w, Object* actor) {
 // The movers that a body which is awake can touch in this tick.
 void MeRigidBodies::near_movers(World& w, float dt) {
     near_ = 0;
-    const auto* kind = w.linker().find_class("Engine.InterpActor");
-    if (!kind) return;
-    size_t cursor = 0;
-    while (auto* actor = w.next_actor_of_class(kind, &cursor)) {
+    Object* next = nullptr;  // the nearest one whose shapes were not read yet: one in a tick, and until then the rays meet it
+    float nearest = 1.e30f;
+    const auto add_wall = [&](Object* actor) {
+        auto* entry = mover(w, actor);
+        if (!entry || !entry->exact) return;
+        if (near_ == walls_.size()) walls_.push_back(std::make_unique<Member>());
+        auto& m = *walls_[near_++];
+        m.component = w.get_object(actor, "StaticMeshComponent");
+        m.entry = entry;
+        m.channels = channels_of(w, m.component);
+        m.work.pushed = m.work.twisted = {};
+    };
+    for (auto* actor : movers_) {
+        if (!w.is_live(actor)) continue;
         const Vec3 at = mul(w.get_vec(actor, "Location"), 1.f / kUnits);
         const auto known = fixed_.find(actor);
         // One that was not read yet can stand this far from its place.
-        const float wide = known != fixed_.end() && known->second.mesh ? known->second.body.reach + length(known->second.body.center) : 20.f;
+        const bool read = known != fixed_.end() && known->second.mesh;
+        const float wide = read ? known->second.body.reach + length(known->second.body.center) : 20.f;
         bool close = false;
         for (auto* component : awake_) {
             const auto it = bodies_.find(component);
@@ -861,17 +889,17 @@ void MeRigidBodies::near_movers(World& w, float dt) {
             const auto& body = it->second.body;
             const Vec3 d = sub(at, body.position);
             const float far = wide + body.reach + length(body.velocity) * dt + kAhead;
-            if (dot(d, d) < far * far) close = true;
+            if (!(dot(d, d) < far * far)) continue;
+            close = true;
+            if (read || dot(d, d) >= nearest) continue;
+            auto* its = w.get_object(actor, "StaticMeshComponent");
+            if (!its || !w.get_bool(its, "BlockRigidBody")) continue;
+            nearest = dot(d, d);
+            next = actor;
         }
-        auto* entry = close ? mover(w, actor) : nullptr;
-        if (!entry || !entry->exact) continue;
-        if (near_ == walls_.size()) walls_.push_back(std::make_unique<Member>());
-        auto& m = *walls_[near_++];
-        m.component = w.get_object(actor, "StaticMeshComponent");
-        m.entry = entry;
-        m.channels = channels_of(w, m.component);
-        m.work.pushed = m.work.twisted = {};
+        if (close && read) add_wall(actor);
     }
+    if (next) add_wall(next);
 }
 
 void MeRigidBodies::moved(Object* actor, Vec3 at, const Rot3& rotation) {
@@ -1195,12 +1223,16 @@ void MeRigidBodies::step_all(World& w, float dt) {
     if (!(dt > 0)) return;
     tick_seconds_ = dt;
     if (!moved_.empty()) wake_by_movers(w);
-    if (awake_.empty()) return moved_.clear();
+    if (awake_.empty()) {
+        known_ = 0;
+        return moved_.clear();
+    }
     dt = std::min(dt, .3333f);
     const int steps = std::clamp(int(std::ceil(dt / kStep)), 1, 5);
     ++tick_;
     near_ = 0;
     if (!loose_old) {
+        know_actors(w);
         near_props(w, dt);
         near_movers(w, dt);
     }
