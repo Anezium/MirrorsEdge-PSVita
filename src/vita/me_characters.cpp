@@ -306,7 +306,6 @@ bool MeCharacters::capture(World& w) {
     // pair available for the skin workers while the draw is hidden.
     first_person_visible_ = false;
     lit_ = false;
-    if (w.vm().me_state) w.vm().me_state->character_lights.tick(w, w.time());
     player_shade_ = player_shade(w, component);
     const auto light = [&](Object* actor, Object* body, const Vec3& at) {
         if (rooftop_light) return;

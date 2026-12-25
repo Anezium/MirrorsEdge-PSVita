@@ -1454,7 +1454,6 @@ void Sp01VitaCharacters::capture_light(World& w, Object* arms) {
     if (rooftop_light || !w.vm().me_state) return;
     auto& lights = w.vm().me_state->character_lights;
     const double now = w.time();
-    lights.tick(w, now);
     const auto light = [&](size_t slot, Object* actor, Object* component, const Vec3& at, bool visible = true) {
         const auto& lit = lights.sample(w, actor, component, at, now, visible);
         if (visible) shades_[slot] = {true, character_shade(lit.direct, lit.bounce, lit.glow)};

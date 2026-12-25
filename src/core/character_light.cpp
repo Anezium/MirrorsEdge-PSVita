@@ -17,9 +17,7 @@ constexpr float kPi = 3.14159265358979f;
 // too, but here a guard beside another would switch his lamp off by the size of a whole box.
 constexpr uint32_t kRay = 0x2396;
 constexpr float kFarLight = 100000.f;  // TraceDistance
-// The pieces of a ray end here: the sun is far, and a whole ray to it took .3 ms of a tick. What is in the way is mostly near.
-constexpr float kPieces[] = {1500.f, 6000.f, 24000.f};
-// In one tick, over everybody: pieces of rays for the lamps that stand, and as many for those that ride.
+// In one tick, over everybody: rays for the lamps that stand, and as many for those that ride.
 constexpr int kRays = 1;
 // The PC does not sum again for somebody who has not moved. Here his rays keep, but a door may have opened.
 constexpr float kStep = 10.f;
@@ -42,21 +40,6 @@ bool in_the_way(const Object* source, const Object* lamp, const Vec3& at, const 
     query.filter = &filter;
     const auto memory = reinterpret_cast<uintptr_t>(source)*31 + reinterpret_cast<uintptr_t>(lamp);
     return geometry->ray_blocked(at, end, &query, reinterpret_cast<const Object*>(memory), RayPurpose::Light);
-}
-
-int pieces(float length) {
-    int n = 1;
-    for (float end : kPieces) n += length > end;
-    return n;
-}
-
-// Piece `i` of the ray, 0 at the body.
-bool piece_in_the_way(const Object* source, const Object* lamp, const Vec3& at, const Vec3& end, float length, int i, int of) {
-    const auto along = [&](float d) {
-        const float t = d/length;
-        return Vec3{at.x + (end.x-at.x)*t, at.y + (end.y-at.y)*t, at.z + (end.z-at.z)*t};
-    };
-    return in_the_way(source, lamp, i ? along(kPieces[i-1]) : at, i+1 < of ? along(kPieces[i]) : end);
 }
 
 float linear(uint8_t code) {
@@ -270,8 +253,9 @@ void CharacterLights::actor_listed(World& w, Object* actor) {
     l.outer = std::cos(outer*kPi/180);
     l.inner = std::cos(inner*kPi/180);
     place(w, l);
-    (l.dynamic ? riding_ : standing_).push_back(uint32_t(lights_.size()));
     lights_.push_back(l);
+    if (l.dynamic) riding_.push_back(uint32_t(lights_.size()-1));
+    else stand(uint32_t(lights_.size()-1));
 }
 
 void CharacterLights::actor_unlisted(const Object* actor) {
@@ -282,10 +266,42 @@ void CharacterLights::actor_unlisted(const Object* actor) {
     again();
 }
 
+void CharacterLights::stand(uint32_t light) {
+    const auto& l = lights_[light];
+    standing_.push_back(light);
+    reach_.x.push_back(l.at.x);
+    reach_.y.push_back(l.at.y);
+    reach_.z.push_back(l.at.z);
+    const bool near = !l.changes && (l.kind == Light::Kind::Point || l.kind == Light::Kind::Spot);
+    reach_.square.push_back(near ? l.radius*l.radius : INFINITY);
+}
+
+// Hundreds of lamps are loaded and a few are near: eight at a time, with the numbers of the test in gather().
+size_t CharacterLights::next_in_reach(const Vec3& at, size_t i) const {
+    const size_t n = standing_.size();
+    const auto near = [&](size_t k) {
+        const float x = reach_.x[k]-at.x, y = reach_.y[k]-at.y, z = reach_.z[k]-at.z;
+        return x*x + y*y + z*z < reach_.square[k];
+    };
+    while (i < n) {
+        if (i + 8 <= n) {
+            uint32_t any = 0;
+            for (size_t k = i; k < i + 8; ++k) any |= uint32_t(near(k));
+            if (!any) { i += 8; continue; }
+        }
+        for (const size_t end = std::min(n, i + 8); i < end; ++i) if (near(i)) return i;
+    }
+    return n;
+}
+
 void CharacterLights::again() {
     standing_.clear();
     riding_.clear();
-    for (size_t i = 0; i < lights_.size(); ++i) (lights_[i].dynamic ? riding_ : standing_).push_back(uint32_t(i));
+    reach_ = {};
+    for (size_t i = 0; i < lights_.size(); ++i) {
+        if (lights_[i].dynamic) riding_.push_back(uint32_t(i));
+        else stand(uint32_t(i));
+    }
     for (auto& s : states_) {  // the places in the list have changed
         s.building = false;
         s.answers.clear();
@@ -339,6 +355,7 @@ bool CharacterLights::gather(World& w, const Object* source, const Vec3& at, con
                              LightSphere& out, size_t& from_light, int* rays, State* state, std::vector<Part>* parts) {
     const auto& order = dynamic ? riding_ : standing_;
     for (; from_light < order.size(); ++from_light) {
+        if (!dynamic && (from_light = next_in_reach(at, from_light)) >= order.size()) break;
         auto& l = lights_[order[from_light]];
         if (!((s.environment ? l.channels : l.plain) & s.channels)) continue;
         // Once a tick for everybody; a sum out of turn asks again.
@@ -379,7 +396,7 @@ bool CharacterLights::gather(World& w, const Object* source, const Vec3& at, con
             if ((color[0]+color[1]+color[2])*gain <= 0) continue;
             if (l.shadows) {
                 Answer* a = nullptr;
-                bool ask = true, whole = true;
+                bool ask = true;
                 if (state) {
                     for (auto& x : state->answers) if (x.lamp == l.component) a = &x;
                     if (a) {
@@ -388,35 +405,15 @@ bool CharacterLights::gather(World& w, const Object* source, const Vec3& at, con
                         ask = age < 0 || (dynamic ? age >= kRiding : age >= kStanding || dot(d, d) > kStep*kStep);
                         if (dynamic && age < kRidingAtMost && rays && *rays <= 0) ask = false;
                     }
-                    // A lamp that rides keeps its old answer while the new one is made. The others wait.
-                    whole = !rays || (dynamic && (!a || now_ - a->when >= kRidingAtMost));
                     if (ask && !dynamic && rays && *rays <= 0) return false;  // goes on here in the next tick
                     if (!a) a = &state->answers.emplace_back(Answer{l.component, {}, -kKept, false});
                 }
                 bool dark = a && a->dark;
                 if (ask) {
-                    const float length = l.kind == Light::Kind::Directional ? kFarLight
-                        : std::sqrt((end.x-at.x)*(end.x-at.x) + (end.y-at.y)*(end.y-at.y) + (end.z-at.z)*(end.z-at.z));
-                    const int of = pieces(length);
-                    int done = whole || !a ? 0 : a->done;
-                    const int wall = a && a->wall < of ? a->wall : 0;
-                    bool blocked = false, over = false;
-                    int piece = 0;
-                    while (!blocked && done < of && !over) {
-                        ++counts.rays;
-                        if (rays) --*rays;
-                        piece = done == 0 ? wall : done <= wall ? done-1 : done;
-                        blocked = piece_in_the_way(source, l.component, at, end, length, piece, of);
-                        ++done;
-                        over = !whole && *rays <= 0;
-                    }
-                    if (blocked || done >= of) {
-                        dark = blocked;
-                        if (a) *a = {l.component, at, now_, dark, 0, uint8_t(blocked ? piece : wall)};
-                    } else {
-                        a->done = uint8_t(done);
-                        if (!dynamic) return false;
-                    }
+                    ++counts.rays;
+                    if (rays) --*rays;
+                    dark = in_the_way(source, l.component, at, end);
+                    if (a) *a = {l.component, at, now_, dark};
                 }
                 if (dark) { ++counts.near; continue; }
             }
@@ -446,7 +443,6 @@ void CharacterLights::start(World& w, State& s, Object* mesh, const Vec3& at) {
     s.light = 0;
     s.building = true;
     s.from = at;
-    for (auto& x : s.answers) x.done = 0;  // half a ray from another place
 }
 
 void CharacterLights::finish(State& s, double now) {
@@ -471,7 +467,7 @@ const CharacterLights::Lit* CharacterLights::known(const Object* key) const {
 }
 
 void CharacterLights::tick(World& w, double now) {
-    if (!ready_) scan(w);
+    if (states_.empty()) return;  // nobody has asked: the light is off
     states_.erase(std::remove_if(states_.begin(), states_.end(), [&](const State& s) { return s.before < now - kKept || s.before > now; }),
                   states_.end());
     // One budget for everybody: a sum may take some ticks, and who waits longest goes first.

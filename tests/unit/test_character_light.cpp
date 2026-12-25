@@ -230,6 +230,66 @@ TEST(character_light_follows_the_lamps_of_a_level) {
     CHECK(moved > 0);
 }
 
+// The table of places and radii that skips far lamps leaves out none that is near, in the order of the list.
+TEST(character_light_leaves_out_no_near_lamp) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    const std::vector<std::string> maps{"Subway_Train_Spt", "Boat_Deck_Spt", "Escape_Off_Lgts"};
+    for (const auto& name : maps) if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/" + name + ".upk")) {
+        amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN with %s", name.c_str());
+        return;
+    }
+    Level level(maps, data, plain);
+    auto& w = *level.world;
+    auto& lights = level.state.character_lights;
+    CharacterLights::Settings all;
+    all.channels = ~0u;
+    all.environment = true;
+    // None of these levels has a lamp that stands and that a scene may change: every tenth becomes one.
+    int n = 0;
+    for (auto* o : level.rt.linker.objects())
+        if (o && o->props && o->cls && apt::is_a(o, "PointLight") && w.get_bool(o, "bStatic") && n++ % 10 == 0) {
+            w.set_bool(o, "bStatic", false);
+            w.set_bool(o, "bNoDelete", true);
+            w.set_bool(o, "bMovable", false);
+        }
+    (void)lights.sum(w, nullptr, {}, all, false);
+    using Kind = CharacterLights::Light::Kind;
+    size_t places = 0, near = 0, wrong = 0;
+    const auto compare = [&] {
+        const auto rows = lights.lights();
+        for (const auto& centre : rows) {
+            if (centre.kind != Kind::Point) continue;
+            for (const float share : {0.f, .5f, .9999f, 1.0001f}) {
+                const Vec3 at{centre.at.x + centre.radius*share, centre.at.y, centre.at.z};
+                std::vector<const Object*> want, got;
+                for (const auto& l : lights.lights()) {
+                    if (l.kind != Kind::Point || l.dynamic || !l.channels || !w.get_bool(l.component, "bEnabled") ||
+                        w.get_float(l.component, "Brightness") <= 0) continue;
+                    const Vec3 d{l.at.x-at.x, l.at.y-at.y, l.at.z-at.z};
+                    const float radius = w.get_float(l.component, "Radius");
+                    if (dot(d, d) < radius*radius) want.push_back(l.component);
+                }
+                std::vector<CharacterLights::Part> parts;
+                (void)lights.sum(w, nullptr, at, all, false, &parts);
+                for (const auto& p : parts) if (p.light->kind == Kind::Point) got.push_back(p.light->component);
+                ++places, near += want.size(), wrong += got != want;
+            }
+        }
+    };
+    compare();
+    // A lamp that a scene may change grows after the table was made, and another one goes away.
+    const auto rows = lights.lights();
+    int grown = 0;
+    for (const auto& l : rows) if (l.kind == Kind::Point && l.changes && !l.dynamic) write(l.component, "Radius", 5000.f), ++grown;
+    CHECK(grown > 5);
+    for (const auto& l : rows) if (l.kind == Kind::Point && !l.changes) { lights.actor_unlisted(l.actor); break; }
+    CHECK_EQ(lights.lights().size() + 1, rows.size());
+    compare();
+    std::printf("    %zu lamps, %zu places, %zu near lamps\n", rows.size(), places, near);
+    CHECK_EQ(wrong, size_t(0));
+    CHECK(near > places);
+}
+
 // Twelve people at once: no tick asks for more rays than its share, and in the end each has the light of the whole sum.
 TEST(character_light_spreads_its_rays_over_the_ticks) {
     const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
@@ -335,8 +395,8 @@ struct InTheWorld {
 };
 }  // namespace
 
-// The ray to the sun is asked in pieces, one in a tick. Whatever is in the way is found at any distance, and no part is left out.
-TEST(character_light_asks_a_long_ray_in_pieces) {
+// Whatever is in the way of the sun is found at any distance, with one ray in a tick.
+TEST(character_light_finds_what_is_in_the_way) {
     const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
     const std::string map = "Edge_Ext_Lgts";
     if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/" + map + ".upk")) {
@@ -386,16 +446,14 @@ TEST(character_light_asks_a_long_ray_in_pieces) {
     };
     const auto open = [&] { ball.radius = 0; return lights.sum(w, who, at, settings, false); }();
     (void)play(5);
-    // Free: the pieces lie end to end from the body to the far end.
+    // Free: each ray goes from the body to the far end.
     ball.asked.clear();
     (void)play(90);
-    std::vector<std::pair<float, float>> parts;
-    for (const auto& [a, b] : ball.asked)
-        parts.push_back({dot({a.x-at.x, a.y-at.y, a.z-at.z}, up), dot({b.x-at.x, b.y-at.y, b.z-at.z}, up)});
-    std::sort(parts.begin(), parts.end());
-    float reached = 0;
-    for (const auto& [a, b] : parts) if (a <= reached + .1f) reached = std::max(reached, b);
-    CHECK(reached > 99999.f);
+    CHECK(!ball.asked.empty());
+    for (const auto& [a, b] : ball.asked) {
+        CHECK(std::abs(dot({a.x-at.x, a.y-at.y, a.z-at.z}, up)) < .1f);
+        CHECK(dot({b.x-at.x, b.y-at.y, b.z-at.z}, up) > 99999.f);
+    }
     CHECK(away(play(1), open) < 1e-5f);
     // A thing at any distance, one after the other, and gone in between.
     for (const float d : {60.f, 1000.f, 1490.f, 1510.f, 4000.f, 5990.f, 6010.f, 15000.f, 30000.f, 90000.f, 800.f}) {
@@ -403,10 +461,6 @@ TEST(character_light_asks_a_long_ray_in_pieces) {
         const auto dark = lights.sum(w, who, at, settings, false);
         CHECK(away(dark, open) > .1f);
         CHECK(away(play(90), dark) < 1e-5f);
-        // While it stays there, one piece is enough for an answer.
-        ball.asked.clear();
-        (void)play(90);
-        CHECK(ball.asked.size() <= 2);
         ball.radius = 0;
         CHECK(away(play(90), open) < 1e-5f);
     }

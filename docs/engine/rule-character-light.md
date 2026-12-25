@@ -3,7 +3,7 @@ title: Light people with the lamps of the levels around them
 kind: rule
 scope: engine
 status: proposed
-commits: [65028481, 5c9aa2b7, 0bbae5d6, c17fbdd3, a5d07aff, 31bd026f5, 07b6e29ae]
+commits: [65028481, 5c9aa2b7, 0bbae5d6, c17fbdd3, a5d07aff, 31bd026f5, 07b6e29ae, 56722e642]
 files: [src/core/character_light.h, src/core/character_light.cpp, src/core/level_collision.cpp, src/vita/npc_light.cpp, src/vita/me_sp01_vita.cpp, src/vita/me_characters.cpp, src/vita/render.cpp, shaders/tex_char_v.cg, tests/unit/test_character_light.cpp]
 games: [Mirror's Edge]
 ---
@@ -33,11 +33,15 @@ the lamps are objects of the levels already, so a scene that switches, fades, co
 The vertex program shows `ambient + lamp * max(floor, n.direction)`. The rest of the light gives its mean to `ambient`
 and its slope along the lamp to `lamp`. With `floor` -1 the same program shows the constant light of before.
 
-A ray outdoors is long and dear. So:
+Most of the price is not the length of a ray. A free ray of 400 units cost as much as one of 76,000 (.2 to .3 ms on the
+Vita, computed from instructions), because outside of `World::tick` each query reads every mover of the level again. So:
 
-- one piece of a ray in a tick for the lamps that stand, over everybody, and one for those that ride. The pieces of a ray
-  end at 1,500, 6,000 and 24,000 units and at the lamp. What was in the way last is asked first. A sum may take some
-  ticks, and who waits longest goes first
+- the rays are asked at the end of `World::tick`, where the list of the movers that the queries of the tick made still
+  holds. A free ray fell from .2 to .3 ms to about .1 ms
+- one ray in a tick for the lamps that stand, over everybody, and one for those that ride. A sum may take some ticks, and
+  who waits longest goes first
+- the places and radii of the lamps that stand are in a table of their own, asked eight at a time. Hundreds of lamps are
+  loaded, a few are near
 - lamps that ride are in a list of their own, because only they are asked in every tick
 - a thing that leaves the picture keeps its light for 60 s, so it needs no whole sum in one tick when it comes back
 - somebody who has moved less than 10 units keeps his answers for 2 s
@@ -57,9 +61,11 @@ The light reads the game and writes nothing into it. It has no part in the rando
 - `character_light_of_today_is_the_same_in_the_new_program`: the constant light, 2,000 random sides of a body.
 - `character_light_follows_the_lamps_of_a_level`: each lamp of three real levels is switched, faded, coloured, widened and
   moved, and the sum follows.
-- `character_light_asks_a_long_ray_in_pieces`: something in the way of the sun at eleven distances is found, the free
-  pieces lie end to end, and one piece in a tick is the most.
-- `character_light_spreads_its_rays_over_the_ticks`: at most two rays in a tick, and the same light in the end as the sum
+- `character_light_finds_what_is_in_the_way`: something in the way of the sun at eleven distances is found, with one ray
+  in a tick from the body to the far end.
+- `character_light_leaves_out_no_near_lamp`: 2,084 places in three real levels, the same lamps in the same order as a test of
+  every lamp, also after a lamp grew and after another one went away.
+- `character_light_spreads_its_rays_over_the_ticks`: at most one ray in a tick, and the same light in the end as the sum
   at once.
 
 The places of all actors are equal with and without the light on all 17,429 ticks of the Flight route.
@@ -68,7 +74,8 @@ The places of all actors are equal with and without the light on all 17,429 tick
 - The numbers are read in the executable. No recording of the PC has been compared yet.
 - The volumes of a light (`bUseVolumes`, 0x00ed9170) are not asked. About 8 lights of the campaign have some.
 - The ray passes through people. On the PC a guard can stand in the light of another.
-- The point is the place of the actor, not the centre of its bounds.
+- The point is the place of the actor. On the PC it is the centre of the joined bounds of his components that use this light
+  environment, and the channels are those of all of them together (0x00ff2810).
 - A mesh whose light environment is off meets the lamps by their own channels. The PC lights it per pixel, here it is lit
   like the others.
 - The program has one lamp and one ambient colour. The curvature of the rest is lost.

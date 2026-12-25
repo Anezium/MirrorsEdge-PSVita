@@ -2020,6 +2020,8 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
 #endif
         local_player_->update_camera(dt);
     }
+    // The rays of the light, while the list of the movers that the queries of this tick made still holds.
+    if (vm_.me_state) vm_.me_state->character_lights.tick(*this, time());
     // Emitter and pool components tick in TG_DuringAsyncWork, after the
     // pre-async actors; this runtime's Kismet update closes the frame.
     if (particle_life_) particle_life_->tick(dt);

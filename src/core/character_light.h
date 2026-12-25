@@ -72,7 +72,8 @@ public:
 
     // What sample() gives: the light before the bounce, which is a setting of each mesh of the actor, and before the glow.
     struct Lit { LightSphere direct; float bounce = 0, glow[3]{}; };
-    // Once a tick, before sample(): a few rays for the sums that are due.
+    // Once a tick, before sample(): a ray or two for the sums that are due. World::tick calls it at its end, where a ray
+    // finds the list of the movers ready. Outside of the tick each ray reads every mover again, which costs more than the ray.
     void tick(World& w, double now);
     // The light at `at` of the actor `key` now. Once a tick for everybody in the picture. Somebody outside of it who is
     // asked for with visible = false has his light ready when he comes in; what he gets back means nothing.
@@ -88,12 +89,10 @@ public:
 
     const std::vector<Light>& lights() const { return lights_; }
     size_t riding() const { return riding_.size(); }
-    struct Counts { uint64_t sums = 0, rays = 0, near = 0, late = 0; } counts;  // rays: pieces of them
+    struct Counts { uint64_t sums = 0, rays = 0, near = 0, late = 0; } counts;
 
 private:
-    // Of a shadow ray. A long ray is asked in pieces, one in a tick: `done` pieces are free so far. The piece that was
-    // blocked last comes first.
-    struct Answer { const Object* lamp; Vec3 at; double when; bool dark; uint8_t done = 0, wall = 0; };
+    struct Answer { const Object* lamp; Vec3 at; double when; bool dark; };  // of a shadow ray
     struct State {
         const Object* key = nullptr;
         Settings settings;
@@ -124,6 +123,10 @@ private:
     bool ready_ = false;
     std::vector<Light> lights_;
     std::vector<uint32_t> standing_, riding_;  // places in lights_: most of the hundreds stand, and only the others are asked in every tick
+    // Place and squared radius of the lamps of standing_, in the same order. A lamp that may change is always in reach here.
+    struct Reach { std::vector<float> x, y, z, square; } reach_;
+    size_t next_in_reach(const Vec3& at, size_t from) const;
+    void stand(uint32_t light);
     std::vector<State> states_;
     std::vector<Fields> fields_;
 
