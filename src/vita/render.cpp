@@ -4604,6 +4604,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         }
     }
 
+    if (!hsr_opaque_ || material_pass == 2) draw_shines(wvp, camera);
+
     // Alice: CPU-skinned vertices in a dynamic 24-byte stream, four material
     // sections, drawn with the lit character program: her probe light comes
     // from the baked irradiance around her skinned bounds (docs/NPC.md).

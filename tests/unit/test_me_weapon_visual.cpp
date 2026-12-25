@@ -2,6 +2,8 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <random>
 #include <stdexcept>
 #include <set>
@@ -13,10 +15,12 @@
 #include "core/me_decal_marks.h"
 #include "core/me_runtime.h"
 #include "core/me_world.h"
+#include "core/mesh.h"
 #include "core/particle_source.h"
 #include "core/ue_math.h"
 #include "test.h"
 #include "vita/me_characters.h"
+#include "vita/me_mark_draw.h"
 
 using namespace amr;
 
@@ -45,6 +49,36 @@ void give(Function* fn, uint8_t* args, const char* name, const void* data, size_
     auto* p = fn->find_prop(names().make(name));
     if (!p) throw std::runtime_error(name);
     std::memcpy(args + p->offset, data, size);
+}
+
+// The same mark with a picture that multiplies the frame, then with one that adds light as on glass.
+void marks_are_drawn(World& w) {
+    const auto path = w.get_object(w.decal_marks()->marks().front().component, "DecalMaterial")->path();
+    const auto dir = std::filesystem::temp_directory_path() / ("marks-" + std::to_string(std::random_device{}()));
+    std::filesystem::create_directories(dir);
+    for (const bool light : {false, true}) {
+        std::ofstream(dir / "marks.tsv") << "sheet\t2\t0\nshines\t2\t0.6\n" << path << (light ? "\t3\t0.5\n" : "\t3\n");
+        vita::MeMarkDraw draw;
+        std::string why;
+        const bool loaded = draw.load(w, dir.string(), why);
+        CHECK(loaded);
+        // The picture of a mark is chosen at its birth.
+        w.decal_marks()->attached(w.decal_marks()->marks().front().component);
+        draw.capture(w);
+        std::vector<vita::SceneVertex> out(vita::MeMarkDraw::kCorners);
+        const auto& now = w.decal_marks()->marks().back();
+        CHECK_EQ(draw.write(0, out.data()), draw.corners());
+        CHECK_EQ(draw.plain(), light ? size_t(0) : now.corners.size());
+        CHECK_EQ(draw.shines().size(), size_t(light));
+        for (size_t i = 0; i < draw.corners(); ++i) CHECK(half_to_float(out[i].u) >= .5f && half_to_float(out[i].v) >= .5f);  // the last of four cells
+        for (const auto& one : draw.shines()) {
+            const Vec3 n = w.get_vec(now.component, "HitNormal");
+            CHECK(std::fabs(std::fabs(one.normal[0] * n.x + one.normal[1] * n.y + one.normal[2] * n.z) - 1) < .01f);
+            const float before[3] = {one.at[0] + n.x * 100, one.at[1] + n.y * 100, one.at[2] + n.z * 100};
+            CHECK(one.strength(before) < .15f && one.count == now.corners.size());
+        }
+    }
+    std::filesystem::remove_all(dir);
 }
 
 // The scripts keep 100 marks, the oldest goes first. Each lives 30 seconds (0x00fc3940).
@@ -303,6 +337,7 @@ TEST(me_weapon_visual_sp00_disarm_and_fire) {
         for (const auto& c : mark.corners)
             CHECK(std::abs((c.at.x - at.x) * n.x + (c.at.y - at.y) * n.y + (c.at.z - at.z) * n.z) < 8.f);
     }
+    if (marks.size() == 1) marks_are_drawn(w);
     marks_end(w);
     sparks_of_a_hit(w, w.get_object(w.get_object(w.get_object(game.pawn, "Controller"), "myHUD"), "EffectManager"), game.pawn);
     step(26);

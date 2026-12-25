@@ -133,8 +133,9 @@ def marks(out):
         rows = [r.split("\t") for r in table.read_text(encoding="utf-8").splitlines()] if filled(table) else []
         if not any(len(r) == 2 and r[1].isdigit() for r in rows):
             yield f"marks: {folder}/marks.tsv names no picture"
-        if not filled(out / folder / "marks.vtex"):
-            yield f"marks: {folder}/marks.vtex is not there"
+        for row, sheet in (("sheet", "marks.vtex"), ("shines", "shines.vtex")):
+            if (row == "sheet" or any(r[0] == row for r in rows)) and not filled(out / folder / sheet):
+                yield f"marks: {folder}/{sheet} is not there"
 
 
 def check(src, out, game, languages):

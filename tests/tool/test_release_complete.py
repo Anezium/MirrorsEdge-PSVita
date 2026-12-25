@@ -55,8 +55,9 @@ class Complete(unittest.TestCase):
             self.put(self.out / folder / "crowd.list", "mesh\tPeds.Man\tcrowd-man.vsk\nclothes\tPeds.A\t0\t0\n")
             self.put(self.out / folder / "crowd-man.vsk", "x")
         for folder in complete.MARKS:
-            self.put(self.out / folder / "marks.tsv", "sheet\t8\t1\nFx.Metal\t0\nFx.None\t-1\n")
+            self.put(self.out / folder / "marks.tsv", "sheet\t8\t1\nshines\t2\t.6\nFx.Metal\t0\nFx.Glass\t0\t.5\nFx.None\t-1\n")
             self.put(self.out / folder / "marks.vtex", "x")
+            self.put(self.out / folder / "shines.vtex", "x")
 
     def put(self, path, text):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -76,7 +77,7 @@ class Complete(unittest.TestCase):
         for path in ("films", "films/films.tsv", "films/scene_02_INT.mp4", "films/startupmovie_-.mp4", "menus.meup", "languages.txt", "menus",
                      "menus/city", "game", "game/Engine/Config/BaseEngine.ini", "game/TdGame/Config", "game/TdGame/Localization/FRA", "sp01_z0/audio/FRA", "sp01_z2/audio/INT/audio.vst", "audio/FRA/audio.vap", "sp01b/characters/crowd.list",
                      "sp01_z0/scene/characters/crowd.list", "sp01_z0/scene/characters/crowd-man.vsk", "sp00/characters/marks.tsv",
-                     "sp01b/characters/marks.vtex"):
+                     "sp01b/characters/marks.vtex", "sp01_z0/scene/characters/shines.vtex"):
             with self.subTest(path):
                 kept, gone = self.out / path, self.out.parent / "gone"
                 shutil.move(kept, gone)

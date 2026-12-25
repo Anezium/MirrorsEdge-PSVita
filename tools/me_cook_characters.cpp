@@ -1319,29 +1319,43 @@ void cook_marks(const fs::path& data, const fs::path& output, const std::vector<
             for (auto* o : lk.package_exports(i)) {
                 if (!me::script_decal(o)) continue;
                 auto* material = apt::property(o, "DecalMaterial").object();
-                if (!material || found.count(material->path()) || left.count(material->path())) continue;
+                if (!material || found.count(material->path())) continue;
                 me::MarkPicture picture;
                 std::string why;
-                if (me::mark_picture(lk, material, load, picture, why)) found.emplace(material->path(), std::move(picture));
-                else left.emplace(material->path(), why);
+                if (me::mark_picture(lk, o, material, load, picture, why)) found.emplace(material->path(), std::move(picture));
+                else left[material->path()] = why;
             }
     }
-    std::vector<me::MarkPicture> all;
+    for (const auto& one : found) left.erase(one.first);
+    std::vector<me::MarkPicture> all, shines;
     std::ostringstream list;
+    const auto cells = [](size_t count) { int across = 1; while (size_t(across) * across < count) across *= 2; return across; };
     for (auto& [path, picture] : found) {
-        std::printf("mark %s factor %.3f to %.3f\n", path.c_str(), picture.least, picture.most);
+        std::printf("mark %s %s %.3f to %.3f\n", path.c_str(), picture.shines ? "adds" : "factor", picture.least, picture.most);
         // One that leaves the wall as it is has no cell.
-        list << path << '\t' << (picture.least > .998f && picture.most < 1.002f ? -1 : int(all.size())) << '\n';
-        if (!(picture.least > .998f && picture.most < 1.002f)) all.push_back(std::move(picture));
+        const bool nothing = picture.shines ? picture.most < .002f : picture.least > .998f && picture.most < 1.002f;
+        auto& sheet = picture.shines ? shines : all;
+        list << path << '\t' << (nothing ? -1 : int(sheet.size()));
+        if (picture.shines && !nothing) list << '\t' << picture.power;
+        list << '\n';
+        if (!nothing) sheet.push_back(std::move(picture));
     }
     for (const auto& [path, why] : left) std::printf("left %s: %s\n", path.c_str(), why.c_str());
-    int across = 1;
-    while (size_t(across) * across < all.size()) across *= 2;
+    const int across = cells(all.size());
     bool brightens = false;
+    float gain = 0;
     std::string why;
     const auto sheet = me::mark_sheet(all, across, &brightens);
     if (!write_vita_texture(sheet, (output / "marks.vtex").string(), &why)) throw std::runtime_error("marks.vtex: " + why);
-    std::ofstream(output / "marks.tsv", std::ios::binary) << "sheet\t" << across << '\t' << brightens << '\n' << list.str();
+    std::ostringstream head;
+    head << "sheet\t" << across << '\t' << brightens << '\n';
+    if (!shines.empty()) {
+        const auto light = me::shine_sheet(shines, cells(shines.size()), &gain);
+        if (!write_vita_texture(light, (output / "shines.vtex").string(), &why)) throw std::runtime_error("shines.vtex: " + why);
+        head << "shines\t" << cells(shines.size()) << '\t' << gain << '\n';
+    }
+    std::ofstream(output / "marks.tsv", std::ios::binary) << head.str() << list.str();
+    std::printf("marks %zu that shine, up to %.3f\n", shines.size(), gain);
     std::printf("marks %zu on a sheet of %d cells a row, %d a side, %s\n", all.size(), across, across * me::kMarkCell, brightens ? "brightens" : "darkens");
 }
 

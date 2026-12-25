@@ -5,6 +5,7 @@
 #include "core/collision.h"
 #include "core/me_decal_marks.h"
 #include "test.h"
+#include "vita/me_mark_draw.h"
 
 using namespace amr;
 
@@ -102,4 +103,17 @@ TEST(me_decal_marks_take_one_component) {
     int far = 0;
     g.mesh_faces(&wall_part, {-5, -20, 200}, {15, 20, 220}, [&](const Vec3 (&)[3], const Vec3&) { ++far; });
     CHECK_EQ(far, 0);
+}
+
+// Fresnel of the PC on glass: nothing straight before it, all of it along the pane, the same from both sides.
+TEST(me_decal_marks_shine_goes_with_the_eye) {
+    vita::MarkShine one;
+    one.normal[2] = 1, one.power = .5f;
+    const auto seen = [&](float x, float z) { const float eye[3] = {x, 0, z}; return one.strength(eye); };
+    CHECK_EQ(seen(0, 100), 0.f);
+    CHECK_EQ(seen(100, 0), 1.f);
+    CHECK(std::fabs(seen(100, 100) - std::sqrt(1 - std::sqrt(.5f))) < 1e-5f);
+    CHECK_EQ(seen(100, 100), seen(100, -100));
+    one.power = 0;
+    CHECK_EQ(seen(0, 100), 1.f);
 }

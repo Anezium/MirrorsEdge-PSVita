@@ -514,7 +514,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             }
             if (const auto* street = sp01_cast.people(); street && !renderer.upload_crowd(*street, dir, log))
                 log_line(log, "SP01 people in the street are not drawn: %s", renderer.error());
-            if (const auto* marks = sp01_cast.marks(); marks && !renderer.upload_marks(dir, marks->brightens(), log))
+            if (const auto* marks = sp01_cast.marks(); marks && !renderer.upload_marks(dir, *marks, log))
                 log_line(log, "SP01 marks of shots are not drawn");
             renderer.set_character_visible(true);
             sp01_rows.assign(dynamic_caps.size(), {});
@@ -1269,7 +1269,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                         street->begin_skin(renderer.crowd_vertices(slot));
                         renderer.set_crowd(slot, street->groups());
                     }
-                    if (auto* marks = sp01->characters().marks()) renderer.set_marks(slot, marks->write(slot, renderer.mark_vertices(slot)));
+                    if (auto* marks = sp01->characters().marks()) marks->write(slot, renderer.mark_vertices(slot)), renderer.set_marks(slot, *marks);
                     skinned = sp01->characters().skin_multi(
                         renderer.character_vertices(), renderer.character_part_vertices(0),
                         npc_out, npc_slots, copy ? &copy_rows[slot] : &sp01_skin_rows,
