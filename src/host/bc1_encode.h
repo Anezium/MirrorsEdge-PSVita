@@ -147,7 +147,8 @@ inline void encode_bc1_block(const uint8_t px[16][3], uint8_t out[8]) {
 
 // sRGB (Xbox piecewise gamma, as the scene shader decodes it) BC1 with a
 // full linear-light box-filtered chain down to a 4-texel side.
-inline TextureData encode_linear_bc1(const std::string& name, std::vector<float> rgb, int w, int h) {
+inline TextureData encode_linear_bc1(const std::string& name, std::vector<float> rgb, int w, int h,
+                                    float (*stored)(float) = vita::xbox_linear_to_gamma) {
     if (w < 4 || h < 4 || (w & (w - 1)) || (h & (h - 1)) || rgb.size() != size_t(w) * h * 3)
         throw std::invalid_argument(name + ": invalid linear RGB image for BC1");
     TextureData tex;
@@ -170,7 +171,7 @@ inline TextureData encode_linear_bc1(const std::string& name, std::vector<float>
                     for (int x = 0; x < 4; ++x)
                         for (int k = 0; k < 3; ++k) {
                             const float c = rgb[(size_t(by + y) * size_t(w) + size_t(bx + x)) * 3 + size_t(k)];
-                            px[y * 4 + x][k] = uint8_t(std::lround(vita::xbox_linear_to_gamma(c) * 255.0f));
+                            px[y * 4 + x][k] = uint8_t(std::lround(stored(c) * 255.0f));
                         }
                 uint8_t block[8];
                 encode_bc1_block(px, block);

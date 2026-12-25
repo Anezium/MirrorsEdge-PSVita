@@ -56,6 +56,9 @@ using LogFn = void (*)(const char*);
 // Beams of light (core/me_beam.h), to weigh them on the console. beam_slow.flag: the first programs, and both sides
 // of every beam. beam_backs.flag: only the second, so also backs that are known to be dark (vita/beam_sides.h).
 inline bool beam_slow = false, beam_backs = false;
+// particle_gpu.flag: one frame of 32 is drawn without its particles. GXM times a whole picture and not a part of it, so the
+// difference from the frames beside it is what they cost. The picture blinks: only for a trial.
+inline bool particles_blink = false;
 
 // scene_half.flag: the pixels of the scene under a light map are computed in half (create_half_scene).
 inline bool scene_half = false;
@@ -315,6 +318,11 @@ public:
     // swing never reads the card. "<texture_dir>/prewarm.txt" (one relative
     // .vtex path per line) replaces the built-in list when present.
     bool init_particles(const std::string& texture_dir, LogFn log);
+#ifdef ME_VITA
+    // Mirror's Edge: sprites with a cooked look (core/particle_look.h). False leaves the game without particles.
+    // `soon` holds the pictures of the effects that are loaded, read now as long as there is room.
+    bool init_particle_looks(const std::string& texture_dir, const std::vector<std::string>& soon, LogFn log);
+#endif
     particles::VisualView particle_view(const Camera& camera) const;
     bool load_ui(const std::string& path);
     // Native UI readiness, render owner only (the AUI1 index is published by the
@@ -452,6 +460,11 @@ private:
     void admit_particle_texture(const std::string& relative_path);
     void prewarm_particle_textures();
     void draw_particles(const particles::VisualFrame& frame, const float wvp[16], bool probe);
+    bool create_particle_buffers(size_t quads, LogFn log);
+    bool create_particle_vertices(const Program& program, SceGxmVertexProgram** out);
+#ifdef ME_VITA
+    void draw_particle_looks(const particles::VisualFrame& frame, const float wvp[16]);
+#endif
     void draw_contacts(const ContactFrame& contacts, const float wvp[16]);
     bool build_textures(const SceneData& scene, const std::string& texture_dir, LogFn log);
     // Font atlas, white texel, clear/upscale quads and the UI vertex/index
@@ -892,6 +905,21 @@ private:
     const SceGxmProgramParameter* particle_material_[2]{};
     unsigned particle_sampler_[2]{};
     MemBlock particle_ring_, particle_indices_, particle_texture_mem_;
+    size_t particle_page_ = 0;
+#ifdef ME_VITA
+    struct LookShaders {
+        struct Vertex {
+            Program program;
+            SceGxmVertexProgram* vs = nullptr;
+            const SceGxmProgramParameter *wvp = nullptr, *tile = nullptr, *flip = nullptr, *picture = nullptr, *behind = nullptr, *cover = nullptr;
+        } vertex[2];                     // sprites, meshes
+        Program fragment[2][2];          // [two pictures][light behind]
+        SceGxmFragmentProgram* fs[2][2]{};
+        const SceGxmProgramParameter* mix[2][2]{};
+        unsigned sampler[2][2]{};
+        bool ready = false;
+    } look_shaders_;
+#endif
     unsigned particle_slot_serial_[2]{};
     struct ParticleTexture {
         Texture texture;

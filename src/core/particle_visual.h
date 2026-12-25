@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include "particle_look.h"
 #include "particle_program.h"
 
 namespace amr::particles {
@@ -45,8 +46,16 @@ struct VisualCommand {
     Window window; // TrailWindow; component is the notify stream ID
     float dt = 0, fov = 0, world_dilation = 1;
     int lod = 0;
+    bool by_distance = false; // the simulator takes the level from the distance to the eye, `lod` counts until it knows the eye
     bool suppress = false, just_attached = false, player_owned = false, mesh_marked = false;
 };
+
+// The level of detail of the PC for an effect of the automatic method: the last one whose distance is reached.
+inline int level_at(const std::vector<float>& distances, float distance) {
+    int level = 0;
+    for (size_t i = 1; i < distances.size() && distances[i] <= distance; ++i) level = int(i);
+    return level;
+}
 
 struct ParticleVertex {
     Vec3 position;
@@ -65,6 +74,9 @@ struct VisualBatch {
     uint16_t columns = 1, rows = 1;
     bool two_tap = false;
     VisualPriority priority = VisualPriority::Effect;
+    float peak = 1;  // with a look: what an alpha byte of 255 stands for, a power of two
+    bool mesh = false;  // with a look: `first` and `second` of a vertex are its place in the picture, `flip` says which picture
+    Flip flip;
 };
 
 struct VisualView {
@@ -72,6 +84,7 @@ struct VisualView {
     float tan_half_vertical = 1, aspect = 1;
     float near = 1, far = 20000;
     unsigned width = 960, height = 544;
+    double seconds = 0;  // the clock of the materials
     float player_horizontal_fov = 0; // zero derives it from the view projection
 };
 
@@ -90,6 +103,7 @@ VisualPriority visual_priority(const std::string& path, const std::string& emitt
 
 struct VisualStats {
     size_t live = 0, requested = 0, shed = 0, swing_samples = 0;
+    size_t effects = 0, away = 0;  // held, and of them not simulated because nobody can see them
 };
 
 class VisualSimulator {
@@ -105,6 +119,9 @@ public:
     VisualSimulator();
     ~VisualSimulator();
     void advance(const std::vector<VisualCommand>& commands, const Dispatch& dispatch = {});
+    // From now on only the effects that this view can hold are simulated. The others keep their clock, and go through
+    // the life of a particle in a few large steps when they come into sight.
+    void look_from(const VisualView& view);
     // Batch material pointers live until the next advance.
     void build(const VisualView& view, VisualFrame& frame) const;
     VisualStats stats() const;

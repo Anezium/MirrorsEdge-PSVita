@@ -95,4 +95,20 @@ inline std::string type_name(const Object* object) {
     return object && object->cls ? names().str(object->cls->name) : std::string();
 }
 
+// The material that a part of a mesh particle wears: the one of the level when the type data asks for it, else the one that a
+// ParticleModuleMeshMaterial names for this part, else the one of the mesh.
+inline Object* mesh_material(const Object* level, const Object* type, int part, Object* own) {
+    if (property(type,"bOverrideMaterial").flag())
+        return property(property(level,"RequiredModule").object(),"Material").object();
+    const Value modules = property(level,"Modules");
+    for (int32_t i = 0; i < modules.array().num; ++i) {
+        const Object* module = modules.element(i).object();
+        if (!is_a(module,"ParticleModuleMeshMaterial") || !property(module,"bEnabled").flag(true)) continue;
+        const Value list = property(module,"MeshMaterials");
+        if (part < list.array().num)
+            if (Object* named = list.element(part).object()) return named;
+    }
+    return own;
+}
+
 } // namespace amr::apt

@@ -125,6 +125,16 @@ def crowd(out):
                 yield f"crowd: {folder}/{row[2] if len(row) > 2 else '?'} is not there"
 
 
+def particles(out):
+    rows = out / "particles/looks.tsv"
+    looks = [r.split("\t") for r in rows.read_text(encoding="utf-8").splitlines()[1:]] if filled(rows) else []
+    if not looks:
+        yield "particles: particles/looks.tsv names no picture"
+    for look in looks:
+        if len(look) < 3 or not filled(out / "particles/textures" / look[1]):
+            yield f"particles: {look[1] if len(look) > 1 else '?'} is not there"
+
+
 def check(src, out, game, languages):
     missing = list(voices(out, languages))
     if (src / "tools/me_cook_films.py").is_file():
@@ -133,6 +143,8 @@ def check(src, out, game, languages):
         missing += [*menus(out), *settings(out, game, languages)]
     if (src / "src/vita/draw_reach.h").is_file():
         missing += reach(out)
+    if (src / "tools/me_cook_particles.cpp").is_file():
+        missing += particles(out)
     if '"--crowd"' in (src / "tools/me_cook_characters.cpp").read_text(encoding="utf-8"):
         missing += crowd(out)
     return missing

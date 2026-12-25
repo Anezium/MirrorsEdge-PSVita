@@ -348,3 +348,94 @@ TEST(particle_tape_modules_match_pc) {
     }
     for (const auto& [what,n] : left) std::printf("    left out: %s, %zu calls\n",what.c_str(),n);
 }
+
+// How high the smoke of a vent rises, how large it gets and how fast it is, by tenth of its life: the particles of the PC
+// tapes against 60 s of our simulator with the same template, level of detail and pose.
+TEST(particle_plumes_rise_as_on_the_pc) {
+    const char* files = std::getenv("ME_PARTICLE_TAPES");
+    const char* folder = std::getenv("ME_PARTICLE_PACKAGES");
+    if (!files || !folder) {
+        amrtest::skip("set ME_PARTICLE_TAPES and ME_PARTICLE_PACKAGES to compare the plumes with the PC");
+        return;
+    }
+    struct Bin { double n = 0, height = 0, size = 0, speed = 0; };
+    struct Plume { std::array<Bin,10> pc{}, own{}; std::set<std::pair<int,int>> seen; VisualPose pose; int slot = 0, lod = 0; std::string path;
+                   std::shared_ptr<const Program> program; double shortest = 1e9, longest = 0; };
+    std::map<std::string,Plume> all;
+    const auto add = [](std::array<Bin,10>& bins, float t, float height, float size, float speed) {
+        auto& b = bins[size_t(std::clamp(int(t*10),0,9))];
+        ++b.n; b.height += height; b.size += size; b.speed += speed;
+    };
+    std::istringstream list(files);
+    for (std::string file; std::getline(list,file,':');) {
+        const Tape tape = read(file);
+        std::map<std::string,Plume*> here;
+        for (const auto& c : tape.calls) {
+            if (c.birth || c.module.find("Smoke_VentSmoke_0") == std::string::npos) continue;
+            const std::string path = c.module.substr(0,c.module.rfind('.'));
+            const std::string key = path+" slot "+std::to_string(c.slot)+" level "+std::to_string(c.lod);
+            // A pose that turns the plume away from the vertical, or a local plume, has another height.
+            if (std::fabs(c.pose.axes[2].z-1) > 1e-3f || path.find("Local") != std::string::npos) continue;
+            auto& plume = all[key];
+            if (plume.path.empty()) plume.path = path, plume.slot = c.slot, plume.lod = c.lod, plume.pose = c.pose;
+            if (std::fabs(plume.pose.scale.x-c.pose.scale.x) > .01f) continue;
+            here[key] = &plume;
+            for (const auto& r : c.rows) {
+                const float inverse = at(r.after,0x1c);
+                if (!(inverse > 0)) continue;
+                plume.shortest = std::min(plume.shortest,1./inverse), plume.longest = std::max(plume.longest,1./inverse);
+                add(plume.pc,at(r.after,0xc),at(r.after,0x18)-c.pose.origin.z,at(r.after,0x50),at(r.after,0x38));
+            }
+        }
+        if (std::none_of(here.begin(),here.end(),[](const auto& h) { return !h.second->program; })) continue;
+        Linker linker;
+        std::set<std::string> names{"Core","Engine","GameFramework","Ts","Tp","TdGame","TdSharedContent","TdSpContent"};
+        names.insert(tape.levels.begin(),tape.levels.end());
+        for (const auto& name : names) {
+            std::string why;
+            if (auto p = Package::load_file(std::string(folder)+'/'+name+".upk",&why)) linker.add_package(std::move(p));
+        }
+        linker.link();
+        instantiate_all(linker,nullptr);
+        for (const auto& [key,plume] : here)
+            if (const Object* system = plume->program ? nullptr : linker.find(plume->path,"ParticleSystem"))
+                plume->program = std::make_shared<Program>(decode(system,true));
+    }
+    size_t compared = 0;
+    for (auto& entry : all) {
+        const std::string& key = entry.first;
+        Plume& plume = entry.second;
+        double n = 0;
+        for (const auto& b : plume.pc) n += b.n;
+        if (n < 100 || !plume.program) continue;
+        VisualSimulator sim;
+        const auto command = [&](VisualAction action) {
+            VisualCommand c;
+            c.action = action; c.component = 1; c.program = plume.program; c.pose = plume.pose; c.dt = 1/60.f; c.lod = plume.lod;
+            return c;
+        };
+        sim.advance({command(VisualAction::Activate)});
+        double shortest = 1e9, longest = 0;
+        for (int tick = 0; tick < 3600; ++tick) {
+            sim.advance({command(VisualAction::Step)});
+            VisualSimulator::Sample p;
+            for (size_t i = 0; sim.sample(1,size_t(plume.slot),i,&p); ++i) {
+                shortest = std::min<double>(shortest,p.lifetime), longest = std::max<double>(longest,p.lifetime);
+                add(plume.own,p.relative,p.position.z-plume.pose.origin.z,p.size.x,p.velocity.z);
+            }
+        }
+        std::printf("    %s: %.0f samples, life %.2f to %.2f, ours %.2f to %.2f\n",key.c_str(),n,plume.shortest,plume.longest,shortest,longest);
+        const std::pair<const char*,double Bin::*> rows[] = {{"height",&Bin::height},{"size",&Bin::size},{"speed",&Bin::speed}};
+        for (const auto& [what,field] : rows) {
+            std::printf("      %-6s",what);
+            for (size_t i = 0; i < 10; ++i)
+                if (plume.pc[i].n > 4 && plume.own[i].n) std::printf(" %5.0f/%-5.0f",plume.own[i].*field/plume.own[i].n,plume.pc[i].*field/plume.pc[i].n);
+                else std::printf("     -     ");
+            std::printf("\n");
+        }
+        // The first and the last value of a random life are rare: the PC sees a few dozen particles of each plume.
+        CHECK(plume.shortest > shortest*.95 && plume.longest < longest*1.05);
+        ++compared;
+    }
+    CHECK(compared > 5);
+}

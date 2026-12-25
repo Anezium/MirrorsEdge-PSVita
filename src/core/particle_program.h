@@ -131,10 +131,13 @@ struct Burst {
 
 enum class VisualBlend : uint8_t { Translucent, Additive, Modulate };
 
+struct Look;
+
 struct VisualMaterial {
     std::string key, texture;
     VisualBlend blend = VisualBlend::Translucent;
     bool distortion = false;
+    std::shared_ptr<const Look> look;  // ME: how the picture is drawn, null in the other game
 };
 
 constexpr unsigned geometry_uv_grid = 16;
@@ -143,6 +146,8 @@ GeometryUv geometry_uv(float u, float v);
 struct VisualMeshVertex {
     Vec3 position;
     GeometryUv uv;
+    uint8_t u = 0, v = 0;  // with a look: the place in the picture, 255 at its far edge
+    Vec3 normal{};         // with a look
 };
 
 struct VisualLod {
@@ -218,10 +223,12 @@ private:
     void emitter(const Object* emitter);
     static void level(Side& s, Lod& lod, const Object* level);
     static void finish(Side& s, Lod& lod);
+    void find_pictures();
 
     const Object* system_;
     int next_ = 0;
     std::vector<Side> sides_;  // the clock first
+    std::vector<uint8_t> pictures_;  // with a list of looks: the emitters that the picture side needs. Empty: all
 };
 
 } // namespace amr::particles

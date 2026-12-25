@@ -7,11 +7,12 @@
 #include <cstring>
 #include <psp2/kernel/processmgr.h>
 
+#include "core/particle_look.h"
+
 namespace amr::vita {
 namespace {
 using particles::ParticleVertex;
 constexpr size_t quads = particles::VisualSimulator::quad_capacity;
-constexpr size_t page_bytes = quads * 4 * sizeof(ParticleVertex);
 constexpr size_t texture_bytes = 2 * 1024 * 1024;
 // Prewarm stays within a bounded share of the cache: the rest is left to the
 // frame-driven LRU, and prewarmed entries are evicted first (last_use 0).
@@ -45,23 +46,8 @@ bool Renderer::init_particles(const std::string& texture_dir, LogFn log) {
     };
     particle_wvp_ = find(0,"wvp");
     particle_tile_ = find(0,"uTile");
-    const char* attributes[] = {"aPosition","aColor","aFrames"};
-    SceGxmVertexAttribute attr[3]{};
-    for (unsigned i = 0; i < 3; ++i) {
-        const auto* param = find(0,attributes[i]);
-        if (!param) return false;
-        attr[i].regIndex = sceGxmProgramParameterGetResourceIndex(param);
-        attr[i].offset = i==0?0:i==1?12:16;
-        attr[i].componentCount = i==0?3:4;
-        attr[i].format = i==0?SCE_GXM_ATTRIBUTE_FORMAT_F32:
-                         i==1?SCE_GXM_ATTRIBUTE_FORMAT_U8N:SCE_GXM_ATTRIBUTE_FORMAT_U8;
-    }
-    if (!particle_wvp_ || !particle_tile_) return false;
-    SceGxmVertexStream stream{};
-    stream.stride = sizeof(ParticleVertex);
-    stream.indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
-    if (sceGxmShaderPatcherCreateVertexProgram(patcher_,particle_programs_[0].id,
-            attr,3,&stream,1,&particle_vertex_program_) < 0) return false;
+    if (!particle_wvp_ || !particle_tile_ ||
+        !create_particle_vertices(particle_programs_[0],&particle_vertex_program_)) return false;
 
     SceGxmBlendInfo normal{};
     normal.colorFunc = normal.alphaFunc = SCE_GXM_BLEND_FUNC_ADD;
@@ -86,8 +72,33 @@ bool Renderer::init_particles(const std::string& texture_dir, LogFn log) {
                     SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,SCE_GXM_MULTISAMPLE_NONE,&blends[mode],
                     particle_programs_[0].gxm,&particle_fragment_programs_[i][mode]) < 0) return false;
     }
+    if (!create_particle_buffers(quads,log)) return false;
+    prewarm_particle_textures();
+    return true;
+}
+
+bool Renderer::create_particle_vertices(const Program& program, SceGxmVertexProgram** out) {
+    const char* attributes[] = {"aPosition","aColor","aFrames"};
+    SceGxmVertexAttribute attr[3]{};
+    for (unsigned i = 0; i < 3; ++i) {
+        const auto* param = sceGxmProgramFindParameterByName(program.gxm,attributes[i]);
+        if (!param) return false;
+        attr[i].regIndex = sceGxmProgramParameterGetResourceIndex(param);
+        attr[i].offset = i==0?0:i==1?12:16;
+        attr[i].componentCount = i==0?3:4;
+        attr[i].format = i==0?SCE_GXM_ATTRIBUTE_FORMAT_F32:
+                         i==1?SCE_GXM_ATTRIBUTE_FORMAT_U8N:SCE_GXM_ATTRIBUTE_FORMAT_U8;
+    }
+    SceGxmVertexStream stream{};
+    stream.stride = sizeof(ParticleVertex);
+    stream.indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
+    return sceGxmShaderPatcherCreateVertexProgram(patcher_,program.id,attr,3,&stream,1,out) >= 0;
+}
+
+bool Renderer::create_particle_buffers(size_t quads, LogFn log) {
+    particle_page_ = quads*4*sizeof(ParticleVertex);
     constexpr auto main_memory = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE;
-    if (!alloc_block(&particle_ring_,2*page_bytes,main_memory,SCE_GXM_MEMORY_ATTRIB_READ,"amr_particles",log) ||
+    if (!alloc_block(&particle_ring_,2*particle_page_,main_memory,SCE_GXM_MEMORY_ATTRIB_READ,"amr_particles",log) ||
         !alloc_block(&particle_indices_,quads*6*sizeof(uint16_t),main_memory,
                      SCE_GXM_MEMORY_ATTRIB_READ,"amr_particle_idx",log)) return false;
     stats_.user_bytes += particle_ring_.size + particle_indices_.size;
@@ -98,9 +109,114 @@ bool Renderer::init_particles(const std::string& texture_dir, LogFn log) {
                                 uint16_t(k+2),uint16_t(k+1),uint16_t(k+3)};
         std::copy(std::begin(quad),std::end(quad),out+i*6);
     }
-    prewarm_particle_textures();
     return true;
 }
+
+#ifdef ME_VITA
+// The sprites of the budget and 2,048 triangles of meshes: 2 pages of 245,760 bytes of main memory.
+constexpr size_t look_quads = particles::VisualSimulator::budget+2048;
+
+bool Renderer::init_particle_looks(const std::string& texture_dir, const std::vector<std::string>& soon, LogFn log) {
+    auto& s = look_shaders_;
+    if (s.ready) return true;
+    particle_texture_dir_ = texture_dir;
+    const auto find = [](const Program& p, const char* name) { return sceGxmProgramFindParameterByName(p.gxm,name); };
+    for (int mesh = 0; mesh < 2; ++mesh) {
+        auto& v = s.vertex[mesh];
+        if (!v.program.gxm && !load_program(mesh ? "particle_look_mesh_v" : "particle_look_v","app0:shaders",true,&v.program,log)) return false;
+        v.wvp = find(v.program,"wvp"); v.tile = find(v.program,"uTile"); v.picture = find(v.program,"uPicture");
+        v.behind = find(v.program,"uBehind"); v.cover = find(v.program,"uCover"); v.flip = find(v.program,"uFlip");
+        if (!v.wvp || !v.tile || !v.picture || !v.behind || !v.cover || (mesh && !v.flip) ||
+            (!v.vs && !create_particle_vertices(v.program,&v.vs))) return false;
+    }
+    static const char* const names[2][2] = {{"particle_look_f","particle_look_behind_f"},{"particle_look2_f","particle_look2_behind_f"}};
+    for (int two = 0; two < 2; ++two) for (int light = 0; light < 2; ++light) {
+        auto& program = s.fragment[two][light];
+        if (!program.gxm && !load_program(names[two][light],"app0:shaders",false,&program,log)) return false;
+        const auto* sampler = find(program,"tex");
+        s.mix[two][light] = find(program,"uMix");
+        if (!sampler || !s.mix[two][light]) return false;
+        s.sampler[two][light] = sceGxmProgramParameterGetResourceIndex(sampler);
+        // They read the frame and write the sum in its own format, so there is no blend unit in them.
+        if (!s.fs[two][light] && sceGxmShaderPatcherCreateFragmentProgram(patcher_,program.id,SCE_GXM_OUTPUT_REGISTER_FORMAT_DECLARED,
+                SCE_GXM_MULTISAMPLE_NONE,nullptr,s.vertex[0].program.gxm,&s.fs[two][light]) < 0) return false;
+    }
+    if (!particle_ring_.base && !create_particle_buffers(look_quads,log)) return false;
+    const uint64_t start = sceKernelGetProcessTimeWide();
+    size_t bytes = 0;
+    for (const auto& path : soon) {
+        auto& item = particle_textures_[path];
+        if (item.texture.width || item.failed) continue;
+        std::string error;
+        if (item.header.levels.empty() && !scan_vita_texture_chain(particle_texture_dir_+"/"+path,&item.header,&error)) {
+            item.failed = true;
+            if (log_) log_(("render: particle texture skipped: "+path+" "+error).c_str());
+            continue;
+        }
+        if (bytes+item.header.chain_bytes > texture_bytes) continue;
+        admit_particle_texture(path);
+        if (item.texture.width) bytes += item.header.chain_bytes;
+        item.last_use = 0;
+    }
+    if (log) {
+        char line[160];
+        std::snprintf(line,sizeof line,"particles: %u pictures wanted, %u B of %u read in %.1f ms",unsigned(soon.size()),
+                      unsigned(bytes),unsigned(texture_bytes),double(sceKernelGetProcessTimeWide()-start)/1000);
+        log(line);
+    }
+    s.ready = true;
+    return true;
+}
+
+void Renderer::draw_particle_looks(const particles::VisualFrame& frame, const float wvp[16]) {
+    const auto& s = look_shaders_;
+    const unsigned slot = frame_index_ & 1u;
+    // The meshes come in no fixed number. What the page does not hold is left out, the batches at the end first.
+    const size_t bytes = std::min(frame.vertices.size()*sizeof(ParticleVertex),particle_page_);
+    if (particle_slot_serial_[slot] > finished_frames_) return;
+    auto* base = static_cast<uint8_t*>(particle_ring_.base)+slot*particle_page_;
+    std::memcpy(base,frame.vertices.data(),bytes);
+    particle_slot_serial_[slot] = frame_index_+1;
+    int bound = -1;
+    sceGxmSetCullMode(context_,SCE_GXM_CULL_NONE);
+    sceGxmSetTwoSidedEnable(context_,SCE_GXM_TWO_SIDED_DISABLED);
+    sceGxmSetFrontDepthFunc(context_,SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
+    sceGxmSetFrontDepthWriteEnable(context_,SCE_GXM_DEPTH_WRITE_DISABLED);
+    sceGxmSetVertexStream(context_,0,base);
+    for (const auto& batch : frame.batches) {
+        const auto* look = batch.material->look.get();
+        const auto it = particle_textures_.find(batch.material->texture);
+        if (!look || !batch.count || it == particle_textures_.end() || !it->second.texture.width) continue;
+        if (size_t(batch.first+batch.count)*4*sizeof(ParticleVertex) > bytes) continue;
+        const bool light = look->reads_light();
+        const auto& v = s.vertex[batch.mesh];
+        if (bound != int(batch.mesh)) sceGxmSetVertexProgram(context_,v.vs), bound = int(batch.mesh);
+        sceGxmSetFragmentProgram(context_,s.fs[batch.two_tap][light]);
+        void *vertex = nullptr, *fragment = nullptr;
+        if (sceGxmReserveVertexDefaultUniformBuffer(context_,&vertex) < 0 || !vertex ||
+            sceGxmReserveFragmentDefaultUniformBuffer(context_,&fragment) < 0 || !fragment) break;
+        const float tile[] = {1.f/float(batch.columns),1.f/float(batch.rows)};
+        const float picture[] = {look->picture[0]*exposure_,look->picture[1]*exposure_,look->picture[2]*exposure_,look->tint_picture?1.f:0.f};
+        const float behind[] = {look->behind[0],look->behind[1],look->behind[2],look->tint_behind?1.f:0.f};
+        const auto steps = particles::cover_steps(*look,batch.peak);
+        // The frame holds light times the exposure.
+        const float mix[] = {look->add?0.f:1.f,look->opacity,look->opacity_behind/exposure_,look->picture_behind};
+        sceGxmSetUniformDataF(vertex,v.wvp,0,16,wvp);
+        sceGxmSetUniformDataF(vertex,v.tile,0,2,tile);
+        sceGxmSetUniformDataF(vertex,v.picture,0,4,picture);
+        sceGxmSetUniformDataF(vertex,v.behind,0,4,behind);
+        sceGxmSetUniformDataF(vertex,v.cover,0,4,steps.data());
+        const float moment[] = {float(batch.flip.first),float(batch.flip.second),batch.flip.blend};
+        if (batch.mesh) sceGxmSetUniformDataF(vertex,v.flip,0,3,moment);
+        sceGxmSetUniformDataF(fragment,s.mix[batch.two_tap][light],0,4,mix);
+        sceGxmSetFragmentTexture(context_,s.sampler[batch.two_tap][light],&it->second.texture.gxm);
+        sceGxmDraw(context_,SCE_GXM_PRIMITIVE_TRIANGLES,SCE_GXM_INDEX_FORMAT_U16,
+                   static_cast<const uint16_t*>(particle_indices_.base)+6*batch.first,6*batch.count);
+        ++draw_calls_;
+        ++effect_batches_;
+    }
+}
+#endif
 
 void Renderer::prewarm_particle_textures() {
     // init_particles runs before the first particle frame: nothing on the GPU
@@ -188,6 +304,21 @@ void Renderer::prepare_particle_textures(const particles::VisualFrame& frame) {
     std::stable_sort(order.begin(),order.end(),[](const auto* a,const auto* b) {
         return a->priority > b->priority;
     });
+#ifdef ME_VITA
+    // A picture that comes late is read from the card between two frames: one at a time.
+    if (look_shaders_.ready) {
+        bool read = false;
+        for (const auto* batch : order) {
+            const auto it = particle_textures_.find(batch->material->texture);
+            const bool here = it != particle_textures_.end() && it->second.texture.width;
+            if (!here && read) continue;
+            admit_particle_texture(batch->material->texture);
+            read |= !here;
+        }
+        order.clear();
+        return;
+    }
+#endif
     for (const auto* batch : order) admit_particle_texture(batch->material->texture);
     order.clear();
 }
@@ -262,10 +393,13 @@ void Renderer::admit_particle_texture(const std::string& relative_path) {
 }
 
 void Renderer::draw_particles(const particles::VisualFrame& frame, const float wvp[16], bool probe) {
+#ifdef ME_VITA
+    if (look_shaders_.ready) return draw_particle_looks(frame,wvp);
+#endif
     const unsigned slot = frame_index_ & 1u;
     const size_t bytes = frame.vertices.size()*sizeof(ParticleVertex);
-    if (!particle_ring_.base || bytes > page_bytes || particle_slot_serial_[slot] > finished_frames_) return;
-    auto* base = static_cast<uint8_t*>(particle_ring_.base)+slot*page_bytes;
+    if (!particle_ring_.base || bytes > particle_page_ || particle_slot_serial_[slot] > finished_frames_) return;
+    auto* base = static_cast<uint8_t*>(particle_ring_.base)+slot*particle_page_;
     const uint64_t start = probe ? sceKernelGetProcessTimeWide() : 0;
     std::memcpy(base,frame.vertices.data(),bytes);
     if (probe) {

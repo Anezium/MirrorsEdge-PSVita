@@ -589,3 +589,56 @@ TEST(particle_retail_spawn_sources_and_breakable_exports) {
     }
     CHECK(removed == std::set<int>({354, 355, 356, 357}));
 }
+
+// The roof steam of Mirror's Edge: many effects throw one mesh, and each names another material for it.
+TEST(particle_me_mesh_wears_the_material_of_its_module) {
+    const char* plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    const std::string effects = plain ? (std::filesystem::path(plain).parent_path() / "game/TdGame/CookedPC/Effects/FX_LevelEffects.upk").string() : "";
+    if (!plain || !std::ifstream(effects)) {
+        amrtest::skip("set ME_CAMPAIGN_PLAIN to the expanded packages, with the game folder next to it");
+        return;
+    }
+    Linker linker;
+    for (const char* name : {"Core", "Engine", "GameFramework", "Ts", "Tp", "TdGame"}) {
+        auto package = load(plain, name);
+        if (!package) return;
+        linker.add_package(std::move(package));
+    }
+    std::string error;
+    auto package = Package::load_file(effects, Package::Mode::kWhole, &error);
+    CHECK(package);
+    if (!package) return;
+    const Package* const smoke = package.get();
+    linker.add_package(std::move(package));
+    linker.link();
+    CHECK(instantiate_all(linker, nullptr));
+    // The mesh names one material for all of them, the module of each effect its own.
+    const std::map<std::string, std::string> wears = {
+        {"PS_FX_LevelFX_Smoke_ACSmokeDistance_07_SmallWisp", "M_FX_LevelFX_Smoke_ACSmokeDistance_07_Wisp"},
+        {"PS_FX_LevelFX_Smoke_ACSmokeDistance_11_MediumBacklit", "M_FX_LevelFX_Smoke_ACSmokeDistance_11_Backlit"},
+        {"PS_FX_LevelFX_Smoke_ACSmokeDistance_15_FarAwayBig", "M_FX_LevelFX_Smoke_ACSmokeDistance_15_FarAway"}};
+    const auto name = [](const Object* o) { const std::string path = o ? o->path() : "none"; return path.substr(path.rfind('.') + 1); };
+    size_t found = 0;
+    for (const Object* o : linker.objects()) {
+        if (!o || o->package != smoke || type_name(o) != "ParticleSystem") continue;
+        const auto want = wears.find(name(o));
+        if (want == wears.end()) continue;
+        ++found;
+        size_t meshes = 0;
+        const auto emitters = property(o, "Emitters");
+        for (int e = 0; e < emitters.array().num; ++e) {
+            const auto levels = property(emitters.element(e).object(), "LODLevels");
+            for (int n = 0; n < levels.array().num; ++n) {
+                const Object* level = levels.element(n).object();
+                const Object* type = property(level, "TypeDataModule").object();
+                if (!type || !property(type, "Mesh").object()) continue;
+                ++meshes;
+                const std::string worn = name(mesh_material(level, type, 0, nullptr));
+                if (worn != want->second) std::fprintf(stderr, "%s wears %s\n", want->first.c_str(), worn.c_str());
+                CHECK(worn == want->second);
+            }
+        }
+        CHECK(meshes > 0);
+    }
+    CHECK_EQ(found, wears.size());
+}

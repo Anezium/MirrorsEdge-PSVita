@@ -231,7 +231,9 @@ struct ParticleLife::Record {
     bool axes_valid = false, absolute_rotation = false;
     Object* visual_mesh = nullptr;
     Name visual_socket;
+    VisualPose visual_offset;
     bool visual_published = false;
+    bool visual_by_distance = false;
     float visual_fov = 0;
     std::vector<float> warmup_steps;
     std::vector<size_t> kill_calls;
@@ -732,6 +734,7 @@ void ParticleLife::activate(Object* component, bool just_attached) {
     } else if (r.lod != 0) {
         set_lod(c, 0);
     }
+    r.visual_by_distance = config_.level_by_distance && !direct;
     if (just_attached) set_flag(c, "bJustAttached", true);
     set_flag(c, "bSuppressSpawning", false);
     set_flag(c, "bWasCompleted", false);
@@ -1086,7 +1089,8 @@ void ParticleLife::detach_record(Record& r) {
     tick_cache_->order.owner_changed(r.serial);
 }
 
-void ParticleLife::attached(Object* component, Object* owner, Object* mesh, Name socket) {
+void ParticleLife::attached(Object* component, Object* owner, Object* mesh, Name socket,
+                            const particles::VisualPose& offset) {
     Record* rp = record(component);
     if (!rp) return;
     Record& r = *rp;
@@ -1096,6 +1100,7 @@ void ParticleLife::attached(Object* component, Object* owner, Object* mesh, Name
     if (config_.visual && mesh) {
         r.visual_mesh = mesh;
         r.visual_socket = socket;
+        r.visual_offset = offset;
     }
     if (!r.system) {
         if (Object* t = get_ref(component, "Template")) bind_template(r, t);
@@ -1150,6 +1155,23 @@ bool ParticleLife::prepare(const std::vector<Object*>& objects, size_t& cursor, 
         if ((look || cursor % 16 == 0) && over()) return false;
     }
     return true;
+}
+
+VisualSimulator& ParticleLife::pictures() {
+    if (!pictures_) pictures_ = std::make_unique<VisualSimulator>();
+    return *pictures_;
+}
+
+std::vector<std::string> ParticleLife::picture_files() const {
+    std::vector<std::string> files;
+    for (const auto& [system, program] : programs_->by_system)
+        if (program->visual)
+            for (const auto& slot : program->visual->slots)
+                for (const auto& lod : slot.lods)
+                    if (lod.visual && !lod.visual->material.texture.empty()) files.push_back(lod.visual->material.texture);
+    std::sort(files.begin(), files.end());
+    files.erase(std::unique(files.begin(), files.end()), files.end());
+    return files;
 }
 
 size_t ParticleLife::templates() const { return programs_->by_system.size(); }
@@ -1403,6 +1425,7 @@ void ParticleLife::tick_component(Record& r, float dt) {
     const bool just_attached = component.flag(cp.bJustAttached);
     if (r.visual_published) {
         auto& cmd = visual_command(r, VisualAction::Step);
+        cmd.by_distance = r.visual_by_distance;
         cmd.pose = {r.pose.origin,{r.pose.axes[0],r.pose.axes[1],r.pose.axes[2]},r.pose.scale};
         cmd.owner_scale = owner_scale;
         if (r.visual_mesh) {
@@ -1424,6 +1447,11 @@ void ParticleLife::tick_component(Record& r, float dt) {
                                  mesh_fields.real(mp.Scale,1.f));
                 rotation_axes(socket,rotation);
                 socket.origin = origin;
+                socket.origin = socket.point(r.visual_offset.origin);
+                Vec3 turned[3];
+                for (size_t k = 0; k < 3; ++k) turned[k] = socket.normal(r.visual_offset.axes[k]);
+                std::copy(turned,turned+3,socket.axes);
+                socket.scale = r.visual_offset.scale;
                 rotation_axes(relative,component.read<Rot3>(cp.Rotation, PropKind::Struct));
                 relative.origin = component.read<Vec3>(cp.Translation, PropKind::Struct);
                 const auto visual_pose = [](const Pose& p) {

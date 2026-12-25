@@ -1,5 +1,6 @@
 #include "particle_cylinder.h"
 #include "particle_kill_box.h"
+#include "particle_look.h"
 #include "particle_turn.h"
 #include "particle_visual.h"
 #include "ue_math.h"
@@ -190,6 +191,11 @@ struct Component {
     float dt = 0, fov = 0, world_dilation = 1;
     size_t work_index = 0;
 
+    float missed = 0;      // seconds that it was not simulated, because nobody could see it
+    float reach = 0;       // the farthest part of it from its origin
+    bool returning = false, late = false;
+    int lod = 0;  // of the automatic method: kept while the effect is out of sight, as on the PC
+
     bool active = true, pending = false, pose_known = false, player_owned = false;
     bool suppress = false, reserved_cue = false;
 };
@@ -328,6 +334,10 @@ void setup_lod(Emitter& e, int lod, const Component& c) {
     e.level = next;
     e.lod = selected;
     e.paused = !c.active && next->kill_on_deactivate;
+    // A level that is switched off has its modules too, and a stop of the effect resizes their columns.
+    const size_t n = next->modules.size();
+    e.acceleration.resize(n);
+    e.orbits.resize(n);
     if (!next->enabled || !spawnable(*next)) return;
     if (next->mesh) {
         e.mesh_min = e.mesh_max = next->visual->mesh_triangles.front().position;
@@ -341,9 +351,6 @@ void setup_lod(Emitter& e, int lod, const Component& c) {
     e.fired.assign(next->bursts.size(), 0);
     for (size_t i = 0; i < e.fired.size(); ++i)
         e.fired[i] = next->bursts[i].time < e.time;
-    const size_t n = next->modules.size();
-    e.acceleration.resize(n);
-    e.orbits.resize(n);
     e.seeded.resize(n);
     e.sibling_slot.assign(n, c.emitters.size());
     e.sibling_cursor.assign(n, 0);
@@ -742,7 +749,8 @@ void simulate(Component& c, Emitter& e, size_t births) {
     for (size_t n = 0; n < births; ++n) {
         const size_t i = old_count+n;
         const bool at_rate = n < continuous_births;
-        const float age = at_rate ? bounded(e.spawn.start-float(n)*e.spawn.increment,c.dt) : 0;
+        // A birth goes through the rest of its step below, as on the PC. The large steps of catch_up would show it.
+        const float age = (at_rate ? bounded(e.spawn.start-float(n)*e.spawn.increment,c.dt) : 0)-(c.late ? c.dt : 0);
         p.position.set(i,l.local?Vec3{}:c.pose.origin);
         p.color.set(i,one); p.base_color.set(i,one);
         p.alpha[i]=p.base_alpha[i]=1;
@@ -810,6 +818,61 @@ void simulate(Component& c, Emitter& e, size_t births) {
     for (size_t i = 0; i < p.mesh_rotation.size(); ++i)
         p.mesh_rotation[i] = add(p.mesh_rotation[i],mul(p.mesh_rotation_rate[i],c.dt));
 }
+
+// How far the parts of an effect are from its origin.
+float reach_of(const Component& c) {
+    float most = 0;
+    for (const auto& e : c.emitters) {
+        const auto& p = e.live;
+        for (size_t i = 0; i < p.count(); ++i) {
+            const Vec3 at = e.level->local ? point(c.pose,p.position.get(i)) : p.position.get(i);
+            const Vec3 size = mul(p.size.get(i),c.pose.scale);
+            most = std::max(most,length(sub(at,c.pose.origin))+std::max(std::fabs(size.x),std::fabs(size.y)));
+        }
+    }
+    return std::isfinite(most) ? most : 0;
+}
+
+bool can_hold(const VisualView& v, Vec3 at, float reach) {
+    const Vec3 to = sub(at,v.camera.origin);
+    const float ahead = dot(to,v.camera.axes[0]);
+    if (ahead < v.near-reach || ahead > v.far+reach) return false;
+    const auto inside = [&](Vec3 side, float slope) {  // the plane of one edge of the screen
+        return std::fabs(dot(to,side))-ahead*slope <= reach*std::sqrt(1+slope*slope);
+    };
+    return inside(v.camera.axes[1],v.tan_half_vertical*v.aspect) && inside(v.camera.axes[2],v.tan_half_vertical);
+}
+
+// The longest life that the emitters give, from a few draws.
+float longest_life(const Component& c) {
+    float most = 0;
+    const Parameters params{nullptr,&c.parameters};
+    for (const auto& e : c.emitters) {
+        if (!e.level) continue;
+        Random rng = e.rng;
+        for (const auto& m : e.level->modules)
+            if (m.kind == Kind::Lifetime)
+                for (int i = 0; i < 4; ++i) most = std::max(most,m.value.scalar(0,rng,params));
+    }
+    return std::clamp(most,.25f,30.f);
+}
+
+// The clock of an effect goes on. What was born in that time has died since, so nothing is born.
+void pass_time(Component& c, float seconds) {
+    for (auto& e : c.emitters) {
+        if (!e.level) continue;
+        float left = seconds;
+        const bool turns = e.duration > .0001f;
+        if (turns && !e.level->loops) left = std::fmod(left,e.duration);
+        for (int n = 0; left > 0 && n < 64; ++n) {
+            c.dt = turns ? std::min(left,e.duration) : left;
+            plan(e,c);
+            left -= c.dt;
+        }
+        e.spawn = {};
+        e.resize(0);
+    }
+}
 } // namespace
 
 bool replay_module(const Program& program, ModuleCall& call) {
@@ -861,8 +924,9 @@ VisualPose visual_socket_attachment(const VisualPose& mesh, const VisualPose& so
                                     const VisualPose& relative, VisualPose ordinary,
                                     bool absolute_translation, bool absolute_rotation,
                                     bool absolute_scale) {
+    const bool plain = socket.scale.x == 1 && socket.scale.y == 1 && socket.scale.z == 1;
     if (!absolute_translation)
-        ordinary.origin = point(mesh,add(socket.origin,rotated(socket,relative.origin)));
+        ordinary.origin = point(mesh,add(socket.origin,rotated(socket,plain ? relative.origin : mul(relative.origin,socket.scale))));
     float stretch[3]{1,1,1};
     for (size_t i = 0; i < 3; ++i) {
         Vec3 local_axis;
@@ -878,6 +942,11 @@ VisualPose visual_socket_attachment(const VisualPose& mesh, const VisualPose& so
             // axes. An axis-swapping socket must swap the scale factors too.
             const Vec3 scaled = mul(local_axis,mesh.scale);
             stretch[i] = std::copysign(length(scaled),dot(local_axis,scaled));
+            if (!plain) {
+                const Vec3 inner{dot(local_axis,socket.axes[0]),dot(local_axis,socket.axes[1]),dot(local_axis,socket.axes[2])};
+                const Vec3 wide = mul(inner,socket.scale);
+                stretch[i] *= std::copysign(length(wide),dot(inner,wide));
+            }
         }
     }
     ordinary.scale = mul(ordinary.scale,{stretch[0],stretch[1],stretch[2]});
@@ -1002,9 +1071,52 @@ struct VisualSimulator::Impl {
     };
     mutable std::vector<DrawOrder> draw_order;
     std::vector<Work> work;
+    std::vector<uint32_t> returning;
+    bool sighted = false;
+    VisualView view;
     std::vector<Candidate> candidates;
     std::vector<size_t> lanes[2];
     VisualStats counters;
+
+    void queue(Component& c) {
+        c.pending = true;
+        c.work_index = work.size();
+        work.push_back({&c});
+    }
+
+    // The effects that came into sight go through what they missed, together.
+    void catch_up(const Dispatch& dispatch) {
+        constexpr int steps = 12;
+        constexpr float shortest = .25f;
+        struct Late { Component* c; float dt; int left; };
+        std::vector<Late> late;
+        for (const uint32_t id : returning) {
+            const auto it = components.find(id);
+            if (it == components.end() || !it->second.returning) continue;
+            auto& c = it->second;
+            c.returning = false;
+            const float life = longest_life(c);
+            if (c.missed > life) { pass_time(c,c.missed-life); c.missed = life; }
+            const int n = std::clamp(int(std::ceil(c.missed/shortest)),1,steps);
+            late.push_back({&c,c.missed/float(n),n});
+            c.missed = 0;
+            for (auto& e : c.emitters) e.old_origin = c.pose.origin;
+        }
+        returning.clear();
+        for (bool any = !late.empty(); any;) {
+            any = false;
+            for (auto& l : late) {
+                if (!l.left) continue;
+                --l.left;
+                l.c->dt = l.dt;
+                l.c->late = true;
+                queue(*l.c);
+                any = true;
+            }
+            flush(dispatch);
+        }
+        for (auto& l : late) l.c->late = false;
+    }
 
     void flush(const Dispatch& dispatch) {
         if (work.empty()) return;
@@ -1013,6 +1125,7 @@ struct VisualSimulator::Impl {
         // List in component/slot order for deterministic tie breaks.
         for (auto& entry : components) {
             auto& c = entry.second;
+            if (c.missed > 0) continue;  // out of sight
             c.reserved_cue = false;
             Work* job = nullptr;
             if (c.pending) {
@@ -1168,7 +1281,7 @@ void VisualSimulator::advance(const std::vector<VisualCommand>& commands, const 
         case VisualAction::Parameters:
             c.parameters = cmd.parameters;
             break;
-        case VisualAction::Step:
+        case VisualAction::Step: {
             c.pose = cmd.pose;
             c.owner_scale = cmd.owner_scale;
             c.dt = bounded(cmd.dt,1);
@@ -1176,24 +1289,50 @@ void VisualSimulator::advance(const std::vector<VisualCommand>& commands, const 
             c.world_dilation = cmd.world_dilation > 0 ? cmd.world_dilation : 1;
             c.player_owned = cmd.player_owned;
             c.suppress = cmd.suppress;
+            // The PC gives the effects of this game a cube of a fixed size (0x012cb0e0). Before the first particle we
+            // have only its origin, so take a room around it.
+            const bool in_sight = !s.sighted || can_hold(s.view,c.pose.origin,std::max(c.reach,1000.f));
+            if (!cmd.by_distance) c.lod = cmd.lod;
+            else if (s.sighted && in_sight)
+                c.lod = level_at(c.program->distances,length(sub(c.pose.origin,s.view.camera.origin)));
             for (auto& e : c.emitters) {
-                setup_lod(e,cmd.lod,c);
+                setup_lod(e,c.lod,c);
                 if (e.level && e.level->mesh && (cmd.fov != 0.f || cmd.mesh_marked)) e.mesh_fov_marker = true;
                 if (!c.pose_known || cmd.just_attached) e.old_origin = c.pose.origin;
             }
             c.pose_known = true;
-            c.pending = true;
-            c.work_index = s.work.size();
-            s.work.push_back({&c});
+            if (!in_sight) {
+                c.missed += c.dt;
+                c.returning = false;
+            } else if (c.missed > 0) {
+                c.missed += c.dt;
+                if (!c.returning) s.returning.push_back(cmd.component);
+                c.returning = true;
+            } else {
+                s.queue(c);
+            }
             break;
+        }
         }
     }
     s.flush(dispatch);
+    if (!s.returning.empty()) s.catch_up(dispatch);
+    s.counters.effects = s.components.size();
+    if (s.sighted)
+        for (auto& kv : s.components) {
+            if (kv.second.missed > 0) ++s.counters.away;
+            else kv.second.reach = std::max(kv.second.reach,reach_of(kv.second));
+        }
     for (const auto& kv : s.components)
         for (const auto& e : kv.second.emitters)
             s.counters.live += e.live.count() + (e.trail ? e.trail->points.size() : 0);
     for (const auto& swing : s.swings) s.counters.swing_samples += swing.second.points.size();
     s.counters.live += s.counters.swing_samples;
+}
+
+void VisualSimulator::look_from(const VisualView& view) {
+    impl_->sighted = true;
+    impl_->view = view;
 }
 
 VisualStats VisualSimulator::stats() const { return impl_->counters; }
@@ -1310,20 +1449,21 @@ bool append_geometry(const ParticleVertex (&quad)[4], const VisualView& view, Vi
 }
 
 void append_batch(const VisualMaterial& material, size_t first, uint16_t columns,
-                  uint16_t rows, bool two_tap, VisualPriority priority, VisualFrame& frame) {
+                  uint16_t rows, bool two_tap, VisualPriority priority, VisualFrame& frame, float peak = 1,
+                  bool mesh = false, Flip flip = {}) {
     const size_t count = frame.vertices.size()/4-first;
     if (!count) return;
     if (!frame.batches.empty()) {
         auto& prev = frame.batches.back();
         if (prev.material->key == material.key && prev.material->texture == material.texture &&
             prev.material->blend == material.blend && prev.two_tap == two_tap &&
-            prev.columns == columns && prev.rows == rows) {
+            prev.columns == columns && prev.rows == rows && prev.peak == peak && prev.mesh == mesh) {
             prev.count += count;
             prev.priority = std::max(prev.priority,priority);
             return;
         }
     }
-    frame.batches.push_back({&material,uint32_t(first),uint32_t(count),columns,rows,two_tap,priority});
+    frame.batches.push_back({&material,uint32_t(first),uint32_t(count),columns,rows,two_tap,priority,peak,mesh,flip});
 }
 
 void draw_ribbon(const std::deque<TrailPoint>& points, const SwingLayer* layer, const Lod& lod,
@@ -1397,8 +1537,26 @@ VisualPose mesh_instance(const Component& c, const Emitter& e, size_t i, const V
     return instance;
 }
 
-bool draw_mesh(const Component& c, const Emitter& e, size_t i, const VisualView& view, VisualFrame& frame) {
+// The number that makes a particle with a look fade.
+float fading(const Look& look, const Live& p, size_t i) {
+    return look.alpha_from == 3 ? p.alpha[i] : look.alpha_from == 0 ? p.color.x[i] : look.alpha_from == 1 ? p.color.y[i] : p.color.z[i];
+}
+// The vertex of the PC holds floats, and some curves make the alpha go over 1 (its stride is 64 bytes, 0x00d9bb41).
+float peak_of(const Look& look, const Live& p) {
+    float peak = 1;
+    if (look.fade != Fade::Erode)
+        for (size_t i = 0; i < p.count(); ++i)
+            while (peak < 64 && presence(look.fade,fading(look,p,i)) > peak) peak *= 2;
+    return peak;
+}
+
+bool draw_mesh(const Component& c, const Emitter& e, size_t i, const VisualView& view, VisualFrame& frame, float peak = 1) {
     auto instance = mesh_instance(c,e,i,view);
+    VisualPose turned = instance;  // for the normals: they shrink where the mesh grows
+    for (size_t k = 0; k < 3; ++k) {
+        const float s = k == 0 ? instance.scale.x : k == 1 ? instance.scale.y : instance.scale.z;
+        turned.axes[k] = mul(instance.axes[k],s != 0 ? 1/s : 0);
+    }
     instance.axes[0] = mul(instance.axes[0],instance.scale.x);
     instance.axes[1] = mul(instance.axes[1],instance.scale.y);
     instance.axes[2] = mul(instance.axes[2],instance.scale.z);
@@ -1414,13 +1572,31 @@ bool draw_mesh(const Component& c, const Emitter& e, size_t i, const VisualView&
     // This is a conservative screen bound for the whole instance. It avoids
     // projecting every triangle twice between CPU culling and the GPU draw.
     frame.pixels += pixels;
-    const auto tint = geometry_tint(e.live.color.get(i),e.live.alpha[i]);
+    const Look* const look = e.level->visual->material.look.get();
+    const auto tint = geometry_tint(e.live.color.get(i),look ? presence(look->fade,fading(*look,e.live,i))/peak : e.live.alpha[i]);
     const auto& triangles = e.level->visual->mesh_triangles;
     // The second triangle of each stream quad is degenerate.
+    const bool rim = look && look->rim > 0, one_sided = look && !look->two_sided;
     for (size_t t = 0; t < triangles.size(); t += 3) {
+        const Vec3 at[3] = {transform(triangles[t].position),transform(triangles[t+1].position),transform(triangles[t+2].position)};
+        float facing[3] = {1,1,1};
+        if (rim || one_sided) {
+            Vec3 sum{};
+            for (size_t k = 0; k < 3; ++k) {
+                const Vec3 n = unit(rotated(turned,triangles[t+k].normal));
+                sum = add(sum,n);
+                facing[k] = dot(n,unit(sub(view.camera.origin,at[k])));
+            }
+            const Vec3 plane = cross(sub(at[1],at[0]),sub(at[2],at[0]));
+            // The normals of the mesh say which side of the triangle is the outer one.
+            if (one_sided && dot(plane,sum)*dot(plane,sub(view.camera.origin,at[0])) < 0) continue;
+        }
         for (size_t k = 0; k < 3; ++k) {
             const auto& v = triangles[t+k];
-            frame.vertices.push_back(geometry_vertex(transform(v.position),v.uv,tint));
+            frame.vertices.push_back(geometry_vertex(at[k],v.uv,tint));
+            auto& made = frame.vertices.back();
+            if (look) made.first = v.u, made.second = v.v;
+            if (rim) made.rgba[3] = byte(tint.rgba[3]/255.f*rim_of(*look,facing[k]));
         }
         const auto last = frame.vertices.back();
         frame.vertices.push_back(last);
@@ -1470,6 +1646,7 @@ void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
         const Component& c = kv.second;
         for (const auto& e : c.emitters) {
             if (!e.live.count()) continue;
+            if (c.missed > 0) continue;  // out of sight
             const auto& m = e.level->visual->material;
             if (m.distortion || m.texture.empty()) continue;
             if (e.level->visual->render_mode && !e.level->mesh) continue;  // PC 0x00d9b820
@@ -1502,11 +1679,16 @@ void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
         const auto& p = e.live;
         if (l.mesh) {
             const size_t first = frame.vertices.size()/4;
+            const Look* const look = info.material.look.get();
+            const float peak = look ? peak_of(*look,p) : 1;
             if (!e.mesh_fallback)
                 for (size_t i = 0; i < p.count(); ++i)
-                    if (p.alpha[i] > 0) draw_mesh(c,e,i,v,frame);
+                    if (look ? shows(*look,fading(*look,p,i)) : p.alpha[i] > 0) draw_mesh(c,e,i,v,frame,peak);
             if (e.mesh_cue && first == frame.vertices.size()/4)
                 draw_mesh_contact(c,e,v,frame);
+            else if (look)
+                append_batch(info.material,first,uint16_t(look->side),uint16_t(look->side),look->side > 1,e.priority,frame,peak,true,
+                             flip(*look,v.seconds));
             else
                 append_batch(info.material,first,geometry_uv_grid,geometry_uv_grid,false,e.priority,frame);
             continue;
@@ -1519,8 +1701,13 @@ void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
         const bool locked = info.lock_axis >= 1 && info.lock_axis <= 6;
         const SpriteAxes screen = locked ? locked_axes(info.lock_axis,[&](Vec3 axis) { return l.local ? normal(c.pose,axis) : axis; }) :
                                            SpriteAxes{right,up};
+        const Look* const look = info.material.look.get();
+        const auto fades = [&](size_t i) { return fading(*look,p,i); };
+        const float peak = look ? peak_of(*look,p) : 1;
+        const bool moves = look && look->side > 1;
+        const Flip clock = moves ? flip(*look,v.seconds) : Flip{};
         for (size_t i = 0; i < p.count(); ++i) {
-            if (!(p.alpha[i] > 0)) continue;
+            if (look ? !shows(*look,fades(i)) : !(p.alpha[i] > 0)) continue;
             const Vec3 at = p.position.get(i);
             Vec3 center = add(l.local ? point(c.pose,at) : at,normal(c.pose,p.orbit.get(i)));
             if (warp != 1) center = add(v.camera.origin,fov_vector(sub(center,v.camera.origin)));
@@ -1542,17 +1729,22 @@ void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
             }
             Quad q{center,mul(r,x),mul(u,y),{},p.first[i],p.second[i],byte(p.blend[i])};
             if (warp != 1) { q.right = fov_vector(q.right); q.up = fov_vector(q.up); }
+            if (moves) q.first = clock.first, q.second = clock.second, q.blend = byte(clock.blend);
             const float pixels = locked ? geometry_pixels(4,[&](size_t k) { return corner(q,unsigned(k)); },v) : covered_pixels(q,v,depth);
             if (!(pixels > 0)) continue;
             frame.pixels += pixels;
             const Vec3 color = p.color.get(i);
             q.exponent = color_exponent(color);
             const float inv_scale = 1.f/float(1u << q.exponent);
-            q.rgba = {byte(color.x*inv_scale),byte(color.y*inv_scale),byte(color.z*inv_scale),byte(p.alpha[i])};
+            q.rgba = {byte(color.x*inv_scale),byte(color.y*inv_scale),byte(color.z*inv_scale),
+                      byte(look ? presence(look->fade,fades(i))/peak : p.alpha[i])};
             append_quad(q,frame);
         }
-        append_batch(info.material,first,info.subuv ? info.columns : 1,info.subuv ? info.rows : 1,
-                     info.subuv == 2 || info.subuv == 4,e.priority,frame);
+        if (moves)
+            append_batch(info.material,first,uint16_t(look->side),uint16_t(look->side),true,e.priority,frame,peak);
+        else
+            append_batch(info.material,first,info.subuv ? info.columns : 1,info.subuv ? info.rows : 1,
+                         info.subuv == 2 || info.subuv == 4,e.priority,frame,peak);
     }
     size_t segments = trail_budget;
     // Every layer sees the same ring and keeps the cooked slot order.

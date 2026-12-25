@@ -199,7 +199,9 @@ using Streams = std::array<UV, 4>;
 enum class Op {
     Constant, Coord, Sample, Mask, Append, Add, Subtract, Multiply, Divide, Lerp,
     Invert, Clamp, Power, Dot, Desaturate, Min, Max, Abs, Frac, Fresnel, Cube, Vertex, View, Greater, Equal,
-    Reflect, Fade, Pan  // only in additive materials, see Look
+    Reflect, Fade, Pan,  // only in additive materials and particles, see Look
+    Scene,               // the light behind, only in particles
+    Turn                 // a coordinate that turns with the time, only in particles
 };
 
 constexpr unsigned vertex_input = 1u << 4;
@@ -210,6 +212,7 @@ struct Look {
     Vec reflection{0,0,1,0};  // of the eye, in the frame of the surface
     float gap = 0;            // depth from the pixel to the surface behind it
     float time = 0;           // seconds
+    Vec behind{};             // linear light of the scene at the pixel
 };
 
 struct Node {
@@ -257,9 +260,9 @@ struct Program {
         switch (n.op) {
         case Op::Vertex: n.width = 4; n.streams = vertex_input; break;
         case Op::View: n.width = 4; n.streams = view_input; break;
-        case Op::Reflect: n.width = 3; n.streams = view_input; break;
+        case Op::Reflect: case Op::Scene: n.width = 3; n.streams = view_input; break;
         case Op::Fade: n.width = 1; n.streams = pin(n.a).streams | pin(n.b).streams | view_input; break;
-        case Op::Pan: n.width = 2; n.streams = pin(n.a).streams | view_input; break;
+        case Op::Pan: case Op::Turn: n.width = 2; n.streams = pin(n.a).streams | view_input; break;
         case Op::Fresnel: n.streams = n.b ? view_input : 0; break;
         case Op::Constant: case Op::Cube: break;
         case Op::Coord: n.width = 2; n.streams = 1u << n.a; break;
@@ -316,10 +319,16 @@ struct Program {
                 continue;
             }
             const auto& a = reg[n.a];
-            if (n.op == Op::Reflect || n.op == Op::Fade || n.op == Op::Pan) {
+            if (n.op == Op::Reflect || n.op == Op::Fade || n.op == Op::Pan || n.op == Op::Scene || n.op == Op::Turn) {
                 if (!look) throw std::logic_error("view-dependent graph evaluated offline");
                 if (n.op == Op::Reflect) out = look->reflection;
+                else if (n.op == Op::Scene) out = look->behind;
                 else if (n.op == Op::Fade) out = scalar(a[0]*std::clamp(look->gap/(reg[n.b][0]*n.value[0]),0.f,1.f));
+                else if (n.op == Op::Turn) {
+                    const float s = std::sin(n.value[2]*look->time), c = std::cos(n.value[2]*look->time);
+                    const float x = a[0]-n.value[0], y = a[1]-n.value[1];
+                    out = {x*c-y*s+n.value[0],x*s+y*c+n.value[1],0,0};
+                }
                 else out = {a[0]+n.value[0]*look->time,a[1]+n.value[1]*look->time,0,0};
                 continue;
             }
@@ -396,6 +405,7 @@ struct Settings {
     float runner = 0;                     // strength of Runner Vision
     bool still = false;                   // a picture that slides over its mesh stands where it is at time 0
     bool keep_dark = false;               // keep a glow that is black in this look
+    bool scene = false;                   // SceneTexture is the light behind the pixel, see Look
     std::optional<float> depth;           // the distance to the eye, for a graph that reads it
     std::function<TextureData(Object*)> load;  // with it, reflections and highlights take the values of their pictures
 };
@@ -491,8 +501,8 @@ struct Compiler {
     }
     static std::vector<int> inputs_of(const Node& n) {
         switch (n.op) {
-        case Op::Constant: case Op::Coord: case Op::Cube: case Op::Fresnel: case Op::Vertex: case Op::View: case Op::Reflect: return {};
-        case Op::Sample: case Op::Mask: case Op::Invert: case Op::Abs: case Op::Frac: case Op::Pan: return {n.a};
+        case Op::Constant: case Op::Coord: case Op::Cube: case Op::Fresnel: case Op::Vertex: case Op::View: case Op::Reflect: case Op::Scene: return {};
+        case Op::Sample: case Op::Mask: case Op::Invert: case Op::Abs: case Op::Frac: case Op::Pan: case Op::Turn: return {n.a};
         case Op::Lerp: case Op::Clamp: return {n.a,n.b,n.c};
         default: return {n.a,n.b};
         }
@@ -580,6 +590,10 @@ struct Compiler {
         if (live && type == "Panner")
             return p.emit({Op::Pan,inputs.pin(e,"Coordinate") ? pin(e,"Coordinate") : p.emit({Op::Coord,0,0,0,{1,1}}),
                            0,0,{number(e,"SpeedX"),number(e,"SpeedY")}});
+        if (settings.scene && type == "SceneTexture") return p.emit({Op::Scene});
+        if (settings.scene && type == "Rotator")
+            return p.emit({Op::Turn,inputs.pin(e,"Coordinate") ? pin(e,"Coordinate") : p.emit({Op::Coord,0,0,0,{1,1}}),
+                           0,0,{number(e,"CenterX",.5f),number(e,"CenterY",.5f),number(e,"Speed",.25f)}});
         if (type == "SceneTexture" || type == "DepthBiasedAlpha" ||
             type == "ScreenPosition" || type == "SceneDepth")
             return p.emit({Op::View,0,type == "ScreenPosition" && !property(e,"ScreenAlign").flag()});

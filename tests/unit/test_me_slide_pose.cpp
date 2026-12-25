@@ -13,6 +13,9 @@
 #include "core/me_runtime.h"
 #include "core/me_sp01.h"
 #include "core/me_world.h"
+#include "core/particle_life.h"
+#include "core/particle_program.h"
+#include "core/particle_source.h"
 #include "core/ue_math.h"
 #include "test.h"
 #include "vita/me_characters.h"
@@ -444,6 +447,67 @@ TEST(me_slide_pose_sp00_coil_into_slide) { replay(30, Route::Coil); }
 TEST(me_slide_pose_sp00_downhill) { replay(30, Route::Downhill); }
 TEST(me_slide_pose_sp00_downhill_look_down) { replay(30, Route::LookDown); }
 
+// USkeletalMeshComponent::AttachComponent (PC 0x00d24e40) writes the list of the mesh, and what hangs there follows the bone
+// with its own offset, angle and scale. Ours put the dust of a slide at the middle of the body.
+static void dust_follows_the_foot(World& w, Vm& vm, Object* pawn, Object* psc, Object* effect) {
+    auto* mesh = w.get_object(pawn, "Mesh");
+    const auto list = apt::property(mesh, "Attachments");
+    Name bone{};
+    Vec3 scale{};
+    for (int i = 0; i < list.array().num; ++i) {
+        const auto entry = list.element(i);
+        if (entry.field("Component").object() != psc) continue;
+        bone = entry.field("BoneName").as<Name>(PropKind::Name);
+        scale = entry.field("RelativeScale").as<Vec3>(PropKind::Struct);
+    }
+    std::printf("    slide dust on bone %s\n", names().str(bone).c_str());
+    CHECK(!bone.none());
+    CHECK(scale.x == 1 && scale.y == 1 && scale.z == 1);
+    Vec3 foot{};
+    Rot3 turn{};
+    if (!animtree_world_socket(w, mesh, pawn, bone, &foot, &turn)) throw std::runtime_error("the slide has no such bone");
+
+    particles::Program program;
+    program.path = "Test.Dust";
+    program.completion = apt::Completion::LifetimeScalar;
+    program.lod_method = 1;
+    program.slots.resize(1);
+    program.slots[0].present = true;
+    program.slots[0].lods.resize(1);
+    program.slots[0].lods[0].enabled = program.slots[0].lods[0].has_spawn = true;
+    program.slots[0].lods[0].duration = 1;
+    program.visual = std::make_shared<const particles::Program>(program);
+    ParticleLifeConfig config;
+    config.visual = true;
+    for (const bool moved : {false, true}) {
+        ParticleLife life(w, vm, config);
+        life.set_program(effect, program);
+        particles::VisualPose offset;
+        if (moved) offset = {{10, 20, 30}, {{0, 1, 0}, {-1, 0, 0}, {0, 0, 1}}, {2, 2, 2}};
+        life.attached(psc, pawn, mesh, bone, offset);
+        life.set_active(psc, true);
+        life.tick(1.f / 30);
+        std::vector<particles::VisualCommand> commands;
+        life.take_visual_commands(commands);
+        const particles::VisualCommand* step = nullptr;
+        for (const auto& c : commands) if (c.action == particles::VisualAction::Step) step = &c;
+        CHECK(step != nullptr);
+        if (!step) continue;
+        float axis[3][3];
+        collision_rot_axes(turn.pitch, turn.yaw, turn.roll, axis[0], axis[1], axis[2]);
+        const float at[3] = {offset.origin.x, offset.origin.y, offset.origin.z};
+        float want[3] = {foot.x, foot.y, foot.z};
+        for (int i = 0; i < 3; ++i) for (int k = 0; k < 3; ++k) want[k] += axis[i][k]*at[i];
+        CHECK_NEAR(step->pose.origin.x, want[0], .05f);
+        CHECK_NEAR(step->pose.origin.y, want[1], .05f);
+        CHECK_NEAR(step->pose.origin.z, want[2], .05f);
+        const int first = moved ? 1 : 0;  // a quarter turn: its x is the y of the bone
+        CHECK_NEAR(step->pose.axes[0].x*axis[first][0]+step->pose.axes[0].y*axis[first][1]+step->pose.axes[0].z*axis[first][2], 1.f, .001f);
+        CHECK_NEAR(step->pose.scale.x, moved ? 2.f : 1.f, .001f);
+        life.detached(psc);
+    }
+}
+
 static void sp01_slide(bool material_change) {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* stage = std::getenv("ME_SP01_STAGE");
@@ -497,6 +561,7 @@ static void sp01_slide(bool material_change) {
             auto* effect = w.get_object(psc, "Template");
             CHECK(effect && effect->path() == "FX_InteractionEffects.Effects.PS_FX_Slide_Concrete_01");
             CHECK(w.get_bool(psc, "bIsActive"));
+            dust_follows_the_foot(w, *runtime.vm, pawn, psc, effect);
         }
         std::printf("    SP01 material change slide ticks=%d missing=%zu\n", ticks, w.vm().missing_natives().size());
         CHECK(ticks >= 45);

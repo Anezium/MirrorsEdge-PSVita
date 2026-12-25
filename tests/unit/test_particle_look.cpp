@@ -1,0 +1,449 @@
+// The pictures of the particles (core/particle_look.h) and the rule that an effect out of sight costs nothing.
+#include "core/particle_look.h"
+#include "core/particle_visual.h"
+#include "test.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+
+using namespace amr;
+using namespace amr::particles;
+
+namespace {
+Look sample_look() {
+    Look l;
+    l.texture = "p001.vtex";
+    l.fade = Fade::Erode;
+    l.alpha_from = 1;
+    l.picture = {.5f,1.25f,2};
+    l.picture_behind = .75f;
+    l.behind = {.1f,.2f,.3f};
+    l.tint_behind = false;
+    l.strength = 1.5f;
+    l.opacity = .25f;
+    l.opacity_behind = .5f;
+    l.side = 4;
+    l.step = .125f;
+    l.soft = 32;
+    return l;
+}
+
+// An endless fountain: 8 births a second that live 2 seconds and rise 10 units a second.
+std::shared_ptr<Program> fountain(int loops) {
+    const auto constant = [](float f) {
+        Distribution d;
+        d.source = Distribution::Source::Constant;
+        d.a = {f,f,f};
+        return d;
+    };
+    auto p = std::make_shared<Program>();
+    p->path = "Fixture.Fountain";
+    auto& slot = p->slots.emplace_back();
+    slot.present = true;
+    auto& l = slot.lods.emplace_back();
+    l.enabled = l.has_spawn = true;
+    l.duration = 1;
+    l.loops = loops;
+    l.rate = constant(8);
+    l.rate_scale = constant(1);
+    Module life, size, speed;
+    life.kind = Kind::Lifetime; life.value = constant(2);
+    size.kind = Kind::Size; size.value = constant(4); size.value.vector = true;
+    speed.kind = Kind::Velocity; speed.value = constant(10); speed.value.vector = true;
+    l.modules = {life,size,speed};
+    l.visual = std::make_shared<VisualLod>();
+    l.visual->material = {"fixture","fixture.vtex"};
+    return p;
+}
+VisualCommand command(VisualAction action, std::shared_ptr<const Program> p = nullptr) {
+    VisualCommand c{};
+    c.action = action;
+    c.component = c.generation = 1;
+    c.program = std::move(p);
+    c.dt = .0625f;
+    c.pose.origin = {5000,0,0};
+    return c;
+}
+VisualView looking(float along_x) {
+    VisualView v;
+    v.camera.axes[0] = {along_x,0,0};
+    v.camera.axes[1] = {0,along_x,0};
+    v.tan_half_vertical = .5f;
+    v.aspect = 1.76f;
+    return v;
+}
+}
+
+TEST(particle_look_line_keeps_every_number) {
+    const Look l = sample_look();
+    std::string material;
+    Look back;
+    CHECK(read_look(look_line("Pack.Folder.M_Smoke",l),&material,&back));
+    CHECK(material == "Pack.Folder.M_Smoke");
+    CHECK(look_line(material,back) == look_line(material,l));
+    CHECK(back.fade == Fade::Erode && back.alpha_from == 1 && back.tint_picture && !back.tint_behind && !back.add);
+    CHECK_NEAR(back.opacity_behind,.5f,1e-6);
+    CHECK(back.side == 4 && back.step == .125f && back.soft == 32);
+    CHECK(!read_look("Pack.M\tp.vtex\t0\t1\t3",&material,&back));      // cut short
+    auto wrong = l;
+    wrong.alpha_from = 4;
+    CHECK(!read_look(look_line("Pack.M",wrong),&material,&back));
+
+    const auto file = (std::filesystem::temp_directory_path()/"amr_particle_looks.tsv").string();
+    std::ofstream(file) << "looks 3\n" << look_line("Pack.Folder.M_Smoke",l) << "\t# a remark\n";
+    Looks all;
+    std::string error;
+    CHECK(all.load(file,&error));
+    CHECK_EQ(all.size(),size_t(1));
+    CHECK(all.find("pack.folder.m_smoke") != nullptr && !all.find("Pack.Folder.M_Other"));
+    std::ofstream(file) << "looks 1\n";
+    CHECK(!all.load(file,&error));
+    CHECK_EQ(all.size(),size_t(1));  // a refused list leaves the one before
+    std::remove(file.c_str());
+}
+
+TEST(particle_shape_line_keeps_every_corner) {
+    Shape s, back;
+    s.material = "Pack.M_Own";
+    s.corners = {{1.5f,-2,3,0,0,0,0,1},{4,5,-6.25f,1,.5f,0,1,0},{7,8,9,.25f,1,-1,0,0}};
+    std::string mesh;
+    CHECK(read_shape(shape_line("Pack.S_Smoke",s),&mesh,&back));
+    CHECK(mesh == "Pack.S_Smoke" && back.material == s.material);
+    CHECK_EQ(back.corners.size(),size_t(3));
+    CHECK(shape_line(mesh,back) == shape_line(mesh,s));
+    CHECK(!read_shape("Pack.S\tPack.M\t3\t1 2 3 0 0 0 0 1",&mesh,&back));  // two corners are missing
+    CHECK(!read_shape("Pack.S\tPack.M\t2\t1 2 3 0 0 0 0 1\t1 2 3 0 0 0 0 1",&mesh,&back));
+}
+
+TEST(particle_moving_picture_follows_the_clock) {
+    Look l;
+    CHECK(flip(l,3).first == 0 && flip(l,3).blend == 0);
+    l.side = 4;
+    l.step = .5f;
+    CHECK(flip(l,0).first == 0 && flip(l,0).second == 1);
+    CHECK(flip(l,.75).first == 1 && flip(l,.75).second == 2);
+    CHECK_NEAR(flip(l,.75).blend,.5f,1e-6);
+    CHECK(flip(l,7.75).first == 15 && flip(l,7.75).second == 0);  // the last goes over into the first
+    CHECK(flip(l,8).first == 0);
+
+    // The sprites of an effect show the pictures of the clock of the frame, and a mesh its own corners.
+    auto p = fountain(0);
+    auto& lod = p->slots[0].lods[0];
+    lod.visual->material.look = std::make_shared<Look>(l);
+    const auto draw = [&] {
+        VisualSimulator s;
+        auto view = looking(1);
+        view.seconds = 1.75;
+        s.look_from(view);
+        s.advance({command(VisualAction::Activate,p)});
+        for (int i = 0; i < 8; ++i) s.advance({command(VisualAction::Step)});
+        VisualFrame frame;
+        s.build(view,frame);
+        return frame;
+    };
+    const auto sprites = draw();
+    CHECK_EQ(sprites.batches.size(),size_t(1));
+    if (sprites.batches.empty()) return;
+    CHECK(sprites.batches[0].columns == 4 && sprites.batches[0].rows == 4 && !sprites.batches[0].mesh);
+    CHECK(sprites.vertices[0].first == 3 && sprites.vertices[0].second == 4);
+    CHECK_NEAR(sprites.vertices[0].blend,128,1);
+
+    lod.mesh = true;
+    lod.visual->mesh_triangles = {{{0,-50,0},{},0,0},{{0,50,0},{},255,0},{{0,0,50},{},128,255}};
+    const auto mesh = draw();
+    CHECK_EQ(mesh.batches.size(),size_t(1));
+    if (mesh.batches.empty()) return;
+    CHECK(mesh.batches[0].mesh && mesh.batches[0].flip.first == 3 && mesh.batches[0].flip.second == 4);
+    CHECK(mesh.vertices[1].first == 255 && mesh.vertices[1].second == 0 && mesh.vertices[2].first == 128 && mesh.vertices[2].second == 255);
+}
+
+// A sheet of steam on a mesh: the PC shows less of it from the side, and nothing of a triangle that faces away.
+TEST(particle_mesh_thins_towards_its_rim) {
+    Look l;
+    CHECK_NEAR(rim_of(l,0),1,1e-6);
+    l.rim = 1.45f;
+    CHECK_NEAR(rim_of(l,1),1,1e-6);
+    CHECK_NEAR(rim_of(l,.6f),.42f,1e-5);
+    CHECK_NEAR(rim_of(l,.2f),0,1e-6);
+    CHECK_NEAR(rim_of(l,-1),0,1e-6);
+    l.rim_power = 3;
+    CHECK_NEAR(rim_of(l,.5f),1-1.45f*.125f,1e-6);
+
+    auto p = fountain(0);
+    auto look = std::make_shared<Look>();
+    look->texture = "p000.vtex";
+    look->rim = 1;
+    look->two_sided = false;
+    auto& lod = p->slots[0].lods[0];
+    lod.mesh = true;
+    lod.visual->material.look = look;
+    lod.visual->material.texture = look->texture;
+    const auto vertices = [&](Vec3 normal, Vec3 second) {
+        lod.visual->mesh_triangles = {{{0,-50,0},{},0,0,normal},{{0,50,0},{},255,0,second},{{0,0,50},{},128,255,normal}};
+        VisualSimulator sim;
+        sim.look_from(looking(1));
+        sim.advance({command(VisualAction::Activate,p)});
+        for (int i = 0; i < 8; ++i) sim.advance({command(VisualAction::Step)});
+        VisualFrame frame;
+        sim.build(looking(1),frame);
+        return frame.vertices;
+    };
+    const auto front = vertices({-1,0,0},{0,1,0});
+    CHECK(!front.empty());
+    if (front.empty()) return;
+    CHECK(front[0].rgba[3] > 100 && front[1].rgba[3] < front[0].rgba[3]/8);
+    CHECK(vertices({1,0,0},{1,0,0}).empty());
+}
+
+TEST(particle_look_shades_as_the_material) {
+    Look l;
+    l.picture = {2,1,0};
+    l.strength = 1.5f;
+    // Opacity .5 x .4 x 1.5 = .3 over a light of 1: .7 + .3 x own.
+    auto c = shade(l,{.5f,.5f,.5f,.5f},{1,.5f,1,.4f},{1,1,1});
+    CHECK_NEAR(c[0],1.f,1e-6);
+    CHECK_NEAR(c[1],.7f+.3f*.25f,1e-6);
+    CHECK_NEAR(c[2],.7f,1e-6);
+    l.add = true;
+    c = shade(l,{.5f,.5f,.5f,.5f},{1,.5f,1,.4f},{1,1,1});
+    CHECK_NEAR(c[0],1.3f,1e-6);
+    // The picture is eaten away: 1 - k x k of it, less k (1 - k), with k the alpha to the fifth.
+    l = {};
+    l.fade = Fade::Erode;
+    CHECK_NEAR(cover(l,.5f).scale,1-.03125f*.03125f,1e-6);
+    CHECK_NEAR(cover(l,.5f).offset,-.03125f*.96875f,1e-6);
+    CHECK(shows(l,0) && shows(l,.9f) && !shows(l,1));
+    l.fade = Fade::Once;
+    CHECK(!shows(l,0) && shows(l,.01f));
+    // A cutout: under its limit nothing, over it all, and half of it at the limit.
+    l.fade = Fade::Full;
+    l.clip = .4f;
+    CHECK_NEAR(.4f*cover(l,1).scale+cover(l,1).offset,.5f,1e-6);
+    l.clip = 0;
+    // The light behind, through a grey glass.
+    l.behind = {.5f,.5f,.5f};
+    c = shade(l,{1,1,1,1},{1,1,1,1},{.8f,.4f,0});
+    CHECK_NEAR(c[0],.4f,1e-6);
+    CHECK_NEAR(c[1],.2f,1e-6);
+}
+
+TEST(particle_out_of_sight_costs_no_step_and_comes_back_full) {
+    VisualSimulator always, sighted;
+    const auto p = fountain(0);
+    const auto run = [&](float facing, int ticks) {
+        sighted.look_from(looking(facing));
+        for (int i = 0; i < ticks; ++i) {
+            always.advance({command(VisualAction::Step)});
+            sighted.advance({command(VisualAction::Step)});
+        }
+    };
+    always.advance({command(VisualAction::Activate,p)});
+    sighted.advance({command(VisualAction::Activate,p)});
+    run(-1,100);
+    CHECK(always.stats().live >= 16 && always.stats().live <= 17);
+    CHECK_EQ(sighted.stats().live,size_t(0));
+    CHECK_EQ(sighted.stats().away,size_t(1));
+    run(1,1);
+    CHECK_EQ(sighted.stats().away,size_t(0));
+    CHECK(sighted.stats().live >= 15 && sighted.stats().live <= 17);
+    // The oldest and the youngest stand where they would have been.
+    float low = 1e9f, high = 0;
+    VisualSimulator::Sample s;
+    for (size_t i = 0; sighted.sample(1,0,i,&s); ++i) {
+        CHECK_NEAR(s.position.z,10*s.age,.01f);
+        low = std::min(low,s.position.z), high = std::max(high,s.position.z);
+    }
+    CHECK(low < 1.5f && high > 18.5f);
+    run(1,20);
+    CHECK(sighted.stats().live+1 >= always.stats().live && sighted.stats().live <= always.stats().live+1);
+
+    // One that ends while nobody looks has ended.
+    VisualSimulator once;
+    once.look_from(looking(-1));
+    once.advance({command(VisualAction::Activate,fountain(1))});
+    for (int i = 0; i < 100; ++i) once.advance({command(VisualAction::Step)});
+    once.look_from(looking(1));
+    once.advance({command(VisualAction::Step)});
+    CHECK_EQ(once.stats().live,size_t(0));
+}
+
+// The rule of the PC, from its recordings: 7,474 effects in sight of three routes have the level that this gives.
+TEST(particle_level_of_detail_follows_the_distance) {
+    const std::vector<float> steam{0,2500,5000,7500};
+    CHECK_EQ(level_at(steam,0),0);
+    CHECK_EQ(level_at(steam,2499),0);
+    CHECK_EQ(level_at(steam,2500),1);
+    CHECK_EQ(level_at(steam,1e6f),3);
+    CHECK_EQ(level_at({},100),0);
+    CHECK_EQ(level_at({500,1000},10),0);
+
+    // 8 births a second near, 2 a second from 2,500 units on. It is 5,000 units away.
+    auto p = fountain(0);
+    p->distances = {0,2500,9000};  // the emitter has two levels only: over 9,000 units it is back at the first
+    auto far = p->slots[0].lods[0];
+    far.rate.a = {2,2,2};
+    p->slots[0].lods.push_back(far);
+    const auto live = [&](bool by_distance, float x) {
+        VisualSimulator s;
+        s.look_from(looking(1));
+        s.advance({command(VisualAction::Activate,p)});
+        auto step = command(VisualAction::Step);
+        step.by_distance = by_distance;
+        step.pose.origin.x = x;
+        for (int i = 0; i < 100; ++i) s.advance({step});
+        return s.stats().live;
+    };
+    CHECK(live(false,5000) >= 16);
+    CHECK(live(true,5000) >= 3 && live(true,5000) <= 5);
+    CHECK(live(true,2000) >= 16);
+    CHECK(live(true,9500) >= 16);
+
+    // Out of sight it keeps the level that it had, and takes the one of its distance when it is seen again.
+    VisualSimulator s;
+    auto step = command(VisualAction::Step);
+    step.by_distance = true;
+    step.pose.origin = {};
+    auto eye = looking(-1);
+    eye.camera.origin = {4000,0,0};
+    s.look_from(eye);
+    s.advance({command(VisualAction::Activate,p)});
+    for (int i = 0; i < 100; ++i) s.advance({step});
+    CHECK(s.stats().live >= 3 && s.stats().live <= 5);
+    auto away = looking(1);
+    away.camera.origin = {2000,0,0};
+    s.look_from(away);
+    for (int i = 0; i < 100; ++i) s.advance({step});
+    CHECK_EQ(s.stats().away,size_t(1));
+    CHECK(s.stats().live <= 5);
+    eye.camera.origin = {2000,0,0};
+    s.look_from(eye);
+    s.advance({step});
+    for (int i = 0; i < 100; ++i) s.advance({step});
+    CHECK(s.stats().live >= 15);
+}
+
+// A level that is switched off keeps its modules. Every stop and every return to sight sets the number of particles to 0.
+TEST(particle_level_that_is_off_can_be_stopped) {
+    auto p = fountain(0);
+    Module orbit, push;
+    orbit.kind = Kind::Orbit;
+    push.kind = Kind::Acceleration;
+    auto& l = p->slots[0].lods[0];
+    l.modules.push_back(orbit);
+    l.modules.push_back(push);
+    l.enabled = false;
+    VisualSimulator s;
+    s.advance({command(VisualAction::Activate,p),command(VisualAction::Step),command(VisualAction::Kill)});
+    s.look_from(looking(-1));
+    for (int i = 0; i < 100; ++i) s.advance({command(VisualAction::Step)});
+    s.look_from(looking(1));
+    s.advance({command(VisualAction::Step)});
+    CHECK_EQ(s.stats().live,size_t(0));
+}
+
+namespace {
+// The console programs, step by step: shaders/particle_look_v.cg in float, particle_look_behind_f.cg in half.
+float half(float x) {  // 11 bits of the number stay
+    if (x == 0 || !std::isfinite(x)) return x;
+    int e = 0;
+    const float m = std::frexp(x,&e);
+    return e < -13 ? std::ldexp(std::round(std::ldexp(x,24)),-24) : std::ldexp(std::round(m*2048)/2048,e);
+}
+float most(std::initializer_list<float> v) { return std::max(v); }
+float decode_frame(float code) {
+    return most({half(code/1023),half((code-32)/511.5f),half((code-64)/255.75f),half((code-128)/127.875f)});
+}
+float encode_frame(float x) {
+    return std::clamp(std::min({half(x*(1023.f/255)),half(half(x*(511.5f/255))+32.f/255),half(half(x*(255.75f/255))+64.f/255),
+                                half(half(x*(127.875f/255))+128.f/255)}),0.f,1.f);
+}
+std::array<int,3> console(const Look& l, float exposure, const std::array<uint8_t,4>& texel, const std::array<float,4>& particle,
+                          const std::array<uint8_t,3>& frame) {
+    float peak = 1;
+    if (l.fade != Fade::Erode) while (presence(l.fade,particle[l.alpha_from]) > peak) peak *= 2;
+    const auto steps = cover_steps(l,peak);
+    const float k = std::round(std::clamp(presence(l.fade,particle[l.alpha_from])/peak,0.f,1.f)*255)/255;
+    const float scale = half((steps[1] != 0 ? 1-k*k : k)*steps[0]*steps[2]), offset = half(steps[3]-steps[1]*k*(1-k)*steps[2]);
+    float there[3], grey = 0;
+    const float share[3] = {.3f,.59f,.11f};
+    for (int c = 0; c < 3; ++c) there[c] = decode_frame(frame[c]), grey = half(grey+half(there[c]*share[c]));
+    float cover = std::clamp(half(half(texel[3]/255.f*scale)+offset),0.f,1.f);
+    cover = std::clamp(half(cover*half(l.opacity+half(half(l.opacity_behind/exposure)*grey))),0.f,1.f);
+    std::array<int,3> out;
+    for (int c = 0; c < 3; ++c) {
+        const float tint = l.tint_picture ? particle[c] : 1, root = half(texel[c]/255.f), picture = half(root*root);
+        float light = half(picture*half(l.picture[c]*exposure*tint));
+        if (l.reads_light())
+            light = half(light+half(there[c]*half(half(half(picture*half(tint))*half(l.picture_behind))+half(l.behind[c]*(l.tint_behind?particle[c]:1)))));
+        const float sum = half(half(there[c]*half(1-half(cover*(l.add?0:1))))+half(cover*light));
+        out[size_t(c)] = int(encode_frame(sum)*255+.5f);
+    }
+    return out;
+}
+}
+
+// Every way to fade and to mix, over frames of every brightness: one step of 255 from the reference, two in very few.
+TEST(particle_look_steps_of_the_console_match_the_reference) {
+    uint32_t seed = 7;
+    const auto next = [&] { seed = seed*196314165u+907633515u; return float(seed>>8)/16777216.f; };
+    int worst = 0, far = 0;
+    constexpr int count = 60000;
+    for (int n = 0; n < count; ++n) {
+        Look l;
+        l.add = n&1;
+        l.fade = Fade((n>>1)&3);
+        l.tint_picture = n&8;
+        l.tint_behind = n&16;
+        if (n&32) l.strength = 1+next();
+        if (n&64) l.clip = .2f+.4f*next();
+        for (int c = 0; c < 3; ++c) l.picture[size_t(c)] = next()*1.5f;
+        if (n&128) {
+            l.picture_behind = next();
+            for (auto& b : l.behind) b = next();
+            l.opacity = .5f+.5f*next();
+            l.opacity_behind = next();
+        }
+        const float exposure = .5f+next();
+        std::array<uint8_t,4> texel;
+        for (auto& t : texel) t = uint8_t(next()*256);
+        std::array<uint8_t,3> frame;
+        for (auto& f : frame) f = uint8_t(next()*256);
+        std::array<float,4> particle{next(),next(),next(),next()};
+        float peak = 1;
+        if ((n&256) && l.fade != Fade::Erode) {  // some curves go over 1
+            particle[3] *= 2.5f;
+            while (presence(l.fade,particle[3]) > peak) peak *= 2;
+        }
+        // The vertex holds the presence in 8 bits, so give the reference an alpha that such a step can hold.
+        if (l.fade != Fade::Full) {
+            const float k = std::round(presence(l.fade,particle[3])/peak*255)/255*peak;
+            particle[3] = l.fade == Fade::Once ? k : l.fade == Fade::Twice ? std::sqrt(k) : std::pow(k,.2f);
+        }
+        std::array<float,4> picture{0,0,0,texel[3]/255.f};
+        Look::Rgb behind;
+        for (size_t c = 0; c < 3; ++c) {
+            picture[c] = texel[c]/255.f*texel[c]/255.f;
+            const float code = frame[c];
+            behind[c] = most({code/1023,(code-32)/511.5f,(code-64)/255.75f,(code-128)/127.875f})/exposure;
+        }
+        const auto want = shade(l,picture,particle,behind);
+        const auto got = console(l,exposure,texel,particle,frame);
+        for (size_t c = 0; c < 3; ++c) {
+            const float x = want[c]*exposure;
+            const float code = std::clamp(std::min({x*1023,x*511.5f+32,x*255.75f+64,x*127.875f+128}),0.f,255.f);
+            const int off = std::abs(got[c]-int(code+.5f));
+            worst = std::max(worst,off);
+            far += off > 1;
+        }
+        // Where nothing covers it the frame keeps its value.
+        auto nothing = l;
+        nothing.strength = 0; nothing.fade = Fade::Once; nothing.clip = 0;
+        const auto same = console(nothing,exposure,texel,particle,frame);
+        CHECK(same[0] == frame[0] && same[1] == frame[1] && same[2] == frame[2]);
+    }
+    std::printf("particle looks in half: worst %d of 255, more than one step in %d of %d\n",worst,far,count*3);
+    CHECK(worst <= 2 && far < count/10000);
+}

@@ -53,6 +53,7 @@
 #include "core/me_sp01.h"
 #include "core/me_ragdoll.h"
 #include "core/particle_life.h"
+#include "core/particle_look.h"
 #include "core/template_copy.h"
 #include "core/me_world.h"
 #include "core/scene_binding.h"
@@ -1336,6 +1337,14 @@ int main() {
         std::fprintf(file, "ME beam_slow=%d\n", amr::vita::beam_slow);
         amr::vita::beam_backs = sceIoGetstat(AMR_VITA_DATA_ROOT "/beam_backs.flag", &mode_stat) == 0;
         std::fprintf(file, "ME beam_backs=%d\n", amr::vita::beam_backs);
+        if (sceIoGetstat(AMR_VITA_DATA_ROOT "/particles.flag", &mode_stat) == 0) {
+            std::string why;
+            if (!amr::particles::looks().load(AMR_VITA_DATA_ROOT "/particles/looks.tsv", &why))
+                std::fprintf(file, "ME particles: %s\n", why.c_str());
+        }
+        std::fprintf(file, "ME particles=%u\n", unsigned(amr::particles::looks().size()));
+        amr::vita::particles_blink = sceIoGetstat(AMR_VITA_DATA_ROOT "/particle_gpu.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME particles_blink=%d\n", amr::vita::particles_blink);
         amr::vita::sun_haze = sceIoGetstat(AMR_VITA_DATA_ROOT "/sun_haze.flag", &mode_stat) == 0;
         std::fprintf(file, "ME sun_haze=%d\n", amr::vita::sun_haze);
         amr::vita::draw_distance = sceIoGetstat(AMR_VITA_DATA_ROOT "/draw_distance_off.flag", &mode_stat) < 0;

@@ -207,6 +207,12 @@ int main(void) {
         compile_file("tex_beam_slow_f", SHARK_FRAGMENT_SHADER);
         compile_file("tex_beam_noise_slow_f", SHARK_FRAGMENT_SHADER);
         compile_file("tex_add_f", SHARK_FRAGMENT_SHADER);
+        compile_file("particle_look_v", SHARK_VERTEX_SHADER);
+        compile_file("particle_look_mesh_v", SHARK_VERTEX_SHADER);
+        compile_file("particle_look_f", SHARK_FRAGMENT_SHADER);
+        compile_file("particle_look2_f", SHARK_FRAGMENT_SHADER);
+        compile_file("particle_look_behind_f", SHARK_FRAGMENT_SHADER);
+        compile_file("particle_look2_behind_f", SHARK_FRAGMENT_SHADER);
         compile_file("ui_column_f", SHARK_FRAGMENT_SHADER);
         compile_file("ui_veil_f", SHARK_FRAGMENT_SHADER);
         compile_file("tex_decal_f", SHARK_FRAGMENT_SHADER);

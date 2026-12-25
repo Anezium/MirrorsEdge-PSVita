@@ -21,6 +21,7 @@
 #include "me_route_aircraft.h"
 #include "me_route_limit.h"
 #include "me_route_menus.h"
+#include "particle_cost.h"
 #include "me_route_cost.h"
 #include "me_route_work.h"
 #include "me_console_stream.h"
@@ -425,6 +426,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     // The voice manager draws the take of every line once, while its level loads.
     if (const char* seed = std::getenv("ME_ROUTE_BOOT_SEED")) core_natives_seed(uint32_t(std::strtoul(seed,nullptr,0)));
     RouteMenus menus;
+    me::ParticleCost particle_cost;
     Sp01VitaSession game;
     std::string why;
     if (!game.boot(opt,why)) throw std::runtime_error(why);
@@ -514,6 +516,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     bool skipping = false;
     const bool level_report = std::getenv("ME_ROUTE_LEVELS");
     std::string left_undrawn, held;
+    size_t undrawn_said = 0;
     std::vector<std::string> late;  // levels that the drawn scene holds and shows once they are loaded
     for (int frame = 0; ; ++frame) {
         if (script_trace && w.kismet()) w.kismet()->set_trace(true);
@@ -559,6 +562,9 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
             draws.sample(game,frame);
             people.sample(game,frame);
             streams.skin(game.characters(),frame);
+            // What the chapter places and the character cook does not hold. Each is named once.
+            for (const auto& list = game.characters().undrawn(); undrawn_said < list.size(); ++undrawn_said)
+                std::fprintf(stderr,"not drawn frame=%d E%d: %s\n",frame,game.active_zone_index(),list[undrawn_said].c_str());
         }
         console.frame(game.story(), frame, display.reads());
         if (game.story().awaits_levels()) {  // no game time passes, so the route does not move on
@@ -594,6 +600,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         record(report,game,v,player,timed);
         if (zones.empty() || zones.back() != report.zone) zones.push_back(report.zone);
         ticks.row(game,frame,player.line(),pad);
+        particle_cost.tick(game,frame);
         if (std::getenv("ME_ROUTE_AI_TRACE")) trace_hit(report,game,health);
         if (frame%15 == 0 || player.line()!=line || move!=v.move || player.done()) {
             line = player.line();

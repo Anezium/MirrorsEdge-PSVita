@@ -1316,7 +1316,6 @@ TEST(w1_detach_from_any_detaches_from_owner_and_skel) {
     CHECK(call_native(vm, attach, skel, ac, nullptr, nullptr, ctx));
     CHECK(object_prop(component, "AttachedToSkelComponent") == skel);
     CHECK(!bool_prop(component, "bAttached"));
-    push_attachment(skel, component);
     CHECK_EQ(array_length(skel, "Attachments"), 1);
 
     Caller c(r.lk);

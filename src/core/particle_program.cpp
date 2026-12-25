@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <optional>
 #include <string_view>
 
 #include "particle_life.h"
+#include "particle_look.h"
 #include "particle_source.h"
 
 namespace amr::particles {
@@ -1077,11 +1079,76 @@ Decoder::Decoder(const Object* system, bool clock, bool visual) : system_(system
     });
     if (clock) sides_.push_back({false, start});
     if (visual) sides_.push_back({true, std::move(start)});
+    if (visual && looks().size()) find_pictures();
+}
+
+namespace {
+struct Worn { std::shared_ptr<const Look> look; std::shared_ptr<const Shape> shape; explicit operator bool() const { return look != nullptr; } };
+// The picture that a level shows with, and for a mesh its shape. PhysX is off, so the types with it are the plain ones.
+Worn look_of(const Object* level, const Object* type) {
+    const Object* const required = apt::property(level, "RequiredModule").object();
+    if (!required) return {};
+    const std::string_view kind = type ? type_text(type) : std::string_view{};
+    const bool mesh = kind == "ParticleModuleTypeDataMesh" || kind == "ParticleModuleTypeDataMeshPhysX";
+    if (!mesh) {
+        if ((type && kind != "ParticleModuleTypeDataPhysX") || byte(ObjectFields{required}, "EmitterRenderMode")) return {};
+        const Object* material = apt::property(required, "Material").object();
+        return {material ? looks().find(material->path()) : nullptr, nullptr};
+    }
+    const Object* const object = apt::property(type, "Mesh").object();
+    Worn w;
+    w.shape = object ? looks().shape(object->path()) : nullptr;
+    if (!w.shape) return {};
+    const Object* const material = apt::mesh_material(level, type, 0, nullptr);
+    w.look = looks().find(material ? material->path() : w.shape->material);
+    return w;
+}
+}
+
+// An emitter that shows nothing on the console must cost nothing, so the picture side does not hold it. One without a
+// picture stays when a visible one takes its places from it.
+void Decoder::find_pictures() {
+    const Reflected emitters{apt::property(system_, "Emitters")};
+    std::vector<std::string> names_of, sources;
+    emitters.each([&](const Reflected& item) {
+        const Object* emitter = item.object();
+        uint8_t shows = 0;
+        names_of.emplace_back();
+        if (emitter && emitter->props && !flag(ObjectFields{emitter}, "bCookedOut")) {
+            names_of.back() = NameTable::lower(names().str(apt::property(emitter, "EmitterName").as<Name>(PropKind::Name)));
+            Reflected{apt::property(emitter, "LODLevels")}.each([&](const Reflected& entry) {
+                const Object* level = entry.object();
+                if (!level || !level->props || !flag(ObjectFields{level}, "bEnabled", true)) return;
+                const Object* type = apt::property(level, "TypeDataModule").object();
+                if (!look_of(level, type)) return;
+                shows = 1;
+                Reflected{apt::property(level, "Modules")}.each([&](const Reflected& module) {
+                    if (type_text(module.object()) == "ParticleModuleLocationEmitter")
+                        sources.push_back(NameTable::lower(names().str(apt::property(module.object(), "EmitterName").as<Name>(PropKind::Name))));
+                });
+            });
+        }
+        pictures_.push_back(shows);
+    });
+    for (size_t i = 0; i < pictures_.size(); ++i)
+        if (std::find(sources.begin(), sources.end(), names_of[i]) != sources.end()) pictures_[i] = 1;
+    // Nothing to see: no picture side, and the effect publishes no commands.
+    if (sides_.size() > 1 && std::find(pictures_.begin(), pictures_.end(), 1) == pictures_.end()) sides_.pop_back();
 }
 
 bool Decoder::step() {
     const Reflected emitters{apt::property(system_, "Emitters")};
-    if (next_ < emitters.array().num) emitter(emitters.element(next_++).object());
+    if (next_ < emitters.array().num) {
+        const size_t at = size_t(next_++);
+        // The picture side stands last. Without it an effect of no picture is read once, as with the switch off.
+        std::optional<Side> aside;
+        if (at < pictures_.size() && !pictures_[at] && sides_.back().visual) {
+            aside = std::move(sides_.back());
+            sides_.pop_back();
+        }
+        if (!sides_.empty()) emitter(emitters.element(int(at)).object());
+        if (aside) sides_.push_back(std::move(*aside));
+    }
     if (next_ < emitters.array().num) return false;
     // Without the cook, the object graph gives only the two distinctions the
     // interpreter acts on: spatial dependencies and an unresolved rate.
@@ -1144,8 +1211,20 @@ void Decoder::emitter(const Object* emitter) {
 void Decoder::level(Side& s, Lod& lod, const Object* level) {
     lod.enabled = flag(ObjectFields{level}, "bEnabled", true);
     if (s.visual) lod.visual = std::make_shared<VisualLod>();
-    required(lod, ObjectFields{apt::property(level, "RequiredModule").object()});
+    const Object* const settings = apt::property(level, "RequiredModule").object();
+    required(lod, ObjectFields{settings});
     const Object* type = apt::property(level, "TypeDataModule").object();
+    if (s.visual && looks().size())
+        if (auto worn = look_of(level, type)) {
+            auto& drawn = lod.visual->material;
+            drawn.key = drawn.texture = worn.look->texture;
+            drawn.blend = worn.look->add ? VisualBlend::Additive : VisualBlend::Translucent;
+            drawn.look = std::move(worn.look);
+            const auto part = [](float uv) { return uint8_t(std::clamp(uv,0.f,1.f)*255.f+.5f); };
+            if (worn.shape)
+                for (const auto& c : worn.shape->corners)
+                    lod.visual->mesh_triangles.push_back({{c.x,c.y,c.z},geometry_uv(c.u,c.v),part(c.u),part(c.v),{c.nx,c.ny,c.nz}});
+        }
     type_data(lod, apt::type_name(type));
     if (apt::is_a(type, "ParticleModuleTypeDataTrail2")) {
         ObjectFields t{type};

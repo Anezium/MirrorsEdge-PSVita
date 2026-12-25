@@ -677,6 +677,13 @@ TEST(particle_visual_scaled_socket_attachment) {
     CHECK_NEAR(attached.axes[0].z,1,1e-5);
     CHECK_NEAR(attached.axes[1].x,-1,1e-5);
     CHECK_NEAR(attached.axes[2].y,-1,1e-5);
+    // A bone attachment with a scale of its own: it stretches the offset of the component and the component.
+    VisualPose wide = socket;
+    wide.scale = {5,1,1};
+    const auto stretched = visual_socket_attachment(mesh,wide,relative,ordinary,false,false,false);
+    CHECK_NEAR(stretched.origin.z,300+4*(3+5),1e-4);
+    CHECK_NEAR(stretched.scale.x,attached.scale.x*5,1e-4);
+    CHECK_NEAR(stretched.scale.y,attached.scale.y,1e-4);
     auto p = effect();
     auto& lod = p->slots[0].lods[0];
     lod.visual->sprite = false;

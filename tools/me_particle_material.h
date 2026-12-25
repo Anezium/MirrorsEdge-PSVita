@@ -1,0 +1,312 @@
+#pragma once
+// Cook side of the particle materials, see core/particle_look.h for what the console gets.
+//
+// The graph of the material is measured, not recognised: we ask it for colour and opacity under many particle colours and many
+// lights behind it, choose the look that follows it best, and measure the rest of the difference in codes of the frame.
+#include <algorithm>
+#include <cmath>
+#include <optional>
+#include <vector>
+
+#include "core/particle_look.h"
+#include "core/mesh.h"
+#include "me_diffuse_material.h"
+#include "vita/lightmap_math.h"
+
+namespace amr::me::particle {
+
+using particles::Fade;
+using particles::Look;
+using Rgb = Look::Rgb;
+using Rgba = std::array<float,4>;
+
+struct Graph {
+    graph::Program program;
+    int emission = -1, opacity = -1;
+    MaterialBlend blend = MaterialBlend::Opaque;
+    std::vector<ads::Plane> images;
+};
+
+// What our look leaves out. Empty when the graph has none of it.
+inline std::string left_out(const graph::Program& p) {
+    for (const auto& n : p.code) switch (n.op) {
+        case graph::Op::Reflect: case graph::Op::Cube: return "reflection";
+        case graph::Op::View: return "place on the screen";
+        default: break;
+    }
+    return {};
+}
+
+// The fastest texture of the graph, in widths of the picture per second. 0: it stands still.
+inline float speed_of(const graph::Program& p) {
+    float most = 0;
+    for (const auto& n : p.code)
+        if (n.op == graph::Op::Pan) most = std::max({most,std::abs(n.value[0]),std::abs(n.value[1])});
+        else if (n.op == graph::Op::Turn) most = std::max(most,std::abs(n.value[2])*.5f);  // at the edge
+    return most;
+}
+// Where a surface stands this close behind, the PC makes the particle thinner. 0: it does not.
+inline float soft_of(const graph::Program& p) {
+    for (const auto& n : p.code)
+        if (n.op == graph::Op::Fade) {
+            const auto& depth = p.code[n.b];
+            return depth.op == graph::Op::Constant ? depth.value[0]*n.value[0] : 1.f;
+        }
+    return 0;
+}
+
+inline float code(float linear) { return 255*vita::xbox_linear_to_gamma(std::clamp(linear,0.f,1.f)); }
+
+struct Seen { Rgb light; float opacity; };
+
+class Measure {
+public:
+    explicit Measure(const Graph& g) : g_(g) {}
+    float time = 0, facing = 1;
+    Seen operator()(float u, float v, const Rgba& particle, const Rgb& behind) {
+        graph::Look look;
+        look.time = time;
+        look.gap = 1e6f;
+        look.behind = {behind[0],behind[1],behind[2],0};
+        graph::Streams uv;
+        uv.fill({u,v});
+        g_.program.evaluate(uv,g_.images,reg_,facing,particle,1000,&look);
+        Seen s;
+        for (int k = 0; k < 3; ++k) s.light[k] = g_.emission < 0 ? 0 : std::max(0.f,reg_[g_.emission][k]);
+        float a = g_.opacity < 0 ? 1 : reg_[g_.opacity][0];
+        s.opacity = std::clamp(a,0.f,4.f);  // some go far over one before the particle fades them
+        return s;
+    }
+private:
+    const Graph& g_;
+    std::vector<graph::Vec> reg_;
+};
+
+// The first part of a mesh, as the particles wear it.
+struct Worn { bool tried = false; Object* own = nullptr; particles::Shape shape; std::string why; };
+inline Worn shape_of(Linker& linker, Object* mesh, int most) {
+    Worn out;
+    out.tried = true;
+    RenderMesh m;
+    std::string error;
+    if (!load_static_mesh(linker,mesh,&m,&error) || m.sections.empty()) return out.why = "cannot be read", out;
+    const auto& part = m.sections.front();
+    out.own = part.material;
+    if (part.material) out.shape.material = part.material->path();
+    if (int(part.index_count) > 3*most) return out.why = "of many triangles", out;
+    float low = 0, high = 1;
+    for (uint32_t i = 0; i < part.index_count; ++i) {
+        const auto& v = m.vertices[m.indices[part.first_index+i]];
+        out.shape.corners.push_back({v.pos.x,v.pos.y,v.pos.z,v.u,v.v,v.normal.x,v.normal.y,v.normal.z});
+        low = std::min({low,v.u,v.v}), high = std::max({high,v.u,v.v});
+    }
+    if (low < -.02f || high > 1.02f) out.why = "wears its picture more than once";
+    return out;
+}
+
+// Many materials for a mesh show less where the mesh is seen from the side. False when the side changes more than how much
+// there is of it, or changes it in another way than Look::rim. Call it with the look that the front was given.
+inline bool fit_rim(const Graph& g, Look* l) {
+    bool any = false;
+    for (const auto& n : g.program.code) any |= n.op == graph::Op::Fresnel;
+    if (!any) return true;
+    if (l->fade == Fade::Erode || l->clip > 0) return false;
+    Measure see(g);
+    constexpr float sides[] = {.9f,.75f,.6f,.45f,.3f,.15f,0};
+    constexpr int places = 300;
+    std::vector<float> front(places), seen;
+    for (int pass = -1; pass < int(std::size(sides)); ++pass)
+        for (int i = 0; i < places; ++i) {
+            const uint32_t at = uint32_t(i)*2654435761u;
+            see.facing = pass < 0 ? 1.f : sides[pass];
+            const auto s = see((at&0xffff)/65536.f,(at>>16)/65536.f,{1,1,1,1},{.5f,.5f,.5f});
+            if (pass < 0) front[i] = std::min(s.opacity,1.f);
+            else seen.push_back(std::min(s.opacity,1.f));
+            see.facing = 1;
+            const auto f = see((at&0xffff)/65536.f,(at>>16)/65536.f,{1,1,1,1},{.5f,.5f,.5f});
+            if (s.opacity > .02f) for (int k = 0; k < 3; ++k) if (std::abs(code(s.light[k])-code(f.light[k])) > 6) return false;
+        }
+    double shown = 0, best = 1e9;
+    for (const float f : front) shown += f;
+    Look t;
+    for (t.rim_power = 1; t.rim_power < 6.1f; t.rim_power += 1)
+        for (t.rim = 0; t.rim < 5; t.rim += .05f) {
+            double off = 0;
+            for (size_t j = 0; j < seen.size(); ++j) off += std::abs(seen[j]-front[j%places]*rim_of(t,sides[j/places]));
+            if (off < best) best = off, l->rim = t.rim, l->rim_power = t.rim_power;
+        }
+    return best <= .05*shown*double(std::size(sides));
+}
+
+struct Picture { int w = 0, h = 0; std::vector<float> rgb, alpha; };
+struct Fitted {
+    Look look;
+    Picture picture;
+    float mean = 0, high = 0;  // difference of the frame, in codes of 255: mean and the 95th of 100
+};
+
+// `side` x `side` pictures, one after the other `step` seconds apart, in a picture of w x h.
+inline Fitted fit(const Graph& g, int w, int h, int side = 1, float step = 0) {
+    Measure see(g);
+    Fitted out;
+    Look& l = out.look;
+    l.add = g.blend == MaterialBlend::Additive;
+    const auto place = [&](size_t i) {
+        const float x = (i%w+.5f)/w*side, y = (i/w+.5f)/h*side;
+        see.time = (std::floor(y)*side+std::floor(x))*step;
+        return std::pair<float,float>{x-std::floor(x),y-std::floor(y)};
+    };
+    const size_t texels = size_t(w)*h;
+    std::vector<size_t> some;  // about 600 places, over the whole picture
+    for (size_t i = 0; i < 600; ++i) some.push_back((i*2654435761u)%texels);
+    constexpr Rgb dark{0,0,0}, grey{.5f,.5f,.5f};
+    const Rgb lights[] = {{.08f,.08f,.1f},{.2f,.24f,.3f},{.5f,.45f,.4f},{.8f,.8f,.75f}};
+    const Rgba white{1,1,1,1};
+
+    // Opacity: which channel fades it, and how.
+    if (g.blend == MaterialBlend::Masked) l.clip = std::max(g.program.clip,1e-3f);
+    std::vector<Rgba> tints;
+    for (const float a : {.95f,.7f,.4f,.15f}) for (const Rgb c : {Rgb{1,1,1},Rgb{.8f,.5f,.3f},Rgb{.3f,.6f,.9f}}) tints.push_back({c[0],c[1],c[2],a});
+    const auto cut = [](float a) { return std::min(a,1.f); };
+    float best = 1e9f;
+    for (int from : {3,0,1,2}) for (auto fade : {Fade::Once,Fade::Full,Fade::Twice,Fade::Erode}) {
+        Rgba full = white;
+        if (fade == Fade::Erode) full[from] = .02f;
+        Look bare;
+        bare.fade = fade;
+        float off = 0, shown = 0;
+        for (size_t i = 0; i < some.size(); ++i) {
+            const auto [u,v] = place(some[i]);
+            const float t = see(u,v,full,grey).opacity;
+            shown += cut(t);
+            for (const auto& p : tints) {
+                const auto c = cover(bare,p[from]);
+                off += std::abs(std::clamp(t*c.scale+c.offset,0.f,1.f)-cut(see(u,v,p,grey).opacity));
+            }
+        }
+        if (shown < .002f*some.size()) continue;  // nothing to see is no reference
+        if (off < best*.98f) best = off, l.fade = fade, l.alpha_from = uint8_t(from);
+    }
+    Rgba full = white;
+    if (l.fade == Fade::Erode) full[l.alpha_from] = .02f;
+    // Its share of the brightness behind.
+    double at_dark = 0, at_grey = 0;
+    for (const size_t i : some) {
+        const auto [u,v] = place(i);
+        at_dark += see(u,v,full,dark).opacity;
+        at_grey += see(u,v,full,grey).opacity;
+    }
+    if (at_grey > 1e-4) {
+        l.opacity = float(at_dark/at_grey);
+        if (std::abs(l.opacity-1) < .01f) l.opacity = 1;
+        l.opacity_behind = (1-l.opacity)/particles::brightness(grey);
+    }
+
+    // Colour. The picture holds what the material shows on black; if that is nothing, what it makes of the light behind.
+    out.picture = {w,h,std::vector<float>(texels*3),std::vector<float>(texels)};
+    std::vector<float> own(texels*3), scene(texels*3);
+    double own_sum = 0, weight = 0;
+    for (size_t i = 0; i < texels; ++i) {
+        const auto [u,v] = place(i);
+        l.strength = std::max(l.strength,see(u,v,full,grey).opacity);
+    }
+    Rgb own_most{0,0,0}, scene_mean{0,0,0};
+    float scene_least = 1e9f, scene_most = 0;
+    for (size_t i = 0; i < texels; ++i) {
+        const auto [u,v] = place(i);
+        const auto a = see(u,v,full,dark), b = see(u,v,full,grey);
+        out.picture.alpha[i] = b.opacity/l.strength;
+        const float cover = l.add ? 1.f : cut(b.opacity);
+        weight += cover;
+        for (int k = 0; k < 3; ++k) {
+            own[3*i+k] = a.light[k];
+            scene[3*i+k] = std::max(0.f,b.light[k]-a.light[k])/grey[k];
+            own_sum += cover*a.light[k];
+            scene_mean[k] += cover*scene[3*i+k];
+            if (cover > .02f) own_most[k] = std::max(own_most[k],a.light[k]);
+        }
+        if (cover > .1f) {
+            const float s = std::max({scene[3*i],scene[3*i+1],scene[3*i+2]});
+            scene_least = std::min(scene_least,s), scene_most = std::max(scene_most,s);
+        }
+    }
+    weight = std::max(weight,1e-6);
+    for (auto& c : scene_mean) c = float(c/weight);
+    const bool has_own = std::max({own_most[0],own_most[1],own_most[2]}) > .06f;  // some clamp a dark colour to .05
+    const bool has_scene = scene_most > .02f;
+    const bool drawn_scene = has_scene && !has_own && scene_most > 1.3f*std::max(scene_least,.01f);
+    if (has_own || drawn_scene) {
+        const auto& source = has_own ? own : scene;
+        Rgb most = own_most;
+        if (!has_own) most = {scene_most,scene_most,scene_most};
+        for (size_t i = 0; i < texels; ++i) for (int k = 0; k < 3; ++k)
+            out.picture.rgb[3*i+k] = most[k] > 0 ? std::min(1.f,source[3*i+k]/most[k]) : 0;
+        l.picture = has_own ? most : Rgb{0,0,0};
+        if (has_own && has_scene) {
+            // scene = behind + own x picture_behind, over the covered texels
+            double sw = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+            for (size_t i = 0; i < texels; ++i) for (int k = 0; k < 3; ++k) {
+                const double q = l.add ? 1. : out.picture.alpha[i], x = own[3*i+k], y = scene[3*i+k];
+                sw += q; sx += q*x; sy += q*y; sxx += q*x*x; sxy += q*x*y;
+            }
+            const double spread = sxx*sw-sx*sx;
+            const double slope = spread > 1e-6*sw*sw ? (sxy*sw-sx*sy)/spread : 0;
+            const double rest = (sy-slope*sx)/sw;
+            // `picture_behind` multiplies the bare picture. With colours of different gains it takes their mean.
+            l.picture_behind = float(std::max(0.,slope)*(most[0]+most[1]+most[2])/3);
+            if (l.picture_behind < .02f) l.picture_behind = 0;
+            for (int k = 0; k < 3; ++k) l.behind[k] = l.picture_behind == 0 ? scene_mean[k] : rest > .03 ? float(rest) : 0.f;
+        } else if (!has_own) {
+            l.picture_behind = scene_most;
+        }
+    } else {
+        std::fill(out.picture.rgb.begin(),out.picture.rgb.end(),1.f);
+        if (has_scene) l.behind = scene_mean;
+        else l.picture = {float(own_sum/weight/3),float(own_sum/weight/3),float(own_sum/weight/3)};
+        if (l.picture[0] < .005f) l.picture = {0,0,0};
+    }
+
+    // Which of the two parts takes the colour of the particle, and how far the whole is from the graph.
+    const Rgba particles_[] = {{1,1,1,.9f},{.7f,.5f,.3f,.6f},{.25f,.3f,.4f,.8f},{1,.8f,.5f,.3f}};
+    std::vector<float> off;
+    const auto distance = [&](const Look& look) {
+        off.clear();
+        for (const size_t i : some) {
+            const auto [u,v] = place(i);
+            const Rgba texel{out.picture.rgb[3*i],out.picture.rgb[3*i+1],out.picture.rgb[3*i+2],out.picture.alpha[i]};
+            if (texel[3]*l.strength < .02f) continue;
+            for (const auto& p : particles_) for (const auto& s : lights) {
+                auto want = see(u,v,p,s);
+                want.opacity = l.clip > 0 ? want.opacity >= l.clip : cut(want.opacity);
+                const auto got = shade(look,texel,p,s);
+                float worst = 0;
+                for (int k = 0; k < 3; ++k) {
+                    const float pc = l.add ? s[k]+want.opacity*want.light[k] : s[k]*(1-want.opacity)+want.opacity*want.light[k];
+                    worst = std::max(worst,std::abs(code(pc)-code(got[k])));
+                }
+                off.push_back(worst);
+            }
+        }
+        double sum = 0;
+        for (const float x : off) sum += x;
+        return off.empty() ? 0.f : float(sum/off.size());
+    };
+    out.mean = 1e9f;
+    Look chosen = l;
+    for (const bool a : {true,false}) for (const bool b : {true,false}) {
+        Look t = l;
+        t.tint_picture = a, t.tint_behind = b;
+        const float d = distance(t);
+        if (d < out.mean*.999f) out.mean = d, chosen = t;
+    }
+    l = chosen;
+    distance(l);
+    if (!off.empty()) {
+        const auto place95 = off.begin()+std::ptrdiff_t(off.size()*95/100);
+        std::nth_element(off.begin(),place95,off.end());
+        out.high = *place95;
+    }
+    return out;
+}
+
+} // namespace amr::me::particle

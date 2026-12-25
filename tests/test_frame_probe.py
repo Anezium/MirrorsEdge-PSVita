@@ -29,8 +29,11 @@ class ProbeTest(unittest.TestCase):
             path = Path(d) / "probe.bin"
             path.write_bytes(chunk(1, b"") + chunk(2, struct.pack("<8I", *range(100, 107), 81000))
                              + chunk(3, struct.pack("<18I", *range(18)))
-                             + chunk(4, struct.pack("<18I24H", *range(18), *range(24))))
-            first, second, third, fourth = frame_probe.read(path)
+                             + chunk(4, struct.pack("<18I24H", *range(18), *range(24)))
+                             + chunk(5, struct.pack("<18I24HI2H", *range(18), *range(24), 1500, 20, 75)))
+            first, second, third, fourth, fifth = frame_probe.read(path)
+            self.assertNotIn("sprites", fourth["rows"][0])
+            self.assertEqual([fifth["rows"][0][k] for k in ("own_pose", "particles", "sprites", "covered")], [38, 1500, 20, 75])
             self.assertNotIn("own_aim", third["rows"][0])
             self.assertEqual(fourth["rows"][0]["own_script"], 2)  # units of 2 us
             self.assertEqual(fourth["rows"][0]["own_pose"], 38)
@@ -56,6 +59,17 @@ class ProbeTest(unittest.TestCase):
             path.write_bytes(chunk(2, b""))
             with self.assertRaises(ValueError):
                 frame_probe.read(path)
+
+    def test_particle_cost_against_the_frames_beside_it(self):
+        def row(frame, gpu, flags=0, sprites=10):
+            return dict(frame=frame, gpu_fragment=gpu, flags=flags, sprites=sprites, particles=1000, covered=50)
+        rows = [row(1, 9000), row(2, 7000, frame_probe.NO_PARTICLES), row(3, 10000), row(4, 9000),
+                row(5, 1000, frame_probe.NO_PARTICLES, 0), row(6, 9000),  # nothing to draw: no sample
+                row(7, 1000, frame_probe.NO_PARTICLES), row(9, 9000)]     # a gap beside it: no sample
+        cost = frame_probe.particle_cost(rows)
+        self.assertEqual((cost["gpu_samples"], cost["gpu_ms"], cost["gpu_ms_per_screen"]), (1, 2.5, 5.))
+        self.assertEqual((cost["cpu_ms"], cost["screens"]), (1., .5))
+        self.assertIsNone(frame_probe.particle_cost([row(1, 9000, 0, 0)]))
 
     def test_bodies_and_places(self):
         def row(flags, vertices, skin, prepare, draw, x):
