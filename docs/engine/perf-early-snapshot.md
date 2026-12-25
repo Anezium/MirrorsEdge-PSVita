@@ -3,7 +3,7 @@ title: The next snapshot does not wait for the display
 kind: perf
 scope: engine
 status: host-proven
-commits: []
+commits: [a23ed651]
 files: [src/vita/frame_pipeline.h, src/vita/frame_pipeline.cpp, src/vita/scene_app.h, src/vita/scene_app.cpp, src/vita/render.h, src/vita/render.cpp]
 games: [Mirror's Edge]
 ---

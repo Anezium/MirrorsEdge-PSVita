@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 138)
+## Optimisations (`perf`, 139)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -136,6 +136,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Take a context and a call by name without a detour](perf-vm-context-and-name.md) | engine | host-proven | In the Office fight of Flight, scripts make about 300 calls to scripts and 230 calls to natives by name per tick. |
 | [Take the paths of a leaving zone out of the index one by one](perf-path-index-removal.md) | engine | host-proven | A level drop spent 12.6 of its 77.9 million instructions in the path index, although most paths stay. |
 | [The encoded sounds of a zone leave with it](perf-release-zone-sounds.md) | engine | host-proven | On the console the encoded sounds took 22.3 MB in the second zone of Flight and 40.4 MB in the sixth, of a heap of 250 MB. |
+| [The next snapshot does not wait for the display](perf-early-snapshot.md) | engine | host-proven | After its tick the game thread waits for the whole draw job of the frame before, then makes the snapshot of the new frame. |
 | [Unlink the navigation of a leaving level by class, not by name](perf-unload-navigation.md) | engine | host-proven | A departure spends about a tenth of its time in the navigation: 3.5 of 31.9 ms on the host, over 41 departures of a Flight run. |
 | [Unload a group of levels with one garbage collection](perf-level-unload-batch.md) | engine | host-proven | Leaving a zone freezes the game: at build Q12 the unload actions of Mirror's Edge took 2,707.248 ms, of which 1,835.829 ms were garbage collection (`q12-2a9307c/hardware-report.md`). |
 | [Visit each node of a guard's graph once to bound his waiting pose](perf-pose-reach-walk.md) | engine | host-proven | A footstep ray asks 6.7 guards how far their bodies can reach. |
