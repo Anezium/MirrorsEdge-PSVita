@@ -1358,6 +1358,8 @@ int main() {
             std::fclose(flag);
         }
         std::fprintf(file, "ME forward_hint=%d keep_ours=%d\n", amr::me_forward_hint, amr::me_forward_hint_keep_ours);
+        amr::me_auto_kick_glitch = sceIoGetstat(AMR_VITA_DATA_ROOT "/auto_kick_glitch.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME auto_kick_glitch=%d\n", amr::me_auto_kick_glitch);
         amr::vita::effects_cheap = sceIoGetstat(AMR_VITA_DATA_ROOT "/effects_cheap.flag", &mode_stat) == 0;
         std::fprintf(file, "ME effects_cheap=%d\n", amr::vita::effects_cheap);
         amr::vita::keep_depth = sceIoGetstat(AMR_VITA_DATA_ROOT "/keep_depth.flag", &mode_stat) == 0;

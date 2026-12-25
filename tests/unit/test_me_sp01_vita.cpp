@@ -14,6 +14,7 @@
 #include "core/particle_program.h"
 #include "../../src/core/work_counts.h"
 
+#include <random>
 #include <algorithm>
 #include <chrono>
 #include <thread>
@@ -6293,6 +6294,7 @@ struct KickGlitch {
     int hz;
     bool console = false;  // she falls in steps of 1/60 s, as me_main.cpp sets it
     uint32_t held = 0;
+    float frame = 0;  // seconds, when the frames have no even length
     float kept = me_fall_step;
     KickGlitch(FlightLift& g, int rate, bool as_console) : game(g), hz(rate), console(as_console) { me_fall_step = console ? 1.f / 60 : 0.f; }
     ~KickGlitch() { me_fall_step = kept; }
@@ -6304,7 +6306,7 @@ struct KickGlitch {
         for (int i = 0; i < count; ++i) {
             take_zone_swap(game.session, "kick");
             PadSample pad{};
-            pad.dt = 1.f / hz;
+            pad.dt = frame > 0 ? frame : 1.f / hz;
             pad.buttons = held;
             pad.ly = forward ? 0 : 128;
             CHECK(game.session.tick_pad(pad));
@@ -6423,6 +6425,146 @@ TEST(me_edge_two_wall_kicks_and_jumps_between_the_towers_as_on_the_pc) {
             } else CHECK(her.is(what.c_str(), want->move, want->physics, want->at, want->speed, console ? 25.f : .02f));
             ++want;
         }
+    }
+}
+
+// The assist auto_kick_glitch: a jump button that is held through the kick counts as pressed in that one tick, and in no other.
+struct AutoKickGlitch {
+    explicit AutoKickGlitch(bool on) { me_auto_kick_glitch = on; }
+    ~AutoKickGlitch() { me_auto_kick_glitch = false; }
+};
+
+TEST(me_flight_auto_kick_glitch_presses_a_held_jump_in_the_one_tick) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) return amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Elev_R1-St1");
+    FlightLift game{session};
+    for (int i = 0; i < 240; ++i) game.ticks(1);
+    KickGlitch her(game, 30, true);
+    struct Try { int walks = -1, kicks = 0, jumps = 0, wall_jumps = 0; double window = 0, after = 0; float up = 0; Vec3 at{}; };
+    // Jump off the roof, kick after .6 s. The jump button: held all the time, let go and pressed at a tick of the kick (press >= 0),
+    // or let go (-1). Seed 0: even frames. Else each frame takes 33, 34, 50 or 67 ms, as when the console drops one.
+    constexpr int Held = -2;
+    const auto play = [&](int press, unsigned seed) {
+        Try out;
+        her.frame = 0;
+        her.held = 0;
+        her.set(2, 2);
+        game.put({11108, 48830, 3700}, -17500);
+        game.w.set_float(game.pawn(), "EnterFallingHeight", 3700);
+        her.ticks(45, false);
+        const int32_t health = 100;
+        std::memcpy(game.pawn()->props + game.pawn()->cls->find_prop(names().make("Health"))->offset, &health, sizeof health);
+        game.w.set_vec(game.pawn(), "Velocity", {-62, -555, 0});
+        her.ticks(10);
+        std::minstd_rand dice(seed);
+        double clock = 0, kicked = 0;
+        for (int t = 0, k = -1; t < 60 && (out.walks < 0 || k < out.walks + 1); ++t) {
+            if (k < 0 && clock > .59 && game.move() == 5) k = 0, kicked = clock;
+            else if (k >= 0) ++k;
+            constexpr float lengths[] = {.033f, .034f, .050f, .067f};
+            her.frame = seed ? lengths[dice() >> 8 & 3] : 0;
+            her.held = (t < 2 || press == Held || (press >= 0 && k >= press) ? MeL1 : 0) | (k >= 0 && k < 3 ? MeSquare : 0);
+            const int before = game.move();
+            her.ticks(1);
+            const double length = seed ? her.frame : 1. / 30;
+            clock += length;
+            out.kicks += game.move() == 62;
+            if (out.walks >= 0 && k == out.walks + 1) out.window = length;
+            if (out.walks < 0 && before == 62 && game.move() == 1) out.walks = k, out.after = clock - kicked;
+            if (k > 0 && before != 11 && game.move() == 11) ++out.jumps;
+            if (game.move() == 12) ++out.wall_jumps;
+        }
+        out.up = game.w.get_vec(game.pawn(), "Velocity").z;
+        out.at = game.w.get_vec(game.pawn(), "Location");
+        return out;
+    };
+    const auto same = [](const Try& a, const Try& b) { return a.at.x == b.at.x && a.at.y == b.at.y && a.at.z == b.at.z && a.up == b.up; };
+    double shortest = 1, longest = 0;
+    int least = 99, most = 0;
+    for (unsigned seed = 0; seed < 13; ++seed) {
+        const auto held = play(Held, seed);
+        CHECK(held.walks > 0);
+        CHECK_EQ(held.jumps, 0);  // without the assist a held button stays a held button
+        const auto exact = play(held.walks + 1, seed), early = play(held.walks, seed), late = play(held.walks + 2, seed);
+        AutoKickGlitch on(true);
+        const auto helped = play(Held, seed), open = play(-1, seed), pressed = play(held.walks + 1, seed);
+        std::printf("    seed %u: she walks at tick %d, %.0f ms after the kick, the window is %.0f ms: jumps held %d, early %d, exact %d, late %d; assist: held %d, let go %d, up %.1f\n",
+                    seed, held.walks, held.after * 1000, held.window * 1000, held.jumps, early.jumps, exact.jumps, late.jumps, helped.jumps, open.jumps, double(helped.up));
+        CHECK_EQ(early.jumps, 0);
+        CHECK_EQ(exact.jumps, 1);
+        CHECK_EQ(late.jumps, 0);
+        CHECK_EQ(helped.jumps, 1);
+        CHECK_EQ(open.jumps, 0);
+        CHECK(same(helped, exact));  // the same jump as with the button
+        CHECK(same(pressed, exact));
+        CHECK_EQ(helped.wall_jumps, 0);
+        shortest = std::min(shortest, held.window), longest = std::max(longest, held.window);
+        least = std::min(least, held.walks), most = std::max(most, held.walks);
+    }
+    std::printf("    windows of %.0f to %.0f ms, %d to %d ticks after the kick\n", shortest * 1000, longest * 1000, least, most);
+    CHECK(shortest < .04 && longest > .06);  // the frames of all lengths were in the one tick
+}
+
+TEST(me_edge_auto_kick_glitch_chains_with_the_jump_held) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_SP01_STAGE");
+    if (!data || !stage) return amrtest::skip("needs ME_SP01_DATA and ME_SP01_STAGE");
+    Sp01VitaSession session;
+    Sp01VitaOptions options;
+    options.root = data;
+    options.stage = stage;
+    options.language = "FRA";
+    std::string why;
+    if (!session.boot(options, why) || !session.start(why) || !session.advance_to_playable_start(why) ||
+        !session.resume_checkpoint("SWAT_Response", why)) throw std::runtime_error(why);
+    FlightLift game{session};
+    KickGlitch settle(game, 30, false);
+    settle.ticks(200, false);
+    // Jump is held from before the first wall to the end. The player only kicks on each wall and looks at the other one.
+    for (const bool assist : {false, true}) for (const bool console : {false, true}) for (const unsigned seed : {0u, 1u, 2u, 3u}) {
+        AutoKickGlitch on(assist);
+        KickGlitch her(game, 30, console);
+        const Vec3 start{-25500, 1800, 7270};
+        her.held = 0;
+        her.ticks(1);  // a new pawn does not take a button that was down before her
+        her.set(2, 2);
+        game.put(start, 1100);
+        game.w.set_float(game.pawn(), "EnterFallingHeight", start.z);
+        her.set(2, 11);
+        actor_set_physics(game.w, game.pawn(), 2);
+        game.w.set_vec(game.pawn(), "Location", start);
+        game.w.set_vec(game.pawn(), "Velocity", {690, 75, 250});
+        std::minstd_rand dice(seed);
+        int kicks = 0, chained = 0, wall_jumps = 0, last_side = 0;
+        std::string way;
+        for (int t = 0, on_wall = 0; t < 170; ++t) {
+            const int before = game.move();
+            if (before == 4 || before == 5) last_side = before;
+            on_wall = before == 4 || before == 5 ? on_wall + 1 : 0;
+            constexpr float lengths[] = {.033f, .034f, .050f, .067f};
+            her.frame = seed ? lengths[dice() >> 8 & 3] : 0;
+            her.held = MeL1 | (on_wall == (kicks ? 3 : 1) ? MeSquare : 0);
+            her.ticks(1);
+            const int now = game.move();
+            if (now == before) continue;
+            way += " " + std::to_string(now) + "@" + std::to_string(t);
+            kicks += now == 62;
+            wall_jumps += now == 12;
+            if (now == 2 && kicks) break;  // past the walls, or without the jump
+            if (before == 1 && kicks) {
+                const float up = game.w.get_vec(game.pawn(), "Velocity").z;
+                if (up < 350) break;
+                ++chained;
+                game.w.set_rot(game.pc, "Rotation", {0, last_side == 4 ? -5000 : 5000, 0});
+            }
+        }
+        const Vec3 at = game.w.get_vec(game.pawn(), "Location");
+        std::printf("    assist %d%s seed %u: %d kicks, %d jumps in the air, %d wall jumps, to %.0f %.0f %.0f:%s\n", assist, console ? " console" : "", seed,
+                    kicks, chained, wall_jumps, double(at.x), double(at.y), double(at.z), way.c_str());
+        if (assist) CHECK(chained >= 2);
+        else CHECK_EQ(chained, 0);
+        CHECK_EQ(wall_jumps, 0);
     }
 }
 
