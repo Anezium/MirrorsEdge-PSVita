@@ -77,6 +77,50 @@ pcbench::Maker touches(bool begin) {
         };
     };
 }
+ScriptArray& raw_array(const apt::Value& v) { return *reinterpret_cast<ScriptArray*>(const_cast<uint8_t*>(v.data)); }
+// A box that stands in a hull. The hull is one of the convex elements of a brush, as in the game.
+const pcbench::Register box_in_hull("box_in_hull", [](Bench& b) {
+    struct List {
+        const char* field;
+        const char* count;
+        std::vector<const float*> from;
+        std::vector<Vec3> now;
+    };
+    auto lists = std::make_shared<std::vector<List>>();
+    for (const auto& [name, field, count, most] : {std::tuple{"points", "VertexData", "hull+4", 32}, {"faces", "FaceNormalDirections", "hull+52", 44}, {"edges", "EdgeDirections", "hull+40", 64}}) {
+        List list{field, count, {}, std::vector<Vec3>(size_t(most))};
+        for (int k = 0; k < 3 * most; ++k) list.from.push_back(&b.number(std::string(name) + "+" + std::to_string(4 * k)));
+        lists->push_back(std::move(list));
+    }
+    return [&b, lists, part = b.object("part")] {
+        auto all = apt::property(part, "BrushAggGeom").field("ConvexElems");
+        auto& elements = raw_array(all);
+        if (!elements.num) array_resize(elements, 1, prop_element_stride(prop_inner(all.property)));
+        const auto hull = all.element(0);
+        for (auto& list : *lists) {
+            for (size_t k = 0; k < list.now.size(); ++k) list.now[k] = {*list.from[3 * k], *list.from[3 * k + 1], *list.from[3 * k + 2]};
+            auto& array = raw_array(hull.field(list.field));
+            array.data = list.now.data();
+            array.num = array.max = int32_t(b.loose(list.count));
+        }
+        const auto vector = [&](const std::string& key, int at = 0) {
+            return Vec3{b.number(key + "+" + std::to_string(at)), b.number(key + "+" + std::to_string(at + 4)), b.number(key + "+" + std::to_string(at + 8))};
+        };
+        const Vec3 rows[3] = {vector("axes"), vector("axes", 16), vector("axes", 32)};
+        HullContact out;
+        const bool inside = hull_box_overlap(hull, rows, vector("extent"), vector("start"), nullptr, true, out);
+        for (auto& list : *lists) {
+            auto& array = raw_array(hull.field(list.field));
+            array = {};
+        }
+        b.loose("ret") = !inside;
+        if (!inside) return;
+        b.number("hit+20") = out.normal.x;
+        b.number("hit+24") = out.normal.y;
+        b.number("hit+28") = out.normal.z;
+        b.number("deep+0") = out.depth;
+    };
+});
 // The volume a pawn is in, and who hears that it is another one.
 const pcbench::Register pawn_zone("pawn_zone", [](Bench& b) {
     actor_collision_bind(b.world.linker());
