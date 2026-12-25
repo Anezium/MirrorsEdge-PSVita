@@ -4,6 +4,7 @@ import hashlib
 import io
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -147,6 +148,24 @@ class Recipe(unittest.TestCase):
         cases = (RECIPE / "cases.sh").read_text(encoding="utf-8")
         for name in ("ME_FILMS=$O/films", "ME_GAME=", "ME_CROWD_CHARACTERS=$O/"):
             self.assertIn(name, cases)
+
+    def test_a_cook_that_stops_names_the_job_and_its_last_log(self):
+        cook = (RECIPE / "cook.sh").read_text(encoding="utf-8")
+        self.assertNotIn("pids+=($!)", cook.replace("job() { pids+=($!);", ""), "a job without its log")
+        started = re.findall(r"\) (?:>\S+ 2>&1 )?&(.*)", cook)
+        self.assertGreater(len(started), 5)
+        self.assertEqual([line for line in started if not line.startswith(" job ")], [])
+        parts = cook[cook.index("pids=(); declare"):cook.index("# the languages of the card")]
+        run = """set -euo pipefail
+( echo first >a.log; sleep 1.1; echo "me_cook_audio: graph_missing=393" >b.log; false; echo never ) & job a.log b.log
+( echo fine >c.log ) & job c.log
+( false ) & job unwritten.log
+gather
+echo went on"""
+        with tempfile.TemporaryDirectory() as folder:
+            done = subprocess.run(["bash", "-c", parts + run], cwd=folder, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertEqual(done.stdout.splitlines(), ["failed: b.log", "me_cook_audio: graph_missing=393", "failed: unwritten.log"])
 
 
 if __name__ == "__main__":
