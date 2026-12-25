@@ -1,0 +1,128 @@
+// Draws the people of a people file into a picture of me_path_view, by depth, with one of three lights.
+#pragma once
+
+#include "me_path_view.h"
+#include "me_people_file.h"
+
+namespace amr::me::path_view {
+
+using CharacterTextures = std::function<const Chain*(const std::string&)>;
+
+// Renderer::draw_body_shadows, before the people: each pixel once, where the surface lies on the floor of the body.
+inline void add_shadows(const std::vector<Person>& people, const View& view, Picture& out) {
+    const float tx = std::tan(view.fov*3.14159265f/360), ty = tx*out.h/out.w;
+    const float cy = std::cos(view.yaw), sy = std::sin(view.yaw), cp = std::cos(view.pitch), sp = std::sin(view.pitch);
+    const float fwd[3] = {cy*cp, sy*cp, sp}, right[3] = {-sy, cy, 0}, up[3] = {-cy*sp, -sy*sp, cp};
+    for (const auto& person : people) {
+        const auto& s = person.shadow;
+        if (!s.on) continue;
+        const auto height = [&](float x, float y, float z) { return s.plane[0]*x + s.plane[1]*y + s.plane[2]*z - s.plane[3]; };
+        const float eye = height(view.eye[0], view.eye[1], view.eye[2]), lamp = height(s.light.x, s.light.y, s.light.z);
+        if (eye <= vita::kShadowSlack + 1) continue;
+        struct Corner { float x, y, z; };
+        std::vector<Corner> seen;
+        for (const auto& v : person.vertices) {
+            const float t = lamp/(lamp - height(v.x, v.y, v.z));
+            const float q[3] = {s.light.x + (v.x-s.light.x)*t - view.eye[0], s.light.y + (v.y-s.light.y)*t - view.eye[1],
+                                s.light.z + (v.z-s.light.z)*t - view.eye[2]};
+            const float z = q[0]*fwd[0] + q[1]*fwd[1] + q[2]*fwd[2];
+            seen.push_back({((q[0]*right[0] + q[1]*right[1])/tx/z + 1)*out.w/2, (1 - (q[0]*up[0] + q[1]*up[1] + q[2]*up[2])/ty/z)*out.h/2, z});
+        }
+        std::vector<uint8_t> done(out.depth.size());
+        for (size_t i = 0; i + 2 < person.shadow_indices.size(); i += 3) {
+            const Corner &a = seen.at(person.shadow_indices[i]), &b = seen.at(person.shadow_indices[i+1]), &c = seen.at(person.shadow_indices[i+2]);
+            const float area = (b.x-a.x)*(c.y-a.y) - (c.x-a.x)*(b.y-a.y);
+            if (a.z < 5 || b.z < 5 || c.z < 5 || std::abs(area) < 1e-6f) continue;
+            const int x0 = std::max(0, int(std::min({a.x, b.x, c.x}))), x1 = std::min(out.w-1, int(std::max({a.x, b.x, c.x})));
+            const int y0 = std::max(0, int(std::min({a.y, b.y, c.y}))), y1 = std::min(out.h-1, int(std::max({a.y, b.y, c.y})));
+            for (int y = y0; y <= y1; ++y) for (int x = x0; x <= x1; ++x) {
+                const float px = x+.5f, py = y+.5f;
+                const float v = ((px-a.x)*(c.y-a.y) - (c.x-a.x)*(py-a.y))/area, w = ((b.x-a.x)*(py-a.y) - (px-a.x)*(b.y-a.y))/area;
+                const size_t pixel = size_t(y)*out.w + x;
+                if (v < 0 || w < 0 || v + w > 1 || done[pixel]) continue;
+                const float z = 1/((1-v-w)/a.z + v/b.z + w/c.z);
+                if (std::abs(eye*(1 - out.depth[pixel]/z)) > vita::kShadowSlack) continue;  // how high the surface is over the plane
+                done[pixel] = 1;
+                for (int k = 0; k < 3; ++k)  // the picture of the console ends at white, before the shadow comes
+                    out.rgb[pixel*3+k] = std::min(1.f, out.rgb[pixel*3+k])*s.frame[k]*s.frame[k];
+            }
+        }
+    }
+}
+
+inline void add_people(const std::vector<Person>& people, PeopleLight way, const CharacterTextures& texture,
+                       const View& view, Picture& out) {
+    const float tx = std::tan(view.fov*3.14159265f/360), ty = tx*out.h/out.w;
+    const float cy = std::cos(view.yaw), sy = std::sin(view.yaw), cp = std::cos(view.pitch), sp = std::sin(view.pitch);
+    const float fwd[3] = {cy*cp, sy*cp, sp}, right[3] = {-sy, cy, 0}, up[3] = {-cy*sp, -sy*sp, cp};
+    for (const auto& person : people) {
+        const PeopleShading shade(person.light, way);
+        struct Corner { float x, y, z, u, v; Vec3 n; };
+        std::vector<Corner> seen;
+        for (const auto& v : person.vertices) {
+            const float q[3] = {v.x-view.eye[0], v.y-view.eye[1], v.z-view.eye[2]};
+            const float z = q[0]*fwd[0] + q[1]*fwd[1] + q[2]*fwd[2];
+            seen.push_back({((q[0]*right[0] + q[1]*right[1])/tx/z + 1)*out.w/2,
+                            (1 - (q[0]*up[0] + q[1]*up[1] + q[2]*up[2])/ty/z)*out.h/2, z, half_to_float(v.u), half_to_float(v.v),
+                            {v.nx/127.5f-1, v.ny/127.5f-1, v.nz/127.5f-1}});
+        }
+        for (const auto& s : person.sections) {
+            const Chain* chain = s.texture.empty() ? nullptr : texture(s.texture);
+            if (s.flags & vita::kAliceTranslucent) continue;
+            for (uint32_t i = s.first; i + 2 < s.first + s.count; i += 3) {
+                const Corner* c[3];
+                for (int k = 0; k < 3; ++k) c[k] = &seen.at(person.indices.at(i+k));
+                if (c[0]->z < 5 || c[1]->z < 5 || c[2]->z < 5) continue;
+                const float area = (c[1]->x-c[0]->x)*(c[2]->y-c[0]->y) - (c[2]->x-c[0]->x)*(c[1]->y-c[0]->y);
+                if (std::abs(area) < 1e-6f) continue;
+                const int x0 = std::max(0, int(std::floor(std::min({c[0]->x, c[1]->x, c[2]->x}))));
+                const int x1 = std::min(out.w-1, int(std::ceil(std::max({c[0]->x, c[1]->x, c[2]->x}))));
+                const int y0 = std::max(0, int(std::floor(std::min({c[0]->y, c[1]->y, c[2]->y}))));
+                const int y1 = std::min(out.h-1, int(std::ceil(std::max({c[0]->y, c[1]->y, c[2]->y}))));
+                float du = 0, dv = 0;  // texture units over one pixel, the same for the whole triangle
+                {
+                    const float eu = std::hypot(c[1]->u-c[0]->u, c[2]->u-c[0]->u), ev = std::hypot(c[1]->v-c[0]->v, c[2]->v-c[0]->v);
+                    const float size = std::sqrt(std::abs(area));
+                    du = eu/size, dv = ev/size;
+                }
+                for (int y = y0; y <= y1; ++y) for (int x = x0; x <= x1; ++x) {
+                    const float px = x+.5f, py = y+.5f;
+                    float w[3];
+                    w[1] = ((px-c[0]->x)*(c[2]->y-c[0]->y) - (c[2]->x-c[0]->x)*(py-c[0]->y))/area;
+                    w[2] = ((c[1]->x-c[0]->x)*(py-c[0]->y) - (px-c[0]->x)*(c[1]->y-c[0]->y))/area;
+                    w[0] = 1-w[1]-w[2];
+                    if (w[0] < 0 || w[1] < 0 || w[2] < 0) continue;
+                    float near_ = 0;
+                    for (int k = 0; k < 3; ++k) near_ += w[k] /= c[k]->z;
+                    const float z = 1/near_;
+                    const size_t pixel = size_t(y)*out.w + x;
+                    if (z >= out.depth[pixel]) continue;
+                    float u = 0, v = 0, light[3]{}, texel[4] = {.55f, .55f, .55f, 1};
+                    Vec3 n{};
+                    for (int k = 0; k < 3; ++k) {
+                        w[k] *= z;
+                        u += w[k]*c[k]->u, v += w[k]*c[k]->v;
+                        n.x += w[k]*c[k]->n.x, n.y += w[k]*c[k]->n.y, n.z += w[k]*c[k]->n.z;
+                    }
+                    if (chain) {
+                        const float a[2] = {du, 0}, b[2] = {0, dv};
+                        chain->sample(u, v, a, b, texel);
+                    }
+                    if ((s.flags & vita::kAliceMasked) && texel[3] < .5f) continue;
+                    if (way == PeopleLight::Exact) shade(n, light, s.second);
+                    else for (int k = 0; k < 3; ++k) {  // the console lights the corners
+                        float one[3];
+                        shade(c[k]->n, one, s.second);
+                        for (int j = 0; j < 3; ++j) light[j] += w[k]*one[j];
+                    }
+                    for (int k = 0; k < 3; ++k)
+                        out.rgb[pixel*3+k] = (chain && chain->srgb ? decode_srgb(texel[k]) : texel[k])*light[k];
+                    out.depth[pixel] = z;
+                    out.added[pixel] = out.covered[pixel] = 0;
+                }
+            }
+        }
+    }
+}
+
+} // namespace amr::me::path_view

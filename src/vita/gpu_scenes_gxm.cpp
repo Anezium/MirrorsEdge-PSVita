@@ -59,19 +59,19 @@ void GpuScenes::begin(uint32_t frame) {
     now_.begin = sceKernelGetProcessTimeWide();
 }
 
-const GpuScenes::Notes& GpuScenes::next() {
+const GpuScenes::Notes* GpuScenes::next() {
+    if (now_.full()) return nullptr;
     auto& notes = notes_[now_.scenes];
     notes.vertex.value = notes.fragment.value = serial_;
-    return notes;
+    return &notes;
 }
 
 void GpuScenes::ended(GpuScene::Id id, bool last) {
-    const int k = now_.scenes++;
-    now_.submit[k] = uint32_t(sceKernelGetProcessTimeWide() - now_.begin);
-    now_.scene[k] = id;
-    now_.made |= 1u << id;
-    last_[k] = last;
-    pending_ = last;
+    const bool full = now_.full();
+    const int k = now_.scenes;
+    const bool end = now_.add(id, uint32_t(sceKernelGetProcessTimeWide() - now_.begin), last);
+    if (full) return;  // the watcher ended with the last scene that had room
+    last_[k] = pending_ = end;
     sceKernelSignalSema(wake_, 1);
 }
 

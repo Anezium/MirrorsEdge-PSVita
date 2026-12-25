@@ -47,10 +47,13 @@ constexpr int kVertexStride = 24;       // SceneVertex, and the UI vertex copy
 static_assert(offsetof(AliceDrawVertex, nx) == 16 && offsetof(AliceDrawVertex, ny) == 17 &&
               offsetof(AliceDrawVertex, nz) == 18 && sizeof(AliceDrawVertex) == kVertexStride);
 
-// tex_char_v supports a constant RGB term and one shared first-order
-// direction. Fold the warm sun's mean into the cool sky/roof hemisphere
+// Of the stencil: where a body is, and where a shadow may fall.
+constexpr unsigned kBodyBit = 0x80, kShadowBit = 1;
+constexpr size_t kShadowTriangles = 1000;
+
+// The light of everybody whom no light of the levels reaches: Faith's own arms, and all without level_light.flag.
+// One constant RGB term and one shared first-order direction. Fold the warm sun's mean into the cool sky/roof hemisphere
 // average, and combine the oblique sun with the upward sky gradient.
-// The shader scales all three channels together, so hue is fixed.
 constexpr CharacterLight kRooftopLight{
     {(.76f + .38f) * .5f + .15f, (.82f + .44f) * .5f + .125f, (.89f + .51f) * .5f + .075f},
     {.48f, -.36f, .80f}, .28f};
@@ -825,6 +828,8 @@ bool Renderer::create_pipelines(LogFn log) {
         if (independent && table && (hit_pictures || near_focus)) create_hit_pass(log);
         if (independent && table && screen_effects && scene_target_) create_over(log);
         if (lens_flares) create_flares(log);
+        if (small_pictures) create_second(small_.picture, 32, 32, 48 * 1024, log);
+        if (mirror_lines && !create_mirror(log)) release_mirror();
         if (effects_cheap && (hit_.target || speed_.fs)) create_cheap_grade(log);
 #endif
     }
@@ -936,13 +941,17 @@ bool Renderer::create_pipelines(LogFn log) {
     char_wvp_param_ = sceGxmProgramFindParameterByName(prog_tex_char_v_.gxm, "wvp");
     char_ambient_param_ = sceGxmProgramFindParameterByName(prog_tex_char_v_.gxm, "uAmbient");
     char_dir_param_ = sceGxmProgramFindParameterByName(prog_tex_char_v_.gxm, "uCharDir");
+    char_lamp_param_ = sceGxmProgramFindParameterByName(prog_tex_char_v_.gxm, "uCharLamp");
+    char_ground_param_ = sceGxmProgramFindParameterByName(prog_tex_char_v_.gxm, "uGround");
+    char_sky_param_ = sceGxmProgramFindParameterByName(prog_tex_char_v_.gxm, "uSky");
+    char_up_param_ = sceGxmProgramFindParameterByName(prog_tex_char_v_.gxm, "uUp");
     char_tint_param_ = sceGxmProgramFindParameterByName(prog_tex_char_f_.gxm, "uTint");
     char_transfer_param_ = sceGxmProgramFindParameterByName(prog_tex_char_f_.gxm, "uTransfer");
     char_alpha_param_ = sceGxmProgramFindParameterByName(prog_tex_char_f_.gxm, "uAlphaCutoff");
     const SceGxmProgramParameter* char_tex =
         sceGxmProgramFindParameterByName(prog_tex_char_f_.gxm, "tex");
     if (!char_pos || !char_uv || !char_nrm || !char_wvp_param_ || !char_ambient_param_ ||
-        !char_dir_param_ || !char_tint_param_ || !char_transfer_param_ || !char_alpha_param_ ||
+        !char_dir_param_ || !char_lamp_param_ || !char_ground_param_ || !char_sky_param_ || !char_up_param_ || !char_tint_param_ || !char_transfer_param_ || !char_alpha_param_ ||
         !char_tex) {
         error_ = "character shader parameter missing (rebuild tex_char_v/tex_char_f.gxp)";
         if (log) log(error_.c_str());
@@ -1756,6 +1765,7 @@ bool Renderer::bind_material_views() {
     for (size_t m = 0; m < materials.size(); ++m)
         if (MeAirlinerTrail::matches(materials[m])) bind_airliner_trail(m);
     bind_screen_films();
+    bind_mirrors();
 #endif
     return true;
 }
@@ -2681,13 +2691,13 @@ bool Renderer::bind_added_light(const SceneMaterial& material, int slot, const f
 
 // The red of a weapon that she can take. The PC adds it in the material; here the same triangles add it to the
 // picture of the weapon that has just been drawn.
-void Renderer::draw_loi_glow(const NpcMesh& mesh, float amount, const float* wvp) {
+void Renderer::draw_loi_glow(const NpcMesh& mesh, float amount, const float* wvp, SceGxmCullMode front) {
     const auto& kind = added_[2];
     if (!kind.fs || mesh.loi_glow.empty()) return;
     sceGxmSetVertexProgram(context_, vertex_program_);
     sceGxmSetFragmentProgram(context_, kind.fs);
     sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_DISABLED);
-    sceGxmSetCullMode(context_, SCE_GXM_CULL_CW);
+    sceGxmSetCullMode(context_, front);
     for (const auto& section : mesh.sections) {
         const int row = section.material >= 0 && size_t(section.material) < mesh.loi_glow.size()
             ? mesh.loi_glow[size_t(section.material)] : -1;
@@ -2779,6 +2789,120 @@ bool Renderer::bind_aircraft_surface(uint32_t flags, int slot, const float* wvp,
 }
 #endif
 
+// The level's skeletal actors: per-instance CPU-skinned vertex streams, one
+// index buffer per converted mesh. Drawn whether or not Alice is visible.
+// `turned`: the triangles turn the other way, in a mirror.
+void Renderer::draw_npcs(const float* wvp, const Camera& camera, int material_pass, bool turned) {
+    const SceGxmCullMode front = turned ? SCE_GXM_CULL_CCW : SCE_GXM_CULL_CW;
+    const auto cull = [&](uint32_t flags) {
+#ifdef ME_VITA
+        return draws_inner_faces(flags) ? SCE_GXM_CULL_NONE : front;
+#else
+        (void)flags;
+        return SCE_GXM_CULL_NONE;
+#endif
+    };
+    if (npc_draw_ && !npc_instance_vertices_.empty() && vertex_program_char_ && !npc_meshes_.empty()) {
+        sceGxmSetVertexProgram(context_, char_light_ ? vertex_program_char_ : vertex_program_);
+        sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
+        sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
+        for (size_t instance = 0; instance < npc_instance_vertices_.size(); ++instance) {
+            if (instance >= npc_instance_mesh_.size()) break;
+            if (instance >= npc_instance_visible_.size() || !npc_instance_visible_[instance])
+                continue;
+            const int mesh = npc_instance_mesh_[instance];
+            if (mesh < 0) continue;
+            const NpcMesh& nm = npc_meshes_[size_t(mesh)];
+            if (!nm.indices || !npc_instance_vertices_[instance]) continue;
+            // A placed actor's probe light is sampled once, on the first frame
+            // it is drawn; its normals arrive with the skin (skin_workers).
+            if (char_light_ && !probes_.empty() && instance < npc_lights_ready_.size() &&
+                !npc_lights_ready_[instance]) {
+                update_npc_light(instance);
+            }
+            const CharacterLight& light =
+                instance < npc_lights_.size() ? npc_lights_[instance] : character_light_;
+            sceGxmSetVertexStream(context_, 0, npc_instance_vertices_[instance]);
+            float moved[16];
+            const float* view = wvp;
+            Camera eye = camera;
+            CharacterShade shade = npc_shades_[instance].second;
+            if (npc_carry_[instance].first) {
+                // The vertices are where the skin was made: bring the picture and the eye there.
+                const float* c = npc_carry_[instance].second.m;
+                scene_matrix_multiply(wvp, c, moved);
+                view = moved;
+                const float d[] = {camera.x - c[12], camera.y - c[13], camera.z - c[14]};
+                eye.x = c[0] * d[0] + c[1] * d[1] + c[2] * d[2];
+                eye.y = c[4] * d[0] + c[5] * d[1] + c[6] * d[2];
+                eye.z = c[8] * d[0] + c[9] * d[1] + c[10] * d[2];
+                for (Vec3* way : {&shade.direction, &shade.up}) {
+                    const Vec3 l = *way;
+                    *way = {c[0] * l.x + c[1] * l.y + c[2] * l.z, c[4] * l.x + c[5] * l.y + c[6] * l.z,
+                            c[8] * l.x + c[9] * l.y + c[10] * l.z};
+                }
+            }
+            for (int pass = 0; pass < 2; ++pass) {
+                for (const AliceSection& section : nm.sections) {
+                    const AliceMaterial* material = nullptr;
+                    if (section.material >= 0 && size_t(section.material) < nm.materials.size())
+                        material = &nm.materials[size_t(section.material)];
+                    const uint32_t flags = material ? material->flags : 0;
+                    const bool translucent = (flags & kAliceTranslucent) != 0;
+                    if ((pass == 0) == translucent) continue;
+                    if (hsr_opaque_ && material_pass != (translucent ? 2 : (flags & kAliceMasked) ? 1 : 0)) continue;
+                    int slot = -1;
+                    if (section.material >= 0 &&
+                        size_t(section.material) < nm.material_texture.size())
+                        slot = nm.material_texture[size_t(section.material)];
+#ifdef ME_VITA
+                    if (flags & (kMeAircraftGlass | kMeRotorPan | kMeRotorSpin)) {
+                        if (bind_aircraft_surface(flags, slot, view, eye)) {
+                            sceGxmSetCullMode(context_, cull(flags));
+                            sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
+                                       nm.indices + section.first_index, section.index_count);
+                            ++draw_calls_;
+                        }
+                        sceGxmSetVertexProgram(context_, char_light_ ? vertex_program_char_ : vertex_program_);
+                        continue;
+                    }
+#endif
+                    set_character_uniforms(view, light, npc_shades_[instance].first ? &shade : nullptr, material ? material->second : 0);
+                    unsigned sampler = char_light_ ? char_texture_unit_ : texture_unit_;
+#ifdef ME_VITA
+                    const bool shadow = translucent && section.material == nm.eye_shadow;
+                    if (shadow) {
+                        sceGxmSetFragmentProgram(context_, eye_shadow_.fs);
+                        sampler = eye_shadow_.sampler;
+                        sceGxmSetCullMode(context_, front);
+                    } else
+#endif
+                    {
+                        const bool masked = flags & kAliceMasked;
+                        sceGxmSetCullMode(context_, cull(flags));
+                        bind_material_fragment(char_light_ ? 2 : 0, masked, translucent ? 1 : 0);
+                        set_character_fragment(slot >= 0 ? 1.0f : 0.55f,
+                                               slot >= 0 && npc_textures_[size_t(slot)].srgb, masked, flags,
+                                               npc_red_[instance]);
+                    }
+                    sceGxmSetFrontDepthWriteEnable(context_, translucent ? SCE_GXM_DEPTH_WRITE_DISABLED
+                                                                         : SCE_GXM_DEPTH_WRITE_ENABLED);
+                    sceGxmSetFragmentTexture(context_, sampler,
+                        slot >= 0 ? &npc_textures_[size_t(slot)].gxm : &white_texture_);
+                    sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
+                               nm.indices + section.first_index, section.index_count);
+                    ++draw_calls_;
+                }
+            }
+#ifdef ME_VITA
+            if (npc_red_[instance] > 0.f && (!hsr_opaque_ || material_pass == 2))
+                draw_loi_glow(nm, npc_red_[instance], view, front);
+#endif
+        }
+        sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
+    }
+}
+
 bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
                                  const std::vector<int>& instance_mesh,
                                  const std::string& texture_dir, LogFn log,
@@ -2795,6 +2919,11 @@ bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
     size_t instance_bytes = 0;
     for (const AliceMesh& mesh : meshes)
         index_bytes += align_up(uint32_t(mesh.indices.size() * sizeof(uint16_t)), 16);
+    std::vector<std::vector<uint16_t>> shadows(people_shadows ? meshes.size() : 0);
+    for (size_t i = 0; i < shadows.size(); ++i) {
+        shadows[i] = shadow_triangles(meshes[i], kShadowTriangles);
+        index_bytes += align_up(uint32_t(shadows[i].size() * sizeof(uint16_t)), 16);
+    }
     for (size_t count : npc_instance_capacity_)
         instance_bytes += align_up(uint32_t(count * sizeof(AliceDrawVertex)), 16);
     if (index_bytes + instance_bytes == 0) return true;
@@ -2887,6 +3016,12 @@ bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
         nm.indices = reinterpret_cast<uint16_t*>(cursor);
         std::memcpy(nm.indices, mesh.indices.data(), nm.index_count * sizeof(uint16_t));
         cursor += align_up(uint32_t(nm.index_count * sizeof(uint16_t)), 16);
+        if (m < shadows.size() && !shadows[m].empty()) {
+            nm.shadow = reinterpret_cast<uint16_t*>(cursor);
+            nm.shadow_count = shadows[m].size();
+            std::memcpy(nm.shadow, shadows[m].data(), nm.shadow_count * sizeof(uint16_t));
+            cursor += align_up(uint32_t(nm.shadow_count * sizeof(uint16_t)), 16);
+        }
         nm.sections = mesh.sections;
         nm.materials = mesh.materials;
         nm.material_texture.assign(mesh.materials.size(), -1);
@@ -2948,6 +3083,8 @@ bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
     npc_lights_.assign(npc_instance_vertices_.size(), CharacterLight{});
     npc_carry_.assign(npc_instance_vertices_.size(), {});
     npc_red_.assign(npc_instance_vertices_.size(), 0.f);
+    npc_shades_.assign(npc_instance_vertices_.size(), {});
+    npc_shadows_.assign(npc_instance_vertices_.size(), {});
     npc_lights_ready_.assign(npc_instance_vertices_.size(), 0);
     return true;
 }
@@ -2982,6 +3119,23 @@ void Renderer::set_npc_carry(size_t instance, const Mat4* carry) {
 
 void Renderer::set_npc_red(size_t instance, float amount) {
     if (instance < npc_red_.size()) npc_red_[instance] = amount;
+}
+
+void Renderer::set_npc_shadow(size_t instance, const BodyShadow* shadow, size_t body) {
+    if (instance < npc_shadows_.size()) npc_shadows_[instance] = {body, shadow ? *shadow : BodyShadow{}};
+}
+
+void Renderer::set_npc_shade(size_t instance, const CharacterShade* shade) {
+    if (instance >= npc_shades_.size()) return;
+    npc_shades_[instance].first = shade != nullptr;
+    if (shade) npc_shades_[instance].second = *shade;
+}
+
+void Renderer::set_player_shade(const CharacterShade* arms, const CharacterShade* legs) {
+    arms_shade_.first = arms != nullptr;
+    legs_shade_.first = legs != nullptr;
+    if (arms) arms_shade_.second = *arms;
+    if (legs) legs_shade_.second = *legs;
 }
 
 void Renderer::collect_presents() {
@@ -3262,20 +3416,25 @@ void Renderer::set_fragment_tint(const float c[4], bool masked) {
     if (!active_hsr_) sceGxmSetUniformDataF(buffer, alpha_param_, 0, 1, &cutoff);
 }
 
-void Renderer::set_character_uniforms(const float m[16], const CharacterLight& sampled) {
+void Renderer::set_character_uniforms(const float m[16], const CharacterLight& sampled, const CharacterShade* shade, uint32_t second) {
+    char_scale_ = 1;  // so that no way out of here keeps that of somebody else
     if (!char_light_) { set_vertex_matrix(m, false); return; }
-    const auto& light = me_post_enabled_ && probes_.empty() ? kRooftopLight : sampled;
     void* buffer = nullptr;
     if (sceGxmReserveVertexDefaultUniformBuffer(context_, &buffer) < 0 || !buffer) return;
+    const VertexShade light = vertex_shade(shade ? *shade
+        : character_shade(me_post_enabled_ && probes_.empty() ? kRooftopLight : sampled), second_light(second));
+    char_scale_ = light.scale;
     sceGxmSetUniformDataF(buffer, char_wvp_param_, 0, 16, m);
-    const float ambient[4] = {light.ambient[0], light.ambient[1], light.ambient[2], 1.0f};
-    sceGxmSetUniformDataF(buffer, char_ambient_param_, 0, 4, ambient);
-    const float direction[4] = {light.direction[0], light.direction[1], light.direction[2],
-                                light.strength};
-    sceGxmSetUniformDataF(buffer, char_dir_param_, 0, 4, direction);
+    sceGxmSetUniformDataF(buffer, char_ambient_param_, 0, 4, light.ambient);
+    sceGxmSetUniformDataF(buffer, char_dir_param_, 0, 4, light.direction);
+    sceGxmSetUniformDataF(buffer, char_lamp_param_, 0, 4, light.lamp);
+    sceGxmSetUniformDataF(buffer, char_ground_param_, 0, 4, light.ground);
+    sceGxmSetUniformDataF(buffer, char_sky_param_, 0, 4, light.sky);
+    sceGxmSetUniformDataF(buffer, char_up_param_, 0, 4, light.up);
 }
 
 void Renderer::set_character_fragment(float tint, bool srgb, bool masked, uint32_t flags, float red) {
+    tint *= char_scale_;
     const float c[4] = {tint * loi_tint_channel(flags, 0, red), tint * loi_tint_channel(flags, 1, red),
                         tint * loi_tint_channel(flags, 2, red), 1.0f};
     if (!char_light_) {
@@ -4202,6 +4361,67 @@ void Renderer::present_me_hud_frame() {
 }
 #endif
 
+// People carry a bit of the stencil, which nothing else uses, so that no shadow falls on them.
+void Renderer::mark_bodies(bool on) {
+    if (!people_shadows) return;
+    sceGxmSetFrontStencilRef(context_, kBodyBit);
+    sceGxmSetFrontStencilFunc(context_, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP,
+                              on ? SCE_GXM_STENCIL_OP_REPLACE : SCE_GXM_STENCIL_OP_KEEP, 0xff, on ? kBodyBit : 0);
+}
+
+// docs/engine/rule-people-shadows.md. First the pixels whose surface is not below the floor of the body, without a colour.
+// Then those of them whose surface is not above it, each once. A wall in front, the drop behind a roof and the bodies stay as they are.
+void Renderer::draw_body_shadows(const float wvp[16], const Camera& camera) {
+    bool any = false;
+    for (size_t body = 0; body < npc_shadows_.size(); ++body) {
+        if (!npc_shadows_[body].second.on || npc_shadows_[body].first != body) continue;
+        const auto each = [&](float lift) {
+            for (size_t i = 0; i < npc_shadows_.size(); ++i) {
+                const auto& [owner, shadow] = npc_shadows_[i];
+                if (owner != body || !shadow.on || i >= npc_instance_visible_.size() || !npc_instance_visible_[i]) continue;
+                const int mesh = npc_instance_mesh_[i];
+                if (mesh < 0 || !npc_instance_vertices_[i] || !npc_meshes_[size_t(mesh)].shadow) continue;
+                float flat[16], moved[16];
+                if (!press_body(shadow, wvp, {camera.x, camera.y, camera.z}, lift, flat)) continue;
+                const float* view = flat;
+                if (npc_carry_[i].first) {
+                    scene_matrix_multiply(flat, npc_carry_[i].second.m, moved);
+                    view = moved;
+                }
+                sceGxmSetVertexStream(context_, 0, npc_instance_vertices_[i]);
+                set_vertex_matrix(view);
+                sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
+                           npc_meshes_[size_t(mesh)].shadow, unsigned(npc_meshes_[size_t(mesh)].shadow_count));
+                ++draw_calls_;
+            }
+        };
+        if (!any) {
+            any = true;
+            sceGxmSetVertexProgram(context_, vertex_program_);
+            bind_material_fragment(0, false, 3);
+            sceGxmSetFragmentTexture(context_, texture_unit_, &white_texture_);
+            sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
+            sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
+            sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_DISABLED);
+        }
+        const auto& frame = npc_shadows_[body].second.frame;
+        const float tint[4] = {frame[0], frame[1], frame[2], 1.f};
+        set_fragment_tint(tint, false);
+        sceGxmSetFrontStencilRef(context_, kShadowBit);
+        sceGxmSetFrontFragmentProgramEnable(context_, SCE_GXM_FRAGMENT_PROGRAM_DISABLED);
+        sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_GREATER_EQUAL);
+        sceGxmSetFrontStencilFunc(context_, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP,
+                                  SCE_GXM_STENCIL_OP_REPLACE, kBodyBit, kShadowBit);
+        each(-kShadowSlack);
+        sceGxmSetFrontFragmentProgramEnable(context_, SCE_GXM_FRAGMENT_PROGRAM_ENABLED);
+        sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
+        sceGxmSetFrontStencilFunc(context_, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_ZERO,
+                                  SCE_GXM_STENCIL_OP_ZERO, kBodyBit | kShadowBit, kShadowBit);
+        each(kShadowSlack);
+    }
+    if (any) mark_bodies(false);
+}
+
 void Renderer::draw_contacts(const ContactFrame& contacts, const float wvp[16]) {
     const bool player = alice_draw_ && character_visible_ && character_vertex_base_ &&
                         character_index_base_ && contacts.slots[0].opacity > 0.f;
@@ -4359,6 +4579,14 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     gpu_scenes_.begin(measured_frame_);
     gpu_timing_.begin();
 #ifdef ME_VITA
+    if (small_.asked) {
+        const auto start = sceKernelGetProcessTimeWide();
+        draw_second(small_.picture, small_.view, GpuScene::Small, double(t_draw0) / 1e6);
+        small_.us = unsigned(sceKernelGetProcessTimeWide() - start);
+        small_.drawn = small_.id;
+        small_.asked = false;
+    }
+    prepare_mirror(scene_draws, camera, double(t_draw0) / 1e6);
     if (looks) {
         float whole[16];
         camera_view_projection(camera, float(width_) / float(height_), whole);
@@ -4683,7 +4911,12 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         }
     }
 
+#ifdef ME_VITA
+    if (!hsr_opaque_ || material_pass == 2)
+        draw_mirror(scene_draws, wvp, unsigned(scaled ? scene_width_ : width_), unsigned(scaled ? scene_height_ : height_));
+#endif
     if (!hsr_opaque_ || material_pass == 2) draw_marks(wvp, camera.znear);
+    if (people_shadows && npc_draw_ && (!hsr_opaque_ || material_pass == 2)) draw_body_shadows(wvp, camera);
 
     // Blended materials, sorted back to front. Additive order does not matter,
     // but translucent/modulate do; sorting all three by centroid distance keeps
@@ -4872,6 +5105,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     // Alice: CPU-skinned vertices in a dynamic 24-byte stream, four material
     // sections, drawn with the lit character program: her probe light comes
     // from the baked irradiance around her skinned bounds (docs/NPC.md).
+    mark_bodies(material_pass < 2);
     if (alice_draw_ && character_visible_ && character_vertex_base_ && character_index_base_) {
         if ((!hsr_opaque_ || material_pass == 0) && char_light_ && !probes_.empty()) update_character_light(character_vertices(), character_vertex_count_);
         // Bind both programs before reserving the per-draw default uniforms.
@@ -4896,7 +5130,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                 const float tint = slot >= 0 ? 1.0f : 0.55f;
                 sceGxmSetCullMode(context_, character_cull(flags));
                 bind_material_fragment(char_light_ ? 2 : 0, (flags & kAliceMasked) != 0, translucent ? 1 : 0);
-                set_character_uniforms(wvp, character_light_);
+                set_character_uniforms(wvp, character_light_, arms_shade_.first ? &arms_shade_.second : nullptr, material ? material->second : 0);
                 set_character_fragment(tint, slot >= 0 && character_textures_[size_t(slot)].srgb,
                                        (flags & kAliceMasked) != 0);
                 sceGxmSetFrontDepthWriteEnable(
@@ -4932,7 +5166,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                     const float tint = slot >= 0 ? 1.0f : 0.55f;
                     sceGxmSetCullMode(context_, character_cull(flags));
                     bind_material_fragment(char_light_ ? 2 : 0, (flags & kAliceMasked) != 0, translucent ? 1 : 0);
-                    set_character_uniforms(wvp, character_light_);
+                    set_character_uniforms(wvp, character_light_, legs_shade_.first ? &legs_shade_.second : nullptr, material ? material->second : 0);
                     set_character_fragment(tint, slot >= 0 && character_textures_[size_t(slot)].srgb,
                                            (flags & kAliceMasked) != 0);
                     sceGxmSetFrontDepthWriteEnable(
@@ -4952,101 +5186,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
     }
 
-    // The level's skeletal actors: per-instance CPU-skinned vertex streams, one
-    // index buffer per converted mesh. Drawn whether or not Alice is visible.
-    if (npc_draw_ && !npc_instance_vertices_.empty() && vertex_program_char_ && !npc_meshes_.empty()) {
-        sceGxmSetVertexProgram(context_, char_light_ ? vertex_program_char_ : vertex_program_);
-        sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
-        sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
-        for (size_t instance = 0; instance < npc_instance_vertices_.size(); ++instance) {
-            if (instance >= npc_instance_mesh_.size()) break;
-            if (instance >= npc_instance_visible_.size() || !npc_instance_visible_[instance])
-                continue;
-            const int mesh = npc_instance_mesh_[instance];
-            if (mesh < 0) continue;
-            const NpcMesh& nm = npc_meshes_[size_t(mesh)];
-            if (!nm.indices || !npc_instance_vertices_[instance]) continue;
-            // A placed actor's probe light is sampled once, on the first frame
-            // it is drawn; its normals arrive with the skin (skin_workers).
-            if (char_light_ && !probes_.empty() && instance < npc_lights_ready_.size() &&
-                !npc_lights_ready_[instance]) {
-                update_npc_light(instance);
-            }
-            const CharacterLight& light =
-                instance < npc_lights_.size() ? npc_lights_[instance] : character_light_;
-            sceGxmSetVertexStream(context_, 0, npc_instance_vertices_[instance]);
-            float moved[16];
-            const float* view = wvp;
-            Camera eye = camera;
-            if (npc_carry_[instance].first) {
-                // The vertices are where the skin was made: bring the picture and the eye there.
-                const float* c = npc_carry_[instance].second.m;
-                scene_matrix_multiply(wvp, c, moved);
-                view = moved;
-                const float d[] = {camera.x - c[12], camera.y - c[13], camera.z - c[14]};
-                eye.x = c[0] * d[0] + c[1] * d[1] + c[2] * d[2];
-                eye.y = c[4] * d[0] + c[5] * d[1] + c[6] * d[2];
-                eye.z = c[8] * d[0] + c[9] * d[1] + c[10] * d[2];
-            }
-            for (int pass = 0; pass < 2; ++pass) {
-                for (const AliceSection& section : nm.sections) {
-                    const AliceMaterial* material = nullptr;
-                    if (section.material >= 0 && size_t(section.material) < nm.materials.size())
-                        material = &nm.materials[size_t(section.material)];
-                    const uint32_t flags = material ? material->flags : 0;
-                    const bool translucent = (flags & kAliceTranslucent) != 0;
-                    if ((pass == 0) == translucent) continue;
-                    if (hsr_opaque_ && material_pass != (translucent ? 2 : (flags & kAliceMasked) ? 1 : 0)) continue;
-                    int slot = -1;
-                    if (section.material >= 0 &&
-                        size_t(section.material) < nm.material_texture.size())
-                        slot = nm.material_texture[size_t(section.material)];
-#ifdef ME_VITA
-                    if (flags & (kMeAircraftGlass | kMeRotorPan | kMeRotorSpin)) {
-                        if (bind_aircraft_surface(flags, slot, view, eye)) {
-                            sceGxmSetCullMode(context_, character_cull(flags));
-                            sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
-                                       nm.indices + section.first_index, section.index_count);
-                            ++draw_calls_;
-                        }
-                        sceGxmSetVertexProgram(context_, char_light_ ? vertex_program_char_ : vertex_program_);
-                        continue;
-                    }
-#endif
-                    set_character_uniforms(view, light);
-                    unsigned sampler = char_light_ ? char_texture_unit_ : texture_unit_;
-#ifdef ME_VITA
-                    const bool shadow = translucent && section.material == nm.eye_shadow;
-                    if (shadow) {
-                        sceGxmSetFragmentProgram(context_, eye_shadow_.fs);
-                        sampler = eye_shadow_.sampler;
-                        sceGxmSetCullMode(context_, SCE_GXM_CULL_CW);
-                    } else
-#endif
-                    {
-                        const bool masked = flags & kAliceMasked;
-                        sceGxmSetCullMode(context_, character_cull(flags));
-                        bind_material_fragment(char_light_ ? 2 : 0, masked, translucent ? 1 : 0);
-                        set_character_fragment(slot >= 0 ? 1.0f : 0.55f,
-                                               slot >= 0 && npc_textures_[size_t(slot)].srgb, masked, flags,
-                                               npc_red_[instance]);
-                    }
-                    sceGxmSetFrontDepthWriteEnable(context_, translucent ? SCE_GXM_DEPTH_WRITE_DISABLED
-                                                                         : SCE_GXM_DEPTH_WRITE_ENABLED);
-                    sceGxmSetFragmentTexture(context_, sampler,
-                        slot >= 0 ? &npc_textures_[size_t(slot)].gxm : &white_texture_);
-                    sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
-                               nm.indices + section.first_index, section.index_count);
-                    ++draw_calls_;
-                }
-            }
-#ifdef ME_VITA
-            if (npc_red_[instance] > 0.f && (!hsr_opaque_ || material_pass == 2))
-                draw_loi_glow(nm, npc_red_[instance], view);
-#endif
-        }
-        sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
-    }
+    draw_npcs(wvp, camera, material_pass);
 
     // Bodies with the opaque class, shadows with the blended one. Legacy submission has one pass for both.
     if (!crowd_groups_.empty()) {
@@ -5054,6 +5194,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         if (!hsr_opaque_ || material_pass == 2) draw_crowd(wvp, 1);
     }
 
+    mark_bodies(false);
     } // material class passes
 
     if (contact && contact_vertices_) draw_contacts(*contact, wvp);
@@ -5159,8 +5300,8 @@ bool Renderer::create_empty_scene(LogFn log) {
 // The two notes are those of GpuTiming, for the usual run.
 void Renderer::end_scene(GpuScene::Id id, bool last, const SceGxmNotification* vertex, const SceGxmNotification* fragment) {
     if (!gpu_scenes_.on()) return void(sceGxmEndScene(context_, vertex, fragment));
-    const auto& notes = gpu_scenes_.next();
-    sceGxmEndScene(context_, &notes.vertex, &notes.fragment);
+    const auto* notes = gpu_scenes_.next();
+    sceGxmEndScene(context_, notes ? &notes->vertex : nullptr, notes ? &notes->fragment : nullptr);
     gpu_scenes_.ended(id, last);
 }
 
@@ -5236,6 +5377,8 @@ void Renderer::shutdown() {
         release_light_pass();
         release_hit_pass();
         release_flares();
+        release_second(small_.picture);
+        release_mirror();
         if (empty_.target) sceGxmDestroyRenderTarget(empty_.target);
         free_block(&empty_.memory);
         release_speed_blur();

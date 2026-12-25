@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "core/character_light.h"
 #include "vita/alice_file.h"
 #include "vita/skin_kernel.h"
 #include "vita/skin_workers.h"
@@ -13,6 +14,22 @@
 namespace amr {
 class World;
 namespace vita {
+
+// Everybody has the light of a sunny roof, as before. level_light.flag on the console and ME_LEVEL_LIGHT on the host give the
+// light of the levels: off until a picture with it has been compared with the PC.
+extern bool rooftop_light;
+// The light of her arms and of her legs. The PC has a light environment for each, which differ in the bounce only.
+struct PlayerShade {
+    bool lit = false;
+    CharacterShade arms, legs;
+    Vec3 at{};        // the pawn, and the time of the game: for the picture of the place below her (picture_below.h)
+    double time = 0;
+    // The material of the arms holds this colour between .001 and .95, the one of the legs does not.
+    void below(const float c[3]) {
+        for (int k = 0; k < 3; ++k) arms.second[k] = c[k] < .001f ? .001f : c[k] > .95f ? .95f : c[k], legs.second[k] = c[k];
+    }
+};
+PlayerShade player_shade(World& world, Object* arms);
 
 // Her forearms keep one shape when the hand turns, as before. arm_shapes_off.flag, ME_ARM_SHAPES_OFF.
 extern bool arm_shapes_off;
@@ -98,6 +115,9 @@ public:
     size_t skinned_vertices() const { return skinned_vertices_; }
     // How red the weapon of a row of `visible` is.
     float draw_red(size_t row) const { return row && row < visible.size() && visible[row] ? weapons_[row - 1].red : 0.f; }
+    // The light of the levels on the partner, on the weapon that the partner holds, and on the dropped one; null for the constant.
+    const PlayerShade& player_light() const { return player_shade_; }
+    const CharacterShade* draw_shade(size_t row) const { return row == 1 ? (player_shade_.lit ? &player_shade_.arms : nullptr) : row == 3 ? (dropped_lit_ ? &dropped_shade_ : nullptr) : lit_ && row < 3 ? &shade_ : nullptr; }
     bool skin(AliceDrawVertex* arms, AliceDrawVertex* legs, AliceDrawVertex* npc,
               AliceDrawVertex* held = nullptr, AliceDrawVertex* partner_held = nullptr, AliceDrawVertex* dropped = nullptr);
     // Whether the light of the dropped weapon must be read: another one than at the last call, or it came to rest.
@@ -125,6 +145,9 @@ private:
     size_t dropped_next_ = 0;
     bool dropped_rests_ = false, lit_rests_ = false;
     size_t skinned_vertices_ = 0;
+    bool lit_ = false, dropped_lit_ = false;
+    CharacterShade shade_, dropped_shade_;
+    PlayerShade player_shade_;
     AliceAnim stand_;
     bool first_person_visible_ = false;
     bool npc_component_pose_ = false;

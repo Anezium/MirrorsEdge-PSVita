@@ -985,4 +985,15 @@ void Resident::upload(std::vector<SceneDraw>& draws, std::vector<float>& centers
     }
 }
 
+void Resident::look(const SecondView& view, float bias, SecondList& out) const {
+    for (const auto* c : visible_) {
+        size_t i = out.draws.size();
+        c->stream.look(view, bias, out);
+        for (; i < out.draws.size(); ++i) {
+            out.draws[i].first_vertex += c->vertices.start / sizeof(SceneVertex);
+            c->move(out.draws[i]);
+        }
+    }
+}
+
 } // namespace amr::vita::levels

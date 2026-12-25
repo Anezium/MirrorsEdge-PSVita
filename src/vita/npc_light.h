@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "core/character_light.h"
 #include "vita/alice_file.h"
 
 namespace amr {
@@ -60,6 +61,12 @@ struct CharacterLight {
     float direction[3] = {0, 0, 1};
     float strength = 0.0f;
 };
+
+// The same light for the vertex program: a lamp that goes on around the body in a straight line.
+CharacterShade character_shade(const CharacterLight& light);
+// What the vertex program gets. Its varying ends at 1, so a brighter light goes through the fragment program as `scale`.
+struct VertexShade { float ambient[4], direction[4], lamp[4], ground[4], sky[4], up[4], scale; };
+VertexShade vertex_shade(const CharacterShade& shade, const MeSecondLight& surface = {});
 
 // Samples the grid at the box centre and at the six axis offsets (half extent
 // plus a fixed room-scale step). Returns an unlit white light when the grid is

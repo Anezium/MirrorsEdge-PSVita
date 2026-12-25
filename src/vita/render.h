@@ -9,7 +9,9 @@
 // shaders/README.md) and loaded from app0:shaders or ux0:data/amr/shaders.
 #pragma once
 #include "core/me_fade.h"
+#include "core/me_mirror.h"
 #include "vita/post_lut.h"
+#include "vita/body_shadow.h"
 #include "vita/contact_shadow.h"
 #ifdef ME_VITA
 #include "vita/added_light.h"
@@ -253,6 +255,10 @@ public:
     // True when the console draws them (render_hit.cpp).
     bool set_hit_picture(const MeHitPicture& hit);
     void set_over_picture(const MeOverPicture& over) { over_.now = over; }
+    // One small picture of the scene, from anywhere (second_view.h), with the next frame. False while one waits, and without
+    // small_pictures. With the previous frame joined, both.
+    bool ask_small_picture(const SecondView& view, uint64_t id);
+    SmallPicture small_picture() const;  // the last one, once the GPU has finished it
     void set_flares(const std::vector<MeFlare>& flares);  // the flares of the lens of this frame, nothing without their key
 #endif
     void set_lightmap_format(const std::string& format) { lightmap_format_ = format; }
@@ -348,6 +354,12 @@ public:
     void set_npc_carry(size_t instance, const Mat4* carry);
     // How strong Runner Vision is on a row, 0 to 1: the light of a weapon and the colour of a body.
     void set_npc_red(size_t instance, float amount);
+    // Null: the constant light of before.
+    void set_npc_shade(size_t instance, const CharacterShade* shade);
+    // The shadow that a row throws on the floor. Rows with the same `body` make one shadow. Null: none.
+    void set_npc_shadow(size_t instance, const BodyShadow* shadow, size_t body = 0);
+    // Her arms and her legs. Null: the constant light.
+    void set_player_shade(const CharacterShade* arms, const CharacterShade* legs);
     // Read the light of a row again at its next draw.
     void relight_npc(size_t instance) { if (instance < npc_lights_ready_.size()) npc_lights_ready_[instance] = 0; }
     // The people in the street, crowd_render.cpp. Nothing is taken before upload_crowd().
@@ -500,6 +512,8 @@ private:
         uint16_t* indices = nullptr;
         size_t index_count = 0;
         size_t vertex_count = 0;
+        uint16_t* shadow = nullptr;  // fewer triangles over the same vertices, body_shadow.h
+        size_t shadow_count = 0;
         std::vector<AliceSection> sections;
         std::vector<AliceMaterial> materials;
         std::vector<int> material_texture;
@@ -530,6 +544,8 @@ private:
     bool draw_particle_looks(const particles::VisualFrame& frame, const float wvp[16], float distance);
 #endif
     void draw_contacts(const ContactFrame& contacts, const float wvp[16]);
+    void draw_body_shadows(const float wvp[16], const Camera& camera);
+    void mark_bodies(bool on);
     bool build_textures(const SceneData& scene, const std::string& texture_dir, LogFn log);
     // Font atlas, white texel, clear/upscale quads and the UI vertex/index
     // streams (ui_mem_). Called by init(); idempotent.
@@ -609,7 +625,8 @@ private:
                            float emission = 0.f);
     // Character draws: one vertex uniform block (WVP plus the instance's probe
     // light) and one fragment block (tint, transfer flag, alpha cutoff).
-    void set_character_uniforms(const float m[16], const CharacterLight& light);
+    void set_character_uniforms(const float m[16], const CharacterLight& light, const CharacterShade* shade = nullptr,
+                                uint32_t second = 0);
     void set_character_fragment(float tint, bool srgb, bool masked, uint32_t flags = 0, float red = 0.f);
     // Centre and extent of a skinned stream without touching every vertex.
     bool character_bounds(const AliceDrawVertex* vertices, size_t count, float center[3],
@@ -967,6 +984,44 @@ private:
     void draw_hit_step(HitPass::Which which);
     void draw_hit_grade(bool fades);
     void set_taser_vertices();
+    // A second view of the scene (render_second.cpp).
+    struct SecondPicture {
+        MemBlock colour, depth, indices;
+        SceGxmRenderTarget* target = nullptr;
+        SceGxmColorSurface surface{};
+        SceGxmDepthStencilSurface depth_surface{};
+        SceGxmTexture texture{};
+        SecondList list;
+        size_t room = 0;
+        unsigned width = 0, height = 0, frame = 0;
+        int draws = 0, triangles = 0;
+        float bias = 0, exposure = 1;
+        bool made = false;
+    };
+    struct { SecondPicture picture; SecondView view; uint64_t id = 0, drawn = 0; unsigned us = 0; bool asked = false; } small_;
+    bool create_second(SecondPicture& p, unsigned width, unsigned height, size_t indices, LogFn log);
+    void release_second(SecondPicture& p);
+    void draw_second(SecondPicture& p, const SecondView& view, GpuScene::Id id, double seconds);
+    void second_tint(const SceneMaterial* m, int slot, float tint[4]) const;
+    // The mirrors of the level (render_mirror.cpp). Empty when their key is off.
+    static constexpr size_t kMirrorIndices = 192 * 1024;
+    struct Mirrors {
+        struct Known { me::Mirror mirror; size_t material; };  // the material has what the picture is multiplied by
+        std::vector<Known> known;
+        std::vector<int16_t> of_material;  // place in `known`, -1: shows no mirror
+        SecondPicture picture;
+        SecondPace pace;
+        int shown = -1, drawn = -1;        // of this frame, and the one that is in the picture
+        Program fragment;
+        SceGxmFragmentProgram* fs = nullptr;
+        const SceGxmProgramParameter *light = nullptr, *pixel = nullptr;
+        unsigned units[3]{};
+    } mirror_;
+    bool create_mirror(LogFn log);
+    void release_mirror();
+    void bind_mirrors();
+    void prepare_mirror(const std::vector<SceneDraw>& draws, const Camera& camera, double seconds);
+    void draw_mirror(const std::vector<SceneDraw>& draws, const float* wvp, unsigned width, unsigned height);
     // The flares of the lens (render_flare.cpp). Empty when their key is off.
     struct Flares {
         struct Slot {
@@ -1022,7 +1077,8 @@ private:
         unsigned sampler = 0;
     } added_[4];  // cone; shaft or card; baked, then sliding waves, after the vertex program of textured draws
     bool create_light_shaders(LogFn log);
-    void draw_loi_glow(const NpcMesh& mesh, float amount, const float* wvp);
+    void draw_loi_glow(const NpcMesh& mesh, float amount, const float* wvp, SceGxmCullMode front);
+    void draw_npcs(const float* wvp, const Camera& camera, int material_pass, bool turned = false);
     bool bind_added_light(const SceneMaterial& material, int slot, const float* wvp, const float* delta,
                           const Camera& camera, double seconds);
     struct AircraftShaders {
@@ -1072,6 +1128,7 @@ private:
     const SceGxmProgramParameter* char_wvp_param_ = nullptr;
     const SceGxmProgramParameter* char_ambient_param_ = nullptr;
     const SceGxmProgramParameter* char_dir_param_ = nullptr;
+    const SceGxmProgramParameter *char_lamp_param_ = nullptr, *char_ground_param_ = nullptr, *char_sky_param_ = nullptr, *char_up_param_ = nullptr;
     const SceGxmProgramParameter* char_tint_param_ = nullptr;
     const SceGxmProgramParameter* char_transfer_param_ = nullptr;
     const SceGxmProgramParameter* char_alpha_param_ = nullptr;
@@ -1221,7 +1278,7 @@ private:
     std::vector<CrowdMesh> crowd_meshes_;
     std::vector<MeCrowdDraw::Group> crowd_groups_;
     unsigned crowd_bank_ = 0;
-    void draw_crowd(const float wvp[16], int pass);
+    void draw_crowd(const float wvp[16], int pass, bool turned = false);
     bool fill_crowd(const MeCrowdDraw& street, const std::string& texture_dir, LogFn log);
     void reset_crowd();
     MemBlock mark_mem_, mark_tex_mem_;
@@ -1251,6 +1308,10 @@ private:
     std::vector<uint8_t> npc_instance_visible_;
     std::vector<std::pair<bool, Mat4>> npc_carry_;
     std::vector<float> npc_red_;
+    std::vector<std::pair<bool, CharacterShade>> npc_shades_;
+    std::vector<std::pair<size_t, BodyShadow>> npc_shadows_;  // the slot of the body
+    std::pair<bool, CharacterShade> arms_shade_, legs_shade_;
+    float char_scale_ = 1;  // of the light that the vertex program was given last
     size_t npc_vertex_bytes_ = 0;
     // Character lighting: the baked-irradiance probe grid, one light per NPC
     // instance and one for Alice/the outfit.

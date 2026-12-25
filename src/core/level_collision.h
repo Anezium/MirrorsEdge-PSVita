@@ -194,6 +194,7 @@ private:
         RayPurpose purpose{};
     };
     std::array<RayHint,64> ray_hints_{};
+    std::array<RayHint,128> light_hints_{};  // a caller for each lamp of each person: they would push the others out
     bool all_instanced_ = false;
     bool all_solids_ = false;
     CollisionHit first_contact(const Vec3& a, const Vec3& b, const Vec3& extent, const Object* only, float min_z, bool cull,

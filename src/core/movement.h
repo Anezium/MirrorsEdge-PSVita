@@ -40,7 +40,7 @@ extern bool me_no_hull_push;
 // at the contact, as CollisionHit defines it.
 using SweepHit = CollisionHit;
 // Who asks: each purpose of an observer keeps its own last blocker.
-enum class RayPurpose : unsigned { Sight, Visibility, Obstruction, LineOfSight, Ground, Reach, Route };
+enum class RayPurpose : unsigned { Sight, Visibility, Obstruction, LineOfSight, Ground, Reach, Route, Light };
 extern bool anyray_slow;
 
 // The seam the pawn physics and the Actor trace natives share.

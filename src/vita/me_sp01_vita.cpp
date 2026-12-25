@@ -1,4 +1,5 @@
 #include "vita/me_sp01_vita.h"
+#include "vita/second_view.h"
 #include "core/host_checks.h"
 #include "vita/frame_probe.h"
 #include "vita/frame_pipeline.h"
@@ -32,6 +33,7 @@
 #include "core/me_helicopter.h"
 #include "core/particle_source.h"
 #include "core/me_matinee.h"
+#include "core/me_trace.h"
 #include "core/player.h"
 #include "core/world.h"
 #include "core/zone_ambience.h"
@@ -1199,6 +1201,7 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
     if (cost) cost->player = lap();
     if (!npc_available()) {
         capture_weapons(w, component);
+        capture_light(w, component);
         if (cost) cost->weapons = lap();
         return true;
     }
@@ -1220,6 +1223,7 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
         eye.zfar = 1000000.f;
         camera_set_view(eye, view.location, view.rotation, view.fov, 960.f / 544.f);
         frustum = frustum_from_camera(eye, 960.f / 544.f);
+        if (const auto mirror = mirror_in_sight.get()) frustum.mirror(mirror->n, mirror->d);
         level_view_ = LevelView::from(eye, 544.f);
     }
     picture_ = {camera, frustum, anchor};
@@ -1304,7 +1308,7 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
         visible[i] = row.visible;
         if (!row.visible) continue;
         const auto& paints = npcs[size_t(row.mesh)].materials;
-        row.red = w.vm().me_state && std::any_of(paints.begin(), paints.end(), [](const auto& m) { return m.flags & kMeLoiTint; })
+        row.red = w.vm().me_state && std::any_of(paints.begin(), paints.end(), [](const auto& m) { return (m.flags & kMeSecondLight) == kMeLoiTint; })
             ? w.vm().me_state->runner_vision.strength_of(row.actor) : 0.f;
         // Feed rendered NPC visibility back to UnrealScript's MaintainEnemyList /
         // GetHumanTarget (needed for live disarm targeting on Vita).
@@ -1434,6 +1438,7 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
     capture_props(w, camera ? &frustum : nullptr, anchor);
     if (cost) cost->props = lap();
     capture_weapons(w, component);
+    capture_light(w, component);
     if (cost) cost->weapons = lap();
     return true;
 }
@@ -1547,6 +1552,7 @@ void Sp01VitaCharacters::capture_dropped(World& w, size_t guns) {
         own.row = to;
         own.shown = level;
         own.drawn = true;
+        own.actor = one.actor;
         weapons_[to] = {&own.pose, level_mesh(mesh, level), own.serial, kMaxLiveNpcs, one.rests, one.made};
         return true;
     };
@@ -1594,6 +1600,97 @@ float Sp01VitaCharacters::draw_red(size_t slot) const {
     if (slot < kPlayerWeapon || slot >= kFirstProp) return 0.f;
     const auto* pose = weapons_[slot - kPlayerWeapon].pose;
     return pose ? pose->red : 0.f;
+}
+
+const CharacterShade* Sp01VitaCharacters::draw_shade(size_t slot) const {
+    return slot < shades_.size() && shades_[slot].lit ? &shades_[slot].shade : nullptr;
+}
+
+// A weapon in a hand has the light environment of the pawn that holds it. The one in her own hands stays with her arms.
+void Sp01VitaCharacters::capture_light(World& w, Object* arms) {
+    player_shade_ = {};
+    for (auto& s : shades_) s.lit = false;
+    for (auto& s : shadows_) s.on = false;
+    if (rooftop_light || !w.vm().me_state) return;
+    auto& lights = w.vm().me_state->character_lights;
+    const double now = w.time();
+    const auto light = [&](size_t slot, Object* actor, Object* component, const Vec3& at, bool visible = true) {
+        const auto& lit = lights.sample(w, actor, component, at, now, visible);
+        if (visible) shades_[slot] = {true, character_shade(lit.direct, lit.bounce, lit.glow)};
+    };
+    for (size_t i = 0; i < live_npcs_.size(); ++i) {
+        const auto& row = live_npcs_[i];
+        if (!row.actor || !row.component) continue;
+        // On a stage the root track can move the body far from its actor.
+        const bool stage = row.visible && row.matinee;
+        const Vec3 at = stage ? Vec3{row.placement.m[12], row.placement.m[13], row.placement.m[14]}
+                              : w.get_vec(row.actor, "Location");
+        light(i, row.actor, row.component, at, row.visible);
+    }
+    capture_shadows(w);
+    if (first_person_visible_) player_shade_ = player_shade(w, arms);
+    if (weapons_[0].pose) shades_[kPlayerWeapon] = {player_shade_.lit, player_shade_.arms};
+    for (size_t i = 1; i < weapons_.size(); ++i)
+        if (weapons_[i].pose && weapons_[i].row < live_npcs_.size()) shades_[kPlayerWeapon + i] = shades_[weapons_[i].row];
+    // One that nobody holds is an actor with a mesh of its own: it has the light of the place where it lies.
+    for (const auto& own : dropped_)
+        if (own.drawn) light(kPlayerWeapon + own.row, own.actor, own.pose.component(), dropped_place(own.pose.component()));
+    for (size_t i = 0; i < prop_draws_.size(); ++i) {
+        const auto& draw = prop_draws_[i];
+        if (draw.mesh < 0) continue;
+        const auto prop = std::find_if(props_.begin(), props_.end(), [&](const PropActor& p) { return p.component == draw.component; });
+        if (prop != props_.end()) light(kFirstProp + i, prop->actor, prop->component, w.get_vec(prop->actor, "Location"));
+    }
+}
+
+const BodyShadow* Sp01VitaCharacters::draw_shadow(size_t slot, size_t* body) const {
+    if (slot >= kFirstProp || slot == kPlayerWeapon) return nullptr;
+    const size_t row = slot < kMaxLiveNpcs ? slot : weapons_[slot - kPlayerWeapon].row;
+    if (body) *body = row;
+    return row < shadows_.size() && shadows_[row].on ? &shadows_[row] : nullptr;
+}
+
+// 0x00ff3e50 makes one lamp for each light environment. Its shadow falls here on the plane under the body alone.
+void Sp01VitaCharacters::capture_shadows(World& w) {
+    if (!people_shadows || !(level_view_.screen > 0)) return;
+    const double now = w.time();
+    struct Who { size_t row; float depth; };
+    std::array<Who, kMaxLiveNpcs> near{};
+    size_t count = 0;
+    for (size_t i = 0; i < live_npcs_.size() && count < near.size(); ++i) {
+        const auto& body = npc_runtime_[i].body.bounds;
+        if (!live_npcs_[i].visible || !(body.radius > 0)) continue;
+        const auto* lit = w.vm().me_state->character_lights.known(live_npcs_[i].actor);
+        if (!lit || !lit->casts) continue;
+        const Vec3 d{body.center.x-level_view_.eye.x, body.center.y-level_view_.eye.y, body.center.z-level_view_.eye.z};
+        const float depth = d.x*level_view_.forward.x + d.y*level_view_.forward.y + d.z*level_view_.forward.z;
+        near[count++] = {i, std::max(depth, body.radius)};
+    }
+    std::sort(near.begin(), near.begin() + count, [](const Who& a, const Who& b) { return a.depth < b.depth; });
+    count = std::min(count, kMaxShadows);
+    // The oldest answer among those that no longer hold is asked again.
+    auto& lights = w.vm().me_state->character_lights;
+    const Who* ask = nullptr;
+    double oldest = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const auto& f = lights.known(live_npcs_[near[i].row].actor)->floor;
+        const auto& at = npc_runtime_[near[i].row].body.bounds.center;
+        const float dx = at.x-f.at.x, dy = at.y-f.at.y, dz = at.z-f.at.z;
+        if (f.when <= now && dx*dx + dy*dy + dz*dz < 64 && now - f.when < 1) continue;
+        if (!ask || f.when < oldest) ask = &near[i], oldest = f.when;
+    }
+    if (ask) {
+        const auto& body = npc_runtime_[ask->row].body.bounds;
+        lights.ask_floor(live_npcs_[ask->row].actor, body.center, 3*body.radius);
+    }
+    for (size_t i = 0; i < count; ++i) {
+        const size_t row = near[i].row;
+        const auto& body = npc_runtime_[row].body.bounds;
+        const auto* lit = lights.known(live_npcs_[row].actor);
+        if (!lit->floor.found || lit->floor.when > now || now - lit->floor.when > 2) continue;  // not one of another place
+        shadows_[row] = body_shadow(shadow_shade(lit->cast), body, lit->light_distance, lit->shadow_distance, lit->floor.plane,
+                                    level_view_.screen*body.radius/near[i].depth);
+    }
 }
 
 int Sp01VitaCharacters::draw_mesh(size_t slot) const {

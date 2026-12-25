@@ -261,6 +261,8 @@ struct Program {
     bool distant = false;                 // a still picture that reads the distance to the eye, Settings::away
     bool rolls = false;                   // a still picture of one that a Panner moves behind a frame that stands
     std::map<int,std::array<float,2>> pans;  // the nodes that a Panner has moved to Settings::clock, and its speed
+    Object* mirror = nullptr;             // the picture of a mirror that it shows, see Settings::reflects
+    std::set<int> mirror_reads;           // the nodes that read it
     std::vector<Program> moments;         // the same graph at other times, when its coverage is a mean over them
     std::string trace, error;
 
@@ -440,6 +442,8 @@ struct Settings {
     std::function<TextureData(Object*)> load;  // with it, reflections and highlights take the values of their pictures
     Object* sky = nullptr;                     // CubeMapOverride of the map that is cooked
     std::function<bool(Object*)> film;  // true for a TextureMovie whose pictures the cook has
+    std::function<bool(Object*)> reflects;  // true for a picture that a mirror of the map draws; it is black here
+    bool highlight = true;              // the mean of SpecularColor over all views stands on the surface
     float time = 0;                     // of a screen that changes its picture with the time
 };
 
@@ -537,6 +541,21 @@ struct Compiler {
                 if (auto* e = list.element(i).object(); e && apt::type_name(e) == "MaterialExpressionCosine") screen = true;
         }
         return *screen;
+    }
+    // True when the texture is read at the place that the pixel has on the screen.
+    static bool at_its_pixel(Object* sample) {
+        auto edge = apt::property(sample,"Coordinates");
+        for (int i = 0; i < 4; ++i) {
+            auto* e = edge.field("Expression").object();
+            if (!e) return false;
+            if (edge.field("Mask").as<int>(PropKind::Int) &&
+                !(edge.field("MaskR").as<int>(PropKind::Int) && edge.field("MaskG").as<int>(PropKind::Int))) return false;
+            const auto type = apt::type_name(e);
+            if (type == "MaterialExpressionScreenPosition") return apt::property(e,"ScreenAlign").flag();
+            if (type != "MaterialExpressionComponentMask" || !apt::property(e,"R").flag() || !apt::property(e,"G").flag()) return false;
+            edge = apt::property(e,"Input");
+        }
+        return false;
     }
     static std::vector<int> inputs_of(const Node& n) {
         switch (n.op) {
@@ -713,6 +732,14 @@ struct Compiler {
             if (settings.mirror && apt::is_a(t,"TextureRenderTarget2D")) {
                 p.reflection = true;
                 return p.emit({Op::Cube,0,0,0,*settings.mirror,4});
+            }
+            if (settings.reflects && settings.reflects(t)) {
+                if (!at_its_pixel(e)) throw std::runtime_error("mirror read at another place");
+                if (p.mirror && p.mirror != t) throw std::runtime_error("two mirrors");
+                p.mirror = t;
+                const int id = p.emit({Op::Cube,0,0,0,{0,0,0,1},4});
+                p.mirror_reads.insert(id);
+                return id;
             }
             const bool film = settings.film && settings.film(t);
             if (film) {
@@ -973,7 +1000,7 @@ struct Compiler {
             control_root = false;
         }
         p.color = root("DiffuseColor",p.color_error);
-        if (settings.load && p.color >= 0 && !p.color_error) shine();
+        if (settings.load && settings.highlight && p.color >= 0 && !p.color_error) shine();
         if (p.color < 0 && !p.color_error) {
             p.emission = root("EmissiveColor",p.color_error);
             p.color = p.emission;

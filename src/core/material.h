@@ -113,6 +113,14 @@ struct MeLoiTint {
     float colour[3] = {1, 1, 1};
 };
 MeLoiTint me_loi_tint(const MaterialInfo& info);
+// The light of their own that the guards and the arms and legs of the player have ("Southern hemisphere"). With S the colour of
+// that texture, z the height of the normal, D the paint and grey(c, p) = c + p*(luminance(c) - c):
+//   D * (clamp(edge - z)*grey(S, down) + share*clamp(edge + z)*grey(S, up))
+// The gloss that these materials add to it is not here. share = 0: the material has no such light, or another formula.
+struct MeSecondLight {
+    float edge = 0, share = 0, down = 0, up = 0;
+};
+MeSecondLight me_second_light(Object* material);
 
 // Verify the SP00 roof's active static switches, source UV and tile rates
 // before replacing its three samples with one periodic offline composite.

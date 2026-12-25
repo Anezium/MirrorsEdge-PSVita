@@ -13,11 +13,19 @@ import statistics
 import struct
 
 HEADER = struct.Struct("<4s5I64s40s512s")
-MOST = 14
-FRAME = struct.Struct(f"<Q2I{3 * MOST}II{MOST}BB5x")
-BEFORE = struct.Struct("<Q2I39II13BB2x")  # 25 December: before the picture of the smoke
-OLDER = struct.Struct("<Q2I33II11BB4x")  # up to 25 December: 11 scenes, and the fog was counted in the scene after it
-LAYOUTS = {FRAME.size: (FRAME, MOST), BEFORE.size: (BEFORE, 13), OLDER.size: (OLDER, 11)}
+
+
+def layout(most):
+    """A GpuFrame with room for `most` scenes, filled up to 8 bytes."""
+    plain = f"<Q2I{3 * most}II{most}BB"
+    return struct.Struct(f"{plain}{-struct.calcsize(plain) % 8}x")
+
+
+MOST = 16
+FRAME = layout(MOST)
+# Files of up to 25 December: 11 scenes with the fog counted in the scene after it, then 13, then 14 with the picture
+# of the smoke or 15 with the second views. The names in the header say which scenes they are.
+LAYOUTS = {layout(most).size: (layout(most), most) for most in (MOST, 15, 14, 13, 11)}
 NEAR = 30  # microseconds: two ends seen together, so the first of them was seen too late
 
 
@@ -36,13 +44,13 @@ def read(path):
         magic, version, size, count, lost, kinds, scene, checkpoint, names = HEADER.unpack_from(data, at)
         if magic != b"MEGS" or version != 1 or size not in LAYOUTS or kinds > 32:
             raise ValueError(f"{path}: unsupported gpu record v{version} size {size} at {at}")
-        layout, most = LAYOUTS[size]
+        record, most = LAYOUTS[size]
         names = [text(names[i * 16:i * 16 + 16]) for i in range(kinds)]
         at += HEADER.size
         if len(data) - at < count * size:
             raise ValueError(f"{path}: truncated records at {at}")
         frames = []
-        for r in layout.iter_unpack(data[at:at + count * size]):
+        for r in record.iter_unpack(data[at:at + count * size]):
             submit, vertex, fragment = (r[3 + k * most:3 + (k + 1) * most] for k in range(3))
             waited, ids, made = r[3 + 3 * most], r[4 + 3 * most:4 + 4 * most], r[-1]
             scenes = [dict(name=names[ids[k]], submit=submit[k], vertex=vertex[k], fragment=fragment[k],
@@ -60,6 +68,11 @@ def read(path):
 def tenth(values):
     values = sorted(values)
     return values[min(len(values) - 1, len(values) * 9 // 10)]
+
+
+def cut(frames):
+    """Frames with a scene that had no room: its bit is in `made`, its times are nowhere."""
+    return sum(bin(f["made"]).count("1") > len({s["name"] for s in f["scenes"]}) for f in frames)
 
 
 def summary(frames):
@@ -82,7 +95,7 @@ def main():
     rows = []
     for path in args.files:
         for c in read(path):
-            print(f"{path} {c['scene']} {c['checkpoint']}: {len(c['frames'])} frames, {c['lost']} lost")
+            print(f"{path} {c['scene']} {c['checkpoint']}: {len(c['frames'])} frames, {c['lost']} lost, {cut(c['frames'])} without all scenes")
             for name, n, middle, most_of, most, late in summary(c["frames"]):
                 print(f"   {name:16} {n:6} frames  median {middle:6.2f}  9 of 10 {most_of:6.2f}  most {most:6.2f} ms  seen late {100 * late:.1f} %")
             rows += [dict(file=path, begin=f["begin"], frame=f["frame"], **s) for f in c["frames"] for s in f["scenes"]]

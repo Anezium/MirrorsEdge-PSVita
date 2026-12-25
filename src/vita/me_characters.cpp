@@ -77,6 +77,21 @@ void MeCharacters::bind_celeste(World& w) {
     if (runner && w.is_live(runner->component()->outer)) celeste_ = runner->component();
 }
 
+bool rooftop_light = std::getenv("ME_LEVEL_LIGHT") == nullptr;
+
+PlayerShade player_shade(World& w, Object* arms) {
+    PlayerShade out;
+    Object* pawn = arms ? arms->outer : nullptr;
+    if (rooftop_light || !w.vm().me_state || !pawn) return out;
+    out.at = w.get_vec(pawn, "Location");
+    out.time = w.time();
+    const auto& light = w.vm().me_state->character_lights.sample(w, pawn, arms, out.at, out.time);
+    out.lit = true;
+    out.arms = character_shade(light.direct, light.bounce, light.glow);
+    out.legs = character_shade(light.direct, CharacterLights::bounce(w, w.get_object(pawn, "Mesh1pLowerBody")), light.glow);
+    return out;
+}
+
 bool arm_shapes_off = std::getenv("ME_ARM_SHAPES_OFF") != nullptr;
 
 Object* me_weapon_mesh(World& w, const char* bot_template, bool local) {
@@ -201,6 +216,7 @@ void MeCharacters::capture_weapon(World& w, size_t index, Object* body, const Ma
 
 void MeCharacters::capture_dropped(World& w) {
     const size_t row = weapons_.size();  // the last one
+    dropped_lit_ = false;
     if (visible.size() <= row) return;
     auto& weapon = weapons_[row - 1];
     for (const auto& lying : me_dropped_weapons(w)) {
@@ -212,6 +228,11 @@ void MeCharacters::capture_dropped(World& w) {
         visible[row] = 1;
         dropped_made_ = lying.made;
         dropped_rests_ = lying.rests;
+        if (rooftop_light) return;
+        const auto* m = weapon.placement.m;
+        const auto& lit = w.vm().me_state->character_lights.sample(w, lying.actor, lying.component, {m[12], m[13], m[14]}, w.time());
+        dropped_lit_ = true;
+        dropped_shade_ = character_shade(lit.direct, lit.bounce, lit.glow);
         return;
     }
 }
@@ -416,6 +437,14 @@ bool MeCharacters::capture(World& w) {
     // Publish a complete pose and transform together, keeping the previous
     // pair available for the skin workers while the draw is hidden.
     first_person_visible_ = false;
+    lit_ = false;
+    player_shade_ = player_shade(w, component);
+    const auto light = [&](Object* actor, Object* body, const Vec3& at) {
+        if (rooftop_light) return;
+        lit_ = true;
+        const auto& lit = w.vm().me_state->character_lights.sample(w, actor, body, at, w.time());
+        shade_ = character_shade(lit.direct, lit.bounce, lit.glow);
+    };
     if (mesh && tree->live_render_bones(&next_pose_) && next_pose_.size() == upper.bones.size()) {
         const auto* r = mesh->rot_origin;
         Mat4 placement;
@@ -451,6 +480,7 @@ bool MeCharacters::capture(World& w) {
         npc_time_ = float(w.time());
         visible[0] = true;
         if (visible.size() > 1) capture_weapon(w, 1, body, npc_placement_);
+        light(partner, body, w.get_vec(partner, "Location"));
         // MaintainEnemyList only admits recently rendered pawns. A hidden
         // or unposed factory spawn must not become a snatch target.
         w.set_float(partner, "LastRenderTime", npc_time_);
@@ -463,6 +493,8 @@ bool MeCharacters::capture(World& w) {
     const auto& rig = runner.mesh();
     const auto* r = rig.rot_origin;
     if (!animtree_mesh_matrix(w, celeste_, rig.mesh_origin, {r[0],r[1],r[2]}, npc_placement_)) return false;
+    // The body travels between roofs, its actor does not.
+    light(celeste_->outer, celeste_, {npc_placement_.m[12], npc_placement_.m[13], npc_placement_.m[14]});
     // The render owner sees only this completed snapshot. The actor remains
     // at its level transform while the root track travels between roofs.
     const auto* clip = runner.sequence();

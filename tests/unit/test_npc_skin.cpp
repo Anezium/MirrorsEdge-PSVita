@@ -245,6 +245,31 @@ TEST(npc_frustum_keeps_the_view_and_drops_what_is_behind) {
     CHECK(!sphere_in_frustum(f, Vec3{30000, 0, 0}, 50.0f));    // past the far plane
 }
 
+// A mirror 1000 ahead that shows the side of the camera, turned by some degrees: a thing is in it exactly when its image
+// behind the mirror is in the picture of the camera, and the thing stands on the side that the mirror shows.
+TEST(npc_frustum_keeps_what_a_mirror_shows) {
+    const Frustum plain = frustum_from_camera(looking_forward(), kAspect);
+    const float a = .3f, n[3] = {-std::cos(a), std::sin(a), 0}, d = -1000 * std::cos(a);
+    Frustum f = plain;
+    f.mirror(n, d);
+    CHECK(!sphere_in_frustum(plain, {-2000, 0, 0}, 50.f));
+    int seen = 0, only_mirror = 0;
+    for (int i = 0; i < 4000; ++i) {
+        const Vec3 at{float(i * 7919 % 12000) - 8000, float(i * 104729 % 9000) - 4500, float(i * 7331 % 4000) - 2000};
+        const float side = n[0]*at.x + n[1]*at.y + n[2]*at.z - d;
+        const Vec3 image{at.x - 2*side*n[0], at.y - 2*side*n[1], at.z - 2*side*n[2]};
+        const float radius = float(i % 90);
+        const bool main = sphere_in_frustum(plain, at, radius), shown = side >= -radius && sphere_in_frustum(plain, image, radius);
+        CHECK(sphere_in_frustum(f, at, radius) == (main || shown));
+        NpcPoseBounds pose;
+        pose.include({at, radius});
+        CHECK(pose.outside(f) == !(main || shown));
+        seen += main || shown;
+        only_mirror += shown && !main;
+    }
+    CHECK(seen > 200 && only_mirror > 100);
+}
+
 TEST(npc_frustum_keeps_a_sphere_straddling_the_edge) {
     const Frustum f = frustum_from_camera(looking_forward(), kAspect);
     const float radius = 40.0f;

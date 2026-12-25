@@ -8357,7 +8357,9 @@ TEST(me_story_every_man_of_the_zone_is_drawn) {
         if (factory && apt::is_a(factory, "TdActorFactoryAI")) kinds[td_factory_template(w.linker(), o, factory)].push_back(o);
     }
     CHECK(!kinds.empty());
-    size_t men_undrawn = 0;
+    // What he holds, his shield too, has his light. With the light of the levels on.
+    struct LevelLight { bool before = rooftop_light; LevelLight() { rooftop_light = false; } ~LevelLight() { rooftop_light = before; } } level_light;
+    size_t men_undrawn = 0, lit = 0;
     // One row can be larger than the others, for a rare large body.
     const auto rows_of = cast.draw_capacities();
     CHECK(rows_of.size() > Sp01VitaCharacters::kPlayerWeapon + 1);
@@ -8396,7 +8398,13 @@ TEST(me_story_every_man_of_the_zone_is_drawn) {
             const auto shown = [&](const char* holder, const char* mesh) {
                 auto* component = apt::property(w.get_object(man, holder), mesh).object();
                 for (size_t slot = Sp01VitaCharacters::kPlayerWeapon + 1; component && slot < Sp01VitaCharacters::kFirstProp; ++slot)
-                    if (cast.draw_component(slot) == component && cast.draw_mesh(slot) >= 0) return true;
+                    if (cast.draw_component(slot) == component && cast.draw_mesh(slot) >= 0) {
+                        const auto *his = cast.draw_shade(row), *its = cast.draw_shade(slot);
+                        CHECK(his && its);
+                        if (his && its) for (int k = 0; k < 3; ++k) CHECK(its->ambient[k] == his->ambient[k] && its->lamp[k] == his->lamp[k]);
+                        ++lit;
+                        return true;
+                    }
                 return false;
             };
             gun = shown("Weapon", "Mesh");
@@ -8412,6 +8420,7 @@ TEST(me_story_every_man_of_the_zone_is_drawn) {
         men_undrawn += line.find("TdBotPawn") != line.npos || line.find("TdWeapon") != line.npos;  // not the rats of a cut scene
     }
     CHECK_EQ(men_undrawn, 0u);
+    CHECK(lit > 0);
 }
 
 // A man of each template of the chapter fights her for 40 s, one after the other: what he does, and no script stops.
@@ -9224,6 +9233,28 @@ TEST(me_flight_a_dropped_weapon_is_drawn) {
     CHECK(rests > 0 && fell > 10 && missed < 5);
     CHECK(std::fabs(drawn.low - floor) < 6.f);
     CHECK_EQ(drawn.lit, 2u);  // when it leaves her hand and where it lies
+    // With the light of the levels it has that of the place where it lies, as its own mesh asks for it: nobody holds it.
+    {
+        struct LevelLight { bool before = rooftop_light; LevelLight() { rooftop_light = false; } ~LevelLight() { rooftop_light = before; } } on;
+        for (int i = 0; i < 90; ++i) look(0), game.tick();
+        CHECK(drawn.find(component));
+        const auto* shade = cast.draw_shade(drawn.slot);
+        CHECK(shade != nullptr);
+        if (!shade) return;
+        auto& lights = w.vm().me_state->character_lights;
+        const auto settings = CharacterLights::settings(w, component);
+        const auto place = cast.dropped_place(component);
+        auto sum = lights.sum(w, lying, place, settings, false);
+        sum.add(lights.sum(w, lying, place, settings, true));
+        const auto want = character_shade(sum);
+        std::printf("    its light: environment %d, ambient %.3f %.3f %.3f, lamp %.3f %.3f %.3f\n", int(settings.environment), double(shade->ambient[0]),
+                    double(shade->ambient[1]), double(shade->ambient[2]), double(shade->lamp[0]), double(shade->lamp[1]), double(shade->lamp[2]));
+        for (int k = 0; k < 3; ++k) {
+            CHECK_NEAR(shade->ambient[k], want.ambient[k], .01f);
+            CHECK_NEAR(shade->lamp[k], want.lamp[k], .01f);
+        }
+        CHECK(shade->ambient[0] + shade->lamp[0] > .01f);
+    }
 
     // A blast of the level. At rest the script took it out of the collision tree (TdPickup.CheckForRigidBodySleepState), so
     // the blast does not reach it. One that is still loose flies: the same body, and the picture goes with it.

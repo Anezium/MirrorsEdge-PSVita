@@ -511,6 +511,21 @@ struct Cook {
                 info.blend == MaterialBlend::Translucent, flags};
     }
 
+    // A row for the second light of a material, for the guards and the first person body.
+    void second_rows(const std::vector<Object*>& materials, std::vector<VitaMeshMaterial>& table) {
+        std::set<Object*> done;
+        for (auto* obj : materials) {
+            if (!obj || !done.insert(obj).second) continue;
+            const auto light = me_second_light(obj);
+            if (!(light.share > 0)) continue;
+            const uint32_t flags = vita::second_light_flags(light);
+            if (!flags) throw std::runtime_error(obj->path() + ": the second light does not fit in its row");
+            table.push_back({obj->path(), "", false, false, false, flags});
+            report << "  " << obj->path() << " second light: edge " << light.edge << " share " << light.share << " down " << light.down
+                   << " up " << light.up << '\n';
+        }
+    }
+
     // The row with the light that LOI_Strength adds to a material, for the materials that have it.
     void loi_rows(const std::vector<Object*>& materials, std::vector<VitaMeshMaterial>& table) {
         std::set<Object*> done;
@@ -665,6 +680,7 @@ struct Cook {
         for (auto* obj : source.materials)
             table.push_back(material(obj ? obj : default_material));
         if (loi_light) loi_rows(source.materials, table);
+        second_rows(source.materials, table);
         const auto path = (dst / file).string();
         if (!write_vita_mesh(source, table, path, &error, level) ||
             !vita::load_alice_mesh(path, &runtime, &error, vita::BindNormals::Authored)) throw std::runtime_error(error);
