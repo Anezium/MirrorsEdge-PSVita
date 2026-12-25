@@ -1326,10 +1326,10 @@ int main() {
         amr::me_forward_hint = sceIoGetstat(AMR_VITA_DATA_ROOT "/forward_hint.flag", &mode_stat) == 0;
         if (FILE* flag = amr::me_forward_hint ? std::fopen(AMR_VITA_DATA_ROOT "/forward_hint.flag", "r") : nullptr) {
             char word[16]{};
-            amr::me_forward_hint_slide_ours = std::fscanf(flag, "%15s", word) == 1 && std::strcmp(word, "slide_ours") == 0;
+            amr::me_forward_hint_keep_ours = std::fscanf(flag, "%15s", word) == 1 && std::strcmp(word, "keep_ours") == 0;
             std::fclose(flag);
         }
-        std::fprintf(file, "ME forward_hint=%d slide_ours=%d\n", amr::me_forward_hint, amr::me_forward_hint_slide_ours);
+        std::fprintf(file, "ME forward_hint=%d keep_ours=%d\n", amr::me_forward_hint, amr::me_forward_hint_keep_ours);
         amr::vita::keep_depth = sceIoGetstat(AMR_VITA_DATA_ROOT "/keep_depth.flag", &mode_stat) == 0;
         std::fprintf(file, "ME keep_depth=%d\n", amr::vita::keep_depth);
         amr::ui::menu_shelf = sceIoGetstat(AMR_VITA_DATA_ROOT "/menu_shelf.flag", &mode_stat) == 0;

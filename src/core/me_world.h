@@ -76,6 +76,7 @@ struct MeNativeState {
     Object* load_indicator = nullptr;
     Object* last_movement_trace_actor = nullptr;
     float near_clip = 10.f;
+    uint8_t side_hint = 0;  // forward_hint.flag made this side of the stick (1 left, 2 right) "forward" in this tick
     double hit_flash_time = -1.0;
     float bot_turn_delay = 0.f;  // 020563F4: seconds before every bot turns at full speed again
     // Client+44 (SetGamma 011c2a80) and Client+48, zero until the profile is applied. The screen follows the gamma alone.

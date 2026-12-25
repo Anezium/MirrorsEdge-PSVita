@@ -2575,7 +2575,9 @@ TEST(me_scene_fades_into_her_body_and_out_of_it) {
     if (recorded.ticks.empty()) std::printf("    without ME_SCENE_BAG: not compared with the recording of the PC\n");
     Vec3 stands{};  // where the whole scene leaves her, and her yaw
     int looks = 0;
-    for (const auto& [hz, skip] : {std::pair{30, false}, {60, false}, {30, true}}) {
+    for (const auto& way : {std::pair{30, false}, {60, false}, {30, true}}) {
+        const int hz = way.first;
+        const bool skip = way.second;
         float before = 0.f, turn = 0.f, move = 0.f, left = 0.f;
         int rising = 0, full = 0, falling = 0, after = 0, compared = 0, held = 0;
         float off_hand = 0.f;
@@ -10386,7 +10388,7 @@ TEST(me_flight_policemen_aim_with_their_chest) {
     // The recoil of the PC at each 1/30 s of "standfire", from the second: medians of 20 shots.
     const float recoil[] = {5.9f, 3.7f, 2.8f, 3.7f, 5.1f, 7.6f, 7.2f, 5.9f, 7.6f, 7.7f, 6.4f, 4.9f, 3.3f, 2.f,
                             .8f, 0.f, -.7f, -1.2f, -1.5f, -1.6f, -1.6f, -1.6f, -1.4f, -1.2f, -.8f, -.4f, 0.f};
-    int seen[std::size(pc)] = {}, shots = 0, swinging = 0;
+    int seen[std::size(pc)] = {}, shots = 0, swinging = 0, two_shots = 0;
     float worst[2] = {};  // at rest, in the recoil
     for (uint32_t seed = 1; seed <= 6; ++seed) {
         core_natives_seed(seed);
@@ -10440,8 +10442,6 @@ TEST(me_flight_policemen_aim_with_their_chest) {
                 const float aside = std::abs(int16_t(w.get_rot(ai, "AimingRotation").yaw - w.get_rot(bot, "Rotation").yaw)) * 360.f / 65536.f;
                 float expected = pc[at].rifle - (aside < 15.f ? aside * 1.8f / 15.f : 1.8f + (aside - 15.f) * 2.2f / 15.f);
                 if (fire) {
-                    // His first shot after a walk, while the last one of the walk still holds his arms.
-                    if (shots_on > 1) continue;
                     // A shot that began in a walk plays on his arms alone (Custom_Weapon). Those of the PC are of men who
                     // stand: their whole upper body plays it. This leaves out 4 rows of 162 over the six seeds.
                     for (auto* node : tree->nodes()) {
@@ -10453,6 +10453,11 @@ TEST(me_flight_policemen_aim_with_their_chest) {
                     // Not while the clip blends in or out: the PC lists it on every third tick only.
                     const float when = w.get_float(fire, "CurrentTime") * 30.f - 2.f;
                     if (tree->node_weight(fire) < .999f || when < 0.f || when > float(std::size(recoil) - 1)) continue;
+                    // His first shot after a walk, while the last one of the walk still holds his arms: 4 rows of 680.
+                    if (shots_on > 1) {
+                        ++two_shots;
+                        continue;
+                    }
                     const size_t before = std::min(size_t(when), std::size(recoil) - 2);
                     expected += recoil[before] + (recoil[before + 1] - recoil[before]) * (when - float(before));
                 }
@@ -10465,12 +10470,13 @@ TEST(me_flight_policemen_aim_with_their_chest) {
             }
         }
     }
-    std::printf("    %d to %d rows per angle, worst %.1f degrees from the PC; %d rows in the recoil, worst %.1f; %d rows of a swinging chest\n",
+    std::printf("    %d to %d rows per angle, worst %.1f degrees from the PC; %d rows in the recoil, worst %.1f; %d rows of a swinging chest, %d with two shots at once\n",
                 *std::min_element(std::begin(seen), std::end(seen)), *std::max_element(std::begin(seen), std::end(seen)),
-                double(worst[0]), shots, double(worst[1]), swinging);
+                double(worst[0]), shots, double(worst[1]), swinging, two_shots);
     CHECK(*std::min_element(std::begin(seen), std::end(seen)) > 60);
     CHECK(shots > 60);
     CHECK(swinging < 60);
+    CHECK(two_shots < 10);
     CHECK(worst[0] < 3.5f);  // the breathing of the clip moves it by 2 to 4 on the PC
     CHECK(worst[1] < 4.5f);
 }
