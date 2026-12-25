@@ -59,7 +59,7 @@ bool invert(const float m[9], float out[9]) {
 }  // namespace
 
 // The shapes of a body, with the scale of the component. Creation on the PC: 0x00bd9c20.
-bool MeRigidBodies::Body::read(Object* setup, float scale, Vec3 drawn_middle, Vec3 drawn_half) {
+bool MeRigidBodies::Body::read(Object* setup, float scale, Vec3 drawn_middle, Vec3 drawn_half, Vec3 stretch) {
     const auto material = setup ? apt::property(setup, "PhysMaterial").object() : nullptr;
     const auto value = [&](const char* name, float fallback) {
         return material ? apt::property(material, name).as<float>(PropKind::Float, fallback) : fallback;
@@ -74,6 +74,8 @@ bool MeRigidBodies::Body::read(Object* setup, float scale, Vec3 drawn_middle, Ve
     std::vector<Solid> solids;
     float mass = 0;
     const float to_metres = scale / kUnits;
+    // A box of an actor that is drawn longer on one side is longer too. A ball stays round.
+    const auto drawn = [&](Vec3 v) { return Vec3{v.x * stretch.x, v.y * stretch.y, v.z * stretch.z}; };
     const auto box = [&](Shape& s, Solid& solid, float x, float y, float z) {
         s.x = mul(solid.x, x);
         s.y = mul(solid.y, y);
@@ -107,10 +109,11 @@ bool MeRigidBodies::Body::read(Object* setup, float scale, Vec3 drawn_middle, Ve
             const auto axis = [&](const char* key) { return matrix.field(key).as<Vec3>(PropKind::Struct); };
             const auto size = [&](const char* key) { return element.field(key).as<float>(PropKind::Float) * to_metres; };
             Shape s;
-            s.center = mul(axis("WPlane"), to_metres);
+            s.center = mul(drawn(axis("WPlane")), to_metres);
             Solid solid{0, {}, axis("XPlane"), axis("YPlane"), axis("ZPlane")};
             if (kind[0] == 'B') {
-                box(s, solid, .5f * size("X") + kSkin, .5f * size("Y") + kSkin, .5f * size("Z") + kSkin);
+                const auto half = [&](const char* key, Vec3 along) { return .5f * size(key) * length(drawn(along)) + kSkin; };
+                box(s, solid, half("X", solid.x), half("Y", solid.y), half("Z", solid.z));
             } else {
                 const float r = s.radius = size("Radius") + kSkin, h = kind[3] == 'e' ? 0.f : .5f * size("Length");
                 s.z = mul(solid.z, h);
@@ -134,9 +137,9 @@ bool MeRigidBodies::Body::read(Object* setup, float scale, Vec3 drawn_middle, Ve
                 low = {std::min(low.x, p.x), std::min(low.y, p.y), std::min(low.z, p.z)};
                 high = {std::max(high.x, p.x), std::max(high.y, p.y), std::max(high.z, p.z)};
             }
-            const Vec3 half = mul(sub(high, low), .5f * to_metres);
+            const Vec3 half = mul(drawn(sub(high, low)), .5f * to_metres);
             Shape s;
-            s.center = mul(add(low, high), .5f * to_metres);
+            s.center = mul(drawn(add(low, high)), .5f * to_metres);
             Solid solid{0, {}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
             box(s, solid, half.x + kSkin, half.y + kSkin, half.z + kSkin);
             if (!keep(s, solid)) return false;
@@ -460,7 +463,8 @@ MeRigidBodies::Body* MeRigidBodies::of(World& w, Object* component, Object* whol
         entry.drawn = Quat{0, 0, 0, 1};
         entry.prop = true;
         auto& body = entry.body;
-        if (!setup || !body.read(setup, w.get_float(component, "Scale") * w.get_float(actor, "DrawScale"), {}, {})) return nullptr;
+        const Vec3 one = w.get_vec(actor, "DrawScale3D"), two = w.get_vec(component, "Scale3D");
+        if (!setup || !body.read(setup, w.get_float(component, "Scale") * w.get_float(actor, "DrawScale"), {}, {}, {one.x * two.x, one.y * two.y, one.z * two.z})) return nullptr;
         if (auto* material = w.get_object(component, "PhysMaterialOverride")) {
             body.friction = w.get_float(material, "Friction");
             body.restitution = w.get_float(material, "Restitution");
@@ -558,7 +562,7 @@ void MeRigidBodies::touch(Member& member) {
     for (const auto& arm : arms) {
         SweepHit hit{};
         ++rays_;
-        if (!me_trace::world_ray(member.entry->actor, from, add(from, mul(arm, kUnits * (1.f + 3.f * kSkin / length(arm)))), 0x86, hit, nullptr, &member.filter)) continue;
+        if (!me_trace::body_ray(member.entry->actor, member.component, from, add(from, mul(arm, kUnits * (1.f + 3.f * kSkin / length(arm)))), hit, &member.filter)) continue;
         if (dot(hit.normal, arm) > 0) hit.normal = mul(hit.normal, -1);
         const bool hull = hit.source == CollisionSource::Convex || hit.source == CollisionSource::Box;
         member.planes.push_back({mul(hit.location, 1.f / kUnits), hit.normal, &arm, hull ? kSkin : 0.f, hit.actor, hit.component});
@@ -587,7 +591,7 @@ void MeRigidBodies::look_ahead(Member& member, float h) {
     const auto ray = [&](Vec3 way, float far) {
         SweepHit hit{};
         ++rays_;
-        if (!me_trace::world_ray(member.entry->actor, from, add(from, mul(way, far * kUnits)), 0x86, hit, nullptr, &member.filter)) return;
+        if (!me_trace::body_ray(member.entry->actor, member.component, from, add(from, mul(way, far * kUnits)), hit, &member.filter)) return;
         if (dot(hit.normal, way) > 0) hit.normal = mul(hit.normal, -1);
         for (const auto& p : member.planes)
             if (dot(p.normal, hit.normal) > .99f) return;

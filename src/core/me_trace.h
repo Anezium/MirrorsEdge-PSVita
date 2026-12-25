@@ -24,19 +24,38 @@ public:
                const ActorLineTrace& policy, CollisionHit* hit);
 };
 
-// `only`: a caller that sends many rays makes the filter once, and can leave more actors out.
 inline bool world_ray(Object* source, Vec3 from, Vec3 to, uint32_t flags, SweepHit& hit,
-                      const Object* sight_target = nullptr, const CollisionActorFilter* only = nullptr) {
+                      const Object* sight_target = nullptr) {
     auto* geometry = collision_world();
     if (!geometry) return false;
     ActorLineTrace policy{source, ActorTraceTargets::World};
     policy.flags = flags;
     policy.complex = (flags & 0x20000) != 0;
     auto query = policy.geometry_query();
-    const auto filter = only ? CollisionActorFilter{} : blocking_volume_trace_filter(source, flags);
-    query.filter = only ? only : &filter;
+    const auto filter = blocking_volume_trace_filter(source, flags);
+    query.filter = &filter;
     if (sight_target) return geometry->ray_blocked(from,to,&query,source,RayPurpose::Sight,sight_target);
     return geometry->line_trace(from, to, {}, &hit, nullptr, -2.f, false, SweepContact::Any, &query);
+}
+
+// The same ray for a loose body of the physics library: `part` is its component. Volumes stop it by the rules of bodies.
+// `only`: a caller that sends many rays makes the filter once, and can leave more actors out.
+inline bool body_ray(Object* source, const Object* part, Vec3 from, Vec3 to, SweepHit& hit, const CollisionActorFilter* only = nullptr) {
+    auto* geometry = collision_world();
+    if (!geometry) return false;
+    ActorLineTrace policy{source, ActorTraceTargets::World};
+    policy.flags = 0x86;
+    auto query = policy.geometry_query();
+    const auto filter = only ? CollisionActorFilter{} : blocking_volume_trace_filter(source, policy.flags);
+    query.filter = only ? only : &filter;
+    query.body = part;
+    const auto ask = [&] { return geometry->line_trace(from, to, {}, &hit, nullptr, -2.f, false, SweepContact::Any, &query); };
+    if (!ask()) return false;
+    if (hit.source != CollisionSource::Brush || hit.time > 0.f) return true;
+    // The middle of the body is in the volume already: nothing here pushes it out, so it falls as if the volume were not there.
+    query.body = nullptr;
+    hit = {};
+    return ask();
 }
 
 // A box against the same things.

@@ -201,7 +201,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 390)
+## Behaviour of the original engine (`rule`, 383)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -235,6 +235,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A mesh without simple collision answers with its triangles](rule-mesh-without-simple-collision.md) | engine | host-proven | A floor of the storm drain let every box through, and a glass wall of the lobby let boxes and lines through. |
 | [A move touches the volumes it crosses](rule-volumes-along-a-move.md) | engine | host-proven | In Jacknife the player lands on a girder that must turn under her. |
 | [A mover pushes who stands in its way](rule-a-mover-pushes-who-stands-in-its-way.md) | engine | host-proven | A door that opened went through her, and a lift door closed on her without a word. |
+| [A mover that blocks nobody touches whom it covers, with the mesh it wears now](rule-a-mover-touches-whom-it-covers.md) | engine | host-proven | The ride on the roof of the train, chapter 4, had no danger. |
 | [A native never makes the call around it take its default](rule-native-clears-the-empty-argument.md) | engine | host-proven | She goes round the outside corner of a ledge and the player presses jump. |
 | [A particle born in a cylinder keeps no speed along its axis, in every space](rule-particle-born-in-a-cylinder.md) | engine | host-proven | The dust of a landing flew up or down as well as outwards. |
 | [A pawn on a bone, or without collision, is in the volume of its base](rule-volume-of-a-pawn-on-a-bone.md) | engine | host-proven | The physics volume of a pawn decides its gravity and tells volumes and guards that somebody came or left (`TdBotPawn.PhysicsVolumeChange` keeps a guard moving). |

@@ -3234,6 +3234,10 @@ void n_SetStaticMesh(Vm& vm, Frame& f, Object* self, uint8_t* r) {
                 prepare_breakable_mesh_bounds(owner);
             } else if (pc) {
                 if (owner && self == obj_ref(w, owner, "StaticMeshComponent")) w.mesh_swapped(owner, self, current, mesh);
+                // The PC takes the component out of the level and puts it back with the new mesh (0x004a2960, 0x004a0f60).
+                if (!wear_level_mesh(self) && w.get_bool(owner, "bCollideActors") && w.get_bool(self, "CollideActors"))
+                    log_once(vm, "Engine.StaticMeshComponent.SetStaticMesh",
+                             "the cooked collision of the level lacks the new mesh of an actor that collides: it keeps the old one");
             } else {
                 log_once(vm, "Engine.StaticMeshComponent.SetStaticMesh",
                          "the mesh is written without rebuilding world geometry");
@@ -7827,6 +7831,14 @@ bool actor_set_physics(World& w, Object* actor, uint8_t physics, Object* floor_a
     }
     if (Object* volume = get_obj_ref(w, actor, "PhysicsVolume"))
         w.event(volume, "PhysicsChangedFor", fill_first_object_parm, &actor);
+    // The end of 0x00efa9e0: the body is set free and wakes (0x00d42a30), also one without any speed.
+    if (physics == 10 && w.vm().me_state && !loose_old && w.linker().profile() == GameProfile::MirrorsEdge && w.is_live(actor) &&
+        get_byte(w, actor, "Physics", 0) == 10) {
+        // A grenade and a dropped weapon get their speed next, and wake with it.
+        auto& bodies = w.vm().me_state->rigid_bodies;
+        auto* component = bodies.moves(w, actor) && !bodies.drives(w, actor) ? w.get_object(actor, "CollisionComponent") : nullptr;
+        if (component && bodies.of(w, component)) bodies.wake(component);
+    }
     return true;
 }
 NativeFn alice_camera_project_native() { return n_AliceCameraProject; }

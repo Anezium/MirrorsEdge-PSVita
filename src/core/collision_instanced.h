@@ -44,6 +44,8 @@ constexpr uint32_t kIndexMask = (1u << kCountShift) - 1;
 constexpr uint32_t kTriangleLimit = 1u << 24;
 constexpr uint32_t kMeshLimit = 1u << 16;
 constexpr uint32_t kIdentity = 0x80000000u;
+// A spare placement: a mesh that Kismet can give to a mover later. Its number stands above the index of the mesh.
+constexpr uint32_t kSpareShift = 24, kMostSpares = 127;
 constexpr uint32_t kNoGroup = UINT32_MAX;
 constexpr uint32_t kSources = uint8_t(CollisionSource::Synthetic) + 1;
 struct Box { Vec3 lo, hi; };
@@ -83,7 +85,8 @@ struct Instance {
     uint32_t materials;             // word in the material lists, kNoGroup without one. Before version 6 a second first_id
     uint32_t groups[kSources];
     bool identity() const { return (mesh_flags & kIdentity) != 0; }
-    uint32_t mesh() const { return mesh_flags & ~kIdentity; }
+    uint32_t mesh() const { return mesh_flags & ((1u << kSpareShift) - 1); }
+    uint32_t spare() const { return (mesh_flags & ~kIdentity) >> kSpareShift; }
     Vec3 world(const Vec3& p) const {
         return identity() ? p : transform_collision_point<3>(matrix, scale, p);
     }
@@ -195,6 +198,7 @@ struct Placement {
     float matrix[12];
     Vec3 scale;
     uint32_t materials = UINT32_MAX;  // of Cook::materials
+    uint32_t spare = 0;
 };
 // Full-resolution cooked component grid, split into small tiles for world
 // broad phase. Two bits per cell (hole and diagonal), and either uint16
