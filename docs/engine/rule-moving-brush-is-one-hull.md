@@ -38,7 +38,9 @@ Then the route is wrong, or the reading is not complete.
 
 ## Proof
 `me_gate_that_shuts_around_her_lets_her_out_like_the_pc` compares both gates with the PC's rule at every depth and in 26
-directions. It is red on 747a3985, see the numbers in the commit. The repair is compiled for syntax only. It has not been
+directions. MEASURED on 747a3985, gates at y -34495 and y -9569: 460 of 3,272 and 427 of 3,202 ways out are shut, 2,838 of
+5,542 and 2,853 of 5,612 stops are missing or come at another time, and a box with its centre 12 to 35 units inside the
+face she runs to is held in 24 of 24 starts, straight ahead. The repair is compiled for syntax only. It has not been
 linked, tested or played.
 
 Wanted before this goes on: a PC record of the second gate, crossed straight along y and at 33 degrees, one row per tick, with the
