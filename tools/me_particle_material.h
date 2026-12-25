@@ -189,6 +189,7 @@ inline bool fit_close(const Graph& g, Look* l) {
     constexpr float depths[] = {15,25,40,70,110,160,210,300,500,1000,2000,4000,far_away};
     constexpr int places = 200, count = int(std::size(depths));
     std::array<double,std::size(depths)> sums{};
+    std::vector<float> front, seen;  // each place far away, and at every distance
     double whole = 0;
     for (int i = 0; i < places; ++i) {
         const uint32_t at = uint32_t(i)*2654435761u;
@@ -198,9 +199,11 @@ inline bool fit_close(const Graph& g, Look* l) {
         };
         const auto far = read(far_away);
         whole += std::min(far.opacity,1.f);
+        front.push_back(std::min(far.opacity,1.f));
         for (int d = 0; d < count; ++d) {
             const auto s = read(depths[d]);
             sums[d] += std::min(s.opacity,1.f);
+            seen.push_back(std::min(s.opacity,1.f));
             if (s.opacity > .02f) for (int k = 0; k < 3; ++k) if (std::abs(code(s.light[k])-code(far.light[k])) > 6) return false;
         }
     }
@@ -212,7 +215,10 @@ inline bool fit_close(const Graph& g, Look* l) {
         for (int d = 0; d < count; ++d) off += std::abs(sums[d]/whole-close_of(t,depths[d]));
         if (off < best) best = off, l->close = t.close;
     }
-    return best <= .03*count;
+    // Each place must lose the same share. A beam that gets narrower keeps its middle and loses its edges, see fit_line.
+    double places_off = 0;
+    for (size_t j = 0; j < seen.size(); ++j) places_off += std::abs(seen[j]-front[j/count]*close_of(*l,depths[j%count]));
+    return best <= .03*count && places_off <= .1*whole*count;
 }
 
 // The light of a beam, over its whole width, as it comes nearer. False when it does not get narrower as Look::line says.
