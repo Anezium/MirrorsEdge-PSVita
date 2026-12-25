@@ -1420,11 +1420,10 @@ void VisualSimulator::advance(const std::vector<VisualCommand>& commands, const 
     s.flush(dispatch);
     if (!s.returning.empty()) s.catch_up(dispatch);
     s.counters.effects = s.components.size();
-    if (s.sighted)
-        for (auto& kv : s.components) {
-            if (kv.second.missed > 0 || !kv.second.shown) ++s.counters.away;
-            else kv.second.reach = std::max(kv.second.reach,reach_of(kv.second));
-        }
+    for (auto& kv : s.components) {
+        if (kv.second.missed > 0 || !kv.second.shown) ++s.counters.away;
+        else if (s.sighted) kv.second.reach = std::max(kv.second.reach,reach_of(kv.second));
+    }
     for (const auto& kv : s.components)
         for (const auto& e : kv.second.emitters)
             s.counters.live += e.live.count() + (e.trail ? e.trail->points.size() : 0);
