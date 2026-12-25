@@ -283,6 +283,12 @@ MeRigidBodies::Body* MeRigidBodies::find(Object* component) {
     return it == bodies_.end() ? nullptr : &it->second.body;
 }
 
+Object* MeRigidBodies::part(const Object* actor) const {
+    for (const auto& [component, entry] : bodies_)
+        if (entry.actor == actor) return component;
+    return nullptr;
+}
+
 void MeRigidBodies::list(Object* component, Entry& entry) {
     if (!entry.listed) awake_.push_back(component);
     entry.listed = true;

@@ -289,3 +289,42 @@ TEST(me_loose_prop_a_factory_throws_a_rat) {
     CHECK(lies.x > at.x + 20);
     CHECK(lies.z > start.z - 75 && lies.z < start.z);
 }
+
+// A blast of the level (0x00d4a100) asks the collision tree, not a list of classes: a thrown grenade flies away as well.
+TEST(me_loose_prop_a_blast_of_the_level_reaches_a_grenade) {
+    if (!has("Escape_Intro_Spt")) return;
+    Loose game("Escape_Intro_Spt");
+    auto& w = game.w;
+    auto* blast = game.placed("Escape_Intro_Spt", "RB_RadialImpulseActor_0");
+    auto* kind = w.linker().find_class("TdGame.TdProj_FlashbangGrenade");
+    auto* source = blast ? w.get_object(blast, "ImpulseComponent") : nullptr;
+    CHECK(source && kind);
+    if (!source || !kind) return;
+    const Vec3 origin = w.get_vec(blast, "Location");
+    const auto speed_after = [&](bool in_tree, float away) {
+        std::string why;
+        auto* grenade = w.spawn(kind, nullptr, Name{}, {origin.x + away, origin.y, origin.z}, {}, nullptr, &why);
+        CHECK(grenade != nullptr);
+        if (!grenade) { std::printf("    %s\n", why.c_str()); return -1.f; }
+        const Vec3 way{1, 0, 0};
+        w.set_float(grenade, "Speed", 0);
+        game.call(grenade, "Init", [&](const std::string& name, uint8_t* to) { if (name == "Direction") std::memcpy(to, &way, sizeof way); });
+        auto* part = game.bodies.part(grenade);
+        CHECK(part != nullptr);
+        if (!part) return -1.f;
+        auto* body = game.bodies.find(part);
+        body->velocity = {};
+        w.set_bool(part, "CollideActors", in_tree);
+        game.call(source, "FireImpulse", [&](const std::string& name, uint8_t* to) { if (name == "Origin") std::memcpy(to, &origin, sizeof origin); });
+        const float speed = game.speed(part);
+        w.destroy(grenade);
+        return speed;
+    };
+    const float much = w.get_float(source, "ImpulseStrength"), wide = w.get_float(source, "ImpulseRadius");
+    CHECK(w.get_bool(source, "bVelChange"));
+    const float near = speed_after(true, 100), far = speed_after(true, wide + 50), outside = speed_after(false, 100);
+    std::printf("    %.3f metres a second from %.0f units, beyond the radius %.3f, out of the tree %.3f\n", double(near), double(much), double(far), double(outside));
+    CHECK_NEAR(near, much / 50, .01f);
+    CHECK_EQ(far, 0.f);
+    CHECK_EQ(outside, 0.f);
+}

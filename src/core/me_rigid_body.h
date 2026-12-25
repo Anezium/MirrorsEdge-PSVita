@@ -57,6 +57,8 @@ public:
     // A new body sleeps when its actor has no speed (0x00bd9c20).
     Body* of(World& world, Object* component, Object* whole = nullptr);
     Body* find(Object* component);
+    // The component of the body that an actor has now, or null.
+    Object* part(const Object* actor) const;
     // Every change of the speed of a body wakes it.
     void wake(Object* component);
     void sleep(Object* component);

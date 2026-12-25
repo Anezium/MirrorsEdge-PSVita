@@ -7126,8 +7126,9 @@ void n_PutRigidBodyToSleep(Vm& vm, Frame& f, Object* self, uint8_t*) {
              "no rigid body exists (the engine's GetNxActor is null)");
 }
 
-// RB_RadialImpulseComponent.FireImpulse (PC 0x00d4a100): AddRadialImpulse for every component in the radius. A KAsset
-// has one body for all its parts. UE3 also forwards the optional fracture event.
+// RB_RadialImpulseComponent.FireImpulse (PC 0x00d4a100): AddRadialImpulse for every component of the collision tree in
+// the radius (0x0102d620). A thrown grenade and a dropped weapon have a body already. A KAsset has one body for all its
+// parts. UE3 also forwards the optional fracture event.
 void n_FireRadialImpulse(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Vec3 origin{};
     vm.get_struct(f, &origin, sizeof origin);
@@ -7141,12 +7142,15 @@ void n_FireRadialImpulse(Vm& vm, Frame& f, Object* self, uint8_t*) {
         size_t cursor = 0;
         while (auto* actor = kind ? w.next_actor_of_class(kind, &cursor) : nullptr) {
             const Vec3 at = w.get_vec(actor, "Location"), d{at.x - origin.x, at.y - origin.y, at.z - origin.z};
-            auto* component = w.get_object(actor, part);
-            if (component && d.x * d.x + d.y * d.y + d.z * d.z < reach * reach) vm.me_state->rigid_bodies.blast(w, component, actor, origin, wide, much, fades, speed);
+            auto* component = part ? w.get_object(actor, part) : vm.me_state->rigid_bodies.part(actor);
+            if (!loose_old && component && !(w.get_bool(actor, "bCollideActors") && w.get_bool(component, "CollideActors"))) continue;
+            if (component && d.x * d.x + d.y * d.y + d.z * d.z < reach * reach) vm.me_state->rigid_bodies.blast(w, component, part ? actor : nullptr, origin, wide, much, fades, speed);
         }
     };
     blow("Engine.KAsset", "SkeletalMeshComponent");
-    if (!loose_old) blow("Engine.KActor", "StaticMeshComponent");
+    if (!loose_old)
+        for (const auto& [name, part] : {std::pair<const char*, const char*>{"Engine.KActor", "StaticMeshComponent"}, {"TdGame.TdPickup", nullptr}, {"TdGame.TdProj_Grenade", nullptr}})
+            blow(name, part);
     if (!owner || !w.get_bool(self, "bCauseFracture")) return;
     auto* fractured = w.linker().find_class("Engine.FracturedStaticMeshActor");
     if (!fractured) return;
