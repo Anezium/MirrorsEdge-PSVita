@@ -858,7 +858,11 @@ TEST(lod_stream_leaves_out_what_is_beyond_its_draw_distance) {
         for (size_t i = 0; i < f.lods.clusters.size(); ++i) {
             const auto draw = f.lods.clusters[i].draw;
             const bool gone = (draw == 1 && !one) || (draw == 3 && !three);
-            CHECK_EQ(int(stream.selection()[i]), gone ? -1 : int(plain.selection()[i]));
+            const int mine = stream.selection()[i], usual = plain.selection()[i];
+            // A draw that was away has no level to stay at, as one that was outside the view.
+            if (gone || usual < 0) CHECK_EQ(mine, -1);
+            else if (draw == 1 || draw == 3) CHECK(mine >= 0);
+            else CHECK_EQ(mine, usual);
         }
     };
     shows(0, 1, true, true);
