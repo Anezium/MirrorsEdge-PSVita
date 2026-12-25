@@ -9,6 +9,7 @@
 #include "core/natives_engine.h"
 #include "me_route_jitter.h"
 #include "me_route_menus.h"
+#include "me_route_texts.h"
 #include "vita/me_characters.h"
 
 using namespace amr;
@@ -63,6 +64,7 @@ int run_tutorial(const char* pack, const char* stage, const std::vector<route::S
     if (!cast.load(w,bodies,why)) throw std::runtime_error(why);
     if (const char* seed = std::getenv("ME_ROUTE_SEED")) core_natives_seed(uint32_t(std::strtoul(seed,nullptr,0)));
     RouteJitter jitter;
+    RouteTexts texts;
 
     const std::string first = steps.front().name;
     std::unique_ptr<route::Player> player;
@@ -81,8 +83,9 @@ int run_tutorial(const char* pack, const char* stage, const std::vector<route::S
         for (;; ++frame) {
             RouteMenus::close_windows(game.menus(),frame);
             const auto v = eyes.observe(game);
+            texts.look(game,frame,v.checkpoint);
             const auto input = player->tick(v,[&](const std::string& name) { return TutorialEyes::ready(game,name); });
-            menu.update(game,input.key);
+            if (menu.released(input.key)) TutorialEyes::press_select(game);
             auto pad = controls(input);
             pad.buttons = jitter.keys(pad.buttons);
             record(*report,game,v,*player);
@@ -107,7 +110,7 @@ int run_tutorial(const char* pack, const char* stage, const std::vector<route::S
             }
             if (player->done()) break;
             hud.tick(uint32_t((frame+1)*1000/30-frame*1000/30));
-            if (hud.state().menu == MeHudMenu::None) game.tick_pad(pad);
+            if (hud.state().menu == MeHudMenu::None && !(game.menus() && game.menus()->paused())) game.tick_pad(pad);
             // The frame of the console takes the view and the poses after every tick. A body that is not drawn has no
             // hand that hits.
             if (!game.player_view(view,why)) throw std::runtime_error(why);

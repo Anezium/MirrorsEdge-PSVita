@@ -2539,7 +2539,7 @@ void Vm::primitive_cast(Frame& f, Object* ctx, uint8_t kind, uint8_t* result) {
         if (kind == 0x49) put_byte(result, uint8_t(std::atoi(v.c_str())));
         else if (kind == 0x4A) put_int(result, std::atoi(v.c_str()));
         else if (kind == 0x4C) put_float(result, float(std::atof(v.c_str())));
-        else if (kind == 0x60) put_name(result, names().make(v));
+        else if (kind == 0x60) put_name(result, names().make_split(v));  // 0x0114c7f0: "Label_0" is "Label", number 1
         else {
             std::string l = NameTable::lower(v);
             put_bool(result, l == "true" || l == "yes" || std::atoi(v.c_str()) != 0);

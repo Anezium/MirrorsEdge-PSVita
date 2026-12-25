@@ -1370,6 +1370,26 @@ TEST(vm_byte_cast_literal_and_nested_operand_preserve_steps) {
     CHECK_EQ(w.vm.stats().steps - start, 5u);
 }
 
+// GOG 0x0114c7f0: a package holds "Label_0" as "Label" with a number, and a script looks for it by its text.
+TEST(vm_text_to_name_splits_the_number) {
+    TestWorld w(build_world());
+    const auto name = [&](const char* text) {
+        std::vector<uint8_t> code = {EX_PrimitiveCast, 0x60, EX_StringConst};
+        code.insert(code.end(), text, text + std::strlen(text) + 1);
+        Frame f;
+        f.code = code.data();
+        f.code_size = int32_t(code.size());
+        Name result;
+        w.vm.step(f, nullptr, reinterpret_cast<uint8_t*>(&result));
+        return result;
+    };
+    CHECK(name("Label_0") == names().make("Label", 1));
+    CHECK(name("Label_12") == names().make("Label", 13));
+    CHECK(name("Label_01") == names().make("Label_01"));
+    CHECK(name("Label") == names().make("Label"));
+    CHECK(name("").none());
+}
+
 TEST(vm_me_predicates_shadow_counts_and_fingerprint_rejection) {
     const char* data = std::getenv("ME_SP00_DATA");
     if (!data) return;

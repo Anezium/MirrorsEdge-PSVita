@@ -729,6 +729,7 @@ void MeWorld::enable_menus(MeProfile* profile, const std::string& save_dir, cons
     std::string error;
     if (!menus_->start(profile, save_dir, error)) throw std::runtime_error("menus: " + error);
     state_.scene_client = menus_->runtime().client;
+    state_.tutorial_message = nullptr;  // that of our HUD, when it was there first
     menu_options_ = options;
 }
 

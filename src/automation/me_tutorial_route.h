@@ -2,6 +2,7 @@
 // The automatic player in the training chapter. The route file has the format of Flight. The name of a checkpoint is
 // the number of the lesson, "C2".
 #include "automation/me_route.h"
+#include "automation/scene_eyes.h"
 #include "core/me_world.h"
 
 namespace amr::vita {
@@ -28,7 +29,9 @@ public:
         const int active = w.get_byte(rules,"ActiveMovementChallenge");
         const int now = active ? active : std::max(lesson,0);
         route::View v{p.x,p.y,p.z,view.yaw,live ? w.get_byte(pawn,"MovementState") : 0,false,"C" + std::to_string(now),view.pitch};
-        v.complete = hud && hud->state().menu == MeHudMenu::Complete;  // the question after the training
+        // The question after the training.
+        v.complete = game.menus() ? scene_eyes::find(*game.menus(),"TdUIScene_MessageBox") != nullptr
+                                  : hud && hud->state().menu == MeHudMenu::Complete;
         // She does not die here: the game catches a fall (move 72) and puts her back to the start of the lesson. A blow
         // or a wrong turn puts her back too, and only the place tells it.
         // A long jump into something soft can pass through move 72 for its last tick and still end well.
@@ -60,14 +63,34 @@ public:
         auto& w = game.world;
         auto* pc = w.local_player()->controller();
         const auto* hud = w.vm().me_state->hud;
+        auto* menus = game.menus();  // those of the PC: its scenes hold the texts, and our HUD is empty
         if (name == "free") return !w.get_byte(pc,"bIgnoreMoveInput") && !w.get_byte(pc,"bIgnoreLookInput") &&
-                                   !w.get_byte(pc,"bIgnoreButtonInput") && !(hud && hud->state().menu != MeHudMenu::None);
+                                   !w.get_byte(pc,"bIgnoreButtonInput") && !(hud && hud->state().menu != MeHudMenu::None) &&
+                                   !(menus && menus->paused());
         if (name == "look") return !w.get_byte(pc,"bIgnoreLookInput") && !w.get_byte(pc,"bIgnoreButtonInput");
         if (name == "charged") return w.get_float(pc,"ReactionTimeEnergy") >= 100.f;
         if (name == "disarm") return hud && hud->state().disarm_window;
+        if (name == "objectives" && menus) return scene_eyes::find(*menus,"TdUIScene_ObjectivesScene");
         if (name == "objectives") return hud && hud->state().menu == MeHudMenu::Objectives;
+        if (name[0] == '[' && menus) return hud && scene_eyes::lesson(*menus,hud->state().language).find(name) != std::string::npos;
         if (name[0] == '[') return hud && hud->state().prompt.find(name) != std::string::npos;  // a button on the screen
         throw std::runtime_error("unknown signal of the training: " + name);
+    }
+
+    // SELECT, once, at its release. With the menus of the PC it goes to them as a key: the scene of the lesson takes it, or
+    // the controller of the game. The frame gives them the pad of the person besides, so both halves go at once.
+    static void press_select(MeWorld& game) {
+        auto* menus = game.menus();
+        if (!menus) {
+            game.press_hud(MeHudKey::Select);
+            return;
+        }
+        MeMenuPad pad;
+        pad.dt = 0.f;
+        pad.buttons = MeMenuPad::Select;
+        menus->keys(pad);
+        pad.buttons = 0;
+        menus->keys(pad);
     }
 
     // Actions that Kismet has no code for and that end all the same: the HUD of MeWorld passes the locks on, and the

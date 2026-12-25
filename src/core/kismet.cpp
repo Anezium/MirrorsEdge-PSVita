@@ -4014,6 +4014,13 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
         [[fallthrough]];
     case KindOther:
     default:
+        if (op->cls->name == names().make("SeqAct_TdTutorialMessage") && vm_.me_state && vm_.me_state->scene_client &&
+            !vm_.me_state->tutorial_message) {  // the scenes of the PC, not our HUD
+            // 0125ec40: it waits while the game stands still, then the script opens, changes or closes the scene.
+            *finished = !world_.get_object(world_.world_info(), "Pauser");
+            if (*finished) call_event(op, "BeginShowTutorialMessage");
+            break;
+        }
         if (op->cls->name == names().make("SeqAct_TdTutorialCompleted")) {
             // 0125eb50: it waits for OnStayInTutorial. 00e07f60 then sends the output that shows the level again.
             *finished = world_.get_bool(op, "bFinished");

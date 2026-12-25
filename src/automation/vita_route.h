@@ -72,7 +72,7 @@ public:
     PadSample next(MeWorld& game) {
         const auto v = eyes.observe(game);
         const auto input = player.tick(v,[&](const std::string& name) { return TutorialEyes::ready(game,name); });
-        skip.update(game,input.key);
+        if (skip.released(input.key)) TutorialEyes::press_select(game);
         finish(game,v);
         return controls(input);
     }
