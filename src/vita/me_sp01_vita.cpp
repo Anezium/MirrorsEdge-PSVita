@@ -2382,7 +2382,6 @@ bool Sp01VitaSession::restart_audio(const std::string& dir, const SoundDeviceSta
     using Clock = std::chrono::steady_clock;
     using Millis = std::chrono::duration<double, std::milli>;
     const auto start = Clock::now();
-    const float saved_volume = audio_.master_volume();
     audio_.leave_world();
     release_world_audio(story_->scene.world);
     const auto stopped = Clock::now();
@@ -2390,7 +2389,6 @@ bool Sp01VitaSession::restart_audio(const std::string& dir, const SoundDeviceSta
         error = "SP01 zone audio open failed: " + std::to_string(audio_.stats().output.open_error);
         return false;
     }
-    audio_.set_master_volume(saved_volume);
     const auto opened = Clock::now();
     register_audio_runtime(*runtime_.vm, story_->scene.world);
     auto* mix = audio_instance(*runtime_.vm);

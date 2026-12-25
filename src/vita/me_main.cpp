@@ -68,6 +68,7 @@
 #include "vita/me_hud_gxm.h"
 #include "vita/me_menu_draw.h"
 #include "vita/me_pad_replay.h"
+#include "core/engine_clock.h"
 #include "vita/probes.h"
 #ifdef ME_AUTO_PLAYER
 #include "automation/vita_route.h"
@@ -303,7 +304,7 @@ amr::MeHudAction run_title_screen(FILE* file, amr::MeProfile& profile, const std
     }
     amr::vita::Renderer renderer;
     renderer.set_presentation(true, 3, 1u);
-    if (!renderer.init(960, 544, render_log)) {
+    if (!renderer.init(960, 544, render_log, &loading)) {  // the frame of a load that does not come ends here, with its film
         report(file, "Title renderer init failed: " + std::string(renderer.error()));
         scene_log = nullptr;
         return amr::MeHudAction::None;
@@ -564,6 +565,13 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
     if (!amr::vita::set_scene_sampling_mode(render_log)) return leave("sampling");
     if (!plain()) return leave(renderer->error());
     renderer->show_loading(loading, word);
+    // The loading frame took a picture of that renderer: it cannot go on. The next one adopts the frame and ends its film.
+    const auto begin_plain = [&] {
+        show.detach();
+        renderer.reset();
+        if (!plain()) throw std::runtime_error(renderer->error());
+        show.attach(*renderer);
+    };
     std::string why;
     bool with_city = false;
     try {
@@ -587,7 +595,7 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
         const auto heap = mallinfo();
         report(file, "Real title heap=" + std::to_string(heap.uordblks));
         SceIoStat st{};
-        if (sceIoGetstat(AMR_VITA_DATA_ROOT "/no_city.flag", &st) == 0) report(file, "title city: switched off");
+        if (sceIoGetstat(AMR_VITA_DATA_ROOT "/no_city.flag", &st) == 0) report(file, "title city: switched off"), begin_plain();
         else {
             const auto city_begin = sceKernelGetProcessTimeWide();
             city_memory("before");
@@ -597,6 +605,7 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
             if (!city->read(title_city, title, reason)) {
                 city.reset();
                 city_memory(("off (" + reason + ")").c_str());
+                begin_plain();
             } else {
                 show.detach();
                 renderer = std::make_unique<amr::vita::Renderer>();
@@ -878,8 +887,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
         return false;
     }
     if (auto* hud = session.hud()) {
-        // A route saves like the real game, in a folder of its own.
-        hud->bind_profile(&profile, route_boot ? route_save_dir : replay ? "" : profile_dir);
+        hud->bind_profile(&profile, profile_dir);
         show_save_error(*hud);
         hud->set_chapter_id(prologue ? "SP01" : spec.id);
         hud->set_resume_only(false);
@@ -1228,7 +1236,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
         }
         options.me_audio = &audio;
         options.me_hud = &session->enable_hud(profile.language);
-        options.me_hud->bind_profile(&profile, route_boot ? route_save_dir : replay ? "" : profile_dir);
+        options.me_hud->bind_profile(&profile, profile_dir);
         show_save_error(*options.me_hud);
         options.me_hud->set_chapter_id("SP00");
         options.me_hud->set_resume_only(false);
@@ -1774,8 +1782,9 @@ int main() {
             log("ME replay seed=" + std::to_string(tape.seed()) + " frames=" + std::to_string(tape.size()));
         }
     }
+    profile_dir = amr::me_save_folder(route_boot, replay, profile_dir, route_save_dir);
     if (!replay && !route_boot) {
-        const auto counter = uint32_t(sceKernelGetSystemTimeWide());
+        const auto counter = amr::start_counter();
         amr::core_start_random(counter);
         log("random numbers from " + std::to_string(counter));
     }
@@ -1940,6 +1949,7 @@ int main() {
         ok = false;
         log(std::string("exception: ") + error.what());
     }
+    loading.still();
     sound.shutdown();
     amr::keep_last_lines(nullptr);
     std::fclose(file);
