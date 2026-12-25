@@ -383,6 +383,16 @@ public:
 };
 
 // Keep independent sessions in one process for Continue, as the title screen does.
+static void heal(World& w) {
+    auto* pawn = w.get_object(w.local_player()->controller(),"Pawn");
+    if (!pawn || !w.is_live(pawn)) return;
+    const int full = apt::property(pawn,"MaxHealth").as<int>(PropKind::Int);
+    auto* at = const_cast<uint8_t*>(static_cast<const uint8_t*>(apt::property(pawn,"Health").data));
+    int now = 0;
+    std::memcpy(&now,at,sizeof now);
+    if (now > 0) std::memcpy(at,&full,sizeof full);
+}
+
 static int run(const std::string& chapter, const char* root, const char* stage, const std::vector<route::Step>& steps,
                const std::string& table_path, const std::string& start, bool resume, int frames = 0) {
     // ME_ROUTE_PART_STAGE=1 plays such a stage all the same.
@@ -492,6 +502,9 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         }, frame, game.story().active_checkpoint());
         return captured;
     };
+    // ME_ROUTE_UNHURT=1: full health in every tick, to find a way without the shots. Such a run proves nothing, so it never passes.
+    const bool unhurt = std::getenv("ME_ROUTE_UNHURT") != nullptr;
+    const bool fights = std::any_of(steps.begin(),steps.end(),[](const auto& s) { return s.op == "disarm"; });
     SkipButton skip;
     RouteBreak breaks(table_path);
     if (streams.wanted() || limit.enabled()) streams.open(game.characters());
@@ -581,8 +594,12 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         points.sample(w,frame);
         points.heights(game.story().scene.collision,frame);
         if (menus.visit(game,frame)) return 0;
-        auto v = observe(game,player.needs_film());
+        if (fights) see_enemies(game);
+        auto v = observe(game,player.needs_film(),player.needs_foe());
+        if (v.foe && frame%15 == 0 && std::getenv("ME_ROUTE_AI_TRACE"))
+            std::fprintf(stderr,"foe %d %.1f %.1f %.1f\n",frame,v.foe_x,v.foe_y,v.foe_z);
         v.complete |= menus.chapter_over();
+        if (unhurt) heal(w);
         const auto input = watch.drive(game, player, v);
         const bool skip_key = input.key == route::Key::Skip;
         events.before(w,frame,events.enabled() && film_to_skip(w,w.local_player()->controller()),skipping && !skip_key);  // the game answers to the release, see SkipButton
@@ -712,7 +729,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         exit_step = [](const char* name) { std::fprintf(stderr, "exit_step %s\n", name); };
     const auto gap = spec && !timed ? zone_gap(*spec,steps,start,zones) : std::string();
     if (!gap.empty()) std::fprintf(stderr,"%s\n",gap.c_str());
-    return !player.failure.empty() ? 2 : report.failed(player,timed) || !gap.empty() ? 1 : 0;
+    return !player.failure.empty() ? 2 : unhurt ? 3 : report.failed(player,timed) || !gap.empty() ? 1 : 0;
 }
 
 // What a finished session left open in this process.
