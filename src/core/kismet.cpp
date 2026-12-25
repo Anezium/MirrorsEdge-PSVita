@@ -966,8 +966,16 @@ void Kismet::end_persistent_work() {
         return input.target->package == persistent;
     }), delayed_inputs_.end());
     // An event that came after the last tick waits here, not on its links.
-    for (auto& [seq, chain] : chains_)
-        if (seq->package == persistent) chain.clear();
+    for (auto& [seq, chain] : chains_) {
+        if (seq->package != persistent) continue;
+        for (const auto& waiting : chain)
+            for (int i = 0; waiting.op && i < 64; ++i) {
+                // The Reset of a Matinee has set its Stop to end it, see KindInterp: that one stays.
+                if (!(waiting.inputs >> i & 1) || (i == 2 && update_kind(waiting.op) == KindInterp)) continue;
+                if (uint8_t* link = input_link(waiting.op, i)) bool_put(n_.il_impulse, link, false);
+            }
+        chain.clear();
+    }
     queued_events_.erase(std::remove_if(queued_events_.begin(), queued_events_.end(), [&](const QueuedEvent& late) {
         return late.event->package == persistent;
     }), queued_events_.end());

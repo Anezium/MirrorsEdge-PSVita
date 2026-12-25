@@ -73,6 +73,7 @@ bool wide_window_slow = false;
 bool box_faces_old = false;
 bool ray_triangles = false;
 bool batch_groups_slow = false;
+bool no_moving_hull = false;
 #else
 bool pose_slow = std::getenv("ME_POSE_SLOW") != nullptr;
 bool mover_tree_slow = std::getenv("ME_MOVER_TREE_SLOW") != nullptr;
@@ -83,6 +84,7 @@ bool wide_window_slow = std::getenv("ME_WIDE_WINDOW_SLOW") != nullptr;
 bool box_faces_old = std::getenv("ME_BOX_FACES_OLD") != nullptr;
 bool ray_triangles = std::getenv("ME_RAY_TRIANGLES") != nullptr;
 bool batch_groups_slow = std::getenv("ME_BATCH_GROUPS_SLOW") != nullptr;
+bool no_moving_hull = std::getenv("ME_NO_MOVING_HULL") != nullptr;
 #endif
 
 struct MeshData {
@@ -1263,12 +1265,6 @@ static PcMatrix pc_placement(Object* a, Object* c, Vec3* scale) {
         {prop_vec(c, "Translation", {}), prop_rot(c, "Rotation"), own, own3,
          {prop_bool(c, "AbsoluteTranslation", false), prop_bool(c, "AbsoluteRotation", false), prop_bool(c, "AbsoluteScale", false)}});
 }
-
-#ifdef __vita__
-bool no_moving_hull = false;
-#else
-bool no_moving_hull = std::getenv("ME_NO_MOVING_HULL") != nullptr;
-#endif
 
 struct CollisionGeometry::MovingBrush {
     Object* actor = nullptr;
