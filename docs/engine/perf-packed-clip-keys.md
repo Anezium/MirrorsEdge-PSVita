@@ -29,6 +29,12 @@ The same function decodes the same words, only later. The range check of a Float
 
 Host, one route of chapter 2 (30,600 frames, seed 2) and the three Flight routes (24,677 frames). The table of ticks and the hash of all skinned vertices of each frame are byte-equal to the program before.
 
+`anim_packed_turns_read_the_same_bits` compares 4,096 random keys of both formats with the decoder, bit by bit. `anim_pc_package_keeps_its_turns_packed` reads a made package; it is red with `ME_WHOLE_KEYS=1`. The 111 animation functions that the bench compares with the PC keep their verdicts.
+
+## Gain
+
+**Host**
+
 | | before | packed |
 | --- | --- | --- |
 | Decoded clips, chapter 2, most | 14.2 MB | 7.7 MB |
@@ -41,12 +47,12 @@ Host, one route of chapter 2 (30,600 frames, seed 2) and the three Flight routes
 
 The heap rows have two passes each, with the sounds loaded and without the table of ticks, which is itself in the heap.
 
-`anim_packed_turns_read_the_same_bits` compares 4,096 random keys of both formats with the decoder, bit by bit. `anim_pc_package_keeps_its_turns_packed` reads a made package; it is red with `ME_WHOLE_KEYS=1`. The 111 animation functions that the bench compares with the PC keep their verdicts.
+**Vita**
 
-## A byte limit gains nothing after this
+Not measured.
 
-A limit on the decoded clips that drops the one not used for longest was written and measured (branch `me/clip-limit`). Before this change a limit of 4 MB took 3 MB off the heap of chapter 2. After it, limits of 2, 3, 4 and 6 MB do not lower the largest heap: clips in use cannot go, and a clip that may return needs its packed bytes kept.
-
-## Limits
+## Limits and reuse
 
 A pose now decodes two turns for each bone and clip. That costs 0.05 s in 4,158 frames on the host, 12 µs a frame, 2 %. The console is not measured. Compare `whole_keys.flag` there on the Office fight.
+
+A limit on the decoded clips that drops the one not used for longest was written and measured (branch `me/clip-limit`). Before this change a limit of 4 MB took 3 MB off the heap of chapter 2. After it, limits of 2, 3, 4 and 6 MB do not lower the largest heap: clips in use cannot go, and a clip that may return needs its packed bytes kept.
