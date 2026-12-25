@@ -11,8 +11,10 @@
 #include "core/animtree.h"
 #include "core/me_factories.h"
 #include "core/me_level_factories.h"
+#include "core/me_placement.h"
 #include "core/me_rigid_body.h"
 #include "core/movement.h"
+#include "core/me_trace.h"
 #include "core/particle_source.h"
 #include "core/scene_binding.h"
 #include "core/streaming.h"
@@ -352,6 +354,7 @@ TEST(me_loose_prop_wakes_when_it_gets_its_physics) {
         if (!has(plate.level)) return;
         Loose game(plate.level);
         auto& w = game.w;
+        instance_me_meshes(w);  // as the start of a level: two of these plates have the mesh of their prefab
         std::string why;
         CHECK(w.kismet()->initialize({plate.level}, &why));
         Object *take_away = nullptr, *falls = nullptr;
@@ -648,38 +651,50 @@ TEST(me_loose_prop_stops_at_a_volume) {
         Loose game("Escape_Off");
         auto& w = game.w;
         std::string why;
-        CHECK(game.ground.geometry.build_me_volumes(w.linker(), "Escape_Off", &why));
-        game.ground.geometry.finalize();
+        CHECK(game.ground.geometry.build_level(w.linker(), "Escape_Off", &why));
         auto* door = game.placed("Escape_Off", "KActor_4");
+        CHECK(door != nullptr);
+        if (!door) return;
+        // A volume with a free way to one of its sides.
         const auto* kind = w.linker().find_class("Engine.BlockingVolume");
         Object *volume = nullptr, *brush = nullptr;
-        Vec3 low{}, high{};
+        Vec3 start{}, side{}, face{};
         size_t cursor = 0;
-        while (auto* o = w.next_actor_of_class(kind, &cursor)) {
+        while (auto* o = volume ? nullptr : w.next_actor_of_class(kind, &cursor)) {
             auto* component = w.get_object(o, "BrushComponent");
-            Vec3 a{}, b{};
-            if (o->cls != kind || !component || !game.ground.component_box(component, &a, &b) || !w.get_bool(component, "BlockRigidBody")) continue;
-            if (volume && (b.y - a.y) * (b.z - a.z) <= (high.y - low.y) * (high.z - low.z)) continue;
-            volume = o; brush = component; low = a; high = b;
+            const auto shape = actor_shape(w, o);
+            if (o->cls != kind || !component || !shape.valid() || !w.get_bool(component, "BlockRigidBody")) continue;
+            const bool lines = w.get_bool(component, "BlockZeroExtent");
+            w.set_bool(component, "BlockZeroExtent", false);
+            for (const Vec3 to : {Vec3{1, 0, 0}, Vec3{-1, 0, 0}, Vec3{0, 1, 0}, Vec3{0, -1, 0}}) {
+                const Vec3 c = shape.location, h = shape.half_extent;
+                const float far = std::fabs(to.x) * h.x + std::fabs(to.y) * h.y + 250;
+                const Vec3 from{c.x - to.x * far, c.y - to.y * far, c.z}, end{from.x + to.x * 800, from.y + to.y * 800, c.z};
+                SweepHit body{}, line{};
+                if (!me_trace::body_ray(door, game.part(door), from, end, body) || body.component != component || body.time <= 0) continue;
+                if (me_trace::world_ray(door, from, end, 0x86, line)) continue;
+                volume = o; brush = component; start = from; side = to; face = body.location;
+                break;
+            }
+            if (!volume) w.set_bool(component, "BlockZeroExtent", lines);
         }
-        CHECK(door && volume);
-        if (!door || !volume) return;
-        w.set_bool(brush, "BlockZeroExtent", false);
+        CHECK(volume != nullptr);
+        if (!volume) return;
         auto* part = game.part(door);
         if (way == NoBody) w.set_bool(brush, "BlockRigidBody", false);
         if (way == NoChannel) w.set_byte(brush, "RBChannel", 15);
-        const Vec3 start{low.x - 200, .5f * (low.y + high.y), .5f * (low.z + high.z)};
         w.set_vec(door, "Location", start);
-        w.set_vec(door, "Velocity", {1500, 0, 0});
+        w.set_vec(door, "Velocity", {side.x * 1500, side.y * 1500, 0});
         game.call(part, "WakeRigidBody");
         CHECK_EQ(game.bodies.awake(), size_t(1));
-        float farthest = start.x;
+        const auto along = [&](Vec3 v) { return (v.x - face.x) * side.x + (v.y - face.y) * side.y; };
+        float farthest = along(start);
         for (int i = 0; i < 12; ++i) {
             game.bodies.step(w, kTick);
-            farthest = std::max(farthest, w.get_vec(door, "Location").x);
+            farthest = std::max(farthest, along(w.get_vec(door, "Location")));
         }
-        std::printf("    way %d, %s from %.0f to %.0f: the door starts at %.0f and comes to %.0f\n", way, volume->path().c_str(), double(low.x), double(high.x), double(start.x), double(farthest));
-        CHECK_EQ(farthest < low.x + 5, way == AsPlaced);
+        std::printf("    way %d, %s: the door starts %.0f before its side and comes to %.0f\n", way, volume->path().c_str(), double(-along(start)), double(farthest));
+        CHECK_EQ(farthest < 5, way == AsPlaced);
     }
 }
 
@@ -690,8 +705,7 @@ TEST(me_debug_body_volumes) {
         Loose game(level);
         auto& w = game.w;
         std::string why;
-        game.ground.geometry.build_me_volumes(w.linker(), level, &why);
-        game.ground.geometry.finalize();
+        CHECK(game.ground.geometry.build_level(w.linker(), level, &why));
         const auto* kind = w.linker().find_class("Engine.BlockingVolume");
         const auto* loose = w.linker().find_class("Engine.KActor");
         std::vector<std::pair<std::string, Vec3>> things;
@@ -708,10 +722,14 @@ TEST(me_debug_body_volumes) {
             if (!component) continue;
             ++all;
             Vec3 a{}, b{};
-            const bool there = game.ground.component_box(component, &a, &b), stops = w.get_bool(component, "BlockRigidBody"), lines = w.get_bool(component, "BlockZeroExtent");
+            const auto shape = actor_shape(w, o);
+            const bool there = shape.valid(), stops = w.get_bool(component, "BlockRigidBody"), lines = w.get_bool(component, "BlockZeroExtent");
             if (all == 1) std::printf("    %s first volume channel %d\n", level, int(w.get_byte(component, "RBChannel")));
             body += stops;
             body_only += stops && !lines;
+            a = {shape.location.x - shape.half_extent.x, shape.location.y - shape.half_extent.y, shape.location.z - shape.half_extent.z};
+            b = {shape.location.x + shape.half_extent.x, shape.location.y + shape.half_extent.y, shape.location.z + shape.half_extent.z};
+            if (stops && !lines) std::printf("      %s there %d: %.0f %.0f %.0f to %.0f %.0f %.0f, blocks %d %d\n", names().str(o->name).c_str(), there, double(a.x), double(a.y), double(a.z), double(b.x), double(b.y), double(b.z), w.get_bool(o, "bBlockActors"), w.get_bool(component, "BlockNonZeroExtent"));
             if (!stops || lines || !there) continue;
             bool any = false;
             for (const auto& [name, at] : things) {
@@ -734,6 +752,7 @@ TEST(me_debug_awake_groups) {
         if (!has(group.level)) return;
         Loose game(group.level);
         auto& w = game.w;
+        instance_me_meshes(w);
         std::string why;
         CHECK(w.kismet()->initialize({group.level}, &why));
         const bool built = game.ground.geometry.build_level(w.linker(), group.level, &why);
@@ -751,7 +770,9 @@ TEST(me_debug_awake_groups) {
         std::printf("    awake %zu\n", game.bodies.awake());
         size_t rays = 0;
         int ticks = 0;
-        for (; ticks < 300 && game.bodies.awake(); ++ticks) { game.bodies.step(w, kTick); rays = std::max(rays, game.bodies.rays()); }
+        for (; ticks < 1200 && game.bodies.awake(); ++ticks) { game.bodies.step(w, kTick); rays = std::max(rays, game.bodies.rays());
+            if (ticks % 100 == 99) for (const auto& [n, o] : at) if (o && o->is_a(w.actor_class()) && game.bodies.part(o)) if (const auto* body = game.bodies.find(game.bodies.part(o)); !body->asleep)
+                std::printf("    tick %d: %d %s awake, speed %.3f spin %.3f, %zu rays\n", ticks, n, names().str(o->name).c_str(), double(game.speed(game.bodies.part(o))), double(std::sqrt(body->angular.x * body->angular.x + body->angular.y * body->angular.y + body->angular.z * body->angular.z)), game.bodies.rays()); }
         std::printf("    %d ticks, still awake %zu, at most %zu rays a tick\n", ticks, game.bodies.awake(), rays);
         for (const auto& [n, was] : stood) { const Vec3 now = w.get_vec(at[n], "Location");
             std::printf("    %d moved %.1f %.1f %.1f\n", n, double(now.x - was.x), double(now.y - was.y), double(now.z - was.z)); }
