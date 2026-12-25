@@ -3,7 +3,7 @@ title: The director track of a Matinee moves the view of the player and gives it
 kind: rule
 scope: engine
 status: host-proven
-commits: [d178e9d4, 98a9ca48]
+commits: [d178e9d4, 98a9ca48, 38fcb9d5]
 files: [src/host/director_bench.cpp, src/core/matinee.cpp, src/core/matinee.h, src/core/me_title.cpp]
 games: [Mirror's Edge]
 ---
@@ -31,6 +31,9 @@ capture of the PC has them (looked at, not computed). `tests/test_me_menus_play.
 MEASURED: `tools/ui_tree_bench/director.py` runs both PC functions, with 0x00e3ce70 and 0x00e3c540, beside `amr_me_ui director`
 on random cuts, times, deleted actors and views: the calls to the controller and the view after each are the same (52,570 values,
 0 different). With each of the three old faults put back the bench finds it: the first cut 112, the end 24, the transition 241 different.
+
+The commit 38fcb9d5, which brought the rules of the first cut, of the end and of the transition, says that its bench had not run yet.
+It ran in 98a9ca48, with the result above.
 
 ## Limits and reuse
 - A director track without any cut: the PC still calls `NotifyDirectorControl(false)` at its end, ours does nothing. No Matinee of
