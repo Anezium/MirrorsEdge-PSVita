@@ -151,7 +151,10 @@ def check_level_pack(config, files, receipt):
     tool = tools[0]
     if not receipt.get("override") and receipt.get("tools", {}).get(tool.name) != digest(tool):
         raise Refused("me_stream_pack differs from the release tool")
-    command = [str(tool.resolve()), "--check", str(pack), "--stage", "SP01b", str(pack.parent), "--cap", "83886080"]
+    # install.py --files-at: the files are read from Windows, the tool runs in the Linux that holds them.
+    at, linux = config.get("files_at"), config.get("linux", [])
+    named = (lambda p: "/" + p.relative_to(at).as_posix()) if at else str
+    command = [*linux, named(tool if at else tool.resolve()), "--check", named(pack), "--stage", "SP01b", named(pack.parent), "--cap", "83886080"]
     try:
         result = subprocess.run(command, capture_output=True, text=True)
     except OSError as e:
