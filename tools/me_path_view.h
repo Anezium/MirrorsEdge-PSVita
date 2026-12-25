@@ -139,6 +139,7 @@ struct Picture {
     std::vector<int32_t> vertex;  // a vertex of the opaque triangle, -1 for the sky
     std::vector<float> depth;
     std::vector<uint8_t> covered; // something blended is in front
+    std::map<int, std::array<size_t, 2>> pixels;  // of each draw: opaque ones that are seen, blended ones that are drawn
     float at(const View& v, size_t pixel, int k) const {
         return std::pow(std::clamp(rgb[pixel * 3 + k] * v.exposure, 0.f, 1.f), 1 / v.gamma);
     }
@@ -146,10 +147,12 @@ struct Picture {
 
 // What a drawn reflection needs, from the sidecar of the cook.
 struct Reflections {
-    struct Row { int cube = -1; float mean[3]{}; bool edge = false; Chain gain, square; int bump = -1; float tile[2]{}; };
+    struct Row { int cube = -1; float mean[3]{}; bool edge = false; Chain gain, square; int bump = -1; float tile[2]{}; float zero[3]{}, slope[3]{};
+                 float exponent = 0, alpha[2]{-1, -1}; Chain side[4]; };  // Fresnel: the reflected part and the change of the rest, from the front and along the surface
     struct Frame { float normal[3], tangent[3], side; };
     std::map<int, Row> rows;  // by material
     std::vector<MeCubeImage> cubes;
+    std::vector<std::string> names;
     std::map<int, Chain> bumps;
     static Chain smaller(Chain::Level l) {
         Chain c;
@@ -164,20 +167,28 @@ struct Reflections {
         return c;
     }
     std::vector<Frame> frames;  // by vertex
-    float strength = 1;
+    float strength = 1, least = 0;
+    bool line = false, flat = false;  // what the console would draw: the reflected part from the picture, no normal map
     int axes = std::getenv("ME_CUBE_AXES") ? std::atoi(std::getenv("ME_CUBE_AXES")) : 0;  // bit 0 exchanges the first two, 1 and 2 turn their signs
     bool read(const std::filesystem::path& dir, int side) {
-        std::ifstream in(dir / "reflect.tsv"), gains(dir / "reflect.gain", std::ios::binary), all(dir / "reflect.frames", std::ios::binary);
+        std::ifstream in(dir / "reflect.tsv"), gains(dir / "reflect.gain", std::ios::binary), all(dir / "reflect.frames", std::ios::binary), edges(dir / "reflect.edge", std::ios::binary);
         for (std::string line; std::getline(in, line);) {
             std::istringstream s(line);
-            int slot, count, w, h; std::string path;
+            int slot, count, w, h; std::string path, path_of_bump;
             Row r;
-            s >> slot >> r.cube >> path >> count >> r.edge >> w >> h >> r.mean[0] >> r.mean[1] >> r.mean[2] >> r.bump >> r.tile[0] >> r.tile[1];
+            s >> slot >> r.cube >> path >> count >> r.edge >> w >> h >> r.mean[0] >> r.mean[1] >> r.mean[2] >> r.bump >> r.tile[0] >> r.tile[1] >> path_of_bump >> r.exponent >> r.alpha[0] >> r.alpha[1];
             if (!s) return false;
             Chain::Level l{w, h, std::vector<float>(size_t(w) * h * 4)}, l2 = l;
             for (size_t i = 0; i < size_t(w) * h; ++i) for (int k = 0; k < 3; ++k) {
                 gains.read(reinterpret_cast<char*>(&l.rgba[i * 4 + k]), 4);
                 gains.read(reinterpret_cast<char*>(&l2.rgba[i * 4 + k]), 4);
+            }
+            if (r.exponent > 0) {
+                Chain::Level e[4];
+                for (auto& x : e) x = {w, h, std::vector<float>(size_t(w) * h * 4)};
+                for (size_t i = 0; i < size_t(w) * h; ++i) for (int k = 0; k < 3; ++k) for (auto& x : e) edges.read(reinterpret_cast<char*>(&x.rgba[i * 4 + k]), 4);
+                if (!edges) return false;
+                for (int j = 0; j < 4; ++j) r.side[j] = smaller(e[j]);
             }
             r.gain = smaller(l);
             r.square = smaller(l2);
@@ -206,6 +217,7 @@ struct Reflections {
                 }
                 std::printf("cube %zu %s side %d\n", cubes.size(), path.c_str(), image.faces[0].side);
                 cubes.push_back(std::move(image));
+                names.push_back(path);
             }
             rows[slot] = std::move(r);
         }
@@ -215,8 +227,19 @@ struct Reflections {
         all.read(reinterpret_cast<char*>(frames.data()), std::streamsize(frames.size() * sizeof(Frame)));
         return !rows.empty() && all;
     }
+    // Light that the surface adds for a cube of one more than its mean, over the whole picture.
+    static float amount(const Row& r) {
+        float most = 0;
+        const auto &a = r.gain.levels.front(), &b = r.square.levels.front();
+        for (int k = 0; k < 3; ++k) {
+            double sum = 0;
+            for (size_t i = 0; i < a.rgba.size(); i += 4) sum += a.rgba[i + k] + 2 * r.mean[k] * b.rgba[i + k];
+            most = std::max(most, float(sum * 4 / a.rgba.size()));
+        }
+        return most;
+    }
     // Eye seen from the surface, in its frame, mirrored at its normal.
-    std::array<float, 3> seen(const Row& r, const vita::SceneData& scene, const uint32_t v[3], const float w[3], const float eye[3], const float bend[3]) const {
+    std::array<float, 3> seen(const Row& r, const vita::SceneData& scene, const uint32_t v[3], const float w[3], const float eye[3], const float bend[3], float* facing) const {
         float d[3]{};
         for (int j = 0; j < 3; ++j) {
             const auto& p = scene.vertices[v[j]];
@@ -226,6 +249,7 @@ struct Reflections {
             for (int k = 0; k < 3; ++k) { d[0] += w[j] * to[k] * t[k]; d[1] += w[j] * to[k] * b[k]; d[2] += w[j] * to[k] * n[k]; }
         }
         const float in = 2 * (d[0] * bend[0] + d[1] * bend[1] + d[2] * bend[2]);
+        *facing = in / 2 / std::max(1e-3f, std::hypot(d[0], d[1], d[2]));
         const float x = in * bend[0] - d[0], y = in * bend[1] - d[1], z = in * bend[2] - d[2];
         const float a = axes & 1 ? y : x, c = axes & 1 ? x : y;
         return cubes[r.cube].sample({axes & 2 ? -a : a, axes & 4 ? -c : c, z});
@@ -329,7 +353,7 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
             ray(x + .5f + (i ? 0 : step), y + .5f + (i ? step : 0), r);
             if (!p.at(r[0], r[1], near_[i], &z, &f)) std::copy_n(w, 3, near_[i]);
         }
-        float base[4] = {1, 1, 1, 1}, encoded[3] = {1, 1, 1};
+        float base[4] = {1, 1, 1, 1}, encoded[3] = {1, 1, 1}, seen_alpha = -1;
         const bool textured = m.texture_index >= 0;
         if (textured) {
             const auto uv = [&](const float q[3], int k) {
@@ -371,7 +395,7 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
         // The vertex-lit shader multiplies encoded colours, by the gain too.
         const float gain = m.flags & kMaterialVertexLight ? std::pow(m.diffuse_gain(), 2.2f) : m.diffuse_gain();
         for (int k = 0; k < 3; ++k) rgb[k] = base[k] * m.base_color(k, textured) * gain * light[k];
-        if (reflections) if (const auto row = reflections->rows.find(d.material_index); row != reflections->rows.end()) {
+        if (reflections) if (const auto row = reflections->rows.find(d.material_index); row != reflections->rows.end() && (reflections->least <= 0 || reflections->amount(row->second) > reflections->least)) {
             const auto uv = [&](const float q[3], int k) {
                 float s = 0;
                 for (int j = 0; j < 3; ++j) s += q[j] * half_to_float(k ? scene.vertices[v[j]].v : scene.vertices[v[j]].u);
@@ -383,14 +407,23 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
             const auto& r = row->second;
             r.gain.sample(u0, v0, du, dv, much);
             r.square.sample(u0, v0, du, dv, twice);
-            if (r.bump >= 0) {
+            if (reflections->line) for (int k = 0; k < 3; ++k) much[k] = std::max(0.f, r.zero[k] + r.slope[k] * base[k] * m.base_color(k, textured) * gain), twice[k] = 0;
+            if (r.bump >= 0 && !reflections->flat) {
                 const float su[2] = {du[0] * r.tile[0], du[1] * r.tile[0]}, sv[2] = {dv[0] * r.tile[1], dv[1] * r.tile[1]};
                 reflections->bumps.at(r.bump).sample(u0 * r.tile[0], v0 * r.tile[1], su, sv, bend);
                 float l = 0;
                 for (int k = 0; k < 3; ++k) { bend[k] = bend[k] * 2 - 1; l += bend[k] * bend[k]; }
                 for (int k = 0; k < 3; ++k) bend[k] /= std::sqrt(std::max(l, 1e-6f));
             }
-            const auto c = reflections->seen(r, scene, v, w, view.eye, bend);
+            float facing;
+            const auto c = reflections->seen(r, scene, v, w, view.eye, bend, &facing);
+            if (r.exponent > 0 && !reflections->line) {
+                const float edge = std::pow(1 - std::clamp(facing, 0.f, 1.f), r.exponent);
+                float at[4][4];
+                for (int j = 0; j < 4; ++j) r.side[j].sample(u0, v0, du, dv, at[j]);
+                for (int k = 0; k < 3; ++k) rgb[k] = std::max(0.f, rgb[k] + (at[2][k] + (at[3][k] - at[2][k]) * edge + (at[0][k] + (at[1][k] - at[0][k]) * edge) * (c[k] - r.mean[k])) * light[k]);
+                if (r.alpha[0] >= 0 && r.alpha[1] >= 0) base[3] = r.alpha[0] + (r.alpha[1] - r.alpha[0]) * edge, seen_alpha = base[3];
+            } else
             for (int k = 0; k < 3; ++k) rgb[k] = std::max(0.f, rgb[k] + (much[k] * (c[k] - r.mean[k]) + twice[k] * (c[k] * c[k] - r.mean[k] * r.mean[k])) * light[k] * reflections->strength);
         }
         if (m.has_added_light()) {
@@ -407,7 +440,7 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
         }
         else if (m.flags & kMaterialTranslucent) {
             *blend = 'a';
-            *alpha = (m.flags & kMaterialConstantOpacity) ? m.opacity() : base[3];
+            *alpha = seen_alpha >= 0 ? seen_alpha : (m.flags & kMaterialConstantOpacity) ? m.opacity() : base[3];
         }
         return true;
     };
@@ -463,6 +496,7 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
                 if (blended) {
                     if (!shade(d, m, v, p, x, y, w, depth, rgb, light, &alpha, &blend, facing > 0)) continue;
                     layers[i].push_back({tested, {rgb[0], rgb[1], rgb[2]}, alpha, blend});
+                    ++out.pixels[int(di)][1];
                 } else {
                     if ((m.flags & kMaterialMasked) && !shade(d, m, v, p, x, y, w, depth, rgb, light, &alpha, &blend)) continue;
                     out.depth[i] = depth;
@@ -483,6 +517,7 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
             p.at(r[0], r[1], w, &depth, &facing);
             shade(d, scene.materials[d.material_index], h.corner, p, x, y, w, depth, rgb, &out.light[i * 3], &alpha, &blend);
             out.vertex[i] = int32_t(h.corner[0]);
+            ++out.pixels[h.draw][0];
         }
         auto& l = layers[i];
         std::sort(l.begin(), l.end(), [](const Layer& a, const Layer& b) { return a.depth > b.depth; });

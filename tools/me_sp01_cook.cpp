@@ -564,7 +564,7 @@ struct Cook {
 
     // Host only: what a drawn reflection needs, beside the scene. me_path_view --reflect 1 reads it.
     std::map<Object*, int> cubes, bumps;
-    std::ofstream mirrors, mirror_gains;
+    std::ofstream mirrors, mirror_gains, mirror_edges;
     struct Frame { Vec3 normal, tangent; float side = 1; };
     std::vector<Frame> frames;  // of each vertex
     void reflect(int slot, const MaterialInfo& info, const graph::Program& p, const RenderMesh* mesh, unsigned first, unsigned count) {
@@ -586,7 +586,7 @@ struct Cook {
             if (!made.valid || made.uv.channel != uv->second.channel || made.uv.u != uv->second.u || made.uv.v != uv->second.v) return;
         }
         if (part[0].size() != part[1].size() || part[0].size() != part[2].size()) return;
-        if (!mirrors.is_open()) { mirrors.open(dst / "reflect.tsv"); mirror_gains.open(dst / "reflect.gain", std::ios::binary); }
+        if (!mirrors.is_open()) { mirrors.open(dst / "reflect.tsv"); mirror_gains.open(dst / "reflect.gain", std::ios::binary); mirror_edges.open(dst / "reflect.edge", std::ios::binary); }
         auto [it, fresh] = cubes.emplace(p.cubes.front(),int(cubes.size()));
         if (fresh) {
             const char* sides[] = {"FacePosX","FaceNegX","FacePosY","FaceNegY","FacePosZ","FaceNegZ"};
@@ -622,7 +622,28 @@ struct Cook {
                     for (int k = 0; k < 4; ++k) { const float c = plane.at(x,y,k); out.write(reinterpret_cast<const char*>(&c),4); }
             }
         }
-        mirrors << '\t' << bump << '\t' << p.bump_uv[1]/uv->second.u << '\t' << p.bump_uv[2]/uv->second.v << '\t' << (p.bump ? p.bump->path() : "-") << '\n';
+        mirrors << '\t' << bump << '\t' << p.bump_uv[1]/uv->second.u << '\t' << p.bump_uv[2]/uv->second.v << '\t' << (p.bump ? p.bump->path() : "-");
+        // The picture has the middle of the Fresnel term. The surface from the front (0) and along it (1), against the picture.
+        float exponent = 0, alpha[2] = {-1,-1};
+        std::vector<float> side[4];
+        for (const auto& n : p.code) if (n.op == graph::Op::Fresnel && exponent == 0) exponent = n.value[0];
+        for (int i = 0; i < 4 && exponent > 0; ++i) {
+            auto q = p;
+            q.glow = -1;
+            for (auto& n : q.code) {
+                if (n.op == graph::Op::Fresnel) { n = {}; n.op = graph::Op::Constant; n.value = graph::scalar(float(i >> 1)); }
+                else if (n.op == graph::Op::Cube && !(i & 1)) for (int k = 0; k < 3; ++k) n.value[k] = 0;
+            }
+            const auto out = graph::bake(q,[&](Object* tex) { return source(tex,cap); },cap,mesh,first,count,graph::scalar(1),false,true,0,.5f,&side[i]);
+            if (!out.valid || side[i].size() != part[1].size()) exponent = 0;
+            else if (out.opacity) alpha[i >> 1] = *out.opacity;
+        }
+        if (exponent > 0) for (size_t i = 0; i < part[1].size(); ++i) {
+            const float u = mean[i%3];
+            const float g[4] = {u > 0 ? (side[1][i]-side[0][i])/u : 0.f, u > 0 ? (side[3][i]-side[2][i])/u : 0.f, side[1][i]-part[1][i], side[3][i]-part[1][i]};
+            mirror_edges.write(reinterpret_cast<const char*>(g),16);
+        }
+        mirrors << '\t' << exponent << '\t' << alpha[0] << '\t' << alpha[1] << '\n';
     }
 
     // The other looks of the material in `slot` follow it. No draw uses them: the game swaps them in.
