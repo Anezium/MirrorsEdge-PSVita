@@ -3,7 +3,7 @@ title: The plain factory action puts what it made in its variable
 kind: rule
 scope: game
 status: host-proven
-commits: []
+commits: [83823ba5]
 files: [src/core/kismet.cpp, tests/unit/test_me_kismet_graphs.cpp]
 games: [Mirror's Edge]
 ---
