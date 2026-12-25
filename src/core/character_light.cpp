@@ -112,6 +112,10 @@ void LightSphere::bounce(float share) {
     add(back);
 }
 
+void LightSphere::glow(const float color[3]) {
+    for (int k = 0; k < 3; ++k) c[k][0] += color[k]/(kWall[0]*.282095f);
+}
+
 void LightSphere::add(const LightSphere& o) {
     for (int k = 0; k < 3; ++k) for (int i = 0; i < 9; ++i) c[k][i] += o.c[k][i];
 }
@@ -168,8 +172,9 @@ CharacterShade character_shade(const LightSphere& light) {
     return out;
 }
 
-CharacterShade character_shade(LightSphere light, float bounce) {
+CharacterShade character_shade(LightSphere light, float bounce, const float glow[3]) {
     light.bounce(bounce);
+    light.glow(glow);  // 0x00ff52fb: after the bounce
     return character_shade(light);
 }
 
@@ -299,6 +304,7 @@ CharacterLights::Settings CharacterLights::settings(World& w, Object* mesh) {
     s.interval = w.get_float(e, "MinTimeBetweenFullUpdates");
     s.hidden = w.get_float(e, "InvisibleUpdateTime");
     s.bounce = w.get_float(e, "BouncedLightingIntensity");
+    if (const auto* p = apt::find_property(e->cls, "AmbientGlow")) std::memcpy(s.glow, e->props + p->offset, sizeof s.glow);
     return s;
 }
 
@@ -388,6 +394,7 @@ LightSphere CharacterLights::sum(World& w, const Object* source, const Vec3& at,
     size_t light = 0;
     gather(w, source, at, s, dynamic, out, light, nullptr, nullptr, parts);
     out.bounce(s.bounce);
+    out.glow(s.glow);
     return out;
 }
 
@@ -403,6 +410,7 @@ void CharacterLights::finish(State& s, double now) {
     ++counts.sums;
     s.building = false;
     s.shown.bounce = s.settings.bounce;
+    std::copy_n(s.settings.glow, 3, s.shown.glow);
     // 0x00ff5b40: the time to the next sum is spread by a fifth to either side, so that people do not ask together.
     s.draws = s.draws*1664525u + 1013904223u;
     const float spread = .8f + .4f*float(s.draws >> 8)/float(1 << 24);

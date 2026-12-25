@@ -22,6 +22,8 @@ point into second order spherical harmonics, one set per colour.
 - Lamps that stand are summed every 0.3 s, give or take a fifth, for somebody in the picture, and every 4 s for the
   others. The light goes to the new sum in a straight line. Lamps that ride are summed in every tick (0x00ff58e0).
 - The bounce adds a share of the light from the opposite side (0x00ff4b60): .2 for a pawn, .1 for the arms of the player.
+- After the bounce comes `AmbientGlow`, the same from every side (0x00ff52fb). It is 0 by default. The maps set it on
+  210 actors: 138 `InterpActor`, 64 `SkeletalMeshActor` and 8 `KActor`, up to a full 1.0 in the Mall.
 - The result is drawn as one lamp in the main direction plus the rest (0x00ff4690).
 
 ## Change

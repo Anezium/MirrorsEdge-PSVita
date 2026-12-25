@@ -123,6 +123,19 @@ TEST(character_light_sphere_has_the_numbers_of_the_pc) {
     b.value({0, 0, -1}, out);
     const float wanted = soft(-1) + .2f*(.25f + .5f - 5.f/32*2);
     for (int k = 0; k < 3; ++k) CHECK_NEAR(out[k], wanted, 1e-5f);
+    // The glow of a mesh is the same on every side, and the bounce adds nothing to it.
+    const float glow[3] = {.35f, .33f, .5f};
+    const auto lit = character_shade(b, 0, glow), dark = character_shade({}, .2f, glow);
+    for (int k = 0; k < 3; ++k) {
+        CHECK_NEAR(dark.ambient[k] + dark.lamp[k]/4, glow[k], 1e-5f);
+        float with[3], without[3];
+        LightSphere g = b;
+        g.glow(glow);
+        g.value({0, 1, 0}, with);
+        b.value({0, 1, 0}, without);
+        CHECK_NEAR(with[k] - without[k], glow[k], 1e-5f);
+        CHECK(lit.ambient[k] > character_shade(b).ambient[k]);
+    }
 }
 
 // The switch: the program of the characters shows the constant light as it did, for every side of a body.

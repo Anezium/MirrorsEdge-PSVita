@@ -23,6 +23,7 @@ struct LightSphere {
     void sky(const float upper[3], const float lower[3]);
     // The light that the floor and the walls throw back: the opposite sides, `share` of it, with twice the colour.
     void bounce(float share);
+    void glow(const float color[3]);  // the same from every side: AmbientGlow
     void add(const LightSphere& other);
     void towards(const LightSphere& other, float alpha);  // other when alpha is 1
     void value(const Vec3& n, float out[3]) const;
@@ -39,7 +40,7 @@ struct CharacterShade {
 };
 // The lamp of the PC, and the rest of the light without its direction.
 CharacterShade character_shade(const LightSphere& light);
-CharacterShade character_shade(LightSphere light, float bounce);
+CharacterShade character_shade(LightSphere light, float bounce, const float glow[3]);
 
 class CharacterLights {
 public:
@@ -59,7 +60,7 @@ public:
     struct Settings {
         uint32_t channels = 0;
         bool environment = false;  // a mesh without one meets the lamps by their own channels
-        float interval = .3f, hidden = 4.f, bounce = 0;
+        float interval = .3f, hidden = 4.f, bounce = 0, glow[3]{};
     };
     // One light of the last sum, for reports of the host.
     struct Part { const Light* light; Vec3 towards; float color[3], lower[3]; };
@@ -69,8 +70,8 @@ public:
     void remove(const ObjectSet& removed);
     void reset();
 
-    // What sample() gives: the light before the bounce, which is a setting of each mesh of the actor.
-    struct Lit { LightSphere direct; float bounce = 0; };
+    // What sample() gives: the light before the bounce, which is a setting of each mesh of the actor, and before the glow.
+    struct Lit { LightSphere direct; float bounce = 0, glow[3]{}; };
     // Once a tick, before sample(): a few rays for the sums that are due.
     void tick(World& w, double now);
     // The light at `at` of the actor `key` now. Once a tick for everybody in the picture. Somebody outside of it who is

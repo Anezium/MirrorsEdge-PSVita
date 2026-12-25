@@ -81,8 +81,8 @@ PlayerShade player_shade(World& w, Object* arms) {
     if (rooftop_light || !w.vm().me_state || !pawn) return out;
     const auto& light = w.vm().me_state->character_lights.sample(w, pawn, arms, w.get_vec(pawn, "Location"), w.time());
     out.lit = true;
-    out.arms = character_shade(light.direct, light.bounce);
-    out.legs = character_shade(light.direct, CharacterLights::bounce(w, w.get_object(pawn, "Mesh1pLowerBody")));
+    out.arms = character_shade(light.direct, light.bounce, light.glow);
+    out.legs = character_shade(light.direct, CharacterLights::bounce(w, w.get_object(pawn, "Mesh1pLowerBody")), light.glow);
     return out;
 }
 
@@ -312,7 +312,7 @@ bool MeCharacters::capture(World& w) {
         if (rooftop_light) return;
         lit_ = true;
         const auto& lit = w.vm().me_state->character_lights.sample(w, actor, body, at, w.time());
-        shade_ = character_shade(lit.direct, lit.bounce);
+        shade_ = character_shade(lit.direct, lit.bounce, lit.glow);
     };
     if (mesh && tree->live_render_bones(&next_pose_) && next_pose_.size() == upper.bones.size()) {
         const auto* r = mesh->rot_origin;
