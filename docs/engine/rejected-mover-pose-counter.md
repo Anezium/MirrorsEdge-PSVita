@@ -40,3 +40,6 @@ Run amr_unit_tests collision_nearby_leaves_match_full_walk_with_live_base_and_st
 ## Limits and reuse
 
 An epoch would require exclusive control of writes or a narrower proven read-only interval. No timing change was shipped.
+
+Mirror's Edge has a mark now that follows every reported store inside a tick, with a check that counts the missed
+ones: [read the movers again only after a store](perf-mover-mark.md).

@@ -67,6 +67,7 @@ namespace amr {
 bool pose_slow = false;
 bool mover_tree_slow = false;
 bool mover_rows_slow = false;
+bool mover_mark_slow = false;
 bool probe_batch_slow = false;
 bool wide_window_slow = false;
 bool hull_triangles = false;
@@ -76,6 +77,7 @@ bool ray_triangles = false;
 bool pose_slow = std::getenv("ME_POSE_SLOW") != nullptr;
 bool mover_tree_slow = std::getenv("ME_MOVER_TREE_SLOW") != nullptr;
 bool mover_rows_slow = std::getenv("ME_MOVER_ROWS_SLOW") != nullptr;
+bool mover_mark_slow = std::getenv("ME_MOVER_MARK_SLOW") != nullptr;
 bool probe_batch_slow = std::getenv("ME_PROBE_BATCH_SLOW") != nullptr;
 bool wide_window_slow = std::getenv("ME_WIDE_WINDOW_SLOW") != nullptr;
 bool hull_triangles = std::getenv("ME_HULL_TRIANGLES") != nullptr;
@@ -130,6 +132,29 @@ float retail_trace_time(float raw, float distance, bool accurate, bool kdop) {
     const float backup = accurate || distance <= 0.f
         ? 0.f : std::clamp(.1f * distance, .1f, kdop ? 4.f : 1.f) / distance;
     return std::clamp(raw - backup, 0.f, 1.f);
+}
+
+uint64_t mover_mark = 0;
+namespace {
+uint64_t mover_marks_given = 0;  // a mark is never used twice
+bool places_mover(const Object* o) {
+    static const Name want = names().make("InterpActor");
+    const auto of_class = [](const Class* cls) {
+        if (!cls->mover) {
+            cls->mover = 1;
+            for (const Class* c = cls; c; c = c->super_class())
+                if (c->name == want) cls->mover = 2;
+        }
+        return cls->mover == 2;
+    };
+    if (!o || !o->cls) return false;
+    return of_class(o->cls) || (o->outer && o->outer->cls && of_class(o->outer->cls));
+}
+}  // namespace
+MoverMarkScope::MoverMarkScope() { mover_mark = mover_mark_slow ? 0 : ++mover_marks_given; }
+void note_mover_store(const Object* owner, bool lent) {
+    if (!mover_mark || !places_mover(owner)) return;
+    mover_mark = lent ? 0 : ++mover_marks_given;
 }
 
 namespace { bool cooked_flags_mode = false; }
@@ -1351,6 +1376,11 @@ struct CollisionGeometry::MoverRow {
 };
 static_assert(sizeof(alc3::Box) == 24);
 
+struct CollisionGeometry::NearMover {
+    alc3::Box box;
+    uint32_t index;
+};
+
 // Stationary pawns repeat identical probes on a small set of placements.
 // Cache only the immutable mesh traversal, after all live group filters.
 // The incoming time and rank matter: traversal prunes against the best hit
@@ -1376,6 +1406,7 @@ struct CollisionGeometry::SweepCache {
 
 void CollisionGeometry::clear_sweep_cache() {
     mover_window_.batch = 0;
+    mover_list_.mark = 0;
     sweep_cache_.reset();
 }
 
@@ -1384,6 +1415,7 @@ CollisionGeometry::~CollisionGeometry() = default;
 
 void CollisionGeometry::clear() {
     mover_window_.batch = 0;
+    mover_list_.mark = 0;
     sweep_cache_.reset();
     moving_brushes_.clear();
     replacement_meshes_.clear();
@@ -2593,6 +2625,7 @@ void CollisionGeometry::read_actor_order(const Linker& lk) {
 }
 
 bool CollisionGeometry::bind_instanced_movers(uint32_t& index, uint64_t deadline) {
+    mover_list_.mark = 0;
     if (!index) {
         mover_window_.batch = 0;
         sweep_cache_.reset();
@@ -2629,11 +2662,56 @@ bool CollisionGeometry::bind_instanced_movers(uint32_t& index, uint64_t deadline
                 }
                 mover_rows_.push_back({mover.actor, mover.component, nullptr, mover.shared_collision, {}, {}});
                 mover_batches_.push_back(0);
+                mover_marks_ &= group.component->outer == group.actor;
             }
             break;
         }
     }
     return true;
+}
+
+// The first query after a store into a mover reads all of them.
+void CollisionGeometry::read_movers() const {
+    mover_list_.mark = 0;
+    mover_list_.movers.clear();
+    for (size_t i = 0; i < instanced_movers_.size(); ++i) {
+        const auto& row = mover_rows_[i];
+        if (!row.shared_collision.read(row.actor, true)) continue;
+        const auto& mover = instanced_movers_[i];
+        if (!row.unmoved()) live_instance(mover);
+        mover_list_.movers.push_back({row.rest ? row.box : mover.placed.box, uint32_t(i)});
+    }
+    mover_list_.mark = mover_mark;
+}
+
+// ME_CHECK_MOVER_MARK: read the movers again for each query that trusts the list.
+void CollisionGeometry::check_mover_list() const {
+#if ME_HOST_CHECKS
+    static struct Audit {
+        unsigned long long lists = 0, movers = 0, missed = 0;
+        ~Audit() {
+            if (lists) std::fprintf(stderr, "ME_CHECK_MOVER_MARK lists=%llu movers=%llu missed=%llu\n", lists, movers, missed);
+        }
+    } audit;
+    ++audit.lists;
+    const auto miss = [&](size_t i) {
+        if (audit.missed++ < 20)
+            std::fprintf(stderr, "a store the mover mark missed: %s\n", instanced_movers_[i].actor->path().c_str());
+    };
+    size_t next = 0;
+    for (size_t i = 0; i < instanced_movers_.size(); ++i) {
+        const auto& mover = instanced_movers_[i];
+        const bool on = mover.shared_collision.read(mover.actor, true);
+        const bool listed = next < mover_list_.movers.size() && mover_list_.movers[next].index == i;
+        ++audit.movers;
+        if (on != listed) miss(i);
+        if (!listed) continue;
+        const auto& near = mover_list_.movers[next++];
+        const uint32_t before = mover.pose_id;
+        live_instance(mover);
+        if (on && (before != mover.pose_id || std::memcmp(&near.box, &mover.placed.box, sizeof near.box))) miss(i);
+    }
+#endif
 }
 
 const CollisionGeometry::InstancedMover* CollisionGeometry::instanced_mover(uint32_t index) const {
@@ -3425,7 +3503,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             }
             if (build) {
                 window.batch = 0;
-                window.indices.clear();
+                window.movers.clear();
                 window.lo = sub(sweep.lo, {128, 128, 192});
                 window.hi = add(sweep.hi, {128, 128, 192});
             }
@@ -3453,7 +3531,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             size_t next = 0;
             for (size_t i = 0; i < instanced_movers_.size(); ++i) {
                 const auto& mover = instanced_movers_[i];
-                const bool listed = next < window.indices.size() && window.indices[next] == i;
+                const bool listed = next < window.movers.size() && window.movers[next].index == i;
                 if (listed) ++next;
                 if (!mover.shared_collision.read(mover.actor, true)) continue;
                 ++audit.poses;
@@ -3489,9 +3567,42 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         constexpr bool check_pose = false;
 #endif
         const MoverRow* const rows = mover_rows_slow ? nullptr : mover_rows_.data();
-        const size_t count = reuse ? window.indices.size() : instanced_movers_.size();
+        const auto in_window = [&](const alc3::Box& box) {
+            return !(box.hi.x < window.lo.x || box.lo.x > window.hi.x ||
+                     box.hi.y < window.lo.y || box.lo.y > window.hi.y ||
+                     box.hi.z < window.lo.z || box.lo.z > window.hi.z);
+        };
+        const auto mover_in_way = [&](const InstancedMover& mover) {
+            const auto placed = mover.placed;
+            // Filling a leaf set costs a few sweeps. A mover on its way has a
+            // new placement each tick and would never earn that back.
+            constexpr uint32_t settled = 8;
+            const uint32_t pose = !mover_tree_slow && mover.visits++ >= settled ? mover.pose_id : 0;
+            return instance(placed, true, 0, pose);
+        };
+        // Without a store into a mover since the last query, its list still holds.
+        bool listed = mover_mark && mover_marks_ && rows && !only && !check_pose;
+        if (listed && !reuse && mover_list_.mark != mover_mark) {
+            if (guard.old) listed = false;
+            else read_movers();
+        }
+        if (listed) {
+#if ME_HOST_CHECKS
+            static const bool check_mark = std::getenv("ME_CHECK_MOVER_MARK") != nullptr;
+            if (check_mark && !reuse) check_mover_list();
+#endif
+            for (const NearMover& near : reuse ? window.movers : mover_list_.movers) {
+                if (build) {
+                    if (!in_window(near.box)) continue;
+                    window.movers.push_back(near);
+                }
+                if (far_away(near.box) || !intersects(near.box)) continue;
+                if (mover_in_way(instanced_movers_[near.index])) return hit;
+            }
+        }
+        const size_t count = listed ? 0 : reuse ? window.movers.size() : instanced_movers_.size();
         for (size_t n = 0; n < count; ++n) {
-            const size_t i = reuse ? window.indices[n] : n;
+            const size_t i = reuse ? window.movers[n].index : n;
             const auto& mover = instanced_movers_[i];
             const MoverRow* row = rows ? rows + i : nullptr;
             if (only ? only != (row ? row->component : mover.component)
@@ -3515,22 +3626,15 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             }
             const auto& box = row && row->rest ? row->box : mover.placed.box;
             if (build) {
-                if (box.hi.x < window.lo.x || box.lo.x > window.hi.x ||
-                    box.hi.y < window.lo.y || box.lo.y > window.hi.y ||
-                    box.hi.z < window.lo.z || box.lo.z > window.hi.z) continue;
-                window.indices.push_back(uint32_t(i));
+                if (!in_window(box)) continue;
+                window.movers.push_back({box, uint32_t(i)});
             }
             if (far_away(box)) {
                 if (check_pose && intersects(box)) throw std::logic_error("skipped a mover in the way");
                 continue;
             }
             if (!intersects(box)) continue;
-            const auto placed = mover.placed;
-            // Filling a leaf set costs a few sweeps. A mover on its way has a
-            // new placement each tick and would never earn that back.
-            constexpr uint32_t settled = 8;
-            const uint32_t pose = !mover_tree_slow && mover.visits++ >= settled ? mover.pose_id : 0;
-            if (instance(placed, true, 0, pose)) return hit;
+            if (mover_in_way(mover)) return hit;
         }
         if (build) window.batch = batch;
     }
@@ -5063,6 +5167,7 @@ size_t collision_collection_matrices(Object* collection_actor, std::vector<float
 
 void CollisionGeometry::remove_objects(const ObjectSet& removed) {
     mover_window_.batch = 0;
+    mover_list_.mark = 0;
     sweep_cache_.reset();
     replacement_meshes_.erase(std::remove_if(replacement_meshes_.begin(), replacement_meshes_.end(),
         [&](const auto& mesh) { return removed.count(mesh.first) || removed.count(mesh.first->outer); }),
