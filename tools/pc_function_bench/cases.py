@@ -52,8 +52,7 @@ def axes(key, lo, hi, **k):
 
 
 def movement_trace(name, note):
-    """`name` is also the way our function is called: with the walking cap of our own, or without."""
-    case(name, 0x11F97E0, 0x11F9857, 'src/core/me_player.cpp:1579',
+    case(name, 0x11F97E0, 0x11F9857, 'src/core/me_player.cpp:me_movement_trace_for_blocking',
          {'self': 'TdMove:TdMove_Walking', 'pawn': 'TdPlayerPawn'},
          [*axes('start', -5000, 5000), *axes('end', -5200, 5200),
           F('radius', 'f', 0, 60, edges=[30], far=False), F('height', 'f', 0, 100, edges=[92, 57.5], far=False),
@@ -73,8 +72,7 @@ def movement_trace(name, note):
          scratch={0x20186E0: 4, 0x1F75CE0: 0x4C})
 
 
-movement_trace('trace_for_blocking', 'known wrong rule (the 30-unit check), the red case of the bench')
-movement_trace('trace_for_blocking_plain', 'the same function called with allow_walking_cap=false')
+movement_trace('trace_for_blocking', 'the self test runs it with a box that is too narrow, as the red case of the bench')
 
 # The same trace asked by a disarm: a thin box, against the fixed world alone.
 case('trace_between_actors', 0x11F9920, 0x11F9961, 'src/core/me_parkour.cpp:554',

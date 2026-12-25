@@ -53,7 +53,7 @@ The roof with the cranes in Flight, recorded in the real game (30 Hz): she falls
 it. The line that looks for the edge starts inside the fence. While lines met triangles it ran through to the lower edge, and she
 hung there without room to climb. With [the hulls](rule-line-meets-solids.md) it is a contact at time 0, as on the PC, and she
 falls. `me_flight_she_never_hangs_behind_the_fence_as_on_the_pc` plays three of the recorded falls: the heights of the first six
-ticks to .1, the tick in which she hangs and the one in which she climbs. Red with `ME_HULL_TRIANGLES=1` (she hangs at 3508.2).
+ticks to .1, the tick in which she hangs and the one in which she climbs. Red with `ME_HULL_TRIANGLES=1`, a switch that is gone (she hangs at 3508.2).
 
 ## Limits and reuse
 Not reached by these inputs: a ledge inside a `TdMovementExclusionVolume` (the search for the volume is answered "none"). It is the

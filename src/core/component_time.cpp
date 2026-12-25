@@ -9,10 +9,8 @@
 namespace amr {
 
 #if ME_HOST_CHECKS
-bool first_contact_slow = std::getenv("ME_FIRST_CONTACT_SLOW") != nullptr;
 bool check_parts_slow = std::getenv("ME_CHECK_PARTS_SLOW") != nullptr;
 #else
-bool first_contact_slow = false;
 bool check_parts_slow = false;
 #endif
 

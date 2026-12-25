@@ -48,24 +48,20 @@ struct AskedWorld final : CollisionWorld {
     const CollisionStats& stats() const override { return none; }
 };
 
-// The function before and after me/plank-floor: with the walking cap of our own as a choice, or without it.
-bool ask(bool (*f)(World&, Object*, Object*, Vec3, Vec3, Vec3, SweepHit*, bool, bool), Bench& b, Vec3 end, Vec3 start, Vec3 extent, bool cap) {
-    return f(b.world, b.object("self"), b.object("pawn"), end, start, extent, nullptr, cap, false);
-}
-bool ask(bool (*f)(World&, Object*, Vec3, Vec3, Vec3, SweepHit*), Bench& b, Vec3 end, Vec3 start, Vec3 extent, bool) {
-    return f(b.world, b.object("pawn"), end, start, extent, nullptr);
-}
-std::function<void()> movement_trace(Bench& b, bool walking_cap) {
+std::function<void()> movement_trace(Bench& b, bool wrong) {
     auto world = std::make_shared<AskedWorld>(b);
     set_collision_world(world.get());
-    return [&b, world, walking_cap] {
+    return [&b, world, wrong] {
         world->asked = 0;
-        const float r = b.number("radius"), h = b.number("height");
-        b.loose("ret") = ask(&me_movement_trace_for_blocking, b, vector(b, "end"), vector(b, "start"), {r, r, h}, walking_cap);
+        const Vec3 end = vector(b, "end"), start = vector(b, "start");
+        const bool up = start.x == end.x && start.y == end.y && end.z > start.z;
+        const float r = b.number("radius") * (wrong && up ? .70710678f : 1.f), h = b.number("height");
+        b.loose("ret") = me_movement_trace_for_blocking(b.world, b.object("pawn"), end, start, {r, r, h}, nullptr, true);
     };
 }
-const pcbench::Register trace("trace_for_blocking", [](Bench& b) { return movement_trace(b, true); });
-const pcbench::Register plain("trace_for_blocking_plain", [](Bench& b) { return movement_trace(b, false); });
+const pcbench::Register trace("trace_for_blocking", [](Bench& b) { return movement_trace(b, false); });
+// For the self test: the smaller box that our function once asked on the way up.
+const pcbench::Register narrow("trace_for_blocking~narrow", [](Bench& b) { return movement_trace(b, true); });
 
 const pcbench::Register between("trace_between_actors", [](Bench& b) {
     auto world = std::make_shared<AskedWorld>(b);

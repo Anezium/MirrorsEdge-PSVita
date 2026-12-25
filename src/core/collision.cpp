@@ -69,8 +69,6 @@ bool mover_tree_slow = false;
 bool mover_rows_slow = false;
 bool probe_batch_slow = false;
 bool wide_window_slow = false;
-bool hull_triangles = false;
-bool bsp_triangles = false;
 bool ray_triangles = false;
 #else
 bool pose_slow = std::getenv("ME_POSE_SLOW") != nullptr;
@@ -78,8 +76,6 @@ bool mover_tree_slow = std::getenv("ME_MOVER_TREE_SLOW") != nullptr;
 bool mover_rows_slow = std::getenv("ME_MOVER_ROWS_SLOW") != nullptr;
 bool probe_batch_slow = std::getenv("ME_PROBE_BATCH_SLOW") != nullptr;
 bool wide_window_slow = std::getenv("ME_WIDE_WINDOW_SLOW") != nullptr;
-bool hull_triangles = std::getenv("ME_HULL_TRIANGLES") != nullptr;
-bool bsp_triangles = std::getenv("ME_BSP_TRIANGLES") != nullptr;
 bool ray_triangles = std::getenv("ME_RAY_TRIANGLES") != nullptr;
 #endif
 
@@ -2895,6 +2891,12 @@ PcHullSpace CollisionGeometry::hull_space(const alc3::Instance& in, const Group&
 
 bool CollisionGeometry::has_solids() const { return instanced_ && instanced_->solids; }
 
+bool CollisionGeometry::require_solids(const std::string& level, std::string* error) const {
+    if (has_solids()) return true;
+    if (error) *error = "collision of level " + level + " has no solids (hulls and BSP tree): cook the chapter again";
+    return false;
+}
+
 bool CollisionGeometry::near_tree(const Vec3& lo, const Vec3& hi) const {
     const auto& tree = instanced_->bsp_box;
     return instanced_->solids->leaves && lo.x <= tree.hi.x && tree.lo.x <= hi.x && lo.y <= tree.hi.y && tree.lo.y <= hi.y &&
@@ -2945,12 +2947,12 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
     const bool filter_normal = cull || min_z > -2.0f;
     const SlabDirection slabs(dir);
     // A box meets a hull as a whole, like on the PC (box_hull_check), which grows its boxes by .1.
-    bool by_hull = view.solids && !hull_triangles && !ray && (point || (!any && contact != SweepContact::Clearance && min_z <= -2.f));
+    bool by_hull = view.solids && !ray && (point || (!any && contact != SweepContact::Clearance && min_z <= -2.f));
 #ifdef AMR_TEST_SWITCHES
     if (test_switch::exit_per_triangle) by_hull = false;  // that fault is one of the triangles
 #endif
     // So does a line (ray_hull_check), and the tree of the level answers for its BSP.
-    const bool by_ray = view.solids && ray && !point && !hull_triangles && !ray_triangles && min_z <= -2.f;
+    const bool by_ray = view.solids && ray && !point && !ray_triangles && min_z <= -2.f;
     const Vec3 grown = by_hull ? add(extent, {.1f, .1f, .1f}) : extent;
     auto intersects = [&](const alc3::Box& box) {
         if (contact != SweepContact::Any)
@@ -2964,7 +2966,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         return slab_test(lo, hi, start, slabs, 1.0f, &near) && (collect || near <= best + 4e-6f);
     };
     // The PC asks the tree of a level, not its faces. A query that wants floors only is ours, so it keeps the faces.
-    const bool by_tree = view.solids && !only && !bsp_triangles &&
+    const bool by_tree = view.solids && !only &&
                          (point || by_ray || (!any && !ray && min_z <= -2.f && contact != SweepContact::Clearance));
     const Group* tree = by_tree && view.bsp_group != alc3::kNoGroup ? &level_groups_[view.bsp_group] : nullptr;
     if (tree && point) {

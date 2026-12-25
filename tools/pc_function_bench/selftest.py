@@ -42,16 +42,16 @@ def refused(what, case, *words):
 
 
 # Known results.
-r = run_case(by_name['trace_for_blocking'], layout, image, 4000)
-check('the invented walking cap is red', r.bad > 0, f'{r.bad} of {r.rows} inputs')
+r = run_case(changed('trace_for_blocking', host='trace_for_blocking~narrow'), layout, image, 4000)
+check('a box that is too narrow is red', r.bad > 0, f'{r.bad} of {r.rows} inputs')
 check('red on inputs that the game can give', r.natural_bad > 0, r.natural_bad)
 c = by_name['trace_for_blocking']
 radius = [bench.F('radius', 'f', choices=[bits(30.)]) if f.key == 'radius' else f for f in c.inputs]
-r = run_case(changed('trace_for_blocking', inputs=radius), layout, image, 500)
+r = run_case(changed('trace_for_blocking', host='trace_for_blocking~narrow', inputs=radius), layout, image, 500)
 seen = {(real(a), round(real(b), 3)) for k, _, a, b in r.first[2] if k == 'trace.extent+0'}
 check('her radius of 30: the PC asks 30, ours 21.213', seen == {(30., 21.213)}, seen)
-r = run_case(by_name['trace_for_blocking_plain'], layout, image, 4000)
-check('without the cap, only the choice of contacts is red', set(r.worst) == {'trace.any_contact'}, sorted(r.worst))
+r = run_case(by_name['trace_for_blocking'], layout, image, 4000)
+check('the box of the caller is green', not r.bad and not r.notes, f'{r.bad} of {r.rows} inputs, {sorted(r.worst)}')
 r = run_case(by_name['average_speed'], layout, image, 4000)
 check('average_speed is green, every branch reached', not r.bad and not r.notes and r.reached == r.edges, f'{len(r.reached)}/{len(r.edges)}')
 r = run_case(changed('average_speed', host='average_speed~flip'), layout, image, 4000)
