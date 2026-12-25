@@ -69,6 +69,8 @@ public:
     void place(World& world, Object* component, const Vec3* at, const Rot3* rotation);
     void step(World& world, float dt);
     bool drives(World& world, const Object* actor);
+    // Whether the middle of the body lies in the ground. The library pushes such a body out, here it would fall through.
+    bool sunk(World& world, Object* component);
     // Whether something here moves this actor of physics 10.
     bool moves(World& world, const Object* actor);
     size_t size() const { return bodies_.size(); }

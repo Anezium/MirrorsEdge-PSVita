@@ -223,28 +223,3 @@ TEST(me_campaign_bars_of_the_tunnel_hurt_her) {
     CHECK(worst < 1);
     CHECK(across < 1);
 }
-
-// MEASURE: which of the actors that Kismet dresses collide, in every level that has some.
-TEST(me_debug_swaps) {
-    for (const char* level : {"Boat_Cont_LW", "Boat_End_LW", "Convoy_Chase_Spt", "Convoy_Conv_Lw", "Convoy_Mall_Lw", "Cranes_Plaza_LW", "Cranes_Puzz_LW", "Cranes_Roof_LW", "Edge_Pt1_Spt", "Edge_Pt2_Lw", "Escape_Plaza_LW", "Escape_R1_LW", "Factory_Pursu_LW", "Mall_HW_Bac", "Mall_MallExterior", "Mall_R1-R2_Bac", "Mall_R2_Bac", "Stormdrain_All_SPT", "Stormdrain_Roof_LW", "Subway_MoPu_LW", "Subway_NxtPlat_Spt", "Subway_Roof_LW", "Subway_Roof_Spt", "Subway_Train_Spt", "Tutorial_LW"}) {
-        const auto folder = packages_with(level);
-        if (folder.empty()) { std::printf("    %s: no package\n", level); continue; }
-        Map map(level, std::getenv("ME_SP01_DATA"), folder);
-        auto& w = *map.world;
-        instance_me_meshes(w);
-        me::MeshChoices choices;
-        for (size_t i = 0; i < map.rt.linker.packages().size(); ++i)
-            if (map.rt.linker.packages()[i]->name() == level) me::add_mesh_choices(map.rt.linker.package_exports(i), choices);
-        int actor_on = 0, both = 0;
-        for (const auto& [a, meshes] : choices) {
-            auto* actor = const_cast<Object*>(a);
-            auto* part = w.get_object(actor, "StaticMeshComponent");
-            const bool on = w.get_bool(actor, "bCollideActors"), too = part && w.get_bool(part, "CollideActors");
-            actor_on += on;
-            both += on && too;
-            if (on && too) std::printf("      %s %zu meshes, blocks %d\n", actor->path().c_str(), meshes.size(), w.get_bool(actor, "bBlockActors"));
-        }
-        std::printf("    %s: %zu dressed, %d actors collide, %d with their component\n", level, choices.size(), actor_on, both);
-    }
-    CHECK(true);
-}
