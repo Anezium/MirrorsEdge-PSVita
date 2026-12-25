@@ -56,7 +56,8 @@ compares 4000 spheres with the definition of a mirror. All files compile for the
 **Cost (counted on the host, the same seven pictures).** 480 by 272: 257 to 285 draws, 69,715 to 74,196 triangles.
 640 by 368: 273 to 306 draws, 74,721 to 80,197 triangles. The scene itself has 273 to 605 draws and 75,000 to 174,000
 triangles there. The surface covers 40 to 99 % of the screen. The list holds 196,608 indices; the most seen is 140,745.
-Computed on the GPU, not measured: +5.4 ms and +7.5 ms while the mirror shows. That is why the flag is off.
+Computed on the GPU, not measured: +5.4 ms and +7.5 ms while the mirror shows. The processor cost (the walk of the
+clusters, the draws, the poses of who is seen only in the mirror) is not measured. That is why the flag is off.
 
 ## Limits and reuse
 - What the mirror adds is about 1.6 times as bright as on the PC (the PC has .60 to .63 of it, the same in all channels
