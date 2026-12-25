@@ -29,7 +29,7 @@ class SceneTest(unittest.TestCase):
             return gpu_scenes.read(path)
 
     def test_work_of_each_scene(self):
-        self.assertEqual((gpu_scenes.FRAME.size, gpu_scenes.OLDER.size), (192, 168))
+        self.assertEqual((gpu_scenes.FRAME.size, gpu_scenes.BEFORE.size, gpu_scenes.OLDER.size), (208, 192, 168))
         self.assertEqual(gpu_scenes.HEADER.size, 640)
         # id, submit, vertex, fragment. The vertices of the last scene end after the haze: they are no work of its pixels.
         one = frame(7, [(0, 9000, 4000, 20000), (1, 9100, 20000, 23000), (2, 9500, 24000, 25000)], 0b101 << 16 | 0b101)

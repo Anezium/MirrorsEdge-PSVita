@@ -34,6 +34,8 @@ struct ParticleLifeConfig {
     bool strict = false;        // throw when an UNCLASSIFIED template activates
     uint32_t seed = 0x41505431u;
     bool visual = false;
+    // The picture side takes the level of detail of an automatic effect from its distance. The game side stays at level 0.
+    bool level_by_distance = false;
 };
 
 // Read a template at once and look at the clock after 16 objects, as before, not after each emitter:
@@ -81,8 +83,9 @@ public:
     void set_particles_lighting(Object* breakable, Object* emitter);
 
     // Engine hooks.
+    // `offset`: where it hangs from the socket or bone.
     void attached(Object* component, Object* owner, Object* mesh = nullptr,
-                  Name socket = {});
+                  Name socket = {}, const particles::VisualPose& offset = {});
     bool visuals_enabled() const { return config_.visual; }
     void anim_trail(Object* notify, Object* node, Object* owner, Object* mesh,
                     float start, float from, float to);
@@ -110,6 +113,10 @@ public:
         out.clear();
         out.swap(visual_commands_);
     }
+    // The pictures of the effects of this world. It belongs to the thread that draws, the commands go to it.
+    particles::VisualSimulator& pictures();
+    // The files of the pictures that the templates read until now can show, each once.
+    std::vector<std::string> picture_files() const;
     uint64_t events() const { return events_; }
 
     // The tape view of a template: APT1 when the cook is loaded, else the
@@ -190,6 +197,7 @@ private:
     std::unique_ptr<Programs> programs_;
     std::vector<Object*> pools_;
     std::vector<particles::VisualCommand> visual_commands_;
+    std::unique_ptr<particles::VisualSimulator> pictures_;
     float visual_world_dilation_ = 1;
     uint64_t activations_ = 0;
     uint32_t pool_created_ = 0;

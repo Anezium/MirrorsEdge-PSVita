@@ -1,3 +1,4 @@
+#include "core/me_force_field.h"
 #include "core/particle_cylinder.h"
 #include "core/particle_visual.h"
 #include "vita/skin_workers.h"
@@ -79,6 +80,68 @@ VisualSimulator::Sample sample(VisualSimulator& sim, unsigned id = 1, size_t slo
     return p;
 }
 } // namespace
+
+// A sprite that nobody can see costs the console the same as any other. MEASURED prices: rule-particle-unseen-is-left-out.md.
+TEST(particle_visual_what_nobody_can_see_is_not_drawn) {
+    const auto drawn = [](float alpha, float light, bool add, float size, bool all) {
+        auto p = effect();
+        auto& l = p->slots[0].lods[0];
+        l.modules = {op(Kind::Lifetime,scalar(2)),op(Kind::Color,vector(light,light,light),scalar(alpha)),
+                     op(Kind::Size,vector(size,size,size))};
+        auto look = std::make_shared<Look>();
+        look->add = add;
+        look->picture = {1,1,1};
+        l.visual->material.look = std::move(look);
+        VisualSimulator s;
+        s.advance({start(p),step()});
+        VisualView view;
+        view.camera.origin = {-500,0,0};
+        VisualFrame frame;
+        draw_unseen = all;
+        s.build(view,frame);
+        draw_unseen = false;
+        CHECK_EQ(frame.unseen,frame.vertices.empty() ? 1u : 0u);
+        CHECK((frame.pixels > 0) == !frame.vertices.empty());
+        return !frame.vertices.empty();
+    };
+    CHECK(drawn(.02f,1,false,40,false));
+    CHECK(!drawn(.005f,1,false,40,false));  // changes a colour by 1.3 of 255
+    CHECK(drawn(.005f,1,false,40,true));
+    CHECK(drawn(.005f,20,false,40,false));  // so bright that it shows
+    CHECK(!drawn(1,1,false,.2f,false));     // smaller than half a pixel
+    CHECK(drawn(1,1,false,4,false));
+    CHECK(!drawn(1,0,true,40,false));       // light of nothing, added
+    CHECK(drawn(1,0,false,40,false));       // black smoke
+}
+
+// Value 1 of particles.flag: smoke that fills the picture costs the console too much at full size, sparks and flashes do not.
+TEST(particle_visual_large_smoke_thins_out_and_light_stays) {
+    const auto alpha = [](float size, bool add, float limit) {
+        auto p = effect();
+        auto& l = p->slots[0].lods[0];
+        l.modules = {op(Kind::Lifetime,scalar(2)),op(Kind::Color,vector(1,1,1),scalar(1)),op(Kind::Size,vector(size,size,size))};
+        auto look = std::make_shared<Look>();
+        look->add = add;
+        look->picture = {1,1,1};
+        l.visual->material.look = std::move(look);
+        VisualSimulator s;
+        s.advance({start(p),step()});
+        VisualView view;  // the picture is 1,080 units high at the distance of the sprite
+        view.camera.origin = {-500,0,0};
+        VisualFrame frame;
+        cover_limit = limit;
+        s.build(view,frame);
+        cover_limit = 0;
+        CHECK_EQ(frame.too_large,frame.vertices.empty() ? 1u : 0u);
+        return frame.vertices.empty() ? 0 : int(frame.vertices[0].rgba[3]);
+    };
+    CHECK_EQ(alpha(800,false,0),255);     // 2: all is drawn
+    CHECK_EQ(alpha(800,false,.25f),0);
+    CHECK_EQ(alpha(100,false,.25f),255);  // under half the limit nothing changes
+    CHECK_EQ(alpha(270,false,.25f),0);
+    CHECK_NEAR(alpha(202.5f,false,.25f),128,1);
+    CHECK_EQ(alpha(800,true,.25f),255);   // added light
+}
 
 // Independent fixtures for Required and Spawn. Two-loop delay, fractional
 // rates, a burst CountLow endpoint, local-space transform and disabled LOD.
@@ -168,6 +231,25 @@ TEST(particle_visual_primitive_and_emitter_location) {
     const auto c = sample(s,1,2);
     CHECK_NEAR(c.position.y,7.5,1e-5);
     CHECK_NEAR(c.position.z,0,1e-5);
+}
+
+// PC 0x00d71e80: in turn, from the second particle of the source on.
+TEST(particle_visual_emitter_location_in_turn_starts_at_the_second) {
+    auto p = effect(3);
+    auto sphere = op(Kind::Sphere,vector(0,0,0),scalar(30),scalar(0));
+    sphere.axes = 63;
+    p->slots[0].lods[0].modules.push_back(sphere);
+    p->slots.push_back(effect(3)->slots[0]);
+    auto sibling = op(Kind::Sibling,{});
+    sibling.mode = 1;
+    sibling.visual = std::make_shared<VisualModule>();
+    sibling.visual->source_key = "source";
+    p->slots[1].visual_name = "destination";
+    p->slots[1].lods[0].modules.push_back(sibling);
+    VisualSimulator s;
+    s.advance({start(p),step()});
+    CHECK(std::fabs(sample(s,1,0,0).position.x-sample(s,1,0,1).position.x) > .01f);
+    for (size_t i = 0; i < 3; ++i) CHECK_NEAR(sample(s,1,1,i).position.x,sample(s,1,0,(i+1)%3).position.x,1e-4);
 }
 
 // PC 0x00d6b830: a direction is drawn once. In the corners of the square, 1 - pi/4 of them, it is longer than one, and the
@@ -677,6 +759,13 @@ TEST(particle_visual_scaled_socket_attachment) {
     CHECK_NEAR(attached.axes[0].z,1,1e-5);
     CHECK_NEAR(attached.axes[1].x,-1,1e-5);
     CHECK_NEAR(attached.axes[2].y,-1,1e-5);
+    // A bone attachment with a scale of its own: it stretches the offset of the component and the component.
+    VisualPose wide = socket;
+    wide.scale = {5,1,1};
+    const auto stretched = visual_socket_attachment(mesh,wide,relative,ordinary,false,false,false);
+    CHECK_NEAR(stretched.origin.z,300+4*(3+5),1e-4);
+    CHECK_NEAR(stretched.scale.x,attached.scale.x*5,1e-4);
+    CHECK_NEAR(stretched.scale.y,attached.scale.y,1e-4);
     auto p = effect();
     auto& lod = p->slots[0].lods[0];
     lod.visual->sprite = false;
@@ -706,6 +795,22 @@ TEST(particle_visual_a_helper_is_not_drawn) {
         s.build({},frame);
         CHECK_EQ(s.stats().live,1u);
         CHECK_EQ(frame.vertices.size(),mode ? 0u : 4u);
+    }
+}
+// ParticleModuleSubUVDirect names a part without a size: the PC stretches one texel over the sprite (0x00d8b8bb). Without
+// a picture made of pieces it does not use that part at all.
+TEST(particle_visual_a_part_without_size_is_not_drawn) {
+    for (unsigned with = 0; with < 4; ++with) {
+        auto p = effect();
+        auto& v = *p->slots[0].lods[0].visual;
+        v.no_part = with&1; v.subuv = with&2 ? 3 : 0;
+        v.columns = v.rows = 4;
+        VisualSimulator s;
+        s.advance({start(p),step()});
+        VisualFrame frame;
+        s.build({},frame);
+        CHECK_EQ(s.stats().live,1u);
+        CHECK_EQ(frame.vertices.size(),with == 3 ? 0u : 4u);
     }
 }
 // A sprite of 4 by 8 on an axis, whatever the camera does. First corner: u 0, v 0. Last: u 1, v 1.
@@ -771,4 +876,161 @@ TEST(particle_visual_a_sprite_turns_clockwise) {
     CHECK_NEAR(frame.vertices[0].position.z,2,1e-5);
     CHECK_NEAR(frame.vertices[1].position.y,2,1e-5);
     CHECK_NEAR(frame.vertices[1].position.z,-2,1e-5);
+}
+// PC: birth 00d6c550, update 00d6c590. Both multiply the turning speed alone by the curve at the relative
+// time, and the tick puts the speed of the birth back first (01095460), so the curve never piles up.
+TEST(particle_visual_rotation_rate_over_life) {
+    const auto p = effect();
+    auto& mods = p->slots[0].lods[0].modules;
+    mods.push_back(op(Kind::RotationRate,scalar(1)));
+    mods.push_back(op(Kind::RotationRateLife,table(1,0)));
+    VisualSimulator s;
+    s.advance({start(p),step()});  // two seconds of life, a quarter of a second old
+    CHECK_NEAR(sample(s).rotation_rate,.875*6.28318531,1e-5);
+    CHECK_NEAR(sample(s).rotation,.25*.875*6.28318531,1e-5);
+    s.advance({step()});
+    CHECK_NEAR(sample(s).rotation_rate,.75*6.28318531,1e-5);
+    CHECK_NEAR(sample(s).rotation,.25*(.875+.75)*6.28318531,1e-5);
+}
+
+// Smoke, steam and flying paper. The numbers follow the rule that the tapes of the PC gave (test_particle_tape.cpp).
+TEST(particle_visual_a_fluid_moves_in_short_steps) {
+    const auto place_after = [](int ticks, float dt, float* relative) {
+        auto p = effect();
+        auto& l = p->slots[0].lods[0];
+        l.local = false;
+        l.fluid = Fluid{{0,0,-25},.25f};
+        l.modules.push_back(op(Kind::Velocity,vector(10,0,100)));
+        VisualSimulator sim;
+        sim.advance({start(p)});
+        for (int i = 0; i < ticks; ++i) sim.advance({step(dt)});
+        const auto s = sample(sim);
+        *relative = s.relative;
+        return s.position;
+    };
+    float relative = 0;
+    Vec3 at = place_after(1,1/30.f,&relative);
+    CHECK_NEAR(at.x,40,1e-4); CHECK_NEAR(at.z,0,1e-4);  // it does not move in the tick of its birth
+    CHECK_NEAR(relative,.01,1e-6);                      // .02 s of 2 s
+    at = place_after(5,1/30.f,&relative);
+    CHECK_NEAR(at.x,40.79402,1e-3); CHECK_NEAR(at.z,7.88077,1e-3);
+    CHECK_NEAR(relative,.05,1e-6);
+    at = place_after(9,1/60.f,&relative);               // a tick shorter than .02 s is used whole
+    CHECK_NEAR(relative,.075,1e-6);
+    CHECK(at.z > 12);
+    fluid_clock_off = fluid_move_off = true;
+    at = place_after(5,1/30.f,&relative);
+    fluid_clock_off = fluid_move_off = false;
+    CHECK_NEAR(at.z,100*5/30.,1e-3); CHECK_NEAR(relative,5/60.,1e-6);
+}
+
+// The strength is read in the program of the PC, no tape has a funnel. A field that is not meant for particles does nothing.
+TEST(particle_visual_a_funnel_pushes_what_a_fluid_moves) {
+    const auto speed_after = [](bool fluid, bool particles, float x) {
+        auto p = effect();
+        auto& l = p->slots[0].lods[0];
+        l.local = false;
+        if (fluid) l.fluid = Fluid{{0,0,0},0};
+        MeForceField f;
+        f.particles = particles;
+        f.cylinder.base = {x,0,-100}, f.cylinder.axis = {0,0,200};
+        f.cylinder.radius = f.cylinder.top_radius = 50, f.cylinder.lift = 6;
+        f.low = {x-50,-50,-100}, f.high = {x+50,50,100};
+        VisualSimulator sim;
+        sim.pushed_by({f});
+        sim.advance({start(p)});
+        for (int i = 0; i < 3; ++i) sim.advance({step(1/30.f)});
+        return sample(sim).velocity.z;
+    };
+    CHECK_NEAR(speed_after(true,true,40),2*6*50*.02,1e-3);  // two steps, the first tick only gives birth
+    CHECK_NEAR(speed_after(true,true,200),0,1e-6);
+    CHECK_NEAR(speed_after(true,false,40),0,1e-6);
+    CHECK_NEAR(speed_after(false,true,40),0,1e-6);
+}
+
+// PC 0x00de2460 with 0x00d75d30: each axis has its range and its mode. Nobody sets it: the constant. A number of that name
+// stands for the three axes.
+TEST(particle_visual_a_vector_parameter_steers_each_axis) {
+    Distribution d;
+    d.vector = true;
+    d.source = Distribution::Source::Parameter;
+    d.parameter_key = "wind";
+    d.a = {1,2,3};
+    auto range = std::make_shared<Distribution::VectorRange>();
+    range->input_min = {0,0,0};
+    range->input_max = {10,10,10};
+    range->output_min = {100,0,0};
+    range->output_max = {200,50,1};
+    range->mode = {0,1,2};  // as it is, without its sign, straight
+    d.range = range;
+    Random rng;
+    std::vector<VisualParameter> set;
+    const Parameters params{nullptr,&set};
+    const auto near = [](Vec3 a, Vec3 b) { CHECK_NEAR(a.x,b.x,1e-5); CHECK_NEAR(a.y,b.y,1e-5); CHECK_NEAR(a.z,b.z,1e-5); };
+    near(d.value(0,rng,params),{110,10,3});
+    VisualParameter one;
+    one.key = "wind", one.type = 1, one.scalar = 5;
+    set.push_back(one);
+    near(d.value(0,rng,params),{150,25,5});
+    VisualParameter wind;
+    wind.key = "wind", wind.type = 2, wind.vector = {-4,-4,-4};
+    set.push_back(wind);
+    near(d.value(0,rng,params),{100,20,-4});
+    CHECK_EQ(rng.seed,0u);
+}
+
+// The PC does not draw an effect whose owner is hidden. Its clock goes on, so it is full again at once when it is shown.
+TEST(particle_visual_a_hidden_effect_comes_back_full) {
+    auto p = effect(1);
+    auto& l = p->slots[0].lods[0];
+    l.rate = scalar(20);
+    l.modules.push_back(op(Kind::Lifetime,scalar(1)));
+    VisualSimulator s;
+    s.advance({start(p)});
+    for (int i = 0; i < 8; ++i) s.advance({step()});
+    const auto full = s.stats().live;
+    CHECK(full > 10u);
+    auto show = command(VisualAction::Show);
+    show.shown = false;
+    s.advance({show,step()});
+    CHECK_EQ(s.stats().away,1u);
+    for (int i = 0; i < 40; ++i) s.advance({step()});
+    CHECK_EQ(s.stats().away,1u);
+    show.shown = true;
+    s.advance({show,step()});
+    CHECK_EQ(s.stats().away,0u);
+    CHECK(s.stats().live+8 > full && s.stats().live < full+8);
+}
+
+// PC 0x00d70400: a particle beside the line turns about it, more so near it. PC 0x00d75030: the game gives the colour.
+TEST(particle_visual_a_line_turns_and_the_game_gives_the_colour) {
+    auto p = effect();
+    auto& l = p->slots[0].lods[0];
+    auto line = op(Kind::AttractorLine,vector(0,0,0),scalar(10),scalar(2));
+    line.value.b = {0,0,100};
+    l.modules.push_back(op(Kind::Location,vector(5,0,50)));
+    l.modules.push_back(line);
+    auto colour = op(Kind::ColorParameter,vector(.5f,.25f,1),scalar(.75f));
+    colour.visual = std::make_shared<VisualModule>();
+    colour.visual->source_key = "tint";
+    l.modules.push_back(colour);
+    VisualSimulator s;
+    auto still = step();
+    still.pose.origin = {};
+    s.advance({start(p),still});
+    auto a = sample(s);
+    CHECK_NEAR(a.velocity.y,-5*100*2*.25,1e-3);  // away x line, times the strength and the step
+    CHECK_NEAR(a.velocity.x,0,1e-6);
+    CHECK_NEAR(a.color.y,.25,1e-6);
+    CHECK_NEAR(a.alpha,.75,1e-6);
+    auto given = command(VisualAction::Parameters,1,2);
+    VisualParameter tint;
+    tint.key = "tint", tint.type = 3, tint.color = 0x80ff0040u;
+    given.parameters.push_back(tint);
+    s.advance({start(p,1,2),given,step(.25f,1,2)});
+    a = sample(s);
+    CHECK_NEAR(a.color.x,.9965,1e-3);
+    CHECK_NEAR(a.color.y,0,1e-6);
+    CHECK_NEAR(a.color.z,.2501,1e-3);
+    CHECK_NEAR(a.alpha,.5002,1e-3);
 }
