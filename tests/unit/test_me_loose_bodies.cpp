@@ -1,0 +1,291 @@
+// Loose props of the levels: who gets a body, what wakes it, what it says when it touches, and what it costs asleep.
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <functional>
+
+#include "core/animtree.h"
+#include "core/me_rigid_body.h"
+#include "core/movement.h"
+#include "core/particle_source.h"
+#include "me_one_map.h"
+#include "test.h"
+
+using namespace amr;
+
+namespace {
+
+constexpr float kTick = 1.f / 30;
+
+// A level alone, with a wide floor where the test wants one.
+struct Loose {
+    MeNativeState state;
+    Map map;
+    World& w = *map.world;
+    MeRigidBodies& bodies = state.rigid_bodies;
+    GeometryCollisionWorld ground;
+    CollisionWorld* before = collision_world();
+
+    explicit Loose(const std::string& name) : map(name, std::getenv("ME_SP01_DATA"), std::getenv("ME_CAMPAIGN_PLAIN")) {
+        map.rt.vm->me_state = &state;
+        set_collision_world(&ground);
+    }
+    ~Loose() {
+        map.rt.vm->me_state = nullptr;
+        set_collision_world(before);
+    }
+
+    void floor(Vec3 under) {
+        ground.geometry.add_box({under.x, under.y, under.z - 50}, {4000, 4000, 50});
+        ground.geometry.finalize();
+    }
+    Object* find(const std::string& path) {
+        for (auto* o : w.linker().objects())
+            if (o && o->path() == path) return o;
+        return nullptr;
+    }
+    Object* placed(const char* level, const char* name) { return find(std::string(level) + ".TheWorld.PersistentLevel." + name); }
+    Object* part(Object* prop) { return w.get_object(prop, w.prop_of(prop, "StaticMeshComponent") ? "StaticMeshComponent" : "SkeletalMeshComponent"); }
+    void call(Object* on, const char* what, const std::function<void(const std::string&, uint8_t*)>& fill = {}) {
+        CHECK(w.event_parms(on, what, [&](Function* fn, uint8_t* args) {
+            if (fill) for (auto* p : fn->own_props) if (p->prop_flags & CPF_Parm) fill(names().str(p->name), args + p->offset);
+        }));
+    }
+    float speed(Object* component) {
+        const auto* body = bodies.find(component);
+        return body ? std::sqrt(body->velocity.x * body->velocity.x + body->velocity.y * body->velocity.y + body->velocity.z * body->velocity.z) : 0;
+    }
+};
+
+bool has(const char* level) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    if (data && plain && std::filesystem::exists(std::string(plain) + "/" + level + ".upk")) return true;
+    amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN with %s", level);
+    return false;
+}
+
+}  // namespace
+
+// The loose door of the office. It has no body until something asks. Awake it falls and comes to rest, and then the scene
+// has nothing left to walk and sends no ray.
+TEST(me_loose_prop_asleep_costs_nothing) {
+    if (!has("Escape_Off")) return;
+    Loose game("Escape_Off");
+    auto& w = game.w;
+    auto* door = game.placed("Escape_Off", "KActor_4");
+    CHECK(door != nullptr);
+    if (!door) return;
+    auto* part = game.part(door);
+    const Vec3 stood = w.get_vec(door, "Location");
+    game.floor({stood.x, stood.y, stood.z - 120});
+    CHECK_EQ(int(w.get_byte(door, "Physics")), 10);
+    w.set_vec(door, "InitialLocation", stood);  // what its PostBeginPlay keeps
+    w.set_rot(door, "InitialRotation", w.get_rot(door, "Rotation"));
+    CHECK_EQ(game.bodies.size(), size_t(0));
+    game.bodies.step(w, kTick);
+    CHECK_EQ(w.get_vec(door, "Location").z, stood.z);
+    game.call(part, "WakeRigidBody");
+    CHECK_EQ(game.bodies.awake(), size_t(1));
+    int ticks = 0;
+    for (; ticks < 600 && game.bodies.awake(); ++ticks) game.bodies.step(w, kTick);
+    const Vec3 lies = w.get_vec(door, "Location"), rests = w.get_vec(door, "Velocity");
+    std::printf("    rests after %d ticks, %.1f lower\n", ticks, double(stood.z - lies.z));
+    CHECK(ticks > 5 && ticks < 600);
+    CHECK(lies.z < stood.z - 20);
+    CHECK(rests.x == 0 && rests.y == 0 && rests.z == 0);
+    CHECK_EQ(game.bodies.size(), size_t(1));
+    game.bodies.step(w, kTick);
+    CHECK_EQ(game.bodies.rays(), size_t(0));
+    CHECK_EQ(game.bodies.awake(), size_t(0));
+    // A checkpoint puts it back exactly where the level has it, asleep.
+    const Rot3 first = w.get_rot(door, "InitialRotation");
+    game.call(door, "Reset");
+    for (int i = 0; i < 3; ++i) game.bodies.step(w, kTick);
+    const Rot3 back = w.get_rot(door, "Rotation");
+    CHECK_EQ(w.get_vec(door, "Location").z, stood.z);
+    CHECK(back.pitch == first.pitch && back.yaw == first.yaw && back.roll == first.roll);
+    CHECK_EQ(game.bodies.awake(), size_t(0));
+    // A blow wakes it again, a new kind of movement takes its body away.
+    game.call(part, "AddImpulse", [](const std::string& name, uint8_t* at) {
+        const Vec3 up{0, 0, 90000};
+        if (name == "Impulse") std::memcpy(at, &up, sizeof up);
+    });
+    CHECK_EQ(game.bodies.awake(), size_t(1));
+    game.bodies.step(w, kTick);
+    CHECK(w.get_vec(door, "Location").z > stood.z);
+    actor_set_physics(w, door, 0);
+    CHECK_EQ(game.bodies.size(), size_t(0));
+    const Vec3 left = w.get_vec(door, "Location");
+    for (int i = 0; i < 5; ++i) game.bodies.step(w, kTick);
+    CHECK_EQ(w.get_vec(door, "Location").z, left.z);
+    CHECK_EQ(game.bodies.awake(), size_t(0));
+}
+
+// AddRadialImpulse (0x00d44fb0): a change of speed is the same for every body, a push is divided by its mass.
+TEST(me_loose_prop_a_blast_asks_the_mass) {
+    if (!has("Escape_Off")) return;
+    Loose game("Escape_Off");
+    auto& w = game.w;
+    auto* door = game.placed("Escape_Off", "KActor_4");
+    CHECK(door != nullptr);
+    if (!door) return;
+    auto* part = game.part(door);
+    const Vec3 at = w.get_vec(door, "Location");
+    const auto blast = [&](bool speed, float reach) {
+        game.bodies.remove(door);
+        game.call(part, "AddRadialImpulse", [&](const std::string& name, uint8_t* to) {
+            const Vec3 origin{at.x - 100, at.y, at.z};
+            const float much = 500;
+            if (name == "Origin") std::memcpy(to, &origin, sizeof origin);
+            if (name == "Radius") std::memcpy(to, &reach, sizeof reach);
+            if (name == "Strength") std::memcpy(to, &much, sizeof much);
+            if (name == "bVelChange") { const uint32_t yes = speed; std::memcpy(to, &yes, sizeof yes); }
+        });
+        return game.speed(part);
+    };
+    const float speed = blast(true, 1000), push = blast(false, 1000);
+    const auto* body = game.bodies.find(part);
+    CHECK(body != nullptr);
+    if (!body) return;
+    std::printf("    speed %.4f, pushed %.4f, mass %.3f\n", double(speed), double(push), double(body->mass));
+    CHECK_NEAR(speed, 10.f, .001f);  // 500 units a second in metres
+    CHECK_NEAR(push * body->mass, speed, .001f);
+    CHECK(body->mass > 1.01f || body->mass < .99f);
+    CHECK_EQ(game.bodies.awake(), size_t(1));
+    CHECK_EQ(blast(true, 10), 0.f);  // out of reach: it sleeps on
+    CHECK_EQ(game.bodies.awake(), size_t(0));
+}
+
+// What the first touch of the falling door does. 0x00ea6840 and 0x00ea4670: the level hears a contact that closes faster than
+// the event asks. 0x00ea8a10: its material wants a hit of .4 to be heard, and .2 seconds between two.
+TEST(me_loose_prop_tells_its_level_how_fast_it_hits) {
+    if (!has("Escape_Off")) return;
+    CHECK(!me_script_hears(0, 1e6f) && !me_script_hears(100, 99.99f) && me_script_hears(100, 100));
+    for (const bool deaf : {false, true}) {
+        Loose game("Escape_Off");
+        auto& w = game.w;
+        std::string why;
+        CHECK(w.kismet()->initialize({"Escape_Off"}, &why));
+        auto* door = game.placed("Escape_Off", "KActor_4");
+        const auto* kind = w.linker().find_class("Engine.SeqEvent_RigidBodyCollision");
+        Object* event = nullptr;
+        for (auto* o : w.linker().objects())
+            if (o && o->props && kind && o->is_a(kind) && w.get_object(o, "Originator") == door) event = o;
+        CHECK(door && event);
+        if (!door || !event) return;
+        w.begin_play();
+        int32_t often = 0;  // the event of this door is spent after one hit
+        std::memcpy(event->props + w.prop_of(event, "MaxTriggerCount")->offset, &often, 4);
+        auto* part = game.part(door);
+        CHECK(w.get_bool(part, "bNotifyRigidBodyCollision"));
+        if (deaf) w.set_float(event, "MinCollisionVelocity", 5000);
+        const Vec3 stood = w.get_vec(door, "Location");
+        game.floor({stood.x, stood.y, stood.z - 200});
+        const auto told = [&] {
+            int32_t count = 0;
+            std::memcpy(&count, event->props + w.prop_of(event, "TriggerCount")->offset, 4);
+            return count;
+        };
+        w.set_float(door, "LastImpactTime", -1);
+        game.call(part, "WakeRigidBody");
+        int ticks = 0, before = 0;
+        for (; ticks < 60 && w.get_float(door, "LastImpactTime") == -1.f; ++ticks) {
+            before = told();
+            game.bodies.step(w, kTick);
+        }
+        std::printf("    touches in tick %d, level told %d\n", ticks, int(told()));
+        CHECK(ticks > 5 && ticks < 60);
+        CHECK_EQ(before, 0);                      // not while it falls
+        CHECK_EQ(told() > 0, !deaf);
+        CHECK_EQ(w.get_float(door, "LastImpactTime"), float(w.time()));
+        const int heard = told();  // more than the event asks, not as much
+        w.set_float(event, "MinCollisionVelocity", 200);
+        w.kismet()->notify_rigid_collision(door, nullptr, 200, stood);
+        CHECK_EQ(told(), heard);
+        w.kismet()->notify_rigid_collision(door, nullptr, 200.01f, stood);
+        CHECK_EQ(told(), heard + 1);
+    }
+}
+
+// A prop on a joint would fall, for joints are not simulated: the hook of the crane stays, the box beside it moves.
+TEST(me_loose_prop_on_a_joint_stays) {
+    if (!has("Cranes_Plaza_Spt")) return;
+    Loose game("Cranes_Plaza_Spt");
+    auto& w = game.w;
+    int held = 0, loose = 0;
+    const auto *props = w.linker().find_class("Engine.KActor"), *joints = w.linker().find_class("Engine.RB_ConstraintActor");
+    size_t cursor = 0;
+    while (auto* prop = w.next_actor_of_class(props, &cursor)) {
+        if (w.get_byte(prop, "Physics") != 10) continue;
+        bool joined = false;
+        size_t next = 0;
+        while (auto* joint = w.next_actor_of_class(joints, &next)) joined |= w.get_object(joint, "ConstraintActor1") == prop || w.get_object(joint, "ConstraintActor2") == prop;
+        const Vec3 at = w.get_vec(prop, "Location");
+        game.call(game.part(prop), "WakeRigidBody");
+        for (int i = 0; i < 5; ++i) game.bodies.step(w, kTick);
+        CHECK_EQ(w.get_vec(prop, "Location").z == at.z, joined);
+        ++(joined ? held : loose);
+    }
+    std::printf("    %d on a joint, %d loose\n", held, loose);
+    CHECK(held > 0 && loose > 0);
+}
+
+// ActorFactoryPhysicsAsset, 0x00ee2390: the level throws a second dead rat (Stormdrain_StdP_Spt, after the sound of a trigger).
+TEST(me_loose_prop_a_factory_throws_a_rat) {
+    if (!has("Stormdrain_StdP_Spt")) return;
+    Loose game("Stormdrain_StdP_Spt");
+    auto& w = game.w;
+    std::string why;
+    CHECK(w.kismet()->initialize({"Stormdrain_StdP_Spt"}, &why));
+    Object *op = nullptr, *factory = nullptr;
+    const auto* kind = w.linker().find_class("Engine.ActorFactoryPhysicsAsset");
+    for (auto* o : w.linker().objects()) {
+        if (!o || !o->props || !o->cls || o->cls->path() != "Engine.SeqAct_ActorFactory") continue;
+        if (auto* f = w.get_object(o, "Factory"); f && kind && f->is_a(kind)) op = o, factory = f;
+    }
+    CHECK(op && factory);
+    if (!op || !factory) return;
+    const auto* assets = w.linker().find_class("Engine.KAsset");
+    const auto rats = [&] {
+        std::vector<Object*> out;
+        size_t cursor = 0;
+        while (auto* a = w.next_actor_of_class(assets, &cursor))
+            if (w.get_object(game.part(a), "PhysicsAsset") == w.get_object(factory, "PhysicsAsset")) out.push_back(a);
+        return out;
+    };
+    const auto old = rats();
+    const Vec3 start{2141.4f, -21318.5f, -5352.f};
+    game.floor({start.x, start.y, start.z - 60});
+    CHECK(w.kismet()->activate_input(op, 0));
+    Object* rat = nullptr;
+    for (int i = 0; i < 30 && !rat; ++i) {
+        w.kismet()->tick(kTick);
+        for (auto* a : rats())
+            if (std::find(old.begin(), old.end(), a) == old.end()) rat = a;
+    }
+    CHECK(rat != nullptr);
+    if (!rat) return;
+    auto* part = game.part(rat);
+    const Vec3 at = w.get_vec(rat, "Location"), speed = w.get_vec(rat, "Velocity");
+    std::printf("    %s at %.1f %.1f %.1f, speed %.0f %.0f %.0f\n", rat->cls->path().c_str(), double(at.x), double(at.y), double(at.z), double(speed.x), double(speed.y), double(speed.z));
+    CHECK_NEAR(at.x, start.x, 1.f);
+    CHECK_NEAR(at.y, start.y, 1.f);
+    CHECK_NEAR(at.z, start.z, 1.f);
+    CHECK(speed.x == 400.f && speed.y == -100.f && speed.z == -200.f);
+    CHECK(w.get_object(part, "SkeletalMesh") == w.get_object(factory, "SkeletalMesh") && w.get_object(part, "SkeletalMesh"));
+    CHECK(w.get_object(rat, "ReplicatedMesh") == w.get_object(factory, "SkeletalMesh"));
+    CHECK(!w.get_bool(rat, "bDamageAppliesImpulse"));
+    CHECK_EQ(game.bodies.awake(), size_t(1));
+    game.bodies.step(w, kTick);
+    const Vec3 next = w.get_vec(rat, "Location");
+    CHECK_NEAR(next.x - at.x, 400 * kTick, .5f);
+    CHECK_NEAR(next.y - at.y, -100 * kTick, .5f);
+    int ticks = 1;
+    for (; ticks < 600 && game.bodies.awake(); ++ticks) game.bodies.step(w, kTick);
+    const Vec3 lies = w.get_vec(rat, "Location");
+    std::printf("    rests after %d ticks at %.1f %.1f %.1f\n", ticks, double(lies.x), double(lies.y), double(lies.z));
+    CHECK(ticks < 600);
+    CHECK(lies.x > at.x + 20);
+    CHECK(lies.z > start.z - 75 && lies.z < start.z);
+}
