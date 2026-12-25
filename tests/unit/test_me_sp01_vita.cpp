@@ -13525,8 +13525,8 @@ TEST(me_flight_the_loose_door_of_the_office_leaves_no_wall_behind) {
                     double(lies.x), double(lies.y), double(lies.z), w.get_bool(door, "bCollideActors"));
         return at;
     };
-    // The line of her walk through the middle of the leaf, asked of the level alone. The place of the door is its hinge, so
-    // the line is kept in the axes of the door and turns with it.
+    // The line of her walk through the middle of the leaf, asked of the door alone: a volume that stops policemen stands in the
+    // same doorway. The place of the door is its hinge, so the line is kept in the axes of the door and turns with it.
     const auto axes = [&](float m[3][3]) {
         const Rot3 turn = w.get_rot(door, "Rotation");
         matrix_axes(turn.pitch, turn.yaw, turn.roll, m[0], m[1], m[2]);
@@ -13549,7 +13549,10 @@ TEST(me_flight_the_loose_door_of_the_office_leaves_no_wall_behind) {
                        at.y + line[e][0] * m[0][1] + line[e][1] * m[1][1] + line[e][2] * m[2][1],
                        at.z + line[e][0] * m[0][2] + line[e][1] * m[1][2] + line[e][2] * m[2][2]};
         SweepHit hit;
-        return collision_world()->line_trace(ends[0], ends[1], {2, 2, 2}, &hit) && hit.actor == door;
+        LineTraceQuery query;
+        query.context = door;
+        query.accept = [](const void* wanted, Object* actor, Object*, CollisionSource) { return actor == wanted; };
+        return collision_world()->line_trace(ends[0], ends[1], {2, 2, 2}, &hit, nullptr, -2.f, false, SweepContact::Any, &query) && hit.actor == door;
     };
     CHECK(walk("it stands").x < 5470);
     CHECK(wall(stood));
@@ -13572,19 +13575,23 @@ TEST(me_flight_the_loose_door_of_the_office_leaves_no_wall_behind) {
     // And with the body itself, which writes the place in each tick.
     CHECK(w.event_parms(part, "AddImpulse", [&](Function* fn, uint8_t* args) {
         for (auto* p : fn->own_props) if ((p->prop_flags & CPF_Parm) && p->name == names().make("Impulse")) {
-            const Vec3 up{0, 0, 90000};
+            const Vec3 up{0, 0, 2000};
             std::memcpy(args + p->offset, &up, sizeof up);
         }
     }));
+    // Its first blow against the level takes its collision away (the level hears it), and then nothing stops there.
     float top = 0;
+    int solid = 0, gone = 0;
     for (int i = 0; i < 12; ++i) {
         game.ticks(1);
         const Vec3 now = w.get_vec(door, "Location");
         top = std::max(top, now.z - stood.z);
-        if (now.z - stood.z > 20) CHECK(wall({now.x, now.y, now.z}));
+        const bool collides = w.get_bool(door, "bCollideActors");
+        ++(collides ? solid : gone);
+        CHECK_EQ(wall(now), collides);
     }
-    std::printf("    a blow lifts it %.1f\n", double(top));
-    CHECK(top > 20);
+    std::printf("    a blow lifts it %.1f, solid for %d ticks, then not for %d\n", double(top), solid, gone);
+    CHECK(top > 20 && solid > 3 && gone > 0);
 }
 
 // The same door under a blow and a burst. The PC (24 Dec 2026, loose-door-pc/lane-a, dkick and dburst): it stays at
