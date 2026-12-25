@@ -11,6 +11,7 @@
 #include "../../tools/me_ad_material.h"
 #include "../../tools/me_decal_cook.h"
 #include "../../tools/me_lightmaps.h"
+#include "../../tools/me_particle_material.h"
 #include "vita/scene_file.h"
 
 namespace {
@@ -1732,3 +1733,123 @@ TEST(me_material_graph_campaign_opacity_and_ads) {
 }
 
 } // namespace
+
+// The birds and the bats: four pictures side by side, or two rows of two. Left to right, then the next row (0x00f3cdaa).
+TEST(me_particle_flip_book_shows_its_pictures_in_order) {
+    for (const int columns : {4,2}) {
+        const int rows = 4/columns;
+        TextureData t;
+        t.format = TextureFormat::A8R8G8B8;
+        t.srgb = false;
+        TextureMip m;
+        m.width = 8*columns, m.height = 8*rows;
+        for (int y = 0; y < m.height; ++y) for (int x = 0; x < m.width; ++x) {
+            const uint8_t v = uint8_t(60*(1+x/8+columns*(y/8)));  // 60, 120, 180, 240
+            m.data.insert(m.data.end(),{v,v,v,255});
+        }
+        t.mips.push_back(m);
+        particle::Graph g;
+        auto& p = g.program;
+        const int page = p.emit({Op::Page,p.emit({Op::Coord,0,0,0,{1,1}}),0,0,{float(columns),float(rows),.125f}});
+        Node sample{Op::Sample,page,0};
+        sample.clamp_u = sample.clamp_v = true;
+        g.opacity = p.select(p.emit(sample),1);
+        g.emission = p.constant(0);
+        g.blend = MaterialBlend::Translucent;
+        g.images.emplace_back(t);
+
+        particle::Measure see(g);
+        for (int tick = 0; tick < 8; ++tick) {
+            see.time = .125f*tick+.01f;
+            CHECK_NEAR(see(.5f,.5f,{1,1,1,1},{0,0,0}).opacity,60*(1+tick%4)/255.f,.002f);
+        }
+        const auto book = particle::book_of(p);
+        CHECK(book.columns == columns && book.rows == rows && book.step == .125f);
+        CHECK(particle::speed_of(p) == 0);
+        // The sheet of the console holds the same four, two by two.
+        const auto fitted = particle::fit(g,16,16,2,book.step);
+        CHECK(fitted.mean < 2);
+        CHECK(fitted.look.fade == particles::Fade::Full);  // nothing of the particle fades it
+        for (int i = 0; i < 4; ++i)
+            CHECK_NEAR(fitted.picture.alpha[size_t(4+8*(i%2))+16*size_t(4+8*(i/2))]*fitted.look.strength,60*(1+i)/255.f,.002f);
+    }
+}
+
+// The flames of the guns: red and green choose one of four pictures, each at a half, and blue is the light.
+TEST(me_particle_flame_is_chosen_by_red_and_green) {
+    TextureData t;
+    t.format = TextureFormat::A8R8G8B8;
+    t.srgb = false;
+    TextureMip m;
+    m.width = m.height = 16;
+    for (int y = 0; y < 16; ++y) for (int x = 0; x < 16; ++x) {
+        const uint8_t v = uint8_t(60*(1+x/8+2*(y/8)));
+        m.data.insert(m.data.end(),{v,v,v,255});
+    }
+    t.mips.push_back(m);
+    particle::Graph g;
+    auto& p = g.program;
+    const int half = p.constant(.5f), colour = p.emit({Op::Vertex});
+    const auto side = [&](int bit) {
+        return p.emit({Op::Lerp,p.constant(0),half,p.emit({Op::Greater,p.select(colour,bit),half})});
+    };
+    const int column = side(1);
+    CHECK(!particle::picks(p));  // one half is not a choice among four
+    const int corner = p.emit({Op::Append,column,side(2)});
+    const int at = p.emit({Op::Add,p.emit({Op::Coord,0,0,0,{.5f,.5f}}),corner});
+    g.opacity = p.emit({Op::Multiply,p.select(p.emit({Op::Sample,at,0}),1),p.select(colour,8)});
+    g.emission = p.emit({Op::Multiply,p.emit({Op::Constant,0,0,0,{4,2,1,0},3}),p.select(colour,4)});
+    g.blend = MaterialBlend::Additive;
+    g.images.emplace_back(t);
+    CHECK(particle::picks(p));
+    const auto fitted = particle::fit(g,16,16,2,0,true);
+    CHECK(fitted.mean < 2);
+    CHECK(fitted.look.pick && fitted.look.side == 2 && fitted.look.tint_picture && fitted.look.fade == particles::Fade::Once);
+    CHECK_NEAR(fitted.look.picture[0]/fitted.look.picture[2],4,.01);
+    for (int i = 0; i < 4; ++i)
+        CHECK_NEAR(fitted.picture.alpha[size_t(4+8*(i%2))+16*size_t(4+8*(i/2))]*fitted.look.strength,60*(1+i)/255.f,.002f);
+}
+
+// The laser of a marksman: its picture widens with 1/distance, so from far it fills the plane and near the eye it is a line.
+// Its red, 8 in every emitter, also makes it cover more.
+TEST(me_particle_beam_is_measured_at_every_distance) {
+    TextureData t;
+    t.format = TextureFormat::A8R8G8B8;
+    t.srgb = false;
+    TextureMip m;
+    m.width = m.height = 16;
+    for (int y = 0; y < 16; ++y) for (int x = 0; x < 16; ++x) {
+        const uint8_t v = y >= 4 && y < 12 ? 255 : 0;
+        m.data.insert(m.data.end(),{v,v,v,255});
+    }
+    t.mips.push_back(m);
+    particle::Graph g;
+    auto& p = g.program;
+    const int depth = p.select(p.emit({Op::View,0,1}),4), half = p.constant(.5f);
+    const int across = p.emit({Op::Subtract,p.emit({Op::Coord,0,0,0,{1,1}}),half});
+    const int near = p.emit({Op::Multiply,p.emit({Op::Divide,p.constant(250),depth}),across});
+    Node sample{Op::Sample,p.emit({Op::Add,near,half}),0};
+    sample.clamp_u = sample.clamp_v = true;
+    const int red = p.emit({Op::Multiply,p.select(p.emit({Op::Vertex}),1),p.constant(.1f)});
+    g.opacity = p.emit({Op::Multiply,p.select(p.emit(sample),1),red});
+    g.emission = p.constant(1);
+    g.blend = MaterialBlend::Additive;
+    g.images.emplace_back(t);
+    CHECK(particle::left_out(p).empty());
+    CHECK(particle::covers_by_colour(g,{8,1,1}) && !particle::covers_by_colour(g,{1,8,8}));
+    g.colour = particle::Rgb{8,1,1};
+    auto fitted = particle::fit(g,16,16);
+    CHECK(fitted.mean < 2 && fitted.compared > 0);
+    CHECK_NEAR(fitted.look.strength*fitted.picture.alpha[8*16+8],.8f,.01f);
+    CHECK(!fitted.look.tint_picture && !fitted.look.tint_behind);
+    CHECK(!particle::fit_close(g,&fitted.look));
+    const auto beam = particle::fit_line(g);
+    CHECK(beam.fits);
+    CHECK_NEAR(beam.line,500,40);
+
+    particles::Shape plane;
+    plane.corners = {{0,-1,0,0,0,0,0,1},{0,1,0,0,1,0,0,1},{-6,1,0,1,1,0,0,1},{0,-1,0,0,0,0,0,1},{-6,1,0,1,1,0,0,1},{-6,-1,0,1,0,0,0,1}};
+    CHECK(particle::is_beam(plane));
+    for (auto& c : plane.corners) c.y += 3;
+    CHECK(!particle::is_beam(plane));
+}

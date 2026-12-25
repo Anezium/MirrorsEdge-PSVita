@@ -148,6 +148,7 @@ Deadline lod_deadline(const Object* lod, TemplateDelay template_delay = {}) {
             "ParticleModuleLocationPrimitiveCylinder", "ParticleModuleLocationPrimitiveSphere",
             "ParticleModuleMeshRotation", "ParticleModuleMeshRotationRate", "ParticleModuleOrbit",
             "ParticleModuleParameterDynamic", "ParticleModuleRotation", "ParticleModuleRotationRate",
+            "ParticleModuleRotationRateMultiplyLife",
             "ParticleModuleSize", "ParticleModuleSizeMultiplyLife", "ParticleModuleSizeScale",
             "ParticleModuleSizeScaleByTime", "ParticleModuleSubUV", "ParticleModuleVelocity",
             "ParticleModuleVelocityOverLifetime"
@@ -489,15 +490,15 @@ uint32_t Cook::lod(const Object* object) {
     Object* authored = property(required, "Material").object();
     Object* surface = authored;
     RenderMesh mesh;
-    if (mesh_asset && load_static_mesh(linker_, mesh_asset, &mesh, nullptr) &&
-        !property(type, "bOverrideMaterial").flag()) {
-        for (const auto& section : mesh.sections) {
-            if (section.material && section.index_count) {
-                surface = section.material;
+    if (mesh_asset && load_static_mesh(linker_, mesh_asset, &mesh, nullptr))
+        for (size_t part = 0; part < mesh.sections.size(); ++part) {
+            const auto& section = mesh.sections[part];
+            Object* const worn = section.index_count ? mesh_material(object, type, int(part), section.material) : nullptr;
+            if (worn) {
+                surface = worn;
                 break;
             }
         }
-    }
     if (surface != authored) material(authored); // preserve the authored binding in the audit
     w.u32(material(surface));
     w.u32(asset(mesh_asset));

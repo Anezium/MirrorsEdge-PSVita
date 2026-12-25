@@ -153,6 +153,16 @@ def crowd(out, folders=CROWDS):
                 yield f"crowd: {folder}/{row[2] if len(row) > 2 else '?'} is not there"
 
 
+def particles(out):
+    rows = out / "particles/looks.tsv"
+    looks = [r.split("\t") for r in rows.read_text(encoding="utf-8").splitlines()[1:]] if filled(rows) else []
+    if not looks:
+        yield "particles: particles/looks.tsv names no picture"
+    for look in looks:
+        if len(look) < 3 or not filled(out / "particles/textures" / look[1]):
+            yield f"particles: {look[1] if len(look) > 1 else '?'} is not there"
+
+
 def marks(out, folders=MARKS):
     """The pictures of the bullet marks: a sheet for each chapter, and a table that gives at least one cell."""
     for folder in folders:
@@ -236,6 +246,8 @@ def check(src, out, game, languages):
         missing += [*menus(out), *settings(out, game, languages)]
     if (src / "src/vita/draw_reach.h").is_file():
         missing += reach(out)
+    if (src / "tools/me_cook_particles.cpp").is_file():
+        missing += particles(out)
     if (src / "tools/me_screens.h").is_file():
         missing += screens(out)
     if (src / "tools/me_spread_layer.h").is_file() and os.environ.get("ME_NO_PATTERNS") != "1":  # the switch of cook.sh

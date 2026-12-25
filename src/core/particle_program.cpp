@@ -3,9 +3,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <optional>
 #include <string_view>
+#include <type_traits>
 
 #include "particle_life.h"
+#include "particle_look.h"
 #include "particle_source.h"
 
 namespace amr::particles {
@@ -191,6 +194,32 @@ template<class V> void curve(std::vector<CurvePoint>* out, const V& interp, bool
     });
 }
 
+// InterpCurveVector2D or InterpCurveTwoVectors: each point holds both ends of the range.
+template<class V> void range_curve(Distribution& d, const V& interp) {
+    static constexpr const char* ends[2][2] = {{"X","Y"},{"v1","v2"}};
+    std::vector<CurvePoint> high[3];
+    interp.structure().field("Points").each([&](const auto& entry) {
+        const auto p = entry.structure();
+        for (int end = 0; end < 2; ++end) {
+            Vec3 v[3];
+            static constexpr const char* parts[] = {"OutVal","ArriveTangent","LeaveTangent"};
+            for (int k = 0; k < 3; ++k) {
+                const auto pair = p.field(parts[k]).structure();
+                v[k] = d.vector ? vector(pair.field(ends[1][end])) : Vec3{number(pair,ends[0][end]),0,0};
+            }
+            for (int axis = 0; axis < (d.vector ? 3 : 1); ++axis) {
+                CurvePoint point;
+                point.in = number(p, "InVal");
+                point.mode = byte(p, "InterpMode");
+                point.out = (&v[0].x)[axis]; point.arrive = (&v[1].x)[axis]; point.leave = (&v[2].x)[axis];
+                (end ? high : d.curve)[axis].push_back(point);
+            }
+        }
+    });
+    for (int axis = 0; axis < 3; ++axis)
+        d.curve[axis].insert(d.curve[axis].end(), high[axis].begin(), high[axis].end());
+}
+
 // The distribution object that survived the cook. Unknown classes leave the
 // source Missing, which the completion classifier reports.
 template<class V> void source(Distribution& d, std::string_view type, const V& fields, bool visual) {
@@ -205,6 +234,22 @@ template<class V> void source(Distribution& d, std::string_view type, const V& f
         d.output_min = number(fields, "MinOutput");
         d.output_max = number(fields, "MaxOutput", 1);
         d.a.x = number(fields, "Constant");
+    } else if (type == "DistributionVectorParticleParameter") {
+        d.source = Distribution::Source::Parameter;
+        if (visual) d.parameter_key = fields.field("ParameterName").name_key();
+        else d.parameter = fields.field("ParameterName").name();
+        d.a = vector(fields.field("Constant"));
+        auto range = std::make_shared<Distribution::VectorRange>();
+        range->input_min = vector(fields.field("MinInput"));
+        range->input_max = vector(fields.field("MaxInput"));
+        range->output_min = vector(fields.field("MinOutput"));
+        range->output_max = vector(fields.field("MaxOutput"));
+        if constexpr (std::is_same_v<V, ObjectFields>) {
+            const auto modes = apt::property(fields.object, "ParamModes");
+            for (int axis = 0; axis < 3 && modes.property && modes.data; ++axis)
+                range->mode[size_t(axis)] = modes.data[axis * modes.property->elem_size];
+        }
+        d.range = std::move(range);
     } else if (type == "DistributionFloatConstant" || type == "DistributionVectorConstant") {
         d.source = Distribution::Source::Constant;
         d.a = d.vector ? vector(fields.field("Constant")) : Vec3{number(fields, "Constant"), 0, 0};
@@ -215,7 +260,101 @@ template<class V> void source(Distribution& d, std::string_view type, const V& f
     } else if (type == "DistributionFloatConstantCurve" || type == "DistributionVectorConstantCurve") {
         d.source = Distribution::Source::ConstantCurve;
         curve(d.curve, fields.field("ConstantCurve"), d.vector);
+    } else if (visual && (type == "DistributionFloatUniformCurve" || type == "DistributionVectorUniformCurve")) {
+        // The lifecycle does not read these two yet: they would move its random stream.
+        d.source = Distribution::Source::UniformCurve;
+        range_curve(d, fields.field("ConstantCurve"));
     }
+    if (visual && d.vector) {
+        if (type != "DistributionVectorUniformCurve") d.locked = byte(fields, "LockedAxes");
+        d.extremes = flag(fields, "bUseExtremes");
+    }
+}
+
+// tangents_of_key: the tangents are for one key distance, IMT_UseBrokenTangentEval of the PC (0x007b505f).
+float curve_eval(const CurvePoint* points, size_t n, float in, bool tangents_of_key = false) {
+    if (!n) return 0;
+    if (n < 2 || in <= points[0].in) return points[0].out;
+    if (in >= points[n - 1].in) return points[n - 1].out;
+    size_t i = 1;
+    while (i < n && !(in < points[i].in)) ++i;
+    const CurvePoint& p0 = points[i - 1];
+    const CurvePoint& p1 = points[i];
+    const float diff = p1.in - p0.in;
+    constexpr uint8_t kConstant = 2, kLinear = 0;
+    if (!(diff > 0) || p0.mode == kConstant) return p0.out;
+    const float alpha = (in - p0.in) / diff;
+    if (p0.mode == kLinear) return lerp(p0.out, p1.out, alpha);
+    const float a2 = alpha * alpha, a3 = a2 * alpha, length = tangents_of_key ? 1.f : diff;
+    return ((2 * a3) - (3 * a2) + 1) * p0.out + (a3 - (2 * a2) + alpha) * (p0.leave * length) +
+           (a3 - a2) * (p1.arrive * length) + ((-2 * a3) + (3 * a2)) * p1.out;
+}
+float curve_eval(const std::vector<CurvePoint>& points, float in) { return curve_eval(points.data(), points.size(), in); }
+
+Vec3 lock_axes(Vec3 v, unsigned mode) {
+    if (mode == 1 || mode == 4) v.y = v.x;
+    if (mode == 2 || mode == 4) v.z = v.x;
+    if (mode == 3) v.z = v.y;
+    return v;
+}
+bool axis_locked(unsigned mode, unsigned axis) {
+    return axis == 1 ? mode == 1 || mode == 4 : axis == 2 && mode >= 2;
+}
+
+// The table that the PC makes of a distribution object, float 0x01169b70 and vector 0x01169f70. It then asks the table alone.
+void bake(Distribution& d, const Object* object) {
+    using Source = Distribution::Source;
+    if (d.source == Source::Missing || d.source == Source::Parameter || d.source == Source::Table) return;
+    const unsigned dimension = d.vector ? 3 : 1;
+    const bool pair = d.source == Source::Uniform || d.source == Source::UniformCurve;
+    size_t keys = pair && d.source == Source::UniformCurve ? d.curve[0].size() / 2 : d.curve[0].size();
+    if (d.source == Source::Constant || d.source == Source::Uniform) keys = 0;
+    const float start = keys ? d.curve[0][0].in : 0.f;
+    const float range = keys ? d.curve[0][keys - 1].in - start : 0.f;
+    // Two entries for a straight line and for a range under .05, else 20 for each second, up to 100.
+    int entries = 2;
+    float step = range;
+    if (!(keys == 2 && d.curve[0][0].mode == 0) && !(range < .05f)) {
+        entries = std::min(int(double(range) * 20.0), 99) + 1;
+        step = entries > 1 ? float(double(range) / (entries - 1)) : 0.f;
+    }
+    Vec3 low = d.a;
+    if (d.source == Source::Uniform && d.vector) {  // 0x00de1830: the low end may be that of the high end
+        const auto mirror = apt::property(object, "MirrorFlags");
+        for (int axis = 0; axis < 3 && mirror.property && mirror.data; ++axis) {
+            const uint8_t how = mirror.data[axis * mirror.property->elem_size];
+            if (how == 0) (&low.x)[axis] = (&d.b.x)[axis];
+            else if (how == 2) (&low.x)[axis] = -(&d.b.x)[axis];
+        }
+    }
+    const uint8_t locked = pair && d.vector ? byte(ObjectFields{object}, "LockedAxes") : d.locked;
+    const bool broken = keys && byte(ObjectFields{object}.field("ConstantCurve").structure(), "InterpMethod") == 1;
+    const auto at = [&](float time, bool second) -> Vec3 {
+        if (d.source == Source::Constant) return d.a;
+        if (d.source == Source::Uniform) return second ? d.b : low;
+        Vec3 v{};
+        for (unsigned axis = 0; axis < dimension; ++axis)
+            (&v.x)[axis] = curve_eval(d.curve[axis].data() + (second ? keys : 0), keys, time, broken);
+        return v;
+    };
+    std::vector<float> table{0.f, 0.f};
+    for (int i = 0; i < entries; ++i)
+        for (int second = 0; second <= int(pair); ++second) {
+            Vec3 v = at(float(i) * step + start, second != 0);
+            if (d.vector) v = lock_axes(v, locked);
+            for (unsigned axis = 0; axis < dimension; ++axis) table.push_back((&v.x)[axis]);
+        }
+    d.op = !pair ? 1 : d.extremes ? 3 : 2;
+    d.chunk = uint8_t(dimension * (pair ? 2 : 1));
+    d.type = 0;
+    d.time_scale = step != 0.f ? 1.f / step : 0.f;
+    d.start_time = start;
+    d.lookup = std::move(table);
+    d.source = Source::Table;
+    for (auto& c : d.curve) c.clear();
+    d.a = d.b = {};
+    d.locked = 0;
+    d.extremes = false;
 }
 
 void finish_table(Distribution& d) {
@@ -253,7 +392,8 @@ Distribution distribution(const Cooked& field, bool visual) {
     const auto type = field.image->string(r.u32());
     if (visual) {
         d.visual_table = true;
-        finish_table(d);
+        // A table without an operation was never marked as baked: the object, when it is there, decides.
+        if (d.op || type.empty()) finish_table(d);
     }
     if (d.source == Distribution::Source::Missing)
         source(d, type, Cooked{field.image, {}, 0, r, true}, visual);
@@ -306,11 +446,25 @@ Distribution distribution(const Reflected& field, bool visual) {
     const auto* object = part(6).object();
     if (visual) {
         d.visual_table = true;
-        finish_table(d);
+        if (d.op || !object) finish_table(d); // as above
     }
     if (d.source == Distribution::Source::Missing)
         source(d, type_text(object), ObjectFields{object}, visual);
     finish_table(d);
+    if (visual && object && object->package && object->package->summary().is_me()) {
+        std::vector<float> stored = std::move(d.lookup);
+        const float time_scale = d.time_scale, start_time = d.start_time;
+        bake(d, object);
+        // The PC makes a table again only for an object that is dirty (0x01169eb0), and a cooked one never is.
+        // The package leaves out the operation when it is that of the class, so the object still gives it.
+        if (d.source != Distribution::Source::Table) {
+            d.lookup.clear();
+        } else if (stored.size() >= 2u + d.chunk && (stored.size() - 2) % d.chunk == 0) {
+            d.lookup = std::move(stored);
+            d.time_scale = time_scale;
+            d.start_time = start_time;
+        }
+    }
     return d;
 }
 
@@ -346,7 +500,8 @@ Distribution seen(Distribution d) {
 Distribution raw_of(const Cooked& fields, const char* name, bool visual) { return distribution(fields.field(name), visual); }
 
 Distribution raw_of(const ObjectFields& fields, const char* name, bool visual) {
-    if (fields.kept && visual)
+    const auto* package = fields.object ? fields.object->package : nullptr;
+    if (fields.kept && visual && !(package && package->summary().is_me()))
         for (auto& k : *fields.kept)
             if (k.name == name) {
                 k.name = nullptr;
@@ -365,7 +520,21 @@ bool is(std::string_view type, std::string_view base) {
 
 template<class V> bool appearance(Module& m, std::string_view type, const V& f) {
     auto raw = [&](const char* key) { return raw_of(f, key, true); };
-    if (is(type, "ParticleModuleColor")) {
+    if (type == "ParticleModuleColorByParameter") {
+        m.kind = Kind::ColorParameter;
+        m.visual = std::make_shared<VisualModule>();
+        m.visual->source_key = f.field("ColorParam").name_key();
+        const auto colour = f.field("DefaultColor").structure();
+        const auto light = [&](const char* part) { return std::pow(float(byte(colour, part)) / 255.f, 2.2f); };  // PC 0x0115e240
+        m.value.a = {light("R"), light("G"), light("B")};
+        m.extra.a.x = float(byte(colour, "A")) / 255.f;
+    } else if (type == "ParticleModuleAttractorLine") {
+        m.kind = Kind::AttractorLine;
+        m.value.a = vector(f.field("EndPoint0"));
+        m.value.b = vector(f.field("EndPoint1"));
+        m.extra = raw("Range");
+        m.third = raw("Strength");
+    } else if (is(type, "ParticleModuleColor")) {
         m.kind = Kind::Color;
         m.value = raw("StartColor");
         m.extra = raw("StartAlpha");
@@ -450,6 +619,14 @@ template<class V> void module(Lod& lod, std::string_view type, const V& fields, 
     if (!flag(fields, "bEnabled", true)) return;
     if (type == "ParticleModuleOrientationAxisLock") {
         if (visual) lod.visual->lock_axis = byte(fields, "LockAxisFlags");
+        return;
+    }
+    if (type == "ParticleModuleSubUVDirect") {  // PC 0x00d77040 sets bDirectUV, 0x00d8b8bb
+        const Distribution size = raw_of(fields, "SubUVSize", visual);
+        const bool table = size.source == Distribution::Source::Table && !size.lookup.empty();
+        const bool fixed = size.source == Distribution::Source::Constant;
+        if (visual) lod.visual->no_part = table ? std::all_of(size.lookup.begin(),size.lookup.end(),[](float x) { return x == 0; })
+                                                : fixed && size.a.x == 0 && size.a.y == 0;
         return;
     }
     Module& m = lod.modules.emplace_back();
@@ -628,7 +805,12 @@ template<class V> void spawn(Lod& lod, const V& fields) {
 void type_data(Lod& lod, const std::string& type) {
     lod.anim_trail = type == "ParticleModuleTypeDataAnimTrail";
     lod.mesh = type == "ParticleModuleTypeDataMesh";
-    if (lod.visual) lod.visual->sprite = type.empty();
+    if (!lod.visual) return;
+    // These two are drawn like plain sprites and plain meshes. Lod::fluid moves them.
+    lod.visual->sprite = type.empty() || type == "ParticleModuleTypeDataPhysX";
+    lod.mesh |= type == "ParticleModuleTypeDataMeshPhysX";
+    // Their particles are always in the world, whatever bUseLocalSpace says.
+    if (lod.visual->sprite != type.empty() || lod.mesh != (type == "ParticleModuleTypeDataMesh")) lod.local = false;
 }
 
 template<class V> void template_fields(Program& p, const V& fields) {
@@ -642,26 +824,18 @@ template<class V> void template_fields(Program& p, const V& fields) {
     p.warmup_rate = number(fields, "WarmupTickRate");
 }
 
-float curve_eval(const std::vector<CurvePoint>& points, float in) {
-    const size_t n = points.size();
-    if (!n) return 0;
-    if (n < 2 || in <= points[0].in) return points[0].out;
-    if (in >= points[n - 1].in) return points[n - 1].out;
-    size_t i = 1;
-    while (i < n && !(in < points[i].in)) ++i;
-    const CurvePoint& p0 = points[i - 1];
-    const CurvePoint& p1 = points[i];
-    const float diff = p1.in - p0.in;
-    constexpr uint8_t kConstant = 2, kLinear = 0;
-    if (!(diff > 0) || p0.mode == kConstant) return p0.out;
-    const float alpha = (in - p0.in) / diff;
-    if (p0.mode == kLinear) return lerp(p0.out, p1.out, alpha);
-    const float a2 = alpha * alpha, a3 = a2 * alpha;
-    return ((2 * a3) - (3 * a2) + 1) * p0.out + (a3 - (2 * a2) + alpha) * (p0.leave * diff) +
-           (a3 - a2) * (p1.arrive * diff) + ((-2 * a3) + (3 * a2)) * p1.out;
-}
 
 } // namespace
+
+Distribution raw_distribution(const Object* module, const char* field) { return raw_of(ObjectFields{module}, field, true); }
+Distribution baked_distribution(const Object* object, bool vector) {
+    Distribution d;
+    d.vector = vector;
+    d.visual_table = true;
+    source(d, type_text(object), ObjectFields{object}, true);
+    bake(d, object);
+    return d;
+}
 
 float Random::draw() {
     seed = seed * 196314165u + 907633515u;
@@ -694,9 +868,32 @@ bool Parameters::scalar(const std::string& key, float* out) const {
     return false;
 }
 
+bool Parameters::vector(Name name, Vec3* out) const {
+    if (!component || name.none()) return false;
+    const auto list = apt::property(component, "InstanceParameters");
+    for (int i = 0; i < list.array().num; ++i) {
+        const auto entry = list.element(i);
+        if (entry.field("Name").as<Name>(PropKind::Name) != name) continue;
+        if (entry.field("ParamType").as<uint8_t>(PropKind::Byte) != 2) continue;
+        *out = entry.field("Vector").as<Vec3>(PropKind::Struct);
+        return true;
+    }
+    return false;
+}
+
+bool Parameters::vector(const std::string& key, Vec3* out) const {
+    if (!visual || key.empty() || key == "none") return false;
+    for (const auto& p : *visual) {
+        if (p.type != 2 || p.key != key) continue;
+        *out = p.vector;
+        return true;
+    }
+    return false;
+}
+
 bool Distribution::draws() const {
     switch (source) {
-    case Source::Uniform: return true;
+    case Source::Uniform: case Source::UniformCurve: return true;
     case Source::Table: return op == 2 || op == 3;
     default: return false;
     }
@@ -711,13 +908,48 @@ Vec3 Distribution::value(float time, Random& rng, const Parameters& params) cons
         // Max + (Min - Max) * r per component, one draw each.
         const float* lo = &a.x; const float* hi = &b.x;
         float out[3]{};
-        for (unsigned i = 0; i < dimension; ++i) out[i] = hi[i] + (lo[i] - hi[i]) * rng.draw();
-        return {out[0], out[1], out[2]};
+        if (extremes) return lock_axes(rng.draw() > .5f ? b : a, locked); // PC 00de1290
+        for (unsigned i = 0; i < dimension; ++i)
+            if (!axis_locked(locked, i)) out[i] = hi[i] + (lo[i] - hi[i]) * rng.draw();
+        return lock_axes({out[0], out[1], out[2]}, locked);
     }
     case Source::ConstantCurve:
-        return {curve_eval(curve[0], time), vector ? curve_eval(curve[1], time) : 0.f,
-                vector ? curve_eval(curve[2], time) : 0.f};
+        return lock_axes({curve_eval(curve[0], time), vector ? curve_eval(curve[1], time) : 0.f,
+                          vector ? curve_eval(curve[2], time) : 0.f}, locked);
+    case Source::UniformCurve: {
+        const size_t n = curve[0].size()/2;
+        float from[3]{}, to[3]{}, out[3]{};
+        for (unsigned i = 0; i < dimension; ++i) {
+            from[i] = curve_eval(curve[i].data(), n, time);
+            to[i] = curve_eval(curve[i].data()+n, n, time);
+        }
+        if (extremes) {
+            const float* end = rng.draw() > .5f ? from : to;
+            return {end[0], end[1], end[2]};
+        }
+        for (unsigned i = dimension; i-- > 0;) out[i] = from[i] + (to[i] - from[i]) * rng.draw(); // PC 00de4500: z first
+        return {out[0], out[1], out[2]};
+    }
     case Source::Parameter: {
+        if (range) {  // PC 0x00de2460; 0x00d75d30: a single number of that name stands for all three axes
+            Vec3 input;
+            const bool text = !parameter_key.empty();
+            if (!(text ? params.vector(parameter_key, &input) : params.vector(parameter, &input))) {
+                float one = 0;
+                input = (text ? params.scalar(parameter_key, &one) : params.scalar(parameter, &one)) ? Vec3{one, one, one} : a;
+            }
+            Vec3 out;
+            for (int i = 0; i < 3; ++i) {
+                const auto of = [i](const Vec3& v) { return (&v.x)[i]; };
+                float in = of(input);
+                if (range->mode[size_t(i)] == 1) in = std::fabs(in);
+                const float low = of(range->input_min), high = of(range->input_max);
+                const float slope = high <= low ? 0.f : (of(range->output_max) - of(range->output_min)) / (high - low);
+                (&out.x)[i] = range->mode[size_t(i)] == 2 ? in
+                    : of(range->output_min) + (std::min(std::max(in, low), high) - low) * slope;
+            }
+            return out;
+        }
         float input = 0;
         const bool found = parameter_key.empty() ? params.scalar(parameter, &input)
                                                   : params.scalar(parameter_key, &input);
@@ -928,11 +1160,77 @@ Decoder::Decoder(const Object* system, bool clock, bool visual) : system_(system
     });
     if (clock) sides_.push_back({false, start});
     if (visual) sides_.push_back({true, std::move(start)});
+    if (visual && looks().size()) find_pictures();
+}
+
+namespace {
+struct Worn { std::shared_ptr<const Look> look; std::shared_ptr<const Shape> shape; explicit operator bool() const { return look != nullptr; } };
+// The picture that a level shows with, and for a mesh its shape. PhysX is off, so the types with it are the plain ones.
+Worn look_of(const Object* level, const Object* type) {
+    const Object* const required = apt::property(level, "RequiredModule").object();
+    if (!required) return {};
+    const std::string_view kind = type ? type_text(type) : std::string_view{};
+    const bool mesh = kind == "ParticleModuleTypeDataMesh" || kind == "ParticleModuleTypeDataMeshPhysX";
+    if (!mesh) {
+        if ((type && kind != "ParticleModuleTypeDataPhysX") || byte(ObjectFields{required}, "EmitterRenderMode")) return {};
+        const Object* material = apt::property(required, "Material").object();
+        auto look = material ? looks().find(material->path()) : nullptr;
+        return {std::move(look), nullptr};
+    }
+    const Object* const object = apt::property(type, "Mesh").object();
+    Worn w;
+    w.shape = object ? looks().shape(object->path()) : nullptr;
+    if (!w.shape) return {};
+    const Object* const material = apt::mesh_material(level, type, 0, nullptr);
+    w.look = looks().find(material ? material->path() : w.shape->material);
+    return w;
+}
+}
+
+// An emitter that shows nothing on the console must cost nothing, so the picture side does not hold it. One without a
+// picture stays when a visible one takes its places from it.
+void Decoder::find_pictures() {
+    const Reflected emitters{apt::property(system_, "Emitters")};
+    std::vector<std::string> names_of, sources;
+    emitters.each([&](const Reflected& item) {
+        const Object* emitter = item.object();
+        uint8_t shows = 0;
+        names_of.emplace_back();
+        if (emitter && emitter->props && !flag(ObjectFields{emitter}, "bCookedOut")) {
+            names_of.back() = NameTable::lower(names().str(apt::property(emitter, "EmitterName").as<Name>(PropKind::Name)));
+            Reflected{apt::property(emitter, "LODLevels")}.each([&](const Reflected& entry) {
+                const Object* level = entry.object();
+                if (!level || !level->props || !flag(ObjectFields{level}, "bEnabled", true)) return;
+                const Object* type = apt::property(level, "TypeDataModule").object();
+                if (!look_of(level, type)) return;
+                shows = 1;
+                Reflected{apt::property(level, "Modules")}.each([&](const Reflected& module) {
+                    if (type_text(module.object()) == "ParticleModuleLocationEmitter")
+                        sources.push_back(NameTable::lower(names().str(apt::property(module.object(), "EmitterName").as<Name>(PropKind::Name))));
+                });
+            });
+        }
+        pictures_.push_back(shows);
+    });
+    for (size_t i = 0; i < pictures_.size(); ++i)
+        if (std::find(sources.begin(), sources.end(), names_of[i]) != sources.end()) pictures_[i] = 1;
+    // Nothing to see: no picture side, and the effect publishes no commands.
+    if (sides_.size() > 1 && std::find(pictures_.begin(), pictures_.end(), 1) == pictures_.end()) sides_.pop_back();
 }
 
 bool Decoder::step() {
     const Reflected emitters{apt::property(system_, "Emitters")};
-    if (next_ < emitters.array().num) emitter(emitters.element(next_++).object());
+    if (next_ < emitters.array().num) {
+        const size_t at = size_t(next_++);
+        // The picture side stands last. Without it an effect of no picture is read once, as with the switch off.
+        std::optional<Side> aside;
+        if (at < pictures_.size() && !pictures_[at] && sides_.back().visual) {
+            aside = std::move(sides_.back());
+            sides_.pop_back();
+        }
+        if (!sides_.empty()) emitter(emitters.element(int(at)).object());
+        if (aside) sides_.push_back(std::move(*aside));
+    }
     if (next_ < emitters.array().num) return false;
     // Without the cook, the object graph gives only the two distinctions the
     // interpreter acts on: spatial dependencies and an unresolved rate.
@@ -995,9 +1293,36 @@ void Decoder::emitter(const Object* emitter) {
 void Decoder::level(Side& s, Lod& lod, const Object* level) {
     lod.enabled = flag(ObjectFields{level}, "bEnabled", true);
     if (s.visual) lod.visual = std::make_shared<VisualLod>();
-    required(lod, ObjectFields{apt::property(level, "RequiredModule").object()});
+    const Object* const settings = apt::property(level, "RequiredModule").object();
+    required(lod, ObjectFields{settings});
     const Object* type = apt::property(level, "TypeDataModule").object();
+    if (s.visual && looks().size())
+        if (auto worn = look_of(level, type)) {
+            auto& drawn = lod.visual->material;
+            drawn.key = drawn.texture = worn.look->texture;
+            drawn.blend = worn.look->add ? VisualBlend::Additive : VisualBlend::Translucent;
+            drawn.look = std::move(worn.look);
+            const auto part = [](float uv) { return uint8_t(std::clamp(uv,0.f,1.f)*255.f+.5f); };
+            if (worn.shape)
+                for (const auto& c : worn.shape->corners)
+                    lod.visual->mesh_triangles.push_back({{c.x,c.y,c.z},geometry_uv(c.u,c.v),part(c.u),part(c.v),{c.nx,c.ny,c.nz}});
+        }
     type_data(lod, apt::type_name(type));
+    // The other games were not compared with a tape of their PC.
+    if (type && type->package && type->package->summary().is_me() &&
+        (apt::is_a(type, "ParticleModuleTypeDataPhysX") || apt::is_a(type, "ParticleModuleTypeDataMeshPhysX"))) {
+        const Object* const system = apt::property(type, "PhysXParSys").object();
+        Fluid fluid;
+        if (system) {
+            const ObjectFields f{system};
+            if (flag(f, "bDisableGravity")) fluid.pull = {};
+            const Vec3 more = vector(f.field("ExternalAcceleration"));
+            fluid.pull = {fluid.pull.x+more.x,fluid.pull.y+more.y,fluid.pull.z+more.z};
+            fluid.damping = number(f, "Damping");
+            if (!fluid_limit_off) fluid.limit = number(f, "MaxMotionDistance");
+        }
+        lod.fluid = fluid;
+    }
     if (apt::is_a(type, "ParticleModuleTypeDataTrail2")) {
         ObjectFields t{type};
         lod.trail.render_as_blade = flag(t, "RenderAsTrailOfBlade");

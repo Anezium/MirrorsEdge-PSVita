@@ -134,3 +134,44 @@ for side, refs, mine in SIDES:
                'KActor+0x190': Stub('its matrix', 1, place), 0x44A940: Stub('the inverse', 1, inverse), 0xC16A00: Stub('place the part', 0, lambda *a: 0), 0xD58B00: Stub('a number for the sparks', 3, number), 0xB688D0: Stub('a number for the sound', 3, number),
                0xD5D110: Stub('sparks', 1, asked(1)), 0xB6A240: Stub('sound', 0, asked(1)), 0xB6A300: Stub('fade in', 2, asked(2))},
         note='the material is the one of the component. Which of the two sounds plays is not compared: they take turns. Ours turns with a quaternion, the PC with a matrix'))
+
+
+# The push of a force field on one point: a loose thing, or a particle. `this` is the shape of the field, no object of the scripts.
+def in_field(r, v, base, axis, wide):
+    """Mostly a point in the field, else one a little outside or anywhere."""
+    if r.random() < .15:
+        return
+    along, size = r.uniform(-.05, 1.05), math.sqrt(sum(x * x for x in axis)) or 1.
+    way = [r.gauss(0, 1) for _ in range(3)]
+    on = sum(a * b for a, b in zip(way, axis)) / size / size
+    way = [w - on * a for w, a in zip(way, axis)] if any(axis) else way
+    far = math.sqrt(sum(x * x for x in way)) or 1.
+    s = r.choice((0., r.uniform(0, 1.05), r.uniform(0, 1.05), r.uniform(0, 1.05))) * wide
+    for k in range(3):
+        v[f'place+{4 * k}'] = bits(base[k] + along * axis[k] + way[k] / far * s)
+
+
+def funnel(v, r):
+    if r.random() < .5:  # upright, as most of the game
+        v['field+16'] = v['field+20'] = 0
+    if r.random() < .3:
+        v['field+48'] = v['field+28']
+    at = lambda first: [real(v[f'field+{first + 4 * k}']) for k in range(3)]
+    in_field(r, v, at(4), at(16), min(real(v['field+28']), real(v['field+48'])))
+
+
+def ball(v, r):
+    in_field(r, v, [real(v[f'origin+{4 * k}']) for k in range(3)], [0., 0., 0.], real(v['field+8']))
+
+
+ASKED = dict(this='field', args=['&place', '&speed', '&push'], host_args=[], ret='i', readable=['field', 'place', 'speed'])
+POINT_IN = [*vec('place', -3000, 3000, far=False), *vec('speed', -400, 400, far=False)]
+PUSH = [('ret', 'i'), *[(f'push+{4 * k}', 'f') for k in range(3)]]
+CASES.append(Case('field_cylinder', 0xEA79E0, 0xEA7E36, 'src/core/me_force_field.h:me_field_push', {'self': 'RB_CylindricalForceActor'},
+    [*vec('field', -2000, 2000, 4, far=False), *vec('field', -800, 800, 16, far=False), F('field+28', 'f', 20, 1200, far=False), F('field+48', 'f', 20, 1200, far=False), F('field+32', 'f', -1500, 1500, far=False),
+     F('field+36', 'f', -100, 100, far=False), F('field+40', 'f', -100, 100, far=False), F('field+44', 'f', choices=[bits(x) for x in (0., 100., 300., 10000.)]), F('field+52', 'f', choices=[bits(x) for x in (0., .5, .9)]),
+     F('field+56', 'i', choices=[0, 0, 1]), *POINT_IN], PUSH, title='the push of a cylinder of force on one point', shape=funnel, blocks={'field': 0x3C, 'place': 12, 'speed': 12, 'push': 12}, edges=False, **ASKED))
+CASES.append(Case('field_round', 0xEA6DD0, 0xEA6F35, 'src/core/me_force_field.h:me_field_push', {'self': 'RB_RadialForceActor'},
+    [*vec('origin', -2000, 2000, far=False), F('field+8', 'f', 50, 2000, far=False), F('field+12', 'f', -1700, 1700, far=False), F('field+16', 'f', -30, 30, far=False), F('field+24', 'y', 0, 1), *POINT_IN],
+    PUSH, title='the push of a round field on one point', shape=ball, blocks={'field': 0x1C, 'origin': 12, 'place': 12, 'speed': 12, 'push': 12}, refs={'field+4': 'origin'}, edges=False,
+    code=[(0x4250E0, 0x42519E)], same_estimate=True, **{**ASKED, 'readable': ASKED['readable'] + ['origin']}))

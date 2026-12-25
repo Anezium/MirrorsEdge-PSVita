@@ -32,7 +32,7 @@ if tests:
  programs=sorted({r['id'].split('/')[1] for r in rows if r['kind']=='case'}-{'-'})
  run(['ninja','-C',str(h),*sorted({*TESTS,*programs})])
 obj=lzo('/src/core/texture.cpp','me_sp01_cook')
-targets=TESTS if tests else sys.argv[1:] or ['me_sp01_cook','me_cook_scene','me_cook_characters','me_cook_menus','me_cook_captions',*TESTS]
+targets=TESTS if tests else sys.argv[1:] or ['me_sp01_cook','me_cook_scene','me_cook_characters','me_cook_menus','me_cook_particles','me_cook_captions',*TESTS]
 ui=lzo('/tools/me_cook_ui.cpp','me_cook_ui') if 'me_cook_ui' in targets else None
 for target in targets:
  (out/target).unlink(missing_ok=True)

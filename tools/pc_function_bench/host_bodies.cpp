@@ -2,6 +2,7 @@
 #include <cstring>
 #include <string>
 
+#include "core/me_force_field.h"
 #include "core/me_rigid_body.h"
 #include "host.h"
 
@@ -68,6 +69,21 @@ std::function<void()> prop(Bench& b, int side) {
     };
 }
 
+template<class Field> void answer(Bench& b, const Field& field) {
+    Vec3 push;
+    b.loose("ret") = me_field_push(field, vec(b, "place"), vec(b, "speed"), &push);
+    const float* p = &push.x;
+    for (int k = 0; k < 3; ++k) b.number("push+" + std::to_string(4 * k)) = p[k];
+}
+const pcbench::Register field_cylinder("field_cylinder", [](Bench& b) {
+    return [&b] {
+        answer(b, MeCylinderField{vec(b, "field", 4), vec(b, "field", 16), b.number("field+28"), b.number("field+48"), b.number("field+32"), b.number("field+36"),
+                                  b.number("field+40"), b.number("field+52"), b.number("field+44"), b.loose("field+56") != 0});
+    };
+});
+const pcbench::Register field_round("field_round", [](Bench& b) {
+    return [&b] { answer(b, MeRoundField{vec(b, "origin"), b.number("field+8"), b.number("field+12"), b.number("field+16"), b.loose("field+24") == 1}); };
+});
 const pcbench::Register contact_first("contact_first", [](Bench& b) { return heard(b, 0); });
 const pcbench::Register contact_second("contact_second", [](Bench& b) { return heard(b, 1); });
 const pcbench::Register prop_first("prop_contact_first", [](Bench& b) { return prop(b, 0); });

@@ -787,6 +787,13 @@ bool World::bot_in_setup(Object* pawn) {
            get_bool(pawn, "bInitializing");
 }
 
+// AActor 00b51860, asked by AActor::Tick 00b56be0 when bStasis is set. Actor.ShutDown sets it.
+bool World::rests_in_stasis(Object* a) {
+    if (!a || !a->props || !stasis_prop_ || !bool_get(stasis_prop_, a->props + stasis_prop_->offset)) return false;
+    const auto physics = get_byte(a, "Physics");
+    return (physics == 0 || physics == 5) && float(time_) - get_float(a, "LastRenderTime") > 5.f;
+}
+
 Object* World::new_subobject(Class* cls, Object* owner, Object* model, Name name) {
     if (!cls) return nullptr;
     if (name.none() && model) name = model->name;
@@ -2016,7 +2023,11 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
     // input drivers without a controller in this frame's actor snapshot.
     if (!player_dispatched && local_player_) dispatch_player();
     // The physics scene steps after the actors (PC 0x00ac2da0, called at 0x00b5bba6).
-    if (vm_.me_state) vm_.me_state->rigid_bodies.step(*this, dt);
+    if (vm_.me_state) {
+        vm_.me_state->force_fields.tick(*this);
+        vm_.me_state->rigid_bodies.drive(*this, vm_.me_state->force_fields.active());
+        vm_.me_state->rigid_bodies.step(*this, dt);
+    }
     {
         perf::RootZone<perf::RootAnimTree> root;
         perf::Zone z(perf::kAnimTree);
@@ -2574,7 +2585,10 @@ void World::mesh_swapped(Object* actor, Object* component, Object* before, Objec
 }
 
 void World::forget_unloaded_objects(const ObjectSet& removed) {
-    if (vm_.me_state) vm_.me_state->rigid_bodies.remove(removed);
+    if (vm_.me_state) {
+        vm_.me_state->rigid_bodies.remove(removed);
+        vm_.me_state->force_fields.clear();  // its list names actors
+    }
     if (!mesh_swaps_.empty()) {
         const auto gone = std::remove_if(mesh_swaps_.begin(), mesh_swaps_.end(), [&](const MeshSwap& s) {
             return removed.count(s.actor) || removed.count(s.component) || removed.count(s.mesh);

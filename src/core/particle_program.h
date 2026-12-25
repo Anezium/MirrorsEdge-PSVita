@@ -5,7 +5,10 @@
 // original object graph. Nothing here is visual.
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -22,7 +25,7 @@ struct Random {
 };
 
 // The parameters a distribution can read: the component's ordered
-// InstanceParameters, scalar entries only (first match by name).
+// InstanceParameters (first match by name and kind).
 struct VisualParameter {
     std::string key;
     uint8_t type = 0;
@@ -36,6 +39,8 @@ struct Parameters {
     const std::vector<VisualParameter>* visual = nullptr;
     bool scalar(Name name, float* out) const;
     bool scalar(const std::string& key, float* out) const;
+    bool vector(Name name, Vec3* out) const;
+    bool vector(const std::string& key, Vec3* out) const;
 };
 
 struct CurvePoint {
@@ -46,7 +51,7 @@ struct CurvePoint {
 // FRawDistributionFloat/Vector. On the console a distribution object that
 // survived the cook wins over the baked lookup table.
 struct Distribution {
-    enum class Source : uint8_t { Missing, Table, Constant, Uniform, ConstantCurve, Parameter };
+    enum class Source : uint8_t { Missing, Table, Constant, Uniform, ConstantCurve, UniformCurve, Parameter };
     Source source = Source::Missing;
     bool vector = false;
     // Baked lookup table (header pair, then chunks).
@@ -55,12 +60,18 @@ struct Distribution {
     float time_scale = 0, start_time = 0;
     // Constant (a) or Uniform (a..b).
     Vec3 a{}, b{};
-    std::vector<CurvePoint> curve[3];
+    std::vector<CurvePoint> curve[3]; // UniformCurve: the points of one end, then those of the other end
+    // EDistributionVectorLockFlags: 1 y=x, 2 z=x, 3 z=y, 4 y=z=x. A locked axis draws nothing.
+    uint8_t locked = 0;
+    bool extremes = false; // Uniform: one draw chooses an end
     // DistributionFloatParticleParameter.
     Name parameter;
     std::string parameter_key;  // visual programs use the spelling without interning
     uint8_t parameter_mode = 0;
     float input_min = 0, input_max = 1, output_min = 0, output_max = 1;
+    // DistributionVectorParticleParameter: a range and a mode for each axis, `a` when nobody sets the parameter.
+    struct VectorRange { Vec3 input_min, input_max{1,1,1}, output_min, output_max{1,1,1}; std::array<uint8_t,3> mode{}; };
+    std::shared_ptr<const VectorRange> range;
 
     bool valid() const { return source != Source::Missing; }
     // True when an evaluation consumes the random stream.
@@ -70,10 +81,15 @@ struct Distribution {
     Vec3 value(float time, Random& rng, const Parameters& params) const;
 };
 
+// The lookup table that the PC makes of a distribution object. Source::Parameter and Missing have none.
+Distribution baked_distribution(const Object* object, bool vector);
+// What a module of a package reads for the picture.
+Distribution raw_distribution(const Object* module, const char* field);
+
 enum class Kind : uint8_t {
     Lifetime, Location, Sphere, Cylinder, Velocity, Acceleration,
-    AccelerationOverLife, VelocityOverLife, AttractorPoint, KillHeight, KillBox, Sibling,
-    Color, ColorLife, ColorScale, Size, SizeLife, SizeScale, SizeTime, SizeSpeed,
+    AccelerationOverLife, VelocityOverLife, AttractorPoint, AttractorLine, KillHeight, KillBox, Sibling,
+    Color, ColorLife, ColorScale, ColorParameter, Size, SizeLife, SizeScale, SizeTime, SizeSpeed,
     Rotation, RotationRate, RotationRateLife, SubUV, Orbit, Dynamic, MeshRotation, MeshRotationRate, MeshRotationRateLife,
     Collision
 };
@@ -123,10 +139,13 @@ struct Burst {
 
 enum class VisualBlend : uint8_t { Translucent, Additive, Modulate };
 
+struct Look;
+
 struct VisualMaterial {
     std::string key, texture;
     VisualBlend blend = VisualBlend::Translucent;
     bool distortion = false;
+    std::shared_ptr<const Look> look;  // ME: how the picture is drawn, null in the other game
 };
 
 constexpr unsigned geometry_uv_grid = 16;
@@ -135,18 +154,48 @@ GeometryUv geometry_uv(float u, float v);
 struct VisualMeshVertex {
     Vec3 position;
     GeometryUv uv;
+    uint8_t u = 0, v = 0;  // with a look: the place in the picture, 255 at its far edge
+    Vec3 normal{};         // with a look
 };
 
 struct VisualLod {
     bool sprite = true;
     uint8_t subuv = 0, alignment = 0;
     uint8_t render_mode = 0;  // EmitterRenderMode: only 0 draws a sprite, 3 is a helper for the others
+    // ParticleModuleSubUVDirect names the part of the picture. In all of the game that part has no size, so the whole sprite
+    // is one texel from the edge of its picture.
+    bool no_part = false;
+    bool one_texel() const { return no_part && subuv; }
     uint8_t lock_axis = 0;    // ParticleModuleOrientationAxisLock: 0 faces the camera, 1 to 6 lie on X, Y, Z, -X, -Y, -Z
     uint16_t columns = 1, rows = 1;
     int32_t random_changes = 0;
     VisualMaterial material;
     std::vector<VisualMeshVertex> mesh_triangles;
 };
+
+// The PhysX fluid that moves the particles of the two PhysX kinds, on the PC also with PhysX off.
+struct Fluid {
+    Vec3 pull{0,0,-800};  // gravity and ExternalAcceleration of the PhysXParticleSystem
+    float damping = 0;
+    float limit = 0;      // MaxMotionDistance: the longest way of one step, 0 = none
+    // `push` is the sum of the force fields at this place, in units a second and second.
+    void move(Vec3& place, Vec3& speed, float dt, Vec3 push = {}) const {
+        place = {place.x+speed.x*dt,place.y+speed.y*dt,place.z+speed.z*dt};
+        const float keep = 1-damping*dt > 0 ? 1-damping*dt : 0;
+        speed = {(speed.x+(pull.x+push.x)*dt)*keep,(speed.y+(pull.y+push.y)*dt)*keep,(speed.z+(pull.z+push.z)*dt)*keep};
+        // The PC cuts the speed at the end of a step (0x00e86690), so the first step after the birth is never cut. Steps of the catch-up
+        // are longer than .02 s: there the speed counts.
+        const float way = std::sqrt(speed.x*speed.x+speed.y*speed.y+speed.z*speed.z)*(dt < .02f ? dt : .02f);
+        if (limit > 0 && way > limit) speed = {speed.x*limit/way,speed.y*limit/way,speed.z*limit/way};
+    }
+};
+// WorldInfo.PhysicsTimings.CompartmentTimingFluid: one step of at most .02 s in a tick. At 30 ticks a second this smoke
+// has 60 % of the speed that it has at 60. fluid_steps is the number to change if that is ever too slow.
+extern int fluid_steps;
+// Each off: ME_FLUID_OFF="clock move push limit" on the host, no_fluid_clock.flag, no_fluid_move.flag, no_fluid_push.flag
+// and no_fluid_limit.flag on the console, read when a program is decoded. Without its motion a particle takes no push.
+extern bool fluid_clock_off, fluid_move_off, fluid_push_off, fluid_limit_off;
+inline float fluid_time(float dt) { return fluid_clock_off ? dt : std::min(dt,.02f*float(fluid_steps)); }
 
 struct Lod {
     bool enabled = false, legacy = false, local = false;
@@ -160,6 +209,7 @@ struct Lod {
     std::vector<Module> modules;  // enabled modules the tape needs, in order
     apt::Trail2 trail;
     std::shared_ptr<VisualLod> visual;
+    std::optional<Fluid> fluid;
     bool spatial() const;         // a module or Trail2 blade needs positions
 };
 
@@ -210,10 +260,12 @@ private:
     void emitter(const Object* emitter);
     static void level(Side& s, Lod& lod, const Object* level);
     static void finish(Side& s, Lod& lod);
+    void find_pictures();
 
     const Object* system_;
     int next_ = 0;
     std::vector<Side> sides_;  // the clock first
+    std::vector<uint8_t> pictures_;  // with a list of looks: the emitters that the picture side needs. Empty: all
 };
 
 } // namespace amr::particles
