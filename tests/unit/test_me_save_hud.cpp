@@ -515,6 +515,29 @@ TEST(me_save_checkpoint_leaves_the_card_to_another_thread) {
     CHECK(loaded.last_checkpoint_name == "Office" && loaded.audio_volume == 60);
 }
 
+// The card holds a save for longer than a reader waits: the reader gets that save, not the file of before.
+TEST(me_save_a_reader_gets_what_a_slow_card_does_not_have_yet) {
+    if (me_save_inline) return;
+    amrtest::TempDir root("me-save-slow-XXXXXX");
+    std::string error;
+    std::vector<uint8_t> content;
+    CHECK(save_me_profile(root.path, card::at("Start"), error));
+    save_me_settings_later(root.path, {1, 2, 3});
+    CHECK(finish_me_profile_saves(kMeSaveLimitMs));
+    card::Watch watch(true);
+    save_me_settings_later(root.path, {4, 5});
+    save_me_profile_later(root.path, card::at("Office"));
+    save_me_profile_later(root.path, card::at("Plaza"));
+    MeProfile loaded;
+    std::thread profile([&] { CHECK(load_me_profile(root.path, loaded, error) && loaded.last_checkpoint_name == "Plaza"); });
+    CHECK(load_me_settings(root.path, content, error) == MeSettingsFile::Good && content == std::vector<uint8_t>({4, 5}));
+    profile.join();
+    card::held = false;
+    CHECK(finish_me_profile_saves(kMeSaveLimitMs));
+    CHECK(load_me_profile(root.path, loaded, error) && loaded.last_checkpoint_name == "Plaza");
+    CHECK(load_me_settings(root.path, content, error) == MeSettingsFile::Good && content == std::vector<uint8_t>({4, 5}));
+}
+
 TEST(me_save_menu_save_comes_after_the_one_of_the_checkpoint) {
     amrtest::TempDir root("me-save-order-XXXXXX");
     std::string error;

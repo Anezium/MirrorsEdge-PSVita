@@ -22,6 +22,7 @@ struct UiBatch {
     const Object* texture = nullptr;  // null: plain colour
     int32_t column = -1;              // in DrawList.columns: drawn with the program of the columns
     uint8_t blend = 0;
+    bool opacity = false;             // as in Quad
     uint32_t first = 0, quads = 0;    // four vertices each
 };
 

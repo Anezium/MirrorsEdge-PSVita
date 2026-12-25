@@ -27,24 +27,35 @@ std::string engine_text(const ConfigDb& config, const char* key) {
 
 }  // namespace
 
-// 00f91f70: the units of a second, then "first,last, key". The key goes to the end of the line.
-std::vector<MeFilmLine> me_film_lines(const std::string& text) {
-    std::vector<MeFilmLine> out;
+// 00f92910: the units of a second in the first line that starts with a number, then "first,last,key".
+MeFilmLines me_film_lines(const std::string& text) {
+    MeFilmLines out;
     std::istringstream in(text);
-    std::string line;
-    if (!std::getline(in, line)) return out;
-    const double unit = std::atof(line.c_str());
-    if (!(unit > 0.)) return out;
-    while (std::getline(in, line)) {
-        const auto first = line.find(','), second = first == std::string::npos ? first : line.find(',', first + 1);
-        if (second == std::string::npos) continue;
-        auto from = line.find_first_not_of(" \t", second + 1);
-        auto to = line.find_last_not_of(" \t\r");
-        if (from == std::string::npos || to < from) continue;
-        const auto time = [&](size_t at) { return uint32_t(std::atof(line.c_str() + at) * 1000. / unit); };
-        out.push_back({time(0), time(first + 1), line.substr(from, to - from + 1)});
-    }
+    uint32_t unit = 1000;
+    bool head = true;
+    std::string row;
+    for (std::string line; std::getline(in, line);)
+        for (std::istringstream part(line); std::getline(part, row, '\r');) {
+            if (head) {
+                head = std::sscanf(row.c_str(), "%u", &unit) != 1;
+                continue;
+            }
+            uint32_t from = 0, to = 0;
+            char key[1024] = "";
+            if (!unit || row.size() >= sizeof key || std::sscanf(row.c_str(), "%u,%u,%1023s", &from, &to, key) != 3) continue;
+            out.all.push_back({from * 1000u / unit, to * 1000u / unit, key});
+            if (!from && !to) out.one_for_all = true;
+        }
     return out;
+}
+
+const MeFilmLine* MeFilmLines::at(uint32_t now) const {
+    if (one_for_all) return taken >= 0 && size_t(taken) < all.size() ? &all[size_t(taken)] : nullptr;
+    for (const auto& line : all) {
+        if (line.from > now) return nullptr;  // the PC does not look behind it
+        if (now <= line.to) return &line;
+    }
+    return nullptr;
 }
 
 MeFilms::MeFilms(const std::string& folder, const std::string& language, MeFilmScreen* screen) : folder_(folder), screen_(screen) {
@@ -119,6 +130,7 @@ bool MeFilms::play(const std::string& name, bool loop, bool may_skip) {
     std::ostringstream text;
     if (in) text << in.rdbuf();
     lines_ = me_film_lines(text.str());
+    if (!lines_.all.empty()) lines_.taken = int32_t(std::rand() % int(lines_.all.size()));  // 00f91f70
     return true;
 }
 
@@ -152,10 +164,7 @@ bool MeFilms::released(uint32_t button) {
 bool MeFilms::installed(const std::string& name) const { return films_.count(NameTable::lower(name)) != 0; }
 
 const MeFilmLine* MeFilms::line() const {
-    const auto now = uint32_t(seconds_ * 1000. + .5);
-    for (const auto& line : lines_)
-        if (line.from <= now && now <= line.to) return &line;
-    return nullptr;
+    return lines_.at(uint32_t(seconds_ * 1000. + .5));
 }
 
 std::string MeFilms::subtitle() const {

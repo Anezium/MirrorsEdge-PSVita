@@ -3,6 +3,7 @@
 #include "core/ui/widget_objects.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -771,7 +772,35 @@ void draw_image(Runtime& r, Object* component, const ImageBox& place, float alph
     draw_picture(r, picture, mine, style, box, alpha, out);
 }
 
-void draw_picture(Runtime&, Object* picture, bool mine, const StyleValue& style, const ImageBox& box, float alpha, DrawList& out) {
+// AnimationLoading, the picture of the sign that the disk is at work: a white circle that turns over its own shadow. Its
+// expressions: the place times 1.05, less .04 for the shadow, turned around the middle by -5 radians a second of real time
+// (the rows of the turn: 0x00bf1a40); the opacity is c + .5 (1 - c) s. The picture turns here and not its coordinates.
+const Object* turning_circle(const Object* picture) {
+    static const auto kLoading = names().make("AnimationLoading");
+    if (picture->name != kLoading || apt::type_name(picture) != "Material") return nullptr;
+    const auto nodes = apt::property(picture, "Expressions");
+    for (int32_t i = 0; nodes.data && i < nodes.array().num; ++i)
+        if (const auto* node = nodes.element(i).object(); node && apt::is_a(node, "MaterialExpressionTextureSample"))
+            return apt::property(node, "Texture").object();
+    return nullptr;
+}
+void draw_circle(const Object* circle, const Tile& t, float seconds, float alpha, DrawList& out) {
+    const double turn = std::fmod(double(seconds) * -5., 2. * 3.14159265358979323846);
+    const float s = float(std::sin(turn)), c = float(std::cos(turn)), whole[4] = {0, 0, 1, 1};
+    static const float shadow[4] = {0.f, .31f, .51f, .5f}, white[4] = {1, 1, 1, 1};
+    for (const bool under : {true, false}) {
+        quad(circle, 0, 0, 1, 1, whole, under ? shadow : white, alpha, out);
+        auto& q = out.quads.back();
+        q.opacity = true;
+        for (int i = 0; i < 4; ++i) {
+            const float x = q.x[i] - .5f, y = q.y[i] - .5f, off = under ? .54f : .5f;
+            q.x[i] = t.x + ((c * x + s * y + off) / 1.05f - t.u) / t.ul * t.w;
+            q.y[i] = t.y + ((c * y - s * x + off) / 1.05f - t.v) / t.vl * t.h;
+        }
+    }
+}
+
+void draw_picture(Runtime& r, Object* picture, bool mine, const StyleValue& style, const ImageBox& box, float alpha, DrawList& out) {
     ImageLook look;
     for (int i = 0; i < 2; ++i) {
         look.adjust[i] = Adjust(style.image_adjust[i]);
@@ -785,6 +814,11 @@ void draw_picture(Runtime&, Object* picture, bool mine, const StyleValue& style,
     image_tiles(size, mine, look, box, tiles);
     int16_t column = -1;
     if (Column c; read_column(picture, c)) column = int16_t(out.columns.size()), out.columns.push_back(c);
+    if (const auto* circle = turning_circle(picture)) {
+        const float seconds = r.world.get_float(r.world.world_info(), "RealTimeSeconds");
+        for (const auto& t : tiles) draw_circle(circle, t, seconds, style.image_color[3] * alpha, out);
+        return;
+    }
     for (const auto& t : tiles) {
         const float uv[4] = {t.u, t.v, t.u + t.ul, t.v + t.vl};
         quad(picture, t.x, t.y, t.w, t.h, uv, style.image_color, alpha, out);

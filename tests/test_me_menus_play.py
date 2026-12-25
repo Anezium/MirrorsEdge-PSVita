@@ -7,6 +7,7 @@ It needs the player's files, so it is skipped without them:
   ME_MENUS_STAGE     the data of the prologue with its collision `sp01_z0`, and the training in `sp00` with `collision`
   ME_GAME            the folder of the game
 """
+import math
 import concurrent.futures
 import os
 import subprocess
@@ -33,7 +34,8 @@ WALKS = {  # the place, a save, and what the player does: buttons and numbers of
     "death": ("story", "", "60 event:pawn:Suicide 60 120 120 120 start 30 circle 30"),
     "last checkpoint": ("story", "", "60 event:game:RestartFromLastCheckpoint 60 120 120 start 30"),
     "end of chapter": ("story", "", "60 op:SeqAct_TdLevelCompleted 120 60"),
-    "sign of the disk": ("title", "", "150 cross 90 disk:1 5 disk:7 5 disk:4 5"),
+    "no next chapter": ("story", "", "10 playable 30 op:SeqAct_TdLevelCompleted:Cranes_p:SP03_Start 120 60 save"),
+    "sign of the disk": ("title", "", "150 cross 90 disk:1 5 drawn:LoadingCircle 6 drawn:LoadingCircle disk:7 5 disk:4 5"),
     "stay in training": ("training", "", f"60 kismet {END} 90 kismet circle 60 60 kismet start 30 circle 30"),
     "leave training": ("training", "", f"60 {END} 90 cross 60 60"),
     "city": ("title", "", "150 camera cross 60 camera 300 camera"),
@@ -205,6 +207,22 @@ class Menus(unittest.TestCase):
 
     def test_the_end_of_a_chapter_starts_the_next(self):
         self.assertEqual(self.order("end of chapter")[:3], ["play", "SP01b", "Start"])
+
+    def test_a_chapter_that_is_not_there_is_said_and_the_place_is_kept(self):
+        self.assertEqual(self.order("no next chapter")[0], "absent")
+        self.assertIn(["save", "SP01a", "After_Intro"], self.rows("no next chapter"))
+
+    def test_the_circle_of_the_sign_turns_over_its_shadow(self):
+        """-5 radians a second on the coordinates of the material, so the picture goes the way of a clock."""
+        drawn = [[float(v) for v in r[1:]] for r in self.rows("sign of the disk") if r[0] == "drawn"]
+        self.assertEqual([r[:2] for r in drawn], [[1, .51], [1, 1]] * 2)
+        ways = []
+        for one in drawn:
+            x, y = one[2::2], one[3::2]
+            ways.append(math.atan2(y[1] - y[0], x[1] - x[0]))
+            self.assertAlmostEqual(math.hypot(x[1] - x[0], y[1] - y[0]), 50.6 / 1.05, delta=.1)
+        self.assertAlmostEqual((ways[3] - ways[1]) % (2 * math.pi), 6 * 5 / 30, delta=.01)
+        self.assertAlmostEqual(drawn[0][2] - drawn[1][2], .04 / 1.05 * 50.6, delta=.01)
 
     def test_the_sign_of_the_disk_has_the_text_of_its_kind(self):
         """The scripts give no text to a short access, and the one of the player's language to a save."""

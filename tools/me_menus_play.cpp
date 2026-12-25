@@ -325,6 +325,17 @@ int main(int argc, char** argv) try {
                 picture(menus, step.substr(8));
                 continue;
             }
+            if (step.rfind("drawn:", 0) == 0) {  // drawn:<texture>: where the open scenes show it, corner after corner
+                ui::DrawList all;
+                menus.runtime().draw(all);
+                for (const auto& q : all.quads)
+                    if (q.texture && names().str(q.texture->name) == step.substr(6)) {
+                        std::cout << "drawn\t" << int(q.opacity) << '\t' << q.color[2];
+                        for (int i = 0; i < 4; ++i) std::cout << '\t' << q.x[i] << '\t' << q.y[i];
+                        std::cout << '\n';
+                    }
+                continue;
+            }
             if (step.rfind("list:", 0) == 0) {
                 list(w, step.substr(5));
                 continue;

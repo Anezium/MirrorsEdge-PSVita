@@ -20,7 +20,10 @@ sound of the languages that are asked, and a table of the lengths. `MeFilms` hol
   the menus put it for a new game, and the end of a chapter for the next one. A checkpoint has none;
 - while a map loads, `LoadingFaith01` to `03` by a dice, `LoadingSimple` without a map, in a loop until it is stopped;
 - Start, Select, Cross or Circle, when let go, ends a film of `SkippableMovies`, or one whose scene allows it (0x00ac9d80);
-- a line of the `.txt` shows from its first to its last millisecond, both included (0x00f920d0);
+- the `.txt` gives the units of a second, then `first,last,key`; the key ends at a space (0x00f92910);
+- a line shows from its first to its last millisecond, both included. The search ends at the first line that has not
+  begun, so an earlier line written after it is not found (0x00f920d0). A line from 0 to 0 changes the film to one line,
+  taken by chance, for its whole length (0x00f91f70); no film of the game has one;
 - a film that plays keeps the screen, one that does not loop ends with its last picture (0x00ac9710);
 - the sound is the track 5 + the number of the language (0x00ac7800). Its groups MovieVoice and MovieEffects are not in
   the settings of the game, so its volume is full (0x00ac6080).
@@ -36,6 +39,8 @@ A film that is not installed or does not start leaves one line in the log and th
 folder `films` nothing changes.
 
 ## Proof
+MEASURED, tools/ui_tree_bench/films.py: the three functions of the lines run in the emulator beside ours, 1200 random
+texts, 35,027 values, 0 different.
 MEASURED, tests/unit/test_me_films.cpp: length, loop, lines, buttons, failures, and the player's ten story films.
 MEASURED, tests/test_me_menus_play.py: the film of the title starts after 90 s, lasts 91 s and the title is there
 again; the one before the training lasts 76 s, or ends with a button; then the level runs.

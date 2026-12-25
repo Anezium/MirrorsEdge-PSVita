@@ -75,6 +75,15 @@ def with_voices(languages):
 
 def card(game, output, languages, fonts, captions, voices):
     output.mkdir(parents=True, exist_ok=True)
+    # The settings of the PC game: no chapter and no menu starts without them.
+    for part, start in (("Engine", "base"), ("TdGame", "default")):
+        source = folder(game / part, "Config")
+        files = [f for f in source.iterdir() if f.name.lower().startswith(start) and f.suffix.lower() == ".ini"] if source else []
+        if not files:
+            raise SystemExit(f"no settings in {game / part / 'Config'}")
+        (output / "game" / part / "Config").mkdir(parents=True, exist_ok=True)
+        for f in files:
+            shutil.copyfile(f, output / "game" / part / "Config" / f.name)
     # English texts stand under all others: the game reads them first.
     for code in dict.fromkeys(["INT", *languages]):
         for part in ("Engine", "TdGame"):

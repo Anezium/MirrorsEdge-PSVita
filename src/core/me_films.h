@@ -24,7 +24,14 @@ struct MeFilmLine {
     uint32_t from = 0, to = 0;  // milliseconds, both shown
     std::string key;            // of the section Subtitles
 };
-std::vector<MeFilmLine> me_film_lines(const std::string& text);
+struct MeFilmLines {
+    std::vector<MeFilmLine> all;
+    bool one_for_all = false;  // a line from 0 to 0: one line, taken by chance, stays for the whole film
+    int32_t taken = -1;
+    // The line of a moment in milliseconds, or null. 00f920d0
+    const MeFilmLine* at(uint32_t now) const;
+};
+MeFilmLines me_film_lines(const std::string& text);
 
 // Who shows the pictures. Without one, a film is only its length.
 class MeFilmScreen {
@@ -64,7 +71,7 @@ public:
     double seconds() const { return seconds_; }
     const MeFilm* film() const { return playing_; }
     bool installed(const std::string& name) const;
-    // The line to show now, or null. 00f920d0
+    // The line to show now, or null. 00ac9710
     const MeFilmLine* line() const;
     std::string subtitle() const;  // its text
     const ConfigDb& texts() const { return config_; }
@@ -76,7 +83,7 @@ private:
     std::string folder_;
     MeFilmScreen* screen_;
     std::map<std::string, MeFilm> films_;
-    std::vector<MeFilmLine> lines_;
+    MeFilmLines lines_;
     const MeFilm* playing_ = nullptr;
     double seconds_ = 0.;
     bool loop_ = false, may_skip_ = false, skip_allowed_ = true;

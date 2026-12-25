@@ -21,6 +21,15 @@ Quad quad(int texture, float x, float y, float w, float h, float red) {
 }
 }  // namespace
 
+// A texture that is an opacity has another format on the console: it never shares a draw with the same one as a picture.
+TEST(ui_batches_keep_an_opacity_apart) {
+    DrawList list;
+    for (const bool opacity : {false, true, true}) list.quads.push_back(quad(1, 1, 1, 4, 4, 1)), list.quads.back().opacity = opacity;
+    UiBatches out;
+    out.build(list, 24, 24);
+    CHECK(out.batches.size() == 2 && !out.batches[0].opacity && out.batches[1].opacity && out.batches[1].quads == 2);
+}
+
 // Each point of the screen gets the same rectangles in the same order, whatever was put together.
 TEST(ui_batches_keep_the_order_of_what_overlaps) {
     std::mt19937 random(7);
