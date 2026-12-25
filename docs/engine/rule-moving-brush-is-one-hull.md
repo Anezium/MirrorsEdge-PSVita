@@ -59,3 +59,5 @@ to 15 before the exit face when the gate shuts, at 60 it is 14 to 16 (COMPUTED b
 ## Limits and reuse
 A player who is held by point 2 and does not fit one unit off stands still until she turns within 26 degrees of the way out.
 What back and jump do there is not measured.
+- For the test of the repair in a play (MEASURED by the pose-worker lane on 747a3985): after a jump on the spot inside the shut gate she lands crouched
+  and stays so until she is out, because what asks for room to stand says no there. With the gate open she stands. What the PC does is not known.
