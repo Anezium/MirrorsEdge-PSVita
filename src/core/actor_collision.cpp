@@ -56,6 +56,7 @@ uint64_t touch_index_builds = 0;
 bool check_level_index = std::getenv("ME_CHECK_LEVEL_INDEX") != nullptr;
 bool touch_gates_slow = std::getenv("ME_TOUCH_GATES_SLOW") != nullptr;
 bool destinations_slow = std::getenv("ME_DESTINATIONS_SLOW") != nullptr;
+bool particle_scan_slow = std::getenv("ME_PARTICLE_SCAN_SLOW") != nullptr;
 bool trace_lists_slow = std::getenv("ME_TRACE_LISTS_SLOW") != nullptr;
 uint64_t trace_list_visits = 0;
 
@@ -1424,6 +1425,14 @@ void check_collision_classes() {
 }
 #endif
 
+#if ME_HOST_CHECKS
+// ME_CHECK_PARTICLE_SCAN: walk all actors as well for each list of projectile targets.
+bool check_particle_scan() {
+    static const bool on = std::getenv("ME_CHECK_PARTICLE_SCAN") != nullptr;
+    return on;
+}
+#endif
+
 class TouchBroadphase {
 public:
     explicit TouchBroadphase(TouchBroadphaseMode mode) : mode(mode) { ++alive_; }
@@ -1497,6 +1506,74 @@ public:
         return &index->places_;
     }
 
+    // The actors that a projectile can have as a target, in the order of motion_candidates(w, false). An actor who has lost
+    // the flags may still be listed, so ask no_target(). Null: walk places().
+    struct Aim {
+        Object* actor;
+        CylinderPlace place;
+    };
+    static const std::vector<Aim>* aims(World& w) {
+        auto* index = w.touch_broadphase_.get();
+        if (!index || particle_scan_slow || trace_lists_slow || !counts_stores(w)) return nullptr;
+        // The function that holds a lent flag stores without another report.
+        if (index->aim_lent_) {
+            if (!w.vm().at_unload_safe_point()) return nullptr;
+            index->aim_lent_ = false;
+            index->motion_revision_ = ~uint64_t(0);
+        }
+        index->motion_candidates(w, false);
+        for (const Object* actor : index->aim_stores_) index->admit_aim(actor);
+        index->aim_stores_.clear();
+#if ME_HOST_CHECKS
+        if (check_particle_scan() || check_touch_gates()) index->check_aims();
+#endif
+        return &index->aims_;
+    }
+    static void aim_stored(World& w, const Object* actor, bool lent) {
+        auto* index = w.touch_broadphase_.get();
+        if (!index) return;  // the first list reads the flags
+        index->aim_lent_ |= lent;
+        auto& stores = index->aim_stores_;
+        if (std::find(stores.begin(), stores.end(), actor) != stores.end()) return;
+        if (stores.size() < 64) return stores.push_back(actor);
+        stores.clear();
+        index->motion_revision_ = ~uint64_t(0);  // nobody asked for long: read all flags again
+    }
+    // Puts an actor who is in the lists among the targets, at his place.
+    void admit_aim(const Object* actor) {
+        size_t in_motion = 0, before = 0, i = 0;
+        for (; i < listed_.size() && listed_[i] != actor; ++i) {
+            in_motion += lists_of_[i] & InMotion;
+            before += (lists_of_[i] & InAims) != 0;
+        }
+        if (i == listed_.size() || !(lists_of_[i] & InMotion) || (lists_of_[i] & InAims) || !aimed(listed_[i], places_[in_motion])) return;
+        lists_of_[i] |= InAims;
+        aims_.insert(aims_.begin() + std::ptrdiff_t(before), {listed_[i], places_[in_motion]});
+    }
+    static bool aimed(const Object* actor, const CylinderPlace& place) {
+        return actor && !place.no_script && !place.no_target(actor);
+    }
+#if ME_HOST_CHECKS
+    // Each target of now is listed, in the order of the actors.
+    void check_aims() const {
+        static struct Audit {
+            unsigned long long lists = 0, actors = 0, listed = 0;
+            ~Audit() {
+                if (lists) std::fprintf(stderr, "ME_CHECK_PARTICLE_SCAN lists=%llu actors=%llu listed=%llu differences=0\n", lists, actors, listed);
+            }
+        } audit;
+        ++audit.lists;
+        audit.actors += motion_.size();
+        audit.listed += aims_.size();
+        size_t next = 0;
+        for (size_t i = 0; i < motion_.size(); ++i) {
+            if (next < aims_.size() && aims_[next].actor == motion_[i] && aims_[next].place == places_[i]) ++next;
+            else if (aimed(motion_[i], places_[i])) throw std::logic_error("a projectile target is not listed: " + motion_[i]->path());
+        }
+        if (next != aims_.size()) throw std::logic_error("the projectile targets are out of order");
+    }
+#endif
+
     const std::vector<Object*>& motion_candidates(World& w, bool pawn_sweep) {
         // Script traces still see volumes and brushes. Actor movement rejects
         // both, so keep its smaller list in the same actor order. The remaining
@@ -1521,6 +1598,7 @@ public:
             sweep_.clear();
             block_gates_.clear();
             sweep_gates_.clear();
+            aims_.clear();
             places_.clear();
             listed_.clear();
             lists_of_.clear();
@@ -1541,7 +1619,7 @@ public:
         return pawn_sweep ? sweep_ : motion_;
     }
 
-    enum : uint8_t { InMotion = 1, InSweep = 2, InBlock = 4, InSweepGates = 8 };
+    enum : uint8_t { InMotion = 1, InSweep = 2, InBlock = 4, InSweepGates = 8, InAims = 16 };
 
     // Puts one actor at the end of the lists that he belongs to.
     uint8_t list_actor(Object* actor) {
@@ -1576,6 +1654,10 @@ public:
         }
         motion_.push_back(actor);
         places_.push_back(place);
+        if (aimed(actor, place)) {
+            aims_.push_back({actor, place});
+            in |= InAims;
+        }
         return in;
     }
 
@@ -1586,9 +1668,9 @@ public:
         const std::vector<Object*>& now = w.actors();
         const size_t both = std::min(listed_.size(), now.size());
         const size_t head = size_t(std::mismatch(now.begin(), now.begin() + std::ptrdiff_t(both), listed_.begin()).first - now.begin());
-        size_t behind[4]{};
+        size_t behind[5]{};
         for (size_t i = head; i < lists_of_.size(); ++i)
-            for (int k = 0; k < 4; ++k) behind[k] += lists_of_[i] >> k & 1;
+            for (int k = 0; k < 5; ++k) behind[k] += lists_of_[i] >> k & 1;
         // The records behind the head, taken out in their order.
         const auto take = [](auto& list, size_t count) {
             std::decay_t<decltype(list)> tail(list.end() - std::ptrdiff_t(count), list.end());
@@ -1600,11 +1682,12 @@ public:
         const auto sweep = take(sweep_, behind[1]);
         const auto block = take(block_gates_, behind[2]);
         const auto sweep_gates = take(sweep_gates_, behind[3]);
+        const auto aims = take(aims_, behind[4]);
         const std::vector<Object*> was(listed_.begin() + std::ptrdiff_t(head), listed_.end());
         const std::vector<uint8_t> lists(lists_of_.begin() + std::ptrdiff_t(head), lists_of_.end());
         listed_.resize(head);
         lists_of_.resize(head);
-        size_t at[4]{}, i = 0;
+        size_t at[5]{}, i = 0;
         const auto pass = [&](bool stays) {
             const uint8_t in = lists[i++];
             if (in & InMotion) {
@@ -1614,6 +1697,7 @@ public:
             if (in & InSweep) { if (stays) sweep_.push_back(sweep[at[1]]); ++at[1]; }
             if (in & InBlock) { if (stays) block_gates_.push_back(block[at[2]]); ++at[2]; }
             if (in & InSweepGates) { if (stays) sweep_gates_.push_back(sweep_gates[at[3]]); ++at[3]; }
+            if (in & InAims) { if (stays) aims_.push_back(aims[at[4]]); ++at[4]; }
             return in;
         };
         // An actor that is not found ahead counts as new, which is right for
@@ -1638,6 +1722,7 @@ public:
         const auto places = places_;
         const auto listed = listed_;
         const auto lists_of = lists_of_;
+        const auto aims = aims_;  // check_aims() looks at these
         const auto epoch = motion_write_epoch_;
         motion_revision_ = ~uint64_t(0);
         motion_candidates(w, false);
@@ -1645,8 +1730,11 @@ public:
         ++g_touch_gate_audit.lists;
         g_touch_gate_audit.listed += motion.size();
         if (motion != motion_ || sweep != sweep_ || places != places_ || block != block_gates_ || sweep_gates != sweep_gates_ ||
-            listed != listed_ || lists_of != lists_of_)
+            listed != listed_ || !std::equal(lists_of.begin(), lists_of.end(), lists_of_.begin(), lists_of_.end(),
+                                             [](uint8_t a, uint8_t b) { return !((a ^ b) & ~InAims); }))
             throw std::logic_error("a store changed the actors of a trace unseen");
+        aims_ = aims;
+        lists_of_ = lists_of;
     }
 
 #endif
@@ -2013,6 +2101,9 @@ private:
     uint64_t motion_write_epoch_ = 0;
     std::vector<Object*> motion_, sweep_;
     std::vector<BlockGate> block_gates_, sweep_gates_;
+    std::vector<Aim> aims_;
+    std::vector<const Object*> aim_stores_;  // actors to look at before aims_ is used
+    bool aim_lent_ = false;
     std::vector<CylinderPlace> places_;
     std::vector<Object*> listed_;     // the actors that the lists were made from
     std::vector<uint8_t> lists_of_;   // and the lists that each of them is in
@@ -2628,6 +2719,8 @@ void World::configure_touch_broadphase(TouchBroadphaseMode mode) {
 uint64_t World::touch_broadphase_checks() const {
     return touch_broadphase_ ? touch_broadphase_->checks : 0;
 }
+
+void actor_collision_note_aim(World& w, Object* actor, bool lent) { TouchBroadphase::aim_stored(w, actor, lent); }
 
 const std::vector<Object*>& World::motion_candidates(bool pawn_sweep) {
     if (!touch_broadphase_ || linker().profile() != GameProfile::MirrorsEdge) return actors();
@@ -4986,6 +5079,9 @@ bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
     } else if (const auto* gates = only_blocking && script ? TouchBroadphase::blockers(w, false) : nullptr) {
         for (const auto& gate : *gates)
             if (gate.enabled() && !far(gate.actor, gate.place) && consider(gate.actor)) break;
+    } else if (const auto* aims = places && targets ? TouchBroadphase::aims(w) : nullptr) {
+        for (const auto& aim : *aims)
+            if (!far(aim.actor, aim.place) && consider(aim.actor)) break;
     } else if (const auto* list = places ? TouchBroadphase::places(w) : nullptr) {
         const auto& actors = w.motion_candidates();
         for (size_t i = 0; i < actors.size(); ++i)
@@ -5040,19 +5136,34 @@ std::vector<Object*> actor_trace_candidates(World& w, Object* self, bool only_bl
         }
         return true;
     };
-    const auto* list = !actor_scan_slow && w.linker().profile() == GameProfile::MirrorsEdge ? TouchBroadphase::places(w) : nullptr;
-    const auto& actors = w.motion_candidates();
     std::vector<Object*> out;
-    for (size_t i = 0; i < actors.size(); ++i) {
-        Object* other = actors[i];
-        const auto* place = list && other ? &(*list)[i] : nullptr;
-        if (place && place->no_script) continue;
+    const auto look = [&](Object* other, const CylinderPlace* place) {
+        if (place && place->no_script) return;
         const bool clear = place && place->clear(other, centre, centre, half);
-        if (clear && !place->pawn) continue;
-        if (!trace_actor_candidate(w, other, self, only_blocking, &script)) continue;
-        if (clear && bodies_far(other)) continue;
+        if (clear && !place->pawn) return;
+        if (!trace_actor_candidate(w, other, self, only_blocking, &script)) return;
+        if (clear && bodies_far(other)) return;
         out.push_back(other);
-    }
+    };
+    const bool scan = !actor_scan_slow && w.linker().profile() == GameProfile::MirrorsEdge;
+    if (scan && !only_blocking && script.targets == ActorTraceTargets::Projectile && !script.physics_volumes)
+        if (const auto* aims = TouchBroadphase::aims(w)) {
+            for (const auto& aim : *aims)
+                if (!aim.place.no_target(aim.actor)) look(aim.actor, &aim.place);
+#if ME_HOST_CHECKS
+            if (check_particle_scan()) {
+                const auto quick = std::exchange(out, {});
+                const auto& all = w.motion_candidates();
+                const auto& places = *TouchBroadphase::places(w);
+                for (size_t i = 0; i < all.size(); ++i) look(all[i], all[i] ? &places[i] : nullptr);
+                if (out != quick) throw std::logic_error("the particles of " + (self ? self->path() : "nobody") + " missed a target");
+            }
+#endif
+            return out;
+        }
+    const auto* list = scan ? TouchBroadphase::places(w) : nullptr;
+    const auto& actors = w.motion_candidates();
+    for (size_t i = 0; i < actors.size(); ++i) look(actors[i], list && actors[i] ? &(*list)[i] : nullptr);
     return out;
 }
 

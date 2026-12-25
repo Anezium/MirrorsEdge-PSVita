@@ -1630,7 +1630,7 @@ TEST(watched_fields_hear_every_store) {
     auto *life = at("LifeSpan"), *frozen = at("bStatic");
     auto *collides = at("bCollideActors"), *component = at("CollisionComponent");
     CHECK(life->watched && frozen->watched && collides->watched && component->watched);
-    CHECK_EQ(watched_fields_are_scalars(f.lk), 4u);
+    CHECK_EQ(watched_fields_are_scalars(f.lk), 6u);  // the two that say what a particle can hit too
     StoreForms forms{f.vm, world, actor, f.lk.find_function(actor->cls, names().make("GiveFloat"))};
     forms.floats(life);
     forms.bools(frozen);

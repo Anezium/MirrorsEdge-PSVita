@@ -3366,7 +3366,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                 const bool block = collision == 2 || collision == 3 || collision == 6 ||
                                    collision == 8;
                 world_.set_bool(t, "bCollideActors", collision != 1);
-                kset_bool(t, KbBlockActors, block);
+                world_.set_bool(t, "bBlockActors", block);
                 // AActor::SetCollisionFromCollisionType changes the brush
                 // primitive as well as the owning actor.
                 if (Object* brush = kobject(t, KBrushComponent)) {
@@ -3381,7 +3381,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                 }
             } else {
                 world_.set_bool(t, "bCollideActors", kbool(op, KbCollideActors));
-                kset_bool(t, KbBlockActors, kbool(op, KbBlockActors));
+                world_.set_bool(t, "bBlockActors", kbool(op, KbBlockActors));
                 kset_bool(t, KbIgnoreEncroachers, kbool(op, KbIgnoreEncroachers));
             }
             if (trace_on_)

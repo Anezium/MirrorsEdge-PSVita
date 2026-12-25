@@ -53,6 +53,9 @@ extern bool check_level_index;
 inline bool teleport_full = false;  // Boot experiment for destination scans.
 // Until 9f229c7f each scan of a destination read the gate of every actor and copied their list.
 extern bool destinations_slow;
+// Walk all actors for each ray at projectile targets and for each emitter whose particles collide:
+// ME_PARTICLE_SCAN_SLOW=1, particle_scan_slow.flag.
+extern bool particle_scan_slow;
 
 class World;
 class Linker;
@@ -138,6 +141,8 @@ void actor_collision_note_write();
 // lends the field to a function reports it before the function stores.
 void actor_collision_note_store(bool lent = false);
 uint64_t actor_collision_stores();
+// A store into bBlockActors or bProjTarget: this actor may have become a projectile target.
+void actor_collision_note_aim(World& world, Object* actor, bool lent);
 void actor_collision_remove(World& world, const ObjectSet& removed);
 void actor_collision_forget_objects(const ObjectSet& removed);
 void actor_collision_forget_objects(World& world, const ObjectSet& removed);
