@@ -172,7 +172,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 316)
+## Behaviour of the original engine (`rule`, 317)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -251,6 +251,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Particles that meet the world: shells and glass bounce, stop and are heard](rule-particles-meet-the-world.md) | engine | host-proven | A shell that leaves a weapon fell through the floor and made no sound. |
 | [Paths join the streamed parts of a level](rule-paths-between-level-parts.md) | engine | host-proven | No policeman could walk from one streamed part of a level to another. |
 | [Pictures of the interface are fitted, stretched and faded as on the PC](rule-interface-image.md) | engine | host-proven | Panels, buttons and arrows of the real menus are pictures that a style fits to a box: kept in proportion, bound to their own size, or stretched around their corners. |
+| [Reading or writing list[i].x behind the end leaves the list as it is](rule-lists-do-not-grow-under-a-member.md) | engine | host-proven | A script that read `list[5].x` of a list with 2 elements left a list with 6. |
 | [Real maps that show every actor of a scene group at work](rule-scene-every-actor-of-a-group.md) | engine | host-proven | A group of a scene can name several actors: the two gates of the metro station, the two doors of a lift, five fans, four sparks. |
 | [Reverse the triangles of meshes placed with a negative scale](rule-mirrored-mesh-winding.md) | engine | host-proven | Some walls and props were seen from the inside, or disappeared, once hidden faces were removed. |
 | [Scenery is left out beyond its own draw distance](rule-scenery-has-a-draw-distance.md) | engine | host-proven | The makers gave many placed meshes a distance beyond which they are not drawn. |

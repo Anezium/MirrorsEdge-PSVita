@@ -2192,6 +2192,107 @@ TEST(vm_copy_var_deep_copies_nontrivial_struct) {
     prop_destroy(pb, locals.data() + pb->offset);
 }
 
+// A list grows when the script writes a whole element behind its end. Under a member, list[i].X, it never does, read or
+// written: the PC marks the element there (0x0113FC87) and the list asks the mark (0x0114B30D).
+TEST(vm_member_of_a_missing_element_leaves_the_list_as_it_is) {
+    Fixture x;
+    PkgBuilder& b = x.b;
+    const int32_t script_struct = b.import("Core", "Class", x.core, "ScriptStruct");
+    const int32_t structp = b.import("Core", "Class", x.core, "StructProperty");
+    const int32_t pair = b.add_export(script_struct, 0, x.object, "Pair");
+    const int32_t px = b.add_export(x.intp, 0, pair, "X"), label = b.add_export(x.strp, 0, pair, "Label");
+    x.prop_body(px, label, 0);
+    x.prop_body(label, 0, 0);
+    Bytes& c = b.body(pair);
+    c.i32(0);
+    b.put_name(c, "None");
+    c.i32(0).i32(0).i32(px).i32(0).i32(0).u32(0);
+    const int32_t n_inc = x.native("AddAdd_PreInt", 163, {{x.intp, OUT}, {x.intp, RET}}, x.object);
+    x.class_body(x.object, 0, n_inc);
+
+    const int32_t thing = b.add_export(0, x.object, 0, "Thing");
+    const int32_t pairs = b.add_export(x.arrp, 0, thing, "Pairs"), pairs_in = b.add_export(structp, 0, pairs, "Pairs");
+    const int32_t numbers = b.add_export(x.arrp, 0, thing, "Numbers"), numbers_in = b.add_export(x.intp, 0, numbers, "Numbers");
+    const int32_t text = b.add_export(x.strp, 0, thing, "Text");
+    x.prop_body(pairs, numbers, 0, pairs_in, true);
+    x.prop_body(pairs_in, 0, 0, pair, true);
+    x.prop_body(numbers, text, 0, numbers_in, true);
+    x.prop_body(numbers_in, 0, 0);
+    x.prop_body(text, 0, 0);
+    int32_t next = pairs;
+    // int Name() { code }
+    const auto define = [&](const char* name, auto code) {
+        const int32_t fn = b.add_export(x.fn_class, 0, thing, name);
+        const int32_t value = b.add_export(x.intp, 0, fn, "ReturnValue");
+        Asm s(b);
+        code(s);
+        s.t(EX_Return).t(EX_Nothing).t(EX_EndOfScript);
+        x.prop_body(value, 0, RET);
+        x.func_body(fn, value, &s, FUNC_Defined, 0, next);
+        next = fn;
+    };
+    const auto member = [&](Asm& s, int32_t field) -> Asm& { return s.t(EX_StructMember).obj(field).obj(pair).t(0).t(0); };
+    define("ReadNumber", [&](Asm& s) { member(s.t(EX_Return), px).t(EX_DynArrayElement).byte_int(2).inst(pairs); });
+    define("ReadText", [&](Asm& s) {
+        member(s.t(EX_Let).inst(text), label).t(EX_DynArrayElement).byte_int(2).inst(pairs);
+        s.t(EX_Return).byte_int(0);
+    });
+    define("WriteNumber", [&](Asm& s) {
+        member(s.t(EX_Let), px).t(EX_DynArrayElement).byte_int(2).inst(pairs).byte_int(5);
+        s.t(EX_Return).byte_int(0);
+    });
+    // Pairs[++Numbers[1]].X: the list of the index does not grow either.
+    define("ReadThroughIndex", [&](Asm& s) {
+        member(s.t(EX_Return), px).t(EX_DynArrayElement).t(163).t(EX_DynArrayElement).t(EX_IntOne).inst(numbers)
+            .t(EX_EndFunctionParms).inst(pairs);
+    });
+    // Numbers[Pairs[0].X] = 7: the mark is gone after the member.
+    define("WriteWhole", [&](Asm& s) {
+        member(s.t(EX_Let).t(EX_DynArrayElement), px).t(EX_DynArrayElement).t(EX_IntZero).inst(pairs).inst(numbers).byte_int(7);
+        s.t(EX_Return).byte_int(0);
+    });
+    // Pairs[2] = nothing at all: the list grows and the element stays as it was made.
+    define("Grow", [&](Asm& s) { s.t(EX_Let).t(EX_DynArrayElement).byte_int(2).inst(pairs).t(EX_Nothing).t(EX_Return).byte_int(0); });
+    x.class_body(thing, x.object, next);
+    const auto bytes = b.build();
+
+    for (const VmCode mode : {VmCode::Original, VmCode::Decoded}) {
+        TestWorld w(bytes);
+        w.vm.configure_code(mode);
+        CHECK(w.thing && w.self);
+        if (!w.thing || !w.self) return;
+        const auto list = [&](const char* name) -> ScriptArray& {
+            return *reinterpret_cast<ScriptArray*>(w.self->props + w.thing->find_prop(names().make(name))->offset);
+        };
+        const auto run = [&](const char* name) { return ret_int(w, name, w.call(name, [](Function*, uint8_t*) {})); };
+        auto* inner = prop_inner(w.thing->find_prop(names().make("Pairs")));
+        auto* type = static_cast<ScriptStruct*>(prop_struct_type(inner));
+        type->defaults.assign(size_t(inner->elem_size), 0);
+        *reinterpret_cast<int32_t*>(type->defaults.data() + type->find_prop(names().make("X"))->offset) = 9;
+        for (int round = 0; round < 40; ++round) {  // the decoded code starts after some calls
+            for (const char* name : {"ReadNumber", "ReadText", "WriteNumber", "ReadThroughIndex"}) {
+                const size_t log = w.vm.log().size();
+                CHECK_EQ(run(name), 0);
+                CHECK_EQ(list("Pairs").num, 0);
+                CHECK_EQ(list("Numbers").num, 0);
+                CHECK(w.vm.log().size() > log);  // the game writes a line as well
+            }
+            run("WriteWhole");
+            CHECK_EQ(list("Pairs").num, 0);
+            CHECK_EQ(list("Numbers").num, 1);
+            if (list("Numbers").num == 1) CHECK_EQ(*static_cast<int32_t*>(list("Numbers").data), 7);
+            list("Numbers").num = 0;
+            // The new elements get the defaults of their struct, the one that was asked for stays at zero.
+            run("Grow");
+            CHECK_EQ(list("Pairs").num, 3);
+            for (int n = 0; n < list("Pairs").num; ++n)
+                CHECK_EQ(*reinterpret_cast<int32_t*>(static_cast<uint8_t*>(list("Pairs").data) + n * inner->elem_size + type->find_prop(names().make("X"))->offset), n < 2 ? 9 : 0);
+            list("Pairs").num = 0;
+        }
+        if (mode == VmCode::Decoded) CHECK(w.vm.decoded_stats().scripts >= 5u);
+    }
+}
+
 // The walker's events on the console layout, for the operands that carry
 // offsets. Expected offsets are counted by hand from the byte streams.
 TEST(script_walker_reports_offsets) {
