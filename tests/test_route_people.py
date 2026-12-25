@@ -41,10 +41,10 @@ class RoutePeopleTest(unittest.TestCase):
     def test_nobody_is_lost(self):
         out = dict(row=-1, drawn=0)
         code, text = self.read(person(10), person(10, "hidden", hidden=1, **out), person(10, "beside", view=1, **out),
-                               person(10, "wall", clear=0, **out), person(10, "far", distance=12001, **out))
+                               person(10, "wall", clear=0, **out), person(10, "far", distance=15800))
         self.assertEqual(code, 0)
         self.assertNotIn("lost", text)
-        self.assertIn("at most 5 of them, 4 not hidden, 4 touching the picture, 1 in view", text)
+        self.assertIn("at most 5 of them, 4 not hidden, 4 touching the picture, 2 in view", text)
 
 
 if __name__ == "__main__":

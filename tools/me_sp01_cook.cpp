@@ -12,6 +12,7 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -43,13 +44,16 @@
 #include "core/world.h"
 #include "me_ad_material.h"
 #include "me_beam_material.h"
+#include "me_waves_material.h"
 #include "me_decal_cook.h"
 #include "me_diffuse_material.h"
 #include "me_material_states.h"
 #include "me_screens.h"
+#include "me_worn_materials.h"
 #include "me_lightmaps.h"
 #include "me_spread_layer.h"
 #include "me_mesh_bodies.h"
+#include "core/me_level_factories.h"
 #include "me_mover_light.h"
 #include "me_scene_writer.h"
 #include "me_sky.h"
@@ -331,9 +335,14 @@ struct Cook {
     std::map<Object*, bool> emitters;
     std::set<int> glowing_slots;
     std::map<Object*, graph::Program> programs, still_programs;
+    inline static bool beams_behind = true;  // --no-beams-behind: a beam ends on the first wall
     Object* sky = nullptr;  // the cube that stands for the outdoors on this map
     inline static bool highlights = true;  // --no-highlights: the images without SpecularColor, for a comparison
     std::optional<SettableScalars> settable;
+    std::optional<SettableColours> colours;
+    std::optional<WornMaterials> worn;
+    vita::WornMaterial wearing;  // the surface that is cooked now, when Kismet changes its material
+    int worn_draws = 0, tinted = 0;
     float least_emission = 0;  // what the other looks of the surface need
     float surface_light = .5f;  // the light that the image is exact at
     static inline ScreenFrames screens;  // --screens
@@ -345,7 +354,7 @@ struct Cook {
     std::function<float()> moving_light;  // the light of the moving section that is cooked now
     int looks = 0;
     std::map<Object*, std::optional<beam::Match>> beams;  // what the additive materials are
-    std::map<std::tuple<Object*, bool, bool, Object*, unsigned, const RenderMesh*, unsigned>, int> slots;
+    std::map<std::tuple<Object*, bool, bool, Object*, unsigned, const RenderMesh*, unsigned, std::string>, int> slots;
     std::map<int, MaterialCoordinates> baked_uv;
     std::map<int, Stain> stains;  // by material: what its light charts are multiplied by
     // --pattern-size, --patterns: keep a pattern that repeats apart from what is spread over the surface, for all surfaces
@@ -389,6 +398,7 @@ struct Cook {
     std::set<size_t> moving_draws;
     std::vector<Vec3>* emitted_normals = nullptr;
     std::vector<size_t> beam_draws;
+    std::map<size_t, std::string> beam_reach;  // the row of reach.tsv of a beam, without its draw
     // Cloth that only PhysX shows, and what stands there without PhysX. See me_strip_door.h.
     struct Hanging {
         Object *component, *material;
@@ -413,6 +423,8 @@ struct Cook {
     };
     std::map<std::string, std::vector<Panel>> panels;  // by level
     LevelDecals<Cook, Transform> decals{*this};  // me_decal_cook.h
+    bool mirrors = false;  // the map behind the menu: its water shows a picture that the PC draws from below
+    std::optional<graph::Vec> sky_light;  // the mean light of its sky, which stands for that picture
     bool joining = false;  // the next draw becomes a part of the last one
     std::vector<std::string> draw_levels;  // the level of each draw
     // How far each placed mesh is drawn: vita/draw_reach.h. Only of those that have a distance and stand still.
@@ -662,6 +674,41 @@ struct Cook {
         rule += " film=" + film_file;
         std::cout << "film " << name << ' ' << film_file << ' ' << bytes.size() << " bytes, " << source.pictures << " pictures\n";
         return true;
+    }
+
+    // A surface whose whole colour is a multiple of the colour that a scene moves: one image and a tint follow it exactly.
+    struct Tint {
+        vita::MeMaterialLook look;
+        graph::Program white;  // with that colour at one
+    };
+    std::optional<Tint> moving_tint(Object* obj, const MaterialInfo& info, const graph::Program& p,
+                                    const std::map<std::string, std::set<std::array<float, 3>>>& moved, const RenderMesh* mesh,
+                                    unsigned first, unsigned count, graph::Settings settings) {
+        if (!p.complete() || p.color < 0 || p.glow >= 0 || p.fades || info.blend != MaterialBlend::Opaque) return std::nullopt;
+        std::string name;
+        for (const auto& [parameter, values] : moved) if (p.colours.count(parameter)) {
+            if (!name.empty()) return std::nullopt;
+            name = parameter;
+        }
+        if (name.empty()) return std::nullopt;
+        settings.keep_dark = true;
+        std::vector<float> colour[3];
+        Tint out;
+        for (int i = 0; i < 3; ++i) {
+            settings.colours[name] = {float(i),float(i),float(i),1};
+            auto with = graph::Compiler(obj,settings).compile(info.blend);
+            const int cap = 64;
+            const auto image = graph::bake(with,[&](Object* tex) { return source(tex,cap); },cap,mesh,first,count,
+                                           graph::scalar(1),false,false,0,.5f,&colour[i]);
+            if (!image.valid) return std::nullopt;
+            if (i == 1) out.white = std::move(with);
+        }
+        if (colour[0].size() != colour[1].size() || colour[1].size() != colour[2].size()) return std::nullopt;
+        for (size_t i = 0; i < colour[0].size(); ++i)
+            if (colour[0][i] > 1e-5f || std::abs(colour[2][i]-2*colour[1][i]) > 1e-4f*std::max(1.f,colour[2][i])) return std::nullopt;
+        for (int k = 0; k < 3; ++k) out.look.scalars.push_back({name + '.' + "rgb"[k],1,p.colours.at(name)[k]});
+        out.look.tint = true;
+        return out;
     }
 
     // The other looks of the material in `slot` follow it. No draw uses them: the game swaps them in.
@@ -932,6 +979,26 @@ struct Cook {
         return true;
     }
 
+    // Two sliding copies of one picture, multiplied. The numbers go behind the name of the material.
+    bool lower_waves(const MaterialInfo& info, const graph::Program& p, vita::SceneMaterial& mat, std::string& rule) {
+        const auto m = waves::match(p);
+        if (!m) return false;
+        const auto load = [&](Object* tex) { return source(tex, max_diffuse); };
+        auto out = graph::bake(m->picture, load, max_diffuse, nullptr, 0, 0);
+        graph::Vec factor = graph::scalar(1);
+        for (int k = 0; k < 3; ++k) factor[k] = out.peak[k];
+        if (out.valid) out = graph::bake(m->picture, load, max_diffuse, nullptr, 0, 0, factor);
+        if (!out.valid || out.image.mips.empty()) return false;
+        mat.flags = vita::SceneMaterial::kBaseTint;
+        for (int k = 0; k < 3; ++k) mat.loi_color[k] = m->light[k] * factor[k] * factor[k];  // the picture counts twice
+        mat.texture_index = store(out.image, "Graph-" + sha256_hex(texture_digest(out.image)) + ".vtex", info, false);
+        baked_uv.emplace(int(scene.materials.size()), out.uv);
+        mat.name = waves::name(mat.name, m->sheet);
+        rule += " sliding-waves";
+        ++added_light;
+        return true;
+    }
+
     // Any other additive surface that does not depend on the eye: its light is an image.
     bool lower_added(const MaterialInfo& info, const graph::Program& p, const RenderMesh* mesh,
                      unsigned first, unsigned count, vita::SceneMaterial& mat, std::string& rule) {
@@ -971,6 +1038,17 @@ struct Cook {
         return true;
     }
 
+    // The mean of the light that an unlit surface gives.
+    std::optional<graph::Vec> mean_light(const graph::Program& p, const RenderMesh* mesh, unsigned first, unsigned count) {
+        const auto out = graph::bake(p, [&](Object* tex) { return source(tex, max_diffuse); }, max_diffuse, mesh, first, count);
+        if (!out.valid || out.image.mips.empty()) return std::nullopt;
+        const ads::Plane plane(out.image);
+        graph::Vec sum{0,0,0,1};
+        for (int y = 0; y < plane.h; ++y) for (int x = 0; x < plane.w; ++x)
+            for (int k = 0; k < 3; ++k) sum[k] += plane.at(x,y,k) / float(plane.w * plane.h);
+        return sum;
+    }
+
     const MaterialInfo& look_of(Object* obj) {
         auto [entry, added] = materials.try_emplace(obj);
         if (added) entry->second = resolve(obj);
@@ -993,33 +1071,63 @@ struct Cook {
         const bool special = roof || dome || ad.mask ||
                              mat.name == "VH_BackdropVehicles.Airliner_01.M_AirlinerTrail";
         if (!settable) settable = settable_scalars(lk);
+        if (!colours) colours = settable_colours(lk);
+        const auto moved = colours->find(obj);
         auto [prog, compile] = programs.try_emplace(obj);
         if (compile && !special && obj &&
             (info.blend == MaterialBlend::Opaque || info.blend == MaterialBlend::Translucent ||
              info.blend == MaterialBlend::Masked || info.blend == MaterialBlend::Modulate ||
              info.blend == MaterialBlend::Additive)) {
             graph::Settings settings;
-            settings.keep_dark = settable->count(obj) != 0;  // Kismet may light it
+            settings.mirror = sky_light;
             settings.sky = sky;
             settings.film = [](Object* t) { return screens.find(t) != nullptr; };
+            settings.keep_dark = settable->count(obj) != 0 || moved != colours->end();  // Kismet may light it
             if (highlights) settings.load = [this](Object* tex) { return source(tex,64); };
             prog->second = graph::Compiler(obj,settings).compile(info.blend);
         }
         const bool multiplies = decals.drawing && info.blend == MaterialBlend::Modulate;
-        const bool still = multiplies && !prog->second.complete();
-        if (still && !still_programs.count(obj)) {
-            // A decal is one stored picture, so one that slides over its wall (foam on water) stands where it begins.
+        bool still = !special && obj && !prog->second.complete();
+        // An additive graph keeps its Panner for the waves. One that is no wave falls back to the still picture too.
+        const bool slides = info.blend == MaterialBlend::Additive && std::any_of(prog->second.code.begin(),prog->second.code.end(),
+                                                                                [](const auto& n) { return n.op == graph::Op::Pan; });
+        // A blended surface with a soft edge against what stands behind it: the program is whole, but no picture holds the edge.
+        const bool soft = !special && obj && info.blend == MaterialBlend::Translucent && prog->second.complete() &&
+                          (graph::streams(prog->second,4) & graph::view_input);
+        if ((still || slides || soft) && !still_programs.count(obj)) {
+            // A surface is one stored picture, so one that slides or turns over its mesh (water, foam, a fan) stands where it
+            // begins. Without this a waterfall is a grey wall.
             graph::Settings settings;
             settings.still = true;
             settings.sky = sky;
-            still_programs.emplace(obj, graph::Compiler(obj, settings).compile(info.blend));
+            if (!multiplies) {
+                settings.keep_dark = settable->count(obj) != 0;
+                settings.mirror = sky_light;
+                settings.film = [](Object* t) { return screens.find(t) != nullptr; };
+                if (highlights) settings.load = [this](Object* tex) { return source(tex,64); };
+            }
+            const auto it = still_programs.emplace(obj, graph::fullest([&](float away) {
+                settings.away = away;
+                return graph::Compiler(obj, settings).compile(info.blend);
+            })).first;
+            if (info.blend == MaterialBlend::Translucent)
+                graph::add_moments(it->second, [&](float clock) {
+                    settings.clock = clock;
+                    return graph::Compiler(obj, settings).compile(info.blend);
+                });
+        }
+        still = still && (multiplies || still_programs.at(obj).complete());
+        if (soft) {
+            const auto& q = still_programs.at(obj);
+            still = q.complete() && !(graph::streams(q,4) & graph::view_input);
         }
         const auto& p = still ? still_programs.at(obj) : prog->second;
         const unsigned used = graph::streams(p,mesh ? mesh->num_tex_coords : 2);
         const bool mixed = (used & graph::vertex_input) || (used & (used-1)) != 0;
         // The renderer shows a surface without light at full brightness.
         const bool lightless = !lit && !shaded && !special && takes_light(obj);
-        auto key = std::make_tuple(obj,lit,shaded || (p.glow < 0 && !lightless),loi ? loi_actor : nullptr,used | (multiplies ? 1u << 31 : 0u) | (pattern_size && mixed && shaded && !lit ? 1u << 30 : 0u),mixed ? mesh : nullptr,mixed ? first : 0);
+        auto key = std::make_tuple(obj,lit,shaded || (p.glow < 0 && !lightless),loi ? loi_actor : nullptr,used | (multiplies ? 1u << 31 : 0u) | (pattern_size && mixed && shaded && !lit ? 1u << 30 : 0u),mixed ? mesh : nullptr,mixed ? first : 0,
+                                   wearing.where.empty() ? std::string() : wearing.where + '|' + wearing.asked);
         auto [it, fresh] = slots.emplace(key,int(scene.materials.size()));
         if (!fresh) return it->second;
         if (ad.mask) ads.insert(obj);
@@ -1027,6 +1135,7 @@ struct Cook {
         bool compiled = false;
         std::string rule;
         std::vector<MaterialState> states;
+        std::optional<Tint> tint;
         if (lightless) {
             rule = " diagnostic=no-light";
             ++diagnostics;
@@ -1081,15 +1190,26 @@ struct Cook {
             const bool additive = info.blend == MaterialBlend::Additive;
             if (additive && !special && obj) {
                 auto [known, unseen] = beams.try_emplace(obj);
-                if (unseen) known->second = beam::match(p);
+                if (unseen) known->second = beam::match(prog->second);
                 compiled = known->second ? lower_beam(*known->second,info,p,mesh,first,count,mat,rule)
-                                         : lower_added(info,p,mesh,first,count,mat,rule);
+                                         : lower_waves(info,prog->second,mat,rule);
+                if (!compiled && !known->second) {
+                    still |= slides;
+                    compiled = lower_added(info,still ? still_programs.at(obj) : p,mesh,first,count,mat,rule);
+                }
             } else if (!special && info.blend != MaterialBlend::Modulate) {
                 const auto live = settable->find(obj);
                 graph::Settings pictures;
                 pictures.sky = sky;
+                pictures.still = still;
                 if (highlights) pictures.load = [this](Object* tex) { return source(tex,64); };
-                states = material_states(obj,info.blend,p,live == settable->end() ? nullptr : &live->second,loi,8,pictures);
+                tint = moved == colours->end() || loi || lit || shaded ? std::nullopt : moving_tint(obj,info,p,moved->second,mesh,first,count,pictures);
+                states = material_states(obj,info.blend,p,live == settable->end() ? nullptr : &live->second,loi,8,pictures,
+                                         moved == colours->end() || tint ? nullptr : &moved->second);
+                if (moved != colours->end() && !tint && states.empty()) {
+                    rule += " diagnostic=colour-of-a-scene-not-baked";
+                    ++diagnostics;
+                }
                 least_emission = 0;
                 if (p.timed && states.empty() && screen_times)
                     states = timed_states(obj,info.blend,p,pictures,[this](Object* tex) { return source(tex,64); });
@@ -1106,9 +1226,19 @@ struct Cook {
                         most = std::max(most,bake(info,s.program,mat.name,mesh,first,count,graph::scalar(1),encoded,shaded).emission);
                     least_emission = most;
                 }
-                has_looks = !states.empty();
-                compiled = lower(info,p,mesh,first,count,shaded,loi,mat,rule);
+                has_looks = !states.empty() || tint;
+                compiled = lower(info,tint ? tint->white : p,mesh,first,count,shaded,loi,mat,rule);
+                if (!compiled) tint.reset();
+                if (tint) {
+                    auto& scalars = tint->look.scalars;
+                    for (int k = 0; k < 3; ++k) {
+                        scalars[k].value = mat.has_base_tint() ? mat.loi_color[k] : 1.f;
+                        mat.loi_color[k] = scalars[k].value*scalars[k].authored;
+                    }
+                    mat.flags |= vita::SceneMaterial::kBaseTint;
+                }
             }
+            if (still && compiled) rule += " diagnostic=still-picture";
             if (!compiled) {
                 if (!special && !additive && p.control_only(info.texture) && !info.opacity_texture) {
                     rule += " diagnostic=excluded-control-texture";
@@ -1120,11 +1250,14 @@ struct Cook {
                     }
                     mat.texture_index = texture(info, mat.name, ad);
                 }
-            } else for (auto* t : p.rgb_inputs) {
-                const char* why = diffuse::not_a_colour(t);
-                if (!why || std::strcmp(why, "normal-map")) continue;  // a graph may tint with a mask
-                rule += " diagnostic=not-a-colour normal-map " + t->path();
-                ++diagnostics;
+            } else {
+                if (mirrors && !sky_light && mat.texture_index >= 0 && glows_only(obj)) sky_light = mean_light(p,mesh,first,count);
+                for (auto* t : p.rgb_inputs) {
+                    const char* why = diffuse::not_a_colour(t);
+                    if (!why || std::strcmp(why, "normal-map")) continue;  // a graph may tint with a mask
+                    rule += " diagnostic=not-a-colour normal-map " + t->path();
+                    ++diagnostics;
+                }
             }
             if (ad.mask) info.rule = "UV1 billboard colour, dirt, metal and emissive";
         }
@@ -1153,6 +1286,11 @@ struct Cook {
         // A simplified material cooks, but does not look like the PC one.
         if (const auto at = rule.find("diagnostic="); survey && at != std::string::npos)
             survey.add(obj && obj->package ? obj->package->name() : "-", "material", mat.name, rule.substr(at));
+        if (!wearing.where.empty()) {
+            auto name = wearing;
+            name.path = mat.name;
+            mat.name = name.name();
+        }
         scene.materials.push_back(std::move(mat));
         if (compiled) add_looks(states,info,mesh,first,count,shaded,loi);
         if (compiled && !film_file.empty()) {
@@ -1167,6 +1305,15 @@ struct Cook {
             scene.materials.push_back(std::move(shows));
         }
         film_file.clear();
+        if (tint) {
+            const auto slot = size_t(it->second);
+            auto entry = scene.materials[slot];  // no draw uses it: it tells the game what the colour is multiplied by
+            entry.name = tint->look.name(entry.name,slot);
+            rules.push_back("tint look-of=" + std::to_string(slot));
+            emission.push_back(0);
+            scene.materials.push_back(std::move(entry));
+            ++tinted;
+        }
         least_emission = 0;
         has_looks = false;
         surface_light = .5f;
@@ -1276,8 +1423,10 @@ struct Cook {
         for (auto it = objects.begin(); it != objects.end(); ++it) {
             if (std::find(objects.begin(), it, *it) != it) continue;
             const auto& r = reaches.at(*it);
-            reach_rows << scene.draws.size() - 1 << '\t' << r.centre[0] << '\t' << r.centre[1] << '\t' << r.centre[2]
-                       << '\t' << r.distance << '\n';
+            std::ostringstream row;
+            row << '\t' << r.centre[0] << '\t' << r.centre[1] << '\t' << r.centre[2] << '\t' << r.distance << '\n';
+            reach_rows << scene.draws.size() - 1 << row.str();
+            if (!beam_draws.empty() && beam_draws.back() == scene.draws.size() - 1) beam_reach[beam_draws.back()] = row.str();
         }
     }
 
@@ -1306,6 +1455,41 @@ struct Cook {
         }
     }
 
+    // The loose mesh that an action of the level makes, once for the level, where it is made and with the light of that place.
+    void collect_piece(Object* action) {
+        if (!action->props || (action->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) || !apt::is_a(action, "SeqAct_ActorFactory")) return;
+        auto* factory = apt::property(action, "Factory").object();
+        auto* body = apt::property(factory, "StaticMesh").object();
+        auto* type = body ? me_made_class(factory) : nullptr;
+        auto* shape = type ? apt::property(type->cdo, "StaticMeshComponent").object() : nullptr;
+        if (!shape) return;
+        auto* place = me_factory_place(action);
+        if (!place || place->package != action->package) {
+            std::cout << "piece left out: " << body->path() << " of " << action->path() << '\n';
+            return;
+        }
+        if (!bodies.try_emplace({place->outer, body}).second) return;
+        const Piece piece{factory, place, piece_pose(place, value<Vec3>(factory, "DrawScale3D", PropKind::Struct))};
+        component(shape, body, piece);
+        std::cout << "piece " << body->path() << " of " << action->path() << " at " << piece.pose.m[12] << ' ' << piece.pose.m[13] << ' '
+                  << piece.pose.m[14] << '\n';
+    }
+    struct Piece {
+        Object *factory, *place;
+        Transform pose;
+    };
+    static Transform piece_pose(Object* place, const Vec3& scale) {
+        const auto at = value<Vec3>(place, "Location", PropKind::Struct);
+        const auto turn = value<Rot3>(place, "Rotation", PropKind::Struct);
+        const float s[3] = {scale.x, scale.y, scale.z};
+        Transform out;
+        collision_rot_axes(turn.pitch, turn.yaw, turn.roll, out.m, out.m + 4, out.m + 8);
+        for (int k = 0; k < 3; ++k) for (int j = 0; j < 3; ++j) out.m[4*k+j] *= s[k];
+        out.m[12] = at.x, out.m[13] = at.y, out.m[14] = at.z;
+        out.mirrored = s[0] * s[1] * s[2] < 0;
+        return out;
+    }
+
     // What the matrix of the actor does not hold.
     static std::array<float, 13> local_pose(Object* mesh) {
         const auto t = value<Vec3>(mesh, "Translation", PropKind::Struct), s = value<Vec3>(mesh, "Scale3D", PropKind::Struct),
@@ -1317,7 +1501,7 @@ struct Cook {
     }
     std::map<std::pair<Object*, Object*>, std::array<float, 13>> bodies;  // level and mesh
 
-    void component(Object* obj, Object* body = nullptr) {
+    void component(Object* obj, Object* body = nullptr, const std::optional<Piece>& piece = {}) {
         auto* asset = body ? body : value<Object*>(obj, "StaticMesh", PropKind::Object);
         if (!asset || !obj->outer || !obj->outer->cls) { ++absent; return; }
         const auto owner = obj->outer->cls->name;
@@ -1327,7 +1511,12 @@ struct Cook {
         for (int i = 0; i < array.num; ++i)
             if (static_cast<Object**>(array.data)[i]) ++non_null_slots;
         SceneBinding binding;
-        const bool bound = capture_scene_binding(obj, &binding);
+        const auto& level = (piece ? piece->place : obj)->package->name();
+        if (piece) {
+            binding.level = piece->place->outer->path();
+            std::copy_n(piece->pose.m, 16, binding.baked_actor);
+        }
+        const bool bound = piece || capture_scene_binding(obj, &binding);
         if (body) {
             binding.actor = SceneBinding::any_actor;
             binding.component = body->path();
@@ -1358,7 +1547,7 @@ struct Cook {
             ++vertex_lit;
         }
         const auto first_draw = scene.draws.size(), first_vertex = scene.vertices.size();
-        const Transform pose(obj);
+        const Transform pose = piece ? piece->pose : Transform(obj);
         const float distance = value<float>(obj, "CachedCullDistance", PropKind::Float);
         if (!gathering && !mobile && distance > 0) {
             const auto c = pose.point(mesh.bounds_origin);
@@ -1370,6 +1559,7 @@ struct Cook {
             replacements.emplace_back(box, obj->path());
         }
         size_t waiting = 0;
+        std::vector<size_t> other_draws;  // of the materials that the surface does not start with
         const bool loi_actor = flag(obj->outer, "bLOIObject");
         if (loi_actor) ++loi_actors;
         for (const auto& s : mesh.sections) {
@@ -1394,44 +1584,58 @@ struct Cook {
             }
             if (campaign && !body && s.index_count && (mobile || apt::is_a(mat, "MaterialInstance")))
                 list_mutable(obj, mat, s.source_index, hidden_game);
-            RenderMesh local;
-            const auto& src = dome_section_mesh(mat, mesh, local);
-            const auto* used = light;
-            Mover mover;
-            MeLightMap dark;
-            if (mobile && s.index_count && (!light || light->type == MeLightMap::Type::None) && takes_light(mat)) {
-                dark = black_light(src.vertices.size());
-                used = &dark;
-                mover = {lit_actor(obj, mesh, pose), scene.vertices.size(), {}, obj->package->name(), obj->path()};
-                emitted_normals = &mover.normals;
-                moving_light = [&] {
-                    std::vector<Vec3> at, normals;
-                    for (uint32_t i = s.first_index; i < s.first_index + s.index_count; ++i) {
-                        const auto& v = src.vertices[src.indices[i]];
-                        at.push_back(pose.point(v.pos));
-                        normals.push_back(pose.normal(v.normal));
-                    }
-                    return typical_light(mover, at, normals);
-                };
+            const auto draw_section = [&](Object* mat) {
+                RenderMesh local;
+                const auto& src = dome_section_mesh(mat, mesh, local);
+                const auto* used = light;
+                Mover mover;
+                MeLightMap dark;
+                if (mobile && s.index_count && (!light || light->type == MeLightMap::Type::None) && takes_light(mat)) {
+                    dark = black_light(src.vertices.size());
+                    used = &dark;
+                    mover = {lit_actor(obj, mesh, pose), scene.vertices.size(), {}, level, (piece ? piece->factory : obj)->path()};
+                    emitted_normals = &mover.normals;
+                    moving_light = [&] {
+                        std::vector<Vec3> at, normals;
+                        for (uint32_t i = s.first_index; i < s.first_index + s.index_count; ++i) {
+                            const auto& v = src.vertices[src.indices[i]];
+                            at.push_back(pose.point(v.pos));
+                            normals.push_back(pose.normal(v.normal));
+                        }
+                        return typical_light(mover, at, normals);
+                    };
+                }
+                if (mobile && s.index_count) moving_draws.insert(scene.draws.size());
+                drawn_mesh = asset;
+                emit(level, src.vertices, src.indices, s.first_index, s.index_count,
+                     mat, &pose, used, channel, &src, loi_actor ? obj->outer : nullptr);
+                drawn_mesh = nullptr;
+                if (s.index_count) reach({obj});
+                if (emitted_normals) movers.push_back(std::move(mover));
+                emitted_normals = nullptr;
+                moving_light = nullptr;
+            };
+            const auto* asked = mobile && s.index_count && !body ? wears(obj, s.source_index) : nullptr;
+            if (asked) wearing = {{}, obj->package->name() + '|' + obj->path() + '|' + std::to_string(s.source_index), {}};
+            draw_section(mat);
+            if (asked) for (auto* other : *asked) {
+                Object* worn_material = other ? other : s.material;
+                if (worn_material == mat) continue;
+                wearing.asked = other ? other->path() : "None";
+                draw_section(worn_material);
+                other_draws.push_back(scene.draws.size() - 1);
+                ++worn_draws;
             }
-            if (mobile && s.index_count) moving_draws.insert(scene.draws.size());
-            drawn_mesh = asset;
-            emit(obj->package->name(), src.vertices, src.indices, s.first_index, s.index_count,
-                 mat, &pose, used, channel, &src, loi_actor ? obj->outer : nullptr);
-            drawn_mesh = nullptr;
-            if (s.index_count) reach({obj});
-            if (emitted_normals) movers.push_back(std::move(mover));
-            emitted_normals = nullptr;
-            moving_light = nullptr;
+            wearing = {};
         }
         if (gathering) return;
         if (scene.draws.size() == first_draw && !waiting) throw std::runtime_error(obj->path() + ": empty mesh");
         // The lamps of a scene ask for the channels while the game runs. Most meshes have the ones of a common wall, and the
-        // PC gives those to a mesh whose channels nobody set.
-        const uint32_t channels = lighting_channels(obj), common = channel_bits(obj, {"BSP", "Static"});
-        if (!apt::property(obj, "LightingChannels").field("bInitialized").flag()) {
-            ++unset_channels;
-        } else if (!channels || channels & ~common) {
+        // PC gives those to a mesh whose channels nobody set, unless it moves.
+        const uint32_t channels = mobile ? moving_channels(obj) : lighting_channels(obj), common = channel_bits(obj, {"BSP", "Static"});
+        const bool unset = !apt::property(obj, "LightingChannels").field("bInitialized").flag();
+        unset_channels += unset;
+        if ((mobile || !unset) && (!channels || channels & ~common)) {
             if (channels >> 24) throw std::runtime_error(obj->path() + ": lighting channels past the flags of a draw");
             for (size_t j = first_draw; j < scene.draws.size(); ++j) scene.draws[j].flags |= vita::scene_channel_flags(channels);
             own_channels += scene.draws.size() - first_draw;
@@ -1454,7 +1658,16 @@ struct Cook {
             ++atlas_lit;
         }
         if (!body) decals.follow(obj, first_draw, bound ? int32_t(scene.bindings.size()) - 1 : -1);
+        for (const auto j : other_draws) scene.draws[j].flags |= vita::kSceneInitiallyHidden;
         ++placed;
+    }
+
+    // The materials that Kismet puts on this section, null when it leaves it alone.
+    const std::vector<Object*>* wears(Object* mesh, int section) {
+        if (!campaign) return nullptr;
+        if (!worn) worn = worn_materials(lk);
+        const auto it = worn->find({mesh, section});
+        return it == worn->end() ? nullptr : &it->second;
     }
 
     void list_mutable(Object* obj, Object* mat, int section, bool hidden_game) {
@@ -1662,7 +1875,7 @@ struct Cook {
 
     LitActor lit_actor(Object* component, const RenderMesh& mesh, const Transform& pose) const {
         LitActor out;
-        out.channels = lighting_channels(component);
+        out.channels = moving_channels(component);
         const auto* environment = value<Object*>(component, "LightEnvironment", PropKind::Component);
         if (!environment) environment = value<Object*>(component, "LightEnvironment", PropKind::Object);
         out.environment = environment && flag(environment, "bEnabled");
@@ -1839,10 +2052,10 @@ struct Cook {
                 }
             }
             // A beam has no soft end at a wall: say how many meet one before their far end, and the most that is lost.
-            size_t cut = 0;
+            size_t cut = 0, behind = 0, beside = 0;
             float kept = 1;
             for (const auto i : draws) {
-                const auto& d = scene.draws[i];
+                const auto d = scene.draws[i];  // a copy: the rest of a beam adds a draw
                 const auto packed_end = [&](size_t v) { return reinterpret_cast<uint8_t*>(&scene.vertices[d.first_vertex + v]) + 12; };
                 // v runs from the lamp to the far end.
                 beam::V3 ends[2]{}, middle{};
@@ -1873,10 +2086,58 @@ struct Cook {
                     std::copy_n(packed.begin() + 2, 2, bytes + 2);
                     std::copy_n(packed.begin() + 8, 4, bytes + 8);
                 }
+                if (!beams_behind || !lamp || part >= .98f) continue;
+                switch (beam_behind(i, rooms, inside, ends[1])) {
+                case 1: ++behind; break;
+                case 2: ++beside; break;
+                }
             }
             std::cout << "beam rooms: level=" << level << " binding=" << binding << " draws=" << draws.size() << " walls=" << rooms.walls()
-                      << " cut_by_wall=" << cut << " least_kept=" << kept << '\n';
+                      << " cut_by_wall=" << cut << " least_kept=" << kept << " behind=" << behind << " beside=" << beside << '\n';
         }
+    }
+
+    // The PC draws the whole mesh of a cone, so its light goes on in the room behind the wall. The room of a corner is
+    // measured from one side of the wall only: the rest is a draw of its own, cut off at the wall, with the room behind.
+    // 0: nothing is left there. 2: the cone also passes beside the wall, and that light would count twice.
+    int beam_behind(size_t draw, const beam::Rooms& rooms, const beam::V3& inside, const beam::V3& end) {
+        const auto place = rooms.behind(inside, end);
+        if (!place) return 0;
+        auto d = scene.draws[draw];
+        beam::Piece mesh;
+        for (uint32_t v = 0; v < d.vertex_count; ++v) {
+            const auto& from = scene.vertices[d.first_vertex + v];
+            mesh.at.push_back({from.x, from.y, from.z});
+            mesh.corner.push_back(beam::unpack(reinterpret_cast<const uint8_t*>(&from) + 12));
+        }
+        mesh.index.assign(scene.indices.begin() + d.first_index, scene.indices.begin() + d.first_index + d.index_count);
+        const auto piece = beam::piece_behind(mesh, place->wall, place->towards);
+        if (piece.index.empty()) return 0;
+        if (piece.at.size() > 65535) throw std::runtime_error("section exceeds local index limit");
+        for (const auto& p : piece.at) {
+            const beam::V3 past{place->wall[0] - p[0], place->wall[1] - p[1], place->wall[2] - p[2]};
+            const float size = std::sqrt(beam::dot(place->towards, place->towards));
+            if (beam::dot(place->towards, past) > 5 * size && rooms.sees(inside, p)) return 2;
+        }
+        d.first_vertex = uint32_t(scene.vertices.size());
+        d.vertex_count = uint32_t(piece.at.size());
+        d.first_index = uint32_t(scene.indices.size());
+        d.index_count = uint32_t(piece.index.size());
+        for (size_t v = 0; v < piece.at.size(); ++v) {
+            auto corner = piece.corner[v];
+            corner.room = rooms.around(piece.at[v], place->inside);
+            vita::SceneVertex to;
+            to.x = piece.at[v][0]; to.y = piece.at[v][1]; to.z = piece.at[v][2];
+            const auto packed = beam::pack(corner);
+            std::memcpy(reinterpret_cast<uint8_t*>(&to) + 12, packed.data(), packed.size());
+            scene.vertices.push_back(to);
+        }
+        for (const auto i : piece.index) scene.indices.push_back(i);
+        if (const auto row = beam_reach.find(draw); row != beam_reach.end()) reach_rows << scene.draws.size() << row->second;
+        if (moving_draws.count(draw)) moving_draws.insert(scene.draws.size());
+        draw_levels.push_back(std::string(draw_levels[draw]));
+        scene.draws.push_back(d);
+        return 1;
     }
 
     void prepare_planes(const MeLightMap& light) {
@@ -1905,7 +2166,7 @@ struct Cook {
         if (kind == names().make("StaticMeshComponent") && me_placed_actor(obj->outer) &&
             !(obj->flags & RF_ArchetypeObject)) component(obj);
         if (auto* inherited = me_inherited_mesh(obj)) component(inherited);
-        if (!gathering) collect_bodies(obj);
+        if (!gathering) collect_bodies(obj), collect_piece(obj);
         if (!chapter && me_placed_actor(obj) && apt::is_a(obj, "Light")) place_light(obj);
         if (me_placed_actor(obj) && apt::is_a(obj, "SkeletalMeshActor")) hanging(obj);
         if (kind == names().make("Model") && obj->outer && obj->outer->cls &&
@@ -1975,14 +2236,11 @@ struct Cook {
         survey.run(stem, "scene", "strip doors", [&] { emit_strip_doors(); });
         emit_wire_meshes();
         decals.rest();
-        // One row for each draw of the scene, so only now: a fence joins several panels.
         if (draw_levels.size() != scene.draws.size()) throw std::runtime_error("a draw without its level");
-        for (size_t i = 0; i < draw_levels.size(); ++i)
-            levels << scene.draws[i].first_index << ',' << scene.draws[i].index_count << ',' << draw_levels[i] << '\n';
         bind_late_levels();
-        levels.close(); reach_rows.close(); views.close(); provenance.close();
+        views.close(); provenance.close();
         std::cout << "graph_bakes=" << baked << " emissive=" << glowing << " translucent_BC3=" << coverage
-                  << " scalar_opacity=" << scalar_alpha << " looks=" << looks << " beams=" << beam_materials << " added_light=" << added_light << " diagnostics=" << diagnostics << '\n';
+                  << " scalar_opacity=" << scalar_alpha << " looks=" << looks << " worn=" << worn_draws << " tinted=" << tinted << " beams=" << beam_materials << " added_light=" << added_light << " diagnostics=" << diagnostics << '\n';
         if (campaign) {
             mutable_draws.close();
             std::ofstream inventory;
@@ -2026,6 +2284,11 @@ struct Cook {
         light_movers();
         fill_beam_rooms();
         if (pattern_size) write_patterns();
+        // One row for each draw of the scene, so only now: a fence joins several panels, and a beam goes on behind a wall.
+        if (draw_levels.size() != scene.draws.size()) throw std::runtime_error("a draw without its level");
+        for (size_t i = 0; i < draw_levels.size(); ++i)
+            levels << scene.draws[i].first_index << ',' << scene.draws[i].index_count << ',' << draw_levels[i] << '\n';
+        levels.close(); reach_rows.close();
         pages.bake(scene, dst);
         const auto& texture_dir = catalog.empty() ? dst : catalog;
         if (!catalog.empty()) intern_textures(dst, scene.textures, catalog);
@@ -2436,6 +2699,7 @@ void cook_scene(MeRuntime& rt, World& w, const fs::path& data, const fs::path& i
     me::story_cook::Cook cook(lk, input / "light-planes", scene, data / "game/TdGame/CookedPC",
                           limit, start, stem, story, catalog);
     cook.chapter = lights;
+    cook.mirrors = backdrop;
     cook.sky = apt::property(w.world_info(), "CubeMapOverride").object();
     std::cout << "sky cube " << (cook.sky ? cook.sky->path() : "none") << '\n';
     cook.pages.limit(light_side);
@@ -2585,7 +2849,7 @@ int main(int argc, char** argv) try {
     if (argc < 3) {
         std::cerr << "usage: me_sp01_cook <data root> <graph output> [--max-diffuse 128|256|512] [--no-budget] [--pattern-size 128|256|512] "
                      "[--only boot,link,collision,scene[,audio]] [--chapters table] [--survey file] [--zone z0|pt2|all | "
-                     "--chapter id [--set E0,E2,L0|checkpoint] [--shared-textures] | --backdrop map [--light 512]] [--no-highlights] [--no-late-levels] [--screens <me_screen_frames.py>] [--no-screen-times]\n";
+                     "--chapter id [--set E0,E2,L0|checkpoint] [--shared-textures] | --backdrop map [--light 512]] [--no-highlights] [--no-beams-behind] [--no-late-levels] [--screens <me_screen_frames.py>] [--no-screen-times]\n";
         return 2;
     }
     std::cout << std::unitbuf;
@@ -2603,6 +2867,7 @@ int main(int argc, char** argv) try {
         if (key == "--no-late-levels") { late_too = false; continue; }  // the zones as before docs/engine/rule-late-levels.md
         if (key == "--no-budget") { me::story_cook::Cook::no_budget = true; continue; }
         if (key == "--no-screen-times") { me::story_cook::Cook::screen_times = false; continue; }
+        if (key == "--no-beams-behind") { me::story_cook::Cook::beams_behind = false; continue; }
         if (key == "--no-highlights") { me::story_cook::Cook::highlights = false; continue; }
         require(++i < argc && *argv[i], "missing value: " + key);
         const std::string value = argv[i];

@@ -10,6 +10,7 @@
 #include "automation/me_route.h"
 #include "../../tools/me_host_display.h"
 #include "../../tools/me_mesh_bodies.h"
+#include "../../tools/me_worn_materials.h"
 #include "core/particle_life.h"
 #include "core/particle_program.h"
 #include "../../src/core/work_counts.h"
@@ -43,6 +44,7 @@
 #include "core/engine_events.h"
 #include "core/kismet.h"
 #include "core/level_collision.h"
+#include "core/octree_order.h"
 #include "core/me_weapon_tick.h"
 #include "core/me_ai.h"
 #include "core/me_cover.h"
@@ -5208,6 +5210,65 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
     }
 }
 
+// Which placement carries a component: the index of each level against a scan of all its placements. Also after a level
+// left and came back, and after objects left.
+TEST(me_flight_component_index_answers_as_the_scan) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage || !data) { amrtest::skip("requires the Flight stage and data"); return; }
+    auto points = campaign::chapter_for_id("SP01b")->checkpoints;
+    CHECK(!points.empty());
+    points.push_back(points.front());
+    Sp01VitaSession session;
+    std::set<std::string> seen, before, left;
+    size_t compared = 0, back = 0, forgotten = 0;
+    for (size_t p = 0; p < points.size(); ++p) {
+        if (!p) flight_at(session, data, stage, points[p].name);
+        else {
+            std::string why;
+            if (!session.resume_checkpoint(points[p].name, why)) throw std::runtime_error(points[p].name + ": " + why);
+            take_zone_swap(session, points[p].name);
+        }
+        for (int i = 0; i < 60; ++i) idle_tick(session, session.story().scene.world.frame());
+        auto* world = &session.story().scene.collision;
+        CHECK(world->size() > 0);
+        std::set<std::string> here;
+        world->each_level([&](const std::string& name, const CollisionGeometry& level) {
+            const size_t count = level.check_components();
+            CHECK(count > 0);
+            here.insert(name);
+            back += left.erase(name);
+            if (seen.insert(name).second) compared += count;
+        });
+        for (const auto& name : before) if (!here.count(name)) left.insert(name);
+        before = here;
+    }
+    // Every third component leaves. It must not be found again, and the others stay where they were.
+    auto* world = &session.story().scene.collision;
+    std::map<std::string, std::vector<const Object*>> gone;
+    ObjectSet removed;
+    world->each_level([&](const std::string& name, const CollisionGeometry& level) {
+        const auto all = level.components();
+        for (size_t i = 0; i < all.size(); i += 3) {
+            gone[name].push_back(all[i]);
+            removed.insert(const_cast<Object*>(all[i]));
+        }
+    });
+    world->forget_objects(removed);
+    world->each_level([&](const std::string& name, const CollisionGeometry& level) {
+        CHECK(level.check_components(gone[name]) > 0);
+        for (const auto* component : gone[name]) {
+            OctreeThing thing{};
+            CHECK(!level.octree_thing(component, &thing));
+            ++forgotten;
+        }
+    });
+    std::printf("    %zu levels, %zu components, %zu levels came back, %zu components left\n", seen.size(), compared, back, forgotten);
+    CHECK(seen.size() > 1);
+    CHECK(back > 0);
+    CHECK(forgotten > 0);
+}
+
 // Chase restores E5 directly. Playing from the office can also show E5
 // after the connector's twelve-second unload, before the next trigger.
 TEST(me_flight_chase_swaps_once_per_completed_exchange) {
@@ -5316,6 +5377,36 @@ TEST(me_flight_skip_ends_the_voices_and_subtitles) {
     for (int i = 0; i < 17; ++i) idle_tick(session, now);
     CHECK(!voices.has("SP01_2_1_1_Faith") && !voices.has("SP01_2_1_2_Merc"));
     CHECK(text.empty());
+}
+
+// The screen of the first lift goes from the news to an advertisement. The cook and the game must call the surface and its
+// material by the same names, or the picture stays.
+TEST(material_changes_of_kismet_reach_the_picture) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "after_intro_flight");
+    auto& w = session.story().scene.world;
+    const auto& params = w.vm().me_state->material_params;
+    int changed = 0;
+    for (const auto& [surface, materials] : amr::me::worn_materials(w.linker())) {
+        const auto [mesh, section] = surface;
+        if (!w.is_live(mesh->outer)) continue;
+        const auto where = mesh->package->name() + '|' + mesh->path() + '|' + std::to_string(section);
+        CHECK(!params.worn(where));
+        for (auto* op : w.linker().objects()) {
+            const auto targets = amr::me::kismet_targets(op, "SeqAct_SetMaterial");
+            if (std::find(targets.begin(), targets.end(), mesh->outer) == targets.end() || amr::apt::property(op, "MaterialIndex").as<int32_t>(amr::PropKind::Int) != section) continue;
+            CHECK(w.kismet()->activate_input(op, 0));
+            for (int i = 0; i < 3; ++i) CHECK(session.tick_pad({}));
+            auto* asked = w.get_object(op, "NewMaterial");
+            const auto* now = params.worn(where);
+            std::printf("    %s wears %s\n", where.c_str(), now ? now->c_str() : "nothing new");
+            CHECK(now && *now == (asked ? asked->path() : "None"));
+            ++changed;
+        }
+    }
+    CHECK(changed > 0);
 }
 
 // The buttons of the first lift: Kismet sets a parameter of their material, and the renderer reads it.
@@ -6762,7 +6853,7 @@ TEST(me_flight_menu_offers_no_restart_while_the_lift_holds_the_player) {
         std::printf("    held %d ticks after the button, refused in %d of %d ticks, now %s\n", before, refused, ride,
                     story.active_checkpoint().c_str());
         CHECK(ride > 300);
-        CHECK(refused >= ride - 1);  // the script allows it again one tick before the lift lets go
+        CHECK_EQ(refused, ride);  // the script allows it again in the tick in which the lift lets go
         CHECK(menu_offers_restart(story));
     });
 }
@@ -6814,7 +6905,7 @@ TEST(me_flight_menu_frees_a_player_whom_the_lift_holds_for_good) {
 // A death or a restart while a lift holds the player and the next levels are still on their way, with
 // the loading time of a console. She starts at her checkpoint with its levels, as after Continue.
 enum class LiftMoment { FirstTick, Loading, LastTick };
-static void lift_lets_go(FlightLift& lift, LiftMoment moment, bool death, const char* expected) {
+static void lift_lets_go(FlightLift& lift, LiftMoment moment, bool death, const char* expected, int last = 0) {
     auto& story = lift.session.story();
     auto& w = lift.w;
     const auto held = [&] { return lift.pawn() && !w.get_bool(lift.pawn(), "bAllowMoveChange"); };
@@ -6824,8 +6915,7 @@ static void lift_lets_go(FlightLift& lift, LiftMoment moment, bool death, const 
     int ride = 0;
     if (moment == LiftMoment::Loading)
         for (; ride < 9000 && (story.active_checkpoint() != expected || !me_loading_level(w)); ++ride) lift.ticks(1);
-    if (moment == LiftMoment::LastTick)  // the script allows a restart again one tick before the lift lets go
-        for (; ride < 9000 && w.get_bool(lift.pc, "bDisableLoadFromLastCheckpoint"); ++ride) lift.ticks(1);
+    if (moment == LiftMoment::LastTick) for (; ride < last; ++ride) lift.ticks(1);
     CHECK(held());
     CHECK(story.active_checkpoint() == expected);
 
@@ -6868,13 +6958,30 @@ static void stays_below(FlightLift& lift, const char* expected) {
         for (size_t k = 1; k < levels.size(); ++k) CHECK(story.streaming->level_visible(levels[k]));
     }
 }
+// How many ticks the second lift holds her with slow levels. The PC clears the flag of the script and lets her go in one
+// tick, so nothing in the world announces the last held tick: an undisturbed ride counts it.
+static int second_lift_holds() {
+    int ride = 0;
+    at_flight_lift([&](FlightLift& lift) {
+        const auto held = [&] { return !lift.w.get_bool(lift.pawn(), "bAllowMoveChange"); };
+        lift.corridor();
+        lift.enter();
+        lift.ticks(3, MeCross);
+        lift.session.story().streaming->set_slice_units(512);
+        for (int i = 0; i < 300 && !held(); ++i) lift.ticks(1);
+        for (; ride < 9000 && held(); ++ride) lift.ticks(1);
+    });
+    return ride;
+}
 static void second_lift_lets_go(LiftMoment moment, bool death) {
+    const int last = moment == LiftMoment::LastTick ? second_lift_holds()-1 : 0;
+    if (last < 0) return;  // no data, at_flight_lift said so
     at_flight_lift([&](FlightLift& lift) {
         lift.corridor();
         lift.enter();
         lift.ticks(3, MeCross);
         const bool before = moment == LiftMoment::FirstTick;
-        lift_lets_go(lift, moment, death, before ? "Chase_SolarPanels" : "Elev_R1-St1");
+        lift_lets_go(lift, moment, death, before ? "Chase_SolarPanels" : "Elev_R1-St1", last);
         if (!before) return rides_up(lift, 4200.f);
         stays_below(lift, "Chase_SolarPanels");
         lift.corridor();  // she can take it again
@@ -6890,6 +6997,48 @@ static void second_lift_lets_go(LiftMoment moment, bool death) {
 TEST(me_flight_lift_lets_go_after_a_restart_on_its_first_tick) { second_lift_lets_go(LiftMoment::FirstTick, false); }
 TEST(me_flight_lift_lets_go_after_a_death_while_it_loads) { second_lift_lets_go(LiftMoment::Loading, true); }
 TEST(me_flight_lift_lets_go_after_a_restart_while_it_loads) { second_lift_lets_go(LiftMoment::Loading, false); }
+// The lift has asked for a next level that is not there yet, and all levels of her checkpoint still stand, though one
+// is to go: nothing to wait for. The new start comes in that tick, before the old world plays on. Found by a review.
+TEST(me_flight_lift_restart_leaves_no_tick_to_the_old_world) {
+    at_flight_lift([](FlightLift& lift) {
+        auto& story = lift.session.story();
+        auto& w = lift.w;
+        auto& stream = *story.streaming;
+        const auto levels = sp01::restore_levels(w, sp01::checkpoint(w, story.active_checkpoint()));
+        std::vector<std::string> hers, others;
+        for (const std::string level : campaign::chapter_for_id("SP01b")->sublevels)
+            (std::find(levels.begin(), levels.end(), level) != levels.end() ? hers : others).push_back(level);
+        const auto rest = [&] {
+            return std::count_if(others.begin(), others.end(), [&](const auto& level) { return stream.level_loaded(level); });
+        };
+        lift.corridor();
+        for (const auto& level : others) stream.release_request(level);
+        for (int i = 0; i < 900 && rest(); ++i) lift.ticks(1);
+        lift.enter();
+        lift.ticks(3, MeCross);
+        for (int i = 0; i < 300 && w.get_bool(lift.pawn(), "bAllowMoveChange"); ++i) lift.ticks(1);
+        CHECK(!w.get_bool(lift.pawn(), "bAllowMoveChange"));
+        for (const auto& level : others) stream.release_request(level);
+        std::printf("    checkpoint %s, %zu levels of hers, %d others there\n", story.active_checkpoint().c_str(), hers.size(), int(rest()));
+        CHECK(!hers.empty() && !others.empty());
+        CHECK_EQ(int(rest()), 0);
+        for (const auto& level : hers) CHECK(stream.level_visible(level));
+        if (hers.empty() || others.empty()) return;
+        stream.set_slice_units(1);
+        CHECK(stream.request(others.front(), true));
+        CHECK(stream.release_request(hers.back()));
+
+        auto* old = lift.pawn();
+        CHECK(w.event(w.get_object(w.world_info(), "Game"), "ResetLevel"));
+        CHECK(w.get_bool(w.world_info(), "bReloadScriptLevels"));
+        const int frame = w.frame();
+        int waits = 0;
+        for (; waits < 3000 && w.frame() == frame; ++waits) lift.ticks(1);
+        std::printf("    the world goes on after %d ticks\n", waits);
+        CHECK(!w.get_bool(w.world_info(), "bReloadScriptLevels"));
+        CHECK(lift.pawn() && lift.pawn() != old);
+    });
+}
 TEST(me_flight_lift_lets_go_after_a_restart_on_its_last_tick) { second_lift_lets_go(LiftMoment::LastTick, false); }
 
 static void first_lift_lets_go(LiftMoment moment, bool death) {
@@ -8105,6 +8254,55 @@ TEST(me_flight_bot_without_a_cooked_mesh_is_reported) {
     });
 }
 
+// The people that a scene of the zone moves have a cooked body, whoever they are. ME_STORY_GUARDS names the chapter,
+// the checkpoint and the level of the scenes.
+TEST(me_story_the_people_of_a_scene_are_drawn) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_STORY_STAGE"), *table = std::getenv("ME_STORY_TABLE");
+    const char* wish = std::getenv("ME_STORY_GUARDS");
+    std::istringstream words(wish ? wish : "");
+    std::string point, level, why;
+    Sp01VitaOptions opt;
+    words >> opt.chapter >> point >> level;
+    if (!data || !stage || !table || level.empty()) {
+        amrtest::skip("needs ME_SP01_DATA, ME_STORY_STAGE, ME_STORY_TABLE and ME_STORY_GUARDS with a level");
+        return;
+    }
+    std::ifstream rows(table);
+    campaign::add_chapters(rows);
+    opt.language = "INT";
+    opt.root = data;
+    opt.stage = stage;
+    Sp01VitaSession session;
+    if (!session.boot(opt, why) || !session.start(why) || !session.resume_checkpoint(point, why)) throw std::runtime_error(point + ": " + why);
+    take_zone_swap(session, point);
+    if (!session.load_characters(why)) throw std::runtime_error(why);
+    auto& w = session.story().scene.world;
+    auto& cast = session.characters();
+    std::map<Object*, std::set<Object*>> scenes;
+    for (const auto& target : w.kismet()->matinee()->skeletal_targets(level))
+        if (target.op && target.actor) scenes[target.op].insert(target.actor);
+    CHECK(!scenes.empty());
+    std::map<std::string, std::string> files;
+    for (const auto& [op, actors] : scenes) {
+        CHECK(w.kismet()->activate_input(op, 0));
+        for (int tick = 0; tick < 3; ++tick) {
+            idle_tick(session, 0);
+            for (auto* actor : actors) w.set_bool(actor, "bHidden", false);
+            if (!session.capture_characters(why)) throw std::runtime_error(why);
+            for (size_t i = 0; i < cast.live_npc_count(); ++i) {
+                const auto& row = cast.live_npc(i);
+                if (!row.matinee || !actors.count(row.actor)) continue;
+                const auto* mesh = apt::property(row.component, "SkeletalMesh").object();
+                if (mesh) files[mesh->path()] = cast.npc_mesh_name(size_t(row.mesh));
+            }
+        }
+    }
+    for (const auto& [mesh, file] : files) std::printf("    %s: %s\n", mesh.c_str(), file.c_str());
+    for (const auto& line : cast.undrawn()) std::printf("    not drawn: %s\n", line.c_str());
+    CHECK(!files.empty());
+    for (const auto& line : cast.undrawn()) CHECK(line.find("no cooked mesh") == std::string::npos);
+}
+
 // Every kind of man that the zone of a checkpoint makes: his body, his weapon and his shield are in the picture, and he
 // stands in his own pose. ME_STORY_GUARDS names the chapter and the checkpoint, ME_GUARDS_STAGE the package of that chapter.
 TEST(me_story_every_man_of_the_zone_is_drawn) {
@@ -8309,6 +8507,50 @@ TEST(me_story_every_man_of_the_zone_fights) {
         game.ticks(5);
     }
     check_no_script_gap(w);
+}
+
+// The sniper on the roof before her at the start of chapter 6 is 158 m away. The PC draws a person at any distance.
+TEST(me_story_a_far_sniper_is_drawn) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_STORY_STAGE"), *table = std::getenv("ME_STORY_TABLE");
+    const char* wish = std::getenv("ME_STORY_GUARDS");
+    if (!data || !stage || !table || !wish || std::string_view(wish) != "SP06 Start_point") { amrtest::skip("needs ME_SP01_DATA, ME_STORY_TABLE, ME_STORY_STAGE of SP06 and ME_STORY_GUARDS=SP06 Start_point"); return; }
+    std::ifstream rows(table);
+    campaign::add_chapters(rows);
+    Sp01VitaOptions opt;
+    opt.chapter = "SP06";
+    opt.language = "INT";
+    opt.root = data;
+    opt.stage = stage;
+    std::string why;
+    Sp01VitaSession session;
+    if (!session.boot(opt, why) || !session.start(why)) throw std::runtime_error(why);
+    take_zone_swap(session, "Start_point");
+    if (!session.load_characters(why)) throw std::runtime_error(why);
+    auto& w = session.story().scene.world;
+    auto& cast = session.characters();
+    int seen = 0, drawn = 0;
+    float nearest = 1e9f;
+    for (int tick = 0; tick < 300; ++tick) {
+        idle_tick(session, tick);
+        if (!session.capture_characters(why)) throw std::runtime_error(why);
+        PlayerCameraPOV pov;
+        if (!session.player_view(pov, why)) throw std::runtime_error(why);
+        Camera eye;
+        camera_set_view(eye, pov.location, pov.rotation, pov.fov, 960.f / 544.f);
+        const auto frustum = frustum_from_camera(eye, 960.f / 544.f);
+        for (const auto& pair : w.kismet()->spawned()) {
+            if (!w.is_live(pair.pawn) || pair.pawn->cls->path() != "TdSpContent.TdBotPawn_SniperCop" || w.get_bool(pair.pawn, "bHidden")) continue;
+            const Vec3 p = w.get_vec(pair.pawn, "Location");
+            if (!sphere_in_frustum(frustum, p, 0.f)) continue;
+            nearest = std::min(nearest, std::hypot(p.x - pov.location.x, p.y - pov.location.y));
+            ++seen;
+            for (size_t row = 0; row < cast.live_npc_count(); ++row) drawn += cast.live_npc(row).actor == pair.pawn && cast.draw_mesh(row) >= 0;
+        }
+    }
+    std::printf("    in the picture %d ticks, drawn %d, nearest %.0f\n", seen, drawn, double(nearest));
+    CHECK(seen > 100);
+    CHECK(nearest > 12000);
+    CHECK(drawn >= seen - 5);  // he is posed first
 }
 
 // E7 places one officer with a shotgun. His body has the bones of the other
@@ -8891,6 +9133,8 @@ TEST(me_flight_a_dropped_weapon_is_drawn) {
 
     // A blast of the level. At rest the script took it out of the collision tree (TdPickup.CheckForRigidBodySleepState), so
     // the blast does not reach it. One that is still loose flies: the same body, and the picture goes with it.
+    // The body of a loose prop is an option, and so is the blast that asks the collision tree.
+    struct NewBlast { bool before = loose_old; NewBlast() { loose_old = false; } ~NewBlast() { loose_old = before; } } new_blast;
     auto& bodies = w.vm().me_state->rigid_bodies;
     const auto count = [&] {
         int mine = 0;
@@ -8973,6 +9217,108 @@ TEST(me_flight_a_dropped_weapon_is_drawn) {
     for (int i = 0; i < 4; ++i) game.tick();
     CHECK(!w.is_live(lying));
     vita::dropped_weapons_off = false;
+}
+
+// Five weapons at one place and four rows, or fewer when armed guards take them.
+TEST(me_flight_dropped_weapons_share_the_rows) {
+    const char *data, *stage;
+    if (!flight_data(data, stage)) return;
+    ShotgunOfficers game(data, stage, "Elev_R1-St1", "", 0);
+    auto& w = *game.w;
+    auto& cast = game.session.characters();
+    if (take_shotgun(game) < 0) { CHECK(false); return; }
+    for (int i = 0; i < 30; ++i) game.tick();
+    auto* kind = w.linker().find_class("TdGame.TdPickup");
+    // She throws hers away. The five are copies of it.
+    Object* thrown = nullptr;
+    for (int i = 0; i < 40; ++i) {
+        game.tick(i < 3 ? MeTriangle : 0);
+        for (auto* o : w.actors()) if (!thrown && w.is_live(o) && o->is_a(kind)) thrown = o;
+    }
+    auto* gun = thrown ? w.get_object(thrown, "PickMesh") : nullptr;
+    const auto view = w.get_rot(w.local_player()->controller(), "Rotation");
+    const float yaw = float(view.yaw) / 10430.378f;
+    const Vec3 her = w.get_vec(game.player(), "Location"), ahead{her.x + 300 * std::cos(yaw), her.y + 300 * std::sin(yaw), her.z + 40};
+    if (thrown) w.destroy(thrown);
+    std::vector<Object*> parts, pickups;
+    for (int i = 0; i < 5; ++i) {
+        std::string why;
+        auto* lying = w.spawn(kind, nullptr, Name{}, ahead, {}, nullptr, &why);
+        if (!gun || !lying) { CHECK(false); return; }
+        w.event_parms(lying, "SetPickupMesh", [&](Function* fn, uint8_t* args) {
+            for (auto* p : fn->own_props) if (names().str(p->name) == "PickupMesh") std::memcpy(args + p->offset, &gun, sizeof gun);
+        });
+        pickups.push_back(lying);
+        parts.push_back(w.get_object(lying, "PickMesh"));
+        if (!parts.back() || !w.vm().me_state->rigid_bodies.of(w, parts.back())) {
+            auto* p = parts.back();
+            std::printf("    no body: mesh %d, physics asset %d, physics %d, owner %d, asset %s, read %d\n", p != nullptr, p && w.get_object(p, "PhysicsAsset"), w.get_byte(lying, "Physics"),
+                        p && w.get_object(p, "Owner") == lying, p && w.get_object(p, "SkeletalMesh") ? w.get_object(p, "SkeletalMesh")->path().c_str() : "-",
+                        p && animtree_cached_mesh(w.linker(), w.get_object(p, "SkeletalMesh")) != nullptr);
+            CHECK(false);
+            return;
+        }
+        w.vm().me_state->rigid_bodies.sleep(parts.back());  // they stay where they are
+    }
+    // Which of the five are in the picture, as digits.
+    const auto drawn = [&](size_t rows) {
+        cast.dropped_rows = rows;
+        w.set_rot(w.local_player()->controller(), "Rotation", {0, view.yaw, 0});
+        game.tick();
+        std::string which;
+        for (size_t k = 0; k < parts.size(); ++k)
+            for (size_t i = Sp01VitaCharacters::kPlayerWeapon + 1; i < Sp01VitaCharacters::kFirstProp; ++i)
+                if (cast.draw_mesh(i) >= 0 && cast.draw_component(i) == parts[k]) which += char('0' + k);
+        return which;
+    };
+    const auto move = [&](size_t k, float nearer) {
+        const auto at = w.get_vec(pickups[k], "Location");
+        const Vec3 to{at.x - nearer * std::cos(yaw), at.y - nearer * std::sin(yaw), at.z};
+        w.vm().me_state->rigid_bodies.place(w, parts[k], &to, nullptr);
+    };
+    std::string all;
+    for (int i = 0; i < 3; ++i) all = drawn(4);
+    std::printf("    of five at one place: %s\n", all.c_str());
+    CHECK(all == "0123");  // the order in which they were made, not that of the addresses
+
+    // The guards take two rows while the two last ones are the nearest. They give them back: four again, each once.
+    move(2, 150), move(3, 150);
+    for (int i = 0; i < 3; ++i) all = drawn(4);
+    CHECK(all == "0123");
+    for (int i = 0; i < 3; ++i) all = drawn(2);
+    std::printf("    two rows: %s\n", all.c_str());
+    CHECK(all == "23");
+    for (int i = 0; i < 3; ++i) all = drawn(4);
+    std::printf("    four rows again: %s\n", all.c_str());
+    CHECK(all == "0123");
+
+    // One that cannot be drawn leaves its turn to the next.
+    CHECK_EQ(drawn(1).size(), 1u);
+    auto* cooked = w.get_object(parts[2], "SkeletalMesh");
+    for (const size_t k : {2, 3})
+        w.set_object(parts[k], "SkeletalMesh", w.get_object(w.get_object(game.player(), "Mesh1p"), "SkeletalMesh"));
+    for (int i = 0; i < 3; ++i) all = drawn(1);
+    std::printf("    one row and the two nearest without a mesh: %s\n", all.c_str());
+    CHECK(all == "0");
+    for (const size_t k : {2, 3}) w.set_object(parts[k], "SkeletalMesh", cooked);
+
+    // One that lies still and is moved by a script while nobody looks shows its new place.
+    drawn(4);
+    const auto height = [&] {
+        for (size_t i = Sp01VitaCharacters::kPlayerWeapon + 1; i < Sp01VitaCharacters::kFirstProp; ++i)
+            if (cast.draw_mesh(i) >= 0 && cast.draw_component(i) == parts[0]) return cast.dropped_place(parts[0]).z;
+        return 0.f;
+    };
+    const float before = height();
+    w.set_rot(w.local_player()->controller(), "Rotation", {0, view.yaw + 32768, 0});
+    game.tick();
+    const auto at = w.get_vec(pickups[0], "Location");
+    const Vec3 up{at.x, at.y, at.z + 30};
+    w.vm().me_state->rigid_bodies.place(w, parts[0], &up, nullptr);
+    game.tick();
+    game.tick();
+    drawn(4);
+    CHECK_NEAR(height() - before, 30.f, .1f);
 }
 
 namespace {
@@ -9079,7 +9425,7 @@ TEST(me_flight_the_mesh_of_a_dropped_weapon_keeps_its_flags) {
     // What SetPickupMesh sets, by name or through a function, and the mark of a component that is attached.
     const std::set<std::string> script = {"bUpdateSkelWhenNotRendered", "BlockRigidBody", "CollideActors", "BlockActors",
                                           "bHasPhysicsAssetInstance", "bNotifyRigidBodyCollision", "bAttached"};
-    size_t tried = 0;
+    size_t tried = 0, limits = 0;
     for (auto* type : weapons) {
         auto* mesh = apt::property(type->cdo, "Mesh3p").object();  // DroppedPickupMesh of a weapon in play
         std::string why;
@@ -9102,11 +9448,18 @@ TEST(me_flight_the_mesh_of_a_dropped_weapon_keeps_its_flags) {
         }
         std::printf("    %s: %zu flags, others:%s\n", names().str(type->name).c_str(), flags, others.c_str());
         CHECK(copy && copy != mesh && copy->archetype == mesh && flags > 60);
+        // No distance hides it: the PC leaves a mesh out past its cull distance, and 0 is none.
+        for (const char* far : {"CachedCullDistance", "CachedMaxDrawDistance", "LDMaxDrawDistance", "MaxDrawDistance", "CullDistance", "LDCullDistance"})
+            if (copy && w.prop_of(copy, far)) {
+                ++limits;
+                CHECK_EQ(w.get_float(copy, far), 0.f);
+            }
         CHECK_EQ(strange, size_t(0));
         ++tried;
         w.destroy(lying);
     }
-    CHECK(tried > 10);
+    std::printf("    %zu weapons, %zu cull distances read\n", tried, limits);
+    CHECK(tried > 10 && limits >= tried);
 }
 
 // The weapon of a dead officer lies where he fell. She takes it with the same button.

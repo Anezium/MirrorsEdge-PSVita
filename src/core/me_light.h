@@ -76,4 +76,13 @@ inline uint32_t lighting_channels(const Object* component, bool composite = fals
     return bits;
 }
 
+// Those of a mesh that moves. The PC gives Dynamic alone to one whose channels nobody set, when it attaches it (0x00d321a0).
+inline uint32_t moving_channels(const Object* component) {
+    const uint32_t mark = channel_bits(component, {"bInitialized"});
+    const auto* p = mark ? component->cls->find_prop(names().make("LightingChannels")) : nullptr;
+    uint32_t bits = 0;
+    if (p && component->props) std::memcpy(&bits, component->props + p->offset, std::min<size_t>(4, size_t(p->elem_size)));
+    return bits & mark ? lighting_channels(component) : channel_bits(component, {"Dynamic"});
+}
+
 } // namespace amr::me

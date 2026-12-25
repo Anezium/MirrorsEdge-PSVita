@@ -21,6 +21,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include "core/particle_visual.h"
@@ -41,6 +42,7 @@
 #include "vita/me_scene_material.h"
 #ifdef ME_VITA
 #include "vita/me_screen_films.h"
+#include "vita/me_loading_film.h"
 #endif
 #include "vita/level_resident.h"
 #endif
@@ -77,15 +79,31 @@ class LoadingFrame {
     SceUID uid_ = -1;
     void* base_ = nullptr;
     size_t size_ = 0;
+#ifdef ME_VITA
+    std::unique_ptr<MeLoadingFilm> playing_;  // draws into this picture, also after a renderer has adopted it
+#endif
 public:
     uint64_t start_us = 0;
+#ifdef ME_VITA
+    std::function<std::string()> film;  // the file of the film for the load that begins, empty: the page stays
+    std::function<ScreenInk()> words;   // of the game's script, over the film and over the page. Empty: our own word on the page
+#endif
     LoadingFrame() = default;
     LoadingFrame(const LoadingFrame&) = delete;
     LoadingFrame& operator=(const LoadingFrame&) = delete;
-    ~LoadingFrame() { if (uid_ >= 0) sceKernelFreeMemBlock(uid_); }
+    ~LoadingFrame() { reset(); }
     bool ready() const { return uid_ >= 0; }
+    // The picture stays, its film ends: the program is over.
+    void still() {
+#ifdef ME_VITA
+        playing_.reset();
+#endif
+    }
     // A failed load leaves the frame without a renderer to adopt it.
     void reset() {
+#ifdef ME_VITA
+        playing_.reset();
+#endif
         if (uid_ >= 0) sceKernelFreeMemBlock(uid_);
         uid_ = -1;
     }
@@ -200,6 +218,9 @@ public:
 #ifdef ME_VITA
     void set_film_states(const MeMaterialParams& params, bool runs) { films_.state(params, runs); }
 #endif
+    void set_material_colour(size_t material, const float* rgb) { tables_.set_colour(material, rgb); }
+    // The draws of a material that its surface does not wear now are off.
+    void turn_material(size_t material, bool on) { tables_.turn(material, on); }
     // The lamps of a scene that give light in this picture. `surface`: the lighting channels of a wall. Only with scene_lamps.
     void set_scene_lamps(const std::vector<me::PlacedLight>& lamps, uint32_t surface) {
         scene_lamps_ = lamps;
@@ -967,13 +988,13 @@ private:
     } me_ui_;
     // Additive light, added to the decoded frame: beams (core/me_beam.h) and baked surfaces.
     struct LightShaders {
-        enum Constant { kMatrix, kCamera, kLight, kFade, kScroll, kGain, kConstants };
+        enum Constant { kMatrix, kCamera, kLight, kFade, kScroll, kGain, kFirst, kSecond, kConstants };
         Program vertex, fragment;
         SceGxmVertexProgram* vs = nullptr;
         SceGxmFragmentProgram* fs = nullptr;
         const SceGxmProgramParameter* in[2][kConstants]{};  // vertex program, pixel program: null where it has no use for one
         unsigned sampler = 0;
-    } added_[3];  // cone; shaft or card; baked, after the vertex program of textured draws
+    } added_[4];  // cone; shaft or card; baked, then sliding waves, after the vertex program of textured draws
     bool create_light_shaders(LogFn log);
     void draw_loi_glow(const NpcMesh& mesh, float amount, const float* wvp);
     bool bind_added_light(const SceneMaterial& material, int slot, const float* wvp, const float* delta,
@@ -1209,6 +1230,12 @@ private:
     int draw_calls_ = 0;
     bool gxm_initialized_ = false;
     bool shutdown_done_ = false;
+#ifdef ME_VITA
+    std::unique_ptr<MeLoadingFilm> loading_film_;  // goes on until the first picture of this renderer
+    void end_loading_film();
+#else
+    void end_loading_film() {}
+#endif
 
 };
 

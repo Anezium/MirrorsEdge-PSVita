@@ -6,6 +6,7 @@
 #include "vita/scene_batch.h"
 #include "vita/decal.h"
 #include "core/me_beam.h"
+#include "core/me_waves.h"
 #ifdef ME_VITA
 #include "vita/me_film_gxm.h"
 #include "vita/me_hud_gxm.h"
@@ -346,6 +347,9 @@ bool Renderer::init(int width, int height, LogFn log, LoadingFrame* frame) {
             }
             display_mem_[i] = {frame->uid_, frame->base_, frame->size_, true};
             frame->uid_ = -1;
+#ifdef ME_VITA
+            loading_film_ = std::move(frame->playing_);
+#endif
         } else if (!alloc_block(&display_mem_[i], size_t(width) * height * 4,
                          SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
                          SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE,
@@ -2559,17 +2563,18 @@ bool Renderer::create_haze_shader(LogFn log) {
 }
 
 bool Renderer::create_light_shaders(LogFn log) {
-    static const char* const constants[] = {"wvp", "uCamera", "uLight", "uFade", "uScroll", "uGain"};
+    static const char* const constants[] = {"wvp", "uCamera", "uLight", "uFade", "uScroll", "uGain",
+                                             "uFirst", "uSecond"};
     const struct { const char *vertex, *fragment; unsigned needs; } programs[] = {
         {"tex_beam_v", beam_slow ? "tex_beam_slow_f" : "tex_beam_f", 0xf},
         {beam_slow ? "tex_beam_v" : "tex_beam_noise_v", beam_slow ? "tex_beam_noise_slow_f" : "tex_beam_noise_f",
          beam_slow ? 0x1fu : 0x3fu},
-        {nullptr, "tex_add_f", 0x4}};
+        {nullptr, "tex_add_f", 0x4}, {nullptr, "tex_waves_f", 0xc4}};
     const struct { const char* name; unsigned offset; SceGxmAttributeFormat format; uint8_t count; } inputs[] = {
         {"aPosition", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 3}, {"aRoom", 12, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4},
         {"aFrame", 16, SCE_GXM_ATTRIBUTE_FORMAT_S8N, 4}, {"aWalls", 20, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4}};
     const auto param = [](const Program& p, const char* name) { return sceGxmProgramFindParameterByName(p.gxm, name); };
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
         auto& kind = added_[i];
         if (kind.fs) continue;
         const auto& names = programs[i];
@@ -2619,7 +2624,8 @@ bool Renderer::bind_added_light(const SceneMaterial& material, int slot, const f
                                 const Camera& camera, double seconds) {
     const bool beam = material.is_beam();
     const auto light = me::beam::unpack(material.flags);
-    const auto& kind = added_[!beam ? 2 : light.kind == me::beam::Kind::Cone ? 0 : 1];
+    const auto sheet = beam || slot < 0 ? std::nullopt : me::waves::read(material.name);
+    const auto& kind = added_[sheet ? 3 : !beam ? 2 : light.kind == me::beam::Kind::Cone ? 0 : 1];
     if (!kind.fs) return false;
     float moved[16];
     if (delta) scene_matrix_multiply(wvp, delta, moved);
@@ -2637,6 +2643,10 @@ bool Renderer::bind_added_light(const SceneMaterial& material, int slot, const f
     float tint[4] = {0, 0, 0, light.strength};
     for (int k = 0; k < 3; ++k) tint[k] = material.loi_color[k] * exposure_;
     set(LightShaders::kLight, 4, tint);
+    if (sheet) {
+        set(LightShaders::kFirst, 4, me::waves::placed(sheet->first, seconds).data());
+        set(LightShaders::kSecond, 4, me::waves::placed(sheet->second, seconds).data());
+    }
     if (beam) {
         me::beam::V3 eye{camera.x, camera.y, camera.z};
         if (delta) eye = me::beam::eye_before(delta, eye);
@@ -3961,12 +3971,36 @@ void Renderer::draw_upscale_quad() {
     ++draw_calls_;
 }
 
+#ifdef ME_VITA
+void Renderer::end_loading_film() {
+    if (!loading_film_) return;
+    loading_film_->stop();
+    char line[240];
+    std::snprintf(line, sizeof line, "loading film: %d pictures%s%s", loading_film_->shown(),
+                  loading_film_->why().empty() ? "" : ", ", loading_film_->why().c_str());
+    if (log_) log_(line);
+    loading_film_.reset();
+}
+#endif
+
 void Renderer::show_loading(LoadingFrame& frame, const char* word) {
     if (frame.ready()) return;
     frame.start_us = sceKernelGetProcessTimeWide();
     const int previous = front_;
+#ifdef ME_VITA
+    // A film that this renderer has not covered yet goes on, there is nothing to draw.
+    const bool goes_on = loading_film_ && loading_film_->runs();
+    const std::string file = goes_on || !frame.film ? std::string() : frame.film();
+    ScreenInk ink;
+    if (!goes_on && frame.words) ink = frame.words();
+    if (!goes_on) {
+        present_loading_banner(file.empty() && !ink ? word : "");
+        if (front_ == previous) return;
+    }
+#else
     present_loading_banner(word);
     if (front_ == previous) return;
+#endif
     sceGxmFinish(context_);
     sceGxmDisplayQueueFinish();
     auto& block = display_mem_[front_];
@@ -3975,6 +4009,13 @@ void Renderer::show_loading(LoadingFrame& frame, const char* word) {
     frame.base_ = block.base;
     frame.size_ = block.size;
     block = MemBlock{};
+#ifdef ME_VITA
+    frame.playing_ = std::move(loading_film_);
+    ink.draw(static_cast<uint32_t*>(frame.base_), size_t(width_));  // until the first picture of the film, or for the whole load
+    if (file.empty()) return;
+    frame.playing_ = std::make_unique<MeLoadingFilm>();
+    if (!frame.playing_->start(file, static_cast<uint32_t*>(frame.base_), width_, height_, std::move(ink))) frame.playing_.reset();
+#endif
 }
 
 void Renderer::draw_loading_banner(const char* text) {
@@ -4054,6 +4095,7 @@ void Renderer::present_loading_banner(const char* text) {
         submit_failed(rc, "loading banner sceGxmEndScene");
         return;  // not queued: the same back buffer is reused next frame
     }
+    end_loading_film();
     DisplayData data{display_buffer_[back_], vsync_, 0, unsigned(back_), nullptr, false, 1u};
     rc = sceGxmDisplayQueueAddEntry(display_sync_[front_], display_sync_[back_], &data);
     if (rc < 0) {
@@ -4108,6 +4150,7 @@ void Renderer::present_me_hud_frame() {
         log_gxm(rc, "me_hud sceGxmEndScene", log_);
         return;
     }
+    end_loading_film();
     DisplayData data{display_buffer_[back_], vsync_, 0, unsigned(back_), nullptr, false, vsync_interval_};
     rc = sceGxmDisplayQueueAddEntry(display_sync_[front_], display_sync_[back_], &data);
     if (rc < 0) {
@@ -4388,7 +4431,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     const bool lamps_on = lamp_.ready && lod_options_.enabled && hsr_opaque_ && !audit_no_lightmap && !scene_lamps_.empty();
     for (size_t i = 0; i < scene_draws.size(); ++i) {
         const SceneDraw& draw = scene_draws[i];
-        if (!visible(draw)) continue;
+        if (!visible(draw) || tables_.off(draw)) continue;
         const auto [material, slot, lm_slot] = tables_.picture(draw);
         if (material_audit_.draw(material, slot, draw.material_index) && log_)
             log_(("scene_materials LACK " + material_audit_.first).c_str());
@@ -5032,6 +5075,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
 #ifdef ME_VITA
     if (const auto next = std::exchange(drawn_, {})) next();
 #endif
+    end_loading_film();
     sceGxmDisplayQueueAddEntry(shown, drawn, &data);
     const uint64_t t_after_end = sceKernelGetProcessTimeWide();
     last_draw_phases_ = {pre_select_us,
@@ -5065,6 +5109,7 @@ void Renderer::end_scene(GpuScene::Id id, bool last, const SceGxmNotification* v
 void Renderer::shutdown() {
     if (shutdown_done_) return;
     shutdown_done_ = true;
+    end_loading_film();
     gpu_timing_.shutdown();
     gpu_scenes_.shutdown();
     if (context_) {

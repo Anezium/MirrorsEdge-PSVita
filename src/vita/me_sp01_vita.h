@@ -28,7 +28,6 @@
 #include "vita/npc_cull.h"
 
 namespace amr::vita {
-inline constexpr float kSp01NpcDrawSq = 12000.f * 12000.f;
 
 struct FrameRecord;
 // The clock between the parts of Sp01VitaCharacters::capture. tools/me_auto_player counts instead.
@@ -127,9 +126,6 @@ enum class Sp01NpcMeshKind {
     Bag,
     Pigeon,
     Kate,
-    Faith,
-    Assault,
-    Gunner,
     HelicopterGunner,
     PatrolCopRiot,  // the officer with a shotgun
     Cast,  // a character known only from cast.list
@@ -260,9 +256,18 @@ public:
     struct TakenRow {
         int mesh = -1;
         const Object* component = nullptr;
+        uint64_t made = 0;   // which dropped weapon: the address of one that went can come back
         bool rests = false;  // a dropped weapon: where it lies has another light than the hand it left
     };
     bool take_row(size_t slot, TakenRow& taken, bool* keep_light) const;
+    static constexpr size_t kMaxDropped = 4;
+    size_t dropped_rows = kMaxDropped;  // a test lowers it, as armed guards in the picture do
+    // Where the picture has a dropped weapon.
+    Vec3 dropped_place(const Object* component) const {
+        for (const auto& own : dropped_)
+            if (own.drawn && own.pose.component() == component) return {own.pose.placement.m[12], own.pose.placement.m[13], own.pose.placement.m[14]};
+        return {};
+    }
     // Null when the vertices of this row are already in their place.
     const Mat4* draw_carry(size_t slot) const;
     // How red a weapon is, 0 to 1: the sign that she can take it. 0 for every other row.
@@ -376,11 +381,11 @@ private:
         uint64_t serial = 0;
         size_t row = kMaxLiveNpcs;
         bool rests = false;
+        uint64_t made = 0;
     };
     // Dropped weapons take the last free rows of the weapons. The policemen come first and fill theirs from the first.
-    static constexpr size_t kMaxDropped = 4;
     struct Dropped {
-        const Object* component = nullptr;  // compared only
+        uint64_t made = 0;  // which weapon, 0 for none
         MeWeaponPose pose;
         Level level;
         uint64_t serial = 0;
@@ -524,7 +529,9 @@ extern bool zone_commit_slow;
 // audio port bridge, whose host tests use the usual audio_out stub.
 class Sp01VitaSession {
 public:
-    Sp01VitaSession() = default;
+    // The bridge of the program, whose port plays on from world to world; without one the session has its own.
+    explicit Sp01VitaSession(MeAudioBridge* shared = nullptr)
+        : own_audio_(shared ? nullptr : std::make_unique<MeAudioBridge>()), audio_(shared ? *shared : *own_audio_) {}
     ~Sp01VitaSession();
     Sp01VitaSession(const Sp01VitaSession&) = delete;
     Sp01VitaSession& operator=(const Sp01VitaSession&) = delete;
@@ -617,7 +624,8 @@ private:
     // The renderer can go away first. Streaming still releases its tickets at shutdown.
     std::shared_ptr<LevelStreamGate> display_gate_;
     std::unique_ptr<sp01::Session> story_;
-    MeAudioBridge audio_;
+    std::unique_ptr<MeAudioBridge> own_audio_;
+    MeAudioBridge& audio_;
     Sp01VitaCharacters characters_;
     MePost post_;
     std::string stage_;

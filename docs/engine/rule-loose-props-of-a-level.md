@@ -35,7 +35,8 @@ The body of [the grenade](rule-grenade-and-dropped-weapon-body.md) knew two clas
    placed is known by its level and number, one that a factory makes by its mesh, because it has no number. `me_level_factories` lists what the actions
    of a level can create. The cook of the characters writes a row of the type `factory` in `cast.list` for each skeletal mesh of that list.
 
-Switch: `ME_LOOSE_OLD=1`, on the console the file `loose_old.flag`, gives the behaviour before.
+Switch: the behaviour before is the default until the console has given a figure for the cost of the bodies. `ME_LOOSE_NEW=1`, on the console the file
+`loose_new.flag`, gives every loose prop its body. The console writes `ME loose_new=0` or `1` in its log. A case that needs the bodies asks for them itself.
 
 ## Why it is safe
 - A level where nothing asks has no body, and the scene returns at its first test.

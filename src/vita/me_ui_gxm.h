@@ -6,10 +6,12 @@
 #pragma once
 
 #include <array>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
+#include "core/screen_ink.h"
 #include "core/ui/draw_batches.h"
 #include "core/ui/picture_pack.h"
 #include "core/ui/ui.h"
@@ -77,6 +79,7 @@ public:
         float fade = 1;     // ui::menu_fade
     };
     void stage(const ui::DrawList& list, const View& view);
+    void stage(const LoadingWords& words, const View& view);  // the texts over a film, which stay the same: once is enough
     bool flush();
     // At most so much video memory for pictures; the rest goes to main memory. 0: as much as there is.
     void set_video_limit(size_t bytes) { video_limit_ = bytes; }
@@ -98,7 +101,9 @@ private:
         int block = -1;
         bool video = false;
     };
+    int picture(const ui::UiBatch& batch);
     int picture(const Object* texture);
+    int picture(const void* key, const std::string& path);
     enum class Room { Video, Any };  // Any: in main memory when the video memory is full
     bool place(uint32_t bytes, Room room, int* slab, uint32_t* offset);
     bool load(Loaded& picture, Room room);
@@ -108,6 +113,7 @@ private:
     float timeline(const Object* texture, float at);
 
     ui::UiBatches staged_;
+    std::shared_ptr<const LoadingWords> words_;  // whose names the batches hold
     std::vector<ui::Column> staged_columns_;
     View view_;
     bool pending_ = false, veil_ = false;
@@ -117,7 +123,7 @@ private:
     std::vector<Draw> draws_;
     std::vector<Column> columns_;
     std::vector<Loaded> loaded_;
-    std::unordered_map<const Object*, int> by_texture_;
+    std::unordered_map<const void*, int> by_texture_;  // or by the name in words_
     std::vector<Slab> slabs_;
     std::vector<uint8_t> read_;          // one picture, on its way
     std::vector<uint8_t> used_;          // of loaded_, by the list that is being put in place

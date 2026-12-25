@@ -9,7 +9,8 @@
 namespace amr {
 class World;
 
-// A/B control: a loose prop gets a body from a blow alone, a bounce is heard above 2 m/s. loose_old.flag
+// A/B control: a loose prop gets a body from a blow alone, a bounce is heard above 2 m/s. On until the bodies have been
+// measured on the console: ME_LOOSE_NEW, or loose_new.flag there, gives every loose prop its body.
 extern bool loose_old;
 
 // Actors that the physics library of the PC moves (PHYS_RigidBody), one body each: a thrown grenade, a dropped weapon,
@@ -35,6 +36,8 @@ public:
         float friction = .7f, restitution = .3f, linear_damping = .01f, angular_damping = 0;
         float sleep_energy = .5f, quiet = 0;
         bool asleep = false, struck = false;
+        uint64_t made = 0;   // which body this is, in the order in which they were made. An address can come back
+        uint64_t still = 0;  // since it lies still and its mesh shows it: a number that no other rest has. 0 while it moves
 
         // Without a physics asset (`setup` null) the body is the box of the drawn mesh.
         bool read(Object* setup, float scale, Vec3 drawn_middle, Vec3 drawn_half);
@@ -74,7 +77,7 @@ public:
     // Whether something here moves this actor of physics 10.
     bool moves(World& world, const Object* actor);
     size_t size() const { return bodies_.size(); }
-    // The dropped weapons: the actor, its component, its body. In no order.
+    // The dropped weapons: the actor, its component, its body. In no order: sort by `made`.
     template <class Fn> void pickups(Fn&& fn) const {
         for (const auto& [component, entry] : bodies_)
             if (entry.before_scene) fn(entry.actor, component, entry.body);

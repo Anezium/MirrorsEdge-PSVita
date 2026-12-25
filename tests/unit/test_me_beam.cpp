@@ -374,6 +374,56 @@ TEST(me_beam_counts_a_beam_that_a_wall_cuts) {
     CHECK_EQ(r.free_part({700,200,150},{540,200,150}),1.f);
 }
 
+TEST(me_beam_goes_on_behind_a_wall) {
+    // The room of the lamp up to x = 600, a wall of 20, and a corridor from 620 to 900.
+    auto r = box({0,0,0},{600,400,300});
+    const auto sheet = [&](float x, bool back) {
+        const beam::V3 a{x,-900,-900}, b{x,900,-900}, c{x,900,900}, d{x,-900,900};
+        if (back) { r.add(a,b,c,false); r.add(a,c,d,false); }
+        else { r.add(a,c,b,false); r.add(a,d,c,false); }
+    };
+    const beam::V3 lamp{500,200,150}, end{800,200,150};
+    CHECK(!r.sees(lamp,end));
+    // Which way round a sheet looks is a matter of its corners: the one that lets the beam in shows its front to the corridor.
+    auto probe = box({0,0,0},{600,400,300});
+    probe.add({620,-900,-900},{620,900,900},{620,900,-900},false);
+    const bool turned = probe.sees({500,200,-100},{800,200,-100});
+    sheet(620,!turned);
+    sheet(900,turned);
+    const auto place = r.behind(lamp,end);
+    CHECK(place.has_value());
+    if (!place) return;
+    CHECK_NEAR(place->wall[0],600,1e-2f);
+    CHECK(place->inside[0] > 620 && place->inside[0] < 630);
+    CHECK(place->towards[0] < 0);
+    CHECK_NEAR(r.around({700,200,150},place->inside)[0],80,.6f);   // to the wall of the corridor
+    CHECK_NEAR(r.around({610,200,150},place->inside)[0],-10,.6f);  // in the wall: no light
+    CHECK(!r.behind(lamp,{640,200,150}));                          // too little is left
+
+    beam::Piece mesh;
+    mesh.at = {{500,200,150},{800,300,150},{800,100,150}};
+    mesh.corner.resize(3);
+    mesh.corner[1].v = mesh.corner[2].v = 1;
+    mesh.index = {0,1,2};
+    const auto piece = beam::piece_behind(mesh,place->wall,place->towards);
+    CHECK_EQ(piece.at.size(),4u);
+    CHECK_EQ(piece.index.size(),6u);
+    float area = 0;
+    for (size_t j=0;j<piece.index.size();j+=3) {
+        const auto &a = piece.at[piece.index[j]], &b = piece.at[piece.index[j+1]], &c = piece.at[piece.index[j+2]];
+        const float turn = (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
+        CHECK(turn < 0);  // the same side as the mesh
+        area -= turn/2;
+    }
+    CHECK_NEAR(area,30000*(1-1/9.f),1);
+    for (size_t i=0;i<piece.at.size();++i) {
+        CHECK(piece.at[i][0] > 599.9f);
+        CHECK_NEAR(piece.corner[i].v,(piece.at[i][0]-500)/300,1e-3f);
+    }
+    CHECK(beam::piece_behind(mesh,{900,0,0},{-1,0,0}).index.empty());
+    CHECK_EQ(beam::piece_behind(mesh,{0,0,0},{-1,0,0}).index.size(),3u);
+}
+
 TEST(me_beam_room_is_the_one_under_the_lamp) {
     // A lamp above the ceiling lights the wall x = 600. Most of its cone is behind that wall.
     const auto r = box({0,0,0},{600,400,300});

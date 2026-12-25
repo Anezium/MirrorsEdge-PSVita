@@ -1,5 +1,6 @@
 // Waves that are read while they play: the same samples as from memory, and a
 // game clock that never waits for the card.
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <map>

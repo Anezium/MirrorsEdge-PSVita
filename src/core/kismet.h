@@ -452,7 +452,10 @@ private:
     void ai_move_to_actor_activated(Object* op, int input_index);
     bool ai_move_to_actor_update(Object* op, float dt, bool* produced_output);
     void td_play_sound_activated(Object* op, int input_index, bool starts);
+    const uint8_t* linked_music_track(Object* op, const char* link, Struct*& type);
+    Object* music_bank(Object* op);
     const uint8_t* music_track(Object* op, bool custom, Name wanted, Struct*& type);
+    void set_music_track_activated(Object* op);
     void crossfade_music_activated(Object* op, int input_index);
     bool crossfade_music_update(Object* op, bool* produced_output);
 

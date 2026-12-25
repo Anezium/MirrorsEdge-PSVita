@@ -5,6 +5,7 @@
 #include "actor_collision.h"
 #include "animtree.h"
 #include "linker.h"
+#include "me_level_factories.h"
 #include "me_parkour.h"
 #include "me_world.h"
 #include "particle_source.h"
@@ -12,17 +13,9 @@
 
 namespace amr {
 namespace {
-Class* class_of(Object* factory, const char* field) {
-    auto* value = apt::property(factory, field).object();
-    return value && value->kind == ObjKind::Class ? static_cast<Class*>(value) : nullptr;
-}
-
-// 0x00ee1a00. Nothing is made of a class whose actors only a level can place.
 Object* spawn(World& w, Object* factory, const Vec3& at, const Rot3& rotation) {
-    auto* type = class_of(factory, "GameplayActorClass");
-    if (!type) type = class_of(factory, "NewActorClass");
-    if (!type || !type->cdo || w.get_bool(type->cdo, "bStatic") || w.get_bool(type->cdo, "bNoDelete")) return nullptr;
-    return w.spawn(type, nullptr, Name{}, at, rotation, nullptr, nullptr);
+    auto* type = me_made_class(factory);
+    return type ? w.spawn(type, nullptr, Name{}, at, rotation, nullptr, nullptr) : nullptr;
 }
 
 // 0x00ee1d40, a mesh that can move.

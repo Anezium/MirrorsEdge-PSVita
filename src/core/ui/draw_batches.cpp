@@ -14,6 +14,11 @@ uint8_t stored(float linear) {
 }
 }  // namespace
 
+void stored_color(const float* linear, uint8_t* out) {
+    for (int i = 0; i < 3; ++i) out[i] = stored(linear[i]);
+    out[3] = uint8_t(std::clamp(linear[3], 0.f, 1.f) * 255.f + .5f);
+}
+
 void UiBatches::build(const DrawList& list, float width, float height) {
     constexpr size_t kBack = 16;  // how many batches a rectangle looks back
     batches.clear(), vertices.clear(), boxes_.clear(), around_.clear(), kept_.clear();
@@ -38,7 +43,7 @@ void UiBatches::build(const DrawList& list, float width, float height) {
                 })) break;
         }
         if (at == batches.size()) {
-            batches.push_back({q.texture, q.column, q.blend, q.opacity, 0, 0});
+            batches.push_back({q.texture, q.column, q.blend, q.opacity, 0, 0, nullptr});
             around_.push_back(box);
         }
         auto& all = around_[at];
@@ -55,8 +60,8 @@ void UiBatches::build(const DrawList& list, float width, float height) {
         const auto& q = list.quads[e.quad];
         UiVertex* v = vertices.data() + size_t(next_[e.batch]++) * 4;
         const float us[] = {q.u0, q.u1, q.u1, q.u0}, vs[] = {q.v0, q.v0, q.v1, q.v1};
-        const uint8_t color[] = {stored(q.color[0]), stored(q.color[1]), stored(q.color[2]),
-                                 uint8_t(std::clamp(q.color[3], 0.f, 1.f) * 255.f + .5f)};
+        uint8_t color[4];
+        stored_color(q.color, color);
         for (int i = 0; i < 4; ++i) {
             v[i] = {q.x[i], q.y[i], us[i], vs[i], {}};
             std::copy(color, color + 4, v[i].color);

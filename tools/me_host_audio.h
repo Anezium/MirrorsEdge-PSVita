@@ -28,4 +28,5 @@ void audio_out_close(AudioOutStats* out) {
     if (out) *out = output;
     output.opened = false;
 }
+void audio_out_rest(AudioOutStats* out) { audio_out_close(out); }
 }

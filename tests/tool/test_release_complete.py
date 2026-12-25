@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -45,7 +46,8 @@ class Complete(unittest.TestCase):
         self.put(self.out / "films/films.tsv", "\n".join("\t".join(r) for r in [("name", "seconds", "sound", "language", "file"), *rows]) + "\n")
         for r in rows:
             self.put(self.out / "films" / r[4], "film")
-        for name in ("menus.meup", "languages.txt", "menus/TdMainMenu.upk", "menus/alc3.sources", "menus/city/TdMainMenu.vsc"):
+        self.put(self.out / "films/loadingsimple.film", "film")
+        for name in ("menus.meup", "languages.txt", "menus/TdMainMenu.upk", "menus/alc3.sources", "menus/A_HUD.upk", "menus/TdMainMenu_Audio0.upk", "menus/audio/audio.vap", "menus/city/TdMainMenu.vsc"):
             self.put(self.out / name, "x")
         self.put(self.game / "Engine/Config/BaseEngine.ini", "[a]")
         self.put(self.out / "game/Engine/Config/BaseEngine.ini", "[a]")
@@ -81,7 +83,7 @@ class Complete(unittest.TestCase):
         self.assertIn("RED     films: scene_01 has no voices in DEU", said.getvalue())
 
     def test_each_thing_that_goes_is_named(self):
-        for path in ("films", "films/films.tsv", "films/scene_02_INT.mp4", "films/startupmovie_-.mp4", "menus.meup", "languages.txt", "menus",
+        for path in ("films", "films/films.tsv", "films/scene_02_INT.mp4", "films/startupmovie_-.mp4", "films/loadingsimple.film", "menus.meup", "languages.txt", "menus",
                      "menus/city", "game", "game/Engine/Config/BaseEngine.ini", "game/TdGame/Config", "game/TdGame/Localization/FRA", "sp01_z0/audio/FRA", "sp01_z2/audio/INT/audio.vst", "audio/FRA/audio.vap", "sp01b/characters/crowd.list",
                      "sp01b/characters/weapons.list", "sp01b/characters/weapon-A-1.vsk",
                      "sp01b/characters/bodies.list", "sp01b/characters/body-a-c.vsk", "sp01b/characters/weapon-S-1.vsk",
@@ -125,6 +127,17 @@ class Complete(unittest.TestCase):
         self.put(self.out / "sp01b/E7/scene/materials.tsv", "Tv\t0\t-\tno texture expression diagnostic=EmissiveColor=non-2D texture \n")
         self.assertEqual(self.missing(), ["screens: sp01b/E7 Tv has a film that the cook did not get"])
 
+    def test_a_cook_without_the_lists_of_patterns_is_red(self):
+        self.put(self.src / "tools/me_spread_layer.h", "x")
+        said = "patterns: no material of {} has its pattern apart, so the cook had no list (ME_NO_PATTERNS=1: accept that)"
+        self.assertEqual(self.missing(), [said.format("sp01b/E*"), said.format("sp01_z*")])
+        with unittest.mock.patch.dict(os.environ, ME_NO_PATTERNS="1"):
+            self.assertEqual(self.missing(), [])
+        self.put(self.out / "sp01b/E7/scene/materials.tsv", "Floor\tT_Tiles\tgraph pattern-apart=UV0*4,4\n")
+        self.assertEqual(self.missing(), [said.format("sp01_z*")])
+        self.put(self.out / "sp01_z0/scene/materials.tsv", "Roof\tT_Gravel\tgraph pattern-apart=UV0*8,8\n")
+        self.assertEqual(self.missing(), [])
+
     def test_an_empty_file_is_a_missing_one(self):
         self.put(self.out / "films/scene_01_FRA.mp4", "")
         self.assertEqual(self.missing(), ["films: scene_01_FRA.mp4 is not there", "films: scene_01 has no voices in FRA"])
@@ -159,8 +172,10 @@ class Recipe(unittest.TestCase):
 
     def test_every_sound_bank_is_cooked_for_every_language_with_its_packages(self):
         banks = [line for line in (self.shared + self.cook).split("\n") if "/me_cook_audio" in line]
-        self.assertEqual(len(banks), 3)  # a chapter with streamed levels, the tutorial, the two of the Edge
-        for line in banks:
+        menus = [line for line in banks if " --menus " in line]  # songs and buttons, the same in every language
+        self.assertEqual(len(menus), 1)
+        self.assertEqual(len(banks), 4)  # a chapter with streamed levels, the tutorial, the two of the Edge, the menus
+        for line in [b for b in banks if b not in menus]:
             self.assertRegex(line, r'--loc "\$[ST]/[\w-]+"')
             self.assertRegex(line, r"--lang \$[l4]")
         for cook, call in ((self.cook, 'streamed_bank sp01b "$C" $O/sp01b/audio $l'), (self.read("chapter-cook.sh"), 'streamed_bank $ID "$X" $F/audio $l')):
@@ -178,7 +193,9 @@ class Recipe(unittest.TestCase):
     def test_the_presence_gate_asks_for_the_whole_package(self):
         text = (RECIPE / "presence.sh").read_text(encoding="utf-8")
         self.assertIn("python3 $RECIPE/complete.py $SRC $O", text)
-        self.assertEqual(text.count("|| rc=1"), 3)
+        for check in ("me_chapter_table.py", "loose_meshes.py", "presence_check.py"):
+            self.assertRegex(text, rf"(?m)^python3 (?:\S*/)?{re.escape(check)} .*\|\| rc=1$")
+        self.assertEqual(text.count("|| rc=1"), 5)
         self.assertTrue(text.rstrip().endswith("exit $rc"))
         cases = (RECIPE / "cases.sh").read_text(encoding="utf-8")
         for name in ("ME_FILMS=$O/films", "ME_GAME=", "ME_CROWD_CHARACTERS=$O/"):
@@ -226,6 +243,32 @@ echo went on"""
                 self.assertEqual(done.returncode, code, done.stdout + done.stderr)
                 if said:
                     self.assertEqual(done.stdout.split(), said)
+
+    def test_a_missing_list_of_patterns_stops_the_cook_at_once(self):
+        # g19 was cooked without its two lists, with a warning only: the floor of a footbridge came out blurred.
+        cook = (RECIPE / "cook.sh").read_text(encoding="utf-8")
+        part = cook[cook.index("# The surfaces whose pattern"):cook.index("# the cook walks these folders too")]
+        for later in ("relink.py", "streamed_zones ", "$(pattern edge)", "$(pattern flight)"):
+            self.assertLess(cook.index("# The surfaces whose pattern"), cook.index(later), later)
+        run = 'set -euo pipefail\nD=$PWD/data S=$PWD/stage; cd stage\n' + part + 'echo "[$(pattern edge)][$(pattern flight)]"'
+        row = "# surface\tsize\nM|Mesh|3\t256\n"
+        for edge, flight, none, code in ((row, row, "", 0), (row, None, "", 1), (None, row, "", 1), (row, "", "", 1), ("# surface\tsize\n", row, "", 1),
+                                         (None, None, "1", 0), (row, row, "1", 0)):
+            with self.subTest(edge=edge, flight=flight, none=none), tempfile.TemporaryDirectory() as folder:
+                for made in ("data/patterns", "stage"):
+                    (Path(folder) / made).mkdir(parents=True)
+                for name, text in (("edge", edge), ("flight", flight)):
+                    if text is not None:
+                        (Path(folder) / f"data/patterns/{name}.tsv").write_text(text)
+                done = subprocess.run(["bash", "-c", run], cwd=folder, capture_output=True, text=True, env={**os.environ, "ME_NO_PATTERNS": none})
+                self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+                if code:
+                    self.assertIn("no patterns/", done.stdout)
+                    self.assertIn("ME_NO_PATTERNS=1", done.stdout)
+                elif none:
+                    self.assertIn("[][]", done.stdout)
+                else:
+                    self.assertRegex(done.stdout, r"^\[--patterns \S+/stage/patterns/edge\.tsv\]\[--patterns \S+/stage/patterns/flight\.tsv\]$")
 
 
 class Chapter(unittest.TestCase):

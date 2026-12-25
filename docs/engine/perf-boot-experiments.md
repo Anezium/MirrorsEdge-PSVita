@@ -37,6 +37,7 @@ Read the flags once at the data root next to `quality30.flag`. The boot log alwa
 | `awake_slow.flag` | Asks [every actor for work](perf-awake-actors.md) on each tick, as before. Printed on its own line. |
 | `idle_nodes_slow.flag` | Visits [every animation node](perf-idle-anim-nodes.md) of a tree on each tick, as before. Printed on its own line. |
 | `walk_contact_off.flag` | A guard who tests a walk stops at the bare contact, [not a little before it as on the PC](rule-guard-walk-contact.md). A change of rule. Printed on its own line. |
+| `own_sounds.flag` | Turns something new **on**: [each placed sound is its own, and the 32 loudest waves sound](rule-placed-sounds-of-their-own.md), as on the PC. A change of rule. Printed on its own line. |
 | `walk_twice_slow.flag` | A guard who asks the same walk twice in one condition [sweeps it twice](perf-walk-asked-twice.md). Printed on its own line. |
 | `mesh_frame_slow.flag` | Decodes the whole mesh for [its frame and its bones](perf-mesh-frame-from-kept-bytes.md) once its package is closed, as before. Printed on its own line. |
 | `mover_bind_slow.flag` | Searches [the drawn movers](perf-mover-bindings-kept.md) by path after each new draw list and each change of the packages, as before. Printed on its own line. |
@@ -46,6 +47,7 @@ Read the flags once at the data root next to `quality30.flag`. The boot log alwa
 | `prop_clips_slow.flag` | Poses the [looping props](perf-prop-clip-bounds.md) out of view too, as before. Printed on its own line. |
 | `frames.off` | No frame record, and [no phase timers](perf-tick-bookkeeping.md). |
 | `guard_ticks_slow.flag` | Finds the fields of [the spread of the shots and the combat distances](perf-guard-tick-rows.md) by name each time, as before. Printed on its own line. |
+| `move_test_slow.flag` | Finds the fields of [the test of a running move](perf-move-test-rows.md) by name each time, as before. Printed on its own line. |
 
 The two-way property cache has no switch. Compare the builds before and after aaf30ed8 to isolate it.
 

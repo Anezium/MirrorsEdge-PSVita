@@ -203,11 +203,23 @@ void MeCharacters::capture_dropped(World& w) {
     auto& weapon = weapons_[row - 1];
     for (const auto& lying : me_dropped_weapons(w)) {
         bool moved = false;
-        if (weapon.capture_dropped(w, lying.component, &moved) != weapon_mesh_[row - 1] ||
-            weapon.pose.size() != npcs[instance_meshes[row]].bones.size()) continue;
+        const bool drawn = weapon.capture_dropped(w, lying, &moved) == weapon_mesh_[row - 1] &&
+                           weapon.pose.size() == npcs[instance_meshes[row]].bones.size();
+        if (moved) ++dropped_serial_;
+        if (!drawn) continue;
         visible[row] = 1;
+        dropped_made_ = lying.made;
+        dropped_rests_ = lying.rests;
         return;
     }
+}
+
+bool MeCharacters::take_dropped_light() {
+    if (visible.size() <= weapons_.size() || !visible[weapons_.size()] ||
+        (lit_made_ == dropped_made_ && lit_rests_ == dropped_rests_)) return false;
+    lit_made_ = dropped_made_;
+    lit_rests_ = dropped_rests_;
+    return true;
 }
 
 Object* MeWeaponPose::capture(World& w, Object* body, bool local, const Mat4& body_placement, bool refresh,
@@ -271,9 +283,12 @@ Object* MeWeaponPose::capture(World& w, Object* body, bool local, const Mat4& bo
     return asset;
 }
 
-Object* MeWeaponPose::capture_dropped(World& w, Object* component, bool* moved) {
+Object* MeWeaponPose::capture_dropped(World& w, const MeDroppedWeapon& weapon, bool* moved) {
     *moved = false;
+    auto* component = weapon.component;
     auto* asset = w.get_object(component, "SkeletalMesh");
+    if (asset && weapon.still && weapon.still == still_ && component_ == component && asset_ == asset) return asset;
+    still_ = 0;
     auto* tree = asset ? animtree_runtime(w, component) : nullptr;
     const auto* rig = tree ? tree->mesh() : nullptr;
     if (!rig) return component_ = nullptr;
@@ -283,7 +298,7 @@ Object* MeWeaponPose::capture_dropped(World& w, Object* component, bool* moved) 
     // Nothing moves the tree of a pickup before somebody asks for its pose.
     if (!(tree->live_render_bones(&bones) || tree->render_bones(&bones)) || bones.size() != rig->bones.size() ||
         !animtree_mesh_matrix(w, component, rig->mesh_origin, {r[0], r[1], r[2]}, now)) return component_ = nullptr;
-    *moved = component_ != component || asset_ != asset || pose.size() != bones.size() ||
+    *moved = made_ != weapon.made || component_ != component || asset_ != asset || pose.size() != bones.size() ||
              std::memcmp(&placement, &now, sizeof now) ||
              std::memcmp(pose.data(), bones.data(), bones.size() * sizeof(BoneXform));
     placement = now;
@@ -291,6 +306,8 @@ Object* MeWeaponPose::capture_dropped(World& w, Object* component, bool* moved) 
     red = 0;  // The PC reddens the mesh in a hand only (TdWeapon.InitLOIMtrlInstances).
     component_ = component;
     asset_ = asset;
+    made_ = weapon.made;
+    still_ = weapon.still;
     return asset;
 }
 
@@ -314,11 +331,11 @@ std::vector<MeDroppedWeapon> me_dropped_weapons(World& w) {
         body.bounds(&at, &half);
         if (!sphere_in_frustum(frustum, at, std::sqrt(half.x * half.x + half.y * half.y + half.z * half.z))) return;
         const float x = at.x - view.location.x, y = at.y - view.location.y, z = at.z - view.location.z;
-        seen.push_back({actor, component, body.asleep, x * x + y * y + z * z});
+        seen.push_back({actor, component, body.asleep, x * x + y * y + z * z, body.made, body.still});
         w.set_float(actor, "LastRenderTime", float(w.time()));
     });
     std::sort(seen.begin(), seen.end(), [](const auto& a, const auto& b) {
-        return a.distance_sq != b.distance_sq ? a.distance_sq < b.distance_sq : a.actor->id < b.actor->id; });
+        return a.distance_sq != b.distance_sq ? a.distance_sq < b.distance_sq : a.made < b.made; });
     return seen;
 }
 
@@ -514,6 +531,13 @@ bool MeCharacters::skin(AliceDrawVertex* arms, AliceDrawVertex* legs, AliceDrawV
         if (!dst) return false;
         auto& weapon = weapons_[row - 1];
         const auto& mesh = npcs[instance_meshes[row]];
+        if (row == weapons_.size()) {  // the dropped one: this slot can have it already
+            size_t at = 0;
+            while (at < dropped_slots_.size() && dropped_slots_[at].dst != dst) ++at;
+            if (at == dropped_slots_.size()) at = dropped_next_++ % dropped_slots_.size();
+            if (dropped_slots_[at].dst == dst && dropped_slots_[at].serial == dropped_serial_) continue;
+            dropped_slots_[at] = {dst, dropped_serial_};
+        }
         weapon.prepare(mesh);
         segments[count++] = {&mesh, &weapon.palette, &weapon.normals, dst, mesh.vertices.size()};
     }

@@ -344,7 +344,7 @@ TEST(me_weapon_visual_sp00_disarm_and_fire) {
     CHECK(!cast.visible[3]);
     step(3, MeTriangle);
     std::vector<vita::AliceDrawVertex> dropped(mesh.vertices.size());
-    int drawn = 0;
+    int drawn = 0, lit = 0;
     const auto* pickup = w.linker().find_class("TdGame.TdPickup");
     const auto look_at = [&](Object* o) {
         const Vec3 at = w.get_vec(o, "Location"), to{at.x - view.location.x, at.y - view.location.y, at.z - view.location.z};
@@ -357,7 +357,14 @@ TEST(me_weapon_visual_sp00_disarm_and_fire) {
         step(1);
         if (!cast.visible[3]) continue;
         ++drawn;
+        lit += cast.take_dropped_light();
+        const auto last = dropped;
+        if (i == 89) for (auto& v : dropped) v.z = -1.e9f;
         CHECK(cast.skin(arms.data(), legs.data(), body.data(), local.data(), other.data(), dropped.data()));
+        if (i < 89) continue;
+        // It lies still: this slot of the ring has its vertices already.
+        CHECK(std::all_of(dropped.begin(), dropped.end(), [](const auto& v) { return v.z == -1.e9f; }));
+        dropped = last;
     }
     CHECK(!w.get_object(game.pawn, "Weapon") && !cast.visible[1] && cast.visible[2]);
     look_at(partner);  // the lesson goes on with him
@@ -370,6 +377,7 @@ TEST(me_weapon_visual_sp00_disarm_and_fire) {
     }
     const float floor = her.z - w.get_float(w.get_object(game.pawn, "CylinderComponent"), "CollisionHeight");
     std::printf("dropped weapon drawn for %d ticks, lowest point %.2f over her floor, %.0f units from her\n", drawn, low - floor, far);
+    CHECK_EQ(lit, 2);  // in the air and where it lies
     CHECK(drawn > 40 && cast.visible[3] && std::fabs(low - floor) < 6 && far < 400);
 
     // The front disarm plays the same sequence on two skeletons. Simulate

@@ -73,6 +73,8 @@ bool wide_window_slow = false;
 bool box_faces_old = false;
 bool ray_triangles = false;
 bool batch_groups_slow = false;
+bool component_index_slow = false;
+bool no_moving_hull = false;
 #else
 bool pose_slow = std::getenv("ME_POSE_SLOW") != nullptr;
 bool mover_tree_slow = std::getenv("ME_MOVER_TREE_SLOW") != nullptr;
@@ -83,6 +85,8 @@ bool wide_window_slow = std::getenv("ME_WIDE_WINDOW_SLOW") != nullptr;
 bool box_faces_old = std::getenv("ME_BOX_FACES_OLD") != nullptr;
 bool ray_triangles = std::getenv("ME_RAY_TRIANGLES") != nullptr;
 bool batch_groups_slow = std::getenv("ME_BATCH_GROUPS_SLOW") != nullptr;
+bool component_index_slow = std::getenv("ME_COMPONENT_INDEX_SLOW") != nullptr;
+bool no_moving_hull = std::getenv("ME_NO_MOVING_HULL") != nullptr;
 #endif
 
 struct MeshData {
@@ -1253,11 +1257,24 @@ void collision_rot_axes(int32_t pitch, int32_t yaw, int32_t roll, float x[3], fl
     rot_axes(pitch, yaw, roll, x, y, z);
 }
 
+// Where the hulls of a component stand by the numbers of its actor and its own, as the PC works it out.
+static PcMatrix pc_placement(Object* a, Object* c, Vec3* scale) {
+    const float draw = prop_float(a, "DrawScale", 1.f), own = prop_float(c, "Scale", 1.f);
+    const Vec3 draw3 = prop_vec(a, "DrawScale3D", {1, 1, 1}), own3 = prop_vec(c, "Scale3D", {1, 1, 1});
+    *scale = {own3.x * own * (draw3.x * draw), draw3.y * draw * (own3.y * own), draw3.z * draw * (own3.z * own)};
+    return pc_component_matrix(
+        pc_actor_matrix(prop_vec(a, "Location", {}), prop_rot(a, "Rotation"), draw, draw3, prop_vec(a, "PrePivot", {})),
+        {prop_vec(c, "Translation", {}), prop_rot(c, "Rotation"), own, own3,
+         {prop_bool(c, "AbsoluteTranslation", false), prop_bool(c, "AbsoluteRotation", false), prop_bool(c, "AbsoluteScale", false)}});
+}
+
 struct CollisionGeometry::MovingBrush {
     Object* actor = nullptr;
     Object* component = nullptr;
     Group flags;
     std::vector<Vec3> local_vertices;
+    std::vector<alc3::LocalHull> hulls;  // of its BrushAggGeom, in its own space
+    mutable PcHullSpace space;
     mutable CollisionGeometry placed;
     mutable InstanceTransform last;
     mutable bool have_transform = false;
@@ -1281,10 +1298,55 @@ struct CollisionGeometry::MovingBrush {
                 transform_point(now.m, now.scale, local_vertices[i], &placed.vertices_[i]);
             if (have_transform) placed.refit_bounds();
             else placed.finalize();
+            if (!hulls.empty()) {
+                Vec3 scale;
+                const PcMatrix matrix = pc_placement(actor, component, &scale);
+                space = PcHullSpace(matrix, scale);
+            }
             last = now;
             have_transform = true;
         }
         return placed;
+    }
+
+    // A box meets the brush as a whole, like a brush that stands still (query_instanced, by_hull). Only the whole can tell
+    // whether a box that it was switched on around may leave.
+    bool by_hull(const Vec3& extent) const {
+        return !no_moving_hull && !hulls.empty() && (extent.x != 0.f || extent.y != 0.f || extent.z != 0.f) && geometry().triangle_count() && space.valid;
+    }
+    template <class Test>
+    void each_hull(Test test) const {
+        for (const auto& h : hulls)
+            if (!h.flat) test(HullView{h.points.data(), uint32_t(h.points.size()), h.faces.data(), uint32_t(h.faces.size()), h.edges.data(), uint32_t(h.edges.size())});
+    }
+    CollisionHit box_move(const Vec3& start, const Vec3& motion, const Vec3& extent) const {
+        const Vec3 from = space.local(start), to = space.local(add(start, motion));
+        HullAnswer first;
+        each_hull([&](const HullView& hull) {
+            const auto contact = box_hull_check(hull, space.axes, from, to, extent);
+            if (contact.kind != HullAnswer::Miss && contact.time < first.time) first = contact;
+        });
+        if (first.kind == HullAnswer::Miss) return {};
+        CollisionHit hit{true, first.time, add(start, mul(motion, first.time)), space.world_normal(first.normal),
+                         actor, component, CollisionSource::Brush, -1};
+        hit.start_penetrating = first.kind == HullAnswer::Inside;
+        return hit;
+    }
+    bool box_stands_in(const Vec3& at, const Vec3& extent, CollisionHit* out) const {
+        const Vec3 from = space.local(at);
+        bool inside = false;
+        each_hull([&](const HullView& hull) {
+            float depth;
+            Vec3 n;
+            if (!box_hull_point(hull, space.axes, from, extent, &depth, &n)) return;
+            inside = true;
+            if (out) *out = {true, 0.f, space.world({n.x * depth + from.x, n.y * depth + from.y, n.z * depth + from.z}),
+                             space.world_normal(n), actor, component, CollisionSource::Brush, -1};
+        });
+        return inside;
+    }
+    bool point_check(const Vec3& at, const Vec3& extent, CollisionHit* out = nullptr) const {
+        return by_hull(extent) ? box_stands_in(at, extent, out) : geometry().point_check(at, extent, out);
     }
 };
 
@@ -1425,6 +1487,7 @@ void CollisionGeometry::clear() {
     mover_batches_.clear();
     instanced_mover_mask_.clear();
     instanced_.reset();
+    component_places_.clear();
     mesh_parts_.clear();
     shared_meshes_.clear();
     hull_spaces_.reset();
@@ -2597,20 +2660,99 @@ size_t CollisionGeometry::count_touching(const Vec3& lo, const Vec3& hi, size_t 
     return count;
 }
 
+// The first placement that carries each component. Built when the groups have their objects.
+void CollisionGeometry::index_components() {
+    auto& all = component_places_;
+    all.clear();
+    if (!instanced_) return;
+    const auto& view = *instanced_;
+    for (uint32_t i = 0; i < view.instance_count; ++i)
+        for (const uint32_t id : view.instances[i].groups)
+            if (id != alc3::kNoGroup && level_groups_[id].component) all.push_back({level_groups_[id].component, i});
+    std::sort(all.begin(), all.end(), [](const ComponentPlace& a, const ComponentPlace& b) {
+        return a.component != b.component ? std::less<>()(a.component, b.component) : a.instance < b.instance;
+    });
+    all.erase(std::unique(all.begin(), all.end(), [](const auto& a, const auto& b) { return a.component == b.component; }), all.end());
+    all.shrink_to_fit();
+#if ME_HOST_CHECKS
+    static const bool report = std::getenv("ME_COMPONENT_INDEX_CHECK") != nullptr;
+    if (!report) return;
+    const size_t compared = check_components();
+    if (!compared) std::abort();
+    std::fprintf(stderr, "component index: %zu components as the scan, %u placements, %zu entries\n", compared, view.instance_count, all.size());
+#endif
+}
+
+// Groups lost their component. The first placement of one that stays can only move forward.
+void CollisionGeometry::forget_components(const ObjectSet& removed) {
+    if (!instanced_) return;
+    size_t kept = 0;
+    for (auto place : component_places_) {
+        if (removed.count(place.component)) continue;  // no scan of the whole level for each one that left
+        place.instance = scan_component(place.component, place.instance);
+        if (place.instance != UINT32_MAX) component_places_[kept++] = place;
+    }
+    component_places_.resize(kept);
+}
+
+uint32_t CollisionGeometry::scan_component(const Object* component, uint32_t from) const {
+    for (uint32_t i = from; i < instanced_->instance_count; ++i)
+        for (const uint32_t id : instanced_->instances[i].groups)
+            if (id != alc3::kNoGroup && level_groups_[id].component == component) return i;
+    return UINT32_MAX;
+}
+
+uint32_t CollisionGeometry::component_instance(const Object* component) const {
+    if (component_index_slow) return scan_component(component);
+    const auto at = std::lower_bound(component_places_.begin(), component_places_.end(), component,
+                                     [](const ComponentPlace& a, const Object* b) { return std::less<>()(a.component, b); });
+    const uint32_t found = at != component_places_.end() && at->component == component ? at->instance : UINT32_MAX;
+#if ME_HOST_CHECKS
+    static const bool check = std::getenv("ME_COMPONENT_INDEX_CHECK") != nullptr;
+    if (check && found != scan_component(component)) {
+        std::fprintf(stderr, "component index: differs from the scan\n");
+        std::abort();
+    }
+#endif
+    return found;
+}
+
+std::vector<const Object*> CollisionGeometry::components() const {
+    std::vector<const Object*> all;
+    for (size_t i = 0; level_block_ && i < stats_.groups; ++i)
+        if (level_groups_[i].component) all.push_back(level_groups_[i].component);
+    return all;
+}
+
+size_t CollisionGeometry::check_components(const std::vector<const Object*>& also) const {
+    if (!instanced_) return 0;
+    auto asked = components();
+    // The address of this geometry is that of no object.
+    asked.push_back(reinterpret_cast<const Object*>(this));
+    asked.insert(asked.end(), also.begin(), also.end());
+    const bool slow = component_index_slow;
+    bool same = true;
+    for (const auto* component : asked) {
+        OctreeThing now{}, before{};
+        component_index_slow = false;
+        const bool found = octree_thing(component, &now);
+        component_index_slow = true;
+        const bool scanned = octree_thing(component, &before);
+        same &= found == scanned && std::memcmp(&now.lo, &before.lo, sizeof now.lo) == 0 && std::memcmp(&now.hi, &before.hi, sizeof now.hi) == 0 &&
+                now.order == before.order && now.moves == before.moves;
+    }
+    component_index_slow = slow;
+    return same ? asked.size() : 0;
+}
+
 bool CollisionGeometry::octree_thing(const Object* component, OctreeThing* out) const {
     if (!instanced_ || !component) return false;
-    const auto& view = *instanced_;
-    for (uint32_t i = 0; i < view.instance_count; ++i) {
-        const auto& in = view.instances[i];
-        for (const uint32_t id : in.groups) {
-            if (id == alc3::kNoGroup || level_groups_[id].component != component) continue;
-            const auto* mover = instanced_mover(i);
-            const alc3::Box box = mover ? live_instance(*mover).box : in.box;
-            *out = {sub(box.lo, {1, 1, 1}), add(box.hi, {1, 1, 1}), i < actor_order_.size() ? actor_order_[i] : i, mover != nullptr};
-            return true;
-        }
-    }
-    return false;
+    const uint32_t i = component_instance(component);
+    if (i == UINT32_MAX) return false;
+    const auto* mover = instanced_mover(i);
+    const alc3::Box box = mover ? live_instance(*mover).box : instanced_->instances[i].box;
+    *out = {sub(box.lo, {1, 1, 1}), add(box.hi, {1, 1, 1}), i < actor_order_.size() ? actor_order_[i] : i, mover != nullptr};
+    return true;
 }
 
 // ULevel::Actors: the level itself, how many, one reference each. It is the order in which the actors get their components.
@@ -3024,20 +3166,15 @@ PcHullSpace CollisionGeometry::hull_space(const alc3::Instance& in, const Group&
                    {m[6] * scale.z, m[7] * scale.z, m[8] * scale.z, 0}, {m[9], m[10], m[11], 1}}};
     }
     if (group.actor && group.component) {
-        Object *a = group.actor, *c = group.component;
-        const float draw = prop_float(a, "DrawScale", 1.f), own = prop_float(c, "Scale", 1.f);
-        const Vec3 draw3 = prop_vec(a, "DrawScale3D", {1, 1, 1}), own3 = prop_vec(c, "Scale3D", {1, 1, 1});
-        const PcMatrix pc = pc_component_matrix(
-            pc_actor_matrix(prop_vec(a, "Location", {}), prop_rot(a, "Rotation"), draw, draw3, prop_vec(a, "PrePivot", {})),
-            {prop_vec(c, "Translation", {}), prop_rot(c, "Rotation"), own, own3,
-             {prop_bool(c, "AbsoluteTranslation", false), prop_bool(c, "AbsoluteRotation", false), prop_bool(c, "AbsoluteScale", false)}});
+        Vec3 own;
+        const PcMatrix pc = pc_placement(group.actor, group.component, &own);
         // A thing that something else carries has another parent. Its placement is then the one that we keep.
         bool agrees = true;
         for (int i = 0; i < 4; ++i)
             for (int j = 0; j < 3; ++j) agrees = agrees && std::fabs(pc.m[i][j] - placed.m[i][j]) < (i < 3 ? 1e-4f + 1e-5f * std::fabs(placed.m[i][j]) : .05f);
         if (agrees) {
             placed = pc;
-            scale = {own3.x * own * (draw3.x * draw), draw3.y * draw * (own3.y * own), draw3.z * draw * (own3.z * own)};
+            scale = own;
         }
     }
     const PcHullSpace space(placed, scale);
@@ -4202,8 +4339,10 @@ CollisionHit CollisionGeometry::trace_level(const Vec3& start, const Vec3& end, 
         if (!only_component && query &&
             !query->accepts(brush->actor, brush->component, CollisionSource::Brush)) continue;
         const auto& placed = brush->geometry();
-        CollisionHit candidate = placed.line_trace(
-            start, end, extent, brush->component, min_normal_z, cull_backfaces, contact, requested_delta);
+        // The conditions of by_hull in query_instanced.
+        CollisionHit candidate = contact != SweepContact::Clearance && min_normal_z <= -2.f && brush->by_hull(extent)
+            ? brush->box_move(start, delta, extent)
+            : placed.line_trace(start, end, extent, brush->component, min_normal_z, cull_backfaces, contact, requested_delta);
         const Vec3 facing = facing_ray(delta);
         if (ray && facing.z >= min_normal_z &&
             brush->component->package && brush->component->package->summary().is_me() &&
@@ -4253,7 +4392,7 @@ bool CollisionGeometry::point_check(const Vec3& location, const Vec3& extent,
     }
     for (const auto& brush : moving_brushes_) {
         if ((filter && !(*filter)(brush->actor)) || !brush->admits(nullptr, extent) ||
-            !brush->geometry().point_check(location, extent, out)) continue;
+            !brush->point_check(location, extent, out)) continue;
         if (out) out->triangle = -1;
         return true;
     }
@@ -4297,7 +4436,7 @@ bool CollisionGeometry::overlaps_component(const Object* component, const Vec3& 
     }
     for (const auto& brush : moving_brushes_)
         if (brush->component == component && brush->admits(component, extent) &&
-            brush->geometry().point_check(location, extent)) return true;
+            brush->point_check(location, extent)) return true;
     return false;
 }
 
@@ -5087,6 +5226,8 @@ bool CollisionGeometry::bind_moving_brushes(Linker& lk, std::vector<Object*> act
         if (!brush->placed.triangle_count()) continue;
         brush->flags = brush->placed.groups_.front();
         brush->local_vertices = brush->placed.vertices_;
+        if (!actor->package || !actor->package->summary().is_me() ||
+            !alc3::read_hulls(component, "BrushAggGeom", CollisionSource::Brush, &brush->hulls)) brush->hulls.clear();
         brush->geometry();
         moving_brushes_.push_back(std::move(brush));
     }
@@ -5094,16 +5235,19 @@ bool CollisionGeometry::bind_moving_brushes(Linker& lk, std::vector<Object*> act
     // Rebind live flags and suppress their stale poses without rewriting images.
     Group* groups = level_block_ ? level_groups_ : groups_.data();
     const size_t count = level_block_ ? stats_.groups : groups_.size();
+    bool named = false;
     for (size_t i = 0; i < count; ++i) {
         auto& group = groups[i];
         if (group.source != uint8_t(CollisionSource::Brush)) continue;
         if (!group.component) {
             group.component = prop_object(group.actor, "BrushComponent");
+            named |= group.component != nullptr;
             bind_group_properties(group);
         }
         group.replaced_brush = std::any_of(moving_brushes_.begin(), moving_brushes_.end(),
             [&](const auto& brush) { return brush->actor == group.actor; });
     }
+    if (named && level_block_) index_components();
     return read;
 }
 
@@ -5413,13 +5557,16 @@ void CollisionGeometry::remove_objects(const ObjectSet& removed) {
     mover_rows_.erase(mover_rows_.begin() + ptrdiff_t(kept), mover_rows_.end());
     mover_batches_.resize(kept);
     if (level_block_) {
+        bool left = false;
         for (size_t i = 0; i < stats_.groups; ++i) {
             Group& group = level_groups_[i];
             if (removed.count(group.actor) || removed.count(group.component)) {
+                left |= group.component != nullptr;
                 group = Group{};
                 group.blocks = 0;
             }
         }
+        if (left) forget_components(removed);
         return;
     }
     std::vector<uint32_t> group_map(groups_.size(), UINT32_MAX);

@@ -966,8 +966,16 @@ void Kismet::end_persistent_work() {
         return input.target->package == persistent;
     }), delayed_inputs_.end());
     // An event that came after the last tick waits here, not on its links.
-    for (auto& [seq, chain] : chains_)
-        if (seq->package == persistent) chain.clear();
+    for (auto& [seq, chain] : chains_) {
+        if (seq->package != persistent) continue;
+        for (const auto& waiting : chain)
+            for (int i = 0; waiting.op && i < 64; ++i) {
+                // The Reset of a Matinee has set its Stop to end it, see KindInterp: that one stays.
+                if (!(waiting.inputs >> i & 1) || (i == 2 && update_kind(waiting.op) == KindInterp)) continue;
+                if (uint8_t* link = input_link(waiting.op, i)) bool_put(n_.il_impulse, link, false);
+            }
+        chain.clear();
+    }
     queued_events_.erase(std::remove_if(queued_events_.begin(), queued_events_.end(), [&](const QueuedEvent& late) {
         return late.event->package == persistent;
     }), queued_events_.end());
@@ -2091,19 +2099,21 @@ void Kismet::td_play_sound_activated(Object* op, int input_index, bool starts) {
     fire_output(op, 0);
 }
 
-// The track of an action: the one linked to CustomMusicTrack, or the one of this type in its bank.
-const uint8_t* Kismet::music_track(Object* op, bool custom, Name wanted, Struct*& type) {
-    if (custom) {
-        for (Object* variable : named_variables(op, "CustomMusicTrack")) {
-            if (Object* named = resolve_named(variable)) variable = named;
-            if (!variable || !variable->props) continue;
-            Property* p = world_.prop_of(variable, "MusicTrack");
-            if (!p || p->pk != PropKind::Struct) continue;
-            type = prop_struct_type(p);
-            return variable->props + p->offset;
-        }
-        return nullptr;
+// 0x00fbaea0, the kind of the variable 0x00fbacc0.
+const uint8_t* Kismet::linked_music_track(Object* op, const char* link, Struct*& type) {
+    for (Object* variable : named_variables(op, link)) {
+        if (Object* named = resolve_named(variable)) variable = named;
+        if (!variable || !variable->props) continue;
+        Property* p = world_.prop_of(variable, "MusicTrack");
+        if (!p || p->pk != PropKind::Struct) continue;
+        type = prop_struct_type(p);
+        return variable->props + p->offset;
     }
+    return nullptr;
+}
+
+// The bank of an action: the linked one (0x00fbac20), else the one that has the name TrackBankName (0x00fbad20).
+Object* Kismet::music_bank(Object* op) {
     Object* bank = nullptr;
     Property* bank_prop = nullptr;
     auto accept_bank = [&](Object* candidate) {
@@ -2111,16 +2121,16 @@ const uint8_t* Kismet::music_track(Object* op, bool custom, Name wanted, Struct*
         Property* p = world_.prop_of(candidate, "MusicTrackBank");
         if (!p || p->pk != PropKind::Array) return false;
         bank = candidate;
-        bank_prop = p;
         return true;
     };
-    for (Object* variable : named_variables(op, "MusicTrackBank"))
-        if (!bank && accept_bank(variable)) break;
+    for (Object* variable : named_variables(op, "MusicTrackBank")) {
+        if (accept_bank(variable)) break;
+        if (accept_bank(resolve_named(variable))) break;
+    }
     const Name wanted_bank = world_.get_name(op, "TrackBankName");
     if (!bank && !wanted_bank.none()) {
         perf::FrameTimer timer(&perf::FrameTimers::music);
         bank = music_banks_.find(lk_.objects(), lk_.binding_revision(), lk_.freed_slots(), wanted_bank);
-        if (bank) bank_prop = world_.prop_of(bank, "MusicTrackBank");
 #ifndef __vita__
         if (std::getenv("ME_CHECK_MUSIC")) {
             Object* expected = nullptr;
@@ -2141,6 +2151,14 @@ const uint8_t* Kismet::music_track(Object* op, bool custom, Name wanted, Struct*
         }
 #endif
     }
+    return bank;
+}
+
+// The track of an action: the one linked to CustomMusicTrack, or the one of this type in its bank.
+const uint8_t* Kismet::music_track(Object* op, bool custom, Name wanted, Struct*& type) {
+    if (custom) return linked_music_track(op, "CustomMusicTrack", type);
+    Object* bank = music_bank(op);
+    Property* bank_prop = bank ? world_.prop_of(bank, "MusicTrackBank") : nullptr;
     if (!bank || !bank_prop || wanted.none()) return nullptr;
     Property* inner = prop_inner(bank_prop);
     type = inner && inner->pk == PropKind::Struct ? prop_struct_type(inner) : nullptr;
@@ -2151,6 +2169,31 @@ const uint8_t* Kismet::music_track(Object* op, bool custom, Name wanted, Struct*
         if (music_track_type(track, type) == wanted) return track;
     }
     return nullptr;
+}
+
+// 0x00fbb730: the linked track goes into the bank. It starts nothing. 0x00fb9fb0: a track of the same type gives its place;
+// its bAutoPlay stays as it was. Without one the track goes to the end, whole.
+void Kismet::set_music_track_activated(Object* op) {
+    Object* bank = music_bank(op);
+    if (!bank) return;
+    Struct* type = nullptr;
+    const uint8_t* track = linked_music_track(op, "MusicTrack", type);
+    Property* bank_prop = world_.prop_of(bank, "MusicTrackBank");
+    Property* inner = prop_inner(bank_prop);
+    if (!track || !inner || inner->pk != PropKind::Struct || prop_struct_type(inner) != type) return;
+    auto& list = *reinterpret_cast<ScriptArray*>(bank->props + bank_prop->offset);
+    const int32_t stride = prop_element_stride(inner);
+    const auto at = [&](int32_t i) { return static_cast<uint8_t*>(list.data) + size_t(i) * size_t(stride); };
+    int32_t place = 0;
+    while (place < list.num && music_track_type(at(place), type) != music_track_type(track, type)) ++place;
+    if (place == list.num) {
+        array_resize(list, place + 1, stride);
+        prop_copy_elem(inner, at(place), track);
+    } else {
+        for (const char* name : {"Params", "TrackType", "TheSoundCue"})
+            if (Property* p = music_prop(type, name)) prop_copy(p, at(place) + p->offset, track + p->offset);
+    }
+    remember_references(bank);
 }
 
 void Kismet::crossfade_music_activated(Object* op, int input_index) {
@@ -2729,7 +2772,8 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         for (auto* variable : named_variables(op, "IntResult")) set_var_int(variable, result);
         if (auto* p = world_.prop_of(op, "IntResult")) int_put(p, op->props, result);
         world_.set_float(op, "FloatResult", float(result));
-    } else if (retail_extent_enabled() && cls == "Engine.SeqAct_SubtractFloat") {
+    } else if (retail_extent_enabled() && (cls == "Engine.SeqAct_AddFloat" || cls == "Engine.SeqAct_SubtractFloat")) {
+        // 0x00e17ea0 and 0x00e18b50
         const auto value = [&](const char* connector, const char* field) {
             float sum = 0.f;
             bool found = false;
@@ -2742,11 +2786,28 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             }
             return found ? sum : world_.get_float(op, field);
         };
-        const float result = value("A", "ValueA") - value("B", "ValueB");
+        const float a = value("A", "ValueA"), b = value("B", "ValueB"), result = cls == "Engine.SeqAct_AddFloat" ? a + b : a - b;
         world_.set_float(op, "FloatResult", result);
+        const auto whole = int32_t(std::lrint(result));  // to the nearest, a half to the even one
+        if (auto* p = world_.prop_of(op, "IntResult")) int_put(p, op->props, whole);
+        for (auto* variable : named_variables(op, "IntResult")) set_var_int(variable, whole);
         for (auto* variable : named_variables(op, "FloatResult")) {
             if (auto* named = resolve_named(variable)) variable = named;
             if (variable && variable->props) float_put(kprop(variable, KFloatValue), variable->props, result);
+        }
+    } else if (lk_.profile() == GameProfile::MirrorsEdge && (cls == "Engine.SeqAct_SetInt" || cls == "Engine.SeqAct_SetFloat")) {
+        // 0x00e18890 and 0x00e187d0: the field Value, which the linked variables have filled, goes into the field Target.
+        Property *from = world_.prop_of(op, "Value"), *to = world_.prop_of(op, "Target");
+        if (from && to && op->props && from->pk == to->pk) {
+            std::memcpy(op->props + to->offset, op->props + from->offset, 4);
+            for (auto* variable : named_variables(op, "Target")) {
+                if (from->pk == PropKind::Int) {
+                    set_var_int(variable, int_at(from, op->props));
+                    continue;
+                }
+                if (auto* named = resolve_named(variable)) variable = named;
+                if (variable && variable->props) float_put(kprop(variable, KFloatValue), variable->props, world_.get_float(op, "Value"));
+            }
         }
     } else if (retail_extent_enabled() && cls == "Engine.SeqAct_SetFloat") {
         float result = 0.f;
@@ -2763,8 +2824,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             if (auto* named = resolve_named(variable)) variable = named;
             if (variable && variable->props) float_put(kprop(variable, KFloatValue), variable->props, result);
         }
-    } else if (cls == "Engine.SeqAct_SetInt" &&
-               (retail_extent_enabled() || lk_.profile() == GameProfile::MirrorsEdge)) {
+    } else if (cls == "Engine.SeqAct_SetInt" && retail_extent_enabled()) {
         int32_t result = 0;
         const auto values = named_variables(op, "Value");
         if (!values.empty()) {
@@ -2782,7 +2842,9 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         for (auto* target : named_variables(op, "Target")) set_var_int(target, result);
     } else if (retail_extent_enabled() && cls == "Engine.SeqAct_SetObject") {
         const auto values = named_variables(op, "Value");
-        auto* value = values.empty() ? world_.get_object(op, "DefaultValue") : var_object(values.front());
+        auto* value = values.empty() ? nullptr : var_object(values.front());
+        // 0x00e089d0: an empty variable gives the default too.
+        if (values.empty() || (!value && lk_.profile() == GameProfile::MirrorsEdge)) value = world_.get_object(op, "DefaultValue");
         for (auto* target : named_variables(op, "Target")) {
             if (!kprop(target, KObjValue)) target = resolve_named(target);
             if (target) kset_object(target, KObjValue, value);
@@ -3132,6 +3194,8 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         play_sound();
     } else if (cls == "Engine.SeqAct_CrossFadeMusicTracks") {
         crossfade_music_activated(op, input_index);
+    } else if (cls == "Engine.SeqAct_SetMusicTrack") {
+        set_music_track_activated(op);
     } else if (cls == "Engine.SeqAct_SetString") {
         // cpptext Activated(): Target = Value. PopulateLinkedVariableValues
         // has already copied every linked Value into the action's own Value;
@@ -6970,6 +7034,16 @@ void Kismet::return_variables(Object* op) {
     if (!p || p->pk != PropKind::Array) return;
     auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
     const int32_t es = stride_of(p);
+    // The PC writes the links in their order. A sum that goes back into one of its terms stays there: its link comes later.
+    const auto filled_later = [&](int32_t i, const Object* v) {
+        for (++i; i < arr->num; ++i) {
+            const uint8_t* e = static_cast<const uint8_t*>(arr->data) + size_t(i) * size_t(es);
+            if (!bool_at(n_.vl_write, e) || !has_variables(n_.vl_vars, e)) continue;
+            for (Object* o : link_objects(op, i))
+                if (o == v || (o && resolve_named(o) == v)) return true;
+        }
+        return false;
+    };
     for (int32_t i = 0; arr->data && es > 0 && i < arr->num; ++i) {
         uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
         const Name field = name_at(n_.vl_prop, e);
@@ -6981,7 +7055,7 @@ void Kismet::return_variables(Object* op) {
         for (Object* v : link_objects(op, i)) {
             if (v && !kprop(v, kind)) v = resolve_named(v);
             Property* to = v && v->props ? kprop(v, kind) : nullptr;
-            if (!to) continue;
+            if (!to || filled_later(i, v)) continue;
             if (from->pk == PropKind::Float) read_float_variable(v, to, lk_.profile());
             std::memcpy(v->props + to->offset, from->pk == PropKind::Float ? static_cast<const void*>(op->props + from->offset) : &number, 4);
         }

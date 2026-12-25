@@ -48,6 +48,14 @@ bool load_me_weapon_mesh(World& world, Object* asset, const std::string& dir,
                          AliceMesh& mesh, std::string& error,
                          SkinLayout layout = SkinLayout::Split);
 
+// A dropped weapon in the picture. Its row stays the same while it is chosen.
+struct MeDroppedWeapon {
+    Object *actor = nullptr, *component = nullptr;
+    bool rests = false;
+    float distance_sq = 0;
+    uint64_t made = 0, still = 0;  // as in MeRigidBodies::Body
+};
+
 // A single attachment in the current camera view. The actor can switch or
 // detach its mesh even while the owner's last skinned pose is retained.
 struct MeWeaponPose {
@@ -61,24 +69,19 @@ struct MeWeaponPose {
     Object* capture(World& world, Object* body, bool local, const Mat4& basis, bool refresh = true,
                     const char* holder = "Weapon", const char* mesh = "Mesh");
     // A weapon that nobody holds: the component of a TdPickup, where its body is. `moved` says if anything changed
-    // since the last capture of the same component.
-    Object* capture_dropped(World& world, Object* component, bool* moved);
+    // since the last capture of the same weapon. One that lies still is not read again.
+    Object* capture_dropped(World& world, const MeDroppedWeapon& weapon, bool* moved);
     void prepare(const AliceMesh& mesh);
     Object* component() const { return component_; }
 private:
     Object* component_ = nullptr;
     Object* asset_ = nullptr;
+    uint64_t made_ = 0, still_ = 0;
 };
 
 // Dropped weapons are not drawn, as before. dropped_weapons_off.flag on the console, ME_DROPPED_WEAPONS_OFF on the host.
 extern bool dropped_weapons_off;
 
-// A dropped weapon in the picture. Its row stays the same while it is chosen.
-struct MeDroppedWeapon {
-    Object *actor = nullptr, *component = nullptr;
-    bool rests = false;
-    float distance_sq = 0;
-};
 // The dropped weapons that the camera can see, the nearest first. Each one counts as seen, which is what an empty weapon
 // waits for: it goes when nobody has seen it for a tenth of a second (TdPickup.FadeOut.Tick).
 std::vector<MeDroppedWeapon> me_dropped_weapons(World& world);
@@ -95,6 +98,8 @@ public:
     float draw_red(size_t row) const { return row && row < visible.size() && visible[row] ? weapons_[row - 1].red : 0.f; }
     bool skin(AliceDrawVertex* arms, AliceDrawVertex* legs, AliceDrawVertex* npc,
               AliceDrawVertex* held = nullptr, AliceDrawVertex* partner_held = nullptr, AliceDrawVertex* dropped = nullptr);
+    // Whether the light of the dropped weapon must be read: another one than at the last call, or it came to rest.
+    bool take_dropped_light();
     const std::string& weapon_warning() const { return weapon_warning_; }
 
     AliceMesh upper;
@@ -111,6 +116,12 @@ private:
     bool load_weapons(World& world, const std::string& dir);
     void capture_weapon(World& world, size_t index, Object* body, const Mat4& placement);
     void capture_dropped(World& world);
+    // The vertices of the dropped weapon in each slot of the ring. At rest they are made once for each.
+    struct DroppedSlot { AliceDrawVertex* dst = nullptr; uint64_t serial = 0; };
+    std::array<DroppedSlot, 2> dropped_slots_;
+    uint64_t dropped_serial_ = 0, dropped_made_ = 0, lit_made_ = 0;
+    size_t dropped_next_ = 0;
+    bool dropped_rests_ = false, lit_rests_ = false;
     size_t skinned_vertices_ = 0;
     AliceAnim stand_;
     bool first_person_visible_ = false;

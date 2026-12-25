@@ -16,7 +16,7 @@
 #include "world.h"
 
 namespace amr {
-bool loose_old = std::getenv("ME_LOOSE_OLD") != nullptr;
+bool loose_old = std::getenv("ME_LOOSE_NEW") == nullptr;
 
 namespace {
 // Read in the PC executable 58de3df2 unless marked. PhysX default: known from the documentation of the library.
@@ -312,9 +312,17 @@ Object* MeRigidBodies::part(const Object* actor) const {
 void MeRigidBodies::list(Object* component, Entry& entry) {
     if (!entry.listed) awake_.push_back(component);
     entry.listed = true;
+    entry.body.still = 0;
+}
+
+// Never the same number twice, also after a restart from a checkpoint.
+static uint64_t next_number() {
+    static uint64_t last = 0;
+    return ++last;
 }
 
 MeRigidBodies::Body* MeRigidBodies::keep(Object* component, Entry&& entry) {
+    entry.body.made = entry.body.still = next_number();
     entry.last = entry.before = mul(entry.body.velocity, kUnits);
     entry.body.asleep = length(entry.body.velocity) <= .0001f;
     auto& made = bodies_.emplace(component, std::move(entry)).first->second;
@@ -618,6 +626,7 @@ void MeRigidBodies::step(World& w, float dt) {
         if (it == bodies_.end()) return true;
         auto& entry = it->second;
         entry.listed = !entry.body.asleep || entry.moving || (entry.prop && w.get_bool(entry.actor, "bSlideActive"));
+        if (!entry.listed) entry.body.still = next_number();
         return !entry.listed;
     };
     awake_.erase(std::remove_if(awake_.begin(), awake_.end(), rests), awake_.end());

@@ -412,6 +412,7 @@ struct PlanBuilder {
                     leaf.volume = std::max(0.0f, leaf.volume * n.wave_volume);
                     leaf.pitch = std::max(0.01f, leaf.pitch * n.wave_pitch);
                     leaf.delay = at;
+                    leaf.waits = cls == "SoundNodeAmbient";
                     const double one = asset_seconds(*a) / std::max(0.01f, leaf.pitch);
                     const double total = leaf.loop_count == 0 ? 0.0 : one * leaf.loop_count;
                     plan->leaves.push_back(leaf);
@@ -739,11 +740,12 @@ struct AudioMixer::Output {
     // and decoding its first IMA block must not allocate on the audio thread.
     struct Start { std::map<uint32_t, Instance>::node_type node; };
     struct Add { uint32_t id; std::vector<Voice> voices; };
+    struct Channel { uint32_t id; int leaf; bool on, end; };
     struct Stop { uint32_t id; };
     struct Move { uint32_t id; Vec3 location; int leaf; };
     struct Fade { uint32_t id; float duration, target; bool in; };
     struct Modulate { uint32_t id; int leaf; float gain, pitch, high; };
-    using Command = std::variant<Start, Stop, Move, Modulate, Fade, Add>;
+    using Command = std::variant<Start, Stop, Move, Modulate, Fade, Add, Channel>;
 
     struct Frame {
         uint64_t tick = 0;
@@ -883,6 +885,8 @@ struct AudioMixer::Output {
                 renderer.move_source(move->id, move->location, move->leaf);
             } else if (auto* speed = std::get_if<Modulate>(&command)) {
                 renderer.modulate(speed->id, speed->leaf, speed->gain, speed->pitch, speed->high);
+            } else if (auto* channel = std::get_if<Channel>(&command)) {
+                renderer.set_channel(channel->id, channel->leaf, channel->on, channel->end);
             } else {
                 const auto& fade = std::get<Fade>(command);
                 if (fade.in) renderer.fade_in(fade.id, fade.duration, fade.target);
@@ -1289,6 +1293,7 @@ float AudioMixer::distance_gain(const Voice& v) const {
 }
 
 bool sound_far_tones_stay = false;
+bool own_sounds = std::getenv("ME_OWN_SOUNDS") != nullptr;
 bool sound_no_echo = false;
 
 float AudioMixer::distance_high(const Voice& v) const {
@@ -1585,7 +1590,7 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, float* echo,
     const bool stereo = v.pc_audio && v.channels == 2;
     float gain = v.base_gain * v.velocity_gain * attenuation;
     // Cue +88 at 0xb6fb50, then group (+3c) at 0xb6fba6..0xb6fbed.
-    if (v.pc_audio) gain = std::max(0.f, gain * group_gains_[v.group_index] * (stereo ? 1.25f : 1.f));
+    if (v.pc_audio) gain = v.channel ? std::max(0.f, gain * group_gains_[v.group_index] * (stereo ? 1.25f : 1.f)) : 0.f;
     const float max_envelope = v.pc_audio && gain > 0.f ? 1.f / gain : std::numeric_limits<float>::max();
     const float left = stereo ? 1.f : std::cos((pan + 1.0f) * float(kPi) * 0.25f);
     const float right = stereo ? 1.f : std::sin((pan + 1.0f) * float(kPi) * 0.25f);
@@ -1911,7 +1916,7 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, float* echo,
     }
 }
 
-void AudioMixer::voice_event(Voice& v, Event::Kind kind) {
+void AudioMixer::voice_event(Voice& v, Event::Kind kind, bool dropped) {
     if (kind == Event::Kind::Start) {
         v.started = true;
         ++stats_.voices_started;
@@ -1932,6 +1937,7 @@ void AudioMixer::voice_event(Voice& v, Event::Kind kind) {
     e.duration = kind == Event::Kind::Start ? asset_seconds(v.asset->info)
                                            : double(v.frames_played) / double(rate_);
     e.spatial = v.spatial;
+    e.dropped = dropped;
     emit(e);
 }
 
@@ -1959,6 +1965,8 @@ AudioMixer::Voice AudioMixer::make_voice(const AudioLeaf& leaf, const AudioPlan&
     v.loop_begin = a.loop_begin < a.frames ? a.loop_begin : 0;
     v.loop_end = a.loop_length > 0 ? std::min(a.frames, a.loop_begin + a.loop_length) : a.frames;
     v.loops_left = leaf.loop_count;
+    v.always = plan.always;
+    v.waits = plan.remains || leaf.waits;
     v.step = (double(a.sample_rate) / double(rate_)) * double(source_pitch(plan.pc_audio, leaf.pitch * inst.pitch));
     return v;
 }
@@ -2226,6 +2234,62 @@ void AudioMixer::modulate(uint32_t instance, int leaf, float gain, float pitch, 
     }
 }
 
+void AudioMixer::set_channel(uint32_t instance, int leaf, bool on, bool end) {
+    auto it = instances_.find(instance);
+    if (it == instances_.end()) return;
+    for (auto& v : it->second.voices) {
+        if (v.leaf != leaf || v.finished) continue;
+        v.channel = on;
+        if (!end) return;
+        v.finished = true;
+        close_vorbis(v);
+        return;
+    }
+}
+
+// UAudioDevice::Update 0x00b70200. Each update sorts the waves that can be heard by their level (0x00b68590), and the
+// loudest get the channels. The wave of a SoundNodeAmbient without a channel waits for one (mode 2, 0x00b7e9a8), any other
+// ends (0x00b6b340), also a loop, and the node above it is not told: that loop never turns again (0x00b77a63).
+void AudioMixer::choose_channels() {
+    int playing = 0;
+    for (const auto& [id, inst] : instances_)
+        for (const auto& v : inst.voices) playing += !v.finished;
+    if (playing <= channels_ && !without_channel_) return;
+    ranked_.clear();
+    without_channel_ = 0;
+    for (auto& [id, inst] : instances_)
+        for (auto& v : inst.voices) {
+            if (v.finished || v.delay > 0.0) continue;
+            const float near = v.velocity_gain * distance_gain(v);
+            const float fade = v.fade_time > 0 ? v.fade_from + (v.fade_to - v.fade_from) * clampf(v.fade_t / v.fade_time, 0, 1) : v.fade_to;
+            // The volumes of the component and of the group say if it is heard, not how it ranks (0x00b77a78).
+            if (v.base_gain * near * fade * group_gains_[v.group_index] <= 1e-4f) {
+                without_channel_ += !v.channel;
+                continue;
+            }
+            ranked_.push_back({v.volume * near + (v.always ? 1.f : 0.f), &v});
+        }
+    const size_t kept = std::min(ranked_.size(), size_t(channels_));
+    if (kept < ranked_.size())
+        std::nth_element(ranked_.begin(), ranked_.begin() + kept, ranked_.end(), [](const auto& a, const auto& b) {
+            if (a.first != b.first) return a.first > b.first;
+            return a.second->instance != b.second->instance ? a.second->instance < b.second->instance : a.second->leaf < b.second->leaf;
+        });
+    for (size_t i = 0; i < ranked_.size(); ++i) {
+        auto& v = *ranked_[i].second;
+        const bool on = i < kept, end = !on && !v.waits;
+        without_channel_ += !on && !end;
+        if (v.channel == on) continue;
+        if (output_) output_->commands.emplace_back(Output::Channel{v.instance, v.leaf, on, end});
+        v.channel = on;
+        if (!end) continue;
+        v.finished = true;
+        close_vorbis(v);
+        ++stats_.dropped;
+        voice_event(v, Event::Kind::Finish, true);
+    }
+}
+
 void AudioMixer::move_source(uint32_t instance, const Vec3& location, int leaf) {
     auto it = instances_.find(instance);
     if (it == instances_.end() || it->second.voices.empty()) return;
@@ -2286,6 +2350,7 @@ void AudioMixer::tick_frames(uint32_t frames, bool paused) {
     }
     float* const to_echo = !output_ && place_.level > 0.f ? to_echo_.data() : nullptr;
     done_.clear();
+    if (channels_ && !paused) choose_channels();
     for (auto& kv : instances_) {
         if (paused && !kv.second.ui) continue;
         for (Voice& v : kv.second.voices) {
@@ -2604,6 +2669,12 @@ bool AudioRuntime::initialize(const AudioRuntimeOptions& options, std::string* e
     mixer_.set_timing(options.timing);
     mixer_.set_output_rate(48000);
     mixer_.set_max_voices(options.max_voices);
+    // MaxChannels of the PC counts waves at each update. Until then more may start.
+    own_sounds_ = lk_.profile() == GameProfile::MirrorsEdge && own_sounds;
+    if (own_sounds_) {
+        mixer_.set_channels(options.max_voices);
+        mixer_.set_max_voices(options.max_voices * 4);
+    }
     mixer_.set_seed(options.seed);
     mixer_.set_event_sink([this](const AudioMixer::Event& e) { on_audio_event(e); });
     if (options.asset_dir.empty()) {
@@ -2618,6 +2689,10 @@ bool AudioRuntime::initialize(const AudioRuntimeOptions& options, std::string* e
     mixer_.bank_ = AudioBank::open(options.asset_dir + "/audio.vap", error_);
     if (mixer_.bank_) {
         ++stats_.bank_opens;
+        if (std::string why; !options.menus.empty() && options.menus != options.asset_dir) {
+            if (auto menus = AudioBank::open(options.menus + "/audio.vap", why)) mixer_.bank_->follow(std::move(menus));
+            else if (!why.empty()) world_.note_once("audio: menus: " + why);
+        }
         parsed = int(mixer_.bank_->size());
         mixer_.stats_.assets_resident = parsed;
     } else if (!error_.empty()) {
@@ -2814,9 +2889,10 @@ void AudioRuntime::on_audio_event(const AudioMixer::Event& e) {
         std::snprintf(buf, sizeof buf, "audio f%d end cue=%s wave=%s", frame_, e.cue.c_str(),
                       wave_name(e.wave).c_str());
         trace_line(buf);
-        if (const auto it = bindings_.find(e.instance); it != bindings_.end())
+        if (e.dropped) lose_channel(e.instance, e.leaf);
+        else if (const auto it = bindings_.find(e.instance); it != bindings_.end())
             for (auto& round : it->second.rounds)
-                if (round.left && std::find(round.leaves.begin(), round.leaves.end(), e.leaf) != round.leaves.end() && !--round.left)
+                if (round.left > 0 && std::find(round.leaves.begin(), round.leaves.end(), e.leaf) != round.leaves.end() && !--round.left)
                     due_rounds_.push_back(e.instance);
         return;
     }
@@ -2847,17 +2923,48 @@ static bool same_ambient_group(Object* a, Object* b) {
     return a && b && (a == b || (a->outer && a->outer == b->outer && a->outer->outer));
 }
 
+// A wave has ended for want of a channel. Its loop is over, and so is the whole sound when nothing else of it plays or waits.
+void AudioRuntime::lose_channel(uint32_t instance, int leaf) {
+    const auto it = bindings_.find(instance);
+    if (it == bindings_.end()) return;
+    auto& b = it->second;
+    b.dropped = true;
+    auto* state = b.ambient && b.component ? &components_.at(b.component) : nullptr;
+    for (auto& round : b.rounds) {
+        if (round.left < 0 || std::find(round.leaves.begin(), round.leaves.end(), leaf) == round.leaves.end()) continue;
+        round.left = -1;
+        if (state) state->lost_loops.push_back(round.loop.node);
+    }
+    if (!b.rounds.empty() && std::all_of(b.rounds.begin(), b.rounds.end(), [](const auto& round) { return round.left < 0; }))
+        mixer_.end_rounds(instance);
+    if (!b.ambient || b.component) return;
+    for (auto& ranged : ranged_ambients_)
+        for (auto& cycle : ranged.state->cycles) {
+            if (cycle.instance != instance) continue;
+            cycle.instance = 0;
+            cycle.wait = std::numeric_limits<double>::infinity();
+            ranged.state->lost_loops.push_back(cycle.node);
+        }
+}
+
+// Nothing starts this placed sound again, near or far.
+void AudioRuntime::forget_placed(Object* component) {
+    ranged_ambients_.erase(std::remove_if(ranged_ambients_.begin(), ranged_ambients_.end(),
+        [&](const auto& ranged) { return ranged.component == component; }), ranged_ambients_.end());
+}
+
 void AudioRuntime::finish_binding(uint32_t instance) {
     auto it = bindings_.find(instance);
     if (it == bindings_.end()) return;
     Binding b = it->second;
     bindings_.erase(it);
     end_voice(b.cue, b.component, instance);
-    if (b.ambient && !b.component) {
+    if (b.dropped && b.ambient && b.component && components_.at(b.component).cycles.empty()) forget_placed(b.component);
+    if (b.ambient && !b.component && !own_sounds_) {
         // Rearm from the end of the sample, including the other placements.
         // Otherwise another nearby actor can immediately repeat the sound.
-        for (auto* comp : ranged_ambients_) {
-            auto& state = components_.at(comp);
+        for (auto& ranged : ranged_ambients_) {
+            auto& state = *ranged.state;
             if (state.cycles.empty() || !same_ambient_group(state.cue, b.cue)) continue;
             const auto& nodes = cues_.at(state.cue).info.nodes;
             for (auto& cycle : state.cycles) {
@@ -3055,6 +3162,8 @@ uint32_t AudioRuntime::start_cue(Object* cue, Object* owner, Object* component, 
             if (auto* zone = zone_at(*location)) start.side = world_.get_byte(zone, "vType");
     }
     audio_plan_build(entry->info, lookup, &rng_, &entry->random_used, &plan, &why, start);
+    plan.always = obj_bool(component, "bAlwaysPlay", false);
+    plan.remains = obj_bool(component, "bShouldRemainActiveIfDropped", false);
     for (const auto& duck : plan.ducks) mix_groups_.duck(duck);
     if (plan.leaves.empty()) {
         if (!why.empty()) {
@@ -3106,6 +3215,8 @@ uint32_t AudioRuntime::start_cue(Object* cue, Object* owner, Object* component, 
         // siblings, which must keep playing while the delayed branch sleeps.
         plan.leaves.erase(std::remove_if(plan.leaves.begin(), plan.leaves.end(),
             [&](const AudioLeaf& leaf) {
+                const int loop = leaf.ambient_cycle < 0 ? leaf.round : leaf.ambient_cycle;
+                if (std::count(state.lost_loops.begin(), state.lost_loops.end(), loop)) return true;
                 if (leaf.ambient_cycle < 0) return false;
                 if (std::none_of(state.cycles.begin(), state.cycles.end(),
                     [&](const AmbientCycle& c) { return c.node == leaf.ambient_cycle; }))
@@ -3128,6 +3239,7 @@ uint32_t AudioRuntime::start_cue(Object* cue, Object* owner, Object* component, 
         }
     }
     plan.marker = marker_;
+    ui |= (groups_.ui >> entry->info.group_index & 1) != 0;
     const uint32_t id = mixer_.play(plan, cue_label(cue), entry->info.sound_class, location, volume,
                                     pitch, ui || (component && world_.get_bool(component, "bIsUISound")),
                                     ambient, subtitle_policy(component, origin, default_priority));
@@ -3206,8 +3318,7 @@ bool AudioRuntime::count_voice(CueEntry& entry, uint64_t key) {
     } else {
         auto* component = reinterpret_cast<Object*>(uintptr_t(over));
         component_stop(component);
-        // Nothing starts a placed sound again, near or far.
-        ranged_ambients_.erase(std::remove(ranged_ambients_.begin(), ranged_ambients_.end(), component), ranged_ambients_.end());
+        forget_placed(component);
     }
     return over != key;
 }
@@ -3251,7 +3362,7 @@ void AudioRuntime::scan_ambients() {
             state.owner = actor;
             state.location = loc;
             state.volume = volume;
-            ranged_ambients_.push_back(comp);
+            ranged_ambients_.push_back({comp, &state, loc, state.ambient_radius_sq});
         }
         if (id) {
             ++stats_.ambient_started;
@@ -3355,7 +3466,7 @@ void AudioRuntime::update_cycles(Object* component, ComponentState& state, float
             cycle.instance = 0;
             continue;
         }
-        if (std::any_of(bindings_.begin(), bindings_.end(), [&](const auto& item) {
+        if (!own_sounds_ && std::any_of(bindings_.begin(), bindings_.end(), [&](const auto& item) {
             const auto& b = item.second;
             return b.ambient && !b.component && same_ambient_group(b.cue, state.cue);
         })) continue;
@@ -3365,6 +3476,8 @@ void AudioRuntime::update_cycles(Object* component, ComponentState& state, float
         }, &rng_, &entry.random_used, &plan, nullptr);
         plan.leaves.erase(std::remove_if(plan.leaves.begin(), plan.leaves.end(),
             [&](const AudioLeaf& leaf) { return leaf.ambient_cycle != cycle.node; }), plan.leaves.end());
+        plan.always = obj_bool(component, "bAlwaysPlay", false);
+        plan.remains = obj_bool(component, "bShouldRemainActiveIfDropped", false);
         plan.rounds.clear();
         if (plan.leaves.empty()) continue;
         bool loaded = true;
@@ -3397,13 +3510,25 @@ void AudioRuntime::update_cycles(Object* component, ComponentState& state, float
 void AudioRuntime::update_ambient_ranges(float dt) {
     if (!have_listener_) return;
     // Keep actor-list order when several emitters come into range together.
-    for (auto* comp : ranged_ambients_) {
-        auto& state = components_.at(comp);
+    if (std::exchange(ambient_touched_, false))
+        for (auto& ranged : ranged_ambients_) ranged.far = false;
+    const auto distance = [&](const Vec3& at) {
+        const float dx = at.x - listener_.x, dy = at.y - listener_.y, dz = at.z - listener_.z;
+        return dx*dx + dy*dy + dz*dz;
+    };
+    for (auto& ranged : ranged_ambients_) {
+        // Most of the hundreds of machines of a level are asleep, far away.
+        if (ranged.far && distance(ranged.at) >= ranged.radius_sq) continue;
+        auto* comp = ranged.component;
+        auto& state = *ranged.state;
+        ranged.far = false;
         if (!state.ambient_pending && !state.instance && state.cycles.empty()) continue;
         if (!world_.is_live(state.owner)) continue;
         const auto& p = state.location;
-        const float dx = p.x - listener_.x, dy = p.y - listener_.y, dz = p.z - listener_.z;
-        const bool inside = !state.ambient_radius_sq || dx*dx + dy*dy + dz*dz < state.ambient_radius_sq;
+        const bool inside = !state.ambient_radius_sq || distance(p) < state.ambient_radius_sq;
+        ranged.far = !inside;
+        ranged.at = p;
+        ranged.radius_sq = state.ambient_radius_sq;
         if (!inside && !state.ambient_pending) {
             stop_cycles(state);
             if (state.instance) mixer_.stop(state.instance);
@@ -4172,6 +4297,8 @@ void AudioRuntime::component_play(Object* component) {
     Object* cue = obj_object(component, "SoundCue");
     if (!cue) return;
     c.ambient_pending = false;
+    ambient_touched_ |= c.ambient_checked;
+    c.lost_loops.clear();
     stop_cycles(c);
     c.ambient_radius_sq = 0.f;
     if (c.instance) {
@@ -4217,6 +4344,7 @@ void AudioRuntime::component_stop(Object* component) {
     auto it = components_.find(component);
     if (it == components_.end()) return;
     it->second.ambient_pending = false;
+    ambient_touched_ |= it->second.ambient_checked;
     stop_cycles(it->second);
     end_voice(it->second.cue, component, 0);
     if (it->second.instance == 0) return;
@@ -4861,8 +4989,9 @@ void AudioRuntime::collect_dead(const std::function<bool(Object*)>& dead) {
 
 void AudioRuntime::remove_level(const ObjectSet& removed) {
     ranged_ambients_.erase(std::remove_if(ranged_ambients_.begin(), ranged_ambients_.end(),
-        [&](Object* comp) {
-            auto& state = components_.at(comp);
+        [&](const auto& ranged) {
+            auto* comp = ranged.component;
+            auto& state = *ranged.state;
             if (!removed.count(comp) && !removed.count(state.owner) && !removed.count(state.cue))
                 return false;
             stop_cycles(state);
@@ -4873,6 +5002,10 @@ void AudioRuntime::remove_level(const ObjectSet& removed) {
     std::vector<uint32_t> stop;
     for (auto& kv : bindings_) {
         auto& b = kv.second;
+        if (music_plays_on(kv.first)) {
+            if (removed.count(b.cue)) b.cue = nullptr;
+            continue;
+        }
         if (removed.count(b.cue) || removed.count(b.component) || removed.count(b.op) ||
             removed.count(b.sound_action) || removed.count(b.owner)) {
             b.op = nullptr; // unloading must never fire a stopped output into this sequence

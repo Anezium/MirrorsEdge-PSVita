@@ -156,6 +156,9 @@ public:
         return false;
     }
     const CollisionGeometry* level(const std::string&) const;
+    void each_level(const std::function<void(const std::string&, const CollisionGeometry&)>& visit) const {
+        for (const auto& e : levels_) visit(e.name, *e.geometry);
+    }
     size_t size() const { return levels_.size(); }
     size_t fallbacks() const { return fallbacks_; }
 private:

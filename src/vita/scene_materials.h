@@ -1,6 +1,7 @@
 #pragma once
 // The materials of the scene on screen, and what each of them shows now.
 
+#include <algorithm>
 #include <cstdint>
 #include <map>
 #include <string>
@@ -9,6 +10,7 @@
 
 #include "core/scene_binding.h"
 #include "vita/scene_file.h"
+#include "vita/scene_worn.h"
 
 namespace amr::vita {
 
@@ -18,7 +20,12 @@ public:
     void reset(std::vector<SceneMaterial> materials) {
         all_ = std::move(materials);
         look_.resize(all_.size());
-        for (size_t i = 0; i < look_.size(); ++i) look_[i] = int(i);
+        off_.assign(all_.size(), 0);
+        WornMaterial worn;
+        for (size_t i = 0; i < look_.size(); ++i) {
+            look_[i] = int(i);
+            off_[i] = worn.parse(all_[i].name) && !worn.asked.empty();
+        }
     }
     size_t size() const { return all_.size(); }
 #ifdef AMR_TEST_SWITCHES
@@ -31,6 +38,9 @@ public:
     void show(size_t material, size_t look) {
         if (material < look_.size() && look < look_.size()) look_[material] = int(look);
     }
+    // Draws with `material` are not drawn while it is off.
+    void turn(size_t material, bool on) { if (material < off_.size()) off_[material] = !on; }
+    bool off(int material) const { return material >= 0 && size_t(material) < off_.size() && off_[size_t(material)]; }
     // The material that a draw shows, -1 when the scene does not have it.
     int shown(int material) const {
         return material >= 0 && size_t(material) < look_.size() ? look_[size_t(material)] : -1;
@@ -39,6 +49,7 @@ public:
 private:
     std::vector<SceneMaterial> all_;
     std::vector<int> look_;
+    std::vector<uint8_t> off_;
 };
 
 // All that a draw of the scene reads: its material, the look it shows now, its images, its mover.
@@ -100,8 +111,14 @@ public:
 #endif
     const SceneMaterials& materials() const { return materials_; }
     void show(size_t material, size_t look) { materials_.show(material, look); }
+    void turn(size_t material, bool on) { materials_.turn(material, on); }
+    bool off(const SceneDraw& draw) const { return materials_.off(draw.material_index); }
     void set_runner_strength(size_t material, float strength) {
         if (material < materials_.size()) materials_[material].runner_strength = strength;
+    }
+    // Of a material that has a base tint.
+    void set_colour(size_t material, const float* rgb) {
+        if (material < materials_.size() && materials_[material].has_base_tint()) std::copy_n(rgb, 3, materials_[material].loi_color);
     }
     void add_flags(size_t material, uint32_t flags) { materials_[material].flags |= flags; }
     int base(size_t material) const { return base_[material]; }
