@@ -98,6 +98,8 @@ public:
     }
     // One mover alone: the box it fills now, and whether a box at `location` is in it.
     virtual bool component_box(const Object*, Vec3*, Vec3*) const { return false; }
+    // The mover takes the collision of the mesh it has now. False: the cooked level lacks that mesh.
+    virtual bool wear_mesh(Object*) { return true; }
     virtual bool overlaps_component(const Object*, const Vec3&, const Vec3&) const { return false; }
     // The faces for a decal, see CollisionGeometry.
     virtual bool mesh_faces(const Object*, const Vec3&, const Vec3&, const CollisionGeometry::FaceVisit&) const { return false; }
