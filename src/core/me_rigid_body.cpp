@@ -1,4 +1,5 @@
 #include "me_rigid_body.h"
+#include "me_body_pairs.h"
 #include "me_force_field.h"
 
 #include <algorithm>
@@ -28,6 +29,7 @@ constexpr float kFastestSpin = 7.f;        // PhysX default, measured
 constexpr float kSlowestBounce = 2.f;      // PhysX default
 constexpr float kWakeSeconds = .4f;        // PhysX default
 constexpr int kPasses = 8;
+constexpr float kPushApart = .2f;          // of what is too deep, in one step: fitted on the pile of the storm drain (ME_PILE_PC)
 
 Vec3 add(Vec3 a, Vec3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
 Vec3 sub(Vec3 a, Vec3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
@@ -166,6 +168,8 @@ bool MeRigidBodies::Body::read(Object* setup, float scale, Vec3 drawn_middle, Ve
 
 Vec3 MeRigidBodies::Body::bone() const { return sub(position, quat_rotate(rotation, center)); }
 
+Vec3 MeRigidBodies::Body::speed_at(Vec3 arm) const { return add(velocity, cross(angular, arm)); }
+
 Vec3 MeRigidBodies::Body::turn(Vec3 torque) const {
     const Vec3 local = quat_rotate(inverse(rotation), torque);
     const float* m = inertia;
@@ -188,6 +192,19 @@ void MeRigidBodies::Body::push(Vec3 impulse, Vec3 at, bool speed) {
 // One step of the scene. The order was found with two recordings of a grenade: speed first, then place. The contacts
 // are those at the start of the step, and the turn of the step is the one the contact gives, not yet cut to the limit.
 void MeRigidBodies::Body::step(float gravity, float dt, std::vector<Plane>& planes) {
+    Work work;
+    begin(gravity, dt, planes, work);
+    for (int i = 0; i < (work.count > 1 ? kPasses : 1); ++i) pass(work);
+    end(dt, work);
+    if (quiet >= kWakeSeconds) rest();
+}
+
+void MeRigidBodies::Body::rest() {
+    asleep = true;
+    velocity = angular = {};
+}
+
+void MeRigidBodies::Body::begin(float gravity, float dt, std::vector<Plane>& planes, Work& work) {
     if (const float spin = length(angular); spin > kFastestSpin) angular = mul(angular, kFastestSpin / spin);
     velocity.z += gravity * dt;
     if (driven.x != 0 || driven.y != 0 || driven.z != 0) velocity = add(velocity, mul(driven, dt));
@@ -195,26 +212,23 @@ void MeRigidBodies::Body::step(float gravity, float dt, std::vector<Plane>& plan
     velocity = mul(velocity, 1.f - linear_damping * dt);
     angular = mul(angular, 1.f - angular_damping * dt);
 
-    struct Contact { Vec3 arm, normal; float target, pushed; Vec3 rubbed; Plane* plane; };
-    constexpr int kContacts = 64;
-    Contact contacts[kContacts];
-    int count = 0;
-    Vec3 correction{};
+    auto& contacts = work.contacts;
+    int& count = work.count;
+    Vec3& correction = work.correction;
     struck = false;
-    const auto speed_at = [&](Vec3 arm) { return add(velocity, cross(angular, arm)); };
     for (auto& plane : planes) {
         plane.pushed = 0;
         float deepest = 0;
         const float middle = dot(sub(position, plane.at), plane.normal);
-        const bool passes = !plane.arm && middle + dot(velocity, plane.normal) * dt < 0;  // the PC could go through
+        const bool passes = !plane.arm && middle + dot(sub(velocity, plane.speed), plane.normal) * dt < 0;  // the PC could go through
         const auto meet = [&](Vec3 arm) {
             const float depth = -(middle + dot(arm, plane.normal));
-            if ((depth <= -plane.skin && !passes) || count == kContacts) return;
+            if ((depth <= -plane.skin && !passes) || count == Work::kContacts) return;
             deepest = std::max(deepest, depth);
-            const float closing = -dot(speed_at(arm), plane.normal);
+            const float closing = -dot(sub(speed_at(arm), plane.speed), plane.normal);
             if (closing > kSlowestBounce) struck = true;
             const float arriving = closing + dot(add(pushed, cross(twisted, arm)), plane.normal);
-            contacts[count++] = {arm, plane.normal, arriving > kSlowestBounce ? restitution * arriving : 0.f, 0, {}, &plane};
+            contacts[count++] = {arm, plane.normal, arriving > kSlowestBounce ? restitution * arriving : 0.f, 0, {}, plane.speed, &plane};
         };
         if (plane.arm) meet(*plane.arm);
         else for (const auto& s : shapes) {
@@ -230,34 +244,42 @@ void MeRigidBodies::Body::step(float gravity, float dt, std::vector<Plane>& plan
             correction = add(correction, mul(plane.normal, plane.arm ? std::max(0.f, out - dot(correction, plane.normal)) : out));
         }
     }
+    work.pushed = pushed;
+    work.twisted = twisted;
     pushed = twisted = {};
+}
+
+void MeRigidBodies::Body::pass(Work& work) {
+    using Contact = Work::Contact;
     const auto push = [&](const Contact& c, Vec3 impulse) {
         velocity = add(velocity, impulse);
         angular = add(angular, turn(cross(c.arm, impulse)));
     };
     const auto weight = [&](const Contact& c, Vec3 way) { return 1.f + dot(cross(turn(cross(c.arm, way)), c.arm), way); };
-    for (int pass = 0; pass < (count > 1 ? kPasses : 1); ++pass)
-        for (int i = 0; i < count; ++i) {
-            auto& c = contacts[i];
-            const float wanted = (c.target - dot(speed_at(c.arm), c.normal)) / weight(c, c.normal);
-            const float pushed = std::max(0.f, c.pushed + wanted);
-            push(c, mul(c.normal, pushed - c.pushed));
-            c.pushed = pushed;
-            const Vec3 slip = speed_at(c.arm), along = sub(slip, mul(c.normal, dot(slip, c.normal)));
-            const float fast = length(along);
-            if (fast < 1.e-6f) continue;
-            const Vec3 way = mul(along, 1.f / fast);
-            Vec3 rubbed = sub(c.rubbed, mul(way, fast / weight(c, way)));
-            const float most = friction * c.pushed, much = length(rubbed);
-            if (much > most) rubbed = mul(rubbed, most / much);
-            push(c, sub(rubbed, c.rubbed));
-            c.rubbed = rubbed;
-        }
-    for (int i = 0; i < count; ++i) contacts[i].plane->pushed += contacts[i].pushed;
+    for (int i = 0; i < work.count; ++i) {
+        auto& c = work.contacts[i];
+        const float wanted = (c.target - dot(sub(speed_at(c.arm), c.speed), c.normal)) / weight(c, c.normal);
+        const float pushed = std::max(0.f, c.pushed + wanted);
+        push(c, mul(c.normal, pushed - c.pushed));
+        c.pushed = pushed;
+        const Vec3 slip = sub(speed_at(c.arm), c.speed), along = sub(slip, mul(c.normal, dot(slip, c.normal)));
+        const float fast = length(along);
+        if (fast < 1.e-6f) continue;
+        const Vec3 way = mul(along, 1.f / fast);
+        Vec3 rubbed = sub(c.rubbed, mul(way, fast / weight(c, way)));
+        const float most = friction * c.pushed, much = length(rubbed);
+        if (much > most) rubbed = mul(rubbed, most / much);
+        push(c, sub(rubbed, c.rubbed));
+        c.rubbed = rubbed;
+    }
+}
+
+void MeRigidBodies::Body::end(float dt, Work& work) {
+    for (int i = 0; i < work.count; ++i) work.contacts[i].plane->pushed += work.contacts[i].pushed;
 
     position = add(position, mul(velocity, dt));
     // An overlap as deep as the skin stays. A deeper one is pushed out slowly, a bounce ends it by itself. Not read.
-    if (!struck) position = add(position, correction);
+    if (!struck) position = add(position, work.correction);
     if (const float spin = length(angular); spin > 0) {
         const float half = .5f * spin * dt, k = detmath::sin(half) / spin;
         rotation = quat_normalize(quat_mul({angular.x * k, angular.y * k, angular.z * k, detmath::cos(half)}, rotation));
@@ -265,11 +287,7 @@ void MeRigidBodies::Body::step(float gravity, float dt, std::vector<Plane>& plan
     // Energy for a mass of one. In the air it never sleeps.
     const Vec3 local = quat_rotate(inverse(rotation), angular);
     const float energy = .5f * (dot(velocity, velocity) + dot(local, local) * reach * reach * .4f);
-    quiet = count && energy < sleep_energy ? quiet + dt : 0;
-    if (quiet >= kWakeSeconds) {
-        asleep = true;
-        velocity = angular = {};
-    }
+    quiet = (work.count || work.held) && energy < sleep_energy ? quiet + dt : 0;
 }
 
 bool MeRigidBodies::drives(World& w, const Object* actor) {
@@ -519,8 +537,9 @@ void MeRigidBodies::place(World& w, Object* component, const Vec3* at, const Rot
 
 // What the corners and the edges of a prop run into: a ray from its middle to each point. A door in its frame touches walls
 // on several sides at once, which the two rays of a small body cannot see.
-void MeRigidBodies::touch(Entry& entry, std::vector<Vec3>& arms) {
-    const auto& body = entry.body;
+void MeRigidBodies::touch(Member& member) {
+    const auto& body = member.entry->body;
+    auto& arms = member.arms;
     arms.clear();
     for (const auto& s : body.shapes) {
         if (s.radius > 0) continue;
@@ -536,10 +555,253 @@ void MeRigidBodies::touch(Entry& entry, std::vector<Vec3>& arms) {
     for (const auto& arm : arms) {
         SweepHit hit{};
         ++rays_;
-        if (!me_trace::world_ray(entry.actor, from, add(from, mul(arm, kUnits * (1.f + 3.f * kSkin / length(arm)))), 0x86, hit)) continue;
+        if (!me_trace::world_ray(member.entry->actor, from, add(from, mul(arm, kUnits * (1.f + 3.f * kSkin / length(arm)))), 0x86, hit, nullptr, &member.filter)) continue;
         if (dot(hit.normal, arm) > 0) hit.normal = mul(hit.normal, -1);
         const bool hull = hit.source == CollisionSource::Convex || hit.source == CollisionSource::Box;
-        planes_.push_back({mul(hit.location, 1.f / kUnits), hit.normal, &arm, hull ? kSkin : 0.f, hit.actor, hit.component});
+        member.planes.push_back({mul(hit.location, 1.f / kUnits), hit.normal, &arm, hull ? kSkin : 0.f, hit.actor, hit.component});
+    }
+}
+
+// The surfaces of the level that a body can meet in this step.
+void MeRigidBodies::look(Member& member, float h) {
+    member.planes.clear();
+    if (!member.collides) return;
+    if (member.entry->prop) return touch(member);
+    const auto& body = member.entry->body;
+    const Vec3 from = mul(body.position, kUnits);
+    const float speed = length(body.velocity);
+    const auto ray = [&](Vec3 way, float far) {
+        SweepHit hit{};
+        ++rays_;
+        if (!me_trace::world_ray(member.entry->actor, from, add(from, mul(way, far * kUnits)), 0x86, hit, nullptr, &member.filter)) return;
+        if (dot(hit.normal, way) > 0) hit.normal = mul(hit.normal, -1);
+        for (const auto& p : member.planes)
+            if (dot(p.normal, hit.normal) > .99f) return;
+        member.planes.push_back({mul(hit.location, 1.f / kUnits), hit.normal, nullptr, 0.f, hit.actor, hit.component});
+    };
+    ray({0, 0, -1}, body.reach + std::max(0.f, -body.velocity.z) * h + kSkin);
+    if (speed > .1f) ray(mul(body.velocity, 1.f / speed), 3.f * body.reach + speed * h);
+}
+
+// On the PC every loose prop has its body from the start. Ours gets it when a body that is awake comes near.
+void MeRigidBodies::near_props(World& w, float dt) {
+    const auto* prop = w.linker().find_class("Engine.KActor");
+    if (!prop) return;
+    std::vector<std::pair<Vec3, float>> about;
+    for (auto* component : awake_)
+        if (const auto it = bodies_.find(component); it != bodies_.end() && !it->second.body.asleep) {
+            const auto& body = it->second.body;
+            constexpr float kFar = 500;  // the reach of the other one is not known yet
+            about.push_back({mul(body.position, kUnits), (body.reach + length(body.velocity) * dt) * kUnits + kFar});
+        }
+    if (about.empty()) return;
+    size_t cursor = 0;
+    while (auto* actor = w.next_actor_of_class(prop, &cursor)) {
+        if (w.get_byte(actor, "Physics") != 10) continue;
+        const Vec3 at = w.get_vec(actor, "Location");
+        if (std::none_of(about.begin(), about.end(), [&](const auto& a) { const Vec3 d = sub(at, a.first); return dot(d, d) < a.second * a.second; })) continue;
+        auto* component = w.get_object(actor, "StaticMeshComponent");
+        if (!component || !w.get_bool(component, "BlockRigidBody")) continue;
+        if (const auto it = bodies_.find(component); it != bodies_.end()) {
+            // A script can have moved a prop that sleeps.
+            const Vec3 d = sub(mul(it->second.body.bone(), kUnits), at);
+            if (!it->second.body.asleep || it->second.listed || dot(d, d) < 1.f) continue;
+            bodies_.erase(it);
+        }
+        of(w, component, actor);
+    }
+}
+
+// Each of the two takes the channel of the other, 0x00f8c6b0.
+static bool channels_agree(World& w, Object* one, Object* other) {
+    const auto takes = [&](Object* a, Object* b) {
+        const auto channel = w.get_byte(b, "RBChannel");
+        uint32_t mask = 0;  // one bit for each ERBCollisionChannel
+        if (const auto* p = w.prop_of(a, "RBCollideWithChannels")) std::memcpy(&mask, a->props + p->offset, sizeof mask);
+        return channel < 32 && (mask >> channel & 1);
+    };
+    return takes(one, other) && takes(other, one);
+}
+
+// Puts a body in the group of this tick.
+void MeRigidBodies::join(World& w, Object* component, Entry& entry) {
+    if (members_ == group_.size()) group_.push_back(std::make_unique<Member>());
+    auto& m = *group_[members_++];
+    m.component = component;
+    m.entry = &entry;
+    m.gravity = actor_gravity_z(w, entry.actor) / kUnits;
+    m.collides = w.get_bool(component, "BlockRigidBody");
+    m.struck = false;
+    m.touches.clear();
+    m.planes.clear();
+    m.filter = blocking_volume_trace_filter(entry.actor, 0x86);
+    m.work.pushed = m.work.twisted = {};
+    entry.stepped = tick_;
+}
+
+// The body, and all that it can reach in this tick, and what those that are awake can reach.
+void MeRigidBodies::gather(World& w, Object* component, Entry& entry, float dt) {
+    members_ = 0;
+    join(w, component, entry);
+    if (loose_old || !group_[0]->collides) return;
+    for (size_t i = 0; i < members_; ++i) {
+        const Entry& from = *group_[i]->entry;
+        if (from.body.asleep) continue;
+        std::vector<std::pair<uint32_t, Object*>> found;
+        for (auto& [part, other] : bodies_) {
+            if (other.stepped == tick_ || !w.is_live(other.actor)) continue;
+            const Vec3 d = sub(other.body.position, from.body.position);
+            const float far = other.body.reach + from.body.reach + (length(from.body.velocity) + length(other.body.velocity)) * dt;
+            if (dot(d, d) > far * far || w.get_byte(other.actor, "Physics") != 10 || !w.get_bool(part, "BlockRigidBody") ||
+                !channels_agree(w, group_[i]->component, part)) continue;
+            found.emplace_back(other.number, part);
+        }
+        std::sort(found.begin(), found.end());  // the order of the map is not the same on every machine
+        for (const auto& one : found) {
+            auto& other = bodies_.find(one.second)->second;
+            if (other.before_scene && !other.body.asleep) write(w, one.second, other);
+            join(w, one.second, other);
+        }
+    }
+    if (members_ < 2) return;
+    // The walls of a body are not the other bodies: those give way.
+    std::vector<const Object*> loose;
+    for (size_t i = 0; i < members_; ++i) loose.push_back(group_[i]->entry->actor);
+    for (size_t i = 0; i < members_; ++i)
+        group_[i]->filter = [loose, world = blocking_volume_trace_filter(group_[i]->entry->actor, 0x86)](const Object* o) {
+            return std::find(loose.begin(), loose.end(), o) == loose.end() && world(o);
+        };
+}
+
+void MeRigidBodies::meet(Member& one, Member& other, float h) {
+    auto &a = one.entry->body, &b = other.entry->body;
+    if (a.asleep && b.asleep) return;
+    const Vec3 between = sub(a.position, b.position);
+    if (dot(between, between) > (a.reach + b.reach) * (a.reach + b.reach)) return;
+    const auto world_shape = [](const Body& body, const Body::Shape& s) {
+        return MeBodyShape{add(body.position, quat_rotate(body.rotation, s.center)), quat_rotate(body.rotation, s.x), quat_rotate(body.rotation, s.y), quat_rotate(body.rotation, s.z), s.radius};
+    };
+    for (const auto& s : a.shapes) {
+        const auto first = world_shape(a, s);
+        for (const auto& t : b.shapes) {
+            ++pair_tests_;
+            MeShapeContact found[kMeShapeContacts];
+            const int count = me_shape_contacts(first, world_shape(b, t), found);
+            for (int i = 0; i < count; ++i) {
+                Pair p;
+                p.one = &one;
+                p.other = &other;
+                p.at = found[i].at;
+                p.normal = found[i].normal;
+                p.arm = sub(p.at, a.position);
+                p.other_arm = sub(p.at, b.position);
+                // The library takes the mean of two materials unless it is told another way (documentation, not read).
+                p.friction = .5f * (a.friction + b.friction);
+                const Vec3 given = sub(add(one.work.pushed, cross(one.work.twisted, p.arm)), add(other.work.pushed, cross(other.work.twisted, p.other_arm)));
+                const float arriving = dot(add(sub(b.speed_at(p.other_arm), a.speed_at(p.arm)), given), p.normal);
+                if (arriving > kSlowestBounce) p.target = .5f * (a.restitution + b.restitution) * arriving;
+                // Both skins may overlap. What is deeper is pushed apart with a speed, and the two keep it.
+                p.target = std::max(p.target, kPushApart * (found[i].depth - 2.f * kSkin) / h);
+                pairs_.push_back(p);
+                one.work.held = other.work.held = true;
+            }
+        }
+    }
+}
+
+void MeRigidBodies::pass(Pair& p) {
+    auto &a = p.one->entry->body, &b = p.other->entry->body;
+    const float light_a = 1.f / a.mass, light_b = 1.f / b.mass;
+    const auto push = [&](Vec3 impulse) {
+        a.velocity = add(a.velocity, mul(impulse, light_a));
+        a.angular = add(a.angular, mul(a.turn(cross(p.arm, impulse)), light_a));
+        b.velocity = sub(b.velocity, mul(impulse, light_b));
+        b.angular = sub(b.angular, mul(b.turn(cross(p.other_arm, impulse)), light_b));
+    };
+    const auto weight = [&](Vec3 way) {
+        return light_a * (1.f + dot(cross(a.turn(cross(p.arm, way)), p.arm), way)) + light_b * (1.f + dot(cross(b.turn(cross(p.other_arm, way)), p.other_arm), way));
+    };
+    const auto apart = [&] { return sub(a.speed_at(p.arm), b.speed_at(p.other_arm)); };
+    const float pushed = std::max(0.f, p.pushed + (p.target - dot(apart(), p.normal)) / weight(p.normal));
+    push(mul(p.normal, pushed - p.pushed));
+    p.pushed = pushed;
+    const Vec3 slip = apart(), along = sub(slip, mul(p.normal, dot(slip, p.normal)));
+    const float fast = length(along);
+    if (fast < 1.e-6f) return;
+    const Vec3 way = mul(along, 1.f / fast);
+    Vec3 rubbed = sub(p.rubbed, mul(way, fast / weight(way)));
+    const float most = p.friction * p.pushed, much = length(rubbed);
+    if (much > most) rubbed = mul(rubbed, most / much);
+    push(sub(rubbed, p.rubbed));
+    p.rubbed = rubbed;
+}
+
+// One step of the scene for the bodies of the group. A body alone takes the same path with no pair.
+void MeRigidBodies::step_group(float h) {
+    pairs_.clear();
+    const auto start = [&](Member& m) {
+        m.work.count = 0;
+        m.work.correction = {};
+        m.work.held = false;
+        look(m, h);
+        m.entry->body.begin(m.gravity, h, m.planes, m.work);
+    };
+    for (size_t i = 0; i < members_; ++i)
+        if (!group_[i]->entry->body.asleep) start(*group_[i]);
+    for (size_t i = 0; i < members_; ++i)
+        for (size_t k = i + 1; k < members_; ++k) {
+            const size_t before = pairs_.size();
+            meet(*group_[i], *group_[k], h);
+            if (pairs_.size() == before) continue;
+            for (auto* m : {group_[i].get(), group_[k].get()}) {
+                if (!m->entry->body.asleep) continue;
+                // It was still: it wakes, and falls from this step on.
+                wake(m->component);
+                start(*m);
+                m->work.held = true;
+            }
+        }
+    for (int i = 0; i < kPasses; ++i) {
+        for (size_t k = 0; k < members_; ++k) {
+            auto& m = *group_[k];
+            if (!m.entry->body.asleep && (!i || m.work.count > 1 || m.work.held)) m.entry->body.pass(m.work);
+        }
+        for (auto& p : pairs_) pass(p);
+    }
+    for (size_t i = 0; i < members_; ++i)
+        if (!group_[i]->entry->body.asleep) group_[i]->entry->body.end(h, group_[i]->work);
+    // Those that touch sleep together.
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (const auto& p : pairs_) {
+            float &a = p.one->entry->body.quiet, &b = p.other->entry->body.quiet;
+            if ((a >= kWakeSeconds) == (b >= kWakeSeconds)) continue;
+            a = std::min(a, b);
+            b = a;
+            changed = true;
+        }
+    }
+    for (size_t i = 0; i < members_; ++i) {
+        auto& m = *group_[i];
+        auto& body = m.entry->body;
+        if (body.asleep) continue;
+        if (body.quiet >= kWakeSeconds) body.rest();
+        m.struck |= body.struck;
+        // One call for each two that push each other, in each step (0x00f8d5c0).
+        const size_t first = m.touches.size();
+        const auto told = [&](const Object* actor, const Object* component) {
+            return std::any_of(m.touches.begin() + std::ptrdiff_t(first), m.touches.end(), [&](const Touch& t) { return t.component == component && t.actor == actor; });
+        };
+        for (const auto& p : m.planes)
+            if (p.pushed * body.mass > .01f * h && !told(p.actor, p.component))
+                m.touches.push_back({p.actor, p.component, mul(p.at, kUnits), p.normal, p.arm ? *p.arm : sub(p.at, body.position), {}});
+        for (const auto& p : pairs_) {
+            const bool one = p.one == &m;
+            if ((!one && p.other != &m) || !(p.pushed > .01f * h)) continue;
+            const auto& other = one ? *p.other : *p.one;
+            if (!told(other.entry->actor, other.component))
+                m.touches.push_back({other.entry->actor, other.component, mul(p.at, kUnits), one ? p.normal : mul(p.normal, -1.f), one ? p.arm : p.other_arm, one ? p.other_arm : p.arm});
+        }
     }
 }
 
@@ -586,74 +848,57 @@ void MeRigidBodies::drive(World& w, const std::vector<MeForceField>& fields) {
 }
 
 void MeRigidBodies::step(World& w, float dt) {
-    rays_ = 0;
+    rays_ = pair_tests_ = 0;
     if (awake_.empty() || !(dt > 0)) return;
     dt = std::min(dt, .3333f);
     const int steps = std::clamp(int(std::ceil(dt / kStep)), 1, 5);
+    ++tick_;
+    if (!loose_old) near_props(w, dt);
     order_ = awake_;
+    struct Told { Object* component; bool struck; std::vector<Touch> touches; };
+    std::vector<Told> told;
     for (auto* component : order_) {  // the sound of a bounce can make or end a body
         const auto it = bodies_.find(component);
         if (it == bodies_.end()) continue;
         auto& entry = it->second;
+        if (entry.stepped == tick_) continue;
         if (!w.is_live(entry.actor) || w.get_byte(entry.actor, "Physics") != 10) {
             bodies_.erase(it);
             continue;
         }
-        auto& body = entry.body;
-        if (entry.before_scene || body.asleep) write(w, component, entry);
-        if (body.asleep) {
+        if (entry.before_scene || entry.body.asleep) write(w, component, entry);
+        if (entry.body.asleep) {
             if (entry.prop && !loose_old) me_prop_tick(w, entry.actor);
             continue;
         }
-        const float gravity = actor_gravity_z(w, entry.actor) / kUnits, h = dt / steps;
-        const bool collides = w.get_bool(component, "BlockRigidBody");
-        bool struck = false;
-        std::vector<Vec3> arms;
-        touches_.clear();
-        for (int i = 0; i < steps && !body.asleep; ++i) {
-            planes_.clear();
-            if (collides && entry.prop) {
-                touch(entry, arms);
-            } else if (collides) {
-                const Vec3 from = mul(body.position, kUnits);
-                const float speed = length(body.velocity);
-                const auto look = [&](Vec3 way, float far) {
-                    SweepHit hit{};
-                    ++rays_;
-                    if (!me_trace::world_ray(entry.actor, from, add(from, mul(way, far * kUnits)), 0x86, hit)) return;
-                    if (dot(hit.normal, way) > 0) hit.normal = mul(hit.normal, -1);
-                    for (const auto& p : planes_)
-                        if (dot(p.normal, hit.normal) > .99f) return;
-                    planes_.push_back({mul(hit.location, 1.f / kUnits), hit.normal, nullptr, 0.f, hit.actor, hit.component});
-                };
-                look({0, 0, -1}, body.reach + std::max(0.f, -body.velocity.z) * h + kSkin);
-                if (speed > .1f) look(mul(body.velocity, 1.f / speed), 3.f * body.reach + speed * h);
-            }
-            body.step(gravity, h, planes_);
-            struck |= body.struck;
-            // One call for each two that push each other, in each step (0x00f8d5c0).
-            for (size_t k = 0, first = touches_.size(); k < planes_.size(); ++k) {
-                const auto& p = planes_[k];
-                if (!(p.pushed * body.mass > .01f * h)) continue;
-                if (std::any_of(touches_.begin() + std::ptrdiff_t(first), touches_.end(), [&](const Touch& t) { return t.component == p.component && t.actor == p.actor; })) continue;
-                touches_.push_back({p.actor, p.component, mul(p.at, kUnits), p.normal, p.arm ? *p.arm : sub(p.at, body.position)});
+        gather(w, component, entry, dt);
+        const auto awake = [&](const auto& m) { return !m->entry->body.asleep; };
+        for (int i = 0; i < steps && std::any_of(group_.begin(), group_.begin() + std::ptrdiff_t(members_), awake); ++i) step_group(dt / steps);
+        told.clear();
+        for (size_t i = 0; i < members_; ++i) {
+            auto& m = *group_[i];
+            if (!m.entry->listed) continue;  // nothing woke it
+            m.entry->moving = true;
+            if (!m.entry->before_scene) write(w, m.component, *m.entry);
+            if (!w.get_bool(m.component, "bNotifyRigidBodyCollision")) m.touches.clear();
+            told.push_back({m.component, m.struck, m.touches});
+        }
+        // From here on a script that hears a touch can start or end a body.
+        for (const auto& one : told) {
+            if (!loose_old) {
+                for (const auto& touch : one.touches) report(w, one.component, touch);
+            } else if (const auto kept = bodies_.find(one.component); one.struck && kept != bodies_.end() && w.get_bool(one.component, "bNotifyRigidBodyCollision")) {
+                w.event(kept->second.actor, "RigidBodyCollision");
             }
         }
-        entry.moving = true;
-        if (!entry.before_scene) write(w, component, entry);
-        if (!w.get_bool(component, "bNotifyRigidBodyCollision")) touches_.clear();
-        if (loose_old) {
-            if (struck && w.get_bool(component, "bNotifyRigidBodyCollision")) w.event(entry.actor, "RigidBodyCollision");
-            continue;
-        }
-        const auto touches = touches_;  // a script that hears one can start another body
-        for (const auto& touch : touches) report(w, component, touch);
+        if (loose_old) continue;
         // The actor reads the speed after the contacts were told.
-        if (const auto kept = bodies_.find(component); kept != bodies_.end()) {
-            kept->second.before = kept->second.last;
-            kept->second.last = mul(kept->second.body.velocity, kUnits);
-            if (kept->second.prop) me_prop_tick(w, kept->second.actor);
-        }
+        for (const auto& one : told)
+            if (const auto kept = bodies_.find(one.component); kept != bodies_.end()) {
+                kept->second.before = kept->second.last;
+                kept->second.last = mul(kept->second.body.velocity, kUnits);
+                if (kept->second.prop) me_prop_tick(w, kept->second.actor);
+            }
     }
     const auto rests = [&](Object* component) {
         const auto it = bodies_.find(component);
@@ -665,15 +910,20 @@ void MeRigidBodies::step(World& w, float dt) {
     awake_.erase(std::remove_if(awake_.begin(), awake_.end(), rests), awake_.end());
 }
 
-// 0x00ea6840, called for each contact after the scene (0x00ac1b00). The level does not move, so the other speed is zero.
+// 0x00ea6840, called for each contact after the scene (0x00ac1b00). The level does not move, so its speed is zero.
 void MeRigidBodies::report(World& w, Object* component, const Touch& touch) {
     const auto it = bodies_.find(component);
     if (it == bodies_.end()) return;
     auto* actor = it->second.actor;
     const auto& body = it->second.body;
     const Vec3 speed = me_contact_speed(it->second.before, mul(add(body.velocity, cross(body.angular, touch.arm)), kUnits));
-    const Vec3 spin = body.angular;
-    const float closing = me_closing_speed(speed, {}, touch.normal);
+    Vec3 other{}, spin = body.angular;
+    if (const auto met = bodies_.find(touch.component); met != bodies_.end()) {
+        const auto& b = met->second.body;
+        other = me_contact_speed(met->second.before, mul(b.speed_at(touch.other_arm), kUnits));
+        spin = sub(spin, b.angular);
+    }
+    const float closing = me_closing_speed(speed, other, touch.normal);
     if (me_script_hears(w.get_float(component, "ScriptRigidBodyCollisionThreshold"), closing))
         w.event_parms(actor, "RigidBodyCollision", [&](Function* fn, uint8_t* parms) {
             const Object* parts[] = {component, touch.component};
@@ -685,7 +935,7 @@ void MeRigidBodies::report(World& w, Object* component, const Touch& touch) {
     if (auto* kismet = w.kismet()) kismet->notify_rigid_collision(actor, touch.actor, closing, touch.at);
     const auto* prop = w.linker().find_class("Engine.KActor");
     if (w.is_live(actor) && prop && actor->is_a(prop))
-        me_prop_heard(w, actor, me_prop_contact(mul(speed, -1.f), mul(spin, -1.f), touch.normal), touch.at, touch.normal, true);
+        me_prop_heard(w, actor, me_prop_contact(sub(other, speed), mul(spin, -1.f), touch.normal), touch.at, touch.normal, true);
 }
 
 void MeRigidBodies::write(World& w, Object* component, Entry& entry) {

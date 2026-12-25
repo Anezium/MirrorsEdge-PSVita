@@ -1,8 +1,10 @@
 #pragma once
 
+#include <memory>
 #include <unordered_map>
 #include <vector>
 
+#include "collision.h"
 #include "object_set.h"
 #include "skelmesh.h"
 
@@ -47,7 +49,23 @@ public:
             float skin = 0;             // a shape of the world has one too: the touch starts that much earlier
             Object *actor = nullptr, *component = nullptr;  // whose surface it is
             float pushed = 0;           // the impulse of the last step along the normal, for a mass of one
+            Vec3 speed{};               // of the surface, metres a second
         };
+        // One step under way. Bodies that touch each other take its three parts together.
+        struct Work {
+            struct Contact { Vec3 arm, normal; float target, pushed; Vec3 rubbed, speed; Plane* plane; };
+            static constexpr int kContacts = 64;
+            Contact contacts[kContacts];
+            int count = 0;
+            Vec3 correction{};
+            Vec3 pushed{}, twisted{};  // those of the body, which the step has used up
+            bool held = false;         // another body touches it
+        };
+        void begin(float gravity, float dt, std::vector<Plane>& planes, Work& work);
+        void pass(Work& work);
+        void end(float dt, Work& work);
+        void rest();
+        Vec3 speed_at(Vec3 arm) const;
         void step(float gravity, float dt, std::vector<Plane>& planes);
         Vec3 bone() const;
         // The change of the spin that a torque gives to a mass of one, both in the axes of the world.
@@ -82,7 +100,9 @@ public:
     bool moves(World& world, const Object* actor);
     size_t size() const { return bodies_.size(); }
     size_t awake() const { return awake_.size(); }
+    // Of the last tick: rays against the level, and tests of two shapes of bodies.
     size_t rays() const { return rays_; }
+    size_t pair_tests() const { return pair_tests_; }
 
 private:
     struct Entry {
@@ -93,6 +113,7 @@ private:
         bool moving = true;
         bool prop = false;  // a KActor: the actor turns with its body, and each corner meets what is around it
         bool listed = false;
+        uint32_t stepped = 0;  // the tick that moved it last
         uint32_t number = 0;  // in the order in which they were made
         // The speeds of the last two scenes, in world units, as the actor read them (0x00ea3980). A contact asks the older one.
         Vec3 last{}, before{};
@@ -101,17 +122,46 @@ private:
     struct Touch {
         Object *actor = nullptr, *component = nullptr;  // the other one
         Vec3 at{}, normal{}, arm{};
+        Vec3 other_arm{};  // when the other one is a body too
+    };
+    // The bodies that can meet in this tick, stepped together. Most often one alone.
+    struct Member {
+        Object* component = nullptr;
+        Entry* entry = nullptr;
+        float gravity = 0;
+        bool collides = false, struck = false;
+        CollisionActorFilter filter;
+        std::vector<Vec3> arms;
+        std::vector<Body::Plane> planes;
+        std::vector<Touch> touches;
+        Body::Work work;
+    };
+    // Where two of them touch. The impulses are those of the true masses.
+    struct Pair {
+        Member *one = nullptr, *other = nullptr;
+        Vec3 at{}, arm{}, other_arm{}, normal{};  // the normal points to `one`
+        float target = 0, pushed = 0, friction = 0;
+        Vec3 rubbed{};
     };
     void write(World& world, Object* component, Entry& entry);
     void list(Object* component, Entry& entry);
     Body* keep(Object* component, Entry&& entry);
     void report(World& world, Object* component, const Touch& touch);
-    void touch(Entry& entry, std::vector<Vec3>& arms);
+    void touch(Member& member);
+    void look(Member& member, float h);
+    void near_props(World& world, float dt);
+    void join(World& world, Object* component, Entry& entry);
+    void gather(World& world, Object* component, Entry& entry, float dt);
+    void meet(Member& one, Member& other, float h);
+    static void pass(Pair& pair);
+    void step_group(float h);
     std::unordered_map<Object*, Entry> bodies_;
-    std::vector<Body::Plane> planes_;
     std::vector<Object*> awake_, order_;
-    std::vector<Touch> touches_;
-    size_t rays_ = 0;
+    std::vector<std::unique_ptr<Member>> group_;  // the first `members_`; the rest are kept for later ticks
+    size_t members_ = 0;
+    std::vector<Pair> pairs_;
+    size_t rays_ = 0, pair_tests_ = 0;
+    uint32_t tick_ = 0;
     uint32_t made_ = 0;
     bool driven_ = false;  // a field pushed something in the last tick
 };
