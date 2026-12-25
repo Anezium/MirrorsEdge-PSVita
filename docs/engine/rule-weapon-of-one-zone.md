@@ -31,6 +31,13 @@ Three separate faults hid the Remington 870:
   its export number, not by its object: the object goes away with its level, and another one can take its address.
 - A visible weapon with no cooked mesh gives one `SP01 cast not drawn: ...: no cooked weapon` line.
 - `me_cook_characters --bots` writes the shotgun with the two bodies of the same zone.
+- For chapter 2 (Stormdrain) the same step knows two more templates: `AITemplate_SniperCop` (body `cop-gunner.vsk`, the
+  name the renderer already looks for, and the Barrett M95) and `AITemplate_Assault_MP5K` (the body of the other assault
+  officers, and the MP5K). A template it does not know still stops the cook.
+- Asset names are compared without case. The sniper template says `SK_TKY_Cop_Swat_Sniper`, the package
+  `SK_TKY_Cop_SWAT_Sniper`: with an exact comparison the body was missing.
+- The lens of the M95 has no picture, only a reflection times 0.1. `me_scope_lens_map` writes one dark colour for it, the
+  mean of that formula over the directions it can reflect.
 
 ## Why it is safe
 An import that was resolved at boot takes the same path as before. A level kept in memory from the zone before is not
@@ -56,6 +63,10 @@ port takes it at the same tick.
 - `flight.route` with streamed levels (1,024 units a slice, be098cbb): the shotgun is drawn on its 509 frames, and no
   visible character is missing.
 - `me_flight_weapon_without_a_cooked_mesh_is_reported` expects the line for the FN Minimi.
+
+- Chapter 2, 2026-12-25: 4 enemy bodies and 5 weapons come out of its 11 zones. The M95 has 5,889 vertices and the MP5K
+  4,640, less than the rifle (6,425), so the weapon rows do not grow. The Edge and Flight files made by this tool and by
+  the one before are the same bytes. Nobody has seen the sniper on the console yet.
 
 ## Limits and reuse
 With streaming, the shotgun is in memory in every zone: 148 KB of vertices with its lighter mesh, 23 KB of indices and
