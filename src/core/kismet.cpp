@@ -45,6 +45,8 @@
 #include "ue_math.h"
 
 namespace amr {
+
+bool kismet_queue_slow = std::getenv("ME_KISMET_QUEUE_SLOW") != nullptr;
 namespace {
 
 Property* prop_of(Struct* s, const char* name) {
@@ -3374,7 +3376,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                 const bool block = collision == 2 || collision == 3 || collision == 6 ||
                                    collision == 8;
                 world_.set_bool(t, "bCollideActors", collision != 1);
-                kset_bool(t, KbBlockActors, block);
+                world_.set_bool(t, "bBlockActors", block);
                 // AActor::SetCollisionFromCollisionType changes the brush
                 // primitive as well as the owning actor.
                 if (Object* brush = kobject(t, KBrushComponent)) {
@@ -3389,7 +3391,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                 }
             } else {
                 world_.set_bool(t, "bCollideActors", kbool(op, KbCollideActors));
-                kset_bool(t, KbBlockActors, kbool(op, KbBlockActors));
+                world_.set_bool(t, "bBlockActors", kbool(op, KbBlockActors));
                 kset_bool(t, KbIgnoreEncroachers, kbool(op, KbIgnoreEncroachers));
             }
             if (trace_on_)
@@ -4371,6 +4373,59 @@ void Kismet::expire_delays(float dt) {
     }
 }
 
+namespace {
+// ME_CHECK_KISMET_QUEUE: look again at what the queue passes over.
+struct QueueCheck {
+#if ME_HOST_CHECKS
+    unsigned long long lists = 0, waits = 0, absent = 0, passed = 0, left = 0, ends = 0, other = 0, changed = 0;
+    bool on = std::getenv("ME_CHECK_KISMET_QUEUE") != nullptr;
+    ~QueueCheck() {
+        if (on) std::fprintf(stderr, "ME_CHECK_KISMET_QUEUE lists=%llu actions=%llu absent=%llu outputs passed=%llu with an impulse=%llu, "
+                             "queues left=%llu other=%llu, as many but not the same=%llu\n",
+                             lists, waits, absent, passed, left, ends, other, changed);
+    }
+#endif
+    template <class List, class Chain>
+    void all_wait(const List& list, const Chain& chain) {
+#if ME_HOST_CHECKS
+        if (!on) return;
+        ++lists;
+        for (const auto& a : list) {
+            ++waits;
+            absent += std::none_of(chain.begin(), chain.end(), [&](const auto& q) { return q.op == a.op; });
+        }
+#else
+        (void)list, (void)chain;
+#endif
+    }
+    // What waits for the next tick: each kept action that still runs, the first one on top.
+    template <class List, class Chain>
+    void left_waiting(const std::vector<Object*>& kept, const List* list, const Chain& chain) {
+#if ME_HOST_CHECKS
+        if (!on || !list || chain.size() > kept.size()) return;
+        std::vector<Object*> want;
+        for (size_t i = kept.size(); i-- > 0;)
+            if (kept[i]->props && std::any_of(list->begin(), list->end(), [&](const auto& a) { return a.op == kept[i]; })) want.push_back(kept[i]);
+        ++ends;
+        changed += list->size() == kept.size() && !std::equal(kept.begin(), kept.end(), list->begin(), [](Object* o, const auto& a) { return a.op == o; });
+        other += !std::equal(want.begin(), want.end(), chain.begin(), chain.end(), [](Object* o, const auto& q) { return q.op == o; });
+#else
+        (void)kept, (void)list, (void)chain;
+#endif
+    }
+    void taken(Object* op, Property* links, int32_t stride, Property* impulse) {
+#if ME_HOST_CHECKS
+        if (!on || stride <= 0) return;
+        const auto* arr = reinterpret_cast<const ScriptArray*>(op->props + links->offset);
+        for (int32_t i = 0; arr->data && i < arr->num; ++i, ++passed)
+            left += bool_at(impulse, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(stride));
+#else
+        (void)op, (void)links, (void)stride, (void)impulse;
+#endif
+    }
+} queue_check;
+}  // namespace
+
 void Kismet::tick_chains(float dt) {
     expire_delays(dt);
     rebuild_schedule();
@@ -4385,24 +4440,62 @@ void Kismet::tick_chains(float dt) {
         if (work.active) {
             auto& list = *work.active;
             list.erase(std::remove_if(list.begin(), list.end(), [](const ActiveOp& a) { return !a.op; }), list.end());
-            for (size_t i = list.size(); i-- > 0;) queue_op(work.seq, list[i].op, -1, true);
+            if (kismet_queue_slow || !all_wait(list, chain))
+                for (size_t i = list.size(); i-- > 0;) queue_op(work.seq, list[i].op, -1, true);
+            else queue_check.all_wait(list, chain);
         }
         run_chain(work.seq, chain, dt);
     }
 }
 
+// True when each running action waits in the queue already, in the order that run_chain leaves. False says nothing.
+bool Kismet::all_wait(const std::vector<ActiveOp>& list, const std::vector<Queued>& chain) {
+    size_t at = 0;
+    for (size_t i = list.size(); i-- > 0; ++at) {
+        while (at < chain.size() && chain[at].op != list[i].op) ++at;
+        if (at == chain.size()) return false;
+    }
+    return true;
+}
+
+// The list of a sequence stays where it is as long as its queue does, so a step looks it up once.
+Kismet::ActiveOp* Kismet::running(Object* seq, Object* op, std::vector<ActiveOp>*& list) {
+    if (kismet_queue_slow) return running(seq, op);
+    if (!list) {
+        const auto it = active_ops_.find(seq);
+        if (it == active_ops_.end()) return nullptr;
+        list = &it->second;
+    }
+    if (!list->empty() && list->back().op == op) return &list->back();
+    for (auto& a : *list)
+        if (a.op == op) return &a;
+    return nullptr;
+}
+
 void Kismet::run_chain(Object* seq, std::vector<Queued>& chain, float dt) {
     // 00e11ae0: what still runs is kept once, at the place of its first step, and waits on top for the next tick.
     std::vector<Object*> kept;
+    if (!kismet_queue_slow) kept.swap(kept_);
+    std::vector<ActiveOp>* list = nullptr;
     for (int steps = 0; !chain.empty() && steps < 999; ++steps) {
         const Queued next = chain.back();
         chain.pop_back();
-        run_queued(seq, next, dt);
-        if (running(seq, next.op) && std::find(kept.begin(), kept.end(), next.op) == kept.end())
+        run_queued(seq, next, dt, list);
+        if (running(seq, next.op, list) && std::find(kept.begin(), kept.end(), next.op) == kept.end())
             kept.push_back(next.op);
     }
-    for (size_t i = kept.size(); i-- > 0;)
-        if (running(seq, kept[i])) queue_op(seq, kept[i], -1, true);
+    // Most often each one ran once and all of them still run.
+    bool as_is = !kismet_queue_slow && chain.empty() && list && list->size() == kept.size();
+    for (size_t i = 0; as_is && i < kept.size(); ++i) as_is = (*list)[i].op == kept[i] && kept[i]->props;
+    if (as_is)
+        for (size_t i = kept.size(); i-- > 0;) chain.push_back({kept[i], 0});
+    else
+        for (size_t i = kept.size(); i-- > 0;)
+            if (running(seq, kept[i], list)) queue_op(seq, kept[i], -1, true);
+    if (kismet_queue_slow) return;
+    queue_check.left_waiting(kept, list, chain);
+    kept.clear();
+    kept.swap(kept_);
 }
 
 void Kismet::give_impulses(Object* op, uint64_t inputs) {
@@ -4429,7 +4522,7 @@ void Kismet::give_impulses(Object* op, uint64_t inputs) {
     clear();
 }
 
-void Kismet::run_queued(Object* seq, const Queued& next, float dt) {
+void Kismet::run_queued(Object* seq, const Queued& next, float dt, std::vector<ActiveOp>*& running_list) {
     Object* op = next.op;
     if (!op->props) return;
     struct Executing {
@@ -4440,11 +4533,11 @@ void Kismet::run_queued(Object* seq, const Queued& next, float dt) {
     executing_ = op;
     populate_variables(op);  // 0x00e11d12: in every step, before the activation and the update, also of an action that runs
     if (next.inputs) give_impulses(op, next.inputs);
-    if (auto* a = running(seq, op)) {
+    if (auto* a = running(seq, op, running_list)) {
         bool produced = false;
         const bool ended = step_active(*a, dt, &produced);
         // The kept ones stay in the order they ran in.
-        auto& list = active_list(seq);
+        auto& list = running_list ? *running_list : active_list(seq);
         for (size_t i = 0; i < list.size(); ++i) {
             if (list[i].op != op) continue;
             const ActiveOp kept = list[i];
@@ -4455,7 +4548,16 @@ void Kismet::run_queued(Object* seq, const Queued& next, float dt) {
     }
     if (!running(seq, op)) return_variables(op);  // 0x00e11e0c
     Property* links = kprop(op, KOutputLinks);
-    const int32_t stride = links && links->pk == PropKind::Array ? stride_of(links) : 0;
+    int32_t stride = links && links->pk == PropKind::Array ? stride_of(links) : 0;
+    if (running_list && !running_list->empty() && running_list->back().op == op) {
+        ActiveOp& a = running_list->back();
+        const uint64_t script = vm_.output_links_epoch();
+        if (a.taken_native == output_epoch_ && a.taken_script == script) {
+            queue_check.taken(op, links, stride, n_.ol_impulse);
+            stride = 0;
+        }
+        a.taken_native = output_epoch_, a.taken_script = script;
+    }
     if (stride > 0) {
         std::vector<std::pair<Object*, int>> follow;
         take_outputs(op, links->offset, stride, [&](Object* to, int input) { follow.push_back({to, input}); });

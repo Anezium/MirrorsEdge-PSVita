@@ -35,6 +35,7 @@
 
 #include "anim.h"
 #include "anim_sampling.h"
+#include "field_row.h"
 #include "detmath.h"
 #include "linker.h"
 #include "mesh.h"
@@ -1164,12 +1165,16 @@ struct AnimTreeRuntime::Impl {
     std::vector<BoneXform> query_pose;
     Object* tree_root = nullptr;
     MeshEntry* mesh_entry = nullptr;
+    // The bones that find_bone_index() looked for in this mesh, -1 for one that it does not have.
+    mutable std::vector<std::pair<Name, int>> asked_bones;
     MeshEntry* alternate_reference = nullptr;
     Quat mesh_to_comp{0, 0, 0, 1};
     Quat comp_to_mesh{0, 0, 0, 1};
     const SkelMesh& reference_mesh() const { return (alternate_reference ? alternate_reference : mesh_entry)->mesh; }
     const BoneXform& reference(size_t index) const { return reference_mesh().bones[index].ref; }
     std::vector<Object*> nodes;
+    mutable std::vector<Object*> slot_nodes;
+    mutable bool slots_listed = false;
     std::vector<Object*> cooked_bound_nodes;
     bool cooked_component_owner = false;
     bool td_player = false;
@@ -1664,6 +1669,7 @@ Object* node_object(const AnimTreeRuntime::Impl* im, int index) {
 void resize_node_tables(AnimTreeRuntime::Impl* im) {
     PlanReader::settle_all();
     const size_t count = im->nodes.size();
+    im->slots_listed = false;
     im->node_indices.clear();
     im->node_indices.reserve(count * 2 + 1);
     for (size_t i = 0; i < count; ++i) im->node_indices.emplace(im->nodes[i], int(i));
@@ -1774,6 +1780,21 @@ AnimTreeRuntime::~AnimTreeRuntime() {
 Object* AnimTreeRuntime::component() const { return impl_->component; }
 Object* AnimTreeRuntime::owner() const { return impl_->owner; }
 const std::vector<Object*>& AnimTreeRuntime::nodes() const { return impl_->nodes; }
+const std::vector<Object*>& AnimTreeRuntime::slot_nodes() const {
+    auto& slots = impl_->slot_nodes;
+    const auto list = [&](std::vector<Object*>& out) {
+        out.clear();
+        for (Object* node : impl_->nodes)
+            if (apt::is_a(node, "AnimNodeSlot")) out.push_back(node);
+    };
+    if (!impl_->slots_listed) list(slots), impl_->slots_listed = true;
+#if ME_HOST_CHECKS
+    static const bool check = std::getenv("ME_CHECK_FIELD_ROWS") != nullptr;
+    std::vector<Object*> again;
+    if (check && (list(again), again != slots)) throw std::logic_error("other slots of an animation tree");
+#endif
+    return slots;
+}
 
 namespace {
 
@@ -2308,6 +2329,7 @@ bool bind_skeleton(AnimTreeRuntime::Impl* im, Object* mesh) {
     im->bind_reach = im->sampled_reach = -1.f;
     im->ball_bodies = 0;
     im->mesh_entry = nullptr;
+    im->asked_bones.clear();
     im->alternate_reference = nullptr;
     if (!im->mesh_object) return false;
     if (!ensure_mesh(*im->anim_cache, im->mesh_object, &im->mesh_entry)) {
@@ -7394,8 +7416,24 @@ bool AnimTreeRuntime::find_bone_index(Name bone_name, int* index) const {
     if (!init_runtime(impl_)) {
         if (!impl_->mesh_entry || !impl_->mesh_entry->ok || impl_->tree_root) return false;
     }
-    return impl_->mesh_entry && impl_->mesh_entry->ok &&
-           find_bone(impl_->mesh_entry->mesh, bone_name, index);
+    if (!impl_->mesh_entry || !impl_->mesh_entry->ok) return false;
+    if (head_focus_bind_slow) return find_bone(impl_->mesh_entry->mesh, bone_name, index);
+    auto& asked = impl_->asked_bones;
+    auto known = std::find_if(asked.begin(), asked.end(), [&](const auto& bone) { return bone.first == bone_name; });
+    if (known == asked.end()) {
+        int found = -1;
+        if (!find_bone(impl_->mesh_entry->mesh, bone_name, &found)) found = -1;
+        known = asked.insert(asked.end(), {bone_name, found});
+    }
+#if ME_HOST_CHECKS
+    static const bool check = std::getenv("ME_CHECK_FIELD_ROWS") != nullptr;
+    int again = -1;
+    if (check && (find_bone(impl_->mesh_entry->mesh, bone_name, &again) ? again : -1) != known->second)
+        throw std::logic_error("another bone for " + names().str(bone_name));
+#endif
+    if (known->second < 0) return false;
+    *index = known->second;
+    return true;
 }
 
 // USkeletalMeshComponent::GetBoneMatrix (PC 0x00d19c70): supports ParentAnimComponent

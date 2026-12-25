@@ -5,6 +5,7 @@
 #include "actor_collision.h"
 #include "crowd.h"
 #include "departures.h"
+#include "host_checks.h"
 #include "linker.h"
 #include "movement.h"
 #include "me_trace.h"
@@ -17,11 +18,17 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <cstdint>
 #include <unordered_map>
 
 namespace amr {
+bool walk_contact_off = std::getenv("ME_WALK_CONTACT_OFF") != nullptr;
+bool walk_twice_slow = std::getenv("ME_WALK_TWICE_SLOW") != nullptr;
+uint64_t walk_sweeps_kept = 0;
+
 namespace {
 void enter_octree(World& w, NavOctree& tree);
 
@@ -578,14 +585,73 @@ bool me_place_taken(World& w, Object* controller, Vec3 place) {
 
 namespace {
 
-// ATdBotPawn::vf_3AC (01232D60). One move of the test: to the end, or to the contact. The contact is the one a component of
-// the PC reports, a little before the surface: from the exact one, the next move would begin inside the hull under his feet.
+constexpr uint32_t kWalkFlags = 0x1020de;
+
+// ATdBotPawn::vf_3AC (01232D60). One move of the test: to the end, or to the contact as the component gives it, a little
+// before the surface (00DBB52B). He then stands over the floor and the next stride is free.
 bool probe_step(World& w, Object* pawn, Vec3& pos, Vec3 to, Vec3 size, SweepHit& hit, uint64_t batch, me_trace::WalkBlockers* blockers) {
-    const bool blocked = me_trace::movement_hit(w, pawn, pos, to, size, 0x1020de, hit, true, true, SweepContact::Any, batch,
-                                                blockers, batch && !probe_batch_slow);
+    const bool blocked = me_trace::movement_hit(w, pawn, pos, to, size, kWalkFlags, hit, !walk_contact_off, !walk_contact_off,
+                                                SweepContact::Any, batch, blockers, batch && !probe_batch_slow);
     pos = blocked ? hit.location : to;
     return blocked;
 }
+
+// The sweeps of the last walk. A script that chooses a goal asks ActorReachable twice within a few hundred steps, and the PC
+// walks twice. A sweep is taken from here when it goes from the same place to the same place and nothing that it meets can
+// have changed: see world_touches. The arrival test between the sweeps always runs.
+class LastWalk {
+    struct Sweep { Vec3 from, to; SweepHit hit; bool blocked; };
+    struct Key {
+        const World* world = nullptr;
+        const Object* pawn = nullptr;
+        const void* level = nullptr;
+        uint64_t mark = 0, touches = 0, actors = 0;
+        int frame = 0;
+        Vec3 size, place;
+        bool alive = false;
+        uint8_t state = 0;
+        bool operator==(const Key& o) const {
+            return world == o.world && pawn == o.pawn && level == o.level && mark == o.mark && touches == o.touches &&
+                   actors == o.actors && frame == o.frame && !std::memcmp(&size, &o.size, sizeof size) &&
+                   !std::memcmp(&place, &o.place, sizeof place) && alive == o.alive && state == o.state;
+        }
+    } key_;
+    me_trace::WalkBlockers blockers_;
+    std::vector<Sweep> sweeps_;
+
+public:
+    // The list of the actors in the way is read again for each walk: their places need no report.
+    void open(World& w, Object* pawn, Vec3 size) {
+        Key key{&w, pawn, collision_world(), mover_mark, world_touches, w.actor_list_revision(), w.frame(), size,
+                w.get_vec(pawn, "Location"), apt::property(pawn, "Health").as<int32_t>(PropKind::Int) > 0, w.get_byte(pawn, "MovementState")};
+        me_trace::WalkBlockers now;
+        now.read(w, pawn, me_trace::movement_policy(pawn, kWalkFlags));
+        if (!key.mark || !(key == key_) || !now.same(blockers_)) sweeps_.clear();
+        key_ = key;
+        blockers_ = std::move(now);
+    }
+    // The sweep number `n` of this walk, if the last one made it too. From the first other one on the rest is forgotten.
+    const Sweep* find(size_t n, Vec3 from, Vec3 to) {
+        if (n < sweeps_.size() && !std::memcmp(&from, &sweeps_[n].from, sizeof from) && !std::memcmp(&to, &sweeps_[n].to, sizeof to))
+            return &sweeps_[n];
+        if (n < sweeps_.size()) sweeps_.resize(n);
+        return nullptr;
+    }
+    void keep(Vec3 from, Vec3 to, const SweepHit& hit, bool blocked) { sweeps_.push_back({from, to, hit, blocked}); }
+    me_trace::WalkBlockers& blockers() { return blockers_; }
+} g_last_walk;
+
+#if ME_HOST_CHECKS
+// ME_CHECK_WALK_TWICE: make each kept sweep again.
+struct WalkTwiceCheck {
+    const bool on = std::getenv("ME_CHECK_WALK_TWICE") != nullptr;
+    uint64_t walks = 0, sweeps = 0, kept = 0, other = 0;
+    ~WalkTwiceCheck() {
+        if (on) std::fprintf(stderr, "ME_CHECK_WALK_TWICE walks=%llu sweeps=%llu kept=%llu other=%llu\n", (unsigned long long)walks,
+                             (unsigned long long)sweeps, (unsigned long long)kept, (unsigned long long)other);
+    }
+} walk_twice_check;
+#endif
 
 // APawn::walkReachable (00F38370) and walkMove (00F33350). Every sweep moves a temporary position: a path query must not
 // move the pawn, change Base, or fire Touch. Not here: water, ladders, places that hurt and jumps, which no policeman has.
@@ -597,12 +663,36 @@ class ReachWalk {
     const float step, floor_z;
     SweepHit hit;
     // No script or motion between these probes. A later call gets a new batch.
-    me_trace::WalkBlockers blockers;
+    me_trace::WalkBlockers own;
+    const bool twice = !walk_twice_slow && !me_path_slow;
+    size_t count = 0;
     const uint64_t batch = me_path_slow ? 0 : collision_world()->next_sweep_batch();
 
     bool sweep(Vec3 by) {
-        const bool blocked = probe_step(w, pawn, pos, along(pos, by, 1.f), size, hit, batch, me_path_slow ? nullptr : &blockers);
+        const Vec3 from = pos, to = along(pos, by, 1.f);
+        const auto* kept = twice ? g_last_walk.find(count++, from, to) : nullptr;
+#if ME_HOST_CHECKS
+        walk_twice_check.sweeps += walk_twice_check.on;
+        if (kept && walk_twice_check.on) {
+            Vec3 at = from;
+            SweepHit now = hit;
+            const bool met = probe_step(w, pawn, at, to, size, now, batch, &g_last_walk.blockers());
+            ++walk_twice_check.kept;
+            walk_twice_check.other += met != kept->blocked || (met && (now.time != kept->hit.time || now.actor != kept->hit.actor ||
+                std::memcmp(&now.location, &kept->hit.location, sizeof now.location) ||
+                std::memcmp(&now.normal, &kept->hit.normal, sizeof now.normal)));
+        }
+#endif
+        if (kept) {
+            ++walk_sweeps_kept;
+            hit = kept->hit;
+            pos = kept->blocked ? hit.location : to;
+            return kept->blocked;
+        }
+        const bool blocked = probe_step(w, pawn, pos, to, size, hit, batch,
+                                        me_path_slow ? nullptr : twice ? &g_last_walk.blockers() : &own);
         if (!blocked) hit.time = 1.f;
+        if (twice) g_last_walk.keep(from, to, hit, blocked);
         return blocked;
     }
     bool stands() const { return hit.time < 1.f && !(hit.normal.z < floor_z); }
@@ -644,6 +734,10 @@ public:
         perf::FrameTimer timer(&perf::FrameTimers::walk);
         perf::Zone zone(perf::kReachWalk);
         if (size.x <= 0.f || size.z <= 0.f || step <= 0.f) return false;
+        if (twice) g_last_walk.open(w, pawn, size);
+#if ME_HOST_CHECKS
+        walk_twice_check.walks += walk_twice_check.on;
+#endif
         sweep({0.f, 0.f, -(.5f * size.z + step + 4.f)});
         float stride = size.x;
         for (int left = 100; left >= -1; --left) {
@@ -651,8 +745,10 @@ public:
             const Vec3 from = pos;
             const float x = point.x - pos.x, y = point.y - pos.y, xy = x*x + y*y;
             const bool last = stride * stride > xy;
-            const float t = last ? 1.f : stride / std::sqrt(xy);
-            const auto result = move({x * t, y * t, 0.f}, last ? 8.2f : 4.1f);
+            Vec3 way{x, y, 0.f};
+            if (!last && walk_contact_off) way = along({}, way, stride / std::sqrt(xy));
+            else if (!last) way = along({}, me_normal(way, xy), stride);  // 00F386D6: the unit way first
+            const auto result = move(way, last ? 8.2f : 4.1f);
             if (result == Move::Fell && stride > step) {
                 pos = from;
                 stride = step;

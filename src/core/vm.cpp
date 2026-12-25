@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <unordered_set>
 #include <cstdlib>
 #include <cstring>
 #include <string_view>
@@ -174,6 +175,21 @@ bool Vm::register_native(const std::string& path, NativeFn fn) {
     return bind_native(path, fn, CoreOp::None, false);
 }
 
+uint64_t world_touches = 0;
+
+// What the script of a guard calls between two questions about the same goal. Each of these natives was read: it answers, or
+// it writes fields of the guard, of his controller or of his manager that no sweep reads. PushState runs script, which counts
+// for itself. Do not add a native here that moves an actor, spawns or destroys one, or switches its collision.
+static bool still_native(const std::string& path) {
+    static const std::unordered_set<std::string> still{
+        "Core.Object.PushState", "Core.Object.VSizeSq", "Engine.Controller.ActorReachable", "Engine.Controller.InLatentExecution",
+        "Engine.Pawn.ReachedDestination", "TdGame.TdAIController.ClosestFriend", "TdGame.TdAIController.SetMoveTarget",
+        "TdGame.TdAIManager.GetNumberOfFriendsWithinRadius2D", "TdGame.TdAIManager.SetLastSeenLocation",
+        "TdGame.TdBotPawn.GetCurrentPose", "TdGame.TdBotPawn.IsBusyCrouching", "TdGame.TdPathLimits.Contains",
+        "TdGame.TdPawn.IsInMove"};
+    return still.count(path) != 0;
+}
+
 bool Vm::bind_native(const std::string& path, NativeFn fn, CoreOp op, bool core_registration) {
     Object* o = lk_.find(path, "Function");
     if (!o || o->kind != ObjKind::Function) return false;
@@ -189,6 +205,7 @@ bool Vm::bind_native(const std::string& path, NativeFn fn, CoreOp op, bool core_
     by_func_[f] = fn;
     f->native_owner = this;
     f->native_fn = fn;
+    f->func_flags = still_native(path) ? f->func_flags | FUNC_Still : f->func_flags & ~FUNC_Still;
     if (f->inative && f->inative < by_index_.size()) {
         forget_decoded();  // an operator may no longer be the one of Core
         by_index_[f->inative] = fn;
@@ -878,6 +895,7 @@ void Vm::pop_state(Object* self, bool pop_all) {
 void Vm::process_state(Object* self, float dt) {
     StateFrame* frame = state_frame_of(self);
     if (!frame) return;
+    ++world_touches;
     StateFrame& sf = *frame;
     if (!sf.node || sf.code_offset < 0) return;
     perf::RootZone<perf::RootScript> root;
@@ -932,6 +950,7 @@ void Vm::call(Object* self, Function* fn, uint8_t* parms, bool native_buffer) {
     if (!fn) fail(nullptr, "call: null function");
     fold_steps();
     if (!retired_.empty() && depth_ == 0 && !state_frame_) free_retired();
+    if (depth_ == 0 && !state_frame_) ++world_touches;
 #ifdef AMR_FIGHT_DIAGNOSTICS
     if (!pc_script(fn)) {
         trace_lock_dispatch(world, self, fn);
@@ -1020,6 +1039,7 @@ void Vm::call_native(Frame& caller, Object* self, Function* fn, uint8_t* result)
         return answer_nothing(caller, self, fn, result);
     }
     ++stats_.native_calls;
+    if (!(fn->func_flags & FUNC_Still)) ++world_touches;
     if (perf::on) perf::bump(perf::kNativeCalls);
     // Natives read their parameters from the caller's code, evaluated in the
     // caller's context (caller.object); `self` is the object the call targets.

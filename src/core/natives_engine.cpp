@@ -1677,7 +1677,10 @@ void n_SetTranslation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     (void)r;
     if (self && self->props) {
         if (Property* p = class_prop(self, "Translation"))
-            if (p->pk == PropKind::Struct) std::memcpy(self->props + p->offset, &translation, sizeof translation);
+            if (p->pk == PropKind::Struct) {
+                std::memcpy(self->props + p->offset, &translation, sizeof translation);
+                W(vm, f).stored(self, p);
+            }
     }
     log_once(vm, "Engine.PrimitiveComponent.SetTranslation",
              "component transforms are not simulated; Translation is written");
@@ -1806,7 +1809,10 @@ void n_SetScale3D(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
     if (self && self->props) {
         if (Property* p = class_prop(self, "Scale3D"))
-            if (p->pk == PropKind::Struct) std::memcpy(self->props + p->offset, &scale, sizeof scale);
+            if (p->pk == PropKind::Struct) {
+                std::memcpy(self->props + p->offset, &scale, sizeof scale);
+                W(vm, f).stored(self, p);
+            }
     }
     log_once(vm, "Engine.PrimitiveComponent.SetScale3D",
              "component transforms are not simulated; Scale3D is written");

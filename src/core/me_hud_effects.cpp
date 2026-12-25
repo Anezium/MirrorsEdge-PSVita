@@ -4,6 +4,7 @@
 #include <cstring>
 #include <string>
 
+#include "field_row.h"
 #include "me_fade.h"
 #include "names.h"
 #include "props.h"
@@ -48,13 +49,66 @@ auto reader_of(World& w, Object* effect, const char* settings) {
         std::memcpy(out, at + f->offset, size_t(size));
     };
 }
-Settings settings_of(World& w, Object* effect, const Envelope& e) {
+// Where the four values lie in the objects of one class, found once.
+struct SettingsPlace {
+    const Class* cls = nullptr;
+    const char* settings = nullptr;
+    int32_t parameter = 0, in = 0, peak = 0, out = 0;
+};
+const SettingsPlace* settings_place(World& w, Object* effect, const Envelope& e) {
+    static std::array<SettingsPlace, 16> kept;
+    static size_t next = 0;
+    static uint64_t generation = 0;
+    if (world_ticks_slow) return nullptr;
+    if (generation != class_generation()) {
+        kept.fill({});
+        generation = class_generation();
+    }
+    for (const auto& place : kept)
+        if (place.cls == effect->cls && place.settings == e.settings) return &place;
+    auto* p = w.prop_of(effect, e.settings);
+    auto* type = p && p->pk == PropKind::Struct ? prop_struct_type(p) : nullptr;
+    SettingsPlace place{effect->cls, e.settings};
+    bool whole = type != nullptr;
+    const auto find = [&](const char* name, size_t size, int32_t& at) {
+        const auto* f = apt::find_property(type, name);
+        if (!f || f->size() != int(size)) whole = false;
+        else at = p->offset + f->offset;
+    };
+    find("ParameterName", sizeof(Name), place.parameter);
+    find("FadeInDuration", sizeof(float), place.in);
+    find("Duration", sizeof(float), place.peak);
+    find("FadeOutDuration", sizeof(float), place.out);
+    if (!whole) return nullptr;
+    auto& slot = kept[next++ % kept.size()];
+    slot = place;
+    return &slot;
+}
+Settings settings_by_name(World& w, Object* effect, const Envelope& e) {
     const auto read = reader_of(w, effect, e.settings);
     Settings s;
     read("ParameterName", &s.parameter, sizeof s.parameter);
     read("FadeInDuration", &s.in, sizeof s.in);
     read("Duration", &s.peak, sizeof s.peak);
     read("FadeOutDuration", &s.out, sizeof s.out);
+    return s;
+}
+Settings settings_of(World& w, Object* effect, const Envelope& e) {
+    const auto* place = settings_place(w, effect, e);
+    if (!place) return settings_by_name(w, effect, e);
+    Settings s;
+    std::memcpy(&s.parameter, effect->props + place->parameter, sizeof s.parameter);
+    std::memcpy(&s.in, effect->props + place->in, sizeof s.in);
+    std::memcpy(&s.peak, effect->props + place->peak, sizeof s.peak);
+    std::memcpy(&s.out, effect->props + place->out, sizeof s.out);
+#if ME_HOST_CHECKS
+    static const bool check = std::getenv("ME_CHECK_FIELD_ROWS") != nullptr;
+    if (check) {
+        const auto named = settings_by_name(w, effect, e);
+        if (s.parameter != named.parameter || std::memcmp(&s.in, &named.in, 4) || std::memcmp(&s.peak, &named.peak, 4) || std::memcmp(&s.out, &named.out, 4))
+            throw std::logic_error(std::string("other HUD effect settings: ") + e.settings);
+    }
+#endif
     return s;
 }
 
@@ -434,11 +488,87 @@ void step_slow_time(World& w, Object* manager, float dt) {
 }
 }  // namespace
 
+namespace {
+struct ManagerFields {
+    enum { Spazz, DeathOn, Death, SaturationOn, Saturation, Pawn, HitOn, BlurOn, Effects, ParticlesOn, HealthOn, Health, HealthInstance, SlowOn,
+           Slow, SlowNow, Lens, BlurIn, BlurInAll, BlurHold, BlurOut, BlurOutAll, Count };
+};
+struct EffectFields {
+    enum { Active, Enabled, Count };
+};
+
+// The same tick with the places of the fields. A part with something to do goes on by name. False: nothing was done.
+bool step_bound(World& w, Object* manager, float dt, float real) {
+    using M = ManagerFields;
+    static FieldRows<M::Count> manager_rows{{{{"SpazzElapse", PropKind::Float}, {"bEnableDeathEffect", PropKind::Bool},
+        {"DeathEffect", PropKind::Object}, {"bEnableSaturationEffect", PropKind::Bool}, {"SaturationEffect", PropKind::Object},
+        {"ThePlayerPawn", PropKind::Object}, {"bEnableHitEffect", PropKind::Bool}, {"bEnableHitEffectBlur", PropKind::Bool},
+        {"HudImpactEffects", PropKind::Array}, {"bEnableHitEffectPP", PropKind::Bool}, {"bEnableHealthEffect", PropKind::Bool},
+        {"HealthEffect", PropKind::Object}, {"HealthEffectMaterialInstance", PropKind::Object},
+        {"bEnableReactionTimeEffect", PropKind::Bool}, {"ReactionTimeEffect", PropKind::Object},
+        {"bReactionTimeActivated", PropKind::Bool}, {"DOFAndBloomPP", PropKind::Object}, {"HitEffectBlurFadeInTimer", PropKind::Float},
+        {"HitEffectBlurFadeInDuration", PropKind::Float}, {"HitEffectBlurTimer", PropKind::Float},
+        {"HitEffectBlurFadeOutTimer", PropKind::Float}, {"HitEffectBlurFadeOutDuration", PropKind::Float}}}};
+    static FieldRows<EffectFields::Count> effect_rows{{{{"bIsActive", PropKind::Bool}, {"bEnablePPEffect", PropKind::Bool}}}};
+    static FieldRows<1> picture_rows{{{{"bShowInGame", PropKind::Bool}}}};
+    static FieldRows<1> shown_rows{{{{"Effect", PropKind::Object}}}};
+    static FieldRows<1> pawn_rows{{{{"Health", PropKind::Int}}}};
+    const auto* at = manager_rows.of(w, manager, world_ticks_slow);
+    if (!at) return false;
+    const auto on = [&](int field) { return at[field].flag(manager); };
+    const auto runs = [&](Object* effect) {
+        const auto* flags = effect_rows.of(w, effect, world_ticks_slow);
+        return flags ? flags[EffectFields::Active].flag(effect) && flags[EffectFields::Enabled].flag(effect)
+                     : w.get_bool(effect, "bIsActive") && w.get_bool(effect, "bEnablePPEffect");
+    };
+    const auto seen = [&](Object* picture) {
+        const auto* flag = picture_rows.of(w, picture, world_ticks_slow);
+        return flag ? flag->flag(picture) : shown(w, picture);
+    };
+    const float wait = at[M::Spazz].number(manager) - dt;
+    at[M::Spazz].set(w, manager, wait >= 0.f ? wait : 0.f);
+    if (on(M::DeathOn) && seen(at[M::Death].link(manager))) step_death(w, manager, dt);
+    auto* saturation = at[M::Saturation].link(manager);
+    if (saturation && on(M::SaturationOn) && runs(saturation)) me_step_saturation_effect(w, saturation, real);
+    auto* pawn = at[M::Pawn].link(manager);
+    if (!pawn) return true;
+    if (on(M::HitOn)) {
+        if (on(M::BlurOn) && at[M::Lens].link(manager)) {
+            const auto running = [&](int left, int all) { return at[left].number(manager) > 0.f && at[all].number(manager) > 0.f; };
+            if (running(M::BlurIn, M::BlurInAll) || at[M::BlurHold].number(manager) > 0.f || running(M::BlurOut, M::BlurOutAll))
+                step_blur(w, manager, dt);
+        }
+        if (on(M::ParticlesOn)) {
+            const auto effects = at[M::Effects].read<ScriptArray>(manager);
+            for (int i = 0; effects.data && i < effects.num; ++i)
+                if (auto* effect = static_cast<Object* const*>(effects.data)[i]; effect && runs(effect))
+                    me_step_hud_effect(w, effect, dt);
+        }
+    }
+    if (on(M::HealthOn)) {
+        auto* effect = at[M::Health].link(manager);
+        const auto* health = pawn_rows.of(w, pawn, world_ticks_slow);
+        const auto* picture = picture_rows.of(w, effect, world_ticks_slow);
+        // Unhurt, the picture is only kept away.
+        if (health && picture && at[M::HealthInstance].link(manager) && health->read<int32_t>(pawn) >= 100) picture->set_flag(w, effect, false);
+        else step_health(w, manager, dt);
+    }
+    if (on(M::SlowOn)) {
+        auto* effect = at[M::Slow].link(manager);
+        const auto* flags = effect_rows.of(w, effect, world_ticks_slow);
+        const auto* picture = shown_rows.of(w, effect, world_ticks_slow);
+        const bool rests = flags && picture && !on(M::SlowNow) && !flags[EffectFields::Active].flag(effect) && !seen(picture->link(effect));
+        if (!rests) step_slow_time(w, manager, dt);
+    }
+    return true;
+}
+}  // namespace
+
 // The tick of the manager, 0x01265490 with 0x01262030. An effect that the chain does not hold is off. Not here:
 // 0x01262260, which places the sparks of a hit in front of the camera; ours makes no such sparks yet.
 void me_step_hud_effects(World& w, Object* hud, float dt, float real) {
     auto* manager = w.get_object(hud, "EffectManager");
-    if (!manager) return;
+    if (!manager || step_bound(w, manager, dt, real)) return;
     const auto on = [&](const char* name) { return w.get_bool(manager, name); };
     const auto runs = [&](Object* effect) { return w.get_bool(effect, "bIsActive") && w.get_bool(effect, "bEnablePPEffect"); };
     const float wait = w.get_float(manager, "SpazzElapse") - dt;

@@ -1296,6 +1296,25 @@ static bool watched_field(const Struct& owner, const std::string& name) {
            owner.path() == "Engine.Actor";
 }
 
+// The fields CollisionGeometry::live_instance() reads. A script that stores into
+// one part of such a field only names the part, so the parts count as well.
+static bool pose_field(const Struct& owner, const std::string& name) {
+    if (owner.kind == ObjKind::ScriptStruct) {
+        const std::string path = owner.path();
+        return path == "Core.Object.Vector" || path == "Core.Object.Rotator";
+    }
+    static const std::unordered_set<std::string> actor{"Location", "Rotation", "DrawScale", "DrawScale3D", "PrePivot"};
+    static const std::unordered_set<std::string> component{"Translation", "Rotation", "Scale", "Scale3D",
+        "AbsoluteTranslation", "AbsoluteRotation", "AbsoluteScale"};
+    return (actor.count(name) && owner.path() == "Engine.Actor") ||
+           (component.count(name) && owner.path() == "Engine.PrimitiveComponent");
+}
+
+// With bWorldGeometry, the fields by which a projectile finds an actor who is not a pawn.
+static bool aim_field(const Struct& owner, const std::string& name) {
+    return (name == "bBlockActors" || name == "bProjTarget") && owner.path() == "Engine.Actor";
+}
+
 bool Linker::link_struct(Struct* s, int depth) {
     if (s->linked) return true;
     if (depth > 64) { error(s->path() + ": layout recursion"); return false; }
@@ -1327,7 +1346,9 @@ bool Linker::link_struct(Struct* s, int depth) {
             align = std::max(align, ea);
         }
         pr->header = HeaderProperty::None;
-        pr->watched = s->kind == ObjKind::Class && watched_field(*s, names().str(pr->name));
+        pr->poses = (s->kind == ObjKind::Class || s->kind == ObjKind::ScriptStruct) && pose_field(*s, names().str(pr->name));
+        pr->aims = s->kind == ObjKind::Class && aim_field(*s, names().str(pr->name));
+        pr->watched = pr->poses || pr->aims || (s->kind == ObjKind::Class && watched_field(*s, names().str(pr->name)));
         const bool pc_object = pr->pk == PropKind::Object && pr->package && pr->package->summary().is_me();
         if ((pr->pk == PropKind::Class || pr->pk == PropKind::Name || pc_object) &&
             pr->outer && pr->outer->path() == "Core.Object") {

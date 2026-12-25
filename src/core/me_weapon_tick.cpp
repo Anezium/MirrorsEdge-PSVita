@@ -4,6 +4,7 @@
 #include <cstring>
 #include <vector>
 
+#include "field_row.h"
 #include "particle_source.h"
 #include "props.h"
 #include "world.h"
@@ -48,6 +49,10 @@ float me_weapon_red(World& w, Object* weapon) {
 }
 
 void me_tick_weapon(World& w, Object* weapon, float dt) {
+    // Most guns have no red to fade and no bullet on its way.
+    static FieldRows<2> rows{{{{"LOIDisplayEffectTime", PropKind::Float}, {"PendingImpacts", PropKind::Array}}}};
+    if (const auto* at = rows.of(w, weapon, world_ticks_slow))
+        if (!(at[0].number(weapon) > 0.f) && at[1].read<ScriptArray>(weapon).num <= 0) return;
     if (w.get_float(weapon, "LOIDisplayEffectTime") > 0.f) fade_red(w, weapon, dt);
     const auto* list = apt::find_property(weapon->cls, "PendingImpacts");
     const auto* row = prop_inner(list);

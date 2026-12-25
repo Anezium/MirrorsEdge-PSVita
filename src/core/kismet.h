@@ -20,6 +20,10 @@
 
 namespace amr {
 
+// The queue of the running actions is built again at each tick, as before. kismet_queue_slow.flag on the console,
+// ME_KISMET_QUEUE_SLOW on the host.
+extern bool kismet_queue_slow;
+
 class World;
 class Matinee;
 
@@ -311,6 +315,8 @@ private:
         bool move_signalled = false;
         bool grenade_targeted = false;
         bool sound_again = false;  // played again by this step, which takes no time from the new sound
+        // The writes of outputs that were done when the queue last took those of this action: none is left before the next write.
+        uint64_t taken_native = 0, taken_script = 0;
     };
 
     void tick_sequences(float dt);
@@ -336,7 +342,10 @@ private:
     void expire_delays(float dt);
     void tick_chains(float dt);
     void run_chain(Object* seq, std::vector<Queued>& chain, float dt);
-    void run_queued(Object* seq, const Queued& next, float dt);
+    void run_queued(Object* seq, const Queued& next, float dt, std::vector<ActiveOp>*& list);
+    static bool all_wait(const std::vector<ActiveOp>& list, const std::vector<Queued>& chain);
+    ActiveOp* running(Object* seq, Object* op, std::vector<ActiveOp>*& list);
+    std::vector<Object*> kept_;  // the storage of run_chain, empty outside it
     void give_impulses(Object* op, uint64_t inputs);
     bool queue_op(Object* seq, Object* op, int input, bool top);
     void queue_impulses();

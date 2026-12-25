@@ -9,10 +9,18 @@
 namespace amr {
 // Boot experiment. Keep the unbound search and independent mover sweeps.
 inline bool me_path_slow = false;
+// A/B control: the walk in thought of a policeman stops at the bare contact, as before docs/engine/rule-guard-walk-contact.md.
+// walk_contact_off.flag, ME_WALK_CONTACT_OFF
+extern bool walk_contact_off;
+// A/B control: a guard who asks the same walk twice in one condition sweeps it twice, see docs/engine/perf-walk-asked-twice.md.
+// walk_twice_slow.flag, ME_WALK_TWICE_SLOW
+extern bool walk_twice_slow;
+extern uint64_t walk_sweeps_kept;  // test hook: the sweeps that were not made a second time
 extern bool travel_slow;
 // Boot experiment. Test every field of a search on each access, look at every
 // mover on each of its rays and cast the ray of a way again.
 extern bool search_slow;
+extern bool sight_points_slow;
 // Trial of its cost. The node of a place is the nearest one in sight, as before the walks of the PC.
 extern bool node_walk_off;
 class World;
@@ -22,6 +30,9 @@ struct Object;
 struct Class;
 struct Vec3;
 struct RouteRays;
+
+// Is the world between two points, for the questions that asked for the nearest hit until 9f229c7f (sight_points_slow).
+bool me_world_between(Object* source, Vec3 from, Vec3 to, uint32_t flags);
 
 // Test hook: the paths that lead to another level's node, and how often their fields were searched by name.
 struct CrossingCount { uint64_t paths = 0, searches = 0; };

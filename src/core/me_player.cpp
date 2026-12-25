@@ -1,4 +1,5 @@
 // GOG 41238 player natives. The reflected host layouts are not the PC offsets.
+#include "field_row.h"
 #include "me_world.h"
 #include "me_ai.h"
 #include "me_cover.h"
@@ -9,6 +10,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
@@ -18,10 +21,12 @@
 #include "actor_collision.h"
 #include "animtree.h"
 #include "audio_runtime.h"
+#include "host_checks.h"
 #include "kismet.h"
 #include "linker.h"
 #include "matinee.h"
 #include "movement.h"
+#include "particle_source.h"
 #include "props.h"
 #include "ue_math.h"
 
@@ -30,10 +35,13 @@ void me_set_control_strength(World& w, Object* control, float strength, float bl
     // USkelControlBase::SetSkelControlStrength (PC 0x00d10650). A repeated request may only shorten a blend.
     strength = std::max(0.f, std::min(1.f, strength));
     blend = std::max(0.f, blend);
-    if (strength == w.get_float(control, "StrengthTarget") && blend >= w.get_float(control, "BlendTimeToGo")) return;
-    w.set_float(control, "StrengthTarget", strength);
-    w.set_float(control, "BlendTimeToGo", blend);
-    if (!blend) w.set_float(control, "ControlStrength", strength);
+    enum { Target, Left, Now };
+    static FieldRows<3> rows{{{{"StrengthTarget", PropKind::Float}, {"BlendTimeToGo", PropKind::Float}, {"ControlStrength", PropKind::Float}}}};
+    const FieldView held(rows, w, control, head_focus_bind_slow);
+    if (strength == held.number(Target) && blend >= held.number(Left)) return;
+    held.set(Target, strength);
+    held.set(Left, blend);
+    if (!blend) held.set(Now, strength);
 }
 namespace {
 Property* field(Struct* type, const char* name, PropKind kind) {
@@ -1187,27 +1195,47 @@ void get_player_target(Vm& vm, Frame& f, Object* pc, uint8_t* result) {
 //   0x011ee3e0 TdAIController::PostSuperTick enemy vector maintenance.
 
 // The weapon asks the pawn that owns it if he chases her: 011F3660, 0120C890, 0120C8C0, 0120C8F0, 0120C920, 0120C950.
+namespace range {
+namespace gun {
+enum { Owner, Max, MaxChase, Preferred, PreferredChase, Count };
+FieldRows<Count> rows{{{{"Owner", PropKind::Object}, {"CombatRange_Max", PropKind::Float}, {"CombatRange_Max_CHASE", PropKind::Float},
+    {"CombatRange_Preferred", PropKind::Float}, {"CombatRange_Preferred_CHASE", PropKind::Float}}}};
+}
+namespace guard {
+enum { Temporary, TemporaryRange, ForceMax, ForcedMax, ForcePreferred, ForcedPreferred, Weapon, Walking, Chase, Count };
+FieldRows<Count> rows{{{{"bUseTemporaryCombatRange", PropKind::Bool}, {"TemporaryCombatRange", PropKind::Float},
+    {"bForceCombatRange_Max", PropKind::Bool}, {"ForcedCombatRange_Max", PropKind::Float},
+    {"bForceCombatRange_Preferred", PropKind::Bool}, {"ForcedCombatRange_Preferred", PropKind::Float},
+    {"MyWeapon", PropKind::Object}, {"bIsWalking", PropKind::Bool}, {"bChaseAI", PropKind::Bool}}}};
+}
+namespace brain {
+enum { Pawn, Action, Aggression, Least, Most, Preferred, Count };
+FieldRows<Count> rows{{{{"myPawn", PropKind::Object}, {"CurrentAdvanceAction", PropKind::Byte}, {"AggressionLevel", PropKind::Byte},
+    {"fMinCombatDistance", PropKind::Float}, {"fMaxCombatDistance", PropKind::Float}, {"fPreferredCombatDistance", PropKind::Float}}}};
+}
+}  // namespace range
+
 bool weapon_chases(World& w, Object* weapon) {
-    auto* owner = w.get_object(weapon, "Owner");
-    return owner && owner->is_a(w.linker().find_class("TdGame.TdBotPawn")) && w.get_bool(owner, "bChaseAI");
+    auto* owner = FieldView(range::gun::rows, w, weapon, guard_ticks_slow).link(range::gun::Owner);
+    return owner && owner->is_a(w.linker().find_class("TdGame.TdBotPawn")) && FieldView(range::guard::rows, w, owner, guard_ticks_slow).flag(range::guard::Chase);
 }
 
 float weapon_combat_range(World& w, Object* weapon, bool preferred) {
     const bool chase = weapon_chases(w, weapon);
-    if (preferred)
-        return w.get_float(weapon, chase ? "CombatRange_Preferred_CHASE" : "CombatRange_Preferred");
-    return w.get_float(weapon, chase ? "CombatRange_Max_CHASE" : "CombatRange_Max");
+    const FieldView gun(range::gun::rows, w, weapon, guard_ticks_slow);
+    if (preferred) return gun.number(chase ? range::gun::PreferredChase : range::gun::Preferred);
+    return gun.number(chase ? range::gun::MaxChase : range::gun::Max);
 }
 
 constexpr float kDefaultCombatDistance = 500.f;   // _DAT_01adcebc
 constexpr float kNearDistanceSquared = 240000.f;  // _DAT_01cb5e70
 
 float combat_distance(World& w, Object* pawn, bool preferred, bool internal) {
-    if (!internal && w.get_bool(pawn, "bUseTemporaryCombatRange"))
-        return w.get_float(pawn, "TemporaryCombatRange");
-    if (w.get_bool(pawn, preferred ? "bForceCombatRange_Preferred" : "bForceCombatRange_Max"))
-        return w.get_float(pawn, preferred ? "ForcedCombatRange_Preferred" : "ForcedCombatRange_Max");
-    if (Object* weapon = w.get_object(pawn, "MyWeapon")) return weapon_combat_range(w, weapon, preferred);
+    namespace rg = range::guard;
+    const FieldView guard(rg::rows, w, pawn, guard_ticks_slow);
+    if (!internal && guard.flag(rg::Temporary)) return guard.number(rg::TemporaryRange);
+    if (guard.flag(preferred ? rg::ForcePreferred : rg::ForceMax)) return guard.number(preferred ? rg::ForcedPreferred : rg::ForcedMax);
+    if (Object* weapon = guard.link(rg::Weapon)) return weapon_combat_range(w, weapon, preferred);
     return kDefaultCombatDistance;
 }
 
@@ -1411,19 +1439,21 @@ void update_aggression(World& w, Object* controller) {
 // with EnemyDistance to run or walk, to come closer and to back away. Every
 // AI class shares this body: the scripted one of TdAI_Pursuit has no caller.
 void update_combat_distances(World& w, Object* controller) {
-    auto* pawn = w.get_object(controller, "myPawn");
+    namespace rb = range::brain;
+    const FieldView brain(rb::rows, w, controller, guard_ticks_slow);
+    auto* pawn = brain.link(rb::Pawn);
     if (!pawn) return;
-    const uint8_t action = w.get_byte(controller, "CurrentAdvanceAction");
-    const uint8_t aggression = w.get_byte(controller, "AggressionLevel");
+    const uint8_t action = brain.byte(rb::Action);
+    const uint8_t aggression = brain.byte(rb::Aggression);
     float most = 999999.f, preferred = 999999.f;
     if (aggression < 2) {
         most = combat_distance(w, pawn, false, false) + (aggression ? 600.f : 0.f);
         preferred = combat_distance(w, pawn, true, false) + (aggression || action ? 400.f : 0.f);
-        if (w.get_bool(pawn, "bIsWalking")) most += 400.f;
+        if (FieldView(range::guard::rows, w, pawn, guard_ticks_slow).flag(range::guard::Walking)) most += 400.f;
     }
-    w.set_float(controller, "fMinCombatDistance", action == 2 ? 400.f : 250.f);
-    w.set_float(controller, "fMaxCombatDistance", most);
-    w.set_float(controller, "fPreferredCombatDistance", preferred);
+    brain.set(rb::Least, action == 2 ? 400.f : 250.f);
+    brain.set(rb::Most, most);
+    brain.set(rb::Preferred, preferred);
 }
 
 // 0x011eb320, at the speed the two close in on each other.
@@ -1786,68 +1816,324 @@ uint8_t team_number(World& w, Object* pawn) {
 bool of_class(World& w, Object* actor, const char* cls) { return actor && actor->is_a(w.linker().find_class(cls)); }
 }  // namespace
 
-void me_look_ahead(World& w, Object* hud) {
-    if (w.get_bool(hud, "bAnimatedFocusDistance")) return;
-    auto* player = w.get_object(hud, "PlayerOwner");
-    auto* pawn = w.get_object(player, "Pawn");
-    w.set_bool(hud, "bCrosshairOnEnemy", false);
-    const auto see = [&](Object* target, float distance) {
-        w.set_object(hud, "TargetingActor", target);
-        w.set_float(hud, "TargetingHitDistance", distance);
-    };
-    PlayerCameraPOV view;
-    SweepHit hit;
-    Vec3 start{};
+bool look_ahead_slow = std::getenv("ME_LOOK_AHEAD_SLOW") != nullptr;
+bool look_lens_slow = std::getenv("ME_LOOK_LENS_SLOW") != nullptr;
+
+namespace {
+// What the game keeps of the long line from the camera.
+struct Ahead {
+    Object* target = nullptr;
+    bool enemy = false;
+    Object* shown = nullptr;  // the object that ActivateLOI is for
     bool found = false;
-    if (pawn && read_view_target(w.get_object(player, "PlayerCamera"), &view) && collision_world()) {
-        float ahead[3];
-        rot_to_vector(view.rotation.pitch, view.rotation.yaw, ahead);
-        const float reach = w.get_float(hud, "TargetingMaxDistance");
-        start = view.location;
-        const Vec3 end{ahead[0]*reach + start.x, ahead[1]*reach + start.y, ahead[2]*reach + start.z};
-        found = me_trace::movement_hit(w, pawn, start, end, {}, 0xa24df, hit, false, true);
+    Vec3 at{};
+    float distance = 0.f;
+};
+
+constexpr uint32_t look_flags = 0xa24df;
+enum : uint8_t { Sticky = 1, Shown = 2 };
+
+// Both flags are in the packages. No script and no native function writes them.
+uint8_t look_marks(const Object* actor) {
+    if (!actor || !actor->cls) return 0;
+    return uint8_t((apt::is_a(actor, "InterpActor") && apt::property(actor, "bIsStickyWhenAimedAt").flag() ? Sticky : 0) |
+                   (apt::property(actor, "bLOIObject").flag() ? Shown : 0));
+}
+
+float nothing_ahead(World& w) {
+    return w.get_float(w.linker().find_class("TdGame.TdHUD")->cdo, "TargetingMaxDistance");
+}
+
+Ahead whole_line(World& w, bool shows, Object* pawn, Vec3 start, Vec3 end) {
+    Ahead out;
+    SweepHit hit;
+    if (!me_trace::movement_hit(w, pawn, start, end, {}, look_flags, hit, false, true)) {
+        out.distance = nothing_ahead(w);
+        return out;
     }
-    if (!found) return see(nullptr, w.get_float(w.linker().find_class("TdGame.TdHUD")->cdo, "TargetingMaxDistance"));
-    w.set_vec(hud, "TargetingHitLocation", hit.location);
+    out.found = true;
+    out.at = hit.location;
     const double x = double(start.x) - hit.location.x, y = double(start.y) - hit.location.y, z = double(start.z) - hit.location.z;
-    const float distance = float(std::sqrt((z*z + y*y) + x*x));
-    if (hit.actor && w.get_bool(player, "bCanSeeLOI") && w.get_bool(hit.actor, "bLOIObject")) {
+    out.distance = float(std::sqrt((z*z + y*y) + x*x));
+    if (hit.actor && shows && w.get_bool(hit.actor, "bLOIObject")) {
         auto* info = w.get_object(w.world_info(), "GRI");
         const auto* kept = w.prop_of(info, "GameClass");
         const auto* game = kept ? *reinterpret_cast<Object* const*>(info->props + kept->offset) : nullptr;
-        if (!game || names().str(game->name) != "TdSPTimeTrialGame") w.event(hit.actor, "ActivateLOI");
+        if (!game || names().str(game->name) != "TdSPTimeTrialGame") out.shown = hit.actor;
     }
     if (of_class(w, hit.actor, "Engine.Pawn") && read_int(hit.actor, "Health") > 0) {
-        w.set_bool(hud, "bCrosshairOnEnemy", team_number(w, hit.actor) != team_number(w, pawn));
-        return see(hit.actor, distance);
+        out.enemy = team_number(w, hit.actor) != team_number(w, pawn);
+        out.target = hit.actor;
+    } else if (of_class(w, hit.actor, "Engine.InterpActor") && w.get_bool(hit.actor, "bIsStickyWhenAimedAt")) {
+        out.target = hit.actor;
     }
-    see(of_class(w, hit.actor, "Engine.InterpActor") && w.get_bool(hit.actor, "bIsStickyWhenAimedAt") ? hit.actor : nullptr, distance);
+    return out;
 }
 
-void me_tick_flare(World& w, Object* flare, Object* camera) {
+// Who reads the distance: TdHudEffectManager, in the script tick of the HUD, one tick after the look. The lens takes it
+// up to AutofocusMaxDistance and not at all while she is faster than 300 (UpdateDOF, byte 163), from there on every
+// distance is the same to it. The picture of the slow time has the distance itself.
+// The lens feeds nothing but the pictures of me_hit_picture and the start of a hit's own blur. Without both, no distance
+// matters to it.
+float focus_reach(World& w, Object* hud) {
+    if (!hit_pictures && !near_focus && !look_lens_slow) return 0.f;
+    auto* lens = w.get_object(w.get_object(hud, "EffectManager"), "DOFAndBloomPP");
+    return lens && w.get_bool(lens, "bAutofocus") ? w.get_float(lens, "AutofocusMaxDistance") : 0.f;
+}
+bool focus_moves(World& w, Object* pawn) { return !(w.get_float(pawn, "VelocityMagnitude") > 300.f); }
+
+// True when the whole line can give something else than "nothing": a living pawn, a sticky mover or an object of the
+// runner's vision on it, any body within `reach`, or with `walls` anything at all within it.
+bool look_matters(World& w, bool shows, Object* pawn, Vec3 start, Vec3 end, float reach, bool walls) {
+    const uint8_t wanted = Sticky | (shows ? Shown : 0);
+    if (collision_world()->may_meet(start, end, wanted, look_marks)) return true;
+    const Vec3 way{end.x - start.x, end.y - start.y, end.z - start.z};
+    const float length = std::sqrt(way.x*way.x + way.y*way.y + way.z*way.z);
+    // The PC takes up to 4 units off a contact.
+    const float part = reach > 0.f && length > 0.f ? std::min(1.f, (reach + 8.f) / length) : 0.f;
+    ActorLineTrace policy{pawn, ActorTraceTargets::Blocking};
+    policy.flags = look_flags;
+    policy.complex = (look_flags & 0x20000u) != 0;
+    const auto bodies = actors_on_line(w, pawn, start, end, part > 0.f ? part : -1.f, policy, [&](Object* actor) {
+        return (of_class(w, actor, "Engine.Pawn") && read_int(actor, "Health") > 0) || (look_marks(actor) & wanted);
+    });
+    if (bodies.wanted || bodies.soon) return true;
+    if (!walls || !(part > 0.f)) return false;
+    auto query = policy.geometry_query();
+    const auto filter = blocking_volume_trace_filter(pawn, look_flags);
+    query.filter = &filter;
+    const Vec3 near{start.x + way.x*part, start.y + way.y*part, start.z + way.z*part};
+    SweepHit hit;
+    return collision_world()->line_trace(start, near, {}, &hit, nullptr, -2.f, false, SweepContact::Any, &query);
+}
+
+// A line that was left out. What is nearer than `clear` was looked for and is not there.
+struct LeftOut {
+    const Object* hud = nullptr;
+    uint64_t world = 0;
+    Vec3 start{}, end{};
+    float clear = 0.f;
+} left_out;
+
+#if ME_HOST_CHECKS
+struct LookAudit {
+    unsigned long long looks = 0, cast = 0, late = 0, read = 0, other = 0;
+    unsigned long long solid = 0, movers = 0, more = 0, met[4]{};  // the lines of aim(): at a pawn, a sticky mover, an object that is shown, left out
+    float distance = -1.f;
+    uint32_t dice = 1;
+    bool on = std::getenv("ME_CHECK_LOOK_AHEAD") != nullptr;
+    ~LookAudit() {
+        if (on) std::fprintf(stderr, "ME_CHECK_LOOK_AHEAD looks=%llu whole=%llu late=%llu distance read=%llu other=%llu, "
+                             "more lines=%llu pawn=%llu sticky=%llu shown=%llu left out=%llu, from inside a solid=%llu sticky there=%llu\n",
+                             looks, cast, late, read, other, more, met[0], met[1], met[2], met[3], solid, movers);
+    }
+    void look(const Ahead& whole, bool matters, float reach) {
+        ++looks;
+        cast += matters;
+        distance = whole.distance;
+        compare(whole, matters, reach);
+    }
+    // She seldom looks at one of the few on her own. So look at each of them, and somewhere else.
+    void aim(World& w, Object* pawn, Vec3 start, float length, float reach) {
+        const auto cast_at = [&](Vec3 start, Vec3 way) {
+            const float size = std::sqrt(way.x*way.x + way.y*way.y + way.z*way.z);
+            if (!(size > 1.f)) return;
+            const float by = length / size;
+            const Vec3 end{start.x + way.x*by, start.y + way.y*by, start.z + way.z*by};
+            const bool matters = look_matters(w, true, pawn, start, end, reach, true);
+            const auto whole = whole_line(w, true, pawn, start, end);
+            ++more;
+            met[0] += of_class(w, whole.target, "Engine.Pawn");
+            met[1] += of_class(w, whole.target, "Engine.InterpActor");
+            met[2] += whole.shown != nullptr;
+            met[3] += !matters;
+            compare(whole, matters, reach);
+        };
+        const auto part = [&] { return float((dice = dice * 1664525u + 1013904223u) >> 16) / 65536.f - .5f; };
+        for (Object* o : w.actors()) {
+            if (!o || !w.is_live(o) || o == pawn || !(look_marks(o) || of_class(w, o, "Engine.Pawn"))) continue;
+            movers += look_marks(o) & Sticky;
+            const auto body = actor_shape(w, o);
+            const Vec3 at = body.valid() ? body.location : w.get_vec(o, "Location"), half = body.valid() ? body.half_extent : Vec3{32, 32, 32};
+            // From her eyes, and from a place close to it, where no wall is between. Up to a tenth past its edge.
+            const Vec3 to{at.x + part()*2.2f*half.x, at.y + part()*2.2f*half.y, at.z + part()*2.2f*half.z};
+            const float out = 1.f + part(), away = half.x + half.y + half.z + 200.f;
+            const Vec3 close{to.x + part()*2.f*out*away, to.y + part()*2.f*out*away, to.z + part()*2.f*out*away};
+            for (const Vec3& from : {start, close}) {
+                const Vec3 way{to.x - from.x, to.y - from.y, to.z - from.z};
+                if (way.x*way.x + way.y*way.y + way.z*way.z < length*length) cast_at(from, way);
+            }
+        }
+        for (int i = 0; i < 4; ++i) cast_at(start, {part()*9.f, part()*9.f, part()*9.f});
+    }
+    // The first difference of the target, the crosshair or the object that is shown stops the program.
+    void compare(const Ahead& whole, bool matters, float reach) {
+        // From inside a BSP solid the distance is 0 and no wall is near.
+        if (!matters && whole.found && whole.distance == 0.f) ++solid;
+        if (!matters && (whole.target || whole.enemy || whole.shown || (whole.found && whole.distance > 0.f && whole.distance < reach)))
+            throw std::logic_error("the long line was left out and met " +
+                                   std::string(whole.target ? whole.target->path() : whole.shown ? whole.shown->path() : "a near wall"));
+    }
+    void reads(World& w, Object* hud, bool slow_time, float reach) {
+        if (distance < 0.f || !(slow_time || reach > 0.f)) return;
+        ++read;
+        const auto seen = [&](float d) { return slow_time ? d : std::min(d, reach); };
+        const float now = w.get_float(hud, "TargetingHitDistance");
+        if (seen(now) == seen(distance)) return;
+        ++other;
+        std::fprintf(stderr, "ME_CHECK_LOOK_AHEAD the reader has %.9g, the look had %.9g\n", now, distance);
+    }
+};
+LookAudit& look_audit() {
+    static LookAudit audit;
+    return audit;
+}
+#endif
+}  // namespace
+
+void me_look_ahead(World& w, Object* hud) {
+    left_out.hud = nullptr;
+    if (w.get_bool(hud, "bAnimatedFocusDistance")) return;
+    auto* player = w.get_object(hud, "PlayerOwner");
+    auto* pawn = w.get_object(player, "Pawn");
     PlayerCameraPOV view;
-    if (!read_view_target(camera, &view)) return;
+    Ahead ahead;
+    ahead.distance = -1.f;
+    if (pawn && read_view_target(w.get_object(player, "PlayerCamera"), &view) && collision_world()) {
+        float way[3];
+        rot_to_vector(view.rotation.pitch, view.rotation.yaw, way);
+        const float reach = w.get_float(hud, "TargetingMaxDistance");
+        const Vec3 start = view.location;
+        const Vec3 end{way[0]*reach + start.x, way[1]*reach + start.y, way[2]*reach + start.z};
+        const bool shows = w.get_bool(player, "bCanSeeLOI");
+        const float focus = look_ahead_slow ? 0.f : focus_reach(w, hud);
+        const bool walls = focus_moves(w, pawn);
+        const bool cast = look_ahead_slow || look_matters(w, shows, pawn, start, end, focus, walls);
+#if ME_HOST_CHECKS
+        if (look_audit().on) {
+            look_audit().look(whole_line(w, shows, pawn, start, end), cast, walls ? focus : 0.f);
+            look_audit().aim(w, pawn, start, reach, focus);
+        }
+#endif
+        if (cast) ahead = whole_line(w, shows, pawn, start, end);
+        else left_out = {hud, w.generation(), start, end, walls ? focus : 0.f};
+    }
+    if (ahead.distance < 0.f) ahead.distance = nothing_ahead(w);
+    if (ahead.found) w.set_vec(hud, "TargetingHitLocation", ahead.at);
+    if (ahead.shown) {
+        w.set_bool(hud, "bCrosshairOnEnemy", false);
+        w.event(ahead.shown, "ActivateLOI");
+    }
+    w.set_bool(hud, "bCrosshairOnEnemy", ahead.enemy);
+    w.set_object(hud, "TargetingActor", ahead.target);
+    w.set_float(hud, "TargetingHitDistance", ahead.distance);
+}
+
+void me_settle_look(World& w, Object* hud) {
+    const LeftOut line = left_out;
+    left_out.hud = nullptr;
+#if ME_HOST_CHECKS
+    if (line.hud != hud && !look_audit().on) return;
+#else
+    if (line.hud != hud) return;
+#endif
+    auto* player = w.get_object(hud, "PlayerOwner");
+    auto* pawn = w.get_object(player, "Pawn");
+    if (!pawn) return;
+    const bool slow_time = w.get_bool(w.get_object(hud, "EffectManager"), "bReactionTimeActivated");
+    const float reach = focus_moves(w, pawn) ? focus_reach(w, hud) : 0.f;
+    // A cutscene that began since then has put its own distance there.
+    if (line.hud == hud && line.world == w.generation() && collision_world() && (slow_time || reach > line.clear) &&
+        w.get_float(hud, "TargetingHitDistance") == nothing_ahead(w)) {
+        w.set_float(hud, "TargetingHitDistance", whole_line(w, w.get_bool(player, "bCanSeeLOI"), pawn, line.start, line.end).distance);
+#if ME_HOST_CHECKS
+        ++look_audit().late;
+#endif
+    }
+#if ME_HOST_CHECKS
+    if (look_audit().on && !w.get_bool(hud, "bAnimatedFocusDistance")) look_audit().reads(w, hud, slow_time, reach);
+#endif
+}
+
+namespace {
+// The place of the view target. The fields of the structs are found once for each class of camera.
+bool view_place(World& w, Object* camera, Vec3* place) {
+    static FieldRows<1> rows{{{{"ViewTarget", PropKind::Struct}}}};
+    static const Property* known = nullptr;
+    static uint64_t generation = 0;
+    static int32_t offset = -1;
+    PlayerCameraPOV view;
+    if (const auto* at = rows.of(w, camera, world_ticks_slow)) {
+        if (known != at->prop || generation != class_generation()) {
+            const auto* pov = apt::find_property(prop_struct_type(at->prop), "POV");
+            const auto* type = pov ? prop_struct_type(pov) : nullptr;
+            const auto *location = apt::find_property(type, "Location"), *rotation = apt::find_property(type, "Rotation");
+            known = at->prop;
+            generation = class_generation();
+            offset = location && rotation && location->size() == int(sizeof(Vec3)) && rotation->size() == int(sizeof(Rot3)) &&
+                     apt::find_property(type, "FOV") ? pov->offset + location->offset : -1;
+        }
+        if (offset >= 0) {
+            std::memcpy(place, camera->props + at->offset + offset, sizeof *place);
+#if ME_HOST_CHECKS
+            static const bool check = std::getenv("ME_CHECK_FIELD_ROWS") != nullptr;
+            if (check && (!read_view_target(camera, &view) || std::memcmp(place, &view.location, sizeof *place)))
+                throw std::logic_error("another place of the view target");
+#endif
+            return true;
+        }
+    }
+    if (!read_view_target(camera, &view)) return false;
+    *place = view.location;
+    return true;
+}
+}  // namespace
+
+void me_tick_flare(World& w, Object* flare, Object* camera) {
+    Vec3 view;
+    if (!view_place(w, camera, &view)) return;
+    enum { Rotation, Location, Light, Cone, MaxScale, FlareScale, Component };
+    static FieldRows<7> rows{{{{"Rotation", PropKind::Struct}, {"Location", PropKind::Struct}, {"Light", PropKind::Object},
+        {"Cone", PropKind::Float}, {"MaxScale", PropKind::Float}, {"FlareScale", PropKind::Float},
+        {"ParticleSystemComponent", PropKind::Object}}}};
+    static FieldRows<1> light_rows{{{{"Location", PropKind::Struct}}}};
+    static FieldRows<1> component_rows{{{{"Scale", PropKind::Float}}}};
+    const auto* at_flare = rows.of(w, flare, world_ticks_slow);
     const auto minus = [](Vec3 a, Vec3 b) { return Vec3{a.x - b.x, a.y - b.y, a.z - b.z}; };
-    const auto rotation = w.get_rot(flare, "Rotation");
+    const auto rotation = at_flare ? at_flare[Rotation].read<Rot3>(flare) : w.get_rot(flare, "Rotation");
     float d[3];
     rot_to_vector(rotation.pitch, rotation.yaw, d);
-    const Vec3 at = w.get_vec(flare, "Location"), eye = me_safe_normal_zyx(minus(view.location, at));
+    const Vec3 at = at_flare ? at_flare[Location].read<Vec3>(flare) : w.get_vec(flare, "Location");
+    const Vec3 eye = me_safe_normal_zyx(minus(view, at));
     float facing = (d[1]*eye.y + d[2]*eye.z) + d[0]*eye.x;
     if (!(facing >= 0.f)) facing = 0.f;
-    if (auto* light = w.get_object(flare, "Light")) {
+    if (auto* light = at_flare ? at_flare[Light].link(flare) : w.get_object(flare, "Light")) {
         // The light thrown back by the flare, as by a mirror that faces its way.
-        const Vec3 to = me_safe_normal_zyx(minus(w.get_vec(light, "Location"), at));
+        const auto* at_light = light_rows.of(w, light, world_ticks_slow);
+        const Vec3 to = me_safe_normal_zyx(minus(at_light ? at_light->read<Vec3>(light) : w.get_vec(light, "Location"), at));
         const Vec3 back = me_safe_normal_zyx({(d[0] - to.x) + d[0], (d[1] - to.y) + d[1], (d[2] - to.z) + d[2]});
         facing = (back.z*eye.z + back.y*eye.y) + back.x*eye.x;
         if (!(facing >= 0.f)) facing = 0.f;
     }
-    const int cone = int(w.get_float(flare, "Cone"));
+    const int cone = int(at_flare ? at_flare[Cone].number(flare) : w.get_float(flare, "Cone"));
     double power = 1, base = facing;
     for (unsigned n = unsigned(std::abs(cone)); n; base *= base) {
         if (n & 1) power *= base;
         n >>= 1;
     }
-    const float scale = float(cone < 0 ? 1 / power : power), size = w.get_float(flare, "MaxScale") * scale;
+    const float scale = float(cone < 0 ? 1 / power : power);
+    if (at_flare) {
+        const float size = at_flare[MaxScale].number(flare) * scale;
+        at_flare[FlareScale].set(w, flare, scale);
+        auto* component = at_flare[Component].link(flare);
+        if (const auto* held = component_rows.of(w, component, world_ticks_slow)) {
+            if (held->number(component) != size) held->set(w, component, size);
+        } else if (component && w.get_float(component, "Scale") != size) {
+            w.set_float(component, "Scale", size);
+        }
+        return;
+    }
+    const float size = w.get_float(flare, "MaxScale") * scale;
     w.set_float(flare, "FlareScale", scale);
     auto* component = w.get_object(flare, "ParticleSystemComponent");
     if (component && w.get_float(component, "Scale") != size) w.set_float(component, "Scale", size);

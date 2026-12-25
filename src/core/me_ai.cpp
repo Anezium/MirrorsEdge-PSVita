@@ -2,6 +2,7 @@
 
 #include "actor_collision.h"
 #include "bound_reads.h"
+#include "field_row.h"
 #include "audio_runtime.h"
 #include "linker.h"
 #include "me_cover.h"
@@ -475,13 +476,74 @@ void td_blocking_pawn(Vm& vm, Frame& f, Object* manager, uint8_t* result) {
     if (result) put_object(result, blocking);
 }
 
+// What the spread of the shots reads and writes each tick.
+namespace spread {
+namespace shot {
+enum { Dispersion, Offset, Height, LeastDispersion, MostDispersion, LeastOffset, LeastHeight, MostHeight, GivenRate, RateFar,
+       RateNear, RateMedium, Toward, Sideways, Away, Rate, Count };
+FieldRows<Count> rows{{{{"BaseDispersion", PropKind::Float}, {"BaseOffset", PropKind::Float}, {"BaseYOffset", PropKind::Float},
+    {"MinDispersion", PropKind::Float}, {"MaxDispersion", PropKind::Float}, {"MinOffset", PropKind::Float},
+    {"MinYOffset", PropKind::Float}, {"MaxYOffset", PropKind::Float}, {"OverriddenImprovementRate", PropKind::Float},
+    {"ImprovementRate_Far", PropKind::Float}, {"ImprovementRate_Near", PropKind::Float}, {"ImprovementRate_Medium", PropKind::Float},
+    {"MoveTowardMultiplier", PropKind::Float}, {"MoveSidewaysMultiplier", PropKind::Float}, {"MoveAwayMultiplier", PropKind::Float},
+    {"ImprovementRate", PropKind::Float}}}};
+}
+namespace brain {
+enum { Enemy, MyEnemy, MyPawn, Template, Pawn, Sees, Suppression, Count };
+FieldRows<Count> rows{{{{"Enemy", PropKind::Object}, {"myEnemy", PropKind::Object}, {"myPawn", PropKind::Object},
+    {"myTemplate", PropKind::Object}, {"Pawn", PropKind::Object}, {"EnemyVisible", PropKind::Bool}, {"Suppression", PropKind::Float}}}};
+}
+FieldRows<1> guard_rows{{{{"FiringRange", PropKind::Byte}}}};
+FieldRows<1> template_rows{{{{"HorizontalOffset_Max", PropKind::Struct}}}};
+FieldRows<2> place_rows{{{{"Location", PropKind::Struct}, {"Velocity", PropKind::Struct}}}};
+FieldRows<3> move_rows{{{{"Moves", PropKind::Array}, {"MovementState", PropKind::Byte}, {"AIAimOldMovementState", PropKind::Byte}}}};
+
+uint8_t firing_range(World& w, Object* bot) {
+    auto* pawn = FieldView(brain::rows, w, bot, guard_ticks_slow).link(brain::MyPawn);
+    return FieldView(guard_rows, w, pawn, guard_ticks_slow).byte(0);
+}
+
+// The widest offset for a range, from the struct of the template. The places of its three numbers are found once.
+bool widest(World& w, Object* settings, uint8_t range, float* value) {
+    static const Property* known = nullptr;
+    static uint64_t generation = 0;
+    static int32_t at[3];  // near, medium, far
+    const auto* row = template_rows.of(w, settings, guard_ticks_slow);
+    if (!row) return false;
+    if (known != row->prop || generation != class_generation()) {
+        int i = 0;
+        for (const char* name : {"Near", "Medium", "Far"}) {
+            const auto* p = apt::find_property(prop_struct_type(row->prop), name);
+            at[i++] = field_is(p, PropKind::Float) ? p->offset : -1;
+        }
+        known = row->prop;
+        generation = class_generation();
+    }
+    const int32_t offset = at[range == 0 ? 0 : range == 2 ? 2 : 1];
+    if (offset < 0) return false;
+    std::memcpy(value, settings->props + row->offset + offset, sizeof *value);
+    return true;
+}
+}  // namespace spread
+
 // 012525C0. Range is the classification used to select the burst table.
 float aim_max_offset(World& w, Object* aim) {
     auto* bot = aim->outer;
-    const auto range = w.get_byte(w.get_object(bot, "myPawn"), "FiringRange");
-    const auto values = apt::property(w.get_object(bot, "myTemplate"), "HorizontalOffset_Max");
+    const auto range = spread::firing_range(w, bot);
+    auto* settings = FieldView(spread::brain::rows, w, bot, guard_ticks_slow).link(spread::brain::Template);
+    float found;
+    const bool kept = spread::widest(w, settings, range, &found);
+#if ME_HOST_CHECKS
+    static const bool check = std::getenv("ME_CHECK_FIELD_ROWS") != nullptr;
+    if (kept && !check) return found;
+#else
+    if (kept) return found;
+#endif
+    const auto values = apt::property(settings, "HorizontalOffset_Max");
     const auto offset = values.field(range == 0 ? "Near" : range == 2 ? "Far" : "Medium");
-    return offset.as<float>(PropKind::Float);
+    const float named = offset.as<float>(PropKind::Float);
+    if (kept && std::memcmp(&named, &found, sizeof named)) throw std::logic_error("another widest offset of the shots");
+    return named;
 }
 
 void td_max_offset(Vm& vm, Frame& f, Object* aim, uint8_t* result) {
@@ -492,14 +554,27 @@ void td_max_offset(Vm& vm, Frame& f, Object* aim, uint8_t* result) {
 // 012BA8B0, 012BA8D0, 012BA900. The move that the target plays makes it
 // harder to hit: a factor for as long as it lasts, a step when it begins.
 float aim_penalty(World& w, Object* pawn, const char* field) {
-    const auto moves = apt::property(pawn, "Moves");
-    const int state = w.get_byte(pawn, "MovementState");
-    auto* move = state < moves.array().num ? moves.element(state).object() : nullptr;
+    Object* move = nullptr;
+    const auto* row = spread::move_rows.of(w, pawn, guard_ticks_slow);
+    if (row && field_is(prop_inner(row[0].prop), PropKind::Object)) {
+        const auto moves = row[0].read<ScriptArray>(pawn);
+        const int state = row[1].read<uint8_t>(pawn);
+        if (moves.data && state < moves.num) std::memcpy(&move, static_cast<const uint8_t*>(moves.data) + size_t(state) * sizeof(Object*), sizeof move);
+#if ME_HOST_CHECKS
+        static const bool check = std::getenv("ME_CHECK_FIELD_ROWS") != nullptr;
+        if (check && move != apt::property(pawn, "Moves").element(state).object()) throw std::logic_error("another move of the enemy");
+#endif
+    } else {
+        const auto moves = apt::property(pawn, "Moves");
+        const int state = w.get_byte(pawn, "MovementState");
+        move = state < moves.array().num ? moves.element(state).object() : nullptr;
+    }
     return move ? w.get_float(move, field) : 0.f;
 }
 
 float aim_one_shot_penalty(World& w, Object* pawn) {
-    if (w.get_byte(pawn, "AIAimOldMovementState") == w.get_byte(pawn, "MovementState")) return 0.f;
+    const FieldView moves(spread::move_rows, w, pawn, guard_ticks_slow);
+    if (moves.byte(2) == moves.byte(1)) return 0.f;
     return aim_penalty(w, pawn, "AiAimOneShotPenalty");
 }
 
@@ -521,24 +596,28 @@ void td_aim_one_shot_penalty_sniper(Vm& vm, Frame& f, Object* pawn, uint8_t* res
 // 01252610, units per second. A target slower than 200 counts as one that
 // comes closer. A rate given by Kismet replaces all of it.
 float aim_improvement_rate(World& w, Object* aim) {
-    if (const float given = w.get_float(aim, "OverriddenImprovementRate"); given != 0.f) return given;
+    namespace ss = spread::shot;
+    namespace sb = spread::brain;
+    const FieldView shot(ss::rows, w, aim, guard_ticks_slow);
+    if (const float given = shot.number(ss::GivenRate); given != 0.f) return given;
     auto* bot = aim->outer;
-    auto* enemy = w.get_object(bot, "Enemy");
-    const auto range = w.get_byte(w.get_object(bot, "myPawn"), "FiringRange");
-    float rate = w.get_float(aim, range == 2 ? "ImprovementRate_Far" : range == 0 ? "ImprovementRate_Near"
-                                                                                : "ImprovementRate_Medium");
-    const char* factor = "MoveTowardMultiplier";
-    const Vec3 v = w.get_vec(enemy, "Velocity");
+    const FieldView brain(sb::rows, w, bot, guard_ticks_slow);
+    auto* enemy = brain.link(sb::Enemy);
+    const auto range = spread::firing_range(w, bot);
+    float rate = shot.number(range == 2 ? ss::RateFar : range == 0 ? ss::RateNear : ss::RateMedium);
+    int factor = ss::Toward;
+    const Vec3 v = FieldView(spread::place_rows, w, enemy, guard_ticks_slow).place(1);
     if (const float speed = std::sqrt(v.x*v.x + v.y*v.y); speed > 200.f) {
-        const Vec3 from = w.get_vec(enemy, "Location"), to = w.get_vec(w.get_object(bot, "Pawn"), "Location");
+        const Vec3 from = FieldView(spread::place_rows, w, enemy, guard_ticks_slow).place(0);
+        const Vec3 to = FieldView(spread::place_rows, w, brain.link(sb::Pawn), guard_ticks_slow).place(0);
         const float x = to.x - from.x, y = to.y - from.y, flat = std::sqrt(x*x + y*y);
         const float dot = flat > 1.e-4f ? (x*v.x + y*v.y) / (flat*speed) : 0.f;
-        if (std::fabs(dot) < .7f) factor = "MoveSidewaysMultiplier";
-        else if (dot < 0.f) factor = "MoveAwayMultiplier";
+        if (std::fabs(dot) < .7f) factor = ss::Sideways;
+        else if (dot < 0.f) factor = ss::Away;
     }
-    rate *= w.get_float(aim, factor);
-    if (rate > 0.f) rate *= aim_penalty(w, w.get_object(bot, "myEnemy"), "AiAimPenalty");
-    w.set_float(aim, "ImprovementRate", rate);
+    rate *= shot.number(factor);
+    if (rate > 0.f) rate *= aim_penalty(w, brain.link(sb::MyEnemy), "AiAimPenalty");
+    shot.set(ss::Rate, rate);
     return rate;
 }
 
@@ -546,15 +625,17 @@ float aim_improvement_rate(World& w, Object* aim) {
 // policeman sees it. TdAimBot.ShouldMiss drops every bullet until BaseOffset
 // is below the threshold of the template, so without this none ever hurts.
 void update_aim_dispersion(World& w, Object* aim, float dt) {
-    auto* bot = aim->outer;
-    float dispersion = w.get_float(aim, "BaseDispersion"), offset = w.get_float(aim, "BaseOffset"),
-          height = w.get_float(aim, "BaseYOffset");
-    if (w.get_object(bot, "Enemy")) {
-        float change = aim_one_shot_penalty(w, w.get_object(bot, "myEnemy"));
+    namespace ss = spread::shot;
+    namespace sb = spread::brain;
+    const FieldView shot(ss::rows, w, aim, guard_ticks_slow);
+    const FieldView brain(sb::rows, w, aim->outer, guard_ticks_slow);
+    float dispersion = shot.number(ss::Dispersion), offset = shot.number(ss::Offset), height = shot.number(ss::Height);
+    if (brain.link(sb::Enemy)) {
+        float change = aim_one_shot_penalty(w, brain.link(sb::MyEnemy));
         dispersion += change;
         offset += change;
         height += change;
-        if (w.get_bool(bot, "EnemyVisible") && !(w.get_float(bot, "Suppression") < 0.f)) {
+        if (brain.flag(sb::Sees) && !(brain.number(sb::Suppression) < 0.f)) {
             change = aim_improvement_rate(w, aim) * dt;
             dispersion -= change;
             offset -= change;
@@ -562,11 +643,9 @@ void update_aim_dispersion(World& w, Object* aim, float dt) {
         }
     }
     const auto within = [](float v, float least, float most) { return std::min(std::max(v, least), most); };
-    w.set_float(aim, "BaseDispersion",
-                within(dispersion, w.get_float(aim, "MinDispersion"), w.get_float(aim, "MaxDispersion")));
-    w.set_float(aim, "BaseOffset", within(offset, w.get_float(aim, "MinOffset"), aim_max_offset(w, aim)));
-    w.set_float(aim, "BaseYOffset",
-                within(height, w.get_float(aim, "MinYOffset"), w.get_float(aim, "MaxYOffset")));
+    shot.set(ss::Dispersion, within(dispersion, shot.number(ss::LeastDispersion), shot.number(ss::MostDispersion)));
+    shot.set(ss::Offset, within(offset, shot.number(ss::LeastOffset), aim_max_offset(w, aim)));
+    shot.set(ss::Height, within(height, shot.number(ss::LeastHeight), shot.number(ss::MostHeight)));
 }
 
 void td_aim_base_tick(Vm& vm, Frame& f, Object*, uint8_t*) {   // 01252030
@@ -941,8 +1020,15 @@ void me_check_bot_fire(World& w, Object* bot) {
 void me_tick_bot_aim(World& w, Object* bot, float dt) {
     auto* aim = w.get_object(bot, "AimBot");
     if (!aim) return;
-    if (apt::is_a(aim, "TdAimBotSniper")) tick_sniper_aim(w, aim, dt);
-    else if (apt::is_a(aim, "TdAimBot")) update_aim_dispersion(w, aim, dt);
+    // Which of the two rules an aim follows is a matter of its class.
+    static struct Kind { const Class* cls; bool sniper, spreads; } known[4]{};
+    static uint64_t generation = 0;
+    if (generation != class_generation()) std::fill(std::begin(known), std::end(known), Kind{}), generation = class_generation();
+    const auto kind_of = [&] { return Kind{aim->cls, apt::is_a(aim, "TdAimBotSniper"), apt::is_a(aim, "TdAimBot")}; };
+    auto& kind = known[(reinterpret_cast<uintptr_t>(aim->cls) >> 6) & 3];
+    if (guard_ticks_slow || kind.cls != aim->cls) kind = kind_of();
+    if (kind.sniper) tick_sniper_aim(w, aim, dt);
+    else if (kind.spreads) update_aim_dispersion(w, aim, dt);
 }
 
 namespace {
@@ -1213,8 +1299,7 @@ bool me_can_see_by_points(World& w, Object* controller, Vec3 from, Vec3 to, Rot3
     float ahead[3];
     rot_to_vector(look.pitch, look.yaw, ahead);
     if (w.get_float(pawn, "PeripheralVision") > ahead[1] * line.y + ahead[0] * line.x + ahead[2] * line.z) return false;
-    SweepHit hit;
-    return !me_trace::world_ray(pawn, from, to, 0x22286, hit);
+    return !me_world_between(pawn, from, to, 0x22286);
 }
 
 void me_tick_pilot_sight(World& w, Object* bot) {

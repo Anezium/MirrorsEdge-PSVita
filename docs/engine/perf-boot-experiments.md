@@ -32,9 +32,12 @@ Read the flags once at the data root next to `quality30.flag`. The boot log alwa
 | `audio_low.flag` | Turns something new **on**: [mix the sound below the threads that draw](perf-audio-mix-below-skin.md). |
 | `cores.flag` | Turns something new **on**: [the game alone on its core](perf-thread-layout.md). |
 | `pose_chain_slow.flag` | Builds each pose whole, not [as a plan that gives the bones asked for](perf-pose-bone-chain.md). Printed on its own line. |
+| `pose_steps_slow.flag` | Evaluates [the steps of a pose](perf-pose-steps.md) with the work that nobody reads, as before. Printed on its own line. |
 | `base_list_slow.flag` | [The list of attached actors](perf-attached-actor-list.md) is built from all the actors after each change, as before. Printed on its own line. |
 | `awake_slow.flag` | Asks [every actor for work](perf-awake-actors.md) on each tick, as before. Printed on its own line. |
 | `idle_nodes_slow.flag` | Visits [every animation node](perf-idle-anim-nodes.md) of a tree on each tick, as before. Printed on its own line. |
+| `walk_contact_off.flag` | A guard who tests a walk stops at the bare contact, [not a little before it as on the PC](rule-guard-walk-contact.md). A change of rule. Printed on its own line. |
+| `walk_twice_slow.flag` | A guard who asks the same walk twice in one condition [sweeps it twice](perf-walk-asked-twice.md). Printed on its own line. |
 | `mesh_frame_slow.flag` | Decodes the whole mesh for [its frame and its bones](perf-mesh-frame-from-kept-bytes.md) once its package is closed, as before. Printed on its own line. |
 | `mover_bind_slow.flag` | Searches [the drawn movers](perf-mover-bindings-kept.md) by path after each new draw list and each change of the packages, as before. Printed on its own line. |
 | `arm_333.flag`, `memory_probe.flag`, `pmu1.flag` to `pmu3.flag` | [Measure what the tick waits for](platform-memory-and-counters.md). Each on its own line. |
@@ -42,6 +45,7 @@ Read the flags once at the data root next to `quality30.flag`. The boot log alwa
 | `npc_scan_slow.flag` | Looks through the [drawn actors](perf-npc-scan.md) after a change of the list without any memory of the search before. Printed on its own line. |
 | `prop_clips_slow.flag` | Poses the [looping props](perf-prop-clip-bounds.md) out of view too, as before. Printed on its own line. |
 | `frames.off` | No frame record, and [no phase timers](perf-tick-bookkeeping.md). |
+| `guard_ticks_slow.flag` | Finds the fields of [the spread of the shots and the combat distances](perf-guard-tick-rows.md) by name each time, as before. Printed on its own line. |
 
 The two-way property cache has no switch. Compare the builds before and after aaf30ed8 to isolate it.
 

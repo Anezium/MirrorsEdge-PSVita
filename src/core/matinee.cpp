@@ -45,6 +45,7 @@
 
 namespace amr {
 bool base_list_slow = std::getenv("ME_BASE_LIST_SLOW") != nullptr;
+bool matinee_keys_slow = std::getenv("ME_MATINEE_KEYS_SLOW") != nullptr;
 namespace {
 #if ME_HOST_CHECKS
 // ME_CHECK_BASE_LIST=1: each reader also builds the index from all the actors and compares, order included.
@@ -245,22 +246,24 @@ void matinee_fields_reset() {
 Property* mprop(Object* o, MOpField field) {
     return o && o->cls ? matinee_class(o->cls).fields[field] : nullptr;
 }
-float mget_float(Object* o, MOpField field) {
-    Property* p = mprop(o, field);
+// The fields of one action, looked up once for several reads.
+const MOpFields* one_class(Object* o) { return !matinee_keys_slow && o && o->cls ? &matinee_class(o->cls) : nullptr; }
+float mget_float(Object* o, MOpField field, const MOpFields* fields = nullptr) {
+    Property* p = fields ? fields->fields[field] : mprop(o, field);
     float v = 0;
     if (p && o->props) std::memcpy(&v, o->props + p->offset, 4);
     return v;
 }
-bool mget_bool(Object* o, MOpField field) {
-    Property* p = mprop(o, field);
+bool mget_bool(Object* o, MOpField field, const MOpFields* fields = nullptr) {
+    Property* p = fields ? fields->fields[field] : mprop(o, field);
     return p && p->pk == PropKind::Bool && o->props && bool_get(p, o->props + p->offset);
 }
-void mset_bool(Object* o, MOpField field, bool v) {
-    Property* p = mprop(o, field);
+void mset_bool(Object* o, MOpField field, bool v, const MOpFields* fields = nullptr) {
+    Property* p = fields ? fields->fields[field] : mprop(o, field);
     if (p && p->pk == PropKind::Bool && o->props) bool_set(p, o->props + p->offset, v);
 }
-void mset_float(Object* o, MOpField field, float v) {
-    Property* p = mprop(o, field);
+void mset_float(Object* o, MOpField field, float v, const MOpFields* fields = nullptr) {
+    Property* p = fields ? fields->fields[field] : mprop(o, field);
     if (p && o->props) std::memcpy(o->props + p->offset, &v, 4);
 }
 
@@ -521,6 +524,7 @@ void Matinee::set_actor_loc(Object* actor, const Vec3& v) {
     ensure_actor_fields();
     if (actor && actor->props && actor_class_ && p_location_ && actor->is_a(actor_class_)) {
         std::memcpy(actor->props + p_location_->offset, &v, sizeof v);
+        world_.stored(actor, p_location_);
         return;
     }
     world_.set_vec(actor, "Location", v);
@@ -530,6 +534,7 @@ void Matinee::set_actor_rot(Object* actor, const Rot3& r) {
     ensure_actor_fields();
     if (actor && actor->props && actor_class_ && p_rotation_ && actor->is_a(actor_class_)) {
         std::memcpy(actor->props + p_rotation_->offset, &r, sizeof r);
+        world_.stored(actor, p_rotation_);
         return;
     }
     world_.set_rot(actor, "Rotation", r);
@@ -825,6 +830,11 @@ Rot3 matinee_look_at(Vec3 from, Vec3 to) {
 
 // The slerp of the PC (0x0116fc20) between two rotations (0x00e41080): the short way round, at an even speed.
 Rot3 matinee_turn_between(Rot3 a, Rot3 b, float alpha) {
+    MatineeTurn turn;
+    return matinee_turn_between(turn, a, b, alpha);
+}
+
+Rot3 matinee_turn_between(MatineeTurn& kept, Rot3 a, Rot3 b, float alpha) {
     // Half a turn has two short ways. The PC takes the one that the last digit of its sine of 180 degrees gives: a
     // little more than zero (0x0116e630, in double). Ours, from an angle in float, is a little less.
     const auto quat = [](Rot3 r) {
@@ -833,15 +843,22 @@ Rot3 matinee_turn_between(Rot3 a, Rot3 b, float alpha) {
         return quat_from_sines({sine(r.pitch), sine(r.yaw), sine(r.roll)},
                                {sine(r.pitch + 0x4000), sine(r.yaw + 0x4000), sine(r.roll + 0x4000)});
     };
-    const Quat from = quat(a), to = quat(b);
-    const float dot = from.x * to.x + from.y * to.y + from.z * to.z + from.w * to.w, size = std::min(std::fabs(dot), 1.f);
-    float u = 1.f - alpha, v = alpha;
-    if (size < .9999f) {
-        const float angle = detmath::acos(size), over = 1.f / detmath::sin(angle);
-        u = detmath::sin(u * angle) * over;
-        v = detmath::sin(v * angle) * over;
+    // Every digit counts: a whole turn more gives the same place and other sines of 180 degrees.
+    const auto same = [](Rot3 x, Rot3 y) { return x.pitch == y.pitch && x.yaw == y.yaw && x.roll == y.roll; };
+    if (!kept.made || !same(kept.a, a) || !same(kept.b, b)) {
+        const Quat p = quat(a), q = quat(b);
+        kept = {true, a, b, {p.x, p.y, p.z, p.w}, {q.x, q.y, q.z, q.w}};
+        kept.dot = p.x * q.x + p.y * q.y + p.z * q.z + p.w * q.w;
+        const float size = std::min(std::fabs(kept.dot), 1.f);
+        if (size < .9999f) kept.angle = detmath::acos(size), kept.over = 1.f / detmath::sin(kept.angle);
     }
-    if (dot < 0.f) v = -v;
+    const Quat from{kept.from[0], kept.from[1], kept.from[2], kept.from[3]}, to{kept.to[0], kept.to[1], kept.to[2], kept.to[3]};
+    float u = 1.f - alpha, v = alpha;
+    if (std::min(std::fabs(kept.dot), 1.f) < .9999f) {
+        u = detmath::sin(u * kept.angle) * kept.over;
+        v = detmath::sin(v * kept.angle) * kept.over;
+    }
+    if (kept.dot < 0.f) v = -v;
     const Quat q{from.x * u + to.x * v, from.y * u + to.y * v, from.z * u + to.z * v, from.w * u + to.w * v};
     // The axes of 0x004814e0.
     const float x = 2.f * q.x, y = 2.f * q.y, z = 2.f * q.z;
@@ -915,6 +932,31 @@ float cubic(float v0, float v1, float m0, float m1, float alpha) {
            (-2.f * a3 + 3.f * a2) * v1 + (a3 - a2) * m1;
 }
 
+// ME_CHECK_MATINEE_KEYS: search from the first key again, and make each turn again.
+#if ME_HOST_CHECKS
+struct KeyAudit {
+    unsigned long long asked = 0, wrong = 0, turns = 0, other = 0;
+    bool on = std::getenv("ME_CHECK_MATINEE_KEYS") != nullptr;
+    ~KeyAudit() {
+        if (on) std::fprintf(stderr, "ME_CHECK_MATINEE_KEYS searches=%llu wrong=%llu turns=%llu wrong=%llu\n", asked, wrong, turns, other);
+    }
+} key_audit;
+#endif
+template <class At>
+void check_key_place(int32_t found, int32_t n, float time, bool curve, const At& at) {
+#if ME_HOST_CHECKS
+    if (!key_audit.on) return;
+    int32_t from_first = 0;
+    if (time <= at(0)) from_first = -1;
+    else if (curve && time >= at(n - 1)) from_first = n - 1;
+    else while (from_first + 1 < n && (curve ? at(from_first + 1) <= time : !(time < at(from_first + 1)))) ++from_first;
+    ++key_audit.asked;
+    key_audit.wrong += found != from_first;
+#else
+    (void)found, (void)n, (void)time, (void)curve, (void)at;
+#endif
+}
+
 }  // namespace
 
 float Matinee::eval_curve(const CurveRef& c, float in_val, float tension) const {
@@ -935,10 +977,16 @@ float Matinee::eval_curve(const CurveRef& c, float in_val, float tension) const 
         std::memcpy(&v, elem(i) + c.out->offset, 4);
         return v;
     };
-    if (in_val <= in_at(0)) return out_at(0);
-    if (in_val >= in_at(arr->num - 1)) return out_at(arr->num - 1);
     int32_t seg = 0;
-    while (seg + 1 < arr->num && in_at(seg + 1) <= in_val) ++seg;
+    if (matinee_keys_slow) {
+        if (in_val <= in_at(0)) return out_at(0);
+        if (in_val >= in_at(arr->num - 1)) return out_at(arr->num - 1);
+        while (seg + 1 < arr->num && in_at(seg + 1) <= in_val) ++seg;
+    } else {
+        seg = c.place.find(arr->data, arr->num, in_val, true, in_at);
+        check_key_place(seg, arr->num, in_val, true, in_at);
+        if (seg < 0) return out_at(0);
+    }
     if (seg + 1 >= arr->num) return out_at(arr->num - 1);
     const float t0 = in_at(seg), t1 = in_at(seg + 1);
     const float span = t1 - t0;
@@ -976,10 +1024,16 @@ Vec3 Matinee::eval_curve_vec(const CurveRef& c, float in_val, float tension) con
     auto out_at = [&](int32_t i) {
         return Vec3{comp(i, c.out_x), comp(i, c.out_y), comp(i, c.out_z)};
     };
-    if (in_val <= in_at(0)) return out_at(0);
-    if (in_val >= in_at(arr->num - 1)) return out_at(arr->num - 1);
     int32_t seg = 0;
-    while (seg + 1 < arr->num && in_at(seg + 1) <= in_val) ++seg;
+    if (matinee_keys_slow) {
+        if (in_val <= in_at(0)) return out_at(0);
+        if (in_val >= in_at(arr->num - 1)) return out_at(arr->num - 1);
+        while (seg + 1 < arr->num && in_at(seg + 1) <= in_val) ++seg;
+    } else {
+        seg = c.place.find(arr->data, arr->num, in_val, true, in_at);
+        check_key_place(seg, arr->num, in_val, true, in_at);
+        if (seg < 0) return out_at(0);
+    }
     if (seg + 1 >= arr->num) return out_at(arr->num - 1);
     const float t0 = in_at(seg), t1 = in_at(seg + 1);
     const float span = t1 - t0;
@@ -1390,13 +1444,35 @@ Rot3 Matinee::track_rotation(Object* track, const TrackMeta& m, float time) cons
     if (!bool_at(track, m.by_quat)) return euler_rotation(eval_curve_vec(m.euler, time, float_at(track, m.ang_tension)));
     if (!m.euler.valid()) return {};
     const auto* keys = reinterpret_cast<const ScriptArray*>(m.euler.base + m.euler.points->offset);
-    return matinee_rotation_by_quat(keys->data ? keys->num : 0, time, [&](int32_t i) {
+    const int32_t count = keys->data ? keys->num : 0;
+    const auto key_at = [&](int32_t i) {
         const uint8_t* key = static_cast<const uint8_t*>(keys->data) + i * m.euler.stride;
         MatineeTurnKey out;
         std::memcpy(&out.time, key + m.euler.in->offset, 4);
         std::memcpy(&out.euler, key + m.euler.out->offset, sizeof out.euler);
         return out;
-    });
+    };
+    if (matinee_keys_slow || count <= 0) return matinee_rotation_by_quat(count, time, key_at);
+    const auto time_at = [&](int32_t i) {
+        float at;
+        std::memcpy(&at, static_cast<const uint8_t*>(keys->data) + i * m.euler.stride + m.euler.in->offset, 4);
+        return at;
+    };
+    const int32_t before = m.euler.place.find(keys->data, count, time, false, time_at);
+    check_key_place(before, count, time, false, time_at);
+    const MatineeTurnKey a = key_at(std::max(before, 0));
+    if (before < 0 || before + 1 >= count) return euler_rotation(a.euler);
+    const MatineeTurnKey b = key_at(before + 1);
+    const float alpha = std::min(std::max((time - a.time) / (b.time - a.time), 0.f), 1.f);
+    const Rot3 from = euler_rotation(a.euler), to = euler_rotation(b.euler), out = matinee_turn_between(m.turn, from, to, alpha);
+#if ME_HOST_CHECKS
+    if (key_audit.on) {
+        const Rot3 again = matinee_turn_between(from, to, alpha);
+        ++key_audit.turns;
+        key_audit.other += again.pitch != out.pitch || again.yaw != out.yaw || again.roll != out.roll;
+    }
+#endif
+    return out;
 }
 
 void Matinee::save_move_reference(TrackInst* ti, float time) const {
@@ -1720,14 +1796,15 @@ void Matinee::bind_cast(Object* op, Play& play) {
 
 MatineeClock::Rules Matinee::rules(const Play& play) const {
     MatineeClock::Rules r;
-    r.looping = mget_bool(play.op, MoBLooping);
-    r.rewind = mget_bool(play.op, MoBRewindOnPlay);
-    r.rebase = mget_bool(play.op, MoBNoResetOnRewind);
-    r.rewind_if_playing = mget_bool(play.op, MoBRewindIfAlreadyPlaying);
-    r.force_start = mget_bool(play.op, MoBForceStartPos);
-    r.start = mget_float(play.op, MoForceStartPosition);
+    const MOpFields* fields = one_class(play.op);
+    r.looping = mget_bool(play.op, MoBLooping, fields);
+    r.rewind = mget_bool(play.op, MoBRewindOnPlay, fields);
+    r.rebase = mget_bool(play.op, MoBNoResetOnRewind, fields);
+    r.rewind_if_playing = mget_bool(play.op, MoBRewindIfAlreadyPlaying, fields);
+    r.force_start = mget_bool(play.op, MoBForceStartPos, fields);
+    r.start = mget_float(play.op, MoForceStartPosition, fields);
     r.length = play.length;
-    r.rate = mget_float(play.op, MoPlayRate);
+    r.rate = mget_float(play.op, MoPlayRate, fields);
     return r;
 }
 
@@ -1751,10 +1828,11 @@ void Matinee::act(Play& play, MatineeClock::Act how, float to, float dt) {
 }
 
 void Matinee::store(const Play& play) {
-    mset_float(play.op, MoPosition, play.position);
-    mset_bool(play.op, MoBIsPlaying, play.playing);
-    mset_bool(play.op, MoBPaused, play.paused);
-    mset_bool(play.op, MoBReversePlayback, play.reverse);
+    const MOpFields* fields = one_class(play.op);
+    mset_float(play.op, MoPosition, play.position, fields);
+    mset_bool(play.op, MoBIsPlaying, play.playing, fields);
+    mset_bool(play.op, MoBPaused, play.paused, fields);
+    mset_bool(play.op, MoBReversePlayback, play.reverse, fields);
 }
 
 // The first update of an action reads the inputs that activated it once more: a Change Dir
@@ -2143,6 +2221,7 @@ void Matinee::terminate(Play* play, bool restore) {
                         if (y) std::memcpy(a + y->offset, &ti.saved_vec.y, 4);
                         if (z) std::memcpy(a + z->offset, &ti.saved_vec.z, 4);
                     }
+                    world_.stored(ti.holder, ti.prop);
                 }
                 set_bool(ti.actor, "bHidden", ti.saved_hidden);
             }
@@ -2436,6 +2515,7 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
             if (x) std::memcpy(to + x->offset, &v.x, 4);
             if (y) std::memcpy(to + y->offset, &v.y, 4);
             if (z) std::memcpy(to + z->offset, &v.z, 4);
+            world_.stored(ti->holder, ti->prop);
         }
         break;
     case TrackColorProp:

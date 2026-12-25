@@ -41,6 +41,7 @@ const pcbench::Register ahead("look_ahead", [](Bench& b) {
     return [&b, world] {
         auto* gri = b.object("gri");
         *reinterpret_cast<Object**>(gri->props + b.world.prop_of(gri, "GameClass")->offset) = b.world.linker().find_class(b.loose("time_trial") ? "TdGame.TdSPTimeTrialGame" : "TdGame.TdSPStoryGame");
+        look_ahead_slow = true;  // the PC casts the whole line each time
         me_look_ahead(b.world, b.object("hud"));
         for (const char* name : {"man", "thing"})
             b.loose(std::string("target.") + name) = b.world.get_object(b.object("hud"), "TargetingActor") == b.object(name);

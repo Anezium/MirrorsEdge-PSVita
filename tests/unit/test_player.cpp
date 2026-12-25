@@ -1630,7 +1630,7 @@ TEST(watched_fields_hear_every_store) {
     auto *life = at("LifeSpan"), *frozen = at("bStatic");
     auto *collides = at("bCollideActors"), *component = at("CollisionComponent");
     CHECK(life->watched && frozen->watched && collides->watched && component->watched);
-    CHECK_EQ(watched_fields_are_scalars(f.lk), 4u);
+    CHECK_EQ(watched_fields_are_scalars(f.lk), 6u);  // the two that say what a particle can hit too
     StoreForms forms{f.vm, world, actor, f.lk.find_function(actor->cls, names().make("GiveFloat"))};
     forms.floats(life);
     forms.bools(frozen);
@@ -1640,7 +1640,8 @@ TEST(watched_fields_hear_every_store) {
     world.set_bool(actor, "bCollideActors", false);
     forms.heard("set_bool of a literal", collides, 1, flag(true));
     forms.heard("next set_bool of a literal", collides, 1, flag(false));
-    forms.unwatched(at("GroundSpeed"), at("bCollideWorld"));
+    forms.unwatched(at("GroundSpeed"), at("bRouteBeginPlayEvenIfStatic"));
+    forms.stops_sweeps(at("bCollideWorld"), at("bRouteBeginPlayEvenIfStatic"));
     const auto literal = [&] { world.set_float(actor, "LifeSpan", 1.f); };
     forms.heard("first set_float of a literal", life, 1, literal);
     forms.heard("next set_float of a literal", life, 1, literal);

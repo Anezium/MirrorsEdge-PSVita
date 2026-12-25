@@ -51,6 +51,11 @@ extern uint64_t touch_index_builds;
 extern bool check_level_index;
 
 inline bool teleport_full = false;  // Boot experiment for destination scans.
+// Until 9f229c7f each scan of a destination read the gate of every actor and copied their list.
+extern bool destinations_slow;
+// Walk all actors for each ray at projectile targets and for each emitter whose particles collide:
+// ME_PARTICLE_SCAN_SLOW=1, particle_scan_slow.flag.
+extern bool particle_scan_slow;
 
 class World;
 class Linker;
@@ -136,6 +141,8 @@ void actor_collision_note_write();
 // lends the field to a function reports it before the function stores.
 void actor_collision_note_store(bool lent = false);
 uint64_t actor_collision_stores();
+// A store into bBlockActors or bProjTarget: this actor may have become a projectile target.
+void actor_collision_note_aim(World& world, Object* actor, bool lent);
 void actor_collision_remove(World& world, const ObjectSet& removed);
 void actor_collision_forget_objects(const ObjectSet& removed);
 void actor_collision_forget_objects(World& world, const ObjectSet& removed);
@@ -227,6 +234,11 @@ CollisionActorFilter blocking_volume_trace_filter(const Object* source, uint32_t
 bool actor_trace(World& world, Object* self, const Vec3& start, const Vec3& end,
                  const Vec3& extent, bool only_blocking, CollisionHit* hit,
                  const ActorLineTrace* script = nullptr);
+// What the actors of actor_trace, blocking ones only, have on a line without size: one that `wanted` picks, and one of any
+// kind before the time `soon`.
+struct ActorsOnLine { bool wanted = false, soon = false; };
+ActorsOnLine actors_on_line(World& world, Object* self, const Vec3& start, const Vec3& end, float soon,
+                            const ActorLineTrace& script, const std::function<bool(Object*)>& wanted);
 // The actors that a ray with this policy can hit inside a box, in the order of actor_trace. True as long as no actor changes.
 std::vector<Object*> actor_trace_candidates(World& world, Object* self, bool only_blocking, const ActorLineTrace& script,
                                             const Vec3& centre, const Vec3& half);

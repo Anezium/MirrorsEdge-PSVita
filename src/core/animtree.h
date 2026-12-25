@@ -306,6 +306,8 @@ public:
     void clear_trace_weights();
 
     const std::vector<Object*>& nodes() const;
+    // The AnimNodeSlots among nodes(), in the same order.
+    const std::vector<Object*>& slot_nodes() const;
     Object* find_node(Name node_name) const;
     Object* find_skel_control(Name control_name) const;
     Object* find_sequence(Name sequence_name) const;

@@ -9,6 +9,7 @@
 #include "actor_collision.h"
 #include "anim.h"
 #include "animtree.h"
+#include "field_row.h"
 #include "me_sp01.h"
 #include "me_world.h"
 #include "natives_engine.h"
@@ -190,48 +191,104 @@ void head_focus_angles(World& w, Object* focus) {
         limit(aim[1] - facing.yaw, "MinYawLimit", "MaxYawLimit"), 0});
 }
 
+namespace head {
+// TdHeadFocusHandler
+namespace focus {
+enum { HeadControl, AiPawn, BHasBeenUpdatedThisFrame, BIsActivated, PointOfInterest, FocusActor, ActorOffset,
+       FocusPlayer, HeadOffset, MinPitchLimit, MaxPitchLimit, MinYawLimit, MaxYawLimit, Count };
+FieldRows<Count> rows{{{{"HeadControl", PropKind::Object}, {"AiPawn", PropKind::Object},
+    {"bHasBeenUpdatedThisFrame", PropKind::Bool}, {"bIsActivated", PropKind::Bool},
+    {"PointOfInterest", PropKind::Struct}, {"FocusActor", PropKind::Object}, {"ActorOffset", PropKind::Struct},
+    {"FocusPlayer", PropKind::Object}, {"HeadOffset", PropKind::Struct}, {"MinPitchLimit", PropKind::Int},
+    {"MaxPitchLimit", PropKind::Int}, {"MinYawLimit", PropKind::Int}, {"MaxYawLimit", PropKind::Int}}}};
+}
+// The controls of a head. The eyes come first, then the eyelids.
+namespace control {
+enum { EyeControl, LeftEyeControl, RightEyeControl, LeftUpEyelidControl, LeftLowEyelidControl, RightUpEyelidControl,
+       RightLowEyelidControl, LeftUpEyelidControl2, LeftLowEyelidControl2, RightUpEyelidControl2,
+       RightLowEyelidControl2, BInitialized, HeadOffsetYawControl, HeadOffsetPitchControl, BHasEyelids,
+       BShouldUseEyelidControls, BYawActivated, Count };
+FieldRows<Count> rows{{{{"EyeControl", PropKind::Object}, {"LeftEyeControl", PropKind::Object},
+    {"RightEyeControl", PropKind::Object}, {"LeftUpEyelidControl", PropKind::Object},
+    {"LeftLowEyelidControl", PropKind::Object}, {"RightUpEyelidControl", PropKind::Object},
+    {"RightLowEyelidControl", PropKind::Object}, {"LeftUpEyelidControl2", PropKind::Object},
+    {"LeftLowEyelidControl2", PropKind::Object}, {"RightUpEyelidControl2", PropKind::Object},
+    {"RightLowEyelidControl2", PropKind::Object}, {"bInitialized", PropKind::Bool},
+    {"HeadOffsetYawControl", PropKind::Object}, {"HeadOffsetPitchControl", PropKind::Object},
+    {"bHasEyelids", PropKind::Bool}, {"bShouldUseEyelidControls", PropKind::Bool}, {"bYawActivated", PropKind::Bool}}}};
+}
+// The policeman.
+namespace body {
+enum { Location, Rotation, MyController, Mesh3p, LastRenderTime, MovementState, BHeadPitchAlwaysOk,
+       CurrentWalkingState, Count };
+FieldRows<Count> rows{{{{"Location", PropKind::Struct}, {"Rotation", PropKind::Struct},
+    {"myController", PropKind::Object}, {"Mesh3p", PropKind::Object}, {"LastRenderTime", PropKind::Float},
+    {"MovementState", PropKind::Byte}, {"bHeadPitchAlwaysOk", PropKind::Bool}, {"CurrentWalkingState", PropKind::Byte}}}};
+}
+// His template.
+namespace settings {
+enum { YawLimitDrop, YawLimitActivate, HeadAimScale, MinEyesOffsetUpper, MinEyesOffsetLower, MaxEyesOffsetUpper,
+       MaxEyesOffsetLower, ClosedEyeOffsetUpper, ClosedEyeOffsetLower, ShouldBlink, Count };
+FieldRows<Count> rows{{{{"YawLimitDrop", PropKind::Float}, {"YawLimitActivate", PropKind::Float},
+    {"HeadAimScale", PropKind::Float}, {"MinEyesOffsetUpper", PropKind::Float},
+    {"MinEyesOffsetLower", PropKind::Float}, {"MaxEyesOffsetUpper", PropKind::Float},
+    {"MaxEyesOffsetLower", PropKind::Float}, {"ClosedEyeOffsetUpper", PropKind::Float},
+    {"ClosedEyeOffsetLower", PropKind::Float}, {"ShouldBlink", PropKind::Bool}}}};
+}
+}  // namespace head
+
 // TdHeadFocusHandler.Tick (GOG 01227930, 01227270). The head and the eyes of a policeman follow an actor or the view of the
 // player. The pose measures the rest: how far the clip already turns his head from his chest.
 void head_focus(World& w, Object* focus) {
-    w.set_bool(focus, "bHasBeenUpdatedThisFrame", false);
-    auto* control = w.get_object(focus, "HeadControl");
-    auto* pawn = w.get_object(focus, "AiPawn");
-    if (!control || !w.get_bool(control, "bInitialized") || !w.is_live(pawn)) return;
-    auto* bot = w.get_object(pawn, "myController");
+    namespace hf = head::focus;
+    namespace hc = head::control;
+    namespace hb = head::body;
+    namespace hs = head::settings;
+    const FieldView handler(hf::rows, w, focus, head_focus_bind_slow);
+    handler.set(hf::BHasBeenUpdatedThisFrame, false);
+    auto* control = handler.link(hf::HeadControl);
+    auto* pawn = handler.link(hf::AiPawn);
+    const FieldView parts(hc::rows, w, control, head_focus_bind_slow);
+    if (!control || !parts.flag(hc::BInitialized) || !w.is_live(pawn)) return;
+    const FieldView body(hb::rows, w, pawn, head_focus_bind_slow);
+    auto* bot = body.link(hb::MyController);
     auto* manager = bot ? w.get_object(bot, "AIManager") : nullptr;
     if (!manager) return;
-    auto* yaw = w.get_object(control, "HeadOffsetYawControl");
+    auto* yaw = parts.link(hc::HeadOffsetYawControl);
     const auto blend = [&](Object* part, bool on, float in, float out) {
         if (part) me_set_control_strength(w, part, on ? 1.f : 0.f, on ? in : out);
     };
     bool lids = false, looks = false, nods = false;  // the eyes and the yaw of the head; its pitch
-    if (w.get_bool(focus, "bIsActivated")) {
-        Vec3 point = w.get_vec(focus, "PointOfInterest");
-        if (auto* actor = w.get_object(focus, "FocusActor")) {
-            const auto at = w.get_vec(actor, "Location"), offset = w.get_vec(focus, "ActorOffset");
+    if (handler.flag(hf::BIsActivated)) {
+        Vec3 point = handler.place(hf::PointOfInterest);
+        if (auto* actor = handler.link(hf::FocusActor)) {
+            const auto at = w.get_vec(actor, "Location"), offset = handler.place(hf::ActorOffset);
             point = {at.x + offset.x, at.y + offset.y, at.z + offset.z};
-        } else if (auto* player = w.get_object(focus, "FocusPlayer")) {
+        } else if (auto* player = handler.link(hf::FocusPlayer)) {
             auto* controller = w.get_object(player, "Controller");
             if (!controller || !apt::is_a(controller, "PlayerController")) return;
             point = w.get_vec(manager, "PlayerViewLocation");
         }
-        w.set_vec(focus, "PointOfInterest", point);
-        for (const char* key : {"EyeControl", "LeftEyeControl", "RightEyeControl"})
-            if (auto* eye = w.get_object(control, key)) w.set_vec(eye, "TargetLocation", point);
+        handler.set(hf::PointOfInterest, point);
+        static FieldRows<1> eye_rows{{{{"TargetLocation", PropKind::Struct}}}};
+        for (int key = hc::EyeControl; key <= hc::RightEyeControl; ++key)
+            if (auto* eye = parts.link(key)) FieldView(eye_rows, w, eye, head_focus_bind_slow).set(0, point);
 
-        auto* tree = animtree_runtime(w, w.get_object(pawn, "Mesh3p"));
+        auto* mesh = body.link(hb::Mesh3p);
+        auto* tree = animtree_runtime(w, mesh);
         auto* settings = w.get_object(bot, "myTemplate");
+        const FieldView habits(hs::rows, w, settings, head_focus_bind_slow);
         const int chest = tree ? tree->head_chest() : -1;
         static const Name eyes = names().make("EyeJoint"), hand = names().make("RightWeapon");
         int eye = -1, weapon = -1;
         if (chest < 0 || !settings || !tree->find_bone_index(eyes, &eye) || eye < 0) return;
-        const auto turned = w.get_rot(pawn, "Rotation");
-        const float floor = w.get_vec(pawn, "Location").z;
+        const auto turned = body.turn(hb::Rotation);
+        const float floor = body.place(hb::Location).z;
         auto chest_turn = tree->head_aim().chest_turn;
         auto eye_height = tree->head_aim().eye_height;
         // 00D24BF3: a body that nobody has seen for a second keeps its pose, and he looks from that one.
-        if (!tree->head_aim().measured || w.get_bool(w.get_object(pawn, "Mesh3p"), "bUpdateSkelWhenNotRendered") ||
-            w.get_float(pawn, "LastRenderTime") > w.get_float(w.world_info(), "TimeSeconds") - 1.f) {
+        if (!tree->head_aim().measured || w.get_bool(mesh, "bUpdateSkelWhenNotRendered") ||
+            body.number(hb::LastRenderTime) > w.get_float(w.world_info(), "TimeSeconds") - 1.f) {
             // His aim asks for the weapon next. The three bones together cost little more than one.
             AnimTreeRuntime::BoneMatrices bones;
             if (!tree->bone_matrices(bones, true)) return;
@@ -243,45 +300,41 @@ void head_focus(World& w, Object* focus) {
             vector_to_rot(&breast.m[8], facing);
             chest_turn = facing[1] - turned.yaw, eye_height = sight.m[14] - floor;
         }
-        const auto at = w.get_vec(pawn, "Location");
+        const auto at = body.place(hb::Location);
         const float dir[] = {point.x - at.x, point.y - at.y, point.z - floor - eye_height};
         int32_t aim[3];
         vector_to_rot(dir, aim);
         const Rot3 offset{int16_t(aim[0] - turned.pitch), int16_t(aim[1] - turned.yaw - chest_turn), int16_t(aim[2])};
-        w.set_rot(focus, "HeadOffset", offset);
+        handler.set(hf::HeadOffset, offset);
         const bool was = yaw && w.get_float(yaw, "StrengthTarget") == 1.f;
         looks = std::fabs(float(offset.yaw) * (360.f / 65536.f)) <
-                w.get_float(settings, was ? "YawLimitDrop" : "YawLimitActivate");
+                habits.number(was ? hs::YawLimitDrop : hs::YawLimitActivate);
         // 01226440: walking and turning on the spot keep the clip's own nod.
-        const int move = w.get_byte(pawn, "MovementState");
-        nods = w.get_bool(pawn, "bHeadPitchAlwaysOk") || w.get_byte(pawn, "CurrentWalkingState") == 4 ||
+        const int move = body.byte(hb::MovementState);
+        nods = body.flag(hb::BHeadPitchAlwaysOk) || body.byte(hb::CurrentWalkingState) == 4 ||
                (move != 1 && move != 45 && move != 42 && move != 41);
-        const auto limit = [&](const char* key) { return apt::property(focus, key).as<int32_t>(PropKind::Int); };
-        const float share = w.get_float(settings, "HeadAimScale");
-        const int32_t pitch = std::min(std::max(int32_t(float(offset.pitch) * share), limit("MinPitchLimit")),
-                                       limit("MaxPitchLimit"));
-        HeadAim head{pitch, int32_t(float(offset.yaw) * share), limit("MinYawLimit"), limit("MaxYawLimit"), point, {},
+        const float share = habits.number(hs::HeadAimScale);
+        const int32_t pitch = std::min(std::max(int32_t(float(offset.pitch) * share), handler.whole(hf::MinPitchLimit)),
+                                       handler.whole(hf::MaxPitchLimit));
+        HeadAim head{pitch, int32_t(float(offset.yaw) * share), handler.whole(hf::MinYawLimit), handler.whole(hf::MaxYawLimit), point, {},
                      chest_turn, eye_height, true};
-        lids = w.get_bool(control, "bHasEyelids") && w.get_bool(control, "bShouldUseEyelidControls");
+        lids = parts.flag(hc::BHasEyelids) && parts.flag(hc::BShouldUseEyelidControls);
         if (lids) {
-            const auto of = [&](const char* key) { return w.get_float(settings, key); };
-            head.lids = {{of("MinEyesOffsetUpper"), of("MinEyesOffsetLower")}, {of("MaxEyesOffsetUpper"), of("MaxEyesOffsetLower")},
-                         {of("ClosedEyeOffsetUpper"), of("ClosedEyeOffsetLower")}, tree->head_aim().lids.shut, tree->head_aim().lids.shut_before};
-            head.lids.blink(w.get_bool(settings, "ShouldBlink") ? blink(w, control) : 0.f);
+            const auto of = [&](int key) { return habits.number(key); };
+            head.lids = {{of(hs::MinEyesOffsetUpper), of(hs::MinEyesOffsetLower)}, {of(hs::MaxEyesOffsetUpper), of(hs::MaxEyesOffsetLower)},
+                         {of(hs::ClosedEyeOffsetUpper), of(hs::ClosedEyeOffsetLower)}, tree->head_aim().lids.shut, tree->head_aim().lids.shut_before};
+            head.lids.blink(habits.flag(hs::ShouldBlink) ? blink(w, control) : 0.f);
         }
         tree->aim_head(head);
     }
-    for (const char* key : {"EyeControl", "LeftEyeControl", "RightEyeControl"})
-        blend(w.get_object(control, key), looks, .05f, .2f);
+    for (int key = hc::EyeControl; key <= hc::RightEyeControl; ++key) blend(parts.link(key), looks, .05f, .2f);
     blend(yaw, looks, .2f, .2f);
     // 012267F0: a head without eyelids keeps the strengths it has.
-    if (w.get_bool(control, "bHasEyelids")) {
-        for (const char* key : {"LeftUpEyelidControl", "LeftLowEyelidControl", "RightUpEyelidControl", "RightLowEyelidControl",
-                                "LeftUpEyelidControl2", "LeftLowEyelidControl2", "RightUpEyelidControl2", "RightLowEyelidControl2"})
-            blend(w.get_object(control, key), looks && lids, .2f, .2f);
+    if (parts.flag(hc::BHasEyelids)) {
+        for (int key = hc::LeftUpEyelidControl; key <= hc::RightLowEyelidControl2; ++key) blend(parts.link(key), looks && lids, .2f, .2f);
     }
-    w.set_bool(control, "bYawActivated", looks);
-    blend(w.get_object(control, "HeadOffsetPitchControl"), nods, .2f, .5f);
+    parts.set(hc::BYawActivated, looks);
+    blend(parts.link(hc::HeadOffsetPitchControl), nods, .2f, .5f);
 }
 
 void tick_head_focus(Vm& vm, Frame& frame, Object* focus, uint8_t*) {

@@ -3,11 +3,13 @@
 #include "ue_math.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 
 #include "animtree.h"
 
 namespace amr {
+bool pose_steps_slow = std::getenv("ME_POSE_STEPS_SLOW") != nullptr;
 
 namespace {
 // Never destroyed: a static owner can go after it.
@@ -15,6 +17,69 @@ std::vector<PlanReader*>& readers() {
     static auto& list = *new std::vector<PlanReader*>;
     return list;
 }
+}  // namespace
+namespace {
+// The formulas of skelmesh.cpp and anim_sampling.h, here so that the compiler sees them: a rotation then stays in registers.
+// Same operations in the same order, so the same bytes.
+inline Quat unit(const Quat& q) {
+    const float n = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+    if (n < 1e-20f) return Quat{};
+    const float s = 1.0f / n;
+    return {q.x * s, q.y * s, q.z * s, q.w * s};
+}
+inline Quat times(const Quat& a, const Quat& b) {
+    return {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+            a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
+}
+inline Quat between(const Quat& a, const Quat& b, float t) {
+    const float s = 1.f - t;
+    if (a.x*b.x + a.y*b.y + a.z*b.z + a.w*b.w < 0.f) t = -t;
+    return unit({s*a.x + t*b.x, s*a.y + t*b.y, s*a.z + t*b.z, s*a.w + t*b.w});
+}
+inline Vec3 between(const Vec3& a, const Vec3& b, float t) {
+    return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t};
+}
+// By a rotation that is already of length one.
+inline Vec3 rotated(const Quat& u, const Vec3& v) {
+    const Vec3 c{u.y * v.z - u.z * v.y, u.z * v.x - u.x * v.z, u.x * v.y - u.y * v.x};
+    const Vec3 d{u.y * c.z - u.z * c.y, u.z * c.x - u.x * c.z, u.x * c.y - u.y * c.x};
+    const float s = 2.0f * u.w;
+    return {v.x + (c.x * s + d.x * 2.0f), v.y + (c.y * s + d.y * 2.0f), v.z + (c.z * s + d.z * 2.0f)};
+}
+// The arrays of one PoseAcc. Their addresses stay in registers while the loops write numbers.
+struct PoseRows {
+    Vec3* pos;
+    Quat* rot;
+    float* weight;
+    PoseRows(PoseAcc& pose) : pos(pose.pos.data()), rot(pose.rot.data()), weight(pose.weight.data()) {}
+    Vec3 place(size_t b, const BoneXform& rest) const {
+        const float w = weight[b];
+        if (w <= 1e-6f) return rest.pos;
+        const Vec3 p = pos[b];
+        return w == 1.f ? p : Vec3{p.x / w, p.y / w, p.z / w};
+    }
+    Quat turn(size_t b, const BoneXform& rest) const { return weight[b] <= 1e-6f ? rest.rot : unit(rot[b]); }
+    // PoseAcc::add_bone. The first of a bone with the weight 1 goes in as it is.
+    void add(size_t b, const Vec3& p, const Quat& q, float w) const {
+        if (w <= 0.f) return;
+        const float had = weight[b];
+        weight[b] = had + w;
+        if (had <= 0.f) {
+            if (w == 1.f) {
+                pos[b] = p, rot[b] = q;
+                return;
+            }
+            pos[b] = {p.x * w, p.y * w, p.z * w};
+            rot[b] = {q.x * w, q.y * w, q.z * w, q.w * w};
+            return;
+        }
+        const Vec3 at = pos[b];
+        const Quat to = rot[b];
+        pos[b] = {at.x + p.x * w, at.y + p.y * w, at.z + p.z * w};
+        const float k = to.x * q.x + to.y * q.y + to.z * q.z + to.w * q.w < 0.f ? -1.f : 1.f;
+        rot[b] = {to.x + q.x * k * w, to.y + q.y * k * w, to.z + q.z * k * w, to.w + q.w * k * w};
+    }
+};
 }  // namespace
 PlanReader::PlanReader() { readers().push_back(this); }
 PlanReader::~PlanReader() {
@@ -51,7 +116,20 @@ BoneXform ClipPose::clip_bone(size_t b, PoseSampler& sampler, const float (*m)[4
     for (int ti = clip->bone_track_offsets[b]; ti < clip->bone_track_offsets[b + 1]; ++ti) {
         const int t = clip->bone_tracks[size_t(ti)];
         if (size_t(t) >= clip->seq.tracks.size()) continue;
-        sampler.sample(clip->seq.tracks[size_t(t)], b, x);
+        const auto& track = clip->seq.tracks[size_t(t)];
+        if (pose_steps_slow || !sampler.pc) {
+            sampler.sample(track, b, x);
+            continue;
+        }
+        if (!track.pos.empty()) {
+            const auto k = sampler.keys(track.pos.size());
+            x.pos = between(track.pos[k.first], track.pos[k.second], k.fraction);
+        }
+        if (!track.rot.empty()) {
+            const auto k = sampler.keys(track.rot.size());
+            const auto q = between(track.rot[k.first], track.rot[k.second], k.fraction);
+            x.rot = b == 0 ? q : Quat{-q.x, -q.y, -q.z, q.w};
+        }
     }
     // UAnimNodeSequence root bone handling: RBA_Default (0) keeps the
     // animated root, RBA_Discard (1) and RBA_Translate (2) lock that axis
@@ -520,12 +598,142 @@ void PosePlan::clear() {
 }
 
 namespace {
+BodyRows body_rows(const BoneMask& mask, float child2, const BoneSet& wanted) {
+    BodyRows rows;
+    if (child2 <= kMaskNone) return rows;
+    for (size_t i = mask.body.size(); i-- > 0;) {
+        const auto [bone, parent] = mask.body[i];
+        const uint32_t row = uint32_t(1) << i;
+        if (wanted.has(bone) && mask.turned.has(bone)) rows.any |= row;
+        if (!(rows.any & row)) continue;
+        const float per = child2 * (bone < mask.weight.size() ? mask.weight[bone] : 1.f);
+        if (per < kMaskAll) rows.a |= row;
+        if (per > kMaskNone) rows.b |= row;
+        if (parent < 0) continue;
+        const uint32_t up = uint32_t(1) << parent;
+        rows.any |= up;
+        if (rows.a & row) rows.a |= up;
+        if (rows.b & row) rows.b |= up;
+    }
+    return rows;
+}
+
+// mask_pose with the rows that ask_steps found. A bone that turns with the body takes only its place from the two poses.
+void mix_masked(const PoseRows a, const PoseRows b, const SkelMesh& reference, const BoneMask& mask, float child2,
+                const BoneSet& wanted, const BodyRows& rows, float weight, const PoseRows into) {
+    if (child2 <= kMaskNone) child2 = 0.f;
+    const auto share = [&](size_t bone) { return bone < mask.weight.size() ? child2 * mask.weight[bone] : child2; };
+    const bool turns = child2 > 0.f && a.pos != b.pos && !mask.body.empty();
+    (turns ? wanted.without(mask.turned) : wanted).each([&](size_t bone) {
+        const auto& rest = reference.bones[bone].ref;
+        const float per = share(bone);
+        if (per <= kMaskNone || per >= kMaskAll) {
+            const auto& one = per <= kMaskNone ? a : b;
+            return into.add(bone, one.place(bone, rest), one.turn(bone, rest), weight);
+        }
+        into.add(bone, between(a.place(bone, rest), b.place(bone, rest), per),
+                      between(a.turn(bone, rest), b.turn(bone, rest), per), weight);
+    });
+    if (!rows.any) return;
+    struct Turn { float x, y, z, w; };  // no start value
+    Turn of_a[BoneMask::max_body], of_b[BoneMask::max_body], mixed[BoneMask::max_body];
+    const auto get = [](const Turn& t) { return Quat{t.x, t.y, t.z, t.w}; };
+    const auto put = [](Turn& t, const Quat& q) { t = {q.x, q.y, q.z, q.w}; };
+    for (uint32_t left = rows.any; left; left &= left - 1) {
+        const size_t i = size_t(__builtin_ctz(left));
+        const uint32_t row = uint32_t(1) << i;
+        const size_t bone = mask.body[i].bone;
+        const int parent = mask.body[i].parent;
+        const auto& rest = reference.bones[bone].ref;
+        Quat x, y;
+        if (rows.a & row) {
+            x = a.turn(bone, rest);
+            if (parent >= 0) x = times(get(of_a[parent]), x);
+            put(of_a[i], x);
+        }
+        if (rows.b & row) {
+            y = b.turn(bone, rest);
+            if (parent >= 0) y = times(get(of_b[parent]), y);
+            put(of_b[i], y);
+        }
+        const float per = child2 * (bone < mask.weight.size() ? mask.weight[bone] : 1.f);
+        const Quat mix = per <= kMaskNone ? x : per >= kMaskAll ? y : between(x, y, per);
+        put(mixed[i], mix);
+        if (!wanted.has(bone) || !mask.turned.has(bone)) continue;
+        const Vec3 at = per <= kMaskNone ? a.place(bone, rest) : per >= kMaskAll ? b.place(bone, rest)
+                                         : between(a.place(bone, rest), b.place(bone, rest), per);
+        if (parent < 0) {
+            into.add(bone, at, mix, weight);
+        } else {
+            const auto& up = mixed[parent];
+            into.add(bone, at, times({-up.x, -up.y, -up.z, up.w}, mix), weight);
+        }
+    }
+}
+
+// AimPose::apply for the bones of `asked`, with the rotation of a parent brought to length one once.
+void mix_aim(const AimPose& aim, const AimLayout& layout, const SkelMesh& reference, const BoneSet& asked, const PoseRows pose,
+             std::vector<BoneXform>& comp, std::vector<Quat>& turns) {
+    const int column = aim.at[0] >= 0.f, row = aim.at[1] >= 0.f;
+    const float across = column ? aim.at[0] : aim.at[0] + 1.f, up = row ? aim.at[1] : aim.at[1] + 1.f;
+    struct Change { Quat rot; Vec3 pos; };
+    const auto mix = [](const Change& a, const Change& b, float t) {
+        const float s = 1.f - t;
+        const float k = a.rot.x*b.rot.x + a.rot.y*b.rot.y + a.rot.z*b.rot.z + a.rot.w*b.rot.w < 0.f ? -s : s;
+        return Change{{a.rot.x*k + b.rot.x*t, a.rot.y*k + b.rot.y*t, a.rot.z*k + b.rot.z*t, a.rot.w*k + b.rot.w*t},
+                      {a.pos.x*s + b.pos.x*t, a.pos.y*s + b.pos.y*t, a.pos.z*s + b.pos.z*t}};
+    };
+    const int corners[] = {layout.pose[column][row], layout.pose[column + 1][row],
+                           layout.pose[column][row + 1], layout.pose[column + 1][row + 1]};
+    const auto& list = *aim.bones;
+    if (comp.size() < list.size()) comp.resize(list.size());
+    if (turns.size() < list.size()) turns.resize(list.size());
+    for (size_t i = 0; i < list.size(); ++i) {
+        const auto& entry = list[i];
+        const size_t bone = entry.bone;
+        if (!asked.has(bone)) continue;
+        const auto& rest = reference.bones[bone].ref;
+        BoneXform now{pose.turn(bone, rest), pose.place(bone, rest)};
+        const BoneXform* parent = entry.parent >= 0 ? &comp[size_t(entry.parent)] : nullptr;
+        const Quat& above = turns[parent ? size_t(entry.parent) : i];
+        if (parent) {
+            const Vec3 at = rotated(above, now.pos);
+            now = {times(parent->rot, now.rot), {parent->pos.x + at.x, parent->pos.y + at.y, parent->pos.z + at.z}};
+        }
+        if (entry.poses) {
+            const auto corner = [&](int which) {
+                const uint8_t* from = entry.poses + corners[which];
+                Change one;
+                std::memcpy(&one.rot, from + layout.turn, sizeof one.rot);
+                std::memcpy(&one.pos, from + layout.move, sizeof one.pos);
+                return one;
+            };
+            const auto change = mix(mix(corner(0), corner(1), across), mix(corner(2), corner(3), across), up);
+            if (change.rot.w * change.rot.w < 1.f) now.rot = unit(times(unit(change.rot), now.rot));
+            now.pos = {now.pos.x + change.pos.x, now.pos.y + change.pos.y, now.pos.z + change.pos.z};
+            Quat turn = now.rot;
+            Vec3 at = now.pos;
+            if (parent) {
+                turn = times({-parent->rot.x, -parent->rot.y, -parent->rot.z, parent->rot.w}, now.rot);
+                at = rotated({-above.x, -above.y, -above.z, above.w},
+                             {at.x - parent->pos.x, at.y - parent->pos.y, at.z - parent->pos.z});
+            }
+            pose.pos[bone] = at;
+            pose.rot[bone] = turn;
+            pose.weight[bone] = 1.f;
+        }
+        comp[i] = now;
+        turns[i] = unit(now.rot);
+    }
+}
+
 // Which bones each step has to give. A mask passes a bone it takes whole to one
 // side only, so the other side never samples it.
 void ask_steps(const PosePlan& plan, const BoneSet& bones, PoseWork& work) {
     work.wanted.assign(size_t(plan.poses), {});
     work.steps.resize(plan.steps.size());
     work.wanted[0] = bones;
+    work.rows.assign(pose_steps_slow ? 0 : plan.steps.size(), {});
     for (size_t s = plan.steps.size(); s-- > 0;) {
         const auto& step = plan.steps[s];
         auto& result = work.wanted[size_t(step.into)];
@@ -539,7 +747,15 @@ void ask_steps(const PosePlan& plan, const BoneSet& bones, PoseWork& work) {
             auto &a = work.wanted[size_t(step.a)], &b = work.wanted[size_t(step.b)];
             if (step.child2 != 0.f) b.add(wanted.without(step.mask->none));
             a.add(step.child2 == 1.f ? wanted.without(step.mask->all) : wanted);
-            if (step.a != step.b && !step.mask->body.empty()) {
+            if (step.a != step.b && !step.mask->body.empty() && !pose_steps_slow) {
+                const auto rows = work.rows[s] = body_rows(*step.mask, step.child2, wanted);
+                for (uint32_t left = rows.any; left; left &= left - 1) {
+                    const uint32_t row = left & -left;
+                    const size_t bone = step.mask->body[size_t(__builtin_ctz(left))].bone;
+                    if (rows.a & row) a.set(bone);
+                    if (rows.b & row) b.set(bone);
+                }
+            } else if (step.a != step.b && !step.mask->body.empty()) {
                 const BodyNeed need(*step.mask, step.child2, wanted);
                 a.add(need.a);
                 b.add(need.b);
@@ -566,6 +782,10 @@ void ask_steps(const PosePlan& plan, const BoneSet& bones, PoseWork& work) {
             break;
         }
     }
+    if (pose_steps_slow) return;
+    // A bind takes a bone back from the steps before it, and still writes that bone itself.
+    work.read = work.wanted;
+    for (size_t s = 0; s < plan.steps.size(); ++s) work.read[size_t(plan.steps[s].into)].add(work.steps[s]);
 }
 }  // namespace
 
@@ -574,12 +794,20 @@ void evaluate_pose(const PosePlan& plan, const BoneSet& bones, PoseWork& work, B
     const auto& reference = plan.reference->bones;
     while (work.poses.size() < size_t(plan.poses)) work.poses.push_back(std::make_unique<PoseAcc>());
     for (size_t i = 0; i < size_t(plan.poses); ++i)
-        if (work.wanted[i].any() || !i) work.poses[i]->reset(reference.size());
+        if (!pose_steps_slow) work.poses[i]->reset(reference.size(), work.read[i]);
+        else if (work.wanted[i].any() || !i) work.poses[i]->reset(reference.size());
     for (size_t s = 0; s < plan.steps.size(); ++s) {
         const auto& step = plan.steps[s];
         const auto& wanted = work.steps[s];
         if (!wanted.any()) continue;
         auto& into = *work.poses[size_t(step.into)];
+        const auto take = [&](PoseAcc& from) {  // the bones of another pose, as they are
+            const PoseRows source(from), out_rows(into);
+            wanted.each([&](size_t b) {
+                const auto& rest = reference[b].ref;
+                out_rows.add(b, source.place(b, rest), source.turn(b, rest), step.weight);
+            });
+        };
         switch (step.what) {
         case PosePlan::Do::Clip: {
             const auto& clip = plan.clips[size_t(step.index)];
@@ -596,13 +824,24 @@ void evaluate_pose(const PosePlan& plan, const BoneSet& bones, PoseWork& work, B
             wanted.each([&](size_t b) { into.add_bone(b, reference[b].ref.pos, reference[b].ref.rot, step.weight); });
             break;
         case PosePlan::Do::Mask: {
+            if (!pose_steps_slow) {
+                mix_masked(*work.poses[size_t(step.a)], *work.poses[size_t(step.b)], *plan.reference, *step.mask, step.child2,
+                           wanted, work.rows[s], step.weight, into);
+                break;
+            }
             mask_pose(*work.poses[size_t(step.a)], *work.poses[size_t(step.b)], *plan.reference, *step.mask, step.child2,
                       wanted, step.weight, into);
             break;
         }
         case PosePlan::Do::Aim: {
             auto& from = *work.poses[size_t(step.a)];
-            plan.aims[size_t(step.index)].apply(plan.aim_layout, *plan.reference, &work.wanted[size_t(step.a)], from, work.aim);
+            if (!pose_steps_slow) mix_aim(plan.aims[size_t(step.index)], plan.aim_layout, *plan.reference,
+                                          work.wanted[size_t(step.a)], from, work.aim, work.turns);
+            else plan.aims[size_t(step.index)].apply(plan.aim_layout, *plan.reference, &work.wanted[size_t(step.a)], from, work.aim);
+            if (!pose_steps_slow) {
+                take(from);
+                break;
+            }
             wanted.each([&](size_t b) {
                 const auto x = from.bone(b, reference[b].ref);
                 into.add_bone(b, x.pos, x.rot, step.weight);
@@ -610,6 +849,10 @@ void evaluate_pose(const PosePlan& plan, const BoneSet& bones, PoseWork& work, B
             break;
         }
         case PosePlan::Do::Blend: {
+            if (!pose_steps_slow) {
+                take(*work.poses[size_t(step.a)]);
+                break;
+            }
             const auto& from = *work.poses[size_t(step.a)];
             wanted.each([&](size_t b) {
                 const auto x = from.bone(b, reference[b].ref);
