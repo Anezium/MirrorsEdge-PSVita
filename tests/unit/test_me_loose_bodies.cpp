@@ -7,6 +7,7 @@
 #include <functional>
 
 #include "core/animtree.h"
+#include "core/me_factories.h"
 #include "core/me_rigid_body.h"
 #include "core/movement.h"
 #include "core/particle_source.h"
@@ -298,6 +299,80 @@ TEST(me_loose_prop_a_factory_throws_a_rat) {
     CHECK(ticks < 600);
     CHECK(lies.x > at.x + 20);
     CHECK(lies.z > start.z - 75 && lies.z < start.z);
+}
+
+// 0x00ee1ea0. The barrel of the subway bursts: the factories make its two halves, and only then the level takes the whole one away.
+// Without the halves the whole barrel stays up and in the way.
+TEST(me_loose_prop_a_burst_barrel_leaves_the_way_free) {
+    if (!has("Subway_Train_Spt")) return;
+    Loose game("Subway_Train_Spt");
+    auto& w = game.w;
+    std::string why;
+    CHECK(w.kismet()->initialize({"Subway_Train_Spt"}, &why));
+    const auto node = [&](int number) {
+        for (auto* o : w.linker().objects())
+            if (o && o->package && o->package->name() == "Subway_Train_Spt" && o->export_index + 1 == number) return o;
+        return static_cast<Object*>(nullptr);
+    };
+    Object *burst = node(6486), *whole = w.get_object(node(6828), "ObjValue"), *other = w.get_object(node(6836), "ObjValue");
+    CHECK(burst && whole && other);
+    if (!burst || !whole || !other) return;
+    const Vec3 stood = w.get_vec(whole, "Location");
+    std::printf("    %s and %s at %.0f %.0f %.0f\n", whole->path().c_str(), other->path().c_str(), double(stood.x), double(stood.y), double(stood.z));
+    CHECK(!w.get_bool(whole, "bHidden") && w.get_bool(whole, "bBlockActors"));
+    game.floor({stood.x, stood.y, stood.z - 20});
+    CHECK(w.kismet()->activate_input(burst, 0));
+    for (int i = 0; i < 8; ++i) w.kismet()->tick(kTick);
+    Object* halves[] = {w.get_object(node(6829), "ObjValue"), w.get_object(node(6830), "ObjValue")};
+    CHECK(halves[0] && halves[1] && halves[0] != halves[1]);
+    CHECK(w.get_bool(whole, "bHidden") && !w.get_bool(whole, "bBlockActors") && !w.get_bool(whole, "bCollideActors"));
+    CHECK(w.get_bool(other, "bHidden") && !w.get_bool(other, "bBlockActors"));
+    if (!halves[0] || !halves[1]) return;
+    for (int i = 0; i < 2; ++i) {
+        auto* factory = node(5 - i);
+        CHECK(w.get_object(game.part(halves[i]), "StaticMesh") == w.get_object(factory, "StaticMesh"));
+        CHECK(halves[i]->cls->path() == "Engine.KActorSpawnable");
+        CHECK(w.get_bool(halves[i], "bBlockActors"));
+    }
+    CHECK_EQ(game.bodies.awake(), size_t(2));
+    const float high = w.get_vec(halves[0], "Location").z;
+    for (int i = 0; i < 20; ++i) {
+        w.kismet()->tick(kTick);
+        game.bodies.step(w, kTick);
+    }
+    std::printf("    a half fell from %.1f to %.1f\n", double(high), double(w.get_vec(halves[0], "Location").z));
+    CHECK(w.get_vec(halves[0], "Location").z < high);
+    for (auto* half : halves) CHECK(!w.get_bool(half, "bBlockActors"));  // 0.5 s later the level lets her through
+}
+
+// The speed of a factory is that of its place when it says so, and a constant spin comes with it.
+TEST(me_loose_prop_a_factory_gives_speed_and_spin) {
+    if (!has("Factory_Roof-Lbay_Spt") || !has("Boat_Deck_Spt")) return;
+    const auto make = [](const char* map, int number, const Rot3& turn, Vec3& speed, Vec3& spin, Vec3& scale) {
+        Loose game(map);
+        auto& w = game.w;
+        Object *factory = nullptr, *made = nullptr;
+        for (auto* o : w.linker().objects())
+            if (o && o->package && o->package->name() == map && o->export_index + 1 == number) factory = o;
+        CHECK(factory && me_factory_create(*game.map.rt.vm, factory, {0, 0, 500}, turn, made) && made);
+        if (!made) return;
+        speed = w.get_vec(made, "Velocity");
+        scale = w.get_vec(made, "DrawScale3D");
+        auto* body = game.bodies.of(w, game.part(made), made);
+        CHECK(body && !body->asleep);
+        if (body) spin = body->angular;
+        CHECK_EQ(w.get_bool(made, "bDamageAppliesImpulse"), w.get_bool(factory, "bDamageAppliesImpulse"));
+    };
+    Vec3 speed{}, spin{}, scale{};
+    make("Factory_Roof-Lbay_Spt", 1, {0, 16384, 0}, speed, spin, scale);
+    std::printf("    weight: speed %.0f %.0f %.0f, spin %.2f %.2f %.2f\n", double(speed.x), double(speed.y), double(speed.z), double(spin.x), double(spin.y), double(spin.z));
+    CHECK(speed.x == 0 && speed.y == 0 && speed.z == -200);
+    CHECK(spin.x != 0 || spin.y != 0 || spin.z != 0);
+    make("Boat_Deck_Spt", 140, {0, 16384, 0}, speed, spin, scale);  // (-40, 40, 5), a quarter turn
+    CHECK_NEAR(speed.x, -40.f, .01f);
+    CHECK_NEAR(speed.y, -40.f, .01f);
+    CHECK_NEAR(speed.z, 5.f, .01f);
+    CHECK_NEAR(scale.x, .9f, 1e-6f);
 }
 
 // A blast of the level (0x00d4a100) asks the collision tree, not a list of classes: a thrown grenade flies away as well.

@@ -29,6 +29,7 @@
 #include "crowd.h"
 #include "matinee.h"
 #include "me_ai.h"
+#include "me_factories.h"
 #include "me_fade.h"
 #include "me_training.h"
 #include "me_world.h"
@@ -5250,6 +5251,7 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
         }
         return thing;
     }
+    if (Object* made = nullptr; lk_.profile() == GameProfile::MirrorsEdge && me_factory_create(vm_, factory, loc, rot, made)) return made;
     if (fcls != "AliceGame.AliceActorFactoryArchetypeAI" && !td_ai && !td_heli) {
         log_once("factory:" + fcls, "Kismet actor factory: CreateActor of " + fcls +
                                         " is not implemented; no actor is created");
