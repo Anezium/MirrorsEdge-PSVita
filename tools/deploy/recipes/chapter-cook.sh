@@ -13,6 +13,9 @@ python3 "$SRC/tools/me_chapter_table.py" $C/game/TdGame/CookedPC/Maps --table ta
 MAP=$(awk -F'\t' -v id=$ID '$1=="chapter"&&$2==id{print $4}' table.tsv); [ -n "$MAP" ] || { echo "no chapter $ID in the table of the game"; exit 1; }
 python3 "$SRC/tools/me_campaign_survey.py" $C $S/survey $L/me_sp01_cook $MAP --tasks collision --jobs ${JOBS:-4} > survey.log 2>&1 || { tail -3 survey.log; exit 1; }
 mkdir $G; for d in plain texture-views; do [ ! -d survey/$MAP/$d ] || mv survey/$MAP/$d $G/; done
+# The survey does not open the one loose package whose pictures the cook reads from a view. The name of the view is the hash of that
+# package, so the one of the release below is the same file.
+[ -d $G/texture-views ] || cp -al $BASE/stage/graph/texture-views $G/
 cp survey/chapters.tsv $F/chapter.tsv; T=$F/chapter.tsv
 zones=$(awk -F'\t' '$1=="chapter"{print $5}' $T); live=$(grep -c "^live" $T || true); [ "$zones" -gt 0 ]
 ALL=$(for ((n=0;n<zones;n++)); do echo E$n; done; for ((n=0;n<live;n++)); do echo L$n; done)
