@@ -1637,8 +1637,8 @@ void n_IsLoadingWonderlandDressPackage(Vm& vm, Frame& f, Object* pawn, uint8_t* 
                        w.get_byte(pawn, "PendingWonderlandDress") == dress);
 }
 
-// UWorldInfo::NotifyMatchStarted (SUB_82585628): Kismet fires the initial
-// LevelLoaded outputs through the world and streaming lifecycle hooks.
+// AWorldInfo::NotifyMatchStarted (0x00c108f0). GameInfo.StartMatch asks for the startup and the beginning of the levels
+// that are in. No script asks for `loaded`: the world sends LevelLoaded itself when a level comes in.
 void n_NotifyMatchStarted(Vm& vm, Frame& f, Object*, uint8_t* r) {
     bool startup = vm.get_bool(f);
     if (!vm.last_parm_given()) startup = true;
@@ -1648,12 +1648,11 @@ void n_NotifyMatchStarted(Vm& vm, Frame& f, Object*, uint8_t* r) {
     if (!vm.last_parm_given()) loaded = false;
     vm.finish(f);
     (void)r;
-    (void)startup;
-    (void)beginning;
-    (void)loaded;
-    log_once(vm, "Engine.WorldInfo.NotifyMatchStarted",
-             "initial LevelLoaded outputs run through the world lifecycle; "
-             "script-requested startup, beginning and loaded flags are ignored");
+    if (vm.linker().profile() == GameProfile::MirrorsEdge)
+        if (auto* kismet = W(vm, f).kismet()) kismet->match_started(startup, beginning);
+    if (loaded)
+        log_once(vm, "Engine.WorldInfo.NotifyMatchStarted",
+                 "a script asks for LevelLoaded again; the world sends it only when a level comes in");
 }
 
 // UWorldInfo::IsInSeamlessTravel (SUB_82585B68): a process global that is only

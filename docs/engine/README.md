@@ -203,7 +203,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 390)
+## Behaviour of the original engine (`rule`, 391)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -346,6 +346,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The room of a beam of light does not depend on the zone that is cooked](rule-beam-room-of-the-chapter.md) | engine | host-proven | The level pack of SP02 stopped with "E1 changed Stormdrain_All-std_Slc_Lgts". |
 | [The sine table of rotations is the one of the PC](rule-sine-table.md) | engine | host-proven | Every rotation reads a table of 16,384 sines. |
 | [The small films turn while a level loads, with the words of the game's script, drawn by a thread without the GPU](rule-films-while-loading.md) | engine | host-proven | While a level loads the PC turns a small film: red figures that fight on a white ground. |
+| [The start of the match reaches every level that is in](rule-match-start-asks-every-level.md) | engine | host-proven | A graph can wait for `SeqEvent_LevelStartup` or `SeqEvent_LevelBeginning`. |
 | [The stores behind the menus answer as the PC stores do](rule-interface-stores.md) | engine | host-proven | The widgets name what they show with a text such as `<Store:list;2.field>`. |
 | [The turn of a clip turns the policeman who plays it](rule-clip-turns-policeman.md) | engine | host-proven | Two of the three guards who come out of the lift of the Office kept the heading of the lift. |
 | [The turn of a clip turns whoever owns the mesh, Faith too](rule-clip-turns-its-owner.md) | engine | host-proven | In the kick from above (move 82) Faith kept her heading. |
