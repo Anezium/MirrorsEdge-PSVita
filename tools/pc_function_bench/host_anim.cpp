@@ -1193,6 +1193,9 @@ const pcbench::Register scene_slot("scene_slot", [](Bench& b) {
 });
 const pcbench::Register notify_sound("notify_sound", [](Bench& b) {
     auto* sound = b.object("sound");
-    return [&b, sound] { write_bool(sound, prop(sound, "bUseOwnerLocation"), me_notify_follows(b.world, b.object("self"))); };
+    return [&b, sound] {
+        write_bool(sound, prop(sound, "bUseOwnerLocation"), me_notify_follows(b.world, b.object("self")));
+        b.world.set_float(sound, "SubtitlePriority", me_notify_subtitle_priority);
+    };
 });
 }  // namespace

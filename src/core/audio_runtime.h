@@ -579,6 +579,8 @@ enum class SoundTie : uint8_t {
 Object* me_character_cue(World& world, Object* owner, Object* notify);
 // The sound of a clip moves with the actor, and does not stay where it began.
 bool me_notify_follows(World& world, Object* notify);
+// UAnimNotify_Sound::Notify gives every sound of a clip this priority (00d0841c). A character sound (012126c0) keeps 1.
+constexpr float me_notify_subtitle_priority = 10000.f;
 
 // Who speaks for SeqAct_TdPlaySoundOnRandomAI (01259a60): the first guard that stands between the two distances of the
 // action from the player. `controllers` is WorldInfo.ControllerList: the newest first.
@@ -596,7 +598,7 @@ public:
 
     // Native surface.
     Object* actor_play_sound(Object* actor, Object* cue, const Vec3* location, bool use_location,
-                             bool* started, SoundTie tie = SoundTie::Unknown);
+                             bool* started, SoundTie tie = SoundTie::Unknown, float subtitle_priority = 1.f);
     // PlayerController.HearSound (PC 0x00ef4480): a sound out of the reach of its cue does not start at all.
     bool hears(Object* actor, Object* cue, const Vec3& from);
     void play_ui_sound(Object* cue);

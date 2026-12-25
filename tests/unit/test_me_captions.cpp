@@ -536,6 +536,10 @@ TEST(me_captions_component_action_arbitration_stop_skip_and_corrupt_fallback) {
     CHECK(audio.mixer().caption().instance == story);
     audio.kismet_stop_sound(op);
     CHECK(text == "Story" && audio.mixer().caption().priority == 1.f);
+    // PC 00D08330: a sound of a clip has the priority of a story line, and takes the screen from a plain sound.
+    audio.actor_play_sound(nullptr, cue, nullptr, false, nullptr, SoundTie::Part, me_notify_subtitle_priority);
+    tick();
+    CHECK(text == "Story" && audio.mixer().caption().priority == 10000.f);
     audio.stop_group({}, 0);
     CHECK(text == "Look");
     str_set(prompt, " \t");
