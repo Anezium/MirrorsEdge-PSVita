@@ -2,8 +2,8 @@
 title: A dead policeman is heard when he lands
 kind: rule
 scope: engine
-status: written
-commits: []
+status: proposed
+commits: [000ac1cc]
 files: [src/core/me_ragdoll.cpp, src/core/me_ragdoll.h, src/core/me_rigid_body.cpp, src/core/me_rigid_body.h, src/core/animtree.cpp, src/core/natives_engine.cpp, tests/unit/test_me_sp01_kismet_ai.cpp]
 games: [Mirror's Edge]
 ---
