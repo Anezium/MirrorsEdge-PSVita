@@ -602,6 +602,7 @@ private:
     void count_bindings(const std::vector<SceneBindingState>& states);
     size_t mover_bindings_ = 0, resolved_movers_ = 0, visible_movers_ = 0;
     size_t zone_mover_bindings_ = 0, zone_resolved_movers_ = 0;
+    bool zone_has_no_movers_ = false;
     SwapTiming swap_timing_;
     TickLaps laps_;
     bool restart_audio(const std::string& dir, std::string& error);

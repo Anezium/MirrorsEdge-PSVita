@@ -4,7 +4,7 @@ kind: rule
 scope: engine-in-game-file
 status: host-proven
 commits: [7bc60a33]
-files: [src/vita/me_sp01_vita.cpp, src/vita/me_main.cpp]
+files: [src/vita/me_sp01_vita.cpp, src/vita/me_sp01_vita.h, src/vita/me_main.cpp, src/vita/scene_file.cpp, src/vita/scene_file.h, tests/unit/test_me_sp01_vita.cpp, tests/unit/test_scene_binding.cpp, tests/unit/test_level_resident.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -31,6 +31,14 @@ member must have a volume descriptor and no live request. A failed or unknown me
 this exception. The check changes only the scene selection. It never requests a level or
 marks it loaded.
 
+A scene containing only the persistent map matches once all streamed levels
+have left. Without this check the empty set of required sublevels would match
+every partial unload. For an empty story mover plan, read the destination
+scene's version and bounded binding count before changing audio or the active
+zone. Only an explicit zero in a valid VSC3 table completes that plan. The
+session records this result until the next successful swap or boot so that
+an uninitialized binding count still fails the completeness check.
+
 ## Why it is safe
 Waiting for the first unload keeps the old rooms in the picture during the exchange.
 The checkpoint alone cannot move the scene. The cached names survive actor retirement.
@@ -56,6 +64,17 @@ Action 1131 requested eleven levels at 341. Volume 800 was disabled and the rest
 backdrop stayed unrequested through frame 917. The old rule held E0 throughout. The new
 rule selected E1 at 342. The short `me_jacknife_sluice_unload` replay also checks the
 resulting scene, so an unload refusal still fails the test. No PC or Vita comparison yet.
+
+The SP05 host probe originally refused two swaps with zero resolved movers
+out of zero. At CombatRooftops only the connector audio and lighting had left.
+All 78 bound components remained among 99 InterpActors in 19 loaded levels.
+The persistent-only candidate would have dropped the entire roof scene.
+At R2beforevent only Mall_p was loaded. Its 3,766 exports contain no
+InterpActor and the cooked table declares zero. The synthetic checkpoint
+test covers the partial unload before and after checkpoint activation.
+The scene decoder test covers missing, old, truncated, overlapping, empty
+and populated tables. The chapter probe also submits a missing plan before
+the first populated swap and checks that the active scene stays unchanged.
 
 ## Gain
 Not a speed change.

@@ -438,6 +438,23 @@ TEST(me_sp01_vita_live_flag_is_opt_in) {
     CHECK(sp01_live_flag_present(root.path));
 }
 
+TEST(me_sp01_vita_checkpoint_volume_persistent_only_requires_empty_stream) {
+    campaign::ChapterSpec chapter;
+    chapter.zones = {{"World", "Roof", "Lights"}, {"World"}};
+    chapter.checkpoints = {{"Start", 0, 0}, {"Next", 1, 1}};
+    StreamingState state;
+    const auto roof = state.add_level("Roof", "", true);
+    state.add_level("Lights", "", false);
+    // Losing part of the current scene does not make the persistent map
+    // alone a match, even if a trigger has already advanced the checkpoint.
+    CHECK_EQ(committed_render_zone(chapter, state, 0, &chapter.checkpoints[0]), 0);
+    CHECK_EQ(committed_render_zone(chapter, state, 0, &chapter.checkpoints[1]), 0);
+    state.loaded(roof, false);
+    CHECK_EQ(committed_render_zone(chapter, state, 0, &chapter.checkpoints[1]), 0);
+    state.unloaded(roof);
+    CHECK_EQ(committed_render_zone(chapter, state, 0, &chapter.checkpoints[1]), 1);
+}
+
 TEST(me_sp01_vita_checkpoint_volume_arrives_independently) {
     campaign::ChapterSpec chapter;
     chapter.zones = {{"World", "Shared", "Old"}, {"World", "Shared", "New", "Far"}};

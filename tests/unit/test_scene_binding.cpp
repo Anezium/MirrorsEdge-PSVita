@@ -22,11 +22,13 @@ void identity(float m[16]) { std::memset(m,0,64); for(int i=0;i<4;++i)m[5*i]=1; 
 void put(std::vector<uint8_t>& d, size_t at, uint32_t v) {
     for(int k=0;k<4;++k)d[at+k]=uint8_t(v>>(8*k));
 }
-bool decode(const std::vector<uint8_t>& d, vita::SceneData* scene) {
+bool decode(const std::vector<uint8_t>& d, vita::SceneData* scene, bool explicit_empty = false) {
     char path[]="/tmp/amr-scene-test-XXXXXX";
     int fd=mkstemp(path); CHECK(fd>=0); if(fd<0)return false;
     FILE* f=fdopen(fd,"wb"); fwrite(d.data(),1,d.size(),f); fclose(f);
-    std::string err; bool ok=vita::load_scene_file(path,scene,&err); unlink(path); return ok;
+    std::string err;
+    CHECK_EQ(vita::scene_declares_no_bindings(path, &err), explicit_empty);
+    bool ok=vita::load_scene_file(path,scene,&err); unlink(path); return ok;
 }
 }
 TEST(scene_binding_delta_rotation_scale_origin) {
@@ -47,7 +49,8 @@ TEST(scene_binding_old_new_decode_and_reject) {
     for (int v : {1,2}) { d[4]=uint8_t(v); CHECK(decode(d,&scene)); CHECK(scene.bindings.empty()); }
     d[4]=4; CHECK(!decode(d,&scene));
     d[4]=3; put(d,92,96); CHECK(!decode(d,&scene));
-    d.resize(100); CHECK(decode(d,&scene));
+    d.resize(100); CHECK(decode(d,&scene,true));
+    put(d,92,0); CHECK(!decode(d,&scene)); put(d,92,96);
     put(d,96,2); CHECK(!decode(d,&scene));
     put(d,96,1); CHECK(!decode(d,&scene));
     d.resize(179,0); put(d,76,176); put(d,80,3); d[176]='a'; d[177]=0;

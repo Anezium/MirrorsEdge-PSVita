@@ -6,6 +6,7 @@
 #include "core/perf.h"
 #include "vita/me_skin.h"
 #include "vita/npc_cull.h"
+#include "vita/scene_file.h"
 
 #include <algorithm>
 #include <array>
@@ -1741,6 +1742,7 @@ bool Sp01VitaSession::boot(const Sp01VitaOptions& options, std::string& error) {
     continue_to_next_ = options.continue_to_next;
     active_zone_ = 0;
     zone_mover_bindings_ = zone_resolved_movers_ = 0;
+    zone_has_no_movers_ = false;
     try {
         const auto first = zone_root(0);
         levels_ = sp01::read_levels(first + (edge() ? "/zone0.levels" : "/zone.levels"));
@@ -1975,7 +1977,7 @@ void Sp01VitaSession::count_bindings(const std::vector<SceneBindingState>& state
 }
 
 bool Sp01VitaSession::bindings_complete() const {
-    return mover_bindings_ && mover_bindings_ == resolved_movers_;
+    return (mover_bindings_ || zone_has_no_movers_) && mover_bindings_ == resolved_movers_;
 }
 
 namespace {
@@ -2064,6 +2066,11 @@ int committed_render_zone(const campaign::ChapterSpec& chapter, const StreamingS
     for (const auto& level : state.levels())
         if (level.pending) return current;
     const auto resident = [&](const campaign::Levels& zone) {
+        // The persistent map is always present. It describes a scene by
+        // itself only after the last streamed level has left.
+        if (zone.size() == 1)
+            return std::none_of(state.levels().begin(), state.levels().end(),
+                                [](const auto& level) { return level.loaded; });
         return std::all_of(zone.begin() + 1, zone.end(), [&](const auto& s) { return state.is_loaded(s); });
     };
     // A story played without a cold restore keeps levels of the zones before, and loads the
@@ -2335,10 +2342,11 @@ bool Sp01VitaSession::commit_zone_swap(int zone, SceneBindingPlan& plan, std::st
     auto& movers = copy ? *copy : plan;
     const auto& states = movers.sync(story_->scene.world, &story_->streaming->state());
     const size_t resolved = size_t(std::count_if(states.begin(), states.end(), [](const auto& b) { return b.resolved; }));
+    if (!edge() && states.empty() && !scene_declares_no_bindings(zone_scene_path(zone), &error))
+        return false;
     // The movers of a level of this zone that is not in memory are found if it arrives.
     const size_t absent = edge() ? 0 : movers.absent(story_->scene.world, story_->streaming->state(), chapter_->zones[size_t(zone)]);
-    const bool incomplete = edge() ? movers.placed_actors() != 80 || !resolved
-                                   : states.empty() || resolved + absent != states.size();
+    const bool incomplete = edge() ? movers.placed_actors() != 80 || !resolved : resolved + absent != states.size();
     if (incomplete) {
         error = "story mover binding mismatch: " + std::to_string(resolved) + "/" + std::to_string(states.size());
         return false;
@@ -2372,6 +2380,7 @@ bool Sp01VitaSession::commit_zone_swap(int zone, SceneBindingPlan& plan, std::st
     }
     took(swap_timing_.sounds_ms);
     active_zone_ = zone;
+    zone_has_no_movers_ = states.empty();
     zone_mover_bindings_ = states.size();
     zone_resolved_movers_ = resolved;
     mover_bindings_ = states.size();

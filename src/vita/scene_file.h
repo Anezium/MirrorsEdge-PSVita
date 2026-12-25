@@ -172,6 +172,8 @@ bool load_scene_file(const std::string& path, SceneData* out, std::string* error
 // vertex or index buffers (avoids peak heap spikes during zone swaps).
 bool load_scene_bindings(const std::string& path, std::vector<SceneBinding>* out,
                          std::string* error);
+// Older formats have no binding table and cannot confirm an empty plan.
+bool scene_declares_no_bindings(const std::string& path, std::string* error);
 
 }  // namespace vita
 }  // namespace amr

@@ -113,7 +113,7 @@ size_t SceneData::lightmapped_draws() const {
 namespace {
 bool load_scene_impl(const std::string& path, SceneData* out_scene,
                      std::vector<SceneBinding>* out_bindings, std::string* error,
-                     SceneFallback fallback) try {
+                     SceneFallback fallback, bool expect_empty_bindings = false) try {
     std::vector<char> buffer(kReadBytes); // Must outlive fclose.
     FileCloser file{std::fopen(path.c_str(), "rb")};
     if (!file.f) {
@@ -238,7 +238,12 @@ bool load_scene_impl(const std::string& path, SceneData* out_scene,
     }
 
     std::vector<uint8_t> strings;
-    if (!read_table(file.f, off_strings, string_bytes, &strings, path, error)) return false;
+    if (expect_empty_bindings && version != 3) {
+        if (error) *error = "scene has no explicit binding table";
+        return false;
+    }
+    if (!expect_empty_bindings && !read_table(file.f, off_strings, string_bytes, &strings, path, error))
+        return false;
 
     if (version == 3) {
         const uint32_t off = rd32(&hdr[92]);
@@ -252,6 +257,10 @@ bool load_scene_impl(const std::string& path, SceneData* out_scene,
         if (count > 65535 || !distinct(off, 4 + uint64_t(count) * 76)) {
             if (error) *error = "unsupported or truncated bounded binding table";
             return false;
+        }
+        if (expect_empty_bindings) {
+            if (count && error) *error = "empty plan for scene with " + std::to_string(count) + " bindings";
+            return count == 0;
         }
         std::vector<uint8_t> table;
         if (!read_table(file.f, uint64_t(off) + 4, size_t(count) * 76, &table, path, error))
@@ -456,6 +465,10 @@ bool load_scene_file(const std::string& path, SceneData* out, std::string* error
 bool load_scene_bindings(const std::string& path, std::vector<SceneBinding>* out,
                          std::string* error) {
     return load_scene_impl(path, nullptr, out, error, SceneFallback::None);
+}
+
+bool scene_declares_no_bindings(const std::string& path, std::string* error) {
+    return load_scene_impl(path, nullptr, nullptr, error, SceneFallback::None, true);
 }
 
 }  // namespace vita
