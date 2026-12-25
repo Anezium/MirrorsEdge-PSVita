@@ -24,6 +24,10 @@ inline bool head_focus_bind_slow = std::getenv("ME_HEAD_FOCUS_SLOW") != nullptr;
 // ME_SCENE_SLOTS_SLOW=1, scene_slots_slow.flag.
 inline bool scene_slots_slow = std::getenv("ME_SCENE_SLOTS_SLOW") != nullptr;
 
+// The same for the spread of the shots of the policemen and the distances they fight at:
+// ME_GUARD_TICKS_SLOW=1, guard_ticks_slow.flag.
+inline bool guard_ticks_slow = std::getenv("ME_GUARD_TICKS_SLOW") != nullptr;
+
 struct FieldWant {
     const char* name;
     PropKind kind;

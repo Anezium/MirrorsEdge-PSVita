@@ -1195,27 +1195,47 @@ void get_player_target(Vm& vm, Frame& f, Object* pc, uint8_t* result) {
 //   0x011ee3e0 TdAIController::PostSuperTick enemy vector maintenance.
 
 // The weapon asks the pawn that owns it if he chases her: 011F3660, 0120C890, 0120C8C0, 0120C8F0, 0120C920, 0120C950.
+namespace range {
+namespace gun {
+enum { Owner, Max, MaxChase, Preferred, PreferredChase, Count };
+FieldRows<Count> rows{{{{"Owner", PropKind::Object}, {"CombatRange_Max", PropKind::Float}, {"CombatRange_Max_CHASE", PropKind::Float},
+    {"CombatRange_Preferred", PropKind::Float}, {"CombatRange_Preferred_CHASE", PropKind::Float}}}};
+}
+namespace guard {
+enum { Temporary, TemporaryRange, ForceMax, ForcedMax, ForcePreferred, ForcedPreferred, Weapon, Walking, Chase, Count };
+FieldRows<Count> rows{{{{"bUseTemporaryCombatRange", PropKind::Bool}, {"TemporaryCombatRange", PropKind::Float},
+    {"bForceCombatRange_Max", PropKind::Bool}, {"ForcedCombatRange_Max", PropKind::Float},
+    {"bForceCombatRange_Preferred", PropKind::Bool}, {"ForcedCombatRange_Preferred", PropKind::Float},
+    {"MyWeapon", PropKind::Object}, {"bIsWalking", PropKind::Bool}, {"bChaseAI", PropKind::Bool}}}};
+}
+namespace brain {
+enum { Pawn, Action, Aggression, Least, Most, Preferred, Count };
+FieldRows<Count> rows{{{{"myPawn", PropKind::Object}, {"CurrentAdvanceAction", PropKind::Byte}, {"AggressionLevel", PropKind::Byte},
+    {"fMinCombatDistance", PropKind::Float}, {"fMaxCombatDistance", PropKind::Float}, {"fPreferredCombatDistance", PropKind::Float}}}};
+}
+}  // namespace range
+
 bool weapon_chases(World& w, Object* weapon) {
-    auto* owner = w.get_object(weapon, "Owner");
-    return owner && owner->is_a(w.linker().find_class("TdGame.TdBotPawn")) && w.get_bool(owner, "bChaseAI");
+    auto* owner = FieldView(range::gun::rows, w, weapon, guard_ticks_slow).link(range::gun::Owner);
+    return owner && owner->is_a(w.linker().find_class("TdGame.TdBotPawn")) && FieldView(range::guard::rows, w, owner, guard_ticks_slow).flag(range::guard::Chase);
 }
 
 float weapon_combat_range(World& w, Object* weapon, bool preferred) {
     const bool chase = weapon_chases(w, weapon);
-    if (preferred)
-        return w.get_float(weapon, chase ? "CombatRange_Preferred_CHASE" : "CombatRange_Preferred");
-    return w.get_float(weapon, chase ? "CombatRange_Max_CHASE" : "CombatRange_Max");
+    const FieldView gun(range::gun::rows, w, weapon, guard_ticks_slow);
+    if (preferred) return gun.number(chase ? range::gun::PreferredChase : range::gun::Preferred);
+    return gun.number(chase ? range::gun::MaxChase : range::gun::Max);
 }
 
 constexpr float kDefaultCombatDistance = 500.f;   // _DAT_01adcebc
 constexpr float kNearDistanceSquared = 240000.f;  // _DAT_01cb5e70
 
 float combat_distance(World& w, Object* pawn, bool preferred, bool internal) {
-    if (!internal && w.get_bool(pawn, "bUseTemporaryCombatRange"))
-        return w.get_float(pawn, "TemporaryCombatRange");
-    if (w.get_bool(pawn, preferred ? "bForceCombatRange_Preferred" : "bForceCombatRange_Max"))
-        return w.get_float(pawn, preferred ? "ForcedCombatRange_Preferred" : "ForcedCombatRange_Max");
-    if (Object* weapon = w.get_object(pawn, "MyWeapon")) return weapon_combat_range(w, weapon, preferred);
+    namespace rg = range::guard;
+    const FieldView guard(rg::rows, w, pawn, guard_ticks_slow);
+    if (!internal && guard.flag(rg::Temporary)) return guard.number(rg::TemporaryRange);
+    if (guard.flag(preferred ? rg::ForcePreferred : rg::ForceMax)) return guard.number(preferred ? rg::ForcedPreferred : rg::ForcedMax);
+    if (Object* weapon = guard.link(rg::Weapon)) return weapon_combat_range(w, weapon, preferred);
     return kDefaultCombatDistance;
 }
 
@@ -1419,19 +1439,21 @@ void update_aggression(World& w, Object* controller) {
 // with EnemyDistance to run or walk, to come closer and to back away. Every
 // AI class shares this body: the scripted one of TdAI_Pursuit has no caller.
 void update_combat_distances(World& w, Object* controller) {
-    auto* pawn = w.get_object(controller, "myPawn");
+    namespace rb = range::brain;
+    const FieldView brain(rb::rows, w, controller, guard_ticks_slow);
+    auto* pawn = brain.link(rb::Pawn);
     if (!pawn) return;
-    const uint8_t action = w.get_byte(controller, "CurrentAdvanceAction");
-    const uint8_t aggression = w.get_byte(controller, "AggressionLevel");
+    const uint8_t action = brain.byte(rb::Action);
+    const uint8_t aggression = brain.byte(rb::Aggression);
     float most = 999999.f, preferred = 999999.f;
     if (aggression < 2) {
         most = combat_distance(w, pawn, false, false) + (aggression ? 600.f : 0.f);
         preferred = combat_distance(w, pawn, true, false) + (aggression || action ? 400.f : 0.f);
-        if (w.get_bool(pawn, "bIsWalking")) most += 400.f;
+        if (FieldView(range::guard::rows, w, pawn, guard_ticks_slow).flag(range::guard::Walking)) most += 400.f;
     }
-    w.set_float(controller, "fMinCombatDistance", action == 2 ? 400.f : 250.f);
-    w.set_float(controller, "fMaxCombatDistance", most);
-    w.set_float(controller, "fPreferredCombatDistance", preferred);
+    brain.set(rb::Least, action == 2 ? 400.f : 250.f);
+    brain.set(rb::Most, most);
+    brain.set(rb::Preferred, preferred);
 }
 
 // 0x011eb320, at the speed the two close in on each other.

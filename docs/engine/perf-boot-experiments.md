@@ -45,6 +45,7 @@ Read the flags once at the data root next to `quality30.flag`. The boot log alwa
 | `npc_scan_slow.flag` | Looks through the [drawn actors](perf-npc-scan.md) after a change of the list without any memory of the search before. Printed on its own line. |
 | `prop_clips_slow.flag` | Poses the [looping props](perf-prop-clip-bounds.md) out of view too, as before. Printed on its own line. |
 | `frames.off` | No frame record, and [no phase timers](perf-tick-bookkeeping.md). |
+| `guard_ticks_slow.flag` | Finds the fields of [the spread of the shots and the combat distances](perf-guard-tick-rows.md) by name each time, as before. Printed on its own line. |
 
 The two-way property cache has no switch. Compare the builds before and after aaf30ed8 to isolate it.
 
