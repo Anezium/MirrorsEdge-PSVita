@@ -3,8 +3,8 @@ title: Keep the best of the passes of the BC1 encoder
 kind: format
 scope: engine
 status: host-proven
-commits: [ebdb8aea, c2b1d655]
-files: [src/host/bc1_encode.h, tests/unit/test_me_material_graph.cpp]
+commits: [ebdb8aea, c2b1d655, 09678e74]
+files: [src/host/bc1_encode.h, tests/unit/test_me_material_graph.cpp, tests/unit/test_me_scene.cpp]
 games: [Alice, Mirror's Edge]
 ---
 ## Problem
@@ -22,7 +22,9 @@ A third try takes two neighbouring steps of each channel, so that the colour at 
 step alone is up to 4 codes off, by another amount in green than in red and blue: a plain grey got a tint.
 
 ## Why it is safe
-By construction no block gets a larger error. The format, the size and the number of mips do not change. The BC3 images
+The encoder keeps a pass only when its own sum of the error is not larger. The decoder opens an endpoint with c x 255 / 31, the
+encoder with the bits repeated, one code apart at most. So in the decoded picture a few blocks still get slightly worse, see the
+billboards below. The format, the size and the number of mips do not change. The BC3 images
 use the same colour blocks.
 
 ## Proof
@@ -30,6 +32,10 @@ use the same colour blocks.
 largest error goes from 57 to 6, and the blocks that are off by more than 12 go from 58169 to 0.
 Third try: over the 256 plain greys the mean squared error of a texel goes from 13.0 to 1.5, and no block of 800,000 random ones gets
 worse. `me_bc1_plain_grey_keeps_its_hue`: at most 2 codes off. The grey facade `M_BDR01_01` was 1.25 codes off in green.
+The four billboards of `me_scene_campaign_retail_billboards_and_domes`, decoded, old and new encoder: 24 of 9,216 blocks get slightly
+worse and 1,732 better. The mean squared error falls on each: 12.56 to 12.35, 23.29 to 23.20, 7.33 to 6.88, 20.69 to 19.34.
+That case held the output of the old encoder. It now asks for the colour of the material within 2 codes. In the middle of the
+orange billboard that is 255 150 4: the old encoder gives 255 149 0 and is red, the new one 255 149 5.
 
 ## Gain
 In Flight 803 of 1066 cooked images change. In 132 of the 801 that are not strips some blocks change by more than 16 of

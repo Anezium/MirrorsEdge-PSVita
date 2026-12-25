@@ -3,8 +3,8 @@ title: A level without its hulls and its BSP tree does not start
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [60005249]
-files: [src/core/collision.cpp, src/core/level_collision.cpp, src/core/me_world.cpp, src/core/me_sp01.cpp, src/core/me_parkour.cpp, src/core/me_player.cpp, tests/unit/test_collision.cpp, tools/pc_function_bench/host_moves.cpp]
+commits: [60005249, 4eb472fb]
+files: [src/core/collision.cpp, src/core/level_collision.cpp, src/core/me_world.cpp, src/core/me_sp01.cpp, src/core/me_parkour.cpp, src/core/me_player.cpp, tests/unit/test_collision.cpp, tests/unit/test_me_phase1_parity.cpp, tools/pc_function_bench/host_moves.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -19,6 +19,8 @@ an older file is refused.
 
 ## Change
 - Both functions ask once, for a box and for a line.
+- The second one asks for any contact, flags 0x26ce, for every caller. Before, ours asked for the nearest one (0x24ce) where the caller
+  reads only yes or no.
 - `CollisionGeometry::require_solids`: a level of Mirror's Edge without that section does not start. The error names the level. Before,
   `LevelCollisionWorld::add` built the triangles from the package and went on.
 - The switches that led to the second way are gone: `ME_HULL_TRIANGLES`, `ME_BSP_TRIANGLES`, `ME_FIRST_CONTACT_SLOW` and their three
@@ -28,7 +30,8 @@ an older file is refused.
 Other games have no such section and are as before.
 
 ## Proof
-Beside the PC program: `trace_for_blocking` gives the same bits on 4,000 inputs.
+Beside the PC program: `trace_for_blocking`, `can_uncrouch`, `crouch_tick`, `rump_after`, `slide_tick` and `move_tick` give the same bits on
+4,000 inputs each. The last five were red for the bit 0x200 of the trace flags.
 
 A made-up level without the section is refused, and the error has its name. A program that goes on in silence is red there in 5 checks.
 
@@ -45,9 +48,8 @@ answers of the search with the one trace: no difference.
 
 The full unit suite has not ended on this code: of 2,287 names 971 passed, 95 skipped, 24 are not in the program and 1,196 have no result
 yet. Two are red, as before the change: `me_fall_death_sp00_first_gap` and `me_audio_sp00_first_course_has_no_cold_wave_variants`.
-Three tests looked at the removed way and were changed. The second try beside a wall is gone from
-`me_parkour_phase1a_natives_and_crouch_parity`. `me_parkour_phase2a_grab_and_slide` and `me_parkour_phase2a_precise_dispatch_timers`
-now accept the nearest contact where the PC takes any, for a caller that reads only yes or no.
+One test looked at the removed way and was changed: the second try beside a wall is gone from
+`me_parkour_phase1a_natives_and_crouch_parity`.
 
 ## Limits and reuse
 - The part of `me_parkour_sp00_falling_ledge` that needed triangles (a box caught on a scaffold, then a second try) is gone. The
@@ -58,5 +60,3 @@ now accept the nearest contact where the PC takes any, for a caller that reads o
   question to the triangles would miss them, and the player of Mirror's Edge asks none: `place_pawn_on_floor` and the step up with
   `SweepContact::Clearance` belong to the scenarios of the other games. Of 277 starts, checkpoints and spawn places of the two
   chapters, 4 stand above such a box, all on `Tutorial_p` 343. A new caller has to turn the sides of a box in a mirrored placement first.
-- Open: `can_uncrouch`, `crouch_tick`, `rump_after`, `slide_tick` and `move_tick` of the bench are red for one bit of the trace flags (0x200, any
-  contact). The game asked that way before; the bench saw only the removed way. All their other outputs are the same as on the PC.
