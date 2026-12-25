@@ -109,8 +109,10 @@ in the air and stays there. The stick, jump and crouch do nothing. The attack bu
 **When.** The view is turned from the wall in front of her, so that the edge she reaches for is beside her, behind the other
 wall. First seen after ChaseJK in chapter 2, at (1895, 8854, 3108), on 25 December 2026. 3 of 2,700 starts beside that corner.
 
-**Proof on the PC.** By reading only: the search for the place, the slide with its push of 1%, the test that refuses it and the
-new speed are the same in both programs. With our program she hangs at each rate from 30 to 144 Hz. A recording is asked for.
+**Proof on the PC.** Recorded on 25 December 2026 at 30 Hz. From (1895.4734, 8854.1826, 3107.9568) with the speed (397.27, -0.73, -8.34) and the view
+at -5000 she stands at (1895.4734, 8854.1826, 3107.9568) with speed 0 in all 60 ticks. Turn, use, take, jump and crouch free nothing, attack does. A jump
+from (1765.607, 8854.838, 3044.861) with (550, -5, 480) hangs with each view tried from -5000 to -12000, once for 331 ticks. It grabs from 0 to 8000 and falls
+from -1000 to -4000. Three units nearer to the wall it never hangs. With our program she hangs at each rate from 30 to 144 Hz.
 
 **Fix.** When a fall has not moved her for half a second, the slide down the wall is made without the push. She falls,
 as after letting go. Shorter stops stay as on the PC.

@@ -79,19 +79,13 @@ Whole chapters played by the host with the switch off and on, one program, one s
 Both Jacknife runs play every step of the route. They end red for one death that the route does not plan, a jump of the route itself, as the run of
 the merge lane without this change does.
 
-On the final code, all MEASURED on the host:
-
-- Full suite not run. It was stopped at 892 of 2,413 cases by the load rule of the Mac: 773 pass, 95 skip, 24 are not in this program, none fails.
-  Two had no result, because the stop cut them.
-- Touched cases, 79: 74 pass and 5 skip. Those 5 only write input files for the PC bench and need its folders.
-- Vita: touched objects compile with the timed player off and on, not linked.
-- `amr_w1_health_tests`, `amr_audio_level_tests` and `amr_particle_cook_tests` need the data of the other game: not checked.
-- The three chapters above were played before the last two commits. The same routes with every `ME_CHECK_` mode on the final code: not run yet.
-- Not run on the console.
+The three chapters were played again on 97ed6e134 with 19 check modes of the engine on: the same state, skin and aircraft as without them in every tick
+(Flight 16,323, Edge 9,148, Jacknife 30,599), and no difference in any mode. `ME_CHECK_WINDOWS` was left out. It stops the Flight at tick 6,939
+and the Edge, with g19 as well.
 
 ## Limits and reuse
 - A body meets the level alone: no other body, no pawn. The PC has no push by a pawn either.
-- The two force fields push the bodies in them: [their sheet](rule-force-fields-push-loose-bodies.md).
+- The two force fields push a body that is there and never make one: [their sheet](rule-force-fields-push-loose-bodies.md).
 - One joint of a level exists in all 641 packages: the `RB_BSJointActor` 7654 of `Cranes_Plaza_Spt`, chapter 3, between the crane hook (`KActor` 3761)
   and the world (READ). The other 166 joints belong to physics assets, the bodies of figures and animals. The PC wakes the hook with the level. Here it
   keeps still until the joint (0x00dc3ac0) exists. That loses little:

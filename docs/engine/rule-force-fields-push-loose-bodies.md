@@ -37,7 +37,9 @@ Switch: off by default. `ME_LOOSE_NEW=1`, on the console `loose_new.flag`, as fo
 - A level without fields walks an empty list.
 
 ## Proof
-NOT RUN YET. The changed files pass the compiler. Written and waiting:
+MEASURED on the host on 25 December 2026, all of them pass, and the Vita compiler takes the changed files. With the old units put back,
+`me_force_field_pushes_a_loose_body` fails twice (-0.522 instead of 0.009 m/s after a tick in the lift, 2.999 instead of 2.458 m/s in the pull). The two
+bench cases were not run again: the push at a point did not change.
 
 | Case | What it holds |
 |---|---|

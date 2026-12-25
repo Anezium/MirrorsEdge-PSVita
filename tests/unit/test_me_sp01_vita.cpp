@@ -8256,24 +8256,24 @@ TEST(me_flight_bot_without_a_cooked_mesh_is_reported) {
     });
 }
 
-// The people that a scene of the zone moves have a cooked body, whoever they are. ME_STORY_GUARDS names the chapter,
-// the checkpoint and the level of the scenes.
+// The people that a scene of the zone moves have a cooked body, whoever they are. ME_STORY_SCENE names the chapter, the
+// checkpoint and the level of the scenes, by default the last ones of the game. ME_STORY_STAGE/sp09 has the bodies.
 TEST(me_story_the_people_of_a_scene_are_drawn) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_STORY_STAGE"), *table = std::getenv("ME_STORY_TABLE");
-    const char* wish = std::getenv("ME_STORY_GUARDS");
-    std::istringstream words(wish ? wish : "");
+    const char* wish = std::getenv("ME_STORY_SCENE");
+    std::istringstream words(wish ? wish : "SP09 End_game Scraper_Heli_Spt");
     std::string point, level, why;
     Sp01VitaOptions opt;
     words >> opt.chapter >> point >> level;
-    if (!data || !stage || !table || level.empty()) {
-        amrtest::skip("needs ME_SP01_DATA, ME_STORY_STAGE, ME_STORY_TABLE and ME_STORY_GUARDS with a level");
+    opt.stage = std::string(stage ? stage : "") + "/" + NameTable::lower(opt.chapter);
+    if (!data || !stage || !table || level.empty() || !std::filesystem::exists(opt.stage + "/characters/cast.list")) {
+        amrtest::skip("needs ME_SP01_DATA, ME_STORY_TABLE and ME_STORY_STAGE with the bodies of the chapter of ME_STORY_SCENE");
         return;
     }
     std::ifstream rows(table);
     campaign::add_chapters(rows);
     opt.language = "INT";
     opt.root = data;
-    opt.stage = stage;
     Sp01VitaSession session;
     if (!session.boot(opt, why) || !session.start(why) || !session.resume_checkpoint(point, why)) throw std::runtime_error(point + ": " + why);
     take_zone_swap(session, point);
@@ -8514,15 +8514,18 @@ TEST(me_story_every_man_of_the_zone_fights) {
 // The sniper on the roof before her at the start of chapter 6 is 158 m away. The PC draws a person at any distance.
 TEST(me_story_a_far_sniper_is_drawn) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_STORY_STAGE"), *table = std::getenv("ME_STORY_TABLE");
-    const char* wish = std::getenv("ME_STORY_GUARDS");
-    if (!data || !stage || !table || !wish || std::string_view(wish) != "SP06 Start_point") { amrtest::skip("needs ME_SP01_DATA, ME_STORY_TABLE, ME_STORY_STAGE of SP06 and ME_STORY_GUARDS=SP06 Start_point"); return; }
+    const std::string stage_of = std::string(stage ? stage : "") + "/sp06";
+    if (!data || !stage || !table || !std::filesystem::exists(stage_of + "/characters/bodies.list")) {
+        amrtest::skip("needs ME_SP01_DATA, ME_STORY_TABLE and ME_STORY_STAGE with the bodies of SP06");
+        return;
+    }
     std::ifstream rows(table);
     campaign::add_chapters(rows);
     Sp01VitaOptions opt;
     opt.chapter = "SP06";
     opt.language = "INT";
     opt.root = data;
-    opt.stage = stage;
+    opt.stage = stage_of;
     std::string why;
     Sp01VitaSession session;
     if (!session.boot(opt, why) || !session.start(why)) throw std::runtime_error(why);
@@ -13728,6 +13731,7 @@ TEST(me_flight_the_loose_door_of_the_office_stays_under_a_blow_and_bullets) {
 // Her barge on the same door, against the PC (25 Dec 2026, loose-door-pc, dtouch and dblow): run and press, then a press
 // from a stand against it. The first movement is that of the PC, the foot slides farther before it rests.
 TEST(me_flight_a_barge_moves_the_loose_door_of_the_office) {
+    const LooseNewWay way;
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
     if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
     for (const bool runs : {true, false}) {

@@ -674,6 +674,29 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
                 if (!p[read]) break;
             }
         }
+        // ME_ROUTE_FLY="FRAME X Y Z VX VY VZ YAW": on that frame she is there in the air, just off a wall, with this speed.
+        if (static const char* fly = std::getenv("ME_ROUTE_FLY"); fly) {
+            int at = 0, yaw = 0;
+            Vec3 to{}, speed{};
+            const auto* player = w.local_player();
+            auto* pawn = player && player->controller() ? w.get_object(player->controller(),"Pawn") : nullptr;
+            if (std::sscanf(fly,"%d %f %f %f %f %f %f %d",&at,&to.x,&to.y,&to.z,&speed.x,&speed.y,&speed.z,&yaw) == 8 &&
+                at == frame && pawn && w.is_live(pawn)) {
+                const auto move = [&](uint8_t which) {
+                    w.event_parms(pawn,"SetMove",[&](Function* fn,uint8_t* args) { args[fn->find_prop(names().make("NewMove"))->offset] = which; });
+                };
+                move(1);
+                w.set_vec(pawn,"Velocity",{});
+                for (auto* o : {pawn,player->controller()}) w.set_rot(o,"Rotation",{0,yaw,0});
+                w.set_vec(pawn,"Location",to);
+                actor_set_physics(w,pawn,2);
+                move(2);
+                move(12);
+                w.set_vec(pawn,"Location",to);
+                w.set_vec(pawn,"Velocity",speed);
+                std::fprintf(stderr,"fly frame=%d at=%.2f,%.2f,%.2f\n",frame,to.x,to.y,to.z);
+            }
+        }
         const bool ticked = game.tick_pad(pad);
         if (ticked) work.end(w,frame,game.story().active_checkpoint(),display.enabled ? long(display.draws().size()) : -1);
         events.after(w,frame);
