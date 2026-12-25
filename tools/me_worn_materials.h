@@ -7,7 +7,7 @@
 #include <utility>
 #include <vector>
 
-#include "me_mesh_bodies.h"
+#include "core/me_mesh_bodies.h"
 
 namespace amr::me {
 

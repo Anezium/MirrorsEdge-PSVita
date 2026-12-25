@@ -4221,6 +4221,9 @@ bool replace_level_static_mesh(Linker& lk, Object* component) {
     return !g_level_world || g_level_world->geometry.replace_static_mesh(lk, component);
 }
 
+// The world in use: a story of Mirror's Edge has its own, and g_level_forest is empty then.
+bool wear_level_mesh(Object* component) { return !g_collision || g_collision->wear_mesh(component); }
+
 bool anim_notify_slide_to_target(World& w, Object* pawn, Object* notify, Vec3 sampled, float duration) {
     if (!pawn || !w.is_live(pawn) || !notify) return false;
     Object* controller = w.get_object(pawn, "Controller");

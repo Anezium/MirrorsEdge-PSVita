@@ -3,7 +3,7 @@ title: A loose prop of a level has a body, asleep until something asks
 kind: rule
 scope: engine
 status: host-proven
-commits: [d48ad23f, ffd70beb, 90490be6, 0557910f]
+commits: [d48ad23f, ffd70beb, 90490be6, 0557910f, 9aa6b7ce, 7a9f1d6d, 5fd9725c]
 files: [src/core/me_rigid_body.cpp, src/core/me_rigid_body.h, src/core/me_level_factories.h, src/core/natives_engine.cpp, src/core/kismet.cpp, src/core/world.cpp, src/vita/me_main.cpp, src/vita/me_sp01_vita.cpp, src/vita/me_sp01_vita.h, tools/me_cook_characters.cpp, tools/presence_check/loose_meshes.py, tests/unit/me_one_map.h, tests/unit/test_me_loose_bodies.cpp, tools/pc_function_bench/cases_bodies.py, tools/pc_function_bench/host_bodies.cpp]
 games: [Mirror's Edge]
 ---
@@ -25,7 +25,7 @@ The body of [the grenade](rule-grenade-and-dropped-weapon-body.md) knew two clas
 3. **A push and a change of speed.** `AddRadialImpulse` without `bVelChange` is divided by the mass (mode 1 of the library), with it is not (mode 2).
 4. **A touch** (0x00ea6840, called for each contact after the scene by 0x00ac1b00). The speed of each side is the one its actor kept
    (`PreviousVelocity`, the scene before the last), or that of the point of contact when it kept none. What counts is the difference along the
-   normal, not a force. The script hears it from `ScriptRigidBodyCollisionThreshold` on, never with a threshold of 0. The level hears it
+   normal, not a force. The event gets the two components, `HitComponent` and `OtherComponent`. The script hears it from `ScriptRigidBodyCollisionThreshold` on, never with a threshold of 0. The level hears it
    (`SeqEvent_RigidBodyCollision`, 0x00ea4670) above `MinCollisionVelocity`, with `ImpactVelocity` and `ImpactLocation`.
 5. **Its sound** (0x00ea8a10). A `KActor` is heard when the speed along the normal, or 70 times the spin when that is more, passes the
    `ImpactThreshold` of its material, and `ImpactReFireDelay` is over. A slide has its own limits, and ends in the first tick without one (0x00ea44c0).
@@ -41,8 +41,6 @@ Switch: the behaviour before is the default until the console has given a figure
 
 ## Why it is safe
 - A level where nothing asks has no body, and the scene returns at its first test.
-- The pile of the storm drain stays as it was: `SetPhysics` wakes no body here, it does on the PC. That needs body against body. The numbers are in
-  [the list of differences](../KNOWN_DIVERGENCES.md).
 - The actors of the group `PhysXOnly` stay shut down by their script.
 
 ## Proof
@@ -54,6 +52,7 @@ the same. The place of the sparks is at most 0.07 unit off and their turn 0.3 de
 | `me_loose_prop_asleep_costs_nothing` | the office door: no body at first; awake it falls 105 units and rests after 141 ticks; then no ray and an empty list; a checkpoint puts it back to the last unit; `SetPhysics` ends its body |
 | `me_loose_prop_a_blast_asks_the_mass` | 10 m/s as a change of speed, 3.109 as a push on 3.217 of mass |
 | `me_loose_prop_tells_its_level_how_fast_it_hits` | the level hears the first touch of the fall, not with 5,000 asked, and not at exactly the speed asked |
+| `me_loose_prop_tells_its_script_the_two_components` | both arrive; before, both were None |
 | `me_loose_prop_on_a_joint_stays` | the crane hook of chapter 3 keeps still, three boxes beside it move |
 | `me_loose_prop_a_blast_of_the_level_reaches_a_grenade` | 3 m/s at 150 units, nothing beyond the radius, nothing when the grenade is out of the tree |
 | `me_loose_prop_a_factory_throws_a_rat` | the second rat starts at (2141.4, -21318.5, -5352) with (400, -100, -200) and rests 106 units further after 30 ticks |
@@ -84,7 +83,9 @@ The three chapters were played again on 97ed6e134 with 19 check modes of the eng
 and the Edge, with g19 as well.
 
 ## Limits and reuse
-- A body meets the level alone: no other body, no pawn. The PC has no push by a pawn either.
+- The two sounds of a hit take turns for all props together, as on the PC (READ, 0x01f67254). A new session starts with the first.
+- When a checkpoint puts the clock back, the last hit and slide of each prop go back with it, else the prop stays silent until that time comes again.
+- Bodies meet each other, and movers: [their sheet](rule-loose-bodies-push-each-other.md). No pawn pushes them, on the PC neither.
 - The two force fields push a body that is there and never make one: [their sheet](rule-force-fields-push-loose-bodies.md).
 - One joint of a level exists in all 641 packages: the `RB_BSJointActor` 7654 of `Cranes_Plaza_Spt`, chapter 3, between the crane hook (`KActor` 3761)
   and the world (READ). The other 166 joints belong to physics assets, the bodies of figures and animals. The PC wakes the hook with the level. Here it

@@ -163,6 +163,9 @@ struct PawnContacts {
 PawnContacts actor_contacts(World& world, Object* pawn);
 void restore_actor_contacts(World& world, Object* pawn, const PawnContacts& contacts);
 void tick_actor_collision(World& world, Object* pawn);
+// A mover has come over a pawn that it does not block: the two touch, unless they already do. The pair ends in
+// tick_actor_collision of the pawn, when the mesh has left him.
+void mover_touches_pawn(World& w, Object* mover, Object* pawn);
 // FarMoveActor uses destination queries and does not generate swept move hits.
 bool actor_destination_encroached(World& world, Object* actor, const Vec3& destination);
 // The same answer for an actor of this class that does not exist yet. Tells nobody.

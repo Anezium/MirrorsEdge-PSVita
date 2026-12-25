@@ -6,13 +6,17 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <map>
 
 #include "core/animtree.h"
+#include "core/me_body_pairs.h"
 #include "core/me_factories.h"
 #include "core/me_force_field.h"
 #include "core/me_level_factories.h"
+#include "core/me_placement.h"
 #include "core/me_rigid_body.h"
 #include "core/movement.h"
+#include "core/me_trace.h"
 #include "core/particle_source.h"
 #include "core/scene_binding.h"
 #include "core/streaming.h"
@@ -308,6 +312,31 @@ TEST(me_loose_prop_tells_its_level_how_fast_it_hits) {
     }
 }
 
+// 0x00ea6840. Both are components in the script, not plain objects.
+TEST(me_loose_prop_tells_its_script_the_two_components) {
+    if (!has("Escape_Off")) return;
+    Loose game("Escape_Off");
+    auto& w = game.w;
+    auto *door = game.placed("Escape_Off", "KActor_4"), *part = door ? game.part(door) : nullptr;
+    CHECK(part != nullptr);
+    if (!part) return;
+    const auto* mesh = w.get_object(part, "StaticMesh");  // any other object stands for the other side
+    int asked = 0;
+    w.event_parms(door, "RigidBodyCollision", [&](Function* fn, uint8_t* parms) {
+        me_tell_components(fn, parms, part, mesh);
+        for (const auto& [name, wanted] : {std::pair<const char*, const Object*>{"HitComponent", part}, {"OtherComponent", mesh}}) {
+            const auto* p = fn->find_prop(names().make(name));
+            CHECK(p != nullptr);
+            if (!p) continue;
+            const Object* got = nullptr;
+            std::memcpy(&got, parms + p->offset, sizeof got);
+            CHECK(got == wanted);
+            ++asked;
+        }
+    });
+    CHECK_EQ(asked, 2);
+}
+
 // A prop on a joint would fall, for joints are not simulated: the hook of the crane stays, the box beside it moves.
 TEST(me_loose_prop_on_a_joint_stays) {
     if (!has("Cranes_Plaza_Spt")) return;
@@ -427,6 +456,42 @@ TEST(me_loose_prop_a_broken_plate_falls) {
     const Vec3 lies = w.get_vec(made, "Location");
     std::printf("    a plate fell from %.1f to %.1f and rests after %d ticks\n", double(at.z), double(lies.z), ticks);
     CHECK(ticks < 600 && lies.z < at.z - 100 && lies.z > at.z - 330);
+}
+
+// The end of 0x00efa9e0. Another kind of cover plate: the level shows a loose one that stands ready, and gives it physics 10. That alone wakes it.
+TEST(me_loose_prop_wakes_when_it_gets_its_physics) {
+    struct Plate { const char* level; int take_away, falls; };
+    for (const Plate plate : {Plate{"Subway_Train_Spt", 6336, 2704}, Plate{"Scraper_Roof_Spt", 2387, 1028}, Plate{"Scraper_Roof_Spt", 2388, 1023}}) {
+        if (!has(plate.level)) return;
+        Loose game(plate.level);
+        auto& w = game.w;
+        instance_me_meshes(w);  // as the start of a level: two of these plates have the mesh of their prefab
+        std::string why;
+        CHECK(w.kismet()->initialize({plate.level}, &why));
+        Object *take_away = nullptr, *falls = nullptr;
+        for (auto* o : w.linker().objects()) {
+            if (!o || !o->package || o->package->name() != plate.level) continue;
+            if (o->export_index + 1 == plate.take_away) take_away = o;
+            if (o->export_index + 1 == plate.falls) falls = o;
+        }
+        CHECK(take_away && falls);
+        if (!take_away || !falls) return;
+        const Vec3 at = w.get_vec(falls, "Location");
+        game.floor({at.x, at.y, at.z - 300});
+        CHECK(w.get_bool(falls, "bHidden") && w.get_byte(falls, "Physics") != 10);
+        for (int i = 0; i < 5; ++i) game.bodies.step(w, kTick);
+        CHECK_EQ(game.bodies.size(), size_t(0));
+        CHECK(w.kismet()->activate_input(take_away, 0));
+        for (int i = 0; i < 3; ++i) w.kismet()->tick(kTick);
+        CHECK(!w.get_bool(falls, "bHidden"));
+        CHECK_EQ(int(w.get_byte(falls, "Physics")), 10);
+        CHECK_EQ(game.bodies.awake(), size_t(1));
+        int ticks = 0;
+        for (; ticks < 600 && game.bodies.awake(); ++ticks) game.bodies.step(w, kTick);
+        const Vec3 lies = w.get_vec(falls, "Location");
+        std::printf("    %s: from %.1f to %.1f, rests after %d ticks\n", plate.level, double(at.z), double(lies.z), ticks);
+        CHECK(ticks < 600 && lies.z < at.z - 100 && lies.z > at.z - 330);
+    }
 }
 
 // The speed of a factory is that of its place when it says so, and a constant spin comes with it.
@@ -831,6 +896,46 @@ TEST(me_force_field_of_the_impulse_kind_lives_one_tick) {
     CHECK(!w.get_bool(blast, "bForceActive"));
     fields.tick(w);
     for (const auto& f : fields.active()) CHECK(f.actor != blast);
+    // Nobody asks a field whose actor is gone. The others stay until the next tick.
+    w.set_bool(blast, "bForceActive", true);
+    fields.tick(w);
+    const auto all = fields.active().size();
+    for (const char* flag : {"bNoDelete", "bStatic"}) w.set_bool(blast, flag, false);
+    CHECK(w.destroy(blast));
+    CHECK_EQ(fields.active().size(), all - 1);
+    for (const auto& f : fields.active()) CHECK(f.actor != blast);
+}
+
+TEST(me_force_field_without_a_size_gives_a_number) {
+    MeRoundField field;
+    field.origin = {1, 2, 3};
+    field.strength = 100;
+    field.linear = true;
+    Vec3 push{9, 9, 9};
+    me_field_push(field, field.origin, {}, &push);
+    CHECK_EQ(push.x, 0.f);
+    CHECK_EQ(push.y, 0.f);
+    CHECK_EQ(push.z, 0.f);
+}
+
+// A checkpoint puts the clock back, and a prop that was hit after that moment is heard again at once.
+TEST(me_loose_prop_is_heard_after_the_clock_went_back) {
+    if (!has("Escape_Off")) return;
+    Loose game("Escape_Off");
+    auto& w = game.w;
+    auto* door = game.placed("Escape_Off", "KActor_4");
+    CHECK(door != nullptr);
+    if (!door) return;
+    game.call(door, "PostBeginPlay");  // gives it its sounds
+    CHECK(w.get_object(door, "ImpactSoundComponent") && w.get_object(door, "ImpactSoundComponent2"));
+    w.set_float(door, "LastImpactTime", 500);
+    w.restore_checkpoint_clock(0, 100);
+    CHECK_EQ(w.get_float(door, "LastImpactTime"), 100.f);
+    w.restore_checkpoint_clock(0, 110);
+    CHECK(game.bodies.first_sound);
+    me_prop_heard(w, door, {5000, 0}, w.get_vec(door, "Location"), {0, 0, 1}, true);
+    CHECK_EQ(w.get_float(door, "LastImpactTime"), float(w.time()));
+    CHECK(!game.bodies.first_sound);
 }
 
 // The script of a prop makes the parts for its sound and its dust from the material that GetKActorPhysMaterial answers. The loose
@@ -904,4 +1009,303 @@ TEST(me_actors_that_need_physx_are_shut_down) {
     }
     std::printf("    %d shut down, %d of the group that nothing reaches, %d of the other group, %d fields still on at the start\n", shut, still, stay, pushing);
     CHECK(shut > 0 && still > 0 && stay > 0 && pushing > 0);
+}
+
+// Two shapes that touch: where, which way, how deep. The answers are known by hand.
+TEST(me_body_pairs_find_where_two_shapes_touch) {
+    MeShapeContact c[kMeShapeContacts];
+    const MeBodyShape low{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, .5f}, 0};
+    MeBodyShape high{{.5f, 0, .9f}, {1, 0, 0}, {0, 1, 0}, {0, 0, .5f}, 0};
+    CHECK_EQ(me_shape_contacts(high, low, c), 4);
+    for (int i = 0; i < 4; ++i) {
+        CHECK_NEAR(c[i].normal.z, 1.f, 1e-6f);
+        CHECK_NEAR(c[i].depth, .1f, 1e-5f);
+        CHECK_NEAR(c[i].at.z, .45f, 1e-5f);
+        CHECK(c[i].at.x > -.51f && c[i].at.x < 1.01f);
+    }
+    CHECK_EQ(me_shape_contacts(low, high, c), 4);
+    CHECK_NEAR(c[0].normal.z, -1.f, 1e-6f);
+    high.center.z = 1.01f;
+    CHECK_EQ(me_shape_contacts(high, low, c), 0);
+    // An edge across an edge: two bars, turned a quarter and standing on their edges.
+    const float r = std::sqrt(.5f) * .1f;
+    const MeBodyShape bar{{0, 0, 0}, {1, 0, 0}, {0, r, r}, {0, -r, r}, 0}, across{{0, 0, .27f}, {0, 1, 0}, {r, 0, r}, {-r, 0, r}, 0};
+    CHECK_EQ(me_shape_contacts(across, bar, c), 1);
+    CHECK_NEAR(c[0].normal.z, 1.f, 1e-5f);
+    CHECK_NEAR(c[0].depth, 4 * r - .27f, 1e-5f);
+    CHECK_NEAR(c[0].at.x, 0.f, 1e-5f);
+    // A ball beside a box, over a box, and two balls.
+    const MeBodyShape ball{{1.2f, 0, 0}, {}, {}, {}, .25f};
+    CHECK_EQ(me_shape_contacts(ball, low, c), 1);
+    CHECK_NEAR(c[0].normal.x, 1.f, 1e-6f);
+    CHECK_NEAR(c[0].depth, .05f, 1e-5f);
+    CHECK_EQ(me_shape_contacts(low, ball, c), 1);
+    CHECK_NEAR(c[0].normal.x, -1.f, 1e-6f);
+    CHECK_EQ(me_shape_contacts(ball, MeBodyShape{{1.6f, 0, 0}, {}, {}, {}, .25f}, c), 1);
+    CHECK_NEAR(c[0].normal.x, -1.f, 1e-6f);
+    CHECK_NEAR(c[0].depth, .1f, 1e-5f);
+    // A capsule that lies on a box touches with its middle and both ends.
+    CHECK_EQ(me_shape_contacts(MeBodyShape{{0, 0, .7f}, {}, {}, {.5f, 0, 0}, .25f}, low, c), 3);
+    for (int i = 0; i < 3; ++i) CHECK_NEAR(c[i].depth, .05f, 1e-5f);
+}
+
+// The pile of the storm drain, recorded on the PC without PhysX hardware (ME_PILE_PC): six blocks, a board and a pole that overlap
+// when they wake, on a pole that a track moves. Three blocks are thrown up, the rest settles.
+TEST(me_body_pairs_the_pile_jumps_as_on_the_pc) {
+    const char* recorded = std::getenv("ME_PILE_PC");
+    if (!recorded) return amrtest::skip("requires ME_PILE_PC");
+    if (!has("Stormdrain_boss_Spt") || !has("Stormdrain_boss")) return;
+    struct Row { Vec3 at, speed; bool awake; };
+    std::vector<std::vector<Row>> pc(8);
+    std::ifstream file(recorded);
+    std::string line;
+    std::getline(file, line);
+    while (std::getline(file, line)) {
+        int since = 0, frame = 0, who = -1, rot[3], physics = 0, awake = 0;
+        float time = 0;
+        char mesh[64];
+        Row row{};
+        Vec3 spin{};
+        if (std::sscanf(line.c_str(), "%d\t%d\t%f\tKActor_%d\t%63s\t%f\t%f\t%f\t%d\t%d\t%d\t%f\t%f\t%f\t%f\t%f\t%f\t%d\t%d", &since, &frame, &time, &who, mesh, &row.at.x, &row.at.y, &row.at.z,
+                        &rot[0], &rot[1], &rot[2], &row.speed.x, &row.speed.y, &row.speed.z, &spin.x, &spin.y, &spin.z, &physics, &awake) != 19 || who < 0 || who > 7 || since < 0) continue;
+        row.awake = awake;
+        pc[size_t(who)].push_back(row);
+    }
+    CHECK(pc[7].size() > 100);
+    const std::vector<std::string> levels{"Stormdrain_boss_Spt", "Stormdrain_boss", "Stormdrain_boss_art", "Stormdrain_boss_Bac", "Stormdrain_boss_Slc", "Stormdrain_boss_Slc_spt"};
+    std::string all, why;
+    for (const auto& level : levels) all += (all.empty() ? "" : ",") + level;
+    Loose game(all.c_str());
+    auto& w = game.w;
+    instance_me_meshes(w);
+    CHECK(w.kismet()->initialize({"Stormdrain_boss_Spt"}, &why));
+    CHECK(game.ground.geometry.build(w.linker(), levels, &why));
+    std::vector<Object*> pile;
+    std::vector<Vec3> start;
+    std::vector<float> top(8, -1e9f), pc_top(8, -1e9f);
+    for (int i = 0; i < 8; ++i) {
+        auto* o = game.placed("Stormdrain_boss_Spt", ("KActor_" + std::to_string(i)).c_str());
+        CHECK(o != nullptr);
+        if (!o) return;
+        pile.push_back(o);
+        start.push_back(w.get_vec(o, "Location"));
+    }
+    // SetPhysics of the level wakes them (0x00efa9e0).
+    Object* action = nullptr;
+    for (auto* o : w.linker().objects())
+        if (o && o->package && o->package->name() == "Stormdrain_boss_Spt" && o->export_index + 1 == 5872) action = o;
+    CHECK(action && w.kismet()->activate_input(action, 0));
+    for (int i = 0; i < 3; ++i) w.kismet()->tick(kTick);
+    CHECK_EQ(game.bodies.awake(), size_t(7));  // the long pole is not in the action: what touches it wakes it
+    MeRigidBodies::log = [](const char* line) { std::printf("      %s\n", line); };
+    size_t rays = 0, tests = 0, most = 0, most_tests = 0;
+    int ticks = 0;
+    for (; ticks < 200; ++ticks) {
+        game.bodies.step(w, kTick);
+        rays += game.bodies.rays();
+        tests += game.bodies.pair_tests();
+        most = std::max(most, game.bodies.rays());
+        most_tests = std::max(most_tests, game.bodies.pair_tests());
+        for (size_t i = 0; i < 8; ++i) {
+            const Vec3 now = w.get_vec(pile[i], "Location");
+            top[i] = std::max(top[i], now.z);
+            if (size_t(ticks) < pc[i].size()) pc_top[i] = std::max(pc_top[i], pc[i][size_t(ticks)].at.z);
+            if (!ticks) {  // what each one does when the overlaps are pushed apart
+                const Vec3 then = pc[i][0].at, d{now.x - then.x, now.y - then.y, now.z - then.z};
+                std::printf("      %zu: first tick ours %.1f speed %.0f, PC %.1f speed %.0f\n", i, double(now.z), double(w.get_vec(pile[i], "Velocity").z), double(then.z), double(pc[i][0].speed.z));
+                CHECK(d.x * d.x + d.y * d.y + d.z * d.z < 4 * 4);
+            }
+        }
+        if (!game.bodies.awake()) break;
+    }
+    int off = 0, pc_off = 0;
+    for (size_t i = 0; i < 8; ++i) {
+        const Vec3 now = w.get_vec(pile[i], "Location");
+        const Vec3 then = pc[i][std::min(pc[i].size() - 1, size_t(ticks))].at;
+        off += now.z < start[i].z - 100;
+        pc_off += then.z < start[i].z - 100;
+        std::printf("      %zu: ours top %.0f end %.0f %.0f %.0f | PC top %.0f end %.0f %.0f %.0f\n", i, double(top[i]), double(now.x), double(now.y), double(now.z), double(pc_top[i]), double(then.x), double(then.y), double(then.z));
+    }
+    std::printf("    %d ticks, awake %zu, rays %zu (most %zu), tests of shapes %zu (most %zu), off the roof %d, PC %d\n", ticks, game.bodies.awake(), rays, most, tests, most_tests, off, pc_off);
+    MeRigidBodies::log = nullptr;
+    // The three that lie on the pole of the track jump, the other three and the two long ones do not, and nobody falls off.
+    for (size_t i = 0; i < 8; ++i) {
+        const bool jumps = i == 4 || i == 5 || i == 7;
+        CHECK_EQ(pc_top[i] > start[i].z + 10, jumps);
+        CHECK_EQ(top[i] > start[i].z + 10, jumps);
+    }
+    CHECK_EQ(off, 0);
+    CHECK_EQ(pc_off, 0);
+    CHECK_EQ(game.bodies.awake(), size_t(0));
+}
+
+// 0x00d46230. The PC moves the body of an actor that a track moves, and what lies in its way wakes and is pushed. A swing pole
+// of the storm drain is laid beside a sleeping block and goes 90 units towards it, or away.
+TEST(me_loose_prop_a_mover_pushes_it) {
+    if (!has("Stormdrain_boss_Spt")) return;
+    const auto played = [](float way, bool told, size_t* most, float* speed) {
+        Loose game("Stormdrain_boss_Spt");
+        auto& w = game.w;
+        instance_me_meshes(w);
+        for (int i = 0; i < 8; ++i)  // only one block
+            if (auto* o = game.placed("Stormdrain_boss_Spt", ("KActor_" + std::to_string(i)).c_str())) w.set_byte(o, "Physics", i == 6 ? 10 : 0);
+        auto *block = game.placed("Stormdrain_boss_Spt", "KActor_6"), *pole = game.placed("Stormdrain_boss_Spt", "InterpActor_0");
+        CHECK(block && pole);
+        if (!block || !pole) return 0.f;
+        const Vec3 high = w.get_vec(block, "Location");
+        game.floor({high.x, high.y, high.z - 20});
+        game.call(game.part(block), "WakeRigidBody");
+        for (int i = 0; i < 600 && game.bodies.awake(); ++i) game.bodies.step(w, kTick);
+        CHECK_EQ(game.bodies.awake(), size_t(0));
+        const auto* body = game.bodies.find(game.part(block));
+        CHECK(body != nullptr);
+        if (!body) return 0.f;
+        // The block is 26 by 50, turned by 18 degrees, and the pole 12 wide. The pole is longer than the block on both sides.
+        const Vec3 middle{body->position.x * 50, body->position.y * 50, body->position.z * 50};
+        Vec3 now{middle.x - 21.f - 6.f - 4.f, middle.y - 28.f, middle.z};
+        w.set_vec(pole, "Location", now);
+        *most = 0;
+        for (int i = 0; i < 30; ++i) {
+            const Vec3 was = now;
+            now.x += way;
+            w.set_vec(pole, "Location", now);
+            if (told) game.bodies.moved(pole, was, w.get_rot(pole, "Rotation"));
+            game.bodies.step(w, kTick);
+            *most = std::max(*most, game.bodies.awake());
+        }
+        const float went = body->position.x * 50 - middle.x;
+        *speed = body->velocity.x * 50;
+        std::printf("    the pole goes %.0f a tick%s: the block goes %.1f, %zu awake, ends at a speed of %.1f\n", double(way), told ? "" : ", untold", double(went), *most, double(game.speed(game.part(block)) * 50));
+        return went;
+    };
+    size_t awake[3]{};
+    float speed[3]{};
+    const float pushed = played(3, true, &awake[0], &speed[0]), left = played(-3, true, &awake[1], &speed[1]), untold = played(3, false, &awake[2], &speed[2]);
+    CHECK_NEAR(speed[0], 3 / kTick, 2.f);  // as fast as the pole, not thrown and not left behind
+    CHECK(pushed > 70 && pushed < 90);
+    CHECK_EQ(awake[0], size_t(1));
+    CHECK_EQ(left, 0.f);
+    CHECK_EQ(awake[1], size_t(0));
+    CHECK_EQ(untold, 0.f);
+}
+
+// 0x00d4dd80. A volume that lets every line through stops a loose thing when it has BlockRigidBody, and the channels of the two agree.
+TEST(me_loose_prop_stops_at_a_volume) {
+    int found = 0, clear = 0, fast = 0;
+    for (const char* level : {"Escape_Off", "Subway_Ren", "Cranes_Plaza_Spt", "Edge_Pt2_Spt"}) {
+        if (!has(level)) return;
+        Loose game(level);
+        auto& w = game.w;
+        instance_me_meshes(w);
+        std::string why;
+        CHECK(game.ground.geometry.build_level(w.linker(), level, &why));
+        // The smallest loose thing of the level.
+        Object* prop = nullptr;
+        float small = 1e9f;
+        const auto *loose = w.linker().find_class("Engine.KActor"), *kind = w.linker().find_class("Engine.BlockingVolume");
+        size_t cursor = 0;
+        while (auto* o = w.next_actor_of_class(loose, &cursor)) {
+            w.set_byte(o, "Physics", 10);
+            // One without the flag goes through everything.
+            const auto* body = game.part(o) && w.get_bool(game.part(o), "BlockRigidBody") ? game.bodies.of(w, game.part(o)) : nullptr;
+            if (body && body->reach < small) { small = body->reach; prop = o; }
+            game.bodies.remove(o);
+        }
+        if (!prop) continue;
+        auto* part = game.part(prop);
+        // A volume that lets lines through, and a free way of 150 units to a point of one of its sides.
+        Object *volume = nullptr, *brush = nullptr;
+        Vec3 start{}, end{}, side{}, face{};
+        cursor = 0;
+        int tried = 0, open = 0;
+        while (auto* o = volume ? nullptr : w.next_actor_of_class(kind, &cursor)) {
+            auto* component = w.get_object(o, "BrushComponent");
+            const auto shape = actor_shape(w, o);
+            if (o->cls != kind || !component || !shape.valid() || !w.get_bool(component, "BlockRigidBody") || w.get_bool(component, "BlockZeroExtent")) continue;
+            ++tried;
+            const Vec3 c = shape.location, h = shape.half_extent;
+            for (const Vec3 to : {Vec3{1, 0, 0}, Vec3{-1, 0, 0}, Vec3{0, 1, 0}, Vec3{0, -1, 0}, Vec3{0, 0, -1}, Vec3{0, 0, 1}})
+                for (int k = 0; k < 81 && !volume; ++k) {
+                    const float u = .2f * float(k % 9 - 4), v = .2f * float(k / 9 - 4), far = std::fabs(to.x) * h.x + std::fabs(to.y) * h.y + std::fabs(to.z) * h.z + 150;
+                    const Vec3 off = to.x ? Vec3{0, u * h.y, v * h.z} : to.y ? Vec3{u * h.x, 0, v * h.z} : Vec3{u * h.x, v * h.y, 0};
+                    const Vec3 a{c.x + off.x - to.x * far, c.y + off.y - to.y * far, c.z + off.z - to.z * far}, b{a.x + to.x * 190, a.y + to.y * 190, a.z + to.z * 190};
+                    SweepHit body{}, line{};
+                    if (!me_trace::body_ray(prop, part, a, b, body) || body.actor != o || body.time <= 0) continue;
+                    ++open;
+                    if (me_trace::world_ray(prop, a, b, 0x86, line)) continue;
+                    volume = o; brush = component; start = a; end = b; side = to; face = body.location;
+                }
+        }
+        std::printf("    %s: %d volumes let lines through, %d free points, the prop %s reaches %.0f\n", level, tried, open, prop->path().c_str(), double(small * 50));
+        if (!volume) continue;
+        ++found;
+        SweepHit hit{};
+        w.set_bool(brush, "BlockRigidBody", false);
+        CHECK(!me_trace::body_ray(prop, part, start, end, hit) || hit.actor != volume);
+        w.set_bool(brush, "BlockRigidBody", true);
+        const auto channel = w.get_byte(brush, "RBChannel");
+        w.set_byte(brush, "RBChannel", 15);
+        CHECK(!me_trace::body_ray(prop, part, start, end, hit) || hit.actor != volume);
+        w.set_byte(brush, "RBChannel", channel);
+        CHECK(me_trace::body_ray(prop, part, start, end, hit));
+
+        const auto along = [&](Vec3 v) { return (v.x - face.x) * side.x + (v.y - face.y) * side.y + (v.z - face.z) * side.z; };
+        const auto thrown = [&](float speed) {
+            w.set_vec(prop, "Location", start);
+            w.set_vec(prop, "Velocity", {side.x * speed, side.y * speed, side.z * speed});
+            game.call(part, "WakeRigidBody");
+            float farthest = -1e9f;
+            // It needs three ticks to get there. Later it can slide below a thin volume.
+            for (int i = 0; i < 6 && game.bodies.find(part); ++i) {
+                game.bodies.step(w, kTick);
+                const Vec3 middle = game.bodies.find(part)->position;
+                farthest = std::max(farthest, along({middle.x * 50, middle.y * 50, middle.z * 50}));
+            }
+            game.bodies.remove(prop);
+            return farthest;
+        };
+        const float stopped = thrown(1500);
+        // A small one goes 60 units in a step, more than its points look ahead.
+        if (small * 50 < 25) {
+            ++fast;
+            const float end = thrown(3600);
+            std::printf("    a fast one comes to %.0f\n", double(end));
+            CHECK(end < 5);
+        }
+        w.set_bool(brush, "BlockRigidBody", false);
+        const float passed = thrown(1500);
+        std::printf("    %s side %.0f %.0f %.0f: thrown from 150 units the middle of the prop comes to %.0f, without the body of the volume to %.0f\n", volume->path().c_str(), double(side.x), double(side.y),
+                    double(side.z), double(stopped), double(passed));
+        CHECK(stopped < 5);
+        // Where the level is near as well, that stops the prop before the volume can.
+        clear += passed > stopped + 100;
+    }
+    CHECK(found > 0);
+    CHECK(clear > 0);
+    CHECK(fast > 0);
+}
+
+// The gate for the PC with PhysX does not open here, so the pieces of the glass sculpture stay hidden and asleep, as on a PC without it.
+TEST(me_loose_prop_the_glass_of_the_mall_has_no_pieces) {
+    if (!has("Mall_Mall_Lw")) return;
+    Loose game("Mall_Mall_Lw");
+    auto& w = game.w;
+    instance_me_meshes(w);
+    std::string why;
+    CHECK(w.kismet()->initialize({"Mall_Mall_Lw"}, &why));
+    Object* gate = nullptr;
+    std::vector<Object*> pieces;
+    for (auto* o : w.linker().objects()) {
+        if (!o || !o->package || o->package->name() != "Mall_Mall_Lw") continue;
+        const int number = o->export_index + 1;
+        if (number == 4350) gate = o;
+        if (number >= 1997 && number <= 2000) pieces.push_back(o);
+    }
+    CHECK(gate != nullptr && pieces.size() == 4);
+    if (!gate) return;
+    CHECK(!w.get_bool(gate, "bPhysXNotGate"));
+    CHECK(w.kismet()->activate_input(gate, 0));
+    for (int i = 0; i < 5; ++i) w.kismet()->tick(kTick);
+    CHECK_EQ(game.bodies.awake(), size_t(0));
+    for (auto* piece : pieces) CHECK(w.get_bool(piece, "bHidden"));
 }

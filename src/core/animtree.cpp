@@ -11,6 +11,7 @@
 #include "me_matinee.h"
 #include "me_parkour.h"
 #include "me_ragdoll.h"
+#include "me_rigid_body.h"
 #include "me_world.h"
 #include "morph.h"
 #include "npc_notifies.h"
@@ -6737,6 +6738,7 @@ void push_bodies(AnimTreeRuntime::Impl* im, const SkelMesh& mesh) {
 }  // namespace
 
 const MeRagdoll* AnimTreeRuntime::ragdoll() const { return impl_->ragdoll.get(); }
+MeRagdoll* AnimTreeRuntime::ragdoll() { return impl_->ragdoll.get(); }
 
 // UPhysicsAssetInstance::SetAllBodiesFixed (PC 00BD7590)
 void AnimTreeRuntime::hold_bodies(bool hold) {
@@ -9043,7 +9045,10 @@ void animtree_world_tick(World& world, float dt, Object* only) {
             if (!comp || !world.get_object(comp, "AnimTreeTemplate")) return;
             if (std::find(seen.begin(), seen.end(), comp) != seen.end()) return;
             seen.push_back(comp);
-            if (auto* rt = animtree_runtime(world, comp)) rt->tick(dt);
+            auto* rt = animtree_runtime(world, comp);
+            if (!rt) return;
+            rt->tick(dt);
+            if (const auto* figure = rt->ragdoll()) me_tell_fallen(world, a, comp, *figure);
         };
         auto* body = world.get_object(a, "Mesh");
         tick_component(body);

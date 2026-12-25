@@ -715,6 +715,7 @@ bool Matinee::move_children(Object* parent, Vec3 old_location, Rot3 old_rotation
             const Rot3 wanted = actor_rot(child);
             // MovingBrush samples the live pose on its next sweep. Invalidate
             // the actor volume cache as well so overlap queries see that pose.
+            if (vm_.me_state && !loose_old) vm_.me_state->rigid_bodies.moved(child, pos, rot);
             if (move_children(child, pos, rot, push, visited, moved)) moved.push_back({child, pos, rot});
             // 0x00c12b46: a child that is stopped holds its base only if it had to turn.
             else stopped = !same_rotation(wanted, rot);
@@ -822,6 +823,7 @@ void Matinee::set_move_pose(Object* target, const Vec3* asked, const Rot3* rot, 
     if ((loc && (loc->x != old.x || loc->y != old.y || loc->z != old.z)) ||
         (rot && !same_rotation(*rot, old_rot)))
         alone = false, move_based_actors(target, old, old_rot, push && edge, &alone);
+    if (vm_.me_state && !loose_old) vm_.me_state->rigid_bodies.moved(target, old, old_rot);
     if (alone) check_speed(target, old, dt);
     else if (edge && world_.is_live(target)) set_mover_velocity(target, old, actor_loc(target), dt);
 }

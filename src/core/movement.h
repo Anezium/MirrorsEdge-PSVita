@@ -98,6 +98,8 @@ public:
     }
     // One mover alone: the box it fills now, and whether a box at `location` is in it.
     virtual bool component_box(const Object*, Vec3*, Vec3*) const { return false; }
+    // The mover takes the collision of the mesh it has now. False: the cooked level lacks that mesh.
+    virtual bool wear_mesh(Object*) { return true; }
     virtual bool overlaps_component(const Object*, const Vec3&, const Vec3&) const { return false; }
     // The faces for a decal, see CollisionGeometry.
     virtual bool mesh_faces(const Object*, const Vec3&, const Vec3&, const CollisionGeometry::FaceVisit&) const { return false; }
@@ -181,6 +183,8 @@ void forget_movement_objects(const ObjectSet& removed);
 // Clears every per-pawn movement record (the last World is going).
 void reset_pawn_movement();
 bool replace_level_static_mesh(Linker& lk, Object* component);
+// The collision of a mover follows the mesh that its component got. False when the cooked level does not have it.
+bool wear_level_mesh(Object* component);
 
 // PHYS_Walking / PHYS_Falling values from Engine.Actor's EPhysics.
 constexpr uint8_t PHYS_None = 0;

@@ -38,6 +38,31 @@ inline bool world_ray(Object* source, Vec3 from, Vec3 to, uint32_t flags, SweepH
     return geometry->line_trace(from, to, {}, &hit, nullptr, -2.f, false, SweepContact::Any, &query);
 }
 
+// The same ray for a loose body of the physics library: `part` is its component. Volumes stop it by the rules of bodies.
+// `only`: a caller that sends many rays makes the filter once, and can leave more actors out. With the same filter, and nothing
+// that moves between them, those rays can share a batch.
+inline bool body_ray(Object* source, const Object* part, Vec3 from, Vec3 to, SweepHit& hit, const CollisionActorFilter* only = nullptr, uint64_t batch = 0) {
+    auto* geometry = collision_world();
+    if (!geometry) return false;
+    ActorLineTrace policy{source, ActorTraceTargets::World};
+    policy.flags = 0x86;
+    auto query = policy.geometry_query();
+    const auto filter = only ? CollisionActorFilter{} : blocking_volume_trace_filter(source, policy.flags);
+    query.filter = only ? only : &filter;
+    query.body = part;
+    query.sweep_batch = batch;
+    query.nearby_movers = batch != 0;
+    query.rules = LineTraceQuery::kBodyRules | policy.flags;
+    const auto ask = [&] { return geometry->line_trace(from, to, {}, &hit, nullptr, -2.f, false, SweepContact::Any, &query); };
+    if (!ask()) return false;
+    if (hit.source != CollisionSource::Brush || hit.time > 0.f) return true;
+    // The middle of the body is in the volume already: nothing here pushes it out, so it falls as if the volume were not there.
+    query.body = nullptr;
+    query.rules = 0;
+    hit = {};
+    return ask();
+}
+
 // A box against the same things.
 inline bool world_box(Object* source, Vec3 from, Vec3 to, Vec3 extent, uint32_t flags, SweepHit& hit) {
     auto* geometry = collision_world();

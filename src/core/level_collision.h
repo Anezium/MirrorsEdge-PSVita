@@ -120,6 +120,7 @@ public:
     bool add(Linker& lk, const std::string& level, std::string* error,
              const std::string* next_startup_level = nullptr);
     bool replace_static_mesh(Linker& lk, Object* component);
+    bool wear_mesh(Object* component) override;
     void drop(const std::string& level);
     void forget_objects(const ObjectSet& removed);
     bool component_sweeps() const override;
