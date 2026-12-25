@@ -25,6 +25,7 @@ void me_set_last_seen(World& world, Object* manager, Object* enemy, Vec3 place);
 bool me_bot_may_see(World& world, Object* controller, Object* target);
 bool me_bot_crouches(World& world, Object* pawn);
 bool me_bot_busy_crouching(World& world, Object* pawn); // only on his way
+bool me_bot_crouch_state(World& world, Object* pawn);   // only once there
 void me_bot_set_rotation(World& world, Object* pawn, Rot3 rotation); // ATdBotPawn::TdSetRotation
 void me_tick_bot_aim(World& world, Object* controller, float dt);
 // AController::CanHear (00FA67E0) and the one of the policemen (011E86C0): theirs hears nothing while he has an enemy, and

@@ -443,10 +443,24 @@ void instance_me_meshes(World& world, const std::vector<Object*>& objects) {
     auto* mesh_class = lk.find_class("Engine.StaticMeshComponent");
     if (!mesh_class || lk.profile() != GameProfile::MirrorsEdge)
         throw std::logic_error("expected PC mesh metadata");
+    auto* ambient = lk.find_class("Engine.AmbientSound");
+    auto* sound_class = lk.find_class("Engine.AudioComponent");
     // Check the cheap archetype flags before consulting Level metadata.
     for (auto* actor : objects) {
         if (!actor || !actor->archetype || !(actor->archetype->flags & RF_ArchetypeObject) ||
             !me_placed_actor(actor)) continue;
+        // The PC gives a loaded object its own copy of every component of its template (0x011106a0). Without one, all the
+        // machines of a prefab are one sound. Only placed sounds need it here: no other shared component is heard or seen.
+        if (ambient && own_sounds && actor->is_a(ambient)) {
+            auto* sound = world.get_object(actor, "AudioComponent");
+            if (sound && sound->outer != actor) {
+                world.instance_template_children(actor, actor->archetype, sound_class);
+                sound = world.get_object(actor, "AudioComponent");
+                if (!sound || sound->outer != actor) throw std::runtime_error("cannot instance inherited sound: " + actor->path());
+                sound->package = actor->package;
+            }
+            continue;
+        }
         auto* source = me_primary_mesh(actor);
         if (!source || source->outer == actor) continue;
         if (source->outer != actor->archetype || !source->is_a(mesh_class) ||

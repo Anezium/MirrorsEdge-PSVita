@@ -24,6 +24,7 @@
 #include "core/actor_collision.h"
 #include "core/animtree.h"
 #include "core/crowd.h"
+#include "core/field_row.h"
 #include "core/kismet.h"
 #include "core/me_ai.h"
 #include "core/mesh.h"
@@ -1197,6 +1198,176 @@ TEST(me_sp01_guard_ticks_read_the_named_fields) {
         }
         CHECK_EQ(wrong_spread, 0);
         CHECK_EQ(wrong_range, 0);
+    });
+}
+
+// One test of a running move, from random values in the fields that it reads, once with the places of the fields and once
+// with their names. The answer and all that the test wrote have to be the same. The last line is for a comparison with
+// another program: the same rounds have the same sum there.
+TEST(me_sp01_move_test_reads_the_named_fields) {
+    patrol_case([](World& w, sp01::Session& s, Object* player) {
+        CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
+        patrol_ticks(s, 7 + kSetup);
+        auto* pawn = w.get_object(pt2(w, 8521), "ObjValue");
+        auto* bot = w.get_object(pawn, "Controller");
+        if (!pawn || !bot) throw std::runtime_error("missing patrol bot");
+        auto *start = pt2(w, 7717), *end = pt2(w, 7850);
+        const auto from = w.get_vec(start, "Location");
+        w.set_vec(pawn, "Location", from);
+        w.set_byte(pawn, "MovementState", 1);
+        w.set_byte(pawn, "Physics", 1);
+        w.set_object(bot, "PathLimits", nullptr);
+        me_set_bot_anchor(w, pawn, start);
+        w.set_object(bot, "MoveGoal", end);
+        auto* first = bot_query<Object*>(w, bot, "FindPathToward", end);
+        const auto cache = apt::property(bot, "RouteCache");
+        std::vector<Object*> route;
+        for (int i = 0; i < cache.array().num; ++i) route.push_back(cache.element(i).object());
+        CHECK(first && route.size() > 2);
+        if (!first || route.size() <= 2) return;
+
+        const auto poll_of = [&](const char* order, const char* argument, const void* value, size_t size, int id) {
+            CHECK(w.event_parms(bot, order, [&](Function* fn, uint8_t* args) {
+                std::memcpy(args + fn->find_prop(names().make(argument))->offset, value, size);
+            }, {}, true));
+            const auto* frame = w.vm().current_state_frame(bot);
+            if (!frame || !frame->latent || frame->latent_id != id) throw std::runtime_error("missing move poll");
+            return frame->latent;
+        };
+        const auto to_place = poll_of("MoveTo", "NewDestination", &from, sizeof from, 501);
+        const auto to_node = poll_of("MoveToward", "NewTarget", &first, sizeof first, 503);
+        auto* path = w.get_object(bot, "CurrentPath");
+        if (!path) throw std::runtime_error("no link of the route");
+
+        struct Number { const char* name; float least, most; };
+        const Number his[] = {{"MaxStepHeight", 10, 60}, {"DestinationOffset", 0, 40}, {"AnimationWalkSpeed", 100, 200},
+            {"AnimationRunSpeed", 300, 600}, {"StandToWalk", .1f, 1}, {"WalkToRun", .1f, 1}, {"RunToWalk", .1f, 1},
+            {"SavedRotationTime", 0, .003f}, {"MaxJumpHeight", 20, 80}, {"MeleeRange", 20, 120}, {"WalkableFloorZ", .5f, .9f},
+            {"VelocityMagnitude", 0, 600}, {"VelocityMagnitude2D", 0, 600}, {"AvgPhysicsTime", .01f, .05f}};
+        const Number whole[] = {{"DeltaRotation", -9000, 9000}, {"MaxRotationSpeed", 200, 900}, {"DiffForMaxRotationSpeed", 500, 9000},
+            {"MinRotationAcceleration", 1, 60}, {"MaxRotationAcceleration", 60, 400}, {"RotationSpeedDiffForMaxAcceleration", 50, 900},
+            {"TurnFrictionTweak", 1, 90}, {"CurrentRotationSpeed", -900, 900}, {"MaxLookAhead", 50, 500}, {"AllowedYawError", 10, 9000}};
+        // The last number: one round of how many has the flag set.
+        struct Flag { const char* name; int one_of; };
+        const Flag his_flags[] = {{"bIsWalking", 3}, {"bIsSlowWalking", 3}, {"bRunPastNode", 3}, {"bCanDoTakedownMoves", 40},
+            {"bAIIgnoreMoveInput", 40}, {"bHasStoppedAtFinalGoal", 40}};
+        const Flag flags[] = {{"bUseMomentum", 2}, {"bFirstDestination", 3}, {"bFirstMoveTowards", 4}, {"bIsWalkingToNode", 6},
+            {"IsMovingToCover", 4}, {"HaltAfterMoveToGoal", 2}, {"bWaitForRotation", 12}, {"bMoveJustFinished", 40}, {"bLandingDone", 40},
+            {"bClearFirstMoveTowards", 4}, {"bAdjusting", 8}, {"bPreparingMove", 40}, {"bSkipReachableTest", 2},
+            {"bForceMoveTowardToReturn", 40}, {"bStopMoveToGoal", 3}};
+        const char* const places[] = {"Velocity", "Acceleration", "DirectionOfMovement", "Location", "aimPos"};
+        const char* const his_places[] = {"Destination", "StartingLocation", "MovePoint", "AdjustLoc"};
+        const char* const node_flags[] = {"bIsSkippable", "bNeedsVelocityToTrigger", "bIsSpecialMove"};
+        std::vector<std::vector<bool>> as_built;
+        for (auto* n : route) {
+            as_built.emplace_back();
+            for (const char* name : node_flags) as_built.back().push_back(w.get_bool(n, name));
+        }
+
+        std::mt19937 rng;
+        const auto pick = [&](int n) { return int(rng() % uint32_t(n)); };
+        const auto amount = [&](float least, float most) { return least + (most - least) * float(pick(4096)) / 4096.f; };
+        const auto near_to = [&](Vec3 at, float reach) {
+            return Vec3{at.x + amount(-reach, reach), at.y + amount(-reach, reach), at.z};
+        };
+        const auto set_whole = [&](Object* o, const char* name, int32_t v) {
+            const auto* p = w.prop_of(o, name);
+            if (!p || p->pk != PropKind::Int) throw std::runtime_error(std::string("not a whole number: ") + name);
+            std::memcpy(o->props + p->offset, &v, sizeof v);
+        };
+        // The answer, then what stands in the fields after the test.
+        const auto test = [&](int round, bool slow) {
+            rng.seed(uint32_t(round));
+            const bool node = pick(4) != 0;
+            const int count = pick(8) ? 1 + pick(int(route.size())) : 0;
+            auto* target = node ? pick(12) ? count ? route[0] : end : player : nullptr;
+            const auto goal = target ? w.get_vec(target, "Location") : near_to(from, 300);
+            for (size_t i = 0; i < route.size(); ++i)
+                for (size_t k = 0; k < std::size(node_flags); ++k)
+                    w.set_bool(route[i], node_flags[k], i < 3 && pick(3) == 0 ? pick(2) != 0 : as_built[i][k]);
+            auto& list = *reinterpret_cast<ScriptArray*>(bot->props + w.prop_of(bot, "RouteCache")->offset);
+            array_resize(list, count, sizeof(Object*));
+            std::copy(route.begin(), route.begin() + count, static_cast<Object**>(list.data));
+            for (const auto& f : his) w.set_float(pawn, f.name, amount(f.least, f.most));
+            for (const auto& f : whole) set_whole(pawn, f.name, int(amount(f.least, f.most)));
+            for (const auto& f : his_flags) w.set_bool(pawn, f.name, pick(f.one_of) == 0);
+            for (const auto& f : flags) w.set_bool(bot, f.name, pick(f.one_of) == 0);
+            const auto now = w.get_float(w.world_info(), "TimeSeconds");
+            w.set_float(pawn, "StartedRunningTimeStamp", now - amount(0, 1));
+            w.set_float(pawn, "ThisTick", pick(20) ? 1.f / 30.f : 0.f);
+            w.set_byte(pawn, "MovementState", uint8_t(pick(8) ? 1 : 16));
+            w.set_byte(pawn, "CurrentWalkingState", uint8_t(pick(3) ? 4 : pick(4)));
+            w.set_byte(pawn, "Physics", uint8_t(pick(20) ? 1 : 2));
+            w.set_vec(pawn, "Location", near_to(goal, pick(2) ? 40.f : pick(2) ? 200.f : 900.f));
+            const float speed = pick(4) ? amount(100, 600) : 0.f, way = amount(-3.2f, 3.2f);
+            w.set_vec(pawn, "Velocity", {std::cos(way) * speed, std::sin(way) * speed, 0});
+            w.set_vec(pawn, "DirectionOfMovement", {std::cos(way), std::sin(way), 0});
+            w.set_vec(pawn, "Acceleration", {amount(-900, 900), amount(-900, 900), 0});
+            w.set_vec(pawn, "aimPos", {});
+            const int yaw = int(way * 10430.378f) + (pick(2) ? 0 : int(amount(-20000, 20000)));
+            for (const char* name : {"Rotation", "DesiredRotation"}) w.set_rot(pawn, name, {0, yaw + int(amount(-400, 400)), 0});
+            set_whole(pawn, "LegRotation", yaw);
+            w.set_object(pawn, "Anchor", pick(5) ? start : nullptr);
+            w.set_object(bot, "PawnFocus", pick(3) ? nullptr : player);
+            w.set_object(bot, "CurrentPath", pick(4) ? path : nullptr);
+            w.set_object(bot, "MoveGoal", pick(4) ? pick(2) ? end : target : nullptr);
+            w.set_object(bot, "MoveTarget", target);
+            w.set_object(bot, "OldMoveTarget", pick(4) ? nullptr : target);
+            w.set_vec(bot, "Destination", goal);
+            w.set_vec(bot, "MovePoint", pick(2) ? goal : near_to(goal, 300));
+            w.set_vec(bot, "StartingLocation", near_to(goal, 600));
+            w.set_vec(bot, "AdjustLoc", near_to(goal, 100));
+            w.set_float(bot, "MoveTimer", pick(12) ? amount(0, 3) : -1.f);
+            w.set_float(bot, "TimeSincePlayerLookedAtMe", amount(0, 3));
+            set_whole(path, "CollisionRadius", int(amount(20, 200)));
+            set_whole(path, "reachFlags", pick(3) ? 1 : 9);
+
+            move_test_slow = slow;
+            const bool done = (node ? to_node : to_place)(1.f / 30.f);
+            std::vector<uint32_t> left{done};
+            const auto keep = [&](const auto& v) {
+                uint32_t words[(sizeof v + 3) / 4] = {};
+                std::memcpy(words, &v, sizeof v);
+                left.insert(left.end(), std::begin(words), std::end(words));
+            };
+            const auto which = [&](Object* o) {
+                const auto at = std::find(route.begin(), route.end(), o);
+                left.push_back(!o ? 0 : at != route.end() ? 10 + uint32_t(at - route.begin()) : o == start ? 1 : o == player ? 2 : 3);
+            };
+            for (const auto& f : his) keep(w.get_float(pawn, f.name));
+            for (const auto& f : whole) keep(apt::property(pawn, f.name).as<int32_t>(PropKind::Int));
+            for (const auto& f : his_flags) left.push_back(w.get_bool(pawn, f.name));
+            for (const auto& f : flags) left.push_back(w.get_bool(bot, f.name));
+            for (const char* name : places) keep(w.get_vec(pawn, name));
+            for (const char* name : his_places) keep(w.get_vec(bot, name));
+            for (const char* name : {"Rotation", "DesiredRotation"}) keep(w.get_rot(pawn, name));
+            for (const char* name : {"MovementState", "CurrentWalkingState", "Physics"}) left.push_back(w.get_byte(pawn, name));
+            keep(w.get_float(bot, "MoveTimer"));
+            keep(w.get_float(pawn, "StartedRunningTimeStamp"));
+            keep(apt::property(pawn, "LegRotation").as<int32_t>(PropKind::Int));
+            which(w.get_object(pawn, "Anchor"));
+            which(w.get_object(bot, "MoveTarget"));
+            for (int i = 0; i < cache.array().num; ++i) which(cache.element(i).object());
+            return left;
+        };
+        const bool before = move_test_slow;
+        int wrong = 0, arrived = 0;
+        uint64_t sum = 14695981039346656037ull;
+        for (int round = 0; round < 4000; ++round) {
+            const bool names_first = round & 1;
+            const auto a = test(round, names_first), b = test(round, !names_first);
+            if (a != b && ++wrong <= 3) {
+                size_t i = 0;
+                while (i < std::min(a.size(), b.size()) && a[i] == b[i]) ++i;
+                std::printf("    round %d: value %zu differs, %08x and %08x\n", round, i, i < a.size() ? a[i] : 0, i < b.size() ? b[i] : 0);
+            }
+            arrived += int(a[0]);
+            for (uint32_t v : a) sum = (sum ^ v) * 1099511628211ull;
+        }
+        move_test_slow = before;
+        std::printf("    %d of 4000 moves done, sum %016llx\n", arrived, static_cast<unsigned long long>(sum));
+        CHECK(arrived > 400 && arrived < 3600);
+        CHECK_EQ(wrong, 0);
     });
 }
 
