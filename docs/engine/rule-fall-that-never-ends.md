@@ -3,7 +3,7 @@ title: The player slides down after half a second when a wall refuses every tick
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: []
+commits: [28a02008c]
 files: [src/core/movement.cpp, src/core/movement.h, src/vita/me_main.cpp, tools/me_auto_player.cpp, tools/me_tutorial_run.cpp]
 games: [Mirror's Edge]
 ---
@@ -46,7 +46,7 @@ actor is named. The cost is three comparisons for each tick of a fall.
 | Rule of the PC | 90 of 90 ticks | 90 | never |
 | Ours | 15 ticks | 21 | tick 28 and 29 |
 
-The console stood at (1895.509, 8854.183, 3108.564), the host at (1895.473, 8854.183, 3107.957). With the new line taken
+The place she wants is (1895.113, 8838.775, 3076.200), 15 units inside the roof piece, at 397 units a second. The console stood at (1895.509, 8854.183, 3108.564), the host at (1895.473, 8854.183, 3107.957). With the new line taken
 out, the case fails 4 checks. `me_grab_a_fall_that_moves_is_the_one_of_the_pc` compares 81 falls beside the same corner
 with and without the rule: the same places to the last bit. Of 2,700 starts, 3 hung before.
 
