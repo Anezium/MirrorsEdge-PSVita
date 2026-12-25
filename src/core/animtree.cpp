@@ -5915,11 +5915,16 @@ FootControl read_foot(Object* o) {
     return c;
 }
 
+struct WhoStands {
+    bool td_pawn = false, slope = false, settled = false;
+    float dt = 0.f;
+};
+
 // One foot, from the pose without it (PC 0x01223770). Adds nothing when the leg and the foot stay as they are.
-void place_foot(AnimTreeRuntime::Impl* im, Object* control, LimbPull pull, const BoneSpace& space, const BoneXform* local,
-                std::vector<LimbPull>* out) {
-    const auto& mesh = im->mesh_entry->mesh;
-    auto& w = *im->world;
+// `ask` gives what the ray meets.
+template<class Ask>
+void place_foot(World& w, Object* control, const SkelMesh& mesh, LimbPull pull, const BoneSpace& space, const BoneXform* local,
+                const WhoStands& who, Ask ask, std::vector<LimbPull>* out) {
     const auto in_component = [&](const BoneXform* pose, size_t bone) {
         BoneXform x;
         for (int b = int(bone); b >= 0; b = b ? mesh.bones[size_t(b)].parent : -1) x = xform_mul(pose[b], x);
@@ -5927,17 +5932,9 @@ void place_foot(AnimTreeRuntime::Impl* im, Object* control, LimbPull pull, const
     };
     auto rules = read_foot(control);
     const auto hip = in_component(local, pull.arm), foot = in_component(local, pull.hand);
-    const bool td_pawn = im->owner && im->owner->is_a(w.linker().find_class("TdGame.TdPawn"));
-    const auto ray = foot_ray(rules, space, hip, foot, td_pawn);
-    // 0x012c6a90. When the ray meets nothing the PC reads a normal that nobody has written; the leg then stretches.
-    SweepHit met;
-    Ground ground;
-    ground.hit = me_trace::movement_hit(w, im->owner, ray.hip, ray.end, {}, 0x2086, met);
-    ground.place = met.location, ground.normal = ground.hit ? met.normal : Vec3{0, 0, 1};
-    const bool slope = td_pawn && w.get_vec(im->owner, "Floor").z != 1.f;
-    const bool settled = td_pawn && w.get_float(im->owner, "SmoothOffset") == 0.f;
-    const float dt = w.get_float(w.world_info(), "DeltaSeconds");
-    const auto goal = foot_goal(rules, ray, ground, slope, settled, dt);
+    const auto ray = foot_ray(rules, space, hip, foot, who.td_pawn);
+    Ground ground = ask(ray);
+    const auto goal = foot_goal(rules, ray, ground, who.slope, who.settled, who.dt);
     pull.bends = rules.placed;
     pull.place = space.in(goal);
     auto moved = foot;
@@ -5948,7 +5945,7 @@ void place_foot(AnimTreeRuntime::Impl* im, Object* control, LimbPull pull, const
         pull.apply(mesh, leg.data());
         moved = in_component(leg.data(), pull.hand);
     }
-    pull.turns = foot_turn(rules, space, moved, goal, ground, slope, dt, &pull.turn);
+    pull.turns = foot_turn(rules, space, moved, goal, ground, who.slope, who.dt, &pull.turn);
     w.set_vec(control, "EffectorLocation", goal);
     w.set_byte(control, "EffectorLocationSpace", 0);
     w.set_bool(control, "bAdjustFootPlacement", rules.placed);
@@ -5971,6 +5968,20 @@ void place_feet(AnimTreeRuntime::Impl* im, std::vector<LimbPull>& out, Pose pose
     out.clear();
     if (!feet_due(im)) return;
     const auto space = bone_space(im);
+    auto& w = *im->world;
+    WhoStands who;
+    who.td_pawn = im->owner && im->owner->is_a(w.linker().find_class("TdGame.TdPawn"));
+    who.slope = who.td_pawn && w.get_vec(im->owner, "Floor").z != 1.f;
+    who.settled = who.td_pawn && w.get_float(im->owner, "SmoothOffset") == 0.f;
+    who.dt = w.get_float(w.world_info(), "DeltaSeconds");
+    // 0x012c6a90. When the ray meets nothing the PC reads a normal that nobody has written; here the leg then stretches.
+    const auto ask = [&](const FootRay& ray) {
+        SweepHit met;
+        Ground ground;
+        ground.hit = me_trace::movement_hit(w, im->owner, ray.hip, ray.end, {}, 0x2086, met);
+        ground.place = met.location, ground.normal = ground.hit ? met.normal : Vec3{0, 0, 1};
+        return ground;
+    };
     for (const auto& control : im->foot_controls) {
         float strength = read_float(control.object, im->control_fields.strength);
         if (control.eased) strength = strength * strength * (3.f - 2.f * strength);
@@ -5978,7 +5989,7 @@ void place_feet(AnimTreeRuntime::Impl* im, std::vector<LimbPull>& out, Pose pose
         BoneSet chain;
         for (int b = int(control.pull.hand); b >= 0; b = b ? im->mesh_entry->mesh.bones[size_t(b)].parent : -1) chain.set(size_t(b));
         const size_t before = out.size();
-        place_foot(im, control.object, control.pull, space, pose(chain), &out);
+        place_foot(w, control.object, im->mesh_entry->mesh, control.pull, space, pose(chain), who, ask, &out);
         if (out.size() > before) out.back().strength = strength;
     }
 }
