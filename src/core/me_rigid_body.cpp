@@ -36,7 +36,7 @@ constexpr int kPasses = 8;
 constexpr float kAhead = 3.f * kSkin;      // how far past a corner a ray looks
 constexpr float kLongSide = .5f;           // half of it: a shorter box has points close enough together
 constexpr int kLooks = 15;                 // a quarter of a second: the level can have changed under a body that hardly moves
-constexpr float kPushApart = .2f;          // of what is too deep, in one step: fitted on the pile of the storm drain (ME_PILE_PC)
+constexpr float kPushApart = .5f;          // of what is too deep, in one step: fitted on the first tick of the pile of the storm drain (ME_PILE_PC)
 
 Vec3 add(Vec3 a, Vec3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
 Vec3 sub(Vec3 a, Vec3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
@@ -975,7 +975,6 @@ void MeRigidBodies::meet(Member& one, Member& other, float h) {
                 // Both skins may overlap. What is deeper is pushed apart with a speed, and the two keep it.
                 p.target = std::max(p.target, kPushApart * (found[i].depth - 2.f * kSkin) / h);
                 pairs_.push_back(p);
-                if (getenv("DBGM") && b.mass > 1e20f) std::printf("      DBGC %u %s at %.1f %.1f %.1f normal %.2f %.2f %.2f depth %.2f target %.2f | pole %.1f %.1f %.1f x %.1f %.1f %.1f y %.1f %.1f %.1f z %.1f %.1f %.1f v %.2f\n", tick_, one.entry->actor->path().c_str() + 44, double(p.at.x*50),double(p.at.y*50),double(p.at.z*50),double(p.normal.x),double(p.normal.y),double(p.normal.z),double(found[i].depth*50),double(p.target*50),double(b.position.x*50),double(b.position.y*50),double(b.position.z*50),double(t.x.x*50),double(t.x.y*50),double(t.x.z*50),double(t.y.x*50),double(t.y.y*50),double(t.y.z*50),double(t.z.x*50),double(t.z.y*50),double(t.z.z*50),double(length(b.velocity)));
                 one.work.held = other.work.held = true;
             }
         }

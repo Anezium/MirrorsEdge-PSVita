@@ -985,7 +985,7 @@ TEST(me_body_pairs_find_where_two_shapes_touch) {
 }
 
 // The pile of the storm drain, recorded on the PC without PhysX hardware (ME_PILE_PC): six blocks, a board and a pole that overlap
-// when they wake. Two blocks are thrown off the roof, the rest settles.
+// when they wake, on a pole that a track moves. Three blocks are thrown up, the rest settles.
 TEST(me_body_pairs_the_pile_jumps_as_on_the_pc) {
     const char* recorded = std::getenv("ME_PILE_PC");
     if (!recorded) return amrtest::skip("requires ME_PILE_PC");
@@ -1031,47 +1031,7 @@ TEST(me_body_pairs_the_pile_jumps_as_on_the_pc) {
         if (o && o->package && o->package->name() == "Stormdrain_boss_Spt" && o->export_index + 1 == 5872) action = o;
     CHECK(action && w.kismet()->activate_input(action, 0));
     for (int i = 0; i < 3; ++i) w.kismet()->tick(kTick);
-    std::printf("    %zu of 8 woke\n", game.bodies.awake());
-    for (size_t i = 0; i < 8; ++i) {
-        const auto* b = game.bodies.find(game.part(pile[i]));
-        if (!b) { std::printf("      DBG %zu no body\n", i); continue; }
-        const Vec3 m{b->position.x * 50, b->position.y * 50, b->position.z * 50};
-        SweepHit thin{}, any{};
-        const bool one = me_trace::body_ray(pile[i], game.part(pile[i]), m, {m.x, m.y, m.z - 200}, thin), two = me_trace::world_box(pile[i], m, {m.x, m.y, m.z - 200}, {2, 2, 2}, 0x86, any);
-        std::printf("      DBG %zu middle %.1f %.1f %.1f reach %.1f shapes %zu: ray %d z %.1f %s, box %d z %.1f %s\n", i, double(m.x), double(m.y), double(m.z), double(b->reach * 50), b->shapes.size(), one, double(thin.location.z), thin.actor ? thin.actor->path().c_str() : "-", two, double(any.location.z), any.actor ? any.actor->path().c_str() : "-");
-    }
-    {  // DBG
-        const auto not_loose = CollisionActorFilter([](const Object* o) { return !o || !o->cls || names().str(o->cls->name) != "KActor"; });
-        auto* part = game.part(pile[1]);
-        const auto* b = game.bodies.find(part);
-        const Vec3 m{b->position.x * 50, b->position.y * 50, b->position.z * 50};
-        for (float x : {19495.f, 19557.f, 19620.f}) for (float y = 4380; y < 5000; y += 20) {
-            SweepHit hit{}, slant{};
-            const bool met = me_trace::body_ray(pile[1], part, {x, y, 3640}, {x, y, 3400}, hit, &not_loose), too = me_trace::body_ray(pile[1], part, m, {x, y, 3576}, slant, &not_loose);
-            if (met || too) std::printf("      DBG x %.0f y %.0f: down %d z %.2f %s | from the middle %d at %.1f %.1f %.2f normal %.2f %.2f %.2f %s\n", double(x), double(y), met, double(hit.location.z), hit.actor ? hit.actor->path().c_str() + 36 : "-", too, double(slant.location.x), double(slant.location.y), double(slant.location.z), double(slant.normal.x), double(slant.normal.y), double(slant.normal.z), slant.actor ? slant.actor->path().c_str() + 36 : "-");
-        }
-        const auto mask = [&](Object* c) { uint32_t m = 0; if (const auto* q = c ? w.prop_of(c, "RBCollideWithChannels") : nullptr) std::memcpy(&m, c->props + q->offset, 4); return m; };
-        std::printf("      DBG block channel %d mask %08x\n", int(w.get_byte(game.part(pile[4]), "RBChannel")), mask(game.part(pile[4])));
-        for (const char* path : {"Stormdrain_boss_art.TheWorld.PersistentLevel.StaticMeshActor_29", "Stormdrain_boss_art.TheWorld.PersistentLevel.StaticMeshActor_17", "Stormdrain_boss_art.TheWorld.PersistentLevel.StaticMeshActor_32"})
-            if (auto* o = game.find(path)) std::printf("      DBG mover static %s channel %d mask %08x rigid %d\n", path + 43, int(w.get_byte(game.part(o), "RBChannel")), mask(game.part(o)), w.get_bool(game.part(o), "BlockRigidBody"));
-        for (const char* name : {"InterpActor_0", "InterpActor_1", "InterpActor_2"})
-            if (auto* o = game.placed("Stormdrain_boss_Spt", name)) {
-                const auto q = actor_shape(w, o);
-                auto* c = w.get_object(o, "StaticMeshComponent");
-                auto* mesh = c ? w.get_object(c, "StaticMesh") : nullptr;
-                const Vec3 at = w.get_vec(o, "Location");
-                std::printf("      DBG mover %s mesh %s at %.0f %.0f %.1f box %.0f %.0f %.1f half %.0f %.0f %.1f rigid %d hidden %d collide %d %d channel %d mask %08x\n", name, mesh ? mesh->path().c_str() : "-", double(at.x), double(at.y), double(at.z), double(q.location.x), double(q.location.y), double(q.location.z),
-                            double(q.half_extent.x), double(q.half_extent.y), double(q.half_extent.z), c && w.get_bool(c, "BlockRigidBody"), w.get_bool(o, "bHidden"), w.get_bool(o, "bCollideActors"), w.get_bool(o, "bBlockActors"), c ? int(w.get_byte(c, "RBChannel")) : -1, mask(c));
-            }
-        for (size_t i = 2; i < 8; ++i) if (const auto* o = game.bodies.find(game.part(pile[i]))) for (const auto& q : o->shapes)
-            std::printf("      DBG block %zu at %.1f %.1f %.1f half %.1f %.1f %.1f\n", i, double(o->position.x * 50), double(o->position.y * 50), double(o->position.z * 50), double(q.x.x * 50 + q.y.x * 50 + q.z.x * 50), double(q.x.y * 50 + q.y.y * 50 + q.z.y * 50), double(q.x.z * 50 + q.y.z * 50 + q.z.z * 50));
-        if (const auto* o = game.bodies.of(w, game.part(pile[0]), pile[0])) {
-            std::printf("      DBG pole middle %.1f %.1f %.1f reach %.1f\n", double(o->position.x * 50), double(o->position.y * 50), double(o->position.z * 50), double(o->reach * 50));
-            for (const auto& q : o->shapes) std::printf("      DBG pole shape at %.1f %.1f %.1f, half %.1f %.1f %.1f / %.1f %.1f %.1f / %.1f %.1f %.1f r %.1f\n", double(q.center.x * 50), double(q.center.y * 50), double(q.center.z * 50), double(q.x.x * 50), double(q.x.y * 50), double(q.x.z * 50), double(q.y.x * 50), double(q.y.y * 50), double(q.y.z * 50), double(q.z.x * 50), double(q.z.y * 50), double(q.z.z * 50), double(q.radius * 50));
-            for (float x = 19440; x < 19700; x += 5) { SweepHit hit{}; if (me_trace::body_ray(pile[0], game.part(pile[0]), {x, 4944.5f, 3640}, {x, 4944.5f, 3500}, hit, &not_loose)) std::printf("      DBG under the pole x %.0f z %.2f %s\n", double(x), double(hit.location.z), hit.actor ? hit.actor->path().c_str() : "-"); }
-        }
-        for (size_t i = 0; i < 8; ++i) if (const auto* o = game.bodies.find(game.part(pile[i]))) std::printf("      DBG %zu mass %.2f friction %.2f\n", i, double(o->mass), double(o->friction));
-    }
+    CHECK_EQ(game.bodies.awake(), size_t(7));  // the long pole is not in the action: what touches it wakes it
     size_t rays = 0, tests = 0, most = 0, most_tests = 0;
     int ticks = 0;
     for (; ticks < 200; ++ticks) {
@@ -1081,13 +1041,13 @@ TEST(me_body_pairs_the_pile_jumps_as_on_the_pc) {
         most = std::max(most, game.bodies.rays());
         most_tests = std::max(most_tests, game.bodies.pair_tests());
         for (size_t i = 0; i < 8; ++i) {
-            const Vec3 now = w.get_vec(pile[i], "Location"), v = w.get_vec(pile[i], "Velocity");
+            const Vec3 now = w.get_vec(pile[i], "Location");
             top[i] = std::max(top[i], now.z);
             if (size_t(ticks) < pc[i].size()) pc_top[i] = std::max(pc_top[i], pc[i][size_t(ticks)].at.z);
-            if (ticks < 3) {
-                const auto& r = pc[i][size_t(ticks)];
-                std::printf("      tick %d %zu: ours %.1f %.1f %.1f speed %.0f %.0f %.0f | PC %.1f %.1f %.1f speed %.0f %.0f %.0f\n", ticks, i, double(now.x), double(now.y), double(now.z), double(v.x), double(v.y), double(v.z),
-                            double(r.at.x), double(r.at.y), double(r.at.z), double(r.speed.x), double(r.speed.y), double(r.speed.z));
+            if (!ticks) {  // what each one does when the overlaps are pushed apart
+                const Vec3 then = pc[i][0].at, d{now.x - then.x, now.y - then.y, now.z - then.z};
+                std::printf("      %zu: first tick ours %.1f speed %.0f, PC %.1f speed %.0f\n", i, double(now.z), double(w.get_vec(pile[i], "Velocity").z), double(then.z), double(pc[i][0].speed.z));
+                CHECK(d.x * d.x + d.y * d.y + d.z * d.z < 4 * 4);
             }
         }
         if (!game.bodies.awake()) break;
@@ -1101,7 +1061,15 @@ TEST(me_body_pairs_the_pile_jumps_as_on_the_pc) {
         std::printf("      %zu: ours top %.0f end %.0f %.0f %.0f | PC top %.0f end %.0f %.0f %.0f\n", i, double(top[i]), double(now.x), double(now.y), double(now.z), double(pc_top[i]), double(then.x), double(then.y), double(then.z));
     }
     std::printf("    %d ticks, awake %zu, rays %zu (most %zu), tests of shapes %zu (most %zu), off the roof %d, PC %d\n", ticks, game.bodies.awake(), rays, most, tests, most_tests, off, pc_off);
-    // CHECKS
+    // The three that lie on the pole of the track jump, the other three and the two long ones do not, and nobody falls off.
+    for (size_t i = 0; i < 8; ++i) {
+        const bool jumps = i == 4 || i == 5 || i == 7;
+        CHECK_EQ(pc_top[i] > start[i].z + 10, jumps);
+        CHECK_EQ(top[i] > start[i].z + 10, jumps);
+    }
+    CHECK_EQ(off, 0);
+    CHECK_EQ(pc_off, 0);
+    CHECK_EQ(game.bodies.awake(), size_t(0));
 }
 
 // 0x00d46230. The PC moves the body of an actor that a track moves, and what lies in its way wakes and is pushed. A swing pole
@@ -1122,13 +1090,12 @@ TEST(me_loose_prop_a_mover_pushes_it) {
         game.call(game.part(block), "WakeRigidBody");
         for (int i = 0; i < 600 && game.bodies.awake(); ++i) game.bodies.step(w, kTick);
         CHECK_EQ(game.bodies.awake(), size_t(0));
-        if (const auto* b = game.bodies.find(game.part(block))) std::printf("      DBG block %.1f %.1f %.1f v %.3f %.3f %.3f w %.3f %.3f %.3f floor %.1f quiet %.2f asleep %d awake %zu\n", double(b->position.x*50),double(b->position.y*50),double(b->position.z*50),double(b->velocity.x),double(b->velocity.y),double(b->velocity.z),double(b->angular.x),double(b->angular.y),double(b->angular.z),double(high.z-20),double(b->quiet),b->asleep,game.bodies.awake());
         const auto* body = game.bodies.find(game.part(block));
         CHECK(body != nullptr);
         if (!body) return 0.f;
-        // The block is 26 wide and the pole 12, with their skins. The pole is longer than the block on both sides.
+        // The block is 26 by 50, turned by 18 degrees, and the pole 12 wide. The pole is longer than the block on both sides.
         const Vec3 middle{body->position.x * 50, body->position.y * 50, body->position.z * 50};
-        Vec3 now{middle.x - 13.2f - 6.f - 4.f, middle.y - 28.f, middle.z};
+        Vec3 now{middle.x - 21.f - 6.f - 4.f, middle.y - 28.f, middle.z};
         w.set_vec(pole, "Location", now);
         *most = 0;
         for (int i = 0; i < 30; ++i) {
@@ -1138,7 +1105,6 @@ TEST(me_loose_prop_a_mover_pushes_it) {
             if (told) game.bodies.moved(pole, was, w.get_rot(pole, "Rotation"));
             game.bodies.step(w, kTick);
             *most = std::max(*most, game.bodies.awake());
-            if (way > 0 && told) std::printf("      DBGT %d block %.2f pole %.2f v %.1f awake %zu\n", i, double(body->position.x * 50 - middle.x), double(now.x - middle.x), double(body->velocity.x * 50), game.bodies.awake());
         }
         const float went = body->position.x * 50 - middle.x;
         std::printf("    the pole goes %.0f a tick%s: the block goes %.1f, %zu awake, ends at a speed of %.1f\n", double(way), told ? "" : ", untold", double(went), *most, double(game.speed(game.part(block)) * 50));
@@ -1146,7 +1112,7 @@ TEST(me_loose_prop_a_mover_pushes_it) {
     };
     size_t awake[3]{};
     const float pushed = played(3, true, &awake[0]), left = played(-3, true, &awake[1]), untold = played(3, false, &awake[2]);
-    CHECK(pushed > 80 && pushed < 130);
+    CHECK(pushed > 70 && pushed < 90);
     CHECK_EQ(awake[0], size_t(1));
     CHECK_EQ(left, 0.f);
     CHECK_EQ(awake[1], size_t(0));
