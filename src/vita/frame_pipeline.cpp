@@ -4,6 +4,7 @@
 #include <atomic>
 #include <exception>
 #include <stdexcept>
+#include <utility>
 #ifdef __vita__
 #include <psp2/kernel/threadmgr.h>
 #else
@@ -35,11 +36,12 @@ private:
 };
 }
 struct FramePipeline::Impl {
-    Signal wake, done;
-    std::atomic<bool> stop{false}, published{false}, completed{false};
+    Signal wake, done, released;
+    std::atomic<bool> stop{false}, published{false}, completed{false}, failed{false};
     std::function<void()> work;
     std::exception_ptr error;
-    bool pending = false;
+    bool pending = false, held = false;  // game thread: not joined, not released yet
+    bool freed = false;                  // worker: release() was called
 #ifdef __vita__
     SceUID thread = -1;
     static int entry(SceSize, void* arg) { NativeThreadScope cleanup; (**static_cast<Impl**>(arg)).loop(); return 0; }
@@ -66,14 +68,26 @@ struct FramePipeline::Impl {
             wake.wait();
             if (stop.load(std::memory_order_acquire)) break;
             if (!published.exchange(false, std::memory_order_acquire)) continue;
-            try { work(); } catch (...) { error = std::current_exception(); }
+            freed = false;
+            try { work(); } catch (...) { error = std::current_exception(); failed.store(true, std::memory_order_release); }
             work = {};
+            release();
             completed.store(true, std::memory_order_release);
             done.post();
         }
     }
+    void release() {
+        if (!std::exchange(freed, true)) released.post();
+    }
+    void wait_released() {
+        if (!held) return;
+        released.wait();
+        held = false;
+        if (failed.load(std::memory_order_acquire)) wait();
+    }
     void wait() {
         if (!pending) return;
+        if (std::exchange(held, false)) released.wait();
         done.wait();
         while (!completed.load(std::memory_order_acquire)) {}
         pending = false;
@@ -93,13 +107,16 @@ struct FramePipeline::Impl {
 FramePipeline::FramePipeline(bool enabled, ThreadRole role) { if (enabled) impl_.reset(new Impl(role)); }
 FramePipeline::~FramePipeline() = default;
 void FramePipeline::wait() { if (impl_) impl_->wait(); }
+void FramePipeline::release() { if (impl_) impl_->release(); }
+void FramePipeline::wait_released() { if (impl_) impl_->wait_released(); }
 bool FramePipeline::busy() const {
     return impl_ && impl_->pending && !impl_->completed.load(std::memory_order_acquire);
 }
 void FramePipeline::submit(std::function<void()> work) {
     if (!impl_) { work(); return; }
     impl_->wait();
-    impl_->work = std::move(work); impl_->pending = true;
+    impl_->work = std::move(work); impl_->pending = impl_->held = true;
+    impl_->failed.store(false, std::memory_order_relaxed);
     impl_->completed.store(false, std::memory_order_relaxed);
     impl_->published.store(true, std::memory_order_release); impl_->wake.post();
 }

@@ -349,6 +349,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                  seen.lacks() ? seen.first.c_str() : "-");
     };
     unsigned published_frame = 0;
+    std::function<void()> settle_draw = [] {};  // until the render thread is idle
     auto publish_levels = [&](unsigned frame, uint64_t tick) {
         auto& session = *options.me_sp01;
         auto& resident = *renderer.resident();
@@ -390,6 +391,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         const bool changed = display.sample(*flight, session, resident);
         const bool waited = resident.wait_ended();
         if (!changed && !waited && !resident.completed()) return true;
+        settle_draw();
         const auto start = now_us();
         const auto before = resident.generation();
         if (!resident.update(display.visible, display.ahead, [&] { renderer.wait_previous_frame(); },
@@ -624,6 +626,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     // Destroy the owner first on every exit, including an exception from the VM.
     SceneFramePipeline render_owner(live_me && !options.serial_lanes, options.hold_first ? live_me : options.me_sp01 &&
         options.me_sp01->story().active_checkpoint() == "Rooftop_Action", options.snapshot_serial);
+    settle_draw = [&] { render_owner.wait(); };
+    uint64_t early_frames = 0, early_us = 0;  // snapshots made while the picture before waited for the display
     auto record_interval = [&](double ms) {
         if (frame_ms.size() < 4096) frame_ms.push_back(ms);
         else frame_ms[size_t(frames - 1) % frame_ms.size()] = ms;
@@ -820,7 +824,12 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             const auto tick_waits = cost ? take_lock_waits() : LockWaits{};
             // N+1 may simulate during N's skin and submission. Do not mutate
             // any render-owned snapshot or read renderer stats until it joins.
-            render_owner.wait();
+            // With early_snapshot the job lets go before it waits for the display. A menu, a pause, the end of a zone
+            // and the first pictures wait for all of it, and so does a change of levels (publish_levels).
+            const bool early = options.early_snapshot && options.me_sp01 && streamed && !sound_held && !done && !paused && !was_paused &&
+                               menu == MeHudMenu::None && previous_menu == MeHudMenu::None && !options.me_sp01->chapter_transition_pending();
+            if (early) render_owner.wait_released();
+            else render_owner.wait();
             if (sound_held && !render_owner.holds_first()) {
                 options.me_audio->hold_output(false);
                 sound_held = false;
@@ -1166,7 +1175,16 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             // The wait for the renderer is not work of this thread.
             if (stream_end) frame_room.sample(unsigned(staged - stream_end - joined_for));
             stream_end = 0;
-            render_owner.submit([cost, last_cost, device_frame, &renderer, &rs, &cast, &hud_stream, &skin_us, &draw_us,
+            if (render_owner.busy()) {
+                // The picture before still waits for the display. That wait counts as join, as it does without the flag.
+                render_owner.wait();
+                const auto waited = now_us() - staged;
+                ++early_frames;
+                early_us += waited;
+                join_us += waited;
+                if (cost) cost->join += uint32_t(waited);
+            }
+            render_owner.submit([cost, last_cost, device_frame, &render_owner, &renderer, &rs, &cast, &hud_stream, &skin_us, &draw_us,
                                  &draw_sel_us, &draw_lod_us, &draw_sort_us, &draw_submit_us, &draw_end_us, &previous_wait_ms,
                                  sp01 = options.me_sp01, &sp01_skin_rows, &copy_rows,
                                  copy = options.skin_copy, serial_list = options.serial_list, camera, frames] {
@@ -1215,25 +1233,31 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 if (!hud_stream.flush()) throw std::runtime_error("ME HUD update failed");
                 const auto draw_start = now_us();
                 renderer.set_device_frame(device_frame);
+                // What the next snapshot may change is read before the display queue, which can wait for the screen.
+                renderer.on_drawn([&, cost, sp01] {
+                    if (cost) {
+                        cost->skinned_vertices = sp01
+                            ? uint32_t(sp01->characters().upper.vertices.size() +
+                                       sp01->characters().parts[0].vertices.size() +
+                                       sp01->characters().last_npc_skin_vertices())
+                            : uint32_t(cast.skinned_vertices());
+                        if (sp01)
+                            cost->flags |= uint16_t(std::min<size_t>(255, sp01->characters().last_npc_bodies())
+                                                    << FrameProbe::kBodyShift);
+                        cost->draws = uint16_t(rs.scene_draws);
+                        cost->triangles = uint32_t(rs.scene_triangles);
+                    }
+                    render_owner.release();
+                });
                 renderer.draw_frame(camera, nullptr);
                 const auto submitted_at = now_us();
                 draw_us += submitted_at - draw_start;
                 if (cost) {
-                    cost->skinned_vertices = sp01
-                        ? uint32_t(sp01->characters().upper.vertices.size() +
-                                   sp01->characters().parts[0].vertices.size() +
-                                   sp01->characters().last_npc_skin_vertices())
-                        : uint32_t(cast.skinned_vertices());
-                    if (sp01)
-                        cost->flags |= uint16_t(std::min<size_t>(255, sp01->characters().last_npc_bodies())
-                                                << FrameProbe::kBodyShift);
                     // With the list beside it, skin holds both and prepare is near zero.
                     cost->skin = uint32_t(skinned_at - skin_start);
                     cost->prepare = uint32_t(prepared_at - skinned_at);
                     cost->wait = uint32_t(draw_start - prepared_at);
                     cost->draw = uint32_t(submitted_at - draw_start);
-                    cost->draws = uint16_t(rs.scene_draws);
-                    cost->triangles = uint32_t(rs.scene_triangles);
                 }
                 const auto dp = renderer.last_draw_phases();
                 draw_sel_us += dp.select;
@@ -1374,6 +1398,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                  join_us / scale, rs.scene_draws, rs.scene_triangles);
         if (keep_order) log_line(log, "%s kept order %llu of %d frames", live_tag,
                                  static_cast<unsigned long long>(renderer.kept_orders()), frames);
+        if (options.early_snapshot)
+            log_line(log, "%s early_snapshot frames=%llu of %d waited_after_ms=%.3f", live_tag, (unsigned long long)early_frames,
+                     frames, early_us / 1000. / std::max<uint64_t>(early_frames, 1));
         auto ms = [&](perf::RootPhase phase) { return phases.ns[phase] / (scale * 1000.); };
         log_line(log, "%s live cost %d mean ms tick %.3f world %.3f anim %.3f script %.3f "
                       "collision %.3f kismet %.3f sync %.3f%s",

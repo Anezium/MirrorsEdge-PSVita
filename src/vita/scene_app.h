@@ -41,7 +41,8 @@ public:
     // Until the first draw has been handed over.
     bool holds_first() const { return hold_first_ || pending_; }
     // Snapshot work must not consume the delayed first draw.
-    FramePipeline& snapshot_lane() { return snapshot_serial_ ? inline_ : owner_; }
+    // A render thread that still waits for the display would hold the snapshot up: the game thread then does it all.
+    FramePipeline& snapshot_lane() { return snapshot_serial_ || owner_.busy() ? inline_ : owner_; }
     void submit(std::function<void()> draw) {
         if (std::exchange(hold_first_, false)) pending_ = std::move(draw);
         else owner_.submit(std::move(draw));
@@ -50,6 +51,12 @@ public:
         if (pending_) owner_.submit(std::exchange(pending_, {}));
         owner_.wait();
     }
+    void release() { owner_.release(); }
+    void wait_released() {
+        if (pending_) wait();
+        else owner_.wait_released();
+    }
+    bool busy() const { return owner_.busy(); }
 };
 
 struct SceneAppOptions {
@@ -74,6 +81,7 @@ struct SceneAppOptions {
     bool serial_lanes = false;
     bool hold_first = true;    // the loading image and the silence last one tick longer. Off: only for Rooftop_Action
     bool snapshot_serial = false;
+    bool early_snapshot = false;  // early_snapshot.flag: docs/engine/perf-early-snapshot.md
     bool skin_copy = false;
     bool serial_list = false;  // build the scenery list after the skin
     bool stream_fixed = true;  // the streaming time follows the frame before, else the room of the running one
