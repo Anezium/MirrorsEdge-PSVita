@@ -9,10 +9,11 @@ games: [Mirror's Edge]
 ---
 ## Problem
 On the console `ParticleSystemComponent.SetTemplate` took 32.9 ms for four calls in one tick of the Office fight, and 41.8 ms for one call in
-the tunnels (MEASURED).
+the tunnels. `EmitterPool.GetPooledComponent` took 16.9 ms for two calls in one tick of the Avenue (all MEASURED).
 
 ## Cause
-An effect that a script starts for the first time is read out of its objects in that tick. No file is read. The reader made two
+Both are the same work: a pool gives its effect to the component it hands out, and on the host 3.33 of the 3.39 million instructions of
+its longest call are the reading. An effect that a script starts for the first time is read out of its objects in that tick. No file is read. The reader made two
 passes, one for the clock and one for the picture, and each looked up every field by name. About 30 % of the time went to malloc and
 free: a string for each type name that was compared, lists that grew one number at a time, modules that moved when their list grew.
 
@@ -43,10 +44,12 @@ Host, million instructions (MEASURED):
 | All effects of chapter 1 (`Escape`) | 1,867 | 454 |
 | Shot in concrete, shotgun | 8.2 | 2.1 to 2.5 |
 | Bullets in an air duct | 10.9 | 2.9 |
-| Heaviest tick of the Office part with a new effect | 14.7 | 8.4 |
+| Longest `GetPooledComponent` of a Flight | 3.4 | 1.0 |
+| Heaviest tick of the Office part with a new effect | 13.1 to 14.7 (six runs) | 7.7 to 8.4 (two runs) |
 
 The lists of the programs are about 3 % smaller, because a table keeps no spare room. Vita, COMPUTED: a quarter of 32.9 ms is about 8 ms for
-the same calls. Not measured on the Vita.
+the same calls, and less than a third of 16.9 ms about 5 ms. Not measured on the Vita. The counter on the host is that of the whole
+process, so another thread can add to a single call or tick.
 
 ## Limits and reuse
 There is no switch: the results are the same bytes. The first use of an effect is still read in its tick. Placed effects are read
