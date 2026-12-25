@@ -1501,9 +1501,19 @@ bool MeHud::draw_textured(const MeUiPack& pack, std::vector<MeHudSprite>& out) c
     if (state_.popup.shown() && !state_.dying)
         ui_emit_pop_up(pack, out, *small_bold, *buttons, state_.popup, state_.language);
     if (!state_.dying && state_.reticle == MeHudState::Reticle::Dot) {
-        const uint32_t color = state_.enemy_targeted ? red : ui_rgba(255, 255, 255, 232);
-        ui_emit_fill(pack, out, 477, 269, 6, 6, ui_rgba(8, 22, 35, 130));
-        ui_emit_fill(pack, out, 478, 270, 4, 4, color);
+        // DrawLivingHUD. The PC draws the pictures pixel for pixel; here they take the share of a screen of 1280 x 720.
+        const auto mark = [&](MeUiSpriteId id, uint32_t color) {
+            const auto* picture = pack.sprite(id);
+            if (!picture) return false;
+            const float w = picture->w * .75f, h = picture->h * .75f;
+            return ui_emit_sprite(pack, out, id, 480 - w * .5f, 272 - h * .5f, w, h, color);
+        };
+        if (state_.mark.armed) mark(MeUiSpriteId::CrossHairWeapon, state_.mark.hit ? ui_rgba(255, 51, 0, 255) : white);
+        if (!mark(state_.mark.charged ? MeUiSpriteId::CrossHairReaction : MeUiSpriteId::CrossHairUnarmed, white)) {  // an older pack
+            const uint32_t color = state_.enemy_targeted ? red : ui_rgba(255, 255, 255, 232);
+            ui_emit_fill(pack, out, 477, 269, 6, 6, ui_rgba(8, 22, 35, 130));
+            ui_emit_fill(pack, out, 478, 270, 4, 4, color);
+        }
     }
     if (!state_.loading) save_toast();
     draw_player_effects(state_, [&](int x, int y, int w, int h, uint32_t color) {

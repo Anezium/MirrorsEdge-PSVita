@@ -828,6 +828,7 @@ MeHudLiveTelemetry MeWorld::hud_telemetry() {
 
     out.popup = me_pop_up(world, controller);
     if (me_real_menus) out.reticle = shows_reticle(world, controller, pawn);
+    out.reticle_mark = me_reticle_mark(world, controller);
     Object* weapon = world.get_object(pawn, "Weapon");
     if (!weapon) weapon = world.get_object(pawn, "MyWeapon");
     if (weapon) {

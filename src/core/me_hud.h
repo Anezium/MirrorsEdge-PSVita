@@ -43,6 +43,7 @@ struct MeHudState {
     bool disarm_window = false;
     float reaction_ratio = 0.0f;
     bool enemy_targeted = false;
+    MeReticleMark mark;
     float save_spin_deg = 0.0f;
     bool loading = false;  // TdUIScene_LoadIndicator with LoadingLevelMessage
     float fade = 0.0f;     // of the game, over the effects of the picture that this HUD draws
@@ -117,6 +118,7 @@ public:
     void set_disarm_window(bool open) { state_.disarm_window = open; }
     void set_reaction_ratio(float value);
     void set_pop_up(MePopUp message) { state_.popup = std::move(message); }
+    void set_reticle_mark(MeReticleMark mark) { state_.mark = mark; }
     void set_enemy_targeted(bool value) { state_.enemy_targeted = value; }
     void set_save_spin_deg(float value) { state_.save_spin_deg = value; }
     // The world stands still for the levels: only the ring of the panel moves.

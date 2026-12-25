@@ -45,6 +45,9 @@ enum class MeUiSpriteId : uint16_t {
     Objective1A,
     Objective1B,
     PlayerHitBlood,
+    CrossHairUnarmed,
+    CrossHairReaction,
+    CrossHairWeapon,
 };
 
 struct MeUiTextureDesc {

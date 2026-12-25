@@ -1993,3 +1993,94 @@ TEST(me_scene_that_runs_draws_its_speed_again) {
         CHECK_NEAR(w.get_float(s.scene, "Position") - before, rate / 30.f, 1e-4f);  // used in the same step
     }
 }
+
+// The mark in the middle of the screen: DrawLivingHUD of the scripts on a canvas of 1280 x 720 that notes each picture, and
+// ours, which draws on 960 x 540 of it.
+TEST(me_reticle_mark_is_the_one_the_scripts_draw) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN"), *ui = std::getenv("ME_UI_PACK");
+    const std::string name = "Edge_Pt1_Bac3";
+    MeUiPack pack;
+    std::string why;
+    if (!data || !plain || !ui || !std::filesystem::exists(std::string(plain) + "/" + name + ".upk") || !pack.load(ui, &why) ||
+        !pack.sprite(MeUiSpriteId::CrossHairWeapon)) {
+        amrtest::skip("requires ME_SP01_DATA, ME_CAMPAIGN_PLAIN with %s and ME_UI_PACK with the marks", name.c_str());
+        return;
+    }
+    Map map(name, data, plain);
+    auto& w = *map.world;
+    auto& vm = *map.rt.vm;
+    MeNativeState session;
+    vm.me_state = &session;
+    const auto make = [&](const char* type, const char* as) {
+        auto* cls = map.rt.linker.find_class(type);
+        if (!cls) throw std::runtime_error(std::string("no class ") + type);
+        return vm.new_object(cls, w.world_info()->outer, names().make(as));
+    };
+    const auto whole = [&](Object* o, const char* key, int32_t v) { std::memcpy(o->props + w.prop_of(o, key)->offset, &v, sizeof v); };
+    auto *hud = make("TdGame.TdSPHUD", "Mark_Hud"), *controller = make("TdGame.TdPlayerController", "Mark_Controller");
+    auto *pawn = make("TdGame.TdPlayerPawn", "Mark_Pawn"), *canvas = make("Engine.Canvas", "Mark_Canvas");
+    auto* weapon = make("TdGame.TdWeapon_Light", "Mark_Weapon");
+    const std::pair<const char*, MeUiSpriteId> pictures[] = {{"UnarmedCrossHair", MeUiSpriteId::CrossHairUnarmed},
+        {"ReactionCrossHair", MeUiSpriteId::CrossHairReaction}, {"WeaponCrossHair", MeUiSpriteId::CrossHairWeapon}};
+    static std::vector<std::pair<Object*, MeUiSpriteId>> known;
+    known.clear();
+    for (const auto& [key, id] : pictures) {
+        auto* picture = make("Engine.Texture2D", key);
+        whole(picture, "SizeX", pack.sprite(id)->w), whole(picture, "SizeY", pack.sprite(id)->h);
+        w.set_object(hud, key, picture);
+        known.push_back({picture, id});
+    }
+    whole(pawn, "Health", 100);
+    w.set_object(controller, "Pawn", pawn);
+    w.set_object(controller, "myHUD", hud);
+    w.set_object(controller, "WorldInfo", w.world_info());
+    w.set_object(hud, "PlayerOwner", controller);
+    w.set_object(hud, "WorldInfo", w.world_info());
+    w.set_object(hud, "Canvas", canvas);
+    w.set_byte(hud, "DrawReticuleFlag", 2);
+    w.set_float(canvas, "ClipX", 1280), w.set_float(canvas, "ClipY", 720);
+    w.set_float(w.world_info(), "TimeSeconds", 100);
+
+    struct Quad { MeUiSpriteId id; float x, y, w, h; uint32_t color; };
+    static std::vector<Quad> drawn;
+    vm.register_native("Engine.Canvas.SetPos", [](Vm& m, Frame& f, Object* self, uint8_t*) {
+        const float x = m.get_float(f), y = m.get_float(f);
+        m.finish(f);
+        m.world->set_float(self, "CurX", x), m.world->set_float(self, "CurY", y);
+    });
+    vm.register_native("Engine.Canvas.DrawColorizedTile", [](Vm& m, Frame& f, Object* self, uint8_t*) {
+        auto* picture = m.get_object(f);
+        const float wide = m.get_float(f), tall = m.get_float(f);
+        for (int i = 0; i < 4; ++i) m.get_float(f);
+        float c[4];
+        m.get_struct(f, c, sizeof c);
+        m.finish(f);
+        uint32_t color = 0;
+        for (const float v : c) color = color << 8 | uint32_t(v * 255 + .5f);
+        for (const auto& [object, id] : known) if (object == picture)
+            drawn.push_back({id, m.world->get_float(self, "CurX"), m.world->get_float(self, "CurY"), wide, tall, color});
+    });
+    MeHud ours(map.rt.config, MeHudLanguage::INT);
+    ours.set_reticle(MeHudState::Reticle::Dot);
+    std::vector<MeHudSprite> quads;
+    for (const bool armed : {false, true}) for (const float energy : {0.f, 99.f, 100.f}) for (const float until : {0.f, 101.f}) {
+        w.set_object(pawn, "Weapon", armed ? weapon : nullptr);
+        w.set_float(controller, "ReactionTimeEnergy", energy);
+        w.set_float(pawn, "LastEnemyHitTimeOut", until);
+        drawn.clear();
+        CHECK(w.event_parms(hud, "DrawLivingHUD", [](Function*, uint8_t*) {}));
+        CHECK_EQ(drawn.size(), size_t(armed ? 2 : 1));
+        ours.set_reticle_mark(me_reticle_mark(w, controller));
+        CHECK(ours.draw_textured(pack, quads));
+        CHECK_EQ(quads.size(), drawn.size());
+        for (size_t i = 0; i < std::min(quads.size(), drawn.size()); ++i) {
+            const auto &a = quads[i];
+            const auto &b = drawn[i];
+            CHECK_EQ(a.texture_id, pack.sprite(b.id)->texture);
+            CHECK_EQ(a.rgba, b.color);
+            CHECK_NEAR(a.w / .75f, b.w, .001f), CHECK_NEAR(a.h / .75f, b.h, .001f);
+            CHECK_NEAR(a.x / .75f, b.x, .001f), CHECK_NEAR((a.y - 2) / .75f, b.y, .001f);  // 540 lines of 544
+        }
+    }
+    for (const auto& [what, times] : w.event_errors()) { std::printf("  script error: %s (%d)\n", what.c_str(), times); CHECK(false); }
+}

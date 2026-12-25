@@ -43,6 +43,16 @@ MePopUp me_pop_up(World& w, Object* controller) {
     return out;
 }
 
+MeReticleMark me_reticle_mark(World& w, Object* controller) {
+    MeReticleMark out;
+    auto* pawn = controller ? w.get_object(controller, "Pawn") : nullptr;
+    if (!pawn) return out;
+    out.armed = w.get_object(pawn, "Weapon") != nullptr;
+    out.charged = w.prop_of(controller, "ReactionTimeEnergy") && w.get_float(controller, "ReactionTimeEnergy") >= 100.f;
+    out.hit = w.prop_of(pawn, "LastEnemyHitTimeOut") && w.get_float(w.world_info(), "TimeSeconds") < w.get_float(pawn, "LastEnemyHitTimeOut");
+    return out;
+}
+
 MePopUpPlace me_pop_up_place(MePopUp::Kind kind, float button, float width, float height) {
     // PopUpPos of TdSPHUD. The heights are the ones that the PC measures with (MaxCharHeight): 25 and 35 for the letters
     // and the buttons of 720 lines, and 38 is the most of all sizes, which the shadow goes by. It counts in whole pixels.

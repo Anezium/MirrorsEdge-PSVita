@@ -21,6 +21,14 @@ struct MePopUp {
     bool operator==(const MePopUp& o) const { return kind == o.kind && alpha == o.alpha && fade == o.fade && text == o.text; }
 };
 
+// The mark in the middle of the screen, TdSPHUD.DrawLivingHUD: a weapon adds its own, red for a while after it hit
+// somebody; the small one changes when the slow time is full.
+struct MeReticleMark {
+    bool armed = false, charged = false, hit = false;
+    bool operator==(const MeReticleMark& o) const { return armed == o.armed && charged == o.charged && hit == o.hit; }
+};
+MeReticleMark me_reticle_mark(World& w, Object* controller);
+
 // Once in a frame: a message whose time is over is taken away, as DrawPopUp does.
 MePopUp me_pop_up(World& w, Object* controller);
 
