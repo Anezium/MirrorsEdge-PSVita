@@ -163,6 +163,11 @@ int main(void) {
         compile_file("glow_root_f", SHARK_FRAGMENT_SHADER);
         compile_file("glow_join_f", SHARK_FRAGMENT_SHADER);
         compile_file("fog_f", SHARK_FRAGMENT_SHADER);
+        compile_file("charged_f", SHARK_FRAGMENT_SHADER);
+        compile_file("over_fall_v", SHARK_VERTEX_SHADER);
+        compile_file("over_fall_f", SHARK_FRAGMENT_SHADER);
+        compile_file("over_fall_light_f", SHARK_FRAGMENT_SHADER);
+        compile_file("over_scope_f", SHARK_FRAGMENT_SHADER);
         compile_file("fog4_f", SHARK_FRAGMENT_SHADER);
         compile_file("fog2_f", SHARK_FRAGMENT_SHADER);
         compile_file("grade_light_fog_f", SHARK_FRAGMENT_SHADER);
@@ -214,6 +219,9 @@ int main(void) {
         compile_file("tex_beam_noise_slow_f", SHARK_FRAGMENT_SHADER);
         compile_file("tex_add_f", SHARK_FRAGMENT_SHADER);
         compile_file("tex_waves_f", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_flare_v", SHARK_VERTEX_SHADER);
+        compile_file("tex_flare_f", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_flare_two_f", SHARK_FRAGMENT_SHADER);
         compile_file("ui_column_f", SHARK_FRAGMENT_SHADER);
         compile_file("ui_veil_f", SHARK_FRAGMENT_SHADER);
         compile_file("tex_decal_f", SHARK_FRAGMENT_SHADER);
