@@ -1066,6 +1066,39 @@ void load(Linker& lk, const fs::path& dir, const std::vector<std::string>& maps)
     if (!lk.link() || !instantiate_all(lk,&st)) throw std::runtime_error("material fixtures failed to link");
 }
 
+TEST(me_material_graph_remove_surface_is_unlit_black) {
+    Object package, remove;
+    package.name=names().make("EngineMaterials");
+    remove.outer=&package;
+    remove.name=names().make("RemoveSurfaceMaterial");
+    const auto p=Compiler(&remove).compile(MaterialBlend::Opaque);
+    CHECK(p.complete() && p.error.empty() && p.emission>=0 && p.color==p.emission);
+    CHECK(diffuse::only_emits(&remove));
+    const auto out=bake(p,[](Object*) { return TextureData{}; },4);
+    CHECK(out.valid && out.image.mips.empty());
+    for (int k=0;k<3;++k) CHECK_EQ(out.solid[k],0.f);
+    package.name=names().make("Other");
+    CHECK(!diffuse::only_emits(&remove));
+    CHECK(Compiler(&remove).compile(MaterialBlend::Opaque).error=="missing master");
+}
+
+TEST(me_material_graph_remove_surface_imports) {
+    auto dir=std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
+    if (!dir) { amrtest::skip("requires ME_MATERIAL_CAMPAIGN_PLAIN"); return; }
+    for (auto file : {"Escape_Off","Boat_Bac","Boat_Deck"}) {
+        Linker lk;
+        load(lk,dir,{file});
+        Object* material=nullptr;
+        for (auto* o : lk.objects())
+            if (o && o->name==names().make("RemoveSurfaceMaterial") && o->path()=="EngineMaterials.RemoveSurfaceMaterial") material=o;
+        CHECK(material);
+        if (!material) continue;
+        const auto p=Compiler(material).compile(resolve_material(lk,material).blend);
+        CHECK(p.complete() && p.color>=0 && p.color==p.emission);
+        CHECK(diffuse::only_emits(material));
+    }
+}
+
 // The buttons of the lifts. Kismet lights them with a parameter, and Runner Vision paints the one that
 // calls the lift.
 TEST(me_material_states_retail_lift_buttons) {
