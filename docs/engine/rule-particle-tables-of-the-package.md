@@ -23,8 +23,9 @@ of module gave other colours, sizes, speeds, images or places. The emitters made
 - The values and the times are those of the package when it has them. The PC makes a table again only for an object that is
   dirty (0x01169eb0), and a cooked object never is. Thirteen fields of the effect packages hold a table that is older
   than their object, the smoke grenade and the shotgun on concrete among them.
-- With PhysX off, the PC runs the two PhysX kinds as plain sprites and plain meshes. Their particles are in the world, also
-  when `bUseLocalSpace` is set.
+- The two PhysX kinds are drawn like plain sprites and plain meshes. Their particles are in the world, also when
+  `bUseLocalSpace` is set. They do not move like plain ones: [a fluid moves them](rule-particle-fluid-moves-smoke.md), also
+  with PhysX off.
 
 ## Why it is safe
 Only the picture side reads this, and only for packages of Mirror's Edge. The game side keeps its own reader and its own
@@ -41,10 +42,7 @@ Both need `ME_PARTICLE_PACKAGES`, `ME_PARTICLE_EFFECTS` and `ME_PARTICLE_TAPES`,
 ## Limits and reuse
 - Not replayed: Orbit, LocationEmitter, and the eight calls whose parameter comes from a script. MeshMaterial has no numbers to compare.
 - The world rule of the PhysX kinds is read from the recordings (one smoke, two kinds of trash and one window), not from the exe.
-- Force fields with `bForceApplyToFluid` do not push our particles. Read in the PC program: 0x00f8eec0 gives the box of the field to 0x00e84a50 for each emitter of the scene. That function returns at
-  once when its emitter has no PhysX object (0x00e84a5b), else it adds a push for each particle that this object holds. So a field
-  moves the particles of a PhysX fluid. With PhysX off, which is what we compare with, the same emitters run as plain sprites and
-  meshes and nothing pushes them. That the object is a fluid follows from the data that the function walks. The place that creates it
-  was not found, nor the one that hands the pushes to PhysX.
+- Corrected on 25 December: this sheet said that the PhysX kinds run as plain sprites with PhysX off and that nothing pushes
+  them. That was wrong. The fluid exists in software with PhysX off (0x00e87b00, 0x00e86c53, READ by the reader).
 - The tape gives the number of a component again when the pool uses it for another template. A reader of these tapes must take the template from
   the path of the module.
