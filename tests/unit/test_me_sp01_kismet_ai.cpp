@@ -42,6 +42,7 @@
 #include "test.h"
 #include "vita/me_sp01_vita.h"
 #include "suite_fixture.h"
+#include "../../tools/hull_watch.h"
 
 using namespace amr;
 
@@ -5901,6 +5902,62 @@ TEST(me_campaign_pursuit_jumps) {
 }
 TEST(me_campaign_pursuit_wallruns) {
     pursuit_obstacles("SP08", "combat_2", false, 2);
+}
+
+// The slide line of the storm drain goes through a wall whose body is one closed box. The mesh turns UseSimpleBoxCollision
+// off, so its triangles answer and she passes. The watch of the automatic player counted 124 moves into that box.
+TEST(me_campaign_the_watch_knows_which_shape_of_a_mesh_answers) {
+    const auto* data = std::getenv("ME_CAMPAIGN_DATA_ROOT");
+    const auto* stage = std::getenv("ME_STORY_STAGE");
+    const auto* table = std::getenv("ME_STORY_TABLE");
+    if (!data || !stage || !table) {
+        amrtest::skip("needs campaign data, ME_STORY_STAGE and ME_STORY_TABLE");
+        return;
+    }
+    const std::filesystem::path root(stage);
+    std::ifstream input(table);
+    campaign::add_chapters(input);
+    const auto* spec = campaign::chapter_for_id("SP02");
+    const auto* cp = spec ? spec->checkpoint("Gate1_cp4") : nullptr;
+    if (!cp) throw std::runtime_error("missing checkpoint Gate1_cp4");
+    sp01::Levels providers;
+    for (size_t i = 0; i < spec->zones.size(); ++i) {
+        const auto dir = root / "sp02" / ("E" + std::to_string(i));
+        providers.push_back(std::filesystem::exists(dir / "collision") ? dir.string() : "");
+    }
+    MeRuntime rt;
+    sp01::boot(rt, data, (root / "plain").string(), spec->zones.at(cp->zone), "INT");
+    sp01::Session game(rt);
+    game.prepare(spec->zones.at(cp->zone), root.string(), providers);
+    auto* level = dynamic_cast<LevelCollisionWorld*>(collision_world());
+    CHECK(level);
+    if (!level) return;
+    LineTraceQuery query;
+    HullWatch watch(*level);
+    Vec3 at{2476, -16217.91f, -4504.98f};
+    for (watch.frame = 0; watch.frame < 14; ++watch.frame) {
+        const Vec3 move{0, 32.f, -7.2f}, to{at.x, at.y + move.y, at.z + move.z};
+        SweepHit hit;
+        CHECK(!watch.sweep_cylinder(at, to, 30, 90, &hit, &move, &query));
+        at = to;
+    }
+    CHECK_EQ(watch.count().sweeps, 14L);
+    CHECK_EQ(watch.count().sinks + watch.count().held, 0L);
+    // It is not blind there: the body of another mesh of that place, one that counts, still tells of a box inside it.
+    long told = 0;
+    level->each_hull({2000, -18500, -5200}, {3000, -15000, -3200}, &query, [&](const CollisionGeometry::WorldHull& hull) {
+        Vec3 middle{0, 0, 0};
+        for (const auto& t : hull.triangles)
+            for (const Vec3& p : t) middle = {middle.x + p.x, middle.y + p.y, middle.z + p.z};
+        const float share = 1.f / float(3 * hull.triangles.size());
+        const Vec3 from{middle.x * share, middle.y * share, middle.z * share}, move{3, 0, 0}, to{from.x + 3, from.y, from.z};
+        const long before = watch.count().inside + watch.count().sinks + watch.count().held;
+        SweepHit hit;
+        watch.sweep_cylinder(from, to, 5, 5, &hit, &move, &query);
+        told += watch.count().inside + watch.count().sinks + watch.count().held > before;
+    });
+    std::printf("  told of %ld bodies\n", told);
+    CHECK(told > 10);
 }
 
 TEST(me_campaign_walks_out_of_the_unit_beside_the_pipes) {
