@@ -67,7 +67,7 @@ corners 46 of them differed. The cook stops if the stored texture place and the 
 - 21 decals of chapters 0 and 1 have a DepthBias of their own; they get the default. The draw distance of a decal
   (20,000 units) is not used; the PC does not read it either, a decal goes with [its surface](rule-scenery-has-a-draw-distance.md).
 - A decal on a pane that breaks must go with it. The binding does it, but no level cooked so far has such a pane, so it is not proven.
-- Marks made in play (bullets, blood) are another function.
+- Marks made in play are another function: [bullet marks](rule-bullet-marks.md).
 - A decal whose picture slides over the surface (a Panner, such as the foam of the storm drain in chapter 2) stands where it
   is at time 0, with `diagnostic=still-picture` in `material-graph.tsv`. Before, it stopped the cook of three zones of
   chapter 2. On the PC it moves. A Rotator stands at the angle of time 0, or at the angle of its own clock when that is a

@@ -168,9 +168,9 @@ void Renderer::draw_cheap_step(CheapLight::Which which, const SunHazeMesh* mesh)
     }
     sceGxmSetFragmentProgram(context_, p.fs);
     if (which != CheapLight::kBlur) sceGxmReserveFragmentDefaultUniformBuffer(context_, &pixels);
-    // The haze under a glare is read again by glow_join_f, as the root that it is.
+    // The haze under a glare is read again by glow_join_f, as the root that it is; under a fog all is, by fog_f.
     static constexpr float plain[2] = {1, 0};
-    const float* code = cheap_.direct && !(haze && bloom) ? LightTable::code : plain;
+    const float* code = cheap_.direct && !(haze && bloom) && !fog_.terms.seen() ? LightTable::code : plain;
     if (haze) {
         sceGxmSetUniformDataF(corners, cheap_.corner[0], 0, 4, light_.haze.ray);
         sceGxmSetUniformDataF(corners, cheap_.corner[1], 0, 3, light_.haze.sun);
@@ -201,6 +201,91 @@ void Renderer::draw_cheap_step(CheapLight::Which which, const SunHazeMesh* mesh)
     }
     sceGxmSetVertexStream(context_, 0, haze ? cheap_.mesh.base : upscale_vertices_);
     sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, haze ? cheap_.indices : ui_indices_, haze ? SunHazeMesh::corners : 6);
+    ++draw_calls_;
+    end_scene(haze ? GpuScene::CheapHaze : glow ? GpuScene::CheapGlow : small ? GpuScene::CheapBlur : GpuScene::CheapJoin);
+}
+
+// After the cheap light, whose target and last table it uses.
+bool Renderer::create_fog(LogFn log) {
+    const bool ready = [&] {
+        const auto load = [&](const char* name, Program& fragment, SceGxmFragmentProgram** fs) {
+            return load_program(name, "app0:shaders", false, &fragment, log) &&
+                   sceGxmShaderPatcherCreateFragmentProgram(patcher_, fragment.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+                       SCE_GXM_MULTISAMPLE_NONE, nullptr, prog_tex_v_.gxm, fs) >= 0;
+        };
+        const auto unit = [](const Program& p, const char* name, unsigned& out) {
+            const auto* sampler = sceGxmProgramFindParameterByName(p.gxm, name);
+            if (sampler) out = sceGxmProgramParameterGetResourceIndex(sampler);
+            return sampler != nullptr;
+        };
+        static const char* const names[FogPass::kPrograms] = {"fog_f", "fog2_f", "fog4_f"};
+        static const char* const constants[FogPass::kConstants] = {"uSlope", "uDepth", "uEnds", "uLight", "uCode"};
+        for (int i = 0; i < FogPass::kPrograms; ++i) {
+            auto& p = fog_.programs[i];
+            if (!load(names[i], p.fragment, &p.fs) || !unit(p.fragment, "depth", p.depth) || !unit(p.fragment, "light", p.light)) return false;
+            for (int k = 0; k < FogPass::kConstants; ++k)
+                if (!(p.constant[k] = sceGxmProgramFindParameterByName(p.fragment.gxm, constants[k]))) return false;
+        }
+        auto& last = fog_.last;
+        if (!load("grade_light_fog_f", last.fragment, &last.fs) || !unit(last.fragment, "tex", last.unit[0]) ||
+            !unit(last.fragment, "table", last.unit[1]) || !unit(last.fragment, "light", last.unit[2])) return false;
+        if (!alloc_block(&fog_.memory, size_t(kLightWidth) * kLightHeight * 4, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
+                         SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE, "me_fog", log)) return false;
+        std::memset(fog_.memory.base, 0, fog_.memory.size);
+        if (sceGxmTextureInitLinear(&fog_.picture, fog_.memory.base, SCE_GXM_TEXTURE_FORMAT_A8B8G8R8, kLightWidth, kLightHeight, 1) < 0 ||
+            sceGxmColorSurfaceInit(&fog_.surface, SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR,
+                SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, kLightWidth, kLightHeight, kLightWidth,
+                fog_.memory.base) < 0) return false;
+        sceGxmTextureSetMinFilter(&fog_.picture, SCE_GXM_TEXTURE_FILTER_LINEAR);
+        sceGxmTextureSetMagFilter(&fog_.picture, SCE_GXM_TEXTURE_FILTER_LINEAR);
+        sceGxmTextureSetUAddrMode(&fog_.picture, SCE_GXM_TEXTURE_ADDR_CLAMP);
+        sceGxmTextureSetVAddrMode(&fog_.picture, SCE_GXM_TEXTURE_ADDR_CLAMP);
+        return true;
+    }();
+    if (!ready) release_fog();
+    fog_.ready = ready;
+    if (log) log(ready ? "render: fog of the level on" : "render: no fog, its picture or a program was refused");
+    return ready;
+}
+
+void Renderer::release_fog() {
+    const auto drop = [&](Program& fragment, SceGxmFragmentProgram* fs) {
+        if (fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fs);
+        if (fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher_, fragment.id);
+        std::free(fragment.data);
+    };
+    for (auto& p : fog_.programs) drop(p.fragment, p.fs);
+    drop(fog_.last.fragment, fog_.last.fs);
+    free_block(&fog_.memory);
+    fog_ = {};
+}
+
+// The last scene in the target of the light: haze, glare and join come before, four in all.
+void Renderer::draw_fog() {
+    const auto& t = fog_.terms;
+    const unsigned layers = t.layers();
+    const auto& p = fog_.programs[layers == 1 ? FogPass::kOne : layers == 2 ? FogPass::kTwo : FogPass::kFour];
+    sceGxmBeginScene(context_, 0, light_.target, nullptr, nullptr, nullptr, &fog_.surface, nullptr);
+    sceGxmSetDefaultRegionClipAndViewport(context_, kLightWidth, kLightHeight);
+    sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
+    sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
+    sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_ALWAYS);
+    sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_DISABLED);
+    sceGxmSetVertexProgram(context_, vertex_program_);
+    set_identity_wvp();
+    sceGxmSetFragmentProgram(context_, p.fs);
+    void* uniforms = nullptr;
+    sceGxmReserveFragmentDefaultUniformBuffer(context_, &uniforms);
+    static constexpr float plain[2] = {1, 0};
+    sceGxmSetUniformDataF(uniforms, p.constant[FogPass::kSlope], 0, 3, t.slope);
+    sceGxmSetUniformDataF(uniforms, p.constant[FogPass::kDepthTerms], 0, 3, t.depth);
+    sceGxmSetUniformDataF(uniforms, p.constant[FogPass::kEnds], 0, 4 * layers, t.ends[0]);
+    sceGxmSetUniformDataF(uniforms, p.constant[FogPass::kLight], 0, 4 * layers, t.light[0]);
+    sceGxmSetUniformDataF(uniforms, p.constant[FogPass::kCode], 0, 2, cheap_.direct ? LightTable::code : plain);
+    sceGxmSetFragmentTexture(context_, p.depth, &light_.depth);
+    sceGxmSetFragmentTexture(context_, p.light, bloom || light_.haze.seen ? light_below() : &light_.black);
+    sceGxmSetVertexStream(context_, 0, upscale_vertices_);
+    sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, ui_indices_, 6);
     ++draw_calls_;
     sceGxmEndScene(context_, nullptr, nullptr);
 }

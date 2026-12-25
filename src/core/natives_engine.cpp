@@ -11,10 +11,12 @@
 // once, per native, when a system this runtime does not have (collision,
 // physics simulation, render/attached components, level streaming, local
 // players) would have done more. Nothing is silently stubbed.
+#include "me_flare.h"
 #include "natives_engine.h"
 #include "me_trace.h"
 #include "projectile.h"
 #include "particle_life.h"
+#include "me_decal_marks.h"
 
 #include "perf.h"
 
@@ -1912,6 +1914,9 @@ void n_AttachComponentToSocket(Vm& vm, Frame& f, Object* self, uint8_t*) {
     world.set_skeletal_attachment(component, self, attachment_socket);
     if (ParticleLife* life = world.particle_life())
         life->attached(component, world.get_object(self, "Owner"), self, socket);
+    // An invisible shooter fires as soon as it has its gun, before its first tick.
+    if (Object* gun = world.get_object(self, "Owner"); gun && vm.me_state && apt::is_a(gun, "TdWeapon") &&
+        apt::is_a(world.get_object(gun, "Instigator"), "TdDummyPawn")) me_place_flash(world, gun);
 }
 
 void n_DetachSkeletalComponent(Vm& vm, Frame& f, Object* self, uint8_t*) {
@@ -2703,6 +2708,7 @@ void n_DetachComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     (void)r;
     if (!component) return;
     if (ParticleLife* life = W(vm, f).particle_life()) life->detached(component);
+    if (auto* marks = W(vm, f).decal_marks()) marks->detached(component);
     W(vm, f).detach_component(self, component);
     log_once(vm, "Engine.Actor.DetachComponent",
              "the component is removed from Components and loses Owner/bAttached; there is no "
@@ -2853,12 +2859,12 @@ void n_LensFlareSourceSetTemplate(Vm& vm, Frame& f, Object* self, uint8_t*) {
     world.set_bool(component, "bNeedsReattach", true);
 }
 
-// 00af28a0 -> 00da04d0: the flag, and the render copy of it. Nothing of ours draws a lens flare yet.
+// 00af28a0 -> 00da04d0: the flag, and the render copy of it. me_flares reads it every frame.
 void n_LensFlareSetIsActive(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const bool active = vm.get_bool(f);
     vm.finish(f);
     if (self && self->props) W(vm, f).set_bool(self, "bIsActive", active);
-    W(vm, f).note_native_gap("Engine.LensFlareComponent.SetIsActive", "lens flares are not drawn", self ? self->path() : "?");
+    if (!lens_flares) W(vm, f).note_native_gap("Engine.LensFlareComponent.SetIsActive", "lens flares are not drawn", self ? self->path() : "?");
 }
 
 // 00ad3000 -> 00fc7bb0: change bit 0 of +58, then BeginDeferredReattach
@@ -3100,8 +3106,7 @@ void n_BreakableGetTargetLocation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 void n_AreDynamicDecalsEnabled(Vm& vm, Frame& f, Object*, uint8_t* r) {
     vm.finish(f);
     log_once(vm, "Engine.DecalManager.AreDynamicDecalsEnabled",
-             "returns the SystemSettings default (enabled); no decal manager or decal renderer "
-             "exists");
+             "returns the SystemSettings default (enabled)");
     if (r) put_bool(r, true);
 }
 
@@ -3369,10 +3374,10 @@ void n_SetDecalMaterial(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         if (Property* p = class_prop(self, "DecalMaterial"))
             if (p->pk == PropKind::Object)
                 store_reference(self, p->offset, material);
+        if (auto* marks = W(vm, f).decal_marks(); marks && bool_on(self, "bAttached")) marks->attached(self);
     }
     log_once(vm, "Engine.DecalComponent.SetDecalMaterial",
-             "decals are not projected; DecalMaterial is written and the component is not "
-             "reattached");
+             "DecalMaterial is written; a mark on a wall is made again (me_decal_marks.h)");
 }
 
 // AKActor::GetKActorPhysMaterial (SUB_824F0430): the physical material the
@@ -3422,6 +3427,7 @@ void n_ActorAttachComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
             if (p->pk == PropKind::Bool) bool_set(p, component->props + p->offset, true);
         array_add(self, "Components", component);
         if (ParticleLife* life = W(vm, f).particle_life()) life->attached(component, self);
+        if (auto* marks = W(vm, f).decal_marks()) marks->attached(component);
     }
     log_once(vm, "Engine.Actor.AttachComponent",
              "the component scene is not simulated; Owner and bAttached are written");
@@ -5216,6 +5222,7 @@ void conditional_detach_component(World& world, Object* component) {
         array_remove(world.get_object(component, "Owner"), "AllComponents", component);
         animtree_reset_component(world, component);
         if (auto* life = world.particle_life()) life->detached(component);
+        if (auto* marks = world.decal_marks()) marks->detached(component);
         for (auto* child : skeletal_children(component)) conditional_detach_component(world, child);
     }
     world.set_object(component, "Owner", nullptr);
@@ -5382,10 +5389,11 @@ void n_DecalResetToDefaults(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
     if (!self || !self->cls || !self->props || is_template_object(self)) return;
     set_bool_on(self, "bHasBeenAttached", false);
+    if (auto* marks = W(vm, f).decal_marks()) marks->detached(self);
     detach_component(W(vm, f), self);
     restore_component_defaults(vm, self);
     log_once(vm, "Engine.DecalComponent.ResetToDefaults",
-             "component state is restored from its archetype; the host has no projected decal resources");
+             "component state is restored from its archetype; a mark on a wall goes (me_decal_marks.h)");
 }
 
 // Stock cameras preallocate eight instances in PostBeginPlay. Cameras that
@@ -7951,6 +7959,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         vm.register_native("Engine.LightComponent.SetEnabled", n_ComponentSetEnabled);
         vm.register_native("Engine.LightComponent.SetLightProperties", n_LightSetProperties);
         vm.register_native("Engine.FogVolumeDensityComponent.SetEnabled", n_ComponentSetEnabled);
+        vm.register_native("Engine.HeightFogComponent.SetEnabled", n_ComponentSetEnabled);  // 0x00fe1b90, the same
     } else {
         register_previous_ability_camera_natives(vm);
         register_weapon_melee_natives(vm);

@@ -3,7 +3,7 @@ title: A factory sets its policeman up over eleven hidden ticks
 kind: rule
 scope: game
 status: host-proven
-commits: [e0f10dbf]
+commits: [e0f10dbf, e3508bf44]
 files: [src/core/kismet.cpp, src/core/world.cpp, src/core/animtree.cpp, src/core/me_ai.cpp, src/core/me_sp01.cpp, tests/unit/test_me_sp01_vita.cpp, tests/unit/test_me_sp01_kismet_ai.cpp]
 games: [Mirror's Edge]
 ---
@@ -98,7 +98,10 @@ The first difference in time is the first spawn. Factories 4 and 5 of `Escape_St
 - The look matters: a policeman who is looked at walks (`UpdateWalking`). With the player looking elsewhere the first
   blow came 5 s late, a fault of the test and not of the game.
 - The gunners of the ambush helicopter see the player and shoot on the PC. Here they never do.
-- `PS_Random` and `bCheckSpawnCollision` are not implemented. The PC action stays active until its dead reach
+- `PS_Random` shuffles the linked places before each creation, then takes the first (PC 0x0125b7d9 for the policemen,
+  0x00e08799 for the base): `me_flight_factory_that_chooses_by_chance_shuffles_its_places`. The game uses it for five groups
+  of the convoy (chapter 8) and two of the pursuit (chapter 6). The draws are the ones of our own seed, not of the PC.
+- `bCheckSpawnCollision` is not implemented. The PC action stays active until its dead reach
   `SpawnCount`; ours ends with the last spawn. `bForceStasis` does not stop a policeman here.
 - A script `Spawn` asks FindSpot too, see [the spawn rule](rule-spawn-in-free-space.md).
 - For another game, look for a factory action with a `DeferState`. The number of ticks depends on the phases of

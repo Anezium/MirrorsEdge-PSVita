@@ -1045,6 +1045,7 @@ void Vm::call_native(Frame& caller, Object* self, Function* fn, uint8_t* result)
     // Natives read their parameters from the caller's code, evaluated in the
     // caller's context (caller.object); `self` is the object the call targets.
     run_native(fn, nf, caller, self, result);
+    skipped_optional_ = false;  // a native takes the mark of its own arguments away (0x00ef7282)
 }
 
 // An argument that the function does not take.
@@ -1330,7 +1331,10 @@ void Vm::step_native(Frame& f, Object* ctx, uint8_t* result) {
     if (!profiling && !perf::exclusive_on) {
         const int inline_op = static_cast<int>(inline_core_by_index_[size_t(idx)]);
         switch (inline_op) {
-        case static_cast<int>(CoreOp::None): nf(*this, f, ctx, result); return;
+        case static_cast<int>(CoreOp::None):
+            nf(*this, f, ctx, result);
+            skipped_optional_ = false;
+            return;
         case static_cast<int>(CoreOp::Not_PreBool): core_op::Not_PreBool(*this, f, result); return;
         case static_cast<int>(CoreOp::AndAnd_BoolBool): core_op::AndAnd_BoolBool(*this, f, result); return;
         case static_cast<int>(CoreOp::OrOr_BoolBool): core_op::OrOr_BoolBool(*this, f, result); return;
@@ -1498,6 +1502,7 @@ void Vm::step_native(Frame& f, Object* ctx, uint8_t* result) {
                               ? native_fn_by_index_[size_t(idx)]
                               : static_cast<const Function*>(f.node);
     run_native(nfn, nf, f, ctx, result);
+    skipped_optional_ = false;
 }
 
 void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
@@ -2332,7 +2337,8 @@ void Vm::step_cold(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
         // pickup-mesh copy in TdPickup.SetPickupMesh relies on it).
         if (archetype && archetype->props && archetype->is_a(static_cast<Class*>(cls))) {
             for (Property* prop : static_cast<Class*>(cls)->all_props) {
-                prop_destroy(prop, o->props + prop->offset);
+                // prop_destroy clears the whole word of a flag, and with it the flags that share the word.
+                if (prop_requires_destroy(prop)) prop_destroy(prop, o->props + prop->offset);
                 prop_copy(prop, o->props + prop->offset, archetype->props + prop->offset);
             }
             o->archetype = archetype;

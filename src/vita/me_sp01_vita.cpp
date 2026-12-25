@@ -739,6 +739,7 @@ bool Sp01VitaCharacters::load_weapons(World& w, const std::string& dir, const ca
     }
     npcs.shrink_to_fit();
     weapon_exports_ = std::move(exports);
+    size_weapon_rows(dir);
     undrawn_weapons_.clear();
     weapons_.fill({});
     for (auto& cache : weapon_cache_) cache = {};
@@ -776,6 +777,11 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
             undrawn_.push_back("the people in the street: " + why);
             people_.reset();
         }
+    }
+    marks_ = std::make_unique<MeMarkDraw>();
+    if (std::string why; !marks_->load(w, dir, why)) {
+        undrawn_.push_back("the marks of shots: " + why);
+        marks_.reset();
     }
 
     struct Spec {
@@ -1148,6 +1154,7 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
         }
     }
     if (people_) people_->hide();
+    if (marks_) marks_->capture(w);
     if (pose_.empty()) return false;
     if (cost) cost->player = lap();
     if (!npc_available()) {
@@ -1258,6 +1265,9 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
         row.visible = row.visible && (runtime.selected || (!runtime.needs_refresh && runtime.skinned_serial));
         visible[i] = row.visible;
         if (!row.visible) continue;
+        const auto& paints = npcs[size_t(row.mesh)].materials;
+        row.red = w.vm().me_state && std::any_of(paints.begin(), paints.end(), [](const auto& m) { return m.flags & kMeLoiTint; })
+            ? w.vm().me_state->runner_vision.strength_of(row.actor) : 0.f;
         // Feed rendered NPC visibility back to UnrealScript's MaintainEnemyList /
         // GetHumanTarget (needed for live disarm targeting on Vita).
         w.set_float(row.actor, "LastRenderTime", float(now));
@@ -1387,36 +1397,50 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
 
 void Sp01VitaCharacters::capture_weapons(World& w, Object* player_mesh) {
     weapons_.fill({});
-    auto bind = [&](size_t index, MeWeaponPose& pose, Object* body, const Mat4& basis,
-                    bool refresh, uint64_t serial) {
-        auto* asset = pose.capture(w, body, index == 0, basis, refresh);
-        if (!asset) return;
-        auto found = std::find_if(weapon_exports_.begin(), weapon_exports_.end(), [&](const auto& e) { return e.is(asset); });
-        const size_t mesh = npc_rigs_.size() + size_t(found - weapon_exports_.begin());
-        const bool cooked = found != weapon_exports_.end();
-        if (cooked && pose.pose.size() == npcs[mesh].bones.size()) {
-            weapons_[index] = {&pose, int(mesh), serial};
-        } else if (std::find(undrawn_weapons_.begin(), undrawn_weapons_.end(), asset) == undrawn_weapons_.end()) {
-            undrawn_weapons_.push_back(asset);
-            note_undrawn(w.get_object(body->outer, "Weapon"), asset,
-                         cooked ? "another weapon skeleton" : "no cooked weapon");
-        }
+    const auto missing = [&](Object* body, Object* asset, const char* why) {
+        if (std::find(undrawn_weapons_.begin(), undrawn_weapons_.end(), asset) != undrawn_weapons_.end()) return;
+        undrawn_weapons_.push_back(asset);
+        note_undrawn(w.get_object(body->outer, "Weapon"), asset, why);
     };
-    if (first_person_visible_) bind(0, player_weapon_, player_mesh, placement_, true, ++pose_serial_);
-    size_t index = 1;
-    for (size_t i = 0; i < live_npcs_.size() && index < weapons_.size(); ++i) {
+    // The detailed mesh of the weapon in hand, or -1.
+    const auto bind = [&](MeWeaponPose& pose, Object* asset, Object* body) {
+        const auto found = std::find_if(weapon_exports_.begin(), weapon_exports_.end(), [&](const auto& e) { return e.is(asset); });
+        const size_t mesh = npc_rigs_.size() + size_t(found - weapon_exports_.begin());
+        if (found == weapon_exports_.end()) return missing(body, asset, "no cooked weapon"), -1;
+        if (pose.pose.size() != npcs[mesh].bones.size()) return missing(body, asset, "another weapon skeleton"), -1;
+        return int(mesh);
+    };
+    if (first_person_visible_) {
+        ++pose_serial_;
+        auto* asset = player_weapon_.capture(w, player_mesh, true, placement_, true);
+        if (const int mesh = asset ? bind(player_weapon_, asset, player_mesh) : -1; mesh >= 0) weapons_[0] = {&player_weapon_, mesh, pose_serial_};
+    }
+    for (size_t i = 0; i < live_npcs_.size(); ++i) {
         const auto& row = live_npcs_[i];
         auto& runtime = npc_runtime_[i];
         if (!row.visible || !runtime.component_pose || !row.component || row.matinee) continue;
-        bind(index, runtime.weapon, row.component, row.placement, runtime.selected, runtime.gun_serial);
-        auto& draw = weapons_[index];
-        if (!draw.pose) continue;
-        draw.row = i;
-        if (runtime.selected)
-            measure(w, runtime.gun, draw.pose->component(), draw.mesh, draw.pose->pose, draw.pose->placement);
-        if (choose_level(runtime.gun, draw.mesh) && !runtime.selected) draw.serial = runtime.gun_serial = ++pose_serial_;
-        draw.mesh = level_mesh(draw.mesh, runtime.gun.drawn);
-        ++index;
+        auto& pose = runtime.weapon;
+        auto* asset = pose.capture(w, row.component, false, row.placement, runtime.selected);
+        const int mesh = asset ? bind(pose, asset, row.component) : -1;
+        if (mesh < 0) continue;
+        if (runtime.selected) measure(w, runtime.gun, pose.component(), mesh, pose.pose, pose.placement);
+        choose_level(runtime.gun, mesh);
+        // The first free row with room. When the large ones are taken, by nearer guards, a lighter level fits.
+        size_t index = weapon_rows_.size();
+        int level = runtime.gun.drawn;
+        for (; level <= int(levels_[size_t(mesh)].rules.size()); ++level) {
+            const size_t size = npcs[size_t(level_mesh(mesh, level))].vertices.size();
+            for (index = 1; index < weapon_rows_.size(); ++index)
+                if (!weapons_[index].pose && size <= weapon_rows_[index]) break;
+            if (index < weapon_rows_.size()) break;
+        }
+        if (index >= weapon_rows_.size()) {
+            missing(row.component, asset, "no weapon row with room");
+            continue;
+        }
+        if (level != runtime.gun_level && !runtime.selected) runtime.gun_serial = ++pose_serial_;
+        runtime.gun_level = level;
+        weapons_[index] = {&pose, level_mesh(mesh, level), runtime.gun_serial, i};
     }
 }
 
@@ -1436,6 +1460,7 @@ const Mat4* Sp01VitaCharacters::draw_carry(size_t slot) const {
 }
 
 float Sp01VitaCharacters::draw_red(size_t slot) const {
+    if (slot < live_npcs_.size() && slot < kMaxLiveNpcs) return live_npcs_[slot].red;
     if (slot < kPlayerWeapon || slot >= kFirstProp) return 0.f;
     const auto* pose = weapons_[slot - kPlayerWeapon].pose;
     return pose ? pose->red : 0.f;
@@ -1449,15 +1474,44 @@ int Sp01VitaCharacters::draw_mesh(size_t slot) const {
     return slot < kMaxDraws ? prop_draws_[slot - kFirstProp].mesh : -1;
 }
 
+// A weapon without a line in weapons.list fits in every row. A larger one gets a row for each man who can hold it. When
+// its lighter level fits in every row, one is enough: the nearest man has it. The rows go from the smallest to the
+// largest, so that the first free one with room leaves the large ones to the large weapons.
+void Sp01VitaCharacters::size_weapon_rows(const std::string& dir) {
+    weapon_rows_.clear();
+    if (weapon_exports_.empty()) return;
+    const auto holders = me_weapon_holders(dir);
+    std::vector<size_t> sizes;
+    size_t largest = 0, common = 0;
+    for (const bool listed : {false, true}) {
+        for (size_t i = 0; i < weapon_exports_.size(); ++i) {
+            const auto known = holders.find(weapon_exports_[i].file());
+            if (listed != (known != holders.end())) continue;
+            const int mesh = int(npc_rigs_.size() + i);
+            const size_t size = npcs[size_t(mesh)].vertices.size(), lightest = npcs[size_t(level_mesh(mesh, int(levels_[size_t(mesh)].rules.size())))].vertices.size();
+            largest = std::max(largest, size);
+            if (!listed) common = std::max(common, size);
+            const size_t men = listed ? size_t(std::max(0, known->second)) : kMaxLiveBots;
+            sizes.insert(sizes.end(), std::min(men, listed && lightest <= common ? kLargeWeaponRows : kMaxLiveBots), size);
+        }
+    }
+    std::sort(sizes.rbegin(), sizes.rend());
+    sizes.resize(kMaxLiveBots);
+    weapon_rows_.push_back(largest);  // she can take any of them
+    weapon_rows_.insert(weapon_rows_.end(), sizes.rbegin(), sizes.rend());
+}
+
 std::vector<size_t> Sp01VitaCharacters::draw_capacities() const {
     if (npcs.empty()) return {};
-    size_t body = 0, weapon = 0, prop = 0;
+    size_t body = 0, prop = 0;
     for (size_t i = 0; i < levels_.size(); ++i) {  // no level is larger than its detailed mesh
-        auto& size = i >= npc_rigs_.size() ? weapon : npc_rigs_[i].kind == Sp01NpcMeshKind::Prop ? prop : body;
+        if (i >= npc_rigs_.size()) break;
+        auto& size = npc_rigs_[i].kind == Sp01NpcMeshKind::Prop ? prop : body;
         size = std::max(size, npcs[i].vertices.size());
     }
     std::vector<size_t> slots(kMaxLiveNpcs, body);
-    if (weapon || prop) slots.resize(kFirstProp, weapon);
+    slots.insert(slots.end(), weapon_rows_.begin(), weapon_rows_.end());
+    if (prop) slots.resize(kFirstProp, 0);
     if (prop) slots.resize(kMaxDraws, prop);
     return slots;
 }

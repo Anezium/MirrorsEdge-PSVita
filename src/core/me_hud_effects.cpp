@@ -7,6 +7,7 @@
 #include "field_row.h"
 #include "host_checks.h"
 #include "me_fade.h"
+#include "me_hud_sparks.h"
 #include "names.h"
 #include "props.h"
 #include "ue_math.h"
@@ -492,7 +493,7 @@ void step_slow_time(World& w, Object* manager, float dt) {
 namespace {
 struct ManagerFields {
     enum { Spazz, DeathOn, Death, SaturationOn, Saturation, Pawn, HitOn, BlurOn, Effects, ParticlesOn, HealthOn, Health, HealthInstance, SlowOn,
-           Slow, SlowNow, Lens, BlurIn, BlurInAll, BlurHold, BlurOut, BlurOutAll, Count };
+           Slow, SlowNow, Lens, BlurIn, BlurInAll, BlurHold, BlurOut, BlurOutAll, SparksOn, Count };
 };
 struct EffectFields {
     enum { Active, Enabled, Count };
@@ -509,7 +510,8 @@ bool step_bound(World& w, Object* manager, float dt, float real) {
         {"bEnableReactionTimeEffect", PropKind::Bool}, {"ReactionTimeEffect", PropKind::Object},
         {"bReactionTimeActivated", PropKind::Bool}, {"DOFAndBloomPP", PropKind::Object}, {"HitEffectBlurFadeInTimer", PropKind::Float},
         {"HitEffectBlurFadeInDuration", PropKind::Float}, {"HitEffectBlurTimer", PropKind::Float},
-        {"HitEffectBlurFadeOutTimer", PropKind::Float}, {"HitEffectBlurFadeOutDuration", PropKind::Float}}}};
+        {"HitEffectBlurFadeOutTimer", PropKind::Float}, {"HitEffectBlurFadeOutDuration", PropKind::Float},
+        {"bEnableHitEffectParticles", PropKind::Bool}}}};
     static FieldRows<EffectFields::Count> effect_rows{{{{"bIsActive", PropKind::Bool}, {"bEnablePPEffect", PropKind::Bool}}}};
     static FieldRows<1> picture_rows{{{{"bShowInGame", PropKind::Bool}}}};
     static FieldRows<1> shown_rows{{{{"Effect", PropKind::Object}}}};
@@ -545,6 +547,7 @@ bool step_bound(World& w, Object* manager, float dt, float real) {
                 if (auto* effect = static_cast<Object* const*>(effects.data)[i]; effect && runs(effect))
                     me_step_hud_effect(w, effect, dt);
         }
+        if (on(M::SparksOn)) me_step_hit_sparks(w, manager);
     }
     if (on(M::HealthOn)) {
         auto* effect = at[M::Health].link(manager);
@@ -565,8 +568,7 @@ bool step_bound(World& w, Object* manager, float dt, float real) {
 }
 }  // namespace
 
-// The tick of the manager, 0x01265490 with 0x01262030. An effect that the chain does not hold is off. Not here:
-// 0x01262260, which places the sparks of a hit in front of the camera; ours makes no such sparks yet.
+// The tick of the manager, 0x01265490 with 0x01262030. An effect that the chain does not hold is off.
 void me_step_hud_effects(World& w, Object* hud, float dt, float real) {
     auto* manager = w.get_object(hud, "EffectManager");
     if (!manager || step_bound(w, manager, dt, real)) return;
@@ -588,6 +590,7 @@ void me_step_hud_effects(World& w, Object* hud, float dt, float real) {
                 if (auto* effect = static_cast<Object* const*>(effects.data)[i]; effect && runs(effect))
                     me_step_hud_effect(w, effect, dt);
         }
+        if (on("bEnableHitEffectParticles")) me_step_hit_sparks(w, manager);
     }
     if (on("bEnableHealthEffect")) step_health(w, manager, dt);
     if (on("bEnableReactionTimeEffect")) step_slow_time(w, manager, dt);
