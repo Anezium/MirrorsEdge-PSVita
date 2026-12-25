@@ -7715,6 +7715,105 @@ TEST(me_story_every_man_of_the_zone_is_drawn) {
     CHECK_EQ(men_undrawn, 0u);
 }
 
+// A man of each template of the chapter fights her for 40 s, one after the other: what he does, and no script stops.
+// She stands in his sight, looks past him, and moves to one side for the second half. Same variables as above.
+TEST(me_story_every_man_of_the_zone_fights) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_STORY_STAGE"), *table = std::getenv("ME_STORY_TABLE");
+    const char* wish = std::getenv("ME_STORY_GUARDS");
+    if (!data || !stage || !table || !wish) { amrtest::skip("needs ME_SP01_DATA, ME_STORY_STAGE, ME_STORY_TABLE and ME_STORY_GUARDS"); return; }
+    std::ifstream rows(table);
+    campaign::add_chapters(rows);
+    std::istringstream words(wish);
+    std::string point, why;
+    Sp01VitaOptions opt;
+    words >> opt.chapter >> point;
+    opt.language = "INT";
+    opt.root = data;
+    opt.stage = stage;
+    Sp01VitaSession session;
+    if (!session.boot(opt, why) || !session.start(why) || !session.resume_checkpoint(point, why)) throw std::runtime_error(point + ": " + why);
+    take_zone_swap(session, point);
+    FlightLift game{session};
+    auto& w = game.w;
+    const auto* bots = w.linker().find_class("TdGame.TdBotPawn");
+    std::map<const Class*, std::vector<Object*>> kinds;
+    for (auto* o : w.linker().objects()) {
+        if (!o || o->export_index < 0 || !apt::is_a(o, "SeqAct_ActorFactory") || o->flags & RF_ClassDefaultObject) continue;
+        auto* factory = apt::property(o, "Factory").object();
+        if (factory && apt::is_a(factory, "TdActorFactoryAI")) kinds[td_factory_template(w.linker(), o, factory)].push_back(o);
+    }
+    CHECK(!kinds.empty());
+    const auto gaps = [&] { return w.event_errors().size() + w.vm().missing_natives().size(); };
+    for (const auto& [type, factories] : kinds) {
+        const auto look = sp01::template_look(w.linker(), type);
+        const auto his_type = [&](Object* pawn) {
+            auto* figure = w.is_live(pawn) && pawn->is_a(bots) ? w.get_object(w.get_object(pawn, "Mesh3p"), "SkeletalMesh") : nullptr;
+            return figure && look.body && NameTable::lower(figure->path()) == NameTable::lower(look.body->path());
+        };
+        Object* man = nullptr;
+        size_t next = 0;
+        for (int tick = 0; tick < 60 * int(factories.size()) + 90 && !man; ++tick) {
+            if (next < factories.size() && tick == int(next) * 60) CHECK(w.kismet()->activate_input(factories[next++], 0));
+            game.ticks(1);
+            const auto& spawned = w.kismet()->spawned();
+            for (size_t i = spawned.size(); i > 0 && !man; --i)
+                if (his_type(spawned[i - 1].pawn)) man = spawned[i - 1].pawn;
+        }
+        CHECK(man);
+        if (!man) continue;
+        game.ticks(20);
+        // A node of the way that he sees.
+        const Vec3 at = w.get_vec(man, "Location");
+        Object* place = nullptr;
+        float best = 1e9f;
+        for (auto* o : w.actors()) {
+            if (!w.is_live(o) || o->cls->name != names().make("PathNode")) continue;
+            const Vec3 p = w.get_vec(o, "Location");
+            const float d = std::hypot(p.x - at.x, p.y - at.y);
+            SweepHit hit;
+            if (d < 600 || std::abs(p.z - at.z) > 150 || std::abs(d - 1100) >= best || me_trace::world_ray(man, {at.x, at.y, at.z + 40}, p, 0xa2286, hit)) continue;
+            best = std::abs(d - 1100), place = o;
+        }
+        if (place) game.put(w.get_vec(place, "Location"), 0);
+        const size_t gap = gaps();
+        std::map<std::string, int> states;
+        std::set<int> moves;
+        int shots = 0, hurt = 0, blows = 0, wall = 0, ammo = -1;
+        const Vec3 start = w.get_vec(man, "Location");
+        float walked = 0;
+        int t = 0;
+        for (; t < 1200 && w.is_live(man) && w.is_live(game.pawn()); ++t) {
+            const Vec3 h = w.get_vec(man, "Location"), me = w.get_vec(game.pawn(), "Location");
+            w.set_rot(game.pc, "Rotation", {0, int(std::atan2(h.y - me.y, h.x - me.x) / 3.14159265358979 * 32768) + (t % 400 < 300 ? 12000 : 0), 0});
+            *reinterpret_cast<int32_t*>(game.pawn()->props + apt::find_property(game.pawn()->cls, "Health")->offset) = 100;
+            game.ticks(1, 0, t >= 600 && t % 60 < 20);
+            if (!w.is_live(man) || !w.is_live(game.pawn())) break;
+            const int health = apt::property(game.pawn(), "Health").as<int32_t>(PropKind::Int);
+            if (health < 100) ++hurt, blows += health == 75 || health == 60;
+            auto* bot = w.get_object(man, "Controller");
+            const auto* frame = bot ? w.script_state(bot) : nullptr;
+            ++states[frame && frame->state ? names().str(frame->state->name) : "-"];
+            moves.insert(w.get_byte(man, "MovementState"));
+            const int now = apt::property(w.get_object(man, "Weapon"), "AmmoCount").as<int32_t>(PropKind::Int);
+            if (ammo > now) ++shots;
+            ammo = now;
+            wall += bot && w.prop_of(bot, "ShieldMaster") && w.get_object(bot, "ShieldMaster");
+            const Vec3 to = w.get_vec(man, "Location");
+            walked = std::max(walked, std::hypot(to.x - start.x, to.y - start.y));
+        }
+        std::printf("    %s: %d ticks, place %s, went %.0f, shots %d, hurt %d, blows %d, in a shield wall %d, moves", type->path().c_str(), t, place ? "seen" : "none", double(walked), shots, hurt, blows, wall);
+        for (int m : moves) std::printf(" %d", m);
+        std::printf(", states");
+        for (const auto& [name, n] : states) std::printf(" %s:%d", name.c_str(), n);
+        std::printf("\n");
+        CHECK_EQ(gaps(), gap);
+        for (auto* o : w.actors())
+            if (o && w.is_live(o) && o->is_a(bots)) w.event(o, "Suicide");
+        game.ticks(5);
+    }
+    check_no_script_gap(w);
+}
+
 // E7 places one officer with a shotgun. His body has the bones of the other
 // patrol body in another order, so it needs a mesh of its own: the renderer
 // refuses one skeleton for the other. That refusal must leave a line too.
