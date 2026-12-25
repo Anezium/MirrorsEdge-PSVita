@@ -44,6 +44,9 @@ E2 40,766,752 to 40,666,656, E6 40,596,352 to 40,567,424, E7 37,195,696 to 37,08
   with them, .095 and .113 with the gain.
 - Black pipe .496 to .191 (PC .117). Corridor bricks: gap .030 to .013. Red bricks: .049 to .010.
 - Unit test `me_material_graph_highlight_of_the_light_map_is_in_the_image`.
+- The test `me_scene_stair_diffuse_matches_across_prologue_zones` changed with this rule. Before, it wanted a red tint on the red ceiling
+  (`MI_ConcreteCeiling_01_Red`). That material has a grey SpecularColor with the power 5, and a red tint would take away its green and
+  blue. Now the image holds both and the slot is white. The stair keeps its 1.5. The proof is the shaders of the PC above.
 - Pixels at full white over the 82 views, of 15.9 million: 441,190 to 574,199. The PC has 722,639.
 - With `--no-highlights` the scene and every image of E2 are the same bytes as before.
 
