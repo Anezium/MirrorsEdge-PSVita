@@ -249,9 +249,40 @@ public:
     // the wall: the distance to a plane is linear, so the light then ends exactly on the wall.
     std::array<float,6> around(const V3& at, const V3& inside) const {
         const V3 way{at[0]-inside[0],at[1]-inside[1],at[2]-inside[2]};
+        float nearest;
+        V3 front;
+        const Wall* first = meet(inside,at,nearest,front);
+        if (!first) return around(at);
+        const float size = std::sqrt(dot(front,front)), step = std::max(0.f,nearest-.5f/std::max(std::sqrt(dot(way,way)),1.f));
+        const V3 last{inside[0]+step*way[0],inside[1]+step*way[1],inside[2]+step*way[2]};
+        auto room = around(last);
+        const V3 left{first->corner[0][0]-at[0],first->corner[0][1]-at[1],first->corner[0][2]-at[2]};
+        for (int k=0;k<3;++k) for (int side=0;side<2;++side) {
+            const float sign = side ? 1.f : -1.f;
+            auto& r = room[2*k+side];
+            r -= sign*(at[k]-last[k]);
+            if (sign*front[k] < -.05f*size) r = std::min(r,dot(front,left)/(sign*front[k]));
+            r = std::clamp(r,-room_below,reach);
+        }
+        return room;
+    }
+    // The part of the way from a point inside the beam to its far end that is in front of the first wall.
+    // 1: no wall cuts the beam.
+    float free_part(const V3& inside, const V3& end) const {
+        float nearest;
+        V3 front;
+        return meet(inside,end,nearest,front) ? nearest : 1.f;
+    }
+    size_t walls() const { return walls_.size(); }
+
+private:
+    struct Wall { std::array<V3,3> corner; V3 normal; bool two_sided; };
+    // The first front on the way between two points, how far on it, and its normal towards the first point.
+    const Wall* meet(const V3& inside, const V3& at, float& nearest, V3& front) const {
+        const V3 way{at[0]-inside[0],at[1]-inside[1],at[2]-inside[2]};
         const Wall* first = nullptr;
-        float nearest = 1;
-        V3 front{};
+        nearest = 1;
+        front = {};
         for (const auto& w : walls_) {
             bool apart = false;
             for (int k=0;k<3 && !apart;++k)
@@ -276,23 +307,8 @@ public:
             const float turn = slope > 0 ? -1.f : 1.f;
             front = {turn*w.normal[0],turn*w.normal[1],turn*w.normal[2]};
         }
-        if (!first) return around(at);
-        const float size = std::sqrt(dot(front,front)), step = std::max(0.f,nearest-.5f/std::max(std::sqrt(dot(way,way)),1.f));
-        const V3 last{inside[0]+step*way[0],inside[1]+step*way[1],inside[2]+step*way[2]};
-        auto room = around(last);
-        const V3 left{first->corner[0][0]-at[0],first->corner[0][1]-at[1],first->corner[0][2]-at[2]};
-        for (int k=0;k<3;++k) for (int side=0;side<2;++side) {
-            const float sign = side ? 1.f : -1.f;
-            auto& r = room[2*k+side];
-            r -= sign*(at[k]-last[k]);
-            if (sign*front[k] < -.05f*size) r = std::min(r,dot(front,left)/(sign*front[k]));
-            r = std::clamp(r,-room_below,reach);
-        }
-        return room;
+        return first;
     }
-    size_t walls() const { return walls_.size(); }
-
-private:
     // Every surface straight below and above a point on each axis: way as in Corner::room, distance, front or back.
     template<class See> void surfaces(const V3& at, See see) const {
         for (int k=0;k<3;++k) {
@@ -317,7 +333,6 @@ private:
             }
         }
     }
-    struct Wall { std::array<V3,3> corner; V3 normal; bool two_sided; };
     static int cell(float x) { return int(std::floor(x/128)); }
     static uint64_t key(int x, int y) { return uint64_t(uint32_t(x)) << 32 | uint32_t(y); }
     V3 lo_, hi_;

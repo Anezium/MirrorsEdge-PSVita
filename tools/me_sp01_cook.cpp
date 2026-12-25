@@ -1656,6 +1656,9 @@ struct Cook {
                     rooms.add(corner(0), corner(1), corner(2), flags & vita::kMaterialTwoSided);
                 }
             }
+            // A beam has no soft end at a wall: say how many meet one before their far end, and the most that is lost.
+            size_t cut = 0;
+            float kept = 1;
             for (const auto i : draws) {
                 const auto& d = scene.draws[i];
                 const auto packed_end = [&](size_t v) { return reinterpret_cast<uint8_t*>(&scene.vertices[d.first_vertex + v]) + 12; };
@@ -1675,6 +1678,9 @@ struct Cook {
                 // lights is around its middle.
                 const bool lamp = beam::unpack(scene.materials.at(d.material_index).flags).kind == beam::Kind::Cone;
                 const auto inside = lamp ? rooms.entry(ends[0], ends[1]) : middle;
+                const float part = rooms.free_part(inside, ends[1]);
+                cut += part < .98f;
+                kept = std::min(kept, part);
                 for (uint32_t v = 0; v < d.vertex_count; ++v) {
                     const size_t id = d.first_vertex + v;
                     auto* bytes = packed_end(v);
@@ -1686,7 +1692,8 @@ struct Cook {
                     std::copy_n(packed.begin() + 8, 4, bytes + 8);
                 }
             }
-            std::cout << "beam rooms: level=" << level << " binding=" << binding << " draws=" << draws.size() << " walls=" << rooms.walls() << '\n';
+            std::cout << "beam rooms: level=" << level << " binding=" << binding << " draws=" << draws.size() << " walls=" << rooms.walls()
+                      << " cut_by_wall=" << cut << " least_kept=" << kept << '\n';
         }
     }
 
