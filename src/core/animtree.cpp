@@ -6000,7 +6000,7 @@ void place_feet(AnimTreeRuntime::Impl* im, std::vector<LimbPull>& out, Pose pose
         if (out.size() > before) out.back().strength = strength;
         if (trace) {
             const auto at = w.get_vec(im->owner, "Location"), to = w.get_vec(control.object, "EffectorLocation");
-            std::fprintf(stderr, " goal %.3f %.3f %.3f moves %d strength %.3f bone %zu\n", to.x - at.x, to.y - at.y, to.z - at.z, out.size() > before, strength, size_t(control.pull.hand));
+            std::fprintf(stderr, " goal %.3f %.3f %.3f moves %d strength %.3f bone %u\n", to.x - at.x, to.y - at.y, to.z - at.z, out.size() > before, strength, unsigned(control.pull.hand));
         }
     }
 }
