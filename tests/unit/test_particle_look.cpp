@@ -109,9 +109,11 @@ TEST(particle_look_line_keeps_every_number) {
     const auto level = all.find("Pack.Folder.M_Smoke","Pack.PS_One.LEVEL_0"), other = all.find("Pack.Folder.M_Smoke","Pack.PS_One.Level_1");
     CHECK(level && level->ages && level->texture == "a000.vtex");
     CHECK(other && !other->ages);  // without one of its own it has the one of the material
+    std::ofstream(file) << "looks 4\n" << look_line("Pack.Folder.M_Smoke",l) << '\n';  // a stage of an older cook
+    CHECK(all.load(file,&error) && all.size() == 1);
     std::ofstream(file) << "looks 1\n";
     CHECK(!all.load(file,&error));
-    CHECK_EQ(all.size(),size_t(2));  // a refused list leaves the one before
+    CHECK_EQ(all.size(),size_t(1));  // a refused list leaves the one before
     std::remove(file.c_str());
 }
 

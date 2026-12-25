@@ -3,8 +3,8 @@ title: What the console gets of a particle material, one picture and a line of n
 kind: format
 scope: game
 status: proposed
-commits: [ff1ea1b39, fad01c37d, 1fe1f3c7a, e07de8d46, a298df2cb, 2cc01c1c3, c91c65317, c3a259ef8, 66f059db0]
-files: [src/core/particle_look.h, src/core/particle_look.cpp, tools/me_cook_particles.cpp, tools/me_particle_material.h, shaders/particle_look_f.cg, src/vita/particle_render.cpp]
+commits: [ff1ea1b39, fad01c37d, 1fe1f3c7a, e07de8d46, a298df2cb, 2cc01c1c3, c91c65317, c3a259ef8, 66f059db0, 66963f1d9, af4096234, 5dde70a36]
+files: [src/core/particle_look.h, src/core/particle_look.cpp, src/core/particle_program.cpp, src/core/particle_visual.cpp, tools/me_cook_particles.cpp, tools/me_particle_material.h, shaders/particle_look_f.cg, src/vita/particle_render.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -20,9 +20,9 @@ behind it. It chooses the simplest look that follows, then measures the rest of 
 
 | File | Holds |
 |---|---|
-| `looks.tsv` | first line `looks 4`, then one material for each line: path, picture, blend, how the alpha fades it, factors of the picture and of the light behind, pictures on a side and seconds for each, soft distance, fade towards the side and its power, two sides, flip-book, choice by colour, fade towards the eye, beam, light towards the edge (least, power, no colour of the particle) |
+| `looks.tsv` | first line `looks 5` (the game also reads 4), then one material for each line: path, or path`@`level of an emitter, picture, blend, how the alpha fades it, factors of the picture and of the light behind, pictures on a side and seconds for each, soft distance, fade towards the side and its power, two sides, flip-book, choice by colour (1), by alpha (2) or by age (3), fade towards the eye, beam, light towards the edge (least, power, no colour of the particle) |
 | `shapes.tsv` | first line `shapes 2`, then one mesh for each line: path, its own material, corners with place, place in the picture and normal |
-| `textures/pNNN.vtex` | BC3. The colour is the square root of the light |
+| `textures/pNNN.vtex`, `aNNN.vtex` | BC3. The colour is the square root of the light. `a`: by age |
 | `left.tsv` | each material that is not drawn, with its reason and one effect that uses it |
 
 - A picture that moves is cooked as 4 x 4 moments. The console mixes two of them.
@@ -36,6 +36,12 @@ behind it. It chooses the simplest look that follows, then measures the rest of 
 - `steps` (2 in the column of the choice by colour): the alpha of the particle does what no rule says. The cook makes 4 x 4 pictures for
   16 steps of the root of the alpha, and each sprite mixes the two that its alpha lies between. The dust of the hands at an edge
   raises its picture to such a power.
+- `ages` (3 in the same column): the colour of the particle is no colour but a set of numbers that drive the graph over its life (smoke
+  grenades, the wind of the helicopter, dirt that grows). The cook makes 4 x 4 pictures for 16 ages, with the colour and the alpha that
+  this emitter gives at that age, and each sprite mixes the two that its age lies between. So a material has one look for each level
+  that uses it, under the name material@level. Levels with the same numbers share a picture. Only sprites, and only when no other look fits.
+- A mesh of more than 64 triangles is made simpler (meshoptimizer, with the place in the picture and the normal kept) when its surface moves by
+  at most a tenth of its size. One whose picture repeats is cut where it repeats, so that each part fits in the sheet.
 - Cloth that shines at its edges has `edge`: light x (least + (1 - least) x (1 - n.v)^power), in the colour of each corner.
 - The picture is made from the front and from afar. When another view (n.v of .8, .6, .4, or a distance of 3000, 1000, 400) is nearer to
   most of the others, it is made from there.
@@ -61,12 +67,21 @@ Without `particles.flag` the list is not read, no effect has a picture side, and
 follow (12 codes of 255 in the mean, and more than .3 of what would be missing without it) is left out and named. It is never drawn wrongly without a word.
 
 ## Proof
-COUNTED with all effects of the game, by the cook before the steps of the fade had their last limit (to count again): 253 materials, 218 drawn, 98 meshes, 16.4 MB of pictures. MEASURED on the host against the graph, in
+COUNTED with all effects of the game, by the cook: 253 materials, 237 drawn, 120 meshes, 19.4 MB of pictures. With `looks 4` it was 221, 98
+and 16.5 MB. By age: 25 pictures, .03 to 1.5 codes of 255 in the mean, where not drawing them is .2 to 13.5. 95 of 100 points are within 8.
+Simpler meshes: most move by less than .05 of their size, the largest by .095 (the ball that bends the light around an explosion).
+`particle_look_line_keeps_every_number` reads both versions of the list, `me_particle_mesh_is_cut_where_its_picture_repeats` and
+`me_particle_mesh_of_many_triangles_keeps_its_shape_with_fewer` hold the meshes. MEASURED on the host against the graph, in
 codes of 255: the dust of the hands .08 in the mean half way between two steps, grey cloth .12. `particle_look_steps_of_the_console_match_the_reference`
 holds the shader to one or two codes of the reference. `particle_visual` and `particle_look` check each rule of the list with numbers made
 by hand.
 
 ## Limits and reuse
+- By age, all particles of an emitter have the same one of the pieces of the sheet, the middle one by how much it shows. On the PC they have
+  different ones. A choice: else each piece costs a sheet. An emitter that draws lots for its colour gets the mean.
+- Left out, 16: nothing to see 4, meshes that stay above 64 triangles 5, bends the light 2, no fit 2 (meshes), arrows of the time trial 2,
+  changes with the distance 1.
+- The cost of the pictures by age on the console is not measured.
 - `soft`, the fade in front of a surface, is in the file and not drawn: a sprite cuts a wall with a hard edge.
 - Not drawn: materials that only bend the light, or that depend on the place on the screen. `left.tsv` names them. One that bends the
   light and has a colour too is drawn without the bending.
