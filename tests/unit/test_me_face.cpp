@@ -301,6 +301,33 @@ TEST(me_face_tracks_of_the_game_move_and_let_go) {
     CHECK_EQ(loud, 0);  // the voices come from other actions of the scenes. A cue with a voice would have to be played.
 }
 
+// The switch keeps the memory and the time of the faces too, not only their movement.
+TEST(me_face_switched_off_reads_nothing) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    if (!data || !plain) { amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN"); return; }
+    struct Still { bool before; ~Still() { faces_still = before; } } back{faces_still};
+    for (const bool still : {true, false}) {
+        faces_still = still;
+        Map map("Escape_Plaza_Spt", data, plain);
+        auto& lk = map.rt.linker;
+        auto& faces = animtree_faces(lk);
+        const std::vector<Object*> all(lk.objects().begin(), lk.objects().end());
+        Object *asset = nullptr, *set = nullptr;
+        for (auto* o : all) {
+            if (!o || !o->props || (o->flags & RF_ClassDefaultObject)) continue;
+            if (apt::is_a(o, "FaceFXAsset")) asset = o;
+            if (apt::is_a(o, "FaceFXAnimSet")) set = o;
+        }
+        CHECK(asset && set);
+        faces.keep(lk, all);
+        faces.mount(asset, set);
+        auto* m = map.world->kismet()->matinee();
+        for (auto* o : all) if (o && o->props && !(o->flags & RF_ClassDefaultObject) && apt::is_a(o, "SeqAct_Interp")) m->activate(o, 0);
+        std::printf("    COUNT still %d: %d assets and sets kept\n", still, int(faces.kept()));
+        CHECK_EQ(faces.kept() == 0, still);
+    }
+}
+
 // A face on a body with an animation tree: the script handler of the action starts it, and only the bones of the face
 // differ from a game without it. The mesh of Faith borrows the face of the sparring partner, who comes much later.
 TEST(me_face_lies_over_the_pose_of_a_tree) {

@@ -33,7 +33,8 @@ Nothing read the two kinds of assets. The track `InterpTrackFaceFX` was taken as
 - The pose of a tree takes the face after its clips and before its controls. A figure of a scene takes it last, and gives the
   bones back before the next frame.
 
-`faces_still.flag` or `ME_FACES_STILL` keeps the faces still, as before.
+`faces_still.flag` or `ME_FACES_STILL` keeps the faces still, as before. No asset is then read or kept, and a track does no work.
+With the faces on, a track reads the names of a clip only when another key begins to rule.
 
 ## Why it is safe
 Without a clip that plays, a pose asks one empty table and nothing changes. The assets are read while their package is open,
@@ -53,6 +54,7 @@ with the other things that a level keeps, and leave with their level.
 - `me_face_lies_over_the_pose_of_a_tree`: the handler of the action starts a clip on a body with an animation tree. Each bone
   of the face stands where the pose without it and the face alone put it, no other bone changes, in the plan and in the whole
   pose. The idle of the body draws from a sequence that a new game does not start again, so each start gets the same seed.
+- `me_face_switched_off_reads_nothing`: with the switch a level keeps no asset and no set.
 - `me_face_comes_before_the_controls`: a control that moves a bone in its own space follows the axes that the face has turned.
 
 Ten wrong programs, one for each rule of the arithmetic, the clock and the reader, were red. So were eight wrong

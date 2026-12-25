@@ -2661,6 +2661,7 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
 
 // 0x00e49e90. A key starts its clip once, when the scene comes to it, and a jump starts none.
 void Matinee::update_face(TrackInst& ti, float time, bool jump) {
+    if (faces_still) return;
     const float last = std::exchange(ti.face_last, time);
     if (!(time > last) || jump || !world_.is_live(ti.actor)) return;
     const auto keys = apt::property(ti.track, "FaceFXSeqs");
@@ -2671,12 +2672,13 @@ void Matinee::update_face(TrackInst& ti, float time, bool jump) {
         return i;
     };
     const int32_t before = key_at(last), now = key_at(time);
-    if (now < 0) return;
+    if (now < 0 || (now == before && !ti.face_first)) return;
     const auto text = [&](int32_t i, const char* field) { return str_get(keys.element(i).field(field).as<ScriptArray>(PropKind::Str)); };
     const auto group = text(now, "FaceFXGroupName"), clip = text(now, "FaceFXSeqName");
     const bool other = before < 0 || text(before, "FaceFXGroupName") != group || text(before, "FaceFXSeqName") != clip || start(before) != start(now);
-    if (!other && !(ti.face_first && !clip.empty())) return;
+    const bool starts = other || (ti.face_first && !clip.empty());
     ti.face_first = false;
+    if (!starts) return;
     animtree_faces(lk_).play(world_.get_object(ti.actor, "SkeletalMeshComponent"), nullptr, clip, group);
 }
 

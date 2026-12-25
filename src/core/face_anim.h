@@ -96,6 +96,7 @@ public:
     // Reads the assets and the sets of clips among these exports while their package is open.
     void keep(Linker& linker, const std::vector<Object*>& exports);
     void mount(Object* rig, Object* set);
+    size_t kept() const { return rigs_.size() + sets_.size(); }
     // USkeletalMeshComponent::PlayFaceFXAnim 0x00d1f670. A clip that is not there ends the one that plays.
     bool play(Object* component, Object* set, const std::string& clip, const std::string& group);
     void stop(Object* component) { faces_.erase(component); }

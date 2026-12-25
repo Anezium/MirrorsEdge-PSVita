@@ -325,6 +325,7 @@ std::shared_ptr<const FaceClips> MeFaces::clips(Object* set) {
 }
 
 void MeFaces::keep(Linker& linker, const std::vector<Object*>& exports) {
+    if (faces_still) return;
     const auto *asset = linker.find_class("Engine.FaceFXAsset"), *set = linker.find_class("Engine.FaceFXAnimSet");
     if (!asset || !set) return;
     for (auto* o : exports) {
@@ -336,6 +337,7 @@ void MeFaces::keep(Linker& linker, const std::vector<Object*>& exports) {
 
 // UFaceFXAsset::MountFaceFXAnimSet 0x00da6520. A second set with the same name of its group is not taken.
 void MeFaces::mount(Object* asset, Object* set) {
+    if (faces_still) return;
     auto* face = rig(asset);
     auto held = face ? clips(set) : nullptr;
     if (!held) return;
