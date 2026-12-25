@@ -50,7 +50,8 @@ host, compared by a program at each tick. The gunner of the helicopter is taken 
   registered in the program.
 
 ## Limits and reuse
-- During `HangTurnRight` her yaw is up to 25 units (.14 degrees) beside the PC. It was before. Cause not known.
+- **Open:** during `HangTurnRight` her yaw is up to 25 units (.14 degrees) beside the PC. It was so before this change. The cause is
+  not known, and nobody works on it now (25 Dec 2026).
 - In the 439 cases a native left the mark behind at 406 different call sites. At one of them, the one above, the code around it gives
   more arguments after it. 47 end an argument list. Most of these belong to `&&`, which has no default, but they were not read one by one.
 - The ladders and the fall from a beam still read their clip themselves.

@@ -419,6 +419,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     const bool pc_stick = std::getenv("ME_ROUTE_PC_STICK") != nullptr;
     const char* hint = std::getenv("ME_FORWARD_HINT");
     me_forward_hint = hint && !pc_stick;  // the stick of the PC has its cut already
+    me_auto_kick_glitch = std::getenv("ME_AUTO_KICK_GLITCH") != nullptr;
     me_forward_hint_keep_ours = hint && std::string_view(hint) == "keep_ours";
     const int card_ticks = late_sounds ? std::atoi(late_sounds) : 0;
     AudioRuntimeOptions::host_waits = !late_sounds;

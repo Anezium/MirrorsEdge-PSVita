@@ -3608,6 +3608,17 @@ void MeParkourInput::update(uint32_t buttons, const Send& send) {
     }
 }
 
+// The clip of the wall kick (move 62) ends with the walk and nothing under her. The buttons of the next tick are the only ones
+// that still find her there. A press now is what a notch of the wheel is on the PC, a press and a release.
+void MeParkourInput::press_after_kick(World& w, Object* pawn, uint32_t buttons, const Send& send) {
+    const bool live = pawn && w.is_live(pawn);
+    const int move = live ? w.get_byte(pawn, "MovementState") : 0;
+    const bool ended = std::exchange(kicked_, move == 62) && move == 1;
+    if (!ended || !(buttons & held_ & MeL1) || w.get_byte(pawn, "Physics") != PHYS_Walking || w.get_object(pawn, "Base")) return;
+    send("Jump");
+    send("StopJump");
+}
+
 uint32_t MeParkourInput::actions(uint32_t buttons) const {
     if (!shoulders_swapped_) return buttons;
     return (buttons & ~uint32_t(MeL1 | MeL2)) | (buttons & MeL1 ? MeL2 : 0) | (buttons & MeL2 ? MeL1 : 0);
@@ -3666,6 +3677,7 @@ bool MeParkourInput::tick(MeWorld& session, const PadSample& pad) {
             player->set_axis("aLookUp", pad_binding_axis(sample.ry, false, .3f));
             if (sample.buttons & MeL1) player->set_axis("aUp", 100.f * dt);
         }
+        if (active && me_auto_kick_glitch) press_after_kick(w, pawn, sample.buttons, commands(w, player->controller()));
         update(active ? sample.buttons : sample.buttons & MeStart, commands(w, player->controller()));
         return true;
     });
