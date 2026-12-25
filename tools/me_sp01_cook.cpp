@@ -592,7 +592,8 @@ struct Cook {
                        const RenderMesh* mesh, unsigned first, unsigned count, graph::Vec factor, bool encoded, bool shaded,
                        graph::Headroom headroom = graph::Headroom::None) {
         const int cap = info.material && info.material->package &&
-                        is_backdrop_texture(info.material->package->name(),name) ? max_backdrop : max_diffuse;
+                        is_backdrop_texture(info.material->package->name(),name) ? max_backdrop :
+                        graph::rolling_text(info.material,info.blend,p) ? 4 * max_diffuse : max_diffuse;
         const auto run = [&](const graph::Program& program) {
             return graph::bake(program,[&](Object* tex) { return source(tex,cap); },
                                cap,mesh,first,count,factor,encoded,shaded,least_emission,surface_light,nullptr,headroom,p.film != nullptr);
