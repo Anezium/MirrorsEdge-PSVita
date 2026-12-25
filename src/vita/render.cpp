@@ -4430,6 +4430,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         }
     }
 
+    if (!hsr_opaque_ || material_pass == 2) draw_marks(wvp, camera.znear);
+
     // Blended materials, sorted back to front. Additive order does not matter,
     // but translucent/modulate do; sorting all three by centroid distance keeps
     // the cheap path uniform.
@@ -4601,6 +4603,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             ++draw_calls_;
         }
     }
+
+    if (!hsr_opaque_ || material_pass == 2) draw_shines(wvp, camera);
 
     // Alice: CPU-skinned vertices in a dynamic 24-byte stream, four material
     // sections, drawn with the lit character program: her probe light comes
@@ -5047,6 +5051,7 @@ void Renderer::shutdown() {
     ui_indices_ = clear_indices_ = nullptr;
     reset_character();
     reset_crowd();
+    reset_marks();
     for (auto& program : particle_programs_) std::free(program.data);
     free_block(&particle_ring_);
     free_block(&particle_indices_);

@@ -33,6 +33,7 @@
 #include "vita/alice_file.h"
 #include "vita/me_aircraft.h"
 #include "vita/me_crowd_draw.h"
+#include "vita/me_mark_draw.h"
 #ifdef ME_VITA
 #include "vita/me_scene_material.h"
 #include "vita/level_resident.h"
@@ -303,6 +304,11 @@ public:
     bool upload_crowd(const MeCrowdDraw& street, const std::string& texture_dir, LogFn log);
     AliceDrawVertex* crowd_vertices(unsigned bank) const { return crowd_vertices_[bank & 1]; }
     void set_crowd(unsigned bank, const std::vector<MeCrowdDraw::Group>& groups);
+    // The marks of shots, mark_render.cpp: MeMarkDraw writes the vertices. Nothing is taken before upload_marks().
+    bool upload_marks(const std::string& texture_dir, const MeMarkDraw& marks, LogFn log);
+    SceneVertex* mark_vertices(unsigned bank) const { return mark_vertices_[bank & 1]; }
+    // After write(), on the thread that draws.
+    void set_marks(unsigned bank, const MeMarkDraw& marks);
     void set_character_visible(bool visible) { character_visible_ = visible; }
     // The baked-irradiance probe grid the character lights sample, or null when
     // the deploy has no irradiance.probes file.
@@ -988,6 +994,22 @@ private:
     void draw_crowd(const float wvp[16], int pass);
     bool fill_crowd(const MeCrowdDraw& street, const std::string& texture_dir, LogFn log);
     void reset_crowd();
+    MemBlock mark_mem_, mark_tex_mem_;
+    SceneVertex* mark_vertices_[2]{};
+    uint16_t* mark_indices_ = nullptr;
+    Texture mark_texture_;
+    size_t mark_corners_ = 0;
+    unsigned mark_bank_ = 0;
+    bool mark_brightens_ = false;
+    // Those that add light: their own sheet, and one draw each because their light goes with the eye.
+    MemBlock shine_mem_;
+    Texture shine_texture_;
+    std::vector<MarkShine> shines_;
+    float shine_gain_ = 0;
+    void draw_marks(const float wvp[16], float znear);
+    bool upload_shines(const std::string& texture_dir, float gain, LogFn log);
+    void draw_shines(const float wvp[16], const Camera& camera);
+    void reset_marks();
     MemBlock npc_mem_;
     MemBlock npc_tex_mem_;
     std::vector<Texture> npc_textures_;

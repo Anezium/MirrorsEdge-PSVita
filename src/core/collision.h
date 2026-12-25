@@ -365,6 +365,12 @@ public:
     void each_hull(const Vec3& lo, const Vec3& hi, const LineTraceQuery* query,
                    const std::function<void(const WorldHull&)>& visit) const;
 
+    // The faces that a decal can lie on, in world space, with the normal that points out of the surface: the triangles of one
+    // mesh that meet a box, or the polygon of the level BSP that a short line meets. False: nothing of the kind here.
+    using FaceVisit = std::function<void(const Vec3 (&corner)[3], const Vec3& normal)>;
+    bool mesh_faces(const Object* component, const Vec3& lo, const Vec3& hi, const FaceVisit& visit) const;
+    bool bsp_faces(const Vec3& from, const Vec3& to, const FaceVisit& visit) const;
+
     // Synthetic geometry for tests and tools. finalize() must be called after
     // the last add_* and before a query; build() calls it itself.
     void clear();
