@@ -2,7 +2,7 @@
 sp02/E0/scene	B_R_02.M_R_02_Veranda_01	cutout-by-texture-only	1
 sp02/E0/scene	B_R_04.M_R_04_Facade_01	cutout-by-texture-only	2
 sp02/E0/scene	B_R_05.M_R_05_Storefront_01	cutout-by-texture-only	3
-sp02/E0/scene	B_Vista.Water.M_VistaWater	EmissiveColor=unsupported MaterialExpressionPanner	1
+sp02/E0/scene	B_Vista.Water.M_VistaWater	still-picture	1
 sp02/E0/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_Godray_SP02_GrateShaft_01	runtime-view	1
 sp02/E0/scene	I_Light.LightMaterials.MI_Light_SKY	no-light emission=0 solid	1
 sp02/E0/scene	I_Light.LightMaterials.MI_Light_Stormdrains_door	no-light emission=0 solid	1
@@ -16,14 +16,14 @@ sp02/E0/scene	P_SP02.BSPMaterials.M_CanalFloor_01	averaged-slow-layer	4
 sp02/E0/scene	P_SP02.Canals_01.MI_CanalGate_02	averaged-second-UV	3
 sp02/E0/scene	P_SP02.Canals_01.M_CanalGate_01	averaged-second-UV	3
 sp02/E0/scene	P_SP02.Canals_01.M_StormDrainCanals_02	averaged-second-UV	1
-sp02/E0/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	OpacityMask=unsupported MaterialExpressionRotator DiffuseColor=unsupported MaterialExpressionRotator	1
-sp02/E0/scene	P_Waste.LitterSmall_01.M_LitterSmall_01_LODFade	runtime-view coverage=runtime-or-unbaked	3
+sp02/E0/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	still-picture	1
+sp02/E0/scene	P_Waste.LitterSmall_01.M_LitterSmall_01_LODFade	still-picture	2
 sp02/E0/scene	VH_PoliceVan_01.M_Tyre	cutout-by-texture-only	1
 sp02/E0/scene	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01	averaged-slow-layer	1
 sp02/E0/scene	i_StormDrain.BSPMaterials.M_DrainFloor_03	averaged-slow-layer	3
 sp02/E1/scene	B_R_04.M_R_04_Facade_01	cutout-by-texture-only	1
 sp02/E1/scene	B_R_05.M_R_05_Storefront_01	cutout-by-texture-only	3
-sp02/E1/scene	B_Vista.Water.M_VistaWater	EmissiveColor=unsupported MaterialExpressionPanner	1
+sp02/E1/scene	B_Vista.Water.M_VistaWater	still-picture	1
 sp02/E1/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_Godray_SP02_GrateShaft_01	runtime-view	1
 sp02/E1/scene	I_Light.LightMaterials.MI_Light_SKY	no-light emission=0 solid	1
 sp02/E1/scene	I_Light.LightMaterials.MI_Light_Stormdrains_door	no-light emission=0 solid	3
@@ -34,9 +34,8 @@ sp02/E1/scene	P_Generic.Fences.M_TestFence_01	averaged-slow-layer	3
 sp02/E1/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02	cutout-by-texture-only	4
 sp02/E1/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02_Pipes	cutout-by-texture-only	4
 sp02/E1/scene	P_SP02.BSPMaterials.M_CanalFloor_01	averaged-slow-layer	1
-sp02/E1/scene	P_SP02.StormDrainWater_01.M_WaterPlane_01	excluded-control-texture coverage=runtime-or-unbaked	1
-sp02/E1/scene	P_SP02.StormDrainWater_01.M_WaterPlane_01	runtime-view	1
-sp02/E1/scene	P_Waste.LitterSmall_01.M_LitterSmall_01_LODFade	runtime-view coverage=runtime-or-unbaked	7
+sp02/E1/scene	P_SP02.StormDrainWater_01.M_WaterPlane_01	still-picture	1
+sp02/E1/scene	P_Waste.LitterSmall_01.M_LitterSmall_01_LODFade	still-picture	4
 sp02/E1/scene	VH_Truckbase_02.M_Tyre	cutout-by-texture-only	1
 sp02/E1/scene	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01	averaged-slow-layer	1
 sp02/E1/scene	i_StormDrain.BSPMaterials.M_DrainFloor_01	averaged-slow-layer	1
@@ -47,7 +46,7 @@ sp02/E1/scene	i_StormDrain.StormDrainLip_01.M_StormDrainLipSquare_01	averaged-se
 sp02/E1/scene	i_StormDrain.StormDrainLip_01.M_StormDrainLipSquare_04	averaged-second-UV	1
 sp02/E10/scene	B_R_02.M_R_02_Veranda_01	cutout-by-texture-only	3
 sp02/E10/scene	B_R_06.M_R_06_Storefront_01	cutout-by-texture-only	4
-sp02/E10/scene	B_Vista.Water.M_VistaWater	EmissiveColor=unsupported MaterialExpressionPanner	1
+sp02/E10/scene	B_Vista.Water.M_VistaWater	still-picture	1
 sp02/E10/scene	G_PlazaTemplates.MI_PlazaFlowerBed_01_B	averaged-second-UV	1
 sp02/E10/scene	G_PlazaTemplates.MI_PlazaWallDetails_01_B	averaged-second-UV	1
 sp02/E10/scene	G_SP02.MI_RoadLines_01_B	averaged-second-UV	1
@@ -60,25 +59,24 @@ sp02/E10/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02_Pipes	cutout-by-text
 sp02/E10/scene	P_RooftopStructures.Materials.M_RooftopStructurePlug_01	cutout-by-texture-only	6
 sp02/E10/scene	P_SP02.InstanceMats.MI_ConcreteCeiling_01_Blue	averaged-slow-layer	2
 sp02/E10/scene	P_SP02.InstanceMats.MI_R_06_Storefront_01_Blue_SP02	cutout-by-texture-only	2
-sp02/E10/scene	P_Ventilation.ACRooftop_14.M_ACRooftop_14_Fan	DiffuseColor=unsupported MaterialExpressionRotator	2
-sp02/E10/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01	EmissiveColor=unsupported MaterialExpressionRotator	3
-sp02/E10/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	OpacityMask=unsupported MaterialExpressionRotator DiffuseColor=unsupported MaterialExpressionRotator	4
-sp02/E10/scene	P_Waste.LitterSmall_01.M_LitterSmall_01_LODFade	runtime-view coverage=runtime-or-unbaked	9
+sp02/E10/scene	P_Ventilation.ACRooftop_14.M_ACRooftop_14_Fan	cutout-by-texture-only	2
+sp02/E10/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01	still-picture	3
+sp02/E10/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	still-picture	4
+sp02/E10/scene	P_Waste.LitterSmall_01.M_LitterSmall_01_LODFade	still-picture	3
 sp02/E10/scene	RoadTemplates.MI_SidewalkEdge_01_B	cutout-by-texture-only	2
 sp02/E10/scene	RoadTemplates.M_TreeGrating_01	cutout-by-texture-only	1
 sp02/E10/scene	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01	averaged-slow-layer	2
 sp02/E2/scene	B_R_04.M_R_04_Facade_01	cutout-by-texture-only	1
 sp02/E2/scene	B_R_05.M_R_05_Storefront_01	cutout-by-texture-only	2
-sp02/E2/scene	B_Vista.Water.M_VistaWater	EmissiveColor=unsupported MaterialExpressionPanner	1
+sp02/E2/scene	B_Vista.Water.M_VistaWater	still-picture	1
 sp02/E2/scene	I_Light.LightMaterials.MI_Light_Stormdrains_door	no-light emission=0 solid	2
 sp02/E2/scene	M_Rooftops.MI_C_RooftopsStructure_01	averaged-slow-layer	1
 sp02/E2/scene	None	blend-not-compiled	1
 sp02/E2/scene	P_Generic.Fences.M_TestFence_01	averaged-slow-layer	3
 sp02/E2/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02	cutout-by-texture-only	4
 sp02/E2/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02_Pipes	cutout-by-texture-only	4
-sp02/E2/scene	P_SP02.StormDrainWater_01.M_WaterPlane_01	excluded-control-texture coverage=runtime-or-unbaked	1
-sp02/E2/scene	P_SP02.StormDrainWater_01.M_WaterPlane_01	runtime-view	1
-sp02/E2/scene	P_Waste.LitterSmall_01.M_LitterSmall_01_LODFade	runtime-view coverage=runtime-or-unbaked	4
+sp02/E2/scene	P_SP02.StormDrainWater_01.M_WaterPlane_01	still-picture	1
+sp02/E2/scene	P_Waste.LitterSmall_01.M_LitterSmall_01_LODFade	still-picture	2
 sp02/E2/scene	VH_Truckbase_02.M_Tyre	cutout-by-texture-only	1
 sp02/E2/scene	i_StormDrain.BSPMaterials.M_DrainFloor_01	averaged-slow-layer	1
 sp02/E2/scene	i_StormDrain.BSPMaterials.M_DrainFloor_03	averaged-slow-layer	1
@@ -86,22 +84,24 @@ sp02/E2/scene	i_StormDrain.BSPMaterials.M_DrainWall_01	averaged-slow-layer	2
 sp02/E2/scene	i_StormDrain.InstanceMats.M_DrainWall_01_GreenStripe	averaged-slow-layer	1
 sp02/E2/scene	i_StormDrain.StormDrainLip_01.M_StormDrainLipSquare_01	averaged-second-UV	1
 sp02/E2/scene	i_StormDrain.StormDrainLip_01.M_StormDrainLipSquare_04	averaged-second-UV	1
-sp02/E3/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_Godray_StormDrain_01_Blue	runtime-view coverage=runtime-or-unbaked	1
-sp02/E3/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_Sp02_Godray_Direct_01	runtime-view coverage=runtime-or-unbaked	1
+sp02/E3/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_Godray_StormDrain_01_Blue	still-picture	1
+sp02/E3/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_Sp02_Godray_Direct_01	still-picture	1
 sp02/E3/scene	I_Light.LightMaterials.MI_Light_Stormdrains_door	no-light emission=0 solid	2
 sp02/E3/scene	None	blend-not-compiled	1
 sp02/E3/scene	P_SP02.InstanceMats.MI_Light_SKY_Rob	no-light emission=0 solid	1
 sp02/E3/scene	P_SP02.StormDrainWater_01.MD_WaterFoam_01	still-picture	1
-sp02/E3/scene	P_SP02.StormDrainWater_01.M_Splashes	runtime-view	2
-sp02/E3/scene	P_SP02.StormDrainWater_01.M_StormDrainSlcWater_01	runtime-view	1
-sp02/E3/scene	P_SP02.StormDrainWater_01.M_StormDrainSlcWater_01b_Blue	runtime-view	1
-sp02/E3/scene	P_SP02.StormDrainWater_01.M_StormDrainSlcWater_01b_DarkBlue	runtime-view	1
-sp02/E3/scene	P_SP02.StormDrainWater_01.M_StormDrainWater_01	Opacity=unsupported MaterialExpressionPanner EmissiveColor=unsupported MaterialExpressionPanner	1
-sp02/E3/scene	P_SP02.StormDrainWater_01.M_WaterChute_01	DiffuseColor=unsupported MaterialExpressionPanner	1
-sp02/E3/scene	P_SP02.StormDrainWater_01.M_WaterPlane_01	excluded-control-texture coverage=runtime-or-unbaked	1
-sp02/E3/scene	P_SP02.StormDrainWater_01.M_WaterPlane_01	runtime-view	1
-sp02/E3/scene	P_SP02.StormDrainWater_01.M_WaterPlane_02_BLUE	excluded-control-texture coverage=runtime-or-unbaked	1
-sp02/E3/scene	P_SP02.StormDrainWater_01.M_WaterPlane_02_BLUE	runtime-view	1
+sp02/E3/scene	P_SP02.StormDrainWater_01.M_Splashes	still-picture	2
+sp02/E3/scene	P_SP02.StormDrainWater_01.M_StormDrainSlcWater_01	averaged-slow-layer	1
+sp02/E3/scene	P_SP02.StormDrainWater_01.M_StormDrainSlcWater_01	still-picture	1
+sp02/E3/scene	P_SP02.StormDrainWater_01.M_StormDrainSlcWater_01b_Blue	averaged-slow-layer	1
+sp02/E3/scene	P_SP02.StormDrainWater_01.M_StormDrainSlcWater_01b_Blue	still-picture	1
+sp02/E3/scene	P_SP02.StormDrainWater_01.M_StormDrainSlcWater_01b_DarkBlue	averaged-slow-layer	1
+sp02/E3/scene	P_SP02.StormDrainWater_01.M_StormDrainSlcWater_01b_DarkBlue	still-picture	1
+sp02/E3/scene	P_SP02.StormDrainWater_01.M_StormDrainWater_01	averaged-sheets-of-one-chart	1
+sp02/E3/scene	P_SP02.StormDrainWater_01.M_StormDrainWater_01	still-picture	1
+sp02/E3/scene	P_SP02.StormDrainWater_01.M_WaterChute_01	still-picture	1
+sp02/E3/scene	P_SP02.StormDrainWater_01.M_WaterPlane_01	still-picture	1
+sp02/E3/scene	P_SP02.StormDrainWater_01.M_WaterPlane_02_BLUE	still-picture	1
 sp02/E3/scene	i_StormDrain.BSPMaterials.M_DrainFloor_01	averaged-slow-layer	3
 sp02/E3/scene	i_StormDrain.BSPMaterials.M_DrainWall_01	averaged-slow-layer	4
 sp02/E3/scene	i_StormDrain.InstanceMats.M_DrainWall_01_GreenStripe	averaged-slow-layer	3
@@ -109,20 +109,23 @@ sp02/E3/scene	i_StormDrain.StormDrainLights_01.M_StormDrainLight_01	runtime-view
 sp02/E3/scene	i_StormDrain.StormDrainLights_01.M_StormDrainLight_02	averaged-second-UV	1
 sp02/E3/scene	i_StormDrain.StormDrainLights_01.M_StormDrainLight_03	runtime-view	1
 sp02/E3/scene	i_StormDrain.StormDrainWall_01.M_StormDrainWall_01a	averaged-second-UV	1
-sp02/E4/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_Godray_StormDrain_01_Blue	runtime-view coverage=runtime-or-unbaked	1
-sp02/E4/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_Sp02_Godray_Direct_01	runtime-view coverage=runtime-or-unbaked	1
+sp02/E4/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_Godray_StormDrain_01_Blue	still-picture	1
+sp02/E4/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_Sp02_Godray_Direct_01	still-picture	1
 sp02/E4/scene	I_Light.LightMaterials.MI_Light_Stormdrains_door	no-light emission=0 solid	1
 sp02/E4/scene	None	blend-not-compiled	1
 sp02/E4/scene	P_SP02.InstanceMats.MI_Light_SKY_Rob	no-light emission=0 solid	1
 sp02/E4/scene	P_SP02.StormDrainWater_01.MD_WaterFoam_01	still-picture	1
-sp02/E4/scene	P_SP02.StormDrainWater_01.M_Splashes	runtime-view	2
-sp02/E4/scene	P_SP02.StormDrainWater_01.M_StormDrainSlcWater_01	runtime-view	1
-sp02/E4/scene	P_SP02.StormDrainWater_01.M_StormDrainSlcWater_01b_Blue	runtime-view	1
-sp02/E4/scene	P_SP02.StormDrainWater_01.M_StormDrainSlcWater_01b_DarkBlue	runtime-view	1
-sp02/E4/scene	P_SP02.StormDrainWater_01.M_StormDrainWater_01	Opacity=unsupported MaterialExpressionPanner EmissiveColor=unsupported MaterialExpressionPanner	1
-sp02/E4/scene	P_SP02.StormDrainWater_01.M_WaterChute_01	DiffuseColor=unsupported MaterialExpressionPanner	1
-sp02/E4/scene	P_SP02.StormDrainWater_01.M_WaterPlane_02_BLUE	excluded-control-texture coverage=runtime-or-unbaked	1
-sp02/E4/scene	P_SP02.StormDrainWater_01.M_WaterPlane_02_BLUE	runtime-view	1
+sp02/E4/scene	P_SP02.StormDrainWater_01.M_Splashes	still-picture	2
+sp02/E4/scene	P_SP02.StormDrainWater_01.M_StormDrainSlcWater_01	averaged-slow-layer	1
+sp02/E4/scene	P_SP02.StormDrainWater_01.M_StormDrainSlcWater_01	still-picture	1
+sp02/E4/scene	P_SP02.StormDrainWater_01.M_StormDrainSlcWater_01b_Blue	averaged-slow-layer	1
+sp02/E4/scene	P_SP02.StormDrainWater_01.M_StormDrainSlcWater_01b_Blue	still-picture	1
+sp02/E4/scene	P_SP02.StormDrainWater_01.M_StormDrainSlcWater_01b_DarkBlue	averaged-slow-layer	1
+sp02/E4/scene	P_SP02.StormDrainWater_01.M_StormDrainSlcWater_01b_DarkBlue	still-picture	1
+sp02/E4/scene	P_SP02.StormDrainWater_01.M_StormDrainWater_01	averaged-sheets-of-one-chart	1
+sp02/E4/scene	P_SP02.StormDrainWater_01.M_StormDrainWater_01	still-picture	1
+sp02/E4/scene	P_SP02.StormDrainWater_01.M_WaterChute_01	still-picture	1
+sp02/E4/scene	P_SP02.StormDrainWater_01.M_WaterPlane_02_BLUE	still-picture	1
 sp02/E4/scene	i_StormDrain.BSPMaterials.M_DrainFloor_01	averaged-slow-layer	2
 sp02/E4/scene	i_StormDrain.BSPMaterials.M_DrainWall_01	averaged-slow-layer	3
 sp02/E4/scene	i_StormDrain.InstanceMats.M_DrainWall_01_GreenStripe	averaged-slow-layer	2
@@ -131,8 +134,8 @@ sp02/E4/scene	i_StormDrain.StormDrainLights_01.M_StormDrainLight_02	averaged-sec
 sp02/E4/scene	i_StormDrain.StormDrainLights_01.M_StormDrainLight_03	runtime-view	1
 sp02/E4/scene	i_StormDrain.StormDrainWall_01.M_StormDrainWall_01a	averaged-second-UV	1
 sp02/E5/scene	B_R_06.M_R_06_Storefront_01	cutout-by-texture-only	2
-sp02/E5/scene	B_Vista.Water.M_VistaWater	EmissiveColor=unsupported MaterialExpressionPanner	1
-sp02/E5/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_Sp02_Godray_Direct_01	runtime-view coverage=runtime-or-unbaked	1
+sp02/E5/scene	B_Vista.Water.M_VistaWater	still-picture	1
+sp02/E5/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_Sp02_Godray_Direct_01	still-picture	1
 sp02/E5/scene	I_Light.LightMaterials.MI_Light_SKY	no-light emission=0 solid	1
 sp02/E5/scene	I_Light.LightMaterials.MI_Light_Stormdrains_door	no-light emission=0 solid	2
 sp02/E5/scene	M_Rooftops.MI_C_RooftopsStructure_01	averaged-slow-layer	2
@@ -144,20 +147,24 @@ sp02/E5/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02_Pipes	cutout-by-textu
 sp02/E5/scene	P_RooftopStructures.Materials.M_RooftopStructurePlug_01	cutout-by-texture-only	1
 sp02/E5/scene	P_SP02.InstanceMats.MI_R_06_Storefront_01_Blue_SP02	cutout-by-texture-only	1
 sp02/E5/scene	P_SP02.StormDrainWater_01.MD_WaterFoam_01	still-picture	1
-sp02/E5/scene	P_SP02.StormDrainWater_01.MI_StormDrainWater_01_Dark	Opacity=unsupported MaterialExpressionPanner EmissiveColor=unsupported MaterialExpressionPanner	1
-sp02/E5/scene	P_SP02.StormDrainWater_01.MI_StormDrainWater_01_Switchable	Opacity=unsupported MaterialExpressionPanner EmissiveColor=unsupported MaterialExpressionPanner	1
-sp02/E5/scene	P_SP02.StormDrainWater_01.M_Splashes	runtime-view	2
-sp02/E5/scene	P_SP02.StormDrainWater_01.M_StormDrainSlcWater_01	runtime-view	1
-sp02/E5/scene	P_SP02.StormDrainWater_01.M_StormDrainSlcWater_01b_Blue	runtime-view	1
-sp02/E5/scene	P_SP02.StormDrainWater_01.M_StormDrainSlcWater_01b_DarkBlue	runtime-view	1
-sp02/E5/scene	P_SP02.StormDrainWater_01.M_StormDrainWater_01	Opacity=unsupported MaterialExpressionPanner EmissiveColor=unsupported MaterialExpressionPanner	2
-sp02/E5/scene	P_SP02.StormDrainWater_01.M_WaterChute_01	DiffuseColor=unsupported MaterialExpressionPanner	1
-sp02/E5/scene	P_SP02.StormDrainWater_01.M_WaterPlane_01	excluded-control-texture coverage=runtime-or-unbaked	1
-sp02/E5/scene	P_SP02.StormDrainWater_01.M_WaterPlane_01	runtime-view	1
-sp02/E5/scene	P_SP02.StormDrainWater_01.M_WaterPlane_02_BLUE	excluded-control-texture coverage=runtime-or-unbaked	1
-sp02/E5/scene	P_SP02.StormDrainWater_01.M_WaterPlane_02_BLUE	runtime-view	1
-sp02/E5/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	OpacityMask=unsupported MaterialExpressionRotator DiffuseColor=unsupported MaterialExpressionRotator	3
-sp02/E5/scene	P_Waste.LitterSmall_01.M_LitterSmall_01_LODFade	runtime-view coverage=runtime-or-unbaked	2
+sp02/E5/scene	P_SP02.StormDrainWater_01.MI_StormDrainWater_01_Dark	averaged-sheets-of-one-chart	1
+sp02/E5/scene	P_SP02.StormDrainWater_01.MI_StormDrainWater_01_Dark	still-picture	1
+sp02/E5/scene	P_SP02.StormDrainWater_01.MI_StormDrainWater_01_Switchable	averaged-sheets-of-one-chart	1
+sp02/E5/scene	P_SP02.StormDrainWater_01.MI_StormDrainWater_01_Switchable	still-picture	1
+sp02/E5/scene	P_SP02.StormDrainWater_01.M_Splashes	still-picture	2
+sp02/E5/scene	P_SP02.StormDrainWater_01.M_StormDrainSlcWater_01	averaged-slow-layer	1
+sp02/E5/scene	P_SP02.StormDrainWater_01.M_StormDrainSlcWater_01	still-picture	1
+sp02/E5/scene	P_SP02.StormDrainWater_01.M_StormDrainSlcWater_01b_Blue	averaged-slow-layer	1
+sp02/E5/scene	P_SP02.StormDrainWater_01.M_StormDrainSlcWater_01b_Blue	still-picture	1
+sp02/E5/scene	P_SP02.StormDrainWater_01.M_StormDrainSlcWater_01b_DarkBlue	averaged-slow-layer	1
+sp02/E5/scene	P_SP02.StormDrainWater_01.M_StormDrainSlcWater_01b_DarkBlue	still-picture	1
+sp02/E5/scene	P_SP02.StormDrainWater_01.M_StormDrainWater_01	averaged-sheets-of-one-chart	2
+sp02/E5/scene	P_SP02.StormDrainWater_01.M_StormDrainWater_01	still-picture	2
+sp02/E5/scene	P_SP02.StormDrainWater_01.M_WaterChute_01	still-picture	1
+sp02/E5/scene	P_SP02.StormDrainWater_01.M_WaterPlane_01	still-picture	1
+sp02/E5/scene	P_SP02.StormDrainWater_01.M_WaterPlane_02_BLUE	still-picture	1
+sp02/E5/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	still-picture	3
+sp02/E5/scene	P_Waste.LitterSmall_01.M_LitterSmall_01_LODFade	still-picture	1
 sp02/E5/scene	VH_Truckbase_02.M_Tyre	cutout-by-texture-only	2
 sp02/E5/scene	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01	averaged-slow-layer	2
 sp02/E5/scene	i_StormDrain.BSPMaterials.M_DrainFloor_01	averaged-slow-layer	1
@@ -167,8 +174,8 @@ sp02/E5/scene	i_StormDrain.InstanceMats.M_DrainWall_01_GreenStripe	averaged-slow
 sp02/E5/scene	i_StormDrain.StormDrainLip_01.M_StormDrainLipSquare_01	averaged-second-UV	1
 sp02/E5/scene	i_StormDrain.StormDrainLip_01.M_StormDrainLipSquare_04	averaged-second-UV	1
 sp02/E6/scene	B_R_06.M_R_06_Storefront_01	cutout-by-texture-only	2
-sp02/E6/scene	B_Vista.Water.M_VistaWater	EmissiveColor=unsupported MaterialExpressionPanner	1
-sp02/E6/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_Sp02_Godray_Direct_01	runtime-view coverage=runtime-or-unbaked	1
+sp02/E6/scene	B_Vista.Water.M_VistaWater	still-picture	1
+sp02/E6/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_Sp02_Godray_Direct_01	still-picture	1
 sp02/E6/scene	I_Light.LightMaterials.MI_Light_SKY	no-light emission=0 solid	1
 sp02/E6/scene	I_Light.LightMaterials.MI_Light_Stormdrains_door	no-light emission=0 solid	2
 sp02/E6/scene	M_Rooftops.MI_C_RooftopsStructure_01	averaged-slow-layer	2
@@ -179,22 +186,24 @@ sp02/E6/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02	cutout-by-texture-onl
 sp02/E6/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02_Pipes	cutout-by-texture-only	2
 sp02/E6/scene	P_RooftopStructures.Materials.M_RooftopStructurePlug_01	cutout-by-texture-only	1
 sp02/E6/scene	P_SP02.InstanceMats.MI_R_06_Storefront_01_Blue_SP02	cutout-by-texture-only	1
-sp02/E6/scene	P_SP02.StormDrainWater_01.MI_StormDrainWater_01_Dark	Opacity=unsupported MaterialExpressionPanner EmissiveColor=unsupported MaterialExpressionPanner	1
-sp02/E6/scene	P_SP02.StormDrainWater_01.MI_StormDrainWater_01_Switchable	Opacity=unsupported MaterialExpressionPanner EmissiveColor=unsupported MaterialExpressionPanner	1
-sp02/E6/scene	P_SP02.StormDrainWater_01.M_Splashes	runtime-view	1
-sp02/E6/scene	P_SP02.StormDrainWater_01.M_StormDrainWater_01	Opacity=unsupported MaterialExpressionPanner EmissiveColor=unsupported MaterialExpressionPanner	2
-sp02/E6/scene	P_SP02.StormDrainWater_01.M_WaterPlane_01	excluded-control-texture coverage=runtime-or-unbaked	1
-sp02/E6/scene	P_SP02.StormDrainWater_01.M_WaterPlane_01	runtime-view	1
-sp02/E6/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	OpacityMask=unsupported MaterialExpressionRotator DiffuseColor=unsupported MaterialExpressionRotator	3
-sp02/E6/scene	P_Waste.LitterSmall_01.M_LitterSmall_01_LODFade	runtime-view coverage=runtime-or-unbaked	2
+sp02/E6/scene	P_SP02.StormDrainWater_01.MI_StormDrainWater_01_Dark	averaged-sheets-of-one-chart	1
+sp02/E6/scene	P_SP02.StormDrainWater_01.MI_StormDrainWater_01_Dark	still-picture	1
+sp02/E6/scene	P_SP02.StormDrainWater_01.MI_StormDrainWater_01_Switchable	averaged-sheets-of-one-chart	1
+sp02/E6/scene	P_SP02.StormDrainWater_01.MI_StormDrainWater_01_Switchable	still-picture	1
+sp02/E6/scene	P_SP02.StormDrainWater_01.M_Splashes	still-picture	1
+sp02/E6/scene	P_SP02.StormDrainWater_01.M_StormDrainWater_01	averaged-sheets-of-one-chart	2
+sp02/E6/scene	P_SP02.StormDrainWater_01.M_StormDrainWater_01	still-picture	2
+sp02/E6/scene	P_SP02.StormDrainWater_01.M_WaterPlane_01	still-picture	1
+sp02/E6/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	still-picture	3
+sp02/E6/scene	P_Waste.LitterSmall_01.M_LitterSmall_01_LODFade	still-picture	1
 sp02/E6/scene	VH_Truckbase_02.M_Tyre	cutout-by-texture-only	2
 sp02/E6/scene	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01	averaged-slow-layer	1
 sp02/E6/scene	i_StormDrain.BSPMaterials.M_DrainFloor_03	averaged-slow-layer	1
 sp02/E6/scene	i_StormDrain.StormDrainLip_01.M_StormDrainLipSquare_01	averaged-second-UV	1
 sp02/E6/scene	i_StormDrain.StormDrainLip_01.M_StormDrainLipSquare_04	averaged-second-UV	1
 sp02/E7/scene	B_R_06.M_R_06_Storefront_01	cutout-by-texture-only	2
-sp02/E7/scene	B_Vista.Water.M_VistaWater	EmissiveColor=unsupported MaterialExpressionPanner	1
-sp02/E7/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_Sp02_Godray_Direct_01	runtime-view coverage=runtime-or-unbaked	1
+sp02/E7/scene	B_Vista.Water.M_VistaWater	still-picture	1
+sp02/E7/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_Sp02_Godray_Direct_01	still-picture	1
 sp02/E7/scene	I_Light.LightMaterials.MI_Light_SKY	no-light emission=0 solid	1
 sp02/E7/scene	I_Light.LightMaterials.MI_Light_Stormdrains_door	no-light emission=0 solid	1
 sp02/E7/scene	M_Rooftops.MI_C_RooftopsStructure_01	averaged-slow-layer	2
@@ -205,14 +214,16 @@ sp02/E7/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02	cutout-by-texture-onl
 sp02/E7/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02_Pipes	cutout-by-texture-only	2
 sp02/E7/scene	P_RooftopStructures.Materials.M_RooftopStructurePlug_01	cutout-by-texture-only	1
 sp02/E7/scene	P_SP02.InstanceMats.MI_R_06_Storefront_01_Blue_SP02	cutout-by-texture-only	1
-sp02/E7/scene	P_SP02.StormDrainWater_01.MI_StormDrainWater_01_Dark	Opacity=unsupported MaterialExpressionPanner EmissiveColor=unsupported MaterialExpressionPanner	1
-sp02/E7/scene	P_SP02.StormDrainWater_01.MI_StormDrainWater_01_Switchable	Opacity=unsupported MaterialExpressionPanner EmissiveColor=unsupported MaterialExpressionPanner	1
-sp02/E7/scene	P_SP02.StormDrainWater_01.M_Splashes	runtime-view	1
-sp02/E7/scene	P_SP02.StormDrainWater_01.M_StormDrainWater_01	Opacity=unsupported MaterialExpressionPanner EmissiveColor=unsupported MaterialExpressionPanner	2
-sp02/E7/scene	P_SP02.StormDrainWater_01.M_WaterPlane_01	excluded-control-texture coverage=runtime-or-unbaked	1
-sp02/E7/scene	P_SP02.StormDrainWater_01.M_WaterPlane_01	runtime-view	1
-sp02/E7/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	OpacityMask=unsupported MaterialExpressionRotator DiffuseColor=unsupported MaterialExpressionRotator	3
-sp02/E7/scene	P_Waste.LitterSmall_01.M_LitterSmall_01_LODFade	runtime-view coverage=runtime-or-unbaked	2
+sp02/E7/scene	P_SP02.StormDrainWater_01.MI_StormDrainWater_01_Dark	averaged-sheets-of-one-chart	1
+sp02/E7/scene	P_SP02.StormDrainWater_01.MI_StormDrainWater_01_Dark	still-picture	1
+sp02/E7/scene	P_SP02.StormDrainWater_01.MI_StormDrainWater_01_Switchable	averaged-sheets-of-one-chart	1
+sp02/E7/scene	P_SP02.StormDrainWater_01.MI_StormDrainWater_01_Switchable	still-picture	1
+sp02/E7/scene	P_SP02.StormDrainWater_01.M_Splashes	still-picture	1
+sp02/E7/scene	P_SP02.StormDrainWater_01.M_StormDrainWater_01	averaged-sheets-of-one-chart	2
+sp02/E7/scene	P_SP02.StormDrainWater_01.M_StormDrainWater_01	still-picture	2
+sp02/E7/scene	P_SP02.StormDrainWater_01.M_WaterPlane_01	still-picture	1
+sp02/E7/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	still-picture	3
+sp02/E7/scene	P_Waste.LitterSmall_01.M_LitterSmall_01_LODFade	still-picture	1
 sp02/E7/scene	VH_Truckbase_02.M_Tyre	cutout-by-texture-only	2
 sp02/E7/scene	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01	averaged-slow-layer	1
 sp02/E7/scene	i_StormDrain.BSPMaterials.M_DrainFloor_03	averaged-slow-layer	1
@@ -222,7 +233,7 @@ sp02/E8/scene	B_R_02.M_R_02_Veranda_01	cutout-by-texture-only	5
 sp02/E8/scene	B_R_04.M_R_04_Facade_01	cutout-by-texture-only	1
 sp02/E8/scene	B_R_05.M_R_05_Storefront_01	cutout-by-texture-only	1
 sp02/E8/scene	B_R_06.M_R_06_Storefront_01	cutout-by-texture-only	5
-sp02/E8/scene	B_Vista.Water.M_VistaWater	EmissiveColor=unsupported MaterialExpressionPanner	1
+sp02/E8/scene	B_Vista.Water.M_VistaWater	still-picture	1
 sp02/E8/scene	G_PlazaTemplates.MI_PlazaFlowerBed_01_B	averaged-second-UV	1
 sp02/E8/scene	G_PlazaTemplates.MI_PlazaGroundTilesStairs_01_B	averaged-second-UV	2
 sp02/E8/scene	G_PlazaTemplates.MI_PlazaGroundTiles_01_B	averaged-second-UV	1
@@ -241,21 +252,21 @@ sp02/E8/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02_Pipes	cutout-by-textu
 sp02/E8/scene	P_RooftopStructures.Materials.M_RooftopStructurePlug_01	cutout-by-texture-only	10
 sp02/E8/scene	P_SP02.InstanceMats.MI_ConcreteCeiling_01_Blue	averaged-slow-layer	2
 sp02/E8/scene	P_SP02.InstanceMats.MI_R_06_Storefront_01_Blue_SP02	cutout-by-texture-only	2
-sp02/E8/scene	P_Ventilation.ACRooftop_14.M_ACRooftop_14_Fan	DiffuseColor=unsupported MaterialExpressionRotator	1
-sp02/E8/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01	EmissiveColor=unsupported MaterialExpressionRotator	5
-sp02/E8/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	OpacityMask=unsupported MaterialExpressionRotator DiffuseColor=unsupported MaterialExpressionRotator	8
-sp02/E8/scene	P_Waste.LitterSmall_01.M_LitterSmall_01_LODFade	runtime-view coverage=runtime-or-unbaked	13
+sp02/E8/scene	P_Ventilation.ACRooftop_14.M_ACRooftop_14_Fan	cutout-by-texture-only	1
+sp02/E8/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01	still-picture	5
+sp02/E8/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	still-picture	8
+sp02/E8/scene	P_Waste.LitterSmall_01.M_LitterSmall_01_LODFade	still-picture	5
 sp02/E8/scene	RoadTemplates.MI_BlindLines_01_B	averaged-second-UV	1
 sp02/E8/scene	RoadTemplates.MI_SidewalkEdge_01_B	cutout-by-texture-only	4
 sp02/E8/scene	RoadTemplates.MI_Sidewalk_01_B	averaged-second-UV	1
 sp02/E8/scene	RoadTemplates.M_SidewalkEdge_01	cutout-by-texture-only	1
 sp02/E8/scene	RoadTemplates.M_TreeGrating_01	cutout-by-texture-only	1
-sp02/E8/scene	VH_Helicopter_01.M_Helicopter_RotorBlur	Opacity=unsupported MaterialExpressionRotator EmissiveColor=unsupported MaterialExpressionRotator	1
-sp02/E8/scene	VH_Helicopter_01.M_Helicopter_RotorBlur_2	Opacity=unsupported MaterialExpressionPanner	1
+sp02/E8/scene	VH_Helicopter_01.M_Helicopter_RotorBlur	still-picture	1
+sp02/E8/scene	VH_Helicopter_01.M_Helicopter_RotorBlur_2	still-picture	1
 sp02/E8/scene	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01	averaged-slow-layer	3
 sp02/E9/scene	B_R_02.M_R_02_Veranda_01	cutout-by-texture-only	3
 sp02/E9/scene	B_R_06.M_R_06_Storefront_01	cutout-by-texture-only	4
-sp02/E9/scene	B_Vista.Water.M_VistaWater	EmissiveColor=unsupported MaterialExpressionPanner	1
+sp02/E9/scene	B_Vista.Water.M_VistaWater	still-picture	1
 sp02/E9/scene	G_PlazaTemplates.MI_PlazaFlowerBed_01_B	averaged-second-UV	1
 sp02/E9/scene	G_PlazaTemplates.MI_PlazaWallDetails_01_B	averaged-second-UV	1
 sp02/E9/scene	G_SP02.MI_RoadLines_01_B	averaged-second-UV	1
@@ -268,10 +279,10 @@ sp02/E9/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02_Pipes	cutout-by-textu
 sp02/E9/scene	P_RooftopStructures.Materials.M_RooftopStructurePlug_01	cutout-by-texture-only	7
 sp02/E9/scene	P_SP02.InstanceMats.MI_ConcreteCeiling_01_Blue	averaged-slow-layer	2
 sp02/E9/scene	P_SP02.InstanceMats.MI_R_06_Storefront_01_Blue_SP02	cutout-by-texture-only	2
-sp02/E9/scene	P_Ventilation.ACRooftop_14.M_ACRooftop_14_Fan	DiffuseColor=unsupported MaterialExpressionRotator	2
-sp02/E9/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01	EmissiveColor=unsupported MaterialExpressionRotator	3
-sp02/E9/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	OpacityMask=unsupported MaterialExpressionRotator DiffuseColor=unsupported MaterialExpressionRotator	4
-sp02/E9/scene	P_Waste.LitterSmall_01.M_LitterSmall_01_LODFade	runtime-view coverage=runtime-or-unbaked	9
+sp02/E9/scene	P_Ventilation.ACRooftop_14.M_ACRooftop_14_Fan	cutout-by-texture-only	2
+sp02/E9/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01	still-picture	3
+sp02/E9/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	still-picture	4
+sp02/E9/scene	P_Waste.LitterSmall_01.M_LitterSmall_01_LODFade	still-picture	3
 sp02/E9/scene	RoadTemplates.MI_SidewalkEdge_01_B	cutout-by-texture-only	2
 sp02/E9/scene	RoadTemplates.M_TreeGrating_01	cutout-by-texture-only	1
 sp02/E9/scene	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01	averaged-slow-layer	2
