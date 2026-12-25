@@ -41,7 +41,7 @@ Beside the PC program. In the bench a made-up contact is a mesh on half of the i
 | --- | --- | --- | --- | --- |
 | `link_jumpintograb` | hang of a policeman's link | 4,000 | 1 unit off on 1,481 | same within .001 |
 | `link_wallrun` | wall run of a policeman's link | 4,000 | 1 unit off on 1,478 | same within .001 |
-| `bot_vault_place` | place before a vault | 4,000 | differs on 1,032 | same within .04 |
+| `bot_vault_place_at_a_wall` (`bot_vault_place` in the lane) | place before a vault | 4,000 | differs on 1,032 | same within .04 |
 | `helicopter_tick` | dust under the rotor | 13,071 | differs on 2,572 | same within .001 |
 | `fall_after`, `soft_landing` | Faith near the ground, the soft landing | 4,000 each | same | same |
 | `reached`, `reached_pawn`, `reached_node`, `reach_pawn`, `reach_node` | floor under a goal, start of a way | 3,000 to 4,000 | same | same |
