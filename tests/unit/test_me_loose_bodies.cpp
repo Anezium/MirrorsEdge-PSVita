@@ -301,9 +301,8 @@ TEST(me_loose_prop_a_factory_throws_a_rat) {
     CHECK(lies.z > start.z - 75 && lies.z < start.z);
 }
 
-// 0x00ee1ea0. The barrel of the subway bursts: the factories make its two halves, and only then the level takes the whole one away.
-// Without the halves the whole barrel stays up and in the way.
-TEST(me_loose_prop_a_burst_barrel_leaves_the_way_free) {
+// 0x00ee1ea0. A cover plate of the subway that was hit: the level takes the hanging one away and a factory makes the one that falls.
+TEST(me_loose_prop_a_broken_plate_falls) {
     if (!has("Subway_Train_Spt")) return;
     Loose game("Subway_Train_Spt");
     auto& w = game.w;
@@ -314,35 +313,31 @@ TEST(me_loose_prop_a_burst_barrel_leaves_the_way_free) {
             if (o && o->package && o->package->name() == "Subway_Train_Spt" && o->export_index + 1 == number) return o;
         return static_cast<Object*>(nullptr);
     };
-    Object *burst = node(6486), *whole = w.get_object(node(6828), "ObjValue"), *other = w.get_object(node(6836), "ObjValue");
-    CHECK(burst && whole && other);
-    if (!burst || !whole || !other) return;
-    const Vec3 stood = w.get_vec(whole, "Location");
-    std::printf("    %s and %s at %.0f %.0f %.0f\n", whole->path().c_str(), other->path().c_str(), double(stood.x), double(stood.y), double(stood.z));
-    CHECK(!w.get_bool(whole, "bHidden") && w.get_bool(whole, "bBlockActors"));
-    game.floor({stood.x, stood.y, stood.z - 20});
-    CHECK(w.kismet()->activate_input(burst, 0));
+    Object *take_away = node(6335), *hangs = node(2490), *place = node(2702), *factory = node(2);
+    CHECK(take_away && hangs && place && factory);
+    if (!take_away || !hangs || !place || !factory) return;
+    const auto* kind = w.linker().find_class("Engine.KActorSpawnable");
+    const auto plate = [&] {
+        size_t cursor = 0;
+        return w.next_actor_of_class(kind, &cursor);
+    };
+    const Vec3 at = w.get_vec(place, "Location");
+    game.floor({at.x, at.y, at.z - 300});
+    CHECK(!plate() && w.is_live(hangs));
+    CHECK(w.kismet()->activate_input(take_away, 0));
     for (int i = 0; i < 8; ++i) w.kismet()->tick(kTick);
-    Object* halves[] = {w.get_object(node(6829), "ObjValue"), w.get_object(node(6830), "ObjValue")};
-    CHECK(halves[0] && halves[1] && halves[0] != halves[1]);
-    CHECK(w.get_bool(whole, "bHidden") && !w.get_bool(whole, "bBlockActors") && !w.get_bool(whole, "bCollideActors"));
-    CHECK(w.get_bool(other, "bHidden") && !w.get_bool(other, "bBlockActors"));
-    if (!halves[0] || !halves[1]) return;
-    for (int i = 0; i < 2; ++i) {
-        auto* factory = node(5 - i);
-        CHECK(w.get_object(game.part(halves[i]), "StaticMesh") == w.get_object(factory, "StaticMesh"));
-        CHECK(halves[i]->cls->path() == "Engine.KActorSpawnable");
-        CHECK(w.get_bool(halves[i], "bBlockActors"));
-    }
-    CHECK_EQ(game.bodies.awake(), size_t(2));
-    const float high = w.get_vec(halves[0], "Location").z;
-    for (int i = 0; i < 20; ++i) {
-        w.kismet()->tick(kTick);
-        game.bodies.step(w, kTick);
-    }
-    std::printf("    a half fell from %.1f to %.1f\n", double(high), double(w.get_vec(halves[0], "Location").z));
-    CHECK(w.get_vec(halves[0], "Location").z < high);
-    for (auto* half : halves) CHECK(!w.get_bool(half, "bBlockActors"));  // 0.5 s later the level lets her through
+    auto* made = plate();
+    CHECK(made && !w.is_live(hangs));
+    if (!made) return;
+    CHECK(w.get_object(game.part(made), "StaticMesh") == w.get_object(factory, "StaticMesh") && w.get_object(factory, "StaticMesh"));
+    CHECK_NEAR(w.get_vec(made, "DrawScale3D").z, 1.4f, 1e-6f);
+    CHECK_NEAR(w.get_vec(made, "Location").z, at.z, 1.f);
+    CHECK_EQ(game.bodies.awake(), size_t(1));  // bStartAwake, without any speed
+    int ticks = 0;
+    for (; ticks < 600 && game.bodies.awake(); ++ticks) game.bodies.step(w, kTick);
+    const Vec3 lies = w.get_vec(made, "Location");
+    std::printf("    a plate fell from %.1f to %.1f and rests after %d ticks\n", double(at.z), double(lies.z), ticks);
+    CHECK(ticks < 600 && lies.z < at.z - 100 && lies.z > at.z - 330);
 }
 
 // The speed of a factory is that of its place when it says so, and a constant spin comes with it.
