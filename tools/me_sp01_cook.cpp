@@ -1041,14 +1041,22 @@ struct Cook {
             prog->second = graph::Compiler(obj,settings).compile(info.blend);
         }
         const bool multiplies = decals.drawing && info.blend == MaterialBlend::Modulate;
-        const bool still = multiplies && !prog->second.complete();
+        bool still = !special && obj && !prog->second.complete();
         if (still && !still_programs.count(obj)) {
-            // A decal is one stored picture, so one that slides over its wall (foam on water) stands where it begins.
+            // A surface is one stored picture, so one that slides or turns over its mesh (water, foam, a fan) stands where it
+            // begins. Without this a waterfall is a grey wall.
             graph::Settings settings;
             settings.still = true;
             settings.sky = sky;
+            if (!multiplies) {
+                settings.keep_dark = settable->count(obj) != 0;
+                settings.mirror = sky_light;
+                settings.film = [](Object* t) { return screens.find(t) != nullptr; };
+                if (highlights) settings.load = [this](Object* tex) { return source(tex,64); };
+            }
             still_programs.emplace(obj, graph::Compiler(obj, settings).compile(info.blend));
         }
+        still = still && (multiplies || still_programs.at(obj).complete());
         const auto& p = still ? still_programs.at(obj) : prog->second;
         const unsigned used = graph::streams(p,mesh ? mesh->num_tex_coords : 2);
         const bool mixed = (used & graph::vertex_input) || (used & (used-1)) != 0;
@@ -1116,14 +1124,15 @@ struct Cook {
             const bool additive = info.blend == MaterialBlend::Additive;
             if (additive && !special && obj) {
                 auto [known, unseen] = beams.try_emplace(obj);
-                if (unseen) known->second = beam::match(p);
+                if (unseen) known->second = beam::match(prog->second);
                 compiled = known->second ? lower_beam(*known->second,info,p,mesh,first,count,mat,rule)
-                         : lower_waves(info,p,mat,rule) ||
+                         : lower_waves(info,prog->second,mat,rule) ||
                                            lower_added(info,p,mesh,first,count,mat,rule);
             } else if (!special && info.blend != MaterialBlend::Modulate) {
                 const auto live = settable->find(obj);
                 graph::Settings pictures;
                 pictures.sky = sky;
+                pictures.still = still;
                 if (highlights) pictures.load = [this](Object* tex) { return source(tex,64); };
                 states = material_states(obj,info.blend,p,live == settable->end() ? nullptr : &live->second,loi,8,pictures);
                 least_emission = 0;
@@ -1145,6 +1154,7 @@ struct Cook {
                 has_looks = !states.empty();
                 compiled = lower(info,p,mesh,first,count,shaded,loi,mat,rule);
             }
+            if (still && compiled) rule += " diagnostic=still-picture";
             if (!compiled) {
                 if (!special && !additive && p.control_only(info.texture) && !info.opacity_texture) {
                     rule += " diagnostic=excluded-control-texture";

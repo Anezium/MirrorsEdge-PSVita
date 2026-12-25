@@ -1439,6 +1439,47 @@ TEST(me_material_graph_a_decal_that_slides_has_a_still_picture) {
     }
 }
 
+// The waterfalls of the storm drain slide over their mesh. Refused, they were drawn as one grey, opaque wall. At rest they
+// have the picture and the coverage of the PC at time 0. The same for all the surfaces of the game that slide or turn.
+TEST(me_material_graph_a_surface_that_slides_has_a_still_picture) {
+    auto dir=std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
+    if (!dir) return;
+    unsigned refused=0, saved=0, falls=0;
+    for (auto prefix : {"Edge","Escape","Stormdrain","Cranes","Subway","Mall","Factory","Boat","Convoy","Scraper"}) {
+        std::vector<std::string> maps;
+        for (auto& f : fs::directory_iterator(dir)) {
+            auto stem=f.path().stem().string();
+            if (f.path().extension()==".upk" && stem.find(prefix)==0) maps.push_back(stem);
+        }
+        if (maps.empty()) continue;
+        std::sort(maps.begin(),maps.end());
+        Linker lk;
+        load(lk,dir,maps);
+        std::map<std::string,std::string> seen;
+        for (auto* o : lk.objects()) {
+            if (!o || !o->package || !is_material_object(o) || seen.count(o->path())) continue;
+            const auto blend=resolve_material(lk,o).blend;
+            if (blend==MaterialBlend::Modulate) continue;
+            const auto moving=Compiler(o).compile(blend);
+            if (moving.complete() || (moving.error.find("MaterialExpressionPanner")==std::string::npos &&
+                                      moving.error.find("MaterialExpressionRotator")==std::string::npos)) continue;
+            Settings settings;
+            settings.still=true;
+            const auto still=Compiler(o,settings).compile(blend);
+            ++refused;
+            saved+=still.complete();
+            seen.emplace(o->path(),still.complete() ? "still" : still.error);
+            if (o->path().find("StormDrainWater_01.M_StormDrainWater_01")==std::string::npos) continue;
+            ++falls;
+            CHECK(blend==MaterialBlend::Translucent && still.complete() && still.alpha>=0);
+        }
+        for (const auto& [name,what] : seen) std::printf("    %s\t%s\t%s\n",prefix,name.c_str(),what.c_str());
+    }
+    std::printf("    %u materials slide or turn, %u of them have a still picture\n",refused,saved);
+    CHECK(falls>0);
+    CHECK(saved>0);
+}
+
 TEST(me_material_graph_campaign_opacity_and_ads) {
     auto dir=std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
     if (!dir) return;
