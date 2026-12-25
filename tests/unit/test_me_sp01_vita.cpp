@@ -8163,6 +8163,50 @@ TEST(me_story_every_man_of_the_zone_fights) {
     check_no_script_gap(w);
 }
 
+// The sniper on the roof before her at the start of chapter 6 is 158 m away. The PC draws a person at any distance.
+TEST(me_story_a_far_sniper_is_drawn) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_STORY_STAGE"), *table = std::getenv("ME_STORY_TABLE");
+    const char* wish = std::getenv("ME_STORY_GUARDS");
+    if (!data || !stage || !table || !wish || std::string_view(wish) != "SP06 Start_point") { amrtest::skip("needs ME_SP01_DATA, ME_STORY_TABLE, ME_STORY_STAGE of SP06 and ME_STORY_GUARDS=SP06 Start_point"); return; }
+    std::ifstream rows(table);
+    campaign::add_chapters(rows);
+    Sp01VitaOptions opt;
+    opt.chapter = "SP06";
+    opt.language = "INT";
+    opt.root = data;
+    opt.stage = stage;
+    std::string why;
+    Sp01VitaSession session;
+    if (!session.boot(opt, why) || !session.start(why)) throw std::runtime_error(why);
+    take_zone_swap(session, "Start_point");
+    if (!session.load_characters(why)) throw std::runtime_error(why);
+    auto& w = session.story().scene.world;
+    auto& cast = session.characters();
+    int seen = 0, drawn = 0;
+    float nearest = 1e9f;
+    for (int tick = 0; tick < 300; ++tick) {
+        idle_tick(session, tick);
+        if (!session.capture_characters(why)) throw std::runtime_error(why);
+        PlayerCameraPOV pov;
+        if (!session.player_view(pov, why)) throw std::runtime_error(why);
+        Camera eye;
+        camera_set_view(eye, pov.location, pov.rotation, pov.fov, 960.f / 544.f);
+        const auto frustum = frustum_from_camera(eye, 960.f / 544.f);
+        for (const auto& pair : w.kismet()->spawned()) {
+            if (!w.is_live(pair.pawn) || pair.pawn->cls->path() != "TdSpContent.TdBotPawn_SniperCop" || w.get_bool(pair.pawn, "bHidden")) continue;
+            const Vec3 p = w.get_vec(pair.pawn, "Location");
+            if (!sphere_in_frustum(frustum, p, 0.f)) continue;
+            nearest = std::min(nearest, std::hypot(p.x - pov.location.x, p.y - pov.location.y));
+            ++seen;
+            for (size_t row = 0; row < cast.live_npc_count(); ++row) drawn += cast.live_npc(row).actor == pair.pawn && cast.draw_mesh(row) >= 0;
+        }
+    }
+    std::printf("    in the picture %d ticks, drawn %d, nearest %.0f\n", seen, drawn, double(nearest));
+    CHECK(seen > 100);
+    CHECK(nearest > 12000);
+    CHECK(drawn >= seen - 5);  // he is posed first
+}
+
 // E7 places one officer with a shotgun. His body has the bones of the other
 // patrol body in another order, so it needs a mesh of its own: the renderer
 // refuses one skeleton for the other. That refusal must leave a line too.

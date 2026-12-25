@@ -423,7 +423,7 @@ RowClaim Sp01VitaCharacters::claim_row(World& w, Sp01LiveNpc& guard, bool holds)
     claim.distance_sq = guard.distance_sq = x*x + y*y + z*z;
     claim.holds = holds;
     claim.shown = !hidden_npc(w, guard.actor, guard.component);
-    claim.in_picture = claim.shown && claim.distance_sq <= kSp01NpcDrawSq && in_frustum(w, guard, at, claim.distance_sq, nullptr);
+    claim.in_picture = claim.shown && in_frustum(w, guard, at, claim.distance_sq, nullptr);
     return claim;
 }
 
@@ -1240,8 +1240,7 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
         row.live_pose = !runtime.pose.empty() && (runtime.component_pose || row.matinee);
         row.fallback_pose = !runtime.pose.empty() && !row.live_pose;
         row.visible = row.mesh >= 0 && size_t(row.mesh) < npcs.size() && shown && in_view &&
-                      (!row.matinee || staged[i]) &&
-                      (row.kind == Sp01NpcMeshKind::Helicopter || row.distance_sq <= kSp01NpcDrawSq);
+                      (!row.matinee || staged[i]);
         if (!row.visible) runtime.needs_refresh = true;
         due[i] = row.visible && (runtime.needs_refresh || synchronized[i] || row.distance_sq <= kSp01NpcNearSq ||
                                  !runtime.skinned_serial || now >= runtime.next_capture);
