@@ -45,6 +45,31 @@ The same with 800 moves each in Stormdrain_Std, Std_Art, StdP_Art and StdE_Art: 
 the others are within .001. Of 19,500 further rows (seeds 22 and 31 to 36) 4 differ, each at the last bit of a limit. The element was missing in 249 of the box traces and wrong or missing in none now.
 Unit cases: `hull_check_a_box_meets_one_triangle_like_the_pc` with nine answers of the PC function, `alc3_contact_names_its_material`.
 
+## Which meshes of the other chapters it touches
+
+Beyond chapter 2, 16 actors have an element that a body now meets by its triangles. A build with this change plays these places:
+
+| Map | Actor and mesh | Place |
+| --- | --- | --- |
+| Boat_Deck | StaticMeshActor_19, BoatDeckLips_02 | -4674 22306 2880 |
+| Boat_Deck_Art | StaticMeshActor_240, Lips_04 | -3736 20355 2944 |
+| Boat_Deck_Art | StaticMeshActor_245, Lips_03 | -3799 22465 2864 |
+| Boat_Deck_Art | StaticMeshActor_248, Lips_03 | -7104 19011 2943 |
+| Edge_Pt2 | SceneCaptureReflectActor_0, TexPropPlane | blocks nothing |
+| Factory_Arena | SceneCaptureReflectActor_3, TexPropPlane | blocks nothing |
+| Factory_Arena | StaticMeshActor_680, TrainingFacilityInteriorMetalBeams_01 | -3584 6904 -1408 |
+| Factory_Pursu | StaticMeshActor_124, SP06_FakePursuitFacades_01_Bottom | -13660 11328 4192 |
+| Factory_Pursu | StaticMeshActor_242, SP06_FakePursuitFacades_01 | -13660 11328 4192 |
+| Scraper_Heli | StaticMeshActor_137, S_Tower_01_r | -2808 -1928 0 |
+| Scraper_Lobby | StaticMeshActor_5, LobbyGlassWall_02 | -6144 8320 448 |
+| Scraper_Lobby | StaticMeshActor_53, LobbyGlassWall_01 | -3712 2304 448 |
+| Scraper_Mill | StaticMeshActor_161, SupportPillarDoorFrame_01 | -7556 -1792 72588 |
+| Scraper_Mill | StaticMeshActor_418, SupportPillarDoorFrame_01 | -7556 -208 72588 |
+| Scraper_Mill | StaticMeshActor_459, SupportPillarDoorFrame_01 | -10944 6744 72584 |
+| Scraper_Mill | StaticMeshActor_470, SupportPillarDoorFrame_01 | -3186 6182 72584 |
+
+Escape, Convoy, Cranes, Mall and Subway have none.
+
 ## Limits and reuse
 - Two triangles that are met at the same time: the PC keeps the first of its walk through the tree, which begins with the nearer
   child. We take the first triangle of the package. In 1,500 traces against all things 3 normals differed.
