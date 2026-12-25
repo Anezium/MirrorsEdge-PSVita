@@ -926,6 +926,8 @@ TEST(me_loose_prop_is_heard_after_the_clock_went_back) {
     auto* door = game.placed("Escape_Off", "KActor_4");
     CHECK(door != nullptr);
     if (!door) return;
+    game.call(door, "PostBeginPlay");  // gives it its sounds
+    CHECK(w.get_object(door, "ImpactSoundComponent") && w.get_object(door, "ImpactSoundComponent2"));
     w.set_float(door, "LastImpactTime", 500);
     w.restore_checkpoint_clock(0, 100);
     CHECK_EQ(w.get_float(door, "LastImpactTime"), 100.f);
