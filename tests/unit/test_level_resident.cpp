@@ -407,9 +407,12 @@ TEST(level_resident_flight_three_runs_and_continue) {
     auto impossible = spec.zones[6];
     for (int zone : {7, 8})
         impossible.insert(impossible.end(), spec.zones[zone].begin(), spec.zones[zone].end());
-    CHECK(!display.update(impossible, {}, fence, why));
-    CHECK(why.find("full display pool") != std::string::npos);
-    CHECK(display.visible().empty());
+    // Three zones do not fit. The game goes on with the levels that do, and the first that does not is named.
+    CHECK(display.update(impossible, {}, fence, why));
+    CHECK(!display.no_room().empty() && display.shortages().too_big > 0);
+    CHECK(!display.visible().empty() && display.visible().size() < impossible.size()-1);
+    for (const auto* chunk : display.visible()) CHECK(chunk->complete && display.directory().levels[chunk->level].name != display.no_room());
+    CHECK(host.count == count);
     restore();
     visit(6,7,false);
     CHECK(display.pending());
