@@ -22,6 +22,7 @@
 #include "core/movement.h"
 #include "core/particle_source.h"
 #include "core/step_watch.h"
+#include "vita/me_chapter_table.h"
 #include "core/activation_timing.h"
 #include "synthetic_package.h"
 #include "test.h"
@@ -366,6 +367,82 @@ TEST(me_campaign_table_adds_chapters) {
     CHECK(add("chapter\tSP02\tOther\tOther_p\t1\ncheckpoint\tA\t0\t0\ndefault\tA\n"));
     CHECK(chapter_for_id("SP02")->title == "Jacknife" && !chapter_for_map("Other_p"));
     CHECK(spec == chapter_for_id("SP77"));
+}
+
+// The console reads <chapter>/chapter.tsv beside the levels of the chapter.
+TEST(me_campaign_table_on_the_card) {
+    const auto dir = std::filesystem::temp_directory_path() / "me_chapter_table_on_the_card";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const auto path = (dir / "chapter.tsv").string();
+    const auto text = [](const std::string& id, const std::string& name) {
+        return "chapter\t" + id + "\tTest\t" + name + "_p\t1\nlevel\t" + name + "_A\t0\nlevel\t" + name + "_B\nlevel\t" + name +
+               "_C\ncheckpoint\tStart\t0\t0\ndefault\tStart\n";
+    };
+    const auto describe = [&](const std::string& id, const std::string& name) {
+        std::istringstream table(text(id, name));
+        add_chapters(table);
+    };
+    const auto write = [&](const std::string& all) { std::ofstream(path, std::ios::binary) << all; };
+    const auto refusal = [&](const std::string& id) -> std::string {
+        try { read_chapter_table(path, id); } catch (const std::runtime_error& e) { return e.what(); }
+        return {};
+    };
+    describe("SP81", "Dock");
+    describe("SP82", "Mall");
+    const auto* first = chapter_for_id("SP81");
+    const auto* second = chapter_for_id("SP82");
+    CHECK(first && second);
+    if (!first || !second) return;
+
+    // No file: nothing changes.
+    CHECK(!read_chapter_table(path, "SP81"));
+    CHECK_EQ(first->provider_count(), 1u);
+
+    // Broken files say why, and change nothing: cut in a row, no text at all, empty, levels of another version, no sets.
+    const std::string sets = "load\t5\tDock_B\nvolume\t9\tDock_C\nlive\t0\tDock_A\tDock_B\nlive\t1\tDock_A\tDock_C\n";
+    write((text("SP81", "Dock") + sets).substr(0, text("SP81", "Dock").size() + 10));
+    CHECK(refusal("SP81") == "chapter table line 7: unknown, unordered or duplicate member Doc");
+    write(std::string(5000, '\0'));
+    CHECK(refusal("SP81").rfind("chapter table line 1: ", 0) == 0);
+    write("");
+    CHECK(!refusal("SP81").empty());
+    write("chapter\tSP81\tTest\tDock_p\t1\nlevel\tDock_A\t0\nlevel\tDock_B\ncheckpoint\tStart\t0\t0\ndefault\tStart\n"
+          "live\t0\tDock_B\n");
+    CHECK(!refusal("SP81").empty());
+    write(text("SP81", "Dock"));
+    CHECK(!refusal("SP81").empty());
+    // A name or a number without end is refused like any other unknown one.
+    write(text("SP81", "Dock") + "live\t0\tDock_B" + std::string(100000, 'x') + "\n");
+    CHECK(refusal("SP81").rfind("chapter table line 7: unknown", 0) == 0);
+    write(text("SP81", "Dock") + "load\t" + std::string(100000, '7') + "\tDock_B\n");
+    CHECK(refusal("SP81").rfind("chapter table line 7: expected a number", 0) == 0);
+    CHECK_EQ(first->provider_count(), 1u);
+    CHECK(first->loads.empty() && first->streaming_volumes.empty());
+
+    write(text("SP81", "Dock") + sets);
+    CHECK(read_chapter_table(path, "SP81"));
+    CHECK(first == chapter_for_id("SP81"));  // the places that hold the chapter see its sets
+    CHECK_EQ(first->provider_count(), 3u);
+    CHECK(first->providers(2) == Levels({"Dock_p", "Dock_A", "Dock_C"}) && first->provider_dir(2) == "L1");
+    CHECK(first->loads.at(0).levels == Levels{"Dock_B"} && first->streaming_volumes.at(0).levels == Levels{"Dock_C"});
+
+    // The next chapter has its own sets and none of the first, also when its folder holds the file of the first.
+    CHECK(!refusal("SP82").empty());
+    CHECK_EQ(second->provider_count(), 1u);
+    write(text("SP82", "Mall") + "live\t0\tMall_B\n");
+    CHECK(read_chapter_table(path, "SP82"));
+    CHECK_EQ(second->provider_count(), 2u);
+    CHECK(second->providers(1) == Levels({"Mall_p", "Mall_B"}) && second->loads.empty() && second->streaming_volumes.empty());
+    CHECK_EQ(first->provider_count(), 3u);
+
+    // A long name that the chapter has stays whole.
+    const std::string name(300, 'n');
+    describe("SP83", name);
+    write(text("SP83", name) + "live\t0\t" + name + "_B\n");
+    CHECK(read_chapter_table(path, "SP83"));
+    CHECK(chapter_for_id("SP83")->providers(1) == Levels({name + "_p", name + "_B"}));
+    std::filesystem::remove_all(dir);
 }
 
 // Kismet loads some levels together with those of a zone that no checkpoint names: the city behind a roof, an arena.

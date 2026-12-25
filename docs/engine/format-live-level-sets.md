@@ -4,7 +4,7 @@ kind: format
 scope: game
 status: host-proven
 commits: [7bdcd5b9]
-files: [tools/me_chapter_table.py, tools/me_campaign_survey.py, tools/me_sp01_cook.cpp, src/core/me_campaign.h, src/core/me_campaign.cpp, src/core/me_sp01.cpp, src/vita/me_sp01_vita.cpp]
+files: [tools/me_chapter_table.py, tools/me_campaign_survey.py, tools/me_sp01_cook.cpp, src/core/me_campaign.h, src/core/me_campaign.cpp, src/core/me_sp01.cpp, src/vita/me_sp01_vita.cpp, src/vita/me_chapter_table.h, src/vita/me_main.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -29,6 +29,16 @@ For packing, combine the existing E memberships with the L memberships, preservi
 Keep explicit records for levels with no draws. A descriptor with no membership or request remains in the
 inventory with unknown reachability. Never synthesize a restore or a load for it.
 
+The console reads the same rows from `<chapter>/chapter.tsv` beside the levels of the chapter, at the start of the
+program (`src/vita/me_chapter_table.h`, called by `me_main.cpp`), with the same parser. The file holds the rows of its own
+chapter only. Before 25 Dec 2026 only the host tools read the table, so a console with chapter 2 would have stopped at Gate1.
+
+| `<chapter>/chapter.tsv` | Result |
+|---|---|
+| not there | nothing changes; chapter 1 needs none |
+| good | the chapter gets its live sets, loads and volumes; the log names the number of level sets |
+| broken, of other levels, or without any set | the log says why, and the menu does not offer the chapter |
+
 ## Why it is safe
 These sets describe candidate residency for cooking. They give no instructions to load, hide or evict a level.
 Kismet and the streaming volumes own those decisions. For each arriving level choose collision and volume
@@ -45,6 +55,12 @@ Ported on g16 for chapter 2 (25 Dec 2026). Red: the g16 program stops at Gate1 w
 Stormdrain_StdP_Bac.alc". Green: the same start stands 60 s, and the 36 other checkpoints of Stormdrain_p end at the
 same place and frame as before. The live rows of the table are the switch, a table without them behaves as before.
 
+Reader of the console (25 Dec 2026): the case me_campaign_table_on_the_card covers no file, a good file, broken files (cut,
+zeros, empty, other levels, no sets), names and numbers of 100,000 characters, a chapter with names of 300 characters, and
+two chapters one after the other, where the second has none of the sets of the first. The table that
+`me_chapter_table.py --table` makes for SP02 gives 9 live sets, 9 loads and 17 volumes. No console run yet.
+
 ## Limits and reuse
+A table cut exactly at the end of a row is still a good table with fewer rows: the hash check of the install finds that one.
 An authored group proves a possible request. Actual overlapping lifetimes and their timing need runtime traces.
 The host and PC must each build their own files. This contract does not establish byte parity across platforms.
