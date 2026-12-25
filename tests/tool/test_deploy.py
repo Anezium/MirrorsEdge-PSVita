@@ -17,6 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "deploy"))
 import accept  # noqa: E402
+import card  # noqa: E402
 import install  # noqa: E402
 import release  # noqa: E402
 
@@ -894,6 +895,96 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.ftp.files["ux0:/app/X/eboot.bin"] = b"xyz"
         with self.assertRaisesRegex(release.Refused, "app0:/eboot.bin: SHA-256 differs"):
             install.verify(self.console(), self.config)
+
+    def mounted(self):
+        """A plain folder with the game, as the card of a console that never had a release of these tools."""
+        root = self.root / "card"
+        for name, data in {"app/X/eboot.bin": b"old", "app/X/sce_sys/param.sfo": b"PSF TITLE_ID X", "data/me/save/profile.sav": b"mine",
+                           "data/me/flight.route": b"walk", "data/me/flight.watch": b"look"}.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_bytes(data)
+        self.config["pack"] += '; echo walk > "$OUT/flight.route"'
+        self.release()
+        return root
+
+    def drive(self, action=None, root="card", **kw):
+        said = io.StringIO()
+        config = json.loads(json.dumps(self.config))
+        with contextlib.redirect_stdout(said):
+            (action or install.install)(install.Drive(config, str(self.root / root)), config, **kw)
+        return said.getvalue()
+
+    def test_the_card_as_a_drive_gets_the_same_install(self):
+        root = self.mounted()
+        said = self.drive()
+        self.assertIn("1 saves copied to", said)
+        copy, = (self.root / "work/saves").rglob("profile.sav")
+        self.assertEqual((copy.read_bytes(), (root / "data/me/save/profile.sav").read_bytes()), (b"mine", b"mine"))
+        self.drive(install.verify, full=True)
+        self.assertEqual((root / "app/X/eboot.bin").read_bytes(), b"one")
+        self.assertEqual(sorted(p.name for p in (root / "data/me").iterdir()), ["build.manifest", "build.receipt", "save", "sp"])
+        # The same card over Wi-Fi: the receipt and the files are the ones of that way in.
+        self.ftp.files = {"ux0:/" + p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+        self.ftp.folders = {"ux0:/" + p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_dir()}
+        self.config["host_only"].append("flight.route")
+        with contextlib.redirect_stdout(io.StringIO()):
+            install.verify(self.console(), self.config, full=True)
+
+    def test_the_route_on_the_card_is_never_accepted(self):
+        root = self.mounted()
+        self.drive()
+        (root / "data/me/flight.route").write_text("walk")
+        with self.assertRaisesRegex(release.Refused, "the automatic player would start: flight.route"):
+            self.drive(install.verify)
+        self.drive()
+        self.assertFalse((root / "data/me/flight.route").exists())
+
+    def test_a_drive_that_goes_away_leaves_no_receipt_and_the_install_resumes(self):
+        root, write, count = self.mounted(), card.write, []
+        self.drive()
+        self.commit("two")
+        self.release()
+
+        def gone(path, data):
+            count.append(path)
+            if len(count) == 2:
+                path.write_bytes(data[:1])
+                raise OSError("the cable left")
+            write(path, data)
+        with unittest.mock.patch.object(card, "write", gone), self.assertRaisesRegex(OSError, "the cable left"):
+            self.drive()
+        self.assertFalse((root / "data/me/build.receipt").exists())
+        self.drive()
+        self.drive(install.verify, full=True)
+        self.assertEqual((root / "app/X/eboot.bin").read_bytes(), b"two")
+
+    def test_a_card_that_gives_other_bytes_back_is_refused(self):
+        root = self.mounted()
+        with unittest.mock.patch.object(card, "pieces", lambda path: iter([b"other"])), self.assertRaisesRegex(release.Refused, "read-back differs"):
+            card.write(root / "data/me/x", b"mine")
+        big = bytes(range(256)) * 12345 + b"end"  # more than two blocks, and no whole number of sectors
+        card.write(root / "data/me/x", big)
+        self.assertEqual(b"".join(card.pieces(root / "data/me/x")), big)
+        card.write(root / "data/me/x", b"")
+        self.assertEqual(list(card.pieces(root / "data/me/x")), [])
+
+    def test_only_the_card_with_the_game_is_written(self):
+        root = self.mounted()
+        before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+        for name, why in (("absent", "does not hold app/X/eboot.bin"), ("work", "does not hold app/X/eboot.bin")):
+            with self.assertRaisesRegex(release.Refused, why):
+                self.drive(root=name)
+        for name in ("C:", "c:\\", Path(self.root.anchor)):
+            with self.assertRaisesRegex(release.Refused, "removable|Python of Windows|name a drive"):
+                card.root_of(str(name), "app/X", "data/me")
+        with unittest.mock.patch.object(card.shutil, "disk_usage", lambda path: unittest.mock.Mock(free=card.MARGIN)), \
+                self.assertRaisesRegex(release.Refused, "MB free on the card"):
+            self.drive()
+        (root / "app/X/sce_sys/param.sfo").write_bytes(b"PSF TITLE_ID Y")
+        with self.assertRaisesRegex(release.Refused, "is not the app X"):
+            self.drive()
+        (root / "app/X/sce_sys/param.sfo").write_bytes(b"PSF TITLE_ID X")
+        self.assertEqual({p: p.read_bytes() for p in root.rglob("*") if p.is_file()}, before)
 
     def play(self, folder, build, **fps):
         logs = self.root / folder
