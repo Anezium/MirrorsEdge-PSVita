@@ -3,7 +3,7 @@ title: Put the highlight of the light map in the baked colour
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [COMMIT]
+commits: [a2d85f5b]
 files: [tools/me_diffuse_material.h, tools/me_material_states.h, tools/me_sp01_cook.cpp]
 games: [Mirror's Edge]
 ---
