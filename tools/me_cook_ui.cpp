@@ -88,6 +88,13 @@ const SpriteSpec kTdGameSprites[] = {
     {"T_FX_PlayerHit_Blood02", MeUiSpriteId::PlayerHitBlood, true},
 };
 
+// The marks of TdSPHUD in the middle of the screen.
+const SpriteSpec kInGameSprites[] = {
+    {"CrossHair_Unarmed", MeUiSpriteId::CrossHairUnarmed, true},
+    {"CrossHair_Reaction", MeUiSpriteId::CrossHairReaction, true},
+    {"CrossHair_Weapon", MeUiSpriteId::CrossHairWeapon, true},
+};
+
 struct RawGlyph {
     uint16_t codepoint = 0;
     uint16_t texture_index = 0;
@@ -728,13 +735,15 @@ int main(int argc, char** argv) {
     auto ps3_pkg = load_package(ui_dir / "UI_Fonts_PS3.upk");
     auto resources_pkg = load_package(ui_dir / "TdUIResources.upk");
     auto objectives_pkg = load_package(ui_dir / "TdUIResources_ObjectiveImages.upk");
+    auto in_game_pkg = load_package(ui_dir / "TdUIResources_InGame.upk");
     auto tdgame_pkg = load_package(plain / "TdGame.upk");
-    if (!fonts_pkg || !ps3_pkg || !resources_pkg || !objectives_pkg || !tdgame_pkg) return 1;
+    if (!fonts_pkg || !ps3_pkg || !resources_pkg || !objectives_pkg || !in_game_pkg || !tdgame_pkg) return 1;
     caches.add_pc_owner(tdgame_pkg->name(), tdgame_pkg->source_path());
     caches.add_pc_owner(fonts_pkg->name(), fonts_pkg->source_path());
     caches.add_pc_owner(ps3_pkg->name(), ps3_pkg->source_path());
     caches.add_pc_owner(resources_pkg->name(), resources_pkg->source_path());
     caches.add_pc_owner(objectives_pkg->name(), objectives_pkg->source_path());
+    caches.add_pc_owner(in_game_pkg->name(), in_game_pkg->source_path());
 
     auto effects_pkg = load_package(cooked / "Effects/FX_TextureGeneric.upk");
     if (!effects_pkg) return 1;
@@ -816,6 +825,8 @@ int main(int argc, char** argv) {
         if (!collect_sprite(spec, *resources_pkg, 512)) return 1;
     for (const auto& spec : kObjectiveSprites)
         if (!collect_sprite(spec, *objectives_pkg, 512)) return 1;
+    for (const auto& spec : kInGameSprites)
+        if (!collect_sprite(spec, *in_game_pkg, 512)) return 1;
     for (const auto& spec : kTdGameSprites)
         if (!collect_sprite(spec, *tdgame_pkg, 512)) return 1;
 

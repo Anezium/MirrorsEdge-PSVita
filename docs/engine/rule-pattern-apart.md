@@ -4,7 +4,7 @@ kind: rule
 scope: engine-in-game-file
 status: host-proven
 commits: [d0df2538, de95c922, c97369c9]
-files: [tools/me_spread_layer.h, tools/me_lightmaps.h, tools/me_diffuse_material.h, tools/me_sp01_cook.cpp, tools/me_texture_need.cpp, tools/me_pattern_choice.py]
+files: [tools/me_spread_layer.h, tools/me_lightmaps.h, tools/me_diffuse_material.h, tools/me_sp01_cook.cpp, tools/me_texture_need.cpp, tools/me_pattern_choice.py, tools/deploy/recipes/cook.sh, tools/deploy/recipes/complete.py]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -36,7 +36,9 @@ every 235 units, and a mask that says once for the whole bridge which tile is ye
       me_sp01_cook ... --patterns LIST          the chosen surfaces
 
 Without `--patterns` nothing changes. The release recipe reads the lists from `patterns/flight.tsv` and `patterns/edge.tsv` of the private data
-folder, and says so when one is missing. `--no-budget` cooks a scene to compare with, for no console.
+folder. A list that is missing or names no surface stops the cook before any work, and `complete.py` stops a package in which no surface of a
+chapter has its pattern apart: g18 and g19 were cooked on a PC without the folder, and one line in a log was all that said so. `ME_NO_PATTERNS=1`
+cooks and accepts a package without the lists. `--no-budget` cooks a scene to compare with, for no console.
 
 ## Why it is safe
 Same meshes, draws and shaders. The shader already multiplies the picture by the light, so the GPU does the same work for a pixel. The light that a surface

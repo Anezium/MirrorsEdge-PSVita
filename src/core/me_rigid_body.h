@@ -9,7 +9,8 @@
 namespace amr {
 class World;
 
-// A/B control: a loose prop gets a body from a blow alone, a bounce is heard above 2 m/s. loose_old.flag
+// A/B control: a loose prop gets a body from a blow alone, a bounce is heard above 2 m/s. On until the bodies have been
+// measured on the console: ME_LOOSE_NEW, or loose_new.flag there, gives every loose prop its body.
 extern bool loose_old;
 
 // Actors that the physics library of the PC moves (PHYS_RigidBody), one body each: a thrown grenade, a dropped weapon,
@@ -61,7 +62,9 @@ public:
     Object* part(const Object* actor) const;
     // Every change of the speed of a body wakes it.
     void wake(Object* component);
-    void sleep(Object* component);
+    void sleep(World& world, Object* component);
+    // Drops the new body of a prop that still sleeps where the level put it.
+    bool leave(Object* component);
     // AddRadialImpulse on one component, 0x00d44fb0. `speed`: a change of speed, else the mass divides it.
     void blast(World& world, Object* component, Object* whole, Vec3 origin, float radius, float strength, bool fades, bool speed);
     void remove(const Object* actor);

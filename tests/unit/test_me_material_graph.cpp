@@ -44,6 +44,7 @@ struct Expression : Object {
         prop.pk=pk;
         prop.offset=props_size;
         prop.elem_size=sizeof(T);
+        if (pk==PropKind::Bool) prop.bool_mask=1;
         props_size+=prop.elem_size;
         if (size_t(props_size)>storage.size()) throw std::logic_error("oversized fixture");
         std::memcpy(props+prop.offset,&value,sizeof(T));
@@ -337,6 +338,41 @@ TEST(me_material_graph_additive_light_is_emission_times_opacity) {
     Expression moving("Material");
     moving.pin("DiffuseColor",&slide);
     CHECK(!Compiler(&moving).compile(MaterialBlend::Opaque).complete());
+    // The still picture of a blended surface with a soft edge has the opacity that the surface has away from the edge.
+    Expression soft("Material");
+    soft.pin("EmissiveColor",&glow);
+    soft.pin("Opacity",&near_);
+    auto edge=Compiler(&soft).compile(MaterialBlend::Translucent);
+    CHECK(edge.complete() && (edge.code[edge.alpha].streams & view_input));
+    Settings still;
+    still.still=true;
+    auto away=Compiler(&soft,still).compile(MaterialBlend::Translucent);
+    CHECK(away.complete() && !(streams(away,4) & view_input));
+    const auto baked=bake(away,[](Object*) { return TextureData{}; },4);
+    CHECK(baked.valid && baked.opacity.has_value());
+    CHECK_NEAR(baked.opacity.value_or(0),.5f,1e-6f);
+    // Opacity = distance / 2000, or one minus that: each has the picture of the distance where it covers most.
+    Expression place("MaterialExpressionScreenPosition"), w("MaterialExpressionComponentMask"), part("MaterialExpressionMultiply");
+    Expression small_("MaterialExpressionConstant"), rest("MaterialExpressionOneMinus");
+    w.pin("Input",&place);
+    w.field("A",PropKind::Bool,uint32_t(1));
+    small_.field("R",PropKind::Float,1/2000.f);
+    part.pin("A",&small_);
+    part.pin("B",&w);
+    rest.pin("Input",&part);
+    for (auto* e : {&part,&rest}) {
+        Expression surface("Material");
+        surface.pin("EmissiveColor",&glow);
+        surface.pin("Opacity",e);
+        const auto p=fullest([&](float away) {
+            still.away=away;
+            return Compiler(&surface,still).compile(MaterialBlend::Translucent);
+        });
+        CHECK(p.complete() && p.distant);
+        const auto picture=bake(p,[](Object*) { return TextureData{}; },4);
+        CHECK(picture.valid);
+        CHECK_NEAR(picture.opacity.value_or(0),e == &part ? .5f : .995f,1e-4f);
+    }
 }
 
 TEST(me_material_graph_glow_is_added_to_the_light) {
@@ -1079,6 +1115,42 @@ TEST(me_material_states_retail_lift_buttons) {
     CHECK_EQ(seen,2u);
 }
 
+// The box scanner of the factory blinks red or green over its own picture. The lamp of the last lift goes from blue to
+// orange, and gives nothing but that colour.
+TEST(me_material_states_retail_moving_colours) {
+    auto dir=std::getenv("ME_MATERIAL_PLAIN");
+    if (!dir) { amrtest::skip("needs ME_MATERIAL_PLAIN"); return; }
+    Linker lk;
+    load(lk,dir,{"Factory_Facto_Spt","Scraper_Roof-Mill_Spt"});
+    unsigned seen=0;
+    for (const auto& [obj,moved] : settable_colours(lk)) {
+        const auto path=obj->path();
+        const auto blend=resolve_material(lk,obj).blend;
+        Settings settings;
+        settings.keep_dark=true;
+        const auto base=Compiler(obj,settings).compile(blend);
+        for (const auto& [name,values] : moved) std::printf("%s %s: %zu colours, glow %d\n",path.c_str(),name.c_str(),values.size(),base.glow);
+        CHECK(base.complete());
+        if (path.find("BoxScan_01_Red")!=std::string::npos) {
+            ++seen;
+            CHECK(base.glow>=0);
+            const auto& values=moved.at("blinkcolour");
+            CHECK(values.count({6,0,0}) && values.count({0,0,0}) && values.count({0,3,0}) && values.count({0,6,0}));
+            const auto states=material_states(obj,blend,base,nullptr,false,8,{},&moved);
+            CHECK(states.size()+1>=values.size());
+            for (const auto& s : states) {
+                CHECK_EQ(s.look.scalars.size(),3u);
+                CHECK(s.look.scalars[0].name=="blinkcolour.r" && s.look.scalars[2].name=="blinkcolour.b");
+            }
+        } else if (path.find("ElevatorWithGlass_01_Light")!=std::string::npos) {
+            ++seen;
+            CHECK(base.glow<0 && base.color>=0);
+            CHECK_EQ(moved.at("lightcolour").size(),5u);
+        }
+    }
+    CHECK_EQ(seen,2u);
+}
+
 TEST(me_material_graph_retail_selected_permutations) {
     auto dir=std::getenv("ME_MATERIAL_PLAIN");
     if (!dir) return;
@@ -1437,6 +1509,109 @@ TEST(me_material_graph_a_decal_that_slides_has_a_still_picture) {
             CHECK_NEAR(turn*57.29578f,-9.79f,.05f);
         }
     }
+}
+
+// The waterfalls of the storm drain slide over their mesh. Refused, they were drawn as one grey, opaque wall. At rest they
+// have the picture and the coverage of the PC at time 0. The same for all the surfaces of the game that slide or turn.
+// The outline of a waterfall is on one UV and its water on another, and its nine sheets lie on each other in both.
+TEST(me_material_graph_sheets_on_each_other_keep_their_outline) {
+    auto dir=std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN"), game=std::getenv("ME_GAME");
+    if (!dir || !game) { amrtest::skip("set ME_MATERIAL_CAMPAIGN_PLAIN and ME_GAME"); return; }
+    std::vector<std::string> maps;
+    for (auto& f : fs::directory_iterator(dir)) {
+        auto stem=f.path().stem().string();
+        if (f.path().extension()==".upk" && stem.find("Stormdrain_StdE")==0) maps.push_back(stem);
+    }
+    if (maps.empty()) return;
+    std::sort(maps.begin(),maps.end());
+    Linker lk;
+    load(lk,dir,maps);
+    TextureCacheSet owners("",TexturePlatform::GogPC);
+    for (auto& f : fs::recursive_directory_iterator(fs::path(game)/"TdGame"/"CookedPC"))
+        if (f.path().extension()==".upk") owners.add_pc_owner(f.path().stem().string(),f.path().string());
+    for (auto* o : lk.objects()) {
+        if (!o || !o->package || !o->cls || o->path()!="P_SP02.StormDrainWater_01.S_StormDrainWater_01") continue;
+        RenderMesh mesh;
+        std::string error;
+        CHECK(load_static_mesh(lk,o,&mesh,&error));
+        const auto& s=mesh.sections.at(0);
+        Settings settings;
+        settings.still=true;
+        auto p=Compiler(s.material,settings).compile(MaterialBlend::Translucent);
+        add_moments(p,[&](float clock) {
+            settings.clock=clock;
+            return Compiler(s.material,settings).compile(MaterialBlend::Translucent);
+        });
+        CHECK_EQ(p.moments.size(),size_t(31));
+        const auto read=[&](Object* tex) {
+            TextureData t;
+            if (!load_texture(tex,owners,128,&t,&error)) throw std::runtime_error(error);
+            return t;
+        };
+        const auto out=bake(p,read,128,&mesh,s.first_index,s.index_count);
+        CHECK(out.valid && !out.image.mips.empty());
+        if (!out.valid) return;
+        CHECK(out.uv.channel==0 && out.uv.u==1 && out.uv.v==1);
+        const ads::Plane plane(out.image);
+        CHECK_EQ(plane.w,256);
+        float least=1, most=0, sum=0;
+        for (int y=0;y<plane.h;++y) for (int x=0;x<plane.w;++x) {
+            const float a=plane.at(x,y,3);
+            least=std::min(least,a);
+            most=std::max(most,a);
+            sum+=a;
+        }
+        std::printf("    coverage %.3f to %.3f, mean %.4f\n",least,most,sum/(plane.w*plane.h));
+        CHECK(least<.02f && most<.5f);  // no wall
+        CHECK(sum/(plane.w*plane.h)>.004f);
+        if (const char* path=std::getenv("ME_SHEET_PICTURE")) {
+            std::ofstream f(path,std::ios::binary);
+            f<<"P7\nWIDTH "<<plane.w<<"\nHEIGHT "<<plane.h<<"\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n";
+            for (int y=0;y<plane.h;++y) for (int x=0;x<plane.w;++x) for (int k=0;k<4;++k)
+                f.put(char(std::lround(255*std::pow(std::clamp(plane.at(x,y,k),0.f,1.f),k<3 ? 1/2.2f : 1.f))));
+        }
+        return;
+    }
+    CHECK(false);
+}
+
+TEST(me_material_graph_a_surface_that_slides_has_a_still_picture) {
+    auto dir=std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
+    if (!dir) return;
+    unsigned refused=0, saved=0, falls=0;
+    for (auto prefix : {"Edge","Escape","Stormdrain","Cranes","Subway","Mall","Factory","Boat","Convoy","Scraper"}) {
+        std::vector<std::string> maps;
+        for (auto& f : fs::directory_iterator(dir)) {
+            auto stem=f.path().stem().string();
+            if (f.path().extension()==".upk" && stem.find(prefix)==0) maps.push_back(stem);
+        }
+        if (maps.empty()) continue;
+        std::sort(maps.begin(),maps.end());
+        Linker lk;
+        load(lk,dir,maps);
+        std::map<std::string,std::string> seen;
+        for (auto* o : lk.objects()) {
+            if (!o || !o->package || !is_material_object(o) || seen.count(o->path())) continue;
+            const auto blend=resolve_material(lk,o).blend;
+            if (blend==MaterialBlend::Modulate) continue;
+            const auto moving=Compiler(o).compile(blend);
+            if (moving.complete() || (moving.error.find("MaterialExpressionPanner")==std::string::npos &&
+                                      moving.error.find("MaterialExpressionRotator")==std::string::npos)) continue;
+            Settings settings;
+            settings.still=true;
+            const auto still=Compiler(o,settings).compile(blend);
+            ++refused;
+            saved+=still.complete();
+            seen.emplace(o->path(),still.complete() ? "still" : still.error);
+            if (o->path().find("StormDrainWater_01.M_StormDrainWater_01")==std::string::npos) continue;
+            ++falls;
+            CHECK(blend==MaterialBlend::Translucent && still.complete() && still.alpha>=0);
+        }
+        for (const auto& [name,what] : seen) std::printf("    %s\t%s\t%s\n",prefix,name.c_str(),what.c_str());
+    }
+    std::printf("    %u materials slide or turn, %u of them have a still picture\n",refused,saved);
+    CHECK(falls>0);
+    CHECK(saved>0);
 }
 
 TEST(me_material_graph_campaign_opacity_and_ads) {

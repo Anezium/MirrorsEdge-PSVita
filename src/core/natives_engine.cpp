@@ -849,6 +849,7 @@ bool far_move_actor(World& world, Object* actor, Vec3 destination, bool no_check
         (world.get_bool(actor, "bStatic") || !world.get_bool(actor, "bMovable")))
         return false;
     const Vec3 before = world.get_vec(actor, "Location");
+    const bool me = world.linker().profile() == GameProfile::MirrorsEdge;
     bool placed = true;
     if (!no_check) {
         const bool fit_world = world.get_bool(actor, "bCollideWorld") ||
@@ -860,7 +861,7 @@ bool far_move_actor(World& world, Object* actor, Vec3 destination, bool no_check
         const auto now = world.get_vec(actor, "Location");
         const uint8_t physics = world.get_byte(actor, "Physics");
         const bool encroacher = world.get_bool(actor, "bCollideActors") &&
-            (physics == 7 || physics == 10 || world.get_bool(actor, "bCollideAsEncroacher"));
+            (physics == 7 || physics == 10 || (!me && world.get_bool(actor, "bCollideAsEncroacher")));
         if (!encroacher && (now.x != before.x || now.y != before.y || now.z != before.z)) return placed;
     }
     if (placed) {
@@ -879,6 +880,13 @@ bool far_move_actor(World& world, Object* actor, Vec3 destination, bool no_check
                 // Its flight step puts the crew in place after the turn (me_helicopter.cpp).
                 if (helicopter && world.get_bool(child, "bHardAttach")) continue;
                 const Vec3 origin = world.get_vec(child, "Location");
+                // 0x00c154d0, with this order of the sums. The base is still at its old place.
+                if (me) {
+                    const Vec3 now = world.get_vec(actor, "Location");
+                    far_move_actor(world, child, {origin.x + destination.x - now.x, origin.y + destination.y - now.y,
+                                                  origin.z + destination.z - now.z}, no_check, true);
+                    continue;
+                }
                 far_move_actor(world, child, {origin.x + (destination.x - before.x),
                                                origin.y + (destination.y - before.y),
                                                origin.z + (destination.z - before.z)}, no_check, true);
@@ -887,7 +895,8 @@ bool far_move_actor(World& world, Object* actor, Vec3 destination, bool no_check
         world.set_vec(actor, "Location", destination);
     }
     actor_refresh_collision_components(actor);
-    if (attached_move && !world.get_bool(actor, "bHardAttach") &&
+    // The PC (0x00c15290) leaves the relative place alone: here it would be measured from the old place of the base.
+    if (!me && attached_move && !world.get_bool(actor, "bHardAttach") &&
         world.get_byte(actor, "Physics") != 7 && !obj_ref(world, actor, "BaseSkelComponent")) {
         if (auto* base = world.get_object(actor, "Base")) {
             const auto origin = world.get_vec(base, "Location");
@@ -3339,6 +3348,11 @@ void n_SetVectorParameterValue(Vm& vm, Frame& f, Object* self, uint8_t* r, const
     vm.get_struct(f, colour, sizeof colour);
     vm.finish(f);
     (void)r;
+    if (vm.me_state && self && self->package) {
+        float rgb[3];
+        std::memcpy(rgb, colour, sizeof rgb);
+        vm.me_state->material_params.set_colour(self->path(), names().str(parameter), rgb);
+    }
     if (store_parameter(vm, self, "VectorParameterValues", parameter, colour, sizeof colour)) return;
     log_once(vm, native,
              "the scene's materials are resolved once at load (material.cpp); runtime parameter "
@@ -3660,8 +3674,8 @@ void n_SetMaterial(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     (void)r;
     set_mesh_material(W(vm, f), self, index, material);
     log_once(vm, "Engine.MeshComponent.SetMaterial",
-             "the renderer builds its scene from the materials resolved at load (material.cpp); a "
-             "runtime swap stays in the Materials array and does not reach the rendered scene");
+             "a swap reaches the picture of Mirror's Edge where the cook knew it (vita/scene_worn.h); "
+             "elsewhere it stays in the Materials array");
 }
 
 // AimSwitch Activate.BeginState owns the event and the state change. This
@@ -7076,8 +7090,19 @@ void n_AddImpulse(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 MeRigidBodies::Body* rigid_body(Vm& vm, Frame& f, Object* component) {
     return vm.me_state ? vm.me_state->rigid_bodies.of(W(vm, f), component) : nullptr;
 }
-void change_speed(Vec3& speed, Vec3 value, bool add) {
-    speed = add ? Vec3{speed.x + value.x, speed.y + value.y, speed.z + value.z} : value;
+// SetRBLinearVelocity and SetRBAngularVelocity. A prop at rest that gets no speed stays without a body: KActor.Reset asks
+// it of every prop of the level.
+bool change_speed(Vm& vm, Frame& f, Object* component, Vec3 MeRigidBodies::Body::*speed, Vec3 value, bool add) {
+    if (!vm.me_state) return false;
+    auto& bodies = vm.me_state->rigid_bodies;
+    const bool had = bodies.find(component);
+    auto* body = bodies.of(W(vm, f), component);
+    if (!body) return false;
+    if (!had && value.x == 0.f && value.y == 0.f && value.z == 0.f && bodies.leave(component)) return true;
+    auto& now = body->*speed;
+    now = add ? Vec3{now.x + value.x, now.y + value.y, now.z + value.z} : value;
+    bodies.wake(component);
+    return true;
 }
 
 // PrimitiveComponent.AddRadialImpulse (00D45C80).
@@ -7107,11 +7132,7 @@ void n_SetRBLinearVelocity(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (!vm.last_parm_given()) add = false;
     vm.finish(f);
     (void)r;
-    if (auto* body = rigid_body(vm, f, self)) {
-        change_speed(body->velocity, {vel.x * .02f, vel.y * .02f, vel.z * .02f}, add);
-        vm.me_state->rigid_bodies.wake(self);
-        return;
-    }
+    if (change_speed(vm, f, self, &MeRigidBodies::Body::velocity, {vel.x * .02f, vel.y * .02f, vel.z * .02f}, add)) return;
     log_once(vm, "Engine.PrimitiveComponent.SetRBLinearVelocity",
              "no rigid body exists; the velocity is dropped");
 }
@@ -7133,8 +7154,8 @@ void n_WakeRigidBody(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 void n_PutRigidBodyToSleep(Vm& vm, Frame& f, Object* self, uint8_t*) {
     (void)vm.get_name(f);
     vm.finish(f);
-    if (rigid_body(vm, f, self)) {
-        vm.me_state->rigid_bodies.sleep(self);
+    if (vm.me_state && vm.me_state->rigid_bodies.find(self)) {
+        vm.me_state->rigid_bodies.sleep(W(vm, f), self);
         return;
     }
     log_once(vm, "Engine.PrimitiveComponent.PutRigidBodyToSleep",
@@ -7330,10 +7351,7 @@ void n_SetRBAngularVelocity(Vm& vm, Frame& f, Object* self, uint8_t*) {
     if (!vm.last_parm_given()) add = false;
     vm.finish(f);
     // Radians a second. An actor without a physics body has nothing to turn.
-    if (auto* body = rigid_body(vm, f, self)) {
-        change_speed(body->angular, velocity, add);
-        vm.me_state->rigid_bodies.wake(self);
-    }
+    change_speed(vm, f, self, &MeRigidBodies::Body::angular, velocity, add);
 }
 
 // These move the non-simulated rigid body, not the component or actor.
@@ -7822,6 +7840,10 @@ void set_mesh_material(World& world, Object* component, int32_t slot, Object* ma
     static_cast<Object**>(overrides->data)[slot] = material;
     note_reference(component, material);
     world.set_bool(component, "bNeedsReattach", true);
+    // Skeletal meshes read the array when they draw. The picture of a level was made before.
+    if (auto* state = world.vm().me_state; state && component->package && component->is_a(world.linker().find_class("Engine.StaticMeshComponent")))
+        state->material_params.wear(component, component->package->name() + '|' + component->path() + '|' + std::to_string(slot),
+                                    material ? material->path() : "None");
 }
 
 float actor_gravity_z(World& world, Object* actor) {

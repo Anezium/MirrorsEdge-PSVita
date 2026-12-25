@@ -966,8 +966,16 @@ void Kismet::end_persistent_work() {
         return input.target->package == persistent;
     }), delayed_inputs_.end());
     // An event that came after the last tick waits here, not on its links.
-    for (auto& [seq, chain] : chains_)
-        if (seq->package == persistent) chain.clear();
+    for (auto& [seq, chain] : chains_) {
+        if (seq->package != persistent) continue;
+        for (const auto& waiting : chain)
+            for (int i = 0; waiting.op && i < 64; ++i) {
+                // The Reset of a Matinee has set its Stop to end it, see KindInterp: that one stays.
+                if (!(waiting.inputs >> i & 1) || (i == 2 && update_kind(waiting.op) == KindInterp)) continue;
+                if (uint8_t* link = input_link(waiting.op, i)) bool_put(n_.il_impulse, link, false);
+            }
+        chain.clear();
+    }
     queued_events_.erase(std::remove_if(queued_events_.begin(), queued_events_.end(), [&](const QueuedEvent& late) {
         return late.event->package == persistent;
     }), queued_events_.end());
@@ -5318,7 +5326,7 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
         // 00ee2260, software path selects ParticleSystem, not ParticleSystemPhysX.
         auto* gameplay = object_ref(world_, factory, "GameplayActorClass");
         auto* type = gameplay && gameplay->kind == ObjKind::Class ? static_cast<Class*>(gameplay) : nullptr;
-        auto* emitter = type ? world_.spawn(type, nullptr, Name{}, loc, rot, nullptr, nullptr) : nullptr;
+        auto* emitter = type ? world_.spawn(type, nullptr, Name{}, loc, rot, nullptr, nullptr, nullptr, me_factory_level(world_, factory)) : nullptr;
         if (emitter) {
             auto* component = object_ref(world_, emitter, "ParticleSystemComponent");
             auto* asset = object_ref(world_, factory, "ParticleSystem");
@@ -5337,7 +5345,7 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
             return v && v->kind == ObjKind::Class ? static_cast<Class*>(v) : nullptr;
         };
         auto* type = kind("GameplayActorClass") ? kind("GameplayActorClass") : kind("NewActorClass");
-        auto* thing = asset && mesh && type ? world_.spawn(type, nullptr, Name{}, loc, rot, nullptr, nullptr) : nullptr;
+        auto* thing = asset && mesh && type ? world_.spawn(type, nullptr, Name{}, loc, rot, nullptr, nullptr, nullptr, me_factory_level(world_, factory)) : nullptr;
         auto* component = thing ? object_ref(world_, thing, "SkeletalMeshComponent") : nullptr;
         if (!component) return thing;
         world_.set_object(component, "SkeletalMesh", mesh);

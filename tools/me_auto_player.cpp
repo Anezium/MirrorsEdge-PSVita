@@ -11,6 +11,7 @@
 #include "route_stage.h"
 #include "world_dump.h"
 #include "me_route_break.h"
+#include "core/movement.h"
 #include "core/natives_engine.h"
 #include "core/me_fade.h"
 #include "core/test_switch.h"
@@ -416,6 +417,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     WrongGame wrong;
     me_fall_step = 1.f/60;
     me_edge_push_stops_grab = false;
+    fall_holds = std::getenv("ME_FALL_HOLDS") != nullptr;
     Sp01VitaOptions opt;
     RouteDevice device(chapter,start);
     opt.heard = device.heard();
@@ -428,6 +430,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     // begins during every other N ticks. 0: the card always answers.
     const char* late_sounds = std::getenv("ME_ROUTE_LATE_SOUNDS");
     const bool pc_stick = std::getenv("ME_ROUTE_PC_STICK") != nullptr;
+    if (pc_stick) fall_holds = true;  // a run that is compared with the PC has its rule
     const char* hint = std::getenv("ME_FORWARD_HINT");
     me_forward_hint = hint && !pc_stick;  // the stick of the PC has its cut already
     me_auto_kick_glitch = std::getenv("ME_AUTO_KICK_GLITCH") != nullptr;

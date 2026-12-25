@@ -1007,6 +1007,13 @@ void MeHud::draw(std::vector<MeHudRect>& out) const {
     }
     panel(state_.prompt, 68, false);
     panel(state_.subtitle, 516, true);
+    if (state_.popup.shown() && !state_.dying) {
+        const auto& p = state_.popup;
+        const auto text = (p.kind == MePopUp::Sniper ? std::string(me_text(MeText::ArrowUp, state_.language)) + " "
+                           : p.kind == MePopUp::Bag  ? std::string()
+                                                     : std::string("[SELECT] ")) + p.text;
+        line(me_letters(text), 72, 50, 2, 0xffffff00u | uint8_t(p.alpha * 255));
+    }
     if (!state_.dying && state_.reticle == MeHudState::Reticle::Dot) {
         rect(477, 269, 6, 6, ink);
         rect(478, 270, 4, 4, state_.enemy_targeted ? legacy_red : white);
@@ -1274,6 +1281,37 @@ float ui_emit_text(const MeUiPack& pack, std::vector<MeHudSprite>& out,
     return width;
 }
 
+// The key of the message, a picture of the font of the buttons. SELECT skips a scene and opens the page, as on the PC. The zoom
+// is on an arrow here, which has no picture: its name goes before the text, as the PC does with the keys of a keyboard.
+char popup_button(MePopUp::Kind kind) {
+    return kind == MePopUp::Skip || kind == MePopUp::Tutorial || kind == MePopUp::Objective ? '4' : 0;
+}
+std::string popup_text(const MePopUp& p, MeHudLanguage language) {
+    return p.kind == MePopUp::Sniper ? std::string(me_text(MeText::ArrowUp, language)) + " " + p.text : p.text;
+}
+
+// TdSPHUD.DrawPopUp. The letters go as in 0x00c3d510: no space of the font before a blank.
+void ui_emit_pop_up(const MeUiPack& pack, std::vector<MeHudSprite>& out, const MeUiFont& font, const MeUiFont& buttons,
+                    const MePopUp& p, MeHudLanguage language) {
+    const char key = popup_button(p.kind);
+    const auto* picture = key ? pack.glyph(buttons, uint32_t(key)) : nullptr;
+    const auto at = me_pop_up_place(p.kind, picture ? float(picture->w) : 0.f, 960, 544);
+    const uint32_t color = 0xffffff00u | uint8_t(p.alpha * 255);
+    if (at.icon[2] > 0)
+        ui_emit_sprite(pack, out, p.kind == MePopUp::Bag ? MeUiSpriteId::IconBagWhiteOutline : MeUiSpriteId::IconCheckWhiteOutline,
+                       at.icon[0], at.icon[1], at.icon[2], at.icon[3], color);
+    if (picture) ui_emit_atoms(pack, out, {{picture, at.scale, 0.f, false}}, at.button[0], at.button[1], color);
+    std::vector<UiAtom> letters;
+    ui_append_plain(pack, font, popup_text(p, language), at.scale, letters);
+    const auto* blank = pack.glyph(font, ' ');
+    for (size_t i = 0; i + 1 < letters.size(); ++i)
+        if (letters[i + 1].glyph == blank) letters[i].advance = letters[i].glyph->w * at.scale;
+    if (p.alpha == 1.f)
+        ui_emit_atoms(pack, out, letters, at.text[0] + at.shadow, at.text[1] + at.shadow,
+                      ui_rgba(0, 80, 130, uint8_t(128 * p.fade * p.fade)));
+    ui_emit_atoms(pack, out, letters, at.text[0], at.text[1], color);
+}
+
 }  // namespace
 
 bool MeHud::draw_textured(const MeUiPack& pack, std::vector<MeHudSprite>& out) const {
@@ -1460,10 +1498,22 @@ bool MeHud::draw_textured(const MeUiPack& pack, std::vector<MeHudSprite>& out) c
     }
     centered_panel(state_.prompt, 66, false);
     centered_panel(state_.subtitle, 516, true);
+    if (state_.popup.shown() && !state_.dying)
+        ui_emit_pop_up(pack, out, *small_bold, *buttons, state_.popup, state_.language);
     if (!state_.dying && state_.reticle == MeHudState::Reticle::Dot) {
-        const uint32_t color = state_.enemy_targeted ? red : ui_rgba(255, 255, 255, 232);
-        ui_emit_fill(pack, out, 477, 269, 6, 6, ui_rgba(8, 22, 35, 130));
-        ui_emit_fill(pack, out, 478, 270, 4, 4, color);
+        // DrawLivingHUD. The PC draws the pictures pixel for pixel; here they take the share of a screen of 1280 x 720.
+        const auto mark = [&](MeUiSpriteId id, uint32_t color) {
+            const auto* picture = pack.sprite(id);
+            if (!picture) return false;
+            const float w = picture->w * .75f, h = picture->h * .75f;
+            return ui_emit_sprite(pack, out, id, 480 - w * .5f, 272 - h * .5f, w, h, color);
+        };
+        if (state_.mark.armed) mark(MeUiSpriteId::CrossHairWeapon, state_.mark.hit ? ui_rgba(255, 51, 0, 255) : white);
+        if (!mark(state_.mark.charged ? MeUiSpriteId::CrossHairReaction : MeUiSpriteId::CrossHairUnarmed, white)) {  // an older pack
+            const uint32_t color = state_.enemy_targeted ? red : ui_rgba(255, 255, 255, 232);
+            ui_emit_fill(pack, out, 477, 269, 6, 6, ui_rgba(8, 22, 35, 130));
+            ui_emit_fill(pack, out, 478, 270, 4, 4, color);
+        }
     }
     if (!state_.loading) save_toast();
     draw_player_effects(state_, [&](int x, int y, int w, int h, uint32_t color) {

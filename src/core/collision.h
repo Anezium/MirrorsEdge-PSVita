@@ -52,6 +52,7 @@ extern bool no_moving_hull;  // A/B control: a blocking volume that moves answer
 extern bool ray_triangles;  // A/B control: lines meet triangles everywhere, as before, not the hulls and the BSP tree
 // Until 9f229c7f every cast of a batch asked the live switches of each actor in its way again.
 extern bool batch_groups_slow;
+extern bool component_index_slow;
 
 class Linker;
 struct PcHullSpace;
@@ -264,6 +265,10 @@ public:
     // For the order of the octree (octree_order.h): how many placements touch a cell, and what the octree knows of one.
     size_t count_touching(const Vec3& lo, const Vec3& hi, size_t enough) const;
     bool octree_thing(const Object* component, OctreeThing* out) const;
+    // Every component, and one that the level does not know, by the index and by a scan of all placements: how many
+    // were asked, 0 when one differs. `also`: more to ask, such as those that left. Tests only.
+    size_t check_components(const std::vector<const Object*>& also = {}) const;
+    std::vector<const Object*> components() const;
     void read_actor_order(const Linker& lk);
     // Can a check inside this box reach the level BSP at all.
     bool near_tree(const Vec3& lo, const Vec3& hi) const;
@@ -427,6 +432,15 @@ private:
     void capture_mover(const InstancedMover& mover) const;
     std::vector<uint8_t> instanced_mover_mask_;
     std::vector<uint16_t> actor_order_;  // of each placement: the place of its actor in ULevel::Actors
+    struct ComponentPlace {
+        const Object* component;
+        uint32_t instance;
+    };
+    std::vector<ComponentPlace> component_places_;  // by address
+    void index_components();
+    void forget_components(const ObjectSet& removed);
+    uint32_t component_instance(const Object* component) const;  // UINT32_MAX: none
+    uint32_t scan_component(const Object* component, uint32_t from = 0) const;
     struct NearMover;
     struct MoverWindow {
         uint64_t batch = 0;

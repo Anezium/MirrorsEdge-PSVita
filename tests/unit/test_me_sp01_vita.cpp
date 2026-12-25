@@ -10,6 +10,7 @@
 #include "automation/me_route.h"
 #include "../../tools/me_host_display.h"
 #include "../../tools/me_mesh_bodies.h"
+#include "../../tools/me_worn_materials.h"
 #include "core/particle_life.h"
 #include "core/particle_program.h"
 #include "../../src/core/work_counts.h"
@@ -43,6 +44,7 @@
 #include "core/engine_events.h"
 #include "core/kismet.h"
 #include "core/level_collision.h"
+#include "core/octree_order.h"
 #include "core/me_weapon_tick.h"
 #include "core/me_ai.h"
 #include "core/me_cover.h"
@@ -62,6 +64,7 @@
 #include "temp_dir.h"
 #include "test.h"
 #include "arrival_trace.h"
+#include "loose_new_way.h"
 #include "host/me_aircraft.h"
 #include "vita/me_sp01_vita.h"
 #include "vita/camera.h"
@@ -5249,6 +5252,65 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
     }
 }
 
+// Which placement carries a component: the index of each level against a scan of all its placements. Also after a level
+// left and came back, and after objects left.
+TEST(me_flight_component_index_answers_as_the_scan) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage || !data) { amrtest::skip("requires the Flight stage and data"); return; }
+    auto points = campaign::chapter_for_id("SP01b")->checkpoints;
+    CHECK(!points.empty());
+    points.push_back(points.front());
+    Sp01VitaSession session;
+    std::set<std::string> seen, before, left;
+    size_t compared = 0, back = 0, forgotten = 0;
+    for (size_t p = 0; p < points.size(); ++p) {
+        if (!p) flight_at(session, data, stage, points[p].name);
+        else {
+            std::string why;
+            if (!session.resume_checkpoint(points[p].name, why)) throw std::runtime_error(points[p].name + ": " + why);
+            take_zone_swap(session, points[p].name);
+        }
+        for (int i = 0; i < 60; ++i) idle_tick(session, session.story().scene.world.frame());
+        auto* world = &session.story().scene.collision;
+        CHECK(world->size() > 0);
+        std::set<std::string> here;
+        world->each_level([&](const std::string& name, const CollisionGeometry& level) {
+            const size_t count = level.check_components();
+            CHECK(count > 0);
+            here.insert(name);
+            back += left.erase(name);
+            if (seen.insert(name).second) compared += count;
+        });
+        for (const auto& name : before) if (!here.count(name)) left.insert(name);
+        before = here;
+    }
+    // Every third component leaves. It must not be found again, and the others stay where they were.
+    auto* world = &session.story().scene.collision;
+    std::map<std::string, std::vector<const Object*>> gone;
+    ObjectSet removed;
+    world->each_level([&](const std::string& name, const CollisionGeometry& level) {
+        const auto all = level.components();
+        for (size_t i = 0; i < all.size(); i += 3) {
+            gone[name].push_back(all[i]);
+            removed.insert(const_cast<Object*>(all[i]));
+        }
+    });
+    world->forget_objects(removed);
+    world->each_level([&](const std::string& name, const CollisionGeometry& level) {
+        CHECK(level.check_components(gone[name]) > 0);
+        for (const auto* component : gone[name]) {
+            OctreeThing thing{};
+            CHECK(!level.octree_thing(component, &thing));
+            ++forgotten;
+        }
+    });
+    std::printf("    %zu levels, %zu components, %zu levels came back, %zu components left\n", seen.size(), compared, back, forgotten);
+    CHECK(seen.size() > 1);
+    CHECK(back > 0);
+    CHECK(forgotten > 0);
+}
+
 // Chase restores E5 directly. Playing from the office can also show E5
 // after the connector's twelve-second unload, before the next trigger.
 TEST(me_flight_chase_swaps_once_per_completed_exchange) {
@@ -5357,6 +5419,36 @@ TEST(me_flight_skip_ends_the_voices_and_subtitles) {
     for (int i = 0; i < 17; ++i) idle_tick(session, now);
     CHECK(!voices.has("SP01_2_1_1_Faith") && !voices.has("SP01_2_1_2_Merc"));
     CHECK(text.empty());
+}
+
+// The screen of the first lift goes from the news to an advertisement. The cook and the game must call the surface and its
+// material by the same names, or the picture stays.
+TEST(material_changes_of_kismet_reach_the_picture) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "after_intro_flight");
+    auto& w = session.story().scene.world;
+    const auto& params = w.vm().me_state->material_params;
+    int changed = 0;
+    for (const auto& [surface, materials] : amr::me::worn_materials(w.linker())) {
+        const auto [mesh, section] = surface;
+        if (!w.is_live(mesh->outer)) continue;
+        const auto where = mesh->package->name() + '|' + mesh->path() + '|' + std::to_string(section);
+        CHECK(!params.worn(where));
+        for (auto* op : w.linker().objects()) {
+            const auto targets = amr::me::kismet_targets(op, "SeqAct_SetMaterial");
+            if (std::find(targets.begin(), targets.end(), mesh->outer) == targets.end() || amr::apt::property(op, "MaterialIndex").as<int32_t>(amr::PropKind::Int) != section) continue;
+            CHECK(w.kismet()->activate_input(op, 0));
+            for (int i = 0; i < 3; ++i) CHECK(session.tick_pad({}));
+            auto* asked = w.get_object(op, "NewMaterial");
+            const auto* now = params.worn(where);
+            std::printf("    %s wears %s\n", where.c_str(), now ? now->c_str() : "nothing new");
+            CHECK(now && *now == (asked ? asked->path() : "None"));
+            ++changed;
+        }
+    }
+    CHECK(changed > 0);
 }
 
 // The buttons of the first lift: Kismet sets a parameter of their material, and the renderer reads it.
@@ -6803,7 +6895,7 @@ TEST(me_flight_menu_offers_no_restart_while_the_lift_holds_the_player) {
         std::printf("    held %d ticks after the button, refused in %d of %d ticks, now %s\n", before, refused, ride,
                     story.active_checkpoint().c_str());
         CHECK(ride > 300);
-        CHECK(refused >= ride - 1);  // the script allows it again one tick before the lift lets go
+        CHECK_EQ(refused, ride);  // the script allows it again in the tick in which the lift lets go
         CHECK(menu_offers_restart(story));
     });
 }
@@ -6855,7 +6947,7 @@ TEST(me_flight_menu_frees_a_player_whom_the_lift_holds_for_good) {
 // A death or a restart while a lift holds the player and the next levels are still on their way, with
 // the loading time of a console. She starts at her checkpoint with its levels, as after Continue.
 enum class LiftMoment { FirstTick, Loading, LastTick };
-static void lift_lets_go(FlightLift& lift, LiftMoment moment, bool death, const char* expected) {
+static void lift_lets_go(FlightLift& lift, LiftMoment moment, bool death, const char* expected, int last = 0) {
     auto& story = lift.session.story();
     auto& w = lift.w;
     const auto held = [&] { return lift.pawn() && !w.get_bool(lift.pawn(), "bAllowMoveChange"); };
@@ -6865,8 +6957,7 @@ static void lift_lets_go(FlightLift& lift, LiftMoment moment, bool death, const 
     int ride = 0;
     if (moment == LiftMoment::Loading)
         for (; ride < 9000 && (story.active_checkpoint() != expected || !me_loading_level(w)); ++ride) lift.ticks(1);
-    if (moment == LiftMoment::LastTick)  // the script allows a restart again one tick before the lift lets go
-        for (; ride < 9000 && w.get_bool(lift.pc, "bDisableLoadFromLastCheckpoint"); ++ride) lift.ticks(1);
+    if (moment == LiftMoment::LastTick) for (; ride < last; ++ride) lift.ticks(1);
     CHECK(held());
     CHECK(story.active_checkpoint() == expected);
 
@@ -6909,13 +7000,30 @@ static void stays_below(FlightLift& lift, const char* expected) {
         for (size_t k = 1; k < levels.size(); ++k) CHECK(story.streaming->level_visible(levels[k]));
     }
 }
+// How many ticks the second lift holds her with slow levels. The PC clears the flag of the script and lets her go in one
+// tick, so nothing in the world announces the last held tick: an undisturbed ride counts it.
+static int second_lift_holds() {
+    int ride = 0;
+    at_flight_lift([&](FlightLift& lift) {
+        const auto held = [&] { return !lift.w.get_bool(lift.pawn(), "bAllowMoveChange"); };
+        lift.corridor();
+        lift.enter();
+        lift.ticks(3, MeCross);
+        lift.session.story().streaming->set_slice_units(512);
+        for (int i = 0; i < 300 && !held(); ++i) lift.ticks(1);
+        for (; ride < 9000 && held(); ++ride) lift.ticks(1);
+    });
+    return ride;
+}
 static void second_lift_lets_go(LiftMoment moment, bool death) {
+    const int last = moment == LiftMoment::LastTick ? second_lift_holds()-1 : 0;
+    if (last < 0) return;  // no data, at_flight_lift said so
     at_flight_lift([&](FlightLift& lift) {
         lift.corridor();
         lift.enter();
         lift.ticks(3, MeCross);
         const bool before = moment == LiftMoment::FirstTick;
-        lift_lets_go(lift, moment, death, before ? "Chase_SolarPanels" : "Elev_R1-St1");
+        lift_lets_go(lift, moment, death, before ? "Chase_SolarPanels" : "Elev_R1-St1", last);
         if (!before) return rides_up(lift, 4200.f);
         stays_below(lift, "Chase_SolarPanels");
         lift.corridor();  // she can take it again
@@ -6931,6 +7039,48 @@ static void second_lift_lets_go(LiftMoment moment, bool death) {
 TEST(me_flight_lift_lets_go_after_a_restart_on_its_first_tick) { second_lift_lets_go(LiftMoment::FirstTick, false); }
 TEST(me_flight_lift_lets_go_after_a_death_while_it_loads) { second_lift_lets_go(LiftMoment::Loading, true); }
 TEST(me_flight_lift_lets_go_after_a_restart_while_it_loads) { second_lift_lets_go(LiftMoment::Loading, false); }
+// The lift has asked for a next level that is not there yet, and all levels of her checkpoint still stand, though one
+// is to go: nothing to wait for. The new start comes in that tick, before the old world plays on. Found by a review.
+TEST(me_flight_lift_restart_leaves_no_tick_to_the_old_world) {
+    at_flight_lift([](FlightLift& lift) {
+        auto& story = lift.session.story();
+        auto& w = lift.w;
+        auto& stream = *story.streaming;
+        const auto levels = sp01::restore_levels(w, sp01::checkpoint(w, story.active_checkpoint()));
+        std::vector<std::string> hers, others;
+        for (const std::string level : campaign::chapter_for_id("SP01b")->sublevels)
+            (std::find(levels.begin(), levels.end(), level) != levels.end() ? hers : others).push_back(level);
+        const auto rest = [&] {
+            return std::count_if(others.begin(), others.end(), [&](const auto& level) { return stream.level_loaded(level); });
+        };
+        lift.corridor();
+        for (const auto& level : others) stream.release_request(level);
+        for (int i = 0; i < 900 && rest(); ++i) lift.ticks(1);
+        lift.enter();
+        lift.ticks(3, MeCross);
+        for (int i = 0; i < 300 && w.get_bool(lift.pawn(), "bAllowMoveChange"); ++i) lift.ticks(1);
+        CHECK(!w.get_bool(lift.pawn(), "bAllowMoveChange"));
+        for (const auto& level : others) stream.release_request(level);
+        std::printf("    checkpoint %s, %zu levels of hers, %d others there\n", story.active_checkpoint().c_str(), hers.size(), int(rest()));
+        CHECK(!hers.empty() && !others.empty());
+        CHECK_EQ(int(rest()), 0);
+        for (const auto& level : hers) CHECK(stream.level_visible(level));
+        if (hers.empty() || others.empty()) return;
+        stream.set_slice_units(1);
+        CHECK(stream.request(others.front(), true));
+        CHECK(stream.release_request(hers.back()));
+
+        auto* old = lift.pawn();
+        CHECK(w.event(w.get_object(w.world_info(), "Game"), "ResetLevel"));
+        CHECK(w.get_bool(w.world_info(), "bReloadScriptLevels"));
+        const int frame = w.frame();
+        int waits = 0;
+        for (; waits < 3000 && w.frame() == frame; ++waits) lift.ticks(1);
+        std::printf("    the world goes on after %d ticks\n", waits);
+        CHECK(!w.get_bool(w.world_info(), "bReloadScriptLevels"));
+        CHECK(lift.pawn() && lift.pawn() != old);
+    });
+}
 TEST(me_flight_lift_lets_go_after_a_restart_on_its_last_tick) { second_lift_lets_go(LiftMoment::LastTick, false); }
 
 static void first_lift_lets_go(LiftMoment moment, bool death) {
@@ -13484,6 +13634,98 @@ TEST(me_flight_the_loose_door_of_the_office_stops_a_walk) {
     walk({5590, 1550, 12815}, 29674, {5554.18f, 1561.73f, 0});
     const auto after = w.get_vec(door, "Location");
     CHECK(after.x == place.x && after.y == place.y && after.z == place.z && w.get_rot(door, "Rotation").yaw == turn.yaw);
+}
+
+// The door takes its collision along. Its body falls beside its place, and she walks through the place where it stood and
+// is stopped where it lies. The level had kept the solid door at the old place: an invisible wall.
+TEST(me_flight_the_loose_door_of_the_office_leaves_no_wall_behind) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    const LooseNewWay way;
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office");
+    FlightLift game{session};
+    auto& w = game.w;
+    auto* door = game.named("Escape_Off.TheWorld.PersistentLevel.KActor_4");
+    auto* part = w.get_object(door, "StaticMeshComponent");
+    const Vec3 stood = w.get_vec(door, "Location");
+    game.ticks(240);  // the lift of the checkpoint carries her until it arrives
+    const auto walk = [&](const char* what) {
+        game.put({5349, 1624, 12815}, -3072);
+        game.ticks(25);
+        game.ticks(90, 0, true);
+        const Vec3 at = w.get_vec(game.pawn(), "Location"), lies = w.get_vec(door, "Location");
+        std::printf("    %s: she is at %.1f %.1f, the door at %.1f %.1f %.1f, collides %d\n", what, double(at.x), double(at.y),
+                    double(lies.x), double(lies.y), double(lies.z), w.get_bool(door, "bCollideActors"));
+        return at;
+    };
+    // The line of her walk through the middle of the leaf, asked of the door alone: a volume that stops policemen stands in the
+    // same doorway. The place of the door is its hinge, so the line is kept in the axes of the door and turns with it.
+    const auto axes = [&](float m[3][3]) {
+        const Rot3 turn = w.get_rot(door, "Rotation");
+        matrix_axes(turn.pitch, turn.yaw, turn.roll, m[0], m[1], m[2]);
+    };
+    float line[2][3];
+    {
+        float m[3][3];
+        axes(m);
+        const float ends[2][3] = {{5450, 1588, 12815}, {5570, 1562, 12815}};
+        for (int e = 0; e < 2; ++e)
+            for (int i = 0; i < 3; ++i)
+                line[e][i] = (ends[e][0] - stood.x) * m[i][0] + (ends[e][1] - stood.y) * m[i][1] + (ends[e][2] - stood.z) * m[i][2];
+    }
+    const auto wall = [&](Vec3 at) {
+        float m[3][3];
+        axes(m);
+        Vec3 ends[2];
+        for (int e = 0; e < 2; ++e)
+            ends[e] = {at.x + line[e][0] * m[0][0] + line[e][1] * m[1][0] + line[e][2] * m[2][0],
+                       at.y + line[e][0] * m[0][1] + line[e][1] * m[1][1] + line[e][2] * m[2][1],
+                       at.z + line[e][0] * m[0][2] + line[e][1] * m[1][2] + line[e][2] * m[2][2]};
+        SweepHit hit;
+        LineTraceQuery query;
+        query.context = door;
+        query.accept = [](const void* wanted, Object* actor, Object*, CollisionSource) { return actor == wanted; };
+        return collision_world()->line_trace(ends[0], ends[1], {2, 2, 2}, &hit, nullptr, -2.f, false, SweepContact::Any, &query) && hit.actor == door;
+    };
+    CHECK(walk("it stands").x < 5470);
+    CHECK(wall(stood));
+    const Vec3 aside{stood.x, stood.y, stood.z + 600};
+    const auto put_door = [&](Vec3 to) {
+        CHECK(w.event_parms(part, "SetRBPosition", [&](Function* fn, uint8_t* args) {
+            for (auto* p : fn->own_props) if ((p->prop_flags & CPF_Parm) && p->pk == PropKind::Struct) std::memcpy(args + p->offset, &to, sizeof to);
+        }));
+    };
+    put_door(aside);
+    CHECK_NEAR(w.get_vec(door, "Location").z, aside.z, .01f);
+    CHECK(w.get_bool(door, "bCollideActors"));
+    CHECK(!wall(stood));
+    CHECK(wall(aside));
+    CHECK(walk("it is away").x > 5600);
+    put_door(stood);
+    CHECK(wall(stood));
+    CHECK(!wall(aside));
+    CHECK(walk("it is back").x < 5470);
+    // And with the body itself, which writes the place in each tick.
+    CHECK(w.event_parms(part, "AddImpulse", [&](Function* fn, uint8_t* args) {
+        for (auto* p : fn->own_props) if ((p->prop_flags & CPF_Parm) && p->name == names().make("Impulse")) {
+            const Vec3 up{0, 0, 2000};
+            std::memcpy(args + p->offset, &up, sizeof up);
+        }
+    }));
+    // Its first blow against the level takes its collision away (the level hears it), and then nothing stops there.
+    float top = 0;
+    int solid = 0, gone = 0;
+    for (int i = 0; i < 12; ++i) {
+        game.ticks(1);
+        const Vec3 now = w.get_vec(door, "Location");
+        top = std::max(top, now.z - stood.z);
+        const bool collides = w.get_bool(door, "bCollideActors");
+        ++(collides ? solid : gone);
+        CHECK_EQ(wall(now), collides);
+    }
+    std::printf("    a blow lifts it %.1f, solid for %d ticks, then not for %d\n", double(top), solid, gone);
+    CHECK(top > 20 && solid > 3 && gone > 0);
 }
 
 // The same door under a blow and a burst. The PC (24 Dec 2026, loose-door-pc/lane-a, dkick and dburst): it stays at

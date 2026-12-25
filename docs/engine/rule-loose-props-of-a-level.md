@@ -35,7 +35,8 @@ The body of [the grenade](rule-grenade-and-dropped-weapon-body.md) knew two clas
    placed is known by its level and number, one that a factory makes by its mesh, because it has no number. `me_level_factories` lists what the actions
    of a level can create. The cook of the characters writes a row of the type `factory` in `cast.list` for each skeletal mesh of that list.
 
-Switch: `ME_LOOSE_OLD=1`, on the console the file `loose_old.flag`, gives the behaviour before.
+Switch: the behaviour before is the default until the console has given a figure for the cost of the bodies. `ME_LOOSE_NEW=1`, on the console the file
+`loose_new.flag`, gives every loose prop its body. The console writes `ME loose_new=0` or `1` in its log. A case that needs the bodies asks for them itself.
 
 ## Why it is safe
 - A level where nothing asks has no body, and the scene returns at its first test.
@@ -77,12 +78,14 @@ Whole chapters played by the host with the switch off and on, one program, one s
 Both Jacknife runs play every step of the route. They end red for one death that the route does not plan, a jump of the route itself, as the run of
 the merge lane without this change does.
 
-@@PROOF@@
+The three chapters were played again on 97ed6e134 with 19 check modes of the engine on: the same state, skin and aircraft as without them in every tick
+(Flight 16,323, Edge 9,148, Jacknife 30,599), and no difference in any mode. `ME_CHECK_WINDOWS` was left out. It stops the Flight at tick 6,939
+and the Edge, with g19 as well.
 
 ## Limits and reuse
 - A body meets the level alone: no other body, no pawn. The PC has no push by a pawn either.
 - `RB_RadialForceActor` and `RB_CylindricalForceActor` do nothing.
-- The material of a contact is that of the component or of its mesh. Of the two sounds of a prop the first plays first, then they take turns.
+- The material of a contact is that of the component or of its mesh. Of the two sounds of a prop the first plays first, then they take turns. The turn is one for all props together, as on the PC (one byte, 0x01f67254).
 - The rat is one stiff box, as in the sheet of the grenade.
 - The mesh of a factory costs no memory in chapters 1 and 2: the rat was already in the cook of both. The third rat, made in `Subway_MoPu_Spt` of
   chapter 4, goes the same way and nobody has looked at it yet.
