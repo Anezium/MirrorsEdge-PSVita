@@ -1,6 +1,7 @@
 #pragma once
 // The force fields of a level (RB_CylindricalForceActor, RB_RadialForceActor), as something that one point can ask: its place
 // goes in, the push comes out. A loose thing and a particle ask the same function, as on the PC. World units.
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -74,7 +75,8 @@ inline bool me_field_push(const MeRoundField& f, Vec3 at, Vec3 /*speed*/, Vec3* 
     const double away = me_field_length(z, x, y);
     if (away > f.radius) return false;
     const Vec3 n = me_normalized({float(x), float(y), float(z)});
-    const float k = f.linear ? (1.f - float(away) / f.radius) * f.strength : f.strength;
+    // A point in the middle of a field without a size: 0 / 0 on the PC, no push here.
+    const float k = !f.linear ? f.strength : f.radius > 0 ? (1.f - float(away) / f.radius) * f.strength : 0.f;
     // The swirl is the cross product with z, zeros and all.
     *push = {n.x * k + (n.z * 0.f - n.y) * f.swirl, (n.x - n.z * 0.f) * f.swirl + n.y * k, (n.y * 0.f - n.x * 0.f) * f.swirl + n.z * k};
     return true;
@@ -103,6 +105,8 @@ public:
     void tick(World& world);
     const std::vector<MeForceField>& active() const { return active_; }
     void clear() { active_.clear(); }
+    // The others go on: a drawn particle asks this list until the next tick.
+    void remove(const Object* actor) { active_.erase(std::remove_if(active_.begin(), active_.end(), [&](const MeForceField& f) { return f.actor == actor; }), active_.end()); }
 
 private:
     std::vector<MeForceField> active_;

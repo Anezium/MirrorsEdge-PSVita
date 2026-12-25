@@ -203,10 +203,11 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 415)
+## Behaviour of the original engine (`rule`, 420)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
+| [A blast, a force field and a set speed reach each part of a fallen figure](rule-a-fallen-figure-is-pushed-in-each-part.md) | engine | host-proven | A dead policeman lay still in a blast and in the wind of a force field. |
 | [A blend of clips inside another blend makes its own pose first](rule-blend-inside-a-blend.md) | engine | host-proven | While two changes of animation play at the same time, a bone could be turned a little wrong, for as long as they last. |
 | [A blocking volume that moves is met as one hull, so it holds a body that leaves it at a slant](rule-moving-brush-is-one-hull.md) | engine | host-proven | No player reported it. |
 | [A blocking volume that moves stops bullets and people](rule-blocking-volume-that-moves.md) | engine | host-proven | Chapter 8 ends when nobody stops the convoy. |
@@ -220,6 +221,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A component that a script attaches to a bone follows that bone, with its own offset, angle and scale](rule-attached-component-follows-its-bone.md) | engine | proposed | The dust of a slide and the burst of a blow start at the middle of the body, not at the foot or the head. |
 | [A crossfader mixes its two clips even when no blend runs](rule-crossfader-shares.md) | engine | host-proven | While Faith hung under a bar, her legs were in the wrong place: the left foot up to 38 units, the right foot up to 24, the hands about 1. |
 | [A cylinder that nobody carries is round for a sweep](rule-upright-cylinder-check.md) | engine | host-proven | A box or a line that passed the corner of a cylinder was stopped by the square around it. |
+| [A dead policeman is heard when he lands](rule-a-dead-policeman-is-heard-when-he-lands.md) | engine | proposed | A dead policeman fell to the ground without a sound. |
 | [A destroyed actor is freed at the next collection](rule-collect-destroyed-actors.md) | engine | host-proven | A story played from its start to the Avenue lift stopped with `std::bad_alloc`. |
 | [A dropped weapon is drawn where its body lies](rule-dropped-weapon-is-drawn.md) | engine | host-proven | She threw a weapon away and it was gone. |
 | [A flight route and a replay of the pad never write in the save of the player](rule-automatic-runs-keep-the-save.md) | engine | host-proven | Found by a review. |
@@ -234,12 +236,14 @@ Inside a kind, what any UE3 game can use comes first.
 | [A lighting channel that is not written comes from the class](rule-inherited-lighting-channels.md) | engine | host-proven | Security cameras, police cars and lift buttons came out black in the shade: no sky light reached them. |
 | [A line meets the hulls and the BSP tree, and triangles keep their own normal](rule-line-meets-solids.md) | engine | host-proven | Lines carry sight, shots and the search for floors and ledges. |
 | [A link between two covers has the cost of the engine](rule-links-between-covers.md) | engine | host-proven | A guard could follow a cover slip, a mantle or a wall climb of the engine, moves that no pawn of this game can do. |
+| [A loose body stops at a volume by the rules of bodies, not of lines](rule-a-loose-body-stops-at-a-volume.md) | engine | host-proven | A dropped weapon, a grenade or a box went through an invisible wall that stops it on the PC. |
 | [A loose prop of a level has a body, asleep until something asks](rule-loose-props-of-a-level.md) | engine | host-proven | A loose thing of a level moved after a blow or a barge only. |
 | [A loose prop takes its solid shape along when it moves](rule-a-moved-prop-takes-its-walls-along.md) | engine | host-proven | Three faults of [the loose props](rule-loose-props-of-a-level.md), found by a reading of the code: 1. |
 | [A mesh particle wears the material that its module names](rule-particle-mesh-wears-its-module.md) | engine | proposed | Steam shafts, bullet tracers and other mesh particles had the material of the mesh file, often a plain grey one. |
 | [A mesh without simple collision answers with its triangles](rule-mesh-without-simple-collision.md) | engine | host-proven | A floor of the storm drain let every box through, and a glass wall of the lobby let boxes and lines through. |
 | [A move touches the volumes it crosses](rule-volumes-along-a-move.md) | engine | host-proven | In Jacknife the player lands on a girder that must turn under her. |
 | [A mover pushes who stands in its way](rule-a-mover-pushes-who-stands-in-its-way.md) | engine | host-proven | A door that opened went through her, and a lift door closed on her without a word. |
+| [A mover that blocks nobody touches whom it covers, with the mesh it wears now](rule-a-mover-touches-whom-it-covers.md) | engine | host-proven | The ride on the roof of the train, chapter 4, had no danger. |
 | [A native never makes the call around it take its default](rule-native-clears-the-empty-argument.md) | engine | host-proven | She goes round the outside corner of a ledge and the player presses jump. |
 | [A particle born in a cylinder keeps no speed along its axis, in every space](rule-particle-born-in-a-cylinder.md) | engine | host-proven | The dust of a landing flew up or down as well as outwards. |
 | [A pawn on a bone, or without collision, is in the volume of its base](rule-volume-of-a-pawn-on-a-bone.md) | engine | host-proven | The physics volume of a pawn decides its gravity and tells volumes and guards that somebody came or left (`TdBotPawn.PhysicsVolumeChange` keeps a guard moving). |
@@ -305,6 +309,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Let a box out of a hull by the nearer side](rule-box-leaves-hull-by-nearer-side.md) | engine | host-proven | 1. |
 | [Light people with the lamps of the levels around them](rule-character-light.md) | engine | proposed | Everybody had the light of a sunny roof, in an office and in a sewer too. |
 | [Loops over the controllers and the pawns meet the newest first](rule-newest-controller-first.md) | engine | host-proven | A script that takes the first guard that fits took the oldest one, the PC takes the newest: the friend who answers a voice (`TdAIVoiceOverManager.FindFriendWithVoice`) and the shield bearer a team follows (`AITeam.GetShieldMasterAll`). |
+| [Loose bodies push each other, and a mover pushes them](rule-loose-bodies-push-each-other.md) | engine | host-proven | A loose thing met the level alone. |
 | [Names from two sources are equal without their capitals](rule-names-ignore-capitals.md) | engine | host-proven | The unit group `checkpoint_` stopped with "incompatible SP01 first-person bone 0". |
 | [No blur when a menu opens](rule-no-blur-when-a-menu-opens.md) | engine | host-proven | The list of what is missing said that a menu is blurred for an eighth of a second when it opens. |
 | [No widget is enabled below a disabled one](rule-interface-enabled.md) | engine | host-proven | A script that asked if a widget can be used heard yes for a button on a disabled panel. |

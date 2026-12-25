@@ -1,4 +1,6 @@
 #include "me_ragdoll.h"
+#include "me_force_field.h"
+#include "me_rigid_body.h"
 
 #include <algorithm>
 #include <cctype>
@@ -224,6 +226,49 @@ void MeRagdoll::add_impulse(const SkelMesh& mesh, const std::string& bone, Vec3 
     quiet_time_ = resting_time_ = 0;
 }
 
+void MeRagdoll::wake() {
+    asleep_ = false;
+    quiet_time_ = resting_time_ = 0;
+}
+
+void MeRagdoll::sleep() {
+    if (!active_) return;
+    for (auto& body : bodies_) body.velocity = body.angular = {};
+    asleep_ = true;
+}
+
+void MeRagdoll::blast(Vec3 origin, float radius, float strength, bool fades, bool speed) {
+    if (!active_) return;
+    for (auto& body : bodies_) {
+        const Vec3 push = me_radial_impulse(origin, radius, strength, fades, mul(add(origin_, body.position), .02f));
+        if (push.x == 0 && push.y == 0 && push.z == 0) continue;
+        body.velocity = add(body.velocity, mul(push, speed ? 50.f : 50.f * body.inverse_mass / kMass));
+        wake();
+    }
+}
+
+bool MeRagdoll::drive(const std::vector<MeForceField>& fields, uint8_t channel, bool ignores_round) {
+    bool pushed = false;
+    for (auto& body : bodies_) {
+        body.driven = {};
+        for (const auto& field : fields) {
+            Vec3 force;
+            if (!field.bodies || channel == 1 || channel > 12 || !(field.channels >> channel & 1) || (field.round && ignores_round) ||
+                !field.push(add(origin_, body.position), mul(body.velocity, .02f), &force)) continue;
+            body.driven = add(body.driven, mul(force, 50.f * body.inverse_mass / kMass));
+            pushed = true;
+        }
+    }
+    if (pushed) wake();
+    return pushed;
+}
+
+void MeRagdoll::set_velocity(Vec3 velocity, bool more) {
+    if (!active_) return;
+    for (auto& body : bodies_) body.velocity = more ? add(body.velocity, velocity) : velocity;
+    wake();
+}
+
 // Probe the streamed level per rigid body, including both sides of a
 // step. Keep the last tangent plane while resting on the same patch.
 void MeRagdoll::Body::support(Object* pawn, Vec3 origin) {
@@ -303,7 +348,7 @@ void MeRagdoll::Body::beside(Object* pawn, Vec3 origin, float dt) {
 }
 
 // `patch` is how far from the point `at` the plane is known, zero for a floor. A rail is no wall: an arm can lie across it.
-bool MeRagdoll::Body::contact(Vec3 normal, Vec3 at, float patch) {
+bool MeRagdoll::Body::contact(Vec3 normal, Vec3 at, float patch, Vec3& arm) {
     if (!square(normal)) return false;
     const Vec3 n = quat_rotate(inverse(rotation), normal);
     const auto low = [&](Vec3 axis) {
@@ -335,7 +380,8 @@ bool MeRagdoll::Body::contact(Vec3 normal, Vec3 at, float patch) {
         }
     }
     if (!depth) return false;
-    Vec3 axis = cross(quat_rotate(rotation, lever), normal);
+    arm = quat_rotate(rotation, lever);
+    Vec3 axis = cross(arm, normal);
     float amount = depth / (inverse_mass + inverse_inertia * square(axis));
     position = add(position, mul(normal, amount * inverse_mass));
     rotate(mul(axis, amount * inverse_inertia));
@@ -408,6 +454,7 @@ void MeRagdoll::step(Object* pawn, float gravity, float dt) {
         body.previous = body.position;
         body.previous_rotation = body.rotation;
         body.velocity.z += gravity * dt;
+        if (body.driven.x != 0 || body.driven.y != 0 || body.driven.z != 0) body.velocity = add(body.velocity, mul(body.driven, dt));
         body.velocity = mul(body.velocity, std::max(0.f, 1.f - body.linear_damping * dt));
         body.angular = mul(body.angular, std::max(0.f, 1.f - body.angular_damping * dt));
         body.position = add(body.position, mul(body.velocity, dt));
@@ -422,8 +469,8 @@ void MeRagdoll::step(Object* pawn, float gravity, float dt) {
             j.project(bodies_[j.child], bodies_[j.parent]);
         }
         for (auto& body : bodies_) {
-            if (body.contact(body.side, body.side_at, 2.f * body.core)) body.leaning = true;
-            if (body.contact(body.normal, body.floor, 0)) body.touching = true;
+            if (body.contact(body.side, body.side_at, 2.f * body.core, body.side_arm)) body.leaning = true;
+            if (body.contact(body.normal, body.floor, 0, body.floor_arm)) body.touching = true;
         }
     }
     bool stable = true, supported = false;
@@ -433,6 +480,11 @@ void MeRagdoll::step(Object* pawn, float gravity, float dt) {
     const float calm = std::max(0.f, 1.f - 4.f * std::max(0.f, resting_time_ - 2.f) * dt);
     for (auto& body : bodies_) {
         const Vec3 before = body.velocity;
+        if (heard_ && !initial_) {
+            const auto hear = [&](Vec3 normal, Vec3 arm) { touches_.push_back({add(origin_, add(body.position, arm)), normal, add(before, cross(body.angular, arm))}); };
+            if (body.leaning) hear(body.side, body.side_arm);
+            if (body.touching) hear(body.normal, body.floor_arm);
+        }
         // Correct initial overlaps without turning a joint or floor
         // correction at handoff into an artificial launch impulse.
         if (!initial_) {
@@ -478,8 +530,11 @@ void MeRagdoll::step(Object* pawn, float gravity, float dt) {
 
 void MeRagdoll::advance(World& w, Object* component, const SkelMesh& mesh, float dt,
                          std::vector<BoneXform>& local) {
+    touches_.clear();
     if (!active_ || dt <= 0 || local.size() != by_bone_.size() || local.size() != mesh.bones.size()) return;
     if (!asleep_) {
+        heard_ = w.get_bool(component, "bNotifyRigidBodyCollision");
+        if (const auto first = std::find_if(by_bone_.begin(), by_bone_.end(), [](int body) { return body >= 0; }); heard_ && first != by_bone_.end()) kept_ = bodies_[*first].velocity;
         const float gravity = actor_gravity_z(w, component->outer);
         constexpr float step_time = 1.f / 60.f;
         pending_ += std::min(dt, .1f);
