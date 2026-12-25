@@ -411,16 +411,58 @@ bool Resident::fit(const std::vector<unsigned>& levels) {
     return fits;
 }
 
-// All of `levels`, with the new one, side by side from the start of each pool, the biggest first. Their bytes are read
-// again: this takes as long as a zone. False without a reason when they do not fit even so. Then nothing has moved.
-bool Resident::repack(std::vector<unsigned> levels, unsigned fresh, LevelStreamGate::Ticket request,
-                      const Retire& retire, std::string& why) {
+// An order in which these levels fit side by side from the start of each pool: the biggest first, by one pool or another.
+bool Resident::pack(std::vector<unsigned>& levels) {
     levels.erase(std::remove_if(levels.begin(), levels.end(),
                                 [&](unsigned i) { return !dir_.levels[i].vertices.bytes; }), levels.end());
-    std::stable_sort(levels.begin(), levels.end(), [&](unsigned a, unsigned b) {
-        return dir_.levels[a].vertices.bytes > dir_.levels[b].vertices.bytes;
-    });
-    if (!fit(levels)) return false;
+    const auto size = [&](unsigned pool, unsigned i) {
+        const auto& l = dir_.levels[i];
+        if (pool == Vertex) return l.vertices.bytes;
+        if (pool == Index) return l.indices.bytes;
+        if (pool == Lod) return l.lod.bytes;
+        uint32_t bytes = 0;
+        for (unsigned j = 0; j < l.count; ++j) {
+            const auto& image = dir_.images[dir_.refs[l.first+j]];
+            if (bool(image.light) == (pool == Light)) bytes += image.span.bytes;
+        }
+        return bytes;
+    };
+    for (const unsigned pool : {Vertex, Light, Texture, Lod, Index}) {
+        std::stable_sort(levels.begin(), levels.end(), [&](unsigned a, unsigned b) { return size(pool, a) > size(pool, b); });
+        if (fit(levels)) return true;
+    }
+    return false;
+}
+
+// What these levels need more than each pool has.
+std::string Resident::missing(const std::vector<unsigned>& levels) const {
+    size_t need[PoolCount]{};
+    std::vector<bool> seen(dir_.images.size());
+    for (const unsigned i : levels) {
+        const auto& l = dir_.levels[i];
+        need[Vertex] += l.vertices.bytes;
+        need[Index] += l.indices.bytes;
+        need[Lod] += l.lod.bytes;
+        for (unsigned j = 0; j < l.count; ++j) {
+            const auto id = dir_.refs[l.first+j];
+            if (seen[id]) continue;
+            seen[id] = true;
+            need[dir_.images[id].light ? Light : Texture] += dir_.images[id].span.bytes;
+        }
+    }
+    std::string out;
+    static constexpr const char* names[PoolCount]{"vertices", "indices", "textures", "light", "lod"};
+    for (unsigned pool = 0; pool < PoolCount; ++pool) {
+        size_t has = 0;
+        for (const auto& block : pools_.blocks()) if (block.pool == pool) has += block.bytes;
+        if (need[pool] > has) out += std::string(" ") + names[pool] + "=" + std::to_string(need[pool]-has);
+    }
+    return out.empty() ? " in pieces" : out;
+}
+
+// Empties the pools and reads these levels again, with the new one, in an order that pack() found.
+bool Resident::reload(const std::vector<unsigned>& levels, unsigned fresh, LevelStreamGate::Ticket request,
+                      const Retire& retire, std::string& why) {
     retire();
     struct Owner { LevelStreamGate::Ticket ticket; bool game, published, visible; };
     std::map<unsigned, Owner> owners;
@@ -441,8 +483,8 @@ bool Resident::repack(std::vector<unsigned> levels, unsigned fresh, LevelStreamG
         c.published = owner.published;
         c.visible = owner.visible;
     }
-    ++shortages_.repacked;
-    if (log_) log_(("stream_repacked levels=" + std::to_string(owners.size())).c_str());
+    ++shortages_.reloaded;
+    if (log_) log_(("stream_reloaded levels=" + std::to_string(owners.size())).c_str());
     return true;
 }
 
@@ -670,20 +712,27 @@ bool Resident::update(const Names& visible, const Names& ahead, const Retire& re
         why.clear();
         return true;
     };
-    // The game brought a level and hides it: its ticket stays published, and its picture can be read again when it shows.
-    const auto hidden = [&](unsigned i) {
-        return wanted[i] == Arrival && ticket(i) && chapter_->entries().at(ticket(i)).published;
-    };
+    // The game has a level and does not show it: its picture can be read when it shows.
+    const auto entry = [&](unsigned i) { return ticket(i) ? &chapter_->entries().at(ticket(i)) : nullptr; };
+    const auto published = [&](unsigned i) { return wanted[i] == Arrival && entry(i) && entry(i)->published; };
+    const auto quiet = [&](unsigned i) { return wanted[i] == Arrival && entry(i) && entry(i)->quiet; };
+    const auto hidden = [&](unsigned i) { return published(i) || quiet(i); };
     const auto shortage = [&](unsigned i) { return why.rfind("full display pool", 0) == 0 && dir_.levels[i].vertices.bytes; };
     std::string full;
+    bool reload_wanted = false;
     std::vector<bool> waiting(chapter_ ? wanted.size() : 0);
-    // What to do when the guesses have left and it is not enough: the hidden levels give their place, then those on the
-    // screen move together, then the level waits for one of them to leave. Only a read that fails is an error, or a
-    // level that is too big for the empty pools.
+    // What to do when the guesses have left and it is not enough: the hidden levels give their place. Then the level
+    // waits for one of the others to leave. When none leaves and they fit side by side, the game shows the loading
+    // picture and all are read again. Only a read that fails is an error, or a level too big for the empty pools.
     enum class Room { Found, Waits, Failed };
     const auto required_room = [&](unsigned i) {
         if (required_read(i)) return Room::Found;
         if (!shortage(i)) return Room::Failed;
+        if (quiet(i)) {
+            why.clear();
+            chapter_->display_ready(ticket(i));
+            return Room::Waits;
+        }
         for (unsigned j = 0; j < wanted.size(); ++j) {
             if (j == i || !chunks_[j] || !dir_.levels[j].vertices.bytes || !hidden(j)) continue;
             remove(j);
@@ -697,15 +746,22 @@ bool Resident::update(const Names& visible, const Names& ahead, const Retire& re
         std::vector<unsigned> together{i};
         for (unsigned j = 0; j < wanted.size(); ++j) if (j != i && chunks_[j]) together.push_back(j);
         why.clear();
-        if (repack(together, i, ticket(i), retire, why)) {
-            changing = true;
-            visible_.clear();
-            return Room::Found;
-        }
-        if (!why.empty()) return Room::Failed;
-        if (!fit({i})) {
+        const auto lack = missing(together);
+        if (pack(together)) {
+            if (!chapter_ || chapter_->reload_now) {
+                if (!reload(together, i, ticket(i), retire, why)) return Room::Failed;
+                changing = true;
+                visible_.clear();
+                return Room::Found;
+            }
+            reload_wanted = true;
+        } else if (!fit({i})) {
             why = std::string("the display pools can never hold ") + dir_.levels[i].name;
             return Room::Failed;
+        } else if (dir_.levels[i].name != too_big_) {
+            too_big_ = dir_.levels[i].name;
+            ++shortages_.too_big;
+            if (log_) log_(("stream_too_big level=" + too_big_ + " missing" + lack).c_str());
         }
         if (full.empty()) full = dir_.levels[i].name;
         if (chapter_) waiting[i] = true;
@@ -745,7 +801,7 @@ bool Resident::update(const Names& visible, const Names& ahead, const Retire& re
     if (!job_) {
         changing = false;
         for (unsigned i = 0; i < wanted.size(); ++i) {
-            if (wanted[i] != Arrival || chunks_[i] || hidden(i)) continue;
+            if (wanted[i] != Arrival || chunks_[i] || published(i)) continue;
             const auto room = required_room(i);
             if (room == Room::Failed) return false;
             if (job_) break;
@@ -753,6 +809,11 @@ bool Resident::update(const Names& visible, const Names& ahead, const Retire& re
         if (changing && !show()) return false;  // those on the screen have moved
     }
     for (unsigned i = 0; i < waiting.size(); ++i) if (ticket(i)) chapter_->no_room_for(ticket(i), waiting[i]);
+    if (chapter_) {
+        chapter_->reload_wanted = reload_wanted;
+        chapter_->reload_now = false;
+    }
+    if (full.empty()) too_big_.clear();
     if (full != no_room_) {
         if (!full.empty()) ++shortages_.waited;
         if (log_) log_((full.empty() ? "stream_room_found level=" + no_room_ : "stream_no_room level=" + full).c_str());

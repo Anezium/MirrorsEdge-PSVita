@@ -400,7 +400,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         }
         const bool changed = display.sample(*chapter, session, resident);
         const bool waited = resident.wait_ended();
-        if (!changed && !waited && !resident.completed()) return true;
+        if (!changed && !waited && !resident.completed() && !resident.reload_due()) return true;
         const auto start = now_us();
         const auto before = resident.generation();
         if (!resident.update(display.visible, display.ahead, [&] { renderer.wait_previous_frame(); },

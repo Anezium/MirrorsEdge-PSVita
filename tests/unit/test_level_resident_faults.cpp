@@ -291,6 +291,51 @@ TEST(level_resident_full_bank_in_pieces_is_packed_again) {
     for (unsigned pool = 0; pool < PoolCount; ++pool) CHECK_EQ(d.resident.pools().used(pool), 0u);
 }
 
+// The same with the tickets of the game. The levels are read again only once the game stands still behind the loading
+// picture, and once only. A level that does not fit even then is named, with what is missing.
+TEST(level_resident_full_bank_in_pieces_is_read_again_behind_the_loading_picture) {
+    Pack pack({{"One", 0, small}, {"Two", 1, small}, {"Three", 2, small}, {"Wide", 2, 2*small}, {"More", 0, 2*small}}, 2);
+    Display d(pack);
+    auto gate = d.resident.share_gate();
+    const auto arrive = [&](const char* name) {
+        const auto id = gate->request(name);
+        d.requests.emplace_back(name, id);
+        return id;
+    };
+    Names shown{"One", "Two", "Three"};
+    for (const auto& name : shown) arrive(name.c_str());
+    CHECK(d.settle({}, {}));
+    for (const auto& pair : gate->entries()) CHECK(gate->game_ready(pair.first) && gate->publish(pair.first));
+    CHECK(d.settle(shown, {}));
+    const auto wide = arrive("Wide");
+    const auto reads = d.resident.reads();
+    CHECK(d.settle(shown, {}));
+    CHECK(gate->reload_wanted && !d.resident.reload_due() && d.resident.reads() == reads);
+    CHECK(d.drawn() == shown);
+    gate->reload_now = true;
+    CHECK(d.resident.reload_due());
+    CHECK(d.settle(shown, {}));
+    CHECK(d.drawn() == shown);
+    CHECK(!gate->reload_wanted && !d.resident.reload_due() && gate->no_room.empty());
+    CHECK_EQ(d.resident.reads(), reads+4);
+    CHECK(gate->game_ready(wide) && gate->publish(wide));
+    shown.push_back("Wide");
+    CHECK(d.settle(shown, {}));
+    CHECK(d.drawn() == shown);
+    CHECK_EQ(d.resident.reads(), reads+4);
+    // One place of `small` is free, and this one needs two.
+    const auto more = arrive("More");
+    CHECK(d.settle(shown, {}));
+    CHECK(!gate->reload_wanted && gate->no_room == "More" && gate->entries().at(more).no_room);
+    CHECK_EQ(d.resident.shortages().too_big, 1u);
+    CHECK_EQ(d.resident.shortages().reloaded, 1u);
+    CHECK_EQ(d.resident.reads(), reads+4);
+    // The game loads it and does not show it: nobody has to wait for its picture.
+    gate->quiet_for(more, true);
+    CHECK(d.settle(shown, {}));
+    CHECK(gate->no_room.empty() && gate->game_ready(more) && gate->ready(more));
+}
+
 TEST(level_resident_sliced_prediction_and_continue_use_live_tickets) {
     Pack pack({{"Here", 0, small}, {"Next", 1, small}});
     Display d(pack);

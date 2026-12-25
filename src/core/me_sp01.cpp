@@ -2310,7 +2310,7 @@ bool Session::advance_to_playable_start(std::string& error) {
 bool Session::awaits_levels() const {
     if (!streaming) return false;
     if (streaming->flush_pending() && !streaming->settled()) return true;
-    if (!streaming->waits_for_room().empty()) return true;
+    if (!streaming->waits_for_room().empty() || streaming->reload_for_room()) return true;
     return std::any_of(respawn_levels_.begin(), respawn_levels_.end(), [&](const auto& level) {
         return streaming->state().wants_visible(level) && !streaming->level_visible(level);
     });
@@ -2327,7 +2327,8 @@ bool Session::hold_for_levels(float dt) {
     const bool flush = streaming && streaming->flush_pending();
     // A level with no room in the display: the world waits until those that leave have left.
     const bool room = streaming && !streaming->waits_for_room().empty();
-    const bool wanted = flush || room || !respawn_levels_.empty();
+    const bool reload = streaming && streaming->reload_for_room();
+    const bool wanted = flush || room || reload || !respawn_levels_.empty();
     const bool done = !awaits_levels();
     if (wanted && !hold_.since) {
         auto* pawn = w.get_object(player_->controller(), "Pawn");
@@ -2336,7 +2337,7 @@ bool Session::hold_for_levels(float dt) {
         std::snprintf(where, sizeof where, " at=%.0f,%.0f,%.0f frame=%d", double(at.x), double(at.y),
                       double(at.z), w.frame());
         hold_.since = activation_clock();
-        hold_.place = (!flush ? room ? "room" : "respawn" : blocking_action_.empty() ? "script" : blocking_action_) +
+        hold_.place = (!flush ? room ? "room" : reload ? "reload" : "respawn" : blocking_action_.empty() ? "script" : blocking_action_) +
                       " checkpoint=" + active_checkpoint() + where;
         std::string missing;
         for (const auto& level : streaming->state().levels())
@@ -2358,7 +2359,9 @@ bool Session::hold_for_levels(float dt) {
     hold_.active = true;
     ++hold_.ticks;
     if (hud_) hud_->set_loading(true);
-    {
+    constexpr int shown = 2;  // pictures until the loading picture is on the screen
+    if (reload && hold_.ticks > shown) streaming->grant_reload();
+    if (flush || !reload) {
         perf::RootZone<perf::RootStreaming> root;
         std::optional<Streaming::Only> only;
         if (!flush && !room) only.emplace(*streaming, respawn_levels_);

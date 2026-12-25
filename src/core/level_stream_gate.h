@@ -27,12 +27,16 @@ class LevelStreamGate {
 public:
     using Ticket = uint64_t;
     std::string no_room;  // the level that the display has no memory for while those on screen stay
+    // The display can make room when it reads all levels again side by side. That takes as long as a zone: it asks here,
+    // and does it once the game stands still behind the loading picture.
+    bool reload_wanted = false, reload_now = false;
     struct Entry {
         std::string level;
         bool game_ready = false;
         bool display_ready = false;
         bool published = false;
         bool no_room = false;  // its picture waits for the memory of another
+        bool quiet = false;    // the game loads it and does not show it yet
     };
 
     Ticket request(const std::string& level) {
@@ -48,6 +52,10 @@ public:
 
     void no_room_for(Ticket ticket, bool waits) {
         if (auto it = entries_.find(ticket); it != entries_.end()) it->second.no_room = waits;
+    }
+
+    void quiet_for(Ticket ticket, bool quiet) {
+        if (auto it = entries_.find(ticket); it != entries_.end()) it->second.quiet = quiet;
     }
 
     bool ready(Ticket ticket) const {

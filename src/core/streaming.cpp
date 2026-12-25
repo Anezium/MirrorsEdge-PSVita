@@ -1590,6 +1590,7 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions, bool 
         job.index = index;
         job.visible = state_.wants_visible(row.name);
         job.gate = gate_->request(row.package);
+        gate_->quiet_for(job.gate, !job.visible);
 #ifndef __vita__
         if (gate_ == &host_gate_) gate_->display_ready(job.gate);
 #else
@@ -1635,8 +1636,8 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions, bool 
     if (job.phase != Slice::Ready) return;
     gate_->game_ready(job.gate);
     if (!visits_.eligible()) return;
-    if (gate_->entries().at(job.gate).no_room && waits_for_room().empty()) {
-        // No level leaves, so none makes room. The script may wait for this one, and its ground must be there. It comes
+    if (gate_->entries().at(job.gate).no_room && !gate_->reload_wanted && waits_for_room().empty()) {
+        // No level leaves, and all of them do not fit even side by side. The script may wait for this one, and its ground must be there. It comes
         // without its picture, which follows as soon as there is room.
         const auto line = format("stream without picture f%d %s", frame_, name.c_str());
         package_diagnostics_.push_back(line);

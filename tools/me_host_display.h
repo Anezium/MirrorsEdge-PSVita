@@ -96,7 +96,7 @@ public:
         while (resident.pending() && !resident.completed()) std::this_thread::sleep_for(std::chrono::microseconds(20));
         if (left_) --left_;
         resident.held = reads();
-        if (request_.sample(*chapter_, session, resident) || resident.completed()) {
+        if (request_.sample(*chapter_, session, resident) || resident.completed() || resident.reload_due()) {
             if (!resident.update(request_.visible, request_.ahead, [] {}, why, request_.requests)) throw std::runtime_error(why);
             if (before != resident.generation()) resident.assemble(scene, textures_);
             if (commit && zone != session.active_zone_index() &&
@@ -133,8 +133,8 @@ public:
     void report() const {
         if (!enabled) return;
         const auto& s = resident.shortages();
-        std::fprintf(stderr, "display pools: elsewhere=%u hidden=%u repacked=%u waited=%u frames that lack a level=%u, held=%u\n",
-                    s.elsewhere, s.hidden, s.repacked, s.waited, lacking_, held_);
+        std::fprintf(stderr, "display pools: elsewhere=%u hidden=%u reloaded=%u waited=%u too_big=%u frames that lack a level=%u, held=%u\n",
+                    s.elsewhere, s.hidden, s.reloaded, s.waited, s.too_big, lacking_, held_);
     }
 };
 

@@ -607,6 +607,26 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
             sounds->mixer().feed()->pause(frame/card_ticks%2 == 0);
         work.begin(w);
         wrong.before(w,frame);
+        // ME_ROUTE_KILL="M R K": of the changes of the levels, number R of every M: the player dies K ticks after it begins.
+        if (static const char* kill = std::getenv("ME_ROUTE_KILL"); kill && game.story().streaming) {
+            static int every = 1, which = 0, after = 0, changes = -1, left = -1;
+            static bool before = false;
+            if (changes < 0) std::sscanf(kill,"%d %d %d",&every,&which,&after);
+            const auto& levels = game.story().streaming->state();
+            const bool changing = std::any_of(levels.levels().begin(),levels.levels().end(),[&](const auto& l) {
+                return l.loaded != levels.wants_loaded(l.name) || l.visible != levels.wants_visible(l.name);
+            });
+            if (changing && !before && ++changes%every == which) left = after;
+            before = changing;
+            if (left >= 0 && left-- == 0) {
+                const auto* player = w.local_player();
+                auto* pawn = player && player->controller() ? w.get_object(player->controller(),"Pawn") : nullptr;
+                if (pawn && w.is_live(pawn)) {
+                    std::fprintf(stderr,"kill frame=%d change=%d changing=%d\n",frame,changes,int(changing));
+                    w.event(pawn,"Suicide");
+                }
+            }
+        }
         const bool ticked = game.tick_pad(pad);
         if (ticked) work.end(w,frame,game.story().active_checkpoint(),display.enabled ? long(display.draws().size()) : -1);
         events.after(w,frame);

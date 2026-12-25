@@ -156,9 +156,10 @@ public:
     void (*before_read)() = nullptr;  // on the reader thread, for a test that plays a slow card
     // The level that the game wants and that has no place yet. It comes when another leaves. The game never stops for it.
     const std::string& no_room() const { return no_room_; }
-    // How often a level found its place taken: put elsewhere, in the place of a hidden one, by moving all, not at all yet.
-    struct Shortages { unsigned elsewhere = 0, hidden = 0, repacked = 0, waited = 0; };
+    // How often a level found its place taken: put elsewhere, in the place of a hidden one, by reading all again, not at all yet, and in no way.
+    struct Shortages { unsigned elsewhere = 0, hidden = 0, reloaded = 0, waited = 0, too_big = 0; };
     const Shortages& shortages() const { return shortages_; }
+    bool reload_due() const { return chapter_ && chapter_->reload_wanted && chapter_->reload_now; }
     LevelStreamGate& gate() { return chapter_ ? *chapter_ : local_; }
     std::shared_ptr<LevelStreamGate> share_gate() {
         if (!chapter_) chapter_ = std::make_shared<LevelStreamGate>();
@@ -169,7 +170,7 @@ private:
     Directory dir_;
     DrawReaches reaches_;  // empty: no distance
     Pools pools_;
-    std::string path_, read_error_, no_room_;
+    std::string path_, read_error_, no_room_, too_big_;
     SceneLodOptions options_;
     Log log_ = nullptr;
     // Boot loads and guesses have no game owner. Their publication must
@@ -207,8 +208,10 @@ private:
     bool claim(unsigned i, Chunk& chunk, Place place);
     bool start(unsigned i, std::string& why, LevelStreamGate::Ticket request = 0, Place place = Place::Planned);
     bool fit(const std::vector<unsigned>& levels);
-    bool repack(std::vector<unsigned> levels, unsigned fresh, LevelStreamGate::Ticket request, const Retire& retire,
-                std::string& why);
+    bool pack(std::vector<unsigned>& levels);
+    std::string missing(const std::vector<unsigned>& levels) const;
+    bool reload(const std::vector<unsigned>& levels, unsigned fresh, LevelStreamGate::Ticket request,
+                const Retire& retire, std::string& why);
     bool join(bool cancel, std::string& why);
     void remove(unsigned i);
     void give_back(unsigned i, const Chunk& chunk, unsigned images);
