@@ -159,6 +159,26 @@ bool MeRigidBodies::Body::read(Object* setup, float scale, Vec3 drawn_middle, Ve
 
 Vec3 MeRigidBodies::Body::bone() const { return sub(position, quat_rotate(rotation, center)); }
 
+void MeRigidBodies::Body::bounds(Vec3* middle, Vec3* half) const {
+    Vec3 low{1.e9f, 1.e9f, 1.e9f}, high{-1.e9f, -1.e9f, -1.e9f};
+    for (const auto& s : shapes) {
+        const Vec3 at = add(position, quat_rotate(rotation, s.center));
+        float wide[3] = {s.radius, s.radius, s.radius};
+        for (const Vec3& axis : {s.x, s.y, s.z}) {
+            const float much = length(axis);
+            if (!(much > 0)) continue;
+            // The sides of a box hold the skin of the scene, the bounds do not.
+            const Vec3 way = quat_rotate(rotation, mul(axis, s.radius > 0 ? 1.f : std::max(0.f, much - kSkin) / much));
+            wide[0] += std::fabs(way.x), wide[1] += std::fabs(way.y), wide[2] += std::fabs(way.z);
+        }
+        if (s.radius > 0) for (float& side : wide) side -= kSkin;
+        low = {std::min(low.x, at.x - wide[0]), std::min(low.y, at.y - wide[1]), std::min(low.z, at.z - wide[2])};
+        high = {std::max(high.x, at.x + wide[0]), std::max(high.y, at.y + wide[1]), std::max(high.z, at.z + wide[2])};
+    }
+    *middle = mul(add(low, high), .5f * kUnits);
+    *half = mul(sub(high, low), .5f * kUnits);
+}
+
 void MeRigidBodies::Body::push(Vec3 impulse, Vec3 at, bool speed) {
     const Vec3 change = mul(impulse, speed ? 1.f / kUnits : 1.f / (kUnits * mass)), torque = cross(sub(mul(at, 1.f / kUnits), position), change);
     const Vec3 local = quat_rotate(inverse(rotation), torque);

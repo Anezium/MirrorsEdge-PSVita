@@ -42,6 +42,8 @@ public:
         };
         void step(float gravity, float dt, const std::vector<Plane>& planes);
         Vec3 bone() const;
+        // The box around the shapes in the world, as the PC bounds a mesh with a physics asset (0x00d1fb60, 0x00bd7de0).
+        void bounds(Vec3* middle, Vec3* half) const;
         // An impulse in world units, at a place in world units.
         void push(Vec3 impulse, Vec3 at, bool speed);
     };
@@ -54,10 +56,10 @@ public:
     void step(World& world, float dt);
     bool drives(World& world, const Object* actor);
     size_t size() const { return bodies_.size(); }
-    // The dropped weapons: the actor, its component, whether it rests. In no order.
+    // The dropped weapons: the actor, its component, its body. In no order.
     template <class Fn> void pickups(Fn&& fn) const {
         for (const auto& [component, entry] : bodies_)
-            if (entry.before_scene) fn(entry.actor, component, entry.body.asleep);
+            if (entry.before_scene) fn(entry.actor, component, entry.body);
     }
     size_t rays() const { return rays_; }
 

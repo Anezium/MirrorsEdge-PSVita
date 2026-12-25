@@ -8231,6 +8231,140 @@ TEST(me_flight_a_dropped_weapon_is_drawn) {
     vita::dropped_weapons_off = false;
 }
 
+namespace {
+
+// She throws the shotgun away in the lobby, from the place and with the view of a recording of the PC. Calls `each` with
+// the number of the tick since the throw, the first one 0. The pickup, or null.
+template <class Each> Object* throw_in_the_lobby(ShotgunOfficers& game, int pitch, bool empty, Each&& each) {
+    auto& w = *game.w;
+    if (take_shotgun(game) < 0) return nullptr;
+    for (int i = 0; i < 90; ++i) {
+        if (i >= 30 && i < 35) game.put({8448, 48150, 4253}, -16384);
+        game.tick();
+    }
+    CHECK_NEAR(w.get_vec(game.player(), "Location").z, 4253.f, .2f);
+    if (empty) {
+        const int none = 0;
+        auto* held = w.get_object(game.player(), "Weapon");
+        std::memcpy(held->props + held->cls->find_prop(names().make("AmmoCount"))->offset, &none, sizeof none);
+    }
+    const auto* pickup = w.linker().find_class("TdGame.TdPickup");
+    Object* lying = nullptr;
+    for (int i = 0, tick = 0; i < 150; ++i) {
+        w.set_rot(w.local_player()->controller(), "Rotation", {pitch, -16384, 0});
+        game.tick(i < 3 ? MeTriangle : 0);
+        for (auto* o : w.actors()) if (!lying && w.is_live(o) && o->is_a(pickup)) lying = o;
+        if (lying && !each(lying, tick++)) break;
+    }
+    return lying;
+}
+float apart(Vec3 a, Vec3 b) { return std::sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z)); }
+
+}  // namespace
+
+// Data of the PC: the shotgun, thrown while she stands. Its body has other shapes there, so only the flight is the same.
+TEST(me_flight_a_dropped_weapon_falls_as_on_the_pc) {
+    const char *data, *stage;
+    if (!flight_data(data, stage)) return;
+    ShotgunOfficers game(data, stage, "Elev_R1-St1", "", 0);
+    auto& w = *game.w;
+    struct Row { int tick; Vec3 at, speed; };
+    const Row flight[] = {{0, {8450.709f, 48143.672f, 4271.439f}, {200, -50, -80}}, {1, {8457.374f, 48142.004f, 4268.107f}, {199.933f, -49.983f, -106.633f}},
+                          {5, {8484.012f, 48135.340f, 4245.903f}, {199.667f, -49.917f, -213.078f}}, {10, {8517.259f, 48127.031f, 4198.209f}, {199.334f, -49.834f, -345.934f}}};
+    float place = 0, speed = 0;
+    int asleep = -1;
+    Vec3 at, along;
+    CHECK(throw_in_the_lobby(game, 0, false, [&](Object* lying, int tick) {
+        const auto* body = w.vm().me_state->rigid_bodies.find(w.get_object(lying, "CollisionComponent"));
+        at = w.get_vec(lying, "Location");
+        for (const auto& row : flight)
+            if (row.tick == tick) place = std::max(place, apart(at, row.at)), speed = std::max(speed, apart(w.get_vec(lying, "Velocity"), row.speed));
+        along = quat_rotate(body->rotation, {0, 0, 1});
+        if (body->asleep) asleep = tick;
+        return !body->asleep;
+    }));
+    const float turn = std::acos(std::min(1.f, along.x * .78062f - along.y * .62494f)) * 57.29578f;
+    std::printf("    flight: %.3f units and %.4f units/s off; rest: %.2f units and %.2f degrees off, asleep in tick %d (28 on the PC)\n",
+                double(place), double(speed), double(apart(at, {8550.448f, 48124.043f, 4162.426f})), double(turn), asleep);
+    CHECK(place < .25f && speed < .01f);  // she stands .15 higher in ours
+    CHECK(apart(at, {8550.448f, 48124.043f, 4162.426f}) < 6 && turn < 6);
+    CHECK(asleep > 20 && asleep < 50);
+}
+
+// The same throw without rounds, with the view down. Data of the PC: the speed, turned by the pitch of the view, and the state
+// FadeOut in the third tick. An actor first ticks in the tick after its spawn in ours, in the same tick on the PC, so every
+// count here is one tick late. The weapon falls out of the lower edge of the picture after its eleventh tick, and goes when nobody
+// has seen it for more than a tenth of a second. The PC deletes it in the tenth, with its bounds still in the picture; why is not known.
+TEST(me_flight_an_empty_weapon_fades_as_on_the_pc) {
+    const char *data, *stage;
+    if (!flight_data(data, stage)) return;
+    ShotgunOfficers game(data, stage, "Elev_R1-St1", "", 0);
+    auto& w = *game.w;
+    int fades = -1, gone = -1, seen = -1;
+    CHECK(throw_in_the_lobby(game, 58235 - 65536, true, [&](Object* lying, int tick) {
+        if (!w.is_live(lying)) return gone = tick, false;
+        if (tick == 0) {
+            CHECK(apart(w.get_vec(lying, "Velocity"), {200, 13.3198f, -93.3948f}) < .01f);
+            CHECK_NEAR(w.get_float(lying, "LifeSpan"), 1000.f, .001f);  // 999.967 on the PC
+        }
+        const auto* state = w.script_state(lying);
+        if (fades < 0 && state && state->state && state->state->name == names().make("FadeOut")) fades = tick;
+        if (w.get_float(lying, "LastRenderTime") == float(w.time())) seen = tick;
+        return tick < 60;
+    }));
+    std::printf("    fades in tick %d (2 on the PC), last seen in tick %d, gone in tick %d (9 on the PC)\n", fades, seen, gone);
+    CHECK_EQ(fades, 3);
+    CHECK(seen >= 9 && seen <= 12);  // seen for more than a tenth of a second after it began to fade
+    CHECK_EQ(gone, seen + 4);        // three ticks are a tenth, not more
+}
+
+// TdPickup.SetPickupMesh makes a copy of the mesh of the weapon, `new` with a template. Every flag comes with it, and only
+// those that the script then sets are others.
+TEST(me_flight_the_mesh_of_a_dropped_weapon_keeps_its_flags) {
+    const char *data, *stage;
+    if (!flight_data(data, stage)) return;
+    ShotgunOfficers game(data, stage, "Elev_R1-St1", "", 0);
+    auto& w = *game.w;
+    for (int i = 0; i < 30; ++i) game.tick();
+    auto *kind = w.linker().find_class("TdGame.TdWeapon"), *pickup = w.linker().find_class("TdGame.TdPickup");
+    const auto here = w.get_vec(game.player(), "Location");
+    std::vector<Class*> weapons;  // without a physics asset the script makes no body and keeps no PickMesh
+    for (auto* o : w.linker().objects())
+        if (auto* type = dynamic_cast<Class*>(o); type && type->cdo && type != kind && class_is_a(type, kind) &&
+                                                  apt::property(apt::property(type->cdo, "Mesh3p").object(), "PhysicsAsset").object()) weapons.push_back(type);
+    // What SetPickupMesh sets, by name or through a function, and the mark of a component that is attached.
+    const std::set<std::string> script = {"bUpdateSkelWhenNotRendered", "BlockRigidBody", "CollideActors", "BlockActors",
+                                          "bHasPhysicsAssetInstance", "bNotifyRigidBodyCollision", "bAttached"};
+    size_t tried = 0;
+    for (auto* type : weapons) {
+        auto* mesh = apt::property(type->cdo, "Mesh3p").object();  // DroppedPickupMesh of a weapon in play
+        std::string why;
+        auto* lying = w.spawn(pickup, nullptr, Name{}, here, {}, nullptr, &why);
+        CHECK(lying != nullptr);
+        if (!lying) continue;
+        CHECK(w.event_parms(lying, "SetPickupMesh", [&](Function* fn, uint8_t* args) {
+            for (auto* p : fn->own_props) if (names().str(p->name) == "PickupMesh") std::memcpy(args + p->offset, &mesh, sizeof mesh);
+        }));
+        auto* copy = w.get_object(lying, "PickMesh");
+        std::string others;
+        size_t flags = 0, strange = 0;
+        if (copy) for (auto* p : copy->cls->all_props) {
+            if (p->pk != PropKind::Bool) continue;
+            ++flags;
+            const bool was = bool_get(p, mesh->props + p->offset), now = bool_get(p, copy->props + p->offset);
+            const std::string flag = names().str(p->name);
+            strange += was != now && !script.count(flag);
+            if (was != now) others += " " + flag + (now ? "+" : "-");
+        }
+        std::printf("    %s: %zu flags, others:%s\n", names().str(type->name).c_str(), flags, others.c_str());
+        CHECK(copy && copy != mesh && copy->archetype == mesh && flags > 60);
+        CHECK_EQ(strange, size_t(0));
+        ++tried;
+        w.destroy(lying);
+    }
+    CHECK(tried > 10);
+}
+
 // The weapon of a dead officer lies where he fell. She takes it with the same button.
 TEST(me_flight_player_takes_the_weapon_of_a_dead_officer) {
     const char *data, *stage;

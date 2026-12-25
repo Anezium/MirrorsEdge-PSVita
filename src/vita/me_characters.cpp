@@ -270,17 +270,14 @@ std::vector<MeDroppedWeapon> me_dropped_weapons(World& w) {
     eye.zfar = 1000000.f;
     camera_set_view(eye, view.location, view.rotation, view.fov, 960.f / 544.f);
     const auto frustum = frustum_from_camera(eye, 960.f / 544.f);
-    w.vm().me_state->rigid_bodies.pickups([&](Object* actor, Object* component, bool rests) {
+    w.vm().me_state->rigid_bodies.pickups([&](Object* actor, Object* component, const MeRigidBodies::Body& body) {
         if (!w.is_live(actor) || !w.actor_render_visible(actor) || w.get_bool(actor, "bHidden") ||
             w.get_bool(component, "HiddenGame")) return;
-        const auto* rig = animtree_cached_mesh(w.linker(), w.get_object(component, "SkeletalMesh"));
-        if (!rig) return;
-        // The origin of the mesh is on the bone that the body moves.
-        const Vec3 at = w.get_vec(actor, "Location"), middle = rig->bounds_origin;
-        const float radius = rig->bounds_radius + std::sqrt(middle.x * middle.x + middle.y * middle.y + middle.z * middle.z);
-        if (!sphere_in_frustum(frustum, at, radius)) return;
+        Vec3 at, half;
+        body.bounds(&at, &half);
+        if (!sphere_in_frustum(frustum, at, std::sqrt(half.x * half.x + half.y * half.y + half.z * half.z))) return;
         const float x = at.x - view.location.x, y = at.y - view.location.y, z = at.z - view.location.z;
-        seen.push_back({actor, component, rests, x * x + y * y + z * z});
+        seen.push_back({actor, component, body.asleep, x * x + y * y + z * z});
         w.set_float(actor, "LastRenderTime", float(w.time()));
     });
     std::sort(seen.begin(), seen.end(), [](const auto& a, const auto& b) {

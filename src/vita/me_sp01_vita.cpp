@@ -690,7 +690,7 @@ bool Sp01VitaCharacters::load_weapons(World& w, const std::string& dir, const ca
         for (bool local : {true, false}) want(me_weapon_mesh(w, type, local));
     });
     // One that lies on the ground stays when its zone goes, and the player can carry one out of its zone.
-    if (w.vm().me_state) w.vm().me_state->rigid_bodies.pickups([&](Object* actor, Object* component, bool) {
+    if (w.vm().me_state) w.vm().me_state->rigid_bodies.pickups([&](Object* actor, Object* component, const auto&) {
         if (w.is_live(actor)) want(w.get_object(component, "SkeletalMesh")); });
     auto* player = w.local_player();
     auto* pawn = player ? w.get_object(player->controller(), "Pawn") : nullptr;
