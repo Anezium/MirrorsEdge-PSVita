@@ -7807,6 +7807,14 @@ bool actor_set_physics(World& w, Object* actor, uint8_t physics, Object* floor_a
     }
     if (Object* volume = get_obj_ref(w, actor, "PhysicsVolume"))
         w.event(volume, "PhysicsChangedFor", fill_first_object_parm, &actor);
+    // The end of 0x00efa9e0: the body is set free and wakes (0x00d42a30), also one without any speed.
+    if (physics == 10 && w.vm().me_state && !loose_old && w.linker().profile() == GameProfile::MirrorsEdge && w.is_live(actor) &&
+        get_byte(w, actor, "Physics", 0) == 10) {
+        // A grenade and a dropped weapon get their speed next, and wake with it.
+        auto& bodies = w.vm().me_state->rigid_bodies;
+        auto* component = bodies.moves(w, actor) && !bodies.drives(w, actor) ? w.get_object(actor, "CollisionComponent") : nullptr;
+        if (component && bodies.of(w, component)) bodies.wake(component);
+    }
     return true;
 }
 NativeFn alice_camera_project_native() { return n_AliceCameraProject; }

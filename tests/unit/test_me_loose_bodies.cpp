@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <map>
 
 #include "core/animtree.h"
 #include "core/me_factories.h"
@@ -344,6 +345,41 @@ TEST(me_loose_prop_a_broken_plate_falls) {
     CHECK(ticks < 600 && lies.z < at.z - 100 && lies.z > at.z - 330);
 }
 
+// The end of 0x00efa9e0. Another kind of cover plate: the level shows a loose one that stands ready, and gives it physics 10. That alone wakes it.
+TEST(me_loose_prop_wakes_when_it_gets_its_physics) {
+    struct Plate { const char* level; int take_away, falls; };
+    for (const Plate plate : {Plate{"Subway_Train_Spt", 6336, 2704}, Plate{"Scraper_Roof_Spt", 2387, 1028}, Plate{"Scraper_Roof_Spt", 2388, 1023}}) {
+        if (!has(plate.level)) return;
+        Loose game(plate.level);
+        auto& w = game.w;
+        std::string why;
+        CHECK(w.kismet()->initialize({plate.level}, &why));
+        Object *take_away = nullptr, *falls = nullptr;
+        for (auto* o : w.linker().objects()) {
+            if (!o || !o->package || o->package->name() != plate.level) continue;
+            if (o->export_index + 1 == plate.take_away) take_away = o;
+            if (o->export_index + 1 == plate.falls) falls = o;
+        }
+        CHECK(take_away && falls);
+        if (!take_away || !falls) return;
+        const Vec3 at = w.get_vec(falls, "Location");
+        game.floor({at.x, at.y, at.z - 300});
+        CHECK(w.get_bool(falls, "bHidden") && w.get_byte(falls, "Physics") != 10);
+        for (int i = 0; i < 5; ++i) game.bodies.step(w, kTick);
+        CHECK_EQ(game.bodies.size(), size_t(0));
+        CHECK(w.kismet()->activate_input(take_away, 0));
+        for (int i = 0; i < 3; ++i) w.kismet()->tick(kTick);
+        CHECK(!w.get_bool(falls, "bHidden"));
+        CHECK_EQ(int(w.get_byte(falls, "Physics")), 10);
+        CHECK_EQ(game.bodies.awake(), size_t(1));
+        int ticks = 0;
+        for (; ticks < 600 && game.bodies.awake(); ++ticks) game.bodies.step(w, kTick);
+        const Vec3 lies = w.get_vec(falls, "Location");
+        std::printf("    %s: from %.1f to %.1f, rests after %d ticks\n", plate.level, double(at.z), double(lies.z), ticks);
+        CHECK(ticks < 600 && lies.z < at.z - 100 && lies.z > at.z - 330);
+    }
+}
+
 // The speed of a factory is that of its place when it says so, and a constant spin comes with it.
 TEST(me_loose_prop_a_factory_gives_speed_and_spin) {
     if (!has("Factory_Roof-Lbay_Spt") || !has("Boat_Deck_Spt")) return;
@@ -602,4 +638,35 @@ TEST(me_loose_prop_what_a_factory_makes_is_drawn) {
     CHECK(rat != nullptr);
     CHECK(drawn > 30);
     for (const auto& line : cast.undrawn()) CHECK(line.find("SK_Rat") == std::string::npos);
+}
+
+// MEASURE: what the pile and the glass do when they are awake, on the ground of their own level.
+TEST(me_debug_awake_groups) {
+    struct Group { const char* level; int node; std::vector<int> who; };
+    for (const Group& group : {Group{"Stormdrain_boss_Spt", 5872, {2704, 2705, 2706, 2707, 2708, 2709, 2710, 2711}}, Group{"Mall_Mall_Lw", 4332, {1997, 1998, 1999, 2000}}}) {
+        if (!has(group.level)) return;
+        Loose game(group.level);
+        auto& w = game.w;
+        std::string why;
+        CHECK(w.kismet()->initialize({group.level}, &why));
+        const bool built = game.ground.geometry.build_level(w.linker(), group.level, &why);
+        std::printf("    %s built %d %s\n", group.level, built, why.c_str());
+        std::map<int, Object*> at;
+        for (auto* o : w.linker().objects())
+            if (o && o->package && o->package->name() == group.level) at[o->export_index + 1] = o;
+        std::map<int, Vec3> stood;
+        for (int n : group.who) if (at[n] && at[n]->is_a(w.actor_class())) {
+            stood[n] = w.get_vec(at[n], "Location");
+            std::printf("    %d %s %.0f %.0f %.0f physics %d hidden %d\n", n, at[n]->path().c_str(), double(stood[n].x), double(stood[n].y), double(stood[n].z), int(w.get_byte(at[n], "Physics")), w.get_bool(at[n], "bHidden"));
+        }
+        CHECK(w.kismet()->activate_input(at[group.node], 0));
+        for (int i = 0; i < 3; ++i) w.kismet()->tick(kTick);
+        std::printf("    awake %zu\n", game.bodies.awake());
+        size_t rays = 0;
+        int ticks = 0;
+        for (; ticks < 300 && game.bodies.awake(); ++ticks) { game.bodies.step(w, kTick); rays = std::max(rays, game.bodies.rays()); }
+        std::printf("    %d ticks, still awake %zu, at most %zu rays a tick\n", ticks, game.bodies.awake(), rays);
+        for (const auto& [n, was] : stood) { const Vec3 now = w.get_vec(at[n], "Location");
+            std::printf("    %d moved %.1f %.1f %.1f\n", n, double(now.x - was.x), double(now.y - was.y), double(now.z - was.z)); }
+    }
 }
