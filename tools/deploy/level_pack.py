@@ -2,6 +2,7 @@
 """The level pack of a chapter: made in one way for every chapter that has one.
 
     python level_pack.py GAME.json CHAPTER HOST STAGE CHUNKS
+    python level_pack.py GAME.json CHAPTER HOST STAGE --check
 
 GAME.json holds "packs": the folder of each such chapter on the card, with `id`, `cook` (pairs of zones whose shared
 levels are compared), `rows` (sets of levels that are in memory together, zone numbers and level names; the first rows
@@ -53,5 +54,8 @@ def make(game, src, chapter, host, stage, chunks):
 
 
 if __name__ == "__main__":
-    file, chapter, *folders = sys.argv[1:]
-    make(json.loads(Path(file).read_text(encoding="utf-8")), Path(file).resolve().parents[1], chapter, *map(Path, folders))
+    file, chapter, host, stage, chunks = sys.argv[1:]
+    game, host, stage = json.loads(Path(file).read_text(encoding="utf-8")), Path(host), Path(stage)
+    if chunks == "--check":
+        sys.exit(subprocess.run(check_command([host / "me_stream_pack"], stage / "levels.vlp", stage, packs(game)[chapter])).returncode)
+    make(game, Path(file).resolve().parents[1], chapter, host, stage, Path(chunks))

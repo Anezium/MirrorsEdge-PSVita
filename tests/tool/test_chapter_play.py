@@ -1,0 +1,59 @@
+"""The play of a chapter counts only when it reached the end with every step done and nothing missing."""
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+import chapter_play  # noqa: E402
+
+HEAD = ["frame", "checkpoint", "line", "result", "deaths", *chapter_play.CLEAN]
+
+
+class ChapterPlay(unittest.TestCase):
+    def faults(self, log=chapter_play.POOLS + "\n", **changed):
+        last = {**dict.fromkeys(HEAD, "0"), "frame": "300", "checkpoint": "jk_lastjump", "result": "fail", "deaths": "1", **changed}
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            (out / "play.tsv").write_text("\t".join(HEAD) + "\n" + "\t".join(last[k] for k in HEAD) + "\n")
+            (out / "play.log").write_text("noise\n" + log)
+            return chapter_play.faults(out, "jk_lastjump")
+
+    def test_a_death_alone_is_no_fault(self):
+        self.assertEqual(self.faults(), [])
+
+    def test_a_play_that_stopped_before_the_end_is_named(self):
+        for changed in (dict(checkpoint="Gate1"), dict(line="40")):
+            self.assertRegex(self.faults(**changed)[0], "the play stopped at")
+
+    def test_every_count_of_faults_must_be_zero(self):
+        for name in chapter_play.CLEAN:
+            self.assertEqual(self.faults(**{name: "2"}), [f"{name} = 2"])
+
+    def test_a_wait_for_a_level_and_a_frame_without_one_are_red(self):
+        self.assertEqual(self.faults("level wait begins\n" + chapter_play.POOLS + "\n"), ["the game waited 1 times for a level"])
+        self.assertEqual(self.faults(chapter_play.POOLS.replace("waited=0", "waited=3") + "\n"), [chapter_play.POOLS.replace("waited=0", "waited=3")])
+        self.assertEqual(self.faults(""), ["no line of the display pools"])
+
+    def test_no_table_gives_the_last_line_of_the_log(self):
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "play.log").write_text("a\nstopped here\n")
+            self.assertEqual(chapter_play.faults(Path(folder), "x"), ["the play wrote no table: stopped here"])
+
+    def test_the_command_takes_the_table_of_the_package_and_twice_the_time(self):
+        info = json.loads((ROOT / "games/mirrors-edge-sp02.json").read_text(encoding="utf-8"))["packs"]["sp02"]
+        with tempfile.TemporaryDirectory() as folder:
+            stage = Path(folder)
+            (stage / "chapter.tsv").write_text("x")
+            env, line = chapter_play.command(info, ROOT, Path("player"), Path("data"), stage, stage)
+            self.assertEqual([str(x) for x in line[1:5]], ["--chapters", str(stage / "chapter.tsv"), "--chapter", "SP02"])
+            self.assertEqual(line[-1], "Canals")
+            self.assertEqual((env["ME_ROUTE_SEED"], env["ME_LEVEL_PACK"]), ("2", str(stage / "levels.vlp")))
+            made = (stage / "patient.route").read_text()
+        self.assertNotEqual(made, (ROOT / info["play"]["route"]).read_text(encoding="utf-8"))
+
+
+if __name__ == "__main__":
+    unittest.main()

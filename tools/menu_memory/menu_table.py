@@ -1,4 +1,4 @@
-"""menu_table.py RUN STOPS TABLE HEAP_MIB STATIC_BYTES REFERENCE: the memory that is left on the console in each part of Flight.
+"""menu_table.py RUN STOPS TABLE HEAP_MIB STATIC_BYTES REFERENCE [CHAPTER_PLAY]: the memory that is left on the console in each part of Flight.
 
 RUN           on.out, on.err, on.exit, on.tsv and on.tsv.live.tsv of ONE play with the real menus, from menu_memory.sh
 STATIC_BYTES  what the program holds outside the heap more than the program of the reference
@@ -7,6 +7,9 @@ REFERENCE     per part: the most bytes that a console play held, and the most th
 most of a part = the highest heap of all its ticks, loading included, + the dearest page of the menus that a stop in it opened
 left = heap - console of the reference - 0.844 x (most of the part - host of the reference) - STATIC_BYTES
 Nothing is taken off between two plays of the package, so it does not matter where a level is in its loading at a stop.
+CHAPTER_PLAY  the folder of tools/chapter_play.py --menus in place of RUN, for a chapter that no console has played. Its parts
+              are not in the reference: each one gets the most that a part of the reference holds on the console beyond
+              0.844 x its host bytes.
 Red under 8 MB, and when a number is missing. MB are 1,000,000 bytes.
 """
 import csv
@@ -48,17 +51,20 @@ def measure(run, stops):
     code = (run / "on.exit").read_text().strip() if (run / "on.exit").is_file() else "none"
     route = rows(run / "on.tsv")
     end = route[-1] if route else {}
+    if (run / "play.tsv").is_file():
+        route, code, end = rows(run / "play.tsv"), "0", dict(result="pass", checkpoint="Plaza")  # judged by chapter_play.py
     if code != "0" or (end.get("result"), end.get("checkpoint")) != ("pass", "Plaza"):
         error = (run / "on.err").read_text(encoding="utf-8", errors="replace").strip().splitlines() if (run / "on.err").is_file() else []
         why = f": {error[-1]}" if error and code != "0" else ""
         return {}, {}, [], [f"the play ended with exit {code} at {end.get('checkpoint') or 'no place'} with {end.get('result') or 'no result'}, not with pass at Plaza{why}"]
     held = {}
-    for row in rows(Path(str(run / "on.tsv") + ".live.tsv")):  # a part that is entered twice has two rows
+    table = run / ("play.tsv" if (run / "play.tsv").is_file() else "on.tsv")
+    for row in rows(Path(str(table) + ".live.tsv")):  # a part that is entered twice has two rows
         n, most = held.get(row["checkpoint"], (0, 0))
         held[row["checkpoint"]] = n + int(row["samples"]), max(most, int(row["most_bytes"]))
     if not held:
         red.append("the program wrote no heap per tick: it is older than this gate")
-    seen, pages, refused = pauses(run / "on.out"), {}, []
+    seen, pages, refused = pauses(run / ("play.log" if table.name == "play.tsv" else "on.out")), {}, []
     for tick in stops:
         at = seen.get(tick)
         if not at:
@@ -81,9 +87,13 @@ def left(held, page, console, host, heap, static):
     return holds, heap - holds
 
 
-def main(run, stops, table, heap_mib, static, reference):
+def main(run, stops, table, heap_mib, static, reference, unmeasured=""):
     held, pages, refused, red = measure(Path(run), [int(s) for s in stops.split(",")])
     known = {r["part"]: (int(r["console_bytes"]), int(r["host_bytes"])) for r in rows(Path(reference))}
+    if unmeasured and known:
+        beyond = round(max(console - FACTOR * host for console, host in known.values()))
+        known = dict.fromkeys(held, (beyond, 0))
+        print(f"no console play of this chapter: each part gets {beyond / 1e6:.2f} MB beyond {FACTOR} x its host bytes, the most of the reference")
     if not red:
         red += [f"the reference has no part {p}" for p in held if p not in known]
         red += [f"the play has no part {p}" for p in known if p not in held]

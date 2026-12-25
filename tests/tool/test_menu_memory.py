@@ -56,6 +56,26 @@ class MenuMemory(unittest.TestCase):
         text = self.play(pause="pause\t50\tplay\t1\npause\t50\tA\t2\npause\t50\tno scene\t1\npause\t200\tplay\t1\npause\t200\tA\t1\npause\t200\trefused\t0\n")[1]
         self.assertIn("refused at the ticks [200]", text)
 
+    def chapter(self, most):
+        """A chapter that no console has played: play.tsv and play.log of tools/chapter_play.py."""
+        with tempfile.TemporaryDirectory() as d:
+            run = Path(d)
+            (run / "play.tsv").write_text("frame\tcheckpoint\tresult\n0\tCanals\trunning\n300\tEnd\tfail\n")
+            (run / "play.tsv.live.tsv").write_text(f"last_frame\tcheckpoint\tsamples\tleast_bytes\tmost_bytes\n299\tCanals\t299\t1\t{most}\n300\tEnd\t1\t1\t100000000\n")
+            (run / "play.log").write_text("pause\t50\tplay\t200000000\npause\t50\tTdSPPause\t201000000\npause\t50\tno scene\t200000000\n")
+            (run / "reference.tsv").write_text(REFERENCE)
+            text = io.StringIO()
+            with contextlib.redirect_stdout(text):
+                code = menu_table.main(run, "50", run / "table.tsv", "272", "0", run / "reference.tsv", "unmeasured")
+            return code, text.getvalue()
+
+    def test_a_chapter_without_a_console_play_gets_the_surest_part_of_the_reference(self):
+        code, text = self.chapter(250_000_000)  # beyond = 260 - .844 x 280 = 23.68; 23.68 + .844 x 251 = 235.52 of 285.21
+        self.assertEqual(code, 0, text)
+        self.assertIn("23.68 MB beyond", text)
+        self.assertIn("GREEN: lowest 49.69 MB free, Canals", text)
+        self.assertEqual(self.chapter(305_000_000)[0], 1)
+
     def test_red_without_a_figure(self):
         head = "last_frame\tcheckpoint\tsamples\tleast_bytes\tmost_bytes\n"
         for name, change, why in (

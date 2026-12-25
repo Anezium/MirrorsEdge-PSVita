@@ -1,0 +1,13 @@
+# The memory that is left on the console in each part of the chapter, with the real menus of the release below (COMPUTED): one play of the whole
+# chapter at the reading speed of the console, a pause every 1000 frames. No console has played the chapter yet, so the surest figure of
+# the reference stands for all its parts (tools/menu_memory/README.md).
+source $RECIPE/env.sh; F=$O/$CHAPTER; M=$SRC/tools/menu_memory; R=$WORK/memory
+stops=$(seq -s, 500 1000 ${CHAPTER_FRAMES:-30000})
+nice python3 $SRC/tools/chapter_play.py $SRC/$GAME $CHAPTER $H/me_auto_player $S/data $F $R --menus $BASE/stage/out/menus --stops $stops
+static=$(python3 -B $M/static_growth.py $BASE/vita/eboot.bin)
+heap=$(grep -o 'AMR_VITA_HEAP_MIB=[0-9]*' $RECIPE/build.sh | head -n 1 | cut -d= -f2)
+python3 -B $M/menu_table.py $R $stops $R/table.tsv $heap $static $M/reference.tsv unmeasured
+# Video memory: the levels with HUD and cast, then the dearest page of the menus on top (1 MB, MEASURED on the host)
+free=$(python3 $SRC/tools/deploy/level_pack.py $SRC/$GAME $CHAPTER $H $F --check | sed -n 's/^cdram .*largest_free=//p')
+echo "VIDEO MEMORY, COMPUTED: $free bytes free in $CHAPTER, $((free - 1048576)) with the objectives open"
+[ $((free - 1048576)) -ge 1048576 ]
