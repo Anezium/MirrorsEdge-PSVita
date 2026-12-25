@@ -81,17 +81,27 @@ bool prepare_solids(View& view, size_t& at, size_t end, const uint8_t* image, ui
         }
     }
 
-    // One way to each node: the walks end.
-    std::vector<bool> reached(n.nodes);
     for (uint32_t i = 0; i < n.nodes; ++i) {
         const auto& node = view.bsp_nodes[i];
         const uint32_t first = node.triangles & 0xffffff, count = node.triangles >> 24;
         if (!finite(node.plane.normal) || !std::isfinite(node.plane.w) || first > level_triangles ||
             count > level_triangles - first || node.material >= bsp_materials || node.leaf < -1 || node.leaf >= int32_t(n.leaves)) return fail("BSP node");
+        for (const int16_t to : {node.child[0], node.child[1], node.coplanar})
+            if (to != -1 && (to <= 0 || to >= int32_t(n.nodes))) return fail("BSP tree");
+    }
+    // One way from the root to each node: the walks end. A package can hold spare nodes that no walk reaches, and these
+    // point at nodes in use (Cranes_Off_Art, Cranes_Off_Outside).
+    std::vector<bool> reached(n.nodes);
+    std::vector<int16_t> open;
+    if (n.nodes) open.push_back(0);
+    while (!open.empty()) {
+        const auto& node = view.bsp_nodes[open.back()];
+        open.pop_back();
         for (const int16_t to : {node.child[0], node.child[1], node.coplanar}) {
             if (to == -1) continue;
-            if (to <= 0 || to >= int32_t(n.nodes) || reached[size_t(to)]) return fail("BSP tree");
+            if (reached[size_t(to)]) return fail("BSP tree");
             reached[size_t(to)] = true;
+            open.push_back(to);
         }
     }
     uint32_t planes = 0;

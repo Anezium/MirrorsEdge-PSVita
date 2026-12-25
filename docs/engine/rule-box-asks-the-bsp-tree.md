@@ -3,7 +3,7 @@ title: A box asks the BSP tree of the level, not its faces
 kind: rule
 scope: engine
 status: host-proven
-commits: [c39c4940, bc66a562]
+commits: [c39c4940, bc66a562, 38222db1]
 files: [src/core/bsp_check.cpp, src/core/bsp_check.h, src/core/collision_solids.cpp, src/core/collision_solids.h, src/core/collision_instanced.h, src/core/mesh.cpp, tests/unit/test_bsp_check.cpp, tests/unit/test_level_collision.cpp]
 games: [Mirror's Edge]
 ---
@@ -22,7 +22,10 @@ faces of the BSP, so a box in a wall was held by a face, and the inner planes of
 - Off switch: `ME_BSP_TRIANGLES=1`, `bsp_triangles.flag`.
 
 ## Why it is safe
-The section is checked when it is loaded: children, leaves and planes out of range, or a tree that is not one, refuse the file.
+The section is checked when it is loaded: children, leaves and planes out of range, or two ways from the root to one node,
+refuse the file. Nodes that no way from the root reaches may point where they like. MEASURED over the 633 levels of the campaign:
+two have such spare nodes, `Cranes_Off_Art` (6 of 12) and `Cranes_Off_Outside` (3 of 34), and the first check refused both. The
+largest tree has 1,941 nodes, the format holds 32,767.
 
 ## Proof
 MEASURED, function bench, Escape_Off, 700 boxes near faces, the BSP alone (Escape_R1 has almost none near its faces):
@@ -32,7 +35,7 @@ MEASURED, function bench, Escape_Off, 700 boxes near faces, the BSP alone (Escap
 | a move | 83 differ, 45 of them walls that we did not meet | 0, all the same bits |
 | any contact (0x200) | 187 differ, 114 of them contacts of ours alone | 0, all the same bits |
 
-`alc3_box_asks_the_tree_of_a_level_not_its_faces` and `bsp_box_check_answers_as_the_pc` need no game data.
+`alc3_spare_nodes_of_a_tree_do_not_refuse_the_level` is red with the first check. `alc3_box_asks_the_tree_of_a_level_not_its_faces` and `bsp_box_check_answers_as_the_pc` need no game data.
 
 ## Limits and reuse
 - A new cook is needed, see [the hulls](rule-box-meets-hulls-of-the-package.md).
