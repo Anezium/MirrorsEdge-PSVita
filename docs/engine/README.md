@@ -196,7 +196,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 336)
+## Behaviour of the original engine (`rule`, 337)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -218,6 +218,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A level that finds no room in the display does not end the game](rule-level-without-room.md) | engine | host-proven | The pools of a [level pack](rule-story-level-pack.md) are cut for the sets of levels that were foreseen. |
 | [A lighting channel that is not written comes from the class](rule-inherited-lighting-channels.md) | engine | host-proven | Security cameras, police cars and lift buttons came out black in the shade: no sky light reached them. |
 | [A line meets the hulls and the BSP tree, and triangles keep their own normal](rule-line-meets-solids.md) | engine | host-proven | Lines carry sight, shots and the search for floors and ledges. |
+| [A link between two covers has the cost of the engine](rule-links-between-covers.md) | engine | host-proven | A guard could follow a cover slip, a mantle or a wall climb of the engine, moves that no pawn of this game can do. |
 | [A mesh without simple collision answers with its triangles](rule-mesh-without-simple-collision.md) | engine | host-proven | A floor of the storm drain let every box through, and a glass wall of the lobby let boxes and lines through. |
 | [A move touches the volumes it crosses](rule-volumes-along-a-move.md) | engine | host-proven | In Jacknife the player lands on a girder that must turn under her. |
 | [A mover pushes who stands in its way](rule-a-mover-pushes-who-stands-in-its-way.md) | engine | host-proven | A door that opened went through her, and a lift door closed on her without a word. |
