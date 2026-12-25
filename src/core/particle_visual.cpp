@@ -1570,7 +1570,7 @@ void append_batch(const VisualMaterial& material, size_t first, uint16_t columns
     frame.batch_pixels = frame.pixels;
     if (!frame.batches.empty()) {
         auto& prev = frame.batches.back();
-        if (prev.material->key == material.key && prev.material->texture == material.texture &&
+        if (prev.material->key == material.key && prev.material->look == material.look && prev.material->texture == material.texture &&
             prev.material->blend == material.blend && prev.two_tap == two_tap &&
             prev.columns == columns && prev.rows == rows && prev.peak == peak && prev.mesh == mesh) {
             prev.count += count;

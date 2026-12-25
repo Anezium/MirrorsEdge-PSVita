@@ -85,7 +85,7 @@ bool Looks::load(const std::string& file, std::string* error) {
         if (!read_look(line,&material,&look)) return *error = file + ": " + line, false;
         table->rows[lower(material)] = look;
     }
-    const std::string beside = file.substr(0,file.find_last_of('/')+1)+"shapes.tsv";
+    const std::string beside = file.substr(0,file.find_last_of("/\\")+1)+"shapes.tsv";
     if (std::ifstream shapes{beside}) {
         if (!std::getline(shapes,line) || line != "shapes 2") return *error = beside + ": not a list of shapes", false;
         while (std::getline(shapes,line)) {
