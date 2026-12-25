@@ -99,3 +99,17 @@ TEST(gxm_swizzle_512x128_dxt_blocks) {
         CHECK(std::memcmp(&swizzled[size_t(i) * element], &linear[from], element) == 0);
     }
 }
+
+TEST(gxm_swizzle_bands_of_rows_give_the_same_level) {
+    const uint32_t sizes[][2] = {{1024, 1024}, {1024, 512}, {1024, 32}, {64, 256}, {16, 64}, {8, 8}, {64, 1}, {1, 1}};
+    for (const auto& s : sizes) {
+        const uint32_t w = s[0], h = s[1], band = gxm_band_rows(w, h);
+        std::vector<uint32_t> linear(size_t(w) * h), out(linear.size());
+        for (size_t i = 0; i < linear.size(); ++i) linear[i] = uint32_t(i * 2654435761u);
+        for (uint32_t y = 0; y < h; y += band) gxm_swizzle_band(&linear[size_t(y) * w], w, h, y, out.data());
+        std::vector<uint8_t> want;
+        std::string error;
+        CHECK(gxm_swizzle_mip(reinterpret_cast<const uint8_t*>(linear.data()), linear.size() * 4, w, h, 4, &want, &error));
+        CHECK(std::memcmp(want.data(), out.data(), want.size()) == 0);
+    }
+}

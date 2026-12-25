@@ -31,4 +31,9 @@ bool gxm_swizzle_element(uint32_t i, uint32_t width, uint32_t height, uint32_t* 
 bool gxm_swizzle_mip(const uint8_t* src, size_t src_bytes, uint32_t width, uint32_t height,
                      uint32_t element_bytes, std::vector<uint8_t>* out, std::string* error);
 
+// The same order for elements of four bytes, one band of rows at a time, so that a level can be rearranged while it is
+// read. `row` starts a band of gxm_band_rows(width, height) rows. `dst` is the whole level and is only written, block after block.
+uint32_t gxm_band_rows(uint32_t width, uint32_t height);
+void gxm_swizzle_band(const uint32_t* band, uint32_t width, uint32_t height, uint32_t row, uint32_t* dst);
+
 }  // namespace amr

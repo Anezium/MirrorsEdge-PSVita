@@ -1585,6 +1585,8 @@ int main() {
         std::fprintf(file, "ME leave_slow=%d\n", amr::leave_slow);
         amr::vita::levels::bind_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/bind_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME bind_slow=%d\n", amr::vita::levels::bind_slow);
+        amr::vita::levels::light_tiled = sceIoGetstat(AMR_VITA_DATA_ROOT "/light_tiled.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME light_tiled=%d\n", amr::vita::levels::light_tiled);
         amr::vita::lock_retry = sceIoGetstat(AMR_VITA_DATA_ROOT "/lock_retry.flag", &mode_stat) == 0;
         std::fprintf(file, "ME lock_retry=%d\n", amr::vita::lock_retry);
         amr::vita::display_apart = sceIoGetstat(AMR_VITA_DATA_ROOT "/display_apart.flag", &mode_stat) == 0;

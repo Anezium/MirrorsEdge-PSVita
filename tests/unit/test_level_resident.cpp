@@ -719,4 +719,42 @@ TEST(level_resident_short_read_never_publishes) {
     for (unsigned i = 0; i < PoolCount; ++i) CHECK(display.pools().used(i) == 0);
     fs::remove(file);
 }
+
+// The same zones read twice: every light map holds the same texels, in the order that its descriptor names.
+TEST(level_resident_light_maps_in_the_order_of_the_gpu) {
+    const char* path = std::getenv("ME_LEVEL_PACK");
+    if (!path) { amrtest::skip("set ME_LEVEL_PACK to the Flight display pack"); return; }
+    const auto& spec = *amr::campaign::chapter_for_id("SP01b");
+    std::string why;
+    Host hosts[2];
+    Resident plain(hosts[0]), tiled(hosts[1]);
+    light_tiled = false;
+    if (!plain.open(path, 80*MiB, true, options(), nullptr, why)) throw std::runtime_error(why);
+    light_tiled = true;
+    const bool opened = tiled.open(path, 80*MiB, true, options(), nullptr, why);
+    light_tiled = false;
+    if (!opened) throw std::runtime_error(why);
+    size_t lights = 0;
+    for (const auto& zone : spec.zones) {
+        if (!plain.update(zone, zone, [] {}, why) || !tiled.update(zone, zone, [] {}, why)) throw std::runtime_error(why);
+        SceneData scene, other;
+        std::vector<unsigned> ids, others;
+        plain.assemble(scene, ids);
+        tiled.assemble(other, others);
+        CHECK(ids == others);
+        for (const auto id : ids) {
+            const auto& a = plain.directory().images[id];
+            const auto& b = tiled.directory().images[id];
+            CHECK(b.desc.swizzled == (a.light ? 1 : a.desc.swizzled));
+            std::vector<uint8_t> want(plain.image_data(id), plain.image_data(id) + a.span.bytes);
+            if (a.light) {
+                ++lights;
+                CHECK(!a.desc.swizzled);
+                CHECK(amr::gxm_swizzle_mip(plain.image_data(id), a.span.bytes, a.desc.width, a.desc.height, 4, &want, &why));
+            }
+            CHECK(std::memcmp(want.data(), tiled.image_data(id), want.size()) == 0);
+        }
+    }
+    CHECK(lights > 0);
+}
 } // namespace
