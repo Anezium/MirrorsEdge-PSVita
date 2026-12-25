@@ -5511,6 +5511,44 @@ TEST(me_flight_the_door_of_the_mall_waits_no_longer_than_its_script) {
     });
 }
 
+// A recording of the real game: she crouches at (11915, 68688) and nobody touches the pad. The door rests on her for 55
+// ticks, falls through her in one tick, and four pushes put her out of the doorway, unhurt. The pushes need the hull of
+// the door: a line that starts inside one gets its normal from its own way.
+TEST(me_flight_the_door_of_the_mall_puts_her_out_as_on_the_pc) {
+    at_mall_door([](MallDoor& mall) {
+        const auto door = [&] { return mall.w.get_vec(mall.door, "Location").z; };
+        const auto health = [&] {
+            const auto* p = mall.game.pawn()->cls->find_prop(names().make("Health"));
+            int32_t v = 0;
+            std::memcpy(&v, mall.game.pawn()->props + p->offset, sizeof v);
+            return v;
+        };
+        const int before = health();
+        for (int i = 0; i < 30 && door() > 378.1f; ++i) mall.game.ticks(1, MeL2);
+        CHECK_NEAR(door(), 378.067566f, 1e-4f);
+        int rest = 0;
+        for (; rest < 120; ++rest) {
+            mall.game.ticks(1, MeL2);
+            if (door() < 370) break;
+        }
+        CHECK_EQ(rest, 55);
+        CHECK_NEAR(door(), 317.082214f, 1e-4f);
+        const float pc[][2] = {{11915.0947f, 68688.2578f}, {11912.1914f, 68718.1172f}, {11909.29f, 68747.9766f}, {11906.3877f, 68777.8281f},
+                               {11876.5859f, 68777.8359f}, {11876.5859f, 68777.8359f}};
+        for (const auto& want : pc) {
+            const Vec3 at = mall.here();
+            std::printf("    door %.3f, she %.3f %.3f %.3f, on the PC %.3f %.3f\n", double(door()), double(at.x), double(at.y), double(at.z), double(want[0]), double(want[1]));
+            CHECK(std::fabs(at.x - want[0]) < .01f && std::fabs(at.y - want[1]) < .01f);
+            mall.game.ticks(1, MeL2);
+        }
+        mall.game.ticks(100, MeL2);
+        const Vec3 at = mall.here();
+        CHECK(std::fabs(at.x - 11876.5859f) < .01f && std::fabs(at.y - 68777.8359f) < .01f && std::fabs(at.z - 320.150024f) < .01f);
+        CHECK(mall.game.move() == 15 && health() == before);
+        CHECK_NEAR(door(), 255.998993f, .01f);
+    });
+}
+
 // A policeman follows the player into the lift and ends the game there, just
 // after the lift has given its checkpoint.
 TEST(me_flight_lift_carries_the_player_after_a_death_at_its_checkpoint) { lift_starts_again(26, true); }

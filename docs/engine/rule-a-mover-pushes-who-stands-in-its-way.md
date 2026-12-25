@@ -76,7 +76,7 @@ Unit cases on the data of the game:
   script is ignored, when `bNoEncroachCheck` is ignored, when the push is not a sweep, and when a move does not read
   `bBlockActors` of a mesh. The case of the door is red when the last step does not push.
 
-The roll-up door of the mall, which closes behind the chase (Escape_St1-Plaza_Spt.InterpActor_1), with two unit cases:
+The roll-up door of the mall, which closes behind the chase (Escape_St1-Plaza_Spt.InterpActor_1), with three unit cases:
 
 - `me_flight_the_door_of_the_mall_waits_for_a_late_player`: it presses her to the floor, waits over her head and lets her
   walk out without a tick lost. Red without the push and when the answer of the script is ignored.
@@ -87,7 +87,17 @@ The roll-up door of the mall, which closes behind the chase (Escape_St1-Plaza_Sp
 
 MEASURED with the route of Flight, she 0 to 20 ticks late at that door. Without the push the door holds her inside itself
 for about 90 to 120 ticks when she is 0 to 6 ticks late (r13: 6 to 12). With it, never. From 8 ticks late on she finds it
-shut in every build. The men behind her end it, and the checkpoint opens the door again.
+shut in every build. The men behind her end it, and the checkpoint opens the door again. The 90 to 120 ticks are with the
+stick pushed on through the door. Pushed back she is out after about 10. With no input the door keeps her until the men
+shoot her, 730 to 810 ticks later: two of five runs ended in her death, in three a blow threw her out.
+
+The real game was recorded at the same place, crouched, without input (30 ticks a second, two runs alike):
+
+- `me_flight_the_door_of_the_mall_puts_her_out_as_on_the_pc`: the door rests on her for 55 ticks at 378.067566 and falls to
+  317.082214 in one. Three pushes of 30 units along the wall and one across put her out of the doorway, to
+  (11876.586, 68777.836), unhurt. Ours takes the same path to .0001 in x and y. It is red with a mesh of triangles in place
+  of the hull of the door: she then stays in the doorway, 40 units from that path in the first tick. (The 59 ticks above
+  begin at the contact, a few ticks earlier.)
 
 ## Limits and reuse
 - The mover is asked with the query of `point_check`, so its hulls answer
@@ -103,4 +113,7 @@ shut in every build. The men behind her end it, and the checkpoint opens the doo
 - Pawns are taken in the order of the actor list. The PC takes them in the order of its hash, which shows only when two
   pawns touch the same mover in the same tick.
 - After a seek the PC divides the whole jump by one tick. Ours leaves that way out, so no jump gets such a speed.
+- A Matinee moves its movers before the actors tick. The heights of the recorded door fit the other order, her step first
+  and then the door: in three ticks of the throw she stands up to 2.5 units higher on the PC, and at the first contact .2
+  lower for two. The place where she ends is the same.
 - `AngularVelocity` is not written. No script of the game reads it.
