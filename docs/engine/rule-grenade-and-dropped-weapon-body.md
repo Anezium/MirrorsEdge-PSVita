@@ -96,11 +96,10 @@ any distance and behind his back.
 - The packages of the weapons are not on the console, so a dropped weapon has the box of its drawn mesh instead of its own shapes. Its
   fall was not compared with the PC. The second body of the Minimi is left out.
 - A body meets the level alone: no other body, no pawn.
-- GUESS: the sound of a bounce is asked above 2 m/s. The PC compares a force with a threshold.
-- `AddRadialImpulse` does not use the mass, so it moves a body only when it asks for a change of speed.
+- What a touch tells, and the mass in a blast, are in [the sheet of the loose props](rule-loose-props-of-a-level.md).
 - The door rests 24 units and 7 degrees from the place of the PC, and leans 6 degrees more: its foot slides on the floor, on the PC it holds. The
   order in which the PhysX solver takes its contacts was not read. Other frictions and more passes did not bring the PC's place, so none was put in.
-- A `KActor` moves by `AddImpulse` only: not yet by a touch, a blast (`AddRadialImpulse`) or another body. The eight of The Edge were not tried.
+- No body moves another one. The eight props of The Edge were not tried.
 - The blast of a flashbang does not pass walls: `HurtRadius` takes `CollidingActors` (native 321), and the script then asks `CanSeeByPoints` or `LineOfSightTo`. Test `me_flight_a_flash_does_not_pass_a_wall`: 40 damage in view, 12 with her back turned, 0 behind a wall.
 - Left out by decision: `RB_CylindricalForceActor` (the funnels) and the `KActor`s of the group `PhysXOnly`. A funnel pushes rigid bodies and
   cloth only, so it does nothing without them. The actors of the group are extra decoration of the PhysX setting of the PC. Nobody checked each one.

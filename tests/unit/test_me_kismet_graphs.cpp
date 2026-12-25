@@ -27,6 +27,7 @@
 #include "core/audio_runtime.h"
 #include "core/instance.h"
 #include "core/kismet.h"
+#include "core/live_camera.h"
 #include "core/matinee.h"
 #include "core/particle_life.h"
 #include "core/me_campaign.h"
@@ -47,6 +48,7 @@
 #include "core/particle_source.h"
 #include "core/vm.h"
 #include "core/world.h"
+#include "me_one_map.h"
 #include "temp_dir.h"
 #include "test.h"
 
@@ -183,6 +185,7 @@ struct Graphs {
         if (op.type == "SeqAct_Switch") say("Indices");
         if (op.type == "SeqAct_RandomSwitch") say("AutoDisabledIndices");
         if (op.type == "SeqCond_Increment") say("ValueA");
+        if (op.type == "SeqAct_SetInt" || op.type == "SeqAct_SetFloat") say("Value"), say("Target");
         return s;
     }
     std::string impulses(Object* o) {
@@ -225,7 +228,8 @@ struct Graphs {
             }
         for (int i = 1 + int(dice(2)); i-- > 0;) add("Engine.SeqVar_Bool", seq);
         if (linked)
-            for (const char* type : {"Engine.SeqVar_RandomFloat", "Engine.SeqVar_Float", "Engine.SeqVar_RandomFloat", "Engine.SeqVar_Int", "Engine.SeqVar_Int"}) add(type, seq);
+            for (const char* type : {"Engine.SeqVar_RandomFloat", "Engine.SeqVar_Float", "Engine.SeqVar_RandomFloat", "Engine.SeqVar_Int", "Engine.SeqVar_Int",
+                                     "Engine.SeqAct_SetInt", "Engine.SeqAct_SetInt", "Engine.SeqAct_SetFloat"}) add(type, seq);
         if (nested && depth < 2)
             for (int i = depth ? int(dice(4) == 0) : int(dice(3)); i-- > 0;) {
                 const int child = add("Engine.Sequence", seq);
@@ -302,6 +306,8 @@ struct Graphs {
         if (op.type == "SeqAct_Delay") put(at(o, "Duration"), float(dice(8)) / 16.f);
         if (op.type == "SeqAct_Gate") flag(at(o, "bOpen"), dice(2)), put(at(o, "AutoCloseCount"), int32_t(dice(4)));
         if (op.type == "SeqCond_Increment") put(at(o, "ValueB"), int32_t(1 + dice(9))), put(at(o, "IncrementAmount"), int32_t(1));
+        if (op.type == "SeqAct_SetInt") put(at(o, "Value"), int32_t(dice(9)));
+        if (op.type == "SeqAct_SetFloat") put(at(o, "Value"), float(dice(5)) / 32.f);
         if (op.type == "SeqAct_Switch") {
             flag(at(o, "bLooping"), dice(2));
             flag(at(o, "bAutoDisableLinks"), dice(5) == 0);
@@ -337,6 +343,8 @@ struct Graphs {
                 name_link(o, field, to);
             };
             if (op.type == "SeqAct_Interp") some("PlayRate", {"SeqVar_Float", "SeqVar_RandomFloat"}), some("bIsSkippable", {"SeqVar_Bool"});
+            if (op.type == "SeqAct_SetInt") some("Value", {"SeqVar_Int"}), some("Target", {"SeqVar_Int"});
+            if (op.type == "SeqAct_SetFloat") some("Value", {"SeqVar_Float", "SeqVar_RandomFloat"}), some("Target", {"SeqVar_Float"});
             if (op.type == "SeqAct_Delay") some("Duration", {"SeqVar_Float", "SeqVar_RandomFloat"});
             if (op.type == "SeqEvent_RemoteEvent") some("MaxTriggerCount", {"SeqVar_Int"});
         }
@@ -686,44 +694,6 @@ struct Graphs {
             say_order(k, dt);
             for (size_t i = 0; i < ops.size(); ++i) std::fprintf(out, "%s", state(i).c_str());
         }
-    }
-};
-
-// One map alone, with the scripts of the game.
-struct Map {
-    MeRuntime rt;
-    std::unique_ptr<World> world;
-    Map(const std::string& map, const std::string& data, const std::string& plain) {
-        std::string why;
-        auto wanted = campaign::chapter_packages(campaign::chapter_for_map("Escape_p")->zones.front());
-        wanted.resize(8);  // the scripts and the start-up package
-        std::vector<std::string> maps;  // one, or some with commas
-        std::istringstream list(map);
-        for (std::string name; std::getline(list, name, ',');) maps.push_back(name);
-        wanted.insert(wanted.end(), maps.begin(), maps.end());
-        for (const auto& name : wanted) {
-            auto p = Package::load_file(plain + "/" + name + ".upk", Package::Mode::kStream, &why);
-            if (!p) p = Package::load_file(data + "/plain/" + name + ".upk", Package::Mode::kStream, &why);
-            if (!p) throw std::runtime_error(name + ": " + why);
-            rt.linker.add_package(std::move(p));
-        }
-        rt.linker.link();
-        if (!load_pc_config(data + "/game", "INT", &rt.config, &why)) throw std::runtime_error(why);
-        instantiate_all(rt.linker, &rt.instances, [&] { rt.applied = apply_config(rt.linker, rt.config, rt.config); });
-        (void)take_native_export_errors();  // a map alone misses the meshes and sounds of its neighbours
-        rt.vm = std::make_unique<Vm>(rt.linker);
-        rt.vm->register_core_natives();
-        world = std::make_unique<World>(rt.linker, *rt.vm);
-        rt.vm->world = world.get();
-        if (!world->adopt_levels(maps, &why)) throw std::runtime_error(map + ": " + why);
-        register_kismet_natives(*rt.vm, *world);
-        world->register_natives();
-        register_engine_actor_natives(*rt.vm, *world);
-        register_anim_natives(*rt.vm, *world);
-        register_me_pc_startup_natives(*rt.vm);
-        register_me_gameplay_natives(*rt.vm);
-        register_me_player_natives(*rt.vm);
-        register_me_parkour_natives(*world, *rt.vm);
     }
 };
 
@@ -1278,6 +1248,77 @@ TEST(me_scene_fades_the_camera_of_the_player) {
     CHECK(!w.get_bool(camera, "bEnableFading"));
 }
 
+// The last scene of the game: its director track gives the view to the camera of the scene for 65 seconds, then back (0x00e42290,
+// 0x00e424a0). No other scene of the level takes the view.
+TEST(me_scene_director_holds_the_view_to_the_end_of_the_game) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
+    const std::string name = "Scraper_Heli_Spt";
+    if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/" + name + ".upk")) {
+        amrtest::skip("requires ME_SP01_DATA and ME_MATERIAL_CAMPAIGN_PLAIN with %s", name.c_str());
+        return;
+    }
+    Map map(name, data, plain);
+    auto& w = *map.world;
+    auto& k = *w.kismet();
+    auto& lk = map.rt.linker;
+    auto* pc = map.rt.vm->new_object(lk.find_class("TdGame.TdPlayerController"), w.world_info()->outer, names().make("Scene_PC"));
+    auto* camera = map.rt.vm->new_object(lk.find_class("Engine.Camera"), w.world_info()->outer, names().make("Scene_Camera"));
+    CHECK(pc && camera);
+    if (!pc || !camera) return;
+    LocalPlayer player(w, *map.rt.vm);
+    std::string why;
+    (void)player.create(pc, &why);  // no game: only the link to the controller counts here
+    w.set_object(pc, "PlayerCamera", camera);
+    w.set_object(camera, "PCOwner", pc);
+    w.set_local_player(&player);
+    CHECK(k.initialize({name}, &why));
+    const auto looks_at = [&] { return apt::property(camera, "ViewTarget").field("Target").object(); };
+    CHECK(w.event_parms(pc, "SetViewTarget", [&](Function* fn, uint8_t* args) {
+        std::memcpy(args + fn->find_prop(names().make("NewViewTarget"))->offset, &pc, sizeof pc);
+    }));
+    CHECK(looks_at() == pc);
+    if (!director_tracks_off) k.matinee()->directed_player = pc;
+    int scenes = 0;
+    for (auto* o : lk.objects()) {
+        if (!o || !o->props || !o->package || o->package->name() != name || !o->is_a(lk.find_class("Engine.SeqAct_Interp"))) continue;
+        Object* clock = nullptr;
+        const auto links = apt::property(o, "VariableLinks");
+        for (int i = 0; i < links.array().num; ++i)
+            for (int j = 0; j < links.element(i).field("LinkedVariables").array().num; ++j)
+                if (auto* v = links.element(i).field("LinkedVariables").element(j).object(); v && v->is_a(lk.find_class("Engine.InterpData"))) clock = v;
+        bool cut = false;
+        const auto groups = apt::property(clock, "InterpGroups");
+        for (int i = 0; clock && i < groups.array().num; ++i)
+            for (int j = 0; j < apt::property(groups.element(i).object(), "InterpTracks").array().num; ++j)
+                cut |= apt::property(apt::property(groups.element(i).object(), "InterpTracks").element(j).object(), "CutTrack").array().num > 0;
+        if (!cut) continue;
+        ++scenes;
+        const float length = w.get_float(clock, "InterpLength");
+        CHECK(k.activate_input(o, 0));
+        int held = 0, tick = 0;
+        for (; tick < 70 * 30; ++tick) {
+            k.tick(1.f / 30);
+            if (looks_at() != pc) ++held;
+            else if (held) break;
+            if (held == 1) CHECK(apt::is_a(looks_at(), "CameraActor"));
+        }
+        std::printf("    %s: %.1f s, the camera has the view for %d ticks, from tick %d\n", names().str(o->name).c_str(), double(length), held, tick - held);
+        CHECK_NEAR(length, 65.f, 1.f);
+        CHECK(std::abs(held - int(length * 30)) <= 2);
+        CHECK(looks_at() == pc);
+        // The same scene again from its start, and its level leaves in the middle of it.
+        w.set_bool(o, "bRewindOnPlay", true);
+        CHECK(k.activate_input(o, 0));
+        for (int i = 0; i < 300; ++i) k.tick(1.f / 30);
+        CHECK(apt::is_a(looks_at(), "CameraActor"));
+        ObjectSet leaves;
+        leaves.insert(o);
+        k.matinee()->remove_level(leaves);
+        CHECK(looks_at() == pc);
+    }
+    CHECK_EQ(scenes, 1);
+}
+
 // Lights, fogs, materials and particles that a scene moves. Each scene of these maps with such a track runs alone, and at three
 // moments each actor of the group must hold the value of the curve.
 TEST(me_scenes_move_components_materials_and_particles) {
@@ -1552,6 +1593,37 @@ TEST(me_scene_switches_every_emitter_of_a_group) {
     CHECK(groups > 0);
 }
 
+// 0x00e26e70: the plain factory action puts what it made in `Spawned`. The two trains of chapter 6 play their sound from that emitter.
+TEST(me_kismet_a_plain_factory_names_what_it_made) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    const std::string name = "Factory_Pursu_Spt";
+    if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/" + name + ".upk")) {
+        amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN with %s", name.c_str());
+        return;
+    }
+    Map map(name, data, plain);
+    auto& w = *map.world;
+    auto& lk = map.rt.linker;
+    w.enable_particle_life({});
+    MeNativeState state;
+    map.rt.vm->me_state = &state;
+    std::string why;
+    CHECK(w.kismet()->initialize({name}, &why));
+    std::vector<Object*> actions;
+    for (auto* o : lk.objects())
+        if (o && o->props && o->cls == lk.find_class("Engine.SeqAct_ActorFactory") && o->path().rfind(name, 0) == 0 &&
+            !w.kismet()->variables_matching(o, nullptr, "Spawned").empty()) actions.push_back(o);
+    CHECK_EQ(actions.size(), size_t(2));
+    for (auto* action : actions) CHECK(w.kismet()->activate_input(action, 0));
+    for (int i = 0; i < 20; ++i) w.kismet()->tick(1.f / 30);  // SpawnDelay is half a second
+    const auto* emitter = lk.find_class("Engine.Emitter");
+    for (auto* action : actions) {
+        auto* made = w.get_object(w.kismet()->variables_matching(action, nullptr, "Spawned").front(), "ObjValue");
+        std::printf("    %s made %s\n", action->path().c_str(), made ? made->path().c_str() : "nothing");
+        CHECK(made && w.is_live(made) && made->is_a(emitter));
+    }
+}
+
 // WorldInfo.ControllerList and PawnList of the PC take each newcomer in front (0x00b83040, 0x00b85420) and its loops walk
 // them from there (0x00eef040, 0x00eef2d0), so the newest guard near enough answers for a voice.
 TEST(me_the_newest_controller_comes_first) {
@@ -1724,6 +1796,51 @@ TEST(me_radial_damage_reaches_the_actors) {
         hurt += text.find(" radial damage 50 ") != std::string::npos;
     }
     CHECK(hurt == expected);
+    std::fclose(none);
+}
+
+// 0x00e18890, 0x00e187d0: the number of the action itself goes into the target, that of a linked variable before it.
+TEST(me_set_int_and_float_fill_their_targets) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    if (!data || !plain) {
+        amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN");
+        return;
+    }
+    Map map("Escape_Off-R1_Spt", data, plain);
+    World& w = *map.world;
+    std::FILE* none = std::tmpfile();
+    Graphs graph{none, map.rt, w, 1, false, false, false, false, false};
+    const int seq = graph.add("Engine.Sequence", -1), whole = graph.add("Engine.SeqAct_SetInt", seq), linked = graph.add("Engine.SeqAct_SetInt", seq), real = graph.add("Engine.SeqAct_SetFloat", seq),
+              song = graph.add("Engine.SeqVar_Int", seq), other = graph.add("Engine.SeqVar_Int", seq), speed = graph.add("Engine.SeqVar_Float", seq);
+    const auto o = [&](int i) { return graph.ops[size_t(i)].o; };
+    w.set_bool(o(seq), "bEnabled", true);
+    for (int op : {whole, linked, real}) graph.resize(graph.at(o(op), "InputLinks"), 1);
+    graph.put(graph.at(o(whole), "Value"), int32_t(10));
+    graph.put(graph.at(o(linked), "Value"), int32_t(10));
+    graph.put(graph.at(o(real), "Value"), .75f);
+    graph.put(graph.at(o(other), "IntValue"), int32_t(4));
+    graph.name_link(o(whole), "Value", {});
+    graph.name_link(o(whole), "Target", {o(song)});
+    graph.name_link(o(linked), "Value", {o(other)});
+    graph.name_link(o(linked), "Target", {o(song)});
+    graph.name_link(o(real), "Target", {o(speed)});
+    for (const auto& link : {graph.at(o(whole), "VariableLinks").element(1), graph.at(o(linked), "VariableLinks").element(1), graph.at(o(real), "VariableLinks").element(0)}) {
+        const auto writes = link.field("bWriteable");  // as in the packages
+        bool_set(writes.property, const_cast<uint8_t*>(writes.data), true);
+    }
+    Kismet k(map.rt.linker, *map.rt.vm, w);
+    k.register_natives();
+    std::string why;
+    CHECK(k.adopt_sequence(o(seq), &why));
+    const auto run = [&](int op) {
+        k.activate_input(o(op), 0);
+        k.tick(1.f / 30.f);
+    };
+    run(whole), run(real);
+    CHECK_EQ(graph.at(o(song), "IntValue").as<int32_t>(PropKind::Int), 10);
+    CHECK_EQ(w.get_float(o(speed), "FloatValue"), .75f);
+    run(linked);
+    CHECK_EQ(graph.at(o(song), "IntValue").as<int32_t>(PropKind::Int), 4);
     std::fclose(none);
 }
 
@@ -1961,6 +2078,98 @@ TEST(me_music_tracks_for_the_pc_bench) {
     audio->set_voice_observer({});
     CHECK(heard > 0);
     CHECK_EQ(audio->stats().errors, 0);
+    std::fclose(out);
+    std::fclose(none);
+}
+
+// SeqAct_SetMusicTrack of the title with random banks and tracks for tools/kismet_bench/set_music.py: the bank before, the
+// track, the bank after. ME_SET_MUSIC=OUT,SEED,CASES asks for the file; ME_CAMPAIGN_PLAIN holds the maps of the title.
+TEST(me_set_music_track_for_the_pc_bench) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN"), *wish = std::getenv("ME_SET_MUSIC");
+    if (!data || !plain || !wish) {
+        amrtest::skip("requires ME_SP01_DATA, ME_CAMPAIGN_PLAIN and ME_SET_MUSIC");
+        return;
+    }
+    char path[512];
+    unsigned seed = 0;
+    int cases = 0;
+    CHECK(std::sscanf(wish, "%511[^,],%u,%d", path, &seed, &cases) == 3);
+    std::FILE* out = std::fopen(path, "w");
+    CHECK(out);
+    Map map("TdMainMenu,TdMainMenu_Audio0", data, plain);
+    auto& lk = map.rt.linker;
+    World& w = *map.world;
+    const auto dice = [&](uint32_t sides) {
+        seed = seed * 1664525u + 1013904223u;
+        return (seed >> 8) % sides;
+    };
+    std::string why;
+    CHECK(w.kismet()->initialize({"TdMainMenu", "TdMainMenu_Audio0"}, &why));
+    Object *op = nullptr, *bank = nullptr, *track = nullptr, *named = nullptr;
+    std::vector<Object*> cues{nullptr};
+    for (auto* o : lk.objects()) {
+        if (!o || !o->cls || !o->props || o->path().find("Default__") != std::string::npos) continue;
+        const auto type = names().str(o->cls->name);
+        if (type == "SeqAct_SetMusicTrack") op = o;
+        if (type == "SeqVar_MusicTrackBank") bank = o;
+        if (type == "SeqVar_MusicTrack") track = o;
+        if (type == "SeqVar_Named" && names().str(w.get_name(o, "FindVarName")) == "MusicBank") named = o;
+        if (type == "SoundCue") cues.push_back(o);
+    }
+    CHECK(op && bank && track && named && cues.size() > 1);
+    std::FILE* none = std::tmpfile();
+    Graphs graph{none, map.rt, w, 1, false, false, false, false, false};
+    const char* types[] = {"ambientMusic", "combat", "chase", "stealth", "ambientMusic_2"};
+    std::map<uint32_t, int> numbers;
+    const auto fill = [&](const apt::Value& t) {
+        for (const char* f : {"FadeInTime", "FadeInVolumeLevel", "DelayBetweenOldAndNewTrack", "FadeOutTime", "FadeOutVolumeLevel"})
+            graph.put(t.field("Params").field(f), float(dice(1000)) / 128.f);
+        graph.put(t.field("TrackType"), names().make_split(types[dice(5)]));
+        graph.put(t.field("TheSoundCue"), cues[dice(uint32_t(cues.size()))]);
+        const auto flag = t.field("bAutoPlay");
+        bool_set(flag.property, const_cast<uint8_t*>(flag.data), dice(2));
+    };
+    const auto print = [&](const apt::Value& t) {
+        for (const char* f : {"FadeInTime", "FadeInVolumeLevel", "DelayBetweenOldAndNewTrack", "FadeOutTime", "FadeOutVolumeLevel"})
+            std::fprintf(out, "%u,", bits(t.field("Params").field(f).as<float>(PropKind::Float)));
+        const auto type = t.field("TrackType").as<Name>(PropKind::Name);
+        const auto cue = std::find(cues.begin(), cues.end(), t.field("TheSoundCue").object());
+        std::fprintf(out, "%d,%d,%d,%d,", numbers.emplace(type.index, int(numbers.size()) + 1).first->second, type.number, int(cue - cues.begin()),
+                     int(t.field("bAutoPlay").flag()));
+    };
+    const auto tracks = [&] { return graph.at(bank, "MusicTrackBank"); };
+    const auto print_bank = [&] {
+        for (int32_t i = 0; i < tracks().array().num; ++i) print(tracks().element(i));
+        std::fprintf(out, "\t");
+    };
+    const auto links = graph.at(op, "VariableLinks");
+    const auto link = [&](const char* name) {
+        for (int32_t i = 0; i < links.array().num; ++i)
+            if (words(links.element(i).field("LinkDesc")) == name) return links.element(i).field("LinkedVariables");
+        throw std::runtime_error(name);
+    };
+    const Name bank_name = w.get_name(bank, "VarName");
+    for (int n = 0; n < cases; ++n) {
+        const auto list = graph.resize(tracks(), int32_t(dice(5)));
+        for (int32_t i = 0; i < list.array().num; ++i) fill(list.element(i));
+        const auto mine = graph.at(track, "MusicTrack");
+        fill(mine);
+        const int way = dice(6) ? 0 : 1 + int(dice(2));  // the bank is linked, has the name of the action, or is not there
+        const bool there = dice(8) != 0;                 // the track is linked
+        graph.resize(link("MusicTrackBank"), way ? 0 : 1);
+        if (!way) graph.put(link("MusicTrackBank").element(0), named);
+        w.set_name(op, "TrackBankName", way == 2 ? names().make("NobodyHasThisName") : bank_name);
+        graph.resize(link("MusicTrack"), there ? 1 : 0);
+        if (there) graph.put(link("MusicTrack").element(0), track);
+        std::fprintf(out, "%d\t", way);
+        print_bank();
+        if (there) print(mine);
+        std::fprintf(out, there ? "\t" : "-\t");
+        CHECK(w.kismet()->activate_input(op, 0));
+        print_bank();
+        std::fprintf(out, "\n");
+        w.kismet()->tick(1.f / 30.f);
+    }
     std::fclose(out);
     std::fclose(none);
 }

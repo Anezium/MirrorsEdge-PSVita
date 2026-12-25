@@ -10,6 +10,7 @@
 #include "host/world_state_hash.h"
 #include "route_stage.h"
 #include "world_dump.h"
+#include "me_route_break.h"
 #include "core/natives_engine.h"
 #include "core/me_fade.h"
 #include "core/test_switch.h"
@@ -382,6 +383,16 @@ public:
 };
 
 // Keep independent sessions in one process for Continue, as the title screen does.
+static void heal(World& w) {
+    auto* pawn = w.get_object(w.local_player()->controller(),"Pawn");
+    if (!pawn || !w.is_live(pawn)) return;
+    const int full = apt::property(pawn,"MaxHealth").as<int>(PropKind::Int);
+    auto* at = const_cast<uint8_t*>(static_cast<const uint8_t*>(apt::property(pawn,"Health").data));
+    int now = 0;
+    std::memcpy(&now,at,sizeof now);
+    if (now > 0) std::memcpy(at,&full,sizeof full);
+}
+
 static int run(const std::string& chapter, const char* root, const char* stage, const std::vector<route::Step>& steps,
                const std::string& table_path, const std::string& start, bool resume, int frames = 0) {
     // ME_ROUTE_PART_STAGE=1 plays such a stage all the same.
@@ -492,7 +503,11 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         }, frame, game.story().active_checkpoint());
         return captured;
     };
+    // ME_ROUTE_UNHURT=1: full health in every tick, to find a way without the shots. Such a run proves nothing, so it never passes.
+    const bool unhurt = std::getenv("ME_ROUTE_UNHURT") != nullptr;
+    const bool fights = std::any_of(steps.begin(),steps.end(),[](const auto& s) { return s.op == "disarm"; });
     SkipButton skip;
+    RouteBreak breaks(table_path);
     if (streams.wanted() || limit.enabled()) streams.open(game.characters());
     ConsoleStream console(std::getenv("ME_STREAM_CONSOLE"));
     display.read_ticks = console.display();
@@ -584,8 +599,12 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         points.sample(w,frame);
         points.heights(game.story().scene.collision,frame);
         if (menus.visit(game,frame)) return 0;
-        auto v = observe(game,player.needs_film());
+        if (fights) see_enemies(game);
+        auto v = observe(game,player.needs_film(),player.needs_foe());
+        if (v.foe && frame%15 == 0 && std::getenv("ME_ROUTE_AI_TRACE"))
+            std::fprintf(stderr,"foe %d %.1f %.1f %.1f\n",frame,v.foe_x,v.foe_y,v.foe_z);
         v.complete |= menus.chapter_over();
+        if (unhurt) heal(w);
         const auto input = watch.drive(game, player, v);
         const bool skip_key = input.key == route::Key::Skip;
         events.before(w,frame,events.enabled() && film_to_skip(w,w.local_player()->controller()),skipping && !skip_key);  // the game answers to the release, see SkipButton
@@ -633,6 +652,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
                 }
             }
         }
+        breaks.before(w,game.story(),frame);
         // ME_ROUTE_PUT="FRAME X Y Z;...": the player stands there from that frame on, to see what a detour brings.
         if (static const char* put = std::getenv("ME_ROUTE_PUT"); put) {
             int at = 0, read = 0;
@@ -661,6 +681,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         if (ticked) wrong.after(w,frame);
         if (ticked) states.row(w,frame);
         if (ticked) WorldDump::after(w,table_path,frame);
+        if (ticked) breaks.after(w,game.story(),frame);
         if (sounds && audio_instance() != sounds) {  // the Edge opens its second bank with a new runtime
             sounds = audio_instance(*game.runtime().vm);
             cold = 0;
@@ -670,6 +691,9 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
             for (const auto& waves = sounds->cold_waves(); cold < waves.size(); ++cold)
                 std::fprintf(stderr,"sound_cold frame=%d zone=%d held=%zu bytes=%zu wave=%s\n",frame,
                     game.active_zone_index(),sounds->mixer().stats().encoded_bytes,sounds->mixer().encoded_bytes(),waves[cold].c_str());
+            if (late_sounds)
+                for (const auto& late : sounds->take_late())  // the words of the console log
+                    std::fprintf(stderr,"sound_late frame=%d ms=%.1f start=%d wave=%s\n",frame,late.frames/48.,int(late.start),late.wave.c_str());
         }
         if (!ticked) {
             PlayerCameraPOV pov;
@@ -713,7 +737,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         exit_step = [](const char* name) { std::fprintf(stderr, "exit_step %s\n", name); };
     const auto gap = spec && !timed ? zone_gap(*spec,steps,start,zones) : std::string();
     if (!gap.empty()) std::fprintf(stderr,"%s\n",gap.c_str());
-    return !player.failure.empty() ? 2 : report.failed(player,timed) || !gap.empty() ? 1 : 0;
+    return !player.failure.empty() ? 2 : unhurt ? 3 : report.failed(player,timed) || !gap.empty() ? 1 : 0;
 }
 
 // What a finished session left open in this process.

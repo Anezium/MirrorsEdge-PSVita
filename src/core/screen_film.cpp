@@ -5,6 +5,7 @@
 
 #include "core/gxm_swizzle.h"
 #include "core/lz_block.h"
+#include "core/screen_ink.h"
 
 namespace amr {
 
@@ -20,7 +21,8 @@ bool ScreenFilm::open(const std::string& path, std::string& why) {
     std::setvbuf(file_, nullptr, _IONBF, 0);  // whole pictures are read, straight to their place
     if (std::fread(&header_, sizeof header_, 1, file_) != 1 || std::memcmp(header_.magic, "MSF1", 4) != 0) return fail("not a film");
     const auto& h = header_;
-    const auto side = [](unsigned n) { return n >= 4 && n <= 1024 && !(n & (n - 1)); };
+    const bool in_rows = h.flags & kScreenFilmRows;
+    const auto side = [&](unsigned n) { return n >= 4 && n <= 1024 && !(n & (in_rows ? 3 : n - 1)); };
     if (!side(h.width) || !side(h.height) || !h.pictures || h.pictures > 100000 || !(h.rate > 0 && h.rate <= 60) ||
         !h.path || h.path > 512 || !h.packed || h.packed > h.bytes() * 2) return fail("bad header");
     movie_.resize(h.path);
@@ -34,7 +36,7 @@ bool ScreenFilm::open(const std::string& path, std::string& why) {
         if (offsets_[i + 1] < offsets_[i] + 4 || offsets_[i + 1] - offsets_[i] > h.packed) return fail("bad table");
     packed_.resize(h.packed);
     raw_.resize(h.mask() + h.bytes());
-    picture_.assign(h.bytes(), 0);
+    picture_.assign(in_rows ? 0 : h.bytes(), 0);
     at_ = 0;
     return true;
 }
@@ -64,7 +66,7 @@ bool ScreenFilm::next(std::string& why) {
     for (size_t i = 0; i < mask; ++i) for (unsigned b = raw_[i]; b; b &= b - 1) ++changed;
     if (size != mask + changed * 8 || (at_ == 0 && changed != blocks)) return fail("damaged picture");
     const uint8_t* from_block = raw_.data() + mask;
-    for (size_t i = 0; i < blocks; ++i) {
+    for (size_t i = 0; i < blocks && !picture_.empty(); ++i) {
         if (!(i & 7) && !raw_[i / 8]) { i += 7; continue; }  // blocks are a multiple of 8, or the last byte is short
         if (raw_[i / 8] >> (i & 7) & 1) {
             std::memcpy(picture_.data() + i * 8, from_block, 8);
@@ -73,6 +75,38 @@ bool ScreenFilm::next(std::string& why) {
     }
     ++at_;
     return true;
+}
+
+void ScreenFilm::draw(uint32_t* pixels, size_t stride, const ScreenInk* ink) const {
+    size_t inked = 0;
+    if (!(header_.flags & kScreenFilmRows) || !at_) return;
+    const size_t wide = header_.width / 4, blocks = header_.blocks();
+    const uint8_t* from = raw_.data() + header_.mask();
+    for (size_t i = 0; i < blocks; ++i) {
+        if (!(i & 7) && !raw_[i / 8]) { i += 7; continue; }
+        if (!(raw_[i / 8] >> (i & 7) & 1)) continue;
+        uint16_t c[2];
+        uint32_t bits, colour[4];
+        std::memcpy(c, from, 4);
+        std::memcpy(&bits, from + 4, 4);
+        from += 8;
+        unsigned part[4][3];
+        for (int k = 0; k < 2; ++k) {
+            const unsigned r = c[k] >> 11, g = c[k] >> 5 & 63, b = c[k] & 31;
+            part[k][0] = r << 3 | r >> 2, part[k][1] = g << 2 | g >> 4, part[k][2] = b << 3 | b >> 2;
+        }
+        for (int k = 0; k < 3; ++k) {
+            const unsigned a = part[0][k], b = part[1][k];
+            part[2][k] = c[0] > c[1] ? (2 * a + b) / 3 : (a + b) / 2;
+            part[3][k] = c[0] > c[1] ? (a + 2 * b) / 3 : 0;
+        }
+        for (int k = 0; k < 4; ++k) colour[k] = 0xff000000u | part[k][2] << 16 | part[k][1] << 8 | part[k][0];
+        uint32_t* to = pixels + i / wide * 4 * stride + i % wide * 4;
+        uint32_t own[16];  // one write to the screen: the words do not blink
+        for (int k = 0; k < 16; ++k, bits >>= 2) own[k] = colour[bits & 3];
+        if (ink) ink->mix(i, own, &inked);
+        for (int y = 0; y < 4; ++y, to += stride) std::memcpy(to, own + y * 4, 16);
+    }
 }
 
 ScreenFilmWriter::ScreenFilmWriter(int width, int height, float rate, uint32_t flags, std::string movie)
@@ -109,8 +143,9 @@ bool ScreenFilmWriter::add(const std::vector<uint8_t>& rows, float kept) {
     const size_t blocks = header_.blocks(), mask = header_.mask();
     std::vector<uint8_t> order;
     std::string why;
-    if (rows.size() != header_.bytes() ||
-        !gxm_swizzle_mip(rows.data(), rows.size(), header_.width / 4, header_.height / 4, 8, &order, &why)) return false;
+    if (rows.size() != header_.bytes() || (!(header_.flags & kScreenFilmRows) &&
+        !gxm_swizzle_mip(rows.data(), rows.size(), header_.width / 4, header_.height / 4, 8, &order, &why))) return false;
+    if (header_.flags & kScreenFilmRows) order = rows;
     const bool first = shown_.empty();
     if (first) shown_ = order;
     std::vector<uint8_t> raw(mask, 0), packed;

@@ -91,7 +91,8 @@ public:
     // Retain the parkour root tracks before MeWorld::prepare releases package bytes.
     explicit MeParkourInput(Linker& linker);
     using Send = std::function<void(const char*)>;
-    void update(uint32_t buttons, const Send& send);
+    // `again`: keys of `buttons` that were let go and pressed again since the last update.
+    void update(uint32_t buttons, const Send& send, uint32_t again = 0);
     // PlayerInput.ResetInput: release every key the player holds. A button that
     // is still down does nothing until it is pressed again.
     void flush(const Send& send) { release(~0u, send); }

@@ -52,6 +52,12 @@ for seed in 1 2 3; do
         "$python" -B "$here/music.py" "$file" || red=1
 done
 
+for seed in 1 2 3; do  # the title: ME_CAMPAIGN_PLAIN needs TdMainMenu and TdMainMenu_Audio0
+    file=$work/graphs/set_music.$seed.txt
+    ME_SET_MUSIC="$file,$seed,4000" "$bin" --no-skip me_set_music_track_for_the_pc_bench > "$file.log" 2>&1 &&
+        "$python" -B "$here/set_music.py" "$file" || red=1
+done
+
 maps() { ls "$ME_CAMPAIGN_PLAIN" | sed 's/\.upk$//' | grep -E '^(Tutorial|Edge|Escape)_' | sort -u | awk "NR % 2 == $1"; }
 real() {  # part 0 or 1 of the maps
     maps $1 | {
