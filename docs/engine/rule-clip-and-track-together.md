@@ -20,7 +20,8 @@ wins.
 
 ## Change
 `me_track_step_of_a_clip` in `movement.cpp`, called by `Matinee::set_move_pose` for a pawn of Mirror's Edge in a step that
-takes time. The turn and the speed that scripts read (`Velocity`) come from the track, as before.
+takes time. The turn comes from the track, as before. The speed that scripts read (`Velocity`) is that of the shortened step: the PC
+puts the shortened place back (0x00f04426) before it computes the speed (0x00f044a4).
 
 ## Why it is safe
 A pawn whose clip does not move him, or whose mode is another one, takes the same way as before. Seeks and resets do too.

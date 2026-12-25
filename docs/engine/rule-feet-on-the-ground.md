@@ -40,7 +40,8 @@ one comparison for each of the four controls.
 
 ## Proof
 - Machine code: cases `foot_placement` (the settings of Faith) and `foot_placement_all` (every option, the turn of the foot
-  too) give the same ray, goal, flags and three bones on 4,000 inputs each, to 0.02 unit. The first version of the ray was
+  too) give the same ray, goal, flags and three bones on 4,000 inputs each, to 0.02 unit. Goals
+  within 8 units of the hip are left out: there the leg has no direction, and the last bits decide. The first version of the ray was
   red on 242 of 300 inputs: it leaned in Z too.
 - Recordings: `tools/pc_oracle/feet_on_ground.py` reads the two recordings of the PC where the control is on, 32 pairs of
   feet. In 22 the foot goes where the rule says to 0.04 unit, in 29 to 0.25. The other three, up to 1.5 units, are the two
