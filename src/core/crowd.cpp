@@ -106,8 +106,6 @@ struct Member {
     Rot3 turn{};
     Vec3 middle{}, half{};
     float seen = -1.f;         // the time of his own last step
-    uint8_t turn_of = 255;       // which of kUnseenTicks he walks in when nobody sees him
-    uint8_t waited = 0;        // ticks since his last step
     CrowdLinks links;
 };
 struct Seat {
@@ -136,8 +134,6 @@ struct Rows {
     std::unordered_map<Object*, Member> members;
     std::vector<Seats> seats;           // in the order of the spawners
     float now = -1.f, before = -1.f;    // this tick and the last one
-    uint32_t tick = 0;
-    uint8_t next_turn = 0;
     // The eye of the player in this tick, and the cone around all that he sees.
     bool watched = false;
     Vec3 eye{}, ahead{}, player{};
@@ -368,7 +364,6 @@ void crowd_clock(World& w) {
     if (now == all.now) return;
     all.before = all.now;
     all.now = now;
-    ++all.tick;
     if (all.members.size() > 512) all.seats.clear(), all.members.clear();  // most of them have left
     PlayerCameraPOV view;
     auto* player = w.local_player();
@@ -384,13 +379,20 @@ void crowd_clock(World& w) {
     const float side = std::tan(std::min(view.fov, 150.f) * (3.14159265f / 360.f));
     all.cosine = std::cos(std::atan(side * 1.1474f) + .1745f);
 }
+// The number of his spawn, as far as four needs it: the last two digits of CrowdAgent_123. World::spawn writes it into
+// the text of the name.
+uint32_t crowd_number(const Object* agent) {
+    const auto text = names().view(agent->name.index);
+    const size_t n = text.size();
+    return n < 2 ? 0 : uint32_t(text[n - 1] - '0') + 10 * uint32_t(text[n - 2] == '_' ? 0 : text[n - 2] - '0');
+}
 // Nobody can see him make a long step: he is far, out of the view, and no picture of the last second had him. The last
 // one holds for any camera. Those who are laid on the ground count their ticks, so they make all of them.
 bool crowd_unseen(World& w, Object* spawner, const AgentRow& a, Object* agent) {
     const auto& all = rows();
     if (crowd_slow || crowd_check.on || !all.watched || value<float>(a.seen, agent) > all.now - 1.f) return false;
     const auto& s = rows().spawner(spawner);
-    if (on(s.to_world, spawner) || on(s.to_bsp, spawner)) return false;
+    if (on(s.to_world, spawner) || on(s.to_bsp, spawner) || value<int32_t>(s.aware_every, spawner) > 1) return false;
     const Vec3 at = value<Vec3>(a.at, agent);
     const auto from = [&](Vec3 p) { return Vec3{at.x - p.x, at.y - p.y, at.z - p.z}; };
     const Vec3 d = from(all.eye);
@@ -726,18 +728,18 @@ void me_tick_crowd_agent(World& w, Object* agent, float dt) {
     crowd_clock(w);
     int ticks = 1;
     auto& all = rows();
-    auto& me = all.members[agent];
-    if (me.turn_of == 255) me.turn_of = all.next_turn++ % kUnseenTicks;
-    if (crowd_unseen(w, spawner, a, agent)) {
-        if (all.tick % kUnseenTicks != me.turn_of && me.waited < kUnseenTicks - 1) {
-            ++me.waited;
-            me.seen = all.now;  // he stands where he was, and so does his box
-            return;
-        }
+    // Nothing of this is kept beside the world: which tick is his comes from its frame and from the number in his name, and
+    // the ticks he waited are his own count of ticks without a search, which is 0 after every step.
+    const int waited = value<int32_t>(a.searches, agent);
+    if (crowd_unseen(w, spawner, a, agent) && (uint32_t(w.frame()) + crowd_number(agent)) % kUnseenTicks != 0 &&
+        waited < kUnseenTicks - 1) {
+        put(a.searches, agent, waited + 1);
+        all.members[agent].seen = all.now;  // he stands where he was, and so does his box
+        return;
     }
     // The ticks he waited for, unless a picture has him: then he goes on from where he stands.
-    if (value<float>(a.seen, agent) <= all.now - 1.f) ticks += me.waited;
-    me.waited = 0;
+    if (value<float>(a.seen, agent) <= all.now - 1.f && value<int32_t>(rows().spawner(spawner).aware_every, spawner) <= 1)
+        ticks += waited;
     step(w, spawner, agent, dt, ticks);
     // His components tick after him (0x00b54910). A tree that nobody has seen for a second waits.
     auto* mesh = value<Object*>(a.mesh, agent);

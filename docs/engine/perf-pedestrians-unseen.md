@@ -20,6 +20,9 @@ This is our own rule. The PC does not do it.
   picture of the last second.
 - He then makes one step in four ticks, a quarter of the people in each tick. What pushes him is asked once. His speed, its braking, his way
   and his turn advance for the four ticks.
+- Nothing of the rule is kept beside the world. The tick that is his comes from the frame of the world and the number in his name. The ticks he
+  waited are in AwareUpdateFrameCount, his own count of ticks without a search, which is 0 after every step. A first version kept both in
+  a table of crowd.cpp. That table is renewed when a level brings classes, so people walked in other ticks when levels came in slices.
 - crowd_slow.flag or ME_CROWD_SLOW=1 brings the walk of the PC back, together with the old search.
 
 ## Why it is safe
@@ -32,6 +35,9 @@ This is our own rule. The PC does not do it.
 ## Proof
 me_sp01_kismet_ai_flight_crowd_unseen, start of the Flight, 600 ticks, against the walk of the PC: way 50,872 against 49,852, moves 5,535
 against 22,124, 37 people in both, at most 10 people moving in one tick. The longest step is 10.7 units unseen and 2.8 once drawn. The PC walk has 2.6.
+
+me_sp01_kismet_ai_flight_crowd_unseen_keeps_nothing_beside_the_world renews the tables in the middle of a run: the same places to the bit.
+With ME_CROWD=1, me_flight_block_equals_one_flush_before_the_lift and _above_the_lift: the same world with levels in slices and in one flush.
 
 The gap to the run that makes every tick, from the same start, MEASURED once on the 37 people when they come back into the view:
 
@@ -52,6 +58,9 @@ Host: instructions MEASURED on the Mac, nobody in view. Vita: not measured, COMP
 |---|---|---|
 | The walk | 201,901, 0.96 ms | 88,000, 0.42 ms |
 | All that the people add to a tick | not measured the same way | 146,500, 0.70 ms |
+
+With the phase taken from the world, on me/gameplay-g14: 93,600 for the walk against 88,200 before it, and 1,926,000 against 1,924,800 for the
+whole tick.
 
 The goal was 0.40 ms for the walk: missed by a little. The rest is the actor loop, the touch index, their spawners and scripts.
 
