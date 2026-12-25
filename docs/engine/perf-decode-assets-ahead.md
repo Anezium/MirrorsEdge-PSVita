@@ -3,8 +3,8 @@ title: Decode clips and guard meshes on a reader thread before their first use
 kind: perf
 scope: engine
 status: host-proven
-commits: [1dcbe4bd, 5426c227, c2094700, e2b82917, 2ddb6e10, d0ca7f21]
-files: [src/core/decode_ahead.cpp, src/core/decode_ahead.h, src/core/animtree.cpp, src/core/streaming.cpp, src/core/me_sp01.cpp, src/core/me_matinee.cpp, src/core/matinee.cpp, src/core/package.cpp, src/core/skelmesh.cpp, src/core/anim.cpp, src/core/me_sp01.h, src/core/thread_layout.cpp, src/vita/me_main.cpp, tests/unit/test_decode_ahead.cpp, tests/unit/test_me_campaign.cpp]
+commits: [1dcbe4bd, 5426c227, c2094700, e2b82917, 2ddb6e10, d0ca7f21, eb0539e9]
+files: [src/core/decode_ahead.cpp, src/core/decode_ahead.h, src/core/animtree.cpp, src/core/streaming.cpp, src/core/me_sp01.cpp, src/core/me_matinee.cpp, src/core/matinee.cpp, src/core/kismet.cpp, src/core/package.cpp, src/core/skelmesh.cpp, src/core/anim.cpp, src/core/me_sp01.h, src/core/thread_layout.cpp, src/vita/me_main.cpp, tests/unit/test_decode_ahead.cpp, tests/unit/test_me_campaign.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -66,6 +66,7 @@ read every object of the level.
   same state, skin and aircraft every tick. On seed 1 also with `ME_DECODE_AHEAD_LATE`, and in Flight with
   `ME_DECODE_AHEAD_CHECK`.
 - The order on the same runs, tick by tick: starts of levels, steps of the script, scenes and triggers are the same.
+  `ME_KISMET_TRACE_LINES` (`eb0539e9`) lets the trace of the script hold a whole route; without it nothing changes.
 - `ME_DECODE_AHEAD_TICKS=20` gives a thread that needs 20 ticks for each clip. Both routes end. The steps of the levels
   come in the same order, and the first level that needs clips starts 20 ticks later. From there on the run is another
   run, because the levels behind it move too.

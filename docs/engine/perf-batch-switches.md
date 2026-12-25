@@ -3,7 +3,7 @@ title: Ask the switches of an actor once per batch of casts
 kind: perf
 scope: engine
 status: host-proven
-commits: []
+commits: [99f17c67]
 files: [src/core/collision.h, src/core/collision.cpp, src/core/movement.cpp, src/core/me_trace.h, src/vita/me_main.cpp]
 games: [Mirror's Edge]
 ---

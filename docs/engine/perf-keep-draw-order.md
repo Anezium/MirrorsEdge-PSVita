@@ -3,7 +3,7 @@ title: Keep the draw list and its order while the scene shows the same things
 kind: perf
 scope: engine
 status: host-proven
-commits: [55f0b0a0]
+commits: [55f0b0a0, 5f95ad26]
 files: [src/vita/scene_order.h, src/vita/scene_materials.h, src/vita/level_resident.h, src/vita/level_resident.cpp, src/vita/render.cpp, src/vita/me_main.cpp, src/vita/scene_app.cpp, tests/unit/test_scene_tables.cpp, tests/unit/test_level_resident.cpp]
 games: [Mirror's Edge]
 ---
@@ -30,6 +30,8 @@ again only when a material changes.
 of the qualification mode makes the order again. All writers of the tables go through `SceneTables`.
 
 ## Proof
+`5f95ad26` writes the comparison of two looks out field by field, because the console compiler builds C++17. It asks the same five fields.
+
 Compared with the list and the order made from nothing, bit for bit:
 - the way of a whole Flight on the console (four parts, 8,100 frames, twice), real levels, with 709 changes of movers, looks, red and Runner
   Vision by chance in the second pass: no difference. The place of the eye is recorded, its direction is taken from the way;
