@@ -10,6 +10,7 @@
 #ifdef __vita__
 #include "core/gxm_swizzle.h"
 #include "core/vita_paths.h"
+#include "vita/gpu_small.h"
 #include "vita/render.h"
 #endif
 
@@ -36,7 +37,9 @@ struct MeHudGxmResources {
 };
 
 MeHudGxmResources Renderer::me_hud_resources() const {
-    return {context_, vertex_program_, fragment_blend_, wvp_param_, tint_param_, alpha_param_,
+    const bool open = open_ui && hsr_[0].patched[1];
+    return {context_, vertex_program_, open ? hsr_[0].patched[1] : fragment_blend_, wvp_param_, open ? hsr_[0].tint : tint_param_,
+            open ? nullptr : alpha_param_,
             &white_texture_, ui_indices_, texture_unit_, finished_frames_ == frame_index_};
 }
 
@@ -177,7 +180,7 @@ void MeHudGxm::stage(const MeHud& hud) {
         s.death_fade == d.death_fade && s.dying == d.dying &&
         s.disarm_window == d.disarm_window && s.fade == d.fade && s.covered == d.covered &&
         s.reaction_ratio == d.reaction_ratio && s.enemy_targeted == d.enemy_targeted &&
-        spin_same && s.chapter_id == d.chapter_id) return;
+        spin_same && s.chapter_id == d.chapter_id && s.popup == d.popup && s.mark == d.mark) return;
 
     pending_textured_ = false;
     if (ui_pack_loaded_ && hud.draw_textured(ui_pack_, sprites_)) {
@@ -466,7 +469,7 @@ int MeHudGxm::draw_frame(const Renderer& renderer) const {
         if (sceGxmSetFragmentTexture(ctx, r.unit, texture) < 0 ||
             sceGxmReserveFragmentDefaultUniformBuffer(ctx, &uniforms) < 0 || !uniforms ||
             sceGxmSetUniformDataF(uniforms, r.tint, 0, 4, b.tint.data()) < 0 ||
-            sceGxmSetUniformDataF(uniforms, r.cutoff, 0, 1, &cutoff) < 0 ||
+            (r.cutoff && sceGxmSetUniformDataF(uniforms, r.cutoff, 0, 1, &cutoff) < 0) ||
             sceGxmSetVertexStream(ctx, 0, vertices_ + b.first_quad * 4) < 0 ||
             sceGxmDraw(ctx, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
                        r.indices, unsigned(b.quads * 6)) < 0) break;

@@ -249,11 +249,13 @@ struct Program {
     bool reflection = false, fresnel = false, masked = false, emitter = false;
     float clip = .5f;
     std::map<std::string,float> scalars;  // authored value of each scalar parameter, lower-case
+    std::map<std::string,Vec> colours;    // the same for each vector parameter
     bool runner = false;                  // reads the strength of Runner Vision
     bool fades = false;                   // reads the distance to the eye, taken from the settings
     bool timed = false;                   // reads the time, taken from the settings
     Object* film = nullptr;               // the TextureMovie that it shows
     bool distant = false;                 // a still picture that reads the distance to the eye, Settings::away
+    bool rolls = false;                   // a still picture of one that a Panner moves behind a frame that stands
     std::map<int,std::array<float,2>> pans;  // the nodes that a Panner has moved to Settings::clock, and its speed
     std::vector<Program> moments;         // the same graph at other times, when its coverage is a mean over them
     std::string trace, error;
@@ -401,9 +403,15 @@ inline int stream(int requested, int count) {
     return std::min(requested, std::max(0,count-1));
 }
 
+// A screen that rolls a picture behind its frame, as the news in the lifts does: it is there to be read from near.
+inline bool rolling_text(Object* material, MaterialBlend blend, const Program& p) {
+    return p.rolls && blend == MaterialBlend::Opaque && material && diffuse::only_emits(material);
+}
+
 // What a graph is compiled for. The default is the authored look.
 struct Settings {
     std::map<std::string,float> scalars;  // instead of the authored values, lower-case
+    std::map<std::string,Vec> colours;    // the same for the vector parameters
     float runner = 0;                     // strength of Runner Vision
     bool still = false;                   // a picture that slides over its mesh stands where it is at time 0
     float clock = 0;                      // or at this time, in seconds
@@ -562,6 +570,18 @@ struct Compiler {
         return p.select(it->second,bits);
     }
 
+    // Two pictures, of which a Panner moves one, and a third that says where each is seen.
+    bool rolls_behind_a_frame(Object* lerp) const {
+        const auto moved = [&](const char* side) {
+            auto* picture = inputs.pin(lerp,side);
+            if (!picture || !apt::is_a(picture,"MaterialExpressionTextureSample")) return -1;
+            auto* at = inputs.pin(picture,"Coordinates");
+            return int(at && apt::is_a(at,"MaterialExpressionPanner") && (number(at,"SpeedX") || number(at,"SpeedY")));
+        };
+        const int a = moved("A"), b = moved("B");
+        return a >= 0 && b >= 0 && a != b && moved("Alpha") == 0;
+    }
+
     int expression(Object* e) {
         using apt::property;
         const auto cls = apt::type_name(e);
@@ -705,9 +725,13 @@ struct Compiler {
             if (auto it = settings.scalars.find(key); it != settings.scalars.end()) value = it->second;
             return p.constant(value);
         }
-        if (type == "VectorParameter")
-            return p.emit({Op::Constant,0,0,0,
-                inputs.value(e,"VectorParameterValues","DefaultValue").as<Vec>(PropKind::Struct),4});
+        if (type == "VectorParameter") {
+            auto value = inputs.value(e,"VectorParameterValues","DefaultValue").as<Vec>(PropKind::Struct);
+            const auto key = NameTable::lower(names().str(property(e,"ParameterName").as<Name>(PropKind::Name)));
+            p.colours.emplace(key,value);
+            if (auto it = settings.colours.find(key); it != settings.colours.end()) value = it->second;
+            return p.emit({Op::Constant,0,0,0,value,4});
+        }
         if (type == "Constant") return p.constant(number(e,"R"));
         if (settings.depth && type == "PixelDepth") {
             p.fades = true;
@@ -721,6 +745,7 @@ struct Compiler {
             int a=pin(e,"A"), b=pin(e,"B",1);
             // Equal expressions with different pin masks are not identical.
             if (a == b) return a;
+            p.rolls |= settings.still && rolls_behind_a_frame(e);
             return p.emit({Op::Lerp,a,b,pin(e,"Alpha",.5f)});
         }
         if (type == "Time" && !live && is_screen()) {

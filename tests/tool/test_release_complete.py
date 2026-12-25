@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -126,6 +127,17 @@ class Complete(unittest.TestCase):
         self.put(self.out / "sp01b/E7/scene/materials.tsv", "Tv\t0\t-\tno texture expression diagnostic=EmissiveColor=non-2D texture \n")
         self.assertEqual(self.missing(), ["screens: sp01b/E7 Tv has a film that the cook did not get"])
 
+    def test_a_cook_without_the_lists_of_patterns_is_red(self):
+        self.put(self.src / "tools/me_spread_layer.h", "x")
+        said = "patterns: no material of {} has its pattern apart, so the cook had no list (ME_NO_PATTERNS=1: accept that)"
+        self.assertEqual(self.missing(), [said.format("sp01b/E*"), said.format("sp01_z*")])
+        with unittest.mock.patch.dict(os.environ, ME_NO_PATTERNS="1"):
+            self.assertEqual(self.missing(), [])
+        self.put(self.out / "sp01b/E7/scene/materials.tsv", "Floor\tT_Tiles\tgraph pattern-apart=UV0*4,4\n")
+        self.assertEqual(self.missing(), [said.format("sp01_z*")])
+        self.put(self.out / "sp01_z0/scene/materials.tsv", "Roof\tT_Gravel\tgraph pattern-apart=UV0*8,8\n")
+        self.assertEqual(self.missing(), [])
+
     def test_an_empty_file_is_a_missing_one(self):
         self.put(self.out / "films/scene_01_FRA.mp4", "")
         self.assertEqual(self.missing(), ["films: scene_01_FRA.mp4 is not there", "films: scene_01 has no voices in FRA"])
@@ -231,6 +243,32 @@ echo went on"""
                 self.assertEqual(done.returncode, code, done.stdout + done.stderr)
                 if said:
                     self.assertEqual(done.stdout.split(), said)
+
+    def test_a_missing_list_of_patterns_stops_the_cook_at_once(self):
+        # g19 was cooked without its two lists, with a warning only: the floor of a footbridge came out blurred.
+        cook = (RECIPE / "cook.sh").read_text(encoding="utf-8")
+        part = cook[cook.index("# The surfaces whose pattern"):cook.index("# the cook walks these folders too")]
+        for later in ("relink.py", "streamed_zones ", "$(pattern edge)", "$(pattern flight)"):
+            self.assertLess(cook.index("# The surfaces whose pattern"), cook.index(later), later)
+        run = 'set -euo pipefail\nD=$PWD/data S=$PWD/stage; cd stage\n' + part + 'echo "[$(pattern edge)][$(pattern flight)]"'
+        row = "# surface\tsize\nM|Mesh|3\t256\n"
+        for edge, flight, none, code in ((row, row, "", 0), (row, None, "", 1), (None, row, "", 1), (row, "", "", 1), ("# surface\tsize\n", row, "", 1),
+                                         (None, None, "1", 0), (row, row, "1", 0)):
+            with self.subTest(edge=edge, flight=flight, none=none), tempfile.TemporaryDirectory() as folder:
+                for made in ("data/patterns", "stage"):
+                    (Path(folder) / made).mkdir(parents=True)
+                for name, text in (("edge", edge), ("flight", flight)):
+                    if text is not None:
+                        (Path(folder) / f"data/patterns/{name}.tsv").write_text(text)
+                done = subprocess.run(["bash", "-c", run], cwd=folder, capture_output=True, text=True, env={**os.environ, "ME_NO_PATTERNS": none})
+                self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+                if code:
+                    self.assertIn("no patterns/", done.stdout)
+                    self.assertIn("ME_NO_PATTERNS=1", done.stdout)
+                elif none:
+                    self.assertIn("[][]", done.stdout)
+                else:
+                    self.assertRegex(done.stdout, r"^\[--patterns \S+/stage/patterns/edge\.tsv\]\[--patterns \S+/stage/patterns/flight\.tsv\]$")
 
 
 class Chapter(unittest.TestCase):

@@ -18,6 +18,8 @@ Object* me_bone_parent(Object* actor);
 // USkeletalMeshComponent::UpdateTransform 0x00d1d770: what hangs on a bone of this component goes where the bone is, and
 // what hangs on that goes with it. `attached` is the Attached list of the owner. Null component: any of its components.
 bool me_place_on_bone(World& world, Object* child, const Object* component);
+// After something else put this pawn from `from` to where it is now in one move: its touches begin and end (movement.cpp).
+void pawn_was_carried(World& world, Object* pawn, const Vec3& from);
 void me_place_attached(World& world, const ScriptArray& attached, const Object* component, int depth = 0);
 Object* me_cast_mesh(Object* component);
 bool me_first_person_rig(const Object* mesh);

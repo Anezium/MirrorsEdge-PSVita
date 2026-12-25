@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 171)
+## Optimisations (`perf`, 174)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -73,6 +73,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Find touching actors with a grid that watches memory words](perf-touch-broadphase.md) | engine | host-proven | The touch pass tests each pawn against every actor of the level on every move. |
 | [Flip each skinned row only when its pose changes](perf-row-skin-streams.md) | engine | vita-measured | Guard weapon caching saved skin work but left the two frame banks receiving the same vertices. |
 | [Follow single arrivals and departures in the order of the particle tick](perf-particle-order.md) | engine | host-proven | In the Office fight of Flight, 343 of 1,687 ticks spent about 1.1 million ARM instructions to find in which order the particle components tick. |
+| [Four small savings of the GPU with the same picture](perf-gpu-small.md) | engine | proposed | Each frame pays for work whose result nobody uses. |
 | [Give a requested level more time the longer the game waits for it](perf-stream-wait-budget.md) | engine | host-proven | On the host model with a console 1.3 times slower, six levels of the plaza were shown only at tick 3,084, 683 ticks after their request. |
 | [Give back the spare room of a decoded particle template](perf-particle-template-room.md) | engine | host-proven | Decoded particle templates held 6.6 MB on the host before the Avenue of Flight, the part with the least free memory. |
 | [Give casts of up to 224 units wider windows of their own](perf-wide-trace-windows.md) | engine | host-proven | Hands, ledge probes and tests of a point are longer than a walking step. |
@@ -95,6 +96,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Keep the touch index when the private linker of an arrived level goes](perf-touch-index-arrival.md) | engine | vita-measured | In the frame after each of the seven levels that arrive after the Office, collision took 21 to 28 ms more than in the frames around it (trial 8, three runs). |
 | [Leave early in the actor tick loop](perf-actor-tick-loop.md) | engine | host-proven | The world tick called script `Tick`, state code and timers on every actor. |
 | [Leave the poses and the clips of others alone when a level leaves](perf-unload-animation.md) | engine | host-proven | A departure spends 4.8 of 31.9 ms in the animation trees (host, 41 departures of a Flight run), although the trees of the level itself are few. |
+| [Light maps can be stored in the order that the cache of the GPU likes](perf-light-maps-tiled.md) | engine | proposed | Almost every pixel of the scenery reads its light map, and light maps are the largest pictures: 1024 by 1024 at 4 bytes a texel. |
 | [Light-mapped pixels computed in half, one program per kind of image](perf-scene-pixels-in-half.md) | engine | host-proven | Most of the screen is drawn by one program, `tex_lit_f_post_opaque`. |
 | [List at cook time the native assets that must outlive their package](perf-native-retention.md) | engine | host-proven | Package bytes are freed after loading to save memory, but some assets are decoded later, when gameplay first uses them: animations of enemies to spawn, breakable meshes, terrain. |
 | [Look at the place of an actor's cylinder before its filters](perf-actor-scan-place.md) | engine | host-proven | A trace against the actors looks at 8 to 170 candidates. |
@@ -154,6 +156,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The encoded sounds of a zone leave with it](perf-release-zone-sounds.md) | engine | host-proven | On the console the encoded sounds took 22.3 MB in the second zone of Flight and 40.4 MB in the sixth, of a heap of 250 MB. |
 | [The first tree of a mesh reads its skeleton and leaves the triangles](perf-skeleton-before-triangles.md) | engine | host-proven | The picture stood still when a guard or a weapon came for the first time: 60 to 104 ms in the `mesh` timer of r13 in Flight. |
 | [The next snapshot does not wait for the display](perf-early-snapshot.md) | engine | host-proven | After its tick the game thread waits for the whole draw job of the frame before, then makes the snapshot of the new frame. |
+| [The placement of a component comes from an index](perf-component-index.md) | engine | host-proven | A check that takes any contact asks which of the things it met [comes first in the octree](rule-first-contact-of-a-check.md). |
 | [The walk of the pedestrians, the same answers for a third of the cost](perf-pedestrians-walk.md) | engine | host-proven | The 32 people of the station cost 0.62 M instructions per tick on the Mac host: 2.9 ms of the game thread on the Vita, COMPUTED. |
 | [Time every GPU scene of a frame without the wait for the screen](perf-gpu-scenes.md) | engine | host-proven | The GPU times of the frame probe start before the CPU records anything and end with the last scene, which waits for the screen. |
 | [Unlink the navigation of a leaving level by class, not by name](perf-unload-navigation.md) | engine | host-proven | A departure spends about a tenth of its time in the navigation: 3.5 of 31.9 ms on the host, over 41 departures of a Flight run. |
@@ -200,7 +203,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 385)
+## Behaviour of the original engine (`rule`, 394)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -217,6 +220,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A crossfader mixes its two clips even when no blend runs](rule-crossfader-shares.md) | engine | host-proven | While Faith hung under a bar, her legs were in the wrong place: the left foot up to 38 units, the right foot up to 24, the hands about 1. |
 | [A cylinder that nobody carries is round for a sweep](rule-upright-cylinder-check.md) | engine | host-proven | A box or a line that passed the corner of a cylinder was stopped by the square around it. |
 | [A destroyed actor is freed at the next collection](rule-collect-destroyed-actors.md) | engine | host-proven | A story played from its start to the Avenue lift stopped with `std::bad_alloc`. |
+| [A dropped weapon is drawn where its body lies](rule-dropped-weapon-is-drawn.md) | engine | host-proven | She threw a weapon away and it was gone. |
 | [A flight route and a replay of the pad never write in the save of the player](rule-automatic-runs-keep-the-save.md) | engine | host-proven | Found by a review. |
 | [A font of the menus is read from a package that is still open](rule-interface-pictures-of-open-packages.md) | engine | host-proven | In a chapter the texts of the pause had no letters: "short read" for every page of the fonts. |
 | [A Fresnel term of power zero is one from everywhere](rule-fresnel-of-power-zero.md) | engine | host-proven | The gold tower beside the footbridge of Flight was too dark, with half of its reflection. |
@@ -230,12 +234,14 @@ Inside a kind, what any UE3 game can use comes first.
 | [A line meets the hulls and the BSP tree, and triangles keep their own normal](rule-line-meets-solids.md) | engine | host-proven | Lines carry sight, shots and the search for floors and ledges. |
 | [A link between two covers has the cost of the engine](rule-links-between-covers.md) | engine | host-proven | A guard could follow a cover slip, a mantle or a wall climb of the engine, moves that no pawn of this game can do. |
 | [A loose prop of a level has a body, asleep until something asks](rule-loose-props-of-a-level.md) | engine | host-proven | A loose thing of a level moved after a blow or a barge only. |
+| [A loose prop takes its solid shape along when it moves](rule-a-moved-prop-takes-its-walls-along.md) | engine | host-proven | Three faults of [the loose props](rule-loose-props-of-a-level.md), found by a reading of the code: 1. |
 | [A mesh without simple collision answers with its triangles](rule-mesh-without-simple-collision.md) | engine | host-proven | A floor of the storm drain let every box through, and a glass wall of the lobby let boxes and lines through. |
 | [A move touches the volumes it crosses](rule-volumes-along-a-move.md) | engine | host-proven | In Jacknife the player lands on a girder that must turn under her. |
 | [A mover pushes who stands in its way](rule-a-mover-pushes-who-stands-in-its-way.md) | engine | host-proven | A door that opened went through her, and a lift door closed on her without a word. |
 | [A native never makes the call around it take its default](rule-native-clears-the-empty-argument.md) | engine | host-proven | She goes round the outside corner of a ledge and the player presses jump. |
 | [A particle born in a cylinder keeps no speed along its axis, in every space](rule-particle-born-in-a-cylinder.md) | engine | host-proven | The dust of a landing flew up or down as well as outwards. |
 | [A pawn on a bone, or without collision, is in the volume of its base](rule-volume-of-a-pawn-on-a-bone.md) | engine | host-proven | The physics volume of a pawn decides its gravity and tells volumes and guards that somebody came or left (`TdBotPawn.PhysicsVolumeChange` keeps a guard moving). |
+| [A pawn that a scene carries begins and ends its touches](rule-a-carried-pawn-touches.md) | engine | host-proven | Chapter 6 never ended. |
 | [A point check tests one shape of a static mesh](rule-point-check-one-shape.md) | engine | host-proven | In the canals of Jacknife the player grabbed a ledge and hung 90 units too low. |
 | [A policeman's controller hears of a wall before he does](rule-controller-hears-of-walls.md) | engine | host-proven | - A policeman who walked into a wall (backing away from Faith, for example) kept pushing against it. |
 | [A ray that starts inside a volume or in solid BSP touches it at once](rule-ray-starts-in-solid.md) | engine | host-proven | In the vent of Flight, a jump at two walls left Faith hanging in the middle of the wall: z 12980.2 at x 3505.8 and 12995.7 at x 4097.3. |
@@ -289,6 +295,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Let a box out of a hull by the nearer side](rule-box-leaves-hull-by-nearer-side.md) | engine | host-proven | 1. |
 | [Loops over the controllers and the pawns meet the newest first](rule-newest-controller-first.md) | engine | host-proven | A script that takes the first guard that fits took the oldest one, the PC takes the newest: the friend who answers a voice (`TdAIVoiceOverManager.FindFriendWithVoice`) and the shield bearer a team follows (`AITeam.GetShieldMasterAll`). |
 | [Names from two sources are equal without their capitals](rule-names-ignore-capitals.md) | engine | host-proven | The unit group `checkpoint_` stopped with "incompatible SP01 first-person bone 0". |
+| [No blur when a menu opens](rule-no-blur-when-a-menu-opens.md) | engine | host-proven | The list of what is missing said that a menu is blurred for an eighth of a second when it opens. |
 | [No widget is enabled below a disabled one](rule-interface-enabled.md) | engine | host-proven | A script that asked if a widget can be used heard yes for a button on a disabled panel. |
 | [Normalise a blended normal before the shader can take it for none](rule-short-skin-normal.md) | engine | host-proven | A few vertices of a skinned character were lit from above, whatever the light of the room. |
 | [One call fills every table of a scene, for a whole zone and for streamed levels](rule-streamed-materials.md) | engine | host-proven | Flight, streamed build 462a0b34 on the Vita. |
@@ -341,6 +348,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The room of a beam of light does not depend on the zone that is cooked](rule-beam-room-of-the-chapter.md) | engine | host-proven | The level pack of SP02 stopped with "E1 changed Stormdrain_All-std_Slc_Lgts". |
 | [The sine table of rotations is the one of the PC](rule-sine-table.md) | engine | host-proven | Every rotation reads a table of 16,384 sines. |
 | [The small films turn while a level loads, with the words of the game's script, drawn by a thread without the GPU](rule-films-while-loading.md) | engine | host-proven | While a level loads the PC turns a small film: red figures that fight on a white ground. |
+| [The start of the match reaches every level that is in](rule-match-start-asks-every-level.md) | engine | host-proven | A graph can wait for `SeqEvent_LevelStartup` or `SeqEvent_LevelBeginning`. |
 | [The stores behind the menus answer as the PC stores do](rule-interface-stores.md) | engine | host-proven | The widgets name what they show with a text such as `<Store:list;2.field>`. |
 | [The turn of a clip turns the policeman who plays it](rule-clip-turns-policeman.md) | engine | host-proven | Two of the three guards who come out of the lift of the Office kept the heading of the lift. |
 | [The turn of a clip turns whoever owns the mesh, Faith too](rule-clip-turns-its-owner.md) | engine | host-proven | In the kick from above (move 82) Faith kept her heading. |
@@ -370,6 +378,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A respawn loads the script levels again](rule-script-level-reload.md) | engine-in-game-file | host-proven | Flight, the lift after the rooftops. |
 | [A respawn releases the keys that the player holds](rule-reset-releases-keys.md) | engine-in-game-file | host-proven | The player slides or crouches with R, opens the pause menu, lets R go and restarts from the last checkpoint. |
 | [A roll steps through her walk, and she keeps its speed when it ends](rule-roll-keeps-its-speed.md) | engine-in-game-file | host-proven | At the checkpoint "Cops" of the prologue, a player who does nothing dies 3.4 s after the start on the PC. |
+| [A screen that rolls a text gets a picture that can be read](rule-screens-that-roll-a-text.md) | engine-in-game-file | host-proven | The news on the screen of the first lift of Flight could not be read. |
 | [A sound played at the place of its actor goes with him](rule-sound-at-its-actor-follows.md) | engine-in-game-file | host-proven | A policeman runs at 5 m/s while he speaks. |
 | [A stick up to 30 degrees off is still "forward" for her moves, as on the PC, with forward_hint.flag](rule-forward-hint-of-the-stick.md) | engine-in-game-file | host-proven | On the Edge, before Rooftop_Action, she jumps at a wall. |
 | [A taser tears the picture with two layers of clouds in the last pass](rule-taser-tears-the-picture.md) | engine-in-game-file | host-proven | A taser or an electric fence hurts Faith. |
@@ -387,6 +396,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Check placement volumes without a source actor](rule-landing-volume-filter.md) | engine-in-game-file | host-proven | At the edge of the Office roof in Flight, a player who tucked her legs during the jump moved sideways on contact and fell into the vent. |
 | [Commits that move code for the bench or repair a merge, and leave the game as it was](rule-bench-hooks-and-merge-repairs.md) | engine-in-game-file | host-proven | Eleven commits of the merge of 24 December 2026 touch `src/core` and had no entry. |
 | [Compute beams of light per pixel and add them to the decoded frame](rule-light-beams.md) | engine-in-game-file | host-proven | In the corridors and the office of Flight, pale wedges with hard diagonal edges hung in the air beside the lamps and over the doors. |
+| [Cook every material that Kismet puts on a mesh, and follow the colours that a scene moves](rule-worn-materials.md) | engine-in-game-file | host-proven | Things that Kismet gives another material kept the old one. |
 | [DelaySwitch, CompareFloat, ForceMaterialMipsResident and the sender of a remote event](rule-delay-switch-compare-float-remote-events.md) | engine-in-game-file | host-proven | Four actions of the level sequences had no rule of their own. |
 | [Draw a lit surface black when no light reached it](rule-surface-without-light.md) | engine-in-game-file | host-proven | The outer walls and roofs of level rooms showed as a bright grey checkerboard, the default texture of the engine. |
 | [Draw every animated actor and pawn, and report the ones that cannot be drawn](rule-list-every-animated-actor.md) | engine-in-game-file | host-proven | Flags, hanging sheets, strip curtains and a sheet of paper were missing on the console, and nothing said so. |
@@ -432,6 +442,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The levels of a checkpoint are a set](rule-checkpoint-level-set.md) | engine-in-game-file | host-proven | Zone E6 of Subway_p did not cook: `invalid checkpoint level`. |
 | [The mixer of the next zone keeps the volumes and the background sound](rule-new-mixer-of-a-zone.md) | engine-in-game-file | host-proven | Found by reading. |
 | [The picture of a zone holds the levels that arrive with it and that no checkpoint names](rule-late-levels.md) | engine-in-game-file | host-proven | In chapter 2 the ceiling lamps of a corridor before the roofs, parts of the skyline at the exit of the drain, a wall near the last fight and the houses behind the drain are in memory and not in the picture. |
+| [The player slides down after half a second when a wall refuses every tick of a fall](rule-fall-that-never-ends.md) | engine-in-game-file | host-proven | In the first play of chapter 2 on the console, Faith jumped off a wall after ChaseJK, took hold of an edge in the inside corner of two roof pieces and stayed there in the air, in move 14 (`TdMove_IntoGrab`), until the play was stopped 302 frames later. |
 | [The skip of a cutscene fades the sounds of the player controller](rule-cutscene-skip-ends-controller-sounds.md) | engine-in-game-file | host-proven | After the skip of a cutscene, its dialogue and its subtitles went on. |
 | [The sparks of a hit stand before the camera, on the side of the shot](rule-hud-hit-sparks.md) | engine-in-game-file | host-proven | A hit by a bullet or by a taser made the view jerk and the colours change, but no sparks. |
 | [The tick that reaches the goal of a move still flies, and a move finds its floor where the PC does](rule-last-flying-step.md) | engine-in-game-file | host-proven | - At the end of a vault Faith stood still for one tick, 25 units (a thirtieth of a second) behind the PC for the rest of the run. |
@@ -526,7 +537,6 @@ Inside a kind, what any UE3 game can use comes first.
 | [The actors around a place that can be seen from it](rule-visible-colliding-actors.md) | game | host-proven | `foreach VisibleCollidingActors` (native 312) gave every actor in the radius, also those behind a wall or a door. |
 | [The aim of a policeman closes in on the player he sees](rule-policeman-aim.md) | game | host-proven | No bullet of an ordinary policeman could hurt the player, in any chapter. |
 | [The arms stay behind a turn of the view, and sway](rule-arm-springs.md) | game | host-proven | Faith's arms and her weapon were glued to the view. |
-| [The arrow of the save sign](rule-save-sign-arrow.md) | game | host-proven | At each save the sign of the real interface showed its word and no picture. |
 | [The birth of the men answers as on the PC](rule-team-made-when-read.md) | game | host-proven | Three small answers of the factory actions differed from the PC: - An action that read the variable of a team before the first policeman of that team was born got nothing. |
 | [The body of a policeman keeps its place until its own tick is over](rule-body-keeps-its-place-for-a-tick.md) | game | host-proven | The second policeman of the Plaza ran beside his way on the PC: up to 100 units off at 30 steps a second, 88 at 60, and he stopped seven ticks late. |
 | [The bone masks of an animation tree are made for the body that uses it](rule-bone-masks-of-each-body.md) | game | host-proven | Changes the game, not played yet. |
@@ -551,6 +561,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The hips of a policeman stay over his legs](rule-policeman-hips.md) | game | host-proven | When a policeman starts or stops, his body already looks at the player while his legs still turn. |
 | [The machine gunner goes to a post to hold and suppress](rule-gunner-finds-his-post.md) | game | host-proven | The policeman with the machine gun (`TdAI_Support`, chapters 5, 7, 8 and 9) has posts placed for him, `TdSuppressionSpot`: 39 in chapters 4 to 9. |
 | [The man who shoots from the helicopter of the last chapter](rule-the-man-in-the-helicopter.md) | game | host-proven | Scraper_Heli_Spt has a man who shoots at Faith from a helicopter (template AITemplate_HeliSniper, pawn TdBotPawnNoPhysics). |
+| [The marks in the middle of the screen are the pictures of the PC](rule-marks-of-the-middle.md) | game | host-proven | The middle of the screen had a square of our own. |
 | [The node a wall of riot shields walks to is the one beside the player whose links are wide enough](rule-shield-wall-node.md) | game | host-proven | A fight with riot policemen (chapters 4 and 5) stopped the tick of the AI manager with a script error. |
 | [The node of a place is one from which a policeman can walk](rule-guard-node-on-foot.md) | game | host-proven | A path search begins and ends at the node near a place. |
 | [The nodes and bone controls of the animation trees, compared with the PC program](rule-animation-nodes-against-the-pc.md) | game | host-proven | Each body runs the native code of its animation tree in every tick. |
@@ -568,6 +579,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The second cylinder of a pawn stops other pawns](rule-second-cylinder-of-a-pawn.md) | game | host-proven | Faith could walk up to 60 units from the middle of a policeman. |
 | [The sequence actions of Mirror's Edge, compared with the PC program](rule-sequence-actions-against-the-pc.md) | game | host-proven | The actions that a level script calls were written one by one, each for the scene that needed it. |
 | [The size of a flare follows the angle of the view](rule-flare-size.md) | game | host-proven | A `TdDirectionalFlareEmitter` kept one size from every side. |
+| [The small messages of the display, bags found, scene to skip, zoom, lesson page](rule-small-messages-of-the-hud.md) | game | host-proven | After a bag the player did not see how many were found. |
 | [The sound nodes of Mirror's Edge, and the high tones that a wall takes away](rule-sound-nodes.md) | game | host-proven | Slow motion did not change the pitch of a sound. |
 | [The speed of a step rounds its limit and its rate once](rule-speed-of-a-step-rounds-once.md) | game | host-proven | With the same acceleration, speed and friction, the speed that ours gave to a pawn was not the number of the PC. |
 | [The squad looks for her on the ground, not at a place in the air](rule-guards-last-seen-place.md) | game | host-proven | Policemen who noticed, heard or touched her while she jumped, climbed or crossed an obstacle ran to her place in the air. |
@@ -612,10 +624,11 @@ Inside a kind, what any UE3 game can use comes first.
 | [Separate display cadence and ten nested costs in MEFP version 3](format-frame-probe-v3.md) | engine-in-game-file | host-proven | A long tick can be absorbed by the display queue. |
 | [Live level sets and collision variants in the chapter table](format-live-level-sets.md) | game | host-proven | Some sublevels requested during play never appear in a restore manifest, so the cooker has no directory for them. |
 
-## Vita constraints (`platform`, 21)
+## Vita constraints (`platform`, 22)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
+| [A chapter package that is cut or of another build is not offered, and the player reads why](platform-chapter-of-another-build.md) | engine | host-proven | The chapters are separate packages. |
 | [A late mixer counts the ticks that wait, and a surplus of sound leaves the queue](platform-late-mixer-fills-the-queue.md) | engine | host-proven | Vita, build 9f229c7f, Flight, frames 512 to 1776, two plays: the output queue became full and 14,881 and 11,545 frames were refused (0.31 and 0.24 s of sound lost). |
 | [Ask the console whether the tick computes or waits on memory](platform-memory-and-counters.md) | engine | vita-measured | [Compiler options](perf-compiler-options.md) took 8 % of the code away and no time. |
 | [Attach native threads to pthread before they run C++ code](platform-threads-and-tls.md) | engine | host-proven | A worker started with `sceKernelCreateThread` shares its `thread_local` variables with the main thread, leaks memory, or crashes when it ends. |
@@ -638,7 +651,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The menus of the packages are drawn by the console with few draws and a pack of pictures](platform-interface-drawing.md) | engine | host-proven | The scenes gave a list of rectangles, but nothing on the console could draw it: no pictures, no programs, no memory plan. |
 | [A native that is missing does not end the game of a player](platform-a-missing-native-does-not-end-the-game.md) | engine-in-game-file | host-proven | One call of a native that we do not have closed the program. |
 
-## Tried or studied, not kept (`rejected`, 15)
+## Tried or studied, not kept (`rejected`, 16)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -655,5 +668,6 @@ Inside a kind, what any UE3 game can use comes first.
 | [Skip the Kismet scan with simple write counters](rejected-kismet-scan-counters-v1.md) | engine | reverted | The scan of Kismet outputs runs on each tick, mostly for nothing. |
 | [Store the baked light maps in DXT formats](rejected-compressed-light-maps.md) | engine | rejected | Light maps in `RGB9E5` use 4 bytes per texel, 22,020,096 bytes for Alice L1 with its mips. |
 | [Reusing a placed prop bound across clip samples](rejected-prop-loop-bounds.md) | engine-in-game-file | rejected | Even a stationary prop can have a moving skeleton. |
+| [Particles keep their collisions when the game is slow](rejected-drop-detail.md) | game | rejected | The PC leaves some small things out when it runs slowly. |
 | [The PC gives no jump after she has left an edge](rejected-jump-after-the-edge.md) | game | rejected | A jump key that comes a tick after the edge does nothing, and she falls. |
 | [Warming all loaded cues exceeds the Flight budget](rejected-flight-all-cues.md) | game | rejected | Paper still has 18 bank fallbacks in the first 900 frames after warm-up. |

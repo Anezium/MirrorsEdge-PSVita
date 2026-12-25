@@ -2,6 +2,8 @@
 // the level collision world.
 #include "movement.h"
 #include "bound_reads.h"
+#include "host_checks.h"
+#include "me_matinee.h"
 #include "me_navigation.h"
 #include "me_parkour.h"
 #include "me_zipline.h"
@@ -22,6 +24,7 @@
 #include "linker.h"
 #include "names.h"
 #include "natives_engine.h"
+#include "particle_source.h"
 #include "props.h"
 #include "player.h"
 #include "world.h"
@@ -2832,13 +2835,13 @@ struct TdPhysics {
         else w.set_bool(pawn,"bJustTeleported",true);
     }
 
-    Vec3 slope_slide(Vec3 d, SweepHit& h) {
+    Vec3 slope_slide(Vec3 d, SweepHit& h, bool push = true) {
         // 012C2980 -> 012BEB80 -> 00F00A10.
         slide_material(h);
         const auto n = h.normal;
         const auto projected = vmul(n,(d.y*n.y+d.z*n.z)+d.x*n.x);
         const long double x = d.x, y = d.y, z = d.z;
-        const float bias = std::abs(n.z)<.087f ? float(std::sqrt(x*x+y*y+z*z)*.01f) : 0;
+        const float bias = push && std::abs(n.z)<.087f ? float(std::sqrt(x*x+y*y+z*z)*.01f) : 0;
         auto slide = vsub(vmul(vsub(d,projected),1-h.time),vmul(me_safe_normal(projected),bias));
         if (slide.z>0) slide.z = std::min(slide.z,(1-h.time)*d.z);
         return slide;
@@ -2940,7 +2943,11 @@ struct TdPhysics {
         w.set_vec(pawn,"Acceleration",flat);
         const float cap = special ? 0 : air_control(dt,flat);
         ++info.falling_ticks;
+        if (info.on_floor) info.held_in_fall = 0;
         info.on_floor = false;
+        const auto before = loc();
+        const bool held = td_player && !fall_holds && info.held_in_fall>=.5f;
+        bool freed = false;
         for (float left=dt; left>0 && iteration<8;) {
             ++iteration;
             const float h = slide_substep(left);
@@ -3001,6 +3008,10 @@ struct TdPhysics {
                 if (td_player && hit.normal.z<=-walkable_floor_z(w,pawn) && velocity().z>0) overhead(hit);
                 const auto first = hit.normal;
                 auto slide = slope_slide(delta,hit);
+                if (held && (slide.z*delta.z+slide.y*delta.y)+slide.x*delta.x<0) {
+                    slide = slope_slide(delta,hit,false);
+                    freed = true;
+                }
                 if ((slide.z*delta.z+slide.y*delta.y)+slide.x*delta.x>=0) {
                     const auto end = vadd(loc(),slide);
                     hit = move(slide);
@@ -3038,6 +3049,10 @@ struct TdPhysics {
             }
         }
         w.set_vec(pawn,"Acceleration",saved);
+        const auto after = loc();
+        const bool still = after.x==before.x && after.y==before.y && after.z==before.z;
+        if (still) info.held_in_fall += dt;
+        else if (!freed) info.held_in_fall = 0;
     }
 
     // APawn::physFlying (0x00f00c30), with the drag of a fluid.
@@ -4133,6 +4148,36 @@ const PawnMovementInfo& pawn_movement_info(const Object* pawn) {
 
 void clear_pawn_moves(const Object* pawn) {
     if (auto it = g_pawn_info.find(pawn); it != g_pawn_info.end()) it->second.moves.clear();
+}
+
+void pawn_was_carried(World& w, Object* pawn, const Vec3& from) {
+    const Vec3 at = w.get_vec(pawn, "Location"), d{at.x - from.x, at.y - from.y, at.z - from.z};
+    if (d.x == 0 && d.y == 0 && d.z == 0) return;
+    const auto shape = pawn_shape(w, pawn);
+    if (auto& moves = g_pawn_info[pawn].moves; moves.size() < 64) moves.push_back({from, d, 1.f, shape.radius, shape.half_height});
+#if ME_HOST_CHECKS
+    // ME_CARRIED_LOG: what a pawn meets while a scene carries it.
+    static const bool log = std::getenv("ME_CARRIED_LOG") != nullptr;
+    const auto touching = [&] {
+        std::vector<Object*> out;
+        const auto list = apt::property(pawn, "Touching");
+        for (int i = 0; i < list.array().num; ++i) out.push_back(list.element(i).object());
+        return out;
+    };
+    const auto before = log ? touching() : std::vector<Object*>{};
+    tick_actor_collision(w, pawn);
+    if (!log || !w.is_live(pawn)) return;
+    const auto after = touching();
+    const auto tell = [&](const char* what, const std::vector<Object*>& in, const std::vector<Object*>& out) {
+        for (auto* other : in)
+            if (other && std::find(out.begin(), out.end(), other) == out.end())
+                std::fprintf(stderr, "carried %d %s %s %s\n", w.frame(), pawn->path().c_str(), what, w.is_live(other) ? other->path().c_str() : "gone");
+    };
+    tell("touches", after, before);
+    tell("leaves", before, after);
+#else
+    tick_actor_collision(w, pawn);
+#endif
 }
 
 std::string movement_pose_suffix(const Object* pawn) {

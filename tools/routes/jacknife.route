@@ -1,6 +1,8 @@
 check Canals 5
 #skip event film 9
 check Canals_checkpoint_1 12
+# The film carries her over the trigger of the checkpoint, tick 73, and lets her go at tick 229.
+wait 5.2
 run -20840 -28160 -389 28 4
 run -20610 -28160 125 23 10
 climb -20592 -28456 175 110 4

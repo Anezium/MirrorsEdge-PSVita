@@ -1,5 +1,5 @@
 # scene	material	reason	draws
-sp01_z0/scene	B_Vista.Water.M_VistaWater_SP01	EmissiveColor=unsupported MaterialExpressionPanner	1
+sp01_z0/scene	B_Vista.Water.M_VistaWater_SP01	still-picture	1
 sp01_z0/scene	G_PlazaTemplates.MI_PlazaFlowerBed_01_B	averaged-second-UV	3
 sp01_z0/scene	G_PlazaTemplates.MI_PlazaFlowerDirt_01_B	averaged-second-UV	1
 sp01_z0/scene	G_PlazaTemplates.MI_PlazaGroundTilesStairs_01_B	averaged-second-UV	3
@@ -29,8 +29,8 @@ sp01_z0/scene	P_Renovation.Scaffolding_01.M_Scaffolding_01	DiffuseColor=unsuppor
 sp01_z0/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02	cutout-by-texture-only	1
 sp01_z0/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02_Pipes	cutout-by-texture-only	1
 sp01_z0/scene	P_RooftopStructures.Materials.M_RooftopStructurePlug_01	cutout-by-texture-only	2
-sp01_z0/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01	EmissiveColor=unsupported MaterialExpressionRotator	3
-sp01_z0/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	OpacityMask=unsupported MaterialExpressionRotator DiffuseColor=unsupported MaterialExpressionRotator	4
+sp01_z0/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01	still-picture	3
+sp01_z0/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	still-picture	4
 sp01_z0/scene	RoadTemplates.MI_BlindLines_01_B	averaged-second-UV	3
 sp01_z0/scene	RoadTemplates.MI_SidewalkEdge_01_B	cutout-by-texture-only	8
 sp01_z0/scene	RoadTemplates.MI_Sidewalk_01_B	averaged-second-UV	6
@@ -39,7 +39,7 @@ sp01_z0/scene	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01	averaged-slow-lay
 sp01_z0/scene	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01_Red	averaged-slow-layer	2
 sp01_z0/scene	i_Maintenance.BSPMaterials.MI_ConcretePillar_01_Red	averaged-slow-layer	1
 sp01_z2/scene	B_C_06.M_C_06_02_Reflection	DiffuseColor=non-2D texture	1
-sp01_z2/scene	B_Vista.Water.M_VistaWater_SP01	EmissiveColor=unsupported MaterialExpressionPanner	1
+sp01_z2/scene	B_Vista.Water.M_VistaWater_SP01	still-picture	1
 sp01_z2/scene	G_PlazaTemplates.MI_PlazaFlowerBed_01_B	averaged-second-UV	1
 sp01_z2/scene	G_PlazaTemplates.MI_PlazaGroundTilesStairs_01_B	averaged-second-UV	1
 sp01_z2/scene	G_PlazaTemplates.MI_PlazaGroundTiles_01_B	averaged-second-UV	2
@@ -64,9 +64,9 @@ sp01_z2/scene	P_Maintenance.CardboardBox_01.M_CardboardBox_01	no-light BC1	1
 sp01_z2/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02	cutout-by-texture-only	2
 sp01_z2/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02_Pipes	cutout-by-texture-only	1
 sp01_z2/scene	P_RooftopStructures.Materials.M_RooftopStructurePlug_01	cutout-by-texture-only	2
-sp01_z2/scene	P_Ventilation.ACRooftop_14.M_ACRooftop_14_Fan	DiffuseColor=unsupported MaterialExpressionRotator	1
-sp01_z2/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01	EmissiveColor=unsupported MaterialExpressionRotator	2
-sp01_z2/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	OpacityMask=unsupported MaterialExpressionRotator DiffuseColor=unsupported MaterialExpressionRotator	3
+sp01_z2/scene	P_Ventilation.ACRooftop_14.M_ACRooftop_14_Fan	cutout-by-texture-only	1
+sp01_z2/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01	still-picture	2
+sp01_z2/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	still-picture	3
 sp01_z2/scene	RoadTemplates.MI_BlindLines_01_B	averaged-second-UV	3
 sp01_z2/scene	RoadTemplates.MI_SidewalkEdge_01_B	cutout-by-texture-only	6
 sp01_z2/scene	RoadTemplates.MI_Sidewalk_01_B	averaged-second-UV	4
@@ -75,7 +75,7 @@ sp01_z2/scene	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01	averaged-slow-lay
 sp01_z2/scene	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01_Red	averaged-slow-layer	2
 sp01_z2/scene	i_Maintenance.BSPMaterials.MI_ConcreteFloor_01	averaged-slow-layer	1
 sp01_z2/scene	i_Maintenance.BSPMaterials.MI_ConcretePillar_01_Red	averaged-slow-layer	1
-sp01b/E0/scene	B_Vista.Water.M_VistaWater_SP01B	EmissiveColor=unsupported MaterialExpressionPanner	1
+sp01b/E0/scene	B_Vista.Water.M_VistaWater_SP01B	still-picture	1
 sp01b/E0/scene	G_PlazaTemplates.MI_PlazaFlowerBed_01_B	averaged-second-UV	1
 sp01b/E0/scene	G_PlazaTemplates.MI_PlazaGroundTilesStairs_01_B	averaged-second-UV	1
 sp01b/E0/scene	G_PlazaTemplates.MI_PlazaWallPlates_01_B	averaged-second-UV	1
@@ -87,15 +87,15 @@ sp01b/E0/scene	None	blend-not-compiled	1
 sp01b/E0/scene	P_Generic.Fences.M_TestFence_01	averaged-slow-layer	2
 sp01b/E0/scene	P_RooftopStructures.Materials.M_RooftopStructurePlug_01	cutout-by-texture-only	2
 sp01b/E0/scene	P_SP01.Fences.MI_TestFence_01	averaged-slow-layer	2
-sp01b/E0/scene	P_SP04.NewsCasts.MI_ElevatorNewsCasts_02_Green	EmissiveColor=unsupported MaterialExpressionPanner	1
-sp01b/E0/scene	P_Ventilation.ACRooftop_14.M_ACRooftop_14_Fan	DiffuseColor=unsupported MaterialExpressionRotator	1
-sp01b/E0/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	OpacityMask=unsupported MaterialExpressionRotator DiffuseColor=unsupported MaterialExpressionRotator	1
+sp01b/E0/scene	P_SP04.NewsCasts.MI_ElevatorNewsCasts_02_Green@Escape_Intro-Off_Spt|Escape_Intro-Off_Spt.TheWorld.PersistentLevel.InterpActor_1.StaticMeshComponent_42|4|	still-picture	1
+sp01b/E0/scene	P_Ventilation.ACRooftop_14.M_ACRooftop_14_Fan	cutout-by-texture-only	1
+sp01b/E0/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	still-picture	1
 sp01b/E0/scene	RoadTemplates.MI_SidewalkEdge_01_B	cutout-by-texture-only	1
 sp01b/E0/scene	RoadTemplates.MI_Sidewalk_01_B	averaged-second-UV	1
 sp01b/E0/scene	RoadTemplates.M_RoadLines_01	averaged-second-UV	1
 sp01b/E0/scene	RoadTemplates.M_SidewalkEdge_01	cutout-by-texture-only	22
 sp01b/E0/scene	RoadTemplates.M_TreeGrating_01	cutout-by-texture-only	2
-sp01b/E1/scene	B_Vista.Water.M_VistaWater_SP01B	EmissiveColor=unsupported MaterialExpressionPanner	1
+sp01b/E1/scene	B_Vista.Water.M_VistaWater_SP01B	still-picture	1
 sp01b/E1/scene	G_PlazaTemplates.MI_PlazaFlowerBed_01_B	averaged-second-UV	5
 sp01b/E1/scene	G_PlazaTemplates.MI_PlazaFlowerDirt_01_B	averaged-second-UV	1
 sp01b/E1/scene	G_PlazaTemplates.MI_PlazaGroundTilesStairs_01_B	averaged-second-UV	3
@@ -119,16 +119,16 @@ sp01b/E1/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02	cutout-by-texture-on
 sp01b/E1/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02_Pipes	cutout-by-texture-only	2
 sp01b/E1/scene	P_RooftopStructures.Materials.M_RooftopStructurePlug_01	cutout-by-texture-only	3
 sp01b/E1/scene	P_SP01.Fences.MI_TestFence_01	averaged-slow-layer	1
-sp01b/E1/scene	P_Ventilation.ACRooftop_14.M_ACRooftop_14_Fan	DiffuseColor=unsupported MaterialExpressionRotator	1
-sp01b/E1/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01	EmissiveColor=unsupported MaterialExpressionRotator	3
-sp01b/E1/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	OpacityMask=unsupported MaterialExpressionRotator DiffuseColor=unsupported MaterialExpressionRotator	4
+sp01b/E1/scene	P_Ventilation.ACRooftop_14.M_ACRooftop_14_Fan	cutout-by-texture-only	1
+sp01b/E1/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01	still-picture	3
+sp01b/E1/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	still-picture	4
 sp01b/E1/scene	RoadTemplates.MI_BlindLines_01_B	averaged-second-UV	2
 sp01b/E1/scene	RoadTemplates.MI_SidewalkEdge_01_B	cutout-by-texture-only	8
 sp01b/E1/scene	RoadTemplates.MI_Sidewalk_01_B	averaged-second-UV	8
 sp01b/E1/scene	RoadTemplates.M_SidewalkEdge_01	cutout-by-texture-only	1
 sp01b/E1/scene	RoadTemplates.M_TreeGrating_01	cutout-by-texture-only	2
 sp01b/E1/scene	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01	averaged-slow-layer	1
-sp01b/E2/scene	B_Vista.Water.M_VistaWater_SP01B	EmissiveColor=unsupported MaterialExpressionPanner	1
+sp01b/E2/scene	B_Vista.Water.M_VistaWater_SP01B	still-picture	1
 sp01b/E2/scene	EngineMaterials.RemoveSurfaceMaterial	missing master	1
 sp01b/E2/scene	G_PlazaTemplates.MI_PlazaFlowerBed_01_B	averaged-second-UV	3
 sp01b/E2/scene	G_PlazaTemplates.MI_PlazaGroundTilesStairs_01_B	averaged-second-UV	3
@@ -147,15 +147,15 @@ sp01b/E2/scene	P_Generic.Fences.M_TestFence_01	averaged-slow-layer	1
 sp01b/E2/scene	P_RooftopStructures.Materials.M_RooftopStructurePlug_01	cutout-by-texture-only	1
 sp01b/E2/scene	P_SP01.SP01_Bonger_01.M_SP01_BongerLight_01	EmissiveColor=unsupported MaterialExpressionSine	1
 sp01b/E2/scene	P_SP01.SP01_WallDetail_01.M_SP01_WallDetail_01	averaged-second-UV	1
-sp01b/E2/scene	P_SP04.NewsCasts.MI_ElevatorNewsCasts_02_Green	EmissiveColor=unsupported MaterialExpressionPanner	1
-sp01b/E2/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01	EmissiveColor=unsupported MaterialExpressionRotator	1
-sp01b/E2/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	OpacityMask=unsupported MaterialExpressionRotator DiffuseColor=unsupported MaterialExpressionRotator	1
+sp01b/E2/scene	P_SP04.NewsCasts.MI_ElevatorNewsCasts_02_Green@Escape_Intro-Off_Spt|Escape_Intro-Off_Spt.TheWorld.PersistentLevel.InterpActor_1.StaticMeshComponent_42|4|	still-picture	1
+sp01b/E2/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01	still-picture	1
+sp01b/E2/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	still-picture	1
 sp01b/E2/scene	RoadTemplates.MI_BlindLines_01_B	averaged-second-UV	2
 sp01b/E2/scene	RoadTemplates.MI_SidewalkEdge_01_B	cutout-by-texture-only	5
 sp01b/E2/scene	RoadTemplates.MI_Sidewalk_01_B	averaged-second-UV	5
 sp01b/E2/scene	RoadTemplates.M_SidewalkEdge_01	cutout-by-texture-only	1
 sp01b/E2/scene	RoadTemplates.M_TreeGrating_01	cutout-by-texture-only	2
-sp01b/E3/scene	B_Vista.Water.M_VistaWater_SP01B	EmissiveColor=unsupported MaterialExpressionPanner	1
+sp01b/E3/scene	B_Vista.Water.M_VistaWater_SP01B	still-picture	1
 sp01b/E3/scene	EngineMaterials.RemoveSurfaceMaterial	missing master	1
 sp01b/E3/scene	G_PlazaTemplates.MI_PlazaFlowerBed_01_B	averaged-second-UV	3
 sp01b/E3/scene	G_PlazaTemplates.MI_PlazaGroundTilesStairs_01_B	averaged-second-UV	3
@@ -173,15 +173,15 @@ sp01b/E3/scene	P_Generic.Fences.M_TestFence_01	averaged-slow-layer	1
 sp01b/E3/scene	P_RooftopStructures.Materials.M_RooftopStructurePlug_01	cutout-by-texture-only	1
 sp01b/E3/scene	P_SP01.SP01_Bonger_01.M_SP01_BongerLight_01	EmissiveColor=unsupported MaterialExpressionSine	1
 sp01b/E3/scene	P_SP01.SP01_WallDetail_01.M_SP01_WallDetail_01	averaged-second-UV	1
-sp01b/E3/scene	P_SP04.NewsCasts.MI_ElevatorNewsCasts_02_Green	EmissiveColor=unsupported MaterialExpressionPanner	1
-sp01b/E3/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01	EmissiveColor=unsupported MaterialExpressionRotator	1
-sp01b/E3/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	OpacityMask=unsupported MaterialExpressionRotator DiffuseColor=unsupported MaterialExpressionRotator	1
+sp01b/E3/scene	P_SP04.NewsCasts.MI_ElevatorNewsCasts_02_Green@Escape_Intro-Off_Spt|Escape_Intro-Off_Spt.TheWorld.PersistentLevel.InterpActor_1.StaticMeshComponent_42|4|	still-picture	1
+sp01b/E3/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01	still-picture	1
+sp01b/E3/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	still-picture	1
 sp01b/E3/scene	RoadTemplates.MI_BlindLines_01_B	averaged-second-UV	2
 sp01b/E3/scene	RoadTemplates.MI_SidewalkEdge_01_B	cutout-by-texture-only	5
 sp01b/E3/scene	RoadTemplates.MI_Sidewalk_01_B	averaged-second-UV	5
 sp01b/E3/scene	RoadTemplates.M_SidewalkEdge_01	cutout-by-texture-only	1
 sp01b/E3/scene	RoadTemplates.M_TreeGrating_01	cutout-by-texture-only	2
-sp01b/E4/scene	B_Vista.Water.M_VistaWater_SP01B	EmissiveColor=unsupported MaterialExpressionPanner	1
+sp01b/E4/scene	B_Vista.Water.M_VistaWater_SP01B	still-picture	1
 sp01b/E4/scene	G_PlazaTemplates.MI_PlazaFlowerBed_01_B	averaged-second-UV	5
 sp01b/E4/scene	G_PlazaTemplates.MI_PlazaFlowerDirt_01_B	averaged-second-UV	1
 sp01b/E4/scene	G_PlazaTemplates.MI_PlazaGroundTilesStairs_01_B	averaged-second-UV	3
@@ -205,15 +205,15 @@ sp01b/E4/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02	cutout-by-texture-on
 sp01b/E4/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02_Pipes	cutout-by-texture-only	2
 sp01b/E4/scene	P_RooftopStructures.Materials.M_RooftopStructurePlug_01	cutout-by-texture-only	3
 sp01b/E4/scene	P_SP01.Fences.MI_TestFence_01	averaged-slow-layer	1
-sp01b/E4/scene	P_Ventilation.ACRooftop_14.M_ACRooftop_14_Fan	DiffuseColor=unsupported MaterialExpressionRotator	1
-sp01b/E4/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01	EmissiveColor=unsupported MaterialExpressionRotator	3
-sp01b/E4/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	OpacityMask=unsupported MaterialExpressionRotator DiffuseColor=unsupported MaterialExpressionRotator	4
+sp01b/E4/scene	P_Ventilation.ACRooftop_14.M_ACRooftop_14_Fan	cutout-by-texture-only	1
+sp01b/E4/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01	still-picture	3
+sp01b/E4/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	still-picture	4
 sp01b/E4/scene	RoadTemplates.MI_BlindLines_01_B	averaged-second-UV	2
 sp01b/E4/scene	RoadTemplates.MI_SidewalkEdge_01_B	cutout-by-texture-only	8
 sp01b/E4/scene	RoadTemplates.MI_Sidewalk_01_B	averaged-second-UV	8
 sp01b/E4/scene	RoadTemplates.M_SidewalkEdge_01	cutout-by-texture-only	1
 sp01b/E4/scene	RoadTemplates.M_TreeGrating_01	cutout-by-texture-only	2
-sp01b/E5/scene	B_Vista.Water.M_VistaWater_SP01B	EmissiveColor=unsupported MaterialExpressionPanner	1
+sp01b/E5/scene	B_Vista.Water.M_VistaWater_SP01B	still-picture	1
 sp01b/E5/scene	G_PlazaTemplates.MI_PlazaFlowerBed_01_B	averaged-second-UV	5
 sp01b/E5/scene	G_PlazaTemplates.MI_PlazaFlowerDirt_01_B	averaged-second-UV	1
 sp01b/E5/scene	G_PlazaTemplates.MI_PlazaGroundTilesStairs_01_B	averaged-second-UV	3
@@ -237,15 +237,15 @@ sp01b/E5/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02	cutout-by-texture-on
 sp01b/E5/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02_Pipes	cutout-by-texture-only	2
 sp01b/E5/scene	P_RooftopStructures.Materials.M_RooftopStructurePlug_01	cutout-by-texture-only	3
 sp01b/E5/scene	P_SP01.Fences.MI_TestFence_01	averaged-slow-layer	1
-sp01b/E5/scene	P_Ventilation.ACRooftop_14.M_ACRooftop_14_Fan	DiffuseColor=unsupported MaterialExpressionRotator	1
-sp01b/E5/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01	EmissiveColor=unsupported MaterialExpressionRotator	3
-sp01b/E5/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	OpacityMask=unsupported MaterialExpressionRotator DiffuseColor=unsupported MaterialExpressionRotator	4
+sp01b/E5/scene	P_Ventilation.ACRooftop_14.M_ACRooftop_14_Fan	cutout-by-texture-only	1
+sp01b/E5/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01	still-picture	3
+sp01b/E5/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	still-picture	4
 sp01b/E5/scene	RoadTemplates.MI_BlindLines_01_B	averaged-second-UV	2
 sp01b/E5/scene	RoadTemplates.MI_SidewalkEdge_01_B	cutout-by-texture-only	8
 sp01b/E5/scene	RoadTemplates.MI_Sidewalk_01_B	averaged-second-UV	8
 sp01b/E5/scene	RoadTemplates.M_SidewalkEdge_01	cutout-by-texture-only	1
 sp01b/E5/scene	RoadTemplates.M_TreeGrating_01	cutout-by-texture-only	2
-sp01b/E6/scene	B_Vista.Water.M_VistaWater_SP01B	EmissiveColor=unsupported MaterialExpressionPanner	1
+sp01b/E6/scene	B_Vista.Water.M_VistaWater_SP01B	still-picture	1
 sp01b/E6/scene	G_PlazaTemplates.MI_PlazaFlowerBed_01_B	averaged-second-UV	4
 sp01b/E6/scene	G_PlazaTemplates.MI_PlazaFlowerDirt_01_B	averaged-second-UV	1
 sp01b/E6/scene	G_PlazaTemplates.MI_PlazaGroundTilesStairs_01_B	averaged-second-UV	2
@@ -265,16 +265,16 @@ sp01b/E6/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02	cutout-by-texture-on
 sp01b/E6/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02_Pipes	cutout-by-texture-only	2
 sp01b/E6/scene	P_RooftopStructures.Materials.M_RooftopStructurePlug_01	cutout-by-texture-only	3
 sp01b/E6/scene	P_SP01.Fences.MI_TestFence_01	averaged-slow-layer	1
-sp01b/E6/scene	P_Ventilation.ACRooftop_14.M_ACRooftop_14_Fan	DiffuseColor=unsupported MaterialExpressionRotator	1
-sp01b/E6/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01	EmissiveColor=unsupported MaterialExpressionRotator	2
-sp01b/E6/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	OpacityMask=unsupported MaterialExpressionRotator DiffuseColor=unsupported MaterialExpressionRotator	3
+sp01b/E6/scene	P_Ventilation.ACRooftop_14.M_ACRooftop_14_Fan	cutout-by-texture-only	1
+sp01b/E6/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01	still-picture	2
+sp01b/E6/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	still-picture	3
 sp01b/E6/scene	RoadTemplates.MI_BlindLines_01_B	averaged-second-UV	1
 sp01b/E6/scene	RoadTemplates.MI_SidewalkEdge_01_B	cutout-by-texture-only	7
 sp01b/E6/scene	RoadTemplates.MI_Sidewalk_01_B	averaged-second-UV	7
 sp01b/E6/scene	RoadTemplates.M_SidewalkEdge_01	cutout-by-texture-only	1
 sp01b/E6/scene	RoadTemplates.M_TreeGrating_01	cutout-by-texture-only	2
 sp01b/E6/scene	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01	averaged-slow-layer	1
-sp01b/E7/scene	B_Vista.Water.M_VistaWater_SP01B	EmissiveColor=unsupported MaterialExpressionPanner	1
+sp01b/E7/scene	B_Vista.Water.M_VistaWater_SP01B	still-picture	1
 sp01b/E7/scene	G_PlazaTemplates.Instances.M_PlazaFlowerBed_01_BLUE	averaged-second-UV	1
 sp01b/E7/scene	G_PlazaTemplates.MI_PlazaFlowerBed_01_B	averaged-second-UV	10
 sp01b/E7/scene	G_PlazaTemplates.MI_PlazaGroundTiles_01	averaged-second-UV	30
@@ -295,8 +295,8 @@ sp01b/E7/scene	G_PlazaTemplates.M_PlazaWallPlates_04	averaged-second-UV	29
 sp01b/E7/scene	M_Rooftops.M_C_RooftopsMat_02	averaged-slow-layer	1
 sp01b/E7/scene	P_Lights.LightCeiling_03.MI_LightCeiling_03_glass	additive-reflected-light-dropped	1
 sp01b/E7/scene	P_SP01.WaterSculpture_01.M_PlazaGroundTilesWater_01	averaged-second-UV	1
-sp01b/E7/scene	P_SP01.WaterSculpture_01.M_WaterSculpture_02	EmissiveColor=unsupported MaterialExpressionPanner  coverage=runtime-or-unbaked	1
-sp01b/E7/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	OpacityMask=unsupported MaterialExpressionRotator DiffuseColor=unsupported MaterialExpressionRotator	1
+sp01b/E7/scene	P_SP01.WaterSculpture_01.M_WaterSculpture_02	still-picture	1
+sp01b/E7/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	still-picture	1
 sp01b/E7/scene	RoadTemplates.M_RoadLines_01	averaged-second-UV	1
 sp01b/E7/scene	RoadTemplates.M_SidewalkEdge_01	cutout-by-texture-only	8
 sp01b/E7/scene	RoadTemplates.M_TreeGrating_01	cutout-by-texture-only	4
@@ -304,7 +304,7 @@ sp01b/E7/scene	VH_Bus_01.M_Tyre	cutout-by-texture-only	1
 sp01b/E7/scene	VH_PoliceVan_01.M_Tyre	cutout-by-texture-only	1
 sp01b/E7/scene	VH_SUV_01.M_Tyre	cutout-by-texture-only	2
 sp01b/E7/scene	VH_Sedan_01.M_Tyre	cutout-by-texture-only	2
-sp01b/E8/scene	B_Vista.Water.M_VistaWater_SP01B	EmissiveColor=unsupported MaterialExpressionPanner	1
+sp01b/E8/scene	B_Vista.Water.M_VistaWater_SP01B	still-picture	1
 sp01b/E8/scene	G_PlazaTemplates.MI_PlazaFlowerBed_01_B	averaged-second-UV	8
 sp01b/E8/scene	G_PlazaTemplates.MI_PlazaGroundTiles_01	averaged-second-UV	26
 sp01b/E8/scene	G_PlazaTemplates.MI_PlazaGroundTiles_01_B	averaged-second-UV	15
@@ -325,8 +325,8 @@ sp01b/E8/scene	P_Generic.Fences.M_TestFence_01	averaged-slow-layer	3
 sp01b/E8/scene	P_Lights.LightCeiling_03.MI_LightCeiling_03_glass	additive-reflected-light-dropped	1
 sp01b/E8/scene	P_SP01.Fences.MI_TestFence_01	averaged-slow-layer	1
 sp01b/E8/scene	P_SP09.SP09_ElevatorWithTop_01.M_SP09_ElevatorWithTop_01	averaged-second-UV	1
-sp01b/E8/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01	EmissiveColor=unsupported MaterialExpressionRotator	1
-sp01b/E8/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	OpacityMask=unsupported MaterialExpressionRotator DiffuseColor=unsupported MaterialExpressionRotator	1
+sp01b/E8/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01	still-picture	1
+sp01b/E8/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	still-picture	1
 sp01b/E8/scene	RoadTemplates.M_SidewalkEdge_01	cutout-by-texture-only	2
 sp01b/E8/scene	RoadTemplates.M_TreeGrating_01	cutout-by-texture-only	2
 sp01b/E8/scene	VH_Bus_01.M_Tyre	cutout-by-texture-only	1

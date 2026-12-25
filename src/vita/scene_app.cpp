@@ -222,6 +222,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     SceneBindingPlan plan(scene.bindings);
     MeRunnerMaterials runner_materials(scene);
     MeMaterialStates material_states(scene);
+    MeWornMaterials worn_materials(scene);
 #endif
     const auto init_start = now_us();
     log_line(log, "scene_setup_ms=%.3f", (init_start - load_start) / 1000. - load_ms);
@@ -440,6 +441,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             planned = now_us();
             runner_materials = MeRunnerMaterials(current);
             material_states = MeMaterialStates(current);
+            worn_materials = MeWornMaterials(current);
             dressed = now_us();
             if (!renderer.bind_levels(std::move(current), textures)) {
                 log_line(log, "stream bind failed: %s", renderer.error());
@@ -1003,8 +1005,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 });
                 material_states.capture(state->material_params, live_world.get_float(live_world.world_info(), "TimeSeconds"), [&](size_t i, size_t look) {
                     renderer.set_material_look(i, look);
-                });
+                }, [&](size_t i, const float* rgb) { renderer.set_material_colour(i, rgb); });
                 renderer.set_film_states(state->material_params, !paused && menu == MeHudMenu::None);
+                worn_materials.capture(state->material_params, [&](size_t i, bool on) { renderer.turn_material(i, on); });
                 if (scene_lamps) {
                     auto& lamps = live_world.vm().me_state->scene_lamps;
                     lamps.update(live_world);
@@ -1086,11 +1089,14 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     return 1;
                 }
                 for (size_t i = 1; i < cast.visible.size(); ++i) renderer.set_npc_red(i, cast.draw_red(i));
+                // Each fall ends somewhere else, so the light is read in the air and again where it lies.
+                if (cast.take_dropped_light()) renderer.relight_npc(3);
                 if (sp00_visible != cast.visible) {
                     if (sp00_visible[0] != cast.visible[0])
                         snapshot_log("SP00 Celeste visible=%d frame=%d", int(cast.visible[0]), frames + 1);
-                    if (cast.visible.size() == 3 &&
-                        (sp00_visible[1] != cast.visible[1] || sp00_visible[2] != cast.visible[2]))
+                    if (cast.visible.size() == 4 &&
+                        (sp00_visible[1] != cast.visible[1] || sp00_visible[2] != cast.visible[2] ||
+                         sp00_visible[3] != cast.visible[3]))
                         snapshot_log("SP00 weapon player=%d partner=%d frame=%d",
                                  int(cast.visible[1]), int(cast.visible[2]), frames + 1);
                     sp00_visible = cast.visible;
@@ -1120,6 +1126,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             renderer.set_speed_blur(telemetry.speed_blur);
             renderer.set_display_gamma(telemetry.display_gamma);  // refuses the 0 of "not said"
             hud->set_enemy_targeted(telemetry.enemy_targeted);
+            hud->set_pop_up(telemetry.popup);
+            hud->set_reticle_mark(telemetry.reticle_mark);
             if (telemetry.reticle >= 0)
                 hud->set_reticle(telemetry.reticle ? MeHudState::Reticle::Dot : MeHudState::Reticle::Off);
             bool log_audio = false;
@@ -1341,7 +1349,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     }
                 } else {
                     skinned = cast.skin(renderer.character_vertices(), renderer.character_part_vertices(0),
-                                        renderer.npc_vertices(0), renderer.npc_vertices(1), renderer.npc_vertices(2));
+                                        renderer.npc_vertices(0), renderer.npc_vertices(1), renderer.npc_vertices(2),
+                                        renderer.npc_vertices(3));
                 }
                 if (!skinned) throw std::runtime_error("ME live skin failed");
                 const auto skinned_at = now_us();

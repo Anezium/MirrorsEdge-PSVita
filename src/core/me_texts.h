@@ -15,7 +15,7 @@ enum class MeText : uint8_t {
     Loading, Saving, SaveFailed,
     WallrunHint,  // %1 the jump, %2 the turn
     Cross, Circle, Square, Triangle, Up, Left, Right, LeftStick, RightStick,
-    NoVoices, NoChapter, MainMenu,
+    NoVoices, NoChapter, OtherChapter, MainMenu,
     ArrowUp, ArrowLeft, ArrowRight,  // in a sentence, where "right" alone does not say that it is a button
     Count
 };

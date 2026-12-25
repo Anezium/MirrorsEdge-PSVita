@@ -155,9 +155,10 @@ TEST(me_language_missing_voices_are_named_and_the_menu_comes_back) {
     CHECK(me_missing_voices(r, "SP01a", L::FRA) == r + "/sp01_z2/audio/FRA");
 
     ConfigDb db;
-    for (int i = 0; i < 2 * kMeLanguages; ++i) {
-        MeHud hud(db, L(i / 2));
-        hud.message(i % 2 ? MeText::NoChapter : MeText::NoVoices, "ux0:data/me/sp01_z0/audio/FRA");
+    constexpr MeText messages[] = {MeText::NoVoices, MeText::NoChapter, MeText::OtherChapter};
+    for (int i = 0; i < 3 * kMeLanguages; ++i) {
+        MeHud hud(db, L(i / 3));
+        hud.message(messages[i % 3], "ux0:data/me/sp01_z0/audio/FRA");
         std::vector<MeHudRect> spans;
         hud.draw(spans);
         CHECK(spans.size() > 500 && spans.size() < 10000);
@@ -176,7 +177,7 @@ TEST(me_language_missing_voices_are_named_and_the_menu_comes_back) {
                 for (int y = s.y; y < s.y + s.h; ++y)
                     for (int x = s.x; x < s.x + s.w; ++x)
                         for (int k = 0; k < 3; ++k) image[size_t((y * 960 + x) * 3 + k)] = uint8_t(s.rgba >> (24 - 8 * k));
-            std::ofstream file(std::string(out) + "/" + me_language_code(L(i)) + ".ppm", std::ios::binary);
+            std::ofstream file(std::string(out) + "/" + me_language_code(L(i / 3)) + std::to_string(i % 3) + ".ppm", std::ios::binary);
             file << "P6\n960 544\n255\n";
             file.write(reinterpret_cast<const char*>(image.data()), std::streamsize(image.size()));
         }

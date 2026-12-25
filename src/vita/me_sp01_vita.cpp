@@ -695,7 +695,12 @@ bool Sp01VitaCharacters::load_weapons(World& w, const std::string& dir, const ca
         for (bool local : {true, false}) want(me_weapon_mesh(w, type, local));
         want(sp01::template_look(w.linker(), type).shield);
     });
-    // The player can carry a weapon out of its zone.
+    // One that lies on the ground stays when its zone goes, and the player can carry one out of its zone.
+    std::vector<std::pair<uint64_t, Object*>> lying;
+    if (w.vm().me_state) w.vm().me_state->rigid_bodies.pickups([&](Object* actor, Object* component, const auto& body) {
+        if (w.is_live(actor)) lying.push_back({body.made, w.get_object(component, "SkeletalMesh")}); });
+    std::sort(lying.begin(), lying.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (const auto& [made, asset] : lying) want(asset);
     auto* player = w.local_player();
     auto* pawn = player ? w.get_object(player->controller(), "Pawn") : nullptr;
     auto* held = pawn ? w.get_object(pawn, "Weapon") : nullptr;
@@ -748,6 +753,7 @@ bool Sp01VitaCharacters::load_weapons(World& w, const std::string& dir, const ca
     size_weapon_rows(dir);
     undrawn_weapons_.clear();
     weapons_.fill({});
+    dropped_.fill({});
     for (auto& cache : weapon_cache_) cache = {};
     return true;
 }
@@ -760,6 +766,7 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
     levels_.clear();
     weapon_exports_.clear();
     weapons_.fill({});
+    dropped_.fill({});
     props_.clear();
     prop_draws_.fill({});
     cast_.clear();
@@ -1136,9 +1143,14 @@ const Object* Sp01VitaCharacters::draw_component(size_t slot) const {
 }
 
 bool Sp01VitaCharacters::take_row(size_t slot, TakenRow& taken, bool* keep_light) const {
-    const TakenRow now{draw_mesh(slot), draw_component(slot)};
-    if (now.mesh == taken.mesh && now.component == taken.component) return false;
-    *keep_light = taken.mesh >= 0 && now.component == taken.component && base_mesh(taken.mesh) == base_mesh(now.mesh);
+    TakenRow now{draw_mesh(slot), draw_component(slot)};
+    if (slot >= kPlayerWeapon && slot < kFirstProp) {
+        now.made = weapons_[slot - kPlayerWeapon].made;
+        now.rests = weapons_[slot - kPlayerWeapon].rests;
+    }
+    const bool same = now.component == taken.component && now.made == taken.made && now.rests == taken.rests;
+    if (now.mesh == taken.mesh && same) return false;
+    *keep_light = taken.mesh >= 0 && same && base_mesh(taken.mesh) == base_mesh(now.mesh);
     taken = now;
     return true;
 }
@@ -1418,18 +1430,10 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
 
 void Sp01VitaCharacters::capture_weapons(World& w, Object* player_mesh) {
     weapons_.fill({});
-    const auto missing = [&](Object* body, Object* asset, const char* why) {
-        if (std::find(undrawn_weapons_.begin(), undrawn_weapons_.end(), asset) != undrawn_weapons_.end()) return;
-        undrawn_weapons_.push_back(asset);
-        note_undrawn(w.get_object(body->outer, "Weapon"), asset, why);
-    };
+    const auto missing = [&](Object* body, Object* asset, const char* why) { weapon_not_drawn(w.get_object(body->outer, "Weapon"), asset, why); };
     // The detailed mesh of the weapon in hand, or -1.
     const auto bind = [&](MeWeaponPose& pose, Object* asset, Object* body) {
-        const auto found = std::find_if(weapon_exports_.begin(), weapon_exports_.end(), [&](const auto& e) { return e.is(asset); });
-        const size_t mesh = npc_rigs_.size() + size_t(found - weapon_exports_.begin());
-        if (found == weapon_exports_.end()) return missing(body, asset, "no cooked weapon"), -1;
-        if (pose.pose.size() != npcs[mesh].bones.size()) return missing(body, asset, "another weapon skeleton"), -1;
-        return int(mesh);
+        return weapon_mesh_of(asset, pose.pose.size(), w.get_object(body->outer, "Weapon"));
     };
     if (first_person_visible_) {
         ++pose_serial_;
@@ -1473,6 +1477,90 @@ void Sp01VitaCharacters::capture_weapons(World& w, Object* player_mesh) {
         if (level != runtime.gun_level && !runtime.selected) runtime.gun_serial = ++pose_serial_;
         runtime.gun_level = level;
         weapons_[index] = {&pose, level_mesh(mesh, level), runtime.gun_serial, i};
+    }
+    capture_dropped(w, guns);
+}
+
+// One line for each mesh of a weapon that is not drawn.
+void Sp01VitaCharacters::weapon_not_drawn(const Object* weapon, const Object* asset, const char* why) {
+    if (std::find(undrawn_weapons_.begin(), undrawn_weapons_.end(), asset) != undrawn_weapons_.end()) return;
+    undrawn_weapons_.push_back(asset);
+    note_undrawn(weapon, asset, why);
+}
+
+// The row of a cooked weapon in `npcs`, or -1 with a line.
+int Sp01VitaCharacters::weapon_mesh_of(const Object* asset, size_t bones, const Object* weapon) {
+    const auto found = std::find_if(weapon_exports_.begin(), weapon_exports_.end(), [&](const auto& e) { return e.is(asset); });
+    const size_t mesh = npc_rigs_.size() + size_t(found - weapon_exports_.begin());
+    const bool cooked = found != weapon_exports_.end();
+    if (cooked && bones == npcs[mesh].bones.size()) return int(mesh);
+    weapon_not_drawn(weapon, asset, cooked ? "another weapon skeleton" : "no cooked weapon");
+    return -1;
+}
+
+void Sp01VitaCharacters::capture_dropped(World& w, size_t guns) {
+    size_t rows = 0;
+    for (size_t i = 1; i < guns; ++i) rows += !weapons_[i].pose;
+    rows = std::min(rows, dropped_rows);
+    for (auto& own : dropped_) own.drawn = false;
+    const auto seen = me_dropped_weapons(w);
+    if (seen.empty() || !rows) return;
+    // The entry that knows a weapon. All are looked at: with more guards in the picture there are fewer rows, not fewer entries.
+    const auto entry_of = [&](uint64_t made) {
+        return size_t(std::find_if(dropped_.begin(), dropped_.end(), [&](const auto& own) { return own.made == made; }) -
+                      dropped_.begin()); };
+    std::vector<RowClaim> claims;
+    for (const auto& one : seen) claims.push_back({true, entry_of(one.made) < kMaxDropped, true, one.distance_sq});
+    const auto place = [&](const MeDroppedWeapon& one, Dropped& own) {
+        bool moved = false;
+        const auto* asset = own.pose.capture_dropped(w, one, &moved);
+        const int mesh = asset ? weapon_mesh_of(asset, own.pose.pose.size(), one.actor) : -1;
+        if (moved) own.serial = 0;
+        if (mesh < 0) return false;
+        if (moved) measure(w, own.level, one.component, mesh, own.pose.pose, own.pose.placement);
+        choose_level(own.level, mesh);
+        // The row that it had, or the last free one with room. A lighter level fits in more of them.
+        size_t to = 0;
+        int level = own.level.drawn;
+        for (; level <= int(levels_[size_t(mesh)].rules.size()); ++level) {
+            const size_t size = npcs[size_t(level_mesh(mesh, level))].vertices.size();
+            const auto room = [&](size_t i) { return i && i < guns && !weapons_[i].pose && size <= weapon_rows_[i]; };
+            if (room(own.row)) to = own.row;
+            for (size_t i = guns; !to && i-- > 1;) if (room(i)) to = i;
+            if (to) break;
+        }
+        if (!to) {
+            weapon_not_drawn(one.actor, asset, "no weapon row with room");
+            return false;
+        }
+        if (level != own.shown || !own.serial) own.serial = ++pose_serial_;
+        own.row = to;
+        own.shown = level;
+        own.drawn = true;
+        weapons_[to] = {&own.pose, level_mesh(mesh, level), own.serial, kMaxLiveNpcs, one.rests, one.made};
+        return true;
+    };
+    // One that finds no row leaves its turn to the next.
+    for (bool again = true; again;) {
+        again = false;
+        const auto chosen = choose_rows(claims, rows);
+        const auto is_chosen = [&](uint64_t made) {
+            return std::any_of(chosen.begin(), chosen.end(), [&](size_t i) { return claims[i].in_picture && seen[i].made == made; }); };
+        // Those who have an entry first, so that nobody takes their row from them.
+        for (const bool newcomers : {false, true})
+            for (const size_t i : chosen) {
+                if (!claims[i].in_picture || claims[i].holds == newcomers) continue;
+                size_t at = entry_of(seen[i].made);
+                if (at < kMaxDropped && dropped_[at].drawn) continue;
+                if (at == kMaxDropped) at = entry_of(0);
+                for (size_t r = 0; at == kMaxDropped && r < kMaxDropped; ++r)
+                    if (!dropped_[r].drawn && !is_chosen(dropped_[r].made)) at = r;
+                if (at == kMaxDropped) continue;
+                dropped_[at].made = seen[i].made;
+                if (place(seen[i], dropped_[at])) continue;
+                claims[i].in_picture = claims[i].shown = false;
+                again = true;
+            }
     }
 }
 

@@ -1,6 +1,11 @@
 # Everything that the package holds, from the game data and the tools of this commit. Nothing is copied from an earlier
 # release: only FILMS comes ready, because the films do not depend on the commit. complete.py checks the result.
 source $RECIPE/env.sh; source $RECIPE/streamed.sh; L=$S/lzo
+# The surfaces whose pattern stands apart (docs/engine/rule-pattern-apart.md), computed from a route. A list that is missing or
+# names no surface stops the cook here, before any work: a cook without it blurs those floors. ME_NO_PATTERNS=1 asks for that.
+ln -sfn "$D/patterns" patterns; [ "${ME_NO_PATTERNS:-}" = 1 ] || for l in edge flight; do grep -qs '^[^#]' patterns/$l.tsv ||
+ { echo "no patterns/$l.tsv in $D, or no surface in it (ME_NO_PATTERNS=1: cook without the lists)"; exit 1; }; done
+pattern() { [ "${ME_NO_PATTERNS:-}" = 1 ] || echo "--patterns $S/patterns/$1.tsv"; }
 # the cook walks these folders too: through the Windows share the walk fails ("cannot increment recursive directory iterator")
 for l in game legacy/game legacy/sp00/game; do ln -sfn $C/game/TdGame/CookedPC $l/TdGame/CookedPC; done
 rm -rf out lzo tutorial zone? graph/sp01b legacy/sp01_z0/{zone0,zone2,scene,alc3.sources} legacy/sp01_z2 legacy/alc00.sources; find legacy -name "*.amb" -delete
@@ -52,8 +57,6 @@ room; ( rm -rf menus; mkdir menus; python3 "$SRC/tools/me_unpack.py" -o "$S/menu
   # the city behind the main menu (docs/engine/format-backdrop-map.md), one scene of 14 MB
   mkdir -p city/plain city/light-planes; for f in $C/plain/{Core,Engine,GameFramework,Ts,Tp,TdGame,TdSharedContent,TdSpContent}.upk $S/menus/TdMainMenu.upk; do ln -sfn $f city/plain/; done
   $L/me_sp01_cook "$C" "$S/city" --backdrop TdMainMenu --light 512 --max-diffuse 256 --only scene && mkdir -p $O/menus/city && cp city/tdmainmenu/E0/scene/*.{vsc,vsl,vtex} $O/menus/city/ ) >menus.log 2>&1 & job menus.log
-# The surfaces whose pattern stands apart (docs/engine/rule-pattern-apart.md), computed from a route. Without the lists: the usual pictures.
-ln -sfn "$D/patterns" patterns; pattern() { if [ -s patterns/$1.tsv ]; then echo "--patterns $S/patterns/$1.tsv"; else echo "no patterns/$1.tsv" >&2; fi; }
 EDGE=$(pattern edge) ZONE_OPTIONS=$(pattern flight)
 streamed_zones sp01b "$T" "$G" E0 E1 E2 E3 E4 E5 E6 E7 E8; ZONE_OPTIONS=
 gather

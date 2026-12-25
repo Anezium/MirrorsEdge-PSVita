@@ -218,6 +218,9 @@ public:
 #ifdef ME_VITA
     void set_film_states(const MeMaterialParams& params, bool runs) { films_.state(params, runs); }
 #endif
+    void set_material_colour(size_t material, const float* rgb) { tables_.set_colour(material, rgb); }
+    // The draws of a material that its surface does not wear now are off.
+    void turn_material(size_t material, bool on) { tables_.turn(material, on); }
     // The lamps of a scene that give light in this picture. `surface`: the lighting channels of a wall. Only with scene_lamps.
     void set_scene_lamps(const std::vector<me::PlacedLight>& lamps, uint32_t surface) {
         scene_lamps_ = lamps;
@@ -340,6 +343,8 @@ public:
     void set_npc_carry(size_t instance, const Mat4* carry);
     // How strong Runner Vision is on a row, 0 to 1: the light of a weapon and the colour of a body.
     void set_npc_red(size_t instance, float amount);
+    // Read the light of a row again at its next draw.
+    void relight_npc(size_t instance) { if (instance < npc_lights_ready_.size()) npc_lights_ready_[instance] = 0; }
     // The people in the street, crowd_render.cpp. Nothing is taken before upload_crowd().
     // When it fails they are not drawn, and the game goes on.
     bool upload_crowd(const MeCrowdDraw& street, const std::string& texture_dir, LogFn log);
@@ -698,6 +703,10 @@ private:
     SceGxmTexture post_lut_texture_{};
     SceGxmTexture post_direct_texture_{};  // PostLut::direct, for the pass without effects only
     bool post_direct_ = false;
+    SceGxmTexture post_small_texture_{};  // what the plain pass reads: the one above, or with last_table.flag its 8 bits
+    uint32_t* post_small_ = nullptr;      // in the block of the scene, behind the rows of post_direct_texture_
+    void place_small_table();
+    PostLut::Row* post_direct_rows() const;
     void upload_post_lut();
     const SceGxmProgramParameter* post_gamma_param_ = nullptr;
     Program prog_tex_lit_v_;
@@ -755,6 +764,7 @@ private:
     bool create_light_pass(LogFn log);
     void release_light_pass();
     void prepare_light(const Camera& camera, bool new_colours);
+    bool light_reads_depth() const;
     void draw_light_picture();
     void draw_light_step(LightPass::Which which);
     void bind_light_grade(bool fades);
@@ -975,10 +985,11 @@ private:
     } haze_;
     bool create_haze_shader(LogFn log);
     struct MeUiShaders {
-        Program vertex, column, veil;
+        Program vertex, column, veil, open;  // open: with open_ui.flag, for the pictures
         SceGxmVertexProgram* vs = nullptr;
         SceGxmFragmentProgram *pictures = nullptr, *column_fs = nullptr, *veil_fs = nullptr;
         const SceGxmProgramParameter *wvp = nullptr, *emission = nullptr, *values[4]{};
+        const SceGxmProgramParameter *tint = nullptr, *cutoff = nullptr;  // of the program of the pictures
         unsigned units[3]{};
     } me_ui_;
     // Additive light, added to the decoded frame: beams (core/me_beam.h) and baked surfaces.

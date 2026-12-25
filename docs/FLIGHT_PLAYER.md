@@ -240,7 +240,8 @@ read begins during every other N ticks (0: the card always answers). The run pri
 log of the console) and how many were late, and has to give
 the same `ME_ROUTE_COST` table as without it. A run with `late=0` proves nothing.
 
-Set `ME_ROUTE_PC_STICK=1` before any comparison with a recording of the PC. It cuts the stick as the PC does. Without it
+Set `ME_ROUTE_PC_STICK=1` before any comparison with a recording of the PC. It cuts the stick as the PC does, and a wall can hold her in
+a fall as on the PC (`ME_ORIGINAL_BUGS.md`, bug 4). Without it
 the same route walks another line and the guards get another target, so times, hits and deaths cannot be compared.
 She also has to start to run at the tick of the recording: change the first `wait`. `tools/pc_oracle/hit_share.py`
 checks both, then compares the hits of the policemen.
@@ -343,7 +344,7 @@ A cost in this list cannot show in a trial.
 | Profile save | at each checkpoint | since `save_inline.flag` exists: at each checkpoint, in `route-save`. Before: never |
 | End of the chapter | goes on to the next one, or to the title | the program ends |
 | Chapter | any | the one that the route names, Flight (`SP01b`) without a name |
-| Fall step, push off an edge | the flags `fall_frame` and `edge_evade` can change them | always the console's values |
+| Fall step, push off an edge, a fall that a wall holds | the flags `fall_frame`, `edge_evade` and `fall_holds` can change them | always the console's values |
 | Trophies | the game has none here | none |
 
 It also does more: the route reads the state of the game on each tick, writes `flight.tsv`, and the marks of
@@ -408,6 +409,11 @@ assigned visible row, a nonempty mesh and a skinned pose. A hidden component
 or missing rig on a visible actor still fails the check. This tests the CPU
 display list. A shader, texture or depth failure on the GPU still needs a
 device capture.
+
+The vertex rows of these tools are in `tools/me_skin_rows.h`. Without a level pack a change of the zone gives the weapons
+rows of other sizes, so the rows are compared before each picture. A mesh larger than its row ends the run with a message.
+Until 2026-12-25 the tools kept the rows of the start: in the lobby of chapter 9 a weapon of 10,748 vertices went into a
+row for 6,425, and 4 of 24 runs crashed. The console does not do this when it streams (`keep_weapons`).
 
 The sibling `.draws.tsv` has one row per expected pawn per frame, including
 the skeletal mesh path and visibility flags. The cumulative `missing_draws`

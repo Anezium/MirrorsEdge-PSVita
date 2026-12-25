@@ -9,6 +9,7 @@ the files. LANGUAGE: the languages with voices on the card. Exit code 1 names ea
 """
 import csv
 import hashlib
+import os
 import sys
 from pathlib import Path
 
@@ -134,6 +135,13 @@ def screens(out):
                     yield f"screens: {where} {name}: {word}"
 
 
+def patterns(out, parts=("sp01b/E*", "sp01_z*")):
+    """The surfaces whose pattern stands apart. Without the lists of the private data the cook makes the usual, blurred pictures."""
+    for part in parts:
+        if not any("pattern-apart" in t.read_text(encoding="utf-8") for t in out.glob(part + "/scene/materials.tsv")):
+            yield f"patterns: no material of {part} has its pattern apart, so the cook had no list (ME_NO_PATTERNS=1: accept that)"
+
+
 def crowd(out, folders=CROWDS):
     for folder in folders:
         rows = out / folder / "crowd.list"
@@ -230,6 +238,8 @@ def check(src, out, game, languages):
         missing += reach(out)
     if (src / "tools/me_screens.h").is_file():
         missing += screens(out)
+    if (src / "tools/me_spread_layer.h").is_file() and os.environ.get("ME_NO_PATTERNS") != "1":  # the switch of cook.sh
+        missing += patterns(out)
     if '"--crowd"' in (src / "tools/me_cook_characters.cpp").read_text(encoding="utf-8"):
         missing += crowd(out)
     if '"--marks"' in (src / "tools/me_cook_characters.cpp").read_text(encoding="utf-8"):

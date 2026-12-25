@@ -8,6 +8,7 @@
 #include <string>
 
 #include "core/me_beam.h"
+#include "vita/gpu_small.h"
 #include "vita/render.h"
 #include "vita/speed_mesh.h"
 
@@ -142,6 +143,12 @@ void Renderer::prepare_light(const Camera& camera, bool new_colours) {
     if (direct) light_.table->build_direct(post_lut_, cheap_.table_pixels);
     else light_.table->build(post_lut_, light_.table_pixels);
     (direct ? cheap_.stale : light_.stale) = false;
+}
+
+// The flash of the slow time has no use for the depth; a death over the light has.
+bool Renderer::light_reads_depth() const {
+    if (!light_.seen || !depth_when_read) return light_.seen;
+    return bloom || light_.haze.seen || fog_.terms.seen() || death_.shows(screen_fade_);
 }
 
 // The haze first, as on the PC: what it lifts above white glows too. The scenes of one context run in order.
@@ -290,7 +297,7 @@ void Renderer::draw_speed_grade() {
     if (light_.seen) {
         bind_light_grade(false);
     } else {
-        sceGxmSetFragmentTexture(context_, post_lut_unit_, post_direct_ ? &post_direct_texture_ : &post_lut_texture_);
+        sceGxmSetFragmentTexture(context_, post_lut_unit_, post_direct_ ? &post_small_texture_ : &post_lut_texture_);
         sceGxmSetFragmentTexture(context_, post_texture_unit_, &scene_texture_);
     }
     constexpr unsigned middle = 3 * SpeedMesh::steps, ring = 6 * SpeedMesh::steps * SpeedMesh::rings;

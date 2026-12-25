@@ -1,4 +1,5 @@
 """The rows of a level pack, and a chapter that plays with them."""
+import json
 import os
 import re
 import subprocess
@@ -51,6 +52,19 @@ class Jacknife(unittest.TestCase):
         self.assertGreater(counts["one"]["reloaded"] + counts["one"]["elsewhere"], 0, counts)
         self.assertEqual(counts["one"]["lack"], 0, counts)
 
+
+
+class GameFiles(unittest.TestCase):
+    def test_every_file_that_a_pack_names_is_in_the_tree(self):
+        """games/mirrors-edge-sp03.json named rows that nobody had added: level_pack.py would have stopped there."""
+        packs = 0
+        for game in sorted((ROOT / "games").glob("*.json")):
+            for chapter, pack in json.loads(game.read_text(encoding="utf-8")).get("packs", {}).items():
+                play = pack.get("play", {})
+                for name in (pack.get("row_file"), pack.get("ahead"), play.get("route"), play.get("console")):
+                    self.assertTrue(name is None or (ROOT / name).is_file(), f"{game.name} {chapter}: {name}")
+                packs += 1
+        self.assertGreater(packs, 2)
 
 if __name__ == "__main__":
     unittest.main()

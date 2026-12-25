@@ -17,7 +17,6 @@ void MenuDraw::stage(ui::Runtime* menu, float seconds) {
     MeUiGxm::View view;
     view.seconds = seconds;
     view.veil = ui::background_pale(*menu);
-    view.fade = ui::menu_fade(*menu);
     stream_.stage(list_, view);
 }
 

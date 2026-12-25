@@ -91,6 +91,18 @@ constexpr Row kTexts[] = {
       "Ez a fejezet nincs a memóriakártyán. Hiányzik:",
       "Este capítulo não está no cartão de memória. Ausente:"},
      "DEU ESN ITA POL RUS CZE HUN POR"},
+    {// OtherChapter, above the name of the folder
+     {"Ce chapitre est incomplet ou vient d'une autre version du jeu. À réinstaller :",
+      "This chapter is incomplete or from another version of the game. Install again:",
+      "Dieses Kapitel ist unvollständig oder aus einer anderen Version des Spiels. Neu installieren:",
+      "Este capítulo está incompleto o es de otra versión del juego. Vuelve a instalar:",
+      "Questo capitolo è incompleto o di un'altra versione del gioco. Da reinstallare:",
+      "Ten rozdział jest niekompletny albo z innej wersji gry. Zainstaluj ponownie:",
+      "Эта глава неполная или от другой версии игры. Установите заново:",
+      "Tato kapitola je neúplná nebo z jiné verze hry. Nainstalujte znovu:",
+      "Ez a fejezet hiányos vagy a játék másik verziójából való. Telepítsd újra:",
+      "Este capítulo está incompleto ou é de outra versão do jogo. Reinstalar:"},
+     "DEU ESN ITA POL RUS CZE HUN POR"},
     {// MainMenu
      {"Menu principal", "Main menu", "Hauptmenü", "Menú principal", "Menu principale", "Menu główne", "Главное меню",
       "Hlavní menu", "Főmenü", "Menu principal"},

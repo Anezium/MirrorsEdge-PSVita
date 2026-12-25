@@ -192,7 +192,7 @@ void picture(MeMenus& menus, const std::string& file) {
             std::cout << "quad\t" << (q.texture ? q.texture->path() : "") << '\t' << q.x[0] << ' ' << q.y[0] << ' ' << q.x[2] << ' ' << q.y[2]
                       << '\t' << q.color[0] << ' ' << q.color[1] << ' ' << q.color[2] << ' ' << q.color[3] << '\t' << q.column << '\n';
     std::cout << "picture\t" << file << '\t' << list.quads.size() << " quads, pale " << ui::background_pale(r) << '\n';
-    if (!write_ui_picture(list, ui::menu_fade(r), 1280, 720, game ? game : "", file, &r.world.linker())) std::cout << "no picture\n";
+    if (!write_ui_picture(list, 1.f, 1280, 720, game ? game : "", file, &r.world.linker())) std::cout << "no picture\n";
 }
 
 // What the program holds now, on glibc.
