@@ -21,6 +21,7 @@
 #include "core/me_campaign.h"
 #include "core/me_sp01.h"
 #include "core/me_trace.h"
+#include "core/particle_life.h"
 #include "core/particle_source.h"
 #include "core/player.h"
 #include "test.h"
@@ -331,3 +332,172 @@ TEST(me_glass_zone_5) { break_all(5); }
 TEST(me_glass_zone_6) { break_all(6); }
 TEST(me_glass_zone_7) { break_all(7); }
 TEST(me_glass_zone_8) { break_all(8); }
+
+namespace {
+// The gunfire at the two footbridges before the Plaza stands behind gates for the PhysX hardware: eleven invisible
+// shooters, each aimed at a pane. Here Faith stands in the volume that starts each volley, as when she runs over the bridge.
+struct Volley {
+    Flight game;
+    std::vector<Pane> glass;
+    std::map<Object*, int> hits;  // by the script of a pane
+    int gates = 0, fired = 0, planned = 0, hurt = 0, most_emitters = 0, most_particles = 0, heard = 0;
+
+    explicit Volley(const char* data, const char* stage) : game(data, stage, "Elev_R1-St1"), glass(panes(game.w())) {}
+
+    int emitters(int* particles = nullptr) {
+        auto& w = game.w();
+        int n = 0;
+        for (auto* actor : w.actors()) {
+            if (!actor || !w.is_live(actor) || !apt::is_a(actor, "Emitter") || apt::is_a(actor, "EmitterCameraLensEffectBase")) continue;
+            ++n;
+            if (particles) *particles += int(w.particle_life()->live_particles(w.get_object(actor, "ParticleSystemComponent")));
+        }
+        return n;
+    }
+    void run(uint32_t seed) {
+        auto& w = game.w();
+        auto* pawn = w.get_object(game.controller(), "Pawn");
+        core_natives_seed(seed);
+        std::vector<Object*> starts, shooters;
+        for (auto* event : w.kismet()->events()) {
+            if (event->path().find("Escape_St1_Spt.") != 0 || apt::type_name(event) != "SeqEvent_Touch") continue;
+            for (auto* op : w.kismet()->linked_ops(event, nullptr, false))
+                if (apt::type_name(op) == "SeqAct_TdPhysXGate") starts.push_back(event);
+        }
+        for (auto* op : w.linker().objects())
+            if (op && op->props && op->path().find("Escape_St1_Spt.") == 0 && apt::type_name(op) == "SeqAct_TdDummyWeaponFire") {
+                shooters.push_back(op);
+                planned += number(w, op, "ShotsToFire");
+            }
+        std::map<Object*, int> before;
+        for (auto& pane : glass) for (auto* event : pane.events) before[event] = number(w, event, "TriggerCount");
+        int particles_before = 0;
+        const int emitters_before = emitters(&particles_before);
+        const Vec3 was = w.get_vec(pawn, "Location");
+        for (auto* event : starts) {
+            ++gates;
+            const int health = number(w, pawn, "Health");
+            w.set_vec(pawn, "Location", w.get_vec(w.get_object(event, "Originator"), "Location"));
+            for (auto* op : w.kismet()->linked_ops(event, nullptr, false)) CHECK(w.kismet()->activate_input(op, 0));
+            for (int i = 0; i < 90; ++i) {
+                game.tick();
+                int particles = -particles_before;
+                most_emitters = std::max(most_emitters, emitters(&particles) - emitters_before);
+                most_particles = std::max(most_particles, particles);
+                for (auto* op : shooters) {
+                    auto* shooter = w.get_object(op, "DummyPawn");
+                    heard += w.is_live(shooter) && w.get_object(shooter, "Controller");
+                }
+            }
+            hurt += health - number(w, pawn, "Health");
+        }
+        w.set_vec(pawn, "Location", was);
+        for (auto* op : shooters) fired += number(w, op, "ShotsFired");
+        for (auto& pane : glass) for (auto* event : pane.events)
+            if (const int n = number(w, event, "TriggerCount") - before[event]) hits[pane.script] += n;
+    }
+};
+
+struct OpenGates {
+    const bool was = physx_gate_shots;
+    explicit OpenGates(bool open) { physx_gate_shots = open; }
+    ~OpenGates() { physx_gate_shots = was; }
+};
+}  // namespace
+
+// TdDummyPawn.GetPawnViewLocation is the place of the gun's muzzle flash. The gun stands at the marker of its shooter.
+TEST(me_glass_dummy_gun_fires_from_its_muzzle) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Flight game(data, stage, "Elev_R1-St1");
+    auto& w = game.w();
+    std::vector<Object*> shooters;
+    for (auto* op : w.linker().objects())
+        if (op && op->props && op->path().find("Escape_St1_Spt.") == 0 && apt::type_name(op) == "SeqAct_TdDummyWeaponFire") shooters.push_back(op);
+    CHECK_EQ(shooters.size(), size_t(11));
+    auto muzzle = [&](Object* op, bool aimed) {
+        auto* shooter = w.get_object(op, "DummyPawn");
+        CHECK(w.is_live(shooter));
+        auto* gun = w.get_object(shooter, "Weapon");
+        auto* flash = w.get_object(gun, "MuzzleFlashPSC");
+        CHECK(flash);
+        float m[4][4];
+        std::memcpy(m, flash->props + w.prop_of(flash, "LocalToWorld")->offset, sizeof m);
+        const Vec3 marker = w.get_vec(w.get_object(op, "Origin"), "Location"), target = w.get_vec(w.get_object(op, "Target"), "Location");
+        const Vec3 d{m[3][0] - marker.x, m[3][1] - marker.y, m[3][2] - marker.z}, aim{target.x - marker.x, target.y - marker.y, target.z - marker.z};
+        const float away = std::sqrt(d.x*d.x + d.y*d.y + d.z*d.z), length = std::sqrt(aim.x*aim.x + aim.y*aim.y + aim.z*aim.z);
+        CHECK(away > 1.f && away < 150.f);  // the barrel of a rifle
+        if (aimed) CHECK((d.x*aim.x + d.y*aim.y + d.z*aim.z) / (away * length) > .9f);  // and it points at the target
+    };
+    for (auto* op : shooters) {
+        CHECK(w.kismet()->activate_input(op, 0));
+        muzzle(op, false);
+        game.tick();
+        muzzle(op, true);
+    }
+}
+
+// The helicopter over the roof before: its gunfire may pass, the force fields of its rotor may not, and one gate has both.
+TEST(me_glass_gate_lets_only_gunfire_through) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    std::map<std::string, std::pair<int, int>> gates;  // of a level: opened, shut
+    for (const auto& point : campaign::chapter_for_id("SP01b")->checkpoints) {
+        if (point.zone < 5 || point.zone > 7) continue;
+        Flight game(data, stage, point.name);
+        std::map<std::string, std::pair<int, int>> here;
+        for (auto* op : game.w().linker().objects()) {
+            if (!op || !op->props || apt::type_name(op) != "SeqAct_TdPhysXGate" || (op->flags & RF_ClassDefaultObject)) continue;
+            auto& count = here[op->path().substr(0, op->path().find('.'))];
+            ++(game.w().kismet()->only_shots_behind(op) ? count.first : count.second);
+        }
+        for (const auto& [level, count] : here) gates[level] = count;
+    }
+    for (const auto& [level, count] : gates) std::printf("    %s: %d open, %d shut\n", level.c_str(), count.first, count.second);
+    CHECK((gates["Escape_St1_Spt"] == std::pair{4, 0}));
+    CHECK((gates["Escape_R1_Spt"] == std::pair{4, 5}));
+}
+
+TEST(me_glass_volley_waits_for_the_switch) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    OpenGates off(false);
+    Volley v(data, stage);
+    v.run(1);
+    CHECK_EQ(v.gates, 4);
+    CHECK_EQ(v.fired, 0);
+    CHECK(v.hits.empty());
+}
+
+TEST(me_glass_volley_cracks_and_breaks) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    OpenGates on(true);
+    int cracked = 0, broken = 0;
+    for (uint32_t seed = 1; seed <= 6; ++seed) {
+        Volley v(data, stage);
+        v.run(seed);
+        auto& w = v.game.w();
+        CHECK_EQ(v.gates, 4);
+        CHECK(v.fired >= v.planned);
+        CHECK_EQ(v.hurt, 0);
+        CHECK_EQ(v.heard, 0);  // HearNoise of a policeman asks for a shooter with a controller
+        int one = 0, two = 0;
+        for (auto& pane : v.glass) {
+            const int hits = v.hits.count(pane.script) ? v.hits[pane.script] : 0;
+            if (!hits) continue;
+            const auto left = std::count_if(pane.glass.begin(), pane.glass.end(), [&](Object* a) { return !gone(w, a); });
+            // The first shot leaves the cracked glass, the second one nothing.
+            CHECK_EQ(int(left), hits == 1 ? 1 : 0);
+            CHECK(gone(w, pane.glass.front()));
+            ++(hits == 1 ? one : two);
+        }
+        CHECK(v.most_particles > 0);  // the splinters of the plain effect
+        cracked += one;
+        broken += two;
+        std::printf("    seed %u: %d shots of %d, %d panes cracked, %d broken, at most %d emitters and %d particles more\n", seed, v.fired, v.planned, one, two, v.most_emitters, v.most_particles);
+        for (const auto& [error, times] : w.event_errors()) std::printf("    error %s\n", error.c_str());
+        CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+    }
+    CHECK(cracked > 0 && broken > 0);
+}

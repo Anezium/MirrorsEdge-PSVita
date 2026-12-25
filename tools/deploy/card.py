@@ -166,7 +166,11 @@ def eject(letter):
     try:
         if not k.FlushFileBuffers(handle):
             return f"Windows did not write everything: eject {letter}: by hand before the cable leaves"
-        if not k.DeviceIoControl(handle, 0x00090018, None, 0, None, 0, ctypes.byref(count), None):  # FSCTL_LOCK_VOLUME
+        for _ in range(30):  # something still reads the drive for a moment after a long copy: seen once in three
+            if k.DeviceIoControl(handle, 0x00090018, None, 0, None, 0, ctypes.byref(count), None):  # FSCTL_LOCK_VOLUME
+                break
+            time.sleep(1)
+        else:
             return f"a program still uses the drive: close its windows and eject {letter}: by hand"
     finally:
         k.CloseHandle(handle)  # gives the lock back: Windows itself closes the volume below

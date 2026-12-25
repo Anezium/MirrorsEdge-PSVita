@@ -105,6 +105,15 @@ struct MeLoiGlow {
 };
 MeLoiGlow me_loi_glow(const MaterialInfo& info);
 
+// What Runner Vision does to the paint of a body: at full strength its colour is multiplied by `colour`,
+// that is, diffuse = lerp(paint, paint * LOI_Color, LOI_Strength). Nothing when a static switch of the
+// instance takes the strength out.
+struct MeLoiTint {
+    bool on = false;
+    float colour[3] = {1, 1, 1};
+};
+MeLoiTint me_loi_tint(const MaterialInfo& info);
+
 // Verify the SP00 roof's active static switches, source UV and tile rates
 // before replacing its three samples with one periodic offline composite.
 bool me_roof_inputs(const MaterialInfo& info, Object*& dirt, Object*& mask);

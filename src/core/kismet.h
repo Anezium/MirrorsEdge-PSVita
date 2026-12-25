@@ -23,6 +23,9 @@ namespace amr {
 // The queue of the running actions is built again at each tick, as before. kismet_queue_slow.flag on the console,
 // ME_KISMET_QUEUE_SLOW on the host.
 extern bool kismet_queue_slow;
+// physx_gate_shots.flag on the console, ME_PHYSX_GATE_SHOTS on the host: a gate for the PhysX hardware also lets its
+// input through when everything behind it is gunfire of invisible shooters. Off, every such gate stays shut.
+extern bool physx_gate_shots;
 
 class World;
 class Matinee;
@@ -189,6 +192,7 @@ public:
     std::vector<Object*> variables_matching(Object* op, Class* want, const std::string& desc);
     std::vector<Object*> linked_object_values(Object* op, const std::string& desc);
     std::vector<Object*> linked_ops(Object* op, Class* want, bool recurse);
+    bool only_shots_behind(Object* gate);
     void populate_variables(Object* op);
     void delay_switch_activated(Object* op);
     void radial_damage(Object* op);
@@ -219,6 +223,9 @@ public:
     // nothing. While `out` is set, script finds no streamed level that has not
     // ticked since it arrived, so ResetLevel leaves it as authored.
     void leave_new_levels_out(bool out);
+    // Ends the timers and level exchanges of the persistent level and takes
+    // back the impulses that wait in it. Sequence.Reset does not.
+    void end_persistent_work();
     Matinee* matinee() const { return matinee_.get(); }
     // One trace line (Matinee and the Kismet hooks share the --kismet-trace
     // buffer; the frame prefix is added by trace()).
@@ -457,6 +464,7 @@ private:
     // The events linked to an op's EventLinks (SeqAct_AttachToEvent).
     std::vector<Object*> event_link_events(Object* op);
     Object* var_object(Object* var);
+    void append_objects(Object* var, std::vector<Object*>& out, bool retain_null = false);
     bool var_bool(Object* var, bool* ok);
     bool set_var_bool(Object* var, bool value);
     int32_t var_int(Object* var, bool* ok);
@@ -504,6 +512,7 @@ private:
     Class* seq_var_class_ = nullptr;
     Class* seq_var_object_class_ = nullptr;
     Class* seq_var_external_class_ = nullptr;
+    Class* seq_var_list_class_ = nullptr;
     Class* seq_action_class_ = nullptr;
     Class* ui_action_class_ = nullptr;
     Class* latent_class_ = nullptr;

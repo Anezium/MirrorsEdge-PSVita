@@ -224,7 +224,7 @@ void Renderer::draw_hit_step(HitPass::Which which) {
     sceGxmSetVertexStream(context_, 0, upscale_vertices_);
     sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, ui_indices_, 6);
     ++draw_calls_;
-    sceGxmEndScene(context_, nullptr, nullptr);
+    end_scene(gather ? GpuScene::Lens : across ? GpuScene::LensAcross : GpuScene::LensDown);
 }
 
 void Renderer::set_taser_vertices() {

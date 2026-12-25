@@ -5,12 +5,17 @@ source $RECIPE/env.sh
 for l in sp01_z0/scene/characters sp01_z0/audio sp01_z2/audio; do [ ! -L $T/$l ] || rm $T/$l; ln -sT $O/$l $T/$l; done
 mkdir -p $WORK/char-root $WORK/campaign-root; ln -sfn $CAMPAIGN_PLAIN $WORK/campaign-root/plain; ln -sfn $T/game $WORK/campaign-root/game
 ln -sf $O/sp00/characters/* $WORK/char-root/; [ -e $O/sp00/characters/celeste-stand.van ] || ln -sfn $O/sp01b/characters/celeste-stand.van $WORK/char-root/
+# The packages of the riot shield alone, and the folder where the Kismet, music and damage cases write their files for the PC bench.
+mkdir -p $WORK/riot $WORK/kismet/order
+ln -sf $COOK_DATA/game/TdGame/CookedPC/Characters/{AT_Cop,CH_TKY_Cop_Riot}.upk $COOK_DATA/game/TdGame/CookedPC/Weapons/WP_RiotShield.upk $CAMPAIGN_PLAIN/{Core,Engine,GameFramework,TdGame,Tp,Ts}.upk $WORK/riot/
 rm -rf $S/ui; $S/lzo/me_cook_ui $D $S/ui > ui.log 2>&1 || { cat ui.log; exit 1; }
 export D  # me_skel_pc_sp00 reads this very name
 # Every package of the campaign, for the cases that ask for a level of another chapter, under those of Flight with their voices.
 rm -rf $WORK/campaign-plain; mkdir $WORK/campaign-plain; ln -s $CAMPAIGN_PLAIN/* $WORK/campaign-plain/; ln -sf $S/audio-plain/* $WORK/campaign-plain/
 export ME_SP01_DATA=$T ME_SP01_STAGE=$T/sp01_z0 ME_SP00_DATA=$T/sp00 ME_SP00_ALC=$O/sp00/collision ME_DATA_ROOT=$T/sp00 ME_SCENE_DIR=$O/sp00 ME_SP01_SCENE_ROOT=$O
 export ME_FLIGHT_STAGE=$O/sp01b ME_FLIGHT_AUDIO_BANKS=$O/sp01b/audio ME_CAST_CHARACTERS=$O/sp01b/characters ME_MATERIAL_FLIGHT=$O/sp01b ME_LADDER_FLIGHT=$O/sp01b
+# Every kind of guard at one checkpoint of the Flight: each is drawn, and each fights. The chapters of ME_STORY_STAGE have no bodies.
+export ME_GUARDS_STAGE=$O/sp01b ME_STORY_GUARDS="SP01b Avenue"
 export ME_LEVEL_PACK=$O/sp01b/levels.vlp ME_LEVEL_CHUNKS=$S/chunks ME_CAMPAIGN_PLAIN=$WORK/campaign-plain ME_CAPTION_BANKS=$S/captions ME_CAPTION_COOK_LOC=$S/audio-plain ME_UI_STAGE=$S/ui
 export ME_SIM_PERF_REPLAY=1 ME_SIM_PERF_PACK=$T/sp00 ME_SIM_PERF_ALC=$O/sp00/collision ME_CHARACTER_DIR=$WORK/char-root ME_AUDIO_DATA_ROOT=$T/sp00 ME_AUDIO_BANKS=$O/audio
 export ME_PLAZA_PLAIN=$CAMPAIGN_PLAIN ME_MATERIAL_PLAIN=$CAMPAIGN_PLAIN ME_MATERIAL_CAMPAIGN_PLAIN=$CAMPAIGN_PLAIN ME_CAMPAIGN_DATA_ROOT=$WORK/campaign-root
