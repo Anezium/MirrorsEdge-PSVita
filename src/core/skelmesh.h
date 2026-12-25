@@ -69,6 +69,8 @@ struct Mat4 {
 Quat quat_normalize(const Quat& q);
 // Hamilton product: the result applies b first, then a (a * b).
 Quat quat_mul(const Quat& a, const Quat& b);
+// The same product with the sums of the PC, 0x00481e10. `a` is the object of the call.
+Quat pc_multiply(Quat a, Quat b);
 // Shortest-arc spherical interpolation, clamped at t in [0, 1].
 Quat quat_slerp(const Quat& a, const Quat& b, float t);
 // The rotation whose X axis is `x` and whose Y axis is `y`, as far as it is square to `x`.

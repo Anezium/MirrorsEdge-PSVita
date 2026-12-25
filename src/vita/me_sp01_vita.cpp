@@ -895,6 +895,15 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
             }
         }
     }
+    arm_shapes_ = {};
+    active_shapes_.clear();
+    if (!arm_shapes_off)
+        for (auto* target : morph_targets(component)) {
+            MorphShape shape;
+            std::string why;
+            if (!load_morph_shape(target, &shape, &why) || !arm_shapes_.add(upper, shape, &why))
+                undrawn_.push_back("a shape of her arms: " + why);
+        }
     workers_ = std::make_unique<SkinWorkers>(2);
     return true;
 }
@@ -1180,6 +1189,7 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
             placement_ = placement;
             if (plan) drawn_.add(*plan, pose_);
             else pose_.swap(next_pose_);
+            if (!arm_shapes_.empty()) active_morphs(component, &active_shapes_);
             first_person_visible_ = me_owner_looks(w, component);
         }
     }
@@ -1702,6 +1712,7 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
         me_skin::normal_palette(palette_, normals_);
     }
 
+    arm_shapes_.apply(upper, active_shapes_);
     std::array<Sp01SkinSegment, 2 + kMaxDraws> segments;
     size_t count = 0;
     const SkinPalette* const player = lines ? &bones_ : nullptr;

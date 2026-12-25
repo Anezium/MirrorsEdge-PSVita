@@ -85,6 +85,7 @@ void retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates*
 struct StoryRetention {
     size_t package = 0, cursor = 0, kept = 0, decoded = 0, figured = 0;
     bool listed = false;
+    bool faces = false;
     std::set<std::string_view> template_paths;  // of StoryTemplates::paths
     std::set<Object*> sets, meshes, components;
     std::vector<Object*> roots, assets, people;  // people: bodies and clips of the pedestrians

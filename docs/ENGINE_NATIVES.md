@@ -96,7 +96,7 @@ simulate. The log lines are also listed in `docs/KNOWN_DIVERGENCES.md`.
 | Engine.SkeletalMeshComponent.AllAnimNodes | SUB_82715BA8 | runs the loop skeleton and yields nothing | partial: no animation tree |
 | Engine.MeshComponent.SetMaterial | SUB_823FCE20 | stores `Material` at `ElementIndex` in the `Materials` array | partial: nothing renders |
 | Engine.MaterialInstanceTimeVarying.ClearRenderingThreadParameterMaps | SUB_82A8D768 | no-op, logs once | partial: no render thread |
-| Engine.FaceFXAsset.MountFaceFXAnimSet | SUB_82581A60 | no-op, logs once | partial: no FaceFX |
+| Engine.FaceFXAsset.MountFaceFXAnimSet | SUB_82581A60 | no-op, logs once; in Mirror's Edge it mounts the set ([the faces](engine/rule-face-clips.md)) | partial: no FaceFX in the other game |
 | GFxUI.GFxMovie.Start | SUB_82A0A4E8 | reads `StartPaused`, returns false | partial: no Scaleform |
 | GFxUI.GFxMovie.Advance | SUB_82A0B248 | reads `Time`, logs once | partial: no Scaleform |
 | GFxUI.GFxMovie.SetFocus | SUB_82A0AD88 | reads both flags, logs once | partial: no Scaleform |

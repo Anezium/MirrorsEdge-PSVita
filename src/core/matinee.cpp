@@ -10,6 +10,7 @@
 //   Completed or Reversed and restores the actors' physics.
 #include "matinee.h"
 #include "engine_events.h"
+#include "face_anim.h"
 #include "checkpoint_store.h"
 
 #include <algorithm>
@@ -288,7 +289,7 @@ Name name_at(Object* o, Property* p) {
 enum TrackKind : uint8_t {
     TrackOther, TrackMove, TrackFloatProp, TrackVectorProp, TrackColorProp,
     TrackLinearColorProp, TrackVisibility, TrackEvent, TrackFocus, TrackFade,
-    TrackFloatMaterial, TrackVectorMaterial, TrackFloatParticle, TrackToggle
+    TrackFloatMaterial, TrackVectorMaterial, TrackFloatParticle, TrackToggle, TrackFace
 };
 
 uint8_t track_kind(const std::string& cls) {
@@ -797,8 +798,9 @@ void Matinee::check_speed(Object* target, const Vec3& old, float dt) {
 #endif
 }
 
-void Matinee::set_move_pose(Object* target, const Vec3* loc, const Rot3* rot, bool push, float dt) {
+void Matinee::set_move_pose(Object* target, const Vec3* asked, const Rot3* rot, bool push, float dt) {
     const bool edge = lk_.profile() == GameProfile::MirrorsEdge;
+    const Vec3* loc = asked;
     // Keep the legacy kinematic playback used by compatibility replays of
     // Alice. The start of a single level does not switch the retail profile on.
     if (!edge && !retail_extent_enabled()) {
@@ -808,6 +810,9 @@ void Matinee::set_move_pose(Object* target, const Vec3* loc, const Rot3* rot, bo
     }
     const Vec3 old = actor_loc(target);
     const Rot3 old_rot = actor_rot(target);
+    Vec3 step;
+    if (edge && loc && dt > 0.f && world_.pawn_class() && target->is_a(world_.pawn_class()))
+        step = me_track_step_of_a_clip(world_, target, old, *loc), loc = &step;
     // The scripts of a push read the speed that the track asks for (0x00f044a4).
     if (edge) set_mover_velocity(target, old, loc ? *loc : old, dt);
     if (loc) set_actor_loc(target, *loc);
@@ -1334,7 +1339,7 @@ void Matinee::init_play(Object* op, Play* play) {
             const std::string& cls = ti.cls;
             // Each further actor of a group gets the tracks that change an actor. Its events and sounds come once.
             if (gi.secondary && (ti.kind == TrackEvent || ti.kind == TrackFocus || ti.kind == TrackFade ||
-                                 (ti.kind == TrackOther && cls != "Engine.InterpTrackAnimControl"))) continue;
+                                 (ti.kind == TrackOther && cls != "Engine.InterpTrackAnimControl" && cls != "Engine.InterpTrackFaceFX"))) continue;
             // A track with no keys does nothing on every tick; drop it so a
             // looping Matinee costs no per-frame work (the level's ambient
             // Matinees have empty movement and event tracks).
@@ -1416,6 +1421,17 @@ void Matinee::init_play(Object* op, Play* play) {
                      "Matinee: InterpTrackAnimControl drives the skeletal animation system, which is "
                      "not simulated; its slots and sequences are counted and dropped");
                 divergences_["anim control"]++;
+            } else if (cls == "Engine.InterpTrackFaceFX" && lk_.profile() == GameProfile::MirrorsEdge) {
+                // 0x00e3d5b0. Only this class of actor has a face for a track, vtable slots 0x26c to 0x278.
+                if (!ti.actor || !ti.actor->is_a(lk_.find_class("Engine.SkeletalMeshActor"))) continue;
+                ti.kind = TrackFace;
+                ti.face_last = play->position;
+                bind_track_meta(&ti);
+                auto& faces = animtree_faces(lk_);
+                auto* component = world_.get_object(ti.actor, "SkeletalMeshComponent");
+                if (auto* asset = apt::property(me_cast_mesh(component), "FaceFXAsset").object())
+                    for (Object* set : object_array(g, "FaceFXAnimSets")) faces.mount(asset, set);
+                gi.tracks.push_back(std::move(ti));
             } else if (cls == "Engine.InterpTrackFaceFX") {
                 if (array_count(g, "FaceFXSeqs") > 0) play->sounds.push_back({g, true});
                 note("matinee-facefx",
@@ -1919,6 +1935,11 @@ void Matinee::give_input(Object* op, Play& play, unsigned pulse) {
                         animate_focus(&ti, true);
                         continue;
                     }
+                    if (ti.kind == TrackFace) {  // the PC makes its tracks anew
+                        ti.face_first = true;
+                        ti.face_last = play.position;
+                        continue;
+                    }
                     if (!ti.saved) {
                         save_actor(nullptr, &ti);
                         save_move_reference(&ti, play.position);
@@ -2250,6 +2271,10 @@ void Matinee::terminate(Play* play, bool restore) {
         for (TrackInst& ti : gi.tracks) {
             if (ti.kind == TrackFocus && ti.saved) animate_focus(&ti, false);
             if (!ti.actor || ti.kind == TrackFocus || ti.kind == TrackFade) continue;
+            if (ti.kind == TrackFace) {
+                stop_face(ti);
+                continue;
+            }
             if (restore && ti.saved) {
                 if (ti.kind == TrackMove) {
                     set_move_pose(ti.actor, &ti.saved_loc, &ti.saved_rot, false, 0.f);
@@ -2283,12 +2308,49 @@ void Matinee::terminate(Play* play, bool restore) {
             }
             if (finished.insert(ti.actor).second) call_actor_event(ti.actor, "InterpolationFinished");
         }
-        // 0x00e3fe00: a group with a track of animation gives the body back here, with the scene. The delay on the
-        // action that gives the input back (one second after the bag handoff) holds the input only.
-        if (!gi.anim_control || !gi.actor || !vm_.me_state || !vm_.me_state->matinee_cast) continue;
-        if (auto* pawn = vm_.me_state->matinee_cast->player_of(gi.actor); pawn && world_.is_live(pawn))
-            world_.event(pawn, "FinishAnimControl");
+        give_body_back(gi);
     }
+}
+
+// 0x00e3fe00: a group with a track of animation gives the body back with the scene. The delay on the action that gives the
+// input back (one second after the bag handoff) holds the input only.
+void Matinee::give_body_back(const GroupInst& gi) {
+    if (!gi.anim_control || !gi.actor || !vm_.me_state || !vm_.me_state->matinee_cast) return;
+    if (auto* pawn = vm_.me_state->matinee_cast->player_of(gi.actor); pawn && world_.is_live(pawn))
+        world_.event(pawn, "FinishAnimControl");
+}
+
+// 0x00e3d650, with every end of a scene.
+void Matinee::stop_face(const TrackInst& ti) {
+    if (world_.is_live(ti.actor)) animtree_faces(lk_).stop(world_.get_object(ti.actor, "SkeletalMeshComponent"));
+}
+
+// USeqAct_Interp::CleanUp (0x00e44e90): each track and group ends (0x00e3fb20), nothing goes back to where it was, no output
+// fires and no actor hears InterpolationFinished. The sequence of the level does not tick again.
+void Matinee::clean_up(Object* op) {
+    auto it = plays_.find(op);
+    if (it == plays_.end()) return;
+    Play& play = it->second;
+    if (!(play.active || play.playing || play.paused) || play.no_scene) {
+        directors_.erase(std::remove(directors_.begin(), directors_.end(), &play), directors_.end());
+        plays_.erase(it);
+        return;
+    }
+    stop_sounds(&play, true);
+    end_fades(play);
+    end_direct_view(play);
+    for (GroupInst& gi : play.groups) {
+        for (TrackInst& ti : gi.tracks) {
+            if (ti.kind == TrackFocus && ti.saved) animate_focus(&ti, false);
+            if (ti.kind == TrackFace) stop_face(ti);
+        }
+        give_body_back(gi);
+    }
+    // Those scripts may start another scene: the list can have moved.
+    it = plays_.find(op);
+    if (it == plays_.end()) return;
+    directors_.erase(std::remove(directors_.begin(), directors_.end(), &it->second), directors_.end());
+    plays_.erase(it);
 }
 
 void Matinee::detach(Object* op) {
@@ -2626,6 +2688,9 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
         if (rules >= 0) particle_set_active(vm_, world_.get_object(actor, "ParticleSystemComponent"), at(rules)[m.key_action->offset] == 1);  // ETTA_On
         break;
     }
+    case TrackFace:
+        update_face(*ti, time, jump);
+        break;
     case TrackVisibility:
     case TrackEvent:
         fire_events(play, gi, ti, time, prev, jump, include_prev);
@@ -2633,6 +2698,29 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
     default:
         break;
     }
+}
+
+// 0x00e49e90. A key starts its clip once, when the scene comes to it, and a jump starts none.
+void Matinee::update_face(TrackInst& ti, float time, bool jump) {
+    if (faces_still) return;
+    const float last = std::exchange(ti.face_last, time);
+    if (!(time > last) || jump || !world_.is_live(ti.actor)) return;
+    const auto keys = apt::property(ti.track, "FaceFXSeqs");
+    const auto start = [&](int32_t i) { return keys.element(i).field("StartTime").as<float>(PropKind::Float); };
+    const auto key_at = [&](float at) {  // 0x00e43050, which takes a key at this very time
+        int32_t i = keys.array().num;
+        while (--i >= 0 && !(start(i) <= at)) {}
+        return i;
+    };
+    const int32_t before = key_at(last), now = key_at(time);
+    if (now < 0 || (now == before && !ti.face_first)) return;
+    const auto text = [&](int32_t i, const char* field) { return str_get(keys.element(i).field(field).as<ScriptArray>(PropKind::Str)); };
+    const auto group = text(now, "FaceFXGroupName"), clip = text(now, "FaceFXSeqName");
+    const bool other = before < 0 || text(before, "FaceFXGroupName") != group || text(before, "FaceFXSeqName") != clip || start(before) != start(now);
+    const bool starts = other || (ti.face_first && !clip.empty());
+    ti.face_first = false;
+    if (!starts) return;
+    animtree_faces(lk_).play(world_.get_object(ti.actor, "SkeletalMeshComponent"), nullptr, clip, group);
 }
 
 // 0x00e41f70. A key on the new position waits for the next update; one at the very end does not.

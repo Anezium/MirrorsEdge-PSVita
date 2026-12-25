@@ -297,6 +297,9 @@ public:
     // A map that opens starts at zero: the PC clears the three clocks in UWorld::BeginPlay (0x00b885d0).
     void restart_clock() { restore_checkpoint_clock(frame_, 0.); }
     double time() const { return time_; }
+    // WorldInfo.AudioTimeSeconds: goes at the rate of the clock on the wall, whatever the dilation.
+    float audio_time() const { return audio_time_; }
+    void add_audio_time(float dt);
     int frame() const { return frame_; }
     const StateFrame* script_state(const Object* o) const { return vm_.current_state_frame(o); }
     Class* actor_class() const { return actor_class_; }
@@ -558,6 +561,7 @@ private:
     std::function<void(const std::string&)> native_gap_sink_;
     std::unordered_set<const Class*> gap_classes_;  // classes whose first tick has been examined
     double time_ = 0.0;
+    float audio_time_ = 0.f;
     int frame_ = 0;
     bool begun_play_ = false;
     int spawn_count_ = 0;  // generated names for spawned actors (ClassName_N)
