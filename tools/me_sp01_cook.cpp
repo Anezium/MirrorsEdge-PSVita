@@ -12,6 +12,7 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -48,6 +49,7 @@
 #include "me_material_states.h"
 #include "me_lightmaps.h"
 #include "me_mesh_bodies.h"
+#include "core/me_level_factories.h"
 #include "me_mover_light.h"
 #include "me_scene_writer.h"
 #include "me_sky.h"
@@ -1137,6 +1139,39 @@ struct Cook {
         }
     }
 
+    // The loose mesh that an action of the level makes, once for the level, where it is made and with the light of that place.
+    void collect_piece(Object* action) {
+        if (!action->props || (action->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) || !apt::is_a(action, "SeqAct_ActorFactory")) return;
+        auto* factory = apt::property(action, "Factory").object();
+        auto* body = apt::property(factory, "StaticMesh").object();
+        auto* type = body ? me_made_class(factory) : nullptr;
+        auto* shape = type ? apt::property(type->cdo, "StaticMeshComponent").object() : nullptr;
+        if (!shape) return;
+        auto* place = me_factory_place(action);
+        if (!place || place->package != action->package) {
+            std::cout << "piece left out: " << body->path() << " of " << action->path() << '\n';
+            return;
+        }
+        if (!bodies.try_emplace({place->outer, body}).second) return;
+        component(shape, body, Piece{factory, place, piece_pose(place, value<Vec3>(factory, "DrawScale3D", PropKind::Struct))});
+        std::cout << "piece " << body->path() << " of " << action->path() << '\n';
+    }
+    struct Piece {
+        Object *factory, *place;
+        Transform pose;
+    };
+    static Transform piece_pose(Object* place, const Vec3& scale) {
+        const auto at = value<Vec3>(place, "Location", PropKind::Struct);
+        const auto turn = value<Rot3>(place, "Rotation", PropKind::Struct);
+        const float s[3] = {scale.x, scale.y, scale.z};
+        Transform out;
+        collision_rot_axes(turn.pitch, turn.yaw, turn.roll, out.m, out.m + 4, out.m + 8);
+        for (int k = 0; k < 3; ++k) for (int j = 0; j < 3; ++j) out.m[4*k+j] *= s[k];
+        out.m[12] = at.x, out.m[13] = at.y, out.m[14] = at.z;
+        out.mirrored = s[0] * s[1] * s[2] < 0;
+        return out;
+    }
+
     // What the matrix of the actor does not hold.
     static std::array<float, 13> local_pose(Object* mesh) {
         const auto t = value<Vec3>(mesh, "Translation", PropKind::Struct), s = value<Vec3>(mesh, "Scale3D", PropKind::Struct),
@@ -1148,7 +1183,7 @@ struct Cook {
     }
     std::map<std::pair<Object*, Object*>, std::array<float, 13>> bodies;  // level and mesh
 
-    void component(Object* obj, Object* body = nullptr) {
+    void component(Object* obj, Object* body = nullptr, const std::optional<Piece>& piece = {}) {
         auto* asset = body ? body : value<Object*>(obj, "StaticMesh", PropKind::Object);
         if (!asset || !obj->outer || !obj->outer->cls) { ++absent; return; }
         const auto owner = obj->outer->cls->name;
@@ -1158,7 +1193,12 @@ struct Cook {
         for (int i = 0; i < array.num; ++i)
             if (static_cast<Object**>(array.data)[i]) ++non_null_slots;
         SceneBinding binding;
-        const bool bound = capture_scene_binding(obj, &binding);
+        const auto& level = (piece ? piece->place : obj)->package->name();
+        if (piece) {
+            binding.level = piece->place->outer->path();
+            std::copy_n(piece->pose.m, 16, binding.baked_actor);
+        }
+        const bool bound = piece || capture_scene_binding(obj, &binding);
         if (body) {
             binding.actor = SceneBinding::any_actor;
             binding.component = body->path();
@@ -1189,7 +1229,7 @@ struct Cook {
             ++vertex_lit;
         }
         const auto first_draw = scene.draws.size(), first_vertex = scene.vertices.size();
-        const Transform pose(obj);
+        const Transform pose = piece ? piece->pose : Transform(obj);
         const float distance = value<float>(obj, "CachedCullDistance", PropKind::Float);
         if (!gathering && !mobile && distance > 0) {
             const auto c = pose.point(mesh.bounds_origin);
@@ -1233,7 +1273,7 @@ struct Cook {
             if (mobile && s.index_count && (!light || light->type == MeLightMap::Type::None) && takes_light(mat)) {
                 dark = black_light(src.vertices.size());
                 used = &dark;
-                mover = {lit_actor(obj, mesh, pose), scene.vertices.size(), {}, obj->package->name(), obj->path()};
+                mover = {lit_actor(obj, mesh, pose), scene.vertices.size(), {}, level, (piece ? piece->factory : obj)->path()};
                 emitted_normals = &mover.normals;
                 moving_light = [&] {
                     std::vector<Vec3> at, normals;
@@ -1246,7 +1286,7 @@ struct Cook {
                 };
             }
             if (mobile && s.index_count) moving_draws.insert(scene.draws.size());
-            emit(obj->package->name(), src.vertices, src.indices, s.first_index, s.index_count,
+            emit(level, src.vertices, src.indices, s.first_index, s.index_count,
                  mat, &pose, used, channel, &src, loi_actor ? obj->outer : nullptr);
             if (s.index_count) reach({obj});
             if (emitted_normals) movers.push_back(std::move(mover));
@@ -1716,7 +1756,7 @@ struct Cook {
         if (kind == names().make("StaticMeshComponent") && me_placed_actor(obj->outer) &&
             !(obj->flags & RF_ArchetypeObject)) component(obj);
         if (auto* inherited = me_inherited_mesh(obj)) component(inherited);
-        if (!gathering) collect_bodies(obj);
+        if (!gathering) collect_bodies(obj), collect_piece(obj);
         if (!chapter && me_placed_actor(obj) && apt::is_a(obj, "Light")) place_light(obj);
         if (me_placed_actor(obj) && apt::is_a(obj, "SkeletalMeshActor")) hanging(obj);
         if (kind == names().make("Model") && obj->outer && obj->outer->cls &&
