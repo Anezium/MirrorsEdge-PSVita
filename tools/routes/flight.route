@@ -182,11 +182,10 @@ run 7455 34063 3402 98 7
 climb 7440 34532 3501 105 5
 # Two walls that face x: stop in front of each, or she jumps along them.
 run 7380 34765 3389 30 4
-wait .3
-mount 7310 34780 3501 45 4
 wait .6
-face 7200 34780 2
-mount 7240 34790 3658 130 5
+face 7200 34765 2
+# In one step to the top: she can pass the shelf at 3501 in one go, and a step that wants the shelf jumps her down again.
+mount 7240 34790 3658 130 8
 # A narrow landing: 7215 to 7245 in x.
 run 7232 35900 3661 30 5
 run 7232 36165 3661 30 3
