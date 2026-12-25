@@ -258,6 +258,23 @@ std::vector<uint8_t> build_world(RedirectOn redirect = RedirectOn::None) {
         x.prop_body(cg2_R, 0, RET);
         x.func_body(f_cg2, cg2_R, &s, FUNC_Defined, 0, f_cg);
     }
+    // ---- CallGreet3(): return Greet("Bob", Tail());   CallGreet4(): the same, Tail by its number
+    // Tail is a native that reads one argument more than the code gives.
+    int32_t f_tail = x.native("Tail", 201, {{x.strp, RET}}, thing, f_cg2);
+    int32_t before = f_tail;
+    for (const char* name : {"CallGreet3", "CallGreet4"}) {
+        const int32_t fn = b.add_export(x.fn_class, 0, thing, name);
+        const int32_t ret = b.add_export(x.strp, 0, fn, "ReturnValue");
+        Asm s(b);
+        s.t(EX_Return).t(EX_VirtualFunction).name("Greet").str("Bob");
+        if (name[9] == '3') s.t(EX_FinalFunction).obj(f_tail);
+        else s.t(201);
+        s.t(EX_EndFunctionParms).t(EX_EndFunctionParms);
+        s.t(EX_Return).t(EX_Nothing).t(EX_EndOfScript);
+        x.prop_body(ret, 0, RET);
+        x.func_body(fn, ret, &s, FUNC_Defined, 0, before);
+        before = fn;
+    }
 
     // ---- ShortCircuit(): return False && Boom();  (Boom does not exist)
     int32_t f_sc = b.add_export(x.fn_class, 0, thing, "ShortCircuit");
@@ -272,7 +289,7 @@ std::vector<uint8_t> build_world(RedirectOn redirect = RedirectOn::None) {
         s.patch(w, s.mem - from);
         s.t(EX_Return).t(EX_Nothing).t(EX_EndOfScript);
         x.prop_body(sc_R, 0, RET);
-        x.func_body(f_sc, sc_R, &s, FUNC_Defined, 0, f_cg2);
+        x.func_body(f_sc, sc_R, &s, FUNC_Defined, 0, before);
     }
 
     // ---- Bump(out int X) { ++X; }   CallBump(): V = 5; Bump(V); return V;
@@ -1485,6 +1502,32 @@ TEST(vm_optional_parameter_default) {
         auto* s = reinterpret_cast<ScriptArray*>(q.data() + f->return_prop->offset);
         CHECK(str_get(*s) == "Hi Bob?");
         array_free(*s);
+    }
+}
+
+// A native that looks for an argument that is not there must not make the call around it believe that its own optional
+// argument is missing: on the PC only an empty argument (0x0113eed0) sets the mark, and each native takes it away.
+TEST(vm_native_argument_does_not_become_the_default) {
+    for (const bool original : {true, false}) {
+        const bool kept = std::exchange(vm_original_code, original);
+        TestWorld w(build_world());
+        w.vm.register_native("TCore.Thing.Tail", [](Vm& vm, Frame& f, Object*, uint8_t* result) {
+            CHECK_EQ(vm.get_int(f), 0);
+            vm.finish(f);
+            if (result) put_str(result, "?");
+        });
+        for (const char* name : {"CallGreet3", "CallGreet4"}) {
+            auto p = w.call(name, no_args);
+            Function* f = w.fn(name);
+            CHECK(f && f->return_prop);
+            if (!f || !f->return_prop) continue;
+            auto* s = reinterpret_cast<ScriptArray*>(p.data() + f->return_prop->offset);
+            const std::string said = str_get(*s);
+            if (said != "Hi Bob?") std::printf("    %s, original %d: %s\n", name, original, said.c_str());
+            CHECK(said == "Hi Bob?");
+            array_free(*s);
+        }
+        vm_original_code = kept;
     }
 }
 

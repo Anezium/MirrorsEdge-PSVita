@@ -3211,13 +3211,7 @@ MeParkourInput::MeParkourInput(Linker& linker) {
                         names().make("LadderExitTopRightHand"), names().make("PipeExitTopLeftHand"),
                         names().make("PipeExitTopRightHand"),
                         names().make("walkbalancefalloffleft"), names().make("walkbalancefalloffright"),
-                        names().make("HangCornerOutSideLeft"), names().make("HangCornerOutSideRight"),
-                        names().make("HangFreeCornerOutSideLeft"), names().make("HangFreeCornerOutSideRight"),
-                        names().make("fallinglandroll"), names().make("landingroll"),
-                        names().make("HangHeaveUp"), names().make("HangFreeHeaveUp"),
-                        names().make("HangFoldedHeaveUp"), names().make("HangHeaveUpToCrouch"),
-                        names().make("HangFreeHeaveUpToCrouch"), names().make("HangHeaveOver"),
-                        names().make("HangFreeHeaveOver")};
+                        names().make("fallinglandroll"), names().make("landingroll")};
     // Taking a weapon switches both meshes to animation sets outside the
     // unarmed pawn defaults. Keep the snatch and equip clips before release:
     // OnCustomAnimEnd must fire to leave MOVE_Disarm and equip the weapon.
@@ -3268,7 +3262,6 @@ void MeParkourInput::take_root_motion(World& w, Object* pawn) {
     auto* mesh = component(w, pawn, "Mesh");
     const bool ladder = state == 21 || state == 22;
     const bool balance_fall = state == 29 && w.get_bool(active_move(w, pawn), "bHasFallen");
-    const bool corner = state == 3 && w.get_byte(active_move(w, pawn), "CurrentShimmyMove") == 2;
     auto* move = active_move(w, pawn);
     // The clip turns her in the tick of her mesh. Here only the end of a turn on a bar or in the air: the pawn's callback
     // of the root motion checks the active mesh and sequence before it reverses the grip. The event clears the flag, so
@@ -3279,14 +3272,12 @@ void MeParkourInput::take_root_motion(World& w, Object* pawn) {
             !w.get_bool(node, "bPlaying") && w.get_bool(node, "bCauseActorCeaseRelevant"))
             w.event(node, "OnCeaseRelevant");
     }
-    if (!((state == 10 || ladder || corner || balance_fall) && mesh && w.get_byte(mesh, "RootMotionMode") == 3)) {
+    if (!((ladder || balance_fall) && mesh && w.get_byte(mesh, "RootMotionMode") == 3)) {
         last_clip_ = nullptr;
         return;
     }
     auto* node = w.get_object(move, "CurrentCustomAnimNode");
-    // StartShimmyAroundCorner sets root motion before its timer replaces
-    // the previous strafe. Only integrate the pending corner sequence.
-    if (!node || (corner && w.get_name(node, "AnimSeqName") != w.get_name(move, "PendingShimmyCornerAnimation"))) {
+    if (!node) {
         last_clip_ = nullptr;
         return;
     }
@@ -3303,7 +3294,6 @@ void MeParkourInput::take_root_motion(World& w, Object* pawn) {
     sample_track(anim.root, time, anim.length, false, &to, &q1, AnimBasis::PcRoot);
     last_clip_ = clip;
     last_time_ = time;
-    auto root_yaw = [](Quat q) { return ue_round(detmath::atan2(-q.y, q.w) * (65536.f / 3.1415926535897932f)); };
     // The shared pose graph can already consume RMM_Accel. Only supply
     // the missing slot delta, in the PC rig's (+Z forward, -Y up) axes.
     const auto v = w.get_vec(mesh, "RootMotionVelocity");
@@ -3312,25 +3302,11 @@ void MeParkourInput::take_root_motion(World& w, Object* pawn) {
     if (balance_fall && (v.x || v.y || v.z)) return;
     // LadderEnterTop's translation stays in its starting frame as the
     // root turns the pawn through 180 degrees to face the ladder.
-    auto yaw = state == 22 ? w.get_rot(w.get_object(move, "Ladder"), "Rotation").yaw + 32768 : corner ? body : behind;
-    // Corner clips translate in the original facing frame, with +X
-    // towards the left. Remove the turn that the mesh gave her up to this tick.
-    if (corner) yaw -= root_yaw(q1);
+    const auto yaw = state == 22 ? w.get_rot(w.get_object(move, "Ladder"), "Rotation").yaw + 32768 : behind;
     const float x = UeMath::get().cos_u(yaw), y = UeMath::get().sin_u(yaw);
     // The fall clips use Faith's mesh RotOrigin (0,-16384,16384): +X is left.
-    const float forward = to.z - from.z, right = (corner || balance_fall) ? from.x - to.x : to.x - from.x;
-    Vec3 delta{x*forward - y*right, y*forward + x*right, from.y - to.y};
-    // While a script has the mesh follow the legs, the clip goes along their matrix, not along her body (0x00d23846).
-    if (const auto* legs = w.get_bool(mesh, "bUseLegRotationHack1") ? w.prop_of(mesh, "LocalToLegRotatedWorld") : nullptr) {
-        const auto r = w.get_rot(mesh, "Rotation");
-        float axes[3][3], m[4][4];
-        collision_rot_axes(r.pitch, r.yaw, r.roll, axes[0], axes[1], axes[2]);
-        std::memcpy(m, mesh->props + legs->offset, sizeof m);
-        float in[3];
-        for (int i = 0; i < 3; ++i) in[i] = forward*axes[i][0] + right*axes[i][1] + (from.y - to.y)*axes[i][2];
-        delta = {in[0]*m[0][0] + in[1]*m[1][0] + in[2]*m[2][0], in[0]*m[0][1] + in[1]*m[1][1] + in[2]*m[2][1],
-                 in[0]*m[0][2] + in[1]*m[1][2] + in[2]*m[2][2]};
-    }
+    const float forward = to.z - from.z, right = balance_fall ? from.x - to.x : to.x - from.x;
+    const Vec3 delta{x*forward - y*right, y*forward + x*right, from.y - to.y};
     step_ = {step_.x + delta.x, step_.y + delta.y, step_.z + delta.z};
     step_state_ = state;
     // The PC top exit changes to Walking through the sequence's
