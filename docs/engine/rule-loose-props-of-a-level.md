@@ -3,7 +3,7 @@ title: A loose prop of a level has a body, asleep until something asks
 kind: rule
 scope: engine
 status: host-proven
-commits: [d48ad23f, ffd70beb, 90490be6, 0557910f]
+commits: [d48ad23f, ffd70beb, 90490be6, 0557910f, 9aa6b7ce, 7a9f1d6d, 5fd9725c]
 files: [src/core/me_rigid_body.cpp, src/core/me_rigid_body.h, src/core/me_level_factories.h, src/core/natives_engine.cpp, src/core/kismet.cpp, src/core/world.cpp, src/vita/me_main.cpp, src/vita/me_sp01_vita.cpp, src/vita/me_sp01_vita.h, tools/me_cook_characters.cpp, tools/presence_check/loose_meshes.py, tests/unit/me_one_map.h, tests/unit/test_me_loose_bodies.cpp, tools/pc_function_bench/cases_bodies.py, tools/pc_function_bench/host_bodies.cpp]
 games: [Mirror's Edge]
 ---

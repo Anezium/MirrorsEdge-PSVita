@@ -3,7 +3,7 @@ title: Loose bodies push each other, and a mover pushes them
 kind: rule
 scope: engine
 status: host-proven
-commits: [865383de, 96dcfa1b, aaeb2776, 8f65c528, e212b4c0]
+commits: [865383de, 96dcfa1b, aaeb2776, 8f65c528, e212b4c0, f52b6f26, 7a9966d5]
 files: [src/core/me_rigid_body.cpp, src/core/me_rigid_body.h, src/core/me_body_pairs.cpp, src/core/me_body_pairs.h, src/core/collision.cpp, src/core/movement.cpp, src/core/movement.h, tests/unit/test_me_loose_bodies.cpp]
 games: [Mirror's Edge]
 ---

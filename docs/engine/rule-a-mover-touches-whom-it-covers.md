@@ -3,7 +3,7 @@ title: A mover that blocks nobody touches whom it covers, with the mesh it wears
 kind: rule
 scope: engine
 status: host-proven
-commits: [5a2748eb, d409b9b8, 6a7a1370]
+commits: [5a2748eb, d409b9b8, 6a7a1370, d732ddef]
 files: [src/core/mover_push.cpp, src/core/mover_push.h, src/core/actor_collision.cpp, src/core/actor_collision.h, src/core/movement.cpp, src/core/movement.h, src/core/level_collision.cpp, src/core/level_collision.h, src/core/collision.cpp, src/core/collision.h, src/core/natives_engine.cpp, src/core/me_mesh_bodies.h, tests/unit/test_me_worn_mesh.cpp]
 games: [Mirror's Edge]
 ---

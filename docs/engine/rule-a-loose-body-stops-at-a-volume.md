@@ -3,7 +3,7 @@ title: A loose body stops at a volume by the rules of bodies, not of lines
 kind: rule
 scope: engine
 status: host-proven
-commits: [c8bbba25, 96dcfa1b]
+commits: [c8bbba25, 96dcfa1b, f1091c63]
 files: [src/core/collision.cpp, src/core/collision.h, src/core/me_trace.h, src/core/me_rigid_body.cpp, src/core/me_rigid_body.h, tests/unit/test_me_loose_bodies.cpp]
 games: [Mirror's Edge]
 ---

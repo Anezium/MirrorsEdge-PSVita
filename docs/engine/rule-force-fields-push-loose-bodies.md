@@ -3,7 +3,7 @@ title: The force fields of a level push the loose bodies in them
 kind: rule
 scope: engine
 status: proposed
-commits: [b9c14a10]
+commits: [b9c14a10, b3bc3f07]
 files: [src/core/me_force_field.h, src/core/me_force_field.cpp, src/core/me_rigid_body.cpp, src/core/me_rigid_body.h, src/core/natives_engine.cpp, src/core/world.cpp, src/core/world.h, src/core/me_world.h, src/core/me_native_gaps.cpp]
 games: [Mirror's Edge]
 ---
