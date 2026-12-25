@@ -109,6 +109,12 @@ variants only). Compile them with the same tool and deploy both with the
 executable; the character pass fails parameter validation without them.
 See docs/NPC.md "Character light".
 
+Since the light of the characters (docs/engine/rule-character-light.md) `tex_char_v.gxp` has 620 B and 24 primary
+instructions. It takes `uAmbient`, `uCharDir` and the new `uCharLamp`, and shows
+`uAmbient + uCharLamp * max(n.uCharDir, uCharDir.w)`. With -1 in `uCharDir.w` that is the half-Lambert of before. The
+varying ends at 1, so the renderer scales a brighter light down and gives the factor to `uTint`. Deploy it with the
+executable, which refuses an image without `uCharLamp`.
+
 ## BN cost follow-up
 
 The current lit fragment is 1080 B (59 primary / 0 secondary instructions),
