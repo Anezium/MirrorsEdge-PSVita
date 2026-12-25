@@ -196,7 +196,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 336)
+## Behaviour of the original engine (`rule`, 339)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -228,6 +228,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A ray that starts inside a volume or in solid BSP touches it at once](rule-ray-starts-in-solid.md) | engine | host-proven | In the vent of Flight, a jump at two walls left Faith hanging in the middle of the wall: z 12980.2 at x 3505.8 and 12995.7 at x 4097.3. |
 | [A running MoveToward answers to its number](rule-latent-action-numbers.md) | engine | host-proven | `Controller.InLatentExecution(503)` said false while the generic `MoveToward` moved the pawn, and `InLatentExecution(0)` said true, as if nothing ran. |
 | [A scene moves lights, fogs, materials and particles, as on the PC](rule-scene-component-material-tracks.md) | engine | host-proven | 151 tracks of the campaign did nothing. |
+| [A shot leaves its mark on the wall, for as long as on the PC](rule-bullet-marks.md) | engine | host-proven | Bullets left nothing on the walls. |
 | [A shot meets the triangles of a mesh that names PerPolyCollisionBones](rule-shot-meets-bone-triangles.md) | engine | host-proven | The shield of a riot policeman stopped no shot. |
 | [A sound of a clip has the subtitle priority of a story line](rule-subtitle-of-a-clip-sound.md) | engine | host-proven | Two sounds with a subtitle can play at once. |
 | [A sound that starts out of reach never starts](rule-sound-out-of-reach.md) | engine | host-proven | Ours started every sound that a script asks for, wherever the player was. |
@@ -249,6 +250,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [An actor is fitted in the world at its spawn point](rule-spawn-in-free-space.md) | engine | host-proven | The officers of Flight E7 had their feet in the ground until their first jump: centre at z 1348.2, 1389.0 on the PC. |
 | [An animation group keeps the clip that fires its marks, and chooses the clip it follows on each tick](rule-animation-group-leaders.md) | engine | host-proven | Clips of one group (`AnimGroups` of the tree) play in step: one of them leads the time, one may fire its marks (steps, sounds). |
 | [An effect that a startup class names is found in the level that carries it](rule-effect-named-at-startup.md) | engine | host-proven | The muzzle flash, the tracer and the shells of a weapon had no emitter at all: the effect started, lived for no time and made nothing. |
+| [An object made from a template keeps every flag of the template](rule-new-with-a-template.md) | engine | host-proven | A `DecalComponent` that a script made with `new(...) class (template)` had lost `bProjectOnBSP` and `bProjectOnStaticMeshes`, so no surface took it. |
 | [Animations of the interface change opacity and colour as on the PC](rule-interface-animations.md) | engine | host-proven | The logo, the stars of a race and the picture of the pad fade and flash by small animations of the engine. |
 | [Apply PrePivot before actor scale and rotation when placing brushes](rule-brush-prepivot.md) | engine | host-proven | Flight skipped RPA_Lower. |
 | [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md) | engine | host-proven | Actors were started in an order that the original never uses, so an actor could look for another one that was not ready. |
@@ -400,6 +402,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The levels of a checkpoint are a set](rule-checkpoint-level-set.md) | engine-in-game-file | host-proven | Zone E6 of Subway_p did not cook: `invalid checkpoint level`. |
 | [The picture of a zone holds the levels that arrive with it and that no checkpoint names](rule-late-levels.md) | engine-in-game-file | host-proven | In chapter 2 the ceiling lamps of a corridor before the roofs, parts of the skyline at the exit of the drain, a wall near the last fight and the houses behind the drain are in memory and not in the picture. |
 | [The skip of a cutscene fades the sounds of the player controller](rule-cutscene-skip-ends-controller-sounds.md) | engine-in-game-file | host-proven | After the skip of a cutscene, its dialogue and its subtitles went on. |
+| [The sparks of a hit stand before the camera, on the side of the shot](rule-hud-hit-sparks.md) | engine-in-game-file | host-proven | A hit by a bullet or by a taser made the view jerk and the colours change, but no sparks. |
 | [The tick that reaches the goal of a move still flies, and a move finds its floor where the PC does](rule-last-flying-step.md) | engine-in-game-file | host-proven | - At the end of a vault Faith stood still for one tick, 25 units (a thirtieth of a second) behind the PC for the rest of the run. |
 | [Three ledge searches answer what the PC answers](rule-ledge-answers.md) | engine-in-game-file | host-proven | - A jump in front of a ledge kept the exclusions of the search before: a vault could be refused, or allowed where the level forbids it. |
 | [What Play, Reverse, Stop, Pause and Change Dir do to a Matinee](rule-matinee-inputs-against-the-pc.md) | engine-in-game-file | host-proven | A door that a second hit reversed jumped to its end first, and a scene that was stopped put its actors back at their start. |
