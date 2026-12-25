@@ -154,6 +154,15 @@ int ui_tab_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int coun
             run("links"), ops.before_docking(runtime, control);
             quiet = true;
             std::printf("flag\t%d\n", int(world.get_bool(control, "bUpdateLayout")));
+        } else if (what == 3 && dice(2)) {
+            for (const auto* flag : {"bUpdateDockingStack", "bUpdateScenePositions", "bUpdateNavigationLinks", "bRefreshWidgetStyles", "bRefreshStringFormatting"})
+                world.set_bool(scene, flag, false);
+            run("ask"), vm.call(control, linker.find_function(control->cls, names().make("RequestLayoutUpdate")), nullptr);
+            quiet = true;
+            std::printf("flag\t%d\n", int(world.get_bool(control, "bUpdateLayout")));
+            std::printf("scene\t%d\t%d\t%d\t%d\t%d\n", int(world.get_bool(scene, "bUpdateDockingStack")), int(world.get_bool(scene, "bUpdateScenePositions")),
+                        int(world.get_bool(scene, "bUpdateNavigationLinks")), int(world.get_bool(scene, "bRefreshWidgetStyles")),
+                        int(world.get_bool(scene, "bRefreshStringFormatting")));
         } else if (what == 3) {
             const float before[2] = {1280, 720}, now[2] = {960, 544};
             run("resolution"), ops.resolution_changed(runtime, control, before, now);

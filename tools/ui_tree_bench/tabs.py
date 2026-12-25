@@ -18,6 +18,7 @@ RESOLUTION, RESOLUTION_BASE, KEY_BASE = 0xE98830, 0xC7D910, 0xC83BE0
 PAGE_START, PAGE_BASE, FIND_NAME = 0xE9B000, 0xC83890, 0x1117920
 OWNER, MAY, TARGETED, ENABLED = 0xE9DD20, 0xE98990, 0xE99DA0, 0xC5A050
 START, NAMES, NAMES_BASE = 0xE99FA0, 0xE9BC50, 0xC6CCB0
+ASK = 0xE987B0
 NEXT, PREVIOUS = 0x1FFC7C4, 0x1FFC7CC  # filled at 0xc2feb3 and 0xc2fed6 when the program starts
 KINDS = (CONTROL, 'UUIPanel', CONTROL)
 
@@ -85,6 +86,9 @@ def compare(path):
             return pc.call(LINKS, control, 0)
         if what == 'resolution':
             return pc.call(RESOLUTION, control, pc.alloc(8), pc.alloc(8))
+        if what == 'ask':
+            pc.put(at['Scene'], 'UUIScene', 'bUpdateDockingStack', '<I', 0)
+            return pc.call(ASK, control)
         if what == 'node':
             words = text.split()
             data = b''.join(struct.pack('<IBxxx', at[words[i]], int(words[i + 1])) for i in range(0, len(words), 2))
@@ -196,6 +200,9 @@ def compare(path):
                 mine = pc.calls
             elif what == 'flag':
                 mine = [pc.read(at['Control'] + pc.offset(CONTROL, 'bAllowPagePreviews'), '<I') >> 1 & 1]
+            elif what == 'scene':  # docking, positions, navigation, styles, texts
+                held = pc.read(at['Scene'] + pc.offset('UUIScene', 'bUpdateDockingStack'), '<I')
+                mine = [held >> i & 1 for i in (0, 1, 2, 4, 5)]
             elif what == 'bounds':
                 mine = [v[0], *pc.read(at[v[0]] + 0x200, '<4I')]
             elif what == 'from':
