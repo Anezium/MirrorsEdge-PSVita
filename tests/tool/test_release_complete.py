@@ -234,7 +234,13 @@ class Chapter(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.out = Path(folder.name)
-        self.put("chapter.tsv", "chapter\tSP02\tDrains\tDrain_p\t2\nlevel\tDrain_A\t0\t1\nlevel\tDrain_B\nlevel\tDrain_C\t1\nlive\t0\tDrain_A\tDrain_B\n")
+        table = ("chapter\tSP02\tDrains\tDrain_p\t2\nlevel\tDrain_A\t0\t1\nlevel\tDrain_B\nlevel\tDrain_C\t1\nlive\t0\tDrain_A\tDrain_B\n"
+                 "asset\tFX_Rain\nvolumes\tDrain_A\n")
+        self.table = self.put("chapter.tsv", table)
+        self.survey = self.out / "survey.tsv"
+        self.survey.write_text(table, encoding="utf-8")
+        for name in ("E0/plain/FX_Rain.upk", "E1/plain/FX_Rain.upk", "E0/plain/TdGame.upk", "E0/collision/Drain_A.volumes.alc"):
+            self.put(name, name)
         for zone, levels, packages in (("E0", "Drain_p Drain_A", "Drain_p Drain_A"), ("E1", "Drain_p Drain_A Drain_C", "Drain_C"), ("L0", "Drain_p Drain_A Drain_B", "Drain_B")):
             self.put(zone + "/zone.levels", levels.replace(" ", "\n") + "\n")
             for name in packages.split():
@@ -259,7 +265,7 @@ class Chapter(unittest.TestCase):
     def missing(self):
         shown = io.StringIO()
         with contextlib.redirect_stdout(shown):
-            code = complete.main(["complete.py", "--chapter", "sp02", str(self.out), "FRA"])
+            code = complete.main(["complete.py", "--chapter", "sp02", "--survey", str(self.survey), str(self.out), "FRA"])
         found = [line.split(None, 1)[1] for line in shown.getvalue().splitlines() if line.startswith("RED")]
         self.assertEqual(code, 1 if found else 0)
         return found
@@ -272,6 +278,19 @@ class Chapter(unittest.TestCase):
         self.assertEqual(self.missing(), ["zones: no package of Drain_B, asked by L0"])
         (self.out / "sp02/L0/zone.levels").unlink()
         self.assertEqual(self.missing(), ["zones: L0/zone.levels is not there"])
+
+    def test_the_table_names_the_volumes_and_the_loose_packages(self):
+        whole = self.table.read_text(encoding="utf-8")
+        # What me_chapter_table.py alone writes: no row of the two.
+        self.table.write_text(whole.partition("asset")[0], encoding="utf-8")
+        self.assertEqual(self.missing(), ['table: chapter.tsv has no row "volumes" for Drain_A', 'table: chapter.tsv has no row "asset" for FX_Rain'])
+        self.table.write_text(whole + "volumes\tDrain_C\nasset\tFX_Snow\n", encoding="utf-8")
+        self.assertEqual(self.missing(), ["table: chapter.tsv names Drain_C, no movement volumes of it", "table: chapter.tsv names FX_Snow, no package of it"])
+        self.table.write_text(whole, encoding="utf-8")
+        self.survey.write_text(whole + "asset\tFX_Fog\n", encoding="utf-8")  # the survey asked for it, and no zone got it
+        self.assertEqual(self.missing(), ['table: chapter.tsv has no row "asset" for FX_Fog'])
+        self.survey.unlink()
+        self.assertEqual(self.missing(), ["table: the survey of the chapter is not there"])
 
     def test_a_placed_body_larger_than_its_row_is_named(self):
         def body(name, vertices):
