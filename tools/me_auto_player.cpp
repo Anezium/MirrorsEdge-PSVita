@@ -539,6 +539,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         points.heights(game.story().scene.collision,frame);
         if (menus.visit(game,frame)) return 0;
         auto v = observe(game,player.needs_film());
+        v.complete |= menus.chapter_over();
         const auto input = watch.drive(game, player, v);
         const bool skip_key = input.key == route::Key::Skip;
         events.before(w,frame,events.enabled() && film_to_skip(w,w.local_player()->controller()),skipping && !skip_key);  // the game answers to the release, see SkipButton
