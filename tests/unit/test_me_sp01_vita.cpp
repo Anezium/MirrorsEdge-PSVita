@@ -14128,6 +14128,54 @@ TEST(me_flight_the_loose_door_of_the_office_stops_a_walk) {
     CHECK(after.x == place.x && after.y == place.y && after.z == place.z && w.get_rot(door, "Rotation").yaw == turn.yaw);
 }
 
+// The opening film carries her past a trigger, and pigeons fly off there. The PC moves her with MoveActor (0x00d1dad7), which
+// begins and ends her touches (0x00c12edb, 0x00c12ee8). Without it they sat still, and the end of chapter 6 never came.
+// PC, every 6th frame of the film at 30 Hz: her place and the way of the pigeons, who are hidden at its end.
+TEST(me_edge_the_opening_film_scares_the_pigeons_as_on_the_pc) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_SP01_STAGE");
+    if (!data || !stage) return amrtest::skip("needs ME_SP01_DATA and ME_SP01_STAGE");
+    Sp01VitaSession session;
+    Sp01VitaOptions options;
+    options.root = data;
+    options.stage = stage;
+    options.language = "FRA";
+    std::string why;
+    if (!session.boot(options, why) || !session.start(why)) throw std::runtime_error(why);
+    FlightLift game{session};
+    auto& w = game.w;
+    Object *birds = nullptr, *trigger = nullptr;
+    for (auto* o : w.actors()) {
+        if (!o) continue;
+        if (o->path() == "Edge_Pt1_Spt.TheWorld.PersistentLevel.SkeletalMeshActor_7") birds = o;
+        if (o->path() == "Edge_Pt1_Spt.TheWorld.PersistentLevel.Trigger_12") trigger = o;
+    }
+    if (!birds || !trigger) throw std::runtime_error("no pigeons");
+    struct { int frame; float her_y, x, y; bool hidden; } const pc[] = {
+        {1084, -6483.5f, 26308.f, -5672.f, false},   {1090, -6348.6f, 26307.f, -5670.6f, false},  {1096, -6212.3f, 26291.9f, -5650.6f, false},
+        {1102, -6074.8f, 26260.3f, -5608.4f, false}, {1132, 0, 25908.2f, -5138.9f, false},  {1180, 0, 25061.f, -4009.4f, false},
+        {1228, 0, 24580.2f, -3368.3f, false},        {1234, 0, 24580.f, -3368.f, true},
+    };
+    int began = -1, ended = -1;
+    for (const auto& at : pc) {
+        while (game.now < at.frame + 1) {  // the recording counts from 0
+            game.ticks(1);
+            const auto list = apt::property(game.pawn(), "Touching");
+            bool touches = false;
+            for (int k = 0; k < list.array().num; ++k) touches |= list.element(k).object() == trigger;
+            if (touches && began < 0) began = game.now;
+            if (!touches && began >= 0 && ended < 0) ended = game.now;
+        }
+        const auto her = w.get_vec(game.pawn(), "Location"), place = w.get_vec(birds, "Location");
+        std::printf("    frame %d: she %.1f, the pigeons %.1f %.1f%s\n", at.frame, double(her.y), double(place.x), double(place.y), w.get_bool(birds, "bHidden") ? ", hidden" : "");
+        if (at.her_y != 0) CHECK_NEAR(her.y, at.her_y, .2f);
+        CHECK_NEAR(place.x, at.x, .2f);
+        CHECK_NEAR(place.y, at.y, .2f);
+        CHECK_EQ(w.get_bool(birds, "bHidden"), at.hidden);
+    }
+    std::printf("    touched at %d, left at %d\n", began, ended);
+    CHECK(began > 0 && ended > began);
+}
+
 // The door takes its collision along. Its body falls beside its place, and she walks through the place where it stood and
 // is stopped where it lies. The level had kept the solid door at the old place: an invisible wall.
 TEST(me_flight_the_loose_door_of_the_office_leaves_no_wall_behind) {
