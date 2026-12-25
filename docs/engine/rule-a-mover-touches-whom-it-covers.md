@@ -35,13 +35,18 @@ Two faults, one behind the other:
 ## Proof
 All MEASURED on the host with the game data.
 
-`me_campaign_bars_of_the_tunnel_hurt_her` starts chapter 4 at `Train_Ride`, puts her on the roof of the train and lets her stand:
+`me_campaign_bars_of_the_tunnel_hurt_her` starts chapter 4 at `Train_Ride`, puts her on the roof of the train and lets her stand, with her back to the bars:
 
 | Program | Blows of 20 | Other damage |
 | --- | --- | --- |
 | this one | 6 | 0 |
 | without the touch of a mover (red) | 0 | 0 |
 | without the change of the mesh (this case stays green) | 3, all from bars that were placed as bars | 0 |
+
+Facing the way of the train, as in a recording of the PC, a blow throws her as there: 20 of health and move 35 in the tick of the hit, 252.0 units
+in 29 ticks, then move 1. The largest difference from the recording is 0.00 units. The first three blows come 238 and 95 ticks apart, on the PC
+239 and 95, so the same bars hit her. She starts further ahead on the car than in the recording: the third blow throws her off its end, on the
+PC the car goes on and she takes six.
 
 `me_worn_mesh_gives_its_collision` gives the 7 actors of `Subway_Train_Spt` and `Subway_Roof_Spt` each of their meshes, 22 changes. After each
 one 400 casts are compared with a level cooked with that mesh, bit for bit: 8,800 casts, 0 wrong. Without the change of the mesh 1,306 are wrong.
