@@ -81,7 +81,8 @@ uint64_t hash_of(const std::string& bytes, uint64_t hash = 14695981039346656037u
 }  // namespace
 
 // Every effect of the first two chapters, both programs from one reading: the same as two readings, and the same as the reader
-// that looked up every field by name, whose result the number below holds.
+// that looked up every field by name. The number below was its result until 25 December; what the PC reads beyond it since then is
+// named field by field in docs/engine/perf-particle-read-once.md.
 TEST(me_effects_of_the_first_chapters_read_once_are_the_same) {
     const char* root = std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
     if (!root) {
@@ -123,5 +124,5 @@ TEST(me_effects_of_the_first_chapters_read_once_are_the_same) {
     for (const auto& [path, hash] : effects) all = hash_of(path + std::to_string(hash), all);
     std::printf("    %zu effects, %016llx\n", effects.size(), static_cast<unsigned long long>(all));
     CHECK_EQ(other, 0);
-    CHECK_EQ(all, 0x657d225834651342ull);
+    CHECK_EQ(all, 0xe6d3144ad5a7939dull);
 }

@@ -35,6 +35,16 @@ chapters 0 and 1: one reading against two, and a number that the old reader gave
 swapped places, a parameter name with its capitals, the clock side given to the picture as it is. The unit case fails with the two of
 them that were tried in it. A whole Flight has the same state hash at all 8,102 ticks.
 
+The number of that case changed on 25 December, from 657d225834651342 to e6d3144ad5a7939d. Both readers were run on the same packages and
+compared field by field by a program: 423 of 575 effects are the same but for the places of three new names in two lists of names, and 152 differ:
+- 151 (25 effects by name, all `PX_`): the picture side of the levels with `ParticleModuleTypeDataPhysX` or `TypeDataMeshPhysX` was
+  empty. It has its modules now, is drawn as a sprite or a mesh, and 48 levels that said `bUseLocalSpace` are in the world. That is what
+  the recordings of the PC show: `particle_tape_modules_match_pc`, [the tables sheet](rule-particle-tables-of-the-package.md).
+- 1, `PS_FX_LevelFX_Steam_ThingRisingSteam_02`: its acceleration is a `DistributionVectorParticleParameter` of the package, named
+  `VentSmoke_HeliWindForce`. It was missing and is read now, on both sides, as the PC does (READ, 0x00de2460).
+No other field that the case holds differs: no table, no life, no birth. The case does not hold `Lod::fluid`, the range of a vector parameter, `no_part`,
+`locked` and `extremes`, which are newer than it.
+
 ## Gain
 Host, million instructions (MEASURED):
 
