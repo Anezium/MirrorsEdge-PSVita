@@ -3,7 +3,7 @@ title: A pushed corner of the stick reaches the script before anything shortens 
 kind: rule
 scope: game
 status: host-proven
-commits: []
+commits: [a2f2979a]
 files: [src/core/me_world.cpp, src/core/player.cpp, src/automation/me_route.h, tests/unit/test_me_sp01_vita.cpp, tests/unit/test_me_controls_30fps.cpp]
 games: [Mirror's Edge]
 ---
