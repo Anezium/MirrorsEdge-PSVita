@@ -691,6 +691,9 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
             for (const auto& waves = sounds->cold_waves(); cold < waves.size(); ++cold)
                 std::fprintf(stderr,"sound_cold frame=%d zone=%d held=%zu bytes=%zu wave=%s\n",frame,
                     game.active_zone_index(),sounds->mixer().stats().encoded_bytes,sounds->mixer().encoded_bytes(),waves[cold].c_str());
+            if (late_sounds)
+                for (const auto& late : sounds->take_late())  // the words of the console log
+                    std::fprintf(stderr,"sound_late frame=%d ms=%.1f start=%d wave=%s\n",frame,late.frames/48.,int(late.start),late.wave.c_str());
         }
         if (!ticked) {
             PlayerCameraPOV pov;

@@ -2569,8 +2569,8 @@ bool Session::awaits_levels() const {
 // UGameEngine::Tick 0x00ecde90 flushes the levels that script waits for between
 // two world ticks. The PC blocks there, so no game time passes: neither script
 // nor the player can tell how long it took. The console needs seconds. It gives
-// each frame one slice and leaves the world as it is. The menu and the sound
-// wait too, as they do on a pause.
+// each frame one slice and leaves the world as it is. The menu waits too. The
+// sounds play on, as on the PC.
 bool Session::hold_for_levels(float dt) {
     constexpr int limit = 60 * 30;  // about a minute, then play goes on without the levels
     auto& w = scene.world;
@@ -2618,7 +2618,8 @@ bool Session::hold_for_levels(float dt) {
         streaming->flush_step();
     }
     perf::RootZone<perf::RootAudio> audio;
-    audio_tick(dt, true);
+    if (respawn_levels_.empty() && !reload) audio_play_on(dt);
+    else audio_tick(dt, true);  // a restart keeps them still
     return true;
 }
 

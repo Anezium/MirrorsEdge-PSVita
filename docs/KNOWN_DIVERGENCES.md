@@ -54,7 +54,7 @@ something different from the original, with the reason and how it could be check
 | **PhysicsAsset ragdoll ground contact** | `DetectAABBHitGround` uses the selected body setups and host bone pose. Debug mode records both boxes | The host has no simulated ragdoll poses or debug box renderer | `w1_tv0023_detect_ground_uses_pose_bounds_and_preserves_outs` and `w1_tv0023_ragdoll_caller_traces_before_the_pose_query` |
 | Property layout | Our own offsets, 32-bit pointers on the Vita, 64-bit on the host | Engine C++ layout | Script never sees offsets; natives are ours |
 | Strings | 8-bit; UTF-16 characters above 0xFF become `?` | UTF-16 `FString` | Localized text (Japanese packs) will need wide strings |
-| `Rand`, `FRand`, `VRand`, `RotRand` | Deterministic LCG, seedable | CRT `rand()` | Values differ by design; distributions are uniform |
+| `Rand`, `FRand`, `VRand`, `RotRand` | Deterministic LCG, seedable. Mirror's Edge on the console seeds it from the clock at each start | CRT `rand()` | Values differ by design; distributions are uniform |
 | `appRound` | `floor(x + 0.5)` | SSE `cvtss2si(2x + 0.5) >> 1` on PC; Xenon form not read yet | Compare in the recompiled `Round` native |
 | Float/vector to string | `%.4f` and `%.2f,%.2f,%.2f` (build 10897 formats) | Not yet confirmed for 6759 | Trace `CST_FloatToString` on the Mac build |
 | None context skip | Skips the exact sub-expression by parsing it | Jumps by the compiler's stored skip | The stored skip differs from the sub-expression size in 421 of 22,174 contexts (1.9%) (`amr_inspect --tokens`), sometimes by hundreds of bytes; following it desynchronises the stream |

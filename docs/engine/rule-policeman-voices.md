@@ -52,6 +52,6 @@ calls `Speak`. That tick (0x012491C0) was missing.
   first: nobody asks for it. `ReportAdvancing` speaks only when the policeman sets off towards the player, and ours sets off
   to the side at that moment. The PC recordings hold no place of a policeman, so the choice of his way is not compared yet.
 - The take of each line is drawn once, when the level loads, on the PC too: `GetVariation` moves a copy of the counter. The
-  PC seeds its random numbers at each start of the program. The console does not, so it always has the same takes.
+  console draws other takes at each start of the program, [as the PC](rule-random-numbers-of-a-start.md).
 - The lines ask for a face animation named `voicedummy`. The animation set of this policeman has none.
 - `ME_ROUTE_VOICES=1` prints the lines of a run, `ME_ROUTE_BOOT_SEED` changes the takes (docs/FLIGHT_PLAYER.md).
