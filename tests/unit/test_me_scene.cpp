@@ -1083,7 +1083,7 @@ TEST(me_worn_materials_follow_kismet) {
         for (size_t i = 0; i < 4; ++i) out += tables.off(scene.draws[i]) ? '-' : char('0' + i);
         return out;
     };
-    CHECK_EQ(on(), std::string("01--"));  // before the first frame of the game too
+    CHECK(on() == "01--");  // before the first frame of the game too
     MeWornMaterials materials(scene);
     CHECK_EQ(materials.surfaces(), 1u);
     amr::MeMaterialParams params;
@@ -1091,19 +1091,19 @@ TEST(me_worn_materials_follow_kismet) {
         materials.capture(params, [&](size_t i, bool shown) { tables.turn(i, shown); });
         return on();
     };
-    CHECK_EQ(capture(), std::string("01--"));
+    CHECK(capture() == "01--");
     amr::Object lift, other;
     params.wear(&lift, where, "Lifts.Ad");
-    CHECK_EQ(capture(), std::string("0-2-"));
+    CHECK(capture() == "0-2-");
     params.wear(&lift, where, "None");
-    CHECK_EQ(capture(), std::string("0--3"));
+    CHECK(capture() == "0--3");
     params.wear(&lift, where, "Lifts.News");  // the one of the level, by its own name
-    CHECK_EQ(capture(), std::string("01--"));
+    CHECK(capture() == "01--");
     params.wear(&lift, where, "Lifts.Ad");
     params.remove(std::set<amr::Object*>{&other});
-    CHECK_EQ(capture(), std::string("0-2-"));
+    CHECK(capture() == "0-2-");
     params.remove(std::set<amr::Object*>{&lift});  // the level leaves and comes back
-    CHECK_EQ(capture(), std::string("01--"));
+    CHECK(capture() == "01--");
 
     // Kismet lights the parameter of the material, whoever wears it.
     MeMaterialStates states(scene);
