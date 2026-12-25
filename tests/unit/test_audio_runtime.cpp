@@ -9,6 +9,7 @@
 #include <cstring>
 #include <map>
 #include <random>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -526,6 +527,74 @@ TEST(audio_mixer_next_turn_of_a_loop_is_heard) {
         mixer.flush_output();
         CHECK(!mixer.playing(id));
     }
+}
+
+// 0x00b70200, 0x00b6b340. The loudest waves have the channels. The wave of a SoundNodeAmbient waits for one and comes back, any
+// other ends, also a loop, and bAlwaysPlay comes before every volume.
+TEST(audio_mixer_the_loudest_waves_have_the_channels) {
+    std::vector<int16_t> pcm[3];
+    for (int way : {0, 1, 2}) {  // in the tick itself, by commands, by commands on a thread
+        const uint32_t frames = 4800;
+        std::vector<uint8_t> enc;
+        ima_encode(tone(48000, frames, 1, 1000., 3000).data(), frames, 1, &enc);
+        AudioAsset asset = make_asset("P", "tone", 48000, 1, frames);
+        asset.loop_length = frames;
+        AudioMixer mixer;
+        const auto sink = [&](const int16_t* out, size_t n) { pcm[way].insert(pcm[way].end(), out, out + 2 * n); };
+        if (way) CHECK(mixer.configure_output(way == 2, sink));
+        else mixer.set_capture(true);
+        mixer.add_asset(asset, enc);
+        mixer.set_max_voices(128);
+        mixer.set_channels(32);
+        std::set<uint32_t> dropped, over;
+        mixer.set_event_sink([&](const AudioMixer::Event& e) {
+            if (e.kind != AudioMixer::Event::Kind::Finish) return;
+            if (e.leaf >= 0) CHECK(e.dropped);
+            (e.leaf >= 0 ? dropped : over).insert(e.instance);
+        });
+        // Rising volumes. Even ones wait, odd ones do not. The first always plays, the ninth is a loop that draws again.
+        std::vector<uint32_t> ids;
+        const auto play = [&](float volume, bool waits, bool always, bool draws) {
+            AudioPlan plan;
+            plan.pc_audio = true;
+            plan.always = always;
+            AudioLeaf leaf{asset.key()};
+            leaf.spatial = leaf.attenuate = false;
+            leaf.volume = volume;
+            leaf.waits = waits;
+            leaf.loop_count = draws ? 1 : 0;
+            plan.leaves.push_back(leaf);
+            if (draws) plan.rounds.push_back({0, leaf});
+            ids.push_back(mixer.play(plan, "cue", "Default", nullptr, 1.f, 1.f));
+        };
+        const auto run = [&](int ticks) { for (int i = 0; i < ticks; ++i) mixer.tick(1.f / 60.f); };
+        for (int i = 0; i < 32; ++i) play(.01f * float(i + 1), i % 2 == 0 && i != 8, i == 0, i == 8);
+        run(2);
+        CHECK(dropped.empty());
+        CHECK_EQ(mixer.without_channel(), 0);
+        for (int i = 0; i < 8; ++i) play(.9f, true, false, false);
+        run(2);
+        CHECK((dropped == std::set<uint32_t>{ids[1], ids[3], ids[5], ids[7], ids[8]}));
+        CHECK_EQ(mixer.without_channel(), 3);
+        CHECK(mixer.playing(ids[8]));  // until its owner says that the loop is over
+        mixer.end_rounds(ids[8]);
+        for (int i = 0; i < 8; ++i) CHECK_EQ(mixer.playing(ids[size_t(i)]), i % 2 == 0);
+        CHECK(mixer.playing(ids[0]));
+        CHECK(over.count(ids[1]) && !over.count(ids[2]));
+        run(30);
+        CHECK(over.count(ids[8]));
+        for (int i : {2, 4, 6}) CHECK(mixer.playing(ids[size_t(i)]));
+        for (size_t i = 32; i < 40; ++i) mixer.stop(ids[i]);
+        run(2);
+        CHECK_EQ(mixer.without_channel(), 0);
+        for (int i : {2, 4, 6}) CHECK(mixer.playing(ids[size_t(i)]));
+        run(10);
+        mixer.flush_output();
+        if (!way) pcm[0] = mixer.captured();
+    }
+    CHECK(rms_of(pcm[0], 4000, 20000) > 100);
+    CHECK(pcm[0] == pcm[1]);
+    CHECK(pcm[0] == pcm[2]);
 }
 
 TEST(audio_mixer_ima_block_boundary_interpolates_next_predictor) {
