@@ -196,7 +196,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 350)
+## Behaviour of the original engine (`rule`, 353)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -248,6 +248,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A volume is tested against the box of the pawn, along every axis](rule-volume-overlap-box-against-hull.md) | engine | host-proven | On the last roofs of Jacknife the player stumbled and lost health on barbed wire 460 units away from her. |
 | [A widget takes its font, colours and images from the skin as on the PC](rule-interface-styles.md) | engine | host-proven | Every widget of the real menus names a style of the skin and looks different in each of its states. |
 | [Advance streamed levels after sequence visits](rule-stream-visits.md) | engine | proposed | A group of levels can disappear before the next sequence visit, making a successor run too early. |
+| [An action on a list acts on every object of the list](rule-kismet-object-list.md) | engine | host-proven | A level can link one Kismet variable that holds many objects, `SeqVar_ObjectList`. |
 | [An action that runs reads its linked variables again in each step](rule-linked-variables-in-each-step.md) | engine | host-proven | Two things that a player sees. |
 | [An actor is fitted in the world at its spawn point](rule-spawn-in-free-space.md) | engine | host-proven | The officers of Flight E7 had their feet in the ground until their first jump: centre at z 1348.2, 1389.0 on the PC. |
 | [An animation group keeps the clip that fires its marks, and chooses the clip it follows on each tick](rule-animation-group-leaders.md) | engine | host-proven | Clips of one group (`AnimGroups` of the tree) play in step: one of them leads the time, one may fire its marks (steps, sounds). |
@@ -476,6 +477,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Hits on fixed objects take effect later, and a guard's gun turns red before a disarm](rule-weapon-tick.md) | game | host-proven | A bullet on a wall left no dust and no sound. |
 | [How far a guard fights and the times of his bursts come from the weapon in his hand](rule-guard-weapon-ranges.md) | game | host-proven | A guard judged before he held his weapon kept the burst times of his class until his range changed. |
 | [LineOfSightTo looks at the middle, the head and two corners of a body](rule-controller-line-of-sight.md) | game | host-proven | The pilot of a helicopter saw the player later than on the PC when she was partly hidden. |
+| [No guard plans a way over a mantle link](rule-no-guard-takes-a-mantle-link.md) | game | host-proven | Chapter 3 has a `MantleReachSpec` on its roof (`Cranes_Roof_Spt`), a link over a cover. |
 | [On a bar, a beam, a ledge walk and a cable she moves by the numbers of the PC](rule-bar-beam-and-cable-against-the-pc.md) | game | host-proven | The bench read the rest of Faith's moves whole. |
 | [On a ladder and on a ledge she moves by the numbers of the PC](rule-ladder-and-ledge-against-the-pc.md) | game | host-proven | The PC function bench put the ticks of Faith's moves beside those of the PC program. |
 | [Policemen aim with their chest and arms](rule-policeman-chest-aim.md) | game | host-proven | A policeman held his rifle level, wherever the player was. |
@@ -514,6 +516,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The gun of a guard is drawn red while she can take it](rule-weapon-red-is-drawn.md) | game | host-proven | On the PC the gun of a policeman turns red during the part of his blow in which Faith can take it. |
 | [The hands take the pose of the weapon in the clips made for all weapons](rule-weapon-pose.md) | game | host-proven | The hands did not close on a shotgun or a machine gun; repaired from the machine code, not compared with a PC recording. |
 | [The hips of a policeman stay over his legs](rule-policeman-hips.md) | game | host-proven | When a policeman starts or stops, his body already looks at the player while his legs still turn. |
+| [The machine gunner goes to a post to hold and suppress](rule-gunner-finds-his-post.md) | game | host-proven | The policeman with the machine gun (`TdAI_Support`, chapters 5, 7, 8 and 9) has posts placed for him, `TdSuppressionSpot`: 39 in chapters 4 to 9. |
 | [The man who shoots from the helicopter of the last chapter](rule-the-man-in-the-helicopter.md) | game | host-proven | Scraper_Heli_Spt has a man who shoots at Faith from a helicopter (template AITemplate_HeliSniper, pawn TdBotPawnNoPhysics). |
 | [The node a wall of riot shields walks to is the one beside the player whose links are wide enough](rule-shield-wall-node.md) | game | host-proven | A fight with riot policemen (chapters 4 and 5) stopped the tick of the AI manager with a script error. |
 | [The node of a place is one from which a policeman can walk](rule-guard-node-on-foot.md) | game | host-proven | A path search begins and ends at the node near a place. |

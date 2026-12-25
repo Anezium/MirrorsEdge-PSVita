@@ -461,6 +461,7 @@ private:
     // The events linked to an op's EventLinks (SeqAct_AttachToEvent).
     std::vector<Object*> event_link_events(Object* op);
     Object* var_object(Object* var);
+    void append_objects(Object* var, std::vector<Object*>& out, bool retain_null = false);
     bool var_bool(Object* var, bool* ok);
     bool set_var_bool(Object* var, bool value);
     int32_t var_int(Object* var, bool* ok);
@@ -508,6 +509,7 @@ private:
     Class* seq_var_class_ = nullptr;
     Class* seq_var_object_class_ = nullptr;
     Class* seq_var_external_class_ = nullptr;
+    Class* seq_var_list_class_ = nullptr;
     Class* seq_action_class_ = nullptr;
     Class* ui_action_class_ = nullptr;
     Class* latent_class_ = nullptr;
