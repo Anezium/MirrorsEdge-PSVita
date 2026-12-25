@@ -197,7 +197,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 366)
+## Behaviour of the original engine (`rule`, 368)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -214,6 +214,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A cylinder that nobody carries is round for a sweep](rule-upright-cylinder-check.md) | engine | host-proven | A box or a line that passed the corner of a cylinder was stopped by the square around it. |
 | [A destroyed actor is freed at the next collection](rule-collect-destroyed-actors.md) | engine | host-proven | A story played from its start to the Avenue lift stopped with `std::bad_alloc`. |
 | [A font of the menus is read from a package that is still open](rule-interface-pictures-of-open-packages.md) | engine | host-proven | In a chapter the texts of the pause had no letters: "short read" for every page of the fonts. |
+| [A Fresnel term of power zero is one from everywhere](rule-fresnel-of-power-zero.md) | engine | host-proven | The gold tower beside the footbridge of Flight was too dark, with half of its reflection. |
 | [A hard-attached pawn that blocks actors moves as any other rider](rule-hard-attached-pawn-swept.md) | engine | host-proven | After a film that attaches the player to a mover (`bHardAttach`), a walking player who later stood on another moving floor was no longer carried by it as the PC carries her. |
 | [A lamp that a scene switches, moves or fades lights the walls around it](rule-scene-lamps-on-walls.md) | engine | host-proven | 102 placed lamps of the campaign are switched, moved or faded by a scene or a script: flashes of explosions, torches of policemen, sparks, the lamps and the windows of a train, a turning warning light. |
 | [A level leaves without a script call](rule-level-leaves-without-script.md) | engine | host-proven | A level that left called `Destroyed`, `LostChild`, `Detach` and `BaseChange` for each of its placed actors. |
@@ -231,6 +232,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A point check tests one shape of a static mesh](rule-point-check-one-shape.md) | engine | host-proven | In the canals of Jacknife the player grabbed a ledge and hung 90 units too low. |
 | [A policeman's controller hears of a wall before he does](rule-controller-hears-of-walls.md) | engine | host-proven | - A policeman who walked into a wall (backing away from Faith, for example) kept pushing against it. |
 | [A ray that starts inside a volume or in solid BSP touches it at once](rule-ray-starts-in-solid.md) | engine | host-proven | In the vent of Flight, a jump at two walls left Faith hanging in the middle of the wall: z 12980.2 at x 3505.8 and 12995.7 at x 4097.3. |
+| [A reflection of the outdoors shows the sky cube of its own map](rule-sky-cube-of-the-map.md) | engine | host-proven | Glass, metal and far facades add the mean of a cube picture to their colour. |
 | [A running MoveToward answers to its number](rule-latent-action-numbers.md) | engine | host-proven | `Controller.InLatentExecution(503)` said false while the generic `MoveToward` moved the pawn, and `InLatentExecution(0)` said true, as if nothing ran. |
 | [A scene moves lights, fogs, materials and particles, as on the PC](rule-scene-component-material-tracks.md) | engine | host-proven | 151 tracks of the campaign did nothing. |
 | [A shot leaves its mark on the wall, for as long as on the PC](rule-bullet-marks.md) | engine | host-proven | Bullets left nothing on the walls. |
