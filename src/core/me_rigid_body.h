@@ -174,7 +174,7 @@ private:
     void list(Object* component, Entry& entry);
     Body* keep(Object* component, Entry&& entry);
     void report(World& world, Object* component, const Touch& touch);
-    void touch(Member& member);
+    void touch(Member& member, float h);
     void find_bars(Member& member, size_t first);
     void look(Member& member, float h);
     void look_ahead(Member& member, float h);

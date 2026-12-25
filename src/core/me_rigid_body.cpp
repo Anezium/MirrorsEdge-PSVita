@@ -61,24 +61,29 @@ bool invert(const float m[9], float out[9]) {
     }
     return true;
 }
-// A convex shape is read as the box around it. That is the shape itself when each corner is one of the box.
+// A convex shape is read as the box around it. That is close to the shape when it fills each corner of the box, as a box does,
+// or nearly, as a round pole does. A ramp does not.
 bool only_boxes(Object* setup) {
     const auto elements = apt::property(setup, "AggGeom").field("ConvexElems");
     for (int i = 0; i < elements.array().num; ++i) {
         const auto corners = elements.element(i).field("VertexData");
-        if (!corners.array().num) continue;
-        Vec3 low = corners.element(0).as<Vec3>(PropKind::Struct), high = low;
-        for (const bool check : {false, true})
-            for (int k = 0; k < corners.array().num; ++k) {
-                const auto p = corners.element(k).as<Vec3>(PropKind::Struct);
-                if (!check) {
-                    low = {std::min(low.x, p.x), std::min(low.y, p.y), std::min(low.z, p.z)};
-                    high = {std::max(high.x, p.x), std::max(high.y, p.y), std::max(high.z, p.z)};
-                    continue;
-                }
-                const auto inside = [](float v, float a, float b) { return std::min(v - a, b - v) > .5f + .05f * (b - a); };
-                if (inside(p.x, low.x, high.x) || inside(p.y, low.y, high.y) || inside(p.z, low.z, high.z)) return false;
-            }
+        std::vector<Vec3> points;
+        for (int k = 0; k < corners.array().num; ++k) points.push_back(corners.element(k).as<Vec3>(PropKind::Struct));
+        if (points.empty()) continue;
+        Vec3 low = points[0], high = low;
+        for (const Vec3 p : points) {
+            low = {std::min(low.x, p.x), std::min(low.y, p.y), std::min(low.z, p.z)};
+            high = {std::max(high.x, p.x), std::max(high.y, p.y), std::max(high.z, p.z)};
+        }
+        // How far a point stays from a side of the box: 0 on it, 1 on the other side. A thin box may be half a unit off.
+        const auto off = [](float v, float side, float other) { return std::max(0.f, std::fabs(v - side) - .5f) / std::max(1.f, std::fabs(other - side)); };
+        for (int c = 0; c < 8; ++c) {
+            float least = 3.f;
+            for (const Vec3 p : points)
+                least = std::min(least, off(p.x, c & 1 ? high.x : low.x, c & 1 ? low.x : high.x) + off(p.y, c & 2 ? high.y : low.y, c & 2 ? low.y : high.y) +
+                                            off(p.z, c & 4 ? high.z : low.z, c & 4 ? low.z : high.z));
+            if (least > .32f) return false;  // a circle in its square: .29
+        }
     }
     return true;
 }
@@ -475,6 +480,12 @@ bool MeRigidBodies::moves(World& w, const Object* actor) {
     return (prop && actor->is_a(prop)) || (asset && actor->is_a(asset));
 }
 
+// An actor can stand away from the origin of its mesh: the mesh is moved by PrePivot before it is made larger and turned.
+static Vec3 pivot_of(World& w, Object* actor) {
+    const Vec3 p = w.get_vec(actor, "PrePivot"), s = w.get_vec(actor, "DrawScale3D");
+    return mul({p.x * s.x, p.y * s.y, p.z * s.z}, w.get_float(actor, "DrawScale") / kUnits);
+}
+
 MeRigidBodies::Body* MeRigidBodies::of(World& w, Object* component, Object* whole) {
     if (auto* body = find(component)) return body;
     if (!whole && !loose_old) {
@@ -495,6 +506,7 @@ MeRigidBodies::Body* MeRigidBodies::of(World& w, Object* component, Object* whol
         auto& body = entry.body;
         const Vec3 one = w.get_vec(actor, "DrawScale3D"), two = w.get_vec(component, "Scale3D");
         if (!setup || !body.read(setup, w.get_float(component, "Scale") * w.get_float(actor, "DrawScale"), {}, {}, {one.x * two.x, one.y * two.y, one.z * two.z})) return nullptr;
+        body.center = sub(body.center, pivot_of(w, actor));
         if (auto* material = w.get_object(component, "PhysMaterialOverride")) {
             body.friction = w.get_float(material, "Friction");
             body.restitution = w.get_float(material, "Restitution");
@@ -616,7 +628,7 @@ void MeRigidBodies::find_bars(Member& member, size_t first) {
 
 // What the corners and the edges of a prop run into: a ray from its middle to each point. A door in its frame touches walls
 // on several sides at once, which the two rays of a small body cannot see.
-void MeRigidBodies::touch(Member& member) {
+void MeRigidBodies::touch(Member& member, float h) {
     const auto& body = member.entry->body;
     auto& arms = member.arms;
     arms.clear();
@@ -681,13 +693,22 @@ void MeRigidBodies::touch(Member& member) {
         }
     for (const auto& wall : entry.walls)
         if (!wall.actor || member.filter(wall.actor)) member.planes.push_back({wall.at, wall.normal, &arms[wall.arm], wall.skin, wall.actor, wall.component});
+    // A thing that goes farther in one step than its points look must not have its middle behind a surface: from there no ray
+    // finds the way back. The middle stops at it, and in the next step the points that went in are pushed out.
+    if (length(body.velocity) * h < kAhead) return;
+    SweepHit hit{};
+    ++rays_;
+    const Vec3 from = mul(body.position, kUnits), way = mul(body.velocity, 1.5f * h);
+    if (!me_trace::body_ray(entry.actor, member.component, from, add(from, mul(way, kUnits)), hit, &member.filter)) return;
+    static const Vec3 middle{};
+    member.planes.push_back({mul(hit.location, 1.f / kUnits), dot(hit.normal, way) > 0 ? mul(hit.normal, -1) : hit.normal, &middle, kSkin, hit.actor, hit.component});
 }
 
 // The surfaces of the level that a body can meet in this step.
 void MeRigidBodies::look(Member& member, float h) {
     member.planes.clear();
     if (!member.collides) return;
-    if (member.entry->prop) touch(member);
+    if (member.entry->prop) touch(member, h);
     else look_ahead(member, h);
     // The surface of a mover pushes with the way that its place in this tick took.
     for (auto& p : member.planes)
@@ -775,6 +796,7 @@ MeRigidBodies::Entry* MeRigidBodies::mover(World& w, Object* actor) {
         const Vec3 one = w.get_vec(actor, "DrawScale3D"), two = w.get_vec(component, "Scale3D");
         if (!setup || !body.read(setup, w.get_float(component, "Scale") * w.get_float(actor, "DrawScale"), {}, {}, {one.x * two.x, one.y * two.y, one.z * two.z})) body.shapes.clear();
         entry.exact = setup && only_boxes(setup);
+        body.center = sub(body.center, pivot_of(w, actor));
         body.mass = 1e30f;
     }
     if (body.shapes.empty()) return nullptr;
@@ -953,6 +975,7 @@ void MeRigidBodies::meet(Member& one, Member& other, float h) {
                 // Both skins may overlap. What is deeper is pushed apart with a speed, and the two keep it.
                 p.target = std::max(p.target, kPushApart * (found[i].depth - 2.f * kSkin) / h);
                 pairs_.push_back(p);
+                if (getenv("DBGM") && b.mass > 1e20f) std::printf("      DBGC %u %s at %.1f %.1f %.1f normal %.2f %.2f %.2f depth %.2f target %.2f | pole %.1f %.1f %.1f x %.1f %.1f %.1f y %.1f %.1f %.1f z %.1f %.1f %.1f v %.2f\n", tick_, one.entry->actor->path().c_str() + 44, double(p.at.x*50),double(p.at.y*50),double(p.at.z*50),double(p.normal.x),double(p.normal.y),double(p.normal.z),double(found[i].depth*50),double(p.target*50),double(b.position.x*50),double(b.position.y*50),double(b.position.z*50),double(t.x.x*50),double(t.x.y*50),double(t.x.z*50),double(t.y.x*50),double(t.y.y*50),double(t.y.z*50),double(t.z.x*50),double(t.z.y*50),double(t.z.z*50),double(length(b.velocity)));
                 one.work.held = other.work.held = true;
             }
         }
