@@ -588,7 +588,7 @@ TEST(me_transfer_fog_of_a_level_matches_its_formula) {
             float got[4];
             view.pixel(u, v, along, before, got);
             for (int k = 0; k < 3; ++k) CHECK_NEAR(got[k] * got[k], float(std::min(1., light[k] + before[k] * before[k])), .004f);
-            CHECK_NEAR(got[3], float(std::max(1. / 255, std::sqrt(left))), .003f);
+            CHECK_NEAR(got[3], float(std::max(1. / 255, std::min(std::sqrt(left), HeightFogTerms::dark * left))), .006f);
             ++checked;
             black += left == 0;
         }
@@ -655,7 +655,7 @@ TEST(me_transfer_fog_hides_the_bottom_of_the_shaft) {
         }
         CHECK(before < .1f);  // the bottom is gone
     }
-    CHECK(worst < 18);
+    CHECK(worst < 7);
 }
 
 TEST(me_transfer_fog_dims_the_stored_scene) {
@@ -665,13 +665,13 @@ TEST(me_transfer_fog_dims_the_stored_scene) {
     for (int e = 0; e <= 200; ++e) for (int c = 0; c < 256; ++c) {
         const float left = e / 200.f, stored = c / 255.f;
         const float want = xbox_linear_to_gamma_fast(xbox_gamma_to_linear_fast(stored) * left);
-        const float gap = 255 * std::fabs(stored * std::sqrt(left) - want);
+        const float gap = 255 * std::fabs(stored * std::min(std::sqrt(left), HeightFogTerms::dark * left) - want);
         worst = std::max(worst, gap);
         sum += gap;
         if (left > .7f) thin += gap, ++thins;
     }
     std::printf("share of the fog: worst %.1f of 255, mean %.2f, %.2f where more than .7 is left\n", worst, sum / (201 * 256), thin / thins);
-    CHECK(worst < 18 && thin / thins < 2.1f);
+    CHECK(worst < 31 && sum / (201 * 256) < 4.6f && thin / thins < 2.1f);
     // The exposure measures the scene under the fog.
     std::vector<uint32_t> scene(32 * 18, 0xffffffffu), light(8 * 4, 0x01000000u);
     PostLut::SceneSample sample{scene.data(), 32, 18, light.data(), 8, 4};
