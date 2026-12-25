@@ -251,7 +251,7 @@ void voices(MeTitle& title, const std::string& root, MeHudLanguage language) {
 }
 
 // Steps: a button, a number of frames to wait, memory, camera, heap, made, bags, room:<bytes>, picture:<file.ppm>, list:<word of a class
-// name>, event:<game, pawn, player>:<name>, to:<widget>, which goes down until that one has the focus, playable, which goes to
+// name>, last, which gives this level the place of the last chapter, event:<game, pawn, player>:<name>, to:<widget>, which goes down until that one has the focus, playable, which goes to
 // where the pad rules, effects, which reads what the options have done to a chapter, or save, which reads where profile.sav goes on.
 int main(int argc, char** argv) try {
     if (argc < 5) {
@@ -393,6 +393,19 @@ int main(int argc, char** argv) try {
                 std::cout << "log lines\t" << menus.runtime().vm.log().size() << '\n';
                 continue;
             }
+            if (step == "last") {  // this level takes the place of the last chapter in the list of the game's maps
+                Object *here = nullptr, *there = nullptr;
+                for (auto* row : w.linker().objects()) {
+                    if (!row || !row->cls || names().str(row->cls->name) != "UIDataProvider_TdMaps") continue;
+                    const auto file = NameTable::lower(ui::get_text(row, "Filename"));
+                    if (file == "edge_p") here = row;
+                    if (file == "scraper_p") there = row;
+                }
+                if (!here || !there) throw std::runtime_error("no list of the maps");
+                ui::set_text(here, "Filename", "Scraper_p");
+                ui::set_text(there, "Filename", "Edge_p");
+                continue;
+            }
             if (step == "heap") {
                 heap();
                 continue;
@@ -463,16 +476,17 @@ int main(int argc, char** argv) try {
                 continue;
             }
             // op:SeqAct_TdTutorialCompleted: the first operation of this class gets its impulse.
-            // op:SeqAct_TdLevelCompleted:<map>:<checkpoint>: with another chapter to go to.
+            // op:SeqAct_TdLevelCompleted:<map>:<checkpoint>: with another chapter to go to; without a checkpoint for the title.
             if (step.rfind("op:", 0) == 0) {
                 const auto words = cut(step);
+                const std::string point = words.size() > 3 ? words[3] : "";
                 for (auto* op : w.linker().objects())
                     if (op && op->cls && names().str(op->cls->name) == words.at(1) && op->path().find("Default__") == std::string::npos) {
                         std::cout << "op\t" << op->path() << '\n';
-                        if (words.size() == 4) {  // the runner checks both against its table
-                            const_cast<campaign::ChapterSpec*>(campaign::chapter_for_map("Edge_p"))->completion = {words[2], words[3]};
+                        if (words.size() >= 3) {  // the runner checks both against its table
+                            const_cast<campaign::ChapterSpec*>(campaign::chapter_for_map("Edge_p"))->completion = {words[2], point};
                             ui::set_text(op, "NextLevelName", words[2]);
-                            ui::set_text(op, "NextCheckpointName", words[3]);
+                            ui::set_text(op, "NextCheckpointName", point);
                         }
                         w.kismet()->activate_input(op, 0);
                         break;
