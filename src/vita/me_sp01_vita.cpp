@@ -151,15 +151,14 @@ float cast_radius(Sp01NpcMeshKind kind) {
     }
 }
 
-// The rigs a pack always names. Any other cinematic mesh comes from cast.list.
+// The people of a scene that have a rig of their own in some packs. A pack without that rig, and any other
+// cinematic mesh, take the file of cast.list.
 bool cinematic_kind(const std::string& path, Sp01NpcMeshKind* kind) {
     if (path == "ch_celeste.sk_celeste") *kind = Sp01NpcMeshKind::Celeste;
     else if (path == "ch_tky_cop_patrol_female.sk_tky_cop_patrol_female" ||
              path == "ch_kate.sk_kate") *kind = Sp01NpcMeshKind::Kate;
-    else if (path.rfind("ch_faith_cinematic.", 0) == 0) *kind = Sp01NpcMeshKind::Faith;
     else if (path == "ch_tky_cop_patrol.sk_tky_cop_patrol") *kind = Sp01NpcMeshKind::PatrolCop;
     else if (path == "ch_tky_cop_swat.ch_tky_cop_swat") *kind = Sp01NpcMeshKind::Swat;
-    else if (path == "ch_tky_cop_swat.sk_tky_cop_swat_sniper") *kind = Sp01NpcMeshKind::Gunner;
     else if (path == "vh_helicopter_01.sk_vh_helicopter_01") *kind = Sp01NpcMeshKind::Helicopter;
     else if (path == "bag.sk_bag") *kind = Sp01NpcMeshKind::Bag;
     else if (path == "ch_pigeon.sk_pigeon") *kind = Sp01NpcMeshKind::Pigeon;
@@ -369,14 +368,7 @@ int Sp01VitaCharacters::bot_rig(const std::string& body, const std::string& head
         return rig(head.find("head_4") != std::string::npos ? Sp01NpcMeshKind::PatrolCopHead4 :
                    head.find("head_5") != std::string::npos ? Sp01NpcMeshKind::PatrolCopHead5 :
                                                               Sp01NpcMeshKind::PatrolCop);
-    if (body == "ch_tky_cop_swat.sk_tky_cop_swat_sniper" || body.find("cop_gunner") != std::string::npos)
-        return rig(Sp01NpcMeshKind::Gunner);
-    if (body.find("cop_assault") != std::string::npos) return rig(Sp01NpcMeshKind::Assault);
-    if (body == "ch_tky_cop_swat.ch_tky_cop_swat") {
-        // The retail Assault template uses the standard SWAT mesh.
-        const int assault = rig(Sp01NpcMeshKind::Assault);
-        return assault >= 0 ? assault : rig(Sp01NpcMeshKind::Swat);
-    }
+    if (body == "ch_tky_cop_swat.ch_tky_cop_swat") return rig(Sp01NpcMeshKind::Swat);
     if (body.find("helicopter") != std::string::npos) return rig(Sp01NpcMeshKind::Helicopter);
     return -1;
 }
@@ -425,7 +417,7 @@ RowClaim Sp01VitaCharacters::claim_row(World& w, Sp01LiveNpc& guard, bool holds)
     claim.distance_sq = guard.distance_sq = x*x + y*y + z*z;
     claim.holds = holds;
     claim.shown = !hidden_npc(w, guard.actor, guard.component);
-    claim.in_picture = claim.shown && claim.distance_sq <= kSp01NpcDrawSq && in_frustum(w, guard, at, claim.distance_sq, nullptr);
+    claim.in_picture = claim.shown && in_frustum(w, guard, at, claim.distance_sq, nullptr);
     return claim;
 }
 
@@ -557,10 +549,8 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
         }
         if (binding || path == "ch_celeste.sk_celeste") {
             Sp01NpcMeshKind kind = Sp01NpcMeshKind::Cast;
-            int slot = -1;
-            if (cinematic_kind(path, &kind)) {
-                slot = slot_for(kind);
-            } else {
+            int slot = cinematic_kind(path, &kind) ? slot_for(kind) : -1;
+            if (slot < 0) {
                 // Faith's own body plays through the first-person view.
                 if (me_first_person_rig(any_mesh)) continue;
                 if (listed) slot = listed->rig;
@@ -822,9 +812,6 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
         {Sp01NpcMeshKind::Bag, "bag.vsk", nullptr, false},
         {Sp01NpcMeshKind::Pigeon, "pigeon.vsk", nullptr, false},
         {Sp01NpcMeshKind::Kate, "kate.vsk", nullptr, false},
-        {Sp01NpcMeshKind::Faith, "faith-cinematic.vsk", nullptr, false},
-        {Sp01NpcMeshKind::Assault, "cop-assault.vsk", "cop-assault-stand.van", false},
-        {Sp01NpcMeshKind::Gunner, "cop-gunner.vsk", "cop-gunner-stand.van", false},
         {Sp01NpcMeshKind::HelicopterGunner, "cop-support.vsk", nullptr, false},
         {Sp01NpcMeshKind::PatrolCopRiot, "cop-patrol-riot.vsk", nullptr, false},
     };
@@ -989,7 +976,8 @@ bool Sp01VitaCharacters::load_cast(const std::string& dir, std::string& error) {
         const bool made = type == "factory";
         entry_actor.placed = type == "placed" || made;
         Sp01NpcMeshKind known;
-        if (!entry_actor.placed && cinematic_kind(NameTable::lower(mesh), &known)) {
+        if (!entry_actor.placed && cinematic_kind(NameTable::lower(mesh), &known) &&
+            std::any_of(npc_rigs_.begin(), npc_rigs_.end(), [&](const NpcRig& rig) { return rig.kind == known; })) {
             cast_[{level, std::atoi(id.c_str())}] = entry_actor;
             continue;
         }
@@ -1237,7 +1225,6 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
                     synchronized[i] = row.kind == Sp01NpcMeshKind::Celeste ||
                                       row.kind == Sp01NpcMeshKind::Helicopter ||
                                       row.kind == Sp01NpcMeshKind::Kate ||
-                                      row.kind == Sp01NpcMeshKind::Faith ||
                                       row.kind == Sp01NpcMeshKind::Bag;
                     p = mat4_point(frames[i], rig->local_pose().front().pos);
                 }
@@ -1249,8 +1236,7 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
         row.live_pose = !runtime.pose.empty() && (runtime.component_pose || row.matinee);
         row.fallback_pose = !runtime.pose.empty() && !row.live_pose;
         row.visible = row.mesh >= 0 && size_t(row.mesh) < npcs.size() && shown && in_view &&
-                      (!row.matinee || staged[i]) &&
-                      (row.kind == Sp01NpcMeshKind::Helicopter || row.distance_sq <= kSp01NpcDrawSq);
+                      (!row.matinee || staged[i]);
         if (!row.visible) runtime.needs_refresh = true;
         due[i] = row.visible && (runtime.needs_refresh || synchronized[i] || row.distance_sq <= kSp01NpcNearSq ||
                                  !runtime.skinned_serial || now >= runtime.next_capture);

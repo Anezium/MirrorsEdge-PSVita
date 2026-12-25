@@ -163,7 +163,7 @@ def placed(out):
     for table in sorted(out.rglob("characters/cast.list")):
         seen = set()
         for cells in (line.split("\t") for line in table.read_text(encoding="utf-8").splitlines()):
-            if len(cells) < 5 or cells[4] != "placed" or cells[2] in seen:
+            if len(cells) < 5 or cells[4] not in ("placed", "factory") or cells[2] in seen:
                 continue
             seen.add(cells[2])
             head = (table.parent / cells[2]).read_bytes()[:20] if filled(table.parent / cells[2]) else b""

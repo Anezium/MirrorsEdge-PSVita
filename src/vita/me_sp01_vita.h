@@ -28,7 +28,6 @@
 #include "vita/npc_cull.h"
 
 namespace amr::vita {
-inline constexpr float kSp01NpcDrawSq = 12000.f * 12000.f;
 
 struct FrameRecord;
 // The clock between the parts of Sp01VitaCharacters::capture. tools/me_auto_player counts instead.
@@ -127,9 +126,6 @@ enum class Sp01NpcMeshKind {
     Bag,
     Pigeon,
     Kate,
-    Faith,
-    Assault,
-    Gunner,
     HelicopterGunner,
     PatrolCopRiot,  // the officer with a shotgun
     Cast,  // a character known only from cast.list
