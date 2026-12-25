@@ -20,6 +20,9 @@ inline bool world_ticks_slow = std::getenv("ME_WORLD_TICKS_SLOW") != nullptr;
 // The same for the heads of the policemen and the strength of a bone control, and compare the names of the bones each time:
 // ME_HEAD_FOCUS_SLOW=1, head_focus_bind_slow.flag.
 inline bool head_focus_bind_slow = std::getenv("ME_HEAD_FOCUS_SLOW") != nullptr;
+// Look at every node of her two trees for the slots that a scene writes in:
+// ME_SCENE_SLOTS_SLOW=1, scene_slots_slow.flag.
+inline bool scene_slots_slow = std::getenv("ME_SCENE_SLOTS_SLOW") != nullptr;
 
 struct FieldWant {
     const char* name;

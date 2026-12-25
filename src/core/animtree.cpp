@@ -1173,6 +1173,8 @@ struct AnimTreeRuntime::Impl {
     const SkelMesh& reference_mesh() const { return (alternate_reference ? alternate_reference : mesh_entry)->mesh; }
     const BoneXform& reference(size_t index) const { return reference_mesh().bones[index].ref; }
     std::vector<Object*> nodes;
+    mutable std::vector<Object*> slot_nodes;
+    mutable bool slots_listed = false;
     std::vector<Object*> cooked_bound_nodes;
     bool cooked_component_owner = false;
     bool td_player = false;
@@ -1669,6 +1671,7 @@ Object* node_object(const AnimTreeRuntime::Impl* im, int index) {
 void resize_node_tables(AnimTreeRuntime::Impl* im) {
     PlanReader::settle_all();
     const size_t count = im->nodes.size();
+    im->slots_listed = false;
     im->node_indices.clear();
     im->node_indices.reserve(count * 2 + 1);
     for (size_t i = 0; i < count; ++i) im->node_indices.emplace(im->nodes[i], int(i));
@@ -1779,6 +1782,21 @@ AnimTreeRuntime::~AnimTreeRuntime() {
 Object* AnimTreeRuntime::component() const { return impl_->component; }
 Object* AnimTreeRuntime::owner() const { return impl_->owner; }
 const std::vector<Object*>& AnimTreeRuntime::nodes() const { return impl_->nodes; }
+const std::vector<Object*>& AnimTreeRuntime::slot_nodes() const {
+    auto& slots = impl_->slot_nodes;
+    const auto list = [&](std::vector<Object*>& out) {
+        out.clear();
+        for (Object* node : impl_->nodes)
+            if (apt::is_a(node, "AnimNodeSlot")) out.push_back(node);
+    };
+    if (!impl_->slots_listed) list(slots), impl_->slots_listed = true;
+#if ME_HOST_CHECKS
+    static const bool check = std::getenv("ME_CHECK_FIELD_ROWS") != nullptr;
+    std::vector<Object*> again;
+    if (check && (list(again), again != slots)) throw std::logic_error("other slots of an animation tree");
+#endif
+    return slots;
+}
 
 namespace {
 
