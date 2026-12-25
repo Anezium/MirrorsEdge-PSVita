@@ -19,8 +19,10 @@ that it shares with the other flags. So only the last flag of each word came thr
 A property is destroyed first only when it owns memory (`prop_requires_destroy`): strings, arrays and structs with them.
 
 ## Why it is safe
-The new object was zero before the copy, so a flag needs no clearing. It reaches every script that uses `new` with a template. In
-the scripts of the game these are `DecalManager.SpawnDecal` and `TdPickup.SetPickupMesh`. Changes the game, not played yet.
+The new object was zero before the copy, so a flag needs no clearing. Five calls in the scripts of the game use a template:
+`DecalManager.SpawnDecal`, `SetPickupMesh` of `TdPickup`, `DroppedPickup` and `PickupFactory`, and `DroppedPickup.SetPickupParticles`. No map has a
+`PickupFactory`. A dropped weapon gets back 14 flags, among them `bForceDiscardRootMotion`, which the pose reads, and
+`CastShadow`, `bAcceptsLights` and `bOwnerNoSeeWithShadow`. Changes the game, not played yet.
 
 ## Proof
 `me_weapon_visual_sp00_disarm_and_fire` reads the flags of the mark of a real shot. It was red before. There is no case
