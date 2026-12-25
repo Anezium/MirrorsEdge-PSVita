@@ -503,14 +503,15 @@ private:
     void set_actor_rot(Object* actor, const Rot3& r);
     Vec3 adjust_rail_move(Object* actor, Vec3 base, Rot3 rotation, float dt);
     struct MovedChild { Object* actor; Vec3 location; Rot3 rotation; };
-    bool move_based_actors(Object* base, Vec3 old_location, Rot3 old_rotation, bool push);
+    bool move_based_actors(Object* base, Vec3 old_location, Rot3 old_rotation, bool push, bool* alone = nullptr);
     bool move_children(Object* parent, Vec3 old_location, Rot3 old_rotation, bool push,
-                       std::vector<Object*>& visited, std::vector<MovedChild>& moved);
+                       std::vector<Object*>& visited, std::vector<MovedChild>& moved, bool asked = false);
     void place(Object* actor, const Vec3& location, const Rot3& rotation);
     void set_mover_velocity(Object* actor, const Vec3& from, const Vec3& to, float dt);
     Object* rigid_base(Object* actor);
     void save_relative_pose(Object* actor);
     void follow_base(const TrackInst& ti, Vec3& location, Rot3& rotation);
+    void check_speed(Object* target, const Vec3& old, float dt);
     void set_move_pose(Object* target, const Vec3* loc, const Rot3* rot, bool push, float dt);
 
     void note(const std::string& key, const std::string& text);

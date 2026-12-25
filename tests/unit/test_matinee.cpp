@@ -29,6 +29,7 @@
 #include "vita/me_sp01_vita.h"
 #include "vita/scene_file.h"
 #endif
+#include "core/mover_push.h"
 #include "core/movement.h"
 #include "core/natives_engine.h"
 #include "core/package.h"
@@ -878,6 +879,71 @@ TEST(matinee_me_a_mover_that_squeezes_a_pawn_asks_its_script) {
         CHECK(r.at(r.pawn).x <= 100.f && r.at(r.pawn).x > 97.f);
         CHECK(near(r.at(r.mover).x, stops ? 60.f : 80.f));
         CHECK(near(w.get_vec(r.mover, "Velocity").x, stops ? 0.f : 320.f));
+        CHECK(w.event_errors().empty());
+    }
+}
+
+// The short way for a mover that meets nobody and carries nobody gives what the long way gives, from each of the six
+// sides, with room behind the pawn and against a wall, with a script that stops the mover and one that lets it go on.
+TEST(matinee_me_a_mover_pushes_the_same_from_each_side) {
+    struct Switch { ~Switch() { mover_moves_slow = false; } } back;
+    int pushed = 0;
+    for (int side = 0; side < 6; ++side) for (const bool squeezed : {false, true}) for (const bool stops : {false, true}) {
+        std::vector<float> seen[2];
+        for (const bool slow : {true, false}) {
+            mover_moves_slow = slow;
+            const float to = side & 1 ? -1.f : 1.f, reach = side / 2 == 2 ? 90.f : 20.f;
+            const auto along = [&](float way) {
+                return Vec3{side / 2 == 0 ? to * way : 0.f, side / 2 == 1 ? to * way : 0.f, side / 2 == 2 ? to * way : 0.f};
+            };
+            const auto flat = [&](float thick) {
+                return Vec3{side / 2 == 0 ? thick : 100.f, side / 2 == 1 ? thick : 100.f, side / 2 == 2 ? thick : 100.f};
+            };
+            PushRoom r;
+            const Vec3 pawn_at = along(23.f + reach);
+            if (!r.open({0, 0, 0}, flat(20.f), along(squeezed ? 63.f + 2 * reach : 2000.f), flat(10.f), pawn_at)) return;
+            auto& w = *r.f.world;
+            w.set_bool(r.mover, "bStopOnEncroach", stops);
+            w.set_byte(r.pawn, "Physics", PHYS_Walking);
+            r.play(along(320.f));
+            for (int i = 0; i < 24; ++i) {
+                r.tick(1);
+                const Vec3 speed = w.get_vec(r.mover, "Velocity");
+                for (const Vec3& v : {r.at(r.mover), r.at(r.pawn), speed}) seen[slow].insert(seen[slow].end(), {v.x, v.y, v.z});
+                seen[slow].push_back(w.get_object(r.pawn, "Base") == r.mover);
+                seen[slow].push_back(w.get_bool(r.pawn, "bForceFloorCheck"));
+            }
+            const Vec3 end = r.at(r.pawn);
+            pushed += !slow && (end.x != pawn_at.x || end.y != pawn_at.y || end.z != pawn_at.z);
+            CHECK(w.event_errors().empty());
+        }
+        if (seen[0] != seen[1]) std::printf("    side %d squeezed %d stops %d: not the same\n", side, squeezed, stops);
+        CHECK(seen[0] == seen[1]);
+    }
+    CHECK_EQ(pushed, 24);
+}
+
+// A lamp of a lift that is only in its Attached list, without a Base, goes along both ways.
+TEST(matinee_me_a_mover_carries_who_is_only_in_its_attached_list) {
+    struct Switch { ~Switch() { mover_moves_slow = false; } } back;
+    for (const bool slow : {true, false}) {
+        mover_moves_slow = slow;
+        PushRoom r;
+        if (!r.open({0, 0, 0}, {100, 100, 10}, {0, 0, 3000}, {100, 100, 10}, {0, 3000, 0})) return;
+        auto& w = *r.f.world;
+        auto b = r.f.builder();
+        auto* lamp = b.make("Engine.InterpActor", nullptr, "Lamp");
+        CHECK(lamp);
+        if (!lamp) return;
+        w.adopt_streamed_level(nullptr, {lamp});
+        w.set_bool(lamp, "bHardAttach", true);
+        w.set_bool(lamp, "bBlockActors", false);
+        w.set_vec(lamp, "RelativeLocation", {0, 0, 50});
+        Builder::add_object(r.mover, "Attached", lamp);
+        r.play({0, 0, 320});
+        r.tick(10);
+        CHECK(near(r.at(r.mover).z, 100.f) && near(r.at(lamp).z, 150.f));
+        CHECK(!w.get_object(lamp, "Base"));
         CHECK(w.event_errors().empty());
     }
 }
