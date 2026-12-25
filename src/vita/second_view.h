@@ -149,6 +149,12 @@ struct SecondList {
     size_t wanted = 0;               // what the view asks for: above `room`, the rest is left out
     std::vector<SceneDraw> draws;    // first_index counts from `indices`, first_vertex from the vertices of the scene
     std::vector<float> centers;      // three for each draw
+    // For SceneLodStream::look, which runs once for each level in every picture: here they keep their memory.
+    struct Seen { uint32_t group, cluster; int level; };
+    struct Step { uint32_t node; unsigned planes; };
+    std::vector<uint8_t> gone;
+    std::vector<Seen> seen;
+    std::vector<Step> steps;
     void begin(uint16_t* at, size_t size) {
         indices = at, room = size, used = wanted = 0;
         draws.clear(), centers.clear();

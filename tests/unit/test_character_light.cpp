@@ -441,6 +441,12 @@ TEST(character_light_floor_takes_its_turn) {
     if (!mesh) return;
     write(mesh, "LightingChannels", ~0u);
     const auto settings = CharacterLights::settings(w, mesh);
+    // A component that is gone or half made has the settings of nobody.
+    Object empty;
+    for (Object* none : {static_cast<Object*>(nullptr), &empty}) {
+        const auto s = CharacterLights::settings(w, none);
+        CHECK(!s.environment && !(s.radius > 0));
+    }
     (void)lights.sum(w, nullptr, {}, settings, false);
     std::vector<const Object*> people;
     std::vector<Vec3> places;
@@ -819,4 +825,62 @@ TEST(character_light_reads_the_second_light_of_the_materials) {
     std::printf("    %zu materials, %zu with a second light\n", all, lit);
     CHECK_EQ(found, want.size());
     CHECK(lit >= 11 && all > 100);
+}
+
+TEST(character_light_floor_can_be_a_mover) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    const std::vector<std::string> maps{"Escape_Off_Spt", "Escape_Off_Art", "Escape_Off", "Escape_Off_LW"};
+    if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/" + maps.front() + ".upk")) {
+        amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN with %s", maps.front().c_str());
+        return;
+    }
+    struct Flat final : CollisionWorld {
+        float z = 0;
+        CollisionStats none{};
+        bool sweep_cylinder(const Vec3&, const Vec3&, float, float, SweepHit*, const Vec3*, const LineTraceQuery*) override { return false; }
+        bool line_trace(const Vec3& a, const Vec3& b, const Vec3&, SweepHit* hit, const Object*, float, bool, SweepContact, const LineTraceQuery*) override {
+            if (a.z < z || b.z > z) return false;
+            hit->time = (a.z - z)/(a.z - b.z), hit->normal = {0, 0, 1};
+            return true;
+        }
+        const CollisionStats& stats() const override { return none; }
+    } flat;
+    Level level(maps, data, plain);
+    auto& w = *level.world;
+    auto& lights = level.state.character_lights;
+    InTheWorld here(&flat);
+    Object *mesh = nullptr, *cylinder = nullptr, *lift = nullptr, *who = nullptr;
+    for (auto* o : level.rt.linker.objects()) {
+        if (!o || !o->props || !o->cls) continue;
+        if (!mesh && apt::is_a(o, "MeshComponent") && !w.get_object(o, "LightEnvironment")) mesh = o;
+        if (!cylinder && apt::is_a(o, "CylinderComponent")) cylinder = o;
+    }
+    for (auto* actor : w.actors()) {
+        if (!lift && apt::is_a(actor, "InterpActor")) lift = actor;
+        else if (!who && !apt::is_a(actor, "InterpActor")) who = actor;
+    }
+    CHECK(mesh && cylinder && lift && who);
+    if (!mesh || !cylinder || !lift || !who) return;
+    // The meshes are not loaded, so the lift gets a cylinder: its top is at z = 140.
+    w.set_object(lift, "CollisionComponent", cylinder);
+    w.set_vec(lift, "Location", {1000, 2000, 100});
+    w.set_bool(lift, "bCollideActors", true);
+    write(cylinder, "CollisionRadius", 50.f), write(cylinder, "CollisionHeight", 40.f);
+    for (const char* flag : {"CollideActors", "BlockActors", "BlockZeroExtent"}) w.set_bool(cylinder, flag, true);
+    double t = 1;
+    const auto floor_at = [&](float level_z) {
+        flat.z = level_z;
+        (void)lights.sample(w, who, mesh, {1000, 2000, 200}, t);
+        lights.ask_floor(who, {1010, 2000, 200}, 200);
+        for (int i = 0; i < 3; ++i) lights.tick(w, t += 1/60.);
+        const auto& floor = lights.known(who)->floor;
+        CHECK(floor.found && floor.plane[2] > .999f);
+        return floor.plane[3];
+    };
+    // A ray at an actor ends a thousandth of its length too early.
+    CHECK_NEAR(floor_at(60), 140.f, .3f);   // the lift stands on the level
+    CHECK_NEAR(floor_at(170), 170.f, .3f);  // and here below it
+    CHECK_NEAR(floor_at(-900), 140.f, .3f);  // no level in reach
+    w.set_vec(lift, "Location", {1000, 2000, 90});
+    CHECK_NEAR(floor_at(60), 130.f, .3f);
 }

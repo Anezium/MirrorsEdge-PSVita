@@ -361,10 +361,11 @@ void CharacterLights::scan(World& w) {
 CharacterLights::Settings CharacterLights::settings(World& w, Object* mesh) {
     Settings s;
     s.channels = Channels(mesh).mesh();
-    Object* e = mesh ? w.get_object(mesh, "LightEnvironment") : nullptr;
+    if (!mesh || !mesh->cls || !mesh->props) return s;
+    Object* e = w.get_object(mesh, "LightEnvironment");
     s.environment = e && w.get_bool(e, "bEnabled");
     // The bounds of the component where the game keeps them, else those of its body. The light makes no tree.
-    const auto* bounds = mesh ? apt::find_property(mesh->cls, "Bounds") : nullptr;
+    const auto* bounds = apt::find_property(mesh->cls, "Bounds");
     const auto* type = bounds ? prop_struct_type(bounds) : nullptr;
     if (const auto* radius = type ? type->find_prop(names().make("SphereRadius")) : nullptr)
         std::memcpy(&s.radius, mesh->props + bounds->offset + radius->offset, 4);

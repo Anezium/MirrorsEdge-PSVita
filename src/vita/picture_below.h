@@ -30,8 +30,9 @@ struct PictureBelow {
         return v;
     }
 
-    // The mean of the four pixels, as light.
+    // The mean of the four pixels, as light. Without an exposure they say nothing.
     static void read(const SmallPicture& p, float out[3]) {
+        if (!(p.exposure > 0)) return void(std::fill_n(out, 3, kGrey));
         for (int k = 0; k < 3; ++k) {
             float sum = 0;
             for (const unsigned y : {kNear, kFar}) for (const unsigned x : {kNear, kFar})

@@ -195,6 +195,20 @@ TEST(second_view_list_leaves_out_what_is_far_or_has_no_room) {
     small.begin(own.data(), 1500);
     stream.look(view, 0, small);
     CHECK(small.used <= 1500 && small.used && small.wanted == near.wanted);
+    // A list that has served other views gives what a new one gives, and takes no more memory.
+    const std::vector<uint16_t> few(own.begin(), own.begin() + std::ptrdiff_t(small.used));
+    const auto* memory = all.seen.data();
+    const auto room = all.seen.capacity();
+    all.begin(own.data(), 1500);
+    stream.look(view, 0, all);
+    CHECK(memory && all.seen.data() == memory && all.seen.capacity() == room);
+    CHECK(all.used == small.used && all.wanted == small.wanted && all.draws.size() == small.draws.size() && all.centers == small.centers);
+    CHECK(std::equal(few.begin(), few.end(), own.begin()));
+    small.begin(own.data(), own.size());
+    stream.look(PictureBelow::view(view.eye), 0, small);  // four lines, which do not use `gone`
+    small.begin(own.data(), 1500);
+    stream.look(view, 0, small);
+    CHECK(all.used == small.used && std::equal(few.begin(), few.end(), own.begin()));
 }
 
 TEST(second_view_pace) {
@@ -350,6 +364,12 @@ TEST(second_view_below_the_player_reads_four_lines) {
         below.colour(now, c);
         CHECK_NEAR(c[0], (20 + 40*share)/1023.f/2, 1e-6f);
         CHECK_NEAR(c[2], 60/1023.f/2, 1e-6f);
+    }
+    // A picture without an exposure is grey, not endless.
+    for (const float none : {0.f, -1.f, NAN}) {
+        picture.exposure = none;
+        PictureBelow::read(picture, c);
+        for (float x : c) CHECK_NEAR(x, .215861f, 1e-6f);
     }
     // The clock goes back with a game that is loaded.
     below.tick(3, there, picture, ask);

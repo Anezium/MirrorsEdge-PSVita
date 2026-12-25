@@ -504,7 +504,8 @@ void SceneLodStream::look(const SecondView& second, float bias, SecondList& out)
             all = all && reaches_[i].gone(view.position, second.zoom);
         return all;
     };
-    std::vector<uint8_t> gone(few ? 0 : gone_.size());
+    auto& gone = out.gone;
+    gone.assign(few ? 0 : gone_.size(), 0);
     if (!few) for (size_t i = 0; i < reaches_.size();) {
         const uint32_t draw = reaches_[i].draw;
         gone[draw] = all_gone(i);
@@ -516,10 +517,11 @@ void SceneLodStream::look(const SecondView& second, float bias, SecondList& out)
         return i < reaches_.size() && reaches_[i].draw == draw && all_gone(i);
     };
 
-    struct Seen { uint32_t group, cluster; int level; };
-    std::vector<Seen> seen;
-    struct Step { uint32_t node; unsigned planes; };
-    std::vector<Step> steps{{0, View::all_planes}};
+    using Seen = SecondList::Seen;
+    auto& seen = out.seen;
+    auto& steps = out.steps;
+    seen.clear();
+    steps.assign(1, {0, View::all_planes});
     while (!steps.empty()) {
         const auto step = steps.back();
         steps.pop_back();
