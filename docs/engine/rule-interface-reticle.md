@@ -25,4 +25,4 @@ Without the real menus the telemetry says -1 and the flag of the profile rules a
 MEASURED on the host, tools/me_settings_check.py: the three values, with and without a weapon.
 
 ## Limits and reuse
-The picture of the mark is still the one of the console.
+The pictures of the mark: rule-marks-of-the-middle.md.
