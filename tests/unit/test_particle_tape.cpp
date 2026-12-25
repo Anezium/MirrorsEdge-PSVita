@@ -20,6 +20,7 @@
 #include <map>
 #include <set>
 #include <sstream>
+#include <tuple>
 
 using namespace amr;
 using namespace amr::particles;
@@ -359,7 +360,9 @@ TEST(particle_tape_modules_match_pc) {
 }
 
 // How high the smoke of a vent rises, how large it gets and how fast it is, by tenth of its life: the particles of the PC
-// tapes against 60 s of our simulator with the same template, level of detail and pose.
+// tapes against 60 s of our simulator with the same template, level of detail and pose. The level of a PC effect changes while
+// its particles live, and each keeps the life that the level of its birth gave it. So only the particles whose birth is on the
+// tape count, under the level of that birth, and for the shape of the plume only while that level still runs.
 TEST(particle_plumes_rise_as_on_the_pc) {
     const char* files = std::getenv("ME_PARTICLE_TAPES");
     const char* folder = std::getenv("ME_PARTICLE_PACKAGES");
@@ -369,8 +372,9 @@ TEST(particle_plumes_rise_as_on_the_pc) {
     }
     struct Bin { double n = 0, height = 0, size = 0, speed = 0; };
     struct Plume { std::array<Bin,10> pc{}, own{}; std::set<std::pair<int,int>> seen; VisualPose pose; int slot = 0, lod = 0; std::string path;
-                   std::shared_ptr<const Program> program; double shortest = 1e9, longest = 0; };
+                   std::shared_ptr<const Program> program; double shortest = 1e9, longest = 0; size_t lives = 0; };
     std::map<std::string,Plume> all;
+    size_t known = 0, moved = 0, unknown = 0;
     const auto add = [](std::array<Bin,10>& bins, float t, float height, float size, float speed) {
         auto& b = bins[size_t(std::clamp(int(t*10),0,9))];
         ++b.n; b.height += height; b.size += size; b.speed += speed;
@@ -379,20 +383,30 @@ TEST(particle_plumes_rise_as_on_the_pc) {
     for (std::string file; std::getline(list,file,':');) {
         const Tape tape = read(file);
         std::map<std::string,Plume*> here;
+        const auto life_of = [](const Row& r) { return r.after.size() > 0x1c/4 ? r.after[0x1c/4] : 0; };
+        std::map<std::tuple<int,int,uint32_t>,int> born;  // effect, emitter, the bits of 1/life: the level
+        for (const auto& c : tape.calls)
+            if (c.birth && c.cls == "ParticleModuleLifetime")
+                for (const auto& r : c.rows) born[{c.effect,c.slot,life_of(r)}] = c.lod;
         for (const auto& c : tape.calls) {
-            if (c.birth || c.module.find("Smoke_VentSmoke_0") == std::string::npos) continue;
+            const bool birth = c.birth && c.cls == "ParticleModuleLifetime";
+            if ((c.birth && !birth) || c.module.find("Smoke_VentSmoke_0") == std::string::npos) continue;
             const std::string path = c.module.substr(0,c.module.rfind('.'));
-            const std::string key = path+" slot "+std::to_string(c.slot)+" level "+std::to_string(c.lod);
             // A pose that turns the plume away from the vertical, or a local plume, has another height.
             if (std::fabs(c.pose.axes[2].z-1) > 1e-3f || path.find("Local") != std::string::npos) continue;
-            auto& plume = all[key];
-            if (plume.path.empty()) plume.path = path, plume.slot = c.slot, plume.lod = c.lod, plume.pose = c.pose;
-            if (std::fabs(plume.pose.scale.x-c.pose.scale.x) > .01f) continue;
-            here[key] = &plume;
             for (const auto& r : c.rows) {
                 const float inverse = at(r.after,0x1c);
                 if (!(inverse > 0)) continue;
+                const auto from = born.find({c.effect,c.slot,life_of(r)});
+                if (from == born.end()) { ++unknown; continue; }
+                const std::string key = path+" slot "+std::to_string(c.slot)+" level "+std::to_string(from->second);
+                auto& plume = all[key];
+                if (plume.path.empty()) plume.path = path, plume.slot = c.slot, plume.lod = from->second, plume.pose = c.pose;
+                here[key] = &plume;
+                ++known, ++plume.lives;
                 plume.shortest = std::min(plume.shortest,1./inverse), plume.longest = std::max(plume.longest,1./inverse);
+                if (from->second != c.lod) { ++moved; continue; }
+                if (birth || std::fabs(plume.pose.scale.x-c.pose.scale.x) > .01f) continue;
                 add(plume.pc,at(r.after,0xc),at(r.after,0x18)-c.pose.origin.z,at(r.after,0x50),at(r.after,0x38));
             }
         }
@@ -414,9 +428,7 @@ TEST(particle_plumes_rise_as_on_the_pc) {
     for (auto& entry : all) {
         const std::string& key = entry.first;
         Plume& plume = entry.second;
-        double n = 0;
-        for (const auto& b : plume.pc) n += b.n;
-        if (n < 100 || !plume.program) continue;
+        if (!plume.program) continue;
         VisualSimulator sim;
         const auto command = [&](VisualAction action) {
             VisualCommand c;
@@ -433,7 +445,7 @@ TEST(particle_plumes_rise_as_on_the_pc) {
                 add(plume.own,p.relative,p.position.z-plume.pose.origin.z,p.size.x,p.velocity.z);
             }
         }
-        std::printf("    %s: %.0f samples, life %.2f to %.2f, ours %.2f to %.2f\n",key.c_str(),n,plume.shortest,plume.longest,shortest,longest);
+        std::printf("    %s: %zu samples, life %.2f to %.2f, ours %.2f to %.2f\n",key.c_str(),plume.lives,plume.shortest,plume.longest,shortest,longest);
         const std::pair<const char*,double Bin::*> rows[] = {{"height",&Bin::height},{"size",&Bin::size},{"speed",&Bin::speed}};
         for (const auto& [what,field] : rows) {
             std::printf("      %-6s",what);
@@ -442,11 +454,12 @@ TEST(particle_plumes_rise_as_on_the_pc) {
                 else std::printf("     -     ");
             std::printf("\n");
         }
-        // The first and the last value of a random life are rare: the PC sees a few dozen particles of each plume.
-        CHECK(plume.shortest > shortest*.95 && plume.longest < longest*1.05);
+        CHECK(longest > 0);  // the PC gives birth at this level, so ours does
+        CHECK(plume.shortest > shortest*.99 && plume.longest < longest*1.01);
         ++compared;
     }
-    CHECK(compared > 5);
+    std::printf("    %zu samples of particles whose birth is on a tape, %zu of them under another level now; %zu of others left out\n",known,moved,unknown);
+    CHECK(compared > 15 && known > 1500 && moved > 300);
 }
 
 // The PhysX fluid. From the speed at birth and the age, our rule gives the last step of each particle on the tape. The packages
