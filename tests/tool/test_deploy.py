@@ -1097,6 +1097,16 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.assertIsNotNone(card.disk_number(card.kernel(), f"\\\\.\\{letter}:"))
         self.assertIsNone(card.usb_device(card.kernel(), letter))
 
+    def test_a_drive_in_use_for_a_moment_is_asked_again(self):
+        for refusals, said in ((3, "USB device of the drive was not found"), (99, "a program still uses the drive")):
+            k = unittest.mock.Mock()
+            k.DeviceIoControl.side_effect = [0] * refusals + [1]
+            with unittest.mock.patch.multiple(card, kernel=lambda: k, opened=lambda *a: 1, usb_device=lambda *a: None), \
+                    unittest.mock.patch.object(card.time, "sleep"):
+                self.assertIn(said, card.eject("X"))
+            self.assertEqual(k.DeviceIoControl.call_count, min(refusals + 1, 30))
+            k.CloseHandle.assert_called_once()
+
     def play(self, folder, build, **fps):
         logs = self.root / folder
         logs.mkdir(exist_ok=True)
