@@ -169,7 +169,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 291)
+## Behaviour of the original engine (`rule`, 294)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -190,6 +190,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A move touches the volumes it crosses](rule-volumes-along-a-move.md) | engine | host-proven | In Jacknife the player lands on a girder that must turn under her. |
 | [A mover pushes who stands in its way](rule-a-mover-pushes-who-stands-in-its-way.md) | engine | host-proven | A door that opened went through her, and a lift door closed on her without a word. |
 | [A particle born in a cylinder keeps no speed along its axis, in every space](rule-particle-born-in-a-cylinder.md) | engine | host-proven | The dust of a landing flew up or down as well as outwards. |
+| [A pawn on a bone, or without collision, is in the volume of its base](rule-volume-of-a-pawn-on-a-bone.md) | engine | host-proven | The physics volume of a pawn decides its gravity and tells volumes and guards that somebody came or left (`TdBotPawn.PhysicsVolumeChange` keeps a guard moving). |
 | [A point check tests one shape of a static mesh](rule-point-check-one-shape.md) | engine | host-proven | In the canals of Jacknife the player grabbed a ledge and hung 90 units too low. |
 | [A policeman's controller hears of a wall before he does](rule-controller-hears-of-walls.md) | engine | host-proven | - A policeman who walked into a wall (backing away from Faith, for example) kept pushing against it. |
 | [A ray that starts inside a volume or in solid BSP touches it at once](rule-ray-starts-in-solid.md) | engine | host-proven | In the vent of Flight, a jump at two walls left Faith hanging in the middle of the wall: z 12980.2 at x 3505.8 and 12995.7 at x 4097.3. |
@@ -203,6 +204,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A struct that a package saves in part keeps the other members of its class](rule-inherited-struct-members.md) | engine | host-proven | Values of the class defaults were 0 after loading: particles had no random size, speed or rotation, the picture effect of the slow motion had no fades. |
 | [A text of the player's files reads as on the PC, in every language](rule-localised-texts.md) | engine | host-proven | The real menus name their texts by file, section and key. |
 | [A thrown grenade and a dropped weapon are moved by one rigid body](rule-grenade-and-dropped-weapon-body.md) | engine | host-proven | A grenade thrown by a policeman went off in his hand. |
+| [A touch tells the one who moves first, and the event of the level comes before the script](rule-touch-order.md) | engine | host-proven | Two actors that begin to touch each run a script (`Touch`) and may each fire an event of the level (`SeqEvent_Touch`). |
 | [A trace names the material of the thing that it met](rule-trace-names-the-material.md) | engine | host-proven | `Actor.Trace` gave a physical material only when the component had one of its own. |
 | [A trace that stands for a move skips the inner side of a hull](rule-blocking-trace-skips-back-faces.md) | engine | host-proven | Leaning on a parapet at 60 Hz, the player was thrown 17 units off it now and then. |
 | [A two-sided box trace crosses the hull edges with the box axes](rule-two-sided-box-trace-axes.md) | engine | host-proven | In the silo of Jacknife the player jumps at a hanging container and never catches its edge. |
@@ -424,6 +426,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The end of a guard's landing asks six natives, and his two side rays look from the far end](rule-what-a-landing-asks.md) | game | host-proven | When a guard lands from a jump, the script TdMove_BotLanding.StartMove asks how far his way goes on, and TdAIController.ShouldStopAfterMove whether he stops there. |
 | [The fades of the HUD are drawn in the final colour pass, and a respawn opens from white](rule-hud-fades-in-the-colour-pass.md) | game | host-proven | The PC opens a respawn, a chapter and many cuts from white. |
 | [The first checkpoint event, the focus track and the end of the tutorial follow the PC](rule-story-nodes-that-wait.md) | game | host-proven | Three nodes of the levels did less than on the PC: - `SeqEvt_TdCheckpointActivated` was not sent when a map starts. |
+| [The flash of a full slow time starts unseen](rule-slow-time-flash.md) | game | host-proven | When the slow time is full again, its flash (`TdHudEffect_ReactionTime`) was switched on one tick too early, with the strength of the last flash. |
 | [The four controller types of the options and the weapon zoom, on a pad with two shoulders](rule-controller-types.md) | game | host-proven | The option "controller type" changed nothing: the pad used a fixed table. |
 | [The functions of the pawn, compared with the PC program](rule-pawn-functions-against-the-pc.md) | game | host-proven | TdPawn and TdPlayerPawn have a native half on the PC. |
 | [The game knows what is under the crosshair, and guns get their aim help](rule-what-the-crosshair-sees.md) | game | host-proven | `TdHUD.TargetingActor`, `TargetingHitLocation`, `TargetingHitDistance` and `bCrosshairOnEnemy` were never written. |

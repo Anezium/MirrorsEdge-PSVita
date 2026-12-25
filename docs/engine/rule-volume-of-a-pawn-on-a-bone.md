@@ -23,7 +23,8 @@ neither the world nor actors, is in the volume of its base. Without a base it is
 All other pawns keep the same search: the highest priority wins, and the first of equal ones.
 
 ## Proof
-Bench cases `pawn_zone` and `pawn_zone_guard` (0x00c13c20 with 0x00c11cb0 inside): @RED2
+Bench cases `pawn_zone` and `pawn_zone_guard` (0x00c13c20 with 0x00c11cb0 inside): MEASURED,
+function bench, 4,000 inputs each: 1,196 differ before the change (1,085 of them in the range of the game), now none.
 
 ## Gain
 Host: a result equal to the PC. No time was measured.

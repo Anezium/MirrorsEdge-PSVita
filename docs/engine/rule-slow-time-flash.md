@@ -22,7 +22,8 @@ The flag is false after the call.
 Only this effect uses the function, and its tick sets the flag from the timers at each tick.
 
 ## Proof
-Bench case `activate_charged` (0x012613c0): @RED3
+Bench case `activate_charged` (0x012613c0): MEASURED, function bench: 400 of 400 inputs differ before the change,
+now none.
 
 ## Gain
 Host: a result equal to the PC. No time was measured.

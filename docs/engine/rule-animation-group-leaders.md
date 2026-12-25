@@ -30,6 +30,8 @@ Only the choice of the two leaders and the stored fields change. Each member sti
 Bench case `group_tick` (0x00cf17f0, with 0x00ceedb0 inside): 3,713 of 4,000 inputs differ on the code before, none after.
 A first version kept the leader of the time as well, from a reading of the code. The bench refused it: 472 inputs.
 135 of 248 branches of the PC code were reached.
+With 81bd1ddd on g15 (host, one seed): 48 of 48 unit cases of the policemen pass and the whole of Flight ends at tick
+16,517. The same rows are red without this branch. None of the ten main cases is red without this rule: only the bench is.
 
 ## Gain
 Host: a result equal to the PC. No time was measured.
