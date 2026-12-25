@@ -98,16 +98,23 @@ struct MePad {
         // With the menus of the PC, TdPlayerInput.PlayerInput gets both options and does this itself.
         if (profile && !me_real_menus) shape_look_stick(sample.rx, sample.ry, profile->look_sensitivity, profile->invert_y);
         const uint32_t buttons = input.gameplay(paused, was_paused);
-        if (buttons & me_key::l) sample.buttons |= MeL1;
-        if (buttons & me_key::r) sample.buttons |= MeL2;
-        if (buttons & me_key::right) sample.buttons |= MeR1;
-        if (buttons & me_key::left) sample.buttons |= MeR2;
-        if (buttons & me_key::cross) sample.buttons |= MeCross;
-        if (buttons & me_key::circle) sample.buttons |= MeCircle;
-        if (buttons & me_key::square) sample.buttons |= MeSquare;
-        if (buttons & me_key::triangle) sample.buttons |= MeTriangle;
-        if (buttons & me_key::up) sample.buttons |= MeUp;
+        sample.buttons = game_keys(buttons);
+        sample.again = game_keys(input.again);
         return sample;
+    }
+
+    static uint32_t game_keys(uint32_t buttons) {
+        uint32_t keys = 0;
+        if (buttons & me_key::l) keys |= MeL1;
+        if (buttons & me_key::r) keys |= MeL2;
+        if (buttons & me_key::right) keys |= MeR1;
+        if (buttons & me_key::left) keys |= MeR2;
+        if (buttons & me_key::cross) keys |= MeCross;
+        if (buttons & me_key::circle) keys |= MeCircle;
+        if (buttons & me_key::square) keys |= MeSquare;
+        if (buttons & me_key::triangle) keys |= MeTriangle;
+        if (buttons & me_key::up) keys |= MeUp;
+        return keys;
     }
 };
 

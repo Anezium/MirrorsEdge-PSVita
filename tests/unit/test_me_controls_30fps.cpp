@@ -260,7 +260,7 @@ TEST(me_controls_30fps_gameplay_edges) {
         pad.menu_consumed |= consumed;
         const auto buttons = pad.gameplay(menu, paused);
         paused = menu;
-        if (!menu) input.update(buttons, [&](const char* command) { events.emplace_back(command); });
+        if (!menu) input.update(buttons, [&](const char* command) { events.emplace_back(command); }, pad.again);
         return buttons;
     };
     frame({MeL2});
@@ -274,8 +274,10 @@ TEST(me_controls_30fps_gameplay_edges) {
     static_assert(chord == 82);
     frame({chord});
     frame({chord});
-    frame({0, chord});
-    frame({chord});
+    frame({0, chord});  // let go and pressed again: one tick gets both, as the PC does
+    CHECK_EQ(events.size(), size_t(9));
+    CHECK_EQ(frame({chord}), chord);
+    CHECK_EQ(events.size(), size_t(9));
     frame({0});
     CHECK(events == std::vector<std::string>({"Jump", "Crouch", "AttackPress",
           "StopJump", "StopCrouch", "AttackRelease", "Jump", "Crouch", "AttackPress",
