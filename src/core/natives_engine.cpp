@@ -3341,6 +3341,11 @@ void n_SetVectorParameterValue(Vm& vm, Frame& f, Object* self, uint8_t* r, const
     vm.get_struct(f, colour, sizeof colour);
     vm.finish(f);
     (void)r;
+    if (vm.me_state && self && self->package) {
+        float rgb[3];
+        std::memcpy(rgb, colour, sizeof rgb);
+        vm.me_state->material_params.set_colour(self->path(), names().str(parameter), rgb);
+    }
     if (store_parameter(vm, self, "VectorParameterValues", parameter, colour, sizeof colour)) return;
     log_once(vm, native,
              "the scene's materials are resolved once at load (material.cpp); runtime parameter "
@@ -3662,8 +3667,8 @@ void n_SetMaterial(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     (void)r;
     set_mesh_material(W(vm, f), self, index, material);
     log_once(vm, "Engine.MeshComponent.SetMaterial",
-             "the renderer builds its scene from the materials resolved at load (material.cpp); a "
-             "runtime swap stays in the Materials array and does not reach the rendered scene");
+             "a swap reaches the picture of Mirror's Edge where the cook knew it (vita/scene_worn.h); "
+             "elsewhere it stays in the Materials array");
 }
 
 // AimSwitch Activate.BeginState owns the event and the state change. This
@@ -7824,6 +7829,10 @@ void set_mesh_material(World& world, Object* component, int32_t slot, Object* ma
     static_cast<Object**>(overrides->data)[slot] = material;
     note_reference(component, material);
     world.set_bool(component, "bNeedsReattach", true);
+    // Skeletal meshes read the array when they draw. The picture of a level was made before.
+    if (auto* state = world.vm().me_state; state && component->package && component->is_a(world.linker().find_class("Engine.StaticMeshComponent")))
+        state->material_params.wear(component, component->package->name() + '|' + component->path() + '|' + std::to_string(slot),
+                                    material ? material->path() : "None");
 }
 
 float actor_gravity_z(World& world, Object* actor) {

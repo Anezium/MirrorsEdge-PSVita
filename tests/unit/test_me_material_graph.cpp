@@ -1115,6 +1115,42 @@ TEST(me_material_states_retail_lift_buttons) {
     CHECK_EQ(seen,2u);
 }
 
+// The box scanner of the factory blinks red or green over its own picture. The lamp of the last lift goes from blue to
+// orange, and gives nothing but that colour.
+TEST(me_material_states_retail_moving_colours) {
+    auto dir=std::getenv("ME_MATERIAL_PLAIN");
+    if (!dir) { amrtest::skip("needs ME_MATERIAL_PLAIN"); return; }
+    Linker lk;
+    load(lk,dir,{"Factory_Facto_Spt","Scraper_Roof-Mill_Spt"});
+    unsigned seen=0;
+    for (const auto& [obj,moved] : settable_colours(lk)) {
+        const auto path=obj->path();
+        const auto blend=resolve_material(lk,obj).blend;
+        Settings settings;
+        settings.keep_dark=true;
+        const auto base=Compiler(obj,settings).compile(blend);
+        for (const auto& [name,values] : moved) std::printf("%s %s: %zu colours, glow %d\n",path.c_str(),name.c_str(),values.size(),base.glow);
+        CHECK(base.complete());
+        if (path.find("BoxScan_01_Red")!=std::string::npos) {
+            ++seen;
+            CHECK(base.glow>=0);
+            const auto& values=moved.at("blinkcolour");
+            CHECK(values.count({6,0,0}) && values.count({0,0,0}) && values.count({0,3,0}) && values.count({0,6,0}));
+            const auto states=material_states(obj,blend,base,nullptr,false,8,{},&moved);
+            CHECK(states.size()+1>=values.size());
+            for (const auto& s : states) {
+                CHECK_EQ(s.look.scalars.size(),3u);
+                CHECK(s.look.scalars[0].name=="blinkcolour.r" && s.look.scalars[2].name=="blinkcolour.b");
+            }
+        } else if (path.find("ElevatorWithGlass_01_Light")!=std::string::npos) {
+            ++seen;
+            CHECK(base.glow<0 && base.color>=0);
+            CHECK_EQ(moved.at("lightcolour").size(),5u);
+        }
+    }
+    CHECK_EQ(seen,2u);
+}
+
 TEST(me_material_graph_retail_selected_permutations) {
     auto dir=std::getenv("ME_MATERIAL_PLAIN");
     if (!dir) return;

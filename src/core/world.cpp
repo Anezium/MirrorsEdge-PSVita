@@ -2623,6 +2623,7 @@ void World::prune_level_objects(const ObjectSet& removed) {
         me_unlink_navigation(*this, removed);
         vm_.me_state->runner_vision.remove(removed);
         vm_.me_state->scene_lamps.remove(removed);
+        vm_.me_state->material_params.remove(removed);
         if (removed.count(vm_.me_state->last_movement_trace_actor))
             vm_.me_state->last_movement_trace_actor = nullptr;
     }

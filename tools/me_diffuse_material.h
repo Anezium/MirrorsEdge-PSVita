@@ -249,6 +249,7 @@ struct Program {
     bool reflection = false, fresnel = false, masked = false, emitter = false;
     float clip = .5f;
     std::map<std::string,float> scalars;  // authored value of each scalar parameter, lower-case
+    std::map<std::string,Vec> colours;    // the same for each vector parameter
     bool runner = false;                  // reads the strength of Runner Vision
     bool fades = false;                   // reads the distance to the eye, taken from the settings
     bool timed = false;                   // reads the time, taken from the settings
@@ -404,6 +405,7 @@ inline int stream(int requested, int count) {
 // What a graph is compiled for. The default is the authored look.
 struct Settings {
     std::map<std::string,float> scalars;  // instead of the authored values, lower-case
+    std::map<std::string,Vec> colours;    // the same for the vector parameters
     float runner = 0;                     // strength of Runner Vision
     bool still = false;                   // a picture that slides over its mesh stands where it is at time 0
     float clock = 0;                      // or at this time, in seconds
@@ -705,9 +707,13 @@ struct Compiler {
             if (auto it = settings.scalars.find(key); it != settings.scalars.end()) value = it->second;
             return p.constant(value);
         }
-        if (type == "VectorParameter")
-            return p.emit({Op::Constant,0,0,0,
-                inputs.value(e,"VectorParameterValues","DefaultValue").as<Vec>(PropKind::Struct),4});
+        if (type == "VectorParameter") {
+            auto value = inputs.value(e,"VectorParameterValues","DefaultValue").as<Vec>(PropKind::Struct);
+            const auto key = NameTable::lower(names().str(property(e,"ParameterName").as<Name>(PropKind::Name)));
+            p.colours.emplace(key,value);
+            if (auto it = settings.colours.find(key); it != settings.colours.end()) value = it->second;
+            return p.emit({Op::Constant,0,0,0,value,4});
+        }
         if (type == "Constant") return p.constant(number(e,"R"));
         if (settings.depth && type == "PixelDepth") {
             p.fades = true;
