@@ -48,7 +48,33 @@ static std::optional<look::Rgb> one_colour(const Object* level) {
     return out;
 }
 
+// For ME_PARTICLE_GRAPH: what an emitter gives its particles over their life.
+static void print_life(const Object* system, const Object* level, const Object* required) {
+    const auto number = [&](const char* name) { return required ? apt::property(required,name).as<int>(PropKind::Int,1) : 1; };
+    std::printf("emitter of %s: %d x %d pictures, mode %d\n",system->path().c_str(),number("SubImages_Horizontal"),number("SubImages_Vertical"),
+                required ? int(apt::property(required,"InterpolationMethod").as<uint8_t>(PropKind::Byte)) : 0);
+    const auto modules = apt::property(level,"Modules");
+    for (int i = 0; i < modules.array().num; ++i) {
+        const Object* module = modules.element(i).object();
+        if (!module || !module->props || !apt::property(module,"bEnabled").flag() || apt::type_name(module).rfind("ParticleModuleColor",0) != 0) continue;
+        std::printf("  %s\n",apt::type_name(module).c_str());
+        for (const char* name : {"StartColor","StartAlpha","ColorOverLife","AlphaOverLife","ColorScaleOverLife","AlphaScaleOverLife"}) {
+            if (!apt::property(module,name).data) continue;
+            const auto value = particles::raw_distribution(module,name);
+            if (!value.valid()) continue;
+            std::printf("    %s%s:",name,value.draws() ? " (drawn, one of many)" : "");
+            particles::Random random;
+            for (const float t : {0.f,.1f,.25f,.5f,.75f,.9f,1.f}) {
+                const auto v = value.value(t,random,particles::Parameters{});
+                std::printf(" (%.3g %.3g %.3g)",double(v.x),double(v.y),double(v.z));
+            }
+            std::printf("\n");
+        }
+    }
+}
+
 int main(int argc, char** argv) {
+    const char* const one = std::getenv("ME_PARTICLE_GRAPH");  // a part of a path: only these materials, with their graphs
     int size = 256, tile = 64, most = 64;
     std::vector<std::string> folders, more;
     for (int i = 1; i < argc; ++i) {
@@ -153,6 +179,7 @@ int main(int argc, char** argv) {
                 auto& use = wanted.try_emplace(material->path(),Use{material,system->path()}).first->second;
                 use.all.insert(system->path());
                 use.sprites = true;
+                if (one && material->path().find(one) != std::string::npos) print_life(system,level,required);
                 colours(use);
                 const int pieces = apt::property(required,"SubImages_Horizontal").as<int>(PropKind::Int,1)*
                                    apt::property(required,"SubImages_Vertical").as<int>(PropKind::Int,1);
@@ -167,7 +194,6 @@ int main(int argc, char** argv) {
     size_t bytes = 0, drawn = 0;
     std::map<std::string,int> reasons;
     std::set<std::string> worn;  // the meshes of the materials that we draw
-    const char* one = std::getenv("ME_PARTICLE_GRAPH");  // a part of a path: only these materials, with their graphs
     for (const auto& row : wanted) {
         const std::string& path = row.first;
         if (one && path.find(one) == std::string::npos) continue;
