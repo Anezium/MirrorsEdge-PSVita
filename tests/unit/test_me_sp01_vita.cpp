@@ -3988,7 +3988,12 @@ void flight_at(Sp01VitaSession& session, const char* data, const char* stage, co
 
 // Replay the same camera from the ordinary loose sidecars. Verify the final
 // draw list after offset remapping and the exact GPU-visible index slices.
+// The draw distances come from their own file, under the same conditions as in the game (docs/engine/rule-scenery-has-a-draw-distance.md).
 void check_display_draws(const HostDisplay& display, const char* root) {
+    const std::string pack = std::getenv("ME_LEVEL_PACK");  // open() asked for it
+    vita::DrawReaches reaches;
+    if (!vita::draw_distance || !reaches.read(pack.substr(0, pack.rfind('.')) + ".reach") ||
+        reaches.sources.empty() || reaches.sources != display.resident.directory().sources) reaches = {};
     amr::CacheHash expected, observed;
     const auto& d = display.resident;
     size_t cursor = 0, budget = SceneLodStream::kFrameBytes;
@@ -4014,6 +4019,7 @@ void check_display_draws(const HostDisplay& display, const char* root) {
         SceneLodStream reference;
         std::vector<uint16_t> indices(scene.indices.size());
         CHECK(reference.reset(lod, scene.draws, &centers, display.options, indices.data(), 2*indices.size()));
+        if (const auto far = reaches.levels.find(l.name); far != reaches.levels.end()) CHECK(reference.set_reaches(far->second));
         reference.select(display.camera, 960, 960.f/544, 1.45f);
         budget -= std::min(budget, reference.upload(budget).bytes);
         CHECK(reference.selection() == chunk->stream.selection());
