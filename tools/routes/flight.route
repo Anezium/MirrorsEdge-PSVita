@@ -255,7 +255,7 @@ run 11195 46100 3677 65 4
 run 13680 46100 3677 80 7
 run 13895 46016 3677 50 4
 run 14793 46020 3677 40 4
-wait .3
+face 14737 46400 1  # a stick to the side and jump is a dodge, as on the PC: she turns to the railing first
 jump 14737 46400 3290 130 4
 run 14475 46555 3290 65 4
 run 14496 46857 3290 20 4
