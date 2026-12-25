@@ -56,5 +56,6 @@ format of the files is the same.
 - Cost: the sheets were blended before, with the same program, so the repair adds nothing there. Computed with rays in the
   shaft: 4 to 5 sheets of water on each pixel, over 55 to 71 % of the picture.
 - The scenes must be cooked again.
-- Open: far water, chapters 1 and 2: colour not compared with the PC. It is violet now, what the opaque material gives at time 0 (READ in
-  `materials.tsv`). Before, it was the pale first texture.
+- Colour of the far water, compared with pictures of the PC at the same places (MEASURED, one box each, red green blue):
+  chapter 1 PC 103 90 135, ours 99 90 151, before 238 239 245; chapter 2 PC 140 221 255, ours 117 205 255, before 41 42 41.
+- Open: the far water is flat, no waves and no reflection of the sun. In a second box of each view the PC is brighter for that reason.
