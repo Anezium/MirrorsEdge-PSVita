@@ -7950,7 +7950,7 @@ TEST(me_flight_shotgun_is_in_the_hands_of_the_officer) {
     ShotgunOfficers game(data, stage, "Elev_R1-St1", "Escape_St1_Spt", 14254);
     auto& w = *game.w;
     auto& cast = game.session.characters();
-    CHECK_EQ(ShotgunOfficers::weapons(game.session), 3u);
+    CHECK_EQ(ShotgunOfficers::weapons(game.session), 4u);  // the pistol, the rifle, the shotgun, the machine gun
     const AliceMesh* gun = nullptr;
     Object* bot = nullptr;
     for (int i = 0; i < 60 && !gun; ++i) {
