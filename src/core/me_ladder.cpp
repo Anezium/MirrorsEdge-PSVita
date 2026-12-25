@@ -127,32 +127,26 @@ namespace {
 // UTdMove_Climb::TickMove (0x0120abe0), up to the tick of the class above. A fast way down
 // accelerates under half gravity until the player eases off the stick or the next frame would
 // reach the bottom two steps. Otherwise the clip carries her, and without a clip she stands still.
-bool climbs_down_fast(World& w, Object* pawn, Object* move, float dt) {
+void climb_down_fast(World& w, Object* pawn, Object* move, float dt) {
     auto v = w.get_vec(pawn, "Velocity");
     if (!w.get_bool(pawn, "bClimbDownFast")) {
         if (!w.get_bool(move, "bIsPlayingAnimation")) {
             v.z = 0.f;
             w.set_vec(pawn, "Velocity", v);
         }
-        return false;
+        return;
     }
     v.z = float(me_pawn_gravity_wide(w, pawn) * dt * .5f + v.z);
     w.set_vec(pawn, "Velocity", v);
     if (w.get_byte(pawn, "MoveActionHint") == 4 && w.get_bool(pawn, "bMoveActionMax") &&
-        Rungs(w, w.get_object(move, "Ladder")).closest(v.z * dt + w.get_vec(pawn, "Location").z) >= 2) return true;
+        Rungs(w, w.get_object(move, "Ladder")).closest(v.z * dt + w.get_vec(pawn, "Location").z) >= 2) return;
     w.event(move, "StopClimbDownFast");
-    return false;
 }
 }  // namespace
 
-bool me_climb_flies(World& w, Object* pawn, Object* move, float dt) {
-    // Normal steps use SetPreciseLocation.
-    if (w.get_bool(pawn, "bClimbDownFast") && !w.is_live(w.get_object(move, "Ladder"))) { w.event(move, "LetGo"); return false; }
-    return climbs_down_fast(w, pawn, move, dt) && !w.get_bool(move, "bUsePreciseLocation");
-}
-
 void me_tick_climb(World& w, Object* pawn, Object* move, float dt) {
-    if (me_climb_flies(w, pawn, move, dt)) me_fly(w, pawn, dt);
+    if (w.get_bool(pawn, "bClimbDownFast") && !w.is_live(w.get_object(move, "Ladder"))) return void(w.event(move, "LetGo"));
+    climb_down_fast(w, pawn, move, dt);
 }
 
 bool MeLadders::transfer(MeWorld& session, Object* pawn, Object* move, uint8_t hint, Vec3 (&out)[3]) const {

@@ -13,6 +13,7 @@
 #include "core/me_runtime.h"
 #include "core/me_world.h"
 #include "core/particle_source.h"
+#include "core/ue_math.h"
 #include "test.h"
 #include "vita/me_characters.h"
 
@@ -420,7 +421,8 @@ void combat_from_checkpoint(CombatRun run, int hz = 30) {
         CHECK(w.get_bool(disarm, "bMoveEnemy") == move_partner);
         if (move_partner) {
             const auto location = w.get_vec(partner, "Location");
-            CHECK_NEAR(std::hypot(location.x-initial.x, location.y-initial.y), 3 * 300.f / 30.f * .995f, .01f);
+            // One tick toward the goal. Then his clip has root motion and its speed replaces the one of the goal (PC 0x012b3056).
+            CHECK_NEAR(std::hypot(location.x-initial.x, location.y-initial.y), 300.f / 30.f * .995f * .995f, .01f);
             CHECK_NEAR(location.z, initial.z, .01f);
             CHECK(w.get_bool(disarmed, "bUsePreciseLocation"));
             CHECK_EQ(w.get_byte(disarmed, "PreciseLocationInterpMode"), 1);
@@ -449,24 +451,16 @@ void combat_from_checkpoint(CombatRun run, int hz = 30) {
         }));
         Vec3 start_hand{};
         float travel = 0;
-        int elapsed = 0;
+        int elapsed = 0, first_yaw = 0, his_first_yaw = 0;
         while (elapsed < 150 && move() == 18) {
-            CHECK(!w.get_object(game.pawn, "Weapon"));
-            if (move_partner && (elapsed == 6 || elapsed == 7)) {
-                const auto p = w.get_vec(partner, "Location");
-                const auto goal = w.get_vec(disarmed, "PreciseLocation");
-                CHECK_NEAR(p.x, goal.x, .05f);
-                CHECK_NEAR(p.y, goal.y, .05f);
-                // PC consumes the reached bit before the callback. The bot
-                // cancels velocity without snapping the last fraction of a unit.
-                CHECK(w.get_bool(disarmed, "bUsePreciseLocation") == (elapsed == 6));
-                CHECK(!w.get_bool(disarmed, "bReachedPreciseLocation"));
-                if (elapsed == 7) {
-                    const auto velocity = w.get_vec(partner, "Velocity");
-                    CHECK_NEAR(velocity.x, 0.f, .001f);
-                    CHECK_NEAR(velocity.y, 0.f, .001f);
-                }
+            if (elapsed == hz / 2) {
+                first_yaw = w.get_rot(game.pawn, "Rotation").yaw;
+                his_first_yaw = w.get_rot(partner, "Rotation").yaw;
             }
+            CHECK(!w.get_object(game.pawn, "Weapon"));
+            // The clip carries him somewhere else, so the goal stays open.
+            if (move_partner && elapsed < 100 && w.get_byte(partner, "MovementState") == 36)
+                CHECK(w.get_bool(disarmed, "bUsePreciseLocation") && !w.get_bool(disarmed, "bReachedPreciseLocation"));
             if (elapsed == 15 || elapsed == 32) check_snatch_pose();
             if (elapsed >= 12 && elapsed < 60) {
                 Vec3 hand{};
@@ -481,16 +475,27 @@ void combat_from_checkpoint(CombatRun run, int hz = 30) {
         CHECK(travel > 10.f);
         CHECK(elapsed < 150 && w.get_byte(partner, "MovementState") != 36);
         auto* pistol = w.get_object(game.pawn, "Weapon");
+        if (move_partner) {
+            // At this wall he does not face her enough at the end. The exercise has failed and the game takes the pistol back.
+            CHECK(w.get_float(ai, "EnemyDot") < .7f);
+            CHECK(!w.is_live(pistol) && challenge() == 30);
+            CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+            return;
+        }
         if (!w.is_live(pistol)) throw std::runtime_error("missing pistol after SnatchBack");
+        // PC recording of 25 December 2026, 30 Hz, four runs: where the clip leaves him, forward and right of the way she
+        // looked before she turned with him, and how far the two have turned.
+        const auto him = w.get_vec(partner, "Location"), her = w.get_vec(game.pawn, "Location");
+        const float fx = UeMath::get().cos_u(first_yaw), fy = UeMath::get().sin_u(first_yaw);
+        CHECK_NEAR((him.x-her.x) * fx + (him.y-her.y) * fy, 79.94f, .1f);
+        CHECK_NEAR((him.y-her.y) * fx - (him.x-her.x) * fy, 41.15f, .1f);
+        CHECK(std::abs(int16_t(w.get_rot(game.pawn, "Rotation").yaw - first_yaw) - 4959) <= 11);
+        CHECK(std::abs(int16_t(w.get_rot(partner, "Rotation").yaw - his_first_yaw) + 32603) <= 11);
         CHECK(!w.get_object(partner, "Weapon"));
         step(150 - elapsed);
         CHECK(challenge() == 30 && !locked() && move() == 1);
         CHECK(w.get_float(ai, "EnemyDot") > .7f);
         CHECK(w.get_object(game.pawn, "Weapon") == pistol);
-        if (move_partner) {
-            CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
-            return;
-        }
         // Invoke the cooked signature against the live sparring partner.
         // Misses preserve both out parameters, pitch assistance only writes distance.
         const auto center = w.get_vec(partner, "Location");
@@ -538,7 +543,9 @@ void combat_from_checkpoint(CombatRun run, int hz = 30) {
         // Verify the obstruction itself as well as the result. A pitch
         // fallback tests the centre first, a direct hit tests the eyes first.
         const Vec3 eyes{center.x, center.y, center.z + w.get_float(partner, "BaseEyeHeight")};
-        const Vec3 low_cover{1000,0,-25}, high_cover{-60,3200,100};
+        const Vec3 low_cover{1000,0,-25};
+        // A place of the level behind a high cover, wherever he stands.
+        const Vec3 high_cover{center.x - 834.9f, center.y + 4633.f, center.z - 4988.1f};
         CHECK(session.collision.trace(origin(low_cover), center).hit);
         CHECK(!session.collision.trace(origin(low_cover), eyes).hit);
         pick(low_cover, {.9f,0,.43589f}, 1200, partner, .95f, std::hypot(low_cover.x, low_cover.z));
@@ -655,8 +662,10 @@ void combat_from_checkpoint(CombatRun run, int hz = 30) {
                     hz, exit_ticks, closest, exit_distance, exit_turn);
         CHECK(exit_ticks > 11 * hz);
         CHECK(closest > 150.f);
+        // PC recording of 25 December 2026, 30 Hz: the same clip turns him by 15,780 and takes him 383.81 units in 359 ticks.
+        CHECK(std::abs(exit_turn + 15780) <= 2);
+        if (hz == 30) CHECK_NEAR(exit_distance, 383.81f, .3f);
         CHECK(exit_distance > 350.f);
-        CHECK(exit_turn < -15000 && exit_turn > -16000);
         CHECK(w.get_bool(partner, "bHidden") && w.get_byte(partner, "MovementState") == 1);
         CHECK(!locked());
         const auto& events = w.kismet()->trace_lines();

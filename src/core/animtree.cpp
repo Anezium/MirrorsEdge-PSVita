@@ -8,7 +8,6 @@
 #include "audio_runtime.h"
 #include "me_body.h"
 #include "me_matinee.h"
-#include "me_training.h"
 #include "me_ragdoll.h"
 #include "me_world.h"
 #include "npc_notifies.h"
@@ -1173,7 +1172,6 @@ struct AnimTreeRuntime::Impl {
     std::vector<Object*> cooked_bound_nodes;
     bool cooked_component_owner = false;
     bool td_player = false;
-    bool td_training = false;
     bool td_bot = false;
     bool new_poses = true;  // see old_poses
     std::unique_ptr<MeRagdoll> ragdoll;
@@ -1181,7 +1179,7 @@ struct AnimTreeRuntime::Impl {
     std::vector<Push> pushes;           // of this tick
     bool bodies_held = true;            // the bodies that are not in the list
     std::vector<Name> bodies_apart;     // the list: the opposite
-    bool td_pawn_slots() const { return td_player || td_training || td_bot; }
+    bool td_pawn_slots() const { return td_player || td_bot; }
     bool pose_pending = false;
     // The waiting pose and the local transforms it has given so far.
     PosePlan plan;
@@ -1197,7 +1195,6 @@ struct AnimTreeRuntime::Impl {
     Vec3 ball_centre{};
     float ball_reach = 0.f;
     bool convex_masks = true;
-    Object* training_root = nullptr;
     int playback_yaw = 0;
     struct {
         float right = 0.f, ahead = 1.f;
@@ -2045,7 +2042,7 @@ void bind_turn_controls(AnimTreeRuntime::Impl* im) {
     im->grip_node = -1;
     auto* noise = im->world->linker().find_class("TdGame.TdSkelControlRandom");
     auto* spring = im->world->linker().find_class("TdGame.TdSkelControlLazySpring");
-    if ((!im->td_player && !im->td_bot && !im->td_training) || !noise || !spring) return;
+    if ((!im->td_player && !im->td_bot) || !noise || !spring) return;
     const auto* lists = get_array(im->tree_root, "SkelControlLists");
     auto* inner = lists ? prop_inner(prop(im->tree_root, "SkelControlLists")) : nullptr;
     auto* list = inner ? prop_struct_type(inner) : nullptr;
@@ -2112,7 +2109,7 @@ bool spring_wanted(AnimTreeRuntime::Impl* im, Object* control) {
         auto* move = array_object(read_array(im->owner, im->owner_moves), int(cached_byte(im, im->owner, "MovementState")));
         if (read_byte(move, im->move_aim.resolve(move, "AimMode")) == 3) return false;
     }
-    auto* animations = im->td_bot || im->td_training ? read_object(im->owner, im->owner_anim_controller) : nullptr;
+    auto* animations = im->td_bot ? read_object(im->owner, im->owner_anim_controller) : nullptr;
     return !animations || (read_bool(animations, im->lazy_spring.resolve(animations, "bUseLazySpring")) &&
                            !read_bool(im->owner, im->spring_disabled));
 }
@@ -2427,11 +2424,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
                     class_is(im->owner, "TdPlayerPawn") &&
                     (im->component == get_object(im->owner, "Mesh1p") ||
                      im->component == get_object(im->owner, "Mesh3p"));
-    im->td_training = im->world->linker().profile() == GameProfile::MirrorsEdge &&
-                      class_is(im->owner, "TdBotPawn_Tutorial") &&
-                      im->component == get_object(im->owner, "Mesh3p");
-    im->td_bot = im->world->linker().profile() == GameProfile::MirrorsEdge &&
-                 class_is(im->owner, "TdBotPawn") && !class_is(im->owner, "TdBotPawn_Tutorial");
+    im->td_bot = im->world->linker().profile() == GameProfile::MirrorsEdge && class_is(im->owner, "TdBotPawn");
     if (im->td_bot) im->bot_mesh_prop = prop(im->component, "SkeletalMesh");
     const int body = !im->td_player ? 4 : im->component == get_object(im->owner, "Mesh1p") ? 1 : 2;
     im->new_poses = !(old_poses & body);
@@ -2491,7 +2484,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
         im->children[ni] = ch;
         im->child_indices[ni].reserve(ch.size());
         for (Object* child : ch) im->child_indices[ni].push_back(node_index(im, child));
-        if ((im->td_player || im->td_bot || im->td_training) && im->selector_kinds[ni] >= SelectorKind::TdMovement)
+        if ((im->td_player || im->td_bot) && im->selector_kinds[ni] >= SelectorKind::TdMovement)
             im->kinds[ni] = Kind::BlendList;
         const bool turn = im->td_player && im->new_poses && class_is(n, "TdAnimNodeTurn");
         if (turn) im->kinds[ni] = Kind::BlendList;
@@ -2777,7 +2770,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
     }
     // Attach the instance to the component and its nodes.
     if (!im->owner) im->owner = find_owner(*im->world, im->component);
-    if (im->td_player || im->td_bot || im->td_training) {
+    if (im->td_player || im->td_bot) {
         im->td_direction.forward = get_bool(im->owner, "bGoingForward", true);
         update_owner_state(im);
     } else if (im->owner) {
@@ -3721,7 +3714,6 @@ void fire_actor_anim_end(AnimTreeRuntime::Impl* im, Object* sequence, float play
 }
 
 void advance_sequences(AnimTreeRuntime::Impl* im, float dt) {
-    im->training_root = nullptr;
     for (int ni : im->sequence_order) {
         Object* node = im->nodes[size_t(ni)];
         AnimSequenceState& st = im->seq_states[size_t(ni)];
@@ -3768,9 +3760,6 @@ void advance_sequences(AnimTreeRuntime::Impl* im, float dt) {
         st.rate = applied;  // AnimSequenceState::tick adds global rate
         const float old = st.time;
         const bool ended = st.tick(dt, im->global_rate);
-        if (im->td_training && advance_me_training_root(*im->world, im->owner, node,
-                                                       entry->seq, old, st.time))
-            im->training_root = node;
         float played = st.length;
         float excess = 0.0f;
         const bool config_ended = ended && im->has_configured_sequence[size_t(ni)];
@@ -4114,13 +4103,6 @@ void me_advance_by(AnimTreeRuntime::Impl* im, int ni, float delta, float dt, boo
     st.time = raw;
     write_float(node, fields.time, raw);
     const float len = me_seq_length(im, ni, q);
-    if (im->td_training) {
-        SeqBinding* entry = nullptr;
-        if (ensure_node_sequence(im, ni, q, &entry) && entry &&
-            advance_me_training_root(*im->world, im->owner, node, entry->seq, old_t,
-                                     std::clamp(raw, 0.f, len)))
-            im->training_root = node;
-    }
     const bool looping = read_bool(node, fields.looping, st.looping);
     st.looping = looping;
     if (raw > len) {
@@ -4927,7 +4909,6 @@ struct NodeCheck {
 
 // USkeletalMeshComponent::TickAnimNodes (PC 0x00d1dbe0, loop at 0x00d1dc40).
 void me_tick_anim_nodes(AnimTreeRuntime::Impl* im, float dt) {
-    im->training_root = nullptr;
     ++im->pc_tick_tag;
     write_int(im->component, im->tick_tag, int32_t(im->pc_tick_tag));
     std::fill(im->weight_acc.begin(), im->weight_acc.end(), 0.f);
@@ -5215,7 +5196,7 @@ struct ClipInputs {
     ClipPose pose;
     const float (*legs)[4] = nullptr;  // in the live node
     float prev_time = 0.f, applied_rate = 1.f;
-    bool playback = false, turn = false;
+    bool turn = false;
     bool less_first = false;  // bIgnoreRootOffset
     bool moves() const {
         return (pose.options[0] == 2 || pose.options[1] == 2 || pose.options[2] == 2 || turn) && prev_time != pose.time;
@@ -5243,10 +5224,6 @@ ClipInputs clip_inputs(AnimTreeRuntime::Impl* im, int ni, const SeqBinding& entr
     in.less_first = read_bool(node, im->node_props[size_t(ni)].ignore_root_offset);
     if (const Property* p = im->node_props[size_t(ni)].root_bone_option; p && node->props)
         std::memcpy(pose.options, node->props + p->offset, 3);
-    const bool extract = pose.options[0] == 2 || pose.options[1] == 2 || pose.options[2] == 2;
-    in.playback = im->td_training && extract && get_byte(im->owner, "MovementState") == 74 &&
-                  get_object(im->owner, "Mesh") == im->component;
-    in.turn = in.playback && get_bool(im->owner, "bIsUsingRootRotation");
     // 0x00d03200, 0x00d03f27: the options of the rotation. The scripts set the
     // three axes alike, so they are read as one.
     if (const Property* p = im->node_props[size_t(ni)].root_rotation_option;
@@ -5255,7 +5232,7 @@ ClipInputs clip_inputs(AnimTreeRuntime::Impl* im, int ni, const SeqBinding& entr
         in.turn = im->td_bot && (turn[0] == 2 || turn[1] == 2 || turn[2] == 2);
         pose.still = turn[0] && turn[1] && turn[2];  // discarded or given away
     }
-    pose.still |= im->training_root == node || in.turn;
+    pose.still |= in.turn;
     const auto& root = im->node_props[size_t(ni)].root;
     pose.rules = {read_bool(node, root.from_first), read_bool(node, root.no_turn), read_bool(node, root.no_place)};
     if (const auto* p = im->node_props[size_t(ni)].leg_space; p && get_bool(node, "bUseLegRotationHack2"))
@@ -5302,7 +5279,7 @@ ClipMotion clip_root_motion(AnimTreeRuntime::Impl* im, const ClipInputs& in) {
         turned = int16_t(yaw(current_root.rot) - previous);
         comp = quat_rotate(quat_from_rot({0, yaw(pose.root_at(0.f).rot) - previous, 0}), comp);
     }
-    return {in.playback ? comp : quat_rotate(pose.comp_to_mesh, comp), turned};
+    return {quat_rotate(pose.comp_to_mesh, comp), turned};
 }
 
 // While these selectors take one child whole, that child is the pose.
@@ -5840,7 +5817,7 @@ void update_owner_state(AnimTreeRuntime::Impl* im) {
     const Vec3 v = cached_vec(im, owner, "Velocity");
     im->speed = detmath::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
     im->ground_speed = detmath::sqrt(v.x * v.x + v.y * v.y);
-    if (im->td_player || im->td_bot || im->td_training) {
+    if (im->td_player || im->td_bot) {
         im->movement = cached_byte(im, owner, "AnimationMovementState");
         if (!im->movement) im->movement = cached_byte(im, owner, "MovementState");
         if (im->ground_speed > 1.e-4f) {
@@ -6291,17 +6268,6 @@ void process_root_motion(AnimTreeRuntime::Impl* im, float dt) {
     Vec3 accumulated{0, 0, 0};
     if (translation) std::memcpy(&accumulated, mesh->props + atom->offset + translation->offset, sizeof accumulated);
     Vec3 velocity{0, 0, 0};
-    // Disabled-collision TdAIPlayAnimation takes movement from the rig.
-    // The accumulator holds mesh-space samples. Apply RotOrigin once,
-    // before component and pawn rotation, including the rig's +Z forward.
-    // Flying bots also use the rig during collision-free pull-ups. The
-    // script switches back to regular movement at the end of the clip.
-    const bool playback = im->td_bot && mode == kRmmAccel &&
-                          (world->get_byte(im->owner, "MovementState") == 74 ||
-                           (world->get_byte(im->owner, "Physics") == 4 &&
-                            world->get_bool(im->owner, "bIsUsingRootMotion"))) &&
-                          !world->get_bool(im->owner, "bCollideWorld") &&
-                          world->get_object(im->owner, "Mesh") == mesh;
     if (im->has_root_motion && mode != kRmmIgnore) {
         Object* owner = im->owner;
         auto rotate = [](Rot3 r, Vec3 v) {
@@ -6337,19 +6303,9 @@ void process_root_motion(AnimTreeRuntime::Impl* im, float dt) {
     } else {
         accumulated = Vec3{0, 0, 0};
     }
-    // This action disables both world and pawn blocking. The walking
-    // integrator would project away the vertical part and PHYS_Flying
-    // would otherwise leave the entire delta for an unrelated future move.
-    if (playback && world->is_live(im->owner)) {
-        auto at = world->get_vec(im->owner, "Location");
-        world->set_vec(im->owner, "Location", {at.x + accumulated.x, at.y + accumulated.y,
-                                               at.z + accumulated.z});
-        world->set_vec(im->owner, "Velocity", velocity);
-        accumulated = {};
-    }
     if (translation) std::memcpy(mesh->props + atom->offset + translation->offset, &accumulated, sizeof accumulated);
     world->set_vec(mesh, "RootMotionVelocity", velocity);
-    if (!playback && !im->td_bot && mode == kRmmAccel && im->owner && !animtree_ticks_with_actor(*world, im->owner) &&
+    if (!im->td_bot && mode == kRmmAccel && im->owner && !animtree_ticks_with_actor(*world, im->owner) &&
         world->is_live(im->owner) && world->pawn_class() && im->owner->is_a(world->pawn_class())) {
         tick_pawn(*world, im->owner, dt);
         tick_alice_special_move(*world, im->owner, dt);
@@ -6569,24 +6525,13 @@ void AnimTreeRuntime::tick(float dt) {
             impl_->has_root_motion = false;
             impl_->pose_pending = true;
             impl_->ball_bodies = 0;
-        } else if (!plan_pose(impl_, impl_->td_training || turns || (changes ? wanted : mode) != kRmmIgnore)) {
+        } else if (!plan_pose(impl_, turns || (changes ? wanted : mode) != kRmmIgnore)) {
             build_pose_now(impl_);
         }
     }
     impl_->pushes.clear();
     process_root_motion(impl_, dt);
     if (impl_->td_bot) turn_with_clip(impl_, dt);
-    if (impl_->td_training && impl_->world->is_live(impl_->owner)) {
-        auto& w = *impl_->world;
-        auto* pawn = impl_->owner;
-        if (impl_->playback_yaw && w.get_byte(pawn, "MovementState") == 74) {
-            auto rotation = w.get_rot(pawn, "Rotation");
-            rotation.yaw = int16_t(rotation.yaw + impl_->playback_yaw);
-            w.set_rot(pawn, "Rotation", rotation);
-            w.set_rot(pawn, "DesiredRotation", rotation);
-        }
-        impl_->playback_yaw = 0;
-    }
     place_attached();
     if (frame_observer()) {
         const int every = trace_every();

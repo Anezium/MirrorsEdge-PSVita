@@ -214,7 +214,7 @@ const pcbench::Register coil("coil", in_world([](Bench& b, Object* move, Object*
     pre_physics_move(b.world, pawn, move, b.number("dt"));
     me_advance_coil(b.world, pawn, move, b.number("dt"));
 }));
-const pcbench::Register climb("climb_tick", in_world([](Bench& b, Object* move, Object* pawn) { me_climb_flies(b.world, pawn, move, b.number("dt")); }));
+const pcbench::Register climb("climb_tick", in_world([](Bench& b, Object* move, Object* pawn) { me_tick_climb(b.world, pawn, move, b.number("dt")); }));
 const pcbench::Register slide_flight("climb_flight", in_world([](Bench& b, Object* move, Object* pawn) { me_fly(b.world, pawn, b.number("dt")); }));
 const pcbench::Register precise_flight("precise_flight", in_world([](Bench& b, Object* move, Object* pawn) { me_fly(b.world, pawn, b.number("dt")); }));
 const pcbench::Register zip_flight("zipline_flight", in_world([](Bench& b, Object*, Object* pawn) {

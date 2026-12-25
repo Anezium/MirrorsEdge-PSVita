@@ -37,14 +37,14 @@ def renamed(fields):
     return [F(f.key.replace('self.', 'move.').replace('pawn.', 'self.'), f.kind, f.lo, f.hi, f.given, f.choices, f.far) for f in fields]
 
 
-BLOWN = [('self.' + n, 'f') for n in (f'{k}+{4 * i}' for k in ('Location', 'Velocity', 'Floor') for i in range(3))]
+BLOWN = [('self.' + n, 'f') for n in (f'{k}+{4 * i}' for k in ('Location', 'Velocity', 'Floor', 'Acceleration', 'RMVelocity') for i in range(3))]
 CASES = [Case('flight_blows', 0xF00C30, 0xF0150C, 'src/core/movement.cpp:2918', {'self': 'TdPlayerPawn', 'move': 'TdMove:TdMove_Grab', 'cylinder': 'CylinderComponent', 'volume': 'PhysicsVolume'},
                   [F('dt', 'f', .004, .1, far=False), *axes('self.Location', -3000, 3000, far=False), *axes('self.Velocity', -600, 600, far=False), *renamed([f for f in FLIGHT if f.key != 'dt' and f.key.split('+')[0] not in ('pawn.Location', 'pawn.Velocity', 'pawn.MovementState', 'pawn.bCollideWorld', 'pawn.bCollideActors')]), F('self.bCollideWorld', 'b', choices=[1]), F('self.bCollideActors', 'b', choices=[1]), F('self.MovementState', 'y', choices=[3]),
                    F('move.bUsePreciseLocation', 'b'), *angles('self.Rotation', far=False), F('self.MaxStepHeight', 'f', 20, 40, far=False), F('self.WalkableFloorZ', 'f', .6, .8, far=False),
                    *off(*[f'cylinder.Translation+{4 * k}' for k in range(3)], kind='f'), F('cylinder.CollisionRadius', 'f', 20, 40, far=False), F('cylinder.CollisionHeight', 'f', 40, 95, far=False),
                    *[f for n in range(4) for f in (F(f'm{n}.hit', 'b'), F(f'm{n}.time', 'f', 0, 1, far=False), *axes(f'm{n}.normal', -1, 1, far=False))]],
-                  [*BLOWN, ('self.bJustTeleported', 'b'), ('event.HitWall', 'i'), ('event.moves', 'i'), ('event.traces', 'i'), *[(f'm{n}.delta+{4 * k}', 'f') for n in range(4) for k in range(3)]],
-                  title='APawn::physFlying, with walls', args=['dt', 0], host='flight_blows', ignored={**{f'self.RMVelocity+{4 * k}': 'the speed of a clip, given again before its use' for k in range(3)}, **{f'self.Acceleration+{4 * k}': 'given again before each flight' for k in range(3)}}, shape=against, same_estimate=True, arrays={'self.Moves': 4},
+                  [*BLOWN, ('self.bForceMaxAccelOneFrame', 'b'), ('self.bJustTeleported', 'b'), ('event.HitWall', 'i'), ('event.moves', 'i'), ('event.traces', 'i'), *[(f'm{n}.delta+{4 * k}', 'f') for n in range(4) for k in range(3)]],
+                  title='APawn::physFlying, with walls', args=['dt', 0], host='flight_blows', shape=against, same_estimate=True, arrays={'self.Moves': 4},
                   refs={'self.Moves[3]': 'move', 'self.CylinderComponent': 'cylinder', 'self.CollisionComponent': 'cylinder', 'self.PhysicsVolume': 'volume'}, globals={0x1FFBCA4: 0x3000},
                   code=[(0x12B3050, 0x12B3E4C), (0x12B4870, 0x12B48B4), (0x11FAAD0, 0x11FAAD4), (0x12B7860, 0x12B8A24), (0xEF9AA0, 0xEF9DC4)],
                   stubs={0xC12050: Stub('MoveActor', 5, td.moved), 0xC14910: Stub('SingleLineCheck', 7, td.looked), 0xB93830: Stub('the box of the pawn', 1, td.cylinder), 0xEFE520: Stub('the blow', 5, td.told('HitWall'))},

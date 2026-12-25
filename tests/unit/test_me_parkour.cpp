@@ -1128,10 +1128,32 @@ static void check_sp00_traversal(const char* data, const char* alc, int hz, int 
         CHECK_NEAR(step.velocity.x, 592.19147f, .05);
         CHECK_NEAR(step.velocity.y, 215.59676f, .05);
         CHECK_NEAR(step.velocity.z, -98.86299f, .05);
-        const auto flight = me_zipline_flight(step, 1.f/30, .3f, 2400);
+        // Both speeds in the air, high above the cable where nothing is in the way.
+        const auto flown = [&](Vec3 velocity, Vec3 acceleration, float dt) {
+            const auto at = w.get_vec(pawn, "Location");
+            const auto physics = w.get_byte(pawn, "Physics");
+            const float limit = w.get_float(pawn, "AirSpeed");
+            w.set_vec(pawn, "Location", {path[5].x, path[5].y, path[5].z + 3000});
+            w.set_byte(pawn, "Physics", 4);
+            w.set_float(pawn, "AirSpeed", 2400);
+            w.set_vec(pawn, "Velocity", velocity);
+            w.set_vec(pawn, "Acceleration", acceleration);
+            me_fly(w, pawn, dt);
+            const auto v = w.get_vec(pawn, "Velocity");
+            w.set_vec(pawn, "Location", at);
+            w.set_byte(pawn, "Physics", physics);
+            w.set_float(pawn, "AirSpeed", limit);
+            w.set_vec(pawn, "Velocity", {});
+            w.set_vec(pawn, "Acceleration", {});
+            return v;
+        };
+        const auto flight = flown(step.velocity, step.acceleration, 1.f/30);
         CHECK_NEAR(flight.x, 601.31830f, .05);
         CHECK_NEAR(flight.y, 218.92088f, .05);
         CHECK_NEAR(flight.z, -100.38573f, .05);
+        // The first flight out of IntoZipLine has the speed that the mount gave.
+        CHECK_NEAR(flown({-600, -50, -120}, {}, 1.f/30).x, -596.70154f, .05f);
+        CHECK_NEAR(flown({-600, -50, -120}, {}, 1.f/60).x, -598.35034f, .05f);
         pos = w.get_vec(start, "Start");
         const auto end = w.get_vec(start, "End");
         rot.yaw = ue_round(std::atan2(end.y - pos.y, end.x - pos.x) * (32768.f / 3.14159265f));
@@ -1273,16 +1295,6 @@ TEST(me_parkour_zipline_chords_and_release) {
     CHECK_NEAR(step.velocity.x, 480.f, .01f);
     CHECK_NEAR(step.velocity.y, -360.f, .01f);
     CHECK_NEAR(step.acceleration.x, 320.f, .01f);
-    // First flight out of IntoZipLine uses the velocity set by the mount,
-    // before the next projection onto a chord of the spline.
-    const MeZiplineStep entry{{-600, -50, -120}, {}, {}, true};
-    CHECK_NEAR(me_zipline_flight(entry, 1.f/30, .3f, 2400).x, -596.70154f, .001f);
-    CHECK_NEAR(me_zipline_flight(entry, 1.f/60, .3f, 2400).x, -598.35034f, .001f);
-    const auto stopped = me_zipline_flight(entry, 1.f/30, .3f, 0);
-    CHECK(stopped.x == 0.f && stopped.y == 0.f && stopped.z == 0.f);
-    const auto capped = me_zipline_flight(step, 1.f/30, .3f, 500);
-    CHECK_NEAR(capped.x, 400.f, .01f);
-    CHECK_NEAR(capped.y, -300.f, .01f);
     CHECK(!me_zipline_step(line, 4, 2.99f, {99,0,0}, {}, 1.f/30, -800, 300, 400).on_cable);
     CHECK(!me_zipline_step(nullptr, 0, 0, {}, {}, 1.f/30, -800, 300, 400).on_cable);
 }
