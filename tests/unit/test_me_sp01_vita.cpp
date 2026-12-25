@@ -11042,7 +11042,7 @@ TEST(me_flight_the_loose_door_of_the_office_stops_a_walk) {
 }
 
 // The same door under a blow and a burst. The PC (24 Dec 2026, loose-door-pc/lane-a, dkick and dburst): it stays at
-// 5496 1511.99976 12720.001, and still stands 160 ticks later. Her barge did not reach it in that recording: not proven.
+// 5496 1511.99976 12720.001, and still stands 160 ticks later. Her barge has its own case.
 TEST(me_flight_the_loose_door_of_the_office_stays_under_a_blow_and_bullets) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
     if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
@@ -11076,6 +11076,62 @@ TEST(me_flight_the_loose_door_of_the_office_stays_under_a_blow_and_bullets) {
     game.ticks(160);
     stays("a burst");
     check_no_script_gap(w);
+}
+
+// Her barge on the same door, against the PC (25 Dec 2026, loose-door-pc, dtouch and dblow): run and press, then a press
+// from a stand against it. The first movement is that of the PC, the foot slides farther before it rests.
+TEST(me_flight_a_barge_moves_the_loose_door_of_the_office) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    for (const bool runs : {true, false}) {
+        Sp01VitaSession session;
+        flight_at(session, data, stage, "Office");
+        FlightLift game{session};
+        auto& w = game.w;
+        auto* door = game.named("Escape_Off.TheWorld.PersistentLevel.KActor_4");
+        const Vec3 stood = w.get_vec(door, "Location");
+        game.ticks(200);  // the lift of the checkpoint carries her until it arrives
+        game.put({5252.9f, 1652.8f, 12815}, -3072);
+        game.ticks(20);
+        if (runs) {
+            game.ticks(12, 0, true);
+        } else {
+            game.ticks(60, 0, true);
+            game.ticks(20);
+        }
+        int moved = 0, rests = 0;
+        for (int i = 1; i <= 120; ++i) {
+            game.ticks(1, i <= 3 ? MeSquare : 0, runs && i <= 30);
+            const Vec3 at = w.get_vec(door, "Location"), speed = w.get_vec(door, "Velocity"), spin = w.get_vec(door, "AngularVelocity");
+            if (!moved && (at.x != stood.x || at.y != stood.y)) {
+                moved = i;
+                std::printf("    moves in tick %d: speed %.0f %.0f %.0f, spin %.2f; PC 182 -25 16, spin -2.79\n", i, double(speed.x), double(speed.y), double(speed.z), double(spin.z));
+                CHECK_NEAR(speed.x, 182.f, 40.f);
+                CHECK_NEAR(speed.y, -25.f, 10.f);
+                CHECK_NEAR(spin.z, -2.79f, .2f);
+                CHECK(w.get_bool(door, "bCollideActors"));
+            } else if (moved && i == moved + 1) {
+                CHECK(!w.get_bool(door, "bCollideActors"));  // the level hears the contact and lets her pass
+            }
+            if (moved && !rests && speed.x == 0 && speed.y == 0 && speed.z == 0) rests = i;
+        }
+        const Vec3 at = w.get_vec(door, "Location"), her = w.get_vec(game.pawn(), "Location");
+        const Rot3 turn = w.get_rot(door, "Rotation");
+        std::printf("    rests in tick %d at %.1f %.1f %.1f, turned %d %d %d; PC 5496.1 1520.0 12724.3, turned -403 9815 -1333; she is at %.1f %.1f\n", rests,
+                    double(at.x), double(at.y), double(at.z), turn.pitch, turn.yaw, turn.roll, double(her.x), double(her.y));
+        CHECK_EQ(moved, runs ? 7 : 10);
+        CHECK(rests > moved && rests < moved + 40);  // 17 on the PC
+        CHECK_NEAR(at.x, 5496.05f, 25.f);
+        CHECK_NEAR(at.y, 1520.05f, 25.f);
+        CHECK_NEAR(at.z, 12724.31f, 10.f);
+        CHECK(std::abs(turn.yaw - 9815) < 1500);     // 8 degrees
+        CHECK(std::abs(turn.roll + 1333) < 1200);    // it leans and does not fall
+        CHECK(!w.get_bool(door, "bHidden"));
+        if (runs) CHECK(her.x > 5800.f);
+        game.ticks(60);
+        std::printf("    three seconds later: live %d hidden %d\n", w.is_live(door), w.is_live(door) && w.get_bool(door, "bHidden"));
+        check_no_script_gap(w);
+    }
 }
 
 // The rat of the intro: she touches its trigger, it runs, dies on the wires, and two blasts of the level throw its body.
