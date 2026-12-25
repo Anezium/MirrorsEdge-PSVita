@@ -50,6 +50,7 @@ Tape read(const std::string& file) {
     std::ifstream in(file);
     std::map<int, VisualPose> poses;
     float tick = 0;
+    size_t early = 0;  // the calls before the first line of a tick belong to that tick
     for (std::string line; std::getline(in,line);) {
         std::vector<std::string> f;
         std::istringstream s(line);
@@ -60,6 +61,7 @@ Tape read(const std::string& file) {
         auto hex = [](const std::string& x) { return uint32_t(std::strtoul(x.c_str(),nullptr,16)); };
         if (f[0] == "T" && f.size() > 3) {
             tick = real(3);
+            for (; early < t.calls.size() && t.calls[early].tick == 0; ++early) t.calls[early].tick = tick;
         } else if (f[0] == "C" && f.size() > 5) {
             t.effects[num(2)] = f[3];
             if (f[5] != "-") t.levels.insert(f[5].substr(0,f[5].find('.')));
@@ -447,7 +449,7 @@ TEST(particle_plumes_rise_as_on_the_pc) {
 }
 
 // The PhysX fluid. From the speed at birth and the age, our rule gives the last step of each particle on the tape. The packages
-// give the damping and the pull, so this reads those too. ME_FLUID_OFF=clock and ME_FLUID_OFF=move must turn it red.
+// give the damping and the pull, so this reads those too. ME_FLUID_OFF=clock, =move and =limit must turn it red.
 TEST(particle_tape_fluid_moves_as_on_the_pc) {
     const char* files = std::getenv("ME_PARTICLE_TAPES");
     const char* folder = std::getenv("ME_PARTICLE_PACKAGES");
@@ -455,7 +457,7 @@ TEST(particle_tape_fluid_moves_as_on_the_pc) {
         amrtest::skip("set ME_PARTICLE_TAPES and ME_PARTICLE_PACKAGES to compare the fluid with the PC");
         return;
     }
-    // Open: something holds this smoke, a wall or MaxMotionDistance. See rule-particle-fluid-moves-smoke.md.
+    // This smoke rises inside the box of an air conditioner, whose sides turn its steps. Their length is compared all the same.
     const std::string held = "PX_Smoke_SP04_VentHeliSmoke_02";
     struct Count { size_t rows = 0, steps = 0, wrong = 0; float worst = 0; };
     std::map<std::string,Count> all;
@@ -501,7 +503,8 @@ TEST(particle_tape_fluid_moves_as_on_the_pc) {
                     else fluid.move(place,speed,h);
                 }
                 const Vec3 old = vec(r.before,0), now = vec(r.before,0x10);
-                const float off = std::max({std::fabs(now.x-old.x-(place.x-before.x)),std::fabs(now.y-old.y-(place.y-before.y)),
+                const auto length = [](Vec3 a, Vec3 b) { return std::hypot(a.x-b.x,a.y-b.y,a.z-b.z); };
+                const float off = name == held ? std::fabs(length(now,old)-length(place,before)) : std::max({std::fabs(now.x-old.x-(place.x-before.x)),std::fabs(now.y-old.y-(place.y-before.y)),
                                             std::fabs(now.z-old.z-(place.z-before.z))});
                 count.worst = std::max(count.worst,off);
                 count.wrong += off > .01f;
@@ -511,8 +514,8 @@ TEST(particle_tape_fluid_moves_as_on_the_pc) {
     size_t compared = 0;
     for (const auto& [name,n] : all) {
         std::printf("    %-40s %4zu rows, %3zu steps compared, %3zu off, worst %.4f%s\n",name.c_str(),n.rows,n.steps,n.wrong,
-                    double(n.worst),name == held ? "  (held, open)" : "");
-        if (name == held) continue;
+                    double(n.worst),name == held ? "  (length of the step only)" : "");
+        if (name == held) CHECK(n.steps > 20);
         CHECK_EQ(n.wrong,size_t(0));
         compared += n.steps;
     }
