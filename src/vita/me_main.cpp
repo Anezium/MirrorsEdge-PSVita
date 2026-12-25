@@ -20,6 +20,7 @@
 #include "core/actor_collision.h"
 #include "core/component_time.h"
 #include "core/pose_blocks.h"
+#include "core/kismet.h"
 #include "core/matinee.h"
 #include "core/crowd.h"
 #include "core/me_navigation.h"
