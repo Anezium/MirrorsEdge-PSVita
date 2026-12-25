@@ -293,6 +293,7 @@ TEST(me_face_tracks_of_the_game_move_and_let_go) {
             CHECK(faces.playing(component));
             stop();
             CHECK(!faces.playing(component));  // the end of the scene ends the face
+            m->set_position(op, 0.f, true);
             m->activate(op, 0);
             m->set_position(op, start + .01f, false);
             CHECK(faces.playing(component));
