@@ -770,6 +770,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     log_line(log, "%s menu order go=%d chapter=%s checkpoint=%s", live_tag, int(order.go),
                              me_chapter_id(order.chapter), order.checkpoint.c_str());
                     if (options.me_order) *options.me_order = order;
+#ifdef ME_AUTO_PLAYER
+                    if (options.route && options.me_sp01) options.route->leave(*options.me_sp01, order);
+#endif
                     done = true;
                 } else {
                     MeMenuPad pad;

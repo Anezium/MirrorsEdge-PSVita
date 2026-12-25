@@ -16,6 +16,8 @@
 #else
 #include <unistd.h>
 #endif
+#include "core/me_campaign.h"
+#include "core/me_menus.h"
 #include "core/me_parkour.h"
 #include "core/player.h"
 #include "core/me_world.h"
@@ -30,6 +32,12 @@ inline bool film_to_skip(World& w, Object* pc) {
             if (fn->return_prop) found = bool_get(fn->return_prop,parms+fn->return_prop->offset);
         });
     return found;
+}
+
+// With the menus of the PC our HUD does not say that a chapter is over: its scripts ask for the map of the next chapter.
+inline bool chapter_over(World& w, const MeMenuOrder& order) {
+    const auto* chapter = order ? campaign::chapter_for_map(w.world_info()->package->name()) : nullptr;
+    return chapter && order.map == NameTable::lower(chapter->completion.map);
 }
 
 inline route::View observe(Sp01VitaSession& game, bool film = false) {

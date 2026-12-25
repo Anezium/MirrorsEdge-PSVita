@@ -68,6 +68,14 @@ public:
         finish(game,v);
         return pad;
     }
+    // The menus have asked for another map, and the world goes away after this: the last tick of the route, and its last row.
+    void leave(Sp01VitaSession& game, const MeMenuOrder& order) {
+        auto v = observe(game,player.needs_film());
+        v.complete |= chapter_over(game.story().scene.world,order);
+        signals->drive(game, player, v);
+        finish(game,v);
+        if (!done()) report.row(v,player,true);  // in the middle of the route: "fail"
+    }
     // The training is one zone, with every level in memory.
     PadSample next(MeWorld& game) {
         const auto v = eyes.observe(game);
