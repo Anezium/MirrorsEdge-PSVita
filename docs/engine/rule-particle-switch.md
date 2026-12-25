@@ -31,7 +31,14 @@ where it belongs. The clock side of an effect does not read the pictures.
 `particle_visual_large_smoke_thins_out_and_light_stays`.
 
 ## Gain
-RESULTS
+COUNTED on the host in covered screens in chapter 1. Mean, 95th percent, highest, pictures above 2:
+
+| Part | value 2, before the half-size smoke | value 1 |
+|---|---|---|
+| Chase | 1.05, 6.10, 13.11, 17.2 % | 0.16, 0.46, 6.06, 2.4 % |
+| Avenue | 0.21, 2.05, 6.08, 5.1 % | highest 3.41 |
+
+With value 1 the 95th percent of every part but the elevator (2.0) is at most 0.46.
 
 ## Limits and reuse
 The quarter is a choice, taken from the count. Not measured on the console yet: the default stays 0 until then.

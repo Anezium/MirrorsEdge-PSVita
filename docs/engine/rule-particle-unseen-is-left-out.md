@@ -21,7 +21,7 @@ The number is an upper limit for one sprite. The simulation does not read it.
 `particle_visual_what_nobody_can_see_is_not_drawn`. Off with `ME_PARTICLE_UNSEEN=1`, on the console with `draw_unseen_particles.flag`.
 
 ## Gain
-RESULTS
+COUNTED on the host: about 0.01 covered screens in a picture, at most 0.02 (chapter 2, Chute2). Small.
 
 ## Limits and reuse
 Many sprites that each change less than 2 of 255 could be seen together. The two limits are choices.

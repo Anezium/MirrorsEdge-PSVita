@@ -3,7 +3,7 @@ title: Broad smoke is drawn at half its size, one quad for the sprites that lie 
 kind: rule
 scope: engine
 status: proposed
-commits: [2c1b286b3]
+commits: [2c1b286b3, 7a1625686]
 files: [src/core/particle_half.h, src/vita/particle_render.cpp, src/vita/render.cpp, shaders/particle_smoke_f.cg, shaders/particle_smoke2_f.cg, shaders/particle_join_v.cg, shaders/particle_join_f.cg, shaders/particle_clear_f.cg]
 games: [Mirror's Edge]
 ---
@@ -37,7 +37,16 @@ one draw of the PC does.
 Not compared on the console yet.
 
 ## Gain
-RESULTS
+COUNTED on the host in covered screens, all effects on, 95th percent and highest picture, before -> after:
+
+| Part | 95 % | highest | pictures above 2 |
+|---|---|---|---|
+| Chase | 6.10 -> 5.04 | 13.11 -> 11.58 | 17.2 % -> 14.8 % |
+| Tunnels | 1.65 -> 1.64 | 8.69 -> 4.14 | 4.3 % -> 3.5 % |
+| Chapter 2, second canal | 3.40 -> 2.51 | 10.72 -> 7.68 | 24.2 % -> 15.0 % |
+| Chapter 2, waterfall | 4.59 -> 2.79 | 10.31 -> 9.05 | 9.1 % -> 8.5 % |
+
+It is not enough by itself in Chase. No time on the console was measured yet.
 
 ## Limits and reuse
 - A wall that stands inside a part cuts it at one depth, not sprite by sprite.
