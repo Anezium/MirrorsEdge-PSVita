@@ -104,6 +104,7 @@ bool MeAudioBridge::init(const std::string& bank_dir, void (*log)(const char*), 
     if (port_owner || bank_dir.empty() || audio_instance()) return false;
     AudioRuntimeOptions options;
     options.asset_dir = bank_dir;
+    options.menus = menus_;
     if (!captions_.empty()) options.captions = me_captions_path(bank_dir, captions_);
     options.threaded = true;
     options.timing = false;
@@ -116,6 +117,7 @@ bool MeAudioBridge::init(const std::string& bank_dir, void (*log)(const char*), 
         return false;
     }
     port_owner = this;
+    rests_ = false;
     extra_frames_.store(0, std::memory_order_relaxed);
     low_mixes_.store(0, std::memory_order_relaxed);
     mix_low_.store(false, std::memory_order_relaxed);
@@ -198,8 +200,11 @@ MeAudioStats MeAudioBridge::stats() const {
     return result;
 }
 
-void MeAudioBridge::shutdown() {
-    if (port_owner != this) return;
+void MeAudioBridge::finish(bool keep_port) {
+    if (port_owner != this) {
+        if (rests_ && !keep_port) audio_out_close(nullptr), rests_ = false;
+        return;
+    }
     // The world may already have destroyed its mixer on a startup error.
     // Otherwise drain every queued mix command before stopping the consumer.
     if (bound()) {
@@ -207,7 +212,8 @@ void MeAudioBridge::shutdown() {
         runtime_->set_output_sink({});
     }
     runtime_ = nullptr;
-    audio_out_close(&final_);
+    keep_port ? audio_out_rest(&final_) : audio_out_close(&final_);
+    rests_ = keep_port;
     final_.opened = false;
     audio_set_options(previous_);
     port_owner = nullptr;

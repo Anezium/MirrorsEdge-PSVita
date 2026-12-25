@@ -516,6 +516,7 @@ private:
 
 struct AudioRuntimeOptions {
     std::string asset_dir;    // directory holding audio-manifest.txt
+    std::string menus;        // the folder of the bank of the menus, beside the one of asset_dir: it can be missing
     std::string captions;     // the audio.vst of another language than the voices; else the one of asset_dir
     uint32_t seed = 0x51ED2701u;
     int max_voices = 32;
@@ -885,6 +886,7 @@ private:
     const Object* last_music_ = nullptr;  // WorldInfo.LastMusicAction
     bool last_music_left_ = false;        // that action went with its level
     void music_level_leaves(const ObjectSet& removed);
+    bool music_plays_on(uint32_t instance) const;
     void update_music(float dt);
     std::vector<uint32_t> deferred_finishes_;
     bool paused_ = false;

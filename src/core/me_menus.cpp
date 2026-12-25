@@ -79,7 +79,8 @@ MeMenuOrder me_menu_order(const std::string& command) {
 }
 
 std::vector<std::string> me_menu_packages(bool title) {
-    std::vector<std::string> names = {"EngineFonts", "DefaultUISkin", "UI_Fonts_Final", "UI_Skins", "TdUIResources"};
+    // A_HUD holds the sounds of the buttons, which the skin names.
+    std::vector<std::string> names = {"EngineFonts", "DefaultUISkin", "UI_Fonts_Final", "A_HUD", "UI_Skins", "TdUIResources"};
     // Every map of the story holds a copy of its pause, and TdGame one of all the options, as the PC program loads them.
     if (title) names.insert(names.end(), {"TdUI", "TdUI_FrontEnd", "TdUI_InGame", "TdUI_InGame_Tutorial", "TdUI_Options"});
     names.insert(names.end(), {"UI_Fonts_PS3", "UI_Menus"});

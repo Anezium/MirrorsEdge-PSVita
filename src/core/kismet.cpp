@@ -2056,19 +2056,21 @@ void Kismet::td_play_sound_activated(Object* op, int input_index, bool starts) {
     fire_output(op, 0);
 }
 
-// The track of an action: the one linked to CustomMusicTrack, or the one of this type in its bank.
-const uint8_t* Kismet::music_track(Object* op, bool custom, Name wanted, Struct*& type) {
-    if (custom) {
-        for (Object* variable : named_variables(op, "CustomMusicTrack")) {
-            if (Object* named = resolve_named(variable)) variable = named;
-            if (!variable || !variable->props) continue;
-            Property* p = world_.prop_of(variable, "MusicTrack");
-            if (!p || p->pk != PropKind::Struct) continue;
-            type = prop_struct_type(p);
-            return variable->props + p->offset;
-        }
-        return nullptr;
+// 0x00fbaea0, the kind of the variable 0x00fbacc0.
+const uint8_t* Kismet::linked_music_track(Object* op, const char* link, Struct*& type) {
+    for (Object* variable : named_variables(op, link)) {
+        if (Object* named = resolve_named(variable)) variable = named;
+        if (!variable || !variable->props) continue;
+        Property* p = world_.prop_of(variable, "MusicTrack");
+        if (!p || p->pk != PropKind::Struct) continue;
+        type = prop_struct_type(p);
+        return variable->props + p->offset;
     }
+    return nullptr;
+}
+
+// The bank of an action: the linked one (0x00fbac20), else the one that has the name TrackBankName (0x00fbad20).
+Object* Kismet::music_bank(Object* op) {
     Object* bank = nullptr;
     Property* bank_prop = nullptr;
     auto accept_bank = [&](Object* candidate) {
@@ -2076,16 +2078,16 @@ const uint8_t* Kismet::music_track(Object* op, bool custom, Name wanted, Struct*
         Property* p = world_.prop_of(candidate, "MusicTrackBank");
         if (!p || p->pk != PropKind::Array) return false;
         bank = candidate;
-        bank_prop = p;
         return true;
     };
-    for (Object* variable : named_variables(op, "MusicTrackBank"))
-        if (!bank && accept_bank(variable)) break;
+    for (Object* variable : named_variables(op, "MusicTrackBank")) {
+        if (accept_bank(variable)) break;
+        if (accept_bank(resolve_named(variable))) break;
+    }
     const Name wanted_bank = world_.get_name(op, "TrackBankName");
     if (!bank && !wanted_bank.none()) {
         perf::FrameTimer timer(&perf::FrameTimers::music);
         bank = music_banks_.find(lk_.objects(), lk_.binding_revision(), lk_.freed_slots(), wanted_bank);
-        if (bank) bank_prop = world_.prop_of(bank, "MusicTrackBank");
 #ifndef __vita__
         if (std::getenv("ME_CHECK_MUSIC")) {
             Object* expected = nullptr;
@@ -2106,6 +2108,14 @@ const uint8_t* Kismet::music_track(Object* op, bool custom, Name wanted, Struct*
         }
 #endif
     }
+    return bank;
+}
+
+// The track of an action: the one linked to CustomMusicTrack, or the one of this type in its bank.
+const uint8_t* Kismet::music_track(Object* op, bool custom, Name wanted, Struct*& type) {
+    if (custom) return linked_music_track(op, "CustomMusicTrack", type);
+    Object* bank = music_bank(op);
+    Property* bank_prop = bank ? world_.prop_of(bank, "MusicTrackBank") : nullptr;
     if (!bank || !bank_prop || wanted.none()) return nullptr;
     Property* inner = prop_inner(bank_prop);
     type = inner && inner->pk == PropKind::Struct ? prop_struct_type(inner) : nullptr;
@@ -2116,6 +2126,31 @@ const uint8_t* Kismet::music_track(Object* op, bool custom, Name wanted, Struct*
         if (music_track_type(track, type) == wanted) return track;
     }
     return nullptr;
+}
+
+// 0x00fbb730: the linked track goes into the bank. It starts nothing. 0x00fb9fb0: a track of the same type gives its place;
+// its bAutoPlay stays as it was. Without one the track goes to the end, whole.
+void Kismet::set_music_track_activated(Object* op) {
+    Object* bank = music_bank(op);
+    if (!bank) return;
+    Struct* type = nullptr;
+    const uint8_t* track = linked_music_track(op, "MusicTrack", type);
+    Property* bank_prop = world_.prop_of(bank, "MusicTrackBank");
+    Property* inner = prop_inner(bank_prop);
+    if (!track || !inner || inner->pk != PropKind::Struct || prop_struct_type(inner) != type) return;
+    auto& list = *reinterpret_cast<ScriptArray*>(bank->props + bank_prop->offset);
+    const int32_t stride = prop_element_stride(inner);
+    const auto at = [&](int32_t i) { return static_cast<uint8_t*>(list.data) + size_t(i) * size_t(stride); };
+    int32_t place = 0;
+    while (place < list.num && music_track_type(at(place), type) != music_track_type(track, type)) ++place;
+    if (place == list.num) {
+        array_resize(list, place + 1, stride);
+        prop_copy_elem(inner, at(place), track);
+    } else {
+        for (const char* name : {"Params", "TrackType", "TheSoundCue"})
+            if (Property* p = music_prop(type, name)) prop_copy(p, at(place) + p->offset, track + p->offset);
+    }
+    remember_references(bank);
 }
 
 void Kismet::crossfade_music_activated(Object* op, int input_index) {
@@ -3101,6 +3136,8 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         play_sound();
     } else if (cls == "Engine.SeqAct_CrossFadeMusicTracks") {
         crossfade_music_activated(op, input_index);
+    } else if (cls == "Engine.SeqAct_SetMusicTrack") {
+        set_music_track_activated(op);
     } else if (cls == "Engine.SeqAct_SetString") {
         // cpptext Activated(): Target = Value. PopulateLinkedVariableValues
         // has already copied every linked Value into the action's own Value;

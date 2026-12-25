@@ -2618,6 +2618,10 @@ bool AudioRuntime::initialize(const AudioRuntimeOptions& options, std::string* e
     mixer_.bank_ = AudioBank::open(options.asset_dir + "/audio.vap", error_);
     if (mixer_.bank_) {
         ++stats_.bank_opens;
+        if (std::string why; !options.menus.empty() && options.menus != options.asset_dir) {
+            if (auto menus = AudioBank::open(options.menus + "/audio.vap", why)) mixer_.bank_->follow(std::move(menus));
+            else if (!why.empty()) world_.note_once("audio: menus: " + why);
+        }
         parsed = int(mixer_.bank_->size());
         mixer_.stats_.assets_resident = parsed;
     } else if (!error_.empty()) {
@@ -3128,6 +3132,7 @@ uint32_t AudioRuntime::start_cue(Object* cue, Object* owner, Object* component, 
         }
     }
     plan.marker = marker_;
+    ui |= (groups_.ui >> entry->info.group_index & 1) != 0;
     const uint32_t id = mixer_.play(plan, cue_label(cue), entry->info.sound_class, location, volume,
                                     pitch, ui || (component && world_.get_bool(component, "bIsUISound")),
                                     ambient, subtitle_policy(component, origin, default_priority));
@@ -4841,6 +4846,10 @@ void AudioRuntime::remove_level(const ObjectSet& removed) {
     std::vector<uint32_t> stop;
     for (auto& kv : bindings_) {
         auto& b = kv.second;
+        if (music_plays_on(kv.first)) {
+            if (removed.count(b.cue)) b.cue = nullptr;
+            continue;
+        }
         if (removed.count(b.cue) || removed.count(b.component) || removed.count(b.op) ||
             removed.count(b.sound_action) || removed.count(b.owner)) {
             b.op = nullptr; // unloading must never fire a stopped output into this sequence

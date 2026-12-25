@@ -58,6 +58,7 @@ MeTitle::MeTitle(const std::string& data, const std::vector<std::string>& folder
 MeTitle::~MeTitle() {
     menus_.reset();
     player_.reset();
+    streaming_.reset();
     if (collision_world() == &collision_) set_collision_world(nullptr);
     if (runtime_.vm && runtime_.vm->me_state == &state_) runtime_.vm->me_state = nullptr;
 }
@@ -103,6 +104,23 @@ void MeTitle::load_collision() {
     std::printf("title: no collision (%s)\n", why.c_str());
 }
 
+// The sequences of the map ask for TdMainMenu_Audio0 to 20, one song each. A map that is in no folder is left out.
+void MeTitle::start_streaming() {
+    const auto file = [folders = folders_](const std::string& name) {
+        FileVersion there{};
+        for (const auto& folder : folders)
+            if (const auto path = folder + "/" + name + ".upk"; file_version(path, there)) return path;
+        return std::string();
+    };
+    streaming_ = register_streaming(*runtime_.vm, *world_, [file](const std::string& name, std::string* error) {
+        return Package::load_file(file(name), Package::Mode::kStream, error);
+    }, false);
+    streaming_->set_stock_kismet_actions(true);
+    streaming_->set_present([file](const std::string& name) { return !file(name).empty(); });
+    std::string error;
+    if (!streaming_->initialize({kMap}, &error)) throw std::runtime_error("title: " + error);
+}
+
 void MeTitle::start(MeProfile* profile, const std::string& save_dir) {
     auto& vm = *runtime_.vm;
     std::string error;
@@ -119,6 +137,7 @@ void MeTitle::start(MeProfile* profile, const std::string& save_dir) {
     w.register_natives();
     register_engine_actor_natives(vm, w);
     register_anim_natives(vm, w);
+    start_streaming();
     register_audio_natives(vm, w);
     register_me_pc_startup_natives(vm);
     register_me_gameplay_natives(vm);

@@ -11,6 +11,7 @@
 #include "core/me_world.h"
 #include "core/movement.h"
 #include "core/player.h"
+#include "core/streaming.h"
 #include "core/world.h"
 
 namespace amr {
@@ -43,12 +44,14 @@ private:
     };
 
     void load_collision();
+    void start_streaming();
     RetailRules rules_;
     std::vector<std::string> folders_;
     MeRuntime runtime_;
     MeNativeState state_;
     LevelCollisionWorld collision_;
     std::unique_ptr<World> world_;
+    std::unique_ptr<Streaming> streaming_;  // the small maps with the music of the menus
     std::unique_ptr<LocalPlayer> player_;
     std::unique_ptr<MeMenus> menus_;
     std::vector<std::string> steps_;

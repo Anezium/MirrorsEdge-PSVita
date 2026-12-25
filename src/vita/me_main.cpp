@@ -494,6 +494,22 @@ void show_film(FILE* file, FilmShow& show, const std::string& name, amr::vita::L
     scene_log = nullptr;
 }
 
+// The one sound output of the program: from the title to the last chapter. Each world brings its mixer and its bank.
+amr::vita::MeAudioBridge sound;
+struct SoundOfWorld {  // stands after the world: it goes first
+    ~SoundOfWorld() { sound.leave_world(); }
+};
+const std::string menus_audio = std::string(root) + "/menus/audio";
+
+void log_sound(FILE* file, const char* name) {
+    const auto out = sound.stats().output;
+    report(file, std::string(name) + " audio played=" + std::to_string(out.frames_played) +
+                 " nonzero_grains=" + std::to_string(out.nonzero_grains) +
+                 " dropped=" + std::to_string(out.frames_dropped) +
+                 " underruns=" + std::to_string(out.underruns) +
+                 " errors=" + std::to_string(out.output_errors));
+}
+
 // The title and the main menu of the player's packages: the map TdMainMenu runs, its scenes give the order.
 // An empty order leaves the program. False: they cannot start, the caller shows ours.
 bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame& loading, amr::MeMenuOrder& order, FilmShow& show) {
@@ -540,9 +556,17 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
         amr::MeTitle title(root, {std::string(root) + "/menus/" + amr::me_language_code(profile.language),
                             std::string(root) + "/menus", std::string(root) + "/plain"},
                            amr::me_language_code(profile.language));
+        const SoundOfWorld turn;
         show.films.settings(title.runtime().config);
         show.attach(*renderer);
+        // Without its bank the title is silent, as before.
+        sound.set_heard(nullptr);
+        const bool heard = sound.init(menus_audio);
         title.start(&profile, profile_dir);
+        if (!heard || !sound.bind() || !sound.start_live_output()) {
+            const auto* mix = amr::audio_instance();
+            report(file, "Real title without sound: " + (mix ? mix->error() : std::to_string(sound.stats().output.open_error)));
+        }
         title.menus().runtime().resize(960.f, 544.f);
         log_phase(file, "real_title_ms", begin);
         const auto heap = mallinfo();
@@ -594,6 +618,8 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
             if (city && !film) city->draw(*renderer, title);
             else renderer->present_me_hud_frame();
         }
+        sound.leave_world();
+        log_sound(file, "Real title");
         report(file, "Real title order go=" + std::to_string(int(order.go)) + " chapter=" +
                      amr::me_chapter_id(order.chapter) + " checkpoint=" + order.checkpoint);
     } catch (const amr::VmError& error) {
@@ -736,7 +762,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     // The prologue starts with a cutscene and has two scenes. The other chapters start at their
     // default checkpoint and have a scene for each zone.
     const bool prologue = chapter == amr::MeChapter::SP01;
-    amr::vita::Sp01VitaSession session;
+    amr::vita::Sp01VitaSession session(&sound);
     amr::vita::Sp01VitaOptions boot;
     boot.root = root;
     boot.chapter = amr::me_chapter_id(chapter);
@@ -1062,13 +1088,8 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
         swapped = true;
     }
     report_script_errors(file, session.story().scene.world);
-    session.audio().shutdown();
-    const auto out = session.audio().stats().output;
-    report(file, "SP01 audio played=" + std::to_string(out.frames_played) +
-                 " nonzero_grains=" + std::to_string(out.nonzero_grains) +
-                 " dropped=" + std::to_string(out.frames_dropped) +
-                 " underruns=" + std::to_string(out.underruns) +
-                 " errors=" + std::to_string(out.output_errors));
+    sound.leave_world();
+    log_sound(file, "SP01");
 #ifdef ME_AUTO_PLAYER
     if (driver) {
         const bool passed = rc == 0 && driver->passed();
@@ -1157,7 +1178,8 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
     options.lod.vertex_cdram = false;
     if (!live && !read_views(file, options)) return false;
     std::unique_ptr<amr::MeWorld> session;
-    amr::vita::MeAudioBridge audio;
+    const SoundOfWorld turn;
+    auto& audio = sound;
     audio.set_heard(device_record.heard());
     GeometryRead initial;
     if (live) {
@@ -1229,13 +1251,8 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
     scene_log = nullptr;
     if (live) {
         report_script_errors(file, session->world);
-        audio.shutdown();
-        const auto out = audio.stats().output;
-        report(file, "SP00 audio played=" + std::to_string(out.frames_played) +
-                     " nonzero_grains=" + std::to_string(out.nonzero_grains) +
-                     " dropped=" + std::to_string(out.frames_dropped) +
-                     " underruns=" + std::to_string(out.underruns) +
-                     " errors=" + std::to_string(out.output_errors));
+        audio.leave_world();
+        log_sound(file, "SP00");
     }
 #ifdef ME_AUTO_PLAYER
     if (driver) {
@@ -1716,6 +1733,7 @@ int main() {
     }
     bool resume_story = false;
     amr::MeMenuOrder order;
+    sound.set_menus(menus_audio);
     amr::vita::LoadingFrame loading;
     // What the menus of the PC ask for: a chapter at a checkpoint, the main menu, or nothing more.
     const auto obey = [&](Target& target) {
@@ -1847,6 +1865,7 @@ int main() {
         ok = false;
         log(std::string("exception: ") + error.what());
     }
+    sound.shutdown();
     amr::keep_last_lines(nullptr);
     std::fclose(file);
 #ifdef ME_AUTO_PLAYER

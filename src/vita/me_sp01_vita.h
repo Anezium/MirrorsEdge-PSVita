@@ -492,7 +492,9 @@ extern bool zone_commit_slow;
 // audio port bridge, whose host tests use the usual audio_out stub.
 class Sp01VitaSession {
 public:
-    Sp01VitaSession() = default;
+    // The bridge of the program, whose port plays on from world to world; without one the session has its own.
+    explicit Sp01VitaSession(MeAudioBridge* shared = nullptr)
+        : own_audio_(shared ? nullptr : std::make_unique<MeAudioBridge>()), audio_(shared ? *shared : *own_audio_) {}
     ~Sp01VitaSession();
     Sp01VitaSession(const Sp01VitaSession&) = delete;
     Sp01VitaSession& operator=(const Sp01VitaSession&) = delete;
@@ -585,7 +587,8 @@ private:
     // The renderer can go away first. Streaming still releases its tickets at shutdown.
     std::shared_ptr<LevelStreamGate> display_gate_;
     std::unique_ptr<sp01::Session> story_;
-    MeAudioBridge audio_;
+    std::unique_ptr<MeAudioBridge> own_audio_;
+    MeAudioBridge& audio_;
     Sp01VitaCharacters characters_;
     MePost post_;
     std::string stage_;

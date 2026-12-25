@@ -1772,7 +1772,7 @@ void Sp01VitaSession::prepare_chapter_content() {
 Sp01VitaSession::~Sp01VitaSession() {
     story_.reset();
     begin_exit_step("audio port and characters");
-    audio_.shutdown();
+    audio_.leave_world();
 }
 
 bool Sp01VitaSession::boot(const Sp01VitaOptions& options, std::string& error) {
@@ -2305,7 +2305,7 @@ bool Sp01VitaSession::restart_audio(const std::string& dir, std::string& error) 
     using Millis = std::chrono::duration<double, std::milli>;
     const auto start = Clock::now();
     const float saved_volume = audio_.master_volume();
-    audio_.shutdown();
+    audio_.leave_world();
     release_world_audio(story_->scene.world);
     const auto stopped = Clock::now();
     if (!audio_.init(dir)) {
