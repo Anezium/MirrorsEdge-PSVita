@@ -48,6 +48,29 @@ inline std::string left_out(const graph::Program& p) {
     return {};
 }
 
+// A texture that lies on the screen while the particle flies over it, a glint: here it lies on the particle.
+inline void glints_stay(graph::Program& p) {
+    std::vector<bool> flat(p.code.size());
+    for (auto& n : p.code)
+        if (n.op == graph::Op::Mask && n.b && !(n.b & ~3) && p.code[n.a].op == graph::Op::View) flat[size_t(n.a)] = true;
+    for (size_t i = 0; i < p.code.size(); ++i) {
+        if (!flat[i]) continue;
+        bool only = true;  // all that reads it takes the place across the screen
+        for (const auto& n : p.code) {
+            const auto from = graph::Compiler::inputs_of(n);
+            for (const int k : from) only &= size_t(k) != i || (n.op == graph::Op::Mask && n.b && !(n.b & ~3));
+        }
+        if (!only) continue;
+        for (auto& n : p.code)
+            if (n.op == graph::Op::Mask && n.a == int(i)) {
+                const auto width = n.width;
+                n = {};
+                n.op = graph::Op::Coord, n.value = {.2f,.2f,0,0}, n.width = width;
+            }
+        p.code[i].b = 1;  // nothing reads it any more
+    }
+}
+
 // The fastest texture of the graph, in widths of the picture per second. 0: it stands still.
 inline float speed_of(const graph::Program& p) {
     float most = 0;
@@ -133,7 +156,7 @@ inline bool covers_by_colour(const Graph& g, const Rgb& colour) {
 }
 
 // The first part of a mesh, as the particles wear it.
-struct Worn { bool tried = false; Object* own = nullptr; particles::Shape shape; std::string why; };
+struct Worn { bool tried = false; Object* own = nullptr; particles::Shape shape; std::string why; size_t count = 0; };
 inline Worn shape_of(Linker& linker, Object* mesh, int most) {
     Worn out;
     out.tried = true;
@@ -143,6 +166,7 @@ inline Worn shape_of(Linker& linker, Object* mesh, int most) {
     const auto& part = m.sections.front();
     out.own = part.material;
     if (part.material) out.shape.material = part.material->path();
+    out.count = part.index_count;
     if (int(part.index_count) > 3*most) return out.why = "of many triangles", out;
     float low = 0, high = 1;
     for (uint32_t i = 0; i < part.index_count; ++i) {
@@ -186,6 +210,33 @@ inline bool fit_rim(const Graph& g, Look* l) {
             if (off < best) best = off, l->rim = t.rim, l->rim_power = t.rim_power;
         }
     return best <= .05*shown*double(std::size(sides));
+}
+
+// What a look without a rule for the side or the distance gets wrong: the mean difference of the frame between the view that the
+// picture was made from and other views, as a share of the difference that the particle makes at all.
+inline float share_of_view(const Graph& g, bool sides, bool depths) {
+    Measure see(g);
+    constexpr Rgb behind{.2f,.24f,.3f};
+    double changed = 0, whole = 0;
+    for (int i = 0; i < 200; ++i) {
+        const uint32_t at = uint32_t(i)*2654435761u;
+        const auto frame = [&](float facing, float depth) {
+            see.facing = facing, see.depth = depth;
+            const auto s = see((at&0xffff)/65536.f,(at>>16)/65536.f,{1,1,1,.8f},behind);
+            const float a = g.blend == MaterialBlend::Masked ? float(s.opacity >= g.program.clip) : std::min(s.opacity,1.f);
+            Rgb out;
+            for (int k = 0; k < 3; ++k) out[k] = code(g.blend == MaterialBlend::Additive ? behind[k]+a*s.light[k] : behind[k]*(1-a)+a*s.light[k]);
+            return out;
+        };
+        const auto most = [](const Rgb& a, const Rgb& b) { return std::max({std::abs(a[0]-b[0]),std::abs(a[1]-b[1]),std::abs(a[2]-b[2])}); };
+        const Rgb made = frame(1,far_away), bare{code(behind[0]),code(behind[1]),code(behind[2])};
+        for (const float side : {1.f,.8f,.6f,.4f,.2f}) for (const float depth : {150.f,400.f,1000.f,3000.f}) {
+            if ((!sides && side != 1) || (!depths && depth != 400)) continue;
+            const Rgb now = frame(side,depths ? depth : far_away);
+            changed += most(now,made), whole += most(now,bare);
+        }
+    }
+    return whole > 0 ? float(changed/whole) : 1.f;
 }
 
 // Smoke that fades on its way to the eye. False when the distance does something else than Look::close.
@@ -277,6 +328,7 @@ struct Fitted {
     Look look;
     Picture picture;
     size_t compared = 0;       // 0: nothing of the picture is seen, and no difference says nothing
+    float none = 0;            // the mean difference when nothing is drawn
     float mean = 0, high = 0;  // difference of the frame, in codes of 255: mean and the 95th of 100
 };
 
@@ -407,9 +459,11 @@ inline Fitted fit(const Graph& g, int w, int h, int side = 1, float step = 0, bo
     // Which of the two parts takes the colour of the particle, and how far the whole is from the graph.
     const Rgba particles_[] = {{1,1,1,.9f},{.7f,.5f,.3f,.6f},{.25f,.3f,.4f,.8f},{1,.8f,.5f,.3f}};
     std::vector<float> off;
+    double nothing = 0;
     off_on = {.2f,.8f};  // other numbers than those that made the picture
     const auto distance = [&](const Look& look) {
         off.clear();
+        nothing = 0;
         for (const size_t i : some) {
             const auto [u,v] = place(i);
             const Rgba texel{out.picture.rgb[3*i],out.picture.rgb[3*i+1],out.picture.rgb[3*i+2],out.picture.alpha[i]};
@@ -418,12 +472,14 @@ inline Fitted fit(const Graph& g, int w, int h, int side = 1, float step = 0, bo
                 auto want = see(u,v,p,s);
                 want.opacity = l.clip > 0 ? want.opacity >= l.clip : cut(want.opacity);
                 const auto got = shade(look,texel,g.colour ? Rgba{1,1,1,p[3]} : pick ? Rgba{p[2],p[2],p[2],p[3]} : p,s);
-                float worst = 0;
+                float worst = 0, bare = 0;
                 for (int k = 0; k < 3; ++k) {
                     const float pc = l.add ? s[k]+want.opacity*want.light[k] : s[k]*(1-want.opacity)+want.opacity*want.light[k];
                     worst = std::max(worst,std::abs(code(pc)-code(got[k])));
+                    bare = std::max(bare,std::abs(code(pc)-code(s[k])));
                 }
                 off.push_back(worst);
+                nothing += bare;
             }
         }
         double sum = 0;
@@ -442,6 +498,7 @@ inline Fitted fit(const Graph& g, int w, int h, int side = 1, float step = 0, bo
     l = chosen;
     distance(l);
     out.compared = off.size();
+    out.none = off.empty() ? 0.f : float(nothing/off.size());
     if (!off.empty()) {
         const auto place95 = off.begin()+std::ptrdiff_t(off.size()*95/100);
         std::nth_element(off.begin(),place95,off.end());

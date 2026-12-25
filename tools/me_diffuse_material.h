@@ -700,7 +700,7 @@ struct Compiler {
             if (film) {
                 if (p.film && p.film != t) throw std::runtime_error("two films");
                 p.film = t;
-            } else if (!is_level_texture(t)) throw std::runtime_error("non-2D texture");
+            } else if (!is_level_texture(t)) throw std::runtime_error("non-2D texture"+(settings.scene ? " "+t->path() : std::string()));
             int uv = inputs.pin(e,"Coordinates") ? pin(e,"Coordinates") :
                 p.emit({Op::Coord,0,0,0,{1,1}});
             if (settings.scene && type == "FlipBookSample") {

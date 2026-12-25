@@ -71,11 +71,34 @@ int main(int argc, char** argv) {
     }
     TextureCacheSet caches(cooked,TexturePlatform::GogPC);
     std::vector<fs::path> effects;
+    std::set<std::string> others;
     for (const auto& e : fs::directory_iterator(cooked+"/Effects")) if (e.path().extension() == ".upk") effects.push_back(e.path());
     std::sort(effects.begin(),effects.end());
     for (const auto& e : effects) {
         auto package = Package::load_file(e.string(),Package::Mode::kWhole,&error);
         if (!package) return std::fprintf(stderr,"%s: %s\n",e.string().c_str(),error.c_str()),1;
+        for (const auto& i : package->imports()) {
+            const std::string kind = NameTable::lower(names().str(i.class_name));
+            if (kind.find("texture") == kind.npos && kind.find("material") == kind.npos && kind != "staticmesh") continue;
+            int32_t top = i.outer;
+            while (top < 0 && package->index_outer(top)) top = package->index_outer(top);
+            if (top < 0) others.insert(NameTable::lower(names().str(package->index_name(top))));
+        }
+        linker.add_package(std::move(package));
+        caches.add_pc_owner(e.stem().string(),e.string());
+        others.erase(NameTable::lower(e.stem().string()));
+    }
+    // Pictures and meshes that the effects borrow from the packages of the levels.
+    for (const auto& e : effects) others.erase(NameTable::lower(e.stem().string()));
+    for (const char* have : {"core","engine","gameframework","ts","tp","tdgame"}) others.erase(have);
+    std::vector<fs::path> borrowed;
+    for (const auto& e : fs::recursive_directory_iterator(cooked))
+        if (e.path().extension() == ".upk" && others.count(NameTable::lower(e.path().stem().string()))) borrowed.push_back(e.path());
+    std::sort(borrowed.begin(),borrowed.end());
+    for (const auto& e : borrowed) {
+        auto package = Package::load_file(e.string(),Package::Mode::kWhole,&error);
+        if (!package) return std::fprintf(stderr,"%s: %s\n",e.string().c_str(),error.c_str()),1;
+        std::printf("borrowed %s\n",e.filename().string().c_str());
         linker.add_package(std::move(package));
         caches.add_pc_owner(e.stem().string(),e.string());
     }
@@ -186,6 +209,7 @@ int main(int argc, char** argv) {
                     std::printf("  r%zu op %d (%d %d %d) %g %g %g %g\n",i,int(n.op),n.a,n.b,n.c,double(n.value[0]),double(n.value[1]),double(n.value[2]),double(n.value[3]));
                 }
             }
+            look::glints_stay(g.program);
             if (const auto why = look::left_out(g.program); !why.empty()) { refuse(why); continue; }
             int w = 16, h = 16;
             bool srgb = true;
@@ -217,19 +241,41 @@ int main(int argc, char** argv) {
             if (use.colour && !use.colours && !pick && look::covers_by_colour(g,*use.colour)) g.colour = use.colour;
             if (one && g.colour) std::printf("always of the colour %g %g %g\n",double((*g.colour)[0]),double((*g.colour)[1]),double((*g.colour)[2]));
             auto fitted = look::fit(g,w,h,side,step,pick);
+            // In some the colour of the particle is no colour: it mixes the pictures in the channels of one texture, and white is an
+            // empty one. Each particle of the PC has its own mix, ours all have the first channel that shows something.
+            if (!fitted.compared && !g.colour && !bends)
+                for (const look::Rgb channel : {look::Rgb{0,0,0},look::Rgb{1,0,0},look::Rgb{0,1,0},look::Rgb{0,0,1}}) {
+                    g.colour = channel;
+                    fitted = look::fit(g,w,h,side,step,pick);
+                    if (one) std::printf("channel %g %g %g: compared %zu\n",double(channel[0]),double(channel[1]),double(channel[2]),fitted.compared);
+                    if (fitted.compared) break;
+                }
             if (!fitted.compared) { refuse(bends ? "distortion" : "nothing to see"); continue; }
             fitted.look.jumps = book.columns > 0, fitted.look.soft = look::soft_of(g.program);
-            // A light of 12 codes of 255 too much or too little, in the mean, is another effect.
-            if (one && fitted.mean > 12) std::printf("mean %g\n",double(fitted.mean));
-            if (fitted.mean > 12) { refuse("no fit"); continue; }
-            if (!look::fit_rim(g,&fitted.look)) { refuse("changes with the side"); continue; }
+            // A light of 12 codes of 255 too much or too little, in the mean, is another effect, unless that is little beside what
+            // is missing without it.
+            if (fitted.mean > 12) std::printf("mean %g, without it %g: %s\n",double(fitted.mean),double(fitted.none),path.c_str());
+            if (fitted.mean > 12 && fitted.mean > .3f*fitted.none) { refuse("no fit"); continue; }
+            // What no rule describes is drawn as from the front or from afar, when that is most of it.
+            constexpr float enough = .35f;
+            if (!look::fit_rim(g,&fitted.look)) {
+                const float share = look::share_of_view(g,true,false);
+                std::printf("side %g: %s\n",double(share),path.c_str());
+                if (share > enough) { refuse("changes with the side"); continue; }
+                fitted.look.rim = 0;
+            }
             if (!look::fit_close(g,&fitted.look)) {
                 const auto beam = look::fit_line(g);
                 if (one) std::printf("beam %g off %g\n",double(beam.line),double(beam.off));
                 const bool planes = !use.meshes.empty() && std::all_of(use.meshes.begin(),use.meshes.end(),
                     [&](const std::string& m) { return look::is_beam(shapes[m].shape); });
-                if (!beam.fits || use.sprites || !planes) { refuse("changes with the distance"); continue; }
-                fitted.look.close = 0, fitted.look.line = beam.line;
+                fitted.look.close = 0;
+                if (beam.fits && !use.sprites && planes) fitted.look.line = beam.line;
+                else {
+                    const float share = look::share_of_view(g,false,true);
+                    std::printf("distance %g: %s\n",double(share),path.c_str());
+                    if (share > enough) { refuse("changes with the distance"); continue; }
+                }
             }
             if (use.meshes.empty()) fitted.look.rim = 0;  // a sprite looks at us
             fitted.look.two_sided = apt::property(base,"TwoSided").flag();
@@ -241,6 +287,7 @@ int main(int argc, char** argv) {
             }
             size_t can = 0;
             for (const auto& m : use.meshes) if (shapes[m].why.empty()) worn.insert(m), ++can;
+            for (const auto& m : use.meshes) if (!shapes[m].why.empty()) std::printf("mesh %s, %zu corners: %s\n",shapes[m].why.c_str(),shapes[m].count,m.c_str());
             if (!use.meshes.empty() && !can && !use.sprites) { refuse("mesh: "+shapes[*use.meshes.begin()].why); continue; }
             char name[32];
             std::snprintf(name,sizeof name,"p%03u.vtex",unsigned(drawn));
