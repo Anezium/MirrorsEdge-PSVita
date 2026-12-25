@@ -36,7 +36,7 @@ is still an error unless its level is late or belongs to the zone, and is not lo
 
 ## Proof
 
-Chapter 2, host, full route with seed 2: the eleven levels that `ME_ROUTE_LEVELS=1` names as late are now all in the scene that is
+Chapter 2, host, full route with seed 2: the eight levels that `ME_ROUTE_LEVELS=1` names as late are now all in the scene that is
 drawn at that moment. The table of ticks and the hash of the skins stay byte-equal (30,600 frames), and those of the three Flight
 routes too. The scene of zone E3 of chapter 1 is byte-equal: its written description has no load actions, so it has no late level.
 
