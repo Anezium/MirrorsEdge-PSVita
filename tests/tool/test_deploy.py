@@ -986,6 +986,12 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         (root / "app/X/sce_sys/param.sfo").write_bytes(b"PSF TITLE_ID X")
         self.assertEqual({p: p.read_bytes() for p in root.rglob("*") if p.is_file()}, before)
 
+    @unittest.skipUnless(card.WINDOWS, "asks Windows for its disks")
+    def test_the_disk_of_the_pc_is_never_the_usb_device_to_eject(self):
+        letter = os.environ["SystemDrive"][0]
+        self.assertIsNotNone(card.disk_number(card.kernel(), f"\\\\.\\{letter}:"))
+        self.assertIsNone(card.usb_device(card.kernel(), letter))
+
     def play(self, folder, build, **fps):
         logs = self.root / folder
         logs.mkdir(exist_ok=True)

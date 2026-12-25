@@ -9,6 +9,8 @@ import mmap
 import os
 import re
 import shutil
+import time
+import uuid
 from pathlib import Path
 
 from release import EBOOT, Refused
@@ -114,8 +116,47 @@ def check_room(root, needed):
         raise Refused(f"{free / 1e6:.0f} MB free on the card, {needed / 1e6:.0f} MB to write")
 
 
+def disk_number(k, path):
+    """The number Windows gives the disk behind a drive or a disk path, or nothing."""
+    try:
+        handle = opened(k, path, 0, 3, 0)  # no access: a question to the driver only
+    except OSError:
+        return None
+    try:
+        answer, count = (ctypes.c_uint32 * 3)(), ctypes.c_uint32()  # type, number, partition
+        done = k.DeviceIoControl(handle, 0x002D1080, None, 0, answer, 12, ctypes.byref(count), None)  # IOCTL_STORAGE_GET_DEVICE_NUMBER
+        return (answer[0], answer[1]) if done else None
+    finally:
+        k.CloseHandle(handle)
+
+
+def usb_device(k, letter):
+    """The USB device that shows this drive, as a node of the device tree, or nothing."""
+    cm, node = ctypes.WinDLL("cfgmgr32"), ctypes.c_uint32()
+    disks = uuid.UUID("53f56307-b6bf-11d0-94f2-00a0c91efb8b").bytes_le  # GUID_DEVINTERFACE_DISK
+    instance_id = uuid.UUID("78c34fc8-104a-4aca-9ea4-524d52996e57").bytes_le + (256).to_bytes(4, "little")  # DEVPKEY_Device_InstanceId
+    size = ctypes.c_uint32()
+    wanted = disk_number(k, f"\\\\.\\{letter}:")
+    if not wanted or cm.CM_Get_Device_Interface_List_SizeW(ctypes.byref(size), disks, None, 0):
+        return None
+    paths = ctypes.create_unicode_buffer(size.value)
+    if cm.CM_Get_Device_Interface_ListW(disks, None, paths, size, 0):
+        return None
+    for path in filter(None, paths[:].split("\0")):
+        if disk_number(k, path) != wanted:
+            continue
+        name, kind, size = ctypes.create_unicode_buffer(400), ctypes.c_uint32(), ctypes.c_uint32(800)
+        if (cm.CM_Get_Device_Interface_PropertyW(path, instance_id, ctypes.byref(kind), name, ctypes.byref(size), 0)
+                or cm.CM_Locate_DevNodeW(ctypes.byref(node), name, 0) or cm.CM_Get_Parent(ctypes.byref(node), node, 0)
+                or cm.CM_Get_Device_IDW(node, name, 400, 0)):
+            return None
+        return node if name.value.upper().startswith("USB\\") else None
+    return None
+
+
 def eject(letter):
-    """Flush the drive, close it for every program and take it off. Returns what the person must still do, or nothing."""
+    """Flush the drive and take its USB device off, as "Safely remove" does. Returns what the person must still do, or nothing.
+    The console answers IOCTL_STORAGE_EJECT_MEDIA with an error, so the device is asked to leave and not its medium."""
     k = kernel()
     count = ctypes.c_uint32()
     try:
@@ -123,14 +164,25 @@ def eject(letter):
     except OSError as e:
         return f"cannot open the drive ({e}): eject {letter}: by hand before the cable leaves"
     try:
-        k.FlushFileBuffers(handle)
-
-        def ask(code):
-            return k.DeviceIoControl(handle, code, None, 0, None, 0, ctypes.byref(count), None)
-        if not ask(0x00090018):  # FSCTL_LOCK_VOLUME
+        if not k.FlushFileBuffers(handle):
+            return f"Windows did not write everything: eject {letter}: by hand before the cable leaves"
+        if not k.DeviceIoControl(handle, 0x00090018, None, 0, None, 0, ctypes.byref(count), None):  # FSCTL_LOCK_VOLUME
             return f"a program still uses the drive: close its windows and eject {letter}: by hand"
-        if not ask(0x00090020) or not ask(0x002D4808):  # FSCTL_DISMOUNT_VOLUME, IOCTL_STORAGE_EJECT_MEDIA
-            return f"Windows did not eject the drive: eject {letter}: by hand"
     finally:
-        k.CloseHandle(handle)
-    return None
+        k.CloseHandle(handle)  # gives the lock back: Windows itself closes the volume below
+    device = usb_device(k, letter)
+    if device is None:
+        return f"the USB device of the drive was not found: eject {letter}: by hand"
+    veto, who = ctypes.c_uint32(), ctypes.create_unicode_buffer(260)
+    for _ in range(5):  # a virus scan or a window may hold it for a moment
+        error = ctypes.WinDLL("cfgmgr32").CM_Request_Device_EjectW(device, ctypes.byref(veto), who, 260, 0)
+        if not error and not veto.value:
+            break
+        time.sleep(1)
+    else:
+        return f"Windows did not eject the drive (error {error}, refused by {veto.value} {who.value}): eject {letter}: by hand"
+    for _ in range(50):
+        if drive_type(letter) == 1:  # no such drive
+            return None
+        time.sleep(.1)
+    return f"{letter}: is still shown: eject it by hand"

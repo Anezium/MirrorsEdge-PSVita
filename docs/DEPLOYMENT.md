@@ -53,13 +53,16 @@ the receipt and the way back (the same command with the configuration of the oth
 
 `--drive FOLDER` does the same on a plain folder, as a rehearsal.
 
-Not known before the first real try, which is made with the owner present and never at night:
+Measured on the console on 25 December 2026 (firmware 3.60, VitaShell 2.02, two mounts):
 
-* On this console the USB port belongs to the vitastream plugin (the PC sees VID_054C PID_1337, the screen capture). VitaShell may need it
-  switched off for that time. This is a change of the plugins, so the owner makes it.
-* VitaShell must mount the memory card, not the card of the games: the check of the app folder refuses the other one.
-* Whether Windows shows the card as a removable drive. If it does not, the tool refuses it and stops there.
-* Whether Windows lets the tool lock and eject the drive without administrator rights, and the speed of the USB mode.
+* Windows shows the card as a removable drive, 0.3 s after SELECT in VitaShell. 21 MB: 10.7 MB/s written, 12.7 MB/s read back.
+* The eject works without administrator rights. It takes the USB device off, as "Safely remove" does: the console refuses to eject only
+  the medium. After it, CROSS closes the USB window of VitaShell (circle does nothing there), and ux0 is back on the console.
+* The vitastream plugin (screen capture) holds the USB port. Its versions up to 2.5 fail to hand it to VitaShell on this console
+  (0x80028005); the two mounts used a repaired build. A console without the plugin does not have this question.
+
+Not known: an install of a whole release this way. VitaShell must mount the memory card, not the card of the games: the check of the
+app folder refuses the other one.
 
 `verify --full` reads every file back and compares its hash; it takes about 20 minutes for 3 GB. `adopt`
 does the same for a console that was filled by other means, and writes the manifest and the receipt
