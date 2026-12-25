@@ -51,6 +51,8 @@ extern uint64_t touch_index_builds;
 extern bool check_level_index;
 
 inline bool teleport_full = false;  // Boot experiment for destination scans.
+// Until 9f229c7f each scan of a destination read the gate of every actor and copied their list.
+extern bool destinations_slow;
 
 class World;
 class Linker;
