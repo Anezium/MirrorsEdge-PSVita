@@ -14,6 +14,9 @@ namespace amr { namespace vita {
 
 // scene_lamps.flag
 inline bool scene_lamps = false;
+// The step ddy of the pixel program goes to the next line below. If a console picture shows lamps that light only the walls
+// turned away from them, it goes up: scene_lamps_turned.flag. It costs no instruction, the signs of the constants do it.
+inline bool scene_lamps_turned = false;
 
 // What the programs tex_lit_lamp_* and tex_vc_lamp_* take.
 struct LampTerms {
@@ -21,14 +24,14 @@ struct LampTerms {
     float colour[4];  // linear, brightness included, and the power of its fall
     float cone[4];    // dot(xyz, towards the lamp) + w is 0 on the rim of the cone and 1 where it is full
 
-    explicit LampTerms(const me::PlacedLight& l)
-        : place{l.origin.x, l.origin.y, l.origin.z, 1 / l.radius},
+    explicit LampTerms(const me::PlacedLight& l, bool turned = scene_lamps_turned)
+        : place{l.origin.x, l.origin.y, l.origin.z, (turned ? -1 : 1) / l.radius},
           colour{l.color[0], l.color[1], l.color[2], l.falloff}, cone{0, 0, 0, 1} {
         if (l.kind != me::PlacedLight::Kind::Spot) return;
-        const float band = 1 / std::max(1e-4f, l.inner - l.outer);
-        cone[0] = -l.direction.x * band;
-        cone[1] = -l.direction.y * band;
-        cone[2] = -l.direction.z * band;
+        const float band = 1 / std::max(1e-4f, l.inner - l.outer), side = turned ? band : -band;
+        cone[0] = l.direction.x * side;
+        cone[1] = l.direction.y * side;
+        cone[2] = l.direction.z * side;
         cone[3] = -l.outer * band;
     }
 

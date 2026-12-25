@@ -52,9 +52,10 @@ TEST(me_lamp_program_gives_the_light_of_the_pc) {
         const float b[3] = {n.y * a[2] - n.z * a[1], n.z * a[0] - n.x * a[2], n.x * a[1] - n.y * a[0]};
         const float p = dice(.1f, 9), q = dice(.1f, 9), lean = dice(-3, 3);
         float across[3], down[3], got[3];
-        for (int k = 0; k < 3; ++k) { across[k] = a[k] * p; down[k] = b[k] * q + a[k] * lean; }
+        const bool turned = i & 2;
+        for (int k = 0; k < 3; ++k) { across[k] = a[k] * p; down[k] = (b[k] * q + a[k] * lean) * (turned ? -1 : 1); }
         const float point[3] = {at.x, at.y, at.z};
-        LampTerms(l).shade(point, across, down, got);
+        LampTerms(l, turned).shade(point, across, down, got);
         Vec3 from;
         const auto light = me::arriving(l, at, from);
         const float facing = std::max(0.f, me::dot3(n, from));

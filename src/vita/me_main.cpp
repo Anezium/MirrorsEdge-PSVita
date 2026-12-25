@@ -1347,7 +1347,8 @@ int main() {
         amr::vita::scene_half = sceIoGetstat(AMR_VITA_DATA_ROOT "/scene_half.flag", &mode_stat) == 0;
         std::fprintf(file, "ME scene_half=%d\n", amr::vita::scene_half);
         amr::vita::scene_lamps = sceIoGetstat(AMR_VITA_DATA_ROOT "/scene_lamps.flag", &mode_stat) == 0;
-        std::fprintf(file, "ME scene_lamps=%d\n", amr::vita::scene_lamps);
+        amr::vita::scene_lamps_turned = sceIoGetstat(AMR_VITA_DATA_ROOT "/scene_lamps_turned.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME scene_lamps=%d turned=%d\n", amr::vita::scene_lamps, amr::vita::scene_lamps_turned);
         amr::vita::bloom = sceIoGetstat(AMR_VITA_DATA_ROOT "/bloom.flag", &mode_stat) == 0;
         std::fprintf(file, "ME bloom=%d\n", amr::vita::bloom);
         amr::hit_pictures = sceIoGetstat(AMR_VITA_DATA_ROOT "/hit_pictures.flag", &mode_stat) == 0;
