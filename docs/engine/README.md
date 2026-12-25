@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 143)
+## Optimisations (`perf`, 144)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -166,6 +166,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Save the profile without stopping the frame](perf-profile-save-thread.md) | engine-in-game-file | vita-measured | At each new checkpoint of a chapter, the frame that reached it wrote the profile to the card. |
 | [Tick only the actors that have work, wake the others from the store](perf-awake-actors.md) | engine-in-game-file | vita-measured | About 540 actors of a level are not static. |
 | [Tick only the animation nodes that have weight](perf-idle-anim-nodes.md) | engine-in-game-file | host-proven | A tick of an AnimTree went through every node, in the order of the PC. |
+| [Cast the long line of the camera only when its answer can matter](perf-look-ahead.md) | game | host-proven | Since [the game knows what is under the crosshair](rule-what-the-crosshair-sees.md), each tick casts a line of 10,000 units from the camera through every level. |
 | [Cook ordered audio warm plans for chapter zones](perf-zone-audio.md) | game | host-proven | The short E3 replay had no cold audio reads. |
 | [The sounds of the Edge are read before they play, from the plan of the cook](perf-edge-sound-plan.md) | game | host-proven | In the Edge the background of the places, the machines, the radio, a line of a policeman and some of her steps were read from the memory card while they had to sound. |
 | [The sounds of the tutorial are read before they play, from the plan of the cook](perf-tutorial-sound-plan.md) | game | host-proven | While she falls at the first gap of the tutorial, the game read her steps, clothes and breath from the memory card. |
