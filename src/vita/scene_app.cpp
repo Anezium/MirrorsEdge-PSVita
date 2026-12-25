@@ -143,6 +143,7 @@ bool live_view_me(const SceneAppOptions& options, SceneBindingPlan& plan, Render
     camera_set_view(camera, view.location, view.rotation, view.fov, 960.f / 544.f);
     if (const auto* me = (options.me_sp01 ? options.me_sp01->story().scene.world : options.me_world->world).vm().me_state)
         renderer.set_display(me->display_gamma, me->display_contrast);  // the video page of the options
+    camera.zoom = view.zoom();
     renderer.select_me_post(camera);
     return true;
 }

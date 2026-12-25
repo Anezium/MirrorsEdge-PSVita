@@ -53,6 +53,7 @@
 #include "me_sky.h"
 #include "me_strip_door.h"
 #include "me_wire_mesh.h"
+#include "vita/draw_reach.h"
 #include "vita/me_scene_material.h"
 #include "vita/scene_batch.h"
 
@@ -429,6 +430,9 @@ struct Cook {
     LevelDecals<Cook, Transform> decals{*this};  // me_decal_cook.h
     bool joining = false;  // the next draw becomes a part of the last one
     std::vector<std::string> draw_levels;  // the level of each draw
+    // How far each placed mesh is drawn: vita/draw_reach.h. Only of those that have a distance and stand still.
+    std::map<Object*, vita::DrawReach> reaches;
+    std::ofstream reach_rows;
 
     static bool is_backdrop_texture(const std::string& package, const std::string& mat_name) {
         if (mat_name.compare(0, 16, "M_Advertisement.") == 0 ||
@@ -466,6 +470,10 @@ struct Cook {
             file->exceptions(std::ios::failbit | std::ios::badbit);
         levels.open(dst / "source-map.csv");
         levels << "first_index,index_count,level\n";
+        reach_rows.exceptions(std::ios::failbit | std::ios::badbit);
+        reach_rows.open(dst / "reach.tsv");
+        reach_rows << std::setprecision(9) << "draw\tx\ty\tz\tdistance\n";
+        decals.drawn = [&](const std::vector<Object*>& surfaces) { reach(surfaces); };
         views.open(dst / (stem + ".vsc.views"));
         views << std::setprecision(9);
         provenance.exceptions(std::ios::failbit | std::ios::badbit);
@@ -1101,6 +1109,17 @@ struct Cook {
         });
     }
 
+    // The last draw is made of these objects. It is always drawn when one of them is.
+    void reach(const std::vector<Object*>& objects) {
+        for (auto* obj : objects) if (!reaches.count(obj)) return;
+        for (auto it = objects.begin(); it != objects.end(); ++it) {
+            if (std::find(objects.begin(), it, *it) != it) continue;
+            const auto& r = reaches.at(*it);
+            reach_rows << scene.draws.size() - 1 << '\t' << r.centre[0] << '\t' << r.centre[1] << '\t' << r.centre[2]
+                       << '\t' << r.distance << '\n';
+        }
+    }
+
     // Every mesh that an action can give to actors of its level, once: where the first of them stands, with its light.
     // The live scene shows it for each actor that wears it (core/scene_binding.h).
     void collect_bodies(Object* op) {
@@ -1179,6 +1198,11 @@ struct Cook {
         }
         const auto first_draw = scene.draws.size(), first_vertex = scene.vertices.size();
         const Transform pose(obj);
+        const float distance = value<float>(obj, "CachedCullDistance", PropKind::Float);
+        if (!gathering && !mobile && distance > 0) {
+            const auto c = pose.point(mesh.bounds_origin);
+            reaches[obj] = {0, {c.x, c.y, c.z}, distance};
+        }
         if (!gathering && !body && strip::physx_group(obj->outer) == strip::Group::Remove) {
             strip::Box box;
             for (const auto& v : mesh.vertices) box.add(pose.point(v.pos));
@@ -1232,6 +1256,7 @@ struct Cook {
             if (mobile && s.index_count) moving_draws.insert(scene.draws.size());
             emit(obj->package->name(), src.vertices, src.indices, s.first_index, s.index_count,
                  mat, &pose, used, channel, &src, loi_actor ? obj->outer : nullptr);
+            if (s.index_count) reach({obj});
             if (emitted_normals) movers.push_back(std::move(mover));
             emitted_normals = nullptr;
             moving_light = nullptr;
@@ -1289,6 +1314,9 @@ struct Cook {
                          all[fence[0]].material, &panel.pose, panel.light ? &*panel.light : nullptr, panel.mesh->lightmap_channel, panel.mesh);
                     if (std::exchange(joining, false)) wire::join_last_draw(scene);
                 }
+                std::vector<Object*> joined;
+                for (const auto i : fence) joined.push_back(all[i].component);
+                reach(joined);
             }
             std::cout << "wire meshes: " << level << " panels=" << all.size() << " draws=" << fences.size() << '\n';
         }
@@ -1734,7 +1762,7 @@ struct Cook {
         if (draw_levels.size() != scene.draws.size()) throw std::runtime_error("a draw without its level");
         for (size_t i = 0; i < draw_levels.size(); ++i)
             levels << scene.draws[i].first_index << ',' << scene.draws[i].index_count << ',' << draw_levels[i] << '\n';
-        levels.close(); views.close(); provenance.close();
+        levels.close(); reach_rows.close(); views.close(); provenance.close();
         std::cout << "graph_bakes=" << baked << " emissive=" << glowing << " translucent_BC3=" << coverage
                   << " scalar_opacity=" << scalar_alpha << " looks=" << looks << " beams=" << beam_materials << " added_light=" << added_light << " diagnostics=" << diagnostics << '\n';
         if (campaign) {

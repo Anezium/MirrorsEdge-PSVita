@@ -201,7 +201,7 @@ def load(config, override=""):
     if FLIGHT_PACK in files:
         sent = set(shipped(files, config))
         for name in files:
-            if name == FLIGHT_PACK or (name.startswith("sp01b/E") and name.endswith((".vsc", ".vsc.vsl"))):
+            if name in (FLIGHT_PACK, "sp01b/levels.reach") or (name.startswith("sp01b/E") and name.endswith((".vsc", ".vsc.vsl"))):
                 if name not in sent:
                     raise Refused("install would omit " + name)
     return out, files, text, receipt, app

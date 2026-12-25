@@ -3,6 +3,7 @@
 #include "me_scene_writer.h"
 #include "scene_chunk_cook.h"
 #include "scene_lod_cook.h"
+#include "vita/draw_reach.h"
 
 #include <fstream>
 #include <iostream>
@@ -32,7 +33,7 @@ void bounds(SceneData& scene) {
 }
 
 void extract(const fs::path& root, const fs::path& out, const std::string& zone,
-             const Levels& levels, Chunks& chunks) {
+             const Levels& levels, Chunks& chunks, DrawReaches& reaches) {
     auto dir = root / zone;
     require(campaign::read_chapter_levels((dir / "zone.levels").string()) == levels,
             zone + " restore set mismatch");
@@ -45,6 +46,8 @@ void extract(const fs::path& root, const fs::path& out, const std::string& zone,
     require(std::getline(csv, line) && line == "first_index,index_count,level", "bad source map");
     std::map<std::string, Extract> parts;
     for (const auto& level : levels) parts.try_emplace(level);
+    std::map<std::string, DrawReaches::Level> reach;
+    std::vector<std::pair<std::string, uint32_t>> places;  // each draw of the zone, in its level
     for (const auto& d : src.draws) {
         require(bool(std::getline(csv, line)), zone + " missing draw owner");
         std::istringstream row(line);
@@ -55,8 +58,28 @@ void extract(const fs::path& root, const fs::path& out, const std::string& zone,
                 first == d.first_index && count == d.index_count &&
                 std::getline(row, level) && parts.count(level), zone + " invalid owner " + line);
         parts.at(level).append(src, d);
+        places.emplace_back(level, reach[level].draws++);
     }
     require(!std::getline(csv, line) && csv.eof(), zone + " bad source map length");
+
+    std::ifstream rows(dir / "reach.tsv");
+    require(std::getline(rows, line) && line == "draw\tx\ty\tz\tdistance", zone + " has no draw distances: cook it again");
+    while (std::getline(rows, line)) {
+        std::istringstream row(line);
+        DrawReach r;
+        require(bool(row >> r.draw >> r.centre[0] >> r.centre[1] >> r.centre[2] >> r.distance) &&
+                r.draw < places.size(), zone + " bad draw distance " + line);
+        const auto& [level, draw] = places[r.draw];
+        r.draw = draw;
+        reach.at(level).rows.push_back(r);
+    }
+    for (auto& [level, mine] : reach) {
+        const auto [old, fresh] = reaches.levels.emplace(level, mine);
+        require(fresh || (old->second.draws == mine.draws && old->second.rows.size() == mine.rows.size() &&
+                (mine.rows.empty() || !std::memcmp(old->second.rows.data(), mine.rows.data(),
+                                                   mine.rows.size() * sizeof(DrawReach)))),
+                zone + " changed the draw distances of " + level);
+    }
 
     std::map<int, TextureData> images;
     for (auto& pair : parts) {
@@ -204,11 +227,12 @@ int main(int argc, char** argv) try {
     std::vector<Levels> sets = spec->zones;
     Levels names;
     Chunks chunks;
-    std::vector<Sha256Digest> sources;
+    DrawReaches reaches;
+    auto& sources = reaches.sources;
     for (size_t i = 0; i < spec->zones.size(); ++i) {
         names.push_back("E" + std::to_string(i));
         sources.push_back(digest(root / names.back() / "scene" / (sets[i].front()+".vsc")));
-        extract(root, out, names.back(), sets[i], chunks);
+        extract(root, out, names.back(), sets[i], chunks, reaches);
     }
     const bool verify = std::string(argv[argc-1]) == "--verify";
     for (int i = 4; i < argc - int(verify); ++i) {
@@ -262,6 +286,7 @@ int main(int argc, char** argv) try {
     id.exceptions(std::ios::badbit | std::ios::failbit);
     id.write(reinterpret_cast<const char*>(sources.data()), sources.size()*sizeof(Sha256Digest));
     id.close();
+    require(reaches.write((out / "levels.reach").string()), "cannot write the draw distances");
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "me_stream_cook: " << e.what() << '\n';

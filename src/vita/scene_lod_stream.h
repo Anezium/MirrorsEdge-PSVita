@@ -1,5 +1,6 @@
 #pragma once
 
+#include "vita/draw_reach.h"
 #include "vita/scene_lod.h"
 
 namespace amr { namespace vita {
@@ -47,6 +48,10 @@ public:
     bool reset_view(LodView lods, const std::vector<SceneDraw>& source,
                const std::vector<float>* centers, const SceneLodOptions& options,
                void* index_buffer, size_t index_bytes, std::vector<uint32_t> logical = {});
+
+    // How far the draws of the source are drawn (draw_reach.h), after reset. Not for a draw that moves: no such
+    // object of the game has a distance, and it stays out of the spatial tree.
+    bool set_reaches(const DrawReaches::Level& level);
 
     void select(const Camera& cam, float width, float aspect, float bias,
                 bool force_rebuild = false);
@@ -143,6 +148,8 @@ private:
     std::vector<Tower> towers_;
     std::vector<uint32_t> tower_by_draw_;
     std::vector<Leaf> leaves_;
+    DrawReaches::Rows reaches_;
+    std::vector<uint8_t> gone_;  // each source draw, for this camera. Empty without reaches.
     std::vector<int8_t> leaf_desired_;
     std::vector<int8_t> desired_, applied_;
     std::vector<SceneDraw> draws_;

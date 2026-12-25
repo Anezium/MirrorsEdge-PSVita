@@ -150,7 +150,14 @@ private:
     uint32_t delivered = 0, deferred = 0, released_in_menu = 0;
 };
 
-struct PlayerCameraPOV { Vec3 location{}; Rot3 rotation{}; float fov = 0.f; };
+struct PlayerCameraPOV {
+    Vec3 location{};
+    Rot3 rotation{};
+    float fov = 0.f;
+    float usual_fov = 0.f;  // DefaultFOV of the camera, 0: no camera
+    // FOV over DefaultFOV, as the PC makes it for each view (0x00B40245). It holds the lower one at 0.01.
+    float zoom() const { return fov > 0.f && usual_fov > 0.f ? fov / (usual_fov < .01f ? .01f : usual_fov) : 1.f; }
+};
 bool read_camera_cache(Object* camera, PlayerCameraPOV* out);
 bool read_view_target(Object* camera, PlayerCameraPOV* out);  // ViewTarget.POV, before the cache is filled
 // PlayerController.GetPlayerViewPoint: the camera as it was last placed, else what the player looks through.
