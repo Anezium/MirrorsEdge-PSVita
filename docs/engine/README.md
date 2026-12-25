@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 151)
+## Optimisations (`perf`, 152)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -159,6 +159,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Evaluate the steps of a pose without the work that nobody reads](perf-pose-steps.md) | engine-in-game-file | host-proven | In the Office fight the script phase grew by 2.4 ms on the console between two builds. |
 | [Filter teleport contacts in snapshot order](perf-destination-candidates.md) | engine-in-game-file | vita-measured | Teleporting bots pay for two passes over the level, including thousands of actors without usable collision bounds. |
 | [Find the fields of the small special ticks once for each class](perf-tick-field-rows.md) | engine-in-game-file | host-proven | The HUD effects, the voices of the policemen, the weapons and the lens flares run a native tick each frame. |
+| [Find the fields of the spread of the shots and of the combat distances once for each class](perf-guard-tick-rows.md) | engine-in-game-file | host-proven | On the console the native part of a policeman's tick (`PreSuperTick`) takes 1.65 ms a tick in the Office fight and 0.78 ms on the Avenue (MEASURED). |
 | [Give the rays of particles the short list of what they can hit](perf-particle-target-list.md) | engine-in-game-file | host-proven | Each emitter whose particles collide looked at all actors with collision, to find those near its rays. |
 | [Keep each pose as a plan and evaluate only the bones asked for](perf-pose-bone-chain.md) | engine-in-game-file | vita-measured | In the fights of Flight the bones of the characters take 57 to 65 % of the animation time. |
 | [Let a falling ragdoll land on simple collision](perf-ragdoll-floor.md) | engine-in-game-file | host-proven | Nine dead bots kept falling below the street during Flight's Office vent. |
