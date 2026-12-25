@@ -105,22 +105,6 @@ public:
         PlayerCameraPOV pov;
         std::string why;
         if (!game.player_view(pov, why)) return;
-        if (row && frame % 1000 == 0) {
-            size_t by_name = 0, component = 0;
-            for (auto* a : w.actors()) if (apt::is_a(a, "Light")) { ++by_name; component += w.get_object(a, "LightComponent") != nullptr; }
-            auto* pawn = w.get_object(w.local_player()->controller(), "Pawn");
-            for (const char* name : {"Mesh", "Mesh1p", "Mesh3p", "Mesh1pLowerBody"}) {
-                auto* m = apt::property(pawn, name).object();
-                const auto* p = m ? apt::find_property(m->cls, "LightingChannels") : nullptr;
-                uint32_t raw = 0;
-                if (p) std::memcpy(&raw, m->props + p->offset, 4);
-                std::fprintf(stderr, "light mesh %s %s raw=%x size=%d environment=%s\n", name, m ? m->path().c_str() : "-", raw, p ? int(p->elem_size) : -1,
-                             m && w.get_object(m, "LightEnvironment") ? w.get_object(m, "LightEnvironment")->path().c_str() : "-");
-            }
-            std::fprintf(stderr, "light frame=%d actors=%zu lights=%zu component=%zu listed=%zu channels=%x\n", frame, w.actors().size(), by_name,
-                         component, w.vm().me_state->character_lights.lights().size(),
-                         CharacterLights::settings(w, apt::property(pawn, "Mesh3p").object()).channels);
-        }
         if (row) {
             Camera eye;
             eye.znear = 0.f;

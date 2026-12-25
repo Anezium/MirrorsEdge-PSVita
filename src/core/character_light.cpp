@@ -4,7 +4,8 @@
 #include <cmath>
 #include <cstring>
 
-#include "me_trace.h"
+#include "actor_collision.h"
+#include "movement.h"
 #include "particle_source.h"
 #include "props.h"
 #include "world.h"
@@ -17,8 +18,24 @@ constexpr float kPi = 3.14159265358979f;
 constexpr uint32_t kRay = 0x2396;
 constexpr float kFarLight = 100000.f;  // TraceDistance
 // In one tick, over everybody: rays for the lamps that stand, and as many for those that ride.
-constexpr int kRays = 4;
-constexpr double kAnswer = .1, kOldAnswer = .5;
+constexpr int kRays = 1;
+// The PC does not sum again for somebody who has not moved. Here his rays keep, but a door may have opened.
+constexpr float kStep = 10.f;
+constexpr double kStanding = 2., kRiding = .3, kRidingAtMost = 1.;
+
+// As me_trace::world_blocks, but each lamp of each person remembers what was in the way last.
+bool in_the_way(const Object* source, const Object* lamp, const Vec3& at, const Vec3& end) {
+    auto* geometry = collision_world();
+    if (!geometry) return false;
+    auto* body = const_cast<Object*>(source);
+    ActorLineTrace policy{body, ActorTraceTargets::World};
+    policy.flags = kRay;
+    auto query = policy.geometry_query();
+    const auto filter = blocking_volume_trace_filter(body, kRay);
+    query.filter = &filter;
+    const auto memory = reinterpret_cast<uintptr_t>(source)*31 + reinterpret_cast<uintptr_t>(lamp);
+    return geometry->ray_blocked(at, end, &query, reinterpret_cast<const Object*>(memory), RayPurpose::Light);
+}
 
 float linear(uint8_t code) {
     static const auto table = [] {
@@ -213,7 +230,9 @@ void CharacterLights::actor_listed(World& w, Object* actor) {
     l.plain = names.plain();
     if (!l.channels && !l.plain) return;
     // 0x00ed9210: a lamp that stands is in the list that is read about three times a second.
-    const bool fixed = w.get_bool(actor, "bStatic") || (w.get_bool(actor, "bNoDelete") && !w.get_bool(actor, "bMovable"));
+    // 0x00eda560: a lamp that is itself lit, or that must stay dynamic, is not in it.
+    const bool fixed = (w.get_bool(actor, "bStatic") || (w.get_bool(actor, "bNoDelete") && !w.get_bool(actor, "bMovable"))) &&
+                       !w.get_bool(c, "bForceDynamicLight") && !w.get_object(c, "LightEnvironment");
     l.dynamic = !fixed && l.kind != Kind::Sky;
     if (l.kind == Kind::Sky && !w.get_bool(actor, "bStatic")) l.dynamic = true;
     l.shadows = l.kind != Kind::Sky && w.get_bool(c, "CastShadows") && w.get_bool(c, "CastStaticShadows");
@@ -324,27 +343,25 @@ bool CharacterLights::gather(World& w, const Object* source, const Vec3& at, con
         } else {
             if ((color[0]+color[1]+color[2])*gain <= 0) continue;
             if (l.shadows) {
-                const auto blocked = [&] {
+                Answer* a = nullptr;
+                bool ask = true;
+                if (state) {
+                    for (auto& x : state->answers) if (x.lamp == l.component) a = &x;
+                    if (a) {
+                        const double age = now_ - a->when;
+                        const Vec3 d{at.x-a->at.x, at.y-a->at.y, at.z-a->at.z};
+                        ask = age < 0 || (dynamic ? age >= kRiding : age >= kStanding || dot(d, d) > kStep*kStep);
+                        if (dynamic && age < kRidingAtMost && rays && *rays <= 0) ask = false;
+                    }
+                    if (ask && !dynamic && rays && *rays <= 0) return false;  // goes on here in the next tick
+                    if (!a) a = &state->answers.emplace_back(Answer{l.component, {}, 0, false});
+                }
+                bool dark = a && a->dark;
+                if (ask) {
                     ++counts.rays;
                     if (rays) --*rays;
-                    return me_trace::world_blocks(const_cast<Object*>(source), at, end, kRay, RayPurpose::Light);
-                };
-                bool dark;
-                if (!state) {
-                    if (rays && *rays <= 0) return false;  // goes on here in the next tick
-                    dark = blocked();
-                } else {
-                    // A lamp that rides is summed in every tick, its ray is asked again after a tenth of a second.
-                    auto a = std::find_if(state->answers.begin(), state->answers.end(),
-                                          [&](const Answer& x) { return x.lamp == l.component; });
-                    const bool fresh = a == state->answers.end();
-                    if (fresh) a = state->answers.insert(a, {l.component, 0, false});
-                    const double age = state->before - a->when;
-                    if (fresh || age >= kOldAnswer || (age >= kAnswer && *rays > 0)) {
-                        a->dark = blocked();
-                        a->when = state->before;
-                    }
-                    dark = a->dark;
+                    dark = in_the_way(source, l.component, at, end);
+                    if (a) *a = {l.component, at, now_, dark};
                 }
                 if (dark) { ++counts.near; continue; }
             }
@@ -386,6 +403,13 @@ void CharacterLights::finish(State& s, double now) {
     s.next = s.built;
     if (!s.ready) s.current = s.next;
     s.ready = true;
+    s.answers.erase(std::remove_if(s.answers.begin(), s.answers.end(), [&](const Answer& a) { return now - a.when > 2*kStanding; }),
+                    s.answers.end());
+}
+
+const CharacterLights::Lit* CharacterLights::known(const Object* key) const {
+    for (const auto& s : states_) if (s.key == key) return s.ready && s.visible ? &s.shown : nullptr;
+    return nullptr;
 }
 
 void CharacterLights::tick(World& w, double now) {
@@ -395,13 +419,14 @@ void CharacterLights::tick(World& w, double now) {
                   states_.end());
     // One budget for everybody: a sum may take some ticks, and who waits longest goes first.
     ++ticks_;
+    now_ = now;
     int rays = kRays;
     std::vector<State*>& due = due_;
     due.clear();
     for (auto& s : states_) if (s.building) due.push_back(&s);
     std::sort(due.begin(), due.end(), [](const State* a, const State* b) { return a->next_time < b->next_time; });
     for (State* s : due) {
-        if (!gather(w, s->key, s->from, s->settings, false, s->built, s->light, &rays, nullptr, nullptr)) break;
+        if (!gather(w, s->key, s->from, s->settings, false, s->built, s->light, &rays, s, nullptr)) break;
         finish(*s, now);
     }
     riding_rays_ = kRays;
@@ -426,7 +451,8 @@ const CharacterLights::Lit& CharacterLights::sample(World& w, const Object* key,
     if (!visible) { s.before = now; return s.shown; }
     if (!s.ready) {
         // In the picture before the first sum is done: now, whatever it costs.
-        gather(w, key, s.from, s.settings, false, s.built, s.light, nullptr, nullptr, nullptr);
+        ++counts.late;
+        gather(w, key, s.from, s.settings, false, s.built, s.light, nullptr, &s, nullptr);
         finish(s, now);
     } else {
         // 0x00ff29d0: in a straight line, so that it arrives when the next sum is due.

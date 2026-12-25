@@ -248,14 +248,14 @@ TEST(character_light_spreads_its_rays_over_the_ticks) {
     CHECK(people.size() >= 4);
     uint64_t most = 0, before = lights.counts.rays;
     double t = 1;
-    for (int i = 0; i < 120; ++i, t += 1/60.) {
+    for (int i = 0; i < 600; ++i, t += 1/60.) {
         lights.tick(w, t);
         for (size_t p = 0; p < people.size(); ++p) (void)lights.sample(w, people[p], mesh, places[p], t, false);
         most = std::max(most, lights.counts.rays - before);
         before = lights.counts.rays;
     }
     CHECK(most > 0);
-    CHECK(most <= 4);
+    CHECK(most <= 2);  // one for the lamps that stand, one for those that ride
     // They come into the picture: the light is ready.
     lights.tick(w, t);
     for (size_t p = 0; p < people.size(); ++p) {
@@ -276,7 +276,7 @@ TEST(character_light_spreads_its_rays_over_the_ticks) {
     const size_t count = lights.lights().size();
     lights.actor_unlisted(lamp);
     CHECK(lights.lights().size() == count - 1);
-    for (int i = 0; i < 60; ++i, t += 1/60.) {
+    for (int i = 0; i < 240; ++i, t += 1/60.) {
         lights.tick(w, t);
         (void)lights.sample(w, people[1], mesh, places[0], t);
     }

@@ -76,6 +76,8 @@ public:
     // The light at `at` of the actor `key` now. Once a tick for everybody in the picture. Somebody outside of it who is
     // asked for with visible = false has his light ready when he comes in; what he gets back means nothing.
     const Lit& sample(World& w, const Object* key, Object* mesh, const Vec3& at, double now, bool visible = true);
+    // The light that sample() gave to `key` last, null when there is none: no data is not darkness.
+    const Lit* known(const Object* key) const;
     static Settings settings(World& w, Object* mesh);
     static float bounce(World& w, Object* mesh);  // BouncedLightingIntensity alone
 
@@ -84,10 +86,10 @@ public:
                     std::vector<Part>* parts = nullptr);
 
     const std::vector<Light>& lights() const { return lights_; }
-    struct Counts { uint64_t sums = 0, rays = 0, near = 0; } counts;
+    struct Counts { uint64_t sums = 0, rays = 0, near = 0, late = 0; } counts;
 
 private:
-    struct Answer { const Object* lamp; double when; bool dark; };
+    struct Answer { const Object* lamp; Vec3 at; double when; bool dark; };  // of a shadow ray
     struct State {
         const Object* key = nullptr;
         Settings settings;
@@ -98,7 +100,7 @@ private:
         double next_time = 0, before = 0;
         uint32_t draws = 0;
         bool building = false, ready = false, visible = false;
-        std::vector<Answer> answers;  // of the lamps that ride
+        std::vector<Answer> answers;
     };
     struct Fields;  // of one class of light components
     const Fields& fields(const Class* cls);
@@ -115,6 +117,7 @@ private:
     int riding_rays_ = 0;
     uint32_t ticks_ = 0;
     bool rides_ = false;
+    double now_ = 0;
     bool ready_ = false;
     std::vector<Light> lights_;
     std::vector<State> states_;
