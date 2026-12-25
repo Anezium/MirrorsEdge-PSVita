@@ -71,7 +71,7 @@ void check(Linker& linker, const std::vector<Object*>& shelved, const std::vecto
         std::free(before[i].props);
         give_back(o);
     }
-    std::fprintf(stderr, "ME_SCENES_CHECK: %zu objects, %zu differ\n", shelved.size(), wrong);
+    std::fprintf(stderr, "ME_SCENES_CHECK: %u objects, %u differ\n", unsigned(shelved.size()), unsigned(wrong));
 }
 
 }  // namespace
