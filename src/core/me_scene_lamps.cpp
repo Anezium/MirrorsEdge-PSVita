@@ -34,6 +34,7 @@ void MeSceneLamps::update(World& w) {
         for (Object* actor : w.actors()) {
             if (!apt::is_a(actor, "PointLightMovable") && !apt::is_a(actor, "SpotLightMovable")) continue;
             const Object* component = w.get_object(actor, "LightComponent");
+            if (component && !surface_) surface_ = me::channel_bits(component, {"BSP", "Static"});
             if (component) lamps_.push_back({actor, me::lighting_channels(component), me::lighting_channels(component, true)});
         }
     }

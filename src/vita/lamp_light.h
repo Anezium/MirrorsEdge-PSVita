@@ -80,16 +80,30 @@ inline float lamp_most(const me::PlacedLight& l, const SceneBounds& box) {
 // Less light than this moves a white surface in the dark by less than two steps of the picture.
 constexpr float kLampLeast = 2 / 1023.f;
 
-// The lamp that a draw gets, or -1. `channels`: the lighting channels of its surface.
-inline int lamp_of(const std::vector<me::PlacedLight>& lamps, const SceneBounds& box, uint32_t channels) {
-    int best = -1;
+// The strongest lamp on the boxes of a draw, or none. `channels`: the lighting channels of its surface.
+struct LampChoice {
+    int lamp = -1;
     float most = kLampLeast;
-    for (size_t i = 0; i < lamps.size(); ++i) {
-        if (!(lamps[i].channels & channels)) continue;
-        const float gives = lamp_most(lamps[i], box);
-        if (gives > most) { most = gives; best = int(i); }
+    // The draw `i` of a stream. One group can hold a material all over a level, so each cluster that shows is asked.
+    template<class Stream>
+    LampChoice(const std::vector<me::PlacedLight>& lamps, Stream& stream, size_t i, uint32_t channels) {
+        LampChoice near;
+        near.see(lamps, stream.group_box(i), channels);
+        if (near.lamp >= 0) stream.shown_clusters(i, [&](const SceneBounds& box) { see(lamps, box, channels); });
     }
-    return best;
+    LampChoice() = default;
+    void see(const std::vector<me::PlacedLight>& lamps, const SceneBounds& box, uint32_t channels) {
+        for (size_t i = 0; i < lamps.size(); ++i) {
+            if (!(lamps[i].channels & channels)) continue;
+            const float gives = lamp_most(lamps[i], box);
+            if (gives > most) { most = gives; lamp = int(i); }
+        }
+    }
+};
+inline int lamp_of(const std::vector<me::PlacedLight>& lamps, const SceneBounds& box, uint32_t channels) {
+    LampChoice c;
+    c.see(lamps, box, channels);
+    return c.lamp;
 }
 
 }}  // namespace amr::vita

@@ -34,6 +34,7 @@
 #include "vita/me_aircraft.h"
 #include "vita/me_crowd_draw.h"
 #ifdef ME_VITA
+#include "vita/lamp_light.h"
 #include "vita/me_scene_material.h"
 #include "vita/level_resident.h"
 #endif
@@ -83,7 +84,7 @@ public:
 
 struct RenderStats {
     uint64_t textures_us = 0;
-    int scene_draws = 0, scene_triangles = 0;
+    int scene_draws = 0, scene_triangles = 0, lamp_draws = 0;
     int draws = 0;
     int triangles = 0;
     int textures = 0;
@@ -182,6 +183,11 @@ public:
     // Draws with `material` show the material `look` instead.
     void set_material_look(size_t material, size_t look) {
         tables_.show(material, look);
+    }
+    // The lamps of a scene that give light in this picture. `surface`: the lighting channels of a wall. Only with scene_lamps.
+    void set_scene_lamps(const std::vector<me::PlacedLight>& lamps, uint32_t surface) {
+        scene_lamps_ = lamps;
+        lamp_surface_ = surface;
     }
     void set_me_post(const MePost& post) {
         me_post_enabled_ = true;
@@ -610,6 +616,26 @@ private:
     // scene_half: family 1 in half, without and with the curve of an sRGB image. Same picture, cheaper pixels.
     HsrFragment half_[2];
     bool half_ready_ = false;
+    // The scene under one lamp more than its baked light: on a light map, on an sRGB image with a light map, on vertex light.
+    struct LampPrograms {
+        struct Vertex {
+            Program program;
+            SceGxmVertexProgram* vs = nullptr;
+            const SceGxmProgramParameter *wvp = nullptr, *place = nullptr, *emission = nullptr;
+        } vertex[2];  // 1: vertex light
+        struct Fragment {
+            Program program;
+            SceGxmFragmentProgram* fs = nullptr;
+            const SceGxmProgramParameter *tint = nullptr, *direction = nullptr, *colour = nullptr, *cone = nullptr;
+        } fragment[3];
+        bool ready = false;
+    } lamp_;
+    std::vector<me::PlacedLight> scene_lamps_;
+    uint32_t lamp_surface_ = 0;
+    void create_lamp_programs(LogFn log);
+    int lamp_for(size_t draw);
+    void set_lamp(const me::PlacedLight& lamp, bool vertex_light, bool srgb, const float wvp[16], float emission,
+                  const float tint[4]);
     const HsrFragment* lit_ = &hsr_[1];  // what family 1 uses for this draw
     void create_half_scene(const SceGxmBlendInfo* const* blends, LogFn log);
     void choose_lit(bool srgb, bool audit) { lit_ = half_ready_ && !audit ? &half_[srgb] : &hsr_[1]; }

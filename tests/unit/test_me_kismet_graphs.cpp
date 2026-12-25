@@ -1098,7 +1098,7 @@ TEST(me_scene_lamps_follow_their_scenes) {
                 for (int i = 0; i < 3; ++i) wrong += me_colour_byte(l.color[size_t(i)] / brightness) != rgb[i];
                 const bool spot = a->is_a(lk.find_class("Engine.SpotLightMovable"));
                 wrong += spot != (l.kind == me::PlacedLight::Kind::Spot) || !l.channels;
-                if (spot) wrong += std::abs(l.outer - std::cos(w.get_float(c, "OuterConeAngle") * 3.14159265f / 180)) > 1e-6f;
+                if (spot) wrong += std::abs(l.outer - std::cos(std::min(w.get_float(c, "OuterConeAngle"), 89.f) * 3.14159265f / 180)) > 1e-6f;
                 strengths[a].insert(brightness);
                 places[a].insert(at.x + at.y + at.z);
             }

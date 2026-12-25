@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <initializer_list>
 
 #include "core/vm.h"
 #include "core/ue_math.h"
@@ -40,6 +41,18 @@ inline Light3 arriving(const PlacedLight& l, const Vec3& at, Vec3& from) {
         }
     }
     return {l.color[0]*gain,l.color[1]*gain,l.color[2]*gain};
+}
+
+// The bits of some channels, by their names in the struct of a component.
+inline uint32_t channel_bits(const Object* component, std::initializer_list<const char*> wanted) {
+    const auto* p = component && component->cls ? component->cls->find_prop(names().make("LightingChannels")) : nullptr;
+    if (!p || p->pk != PropKind::Struct || !p->ref) return 0;
+    uint32_t bits = 0;
+    for (const char* name : wanted) {
+        const auto* b = static_cast<const Struct*>(p->ref)->find_prop(names().make(name));
+        if (b && b->pk == PropKind::Bool) bits |= b->bool_mask;
+    }
+    return bits;
 }
 
 // Lighting channels are named bits of a struct. `composite` moves CompositeDynamic onto Dynamic,
