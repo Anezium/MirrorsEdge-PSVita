@@ -251,7 +251,8 @@ void voices(MeTitle& title, const std::string& root, MeHudLanguage language) {
 }
 
 // Steps: a button, a number of frames to wait, memory, camera, heap, made, bags, room:<bytes>, picture:<file.ppm>, list:<word of a class
-// name>, last, which gives this level the place of the last chapter, looks:<parameter>, event:<game, pawn, player>:<name>, to:<widget>, which goes down until that one has the focus, playable, which goes to
+// name>, last, which gives this level the place of the last chapter, looks:<parameter>, credits,
+// seen:<frames>, scene:<path>, event:<game, pawn, player>:<name>, to:<widget>, which goes down until that one has the focus, playable, which goes to
 // where the pad rules, effects, which reads what the options have done to a chapter, or save, which reads where profile.sav goes on.
 int main(int argc, char** argv) try {
     if (argc < 5) {
@@ -406,6 +407,23 @@ int main(int argc, char** argv) try {
                 ui::set_text(there, "Filename", "Edge_p");
                 continue;
             }
+            if (step == "credits") {  // how far the names have gone: the first block that is shown, of how many, seconds, colour
+                for (const auto scenes = apt::property(menus.runtime().client, "ActiveScenes").array(); auto* scene : {scenes.num ? static_cast<Object**>(scenes.data)[scenes.num - 1] : nullptr})
+                    if (scene && apt::is_a(scene, "TdUIScene_TdCredits")) {
+                        const auto* color = reinterpret_cast<const float*>(apt::property(scene, "CurrentCreditsTextColor").data);
+                        std::cout << "credits\t" << apt::property(scene, "BlockWindowOffset").as<int32_t>(PropKind::Int) << '\t'
+                                  << apt::property(scene, "NumBlocks").as<int32_t>(PropKind::Int) << '\t' << w.get_float(scene, "ScrollSpeed") << '\t' << color[0]
+                                  << ' ' << color[1] << ' ' << color[2] << ' ' << color[3] << '\t' << pad.dt << '\n';
+                    }
+                continue;
+            }
+            if (step.rfind("scene:", 0) == 0) {  // scene:<path>: as the operation of a level opens it
+                auto* source = w.linker().find(step.substr(6));
+                Object* scene = nullptr;
+                if (!source || !menus.runtime().open(source, 0, &scene) || !scene) throw std::runtime_error("not open: " + step.substr(6));
+                say(menus, w, step);
+                continue;
+            }
             if (step.rfind("looks:", 0) == 0) {  // looks:<parameter>: what the scripts gave to the materials of the map that have it
                 for (auto* o : w.linker().objects()) {
                     if (!o || !o->cls || names().str(o->cls->name) != "MaterialInstanceConstant") continue;
@@ -505,7 +523,8 @@ int main(int argc, char** argv) try {
                 events(menus.runtime(), uint32_t(std::atoi(step.c_str() + 7)), std::atoi(step.substr(step.rfind(':') + 1).c_str()));
                 continue;
             }
-            int frames = std::atoi(step.c_str());
+            const bool seen = step.rfind("seen:", 0) == 0;  // seen:<frames>: drawn too, for what moves only when it is on the screen
+            int frames = std::atoi(step.c_str() + (seen ? 5 : 0));
             MeMenuOrder order;
             for (const auto& button : kButtons)
                 if (step == button.name) {
@@ -514,7 +533,10 @@ int main(int argc, char** argv) try {
                     pad.buttons = 0;
                     frames = 2;
                 }
-            while (frames-- > 0 && !order) order = frame(), film_news("ends");
+            while (frames-- > 0 && !order) {
+                order = frame(), film_news("ends");
+                if (ui::DrawList all; seen && !order) menus.runtime().draw(all);
+            }
             say(menus, w, step);
             if (order) {
                 goes_on();
