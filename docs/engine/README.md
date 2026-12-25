@@ -196,7 +196,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 337)
+## Behaviour of the original engine (`rule`, 338)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -366,6 +366,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Draw every animated actor and pawn, and report the ones that cannot be drawn](rule-list-every-animated-actor.md) | engine-in-game-file | host-proven | Flags, hanging sheets, strip curtains and a sheet of paper were missing on the console, and nothing said so. |
 | [Draw the pictures of a hit in the last pass, after the grade, with one grid](rule-hit-pictures.md) | engine-in-game-file | host-proven | When she is hit, the PC blurs what is far, takes the colours away as she loses blood, turns the side of a blow red, and turns a hard landing dark red. |
 | [Draw the plastic strip doors although PhysX is off](rule-plastic-strip-doors.md) | engine-in-game-file | host-proven | At the end of Flight, by the lift `Elev_R1-St1`, the PC shows doors of translucent plastic strips, and the player sees the policemen through them. |
+| [Each start of the game draws other random numbers](rule-random-numbers-of-a-start.md) | engine-in-game-file | host-proven | On the console each policeman said a line with the same take after every start of the program. |
 | [Every chapter can have a level pack, read in the order of its story](rule-story-level-pack.md) | engine-in-game-file | host-proven | Only Flight had a [level pack](platform-level-residency.md). |
 | [Every line check of the game gives a place before the contact](rule-contact-of-a-line-steps-back.md) | engine-in-game-file | host-proven | The hang and the wall run of a policeman's link, his place before a vault and the dust under the helicopter were computed from the contact itself. |
 | [Faith's arms follow her view, and her clips move her view](rule-arms-and-camera-follow.md) | engine-in-game-file | host-proven | - When she looked up or down with a weapon or in a run, her arms stayed level. |
