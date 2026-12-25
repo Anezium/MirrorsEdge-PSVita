@@ -401,7 +401,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     const bool pc_stick = std::getenv("ME_ROUTE_PC_STICK") != nullptr;
     const char* hint = std::getenv("ME_FORWARD_HINT");
     me_forward_hint = hint && !pc_stick;  // the stick of the PC has its cut already
-    me_forward_hint_slide_ours = hint && std::string_view(hint) == "slide_ours";
+    me_forward_hint_keep_ours = hint && std::string_view(hint) == "keep_ours";
     const int card_ticks = late_sounds ? std::atoi(late_sounds) : 0;
     AudioRuntimeOptions::host_waits = !late_sounds;
     // The voice manager draws the take of every line once, while its level loads.
