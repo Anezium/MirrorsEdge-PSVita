@@ -4495,7 +4495,7 @@ void bind_aim(AnimTreeRuntime::Impl* im, AnimTreeRuntime::Impl::AimNode& aim, in
         }
         const auto& by_name = im->mesh_entry->bone_by_name;
         const auto bone = by_name.find(names().str(part.field("BoneName").as<Name>(PropKind::Name)));
-        if (bone == by_name.end()) continue;
+        if (bone == by_name.end() || poses[size_t(bone->second)]) continue;  // 0x00cf5cf0: the first of a name counts
         float furthest = 0.f;
         for (const auto& column : im->aim_layout.pose)
             for (const int pose : column) {
