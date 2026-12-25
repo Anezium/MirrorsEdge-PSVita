@@ -62,7 +62,8 @@ TEST(me_mirror_picture_holds_the_half_in_front) {
     mip.data.assign(bytes.begin(), bytes.begin() + 64 * 64);
     std::vector<uint8_t> rgba;
     std::string why;
-    REQUIRE(decode_texture_mip(mip, TextureFormat::DXT5, &rgba, &why));
+    CHECK(decode_texture_mip(mip, TextureFormat::DXT5, &rgba, &why));
+    if (!(decode_texture_mip(mip, TextureFormat::DXT5, &rgba, &why))) return;
     const auto at = [&](float x, float y, float z) {
         const float d[3] = {x, y, z};
         float uv[2];
@@ -117,7 +118,8 @@ TEST(me_mirror_frame_follows_the_picture_of_the_surface) {
         SceneDraw d;
         d.index_count = 6, d.vertex_count = 4;
         const auto f = me::mirror::frames(s, d);
-        REQUIRE(f.size() == 4);
+        CHECK(f.size() == 4);
+        if (!(f.size() == 4)) return;
         for (const auto& v : f) {
             CHECK_EQ(int(v.normal[0]), -127);
             CHECK_NEAR(v.tangent[1], 127 * turn, 1);
@@ -134,7 +136,8 @@ TEST(me_mirror_file_comes_back_and_a_bad_one_is_refused) {
     frames[4].tangent[3] = -127;
     CHECK(whole().write(path, pictures, frames));
     MirrorFile f;
-    REQUIRE(f.open(path));
+    CHECK(f.open(path));
+    if (!(f.open(path))) return;
     CHECK_EQ(int(f.levels.at("Town").begin), 4);
     CHECK_EQ(int(f.levels.at("Town").rows.at(0).material), 1);
     std::vector<uint8_t> p(80);
@@ -157,7 +160,8 @@ TEST(me_mirror_file_comes_back_and_a_bad_one_is_refused) {
     // A file that ends too early.
     CHECK(whole().write(path, pictures, frames));
     std::filesystem::resize_file(path, std::filesystem::file_size(path) - 1);
-    REQUIRE(f.open(path));
+    CHECK(f.open(path));
+    if (!(f.open(path))) return;
     CHECK(!f.load(p.data(), back.data()));
     f = {};
     std::filesystem::remove(path);

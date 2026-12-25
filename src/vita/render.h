@@ -904,11 +904,11 @@ private:
         std::vector<SceGxmTexture> skies;
         struct Place { const MirrorLook* look = nullptr; int32_t frames = 0; };  // frames: from a vertex of the pool to its frame
         std::vector<Place> materials;  // of the scene on the screen
-        Program vertex, fragment;
+        Program vertex, fragment[2];  // 1: glass
         SceGxmVertexProgram* vs = nullptr;
-        SceGxmFragmentProgram* fs[2]{};  // 1: glass
-        const SceGxmProgramParameter *wvp = nullptr, *eye = nullptr, *values[6]{};
-        unsigned unit[3]{};
+        SceGxmFragmentProgram* fs[2]{};
+        const SceGxmProgramParameter *wvp = nullptr, *eye = nullptr, *values[2][6]{};
+        unsigned unit[2][3]{};
     } mirrors_;
     bool create_mirrors(const std::string& path, const std::vector<Sha256Digest>& sources, LogFn log);
     void release_mirrors();

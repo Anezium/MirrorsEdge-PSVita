@@ -21,6 +21,8 @@ Two Cg program pairs draw the level:
 | `tex_add_f.cg` | fragment | additive surface with a baked colour, and the red of a weapon, after `tex_v`: `tex`, `uLight` |
 | `tex_flare_v.cg` | vertex | flares of the lens: `aPosition` (F32x3), `aTexcoord` (two places), `aLight`, `wvp` |
 | `tex_flare_f.cg`, `tex_flare_two_f.cg` | fragment | one picture, or two that are multiplied: `tex`, `other`; read the frame, created as `tex_add_f` |
+| `tex_mirror_v.cg` | vertex | `tex_lit_v` with the eye mirrored in the frame of the surface: `aNormal`, `aTangent` (S8N, stream 1), `uEye` |
+| `tex_mirror_f.cg`, `tex_mirror_glass_f.cg` | fragment | `tex_lit_f_nograde` with the light of a cube: `texSky`, `uMirrorAt`, `uMirrorBy`, `uSkyMean` (`src/vita/mirror_file.h`); the second for panes, with the opacity of an encoded frame |
 | `ui_column_f.cg` | fragment | the columns of the menus, after `tex_vc_v`: three masks, `uEdges`, `uField`, `uSelect`, `uStick` |
 | `ui_veil_f.cg` | fragment | the pale game behind the pause, after `tex_v`: reads the frame (`FRAGCOLOR`), created as `tex_add_f` |
 

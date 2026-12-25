@@ -772,7 +772,6 @@ int run(int argc, char** argv) {
             }
             if (told) return 0;
         }
-        std::vector<MePostSettings> grade;
         std::vector<Grade> grade;
         if (arg.count("--data")) grade = grades(arg["--data"], arg.count("--plain") ? arg["--plain"] : root.string(),
                                                 arg.count("--chapter") ? arg["--chapter"] : "SP01b", views, first, last);

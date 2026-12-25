@@ -25,6 +25,7 @@ vita_create_vpk(amr_shadertool.vpk AMRV00002 eboot.bin VERSION 01.00 NAME "AMR s
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_lit_v.cg shaders/tex_lit_v.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_mirror_v.cg shaders/tex_mirror_v.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_mirror_f.cg shaders/tex_mirror_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_mirror_glass_f.cg shaders/tex_mirror_glass_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_lit_f.cg shaders/tex_lit_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_char_v.cg shaders/tex_char_v.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_char_f.cg shaders/tex_char_f.cg
