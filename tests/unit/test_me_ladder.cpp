@@ -9,6 +9,7 @@
 
 #include "core/audio_runtime.h"
 #include "core/audio_ring.h"
+#include "core/live_camera.h"
 #include "core/me_sp01.h"
 #include "core/me_campaign.h"
 #include "core/actor_collision.h"
@@ -983,6 +984,7 @@ TEST(me_ladder_flight_12037_contact_mix) {
 
 // PC: a new tutorial locks move, look and buttons (2, 2, 1) on its first tick. The end of the camera pan
 // gives look and buttons back at tick 452, 30 ticks a second. The first lesson keeps the last move lock.
+// Until then the director track of the pan holds the view (0x00e42290, 0x00e424a0): she sees through its camera, not her own arms.
 TEST(me_tutorial_opening_returns_the_input_when_the_pc_does) {
     const char* data = std::getenv("ME_SP00_DATA");
     const char* alc = std::getenv("ME_SP00_ALC");
@@ -1000,10 +1002,28 @@ TEST(me_tutorial_opening_returns_the_input_when_the_pc_does) {
     PadSample idle{};
     idle.dt = 1.f / 30;
     auto lock = [&](const char* name) { return w.get_byte(game.player_controller, name); };
-    int right = 0;
+    int right = 0, first = 0, last = 0, wrong = 0, arms = 0;
+    float way = 0;
+    Vec3 before{};
     for (int tick = 1; tick <= 470; ++tick) {
         if (!session.tick_pad(idle)) throw std::runtime_error("SP00 opening stopped");
         const bool pan = tick < 452;
+        auto* pawn = w.get_object(game.player_controller, "Pawn");
+        auto* target = w.get_object(game.player_controller, "ViewTarget");
+        PlayerCameraPOV view;
+        if (!session.player_view(view, why)) throw std::runtime_error(why);
+        if (apt::is_a(target, "CameraActor")) {
+            const auto at = w.get_vec(target, "Location");
+            const auto turn = w.get_rot(target, "Rotation");
+            wrong += at.x != view.location.x || at.y != view.location.y || at.z != view.location.z ||
+                     turn.pitch != view.rotation.pitch || turn.yaw != view.rotation.yaw;
+            if (first) way += std::sqrt((at.x - before.x) * (at.x - before.x) + (at.y - before.y) * (at.y - before.y) + (at.z - before.z) * (at.z - before.z));
+            else first = tick;
+            last = tick;
+            before = at;
+        } else wrong += target != pawn;
+        // Her arms and her legs are seen by her alone.
+        for (const char* mesh : {"Mesh1p", "Mesh1pLowerBody"}) arms += me_owner_looks(w, w.get_object(pawn, mesh)) != (target == pawn);
         if (lock("bIgnoreMoveInput") == (pan ? 2 : 1) && lock("bIgnoreLookInput") == (pan ? 2 : 0) &&
             lock("bIgnoreButtonInput") == (pan ? 1 : 0)) {
             ++right;
@@ -1014,4 +1034,11 @@ TEST(me_tutorial_opening_returns_the_input_when_the_pc_does) {
         break;
     }
     CHECK_EQ(right, 470);
+    std::printf("    the pan holds the view from tick %d to %d, %.0f units long\n", first, last, double(way));
+    CHECK(first >= 1 && first <= 3);
+    CHECK(last >= 449 && last < 452);
+    CHECK(way > 100);
+    CHECK_EQ(wrong, 0);
+    CHECK_EQ(arms, 0);
+    CHECK(w.event_errors().empty());
 }
