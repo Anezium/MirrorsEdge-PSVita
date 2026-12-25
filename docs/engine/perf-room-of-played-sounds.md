@@ -3,7 +3,7 @@ title: A played sound keeps no more memory than its wave, and a turn of a loop o
 kind: perf
 scope: engine
 status: host-proven
-commits: [f1a0b86c]
+commits: [f1a0b86c, 2e0f99a3]
 files: [src/core/audio_stream.cpp, src/core/audio_stream.h, src/core/audio_data.cpp, src/core/audio_data.h, src/core/audio_runtime.cpp, src/core/audio_runtime.h, tests/unit/test_audio_stream.cpp, tests/unit/test_me_sound_loops.cpp]
 games: [Mirror's Edge]
 ---
@@ -36,11 +36,15 @@ A wave that was dropped was never read ahead again when room came back.
 
 ## Proof
 - `me_sp01_vita_continue_story`: red before, green now.
-- `audio_stream_reads_a_zone_ahead_inside_its_budget`: what had to go comes back with the room.
+- `audio_stream_reads_a_zone_ahead_inside_its_budget`: what had to go comes back with the room. The test
+  took two waves and then looked again while the reader filled their room: 32 of 400 runs red under load. The reader now stands
+  still between the steps, with the same numbers, and the refill has its own check: 0 of 400, and 0 of 5 with 20 ms between
+  the checks, where the test before was red 5 of 5.
 - `me_sound_loop_asks_for_the_next_wave_a_turn_ahead`: after six different waves no rest is held. One wave is late when the card
   does not answer.
 - On the core of `me/gameplay-g15` 4f02e2af these pass: 98 cases `audio_`, 29 `me_audio`, 3 `me_sound_loop`, 6 `me_caption`, and the
-  reload of the second part. `me_ladder_flight_12037_contact_mix` is red at 30 Hz with the same two levels as g14 without this change.
+  reload of the second part. `me_ladder_flight_12037_contact_mix` passes in the whole suite. It was red in a small program that
+  did not switch the crowds on.
   No whole suite and no whole level has run.
 
 ## Gain
@@ -53,4 +57,7 @@ A wave that was dropped was never read ahead again when room came back.
 ## Limits and reuse
 - 20 waves still have no room at that checkpoint, all of them machines. A machine that picks one starts when its first chunk
   has been read. The game thread does not wait. The voice does, so it starts late and is not lost.
+- `AudioFeed::take` says `warm` for a wave that is still being read. It means that the wave was asked for before, not that it is
+  here. A voice that comes before its data stands still, and `late_voices` counts it with the length of the gap
+  (`audio_stream_late_voice_keeps_the_game_clock_and_its_end`). `bank_fallback_reads` counts only waves that no list had.
 - The console has not played this.
