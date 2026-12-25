@@ -635,6 +635,12 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
                 }
             }
         }
+        // ME_ROUTE_DIE=FRAME: she dies there once, to see what a restart puts back.
+        if (static const char* die = std::getenv("ME_ROUTE_DIE"); die && frame == std::atoi(die)) {
+            const auto* player = w.local_player();
+            auto* pawn = player && player->controller() ? w.get_object(player->controller(),"Pawn") : nullptr;
+            if (pawn && w.is_live(pawn)) w.event(pawn,"Suicide");
+        }
         // ME_ROUTE_PUT="FRAME X Y Z;...": the player stands there from that frame on, to see what a detour brings.
         if (static const char* put = std::getenv("ME_ROUTE_PUT"); put) {
             int at = 0, read = 0;

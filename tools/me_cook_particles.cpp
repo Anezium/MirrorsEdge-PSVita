@@ -181,6 +181,7 @@ int main(int argc, char** argv) {
             if (one && fitted.mean > 12) std::printf("mean %g\n",double(fitted.mean));
             if (fitted.mean > 12) { refuse("no fit"); continue; }
             if (!look::fit_rim(g,&fitted.look)) { refuse("changes with the side"); continue; }
+            if (!look::fit_close(g,&fitted.look)) { refuse("changes with the distance"); continue; }
             if (use.meshes.empty()) fitted.look.rim = 0;  // a sprite looks at us
             fitted.look.two_sided = apt::property(base,"TwoSided").flag();
             if (one) {

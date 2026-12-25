@@ -37,6 +37,7 @@ struct Look {
     // On a mesh. Less of it where it is seen from the side: x (1 - rim x (1 - n.v)^rim_power). And the side that faces away.
     float rim = 0, rim_power = 1;
     bool two_sided = true;
+    float close = 0; // it thins on its way to the eye, from this distance on, and is gone at the near plane. 0: it does not
     float soft = 0;  // the PC fades it over this distance in front of a surface. Not drawn yet
 
     bool reads_light() const { return picture_behind != 0 || opacity_behind != 0 || behind != Rgb{0,0,0}; }
@@ -69,6 +70,11 @@ inline bool shows(const Look& l, float alpha) {
 inline float rim_of(const Look& l, float facing) {
     if (!(l.rim > 0)) return 1;
     return std::fmax(0.f,1-l.rim*std::pow(1-std::fmin(std::fmax(facing,0.f),1.f),l.rim_power));
+}
+
+// `depth`: along the view. The PC divides the third part of the place on the screen, which starts at the near plane (10).
+inline float close_of(const Look& l, float depth) {
+    return l.close > 0 ? std::fmin(std::fmax((depth-10)/l.close,0.f),1.f) : 1.f;
 }
 
 // uCover of shaders/particle_look_v.cg, which makes scale and offset of `cover` from `presence`: strength, 1 for a picture

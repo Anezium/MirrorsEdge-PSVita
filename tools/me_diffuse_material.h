@@ -677,6 +677,8 @@ struct Compiler {
             return p.emit({Op::Constant,0,0,0,
                 inputs.value(e,"VectorParameterValues","DefaultValue").as<Vec>(PropKind::Struct),4});
         if (type == "Constant") return p.constant(number(e,"R"));
+        // The distance to the eye, the same number as the third part of ScreenPosition.
+        if (settings.scene && type == "PixelDepth") return p.emit({Op::Mask,p.emit({Op::View,0,1}),4});
         if (settings.depth && type == "PixelDepth") {
             p.fades = true;
             return p.constant(*settings.depth);

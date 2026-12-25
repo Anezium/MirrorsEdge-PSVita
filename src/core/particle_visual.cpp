@@ -1603,7 +1603,9 @@ bool draw_mesh(const Component& c, const Emitter& e, size_t i, const VisualView&
             auto& made = frame.vertices.back();
             if (pick) made.first = in_sheet(v.u,chosen&1), made.second = in_sheet(v.v,chosen>>1);
             else if (look) made.first = v.u, made.second = v.v;
-            if (rim) made.rgba[3] = byte(tint.rgba[3]/255.f*rim_of(*look,facing[k]));
+            if (rim || (look && look->close > 0))
+                made.rgba[3] = byte(tint.rgba[3]/255.f*(rim ? rim_of(*look,facing[k]) : 1)*
+                                    close_of(*look,dot(sub(at[k],view.camera.origin),view.camera.axes[0])));
         }
         const auto last = frame.vertices.back();
         frame.vertices.push_back(last);
@@ -1747,7 +1749,7 @@ void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
             q.exponent = color_exponent(color);
             const float inv_scale = 1.f/float(1u << q.exponent);
             q.rgba = {byte(color.x*inv_scale),byte(color.y*inv_scale),byte(color.z*inv_scale),
-                      byte(look ? presence(look->fade,fades(i))/peak : p.alpha[i])};
+                      byte(look ? presence(look->fade,fades(i))/peak*close_of(*look,depth) : p.alpha[i])};
             append_quad(q,frame);
         }
         if (moves)

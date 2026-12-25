@@ -29,6 +29,7 @@ Look sample_look() {
     l.step = .125f;
     l.soft = 32;
     l.jumps = true;
+    l.close = 200;
     return l;
 }
 
@@ -87,7 +88,7 @@ TEST(particle_look_line_keeps_every_number) {
     CHECK(look_line(material,back) == look_line(material,l));
     CHECK(back.fade == Fade::Erode && back.alpha_from == 1 && back.tint_picture && !back.tint_behind && !back.add);
     CHECK_NEAR(back.opacity_behind,.5f,1e-6);
-    CHECK(back.side == 4 && back.step == .125f && back.soft == 32 && back.jumps);
+    CHECK(back.side == 4 && back.step == .125f && back.soft == 32 && back.jumps && back.close == 200);
     CHECK(!read_look("Pack.M\tp.vtex\t0\t1\t3",&material,&back));      // cut short
     auto wrong = l;
     wrong.alpha_from = 4;
@@ -191,6 +192,42 @@ TEST(particle_moving_picture_follows_the_clock) {
     if (mesh.batches.empty()) return;
     CHECK(mesh.batches[0].mesh && mesh.batches[0].flip.first == 3 && mesh.batches[0].flip.second == 4);
     CHECK(mesh.vertices[1].first == 255 && mesh.vertices[1].second == 0 && mesh.vertices[2].first == 128 && mesh.vertices[2].second == 255);
+}
+
+// Smoke near the eye is thin, else one puff would cover the screen. A sprite has one distance, a mesh one for each corner.
+TEST(particle_smoke_thins_on_its_way_to_the_eye) {
+    Look l;
+    CHECK(close_of(l,11) == 1);
+    l.close = 200;
+    CHECK_NEAR(close_of(l,110),.5f,1e-6);
+    CHECK(close_of(l,10) == 0 && close_of(l,5) == 0 && close_of(l,210) == 1);
+    auto p = fountain(0);
+    auto& lod = p->slots[0].lods[0];
+    const auto draw = [&] {
+        lod.visual->material.look = std::make_shared<Look>(l);
+        VisualSimulator s;
+        auto view = looking(1);
+        view.camera.origin = {4890,0,0};
+        s.look_from(view);
+        s.advance({command(VisualAction::Activate,p)});
+        for (int i = 0; i < 8; ++i) s.advance({command(VisualAction::Step)});
+        VisualFrame frame;
+        s.build(view,frame);
+        return frame;
+    };
+    const auto near = draw();
+    CHECK(!near.vertices.empty());
+    if (near.vertices.empty()) return;
+    const auto of = [&](const ParticleVertex& at) { return 255*close_of(l,at.position.x-4890); };
+    CHECK_NEAR(near.vertices[0].rgba[3],of(near.vertices[0]),1);
+    CHECK(near.vertices[0].rgba[3] > 100 && near.vertices[0].rgba[3] < 160);
+    lod.mesh = true;
+    lod.visual->mesh_triangles = {{{-10,-5,0},{},0,0},{{10,5,0},{},255,0},{{0,0,5},{},128,255}};  // the size of a particle is 4
+    const auto mesh = draw();
+    CHECK(mesh.vertices.size() > 2);
+    if (mesh.vertices.size() < 3) return;
+    for (int k = 0; k < 2; ++k) CHECK_NEAR(mesh.vertices[k].rgba[3],of(mesh.vertices[k]),1);
+    CHECK(mesh.vertices[1].rgba[3] > mesh.vertices[0].rgba[3]+80);
 }
 
 // A sheet of steam on a mesh: the PC shows less of it from the side, and nothing of a triangle that faces away.

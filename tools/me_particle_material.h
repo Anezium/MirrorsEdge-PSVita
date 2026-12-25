@@ -29,10 +29,13 @@ struct Graph {
 
 // What our look leaves out. Empty when the graph has none of it.
 inline std::string left_out(const graph::Program& p) {
-    for (const auto& n : p.code) switch (n.op) {
-        case graph::Op::Reflect: case graph::Op::Cube: return "reflection";
-        case graph::Op::View: return "place on the screen";
-        default: break;
+    for (const auto& n : p.code) {
+        if (n.op == graph::Op::Reflect || n.op == graph::Op::Cube) return "reflection";
+        if (n.op == graph::Op::View && !n.b) return "place on the screen";
+        // Of the place on the screen we have the third and the fourth part, which are the distance, see fit_close.
+        const auto from = graph::Compiler::inputs_of(n);
+        for (const int i : from)
+            if (p.code[i].op == graph::Op::View && !(n.op == graph::Op::Mask && !(n.b & 3))) return "place on the screen";
     }
     return {};
 }
@@ -79,7 +82,7 @@ struct Seen { Rgb light; float opacity; };
 class Measure {
 public:
     explicit Measure(const Graph& g) : g_(g) {}
-    float time = 0, facing = 1;
+    float time = 0, facing = 1, depth = 1000;
     std::optional<std::array<float,2>> chosen;  // the red and the green of every particle, whatever is asked
     Seen operator()(float u, float v, Rgba particle, const Rgb& behind) {
         if (chosen) particle[0] = (*chosen)[0], particle[1] = (*chosen)[1];
@@ -89,7 +92,7 @@ public:
         look.behind = {behind[0],behind[1],behind[2],0};
         graph::Streams uv;
         uv.fill({u,v});
-        g_.program.evaluate(uv,g_.images,reg_,facing,particle,1000,&look);
+        g_.program.evaluate(uv,g_.images,reg_,facing,particle,depth,&look);
         Seen s;
         for (int k = 0; k < 3; ++k) s.light[k] = g_.emission < 0 ? 0 : std::max(0.f,reg_[g_.emission][k]);
         float a = g_.opacity < 0 ? 1 : reg_[g_.opacity][0];
@@ -155,6 +158,42 @@ inline bool fit_rim(const Graph& g, Look* l) {
             if (off < best) best = off, l->rim = t.rim, l->rim_power = t.rim_power;
         }
     return best <= .05*shown*double(std::size(sides));
+}
+
+// Smoke that fades on its way to the eye. False when the distance does something else than Look::close.
+inline bool fit_close(const Graph& g, Look* l) {
+    bool any = false;
+    for (const auto& n : g.program.code) any |= n.op == graph::Op::View;
+    if (!any) return true;
+    if (l->fade == Fade::Erode || l->clip > 0) return false;
+    Measure see(g);
+    constexpr float depths[] = {15,25,40,70,110,160,210,300,500,2000,8000};
+    constexpr int places = 200, count = int(std::size(depths));
+    std::array<double,std::size(depths)> sums{};
+    double whole = 0;
+    for (int i = 0; i < places; ++i) {
+        const uint32_t at = uint32_t(i)*2654435761u;
+        const auto read = [&](float depth) {
+            see.depth = depth;
+            return see((at&0xffff)/65536.f,(at>>16)/65536.f,{1,1,1,1},{.5f,.5f,.5f});
+        };
+        const auto far = read(1000);
+        whole += std::min(far.opacity,1.f);
+        for (int d = 0; d < count; ++d) {
+            const auto s = read(depths[d]);
+            sums[d] += std::min(s.opacity,1.f);
+            if (s.opacity > .02f) for (int k = 0; k < 3; ++k) if (std::abs(code(s.light[k])-code(far.light[k])) > 6) return false;
+        }
+    }
+    if (!(whole > 0)) return false;
+    double best = 1e9;
+    Look t;
+    for (t.close = 0; t.close <= 1000; t.close += 5) {
+        double off = 0;
+        for (int d = 0; d < count; ++d) off += std::abs(sums[d]/whole-close_of(t,depths[d]));
+        if (off < best) best = off, l->close = t.close;
+    }
+    return best <= .03*count;
 }
 
 struct Picture { int w = 0, h = 0; std::vector<float> rgb, alpha; };

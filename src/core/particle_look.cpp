@@ -19,11 +19,11 @@ struct Looks::Table { std::map<std::string,Look> rows; std::map<std::string,Shap
 
 std::string look_line(const std::string& material, const Look& l) {
     char text[512];
-    std::snprintf(text,sizeof text,"\t%s\t%d\t%d\t%d\t%d\t%d\t%.6g\t%.6g\t%.6g\t%.6g\t%.6g\t%.6g\t%.6g\t%.6g\t%.6g\t%.6g\t%.6g\t%d\t%.6g\t%.6g\t%.6g\t%.6g\t%d\t%d\t%d",l.texture.c_str(),
+    std::snprintf(text,sizeof text,"\t%s\t%d\t%d\t%d\t%d\t%d\t%.6g\t%.6g\t%.6g\t%.6g\t%.6g\t%.6g\t%.6g\t%.6g\t%.6g\t%.6g\t%.6g\t%d\t%.6g\t%.6g\t%.6g\t%.6g\t%d\t%d\t%d\t%.6g",l.texture.c_str(),
                   int(l.add),int(l.fade),int(l.alpha_from),int(l.tint_picture),int(l.tint_behind),double(l.picture[0]),double(l.picture[1]),
                   double(l.picture[2]),double(l.picture_behind),double(l.behind[0]),double(l.behind[1]),double(l.behind[2]),
                   double(l.strength),double(l.clip),double(l.opacity),double(l.opacity_behind),l.side,double(l.step),double(l.soft),
-                  double(l.rim),double(l.rim_power),int(l.two_sided),int(l.jumps),int(l.pick));
+                  double(l.rim),double(l.rim_power),int(l.two_sided),int(l.jumps),int(l.pick),double(l.close));
     return material+text;
 }
 
@@ -34,7 +34,7 @@ bool read_look(const std::string& line, std::string* material, Look* out) {
     if (!std::getline(in,*material,'\t') || !std::getline(in,l.texture,'\t') || material->empty() || l.texture.empty()) return false;
     in >> add >> fade >> from >> tint >> tint_behind >> l.picture[0] >> l.picture[1] >> l.picture[2] >> l.picture_behind >>
         l.behind[0] >> l.behind[1] >> l.behind[2] >> l.strength >> l.clip >> l.opacity >> l.opacity_behind >> l.side >> l.step >> l.soft >>
-        l.rim >> l.rim_power >> sides >> jumps >> pick;
+        l.rim >> l.rim_power >> sides >> jumps >> pick >> l.close;
     if (!in || (pick && l.side != 2) || l.side < 1 || l.side > 16 || fade < 0 || fade > int(Fade::Erode) || from < 0 || from > 3) return false;
     l.add = add != 0; l.fade = Fade(fade); l.alpha_from = uint8_t(from); l.tint_picture = tint != 0; l.tint_behind = tint_behind != 0; l.two_sided = sides != 0; l.jumps = jumps != 0; l.pick = pick != 0;
     *out = l;
