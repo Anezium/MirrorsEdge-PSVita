@@ -1064,6 +1064,58 @@ TEST(me_body_pairs_the_pile_jumps_as_on_the_pc) {
     // CHECKS
 }
 
+// 0x00d46230. The PC moves the body of an actor that a track moves, and what lies in its way wakes and is pushed. A mover that
+// goes away from a sleeping prop leaves it asleep.
+TEST(me_loose_prop_a_mover_pushes_it) {
+    if (!has("Escape_Off")) return;
+    const auto played = [](float way, bool told) {
+        Loose game("Escape_Off");
+        auto& w = game.w;
+        instance_me_meshes(w);
+        std::string why;
+        CHECK(game.ground.geometry.build_level(w.linker(), "Escape_Off", &why));
+        auto* door = game.placed("Escape_Off", "KActor_4");
+        CHECK(door != nullptr);
+        if (!door) return 0.f;
+        auto* part = game.part(door);
+        const Vec3 stood = w.get_vec(door, "Location");
+        game.call(part, "WakeRigidBody");
+        for (int i = 0; i < 600 && game.bodies.awake(); ++i) game.bodies.step(w, kTick);
+        CHECK_EQ(game.bodies.awake(), size_t(0));
+        const auto lies = actor_shape(w, door);
+        // The widest mover of the level, turned as it is, with its side one unit from the door.
+        Object* mover = nullptr;
+        ActorShape shape{};
+        size_t cursor = 0;
+        const auto* kind = w.linker().find_class("Engine.InterpActor");
+        while (auto* o = w.next_actor_of_class(kind, &cursor)) {
+            const auto one = actor_shape(w, o);
+            if (!one.valid() || !one.component || !w.get_bool(one.component, "BlockRigidBody") || one.half_extent.z < 40) continue;
+            if (!mover || one.half_extent.y > shape.half_extent.y) { mover = o; shape = one; }
+        }
+        CHECK(mover != nullptr);
+        if (!mover) return 0.f;
+        const Vec3 at = w.get_vec(mover, "Location"), off{shape.location.x - at.x, shape.location.y - at.y, shape.location.z - at.z};
+        Vec3 now{lies.location.x - lies.half_extent.x - shape.half_extent.x - 1 - off.x, lies.location.y - off.y, lies.location.z - off.z};
+        w.set_vec(mover, "Location", now);
+        game.bodies.step(w, kTick);
+        for (int i = 0; i < 30; ++i) {
+            const Vec3 was = now;
+            now.x += way;
+            w.set_vec(mover, "Location", now);
+            if (told) game.bodies.moved(mover, was, w.get_rot(mover, "Rotation"));
+            game.bodies.step(w, kTick);
+        }
+        const Vec3 then = w.get_vec(door, "Location");
+        std::printf("    %s goes %.0f a tick%s: the door went %.1f %.1f %.1f, from where the level has it %.1f\n", mover->path().c_str(), double(way), told ? "" : ", untold", double(then.x - lies.location.x),
+                    double(then.y - lies.location.y), double(then.z - lies.location.z), double(then.x - stood.x));
+        return then.x - stood.x;
+    };
+    const float pushed = played(3, true), left = played(-3, true), untold = played(3, false);
+    CHECK(pushed > left + 40);
+    CHECK_NEAR(left, untold, .01f);
+}
+
 // 0x00d4dd80. A volume that lets every line through stops a loose thing when it has BlockRigidBody, and the channels of the two agree.
 TEST(me_loose_prop_stops_at_a_volume) {
     int found = 0;
