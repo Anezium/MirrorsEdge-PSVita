@@ -47,7 +47,7 @@ float linear(uint8_t code) {
         std::array<float, 256> t;
         for (int i = 0; i < 256; ++i) {
             const float u = i / 255.f;
-            t[i] = u <= .04045f ? u / 12.92f : std::pow((u + .055f) / 1.055f, 2.4f);
+            t[i] = std::pow(u, 2.2f);
         }
         return t;
     }();

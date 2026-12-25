@@ -39,9 +39,8 @@ float soft(float c) { return .25f + .5f*c + 5.f/32*(3*c*c - 1); }
 
 const Vec3 kSides[] = {{0, 0, 1}, {0, 0, -1}, {1, 0, 0}, {0, -1, 0}, unit(1, 1, 1), unit(-1, 2, .5f), unit(.2f, -.7f, -1)};
 
-float sr_linear(uint8_t code) {
-    const double u = code / 255.;
-    return float(u <= .04045 ? u/12.92 : std::pow((u + .055)/1.055, 2.4));
+float linear_of(uint8_t code) {
+    return float(std::pow(code/255., 2.2));  // 0x0115e240
 }
 
 struct Level {
@@ -195,7 +194,7 @@ TEST(character_light_follows_the_lamps_of_a_level) {
             const Vec3 at{lamp.x + way.x*radius/2, lamp.y + way.y*radius/2, lamp.z + way.z*radius/2};
             LightSphere want;
             const float falloff = w.get_float(l.component, "FalloffExponent");
-            const float color[3] = {sr_linear(rgb[0])*brightness, sr_linear(rgb[1])*brightness, sr_linear(rgb[2])*brightness};
+            const float color[3] = {linear_of(rgb[0])*brightness, linear_of(rgb[1])*brightness, linear_of(rgb[2])*brightness};
             want.lamp({-way.x, -way.y, -way.z}, color, std::pow(.75f, falloff));
             const float most = std::max({color[0], color[1], color[2]});
             const float wrong = away(now(at), want);
@@ -396,6 +395,56 @@ struct InTheWorld {
     ~InTheWorld() { set_collision_world(before); }
 };
 }  // namespace
+
+// Measured on the PC on the roofs of the Edge: the sum that a DynamicLightEnvironment keeps at +0x1fc, for a guard and
+// for the arms of the player, each at the point of its own sum. The sun, the sky, one lamp of the level and the bounce.
+TEST(character_light_on_the_roof_is_that_of_the_pc) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    const std::vector<std::string> maps{"Edge_Ext_Lgts", "Edge_Pt2"};
+    for (const auto& map : maps)
+        if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/" + map + ".upk")) {
+            amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN with %s", map.c_str());
+            return;
+        }
+    struct Row { const char* name; Vec3 at; float bounce; float sum[3][9]; };
+    const Row rows[] = {
+        {"guard", {-9110.79f, -2011.53f, 7262.73f}, 0.2f,
+         {{1.0701f, -0.3390f, 0.3805f, 0.5295f, -0.4903f, 0.5471f, 0.0743f, -0.5500f, 0.1591f},
+          {1.1088f, -0.3229f, 0.3631f, 0.5468f, -0.4680f, 0.5221f, 0.0706f, -0.5244f, 0.1525f},
+          {1.0956f, -0.3061f, 0.3347f, 0.5471f, -0.4312f, 0.4813f, 0.0689f, -0.4898f, 0.1317f}}},
+        {"arms, far from the lamp", {-9283.12f, -2004.43f, 7291.19f}, 0.1f,
+         {{0.9458f, -0.4303f, 0.4309f, 0.5686f, -0.5565f, 0.6200f, 0.0981f, -0.6738f, 0.1341f},
+          {0.9810f, -0.4067f, 0.4078f, 0.5929f, -0.5266f, 0.5867f, 0.0926f, -0.6374f, 0.1274f},
+          {0.9783f, -0.3753f, 0.3700f, 0.5981f, -0.4775f, 0.5323f, 0.0876f, -0.5813f, 0.1087f}}},
+        {"arms, near the lamp", {-8985.39f, -2069.36f, 7268.03f}, 0.1f,
+         {{1.0081f, -0.3564f, 0.4508f, 0.6168f, -0.5165f, 0.6382f, 0.0859f, -0.5792f, 0.2007f},
+          {1.0398f, -0.3362f, 0.4267f, 0.6389f, -0.4884f, 0.6040f, 0.0809f, -0.5470f, 0.1910f},
+          {1.0224f, -0.3192f, 0.3850f, 0.6346f, -0.4471f, 0.5460f, 0.0783f, -0.5096f, 0.1592f}}},
+    };
+    Level level(maps, data, plain);
+    auto& w = *level.world;
+    auto& lights = level.state.character_lights;
+    Object* mesh = nullptr;
+    for (auto* o : level.rt.linker.objects())
+        if (!mesh && o && o->props && o->cls && apt::is_a(o, "MeshComponent") && !w.get_object(o, "LightEnvironment")) mesh = o;
+    CHECK(mesh != nullptr);
+    if (!mesh) return;
+    write(mesh, "LightingChannels", 9u);
+    for (const auto& row : rows) {
+        auto settings = CharacterLights::settings(w, mesh);
+        settings.environment = true;
+        settings.bounce = 0;
+        LightSphere all = lights.sum(w, mesh, row.at, settings, false), pc;
+        all.add(lights.sum(w, mesh, row.at, settings, true));
+        all.bounce(row.bounce);
+        for (int k = 0; k < 3; ++k) std::copy_n(row.sum[k], 9, pc.c[k]);
+        const auto lamp = all.main_lamp(nullptr), wanted = pc.main_lamp(nullptr);
+        std::printf("    %s: at most %.4f from the PC, lamp %.3f of it\n", row.name, double(away(all, pc)), double(lamp.color[1]/wanted.color[1]));
+        CHECK(away(all, pc) < .001f);
+        CHECK(dot(lamp.towards, wanted.towards) > .99999f);
+        for (int k = 0; k < 3; ++k) CHECK_NEAR(lamp.color[k]/wanted.color[k], 1.f, .001f);
+    }
+}
 
 // Whatever is in the way of the sun is found at any distance, with one ray in a tick.
 TEST(character_light_finds_what_is_in_the_way) {

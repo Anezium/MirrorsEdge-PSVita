@@ -17,7 +17,7 @@ point into second order spherical harmonics, one set per colour.
 - A lamp counts when it is enabled, when its lighting channels meet those of the mesh, and when the point is inside its
   radius (0x00ff1490). `CompositeDynamic` of the lamp takes the place of `Dynamic`. A mesh that names no channel gets
   `Dynamic` when it is attached (0x00d321a0).
-- Its strength is `(1 - d²/r²)^falloff`, times the square of the cone for a spot, times the sRGB colour and the brightness.
+- Its strength is `(1 - d²/r²)^falloff`, times the square of the cone for a spot, times the colour (`(byte/255)^2.2`, 0x0115e240, not the sRGB curve) and the brightness.
 - A lamp that casts shadows asks one ray (0x00ff11e0). The sky asks none.
 - Lamps that stand are summed every 0.3 s, give or take a fifth, for somebody in the picture, and every 4 s for the
   others. The light goes to the new sum in a straight line. Lamps that ride are summed in every tick (0x00ff58e0).
