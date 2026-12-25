@@ -1110,6 +1110,11 @@ TEST(me_scene_lamps_follow_their_scenes) {
             most = std::max(most, live.size());
         };
         look();
+        // An explosion is switched on by its script, then its scene makes it grow.
+        for (auto* o : lk.objects())
+            if (o && o->props && o->package && o->package->name() == name && o->is_a(lk.find_class("Engine.SeqAct_Toggle"))) k.activate_input(o, 0);
+        k.tick(1.f / 30);
+        look();
         for (auto* scene : scenes) {
             w.set_bool(scene, "bLooping", false);
             CHECK(k.activate_input(scene, 0));
