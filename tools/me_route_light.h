@@ -83,13 +83,23 @@ public:
 
     // The light of `actor` with nothing remembered: a report must not change what the game shows.
     static LightSphere now(World& w, Object* actor, Object* mesh, std::vector<CharacterLights::Part>* parts = nullptr,
-                           const Vec3* place = nullptr) {
+                           const Vec3* place = nullptr, LightSphere* cast = nullptr) {
         auto& lights = w.vm().me_state->character_lights;
         const auto set = CharacterLights::settings(w, mesh);
         const Vec3 at = place ? *place : w.get_vec(actor, "Location");
-        auto light = lights.sum(w, actor, at, set, false, parts);
-        light.add(lights.sum(w, actor, at, set, true, parts));
+        auto light = lights.sum(w, actor, at, set, false, parts, cast);
+        light.add(lights.sum(w, actor, at, set, true, parts, cast));
         return light;
+    }
+
+    static NpcSphere me_vertex_sphere(const std::vector<AliceDrawVertex>& vertices) {
+        Vec3 lo{INFINITY, INFINITY, INFINITY}, hi{-INFINITY, -INFINITY, -INFINITY};
+        for (const auto& v : vertices) {
+            lo = {std::min(lo.x, v.x), std::min(lo.y, v.y), std::min(lo.z, v.z)};
+            hi = {std::max(hi.x, v.x), std::max(hi.y, v.y), std::max(hi.z, v.z)};
+        }
+        const Vec3 c{(lo.x+hi.x)/2, (lo.y+hi.y)/2, (lo.z+hi.z)/2}, d{hi.x-c.x, hi.y-c.y, hi.z-c.z};
+        return {c, std::sqrt(d.x*d.x + d.y*d.y + d.z*d.z)};
     }
 
     // One camera before him, on the first side that has a free view.
@@ -184,6 +194,10 @@ public:
                 p.sections.push_back({material && material->texture >= 0 ? m.textures.at(size_t(material->texture)) : "",
                                       material ? material->flags : 0, s.first_index, s.index_count});
             }
+            if (const auto* shadow = cast.draw_shadow(i)) {
+                p.shadow = *shadow;
+                p.shadow_indices = shadow_triangles(m, 1000);
+            }
             people.push_back(std::move(p));
             actors.push_back(npc.actor);
             rows.push_back(i);
@@ -203,7 +217,26 @@ public:
                 v.ny = uint8_t(std::clamp((s*nx + c*ny + 1)*127.5f + .5f, 0.f, 255.f));
             }
             std::vector<CharacterLights::Part> parts;
-            one.light = now(w, actors[i], cast.live_npc(rows[i]).component, &parts, &p->at);
+            LightSphere casts;
+            one.light = now(w, actors[i], cast.live_npc(rows[i]).component, &parts, &p->at, &casts);
+            one.shadow = {};
+            if (const auto set = CharacterLights::settings(w, cast.live_npc(rows[i]).component); set.casts) {
+                NpcSphere body = me_vertex_sphere(one.vertices);
+                const Vec3 e = p->eye, look{std::cos(p->eye_yaw*kDegree)*std::cos(p->pitch*kDegree), std::sin(p->eye_yaw*kDegree)*std::cos(p->pitch*kDegree), std::sin(p->pitch*kDegree)};
+                const float depth = (body.center.x-e.x)*look.x + (body.center.y-e.y)*look.y + (body.center.z-e.z)*look.z;
+                const Vec3 below{body.center.x, body.center.y, body.center.z - 3*body.radius};
+                SweepHit hit;
+                if (me_trace::world_or_mover_ray(w, actors[i], body.center, below, 0x2396, hit)) {
+                    const float z = body.center.z - 3*body.radius*hit.time;
+                    const float plane[4] = {hit.normal.x, hit.normal.y, hit.normal.z, hit.normal.x*below.x + hit.normal.y*below.y + hit.normal.z*z};
+                    const auto shade = shadow_shade(casts);
+                    one.shadow = body_shadow(shade, body, set.light_distance, set.shadow_distance, plane, 480/std::tan(p->fov*kDegree/2)*body.radius/depth);
+                    one.shadow_indices = shadow_triangles(cast.npcs.at(size_t(cast.draw_mesh(rows[i]))), 1000);
+                    std::fprintf(stderr, "shadow at %s: %d from %.2f %.2f %.2f left %.3f %.3f %.3f picture %.3f %.3f %.3f floor %.1f radius %.1f\n", p->name.c_str(),
+                                 int(one.shadow.on), double(shade.towards.x), double(shade.towards.y), double(shade.towards.z), double(shade.left[0]), double(shade.left[1]),
+                                 double(shade.left[2]), double(one.shadow.frame[0]), double(one.shadow.frame[1]), double(one.shadow.frame[2]), double(z), double(body.radius));
+                }
+            }
             std::vector<me::Person> alone{one};
             me::PeopleFile(dir_ + "/" + p->name + ".people", true).people(alone);
             std::ofstream(dir_ + "/cameras.tsv", std::ios::app) << 'E' << game.active_zone_index() << '\t' << p->name << '\t' << p->eye.x

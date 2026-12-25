@@ -336,6 +336,13 @@ float CharacterLights::bounce(World& w, Object* mesh) {
     return e && w.get_bool(e, "bEnabled") ? w.get_float(e, "BouncedLightingIntensity") : 0;
 }
 
+// 0x00ff58ce: AmbientShadowColor, a lamp of the shadow alone.
+static void least_lamp(const CharacterLights::Settings& s, LightSphere& cast) {
+    const Vec3 d = s.ambient_from;
+    const float length = std::sqrt(dot(d, d));
+    if (length > 1e-4f) cast.lamp({d.x/length, d.y/length, d.z/length}, s.ambient);
+}
+
 bool CharacterLights::gather(World& w, const Object* source, const Vec3& at, const Settings& s, bool dynamic,
                              LightSphere& out, LightSphere* cast, size_t& from_light, int* rays, State* state, std::vector<Part>* parts) {
     const auto& order = dynamic ? riding_ : standing_;
@@ -413,11 +420,12 @@ bool CharacterLights::gather(World& w, const Object* source, const Vec3& at, con
 }
 
 LightSphere CharacterLights::sum(World& w, const Object* source, const Vec3& at, const Settings& s, bool dynamic,
-                                 std::vector<Part>* parts) {
+                                 std::vector<Part>* parts, LightSphere* cast) {
     if (!ready_) scan(w);
     LightSphere out;
     size_t light = 0;
-    gather(w, source, at, s, dynamic, out, nullptr, light, nullptr, nullptr, parts);
+    if (cast && !dynamic) least_lamp(s, *cast);
+    gather(w, source, at, s, dynamic, out, cast, light, nullptr, nullptr, parts);
     out.bounce(s.bounce);
     out.glow(s.glow);
     return out;
@@ -427,11 +435,7 @@ void CharacterLights::start(World& w, State& s, Object* mesh, const Vec3& at) {
     s.settings = settings(w, mesh);
     s.built = {};
     s.built_cast = {};
-    if (s.settings.casts) {
-        const Vec3 d = s.settings.ambient_from;
-        const float length = std::sqrt(dot(d, d));
-        if (length > 1e-4f) s.built_cast.lamp({d.x/length, d.y/length, d.z/length}, s.settings.ambient);
-    }
+    if (s.settings.casts) least_lamp(s.settings, s.built_cast);
     s.light = 0;
     s.building = true;
     s.from = at;

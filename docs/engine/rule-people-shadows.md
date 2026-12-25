@@ -1,0 +1,58 @@
+---
+title: Shadows of people on the floor
+kind: rule
+scope: engine
+status: proposed
+commits: [c0e1857e8]
+files: [src/core/character_light.h, src/core/character_light.cpp, src/vita/body_shadow.h, src/vita/body_shadow.cpp, src/vita/me_sp01_vita.cpp, src/vita/render.cpp, src/vita/scene_app.cpp, tests/unit/test_body_shadow.cpp, tools/me_people_picture.h]
+games: [Mirror's Edge]
+---
+## Problem
+People have no shadow. They seem to float above the floor.
+
+## Cause
+Nothing drew one. The PC makes one shadow for each light environment (read at 0x00ff3e50):
+
+- A second sphere sums only the lamps with `bCastCompositeShadow`, plus `AmbientShadowColor` (.15) from above
+  (0x00ff58ce). Directional lamps and skies have that flag by default, point and spot lamps only when the map sets it.
+- The shadow comes from the main direction of that sphere. Its lamp stands `LightDistance` (8) radii of the body away and
+  ends `LightDistance + ShadowDistance + 2` (11) radii away, with a falloff of .5.
+- What stays of the light of the floor is, for each colour, rest / (rest + lamp), with the rest of the same sphere.
+- The shadow gets weaker with the distance: ((size - 32) / 992) ^ .2, where the size is twice the radius in pixels. At 32
+  there is none, about 30 m for a man.
+- An environment with `bCastShadows` off has none: the crowd, and the people that a map marks.
+
+## Change
+Off by default. `people_shadows.flag` on the console and `ME_PEOPLE_SHADOWS` on the host switch it on.
+
+`CharacterLights` keeps the second sphere beside the first. One ray a tick, over everybody, finds the floor under the
+nearest four. The vertices that are skinned already are drawn twice more, pressed onto that plane by the matrix alone,
+with a list of at most 1,000 triangles that keeps the outline:
+
+1. The plane 4 units lower, depth greater or equal, no fragment program. It marks one bit of the stencil.
+2. The plane 4 units higher, depth less or equal, only where the bit is set, which it clears. The picture is multiplied
+   by the square root of what stays, because the picture holds the square root of the light, near enough.
+
+Both cover the same pixels, since only the depth differs. So a wall in front, a step and the drop behind the edge of a roof
+stay as they are, and each pixel is darkened once. Bodies carry another bit, and no shadow falls on them. The shadows
+come after the opaque surfaces and their light maps, before everything blended. Nothing else uses the stencil.
+
+## Why it is safe
+With the flag off, no sphere is summed, no ray is asked, no list is made and no state of the GPU changes. The ray only reads
+the collision, so no actor changes either way.
+
+## Proof
+`tests/unit/test_body_shadow.cpp`, five cases: the strength against the two steps of the PC, the distances of the PC table,
+the pressed vertex against a ray worked out by hand (at most .0008 pixels away), the depth tests for surfaces from 3,000
+units below to 40 above, and the outline of 26 meshes (at least .844 of it, with at most 987 triangles).
+
+Not done: a picture beside the PC, a wrong program for each case, and the price on the console.
+
+## Limits and reuse
+- The shadow lies on one plane. It is not bent up a wall or over stairs, and its edge is hard.
+- The fade along the shadow is one number for each person. That the PC fades it with the falloff of the lamp is a guess:
+  its pixel shader is not read.
+- Faith, the prologue, and weapons on the ground have none yet.
+- No video memory. About 6 KB of ordinary memory for each mesh. GPU, COMPUTED: .8 ms for four people, the console decides.
+  The lists are made while a zone loads: 27 ms for the 59 meshes of the Flight on the Mac, MEASURED.
+- It fits any game with this component. Another renderer needs a stencil and the same two tests of the depth.

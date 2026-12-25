@@ -105,7 +105,7 @@ public:
 
     // The sum at one point, with nothing kept.
     LightSphere sum(World& w, const Object* source, const Vec3& at, const Settings& settings, bool dynamic,
-                    std::vector<Part>* parts = nullptr);
+                    std::vector<Part>* parts = nullptr, LightSphere* cast = nullptr);
 
     const std::vector<Light>& lights() const { return lights_; }
     size_t riding() const { return riding_.size(); }

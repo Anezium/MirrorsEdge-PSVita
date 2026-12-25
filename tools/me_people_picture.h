@@ -8,6 +8,47 @@ namespace amr::me::path_view {
 
 using CharacterTextures = std::function<const Chain*(const std::string&)>;
 
+// Renderer::draw_body_shadows, before the people: each pixel once, where the surface lies on the floor of the body.
+inline void add_shadows(const std::vector<Person>& people, const View& view, Picture& out) {
+    const float tx = std::tan(view.fov*3.14159265f/360), ty = tx*out.h/out.w;
+    const float cy = std::cos(view.yaw), sy = std::sin(view.yaw), cp = std::cos(view.pitch), sp = std::sin(view.pitch);
+    const float fwd[3] = {cy*cp, sy*cp, sp}, right[3] = {-sy, cy, 0}, up[3] = {-cy*sp, -sy*sp, cp};
+    for (const auto& person : people) {
+        const auto& s = person.shadow;
+        if (!s.on) continue;
+        const auto height = [&](float x, float y, float z) { return s.plane[0]*x + s.plane[1]*y + s.plane[2]*z - s.plane[3]; };
+        const float eye = height(view.eye[0], view.eye[1], view.eye[2]), lamp = height(s.light.x, s.light.y, s.light.z);
+        if (eye <= vita::kShadowSlack + 1) continue;
+        struct Corner { float x, y, z; };
+        std::vector<Corner> seen;
+        for (const auto& v : person.vertices) {
+            const float t = lamp/(lamp - height(v.x, v.y, v.z));
+            const float q[3] = {s.light.x + (v.x-s.light.x)*t - view.eye[0], s.light.y + (v.y-s.light.y)*t - view.eye[1],
+                                s.light.z + (v.z-s.light.z)*t - view.eye[2]};
+            const float z = q[0]*fwd[0] + q[1]*fwd[1] + q[2]*fwd[2];
+            seen.push_back({((q[0]*right[0] + q[1]*right[1])/tx/z + 1)*out.w/2, (1 - (q[0]*up[0] + q[1]*up[1] + q[2]*up[2])/ty/z)*out.h/2, z});
+        }
+        std::vector<uint8_t> done(out.depth.size());
+        for (size_t i = 0; i + 2 < person.shadow_indices.size(); i += 3) {
+            const Corner &a = seen.at(person.shadow_indices[i]), &b = seen.at(person.shadow_indices[i+1]), &c = seen.at(person.shadow_indices[i+2]);
+            const float area = (b.x-a.x)*(c.y-a.y) - (c.x-a.x)*(b.y-a.y);
+            if (a.z < 5 || b.z < 5 || c.z < 5 || std::abs(area) < 1e-6f) continue;
+            const int x0 = std::max(0, int(std::min({a.x, b.x, c.x}))), x1 = std::min(out.w-1, int(std::max({a.x, b.x, c.x})));
+            const int y0 = std::max(0, int(std::min({a.y, b.y, c.y}))), y1 = std::min(out.h-1, int(std::max({a.y, b.y, c.y})));
+            for (int y = y0; y <= y1; ++y) for (int x = x0; x <= x1; ++x) {
+                const float px = x+.5f, py = y+.5f;
+                const float v = ((px-a.x)*(c.y-a.y) - (c.x-a.x)*(py-a.y))/area, w = ((b.x-a.x)*(py-a.y) - (px-a.x)*(b.y-a.y))/area;
+                const size_t pixel = size_t(y)*out.w + x;
+                if (v < 0 || w < 0 || v + w > 1 || done[pixel]) continue;
+                const float z = 1/((1-v-w)/a.z + v/b.z + w/c.z);
+                if (std::abs(eye*(1 - out.depth[pixel]/z)) > vita::kShadowSlack) continue;  // how high the surface is over the plane
+                done[pixel] = 1;
+                for (int k = 0; k < 3; ++k) out.rgb[pixel*3+k] *= s.frame[k]*s.frame[k];
+            }
+        }
+    }
+}
+
 inline void add_people(const std::vector<Person>& people, PeopleLight way, const CharacterTextures& texture,
                        const View& view, Picture& out) {
     const float tx = std::tan(view.fov*3.14159265f/360), ty = tx*out.h/out.w;

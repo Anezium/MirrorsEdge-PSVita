@@ -676,6 +676,7 @@ int run(int argc, char** argv) {
                     std::vector<Person> people;
                     PeopleFile(file.string(), false).people(people);
                     const auto way = arg.count("--people-light") ? arg.at("--people-light") : "shade";
+                    if (!arg.count("--no-shadows")) add_shadows(people, view, p);
                     add_people(people, way == "rooftop" ? PeopleLight::Rooftop : way == "exact" ? PeopleLight::Exact : PeopleLight::Shade,
                                face, view, p);
                 }

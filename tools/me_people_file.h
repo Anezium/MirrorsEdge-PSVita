@@ -12,6 +12,7 @@
 #include "core/character_light.h"
 #include "core/mesh.h"
 #include "vita/alice_file.h"
+#include "vita/body_shadow.h"
 
 namespace amr::me {
 
@@ -22,6 +23,8 @@ struct Person {
     std::vector<vita::AliceDrawVertex> vertices;
     std::vector<uint16_t> indices;
     std::vector<PersonSection> sections;
+    vita::BodyShadow shadow;
+    std::vector<uint16_t> shadow_indices;  // vita::shadow_triangles
 };
 
 class PeopleFile {
@@ -56,6 +59,8 @@ public:
             raw(&n, 1);
             p.sections.resize(n);
             for (auto& s : p.sections) { list(s.texture); raw(&s.flags, 3); }
+            raw(&p.shadow, 1);
+            list(p.shadow_indices);
         }
     }
 };
