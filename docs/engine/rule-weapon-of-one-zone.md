@@ -69,7 +69,6 @@ With streaming, the shotgun is in memory in every zone: 148 KB of vertices with 
      24 B each). With the Minimi they grow by (10,748 - 6,425) x 24 x 9 x 2 = 1.87 MB **in every zone**. A row of its own
      for the gunner, or a smaller mesh, avoids that cost.
    - A figure of the free memory on the console, before the choice.
-2. **Dropped weapons.** A dropped weapon is a `TdPickup`. The PC draws it. The renderer has no row for any pickup,
-   whatever the weapon, and no line says so.
+2. **Dropped weapons.** Done: `rule-dropped-weapon-is-drawn.md`.
 3. **Effects of the shotgun.** The muzzle flash, the ejected shell and the tracer of the class defaults of the shotgun
    are empty imports too, like those of the FN SCAR-L. They are not bound.
