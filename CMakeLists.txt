@@ -304,7 +304,7 @@ if(AMR_VITA)
   endif()
   set(vita_scene_sources src/vita/scene_app.cpp src/vita/render.cpp src/vita/particle_render.cpp
     src/vita/scene_file.cpp src/vita/camera.cpp src/vita/npc_light.cpp src/vita/npc_cull.cpp
-    src/vita/skin_ring.cpp src/vita/crowd_render.cpp src/vita/mark_render.cpp src/vita/gpu_timing.cpp src/vita/gpu_scenes_gxm.cpp src/vita/scene_batch.cpp src/vita/render_light.cpp src/vita/render_cheap.cpp src/vita/render_cheap_grade.cpp src/vita/render_hit.cpp src/vita/render_flare.cpp src/vita/render_over.cpp)
+    src/vita/skin_ring.cpp src/vita/crowd_render.cpp src/vita/mark_render.cpp src/vita/gpu_timing.cpp src/vita/gpu_scenes_gxm.cpp src/vita/scene_batch.cpp src/vita/render_light.cpp src/vita/render_cheap.cpp src/vita/render_cheap_grade.cpp src/vita/render_hit.cpp src/vita/render_second.cpp src/vita/render_flare.cpp src/vita/render_over.cpp)
   if(ME_VITA)
     set(vita_app me_vita)
     add_executable(me_vita src/vita/me_main.cpp ${vita_scene_sources})
@@ -1090,7 +1090,7 @@ else()
   add_executable(me_beam_cost tools/me_beam_cost.cpp src/vita/scene_file.cpp src/vita/scene_batch.cpp src/vita/scene_lod.cpp src/vita/scene_lod_stream.cpp src/vita/camera.cpp)
   target_link_libraries(me_beam_cost PRIVATE amr_core)
   target_sources(amr_unit_tests PRIVATE src/vita/texture_pack.cpp tests/unit/test_me_texture_pack.cpp)
-  target_sources(amr_unit_tests PRIVATE src/vita/level_pack.cpp src/vita/level_resident.cpp tests/unit/test_level_resident.cpp tests/unit/test_level_resident_faults.cpp tests/unit/test_scene_chunk_cook.cpp tests/unit/test_scene_tables.cpp tests/unit/test_device_record.cpp tests/unit/test_heap_log.cpp tests/unit/test_scene_lod.cpp tests/unit/test_scene_lod_stream.cpp src/vita/scene_lod.cpp src/vita/scene_lod_stream.cpp src/vita/scene_file.cpp src/vita/camera.cpp)
+  target_sources(amr_unit_tests PRIVATE src/vita/level_pack.cpp src/vita/level_resident.cpp tests/unit/test_level_resident.cpp tests/unit/test_level_resident_faults.cpp tests/unit/test_scene_chunk_cook.cpp tests/unit/test_scene_tables.cpp tests/unit/test_device_record.cpp tests/unit/test_heap_log.cpp tests/unit/test_scene_lod.cpp tests/unit/test_scene_lod_stream.cpp tests/unit/test_second_view.cpp src/vita/scene_lod.cpp src/vita/scene_lod_stream.cpp src/vita/scene_file.cpp src/vita/camera.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_helicopter.cpp tests/unit/test_me_image_check.cpp tests/unit/test_me_path_view.cpp tests/unit/test_me_strip_door.cpp tests/unit/test_me_wire_mesh.cpp tests/unit/test_me_beam.cpp tests/unit/test_me_lamp_light.cpp third_party/meshoptimizer/simplifier.cpp third_party/meshoptimizer/allocator.cpp tests/unit/test_me_menus.cpp tests/unit/test_me_films.cpp tests/unit/test_screen_film.cpp tests/unit/test_me_material_graph.cpp tests/unit/test_me_spread_layer.cpp tests/unit/test_me_scene.cpp tests/unit/test_me_hud.cpp tests/unit/test_me_riot_shield.cpp tests/unit/test_me_waves.cpp
     tests/unit/test_me_save_hud.cpp tests/unit/test_me_ui_pack.cpp src/vita/scene_batch.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_vita_glue.cpp

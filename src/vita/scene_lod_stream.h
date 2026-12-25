@@ -2,6 +2,7 @@
 
 #include "vita/draw_reach.h"
 #include "vita/scene_lod.h"
+#include "vita/second_view.h"
 
 namespace amr { namespace vita {
 
@@ -59,6 +60,10 @@ public:
     // group. Only refinement and eviction share the soft byte budget. One
     // oversized group may consume that budget alone to guarantee progress.
     Update upload(size_t byte_budget = kFrameBytes);
+
+    // The still scenery of another view, at the end of `out`. Nothing here changes for the main view. A draw that moves is
+    // not in it: draws() always holds all of it. Needs index16.
+    void look(const SecondView& view, float bias, SecondList& out) const;
 
     const std::vector<SceneDraw>& draws() const { return draws_; }
     const std::vector<float>& centers() const { return centers_; }

@@ -248,6 +248,10 @@ public:
     // True when the console draws them (render_hit.cpp).
     bool set_hit_picture(const MeHitPicture& hit);
     void set_over_picture(const MeOverPicture& over) { over_.now = over; }
+    // One small picture of the scene, from anywhere (second_view.h), with the next frame. False while one waits, and without
+    // small_pictures. With the previous frame joined, both.
+    bool ask_small_picture(const SecondView& view, uint64_t id);
+    SmallPicture small_picture() const;  // the last one, once the GPU has finished it
     void set_flares(const std::vector<MeFlare>& flares);  // the flares of the lens of this frame, nothing without their key
 #endif
     void set_lightmap_format(const std::string& format) { lightmap_format_ = format; }
@@ -940,6 +944,25 @@ private:
     void draw_hit_step(HitPass::Which which);
     void draw_hit_grade(bool fades);
     void set_taser_vertices();
+    // A second view of the scene (render_second.cpp).
+    struct SecondPicture {
+        MemBlock colour, depth, indices;
+        SceGxmRenderTarget* target = nullptr;
+        SceGxmColorSurface surface{};
+        SceGxmDepthStencilSurface depth_surface{};
+        SceGxmTexture texture{};
+        SecondList list;
+        size_t room = 0;
+        unsigned width = 0, height = 0, frame = 0;
+        int draws = 0, triangles = 0;
+        float bias = 0, exposure = 1;
+        bool made = false;
+    };
+    struct { SecondPicture picture; SecondView view; uint64_t id = 0, drawn = 0; bool asked = false; } small_;
+    bool create_second(SecondPicture& p, unsigned width, unsigned height, size_t indices, LogFn log);
+    void release_second(SecondPicture& p);
+    void draw_second(SecondPicture& p, const SecondView& view, GpuScene::Id id, double seconds);
+    void second_tint(const SceneMaterial* m, int slot, float tint[4]) const;
     // The flares of the lens (render_flare.cpp). Empty when their key is off.
     struct Flares {
         struct Slot {

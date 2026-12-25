@@ -814,6 +814,7 @@ bool Renderer::create_pipelines(LogFn log) {
         if (independent && table && (hit_pictures || near_focus)) create_hit_pass(log);
         if (independent && table && screen_effects && scene_target_) create_over(log);
         if (lens_flares) create_flares(log);
+        if (small_pictures) create_second(small_.picture, 32, 32, 48 * 1024, log);
         if (effects_cheap && (hit_.target || speed_.fs)) create_cheap_grade(log);
 #endif
     }
@@ -4317,6 +4318,13 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     particle_copy_us_ = 0;
     gpu_scenes_.begin(measured_frame_);
     gpu_timing_.begin();
+#ifdef ME_VITA
+    if (small_.asked) {
+        draw_second(small_.picture, small_.view, GpuScene::Small, double(t_draw0) / 1e6);
+        small_.drawn = small_.id;
+        small_.asked = false;
+    }
+#endif
     const int current = back_;
     // render_scale below 1.0 sends the 3D scene to the smaller target; the
     // upscale quad and the overlay then draw on the display target.
@@ -5178,6 +5186,7 @@ void Renderer::shutdown() {
         release_light_pass();
         release_hit_pass();
         release_flares();
+        release_second(small_.picture);
         if (empty_.target) sceGxmDestroyRenderTarget(empty_.target);
         free_block(&empty_.memory);
         release_speed_blur();

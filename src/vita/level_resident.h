@@ -136,6 +136,8 @@ public:
     void assemble(SceneData& scene, std::vector<unsigned>& textures);
     void select(const Camera& camera, float pixels, float aspect, float bias);
     void upload(std::vector<SceneDraw>& draws, std::vector<float>& centers);
+    // The still scenery of another view, after upload (SceneLodStream::look).
+    void look(const SecondView& view, float bias, SecondList& out) const;
     // Where the draw `i` of the last upload comes from.
     std::pair<SceneLodStream*, size_t> source(size_t i) const {
         size_t c = 0;
