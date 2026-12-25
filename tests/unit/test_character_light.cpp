@@ -309,3 +309,120 @@ TEST(character_light_spreads_its_rays_over_the_ticks) {
     want.add(lights.sum(w, people[1], places[0], settings, true));
     CHECK(away(lights.sample(w, people[1], mesh, places[0], t).direct, want) < 1e-5f);
 }
+
+namespace {
+// One ball in empty space, and the pieces of the rays that were asked.
+struct Ball final : CollisionWorld {
+    Vec3 at{};
+    float radius = 0;
+    std::vector<std::pair<Vec3, Vec3>> asked;
+    CollisionStats none{};
+    bool ray_blocked(const Vec3& a, const Vec3& b, const LineTraceQuery*, const Object*, RayPurpose, const Object*) override {
+        asked.push_back({a, b});
+        const Vec3 d{b.x-a.x, b.y-a.y, b.z-a.z}, m{at.x-a.x, at.y-a.y, at.z-a.z};
+        const float t = std::clamp(dot(m, d)/std::max(1e-6f, dot(d, d)), 0.f, 1.f);
+        const Vec3 off{m.x-d.x*t, m.y-d.y*t, m.z-d.z*t};
+        return dot(off, off) < radius*radius;
+    }
+    bool sweep_cylinder(const Vec3&, const Vec3&, float, float, SweepHit*, const Vec3*, const LineTraceQuery*) override { return false; }
+    bool line_trace(const Vec3&, const Vec3&, const Vec3&, SweepHit*, const Object*, float, bool, SweepContact, const LineTraceQuery*) override { return false; }
+    const CollisionStats& stats() const override { return none; }
+};
+struct InTheWorld {
+    CollisionWorld* before = collision_world();
+    explicit InTheWorld(CollisionWorld* w) { set_collision_world(w); }
+    ~InTheWorld() { set_collision_world(before); }
+};
+}  // namespace
+
+// The ray to the sun is asked in pieces, one in a tick. Whatever is in the way is found at any distance, and no part is left out.
+TEST(character_light_asks_a_long_ray_in_pieces) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    const std::string map = "Edge_Ext_Lgts";
+    if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/" + map + ".upk")) {
+        amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN with %s", map.c_str());
+        return;
+    }
+    Level level({map}, data, plain);
+    auto& w = *level.world;
+    auto& lights = level.state.character_lights;
+    Object* mesh = nullptr;
+    for (auto* o : level.rt.linker.objects())
+        if (!mesh && o && o->props && o->cls && apt::is_a(o, "MeshComponent") && !w.get_object(o, "LightEnvironment")) mesh = o;
+    CHECK(mesh != nullptr);
+    write(mesh, "LightingChannels", ~0u);
+    const auto settings = CharacterLights::settings(w, mesh);
+    Ball ball;
+    InTheWorld here(&ball);
+    const Vec3 at{-8938, -2012, 7238};
+    const Object* who = mesh;
+    (void)lights.sum(w, who, at, settings, false);
+    const CharacterLights::Light* sun = nullptr;
+    int shadows = 0;
+    for (const auto& l : lights.lights()) {
+        if (!l.shadows || !(l.plain & settings.channels)) continue;
+        const Vec3 d{l.at.x-at.x, l.at.y-at.y, l.at.z-at.z};
+        if (l.kind == CharacterLights::Light::Kind::Directional) sun = &l;
+        else if (dot(d, d) >= l.radius*l.radius) continue;
+        ++shadows;
+    }
+    CHECK(sun != nullptr);
+    CHECK_EQ(shadows, 1);
+    if (!sun) return;
+    const Vec3 up{-sun->direction.x, -sun->direction.y, -sun->direction.z};
+    const auto away_at = [&](float d) { return Vec3{at.x + up.x*d, at.y + up.y*d, at.z + up.z*d}; };
+    double t = 1;
+    const auto play = [&](int ticks) {
+        size_t most = 0;
+        LightSphere last;
+        for (int i = 0; i < ticks; ++i, t += 1/30.) {
+            const size_t before = ball.asked.size();
+            lights.tick(w, t);
+            last = lights.sample(w, who, mesh, at, t).direct;
+            if (i) most = std::max(most, ball.asked.size() - before);
+        }
+        CHECK(most <= 1);  // the sun stands
+        return last;
+    };
+    const auto open = [&] { ball.radius = 0; return lights.sum(w, who, at, settings, false); }();
+    (void)play(5);
+    // Free: the pieces lie end to end from the body to the far end.
+    ball.asked.clear();
+    (void)play(90);
+    std::vector<std::pair<float, float>> parts;
+    for (const auto& [a, b] : ball.asked)
+        parts.push_back({dot({a.x-at.x, a.y-at.y, a.z-at.z}, up), dot({b.x-at.x, b.y-at.y, b.z-at.z}, up)});
+    std::sort(parts.begin(), parts.end());
+    float reached = 0;
+    for (const auto& [a, b] : parts) if (a <= reached + .1f) reached = std::max(reached, b);
+    CHECK(reached > 99999.f);
+    CHECK(away(play(1), open) < 1e-5f);
+    // A thing at any distance, one after the other, and gone in between.
+    for (const float d : {60.f, 1000.f, 1490.f, 1510.f, 4000.f, 5990.f, 6010.f, 15000.f, 30000.f, 90000.f, 800.f}) {
+        ball.at = away_at(d), ball.radius = 40;
+        const auto dark = lights.sum(w, who, at, settings, false);
+        CHECK(away(dark, open) > .1f);
+        CHECK(away(play(90), dark) < 1e-5f);
+        // While it stays there, one piece is enough for an answer.
+        ball.asked.clear();
+        (void)play(90);
+        CHECK(ball.asked.size() <= 2);
+        ball.radius = 0;
+        CHECK(away(play(90), open) < 1e-5f);
+    }
+    // Out of the picture for ten seconds, back at the same place: his light is there without a whole sum in one tick.
+    const auto late = lights.counts.late;
+    t += 10;
+    ball.asked.clear();
+    CHECK(away(play(1), open) < 1e-5f);
+    CHECK(ball.asked.size() <= 1);
+    CHECK_EQ(lights.counts.late, late);
+    // Back at another place: he is as new, and has the light of there at once.
+    t += 10;
+    ball.at = away_at(500), ball.radius = 40;
+    lights.tick(w, t);
+    const Vec3 there{at.x + 900, at.y, at.z};
+    const auto got = lights.sample(w, who, mesh, there, t).direct;
+    CHECK_EQ(lights.counts.late, late + 1);
+    CHECK(away(got, lights.sum(w, who, there, settings, false)) < 1e-5f);
+}

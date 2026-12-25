@@ -3,7 +3,7 @@ title: Light people with the lamps of the levels around them
 kind: rule
 scope: engine
 status: proposed
-commits: [65028481, 5c9aa2b7, 0bbae5d6]
+commits: [65028481, 5c9aa2b7, 0bbae5d6, c17fbdd3, a5d07aff, 31bd026f5, 07b6e29ae]
 files: [src/core/character_light.h, src/core/character_light.cpp, src/core/level_collision.cpp, src/vita/npc_light.cpp, src/vita/me_sp01_vita.cpp, src/vita/me_characters.cpp, src/vita/render.cpp, shaders/tex_char_v.cg, tests/unit/test_character_light.cpp]
 games: [Mirror's Edge]
 ---
@@ -35,13 +35,19 @@ and its slope along the lamp to `lamp`. With `floor` -1 the same program shows t
 
 A ray outdoors is long and dear. So:
 
-- one ray in a tick for the lamps that stand, over everybody, and one for those that ride. A sum may take some ticks, and
-  who waits longest goes first
+- one piece of a ray in a tick for the lamps that stand, over everybody, and one for those that ride. The pieces of a ray
+  end at 1,500, 6,000 and 24,000 units and at the lamp. What was in the way last is asked first. A sum may take some
+  ticks, and who waits longest goes first
+- lamps that ride are in a list of their own, because only they are asked in every tick
+- a thing that leaves the picture keeps its light for 60 s, so it needs no whole sum in one tick when it comes back
 - somebody who has moved less than 10 units keeps his answers for 2 s
 - the collision world remembers what was in the way last for each lamp of each person, in a table of its own
 - people outside of the picture are summed too, so that their light is ready when they come in
 
-`rooftop_light.flag` on the console and `ME_ROOFTOP_LIGHT` on the host give everybody the constant light again.
+It is OFF. `level_light.flag` on the console and `ME_LEVEL_LIGHT` on the host switch it on. The first comparison with a
+picture of the PC (guard in the last room of chapter 1, camera known) shows guards darker than on the PC: white glove 202
+208 217 there, 87 96 105 with the lamps alone, 131 134 142 with the constant light. The materials of the guards and of the
+arms and legs of the player add a light of their own, which is not written yet, and which explains only a part of it.
 
 ## Why it is safe
 The light reads the game and writes nothing into it. It has no part in the random numbers of the game.
@@ -51,6 +57,8 @@ The light reads the game and writes nothing into it. It has no part in the rando
 - `character_light_of_today_is_the_same_in_the_new_program`: the constant light, 2,000 random sides of a body.
 - `character_light_follows_the_lamps_of_a_level`: each lamp of three real levels is switched, faded, coloured, widened and
   moved, and the sum follows.
+- `character_light_asks_a_long_ray_in_pieces`: something in the way of the sun at eleven distances is found, the free
+  pieces lie end to end, and one piece in a tick is the most.
 - `character_light_spreads_its_rays_over_the_ticks`: at most two rays in a tick, and the same light in the end as the sum
   at once.
 

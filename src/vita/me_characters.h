@@ -13,7 +13,8 @@ namespace amr {
 class World;
 namespace vita {
 
-// Give everybody the light of a sunny roof, as before. rooftop_light.flag on the console, ME_ROOFTOP_LIGHT on the host.
+// Everybody has the light of a sunny roof, as before. level_light.flag on the console and ME_LEVEL_LIGHT on the host give the
+// light of the levels: off until the second light of the materials is there too, because guards are too dark without it.
 extern bool rooftop_light;
 // The light of her arms and of her legs. The PC has a light environment for each, which differ in the bounce only.
 struct PlayerShade { bool lit = false; CharacterShade arms, legs; };

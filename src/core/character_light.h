@@ -88,10 +88,12 @@ public:
 
     const std::vector<Light>& lights() const { return lights_; }
     size_t riding() const { return riding_.size(); }
-    struct Counts { uint64_t sums = 0, rays = 0, near = 0, late = 0; } counts;
+    struct Counts { uint64_t sums = 0, rays = 0, near = 0, late = 0; } counts;  // rays: pieces of them
 
 private:
-    struct Answer { const Object* lamp; Vec3 at; double when; bool dark; };  // of a shadow ray
+    // Of a shadow ray. A long ray is asked in pieces, one in a tick: `done` pieces are free so far. The piece that was
+    // blocked last comes first.
+    struct Answer { const Object* lamp; Vec3 at; double when; bool dark; uint8_t done = 0, wall = 0; };
     struct State {
         const Object* key = nullptr;
         Settings settings;

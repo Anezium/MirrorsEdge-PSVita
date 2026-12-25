@@ -45,7 +45,7 @@ constexpr int kVertexStride = 24;       // SceneVertex, and the UI vertex copy
 static_assert(offsetof(AliceDrawVertex, nx) == 16 && offsetof(AliceDrawVertex, ny) == 17 &&
               offsetof(AliceDrawVertex, nz) == 18 && sizeof(AliceDrawVertex) == kVertexStride);
 
-// The light of everybody whom no light of the levels reaches: Faith's own arms, and all with rooftop_light.flag.
+// The light of everybody whom no light of the levels reaches: Faith's own arms, and all without level_light.flag.
 // One constant RGB term and one shared first-order direction. Fold the warm sun's mean into the cool sky/roof hemisphere
 // average, and combine the oblique sun with the upward sky gradient.
 constexpr CharacterLight kRooftopLight{
