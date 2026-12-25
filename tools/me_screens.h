@@ -77,7 +77,7 @@ private:
 // time 0. Empty when it does not come back within 30 s, or has more than `most`.
 template<class Load>
 std::vector<MaterialState> timed_states(Object* obj, MaterialBlend blend, const graph::Program& at_zero,
-                                        const graph::Settings& from, Load load, size_t most = 8) {
+                                        const graph::Settings& from, Load load, size_t most = 24) {
     // At each moment the graph reads only the picture that it chooses.
     std::map<Object*, ads::Plane> known;
     const auto compile = [&](float time) {
@@ -105,6 +105,12 @@ std::vector<MaterialState> timed_states(Object* obj, MaterialBlend blend, const 
         }
         return out;
     };
+    // One picture passes into the next in a part of a second: a few steps of it are pictures too.
+    const auto same = [](const Seen& a, const Seen& b) {
+        if (a.size() != b.size()) return false;
+        for (size_t i = 0; i < a.size(); ++i) if (std::abs(a[i] - b[i]) > .004f) return false;
+        return true;
+    };
     constexpr float step = .25f, off = step / 2;  // the middle of a step: a picture never changes there
     constexpr int longest = 120;
     std::vector<Seen> seen;
@@ -115,16 +121,16 @@ std::vector<MaterialState> timed_states(Object* obj, MaterialBlend blend, const 
     int turn = 0;
     for (int n = 1; n <= longest && !turn; ++n) {
         turn = n;
-        for (int i = 0; i + n < int(seen.size()); ++i) if (seen[i] != seen[i + n]) { turn = 0; break; }
+        for (int i = 0; i + n < int(seen.size()); ++i) if (!same(seen[i], seen[i + n])) { turn = 0; break; }
     }
     std::vector<MaterialState> out;
     if (turn < 2) return out;
     for (int i = 0; i < turn; ++i) {
-        if (seen[i] == (i ? seen[i - 1] : look(at_zero))) continue;
+        if (same(seen[i], i ? seen[i - 1] : look(at_zero))) continue;
         float before = i ? off + step * (i - 1) : 0, after = off + step * i;
         for (int k = 0; k < 12 && i; ++k) {
             const float middle = (before + after) / 2;
-            (look(compile(middle)) == seen[i] ? after : before) = middle;
+            (same(look(compile(middle)), seen[i]) ? after : before) = middle;
         }
         MaterialState state;
         state.look.from = i ? std::round(after * 100) / 100 : 0;
