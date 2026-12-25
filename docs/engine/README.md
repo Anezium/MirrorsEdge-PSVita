@@ -201,7 +201,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 388)
+## Behaviour of the original engine (`rule`, 389)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -275,6 +275,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Distant sounds lose their high tones](rule-distant-sounds-lose-high-tones.md) | engine | host-proven | Steps, shots, sirens and trains far away were as clear as near ones, only not as loud. |
 | [Do not trust the stored skip length when a script calls on None](rule-bytecode-none-context.md) | engine | host-proven | After `None.Something`, the interpreter continued in the middle of another instruction. |
 | [Does a standing box touch anything: the point check, and the search for a free place](rule-still-box-point-check.md) | engine | host-proven | A place beside a wall was free for us and taken on the PC, or the other way round. |
+| [Draw a second view of the scene into a picture of its own](rule-second-view-of-the-scene.md) | engine | host-proven | UE3 draws scenes into textures: mirrors, portals, screens, and the small pictures that light a character. |
 | [Each component works on its own copy of the animation tree](rule-animtree-copy-per-component.md) | engine | host-proven | In Jacknife the unload of `Stormdrain_All-std_Slc_Spt` was refused after the player had used the first valve: "unsafe metadata reference". |
 | [Each turn of a sound loop draws its wave and its wait again](rule-sound-loops-draw-again.md) | engine | host-proven | A sound with a loop that Kismet starts repeated its first wave without an end and without a silence: the squeak of the train wheels, the sirens, the metal gates, some winds. |
 | [Events of the interface run their operations at the next step of time, as on the PC](rule-interface-sequences.md) | engine | host-proven | What hangs on a click ran inside the click. |
