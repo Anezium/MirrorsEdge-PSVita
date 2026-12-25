@@ -43,6 +43,8 @@ MeMenuOrder me_menu_order(const std::string& command);
 // The packages that hold the skin, the fonts and the scenes, to link with the ones of a level. A level has its own scenes,
 // as TdGame has the ones of the options.
 std::vector<std::string> me_menu_packages(bool title);
+// The sounds of the buttons. A card without them has silent menus.
+constexpr const char* kMeMenuSounds = "A_HUD";
 // Free bytes for the scenes of a pause, given by the program that has a limit.
 extern size_t (*me_menu_room)();
 // One of them, while they are in use: its pictures and fonts are read when a scene shows them, so its file stays open.

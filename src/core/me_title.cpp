@@ -42,6 +42,7 @@ MeTitle::MeTitle(const std::string& data, const std::vector<std::string>& folder
         std::unique_ptr<Package> package;
         for (const auto& folder : folders)
             if ((package = Package::load_file(folder + "/" + name + ".upk", Package::Mode::kStream, &why))) break;
+        if (!package && name == kMeMenuSounds) continue;
         if (!package || !package->summary().is_me()) throw std::runtime_error(name + ": expected v536/43 " + why);
         lk.add_package(std::move(package));
     }

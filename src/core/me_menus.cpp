@@ -79,8 +79,7 @@ MeMenuOrder me_menu_order(const std::string& command) {
 }
 
 std::vector<std::string> me_menu_packages(bool title) {
-    // A_HUD holds the sounds of the buttons, which the skin names.
-    std::vector<std::string> names = {"EngineFonts", "DefaultUISkin", "UI_Fonts_Final", "A_HUD", "UI_Skins", "TdUIResources"};
+    std::vector<std::string> names = {"EngineFonts", "DefaultUISkin", "UI_Fonts_Final", kMeMenuSounds, "UI_Skins", "TdUIResources"};
     // Every map of the story holds a copy of its pause, and TdGame one of all the options, as the PC program loads them.
     if (title) names.insert(names.end(), {"TdUI", "TdUI_FrontEnd", "TdUI_InGame", "TdUI_InGame_Tutorial", "TdUI_Options"});
     names.insert(names.end(), {"UI_Fonts_PS3", "UI_Menus"});
@@ -104,6 +103,7 @@ void add_me_menu_packages(Linker& linker, const std::string& data) {
         std::string why;
         for (const auto& folder : folders)
             if ((package = Package::load_file(folder + "/" + name + ".upk", Package::Mode::kStream, &why))) break;
+        if (!package && name == kMeMenuSounds) continue;
         if (!package || !package->summary().is_me()) throw std::runtime_error("menus: " + name + ": expected v536/43 " + why);
         linker.add_package(std::move(package));
     }
