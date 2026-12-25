@@ -17,6 +17,7 @@
 #include "vita/added_light.h"
 #include "vita/fall_picture.h"
 #include "vita/flare_picture.h"
+#include "vita/mirror_file.h"
 #include "vita/hit_picture.h"
 #endif
 
@@ -1045,6 +1046,23 @@ private:
     void release_flares();
     void prepare_flares(const Camera& camera, double seconds);
     void draw_flares(const float wvp[16]);
+    // The real reflections (render_reflections.cpp). Empty when their key is off or the chapter has no levels.mirror.
+    struct Reflections {
+        MirrorFile file;
+        MemBlock pictures, frames;
+        std::vector<SceGxmTexture> skies;
+        std::vector<const MirrorLook*> materials;  // of the scene on the screen
+        Program vertex, fragment;
+        SceGxmVertexProgram* vs[2]{};  // 1: vertex light
+        SceGxmFragmentProgram* fs[2]{};  // 1: glass
+        const SceGxmProgramParameter *wvp = nullptr, *eye = nullptr, *values[7]{};
+        unsigned unit[3]{};
+    } mirrors_;
+    bool create_mirrors(const std::string& path, const std::vector<Sha256Digest>& sources, LogFn log);
+    void release_mirrors();
+    void place_mirrors();
+    bool bind_mirror(const MirrorLook& look, const SceneDraw& draw, bool glass, bool vertex_light, const float wvp[16], const Camera& camera,
+                     const float tint[4], const float light[4], float emission, const SceGxmTexture* picture, const SceGxmTexture* light_map);
     struct EmptyScene {  // 16 by 16 without a triangle: what the timing itself costs
         bool wanted = false;
         SceGxmRenderTarget* target = nullptr;
