@@ -7044,3 +7044,97 @@ static void stand_for(const char* chapter, const char* save, int seconds) {
 }
 TEST(me_campaign_shield_of_a_riot_policeman_is_kept) { stand_for("SP05", "Mall_Ambush", 20); }
 TEST(me_campaign_hidden_figure_of_the_last_scene_is_kept) { stand_for("SP09", "End_game", 20); }
+
+// Fire the original input with the authored target link intact. A handler trace alone misses a broken timer or reload.
+TEST(me_campaign_player_fail_returns_to_the_live_checkpoint) {
+    const char *data = std::getenv("ME_CAMPAIGN_DATA_ROOT"), *stage = std::getenv("ME_STORY_STAGE"), *table = std::getenv("ME_STORY_TABLE");
+    if (!data || !stage || !table) {
+        amrtest::skip("requires ME_CAMPAIGN_DATA_ROOT, ME_STORY_STAGE and ME_STORY_TABLE");
+        return;
+    }
+    const std::filesystem::path root(stage);
+    std::ifstream input(table);
+    campaign::add_chapters(input);
+    struct Row { const char *chapter, *save, *level; int first, count; };
+    const Row rows[] = {
+        {"SP02", "Container", "Stormdrain_Std_Spt", 5005, 1},
+        {"SP02", "Waterfall", "Stormdrain_StdE_Spt", 4143, 1},
+        {"SP02", "Sluice_Out_RoofUp", "Stormdrain_Roof_spt", 5139, 1},
+        {"SP04", "Platform_fight", "Subway_Plat_Spt", 6893, 2},
+        {"SP04", "Subway_Tunnels", "Subway_Tunnel_Spt", 4967, 2},
+        {"SP04", "Train_Ride", "Subway_Train_Spt", 6508, 1},
+        {"SP05", "Sluice_Hw", "Mall_HW_Spt", 7928, 2},
+        {"SP06", "Pursuit_chase", "Factory_Pursu_Spt", 8159, 2},
+        {"SP07", "Celeste_Chase", "Boat_Chase_Spt", 3154, 1},
+        {"SP08", "Sniper", "Convoy_Chase_Spt", 8212, 1},
+        {"SP09", "Elevator_shaft", "Scraper_Shaft_Spt", 1836, 3},
+        {"SP09", "End_game", "Scraper_Heli_Spt", 6671, 2},
+    };
+    int tested = 0;
+    for (const auto& row : rows) {
+        auto* spec = campaign::chapter_for_id(row.chapter);
+        auto* cp = spec ? spec->checkpoint(row.save) : nullptr;
+        if (!cp) throw std::runtime_error(row.save);
+        sp01::Levels providers;
+        for (size_t i = 0; i < spec->provider_count(); ++i) {
+            const auto dir = root / NameTable::lower(row.chapter) / spec->provider_dir(i);
+            providers.push_back(std::filesystem::exists(dir / "collision") ? dir.string() : "");
+        }
+        if (providers.at(cp->zone).empty()) {
+            amrtest::skip("needs %s zone %d", row.chapter, int(cp->zone));
+            return;
+        }
+        const auto& levels = spec->zones.at(cp->zone);
+        MeRuntime rt;
+        sp01::boot(rt, data, (root / "plain").string(), levels, "INT");
+        sp01::Session game(rt);
+        game.prepare(levels, root.string(), providers);
+        auto& w = game.scene.world;
+        std::string why = game.start().error;
+        if (!why.empty() || !game.resume_checkpoint(row.save, why)) throw std::runtime_error(why);
+        const auto pawn = [&] { return w.get_object(w.local_player()->controller(), "Pawn"); };
+        const auto alive = [&] {
+            auto* p = pawn();
+            return p && w.is_live(p) && apt::property(p, "Health").as<int32_t>(PropKind::Int) > 0;
+        };
+        PadSample idle{};
+        idle.dt = 1.f / 30;
+        const auto tick = [&] { if (!game.tick(idle)) throw std::runtime_error(row.level); };
+        for (int i = 0; i < 10; ++i) tick();
+        for (int index = row.first; index < row.first + row.count; ++index) {
+            Object* op = nullptr;
+            for (auto* o : w.linker().objects())
+                if (o && o->package && o->package->name() == row.level && o->export_index + 1 == index &&
+                    apt::is_a(o, "SeqAct_TdPlayerFail")) op = o;
+            if (!op) throw std::runtime_error(std::string(row.level) + " missing action " + std::to_string(index));
+            const auto save = game.active_checkpoint();
+            CHECK(alive());
+            auto& k = *w.kismet();
+            k.set_trace(true);
+            const auto from = k.trace_lines().size();
+            CHECK(k.activate_input(op, 0));
+            int handlers = 0;
+            for (size_t i = from; i < k.trace_lines().size(); ++i)
+                handlers += k.trace_lines()[i].second.find(" handler OnTdPlayerFail ") != std::string::npos;
+            k.set_trace(false);
+            CHECK_EQ(handlers, 1);
+            int death = -1, restart = -1;
+            for (int frame = 1; frame <= 180; ++frame) {
+                tick();
+                if (death < 0 && !alive()) death = frame;
+                if (death >= 0 && alive()) { restart = frame; break; }
+            }
+            std::printf("    %s %d handler %d death %d restart %d %s -> %s\n", row.level, index, handlers,
+                        death, restart, save.c_str(), game.active_checkpoint().c_str());
+            // OnTdPlayerFail sets a 0.2 s timer. At 30 Hz it first expires on tick 7.
+            CHECK_EQ(death, 7);
+            CHECK_EQ(restart, 11);
+            CHECK(!save.empty() && game.active_checkpoint() == save);
+            for (int i = 0; i < 10; ++i) tick();
+            CHECK(alive());
+            CHECK(w.event_errors().empty());
+            ++tested;
+        }
+    }
+    CHECK_EQ(tested, 19);
+}
