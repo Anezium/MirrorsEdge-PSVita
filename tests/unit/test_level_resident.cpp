@@ -585,6 +585,7 @@ TEST(level_resident_draws_and_textures_at_every_checkpoint) {
     std::mt19937 rng(5731);
     auto checkpoints = spec.checkpoints;
     std::shuffle(checkpoints.begin(), checkpoints.end(), rng);
+    size_t looks = 0, worn = 0;
     for (const auto& cp : checkpoints) {
         auto zone = spec.zones[cp.zone];
         std::shuffle(zone.begin(), zone.end(), rng);
@@ -662,10 +663,18 @@ TEST(level_resident_draws_and_textures_at_every_checkpoint) {
                 const auto& a = ref.materials[i];
                 const auto& b = scene.materials.at(c.material+i);
                 std::string name = a.name;
+                // A look ends with "@<slot>:<values>", and its slot moves with the level. The other names keep every letter: a
+                // material that Kismet puts on ends with "@<level>|<component>|<section>|<asked>".
                 if (const auto at = name.rfind('@'); at != std::string::npos) {
-                    const auto end = name.find(':', at);
-                    const int slot = std::stoi(name.substr(at + 1, end - at - 1)) + c.material;
-                    name.replace(at + 1, end - at - 1, std::to_string(slot));
+                    const auto end = name.find_first_not_of("0123456789", at + 1);
+                    if (end != std::string::npos && end > at + 1 && name[end] == ':') {
+                        const int slot = std::stoi(name.substr(at + 1, end - at - 1)) + c.material;
+                        name.replace(at + 1, end - at - 1, std::to_string(slot));
+                        ++looks;
+                    } else {
+                        CHECK_EQ(std::count(name.begin() + at, name.end(), '|'), 3);
+                        ++worn;
+                    }
                 }
                 CHECK(a.flags == b.flags && name == b.name && a.runner_actor == b.runner_actor);
                 CHECK(!std::memcmp(a.loi_color, b.loi_color, sizeof a.loi_color));
@@ -688,6 +697,7 @@ TEST(level_resident_draws_and_textures_at_every_checkpoint) {
         }
         for (unsigned i = 0; i < PoolCount; ++i) CHECK(!pools.used(i));
     }
+    std::printf("    %zu names of looks moved, %zu names of worn materials kept\n", looks, worn);
 }
 
 TEST(level_resident_short_read_never_publishes) {

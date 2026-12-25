@@ -1304,24 +1304,34 @@ TEST(me_material_graph_fresnel_of_power_zero_is_one) {
 }
 
 // The far facades are grey paint under a reflection of the sky: (red + green) / 2 of their picture, plus blue x the sky. So
-// all their colour is the hue of the sky, times the strength of the material. `tint` is how far the mean code of blue
-// and of green is above red in the image, before BC1.
-struct Facade { const char* name; double strength, tint[2]; };
+// all their colour is the hue of the sky, times the strength of the material. The sky is the cube of the map, Escape_p has
+// CM_SP01B (PC 0x00ecd751, 0x00e9fd24, 0x00f7ba29): a little blue, and its green is below its red. `tint` is how far the mean
+// code of blue and of green is above red in the image before BC1, `stored` the same after it: BC1 alone takes .7 of green from
+// a plain grey picture (M_BDR01_01 has no reflection).
+struct Facade { const char* name; double strength, tint[2], stored[2]; };
 constexpr Facade facades[]={
-    {"B_BD_Commercial.BD_Commercial_02.M_BD_16_03",1,{.12,.03}},
-    {"B_BD_Commercial.BD_Commercial_02.M_BD_16_04",1,{1.72,.38}},
-    {"B_BD_Residential.BD_Residential_01.M_BDR01_01",0,{0,0}},     // its switch turns the reflection off
-    {"B_BD_Residential.BD_Residential_01.M_BDR01_03",.8,{1.49,.32}},
+    {"B_BD_Commercial.BD_Commercial_02.M_BD_16_03",1,{.02,-.01},{0,.09}},
+    {"B_BD_Commercial.BD_Commercial_02.M_BD_16_04",1,{.29,-.12},{.24,-.31}},
+    {"B_BD_Residential.BD_Residential_01.M_BDR01_01",0,{0,0},{0,-.75}},     // its switch turns the reflection off
+    {"B_BD_Residential.BD_Residential_01.M_BDR01_02",.8,{1.64,-.66},{2.26,-.41}},
+    {"B_BD_Residential.BD_Residential_01.M_BDR01_03",.8,{.25,-.10},{.25,-1.18}},
+    {"B_C_06.M_C_06_02",-1,{2.52,-.15},{2.58,-.16}},                           // its graph is another one: only the tint is compared
 };
 
 TEST(me_material_graph_facades_are_grey_paint_under_the_sky) {
     const auto *dir=std::getenv("ME_MATERIAL_PLAIN"), *data=std::getenv("ME_SP01_DATA");
     if (!dir || !data) { amrtest::skip("needs ME_MATERIAL_PLAIN and ME_SP01_DATA"); return; }
     Linker lk;
-    load(lk,dir,{"Escape_Intro_Bac"});
+    load(lk,dir,{"Escape_Intro_Bac","Escape_p"});
     TextureCacheSet owners("",TexturePlatform::GogPC);
     for (auto& file : fs::recursive_directory_iterator(fs::path(data)/"game/TdGame/CookedPC"))
         if (NameTable::lower(file.path().extension().string())==".upk") owners.add_pc_owner(file.path().stem().string(),file.path().string());
+    Object* cube=nullptr;
+    for (auto* o : lk.objects())
+        if (o && o->package && o->package->name()=="Escape_p" && o->cls && o->cls->path()=="Engine.WorldInfo")
+            cube=apt::property(o,"CubeMapOverride").object();
+    CHECK(cube && cube->path()=="M_GenericCubemaps.SP01b.CM_SP01B");
+    if (!cube) return;
     const auto picture=[&](Object* obj) {
         TextureData t;
         std::string err;
@@ -1336,6 +1346,7 @@ TEST(me_material_graph_facades_are_grey_paint_under_the_sky) {
         ++seen;
         Settings settings;
         settings.load=picture;
+        settings.sky=cube;
         const auto p=Compiler(o,settings).compile(resolve_material(lk,o).blend);
         std::vector<float> light;
         const auto out=bake(p,picture,128,nullptr,0,0,scalar(1),false,true,0,.5f,&light,Headroom::Linear);
@@ -1344,11 +1355,8 @@ TEST(me_material_graph_facades_are_grey_paint_under_the_sky) {
         const auto drawn=std::find_if(p.textures.begin(),p.textures.end(),[](Object* t) { return t->path().find("_D")!=std::string::npos; });
         if (drawn==p.textures.end()) { CHECK(false); continue; }
         const ads::Plane paint(picture(*drawn));
-        Object* cube=nullptr;
-        for (auto* t : lk.objects()) if (t && t->path()=="M_GenericCubemaps.Outdoors.CM_GenericOutdoors") cube=t;
-        if (!cube) { CHECK(false); continue; }
         const auto sky=mean_reflection(cube,settings.load);
-        CHECK(sky[2]>sky[1] && sky[1]>sky[0]);
+        CHECK(sky[2]>sky[0] && sky[0]>sky[1]);
         double blue=0, over[2]{}, code[2]{};
         const size_t n=light.size()/3, side=128;
         for (size_t i=0;i<side*side;++i) blue+=paint.sample((i%side+.5f)/side,(i/side+.5f)/side,2)/(side*side);
@@ -1357,10 +1365,16 @@ TEST(me_material_graph_facades_are_grey_paint_under_the_sky) {
             over[k]+=(light[i*3+2-k]-light[i*3])/n;
             code[k]+=(shown(2-k)-shown(0))/n;
         }
-        std::printf("%s blue of the picture %.4f, light over red %.5f %.5f, codes %.2f %.2f\n",f->name,blue,over[0],over[1],code[0],code[1]);
+        std::vector<uint8_t> rgba;
+        std::string why;
+        double kept[2]{};
+        CHECK(!out.image.mips.empty() && decode_texture_mip(out.image.mips.at(0),out.image.format,&rgba,&why));
+        for (size_t j=0;j<rgba.size();j+=4) for (int k=0;k<2;++k) kept[k]+=(double(rgba[j+2-k])-rgba[j])*4/rgba.size();
+        std::printf("%s blue of the picture %.4f, light over red %.5f %.5f, codes %.2f %.2f, in BC1 %.2f %.2f\n",f->name,blue,over[0],over[1],code[0],code[1],kept[0],kept[1]);
         for (int k=0;k<2;++k) {
-            CHECK_NEAR(over[k],f->strength*blue*(sky[2-k]-sky[0]),2e-4);
+            if (f->strength>=0) CHECK_NEAR(over[k],f->strength*blue*(sky[2-k]-sky[0]),2e-4);
             CHECK_NEAR(code[k],f->tint[k],.1);
+            CHECK_NEAR(kept[k],f->stored[k],.1);
         }
     }
     CHECK_EQ(seen,std::size(facades));
@@ -1434,11 +1448,13 @@ TEST(me_material_graph_flight_readback_and_budget) {
                 auto rgba=pixels(TextureFormat::DXT1);
                 double mean[3]{};
                 for (size_t i=0;i<rgba.size();++i) if (i%4<3) mean[i%4]+=rgba[i]*4./rgba.size();
-                // The paint is grey. Two facades reflect enough of the sky to turn blue, the others hardly do.
+                // The paint is grey, and the sky of this map hardly colours it.
                 const double blue=mean[2]-mean[0], green=mean[1]-mean[0];
                 const auto* f=std::find_if(std::begin(facades),std::end(facades),[&](const Facade& x) { return m.name==x.name; });
-                if (f==std::end(facades)) CHECK(blue>8 && blue<16 && green>0 && green<blue);
-                else CHECK(std::abs(blue-f->tint[0])<1 && std::abs(green-f->tint[1])<1);
+                CHECK(f!=std::end(facades));
+                if (f==std::end(facades)) continue;
+                std::printf("%s %s blue %.2f of %.2f, green %.2f of %.2f\n",zone,f->name,blue,f->stored[0],green,f->stored[1]);
+                CHECK(std::abs(blue-f->stored[0])<.3 && std::abs(green-f->stored[1])<.3);
                 seen.insert("facade");
             }
         }
