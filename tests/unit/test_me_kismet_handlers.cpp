@@ -179,14 +179,20 @@ TEST(me_kismet_actions_on_the_player_run_their_handler) {
         std::printf("    %s on %s: %zu\n", row.type, row.receiver->cls->path().c_str(), n);
         CHECK_EQ(n, size_t(1));
     }
-    // The locks of the input are counters, so the number of runs shows. With a HUD the handler once ran twice.
+    // The locks of the input are counters, so the number of runs shows. With a HUD, and the player on the link as in
+    // the maps, the handler once ran twice.
     const auto input = [&](const char* type) {
         auto* op = w.new_subobject(w.linker().find_class(type), sequence);
         w.set_object(op, "ParentSequence", sequence);
         if (w.prop_of(op, "bSetCinematicMode")) w.set_bool(op, "bSetCinematicMode", false);
-        auto& targets = *reinterpret_cast<ScriptArray*>(op->props + w.prop_of(op, "Targets")->offset);
-        array_resize(targets, 1, sizeof(Object*));
-        std::memcpy(targets.data, &pawn, sizeof pawn);
+        auto* her = w.new_subobject(w.linker().find_class("Engine.SeqVar_Object"), sequence);
+        w.set_object(her, "ObjValue", w.get_object(w.local_player()->controller(), "Pawn"));
+        auto link = apt::property(op, "VariableLinks").element(0).field("LinkedVariables");
+        CHECK(link.data != nullptr);
+        if (!link.data) return;
+        auto& vars = *reinterpret_cast<ScriptArray*>(const_cast<uint8_t*>(static_cast<const uint8_t*>(link.data)));
+        array_resize(vars, 1, sizeof(Object*));
+        std::memcpy(vars.data, &her, sizeof her);
         CHECK(kismet.activate_input(op, 0));
     };
     w.set_bool(pc, "bCinematicMode", false);
@@ -201,19 +207,26 @@ TEST(me_kismet_actions_on_the_player_run_their_handler) {
         CHECK_EQ(buttons, s.buttons);
         CHECK_EQ(move, s.move);
     }
-    // An end that lets go once: the panel of a level that loads. After one Disable she is free, as on the PC.
-    const auto locks = [&](const char* when, int want) {
+    // The panel of a level that loads opens and closes while a script holds her: she stays held once.
+    const auto locks = [&](const char* when, int buttons, int move) {
         auto* now = w.local_player()->controller();
         std::printf("    %s: buttons %d move %d\n", when, w.get_byte(now, "bIgnoreButtonInput"), w.get_byte(now, "bIgnoreMoveInput"));
-        CHECK_EQ(int(w.get_byte(now, "bIgnoreButtonInput")), want);
-        CHECK_EQ(int(w.get_byte(now, "bIgnoreMoveInput")), want);
+        CHECK_EQ(int(w.get_byte(now, "bIgnoreButtonInput")), buttons);
+        CHECK_EQ(int(w.get_byte(now, "bIgnoreMoveInput")), move);
+    };
+    const auto panel = [&](bool open) {
+        CHECK(w.event_parms(w.get_object(pc, "myHUD"), "NotifyDiskAccess", [&](Function* fn, uint8_t* parms) {
+            auto* access = fn->find_prop(names().make("IsAccessing"));
+            bool_set(access, parms + access->offset, open);
+            parms[fn->find_prop(names().make("AccessType"))->offset] = 10;
+        }));
     };
     input("TdGame.SeqAct_TdDisablePlayerInput");
-    locks("one Disable", 1);
-    CHECK(w.event_parms(w.get_object(pc, "myHUD"), "NotifyDiskAccess", [](Function* fn, uint8_t* parms) {
-        parms[fn->find_prop(names().make("AccessType"))->offset] = 10;  // IsAccessing stays false
-    }));
-    locks("the panel of the load closes", 0);
+    locks("one Disable", 1, 1);
+    panel(true);
+    locks("the panel of a load opens", 2, 2);
+    panel(false);
+    locks("the panel closes", 1, 1);
     // A checkpoint that is reached by a dead player does not count (TdCheckpoint.ShouldDoCheckpoint).
     Object* reach = nullptr;
     for (auto* o : w.linker().objects()) {
@@ -228,18 +241,26 @@ TEST(me_kismet_actions_on_the_player_run_their_handler) {
     CHECK(kismet.activate_input(reach, 0));
     std::printf("    checkpoint before %s, dead %s", before.c_str(), session.story().active_checkpoint().c_str());
     CHECK(session.story().active_checkpoint() == before);
-    // The restart after the death frees her, whatever a script had locked, and then the same trigger counts.
-    health(100);
-    input("TdGame.SeqAct_TdDisablePlayerInput");
-    CHECK(session.story().reload_last_checkpoint());
+    // A restart forgets what a script had locked: the opening of the checkpoint holds her as after any restart. Then the
+    // same trigger counts.
+    std::printf("\n");
     PadSample pad;
     pad.dt = 1.f / 30;
-    for (int i = 0; i < 30; ++i) CHECK(session.story().tick(pad));
-    CHECK(session.story().active_checkpoint() == before);
-    std::printf("\n");
-    locks("restart", 0);
+    const auto restart = [&] {
+        CHECK(session.story().reload_last_checkpoint());
+        for (int i = 0; i < 30; ++i) CHECK(session.story().tick(pad));
+        CHECK(session.story().active_checkpoint() == before);
+    };
+    health(100);
+    restart();
+    auto* now = w.local_player()->controller();
+    const int buttons = w.get_byte(now, "bIgnoreButtonInput"), move = w.get_byte(now, "bIgnoreMoveInput");
+    input("TdGame.SeqAct_TdDisablePlayerInput");
+    locks("one more Disable", buttons + 1, move + 1);
+    restart();
+    locks("restart", buttons, move);
     CHECK(kismet.activate_input(reach, 0));
-    std::printf(", alive %s\n", session.story().active_checkpoint().c_str());
+    std::printf("    alive %s\n", session.story().active_checkpoint().c_str());
     CHECK(session.story().active_checkpoint() == "Avenue");
     for (const auto& e : w.event_errors()) std::printf("    error %s\n", e.first.c_str());
     CHECK(w.event_errors().empty());
