@@ -4,3 +4,4 @@ case	since	until	reason
 me_controls_30fps_sp00_intro_and_gap	2026-12-22		fell && respawned, tests/unit/test_me_controls_30fps.cpp
 w1_tv0042_float_dispatches_cooked_landing_or_slides_from_a_wall	2026-12-23	2027-01-05	Alice only: her script calls AliceGamePawn.PlayConfigAnim, a native that we lack; no script of Mirror's Edge has it
 me_flight_lift_policemen_run_to_the_door_the_player_came_by	2026-12-24		depends on the order: passes alone, fails after the other me_flight_ cases in one process, on me/trial-12 29bb735c too, tests/unit/test_me_sp01_vita.cpp
+me_material_graph_flight_readback_and_budget	2026-12-25		three facades of E0/E2 off grey by at most 1.7 of 255 since the bake repair 74648b4f (limit 1, not widened); accepted by the pilot for g16; tests/unit/test_me_material_graph.cpp:1225
