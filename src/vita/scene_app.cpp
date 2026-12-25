@@ -1016,6 +1016,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                                 renderer.set_npc_dynamic_mesh(i, mesh, keep_light);
                             renderer.set_npc_carry(i, sp01_cast.draw_carry(i));
                             renderer.set_npc_red(i, sp01_cast.draw_red(i));
+                            renderer.set_npc_shade(i, sp01_cast.draw_shade(i));
                             sp01_npc_vis[i] = 1;
                             ++visible_now;
                         } else {
@@ -1034,7 +1035,10 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     snapshot_log("SP00 live pose capture failed");
                     return 1;
                 }
-                for (size_t i = 1; i < cast.visible.size(); ++i) renderer.set_npc_red(i, cast.draw_red(i));
+                for (size_t i = 0; i < cast.visible.size(); ++i) {
+                    if (i) renderer.set_npc_red(i, cast.draw_red(i));
+                    renderer.set_npc_shade(i, cast.draw_shade(i));
+                }
                 if (sp00_visible != cast.visible) {
                     if (sp00_visible[0] != cast.visible[0])
                         snapshot_log("SP00 Celeste visible=%d frame=%d", int(cast.visible[0]), frames + 1);

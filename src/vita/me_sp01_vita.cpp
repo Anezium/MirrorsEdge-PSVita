@@ -1381,6 +1381,7 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
     capture_props(w, camera ? &frustum : nullptr, anchor);
     if (cost) cost->props = lap();
     capture_weapons(w, component);
+    capture_light(w);
     if (cost) cost->weapons = lap();
     return true;
 }
@@ -1439,6 +1440,38 @@ float Sp01VitaCharacters::draw_red(size_t slot) const {
     if (slot < kPlayerWeapon || slot >= kFirstProp) return 0.f;
     const auto* pose = weapons_[slot - kPlayerWeapon].pose;
     return pose ? pose->red : 0.f;
+}
+
+const CharacterShade* Sp01VitaCharacters::draw_shade(size_t slot) const {
+    return slot < shades_.size() && shades_[slot].lit ? &shades_[slot].shade : nullptr;
+}
+
+// A weapon has the light environment of the pawn that holds it. The one in her own hands stays with her arms.
+void Sp01VitaCharacters::capture_light(World& w) {
+    for (auto& s : shades_) s.lit = false;
+    if (rooftop_light || !w.vm().me_state) return;
+    auto& lights = w.vm().me_state->character_lights;
+    const double now = w.time();
+    const auto light = [&](size_t slot, Object* actor, Object* component, const Vec3& at) {
+        shades_[slot] = {true, character_shade(lights.sample(w, actor, at, CharacterLights::settings(w, component), now))};
+    };
+    for (size_t i = 0; i < live_npcs_.size(); ++i) {
+        const auto& row = live_npcs_[i];
+        if (!row.visible) continue;
+        // On a stage the root track can move the body far from its actor.
+        const Vec3 at = row.matinee ? Vec3{row.placement.m[12], row.placement.m[13], row.placement.m[14]}
+                                    : w.get_vec(row.actor, "Location");
+        light(i, row.actor, row.component, at);
+    }
+    for (size_t i = 0; i < weapons_.size(); ++i)
+        if (weapons_[i].pose && weapons_[i].row < live_npcs_.size()) shades_[kPlayerWeapon + i] = shades_[weapons_[i].row];
+    for (size_t i = 0; i < prop_draws_.size(); ++i) {
+        const auto& draw = prop_draws_[i];
+        if (draw.mesh < 0) continue;
+        const auto prop = std::find_if(props_.begin(), props_.end(), [&](const PropActor& p) { return p.component == draw.component; });
+        if (prop != props_.end()) light(kFirstProp + i, prop->actor, prop->component, w.get_vec(prop->actor, "Location"));
+    }
+    lights.forget(now - 1);
 }
 
 int Sp01VitaCharacters::draw_mesh(size_t slot) const {

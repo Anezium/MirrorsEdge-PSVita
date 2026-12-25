@@ -45,10 +45,9 @@ constexpr int kVertexStride = 24;       // SceneVertex, and the UI vertex copy
 static_assert(offsetof(AliceDrawVertex, nx) == 16 && offsetof(AliceDrawVertex, ny) == 17 &&
               offsetof(AliceDrawVertex, nz) == 18 && sizeof(AliceDrawVertex) == kVertexStride);
 
-// tex_char_v supports a constant RGB term and one shared first-order
-// direction. Fold the warm sun's mean into the cool sky/roof hemisphere
+// The light of everybody whom no light of the levels reaches: Faith's own arms, and all with rooftop_light.flag.
+// One constant RGB term and one shared first-order direction. Fold the warm sun's mean into the cool sky/roof hemisphere
 // average, and combine the oblique sun with the upward sky gradient.
-// The shader scales all three channels together, so hue is fixed.
 constexpr CharacterLight kRooftopLight{
     {(.76f + .38f) * .5f + .15f, (.82f + .44f) * .5f + .125f, (.89f + .51f) * .5f + .075f},
     {.48f, -.36f, .80f}, .28f};
@@ -906,13 +905,14 @@ bool Renderer::create_pipelines(LogFn log) {
     char_wvp_param_ = sceGxmProgramFindParameterByName(prog_tex_char_v_.gxm, "wvp");
     char_ambient_param_ = sceGxmProgramFindParameterByName(prog_tex_char_v_.gxm, "uAmbient");
     char_dir_param_ = sceGxmProgramFindParameterByName(prog_tex_char_v_.gxm, "uCharDir");
+    char_lamp_param_ = sceGxmProgramFindParameterByName(prog_tex_char_v_.gxm, "uCharLamp");
     char_tint_param_ = sceGxmProgramFindParameterByName(prog_tex_char_f_.gxm, "uTint");
     char_transfer_param_ = sceGxmProgramFindParameterByName(prog_tex_char_f_.gxm, "uTransfer");
     char_alpha_param_ = sceGxmProgramFindParameterByName(prog_tex_char_f_.gxm, "uAlphaCutoff");
     const SceGxmProgramParameter* char_tex =
         sceGxmProgramFindParameterByName(prog_tex_char_f_.gxm, "tex");
     if (!char_pos || !char_uv || !char_nrm || !char_wvp_param_ || !char_ambient_param_ ||
-        !char_dir_param_ || !char_tint_param_ || !char_transfer_param_ || !char_alpha_param_ ||
+        !char_dir_param_ || !char_lamp_param_ || !char_tint_param_ || !char_transfer_param_ || !char_alpha_param_ ||
         !char_tex) {
         error_ = "character shader parameter missing (rebuild tex_char_v/tex_char_f.gxp)";
         if (log) log(error_.c_str());
@@ -2870,6 +2870,7 @@ bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
     npc_lights_.assign(npc_instance_vertices_.size(), CharacterLight{});
     npc_carry_.assign(npc_instance_vertices_.size(), {});
     npc_red_.assign(npc_instance_vertices_.size(), 0.f);
+    npc_shades_.assign(npc_instance_vertices_.size(), {});
     npc_lights_ready_.assign(npc_instance_vertices_.size(), 0);
     return true;
 }
@@ -2904,6 +2905,12 @@ void Renderer::set_npc_carry(size_t instance, const Mat4* carry) {
 
 void Renderer::set_npc_red(size_t instance, float amount) {
     if (instance < npc_red_.size()) npc_red_[instance] = amount;
+}
+
+void Renderer::set_npc_shade(size_t instance, const CharacterShade* shade) {
+    if (instance >= npc_shades_.size()) return;
+    npc_shades_[instance].first = shade != nullptr;
+    if (shade) npc_shades_[instance].second = *shade;
 }
 
 void Renderer::collect_presents() {
@@ -3103,20 +3110,21 @@ void Renderer::set_fragment_tint(const float c[4], bool masked) {
     if (!active_hsr_) sceGxmSetUniformDataF(buffer, alpha_param_, 0, 1, &cutoff);
 }
 
-void Renderer::set_character_uniforms(const float m[16], const CharacterLight& sampled) {
+void Renderer::set_character_uniforms(const float m[16], const CharacterLight& sampled, const CharacterShade* shade) {
     if (!char_light_) { set_vertex_matrix(m, false); return; }
-    const auto& light = me_post_enabled_ && probes_.empty() ? kRooftopLight : sampled;
     void* buffer = nullptr;
     if (sceGxmReserveVertexDefaultUniformBuffer(context_, &buffer) < 0 || !buffer) return;
+    const VertexShade light = vertex_shade(shade ? *shade
+        : character_shade(me_post_enabled_ && probes_.empty() ? kRooftopLight : sampled));
+    char_scale_ = light.scale;
     sceGxmSetUniformDataF(buffer, char_wvp_param_, 0, 16, m);
-    const float ambient[4] = {light.ambient[0], light.ambient[1], light.ambient[2], 1.0f};
-    sceGxmSetUniformDataF(buffer, char_ambient_param_, 0, 4, ambient);
-    const float direction[4] = {light.direction[0], light.direction[1], light.direction[2],
-                                light.strength};
-    sceGxmSetUniformDataF(buffer, char_dir_param_, 0, 4, direction);
+    sceGxmSetUniformDataF(buffer, char_ambient_param_, 0, 4, light.ambient);
+    sceGxmSetUniformDataF(buffer, char_dir_param_, 0, 4, light.direction);
+    sceGxmSetUniformDataF(buffer, char_lamp_param_, 0, 4, light.lamp);
 }
 
 void Renderer::set_character_fragment(float tint, bool srgb, bool masked) {
+    tint *= char_scale_;
     if (!char_light_) {
         const float c[4] = {tint, tint, tint, 1.0f};
         set_fragment_tint(c, masked); return;
@@ -4746,7 +4754,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                         continue;
                     }
 #endif
-                    set_character_uniforms(view, light);
+                    set_character_uniforms(view, light, npc_shades_[instance].first ? &npc_shades_[instance].second : nullptr);
                     unsigned sampler = char_light_ ? char_texture_unit_ : texture_unit_;
 #ifdef ME_VITA
                     const bool shadow = translucent && section.material == nm.eye_shadow;

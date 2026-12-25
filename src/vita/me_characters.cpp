@@ -73,6 +73,8 @@ void MeCharacters::bind_celeste(World& w) {
     if (runner && w.is_live(runner->component()->outer)) celeste_ = runner->component();
 }
 
+bool rooftop_light = std::getenv("ME_ROOFTOP_LIGHT") != nullptr;
+
 Object* me_weapon_mesh(World& w, const char* bot_template, bool local) {
     return me_weapon_mesh(w, w.linker().find_class(bot_template), local);
 }
@@ -292,6 +294,13 @@ bool MeCharacters::capture(World& w) {
     // Publish a complete pose and transform together, keeping the previous
     // pair available for the skin workers while the draw is hidden.
     first_person_visible_ = false;
+    lit_ = false;
+    const auto light = [&](Object* actor, Object* body, const Vec3& at) {
+        if (rooftop_light) return;
+        lit_ = true;
+        shade_ = character_shade(w.vm().me_state->character_lights.sample(
+            w, actor, at, CharacterLights::settings(w, body), w.time()));
+    };
     if (mesh && tree->live_render_bones(&next_pose_) && next_pose_.size() == upper.bones.size()) {
         const auto* r = mesh->rot_origin;
         Mat4 placement;
@@ -326,6 +335,7 @@ bool MeCharacters::capture(World& w) {
         npc_time_ = float(w.time());
         visible[0] = true;
         if (visible.size() > 1) capture_weapon(w, 1, body, npc_placement_);
+        light(partner, body, w.get_vec(partner, "Location"));
         // MaintainEnemyList only admits recently rendered pawns. A hidden
         // or unposed factory spawn must not become a snatch target.
         w.set_float(partner, "LastRenderTime", npc_time_);
@@ -338,6 +348,8 @@ bool MeCharacters::capture(World& w) {
     const auto& rig = runner.mesh();
     const auto* r = rig.rot_origin;
     if (!animtree_mesh_matrix(w, celeste_, rig.mesh_origin, {r[0],r[1],r[2]}, npc_placement_)) return false;
+    // The body travels between roofs, its actor does not.
+    light(celeste_->outer, celeste_, {npc_placement_.m[12], npc_placement_.m[13], npc_placement_.m[14]});
     // The render owner sees only this completed snapshot. The actor remains
     // at its level transform while the root track travels between roofs.
     const auto* clip = runner.sequence();

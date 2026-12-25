@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "core/character_light.h"
 #include "vita/alice_file.h"
 #include "vita/skin_kernel.h"
 #include "vita/skin_workers.h"
@@ -11,6 +12,9 @@
 namespace amr {
 class World;
 namespace vita {
+
+// Give everybody the light of a sunny roof, as before. rooftop_light.flag on the console, ME_ROOFTOP_LIGHT on the host.
+extern bool rooftop_light;
 
 Object* me_weapon_mesh(World& world, const Class* bot_template, bool local);
 Object* me_weapon_mesh(World& world, const char* bot_template, bool local);
@@ -59,6 +63,8 @@ public:
     size_t skinned_vertices() const { return skinned_vertices_; }
     // How red the weapon of a row of `visible` is.
     float draw_red(size_t row) const { return row && row < visible.size() && visible[row] ? weapons_[row - 1].red : 0.f; }
+    // The light of the levels on the partner and on the weapon that the partner holds; null for the constant.
+    const CharacterShade* draw_shade(size_t row) const { return lit_ && row != 1 && row < 3 ? &shade_ : nullptr; }
     bool skin(AliceDrawVertex* arms, AliceDrawVertex* legs, AliceDrawVertex* npc,
               AliceDrawVertex* held = nullptr, AliceDrawVertex* partner_held = nullptr);
     const std::string& weapon_warning() const { return weapon_warning_; }
@@ -77,6 +83,8 @@ private:
     bool load_weapons(World& world, const std::string& dir);
     void capture_weapon(World& world, size_t index, Object* body, const Mat4& placement);
     size_t skinned_vertices_ = 0;
+    bool lit_ = false;
+    CharacterShade shade_;
     AliceAnim stand_;
     bool first_person_visible_ = false;
     bool npc_component_pose_ = false;

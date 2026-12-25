@@ -298,6 +298,8 @@ public:
     void set_npc_carry(size_t instance, const Mat4* carry);
     // How strong the LOI light of the materials of a row is, 0 to 1. At 0 nothing more is drawn.
     void set_npc_red(size_t instance, float amount);
+    // Null: the constant light of before.
+    void set_npc_shade(size_t instance, const CharacterShade* shade);
     // The people in the street, crowd_render.cpp. Nothing is taken before upload_crowd().
     // When it fails they are not drawn, and the game goes on.
     bool upload_crowd(const MeCrowdDraw& street, const std::string& texture_dir, LogFn log);
@@ -532,7 +534,7 @@ private:
                            float emission = 0.f);
     // Character draws: one vertex uniform block (WVP plus the instance's probe
     // light) and one fragment block (tint, transfer flag, alpha cutoff).
-    void set_character_uniforms(const float m[16], const CharacterLight& light);
+    void set_character_uniforms(const float m[16], const CharacterLight& light, const CharacterShade* shade = nullptr);
     void set_character_fragment(float tint, bool srgb, bool masked);
     // Centre and extent of a skinned stream without touching every vertex.
     bool character_bounds(const AliceDrawVertex* vertices, size_t count, float center[3],
@@ -870,6 +872,7 @@ private:
     const SceGxmProgramParameter* char_wvp_param_ = nullptr;
     const SceGxmProgramParameter* char_ambient_param_ = nullptr;
     const SceGxmProgramParameter* char_dir_param_ = nullptr;
+    const SceGxmProgramParameter* char_lamp_param_ = nullptr;
     const SceGxmProgramParameter* char_tint_param_ = nullptr;
     const SceGxmProgramParameter* char_transfer_param_ = nullptr;
     const SceGxmProgramParameter* char_alpha_param_ = nullptr;
@@ -999,6 +1002,8 @@ private:
     std::vector<uint8_t> npc_instance_visible_;
     std::vector<std::pair<bool, Mat4>> npc_carry_;
     std::vector<float> npc_red_;
+    std::vector<std::pair<bool, CharacterShade>> npc_shades_;
+    float char_scale_ = 1;  // of the light that the vertex program was given last
     size_t npc_vertex_bytes_ = 0;
     // Character lighting: the baked-irradiance probe grid, one light per NPC
     // instance and one for Alice/the outfit.

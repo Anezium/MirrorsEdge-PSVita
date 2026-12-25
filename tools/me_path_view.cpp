@@ -26,6 +26,7 @@
 #include "core/me_sp01.h"
 #include "core/world.h"
 #include "me_path_view.h"
+#include "me_people_picture.h"
 #include "vita/speed_mesh.h"
 #include "vita/added_light.h"
 #include "vita/hit_picture.h"
@@ -33,6 +34,7 @@
 
 namespace fs = std::filesystem;
 using namespace amr;
+using namespace amr::me;
 using namespace amr::me::path_view;
 
 namespace {
@@ -651,6 +653,35 @@ int run(int argc, char** argv) {
         if (arg.count("--data")) grade = grades(arg["--data"], arg.count("--plain") ? arg["--plain"] : root.string(),
                                                 arg.count("--chapter") ? arg["--chapter"] : "SP01b", views, first, last);
         const Textures texture = [&](int i) -> const Chain& { return chains[i]; };
+        // --people DIR: the people of DIR/<camera>.people, with --people-light rooftop, shade or exact.
+        std::map<std::string, Chain> faces;
+        std::mutex faces_lock;
+        const auto face = [&](const std::string& name) -> const Chain* {
+            std::lock_guard<std::mutex> lock(faces_lock);
+            auto [it, fresh] = faces.try_emplace(name);
+            if (fresh) {
+                TextureData tex;
+                std::string reason;
+                const auto at = root / "characters" / (name + ".vtex");
+                if (!read_vita_texture(at.string(), &tex, &reason) || !read_chain(tex, &it->second, &reason))
+                    fail(at.string() + ": " + reason);
+            }
+            return &it->second;
+        };
+        const auto paint = [&](const Geometry& geometry, const View& view) {
+            auto p = draw(scene, geometry, texture, view, kWidth, kHeight);
+            if (arg.count("--people")) {
+                const auto file = fs::path(arg.at("--people")) / (view.name + ".people");
+                if (fs::exists(file)) {
+                    std::vector<Person> people;
+                    PeopleFile(file.string(), false).people(people);
+                    const auto way = arg.count("--people-light") ? arg.at("--people-light") : "shade";
+                    add_people(people, way == "rooftop" ? PeopleLight::Rooftop : way == "exact" ? PeopleLight::Exact : PeopleLight::Shade,
+                               face, view, p);
+                }
+            }
+            return p;
+        };
 
         // The stream depends on every camera before it, the pictures do not.
         struct Job { size_t view; Geometry geometry; std::vector<int8_t> levels; };
@@ -669,7 +700,7 @@ int run(int argc, char** argv) {
                 }
                 const auto& v = views[job.view];
                 const auto made = [&](const Geometry& geometry, const View& view) {
-                    auto p = draw(scene, geometry, texture, view, kWidth, kHeight);
+                    auto p = paint(geometry, view);
                     if (hazy && !grade.empty()) add_haze(grade[job.view - first].haze, view, p);
                     return p;
                 };
@@ -832,7 +863,7 @@ int run(int argc, char** argv) {
                 if ((hazy || glows) && !grade.empty() && arg.count("--cheap")) {
                     // Off, full and cheap, on the same picture.
                     const auto one = [&](bool h, bool g, bool cheap) { return console_picture(grade[job.view - first], v,
-                        [&](const View& view) { return draw(scene, job.geometry, texture, view, kWidth, kHeight); }, h, g, cheap); };
+                        [&](const View& view) { return paint(job.geometry, view); }, h, g, cheap); };
                     const auto off = one(false, false, false), full = one(hazy, glows, false), light = one(hazy, glows, true);
                     double effect[3], cost[3], left[3]{}, right[3]{};
                     picture_gap(off, full, effect), picture_gap(full, light, cost);
@@ -849,7 +880,7 @@ int run(int argc, char** argv) {
                 std::vector<float> air;
                 if (surfaces.is_open() && has_pc && !grade.empty()) {
                     if (hazy || glows) air = console_picture(grade[job.view - first], v,
-                        [&](const View& view) { return draw(scene, job.geometry, texture, view, kWidth, kHeight); }, hazy, glows);
+                        [&](const View& view) { return paint(job.geometry, view); }, hazy, glows);
                     struct Row { size_t n = 0, pc_white = 0, white = 0; double pc[3]{}, ours[3]{}, air[3]{}, plain[3]{}, linear[3]{}, light[3]{}; };
                     std::map<int, Row> rows;
                     for (int y = 1; y + 1 < kHeight; ++y) for (int x = 1; x + 1 < kWidth; ++x) {
@@ -892,7 +923,7 @@ int run(int argc, char** argv) {
                 }
                 if (!pictures.empty() && (hazy || glows) && !grade.empty()) {
                     const auto shown = console_picture(grade[job.view - first], v,
-                        [&](const View& view) { return draw(scene, job.geometry, texture, view, kWidth, kHeight); }, hazy, glows);
+                        [&](const View& view) { return paint(job.geometry, view); }, hazy, glows);
                     write_ppm(pictures / (v.name + ".console.ppm"), [&](size_t i, int k) { return shown[i * 3 + k]; });
                 }
                 if (!pictures.empty()) {

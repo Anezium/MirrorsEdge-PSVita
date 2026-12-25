@@ -388,6 +388,33 @@ void character_world_normals(const AliceDrawVertex* vertices, size_t vertex_coun
 
 uint8_t pack_normal_byte(float c) { return pack_normal_unorm8(c); }
 
+CharacterShade character_shade(const CharacterLight& light) {
+    CharacterShade out;
+    for (int k = 0; k < 3; ++k) {
+        out.ambient[k] = light.ambient[k];
+        out.lamp[k] = light.ambient[k] * light.strength;
+    }
+    out.direction = {light.direction[0], light.direction[1], light.direction[2]};
+    out.floor = -1;
+    return out;
+}
+
+VertexShade vertex_shade(const CharacterShade& s) {
+    VertexShade out{};
+    out.scale = 1;
+    for (int k = 0; k < 3; ++k) out.scale = std::max(out.scale, s.ambient[k] + s.lamp[k]);
+    for (int k = 0; k < 3; ++k) {
+        out.ambient[k] = s.ambient[k] / out.scale;
+        out.lamp[k] = s.lamp[k] / out.scale;
+    }
+    out.ambient[3] = 1;
+    out.direction[0] = s.direction.x;
+    out.direction[1] = s.direction.y;
+    out.direction[2] = s.direction.z;
+    out.direction[3] = s.floor;
+    return out;
+}
+
 void character_vertex_light(const float* normals, size_t vertex_count,
                             const CharacterLight& light, float* out_rgb) {
     if (!out_rgb) return;
