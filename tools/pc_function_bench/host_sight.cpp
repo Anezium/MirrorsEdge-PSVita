@@ -8,15 +8,21 @@
 namespace amr::me_trace {
 bool answered_ray(Object* source, Vec3 from, Vec3 to, uint32_t flags, SweepHit& hit, const Object* target = nullptr);
 }
-namespace amr { inline uint32_t half_draw() { return 0x80000000u; } }
+namespace amr {
+inline uint32_t half_draw() { return 0x80000000u; }
+bool answered_between(Object* source, Vec3 from, Vec3 to, uint32_t flags);
+}
 #define core_natives_random_draw half_draw
 #define world_ray answered_ray
+#define me_world_between answered_between
 // The script behind an event does not run.
 #define call_with_object(object, name, argument, text) event(object, text)
 #include "core/me_ai.cpp"
 #undef call_with_object
 #undef world_ray
+#undef me_world_between
 #undef core_natives_random_draw
+namespace amr { bool me_world_between(Object* source, Vec3 from, Vec3 to, uint32_t flags); }
 #include "core/me_world.h"
 #include "host.h"
 
@@ -160,4 +166,11 @@ bool amr::me_trace::answered_ray(Object* source, Vec3 from, Vec3 to, uint32_t fl
         return met != 0;
     }
     return bench->loose("wall" + n) != 0;
+}
+
+// The same ray, for a caller that asks yes or no only.
+bool amr::answered_between(Object* source, Vec3 from, Vec3 to, uint32_t flags) {
+    if (!bench) return me_world_between(source, from, to, flags);
+    SweepHit hit;
+    return me_trace::answered_ray(source, from, to, flags, hit);
 }
