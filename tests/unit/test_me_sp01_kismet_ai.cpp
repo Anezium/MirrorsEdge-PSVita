@@ -5933,6 +5933,7 @@ TEST(me_sp01_kismet_ai_flight_no_crowd_by_default) {
 
 // Our own rule: he whom nobody sees walks one tick in four, four times as far. The street under the start of the Flight.
 TEST(me_sp01_kismet_ai_flight_crowd_unseen) {
+    if (!std::getenv("ME_SP01_DATA") || !std::getenv("ME_CAMPAIGN_PLAIN")) return amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN");
     struct Walk { double way = 0, longest = 0; int moves = 0, alive = 0, busiest = 0; };
     const auto walk = [](World& w, int ticks, bool drawn) {
         Walk out;
@@ -5999,6 +6000,7 @@ TEST(me_sp01_kismet_ai_flight_crowd_unseen) {
 // Who walks in which tick belongs to the world alone. Levels that arrive in slices renew the tables beside it at another
 // tick than levels that arrive at once, and nobody may walk otherwise for it.
 TEST(me_sp01_kismet_ai_flight_crowd_unseen_keeps_nothing_beside_the_world) {
+    if (!std::getenv("ME_SP01_DATA") || !std::getenv("ME_CAMPAIGN_PLAIN")) return amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN");
     std::vector<Vec3> places[2];
     int moves[2] = {};
     for (const bool renewed : {false, true}) {
