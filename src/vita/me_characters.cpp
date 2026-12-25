@@ -75,6 +75,8 @@ void MeCharacters::bind_celeste(World& w) {
     if (runner && w.is_live(runner->component()->outer)) celeste_ = runner->component();
 }
 
+bool arm_shapes_off = std::getenv("ME_ARM_SHAPES_OFF") != nullptr;
+
 Object* me_weapon_mesh(World& w, const char* bot_template, bool local) {
     return me_weapon_mesh(w, w.linker().find_class(bot_template), local);
 }

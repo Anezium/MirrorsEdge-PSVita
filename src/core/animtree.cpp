@@ -11,6 +11,7 @@
 #include "me_parkour.h"
 #include "me_ragdoll.h"
 #include "me_world.h"
+#include "morph.h"
 #include "npc_notifies.h"
 #include "pose_plan.h"
 #include "kismet.h"
@@ -8387,6 +8388,7 @@ void animtree_preload(Linker& lk, bool defer_optional_clips, bool blade_probe, b
             auto* mesh = get_object(component, "SkeletalMesh");
             if (!mesh) throw VmError{std::string("missing PC player mesh: ") + name};
             add(mesh);
+            for (auto* target : morph_targets(component)) add(target);
             auto* sets = get_array(component, "AnimSets");
             for (int i = 0; sets && i < sets->num; ++i) {
                 auto* clips = get_array(array_object(sets, i), "Sequences");

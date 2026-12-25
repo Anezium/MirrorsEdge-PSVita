@@ -7,6 +7,7 @@
 #include "me_navigation.h"
 #include "me_trace.h"
 #include "me_training.h"
+#include "morph.h"
 
 #include <algorithm>
 #include <cmath>
@@ -502,21 +503,41 @@ void movement_acceleration(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
     if (result) std::memcpy(result, &acc, sizeof acc);
 }
 
+// ATdPlayerPawn::Update1pArms (0x012b48c0). The turn of a forearm between its bone and its roll bone, -1 to 1 for
+// a quarter turn, puts a shape of the arms on: without it the skin narrows at the wrist.
 void update_arms(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
     vm.get_float(f);
     vm.finish(f);
-    // 0x012b48c0 operates only when the active Mesh has a constant
-    // material instance at index zero. Do not mutate a shared asset.
-    auto* p = field(pawn->cls, "Mesh", PropKind::Component);
-    Object* mesh;
-    std::memcpy(&mesh, pawn->props + p->offset, sizeof mesh);
-    if (!mesh) return;
-    Array materials(mesh, "Materials", PropKind::Object);
-    if (!materials.values.num) return;
-    Object* material;
-    std::memcpy(&material, materials.at(0), sizeof material);
+    auto& w = *vm.world;
+    auto* mesh = w.get_object(pawn, "Mesh");
+    auto* tree = mesh ? animtree_runtime(w, mesh) : nullptr;
+    if (!tree) return;
+    // The PC does nothing unless the first material is a constant instance, of the component or else of the mesh.
+    Object* material = nullptr;
+    if (Array own(mesh, "Materials", PropKind::Object); own.values.num) std::memcpy(&material, own.at(0), sizeof material);
+    if (!material && tree->mesh() && !tree->mesh()->materials.empty()) material = tree->mesh()->materials[0];
     if (!material || !material->is_a(vm.linker().find_class("Engine.MaterialInstanceConstant"))) return;
-    vm.fail(&f, "first-person material requires a decoded arm pose");
+    // Then it gives the material ten numbers for the creases of the fingers. No program here reads them.
+    if (!w.get_bool(pawn, "bHasMorphNodes")) return;
+    Array bones(pawn, "BoneNames1p", PropKind::Name), nodes(pawn, "MorphNodeWeight1p", PropKind::Object);
+    if (bones.values.num < 8 || nodes.values.num < 4) return;
+    const struct { int roll, node; const char* arm; } arms[] = {{1, 0, "RightForeArm"}, {7, 2, "LeftForeArm"}};
+    for (const auto& arm : arms) {
+        Name roll;
+        std::memcpy(&roll, bones.at(arm.roll), sizeof roll);
+        int index = -1;
+        Mat4 upper;  // identity without the bone, as on the PC
+        if (tree->find_bone_index(names().make(arm.arm), &index)) upper = tree->bone_matrix(index);
+        float turn = 0.f;  // a missing bone has no axis
+        if (tree->find_bone_index(roll, &index)) turn = forearm_turn(upper, tree->bone_matrix(index));
+        for (int side = 0; side < 2; ++side) {
+            Object* node;
+            std::memcpy(&node, nodes.at(arm.node + side), sizeof node);
+            if (!node) continue;
+            const float weight = std::max(0.f, side ? -turn : turn);
+            std::memcpy(node->props + field(node->cls, "NodeWeight", PropKind::Float)->offset, &weight, sizeof weight);
+        }
+    }
 }
 
 void update_player_navigation(Vm& vm, Frame& f, Object* manager, uint8_t*) {
