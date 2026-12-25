@@ -525,13 +525,13 @@ int main(int argc, char** argv) try {
                 if (!found) throw std::runtime_error("no operation for " + step);
                 continue;
             }
-            // op:SeqAct_TdTutorialCompleted: the first operation of this class gets its impulse.
+            // op:SeqAct_TdTutorialCompleted: the first operation of this class, or with this name, gets its impulse.
             // op:SeqAct_TdLevelCompleted:<map>:<checkpoint>: with another chapter to go to; without a checkpoint for the title.
             if (step.rfind("op:", 0) == 0) {
                 const auto words = cut(step);
                 const std::string point = words.size() > 3 ? words[3] : "";
                 for (auto* op : w.linker().objects())
-                    if (op && op->cls && names().str(op->cls->name) == words.at(1) && op->path().find("Default__") == std::string::npos) {
+                    if (op && op->cls && (names().str(op->cls->name) == words.at(1) || names().str(op->name) == words.at(1)) && op->path().find("Default__") == std::string::npos) {
                         std::cout << "op\t" << op->path() << '\n';
                         if (words.size() >= 3) {  // the runner checks both against its table
                             const_cast<campaign::ChapterSpec*>(campaign::chapter_for_map("Edge_p"))->completion = {words[2], point};
