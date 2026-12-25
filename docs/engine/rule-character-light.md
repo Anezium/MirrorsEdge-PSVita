@@ -3,8 +3,8 @@ title: Light people with the lamps of the levels around them
 kind: rule
 scope: engine
 status: proposed
-commits: [65028481, 5c9aa2b7, 0bbae5d6, c17fbdd3, a5d07aff, 31bd026f5, 07b6e29ae, 56722e642]
-files: [src/core/character_light.h, src/core/character_light.cpp, src/core/level_collision.cpp, src/vita/npc_light.cpp, src/vita/me_sp01_vita.cpp, src/vita/me_characters.cpp, src/vita/render.cpp, shaders/tex_char_v.cg, tests/unit/test_character_light.cpp]
+commits: [65028481, 5c9aa2b7, 0bbae5d6, c17fbdd3, a5d07aff, 31bd026f5, 07b6e29ae, 56722e642, 951a31773, 01cacd64d, 29a23bc1f]
+files: [src/core/character_light.h, src/core/character_light.cpp, src/core/level_collision.cpp, src/vita/npc_light.cpp, src/vita/alice_file.h, src/core/material.cpp, tools/me_cook_characters.cpp, src/vita/me_sp01_vita.cpp, src/vita/me_characters.cpp, src/vita/render.cpp, shaders/tex_char_v.cg, tests/unit/test_character_light.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -48,10 +48,16 @@ Vita, computed from instructions), because outside of `World::tick` each query r
 - the collision world remembers what was in the way last for each lamp of each person, in a table of its own
 - people outside of the picture are summed too, so that their light is ready when they come in
 
-It is OFF. `level_light.flag` on the console and `ME_LEVEL_LIGHT` on the host switch it on. The first comparison with a
-picture of the PC (guard in the last room of chapter 1, camera known) shows guards darker than on the PC: white glove 202
-208 217 there, 87 96 105 with the lamps alone, 131 134 142 with the constant light. The materials of the guards and of the
-arms and legs of the player add a light of their own, which is not written yet, and which explains only a part of it.
+The materials of the guards and of the arms and legs of the player have a second light, the custom lighting "Southern
+hemisphere" of the package. It adds `D * (clamp(edge-z)*desaturate(S, down) + share*clamp(edge+z)*desaturate(S, up))`, z
+being the height of the normal. S is a picture of 2 by 2 pixels. The cooker writes edge, share and the two desaturations in
+a row of the material that no section draws, and `vertex_shade` hands them to the vertex program. Eleven materials have it.
+
+Every pawn takes that picture of its surroundings (SceneCaptureCharacterComponent), but only the start of the player's
+pawn gives it to her materials (0x012b0920 calls 0x012bb280). A guard keeps the grey of the package, 128 of 255, which is
+.216. The picture of the player is not made yet, so her share is 0.
+
+It is OFF. `level_light.flag` on the console and `ME_LEVEL_LIGHT` on the host switch it on.
 
 ## Why it is safe
 The light reads the game and writes nothing into it. It has no part in the random numbers of the game.
@@ -59,6 +65,12 @@ The light reads the game and writes nothing into it. It has no part in the rando
 ## Proof
 - `character_light_sphere_has_the_numbers_of_the_pc`: the sphere against its closed form.
 - `character_light_of_today_is_the_same_in_the_new_program`: the constant light, 2,000 random sides of a body.
+- `character_light_on_the_roof_is_that_of_the_pc`: a guard and the arms of the player on the roofs of the Edge, read in the
+  memory of the PC game (the sum at +0x1fc of the light environment). Sun, sky, one lamp and the bounce: all 27 numbers
+  within .0003 of a light of about 1. This case found that our colours used the sRGB curve: .6 %
+  too little blue in the sun, and more for a darker colour.
+- `character_light_adds_the_second_light_of_a_surface`, `character_light_reads_the_second_light_of_the_materials`: the second
+  light against its formula, and the numbers of the eleven materials in the package.
 - `character_light_follows_the_lamps_of_a_level`: each lamp of three real levels is switched, faded, coloured, widened and
   moved, and the sum follows.
 - `character_light_finds_what_is_in_the_way`: something in the way of the sun at eleven distances is found, with one ray
@@ -71,11 +83,15 @@ The light reads the game and writes nothing into it. It has no part in the rando
 The places of all actors are equal with and without the light on all 17,429 ticks of the Flight route.
 
 ## Limits and reuse
-- The numbers are read in the executable. No recording of the PC has been compared yet.
+- One place of the PC has been compared, on a roof in the sun. Two more were recorded in the Stormdrain and wait for a level
+  on the disk. No picture has been compared since the second light.
+- An older picture (guard in the last room of chapter 1) seemed to show guards too dark. It was not a fair test: he had
+  walked since his light was made, and his place was fitted by eye.
 - The volumes of a light (`bUseVolumes`, 0x00ed9170) are not asked. About 8 lights of the campaign have some.
 - The ray passes through people. On the PC a guard can stand in the light of another.
 - The point is the place of the actor. On the PC it is the centre of the joined bounds of his components that use this light
-  environment, and the channels are those of all of them together (0x00ff2810).
+  environment, and the channels are those of all of them together (0x00ff2810). At the measured place this moves a number by
+  .015 at most.
 - A mesh whose light environment is off meets the lamps by their own channels. The PC lights it per pixel, here it is lit
   like the others.
 - The program has one lamp and one ambient colour. The curvature of the rest is lost.
