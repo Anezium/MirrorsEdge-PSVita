@@ -201,6 +201,19 @@ TEST(me_kismet_actions_on_the_player_run_their_handler) {
         CHECK_EQ(buttons, s.buttons);
         CHECK_EQ(move, s.move);
     }
+    // An end that lets go once: the panel of a level that loads. After one Disable she is free, as on the PC.
+    const auto locks = [&](const char* when, int want) {
+        auto* now = w.local_player()->controller();
+        std::printf("    %s: buttons %d move %d\n", when, w.get_byte(now, "bIgnoreButtonInput"), w.get_byte(now, "bIgnoreMoveInput"));
+        CHECK_EQ(int(w.get_byte(now, "bIgnoreButtonInput")), want);
+        CHECK_EQ(int(w.get_byte(now, "bIgnoreMoveInput")), want);
+    };
+    input("TdGame.SeqAct_TdDisablePlayerInput");
+    locks("one Disable", 1);
+    CHECK(w.event_parms(w.get_object(pc, "myHUD"), "NotifyDiskAccess", [](Function* fn, uint8_t* parms) {
+        parms[fn->find_prop(names().make("AccessType"))->offset] = 10;  // IsAccessing stays false
+    }));
+    locks("the panel of the load closes", 0);
     // A checkpoint that is reached by a dead player does not count (TdCheckpoint.ShouldDoCheckpoint).
     Object* reach = nullptr;
     for (auto* o : w.linker().objects()) {
@@ -215,7 +228,16 @@ TEST(me_kismet_actions_on_the_player_run_their_handler) {
     CHECK(kismet.activate_input(reach, 0));
     std::printf("    checkpoint before %s, dead %s", before.c_str(), session.story().active_checkpoint().c_str());
     CHECK(session.story().active_checkpoint() == before);
+    // The restart after the death frees her, whatever a script had locked, and then the same trigger counts.
     health(100);
+    input("TdGame.SeqAct_TdDisablePlayerInput");
+    CHECK(session.story().reload_last_checkpoint());
+    PadSample pad;
+    pad.dt = 1.f / 30;
+    for (int i = 0; i < 30; ++i) CHECK(session.story().tick(pad));
+    CHECK(session.story().active_checkpoint() == before);
+    std::printf("\n");
+    locks("restart", 0);
     CHECK(kismet.activate_input(reach, 0));
     std::printf(", alive %s\n", session.story().active_checkpoint().c_str());
     CHECK(session.story().active_checkpoint() == "Avenue");
