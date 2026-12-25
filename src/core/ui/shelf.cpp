@@ -168,6 +168,7 @@ bool SkinShelf::take_out(Linker& linker, std::string& why) {
 }
 
 SceneLoan::SceneLoan(Vm& vm, const std::vector<Object*>& objects) {
+    if (!menu_shelf) return;
     for (auto* o : objects)
         if (!o->props && o->package && !o->synthesized && o->export_index >= 0) built_.push_back(o);
     if (built_.empty()) return;
