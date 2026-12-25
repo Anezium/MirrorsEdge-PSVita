@@ -3,7 +3,7 @@ title: A blocking volume that moves is met as one hull, so it holds a body that 
 kind: rule
 scope: engine
 status: host-proven
-commits: []
+commits: [b794479c, 5d9ee9e2]
 files: [src/core/collision.cpp, src/core/collision.h, src/vita/me_main.cpp, tests/unit/test_me_kismet_graphs.cpp]
 games: [Mirror's Edge]
 ---
