@@ -108,11 +108,11 @@ void add_me_menu_packages(Linker& linker, const std::string& data) {
     }
 }
 
-void release_me_packages(Linker& linker) {
+void release_me_packages(Linker& linker, SceneUse use) {
     for (const auto& package : linker.packages())
         if (!me_menu_package(package->name())) package->release_bytes();
         else if (!ui::scenes_kept) package->rest();
-    ui::shelve_scenes(linker);
+    if (use == SceneUse::Seldom) ui::shelve_scenes(linker);
 }
 
 MeMenus::MeMenus(World& world, Vm& vm, LocalPlayer& player) : world_(world), vm_(vm), player_(player) {}

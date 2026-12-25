@@ -50,7 +50,9 @@ bool me_menu_package(const std::string& name);
 // Opens them into a linker that is not linked yet, without the ones that are there already.
 void add_me_menu_packages(class Linker& linker, const std::string& data);
 // When all is built and linked: the bytes of the packages go, and so do the scenes until one is opened (ui/shelf.h).
-void release_me_packages(class Linker& linker);
+// The training keeps its scenes: it opens one for each message, while the player runs.
+enum class SceneUse : uint8_t { Seldom, Often };
+void release_me_packages(class Linker& linker, SceneUse use);
 
 // The buttons of the console, with the bits of its pad.
 struct MeMenuPad {

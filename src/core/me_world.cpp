@@ -574,7 +574,7 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
         error = failures.front();
         return false;
     }
-    release_me_packages(lk);
+    release_me_packages(lk, SceneUse::Often);
 
     actor_collision_reset();
     actor_collision_bind(lk);

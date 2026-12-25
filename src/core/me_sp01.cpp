@@ -1644,7 +1644,7 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
             [this](const Levels& batch, uint64_t deadline) { return prepare_arrivals(batch, deadline); }
         });
     }
-    release_me_packages(lk);
+    release_me_packages(lk, SceneUse::Seldom);
     streaming->set_event_sink([this](const StreamingEvent& change) { stream_changed(change); });
     w.kismet()->set_action_observer([this](Object* op, int pin) {
         if (op->package == scene.world.world_info()->package) {

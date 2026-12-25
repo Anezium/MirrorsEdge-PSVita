@@ -4513,7 +4513,11 @@ TEST(me_flight_stick_chooses_the_dodge_jump_as_on_the_pc) {
     std::memcpy(&moves, stage.pawn->props + w.prop_of(stage.pawn, "Moves")->offset, sizeof moves);
     CHECK(moves.num > 33);
     auto* dodge = static_cast<Object**>(moves.data)[33];
-    struct Choice { int hint; bool most, dodges; bool operator==(const Choice&) const = default; };
+    struct Choice {
+        int hint;
+        bool most, dodges;
+        bool operator==(const Choice& o) const { return hint == o.hint && most == o.most && dodges == o.dodges; }
+    };
     const auto choice = [&] {
         w.event(stage.pc, "SetInputHint");
         bool can = false;
@@ -4602,7 +4606,9 @@ TEST(me_flight_forward_hint_as_on_the_pc) {
         int hint;
         bool most, let_go;
         float axes[4];
-        bool operator==(const Answer&) const = default;
+        bool operator==(const Answer& o) const {
+            return hint == o.hint && most == o.most && let_go == o.let_go && std::equal(axes, axes + 4, o.axes);
+        }
     };
     enum { Pc, Today, Flag };
     std::vector<Answer> answers[3];
