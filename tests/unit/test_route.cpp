@@ -368,6 +368,41 @@ TEST(route_fallbacks_need_a_dispatch_for_each_handled_call) {
     std::fclose(out);
 }
 
+// A whole Edge on the console, without a death, once ended with "fail" for its Kismet alone: 15 crowd spawners counted while the
+// crowd was off. The input locks, the checkpoints and the animations of the guards run a handler and never counted. The split
+// of the 16 handled ones is made up. An action where nothing runs still fails the route.
+TEST(route_passes_an_edge_with_its_input_locks_checkpoints_and_guard_animations) {
+    std::istringstream file("check A 1\ncheck B 2\n");
+    FILE* out = std::tmpfile();
+    CHECK(out);
+    if (!out) return;
+    const auto steps = route::read(file);
+    route::Player player(steps,30,"A");
+    for (auto name : {"A","B"}) player.tick({0,0,0,0,1,false,name});
+    const std::map<std::string,int> handled{{"TdGame.SeqAct_TdDisablePlayerInput",3},{"TdGame.SeqAct_TdEnablePlayerInput",2},
+                                            {"TdGame.SeqAct_TdCheckpoint",4},{"TdGame.SeqAct_TdAIPlayAnimation",7}};
+    const auto actions = [&](const std::string& idle, bool fails) {
+        route::Report report(out,30,steps,"A");
+        report.memory = report.actors = 1;
+        for (auto name : {"A","B"}) report.checkpoint(name);
+        std::map<std::string,std::map<std::string,int>> stops;
+        for (const auto& [cls, times] : handled) {
+            stops[cls]["action " + cls + " is not simulated"] = times + (cls == idle);
+            report.dispatched[cls] = times;
+        }
+        const std::string crowd = "TdGame.SeqAct_TdCrowdSpawner";
+        stops[crowd] = {{"action " + crowd + " is not simulated",15},{"latent action needs a system this runtime does not have",15}};
+        report.crowd(false);
+        report.action_counts(stops);
+        CHECK_EQ(report.handled_actions,16);
+        CHECK_EQ(report.actions,int(fails));
+        CHECK_EQ(report.failed(player),fails);
+    };
+    actions("",false);
+    for (const auto& entry : handled) actions(entry.first,true);  // once more, and this time nothing ran
+    std::fclose(out);
+}
+
 // The pedestrians are off by default: their spawners do not fail a route then, the report names them, and nothing else goes through.
 TEST(route_leaves_out_the_crowd_only_while_it_is_off) {
     std::istringstream file("check A 1\ncheck B 2\n");
