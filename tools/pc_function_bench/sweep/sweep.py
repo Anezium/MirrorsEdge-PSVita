@@ -1,7 +1,7 @@
 """Our sweeps against those of the PC, on the levels of the game.
 
   sweep.py --host PC_SWEEP_HOST --packages DIR --work DIR --levels A,B [--rows N] [--mode move|trace|any|ray|surface|point|spot] [--complex] [--near X,Y,Z,R]
-           [--only NAME] [--show N] [--expect red|green]
+           [--only NAME or KIND] [--show N] [--expect red|green]
   sweep.py --host ... --packages ... --work ... --levels A --rounds N     N rows against upright cylinders
   sweep.py --host ... --packages ... --work ... --levels A,B --rays FILE --rows N     N of the lines that a run of the game asked
   sweep.py --host ... --packages ... --work ... --places     the places of PLACES, where the game showed a difference
@@ -104,7 +104,7 @@ class Scene:
             return 'volume'
         m = self.pc.scene['meshes'][c['mesh']]
         boxes = any(h.get('other') == 'BoxElems' for h in m['convex'])
-        return 'mesh by its triangles' if m['box_tag'] == 0 else 'mesh with boxes' if boxes else 'mesh by its hulls'
+        return 'mesh by its triangles' if 0 in (m['box_tag'], m['line_tag']) else 'mesh with boxes' if boxes else 'mesh by its hulls'
 
     def near(self, start, end, extent):
         lo, hi = np.minimum(start, end) - extent - 2, np.maximum(start, end) + extent + 2
@@ -370,7 +370,7 @@ def main():
     near = np.array([float(x) for x in a.near.split(',')]) if a.near else None
     ids = scene.ids
     if a.only:
-        ids = [n for n in ids if scene.rows[n]['name'] == a.only]
+        ids = [n for n in ids if a.only in (scene.rows[n]['name'], scene.kind(n))]
     if near is not None:
         ids = [n for n in ids if n in scene.near(near[:3], near[:3], near[3] + 100)]
     print(f'{len(scene.ids)} things block a box, {len(ids)} chosen')
