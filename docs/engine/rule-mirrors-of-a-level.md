@@ -3,7 +3,7 @@ title: Show the scene in the mirrors of a level
 kind: rule
 scope: engine
 status: host-proven
-commits: [11602bf9]
+commits: [11602bf9, 6281baf6]
 files: [src/core/me_mirror.h, tools/me_mirror_material.h, tools/me_diffuse_material.h, tools/me_sp01_cook.cpp, src/vita/render_mirror.cpp, src/vita/render_second.cpp, src/vita/second_view.h, src/vita/npc_cull.h, src/vita/me_scene_material.h, shaders/tex_mirror_f.cg, tools/me_mirror_view.cpp]
 games: [Mirror's Edge]
 ---
