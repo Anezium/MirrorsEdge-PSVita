@@ -49,6 +49,7 @@ const ThreadRow thread_table[int(ThreadRole::Count)] = {
     {ThreadRole::TlsCheck, "amr_tls_check", {kCore2, kLoad}, {kCore2, kLoad}},
     {ThreadRole::CardWrite, "amr_card", {kAny, kLoad}, {kCore2, kLoad}},
     {ThreadRole::FilmSound, "me_film_sound", {kAny, 0x40}, {kCore2, 0x40}},  // beside amr_audio_out, only during a film
+    {ThreadRole::AssetDecode, "amr_decode", {kAny, kLoad}, {kCore2, kLoad}},
 };
 
 bool threads_pinned() { return pinned.load(std::memory_order_relaxed); }

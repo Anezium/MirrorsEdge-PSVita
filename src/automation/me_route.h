@@ -21,6 +21,7 @@
 #include "core/me_parkour.h"
 #include "core/player.h"
 #include "core/me_world.h"
+#include "vita/heap_log.h"
 #include "vita/me_sp01_vita.h"
 
 namespace amr::vita {
@@ -194,7 +195,7 @@ inline void census(route::Report& r, World& w) {
     SceKernelFreeMemorySizeInfo mem{};
     mem.size = sizeof mem;
     if (sceKernelGetFreeMemorySize(&mem) == 0) r.cdram = mem.size_cdram;
-    r.memory = r.heap = mallinfo().uordblks;
+    if (heap_log) r.memory = r.heap = logged_heap().used;
 #elif defined(__APPLE__)
     mach_task_basic_info_data_t info{};
     mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;

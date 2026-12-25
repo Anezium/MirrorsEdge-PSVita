@@ -16,6 +16,7 @@ class VitaRoute {
     int limit;
     bool timed = false;
     bool pictures = false;
+    int picture_ticks = 0;  // tick_pictures.flag: one picture each time so many ticks have passed
     SkipButton skip;
     std::string capture;
     std::set<std::string> photographed;
@@ -29,6 +30,11 @@ public:
         // Reading back the display queue and writing a PPM stalls the timed route.
         if (auto* flag = std::fopen(AMR_VITA_DATA_ROOT "/flight-pictures.flag", "rb")) {
             pictures = true;
+            std::fclose(flag);
+        }
+        // Two runs of one route give pictures of the same ticks. Leave the second after each one out of a timing.
+        if (auto* flag = std::fopen(AMR_VITA_DATA_ROOT "/tick_pictures.flag", "rb")) {
+            picture_ticks = 150;
             std::fclose(flag);
         }
         route_active = true;
@@ -94,6 +100,8 @@ private:
                 != std::string::npos) throw std::runtime_error("invalid capture name");
             capture = AMR_VITA_DATA_ROOT "/flight-" + v.checkpoint + ".ppm";
         }
+        if (picture_ticks && capture.empty() && report.frame && report.frame % picture_ticks == 0)
+            capture = AMR_VITA_DATA_ROOT "/flight-tick" + std::to_string(report.frame) + ".ppm";
         timed = limit && report.frame >= limit;
         record(report,game,v,player,timed);
     }
@@ -108,6 +116,7 @@ public:
             fb.pitch < fb.width) throw std::runtime_error("cannot read route frame");
         auto* file = std::fopen(capture.c_str(),"wb");
         if (!file) throw std::runtime_error("cannot create route screenshot");
+        std::setvbuf(file,nullptr,_IOFBF,64*1024);
         std::fprintf(file,"P6\n960 544\n255\n");
         uint8_t rgb[960*3];
         for (unsigned y=0; y<544; ++y) {

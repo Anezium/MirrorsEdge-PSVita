@@ -188,7 +188,7 @@ struct AudioSubtitlePolicy {
 class AudioMixer {
 public:
 #ifdef AMR_TEST_SWITCHES
-    inline static bool every_sample = false;  // the loop that looks at everything for each sample
+    inline static uint64_t frames_by_loop[4]{};  // short, vorbis, fading, muffled
     const std::vector<float>& mixed(bool right) const { return right ? mix_r_ : mix_l_; }
 #endif
     struct Event {

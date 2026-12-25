@@ -20,6 +20,10 @@ struct SpeedMesh {
         return far > 0 ? std::clamp(std::pow(far, .1f) - .95f, 0.f, .07f) * y / far : 0.f;
     }
 
+    // The cheap way: how many reads a ring takes, by its longest line in pixels. The outer rings keep the four.
+    float longest[rings]{};
+    static int reads(float pixels) { return pixels < 1 ? 1 : pixels <= 24 ? 3 : 4; }
+
     SpeedMesh() {
         // The blur starts where pow(d, .1) reaches .95; d is 1 at the middle of a border.
         const float radius[rings] = {std::pow(.95f, 10.f), .75f, .95f};
@@ -30,6 +34,8 @@ struct SpeedMesh {
                 points[k * steps + i] = point(c * out, s * out);
             }
             points[i].line = 0;
+            for (int k = 0; k < rings; ++k)
+                longest[k] = std::max(longest[k], std::fabs(points[(k + 1) * steps + i].line) * 1103.4f);  // of 960x544, both ways
             const int next = (i + 1) % steps;
             const int fan[3] = {(rings + 1) * steps, i, next};
             std::copy_n(fan, 3, &indices[3 * i]);

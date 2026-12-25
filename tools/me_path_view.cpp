@@ -1,6 +1,7 @@
 // Usage: me_path_view --scenes <chapter dir> --cameras <tsv> [--captures <dir>]
 //                     [--report <tsv>] [--pictures <dir>] [--threads 6]
 //                     [--depths <tsv>] [--surfaces <tsv>]
+//                     [--depths <tsv>] [--cheap 1]  the full and the cheap way of --haze and --bloom, only that
 //                     [--data <game data> --plain <dir> --chapter SP01b [--haze 1] [--bloom 1] [--hit health=.3,blur=.75]]
 //
 // Follows a camera path through cooked scenes with the geometry the console
@@ -25,6 +26,7 @@
 #include "core/me_sp01.h"
 #include "core/world.h"
 #include "me_path_view.h"
+#include "vita/speed_mesh.h"
 #include "vita/added_light.h"
 #include "vita/hit_picture.h"
 #include "vita/post_lut.h"
@@ -90,6 +92,15 @@ void write_ppm(const fs::path& path, const std::function<float(size_t, int)>& va
 // Grade of the PC game at each camera, read from the volumes of the zone.
 std::vector<MePostSettings> grades(const std::string& data, const std::string& plain, const std::string& chapter,
                                    const std::vector<View>& views, size_t first, size_t last) {
+    // The tutorial is no chapter of the story: the settings of its persistent map, without the volumes.
+    if (chapter == "tutorial") {
+        MeRuntime rt;
+        if (!rt.boot(data, "INT", [](const std::string&) {}, MeRuntime::Use::OfflineCook)) fail("tutorial: no boot");
+        MePost post;
+        std::string why;
+        if (!read_me_post(rt.linker, "Tutorial_p", post, why)) fail(why);
+        return std::vector<MePostSettings>(last - first, post);
+    }
     const auto* spec = campaign::chapter_for_id(chapter);
     if (!spec) fail("unknown chapter " + chapter);
     const auto& levels = spec->zones.at(std::stoul(views[first].zone.substr(1)));
@@ -189,7 +200,7 @@ std::vector<float> glare_blur(const std::vector<float>& from, const float step[2
 // The light of the air as the console makes it: 8-bit scene, small picture of light, colour table with two sides.
 // `made`: draws a view. The layers of the frame are blended as the frame stores them, so it needs that exposure.
 template <class Draw>
-std::vector<float> console_picture(const MePostSettings& s, const View& v, const Draw& made, bool hazy, bool glows) {
+std::vector<float> console_picture(const MePostSettings& s, const View& v, const Draw& made, bool hazy, bool glows, bool cheap = false) {
     using namespace vita;
     static const LightTable maker;
     PostLut lut;
@@ -202,6 +213,8 @@ std::vector<float> console_picture(const MePostSettings& s, const View& v, const
     lut.build_me(fixed, v.gamma);
     std::vector<uint32_t> table(size_t(LightTable::columns) * LightTable::rows);
     maker.build(lut, table.data());
+    std::vector<uint32_t> direct(LightTable::direct_bytes / 4);
+    maker.build_direct(lut, direct.data());
     Camera camera{v.eye[0], v.eye[1], v.eye[2], v.yaw, v.pitch};
     camera.fov_y = 2 * std::atan(std::tan(v.fov * 3.14159265f / 360) * kHeight / kWidth);
     camera.zfar = 1000000;
@@ -226,8 +239,56 @@ std::vector<float> console_picture(const MePostSettings& s, const View& v, const
         float* to = &light[(size_t(y) * kLightWidth + x) * 3];
         haze.pixel(a, b, std::min(scene.depth[i], camera.zfar), to);
     }
+    if (cheap && hazy && haze.seen) {
+        const SunHazeMesh mesh(haze);
+        static bool said = false;
+        if (!std::exchange(said, true)) std::printf("haze mesh fits: %d, low %g, high %g %g beyond %g, curves %g %g\n", mesh.fits, haze.limits[0],
+            haze.limits[1], haze.limits[2], haze.limits[3], haze.distance[1], haze.angle[3]);
+        if (mesh.fits) for (int y = 0; y < kLightHeight; ++y) for (int x = 0; x < kLightWidth; ++x) {
+            const float a = (x + .5f) / kLightWidth, b = (y + .5f) / kLightHeight;
+            mesh.pixel(haze, a, b, std::min(scene.depth[size_t(b * kHeight) * kWidth + size_t(a * kWidth)], camera.zfar),
+                       &light[(size_t(y) * kLightWidth + x) * 3]);
+        }
+    }
     light = bytes(light);
-    if (glows) {
+    // One bilinear read of a small picture of three channels.
+    const auto small = [](const std::vector<float>& from, int width, int height, float u, float v, int k) {
+        const float x = std::clamp(u * width - .5f, 0.f, width - 1.001f), y = std::clamp(v * height - .5f, 0.f, height - 1.001f);
+        const int x0 = int(x), y0 = int(y);
+        const auto at = [&](int a, int b) { return from[(size_t(b) * width + a) * 3 + k]; };
+        const float up = at(x0, y0) + (at(x0 + 1, y0) - at(x0, y0)) * (x - x0), low = at(x0, y0 + 1) + (at(x0 + 1, y0 + 1) - at(x0, y0 + 1)) * (x - x0);
+        return up + (low - up) * (y - y0);
+    };
+    std::vector<float> glow;  // the cheap glare
+    if (glows && cheap) {
+        const GlowTerms g(terms);
+        for (int y = 0; y < kLightHeight; ++y) for (int x = 0; x < kLightWidth; ++x) {
+            const int cx = (2 * x + 1) * kWidth / (2 * kLightWidth), cy = (2 * y + 1) * kHeight / (2 * kLightHeight);
+            if (scene.depth[size_t(cy) * kWidth + cx] >= kGlareReach) continue;
+            float* to = &glare[(size_t(y) * kLightWidth + x) * 3];
+            for (int dy : {-2, 0}) for (int dx : {-2, 0}) {
+                float c[3]{};
+                for (int k = 0; k < 3; ++k) for (int n = 0; n < 4; ++n)
+                    c[k] += stored_at(size_t(std::clamp(cy + dy + (n >> 1), 0, kHeight - 1)) * kWidth + std::clamp(cx + dx + (n & 1), 0, kWidth - 1), k) / 4;
+                const float on = std::clamp(std::max({c[0], c[1], c[2]}) * g.edge[0] - g.edge[1], 0.f, 1.f);
+                for (int k = 0; k < 3; ++k) to[k] += c[k] * c[k] * on / 4;
+            }
+        }
+        glare = bytes(glare);
+        glow.resize(size_t(GlowTerms::width) * GlowTerms::height * 3);
+        static const float tap = std::getenv("TAP") ? std::stof(std::getenv("TAP")) : GlowTerms::tap, middle = std::getenv("MIDDLE") ? std::stof(std::getenv("MIDDLE")) : GlowTerms::middle;
+        for (int y = 0; y < GlowTerms::height; ++y) for (int x = 0; x < GlowTerms::width; ++x) for (int k = 0; k < 3; ++k) {
+            const float u = (x + .5f) / GlowTerms::width, v = (y + .5f) / GlowTerms::height, du = tap / kLightWidth, dv = tap / kLightHeight;
+            float sum = small(glare, kLightWidth, kLightHeight, u, v, k) * middle;
+            for (int n = 0; n < 4; ++n)
+                sum += small(glare, kLightWidth, kLightHeight, u + (n & 1 ? du : -du), v + (n >> 1 ? dv : -dv), k) * (1 - middle) / 4;
+            glow[(size_t(y) * GlowTerms::width + x) * 3 + k] = haze.seen && hazy ? sum : std::sqrt(sum * kGlareScale);
+        }
+        glow = bytes(glow);
+        glare.assign(glare.size(), 0);
+        if (hazy && haze.seen) for (int y = 0; y < kLightHeight; ++y) for (int x = 0; x < kLightWidth; ++x) for (int k = 0; k < 3; ++k)
+            glare[(size_t(y) * kLightWidth + x) * 3 + k] = small(glow, GlowTerms::width, GlowTerms::height, (x + .5f) / kLightWidth, (y + .5f) / kLightHeight, k);
+    } else if (glows) {
         for (int y = 0; y < kLightHeight; ++y) for (int x = 0; x < kLightWidth; ++x) {
             const int cx = (2 * x + 1) * kWidth / (2 * kLightWidth), cy = (2 * y + 1) * kHeight / (2 * kLightHeight);
             const float z = scene.depth[size_t(cy) * kWidth + cx] < kGlareReach ? 1.f : 0.f;
@@ -249,6 +310,19 @@ std::vector<float> console_picture(const MePostSettings& s, const View& v, const
     }
     for (size_t i = 0; i < light.size(); ++i) light[i] = std::sqrt(light[i] * light[i] + glare[i] * kGlareScale);
     light = bytes(light);
+    if (cheap) {
+        const bool only_glow = !glow.empty() && !(hazy && haze.seen);
+        for (auto* p : {&glow, &light}) for (float& f : *p) f = f * LightTable::code[0] + LightTable::code[1];
+        glow = bytes(glow), light = bytes(light);
+        for (int y = 0; y < kHeight; ++y) for (int x = 0; x < kWidth; ++x) for (int k = 0; k < 3; ++k) {
+            const float u = (x + .5f) / kWidth, v = (y + .5f) / kHeight;
+            // The picture holds places in the table, in bytes.
+            const float add = only_glow ? small(glow, GlowTerms::width, GlowTerms::height, u, v, k) : small(light, kLightWidth, kLightHeight, u, v, k);
+            const size_t i = size_t(y) * kWidth + x;
+            out[i * 3 + k] = LightTable::read_direct(direct.data(), stored_at(i, k), add, k);
+        }
+        return out;
+    }
     for (int y = 0; y < kHeight; ++y) for (int x = 0; x < kWidth; ++x) {
         const float fx = std::clamp((x + .5f) / kWidth * kLightWidth - .5f, 0.f, kLightWidth - 1.001f);
         const float fy = std::clamp((y + .5f) / kHeight * kLightHeight - .5f, 0.f, kLightHeight - 1.001f);
@@ -315,12 +389,14 @@ struct Small {
 };
 
 // A hit on the picture. `exact`: the materials and the lens of the PC on the light of the scene; else what the console
-// does, shaders/lens_*_f and grade_hit_f.
+// does, shaders/lens_*_f and grade_hit_f. `cheap`: what it does with effects_cheap.flag.
 std::vector<float> hit_picture(const MePostSettings& s, const View& v, const Picture& scene, const MeHitPicture& hit,
-                               const vita::TaserPicture& taser, bool exact) {
+                               const vita::TaserPicture& taser, bool exact, bool cheap = false) {
     using namespace vita;
     PostLut lut;
     lut.rebuild_me(s, v.gamma);
+    std::vector<PostLut::Row> direct(PostLut::direct_size);
+    lut.direct(direct.data());
     const float gain = v.exposure / lut.peak;
     std::vector<float> from(scene.rgb.size()), out(from.size());
     if (exact) for (size_t i = 0; i < from.size(); ++i) if (!(std::abs(scene.rgb[i]) < 100)) {
@@ -346,9 +422,19 @@ std::vector<float> hit_picture(const MePostSettings& s, const View& v, const Pic
             }
         }
         if (!exact) lens.bytes();
-        lens = lens.blurred(1.f / lens.width, 0, !exact);
-        if (!exact) lens.bytes();
-        lens = lens.blurred(0, 1.f / lens.height, !exact);
+        if (cheap) {
+            Small low(GlowTerms::width, GlowTerms::height);
+            for (int y = 0; y < low.height; ++y) for (int x = 0; x < low.width; ++x) for (int k = 0; k < 4; ++k) {
+                const float a = (x + .5f) / low.width, b = (y + .5f) / low.height, u = GlowTerms::tap / kLightWidth, w = GlowTerms::tap / kLightHeight;
+                low.at(x, y)[k] = (lens.read(a, b, k) + lens.read(a - u, b - w, k) + lens.read(a + u, b - w, k) +
+                                   lens.read(a - u, b + w, k) + lens.read(a + u, b + w, k)) * .2f;
+            }
+            lens = low;
+        } else {
+            lens = lens.blurred(1.f / lens.width, 0, !exact);
+            if (!exact) lens.bytes();
+            lens = lens.blurred(0, 1.f / lens.height, !exact);
+        }
         if (!exact) lens.bytes();
     }
     const HitMix terms(hit);
@@ -356,6 +442,24 @@ std::vector<float> hit_picture(const MePostSettings& s, const View& v, const Pic
     const bool tased = taser.ready() && hit.taser > 0;
     HitGrid::fill(hit, grid.data(), tased ? &taser : nullptr);
     const TaserTerms electric = tased ? TaserTerms(hit, taser) : TaserTerms();
+    // A corner of the grid between its two triangles, as HitGrid::indices.
+    const auto held = [&](float u, float w, int k) {
+        const float gx = u * HitGrid::columns, gy = w * HitGrid::rows, fx = gx - int(gx), fy = gy - int(gy);
+        const auto* c = &grid[size_t(gy) * (HitGrid::columns + 1) + size_t(gx)];
+        const float p0 = c[0].part[k], p1 = c[1].part[k], p2 = c[HitGrid::columns + 1].part[k], p3 = c[HitGrid::columns + 2].part[k];
+        return (fy > fx ? p0 + (p2 - p0) * fy + (p3 - p2) * fx : p0 + (p1 - p0) * fx + (p3 - p1) * fy) / 255;
+    };
+    Small field(kLightWidth, kLightHeight);  // shaders/taser_field_f
+    if (cheap && tased) {
+        for (int y = 0; y < field.height; ++y) for (int x = 0; x < field.width; ++x) {
+            const float a = (x + .5f) / field.width, b = (y + .5f) / field.height, glow = held(a, b, 3);
+            float* to = field.at(x, y);
+            for (int l = 0; l < 2; ++l) to[l] = electric.cloud(taser, l, a, b);
+            to[2] = glow * to[0] * electric.mix[1] + electric.mix[3];
+            to[3] = 2 * glow * to[0] * electric.mix[1] + glow * electric.mix[2] + 10 * electric.mix[3];
+        }
+        field.bytes();
+    }
     std::vector<float> still;  // the picture before the taser, for the way of the PC
     for (int y = 0; y < kHeight; ++y) for (int x = 0; x < kWidth; ++x) {
         size_t i = size_t(y) * kWidth + x;
@@ -366,7 +470,7 @@ std::vector<float> hit_picture(const MePostSettings& s, const View& v, const Pic
         const auto sample = [&](const std::vector<float>& p, int k) { return p[i * 3 + k] * moved[0] + p[(i + 1) * 3 + k] * moved[1] +
             (moved[2] > 0 ? p[(i + kWidth) * 3 + k] * moved[2] : 0) + (moved[3] > 0 ? p[(i + kWidth + 1) * 3 + k] * moved[3] : 0); };
         if (tased && !exact) {
-            for (int l = 0; l < 2; ++l) n[l] = electric.cloud(taser, l, a, b);
+            for (int l = 0; l < 2; ++l) n[l] = cheap ? field.read(screen_a, screen_b, l) : electric.cloud(taser, l, a, b);
             a -= a * n[0] * electric.mix[0], b -= b * n[1] * electric.mix[0];
             const float sx = std::clamp(a * kWidth - .5f, 0.f, kWidth - 1.001f), sy = std::clamp(b * kHeight - .5f, 0.f, kHeight - 1.001f);
             const float fx = sx - int(sx), fy = sy - int(sy);
@@ -385,20 +489,13 @@ std::vector<float> hit_picture(const MePostSettings& s, const View& v, const Pic
             continue;
         }
         for (int k = 0; k < 3; ++k) c[k] = sample(from, k) * (1 - around) + lens.read(a, b, k);
-        lut.apply(c, c);
+        if (cheap) for (int k = 0; k < 3; ++k) c[k] = PostLut::read(direct.data(), PostLut::direct_size, c[k], k);
+        else lut.apply(c, c);
         const float pale = c[0] * terms.grey[0] + c[1] * terms.grey[1] + c[2] * terms.grey[2] + terms.mix[1];
-        const float gx = screen_a * HitGrid::columns, gy = screen_b * HitGrid::rows, fx = gx - int(gx), fy = gy - int(gy);
-        const auto* corner = &grid[size_t(gy) * (HitGrid::columns + 1) + size_t(gx)];
         for (int k = 0; k < 3; ++k) {
-            // The two triangles of HitGrid::indices.
-            const float p0 = corner[0].part[k], p1 = corner[1].part[k], p2 = corner[HitGrid::columns + 1].part[k], p3 = corner[HitGrid::columns + 2].part[k];
-            const float part = (fy > fx ? p0 + (p2 - p0) * fy + (p3 - p2) * fx : p0 + (p1 - p0) * fx + (p3 - p1) * fy) / 255;
-            const auto light = [&] {
-                const float p0 = corner[0].part[3], p1 = corner[1].part[3], p2 = corner[HitGrid::columns + 1].part[3], p3 = corner[HitGrid::columns + 2].part[3];
-                return (fy > fx ? p0 + (p2 - p0) * fy + (p3 - p2) * fx : p0 + (p1 - p0) * fx + (p3 - p1) * fy) / 255;
-            };
-            const float glow = tased && k ? light() : 0, wave = glow * n[0] * electric.mix[1];
-            const float added = k == 1 ? wave + electric.mix[3] : k == 2 ? wave * 2 + glow * electric.mix[2] + electric.mix[3] * 10 : 0;
+            const float part = held(screen_a, screen_b, k);
+            const float glow = tased && k ? held(screen_a, screen_b, 3) : 0, wave = glow * n[0] * electric.mix[1];
+            const float added = cheap ? k && tased ? field.read(screen_a, screen_b, k + 1) : 0 : k == 1 ? wave + electric.mix[3] : k == 2 ? wave * 2 + glow * electric.mix[2] + electric.mix[3] * 10 : 0;
             out[to * 3 + k] = std::clamp((c[k] * terms.mix[0] + pale) * part + added, 0.f, 1.f);
         }
     }
@@ -426,6 +523,56 @@ std::vector<float> hit_picture(const MePostSettings& s, const View& v, const Pic
         }
     }
     return out;
+}
+
+// The blur of a fast run after the grade. `way`: 8, the places of the PC; 4, grade_speed_f; 0, with effects_cheap.flag.
+std::vector<float> speed_picture(const MePostSettings& s, const View& v, const Picture& scene, float amount, int way) {
+    using namespace vita;
+    PostLut lut;
+    lut.rebuild_me(s, v.gamma);
+    std::vector<PostLut::Row> direct(PostLut::direct_size);
+    lut.direct(direct.data());
+    const float gain = v.exposure / lut.peak;
+    std::vector<float> from(scene.rgb.size()), out(from.size());
+    for (size_t i = 0; i < from.size(); ++i)
+        from[i] = std::round(std::clamp(xbox_linear_to_gamma_fast(std::max(0.f, scene.rgb[i]) * gain), 0.f, 1.f) * 255) / 255;
+    const auto read = [&](float x, float y, int k) {
+        x = std::clamp(x, 0.f, kWidth - 1.001f), y = std::clamp(y, 0.f, kHeight - 1.001f);
+        const size_t i = size_t(y) * kWidth + size_t(x);
+        const float fx = x - int(x), fy = y - int(y);
+        const float up = from[i * 3 + k] * (1 - fx) + from[i * 3 + 3 + k] * fx, low = from[(i + kWidth) * 3 + k] * (1 - fx) + from[(i + kWidth) * 3 + 3 + k] * fx;
+        return up * (1 - fy) + low * fy;
+    };
+    static constexpr float place4[4] = {.05833f, .30682f, .55357f, .79167f}, weight4[4] = {.41667f, .30556f, .19444f, .08333f};
+    static constexpr float place3[3] = {.1131f, .47917f, .79167f}, weight3[3] = {.58333f, .33333f, .08333f};
+    static const vita::SpeedMesh mesh;
+    for (int y = 0; y < kHeight; ++y) for (int x = 0; x < kWidth; ++x) {
+        const float a = (x + .5f) / kWidth * 2 - 1, b = 1 - (y + .5f) / kHeight * 2, far = std::sqrt(a * a + b * b);
+        const float line = vita::SpeedMesh::line(a, b) * amount;
+        const int ring = far < .75f ? 0 : far < .95f ? 1 : 2;
+        const int reads = way ? way : line == 0 ? 1 : vita::SpeedMesh::reads(mesh.longest[ring] * amount);
+        for (int k = 0; k < 3; ++k) {
+            float c = 0;
+            for (int i = 0; i < reads; ++i) {
+                const float at = reads == 8 ? i / 8.f : reads == 4 ? place4[i] : reads == 3 ? place3[i] : 0;
+                const float share = reads == 8 ? (8 - i) / 36.f : reads == 4 ? weight4[i] : reads == 3 ? weight3[i] : 1;
+                c += read(x + line * at * kWidth, y + line * at * kHeight, k) * share;
+            }
+            out[(size_t(y) * kWidth + x) * 3 + k] = std::clamp(way ? lut.last_pass(nullptr, c, k) : PostLut::read(direct.data(), PostLut::direct_size, c, k), 0.f, 1.f);
+        }
+    }
+    return out;
+}
+
+// How far two pictures are apart, in steps of 255: the mean, what 1 channel in 1000 goes over, the most.
+void picture_gap(const std::vector<float>& a, const std::vector<float>& b, double out[3]) {
+    std::vector<float> all(a.size());
+    out[0] = 0;
+    for (size_t i = 0; i < a.size(); ++i) all[i] = std::abs(std::round(a[i] * 255) - std::round(b[i] * 255)), out[0] += all[i];
+    out[0] /= double(a.size());
+    std::nth_element(all.begin(), all.end() - all.size() / 1000, all.end());
+    out[1] = all[all.size() - all.size() / 1000];
+    out[2] = *std::max_element(all.begin(), all.end());
 }
 
 struct Sum {
@@ -570,9 +717,32 @@ int run(int argc, char** argv) {
                     }
                     std::printf("hit %s: gap to the PC way %.2f of 255 (the hit itself %.1f), over 8: %.2f %%, worst %d\n",
                                 v.name.c_str(), sum / our_way.size(), moved / our_way.size(), 100. * far / our_way.size(), most);
+                    if (arg.count("--cheap")) {
+                        const auto light = hit_picture(grade[job.view - first], v, ours, hit, taser, false, true);
+                        double effect[3], cost[3], left[3], right[3];
+                        picture_gap(seen, our_way, effect), picture_gap(our_way, light, cost);
+                        picture_gap(our_way, pc_way, left), picture_gap(light, pc_way, right);
+                        std::printf("cheap hit %s %s: effect mean %.2f most %.0f; cheap from full mean %.3f, 1 in 1000 over %.0f, most %.0f; from the PC way full %.2f cheap %.2f\n",
+                                    v.zone.c_str(), v.name.c_str(), effect[0], effect[2], cost[0], cost[1], cost[2], left[0], right[0]);
+                        if (!pictures.empty()) write_ppm(pictures / (v.name + ".hitcheap.ppm"), [&](size_t i, int k) { return light[i * 3 + k]; });
+                    }
                     if (!pictures.empty()) {
                         write_ppm(pictures / (v.name + ".hit.ppm"), [&](size_t i, int k) { return our_way[i * 3 + k]; });
                         write_ppm(pictures / (v.name + ".hitpc.ppm"), [&](size_t i, int k) { return pc_way[i * 3 + k]; });
+                    }
+                }
+                if (arg.count("--speed") && !grade.empty()) {
+                    const float amount = std::stof(arg["--speed"]);
+                    const auto way = [&](int n) { return speed_picture(grade[job.view - first], v, ours, amount, n); };
+                    const auto pc_way = way(8), our_way = way(4), light = way(0);
+                    double effect[3], cost[3], left[3], right[3];
+                    picture_gap(seen, our_way, effect), picture_gap(our_way, light, cost);
+                    picture_gap(our_way, pc_way, left), picture_gap(light, pc_way, right);
+                    std::printf("cheap speed %s %s: effect mean %.2f most %.0f; cheap from full mean %.3f, 1 in 1000 over %.0f, most %.0f; from the PC way full %.3f cheap %.3f\n",
+                                v.zone.c_str(), v.name.c_str(), effect[0], effect[2], cost[0], cost[1], cost[2], left[0], right[0]);
+                    if (!pictures.empty()) {
+                        write_ppm(pictures / (v.name + ".speed.ppm"), [&](size_t i, int k) { return our_way[i * 3 + k]; });
+                        write_ppm(pictures / (v.name + ".speedcheap.ppm"), [&](size_t i, int k) { return light[i * 3 + k]; });
                     }
                 }
                 if (std::any_of(ours.added.begin(), ours.added.end(), [](uint8_t a) { return a != 0; })) {
@@ -659,6 +829,23 @@ int run(int argc, char** argv) {
                                  : scene.lightmaps[source.lightmap_index].name) << '\t' << b << '\n';
                     }
                 }
+                if ((hazy || glows) && !grade.empty() && arg.count("--cheap")) {
+                    // Off, full and cheap, on the same picture.
+                    const auto one = [&](bool h, bool g, bool cheap) { return console_picture(grade[job.view - first], v,
+                        [&](const View& view) { return draw(scene, job.geometry, texture, view, kWidth, kHeight); }, h, g, cheap); };
+                    const auto off = one(false, false, false), full = one(hazy, glows, false), light = one(hazy, glows, true);
+                    double effect[3], cost[3], left[3]{}, right[3]{};
+                    picture_gap(off, full, effect), picture_gap(full, light, cost);
+                    if (has_pc) picture_gap(full, pc, left), picture_gap(light, pc, right);
+                    std::printf("cheap %s %s: effect mean %.2f most %.0f; cheap from full mean %.3f, 1 in 1000 over %.0f, most %.0f; from the PC full %.2f cheap %.2f\n",
+                                v.zone.c_str(), v.name.c_str(), effect[0], effect[2], cost[0], cost[1], cost[2], left[0], right[0]);
+                    if (!pictures.empty()) {
+                        write_ppm(pictures / (v.name + ".off.ppm"), [&](size_t i, int k) { return off[i * 3 + k]; });
+                        write_ppm(pictures / (v.name + ".whole.ppm"), [&](size_t i, int k) { return full[i * 3 + k]; });
+                        write_ppm(pictures / (v.name + ".cheap.ppm"), [&](size_t i, int k) { return light[i * 3 + k]; });
+                    }
+                    continue;
+                }
                 std::vector<float> air;
                 if (surfaces.is_open() && has_pc && !grade.empty()) {
                     if (hazy || glows) air = console_picture(grade[job.view - first], v,
@@ -726,6 +913,25 @@ int run(int argc, char** argv) {
                         steps += gap > .01f;
                         worst = std::max(worst, double(gap));
                     }
+                    // The last pass as before and with the table of 256 levels, on the bytes of the scene.
+                    std::vector<vita::PostLut::Row> direct(vita::PostLut::direct_size);
+                    finish.lut.direct(direct.data());
+                    float gap[256][3], largest = 0;
+                    int step[256][3];
+                    for (int i = 0; i < 256; ++i) for (int k = 0; k < 3; ++k) {
+                        const float was = finish.lut.last_pass(nullptr, i / 255.f, k) * 255, is = finish.lut.last_pass(direct.data(), i / 255.f, k) * 255;
+                        gap[i][k] = std::fabs(was - is), step[i][k] = std::abs(int(was + .5f) - int(is + .5f));
+                        largest = std::max(largest, gap[i][k]);
+                    }
+                    double mean = 0;
+                    size_t moved = 0;
+                    int most = 0;
+                    for (size_t i = 0; i < ours.rgb.size(); ++i) {
+                        const int level = int(Finish::encode(std::max(0.f, ours.rgb[i]) * finish.exposure / vita::PostLut::range(finish.settings)) * 255 + .5f);
+                        mean += gap[level][i % 3], moved += step[level][i % 3] > 0, most = std::max(most, step[level][i % 3]);
+                    }
+                    std::printf("table %s %s: all levels at most %.4f of 255; picture mean %.5f, %.3f %% one step apart, most %d\n", v.zone.c_str(),
+                                v.name.c_str(), largest, mean / ours.rgb.size(), 100. * moved / ours.rgb.size(), most);
                     char b[160];
                     std::snprintf(b, sizeof b, "%s\tstore\t-1\t8-bit target\texposure %.3f\t-\t%zu\t%zu\t%.3f\n", v.name.c_str(),
                                   finish.exposure, ours.vertex.size(), steps, worst);

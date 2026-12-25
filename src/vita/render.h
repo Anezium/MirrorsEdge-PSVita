@@ -18,6 +18,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include "core/particle_visual.h"
@@ -55,6 +56,9 @@ using LogFn = void (*)(const char*);
 // Beams of light (core/me_beam.h), to weigh them on the console. beam_slow.flag: the first programs, and both sides
 // of every beam. beam_backs.flag: only the second, so also backs that are known to be dark (vita/beam_sides.h).
 inline bool beam_slow = false, beam_backs = false;
+
+// scene_half.flag: the pixels of the scene under a light map are computed in half (create_half_scene).
+inline bool scene_half = false;
 
 // The displayed loading buffer outlives GXM during a level change. The
 // next renderer adopts it as its front buffer without a second allocation.
@@ -246,6 +250,9 @@ public:
     const BindTimes& bind_times() const { return bind_times_; }  // of the last bind_levels
     // Render thread, before draw_frame: what this frame leaves in the record when it is on the screen.
     void set_device_frame(const DeviceRecord::Shown& shown) { device_frame_ = shown; }
+    // Runs once, on the render thread, when the next draw_frame has given all its work to the GPU and only the
+    // display queue is left, which may wait for the screen. After it draw_frame changes nothing but its own times.
+    void on_drawn(std::function<void()> next) { drawn_ = std::move(next); }
     // What the frames since the last call lacked. Call it with no frame in flight.
     SceneMaterialAudit take_material_audit() { return std::exchange(material_audit_, {}); }
     levels::Resident* resident() { return levels_.get(); }
@@ -600,6 +607,12 @@ private:
             *direction = nullptr, *transfer = nullptr;
     };
     HsrFragment hsr_[3];
+    // scene_half: family 1 in half, without and with the curve of an sRGB image. Same picture, cheaper pixels.
+    HsrFragment half_[2];
+    bool half_ready_ = false;
+    const HsrFragment* lit_ = &hsr_[1];  // what family 1 uses for this draw
+    void create_half_scene(const SceGxmBlendInfo* const* blends, LogFn log);
+    void choose_lit(bool srgb, bool audit) { lit_ = half_ready_ && !audit ? &half_[srgb] : &hsr_[1]; }
     SceGxmFragmentProgram* material_fragment_program(int family, bool masked, int blend = 0) const;
     void bind_material_fragment(int family, bool masked, int blend = 0);
     Program prog_tex_v_;
@@ -611,6 +624,9 @@ private:
     unsigned post_lut_unit_ = 0;
     MemBlock post_lut_mem_;
     SceGxmTexture post_lut_texture_{};
+    SceGxmTexture post_direct_texture_{};  // PostLut::direct, for the pass without effects only
+    bool post_direct_ = false;
+    void upload_post_lut();
     const SceGxmProgramParameter* post_gamma_param_ = nullptr;
     Program prog_tex_lit_v_;
     Program prog_tex_lit_f_;
@@ -670,6 +686,63 @@ private:
     void draw_light_picture();
     void draw_light_step(LightPass::Which which);
     void bind_light_grade(bool fades);
+    // The same light the cheap way (render_cheap.cpp). Empty without effects_cheap.flag.
+    struct CheapLight {
+        enum Which { kHaze, kGlow, kBlur, kRoot, kJoin, kGrade, kPrograms };
+        struct Step {
+            Program fragment;
+            SceGxmFragmentProgram* fs = nullptr;
+            const SceGxmProgramParameter* constant[4]{};
+            unsigned unit[3]{};
+        } programs[kPrograms];
+        Program mesh_vertex, taps_vertex;
+        SceGxmVertexProgram *mesh_vs = nullptr, *taps_vs = nullptr;
+        const SceGxmProgramParameter *corner[4]{}, *tap = nullptr;
+        MemBlock memory, mesh;  // the table and the small picture; the mesh of the haze
+        uint32_t* table_pixels = nullptr;
+        uint16_t* indices = nullptr;
+        SceGxmRenderTarget* target = nullptr;
+        SceGxmColorSurface surface{};
+        SceGxmTexture picture{}, table_texture{};
+        bool ready = false, stale = true;
+        bool direct = false;  // the last pass of the frame reads the table of its own, and the light is written for it
+    } cheap_;
+    bool create_cheap_light(LogFn log);
+    void release_cheap_light();
+    void draw_cheap_light();
+    void draw_cheap_step(CheapLight::Which which, const SunHazeMesh* mesh = nullptr);
+    // The added light of the frame: the small picture when it is the glare alone, the cheap way.
+    bool light_is_small() const { return cheap_.ready && !light_.haze.seen; }
+    const SceGxmTexture* light_texture() const { return light_is_small() ? &cheap_.picture : &light_.picture[0]; }
+    // The cheap way of a hit and of a fast run: render_cheap_grade.cpp.
+    struct CheapGrade {
+        static constexpr int kWidth = GlowTerms::width, kHeight = GlowTerms::height;
+        enum Which { kGather, kBlur, kJoin, kHit, kHitBare, kField, kTaser, kSpeed, kSpeed3, kLightSpeed, kLightSpeed3, kSpeed1, kLightSpeed1, kPrograms };
+        struct Step {
+            Program fragment;
+            SceGxmFragmentProgram* fs = nullptr;
+            const SceGxmProgramParameter* constant[2]{};
+            unsigned unit[4]{};
+        } programs[kPrograms];
+        struct Vertex {
+            Program program;
+            SceGxmVertexProgram* vs = nullptr;
+            const SceGxmProgramParameter* constant = nullptr;
+        } taps, three;
+        MemBlock memory;  // the blurred lens
+        SceGxmRenderTarget* target = nullptr;
+        SceGxmColorSurface surface{};
+        SceGxmTexture lens{};
+        const SceGxmTexture* seen = nullptr;  // what the last pass puts over the scene, if anything
+        bool ready = false, tased = false;
+    } cheap_grade_;
+    bool create_cheap_grade(LogFn log);
+    void release_cheap_grade();
+    bool hit_is_cheap() const;
+    void draw_cheap_lens();
+    void draw_cheap_grade_step(CheapGrade::Which which);
+    void draw_cheap_hit();
+    void draw_cheap_rings();
     // The blur of a fast run, in the colour pass. A fade and the picture of a death show without it.
     struct SpeedBlur {
         Program vertex, fragment;
@@ -679,7 +752,8 @@ private:
         unsigned scene = 0, table = 0;
         MemBlock mesh;
         uint16_t* indices = nullptr;
-        float amount = 0;  // of the frame
+        float longest[3]{};  // SpeedMesh::longest
+        float amount = 0;    // of the frame
         // Under it the longest line is shorter than half a pixel.
         bool shows() const { return fs && amount > .0075f; }
     } speed_;
@@ -720,6 +794,7 @@ private:
     void draw_hit_lens();
     void draw_hit_step(HitPass::Which which);
     void draw_hit_grade(bool fades);
+    void set_taser_vertices();
     struct HazeShader {
         Program vertex, fragment;
         SceGxmVertexProgram* vs = nullptr;
@@ -865,6 +940,7 @@ private:
     SceneTables tables_;
     SceneMaterialAudit material_audit_;
     DeviceRecord::Shown device_frame_;
+    std::function<void()> drawn_;  // on_drawn
     // Effects drawn in this frame. The code that draws effects as meshes of the scene counts them here, from 0 on.
     int effect_batches_ = 0, effect_meshes_ = -1;
     // The shaders that only some materials ask for.

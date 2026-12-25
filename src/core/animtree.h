@@ -45,6 +45,9 @@ extern bool idle_nodes_slow;
 // The first question about a socket or the import frame of a mesh decodes the whole mesh once its package
 // is closed. mesh_frame_slow.flag on the console, ME_MESH_FRAME_SLOW on the host.
 extern bool mesh_frame_slow;
+// The first tree of a mesh decodes the whole mesh, though a pose needs only its skeleton.
+// full_skel_mesh.flag on the console, ME_FULL_SKEL_MESH on the host.
+extern bool full_skel_mesh;
 struct BoneSet;
 struct PosePlan;
 struct HeadAim;
@@ -244,17 +247,26 @@ inline constexpr const char* blade_probe_clips[] = {
     "AliceW_WP1_Mele_Attack_1_A","AliceW_WP1_Mele_Attack_2_A","AliceW_WP1_Mele_Attack_3_A"
 };
 void animtree_preload_particle_sockets(Linker& lk, const std::vector<Object*>& objects);
+// Asks the reader thread for clips and meshes that this level or a later one will use. The first use takes the
+// result, or decodes as before if it is not there. `soon`: a level waits for them, see animtree_decoded_ahead.
+void animtree_decode_ahead(Linker& lk, const std::vector<Object*>& assets, bool soon);
+// Nothing that was asked with `soon` is left to do. `wait`: come back only then.
+bool animtree_decoded_ahead(Linker& lk, bool wait);
+struct AheadWork;  // decode_ahead.h
+AheadWork animtree_ahead_work(const Linker& lk);
 // Decode once, sharing the tree cache even if no live component exists yet.
 // The pointer expires when its level or the linker's cache is released.
 // The box of a mesh, read while the bytes of its package are there. A crowd needs no more of a mesh that is not drawn.
 struct MeshBox { Vec3 origin{}, extent{}; };
 void animtree_keep_mesh_box(Linker& lk, Object* mesh);
 const MeshBox* animtree_mesh_box(const Linker& lk, Object* mesh);
+// In Mirror's Edge it has the skeleton, frame, bounds, materials and bone triangles. The vertices are there after
+// skinned_vertices() of a tree while the package is open, or with full_skel_mesh.
 const SkelMesh* animtree_cached_mesh(Linker& lk, Object* mesh);
 // The same, or null without an error when the package has closed and nobody kept the mesh.
 const SkelMesh* animtree_kept_mesh(Linker& lk, Object* mesh);
 // The skeleton, frame and materials of a mesh, without its geometry. From the mesh that a tree has decoded, if
-// any: it used up the bytes that a closed package kept. Else as load_skeletal_bind_pose.
+// any: it can have used up the bytes that a closed package kept. Else as load_skeletal_bind_pose.
 bool animtree_bind_pose(Linker& lk, Object* mesh, SkelMesh* out, std::string* error);
 // A class of the startup packages can name a mesh that only a later level
 // exports. Its default then keeps an empty import. Returns the export once that

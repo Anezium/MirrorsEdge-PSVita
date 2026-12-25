@@ -269,6 +269,7 @@ public:
     };
     // One pass over a level for both offline cooking and live admission.
     std::vector<SkeletalTarget> skeletal_targets(const std::string& level) const;
+    void skeletal_targets(Object* op, std::vector<SkeletalTarget>& targets) const;  // of one action
     void register_anim_channel(Object* actor) { if (actor) anim_channels_.try_emplace(actor); }
     std::vector<Object*> bind_anim_controls(Object* actor);
     Object* anim_control(Object* actor, float& position) const;

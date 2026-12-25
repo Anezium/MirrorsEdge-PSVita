@@ -7,6 +7,7 @@
 #include "host_checks.h"
 #include "kismet.h"
 
+#include <cstdlib>
 #include <utility>
 #include "core/sphinx/world_service.h"
 
@@ -836,7 +837,10 @@ bool Kismet::find_event(const std::string& name, Object** out) {
 
 void Kismet::trace(const std::string& text) {
     if (!trace_on_) return;
-    if (trace_lines_.size() < kTraceLineLimit) trace_lines_.emplace_back(frame_, text);
+    // ME_KISMET_TRACE_LINES: the trace of a whole route holds more.
+    static const char* const asked = std::getenv("ME_KISMET_TRACE_LINES");
+    static const size_t most = asked ? size_t(std::atoll(asked)) : kTraceLineLimit;
+    if (trace_lines_.size() < most) trace_lines_.emplace_back(frame_, text);
 }
 
 void Kismet::stop(Object* op, const std::string& why) {

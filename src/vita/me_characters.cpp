@@ -126,8 +126,7 @@ bool load_me_weapon_mesh(World& w, Object* asset, const std::string& dir,
                          AliceMesh& mesh, std::string& error, SkinLayout layout) {
     const auto file = MeWeaponExport{asset->package->name(), asset->export_index}.file();
     if (!load_me_weapon_file(dir, file, mesh, error, layout)) return false;
-    // Reading a retained native export consumes its bytes. Share
-    // this decode with the weapon's tree when the factory fires.
+    // Share this read with the weapon's tree when the factory fires.
     const auto* rig = animtree_cached_mesh(w.linker(), asset);
     if (!rig || mesh.bones.size() != rig->bones.size() ||
         !std::equal(mesh.bones.begin(), mesh.bones.end(), rig->bones.begin(),

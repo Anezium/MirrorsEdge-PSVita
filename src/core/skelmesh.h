@@ -173,6 +173,9 @@ bool read_skeletal_mesh(const uint8_t* data, size_t size, size_t pos, Package* p
                         uint32_t level = 0);
 bool load_skeletal_mesh(Linker& lk, Object* mesh, SkelMesh* out, std::string* error,
                         SkelPlatform platform = SkelPlatform::Xenon, uint32_t level = 0);
+// Gives a mesh that was read without its package what only the package knows: its name, those of the bones and
+// the materials. The export must still be readable. Then `mesh` is what load_skeletal_mesh gives.
+bool name_skeletal_mesh(Linker& lk, Object* object, SkelMesh* mesh);
 // Decode the native skeleton prefix without allocating render geometry.
 bool load_skeletal_bind_pose(Linker& lk, Object* mesh, SkelMesh* out, std::string* error);
 

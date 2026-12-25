@@ -150,6 +150,8 @@ int32_t key_size(int32_t format, bool quat) {
 }  // namespace
 
 // --- generic cooked body ----------------------------------------------------
+static bool find_tail(const Package& pkg, const ExportEntry& ex, NameTable& table, CookedBody* out);
+
 // Without a limit the read uses up the kept bytes of the export.
 static bool read_body(const Package& pkg, size_t export_index, CookedBody* out, NameTable& table,
                       std::optional<size_t> limit = {}) {
@@ -191,7 +193,13 @@ static bool read_body(const Package& pkg, size_t export_index, CookedBody* out, 
         out->ok = true;
         return true;
     }
+    return find_tail(pkg, ex, table, out);
+}
 
+// The end of the tagged properties in the bytes of `out`.
+static bool find_tail(const Package& pkg, const ExportEntry& ex, NameTable& table, CookedBody* out) {
+    const uint8_t* d = out->data;
+    const size_t n = out->size;
     size_t base = 0;
     const auto& profile = pkg.summary();
     if (profile.has_state_frame(ex.object_flags)) {
@@ -274,6 +282,13 @@ bool read_cooked_body_prefix(const Package& pkg, size_t export_index, size_t lim
     return read_body(pkg, export_index, out, names(), limit);
 }
 
+size_t Package::native_start(size_t index, const std::vector<uint8_t>& body) const {
+    CookedBody view;
+    view.data = body.data();
+    view.size = body.size();
+    return find_tail(*this, exports_[index], name_table(), &view) ? view.tail : 0;
+}
+
 size_t Package::stage_native_assets(size_t budget) {
     if (released_ || staged_assets_) return 0;
     auto staged = std::make_unique<StagedAssets>();
@@ -313,7 +328,9 @@ size_t Package::stage_native_assets(size_t budget) {
                 tail = body.tail;
         } else if (!read_native_export(i, body.owned)) continue;
         if (body.owned.size() != size) continue;
+        size_t start = 0;
         if (type == mesh) {
+            start = native_start(i, body.owned);
             // Matinee reads the skeleton prefix without consuming the retained mesh.
             const auto prefix = std::min<size_t>(size, 16*1024);
             staged->ranges.emplace(ex.serial_offset,
@@ -323,7 +340,7 @@ size_t Package::stage_native_assets(size_t budget) {
         if (tail) body.owned = std::vector<uint8_t>(body.owned.begin() + tail, body.owned.end());
         encoder.compress_if_smaller(body.owned, 1);
         used += body.owned.capacity() + 128;
-        staged->candidates.emplace(i, RetainedNativeExport{std::move(body.owned), tail});
+        staged->candidates.emplace(i, RetainedNativeExport{std::move(body.owned), tail}).first->second.native_start = start;
     }
     staged_assets_ = std::move(staged);
     return used;
@@ -405,7 +422,7 @@ Quat decode_quat_float32no(uint32_t bits) {
 }
 
 // --- sequence decoder -------------------------------------------------------
-bool prepare_anim_sequence(Object* sequence, AnimSequenceSource* source, std::string* error) {
+bool describe_anim_sequence(Object* sequence, AnimSequenceSource* source, std::string* error) {
     auto* out = &source->metadata;
     out->ok = false;
     auto fail = [&](const std::string& why) {
@@ -450,14 +467,35 @@ bool prepare_anim_sequence(Object* sequence, AnimSequenceSource* source, std::st
         std::memcpy(&v, static_cast<uint8_t*>(offsets->data) + size_t(i) * 4, 4);
         track_offsets.push_back(v);
     }
-
-    CookedBody body;
-    if (!read_cooked_body(*sequence->package, size_t(sequence->export_index), &body))
-        return fail(body.error);
-    source->cooked = std::move(body.owned);
-    source->tail = body.tail;
     source->package_version = sequence->package->summary().version;
     return true;
+}
+
+bool prepare_anim_sequence(Object* sequence, AnimSequenceSource* source, std::string* error) {
+    if (!describe_anim_sequence(sequence, source, error)) return false;
+    CookedBody body;
+    if (!read_cooked_body(*sequence->package, size_t(sequence->export_index), &body)) {
+        source->metadata.error = body.error;
+        if (error) *error = body.error;
+        return false;
+    }
+    source->cooked = std::move(body.owned);
+    source->tail = body.tail;
+    return true;
+}
+
+bool same_anim_description(const AnimSequence& a, const AnimSequence& b) {
+    const auto same = [](float x, float y) { return !std::memcmp(&x, &y, sizeof x); };
+    return a.object == b.object && a.object_name == b.object_name && a.name == b.name &&
+           a.num_frames == b.num_frames && same(a.length, b.length) && same(a.rate_scale, b.rate_scale) &&
+           a.additive == b.additive && a.additive_built_looping == b.additive_built_looping &&
+           a.no_looping_interpolation == b.no_looping_interpolation && a.trans_format == b.trans_format &&
+           a.rot_format == b.rot_format && a.key_format == b.key_format && a.track_count == b.track_count;
+}
+
+bool same_anim_description(const AnimSequenceSource& a, const AnimSequenceSource& b) {
+    return same_anim_description(a.metadata, b.metadata) && a.track_offsets == b.track_offsets &&
+           a.package_version == b.package_version;
 }
 
 // PC streams are contiguous, with 4-byte alignment after each rotation array.
