@@ -51,5 +51,4 @@ Not proven: anything on the console, not the picture, the sound, or the memory. 
 the memory. COMPUTED: one picture is 765 KiB, and three are asked.
 
 ## Limits and reuse
-The turning films of the loads have their rule and their test but do not play on the console: the level needs the memory
-at that time. The rules apply to any game of this engine with films of this kind; the names come from its settings.
+The turning films of the loads came later, without the player of the system: [films while loading](rule-films-while-loading.md). The rules apply to any game of this engine with films of this kind; the names come from its settings.

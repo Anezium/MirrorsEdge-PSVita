@@ -10,6 +10,7 @@ belong here: it is our bug.
 | 1 | Slide stops on the spot after a springboard | Kept, as on the PC | Owner, 2026-12-22 |
 | 2 | No grab for 0.2 s after the feet clip a ledge (big jump of Flight) | Partly fixed on the Vita, PC behaviour behind a switch | Owner, 2026-12-22 |
 | 3 | A vault over a rail with a drop behind it loses all its speed, by chance of the frame | Fixed on the Vita, PC behaviour behind a switch | Pilot, 2026-12-24 |
+| 4 | She hangs in the air in a corner, for ever | Fixed on the Vita, PC behaviour behind a switch. PC by reading, its recording is asked for | Owner's choice against the original, 25 Dec 2026 |
 
 ## 1. Slide stops on the spot after a springboard
 
@@ -99,3 +100,24 @@ earlier and nothing is lost.
 
 **Tests.** `me_walking_sp00_a_vault_keeps_its_speed_at_any_frame` for the fix, `me_pc_oracle_sp00_rail_flat` for the
 PC behaviour.
+
+## 4. She hangs in the air in a corner
+
+**What the player sees.** Faith jumps off a wall into the inside corner of two buildings and reaches for the edge. She stops
+in the air and stays there. The stick, jump and crouch do nothing. The attack button lets her fall.
+
+**When.** The view is turned from the wall in front of her, so that the edge she reaches for is beside her, behind the other
+wall. First seen after ChaseJK in chapter 2, at (1895, 8854, 3108), on 25 December 2026. 3 of 2,700 starts beside that corner.
+
+**Proof on the PC.** By reading only: the search for the place, the slide with its push of 1%, the test that refuses it and the
+new speed are the same in both programs. With our program she hangs at each rate from 30 to 144 Hz. A recording is asked for.
+
+**Fix.** When a fall has not moved her for half a second, the slide down the wall is made without the push. She falls,
+as after letting go. Shorter stops stay as on the PC.
+
+**Switch.** `fall_holds` (`src/core/movement.h`) is true, the PC behaviour, in the engine and in every comparison with the PC.
+The console application clears it, unless `ux0:data/me/fall_holds.flag` exists. This is the owner's choice against the original, 25 Dec 2026.
+The two route players clear it too. A route that is compared with the PC (`ME_ROUTE_PC_STICK=1`) keeps the rule of the PC.
+
+**Tests.** `me_grab_in_a_corner_ends`, `me_grab_a_fall_that_moves_is_the_one_of_the_pc`. Register:
+`docs/engine/rule-fall-that-never-ends.md`.

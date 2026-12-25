@@ -96,6 +96,7 @@ void MeUiGxm::close() {
     std::vector<uint8_t>().swap(timeline_);
     timeline_of_ = nullptr;
     staged_ = {};
+    words_.reset();
     staged_columns_.clear();
     view_ = {};
     pending_ = veil_ = false;
@@ -105,6 +106,30 @@ void MeUiGxm::close() {
 void MeUiGxm::stage(const ui::DrawList& list, const View& view) {
     staged_.build(list, view.width, view.height);
     staged_columns_ = list.columns;
+    view_ = view;
+    pending_ = true;
+}
+
+void MeUiGxm::stage(const LoadingWords& words, const View& view) {
+    words_ = std::make_shared<const LoadingWords>(words);
+    staged_ = {};
+    staged_columns_.clear();
+    for (const auto& c : words_->letters) {
+        const auto* page = &words_->pages[c.page];
+        if (staged_.batches.empty() || staged_.batches.back().page != page) {
+            ui::UiBatch b;
+            b.page = page, b.first = uint32_t(staged_.vertices.size() / 4);
+            staged_.batches.push_back(b);
+        }
+        ++staged_.batches.back().quads;
+        uint8_t color[4];
+        ui::stored_color(c.color, color);
+        for (int i = 0; i < 4; ++i) {
+            const bool right = i == 1 || i == 2, low = i > 1;
+            staged_.vertices.push_back({c.x + (right ? c.w : 0.f), c.y + (low ? c.h : 0.f), right ? c.u1 : c.u0, low ? c.v1 : c.v0,
+                                        {color[0], color[1], color[2], color[3]}});
+        }
+    }
     view_ = view;
     pending_ = true;
 }
@@ -198,12 +223,17 @@ bool MeUiGxm::load(Loaded& p, Room room) {
 }
 
 // The place of a texture in loaded_, read or not.
+int MeUiGxm::picture(const ui::UiBatch& batch) { return batch.page ? picture(batch.page, *batch.page) : picture(batch.texture); }
 int MeUiGxm::picture(const Object* texture) {
-    const auto [it, fresh] = by_texture_.try_emplace(texture, int(loaded_.size()));
+    const int i = picture(texture, texture->path());
+    loaded_[size_t(i)].texture = texture;
+    return i;
+}
+int MeUiGxm::picture(const void* key, const std::string& path) {
+    const auto [it, fresh] = by_texture_.try_emplace(key, int(loaded_.size()));
     if (fresh) {
         Loaded p;
-        p.texture = texture;
-        p.source = pack_.find(texture->path());
+        p.source = pack_.find(path);
         loaded_.push_back(p);
         used_.push_back(0);
     }
@@ -270,8 +300,8 @@ bool MeUiGxm::flush() {
             }
             d.column = int(columns_.size()), d.picture = c.masks[0];
             columns_.push_back(c);
-        } else if (b.texture) {
-            d.picture = picture(b.texture);
+        } else if (b.texture || b.page) {
+            d.picture = picture(b);
             used_[size_t(d.picture)] = 1;
             loaded_[size_t(d.picture)].opacity |= b.opacity;
         }

@@ -3,7 +3,7 @@ title: A factory sets its policeman up over eleven hidden ticks
 kind: rule
 scope: game
 status: host-proven
-commits: [e0f10dbf]
+commits: [e0f10dbf, e3508bf44]
 files: [src/core/kismet.cpp, src/core/world.cpp, src/core/animtree.cpp, src/core/me_ai.cpp, src/core/me_sp01.cpp, tests/unit/test_me_sp01_vita.cpp, tests/unit/test_me_sp01_kismet_ai.cpp]
 games: [Mirror's Edge]
 ---
@@ -93,12 +93,26 @@ The first difference in time is the first spawn. Factories 4 and 5 of `Escape_St
 | First melee hit, frame | 999 to 1041 | 1032 to 1070 |
 | Death, frame | 1108 to 1125 (three of five recordings last long enough) | 1182 to 1220 |
 
-  The last hits still differ: after three blows the PC policemen shoot the player at close range (16 to 25 points), ours
-  give a fourth blow. The closest approach is counted until the death, which is later here.
+  The last hits differed then: ours gave a fourth blow where the PC policemen shot at close range. Measured again on
+  25 Dec 2026, after `rule-clip-carries-her` (same route, `ME_ROUTE_PC_STICK=1`, `ME_ROUTE_SEED`): no difference is left
+  in the kind of the hits.
+
+| | PC, 5 seeds | Ours, 23 seeds |
+|---|---|---|
+| First blow, frame | 999 to 1041, mean 1018 | 961 to 1029, mean 993 |
+| Ticks between the first two blows | 50 to 54 | 50 to 54 |
+| Runs with a shot at close range (17 points) | 3 | 18 |
+| Runs with four blows | 2 | 1 |
+| Death, frame | 1108 to 1125 (3 runs) | 1048 to 1111 (14 runs) |
+
+  The first blow comes 25 ticks earlier in the mean. Cause not known.
 - The look matters: a policeman who is looked at walks (`UpdateWalking`). With the player looking elsewhere the first
   blow came 5 s late, a fault of the test and not of the game.
 - The gunners of the ambush helicopter see the player and shoot on the PC. Here they never do.
-- `PS_Random` and `bCheckSpawnCollision` are not implemented. The PC action stays active until its dead reach
+- `PS_Random` shuffles the linked places before each creation, then takes the first (PC 0x0125b7d9 for the policemen,
+  0x00e08799 for the base): `me_flight_factory_that_chooses_by_chance_shuffles_its_places`. The game uses it for five groups
+  of the convoy (chapter 8) and two of the pursuit (chapter 6). The draws are the ones of our own seed, not of the PC.
+- `bCheckSpawnCollision` is not implemented. The PC action stays active until its dead reach
   `SpawnCount`; ours ends with the last spawn. `bForceStasis` does not stop a policeman here.
 - A script `Spawn` asks FindSpot too, see [the spawn rule](rule-spawn-in-free-space.md).
 - For another game, look for a factory action with a `DeferState`. The number of ticks depends on the phases of

@@ -223,6 +223,27 @@ TEST(me_controls_30fps_history) {
     CHECK_EQ(pad.gameplay(false, false), MeL1);
 }
 
+// The driver keeps 64 samples, one per refresh. A tap inside a frame of 20 refreshes is 12 samples back.
+TEST(me_controls_30fps_tap_in_a_long_frame) {
+    std::vector<Reading> driver;
+    const auto peek = [&](Reading* out, int count) {
+        const int n = std::min(count, int(driver.size()));
+        std::copy(driver.end() - n, driver.end(), out);
+        return n;
+    };
+    driver = {{1, 0}};
+    MeLivePad<Reading> pad;
+    Reading level{};
+    CHECK(pad.poll(level, peek));
+    CHECK_EQ(pad.gameplay(false, false), 0u);
+    for (uint64_t at = 2; at <= 21; ++at) driver.push_back({at, at == 8 || at == 9 ? uint32_t(MeL1) : 0u});
+    CHECK(pad.poll(level, peek));
+    CHECK_EQ(level.buttons, 0u);
+    CHECK_EQ(pad.gameplay(false, false), uint32_t(MeL1));
+    CHECK(pad.poll(level, peek));
+    CHECK_EQ(pad.gameplay(false, false), 0u);  // once
+}
+
 TEST(me_controls_30fps_gameplay_edges) {
     MeLivePad<Reading> pad;
     MeParkourInput input;
@@ -239,7 +260,7 @@ TEST(me_controls_30fps_gameplay_edges) {
         pad.menu_consumed |= consumed;
         const auto buttons = pad.gameplay(menu, paused);
         paused = menu;
-        if (!menu) input.update(buttons, [&](const char* command) { events.emplace_back(command); });
+        if (!menu) input.update(buttons, [&](const char* command) { events.emplace_back(command); }, pad.again);
         return buttons;
     };
     frame({MeL2});
@@ -253,8 +274,10 @@ TEST(me_controls_30fps_gameplay_edges) {
     static_assert(chord == 82);
     frame({chord});
     frame({chord});
-    frame({0, chord});
-    frame({chord});
+    frame({0, chord});  // let go and pressed again: one tick gets both, as the PC does
+    CHECK_EQ(events.size(), size_t(9));
+    CHECK_EQ(frame({chord}), chord);
+    CHECK_EQ(events.size(), size_t(9));
     frame({0});
     CHECK(events == std::vector<std::string>({"Jump", "Crouch", "AttackPress",
           "StopJump", "StopCrouch", "AttackRelease", "Jump", "Crouch", "AttackPress",

@@ -186,10 +186,10 @@ inline Object* reach_spec(Object* from, Object* to) {
 struct SpecFields {
     explicit SpecFields(Object* o)
         : type(o ? o->cls : nullptr), proscribed(o && apt::is_a(o, "ProscribedReachSpec")),
-          move(o && apt::is_a(o, "TdMoveReachSpec")) {}
+          move(o && apt::is_a(o, "TdMoveReachSpec")), forced(o && apt::is_a(o, "ForcedReachSpec")) {}
 
     Class* type;
-    bool proscribed, move;
+    bool proscribed, move, forced;
     Field radius{type, "CollisionRadius"};
     Field height{type, "CollisionHeight"};
     Field landing{type, "MaxLandingVelocity"};

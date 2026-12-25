@@ -273,6 +273,17 @@ for name, cls, node, pc, end, title in (('path_cost_move', 'TdMoveReachSpec', 'T
          code=[(0x1242770, 0x1242AB5), (0xF9F910, 0xF9FAED), (0x11E7C00, 0x11E7C9B), *([(0x12433B0, 0x12435DD)] if vault else [])],
          stubs={**links.ROUTE_CASTS, 0x1240420: is_a('TdReachSpec_GrabHeave', *(['spec'] if cls.endswith('GrabHeave') else [])), 0x1243290: is_a('TdMoveNode_Vault', 'to')}, shape=runs)
 
+# The links of the engine between two covers. They ask for a move of the pawn, and for nobody else on the two nodes.
+KNOWS = [*[F(f'pawn.{k}', 'b') for k in ('bCanCoverSlip', 'bCanMantle', 'bCanClimbCeilings')], F('pawn.bCanWalk', 'b', choices=[1])]
+HOLDS = [F(f'{at}.AnchoredPawn', f'r:{who}') for at, who in (('from', 'pawn'), ('to', 'other'))]
+for name, cls, pc, end in (('path_cost_slot', 'SlotToSlotReachSpec', 0xF9FE10, 0xF9FE55), ('path_cost_swat', 'SwatTurnReachSpec', 0xF9FEC0, 0xF9FEEA),
+                           ('path_cost_slip', 'CoverSlipReachSpec', 0xF9FEF0, 0xF9FF2A), ('path_cost_mantle', 'MantleReachSpec', 0xF9FE60, 0xF9FEBE),
+                           ('path_cost_ceiling', 'FloorToCeilingReachSpec', 0xF9FF70, 0xF9FFB7), ('path_cost_wall', 'WallTransReachSpec', 0xF9FF30, 0xF9FF62)):
+    case(name, pc, end, 'src/core/me_path.cpp:forced_cost', {**links.ROUTE, 'spec': cls, 'to': 'CoverSlotMarker', 'other': 'TdBotPawn'},
+         links.OPEN + KNOWS + HOLDS + [F('to.bSpecialForced', 'b'), F('spec.reachFlags', 'i', choices=[0, 1, 8]), F('spec.Distance', 'i', 50, 3000, far=False), F('to.Cost', 'i', 0, 900, far=False)],
+         [('ret', 'i')], title=f'U{cls}::CostFor', host='path_cost', this='spec', args=['&pawn'], host_args=[], ret='i', refs=links.ROUTE_REFS,
+         code=[(0xF9F910, 0xF9FAED)], stubs={**links.ROUTE_CASTS, 0xF9F8B0: Stub('SpecialCost of the scripts', 2, links.zero)})
+
 
 # What the scripts ask of a policeman.
 case('is_moving', 0x11E7E70, 0x11E7E96, 'src/core/me_sp01.cpp:219', {'self': 'TdAIController', 'pawn': 'TdBotPawn'},

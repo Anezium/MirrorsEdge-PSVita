@@ -64,8 +64,26 @@ struct MeScreenFade {
 struct MeCameraFade {
     float amount = 0.f;  // 0: nothing to draw
     float color[3]{};    // FadeColor / 255 as it is, linear
+    // Before all of that: what the slow time makes of the light of the scene, colour by colour.
+    float scene[3]{1.f, 1.f, 1.f};
+    float charged = 0.f;  // the flash when the slow time is full again: FXFScreen_ReactionTimeCharged
+    bool tints() const { return scene[0] != 1.f || scene[1] != 1.f || scene[2] != 1.f; }
 };
 MeCameraFade me_camera_fade(World& w);
+// Drawn over the finished picture. fall: how strongly a long fall pulls it, FXFScreen_UncontrolledFalling. scope: she looks
+// through the scope of a rifle.
+struct MeOverPicture {
+    float fall = 0.f;
+    double time = 0;  // of the world
+    bool scope = false;
+};
+MeOverPicture me_over_picture(World& w, Object* player_controller);
+// screen_effects.flag: the slow time and the flash when it is full again, the long fall, the scope, the blur of a scene.
+inline bool screen_effects = false;
+void me_slow_time_picture(World& w, Object* manager, MeCameraFade& out);  // the manager of a display
+// The blur of a fast run, and the direction in which a scene holds it (chapters 4 and 9).
+struct MeSpeedBlurSettings;
+MeSpeedBlurSettings me_speed_blur_settings(World& w, Object* manager);
 // 0x00e46c20: a scene moves the fade. `at` is the value of its curve.
 void me_track_camera_fade(World& w, Object* controller, float at);
 // 0x00e50570: the scene ends.

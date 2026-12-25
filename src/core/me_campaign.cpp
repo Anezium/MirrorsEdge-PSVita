@@ -432,8 +432,8 @@ Levels add_chapters(std::istream& table) {
         } else if (key == "default" && rest.size() == 1) {
             if (!spec.checkpoint(rest[0])) throw bad("unknown checkpoint " + rest[0]);
             spec.default_checkpoint = spec.playable_checkpoint = rest[0];
-        } else if (key == "completion" && rest.size() == 2) {
-            spec.completion = {rest[0], rest[1]};
+        } else if (key == "completion" && (rest.size() == 1 || rest.size() == 2)) {
+            spec.completion = {rest[0], rest.size() == 2 ? rest[1] : ""};  // the last chapter names no checkpoint
         } else if ((key == "live" || key == "load" || key == "volume") && rest.size() >= 2) {
             const auto id = number(rest[0]);
             Levels members;

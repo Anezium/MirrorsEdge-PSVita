@@ -327,6 +327,31 @@ TEST(me_campaign_story_chain_and_explicit_start) {
     CHECK(!chapter_for_map("Cranes_p") && !chapter_for_id("SP03"));
 }
 
+// Every chapter names the next one and a checkpoint that it has. The actions write mall_p for Mall_p.
+TEST(me_campaign_every_chapter_leads_to_the_next) {
+    const char* table = std::getenv("ME_STORY_TABLE");
+    if (!table) {
+        amrtest::skip("needs ME_STORY_TABLE, the table of all the chapters");
+        return;
+    }
+    std::ifstream rows(table);
+    add_chapters(rows);
+    const auto* chapter = chapter_for_map("Edge_p");
+    int count = 0;
+    for (; chapter && count < 10; ++count) {
+        const auto& end = chapter->completion;
+        const auto* next = chapter_for_map(end.map);
+        if (count == 9) {
+            CHECK(chapter->persistent == "Scraper_p" && end.map == "tdmainmenu" && !next);
+            continue;
+        }
+        if (!next || !next->checkpoint(end.checkpoint)) std::printf("    %s: %s %s\n", chapter->persistent.c_str(), end.map.c_str(), end.checkpoint.c_str());
+        CHECK(next && next->checkpoint(end.checkpoint));
+        chapter = next;
+    }
+    CHECK_EQ(count, 10);
+}
+
 TEST(me_campaign_table_adds_chapters) {
     auto add = [](const std::string& text) {
         std::istringstream table(text);
@@ -362,6 +387,8 @@ TEST(me_campaign_table_adds_chapters) {
     CHECK(spec->zones == std::vector<Levels>({{"Loft_p", "Loft_A", "Loft_B"}, {"Loft_p", "Loft_B"}}));
     CHECK(spec->checkpoint("roof top")->zone == 1 && spec->default_checkpoint == "Roof Top");
     CHECK(spec->completion.map == "Next_p" && spec->unload_groups == std::vector<Levels>{{"Loft_A"}});
+    CHECK(add("chapter\tSP78\tEnd\tEnd_p\t1\ncheckpoint\tA\t0\t0\ndefault\tA\ncompletion\ttdmainmenu\t\n"));
+    CHECK(chapter_for_map("End_p")->completion.map == "tdmainmenu" && chapter_for_map("End_p")->completion.checkpoint.empty());
     CHECK(spec->assets == Levels{"FX"} && spec->volume_levels == Levels{"Loft_B"});
     // A written chapter keeps its description, and older pointers stay valid.
     CHECK(add("chapter\tSP02\tOther\tOther_p\t1\ncheckpoint\tA\t0\t0\ndefault\tA\n"));
@@ -454,13 +481,13 @@ TEST(me_campaign_table_on_the_card) {
 // Kismet loads some levels together with those of a zone that no checkpoint names: the city behind a roof, an arena.
 TEST(me_campaign_late_levels_follow_the_load_that_brings_a_zone) {
     std::istringstream table(
-        "chapter\tSP78\tTest\tQuay_p\t3\nlevel\tQuay_Start\t0\nlevel\tQuay_Hall\t1\nlevel\tQuay_Hall_Art\t1\t2\n"
+        "chapter\tSP79\tTest\tQuay_p\t3\nlevel\tQuay_Start\t0\nlevel\tQuay_Hall\t1\nlevel\tQuay_Hall_Art\t1\t2\n"
         "level\tQuay_Far\t2\nlevel\tQuay_City\nlevel\tQuay_Song\nlevel\tQuay_Other\n"
         "checkpoint\tStart\t0\t0\ncheckpoint\tHall\t1\t10\ncheckpoint\tFar\t2\t20\ndefault\tStart\n"
         "load\t7\tQuay_Hall\tQuay_Hall_Art\tQuay_City\nload\t8\tQuay_Song\nload\t9\tQuay_Far\tQuay_City\tQuay_Other\n"
         "volume\t3\tQuay_Hall\tQuay_Other\n");
     add_chapters(table);
-    const auto* spec = chapter_for_id("SP78");
+    const auto* spec = chapter_for_id("SP79");
     CHECK(spec != nullptr);
     if (!spec) return;
     CHECK(late_levels(*spec, spec->zones.at(0)).empty());
@@ -2016,7 +2043,14 @@ void live(const char* map, const char* point, int hz, int ticks, Restore mode = 
     for (auto* op : rt.linker.objects()) {
         if (!op || op->package != w.world_info()->package || !op->cls ||
             op->cls->name != names().make("SeqAct_TdLevelCompleted")) continue;
+        // Subway, Factory and Scraper hold it in a sublevel. At 30 Hz this one passes for the action of a sublevel.
+        auto* const home = op->package;
+        if (hz == 30)
+            for (auto* other : rt.linker.objects())
+                if (other && other->package && other->package != home && other->package->name() == levels.back()) op->package = other->package;
+        CHECK((op->package == home) == (hz != 30));
         CHECK(w.kismet()->activate_input(op, 0));
+        op->package = home;
         break;
     }
     CHECK(session.level_completed() == &chapter.completion);

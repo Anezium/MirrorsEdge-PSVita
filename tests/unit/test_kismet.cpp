@@ -1155,6 +1155,43 @@ TEST(kismet_checkpoint_restores_pending_pin_after_schedule_went_idle) {
     CHECK_EQ(k.activations(), 2);
 }
 
+// Mirror's Edge: an action linked to a list acts on every object of the list (0x00e25e30), not on the first one.
+TEST(kismet_action_on_an_object_list_reaches_every_object) {
+    Linker lk;
+    InstanceStats inst;
+    if (!load_sequence_classes(lk, inst)) return;
+    if (lk.profile() != GameProfile::MirrorsEdge) return amrtest::skip("needs the packages of Mirror's Edge");
+    Vm vm(lk);
+    vm.register_core_natives();
+    World world(lk, vm);
+    world.register_natives();
+    Builder b{lk, vm, world};
+    auto* root = b.make("Engine.Sequence", nullptr, "ListRoot");
+    auto* list = b.make("Engine.SeqVar_ObjectList", root, "Pieces");
+    auto* plain = b.make("Engine.SeqVar_Object", root, "Other");
+    CHECK(root && list && plain);
+    if (!root || !list || !plain) return;
+    std::vector<Object*> objects;
+    for (const char* name : {"A", "B", "C", "D"}) objects.push_back(b.make("Engine.SeqVar_Object", root, name));
+    for (int i = 0; i < 3; ++i) Builder::add_object(list, "ObjList", objects[i]);
+    Builder::set_object(list, "ObjValue", objects[0]);  // the editor leaves the first one here
+    Builder::set_object(plain, "ObjValue", objects[3]);
+    Kismet k(lk, vm, world);
+    k.register_natives();
+    for (const char* type : {"Engine.SeqAct_SetPhysics", "Engine.SeqAct_ToggleHidden", "Engine.SeqAct_Destroy"}) {
+        auto* action = b.make(type, root, "Action");
+        CHECK(action);
+        if (!action) return;
+        Builder::set_object(action, "ParentSequence", root);
+        Builder::variable(action, 0, "Target", lk.find_class("Engine.SeqVar_Object"), {list, plain}, false, "Targets");
+        k.populate_variables(action);
+        const auto& targets = *Builder::array(action, "Targets");
+        CHECK_EQ(targets.num, 4);
+        for (int i = 0; i < targets.num && i < 4; ++i) CHECK(static_cast<Object**>(targets.data)[i] == objects[i]);
+        CHECK(k.linked_object_values(action, "Target") == objects);
+    }
+}
+
 // Mirror's Edge runs the chain of an action whole, the last queued first
 // (0x00e11ae0). The objects are listed backwards, so a scan in their order
 // would need one tick for each link.

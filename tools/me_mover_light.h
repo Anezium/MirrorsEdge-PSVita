@@ -14,25 +14,13 @@
 #include <string>
 #include <vector>
 
+#include "core/me_light.h"
 #include "core/particle_source.h"
 #include "core/vm.h"
 #include "core/ue_math.h"
 #include "core/world.h"
 
 namespace amr::me {
-
-using Light3 = std::array<float,3>;
-
-struct PlacedLight {
-    enum class Kind { Point, Spot, Directional, Sky } kind = Kind::Point;
-    Vec3 origin{}, direction{};  // direction: the way the light travels
-    float radius = 0, falloff = 2, inner = 1, outer = 0;  // cone limits are cosines
-    Light3 color{}, lower{};     // linear, brightness included; `lower` is the ground half of a sky light
-    uint32_t channels = 0;       // for a direct meeting
-    uint32_t composite = 0;      // for a light environment: CompositeDynamic stands for Dynamic
-    bool shadows = false;
-    bool movable = false;  // a lamp that rides with a lift: each point is lit by itself
-};
 
 struct LitActor {
     uint32_t channels = 0;
@@ -41,25 +29,6 @@ struct LitActor {
     Light3 glow{};  // AmbientGlow of its light environment: linear, from every side, with no lamp
     bool mean = false;  // the environment makes neither a lamp nor a harmonic light: only its mean is left
 };
-
-inline float dot3(const Vec3& a, const Vec3& b) { return a.x*b.x+a.y*b.y+a.z*b.z; }
-
-// Light that arrives at a point, and the direction it comes from.
-inline Light3 arriving(const PlacedLight& l, const Vec3& at, Vec3& from) {
-    float gain = 1;
-    if (l.kind == PlacedLight::Kind::Directional) from={-l.direction.x,-l.direction.y,-l.direction.z};
-    else {
-        const Vec3 d{l.origin.x-at.x,l.origin.y-at.y,l.origin.z-at.z};
-        const float square = dot3(d,d), length = std::sqrt(square);
-        from = length > 0 ? Vec3{d.x/length,d.y/length,d.z/length} : Vec3{0,0,1};
-        gain = l.radius > 0 ? std::pow(std::max(0.f,1-square/(l.radius*l.radius)),l.falloff) : 0;
-        if (l.kind == PlacedLight::Kind::Spot) {
-            const float k = std::clamp((-dot3(from,l.direction)-l.outer)/std::max(1e-4f,l.inner-l.outer),0.f,1.f);
-            gain *= k*k;
-        }
-    }
-    return {l.color[0]*gain,l.color[1]*gain,l.color[2]*gain};
-}
 
 inline bool meets(const PlacedLight& l, const LitActor& a) {
     return ((a.environment && !l.movable ? l.composite : l.channels) & a.channels) != 0;
@@ -166,27 +135,6 @@ inline std::set<std::string> mover_levels(const std::vector<std::vector<std::str
         if (std::find(zone.begin(), zone.end(), level) != zone.end())
             result.insert(zone.begin(), zone.end());
     return result;
-}
-
-// Lighting channels are named bits of a struct. `composite` moves CompositeDynamic onto Dynamic,
-// the way a light environment reads a light.
-inline uint32_t lighting_channels(const Object* component, bool composite = false) {
-    const auto* p = component && component->cls && component->props
-        ? component->cls->find_prop(names().make("LightingChannels")) : nullptr;
-    if (!p || p->pk != PropKind::Struct || !p->ref) return 0;
-    const auto* type = static_cast<const Struct*>(p->ref);
-    auto bit = [&](const char* name) {
-        const auto* b = type->find_prop(names().make(name));
-        return b && b->pk == PropKind::Bool ? b->bool_mask : 0u;
-    };
-    uint32_t bits = 0;
-    std::memcpy(&bits,component->props+p->offset,std::min<size_t>(4,size_t(p->elem_size)));
-    bits &= ~bit("bInitialized");
-    if (composite) {
-        const bool on = bits & bit("CompositeDynamic");
-        bits = (bits & ~(bit("Dynamic") | bit("CompositeDynamic"))) | (on ? bit("Dynamic") : 0);
-    } else bits &= ~bit("CompositeDynamic");
-    return bits;
 }
 
 } // namespace amr::me

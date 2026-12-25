@@ -622,6 +622,7 @@ void write_next_save() {
 }  // namespace
 
 void save_me_profile_later(const std::string& dir, const MeProfile& profile) {
+    if (dir.empty()) return;
     MeProfileReceipt refused;
     refused.checkpoint = profile.last_checkpoint_name;
     if (!validate_profile(profile, refused.error)) return report_save(std::move(refused));
@@ -664,6 +665,7 @@ std::string describe(const MeProfileReceipt& r) {
 }
 
 void save_me_settings_later(const std::string& dir, const std::vector<uint8_t>& content) {
+    if (dir.empty()) return;
     std::vector<uint8_t> bytes(kSettingsHeader);
     std::memcpy(bytes.data(), kSettingsMagic, 4);
     put32(bytes, 4, kSettingsVersion);
@@ -693,6 +695,7 @@ void save_me_settings_later(const std::string& dir, const std::vector<uint8_t>& 
 MeSettingsFile load_me_settings(const std::string& dir, std::vector<uint8_t>& content, std::string& error) {
     error.clear();
     content.clear();
+    if (dir.empty()) return MeSettingsFile::None;
     if (!finish_me_profile_saves(kMeSaveLimitMs)) {
         const auto bytes = unwritten().newest(settings_path(dir));
         if (bytes.size() > kSettingsHeader) {

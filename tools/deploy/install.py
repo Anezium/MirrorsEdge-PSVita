@@ -39,7 +39,7 @@ import time
 from pathlib import Path
 
 import card
-from release import (EBOOT, FLIGHT_PACK, MANIFEST, RECEIPT, Refused, app_inventory, app_payload,
+from release import (EBOOT, LEVEL_PACK, MANIFEST, RECEIPT, Refused, app_inventory, app_payload,
                      check_level_pack, digests, identity, manifest_text, parse_manifest)
 
 APP = "app0:/"
@@ -282,12 +282,11 @@ def load(config, override=""):
     elif receipt["app_files"] != inventory:
         raise Refused("the app files differ from the receipt")
     check_level_pack(config, files, receipt)
-    if FLIGHT_PACK in files:
-        sent = set(shipped(files, config))
+    sent = set(shipped(files, config))
+    for chapter in {name.partition("/")[0] for name in files if name.count("/") == 1 and name.endswith(LEVEL_PACK)}:
         for name in files:
-            if name in (FLIGHT_PACK, "sp01b/levels.reach") or (name.startswith("sp01b/E") and name.endswith((".vsc", ".vsc.vsl"))):
-                if name not in sent:
-                    raise Refused("install would omit " + name)
+            if name not in sent and re.fullmatch(chapter + r"/(?:levels\.(?:vlp|reach)|chapter\.tsv|[EL]\d+/.*\.vsc(?:\.vsl)?)", name):
+                raise Refused("install would omit " + name)
     return out, files, text, receipt, app
 
 
@@ -298,11 +297,11 @@ LOADER_ORDER = ("std::vector<size_t> order; for (size_t i = 0; i < chapter_->zon
 
 
 def loader_order(name):
-    """Sort key: the zones of a chapter as the loader asks them, by number, with E1 last in SP01b."""
-    zone = re.match(r"([^/]+)/E([0-9]+)/", name)
+    """Sort key: the zones of a chapter as the loader asks them, by number, with E1 last in SP01b, then its live sets."""
+    zone = re.match(r"([^/]+)/([EL])([0-9]+)/", name)
     if not zone:
         return name, 0, 0, name
-    return zone[1], zone[1] == "sp01b" and zone[2] == "1", int(zone[2]), name
+    return zone[1], 2 if zone[2] == "L" else zone[1] == "sp01b" and zone[3] == "1", int(zone[3]), name
 
 
 def shipped(files, config):
@@ -311,7 +310,8 @@ def shipped(files, config):
     for name in sorted(files, key=loader_order):
         if name == EBOOT or name.lower().endswith(".vpk"):
             continue
-        if name.endswith(tuple(config.get("host_only", []))):
+        # The table of a chapter goes on the card, although the reports beside it, of the same kind of file, stay here.
+        if name.endswith(tuple(config.get("host_only", []))) and not re.fullmatch(r"[^/]+/chapter\.tsv", name):
             continue
         if any(fnmatch.fnmatch(name, p) for p in config.get("once", [])):
             first = seen.setdefault((name.partition("/")[0], name.rpartition("/")[2]), name)
@@ -328,12 +328,37 @@ def order(name):
     return (name.endswith((".gen", ".vsc", ".sources", ".id")), name)
 
 
+def on_card(config):
+    """The names of the receipt and the manifest on the console. A package that goes on top of a release has its own."""
+    name = config.get("package", "build")
+    if not re.fullmatch(r"[a-z0-9_]+", name):
+        raise Refused("not the name of a package: " + name)
+    return name + ".receipt", name + ".manifest"
+
+
+def check_base(console, receipt):
+    """A package that goes on top of a release needs that very one: its files are made for one exact program."""
+    if "base" in receipt:
+        there = json.loads(console.get(RECEIPT) or b"null")
+        if not there or there["id"] != receipt["base"]:
+            raise Refused(f"this package goes on top of {receipt['base']}, and the console holds {there and there['id']}")
+
+
+def left_behind(console, receipt):
+    """Packages on the console that went on top of another release: the program refuses their files."""
+    for name, size in sorted(console.folder(console.config["data"]).items()):
+        if "base" not in receipt and size is not None and name.endswith(".receipt") and name != RECEIPT:
+            if json.loads(console.get(name)).get("base") != receipt["id"]:
+                yield name.removesuffix(".receipt")
+
+
 def console_state(console):
     """Manifest of the console, and whether a receipt says that it is complete."""
-    text = console.get(MANIFEST)
+    receipt_name, manifest_name = on_card(console.config)
+    text = console.get(manifest_name)
     if text is None:
         return {}, None
-    receipt = console.get(RECEIPT)
+    receipt = console.get(receipt_name)
     receipt = json.loads(receipt) if receipt else None
     if receipt and receipt["manifest_sha256"] != hashlib.sha256(text).hexdigest():
         raise Refused("the console manifest is not the one of its receipt")
@@ -346,9 +371,9 @@ def console_state(console):
 COLLISION = r"alc3\.(?:sources|receipt)"
 SCENE = r"(?:[\w.-]+\.vsc(?:\.vsl)?|scene\.meta|textures\.vtp(?:\.gen)?)"
 # Sp01VitaCharacters probes optional rigs and enumerates cooked weapon exports.
-CHARACTERS = (r"cast\.list|weapon-[\w.-]+-[1-9][0-9]*\.vsk|"
-              r"(?:celeste|cop-(?:patrol|swat|assault|gunner))(?:\.vsk|-stand\.van)|"
-              r"(?:cop-patrol-(?:head[45]|riot)|cop-support|helicopter|bag|pigeon|kate|faith-cinematic)\.vsk")
+CHARACTERS = (r"cast\.list|bodies\.list|body-[\w-]+\.vsk|weapon-[\w.-]+-[1-9][0-9]*\.vsk|"
+              r"(?:celeste|cop-(?:patrol|swat))(?:\.vsk|-stand\.van)|"
+              r"(?:cop-patrol-(?:head[45]|riot)|cop-support|helicopter|bag|pigeon|kate)\.vsk")
 
 
 LANGUAGES = ("FRA", "INT", "DEU", "ESN", "ITA", "POL", "RUS", "CZE", "HUN", "POR")  # tools/me_languages.py
@@ -420,6 +445,8 @@ def stale_zone_files(console, owned):
                     zone(chapter + "/" + name, r"zone\.levels")
             if "textures" in dirs:
                 scan(chapter + "/textures", r"textures\.gen")
+            if "screens" in dirs:
+                scan(chapter + "/screens", r"[0-9a-f]{16}\.film")
             if "characters" in dirs:
                 scan(chapter + "/characters", CHARACTERS)
         if "audio" in dirs:
@@ -463,8 +490,16 @@ def difference(console, out, files, config, inventory):
     names = shipped(files, config)
     stale = stale_zone_files(console, set(names))
     there, receipt = console_state(console)
-    todo = [k for k in names if
-            there.get(k) != files[k] or console.size(k) != (out / k).stat().st_size]
+    todo, equal = [], []
+    for k in names:
+        same = console.size(k) == (out / k).stat().st_size
+        if same and k not in there and console.sha256(k) == files[k]:
+            equal.append(k)  # left by an install that stopped or was taken back: no manifest names it, so its bytes were read
+        elif not same or there.get(k) != files[k]:
+            todo.append(k)
+    if equal:
+        print(f"{len(equal)} files, {sum((out / k).stat().st_size for k in equal) / 1e6:.0f} MB: already on the console and equal, read back and not sent",
+              flush=True)
     return sorted(todo, key=order), app_changes(console, inventory), stale, receipt
 
 
@@ -480,17 +515,18 @@ def protected(console, config):
 
 def install(console, config, override=""):
     out, files, text, receipt, app = load(config, override)
+    check_base(console, receipt)
     todo, changed, stale, old = difference(console, out, files, config, receipt["app_files"])
     before = protected(console, config)
-    there, _ = console_state(console)
     if isinstance(console, Drive):
         console.before_writing(sum((out / k).stat().st_size for k in todo) + sum(len(app[k]) for k in changed))
-    console.delete(RECEIPT)
+    receipt_name, manifest_name = on_card(config)
+    console.delete(receipt_name)
     console.delete(DONE)
     console.remove_stale(stale)
     # The manifest only names files that are whole on the console, so a stopped install resumes.
-    whole = {k: h for k, h in there.items() if k in files and k not in todo}
-    console.put(MANIFEST, manifest_text(whole).encode())
+    whole = {k: files[k] for k in shipped(files, config) if k not in todo}
+    console.put(manifest_name, manifest_text(whole).encode())
     for i, name in enumerate(todo, 1):
         data = (out / name).read_bytes()
         if hashlib.sha256(data).hexdigest() != files[name]:
@@ -498,7 +534,7 @@ def install(console, config, override=""):
         console.put(name, data)
         whole[name] = files[name]
         if i % 25 == 0:
-            console.put(MANIFEST, manifest_text(whole).encode())
+            console.put(manifest_name, manifest_text(whole).encode())
             print(f"{i}/{len(todo)} {name}", flush=True)
     wrong = [k for k in todo if hashlib.sha256(console.get(k)).hexdigest() != files[k]]
     if wrong:
@@ -508,11 +544,12 @@ def install(console, config, override=""):
     check_app(app_changes(console, {name: receipt["app_files"][name] for name in changed}))
     if protected(console, config) != before:
         raise Refused("a protected file changed")
-    console.put(MANIFEST, text.encode())
-    console.put(RECEIPT, json.dumps(receipt).encode())
+    console.put(manifest_name, text.encode())
+    console.put(receipt_name, json.dumps(receipt).encode())
     print(f"installed {receipt['id']}, {len(todo) + len(changed)} files sent and read back"
           + (f", was {old['id']}" if old else ""))
     write_card(console, config, receipt)
+    say_left_behind(console, receipt)
 
 
 def read_back(console, out, files, config, inventory):
@@ -534,31 +571,40 @@ def read_back(console, out, files, config, inventory):
     print(f"{len(names) + len(inventory)} files read back, {total / 1e6:.0f} MB, all equal")
 
 
+def say_left_behind(console, receipt):
+    for name in left_behind(console, receipt):
+        print(f"LEFT OF ANOTHER RELEASE: {name}. Install its package of this release too")
+
+
 def write_card(console, config, receipt):
     """The card file of the configuration: the next package may not lack what this release holds (gates/lineage.py)."""
-    if config.get("card") and not (isinstance(console, Drive) and not console.letter):  # a folder is a rehearsal
+    if config.get("card") and "base" not in receipt and not (isinstance(console, Drive) and not console.letter):  # a folder is a rehearsal
         text = json.dumps(dict(commit=receipt.get("commit", ""), receipt=receipt["id"], installed=time.strftime("%Y-%m-%d %H:%M")))
         Path(config["card"]).expanduser().write_text(text + "\n", encoding="utf-8")
 
 
 def adopt(console, config):
     out, files, text, receipt, _ = load(config)
+    check_base(console, receipt)
     check_zones(stale_zone_files(console, set(shipped(files, config))))
     before = protected(console, config)
     check_app(app_changes(console, receipt["app_files"]))
     read_back(console, out, files, config, receipt["app_files"])
     if protected(console, config) != before:
         raise Refused("a protected file changed")
-    console.delete(RECEIPT)
-    console.put(MANIFEST, text.encode())
-    console.put(RECEIPT, json.dumps(receipt).encode())
+    receipt_name, manifest_name = on_card(config)
+    console.delete(receipt_name)
+    console.put(manifest_name, text.encode())
+    console.put(receipt_name, json.dumps(receipt).encode())
     write_card(console, config, receipt)
+    say_left_behind(console, receipt)
     print("the console holds", receipt["id"])
 
 
 def verify(console, config, full=False):
     """Check the receipt, every app file and the sizes of all shipped data."""
     out, files, _, receipt, _ = load(config)
+    check_base(console, receipt)
     todo, changed, stale, there = difference(console, out, files, config, receipt["app_files"])
     check_zones(stale)
     check_app(changed)
@@ -618,6 +664,7 @@ def main():
             there_too = {n for n, s in console.folder(config["data"], required=True).items() if s is None and CHAPTER.fullmatch(n)}
             if there_too - cleaned_chapters(config, shipped(files, config)):
                 print("left alone:", ", ".join(sorted(there_too - cleaned_chapters(config, shipped(files, config)))))
+            say_left_behind(console, receipt)
             for name, reason in changed.items():
                 print(f"{APP}{name}: {reason}")
             size = sum((out / k).stat().st_size for k in todo) + sum(len(app[k]) for k in changed)

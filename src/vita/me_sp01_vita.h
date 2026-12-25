@@ -24,11 +24,11 @@
 #include "vita/me_aircraft.h"
 #include "vita/me_characters.h"
 #include "vita/me_crowd_draw.h"
+#include "vita/me_mark_draw.h"
 #include "vita/me_mesh_level.h"
 #include "vita/npc_cull.h"
 
 namespace amr::vita {
-inline constexpr float kSp01NpcDrawSq = 12000.f * 12000.f;
 
 struct FrameRecord;
 // The clock between the parts of Sp01VitaCharacters::capture. tools/me_auto_player counts instead.
@@ -127,13 +127,11 @@ enum class Sp01NpcMeshKind {
     Bag,
     Pigeon,
     Kate,
-    Faith,
-    Assault,
-    Gunner,
     HelicopterGunner,
     PatrolCopRiot,  // the officer with a shotgun
     Cast,  // a character known only from cast.list
     Prop,  // a small object known only from cast.list
+    Listed,  // a man known only from bodies.list
 };
 
 // One live actor currently occupying a skinnable NPC slot. `mesh` indexes the
@@ -154,6 +152,7 @@ struct Sp01LiveNpc {
     // by `carry`, from the place of that skin to the place of now.
     bool carried = false;
     Mat4 carry;
+    float red = 0;  // Runner Vision on this body, 0 to 1
 };
 
 // Who gets one of `rows` rows of the renderer, as indices in ascending order. First those who reach
@@ -225,7 +224,13 @@ public:
     static constexpr size_t kPlayerWeapon = kMaxLiveNpcs;
     // Small animated objects of a cinematic (a sheet of paper, flags) have
     // rows of their own, so that they never displace a character.
-    static constexpr size_t kFirstProp = kPlayerWeapon + 1 + kMaxLiveBots;
+    // A shield is in the other hand of a man who has a weapon too. Its rows have no size in a chapter without one.
+    static constexpr size_t kFirstShield = kPlayerWeapon + 1 + kMaxLiveBots;
+    static constexpr size_t kMaxShields = 2;  // the most that one zone of the game makes
+    static constexpr size_t kFirstProp = kFirstShield + kMaxShields;
+    static constexpr size_t kLargeWeaponRows = 1;
+    // A body that is larger than the others and that at most so many men of a zone have gets one row, the first.
+    static constexpr int kRareMen = 3;
     static constexpr size_t kMaxProps = 40;
     static constexpr size_t kPropVertices = 1200;
     static constexpr size_t kMaxDraws = kFirstProp + kMaxProps;
@@ -242,6 +247,8 @@ public:
     int draw_mesh(size_t slot) const;
     // The detailed mesh that `mesh`, as given by draw_mesh, is a level of.
     int base_mesh(int mesh) const;
+    // The live mesh component in a row, or null.
+    const Object* draw_component(size_t slot) const;
     // Owner of a prop row. Its light must be sampled again when this changes.
     const Object* prop_component(size_t slot) const;
     // What the renderer last took from a row. The light of a row is sampled once, for the man, the
@@ -266,6 +273,8 @@ public:
     // Anything here is missing from the picture.
     const std::vector<std::string>& undrawn() const { return undrawn_; }
     std::vector<size_t> draw_capacities() const;
+    // Without weapons.list every weapon row takes the largest weapon.
+    void size_weapon_rows(const std::string& dir);
 
     // `zone` lists the levels of the zone to draw, or is null for all in memory.
     bool load(World& world, const std::string& dir, std::string& error, const campaign::Levels* zone = nullptr);
@@ -314,6 +323,8 @@ public:
 
     // The people in the street, null without crowd.flag. Give them their vertices before skin_multi().
     MeCrowdDraw* people() const { return people_.get(); }
+    // The marks of shots, null without marks.tsv.
+    MeMarkDraw* marks() const { return marks_.get(); }
 
     AliceMesh upper;
     std::vector<AliceMesh> parts, npcs;
@@ -345,7 +356,7 @@ private:
         std::vector<float> normals;
         std::vector<AliceDrawVertex> cached;
         SkinPalette bones;  // of the pose in skinned_serial, to fill another stream
-        MeWeaponPose weapon;
+        MeWeaponPose weapon, shield;
         uint64_t pose_serial = 0;
         uint64_t skinned_serial = 0;
         double next_capture = 0;
@@ -354,6 +365,8 @@ private:
         bool component_pose = false;
         Level body, gun;
         uint64_t gun_serial = 0;
+        int gun_level = 0;  // what its row had room for: gun.drawn or lighter
+        int body_level = 0;  // the same for the body
         bool relevel = false;  // the same bones move another level
         Vec3 skin_at{};
         Rot3 skin_rot{};
@@ -369,12 +382,18 @@ private:
         std::vector<AliceDrawVertex> vertices;
         uint64_t serial = 0;
     };
-    std::array<WeaponCache, kMaxLiveBots> weapon_cache_;
+    std::array<WeaponCache, kMaxLiveBots + kMaxShields> weapon_cache_;
     MeWeaponPose player_weapon_;
     std::vector<MeWeaponExport> weapon_exports_;
+    std::vector<size_t> weapon_rows_;  // vertices that fit in each weapon row, the player's first and the shields last
+    std::vector<size_t> body_rows_;    // and in each body row
+    std::vector<MeCookedBody> bodies_;  // bodies.list
+    void size_body_rows();
+    int body_men(size_t rig) const;
+    void seat_large_body();
     bool keep_weapons_ = false;
     std::vector<const Object*> undrawn_weapons_;  // already in undrawn_
-    std::array<WeaponDraw, 1 + kMaxLiveBots> weapons_{};
+    std::array<WeaponDraw, 1 + kMaxLiveBots + kMaxShields> weapons_{};
     void capture_weapons(World& w, Object* player_mesh);
 
     // npcs holds the rigs, the weapons, then the lighter levels of both.
@@ -445,6 +464,8 @@ private:
     std::vector<Mat4> prop_palette_;
     // Level and export number of a cinematic actor, to its rig.
     std::map<std::pair<std::string, int>, CastActor> cast_;
+    // What the factories of the levels make, by its mesh.
+    std::map<std::string, CastActor> made_;
     std::vector<AliceAnim> cast_clips_;
     std::vector<BoneXform> prop_pose_;
     std::vector<std::string> undrawn_;
@@ -469,6 +490,7 @@ private:
     std::vector<BoneXform> next_pose_;
     std::vector<BoneXform> pose_;
     std::unique_ptr<MeCrowdDraw> people_;
+    std::unique_ptr<MeMarkDraw> marks_;
     DrawnPoses drawn_;  // writes to pose_, to the poses of npc_runtime_ and to those of people_
     Mat4 placement_;
     std::vector<Mat4> palette_;
@@ -491,7 +513,6 @@ private:
                                       size_t rows) const;
     RowClaim claim_row(World& w, Sp01LiveNpc& guard, bool holds) const;
     void share_guard_rows(World& w);
-    const Object* draw_component(size_t slot) const;
     int npc_rescan_frames_ = 0;
     void bind_npcs(World& world, bool force = false);
 };
@@ -506,7 +527,9 @@ extern bool zone_commit_slow;
 // audio port bridge, whose host tests use the usual audio_out stub.
 class Sp01VitaSession {
 public:
-    Sp01VitaSession() = default;
+    // The bridge of the program, whose port plays on from world to world; without one the session has its own.
+    explicit Sp01VitaSession(MeAudioBridge* shared = nullptr)
+        : own_audio_(shared ? nullptr : std::make_unique<MeAudioBridge>()), audio_(shared ? *shared : *own_audio_) {}
     ~Sp01VitaSession();
     Sp01VitaSession(const Sp01VitaSession&) = delete;
     Sp01VitaSession& operator=(const Sp01VitaSession&) = delete;
@@ -599,7 +622,8 @@ private:
     // The renderer can go away first. Streaming still releases its tickets at shutdown.
     std::shared_ptr<LevelStreamGate> display_gate_;
     std::unique_ptr<sp01::Session> story_;
-    MeAudioBridge audio_;
+    std::unique_ptr<MeAudioBridge> own_audio_;
+    MeAudioBridge& audio_;
     Sp01VitaCharacters characters_;
     MePost post_;
     std::string stage_;
@@ -629,7 +653,7 @@ private:
     bool zone_has_no_movers_ = false;
     SwapTiming swap_timing_;
     TickLaps laps_;
-    bool restart_audio(const std::string& dir, std::string& error);
+    bool restart_audio(const std::string& dir, const SoundDeviceState* before, std::string& error);
     void install_caption_observer();
 };
 

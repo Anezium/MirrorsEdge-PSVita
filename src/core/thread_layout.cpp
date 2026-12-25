@@ -50,6 +50,8 @@ const ThreadRow thread_table[int(ThreadRole::Count)] = {
     {ThreadRole::CardWrite, "amr_card", {kAny, kLoad}, {kCore2, kLoad}},
     {ThreadRole::FilmSound, "me_film_sound", {kAny, 0x40}, {kCore2, 0x40}},  // beside amr_audio_out, only during a film
     {ThreadRole::AssetDecode, "amr_decode", {kAny, kLoad}, {kCore2, kLoad}},
+    {ThreadRole::ScreenFilm, "me_screen_film", {kAny, kLoad}, {kCore2, kLoad}},
+    {ThreadRole::LoadingFilm, "me_load_film", {kCore2, kLoad}, {kCore2, kLoad}},  // only while a level loads
 };
 
 bool threads_pinned() { return pinned.load(std::memory_order_relaxed); }

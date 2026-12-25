@@ -31,6 +31,9 @@ constexpr unsigned kEmptyWaitUs = 2000;
 AudioRing<kRingFrames> g_ring;
 std::atomic<bool> g_opened{false};
 std::atomic<bool> g_running{false};
+// The thread leaves the ring alone from the moment it says Resting.
+enum class Turn { Play, Rest, Resting };
+std::atomic<Turn> g_turn{Turn::Play};
 std::atomic<int> g_port{-1};
 std::atomic<int> g_last_port{-1};
 std::atomic<int> g_rate{48000};
@@ -60,6 +63,16 @@ int drain_thread(SceSize, void*) {
     bool playback_started = false;
     uint64_t tone_cursor = 0;
     while (g_running.load(std::memory_order_acquire)) {
+        if (const auto turn = g_turn.load(std::memory_order_acquire); turn != Turn::Play) {
+            if (turn == Turn::Rest) {
+                if (playback_started && sceAudioOutOutput(g_port.load(std::memory_order_relaxed), nullptr) < 0)
+                    g_output_errors.fetch_add(1, std::memory_order_relaxed);
+                primed = playback_started = false;
+                g_turn.store(Turn::Resting, std::memory_order_release);
+            }
+            sceKernelDelayThread(kEmptyWaitUs);
+            continue;
+        }
         if (g_test_tone) {
             // Bypass assets, mixer and producer scheduling, preserving the exact
             // port, conversion, grain storage and blocking output call.
@@ -147,22 +160,39 @@ AudioOutStats snapshot() {
     return s;
 }
 
+void clear_counters() {
+    g_open_error.store(0, std::memory_order_relaxed);
+    g_output_errors.store(0, std::memory_order_relaxed);
+    g_nonzero_grains.store(0, std::memory_order_relaxed);
+    g_frames_discarded.store(0, std::memory_order_relaxed);
+    g_reprime_grains.store(0, std::memory_order_relaxed);
+}
+
+void final_lines(AudioOutStats* stats);
+
 }  // namespace
 
 bool audio_out_open(int rate, void (*log)(const char*), bool test_tone, bool threaded_mix) {
     if (g_running.load(std::memory_order_acquire)) {
-        logf("audio out: already open");
+        if (g_turn.load(std::memory_order_acquire) == Turn::Resting) {
+            g_log = log;
+            g_prefill = threaded_mix ? kAudioThreadPrerollFrames : kGrain;
+            clear_counters();
+            g_ring.reset();
+            g_opened.store(true, std::memory_order_release);
+            g_turn.store(Turn::Play, std::memory_order_release);
+            logf("audio out: the port goes on");
+        } else {
+            logf("audio out: already open");
+        }
         return true;
     }
     g_log = log;
     g_test_tone = test_tone;
     g_prefill = threaded_mix ? kAudioThreadPrerollFrames : kGrain;
     g_rate.store(rate > 0 ? rate : 48000, std::memory_order_relaxed);
-    g_open_error.store(0, std::memory_order_relaxed);
-    g_output_errors.store(0, std::memory_order_relaxed);
-    g_nonzero_grains.store(0, std::memory_order_relaxed);
-    g_frames_discarded.store(0, std::memory_order_relaxed);
-    g_reprime_grains.store(0, std::memory_order_relaxed);
+    clear_counters();
+    g_turn.store(Turn::Play, std::memory_order_relaxed);
     g_opened.store(false, std::memory_order_relaxed);
     g_port.store(-1, std::memory_order_relaxed);
     g_last_port.store(-1, std::memory_order_relaxed);
@@ -261,6 +291,19 @@ void audio_out_close(AudioOutStats* stats) {
         sceAudioOutReleasePort(g_port.load(std::memory_order_relaxed));
         g_port.store(-1, std::memory_order_relaxed);
     }
+    final_lines(stats);
+}
+
+void audio_out_rest(AudioOutStats* stats) {
+    if (!g_running.load(std::memory_order_acquire) || g_test_tone) return audio_out_close(stats);
+    g_opened.store(false, std::memory_order_release);  // nobody pushes any more
+    g_turn.store(Turn::Rest, std::memory_order_release);
+    while (g_turn.load(std::memory_order_acquire) != Turn::Resting) sceKernelDelayThread(1000);
+    final_lines(stats);
+}
+
+namespace {
+void final_lines(AudioOutStats* stats) {
     // The producer must be stopped before close(): this is where the remaining
     // queued frames become residual rather than being silently replayed.
     g_frames_discarded.store(g_ring.queued_frames(), std::memory_order_relaxed);
@@ -292,6 +335,7 @@ void audio_out_close(AudioOutStats* stats) {
     logf(buf);
     if (stats) *stats = s;
 }
+}  // namespace
 
 AudioOutStats audio_out_stats() { return snapshot(); }
 

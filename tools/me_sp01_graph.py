@@ -61,7 +61,7 @@ class Graph:
                 self.nodes[i] = self.tags(r)
         world, = self.of_type("WorldInfo")
         self.levels = {i: self.name_of(self.nodes[i]["PackageName"])
-                       for i in objects(self.nodes[world]["StreamingLevels"])}
+                       for i in objects(self.nodes[world].get("StreamingLevels", bytes(4)))}
         self.descriptors = {i: self.name_of(self.nodes[i]["PackageName"])
                             for i in self.of_type("LevelStreamingKismet")}
         # Levels that WorldInfo lists and no descriptor names, or the reverse.

@@ -17,6 +17,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <unordered_set>
@@ -24,6 +25,7 @@
 #include <vector>
 
 #include "audio_data.h"
+#include "audio_echo.h"
 #include "audio_limit.h"
 #include "audio_prefetch.h"
 #include "audio_stream.h"
@@ -60,6 +62,7 @@ struct AudioLeaf {
     std::vector<SoundFalloff> outer;  // of the attenuation nodes above the last one
     std::vector<AudioVelocity> velocity;
     SoundLeafNodes nodes;
+    bool waits = false;          // SoundNodeAmbient: without a channel it goes on unheard, any other wave ends
     int round = -1;              // the loop that starts this part of the cue again, or none
     SoundFalloff falloff() const {
         return {attenuate, radius_min, radius_max, db_at_max, distance_model, low_pass, lpf_radius_min, lpf_radius_max};
@@ -127,6 +130,8 @@ struct AudioPlan {
     uint8_t group_index = 0;
     float group_max_distance = 0.f;
     AudioMarker marker;
+    bool always = false;   // bAlwaysPlay: before the others when channels are short
+    bool remains = false;  // bShouldRemainActiveIfDropped: does not end without a channel
     // A loop with something to draw below it. When all its waves have ended, that part starts again, with new draws
     // (00B7FE50, 00B7FD90). `above` is what the nodes over the loop gave: it stays.
     struct Round { int node; AudioLeaf above; };
@@ -176,8 +181,13 @@ bool audio_plan_round(const AudioCueInfo& cue, const AudioPlan::Round& round, co
 // SoundNode's bSpatialize=false alone only suppresses panning.
 void audio_plan_allow_spatialization(AudioPlan* plan, bool allow);
 
+// own_sounds.flag, ME_OWN_SOUNDS turn it on: each placed sound is its own, and the 32 loudest waves have the channels, as on the PC.
+// Off until its cost on the console is measured: the placed sounds of a prefab are one sound, and the 33rd stops an old one.
+extern bool own_sounds;
 // Trial switch of the console: distant sounds keep their high tones, as before.
 extern bool sound_far_tones_stay;
+// The same for the places: no echo.
+extern bool sound_no_echo;
 
 // The mixer consumes AudioPlan leaves and produces stereo s16 at 48 kHz.
 struct AudioSubtitlePolicy {
@@ -202,6 +212,7 @@ public:
         float volume = 0.0f;   // base gain at the start, after cue/class volumes
         double duration = 0.0; // leaf duration, seconds
         bool spatial = true;
+        bool dropped = false;  // Finish: louder waves have all the channels, and the loop above it never turns again
     };
     struct Caption {
         uint32_t instance = 0;
@@ -223,6 +234,7 @@ public:
         int voices_finished = 0;
         int voices_stopped = 0;
         int voice_steals = 0;
+        int dropped = 0;  // waves that ended without a channel
         int max_active = 0;
         uint64_t frames = 0;
         double mix_ms = 0.0;
@@ -272,10 +284,14 @@ public:
     void set_output_rate(int rate) { rate_ = rate > 0 ? rate : 48000; }
     int output_rate() const { return rate_; }
     void set_max_voices(int n) { max_voices_ = n > 0 ? n : 32; }
+    // How many waves sound at once, the loudest first (UAudioDevice 0x00b70200). 0: all that play.
+    void set_channels(int n) { channels_ = n; }
+    int without_channel() const { return without_channel_; }
     void set_seed(uint64_t seed) { rng_ = AudioRandom(seed); }
     void set_sound_class_volume(const std::string& name, float volume);
     float sound_class_volume(const std::string& name) const;
     void set_master_volume(float volume) { master_ = volume; }
+    float master_volume() const { return master_; }
     void set_level_sink(std::function<void(const std::string&)> sink) { level_sink_ = std::move(sink); }
 
     // Adds an asset; `encoded` must stay with the mixer (it moves it).
@@ -326,6 +342,9 @@ public:
         underruns_ = underruns;
     }
     void clear_listener();
+    // The echo of the place where the listener is, and a bit for every group of sounds that never echoes.
+    void set_place(const EchoValues& values, uint32_t dry_groups) { place_ = values, dry_groups_ = dry_groups; }
+    const EchoValues& place() const { return place_; }
 
     // Renders the next dt worth of frames into `block()` (stereo interleaved).
     void tick(float dt, bool paused = false);
@@ -408,6 +427,8 @@ private:
         bool vorbis_eof = false;
         uint64_t frames_played = 0;
         bool heard = false;
+        bool channel = true;   // false: it goes on, but nobody hears it
+        bool always = false, waits = false;
     };
     struct Instance {
         AudioMarker marker;
@@ -428,13 +449,17 @@ private:
     uint32_t frames_for_dt(float dt, bool paused);
     void tick_frames(uint32_t frames, bool paused);
     size_t skip_delay(Voice& v, size_t frames) const;
+    void choose_channels();
+    void set_channel(uint32_t instance, int leaf, bool on, bool end);
+    std::vector<std::pair<float, Voice*>> ranked_;
     void advance_voice(Voice& v, size_t frames);
-    void voice_event(Voice& v, Event::Kind kind);
+    void voice_event(Voice& v, Event::Kind kind, bool dropped = false);
     Voice make_voice(const AudioLeaf& leaf, const AudioPlan& plan, const Asset* asset, const Instance& inst) const;
     void prepare_output(Voice& v);
     void take_voices(uint32_t instance, std::vector<Voice>& voices);
     static bool goes_on(const Instance& inst);
-    void render_voice(Voice& v, float* out_l, float* out_r, size_t frames);
+    // `echo`: what the place gets of the voice, null for nothing.
+    void render_voice(Voice& v, float* out_l, float* out_r, float* echo, size_t frames);
     Encoded encoded_block(Voice& v, uint32_t block, uint32_t current, const uint8_t** data, size_t* stride);
     Encoded try_block(Voice& v, uint32_t frame);
     Encoded ensure_block(Voice& v, uint32_t frame);
@@ -454,6 +479,8 @@ private:
     bool timing_ = true;
     int rate_ = 48000;
     int max_voices_ = 32;
+    int channels_ = 0;
+    int without_channel_ = 0;
     float master_ = 1.0f;
     double sample_accum_ = 0.0, pause_sample_accum_ = 0.0;
     uint64_t frame_counter_ = 0;
@@ -496,6 +523,10 @@ private:
     float listener_roll_ = 0;
     Vec3 listener_right_{0, 1, 0};
     AudioGroups::Gains group_gains_{}, group_high_{};
+    EchoValues place_;             // where the listener is
+    uint32_t dry_groups_ = 0;      // the groups that never echo
+    std::unique_ptr<Echo> echo_;   // made for the first place that has one
+    std::vector<float> to_echo_;
     bool have_listener_ = false;
 };
 
@@ -505,8 +536,16 @@ private:
 
 struct AudioRuntimeOptions {
     std::string asset_dir;    // directory holding audio-manifest.txt
+    std::string menus;        // the folder of the bank of the menus, beside the one of asset_dir: it can be missing
     std::string captions;     // the audio.vst of another language than the voices; else the one of asset_dir
-    uint32_t seed = 0x51ED2701u;
+    uint32_t seed = next_seed();
+    // On the PC rand() runs on from level to level (0x00b101ad). Here every level has its own mixer, so once a
+    // program has given a seed each mixer takes the next one. Without a seed each starts the same, for the tests.
+    inline static std::optional<uint32_t> start_seed;
+    static uint32_t next_seed() {
+        if (!start_seed) return 0x51ED2701u;
+        return *start_seed = *start_seed * 1664525u + 1013904223u;
+    }
     int max_voices = 32;
     bool trace = false;
     bool level_trace = false;
@@ -590,6 +629,17 @@ constexpr float me_notify_subtitle_priority = 10000.f;
 // Who speaks for SeqAct_TdPlaySoundOnRandomAI (01259a60): the first guard that stands between the two distances of the
 // action from the player. `controllers` is WorldInfo.ControllerList: the newest first.
 Object* me_sound_speaker(World& world, Object* op, const std::vector<Object*>& controllers);
+
+// What the game has set on the sound device: the volumes of the player, the sound mode, how loud the street is from a
+// room. The PC has one device from start to end (0x00fa2e7b writes in it), we make a runtime for every bank. The one that
+// takes the place of another in the same world goes on from the state of the old one.
+struct SoundDeviceState {
+    Object* object = nullptr;
+    AudioGroups groups;
+    AudioGroups::Gains gains{}, high{};
+    SoundMixGroups mix;
+    float master = 1.f;
+};
 
 class AudioRuntime final : public ZoneSounds {
 public:
@@ -685,6 +735,7 @@ public:
     void log_summary(const std::function<void(const char*)>& log) const;
     const AudioMixer& mixer() const { return mixer_; }
     const AudioGroups& groups() const { return groups_; }
+    int echo_type() const { return echo_.type(); }  // ReverbVolume.EReverbPreset
     Linker& linker() const { return lk_; }
     const World& world() const { return world_; }
     const Vm& vm() const { return vm_; }
@@ -696,6 +747,7 @@ public:
     // Capture (host WAV): the mixed blocks of the run.
     void set_capture(bool on);
     bool write_wav(const std::string& path);
+    void play_on(float dt);
     void hold_output(bool on);
     void flush_output();
     void shutdown_output();
@@ -727,6 +779,9 @@ public:
     // released when its world is destroyed.
     Object* device_object() const { return device_object_; }
     void set_device_object(Object* o) { device_object_ = o; }
+
+    SoundDeviceState device_state() const;
+    void continue_from(const SoundDeviceState& state);
 
 private:
     friend bool audio_anim_notify(World&, Object*, Object*, Object*, Object*, int);
@@ -769,12 +824,13 @@ private:
         struct Round {
             AudioPlan::Round loop;
             std::vector<int> leaves;
-            int left = 0;  // voices of this turn that still play
+            int left = 0;  // voices of this turn that still play, -1: the loop has lost its channel and is over
             AudioPlan next;
         };
         std::vector<Round> rounds;
         SoundStart start;
         bool spatial_allowed = true, has_place = false;
+        bool dropped = false;       // a wave of it has lost its channel
         bool cycles_apart = false;  // a placed actor waits its delays itself (update_cycles)
         void keep_nodes(AudioPlan& plan, const Vec3* at);
     };
@@ -798,6 +854,7 @@ private:
         bool leaving = false;  // the background of a place, on its way to silence
         float ambient_radius_sq = 0;
         std::vector<AmbientCycle> cycles;
+        std::vector<int> lost_loops;  // nodes of its cue that are over for good without a channel
         std::map<std::string, Object*> wave_parameters;
         float volume = 1.0f;
         float pitch = 1.0f;
@@ -873,6 +930,7 @@ private:
     const Object* last_music_ = nullptr;  // WorldInfo.LastMusicAction
     bool last_music_left_ = false;        // that action went with its level
     void music_level_leaves(const ObjectSet& removed);
+    bool music_plays_on(uint32_t instance) const;
     void update_music(float dt);
     std::vector<uint32_t> deferred_finishes_;
     bool paused_ = false;
@@ -888,8 +946,22 @@ private:
     bool scanned_ambients_ = false;
     bool level_music_checked_ = false;
     uint64_t ambient_actor_revision_ = 0;
-    std::vector<Object*> ranged_ambients_;
+    bool own_sounds_ = false;  // Mirror's Edge, with own_sounds
+    void lose_channel(uint32_t instance, int leaf);
+    void forget_placed(Object* component);
+    struct RangedAmbient {
+        Object* component;
+        ComponentState* state;
+        Vec3 at;
+        float radius_sq;
+        bool far = false;  // out of reach: only its distance is looked at
+    };
+    std::vector<RangedAmbient> ranged_ambients_;
+    bool ambient_touched_ = false;  // a script has started or stopped one of them
     double real_time_ = 0;
+    EchoFade echo_;
+    double echo_due_ = 0;
+    void tick_echo();
     int frame_ = 0;
     AudioMixer::OutputSink sink_;
     CaptionObserver caption_observer_;
@@ -928,6 +1000,7 @@ AudioRuntime* audio_instance(const Vm& vm);
 void release_world_audio(const World& world);
 void audio_clear_kismet_poll();
 void audio_tick(float dt, bool paused);
+void audio_play_on(float dt);  // the world waits for its levels, the sounds do not
 void audio_shutdown_output();
 void audio_set_options(const AudioRuntimeOptions& options);
 const AudioRuntimeOptions& audio_options();

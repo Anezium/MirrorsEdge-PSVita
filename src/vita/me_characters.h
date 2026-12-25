@@ -1,5 +1,6 @@
 #pragma once
 
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -13,10 +14,20 @@ namespace amr {
 class World;
 namespace vita {
 
-// Give everybody the light of a sunny roof, as before. rooftop_light.flag on the console, ME_ROOFTOP_LIGHT on the host.
+// Everybody has the light of a sunny roof, as before. level_light.flag on the console and ME_LEVEL_LIGHT on the host give the
+// light of the levels: off until a picture with it has been compared with the PC.
 extern bool rooftop_light;
 // The light of her arms and of her legs. The PC has a light environment for each, which differ in the bounce only.
-struct PlayerShade { bool lit = false; CharacterShade arms, legs; };
+struct PlayerShade {
+    bool lit = false;
+    CharacterShade arms, legs;
+    Vec3 at{};        // the pawn, and the time of the game: for the picture of the place below her (picture_below.h)
+    double time = 0;
+    // The material of the arms holds this colour between .001 and .95, the one of the legs does not.
+    void below(const float c[3]) {
+        for (int k = 0; k < 3; ++k) arms.second[k] = c[k] < .001f ? .001f : c[k] > .95f ? .95f : c[k], legs.second[k] = c[k];
+    }
+};
 PlayerShade player_shade(World& world, Object* arms);
 
 Object* me_weapon_mesh(World& world, const Class* bot_template, bool local);
@@ -32,6 +43,20 @@ struct MeWeaponExport {
 };
 // Every weapon of a characters directory, sorted by file name, without the lighter levels.
 std::vector<MeWeaponExport> me_cooked_weapons(const std::string& dir);
+// Which files the cook gave a number of holders, and that number: at most so many guards hold it at the same time.
+// Any guard can hold a weapon without a line.
+inline constexpr const char* kMeWeaponList = "weapons.list";
+std::map<std::string, int> me_weapon_holders(const std::string& dir);
+// The bodies that the cook wrote for the men of a chapter: `body` and `head` are paths of meshes in lower case, `head` is
+// "-" without one. `men` is how many one zone can make in all, the most of its zones, or 0 when that is not known.
+// `shield` is the file of what they hold in the other hand, or "-".
+struct MeCookedBody {
+    std::string body, head, file, shield;
+    int men = 0;
+};
+inline constexpr const char* kMeBodyList = "bodies.list";
+std::vector<MeCookedBody> me_cooked_bodies(const std::string& dir);
+void write_me_cooked_bodies(const std::string& dir, const std::vector<MeCookedBody>& bodies);
 // The mesh alone, for a weapon whose level is not in memory yet.
 bool load_me_weapon_file(const std::string& dir, const std::string& file, AliceMesh& mesh, std::string& error,
                          SkinLayout layout = SkinLayout::Split);
@@ -48,7 +73,9 @@ struct MeWeaponPose {
     std::vector<float> normals;
     SkinPalette bones;  // instead of the two above when the mesh has lines
     float red = 0;  // of the sign that she can take it, me_weapon_red
-    Object* capture(World& world, Object* body, bool local, const Mat4& basis, bool refresh = true);
+    // `holder` is the field of the pawn with the actor that has the mesh, `mesh` the field of that actor.
+    Object* capture(World& world, Object* body, bool local, const Mat4& basis, bool refresh = true,
+                    const char* holder = "Weapon", const char* mesh = "Mesh");
     void prepare(const AliceMesh& mesh);
     Object* component() const { return component_; }
 private:

@@ -2,6 +2,7 @@
 
 #include "vita/draw_reach.h"
 #include "vita/scene_lod.h"
+#include "vita/second_view.h"
 
 namespace amr { namespace vita {
 
@@ -60,8 +61,19 @@ public:
     // oversized group may consume that budget alone to guarantee progress.
     Update upload(size_t byte_budget = kFrameBytes);
 
+    // The still scenery of another view, at the end of `out`. Nothing here changes for the main view. A draw that moves is
+    // not in it: draws() always holds all of it. Needs index16.
+    void look(const SecondView& view, float bias, SecondList& out) const;
+
     const std::vector<SceneDraw>& draws() const { return draws_; }
     const std::vector<float>& centers() const { return centers_; }
+    // The bounds of each cluster that is shown by the group of a draw of draws().
+    template<class See> void shown_clusters(size_t draw, See see) const {
+        for (const auto i : groups_[draw_groups_[draw]].members)
+            if (desired_[i] >= 0) see(lods_.clusters[i].bounds);
+    }
+    // The bounds of all the clusters of that group, shown or not. The first call makes those of every group.
+    const SceneBounds& group_box(size_t draw);
     const std::vector<int8_t>& selection() const { return desired_; }
     const std::vector<int8_t>& applied() const { return applied_; }
     size_t pending() const { return pending_; }
@@ -140,6 +152,8 @@ private:
     size_t cursor_ = 0, pending_ = 0, capacity_bytes_ = 0, max_group_bytes_ = 0;
     std::vector<uint32_t> members_;
     std::vector<Group> groups_;
+    std::vector<uint32_t> draw_groups_; // Of each entry of draws_.
+    std::vector<SceneBounds> group_boxes_; // Empty until group_box.
     std::vector<uint32_t> bucket_; // Cluster -> stream group, independent of cooked group.
     std::vector<int8_t> resident_; // Levels in fixed windows, including hidden slices.
     std::vector<std::array<Range, 3>> ranges_;

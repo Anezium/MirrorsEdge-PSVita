@@ -23,7 +23,8 @@ Nothing drew one. The PC makes one shadow for each light environment (read at 0x
 - An environment with `bCastShadows` off has none: the crowd, and the people that a map marks.
 
 ## Change
-Off by default. `people_shadows.flag` on the console and `ME_PEOPLE_SHADOWS` on the host switch it on.
+Off by default. `people_shadows.flag` on the console and `ME_PEOPLE_SHADOWS` on the host switch it on. It needs the light
+of the levels too (`level_light.flag`, `ME_LEVEL_LIGHT`), for the lamps that make the shadow.
 
 `CharacterLights` keeps the second sphere beside the first. One ray a tick, over everybody, finds the floor under the
 nearest four. The vertices that are skinned already are drawn twice more, pressed onto that plane by the matrix alone,
@@ -35,7 +36,7 @@ with a list of at most 1,000 triangles that keeps the outline:
 
 Both cover the same pixels, since only the depth differs. So a wall in front, a step and the drop behind the edge of a roof
 stay as they are, and each pixel is darkened once. Bodies carry another bit, and no shadow falls on them. The shadows
-come after the opaque surfaces and their light maps, before everything blended. Nothing else uses the stencil.
+come after the opaque surfaces, their light maps and the marks of bullets, before everything blended. Nothing else uses the stencil.
 
 ## Why it is safe
 With the flag off, no sphere is summed, no ray is asked, no list is made and no state of the GPU changes. The ray only reads

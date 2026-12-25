@@ -2,6 +2,7 @@
 // (ME_LIGHT_PEOPLE), me_path_view --people puts them into the picture of the zone.
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -13,10 +14,11 @@
 #include "core/mesh.h"
 #include "vita/alice_file.h"
 #include "vita/body_shadow.h"
+#include "vita/npc_light.h"
 
 namespace amr::me {
 
-struct PersonSection { std::string texture; uint32_t flags = 0, first = 0, count = 0; };
+struct PersonSection { std::string texture; uint32_t flags = 0, first = 0, count = 0, second = 0; };
 struct Person {
     std::string name;
     LightSphere light;
@@ -58,7 +60,7 @@ public:
             n = uint32_t(p.sections.size());
             raw(&n, 1);
             p.sections.resize(n);
-            for (auto& s : p.sections) { list(s.texture); raw(&s.flags, 3); }
+            for (auto& s : p.sections) { list(s.texture); raw(&s.flags, 4); }
             raw(&p.shadow, 1);
             list(p.shadow_indices);
         }
@@ -76,10 +78,11 @@ struct PeopleShading {
     PeopleShading(const LightSphere& light, PeopleLight way) : way(way) {
         lamp = light.main_lamp(&rest);
         if (way == PeopleLight::Shade) shade = character_shade(light);
+        for (float& c : shade.second) c = way == PeopleLight::Rooftop ? 0 : .215861f;  // the grey of the package
         if (way == PeopleLight::Rooftop)  // kRooftopLight of src/vita/render.cpp
             shade = {{.72f, .755f, .775f}, {.72f*.28f, .755f*.28f, .775f*.28f}, {.48f, -.36f, .80f}, -1};
     }
-    void operator()(Vec3 n, float out[3]) const {
+    void operator()(Vec3 n, float out[3], uint32_t second_row = 0) const {
         const float length = std::sqrt(n.x*n.x + n.y*n.y + n.z*n.z);
         n = length > 1e-4f ? Vec3{n.x/length, n.y/length, n.z/length} : Vec3{0, 0, 1};
         if (way == PeopleLight::Exact) {
@@ -91,6 +94,9 @@ struct PeopleShading {
             const float x = std::max(shade.floor, n.x*d.x + n.y*d.y + n.z*d.z);
             for (int k = 0; k < 3; ++k) out[k] = shade.ambient[k] + shade.lamp[k]*x;
         }
+        const auto second = vita::vertex_shade(shade, vita::second_light(second_row));
+        for (int k = 0; k < 3; ++k)
+            out[k] += second.scale*(second.ground[k]*std::clamp(second.up[3]-n.z, 0.f, 1.f) + second.sky[k]*std::clamp(second.up[3]+n.z, 0.f, 1.f));
     }
 };
 

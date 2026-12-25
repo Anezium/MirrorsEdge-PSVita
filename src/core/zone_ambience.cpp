@@ -51,4 +51,8 @@ void me_tick_zone(World& w, Object* pawn, float dt, ZoneSounds* sounds) {
     leave(last, *sounds);
     w.set_object(pawn, "CurrentReverbVolume", zone);
 }
+
+void me_zone_in_new_mixer(World& w, Object* pawn, ZoneSounds& sounds) {
+    if (auto* zone = w.get_object(pawn, "CurrentReverbVolume"); zone && w.is_live(zone)) enter(w, zone, sounds);
+}
 }  // namespace amr

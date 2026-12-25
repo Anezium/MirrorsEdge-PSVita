@@ -99,6 +99,9 @@ public:
     // One mover alone: the box it fills now, and whether a box at `location` is in it.
     virtual bool component_box(const Object*, Vec3*, Vec3*) const { return false; }
     virtual bool overlaps_component(const Object*, const Vec3&, const Vec3&) const { return false; }
+    // The faces for a decal, see CollisionGeometry.
+    virtual bool mesh_faces(const Object*, const Vec3&, const Vec3&, const CollisionGeometry::FaceVisit&) const { return false; }
+    virtual bool bsp_faces(const Vec3&, const Vec3&, const CollisionGeometry::FaceVisit&) const { return false; }
     // True when `p` is inside this world's geometry bounds (for probes and
     // callers that need a coarse bounds check; movement never selects by it).
     virtual bool contains(const Vec3& p, float margin) const {
@@ -134,6 +137,12 @@ public:
     }
     bool overlaps_component(const Object* component, const Vec3& location, const Vec3& extent) const override {
         return geometry.overlaps_component(component, location, extent);
+    }
+    bool mesh_faces(const Object* component, const Vec3& lo, const Vec3& hi, const CollisionGeometry::FaceVisit& visit) const override {
+        return geometry.mesh_faces(component, lo, hi, visit);
+    }
+    bool bsp_faces(const Vec3& from, const Vec3& to, const CollisionGeometry::FaceVisit& visit) const override {
+        return geometry.bsp_faces(from, to, visit);
     }
     bool contains(const Vec3& p, float margin) const override {
         return geometry.contains(p, margin);
@@ -310,7 +319,11 @@ struct PawnMovementInfo {
     int landings = 0;
     int falling_ticks = 0;
     int failed_landings = 0;  // APawn +3C0, reset on accepted support
+    float held_in_fall = 0;   // seconds a fall of the player has not moved her at all
 };
+// A wall can refuse every tick of a fall: speed zero, for ever (docs/ME_ORIGINAL_BUGS.md, bug 4). True is the rule of the
+// PC and the default. The console application clears it: after half a second the player slides down the wall.
+inline bool fall_holds = true;
 void set_pawn_kynapse_rotation(Object* pawn, bool enabled);
 void forget_pawn_movement(const Object* pawn);
 void forget_pawn_movement(const ObjectSet& removed);

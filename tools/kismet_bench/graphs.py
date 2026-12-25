@@ -4,7 +4,7 @@ The unit test me_kismet_graphs_for_the_pc_bench writes the sequences and what ou
 sequences are built in the memory of the emulated PC program, with the vtables of its own classes, and its own code gets
 the same events and the same steps of time: the event 0x00e123d0, the sequence 0x00e12300 with its run 0x00e11ae0, the
 queue 0x00e0e530, and the actions: Toggle 0x00e1c7d0, the common part 0x00e12820, Delay, Switch, Gate, Increment, Compare,
-DelaySwitch, ForceMaterialMipsResident, Matinee without tracks, Finish, PlaySound and the sequence inside a sequence. Before each step
+DelaySwitch, SetInt, SetFloat, ForceMaterialMipsResident, Matinee without tracks, Finish, PlaySound and the sequence inside a sequence. Before each step
 of an action its linked variables are read (0x00e0e240): sums, flags and random numbers. Compared after each step: the order in which actions start, the actors whose
 handler runs, every flag, count, variable, impulse and disabled link.
 
@@ -35,7 +35,7 @@ FUNCTIONS = {0xE1C7D0: 'Toggle', 0xE12820: 'the common part of an action', 0xE12
              0xE1EBF0: 'DelaySwitch', 0xE1ECD0: 'its clock', 0xE19750: 'CompareFloat', 0xE0BD80: 'RandomSwitch', 0xE36500: 'ActivateRemoteEvent',
              0xE0E240: 'the linked variables', 0xE1D000: 'floats', 0xE1D370: 'whole numbers', 0xE1CDC0: 'flags', 0xE0CEC0: 'a random float',
              0xE0BBE0: 'the time of ForceMaterialMipsResident',
-             0xE11AE0: 'the run of its actions', 0xE0E530: 'the queue', 0xE37C50: 'a sequence starts', 0xE12CA0: 'Finish', 0xE52070: 'a Matinee starts', 0xE522E0: 'its inputs', 0xE51DD0: 'its clock', 0xE44F80: 'its end',
+             0xE11AE0: 'the run of its actions', 0xE0E530: 'the queue', 0xE37C50: 'a sequence starts', 0xE12CA0: 'Finish', 0xE18890: 'SetInt', 0xE187D0: 'SetFloat', 0xE52070: 'a Matinee starts', 0xE522E0: 'its inputs', 0xE51DD0: 'its clock', 0xE44F80: 'its end',
              0xE27EA0: 'PlaySound', 0xE282E0: 'the step of PlaySound'}
 IN, OUT, VAR, EVENTS = 0x20, 0x2C, 0x40, 0x24  # sizes of a link
 FLOATS = {'RemainingTime', 'SoundDuration', 'SwitchDelay', 'NextLinkTime', 'FloatValue', 'Position', 'PlayRate', 'ForceStartPosition', 'InterpLength', 'Duration'}
@@ -168,7 +168,7 @@ class Run:
     KINDS = ('Sequence', 'SeqAct_Toggle', 'SeqAct_Delay', 'SeqAct_Switch', 'SeqAct_Gate', 'SeqCond_Increment', 'SeqCond_CompareBool',
              'SeqAct_FinishSequence', 'SeqEvent_RemoteEvent', 'SeqEvent_SequenceActivated', 'SeqAct_DelaySwitch',
              'SeqCond_CompareFloat', 'SeqAct_ForceMaterialMipsResident', 'SeqAct_RandomSwitch',
-             'SeqAct_ActivateRemoteEvent', 'SeqAct_Interp', 'SeqAct_PlaySound', 'InterpData', 'SeqVar_RandomFloat', 'SeqVar_Bool', 'SeqVar_Int', 'SeqVar_Float')
+             'SeqAct_ActivateRemoteEvent', 'SeqAct_Interp', 'SeqAct_PlaySound', 'SeqAct_SetInt', 'SeqAct_SetFloat', 'InterpData', 'SeqVar_RandomFloat', 'SeqVar_Bool', 'SeqVar_Int', 'SeqVar_Float')
 
     def __init__(self):
         pc = self.pc = Pc()

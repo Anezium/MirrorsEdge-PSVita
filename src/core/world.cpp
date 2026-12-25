@@ -23,6 +23,7 @@
 #include "me_voice.h"
 #include "me_world.h"
 #include "particle_life.h"
+#include "me_decal_marks.h"
 #include "natives_engine.h"
 #include "npc_notifies.h"
 #include "npc_projectile.h"
@@ -148,6 +149,7 @@ World::World(Linker& lk, Vm& vm) : ui_(*this), lk_(lk), vm_(vm) {
     pawn_class_ = lk.find_class("Engine.Pawn");
     camera_class_ = lk.find_class("Engine.Camera");
     vm.world = this;
+    if (lk.profile() == GameProfile::MirrorsEdge) decal_marks_ = std::make_unique<DecalMarks>(*this);
     // The properties the every-actor paths read, resolved once: the class
     // layout never changes after linking. The kind check keeps the fast paths
     // below equivalent to get_bool/get_float (which reject a different kind).
@@ -1077,6 +1079,7 @@ size_t World::adopt_streamed_level(Object* level, const std::vector<Object*>& ac
     if (added && vm_.me_state) {
         me_link_navigation(*this, level, ordered);
         vm_.me_state->runner_vision.level_added();
+        vm_.me_state->scene_lamps.level_added();
     }
     if (begun_play_ && original_begin_route) route_level(level);
     return added;
@@ -1437,6 +1440,7 @@ bool World::destroy(Object* a) {
     set_bool(a, "bDeleteMe", true);
     if (!a->id) ended_.push_back(a);
     if (particle_life_) particle_life_->actor_destroyed(a);
+    if (vm_.me_state) vm_.me_state->rigid_bodies.remove(a);
     leave_routes(a);
     clear_all_timers(a, nullptr);
     // actors_ never holds an object twice, so one slot leaves both lists.
@@ -1490,6 +1494,8 @@ enum TickRole : uint32_t {
     TickHelicopter = 1u << 9, TickPilot = 1u << 10, TickAnchor = 1u << 11,
     TickTdAIManager = 1u << 12, TickTdHud = 1u << 13, TickHeliSniper = 1u << 14, TickTdWeapon = 1u << 15,
     TickTdVoice = 1u << 16, TickFlare = 1u << 17, TickLate = 1u << 18, TickCrowd = 1u << 19,
+    TickDecals = 1u << 20,
+    TickDummyPawn = 1u << 21,
 };
 }
 
@@ -1513,11 +1519,13 @@ uint32_t World::tick_class_roles(const Class* cls) {
         if (base == heli_sniper_class_) roles |= TickHeliSniper;
         if (base == dynamic_anchor_class_) roles |= TickAnchor;
         if (base == crowd_agent_class_) roles |= TickCrowd;
+        if (base == decal_manager_class_) roles |= TickDecals;
         if (base == td_ai_manager_class_) roles |= TickTdAIManager;
         if (base == td_hud_class_) roles |= TickTdHud;
         if (base == td_weapon_class_) roles |= TickTdWeapon;
         if (base == td_voice_manager_class_) roles |= TickTdVoice;
         if (base == flare_class_) roles |= TickFlare;
+        if (base == dummy_pawn_class_) roles |= TickDummyPawn;
     }
     if (iterating_me_actors_ && cls->cdo && get_byte(cls->cdo, "TickGroup") == 2) roles |= TickLate;
     entry = {cls, roles};
@@ -1783,11 +1791,13 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         heli_sniper_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdAI_HeliSniper") : nullptr;
         dynamic_anchor_class_ = iterating_me_actors_ ? lk_.find_class("Engine.DynamicAnchor") : nullptr;
         crowd_agent_class_ = iterating_me_actors_ ? lk_.find_class("Engine.CrowdAgent") : nullptr;
+        decal_manager_class_ = decal_marks_ ? lk_.find_class("Engine.DecalManager") : nullptr;
         td_ai_manager_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdAIManager") : nullptr;
         td_hud_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdHUD") : nullptr;
         td_weapon_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdWeapon") : nullptr;
         td_voice_manager_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdAIVoiceOverManager") : nullptr;
         flare_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdDirectionalFlareEmitter") : nullptr;
+        dummy_pawn_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdDummyPawn") : nullptr;
         fight_binding_revision_ = lk_.binding_revision();
         tick_class_bindings_.fill({});
     }
@@ -1866,6 +1876,8 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
                 script_profile::Origin profile_origin(script_profile::Phase::Tick, this, a);
 #endif
                 dispatch_event(a, target.fn, "Tick", fill_first_float, &dt);
+                // It has just put its gun at the marker and turned it to the target; the flash goes with it.
+                if ((roles & TickDummyPawn) && is_live(a)) me_place_flash(*this, get_object(a, "Weapon"));
             } else if (!roles && (awake_slow ? !a->state : !runs_state(vm_, a)) &&
                        (!timers_prop_ || !reinterpret_cast<const ScriptArray*>(a->props + timers_prop_->offset)->num)) {
                 // No callback has run since the live check. Empty events on
@@ -1974,6 +1986,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         if ((roles & TickCrowd) && is_live(a)) me_tick_crowd_agent(*this, a, dt);
         if ((roles & TickTdHud) && is_live(a)) me_tick_hud(vm_, a, dt);
         if ((roles & TickTdWeapon) && is_live(a)) me_tick_weapon(*this, a, dt);
+        if ((roles & TickDecals) && is_live(a)) decal_marks_->tick(a, dt);
         if ((roles & TickFlare) && is_live(a) && local_player_) me_tick_flare(*this, a, local_player_->player_camera());
         // The PC ticks the components of an actor before the next actor: a
         // clip his controller starts later in this frame moves from the next.
@@ -2000,7 +2013,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
     // input drivers without a controller in this frame's actor snapshot.
     if (!player_dispatched && local_player_) dispatch_player();
     // The physics scene steps after the actors (PC 0x00ac2da0, called at 0x00b5bba6).
-    if (vm_.me_state && vm_.me_state->rigid_bodies.size()) vm_.me_state->rigid_bodies.step(*this, dt);
+    if (vm_.me_state) vm_.me_state->rigid_bodies.step(*this, dt);
     {
         perf::RootZone<perf::RootAnimTree> root;
         perf::Zone z(perf::kAnimTree);
@@ -2020,6 +2033,8 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
 #endif
         local_player_->update_camera(dt);
     }
+    // The rays of the light, while the list of the movers that the queries of this tick made still holds.
+    if (vm_.me_state) vm_.me_state->character_lights.tick(*this, time());
     // Emitter and pool components tick in TG_DuringAsyncWork, after the
     // pre-async actors; this runtime's Kismet update closes the frame.
     if (particle_life_) particle_life_->tick(dt);
@@ -2446,6 +2461,7 @@ void World::remove_level(const ObjectSet& removed) {
     clear_camera_preset_references(*this, removed);
     forget_streamed_levels(removed);
     if (particle_life_) particle_life_->remove(removed);
+    if (decal_marks_) decal_marks_->remove(removed);
     if (sphinx_) {
         sphinx_->remove_level(removed);
         if (!sphinx_->active()) sphinx_.reset();
@@ -2557,6 +2573,7 @@ void World::mesh_swapped(Object* actor, Object* component, Object* before, Objec
 }
 
 void World::forget_unloaded_objects(const ObjectSet& removed) {
+    if (vm_.me_state) vm_.me_state->rigid_bodies.remove(removed);
     if (!mesh_swaps_.empty()) {
         const auto gone = std::remove_if(mesh_swaps_.begin(), mesh_swaps_.end(), [&](const MeshSwap& s) {
             return removed.count(s.actor) || removed.count(s.component) || removed.count(s.mesh);
@@ -2574,6 +2591,7 @@ void World::forget_unloaded_objects(const ObjectSet& removed) {
     if (!released) {
         ui_.remove(removed);
         if (particle_life_) particle_life_->remove(removed);
+        if (decal_marks_) decal_marks_->remove(removed);
         if (sphinx_) {
             sphinx_->remove_level(removed);
             if (!sphinx_->active()) sphinx_.reset();
@@ -2610,6 +2628,8 @@ void World::prune_level_objects(const ObjectSet& removed) {
         me_unlink_navigation(*this, removed);
         vm_.me_state->runner_vision.remove(removed);
         vm_.me_state->character_lights.remove(removed);
+        vm_.me_state->scene_lamps.remove(removed);
+        vm_.me_state->material_params.remove(removed);
         if (removed.count(vm_.me_state->last_movement_trace_actor))
             vm_.me_state->last_movement_trace_actor = nullptr;
     }

@@ -2,6 +2,7 @@
 // order. The packages declare the same classes and parameter lists as the real
 // Engine/AliceGame script, but no game data is needed: each native is called
 // through Vm::call's parameter buffer, and the iterators run a real loop body.
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <map>

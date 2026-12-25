@@ -6,8 +6,9 @@
 CONFIG.json holds the recipe and the paths of this machine; docs/DEPLOYMENT.md describes it.
 The tree comes from `git archive COMMIT`, never from a working copy. The steps run in order and
 the first failure stops everything, so files of an earlier build cannot be packed by mistake.
-The list of what the build must prove (tools/gate.py) is written before the first step. After the
-gates, gate.py compares it with what ran: a skipped or missing case refuses the receipt.
+The list of what the build must prove (tools/gate.py) is written before the first step. What needs no build
+is judged first: lineage, switches, needs and the gates that the recipe marks with "early". After the
+other gates, gate.py compares it with what ran: a skipped or missing case refuses the receipt.
 The receipt is written last, in <work>/receipt.json, and only when every gate is green.
 install.py refuses files without it.
 """
@@ -24,10 +25,11 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from gates import commit as commit_gate, lineage, needs as needs_gate, plan  # noqa: E402
+import level_pack  # noqa: E402
+from gates import commit as commit_gate, lineage, needs as needs_gate, opened, plan  # noqa: E402
 
 RECEIPT, MANIFEST = "build.receipt", "build.manifest"
-FLIGHT_PACK = "sp01b/levels.vlp"
+LEVEL_PACK = "/levels.vlp"  # in the folder of a chapter
 EBOOT = "eboot.bin"
 
 
@@ -142,26 +144,32 @@ def run(name, command, env, log_dir):
 
 def check_level_pack(config, files, receipt):
     """Check the final scene files even on a cached cook or a receipt override."""
-    if FLIGHT_PACK not in files:
+    packed = [name for name in files if name.count("/") == 1 and name.endswith(LEVEL_PACK)]
+    if not packed:
         return
-    pack = Path(config["out"]).expanduser() / FLIGHT_PACK
     tools = [Path(p).expanduser() for p in config["cook"]["tools"] if Path(p).name == "me_stream_pack"]
     if len(tools) != 1 or not tools[0].is_file():
-        raise Refused("Flight requires me_stream_pack in cook.tools")
+        raise Refused("a level pack requires me_stream_pack in cook.tools")
     tool = tools[0]
     if not receipt.get("override") and receipt.get("tools", {}).get(tool.name) != digest(tool):
         raise Refused("me_stream_pack differs from the release tool")
     # install.py --files-at: the files are read from Windows, the tool runs in the Linux that holds them.
     at, linux = config.get("files_at"), config.get("linux", [])
     named = (lambda p: "/" + p.relative_to(at).as_posix()) if at else str
-    command = [*linux, named(tool if at else tool.resolve()), "--check", named(pack), "--stage", "SP01b", named(pack.parent), "--cap", "83886080"]
-    try:
-        result = subprocess.run(command, capture_output=True, text=True)
-    except OSError as e:
-        raise Refused(f"cannot check {pack}: {e}") from e
-    if result.returncode:
-        raise Refused(f"Flight level pack check failed: {result.stderr.strip() or result.stdout.strip()}")
-    print("ok  Flight level pack matches staged scenes", flush=True)
+    game = Path(config["work"]).expanduser() / "src" / config.get("game", "")
+    known = level_pack.packs(json.loads(game.read_text(encoding="utf-8")) if game.is_file() else {})
+    for name in packed:
+        pack, chapter = Path(config["out"]).expanduser() / name, name.partition("/")[0]
+        if chapter not in known:
+            raise Refused(f"{name}: the game file describes no level pack of this chapter")
+        command = level_pack.check_command([*linux, named(tool if at else tool.resolve())], pack, pack.parent, known[chapter], named)
+        try:
+            result = subprocess.run(command, capture_output=True, text=True)
+        except OSError as e:
+            raise Refused(f"cannot check {pack}: {e}") from e
+        if result.returncode:
+            raise Refused(f"level pack check of {chapter} failed: {result.stderr.strip() or result.stdout.strip()}")
+        print(f"ok  level pack of {chapter} matches its staged scenes", flush=True)
 
 
 def refuse_early(config, game, commit, src, work):
@@ -173,6 +181,55 @@ def refuse_early(config, game, commit, src, work):
     if verdict.reds:
         raise Refused("; ".join(f"{code} {item}: {detail}" for code, items in verdict.reds.items()
                                 for item, detail in items.items()))
+
+
+def run_gates(gates, workers, env, logs, receipt):
+    """Every gate runs to its end, also after a red one: the list of all that is red comes at once."""
+    red = []
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        for job in [pool.submit(run, g["name"], g["run"], env, logs) for g in gates]:
+            try:
+                receipt["gates"].append(job.result())
+            except Refused as e:
+                red.append(str(e))
+    return red
+
+
+def judge_needs(config, game, src, commit):
+    """The table of needs. It reads the sources and the records of the PC, nothing of the build."""
+    if "needs" in config:
+        return needs_gate.from_config(config, game, src, commit)
+    verdict = commit_gate.Verdict()
+    if game.get("needs"):
+        verdict.red("needs-absent", "config", "the configuration names no table of needs")
+    return verdict
+
+
+# What the program of the console is made of. src/host is for the tools of the PC.
+PROGRAM = ("src", "shaders", "third_party", "CMakeLists.txt", ":(exclude)src/host")
+
+
+def same_program(repo, a, b):
+    """No file of the program differs between two commits. A commit that the repository does not know has another one."""
+    return a == b or subprocess.run(["git", "-C", repo, "diff", "--quiet", a, b, "--", *PROGRAM],
+                                    stderr=subprocess.DEVNULL).returncode == 0
+
+
+def read_base(config, game, commit):
+    """{"base": id} for a package that goes on top of a release with the same program, such as one more chapter.
+
+    The commit can be a later one that changed only the tools: the release of the base does not have to be made again.
+    """
+    if len({"base" in config, "package" in config, bool(game.get("on_top"))}) != 1:
+        raise Refused("a package that goes on top of a release has \"package\" and \"base\", and \"on_top\" in its game file")
+    if "base" not in config:
+        return {}
+    path = Path(config["base"]).expanduser() / "receipt.json"
+    receipt = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    if not receipt or receipt["id"] != identity(receipt) or "override" in receipt or not same_program(
+            str(Path(config["repo"]).expanduser()), receipt["commit"], commit):
+        raise Refused(f"{path} is no green receipt of the program of {commit[:12]}")
+    return {"base": receipt["id"]}
 
 
 def release(config, commit):
@@ -192,8 +249,17 @@ def release(config, commit):
                REPO=str(Path(config["repo"]).expanduser()), RECIPE=str(src / "tools/deploy/recipes"),
                **{e["name"]: e["path"] for e in config.get("external", [])}, **config.get("env", {}))
     refuse_early(config, game, full, src, work)
+    base = read_base(config, game, full)
     plan.write(work / "expected.tsv", plan.make(src, game), full)
-    receipt = dict(version=2, commit=full, steps=[], tools={}, cook_key="", gates=[])
+    receipt = dict(version=2, commit=full, **base, steps=[], tools={}, cook_key="", gates=[])
+    workers = config.get("parallel_gates", 2)
+    red = run_gates([g for g in config["gates"] if g.get("early")], workers, env, logs, receipt)
+    needs = judge_needs(config, game, src, full)
+    if needs.reds:
+        needs.show(lambda line: print(line, flush=True), limit=20)
+        red += [f"{code}: {len(items)}" for code, items in sorted(needs.reds.items())]
+    if red:
+        raise Refused("before the build: " + "; ".join(red))
     # A build system keeps an output that is newer than its sources, even one copied from another
     # build. Remove the cook tools, so that the ones that run are always linked from this commit.
     # The same for the executable: a step that hides a failed compiler would leave the previous one.
@@ -227,14 +293,7 @@ def release(config, commit):
     files = digests(out)
     receipt["app_files"] = app_inventory(app_payload(config, out, files))
     check_level_pack(config, files, receipt)
-    red = []
-    with concurrent.futures.ThreadPoolExecutor(config.get("parallel_gates", 2)) as pool:
-        jobs = [pool.submit(run, g["name"], g["run"], env, logs) for g in config["gates"]]
-        for job in jobs:
-            try:
-                receipt["gates"].append(job.result())
-            except Refused as e:
-                red.append(str(e))
+    red = run_gates([g for g in config["gates"] if not g.get("early")], workers, env, logs, receipt)
     tests = work / "tests.json"  # the programs that ran the cases, linked by the recipe from this commit
     if tests.is_file():
         receipt["tests"] = json.loads(tests.read_text(encoding="utf-8"))
@@ -242,11 +301,9 @@ def release(config, commit):
             red.append(f"the test programs are of {receipt['tests']['commit'][:12]}")
     # The verdict also names what each red gate hides, so it comes before the refusal.
     verdict = commit_gate.check(game, work, src, config, gates=[g["name"] for g in receipt["gates"]])
-    if "needs" in config:
-        verdict.merge(needs_gate.from_config(config, game, src, full))
-    elif game.get("needs"):
-        verdict.red("needs-absent", "config", "the configuration names no table of needs")
+    verdict.merge(needs)
     verdict.merge(lineage.check(config, game, Path(config["repo"]).expanduser(), full, src, files))
+    verdict.merge(opened.check(game, src, files))
     verdict.show(lambda line: print(line, flush=True), limit=20)
     red += [f"{code}: {len(items)}" for code, items in sorted(verdict.reds.items())]
     if red:

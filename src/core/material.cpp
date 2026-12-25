@@ -3,8 +3,10 @@
 #include "core/material.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
+#include <set>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -680,6 +682,160 @@ MeLoiGlow me_loi_glow(const MaterialInfo& info) {
     MeLoiGlow glow{texture};
     std::copy_n(light->colour, 3, glow.colour);
     return glow;
+}
+
+namespace {
+// The value of a static switch for this material: the nearest instance that overrides it, or the default of
+// the graph. An instance keeps its switches behind its properties, as name, value, override, GUID.
+bool static_switch(Object* material, Object* node) {
+    const auto* guid = find_prop(node, "ExpressionGUID");
+    for (int i = 0; guid && material && i < 16 && !class_named(material, "Material"); ++i, material = parent_of(material)) {
+        const auto* pkg = material->package;
+        if (!pkg || material->export_index < 0) continue;
+        const auto& ex = pkg->exports()[size_t(material->export_index)];
+        if (ex.serial_size <= 0 || ex.serial_offset < 0) continue;
+        std::vector<uint8_t> body(size_t(ex.serial_size));
+        if (!pkg->read_range(uint64_t(ex.serial_offset), body.data(), body.size())) continue;
+        const auto* id = node->props + guid->offset;
+        const auto at = std::search(body.begin(), body.end(), id, id + 16);
+        if (at == body.end() || at - body.begin() < 8) continue;
+        int32_t word[2];  // value, override
+        std::memcpy(word, &*(at - 8), sizeof word);
+        if (word[1] == 1 && (word[0] == 0 || word[0] == 1)) return word[0] != 0;
+    }
+    return get_bool(node, "DefaultValue", false);
+}
+}  // namespace
+
+MeLoiTint me_loi_tint(const MaterialInfo& info) {
+    MeLoiTint tint;
+    if (!info.has_loi_strength || !info.has_loi_color) return tint;
+    auto* material = info.material;
+    for (int i = 0; material && i < 16 && !class_named(material, "Material"); ++i)
+        material = parent_of(material);
+    auto* diffuse = pc_input(material, "DiffuseColor");
+    if (!class_named(diffuse, "MaterialExpressionLinearInterpolate")) return tint;
+    auto* alpha = pc_input(diffuse, "Alpha");
+    for (int i = 0; i < 4 && class_named(alpha, "MaterialExpressionStaticSwitchParameter"); ++i)
+        alpha = pc_input(alpha, static_switch(info.material, alpha) ? "A" : "B");
+    if (!class_named(alpha, "MaterialExpressionScalarParameter") ||
+        lower(expression_parameter(alpha)) != "loi_strength") return tint;
+    auto* paint = pc_input(diffuse, "A");
+    auto* red = pc_input(diffuse, "B");
+    if (!paint || !class_named(red, "MaterialExpressionMultiply")) return tint;
+    auto* a = pc_input(red, "A");
+    auto* b = pc_input(red, "B");
+    if (b != paint) std::swap(a, b);
+    if (b != paint || !class_named(a, "MaterialExpressionVectorParameter") ||
+        lower(expression_parameter(a)) != "loi_color") return tint;
+    tint.on = true;
+    std::copy_n(info.loi_color, 3, tint.colour);
+    return tint;
+}
+
+namespace {
+constexpr float kLuminance[3] = {.3f, .59f, .11f};  // the default of MaterialExpressionDesaturation
+
+// What the pin EmissiveColor gives for a paint of 1, no gloss, and a normal of the height z. Nothing for a node that is not here.
+struct SecondLightGraph {
+    using Vec = std::array<float, 3>;
+    std::set<std::string> paint;  // the samples that also colour the surface
+    float z = 0;
+    Vec sky{};
+    static std::string key(Object* sample) {
+        auto name = lower(expression_parameter(sample));
+        return name.empty() || name == "none" ? "at " + (texture_of_expression(sample) ? texture_of_expression(sample)->path() : "") : name;
+    }
+    static bool sample(Object* n) { return class_named(n, "MaterialExpressionTextureSample") ||
+                                           class_named(n, "MaterialExpressionTextureSampleParameter2D") ||
+                                           class_named(n, "MaterialExpressionTextureSampleParameterNormal"); }
+    void find_paint(Object* n, int depth = 0) {
+        if (!n || depth > 24) return;
+        if (sample(n)) { paint.insert(key(n)); return; }
+        for (const char* pin : {"A", "B", "Alpha", "Input", "Base"}) find_paint(pc_input(n, pin), depth + 1);
+    }
+    std::optional<Vec> at(Object* n, int depth = 0) const {
+        if (!n || depth > 24) return std::nullopt;
+        const auto is = [&](const char* name) { return class_named(n, (std::string("MaterialExpression") + name).c_str()); };
+        const auto number = [&](const char* name, float usual) { return pc_value(n, name, PropKind::Float, usual); };
+        const auto all = [](float v) { return Vec{v, v, v}; };
+        if (is("Constant")) return all(number("R", 0.f));
+        if (is("Constant3Vector")) return Vec{number("R", 0.f), number("G", 0.f), number("B", 0.f)};
+        if (is("ScalarParameter")) return all(number("DefaultValue", 0.f));
+        if (is("CameraVector")) return Vec{0, 0, 1};
+        if (is("Transform")) return sample(pc_input(n, "Input")) ? std::optional<Vec>(Vec{std::sqrt(std::max(0.f, 1-z*z)), 0, z}) : std::nullopt;
+        if (sample(n)) return key(n) == "southern hemisphere" ? sky : all(paint.count(key(n)) ? 1.f : 0.f);
+        if (is("ConstantClamp") || is("Desaturation")) {
+            auto v = at(pc_input(n, "Input"), depth + 1);
+            if (!v) return v;
+            if (is("ConstantClamp")) {
+                for (float& x : *v) x = std::clamp(x, number("Min", 0.f), std::max(number("Min", 0.f), number("Max", 1.f)));
+                return v;
+            }
+            const auto part = at(pc_input(n, "Percent"), depth + 1);
+            if (!part) return std::nullopt;
+            const float grey = kLuminance[0]*(*v)[0] + kLuminance[1]*(*v)[1] + kLuminance[2]*(*v)[2];
+            for (float& x : *v) x += (*part)[0]*(grey - x);
+            return v;
+        }
+        if (is("Normalize")) {
+            auto v = at(pc_input(n, "VectorInput"), depth + 1);
+            if (!v) return v;
+            const float size = std::sqrt((*v)[0]*(*v)[0] + (*v)[1]*(*v)[1] + (*v)[2]*(*v)[2]);
+            for (float& x : *v) x /= std::max(size, 1e-6f);
+            return v;
+        }
+        if (is("Power")) {
+            auto v = at(pc_input(n, "Base"), depth + 1);
+            const float power = pc_input(n, "Exponent") ? at(pc_input(n, "Exponent"), depth + 1).value_or(Vec{})[0] : number("ConstExponent", 0.f);
+            if (v) for (float& x : *v) x = std::pow(std::max(0.f, x), power);
+            return v;
+        }
+        const bool lerp = is("LinearInterpolate");
+        if (!lerp && !is("Add") && !is("Subtract") && !is("Multiply") && !is("DotProduct")) return std::nullopt;
+        // An open pin of a Lerp is 0.
+        const auto side = [&](const char* pin) { auto* e = pc_input(n, pin); return e || !lerp ? at(e, depth + 1) : std::optional<Vec>(Vec{}); };
+        const auto a = side("A"), b = side("B"), part = lerp ? side("Alpha") : std::optional<Vec>(Vec{});
+        if (!a || !b || !part) return std::nullopt;
+        if (is("DotProduct")) return all((*a)[0]*(*b)[0] + (*a)[1]*(*b)[1] + (*a)[2]*(*b)[2]);
+        Vec out;
+        for (int k = 0; k < 3; ++k)
+            out[k] = lerp ? (*a)[k] + ((*b)[k]-(*a)[k])*(*part)[k] : is("Add") ? (*a)[k]+(*b)[k] : is("Subtract") ? (*a)[k]-(*b)[k] : (*a)[k]*(*b)[k];
+        return out;
+    }
+};
+}  // namespace
+
+MeSecondLight me_second_light(Object* material) {
+    for (int i = 0; material && i < 16 && !class_named(material, "Material"); ++i) material = parent_of(material);
+    auto* emission = material ? pc_input(material, "EmissiveColor") : nullptr;
+    if (!emission) return {};
+    SecondLightGraph graph;
+    graph.find_paint(pc_input(material, "DiffuseColor"));
+    const auto read = [&](float z, std::array<float, 3> sky) { graph.z = z; graph.sky = sky; return graph.at(emission); };
+    // Straight up, straight down and to the side give the four numbers.
+    const std::array<float, 3> sky{.2f, .1f, .05f};
+    const auto luminance = [](const std::array<float, 3>& c) { return kLuminance[0]*c[0] + kLuminance[1]*c[1] + kLuminance[2]*c[2]; };
+    const auto up = read(1, sky), down = read(-1, sky), side = read(0, sky);
+    if (!up || !down || !side) return {};
+    MeSecondLight l;
+    l.share = luminance(*up)/luminance(sky);
+    l.up = 1 - ((*up)[0]-(*up)[2])/((sky[0]-sky[2])*l.share);
+    l.down = 1 - ((*down)[0]-(*down)[2])/(sky[0]-sky[2]);
+    l.edge = luminance(*side)/(luminance(*up) + luminance(*down));
+    // Other heights and colours must give what the formula gives: a graph that is different has no second light here.
+    for (const float z : {-.9f, -.5f, -.3f, -.1f, .05f, .25f, .45f, .8f})
+        for (const auto& c : {std::array<float, 3>{.216f, .216f, .216f}, {.05f, .15f, .25f}, {.3f, .02f, .1f}}) {
+            const auto got = read(z, c);
+            if (!got) return {};
+            const float grey = luminance(c), low = std::clamp(l.edge - z, 0.f, 1.f), high = l.share*std::clamp(l.edge + z, 0.f, 1.f);
+            for (int k = 0; k < 3; ++k) {
+                const float want = low*(c[k] + l.down*(grey-c[k])) + high*(c[k] + l.up*(grey-c[k]));
+                // Not a number, from an emission that is black, is no light either.
+                if (!(std::fabs(std::clamp(want, 0.f, .95f) - std::clamp((*got)[k], 0.f, .95f)) <= 1e-4f)) return {};
+            }
+        }
+    return l;
 }
 
 bool me_roof_inputs(const MaterialInfo& info, Object*& dirt, Object*& mask) {

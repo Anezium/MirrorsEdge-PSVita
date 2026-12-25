@@ -87,6 +87,11 @@ bool ensure_me_save_dir(const std::string& dir, std::string& error);
 // is copied to profile.sav.bak first. Loading accepts the backup whenever the
 // primary is absent, truncated, malformed, or CRC-invalid.
 bool save_me_profile(const std::string& dir, const MeProfile& profile, std::string& error);
+// The folder of a run. A flight route has one of its own, a replay of the pad has none: neither may touch the save of the player.
+// An empty folder saves nothing: the two saves for a frame of play below ignore it, and it has no settings.
+inline const char* me_save_folder(bool route, bool replay, const char* player, const char* routes) {
+    return route ? routes : replay ? "" : player;
+}
 bool load_me_profile(const std::string& dir, MeProfile& out, std::string& error);
 
 // The same save for a frame of play. The bytes are made now, a thread does the card work, and

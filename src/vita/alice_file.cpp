@@ -198,8 +198,13 @@ std::string alice_level_file(const std::string& file, int level) {
 int loi_glow_row(const std::vector<AliceMaterial>& materials, int material) {
     if (material < 0 || size_t(material) >= materials.size() || materials[size_t(material)].flags & kMeLoiGlow) return -1;
     for (size_t i = 0; i < materials.size(); ++i)
-        if (materials[i].flags & kMeLoiGlow && materials[i].name == materials[size_t(material)].name) return int(i);
+        if ((materials[i].flags & kMeSecondLight) == kMeLoiGlow && materials[i].name == materials[size_t(material)].name) return int(i);
     return -1;
+}
+
+void join_second_lights(std::vector<AliceMaterial>& materials) {
+    for (const auto& row : materials) if ((row.flags & kMeSecondLight) == kMeSecondLight)
+        for (auto& m : materials) if (!(m.flags & kMeLoiGlow) && m.name == row.name) m.second = row.flags;
 }
 
 bool load_alice_mesh(const std::string& path, AliceMesh* out, std::string* error,
@@ -351,6 +356,7 @@ bool load_alice_mesh(const std::string& path, AliceMesh* out, std::string* error
             return false;
         }
     }
+    join_second_lights(out->materials);
     // Bind-pose world transforms, parent before child. The inverse bind is
     // recomputed from them: the file's 3x4 rows are row-major (translation in
     // the fourth column) and do not map directly onto Mat4's column layout,

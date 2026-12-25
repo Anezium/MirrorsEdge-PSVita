@@ -3,14 +3,18 @@
 #include <unordered_map>
 #include <vector>
 
+#include "object_set.h"
 #include "skelmesh.h"
 
 namespace amr {
 class World;
 
+// A/B control: a loose prop gets a body from a blow alone, a bounce is heard above 2 m/s. loose_old.flag
+extern bool loose_old;
+
 // Actors that the physics library of the PC moves (PHYS_RigidBody), one body each: a thrown grenade, a dropped weapon,
 // a dead rat that a blast throws, a loose door that she barges.
-// The scene steps once a frame, after the actors. A body that sleeps costs one test.
+// The scene steps once a frame, after the actors. It walks the bodies that are awake: one that sleeps costs nothing.
 class MeRigidBodies {
 public:
     // One body of an actor. Lengths are in metres, as in the library: the last bits of a place depend on it.
@@ -39,21 +43,36 @@ public:
             Vec3 at{}, normal{};
             const Vec3* arm = nullptr;  // the one point of the body that touches, seen from the centre of mass; all corners without
             float skin = 0;             // a shape of the world has one too: the touch starts that much earlier
+            Object *actor = nullptr, *component = nullptr;  // whose surface it is
+            float pushed = 0;           // the impulse of the last step along the normal, for a mass of one
         };
-        void step(float gravity, float dt, const std::vector<Plane>& planes);
+        void step(float gravity, float dt, std::vector<Plane>& planes);
         Vec3 bone() const;
         // An impulse in world units, at a place in world units.
         void push(Vec3 impulse, Vec3 at, bool speed);
     };
 
     // The body of a component, made at the pose the component has now. Null for an actor that does not move this way.
-    // `whole` is the KAsset of the component, taken as one stiff box: its joints are not simulated. Or the KActor.
+    // `whole` is the actor of a loose prop. A skeletal one is taken as one stiff box: its joints are not simulated.
+    // A new body sleeps when its actor has no speed (0x00bd9c20).
     Body* of(World& world, Object* component, Object* whole = nullptr);
     Body* find(Object* component);
+    // The component of the body that an actor has now, or null.
+    Object* part(const Object* actor) const;
+    // Every change of the speed of a body wakes it.
+    void wake(Object* component);
+    void sleep(Object* component);
+    // AddRadialImpulse on one component, 0x00d44fb0. `speed`: a change of speed, else the mass divides it.
+    void blast(World& world, Object* component, Object* whole, Vec3 origin, float radius, float strength, bool fades, bool speed);
+    void remove(const Object* actor);
+    void remove(const ObjectSet& unloaded);
     void place(World& world, Object* component, const Vec3* at, const Rot3* rotation);
     void step(World& world, float dt);
     bool drives(World& world, const Object* actor);
+    // Whether something here moves this actor of physics 10.
+    bool moves(World& world, const Object* actor);
     size_t size() const { return bodies_.size(); }
+    size_t awake() const { return awake_.size(); }
     size_t rays() const { return rays_; }
 
 private:
@@ -64,14 +83,41 @@ private:
         bool before_scene = false;  // a pickup ticks before the scene, so its place is one frame behind
         bool moving = true;
         bool prop = false;  // a KActor: the actor turns with its body, and each corner meets what is around it
+        bool listed = false;
+        // The speeds of the last two scenes, in world units, as the actor read them (0x00ea3980). A contact asks the older one.
+        Vec3 last{}, before{};
+    };
+    // Two that touched in one step of the scene.
+    struct Touch {
+        Object *actor = nullptr, *component = nullptr;  // the other one
+        Vec3 at{}, normal{}, arm{};
     };
     void write(World& world, Object* component, Entry& entry);
+    void list(Object* component, Entry& entry);
+    Body* keep(Object* component, Entry&& entry);
+    void report(World& world, Object* component, const Touch& touch);
     void touch(Entry& entry, std::vector<Vec3>& arms);
     std::unordered_map<Object*, Entry> bodies_;
     std::vector<Body::Plane> planes_;
-    std::vector<Object*> order_;
+    std::vector<Object*> awake_, order_;
+    std::vector<Touch> touches_;
     size_t rays_ = 0;
 };
+
+// A contact, 0x00ea6840. The speed of one side is the one that its actor kept, or that of the point of contact when it kept none.
+Vec3 me_contact_speed(Vec3 kept, Vec3 point);
+// How fast the two close along the normal.
+float me_closing_speed(Vec3 one, Vec3 other, Vec3 normal);
+// Whether the script of the actor hears it: a component with a threshold of 0 never tells.
+inline bool me_script_hears(float threshold, float closing) { return threshold > 0 && closing >= threshold; }
+
+// What a KActor makes of a contact, 0x00ea8a10: how hard it is (the speed along the normal, or the spin when that says more) and how
+// fast it slides, both in world units a second. `apart` and `spin` are the difference of the two speeds and of the two spins.
+struct MePropContact { float hard = 0, slides = 0; };
+MePropContact me_prop_contact(Vec3 apart, Vec3 spin, Vec3 normal);
+// Its sound and its sparks. `at` and `normal` are those of the contact in the world, `one` when the prop is the first of the two.
+void me_prop_heard(World& world, Object* prop, MePropContact contact, Vec3 at, Vec3 normal, bool one);
+void me_prop_tick(World& world, Object* prop);
 
 // What a blast gives to a body: AddRadialImpulse, 0x00d44fb0. The place of the centre of mass and the answer are in
 // metres, `origin` and `radius` in world units. Nothing beyond the radius.

@@ -3,8 +3,7 @@
 #include "automation/present.h"
 #include "core/card_writer.h"
 #include "core/vita_paths.h"
-#include <psp2/display.h>
-#include <psp2/gxm.h>
+#include "vita/screen_picture.h"
 
 namespace amr::vita {
 class VitaRoute {
@@ -59,7 +58,7 @@ public:
             idle.dt = 1.f / 30;
             return idle;
         }
-        const auto v = observe(game,player.needs_film());
+        const auto v = observe(game,player.needs_film(),player.needs_foe());
         const auto input = signals->drive(game, player, v);
         skip.update(game,input.key);
         auto pad = controls(input);
@@ -108,24 +107,7 @@ private:
 public:
     // Called after the render job has joined, with no pending writer.
     void screenshot() {
-        sceGxmDisplayQueueFinish();
-        SceDisplayFrameBuf fb{};
-        fb.size = sizeof fb;
-        if (sceDisplayGetFrameBuf(&fb,SCE_DISPLAY_SETBUF_IMMEDIATE) < 0 || !fb.base ||
-            fb.pixelformat != SCE_DISPLAY_PIXELFORMAT_A8B8G8R8 || fb.width != 960 || fb.height != 544 ||
-            fb.pitch < fb.width) throw std::runtime_error("cannot read route frame");
-        auto* file = std::fopen(capture.c_str(),"wb");
-        if (!file) throw std::runtime_error("cannot create route screenshot");
-        std::setvbuf(file,nullptr,_IOFBF,64*1024);
-        std::fprintf(file,"P6\n960 544\n255\n");
-        uint8_t rgb[960*3];
-        for (unsigned y=0; y<544; ++y) {
-            auto* src = static_cast<const uint8_t*>(fb.base) + y*fb.pitch*4;
-            for (unsigned x=0; x<960; ++x) std::memcpy(rgb+3*x,src+4*x,3);
-            if (std::fwrite(rgb,1,sizeof rgb,file) != sizeof rgb) break;
-        }
-        const bool error = std::ferror(file);
-        if (std::fclose(file) || error) throw std::runtime_error("short screenshot");
+        if (const char* failed = write_screen_picture(capture.c_str())) throw std::runtime_error(failed);
         capture.clear();
     }
 };

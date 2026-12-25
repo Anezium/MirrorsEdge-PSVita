@@ -168,9 +168,10 @@ void Renderer::draw_cheap_step(CheapLight::Which which, const SunHazeMesh* mesh)
     }
     sceGxmSetFragmentProgram(context_, p.fs);
     if (which != CheapLight::kBlur) sceGxmReserveFragmentDefaultUniformBuffer(context_, &pixels);
-    // The haze under a glare is read again by glow_join_f, as the root that it is.
+    // The haze under a glare is read again by glow_join_f, as the root that it is; under a fog all is, by fog_f, and under
+    // a flash all is too.
     static constexpr float plain[2] = {1, 0};
-    const float* code = cheap_.direct && !(haze && bloom) ? LightTable::code : plain;
+    const float* code = cheap_.direct && !(haze && bloom) && !fog_.terms.seen() && !charged_.terms.seen() ? LightTable::code : plain;
     if (haze) {
         sceGxmSetUniformDataF(corners, cheap_.corner[0], 0, 4, light_.haze.ray);
         sceGxmSetUniformDataF(corners, cheap_.corner[1], 0, 3, light_.haze.sun);
@@ -202,7 +203,146 @@ void Renderer::draw_cheap_step(CheapLight::Which which, const SunHazeMesh* mesh)
     sceGxmSetVertexStream(context_, 0, haze ? cheap_.mesh.base : upscale_vertices_);
     sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, haze ? cheap_.indices : ui_indices_, haze ? SunHazeMesh::corners : 6);
     ++draw_calls_;
-    sceGxmEndScene(context_, nullptr, nullptr);
+    end_scene(haze ? GpuScene::CheapHaze : glow ? GpuScene::CheapGlow : small ? GpuScene::CheapBlur : GpuScene::CheapJoin);
+}
+
+bool Renderer::make_late_light(MemBlock& memory, SceGxmTexture& picture, SceGxmColorSurface& surface, const char* name, LogFn log) {
+    if (!alloc_block(&memory, size_t(kLightWidth) * kLightHeight * 4, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
+                     SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE, name, log)) return false;
+    std::memset(memory.base, 0, memory.size);
+    if (sceGxmTextureInitLinear(&picture, memory.base, SCE_GXM_TEXTURE_FORMAT_A8B8G8R8, kLightWidth, kLightHeight, 1) < 0 ||
+        sceGxmColorSurfaceInit(&surface, SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR,
+            SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, kLightWidth, kLightHeight, kLightWidth,
+            memory.base) < 0) return false;
+    sceGxmTextureSetMinFilter(&picture, SCE_GXM_TEXTURE_FILTER_LINEAR);
+    sceGxmTextureSetMagFilter(&picture, SCE_GXM_TEXTURE_FILTER_LINEAR);
+    sceGxmTextureSetUAddrMode(&picture, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    sceGxmTextureSetVAddrMode(&picture, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    return true;
+}
+
+// Returns the constants of the pixel program. Haze, glare, join, fog and flash: five scenes in this target at most.
+void* Renderer::begin_late_light(const SceGxmColorSurface& surface, SceGxmFragmentProgram* fs) {
+    sceGxmBeginScene(context_, 0, light_.target, nullptr, nullptr, nullptr, &surface, nullptr);
+    sceGxmSetDefaultRegionClipAndViewport(context_, kLightWidth, kLightHeight);
+    sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
+    sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
+    sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_ALWAYS);
+    sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_DISABLED);
+    sceGxmSetVertexProgram(context_, vertex_program_);
+    set_identity_wvp();
+    sceGxmSetFragmentProgram(context_, fs);
+    void* uniforms = nullptr;
+    sceGxmReserveFragmentDefaultUniformBuffer(context_, &uniforms);
+    return uniforms;
+}
+
+void Renderer::end_late_light(GpuScene::Id id) {
+    sceGxmSetVertexStream(context_, 0, upscale_vertices_);
+    sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, ui_indices_, 6);
+    ++draw_calls_;
+    end_scene(id);
+}
+
+// After the cheap light, whose target and last table it uses.
+bool Renderer::create_fog(LogFn log) {
+    const bool ready = [&] {
+        const auto load = [&](const char* name, Program& fragment, SceGxmFragmentProgram** fs) {
+            return load_program(name, "app0:shaders", false, &fragment, log) &&
+                   sceGxmShaderPatcherCreateFragmentProgram(patcher_, fragment.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+                       SCE_GXM_MULTISAMPLE_NONE, nullptr, prog_tex_v_.gxm, fs) >= 0;
+        };
+        const auto unit = [](const Program& p, const char* name, unsigned& out) {
+            const auto* sampler = sceGxmProgramFindParameterByName(p.gxm, name);
+            if (sampler) out = sceGxmProgramParameterGetResourceIndex(sampler);
+            return sampler != nullptr;
+        };
+        static const char* const names[FogPass::kPrograms] = {"fog_f", "fog2_f", "fog4_f"};
+        static const char* const constants[FogPass::kConstants] = {"uSlope", "uDepth", "uEnds", "uLight", "uCode"};
+        for (int i = 0; i < FogPass::kPrograms; ++i) {
+            auto& p = fog_.programs[i];
+            if (!load(names[i], p.fragment, &p.fs) || !unit(p.fragment, "depth", p.depth) || !unit(p.fragment, "light", p.light)) return false;
+            for (int k = 0; k < FogPass::kConstants; ++k)
+                if (!(p.constant[k] = sceGxmProgramFindParameterByName(p.fragment.gxm, constants[k]))) return false;
+        }
+        auto& last = fog_.last;
+        if (!load("grade_light_fog_f", last.fragment, &last.fs) || !unit(last.fragment, "tex", last.unit[0]) ||
+            !unit(last.fragment, "table", last.unit[1]) || !unit(last.fragment, "light", last.unit[2])) return false;
+        return make_late_light(fog_.memory, fog_.picture, fog_.surface, "me_fog", log);
+    }();
+    if (!ready) release_fog();
+    fog_.ready = ready;
+    if (log) log(ready ? "render: fog of the level on" : "render: no fog, its picture or a program was refused");
+    return ready;
+}
+
+void Renderer::release_fog() {
+    const auto drop = [&](Program& fragment, SceGxmFragmentProgram* fs) {
+        if (fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fs);
+        if (fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher_, fragment.id);
+        std::free(fragment.data);
+    };
+    for (auto& p : fog_.programs) drop(p.fragment, p.fs);
+    drop(fog_.last.fragment, fog_.last.fs);
+    free_block(&fog_.memory);
+    fog_ = {};
+}
+
+void Renderer::draw_fog() {
+    const auto& t = fog_.terms;
+    const unsigned layers = t.layers();
+    const auto& p = fog_.programs[layers == 1 ? FogPass::kOne : layers == 2 ? FogPass::kTwo : FogPass::kFour];
+    void* uniforms = begin_late_light(fog_.surface, p.fs);
+    static constexpr float plain[2] = {1, 0};
+    sceGxmSetUniformDataF(uniforms, p.constant[FogPass::kSlope], 0, 3, t.slope);
+    sceGxmSetUniformDataF(uniforms, p.constant[FogPass::kDepthTerms], 0, 3, t.depth);
+    sceGxmSetUniformDataF(uniforms, p.constant[FogPass::kEnds], 0, 4 * layers, t.ends[0]);
+    sceGxmSetUniformDataF(uniforms, p.constant[FogPass::kLight], 0, 4 * layers, t.light[0]);
+    sceGxmSetUniformDataF(uniforms, p.constant[FogPass::kCode], 0, 2, cheap_.direct && !charged_.terms.seen() ? LightTable::code : plain);
+    sceGxmSetFragmentTexture(context_, p.depth, &light_.depth);
+    sceGxmSetFragmentTexture(context_, p.light, bloom || light_.haze.seen ? light_below() : &light_.black);
+    end_late_light(GpuScene::Fog);
+}
+
+// After the cheap light as well.
+bool Renderer::create_charged(LogFn log) {
+    auto& p = charged_;
+    const bool ready = [&] {
+        if (!load_program("charged_f", "app0:shaders", false, &p.fragment, log) ||
+            sceGxmShaderPatcherCreateFragmentProgram(patcher_, p.fragment.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+                SCE_GXM_MULTISAMPLE_NONE, nullptr, prog_tex_v_.gxm, &p.fs) < 0) return false;
+        const auto find = [&](const char* name) { return sceGxmProgramFindParameterByName(p.fragment.gxm, name); };
+        const auto *scene = find("tex"), *light = find("light");
+        p.constant[0] = find("uRing"), p.constant[1] = find("uDim"), p.constant[2] = find("uCode");
+        if (!scene || !light || !p.constant[0] || !p.constant[1] || !p.constant[2]) return false;
+        p.scene = sceGxmProgramParameterGetResourceIndex(scene), p.light = sceGxmProgramParameterGetResourceIndex(light);
+        return make_late_light(p.memory, p.picture, p.surface, "me_charged", log);
+    }();
+    if (!ready) release_charged();
+    p.ready = ready;
+    if (log) log(ready ? "render: flash of a full slow time on" : "render: no flash of a full slow time, its picture or its program was refused");
+    return ready;
+}
+
+void Renderer::release_charged() {
+    if (charged_.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, charged_.fs);
+    if (charged_.fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher_, charged_.fragment.id);
+    std::free(charged_.fragment.data);
+    free_block(&charged_.memory);
+    charged_ = {};
+}
+
+void Renderer::draw_charged() {
+    const auto& p = charged_;
+    void* uniforms = begin_late_light(p.surface, p.fs);
+    const bool fogged = fog_.terms.seen();
+    const float code[3] = {cheap_.direct ? LightTable::code[0] : 1, cheap_.direct ? LightTable::code[1] : 0, fogged ? 0.f : 1.f};
+    sceGxmSetUniformDataF(uniforms, p.constant[0], 0, 4, p.terms.ring);
+    sceGxmSetUniformDataF(uniforms, p.constant[1], 0, 3, p.terms.low);
+    sceGxmSetUniformDataF(uniforms, p.constant[2], 0, 3, code);
+    sceGxmSetFragmentTexture(context_, p.scene, &scene_texture_);
+    sceGxmSetFragmentTexture(context_, p.light, bloom || light_.haze.seen || fogged ? light_unflashed() : &light_.black);
+    end_late_light(GpuScene::Flash);
 }
 }}  // namespace amr::vita
 #endif

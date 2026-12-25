@@ -37,6 +37,9 @@ struct CharacterShade {
     float ambient[3]{1, 1, 1}, lamp[3]{};
     Vec3 direction{0, 0, 1};
     float floor = 0;  // -1: the lamp goes on around the body, in a straight line
+    // The colour of the second light, for the surfaces that have one (MeSecondLight of core/material.h), and the way up.
+    float second[3]{};
+    Vec3 up{0, 0, 1};
 };
 // The lamp of the PC, and the rest of the light without its direction.
 CharacterShade character_shade(const LightSphere& light);
@@ -78,6 +81,7 @@ public:
         float ambient[3]{.15f, .15f, .15f};
         Vec3 ambient_from{0, 0, 1};
         float light_distance = 1.5f, shadow_distance = 1;
+        float radius = 0;  // of the bounds of the mesh, 0: not known
     };
     // One light of the last sum, for reports of the host.
     struct Part { const Light* light; Vec3 towards; float color[3], lower[3]; };
@@ -93,7 +97,8 @@ public:
         float bounce = 0, glow[3]{}, light_distance = 0, shadow_distance = 0;
         bool casts = false;
     };
-    // Once a tick, before sample(): a few rays for the sums that are due.
+    // Once a tick, before sample(): a ray or two for the sums that are due. World::tick calls it at its end, where a ray
+    // finds the list of the movers ready. Outside of the tick each ray reads every mover again, which costs more than the ray.
     void tick(World& w, double now);
     // The light at `at` of the actor `key` now. Once a tick for everybody in the picture. Somebody outside of it who is
     // asked for with visible = false has his light ready when he comes in; what he gets back means nothing.
@@ -109,6 +114,10 @@ public:
 
     const std::vector<Light>& lights() const { return lights_; }
     size_t riding() const { return riding_.size(); }
+    // 0x00ff5b40: how much longer somebody far from the eye waits for his next sum.
+    static float slower(float distance, float radius);
+    // Where the player looks from. tick() asks the world; without a player nobody waits longer.
+    void look_from(const Vec3& eye) { eye_ = eye, looks_ = true; }
     struct Counts { uint64_t sums = 0, rays = 0, near = 0, late = 0; } counts;
 
 private:
@@ -121,7 +130,9 @@ private:
         LightSphere current, next, built;  // built: the sum that is being made, up to `light`
         LightSphere cast, next_cast, built_cast;  // the same of the lamps that make the shadow
         size_t light = 0;
-        double next_time = 0, before = 0;
+        double last = 0, before = 0;  // of the last sum, and of the last sample()
+        float wait[2]{}, slower = 1;  // in the picture and out of it, near the eye
+        double due() const { return last + double(wait[visible ? 0 : 1])*slower; }
         uint32_t draws = 0;
         bool building = false, ready = false, visible = false;
         std::vector<Answer> answers;
@@ -141,9 +152,15 @@ private:
     int riding_rays_ = 0;
     uint32_t ticks_ = 0;
     double now_ = 0;
+    Vec3 eye_{};
+    bool looks_ = false;
     bool ready_ = false;
     std::vector<Light> lights_;
     std::vector<uint32_t> standing_, riding_;  // places in lights_: most of the hundreds stand, and only the others are asked in every tick
+    // Place and squared radius of the lamps of standing_, in the same order. A lamp that may change is always in reach here.
+    struct Reach { std::vector<float> x, y, z, square; } reach_;
+    size_t next_in_reach(const Vec3& at, size_t from) const;
+    void stand(uint32_t light);
     std::vector<State> states_;
     std::vector<Fields> fields_;
 

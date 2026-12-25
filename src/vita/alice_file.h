@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#include "core/material.h"
 #include "core/skelmesh.h"  // Vec3, Quat, BoneXform, Mat4 (core build, no psp2)
 
 namespace amr {
@@ -37,9 +38,35 @@ enum : uint32_t {
     // Not a surface: the light that LOI_Strength adds to the material with the same name. No section
     // draws this row. Its texture times the colour in the upper 24 bits, 8 bits a channel in eighths.
     kMeLoiGlow = 64,
+    // Runner Vision multiplies the paint by the colour in the upper 24 bits, 8 bits a channel.
+    kMeLoiTint = 128,
+    // Not a surface either: the second light (MeSecondLight of core/material.h) of the material with the same name, in the upper
+    // 24 bits.
+    kMeSecondLight = kMeLoiGlow | kMeLoiTint,
 };
+inline float loi_tint_channel(uint32_t material_flags, int channel, float strength) {
+    if (!(material_flags & kMeLoiTint)) return 1.f;
+    return 1.f + strength * (float(material_flags >> (8 + 8 * channel) & 0xff) / 255.f - 1.f);
+}
 inline float loi_glow_channel(uint32_t material_flags, int channel) {
     return float(material_flags >> (8 + 8 * channel) & 0xff) / 8.f;
+}
+
+// Four numbers of 6 bits: the edge and the greys in twentieths, the share in quarters. 0 when one does not fit.
+inline uint32_t second_light_flags(const MeSecondLight& l) {
+    const float steps[4] = {l.edge*20, l.share*4, (l.down + 1)*20, (l.up + 1)*20};
+    uint32_t out = kMeSecondLight;
+    for (int k = 0; k < 4; ++k) {
+        const float whole = std::round(steps[k]);
+        if (!(whole >= 0 && whole <= 63 && std::fabs(whole - steps[k]) < .02f)) return 0;
+        out |= uint32_t(whole) << (8 + 6*k);
+    }
+    return l.share > 0 ? out : 0;
+}
+inline MeSecondLight second_light(uint32_t material_flags) {
+    if ((material_flags & kMeSecondLight) != kMeSecondLight) return {};
+    const auto step = [&](int k) { return float(material_flags >> (8 + 6*k) & 63); };
+    return {step(0)/20, step(1)/4, step(2)/20 - 1, step(3)/20 - 1};
 }
 
 // The PC never draws the inner faces of a skinned mesh, unless its material is two-sided. The
@@ -73,7 +100,9 @@ struct AliceMaterial {
     int32_t texture = -1;      // into AliceMesh::textures, -1 none
     uint32_t flags = 0;
     std::string name;
+    uint32_t second = 0;       // the flags of its kMeSecondLight row, 0 without one: filled by the reader
 };
+void join_second_lights(std::vector<AliceMaterial>& materials);
 // The row with the LOI light of one material, or -1.
 int loi_glow_row(const std::vector<AliceMaterial>& materials, int material);
 
