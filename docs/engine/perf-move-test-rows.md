@@ -36,7 +36,9 @@ Whole Flight: 16,357 ticks, the script steps and the hash of all actors are the 
 compares the answer and 87 values that it left. Four wrong programs fail: a flag without its mask, a flag that writes over its
 neighbours, a kept kind that ignores the class, a negative number that is not written. The case cannot see a field that both ways take for
 another one. For that it prints a sum of all rounds: the program before gives the same sum, `3daef231b3e9ae9a`, and a program with two
-swapped fields gives another one. The sum depends on the game data and on other rules, so the case does not demand it.
+swapped fields gives another one. The case prints the sum and does not demand it: it depends on
+the game data, on every rule that the test asks, and on the sine of the C library, and it was only made on a Mac. So a later change that
+reads a wrong field in both ways is not red here. Compare the sum with the program before after an edit of `me_path.cpp`.
 
 The rounding, in an emulator of the Vita's processor: 1,024,967 values, all halves up to 70,000 among them, 0 differences from rounding to
 the nearest even number. Cutting the fraction off would be wrong for 363,890.
