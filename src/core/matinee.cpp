@@ -10,6 +10,7 @@
 //   Completed or Reversed and restores the actors' physics.
 #include "matinee.h"
 #include "engine_events.h"
+#include "face_anim.h"
 #include "checkpoint_store.h"
 
 #include <algorithm>
@@ -288,7 +289,7 @@ Name name_at(Object* o, Property* p) {
 enum TrackKind : uint8_t {
     TrackOther, TrackMove, TrackFloatProp, TrackVectorProp, TrackColorProp,
     TrackLinearColorProp, TrackVisibility, TrackEvent, TrackFocus, TrackFade,
-    TrackFloatMaterial, TrackVectorMaterial, TrackFloatParticle, TrackToggle
+    TrackFloatMaterial, TrackVectorMaterial, TrackFloatParticle, TrackToggle, TrackFace
 };
 
 uint8_t track_kind(const std::string& cls) {
@@ -1334,7 +1335,7 @@ void Matinee::init_play(Object* op, Play* play) {
             const std::string& cls = ti.cls;
             // Each further actor of a group gets the tracks that change an actor. Its events and sounds come once.
             if (gi.secondary && (ti.kind == TrackEvent || ti.kind == TrackFocus || ti.kind == TrackFade ||
-                                 (ti.kind == TrackOther && cls != "Engine.InterpTrackAnimControl"))) continue;
+                                 (ti.kind == TrackOther && cls != "Engine.InterpTrackAnimControl" && cls != "Engine.InterpTrackFaceFX"))) continue;
             // A track with no keys does nothing on every tick; drop it so a
             // looping Matinee costs no per-frame work (the level's ambient
             // Matinees have empty movement and event tracks).
@@ -1416,6 +1417,17 @@ void Matinee::init_play(Object* op, Play* play) {
                      "Matinee: InterpTrackAnimControl drives the skeletal animation system, which is "
                      "not simulated; its slots and sequences are counted and dropped");
                 divergences_["anim control"]++;
+            } else if (cls == "Engine.InterpTrackFaceFX" && lk_.profile() == GameProfile::MirrorsEdge) {
+                // 0x00e3d5b0. Only this class of actor has a face for a track, vtable slots 0x26c to 0x278.
+                if (!ti.actor || !ti.actor->is_a(lk_.find_class("Engine.SkeletalMeshActor"))) continue;
+                ti.kind = TrackFace;
+                ti.face_last = play->position;
+                bind_track_meta(&ti);
+                auto& faces = animtree_faces(lk_);
+                auto* component = world_.get_object(ti.actor, "SkeletalMeshComponent");
+                if (auto* asset = apt::property(me_cast_mesh(component), "FaceFXAsset").object())
+                    for (Object* set : object_array(g, "FaceFXAnimSets")) faces.mount(asset, set);
+                gi.tracks.push_back(std::move(ti));
             } else if (cls == "Engine.InterpTrackFaceFX") {
                 if (array_count(g, "FaceFXSeqs") > 0) play->sounds.push_back({g, true});
                 note("matinee-facefx",
@@ -1919,6 +1931,11 @@ void Matinee::give_input(Object* op, Play& play, unsigned pulse) {
                         animate_focus(&ti, true);
                         continue;
                     }
+                    if (ti.kind == TrackFace) {  // the PC makes its tracks anew
+                        ti.face_first = true;
+                        ti.face_last = play.position;
+                        continue;
+                    }
                     if (!ti.saved) {
                         save_actor(nullptr, &ti);
                         save_move_reference(&ti, play.position);
@@ -2250,6 +2267,10 @@ void Matinee::terminate(Play* play, bool restore) {
         for (TrackInst& ti : gi.tracks) {
             if (ti.kind == TrackFocus && ti.saved) animate_focus(&ti, false);
             if (!ti.actor || ti.kind == TrackFocus || ti.kind == TrackFade) continue;
+            if (ti.kind == TrackFace) {  // 0x00e3d650
+                if (world_.is_live(ti.actor)) animtree_faces(lk_).stop(world_.get_object(ti.actor, "SkeletalMeshComponent"));
+                continue;
+            }
             if (restore && ti.saved) {
                 if (ti.kind == TrackMove) {
                     set_move_pose(ti.actor, &ti.saved_loc, &ti.saved_rot, false, 0.f);
@@ -2626,6 +2647,9 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
         if (rules >= 0) particle_set_active(vm_, world_.get_object(actor, "ParticleSystemComponent"), at(rules)[m.key_action->offset] == 1);  // ETTA_On
         break;
     }
+    case TrackFace:
+        update_face(*ti, time, jump);
+        break;
     case TrackVisibility:
     case TrackEvent:
         fire_events(play, gi, ti, time, prev, jump, include_prev);
@@ -2633,6 +2657,27 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
     default:
         break;
     }
+}
+
+// 0x00e49e90. A key starts its clip once, when the scene comes to it, and a jump starts none.
+void Matinee::update_face(TrackInst& ti, float time, bool jump) {
+    const float last = std::exchange(ti.face_last, time);
+    if (!(time > last) || jump || !world_.is_live(ti.actor)) return;
+    const auto keys = apt::property(ti.track, "FaceFXSeqs");
+    const auto start = [&](int32_t i) { return keys.element(i).field("StartTime").as<float>(PropKind::Float); };
+    const auto key_at = [&](float at) {  // 0x00e43050, which takes a key at this very time
+        int32_t i = keys.array().num;
+        while (--i >= 0 && !(start(i) <= at)) {}
+        return i;
+    };
+    const int32_t before = key_at(last), now = key_at(time);
+    if (now < 0) return;
+    const auto text = [&](int32_t i, const char* field) { return str_get(keys.element(i).field(field).as<ScriptArray>(PropKind::Str)); };
+    const auto group = text(now, "FaceFXGroupName"), clip = text(now, "FaceFXSeqName");
+    const bool other = before < 0 || text(before, "FaceFXGroupName") != group || text(before, "FaceFXSeqName") != clip || start(before) != start(now);
+    if (!other && !(ti.face_first && !clip.empty())) return;
+    ti.face_first = false;
+    animtree_faces(lk_).play(world_.get_object(ti.actor, "SkeletalMeshComponent"), nullptr, clip, group);
 }
 
 // 0x00e41f70. A key on the new position waits for the next update; one at the very end does not.

@@ -68,6 +68,7 @@ public:
 private:
     friend class MeMatineeCast;
     void place_children(World& world) const;
+    void pose_body(World& world);
     struct Key {
         const AnimSequence* sequence = nullptr;
         std::vector<int> bone_tracks;
@@ -89,6 +90,7 @@ private:
     std::map<Object*, std::vector<Key>> tracks_;
     std::vector<Object*> weighted_;  // the tracks that play in a slot of a SkeletalMeshActorMAT
     std::vector<BoneXform> pose_;
+    std::vector<std::pair<size_t, BoneXform>> under_face_;  // these bones without the clip of the face
     std::vector<Object*> bone_children_;
     Property* attached_ = nullptr;
     RootRules rules_;  // of its clip node

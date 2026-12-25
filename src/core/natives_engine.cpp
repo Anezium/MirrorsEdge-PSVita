@@ -34,6 +34,7 @@
 #include "props.h"
 #include "actor_collision.h"
 #include "animtree.h"
+#include "face_anim.h"
 #include "streaming.h"
 #include "weapon_contact.h"
 #include "npc_projectile.h"
@@ -3490,26 +3491,34 @@ void n_EnableForceTranslucency(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "written and no material fades");
 }
 
-// UFaceFXAsset::MountFaceFXAnimSet: attaches a facial animation set to the
-// asset. FaceFX is not implemented.
-void n_MountFaceFXAnimSet(Vm& vm, Frame& f, Object*, uint8_t* r) {
+// The face of a figure, face_anim.h. The other game has none.
+bool has_faces(Vm& vm) { return vm.linker().profile() == GameProfile::MirrorsEdge; }
+
+void n_MountFaceFXAnimSet(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Object* set = vm.get_object(f);
     vm.finish(f);
-    (void)r;
-    (void)set;
+    if (has_faces(vm)) return animtree_faces(vm.linker()).mount(self, set);
     log_once(vm, "Engine.FaceFXAsset.MountFaceFXAnimSet",
              "FaceFX is not implemented; the animation set is not mounted");
 }
 
-// USkeletalMeshComponent::PlayFaceFXAnim: no face moves here, so nothing starts. The action PlayFaceFXAnim asks for it
-// through the handler of its target, also in the training level.
-void n_PlayFaceFXAnim(Vm& vm, Frame& f, Object*, uint8_t* r) {
-    vm.get_object(f);
-    vm.get_str(f);
-    vm.get_str(f);
+// The action PlayFaceFXAnim asks for it through the handler of its target.
+void n_PlayFaceFXAnim(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Object* set = vm.get_object(f);
+    const auto clip = vm.get_str(f), group = vm.get_str(f);
     vm.finish(f);
-    if (r) put_bool(r, false);
-    log_once(vm, "Engine.SkeletalMeshComponent.PlayFaceFXAnim", "PlayFaceFXAnim: FaceFX not implemented, no face animation");
+    const bool plays = has_faces(vm) && animtree_faces(vm.linker()).play(self, set, clip, group);
+    if (r) put_bool(r, plays);
+}
+
+void n_StopFaceFXAnim(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    if (has_faces(vm)) animtree_faces(vm.linker()).stop(self);
+}
+
+void n_IsPlayingFaceFXAnim(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    if (r) put_bool(r, has_faces(vm) && animtree_faces(vm.linker()).playing(self));
 }
 
 // Only Alice's player-pawn overrides use these cooked effects. The shared
@@ -8135,6 +8144,8 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("AliceGame.AliceGameEngine.GetAliceKeyIndex", n_GetAliceKeyIndex),
         NATIVE_CASE("Engine.FaceFXAsset.MountFaceFXAnimSet", n_MountFaceFXAnimSet),
         NATIVE_CASE("Engine.SkeletalMeshComponent.PlayFaceFXAnim", n_PlayFaceFXAnim),
+        NATIVE_CASE("Engine.SkeletalMeshComponent.StopFaceFXAnim", n_StopFaceFXAnim),
+        NATIVE_CASE("Engine.SkeletalMeshComponent.IsPlayingFaceFXAnim", n_IsPlayingFaceFXAnim),
         NATIVE_CASE("Engine.Actor.EnableForceTranslucency", n_EnableForceTranslucency),
         NATIVE_CASE("Engine.PrimitiveComponent.EnableForceTranslucency", n_EnableForceTranslucency),
         NATIVE_CASE("AliceGame.AlicePawn.GetCurAbilityCamera", n_GetCurAbilityCamera),

@@ -391,6 +391,9 @@ private:
         bool prop_saved = false;
         float saved_float = 0.f;
         Vec3 saved_vec{};
+        // Of a track of a face: its last update, and whether a key has played.
+        float face_last = 0.f;
+        bool face_first = true;
     };
 
     struct GroupInst {
@@ -473,6 +476,7 @@ private:
                        float simulation_dt = 0.f);
     void update_track(Play* play, GroupInst* gi, TrackInst* ti, float time, float prev, bool jump,
                       bool include_prev, float simulation_dt);
+    void update_face(TrackInst& ti, float time, bool jump);
     void fire_events(Play* play, GroupInst* gi, TrackInst* ti, float time, float prev, bool jump,
                      bool include_prev);
     void notify_event(Play* play, const std::string& name);

@@ -6,6 +6,7 @@
 #include "animtree.h"
 #include "activation_timing.h"
 #include "audio_runtime.h"
+#include "face_anim.h"
 #include "me_body.h"
 #include "me_matinee.h"
 #include "me_parkour.h"
@@ -396,6 +397,7 @@ struct AnimCache : LinkerExtension {
     AnimAssetDecodeSample largest_deferred_sequence;
     AnimAssetDecodeSample largest_deferred_mesh;
     PoseWork pose_work;
+    MeFaces faces;
     struct {
         std::vector<int> masks;
         struct Sum { Vec3 delta{}; float yaw = 0.f, weight = 0.f; };
@@ -5856,6 +5858,10 @@ bool discards_root(AnimTreeRuntime::Impl* im) {
     return im->is_me() && cached_bool(im, im->component, "bForceDiscardRootMotion");
 }
 
+const std::vector<FaceMove>* face_moves(AnimTreeRuntime::Impl* im) {
+    return im->is_me() ? im->anim_cache->faces.moves(*im->world, im->component, im->mesh_entry->mesh) : nullptr;
+}
+
 void build_pose_now(AnimTreeRuntime::Impl* im) {
     AMR_COUNT_WORK((++n->poses[work::asking_phase()], n->bones += im->mesh_entry->mesh.bones.size()));
     perf::RootZone<perf::RootPose> zone;
@@ -5878,12 +5884,15 @@ void build_pose_now(AnimTreeRuntime::Impl* im) {
     const size_t root = size_t(mesh.root_motion_bone);
     if (discard && root < im->local_pose.size()) im->local_pose[root] = im->reference(root);
     if (im->swing && !im->local_pose.empty()) swing_of(im).apply(im->local_pose.front(), im->comp_to_mesh);
+    const auto* face = face_moves(im);
+    im->plan.face.clear();
+    if (face) im->plan.face = *face;
     bone_shifts(im, im->plan.shifts);
     limb_pulls(im, im->plan.limbs);
     bone_turns(im, im->plan.turns);
     arm_aims(im, im->plan.arms);
     head_look(im, im->plan.look);
-    apply_controls(im->plan.shifts, im->plan.limbs, im->plan.turns, im->plan.arms, im->plan.look, mesh, nullptr, im->local_pose.data());
+    apply_controls(im->plan.face, im->plan.shifts, im->plan.limbs, im->plan.turns, im->plan.arms, im->plan.look, mesh, nullptr, im->local_pose.data());
     im->has_root_motion = !discard && acc.root_weight > 0.0f;
     im->root_motion = im->has_root_motion
         ? Vec3{acc.root_delta.x / acc.root_weight, acc.root_delta.y / acc.root_weight, acc.root_delta.z / acc.root_weight}
@@ -6211,6 +6220,7 @@ bool plan_pose(AnimTreeRuntime::Impl* im, bool root) {
     plan.discard_root = discards_root(im);
     plan.swings = im->swing != nullptr;
     if (plan.swings) plan.swing = swing_of(im);
+    if (const auto* face = face_moves(im)) plan.face = *face;
     bone_shifts(im, plan.shifts);
     limb_pulls(im, plan.limbs);
     bone_turns(im, plan.turns);
@@ -8933,6 +8943,7 @@ void animtree_remove_level(World& world, const ObjectSet& removed) {
     erase_keys(c.sequences, removed);
     erase_keys(c.set_bones, removed);
     c.seq_set.remove(removed);
+    c.faces.remove(removed);
     if (!clips.empty()) for (auto& entry : c.sequences) erase_keys(entry.second.bindings, removed);
 }
 
@@ -8945,6 +8956,8 @@ void drop_cache(Linker& lk) {
     lk.animation_cache().reset();
 }
 }  // namespace
+
+MeFaces& animtree_faces(Linker& linker) { return cache(linker).faces; }
 
 void animtree_teardown() {
     for (World* world : live_worlds()) drop_cache(world->linker());

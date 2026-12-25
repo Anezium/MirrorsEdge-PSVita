@@ -6,6 +6,7 @@
 #include "core/sphinx/world_service.h"
 #include "actor_collision.h"
 #include "animtree.h"
+#include "face_anim.h"
 #include "audio_runtime.h"
 #include "exit_step.h"
 #include "natives_gfx.h"
@@ -1439,6 +1440,7 @@ bool World::destroy(Object* a) {
     if (!a->id) ended_.push_back(a);
     if (particle_life_) particle_life_->actor_destroyed(a);
     if (vm_.me_state) vm_.me_state->rigid_bodies.remove(a);
+    if (vm_.linker().profile() == GameProfile::MirrorsEdge) animtree_faces(vm_.linker()).remove(a);
     leave_routes(a);
     clear_all_timers(a, nullptr);
     // actors_ never holds an object twice, so one slot leaves both lists.
@@ -1471,12 +1473,22 @@ void World::set_world_time(float dt) {
     // The PC keeps the length of the frame before the time dilation here. The neck of the first
     // person camera and the view target blend move with it.
     const float dilation = get_float(world_info_, "TimeDilation");
-    set_float(world_info_, "SavedDeltaSeconds", dilation > 0.f ? dt / dilation : dt);
+    const float real = dilation > 0.f ? dt / dilation : dt;
+    set_float(world_info_, "SavedDeltaSeconds", real);
+    if (vm_.linker().profile() == GameProfile::MirrorsEdge) add_audio_time(real);
+}
+
+// It starts at zero with the world, 0x00b88618. The files keep the time of the editor, more than a million seconds for one.
+void World::add_audio_time(float dt) {
+    audio_time_ += dt;
+    set_float(world_info_, "AudioTimeSeconds", audio_time_);
 }
 
 void World::restore_checkpoint_clock(int frame, double seconds) {
     frame_ = frame;
     time_ = seconds;
+    audio_time_ = 0.f;
+    if (vm_.linker().profile() == GameProfile::MirrorsEdge) animtree_faces(vm_.linker()).rest();
     tick_dirty_ = true;  // the fields came back without a report
     actor_collision_note_store();
     ++skip_zero_stores_;

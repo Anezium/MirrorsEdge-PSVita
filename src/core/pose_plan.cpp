@@ -522,13 +522,15 @@ void LimbPull::apply(const SkelMesh& mesh, BoneXform* local) const {
     }
 }
 
-void apply_controls(const std::vector<BoneShift>& shifts, const std::vector<LimbPull>& limbs, const std::vector<BoneTurn>& turns,
+void apply_controls(const std::vector<FaceMove>& face, const std::vector<BoneShift>& shifts, const std::vector<LimbPull>& limbs, const std::vector<BoneTurn>& turns,
                     const std::vector<BoneAim>& arms,
                     const HeadLook& look, const SkelMesh& mesh, const BoneSet* bones, BoneXform* local) {
     const auto wanted = [&](size_t bone) { return !bones || bones->has(bone); };
     const auto of_hand = [&](size_t bone) {
         return std::any_of(limbs.begin(), limbs.end(), [&](const auto& limb) { return limb.hand == bone; });
     };
+    for (const auto& move : face)
+        if (wanted(move.bone)) move.apply(local[move.bone]);
     for (const auto& shift : shifts)
         if (wanted(shift.bone)) shift.apply(mesh, local);
     for (const auto& turn : turns)
@@ -593,6 +595,7 @@ void PosePlan::clear() {
     shifts.clear();
     limbs.clear();
     look.clear();
+    face.clear();
     poses = 0;
     discard_root = swings = false;
 }
@@ -876,7 +879,7 @@ void evaluate_pose(const PosePlan& plan, const BoneSet& bones, PoseWork& work, B
         out[b] = plan.discard_root && b == root ? reference[b].ref : result.bone(b, reference[b].ref);
         if (!b && plan.swings) plan.swing.apply(out[b], plan.comp_to_mesh);
     });
-    apply_controls(plan.shifts, plan.limbs, plan.turns, plan.arms, plan.look, *plan.mesh, &bones, out);
+    apply_controls(plan.face, plan.shifts, plan.limbs, plan.turns, plan.arms, plan.look, *plan.mesh, &bones, out);
 }
 
 void compose_pose(const SkelMesh& mesh, const std::vector<BoneXform>& local, std::vector<BoneXform>& out) {

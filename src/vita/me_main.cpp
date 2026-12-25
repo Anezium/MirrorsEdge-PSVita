@@ -22,6 +22,7 @@
 #include "core/ai_arrival.h"
 #include "core/actor_collision.h"
 #include "core/component_time.h"
+#include "core/face_anim.h"
 #include "core/pose_blocks.h"
 #include "core/kismet.h"
 #include "core/matinee.h"
@@ -1526,6 +1527,8 @@ int main() {
         std::fprintf(file, "ME whole_keys=%d\n", amr::anim_whole_keys);
         amr::pose_steps_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/pose_steps_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME pose_steps_slow=%d\n", amr::pose_steps_slow);
+        amr::faces_still = sceIoGetstat(AMR_VITA_DATA_ROOT "/faces_still.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME faces_still=%d\n", amr::faces_still);
         amr::particle_order_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/particle_order_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME particle_order_slow=%d\n", amr::particle_order_slow);
         amr::particle_hits_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_particle_hits.flag", &mode_stat) == 0;
