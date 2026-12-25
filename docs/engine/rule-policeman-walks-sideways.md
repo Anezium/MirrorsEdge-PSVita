@@ -37,6 +37,11 @@ inputs the turn ends one place of the sine table away. With `ME_GAZE_WALK_OFF=1`
 With the player held on the path of the PC at Rooftop_Action, he walks sideways in 36 of 36 runs, and his next start has
 the same two choices of node as in the 12 recordings.
 
+Two unit cases of the policemen in the lift changed with the rule, both in the test only. In the turn case the player is
+protected and changes sides, because he no longer turns away from her to walk: 172 full turns. The case of rifle and chest
+leaves out the rows where a shot starts while the last shot of the walk still holds his arms: 4 of 680. The other 676 are
+within 0.9 degree of the PC.
+
 ## Limits and reuse
 - A man who walks sideways plays the walk clips of his side. Their look on the console was not seen yet.
 - For another game: compare the end of a step too, not only the decisions before it.
