@@ -82,7 +82,7 @@ the merge lane without this change does.
 ## Limits and reuse
 - A body meets the level alone: no other body, no pawn. The PC has no push by a pawn either.
 - `RB_RadialForceActor` and `RB_CylindricalForceActor` do nothing.
-- The material of a contact is that of the component or of its mesh. Of the two sounds of a prop the first plays first, then they take turns.
+- The material of a contact is that of the component or of its mesh. Of the two sounds of a prop the first plays first, then they take turns. The turn is one for all props together, as on the PC (one byte, 0x01f67254).
 - The rat is one stiff box, as in the sheet of the grenade.
 - The mesh of a factory costs no memory in chapters 1 and 2: the rat was already in the cook of both. The third rat, made in `Subway_MoPu_Spt` of
   chapter 4, goes the same way and nobody has looked at it yet.
