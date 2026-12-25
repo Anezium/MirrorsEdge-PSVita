@@ -1595,6 +1595,7 @@ TEST(me_material_graph_a_surface_that_slides_has_a_still_picture) {
     auto dir=std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
     if (!dir) return;
     unsigned refused=0, saved=0, falls=0;
+    std::set<std::string> texts;
     for (auto prefix : {"Edge","Escape","Stormdrain","Cranes","Subway","Mall","Factory","Boat","Convoy","Scraper"}) {
         std::vector<std::string> maps;
         for (auto& f : fs::directory_iterator(dir)) {
@@ -1618,6 +1619,7 @@ TEST(me_material_graph_a_surface_that_slides_has_a_still_picture) {
             const auto still=Compiler(o,settings).compile(blend);
             ++refused;
             saved+=still.complete();
+            if (rolling_text(o,blend,still)) texts.insert(o->path());
             seen.emplace(o->path(),still.complete() ? "still" : still.error);
             if (o->path().find("StormDrainWater_01.M_StormDrainWater_01")==std::string::npos) continue;
             ++falls;
@@ -1628,6 +1630,12 @@ TEST(me_material_graph_a_surface_that_slides_has_a_still_picture) {
     std::printf("    %u materials slide or turn, %u of them have a still picture\n",refused,saved);
     CHECK(falls>0);
     CHECK(saved>0);
+    // The news of the seven lifts, and nothing else, gets a picture that can be read.
+    for (const auto& text : texts) {
+        std::printf("    rolls: %s\n",text.c_str());
+        CHECK(text.find("ElevatorNewsCasts")!=std::string::npos);
+    }
+    CHECK_EQ(texts.size(),size_t(7));
 }
 
 TEST(me_material_graph_campaign_opacity_and_ads) {

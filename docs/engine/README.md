@@ -203,7 +203,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 393)
+## Behaviour of the original engine (`rule`, 394)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -378,6 +378,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A respawn loads the script levels again](rule-script-level-reload.md) | engine-in-game-file | host-proven | Flight, the lift after the rooftops. |
 | [A respawn releases the keys that the player holds](rule-reset-releases-keys.md) | engine-in-game-file | host-proven | The player slides or crouches with R, opens the pause menu, lets R go and restarts from the last checkpoint. |
 | [A roll steps through her walk, and she keeps its speed when it ends](rule-roll-keeps-its-speed.md) | engine-in-game-file | host-proven | At the checkpoint "Cops" of the prologue, a player who does nothing dies 3.4 s after the start on the PC. |
+| [A screen that rolls a text gets a picture that can be read](rule-screens-that-roll-a-text.md) | engine-in-game-file | host-proven | The news on the screen of the first lift of Flight could not be read. |
 | [A sound played at the place of its actor goes with him](rule-sound-at-its-actor-follows.md) | engine-in-game-file | host-proven | A policeman runs at 5 m/s while he speaks. |
 | [A stick up to 30 degrees off is still "forward" for her moves, as on the PC, with forward_hint.flag](rule-forward-hint-of-the-stick.md) | engine-in-game-file | host-proven | On the Edge, before Rooftop_Action, she jumps at a wall. |
 | [A taser tears the picture with two layers of clouds in the last pass](rule-taser-tears-the-picture.md) | engine-in-game-file | host-proven | A taser or an electric fence hurts Faith. |
