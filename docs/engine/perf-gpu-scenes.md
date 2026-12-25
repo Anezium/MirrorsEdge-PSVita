@@ -23,6 +23,9 @@ same steps. The records go to `frames/<run>.gpu` where the frame probe writes it
 reads them. With the word `empty` in the flag, each frame has one more scene of 16 by 16 pixels without a triangle: its
 time is the error of the method. The two GPU fields of the frame probe stay 0 in such a run.
 
+The fog of a level and the flash of the slow time are scenes of their own too (`fog`, `flash`). Before, no pair was given to them and their
+time was counted in the scene drawn after them. A record has grown from 168 to 192 bytes; the reader takes both.
+
 ## Why it is safe
 Without the file there is no thread, no memory and no notification more, and the calls to GXM are the same as before.
 
