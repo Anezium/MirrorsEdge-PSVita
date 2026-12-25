@@ -189,6 +189,37 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
             self.release()
         self.assertFalse((self.root / "work/tool").exists())
 
+    def test_the_card_file_names_what_was_installed_and_a_release_that_lacks_it_is_not_built(self):
+        self.config["card"] = (self.root / "card.json").as_posix()
+        with self.assertRaisesRegex(release.Refused, "card-unknown"):  # nothing was installed with this file yet
+            self.release()
+        head = subprocess.run(["git", "-C", self.config["repo"], "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        (self.root / "card.json").write_text(json.dumps({"commit": head}))
+        self.release()
+        (self.root / "card.json").write_text("{}")
+        self.install()
+        self.assertEqual(json.loads((self.root / "card.json").read_text())["commit"], head)
+        self.commit("two")
+        self.release()
+        self.install()
+        self.git("reset", "-q", "--hard", "HEAD~1")
+        self.git("commit", "-q", "--allow-empty", "-m", "another way")
+        with self.assertRaisesRegex(release.Refused, "lineage .*: on the card and not in this commit: c"):
+            self.release()
+
+    def test_a_switch_that_the_program_does_not_read_is_refused(self):
+        self.config["switches"] = {"fast.flag": ""}
+        with self.assertRaisesRegex(release.Refused, "switch-unknown fast.flag"):
+            self.release()
+        self.assertFalse((self.root / "work/tool").exists())
+        (self.root / "repo/src").mkdir()
+        (self.root / "repo/src/main.cpp").write_text('there("/fast.flag");')
+        self.commit()
+        self.assertEqual(self.release()["switches"], ["fast.flag"])
+        self.config["cook"]["run"] += '; f=late; touch "$OUT/$f.flag"'  # a name that only the files show
+        with self.assertRaisesRegex(release.Refused, "switch-unknown: 1"):
+            self.release()
+
     def test_flight_pack_is_checked_before_receipt_and_again_before_install(self):
         self.flight()
         self.release()
