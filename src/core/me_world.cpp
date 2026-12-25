@@ -34,6 +34,13 @@ std::array<float, 2> me_stick(float x, float y) {
     return {x * scale, y * scale};
 }
 
+std::array<float, 2> me_walk_stick(float x, float y) {
+    // The bindings of the PC cut each axis alone, so a pushed corner leaves them longer than 1. TdPlayerInput.PlayerInput
+    // calls SetInputHint first, which asks for .96 on one axis (a dodge jump), and shortens the pair to 1 after it.
+    // Beyond the unit circle the script gets the pair as it is and shortens it itself: the walk is the same.
+    return x*x + y*y > 1.f ? std::array<float, 2>{x, y} : me_stick(x, y);
+}
+
 namespace {
 void from_rotator(Vm& vm, Frame& f, Object*, uint8_t* result) {
     Rot3 angles{};

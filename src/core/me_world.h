@@ -52,6 +52,8 @@ bool me_movement_trace_for_blocking(World& w, Object* move, Object* pawn, Vec3 e
 
 // Unit-disc response for a pair of normalized Vita stick axes.
 std::array<float, 2> me_stick(float x, float y);
+// The same for the stick that walks: a pushed corner stays longer than 1, as on the PC.
+std::array<float, 2> me_walk_stick(float x, float y);
 
 struct MeNativeState {
     std::array<float, 4> stick_axes{};
