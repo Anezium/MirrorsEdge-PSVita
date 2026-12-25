@@ -3,7 +3,7 @@ title: The hint windows of the levels open with the real menus, and the automati
 kind: rule
 scope: engine
 status: host-proven
-commits: [HASH]
+commits: [e3c70806]
 files: [src/core/me_menus.cpp, src/core/me_menus.h, src/automation/menu_hint.h, src/vita/scene_app.cpp, tools/me_route_menus.h]
 games: [Mirror's Edge]
 ---
@@ -15,7 +15,7 @@ Those runs play without the real menus, and there `InstantOpenScene` answers tha
 window was already right. But the automatic player did not know it: on the console it would have stood in front of it for ever,
 on the host the game went on behind it.
 
-## The rule of the PC
+### The rule of the PC
 READ in the scripts of TdGame. The operation `SeqAct_TdTriggerSplashHint` of a map opens the scene `TdSplashHint` of
 `TdHUDContent`. It does nothing in a time trial or a level race, at the hard difficulty (setting 252 is 2), or when the bit of
 this hint is set in the profile (setting 1300). The scene sets the bit when it opens. The bit reaches the disk with the next
