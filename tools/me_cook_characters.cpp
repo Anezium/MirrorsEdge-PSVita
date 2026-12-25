@@ -1,5 +1,6 @@
 // SP00 host cook. Only the VSK1/VAN1/VTX1 readers are needed on the target.
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -13,6 +14,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+#include "meshoptimizer.h"
 
 #include "core/cache_hash.h"
 #include "core/kismet.h"
@@ -629,8 +632,65 @@ struct Cook {
         report << '\n';
     }
 
-    void mesh(Part& part, Object* default_material = nullptr, Object* component = nullptr) {
+    // Take vertices away until `most` are left. Each part keeps its share of the triangles.
+    void lighten(SkelMesh& mesh, size_t most) {
+        const size_t from = mesh.vertices.size();
+        // Vertices that differ by a small crease of the light only become one, else each of them would keep its triangles.
+        std::map<std::array<float, 5>, std::vector<uint16_t>> places;
+        std::vector<uint16_t> one(from);
+        for (size_t i = 0; i < from; ++i) {
+            const auto& v = mesh.vertices[i];
+            auto& group = places[{v.pos.x, v.pos.y, v.pos.z, v.u, v.v}];
+            const auto found = std::find_if(group.begin(), group.end(), [&](uint16_t j) {
+                const auto& w = mesh.vertices[j];
+                return v.normal.x * w.normal.x + v.normal.y * w.normal.y + v.normal.z * w.normal.z > .5f &&
+                       std::equal(v.bone, v.bone + 4, w.bone) && std::equal(v.weight, v.weight + 4, w.weight);
+            });
+            one[i] = found == group.end() ? uint16_t(i) : *found;
+            if (found == group.end()) group.push_back(uint16_t(i));
+        }
+        for (auto& index : mesh.indices) index = one[index];
+        const auto indices = mesh.indices;
+        const auto sections = mesh.sections;
+        for (float share = float(most) / float(from); mesh.vertices.size() > most; share *= .9f) {
+            if (share < .05f) throw std::runtime_error(mesh.name + ": cannot be made light enough");
+            std::vector<uint32_t> kept;
+            mesh.sections = sections;
+            for (auto& section : mesh.sections) {
+                const std::vector<uint32_t> all(indices.begin() + section.first_index,
+                                                indices.begin() + section.first_index + section.index_count);
+                std::vector<uint32_t> part(all.size());
+                part.resize(meshopt_simplify(part.data(), all.data(), all.size(), &mesh_positions(mesh)[0].x,
+                                             from, sizeof(Vec3), std::max<size_t>(size_t(float(all.size()) * share) / 3 * 3, 12), 1.f));
+                section.first_index = uint32_t(kept.size());
+                section.index_count = uint32_t(part.size());
+                kept.insert(kept.end(), part.begin(), part.end());
+            }
+            std::set<uint32_t> used(kept.begin(), kept.end());
+            if (used.size() > most) continue;
+            std::map<uint32_t, uint16_t> place;
+            std::vector<SkelVertex> vertices;
+            for (const uint32_t v : used) {
+                place[v] = uint16_t(vertices.size());
+                vertices.push_back(mesh.vertices[v]);
+            }
+            mesh.vertices = std::move(vertices);
+            mesh.extra_uvs.clear();  // bake_coordinates has used them
+            mesh.indices.clear();
+            for (const uint32_t v : kept) mesh.indices.push_back(place[v]);
+        }
+        report << "  " << mesh.name << " lighter: " << from << " to " << mesh.vertices.size() << " vertices, "
+               << indices.size() / 3 << " to " << mesh.indices.size() / 3 << " triangles\n";
+    }
+    static std::vector<Vec3> mesh_positions(const SkelMesh& mesh) {
+        std::vector<Vec3> out;
+        for (const auto& v : mesh.vertices) out.push_back(v.pos);
+        return out;
+    }
+
+    void mesh(Part& part, Object* default_material = nullptr, Object* component = nullptr, size_t most_vertices = 0) {
         part.source = geometry(part, component, 0);
+        if (most_vertices && part.source.vertices.size() > most_vertices) lighten(part.source, most_vertices);
         const uint32_t count = lighter_levels ? part.source.levels : 1;
         write(part.source, part.object, default_material, part.file, {0, uint16_t(count > 1 ? count : 0)}, part.runtime);
         ++meshes;
@@ -911,6 +971,9 @@ void cook_cast(const fs::path& data, const fs::path& zone, const fs::path& outpu
     std::set<std::string> files;
     std::map<Object*, const Rig*> actors;
     std::set<Object*> placed;
+    // A row of the console for an actor that stands in the level holds this many (kPropVertices of vita/me_sp01_vita.h),
+    // and an actor with more is not drawn at all. The hidden bags have 3,235 and one torn cloth of a crane 1,681.
+    constexpr size_t kPlacedVertices = 1200;
     size_t prepared = 0;
     auto prepare_rig = [&](Object* actor, Object* component, Object* mesh,
                            const std::vector<Object*>& tracks) -> const Rig& {
@@ -956,7 +1019,7 @@ void cook_cast(const fs::path& data, const fs::path& zone, const fs::path& outpu
                 if (!files.insert(rig.file).second)
                     throw std::runtime_error("conflicting cast variants for " + rig.file);
                 Part part{rig.file, mesh};
-                cook.mesh(part, fallback, component);
+                cook.mesh(part, fallback, component, placed.count(actor) ? kPlacedVertices : 0);
                 if (skeleton_id(part.source) != rig.signature || part.runtime.bones.size() != bind.bones.size())
                     throw std::runtime_error(rig.file + ": skeleton mismatch");
                 for (size_t i = 0; i < bind.bones.size(); ++i)
