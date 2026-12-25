@@ -41,5 +41,10 @@ Both need `ME_PARTICLE_PACKAGES`, `ME_PARTICLE_EFFECTS` and `ME_PARTICLE_TAPES`,
 ## Limits and reuse
 - Not replayed: Orbit, LocationEmitter, and the eight calls whose parameter comes from a script. MeshMaterial has no numbers to compare.
 - The world rule of the PhysX kinds is read from the recordings (one smoke, two kinds of trash and one window), not from the exe.
+- Force fields with `bForceApplyToFluid` do not push our particles. Read in the PC program: 0x00f8eec0 gives the box of the field to 0x00e84a50 for each emitter of the scene. That function returns at
+  once when its emitter has no PhysX object (0x00e84a5b), else it adds a push for each particle that this object holds. So a field
+  moves the particles of a PhysX fluid. With PhysX off, which is what we compare with, the same emitters run as plain sprites and
+  meshes and nothing pushes them. That the object is a fluid follows from the data that the function walks. The place that creates it
+  was not found, nor the one that hands the pushes to PhysX.
 - The tape gives the number of a component again when the pool uses it for another template. A reader of these tapes must take the template from
   the path of the module.
