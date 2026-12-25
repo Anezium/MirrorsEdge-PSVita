@@ -312,6 +312,31 @@ TEST(me_loose_prop_tells_its_level_how_fast_it_hits) {
     }
 }
 
+// 0x00ea6840. Both are components in the script, not plain objects.
+TEST(me_loose_prop_tells_its_script_the_two_components) {
+    if (!has("Escape_Off")) return;
+    Loose game("Escape_Off");
+    auto& w = game.w;
+    auto *door = game.placed("Escape_Off", "KActor_4"), *part = door ? game.part(door) : nullptr;
+    CHECK(part != nullptr);
+    if (!part) return;
+    const auto* mesh = w.get_object(part, "StaticMesh");  // any other object stands for the other side
+    int asked = 0;
+    w.event_parms(door, "RigidBodyCollision", [&](Function* fn, uint8_t* parms) {
+        me_tell_components(fn, parms, part, mesh);
+        for (const auto& [name, wanted] : {std::pair<const char*, const Object*>{"HitComponent", part}, {"OtherComponent", mesh}}) {
+            const auto* p = fn->find_prop(names().make(name));
+            CHECK(p != nullptr);
+            if (!p) continue;
+            const Object* got = nullptr;
+            std::memcpy(&got, parms + p->offset, sizeof got);
+            CHECK(got == wanted);
+            ++asked;
+        }
+    });
+    CHECK_EQ(asked, 2);
+}
+
 // A prop on a joint would fall, for joints are not simulated: the hook of the crane stays, the box beside it moves.
 TEST(me_loose_prop_on_a_joint_stays) {
     if (!has("Cranes_Plaza_Spt")) return;

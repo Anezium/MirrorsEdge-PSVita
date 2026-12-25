@@ -1295,6 +1295,14 @@ void MeRigidBodies::step_all(World& w, float dt) {
 }
 
 // 0x00ea6840, called for each contact after the scene (0x00ac1b00). The level does not move, so its speed is zero.
+// HitComponent, then OtherComponent (0x00ea6840).
+void me_tell_components(const Function* event, uint8_t* parms, const Object* mine, const Object* other) {
+    const Object* parts[] = {mine, other};
+    size_t next = 0;
+    for (auto* p : event->own_props)
+        if ((p->prop_flags & CPF_Parm) && (p->pk == PropKind::Component || p->pk == PropKind::Object) && next < 2) std::memcpy(parms + p->offset, &parts[next++], sizeof(Object*));
+}
+
 void MeRigidBodies::report(World& w, Object* component, const Touch& touch) {
     const auto it = bodies_.find(component);
     if (it == bodies_.end()) return;
@@ -1309,12 +1317,7 @@ void MeRigidBodies::report(World& w, Object* component, const Touch& touch) {
     }
     const float closing = me_closing_speed(speed, other, touch.normal);
     if (me_script_hears(w.get_float(component, "ScriptRigidBodyCollisionThreshold"), closing))
-        w.event_parms(actor, "RigidBodyCollision", [&](Function* fn, uint8_t* parms) {
-            const Object* parts[] = {component, touch.component};
-            size_t next = 0;
-            for (auto* p : fn->own_props)
-                if ((p->prop_flags & CPF_Parm) && p->pk == PropKind::Object && next < 2) std::memcpy(parms + p->offset, &parts[next++], sizeof(Object*));
-        });
+        w.event_parms(actor, "RigidBodyCollision", [&](Function* fn, uint8_t* parms) { me_tell_components(fn, parms, component, touch.component); });
     if (!w.is_live(actor)) return;
     if (auto* kismet = w.kismet()) kismet->notify_rigid_collision(actor, touch.actor, closing, touch.at);
     const auto* prop = w.linker().find_class("Engine.KActor");

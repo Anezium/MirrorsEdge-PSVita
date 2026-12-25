@@ -25,7 +25,7 @@ The body of [the grenade](rule-grenade-and-dropped-weapon-body.md) knew two clas
 3. **A push and a change of speed.** `AddRadialImpulse` without `bVelChange` is divided by the mass (mode 1 of the library), with it is not (mode 2).
 4. **A touch** (0x00ea6840, called for each contact after the scene by 0x00ac1b00). The speed of each side is the one its actor kept
    (`PreviousVelocity`, the scene before the last), or that of the point of contact when it kept none. What counts is the difference along the
-   normal, not a force. The script hears it from `ScriptRigidBodyCollisionThreshold` on, never with a threshold of 0. The level hears it
+   normal, not a force. The event gets the two components, `HitComponent` and `OtherComponent`. The script hears it from `ScriptRigidBodyCollisionThreshold` on, never with a threshold of 0. The level hears it
    (`SeqEvent_RigidBodyCollision`, 0x00ea4670) above `MinCollisionVelocity`, with `ImpactVelocity` and `ImpactLocation`.
 5. **Its sound** (0x00ea8a10). A `KActor` is heard when the speed along the normal, or 70 times the spin when that is more, passes the
    `ImpactThreshold` of its material, and `ImpactReFireDelay` is over. A slide has its own limits, and ends in the first tick without one (0x00ea44c0).
@@ -52,6 +52,7 @@ the same. The place of the sparks is at most 0.07 unit off and their turn 0.3 de
 | `me_loose_prop_asleep_costs_nothing` | the office door: no body at first; awake it falls 105 units and rests after 141 ticks; then no ray and an empty list; a checkpoint puts it back to the last unit; `SetPhysics` ends its body |
 | `me_loose_prop_a_blast_asks_the_mass` | 10 m/s as a change of speed, 3.109 as a push on 3.217 of mass |
 | `me_loose_prop_tells_its_level_how_fast_it_hits` | the level hears the first touch of the fall, not with 5,000 asked, and not at exactly the speed asked |
+| `me_loose_prop_tells_its_script_the_two_components` | both arrive; before, both were None |
 | `me_loose_prop_on_a_joint_stays` | the crane hook of chapter 3 keeps still, three boxes beside it move |
 | `me_loose_prop_a_blast_of_the_level_reaches_a_grenade` | 3 m/s at 150 units, nothing beyond the radius, nothing when the grenade is out of the tree |
 | `me_loose_prop_a_factory_throws_a_rat` | the second rat starts at (2141.4, -21318.5, -5352) with (400, -100, -200) and rests 106 units further after 30 ticks |
