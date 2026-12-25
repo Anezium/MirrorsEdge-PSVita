@@ -26,7 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import level_pack  # noqa: E402
-from gates import commit as commit_gate, lineage, needs as needs_gate, plan  # noqa: E402
+from gates import commit as commit_gate, lineage, needs as needs_gate, opened, plan  # noqa: E402
 
 RECEIPT, MANIFEST = "build.receipt", "build.manifest"
 LEVEL_PACK = "/levels.vlp"  # in the folder of a chapter
@@ -303,6 +303,7 @@ def release(config, commit):
     verdict = commit_gate.check(game, work, src, config, gates=[g["name"] for g in receipt["gates"]])
     verdict.merge(needs)
     verdict.merge(lineage.check(config, game, Path(config["repo"]).expanduser(), full, src, files))
+    verdict.merge(opened.check(game, src, files))
     verdict.show(lambda line: print(line, flush=True), limit=20)
     red += [f"{code}: {len(items)}" for code, items in sorted(verdict.reds.items())]
     if red:
