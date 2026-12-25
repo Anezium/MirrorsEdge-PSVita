@@ -158,6 +158,16 @@ void MeTitle::start(MeProfile* profile, const std::string& save_dir) {
     menus_->login();
 }
 
+// Each song has a map of its own and is 3 MB or more. When its map has left, its waves leave too; one that still fades out goes
+// at a later look.
+void MeTitle::release_songs() {
+    if (++frames_ % 64) return;
+    std::unordered_set<std::string> left;
+    for (const auto& level : streaming_->state().levels())
+        if (!streaming_->state().wants_loaded(level.name)) left.insert(level.package);
+    if (!left.empty()) audio_release_waves(*world_, left);
+}
+
 MeMenuOrder MeTitle::frame(const MeMenuPad& pad) {
     menus_->keys(pad);
     if (!menus_->paused())
@@ -167,6 +177,7 @@ MeMenuOrder MeTitle::frame(const MeMenuPad& pad) {
         });
     menus_->step(pad.dt);
     audio_tick(pad.dt, false);
+    release_songs();
     return menus_->take_order();
 }
 

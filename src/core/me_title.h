@@ -45,6 +45,7 @@ private:
 
     void load_collision();
     void start_streaming();
+    void release_songs();
     RetailRules rules_;
     std::vector<std::string> folders_;
     MeRuntime runtime_;
@@ -55,6 +56,7 @@ private:
     std::unique_ptr<LocalPlayer> player_;
     std::unique_ptr<MeMenus> menus_;
     std::vector<std::string> steps_;
+    uint32_t frames_ = 0;
 };
 
 }  // namespace amr
