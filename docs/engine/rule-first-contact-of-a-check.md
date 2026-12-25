@@ -20,7 +20,7 @@ nearest one. A BSP contact then returns at once.
 - `LevelCollisionWorld::first_contact` does it in that order, `ComponentTimes` holds the pull-back of each kind.
 - `first_in_octree` finds which of the things met comes first in the octree. We keep no octree: its shape follows from how many
   things lie in each cell.
-- Off switch: `ME_FIRST_CONTACT_SLOW=1`, `first_contact_slow.flag`.
+- It had the off switch `ME_FIRST_CONTACT_SLOW`, which is gone: [a level needs its solids](rule-level-needs-its-solids.md).
 
 ## Why it is safe
 Only checks that take the times of the PC (`past_end`) use it. The others keep the nearest contact.

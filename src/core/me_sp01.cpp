@@ -1163,6 +1163,8 @@ struct PreparedCollision {
     LevelCollisionIdentity::Cost cost;
 
     void attach(MeWorld& scene) {
+        std::string error;
+        if (!collision->require_solids(level, &error)) throw std::runtime_error(error);
         if (!scene.collision.adopt(level, std::move(collision)) ||
             (volumes && !scene.volumes.adopt(level, std::move(volumes))))
             throw std::runtime_error("cannot attach collision: " + level);

@@ -9,8 +9,8 @@
 
 namespace amr::me_trace {
 template<class... Rest>
-bool ground_sweep(World& w, Object* pawn, Vec3 from, Vec3 to, Vec3 size, uint32_t flags, SweepHit& hit, bool simple = false,
-                  bool component = false, Rest&&... rest) {
+bool ground_sweep(World& w, Object* pawn, Vec3 from, Vec3 to, Vec3 size, uint32_t flags, SweepHit& hit, bool simple = true,
+                  bool component = true, Rest&&... rest) {
     if (!pcbench::Ground::here()) return movement_hit(w, pawn, from, to, size, flags, hit, simple, component, std::forward<Rest>(rest)...);
     const bool found = pcbench::Ground::sweep(from, to, size, hit);
     if (found && component) component_contact(hit, from, to, size);

@@ -568,7 +568,7 @@ TEST(me_parkour_sp00_run_input) {
     for (int hz : {30, 60}) check_sp00_run_input(data, alc, hz);
 }
 
-enum class LedgeDrop { Catch, DenyHands, DenyHandsOverlap, TooLate, TooFar, LowerTrim, BlockedRetry };
+enum class LedgeDrop { Catch, DenyHands, DenyHandsOverlap, TooLate, TooFar, LowerTrim };
 
 // Tutorial_p StaticMeshActor_328 spans X [-351,-349]. The next cover
 // starts at -347 and 5413 is its underside. 00DBB00E puts the face at
@@ -635,23 +635,12 @@ static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, 
     // Isolate the last approach to the lower trim. The hulls of the PC hold the box at X = -383
     // (StaticMeshActor_328); -377.25 was inside them.
     if (drop == LedgeDrop::LowerTrim) start = {-383.f, -7893.f, 5359.f};
-    // At this upper scaffold joint both hand rays hit real tops and the
-    // first full-cylinder alignment clips StaticMeshActor_556 at both rates.
-    // Only its triangles do: the box of the PC meets its hull and goes free. This case is about the
-    // script that tries again, so it keeps the triangles.
-    if (drop == LedgeDrop::BlockedRetry) start = {-404.05f, -7868.f, 5780.f};
-    struct Triangles {
-        bool before = hull_triangles;
-        explicit Triangles(bool on) { hull_triangles |= on; }
-        ~Triangles() { hull_triangles = before; }
-    } triangles(drop == LedgeDrop::BlockedRetry);
     w.set_vec(pawn, "Location", start);
     w.set_rot(pawn, "Rotation", {});
     w.set_rot(pawn, "DesiredRotation", {});
     w.set_rot(game.player_controller, "Rotation", {});
     int fall = -1, align = -1, hang = -1, climb = -1, landed = -1;
     FlightAxis descent_arc{start.z, 0};
-    int blocked = -1, retry = -1;
     bool missed = false;
     for (int i = 0; i < 4 * hz; ++i) {
         // The first step leaves the ground. On the next input tick L
@@ -674,29 +663,6 @@ static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, 
             CHECK_NEAR(pos.x, start.x, .02f);
             CHECK_NEAR(pos.z, descent_arc.position, .002f);
             if (pos.z < 5300.f) break;
-            continue;
-        }
-        if (drop == LedgeDrop::BlockedRetry) {
-            // Both hands clear the sloped trim but the full cylinder hits
-            // it. The next step is clear and the script can try again.
-            const auto v = w.get_vec(pawn, "Velocity");
-            if (state == 2 && w.get_byte(pawn, "OldMovementState") == 14) {
-                const auto target = w.get_vec(pawn, "MoveLocation");
-                CHECK_NEAR(w.get_vec(pawn, "MoveLedgeLocation").z, 5801.f, .1f);
-                CHECK_NEAR(target.z, 5801.f - 92.8f, .1f);
-                CHECK_NEAR(pos.x, target.x, .02f);
-                CHECK(pos.z > target.z + 2.f && v.x < 0.f);
-                CHECK_NEAR(v.z, velocity.z - 1600.f * pad.dt, .05f);
-                blocked = i;
-            }
-            if (state == 14 && blocked >= 0 && retry < 0) retry = i;
-            if (state == 3) {
-                hang = i;
-                CHECK_NEAR(pos.z, 5801.f - 92.8f, .1f);
-                CHECK_NEAR(v.z, 0.f, .01f);
-                break;
-            }
-            if (pos.z < 5650.f) break;
             continue;
         }
         if (drop == LedgeDrop::DenyHandsOverlap) {
@@ -768,8 +734,6 @@ static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, 
         CHECK(w.get_byte(pawn, "MovementState") == 1 && pawn_movement_info(pawn).on_floor);
     } else if (drop == LedgeDrop::LowerTrim) {
         CHECK(end.z < 5300.f && w.get_vec(pawn, "Velocity").z < 0.f);
-    } else if (drop == LedgeDrop::BlockedRetry) {
-        CHECK(blocked > fall && retry == blocked + 1 && hang > retry);
     } else if (drop == LedgeDrop::TooLate) {
         CHECK(align > fall && missed && hang < 0 && climb < 0 && landed < 0);
     } else {
@@ -785,7 +749,7 @@ TEST(me_parkour_sp00_falling_ledge) {
     if (!data || !alc) return;
     for (int hz : {30, 60})
         for (auto drop : {LedgeDrop::Catch, LedgeDrop::DenyHands, LedgeDrop::TooLate,
-                          LedgeDrop::TooFar, LedgeDrop::LowerTrim, LedgeDrop::BlockedRetry})
+                          LedgeDrop::TooFar, LedgeDrop::LowerTrim})
             check_sp00_falling_ledge(data, alc, hz, drop);
     check_sp00_falling_ledge(data, alc, 30, LedgeDrop::DenyHandsOverlap);
 }

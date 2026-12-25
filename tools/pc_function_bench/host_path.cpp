@@ -3,23 +3,35 @@
 #include "core/actor_collision.h"
 #include "core/me_navigation.h"
 #include "core/me_trace.h"
+#include "contacts.h"
 #include "terrain.h"
 
 // The floor under him is answered by the case.
 namespace amr::me_trace {
-inline bool given_floor(World&, Object*, Vec3 from, Vec3 to, Vec3 size, uint32_t flags, SweepHit& hit) {
-    if (pcbench::Ground::here()) return pcbench::Ground::sweep(from, to, size, hit);
+template<class... Rest>
+bool given_floor(World&, Object*, Vec3 from, Vec3 to, Vec3 size, uint32_t flags, SweepHit& hit, bool simple = true,
+                 bool component = true, Rest&&...) {
+    if (pcbench::Ground::here()) {
+        const bool found = pcbench::Ground::sweep(from, to, size, hit);
+        if (found && component) component_contact(hit, from, to, size);
+        return found;
+    }
     auto& b = *pcbench::current;
     const float at[] = {from.x, from.y, from.z, to.x, to.y, to.z, size.x, size.y, size.z};
     for (int k = 0; k < 9; ++k) b.number("ray+" + std::to_string(4 * k)) = at[k];
     b.loose("flags") = flags;
     hit.normal.z = b.loose("wall") ? b.number("slope") : 0.f;
     hit.location.z = b.number("floor");
+    if (b.loose("wall") && b.loose("floor") & 1) {  // a mesh: the rule of `slope_ray` in cases.py
+        const uint32_t half = 0x3F000001;
+        std::memcpy(&hit.time, &half, sizeof half);
+        amr::LineTraceQuery query;
+        query.simple_box = simple && !(flags & 0x20100u);
+        query.simple_line = component && !(flags & 0x20100u);
+        pcbench::bare_contact(hit, size, &query);
+        if (component) component_contact(hit, from, to, size);
+    }
     return b.loose("wall") != 0;
-}
-template<class... Rest>
-bool given_floor(World& w, Object* pawn, Vec3 from, Vec3 to, Vec3 size, uint32_t flags, SweepHit& hit, Rest&&...) {
-    return given_floor(w, pawn, from, to, size, flags, hit);
 }
 }
 #include "core/me_navigation.h"

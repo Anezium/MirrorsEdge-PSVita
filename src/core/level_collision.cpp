@@ -1037,6 +1037,7 @@ bool LevelCollisionWorld::add(Linker& lk,const std::string& name,std::string* er
                 return false;
             }
         }
+        if (lk.profile() == GameProfile::MirrorsEdge && !ready.geometry->require_solids(name, error)) return false;
         ready.geometry->bind_moving_brushes(lk, name);
         if(!adopt(name,std::move(ready.geometry))) {if(error)*error="async collision adopt failed";return false;}
         const uint64_t end=wall_us();
@@ -1114,6 +1115,7 @@ bool LevelCollisionWorld::add(Linker& lk,const std::string& name,std::string* er
         return false;
     }
     if (verify_corners && format == 3 && !check_corners(name, *geometry, error)) return false;
+    if (lk.profile() == GameProfile::MirrorsEdge && !geometry->require_solids(name, error)) return false;
     const uint64_t prepared=wall_us();
     if (loaded || format == 3) geometry->bind_moving_brushes(lk, name);
     if(!adopt(name,std::move(geometry))){if(error)*error="resident triangle index overflow";return false;}
@@ -1255,7 +1257,7 @@ const LevelCollisionWorld::TraceWindow* LevelCollisionWorld::nearby(
 }
 
 bool LevelCollisionWorld::component_sweeps() const {
-    return all_solids_ && !first_contact_slow && !hull_triangles && !bsp_triangles;
+    return all_solids_;
 }
 
 size_t LevelCollisionWorld::first_in_octree(const std::vector<CollisionHit>& hits, const Vec3& a, const Vec3& b,

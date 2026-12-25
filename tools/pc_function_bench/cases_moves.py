@@ -2,6 +2,7 @@
 import math
 import struct
 from bench import Case, F, bits, our_sines, real
+import contacts
 from pcfn import BenchFailure, Stub
 
 CASES = []
@@ -70,6 +71,7 @@ def oracle(given, start, end, extent, flags):
     for v in (*start, *end, *extent, flags):
         h = ((h ^ (0 if v == 0x80000000 else 0x7FC00000 if v & 0x7FFFFFFF > 0x7F800000 else v)) * 0x01000193 + 0x9E3779B9) & 0xFFFFFFFF
         h ^= h >> 15
+    mesh = h >> 7 & 1
     def draw():
         nonlocal h
         h = (h * 0x0019660D + 0x3C6EF35F) & 0xFFFFFFFF
@@ -95,7 +97,8 @@ def oracle(given, start, end, extent, flags):
         normal = [(a[0] - b[0]) / long, (a[1] - b[1]) / long, 0.]  # a wall that stands straight before the trace
     if sum(n * (y - x) for n, x, y in zip(normal, a, b)) > 0.:
         normal = [-v for v in normal]  # a contact looks at the start of the trace
-    return dict(time=bits(t), location=[bits(x + (y - x) * t) for x, y in zip(a, b)], normal=[bits(v) for v in normal])
+    time, place = contacts.reported(bits(t) | mesh, start, end, flags) or (bits(t), [bits(x + (y - x) * t) for x, y in zip(a, b)])
+    return dict(time=time, location=place, normal=[bits(v) for v in normal])
 
 
 def traced(m, end, start, extent, flags):
@@ -108,6 +111,7 @@ def traced(m, end, start, extent, flags):
         for k, v in enumerate(vector(m, at)):
             m.log[f'trace{n}.{name}+{4 * k}'] = v
     m.log[f'trace{n}.flags'] = flags
+    m.log['contact'] = contacts.reported(m.log['values'].get(f'trace{n}.time', 0), vector(m, start), vector(m, end), flags)
     if f'trace{n}.hit' not in m.log['values']:
         raise BenchFailure(f'asks the world a question of number {n}')
     return n if m.log['values'][f'trace{n}.hit'] else 0
@@ -122,6 +126,10 @@ def write_hit(m, n, at):
     for key, to in (('location', 8), ('normal', 0x14)):
         m.uc.mem_write(at + to, struct.pack('<3I', *(given.get(f'trace{n}.{key}+{4 * k}', 0) for k in range(3))))
     m.uc.mem_write(at + 0x20, struct.pack('<I', given.get(f'trace{n}.time', bits(.5))))
+    if m.log['contact']:
+        time, place = m.log['contact']
+        m.uc.mem_write(at + 8, struct.pack('<3I', *place))
+        m.uc.mem_write(at + 0x20, struct.pack('<I', time))
 
 
 def many(m, this, args):

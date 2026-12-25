@@ -2166,7 +2166,11 @@ void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         perf::RootZone<perf::RootCollision> root;
         perf::Zone z(perf::kTraceBody);
         found = trace_geometry(&hit, start, end, extent, nullptr, &query);
-        if (found && retail) adjust_retail_trace_hit(hit, start, end);
+        // Both games step back from the contact. Mirror's Edge also does it for the level BSP and for brushes (0x00f0c8e4, 0x00f0dc28).
+        if (found && retail) {
+            if (w.linker().profile() == GameProfile::MirrorsEdge) me_trace::component_contact(hit, start, end, extent);
+            else adjust_retail_trace_hit(hit, start, end);
+        }
     }
     CollisionHit actor_hit;
     if (found) script.latest = hit.time;

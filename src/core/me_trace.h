@@ -88,8 +88,10 @@ inline ActorLineTrace movement_policy(Object* pawn, uint32_t flags) {
     return policy;
 }
 
+// What a line check of a move reports: the simple shape of a mesh, and the contact moved back along the way as the
+// component does it (0x00dbb52b). Only a caller that has a reason asks for the raw contact.
 inline bool movement_hit(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 extent,
-                         uint32_t flags, SweepHit& hit, bool simple_box = false, bool component_time = false,
+                         uint32_t flags, SweepHit& hit, bool simple_box = true, bool component_time = true,
                          SweepContact contact = SweepContact::Any, uint64_t batch = 0,
                          WalkBlockers* blockers = nullptr, bool nearby_movers = false) {
     const auto policy = movement_policy(pawn, flags);

@@ -1,5 +1,6 @@
 """The functions under the bench. Addresses, field names and thresholds only."""
 from bench import Case, F, bits, our_sines, real
+import contacts
 from pcfn import BenchFailure, Stub
 import hulls
 import math, pathlib, struct
@@ -52,8 +53,7 @@ def axes(key, lo, hi, **k):
 
 
 def movement_trace(name, note):
-    """`name` is also the way our function is called: with the walking cap of our own, or without."""
-    case(name, 0x11F97E0, 0x11F9857, 'src/core/me_player.cpp:1579',
+    case(name, 0x11F97E0, 0x11F9857, 'src/core/me_player.cpp:me_movement_trace_for_blocking',
          {'self': 'TdMove:TdMove_Walking', 'pawn': 'TdPlayerPawn'},
          [*axes('start', -5000, 5000), *axes('end', -5200, 5200),
           F('radius', 'f', 0, 60, edges=[30], far=False), F('height', 'f', 0, 100, edges=[92, 57.5], far=False),
@@ -73,8 +73,7 @@ def movement_trace(name, note):
          scratch={0x20186E0: 4, 0x1F75CE0: 0x4C})
 
 
-movement_trace('trace_for_blocking', 'known wrong rule (the 30-unit check), the red case of the bench')
-movement_trace('trace_for_blocking_plain', 'the same function called with allow_walking_cap=false')
+movement_trace('trace_for_blocking', 'the self test runs it with a box that is too narrow, as the red case of the bench')
 
 # The same trace asked by a disarm: a thin box, against the fixed world alone.
 case('trace_between_actors', 0x11F9920, 0x11F9961, 'src/core/me_parkour.cpp:554',
@@ -843,7 +842,10 @@ case('friends', 0x12466E0, 0x12468CC, 'src/core/me_sp01.cpp:430', {'self': 'TdAI
      host='native:GetNumberOfFriendsWithinRadius2D', arrays={'self.AIControllers': 6}, refs={f'self.AIControllers[{n}]': f'bot{n}' for n in range(6)})
 
 
-# Has he arrived.
+# Has he arrived. The floor under him is a mesh when the lowest bit of its height is set.
+HALF_OF_A_MESH = bits(.5) | 1
+
+
 def slope_ray(m, this, args):
     result, source, end, start, flags, extent, light = args
     v = m.log['values']
@@ -856,6 +858,9 @@ def slope_ray(m, this, args):
         m.uc.mem_write(result + 0x10, struct.pack('<I', v['floor']))
         m.uc.mem_write(result + 0x1C, struct.pack('<I', v['slope']))
         m.uc.mem_write(result + 0x20, struct.pack('<f', .5))
+        if contact := contacts.reported(HALF_OF_A_MESH if v['floor'] & 1 else 0, vector(m, start), vector(m, end), flags):
+            m.uc.mem_write(result + 8, struct.pack('<3I', *contact[1]))
+            m.uc.mem_write(result + 0x20, struct.pack('<I', contact[0]))
     return int(not v['wall'])
 
 
@@ -1278,9 +1283,11 @@ def on_the_ground_or_under(m, this, args):
     a, b = (list(vector(m, at)) for at in (args[3], args[2]))
     if args[4] != 0x2086 or a[:2] != b[:2] or any(vector(m, args[5])):
         return on_the_ground(m, this, args)
-    a, b = [real(x) for x in a], [real(x) for x in b]  # what is under a goal that falls: the exact height
+    a, b = [real(x) for x in a], [real(x) for x in b]  # what is under a goal that falls: as a ray meets it
     hit = Ground(m.log['values']).sweep(a, b, 0.)
     t, at, slope = hit or (1., b, 0.)
+    if hit:
+        t, at = pulled_back(t, a, b)
     m.uc.mem_write(args[0] + 4, struct.pack('<I7f', m.objects['wall'] if hit else 0, *at, 0., 0., slope, t))
     return int(not hit)
 
@@ -1582,6 +1589,9 @@ def floor_below(m, this, args):
     m.log['flags'] = flags
     if given['hit']:
         m.uc.mem_write(hit + 8, struct.pack('<7I', *(given[f'floor+{4 * k}'] for k in range(3)), 0, 0, bits(1.), given['time']))
+        if contact := contacts.reported(given['time'], vector(m, start), vector(m, end), flags):
+            m.uc.mem_write(hit + 8, struct.pack('<3I', *contact[1]))
+            m.uc.mem_write(hit + 0x20, struct.pack('<I', contact[0]))
     return int(not given['hit'])
 
 
@@ -1618,7 +1628,7 @@ case('helicopter_tick', 0x122FB80, 0x122FE09, 'src/core/me_helicopter.cpp:fly', 
       F('self.bIsHeliDustEffectActive', 'b', choices=[0, 1, 1, 1]), F('hit', 'b', choices=[0, 1, 1, 1]), F('time', 'f', 0, 1, far=False), *axes('floor', -9000, 9000, far=False), *axes('player.Location', -9000, 9000, far=False), F('cloud.bSuppressSpawning', 'b'),
       *axes('emitter.Location', -9000, 9000, far=False), F('self.Physics', 'y', choices=[0]), F('self.BreathTime', 'f', choices=[0]), F('self.Role', 'y', choices=[3]), *[F(f'{k}.bDeleteMe', 'b', choices=[0]) for k in ('self', 'bot', 'player', 'emitter')]],
      [*FLIGHT.outputs, ('bot.MoveTimer', 'f'), ('cloud.bSuppressSpawning', 'b'), *[(f'emitter.Location+{4 * k}', 'f') for k in range(3)], *[(f'ray+{4 * k}', 'f') for k in range(9)], ('flags', 'i'), ('event.amount', 'i'), ('amount', 'f'), ('lod', 'i')],
-     near={**FLIGHT.near, **{f'ray+{4 * k}': .001 for k in range(6)}}, title='ATdVehicle_Helicopter::TickSpecial, with its flight (0x01230990) and the dust under the rotor', args=['dt'], host_args=[], shape=flies_low,
+     near={**FLIGHT.near, **{f'ray+{4 * k}': .001 for k in range(6)}, **{f'emitter.Location+{4 * k}': .001 for k in range(3)}}, title='ATdVehicle_Helicopter::TickSpecial, with its flight (0x01230990) and the dust under the rotor', args=['dt'], host_args=[], shape=flies_low,
      refs={'self.Controller': 'bot', 'self.myController': 'bot', 'self.HeliDustEffectEmitter': 'emitter', 'emitter.ParticleSystemComponent': 'cloud'},
      code=[*HELI_MATH['code'], (0x1230990, 0x1231784), (0xB52D80, 0xB52DEB)], tables=HELI_MATH['tables'], globals={**HELI_MATH['globals'], 0x1FFBCA4: 0x3000},
      stubs={**FLIGHT.stubs, 0xC14910: Stub('the floor', 7, floor_below), 0x1117920: Stub('a name', 3, dust_name), 0xD58B00: Stub('SetFloatParameter', 3, dust_amount), 0xD58930: Stub('SetLODLevel', 1, dust_lod)},

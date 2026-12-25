@@ -110,8 +110,8 @@ The real game was recorded at the same place, crouched, without input (30 ticks 
 
 ## Limits and reuse
 - The mover is asked with the query of `point_check`, so its hulls answer
-  ([a box meets the hulls of the package](rule-box-meets-hulls-of-the-package.md)). The case of the door is red with
-  `ME_HULL_TRIANGLES=1`: triangles do not see a small box inside the leaf.
+  ([a box meets the hulls of the package](rule-box-meets-hulls-of-the-package.md)). The case of the door was red with
+  `ME_HULL_TRIANGLES=1`, a switch that is gone: triangles do not see a small box inside the leaf.
 - In a corner with a ledge, a leaf that does not stop can lift her along its face. A slow leaf put there by hand did it by
   200 units. MEASURED on the host for the doors of the tutorial, The Edge and Flight that push and have `bStopOnEncroach`
   off, 10 that swing and 16 of lifts, each at its own speed and in the direction in which it really opens: two lift her,

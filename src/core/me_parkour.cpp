@@ -536,7 +536,7 @@ bool test_can_uncrouch_impl(World& w, Object* move) {
     const float h = w.get_float(cyl, "CollisionHeight");
     const float r = w.get_float(cyl, "CollisionRadius");
     const Vec3 end{start.x, start.y, (h * 2.f - 122.f) + start.z};
-    return !me_movement_trace_for_blocking(w, move, pawn, end, start, {r, r, h}, nullptr, false);
+    return !me_movement_trace_for_blocking(w, pawn, end, start, {r, r, h});
 }
 
 void test_can_uncrouch(Vm& vm, Frame& f, Object* move, uint8_t* result) {
@@ -660,48 +660,8 @@ void movement_trace(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     SweepHit hit{};
     // 0x011f9760 uses 0x22ce + 0x200 when FindClosest is supplied and true.
     const auto flags = closest ? 0x24ce : 0x22ce;
-    const auto state = w.get_byte(pawn, "MovementState");
-    const bool upward = end.z > start.z && start.x == end.x && start.y == end.y &&
-                        extent.x > 0 && extent.z > 1.f;
     // 0x011f9787 calls the same local trace as FindWall: the simple body of a mesh, and the place pulled back from the contact.
-    // With the sweep of the PC nothing below is needed.
-    const bool as_on_pc = collision_world()->component_sweeps() && (extent.x != 0.f || extent.y != 0.f || extent.z != 0.f);
-    const auto sweep = [&] { return pc_local_trace(w, pawn, hit, end, start, extent, flags); };
-    uint32_t found = sweep();
-    // At 30 Hz the first wall contact can already overlap the side of
-    // the cylinder. Wall runs and push-offs need vertical clearance
-    // from the aligned wall distance, or they see zero headroom.
-    if (found && !as_on_pc && upward && (state == 4 || state == 5 || state == 12)) {
-        // At the seam of a slanted panel, a box overlapping the wall
-        // can hit a triangle edge a little later with a downward normal.
-        // Confirm the same wall at the pawn centre before projecting the
-        // test out of it. The second full sweep still checks headroom.
-        const bool side = hit.time == 0 && std::fabs(hit.normal.z) < .1f;
-        auto n = side ? hit.normal : w.get_vec(move, "WallNormal");
-        // The overlap can report the back of a thin wall. Its normal then
-        // points into the wall, and the wall lies on the other side.
-        SweepHit behind;
-        if (side && !movement_hit(w, pawn, start, {start.x - n.x * 2 * extent.x, start.y - n.y * 2 * extent.x, start.z},
-                                  {}, flags, behind)) n = {-n.x, -n.y, -n.z};
-        const float reach = 2 * extent.x;
-        SweepHit wall;
-        if ((side || n.x * n.x + n.y * n.y > .96f) &&
-            movement_hit(w, pawn, start, {start.x - n.x * reach, start.y - n.y * reach, start.z},
-                         {}, flags, wall) &&
-            (side || (wall.actor && wall.actor == hit.actor && std::fabs(wall.normal.z) < .1f &&
-                      n.x * wall.normal.x + n.y * wall.normal.y > .96f))) {
-            // A slanted wall may lean into the entire height of the
-            // swept box even when the centre trace hits a vertical panel.
-            const float height = 2.f * extent.z + (end.z - start.z);
-            const float radius = relative_extent(extent.x, n.x, n.y) + std::fabs(n.z) * height;
-            const float adjustment = std::max(0.f, radius + 2.f - reach * wall.time);
-            if (adjustment > 0.f) {
-                start.x = end.x = start.x + n.x * adjustment;
-                start.y = end.y = start.y + n.y * adjustment;
-                found = sweep();
-            }
-        }
-    }
+    const uint32_t found = pc_local_trace(w, pawn, hit, end, start, extent, flags);
     if (vm.me_state) vm.me_state->last_movement_trace_actor = found ? hit.actor : nullptr;
     if (found) {
         std::memcpy(out_place, &hit.location, sizeof hit.location);
@@ -1816,7 +1776,7 @@ void aim_precise(World& w, Object* pawn, Object* move, float dt) {
                 const float r = w.get_float(c, "CollisionRadius");
                 extent = {r, r, w.get_float(c, "CollisionHeight")};
             }
-            if (!me_movement_trace_for_blocking(w, move, pawn, end, pos, extent, nullptr, false)) {
+            if (!me_movement_trace_for_blocking(w, pawn, end, pos, extent)) {
                 v.z = float(Extended(v.z)-Extended(me_pawn_gravity_wide(w, pawn))*dt);
                 w.set_vec(pawn, "Velocity", v);
                 return;
@@ -2766,14 +2726,17 @@ void bot_vault_location(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     const auto diff = minus(hand, start);
     Vec3 point = plus(start, {0, 0, actor_shape(w, pawn).half_extent.z});
     const auto from = plus(start, {0, 0, diff.z * .5f});
-    const auto to = plus(from, times(pc_flat_normal(diff), std::sqrt(dot3(diff, diff))));
+    // 011F3480 keeps the rise and the sum wide until the root is taken.
+    const double x = diff.x, y = diff.y, rise = double(hand.z) - start.z;
+    const auto to = plus(from, times(pc_flat_normal(diff), float(std::sqrt((x * x + y * y) + rise * rise))));
     SweepHit hit{};
     if (collision_world() && movement_hit(w, pawn, from, to, {}, 0x2086, hit)) {
         const auto rot = w.get_rot(pawn, "Rotation");
         float forward[3];
         rot_to_vector(rot.pitch, rot.yaw, forward);
-        const Vec3 line{forward[0] * 25.f, forward[1] * 25.f, 0};
         const auto at = w.get_vec(pawn, "Location");
+        // The PC keeps a point 25 units on, not the direction: it is rounded where he stands, and that decides a far place.
+        const auto line = minus(plus(at, times(pc_flat_normal({forward[0], forward[1], forward[2]}), 25.f)), at);
         const float divisor = dot3(line, hit.normal);
         if (std::abs(divisor) > 1.e-6f) {
             const bool low = w.get_bool(move, "bVaultOnto") && !w.get_bool(move, "bHighVault");
@@ -2957,8 +2920,7 @@ static void post_physics_move(World& w, Object* pawn, Object* move, float dt) {
             }
             if (w.get_float(move, "TimeFalling") > 0.1f) {
                 const Vec3 loc = w.get_vec(p, "Location");
-                const bool hit = me_movement_trace_for_blocking(
-                    w, move, p, {loc.x, loc.y, loc.z - 150.f}, loc, {2.f, 2.f, 2.f}, nullptr, false);
+                const bool hit = me_movement_trace_for_blocking(w, p, {loc.x, loc.y, loc.z - 150.f}, loc, {2.f, 2.f, 2.f});
                 if (hit) w.set_float(move, "TimeFalling", 0.f);
                 else set_move(w, p, 2);
             }

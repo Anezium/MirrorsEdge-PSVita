@@ -3,6 +3,7 @@ import math
 import struct
 import unicorn.x86_const as ux
 from bench import Case, F, bits, real
+import contacts
 from pcfn import BenchFailure, Stub
 
 CASES = []
@@ -493,7 +494,15 @@ def looked(m, this, args):
     way = [real(bits(a - b)) for a, b in zip(end, start)]
     time = canned(m, f't{n - 1}', args[0], way)
     m.uc.mem_write(args[0] + 8, struct.pack('<3f', *(real(bits(a + real(bits(d * time)))) for a, d in zip(start, way))))
+    at = m.log['values'].get(f't{n - 1}.time', 0) if m.log['values'].get(f't{n - 1}.hit') else 0
+    if contact := contacts.reported(at, words_of(m, args[3]), words_of(m, args[2]), args[4]):
+        m.uc.mem_write(args[0] + 8, struct.pack('<3I', *contact[1]))
+        m.uc.mem_write(args[0] + 0x20, struct.pack('<I', contact[0]))
     return 0
+
+
+def words_of(m, at):
+    return struct.unpack('<3I', m.uc.mem_read(at, 12))
 
 
 def pushed(m, this, args):

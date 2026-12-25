@@ -43,6 +43,26 @@ for name, pc, end, line, cls, empty in (('bot_jump_place', 0x11F7A50, 0x11F7BBE,
         **also(BODY, dict(objects={'bot': 'TdAIController', 'node': 'NavigationPoint'}, refs={'pawn.myController': 'bot'}, stubs={**CASTS}, code=[LOCAL_TRACE])))
 
 
+def before_a_wall(values, r):
+    """He runs at the thing that he vaults, and his hand reaches about its top."""
+    yaw, level = r.uniform(-math.pi, math.pi), r.uniform(-3000, 3000)
+    start = [r.uniform(-3000, 3000), r.uniform(-3000, 3000), level]
+    far, lean = r.uniform(60, 500), yaw + r.uniform(-.5, .5)
+    hand = [start[0] + far * math.cos(yaw), start[1] + far * math.sin(yaw), level + r.uniform(20, 160)]
+    normal = [-math.cos(lean), -math.sin(lean), r.choice([0., r.uniform(-.2, .2)])]
+    for key, place in (('self.StartLocation', start), ('self.HandLocation', hand), ('trace1.normal', normal), ('pawn.Location', [x + r.uniform(-60, 60) for x in start])):
+        values.update({f'{key}+{4 * k}': bits(x) for k, x in enumerate(place)})
+    values.update({'pawn.Rotation+0': r.choice([0, 0, r.randrange(-9000, 9000) & 0xFFFF]), 'pawn.Rotation+4': int((yaw + r.uniform(-.4, .4)) * 32768 / math.pi) & 0xFFFF, 'pawn.Rotation+8': 0})
+
+
+bot('bot_vault_place', 0x11F91B0, 0x11F95C0, 2680, 'TdMove_VaultBot',
+    [*PLACE, *angles('pawn.Rotation'), *axes('self.StartLocation', -3000, 3000), *axes('self.HandLocation', -3000, 3000), F('self.bVaultOnto', 'b'), F('self.bHighVault', 'b'), *AIR, *hits(1)],
+    [*[(f'ret+{4 * k}', 'f') for k in range(3)], *asked(1)], 'UTdMove_VaultBot::GetPreciseLocation', world=True, args=['&ret'], blocks={'ret': 12}, host='native_in_world:GetPreciseLocation', pawn='TdBotPawn', shape=before_a_wall, edges=False,
+    near={f'ret+{4 * k}': .04 for k in range(3)}, tables={mv.SINE: mv.our_sines},
+    note='a heading along the wall is left out: the PC divides by nothing there. A place 260,000 units away has steps of .03',
+    **also(BODY, dict(code=[(0x11F3480, 0x11F356D), (0x4250E0, 0x4251C0), (0x1172060, 0x1172090), (0x4A0D70, 0x4A0F10)])))
+
+
 def on_the_way(values, r):
     """A route that goes on in his way for some nodes, and then turns."""
     v = [real(values[f'pawn.VelocityDir2D+{4 * k}']) for k in range(2)]

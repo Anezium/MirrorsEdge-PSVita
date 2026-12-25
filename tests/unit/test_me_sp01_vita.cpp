@@ -6265,13 +6265,14 @@ TEST(me_flight_a_pull_up_over_a_fence_as_on_the_pc) {
     w.event_parms(game.pawn(), "SetMove", [&](Function* fn, uint8_t* args) { args[fn->find_prop(names().make("NewMove"))->offset] = 2; });
     w.set_vec(game.pawn(), "Location", {11038.2559f, 47603.8008f, 3639.93848f});
     w.set_vec(game.pawn(), "Velocity", {0, -656.166565f, -433.821564f});
-    const auto tick = [&](int view, bool jump) {
+    const auto tick = [&](int view, bool jump, uint8_t aside = 128) {
         w.set_rot(game.pc, "Rotation", {0, view, 0});
         take_zone_swap(session, "fence");
         PadSample pad{};
         pad.dt = 1.f / 30;
         pad.buttons = jump ? MeL1 : 0;
-        pad.ly = 6;
+        pad.lx = aside;
+        pad.ly = aside == 128 ? 6 : 2;
         CHECK(session.tick_pad(pad));
         return w.get_vec(game.pawn(), "Location");
     };
@@ -6302,6 +6303,36 @@ TEST(me_flight_a_pull_up_over_a_fence_as_on_the_pc) {
         ++want;
     }
     std::printf("    at most %.4f from the PC\n", double(worst));
+    // The move ends. The stick counts from the next tick on: along the wall first, then away from it.
+    constexpr struct { Vec3 at, speed; } walk[] = {
+        {{11070.1113f, 47441.4492f, 3674.00293f}, {141.533188f, 0.f, 0}}, {{11074.2285f, 47440.8984f, 3676.15283f}, {123.515617f, -16.5234356f, 0}},
+        {{11077.8945f, 47440.9102f, 3677.15015f}, {109.980461f, 0.35156247f, 0}}, {{11081.249f, 47440.8711f, 3677.15015f}, {100.634758f, -1.17187488f, 0}},
+        {{11084.3906f, 47440.8516f, 3677.15015f}, {94.2480392f, -0.58593744f, 0}}, {{11087.3848f, 47440.8359f, 3677.15015f}, {89.8242111f, -0.46874997f, 0}},
+        {{11120.7451f, 47437.9375f, 3677.15015f}, {84.0122375f, -90.0562592f, 0}}, {{11124.3037f, 47434.125f, 3677.15015f}, {106.757805f, -114.374992f, 0}},
+        {{11128.6191f, 47429.5f, 3677.15015f}, {129.462875f, -138.749985f, 0}}, {{11133.6924f, 47424.0625f, 3677.15015f}, {152.19725f, -163.124985f, 0}},
+        {{11139.5234f, 47417.8125f, 3677.15015f}, {174.931625f, -187.499985f, 0}}, {{11146.1123f, 47410.75f, 3677.15015f}, {197.666f, -211.874985f, 0}},
+        {{11153.4531f, 47402.8828f, 3677.15015f}, {220.224594f, -236.01561f, 0}}, {{11161.4316f, 47394.332f, 3677.15015f}, {239.355453f, -256.523407f, 0}},
+        {{11169.9521f, 47385.1992f, 3677.15015f}, {255.615219f, -273.984344f, 0}}, {{11178.9102f, 47375.5977f, 3677.15015f}, {268.740204f, -288.046844f, 0}},
+        {{11188.21f, 47365.6289f, 3677.15015f}, {278.99411f, -299.062469f, 0}}, {{11197.7764f, 47355.375f, 3677.15015f}, {286.992157f, -307.617157f, 0}},
+        {{11207.5508f, 47344.8984f, 3677.15015f}, {293.232391f, -314.296844f, 0}}, {{11217.4873f, 47334.2461f, 3677.15015f}, {298.095673f, -319.570282f, 0}},
+        {{11227.5762f, 47323.4336f, 3677.15015f}, {302.665985f, -324.374969f, 0}}, {{11237.8154f, 47312.457f, 3677.15015f}, {307.177704f, -329.296844f, 0}},
+        {{11248.207f, 47301.3203f, 3677.15015f}, {311.748016f, -334.101532f, 0}}, {{11258.749f, 47290.0195f, 3677.15015f}, {316.259735f, -339.023407f, 0}},
+        {{11269.4434f, 47278.5547f, 3677.15015f}, {320.830048f, -343.945282f, 0}}, {{11280.29f, 47266.9297f, 3677.15015f}, {325.40036f, -348.749969f, 0}},
+        {{11291.2871f, 47255.1406f, 3677.15015f}, {329.912079f, -353.671844f, 0}}, {{11302.4365f, 47243.1914f, 3677.15015f}, {334.482391f, -358.476532f, 0}},
+        {{11313.7363f, 47231.0781f, 3677.15015f}, {338.99411f, -363.398407f, 0}}, {{11325.1885f, 47218.8047f, 3677.15015f}, {343.564423f, -368.203094f, 0}},
+        {{11336.6924f, 47206.3672f, 3691.00024f}, {345.117157f, -373.124969f, 0}}, {{11348.3945f, 47193.8242f, 3693.15015f}, {351.064423f, -376.289032f, 0}}};
+    worst = 0;
+    int n = 29;
+    for (const auto& on_pc : walk) {
+        const Vec3 now = tick(-12084, false, 172), v = w.get_vec(game.pawn(), "Velocity");
+        const float off = std::max({std::fabs(now.x - on_pc.at.x), std::fabs(now.y - on_pc.at.y), std::fabs(now.z - on_pc.at.z)});
+        std::printf("    tick %d: %.3f %.3f %.3f speed %.2f %.2f move %d, on the PC %.3f %.3f %.3f speed %.2f %.2f\n", n++, double(now.x), double(now.y),
+                    double(now.z), double(v.x), double(v.y), game.move(), double(on_pc.at.x), double(on_pc.at.y), double(on_pc.at.z), double(on_pc.speed.x), double(on_pc.speed.y));
+        CHECK_EQ(game.move(), 1);
+        worst = std::max(worst, off);
+    }
+    std::printf("    walking: at most %.4f from the PC\n", double(worst));
+    CHECK(worst < .1f);
 }
 
 // A policeman follows the player into the lift and ends the game there, just

@@ -2244,9 +2244,6 @@ TEST(alc3_box_asks_the_tree_of_a_level_not_its_faces) {
     query.past_end = true;
     const auto late = loaded.line_trace({100, 64, 66}, {100, 64, 61.05f}, crouched, nullptr, -2.f, false, SweepContact::Any, nullptr, &query);
     CHECK(late.hit && late.time > 1.f && box_bsp_time(late.time, 4.95f) < 1.f);
-    bsp_triangles = true;  // its faces do not know that end
-    CHECK(!loaded.line_trace({100, 64, 66}, {100, 64, 61.05f}, crouched, nullptr, -2.f, false, SweepContact::Any, nullptr, &query).hit);
-    bsp_triangles = false;
     // The crate still answers.
     const auto side = loaded.line_trace({500, 0, 0}, {600, 0, 0}, crouched, nullptr, -2.f, false, SweepContact::Any, nullptr, &query);
     CHECK(side.hit && side.source == CollisionSource::Convex);

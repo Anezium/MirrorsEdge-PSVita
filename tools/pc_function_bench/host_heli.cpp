@@ -9,6 +9,7 @@ inline bool free_move(World& w, Object* actor, Vec3 to) { return w.set_vec(actor
 #include "core/me_helicopter.cpp"
 #undef actor_checked_far_move
 #include "core/actor_collision.h"
+#include "contacts.h"
 #include "host.h"
 
 #include <memory>
@@ -45,6 +46,7 @@ struct Floor final : CollisionWorld {
         hit->time = b.number("time");
         hit->location = {b.number("floor+0"), b.number("floor+4"), b.number("floor+8")};
         hit->normal = {0.f, 0.f, 1.f};
+        pcbench::bare_contact(*hit, extent, query);
         return true;
     }
     const CollisionStats& stats() const override { return none; }

@@ -16,13 +16,14 @@ struct MoveWorld final : CollisionWorld {
         for (int k = 0; k < 3; ++k) b.number(key + "+" + std::to_string(4 * k)) = at[k];
     }
     // The answer depends on the question alone. The same rule is `oracle` in cases_moves.py.
-    bool foretell(const Vec3& start, const Vec3& end, const Vec3& extent, uint32_t flags, SweepHit* hit) {
+    bool foretell(const Vec3& start, const Vec3& end, const Vec3& extent, uint32_t flags, SweepHit* hit, const LineTraceQuery* query) {
         uint32_t h = b.loose("oracle");
         const auto mix = [&](uint32_t v) { h = (h ^ (v == 0x80000000u ? 0 : (v & 0x7FFFFFFFu) > 0x7F800000u ? 0x7FC00000u : v)) * 0x01000193u + 0x9E3779B9u; h ^= h >> 15; };
         const auto draw = [&] { h = h * 0x0019660Du + 0x3C6EF35Fu; return h >> 16; };
         for (const Vec3* at : {&start, &end, &extent})
             for (float v : {at->x, at->y, at->z}) mix(word(&v, PropKind::Float));
         mix(flags);
+        const bool mesh = h >> 7 & 1;
         const bool odd = b.loose("oracle.odd") != 0;
         if (draw() % 8 >= b.loose("oracle.often") || (!odd && start.x == end.x && start.y == end.y && start.z < end.z)) return false;
         double t = draw() % 64 / 64.;
@@ -46,10 +47,14 @@ struct MoveWorld final : CollisionWorld {
         const double x = double(end.x) - start.x, y = double(end.y) - start.y, length = std::sqrt(x * x + y * y);
         if (kind > 2 && kind < 7 && length > 0.) n = {float(-x / length), float(-y / length), 0.f};
         if (double(n.x) * (double(end.x) - start.x) + double(n.y) * (double(end.y) - start.y) + double(n.z) * (double(end.z) - start.z) > 0.) n = {-n.x, -n.y, -n.z};
+        const uint32_t time = word(&hit->time, PropKind::Float) | mesh;  // a time that is odd by itself is one of a mesh too
+        std::memcpy(&hit->time, &time, sizeof time);
+        pcbench::bare_contact(*hit, extent, query);
         return true;
     }
-    bool ask(const std::string& kind, const Vec3& start, const Vec3& end, const Vec3& extent, uint32_t flags, SweepHit* hit) {
-        if (b.loose("oracle.often")) return foretell(start, end, extent, flags, hit);
+    bool ask(const std::string& kind, const Vec3& start, const Vec3& end, const Vec3& extent, uint32_t flags, SweepHit* hit,
+             const LineTraceQuery* query) {
+        if (b.loose("oracle.often")) return foretell(start, end, extent, flags, hit, query);
         const auto n = kind + std::to_string(++b.loose(kind + "s"));
         keep(n + ".start", start);
         keep(n + ".end", end);
@@ -61,6 +66,7 @@ struct MoveWorld final : CollisionWorld {
             hit->time = b.number(n + ".time");
             hit->location = vector(b, n + ".location");
             hit->normal = vector(b, n + ".normal");
+            pcbench::bare_contact(*hit, extent, query);
             for (const auto& [label, object] : b.objects) if (label == n + "_actor") hit->actor = object;
             if (b.objects.count("victim")) hit->actor = b.object(b.loose("struck") ? "victim" : "floor");
             const auto surface = [&](const char* what) {  // the choices of `on_surface` in cases_moves.py
@@ -75,7 +81,7 @@ struct MoveWorld final : CollisionWorld {
         return true;
     }
     bool sweep_cylinder(const Vec3& start, const Vec3& end, float r, float h, SweepHit* hit, const Vec3*, const LineTraceQuery*) override {
-        return ask("sweep", start, end, {r, r, h}, 0, hit);
+        return ask("sweep", start, end, {r, r, h}, 0, hit, nullptr);
     }
     bool line_trace(const Vec3& start, const Vec3& end, const Vec3& extent, SweepHit* hit, const Object*, float, bool,
                     SweepContact, const LineTraceQuery* query) override {
@@ -92,7 +98,7 @@ struct MoveWorld final : CollisionWorld {
                 h.actor = b.object("thing" + std::to_string(n));
                 query->hits->push_back(h);
             }
-        return ask("trace", start, end, extent, policy ? policy->flags : 0, hit);
+        return ask("trace", start, end, extent, policy ? policy->flags : 0, hit, query);
     }
     bool point_check(const Vec3& at, const Vec3& extent, SweepHit*, bool, const CollisionActorFilter*) const override {
         auto* self = const_cast<MoveWorld*>(this);
@@ -228,6 +234,7 @@ const pcbench::Register zip_flight("zipline_flight", in_world([](Bench& b, Objec
     me_fly(b.world, pawn, b.number("dt"));
 }));
 const pcbench::Register landing_place("native_in_world:GetPreciseLandingLocation", native_in_world("GetPreciseLandingLocation"));
+const pcbench::Register vault_place("native_in_world:GetPreciseLocation", native_in_world("GetPreciseLocation"));
 const pcbench::Register bot_tick("bot_tick", in_world([](Bench& b, Object*, Object* pawn) { me_tick_bot_move(b.world, pawn, b.number("dt")); }));
 const pcbench::Register to_pipe("transfer_to_ladder", in_world([](Bench& b, Object* move, Object* pawn) {
     std::vector<MeLadderBrush> brushes;
