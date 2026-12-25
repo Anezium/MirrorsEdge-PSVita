@@ -137,7 +137,8 @@ bool MeAudioBridge::bind(Output output) {
     if (!audio->stats().output_threaded || audio->stats().output_failed) return false;
     if (output == Output::Deferred) audio->set_output_sink({});
     else audio->set_output_sink(audio_out_push);
-    audio->set_group_volume("Master", gain_);
+    // The menus of the PC give their volumes to the groups while the world starts, before this.
+    if (gain_given_) audio->set_group_volume("Master", gain_);
     runtime_ = audio;
     return true;
 }
@@ -176,6 +177,7 @@ bool MeAudioBridge::start_live_output() {
 
 void MeAudioBridge::set_master_volume(float gain) {
     gain_ = std::isfinite(gain) ? std::clamp(gain, 0.f, 1.f) : 0.f;
+    gain_given_ = true;
     if (bound()) runtime_->set_group_volume("Master", gain_);
 }
 

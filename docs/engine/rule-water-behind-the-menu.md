@@ -2,7 +2,7 @@
 title: The city behind the menu shows the chosen chapter in red, and its water has light and waves
 kind: rule
 scope: engine
-status: untested
+status: proposed
 commits: [cb2ae73e, d15310f4, 593e1566, 5a108e57, af27909e]
 files: [tools/me_material_states.h, tools/me_diffuse_material.h, tools/me_waves_material.h, tools/me_sp01_cook.cpp, src/core/me_waves.h, src/vita/me_title_city.cpp, src/vita/render.cpp, shaders/tex_waves_f.cg, tests/unit/test_me_waves.cpp]
 games: [Mirror's Edge]
