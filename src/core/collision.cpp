@@ -1264,6 +1264,12 @@ static PcMatrix pc_placement(Object* a, Object* c, Vec3* scale) {
          {prop_bool(c, "AbsoluteTranslation", false), prop_bool(c, "AbsoluteRotation", false), prop_bool(c, "AbsoluteScale", false)}});
 }
 
+#ifdef __vita__
+bool no_moving_hull = false;
+#else
+bool no_moving_hull = std::getenv("ME_NO_MOVING_HULL") != nullptr;
+#endif
+
 struct CollisionGeometry::MovingBrush {
     Object* actor = nullptr;
     Object* component = nullptr;
@@ -1308,7 +1314,7 @@ struct CollisionGeometry::MovingBrush {
     // A box meets the brush as a whole, like a brush that stands still (query_instanced, by_hull). Only the whole can tell
     // whether a box that it was switched on around may leave.
     bool by_hull(const Vec3& extent) const {
-        return !hulls.empty() && (extent.x != 0.f || extent.y != 0.f || extent.z != 0.f) && geometry().triangle_count() && space.valid;
+        return !no_moving_hull && !hulls.empty() && (extent.x != 0.f || extent.y != 0.f || extent.z != 0.f) && geometry().triangle_count() && space.valid;
     }
     template <class Test>
     void each_hull(Test test) const {

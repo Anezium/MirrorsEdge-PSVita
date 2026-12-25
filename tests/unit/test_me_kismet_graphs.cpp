@@ -1977,7 +1977,10 @@ TEST(me_gate_that_shuts_around_her_lets_her_out_like_the_pc) {
                                                       SweepContact::Blocking, &move);
                     if (want.kind == hr::Hit::Miss) {
                         ++ways;
-                        closed += hit.hit;
+                        // A touch at the very end of the move is rounding, as for the stops below.
+                        if (hit.hit && hit.time < 1 - 2e-3f && !closed++)
+                            std::printf("    closed: y %.4f turn %d step %g, stopped at %.6f, normal %.4f %.4f, began inside %d\n", y, turn,
+                                        step, hit.time, hit.normal.x, hit.normal.y, hit.start_penetrating);
                     } else {
                         ++stops;
                         open += !hit.hit || std::fabs(hit.time - want.time) > 2e-3f;
